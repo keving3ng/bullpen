@@ -3403,7 +3403,10 @@ test('a human-only label seen on the claim releases the ticket at once, with no 
   await h.sup.whenIdle(guard.runId ?? '');
   assert.equal(h.spawns.length, 0);
   assert.equal(h.wbCalls.some((c) => c.method === 'updateTicket'), false);
-  assert.deepEqual(h.wbCalls.find((c) => c.method === 'release')?.args.slice(1), [CLAIM_TOKEN, HUMAN_ONLY_REASON]);
+  const release = h.wbCalls.find((c) => c.method === 'release')?.args;
+  assert.deepEqual(release?.slice(1, 3), [CLAIM_TOKEN, HUMAN_ONLY_REASON]);
+  // BULLPEN-hold: the refusal leaves the ticket blocked on Kevin, not back in Ready for the next dispatch.
+  assert.equal((release?.[3] as { resolution?: { owner?: string } } | undefined)?.resolution?.owner, 'user');
   const row = h.db.prepare('SELECT status, outcome FROM runs').get();
   assert.equal(row?.['outcome'], 'human_only');
 });
@@ -3449,7 +3452,9 @@ test('BULLPEN-282: a hold that lands during the claim releases the ticket at onc
     assert.equal(guard.ok, true, label);
     await h.sup.whenIdle(guard.runId ?? '');
     assert.equal(h.spawns.length, 0, label);
-    assert.deepEqual(h.wbCalls.find((c) => c.method === 'release')?.args.slice(1), [CLAIM_TOKEN, reason], label);
+    const release = h.wbCalls.find((c) => c.method === 'release')?.args;
+    assert.deepEqual(release?.slice(1, 3), [CLAIM_TOKEN, reason], label);
+    assert.equal((release?.[3] as { resolution?: { owner?: string } } | undefined)?.resolution?.owner, 'user', label);
     assert.equal(h.db.prepare('SELECT outcome FROM runs WHERE id = ?').get(guard.runId ?? '')?.['outcome'], outcome, label);
     assert.equal(h.wbCalls.some((c) => c.method === 'updateTicket'), false, label);
   }
