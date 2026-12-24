@@ -165,14 +165,23 @@ test('an open point Tess decides: ready, with the choice and reason written into
   assert.match(String(patch['description']), /^Export rows\.\n\n.*decided an open point.*Yes.*Existing exports have them\./s);
 });
 
-test('an open point Tess cannot decide on a ticket whose labels are unreadable is rechecked in an hour, with no label written and nothing sent to Kevin', async () => {
+test('an open point Tess cannot decide leaves the ticket text as it is, so the fingerprint it records is the text it reads', async () => {
+  const decision: TriageDecision = { action: 'blocked', fields: { acceptance: 'Exports headers', workType: undefined, addDependsOn: [] }, question: 'Use CSV headers?', options: ['Yes', 'No'], provenance: false, toKevin: false };
+  const workbench = fakeWorkbench();
+  await applyDecision(workbench, task(), decision, IDENTITY);
+  const patch = workbench.updates[0]?.patch ?? {};
+  assert.equal('acceptance' in patch, false);
+  assert.equal('description' in patch, false);
+});
+
+test('an open point Tess cannot decide on a ticket whose labels are unreadable stays in needs-spec, with no label and no blocker written', async () => {
   const decision: TriageDecision = { action: 'blocked', fields: { acceptance: undefined, workType: undefined, addDependsOn: [] }, question: 'Use CSV headers?', options: ['Yes', 'No'], provenance: false, toKevin: false };
   const workbench = fakeWorkbench();
   await applyDecision(workbench, task({ labelsUnreadable: true }), decision, IDENTITY);
-  assert.equal(workbench.updates[0]?.patch['labels'], undefined, 'unreadable labels are never written back');
-  const blocker = workbench.updates[0]?.patch['blocker'] as { cause: string; check_after: number; resolution: { owner: string } };
-  assert.equal(blocker.resolution.owner, 'agent', 'rechecked by the agent, as healing does (5c6ee18), never sent to Kevin');
-  assert.ok(Math.abs(blocker.check_after - (Date.now() / 1000 + 3600)) < 60, 'rechecked in an hour');
+  const patch = workbench.updates[0]?.patch ?? {};
+  assert.equal(patch['status'], 'needs_spec', 'never blocked: a blocker with no label would return to Ready undecided');
+  assert.equal('labels' in patch, false, 'unreadable labels are never written back');
+  assert.equal('blocker' in patch && patch['blocker'] !== null, false, 'no Kevin or agent blocker is written');
 });
 
 test('a decided open point held back on a protected ticket says so in its comment, not that Tess could not choose', async () => {

@@ -16,7 +16,6 @@ export const READING_LIST_MARKER = 'Reading list (added by triage (Tess); hints 
 const BLOCKER_ACTION = 'Answer the triage question';
 const COMMENT_PREFIX = 'Triage (Tess):';
 const UNDECIDED_CHECK_SECONDS = 7 * 24 * 60 * 60;
-const UNREADABLE_LABELS_CHECK_SECONDS = 60 * 60;
 const OPTION_SEPARATOR = ' / ';
 const VERSION_CONFLICT_STATUS = 409;
 const VERSION_CONFLICT_CODES: readonly string[] = ['stale_version', 'version_required'];
@@ -128,16 +127,23 @@ export function triagePatch(ticket: WorkbenchTaskDetail, decision: TriageDecisio
   if (decision.action === 'ready') {
     return { status: 'ready', blocker: null, ...agentNote(ticket, fields, decision.agentDecision, redact), ...labelsWithoutUndecided(ticket) };
   }
-  // Labels that could not be read are never written back (the patch would drop them), so the ticket is not labelled:
-  // it is rechecked in an hour instead, as the self-check does for unreadable labels (healing/build.ts).
+  // Labels that could not be read are never written back (the patch would drop them), and a blocker with no label cannot
+  // wait: Workbench would return it to Ready undecided. The ticket stays in needs_spec, which is never dispatched, and
+  // triage looks at it again on each run until its labels can be read.
   if (decision.toKevin === false && ticket.labelsUnreadable === true) {
-    return { status: 'blocked', blocker: unreadableLabelsBlocker(cleanModelText(decision.question, redact)), ...fields };
+    return { status: 'needs_spec', blocker: null, ...withoutTextFields(fields) };
   }
+  // Tess's undecided point never changes the ticket's text: the fingerprint it records is then the text it re-reads.
   if (decision.toKevin === false) {
-    return { status: 'blocked', blocker: undecidedBlocker(cleanModelText(decision.question, redact)), labels: labelsWithUndecided(ticket), ...fields };
+    return { status: 'blocked', blocker: undecidedBlocker(cleanModelText(decision.question, redact)), labels: labelsWithUndecided(ticket), ...withoutTextFields(fields) };
   }
   // Kevin's blocker: a question for Kevin, and the provenance gate (a ticket from outside intake).
   return { status: 'blocked', blocker: blockerFor(cleanModelText(decision.question, redact)), ...fields, ...labelsWithoutUndecided(ticket) };
+}
+
+function withoutTextFields(fields: Patch): Patch {
+  const { description: _description, acceptance: _acceptance, ...rest } = fields;
+  return rest;
 }
 
 /** Tess's decision on an open point, written into the spec. It is the agent's decision, never Kevin's approval. */
@@ -155,16 +161,6 @@ function labelsWithUndecided(ticket: WorkbenchTaskDetail): string[] {
 /** A ticket that Tess decides or sends to Kevin no longer waits undecided: the label is taken off. */
 function labelsWithoutUndecided(ticket: WorkbenchTaskDetail): Patch {
   return ticket.labels.includes(UNDECIDED_LABEL) ? { labels: ticket.labels.filter((label) => label !== UNDECIDED_LABEL) } : {};
-}
-
-/** Labels could not be read: the ticket is rechecked after an hour, and no label is written. */
-function unreadableLabelsBlocker(question: string): Record<string, unknown> {
-  return {
-    cause: 'verification',
-    reason: `Tess could not choose on an open point, and the ticket's labels could not be read: ${question}`,
-    check_after: Math.floor(Date.now() / 1000) + UNREADABLE_LABELS_CHECK_SECONDS,
-    resolution: { owner: 'agent', action: 'Waits for a short check: the ticket labels could not be read, so Tess decides on the next check' },
-  };
 }
 
 /** Blocked on an open point the agent could not decide: it is listed weekly and waits until the ticket's text changes. */
@@ -205,7 +201,7 @@ export function triageComment(decision: TriageDecision, redact: (text: string) =
   if (decision.heldBack !== undefined) {
     return `${COMMENT_PREFIX} decided an open point, but this project's tickets take no triage text, so the decision is not written in. Blocked until the ticket's text changes. Open point: ${cleanModelText(decision.heldBack.question, redact)} Decision: ${cleanModelText(decision.heldBack.option, redact)}. Reason: ${cleanModelText(decision.heldBack.reason, redact)}`;
   }
-  if (decision.toKevin === false && labelsUnreadable) return `${COMMENT_PREFIX} could not choose on an open point; the ticket's labels could not be read, so it is rechecked within the hour: ${cleanModelText(decision.question, redact)} Options: ${options}. ${notesSentence(decision.fields)}`;
+  if (decision.toKevin === false && labelsUnreadable) return `${COMMENT_PREFIX} could not choose on an open point, and the ticket's labels could not be read, so it stays in needs-spec until they can: ${cleanModelText(decision.question, redact)} Options: ${options}. ${notesSentence(decision.fields)}`;
   if (decision.toKevin === false) return `${COMMENT_PREFIX} could not choose on an open point, so the ticket is blocked until its text changes: ${cleanModelText(decision.question, redact)} Options: ${options}. ${notesSentence(decision.fields)}`;
   return `${COMMENT_PREFIX} blocked on a question only Kevin can answer: ${cleanModelText(decision.question, redact)} Options: ${options}. ${notesSentence(decision.fields)}`;
 }

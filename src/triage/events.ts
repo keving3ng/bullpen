@@ -218,7 +218,7 @@ export function triageTotalsSince(db: DatabaseSync, since: Date, now: Date): Tri
 
 function blockedQuestionOf(id: number, ticket: string, payload: Record<string, unknown>): BlockedQuestion | undefined {
   const options = payload['options'];
-  // A question the agent decides (toKevin false) went to a decision ticket: it is never a question to Kevin.
+  // A question the agent decides (toKevin false) is never a question to Kevin.
   if (payload['action'] !== 'blocked' || !Array.isArray(options) || payload['toKevin'] === false) return undefined;
   const version = payload['version'];
   return {
