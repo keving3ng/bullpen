@@ -1083,18 +1083,19 @@ otherwise the reason is `daytime_reserve`.
   or 0.10 when none has. `usage_delta` is the run's last five-hour reading minus its first.
   It is NULL when the run reported none, or when the delta is negative because the window
   reset mid-run.
-- **Weekly pace** (`src/usage/weekly-pace.ts`): for `seven_day` and `seven_day_opus`, a run starts only
-  while `used + run cost + reserve per day × days to reset <= 0.95` (reason `weekly_reserve`).
-  Run cost is the predicted five-hour cost × 0.1 (a full five-hour window is about a tenth of a week).
-  The reserve per day is 0.10 for P2/P3 and 0.05 for P1, so P1 keeps starting after P2/P3 stop.
-  `retryAt` is when the pace line catches up, at the latest the reset. A weekly reading with no reset
-  time keeps a fixed 0.80 ceiling for the 30 min it counts, then reads as reset. `seven_day_sonnet` is paced only while the API warns about it.
-
-  | Time to reset | P2/P3 start up to | P1 starts up to |
-  |---|---|---|
-  | 5 days | 45% | 70% |
-  | 2 days | 75% | 85% |
-  | 17 hours | 88% | 91% |
+- **Weekly pace** (`src/usage/weekly-pace.ts`, `src/usage/daily-pace.ts`): for `seven_day` and `seven_day_opus`, a run starts
+  only while `used + run cost` is at or below the run's ceiling (reason `weekly_reserve`). Run cost is the predicted
+  five-hour cost × 0.1 (a full five-hour window is about a tenth of a week).
+  The ceiling is the lower of two limits:
+  - **Daily cap:** the day's level plus an even share of what is left up to 0.98, spread over the days until the reset.
+    The day's level is the first weekly reading of the local day, or the reading that confirms a refill. P1 may use one
+    more share. Nothing passes 0.98.
+  - **Reserve line:** `0.98 − reserve per day × days to reset`, where the reserve is 0.10 for P2/P3 and 0.05 for P1.
+    This keeps room for Kevin's own use.
+  A weekly reading with no reset time uses the last known reset while that reset is still in the future. With no
+  known reset, it keeps a fixed 0.80 ceiling.
+  `retryAt` is the next local day, or the time the reserve line admits the run, and never later than the reset.
+  Releases skip the weekly pace (`skipWeeklyPace`), so the daily cap does not hold them back.
 
 - **Usage sprint (BULLPEN-81):** from 2026-12-08 01:00 to 2026-12-11 00:00 Toronto the reserve per day is
   zero, so P1 to P3 start up to 95% of the week. It ends by itself. Every other limit still applies.
