@@ -7,7 +7,7 @@ export type EventKind =
   | 'usage' | 'usage_pause' | 'ask' | 'answer' | 'run_start' | 'run_end' | 'boardroom_ask_posted'
   | 'telegram_rejected' | 'isolation_disabled' | 'error' | 'warn'
   | 'heartbeat' | 'job_run' | 'job_skipped' | 'usage_resume' | 'notice' | 'notice_edit' | 'decision_queue' | 'overflow_run' | 'rotation'
-  | 'memory_pruned' | 'audit' | 'blog_draft' | 'blog_rejected' | 'blog_published' | 'triage' | 'triage_skipped' | 'triage_run' | 'triage_paused' | 'triage_answer' | 'triage_question_shown'
+  | 'memory_pruned' | 'audit' | 'blog_draft' | 'blog_rejected' | 'blog_published' | 'triage' | 'triage_skipped' | 'triage_run' | 'triage_paused' | 'triage_answer' | 'triage_question_shown' | 'queue_cleared' | 'button_withdrawn'
   | 'hold' | 'hold_released' | 'ticket_decision' | 'resource_limit' | 'healing' | 'ticket_start' | 'model_choice' | 'model_retry'
   | 'prototype_reply' | 'proposal' | 'retro' | 'setup_timing' | 'capture'
   // BULLPEN-122: Leon's project group (adopted, a topic created or bound) and a design question with screenshots.

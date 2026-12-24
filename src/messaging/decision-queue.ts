@@ -3,6 +3,7 @@ import { localParts } from '../scheduler/schedule.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import type { NoticeButton } from './notifier.js';
+import { recordWithdrawnButton } from './withdrawn-buttons.js';
 
 /**
  * BULLPEN-174: Kevin's decision queue. Questions (and exception notices that need no decision) that arrive while
@@ -480,4 +481,50 @@ export function queueView(db: DatabaseSync, now: Date): QueueView {
     logNew: logCounts(db, now).fresh,
     open: items(db, `state = 'shown' AND ${DECISION_SQL}`).map(shorten),
   };
+}
+
+export const QUEUE_CLEARED_KIND = 'queue_cleared';
+
+export interface QueueClearResult {
+  alreadyCleared: boolean;
+  logsMarkedRead: number;
+  withdrawn: string[];
+  kept: string[];
+}
+
+/** The tickets a question is about, all of them in `settled`. A question about no ticket is never settled here. */
+function isSettledQuestion(item: ItemRow, settled: ReadonlySet<string>): boolean {
+  return item.kind === 'question' && item.tickets.length > 0 && item.tickets.every((ticket) => settled.has(ticket));
+}
+
+function keptLine(item: ItemRow): string {
+  return `${item.kind}: ${item.tickets.length > 0 ? item.tickets.join(', ') : item.text.slice(0, VIEW_TEXT_LIMIT)}`;
+}
+
+/**
+ * The one-time queue clear (coordinator, 24 Dec 2026). It runs once: the log is marked read (nothing deleted), and each
+ * waiting or shown question about settled tickets is withdrawn, with its buttons recorded so an old tap does nothing.
+ * Approvals and questions about other tickets stay open and are listed back. Records what it did in one event.
+ */
+export function clearQueueOnce(host: Pick<QueueHost, 'db' | 'redactor' | 'now'>, settled: ReadonlySet<string>): QueueClearResult {
+  const { db, redactor } = host;
+  const now = host.now();
+  if (db.prepare('SELECT 1 AS hit FROM events WHERE kind = ? LIMIT 1').get(QUEUE_CLEARED_KIND) !== undefined) {
+    return { alreadyCleared: true, logsMarkedRead: 0, withdrawn: [], kept: [] };
+  }
+  const logsMarkedRead = logCounts(db, now).fresh;
+  db.prepare('INSERT OR REPLACE INTO decision_log_read (id, opened_at) VALUES (1, ?)').run(now.toISOString());
+  const withdrawn: string[] = [];
+  const kept: string[] = [];
+  for (const item of items(db, `state IN ('waiting', 'shown') AND ${DECISION_SQL}`)) {
+    if (!isSettledQuestion(item, settled)) {
+      kept.push(keptLine(item));
+      continue;
+    }
+    setState(db, item.id, item.state === 'shown' ? 'withdrawn' : 'dropped');
+    for (const button of item.send.buttons ?? []) recordWithdrawnButton(db, redactor, button.data);
+    withdrawn.push(item.tickets.join(', '));
+  }
+  appendEvent(db, redactor, { actor: 'bullpen', kind: QUEUE_CLEARED_KIND, payload: { at: now.toISOString(), logsMarkedRead, withdrawn, kept } });
+  return { alreadyCleared: false, logsMarkedRead, withdrawn, kept };
 }

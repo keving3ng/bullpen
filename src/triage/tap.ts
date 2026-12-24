@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { WorkbenchError } from '../clients/workbench.js';
+import { isWithdrawnButton } from '../messaging/withdrawn-buttons.js';
 import type { TicketState, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import type { Notifier } from '../messaging/notifier.js';
 import type { TriageTap } from '../messaging/triage-buttons.js';
@@ -197,6 +198,8 @@ async function answerTap(deps: TriageTapDeps, tap: TriageTap): Promise<TapReply 
 
 /** The reply for Kevin, or undefined when the tap names no open question (ignored). */
 export async function handleTriageTap(deps: TriageTapDeps, tap: TriageTap): Promise<string | undefined> {
+  // A button on a question the queue clear withdrew does nothing.
+  if (isWithdrawnButton(deps.db, `triage:${tap.eventId}:${tap.optionIndex}`)) return undefined;
   return (await answerTap(deps, tap))?.text;
 }
 

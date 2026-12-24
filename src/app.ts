@@ -121,6 +121,8 @@ import type { UsageRowSink } from './usage/usage-rows.js';
 import type { ModelWorkload } from './usage/model-calls.js';
 import { perTurnTotals } from './usage/turn-cost.js';
 import { buttonTapText, parseAskTap, recordAskTap } from './messaging/ask-buttons.js';
+import { clearQueueOnce } from './messaging/decision-queue.js';
+import { SETTLED_QUEUE_TICKETS } from './messaging/queue-settled.js';
 import { approveTapReply, createBoardroomAskRunner, loadApproveToken } from './messaging/boardroom-asks.js';
 import { runtimeDigestLine } from './runtime-parts.js';
 import { grantOverrideOnTap } from './usage/override-offers.js';
@@ -350,6 +352,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   syncBlogJob(db, config.blogSchedule);
   syncShadowJudgeJob(db, isShadowOn(config.shadow));
   const redactor = new Redactor();
+  // Coordinator, 24 Dec 2026: the one-time queue clear. It runs once, at the first start after this release; later starts find its event and do nothing.
+  clearQueueOnce({ db, redactor, now: () => new Date() }, SETTLED_QUEUE_TICKETS);
   logLayoutProblems(db, redactor, layoutProblems);
   const transcriptsDir = transcriptsDirFor(config.dataDir);
   prepareTranscripts(db, redactor, transcriptsDir);
