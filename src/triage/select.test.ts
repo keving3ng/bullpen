@@ -71,6 +71,13 @@ test('a needs-spec ticket with unreadable labels is not re-triaged on every run:
   assert.equal(count({ ...parked, labelsUnreadable: undefined }, parkedAt), 1, 'labels readable again: decided on the next run');
 });
 
+test('a ticket Tess already decided is not asked again when its block expires back to ready', () => {
+  const since = TRIAGE_EVERY_TICKET_SINCE;
+  const expired = task('pour-7', 0, { status: 'ready', createdAt: since + 60, labels: ['needs-kevin'] });
+  const triaged = new Set(['POUR-7']);
+  assert.equal(triageCandidates([{ projectId: 'pour', open: [expired] }], triaged, since).length, 0, 'an expired block is not a reason to ask again');
+});
+
 test('gatherOpenTickets lists every Workbench project and reports one that fails without stopping', async () => {
   const listed: string[] = [];
   const listing: TriageListing = {
