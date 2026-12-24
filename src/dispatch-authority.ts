@@ -319,6 +319,25 @@ export function refuseLabelledTicket(ticket: Pick<WorkbenchTicket, 'labels'>): s
   return refuseHumanOnlyTicket(ticket) ?? refuseWorkbenchHold(ticket);
 }
 
+/** The label that stops the ticket, as written on it (lower-cased and trimmed for the match). */
+export function stoppingLabel(ticket: Pick<WorkbenchTicket, 'labels'>): string | undefined {
+  return (ticket.labels ?? []).map((label) => label.trim().toLowerCase()).find((label) =>
+    HUMAN_ONLY_LABELS.includes(label) || hasWorkbenchHoldLabel([label]));
+}
+
+/** One agent-owned wait that Workbench ends itself once the label is gone; Bullpen does not start the ticket before then. */
+export function stoppingBlocker(label: string, reason: string): Record<string, unknown> {
+  return {
+    cause: 'custom',
+    reason,
+    resolution: {
+      owner: 'agent',
+      action: `Bullpen starts this ticket again once the ${label} label is removed`,
+      condition: { kind: 'hold_cleared', label },
+    },
+  };
+}
+
 /** A start approval does not put supervised Workbench work in the unattended queue. */
 export function refuseSupervisedStart(project: ProjectConfig, ticket: WorkbenchTicket): string | undefined {
   return isWorkbenchProject(project) && hasHumanHold(ticket) ? 'Workbench ticket has a human-held label' : undefined;
