@@ -313,6 +313,19 @@ test('a ticket rewritten after a recorded answer stopped its question is asked a
   assert.equal(events(h.db, 'triage').length, 1, 'new text: asked again');
 });
 
+test('BULLPEN-352: the two comments that recorded Kevin\'s answer stop a repeat question', async () => {
+  const bodies = [
+    'Kevin approved option (a) on 24 Dec, in reply to the coordinator\'s list of four safety fixes, with the word "approved". The point he approved: every push to Bullpen\'s main has to go through the checked route, so none can skip it. Built after 25 Dec. This removes asks from Kevin, not adds. Taken off Kevin\'s list. Not built tonight.',
+    'Coordinator reports that Kevin answered in the project chat on 24 Dec at 01:48 UTC with "approved" to the four safety fixes. The point: every push to Bullpen\'s main goes through the checked route. This record is the coordinator\'s report, not Kevin\'s own words. Not marked approved here; the coordinator will confirm it once for the group.',
+  ];
+  for (const body of bodies) {
+    const h = harness({ projects: { pour: [task('POUR-1', 2_000_000_000, { status: 'ready' })] }, comments: { 'POUR-1': [{ actor: 'claude-mac', body }] } });
+    await runTriage(h.deps);
+    assert.equal(events(h.db, 'triage_skipped').length, 1, body);
+    assert.equal(events(h.db, 'triage').length, 0, body);
+  }
+});
+
 test('a comment that negates or conditions Kevin\'s answer keeps the question open', async () => {
   const h = harness({
     projects: { pour: [task('POUR-1', 2_000_000_000, { status: 'ready' })] },

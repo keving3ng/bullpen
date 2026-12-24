@@ -12,12 +12,17 @@ import type { TriageCandidate } from './select.js';
  */
 export const RECORDED_ANSWER_AUTHORS: ReadonlySet<string> = new Set(['claude-mac']);
 const ANSWER_PATTERN = /\bKevin\b[^.\n?]*\b(approved|answered|decided|chose|said)\b/i;
-/** A sentence that negates or conditions the answer keeps the question open. */
+/** A sentence that negates or conditions the answer keeps the question open; the rest of the comment is not read for it. */
 const NOT_AN_ANSWER = /\b(not|no|never|until|unless|if|whether|maybe|pending|waiting)\b|\?/i;
+const SENTENCE_BREAK = /(?<=[.?!])\s+|\n+/;
 const COMMENT_LIMIT = 50;
 
+function isAnswerSentence(sentence: string): boolean {
+  return ANSWER_PATTERN.test(sentence) && !NOT_AN_ANSWER.test(sentence);
+}
+
 export function hasRecordedAnswer(comments: readonly WorkbenchComment[]): boolean {
-  return comments.some((comment) => RECORDED_ANSWER_AUTHORS.has(comment.actor) && ANSWER_PATTERN.test(comment.body) && !NOT_AN_ANSWER.test(comment.body));
+  return comments.some((comment) => RECORDED_ANSWER_AUTHORS.has(comment.actor) && comment.body.split(SENTENCE_BREAK).some(isAnswerSentence));
 }
 
 /**
