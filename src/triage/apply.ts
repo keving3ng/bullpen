@@ -16,6 +16,7 @@ export const READING_LIST_MARKER = 'Reading list (added by triage (Tess); hints 
 const BLOCKER_ACTION = 'Answer the triage question';
 const COMMENT_PREFIX = 'Triage (Tess):';
 const UNDECIDED_CHECK_SECONDS = 7 * 24 * 60 * 60;
+const UNREADABLE_LABELS_CHECK_SECONDS = 60 * 60;
 const OPTION_SEPARATOR = ' / ';
 const VERSION_CONFLICT_STATUS = 409;
 const VERSION_CONFLICT_CODES: readonly string[] = ['stale_version', 'version_required'];
@@ -127,20 +128,16 @@ export function triagePatch(ticket: WorkbenchTaskDetail, decision: TriageDecisio
   if (decision.action === 'ready') {
     return { status: 'ready', blocker: null, ...agentNote(ticket, fields, decision.agentDecision, redact), ...labelsWithoutUndecided(ticket) };
   }
+  // Labels that could not be read are never written back (the patch would drop them), so the ticket is not labelled:
+  // it is rechecked in an hour instead, as the self-check does for unreadable labels (healing/build.ts).
+  if (decision.toKevin === false && ticket.labelsUnreadable === true) {
+    return { status: 'blocked', blocker: unreadableLabelsBlocker(cleanModelText(decision.question, redact)), ...fields };
+  }
   if (decision.toKevin === false) {
     return { status: 'blocked', blocker: undecidedBlocker(cleanModelText(decision.question, redact)), labels: labelsWithUndecided(ticket), ...fields };
   }
   // Kevin's blocker: a question for Kevin, and the provenance gate (a ticket from outside intake).
   return { status: 'blocked', blocker: blockerFor(cleanModelText(decision.question, redact)), ...fields, ...labelsWithoutUndecided(ticket) };
-}
-
-/**
- * Labels that could not be read are never written back (the patch would drop them), so an open point Tess cannot decide
- * cannot be labelled to wait: it goes to Kevin instead, as before.
- */
-function routedForLabels(ticket: WorkbenchTaskDetail, decision: TriageDecision): TriageDecision {
-  if (ticket.labelsUnreadable !== true || decision.action !== 'blocked' || decision.toKevin !== false) return decision;
-  return { ...decision, toKevin: true };
 }
 
 /** Tess's decision on an open point, written into the spec. It is the agent's decision, never Kevin's approval. */
@@ -158,6 +155,16 @@ function labelsWithUndecided(ticket: WorkbenchTaskDetail): string[] {
 /** A ticket that Tess decides or sends to Kevin no longer waits undecided: the label is taken off. */
 function labelsWithoutUndecided(ticket: WorkbenchTaskDetail): Patch {
   return ticket.labels.includes(UNDECIDED_LABEL) ? { labels: ticket.labels.filter((label) => label !== UNDECIDED_LABEL) } : {};
+}
+
+/** Labels could not be read: the ticket is rechecked after an hour, and no label is written. */
+function unreadableLabelsBlocker(question: string): Record<string, unknown> {
+  return {
+    cause: 'verification',
+    reason: `Tess could not choose on an open point, and the ticket's labels could not be read: ${question}`,
+    check_after: Math.floor(Date.now() / 1000) + UNREADABLE_LABELS_CHECK_SECONDS,
+    resolution: { owner: 'agent', action: 'Waits for a short check: the ticket labels could not be read, so Tess decides on the next check' },
+  };
 }
 
 /** Blocked on an open point the agent could not decide: it is listed weekly and waits until the ticket's text changes. */
@@ -191,13 +198,14 @@ function agentComment(decided: AgentDecision | undefined, redact: (text: string)
 }
 
 /** The one comment triage leaves on the ticket. `wasReady`: the ticket was already Ready (BULLPEN-232). */
-export function triageComment(decision: TriageDecision, redact: (text: string) => string, wasReady = false): string {
+export function triageComment(decision: TriageDecision, redact: (text: string) => string, wasReady = false, labelsUnreadable = false): string {
   if (decision.action === 'duplicate') return `${COMMENT_PREFIX} cancelled as a duplicate of ${decision.duplicateOf}. The original is ${decision.duplicateOf}.`;
   if (decision.action === 'ready') return `${COMMENT_PREFIX} first pass done, ${wasReady ? 'left in' : 'moved to'} Ready. ${agentComment(decision.agentDecision, redact)}${notesSentence(decision.fields)}`;
   const options = decision.options.map((option) => cleanModelText(option, redact)).join(OPTION_SEPARATOR);
   if (decision.heldBack !== undefined) {
     return `${COMMENT_PREFIX} decided an open point, but this project's tickets take no triage text, so the decision is not written in. Blocked until the ticket's text changes. Open point: ${cleanModelText(decision.heldBack.question, redact)} Decision: ${cleanModelText(decision.heldBack.option, redact)}. Reason: ${cleanModelText(decision.heldBack.reason, redact)}`;
   }
+  if (decision.toKevin === false && labelsUnreadable) return `${COMMENT_PREFIX} could not choose on an open point; the ticket's labels could not be read, so it is rechecked within the hour: ${cleanModelText(decision.question, redact)} Options: ${options}. ${notesSentence(decision.fields)}`;
   if (decision.toKevin === false) return `${COMMENT_PREFIX} could not choose on an open point, so the ticket is blocked until its text changes: ${cleanModelText(decision.question, redact)} Options: ${options}. ${notesSentence(decision.fields)}`;
   return `${COMMENT_PREFIX} blocked on a question only Kevin can answer: ${cleanModelText(decision.question, redact)} Options: ${options}. ${notesSentence(decision.fields)}`;
 }
@@ -242,7 +250,7 @@ export async function applyDecision(
   decisionAsModeled: TriageDecision,
   redact: (text: string) => string,
 ): Promise<ApplyOutcome> {
-  const decision = routedForLabels(ticket, decisionAsModeled);
+  const decision = decisionAsModeled;
   const patch = triagePatch(ticket, decision, redact);
   const unchanged = isUnchangedReady(ticket, patch);
   let version = ticket.version;
@@ -254,6 +262,6 @@ export async function applyDecision(
       return failureOf(error);
     }
   }
-  const commented = await commentOrFalse(workbench, ticket.id, triageComment(decision, redact, ticket.status === 'ready'));
+  const commented = await commentOrFalse(workbench, ticket.id, triageComment(decision, redact, ticket.status === 'ready', ticket.labelsUnreadable === true));
   return { kind: 'applied', fields: unchanged ? [] : changedFields(patch), commented, version };
 }
