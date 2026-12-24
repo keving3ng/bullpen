@@ -2,6 +2,8 @@ import { z } from 'zod';
 import type { WorkbenchTaskDetail } from '../clients/workbench.js';
 import type { AuthCutover } from '../creator-auth.js';
 import { hasExternalProvenance } from './provenance.js';
+import { orderWithRecommendation } from './recommendation.js';
+import type { Recommendation } from './recommendation.js';
 import { MAX_COMPLEXITY, MIN_COMPLEXITY } from './complexity.js';
 
 /**
@@ -56,6 +58,8 @@ export const SUBMIT_DECISION_SHAPE = {
   to_kevin: z.boolean().optional().describe('For blocked: true only for money, player data, security, access or logins, going public, or product direction. False: you decide it (choice and choice_reason); if you cannot choose, leave choice out. Missing counts as true.'),
   choice: z.number().int().min(0).max(MAX_OPTIONS - 1).optional().describe('For blocked with to_kevin false: the 0-based index of the option you chose'),
   choice_reason: z.string().max(MAX_QUESTION_CHARS).optional().describe('For blocked with to_kevin false: why you chose it, one or two sentences'),
+  recommended: z.number().int().min(0).max(MAX_OPTIONS - 1).optional().describe('For blocked sent to Kevin (to_kevin true or missing): the 0-based index of the option you recommend. Required there: a question without it is not sent.'),
+  recommended_reason: z.string().max(MAX_QUESTION_CHARS).optional().describe('For blocked sent to Kevin: one line saying why you recommend that option'),
   start_here: z.array(z.string().max(MAX_READING_ENTRY_CHARS)).max(MAX_READING_ENTRIES).optional().describe('Only when asked: files and docs the coordinator should read first'),
   skip: z.array(z.string().max(MAX_READING_ENTRY_CHARS)).max(MAX_READING_ENTRIES).optional().describe('Only when asked: generated files, large fixtures and unrelated areas the coordinator need not read'),
   model_selection: z.string().max(MAX_MODEL_SELECTION_CHARS).optional().describe('Optional note on which model should work this; not acted on yet'),
@@ -94,7 +98,7 @@ export const UNDECIDED_ACTION = 'Tess decides when the ticket text changes; the 
 export type TriageDecision =
   | { action: 'ready'; fields: DecisionFields; agentDecision?: AgentDecision }
   /** `provenance` marks the code-written "came from outside" question (provenance.ts), not the model's. toKevin false: the agent's own open point. */
-  | { action: 'blocked'; fields: DecisionFields; question: string; options: string[]; provenance: boolean; toKevin?: boolean; heldBack?: AgentDecision }
+  | { action: 'blocked'; fields: DecisionFields; question: string; options: string[]; provenance: boolean; toKevin?: boolean; heldBack?: AgentDecision; recommended?: Recommendation }
   | { action: 'duplicate'; duplicateOf: string };
 
 /** Category names only: no model text is kept for a rejected decision. */
@@ -199,7 +203,18 @@ function blockedDecision(context: DecisionContext, parsed: ParsedDecision): Deci
   if (question === '' || options.length < MIN_OPTIONS) return { ok: false, reason: 'missing_question' };
   if (isIdeaSignalled(context.ticket) && parsed.changes_what_gets_built !== true) return { ok: true, decision: { action: 'ready', fields: fieldsOf(context, parsed) } };
   if (parsed.to_kevin === false) return agentOpenPoint(context, parsed, question, options);
-  return { ok: true, decision: { action: 'blocked', fields: fieldsOf(context, parsed), question, options, provenance: false, toKevin: true } };
+  return kevinQuestion(context, parsed, question, options);
+}
+
+/** A question for Kevin needs a recommendation; without one it goes back to the agent as an undecided point. */
+function kevinQuestion(context: DecisionContext, parsed: ParsedDecision, question: string, options: string[]): DecisionValidation {
+  const ordered = orderWithRecommendation(options, parsed.recommended, parsed.recommended_reason);
+  if (ordered === undefined) return undecided(context, parsed, question, options);
+  return { ok: true, decision: { action: 'blocked', fields: fieldsOf(context, parsed), question, options: ordered.options, provenance: false, toKevin: true, recommended: ordered.recommended } };
+}
+
+function undecided(context: DecisionContext, parsed: ParsedDecision, question: string, options: string[]): DecisionValidation {
+  return { ok: true, decision: { action: 'blocked', fields: fieldsOf(context, parsed), question, options, provenance: false, toKevin: false } };
 }
 
 /** The agent decides an open point itself when it names an option and a reason; otherwise the ticket waits undecided. */
@@ -210,7 +225,7 @@ function agentOpenPoint(context: DecisionContext, parsed: ParsedDecision, questi
   if (chosen !== undefined && reason !== '') {
     return { ok: true, decision: { action: 'ready', fields: fieldsOf(context, parsed), agentDecision: { question, option: chosen, reason } } };
   }
-  return { ok: true, decision: { action: 'blocked', fields: fieldsOf(context, parsed), question, options, provenance: false, toKevin: false } };
+  return undecided(context, parsed, question, options);
 }
 
 /** Validates the model's raw submission for this ticket. Never throws. */

@@ -483,7 +483,7 @@ test('release fix: without a session only listed event kinds and fields are serv
   }, (db, redactor) => {
     appendEvent(db, redactor, { actor: 'prototype-replies', kind: 'prototype_reply', payload: { prototype: 'gut', text: 'chat-reply' } });
     appendEvent(db, redactor, { actor: 'bullpen', kind: 'answer', payload: { runId: 'r1', text: 'From Leon: chat-steer' } });
-    appendEvent(db, redactor, { actor: 'triage', kind: 'triage', payload: { action: 'blocked', question: 'chat-question', options: ['chat-question'] } });
+    appendEvent(db, redactor, { actor: 'triage', kind: 'triage', payload: { action: 'blocked', question: 'chat-question', recommended: { option: 'chat-question', reason: 'Reason.' }, options: ['chat-question'] } });
     // A kind nobody has listed (a later release's) starts private, and so does an unlisted field.
     db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, 'bullpen', 'brand_new_kind', ?)").run(NOW.toISOString(), '{"text":"chat-novel"}');
     appendEvent(db, redactor, { actor: 'bullpen', kind: 'run_start', payload: { runId: 'r1', words: 'chat-field' } });

@@ -69,8 +69,15 @@ test('duplicate_of must name another open ticket of the same project', () => {
   }
 });
 
+// BULLPEN-430: a question to Kevin without a usable recommendation is not sent; it goes back to Tess as an undecided point.
+test('a question for Kevin with no recommendation goes back to the agent, not to Kevin', () => {
+  const decided = decisionOf(validateDecision({ action: 'blocked', question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'], to_kevin: true }, context()));
+  assert.equal(decided.action, 'blocked');
+  assert.equal(decided.action === 'blocked' ? decided.toKevin : true, false);
+});
+
 test('blocked requires a question and 2-4 options', () => {
-  const ok = decisionOf(validateDecision({ action: 'blocked', question: ' Postgres or SQLite? ', options: ['Postgres', 'SQLite'] }, context()));
+  const ok = decisionOf(validateDecision({ action: 'blocked', question: ' Postgres or SQLite? ', recommended: 0, recommended_reason: 'Reason.', options: ['Postgres', 'SQLite'] }, context()));
   assert.equal(ok.action, 'blocked');
   assert.equal(ok.action === 'blocked' ? ok.provenance : true, false);
   assert.equal(ok.action === 'blocked' ? ok.question : '', 'Postgres or SQLite?');
@@ -107,7 +114,7 @@ test('a ticket with external provenance can be neither a duplicate target nor a 
 });
 
 test('work_type is set only when missing; BULLPEN-230: an idea goes ready as a proposal unless its question changes what gets built', () => {
-  const asked = { action: 'blocked', question: 'Cover phones too?', options: ['Yes', 'No'] };
+  const asked = { action: 'blocked', question: 'Cover phones too?', recommended: 0, recommended_reason: 'Reason.', options: ['Yes', 'No'] };
   const cases: Array<[Partial<WorkbenchTaskDetail>, Record<string, unknown>, string, string | undefined]> = [
     [{ title: 'Idea: a weekly digest of shipped work' }, asked, 'ready', 'proposal'], // the INTAKE-8 shape, blocked before
     [{ labels: ['Idea'] }, asked, 'ready', 'proposal'],

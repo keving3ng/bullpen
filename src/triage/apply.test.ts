@@ -39,7 +39,7 @@ function fakeWorkbench(options: { updateError?: Error; commentError?: Error } = 
 
 const READY: TriageDecision = { action: 'ready', fields: { acceptance: 'Exports a CSV', workType: undefined, addDependsOn: ['POUR-1'] } };
 const BLOCKED: TriageDecision = {
-  action: 'blocked', fields: { acceptance: undefined, workType: 'research', addDependsOn: [], complexity: 4 }, question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'], provenance: false,
+  action: 'blocked', fields: { acceptance: undefined, workType: 'research', addDependsOn: [], complexity: 4 }, question: 'Postgres or SQLite?', recommended: { option: 'Postgres', reason: 'Reason.' }, options: ['Postgres', 'SQLite'], provenance: false,
 };
 const DUPLICATE: TriageDecision = { action: 'duplicate', duplicateOf: 'POUR-1' };
 
@@ -166,7 +166,7 @@ test('an open point Tess decides: ready, with the choice and reason written into
 });
 
 test('an open point Tess cannot decide leaves the ticket text as it is, so the fingerprint it records is the text it reads', async () => {
-  const decision: TriageDecision = { action: 'blocked', fields: { acceptance: 'Exports headers', workType: undefined, addDependsOn: [] }, question: 'Use CSV headers?', options: ['Yes', 'No'], provenance: false, toKevin: false };
+  const decision: TriageDecision = { action: 'blocked', fields: { acceptance: 'Exports headers', workType: undefined, addDependsOn: [] }, question: 'Use CSV headers?', recommended: { option: 'Yes', reason: 'Reason.' }, options: ['Yes', 'No'], provenance: false, toKevin: false };
   const workbench = fakeWorkbench();
   await applyDecision(workbench, task(), decision, IDENTITY);
   const patch = workbench.updates[0]?.patch ?? {};
@@ -175,7 +175,7 @@ test('an open point Tess cannot decide leaves the ticket text as it is, so the f
 });
 
 test('an open point Tess cannot decide on a ticket whose labels are unreadable stays in needs-spec, with no label and no blocker written', async () => {
-  const decision: TriageDecision = { action: 'blocked', fields: { acceptance: undefined, workType: undefined, addDependsOn: [] }, question: 'Use CSV headers?', options: ['Yes', 'No'], provenance: false, toKevin: false };
+  const decision: TriageDecision = { action: 'blocked', fields: { acceptance: undefined, workType: undefined, addDependsOn: [] }, question: 'Use CSV headers?', recommended: { option: 'Yes', reason: 'Reason.' }, options: ['Yes', 'No'], provenance: false, toKevin: false };
   const workbench = fakeWorkbench();
   await applyDecision(workbench, task({ labelsUnreadable: true }), decision, IDENTITY);
   const patch = workbench.updates[0]?.patch ?? {};
@@ -185,7 +185,7 @@ test('an open point Tess cannot decide on a ticket whose labels are unreadable s
 });
 
 test('a decided open point held back on a protected ticket says so in its comment, not that Tess could not choose', async () => {
-  const decision: TriageDecision = { action: 'blocked', fields: { acceptance: undefined, workType: undefined, addDependsOn: [] }, question: 'Use CSV?', options: ['Yes'], provenance: false, toKevin: false, heldBack: { question: 'Use CSV?', option: 'Yes', reason: 'Existing exports have headers.' } };
+  const decision: TriageDecision = { action: 'blocked', fields: { acceptance: undefined, workType: undefined, addDependsOn: [] }, question: 'Use CSV?', recommended: { option: 'Yes', reason: 'Reason.' }, options: ['Yes'], provenance: false, toKevin: false, heldBack: { question: 'Use CSV?', option: 'Yes', reason: 'Existing exports have headers.' } };
   const workbench = fakeWorkbench();
   await applyDecision(workbench, task(), decision, IDENTITY);
   assert.match(workbench.comments[0]?.body ?? '', /decision is not written in/);
@@ -193,7 +193,7 @@ test('a decided open point held back on a protected ticket says so in its commen
 });
 
 test('an open point Tess cannot decide: blocked on the agent with a weekly check, labelled until the text changes; no question to Kevin', () => {
-  const decision: TriageDecision = { action: 'blocked', fields: { acceptance: undefined, workType: undefined, addDependsOn: [] }, question: 'Use CSV headers?', options: ['Yes', 'No'], provenance: false, toKevin: false };
+  const decision: TriageDecision = { action: 'blocked', fields: { acceptance: undefined, workType: undefined, addDependsOn: [] }, question: 'Use CSV headers?', recommended: { option: 'Yes', reason: 'Reason.' }, options: ['Yes', 'No'], provenance: false, toKevin: false };
   const patch = triagePatch(task(), decision, IDENTITY);
   assert.equal(patch['status'], 'blocked');
   assert.deepEqual(patch['labels'], ['triage-undecided']);

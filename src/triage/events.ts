@@ -3,6 +3,8 @@ import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import type { ChangedField } from './apply.js';
 import type { TriageAction, TriageDecision } from './decision.js';
+import { isRecommendation } from './recommendation.js';
+import type { Recommendation } from './recommendation.js';
 
 /**
  * Tess's event log: one `triage` event per triaged ticket (ids, action and the names of the fields changed;
@@ -49,6 +51,8 @@ export interface BlockedQuestion {
   provenance: boolean;
   /** The ticket version right after triage blocked it; undefined for events written before versions were stored. */
   version: number | undefined;
+  /** The option Tess recommends and why; options has it first. */
+  recommended: Recommendation;
 }
 
 /** One of Kevin's answers as Bullpen recorded it on his tap (a `triage_answer` event). */
@@ -76,7 +80,7 @@ export interface TriageRunRecord {
 
 function decisionDetail(decision: TriageDecision): Record<string, unknown> {
   if (decision.action === 'duplicate') return { duplicateOf: decision.duplicateOf };
-  if (decision.action === 'blocked') return { question: decision.question, options: decision.options, provenance: decision.provenance, toKevin: decision.toKevin };
+  if (decision.action === 'blocked') return { question: decision.question, options: decision.options, provenance: decision.provenance, toKevin: decision.toKevin, recommended: decision.recommended };
   return {};
 }
 
@@ -220,10 +224,12 @@ function blockedQuestionOf(id: number, ticket: string, payload: Record<string, u
   const options = payload['options'];
   // A question the agent decides (toKevin false) is never a question to Kevin.
   if (payload['action'] !== 'blocked' || !Array.isArray(options) || payload['toKevin'] === false) return undefined;
+  // A question to Kevin with no recommendation is not sent: it was never a question a person could answer on its own.
+  if (!isRecommendation(payload['recommended'])) return undefined;
   const version = payload['version'];
   return {
     eventId: id, ticket, question: stringOf(payload['question']), options: options.map(String), provenance: payload['provenance'] === true,
-    version: typeof version === 'number' ? version : undefined,
+    version: typeof version === 'number' ? version : undefined, recommended: payload['recommended'],
   };
 }
 

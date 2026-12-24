@@ -37,6 +37,7 @@ import { sentDecision } from './decision-links.js';
 import type { SentDecision } from './decision-links.js';
 import { triageButtons } from './triage-buttons.js';
 import { tessAsksLine } from './triage-lines.js';
+import { recommendedLine } from '../triage/recommendation.js';
 import { STALE_WAIT_DAYS } from '../stale-waits.js';
 import { flowLines } from '../history/flow.js';
 import type { Flow } from '../history/flow.js';
@@ -983,7 +984,7 @@ async function sendTriageQuestions(deps: BriefRunnerDeps, now: Date): Promise<vo
 
 async function sendTriageQuestion(deps: BriefRunnerDeps, question: BlockedQuestion): Promise<void> {
   try {
-    const result = await deps.notifier.notify({ kind: 'question', text: tessAsksLine(question), buttons: triageButtons(question), tickets: [await headingFor(deps, question.ticket)] });
+    const result = await deps.notifier.notify({ kind: 'question', text: `${tessAsksLine(question)}\n${recommendedLine(question.recommended)}`, buttons: triageButtons(question), tickets: [await headingFor(deps, question.ticket)] });
     // Only a question that reached Kevin (or is queued for him) counts as shown; a held or logged one is asked again.
     if (SHOWN_RESULTS.includes(result)) appendEvent(deps.db, deps.redactor, { actor: BRIEF_ACTOR, kind: QUESTION_SHOWN_KIND, ticket: question.ticket, payload: { key: questionKey(question) } });
   } catch (error) {

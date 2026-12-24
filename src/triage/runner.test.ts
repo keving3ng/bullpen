@@ -188,13 +188,13 @@ test('three failed model queries in a row end the run', async () => {
 test('a blocked decision records the question and options for the brief', async () => {
   const h = harness({
     projects: { pour: [task('POUR-1', 1)] },
-    decide: () => ({ submitted: { action: 'blocked', question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'] }, failure: undefined }),
+    decide: () => ({ submitted: { action: 'blocked', question: 'Postgres or SQLite?', recommended: 0, recommended_reason: 'Reason.', options: ['Postgres', 'SQLite'] }, failure: undefined }),
   });
   await runTriage(h.deps);
   assert.equal(h.updates[0]?.patch['status'], 'blocked');
   const { textFingerprint: _blockedText, ...blockedPayload } = events(h.db, 'triage')[0]?.payload ?? {};
   assert.deepEqual(blockedPayload, {
-    ticket: 'POUR-1', project: 'pour', action: 'blocked', fields: ['status', 'blocker'], commented: true, version: 7, question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'], provenance: false, toKevin: true,
+    ticket: 'POUR-1', project: 'pour', action: 'blocked', fields: ['status', 'blocker'], commented: true, version: 7, question: 'Postgres or SQLite?', recommended: { option: 'Postgres', reason: 'Reason.' }, options: ['Postgres', 'SQLite'], provenance: false, toKevin: true,
   });
 });
 
@@ -272,7 +272,7 @@ test('provenance: an unknown creator such as github-sync is blocked, never ready
 test('provenance: a model blocked decision on an untrusted ticket asks the provenance question instead', async () => {
   const h = harness({
     projects: { pour: [task('POUR-1', 1, { createdBy: 'github-sync', externalSource: true })] },
-    decide: () => ({ submitted: { action: 'blocked', question: 'Injected?', options: ['Yes', 'No'] }, failure: undefined }),
+    decide: () => ({ submitted: { action: 'blocked', question: 'Injected?', recommended: 0, recommended_reason: 'Reason.', options: ['Yes', 'No'] }, failure: undefined }),
   });
   await runTriage(h.deps);
   assert.equal(events(h.db, 'triage')[0]?.payload['question'], 'This ticket came from outside (creator github-sync / external source). Add it to the queue, or start it now?');
@@ -495,7 +495,7 @@ test('the latest comments reach the prompt, but a cancel, stop or withdraw reque
   ];
   for (const [body, cancels] of cases) {
     const comments = { 'PRECIPEBOX086C-4': body instanceof Error ? body : [{ actor: 'human', body: 'Older note' }, { actor: 'human', body }] };
-    const decide = (): TriageQueryResult => ({ submitted: { action: 'blocked', question: 'Which layout?', options: ['A', 'B'] }, failure: undefined });
+    const decide = (): TriageQueryResult => ({ submitted: { action: 'blocked', question: 'Which layout?', recommended: 0, recommended_reason: 'Reason.', options: ['A', 'B'] }, failure: undefined });
     const h = harness({ projects: { precipebox086c: [task('PRECIPEBOX086C-4', 1)] }, comments, decide });
     assert.equal((await runTriage(h.deps)).skipped, cancels ? 1 : 0, String(body));
     assert.equal(h.updates.length + h.comments.length + h.prompts.length, cancels ? 0 : 3, `${String(body)}: no question, no write, no query`);

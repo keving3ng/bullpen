@@ -252,7 +252,7 @@ test('the brief counts Tess\'s questions as needing Kevin and leaves out triage 
   insertTriageEvent(db, '2026-11-30T12:00:00Z', 'POUR-1', { action: 'ready' });
   insertTriageEvent(db, '2026-11-30T20:00:00Z', 'POUR-2', { action: 'ready' });
   insertTriageEvent(db, '2026-11-30T21:00:00Z', 'POUR-3', { action: 'duplicate', duplicateOf: 'POUR-2' });
-  insertTriageEvent(db, '2026-11-30T22:00:00Z', 'POUR-4', { action: 'blocked', question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'] });
+  insertTriageEvent(db, '2026-11-30T22:00:00Z', 'POUR-4', { action: 'blocked', question: 'Postgres or SQLite?', recommended: { option: 'Postgres', reason: 'Reason.' }, options: ['Postgres', 'SQLite'] });
   const text = briefDetail({ ...BASE, db });
   const lines = text.split('\n');
   assert.deepEqual(lines.slice(0, 2), ['Morning brief: 1 thing needs you.', '- Answer Tess\'s question about a new ticket; it is sent below.']);
@@ -271,15 +271,15 @@ test('after the brief, each Tess question goes out as its own message with a tap
   const redactor = new Redactor();
   const sent: Array<{ text: string; buttons: unknown }> = [];
   const notifier = createNotifier({ db, redactor, tz: TZ, now: () => BRIEF_NOW, send: async (text, opts) => { sent.push({ text, buttons: opts.buttons }); } });
-  insertTriageEvent(db, '2026-11-30T22:00:00Z', 'POUR-4', { action: 'blocked', question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'], provenance: false });
+  insertTriageEvent(db, '2026-11-30T22:00:00Z', 'POUR-4', { action: 'blocked', question: 'Postgres or SQLite?', recommended: { option: 'Postgres', reason: 'Reason.' }, options: ['Postgres', 'SQLite'], provenance: false });
   const eventId = Number(db.prepare("SELECT id FROM events WHERE kind = 'triage'").get()?.['id']);
   const deps: BriefRunnerDeps = { db, redactor, notifier, tz: TZ, now: () => BRIEF_NOW, readyCount: async () => 1, missingKegTokens: async () => [] };
   assert.equal(await createBriefRunner(deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
   assert.equal(sent.length, 2);
   assert.equal(sent[0]?.buttons, undefined);
   assert.deepEqual(sent[1], {
-    text: 'POUR-4\n\nTess asks (POUR-4): Postgres or SQLite?',
-    buttons: [{ label: 'POUR-4: Postgres', data: `triage:${eventId}:0` }, { label: 'POUR-4: SQLite', data: `triage:${eventId}:1` }],
+    text: 'POUR-4\n\nTess asks (POUR-4): Postgres or SQLite?\nRecommended: Reason.',
+    buttons: [{ label: 'POUR-4: Postgres (recommended)', data: `triage:${eventId}:0` }, { label: 'POUR-4: SQLite', data: `triage:${eventId}:1` }],
   });
 });
 
@@ -288,8 +288,8 @@ test('a ticket with two open questions gets one question to Kevin, and an unchan
   const redactor = new Redactor();
   const sent: string[] = [];
   const notifier = createNotifier({ db, redactor, tz: TZ, now: () => BRIEF_NOW, send: async (text) => { sent.push(text); } });
-  insertTriageEvent(db, '2026-11-30T21:00:00Z', 'POUR-4', { action: 'blocked', question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'], provenance: false });
-  insertTriageEvent(db, '2026-11-30T22:00:00Z', 'POUR-4', { action: 'blocked', question: 'Use Postgres 16?', options: ['Yes', 'No'], provenance: false });
+  insertTriageEvent(db, '2026-11-30T21:00:00Z', 'POUR-4', { action: 'blocked', question: 'Postgres or SQLite?', recommended: { option: 'Postgres', reason: 'Reason.' }, options: ['Postgres', 'SQLite'], provenance: false });
+  insertTriageEvent(db, '2026-11-30T22:00:00Z', 'POUR-4', { action: 'blocked', question: 'Use Postgres 16?', recommended: { option: 'Yes', reason: 'Reason.' }, options: ['Yes', 'No'], provenance: false });
   const deps: BriefRunnerDeps = { db, redactor, notifier, tz: TZ, now: () => BRIEF_NOW, readyCount: async () => 1, missingKegTokens: async () => [] };
   await createBriefRunner(deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW);
   assert.equal(sent.filter((text) => text.includes('Tess asks (POUR-4)')).length, 1, 'one question per ticket: the latest');
@@ -303,7 +303,7 @@ test('a question the agent decides (to_kevin false) is never put to Kevin', asyn
   const redactor = new Redactor();
   const sent: string[] = [];
   const notifier = createNotifier({ db, redactor, tz: TZ, now: () => BRIEF_NOW, send: async (text) => { sent.push(text); } });
-  insertTriageEvent(db, '2026-11-30T22:00:00Z', 'POUR-4', { action: 'blocked', question: 'Use CSV?', options: ['Yes', 'No'], provenance: false, toKevin: false });
+  insertTriageEvent(db, '2026-11-30T22:00:00Z', 'POUR-4', { action: 'blocked', question: 'Use CSV?', recommended: { option: 'Yes', reason: 'Reason.' }, options: ['Yes', 'No'], provenance: false, toKevin: false });
   const deps: BriefRunnerDeps = { db, redactor, notifier, tz: TZ, now: () => BRIEF_NOW, readyCount: async () => 1, missingKegTokens: async () => [] };
   await createBriefRunner(deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW);
   assert.equal(sent.some((text) => text.includes('Tess asks')), false);
@@ -315,7 +315,7 @@ test('a question that was held (not delivered) is not marked shown: the next bri
   const asked: string[] = [];
   const real = createNotifier({ db, redactor, tz: TZ, now: () => BRIEF_NOW, send: async () => undefined });
   const held = { ...real, notify: async (notice: { text: string }) => { asked.push(notice.text); return 'held' as const; } };
-  insertTriageEvent(db, '2026-11-30T22:00:00Z', 'POUR-4', { action: 'blocked', question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'], provenance: false });
+  insertTriageEvent(db, '2026-11-30T22:00:00Z', 'POUR-4', { action: 'blocked', question: 'Postgres or SQLite?', recommended: { option: 'Postgres', reason: 'Reason.' }, options: ['Postgres', 'SQLite'], provenance: false });
   const deps: BriefRunnerDeps = { db, redactor, notifier: held as BriefRunnerDeps['notifier'], tz: TZ, now: () => BRIEF_NOW, readyCount: async () => 1, missingKegTokens: async () => [] };
   await createBriefRunner(deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW);
   const later = new Date(BRIEF_NOW.getTime() + 24 * 60 * 60 * 1000);
@@ -331,7 +331,7 @@ function tessQuestionHarness(): { db: DatabaseSync; sent: string[]; runAt: (now:
   const db = openDatabase(':memory:');
   const redactor = new Redactor();
   const sent: string[] = [];
-  insertTriageEvent(db, '2026-12-01T14:00:00Z', 'POUR-4', { action: 'blocked', question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'], provenance: false });
+  insertTriageEvent(db, '2026-12-01T14:00:00Z', 'POUR-4', { action: 'blocked', question: 'Postgres or SQLite?', recommended: { option: 'Postgres', reason: 'Reason.' }, options: ['Postgres', 'SQLite'], provenance: false });
   const runAt = (now: Date): BriefRunnerDeps => ({
     db, redactor, tz: TZ, now: () => now, readyCount: async () => 1, missingKegTokens: async () => [],
     notifier: createNotifier({ db, redactor, tz: TZ, now: () => now, send: async (text) => { sent.push(text); } }),
@@ -387,7 +387,7 @@ test('LEON-NOTICE-8: after a skipped brief, the next brief covers the missed day
   const insert = h.db.prepare("INSERT INTO events (ts, actor, kind, project, ticket, payload) VALUES (?, 'bullpen', ?, 'pour', 'POUR-9', ?)");
   insert.run('2026-11-30T19:00:00Z', 'run_start', '{}');
   insert.run('2026-11-30T20:00:00Z', 'done', JSON.stringify({ title: 'Missed day work' }));
-  insertTriageEvent(h.db, '2026-11-30T21:00:00Z', 'POUR-5', { action: 'blocked', question: 'Monday question?', options: ['Yes', 'No'], provenance: false });
+  insertTriageEvent(h.db, '2026-11-30T21:00:00Z', 'POUR-5', { action: 'blocked', question: 'Monday question?', recommended: { option: 'Yes', reason: 'Reason.' }, options: ['Yes', 'No'], provenance: false });
   const mondayAsks = (): number => h.sent.filter((text) => text.includes('Monday question?')).length;
   assert.equal(await createBriefRunner(h.runAt(WED_BRIEF_FIRE))(briefJob(TUE_BRIEF_FIRE.toISOString()), WED_BRIEF_FIRE), 'ok');
   assert.equal(latestReport(h.db, 'brief')?.detail.split('Missed day work').length, 2, latestReport(h.db, 'brief')?.detail);

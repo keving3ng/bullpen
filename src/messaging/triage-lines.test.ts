@@ -4,7 +4,7 @@ import type { BlockedQuestion } from '../triage/events.js';
 import { MAX_QUESTION_LINE_LENGTH, tessAsksLine } from './triage-lines.js';
 
 function question(text: string): BlockedQuestion {
-  return { eventId: 7, ticket: 'POUR-9', question: text, options: ['Postgres', 'SQLite'], provenance: false, version: 3 };
+  return { eventId: 7, ticket: 'POUR-9', question: text, options: ['Postgres', 'SQLite'], provenance: false, version: 3, recommended: { option: 'Postgres', reason: 'r' } };
 }
 
 test('a question is flattened to one line, double quotes turned single, and capped', () => {
