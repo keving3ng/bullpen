@@ -350,3 +350,12 @@ test("BULLPEN-432: yesterday's day level does not pace a new day before its firs
 	const [untouched] = withDailyPace(db, [weekly(0.5, nextDay)], new Date(nextDay * 1000), TZ);
 	assert.equal(untouched?.dayStart, undefined);
 });
+
+test("BULLPEN-432: a next-day reading with no reset time keeps the last reset, and still no yesterday's level", () => {
+	const db = openDatabase(":memory:");
+	updateDailyPace(db, [weekly(0.3, START)], TZ);
+	const nextDay = START + 26 * HOUR_S;
+	const [untouched] = withDailyPace(db, [weekly(0.5, nextDay, undefined)], new Date(nextDay * 1000), TZ);
+	assert.equal(untouched?.resetsAt, RESET);
+	assert.equal(untouched?.dayStart, undefined);
+});

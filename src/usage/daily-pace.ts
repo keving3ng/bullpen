@@ -155,7 +155,7 @@ export function withDailyPace(
 	)
 		return readings;
 	// A day's level is only for its own day: until a new reading sets today's level, yesterday's must not pace today.
-	if (state.day !== localDay(now, tz)) return readings;
+	const isToday = state.day === localDay(now, tz);
 	const dayStart: DayStart = {
 		level: state.level,
 		startedAt: state.startedAt,
@@ -167,6 +167,6 @@ export function withDailyPace(
 		const resetsAt = reading.resetsAt ?? lastReset;
 		if (resetsAt === undefined || !sameReset(resetsAt, state.resetsAt))
 			return reading;
-		return { ...reading, resetsAt, dayStart };
+		return isToday ? { ...reading, resetsAt, dayStart } : { ...reading, resetsAt };
 	});
 }
