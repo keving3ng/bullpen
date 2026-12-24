@@ -324,7 +324,7 @@ function weeklyDecision(input: PacerInput, band: Band, readings: WindowReading[]
   const cost = input.predictedCost * WEEK_PER_FIVE_HOUR;
   const over = pacedWindows(readings).find((reading) => reading.utilization + cost > paceCeiling(reading, input.now, input.priority, inSprint(input)));
   if (over === undefined) return undefined;
-  return deny(band, 'weekly_reserve', paceRetryAt(over, over.utilization + cost, input.priority, input.now) ?? over.resetsAt);
+  return deny(band, 'weekly_reserve', paceRetryAt(over, over.utilization + cost, input.priority, input.now, inSprint(input)) ?? over.resetsAt);
 }
 
 /** The hard ceiling near 100%, on both windows: nothing passes it, P0 and Kevin's override included. */

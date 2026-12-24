@@ -6,10 +6,13 @@ import { appendEvent } from './store/events.js';
 import { clearLiveOverride, readLiveOverride, writeLiveOverride } from './store/live-overrides.js';
 import type { LiveOverride, LiveOverrideName } from './store/live-overrides.js';
 import type { Redactor } from './store/redact.js';
+import { withDailyPace } from './usage/daily-pace.js';
 import { clockTime } from './usage/failover.js';
 import { areStartsPaused, isSprintNow } from './usage/live-limits.js';
 import { currentRunCeiling, DEFAULT_RUN_LIMITS } from './usage/pacer.js';
 import type { RunLimits } from './usage/pacer.js';
+import { latestReadings } from './usage/readings.js';
+import { isWeeklyPaceTight } from './usage/weekly-pace.js';
 
 const AUTO = 'auto';
 const SPRINT_PATTERN = /^\/sprint(?: (on|off|auto))?$/;
@@ -52,11 +55,17 @@ function startsStatus(db: DatabaseSync, tz: string): string {
   return `Automatic starts are paused (${origin(pause, tz)}). Your own starts and releases still go; type /resume to lift it.`;
 }
 
+function weeklyPaceStatus(db: DatabaseSync, now: Date): string {
+  if (isSprintNow(db, now)) return ' The daily usage cap is lifted while sprint mode is on; nothing passes 98% of the week.';
+  const readings = withDailyPace(db, latestReadings(db, now), now);
+  return isWeeklyPaceTight(readings, now, false) ? ' The weekly pace holds back P2 and P3 starts now, whatever the run limit.' : '';
+}
+
 function statusReply(db: DatabaseSync, deps: LiveOverrideCommandDeps): string {
   const now = deps.now();
   const sprint = `Sprint mode is ${onOff(isSprintNow(db, now))} (${origin(readLiveOverride(db, 'sprint'), deps.tz)}).`;
   const runLimit = `Run limit is ${currentRunCeiling(db, now, deps.limits)} (${origin(readLiveOverride(db, 'run_limit'), deps.tz)}).`;
-  return `${sprint} ${runLimit} ${startsStatus(db, deps.tz)}`;
+  return `${sprint} ${runLimit} ${startsStatus(db, deps.tz)}${weeklyPaceStatus(db, now)}`;
 }
 
 interface OverrideChange {

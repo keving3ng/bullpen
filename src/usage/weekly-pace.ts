@@ -88,11 +88,12 @@ export function paceRetryAt(
 	usedAfterRun: number,
 	priority: number,
 	now: Date = new Date(),
+	sprint: boolean = isSprint(now),
 ): number | undefined {
 	if (reading.resetsAt === undefined) return undefined;
 	if (reading.dayStart === undefined)
 		return reserveRetryAt(reading, usedAfterRun, priority);
-	if (usedAfterRun <= paceCeiling(reading, now, priority))
+	if (usedAfterRun <= paceCeiling(reading, now, priority, sprint))
 		return nowSeconds(now);
 	const nextDay = Math.max(
 		reading.dayStart.startedAt + SECONDS_PER_DAY,

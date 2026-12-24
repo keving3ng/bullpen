@@ -1075,6 +1075,9 @@ otherwise the reason is `daytime_reserve`.
   with sprint mode on or off; `auto` removes an override, so the dates in the code or those two values apply again. The stale-usage limits still
   apply on top. `/sprint` and `/runlimit` alone show both settings and when each was set. `/sprint until HH:MM` is
   different: it is the five-hour usage target.
+  With the daily cap (BULLPEN-432, see "Weekly pace"): sprint mode on lifts the cap and the reserve line, up to 0.98, and
+  `/sprint off` brings both back at once, also on a coded sprint day. `/runlimit` and `/resume` never pass them. The
+  reply says when the cap is lifted, and when the weekly pace holds back P2 and P3 starts.
 - **Pause automatic starts (BULLPEN-429):** `/pause` holds every new automatic start from the next dispatch (refused with
   `starts_paused`, at the same check as a waiting release's hold); `/resume` lifts it. Kevin's own starts, running tickets
   and releases still go, unlike `/revoke 0`, which stops releases too. It is stored and logged like the live overrides,

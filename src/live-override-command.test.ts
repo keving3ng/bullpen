@@ -128,6 +128,47 @@ test('BULLPEN-428: sprint on drops the weekly reserve in the pacer and in its we
   assert.match(bot.pacer.status().weekly ?? '', /Pace line for P2 and P3 is 98%\. All priorities can start\. Sprint mode is on\.$/);
 });
 
+const HOUR_S = 3_600;
+const CAP_LIFTED = /The daily usage cap is lifted while sprint mode is on; nothing passes 98% of the week\./;
+const CAP_HOLDS = /The weekly pace holds back P2 and P3 starts now, whatever the run limit\./;
+
+function useWeek(bot: Bot, now: Date, dayStart: number, used: number): void {
+  const nowS = now.getTime() / 1000;
+  const resetsAt = nowS + 72 * HOUR_S;
+  for (const [utilization, at] of [[dayStart, nowS - HOUR_S], [used, nowS]] as const) {
+    bot.pacer.observe([{ window: 'seven_day', utilization, resetsAt, status: 'allowed', observedAt: new Date(at * 1000).toISOString(), source: 'coordinator' }]);
+  }
+}
+
+test('BULLPEN-428, BULLPEN-432: the daily cap holds under /runlimit and /resume, /sprint on lifts it, /sprint off brings it back, and each reply says so', async () => {
+  const bot = startBot();
+  useWeek(bot, DAYTIME, 0.1, 0.5);
+  assert.match(await bot.type('/runlimit 10'), CAP_HOLDS);
+  assert.equal(await verdict(bot, 0), 'weekly_reserve', 'a higher run limit does not pass the cap');
+  await bot.type('/pause');
+  assert.match(await bot.type('/resume'), CAP_HOLDS);
+  assert.equal(await verdict(bot, 0), 'weekly_reserve', 'nor does /resume');
+  const on = await bot.type('/sprint on');
+  assert.match(on, CAP_LIFTED);
+  assert.doesNotMatch(on, CAP_HOLDS);
+  assert.equal(await verdict(bot, 0), 'allowed');
+  assert.equal(await verdict(bot, 10), 'concurrency', 'the run limit still applies');
+  const off = await bot.type('/sprint off');
+  assert.match(off, CAP_HOLDS);
+  assert.doesNotMatch(off, CAP_LIFTED);
+  assert.equal(await verdict(bot, 0), 'weekly_reserve');
+});
+
+test('BULLPEN-428, BULLPEN-432: a start the daily cap refuses after /sprint off on a coded sprint day is not retried at once', async () => {
+  const bot = startBot(CODED_SPRINT_DAY);
+  useWeek(bot, CODED_SPRINT_DAY, 0.1, 0.5);
+  await bot.type('/sprint off');
+  const decision = await bot.pacer.admit({ priority: 2, activeRuns: 0 });
+  assert.equal(decision.allow, false);
+  const retryAt = decision.allow ? undefined : decision.retryAt;
+  assert.ok(retryAt !== undefined && retryAt >= CODED_SPRINT_DAY.getTime() / 1000 + HOUR_S, `retry at ${retryAt}`);
+});
+
 test('BULLPEN-428: /runlimit raises and lowers the ceiling at once, with sprint mode on or off', async () => {
   for (const sprint of ['off', 'on']) {
     const bot = startBot();
@@ -181,7 +222,7 @@ test('BULLPEN-428: /sprint auto and /runlimit auto return the pacer and dispatch
   await bot.type('/sprint on');
   await bot.type('/runlimit 5');
   assert.equal(await verdict(bot, 4), 'allowed');
-  assert.equal(await bot.type('/runlimit auto'), 'Sprint mode is on (set by kevin 2026-12-15 12:00). Run limit is 3 (auto). Automatic starts are running.');
+  assert.equal(await bot.type('/runlimit auto'), 'Sprint mode is on (set by kevin 2026-12-15 12:00). Run limit is 3 (auto). Automatic starts are running. The daily usage cap is lifted while sprint mode is on; nothing passes 98% of the week.');
   assert.equal(await verdict(bot, 3), 'concurrency');
   assert.equal(currentRunCeiling(bot.db, DAYTIME, LIMITS), LIMITS.daytime);
   assert.equal(await bot.type('/sprint auto'), 'Sprint mode is off (auto). Run limit is 3 (auto). Automatic starts are running.');
@@ -237,7 +278,7 @@ test('BULLPEN-428: /sprint and /runlimit show the current state and when it was 
   assert.equal(await bot.type('/sprint'), defaults);
   await bot.type('/sprint on');
   await bot.type('/runlimit 5');
-  const changed = 'Sprint mode is on (set by kevin 2026-12-15 12:00). Run limit is 5 (set by kevin 2026-12-15 12:00). Automatic starts are running.';
+  const changed = 'Sprint mode is on (set by kevin 2026-12-15 12:00). Run limit is 5 (set by kevin 2026-12-15 12:00). Automatic starts are running. The daily usage cap is lifted while sprint mode is on; nothing passes 98% of the week.';
   assert.equal(await bot.type('/sprint'), changed);
   assert.equal(await bot.type('/runlimit'), changed);
   assert.deepEqual(bot.leonTexts, []);
