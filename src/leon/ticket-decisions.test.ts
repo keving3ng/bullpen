@@ -218,6 +218,14 @@ test('a typed reply that is exactly an option answers the only open question', a
   assert.match(calls.comments[0]?.[1] ?? '', /answer "Dedicated Unix user"/);
 });
 
+test('BULLPEN (Kevin, 24 Dec 2026): a question is not an approval, typed or in a topic reply, even when it matches the option', () => {
+  const db = openDatabase(':memory:');
+  const askId = storeAsk(db, { question: 'BULLPEN-62: Ship the isolation change?', options: ['Yes', 'No'], resolving: [0] });
+  assert.equal(answerFromTyped(db, 'BULLPEN-62 yes?', NOW), undefined, 'typed yes? is not an answer');
+  assert.equal(answerFromReply(db, askId, 'yes?', NOW)?.resolves ?? false, false, 'a topic yes? never resolves');
+  assert.equal(answerFromTyped(db, 'BULLPEN-62 yes', NOW)?.answer, 'Yes', 'a plain yes still approves');
+});
+
 test('a plain approval maps to the single resolving option; ambiguous or chatty text maps to nothing', () => {
   const db = openDatabase(':memory:');
   storeAsk(db, { question: 'BULLPEN-62: Ship the isolation change?', options: ['Yes', 'No'], resolving: [0] });

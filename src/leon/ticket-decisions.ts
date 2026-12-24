@@ -547,6 +547,8 @@ export function answerFromTyped(db: DatabaseSync, text: string, now: Date): Tick
   // last, so it counts only when it names the ticket. A specific option ("Dedicated Unix user") needs no id.
   const generic = APPROVAL_PATTERN.test(reply) || PLAIN_NO_PATTERN.test(reply);
   if (generic && !found.named) return undefined;
+  // BULLPEN (Kevin, 24 Dec 2026): a question is not an answer. "yes?" approves nothing, even when it matches an option.
+  if (APPROVAL_PATTERN.test(reply) && text.includes('?')) return undefined;
   const index = ask.options.findIndex((option) => normalize(option) === reply);
   if (index >= 0) return optionAnswer(ask, 'typed', ask.options[index] ?? reply, index, ask.resolving.includes(index));
   if (PLAIN_NO_PATTERN.test(reply)) return { ask, source: 'typed', answer: text.trim(), resolves: false };
@@ -577,7 +579,9 @@ export function answerFromReply(db: DatabaseSync, eventId: number, text: string,
   const ask = storedTicketAsk(db, eventId);
   const words = text.trim();
   if (ask === undefined || words === '' || !isOpen(db, ask, now)) return undefined;
-  const index = ask.options.findIndex((option) => normalize(option) === normalize(words));
+  // BULLPEN (Kevin, 24 Dec 2026): a question is not an answer, so "yes?" falls through and approves nothing.
+  const questionOfApproval = words.includes('?') && APPROVAL_PATTERN.test(normalize(withoutTicket(words, ask.ticket)));
+  const index = questionOfApproval ? -1 : ask.options.findIndex((option) => normalize(option) === normalize(words));
   if (index >= 0) return optionAnswer(ask, 'typed', ask.options[index] ?? words, index, ask.resolving.includes(index));
   // BULLPEN-178: a plain close in Kevin's own words ("Skip it, close it") closes even though it reads hold-like.
   const clearYes = !words.includes('?') && APPROVAL_PATTERN.test(normalize(withoutTicket(words, ask.ticket)));
