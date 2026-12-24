@@ -175,7 +175,7 @@ test('job turn origin is job and cannot create direct directive', async () => {
   h.turn.end();
 });
 
-test('prompt runner sends turn with job origin and header; telegram delivery sends a job_report', async () => {
+test('prompt runner sends turn with job origin and header; telegram delivery sends a plain command_reply', async () => {
   const h = harness();
   await call(h, 'create_job', VALID_JOB);
   const job = listJobs(h.db, false)[0];
@@ -195,7 +195,7 @@ test('prompt runner sends turn with job origin and header; telegram delivery sen
   assert.match(text, /daily 08:00/);
   assert.match(text, /only authority/);
   assert.ok(text.endsWith(VALID_JOB.prompt));
-  assert.deepEqual(sent, [{ kind: 'job_report', message: 'prompt_job.reply', text: 'all quiet' }]);
+  assert.deepEqual(sent, [{ kind: 'command_reply', message: 'prompt_job.reply', text: 'all quiet' }]);
 });
 
 test('delivery none sends nothing; empty telegram reply sends nothing', async () => {

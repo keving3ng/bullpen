@@ -2636,6 +2636,9 @@ through the queue (src/messaging/decision-queue.ts, tables `decision_queue` and 
 - By day, with nothing waiting and no queued question open, a question goes out as before and counts as open until
   he taps one of its buttons (or types, for a question without buttons). What comes after waits.
 - Overnight (the 23:00-07:00 band) everything waits, even a single item.
+- BULLPEN (Kevin, 24 Dec 2026): exception notices go to the log, except a stop that holds all dispatch until it recovers
+  (memory, Workbench, GitHub, Keg, the data disk), which rings once. The `/ship` status and scheduled-job replies are
+  plain messages (`command_reply`): they are never queued and never hold a question back.
 - Waiting items are shown by one summary message in his private chat: "5 in decision queue" with a Ready button, and
   "Plus 2 notices" with a Notices button. It is edited in place as the queue changes; when the edit fails or the
   message is past Telegram's 48 h edit window, it is deleted and sent again. Never two.

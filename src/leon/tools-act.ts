@@ -58,7 +58,7 @@ export function buildActTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       const done = await holdStep(deps, input);
       if (typeof done === 'string') return done;
       const eventId = appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'warn', payload: { stage: ACT_STAGE, action: input.action, target: done.target, reason: input.reason } });
-      await deps.notify({ kind: 'job_report', message: 'leon.act_done', text: done.line, buttons: [undoButton(eventId)] });
+      await deps.notify({ kind: 'command_reply', message: 'leon.act_done', text: done.line, buttons: [undoButton(eventId)] });
       return `done and Kevin told, with an Undo button for 24 hours: ${done.target}`;
     },
   );

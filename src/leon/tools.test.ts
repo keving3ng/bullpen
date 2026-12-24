@@ -1759,7 +1759,7 @@ test('BULLPEN-127: a reversible hold is done and announced with Undo, not asked;
   assert.match(done.text, /^done and Kevin told/);
   assert.deepEqual(listActiveHolds(h.db, new Date()).map((held) => [held.ticket, held.setBy]), [['POUR-1', 'leon']]);
   assert.equal(h.notices.length, 1);
-  assert.equal(h.notices[0]?.kind, 'job_report');
+  assert.equal(h.notices[0]?.kind, 'command_reply');
   assert.equal(events(h.db).some((event) => event.kind === 'ask'), false);
   const undo = h.notices[0]?.buttons?.[0];
   assert.equal(undo?.label, 'Undo');

@@ -522,7 +522,7 @@ export class ReleaseJob {
     if (request === undefined) return;
     try {
       const status = this.requestStatus(request);
-      if (status.text !== request.status) await this.deps.notify?.({ kind: 'job_report', message: 'release.now_status', ref: request.ref, replacesRef: request.ref, text: status.text });
+      if (status.text !== request.status) await this.deps.notify?.({ kind: 'command_reply', message: 'release.now_status', ref: request.ref, replacesRef: request.ref, text: status.text });
       if (status.done) endReleaseNow(this.deps.db, request.ref);
       else setReleaseNowStatus(this.deps.db, request.ref, status.text);
     } catch (error) {

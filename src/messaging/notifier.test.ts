@@ -543,12 +543,19 @@ test('an emergency rings overnight with the queue on or off, and a retry resend 
   }
 });
 
+test('BULLPEN (Kevin, 24 Dec 2026): a /ship status or scheduled reply is sent plainly, never queued behind a question', async () => {
+  const t = queueSetup(DAYTIME);
+  await t.ask('Waiting?');
+  assert.equal(await t.notifier.notify({ kind: 'command_reply', message: 'prompt_job.reply', text: 'Daily summary: all green.' }), 'sent');
+  assert.equal(await t.notifier.notify({ kind: 'command_reply', message: 'release.now_status', text: 'Release: starting.' }), 'sent');
+});
+
 test('LEON-LOG-4: only the short named emergency list rings at once, even overnight; any other exception goes to the log', async () => {
-  assert.deepEqual(EMERGENCY_REFS, [DATA_DISK_FULL, KEG_UNREACHABLE]);
+  assert.deepEqual(EMERGENCY_REFS, [DATA_DISK_FULL, KEG_UNREACHABLE, 'healing:gave_up:memory:container', 'healing:gave_up:unreachable:Workbench', 'healing:gave_up:unreachable:GitHub']);
   const cases: [string, string][] = [
     [DATA_DISK_FULL, 'sent'],
     [KEG_UNREACHABLE, 'sent'],
-    ['healing:gave_up:unreachable:GitHub', 'logged'],
+    ['healing:gave_up:unreachable:GitHub', 'sent'],
     ['healing:gave_up:memory:bullpen', 'logged'],
     ['push-health:vball:abc1234', 'logged'],
   ];
