@@ -49,8 +49,14 @@ test('ready: status ready, marked acceptance, dependencies merged with the exist
   assert.equal('priority' in patch, false);
 });
 
-test('blocked: status blocked with a user_input blocker whose user_action is the question; BULLPEN-233: complexity written', () => {
+test('blocked: the ticket goes to needs-spec with no blocker (Kevin is not asked); BULLPEN-233: complexity written', () => {
   assert.deepEqual(triagePatch(task(), BLOCKED, IDENTITY), {
+    status: 'needs_spec', blocker: null, work_type: 'research', complexity: 4,
+  });
+});
+
+test('provenance: a ticket from outside intake keeps Kevin\'s approval blocker; the gate is not loosened', () => {
+  assert.deepEqual(triagePatch(task(), { ...BLOCKED, provenance: true }, IDENTITY), {
     status: 'blocked',
     blocker: { cause: 'user_input', reason: 'Postgres or SQLite?', resolution: { owner: 'user', action: 'Answer the triage question', user_action: 'Postgres or SQLite?' } },
     work_type: 'research', complexity: 4,
@@ -79,7 +85,7 @@ test('applyDecision PATCHes under the listed version, then comments exactly once
 
 test('applyDecision reports the changed field names for each action', async () => {
   assert.deepEqual(await applyDecision(fakeWorkbench(), task(), READY, IDENTITY), { kind: 'applied', fields: ['status', 'acceptance', 'depends_on'], commented: true, version: 5 });
-  assert.deepEqual(await applyDecision(fakeWorkbench(), task(), BLOCKED, IDENTITY), { kind: 'applied', fields: ['status', 'work_type', 'complexity', 'blocker'], commented: true, version: 5 });
+  assert.deepEqual(await applyDecision(fakeWorkbench(), task(), BLOCKED, IDENTITY), { kind: 'applied', fields: ['status', 'work_type', 'complexity'], commented: true, version: 5 });
 });
 
 test('a version conflict skips the ticket and posts no comment', async () => {
@@ -111,7 +117,7 @@ test('the comment says what triage did', () => {
 test('the question and options are flattened to one line; acceptance keeps its lines', () => {
   const decision: TriageDecision = {
     action: 'blocked', fields: { acceptance: '- exports "CSV"\n- has a header', workType: undefined, addDependsOn: [] },
-    question: 'Use\n"Postgres"?', options: ['Postgres\nnow', 'SQLite'], provenance: false,
+    question: 'Use\n"Postgres"?', options: ['Postgres\nnow', 'SQLite'], provenance: true,
   };
   const cleaned = cleanDecision(decision, IDENTITY);
   assert.deepEqual(cleaned.action === 'blocked' ? [cleaned.question, cleaned.options, cleaned.fields.acceptance] : [], [

@@ -124,7 +124,10 @@ export function triagePatch(ticket: WorkbenchTaskDetail, decision: TriageDecisio
   }
   const fields = fieldPatch(ticket, decision.fields, redact);
   if (decision.action === 'ready') return { status: 'ready', blocker: null, ...fields };
-  return { status: 'blocked', blocker: blockerFor(cleanModelText(decision.question, redact)), ...fields };
+  // A question is never put to Kevin: the ticket goes to needs-spec with the open point in the comment. The provenance
+  // gate (a ticket from outside intake) keeps Kevin's approval blocker, since that gate is not loosened.
+  if (decision.provenance) return { status: 'blocked', blocker: blockerFor(cleanModelText(decision.question, redact)), ...fields };
+  return { status: 'needs_spec', blocker: null, ...fields };
 }
 
 function fieldNotes(fields: DecisionFields): string[] {
@@ -147,6 +150,7 @@ export function triageComment(decision: TriageDecision, redact: (text: string) =
   if (decision.action === 'duplicate') return `${COMMENT_PREFIX} cancelled as a duplicate of ${decision.duplicateOf}. The original is ${decision.duplicateOf}.`;
   if (decision.action === 'ready') return `${COMMENT_PREFIX} first pass done, ${wasReady ? 'left in' : 'moved to'} Ready. ${notesSentence(decision.fields)}`;
   const options = decision.options.map((option) => cleanModelText(option, redact)).join(OPTION_SEPARATOR);
+  if (!decision.provenance) return `${COMMENT_PREFIX} left in needs-spec on an open point: ${cleanModelText(decision.question, redact)} Options: ${options}. ${notesSentence(decision.fields)}`;
   return `${COMMENT_PREFIX} blocked on a question only Kevin can answer: ${cleanModelText(decision.question, redact)} Options: ${options}. ${notesSentence(decision.fields)}`;
 }
 

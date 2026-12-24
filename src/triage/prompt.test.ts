@@ -12,7 +12,7 @@ function task(id: string, title: string): WorkbenchTaskDetail {
 
 test('BULLPEN-69: the prompt states what needs_spec means and to ask rather than guess', () => {
   assert.match(TRIAGE_SYSTEM_PROMPT, /needs_spec only when an agent would have to guess what to build or what done looks like/);
-  assert.match(TRIAGE_SYSTEM_PROMPT, /Never guess instead of asking/);
+  assert.match(TRIAGE_SYSTEM_PROMPT, /Never guess. Bullpen does not ask Kevin/);
   assert.match(TRIAGE_SYSTEM_PROMPT, /priority P3, not a status/);
   assert.doesNotMatch(TRIAGE_SYSTEM_PROMPT, /backlog/i);
 });

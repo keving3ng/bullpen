@@ -189,9 +189,9 @@ test('a blocked decision records the question and options for the brief', async 
     decide: () => ({ submitted: { action: 'blocked', question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'] }, failure: undefined }),
   });
   await runTriage(h.deps);
-  assert.equal(h.updates[0]?.patch['status'], 'blocked');
+  assert.equal(h.updates[0]?.patch['status'], 'needs_spec');
   assert.deepEqual(events(h.db, 'triage')[0]?.payload, {
-    ticket: 'POUR-1', project: 'pour', action: 'blocked', fields: ['status', 'blocker'], commented: true, version: 7, question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'], provenance: false,
+    ticket: 'POUR-1', project: 'pour', action: 'blocked', fields: ['status'], commented: true, version: 7, question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'], provenance: false,
   });
 });
 
