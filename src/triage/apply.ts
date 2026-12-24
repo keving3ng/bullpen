@@ -129,7 +129,7 @@ export function triagePatch(ticket: WorkbenchTaskDetail, decision: TriageDecisio
   }
   // Labels that could not be read are never written back (the patch would drop them), and a blocker with no label cannot
   // wait: Workbench would return it to Ready undecided. The ticket stays in needs_spec, which is never dispatched, and
-  // triage looks at it again on each run until its labels can be read.
+  // triage looks at it again once its text changes or its labels can be read.
   if (decision.toKevin === false && ticket.labelsUnreadable === true) {
     return { status: 'needs_spec', blocker: null, ...withoutTextFields(fields) };
   }
@@ -188,6 +188,11 @@ function notesSentence(fields: DecisionFields): string {
   return notes.length === 0 ? 'No fields changed.' : `Also ${notes.join('; ')}.`;
 }
 
+/** The fields an undecided point still writes (work type, complexity, dependencies); text fields are never written, so never announced. */
+function withoutTextNotes(fields: DecisionFields): DecisionFields {
+  return { ...fields, acceptance: undefined, readingList: undefined };
+}
+
 function agentComment(decided: AgentDecision | undefined, redact: (text: string) => string): string {
   if (decided === undefined) return '';
   return `Decided the open point as ${cleanModelText(decided.option, redact)}: ${cleanModelText(decided.reason, redact)} `;
@@ -201,8 +206,8 @@ export function triageComment(decision: TriageDecision, redact: (text: string) =
   if (decision.heldBack !== undefined) {
     return `${COMMENT_PREFIX} decided an open point, but this project's tickets take no triage text, so the decision is not written in. Held until the ticket's text changes, and not dispatched meanwhile. Open point: ${cleanModelText(decision.heldBack.question, redact)} Decision: ${cleanModelText(decision.heldBack.option, redact)}. Reason: ${cleanModelText(decision.heldBack.reason, redact)}`;
   }
-  if (decision.toKevin === false && labelsUnreadable) return `${COMMENT_PREFIX} could not choose on an open point, and the ticket's labels could not be read, so it stays in needs-spec until its text changes or they can be read: ${cleanModelText(decision.question, redact)} Options: ${options}.`;
-  if (decision.toKevin === false) return `${COMMENT_PREFIX} could not choose on an open point, so the ticket is blocked until its text changes: ${cleanModelText(decision.question, redact)} Options: ${options}.`;
+  if (decision.toKevin === false && labelsUnreadable) return `${COMMENT_PREFIX} could not choose on an open point, and the ticket's labels could not be read, so it stays in needs-spec until its text changes or they can be read: ${cleanModelText(decision.question, redact)} Options: ${options}. ${notesSentence(withoutTextNotes(decision.fields))}`;
+  if (decision.toKevin === false) return `${COMMENT_PREFIX} could not choose on an open point, so the ticket is blocked until its text changes: ${cleanModelText(decision.question, redact)} Options: ${options}. ${notesSentence(withoutTextNotes(decision.fields))}`;
   return `${COMMENT_PREFIX} blocked on a question only Kevin can answer: ${cleanModelText(decision.question, redact)} Options: ${options}. ${notesSentence(decision.fields)}`;
 }
 

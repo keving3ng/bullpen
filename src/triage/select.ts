@@ -51,7 +51,7 @@ export async function gatherOpenTickets(workbench: TriageListing): Promise<Gathe
 }
 
 /**
- * A needs_spec ticket is triaged every time it is in needs_spec (Kevin's answers send tickets back there). A Ready
+ * A needs_spec ticket is triaged every time it is in needs_spec (Kevin's answers send tickets back there), except one parked with unreadable labels, which waits for a text change. A Ready
  * ticket is triaged once, and only when it was created since TRIAGE_EVERY_TICKET_SINCE. Other statuses were set by someone working the ticket, and a claimed ticket is being worked.
  */
 /** Blocked on the open point Tess could not decide, and not on Kevin's or anyone else's blocker. */
