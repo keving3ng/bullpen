@@ -18,7 +18,7 @@ const SAYS_NO = /^(?:no|nope|nah)\b/i;
 /** A message that opens by refusing ("don't start BENCH-1", "not yet", "leave that one"). */
 const OPENS_REFUSING = /^(?:please[\s,]+)?(?:no|nope|nah|not|don['’]?t|do not|leave|skip|hold off|👎)(?![\p{L}\p{N}])/iu;
 /** A refusal that goes on to order something ("no, start BENCH-2 instead") is read as his own words. */
-const THEN_ORDERS = /(?:[,;.]\s*|\bbut\s+|\bthen\s+)(?:start|run|do(?!\s+(?:not|nothing)\b)|queue|work on)\b/i;
+const THEN_ORDERS = /(?:[,;.]|\bbut\b|\bthen\b|\band\b)\s*(?:please\s+)?(?:start|run|do(?!\s+(?:not|nothing)\b)|queue|work on|go ahead|add|cancel|close|drop|release|unblock|build|make|create|file)\b/i;
 const REFUSAL: Pick<AnsweredQuestion, 'declined' | 'no'> = { declined: true, no: true };
 /** A verb that acts straight on a ticket ("do BENCH-1", "yes, go with BENCH-1"), not "go ahead" or "do it". */
 const ORDERS_WORK = /^(?:(?:yes|yep|yeah|ok|okay|please)[\s,]+)*(?:do|go with|ship)\s+[A-Z][A-Z0-9]*-\d+(?:\s+(?:now|please))*[.!\s]*$/i;
@@ -72,7 +72,7 @@ function fromTap(db: DatabaseSync, tap: { eventId: number; optionIndex: number }
  * A typed option that no ticket question took: it answers the one question asked since Kevin last spoke that offers it.
  * A stale or ambiguous one allows nothing.
  */
-function fromTypedOption(db: DatabaseSync, text: string): AnsweredQuestion | undefined {
+function fromTypedOption(db: DatabaseSync, text: string, now: Date): AnsweredQuestion | undefined {
   const typed = optionWords(text);
   const matches = latestAskIds(db).flatMap((eventId) => askOptions(db, eventId).filter((option) => optionWords(option) === typed).map((option) => ({ eventId, option })));
   const named = ticketIds(text);
@@ -86,8 +86,9 @@ function fromTypedOption(db: DatabaseSync, text: string): AnsweredQuestion | und
   const [match, other] = about;
   if (match === undefined) {
     // "Not now" refuses whatever it names; a stale "Start now" with no id approves nothing.
+    if (typed === optionWords(NOT_NOW_OPTION)) return { tickets: named.length > 0 ? named : askedTickets(db, [], now), ...REFUSAL };
     const stale = named.length === 0 && OUTSIDE_START_OPTIONS.some((option) => optionWords(option) === typed);
-    return stale || typed === optionWords(NOT_NOW_OPTION) ? { tickets: named, ...REFUSAL } : undefined;
+    return stale ? { tickets: [], ...REFUSAL } : undefined;
   }
   return other === undefined ? fromOption(db, match.eventId, match.option, undefined, named) : { tickets: [], declined: true };
 }
@@ -151,7 +152,7 @@ export function kevinAnswer(db: DatabaseSync, message: { text: string; askTap?: 
   const [ticket, another] = ticketIds(message.text);
   const oneTicket = another === undefined ? ticket : undefined;
   if (oneTicket !== undefined && isStartInstruction(message.text, oneTicket)) return undefined;
-  const option = fromTypedOption(db, message.text);
+  const option = fromTypedOption(db, message.text, now);
   if (option !== undefined) return option;
   const refusal = typedRefusal(db, message.text, now);
   if (refusal !== undefined) return refusal;

@@ -228,6 +228,10 @@ test('BULLPEN-456: a typed yes carries only the question it answers into Leon\'s
     ['no, do not start POUR-9', { tickets: ['POUR-9'], declined: true, no: true }],
     ['please don\'t start POUR-9', { tickets: ['POUR-9'], declined: true, no: true }],
     ['no, start POUR-9', undefined],
+    ['no, cancel POUR-9', undefined],
+    ['don\'t hold POUR-9, release it', undefined],
+    ['skip POUR-8 and start POUR-9', undefined],
+    ['no, build a csv export instead', undefined],
     ['nah', { tickets: ['POUR-1'], declined: true, no: true }],
     ['Not now POUR-50', { tickets: ['POUR-50'], declined: true, no: true }],
     ['not yet', { tickets: ['POUR-1'], declined: true, no: true }],
@@ -249,6 +253,7 @@ test('BULLPEN-456: a question with no ticket field still limits the answer to wh
   const cases: ReadonlyArray<readonly [string, typeof cancel | typeof outside, { text: string; tap?: number; stale?: boolean }, unknown]> = [
     ['typed Not now', outside, { text: 'Not now' }, { tickets: ['POUR-21'], option: 'Not now', declined: true, no: true }],
     ['typed Start now', outside, { text: 'start now.' }, { tickets: ['POUR-21'], option: 'Start now' }],
+    ['typed Not now where it is not offered', { question: 'Start POUR-21?', options: ['Start it', 'Wait'] }, { text: 'Not now' }, { tickets: ['POUR-21'], declined: true, no: true }],
     ['typed Start now after he spoke again', outside, { text: 'Start now', stale: true }, { tickets: [], declined: true, no: true }],
     ['yes to a recommended queue', outside, { text: 'yes POUR-21' }, { tickets: ['POUR-21'], option: 'Add to the queue' }],
     ['no', outside, { text: 'no thanks' }, { tickets: ['POUR-21'], declined: true, no: true }],
