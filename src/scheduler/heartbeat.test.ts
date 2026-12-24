@@ -771,9 +771,9 @@ test('a ticket whose run was stopped or failed in the last 24 h is not auto-star
   assert.deepEqual(doneSpy.calls.map((call) => call.ticket), ['P-1']);
 });
 
-test('BULLPEN-380: a ticket handed back by a usage limit, a requeue or a restart starts again after 10 minutes; a failure waits a day', async () => {
+test('BULLPEN-380, BULLPEN-430: a ticket handed back by a usage limit, a requeue, a restart or /ship now starts again after 10 minutes; a failure waits a day', async () => {
   const cases: Array<[string, number, boolean]> = [
-    ['limit_hit', 15, true], ['requeued', 15, true], ['interrupted', 15, true],
+    ['limit_hit', 15, true], ['requeued', 15, true], ['interrupted', 15, true], ['stopped_for_release', 15, true],
     ['limit_hit', 1, false], ['requeued', 1, false], ['interrupted', 1, false],
     ['failed', 15, false],
   ];
@@ -785,6 +785,7 @@ test('BULLPEN-380: a ticket handed back by a usage limit, a requeue or a restart
     h.world.ready = { pour: [ticket('P-1', 'pour')] };
     await runHeartbeat(h.deps);
     assert.deepEqual(spy.calls.map((call) => call.ticket), starts ? ['P-1'] : [], `${outcome} ${minutesAgo} min ago`);
+    assert.ok(spy.calls.every((call) => call.autonomous), `${outcome}: BULLPEN-426: a retry is automatic, so a waiting release holds it`);
   }
 });
 

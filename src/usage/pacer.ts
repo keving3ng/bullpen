@@ -4,6 +4,7 @@ import type { Band } from '../scheduler/schedule.js';
 import { appendEvent } from '../store/events.js';
 import type { EventKind } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
+import { isSprintNow, liveRunLimits } from './live-limits.js';
 import { effectiveReading, latestReadings, nowSeconds, readingResetAt, recordReadings } from './readings.js';
 import { updateDailyPace, withDailyPace } from './daily-pace.js';
 import type { WindowReading } from './readings.js';
@@ -42,6 +43,7 @@ export interface PacerInput {
   skipConcurrency?: boolean;
   /** BULLPEN-298: the run ceilings; absent: DEFAULT_RUN_LIMITS. */
   limits?: RunLimits;
+  sprint?: boolean;
   /** BULLPEN-259: the runs of the last 7 days (ISO times; no end while running); charged against stale readings only. */
   recentRuns?: RecordedRun[];
 }
@@ -247,8 +249,9 @@ function latestIso(times: (string | undefined)[]): string {
 }
 
 /** BULLPEN-305: the run ceiling in force now, from the stored readings: the sprint maximum in a sprint, else the deadline rule. */
-export function currentRunCeiling(db: DatabaseSync, now: Date, limits: RunLimits = DEFAULT_RUN_LIMITS): number {
-  if (isSprint(now)) return limits.sprint;
+export function currentRunCeiling(db: DatabaseSync, now: Date, configured: RunLimits = DEFAULT_RUN_LIMITS): number {
+  const limits = liveRunLimits(db, configured);
+  if (isSprintNow(db, now)) return limits.sprint;
   const readings = latestReadings(db, now).map((reading) => effectiveReading(reading, now));
   return deadlineRunLimit({ daytime: limits.daytime, cap: limits.sprint, predictedCost: predictedRunCost(db), now, readings });
 }
@@ -273,7 +276,11 @@ export function deadlineRunLimit(input: { daytime: number; cap: number; predicte
   return Math.min(input.cap, Math.max(input.daytime, Math.ceil(runsNeeded / runsThatFit)));
 }
 
-type ConcurrencyInput = Pick<PacerInput, 'activeRuns' | 'now' | 'limits' | 'predictedCost'> & { readings: WindowReading[] };
+type ConcurrencyInput = Pick<PacerInput, 'activeRuns' | 'now' | 'limits' | 'sprint' | 'predictedCost'> & { readings: WindowReading[] };
+
+function inSprint(input: Pick<PacerInput, 'now' | 'sprint'>): boolean {
+  return input.sprint ?? isSprint(input.now);
+}
 
 function concurrencyDecision(input: ConcurrencyInput, band: Band): PacerDecision | undefined {
   if (input.activeRuns < runCapFor(input)) return undefined;
@@ -283,7 +290,7 @@ function concurrencyDecision(input: ConcurrencyInput, band: Band): PacerDecision
 /** The overall run cap in force, across all repos, in every band. */
 function runCapFor(input: ConcurrencyInput): number {
   const limits = input.limits ?? DEFAULT_RUN_LIMITS;
-  if (isSprint(input.now)) return limits.sprint;
+  if (inSprint(input)) return limits.sprint;
   return deadlineRunLimit({ daytime: limits.daytime, cap: limits.sprint, predictedCost: input.predictedCost, now: input.now, readings: input.readings });
 }
 
@@ -291,8 +298,8 @@ function runCapFor(input: ConcurrencyInput): number {
  * A five-hour warning blocks outside a sprint; a weekly warning is left to the weekly pace. Kevin (21 Dec): in a sprint
  * a five-hour warning does not block; only a limit or the 98% ceiling does.
  */
-function warningDecision(band: Band, fiveHour: WindowReading | undefined, now: Date): PacerDecision | undefined {
-  if (isSprint(now)) return undefined;
+function warningDecision(band: Band, fiveHour: WindowReading | undefined, sprint: boolean): PacerDecision | undefined {
+  if (sprint) return undefined;
   return fiveHour?.status === 'allowed_warning' ? deny(band, 'usage_warning', fiveHour.resetsAt) : undefined;
 }
 
@@ -315,9 +322,9 @@ function releaseHeadroomDecision(input: PacerInput, band: Band, fiveHour: Window
 
 function weeklyDecision(input: PacerInput, band: Band, readings: WindowReading[]): PacerDecision | undefined {
   const cost = input.predictedCost * WEEK_PER_FIVE_HOUR;
-  const over = pacedWindows(readings).find((reading) => reading.utilization + cost > paceCeiling(reading, input.now, input.priority));
+  const over = pacedWindows(readings).find((reading) => reading.utilization + cost > paceCeiling(reading, input.now, input.priority, inSprint(input)));
   if (over === undefined) return undefined;
-  return deny(band, 'weekly_reserve', paceRetryAt(over, over.utilization + cost, input.priority, input.now) ?? over.resetsAt);
+  return deny(band, 'weekly_reserve', paceRetryAt(over, over.utilization + cost, input.priority, input.now, inSprint(input)) ?? over.resetsAt);
 }
 
 /** The hard ceiling near 100%, on both windows: nothing passes it, P0 and Kevin's override included. */
@@ -334,7 +341,7 @@ function hardCeilingDecision(input: PacerInput, band: Band, readings: WindowRead
 function fiveHourDecision(input: PacerInput, band: Band, fiveHour: WindowReading | undefined): PacerDecision | undefined {
   const utilization = fiveHour?.utilization ?? 0;
   // A sprint (weekly reset window) runs every five-hour window up to the hard ceiling; the hard ceiling and pauses still apply.
-  const ceiling = isSprint(input.now) ? HARD_CEILING : Math.max(FIVE_HOUR_CEILING[band], input.fiveHourTarget ?? 0);
+  const ceiling = inSprint(input) ? HARD_CEILING : Math.max(FIVE_HOUR_CEILING[band], input.fiveHourTarget ?? 0);
   if (utilization + input.predictedCost <= ceiling) return undefined;
   return deny(band, 'daytime_reserve', fiveHour?.resetsAt);
 }
@@ -343,9 +350,9 @@ function fiveHourDecision(input: PacerInput, band: Band, fiveHour: WindowReading
  * BULLPEN-159: the verdict for a run that does not use the subscription (API credit or OpenRouter): no usage limit
  * applies, but the overall run ceiling does, P0 included, as in `decide`.
  */
-export function decideOffSubscription(input: { now: Date; tz: string; activeRuns: number; priority: number; limits?: RunLimits }): PacerDecision {
+export function decideOffSubscription(input: { now: Date; tz: string; activeRuns: number; priority: number; limits?: RunLimits; sprint?: boolean }): PacerDecision {
   const band = bandAt(input.now, input.tz);
-  return concurrencyDecision({ activeRuns: input.activeRuns, now: input.now, predictedCost: 0, readings: [], limits: input.limits }, band) ?? { allow: true, band };
+  return concurrencyDecision({ activeRuns: input.activeRuns, now: input.now, predictedCost: 0, readings: [], limits: input.limits, sprint: input.sprint }, band) ?? { allow: true, band };
 }
 
 /**
@@ -372,7 +379,7 @@ export function decide(input: PacerInput): PacerDecision {
   if (input.priority === P0_PRIORITY) return { allow: true, band };
   if (input.override === true) return { allow: true, band };
   const weekly = input.skipWeeklyPace === true ? undefined : weeklyDecision(input, band, estimated);
-  const refusal = warningDecision(band, fiveHour, input.now) ?? weekly ?? fiveHourDecision(input, band, fiveHour);
+  const refusal = warningDecision(band, fiveHour, inSprint(input)) ?? weekly ?? fiveHourDecision(input, band, fiveHour);
   return refusal ?? { allow: true, band };
 }
 
@@ -427,7 +434,8 @@ export class Pacer {
       override: input.override === true,
       skipWeeklyPace: input.skipWeeklyPace === true,
       skipConcurrency: input.skipConcurrency === true,
-      ...(this.deps.limits === undefined ? {} : { limits: this.deps.limits }),
+      limits: liveRunLimits(this.deps.db, this.deps.limits ?? DEFAULT_RUN_LIMITS),
+      sprint: isSprintNow(this.deps.db, now),
       ...this.targetInput(now),
     });
     this.lastDecision = this.withRefreshFailure(decision);
@@ -491,7 +499,7 @@ export class Pacer {
     const now = this.deps.now();
     const pause = this.pauseState();
     const windows = withDailyPace(this.deps.db, latestReadings(this.deps.db, now), now);
-    const weekly = weeklyPaceLine(windows, now);
+    const weekly = weeklyPaceLine(windows, now, isSprintNow(this.deps.db, now));
     return {
       ...(weekly === undefined ? {} : { weekly }),
       telemetry: this.telemetry(windows, pause, now),

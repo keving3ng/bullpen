@@ -615,17 +615,66 @@ button tap), asks the release job for a release without waiting for the next 30-
 `release_now` (one row), so it survives the restart its own release causes. While it is open the job looks every
 minute instead of every beat, and:
 - every gate still applies: the retry window, autonomy, Keg's readiness, the pacer, and the wait for
-  running tickets. A running ticket is never stopped; the release starts at the first look after the last one ends;
-- while it waits for running tickets, new automatic starts are held, in a sprint past its drain window too (`holdReason`). Kevin's own starts
-  still go;
+  running tickets. `/ship` never stops a running ticket; the release starts at the first look after the last one ends;
+- while it waits for running tickets, new automatic starts are held (`holdReason`). Kevin's own starts still go;
 - the release itself is unchanged: `npm run self-deploy` with its tests, reviewer and Keg's gated self-deploy and
   backup. Keg's protected-release tap is asked for as before, in its own message;
 - one status message (ref `release:now:<ms>`) is edited in place as the state changes: what it waits for, that it is
   releasing, that Keg has it, and that it is live (or why it is not). The request ends then, or once it is
   `RELEASE_WAIT_LIMIT_MS` old and the release's own wait has ended too (the hold lifts and the message names the runs
   still going), or a day after Keg accepted the release.
-Stopping running tickets to release sooner is not offered: a coordinator stopped mid-push could leave a half-finished
-change, and the release job never interrupts a run.
+
+**`/ship now` (BULLPEN-430)** is the urgent form, under the same owner rule. It opens the same request, or upgrades an open
+one, and offers to stop the active runs instead of waiting for them (`src/release/urgent-stop.ts`):
+- it first lists the active runs and stops nothing. Kevin confirms by sending a line the list ends with, each one plain
+  command to copy: `/ship confirm run-<full run id> ...` with the safe runs, then the same with the runs not known to be
+  safe added. Only the lines that apply are shown, and none when no run can be stopped. Ids can be left out of a line.
+  Until then the request waits like `/ship`. Only listed runs named in that line are stopped: one that started later
+  runs on, and the release waits for it. `/ship now` typed again makes a new list and voids the old one;
+- the list is sent, and runs are stopped, only when the release could start at once: main has something to ship that
+  names a trusted ticket, no gate above holds it and the reviewer has a Claude credential;
+- a stopped run ends as `stopped_for_release`: unpushed commits and uncommitted changes are kept on
+  `bullpen-saved/<ticket>-<run>` (or in its work dir, when they cannot be saved there), the ticket goes back to Ready
+  with a note, and it is neither a failure nor one of the day's or a prototype's automatic starts. The queue may start
+  it again 10 minutes later;
+- a run counts as safe to stop only between commands, or while its command is exactly a plain file read, a plain git
+  read, or `npm test`, `npm run test`, `npm run lint` or `npm run build` whose script in the checkout's `package.json`
+  runs only known check tools in a known form (`tsc -p <path>`, `eslint .`, `vitest run`, `node --test` and the like;
+  `CHECK_TOOL` in `src/coordinator/run-commands.ts`), unless it is the project's own deploy command.
+  Any other command makes it "not known to be safe": the list shows the run with a warning and up to three of those
+  commands, says how much it left out, and names the run only in the second line. Kevin stops it only by sending its id,
+  and only for the commands listed then; if it has since started another one, it is stopped once that ends;
+- a Claude Code tool other than `Bash` counts as a command, unless it is known to start none (`COMMANDLESS_TOOL_NAMES` in
+  `src/coordinator/stream.ts`); one that takes a command, such as `Monitor`, counts as in the background;
+- a command in the background or handed to a tool that detaches it (`nohup`, `tmux`, `docker` and the like), a sourced
+  file, a package script Bullpen cannot find (also after a `cd`), and any command it cannot read exactly keep the run
+  "not known to be safe" after they end, until the run itself ends. It reads only plain words, whole quoted words, and
+  `;`, `&`, `|` and `>`: brackets, variables, backslashes, wildcards, shell keywords, `ssh`, `eval` and text given to a
+  shell count as unread, and so does a commit message passed through `$(cat <<EOF ...)`;
+- a run that has started a recognised deploy or database change (any `psql`, `sqlite3` or migration command), pushed to
+  main or set its pull request to merge, or whose finished work is being delivered, is never offered, also after that
+  command returned. A push in PR mode is left to end first. A package script is judged by the command behind it, and any
+  other script by its name and arguments (`deploy`, `publish`, `rollback`, `release`, `migrat`). A command that Claude
+  Code moved to the background still counts as running. A deploy behind another name (`./ship.sh`) is not recognised: it
+  shows as "not known to be safe" while its command runs, and not after;
+- once its release was tried, or Bullpen restarted, the request waits like `/ship` and an old list can no longer be
+  confirmed;
+- the release is the ordinary one: tests, the reviewer, Keg's checks, its backup and its tap.
+
+Known limits of that check. In the first five, the run shows as "not known to be safe" while the command runs, and as
+safe to stop once it returned:
+- a deploy or migration through a tool that is not on the list is not recognised: `firebase deploy`, `turbo run deploy`,
+  `go run ./cmd/migrate up`;
+- a wrapper that is not on the list can hide a script: `dotenv ./deploy.sh`, `doppler run -- ./deploy.sh`;
+- a package runner named by its path can hide a script: `/root/.local/bin/uv run ./deploy.sh`;
+- what a script file contains is not read. Text echoed into a script counts only when its own words name a recognised
+  deploy or migration; a script written any other way, then run, is judged by its name and arguments alone;
+- the lifecycle scripts of `npm install` and `npm ci` are not read, such as `prisma migrate deploy` in `postinstall`;
+- a command that only mentions a database tool by name (`cd prisma`, `git add prisma`) makes its run impossible to stop
+  until the run itself ends;
+- work left running after its command returned is noticed only for `&`, a command Claude Code moved to the background,
+  and the detaching tools the check knows (`DETACHERS` in `src/coordinator/shell-words.ts`: `tmux`, `nohup`, `setsid`,
+  `at` and similar).
 
 ### What a release tells Kevin (BULLPEN-208)
 
@@ -700,13 +749,14 @@ the last 30 days; 0 needed your approval (0%, within the 1% target).`; over the 
 
 **Waiting for runs (BULLPEN-191).** The restart a release ends in interrupts every run, so a release never starts or
 submits over an active one, of any project. A ready release waits (`release_waiting` event) and automatic starts are
-refused with `release_waiting` until it is done; Kevin's own starts still go, and the release waits for them too. A
-coordinator is stopped after 2 h (all its attempts together) and Bullpen's own steps after it (push, deploy wait, live
-check) normally fit in another hour, so the active runs end within one wait. A wait that reaches 3 h (a stuck run,
-Kevin's back-to-back starts, GitHub or Keg unreachable) logs `release_wait_limit` with the runs still active, and
-automatic starts go again for one heartbeat before the next wait begins. Once the runs have ended, a release that gets
-no Claude credential stops holding. A run Kevin starts after Keg accepted the release is the one case still
-interrupted: the restart is Keg's from then on.
+refused with `release_waiting` until it is done, in a sprint too (BULLPEN-426); Kevin's own starts still go, and the
+release waits for them too. A coordinator is stopped after 2 h (all its attempts together) and Bullpen's own steps after
+it (push, deploy wait, live check) normally fit in another hour, so the active runs end within one wait. A wait that
+reaches 3 h (a stuck run, Kevin's back-to-back starts, GitHub or Keg unreachable) logs `release_wait_limit` with the
+runs still active, and automatic starts go again for one heartbeat before the next wait begins. Once the runs have
+ended, a release that gets no Claude credential stops holding. A refused release stops holding at once too, unless
+`retryInFlight` says its retry is in flight (the retry is BULLPEN-424; until it is wired in, nothing is). A run Kevin
+starts after Keg accepted the release is the one case still interrupted: the restart is Keg's from then on.
 
 ## Independent live check (BULLPEN-90, Factory 1)
 
@@ -923,6 +973,9 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
     with the exact syntax, and Leon never sees it.
   - `/urgent <id>` and `/urgent <id> off` are handled the same way (see "Usage failover chain").
   - `/apicredit on|off` and `/openrouter on|off|on <N>h` are handled the same way (see "Usage failover chain").
+  - `/sprint on|off|auto`, `/runlimit <N>|auto` and their status forms `/sprint` and `/runlimit` count only as Kevin's own typed
+    message, like `/ship`: voice, forwards and button taps change nothing (see "Live overrides").
+  - `/pause` and `/resume` pause and resume automatic starts, under the same rule (see "Live overrides").
   - `/publish <id>` is handled the same way (see "Leon's blog"): it approves blog draft #id and,
     when publishing is configured, publishes it. A near miss gets `Use exactly /publish <id>, for example /publish 3.`
   - `/triage on` and `/triage off` are handled the same way (see "Triage (Tess)"). A near
@@ -1014,25 +1067,43 @@ otherwise the reason is `daytime_reserve`.
   (see below). The ceiling is about ticket runs: the release job may start beside three running tickets, so an
   update never waits on them.
 
+- **Live overrides (BULLPEN-428):** Kevin's `/sprint on|off|auto` and `/runlimit <N>|auto` (N: a whole number from 1 to 16) apply from
+  the next dispatch or pacer decision, with no release. They are stored in `live_overrides`, so they survive a restart,
+  and each change appends an `answer` event with the old and new value in the same database transaction: no log, no change. A sprint override replaces the sprint dates in
+  the code. It does not change how a waiting release holds automatic starts (see "Waiting for runs"). A run limit override replaces both `BULLPEN_DAYTIME_MAX_RUNS` and `BULLPEN_SPRINT_MAX_RUNS`, so it holds
+  with sprint mode on or off; `auto` removes an override, so the dates in the code or those two values apply again. The stale-usage limits still
+  apply on top. `/sprint` and `/runlimit` alone show both settings and when each was set. `/sprint until HH:MM` is
+  different: it is the five-hour usage target.
+  With the daily cap (BULLPEN-432, see "Weekly pace"): sprint mode on lifts the cap and the reserve line, up to 0.98, and
+  `/sprint off` brings both back at once, also on a coded sprint day. `/runlimit` and `/resume` never pass them. The
+  reply says when the cap is lifted, and when the weekly pace holds back P2 and P3 starts.
+- **Pause automatic starts (BULLPEN-429):** `/pause` holds every new automatic start from the next dispatch (refused with
+  `starts_paused`, at the same check as a waiting release's hold); `/resume` lifts it. Kevin's own starts, running tickets
+  and releases still go, unlike `/revoke 0`, which stops releases too. It is stored and logged like the live overrides,
+  survives a restart and has no end time; `/sprint` and `/runlimit` alone show whether automatic starts are paused.
 - **Predicted run cost:** the median `runs.usage_delta` of the last 10 runs that recorded one,
   or 0.10 when none has. `usage_delta` is the run's last five-hour reading minus its first.
   It is NULL when the run reported none, or when the delta is negative because the window
   reset mid-run.
-- **Weekly pace** (`src/usage/weekly-pace.ts`): for `seven_day` and `seven_day_opus`, a run starts only
-  while `used + run cost + reserve per day × days to reset <= 0.95` (reason `weekly_reserve`).
-  Run cost is the predicted five-hour cost × 0.1 (a full five-hour window is about a tenth of a week).
-  The reserve per day is 0.10 for P2/P3 and 0.05 for P1, so P1 keeps starting after P2/P3 stop.
-  `retryAt` is when the pace line catches up, at the latest the reset. A weekly reading with no reset
-  time keeps a fixed 0.80 ceiling for the 30 min it counts, then reads as reset. `seven_day_sonnet` is paced only while the API warns about it.
+- **Weekly pace** (`src/usage/weekly-pace.ts`, `src/usage/daily-pace.ts`): for `seven_day` and `seven_day_opus`, a run starts
+  only while `used + run cost` is at or below the run's ceiling (reason `weekly_reserve`). Run cost is the predicted
+  five-hour cost × 0.1 (a full five-hour window is about a tenth of a week).
+  The ceiling is the lower of two limits:
+  - **Daily cap** (`seven_day` only; `seven_day_opus` has just the reserve line): the day's level plus an even share of what is left up to 0.98, spread over the days until the reset.
+    The day's level is the first weekly reading of the local day, or the reading that confirms a refill. P1 may use one
+    more share. Nothing passes 0.98.
+  - **Reserve line:** `0.98 − reserve per day × days to reset`, where the reserve is 0.10 for P2/P3 and 0.05 for P1.
+    This keeps room for Kevin's own use.
+  A `seven_day` reading with no reset time uses the last known reset while that reset is still in the future. With no
+  known reset, and for `seven_day_opus` with no reset time, a fixed 0.80 ceiling applies.
+  For `seven_day`, `retryAt` is 24 hours after the reading that set the day's level (at least an hour from now), or the
+  time the reserve line admits the run if that is later, and never later than the reset. For `seven_day_opus` it is the
+  time the reserve line admits the run.
+  Releases skip the weekly pace (`skipWeeklyPace`), so the daily cap does not hold them back.
 
-  | Time to reset | P2/P3 start up to | P1 starts up to |
-  |---|---|---|
-  | 5 days | 45% | 70% |
-  | 2 days | 75% | 85% |
-  | 17 hours | 88% | 91% |
-
-- **Usage sprint (BULLPEN-81):** from 2026-12-08 01:00 to 2026-12-11 00:00 Toronto the reserve per day is
-  zero, so P1 to P3 start up to 95% of the week. It ends by itself. Every other limit still applies.
+- **Usage sprint (BULLPEN-81):** from 2026-12-08 01:00 to 2026-12-11 00:00 Toronto sprint mode lifts
+  both weekly limits, the daily cap and the reserve line, so P1 to P3 start up to 98% of the week. It ends by itself.
+  The run limit still applies: `BULLPEN_SPRINT_MAX_RUNS`, or Kevin's `/runlimit`.
 - **Hard ceiling:** nothing starts when use plus run cost would pass 0.98 on the weekly or five-hour
   window, P0 and Kevin's override included.
 - **Sprint, Dec 8 to Dec 11 Toronto (BULLPEN-81; the Dec 22 to Dec 25 window was ended on 24 Dec 2026, Kevin's decision):** each five-hour block is used to the
@@ -2540,7 +2611,7 @@ On:
 
 ### Five-hour usage target (BULLPEN-146)
 
-Sprint mode (BULLPEN-81) only relaxes the weekly pace line. The five-hour window still has a per-band ceiling (daytime 50%, morning 70%, overnight 90%), which is why starts were refused with `daytime_reserve` during sprint mode at 61% used. `BULLPEN_USAGE_TARGET=on` (exactly `on`) gives Leon `set_usage_target`, which takes no input: it reads the percent and the end time from Kevin's own typed message this turn (not a button tap, not voice, no negation), which must say "usage target", a percent and "until HH:MM" local time, for example "set a usage target of 90% until 17:00". The target (50-98%) replaces the band ceiling until that time, then normal pacing returns on its own. The hard ceiling (98%), pauses and the stale-usage rule still apply, so 99% is capped at 98%. `usage_status` shows `fiveHourTarget`. Off by default; turn on in bullpen's `env` in jonas-config's `catalog.json`.
+Outside sprint mode the five-hour window has a per-band ceiling (daytime 50%, morning 70%, overnight 90%); past it, starts are refused with `daytime_reserve`. Sprint mode (BULLPEN-81) lifts these ceilings to 98% and ignores a five-hour usage warning, as well as lifting the weekly pace. `BULLPEN_USAGE_TARGET=on` (exactly `on`) gives Leon `set_usage_target`, which takes no input: it reads the percent and the end time from Kevin's own typed message this turn (not a button tap, not voice, no negation), which must say "usage target", a percent and "until HH:MM" local time, for example "set a usage target of 90% until 17:00". The target (50-98%) replaces the band ceiling until that time, then normal pacing returns on its own. The hard ceiling (98%), pauses and the stale-usage rule still apply, so 99% is capped at 98%. `usage_status` shows `fiveHourTarget`. Off by default; turn on in bullpen's `env` in jonas-config's `catalog.json`.
 
 ### Setup timing (BULLPEN-94)
 

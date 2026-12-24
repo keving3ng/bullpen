@@ -29,7 +29,8 @@ test('runs that ended claim_failed or setup_failed never count toward the cap', 
   const db = openDatabase(':memory:');
   for (let i = 0; i < 6; i += 1) autoRun(db, `claim-${i}`, { outcome: 'claim_failed' });
   for (let i = 0; i < 6; i += 1) autoRun(db, `setup-${i}`, { outcome: 'setup_failed' });
-  assert.equal(isAutoDispatchCapped(db, TICKET, NOW, undefined), false);
+  for (let i = 0; i < 6; i += 1) autoRun(db, `ship-${i}`, { outcome: 'stopped_for_release' });
+  assert.equal(isAutoDispatchCapped(db, TICKET, NOW, undefined), false, 'BULLPEN-430: nor does a run /ship now stopped');
   // Started runs still count, alongside the failures.
   for (let i = 1; i < AUTO_DISPATCH_CAP; i += 1) autoRun(db, `blocked-${i}`, { outcome: 'blocked' });
   assert.equal(isAutoDispatchCapped(db, TICKET, NOW, undefined), false);

@@ -20,6 +20,12 @@ export interface RateLimitSignal {
   raw: unknown;
 }
 
+export interface StartedCommand {
+  id: string | undefined;
+  command: string;
+  background: boolean;
+}
+
 export interface ParsedLine {
   events: ParsedEvent[];
   rateLimit?: RateLimitSignal;
@@ -37,8 +43,10 @@ export interface ParsedLine {
   subagentIds: string[];
   /** tool_use ids that received a tool_result on this line. */
   toolResultIds: string[];
+  backgroundedIds: string[];
   /** BULLPEN-307: files an Edit, MultiEdit, Write or NotebookEdit tool_use on this line changes. */
   editedPaths: string[];
+  startedCommands: StartedCommand[];
 }
 
 /** BULLPEN-219: a result line's token totals for the whole claude process, and the models it used. */
@@ -115,6 +123,17 @@ function bashEvents(command: string, commands: RunCommands | undefined): ParsedE
 /** BULLPEN-307: the claude tools that change a file named in their input. */
 const EDIT_TOOL_NAMES: readonly string[] = ['Edit', 'MultiEdit', 'Write', 'NotebookEdit'];
 
+/** BULLPEN-430: the claude tools that start no command. Any other tool counts as one, so a run is not stopped inside it. */
+const COMMANDLESS_TOOL_NAMES: readonly string[] = [...EDIT_TOOL_NAMES, 'Read', 'NotebookRead', 'Glob', 'Grep', 'LS', 'LSP', 'TodoWrite', 'TaskCreate', 'TaskUpdate', 'TaskGet', 'TaskList', 'WebFetch', 'WebSearch', 'ToolSearch', 'BashOutput', 'TaskOutput'];
+
+function startedCommandOf(name: string, block: JsonObject): StartedCommand | undefined {
+  if (COMMANDLESS_TOOL_NAMES.includes(name)) return undefined;
+  const input = isObject(block['input']) ? block['input'] : {};
+  const command = asString(input['command']);
+  const runsApart = command !== undefined && name !== 'Bash';
+  return { id: asString(block['id']), command: command ?? name, background: runsApart || input['run_in_background'] === true };
+}
+
 function toolUseEvents(block: JsonObject, commands: RunCommands | undefined, parsed: ParsedLine): void {
   const name = asString(block['name']) ?? 'unknown';
   if (SUBAGENT_TOOL_NAMES.includes(name)) {
@@ -126,6 +145,8 @@ function toolUseEvents(block: JsonObject, commands: RunCommands | undefined, par
   const input = block['input'];
   const edited = EDIT_TOOL_NAMES.includes(name) && isObject(input) ? asString(input['file_path']) ?? asString(input['notebook_path']) : undefined;
   if (edited !== undefined) parsed.editedPaths.push(edited);
+  const started = startedCommandOf(name, block);
+  if (started !== undefined) parsed.startedCommands.push(started);
   const command = name === 'Bash' && isObject(input) ? asString(input['command']) : undefined;
   if (command === undefined) {
     parsed.events.push({ kind: 'tool_use', payload: { name } });
@@ -170,10 +191,20 @@ function parseAssistant(line: JsonObject, commands: RunCommands | undefined, par
   }
 }
 
+const MOVED_TO_BACKGROUND = /\b(?:moved to|running in) the background\b|\brunning in background\b/;
+
+function wasMovedToBackground(line: JsonObject, block: JsonObject): boolean {
+  const result = line['tool_use_result'];
+  if (isObject(result) && result['backgroundTaskId'] !== undefined) return true;
+  return MOVED_TO_BACKGROUND.test(JSON.stringify(block['content'] ?? ''));
+}
+
 function parseUser(line: JsonObject, parsed: ParsedLine): void {
   for (const block of contentBlocks(line)) {
     const id = asString(block['tool_use_id']);
-    if (block['type'] === 'tool_result' && id !== undefined) parsed.toolResultIds.push(id);
+    if (block['type'] !== 'tool_result' || id === undefined) continue;
+    parsed.toolResultIds.push(id);
+    if (wasMovedToBackground(line, block)) parsed.backgroundedIds.push(id);
   }
 }
 
@@ -254,7 +285,7 @@ function parseResult(line: JsonObject, parsed: ParsedLine): void {
 }
 
 export function parseStreamLine(line: string, commands?: RunCommands): ParsedLine {
-  const parsed: ParsedLine = { events: [], subagentIds: [], toolResultIds: [], editedPaths: [] };
+  const parsed: ParsedLine = { events: [], subagentIds: [], toolResultIds: [], backgroundedIds: [], editedPaths: [], startedCommands: [] };
   let value: unknown;
   try {
     value = JSON.parse(line);

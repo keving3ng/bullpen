@@ -15,6 +15,7 @@ import type { LeonToolDeps } from '../leon/tool-kit.js';
 import { recordTicketSummary } from '../store/ticket-summaries.js';
 import type { Job } from '../store/jobs.js';
 import { openDatabase } from '../store/db.js';
+import { writeLiveOverride } from '../store/live-overrides.js';
 import { listEvents } from '../store/events.js';
 import { placeHold } from '../holds.js';
 import { Redactor } from '../store/redact.js';
@@ -56,6 +57,14 @@ function reading(window: WindowReading['window'], utilization: number, resetsAt?
 const READINGS = [reading('five_hour', 0.34, RESETS_AT), reading('seven_day', 0.41)];
 
 const BASE = { since: BRIEF_SINCE, now: BRIEF_NOW, tz: TZ, readings: READINGS, readyCount: 9, held: [], openQuestions: 0, missingKegTokens: [] };
+
+test('BULLPEN-428: the brief judges the weekly pace by the live sprint override', () => {
+  const db = openDatabase(':memory:');
+  const readings = [reading('seven_day', 0.8, BRIEF_NOW.getTime() / 1000 + 5 * 24 * 3600)];
+  assert.match(briefDetail({ ...BASE, db, readings }), /Pace line for P2 and P3 is 48%/);
+  writeLiveOverride(db, 'sprint', { value: 1, setBy: 'kevin', setAt: BRIEF_NOW });
+  assert.doesNotMatch(briefDetail({ ...BASE, db, readings }), /Pace line/);
+});
 
 test('golden brief from fixture: needs first, then work done, then what is stuck', () => {
   const text = briefDetail({ ...BASE, db: seededDb(), openQuestions: 1 });

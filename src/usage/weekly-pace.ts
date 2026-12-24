@@ -72,9 +72,10 @@ export function paceCeiling(
 	reading: WindowReading,
 	now: Date,
 	priority: number,
+	sprint: boolean = isSprint(now),
 ): number {
 	if (reading.resetsAt === undefined) return UNPACED_CEILING;
-	if (isSprint(now)) return PACE_TARGET;
+	if (sprint) return PACE_TARGET;
 	const reserveLimit =
 		PACE_TARGET - reservePerDay(priority) * daysLeft(reading.resetsAt, now);
 	if (reading.dayStart === undefined) return reserveLimit;
@@ -87,11 +88,12 @@ export function paceRetryAt(
 	usedAfterRun: number,
 	priority: number,
 	now: Date = new Date(),
+	sprint: boolean = isSprint(now),
 ): number | undefined {
 	if (reading.resetsAt === undefined) return undefined;
 	if (reading.dayStart === undefined)
 		return reserveRetryAt(reading, usedAfterRun, priority);
-	if (usedAfterRun <= paceCeiling(reading, now, priority))
+	if (usedAfterRun <= paceCeiling(reading, now, priority, sprint))
 		return nowSeconds(now);
 	const nextDay = Math.max(
 		reading.dayStart.startedAt + SECONDS_PER_DAY,
@@ -129,12 +131,12 @@ function timeLeft(resetsAt: number, now: Date): string {
 	return `${Math.round(hours / HOURS_PER_DAY)} days`;
 }
 
-function verdict(reading: WindowReading, now: Date): string {
+function verdict(reading: WindowReading, now: Date, sprint: boolean): string {
 	const used = reading.utilization;
 	if (used >= HARD_CEILING) return "Nothing new starts.";
-	if (used <= paceCeiling(reading, now, HIGH_PRIORITY + 1))
+	if (used <= paceCeiling(reading, now, HIGH_PRIORITY + 1, sprint))
 		return "All priorities can start.";
-	if (used <= paceCeiling(reading, now, HIGH_PRIORITY))
+	if (used <= paceCeiling(reading, now, HIGH_PRIORITY, sprint))
 		return "Only P0 and P1 can start.";
 	return "Only P0 can start.";
 }
@@ -143,9 +145,10 @@ function verdict(reading: WindowReading, now: Date): string {
 function tightest(
 	readings: WindowReading[],
 	now: Date,
+	sprint: boolean,
 ): WindowReading | undefined {
 	const over = (reading: WindowReading): number =>
-		reading.utilization - paceCeiling(reading, now, HIGH_PRIORITY + 1);
+		reading.utilization - paceCeiling(reading, now, HIGH_PRIORITY + 1, sprint);
 	return [...pacedWindows(readings)].sort((a, b) => over(b) - over(a))[0];
 }
 
@@ -153,26 +156,30 @@ function tightest(
 export function weeklyPaceLine(
 	readings: WindowReading[],
 	now: Date,
+	sprint: boolean = isSprint(now),
 ): string | undefined {
-	const week = tightest(readings, now);
+	const week = tightest(readings, now, sprint);
 	if (week === undefined) return undefined;
 	const resets =
 		week.resetsAt === undefined || week.resetsAt <= nowSeconds(now)
 			? ""
 			: `, resets in ${timeLeft(week.resetsAt, now)}`;
-	const limit = paceCeiling(week, now, HIGH_PRIORITY + 1);
-	const sprint = isSprint(now) ? " Sprint mode is on." : "";
-	return `Week ${percent(week.utilization)}% used, ${percent(1 - week.utilization)}% left${resets}. Pace line for P2 and P3 is ${percent(limit)}%. ${verdict(week, now)}${sprint}`;
+	const limit = paceCeiling(week, now, HIGH_PRIORITY + 1, sprint);
+	const sprintNote = sprint ? " Sprint mode is on." : "";
+	return `Week ${percent(week.utilization)}% used, ${percent(1 - week.utilization)}% left${resets}. Pace line for P2 and P3 is ${percent(limit)}%. ${verdict(week, now, sprint)}${sprintNote}`;
 }
 
 /** True when the pace is holding back P2 and P3 work. */
 export function isWeeklyPaceTight(
 	readings: WindowReading[],
 	now: Date,
+	sprint: boolean = isSprint(now),
+	weeklyRunCost: number = 0,
 ): boolean {
-	const week = tightest(readings, now);
+	const week = tightest(readings, now, sprint);
 	return (
 		week !== undefined &&
-		week.utilization > paceCeiling(week, now, HIGH_PRIORITY + 1)
+		week.utilization + weeklyRunCost >
+			paceCeiling(week, now, HIGH_PRIORITY + 1, sprint)
 	);
 }
