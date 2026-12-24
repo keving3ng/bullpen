@@ -138,10 +138,10 @@ test('BULLPEN-428: in the built app, Kevin\'s typed /runlimit sets the override 
     await replyTo(tapStartNow('LIB-1', db), /^LIB-1 was not started now: human_only\./);
     updateId += 1;
     outside.deliver({ update_id: updateId, ...type(STRANGER, '/runlimit 16') });
-    await replyTo(type(OWNER, '/runlimit'), /Run limit is 2 \(auto\)\.$/);
+    await replyTo(type(OWNER, '/runlimit'), /Run limit is 2 \(auto\)\. Automatic starts are running\.$/);
     await replyTo(type(OWNER, '/runlimit 1'), /Run limit is 1 \(set by kevin /);
     await replyTo(tapStartNow('LIB-2', db), /^LIB-2 was not started now: repo_busy\./);
-    await replyTo(type(OWNER, '/runlimit auto'), /Run limit is 2 \(auto\)\.$/);
+    await replyTo(type(OWNER, '/runlimit auto'), /Run limit is 2 \(auto\)\. Automatic starts are running\.$/);
     await replyTo(tapStartNow('LIB-3', db), /^LIB-3 was not started now: human_only\./);
   } finally {
     db?.close();
