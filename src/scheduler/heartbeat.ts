@@ -237,7 +237,7 @@ async function collectReady(
   const ready = previous.ready.filter((candidate) => configured.has(candidate.project) && !checked.has(candidate.project));
   for (const project of projects) {
     const last = previous.ready.filter((candidate) => candidate.project === project.name);
-    ready.push(...(await runCheck(deps, failures, `workbench:${project.name}`, () => readyCandidates(deps, [project.name]), last)));
+    ready.push(...(await runCheck(deps, failures, `workbench:${project.name}`, () => readyCandidates({ ...deps, writeBlocks: true }, [project.name]), last)));
   }
   return ready.sort((a, b) => a.priority - b.priority);
 }

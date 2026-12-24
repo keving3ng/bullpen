@@ -49,6 +49,8 @@ export interface ReadyCandidate {
 
 export interface ReadyCandidateDeps {
   db: DatabaseSync;
+  /** Only the heartbeat dispatch path sets this: a preview listing must not write to Workbench. */
+  writeBlocks?: boolean;
   projects: ProjectConfig[];
   workbench: WorkbenchClient;
   /** `apiCreditReady` (BULLPEN-159): a usage refusal is admissible when the start can run on the plan's API credit. */
@@ -142,26 +144,23 @@ function refused(base: CandidateBase, directiveId: number | undefined, reason: s
   return { ...base, directiveId, verdict: 'refused', reason };
 }
 
-/** The first refusal that needs no directive, in the order the dispatch guard checks them. */
 async function blockForStoppingLabel(deps: ReadyCandidateDeps, ticket: WorkbenchTicket, reason: string): Promise<void> {
   const label = stoppingLabel(ticket);
   if (label === undefined || ticket.claimActive || protectedUnblockRefusal(ticket, deps.projects) !== undefined) return;
   try {
     await deps.workbench.updateTicket(ticket.id, ticket.version, { status: 'blocked', blocker: stoppingBlocker(label, reason) });
   } catch (error) {
-    // The refusal still stands; a failed write must not stop dispatch for the other tickets.
     const kind = error instanceof Error ? error.name : 'unknown error';
     console.error(`bullpen: could not show ${ticket.id} as blocked on ${label} (${kind}); it stays refused`);
   }
 }
 
-/** The block is only the visible reason: a labelled ticket is refused before any run, and Workbench returns it to Ready on removal. */
 async function refusalBeforeDirective(
   deps: ReadyCandidateDeps, project: ProjectConfig, ticket: WorkbenchTicket, openSubtickets: readonly string[], cutoverOnce: CutoverOnce,
 ): Promise<string | undefined> {
   const labelRefusal = refuseLabelledTicket(ticket);
   if (labelRefusal !== undefined) {
-    await blockForStoppingLabel(deps, ticket, labelRefusal);
+    if (deps.writeBlocks === true) await blockForStoppingLabel(deps, ticket, labelRefusal);
     return labelRefusal;
   }
   const humanRefusal = refuseSupervisedStart(project, ticket);
