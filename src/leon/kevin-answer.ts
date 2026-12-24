@@ -24,6 +24,7 @@ const REFUSAL: Pick<AnsweredQuestion, 'declined' | 'no'> = { declined: true, no:
 const ORDERS_WORK = /^(?:(?:yes|yep|yeah|ok|okay|please)[\s,]+)*(?:do|go with|ship)\s+[A-Z][A-Z0-9]*-\d+(?:\s+(?:now|please))*[.!\s]*$/i;
 /** A message this short that names no ticket, sent right after a question, can only be a reply to it. */
 const SHORT_REPLY_WORDS = 4;
+const REFUSAL_WORDS = 7;
 
 function ticketIds(text: string): string[] {
   return [...new Set((text.match(TICKET_ID) ?? []).map((id) => id.toUpperCase()))];
@@ -132,10 +133,11 @@ function shortRefusal(db: DatabaseSync, text: string, now: Date): AnsweredQuesti
   return asked.length === 0 ? undefined : { tickets: asked, ...REFUSAL };
 }
 
-/** A typed refusal of any length counts against the tickets it names, or else the question just asked. */
+/** A short typed refusal counts against the tickets it names, or else the question just asked. */
 function typedRefusal(db: DatabaseSync, text: string, now: Date): AnsweredQuestion | undefined {
   const words = text.replace(TICKET_ID, ' ').replace(/^[\s:,.-]+/, '');
-  if (!OPENS_REFUSING.test(words) || THEN_ORDERS.test(text)) return undefined;
+  // A long message is something he is telling Leon ("don't ever deploy on Fridays ..."), not an answer.
+  if (!OPENS_REFUSING.test(words) || THEN_ORDERS.test(text) || words.trim().split(/\s+/).length > REFUSAL_WORDS) return undefined;
   const named = ticketIds(text);
   const tickets = named.length > 0 ? named : askedTickets(db, [], now);
   return tickets.length === 0 ? undefined : { tickets, ...REFUSAL };
