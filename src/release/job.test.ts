@@ -607,6 +607,7 @@ test('BULLPEN-201: a live release tells Workbench the commits it carries; a pass
   const cases: Array<[string, number[], number, number]> = [
     ['recorded', [], 1, 0],
     ['Workbench down once', [503], 2, 0],
+    ['Workbench rate limit once', [429], 2, 0],
     ['Workbench refuses this token', [403], 1, 1],
   ];
   for (const [name, recordFailures, tries, told] of cases) {

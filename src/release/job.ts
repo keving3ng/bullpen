@@ -1398,7 +1398,7 @@ export class ReleaseJob {
       kind: 'job_report',
       message: 'release.unrecorded',
       ref: 'release:live-record',
-      text: `Bullpen's update is live, but Workbench would not record it (${oneLine(message, FINDING_LINE_CHARS)}), so tickets waiting on that commit stay blocked until someone records it.`,
+      text: `Bullpen's update is live, but Workbench would not record it (${oneLine(message, FINDING_LINE_CHARS)}), so tickets waiting on it stay blocked until someone records commit ${row.head.slice(0, 12)}.`,
     });
   }
 

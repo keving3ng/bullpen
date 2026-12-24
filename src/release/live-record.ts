@@ -8,6 +8,8 @@ import { errorMessage } from '../errors.js';
 
 const HTTP_CLIENT_ERROR = 400;
 const HTTP_SERVER_ERROR = 500;
+/** Client-error statuses that pass with time (timeout, rate limit), so they are retried. */
+const PASSING_CLIENT_ERRORS: readonly number[] = [408, 429];
 
 export interface LiveRecordInput {
   projectId: string;
@@ -27,7 +29,7 @@ export async function recordLive(record: LiveReleaseRecorder, input: LiveRecordI
     await record({ projectId: input.projectId, commitSha: input.commit, releaseId: input.releaseId, covers });
     return { state: 'recorded' };
   } catch (error) {
-    const refused = error instanceof WorkbenchError && error.status >= HTTP_CLIENT_ERROR && error.status < HTTP_SERVER_ERROR;
+    const refused = error instanceof WorkbenchError && error.status >= HTTP_CLIENT_ERROR && error.status < HTTP_SERVER_ERROR && !PASSING_CLIENT_ERRORS.includes(error.status);
     return { state: refused ? 'refused' : 'retry', message: errorMessage(error) };
   }
 }
