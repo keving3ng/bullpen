@@ -10,6 +10,13 @@ const DB_FILE_MODE = 0o600;
 const LOCK_WAIT_MS = 5000;
 const DB_SIDE_FILE_SUFFIXES = ['', '-wal', '-shm'];
 
+const LIVE_OVERRIDES_TABLE = `CREATE TABLE IF NOT EXISTS live_overrides (
+  name TEXT PRIMARY KEY CHECK(name IN ('sprint', 'run_limit', 'starts_paused')),
+  value INTEGER NOT NULL,
+  set_by TEXT NOT NULL,
+  set_at TEXT NOT NULL
+);`;
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -182,12 +189,7 @@ CREATE TABLE IF NOT EXISTS factory_switch (
   is_on INTEGER NOT NULL CHECK(is_on IN (0, 1)),
   set_at TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS live_overrides (
-  name TEXT PRIMARY KEY CHECK(name IN ('sprint', 'run_limit', 'starts_paused')),
-  value INTEGER NOT NULL,
-  set_by TEXT NOT NULL,
-  set_at TEXT NOT NULL
-);
+${LIVE_OVERRIDES_TABLE}
 -- BULLPEN-159: Kevin's /apicredit and /openrouter switches. No row: both on. until_ms: a timed
 -- /openrouter on. exhausted_month: when the provider reported its credit used up (ISO time; before
 -- BULLPEN-171 a YYYY-MM month); closed for that credit window (src/usage/failover-switches.ts).
@@ -558,6 +560,22 @@ function relaxUsageRows(db: DatabaseSync): void {
   }
 }
 
+function allowStartsPausedOverride(db: DatabaseSync): void {
+  const table = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'live_overrides'").get();
+  if (table === undefined || String(table['sql']).includes("'starts_paused'")) return;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.exec(`ALTER TABLE live_overrides RENAME TO live_overrides_before_429;
+      ${LIVE_OVERRIDES_TABLE}
+      INSERT INTO live_overrides (name, value, set_by, set_at) SELECT name, value, set_by, set_at FROM live_overrides_before_429;
+      DROP TABLE live_overrides_before_429;`);
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
 /** Columns added after the first release: ALTER TABLE ... ADD COLUMN when missing (old volumes). */
 const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   // BULLPEN-179: buttons botkit shows under a prototype bot message (JSON [{label, reply}]); NULL for none.
@@ -675,6 +693,7 @@ export function openDatabase(path: string): DatabaseSync {
   db.exec(SCHEMA);
   addMissingColumns(db);
   relaxUsageRows(db);
+  allowStartsPausedOverride(db);
   if (path !== MEMORY_DB) restrictDbFiles(path);
   return db;
 }

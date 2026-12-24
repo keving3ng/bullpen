@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
-import type { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Notice } from './messaging/notifier.js';
@@ -282,4 +282,45 @@ test('BULLPEN-429: /pause and /resume say the new state and log the old and new 
     ['kevin', { command: 'starts_paused', old: 'paused', new: 'running' }],
   ]);
   assert.deepEqual(bot.leonTexts, []);
+});
+
+function withOldOverridesTable(setByType: string, setBy: string | null, check: (path: string) => void | Promise<void>): Promise<void> {
+  const dir = mkdtempSync(join(tmpdir(), 'bullpen-old-overrides-'));
+  const path = join(dir, 'bullpen.db');
+  const old = new DatabaseSync(path);
+  old.exec(`CREATE TABLE live_overrides (name TEXT PRIMARY KEY CHECK(name IN ('sprint', 'run_limit')), value INTEGER NOT NULL, set_by ${setByType}, set_at TEXT NOT NULL)`);
+  const insert = old.prepare('INSERT INTO live_overrides (name, value, set_by, set_at) VALUES (?, ?, ?, ?)');
+  insert.run('sprint', 1, 'kevin', DAYTIME.toISOString());
+  insert.run('run_limit', 5, setBy, DAYTIME.toISOString());
+  old.close();
+  return Promise.resolve(check(path)).finally(() => rmSync(dir, { recursive: true, force: true }));
+}
+
+test('BULLPEN-429: on a database made before /pause existed, /pause takes effect and the sprint and run limit settings survive', async () => {
+  await withOldOverridesTable('TEXT NOT NULL', 'kevin', async (path) => {
+    const bot = startBot(DAYTIME, openDatabase(path));
+    const reply = await bot.type('/pause');
+    assert.equal(areStartsPaused(bot.db), true);
+    assert.match(reply, /^Sprint mode is on \(set by kevin 2026-12-15 12:00\)\. Run limit is 5 \(set by kevin 2026-12-15 12:00\)\. Automatic starts are paused/);
+    bot.db.close();
+    const reopened = openDatabase(path);
+    assert.equal(areStartsPaused(reopened), true, 'a second start keeps the pause');
+    reopened.close();
+  });
+});
+
+test('BULLPEN-429: a failed upgrade of the live overrides table stops the start and leaves the old table as it was', async () => {
+  await withOldOverridesTable('TEXT', null, (path) => {
+    const contents = (): unknown[] => {
+      const db = new DatabaseSync(path);
+      try {
+        return [db.prepare("SELECT name, sql FROM sqlite_master WHERE name LIKE 'live_overrides%'").all(), db.prepare('SELECT * FROM live_overrides ORDER BY name').all()];
+      } finally {
+        db.close();
+      }
+    };
+    const before = contents();
+    assert.throws(() => openDatabase(path), /NOT NULL constraint failed/);
+    assert.deepEqual(contents(), before);
+  });
 });
