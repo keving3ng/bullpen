@@ -966,6 +966,20 @@ test('BULLPEN-378: a sprint release whose running ticket ends inside the one-hou
   assert.equal(listEvents(h.db, 0, 50).filter((entry) => entry.payload['stage'] === 'release_drain_ended').length, 0, 'a drain that did not run out is not logged');
 });
 
+test('BULLPEN-378 (review): in a sprint with no running ticket, starts are still held while a release reads its credential', async () => {
+  const sprint = new Date('2026-12-23T17:00:00Z');
+  const holds: Array<string | undefined> = [];
+  const options: Setup = { activeRuns: [], accepted: false };
+  const h = setup(options);
+  h.clock.now = sprint;
+  options.during = (reached) => {
+    if (reached === 'auth') holds.push(h.job.holdReason());
+  };
+  await h.beats(1);
+  assert.ok(holds.length > 0, 'the credential was read');
+  assert.ok(holds.every((hold) => hold !== undefined), 'a run cannot slip in while the credential is read');
+});
+
 test('BULLPEN-378: a drain that runs out while the release waits is logged once, naming the runs still going', async () => {
   const sprint = new Date('2026-12-23T17:00:00Z');
   const h = setup({ activeRuns: [{ ...run('T-1', 'overpour'), runId: 'run-1' }] });
