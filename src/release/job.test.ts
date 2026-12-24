@@ -1417,6 +1417,10 @@ test('BULLPEN-430: a run in a deploy is not offered for stopping; a confirmed ru
   await h.job.tick();
   assert.deepEqual(stops(h), []);
   assert.equal(h.steps.filter((step) => /T-1 \(it is changing a database\)/.test(step)).length, 1, 'told once');
+  const asked = h.pacerAsks.length;
+  await h.job.tick();
+  await h.job.tick();
+  assert.equal(h.pacerAsks.length, asked, 'a look that only waits on a finishing run asks the pacer for nothing');
   delete finishesFirst['T-1'];
   await h.job.tick();
   assert.deepEqual(stops(h), ['stop T-1'], 'stopped once its database step ended');

@@ -115,8 +115,10 @@ export class UrgentStop {
 
   constructor(private readonly deps: UrgentStopDeps) {}
 
+  /** Something to list, stop or tell: a run left to finish what it is doing, already told, is only waited on. */
   hasWork(): boolean {
-    return this.listed === undefined || this.confirmedRuns().length > 0;
+    if (this.listed === undefined) return true;
+    return this.confirmedRuns().some((run) => run.finishesFirst === undefined || !this.toldWaiting.has(run.runId));
   }
 
   async listOrStopRuns(): Promise<void> {
