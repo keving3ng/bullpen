@@ -15,6 +15,11 @@ import type { AnsweredQuestion } from './turn-context.js';
 const LEADING_YES = /^yes[\s,:]+/i;
 const TICKET_ID = /\b[A-Z][A-Z0-9]*-\d+\b/gi;
 const SAYS_NO = /^(?:no|nope|nah)\b/i;
+/** A message that opens by refusing ("don't start BENCH-1", "not yet", "leave that one"). */
+const OPENS_REFUSING = /^(?:no|nope|nah|not|don['’]?t|do not|leave|skip|hold off|👎)(?![\p{L}\p{N}])/iu;
+/** A refusal that goes on to order something ("no, start BENCH-2 instead") is read as his own words. */
+const THEN_ORDERS = /(?:[,;.]\s*|\bbut\s+|\bthen\s+)(?:start|run|do|queue|work on)\b/i;
+const REFUSAL: Pick<AnsweredQuestion, 'declined' | 'no'> = { declined: true, no: true };
 /** A verb that acts straight on a ticket ("do BENCH-1", "yes, go with BENCH-1"), not "go ahead" or "do it". */
 const ORDERS_WORK = /^(?:(?:yes|yep|yeah|ok|okay|please)[\s,]+)*(?:do|go with|ship)\s+[A-Z][A-Z0-9]*-\d+(?:\s+(?:now|please))*[.!\s]*$/i;
 /** A message this short that names no ticket, sent right after a question, can only be a reply to it. */
@@ -29,9 +34,9 @@ function optionWords(text: string): string {
 }
 
 /** An option that waits or says no asks for no work, so it records no directive either. */
-function chosen(option: string | undefined): Pick<AnsweredQuestion, 'option' | 'declined'> {
+function chosen(option: string | undefined): Pick<AnsweredQuestion, 'option' | 'declined' | 'no'> {
   if (option === undefined) return {};
-  return isHoldOption(option) || SAYS_NO.test(option) ? { option, declined: true } : { option };
+  return isHoldOption(option) || SAYS_NO.test(optionWords(option)) ? { option, ...REFUSAL } : { option };
 }
 
 function fromAnswer(answer: TicketAnswer): AnsweredQuestion {
@@ -82,7 +87,7 @@ function fromTypedOption(db: DatabaseSync, text: string): AnsweredQuestion | und
   if (match === undefined) {
     // "Not now" refuses whatever it names; a stale "Start now" with no id approves nothing.
     const stale = named.length === 0 && OUTSIDE_START_OPTIONS.some((option) => optionWords(option) === typed);
-    return stale || typed === optionWords(NOT_NOW_OPTION) ? { tickets: named, declined: true } : undefined;
+    return stale || typed === optionWords(NOT_NOW_OPTION) ? { tickets: named, ...REFUSAL } : undefined;
   }
   return other === undefined ? fromOption(db, match.eventId, match.option, undefined, named) : { tickets: [], declined: true };
 }
@@ -113,8 +118,9 @@ function fromBareWords(db: DatabaseSync, text: string, now: Date): AnsweredQuest
   if (recommended !== undefined) return recommended;
   const asked = askedTickets(db, named, now);
   // A yes to a stored question that picks no option, and a no, allow nothing.
-  if (asked.length > 0) return { tickets: asked, declined: true };
-  return { tickets: named, ...(yes ? { unasked: true } : { declined: true }) };
+  const unpicked: Pick<AnsweredQuestion, 'declined' | 'no'> = !yes && (negatesOrDefers(text) || SAYS_NO.test(text.trim())) ? REFUSAL : { declined: true };
+  if (asked.length > 0) return { tickets: asked, ...unpicked };
+  return { tickets: named, ...(yes ? { unasked: true } : unpicked) };
 }
 
 /** "Not yet", "nah", "don't": a short refusal just after a question counts for no other ticket and records no work. */
@@ -122,7 +128,16 @@ function shortRefusal(db: DatabaseSync, text: string, now: Date): AnsweredQuesti
   const short = ticketIds(text).length === 0 && text.trim().split(/\s+/).length <= SHORT_REPLY_WORDS;
   if (!short || !(negatesOrDefers(text) || SAYS_NO.test(text.trim()))) return undefined;
   const asked = askedTickets(db, [], now);
-  return asked.length === 0 ? undefined : { tickets: asked, declined: true };
+  return asked.length === 0 ? undefined : { tickets: asked, ...REFUSAL };
+}
+
+/** A typed refusal of any length counts against the tickets it names, or else the question just asked. */
+function typedRefusal(db: DatabaseSync, text: string, now: Date): AnsweredQuestion | undefined {
+  const words = text.replace(TICKET_ID, ' ').replace(/^[\s:,.-]+/, '');
+  if (!OPENS_REFUSING.test(words) || THEN_ORDERS.test(text)) return undefined;
+  const named = ticketIds(text);
+  const tickets = named.length > 0 ? named : askedTickets(db, [], now);
+  return tickets.length === 0 ? undefined : { tickets, ...REFUSAL };
 }
 
 /**
@@ -138,6 +153,8 @@ export function kevinAnswer(db: DatabaseSync, message: { text: string; askTap?: 
   if (oneTicket !== undefined && isStartInstruction(message.text, oneTicket)) return undefined;
   const option = fromTypedOption(db, message.text);
   if (option !== undefined) return option;
+  const refusal = typedRefusal(db, message.text, now);
+  if (refusal !== undefined) return refusal;
   // "accept it as is" about one ticket is a release in his own words, limited to that ticket.
   if (oneTicket !== undefined && isReleaseWording(message.text)) return { tickets: [oneTicket], unasked: true };
   if (isBareAnswer(message.text)) {

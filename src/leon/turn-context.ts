@@ -12,6 +12,8 @@ export interface AnsweredQuestion {
   unasked?: true;
   /** He declined, or his answer picked nothing: it records no directive. */
   declined?: true;
+  /** He said no or wait (not merely picked nothing): nothing on these tickets starts in this turn. */
+  no?: true;
   /** This tap is the button of a usage-limit offer that starts its tickets. */
   grant?: true;
 }

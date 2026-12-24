@@ -1567,10 +1567,14 @@ test('BULLPEN-456: an answered question allows only what the chosen answer says,
 
 test('BULLPEN-456: a no to a ticket\'s question starts that ticket nowhere in the turn, even an ordinary unprotected one', async () => {
   const h = harness();
-  h.turn.begin({ kind: 'kevin_telegram', messageId: 1, text: 'no POUR-21', answered: { tickets: ['POUR-21'], declined: true } });
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 1, text: 'no POUR-21', answered: { tickets: ['POUR-21'], declined: true, no: true } });
   assert.match((await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-21' })).text, /^refused: Kevin's answer did not say to start/);
   h.turn.end();
   assert.equal(h.dispatched.length, 0);
+  // A yes that picks no option is not a no.
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 2, text: 'yes', answered: { tickets: ['POUR-21'], declined: true } });
+  assert.match((await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-21' })).text, /^dispatched/);
+  h.turn.end();
 });
 
 test('update_ticket refuses edits to Workbench and kegclaude tickets', async () => {

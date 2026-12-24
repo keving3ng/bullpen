@@ -303,10 +303,9 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
 
 function waitingAnswer(answered: AnsweredQuestion | undefined): string | undefined {
   // BULLPEN-456: a typed "no" picks no option, and still starts nothing on the ticket it answers.
-  if (answered?.declined === true && answered.option === undefined) return `Kevin's answer did not say to start this ticket: leave it until he says so`;
   const option = answered?.option;
-  if (option === undefined || !(option === ADD_TO_QUEUE_OPTION || isHoldOption(option))) return undefined;
-  return `Kevin answered "${option}": that does not start this ticket now`;
+  if (option !== undefined && (option === ADD_TO_QUEUE_OPTION || isHoldOption(option))) return `Kevin answered "${option}": that does not start this ticket now`;
+  return answered?.closes !== undefined || answered?.no === true ? `Kevin's answer did not say to start this ticket: leave it until he says so` : undefined;
 }
 
 function refuseUnansweredQueue(deps: LeonToolDeps, origin: TurnOrigin, ticket: string): string {
