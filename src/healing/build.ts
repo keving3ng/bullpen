@@ -44,7 +44,13 @@ export const HEALING_THRESHOLDS = {
 } as const;
 
 const GITHUB_PROBE_URL = 'https://github.com/';
-const REPEAT_RESOLUTION = { owner: 'user', action: 'Fix the cause, then move the ticket back to Ready' };
+/**
+ * A capped ticket waits on Workbench's `hold_cleared` condition: the label stays on it until the failure's fingerprint
+ * changes (Bullpen removes it then, allowing exactly one new attempt). The check comes weekly, so a capped ticket
+ * whose fingerprint did not change stays parked (Workbench re-blocks it while the condition is unmet).
+ */
+export const CAP_LABEL = 'bullpen-capped';
+const CAP_CHECK_SECONDS = 7 * 24 * 60 * 60;
 const CLOSED_STATUSES = new Set(['done', 'cancelled']);
 
 export interface HealingBuildDeps {
@@ -147,10 +153,20 @@ function exitedRecently(db: DatabaseSync, sinceIso: string): boolean {
  * example a question for Kevin or an approval wait, is kept as it is), is left alone; nothing is ever moved to Ready.
  * Workbench's version check makes a concurrent change win (the write then fails and healing alerts Kevin).
  */
-export async function blockRepeatedTicket(workbench: Pick<WorkbenchClient, 'getTicketState' | 'updateTicket'>, ticket: string, reason: string): Promise<string> {
+export async function blockRepeatedTicket(workbench: Pick<WorkbenchClient, 'getTicketState' | 'updateTicket'>, ticket: string, reason: string, nowMs: number = Date.now()): Promise<string> {
   const state = await workbench.getTicketState(ticket);
   if (CLOSED_STATUSES.has(state.ticket.status) || state.ticket.status === 'blocked') return `left alone: the ticket is ${state.ticket.status}`;
-  const blocker = { cause: 'resource', reason: `Bullpen's self-check stopped retrying: ${reason}`, resolution: REPEAT_RESOLUTION };
-  await workbench.updateTicket(ticket, state.ticket.version, { status: 'blocked', blocker });
+  const labels = state.ticket.labels.includes(CAP_LABEL) ? state.ticket.labels : [...state.ticket.labels, CAP_LABEL];
+  const blocker = {
+    cause: 'resource',
+    reason: `Bullpen's self-check stopped retrying: ${reason}`,
+    check_after: Math.floor(nowMs / 1000) + CAP_CHECK_SECONDS,
+    resolution: {
+      owner: 'agent',
+      action: 'Waits until the failure changes: a new commit or an edit to the ticket removes the cap label',
+      condition: { kind: 'hold_cleared', label: CAP_LABEL },
+    },
+  };
+  await workbench.updateTicket(ticket, state.ticket.version, { status: 'blocked', labels, blocker });
   return `marked the ticket blocked with the cause (it was ${state.ticket.status})`;
 }
