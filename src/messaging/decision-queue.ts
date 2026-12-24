@@ -516,12 +516,12 @@ export function clearQueueOnce(host: Pick<QueueHost, 'db' | 'redactor' | 'now'>,
   db.prepare('INSERT OR REPLACE INTO decision_log_read (id, opened_at) VALUES (1, ?)').run(now.toISOString());
   const withdrawn: string[] = [];
   const kept: string[] = [];
-  for (const item of items(db, `state IN ('waiting', 'shown') AND ${DECISION_SQL}`)) {
+  for (const item of items(db, `state IN ('waiting', 'shown', 'skipped') AND ${DECISION_SQL}`)) {
     if (!isSettledQuestion(item, settled)) {
       kept.push(keptLine(item));
       continue;
     }
-    setState(db, item.id, item.state === 'shown' ? 'withdrawn' : 'dropped');
+    setState(db, item.id, item.state === 'waiting' ? 'dropped' : 'withdrawn');
     for (const button of item.send.buttons ?? []) recordWithdrawnButton(db, redactor, button.data);
     withdrawn.push(item.tickets.join(', '));
   }

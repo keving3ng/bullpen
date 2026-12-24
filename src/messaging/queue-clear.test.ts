@@ -19,11 +19,12 @@ function seed(): ReturnType<typeof openDatabase> {
   insert.run(NOW.toISOString(), 'question', 'ref-419', 'Allow starts?', send([]), 'BULLPEN-419', '', 'waiting');
   insert.run(NOW.toISOString(), 'approval_request', 'ref-access', 'Grant access?', send([]), 'BENCH-277', '', 'waiting');
   insert.run(NOW.toISOString(), 'question', 'ref-other', 'Other ticket?', send([]), 'POUR-9', '', 'waiting');
+  insert.run(NOW.toISOString(), 'question', 'ref-skipped', 'Rubric?', send([]), 'BULLPEN-233', '', 'skipped');
   insert.run(NOW.toISOString(), 'exception', 'ref-log', 'Job finished', send([]), '', '', 'logged');
   return db;
 }
 
-const SETTLED = new Set(['BULLPEN-430', 'BULLPEN-419', 'BENCH-277']);
+const SETTLED = new Set(['BULLPEN-430', 'BULLPEN-419', 'BENCH-277', 'BULLPEN-233']);
 
 test('the one-time clear marks the log read, withdraws settled questions, keeps approvals and other tickets, and runs once', () => {
   const db = seed();
@@ -38,9 +39,11 @@ test('the one-time clear marks the log read, withdraws settled questions, keeps 
     ['ref-419', 'dropped'],
     ['ref-access', 'waiting'],
     ['ref-other', 'waiting'],
+    ['ref-skipped', 'withdrawn'],
     ['ref-log', 'logged'],
   ], 'settled questions leave the queue; an approval and another ticket stay open; nothing is deleted');
   assert.equal(first.kept.length, 2, 'what stays open is listed back');
+  assert.equal(first.withdrawn.length, 3, 'a skipped settled question is withdrawn too');
   const second = clearQueueOnce({ db, redactor, now: () => NOW }, SETTLED);
   assert.equal(second.alreadyCleared, true, 'a second clear does nothing');
 });

@@ -186,6 +186,8 @@ async function applyToBlockedTicket(deps: TriageTapDeps, answer: Answer): Promis
 }
 
 async function answerTap(deps: TriageTapDeps, tap: TriageTap): Promise<TapReply | undefined> {
+  // A button on a question the queue clear withdrew does nothing.
+  if (isWithdrawnButton(deps.db, `triage:${tap.eventId}:${tap.optionIndex}`)) return undefined;
   const answer = answerOf(deps.db, tap);
   if (answer === undefined) return undefined;
   try {
@@ -198,8 +200,6 @@ async function answerTap(deps: TriageTapDeps, tap: TriageTap): Promise<TapReply 
 
 /** The reply for Kevin, or undefined when the tap names no open question (ignored). */
 export async function handleTriageTap(deps: TriageTapDeps, tap: TriageTap): Promise<string | undefined> {
-  // A button on a question the queue clear withdrew does nothing.
-  if (isWithdrawnButton(deps.db, `triage:${tap.eventId}:${tap.optionIndex}`)) return undefined;
   return (await answerTap(deps, tap))?.text;
 }
 

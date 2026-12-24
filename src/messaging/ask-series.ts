@@ -5,6 +5,7 @@ import { fenceUntrusted } from '../untrusted.js';
 import { SerialQueue } from '../async.js';
 import type { NoticeButton, Notifier } from './notifier.js';
 import { NO_REPLY } from './notifier.js';
+import { isWithdrawnButton } from './withdrawn-buttons.js';
 
 /**
  * BULLPEN-183: a question series (ask_kevin_series) is one Telegram message that steps through its questions. Each
@@ -118,6 +119,8 @@ function answersText(series: StoredSeries, answers: readonly string[], event: 'f
 async function handleSeriesTap(deps: SeriesTapDeps, data: string, messageId: number): Promise<boolean> {
   const match = TAP_PATTERN.exec(data);
   if (match === null) return false;
+  // A step of a withdrawn question: consumed, so nothing is recorded or delivered.
+  if (isWithdrawnButton(deps.db, data)) return true;
   const series = storedSeries(deps.db, Number(match[1]));
   const step = Number(match[2]);
   const choice = match[3] ?? '';
