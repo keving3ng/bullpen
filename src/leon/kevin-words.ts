@@ -12,7 +12,7 @@ import type { AnsweredQuestion, TurnOrigin } from './turn-context.js';
  * - A quote that releases a blocked ticket must itself be a yes ("accept it as is", "go ahead").
  */
 
-const NEGATION = /\b(?:not|no|nope|never|cannot|nothing|dont|wont|cant|isnt|arent|doesnt|didnt|shouldnt|wouldnt|couldnt|hold\s+off)\b|\b[a-z]+n['’]t\b/i;
+const NEGATION = /\b(?:not|no|nope|never|cannot|nothing|nah|dont|wont|cant|isnt|arent|doesnt|didnt|shouldnt|wouldnt|couldnt|hold\s+off)\b|\b[a-z]+n['’]t\b/i;
 const DEFERRAL = /\b(?:after|afterwards|later|once|when|whenever|until|till|tomorrow|tonight|before|wait|waiting|eventually|soon|next)\b/i;
 const TICKET_ID = /\b[A-Z][A-Z0-9]*-\d+\b/gi;
 const ID_TOKEN = '#ticket';
