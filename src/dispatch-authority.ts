@@ -319,10 +319,12 @@ export function refuseLabelledTicket(ticket: Pick<WorkbenchTicket, 'labels'>): s
   return refuseHumanOnlyTicket(ticket) ?? refuseWorkbenchHold(ticket);
 }
 
-/** The label that stops the ticket, as written on it (lower-cased and trimmed for the match). */
+/** The label that stops the ticket, exactly as Workbench stores it (the match ignores case and surrounding spaces). */
 export function stoppingLabel(ticket: Pick<WorkbenchTicket, 'labels'>): string | undefined {
-  return (ticket.labels ?? []).map((label) => label.trim().toLowerCase()).find((label) =>
-    HUMAN_ONLY_LABELS.includes(label) || hasWorkbenchHoldLabel([label]));
+  return (ticket.labels ?? []).find((label) => {
+    const normal = label.trim().toLowerCase();
+    return HUMAN_ONLY_LABELS.includes(normal) || hasWorkbenchHoldLabel([normal]);
+  });
 }
 
 /** One agent-owned wait that Workbench ends itself once the label is gone; Bullpen does not start the ticket before then. */
