@@ -19,7 +19,8 @@ const SAYS_NO = /^(?:no|nope|nah)\b/i;
  * The whole message is a refusal: "no, don't start BENCH-1 yet", "leave that one for now". Like a start instruction, it
  * is matched whole: a message that says anything else is read as his own words.
  */
-const WHOLE_REFUSAL = /^(?:please )?(?:(?:no|nope|nah|not yet|not now|hold off)(?: |$))?(?:please )?(?:(?:don['’]?t|do not) (?:start|run|do|queue)(?: (?:it|this|that|#))?|leave (?:it|this|that|#)(?: one)?(?: alone)?)?(?: (?:yet|now|for now|please|#))*$/;
+/** Every unit starts with its space, so the words are matched with one in front. */
+const WHOLE_REFUSAL = /^(?: please)?(?: (?:no|nope|nah|not yet|not now|hold off))?(?: please)?(?: (?:don['’]?t|do not) (?:start|run|do|queue)(?: (?:it|this|that|#))?| leave (?:it|this|that|#)(?: one)?(?: alone)?)?(?: (?:yet|now|for now|please|#))*$/;
 const REFUSAL: Pick<AnsweredQuestion, 'declined' | 'no'> = { declined: true, no: true };
 /** A verb that acts straight on a ticket ("do BENCH-1", "yes, go with BENCH-1"), not "go ahead" or "do it". */
 const ORDERS_WORK = /^(?:(?:yes|yep|yeah|ok|okay|please)[\s,]+)*(?:do|go with|ship)\s+[A-Z][A-Z0-9]*-\d+(?:\s+(?:now|please))*[.!\s]*$/i;
@@ -138,7 +139,7 @@ function shortRefusal(db: DatabaseSync, text: string, now: Date): AnsweredQuesti
 /** A typed refusal counts against the tickets it names, or else the question just asked. */
 function typedRefusal(db: DatabaseSync, text: string, now: Date): AnsweredQuestion | undefined {
   const words = text.replace(TICKET_ID, '#').toLowerCase().replace(/[\s,.:;!-]+/g, ' ').trim().replace(/^# /, '');
-  if (words === '' || words === '#' || !WHOLE_REFUSAL.test(words)) return undefined;
+  if (words === '' || words === '#' || !WHOLE_REFUSAL.test(` ${words}`)) return undefined;
   const named = ticketIds(text);
   const tickets = named.length > 0 ? named : askedTickets(db, [], now);
   return tickets.length === 0 ? undefined : { tickets, ...REFUSAL };
