@@ -13,6 +13,7 @@ import type { FsOps } from '../fs-ops.js';
 import { classifyMintFailure, isAlreadyRevoked, mintProvenanceCode } from '../clients/keg.js';
 import type { KegMinterClient } from '../clients/keg.js';
 import { isProjectPausedError, isWorkbenchUnreachable, WorkbenchError } from '../clients/workbench.js';
+import type { WorkbenchQuestionClient } from '../clients/workbench.js';
 import { parsePullUrl, pullUrlOf, repoSlugOf } from '../clients/github-pulls.js';
 import type { GitHubPullOpener, GitHubPullReader } from '../clients/github-pulls.js';
 import type { KegSelfDeployRow } from '../clients/keg-self-deploys.js';
@@ -161,6 +162,8 @@ export interface DispatchRequest {
 }
 
 export interface SupervisorDeps {
+  /** Numbered steps for Kevin as a question (see finalize.ts FinalizeTarget.questions). Undefined: steps stay on the ticket. */
+  questions?: WorkbenchQuestionClient;
   /** Keg's repo token for a prototype, asked with the run's minted credential. */
   prototypeRepoToken?: (name: string, mintedToken: string) => Promise<string>;
   db: DatabaseSync;
@@ -2520,6 +2523,7 @@ export class Supervisor {
       claimToken: undefined,
       redact: (text: string): string => this.deps.redactor.redact(text),
       retryDelayMs: this.finalizeBackoffMs,
+      questions: this.deps.questions,
       // Sent with a done only: the ticket waiting on its PR holds no claim.
       retroactiveReason: `pull request ${row.pr_url} was merged by GitHub; the ticket waited on it, so it holds no claim`,
       withdrawReason: `pull request ${row.pr_url} was not merged`,
@@ -3755,6 +3759,7 @@ export class Supervisor {
       claimToken: run.claimToken,
       redact: (text: string): string => this.deps.redactor.redact(text),
       retryDelayMs: this.finalizeBackoffMs,
+      questions: this.deps.questions,
     };
     await this.auditDelivery(run, decision);
     try {
@@ -4011,6 +4016,7 @@ export class Supervisor {
       claimToken: row.claim_token ?? undefined,
       redact: (text: string): string => this.deps.redactor.redact(text),
       retryDelayMs: this.finalizeBackoffMs,
+      questions: this.deps.questions,
       retroactiveReason: `Keg self-deploy ${row.self_deploy_id} finished after Kevin's keg-stamper approval; the ticket was blocked for it, so it holds no claim`,
     };
     try {

@@ -6,6 +6,8 @@ import type { OutageService } from '../outage-retry.js';
 import type { BlockerCause, CoordinatorResult, Retro } from './result.js';
 import { sleep } from '../async.js';
 import { configChangeEventFields, configChangePatch } from './config-change.js';
+import type { KevinQuestion } from '../blockers/format.js';
+import type { WorkbenchQuestionClient } from '../clients/workbench.js';
 import type { ConfigChangeWait } from './config-change.js';
 
 /**
@@ -44,6 +46,11 @@ export interface FinalizeTarget {
    * self-deploy's ticket: blocked tickets cannot be claimed). Workbench records it as a retroactive completion.
    */
   retroactiveReason?: string;
+  /**
+   * Numbered steps for Kevin are filed as a hands_on question when this is set and the ticket is claimed. Undefined, or
+   * Workbench refusing the filing, keeps the steps on the ticket as a user-owned blocker (as before).
+   */
+  questions?: WorkbenchQuestionClient;
   /**
    * BULLPEN-163: sent as Workbench's `reason` with a patch that is not a done, for a ticket that may still sit in
    * review (a legacy PR-mode ticket): Workbench refuses to withdraw a task from review without one.
@@ -202,8 +209,33 @@ async function blockStopped(target: FinalizeTarget, reason: string): Promise<voi
   }
 }
 
+const STEPS_QUESTION_OPTIONS = ['Steps done: move the ticket back to Ready', 'Not doing these steps'];
+const STEPS_QUESTION_CHARS = 1000;
+
+/** The numbered steps as Kevin's hands_on question. */
+function stepsQuestion(decision: { reason: string; userAction: string }): KevinQuestion {
+  return {
+    what: 'Do the numbered steps the run listed for this ticket',
+    why: decision.userAction.slice(0, STEPS_QUESTION_CHARS),
+    recommendation: decision.reason.slice(0, STEPS_QUESTION_CHARS) || 'Do the steps, then move the ticket back to Ready',
+    kind: 'hands_on',
+    options: STEPS_QUESTION_OPTIONS,
+  };
+}
+
+/**
+ * Files the steps as a question under the claim. True when Workbench filed it (it then holds the ticket on Kevin's
+ * question). False when the filing was refused or failed: the caller blocks the ticket as before, which ends the claim.
+ */
+async function fileStepsQuestion(target: FinalizeTarget, questions: WorkbenchQuestionClient, claimToken: string, decision: { reason: string; userAction: string }): Promise<boolean> {
+  return questions.fileQuestion(target.ticketId, claimToken, stepsQuestion(decision)).then(() => true, () => false);
+}
+
 /** Writes the decision to Workbench; throws when the write ultimately fails. lost_claim and shutdown never touch Workbench. */
 export async function applyDecisionToWorkbench(target: FinalizeTarget, decision: Decision): Promise<void> {
+  if (decision.kind === 'blocked' && decision.userAction !== undefined && decision.configChange === undefined && decision.releaseCommit === undefined && target.questions !== undefined && target.claimToken !== undefined) {
+    if (await fileStepsQuestion(target, target.questions, target.claimToken, { reason: decision.reason, userAction: decision.userAction })) return;
+  }
   if (decision.kind === 'blocked' && decision.configChange !== undefined) {
     const wait = decision.configChange;
     const requestStatus = await requestStatusOf(target, wait.request);
