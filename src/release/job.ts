@@ -590,8 +590,11 @@ export class ReleaseJob {
     const waiting = this.waiting ?? { sinceMs: this.deps.now().getTime(), head: ready.head, announced: false };
     waiting.head = ready.head;
     this.waiting = waiting;
+    let auth: ClaudeAuth | undefined;
     if (this.urgentStop?.hasWork() === true) {
-      if ((await this.authOrEndWait(ready.head)) === undefined) return;
+      // The credential asked for here is the one the release uses: one pacer ask per look, not two.
+      auth = await this.authOrEndWait(ready.head);
+      if (auth === undefined) return;
       if (!(await this.hasPlan(ready))) {
         this.waiting = undefined;
         return;
@@ -599,7 +602,7 @@ export class ReleaseJob {
       await this.urgentStop?.listOrStopRuns();
     }
     if (this.waitsForRuns(waiting)) return;
-    const auth = await this.authOrEndWait(ready.head);
+    auth ??= await this.authOrEndWait(ready.head);
     if (auth === undefined || this.waitsForRuns(waiting)) return;
     this.startRelease(ready, auth);
   }
