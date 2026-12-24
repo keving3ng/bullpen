@@ -4507,6 +4507,28 @@ test('BULLPEN-191: while a release waits, automatic starts are refused with the 
   assert.equal(late.spawns.length, 0);
 });
 
+test('BULLPEN-426: a waiting release refuses queue, approved and self-start-window starts, and the same start goes once the hold lifts; Kevin\'s "Start now" is not held', async () => {
+  const approvedFingerprint = ticketFingerprint(await makeHarness(PROTECTED_RUN).sup['deps'].workbench('probe').getTicket(TICKET_ID));
+  const cases: Array<[string, Partial<Parameters<Harness['sup']['dispatch']>[0]>, boolean]> = [
+    ['Ready queue: a beat, a run end or a retry', {}, true],
+    ['approved in keg-stamper', { approvedFingerprint }, true],
+    ['self-start window', { approvedFingerprint, selfStartWindow: true }, true],
+    ['triage question answered "Start now"', { approvedFingerprint, autonomous: false }, false],
+  ];
+  for (const [path, fields, held] of cases) {
+    let hold: string | undefined = 'a Bullpen release of aaaaaaaaaaaa waits for the active runs to end';
+    const project = fields.approvedFingerprint === undefined ? { fixture: 'stream-ok.jsonl', result: DONE_RESULT } : PROTECTED_RUN;
+    const h = makeHarness({ ...project, releaseHold: () => hold });
+    const request = { project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH, ...fields };
+    const during = await h.sup.dispatch(request);
+    assert.equal(during.ok ? 'started' : during.reason, held ? 'release_waiting' : 'started', path);
+    hold = undefined;
+    const started = held ? await h.sup.dispatch(request) : during;
+    assert.equal(started.ok, true, `${path}: starts without the hold`);
+    await h.sup.whenIdle(started.ok ? (started.runId ?? '') : '');
+  }
+});
+
 test('BULLPEN-289: a deploy blocked on Keg\'s open change request pauses the project\'s automatic starts with one notice; Kevin\'s own start still goes', async () => {
   const notices: Notice[] = [];
   const result = { status: 'blocked', summary: 's', evidence: {}, blocker_reason: 'deploy refused', deploy_failure: { code: 'configuration_change_required', request: 'INFRA-221' } };

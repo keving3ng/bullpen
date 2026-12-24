@@ -563,6 +563,7 @@ test('BULLPEN-326: the start window starts only a granted Bullpen ticket from a 
     assert.deepEqual(tickets(w), started, name);
     // The window start is flagged so the supervisor logs it (self_start_window); nothing else carries the flag.
     assert.deepEqual(w.dispatched.map((request) => request.selfStartWindow === true), started.map(() => true), name);
+    assert.ok(w.dispatched.every((request) => request.autonomous), `${name}: BULLPEN-426: automatic, so a waiting release holds it`);
   }
 });
 
