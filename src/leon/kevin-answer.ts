@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { askOptionText, askRecommendedOption, askTappedTickets } from '../messaging/ask-buttons.js';
+import { askOptions, askOptionText, askRecommendedOption, askTappedTickets } from '../messaging/ask-buttons.js';
 import { ADD_TO_QUEUE_OPTION, OUTSIDE_START_OPTIONS } from '../outside-answers.js';
 import { offerTapTickets } from '../usage/override-offers.js';
 import { isBareAnswer, isBareYes, isReleaseWording, isStartInstruction, negatesOrDefers } from './kevin-words.js';
@@ -70,13 +70,7 @@ function fromTap(db: DatabaseSync, tap: { eventId: number; optionIndex: number }
  */
 function fromTypedOption(db: DatabaseSync, text: string): AnsweredQuestion | undefined {
   const typed = optionWords(text);
-  const matches = latestAskIds(db).flatMap((eventId) => {
-    for (let index = 0; ; index += 1) {
-      const option = askOptionText(db, { eventId, optionIndex: index });
-      if (option === undefined) return [];
-      if (optionWords(option) === typed) return [{ eventId, option }];
-    }
-  });
+  const matches = latestAskIds(db).flatMap((eventId) => askOptions(db, eventId).filter((option) => optionWords(option) === typed).map((option) => ({ eventId, option })));
   const named = ticketIds(text);
   // Naming a ticket no matching question is about makes it an instruction in his own words ("cancel BENCH-2").
   // An option that names tickets matches only those ids: "release BENCH-21" is not "Release BENCH-20".

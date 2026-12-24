@@ -54,6 +54,11 @@ export function askOutsideAnswer(db: DatabaseSync, tap: { eventId: number; optio
   return ask.options[tap.optionIndex];
 }
 
+/** A question's stored options; empty when it has none. */
+export function askOptions(db: DatabaseSync, eventId: number): string[] {
+  return storedAsk(db, eventId)?.options ?? [];
+}
+
 /** The stored option a tap chose. */
 export function askOptionText(db: DatabaseSync, tap: { eventId: number; optionIndex: number }): string | undefined {
   return storedAsk(db, tap.eventId)?.options[tap.optionIndex];
