@@ -87,6 +87,13 @@ test('BULLPEN-183: Leon\'s NO_REPLY after a tap sends nothing; typed text always
   }
 });
 
+test('a log notice with stored text is never queued with the text that was sent', async () => {
+  const t = queueSetup(DAYTIME);
+  await t.notifier.notify({ kind: 'exception', ref: 'exception:stored-text', text: 'login link https://example.test/login?token=abc', storedText: '[link sent]' });
+  const queued = t.db.prepare('SELECT text FROM decision_queue').all().map((row) => String(row['text']));
+  assert.ok(!queued.some((text) => text.includes('token=abc')));
+});
+
 test('exception deduped within 24h', async () => {
   const t = setup();
   assert.equal(await t.notifier.notify(exception('POUR-1')), 'sent');

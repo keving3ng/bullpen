@@ -99,7 +99,7 @@ export interface RunLimits {
   daytime: number;
   sprint: number;
 }
-export const DEFAULT_RUN_LIMITS: RunLimits = { daytime: 1, sprint: 5 };
+export const DEFAULT_RUN_LIMITS: RunLimits = { daytime: 3, sprint: 3 }; // the config defaults (src/config.ts)
 /** Workbench P0 skips ceilings and warnings, but never a pause, the stale-usage rule, the overall run ceiling or the hard ceiling. */
 const P0_PRIORITY = 0;
 /** A rejected window pauses until its reset plus this margin. */
