@@ -95,7 +95,7 @@ function hasTool(words: readonly string[], tools: readonly string[]): boolean {
 }
 
 function isDeploy(words: readonly string[]): boolean {
-  if (nameOf(programOf(words) ?? '').includes('deploy')) return true;
+  if (nameOf(programOf(words) ?? '').toLowerCase().includes('deploy')) return true;
   if (hasTool(words, DEPLOY_TOOLS) && words.some((word) => isNamedLike(word, DEPLOY_NAMES))) return true;
   return DEPLOY_VERBS.some(([tools, ...groups]) => hasTool(words, tools) && groups.every((group) => words.some((word) => group.includes(word))));
 }
@@ -160,7 +160,7 @@ export class RunCommands {
       this.lasting.push({ text, tooLong: true, isKnownSafe: false, finishesFirst: undefined });
       return;
     }
-    this.changedDirectory ||= simpleCommandsIn(text).some((words) => DIRECTORY_CHANGES.includes(words[0] ?? ''));
+    this.changedDirectory ||= simpleCommandsIn(text).some((words) => words.some((word) => DIRECTORY_CHANGES.includes(word)));
     const scripts = this.changedDirectory ? {} : scriptsIn(rules.checkoutDir);
     const inBackground = background || id === undefined || BACKGROUND.test(text);
     const isKnownSafe = !inBackground && isSafeCommand(text, scripts);

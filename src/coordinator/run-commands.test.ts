@@ -76,6 +76,20 @@ test('BULLPEN-430: which running commands leave a run safe to stop, need Kevin t
     ['npm '.repeat(1_000) + ':'.repeat(40_000), 'ask', 'ask'],
     ['npm '.repeat(1_000) + 'deploy:'.repeat(5_000) + '!', 'ask', 'ask'],
     ['node '.repeat(1_000) + 'migrat'.repeat(6_000) + '!', 'ask', 'safe'],
+    ['git -C $(git log -1 --format=%s) push', 'finish', 'finish'],
+    ['git -C `git log -1 --format=%s` push', 'finish', 'finish'],
+    ['kubectl -n $(cat ns.txt) apply -f x', 'finish', 'finish'],
+    ['kubectl -n "$(echo $(cat ns.txt))" apply -f x', 'finish', 'finish'],
+    ['echo $(kubectl apply -f x)', 'finish', 'finish'],
+    ['$(which tool) --now', 'ask', 'ask'],
+    ['git -C "a(b" push', 'finish', 'finish'],
+    ['(./setup.sh)', 'ask', 'safe'],
+    ['('.repeat(40_000), 'ask', 'safe'],
+    ['ssh prod ./deploy.sh', 'finish', 'finish'],
+    ['ssh -p 22 -o BatchMode=yes me@prod "cd app; sudo ./deploy.sh"', 'finish', 'finish'],
+    ['ssh prod "$STEP"', 'ask', 'ask'],
+    ['ssh prod uptime', 'ask', 'safe'],
+    ['./Deploy.sh', 'finish', 'finish'],
     ['make release', 'finish', 'finish'],
     ['gh workflow run ship.yml', 'finish', 'finish'],
     ['gh release create v1', 'finish', 'finish'],
@@ -161,11 +175,14 @@ test('BULLPEN-430: the repo\'s own test and build commands are safe only while i
     assert.equal(stateOf(commands), 'ask', 'a link');
   });
   withPackage(JSON.stringify({ scripts: SCRIPTS }), (workDir) => {
-    const commands = new RunCommands();
-    start(commands, workDir, 'cd other');
-    end(commands, 'ok');
-    start(commands, workDir, 'npm run build');
-    assert.equal(stateOf(commands), 'ask', 'the run left the folder the package.json is in');
+    for (const move of ['cd other', 'if cd web; then ls; fi', '{ cd web; }', 'command pushd web']) {
+      const commands = new RunCommands();
+      start(commands, workDir, move);
+      end(commands, 'ok');
+      assert.equal(stateOf(commands), 'safe', move);
+      start(commands, workDir, 'npm run build');
+      assert.equal(stateOf(commands), 'ask', `${move}: the run left the folder the package.json is in`);
+    }
   });
 });
 
