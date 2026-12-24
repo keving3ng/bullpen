@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { DEFAULT_TZ, MAX_RUN_LIMIT } from './config.js';
+import { errorMessage } from './errors.js';
 import { localParts } from './scheduler/schedule.js';
 import { appendEvent } from './store/events.js';
 import { clearLiveOverride, readLiveOverride, writeLiveOverride } from './store/live-overrides.js';
@@ -61,6 +62,15 @@ function store(db: DatabaseSync, { name, value }: OverrideChange, now: Date): vo
   else writeLiveOverride(db, name, { value, setBy: KEVIN_ACTOR, setAt: now });
 }
 
+function rollbackAndRethrow(db: DatabaseSync, cause: unknown): never {
+  try {
+    db.exec('ROLLBACK');
+  } catch (rollbackError) {
+    throw new AggregateError([cause, rollbackError], errorMessage(cause), { cause });
+  }
+  throw cause;
+}
+
 function storeAndLog(db: DatabaseSync, redactor: Redactor, change: OverrideChange, now: Date): void {
   db.exec('BEGIN IMMEDIATE');
   try {
@@ -68,8 +78,7 @@ function storeAndLog(db: DatabaseSync, redactor: Redactor, change: OverrideChang
     appendEvent(db, redactor, { actor: KEVIN_ACTOR, kind: 'answer', payload: { command: change.name, old: change.old, new: change.wanted } });
     db.exec('COMMIT');
   } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
+    rollbackAndRethrow(db, error);
   }
 }
 

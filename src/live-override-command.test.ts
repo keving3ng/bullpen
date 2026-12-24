@@ -206,6 +206,13 @@ test('BULLPEN-428: a change whose log entry cannot be written is not applied', a
   }
 });
 
+test('BULLPEN-428: when SQLite has already rolled the change back (a full disk), the error names the real cause', async () => {
+  const bot = startBot();
+  bot.db.exec("CREATE TRIGGER refuse_events BEFORE INSERT ON events BEGIN SELECT RAISE(ROLLBACK, 'disk is full'); END");
+  await assert.rejects(bot.type('/runlimit 7'), /disk is full/);
+  assert.equal(currentRunCeiling(bot.db, DAYTIME, LIMITS), LIMITS.daytime);
+});
+
 test('BULLPEN-428: a run limit that is not a whole number from 1 to 16 is refused and changes nothing', async () => {
   const bot = startBot();
   await bot.type('/runlimit 4');
