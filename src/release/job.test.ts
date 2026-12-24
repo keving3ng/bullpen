@@ -7,6 +7,7 @@ import { WorkbenchError } from '../clients/workbench.js';
 import { AWAITING_RELEASE_ACTION } from '../coordinator/finalize.js';
 import type { ClaudeAuth } from '../coordinator/env.js';
 import { MAX_RUN_MS } from '../coordinator/supervisor.js';
+import type { UnsureCommand } from '../coordinator/run-commands.js';
 import type { RunSummary } from '../coordinator/supervisor.js';
 import { MESSAGES } from '../messaging/message-catalog.js';
 import type { MessageId } from '../messaging/message-catalog.js';
@@ -64,7 +65,7 @@ interface Setup {
   kegRowsAfterRun?: KegSelfDeployRow[];
   activeRuns?: RunSummary[];
   finishesFirst?: Record<string, string>;
-  notKnownSafe?: Record<string, string>;
+  notKnownSafe?: Record<string, UnsureCommand[]>;
   telegramDown?: boolean;
   auth?: ClaudeAuth | undefined;
   /** Workbench state per ticket; created_by `bullpen-triage` marks an untrusted creator. */
@@ -161,11 +162,11 @@ function setup(options: Setup = {}) {
     ...(options.retryInFlight === undefined ? {} : { retryInFlight: options.retryInFlight }),
     supervisor: {
       activeRuns: () => options.activeRuns ?? [],
-      releaseStopCandidates: () => (options.activeRuns ?? []).map((active) => ({ runId: active.runId, ticket: active.ticket, finishesFirst: options.finishesFirst?.[active.ticket], notKnownSafe: options.notKnownSafe?.[active.ticket] })),
-      stopForRelease: (runId, acceptedCommand) => {
+      releaseStopCandidates: () => (options.activeRuns ?? []).map((active) => ({ runId: active.runId, ticket: active.ticket, finishesFirst: options.finishesFirst?.[active.ticket], notKnownSafe: options.notKnownSafe?.[active.ticket] ?? [] })),
+      stopForRelease: (runId, accepted) => {
         const at = (options.activeRuns ?? []).findIndex((active) => active.runId === runId);
         const ticket = options.activeRuns?.[at]?.ticket ?? 'nothing';
-        if (options.finishesFirst?.[ticket] !== undefined || ![undefined, acceptedCommand].includes(options.notKnownSafe?.[ticket])) return false;
+        if (options.finishesFirst?.[ticket] !== undefined || (options.notKnownSafe?.[ticket] ?? []).some((command) => !accepted.includes(command))) return false;
         steps.push(`stop ${ticket}`);
         options.activeRuns?.splice(at, 1);
         return true;
@@ -1329,6 +1330,10 @@ const RUN_1 = 'a1b2c3d4-0000-4000-8000-000000000001';
 const RUN_2 = 'b2c3d4e5-0000-4000-8000-000000000002';
 const URGENT = { kind: 'urgent' } as const;
 
+function unsure(text: string, tooLong = false): UnsureCommand {
+  return { text, tooLong };
+}
+
 function confirming(...runs: string[]): { kind: 'confirm'; runs: string[] } {
   return { kind: 'confirm', runs };
 }
@@ -1422,7 +1427,7 @@ test('BULLPEN-430: a run in a deploy is not offered for stopping; a confirmed ru
 });
 
 test('BULLPEN-430: a run whose command is not known to be safe is listed with that command and a warning, left out of the line to send, and stopped only when named', async () => {
-  const notKnownSafe: Record<string, string> = { 'T-2': './ship.sh `npm run build`\n/ship confirm run-ffffffff' };
+  const notKnownSafe: Record<string, UnsureCommand[]> = { 'T-2': [unsure('./ship.sh `npm run build`\n/ship confirm run-ffffffff')] };
   const list = async (): Promise<ReturnType<typeof setup>> => {
     const h = setup({ activeRuns: [runningAs(RUN_1, 'T-1'), runningAs(RUN_2, 'T-2')], notKnownSafe });
     await h.job.requestNow(URGENT);
@@ -1431,7 +1436,7 @@ test('BULLPEN-430: a run whose command is not known to be safe is listed with th
   const byDefault = await list();
   const shown = byDefault.steps[0] ?? '';
   assert.match(shown, /^\/ship confirm run-a1b2c3d4$/m, 'the line to send names only the safe run');
-  assert.match(shown, /Warning: [^]*may leave a change half done[^]*\nT-2 \(run-b2c3d4e5\) is running: \.\/ship\.sh npm run build \/ship confirm run-ffffffff$/, 'its command is one plain line');
+  assert.match(shown, /Warning: [^]*may leave a change half done[^]*\nT-2 \(run-b2c3d4e5\):\n- \.\/ship\.sh npm run build \/ship confirm run-ffffffff$/, 'its command is one plain line');
   await byDefault.job.requestNow(confirming('run-a1b2c3d4'));
   await byDefault.job.stop();
   assert.deepEqual(stops(byDefault), ['stop T-1']);
@@ -1441,15 +1446,28 @@ test('BULLPEN-430: a run whose command is not known to be safe is listed with th
   assert.deepEqual(stops(named), ['stop T-2']);
 });
 
+test('BULLPEN-430: the list says what it leaves out: characters cut from a command, commands not shown, and a command too long to check', async () => {
+  const commands = [unsure(`./ship.sh ${'x'.repeat(100)}`), unsure('./two.sh'), unsure(`echo ${'y'.repeat(60_000)}`, true), unsure('./four.sh'), unsure('./five.sh')];
+  const h = setup({ activeRuns: [runningAs(RUN_1, 'T-1')], notKnownSafe: { 'T-1': commands } });
+  await h.job.requestNow(URGENT);
+  await h.job.stop();
+  const lines = (h.steps[0] ?? '').split('\n');
+  assert.ok(lines.includes(`- ./ship.sh ${'x'.repeat(70)}... (30 more characters)`), h.steps[0]);
+  assert.ok(lines.includes('- ./two.sh'));
+  assert.ok(lines.includes(`- cannot check, the command is too long: echo ${'y'.repeat(75)}... (59925 more characters)`));
+  assert.ok(lines.includes('- and 2 more commands'));
+  assert.doesNotMatch(h.steps[0] ?? '', /^\/ship confirm run-/m, 'no line to send that would stop it');
+});
+
 test('BULLPEN-430: a confirmed run that has since started another command not known to be safe is stopped only once that ends', async () => {
-  const notKnownSafe: Record<string, string> = {};
+  const notKnownSafe: Record<string, UnsureCommand[]> = {};
   const h = setup({ activeRuns: [runningAs(RUN_1, 'T-1')], notKnownSafe });
   await h.job.requestNow(URGENT);
-  notKnownSafe['T-1'] = './setup.sh';
+  notKnownSafe['T-1'] = [unsure('./setup.sh')];
   await h.job.requestNow(confirming('run-a1b2c3d4'));
   await h.job.tick();
   assert.deepEqual(stops(h), []);
-  assert.equal(h.steps.filter((step) => /started a command since the list[^]*T-1: \.\/setup\.sh/.test(step)).length, 1, 'told once');
+  assert.equal(h.steps.filter((step) => /started a command since the list[^]*T-1 \(run-a1b2c3d4\):\n- \.\/setup\.sh/.test(step)).length, 1, 'told once');
   delete notKnownSafe['T-1'];
   await h.job.tick();
   await h.job.stop();

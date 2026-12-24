@@ -78,6 +78,7 @@ import { fileCheckTicketIfRecurring, isCheckFix, missingCheckNote, ticketWasBloc
 import { applyDecisionToWorkbench, decisionFromResult, FINAL_STATUS, noResultReason, outcomeEventFor } from './finalize.js';
 import type { Decision, Termination } from './finalize.js';
 import { RunCommands } from './run-commands.js';
+import type { UnsureCommand } from './run-commands.js';
 import { RELEASE_STOP_OUTCOME } from '../run-outcomes.js';
 import { agentRunReport } from './run-report.js';
 import { changedOtherRefs, docsOtherRefsReason, docsUncheckedReason, docsViolationReason, MAX_NAMED_PATHS, nonDocChanges, parseLsRemote, parseRawDiff, protectedDocsReviewReason, docsGapNote } from './docs-guard.js';
@@ -313,7 +314,7 @@ export interface ReleaseStopCandidate {
   runId: string;
   ticket: string;
   finishesFirst: string | undefined;
-  notKnownSafe: string | undefined;
+  notKnownSafe: readonly UnsureCommand[];
 }
 
 /** A bundle Bullpen fetched (`source`, in its own dir) and where the run dir gets its copy. */
@@ -1504,11 +1505,12 @@ export class Supervisor {
     return [...this.active.values()].filter((run) => run.termination === undefined).map((run) => this.releaseStopCandidate(run));
   }
 
-  stopForRelease(runId: string, acceptedCommand: string | undefined): boolean {
+  stopForRelease(runId: string, acceptedCommands: readonly UnsureCommand[]): boolean {
     const run = this.active.get(runId);
     if (run === undefined || run.termination !== undefined) return false;
     const { finishesFirst, notKnownSafe } = this.releaseStopCandidate(run);
-    if (finishesFirst !== undefined || (notKnownSafe !== undefined && notKnownSafe !== acceptedCommand)) return false;
+    const isAccepted = (command: UnsureCommand): boolean => acceptedCommands.some((accepted) => accepted.text === command.text);
+    if (finishesFirst !== undefined || !notKnownSafe.every(isAccepted)) return false;
     this.terminate(run, { kind: RELEASE_STOP_OUTCOME, reason: releaseStopNote(run.ticketId, runId) });
     return true;
   }

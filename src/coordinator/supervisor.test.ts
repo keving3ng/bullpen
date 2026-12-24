@@ -4623,8 +4623,8 @@ test('BULLPEN-430: a run stopped for /ship now keeps its commits on a branch, it
     },
   });
   const runId = await dispatchRunning(h);
-  assert.deepEqual(h.sup.releaseStopCandidates(), [{ runId, ticket: TICKET_ID, finishesFirst: undefined, notKnownSafe: undefined }]);
-  assert.equal(h.sup.stopForRelease(runId, undefined), true);
+  assert.deepEqual(h.sup.releaseStopCandidates(), [{ runId, ticket: TICKET_ID, finishesFirst: undefined, notKnownSafe: [] }]);
+  assert.equal(h.sup.stopForRelease(runId, []), true);
   assert.deepEqual(h.sup.releaseStopCandidates(), [], 'a run that is ending is not offered again');
   await h.sup.whenIdle(runId);
   const branch = `bullpen-saved/${TICKET_ID}-${runId}`;
@@ -4672,20 +4672,20 @@ test('BULLPEN-430: a run in a deploy, a push or a database change, or with its w
       const [candidate] = h.sup.releaseStopCandidates();
       return candidate !== undefined && (reason === undefined ? candidate.finishesFirst === undefined : reason.test(candidate.finishesFirst ?? ''));
     });
-    assert.equal(h.sup.stopForRelease(runId, undefined), reason === undefined, name);
+    assert.equal(h.sup.stopForRelease(runId, []), reason === undefined, name);
     await h.sup.whenIdle(runId);
     assert.equal(h.runRow(runId)?.['outcome'] === 'stopped_for_release', reason === undefined, name);
   }
 });
 
 test('BULLPEN-430: a run whose command is not known to be safe is stopped only for that very command', async () => {
-  const command = './ship.sh npm run build';
-  const h = makeHarness({ delayMs: 5_000, echo: command });
+  const command = { text: './ship.sh npm run build', tooLong: false };
+  const h = makeHarness({ delayMs: 5_000, echo: command.text });
   const runId = await dispatchRunning(h);
-  await waitFor(() => h.sup.releaseStopCandidates()[0]?.notKnownSafe === command);
-  assert.equal(h.sup.stopForRelease(runId, undefined), false);
-  assert.equal(h.sup.stopForRelease(runId, './setup.sh'), false);
-  assert.equal(h.sup.stopForRelease(runId, command), true);
+  await waitFor(() => h.sup.releaseStopCandidates()[0]?.notKnownSafe.some((running) => running.text === command.text) === true);
+  assert.equal(h.sup.stopForRelease(runId, []), false);
+  assert.equal(h.sup.stopForRelease(runId, [{ text: './setup.sh', tooLong: false }]), false);
+  assert.equal(h.sup.stopForRelease(runId, [command]), true);
   await h.sup.whenIdle(runId);
   assert.equal(h.runRow(runId)?.['outcome'], 'stopped_for_release');
 });
@@ -4694,7 +4694,7 @@ test('BULLPEN-430: a run whose finished work Bullpen is still delivering is not 
   const stops: boolean[] = [];
   const h: Harness = makeHarness({
     fixture: 'stream-database-done.jsonl', result: DONE_RESULT,
-    onLiveCheck: () => { stops.push(h.sup.stopForRelease(h.sup.activeRuns()[0]?.runId ?? '', undefined)); },
+    onLiveCheck: () => { stops.push(h.sup.stopForRelease(h.sup.activeRuns()[0]?.runId ?? '', [])); },
   });
   const runId = await dispatchAndWait(h);
   assert.deepEqual(stops, [false]);
@@ -4702,7 +4702,7 @@ test('BULLPEN-430: a run whose finished work Bullpen is still delivering is not 
 });
 
 test('BULLPEN-430: a run stopped just before its coordinator starts does not run on', async () => {
-  const h: Harness = makeHarness({ delayMs: 20_000, onDispatchAudit: () => { h.sup.stopForRelease(h.sup.activeRuns()[0]?.runId ?? '', undefined); } });
+  const h: Harness = makeHarness({ delayMs: 20_000, onDispatchAudit: () => { h.sup.stopForRelease(h.sup.activeRuns()[0]?.runId ?? '', []); } });
   const began = Date.now();
   const runId = await dispatchAndWait(h);
   assert.equal(h.runRow(runId)?.['outcome'], 'stopped_for_release');

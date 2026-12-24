@@ -637,15 +637,18 @@ one, and offers to stop the active runs instead of waiting for them (`src/releas
   with a note, and it is neither a failure nor one of the day's or a prototype's automatic starts. The queue may start
   it again 10 minutes later;
 - a run counts as safe to stop only between commands, or while its command is exactly a plain file read, a plain git
-  read, or `npm test`, `npm run test`, `npm run lint` or `npm run build` whose script in the run's `package.json` names
-  nothing risky (`src/coordinator/run-commands.ts`). Any flag, wrapper, chain, redirect, background or other command
-  makes it "not known to be safe": the list shows the run with that command and a warning, and leaves it out of the line
-  to send. Kevin stops it only by adding its id, and only for the command he was shown; if it has since started another
-  one, it is stopped once that ends;
+  read, or `npm test`, `npm run test`, `npm run lint` or `npm run build` whose script in the checkout's `package.json`
+  runs only known check tools (`tsc`, `eslint`, `vitest`, `node --test` and the like; `src/coordinator/run-commands.ts`).
+  Any other command makes it "not known to be safe": the list shows the run with a warning and up to three of those
+  commands, says how much it left out, and leaves the run out of the line to send. Kevin stops it only by adding its id,
+  and only for the commands listed then; if it has since started another one, it is stopped once that ends;
+- a command in the background, one Bullpen cannot read (a pipe into a shell, `eval`, a variable, over 50,000 characters)
+  and a package script it cannot find (also after a `cd`) keep the run "not known to be safe" after they end;
 - a run that has started a recognised deploy, pushed to main or set its pull request to merge, or whose finished work is
-  being delivered, is never offered. A recognised migration, or a push in PR mode, is left to end first. A command that
-  Claude Code moved to the background still counts as running. A deploy behind another name (`./ship.sh`) is not
-  recognised: it shows as "not known to be safe" while its command runs, and not after;
+  being delivered, is never offered. A recognised migration, or a push in PR mode, is left to end first. A package script
+  is judged by the command behind it. A command that Claude Code moved to the background still counts as running. A
+  deploy behind another name (`./ship.sh`) is not recognised: it shows as "not known to be safe" while its command runs,
+  and not after;
 - once its release was tried, or Bullpen restarted, the request waits like `/ship` and an old list can no longer be
   confirmed;
 - the release is the ordinary one: tests, the reviewer, Keg's checks, its backup and its tap.
