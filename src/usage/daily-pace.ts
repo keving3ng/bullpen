@@ -155,6 +155,7 @@ export function withDailyPace(
 	)
 		return readings;
 	const state = stored.day === localDay(now, tz) ? stored : startNewDay(db, stored, now, tz);
+	if (state === undefined) return readings;
 	const dayStart: DayStart = {
 		level: state.level ?? stored.level,
 		startedAt: state.startedAt ?? nowSeconds(now),
@@ -171,13 +172,17 @@ export function withDailyPace(
 }
 
 /**
- * The first read of a new day stores its start, so the day's cap is fixed for the day and no later read moves it.
- * The level is the latest allowed weekly use from the usage store; with none, the last known level.
+ * The first read of a new day stores its start from that day's first allowed weekly reading, so the day's cap is
+ * fixed for the day. Until such a reading exists the day is stored nowhere and has no day start: the reserve line
+ * still applies, and the next read tries again. Yesterday's level never stands in for it.
  */
-function startNewDay(db: DatabaseSync, stored: DailyState, now: Date, tz: string): DailyState {
-	const latest = latestReadings(db, now).find((reading) => reading.window === "seven_day" && reading.status === "allowed");
-	const level = latest?.utilization ?? stored.level ?? 0;
-	const next = startOfDay(localDay(now, tz), level, nowSeconds(now), stored.resetsAt ?? nowSeconds(now));
+function startNewDay(db: DatabaseSync, stored: DailyState, now: Date, tz: string): DailyState | undefined {
+	const today = localDay(now, tz);
+	const todays = latestReadings(db, now).find(
+		(reading) => reading.window === "seven_day" && reading.status === "allowed" && localDay(new Date(reading.observedAt), tz) === today,
+	);
+	if (todays === undefined) return undefined;
+	const next = startOfDay(today, todays.utilization, nowSeconds(now), stored.resetsAt ?? nowSeconds(now));
 	saveState(db, next);
 	return next;
 }

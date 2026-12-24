@@ -14,6 +14,7 @@ import {
 	withDailyPace,
 } from "./daily-pace.js";
 import type { DailyState } from "./daily-pace.js";
+import { recordReadings } from "./readings.js";
 import type { WindowReading } from "./readings.js";
 import { dailyCap, paceCeiling, paceRetryAt } from "./weekly-pace.js";
 
@@ -342,23 +343,45 @@ test("BULLPEN-432: a retry is clamped to the reset when the next day starts afte
 	assert.equal(paceRetryAt(reading, 0.985, 2, new Date((RESET - HOUR_S) * 1000)), RESET);
 });
 
-test("BULLPEN-432: yesterday's day level never paces a new day; the day starts from the latest use", () => {
-	const db = openDatabase(":memory:");
-	const yesterday = START;
-	updateDailyPace(db, [weekly(0.3, yesterday)], TZ);
-	const nextDay = yesterday + 26 * HOUR_S;
-	const [fresh] = withDailyPace(db, [weekly(0.5, nextDay)], new Date(nextDay * 1000), TZ);
-	assert.equal(fresh?.dayStart?.startedAt, nextDay);
-	assert.equal(fresh?.dayStart?.level, 0.3);
-	const [again] = withDailyPace(db, [weekly(0.5, nextDay + HOUR_S)], new Date((nextDay + HOUR_S) * 1000), TZ);
-	assert.equal(again?.dayStart?.startedAt, nextDay, "the day's start is stored on its first read and not moved");
-});
-
-test("BULLPEN-432: a next-day reading with no reset time keeps the last reset, and still gets a day start", () => {
+test("BULLPEN-432: yesterday's level never paces a new day; with no reading today there is no day start yet", () => {
 	const db = openDatabase(":memory:");
 	updateDailyPace(db, [weekly(0.3, START)], TZ);
 	const nextDay = START + 26 * HOUR_S;
+	const [untouched] = withDailyPace(db, [weekly(0.5, nextDay)], new Date(nextDay * 1000), TZ);
+	assert.equal(untouched?.dayStart, undefined);
+});
+
+test("BULLPEN-432: a new day's start is stored from its first allowed reading and not moved after", () => {
+	const db = openDatabase(":memory:");
+	updateDailyPace(db, [weekly(0.3, START)], TZ);
+	const nextDay = START + 26 * HOUR_S;
+	recordReadings(db, [weekly(0.5, nextDay)]);
+	const [fresh] = withDailyPace(db, [weekly(0.5, nextDay)], new Date(nextDay * 1000), TZ);
+	assert.equal(fresh?.dayStart?.startedAt, nextDay);
+	assert.equal(fresh?.dayStart?.level, 0.5);
+	recordReadings(db, [weekly(0.56, nextDay + HOUR_S)]);
+	const [again] = withDailyPace(db, [weekly(0.56, nextDay + HOUR_S)], new Date((nextDay + HOUR_S) * 1000), TZ);
+	assert.equal(again?.dayStart?.startedAt, nextDay, "the day's start is stored on its first read and not moved");
+	assert.equal(again?.dayStart?.level, 0.5);
+});
+
+test("BULLPEN-432: a warning-only first read of a day stores no start, so yesterday's level cannot pin the day", () => {
+	const db = openDatabase(":memory:");
+	updateDailyPace(db, [weekly(0.3, START)], TZ);
+	const nextDay = START + 26 * HOUR_S;
+	recordReadings(db, [weekly(0.55, nextDay, RESET, "allowed_warning")]);
+	const [warned] = withDailyPace(db, [weekly(0.55, nextDay, RESET, "allowed_warning")], new Date(nextDay * 1000), TZ);
+	assert.equal(warned?.dayStart, undefined);
+	recordReadings(db, [weekly(0.56, nextDay + HOUR_S)]);
+	const [allowed] = withDailyPace(db, [weekly(0.56, nextDay + HOUR_S)], new Date((nextDay + HOUR_S) * 1000), TZ);
+	assert.equal(allowed?.dayStart?.level, 0.56);
+});
+
+test("BULLPEN-432: a next-day reading with no reset time keeps the last reset", () => {
+	const db = openDatabase(":memory:");
+	updateDailyPace(db, [weekly(0.3, START)], TZ);
+	const nextDay = START + 26 * HOUR_S;
+	recordReadings(db, [weekly(0.5, nextDay)]);
 	const [untouched] = withDailyPace(db, [weekly(0.5, nextDay, undefined)], new Date(nextDay * 1000), TZ);
 	assert.equal(untouched?.resetsAt, RESET);
-	assert.equal(untouched?.dayStart?.startedAt, nextDay);
 });
