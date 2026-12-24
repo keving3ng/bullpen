@@ -123,6 +123,17 @@ function bashEvents(command: string, commands: RunCommands | undefined): ParsedE
 /** BULLPEN-307: the claude tools that change a file named in their input. */
 const EDIT_TOOL_NAMES: readonly string[] = ['Edit', 'MultiEdit', 'Write', 'NotebookEdit'];
 
+/** BULLPEN-430: the claude tools that start no command. Any other tool counts as one, so a run is not stopped inside it. */
+const COMMANDLESS_TOOL_NAMES: readonly string[] = [...EDIT_TOOL_NAMES, 'Read', 'NotebookRead', 'Glob', 'Grep', 'LS', 'LSP', 'TodoWrite', 'TaskCreate', 'TaskUpdate', 'TaskGet', 'TaskList', 'WebFetch', 'WebSearch', 'ToolSearch', 'BashOutput', 'TaskOutput'];
+
+function startedCommandOf(name: string, block: JsonObject): StartedCommand | undefined {
+  if (COMMANDLESS_TOOL_NAMES.includes(name)) return undefined;
+  const input = isObject(block['input']) ? block['input'] : {};
+  const command = asString(input['command']);
+  const runsApart = command !== undefined && name !== 'Bash';
+  return { id: asString(block['id']), command: command ?? name, background: runsApart || input['run_in_background'] === true };
+}
+
 function toolUseEvents(block: JsonObject, commands: RunCommands | undefined, parsed: ParsedLine): void {
   const name = asString(block['name']) ?? 'unknown';
   if (SUBAGENT_TOOL_NAMES.includes(name)) {
@@ -134,12 +145,13 @@ function toolUseEvents(block: JsonObject, commands: RunCommands | undefined, par
   const input = block['input'];
   const edited = EDIT_TOOL_NAMES.includes(name) && isObject(input) ? asString(input['file_path']) ?? asString(input['notebook_path']) : undefined;
   if (edited !== undefined) parsed.editedPaths.push(edited);
+  const started = startedCommandOf(name, block);
+  if (started !== undefined) parsed.startedCommands.push(started);
   const command = name === 'Bash' && isObject(input) ? asString(input['command']) : undefined;
   if (command === undefined) {
     parsed.events.push({ kind: 'tool_use', payload: { name } });
     return;
   }
-  parsed.startedCommands.push({ id: asString(block['id']), command, background: isObject(input) && input['run_in_background'] === true });
   parsed.events.push({ kind: 'tool_use', payload: { name, command: command.slice(0, MAX_COMMAND_CHARS) } });
   parsed.events.push(...bashEvents(command, commands));
 }

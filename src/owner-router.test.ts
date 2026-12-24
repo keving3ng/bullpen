@@ -353,7 +353,7 @@ test('BULLPEN-376, BULLPEN-430: only /ship, /ship now or /ship confirm as Kevin 
     ['a tapped button', { askTap: { eventId: 1, optionIndex: 0 } }, 0],
   ];
   const requests: Array<[string, ShipRequest]> = [
-    ['/ship', { kind: 'after_runs' }], ['/ship now', { kind: 'urgent' }], ['/ship confirm run-a1b2c3d4 run-b2c3d4e5', { kind: 'confirm', runs: ['run-a1b2c3d4', 'run-b2c3d4e5'] }],
+    ['/ship', { kind: 'after_runs' }], ['/ship now', { kind: 'urgent' }], ['/ship confirm run-a1b2c3d4-0000-4000-8000-000000000001 run-b2c3d4e5-0000-4000-8000-000000000002', { kind: 'confirm', runs: ['run-a1b2c3d4-0000-4000-8000-000000000001', 'run-b2c3d4e5-0000-4000-8000-000000000002'] }],
   ];
   const messages = requests.flatMap(([text, request]) => cases.map(([name, extra, expected]) => ({ text, extra, name: `${text}: ${name}`, wanted: expected === 1 ? [request] : [] })));
   for (const { text, extra, name, wanted } of messages) {
@@ -368,7 +368,7 @@ test('BULLPEN-376, BULLPEN-430: only /ship, /ship now or /ship confirm as Kevin 
 });
 
 test('BULLPEN-376: /ship without a release job says so; a near miss gets the syntax', async () => {
-  for (const [text, reply] of [['/ship', SHIP_UNAVAILABLE_REPLY], ['/ship now', SHIP_UNAVAILABLE_REPLY], ['/ship  now', SHIP_SYNTAX_REPLY], ['/ship now!', SHIP_SYNTAX_REPLY], ['/Ship now', SHIP_SYNTAX_REPLY], ['/ship confirm', SHIP_SYNTAX_REPLY], ['/ship confirm all', SHIP_SYNTAX_REPLY], ['/ship confirm run-a1b2c3d4, run-b2c3d4e5', SHIP_SYNTAX_REPLY]] as const) {
+  for (const [text, reply] of [['/ship', SHIP_UNAVAILABLE_REPLY], ['/ship now', SHIP_UNAVAILABLE_REPLY], ['/ship  now', SHIP_SYNTAX_REPLY], ['/ship now!', SHIP_SYNTAX_REPLY], ['/Ship now', SHIP_SYNTAX_REPLY], ['/ship confirm', SHIP_SYNTAX_REPLY], ['/ship confirm all', SHIP_SYNTAX_REPLY], ['/ship confirm run-a1b2c3d4-0000-4000-8000-000000000001, run-b2c3d4e5-0000-4000-8000-000000000002', SHIP_SYNTAX_REPLY]] as const) {
     const { calls, notices, route } = setup();
     await route({ text, messageId: 8 });
     assert.deepEqual(notices, [{ kind: 'command_reply', text: reply }], text);

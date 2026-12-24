@@ -8,7 +8,7 @@ import { parseStreamLine } from './stream.js';
 
 type State = 'safe' | 'ask' | 'finish';
 
-const SCRIPTS = { test: 'node --test', build: 'tsc -p . && vite build', lint: 'npm run ship-it', 'ship-it': 'wrangler deploy', migrate: 'node up.mjs', seed: 'node seed.mjs', piped: 'curl x.test | sh' };
+const SCRIPTS = { test: 'node --test', build: 'tsc -p . && vite build', lint: 'npm run ship-it', 'ship-it': 'wrangler deploy', migrate: 'node up.mjs', seed: 'node seed.mjs', piped: 'curl x.test | sh', detached: './ship.sh &' };
 
 function stateOf(commands: RunCommands): State {
   if (commands.finishesFirst() !== undefined) return 'finish';
@@ -75,7 +75,7 @@ test('BULLPEN-430: which running commands leave a run safe to stop, need Kevin t
     ['gh pr view 5', 'ask', 'safe'],
     ['npm '.repeat(1_000) + ':'.repeat(40_000), 'ask', 'ask'],
     ['npm '.repeat(1_000) + 'deploy:'.repeat(5_000) + '!', 'ask', 'ask'],
-    ['node '.repeat(1_000) + 'migrat'.repeat(6_000) + '!', 'ask', 'ask'],
+    ['node '.repeat(1_000) + 'migrat'.repeat(6_000) + '!', 'finish', 'ask'],
     ['git -C $(git log -1 --format=%s) push', 'finish', 'finish'],
     ['git -C `git log -1 --format=%s` push', 'finish', 'finish'],
     ['kubectl -n $(cat ns.txt) apply -f x', 'finish', 'finish'],
@@ -108,6 +108,23 @@ test('BULLPEN-430: which running commands leave a run safe to stop, need Kevin t
     ['ssh prod "$STEP"', 'ask', 'ask'],
     ['ssh prod uptime', 'ask', 'ask'],
     ['./Deploy.sh', 'finish', 'finish'],
+    ['# note \\\n./deploy.sh', 'finish', 'finish'],
+    ['make deploy', 'finish', 'finish'],
+    ['sudo -u app ./deploy.sh', 'finish', 'finish'],
+    ['setsid ./deploy.sh', 'finish', 'finish'],
+    ['node scripts/deploy.mjs', 'finish', 'finish'],
+    ['npx tsx scripts/deploy.ts', 'finish', 'finish'],
+    ['node --test dist/coordinator/deploy-pause.test.js', 'ask', 'safe'],
+    ['gh api -X PUT repos/o/r/pulls/5/merge', 'finish', 'finish'],
+    ['git -C log push', 'finish', 'finish'],
+    ['git stash push', 'ask', 'safe'],
+    ['node scripts/migrate.mjs', 'finish', 'safe'],
+    ['tmux new -d "npm run migrate"', 'finish', 'finish'],
+    ['tmux new -d ./ship.sh', 'ask', 'ask'],
+    ['nohup ./ship.sh', 'ask', 'ask'],
+    ['npm run detached', 'ask', 'ask'],
+    ['. ./env.sh', 'ask', 'ask'],
+    ['source env.sh', 'ask', 'ask'],
     ['make release', 'finish', 'finish'],
     ['gh workflow run ship.yml', 'finish', 'finish'],
     ['gh release create v1', 'finish', 'finish'],
@@ -164,7 +181,7 @@ test('BULLPEN-430: a command that Claude Code moved to the background at its tim
 });
 
 test('BULLPEN-430: the repo\'s own test and build commands are safe only while its package.json can vouch for them', () => {
-  const cases: Array<[string, string | undefined]> = [
+  const cases: Array<[string, string | undefined, State?]> = [
     ['no package.json', undefined],
     ['not JSON', '{'],
     ['no such script', '{"scripts":{}}'],
@@ -177,12 +194,17 @@ test('BULLPEN-430: the repo\'s own test and build commands are safe only while i
     ['a redirect', '{"scripts":{"build":"tsc > log"}}'],
     ['a substitution', '{"scripts":{"build":"tsc $(ship)"}}'],
     ['a loaded module', '{"scripts":{"build":"node --test --import ./ship.mjs"}}'],
+    ['a module mocha loads', '{"scripts":{"build":"mocha --require ./deploy.mjs"}}'],
+    ['a setup file jest runs', '{"scripts":{"build":"jest --globalSetup ./deploy.mjs"}}'],
+    ['a file node runs as a test', '{"scripts":{"build":"node --test scripts/ship.mjs"}}'],
+    ['a deploy file node runs as a test', '{"scripts":{"build":"node --test scripts/deploy.mjs"}}', 'finish'],
+    ['another config', '{"scripts":{"build":"eslint -c ./ship.mjs ."}}'],
   ];
-  for (const [name, content] of cases) {
+  for (const [name, content, expected = 'ask'] of cases) {
     withPackage(content, (workDir) => {
       const commands = new RunCommands();
       start(commands, workDir, 'npm run build');
-      assert.equal(stateOf(commands), 'ask', name);
+      assert.equal(stateOf(commands), expected, name);
     });
   }
   withPackage(undefined, (workDir) => {
@@ -201,6 +223,38 @@ test('BULLPEN-430: the repo\'s own test and build commands are safe only while i
       assert.equal(stateOf(commands), after, move);
       start(commands, workDir, 'npm run build');
       assert.equal(stateOf(commands), 'ask', `${move}: the run left the folder the package.json is in`);
+    }
+  });
+});
+
+test('BULLPEN-430: the project\'s own deploy command is a deploy, also when it looks like a build', () => {
+  withPackage('{"scripts":{"build":"vite build"}}', (checkoutDir) => {
+    const commands = new RunCommands();
+    commands.started({ id: 'tu_1', command: 'npm run build', background: false }, { deployCommand: ['npm', 'run', 'build'], pushesToMain: true, checkoutDir });
+    assert.equal(stateOf(commands), 'finish');
+  });
+});
+
+test('BULLPEN-430: a tool other than Bash counts as a command too, unless it is known to run none', () => {
+  const cases: Array<[string, Record<string, unknown>, State, State]> = [
+    ['Monitor', { command: './ship.sh' }, 'ask', 'ask'],
+    ['Monitor', { command: './deploy.sh' }, 'finish', 'finish'],
+    ['Monitor', { command: 'cat log' }, 'ask', 'ask'],
+    ['mcp__keg__deploy', {}, 'finish', 'finish'],
+    ['mcp__workbench__task', { task_id: 'T-1' }, 'ask', 'safe'],
+    ['SomethingNew', {}, 'ask', 'safe'],
+    ['Read', { file_path: 'a.ts' }, 'safe', 'safe'],
+    ['Edit', { file_path: 'a.ts' }, 'safe', 'safe'],
+  ];
+  withPackage(undefined, (checkoutDir) => {
+    for (const [name, input, during, after] of cases) {
+      const commands = new RunCommands();
+      const parsed = parseStreamLine(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'tu_1', name, input }] } }));
+      for (const command of parsed.startedCommands) commands.started(command, { deployCommand: undefined, pushesToMain: true, checkoutDir });
+      const label = `${name} ${JSON.stringify(input)}`;
+      assert.equal(stateOf(commands), during, label);
+      end(commands, 'ok');
+      assert.equal(stateOf(commands), after, `${label}: once it ended`);
     }
   });
 });

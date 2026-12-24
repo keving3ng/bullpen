@@ -29,6 +29,10 @@ function shortIdOf(run: ReleaseStopCandidate): string {
   return `run-${run.runId.slice(0, SHORT_ID_CHARS)}`;
 }
 
+function confirmIdOf(run: ReleaseStopCandidate): string {
+  return `run-${run.runId}`;
+}
+
 function ticketsOf(runs: readonly ReleaseStopCandidate[]): string {
   return runs.map((run) => run.ticket).join(', ');
 }
@@ -58,24 +62,38 @@ function unsureRunText(run: ReleaseStopCandidate): string {
 function safeText(runs: readonly ReleaseStopCandidate[]): string[] {
   if (runs.length === 0) return [];
   const named = runs.map((run) => `${run.ticket} (${shortIdOf(run)})`).join(', ');
-  return [
-    `To release now, Bullpen would stop these active runs: ${named}. Their work is kept, their tickets go back in the queue, and they do not count as failed.`,
-    `Nothing is stopped until you send this line; leave out any run that should go on:\n${SHIP_CONFIRM_COMMAND} ${runs.map(shortIdOf).join(' ')}`,
-  ];
+  return [`Safe to stop: ${named}.`];
 }
 
 function warningText(runs: readonly ReleaseStopCandidate[]): string[] {
   if (runs.length === 0) return [];
   const named = runs.map(unsureRunText).join('\n');
-  return [`Warning: Bullpen does not know that these are safe to stop because of the commands below, which are running or may have left something running. Stopping one may leave a change half done. Each goes on unless you name its id after ${SHIP_CONFIRM_COMMAND}:\n${named}`];
+  return [`Warning: Bullpen does not know that these are safe to stop because of the commands below, which are running or may have left something running. Stopping one may leave a change half done.\n${named}`];
+}
+
+function confirmLine(runs: readonly ReleaseStopCandidate[]): string {
+  return [SHIP_CONFIRM_COMMAND, ...runs.map(confirmIdOf)].join(' ');
+}
+
+function confirmText(safe: readonly ReleaseStopCandidate[], unsure: readonly ReleaseStopCandidate[]): string {
+  const everyRun = [...safe, ...unsure];
+  if (everyRun.length === 0) return 'No active run can be stopped.';
+  const kept = 'Nothing is stopped until you do. A stopped run keeps its work, and its ticket goes back in the queue.';
+  if (unsure.length === 0) return `Send this line to stop them and release now. ${kept}\n\n${confirmLine(safe)}`;
+  if (safe.length === 0) return `No active run is known to be safe to stop. Send this line to stop the runs in the warning anyway. ${kept}\n\n${confirmLine(unsure)}`;
+  return `Send one of these lines. The first stops only the safe runs. The second also stops the runs in the warning. ${kept}\n\n${confirmLine(safe)}\n${confirmLine(everyRun)}`;
 }
 
 function listText(runs: readonly ReleaseStopCandidate[]): string {
+  if (runs.length === 0) return 'No runs are active, so nothing needs to be stopped.';
   const stoppable = runs.filter((run) => run.finishesFirst === undefined);
+  const safe = stoppable.filter((run) => run.notKnownSafe.length === 0);
+  const unsure = stoppable.filter((run) => run.notKnownSafe.length > 0);
   return [
-    ...safeText(stoppable.filter((run) => run.notKnownSafe.length === 0)),
-    ...warningText(stoppable.filter((run) => run.notKnownSafe.length > 0)),
+    ...safeText(safe),
+    ...warningText(unsure),
     ...finishingText(runs.filter((run) => run.finishesFirst !== undefined)),
+    confirmText(safe, unsure),
   ].join('\n\n');
 }
 
@@ -98,7 +116,7 @@ export class UrgentStop {
   constructor(private readonly deps: UrgentStopDeps) {}
 
   hasWork(): boolean {
-    return this.listed === undefined ? this.deps.supervisor.releaseStopCandidates().length > 0 : this.confirmedRuns().length > 0;
+    return this.listed === undefined || this.confirmedRuns().length > 0;
   }
 
   async listOrStopRuns(): Promise<void> {
@@ -106,12 +124,12 @@ export class UrgentStop {
     else await this.stopConfirmedRuns();
   }
 
-  confirm(shortIds: readonly string[]): string | undefined {
+  confirm(ids: readonly string[]): string | undefined {
     const listed = this.listed;
     if (listed === undefined || listed.length === 0) return NOTHING_TO_CONFIRM_REPLY;
-    const unknown = shortIds.filter((shortId) => !listed.some((run) => shortIdOf(run) === shortId));
+    const unknown = ids.filter((id) => !listed.some((run) => confirmIdOf(run) === id));
     if (unknown.length > 0) return `Nothing was stopped: ${unknown.join(', ')} was not in the list. Type /ship now for a new one.`;
-    for (const run of listed) if (shortIds.includes(shortIdOf(run))) this.confirmed.set(run.runId, run);
+    for (const run of listed) if (ids.includes(confirmIdOf(run))) this.confirmed.set(run.runId, run);
     return undefined;
   }
 

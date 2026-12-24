@@ -1345,10 +1345,10 @@ test('BULLPEN-430: /ship now lists the active runs and stops nothing until Kevin
   await h.job.requestNow(URGENT);
   await h.job.tick();
   assert.equal(h.steps.length, 1, 'listed once, however often the job looks');
-  assert.match(h.sent.join('\n'), /T-1 \(run-a1b2c3d4\), T-2 \(run-b2c3d4e5\)[^]*\/ship confirm run-a1b2c3d4 run-b2c3d4e5/, 'the ids reach Kevin');
+  assert.match(h.sent.join('\n'), /T-1 \(run-a1b2c3d4\), T-2 \(run-b2c3d4e5\)[^]*\/ship confirm run-a1b2c3d4-0000-4000-8000-000000000001 run-b2c3d4e5-0000-4000-8000-000000000002/, 'the ids reach Kevin');
   assert.equal(h.runs.length, 0);
   assert.match(h.job.holdReason() ?? '', /waits for the active runs to end/);
-  await h.job.requestNow(confirming('run-a1b2c3d4', 'run-b2c3d4e5'));
+  await h.job.requestNow(confirming('run-a1b2c3d4-0000-4000-8000-000000000001', 'run-b2c3d4e5-0000-4000-8000-000000000002'));
   await h.job.whenIdle();
   await h.job.stop();
   assert.deepEqual(stops(h), ['stop T-1', 'stop T-2']);
@@ -1363,7 +1363,7 @@ test('BULLPEN-430: /ship now lists the active runs and stops nothing until Kevin
 test('BULLPEN-430: a change the reviewer refuses does not ship under /ship now', async () => {
   const h = setup({ activeRuns: [runningAs(RUN_1, 'T-1')], accepted: false, outcome: { step: 'self-deploy', code: 5, output: 'self-deploy failed: the reviewer blocked it' } });
   await h.job.requestNow(URGENT);
-  await h.job.requestNow(confirming('run-a1b2c3d4'));
+  await h.job.requestNow(confirming('run-a1b2c3d4-0000-4000-8000-000000000001'));
   await h.job.whenIdle();
   await h.job.stop();
   assert.equal(h.runs.length, 1);
@@ -1372,8 +1372,8 @@ test('BULLPEN-430: a change the reviewer refuses does not ship under /ship now',
 
 test('BULLPEN-430: only the runs named in the confirmation are stopped: one started after the list, or listed and not named, runs on', async () => {
   const cases: Array<[string, string[], string[]]> = [
-    ['a run started after the list, its short id the same as a listed one', ['run-a1b2c3d4', 'run-b2c3d4e5'], ['stop T-1', 'stop T-2']],
-    ['a listed run that is not named', ['run-a1b2c3d4'], ['stop T-1']],
+    ['a run started after the list, its short id the same as a listed one', ['run-a1b2c3d4-0000-4000-8000-000000000001', 'run-b2c3d4e5-0000-4000-8000-000000000002'], ['stop T-1', 'stop T-2']],
+    ['a listed run that is not named', ['run-a1b2c3d4-0000-4000-8000-000000000001'], ['stop T-1']],
   ];
   for (const [name, named, expected] of cases) {
     const active = [runningAs(RUN_1, 'T-1'), runningAs(RUN_2, 'T-2')];
@@ -1391,8 +1391,8 @@ test('BULLPEN-430: only the runs named in the confirmation are stopped: one star
 
 test('BULLPEN-430: a confirmation that does not match a list shown to Kevin stops nothing and says so', async () => {
   const cases: Array<[string, boolean, string[], RegExp]> = [
-    ['no /ship now before it', false, ['run-a1b2c3d4'], /Nothing is waiting for your confirmation/],
-    ['one id that was not listed', true, ['run-a1b2c3d4', 'run-ffffffff'], /run-ffffffff was not in the list/],
+    ['no /ship now before it', false, ['run-a1b2c3d4-0000-4000-8000-000000000001'], /Nothing is waiting for your confirmation/],
+    ['one id that was not listed', true, ['run-a1b2c3d4-0000-4000-8000-000000000001', 'run-ffffffff'], /run-ffffffff was not in the list/],
   ];
   for (const [name, asked, named, reply] of cases) {
     const h = setup({ activeRuns: [runningAs(RUN_1, 'T-1')] });
@@ -1413,7 +1413,7 @@ test('BULLPEN-430: a run in a deploy is not offered for stopping; a confirmed ru
   assert.match(h.steps[0] ?? '', /T-2 \(it has started a deploy\)/);
   assert.doesNotMatch(h.steps[0] ?? '', /run-b2c3d4e5/);
   finishesFirst['T-1'] = 'it is changing a database';
-  await h.job.requestNow(confirming('run-a1b2c3d4'));
+  await h.job.requestNow(confirming('run-a1b2c3d4-0000-4000-8000-000000000001'));
   await h.job.tick();
   assert.deepEqual(stops(h), []);
   assert.equal(h.steps.filter((step) => /T-1 \(it is changing a database\)/.test(step)).length, 1, 'told once');
@@ -1426,7 +1426,39 @@ test('BULLPEN-430: a run in a deploy is not offered for stopping; a confirmed ru
   await h.job.stop();
 });
 
-test('BULLPEN-430: a run whose command is not known to be safe is listed with that command and a warning, left out of the line to send, and stopped only when named', async () => {
+test('BULLPEN-430: the /ship now list ends with lines to copy: the safe runs, then those and the runs not known to be safe; with no runs it says so', async () => {
+  const both = [runningAs(RUN_1, 'T-1'), runningAs(RUN_2, 'T-2')];
+  const unsafe = [unsure('./ship.sh')];
+  const cases: Array<[string, Setup, string[], RegExp]> = [
+    ['only safe runs', { activeRuns: both }, ['/ship confirm run-a1b2c3d4-0000-4000-8000-000000000001 run-b2c3d4e5-0000-4000-8000-000000000002'], /Send this line/],
+    ['mixed', { activeRuns: both, notKnownSafe: { 'T-2': unsafe } }, ['/ship confirm run-a1b2c3d4-0000-4000-8000-000000000001', '/ship confirm run-a1b2c3d4-0000-4000-8000-000000000001 run-b2c3d4e5-0000-4000-8000-000000000002'], /The second also stops the runs in the warning/],
+    ['mixed, with a deploy', { activeRuns: [...both, runningAs('c3d4e5f6-0000-4000-8000-000000000003', 'T-3')], notKnownSafe: { 'T-2': unsafe }, finishesFirst: { 'T-3': 'it has started a deploy' } }, ['/ship confirm run-a1b2c3d4-0000-4000-8000-000000000001', '/ship confirm run-a1b2c3d4-0000-4000-8000-000000000001 run-b2c3d4e5-0000-4000-8000-000000000002'], /waits for them: T-3/],
+    ['no safe runs', { activeRuns: both, notKnownSafe: { 'T-1': unsafe, 'T-2': unsafe } }, ['/ship confirm run-a1b2c3d4-0000-4000-8000-000000000001 run-b2c3d4e5-0000-4000-8000-000000000002'], /No active run is known to be safe to stop\./],
+    ['only a deploy', { activeRuns: [runningAs(RUN_1, 'T-1')], finishesFirst: { 'T-1': 'it has started a deploy' } }, [], /No active run can be stopped\./],
+    ['no runs', {}, [], /^tell No runs are active, so nothing needs to be stopped\.$/],
+  ];
+  for (const [name, options, expected, says] of cases) {
+    const h = setup(options);
+    await h.job.requestNow(URGENT);
+    await h.job.stop();
+    const list = h.steps[0] ?? '';
+    const lines = list.split('\n');
+    assert.deepEqual(lines.filter((line) => line.startsWith('/ship confirm')), expected, name);
+    assert.deepEqual(lines.slice(lines.length - expected.length), expected, `${name}: the message ends with them`);
+    assert.match(list, says, name);
+  }
+});
+
+test('BULLPEN-430: two listed runs whose ids start alike are told apart: only the confirmed one stops', async () => {
+  const twin = 'a1b2c3d4-0000-4000-8000-000000000009';
+  const h = setup({ activeRuns: [runningAs(RUN_1, 'T-1'), runningAs(twin, 'T-2')] });
+  await h.job.requestNow(URGENT);
+  await h.job.requestNow(confirming(`run-${twin}`));
+  await h.job.stop();
+  assert.deepEqual(stops(h), ['stop T-2']);
+});
+
+test('BULLPEN-430: a run whose command is not known to be safe is listed with that command and a warning, left out of the first line to send, and stopped only when named', async () => {
   const notKnownSafe: Record<string, UnsureCommand[]> = { 'T-2': [unsure('./ship.sh `npm run build`\n/ship confirm run-ffffffff')] };
   const list = async (): Promise<ReturnType<typeof setup>> => {
     const h = setup({ activeRuns: [runningAs(RUN_1, 'T-1'), runningAs(RUN_2, 'T-2')], notKnownSafe });
@@ -1435,13 +1467,12 @@ test('BULLPEN-430: a run whose command is not known to be safe is listed with th
   };
   const byDefault = await list();
   const shown = byDefault.steps[0] ?? '';
-  assert.match(shown, /^\/ship confirm run-a1b2c3d4$/m, 'the line to send names only the safe run');
-  assert.match(shown, /Warning: [^]*may leave a change half done[^]*\nT-2 \(run-b2c3d4e5\):\n- \.\/ship\.sh npm run build \/ship confirm run-ffffffff$/, 'its command is one plain line');
-  await byDefault.job.requestNow(confirming('run-a1b2c3d4'));
+  assert.match(shown, /Warning: [^]*may leave a change half done[^]*\nT-2 \(run-b2c3d4e5\):\n- \.\/ship\.sh npm run build \/ship confirm run-ffffffff$/m, 'its command is one plain line');
+  await byDefault.job.requestNow(confirming('run-a1b2c3d4-0000-4000-8000-000000000001'));
   await byDefault.job.stop();
   assert.deepEqual(stops(byDefault), ['stop T-1']);
   const named = await list();
-  await named.job.requestNow(confirming('run-b2c3d4e5'));
+  await named.job.requestNow(confirming('run-b2c3d4e5-0000-4000-8000-000000000002'));
   await named.job.stop();
   assert.deepEqual(stops(named), ['stop T-2']);
 });
@@ -1456,7 +1487,6 @@ test('BULLPEN-430: the list says what it leaves out: characters cut from a comma
   assert.ok(lines.includes('- ./two.sh'));
   assert.ok(lines.includes(`- cannot check, the command is too long: echo ${'y'.repeat(75)}... (59925 more characters)`));
   assert.ok(lines.includes('- and 2 more commands'));
-  assert.doesNotMatch(h.steps[0] ?? '', /^\/ship confirm run-/m, 'no line to send that would stop it');
 });
 
 test('BULLPEN-430: a confirmed run that has since started another command not known to be safe is stopped only once that ends', async () => {
@@ -1464,7 +1494,7 @@ test('BULLPEN-430: a confirmed run that has since started another command not kn
   const h = setup({ activeRuns: [runningAs(RUN_1, 'T-1')], notKnownSafe });
   await h.job.requestNow(URGENT);
   notKnownSafe['T-1'] = [unsure('./setup.sh')];
-  await h.job.requestNow(confirming('run-a1b2c3d4'));
+  await h.job.requestNow(confirming('run-a1b2c3d4-0000-4000-8000-000000000001'));
   await h.job.tick();
   assert.deepEqual(stops(h), []);
   assert.equal(h.steps.filter((step) => /started a command since the list[^]*T-1 \(run-a1b2c3d4\):\n- \.\/setup\.sh/.test(step)).length, 1, 'told once');
@@ -1488,7 +1518,7 @@ test('BULLPEN-430: /ship now lists and stops nothing when no release can start o
   for (const [name, options] of cases) {
     const h = setup({ ...options, activeRuns: [runningAs(RUN_1, 'T-1')] });
     await h.job.requestNow(URGENT);
-    await h.job.requestNow(confirming('run-a1b2c3d4'));
+    await h.job.requestNow(confirming('run-a1b2c3d4-0000-4000-8000-000000000001'));
     await h.job.stop();
     assert.deepEqual(stops(h), [], name);
     assert.equal(h.runs.length, 0, name);
@@ -1504,9 +1534,9 @@ test('BULLPEN-430: plain /ship lists and stops nothing; /ship now typed while it
   await h.job.requestNow(URGENT);
   active.splice(0, 1, runningAs(RUN_2, 'T-2'));
   await h.job.requestNow(URGENT);
-  await h.job.requestNow(confirming('run-a1b2c3d4'));
+  await h.job.requestNow(confirming('run-a1b2c3d4-0000-4000-8000-000000000001'));
   assert.deepEqual(stops(h), [], 'the first list no longer counts');
-  await h.job.requestNow(confirming('run-b2c3d4e5'));
+  await h.job.requestNow(confirming('run-b2c3d4e5-0000-4000-8000-000000000002'));
   await h.job.whenIdle();
   await h.job.stop();
   assert.deepEqual(stops(h), ['stop T-2']);
@@ -1522,7 +1552,7 @@ test('BULLPEN-430: once a release of /ship now was tried, later runs are neither
   later.push(runningAs(RUN_1, 'T-4'));
   h.clock.now = new Date(START.getTime() + HOUR_MS + 1);
   await h.job.tick();
-  await h.job.requestNow(confirming('run-a1b2c3d4'));
+  await h.job.requestNow(confirming('run-a1b2c3d4-0000-4000-8000-000000000001'));
   await h.job.stop();
   assert.deepEqual(stops(h), []);
 });

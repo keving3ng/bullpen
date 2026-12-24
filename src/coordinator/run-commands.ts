@@ -1,23 +1,23 @@
 import { join } from 'node:path';
 import { isRecord } from '../errors.js';
 import { realFsOps } from '../fs-ops.js';
-import { isReadExactly, nameOf, possibleCommandsIn, programOf } from './shell-words.js';
+import { detachesWork, isReadExactly, nameOf, possibleCommandsIn, possibleProgramsOf } from './shell-words.js';
 import type { StartedCommand } from './stream.js';
 
 const SAFE_READ = /^(?:cat|head|tail|wc|ls|pwd|grep|rg)(?: (?!-)[\w./@-]+)*$/;
 const SAFE_GIT_READ = /^git (?:status|log|diff|show)(?: (?!-)[\w./@~^-]+)*$/;
 const REPO_CHECKS: ReadonlyMap<string, string> = new Map([['npm test', 'test'], ['npm run test', 'test'], ['npm run lint', 'lint'], ['npm run build', 'build']]);
-const PLAIN_SCRIPT = /^[\w./:@=, &-]+$/;
-const CHECK_TOOL = /^(?:(?:tsc|eslint|vitest|jest|mocha|knip|stylelint|vite build|next build)(?: |$)|node --test(?: --test-[\w=-]+| [\w./][\w./-]*)*$)/;
+const CHECK_TOOL = /^(?:tsc(?: --noEmit)?(?: -p [\w./-]+)?|eslint(?: \.| src)?|vitest run|jest|mocha|knip|vite build|next build|node --test)$/;
 const NAME = /^[\w:-]+$/;
-const BACKGROUND = /(?<![&>])&(?![&>])/;
+const MERGES = /(?:^|\/)merge$|mergePullRequest|enablePullRequestAutoMerge/i;
 
 const PACKAGE_TOOLS: readonly string[] = ['npm', 'pnpm', 'yarn', 'bun'];
 const PACKAGE_SUBCOMMANDS: readonly string[] = ['ci', 'install', 'i', 'add', 'remove', 'uninstall', 'update', 'ls', 'view', 'audit', 'outdated', 'exec'];
-const DEPLOY_TOOLS: readonly string[] = [...PACKAGE_TOOLS, 'npx', 'wrangler', 'keg', 'manta', 'kegrun', 'vercel', 'netlify', 'flyctl'];
+const DEPLOY_TOOLS: readonly string[] = [...PACKAGE_TOOLS, 'npx', 'make', 'just', 'wrangler', 'keg', 'manta', 'kegrun', 'vercel', 'netlify', 'flyctl'];
 const MIGRATION_TOOLS: readonly string[] = [...PACKAGE_TOOLS, 'npx', 'node', 'python', 'python3', 'php', 'rails', 'rake'];
 const DATABASE_TOOLS: readonly string[] = ['alembic', 'psql', 'mysql', 'mariadb', 'sqlite3', 'pg_restore', 'dbmate', 'flyway', 'drizzle-kit', 'prisma'];
-const GIT_SUBCOMMANDS: readonly string[] = ['push', 'commit', 'stash', 'log', 'show', 'grep'];
+const GIT_OPTIONS_WITH_VALUE: readonly string[] = ['-C', '-c', '--git-dir', '--work-tree', '--namespace'];
+const GIT_WITHOUT_PUSH: readonly string[] = ['commit', 'stash', 'log', 'show', 'grep'];
 const DEPLOY_VERBS: ReadonlyArray<[tools: readonly string[], ...words: Array<readonly string[]>]> = [
   [['kubectl'], ['apply', 'create', 'delete', 'patch', 'replace', 'rollout', 'scale', 'set']],
   [['helm'], ['install', 'rollback', 'uninstall', 'upgrade']],
@@ -77,7 +77,7 @@ function commandsOfScript(name: string, scripts: Scripts): string[] | undefined 
 }
 
 function isKnownCheck(script: string): boolean {
-  return PLAIN_SCRIPT.test(script) && script.split(' && ').every((command) => CHECK_TOOL.test(command) && !command.includes('&'));
+  return script.split(' && ').every((command) => CHECK_TOOL.test(command));
 }
 
 function isSafeCommand(command: string, scripts: Scripts): boolean {
@@ -94,15 +94,25 @@ function hasTool(words: readonly string[], tools: readonly string[]): boolean {
   return words.some((word) => tools.includes(nameOf(word)));
 }
 
+function hasProgramLike(words: readonly string[], part: string): boolean {
+  return possibleProgramsOf(words).some((program) => program.toLowerCase().includes(part));
+}
+
+function isGitPush(words: readonly string[]): boolean {
+  const git = words.findIndex((word) => nameOf(word) === 'git');
+  if (git === -1 || !words.includes('push', git)) return false;
+  const subcommand = words.find((word, index) => index > git && !word.startsWith('-') && !GIT_OPTIONS_WITH_VALUE.includes(words[index - 1] ?? ''));
+  return !GIT_WITHOUT_PUSH.includes(subcommand ?? '');
+}
+
 function isDeploy(words: readonly string[]): boolean {
-  const programs = hasTool(words, ['ssh']) ? words.filter((word) => !word.includes('@')) : [programOf(words) ?? ''];
-  if (programs.some((program) => nameOf(program).toLowerCase().includes('deploy'))) return true;
+  if (hasProgramLike(words, 'deploy')) return true;
   if (hasTool(words, DEPLOY_TOOLS) && words.some((word) => isNamedLike(word, DEPLOY_NAMES))) return true;
   return DEPLOY_VERBS.some(([tools, ...groups]) => hasTool(words, tools) && groups.every((group) => words.some((word) => group.includes(word))));
 }
 
 function isDatabaseChange(words: readonly string[]): boolean {
-  if (hasTool(words, DATABASE_TOOLS) || (words.includes('d1') && words.includes('execute'))) return true;
+  if (hasProgramLike(words, 'migrat') || hasTool(words, DATABASE_TOOLS) || (words.includes('d1') && words.includes('execute'))) return true;
   return hasTool(words, MIGRATION_TOOLS) && words.some((word) => isNamedLike(word, ['migrat']));
 }
 
@@ -115,26 +125,31 @@ function scriptNamesIn(words: readonly string[]): Array<string | undefined> {
   });
 }
 
+function isConfiguredDeploy(command: string, { deployCommand }: CommandRules): boolean {
+  const configured = deployCommand?.join(' ') ?? '';
+  return configured !== '' && command.includes(configured);
+}
+
 class StepReader {
   private readonly scriptsRead = new Set<string>();
 
   constructor(private readonly rules: CommandRules, private readonly scripts: Scripts) {}
 
   stepsOf(command: string): Step[] {
-    const configured = this.rules.deployCommand?.join(' ') ?? '';
-    const isConfiguredDeploy = configured !== '' && command.includes(configured);
-    return [
-      ...(isConfiguredDeploy ? [DEPLOY] : []),
-      ...(isReadExactly(command) ? [] : [UNSEEN]),
+    const detaches = detachesWork(command);
+    const steps = [
+      ...(isConfiguredDeploy(command, this.rules) ? [DEPLOY] : []),
+      ...(isReadExactly(command) && !detaches ? [] : [UNSEEN]),
       ...possibleCommandsIn(command).flatMap((words) => this.stepsOfWords(words)),
     ];
+    return detaches ? steps.map((step) => ({ ...step, outlivesCommand: true })) : steps;
   }
 
   private stepsOfWords(words: readonly string[]): Step[] {
     const steps: Step[] = [];
     if (isDeploy(words)) steps.push(DEPLOY);
-    if (hasTool(words, ['gh']) && words.includes('merge')) steps.push(MERGE);
-    if (hasTool(words, ['git']) && words.find((word) => GIT_SUBCOMMANDS.includes(word)) === 'push') steps.push({ finishesFirst: 'it is pushing its work', outlivesCommand: this.rules.pushesToMain });
+    if (hasTool(words, ['gh']) && words.some((word) => MERGES.test(word))) steps.push(MERGE);
+    if (isGitPush(words)) steps.push({ finishesFirst: 'it is pushing its work', outlivesCommand: this.rules.pushesToMain });
     if (isDatabaseChange(words)) steps.push(DATABASE);
     return [...steps, ...[...new Set(scriptNamesIn(words))].flatMap((name) => this.stepsOfScript(name))];
   }
@@ -166,8 +181,8 @@ export class RunCommands {
     }
     this.changedDirectory ||= possibleCommandsIn(text).some((words) => words.some((word) => DIRECTORY_CHANGES.includes(word)));
     const scripts = this.changedDirectory ? {} : scriptsIn(rules.checkoutDir);
-    const inBackground = background || id === undefined || BACKGROUND.test(text);
-    const isKnownSafe = !inBackground && isSafeCommand(text, scripts);
+    const inBackground = background || id === undefined;
+    const isKnownSafe = !inBackground && !isConfiguredDeploy(text, rules) && isSafeCommand(text, scripts);
     const steps = isKnownSafe ? [] : new StepReader(rules, scripts).stepsOf(text);
     const running = { text, tooLong: false, isKnownSafe, finishesFirst: finishesFirstOf(steps) };
     if (id !== undefined) this.open.set(id, running);

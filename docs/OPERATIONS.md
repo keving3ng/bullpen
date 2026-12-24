@@ -626,10 +626,11 @@ minute instead of every beat, and:
 
 **`/ship now` (BULLPEN-430)** is the urgent form, under the same owner rule. It opens the same request, or upgrades an open
 one, and offers to stop the active runs instead of waiting for them (`src/release/urgent-stop.ts`):
-- it first lists the runs it would stop, each with a short id, and stops nothing. Kevin confirms by typing the line the
-  list ends with, `/ship confirm run-<id> run-<id>`, leaving out any run that should go on. Until then the request waits
-  like `/ship`. Only listed runs named in that line are stopped: one that started later runs on, and the release waits
-  for it. `/ship now` typed again makes a new list and voids the old one;
+- it first lists the active runs and stops nothing. Kevin confirms by sending a line the list ends with, each one plain
+  command to copy: `/ship confirm run-<full run id> ...` with the safe runs, then the same with the runs not known to be
+  safe added. Only the lines that apply are shown, and none when no run can be stopped. Ids can be left out of a line.
+  Until then the request waits like `/ship`. Only listed runs named in that line are stopped: one that started later
+  runs on, and the release waits for it. `/ship now` typed again makes a new list and voids the old one;
 - the list is sent, and runs are stopped, only when the release could start at once: main has something to ship that
   names a trusted ticket, no gate above holds it and the reviewer has a Claude credential;
 - a stopped run ends as `stopped_for_release`: unpushed commits and uncommitted changes are kept on
@@ -638,12 +639,15 @@ one, and offers to stop the active runs instead of waiting for them (`src/releas
   it again 10 minutes later;
 - a run counts as safe to stop only between commands, or while its command is exactly a plain file read, a plain git
   read, or `npm test`, `npm run test`, `npm run lint` or `npm run build` whose script in the checkout's `package.json`
-  runs only known check tools (`tsc`, `eslint`, `vitest`, `node --test` and the like; `src/coordinator/run-commands.ts`).
+  runs only known check tools in a known form (`tsc -p <path>`, `eslint .`, `vitest run`, `node --test` and the like;
+  `CHECK_TOOL` in `src/coordinator/run-commands.ts`), unless it is the project's own deploy command.
   Any other command makes it "not known to be safe": the list shows the run with a warning and up to three of those
-  commands, says how much it left out, and leaves the run out of the line to send. Kevin stops it only by adding its id,
+  commands, says how much it left out, and names the run only in the second line. Kevin stops it only by sending its id,
   and only for the commands listed then; if it has since started another one, it is stopped once that ends;
-- a command in the background, a package script Bullpen cannot find (also after a `cd`), and any command it cannot read
-  exactly keep the run "not known to be safe" after they end, until the run itself ends. It reads only plain words, whole
+- a Claude Code tool other than `Bash` counts as a command, unless it is known to start none (`COMMANDLESS_TOOL_NAMES` in
+  `src/coordinator/stream.ts`); one that takes a command, such as `Monitor`, counts as in the background;
+- a command in the background or handed to a tool that detaches it (`nohup`, `tmux`, `docker` and the like), a sourced
+  file, a package script Bullpen cannot find (also after a `cd`), and any command it cannot read exactly keep the run "not known to be safe" after they end, until the run itself ends. It reads only plain words, whole
   quoted words, and `;`, `&`, `|` and `>`: brackets, variables, backslashes, wildcards, shell keywords, `ssh`, `eval` and
   text given to a shell count as unread, and so does a commit message passed through `$(cat <<EOF ...)`;
 - a run that has started a recognised deploy, pushed to main or set its pull request to merge, or whose finished work is
