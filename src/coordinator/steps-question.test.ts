@@ -57,6 +57,7 @@ test('when Workbench refuses the question, the steps stay on the ticket as the u
   assert.equal(h.filed.length, 0);
   assert.equal(h.patches.length, 1);
   assert.equal((h.patches[0]?.['blocker'] as { resolution: { owner: string } }).resolution.owner, 'user');
+  assert.match(String((h.patches[0]?.['blocker'] as { reason: string }).reason), /Filing the steps as a question was refused: 404 not found/);
 });
 
 test('without a question client, or without a claim, the steps are the user-owned blocker as before (no filing)', async () => {

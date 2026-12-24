@@ -62,6 +62,7 @@ export const NO_RESULT_REASON = 'coordinator produced no valid result';
 /** Total updateTicket attempts before finalize gives up. */
 export const FINALIZE_ATTEMPTS = 3;
 const LIMIT_RELEASE_REASON = 'Claude usage limit reached; returning to Ready';
+const MAX_REFUSAL_CHARS = 300;
 const REVIEW_RESOLUTION = { owner: 'agent', action: 'Leon reviews' };
 /** BULLPEN-163: merged work that is not live yet; the release job ships it and closes the ticket (src/release/). */
 export const AWAITING_RELEASE_ACTION = 'ships with next self-deploy';
@@ -227,17 +228,30 @@ function stepsQuestion(decision: { reason: string; userAction: string }): KevinQ
  * Files the steps as a question under the claim. True when Workbench filed it (it then holds the ticket on Kevin's
  * question). False when the filing was refused or failed: the caller blocks the ticket as before, which ends the claim.
  */
-async function fileStepsQuestion(target: FinalizeTarget, questions: WorkbenchQuestionClient, claimToken: string, decision: { reason: string; userAction: string }): Promise<boolean> {
+/** Undefined when the question was filed; otherwise the redacted refusal, so the fallback blocker records why. */
+async function fileStepsQuestion(target: FinalizeTarget, questions: WorkbenchQuestionClient, claimToken: string, decision: { reason: string; userAction: string }): Promise<string | undefined> {
   // Redacted before the question is cut to size, so a secret straddling the cut is never sent.
   const safe = { reason: target.redact(decision.reason), userAction: target.redact(decision.userAction) };
-  return questions.fileQuestion(target.ticketId, claimToken, stepsQuestion(safe)).then(() => true, () => false);
+  try {
+    await questions.fileQuestion(target.ticketId, claimToken, stepsQuestion(safe));
+    return undefined;
+  } catch (error) {
+    return target.redact(error instanceof Error ? error.message : String(error)).slice(0, MAX_REFUSAL_CHARS);
+  }
 }
 
 /** Writes the decision to Workbench; throws when the write ultimately fails. lost_claim and shutdown never touch Workbench. */
 export async function applyDecisionToWorkbench(target: FinalizeTarget, decision: Decision): Promise<void> {
   if (decision.kind === 'blocked' && decision.userAction !== undefined && decision.configChange === undefined && decision.releaseCommit === undefined && target.questions !== undefined && target.claimToken !== undefined) {
-    if (await fileStepsQuestion(target, target.questions, target.claimToken, { reason: decision.reason, userAction: decision.userAction })) return;
+    const refusal = await fileStepsQuestion(target, target.questions, target.claimToken, { reason: decision.reason, userAction: decision.userAction });
+    if (refusal === undefined) return;
+    await applyDecisionToWorkbenchFallback(target, { ...decision, reason: `${decision.reason} Filing the steps as a question was refused: ${refusal}` });
+    return;
   }
+  await applyDecisionToWorkbenchFallback(target, decision);
+}
+
+async function applyDecisionToWorkbenchFallback(target: FinalizeTarget, decision: Decision): Promise<void> {
   if (decision.kind === 'blocked' && decision.configChange !== undefined) {
     const wait = decision.configChange;
     const requestStatus = await requestStatusOf(target, wait.request);

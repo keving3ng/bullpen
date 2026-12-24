@@ -1,4 +1,5 @@
 import type { WorkbenchClient, WorkbenchTaskDetail } from '../clients/workbench.js';
+import { DECISION_TICKET_LABEL } from './decision.js';
 
 /** At most this many tickets are triaged per run. */
 export const TRIAGE_BATCH_SIZE = 25;
@@ -52,6 +53,7 @@ export async function gatherOpenTickets(workbench: TriageListing): Promise<Gathe
  * ticket is triaged once, and only when it was created since TRIAGE_EVERY_TICKET_SINCE. Other statuses were set by someone working the ticket, and a claimed ticket is being worked.
  */
 function needsTriage(ticket: WorkbenchTaskDetail, triaged: ReadonlySet<string>, since: number): boolean {
+  if (ticket.labels.includes(DECISION_TICKET_LABEL)) return false;
   if (ticket.claimActive) return false;
   if (ticket.status === NEEDS_SPEC_STATUS) return true;
   return ticket.status === READY_STATUS && ticket.createdAt >= since && !triaged.has(ticket.id.toUpperCase());

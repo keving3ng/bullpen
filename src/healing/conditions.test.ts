@@ -487,9 +487,11 @@ test('blockRepeatedTicket blocks with the cause and never touches a closed ticke
   });
   status = 'done';
   assert.match(await blockRepeatedTicket(workbench as never, 'VIVI-5', 'x', 0, () => undefined), /left alone: the ticket is done/);
+  // Regression: a released cap's one attempt can end in a block by the run itself; the cap must still be recorded.
   status = 'blocked';
-  assert.match(await blockRepeatedTicket(workbench as never, 'VIVI-5', 'x', 0, () => undefined), /left alone: the ticket is blocked/, 'an existing blocker (a question, an approval wait) is kept');
-  assert.equal(updates.length, 1);
+  assert.match(await blockRepeatedTicket(workbench as never, 'VIVI-5', 'x', 0, () => undefined), /added the cap label to the blocked ticket/);
+  assert.deepEqual(updates[1]?.patch, { labels: ['bullpen-capped'] }, 'an already-blocked ticket keeps its blocker; only the cap label is added');
+  assert.equal(updates.length, 2);
 });
 
 test('healedRecently finds the self-check\'s retry of a ticket for a condition', () => {

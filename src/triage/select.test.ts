@@ -32,6 +32,7 @@ test('BULLPEN-232: every new open ticket is triaged, Ready ones included, once; 
     [{ status: 'ready', createdAt: since + 60, claimActive: true }, new Set(), false, 'claimed: being worked'],
     [{ status: 'in_progress', createdAt: since + 60 }, new Set(), false, 'another status: someone is handling it'],
     [{ status: 'needs_spec', createdAt: since - 1 }, new Set(['POUR-1']), true, 'needs_spec: always, even old or triaged before'],
+    [{ status: 'ready', createdAt: since + 60, labels: ['triage-decision'] }, new Set(), false, 'a decision ticket is never triaged, so it files no further decision'],
   ];
   for (const [overrides, triaged, expected, label] of cases) {
     const candidates = triageCandidates([{ projectId: 'pour', open: [task('pour-1', 0, overrides)] }], triaged);

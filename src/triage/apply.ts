@@ -1,7 +1,7 @@
 import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchClient, WorkbenchTaskDetail } from '../clients/workbench.js';
 import { flattenDirectiveText } from '../directive-notice.js';
-import { MAX_ACCEPTANCE_CHARS, MAX_READING_ENTRY_CHARS } from './decision.js';
+import { DECISION_TICKET_LABEL, MAX_ACCEPTANCE_CHARS, MAX_READING_ENTRY_CHARS } from './decision.js';
 import type { DecisionFields, ReadingList, TriageDecision } from './decision.js';
 
 /**
@@ -16,10 +16,11 @@ export const READING_LIST_MARKER = 'Reading list (added by triage (Tess); hints 
 const BLOCKER_ACTION = 'Answer the triage question';
 const COMMENT_PREFIX = 'Triage (Tess):';
 const OPTION_SEPARATOR = ' / ';
+const DECISION_TITLE_CHARS = 200;
 const VERSION_CONFLICT_STATUS = 409;
 const VERSION_CONFLICT_CODES: readonly string[] = ['stale_version', 'version_required'];
 
-export type TriageWorkbench = Pick<WorkbenchClient, 'updateTicket' | 'comment'>;
+export type TriageWorkbench = Pick<WorkbenchClient, 'updateTicket' | 'comment' | 'createTicket'>;
 
 /** Workbench field names this triage changed (for the event; never their values). */
 export type ChangedField = 'status' | 'description' | 'acceptance' | 'work_type' | 'complexity' | 'depends_on' | 'blocker' | 'cancellation';
@@ -124,10 +125,52 @@ export function triagePatch(ticket: WorkbenchTaskDetail, decision: TriageDecisio
   }
   const fields = fieldPatch(ticket, decision.fields, redact);
   if (decision.action === 'ready') return { status: 'ready', blocker: null, ...fields };
-  // A question is never put to Kevin: the ticket goes to needs-spec with the open point in the comment. The provenance
-  // gate (a ticket from outside intake) keeps Kevin's approval blocker, since that gate is not loosened.
-  if (decision.provenance) return { status: 'blocked', blocker: blockerFor(cleanModelText(decision.question, redact)), ...fields };
-  return { status: 'needs_spec', blocker: null, ...fields };
+  // Kevin's blocker: a question for Kevin, and the provenance gate (a ticket from outside intake). An open point the
+  // agent can decide never reaches here (applyOpenPoint).
+  return { status: 'blocked', blocker: blockerFor(cleanModelText(decision.question, redact)), ...fields };
+}
+
+/**
+ * An open point the agent can decide: a decision ticket (one per original, idempotent) holds it, and the original waits
+ * on that ticket as a dependency. The decision ticket is never triaged, so it never files another.
+ */
+async function applyOpenPoint(
+  workbench: TriageWorkbench,
+  ticket: WorkbenchTaskDetail,
+  decision: Extract<TriageDecision, { action: 'blocked' }>,
+  redact: (text: string) => string,
+): Promise<ApplyOutcome> {
+  const question = cleanModelText(decision.question, redact);
+  const options = decision.options.map((option) => cleanModelText(option, redact)).join(OPTION_SEPARATOR);
+  let decisionTicket: { id: string };
+  try {
+    decisionTicket = await workbench.createTicket({
+      projectId: ticket.projectId,
+      title: `Decide: ${question}`.slice(0, DECISION_TITLE_CHARS),
+      description: `Open point on ${ticket.id}: ${question}\nOptions: ${options}\nRecord a recommendation as a comment on ${ticket.id}, then update its spec.`,
+      acceptance: `A recommendation for the open point is recorded as a comment on ${ticket.id}.`,
+      labels: [DECISION_TICKET_LABEL],
+      status: 'ready',
+      idempotencyKey: `triage-decision:${ticket.id}`,
+    });
+  } catch (error) {
+    return failureOf(error);
+  }
+  const fields = fieldPatch(ticket, decision.fields, redact);
+  const blocker = {
+    cause: 'dependency',
+    reason: `Waiting on ${decisionTicket.id} for an open point: ${question}`,
+    resolution: { owner: 'agent', action: `Answered by ${decisionTicket.id}`, task_id: decisionTicket.id },
+  };
+  const patch = { status: 'blocked', blocker, depends_on: [...ticket.dependsOn, decisionTicket.id], ...fields };
+  let version: number;
+  try {
+    version = (await workbench.updateTicket(ticket.id, ticket.version, patch)).version;
+  } catch (error) {
+    return failureOf(error);
+  }
+  const commented = await commentOrFalse(workbench, ticket.id, `${COMMENT_PREFIX} open point filed to ${decisionTicket.id} for an agent to decide: ${question} ${notesSentence(decision.fields)}`);
+  return { kind: 'applied', fields: changedFields(patch), commented, version };
 }
 
 function fieldNotes(fields: DecisionFields): string[] {
@@ -150,7 +193,6 @@ export function triageComment(decision: TriageDecision, redact: (text: string) =
   if (decision.action === 'duplicate') return `${COMMENT_PREFIX} cancelled as a duplicate of ${decision.duplicateOf}. The original is ${decision.duplicateOf}.`;
   if (decision.action === 'ready') return `${COMMENT_PREFIX} first pass done, ${wasReady ? 'left in' : 'moved to'} Ready. ${notesSentence(decision.fields)}`;
   const options = decision.options.map((option) => cleanModelText(option, redact)).join(OPTION_SEPARATOR);
-  if (!decision.provenance) return `${COMMENT_PREFIX} left in needs-spec on an open point: ${cleanModelText(decision.question, redact)} Options: ${options}. ${notesSentence(decision.fields)}`;
   return `${COMMENT_PREFIX} blocked on a question only Kevin can answer: ${cleanModelText(decision.question, redact)} Options: ${options}. ${notesSentence(decision.fields)}`;
 }
 
@@ -194,6 +236,7 @@ export async function applyDecision(
   decision: TriageDecision,
   redact: (text: string) => string,
 ): Promise<ApplyOutcome> {
+  if (decision.action === 'blocked' && !decision.provenance && decision.toKevin === false) return applyOpenPoint(workbench, ticket, decision, redact);
   const patch = triagePatch(ticket, decision, redact);
   const unchanged = isUnchangedReady(ticket, patch);
   let version = ticket.version;

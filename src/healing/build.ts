@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { pruneTranscripts } from '../audit/transcripts.js';
-import type { WorkbenchClient } from '../clients/workbench.js';
+import type { TicketState, WorkbenchClient } from '../clients/workbench.js';
 import type { AppConfig } from '../config.js';
 import type { NewEvent } from '../store/events.js';
 import {
@@ -177,6 +177,15 @@ function exitedRecently(db: DatabaseSync, sinceIso: string): boolean {
   ).get(HEALING_KIND, sinceIso) !== undefined;
 }
 
+/** Adds the cap label to an already-blocked ticket and keeps its blocker. Unreadable labels are never written back. */
+async function capAlreadyBlocked(workbench: Pick<WorkbenchClient, 'updateTicket'>, state: TicketState, fingerprint: string, onCapped: (fingerprint: string) => void): Promise<string> {
+  if (state.ticket.labelsUnreadable === true) return 'left alone: the ticket is blocked and its labels are unreadable';
+  const labels = state.ticket.labels.includes(CAP_LABEL) ? state.ticket.labels : [...state.ticket.labels, CAP_LABEL];
+  await workbench.updateTicket(state.ticket.id, state.ticket.version, { labels });
+  onCapped(fingerprint);
+  return 'added the cap label to the blocked ticket; its blocker is kept';
+}
+
 /**
  * Marks a repeatedly failing ticket blocked with the cause. A closed ticket, and one already blocked (its blocker, for
  * example a question for Kevin or an approval wait, is kept as it is), is left alone; nothing is ever moved to Ready.
@@ -184,9 +193,12 @@ function exitedRecently(db: DatabaseSync, sinceIso: string): boolean {
  */
 export async function blockRepeatedTicket(workbench: Pick<WorkbenchClient, 'getTicketState' | 'updateTicket'>, ticket: string, reason: string, nowMs: number, onCapped: (fingerprint: string) => void): Promise<string> {
   const state = await workbench.getTicketState(ticket);
-  if (CLOSED_STATUSES.has(state.ticket.status) || state.ticket.status === 'blocked') return `left alone: the ticket is ${state.ticket.status}`;
+  if (CLOSED_STATUSES.has(state.ticket.status)) return `left alone: the ticket is ${state.ticket.status}`;
   const cause = `Bullpen's self-check stopped retrying: ${reason}`;
   const fingerprint = capFingerprint(state.ticket);
+  // Already blocked (a question for Kevin, an approval wait, or the failed attempt's own block): its blocker is kept, and
+  // only the cap label is added, so the cap is still recorded and a later text change can release it once.
+  if (state.ticket.status === 'blocked') return capAlreadyBlocked(workbench, state, fingerprint, onCapped);
   // Labels that could not be read are never written back (the patch would drop them), so no cap label is set. The
   // block is agent-owned with a short check: the label read usually works next time, and Kevin cannot fix it.
   if (state.ticket.labelsUnreadable === true) {

@@ -20,7 +20,7 @@ export const TRIAGE_SYSTEM_PROMPT = `You are Tess, the triage worker in Bullpen,
 Decide one of:
 - ready: an agent can tell what to build and what done looks like, from the ticket as it is or with the acceptance you write. This is the normal answer. Small open questions are fine: the coordinator settles them as it works.
 - duplicate: the ticket asks for exactly the same thing as another open ticket listed for its project. Give that ticket's id in duplicate_of. Similar is not enough.
-- blocked: writing the spec would mean guessing, because the ticket and the repo docs do not say and the answer changes what gets built. Never guess. Bullpen does not ask Kevin: the ticket stays in needs_spec with your open point. Give one short question and 2-4 short answer labels in options.
+- blocked: writing the spec would mean guessing, because the ticket and the repo docs do not say and the answer changes what gets built. Never guess. Give one short question and 2-4 short answer labels in options. Set to_kevin true only for money, player data, security, access or logins, going public, or product direction; otherwise false, and Bullpen files your open point for an agent to decide and record.
 
 Also, when you can:
 - acceptance: if the ticket has no acceptance criteria, write short, checkable ones from the ticket text and the repo docs. They are used only when the ticket has none.

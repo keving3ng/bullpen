@@ -42,6 +42,9 @@ const MAX_PRIORITY = 3;
 export type TriageAction = (typeof TRIAGE_ACTIONS)[number];
 export type TriageWorkType = (typeof TRIAGE_WORK_TYPES)[number];
 
+/** The label on a decision ticket Triage files for an open point. Triage never picks such a ticket up, and never files another from one. */
+export const DECISION_TICKET_LABEL = 'triage-decision';
+
 export const SUBMIT_DECISION_SHAPE = {
   action: z.enum(TRIAGE_ACTIONS).describe('ready: first pass done; duplicate: an exact duplicate of another open ticket; blocked: only a real question that only Kevin can answer'),
   duplicate_of: z.string().min(1).max(MAX_TICKET_ID_CHARS).optional().describe('Required for duplicate: the id of the older open ticket this one duplicates'),
@@ -53,6 +56,7 @@ export const SUBMIT_DECISION_SHAPE = {
   question: z.string().max(MAX_QUESTION_CHARS).optional().describe('Required for blocked: one short question for Kevin'),
   changes_what_gets_built: z.boolean().optional().describe('Required true for blocked on an idea or proposal ticket: the answer changes what gets built. Otherwise the ticket goes ready as a proposal with no question'),
   options: z.array(z.string().min(1).max(MAX_OPTION_CHARS)).min(MIN_OPTIONS).max(MAX_OPTIONS).optional().describe('Required for blocked: 2-4 short answer labels'),
+  to_kevin: z.boolean().optional().describe('For blocked: true only for money, player data, security, access or logins, going public, or product direction. False: you can decide it, and the agent records the choice. Missing counts as true.'),
   start_here: z.array(z.string().max(MAX_READING_ENTRY_CHARS)).max(MAX_READING_ENTRIES).optional().describe('Only when asked: files and docs the coordinator should read first'),
   skip: z.array(z.string().max(MAX_READING_ENTRY_CHARS)).max(MAX_READING_ENTRIES).optional().describe('Only when asked: generated files, large fixtures and unrelated areas the coordinator need not read'),
   model_selection: z.string().max(MAX_MODEL_SELECTION_CHARS).optional().describe('Optional note on which model should work this; not acted on yet'),
@@ -79,7 +83,7 @@ export interface ReadingList {
 export type TriageDecision =
   | { action: 'ready'; fields: DecisionFields }
   /** `provenance` marks the code-written "came from outside" question (provenance.ts), not the model's. */
-  | { action: 'blocked'; fields: DecisionFields; question: string; options: string[]; provenance: boolean }
+  | { action: 'blocked'; fields: DecisionFields; question: string; options: string[]; provenance: boolean; toKevin?: boolean }
   | { action: 'duplicate'; duplicateOf: string };
 
 /** Category names only: no model text is kept for a rejected decision. */
@@ -183,7 +187,7 @@ function blockedDecision(context: DecisionContext, parsed: ParsedDecision): Deci
   const options = (parsed.options ?? []).map((option) => option.trim()).filter((option) => option !== '');
   if (question === '' || options.length < MIN_OPTIONS) return { ok: false, reason: 'missing_question' };
   if (isIdeaSignalled(context.ticket) && parsed.changes_what_gets_built !== true) return { ok: true, decision: { action: 'ready', fields: fieldsOf(context, parsed) } };
-  return { ok: true, decision: { action: 'blocked', fields: fieldsOf(context, parsed), question, options, provenance: false } };
+  return { ok: true, decision: { action: 'blocked', fields: fieldsOf(context, parsed), question, options, provenance: false, toKevin: parsed.to_kevin !== false } };
 }
 
 /** Validates the model's raw submission for this ticket. Never throws. */

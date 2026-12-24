@@ -24,6 +24,9 @@ function fakeWorkbench(options: { updateError?: Error; commentError?: Error } = 
   const fake: FakeWorkbench = {
     updates: [],
     comments: [],
+    async createTicket(): Promise<WorkbenchTicket> {
+      return task({ id: 'POUR-50' });
+    },
     async updateTicket(id, version, patch): Promise<WorkbenchTicket> {
       if (options.updateError !== undefined) throw options.updateError;
       fake.updates.push({ id, version, patch });
@@ -49,9 +52,11 @@ test('ready: status ready, marked acceptance, dependencies merged with the exist
   assert.equal('priority' in patch, false);
 });
 
-test('blocked: the ticket goes to needs-spec with no blocker (Kevin is not asked); BULLPEN-233: complexity written', () => {
+test('blocked: status blocked with a user_input blocker whose user_action is the question; BULLPEN-233: complexity written', () => {
   assert.deepEqual(triagePatch(task(), BLOCKED, IDENTITY), {
-    status: 'needs_spec', blocker: null, work_type: 'research', complexity: 4,
+    status: 'blocked',
+    blocker: { cause: 'user_input', reason: 'Postgres or SQLite?', resolution: { owner: 'user', action: 'Answer the triage question', user_action: 'Postgres or SQLite?' } },
+    work_type: 'research', complexity: 4,
   });
 });
 
@@ -61,6 +66,30 @@ test('provenance: a ticket from outside intake keeps Kevin\'s approval blocker; 
     blocker: { cause: 'user_input', reason: 'Postgres or SQLite?', resolution: { owner: 'user', action: 'Answer the triage question', user_action: 'Postgres or SQLite?' } },
     work_type: 'research', complexity: 4,
   });
+});
+
+test('an open point the agent can decide: a decision ticket holds it, and the original waits on that ticket', async () => {
+  const created: Array<Record<string, unknown>> = [];
+  const workbench = fakeWorkbench();
+  workbench.createTicket = async (input) => { created.push(input as unknown as Record<string, unknown>); return task({ id: 'POUR-50' }); };
+  const decision: TriageDecision = { action: 'blocked', fields: { acceptance: undefined, workType: undefined, addDependsOn: [] }, question: 'Use CSV headers?', options: ['Yes', 'No'], provenance: false, toKevin: false };
+  assert.equal((await applyDecision(workbench, task(), decision, IDENTITY)).kind, 'applied');
+  assert.equal(created.length, 1);
+  assert.equal(created[0]?.['idempotencyKey'], 'triage-decision:POUR-5');
+  assert.deepEqual(created[0]?.['labels'], ['triage-decision']);
+  assert.equal(workbench.updates[0]?.patch['status'], 'blocked');
+  assert.deepEqual(workbench.updates[0]?.patch['depends_on'], ['POUR-50']);
+  assert.equal((workbench.updates[0]?.patch['blocker'] as { cause: string }).cause, 'dependency');
+});
+
+test('an open point Kevin must answer (to_kevin true or missing) still goes to Kevin, as before', async () => {
+  const created: unknown[] = [];
+  const workbench = fakeWorkbench();
+  workbench.createTicket = async (input) => { created.push(input); return task({ id: 'POUR-50' }); };
+  const decision: TriageDecision = { action: 'blocked', fields: { acceptance: undefined, workType: undefined, addDependsOn: [] }, question: 'Pay the vendor?', options: ['Yes', 'No'], provenance: false, toKevin: true };
+  await applyDecision(workbench, task(), decision, IDENTITY);
+  assert.equal(created.length, 0);
+  assert.equal((workbench.updates[0]?.patch['blocker'] as { cause: string }).cause, 'user_input');
 });
 
 test('duplicate: status cancelled with a duplicate cancellation and nothing else', () => {
@@ -85,7 +114,7 @@ test('applyDecision PATCHes under the listed version, then comments exactly once
 
 test('applyDecision reports the changed field names for each action', async () => {
   assert.deepEqual(await applyDecision(fakeWorkbench(), task(), READY, IDENTITY), { kind: 'applied', fields: ['status', 'acceptance', 'depends_on'], commented: true, version: 5 });
-  assert.deepEqual(await applyDecision(fakeWorkbench(), task(), BLOCKED, IDENTITY), { kind: 'applied', fields: ['status', 'work_type', 'complexity'], commented: true, version: 5 });
+  assert.deepEqual(await applyDecision(fakeWorkbench(), task(), BLOCKED, IDENTITY), { kind: 'applied', fields: ['status', 'work_type', 'complexity', 'blocker'], commented: true, version: 5 });
 });
 
 test('a version conflict skips the ticket and posts no comment', async () => {
