@@ -28,7 +28,7 @@ const TZ = 'America/Toronto';
 /** 02:00 in Toronto (overnight band) and 12:00 (daytime band). */
 const OVERNIGHT_NOW = new Date('2026-12-02T07:00:00Z');
 const DAYTIME_NOW = new Date('2026-12-02T17:00:00Z');
-/** 12:00 in Toronto on Dec 23, inside the Dec 22-25 sprint window (weekly-pace.ts). */
+/** 12:00 in Toronto on Dec 9, inside the Dec 8-11 sprint window (weekly-pace.ts, BULLPEN-81). */
 const SPRINT_NOW = new Date('2026-12-09T17:00:00Z');
 const MINUTE_MS = 60_000;
 const PROJECTS: ProjectConfig[] = [

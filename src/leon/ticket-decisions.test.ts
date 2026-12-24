@@ -224,6 +224,15 @@ test('BULLPEN (Kevin, 24 Dec 2026): a question is not an approval, typed or in a
   assert.equal(answerFromTyped(db, 'BULLPEN-62 yes?', NOW), undefined, 'typed yes? is not an answer');
   assert.equal(answerFromReply(db, askId, 'yes?', NOW)?.resolves ?? false, false, 'a topic yes? never resolves');
   assert.equal(answerFromTyped(db, 'BULLPEN-62 yes', NOW)?.answer, 'Yes', 'a plain yes still approves');
+  const dedicated = storeAsk(db, { question: 'BULLPEN-62: Who runs it?', options: ['Dedicated Unix user?', 'Shared'], resolving: [0] }, 'BULLPEN-63');
+  assert.equal(answerFromTyped(db, 'BULLPEN-63 Dedicated Unix user?', NOW)?.resolves, true, 'an option written with a question mark still answers');
+  assert.equal(answerFromTyped(db, 'BULLPEN-63 Dedicated Unix user', NOW)?.resolves, true, 'the same option without the mark answers');
+  assert.equal(answerFromReply(db, dedicated, 'Dedicated Unix user?', NOW)?.resolves, true);
+  const close = storeAsk(db, { question: 'BULLPEN-64: Close it?', options: ['Yes', 'Close it'], resolving: [0] }, 'BULLPEN-64');
+  const asked = answerFromReply(db, close, 'Close it?', NOW);
+  assert.equal(asked?.resolves ?? false, false, 'a question to close does not resolve');
+  assert.equal(asked?.closes, undefined, 'a question to close never closes the ticket');
+  assert.equal(answerFromTyped(db, 'Close BULLPEN-64?', NOW)?.closes, undefined, 'a typed question to close does not close');
 });
 
 test('a plain approval maps to the single resolving option; ambiguous or chatty text maps to nothing', () => {

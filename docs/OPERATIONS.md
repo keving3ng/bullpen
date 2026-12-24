@@ -1034,7 +1034,7 @@ otherwise the reason is `daytime_reserve`.
   zero, so P1 to P3 start up to 95% of the week. It ends by itself. Every other limit still applies.
 - **Hard ceiling:** nothing starts when use plus run cost would pass 0.98 on the weekly or five-hour
   window, P0 and Kevin's override included.
-- **Sprint, Dec 22 01:00 to Dec 25 02:00 Toronto (Kevin, 21 and 22 Dec):** each five-hour block is used to the
+- **Sprint, Dec 8 to Dec 11 Toronto (BULLPEN-81; the Dec 22 to Dec 25 window was ended on 24 Dec 2026, Kevin's decision):** each five-hour block is used to the
   0.98 hard ceiling at any hour (the band ceilings below do not apply), and a five-hour `allowed_warning` does not
   block; only a limit or the 0.98 ceiling does. The weekly target stays 0.98. Outside a sprint the 0.50, 0.70 and
   0.90 ceilings stand, and they do not lower the BULLPEN-305 run ceiling near a weekly reset.
