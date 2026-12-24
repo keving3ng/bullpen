@@ -934,36 +934,20 @@ test('BULLPEN-304 (review 2): a one-off Workbench error on hand-back is retried,
   assert.deepEqual(h.updates.map((update) => update.id), ['BULLPEN-94', 'BULLPEN-95', 'BULLPEN-127', 'BULLPEN-127'], 'the retry lands');
   assert.equal(h.sent.length, 0, 'a passing glitch does not reach Kevin');
 });
-test('BULLPEN-309: in a sprint a waiting release holds new starts for one drain window, then lets them through', async () => {
-  const sprint = new Date('2026-12-09T17:00:00Z');
-  const h = setup({ activeRuns: [run('T-1', 'overpour')] });
-  h.clock.now = sprint;
-  await h.beats(1);
-  assert.match(h.job.holdReason() ?? '', /waits/, 'the drain window holds starts');
-  h.clock.now = new Date(sprint.getTime() + 61 * 60 * 1000);
-  await h.beats(1);
-  assert.equal(h.job.holdReason(), undefined, 'after the 60-minute drain, starts flow while the release waits');
-  h.clock.now = new Date(sprint.getTime() + 62 * 60 * 1000);
-  await h.beats(1);
-  assert.equal(h.job.holdReason(), undefined, 'the next drain waits for the gap, not the next beat');
-});
 
-// BULLPEN-378: the replay of the release that starved on 23 Dec: the running ticket was still going at 30 minutes and
-// finished by 50, so the release went out inside the drain window instead of waiting for the next gap.
-test('BULLPEN-378: a sprint release whose running ticket ends inside the one-hour drain goes out; the drain end is logged only if it runs out', async () => {
+test('BULLPEN-426: a waiting release holds automatic starts for its whole wait, in a sprint too, and starts at the first beat with no active run', async () => {
   const sprint = new Date('2026-12-09T17:00:00Z');
-  const active = [{ ...run('T-1', 'overpour'), runId: 'run-1' }];
+  const active = [run('T-1', 'overpour')];
   const h = setup({ activeRuns: active });
-  h.clock.now = sprint;
-  await h.beats(1);
-  h.clock.now = new Date(sprint.getTime() + 30 * 60 * 1000);
-  await h.beats(1);
-  assert.match(h.job.holdReason() ?? '', /waits/, 'at 30 minutes the drain still holds starts');
-  h.clock.now = new Date(sprint.getTime() + 50 * 60 * 1000);
+  for (const minutes of [0, 61, 120]) {
+    h.clock.now = new Date(sprint.getTime() + minutes * 60 * 1000);
+    await h.beats(1);
+    assert.match(h.job.holdReason() ?? '', /waits for the active runs to end/, `${minutes} minutes into the wait`);
+    assert.equal(h.runs.length, 0, 'a running ticket is never interrupted');
+  }
   active.length = 0;
   await h.beats(1);
-  assert.equal(h.runs.length, 1, 'the release goes out once its running ticket has ended');
-  assert.equal(listEvents(h.db, 0, 50).filter((entry) => entry.payload['stage'] === 'release_drain_ended').length, 0, 'a drain that did not run out is not logged');
+  assert.equal(h.runs.length, 1, 'the release starts at the first beat with no active run');
 });
 
 test('BULLPEN-378 (review): in a sprint with no running ticket, starts are still held while a release reads its credential', async () => {
@@ -979,19 +963,6 @@ test('BULLPEN-378 (review): in a sprint with no running ticket, starts are still
   assert.ok(holds.length > 0, 'the credential was read');
   assert.ok(holds.every((hold) => hold !== undefined), 'a run cannot slip in while the credential is read');
 });
-
-test('BULLPEN-378: a drain that runs out while the release waits is logged once, naming the runs still going', async () => {
-  const sprint = new Date('2026-12-09T17:00:00Z');
-  const h = setup({ activeRuns: [{ ...run('T-1', 'overpour'), runId: 'run-1' }] });
-  h.clock.now = sprint;
-  await h.beats(1);
-  h.clock.now = new Date(sprint.getTime() + 61 * 60 * 1000);
-  await h.beats(2);
-  const ended = listEvents(h.db, 0, 50).filter((entry) => entry.payload['stage'] === 'release_drain_ended');
-  assert.equal(ended.length, 1, 'logged once');
-  assert.deepEqual(ended[0]?.payload['runs'], [{ runId: 'run-1', project: 'overpour', ticket: 'T-1' }]);
-});
-
 
 async function until(condition: () => boolean, name: string): Promise<void> {
   const giveUpAt = Date.now() + 2 * RUN_WAIT_MS;
@@ -1038,17 +1009,6 @@ test('BULLPEN-378: a release Keg holds for Kevin\'s tap does not hold starts whi
   assert.equal(h.job.holdReason(), undefined, 'waiting for the tap is not a swap');
 });
 
-test('BULLPEN-378: a sprint wait with no running ticket goes out and logs no drain end', async () => {
-  const sprint = new Date('2026-12-09T17:00:00Z');
-  const h = setup({ activeRuns: [] });
-  h.clock.now = sprint;
-  await h.beats(1);
-  h.clock.now = new Date(sprint.getTime() + 65 * 60 * 1000);
-  await h.beats(1);
-  assert.equal(h.runs.length, 1, 'it went out at once');
-  assert.equal(listEvents(h.db, 0, 50).filter((entry) => entry.payload['stage'] === 'release_drain_ended').length, 0);
-});
-
 test('BULLPEN-378: the swap hold counts from Kevin\'s tap, not from the acceptance that waited for him', async () => {
   const options: Setup = { status: { state: 'pending_approval' } };
   const h = setup(options);
@@ -1060,22 +1020,6 @@ test('BULLPEN-378: the swap hold counts from Kevin\'s tap, not from the acceptan
   h.clock.now = new Date(START.getTime() + 2 * HOUR_MS + SWAP_HOLD_CAP_MS);
   await h.beats(1);
   assert.equal(h.job.holdReason(), undefined, 'the swap hold lifts an hour after the tap');
-});
-
-test('BULLPEN-378: a release with no running ticket starts no drain, so the next release that day still gets its hour', async () => {
-  const sprint = new Date('2026-12-09T17:00:00Z');
-  const active: RunSummary[] = [];
-  const h = setup({ activeRuns: active });
-  h.clock.now = sprint;
-  await h.beats(1);
-  assert.equal(h.runs.length, 1, 'the first release goes out at once');
-  h.clock.head = NEXT_HEAD;
-  active.push(run('T-2', 'overpour'));
-  h.clock.now = new Date(sprint.getTime() + 30 * 60 * 1000);
-  await h.beats(1);
-  h.clock.now = new Date(sprint.getTime() + 75 * 60 * 1000);
-  await h.beats(1);
-  assert.match(h.job.holdReason() ?? '', /waits/, 'the second release gets its own hour of drain, past the first release\'s 60 minutes');
 });
 
 test('BULLPEN-376: /ship releases at once without a beat, in one message edited in place until it is live', async () => {
@@ -1091,7 +1035,7 @@ test('BULLPEN-376: /ship releases at once without a beat, in one message edited 
   assert.match(h.edits.at(-1) ?? '', /live and healthy/);
 });
 
-test('BULLPEN-376: /ship holds new starts in a sprint past its drain window and releases as soon as the running ticket ends', async () => {
+test('BULLPEN-376: /ship keeps new starts held and releases as soon as the running ticket ends', async () => {
   const active: RunSummary[] = [];
   const h = setup({ activeRuns: active });
   h.clock.now = new Date('2026-12-09T12:00:00Z');
@@ -1100,9 +1044,6 @@ test('BULLPEN-376: /ship holds new starts in a sprint past its drain window and 
   active.push(run('T-2', 'overpour'));
   h.clock.now = new Date('2026-12-09T12:40:00Z');
   await h.beats(1);
-  h.clock.now = new Date('2026-12-09T13:45:00Z');
-  await h.beats(1);
-  assert.equal(h.job.holdReason(), undefined, 'past the sprint drain window nothing is held without a request');
   await h.job.requestNow();
   assert.match(h.job.holdReason() ?? '', /waits for the active runs to end/);
   assert.match(releaseNowTexts(h.db)[0] ?? '', /as soon as this run finishes: T-2\. New automatic ticket starts are held/);

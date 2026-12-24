@@ -616,8 +616,7 @@ button tap), asks the release job for a release without waiting for the next 30-
 minute instead of every beat, and:
 - every gate still applies: the retry window, autonomy, Keg's readiness, the pacer, and the wait for
   running tickets. A running ticket is never stopped; the release starts at the first look after the last one ends;
-- while it waits for running tickets, new automatic starts are held, in a sprint past its drain window too (`holdReason`). Kevin's own starts
-  still go;
+- while it waits for running tickets, new automatic starts are held (`holdReason`). Kevin's own starts still go;
 - the release itself is unchanged: `npm run self-deploy` with its tests, reviewer and Keg's gated self-deploy and
   backup. Keg's protected-release tap is asked for as before, in its own message;
 - one status message (ref `release:now:<ms>`) is edited in place as the state changes: what it waits for, that it is
@@ -700,13 +699,13 @@ the last 30 days; 0 needed your approval (0%, within the 1% target).`; over the 
 
 **Waiting for runs (BULLPEN-191).** The restart a release ends in interrupts every run, so a release never starts or
 submits over an active one, of any project. A ready release waits (`release_waiting` event) and automatic starts are
-refused with `release_waiting` until it is done; Kevin's own starts still go, and the release waits for them too. A
-coordinator is stopped after 2 h (all its attempts together) and Bullpen's own steps after it (push, deploy wait, live
-check) normally fit in another hour, so the active runs end within one wait. A wait that reaches 3 h (a stuck run,
-Kevin's back-to-back starts, GitHub or Keg unreachable) logs `release_wait_limit` with the runs still active, and
-automatic starts go again for one heartbeat before the next wait begins. Once the runs have ended, a release that gets
-no Claude credential stops holding. A run Kevin starts after Keg accepted the release is the one case still
-interrupted: the restart is Keg's from then on.
+refused with `release_waiting` until it is done, in a sprint too (BULLPEN-426); Kevin's own starts still go, and the
+release waits for them too. A coordinator is stopped after 2 h (all its attempts together) and Bullpen's own steps after
+it (push, deploy wait, live check) normally fit in another hour, so the active runs end within one wait. A wait that
+reaches 3 h (a stuck run, Kevin's back-to-back starts, GitHub or Keg unreachable) logs `release_wait_limit` with the
+runs still active, and automatic starts go again for one heartbeat before the next wait begins. Once the runs have
+ended, a release that gets no Claude credential stops holding. A run Kevin starts after Keg accepted the release is the
+one case still interrupted: the restart is Keg's from then on.
 
 ## Independent live check (BULLPEN-90, Factory 1)
 
