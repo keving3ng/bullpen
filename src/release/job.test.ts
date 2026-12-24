@@ -6,6 +6,7 @@ import type { TicketBlocker, WorkbenchTicket } from '../clients/workbench.js';
 import { WorkbenchError } from '../clients/workbench.js';
 import { AWAITING_RELEASE_ACTION } from '../coordinator/finalize.js';
 import type { ClaudeAuth } from '../coordinator/env.js';
+import { MAX_RUN_MS } from '../coordinator/supervisor.js';
 import type { RunSummary } from '../coordinator/supervisor.js';
 import { MESSAGES } from '../messaging/message-catalog.js';
 import type { MessageId } from '../messaging/message-catalog.js';
@@ -331,9 +332,11 @@ test('BULLPEN-191: a release waits for any project\'s runs and never interrupts 
   const active = [{ ...run('T-1', 'overpour'), runId: 'run-7' }];
   const h = setup({ activeRuns: active });
   await h.beats(1);
-  h.clock.now = new Date(START.getTime() + RELEASE_WAIT_LIMIT_MS - 60_000);
-  await h.beats(1);
-  assert.match(h.job.holdReason() ?? '', /waits for the active runs to end/);
+  for (const waitedMs of [MAX_RUN_MS + 60_000, RELEASE_WAIT_LIMIT_MS - 60_000]) {
+    h.clock.now = new Date(START.getTime() + waitedMs);
+    await h.beats(1);
+    assert.match(h.job.holdReason() ?? '', /waits for the active runs to end/, 'BULLPEN-426: a run past its 2-hour limit still holds until the wait limit');
+  }
   assert.equal(h.stages().filter((stage) => stage === 'release_waiting').length, 1, 'the wait is recorded once');
   h.clock.now = new Date(START.getTime() + RELEASE_WAIT_LIMIT_MS);
   await h.beats(1);
@@ -948,6 +951,31 @@ test('BULLPEN-426: a waiting release holds automatic starts for its whole wait, 
     active.length = 0;
     await h.beats(1);
     assert.equal(h.runs.length, 1, `${name}: the release starts at the first beat with no active run`);
+  }
+});
+
+test('BULLPEN-426: a waiting release that is refused, deferred, given up or rolled back lifts its hold at once', async () => {
+  const trouble: ReleaseRunOutcome = { step: 'install', code: 1, output: 'npm ERR! network' };
+  const cases: Array<[string, Setup, number, string]> = [
+    ['refused', { accepted: false, outcome: { step: 'self-deploy', code: 5, output: 'self-deploy failed: tests failed' } }, 1, 'failed'],
+    ['deferred', { accepted: false, outcome: trouble }, 1, 'deferred'],
+    ['given up', { accepted: false, outcome: trouble }, MAX_DEFERRED_TRIES, 'failed'],
+    ['rolled back by Keg', { status: { state: 'rolled_back', release_id: null, watch_result: 'failed' } }, 1, 'failed'],
+  ];
+  for (const [name, options, tries, state] of cases) {
+    const active: RunSummary[] = [];
+    const h = setup({ ...options, activeRuns: active });
+    for (let attempt = 1; attempt <= tries; attempt += 1) {
+      active.push(run('T-1', 'overpour'));
+      await h.beats(1);
+      assert.match(h.job.holdReason() ?? '', /waits for the active runs to end/, `${name}: held before try ${attempt}`);
+      active.length = 0;
+      await h.beats(options.status === undefined ? 1 : 2);
+      assert.equal(h.runs.length, attempt, name);
+      assert.equal(h.job.holdReason(), undefined, `${name}: lifted as try ${attempt} ends`);
+      h.clock.now = new Date(h.clock.now.getTime() + HOUR_MS + 1);
+    }
+    assert.equal(h.db.prepare('SELECT state FROM self_releases ORDER BY rowid DESC LIMIT 1').get()?.['state'], state, name);
   }
 });
 
