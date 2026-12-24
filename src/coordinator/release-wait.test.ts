@@ -4,6 +4,10 @@ import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchClient } from '../clients/workbench.js';
 import { applyDecisionToWorkbench, finishedProof } from './finalize.js';
 import type { Decision } from './finalize.js';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { readResultFile } from './result.js';
 
 const COMMIT = 'a'.repeat(40);
 const PROOF = `## Proof\nchange: ${COMMIT.slice(0, 7)} on main, pushed to origin/main\ntests: \`npm test\` exit 0\nnot verified: n/a: nothing outstanding`;
@@ -67,4 +71,28 @@ test('BULLPEN-427: a second "not verified" line that names a gap keeps the check
   const two = `${PROOF}\n- not verified: the phone layout`;
   const resolution = (await blockerFor(two))['resolution'] as { condition: { open_check: boolean } };
   assert.equal(resolution.condition.open_check, true);
+});
+
+test('BULLPEN-427: "n/a" followed by a gap keeps the check open', async () => {
+  const hedged = PROOF.replace('n/a: nothing outstanding', 'n/a: except the phone layout');
+  const resolution = (await blockerFor(hedged))['resolution'] as { condition: { open_check: boolean } };
+  assert.equal(resolution.condition.open_check, true);
+});
+
+test('BULLPEN-427: steps or a proposal that cannot be read are marked, not treated as absent', () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'release-wait-')), 'result.json');
+  const read = (extra: object): boolean | undefined => {
+    writeFileSync(file, JSON.stringify({ status: 'blocked', summary: 's', evidence: {}, ...extra }));
+    return readResultFile(file).result?.partly_unread;
+  };
+  assert.equal(read({}), undefined);
+  assert.equal(read({ proposal: { wrong: true } }), true);
+  assert.equal(read({ user_action: ['step'] }), true);
+});
+
+test('BULLPEN-427: a continuation line or a reworded gap keeps the check open', async () => {
+  for (const proof of [`${PROOF}\nthe phone layout was not looked at`, `${PROOF}\n- Not-verified: phone layout`]) {
+    const resolution = (await blockerFor(proof))['resolution'] as { condition: { open_check: boolean } };
+    assert.equal(resolution.condition.open_check, true, proof);
+  }
 });

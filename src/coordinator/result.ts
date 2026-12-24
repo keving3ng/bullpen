@@ -1,6 +1,7 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
 import { z } from 'zod';
 import { ProposalRequest } from './repo-proposal.js';
+import { isRecord } from '../errors.js';
 import { DeployFailure } from './config-change.js';
 
 /**
@@ -73,6 +74,8 @@ export const CoordinatorResult = z.object({
    * checks and posts to the project's Telegram topic (choice-images.ts, messaging/image-ask.ts). A malformed one is ignored.
    */
   choice: Choice.optional().catch(undefined),
+  /** BULLPEN-427: set by readResultFile when steps, a proposal or a question were written but could not be read. */
+  partly_unread: z.literal(true).optional().catch(undefined),
   /**
    * BULLPEN-182: a done result's before and after pictures of a visible change. Bullpen reads them like `choice`'s
    * screenshots, uploads them to Workbench and shows them in the ticket's result. A malformed list is ignored.
@@ -156,7 +159,13 @@ export function readResultFile(path: string): ResultRead {
   if (parsed.data.status === 'done' && !hasReleaseEvidence(parsed.data)) {
     return { result: undefined, problem: 'a done result without evidence.release_id and evidence.health' };
   }
-  return { result: parsed.data };
+  return { result: isPartlyUnread(json, parsed.data) ? { ...parsed.data, partly_unread: true } : parsed.data };
+}
+
+/** A malformed optional field is dropped, so the raw file is compared: asked for but unread is not the same as absent. */
+function isPartlyUnread(json: unknown, result: CoordinatorResult): boolean {
+  if (!isRecord(json)) return false;
+  return (['user_action', 'proposal', 'choice'] as const).some((field) => json[field] !== undefined && json[field] !== null && result[field] === undefined);
 }
 
 /** Returns undefined when the file is missing, unparseable, off-schema, or a `done` without release evidence. */

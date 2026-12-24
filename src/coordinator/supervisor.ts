@@ -2280,8 +2280,8 @@ export class Supervisor {
     }
     if (!needsChecker(paths) && !paths.some((path) => path === 'docs/agent-loop.md' || path.startsWith('workbench/'))) return decision;
     // Steps for Kevin, a question or a proposal mean more than a release is left, so such a run never closes by itself.
-    const { proposal, user_action: steps, choice } = decision.result;
-    const onlyRelease = proposal === undefined && steps === undefined && choice === undefined;
+    const { proposal, user_action: steps, choice, partly_unread: unread } = decision.result;
+    const onlyRelease = [proposal, steps, choice, unread].every((left) => left === undefined);
     const proof = onlyRelease ? finishedProof(decision.result.summary) : undefined;
     return {
       kind: 'blocked', cause: 'verification', releaseCommit: commit, ...(proof === undefined ? {} : { releaseProof: proof }),

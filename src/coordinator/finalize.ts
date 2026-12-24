@@ -155,15 +155,23 @@ export function finishedProof(summary: string): string | undefined {
   return proof.length > MAX_PROOF_CHARS ? undefined : proof;
 }
 
+const PROOF_LINE = /^(?:## Proof|change:|slop:|tests:|red\/green:|ui:|live:|not verified:)/;
+const NOTHING_UNVERIFIED = /^not verified:\s*n\/a(?::\s*nothing outstanding)?\s*$/;
+
+/** Fails closed: anything but the plain proof lines, with one "not verified" that says nothing is, keeps a check open. */
+function hasOpenCheck(proof: string): boolean {
+  const lines = proof.split('\n').map((line) => line.trim()).filter((line) => line !== '');
+  const unverified = lines.filter((line) => /not\W*verified/i.test(line));
+  return !lines.every((line) => PROOF_LINE.test(line)) || unverified.length !== 1 || !NOTHING_UNVERIFIED.test(unverified[0] ?? '');
+}
+
 /**
  * BULLPEN-427: finished work that waits only for its release. Workbench closes the ticket with its proof once the commit
  * is live, instead of returning it to Ready to be run again. Only agent-owned waits are closed this way.
  */
 function finishedWaitPatch(ticket: WorkbenchTicket, reason: string, commit: string, proof: string): Record<string, unknown> {
   // Anything the proof leaves unverified keeps a check open: Workbench then sends the ticket to review, not done.
-  const unverified = proof.split('\n').filter((line) => /not verified:/i.test(line));
-  const openCheck = unverified.length !== 1 || !/^not verified:\s*n\/a\b/.test(unverified[0] ?? '');
-  const condition = { kind: 'finished_live', project: ticket.projectId, commit, proof, open_check: openCheck };
+  const condition = { kind: 'finished_live', project: ticket.projectId, commit, proof, open_check: hasOpenCheck(proof) };
   return blockedPatch('verification', reason, { owner: 'agent', action: operatorReleaseAction(commit), condition });
 }
 
@@ -304,17 +312,23 @@ export async function applyDecisionToWorkbench(target: FinalizeTarget, decision:
   await applyDecisionToWorkbenchFallback(target, decision);
 }
 
-async function applyDecisionToWorkbenchFallback(target: FinalizeTarget, decision: Decision): Promise<void> {
-  if (decision.kind === 'blocked' && decision.releaseCommit !== undefined && decision.releaseProof !== undefined) {
-    const { reason, releaseCommit, releaseProof } = decision;
-    try {
-      await updateWithRetry(target, (ticket) => finishedWaitPatch(ticket, reason, releaseCommit, releaseProof));
-      return;
-    } catch (error) {
-      // A Workbench that refuses the condition must not leave the ticket claimed: write the operator's plain wait.
-      if (!(error instanceof WorkbenchError) || isRetryable(error)) throw error;
-    }
+/** True when the finished_live wait was written; false when there is none to write or Workbench refused it. */
+async function wroteFinishedWait(target: FinalizeTarget, decision: Decision): Promise<boolean> {
+  if (decision.kind !== 'blocked' || decision.releaseCommit === undefined || decision.releaseProof === undefined) return false;
+  const { reason, releaseCommit, releaseProof } = decision;
+  try {
+    await updateWithRetry(target, (ticket) => finishedWaitPatch(ticket, reason, releaseCommit, releaseProof));
+    return true;
+  } catch (error) {
+    // A Workbench that refuses the condition must not leave the ticket claimed: the operator's plain wait follows.
+    if (!(error instanceof WorkbenchError) || isRetryable(error)) throw error;
+    console.warn(`${target.ticketId}: Workbench refused the finished_live wait, writing the operator wait instead: ${target.redact(error.message)}`);
+    return false;
   }
+}
+
+async function applyDecisionToWorkbenchFallback(target: FinalizeTarget, decision: Decision): Promise<void> {
+  if (await wroteFinishedWait(target, decision)) return;
   if (decision.kind === 'blocked' && decision.configChange !== undefined) {
     const wait = decision.configChange;
     const requestStatus = await requestStatusOf(target, wait.request);
