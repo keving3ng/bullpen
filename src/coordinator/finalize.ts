@@ -161,7 +161,8 @@ export function finishedProof(summary: string): string | undefined {
  */
 function finishedWaitPatch(ticket: WorkbenchTicket, reason: string, commit: string, proof: string): Record<string, unknown> {
   // Anything the proof leaves unverified keeps a check open: Workbench then sends the ticket to review, not done.
-  const openCheck = !/^not verified:\s*n\/a\b/m.test(proof);
+  const unverified = proof.split('\n').filter((line) => /not verified:/i.test(line));
+  const openCheck = unverified.length !== 1 || !/^not verified:\s*n\/a\b/.test(unverified[0] ?? '');
   const condition = { kind: 'finished_live', project: ticket.projectId, commit, proof, open_check: openCheck };
   return blockedPatch('verification', reason, { owner: 'agent', action: operatorReleaseAction(commit), condition });
 }

@@ -62,3 +62,9 @@ test('BULLPEN-427: when Workbench refuses the condition, the ticket still gets t
   const resolution = (await blockerFor(PROOF, true))['resolution'] as Record<string, unknown>;
   assert.equal(resolution['owner'], 'external_party');
 });
+
+test('BULLPEN-427: a second "not verified" line that names a gap keeps the check open', async () => {
+  const two = `${PROOF}\n- not verified: the phone layout`;
+  const resolution = (await blockerFor(two))['resolution'] as { condition: { open_check: boolean } };
+  assert.equal(resolution.condition.open_check, true);
+});

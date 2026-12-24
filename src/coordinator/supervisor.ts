@@ -2279,8 +2279,10 @@ export class Supervisor {
       return { kind: 'blocked', cause: 'verification', reason: 'Could not verify the Workbench change on main. Check the pushed revision before release.' };
     }
     if (!needsChecker(paths) && !paths.some((path) => path === 'docs/agent-loop.md' || path.startsWith('workbench/'))) return decision;
-    // A result that also asks Bullpen to file a proposal has more than a release left, so it never closes by itself.
-    const proof = decision.result.proposal === undefined ? finishedProof(decision.result.summary) : undefined;
+    // Steps for Kevin, a question or a proposal mean more than a release is left, so such a run never closes by itself.
+    const { proposal, user_action: steps, choice } = decision.result;
+    const onlyRelease = proposal === undefined && steps === undefined && choice === undefined;
+    const proof = onlyRelease ? finishedProof(decision.result.summary) : undefined;
     return {
       kind: 'blocked', cause: 'verification', releaseCommit: commit, ...(proof === undefined ? {} : { releaseProof: proof }),
       reason: `Workbench needs a separate Manta release for ${commit}. An operator must verify scope, build and plan this exact revision, obtain Kevin's approval for that image, then record the release, /readyz and behavior checks. Keep blocked if denied, expired or changed.`,
