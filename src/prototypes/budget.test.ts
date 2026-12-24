@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import type { ProjectConfig } from '../config.js';
 import { openDatabase } from '../store/db.js';
 import { recordPrototypeChange } from '../store/prototypes.js';
-import { PROTOTYPE_BUDGET_REASON, PROTOTYPE_BUSY_REASON, refusePrototypeStart } from './budget.js';
+import { automaticRuns, PROTOTYPE_BUDGET_REASON, PROTOTYPE_BUSY_REASON, refusePrototypeStart } from './budget.js';
 
 const project = (name: string, prototype?: string): ProjectConfig =>
   ({ name, kind: 'code', workbenchProject: name, repo: 'r', testCommand: ['npm', 'test'], deploy: { kind: 'none' }, ...(prototype === undefined ? {} : { prototype }) });
@@ -33,4 +33,10 @@ test('automatic prototype runs stop at 6, then at 4 per round after Kevin\'s cha
   assert.equal(refusal('GUT-4', [OTHER.name]), PROTOTYPE_BUSY_REASON);
   assert.equal(refusal('GUT-4', [REAL.name]), undefined);
   assert.equal(refusePrototypeStart(db, REAL, 'POUR-1', [GUT.name], [GUT, REAL]), undefined);
+});
+
+test('BULLPEN-430: a run that /ship now stopped spends none of a prototype\'s automatic runs', () => {
+  const db = openDatabase(':memory:');
+  db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at, outcome, started_by) VALUES ('run-1', ?, 'GUT-1', 0, 'released', '2026-12-08T01:00:00.000Z', 'stopped_for_release', 'auto')").run(GUT.name);
+  assert.equal(automaticRuns(db, GUT.name, 'gut').used, 0);
 });

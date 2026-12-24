@@ -729,7 +729,9 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
       return ticketFromJson(await retried('GET', taskPath(id)));
     },
     async createTicket(input) {
-      return ticketFromJson(await retried('POST', '/api/tasks', createTicketBody(input), isCreateRetryable));
+      // BULLPEN (release review, 24 Dec 2026): a create without an idempotency key is never retried, since a retry may file a second ticket.
+      const keyed = input.idempotencyKey !== undefined && input.idempotencyKey !== '';
+      return ticketFromJson(await retried('POST', '/api/tasks', createTicketBody(input), keyed ? isCreateRetryable : () => false));
     },
     async updateTicket(id, version, patch, claimToken) {
       return ticketFromJson(await request('PATCH', taskPath(id), { ...patch, version }, claimToken));

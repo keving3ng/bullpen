@@ -24,7 +24,9 @@ import { latestQuestionPerTicket, QUESTION_SHOWN_KIND, questionAlreadyShown, que
 import { overflowSpentSince } from '../usage/overflow.js';
 import { mutedPushCounts } from '../store/push-mutes.js';
 import { latestReadings, readingsFromRateLimitInfo } from '../usage/readings.js';
+import { withDailyPace } from '../usage/daily-pace.js';
 import type { WindowReading } from '../usage/readings.js';
+import { isSprintNow } from '../usage/live-limits.js';
 import { isWeeklyPaceTight, weeklyPaceLine } from '../usage/weekly-pace.js';
 import type { Notice, NoticeButton, Notifier, NotifyResult, TicketHeading } from './notifier.js';
 import { latestReport, recordReport } from '../store/report-details.js';
@@ -36,7 +38,7 @@ import { SELF_DEPLOY_WINDOW_MS, selfDeployTroubleLine } from './self-deploy-line
 import { APPROVAL_WINDOW_MS, approvalRate, approvalRateLine, recordSelfDeploys } from '../release/approval-rate.js';
 import { sentDecision } from './decision-links.js';
 import type { SentDecision } from './decision-links.js';
-import { triageButtons } from './triage-buttons.js';
+import { triageButtons, triageNoticeRef } from './triage-buttons.js';
 import { STALE_WAIT_DAYS } from '../stale-waits.js';
 import { flowLines } from '../history/flow.js';
 import type { Flow } from '../history/flow.js';
@@ -418,8 +420,9 @@ function readingFor(readings: WindowReading[], window: WindowReading['window']):
 }
 
 /** The pace is news only when it holds work back. */
-function weeklyPaceNews(readings: WindowReading[], now: Date): string | undefined {
-  const line = isWeeklyPaceTight(readings, now) ? weeklyPaceLine(readings, now) : undefined;
+function weeklyPaceNews({ db, readings, now }: BriefInput): string | undefined {
+  const sprint = isSprintNow(db, now);
+  const line = isWeeklyPaceTight(readings, now, sprint) ? weeklyPaceLine(readings, now, sprint) : undefined;
   return line === undefined ? undefined : bullet(line);
 }
 
@@ -649,7 +652,7 @@ export function briefDetail(input: BriefInput): string {
     ...fyiSection([
       selfDeployTrouble(input.selfDeploys ?? []),
       highUsageLine(input.readings, input.tz),
-      weeklyPaceNews(input.readings, input.now),
+      weeklyPaceNews(input),
       input.learnedLine === undefined ? undefined : bullet(flatten(input.learnedLine, MAX_AUDIT_LINE_LENGTH)),
       input.failoverLine === undefined ? undefined : bullet(input.failoverLine),
       triageStuckLine(input.db, input.now),
@@ -798,7 +801,7 @@ export function buildBrief(input: BriefInput): string {
   const base = briefBase(input);
   const alerts = new Set(input.held.map((notice) => notice.text)).size;
   const triage = latestStuckCount(input.db, input.now);
-  const usageTight = highUsageLine(input.readings, input.tz) !== undefined || weeklyPaceNews(input.readings, input.now) !== undefined;
+  const usageTight = highUsageLine(input.readings, input.tz) !== undefined || weeklyPaceNews(input) !== undefined;
   const trouble = compact([
     stuckPart(base.stats, base.parked),
     staleWaitLine(input.staleWaits),
@@ -995,7 +998,7 @@ async function sendTriageQuestions(deps: BriefRunnerDeps, now: Date): Promise<vo
 
 async function sendTriageQuestion(deps: BriefRunnerDeps, question: BlockedQuestion): Promise<void> {
   try {
-    const result = await deps.notifier.notify({ kind: 'question', text: question.recommended === undefined ? question.question : singleQuestion({ question: question.question, option: question.recommended.option, reason: question.recommended.reason }), buttons: triageButtons(question), tickets: [await headingFor(deps, question.ticket)] });
+    const result = await deps.notifier.notify({ kind: 'question', text: question.recommended === undefined ? question.question : singleQuestion({ question: question.question, option: question.recommended.option, reason: question.recommended.reason }), ref: triageNoticeRef(question.eventId), buttons: triageButtons(question), tickets: [await headingFor(deps, question.ticket)] });
     // Only a question that reached Kevin (or is queued for him) counts as shown; a held or logged one is asked again.
     if (SHOWN_RESULTS.includes(result)) appendEvent(deps.db, deps.redactor, { actor: BRIEF_ACTOR, kind: QUESTION_SHOWN_KIND, ticket: question.ticket, payload: { key: questionKey(question) } });
   } catch (error) {
@@ -1147,7 +1150,7 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
       since,
       now,
       tz: deps.tz,
-      readings: latestReadings(deps.db, now),
+      readings: withDailyPace(deps.db, latestReadings(deps.db, now), now, deps.tz),
       readyCount,
       held: held.notices,
       openQuestions: pendingGeneralAskCount(deps.db),
@@ -1204,7 +1207,7 @@ export function createDigestRunner(deps: BriefRunnerDeps): JobRunner {
       since,
       now,
       tz: deps.tz,
-      readings: latestReadings(deps.db, now),
+      readings: withDailyPace(deps.db, latestReadings(deps.db, now), now, deps.tz),
       overflowUsd: overflowSpentSince(deps.db, since, now),
       titles,
       resolved,

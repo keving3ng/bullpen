@@ -2,12 +2,12 @@
 
 Kevin asked (2026-12-09) to try running the chat bots on Haiku, with Opus on call as an advisor that Haiku consults
 whenever it wants a second opinion. This doc covers what is built, how it is measured, what the numbers have to show,
-and the recommendation. **Nothing about production changes until Kevin says so:** Leon stays on Opus 5.5.
+and the recommendation. **Nothing about production changes until Kevin says so:** Leon stays on Opus 5.6.
 
 ## Short version
 
 - The API has a native advisor tool, so Bullpen uses it instead of a homemade `ask_advisor` tool. Haiku 5.5 runs the
-  turn and decides when to consult Opus 5.5. Both setups are switched off by default.
+  turn and decides when to consult Opus 5.6. Both setups are switched off by default.
 - **No real-conversation numbers yet.** The conversations live in the production database, which the build cannot
   reach. The measuring is built in, so the numbers come from production once Kevin turns it on.
 - **Recommendation:** turn on shadow mode for Leon for two weeks (step 1 below). It costs nothing Kevin can see and
@@ -20,19 +20,19 @@ and the recommendation. **Nothing about production changes until Kevin says so:*
 | --- | --- | --- |
 | Shadow mode | `BULLPEN_SHADOW=leon_chat` | After each live Opus reply, Haiku with the Opus advisor answers a copy of the same turn. Its tools are stubs, so it never acts. Both answers are stored. |
 | Nightly judge | on with shadow mode | Each night, Opus compares the two replies blind and stores better, same or worse, whether they would have acted differently, and a reason. |
-| Live trial | `BULLPEN_LEON_ADVISOR=on` | Leon himself runs on Haiku 5.5 with the Opus 5.5 advisor. It can't run at the same time as Leon's shadow mode. |
+| Live trial | `BULLPEN_LEON_ADVISOR=on` | Leon himself runs on Haiku 5.5 with the Opus 5.6 advisor. It can't run at the same time as Leon's shadow mode. |
 | Advisor log | always, when an advisor is in use | One `advisor` event per turn: why Haiku asked (its text just before the call), how long each step took, and the advisor's tokens and cost. |
 | Eval report | ask Leon for "the shadow report" | `report_details` kind `shadow`: the last 30 days of verdicts, cost per turn (live, candidate, advisor share), p50/p90 latency and advisor call rate. |
 
 ### Why the native advisor tool
 
 - The Claude API has an advisor server tool (`advisor_20260301`, beta `advisor-tool-2026-03-01`). Haiku 5.5 can use
-  Opus 5.5 as its advisor.
+  Opus 5.6 as its advisor.
 - The advisor sees the whole conversation, so Haiku doesn't have to pick what context to pass along. That is the
   weak point of a homemade tool.
 - The Agent SDK that Leon runs on turns it on with one setting (`advisorModel`). Nothing else changes: the same
   tools, the same prompt and the same safety gates.
-- Downside: Opus 5.5 returns its advice encrypted. We can see that Haiku asked, why, and what it cost, but not
+- Downside: Opus 5.6 returns its advice encrypted. We can see that Haiku asked, why, and what it cost, but not
   what Opus said.
 - Per-call latency isn't reported separately. The log records the step the call ran in, which is an upper bound.
 
@@ -40,7 +40,7 @@ and the recommendation. **Nothing about production changes until Kevin says so:*
 
 | Model | Input | Output |
 | --- | --- | --- |
-| Opus 5.5 | $4.00 | $20.00 |
+| Opus 5.6 | $4.00 | $20.00 |
 | Haiku 5.5 | $0.10 ($0.50 above 100k prompt tokens) | $0.50 ($2.50 above 100k) |
 
 - Haiku is about 40 times cheaper per token, so the advisor calls decide the real saving.
@@ -83,6 +83,6 @@ already default to Haiku 5.5, with Sonnet 5.5 in a `deep` slot.
 
 - Kevin's rule since 2026-12-14 is that nothing runs Sonnet, which already rules out the `deep` slot as it stands.
 - Proposed follow-up in that repository:
-  1. Swap `deep` for the advisor setting (Haiku executor, Opus 5.5 advisor), using the same API tool.
+  1. Swap `deep` for the advisor setting (Haiku executor, Opus 5.6 advisor), using the same API tool.
   2. Widen the ModelName literal to allow Opus.
   3. Run `evals/run.py` with each setup on its saved conversations to compare against haiku-plus-sonnet.

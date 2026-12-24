@@ -33,7 +33,7 @@ import type { ModelSetting } from '../models.js';
  * unless the page looks like a sign-in page or shows a secret (off unless BULLPEN_SCREENSHOTS=on). The Gauntlet reviews code; this checks the result.
  */
 
-/** BULLPEN-173: was Sonnet; the checker is a reviewer, so Opus 5.5 at medium effort. */
+/** BULLPEN-173: was Sonnet; the checker is a reviewer, so Opus 5.6 at medium effort. */
 export const LIVE_CHECK_MODEL: ModelSetting = noSonnet(OPUS_MEDIUM);
 export const LIVE_CHECK_MAX_TURNS = 30;
 export const LIVE_CHECK_TIMEOUT_MS = 10 * 60_000;

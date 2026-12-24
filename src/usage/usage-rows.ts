@@ -118,7 +118,7 @@ function rowOf(record: Record<string, unknown>): UsageRow {
   };
 }
 
-/** Columns a later report of the same key may fill while they are unknown; a known value is never changed (but see replaceInterrupted). */
+/** Columns a later report of the same key may fill while they are unknown; a known value is never changed. */
 const FILLABLE: ReadonlyArray<[column: string, value: (row: UsageRow) => string | number | null]> = [
   ['run_id', (row) => row.runId],
   ['attempt', (row) => row.attempt],
@@ -132,37 +132,14 @@ const FILLABLE: ReadonlyArray<[column: string, value: (row: UsageRow) => string 
   ['quality_flags', (row) => (row.flags.length === 0 ? null : JSON.stringify([...new Set(row.flags)].sort()))],
 ];
 
-/** The columns a measured report replaces on a row stored `interrupted` (BULLPEN-387); run, attempt and time stay. */
-const MEASURED_COLUMNS: ReadonlySet<string> = new Set(['model', 'input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens', 'estimated_cost_usd', 'model_usage', 'quality_flags']);
-
-/** A report from a real result line: every count measured and nothing flagged. */
-function isFullyMeasured(row: UsageRow): boolean {
-  const counts = [row.inputTokens, row.outputTokens, row.cacheReadTokens, row.cacheWriteTokens];
-  return row.flags.length === 0 && counts.every((count) => count !== null);
-}
-
-function isStoredInterrupted(db: DatabaseSync, key: string): boolean {
-  const flags = textOrNull(db.prepare('SELECT quality_flags FROM usage_rows WHERE key = ?').get(key)?.['quality_flags']);
-  return flags !== null && (JSON.parse(flags) as UsageFlag[]).includes('interrupted');
-}
-
-/** BULLPEN-387: the stored row's streamed counts and flags give way to the measured ones, and it is pending again. */
-function replaceInterrupted(db: DatabaseSync, row: UsageRow): void {
-  const columns = FILLABLE.filter(([column]) => MEASURED_COLUMNS.has(column));
-  db.prepare(`UPDATE usage_rows SET ${columns.map(([column]) => `${column} = ?`).join(', ')}, posted_at = NULL WHERE key = ?`)
-    .run(...columns.map(([, value]) => value(row)), row.key);
-}
-
 /**
- * Stores a new row, or fills an existing one's unknowns (and sends it again when anything was filled). A fully
- * measured report of a row stored `interrupted` replaces its counts first.
+ * Stores a new row, or fills an existing one's unknowns (and sends it again when anything was filled).
  */
 function storeRow(db: DatabaseSync, row: UsageRow): void {
   const values = FILLABLE.map(([, value]) => value(row));
   const inserted = db.prepare(`INSERT OR IGNORE INTO usage_rows (key, session_id, ticket_id, source, recorded_at, ${FILLABLE.map(([column]) => column).join(', ')})
     VALUES (?, ?, ?, ?, ?, ${FILLABLE.map(() => '?').join(', ')})`).run(row.key, row.sessionId, row.ticketId, row.source, row.recordedAt, ...values).changes;
   if (Number(inserted) > 0) return;
-  if (isFullyMeasured(row) && isStoredInterrupted(db, row.key)) replaceInterrupted(db, row);
   const filled = FILLABLE.filter(([, value]) => value(row) !== null);
   if (filled.length === 0) return;
   // Only columns still NULL take the new value; a row that changed is pending again (a refused one stays refused).

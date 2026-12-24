@@ -32,10 +32,10 @@ interface Setup {
   db: DatabaseSync;
   redactor: Redactor;
   admitted: number[];
-  run(options?: { missing?: string[]; ready?: Record<string, WorkbenchTicket[]>; open?: Record<string, WorkbenchTicket[]>; active?: RunSummary[]; decision?: (priority: number) => PacerDecision; only?: string[]; projects?: ProjectConfig[]; cutover?: AuthCutover; paused?: string[]; githubAuthFailedAt?: Date; githubAuthSecret?: string; apiCreditReady?: boolean; now?: Date }): Promise<ReadyCandidate[]>;
+  run(options?: { writeBlocks?: boolean; missing?: string[]; ready?: Record<string, WorkbenchTicket[]>; open?: Record<string, WorkbenchTicket[]>; active?: RunSummary[]; decision?: (priority: number) => PacerDecision; only?: string[]; projects?: ProjectConfig[]; cutover?: AuthCutover; paused?: string[]; githubAuthFailedAt?: Date; githubAuthSecret?: string; apiCreditReady?: boolean; now?: Date }): Promise<ReadyCandidate[]>;
 }
 
-function setup(): Setup {
+function setup(patches: Array<{ id: string; patch: Record<string, unknown> }> = [], failWrites = false): Setup {
   const db = openDatabase(':memory:');
   seedDirectiveZero(db);
   const redactor = new Redactor();
@@ -50,7 +50,11 @@ function setup(): Setup {
         listReady: async (projectId) => ready[projectId] ?? [],
         getTicket: async () => { throw new Error('not used'); },
         createTicket: async () => { throw new Error('not used'); },
-        updateTicket: async () => { throw new Error('not used'); },
+        updateTicket: async (id, _version, patch) => {
+          if (failWrites) throw new Error('write refused');
+          patches.push({ id, patch });
+          return ticket(id, 'pour', 2);
+        },
         claim: async () => { throw new Error('not used'); },
         heartbeat: async () => { throw new Error('not used'); },
         release: async () => { throw new Error('not used'); },
@@ -73,6 +77,7 @@ function setup(): Setup {
       const decision = options.decision ?? (() => ALLOW);
       return readyCandidates({
         db,
+        ...(options.writeBlocks === true ? { writeBlocks: true } : {}),
         projects: options.projects ?? PROJECTS,
         workbench,
         supervisor: { activeRuns: () => options.active ?? [], apiCreditReady: async () => options.apiCreditReady ?? false },
@@ -133,6 +138,50 @@ test('BENCH-85: after the cutover a Bullpen ticket counts only when its creator 
   // No cutover (Workbench auth off): unchanged, the creator name alone decides.
   const off = await setup().run({ projects: SELF_PROJECTS, ready, cutover: {} });
   assert.deepEqual(off.map((c) => [c.ticket, c.verdict]), [['B-1', 'admissible'], ['B-2', 'admissible'], ['B-3', 'admissible'], ['B-4', 'admissible'], ['B-5', 'refused'], ['B-6', 'refused']]);
+});
+
+test('a failed block write is logged, the labelled ticket stays refused, and the next ticket still dispatches', async () => {
+  const labelled = { ...ticket('P-2', 'pour', 2), labels: ['human-only'] };
+  const logged: string[] = [];
+  const original = console.error;
+  console.error = (message: unknown) => { logged.push(String(message)); };
+  try {
+    const candidates = await setup([], true).run({ writeBlocks: true, ready: { pour: [labelled, ticket('P-3', 'pour', 2)] } });
+    assert.deepEqual(candidates.map((c) => [c.ticket, c.verdict]), [['P-2', 'refused'], ['P-3', 'admissible']]);
+  } finally {
+    console.error = original;
+  }
+  assert.equal(logged.length, 1);
+  assert.match(logged[0] ?? '', /could not show P-2 as blocked/);
+});
+
+test('a labelled ticket with an active claim is refused with no block written', async () => {
+  const patches: Array<{ id: string; patch: Record<string, unknown> }> = [];
+  const claimed = { ...ticket('P-2', 'pour', 2), labels: ['human-only'], claimActive: true };
+  const candidates = await setup(patches).run({ writeBlocks: true, ready: { pour: [claimed] } });
+  assert.deepEqual(candidates.map((c) => [c.ticket, c.verdict]), [['P-2', 'refused']]);
+  assert.deepEqual(patches, []);
+});
+
+test('a labelled ticket in a protected project is refused with no new block written', async () => {
+  const patches: Array<{ id: string; patch: Record<string, unknown> }> = [];
+  const protectedProjects: ProjectConfig[] = [{ name: 'workbench', kind: 'code', workbenchProject: 'bench', repo: 'r', testCommand: ['t'], deploy: { kind: 'none' } }];
+  const labelled = { ...ticket('BENCH-5', 'bench', 2), labels: ['human-only'], createdBy: 'human', createdByAuthenticated: true };
+  const candidates = await setup(patches).run({ writeBlocks: true, projects: protectedProjects, ready: { bench: [labelled] } });
+  assert.deepEqual(candidates.map((c) => [c.ticket, c.verdict]), [['BENCH-5', 'refused']]);
+  assert.deepEqual(patches, []);
+});
+
+test('a human-only label refuses the Ready ticket, blocks it on hold_cleared when the heartbeat writes blocks, and starts no run', async () => {
+  const patches: Array<{ id: string; patch: Record<string, unknown> }> = [];
+  const labelled = { ...ticket('P-2', 'pour', 2), labels: ['Human-Only'] };
+  const candidates = await setup(patches).run({ writeBlocks: true, ready: { pour: [labelled] } });
+  assert.deepEqual(candidates.map((c) => [c.ticket, c.verdict]), [['P-2', 'refused']]);
+  assert.deepEqual(patches.map((w) => w.id), ['P-2']);
+  const blocker = patches[0]?.patch['blocker'] as { resolution: { owner: string; condition: unknown } } | undefined;
+  assert.equal(patches[0]?.patch['status'], 'blocked');
+  assert.equal(blocker?.resolution.owner, 'agent');
+  assert.deepEqual(blocker?.resolution.condition, { kind: 'hold_cleared', label: 'Human-Only' });
 });
 
 test('BULLPEN-65: a BENCH ticket from an untrusted or unauthenticated creator is refused for dispatch', async () => {
@@ -419,4 +468,12 @@ test('BULLPEN-133: auto-starts wait for 30 minutes after GitHub rejected the tok
     const githubAuthSecret = secret === undefined ? undefined : `kv/projects/bullpen/${secret}`;
     assert.equal((await setup().run({ githubAuthFailedAt: new Date(NOW.getTime() - minutesAgo * 60_000), ...(githubAuthSecret === undefined ? {} : { githubAuthSecret }) })).length, starts, `${minutesAgo} ${secret}`);
   }
+});
+
+test('a preview listing refuses a labelled Ready ticket and writes nothing to Workbench', async () => {
+  const patches: Array<{ id: string; patch: Record<string, unknown> }> = [];
+  const labelled = { ...ticket('P-2', 'pour', 2), labels: ['Human-Only'] };
+  const candidates = await setup(patches).run({ ready: { pour: [labelled] } });
+  assert.deepEqual(candidates.map((c) => [c.ticket, c.verdict]), [['P-2', 'refused']]);
+  assert.deepEqual(patches, []);
 });

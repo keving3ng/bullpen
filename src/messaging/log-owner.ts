@@ -59,7 +59,7 @@ export async function ownerTicketFor(deps: LogOwnerDeps, db: DatabaseSync, probl
     description: ['Bullpen reported this problem to Leon\'s log with no ticket, so this ticket owns it.', '', problem.text, '', `Log ref: ${problem.ref}`].join('\n'),
     acceptance: '- The problem is fixed, or the ticket says why it needs no fix.\n- The same log ref does not come back.',
     labels: [LOG_OWNER_LABEL],
-    status: 'ready',
+    status: 'needs_spec',
     idempotencyKey: keyOf(project, problem.ref),
   });
   return ticket.id;

@@ -50,7 +50,7 @@ const DEFAULT_HEARTBEAT_MINUTES = '30';
 /** BULLPEN-298: run-limit defaults (see AppConfig.runLimits); the upper bound is the largest a setting may take. */
 const DEFAULT_DAYTIME_MAX_RUNS = 3;
 const DEFAULT_SPRINT_MAX_RUNS = 3;
-const MAX_RUN_LIMIT = 16;
+export const MAX_RUN_LIMIT = 16;
 const HEARTBEAT_MINUTES_ALLOWED: readonly string[] = ['5', '10', '15', '20', '30', '60'];
 
 /** How a project ships: `keg` deploys through Keg, `push` ships when main merges (CI or Pages), `none` never deploys. */
@@ -320,7 +320,7 @@ export interface AppConfig {
   /** FACTORY_PHASE: `early` (default) audits daily plus a weekly roll-up; `mature` audits weekly. One switch (BULLPEN-130). */
   factoryPhase: FactoryPhase;
   /**
-   * BULLPEN_LEON_ADVISOR=on (BULLPEN-129 trial): Leon runs on Haiku 5.5 and may consult Opus 5.5 through the SDK's advisor
+   * BULLPEN_LEON_ADVISOR=on (BULLPEN-129 trial): Leon runs on Haiku 5.5 and may consult Opus 5.6 through the SDK's advisor
    * tool. Off by default (Leon stays on Opus). Refused together with BULLPEN_SHADOW=leon_chat, which would compare Haiku with itself.
    */
   leonAdvisor: boolean;

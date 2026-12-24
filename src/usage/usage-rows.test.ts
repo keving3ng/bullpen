@@ -16,7 +16,7 @@ const NOW = new Date('2026-12-18T09:30:00Z');
 
 function coordinatorRow(sessionId: string, ticketId: string, inputTokens: number): UsageRow {
   return {
-    key: usageRowKey(sessionId, ticketId), sessionId, ticketId, source: 'coordinator', runId: 'run-1', attempt: 1, model: 'claude-opus-5-5',
+    key: usageRowKey(sessionId, ticketId), sessionId, ticketId, source: 'coordinator', runId: 'run-1', attempt: 1, model: 'claude-opus-5-6',
     inputTokens, outputTokens: 50, cacheReadTokens: 1000, cacheWriteTokens: 200, estimatedCostUsd: 0.4, modelUsage: null, flags: [], recordedAt: NOW.toISOString(),
   };
 }
@@ -85,27 +85,6 @@ test('BULLPEN-219: an attempt stored unknown at its start is filled once by its 
   assert.equal(bench.posts, 2, 'the start, then the fill once; a repeat that fills nothing is not sent');
 });
 
-test('BULLPEN-387: an interrupted row reported again with a real result line takes the measured counts and drops its flags', async () => {
-  const db = openDatabase(':memory:');
-  const posted = new Map<string, UsageRow>();
-  const poster: UsageRowPoster = { async post(row) { posted.set(row.key, row); return 'taken'; } };
-  const sink = createUsageRowSink({ db, poster, now: () => NOW });
-  const streamedUsage = { 'claude-opus-5-5': { inputTokens: 7, outputTokens: null, cacheReadTokens: 70, cacheWriteTokens: 17 } };
-  const interrupted: UsageRow = {
-    ...coordinatorRow('sess-9', 'BULLPEN-7', 7), outputTokens: null, cacheReadTokens: 70, cacheWriteTokens: 17, estimatedCostUsd: 0.01,
-    modelUsage: streamedUsage, flags: ['interrupted', 'output_placeholder'],
-  };
-  sink.record(interrupted);
-  await sink.flush();
-  sink.record({ ...interrupted, inputTokens: 9 });
-  await sink.flush();
-  assert.equal(posted.get(interrupted.key)?.inputTokens, 7, 'another interrupted report replaces nothing');
-  const measured = coordinatorRow('sess-9', 'BULLPEN-7', 100);
-  sink.record(measured);
-  await sink.flush();
-  assert.deepEqual(posted.get(measured.key), measured, 'the measured counts, cost and per-model detail, and no interrupted flag');
-});
-
 test('BULLPEN-219: a volume from before unknown counts keeps its rows; a pending row that measured nothing goes out as unknown', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'usage-rows-'));
   const path = join(dir, 'bullpen.db');
@@ -147,7 +126,7 @@ test('BULLPEN-219: work with no ticket is one unattributed row per turn, also on
   const db = openDatabase(':memory:');
   const bench = fakeWorkbench();
   const sink = createUsageRowSink({ db, poster: bench, now: () => NOW });
-  const modelUsage = { 'claude-opus-5-5': { inputTokens: 10, outputTokens: 20, cacheReadInputTokens: 30, cacheCreationInputTokens: 40, webSearchRequests: 0, costUSD: 0.25 } };
+  const modelUsage = { 'claude-opus-5-6': { inputTokens: 10, outputTokens: 20, cacheReadInputTokens: 30, cacheCreationInputTokens: 40, webSearchRequests: 0, costUSD: 0.25 } };
   let turn = 0;
   const query: QueryFn = () => (async function* (): AsyncGenerator<SDKMessage> {
     turn += 1;
@@ -161,7 +140,7 @@ test('BULLPEN-219: work with no ticket is one unattributed row per turn, also on
   assert.deepEqual(usageByTicket(db, NOW, 7), [{
     ticket: 'unattributed', sessions: 1, inputTokens: 20, outputTokens: 40, cacheReadTokens: 60, cacheWriteTokens: 80, estimatedCostUsd: 0.5, unmeasuredRows: 0,
   }]);
-  assert.deepEqual([...bench.rows.values()][0]?.modelUsage, { 'claude-opus-5-5': { inputTokens: 10, outputTokens: 20, cacheReadTokens: 30, cacheWriteTokens: 40 } }, 'per-model detail is kept');
+  assert.deepEqual([...bench.rows.values()][0]?.modelUsage, { 'claude-opus-5-6': { inputTokens: 10, outputTokens: 20, cacheReadTokens: 30, cacheWriteTokens: 40 } }, 'per-model detail is kept');
 });
 
 test('BULLPEN-386: an unticketed result stores model_usage as null without modelUsage, as the coordinator does, and as JSON with it', async () => {

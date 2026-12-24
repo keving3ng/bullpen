@@ -113,7 +113,7 @@ test('a ticket with external provenance can be neither a duplicate target nor a 
   assert.deepEqual(decision.action === 'ready' ? decision.fields.addDependsOn : [], ['POUR-3']);
 });
 
-test('work_type is set only when missing; BULLPEN-230: an idea goes ready as a proposal unless its question changes what gets built', () => {
+test('work_type is set only when missing or the default; BULLPEN-230: an idea goes ready as a proposal unless its question changes what gets built', () => {
   const asked = { action: 'blocked', question: 'Cover phones too?', recommended: 0, recommended_reason: 'Reason.', options: ['Yes', 'No'] };
   const cases: Array<[Partial<WorkbenchTaskDetail>, Record<string, unknown>, string, string | undefined]> = [
     [{ title: 'Idea: a weekly digest of shipped work' }, asked, 'ready', 'proposal'], // the INTAKE-8 shape, blocked before
@@ -121,7 +121,13 @@ test('work_type is set only when missing; BULLPEN-230: an idea goes ready as a p
     [{ workType: 'proposal' }, { ...asked, changes_what_gets_built: false }, 'ready', undefined],
     [{}, { ...asked, work_type: 'proposal' }, 'blocked', undefined], [{ workType: '' }, { ...asked, work_type: 'proposal' }, 'blocked', 'proposal'], // BULLPEN-230, BULLPEN-246: the model's proposal fills only a missing work type and never skips the question
     [{ title: 'Idea: try sqlite-vec', workType: 'research' }, { action: 'ready' }, 'ready', undefined],
-    [{ workType: 'planned' }, { action: 'ready', work_type: 'research' }, 'ready', undefined],
+    // BULLPEN-282: Tess's experimental or research replaces Workbench's default planned on Kevin's ticket; never a type a person chose, never proposal, never on outside content.
+    [{ workType: 'planned' }, { action: 'ready', work_type: 'research' }, 'ready', 'research'],
+    [{ workType: 'planned' }, { action: 'ready', work_type: 'experimental' }, 'ready', 'experimental'],
+    [{ workType: 'planned' }, { action: 'ready', work_type: 'proposal' }, 'ready', undefined],
+    [{ workType: 'experimental' }, { action: 'ready', work_type: 'research' }, 'ready', undefined],
+    [{ workType: 'planned', externalSource: true }, { action: 'ready', work_type: 'research' }, 'ready', undefined],
+    [{ workType: 'planned', createdBy: 'some-bot' }, { action: 'ready', work_type: 'experimental' }, 'ready', undefined],
     [{ workType: '' }, { action: 'ready', work_type: 'research' }, 'ready', 'research'],
     [{ title: 'Idea: a weekly digest' }, { ...asked, changes_what_gets_built: true }, 'blocked', 'proposal'],
     [{}, asked, 'blocked', undefined],

@@ -18,6 +18,11 @@ export interface TriageTap {
   optionIndex: number;
 }
 
+/** BULLPEN-421: the notice ref Tess's question goes out under, so its delivery to Kevin is on record (typed-start.ts). */
+export function triageNoticeRef(eventId: number): string {
+  return `${TRIAGE_TAP_PREFIX}:${eventId}`;
+}
+
 export function triageButtons(question: BlockedQuestion): NoticeButton[] {
   return question.options.map((option, index) => ({
     label: flattenDirectiveText(`${question.ticket}: ${option}${option === question.recommended?.option ? RECOMMENDED_MARK : ''}`, MAX_BUTTON_LABEL_CHARS),

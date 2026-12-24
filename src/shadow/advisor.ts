@@ -1,6 +1,6 @@
 // BULLPEN-129: what the SDK's advisor tool did in one turn (Haiku executor consulting Opus), read from the SDK messages.
 // The advisor is the API's server-side advisor tool (advisor_20260301), switched on through the SDK setting
-// `advisorModel`. Its advice comes back encrypted (Opus 5.5), so Bullpen logs why the executor asked, how many tokens
+// `advisorModel`. Its advice comes back encrypted (Opus 5.6), so Bullpen logs why the executor asked, how many tokens
 // and dollars the advisor model used, and how long each consulting step took; never the advice itself.
 import type { DatabaseSync } from 'node:sqlite';
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';

@@ -24,6 +24,7 @@ import type { JobRunner } from './scheduler.js';
 import { errorMessage, isRecord } from '../errors.js';
 import { SerialQueue } from '../async.js';
 import { repoFull } from '../repo-limit.js';
+import { RELEASE_STOP_OUTCOME } from '../run-outcomes.js';
 
 /**
  * The heartbeat checks Bullpen's state in plain code and wakes Leon only when something appeared
@@ -91,7 +92,7 @@ export interface HeartbeatDeps extends ReadyCandidateDeps {
    */
   inferOrdering?: (only?: readonly string[]) => Promise<void>;
   /**
-   * BULLPEN-163: the release job's look at main after each heartbeat (src/release/job.ts). It never throws, and the
+   * BULLPEN-163: the release job's look at main on each heartbeat, before its starts (BULLPEN-417; src/release/job.ts). It never throws, and the
    * self-deploy it may start runs in the background, so a beat never waits on tests or Keg. Absent: no release job.
    */
   release?: { tick(): Promise<void> };
@@ -237,7 +238,7 @@ async function collectReady(
   const ready = previous.ready.filter((candidate) => configured.has(candidate.project) && !checked.has(candidate.project));
   for (const project of projects) {
     const last = previous.ready.filter((candidate) => candidate.project === project.name);
-    ready.push(...(await runCheck(deps, failures, `workbench:${project.name}`, () => readyCandidates(deps, [project.name]), last)));
+    ready.push(...(await runCheck(deps, failures, `workbench:${project.name}`, () => readyCandidates({ ...deps, writeBlocks: true }, [project.name]), last)));
   }
   return ready.sort((a, b) => a.priority - b.priority);
 }
@@ -659,10 +660,10 @@ const RECENT_UNDONE_MS = 24 * 60 * MINUTE_MS;
 
 /**
  * BULLPEN-380: outcomes that hand the ticket back to Ready to be done later, not a failure or a stop: the usage limit
- * (limit_hit), a requeue (a failover key's limit, a paused credential) and a Bullpen restart (interrupted). Such a
+ * (limit_hit), a requeue (a failover key's limit, a paused credential), a Bullpen restart (interrupted) and Kevin's /ship now. Such a
  * ticket waits only RETRY_COOLDOWN_MS, so one limit or one restart does not leave the tickets it touched for a day.
  */
-const RETRY_OUTCOMES = ['limit_hit', 'requeued', 'interrupted'] as const;
+const RETRY_OUTCOMES = ['limit_hit', 'requeued', 'interrupted', RELEASE_STOP_OUTCOME] as const;
 const RETRY_COOLDOWN_MS = 10 * MINUTE_MS;
 
 /**
@@ -676,7 +677,7 @@ function endedUndoneRecently(db: DatabaseSync, ticket: string, now: Date): boole
   const retrySince = new Date(now.getTime() - RETRY_COOLDOWN_MS).toISOString();
   const row = db
     .prepare(`SELECT 1 AS hit FROM runs WHERE ticket = ? AND ended_at IS NOT NULL AND ended_at >= ? AND COALESCE(outcome, status) NOT IN ('done', ?)
-      AND (COALESCE(outcome, status) NOT IN (?, ?, ?) OR ended_at >= ?) LIMIT 1`)
+      AND (COALESCE(outcome, status) NOT IN (${RETRY_OUTCOMES.map(() => '?').join(', ')}) OR ended_at >= ?) LIMIT 1`)
     .get(ticket, since, START_TEXT_CHANGED_OUTCOME, ...RETRY_OUTCOMES, retrySince);
   return row !== undefined;
 }
@@ -886,9 +887,10 @@ export function createHeartbeatRunners(deps: HeartbeatDeps): HeartbeatRunners {
   };
   return {
     heartbeat: async () => {
-      const status = await runBeat({});
+      // BULLPEN-417: the release looks first, so a ready release sees the runs before this beat's starts and its hold
+      // (the supervisor's release_waiting) keeps them from taking the slot. Kevin's own starts are not held.
       await deps.release?.tick();
-      return status;
+      return runBeat({});
     },
     overnightKickoff: () => runBeat({ alwaysWake: true, reason: 'overnight_kickoff' }),
     afterRunEnd: (run) => serial(() => heartbeatAfterRunEnd(deps, run)),

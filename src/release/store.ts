@@ -257,6 +257,11 @@ export function blamedFor(db: DatabaseSync, head: string, exceptId: string): str
   return raw['held_blamed'] === null ? idList(raw['held_tickets']) : idList(raw['held_blamed']);
 }
 
+export function newestRefusedId(db: DatabaseSync): string | undefined {
+  const raw = db.prepare('SELECT id, state FROM self_releases ORDER BY started_at DESC, rowid DESC LIMIT 1').get();
+  return raw?.['state'] === 'failed' || raw?.['state'] === 'abandoned' ? String(raw['id']) : undefined;
+}
+
 export interface ReleaseOutcome {
   state: ReleaseRow['state'];
   reason: string | undefined;

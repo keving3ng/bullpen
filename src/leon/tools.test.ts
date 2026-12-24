@@ -826,11 +826,11 @@ test('BULLPEN-200: a decision Kevin already answered on a ticket is not asked ag
   await applyTicketAnswer({ db: h.db, redactor: new Redactor(), projects: PROJECTS, workbench: h.deps.workbench as never, now: () => new Date() }, { kind: 'kevin_telegram', messageId: 5, text: 'All together' }, answer);
   h.setTicketStatus('blocked');
   const sent = h.sent.length;
-  // BULLPEN-200 (review): his ready answer folded into the unprotected ticket's acceptance, so the ticket text changed and
-  // the same question is asked again; reuse fires only while the text is unchanged.
-  const repeat = await ask('Release Together');
-  assert.match(repeat, /^asked/, repeat);
-  assert.equal(h.sent.length, sent + 1, 'the changed ticket is asked again');
+  // BULLPEN-200: his ready answer was folded into the unprotected ticket's acceptance. The fold is recorded with the
+  // ticket's fingerprint as written, so the same decision on the ticket as it now stands reuses his answer, unasked.
+  const repeat = await ask('release together');
+  assert.match(repeat, /^not sent: /, repeat);
+  assert.equal(h.sent.length, sent, 'the folded ticket is not asked again');
   assert.match(await ask('screenshot choice'), /^asked/, 'another decision on the same ticket is its own question');
 });
 

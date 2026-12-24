@@ -24,7 +24,7 @@ Decide one of:
 
 Also, when you can:
 - acceptance: if the ticket has no acceptance criteria, write short, checkable ones from the ticket text and the repo docs. They are used only when the ticket has none.
-- work_type: planned, experimental, research or proposal.
+- work_type: planned, experimental, research or proposal, by what the ticket asks for (experimental: Kevin chooses between designs; research: find out, not build). Bullpen applies experimental or research over Workbench's default planned, and never replaces a work type a person chose.
 - depends_on: ids of listed open tickets that must be done first. Only ids you see in the list.
 - priority: 0-3 (P2 by default, P3 when the ticket says deferred or someday). Bullpen never changes a priority that is already set.
 - complexity: 1-10 by the rubric below, on every ready or blocked decision. Bullpen sets it only when the ticket has none.

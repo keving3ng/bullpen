@@ -24,6 +24,9 @@ import {
 } from './heartbeat.js';
 import type { HeartbeatDeps, HeartbeatSnapshot } from './heartbeat.js';
 
+/** One run at a time by day, as these tests were written; the config default is three. */
+const ONE_RUN_BY_DAY = { daytime: 1, sprint: 5 };
+
 const TZ = 'America/Toronto';
 /** 02:00 in Toronto (overnight band) and 12:00 (daytime band). */
 const OVERNIGHT_NOW = new Date('2026-12-02T07:00:00Z');
@@ -113,6 +116,7 @@ function harness(options: { db?: DatabaseSync; world?: World } = {}): Harness {
     db,
     redactor,
     tz: TZ,
+    runLimits: ONE_RUN_BY_DAY,
     projects: PROJECTS,
     workbench: fakeWorkbench(world),
     supervisor: { activeRuns: () => world.active, apiCreditReady: async () => false },
@@ -767,9 +771,9 @@ test('a ticket whose run was stopped or failed in the last 24 h is not auto-star
   assert.deepEqual(doneSpy.calls.map((call) => call.ticket), ['P-1']);
 });
 
-test('BULLPEN-380: a ticket handed back by a usage limit, a requeue or a restart starts again after 10 minutes; a failure waits a day', async () => {
+test('BULLPEN-380, BULLPEN-430: a ticket handed back by a usage limit, a requeue, a restart or /ship now starts again after 10 minutes; a failure waits a day', async () => {
   const cases: Array<[string, number, boolean]> = [
-    ['limit_hit', 15, true], ['requeued', 15, true], ['interrupted', 15, true],
+    ['limit_hit', 15, true], ['requeued', 15, true], ['interrupted', 15, true], ['stopped_for_release', 15, true],
     ['limit_hit', 1, false], ['requeued', 1, false], ['interrupted', 1, false],
     ['failed', 15, false],
   ];
@@ -781,6 +785,7 @@ test('BULLPEN-380: a ticket handed back by a usage limit, a requeue or a restart
     h.world.ready = { pour: [ticket('P-1', 'pour')] };
     await runHeartbeat(h.deps);
     assert.deepEqual(spy.calls.map((call) => call.ticket), starts ? ['P-1'] : [], `${outcome} ${minutesAgo} min ago`);
+    assert.ok(spy.calls.every((call) => call.autonomous), `${outcome}: BULLPEN-426: a retry is automatic, so a waiting release holds it`);
   }
 });
 
@@ -791,6 +796,24 @@ test('a throwing dispatcher is logged and the beat goes on', async () => {
   const result = await runHeartbeat(h.deps);
   assert.equal(result.wokeLeon, true);
   assert.equal(errorEventCount(h.db), 1);
+});
+
+test('BULLPEN-417: a ready release gets its look before the beat starts a ticket, and its hold keeps the ticket from starting', async () => {
+  const h = harness({ world: emptyWorld(DAYTIME_NOW) });
+  const spy = withDispatcher(h);
+  h.world.ready = { pour: [ticket('P-1', 'pour')] };
+  // The release job's look: with no run active it starts the release, whose hold the supervisor applies to autonomous starts.
+  const looks: string[][] = [];
+  h.deps.release = {
+    tick: async () => {
+      looks.push(h.world.active.map((run) => run.ticket));
+      spy.refuse = { ok: false, reason: 'release_waiting' };
+    },
+  };
+  const runners = createHeartbeatRunners(h.deps);
+  await runners.heartbeat({ id: 1, name: 'heartbeat', kind: 'heartbeat', schedule: 'every 30m', prompt: '', delivery: 'none', active: true, directiveId: undefined, lastFireAt: undefined }, DAYTIME_NOW);
+  assert.deepEqual(looks, [[]], 'the release looked once and saw no active run');
+  assert.deepEqual(h.world.active, [], 'no ticket started ahead of the release');
 });
 
 test('a failed wake is logged and the heartbeat event still written', async () => {

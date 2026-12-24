@@ -97,8 +97,14 @@ interface EpisodeState {
   alerted: boolean;
 }
 
+/** The give-up ref of a condition and key, without an outage: the emergency list names these. */
 export function giveUpRef(conditionId: string, key: string): string {
   return `healing:gave_up:${conditionId}:${key}`;
+}
+
+/** BULLPEN-420: each outage (episode) has its own give-up ref, so a second outage after a recovery rings again. */
+function episodeGiveUpRef(episode: EpisodeState): string {
+  return `${giveUpRef(episode.conditionId, episode.key)}:${episode.startedAt}`;
 }
 
 export class Healer {
@@ -220,7 +226,7 @@ export class Healer {
     this.event(condition, finding, { action: 'gave_up', attempts: episode.attempts, hold: episode.holding });
     const tried = condition.fixes.map((fix) => fix.name).join(', ');
     const triedText = tried === '' ? '' : ` after ${tried}`;
-    this.sendNotice(`Self-check gave up on ${condition.id}${triedText}: ${finding.summary}. ${condition.giveUpAdvice}`, giveUpRef(condition.id, finding.key));
+    this.sendNotice(`Self-check gave up on ${condition.id}${triedText}: ${finding.summary}. ${condition.giveUpAdvice}`, episodeGiveUpRef(episode));
   }
 
   private recovered(condition: Condition, episode: EpisodeState): void {

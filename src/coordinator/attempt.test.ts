@@ -48,9 +48,9 @@ test('BULLPEN-70: coordinators start no MCP servers (--strict-mcp-config, no --m
 
 test('BULLPEN-173: a coordinator states its effort (medium on Opus, high on Haiku); one handed Sonnet runs Opus at medium, never Sonnet', () => {
   const effortOf = (model: string): string | undefined => buildClaudeArgs('do it', model).join(' ').match(/--effort (\w+)/)?.[1];
-  assert.deepEqual(['claude-opus-5-5', 'opus', 'haiku', 'claude-haiku-5-5'].map(effortOf), ['medium', 'medium', 'high', 'high']);
+  assert.deepEqual(['claude-opus-5-6', 'opus', 'haiku', 'claude-haiku-5-5'].map(effortOf), ['medium', 'medium', 'high', 'high']);
   // Reviewer finding: a stored Sonnet choice must not crash the run at spawn either.
-  for (const model of ['sonnet', 'claude-sonnet-5-5', 'Claude-Sonnet-4']) assert.match(buildClaudeArgs('do it', model).join(' '), /--model claude-opus-5-5 --effort medium /, model);
+  for (const model of ['sonnet', 'claude-sonnet-5-5', 'Claude-Sonnet-4']) assert.match(buildClaudeArgs('do it', model).join(' '), /--model claude-opus-5-6 --effort medium /, model);
 });
 
 test('BULLPEN-336: a stdout error ends streamChild with a reported failure and stops the child, not a hang or a crash', { timeout: 5_000 }, async () => {

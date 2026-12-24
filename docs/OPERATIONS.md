@@ -229,10 +229,11 @@ Name the infra entry `infra`, not `jonas-config`: `jonas-config` is the coordina
   "Starting protected tickets");
 - Tess's triage may still move their tickets, but never writes acceptance criteria or dependencies into them, because model text
   would reach a coordinator under the creator's trust. It may still set `work_type` and `complexity` (BULLPEN-244):
-  both are bounded values (a fixed list, an integer 1-10), set only when the ticket has none, and nothing on the
-  trusted path reads them. The coordinator prompt never carries either, the model is Opus on a protected project
-  whatever the ticket says, and complexity reaches only the `model_choice` event as a number; work type only drops
-  research and proposals from the shipped list. A change that lets either steer dispatch, the model or the prompt
+  both are bounded values (a fixed list, an integer 1-10), set only when the ticket has none (a work type also over
+  Workbench's default `planned`, BULLPEN-282), and nothing on the trusted path reads them. The coordinator prompt never carries either, the model is Opus on a protected project
+  whatever the ticket says, and complexity reaches only the `model_choice` event as a number and the triage wait (a
+  ticket with acceptance and a score skips it, but a score from Tess means she already triaged it, and the ticket still
+  waits for Kevin's approval to start); work type only drops research and proposals from the shipped list. A change that lets either steer dispatch, the model or the prompt
   must drop the model's value on protected projects first;
 - the coordinator prompt adds a "Protected project" section. Workbench: code changes only, never deploy or restart the live
   Workbench, never touch its data, secrets or auth configuration. infra: code and config changes only, never deploy,
@@ -611,17 +612,66 @@ button tap), asks the release job for a release without waiting for the next 30-
 `release_now` (one row), so it survives the restart its own release causes. While it is open the job looks every
 minute instead of every beat, and:
 - every gate still applies: the retry window, autonomy, Keg's readiness, the pacer, and the wait for
-  running tickets. A running ticket is never stopped; the release starts at the first look after the last one ends;
-- while it waits for running tickets, new automatic starts are held, in a sprint past its drain window too (`holdReason`). Kevin's own starts
-  still go;
+  running tickets. `/ship` never stops a running ticket; the release starts at the first look after the last one ends;
+- while it waits for running tickets, new automatic starts are held (`holdReason`). Kevin's own starts still go;
 - the release itself is unchanged: `npm run self-deploy` with its tests, reviewer and Keg's gated self-deploy and
   backup. Keg's protected-release tap is asked for as before, in its own message;
 - one status message (ref `release:now:<ms>`) is edited in place as the state changes: what it waits for, that it is
   releasing, that Keg has it, and that it is live (or why it is not). The request ends then, or once it is
   `RELEASE_WAIT_LIMIT_MS` old and the release's own wait has ended too (the hold lifts and the message names the runs
   still going), or a day after Keg accepted the release.
-Stopping running tickets to release sooner is not offered: a coordinator stopped mid-push could leave a half-finished
-change, and the release job never interrupts a run.
+
+**`/ship now` (BULLPEN-430)** is the urgent form, under the same owner rule. It opens the same request, or upgrades an open
+one, and offers to stop the active runs instead of waiting for them (`src/release/urgent-stop.ts`):
+- it first lists the active runs and stops nothing. Kevin confirms by sending a line the list ends with, each one plain
+  command to copy: `/ship confirm run-<full run id> ...` with the safe runs, then the same with the runs not known to be
+  safe added. Only the lines that apply are shown, and none when no run can be stopped. Ids can be left out of a line.
+  Until then the request waits like `/ship`. Only listed runs named in that line are stopped: one that started later
+  runs on, and the release waits for it. `/ship now` typed again makes a new list and voids the old one;
+- the list is sent, and runs are stopped, only when the release could start at once: main has something to ship that
+  names a trusted ticket, no gate above holds it and the reviewer has a Claude credential;
+- a stopped run ends as `stopped_for_release`: unpushed commits and uncommitted changes are kept on
+  `bullpen-saved/<ticket>-<run>` (or in its work dir, when they cannot be saved there), the ticket goes back to Ready
+  with a note, and it is neither a failure nor one of the day's or a prototype's automatic starts. The queue may start
+  it again 10 minutes later;
+- a run counts as safe to stop only between commands, or while its command is exactly a plain file read, a plain git
+  read, or `npm test`, `npm run test`, `npm run lint` or `npm run build` whose script in the checkout's `package.json`
+  runs only known check tools in a known form (`tsc -p <path>`, `eslint .`, `vitest run`, `node --test` and the like;
+  `CHECK_TOOL` in `src/coordinator/run-commands.ts`), unless it is the project's own deploy command.
+  Any other command makes it "not known to be safe": the list shows the run with a warning and up to three of those
+  commands, says how much it left out, and names the run only in the second line. Kevin stops it only by sending its id,
+  and only for the commands listed then; if it has since started another one, it is stopped once that ends;
+- a Claude Code tool other than `Bash` counts as a command, unless it is known to start none (`COMMANDLESS_TOOL_NAMES` in
+  `src/coordinator/stream.ts`); one that takes a command, such as `Monitor`, counts as in the background;
+- a command in the background or handed to a tool that detaches it (`nohup`, `tmux`, `docker` and the like), a sourced
+  file, a package script Bullpen cannot find (also after a `cd`), and any command it cannot read exactly keep the run
+  "not known to be safe" after they end, until the run itself ends. It reads only plain words, whole quoted words, and
+  `;`, `&`, `|` and `>`: brackets, variables, backslashes, wildcards, shell keywords, `ssh`, `eval` and text given to a
+  shell count as unread, and so does a commit message passed through `$(cat <<EOF ...)`;
+- a run that has started a recognised deploy or database change (any `psql`, `sqlite3` or migration command), pushed to
+  main or set its pull request to merge, or whose finished work is being delivered, is never offered, also after that
+  command returned. A push in PR mode is left to end first. A package script is judged by the command behind it, and any
+  other script by its name and arguments (`deploy`, `publish`, `rollback`, `release`, `migrat`). A command that Claude
+  Code moved to the background still counts as running. A deploy behind another name (`./ship.sh`) is not recognised: it
+  shows as "not known to be safe" while its command runs, and not after;
+- once its release was tried, or Bullpen restarted, the request waits like `/ship` and an old list can no longer be
+  confirmed;
+- the release is the ordinary one: tests, the reviewer, Keg's checks, its backup and its tap.
+
+Known limits of that check. In the first five, the run shows as "not known to be safe" while the command runs, and as
+safe to stop once it returned:
+- a deploy or migration through a tool that is not on the list is not recognised: `firebase deploy`, `turbo run deploy`,
+  `go run ./cmd/migrate up`;
+- a wrapper that is not on the list can hide a script: `dotenv ./deploy.sh`, `doppler run -- ./deploy.sh`;
+- a package runner named by its path can hide a script: `/root/.local/bin/uv run ./deploy.sh`;
+- what a script file contains is not read. Text echoed into a script counts only when its own words name a recognised
+  deploy or migration; a script written any other way, then run, is judged by its name and arguments alone;
+- the lifecycle scripts of `npm install` and `npm ci` are not read, such as `prisma migrate deploy` in `postinstall`;
+- a command that only mentions a database tool by name (`cd prisma`, `git add prisma`) makes its run impossible to stop
+  until the run itself ends;
+- work left running after its command returned is noticed only for `&`, a command Claude Code moved to the background,
+  and the detaching tools the check knows (`DETACHERS` in `src/coordinator/shell-words.ts`: `tmux`, `nohup`, `setsid`,
+  `at` and similar).
 
 ### What a release tells Kevin (BULLPEN-208)
 
@@ -696,13 +746,14 @@ the last 30 days; 0 needed your approval (0%, within the 1% target).`; over the 
 
 **Waiting for runs (BULLPEN-191).** The restart a release ends in interrupts every run, so a release never starts or
 submits over an active one, of any project. A ready release waits (`release_waiting` event) and automatic starts are
-refused with `release_waiting` until it is done; Kevin's own starts still go, and the release waits for them too. A
-coordinator is stopped after 2 h (all its attempts together) and Bullpen's own steps after it (push, deploy wait, live
-check) normally fit in another hour, so the active runs end within one wait. A wait that reaches 3 h (a stuck run,
-Kevin's back-to-back starts, GitHub or Keg unreachable) logs `release_wait_limit` with the runs still active, and
-automatic starts go again for one heartbeat before the next wait begins. Once the runs have ended, a release that gets
-no Claude credential stops holding. A run Kevin starts after Keg accepted the release is the one case still
-interrupted: the restart is Keg's from then on.
+refused with `release_waiting` until it is done, in a sprint too (BULLPEN-426); Kevin's own starts still go, and the
+release waits for them too. A coordinator is stopped after 2 h (all its attempts together) and Bullpen's own steps after
+it (push, deploy wait, live check) normally fit in another hour, so the active runs end within one wait. A wait that
+reaches 3 h (a stuck run, Kevin's back-to-back starts, GitHub or Keg unreachable) logs `release_wait_limit` with the
+runs still active, and automatic starts go again for one heartbeat before the next wait begins. Once the runs have
+ended, a release that gets no Claude credential stops holding. A refused release stops holding at once too, unless
+`retryInFlight` says its retry is in flight (the retry is BULLPEN-424; until it is wired in, nothing is). A run Kevin
+starts after Keg accepted the release is the one case still interrupted: the restart is Keg's from then on.
 
 ## Independent live check (BULLPEN-90, Factory 1)
 
@@ -773,7 +824,7 @@ pull request of a PR-mode project. Docs projects and `none` projects are never c
    documentation (`isDocPath`) or test-only (under a top-level `test/`, `tests/` or `__tests__/`, any `__tests__/` or
    `__snapshots__/`, or files such as `*.test.ts`, `*.spec.tsx`, `test_*.py`, `*.snap`; never `fixtures/`, `spec/` or
    `e2e/` under the source, which may ship), a separate checker runs: a fresh SDK query on
-   `claude-opus-5-5` at medium effort (BULLPEN-173; at most 30 turns, 10 minutes) with no built-in tools, no settings, no session, no repo and
+   `claude-opus-5-6` at medium effort (BULLPEN-173; at most 30 turns, 10 minutes) with no built-in tools, no settings, no session, no repo and
    no write access anywhere. Its only tools are `fetch_live` (an anonymous GET of a path on the project's live origin,
    the origin of its `health_url`; redirects not followed, at most 25 fetches, body fenced as untrusted and redacted)
    and `submit_check` (each criterion `met`, `not_met` or `not_observable`, plus `visible_change`). Any `not_met`
@@ -919,6 +970,9 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
     with the exact syntax, and Leon never sees it.
   - `/urgent <id>` and `/urgent <id> off` are handled the same way (see "Usage failover chain").
   - `/apicredit on|off` and `/openrouter on|off|on <N>h` are handled the same way (see "Usage failover chain").
+  - `/sprint on|off|auto`, `/runlimit <N>|auto` and their status forms `/sprint` and `/runlimit` count only as Kevin's own typed
+    message, like `/ship`: voice, forwards and button taps change nothing (see "Live overrides").
+  - `/pause` and `/resume` pause and resume automatic starts, under the same rule (see "Live overrides").
   - `/publish <id>` is handled the same way (see "Leon's blog"): it approves blog draft #id and,
     when publishing is configured, publishes it. A near miss gets `Use exactly /publish <id>, for example /publish 3.`
   - `/triage on` and `/triage off` are handled the same way (see "Triage (Tess)"). A near
@@ -1010,25 +1064,43 @@ otherwise the reason is `daytime_reserve`.
   (see below). The ceiling is about ticket runs: the release job may start beside three running tickets, so an
   update never waits on them.
 
+- **Live overrides (BULLPEN-428):** Kevin's `/sprint on|off|auto` and `/runlimit <N>|auto` (N: a whole number from 1 to 16) apply from
+  the next dispatch or pacer decision, with no release. They are stored in `live_overrides`, so they survive a restart,
+  and each change appends an `answer` event with the old and new value in the same database transaction: no log, no change. A sprint override replaces the sprint dates in
+  the code. It does not change how a waiting release holds automatic starts (see "Waiting for runs"). A run limit override replaces both `BULLPEN_DAYTIME_MAX_RUNS` and `BULLPEN_SPRINT_MAX_RUNS`, so it holds
+  with sprint mode on or off; `auto` removes an override, so the dates in the code or those two values apply again. The stale-usage limits still
+  apply on top. `/sprint` and `/runlimit` alone show both settings and when each was set. `/sprint until HH:MM` is
+  different: it is the five-hour usage target.
+  With the daily cap (BULLPEN-432, see "Weekly pace"): sprint mode on lifts the cap and the reserve line, up to 0.98, and
+  `/sprint off` brings both back at once, also on a coded sprint day. `/runlimit` and `/resume` never pass them. The
+  reply says when the cap is lifted, and when the weekly pace holds back P2 and P3 starts.
+- **Pause automatic starts (BULLPEN-429):** `/pause` holds every new automatic start from the next dispatch (refused with
+  `starts_paused`, at the same check as a waiting release's hold); `/resume` lifts it. Kevin's own starts, running tickets
+  and releases still go, unlike `/revoke 0`, which stops releases too. It is stored and logged like the live overrides,
+  survives a restart and has no end time; `/sprint` and `/runlimit` alone show whether automatic starts are paused.
 - **Predicted run cost:** the median `runs.usage_delta` of the last 10 runs that recorded one,
   or 0.10 when none has. `usage_delta` is the run's last five-hour reading minus its first.
   It is NULL when the run reported none, or when the delta is negative because the window
   reset mid-run.
-- **Weekly pace** (`src/usage/weekly-pace.ts`): for `seven_day` and `seven_day_opus`, a run starts only
-  while `used + run cost + reserve per day × days to reset <= 0.95` (reason `weekly_reserve`).
-  Run cost is the predicted five-hour cost × 0.1 (a full five-hour window is about a tenth of a week).
-  The reserve per day is 0.10 for P2/P3 and 0.05 for P1, so P1 keeps starting after P2/P3 stop.
-  `retryAt` is when the pace line catches up, at the latest the reset. A weekly reading with no reset
-  time keeps a fixed 0.80 ceiling for the 30 min it counts, then reads as reset. `seven_day_sonnet` is paced only while the API warns about it.
+- **Weekly pace** (`src/usage/weekly-pace.ts`, `src/usage/daily-pace.ts`): for `seven_day` and `seven_day_opus`, a run starts
+  only while `used + run cost` is at or below the run's ceiling (reason `weekly_reserve`). Run cost is the predicted
+  five-hour cost × 0.1 (a full five-hour window is about a tenth of a week).
+  The ceiling is the lower of two limits:
+  - **Daily cap** (`seven_day` only; `seven_day_opus` has just the reserve line): the day's level plus an even share of what is left up to 0.98, spread over the days until the reset.
+    The day's level is the first weekly reading of the local day, or the reading that confirms a refill. P1 may use one
+    more share. Nothing passes 0.98.
+  - **Reserve line:** `0.98 − reserve per day × days to reset`, where the reserve is 0.10 for P2/P3 and 0.05 for P1.
+    This keeps room for Kevin's own use.
+  A `seven_day` reading with no reset time uses the last known reset while that reset is still in the future. With no
+  known reset, and for `seven_day_opus` with no reset time, a fixed 0.80 ceiling applies.
+  For `seven_day`, `retryAt` is 24 hours after the reading that set the day's level (at least an hour from now), or the
+  time the reserve line admits the run if that is later, and never later than the reset. For `seven_day_opus` it is the
+  time the reserve line admits the run.
+  Releases skip the weekly pace (`skipWeeklyPace`), so the daily cap does not hold them back.
 
-  | Time to reset | P2/P3 start up to | P1 starts up to |
-  |---|---|---|
-  | 5 days | 45% | 70% |
-  | 2 days | 75% | 85% |
-  | 17 hours | 88% | 91% |
-
-- **Usage sprint (BULLPEN-81):** from 2026-12-08 01:00 to 2026-12-11 00:00 Toronto the reserve per day is
-  zero, so P1 to P3 start up to 95% of the week. It ends by itself. Every other limit still applies.
+- **Usage sprint (BULLPEN-81):** from 2026-12-08 01:00 to 2026-12-11 00:00 Toronto sprint mode lifts
+  both weekly limits, the daily cap and the reserve line, so P1 to P3 start up to 98% of the week. It ends by itself.
+  The run limit still applies: `BULLPEN_SPRINT_MAX_RUNS`, or Kevin's `/runlimit`.
 - **Hard ceiling:** nothing starts when use plus run cost would pass 0.98 on the weekly or five-hour
   window, P0 and Kevin's override included.
 - **Sprint, Dec 8 to Dec 11 Toronto (BULLPEN-81; the Dec 22 to Dec 25 window was ended on 24 Dec 2026, Kevin's decision):** each five-hour block is used to the
@@ -1660,7 +1732,7 @@ directives, jobs or messages.
   `{"truncated":true}` line. A failed write logs one `error` event and stops that run's tee; the run goes on.
   Retention, at every start and at each audit: files older than 30 days are deleted, then the oldest until
   the total is under 500 MiB.
-- The audit is its own SDK query (`claude-opus-5-5`, at most 40 turns, 20 min), never Leon's conversation:
+- The audit is its own SDK query (`claude-opus-5-6`, at most 40 turns, 20 min), never Leon's conversation:
   no resume, no saved session, no built-in tools, on a freshly read `claude-oauth-token` (never the
   overflow key). Its MCP server `bullpen-audit` has exactly `audit_events`, `audit_runs` (last 7 days;
   no claim tokens), `audit_transcript` (64 KiB per call), `audit_memory_list`, `audit_memory_read` and
@@ -1736,7 +1808,8 @@ to Ready, or blocks it with a question for Kevin when that would mean guessing. 
   - `blocked`: only for a real question only Kevin can answer that changes what gets built. Status
     `blocked`, blocker `{cause: user_input, reason: <question>, resolution: {owner: user, action: "Answer the triage question", user_action: <question>}}`.
   - Ready and blocked tickets may also get: acceptance criteria (only when the ticket has none; they
-    start with the line `Added by triage (Tess):`), `work_type` (only when missing) and dependencies
+    start with the line `Added by triage (Tess):`), `work_type` (when missing; BULLPEN-282: also
+    `experimental` or `research` over Workbench's default `planned`, on a ticket without external provenance) and dependencies
     (only open, non-external tickets of the same project; the ticket's existing dependencies are kept).
   - **Complexity (BULLPEN-233):** Tess scores every ready or blocked ticket 1-10 with the anchored rubric in
     `docs/complexity-rubric.md` (prompt text `COMPLEXITY_RUBRIC` in `src/triage/complexity.ts`). Bullpen writes it
@@ -1747,7 +1820,11 @@ to Ready, or blocks it with a question for Kevin when that would mean guessing. 
     characters).
   - **Priority is never changed.** Workbench gives every ticket a priority (P2 when filed without one),
     so there is never an unset priority to fill. Kevin steers through priorities alone. `work_type` is
-    likewise always set by Workbench (`planned` by default), so in practice triage leaves it alone.
+    always set by Workbench (`planned` by default). BULLPEN-282 (Kevin's decisions DOC-C512F0F6DDB7 and
+    DOC-97E90CDF5245): Tess classifies by the ticket's own intent, so her `experimental` or `research` replaces that
+    default on a ticket whose content is Kevin's; a work type a person chose (anything but `planned`) is never
+    replaced, her `proposal` never replaces `planned` (an idea is decided by the ticket's own signals, BULLPEN-230),
+    and no work type changes a start gate.
   - `model_selection` is accepted in the decision but not acted on yet (the coordinator reads the ticket's own
     Workbench `model_selection.implementation_model`; see "Coordinator model").
 - **Provenance rule (code, not the model):** a ticket whose content came from outside Kevin never
@@ -1835,6 +1912,14 @@ to Ready, or blocks it with a question for Kevin when that would mean guessing. 
     `Kevin chose: <option> (via Telegram, on Kevin's tap)`;
   - any other question: the ticket goes back to `needs_spec`, then the same comment is posted; Tess
     re-triages it with the recorded answer.
+  - BULLPEN-421, typed yes (`src/triage/typed-start.ts`): Kevin's own plain yes in his private chat ("yes", "ok",
+    "go ahead"; never "yes?", a voice message or a forward) is his `Start now` tap on a provenance question when that
+    question was delivered to his chat (notice ref `triage:<event id>`) in the last 7 days, is still open, and is the
+    only Tess question shown since his last reply with nothing shown or said after it, or when the yes names its
+    ticket ("yes POUR-9"). It goes through the same tap code and rules; the comment says `(via Telegram, Kevin typed
+    yes)`. A bare yes while Tess questions are the last thing shown but no single start question is applied to
+    nothing: Kevin gets one line pointing to the buttons, and there is no Leon turn. Otherwise the yes is an ordinary
+    Leon turn.
   Every tap path PATCHes only while the ticket is still at the version triage blocked (stored in the
   `triage` event, the version right after its PATCH), using that version, and while its current blocker
   is still `cause: user_input` with `reason` equal to the stored question. Otherwise the tap is refused:
@@ -2117,7 +2202,7 @@ kgeng.dev from Bullpen's records. Nothing is published without Kevin's exact `/p
 publishing is code, not an agent.
 
 - **Drafting** (`blog-draft`, kind `blog`, a P2 pacer job; a denial logs `job_skipped`, `reason: pacer_denied`):
-  its own SDK query (`claude-opus-5-5`, at most 30 turns, 15 min), never Leon's conversation, on a
+  its own SDK query (`claude-opus-5-6`, at most 30 turns, 15 min), never Leon's conversation, on a
   freshly read `claude-oauth-token`. Its MCP server `bullpen-blog` has exactly `blog_sources` (recent
   posts and slugs, recent runs), the self-audit's five read tools and `submit_draft { title ≤ 100 one
   line, slug /^[a-z0-9-]{3,80}$/ unused, markdown ≤ 20000 }`, once per run. All reads are fenced and
@@ -2223,21 +2308,31 @@ is the base URL); unset, nothing is built or sent.
 
 ## Models and effort (BULLPEN-71, BULLPEN-173)
 
-Kevin's rule (2026-12-14): Bullpen never runs Sonnet. Every Claude call runs on Opus 5.5 at medium effort or on
+Kevin's rule (2026-12-14): Bullpen never runs Sonnet. Every Claude call runs on Opus 5.6 at medium effort or on
 Haiku 5.5 at an effort fitted to the task. Each part's setting lives next to its code and goes through `noSonnet`
 (`src/models.ts`), which throws on a Sonnet model, so no part can be set up to run one; a coordinator handed a
 Sonnet model runs on Opus at medium instead. Leon's `runtime_settings` tool shows these rows except the shadow ones.
 
 | Part | Model | Effort | Why |
 | --- | --- | --- | --- |
-| Leon | Opus 5.5 | medium | Kevin's chat and decisions |
-| Coordinators | Opus 5.5 | medium | coding runs (Haiku at high only when a ticket asks for it) |
-| Self-deploy reviewer | Opus 5.5 | medium | reviewer |
-| Live check | Opus 5.5 | medium | reviewer of the live site (was Sonnet) |
-| Audit, blog drafts | Opus 5.5 | medium | reads and judges many runs |
+| Leon | Opus 5.6 | medium | Kevin's chat and decisions |
+| Coordinators | Opus 5.6 | medium | coding runs (Haiku at high only when a ticket asks for it) |
+| Self-deploy reviewer | Opus 5.6 | medium | reviewer |
+| Live check | Opus 5.6 | medium | reviewer of the live site (was Sonnet) |
+| Audit, blog drafts | Opus 5.6 | medium | reads and judges many runs |
 | Tess (triage) | Haiku 5.5 | medium | a short classification that still moves tickets |
-| Shadow candidate / advisor / judge | Haiku 5.5 / Opus 5.5 / Opus 5.5 | high / the SDK's default / medium | the candidate stands in for Leon |
-| Leon with `BULLPEN_LEON_ADVISOR=on` (trial, off) | Haiku 5.5 + Opus 5.5 advisor | high / the SDK's default | the same pair as the shadow candidate, run live |
+| Shadow candidate / advisor / judge | Haiku 5.5 / Opus 5.6 / Opus 5.6 | high / the SDK's default / medium | the candidate stands in for Leon |
+| Leon with `BULLPEN_LEON_ADVISOR=on` (trial, off) | Haiku 5.5 + Opus 5.6 advisor | high / the SDK's default | the same pair as the shadow candidate, run live |
+
+**Newer models.** A model ID never changes, and the `opus` and `haiku` aliases move only with a newer Claude CLI.
+`npm run check-models` installs the newest CLI released at least 3 days ago in a temporary folder, runs both aliases with a tool call and a JSON
+schema, and compares the reported cost with the current price. It exits 0 when nothing is newer, 10 when a newer model
+of the same class passed, and 1 when a check failed (its line says why). A weekly Workbench ticket runs it. On 10 the
+ticket raises the CLI in the Dockerfile, the Agent SDK in `package.json`, the ID in `src/models.ts`, the price rows in
+`src/usage/token-cost.ts` and `src/model-check.ts`, and moves the old ID to `OPUS_PREVIOUS`; it then releases like any
+change, with Kevin's tap for the Dockerfile. Coordinators, Leon and the SDK queries fall back to `OPUS_PREVIOUS` when
+the CLI reports the Opus model unavailable, and the self-deploy reviewer does too. A run that fell back keeps
+`claude-opus-5-6` in `runs.model`; its usage row's `model_usage` names the model that answered.
 
 The usage probe sends no turn, so it names no model. `seven_day_sonnet` in the usage readings is the name of an
 Anthropic usage window, not a model choice. Token prices still know Sonnet so older run rows can be priced.
@@ -2270,7 +2365,7 @@ a usage limit, a stop, a timeout or repeated crashes is not retried.
 
 The run row records `model`, `retry_model` (NULL when not retried) and `cost_usd` (the sum of the attempts' reported
 `total_cost_usd`; NULL when none reported one). Events `model_choice` and `model_retry` carry the reason. The audit's
-run list includes the three columns. Runs before BULLPEN-173 record Opus as `opus`, later ones as `claude-opus-5-5`. To compare models:
+run list includes the three columns. Runs before BULLPEN-173 record Opus as `opus`, later ones as `claude-opus-5-5` (BULLPEN-173 to this release) and `claude-opus-5-6` (from this release on). To compare models:
 
 ```sql
 SELECT model, COUNT(*) AS runs, SUM(status = 'blocked') AS blocked, COUNT(retry_model) AS retried,
@@ -2488,12 +2583,12 @@ An experiment: a candidate model (Haiku with the SDK's advisor tool set to Opus)
 | --- | --- |
 | `BULLPEN_SHADOW` | Comma-separated functions to shadow. Only `leon_chat` exists. Unset or empty: shadow mode is off and no `shadow-judge` job exists. An unknown name refuses to start. |
 | `BULLPEN_SHADOW_DAILY_TOKENS` | Input plus output tokens the shadow runs may use per UTC day (default 300000). Past it, turns are not shadowed until the next day. |
-| `BULLPEN_LEON_ADVISOR` | Exactly `on`: Leon's live turns run on Haiku 5.5 with the Opus 5.5 advisor (the shadow candidate's setup) instead of Opus. Off by default; switch it on only with Kevin's go. Refused together with `BULLPEN_SHADOW=leon_chat`. |
+| `BULLPEN_LEON_ADVISOR` | Exactly `on`: Leon's live turns run on Haiku 5.5 with the Opus 5.6 advisor (the shadow candidate's setup) instead of Opus. Off by default; switch it on only with Kevin's go. Refused together with `BULLPEN_SHADOW=leon_chat`. |
 
 - The shadow run starts after the live reply is ready, one at a time, and asks the usage guard at the lowest priority first. A failure is stored as a failed row and dropped.
 - Its tools are stubs: a call the live turn also made with the same input gets the live result, anything else gets "not executed". No live handler is reachable, so Telegram, Workbench writes, Keg and dispatch cannot happen from a shadow run.
 - Turns, both tool-call lists, tokens, latency, each side's list-price cost (the SDK's `total_cost_usd`) and the candidate's advisor calls, tokens and cost (the advisor model's `modelUsage` row) are stored in `shadow_turns` for 30 days.
-- The advisor is the API's native advisor tool (`advisor_20260301`), switched on through the SDK setting `advisorModel`; Haiku 5.5 decides when to consult Opus 5.5. Opus 5.5's advice is encrypted, so it is never stored. Every turn that consulted it (shadow or the live trial) writes one `advisor` event: each call's reason (the executor's text just before it, clipped) and step latency (time since the previous SDK message, an upper bound), and the turn's advisor tokens, advisor cost and whole-turn cost.
+- The advisor is the API's native advisor tool (`advisor_20260301`), switched on through the SDK setting `advisorModel`; Haiku 5.5 decides when to consult Opus 5.6. Opus 5.6's advice is encrypted, so it is never stored. Every turn that consulted it (shadow or the live trial) writes one `advisor` event: each call's reason (the executor's text just before it, clipped) and step latency (time since the previous SDK message, an upper bound), and the turn's advisor tokens, advisor cost and whole-turn cost.
 - The eval report is Leon's `report_details` tool with kind `shadow`: the last 30 days' judge verdicts, how often the actions differed, mean cost per turn (live, candidate, advisor share), p50 and p90 latency of each side, and the advisor call rate. The recommendation is in `docs/haiku-advisor-trial.md`.
 - The nightly `shadow-judge` job (04:00) has Opus compare each reply pair blind (A/B order fixed per turn, never labelled live or candidate) and store same, better or worse, whether the actions differed, and a reason. The morning brief's "Learned / changed" line summarises the last day.
 - Leon is the only function wired so far; triage, audit, blog and botkit bots are not shadowed yet (botkit lives in another repository).
@@ -2531,7 +2626,7 @@ On:
 
 ### Five-hour usage target (BULLPEN-146)
 
-Sprint mode (BULLPEN-81) only relaxes the weekly pace line. The five-hour window still has a per-band ceiling (daytime 50%, morning 70%, overnight 90%), which is why starts were refused with `daytime_reserve` during sprint mode at 61% used. `BULLPEN_USAGE_TARGET=on` (exactly `on`) gives Leon `set_usage_target`, which takes no input: it reads the percent and the end time from Kevin's own typed message this turn (not a button tap, not voice, no negation), which must say "usage target", a percent and "until HH:MM" local time, for example "set a usage target of 90% until 17:00". The target (50-98%) replaces the band ceiling until that time, then normal pacing returns on its own. The hard ceiling (98%), pauses and the stale-usage rule still apply, so 99% is capped at 98%. `usage_status` shows `fiveHourTarget`. Off by default; turn on in bullpen's `env` in jonas-config's `catalog.json`.
+Outside sprint mode the five-hour window has a per-band ceiling (daytime 50%, morning 70%, overnight 90%); past it, starts are refused with `daytime_reserve`. Sprint mode (BULLPEN-81) lifts these ceilings to 98% and ignores a five-hour usage warning, as well as lifting the weekly pace. `BULLPEN_USAGE_TARGET=on` (exactly `on`) gives Leon `set_usage_target`, which takes no input: it reads the percent and the end time from Kevin's own typed message this turn (not a button tap, not voice, no negation), which must say "usage target", a percent and "until HH:MM" local time, for example "set a usage target of 90% until 17:00". The target (50-98%) replaces the band ceiling until that time, then normal pacing returns on its own. The hard ceiling (98%), pauses and the stale-usage rule still apply, so 99% is capped at 98%. `usage_status` shows `fiveHourTarget`. Off by default; turn on in bullpen's `env` in jonas-config's `catalog.json`.
 
 ### Setup timing (BULLPEN-94)
 
@@ -2634,7 +2729,7 @@ through the queue (src/messaging/decision-queue.ts, tables `decision_queue` and 
   he taps one of its buttons (or types, for a question without buttons). What comes after waits.
 - Overnight (the 23:00-07:00 band) everything waits, even a single item.
 - BULLPEN (Kevin, 24 Dec 2026): exception notices go to the log, except a stop that holds all dispatch until it recovers
-  (memory, Workbench, GitHub, Keg, the data disk), which rings once. The `/ship` status and scheduled-job replies are
+  (memory, Workbench, GitHub, Keg, the data disk), which rings once per outage (BULLPEN-420: a second outage after its recovery rings again). The `/ship` status and scheduled-job replies are
   plain messages (`command_reply`): they are never queued and never hold a question back.
 - Waiting items are shown by one summary message in his private chat: "5 in decision queue" with a Ready button, and
   "Plus 2 notices" with a Notices button. It is edited in place as the queue changes; when the edit fails or the

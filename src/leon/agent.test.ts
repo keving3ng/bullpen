@@ -170,6 +170,7 @@ test('options pass tools: [] and allowedTools = mcp__bullpen__<each>', async () 
   assert.equal(options.permissionMode, 'dontAsk');
   assert.deepEqual(options.settingSources, []);
   assert.deepEqual([options.model, options.effort], [LEON_MODEL.model, LEON_MODEL.effort]);
+  assert.equal(options.fallbackModel, 'claude-opus-5-5');
   assert.equal(options.systemPrompt, LEON_SYSTEM_PROMPT);
   assert.equal(options.cwd, '/data');
   assert.deepEqual(options.env, ENV);
@@ -604,11 +605,11 @@ test('BULLPEN-129: a Kevin turn is handed to the shadow after its reply is ready
 
 test('BULLPEN-129: the advisor trial runs Leon on Haiku with the Opus advisor and logs each call (off: no advisor, see BULLPEN-145 test)', async () => {
   const advised = { type: 'assistant', message: { content: [{ type: 'text', text: 'Unsure which ticket to start.' }, { type: 'server_tool_use', name: 'advisor', input: {} }] } } as unknown as SDKMessage;
-  const priced = { ...(successResult('Start POUR-7.', 's-1') as object), total_cost_usd: 0.02, modelUsage: { 'claude-opus-5-5': { inputTokens: 900, outputTokens: 100, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD: 0.015 } } } as unknown as SDKMessage;
+  const priced = { ...(successResult('Start POUR-7.', 's-1') as object), total_cost_usd: 0.02, modelUsage: { 'claude-opus-5-6': { inputTokens: 900, outputTokens: 100, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD: 0.015 } } } as unknown as SDKMessage;
   const { db, fake, leon } = setup([[advised, priced]], undefined, undefined, undefined, LEON_ADVISOR_TRIAL);
   assert.equal(await leon.handle('what next?', kevin('what next?')), 'Start POUR-7.');
   const options = fake.calls[0];
-  assert.deepEqual([options?.model, options?.effort, options?.settings], ['claude-haiku-5-5', 'high', { fastMode: false, advisorModel: 'claude-opus-5-5' }]);
+  assert.deepEqual([options?.model, options?.effort, options?.settings], ['claude-haiku-5-5', 'high', { fastMode: false, advisorModel: 'claude-opus-5-6' }]);
   const [event] = listEvents(db, 0, 20).filter((entry) => entry.kind === 'advisor');
   assert.deepEqual([event?.payload['fn'], event?.payload['tokens'], event?.payload['cost_usd'], event?.payload['turn_cost_usd']], ['leon_chat', 1000, 0.015, 0.02]);
   assert.deepEqual((event?.payload['calls'] as Array<{ reason: string }>).map((call) => call.reason), ['Unsure which ticket to start.']);

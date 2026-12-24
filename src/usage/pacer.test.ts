@@ -186,7 +186,7 @@ test('stale readings: daytime with active run → stale_usage; BULLPEN-257: a we
   ];
   // A fresh weekly reading is not stale: with a run active the concurrency limit refuses daytime and morning instead.
   for (const at of [DAYTIME, MORNING]) {
-    const decision = decide(input(at, { readings: weekly(at), activeRuns: 1 }));
+    const decision = decide(input(at, { readings: weekly(at), activeRuns: 3 }));
     assert.equal(decision.allow === false && decision.reason, 'concurrency', at.toISOString());
   }
   assert.equal(decide(input(OVERNIGHT, { readings: weekly(OVERNIGHT), activeRuns: 1, limits: CONFIG_DEFAULT_LIMITS })).allow, true);
@@ -243,14 +243,14 @@ test('BULLPEN-PACE-1: with a stale reading whose window has since reset, runs fr
 });
 
 test('concurrency: the overall ceiling holds in daytime, morning and overnight alike', () => {
-  assert.deepEqual(decide(input(DAYTIME, { activeRuns: 1 })), {
+  assert.deepEqual(decide(input(DAYTIME, { activeRuns: 3 })), {
     allow: false,
     band: 'daytime',
     reason: 'concurrency',
     retryAt: undefined,
   });
-  assert.equal(decide(input(MORNING, { activeRuns: 1 })).allow, false);
-  assert.equal(decide(input(OVERNIGHT, { activeRuns: 1 })).allow, false);
+  assert.equal(decide(input(MORNING, { activeRuns: 3 })).allow, false);
+  assert.equal(decide(input(OVERNIGHT, { activeRuns: 3 })).allow, false);
 });
 
 test('p0 bypasses reserve not pause', () => {
@@ -354,14 +354,14 @@ test('a rejected reading without resetsAt expires 30 min after it was observed',
   assert.equal(listEvents(db, 0, 100).filter((e) => e.kind === 'usage_resume').length, 1);
 });
 
-test('sprint allows five daytime runs at once; outside a sprint the daytime limit stays one', () => {
+test('sprint and daytime both allow the configured three runs; a fourth refuses', () => {
   const sprintDay = new Date('2026-12-09T17:00:00Z');
   const normalDay = new Date('2026-12-21T17:00:00Z');
   const quiet = [reading('five_hour', 0.1, sprintDay)];
-  assert.equal(decide(input(sprintDay, { readings: quiet, activeRuns: 4 })).allow, true);
-  assert.deepEqual(decide(input(sprintDay, { readings: quiet, activeRuns: 5 })), { allow: false, band: 'daytime', reason: 'concurrency', retryAt: undefined });
+  assert.equal(decide(input(sprintDay, { readings: quiet, activeRuns: 2 })).allow, true);
+  assert.deepEqual(decide(input(sprintDay, { readings: quiet, activeRuns: 3 })), { allow: false, band: 'daytime', reason: 'concurrency', retryAt: undefined });
   const normalQuiet = [reading('five_hour', 0.1, normalDay)];
-  assert.deepEqual(decide(input(normalDay, { readings: normalQuiet, activeRuns: 1 })), { allow: false, band: 'daytime', reason: 'concurrency', retryAt: undefined });
+  assert.deepEqual(decide(input(normalDay, { readings: normalQuiet, activeRuns: 3 })), { allow: false, band: 'daytime', reason: 'concurrency', retryAt: undefined });
 });
 
 test('BULLPEN-298: configured run ceilings replace the defaults, daytime and sprint separately', () => {
@@ -416,8 +416,9 @@ test('Kevin 22 Dec: outside a sprint the 50/70/90 five-hour ceilings stand, and 
     assert.equal(decision.allow ? true : decision.reason, expected, name);
   }
   const nearReset = [fiveHour(normalDay, 0.3), reading('seven_day', 0.58, normalDay, { resetsAt: nowSeconds(normalDay) + 3 * HOUR_S })];
-  assert.equal(decide(input(normalDay, { readings: nearReset, activeRuns: 4 })).allow, true, 'BULLPEN-305: five runs at once under the daytime ceiling');
-  assert.equal(decide(input(normalDay, { readings: nearReset, activeRuns: 5 })).allow, false, 'BULLPEN-305: the run ceiling is five');
+  const oneRunDay = { daytime: 1, sprint: 5 };
+  assert.equal(decide(input(normalDay, { readings: nearReset, activeRuns: 4, limits: oneRunDay })).allow, true, 'BULLPEN-305: five runs at once under the daytime ceiling');
+  assert.equal(decide(input(normalDay, { readings: nearReset, activeRuns: 5, limits: oneRunDay })).allow, false, 'BULLPEN-305: the run ceiling is five');
 });
 
 test('Kevin 22 Dec: a release with under 3% of the five-hour block left, or too little for its predicted cost, waits for the reset (release_waits_for_reset)', () => {
@@ -682,7 +683,7 @@ test('override passes pace, warning and five-hour reserve, not concurrency or a 
   const readings = week(0.9, 120, { status: 'allowed_warning' }, 0.6);
   assert.equal(verdictFor(readings), false);
   assert.equal(verdictFor(readings, { override: true }), true);
-  assert.equal(verdictFor(readings, { override: true, activeRuns: 1 }), false);
+  assert.equal(verdictFor(readings, { override: true, activeRuns: 3 }), false);
   assert.equal(verdictFor(readings, { override: true, pausedUntil: nowSeconds(DAYTIME) + HOUR_S }), false);
 });
 
@@ -716,8 +717,8 @@ test('BULLPEN-166: skipWeeklyPace lifts only the weekly pace; the hard ceiling a
   assert.equal(decide({ ...overPace, skipWeeklyPace: true, pausedUntil: nowSeconds(DAYTIME) + HOUR_S }).allow, false, 'a pause still holds');
 });
 
-test('BULLPEN-168: skipConcurrency lifts only the one-run daytime limit; a pause still refuses', () => {
-  const busy = input(DAYTIME, { priority: 1, activeRuns: 1 });
+test('BULLPEN-168: skipConcurrency lifts only the daytime run limit (three by default); a pause still refuses', () => {
+  const busy = input(DAYTIME, { priority: 1, activeRuns: 3 });
   assert.equal(decide(busy).allow, false, 'without the exemption a running build refuses');
   assert.equal(decide({ ...busy, skipConcurrency: true }).allow, true);
   assert.equal(decide({ ...busy, skipConcurrency: true, pausedUntil: nowSeconds(DAYTIME) + HOUR_S }).allow, false);
@@ -764,8 +765,8 @@ test('BULLPEN-305 with BULLPEN-259: overnight with no fresh reading is held to t
   assert.equal(decide(input(sprintNight, { readings: staleNight, activeRuns: 1, skipWeeklyPace: true })).allow, true);
   assert.deepEqual(decide(input(sprintNight, { readings: staleNight, activeRuns: 2, skipWeeklyPace: true })), { allow: false, band: 'overnight', reason: 'stale_usage', retryAt: undefined });
   const freshNight = [reading('five_hour', 0.1, sprintNight)];
-  assert.equal(decide(input(sprintNight, { readings: freshNight, activeRuns: 4, skipWeeklyPace: true })).allow, true);
-  assert.deepEqual(decide(input(sprintNight, { readings: freshNight, activeRuns: 5, skipWeeklyPace: true })), { allow: false, band: 'overnight', reason: 'concurrency', retryAt: undefined });
+  assert.equal(decide(input(sprintNight, { readings: freshNight, activeRuns: 2, skipWeeklyPace: true })).allow, true);
+  assert.deepEqual(decide(input(sprintNight, { readings: freshNight, activeRuns: 3, skipWeeklyPace: true })), { allow: false, band: 'overnight', reason: 'concurrency', retryAt: undefined });
 });
 
 test('BULLPEN-305 (review): a zero or near-zero predicted run cost is costed as a default run, so it does not lift the deadline ceiling', () => {

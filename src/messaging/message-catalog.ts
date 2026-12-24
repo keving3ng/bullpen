@@ -4,6 +4,7 @@ export interface MessageRule {
 
 export const MESSAGES = {
   'release.now_status': { asksKevin: false },
+  'release.now_stopping': { asksKevin: false },
   'release.join_failed': { asksKevin: false },
   'release.unknown_blocked': { asksKevin: true },
   'release.unknown_untrusted': { asksKevin: false },

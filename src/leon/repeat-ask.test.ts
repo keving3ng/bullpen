@@ -71,3 +71,16 @@ test('BULLPEN-200: an answer is reused only when the offered options are exactly
     assert.equal(earlier !== undefined, reuse.reused, reuse.name);
   }
 });
+
+test('BULLPEN-200: an answer folded into the ticket is reused for the ticket as Bullpen wrote it, and for nothing else', () => {
+  const db = openDatabase(':memory:');
+  const askId = askEvent(db, OPTIONS);
+  appendEvent(db, new Redactor(), {
+    actor: 'kevin', kind: 'ticket_decision', ticket: TICKET,
+    payload: { askEventId: askId, ticket: TICKET, source: 'typed', answer: 'All together', result: 'ready', foldedFingerprint: 'fp-folded' },
+  });
+  const asWritten = { ...CURRENT, fingerprint: 'fp-folded' };
+  const edited = { ...CURRENT, fingerprint: 'fp-edited-by-a-person' };
+  assert.equal(answeredAsk(db, new Date(), asWritten, sameTopic, sameQuestionAs(OPTIONS))?.answer, 'All together');
+  assert.equal(answeredAsk(db, new Date(), edited, sameTopic, sameQuestionAs(OPTIONS)), undefined);
+});

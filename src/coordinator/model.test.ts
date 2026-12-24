@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { chooseModel, isVisualPath, isVisualTicket } from './model.js';
 import type { ModelTicket } from './model.js';
 
-const OPUS = 'claude-opus-5-5';
+const OPUS = 'claude-opus-5-6';
 /** A pure code ticket: nothing in it is visual, and it says enough to tell. */
 const CODE: ModelTicket = { title: 'Retry the Workbench claim', labels: ['bug'], description: 'Fix src/clients/workbench.ts', acceptance: 'A test covers it' };
 
@@ -13,7 +13,7 @@ test('BULLPEN-71, BULLPEN-173, BULLPEN-307: Opus unless a clear code ticket name
     ['complexity 1', { complexity: 1 }, false, `${OPUS}:default`],
     ['ticket asks for haiku', { complexity: 5, implementationModel: 'haiku' }, false, 'haiku:ticket_model'],
     ['full haiku id', { implementationModel: 'claude-haiku-5-5' }, false, 'claude-haiku-5-5:ticket_model'],
-    ['full opus id', { implementationModel: 'claude-opus-5-5[1m]' }, false, 'claude-opus-5-5[1m]:ticket_model'],
+    ['full opus id', { implementationModel: 'claude-opus-5-6[1m]' }, false, 'claude-opus-5-6[1m]:ticket_model'],
     ['BULLPEN-173: sonnet alias refused', { complexity: 2, implementationModel: 'sonnet' }, false, `${OPUS}:sonnet_refused`],
     ['BULLPEN-173: sonnet id refused', { implementationModel: 'claude-sonnet-5-5' }, false, `${OPUS}:sonnet_refused`],
     ['another family is not used', { implementationModel: 'claude-fable-5-2' }, false, `${OPUS}:default`],

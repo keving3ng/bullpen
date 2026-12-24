@@ -6,7 +6,10 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { ProjectConfig } from '../config.js';
 import { UNSTARTED_RUN_OUTCOMES } from '../dispatch-authority.js';
+import { RELEASE_STOP_OUTCOME } from '../run-outcomes.js';
 import { isPrototypeChange } from '../store/prototypes.js';
+
+const UNSPENT_RUN_OUTCOMES: readonly string[] = [...UNSTARTED_RUN_OUTCOMES, RELEASE_STOP_OUTCOME];
 
 export const FIRST_VERSION_RUNS = 6;
 export const FOLLOW_UP_RUNS = 4;
@@ -19,8 +22,8 @@ export function automaticRuns(db: DatabaseSync, project: string, name: string): 
   const row = db
     .prepare(`SELECT COUNT(*) AS n FROM runs WHERE project = ? AND started_at >= ?
       AND ticket NOT IN (SELECT ticket FROM prototype_changes) AND COALESCE(started_by, 'auto') <> 'tap'
-      AND COALESCE(outcome, '') NOT IN (${UNSTARTED_RUN_OUTCOMES.map(() => '?').join(', ')})`)
-    .get(project, typeof last === 'string' ? last : '', ...UNSTARTED_RUN_OUTCOMES);
+      AND COALESCE(outcome, '') NOT IN (${UNSPENT_RUN_OUTCOMES.map(() => '?').join(', ')})`)
+    .get(project, typeof last === 'string' ? last : '', ...UNSPENT_RUN_OUTCOMES);
   return { used: Number(row?.['n'] ?? 0), allowed: typeof last === 'string' ? FOLLOW_UP_RUNS : FIRST_VERSION_RUNS };
 }
 

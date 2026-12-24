@@ -448,7 +448,9 @@ function queueItemOf(deps: NotifierDeps, notice: Notice, original: Notice, text:
   if (deps.decisionQueue !== true) return undefined;
   const kind = notice.kind;
   if (!isLogKind(kind) && !isDecisionKind(kind)) return undefined;
-  if (isDecisionKind(kind) && (original.bypassQueue !== undefined || original.storedText !== undefined)) return undefined;
+  // A notice whose stored text differs from what was sent is never queued: the queue would keep the sent text.
+  if (original.storedText !== undefined) return undefined;
+  if (isDecisionKind(kind) && original.bypassQueue !== undefined) return undefined;
   const tickets = [...new Set([...(original.decision?.tickets ?? []), ...(original.about?.tickets ?? []), ...(original.tickets ?? []).map((heading) => heading.id)].map((id) => id.trim().toUpperCase()).filter((id) => id !== ''))];
   const send: QueueItemInput['send'] = { layout: pending.layout };
   if (pending.buttons !== undefined) send.buttons = pending.buttons;

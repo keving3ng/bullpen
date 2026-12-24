@@ -9,6 +9,7 @@ import { configChangeEventFields, configChangePatch } from './config-change.js';
 import type { KevinQuestion } from '../blockers/format.js';
 import type { WorkbenchQuestionClient } from '../clients/workbench.js';
 import type { ConfigChangeWait } from './config-change.js';
+import { RELEASE_STOP_OUTCOME } from '../run-outcomes.js';
 
 /**
  * Why a run was ended from outside the run loop (stop(), lost lease, wall-clock limit). BULLPEN-73's self-check
@@ -21,6 +22,7 @@ export type Termination =
   | { kind: 'shutdown' }
   | { kind: 'timed_out'; reason: string }
   | { kind: 'requeued'; reason: string }
+  | { kind: typeof RELEASE_STOP_OUTCOME; reason: string }
   | { kind: 'healing_blocked'; reason: string };
 
 /** What finalize must do with the ticket. `setup_failed.message` must already be redacted. */
@@ -59,6 +61,10 @@ export interface FinalizeTarget {
 }
 
 export const NO_RESULT_REASON = 'coordinator produced no valid result';
+/** BULLPEN-418: the blocker reason for a run with no valid result names why (readResultFile's problem). */
+export function noResultReason(problem: string): string {
+  return `${NO_RESULT_REASON}: ${problem}`;
+}
 /** Total updateTicket attempts before finalize gives up. */
 export const FINALIZE_ATTEMPTS = 3;
 const LIMIT_RELEASE_REASON = 'Claude usage limit reached; returning to Ready';
@@ -86,6 +92,7 @@ export const FINAL_STATUS: Record<Exclude<Decision['kind'], 'shutdown'>, string>
   stopped: 'stopped',
   timed_out: 'blocked',
   requeued: 'released',
+  [RELEASE_STOP_OUTCOME]: 'released',
   healing_blocked: 'blocked',
 };
 
@@ -240,6 +247,24 @@ async function fileStepsQuestion(target: FinalizeTarget, questions: WorkbenchQue
   }
 }
 
+async function releaseWithRetry(target: FinalizeTarget, claimToken: string, reason: string): Promise<void> {
+  for (let attempt = 1; attempt < FINALIZE_ATTEMPTS; attempt += 1) {
+    if (await releasedOrRetryable(target, claimToken, reason)) return;
+    await sleep(target.retryDelayMs * attempt);
+  }
+  await target.wb.release(target.ticketId, claimToken, reason);
+}
+
+async function releasedOrRetryable(target: FinalizeTarget, claimToken: string, reason: string): Promise<boolean> {
+  try {
+    await target.wb.release(target.ticketId, claimToken, reason);
+    return true;
+  } catch (error) {
+    if (!isRetryable(error)) throw error;
+    return false;
+  }
+}
+
 /** Writes the decision to Workbench; throws when the write ultimately fails. lost_claim and shutdown never touch Workbench. */
 export async function applyDecisionToWorkbench(target: FinalizeTarget, decision: Decision): Promise<void> {
   if (decision.kind === 'blocked' && decision.userAction !== undefined && decision.configChange === undefined && decision.releaseCommit === undefined && target.questions !== undefined && target.claimToken !== undefined) {
@@ -269,6 +294,7 @@ async function applyDecisionToWorkbenchFallback(target: FinalizeTarget, decision
   }
   if (decision.kind === 'limit_hit' && target.claimToken !== undefined) await target.wb.release(target.ticketId, target.claimToken, LIMIT_RELEASE_REASON);
   if (decision.kind === 'stopped') await blockStopped(target, decision.reason);
+  if (decision.kind === RELEASE_STOP_OUTCOME && target.claimToken !== undefined) await releaseWithRetry(target, target.claimToken, target.redact(decision.reason));
   if (decision.kind === 'requeued' && target.claimToken !== undefined) await target.wb.release(target.ticketId, target.claimToken, target.redact(requeueReason(decision.reason)));
 }
 

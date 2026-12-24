@@ -56,7 +56,7 @@ import { recordSelfDeploys } from './approval-rate.js';
 import type { MainCommit } from './history.js';
 import { chooseAnchor, decidedByKeg, KEG_VERDICT_STATES, kegReadiness, releaseTickets, releaseTitle, revertedTickets } from './plan.js';
 import { unknownTicketNotice } from './unknown-notice.js';
-import { countCloseAttempt, deferredTriesOf, endRelease, finalReleaseOf, latestReleaseSince, insertRelease, markSubmitted, openRelease, blamedFor, liveCandidateOf, recordCandidate, recordHeld, recordFinal, recordFindings, refusedReleases, retryAfter, setCredentialId } from './store.js';
+import { countCloseAttempt, deferredTriesOf, endRelease, finalReleaseOf, latestReleaseSince, insertRelease, markSubmitted, newestRefusedId, openRelease, blamedFor, liveCandidateOf, recordCandidate, recordHeld, recordFinal, recordFindings, refusedReleases, retryAfter, setCredentialId } from './store.js';
 import type { CandidateRecord, EndedReleaseState, ReleaseRow, StoredFinding } from './store.js';
 import { releasePaths } from './workspace.js';
 import type { ReleaseRunInput, ReleaseRunOutcome } from './workspace.js';
@@ -65,6 +65,9 @@ import { JOIN_SUBJECT } from './candidate.js';
 import type { Candidate } from './candidate.js';
 import { endReleaseNow, readReleaseNow, setReleaseNowStatus, startReleaseNow } from './now-store.js';
 import type { ReleaseNowRequest } from './now-store.js';
+import { NOTHING_TO_CONFIRM_REPLY, UrgentStop } from './urgent-stop.js';
+import type { RunStopper } from './urgent-stop.js';
+import type { ShipRequest } from '../ship-command.js';
 import { releaseNowStatus, usageWaitOf } from './now-status.js';
 import type { NothingToShip, ReleaseNowStatus, UsageDenial, UsageWait } from './now-status.js';
 import { releaseApproval, untrustedRecommendation } from '../messaging/kevin-format.js';
@@ -125,7 +128,7 @@ function deferralKind(kegBusy: boolean, said: string): DeferralKind {
 }
 
 /**
- * BULLPEN-191: the longest one wait of a ready release holds automatic starts. A release never interrupts a run: at the
+ * BULLPEN-191: the longest one wait of a ready release holds automatic starts. Only Kevin's /ship now stops a run: at the
  * limit the wait ends with an event naming the runs still active, automatic starts go again for one beat, and the next
  * look begins a new wait. An hour longer than a coordinator's deadline, for Bullpen's own steps after it (push, deploy
  * wait, live check), so automatic runs normally end within one wait and the queue does not starve the release; a run
@@ -134,13 +137,6 @@ function deferralKind(kegBusy: boolean, said: string): DeferralKind {
 export const RELEASE_WAIT_LIMIT_MS = MAX_RUN_MS + 60 * 60 * 1000;
 
 export const SWAP_HOLD_CAP_MS = 60 * 60 * 1000;
-
-/**
- * BULLPEN-309: in a sprint a waiting release holds new starts for this drain window, at most once per gap. BULLPEN-378:
- * the window is an hour, so a release whose runs finish inside it goes out before new starts flow again.
- */
-export const SPRINT_DRAIN_MS = 60 * 60 * 1000;
-export const SPRINT_DRAIN_GAP_MS = 4 * 60 * 60 * 1000;
 
 /** Deferred tries of one main commit (Keg-busy ones aside) before it is given up as final (BULLPEN-163). */
 export const MAX_DEFERRED_TRIES = 3;
@@ -215,7 +211,7 @@ export interface ReleaseJobDeps {
   tz: string;
   /** Bullpen's own project name (`bullpen`). */
   projectName: string;
-  supervisor: {
+  supervisor: RunStopper & {
     activeRuns(): RunSummary[];
     remoteMain(projectName: string): Promise<string>;
     mainBundle(projectName: string): Promise<SeedBundle>;
@@ -247,6 +243,7 @@ export interface ReleaseJobDeps {
   /** How often a running release re-checks that it may still ship; default STOP_POLL_MS. */
   stopPollMs?: number;
   requestPollMs?: number;
+  retryInFlight?: (releaseId: string) => boolean;
   notify?: (notice: Notice) => Promise<unknown>;
 }
 
@@ -406,8 +403,6 @@ function runRef(run: RunSummary): { runId: string; project: string; ticket: stri
 export class ReleaseJob {
   private busy: Promise<void> | undefined;
   private waiting: ReleaseWait | undefined;
-  /** BULLPEN-309: whether the current wait holds new starts, set on each look; outside a sprint always true. */
-  private holdingStarts = true;
   /** Set by releaseAuth when the pacer denied, so a silent empty credential can be told apart. */
   private lastAuthDenied = false;
   private lastDenial: UsageDenial | undefined;
@@ -417,11 +412,6 @@ export class ReleaseJob {
   /** BULLPEN-366: the last gate that held the start, so a long hold is logged once. */
   private lastGate: string | undefined = undefined;
   private noCredentialHead: string | undefined = undefined;
-  /** BULLPEN-309: the sprint drain window: the hold lasts until drainEndsMs; the next one may begin at nextDrainMs. */
-  private drainEndsMs = 0;
-  private nextDrainMs = 0;
-  /** BULLPEN-378: the drain-end event is logged once per drain window. */
-  private drainEndLogged = false;
   /** BULLPEN-378: the release whose swap-hold cap was logged last. */
   private swapCapLogged: string | undefined;
   /** BULLPEN-378: the accepted release Keg is holding for Kevin's tap (pending_approval), if any. */
@@ -434,6 +424,7 @@ export class ReleaseJob {
   private looking: Promise<void> | undefined;
   private lookGate: string | undefined;
   private requestWatch: Promise<void> | undefined;
+  private urgentStop: UrgentStop | undefined;
 
   constructor(private readonly deps: ReleaseJobDeps) {}
 
@@ -446,8 +437,10 @@ export class ReleaseJob {
     return this.looking;
   }
 
-  async requestNow(): Promise<void> {
+  async requestNow(request: ShipRequest = { kind: 'after_runs' }): Promise<void> {
+    if (request.kind === 'confirm' && !(await this.confirmsStop(request.runs))) return;
     if (!this.requested()) this.openRequest();
+    if (request.kind === 'urgent') this.makeUrgent();
     await this.looking;
     await this.tick();
     await this.reportRequest();
@@ -456,6 +449,24 @@ export class ReleaseJob {
 
   resumeRequest(): void {
     if (readReleaseNow(this.deps.db) !== undefined) this.watchRequest();
+  }
+
+  private async confirmsStop(runs: readonly string[]): Promise<boolean> {
+    const problem = this.urgentStop === undefined ? NOTHING_TO_CONFIRM_REPLY : this.urgentStop.confirm(runs);
+    if (problem === undefined) return true;
+    await this.deps.notify?.({ kind: 'command_reply', message: 'release.now_stopping', text: problem });
+    return false;
+  }
+
+  private makeUrgent(): void {
+    this.event('deploy', { stage: 'release_now_urgent' });
+    this.urgentStop = new UrgentStop({
+      supervisor: this.deps.supervisor,
+      notify: this.deps.notify,
+      log: (kind, payload) => this.event(kind, payload),
+      settleMs: this.deps.requestPollMs ?? REQUEST_POLL_MS,
+      signal: this.abort.signal,
+    });
   }
 
   private openRequest(): void {
@@ -503,7 +514,9 @@ export class ReleaseJob {
     // BULLPEN-378: from Keg's accepting the release to its container swap, nothing may start (a run would be killed).
     const open = openRelease(this.deps.db);
     if (open?.state === 'submitted' && this.awaitingKevin !== open.id && !this.swapHoldCapped(open)) return 'a Bullpen release that Keg accepted is swapping in';
-    if (this.waiting !== undefined && (this.holdingStarts || this.requested())) return `a Bullpen release of ${this.waiting.head.slice(0, 12)} waits for the active runs to end`;
+    if (this.waiting !== undefined) return `a Bullpen release of ${this.waiting.head.slice(0, 12)} waits for the active runs to end`;
+    const refused = newestRefusedId(this.deps.db);
+    if (refused !== undefined && this.deps.retryInFlight?.(refused) === true) return 'a refused Bullpen release is being retried';
     return undefined;
   }
 
@@ -542,11 +555,16 @@ export class ReleaseJob {
     try {
       const status = this.requestStatus(request);
       if (status.text !== request.status) await this.deps.notify?.({ kind: 'command_reply', message: 'release.now_status', ref: request.ref, replacesRef: request.ref, text: status.text });
-      if (status.done) endReleaseNow(this.deps.db, request.ref);
+      if (status.done) this.endRequest(request.ref);
       else setReleaseNowStatus(this.deps.db, request.ref, status.text);
     } catch (error) {
       this.event('error', { stage: 'release_now_notice', message: errorMessage(error) });
     }
+  }
+
+  private endRequest(ref: string): void {
+    endReleaseNow(this.deps.db, ref);
+    this.urgentStop = undefined;
   }
 
   private requestStatus(request: ReleaseNowRequest): ReleaseNowStatus {
@@ -592,19 +610,40 @@ export class ReleaseJob {
     const waiting = this.waiting ?? { sinceMs: this.deps.now().getTime(), head: ready.head, announced: false };
     waiting.head = ready.head;
     this.waiting = waiting;
-    this.holdingStarts = this.updateHold(this.deps.now());
-    if (this.waitsForRuns(waiting)) return;
-    this.holdingStarts = true;
-    const auth = await this.releaseAuth(ready.head);
-    if (auth === undefined) {
-      // A denial is logged with its reason; anything else (no credential) used to end the wait with no record at all.
-      if (!this.lastAuthDenied) this.logNoCredential(ready.head);
-      this.lookUsage = usageWaitOf(this.lastAuthDenied ? this.lastDenial : undefined);
-      this.waiting = undefined;
-      return;
+    let auth: ClaudeAuth | undefined;
+    if (this.urgentStop?.hasWork() === true) {
+      // The credential asked for here is the one the release uses: one pacer ask per look, not two.
+      auth = await this.authOrEndWait(ready.head);
+      if (auth === undefined) return;
+      if (!(await this.hasPlan(ready))) {
+        this.waiting = undefined;
+        return;
+      }
+      await this.urgentStop?.listOrStopRuns();
     }
     if (this.waitsForRuns(waiting)) return;
+    auth ??= await this.authOrEndWait(ready.head);
+    if (auth === undefined || this.waitsForRuns(waiting)) return;
     this.startRelease(ready, auth);
+  }
+
+  private async hasPlan({ base, kegRows }: ReadyRelease): Promise<boolean> {
+    const bundle = await this.deps.supervisor.mainBundle(this.deps.projectName);
+    try {
+      return (await this.plan(bundle, base, kegRows)) !== undefined;
+    } finally {
+      this.deps.removeBundle(bundle);
+    }
+  }
+
+  private async authOrEndWait(head: string): Promise<ClaudeAuth | undefined> {
+    const auth = await this.releaseAuth(head);
+    if (auth !== undefined) return auth;
+    // A denial is logged with its reason; anything else (no credential) used to end the wait with no record at all.
+    if (!this.lastAuthDenied) this.logNoCredential(head);
+    this.lookUsage = usageWaitOf(this.lastAuthDenied ? this.lastDenial : undefined);
+    this.waiting = undefined;
+    return undefined;
   }
 
   private logNoCredential(head: string): void {
@@ -650,26 +689,6 @@ export class ReleaseJob {
     return true;
   }
 
-  /**
-   * BULLPEN-309: whether a wait holds new starts now. Outside a sprint it always does. In a sprint it holds for
-   * SPRINT_DRAIN_MS, then lets starts through until SPRINT_DRAIN_GAP_MS has passed since that drain began.
-   */
-  private updateHold(now: Date): boolean {
-    if (!isSprint(now)) return true;
-    // BULLPEN-378: a wait with no running ticket goes out at once; it starts no drain window.
-    if (this.deps.supervisor.activeRuns().length === 0) return false;
-    const nowMs = now.getTime();
-    if (nowMs < this.drainEndsMs) return true;
-    if (nowMs < this.nextDrainMs) {
-      this.logDrainEnd();
-      return false;
-    }
-    this.drainEndsMs = nowMs + SPRINT_DRAIN_MS;
-    this.nextDrainMs = nowMs + SPRINT_DRAIN_GAP_MS;
-    this.drainEndLogged = false;
-    return true;
-  }
-
   /** BULLPEN-378: whether a release Keg accepted has held starts for SWAP_HOLD_CAP_MS since it began, so the hold lifts. */
   private swapHoldCapped(row: ReleaseRow): boolean {
     return this.deps.now().getTime() - this.acceptedAtMs(row) >= SWAP_HOLD_CAP_MS;
@@ -686,14 +705,6 @@ export class ReleaseJob {
     if (open?.state !== 'submitted' || !this.swapHoldCapped(open) || this.swapCapLogged === open.id) return;
     this.swapCapLogged = open.id;
     this.event('deploy', { stage: 'release_swap_capped', release: open.id, head: open.head, waitedMs: this.deps.now().getTime() - this.acceptedAtMs(open) });
-  }
-
-  /** BULLPEN-378: a drain that ends while the release still waits is logged once, naming the runs it still waited for. */
-  private logDrainEnd(): void {
-    const runs = this.deps.supervisor.activeRuns();
-    if (this.drainEndLogged || this.waiting === undefined || runs.length === 0) return;
-    this.drainEndLogged = true;
-    this.event('deploy', { stage: 'release_drain_ended', head: this.waiting.head, runs: runs.map(runRef) });
   }
 
   /** Ends a wait that reached RELEASE_WAIT_LIMIT_MS, naming the runs it still waited for; the next look begins a new one. */
@@ -724,6 +735,7 @@ export class ReleaseJob {
   }
 
   private startRelease({ head, base, kegRows }: ReadyRelease, auth: ClaudeAuth): void {
+    this.urgentStop = undefined;
     // BULLPEN-163 (review): `busy` never rejects, so no failure here can become an unhandled rejection.
     this.busy = this.prepareAndRun(head, base, auth, kegRows)
       .catch((error: unknown) => this.event('error', { stage: 'release', message: errorMessage(error) }))

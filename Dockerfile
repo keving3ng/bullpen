@@ -42,7 +42,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends git python3 ca-certificates tini gh chromium fonts-dejavu-core \
  && apt-get clean
 
-RUN npm i -g @anthropic-ai/claude-code@2.1.332
+RUN npm i -g @anthropic-ai/claude-code@2.1.358
 
 # uv runs the tests of Python projects with dependencies (the Python projects). Only uv's own version is pinned
 # here (by tag, like claude-code); at test time it fetches the Python version and dependencies each project

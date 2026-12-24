@@ -6,7 +6,7 @@ import { githubSecretsUsedBy, pauseCovers, pausedGithubSecrets } from '../coordi
 import type { Supervisor } from '../coordinator/supervisor.js';
 import type { AuthCutover } from '../creator-auth.js';
 import { getDirective } from '../directives.js';
-import { AUTO_CAP_REASON, SELF_PROJECT, isAutoDispatchCapped, isHumanOnlyTicket, protectedUnblockRefusal, isProtectedProject, openSubticketsOf, refuseSupervisedStart, refuseLabelledTicket, refuseRepeatClaimFailure, refuseUnclaimableTicket, refuseUntrustedSelfTicket, resolveDispatchDirective } from '../dispatch-authority.js';
+import { AUTO_CAP_REASON, SELF_PROJECT, isAutoDispatchCapped, isHumanOnlyTicket, protectedUnblockRefusal, isProtectedProject, openSubticketsOf, refuseSupervisedStart, refuseLabelledTicket, stoppingBlocker, stoppingLabel, refuseRepeatClaimFailure, refuseUnclaimableTicket, refuseUntrustedSelfTicket, resolveDispatchDirective } from '../dispatch-authority.js';
 import { inferredWaitsOf } from '../store/inferred-edges.js';
 import { refuseEditedPrototypeTicket } from '../prototypes/approval.js';
 import { refusePrototypeStart } from '../prototypes/budget.js';
@@ -49,6 +49,8 @@ export interface ReadyCandidate {
 
 export interface ReadyCandidateDeps {
   db: DatabaseSync;
+  /** Only the heartbeat dispatch path sets this: a preview listing must not write to Workbench. */
+  writeBlocks?: boolean;
   projects: ProjectConfig[];
   workbench: WorkbenchClient;
   /** `apiCreditReady` (BULLPEN-159): a usage refusal is admissible when the start can run on the plan's API credit. */
@@ -142,11 +144,26 @@ function refused(base: CandidateBase, directiveId: number | undefined, reason: s
   return { ...base, directiveId, verdict: 'refused', reason };
 }
 
-/** The first refusal that needs no directive, in the order the dispatch guard checks them. */
+async function blockForStoppingLabel(deps: ReadyCandidateDeps, ticket: WorkbenchTicket, reason: string): Promise<void> {
+  const label = stoppingLabel(ticket);
+  if (label === undefined || ticket.claimActive || protectedUnblockRefusal(ticket, deps.projects) !== undefined) return;
+  try {
+    await deps.workbench.updateTicket(ticket.id, ticket.version, { status: 'blocked', blocker: stoppingBlocker(label, reason) });
+  } catch (error) {
+    const kind = error instanceof Error ? error.name : 'unknown error';
+    console.error(`bullpen: could not show ${ticket.id} as blocked on ${label} (${kind}); it stays refused`);
+  }
+}
+
 async function refusalBeforeDirective(
   deps: ReadyCandidateDeps, project: ProjectConfig, ticket: WorkbenchTicket, openSubtickets: readonly string[], cutoverOnce: CutoverOnce,
 ): Promise<string | undefined> {
-  const humanRefusal = refuseLabelledTicket(ticket) ?? refuseSupervisedStart(project, ticket);
+  const labelRefusal = refuseLabelledTicket(ticket);
+  if (labelRefusal !== undefined) {
+    if (deps.writeBlocks === true) await blockForStoppingLabel(deps, ticket, labelRefusal);
+    return labelRefusal;
+  }
+  const humanRefusal = refuseSupervisedStart(project, ticket);
   if (humanRefusal !== undefined) return humanRefusal;
   const selfRefusal = refuseUntrustedSelfTicket(ticket, project.name, deps.projects, deps.selfTrustedCreators, await cutoverOnce());
   if (selfRefusal !== undefined) return selfRefusal;

@@ -441,11 +441,11 @@ test('BULLPEN-222: any other refusal of a run report is thrown to the caller', a
 
 test('BULLPEN-219: a usage row posts its key, ticket, raw tokens, source and estimated dollars; 409 is taken, 422 refused, 404 retried', async () => {
   const row = {
-    key: 's-1:BULLPEN-7', sessionId: 's-1', ticketId: null, source: 'leon_chat' as const, runId: null, attempt: null, model: 'claude-opus-5-5', inputTokens: 1,
+    key: 's-1:BULLPEN-7', sessionId: 's-1', ticketId: null, source: 'leon_chat' as const, runId: null, attempt: null, model: 'claude-opus-5-6', inputTokens: 1,
     outputTokens: 2, cacheReadTokens: 3, cacheWriteTokens: 4, estimatedCostUsd: 0.5, modelUsage: null, flags: [], recordedAt: '2026-12-18T09:00:00.000Z',
   };
   const wire = {
-    idempotency_key: 's-1:BULLPEN-7', session_id: 's-1', task_id: null, source: 'leon_chat', machine: 'jonas', model: 'claude-opus-5-5',
+    idempotency_key: 's-1:BULLPEN-7', session_id: 's-1', task_id: null, source: 'leon_chat', machine: 'jonas', model: 'claude-opus-5-6',
     input_tokens: 1, output_tokens: 2, cache_read_input_tokens: 3, cache_creation_input_tokens: 4, estimated_cost_usd: 0.5, quality_flags: null, recorded_at: '2026-12-18T09:00:00.000Z',
   };
   // BENCH-237 contract: an unmeasured count is null, never 0, and the flags say why; no flags is null, so a later post can add them.

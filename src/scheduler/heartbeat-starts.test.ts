@@ -18,6 +18,9 @@ import type { HeartbeatDeps, HeartbeatResult } from './heartbeat.js';
 
 /** BULLPEN-74, end to end in code: the heartbeat, the start gate and the Keg client against a fake Keg and Workbench. */
 
+/** One run at a time by day, as these tests were written; the config default is three. */
+const ONE_RUN_BY_DAY = { daytime: 1, sprint: 5 };
+
 const NOW = new Date('2026-12-07T17:00:00Z');
 const ALLOW: PacerDecision = { allow: true, band: 'daytime' };
 const DENY: PacerDecision = { allow: false, band: 'daytime', reason: 'daytime_reserve', retryAt: undefined };
@@ -140,6 +143,7 @@ function world(): World {
   };
   const client = createKegTicketStartsClient({ baseUrl: 'http://keg.test', agent: 'bullpen', fetch: fakeKegFetch(starts, keg, tickets), getToken: async () => 'token' });
   const deps: HeartbeatDeps = {
+    runLimits: ONE_RUN_BY_DAY,
     db, redactor, tz: 'UTC', projects: PROJECTS, workbench,
     supervisor: { activeRuns: () => active, apiCreditReady: async () => false },
     pacer: { admit: async () => ALLOW },
@@ -559,5 +563,14 @@ test('BULLPEN-326: the start window starts only a granted Bullpen ticket from a 
     assert.deepEqual(tickets(w), started, name);
     // The window start is flagged so the supervisor logs it (self_start_window); nothing else carries the flag.
     assert.deepEqual(w.dispatched.map((request) => request.selfStartWindow === true), started.map(() => true), name);
+    assert.ok(w.dispatched.every((request) => request.autonomous), `${name}: BULLPEN-426: automatic, so a waiting release holds it`);
   }
+});
+
+test('a labelled ticket the heartbeat sees is blocked in Workbench, and never started', async () => {
+  const w = world();
+  w.add('BULLPEN-1', 'bullpen', { labels: ['human-step'], priority: 0 });
+  await w.beat();
+  assert.deepEqual(w.blocks.map((block) => block.id), ['BULLPEN-1']);
+  assert.deepEqual(w.dispatched, []);
 });

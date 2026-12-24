@@ -36,7 +36,7 @@ import type { ModelSetting } from '../models.js';
  * for Kevin. The audit has no tool that creates a ticket, a directive or a job.
  */
 
-/** BULLPEN-173: Opus 5.5 at medium effort. */
+/** BULLPEN-173: Opus 5.6 at medium effort. */
 export const AUDIT_MODEL: ModelSetting = noSonnet(OPUS_MEDIUM);
 export const AUDIT_MAX_TURNS = 40;
 export const AUDIT_TIMEOUT_MS = 20 * 60_000;

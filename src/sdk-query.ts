@@ -3,7 +3,7 @@ import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import type { McpSdkServerConfigWithInstance, Options, SDKMessage, SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import type { QueryFn } from './leon/agent.js';
 import { errorMessage } from './errors.js';
-import { noSonnet } from './models.js';
+import { fallbackFor, noSonnet } from './models.js';
 import type { ModelSetting } from './models.js';
 
 /**
@@ -37,6 +37,11 @@ export function defaultServer(serverName: string, tools: SdkMcpToolDefinition[])
   return createSdkMcpServer({ name: serverName, version: MCP_SERVER_VERSION, tools });
 }
 
+export function fallbackOption(model: string): Pick<Options, 'fallbackModel'> {
+  const fallback = fallbackFor(model);
+  return fallback === undefined ? {} : { fallbackModel: fallback };
+}
+
 /** SDK options for a fresh, unsaved session whose only tools are `query.tools`. */
 export function isolatedOptions(query: IsolatedQuery): Options {
   const { model, effort } = noSonnet(query.model);
@@ -45,6 +50,7 @@ export function isolatedOptions(query: IsolatedQuery): Options {
     abortController: query.abort,
     systemPrompt: query.systemPrompt,
     model,
+    ...fallbackOption(model),
     effort,
     maxTurns: query.maxTurns,
     mcpServers: { [query.serverName]: buildServer(query.tools) },
