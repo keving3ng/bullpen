@@ -201,17 +201,48 @@ test('BULLPEN-456: a typed yes carries only the question it answers into Leon\'s
   const route = createOwnerMessageRouter({ db, redactor, leon, notifier: { notify: async (): Promise<'sent'> => 'sent' }, holds: { tz: 'UTC', now: () => new Date(), lookupTicket: async () => 'exists' } });
   appendEvent(db, redactor, { actor: 'leon', kind: 'ask', ticket: 'POUR-1', payload: { ticket: 'POUR-1', question: 'Start POUR-1?', options: ['Not now', 'Start now'], resolving: [1], recommended: { option: 'Not now', reason: 'Busy.' } } });
   const cases: ReadonlyArray<readonly [string, unknown]> = [
-    ['yes POUR-1', { tickets: ['POUR-1'] }],
+    ['yes POUR-1', { tickets: ['POUR-1'], declined: true }],
     ['sure, go ahead POUR-9', { tickets: ['POUR-9'], unasked: true }],
-    ['yes', { tickets: ['POUR-1'] }],
-    ['no POUR-9', { tickets: ['POUR-9'] }],
-    ['yes POUR-9?', { tickets: ['POUR-9'] }],
-    ['Not now', { tickets: ['POUR-1'], option: 'Not now' }],
+    ['yes', { tickets: ['POUR-1'], declined: true }],
+    ['no POUR-9', { tickets: ['POUR-9'], declined: true }],
+    ['yes POUR-9?', { tickets: ['POUR-9'], declined: true }],
+    ['yes please POUR-9', { tickets: ['POUR-9'], unasked: true }],
+    ['👍 POUR-9', { tickets: ['POUR-9'], unasked: true }],
+    ['thanks POUR-9', { tickets: ['POUR-9'], declined: true }],
+    ['POUR-9: accept it as is', { tickets: ['POUR-9'], unasked: true }],
+    ['POUR-9: go', undefined],
+    ['Not now', { tickets: ['POUR-1'], option: 'Not now', declined: true }],
     ['Start now', { tickets: ['POUR-1'], option: 'Start now' }],
     ['queue POUR-1 and POUR-2', undefined],
   ];
   for (const [index, [text]] of cases.entries()) await route({ text, messageId: index + 1 });
   assert.deepEqual(origins.map((origin) => origin.kind === 'kevin_telegram' ? origin.answered : 'none'), cases.map(([, answered]) => answered));
+});
+
+test('BULLPEN-456: a question with no ticket field still limits the answer to what it offered', async () => {
+  const redactor = new Redactor();
+  const options = ['Add to the queue', 'Start now', 'Not now'];
+  const outside = { question: 'POUR-21 is from outside. Add it?', options, recommended: { option: 'Add to the queue', reason: 'Small.' } };
+  const cancel = { question: 'POUR-21 is stale. Cancel it?', options: ['Cancel it', 'Keep it'] };
+  const cases: ReadonlyArray<readonly [string, typeof cancel | typeof outside, { text: string; tap?: number; stale?: boolean }, unknown]> = [
+    ['typed Not now', outside, { text: 'Not now' }, { tickets: ['POUR-21'], option: 'Not now', declined: true }],
+    ['typed Start now', outside, { text: 'start now.' }, { tickets: ['POUR-21'], option: 'Start now' }],
+    ['typed Start now after he spoke again', outside, { text: 'Start now', stale: true }, { tickets: [], declined: true }],
+    ['yes to a recommended queue', outside, { text: 'yes POUR-21' }, { tickets: ['POUR-21'], option: 'Add to the queue' }],
+    ['no', outside, { text: 'no thanks' }, { tickets: ['POUR-21'], declined: true }],
+    ['tap Cancel it', cancel, { text: 'Kevin tapped option 1', tap: 0 }, { tickets: ['POUR-21'], option: 'Cancel it', closes: 'cancelled' }],
+  ];
+  for (const [name, payload, message, expected] of cases) {
+    const db = openDatabase(':memory:');
+    const origins: TurnOrigin[] = [];
+    const leon = { handle: async (_text: string, origin: TurnOrigin): Promise<string> => { origins.push(origin); return 'ok'; } };
+    const route = createOwnerMessageRouter({ db, redactor, leon, notifier: { notify: async (): Promise<'sent'> => 'sent' }, holds: { tz: 'UTC', now: () => new Date(), lookupTicket: async () => 'exists' } });
+    const eventId = appendEvent(db, redactor, { actor: 'leon', kind: 'ask', payload });
+    if (message.stale === true) appendEvent(db, redactor, { actor: 'kevin', kind: 'message', payload: { text: 'something else' } });
+    await route({ text: message.text, messageId: 1, ...(message.tap === undefined ? {} : { askTap: { eventId, optionIndex: message.tap } }) });
+    const [origin] = origins;
+    assert.deepEqual(origin?.kind === 'kevin_telegram' ? origin.answered : 'none', expected, name);
+  }
 });
 
 test('BULLPEN-359: a forwarded /approve is someone else\'s words and never activates a standing rule', async () => {

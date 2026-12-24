@@ -59,6 +59,12 @@ export function askOptionText(db: DatabaseSync, tap: { eventId: number; optionIn
   return storedAsk(db, tap.eventId)?.options[tap.optionIndex];
 }
 
+/** The option a question's own record recommends. */
+export function askRecommendedOption(db: DatabaseSync, eventId: number): string | undefined {
+  const row = db.prepare("SELECT json_extract(payload, '$.recommended.option') AS option FROM events WHERE id = ? AND kind = 'ask'").get(eventId);
+  return typeof row?.['option'] === 'string' ? row['option'] : undefined;
+}
+
 /**
  * BULLPEN-456: the tickets a tapped question was about: the ticket the question was stored for, else every ticket its
  * text names (a question about several outside tickets). Empty when it names none, so the tap approves nothing.

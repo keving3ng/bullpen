@@ -1,6 +1,6 @@
 import { buildBotTools } from './tools-bots.js';
 import type { TurnOrigin } from './turn-context.js';
-import { answerAllows, answeredOf } from './kevin-words.js';
+import { answeredOf } from './kevin-words.js';
 import { buildPrototypeTools } from './tools-prototypes.js';
 import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
@@ -144,14 +144,7 @@ function directiveForLeon(directive: Directive): Directive {
   return { ...directive, text: fenceUntrusted('directive', directive.text) };
 }
 
-const ANSWER_NO_DIRECTIVE = 'Kevin answered a question without asking for new work: ask him to type what he wants done';
-
-/** BULLPEN-456: an answer to a stored question creates a directive only when it says to start or queue something. */
-function answerCreatesDirective(origin: TurnOrigin): boolean {
-  const answered = answeredOf(origin);
-  if (answered === undefined || answered.unasked === true) return true;
-  return answered.tickets.some((ticket) => answerAllows(origin, 'queue', ticket) || answerAllows(origin, 'start', ticket));
-}
+const ANSWER_NO_DIRECTIVE = 'Kevin declined, or his answer picked nothing: ask him to type what he wants done';
 
 /** Kind direct: active only when the turn's origin (never the tool input) is Kevin's Telegram message. */
 function createDirect(deps: LeonToolDeps, text: string): string | Promise<string> {
@@ -162,7 +155,8 @@ function createDirect(deps: LeonToolDeps, text: string): string | Promise<string
   }
   // BULLPEN-88: a transcript cannot give lasting authority; it is only proposed.
   if (origin.voice === true) return proposeStanding(deps, text);
-  if (!answerCreatesDirective(origin)) {
+  // BULLPEN-456: an answer that declines, or picks nothing, records no directive.
+  if (answeredOf(origin)?.declined === true) {
     appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', payload: { tool: 'create_directive', reason: ANSWER_NO_DIRECTIVE } });
     return `refused: ${ANSWER_NO_DIRECTIVE}`;
   }

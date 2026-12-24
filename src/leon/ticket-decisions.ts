@@ -532,6 +532,12 @@ function isLastLeonWord(db: DatabaseSync, ask: TicketAsk): boolean {
   return db.prepare(`SELECT 1 AS hit FROM events WHERE id > ? AND ${LATER_TURN_OR_ASK} LIMIT 1`).get(ask.eventId) === undefined;
 }
 
+/** The questions Leon asked since Kevin last spoke, newest first. */
+export function latestAskIds(db: DatabaseSync): number[] {
+  const rows = db.prepare("SELECT id FROM events WHERE kind = 'ask' AND actor = 'leon' AND id > COALESCE((SELECT MAX(id) FROM events WHERE kind = 'message' AND actor IN ('kevin', 'system')), 0) ORDER BY id DESC").all();
+  return rows.map((row) => Number(row['id'])).filter((eventId) => !isWithdrawnButton(db, `${askNoticeRef(eventId)}:0`));
+}
+
 /** Open ticket questions that are still the last thing Leon said. */
 export function asksSinceKevinSpoke(db: DatabaseSync, now: Date): TicketAsk[] {
   return openTicketAsks(db, now).filter((ask) => !isWithdrawn(db, ask) && isLastLeonWord(db, ask));

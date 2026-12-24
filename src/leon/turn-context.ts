@@ -10,6 +10,8 @@ export interface AnsweredQuestion {
   closes?: 'done' | 'cancelled';
   /** A typed yes with no stored question behind it. */
   unasked?: true;
+  /** He declined, or his answer picked nothing: it records no directive. */
+  declined?: true;
   /** This tap is the button of a usage-limit offer that starts its tickets. */
   grant?: true;
 }

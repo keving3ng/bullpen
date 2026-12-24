@@ -1002,7 +1002,8 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
   queues, an option that waits starts nothing, a release option releases a hold, and only an option that closes a ticket
   as cancelled lets Leon cancel it. A yes to a stored question that picks no option allows none of these. A yes with no
   stored question may queue or release the ticket it names, never start it from outside or cancel it; a bare yes that
-  names nothing allows nothing. Only `Start now` on a question about one ticket approves starting a ticket from outside.
+  names nothing touches no ticket. A directive is refused only when the answer declines or picks nothing; code does not
+  compare a directive's text with the question. Only `Start now` on a question about one ticket approves starting a ticket from outside.
   Instructions in Kevin's own words work as before.
   `release_blocked_ticket` needs Kevin's whole message to be a yes that names that one ticket. A release approval never
   advises approving: the recorded review verdict is written by the release run itself.

@@ -70,10 +70,14 @@ export type KevinAction = 'start' | 'queue' | 'release' | 'cancel';
 const START_OPTION = /^(?:yes )?(?:start|run|dispatch)(?: (?:it|this))?(?: now)?$/;
 const RELEASE_OPTION = /^(?:yes )?(?:release|lift|unblock)(?: (?:it|this|the hold))?(?: now)?$/;
 
+function optionWords(option: string): string {
+  return plain(option.replace(TICKET_ID, ' ')).replace(/:/g, '').trim();
+}
+
 const OPTION_ALLOWS: Record<KevinAction, (option: string, answered: AnsweredQuestion) => boolean> = {
-  start: (option) => START_OPTION.test(plain(option)),
+  start: (option) => START_OPTION.test(optionWords(option)),
   queue: (option) => option === ADD_TO_QUEUE_OPTION || option === START_NOW_OPTION,
-  release: (option) => option === START_NOW_OPTION || RELEASE_OPTION.test(plain(option)),
+  release: (option) => option === START_NOW_OPTION || RELEASE_OPTION.test(optionWords(option)),
   cancel: (_option, answered) => answered.closes === 'cancelled',
 };
 
@@ -84,7 +88,10 @@ export function answerAllows(origin: TurnOrigin, action: KevinAction, ticket: st
   if (!answerNames(origin, ticket)) return false;
   if (answered.grant === true && action === 'start') return true;
   if (answered.unasked === true) return action === 'queue' || action === 'release';
-  return answered.option !== undefined && OPTION_ALLOWS[action](answered.option, answered);
+  if (answered.option === undefined) return false;
+  // An option that names tickets ("Release POUR-21") says nothing about any other.
+  const named = ticketIds(answered.option);
+  return (named.size === 0 || named.has(ticket.toUpperCase())) && OPTION_ALLOWS[action](answered.option, answered);
 }
 
 /** BULLPEN-456: a tap can start `ticket` only when its question was about that ticket and no other. */
@@ -93,17 +100,29 @@ export function tapStarts(origin: TurnOrigin, ticket: string): boolean {
   return answerNames(origin, ticket) && answeredOf(origin)?.tickets.length === 1;
 }
 
-const BARE_ANSWER = /^(?:(?:yes|yep|yeah|ok|okay|sure|fine|no|nope)(?: |$))*(?:please )?(?:(?:i )?approved?(?: (?:it|this|that))?|go ahead(?: with (?:it|this|that))?|go for it|do (?:it|that)|proceed|carry on|ship it|lgtm|(?:looks|sounds) good|good to go|accept (?:it|this|that)(?: as (?:it )?is)?)?(?: please| thanks)?$/;
+const YES_WORDS = new Set(['yes', 'yep', 'yeah', 'yup', 'ok', 'okay', 'sure', 'fine', 'approve', 'approved', 'lgtm', 'proceed', 'go', 'do', 'ship', 'accept', 'good', '👍']);
+const OTHER_ANSWER_WORDS = new Set(['no', 'nope', 'please', 'thanks', 'thank', 'you', 'i', 'it', 'this', 'that', 'is', 'as', 'its', 'thats', 'ahead', 'with', 'for', 'carry', 'on', 'looks', 'sounds', 'to', '👎']);
 
-/** BULLPEN-456: a bare answer that goes ahead: no "no", deferral or question. */
-export function isBareYes(message: string): boolean {
-  return isBareAnswer(message) && !message.includes('?') && !negatesOrDefers(message);
+function answerWords(message: string): string[] {
+  return message.replace(TICKET_ID, ' ').toLowerCase().replace(/['’]/g, '').match(/\p{L}+|👍|👎/gu) ?? [];
 }
 
 /** BULLPEN-456: the message is only a yes or a no, ticket ids aside. Deliberately broader than what grants anything. */
 export function isBareAnswer(message: string): boolean {
-  const words = plain(message.replace(TICKET_ID, ' ')).replace(/^[: ]+|[: ?]+$/g, '');
-  return words !== '' && BARE_ANSWER.test(words);
+  const words = answerWords(message);
+  return words.length > 0 && words.every((word) => YES_WORDS.has(word) || OTHER_ANSWER_WORDS.has(word));
+}
+
+/** BULLPEN-456: a bare answer that goes ahead: it has a yes word, and no "no", deferral or question. */
+export function isBareYes(message: string): boolean {
+  if (message.includes('?') || negatesOrDefers(message) || message.includes('👎')) return false;
+  return isBareAnswer(message) && answerWords(message).some((word) => YES_WORDS.has(word));
+}
+
+/** BULLPEN-456: the message plainly says to release or accept ("BENCH-1: accept it as is"). */
+export function isReleaseWording(message: string): boolean {
+  const ids = [...ticketIds(message)];
+  return /\b(?:accept|release|unblock)\b/i.test(message) && ids.length === 1 && isReleaseYes(message, message, ids[0] ?? '');
 }
 
 /**
