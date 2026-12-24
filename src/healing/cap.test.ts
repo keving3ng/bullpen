@@ -50,10 +50,11 @@ test('a capped ticket with unreadable labels is blocked without writing labels o
     updateTicket: async (_id: string, _version: number, patch: Record<string, unknown>) => { updates.push({ patch }); return {} as never; },
   };
   const fingerprints: string[] = [];
-  await blockRepeatedTicket(workbench as never, 'VIVI-9', 'failed 3 times', 1_000_000, (fingerprint) => fingerprints.push(fingerprint));
+  await blockRepeatedTicket(workbench as never, 'VIVI-9', 'failed 3 times', 1_000_000_000, (fingerprint) => fingerprints.push(fingerprint));
   const patch = updates[0]?.patch ?? {};
   assert.equal('labels' in patch, false);
   assert.equal(JSON.stringify(patch).includes('hold_cleared'), false);
+  assert.deepEqual(patch.blocker, { cause: 'resource', reason: "Bullpen's self-check stopped retrying: failed 3 times", check_after: 1_000_000 + 60 * 60, resolution: { owner: 'agent', action: 'Waits for a short check: the ticket labels could not be read, so no cap was set' } });
   assert.equal(fingerprints.length, 1);
   assert.ok(!JSON.stringify(patch).includes(CAP_LABEL));
 });
