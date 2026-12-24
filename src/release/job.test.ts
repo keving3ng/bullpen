@@ -163,7 +163,9 @@ function setup(options: Setup = {}) {
       releaseStopCandidates: () => (options.activeRuns ?? []).map((active) => ({ runId: active.runId, ticket: active.ticket, finishesFirst: options.finishesFirst?.[active.ticket] })),
       stopForRelease: (runId) => {
         const at = (options.activeRuns ?? []).findIndex((active) => active.runId === runId);
-        steps.push(`stop ${options.activeRuns?.[at]?.ticket ?? 'nothing'}`);
+        const ticket = options.activeRuns?.[at]?.ticket ?? 'nothing';
+        if (options.finishesFirst?.[ticket] !== undefined) return false;
+        steps.push(`stop ${ticket}`);
         options.activeRuns?.splice(at, 1);
         return true;
       },
@@ -1322,13 +1324,29 @@ function runningAs(runId: string, ticketId: string): RunSummary {
   return { ...run(ticketId, 'overpour'), runId };
 }
 
-test('BULLPEN-430: /ship now shows Kevin the active runs, then stops them, then releases with the same reviewer and checks as any release', async () => {
-  const h = setup({ activeRuns: [runningAs('r1', 'T-1'), runningAs('r2', 'T-2')] });
-  await h.job.requestNow('urgent');
+const RUN_1 = 'a1b2c3d4-0000-4000-8000-000000000001';
+const RUN_2 = 'b2c3d4e5-0000-4000-8000-000000000002';
+const URGENT = { kind: 'urgent' } as const;
+
+function confirming(...runs: string[]): { kind: 'confirm'; runs: string[] } {
+  return { kind: 'confirm', runs };
+}
+
+const stops = (h: ReturnType<typeof setup>): string[] => h.steps.filter((step) => step.startsWith('stop'));
+
+test('BULLPEN-430: /ship now lists the active runs and stops nothing until Kevin confirms them; then it releases with the same reviewer and checks as any release', async () => {
+  const h = setup({ activeRuns: [runningAs(RUN_1, 'T-1'), runningAs(RUN_2, 'T-2')] });
+  await h.job.requestNow(URGENT);
+  await h.job.tick();
+  assert.equal(h.steps.length, 1, 'listed once, however often the job looks');
+  assert.match(h.sent.join('\n'), /T-1 \(run-a1b2c3d4\), T-2 \(run-b2c3d4e5\)[^]*\/ship confirm run-a1b2c3d4 run-b2c3d4e5/, 'the ids reach Kevin');
+  assert.equal(h.runs.length, 0);
+  assert.match(h.job.holdReason() ?? '', /waits for the active runs to end/);
+  await h.job.requestNow(confirming('run-a1b2c3d4', 'run-b2c3d4e5'));
   await h.job.whenIdle();
   await h.job.stop();
-  assert.match(h.steps[0] ?? '', /^tell Bullpen is stopping these active runs to release now: T-1, T-2\. Their work is kept/);
-  assert.deepEqual(h.steps.slice(1), ['stop T-1', 'stop T-2']);
+  assert.deepEqual(stops(h), ['stop T-1', 'stop T-2']);
+  assert.match(h.steps.at(-1) ?? '', /^tell Bullpen stopped T-1, T-2\. Their work is kept/);
   const ordinary = setup();
   await ordinary.beats(1);
   const inputs = [h, ordinary].map((each) => each.runs.map((input) => ({ ...input, releaseId: '' })));
@@ -1337,30 +1355,72 @@ test('BULLPEN-430: /ship now shows Kevin the active runs, then stops them, then 
 });
 
 test('BULLPEN-430: a change the reviewer refuses does not ship under /ship now', async () => {
-  const h = setup({ activeRuns: [runningAs('r1', 'T-1')], accepted: false, outcome: { step: 'self-deploy', code: 5, output: 'self-deploy failed: the reviewer blocked it' } });
-  await h.job.requestNow('urgent');
+  const h = setup({ activeRuns: [runningAs(RUN_1, 'T-1')], accepted: false, outcome: { step: 'self-deploy', code: 5, output: 'self-deploy failed: the reviewer blocked it' } });
+  await h.job.requestNow(URGENT);
+  await h.job.requestNow(confirming('run-a1b2c3d4'));
   await h.job.whenIdle();
   await h.job.stop();
   assert.equal(h.runs.length, 1);
   assert.ok(h.stages().includes('release_failed') && !h.stages().includes('release_submitted'));
 });
 
-test('BULLPEN-430: a run in a deploy is left to finish, Kevin is told once, and the release waits for it with starts held', async () => {
-  const active = [runningAs('r1', 'T-1'), runningAs('r2', 'T-2')];
-  const h = setup({ activeRuns: active, finishesFirst: { 'T-2': 'it has started a deploy' } });
-  await h.job.requestNow('urgent');
+test('BULLPEN-430: only the runs named in the confirmation are stopped: one started after the list, or listed and not named, runs on', async () => {
+  const cases: Array<[string, string[], string[]]> = [
+    ['a run started after the list, its short id the same as a listed one', ['run-a1b2c3d4', 'run-b2c3d4e5'], ['stop T-1', 'stop T-2']],
+    ['a listed run that is not named', ['run-a1b2c3d4'], ['stop T-1']],
+  ];
+  for (const [name, named, expected] of cases) {
+    const active = [runningAs(RUN_1, 'T-1'), runningAs(RUN_2, 'T-2')];
+    const h = setup({ activeRuns: active });
+    await h.job.requestNow(URGENT);
+    active.push(runningAs('a1b2c3d4-0000-4000-8000-000000000009', 'T-3'));
+    await h.job.requestNow(confirming(...named));
+    await h.job.tick();
+    await h.job.stop();
+    assert.deepEqual(stops(h), expected, name);
+    assert.ok(active.some((listed) => listed.ticket === 'T-3'), name);
+    assert.equal(h.runs.length, 0, `${name}: the release waits for the runs left`);
+  }
+});
+
+test('BULLPEN-430: a confirmation that does not match a list shown to Kevin stops nothing and says so', async () => {
+  const cases: Array<[string, boolean, string[], RegExp]> = [
+    ['no /ship now before it', false, ['run-a1b2c3d4'], /Nothing is waiting for your confirmation/],
+    ['one id that was not listed', true, ['run-a1b2c3d4', 'run-ffffffff'], /run-ffffffff was not in the list/],
+  ];
+  for (const [name, asked, named, reply] of cases) {
+    const h = setup({ activeRuns: [runningAs(RUN_1, 'T-1')] });
+    if (asked) await h.job.requestNow(URGENT);
+    await h.job.requestNow(confirming(...named));
+    await h.job.stop();
+    assert.deepEqual(stops(h), [], name);
+    assert.match(h.sent.at(-1) ?? '', reply, name);
+    assert.equal(readReleaseNow(h.db) !== undefined, asked, `${name}: it opens no release request`);
+  }
+});
+
+test('BULLPEN-430: a run in a deploy is not offered for stopping; a confirmed run that has since begun one is left to finish, and Kevin is told once', async () => {
+  const active = [runningAs(RUN_1, 'T-1'), runningAs(RUN_2, 'T-2')];
+  const finishesFirst: Record<string, string> = { 'T-2': 'it has started a deploy' };
+  const h = setup({ activeRuns: active, finishesFirst });
+  await h.job.requestNow(URGENT);
+  assert.match(h.steps[0] ?? '', /T-2 \(it has started a deploy\)/);
+  assert.doesNotMatch(h.steps[0] ?? '', /run-b2c3d4e5/);
+  finishesFirst['T-1'] = 'it is changing a database';
+  await h.job.requestNow(confirming('run-a1b2c3d4'));
   await h.job.tick();
-  assert.equal(h.steps.length, 2, h.steps.join(' | '));
-  assert.match(h.steps[0] ?? '', /T-1\..*cannot be stopped safely, so the release waits for them: T-2 \(it has started a deploy\)\./);
-  assert.equal(h.steps[1], 'stop T-1');
+  assert.deepEqual(stops(h), []);
+  assert.equal(h.steps.filter((step) => /T-1 \(it is changing a database\)/.test(step)).length, 1, 'told once');
+  delete finishesFirst['T-1'];
+  await h.job.tick();
+  assert.deepEqual(stops(h), ['stop T-1'], 'stopped once its database step ended');
   assert.equal(h.runs.length, 0);
-  assert.match(h.job.holdReason() ?? '', /waits for the active runs to end/);
   active.length = 0;
   await until(() => h.runs.length === 1, 'the release starts once the deploy ends');
   await h.job.stop();
 });
 
-test('BULLPEN-430: /ship now stops nothing when no release can start or Kevin cannot be shown the runs', async () => {
+test('BULLPEN-430: /ship now lists and stops nothing when no release can start or Kevin cannot be shown the runs', async () => {
   const untrusted = { ...WAITING, createdBy: UNTRUSTED_CREATOR };
   const cases: Array<[string, Setup]> = [
     ['main is already live', { base: HEAD }],
@@ -1372,43 +1432,43 @@ test('BULLPEN-430: /ship now stops nothing when no release can start or Kevin ca
     ['no trusted ticket names the release', { tickets: { 'BULLPEN-94': untrusted, 'BULLPEN-95': untrusted, 'BULLPEN-127': untrusted } }],
   ];
   for (const [name, options] of cases) {
-    const h = setup({ ...options, activeRuns: [runningAs('r1', 'T-1')] });
-    await h.job.requestNow('urgent');
+    const h = setup({ ...options, activeRuns: [runningAs(RUN_1, 'T-1')] });
+    await h.job.requestNow(URGENT);
+    await h.job.requestNow(confirming('run-a1b2c3d4'));
     await h.job.stop();
-    assert.equal(h.steps.filter((step) => step.startsWith('stop')).length, 0, name);
+    assert.deepEqual(stops(h), [], name);
     assert.equal(h.runs.length, 0, name);
-    assert.equal(h.db.prepare("SELECT 1 FROM notices WHERE pending_send IS NOT NULL AND text LIKE '%is stopping these%'").get(), undefined, `${name}: no late message about runs that were not stopped`);
+    assert.equal(h.db.prepare("SELECT 1 FROM notices WHERE pending_send IS NOT NULL AND text LIKE '%/ship confirm%'").get(), undefined, `${name}: no late list`);
   }
 });
 
-test('BULLPEN-430: plain /ship stops nothing; /ship now typed while it waits stops the runs', async () => {
-  const h = setup({ activeRuns: [runningAs('r1', 'T-1')] });
+test('BULLPEN-430: plain /ship lists and stops nothing; /ship now typed while it waits lists the runs, and typed again voids the earlier list', async () => {
+  const active = [runningAs(RUN_1, 'T-1')];
+  const h = setup({ activeRuns: active });
   await h.job.requestNow();
   assert.deepEqual(h.steps, []);
-  await h.job.requestNow('urgent');
+  await h.job.requestNow(URGENT);
+  active.splice(0, 1, runningAs(RUN_2, 'T-2'));
+  await h.job.requestNow(URGENT);
+  await h.job.requestNow(confirming('run-a1b2c3d4'));
+  assert.deepEqual(stops(h), [], 'the first list no longer counts');
+  await h.job.requestNow(confirming('run-b2c3d4e5'));
   await h.job.whenIdle();
   await h.job.stop();
-  assert.equal(h.steps.at(-1), 'stop T-1');
+  assert.deepEqual(stops(h), ['stop T-2']);
   assert.equal(h.runs.length, 1);
 });
 
-test('BULLPEN-430: /ship now never stops a run Kevin starts after it, nor any run once its release has been tried', async () => {
-  const active = [runningAs('r1', 'T-1'), runningAs('r2', 'T-2')];
-  const waiting = setup({ activeRuns: active, finishesFirst: { 'T-1': 'it has started a deploy' } });
-  await waiting.job.requestNow('urgent');
-  active.push(runningAs('r3', 'T-3'));
-  await waiting.job.tick();
-  await waiting.job.stop();
-  assert.deepEqual(waiting.steps.filter((step) => step.startsWith('stop')), ['stop T-2']);
-
+test('BULLPEN-430: once a release of /ship now was tried, later runs are neither listed nor stopped', async () => {
   const later: RunSummary[] = [];
-  const deferred = setup({ activeRuns: later, accepted: false, outcome: { step: 'install', code: 1, output: 'npm ERR! network' } });
-  await deferred.job.requestNow('urgent');
-  await deferred.job.whenIdle();
-  assert.equal(deferred.runs.length, 1);
-  later.push(runningAs('r4', 'T-4'));
-  deferred.clock.now = new Date(START.getTime() + HOUR_MS + 1);
-  await deferred.job.tick();
-  await deferred.job.stop();
-  assert.deepEqual(deferred.steps, []);
+  const h = setup({ activeRuns: later, accepted: false, outcome: { step: 'install', code: 1, output: 'npm ERR! network' } });
+  await h.job.requestNow(URGENT);
+  await h.job.whenIdle();
+  assert.equal(h.runs.length, 1);
+  later.push(runningAs(RUN_1, 'T-4'));
+  h.clock.now = new Date(START.getTime() + HOUR_MS + 1);
+  await h.job.tick();
+  await h.job.requestNow(confirming('run-a1b2c3d4'));
+  await h.job.stop();
+  assert.deepEqual(stops(h), []);
 });

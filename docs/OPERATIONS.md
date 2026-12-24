@@ -625,21 +625,28 @@ minute instead of every beat, and:
   still going), or a day after Keg accepted the release.
 
 **`/ship now` (BULLPEN-430)** is the urgent form, under the same owner rule. It opens the same request, or upgrades an open
-one, and stops the active runs instead of waiting for them (`src/release/urgent-stop.ts`):
-- runs are stopped only when the release could start at once: main has something to ship that names a trusted
-  ticket, no gate above holds it and the reviewer has a Claude credential. A retry window or a busy Keg still makes it wait, and nothing is stopped then;
-- Kevin is first sent a message naming the runs. If it cannot be delivered, nothing is stopped at that look;
+one, and offers to stop the active runs instead of waiting for them (`src/release/urgent-stop.ts`):
+- it first lists the runs it would stop, each with a short id, and stops nothing. Kevin confirms by typing the line the
+  list ends with, `/ship confirm run-<id> run-<id>`, leaving out any run that should go on. Until then the request waits
+  like `/ship`. Only listed runs named in that line are stopped: one that started later runs on, and the release waits
+  for it. `/ship now` typed again makes a new list and voids the old one;
+- the list is sent, and runs are stopped, only when the release could start at once: main has something to ship that
+  names a trusted ticket, no gate above holds it and the reviewer has a Claude credential;
 - a stopped run ends as `stopped_for_release`: unpushed commits and uncommitted changes are kept on
-  `bullpen-saved/<ticket>-<run>` (or in its work dir, when they cannot be saved there), the ticket goes back to Ready with a note, and it is neither a failure nor one of the
-  day's automatic starts. The queue may start it again 10 minutes later;
-- a run that has started a deploy, pushed to main or set its pull request to merge, or whose finished work is being delivered, is left to finish. One
-  with a database command, a shell script or another push open is stopped at a later look, once that command ends. Kevin is told which.
-  These are recognised from the coordinator's own Bash commands (`src/coordinator/uncuttable-step.ts`), which lean to
-  letting a run finish: a command that mentions a deploy counts as one unless it plainly only tests, lints or reads,
-  and so does one Bullpen cannot read (`eval`, a pipe into a shell). A deploy or migration behind a neutral name (such
-  as `npm run ship-it`) is still not seen;
-- it stops only runs that were active when it first stopped any, and nothing after its release was tried once or
-  Bullpen restarted: from then on the request waits like `/ship`;
+  `bullpen-saved/<ticket>-<run>` (or in its work dir, when they cannot be saved there), the ticket goes back to Ready
+  with a note, and it is neither a failure nor one of the day's or a prototype's automatic starts. The queue may start
+  it again 10 minutes later;
+- a run that has started a deploy, pushed to main or set its pull request to merge, or whose finished work is being
+  delivered, is not offered. A confirmed run that has meanwhile begun such a step, or a database change, is left to
+  finish it, and Kevin is told; it is stopped at a later look only if that step ended with its command;
+- these steps are recognised from the coordinator's own Bash commands (`src/coordinator/uncuttable-step.ts`), which
+  leans to letting a run finish. Only commands known to be harmless (tests, lint, reading, git without a push) leave a
+  run open to stopping; any other protects it while it runs, and one that mentions a deploy, or that Bullpen cannot
+  read, protects it for good. A package script is judged by the command it runs, looked up in the run's `package.json`
+  files; a failed lookup protects the run (`warn` event, `stage: package_scripts_unreadable`). A script named exactly
+  `test` or `lint` is taken to be harmless. A program that starts a deploy in the background and exits is not seen;
+- once its release was tried, or Bullpen restarted, the request waits like `/ship` and an old list can no longer be
+  confirmed;
 - the release is the ordinary one: tests, the reviewer, Keg's checks, its backup and its tap.
 
 ### What a release tells Kevin (BULLPEN-208)

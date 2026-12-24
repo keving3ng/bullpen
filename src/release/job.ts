@@ -64,7 +64,7 @@ import { JOIN_SUBJECT } from './candidate.js';
 import type { Candidate } from './candidate.js';
 import { endReleaseNow, readReleaseNow, setReleaseNowStatus, startReleaseNow } from './now-store.js';
 import type { ReleaseNowRequest } from './now-store.js';
-import { UrgentStop } from './urgent-stop.js';
+import { NOTHING_TO_CONFIRM_REPLY, UrgentStop } from './urgent-stop.js';
 import type { RunStopper } from './urgent-stop.js';
 import type { ShipRequest } from '../ship-command.js';
 import { releaseNowStatus, usageWaitOf } from './now-status.js';
@@ -417,9 +417,10 @@ export class ReleaseJob {
     return this.looking;
   }
 
-  async requestNow(request: ShipRequest = 'after_runs'): Promise<void> {
+  async requestNow(request: ShipRequest = { kind: 'after_runs' }): Promise<void> {
+    if (request.kind === 'confirm' && !(await this.confirmsStop(request.runs))) return;
     if (!this.requested()) this.openRequest();
-    if (request === 'urgent') this.makeUrgent();
+    if (request.kind === 'urgent') this.makeUrgent();
     await this.looking;
     await this.tick();
     await this.reportRequest();
@@ -428,6 +429,13 @@ export class ReleaseJob {
 
   resumeRequest(): void {
     if (readReleaseNow(this.deps.db) !== undefined) this.watchRequest();
+  }
+
+  private async confirmsStop(runs: readonly string[]): Promise<boolean> {
+    const problem = this.urgentStop === undefined ? NOTHING_TO_CONFIRM_REPLY : this.urgentStop.confirm(runs);
+    if (problem === undefined) return true;
+    await this.deps.notify?.({ kind: 'command_reply', message: 'release.now_stopping', text: problem });
+    return false;
   }
 
   private makeUrgent(): void {
@@ -582,13 +590,13 @@ export class ReleaseJob {
     const waiting = this.waiting ?? { sinceMs: this.deps.now().getTime(), head: ready.head, announced: false };
     waiting.head = ready.head;
     this.waiting = waiting;
-    if (this.urgentStop !== undefined && this.deps.supervisor.activeRuns().length > 0) {
+    if (this.urgentStop?.hasWork() === true) {
       if ((await this.authOrEndWait(ready.head)) === undefined) return;
       if (!(await this.hasPlan(ready))) {
         this.waiting = undefined;
         return;
       }
-      await this.urgentStop.stopRuns();
+      await this.urgentStop?.listOrStopRuns();
     }
     if (this.waitsForRuns(waiting)) return;
     const auth = await this.authOrEndWait(ready.head);
