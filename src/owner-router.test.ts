@@ -179,6 +179,20 @@ test('BULLPEN-198: a tap carries the option Kevin chose, read from the stored qu
   assert.deepEqual(origins.map((origin) => origin.kind === 'kevin_telegram' ? origin.outsideAnswer : 'none'), ['Add to the queue', undefined], 'typed text is never a tapped option');
 });
 
+test('BULLPEN-456: a tap carries the tickets its own question was about, and no others', async () => {
+  const db = openDatabase(':memory:');
+  const redactor = new Redactor();
+  const origins: TurnOrigin[] = [];
+  const leon = { handle: async (_text: string, origin: TurnOrigin): Promise<string> => { origins.push(origin); return 'ok'; } };
+  const route = createOwnerMessageRouter({ db, redactor, leon, notifier: { notify: async (): Promise<'sent'> => 'sent' }, holds: { tz: 'UTC', now: () => new Date(), lookupTicket: async () => 'exists' } });
+  const options = ['Add to the queue', 'Start now', 'Not now'];
+  const one = appendEvent(db, redactor, { actor: 'leon', kind: 'ask', ticket: 'POUR-1', payload: { question: 'Start POUR-1? It unblocks POUR-2.', options } });
+  const two = appendEvent(db, redactor, { actor: 'leon', kind: 'ask', payload: { question: 'POUR-3 and pour-4 are from outside. Add them?', options } });
+  const none = appendEvent(db, redactor, { actor: 'leon', kind: 'ask', payload: { question: 'Eleven fixes from outside?', options } });
+  for (const eventId of [one, two, none]) await route({ text: 'Kevin tapped option 2', messageId: eventId, askTap: { eventId, optionIndex: 1 } });
+  assert.deepEqual(origins.map((origin) => origin.kind === 'kevin_telegram' ? origin.tappedTickets : 'none'), [['POUR-1'], ['POUR-3', 'POUR-4'], []]);
+});
+
 test('BULLPEN-359: a forwarded /approve is someone else\'s words and never activates a standing rule', async () => {
   const { db, redactor, route } = setup();
   const proposed = proposeStandingDirective(db, redactor, 'Keep deps patched');

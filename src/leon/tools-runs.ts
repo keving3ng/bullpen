@@ -14,7 +14,7 @@ import { listRecentRuns } from '../store/runs.js';
 import { START_UNAPPROVED_REASON } from '../ticket-starts.js';
 import { isFromOutside, recordOutsideApproval, refuseUnapprovedExternalTicket, ticketFingerprint } from '../triage/approval.js';
 import { outsideAnswerRefusal } from '../outside-answers.js';
-import { kevinStartsProtected } from './kevin-words.js';
+import { kevinStartsProtected, tapNames, tapStarts } from './kevin-words.js';
 import { fenceUntrusted } from '../untrusted.js';
 import { mayOverrideUsage, mayOverrideUsageFor, OVERRIDE_REFUSAL } from '../usage/override.js';
 import { defineTool, LEON_ACTOR, requireManagedTicket, resolveProject } from './tool-kit.js';
@@ -161,7 +161,10 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       }
       const approval = { via: origin.tapped === true ? 'tap' as const : 'typed' as const, messageId: origin.messageId };
       const lines: string[] = [];
-      for (const id of new Set(input.tickets.map((ticket) => ticket.trim().toUpperCase()))) lines.push(await addOneToQueue(deps, id, approval));
+      for (const id of new Set(input.tickets.map((ticket) => ticket.trim().toUpperCase()))) {
+        // BULLPEN-456: a tap approves only the tickets its question was about.
+        lines.push(tapNames(origin, id) ? await addOneToQueue(deps, id, approval) : refuseOtherTicketTap(deps, id));
+      }
       return lines.join('\n');
     },
   );
@@ -190,14 +193,16 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       const origin = deps.turn.current();
       // BULLPEN-198: after Kevin's tap on "Add to the queue" or "Not now", only "Start now" would have let Leon dispatch a
       // ticket from outside by hand. Other tickets are not what the question asked about.
-      const tapped = origin.kind === 'kevin_telegram' ? origin.outsideAnswer : undefined;
+      // BULLPEN-456: after a tap on another ticket's question, this turn carries no approval for this one.
+      const covered = tapStarts(origin, ticket.id);
+      const tapped = origin.kind === 'kevin_telegram' && covered ? origin.outsideAnswer : undefined;
       const answerRefusal = isFromOutside(ticket, cutover, deps.selfTrustedCreators) ? outsideAnswerRefusal('dispatch', tapped) : undefined;
       if (answerRefusal !== undefined) return refuseDispatch(deps, project.name, ticket.id, answerRefusal);
       const autonomous = origin.kind !== 'kevin_telegram' || (origin.voice === true && isProtectedProject(project));
       const supervised = autonomous ? refuseSupervisedStart(project, ticket) : undefined;
       if (supervised !== undefined) return refuseDispatch(deps, project.name, ticket.id, supervised);
       // A transcript is never an approval of a ticket from outside, in any project.
-      const unapproved = autonomous || (origin.kind === 'kevin_telegram' && origin.voice === true);
+      const unapproved = autonomous || !covered || (origin.kind === 'kevin_telegram' && origin.voice === true);
       const externalRefusal = unapproved ? refuseUnapprovedExternalTicket(deps.db, ticket, cutover, deps.selfTrustedCreators) : undefined;
       if (externalRefusal !== undefined) return refuseDispatch(deps, project.name, ticket.id, externalRefusal);
       // BULLPEN-156: a ticket Workbench would refuse to claim; after a failed claim, an unchanged ticket waits (Kevin's own turn may retry).
@@ -283,4 +288,10 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   );
 
   return [dispatch, addToQueue, messageCoordinator, stopCoordinator, listRuns, recentRuns];
+}
+
+function refuseOtherTicketTap(deps: LeonToolDeps, ticket: string): string {
+  const reason = 'the question Kevin tapped was not about this ticket';
+  appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', ticket, payload: { tool: 'add_to_queue', reason } });
+  return `${ticket}: not added: ${reason}`;
 }

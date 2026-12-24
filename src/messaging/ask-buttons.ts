@@ -54,6 +54,19 @@ export function askOutsideAnswer(db: DatabaseSync, tap: { eventId: number; optio
   return ask.options[tap.optionIndex];
 }
 
+/**
+ * BULLPEN-456: the tickets a tapped question was about: the ticket the question was stored for, else every ticket its
+ * text names (a question about several outside tickets). Empty when it names none, so the tap approves nothing.
+ */
+export function askTappedTickets(db: DatabaseSync, tap: { eventId: number }): string[] {
+  const row = db.prepare("SELECT ticket, json_extract(payload, '$.ticket') AS payload_ticket FROM events WHERE id = ? AND kind = 'ask'").get(tap.eventId);
+  if (row === undefined) return [];
+  const stored = row['ticket'] ?? row['payload_ticket'];
+  if (typeof stored === 'string' && stored !== '') return [stored.toUpperCase()];
+  const named = storedAsk(db, tap.eventId)?.question.match(/\b[A-Z][A-Z0-9]*-\d+\b/gi) ?? [];
+  return [...new Set(named.map((id) => id.toUpperCase()))];
+}
+
 function storedAsk(db: DatabaseSync, eventId: number): { question: string; options: string[] } | undefined {
   const row = db.prepare("SELECT payload FROM events WHERE id = ? AND kind = 'ask'").get(eventId);
   if (row === undefined) return undefined;

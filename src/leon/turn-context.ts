@@ -5,7 +5,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
  * read the origin from here, never from their own input, so text Leon reads cannot claim to be Kevin.
  */
 export type TurnOrigin =
-  | { kind: 'kevin_telegram'; messageId: number; text: string; tapped?: boolean; /** BULLPEN-198: Kevin's tapped answer to a question that offered "Add to the queue", "Start now" and "Not now" (askOutsideAnswer). */ outsideAnswer?: string; voice?: boolean; /** BULLPEN-149: the newest event id when the message was received (set by Leon's handle(), before it queues for a turn). */ receivedAfterEvent?: number }
+  | { kind: 'kevin_telegram'; messageId: number; text: string; tapped?: boolean; /** BULLPEN-198: Kevin's tapped answer to a question that offered "Add to the queue", "Start now" and "Not now" (askOutsideAnswer). */ outsideAnswer?: string; /** BULLPEN-456: the tickets the tapped question was about; a tap counts for no other. */ tappedTickets?: readonly string[]; voice?: boolean; /** BULLPEN-149: the newest event id when the message was received (set by Leon's handle(), before it queues for a turn). */ receivedAfterEvent?: number }
   | { kind: 'system' }
   | { kind: 'heartbeat' }
   | { kind: 'job'; jobId: number; directiveId: number | undefined };

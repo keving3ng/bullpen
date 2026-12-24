@@ -47,13 +47,25 @@ export function isStartInstruction(text: string, ticket: string): boolean {
   return START_INSTRUCTION.test(plain(text.replace(TICKET_ID, ID_TOKEN)));
 }
 
+/** BULLPEN-456: false when this turn is a tap and the tapped question was not about `ticket`. */
+export function tapNames(origin: TurnOrigin, ticket: string): boolean {
+  if (origin.kind !== 'kevin_telegram' || origin.tapped !== true) return true;
+  return origin.tappedTickets?.includes(ticket.toUpperCase()) === true;
+}
+
+/** BULLPEN-456: a tap can start `ticket` only when its question was about that ticket and no other. */
+export function tapStarts(origin: TurnOrigin, ticket: string): boolean {
+  if (origin.kind !== 'kevin_telegram' || origin.tapped !== true) return true;
+  return tapNames(origin, ticket) && origin.tappedTickets?.length === 1;
+}
+
 /**
  * Kevin's own turn starts this protected ticket: his tap on "Start now" (the stored option, never the tap's text), or
  * his typed instruction naming exactly this ticket. Voice, forwards, other taps and other turns never do.
  */
 export function kevinStartsProtected(origin: TurnOrigin, ticket: string): boolean {
   if (origin.kind !== 'kevin_telegram' || origin.voice === true) return false;
-  if (origin.tapped === true) return origin.outsideAnswer === START_NOW_OPTION;
+  if (origin.tapped === true) return tapStarts(origin, ticket) && origin.outsideAnswer === START_NOW_OPTION;
   return isStartInstruction(origin.text, ticket);
 }
 
