@@ -3676,12 +3676,12 @@ export class Supervisor {
 
   private noteUncuttableSteps(run: ActiveRun, parsed: ParsedLine): void {
     const { deploy } = run.project;
-    const rules = {
-      deployCommand: deploy.kind === 'keg' ? deploy.deployCommand : undefined,
-      pushesToMain: deliveryModeOf(run.project) !== 'pr',
-      scripts: packageScriptsIn(run.paths.workDir, (error) => this.runEvent(run, 'warn', { stage: 'package_scripts_unreadable', message: errorMessage(error) })),
-    };
-    for (const command of parsed.startedCommands) run.uncuttable.started(command, rules);
+    const deployCommand = deploy.kind === 'keg' ? deploy.deployCommand : undefined;
+    const pushesToMain = deliveryModeOf(run.project) !== 'pr';
+    for (const command of parsed.startedCommands) {
+      const scripts = packageScriptsIn(run.paths.workDir, (error) => this.runEvent(run, 'warn', { stage: 'package_scripts_unreadable', message: errorMessage(error) }));
+      run.uncuttable.started(command, { deployCommand, pushesToMain, scripts });
+    }
     for (const toolId of parsed.toolResultIds) run.uncuttable.ended(toolId);
   }
 

@@ -5,13 +5,17 @@ import type { StartedCommand } from './stream.js';
 
 const DEPLOY_MENTION = /deploy|publish|rollout|rollback/i;
 const DEPLOY_TOOL = /\b(?:kubectl|helm|terraform|tofu|pulumi|ansible-playbook|vercel|netlify|flyctl|docker-compose)\b/;
-const CONTAINER_CHANGE = /\b(?:docker|podman)\b.*\b(?:compose|run|start|restart|stop|kill|rm|push|service|stack|swarm|update)\b/;
-const GITHUB_WORKFLOW_OR_RELEASE = /\bgh\b.*\b(?:workflow|release)\b/;
-const PULL_REQUEST_MERGE = /\bgh\b.*\bmerge\b/;
-const PUSH_MENTION = /\bgit\b.*\bpush\b/;
+const CONTAINER_TOOL = /\b(?:docker|podman)\b/;
+const CONTAINER_CHANGE = /\b(?:compose|run|start|restart|stop|kill|rm|push|service|stack|swarm|update)\b/;
+const GITHUB_TOOL = /\bgh\b/;
+const WORKFLOW_OR_RELEASE = /\b(?:workflow|release)\b/;
+const MERGE = /\bmerge\b/;
+const GIT_TOOL = /\bgit\b/;
+const PUSH = /\bpush\b/;
 const DATABASE_COMMAND = /\b(?:migrat\w*|alembic|psql|mysql|mariadb|sqlite3|pg_restore|dbmate|flyway|drizzle-kit|prisma|d1\s+execute|db:\w+)\b/i;
 const SHELL = /^(?:\S*\/)?(?:ba|z|da)?sh(?=\s|$)/;
 const SHELL_WITH_SCRIPT_FILE = /^\S+(?:\s+-[eux]+)*\s+[^-<\s]/;
+const MAX_SCRIPTS_PER_COMMAND = 50;
 const HIDDEN_COMMAND = /^["']?\$|^eval\b/;
 const XARGS = /^xargs(?:\s+-[InPLd]\s+\S+|\s+-(?![InPLd]\s)\S+)*(?:\s+|$)/;
 
@@ -40,14 +44,14 @@ const STEP_WORDS: Record<StepKind, string> = {
 
 const LASTING_KINDS: ReadonlySet<StepKind> = new Set(['deploy', 'merge', 'unreadable']);
 
-const STEP_PATTERNS: ReadonlyArray<[StepKind, RegExp]> = [
-  ['deploy', DEPLOY_MENTION],
-  ['deploy', DEPLOY_TOOL],
-  ['deploy', CONTAINER_CHANGE],
-  ['deploy', GITHUB_WORKFLOW_OR_RELEASE],
-  ['merge', PULL_REQUEST_MERGE],
-  ['push', PUSH_MENTION],
-  ['database', DATABASE_COMMAND],
+const STEP_PATTERNS: ReadonlyArray<[StepKind, readonly RegExp[]]> = [
+  ['deploy', [DEPLOY_MENTION]],
+  ['deploy', [DEPLOY_TOOL]],
+  ['deploy', [CONTAINER_TOOL, CONTAINER_CHANGE]],
+  ['deploy', [GITHUB_TOOL, WORKFLOW_OR_RELEASE]],
+  ['merge', [GITHUB_TOOL, MERGE]],
+  ['push', [GIT_TOOL, PUSH]],
+  ['database', [DATABASE_COMMAND]],
 ];
 
 function isHarmless(command: string): boolean {
@@ -68,7 +72,7 @@ interface Step {
 function kindsOfSimpleCommand(command: string): StepKind[] {
   if (isUnreadable(command)) return ['unreadable'];
   if (XARGS.test(command)) return [];
-  const kinds = STEP_PATTERNS.filter(([, pattern]) => pattern.test(command)).map(([kind]) => kind);
+  const kinds = STEP_PATTERNS.filter(([, patterns]) => patterns.every((pattern) => pattern.test(command))).map(([kind]) => kind);
   return kinds.length > 0 ? kinds : ['unknown'];
 }
 
@@ -100,6 +104,7 @@ class CommandReader {
   private stepsOfScript(name: string, directories: readonly string[], background: boolean): Step[] {
     if (this.scriptsRead.has(name)) return [];
     this.scriptsRead.add(name);
+    if (this.scriptsRead.size > MAX_SCRIPTS_PER_COMMAND) return [{ kind: 'unreadable', background }];
     const commands = this.rules.scripts(name, directories);
     if (commands === undefined) return [{ kind: 'unreadable', background }];
     return commands.flatMap((command) => this.stepsOf(command, background));

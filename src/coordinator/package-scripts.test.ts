@@ -81,3 +81,38 @@ test('BULLPEN-430: a package.json that is missing, broken, a link or too large p
   });
   assert.equal(protectionOf('/nonexistent/work-dir', 'npm run build'), 'lasting', 'no work dir');
 });
+
+test('BULLPEN-430: looking up scripts is bounded: too many or too large package.json files, or too many scripts in one command, protect the run quickly', () => {
+  const small = JSON.stringify({ scripts: { build: 'tsc' } });
+  const large = JSON.stringify({ scripts: { build: 'tsc' }, padding: 'x'.repeat(200_000) });
+  const copies = (count: number, content: string): Record<string, string> => Object.fromEntries(Array.from({ length: count }, (_, index) => [`p${index}/package.json`, content]));
+  const names = Array.from({ length: 60 }, (_, index) => `s${index}`);
+  const manyScripts = JSON.stringify({ scripts: Object.fromEntries(names.map((name) => [name, 'tsc'])) });
+  const slowLine = 'docker git gh '.repeat(700);
+  const slow = JSON.stringify({ scripts: Object.fromEntries(names.slice(0, 40).map((name) => [name, slowLine])) });
+  const cases: Array<[string, Record<string, string>, string, string]> = [
+    ['a few packages', copies(20, small), 'npm run build', 'none'],
+    ['too many files', copies(1_000, small), 'npm run build', 'lasting'],
+    ['too many bytes in all', copies(20, large), 'npm run build', 'lasting'],
+    ['some scripts', { 'package.json': manyScripts }, names.slice(0, 20).map((name) => `npm run ${name}`).join('; '), 'none'],
+    ['too many scripts', { 'package.json': manyScripts }, names.map((name) => `npm run ${name}`).join('; '), 'lasting'],
+    ['scripts that are slow to read', { 'package.json': slow }, names.slice(0, 40).map((name) => `npm run ${name}`).join('; '), 'while_open'],
+  ];
+  for (const [name, files, command, expected] of cases) {
+    withWorkDir(files, (workDir) => {
+      const began = performance.now();
+      assert.equal(protectionOf(workDir, command), expected, name);
+      const tookMs = performance.now() - began;
+      assert.ok(tookMs < 1_000, `${name}: took ${Math.round(tookMs)} ms`);
+    });
+  }
+});
+
+test('BULLPEN-430: one command reads the package.json files once, however many scripts it runs', () => {
+  withWorkDir({ 'package.json': '{' }, (workDir) => {
+    const problems: unknown[] = [];
+    const rules = { deployCommand: undefined, pushesToMain: true, scripts: packageScriptsIn(workDir, (error) => problems.push(error)) };
+    new UncuttableSteps().started({ id: 'tu_1', command: 'npm run build && npm run types', background: false }, rules);
+    assert.equal(problems.length, 1);
+  });
+});
