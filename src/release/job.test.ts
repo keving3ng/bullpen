@@ -935,19 +935,20 @@ test('BULLPEN-304 (review 2): a one-off Workbench error on hand-back is retried,
   assert.equal(h.sent.length, 0, 'a passing glitch does not reach Kevin');
 });
 
-test('BULLPEN-426: a waiting release holds automatic starts for its whole wait, in a sprint too, and starts at the first beat with no active run', async () => {
-  const sprint = new Date('2026-12-09T17:00:00Z');
-  const active = [run('T-1', 'overpour')];
-  const h = setup({ activeRuns: active });
-  for (const minutes of [0, 61, 120]) {
-    h.clock.now = new Date(sprint.getTime() + minutes * 60 * 1000);
+test('BULLPEN-426: a waiting release holds automatic starts for its whole wait, in a sprint or not, and starts at the first beat with no active run', async () => {
+  for (const [name, begins] of [['outside a sprint', new Date('2026-12-24T04:01:00Z')], ['in a sprint', new Date('2026-12-09T17:00:00Z')]] as const) {
+    const active = [run('T-1', 'overpour')];
+    const h = setup({ activeRuns: active });
+    for (const minutes of [0, 61, 120, 179]) {
+      h.clock.now = new Date(begins.getTime() + minutes * 60 * 1000);
+      await h.beats(1);
+      assert.match(h.job.holdReason() ?? '', /waits for the active runs to end/, `${name}, ${minutes} minutes into the wait`);
+      assert.equal(h.runs.length, 0, `${name}: a running ticket is never interrupted`);
+    }
+    active.length = 0;
     await h.beats(1);
-    assert.match(h.job.holdReason() ?? '', /waits for the active runs to end/, `${minutes} minutes into the wait`);
-    assert.equal(h.runs.length, 0, 'a running ticket is never interrupted');
+    assert.equal(h.runs.length, 1, `${name}: the release starts at the first beat with no active run`);
   }
-  active.length = 0;
-  await h.beats(1);
-  assert.equal(h.runs.length, 1, 'the release starts at the first beat with no active run');
 });
 
 test('BULLPEN-378 (review): in a sprint with no running ticket, starts are still held while a release reads its credential', async () => {
