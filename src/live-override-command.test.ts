@@ -19,7 +19,7 @@ const TZ = 'America/Toronto';
 const LIMITS = { daytime: 3, sprint: 3 };
 const DAYTIME = new Date('2026-12-15T17:00:00Z');
 const CODED_SPRINT_DAY = new Date('2026-12-09T17:00:00Z');
-const LIMIT_REFUSAL = 'The run limit must be a whole number from 1 to 16, for example /runlimit 5. Nothing changed.';
+const LIMIT_REFUSAL = 'The run limit must be a whole number from 1 to 16, or auto, for example /runlimit 5. Nothing changed.';
 
 interface Bot {
   db: DatabaseSync;
@@ -169,6 +169,29 @@ test('BULLPEN-428: each change is logged with who set it and the old and new val
   ]);
 });
 
+test('BULLPEN-428: /sprint auto and /runlimit auto return the pacer and dispatch to normal pacing, and the status says auto', async () => {
+  const bot = startBot();
+  useFiveHour(bot, 0.6);
+  await bot.type('/sprint on');
+  await bot.type('/runlimit 5');
+  assert.equal(await verdict(bot, 4), 'allowed');
+  assert.equal(await bot.type('/runlimit auto'), 'Sprint mode is on (set by kevin 2026-12-15 12:00). Run limit is 3 (auto).');
+  assert.equal(await verdict(bot, 3), 'concurrency');
+  assert.equal(currentRunCeiling(bot.db, DAYTIME, LIMITS), LIMITS.daytime);
+  assert.equal(await bot.type('/sprint auto'), 'Sprint mode is off (auto). Run limit is 3 (auto).');
+  assert.equal(await verdict(bot, 0), 'daytime_reserve');
+  assert.deepEqual(answers(bot.db).slice(2), [
+    ['kevin', { command: 'run_limit', old: 5, new: 'auto' }],
+    ['kevin', { command: 'sprint', old: 'on', new: 'auto' }],
+  ]);
+
+  const inCodedSprint = startBot(CODED_SPRINT_DAY);
+  useFiveHour(inCodedSprint, 0.6, CODED_SPRINT_DAY);
+  await inCodedSprint.type('/sprint off');
+  await inCodedSprint.type('/sprint auto');
+  assert.equal(await verdict(inCodedSprint, 0), 'allowed', 'the sprint dates in the code apply again');
+});
+
 test('BULLPEN-428: a run limit that is not a whole number from 1 to 16 is refused and changes nothing', async () => {
   const bot = startBot();
   await bot.type('/runlimit 4');
@@ -183,7 +206,7 @@ test('BULLPEN-428: a run limit that is not a whole number from 1 to 16 is refuse
 
 test('BULLPEN-428: /sprint and /runlimit show the current state and when it was set', async () => {
   const bot = startBot();
-  const defaults = 'Sprint mode is off (default). Run limit is 3 (default).';
+  const defaults = 'Sprint mode is off (auto). Run limit is 3 (auto).';
   assert.equal(await bot.type('/sprint'), defaults);
   await bot.type('/sprint on');
   await bot.type('/runlimit 5');
@@ -196,9 +219,9 @@ test('BULLPEN-428: /sprint and /runlimit show the current state and when it was 
 test('BULLPEN-428: a near miss gets the syntax, and "/sprint until 17:00" (BULLPEN-149) still reaches Leon', async () => {
   const bot = startBot();
   for (const text of ['/sprint yes', '/Sprint on', '/sprint  on', ' /sprint on']) {
-    assert.equal(await bot.type(text), 'Type exactly /sprint on, /sprint off or /sprint.', text);
+    assert.equal(await bot.type(text), 'Type exactly /sprint on, /sprint off, /sprint auto or /sprint.', text);
   }
-  assert.equal(await bot.type('/RunLimit 5'), 'Type exactly /runlimit <N> (N from 1 to 16) or /runlimit, for example /runlimit 5.');
+  assert.equal(await bot.type('/RunLimit 5'), 'Type exactly /runlimit <N> (N from 1 to 16), /runlimit auto or /runlimit, for example /runlimit 5.');
   assert.deepEqual(bot.leonTexts, []);
   await bot.type('/sprint until 17:00');
   assert.deepEqual(bot.leonTexts, ['/sprint until 17:00']);

@@ -20,3 +20,7 @@ export function writeLiveOverride(db: DatabaseSync, name: LiveOverrideName, over
      ON CONFLICT(name) DO UPDATE SET value = excluded.value, set_by = excluded.set_by, set_at = excluded.set_at`,
   ).run(name, override.value, override.setBy, override.setAt.toISOString());
 }
+
+export function clearLiveOverride(db: DatabaseSync, name: LiveOverrideName): void {
+  db.prepare('DELETE FROM live_overrides WHERE name = ?').run(name);
+}

@@ -923,7 +923,7 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
     with the exact syntax, and Leon never sees it.
   - `/urgent <id>` and `/urgent <id> off` are handled the same way (see "Usage failover chain").
   - `/apicredit on|off` and `/openrouter on|off|on <N>h` are handled the same way (see "Usage failover chain").
-  - `/sprint on|off`, `/runlimit <N>` and their status forms `/sprint` and `/runlimit` count only as Kevin's own typed
+  - `/sprint on|off|auto`, `/runlimit <N>|auto` and their status forms `/sprint` and `/runlimit` count only as Kevin's own typed
     message, like `/ship`: voice, forwards and button taps change nothing (see "Live overrides").
   - `/publish <id>` is handled the same way (see "Leon's blog"): it approves blog draft #id and,
     when publishing is configured, publishes it. A near miss gets `Use exactly /publish <id>, for example /publish 3.`
@@ -1016,12 +1016,12 @@ otherwise the reason is `daytime_reserve`.
   (see below). The ceiling is about ticket runs: the release job may start beside three running tickets, so an
   update never waits on them.
 
-- **Live overrides (BULLPEN-428):** Kevin's `/sprint on|off` and `/runlimit <N>` (a whole number from 1 to 16) apply from
+- **Live overrides (BULLPEN-428):** Kevin's `/sprint on|off|auto` and `/runlimit <N>|auto` (N: a whole number from 1 to 16) apply from
   the next dispatch or pacer decision, with no release. They are stored in `live_overrides`, so they survive a restart,
   and each change appends an `answer` event with the old and new value. A sprint override replaces the sprint dates in
   the code, the release job's too: with sprint mode on, a release waiting for running tickets holds new starts for one
   hour, then lets them through until four hours after that hold began, so it may go out later. A run limit override replaces both `BULLPEN_DAYTIME_MAX_RUNS` and `BULLPEN_SPRINT_MAX_RUNS`, so it holds
-  with sprint mode on or off; those two apply again only when no override is stored. The stale-usage limits still
+  with sprint mode on or off; `auto` removes an override, so the dates in the code or those two values apply again. The stale-usage limits still
   apply on top. `/sprint` and `/runlimit` alone show both settings and when each was set. `/sprint until HH:MM` is
   different: it is the five-hour usage target.
 - **Predicted run cost:** the median `runs.usage_delta` of the last 10 runs that recorded one,
