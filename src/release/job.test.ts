@@ -6,12 +6,16 @@ import type { TicketBlocker, WorkbenchTicket } from '../clients/workbench.js';
 import { WorkbenchError } from '../clients/workbench.js';
 import { AWAITING_RELEASE_ACTION } from '../coordinator/finalize.js';
 import type { ClaudeAuth } from '../coordinator/env.js';
+import { MAX_RUN_MS } from '../coordinator/supervisor.js';
+import type { UnsureCommand } from '../coordinator/run-commands.js';
 import type { RunSummary } from '../coordinator/supervisor.js';
 import { MESSAGES } from '../messaging/message-catalog.js';
 import type { MessageId } from '../messaging/message-catalog.js';
 import { createNotifier } from '../messaging/notifier.js';
+import { SendFailure } from '../messaging/send-failure.js';
 import type { Notice } from '../messaging/notifier.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
+import { writeLiveOverride } from '../store/live-overrides.js';
 import { openDatabase } from '../store/db.js';
 import { listEvents } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
@@ -54,11 +58,15 @@ interface FakeTicket {
 }
 
 interface Setup {
+  retryInFlight?: (releaseId: string) => boolean;
   base?: string | undefined;
   kegRows?: KegSelfDeployRow[];
   /** What Keg lists once a self-deploy has run (default: kegRows). */
   kegRowsAfterRun?: KegSelfDeployRow[];
   activeRuns?: RunSummary[];
+  finishesFirst?: Record<string, string>;
+  notKnownSafe?: Record<string, UnsureCommand[]>;
+  telegramDown?: boolean;
   auth?: ClaudeAuth | undefined;
   /** Workbench state per ticket; created_by `bullpen-triage` marks an untrusted creator. */
   tickets?: Record<string, FakeTicket>;
@@ -133,8 +141,9 @@ function setup(options: Setup = {}) {
   let lastOk = true;
   const sent: string[] = [];
   const notices: Notice[] = [];
+  const steps: string[] = [];
   const edits: string[] = [];
-  const notifier = createNotifier({ db, redactor: new Redactor(), tz: 'America/Toronto', now: () => clock.now, send: async (text) => { sent.push(text); return [sent.length]; }, edit: async (_id, text) => { edits.push(text); } });
+  const notifier = createNotifier({ db, redactor: new Redactor(), tz: 'America/Toronto', now: () => clock.now, send: async (text) => { if (options.telegramDown === true) throw new SendFailure('Telegram is down', true, 0); sent.push(text); return [sent.length]; }, edit: async (_id, text) => { edits.push(text); } });
   const tickets: Record<string, FakeTicket> = { ...(options.tickets ?? ALL_WAITING) };
   const runs: Array<Parameters<ReleaseJobDeps['run']>[0]> = [];
   const updates: Array<{ id: string; patch: Record<string, unknown> }> = [];
@@ -150,8 +159,19 @@ function setup(options: Setup = {}) {
   let mintFailures = options.mintFailures ?? 0;
   const deps: ReleaseJobDeps = {
     db, redactor: new Redactor(), now: () => clock.now, kegUrl: 'https://keg.test', tz: 'America/Toronto', projectName: 'bullpen', dataDir: '/data', stopPollMs: 5, requestPollMs: 5,
+    ...(options.retryInFlight === undefined ? {} : { retryInFlight: options.retryInFlight }),
     supervisor: {
       activeRuns: () => options.activeRuns ?? [],
+      releaseStopCandidates: () => (options.activeRuns ?? []).map((active) => ({ runId: active.runId, ticket: active.ticket, finishesFirst: options.finishesFirst?.[active.ticket], notKnownSafe: options.notKnownSafe?.[active.ticket] ?? [] })),
+      stopForRelease: (runId, accepted) => {
+        const at = (options.activeRuns ?? []).findIndex((active) => active.runId === runId);
+        const ticket = options.activeRuns?.[at]?.ticket ?? 'nothing';
+        if (options.finishesFirst?.[ticket] !== undefined || (options.notKnownSafe?.[ticket] ?? []).some((command) => !accepted.includes(command))) return false;
+        steps.push(`stop ${ticket}`);
+        options.activeRuns?.splice(at, 1);
+        return true;
+      },
+      whenIdle: async () => undefined,
       remoteMain: async () => {
         if (options.remoteFails?.fail === true) throw new Error('git ls-remote failed');
         const head = clock.head;
@@ -244,8 +264,9 @@ function setup(options: Setup = {}) {
     readRecord: () => (accepted && lastOk ? { selfDeployId: SD_ID, commitSha: lastCommit, ...(options.notes === undefined ? {} : { notes: options.notes }) } : undefined),
     removeWorkspace: async () => undefined,
     removeBundle: () => undefined,
-    notify: (notice) => {
+    notify: async (notice) => {
       notices.push(notice);
+      if (notice.message === 'release.now_stopping') steps.push(`tell ${notice.text}`);
       return notifier.notify(notice);
     },
   };
@@ -258,7 +279,7 @@ function setup(options: Setup = {}) {
     }
   };
   const stages = (): unknown[] => listEvents(db, 0, 500).map((event) => event.payload['stage']);
-  return { db, deps, job, clock, runs, candidates, joins, updates, filed, pacerAsks, minted, revoked, sent, notices, edits, beats, stages, setAccepted: (value: boolean) => { accepted = value; } };
+  return { db, deps, job, clock, runs, candidates, joins, updates, filed, pacerAsks, minted, revoked, sent, notices, steps, edits, beats, stages, setAccepted: (value: boolean) => { accepted = value; } };
 }
 
 const FULL_DAY = Array.from({ length: 20 }, (_, index) => row('failed', START.getTime() - DAY_MS + 60_000 * (index + 1)));
@@ -331,9 +352,11 @@ test('BULLPEN-191: a release waits for any project\'s runs and never interrupts 
   const active = [{ ...run('T-1', 'overpour'), runId: 'run-7' }];
   const h = setup({ activeRuns: active });
   await h.beats(1);
-  h.clock.now = new Date(START.getTime() + RELEASE_WAIT_LIMIT_MS - 60_000);
-  await h.beats(1);
-  assert.match(h.job.holdReason() ?? '', /waits for the active runs to end/);
+  for (const waitedMs of [MAX_RUN_MS + 60_000, RELEASE_WAIT_LIMIT_MS - 60_000]) {
+    h.clock.now = new Date(START.getTime() + waitedMs);
+    await h.beats(1);
+    assert.match(h.job.holdReason() ?? '', /waits for the active runs to end/, 'BULLPEN-426: a run past its 2-hour limit still holds until the wait limit');
+  }
   assert.equal(h.stages().filter((stage) => stage === 'release_waiting').length, 1, 'the wait is recorded once');
   h.clock.now = new Date(START.getTime() + RELEASE_WAIT_LIMIT_MS);
   await h.beats(1);
@@ -934,36 +957,99 @@ test('BULLPEN-304 (review 2): a one-off Workbench error on hand-back is retried,
   assert.deepEqual(h.updates.map((update) => update.id), ['BULLPEN-94', 'BULLPEN-95', 'BULLPEN-127', 'BULLPEN-127'], 'the retry lands');
   assert.equal(h.sent.length, 0, 'a passing glitch does not reach Kevin');
 });
-test('BULLPEN-309: in a sprint a waiting release holds new starts for one drain window, then lets them through', async () => {
-  const sprint = new Date('2026-12-09T17:00:00Z');
-  const h = setup({ activeRuns: [run('T-1', 'overpour')] });
-  h.clock.now = sprint;
-  await h.beats(1);
-  assert.match(h.job.holdReason() ?? '', /waits/, 'the drain window holds starts');
-  h.clock.now = new Date(sprint.getTime() + 61 * 60 * 1000);
-  await h.beats(1);
-  assert.equal(h.job.holdReason(), undefined, 'after the 60-minute drain, starts flow while the release waits');
-  h.clock.now = new Date(sprint.getTime() + 62 * 60 * 1000);
-  await h.beats(1);
-  assert.equal(h.job.holdReason(), undefined, 'the next drain waits for the gap, not the next beat');
+
+test('BULLPEN-426: a waiting release holds automatic starts for its whole wait, in a sprint or not, and starts at the first beat with no active run', async () => {
+  for (const [name, begins] of [['outside a sprint', new Date('2026-12-24T04:01:00Z')], ['in a sprint', new Date('2026-12-09T17:00:00Z')]] as const) {
+    const active = [run('T-1', 'overpour')];
+    const h = setup({ activeRuns: active });
+    for (const minutes of [0, 61, 120, 179]) {
+      h.clock.now = new Date(begins.getTime() + minutes * 60 * 1000);
+      await h.beats(1);
+      assert.match(h.job.holdReason() ?? '', /waits for the active runs to end/, `${name}, ${minutes} minutes into the wait`);
+      assert.equal(h.runs.length, 0, `${name}: a running ticket is never interrupted`);
+    }
+    active.length = 0;
+    await h.beats(1);
+    assert.equal(h.runs.length, 1, `${name}: the release starts at the first beat with no active run`);
+  }
 });
 
-// BULLPEN-378: the replay of the release that starved on 23 Dec: the running ticket was still going at 30 minutes and
-// finished by 50, so the release went out inside the drain window instead of waiting for the next gap.
-test('BULLPEN-378: a sprint release whose running ticket ends inside the one-hour drain goes out; the drain end is logged only if it runs out', async () => {
-  const sprint = new Date('2026-12-09T17:00:00Z');
-  const active = [{ ...run('T-1', 'overpour'), runId: 'run-1' }];
+test('BULLPEN-426: a waiting release that is refused, deferred, given up or rolled back lifts its hold at once', async () => {
+  const trouble: ReleaseRunOutcome = { step: 'install', code: 1, output: 'npm ERR! network' };
+  const cases: Array<[string, Setup, number, string]> = [
+    ['refused', { accepted: false, outcome: { step: 'self-deploy', code: 5, output: 'self-deploy failed: tests failed' } }, 1, 'failed'],
+    ['deferred', { accepted: false, outcome: trouble }, 1, 'deferred'],
+    ['given up', { accepted: false, outcome: trouble }, MAX_DEFERRED_TRIES, 'failed'],
+    ['rolled back by Keg', { status: { state: 'rolled_back', release_id: null, watch_result: 'failed' } }, 1, 'failed'],
+  ];
+  for (const [name, options, tries, state] of cases) {
+    const active: RunSummary[] = [];
+    const h = setup({ ...options, activeRuns: active });
+    for (let attempt = 1; attempt <= tries; attempt += 1) {
+      active.push(run('T-1', 'overpour'));
+      await h.beats(1);
+      assert.match(h.job.holdReason() ?? '', /waits for the active runs to end/, `${name}: held before try ${attempt}`);
+      active.length = 0;
+      await h.beats(options.status === undefined ? 1 : 2);
+      assert.equal(h.runs.length, attempt, name);
+      assert.equal(h.job.holdReason(), undefined, `${name}: lifted as try ${attempt} ends`);
+      h.clock.now = new Date(h.clock.now.getTime() + HOUR_MS + 1);
+    }
+    assert.equal(h.db.prepare('SELECT state FROM self_releases ORDER BY rowid DESC LIMIT 1').get()?.['state'], state, name);
+  }
+});
+
+test('BULLPEN-426: a refused release keeps its hold while its retry is in flight, and lifts it at once when none is', async () => {
+  const refused: ReleaseRunOutcome = { step: 'self-deploy', code: 5, output: 'self-deploy failed: tests failed' };
+  const retrying = new Set<string>();
+  const h = setup({ accepted: false, outcome: refused, retryInFlight: (releaseId) => retrying.has(releaseId) });
+  await h.beats(1);
+  assert.equal(h.job.holdReason(), undefined, 'no retry in flight: lifted at once');
+  retrying.add(h.runs[0]?.releaseId ?? '');
+  assert.match(h.job.holdReason() ?? '', /is being retried/, 'a retry in flight keeps the hold');
+  await h.beats(1);
+  assert.match(h.job.holdReason() ?? '', /is being retried/, 'a later beat does not lift it');
+  retrying.clear();
+  assert.equal(h.job.holdReason(), undefined, 'lifted at once when the retry ends');
+  retrying.add(h.runs[0]?.releaseId ?? '');
+  h.clock.head = NEXT_HEAD;
+  h.clock.now = new Date(START.getTime() + HOUR_MS);
+  await h.beats(1);
+  assert.equal(h.runs.length, 2, 'main moved');
+  assert.equal(h.job.holdReason(), undefined, 'an earlier release\'s flag does not hold starts after a newer release');
+  const deferred = setup({ accepted: false, outcome: { step: 'install', code: 1, output: 'npm ERR! network' }, retryInFlight: () => true });
+  await deferred.beats(1);
+  assert.equal(deferred.job.holdReason(), undefined, 'a deferred release was not refused: its hold lifts whatever the flag says');
+});
+
+test('BULLPEN-429: a release still goes out while Kevin has paused automatic starts', async () => {
+  const active = [run('T-1', 'overpour')];
   const h = setup({ activeRuns: active });
-  h.clock.now = sprint;
+  writeLiveOverride(h.db, 'starts_paused', { value: 1, setBy: 'kevin', setAt: START });
   await h.beats(1);
-  h.clock.now = new Date(sprint.getTime() + 30 * 60 * 1000);
-  await h.beats(1);
-  assert.match(h.job.holdReason() ?? '', /waits/, 'at 30 minutes the drain still holds starts');
-  h.clock.now = new Date(sprint.getTime() + 50 * 60 * 1000);
   active.length = 0;
   await h.beats(1);
-  assert.equal(h.runs.length, 1, 'the release goes out once its running ticket has ended');
-  assert.equal(listEvents(h.db, 0, 50).filter((entry) => entry.payload['stage'] === 'release_drain_ended').length, 0, 'a drain that did not run out is not logged');
+  assert.equal(h.runs.length, 1);
+  assert.ok(h.stages().includes('release_submitted'));
+});
+
+test('BULLPEN-428 with BULLPEN-426: a live sprint override never delays a waiting release: automatic starts stay held and it goes out at the first beat with no active run', async () => {
+  const normalDay = new Date('2026-12-15T17:00:00Z');
+  for (const value of [1, 0]) {
+    const active = [run('T-1', 'overpour')];
+    const h = setup({ activeRuns: active });
+    h.clock.now = normalDay;
+    writeLiveOverride(h.db, 'sprint', { value, setBy: 'kevin', setAt: normalDay });
+    for (const minutes of [0, 61, 120]) {
+      h.clock.now = new Date(normalDay.getTime() + minutes * 60 * 1000);
+      await h.beats(1);
+      assert.match(h.job.holdReason() ?? '', /waits for the active runs to end/, `sprint ${value}, ${minutes} minutes`);
+      assert.equal(h.runs.length, 0);
+    }
+    active.length = 0;
+    await h.beats(1);
+    assert.equal(h.runs.length, 1, `sprint ${value}: out at the first beat with no active run`);
+  }
 });
 
 test('BULLPEN-378 (review): in a sprint with no running ticket, starts are still held while a release reads its credential', async () => {
@@ -979,19 +1065,6 @@ test('BULLPEN-378 (review): in a sprint with no running ticket, starts are still
   assert.ok(holds.length > 0, 'the credential was read');
   assert.ok(holds.every((hold) => hold !== undefined), 'a run cannot slip in while the credential is read');
 });
-
-test('BULLPEN-378: a drain that runs out while the release waits is logged once, naming the runs still going', async () => {
-  const sprint = new Date('2026-12-09T17:00:00Z');
-  const h = setup({ activeRuns: [{ ...run('T-1', 'overpour'), runId: 'run-1' }] });
-  h.clock.now = sprint;
-  await h.beats(1);
-  h.clock.now = new Date(sprint.getTime() + 61 * 60 * 1000);
-  await h.beats(2);
-  const ended = listEvents(h.db, 0, 50).filter((entry) => entry.payload['stage'] === 'release_drain_ended');
-  assert.equal(ended.length, 1, 'logged once');
-  assert.deepEqual(ended[0]?.payload['runs'], [{ runId: 'run-1', project: 'overpour', ticket: 'T-1' }]);
-});
-
 
 async function until(condition: () => boolean, name: string): Promise<void> {
   const giveUpAt = Date.now() + 2 * RUN_WAIT_MS;
@@ -1038,17 +1111,6 @@ test('BULLPEN-378: a release Keg holds for Kevin\'s tap does not hold starts whi
   assert.equal(h.job.holdReason(), undefined, 'waiting for the tap is not a swap');
 });
 
-test('BULLPEN-378: a sprint wait with no running ticket goes out and logs no drain end', async () => {
-  const sprint = new Date('2026-12-09T17:00:00Z');
-  const h = setup({ activeRuns: [] });
-  h.clock.now = sprint;
-  await h.beats(1);
-  h.clock.now = new Date(sprint.getTime() + 65 * 60 * 1000);
-  await h.beats(1);
-  assert.equal(h.runs.length, 1, 'it went out at once');
-  assert.equal(listEvents(h.db, 0, 50).filter((entry) => entry.payload['stage'] === 'release_drain_ended').length, 0);
-});
-
 test('BULLPEN-378: the swap hold counts from Kevin\'s tap, not from the acceptance that waited for him', async () => {
   const options: Setup = { status: { state: 'pending_approval' } };
   const h = setup(options);
@@ -1060,22 +1122,6 @@ test('BULLPEN-378: the swap hold counts from Kevin\'s tap, not from the acceptan
   h.clock.now = new Date(START.getTime() + 2 * HOUR_MS + SWAP_HOLD_CAP_MS);
   await h.beats(1);
   assert.equal(h.job.holdReason(), undefined, 'the swap hold lifts an hour after the tap');
-});
-
-test('BULLPEN-378: a release with no running ticket starts no drain, so the next release that day still gets its hour', async () => {
-  const sprint = new Date('2026-12-09T17:00:00Z');
-  const active: RunSummary[] = [];
-  const h = setup({ activeRuns: active });
-  h.clock.now = sprint;
-  await h.beats(1);
-  assert.equal(h.runs.length, 1, 'the first release goes out at once');
-  h.clock.head = NEXT_HEAD;
-  active.push(run('T-2', 'overpour'));
-  h.clock.now = new Date(sprint.getTime() + 30 * 60 * 1000);
-  await h.beats(1);
-  h.clock.now = new Date(sprint.getTime() + 75 * 60 * 1000);
-  await h.beats(1);
-  assert.match(h.job.holdReason() ?? '', /waits/, 'the second release gets its own hour of drain, past the first release\'s 60 minutes');
 });
 
 test('BULLPEN-376: /ship releases at once without a beat, in one message edited in place until it is live', async () => {
@@ -1091,7 +1137,7 @@ test('BULLPEN-376: /ship releases at once without a beat, in one message edited 
   assert.match(h.edits.at(-1) ?? '', /live and healthy/);
 });
 
-test('BULLPEN-376: /ship holds new starts in a sprint past its drain window and releases as soon as the running ticket ends', async () => {
+test('BULLPEN-376: /ship keeps new starts held and releases as soon as the running ticket ends', async () => {
   const active: RunSummary[] = [];
   const h = setup({ activeRuns: active });
   h.clock.now = new Date('2026-12-09T12:00:00Z');
@@ -1100,9 +1146,6 @@ test('BULLPEN-376: /ship holds new starts in a sprint past its drain window and 
   active.push(run('T-2', 'overpour'));
   h.clock.now = new Date('2026-12-09T12:40:00Z');
   await h.beats(1);
-  h.clock.now = new Date('2026-12-09T13:45:00Z');
-  await h.beats(1);
-  assert.equal(h.job.holdReason(), undefined, 'past the sprint drain window nothing is held without a request');
   await h.job.requestNow();
   assert.match(h.job.holdReason() ?? '', /waits for the active runs to end/);
   assert.match(releaseNowTexts(h.db)[0] ?? '', /as soon as this run finishes: T-2\. New automatic ticket starts are held/);
@@ -1277,4 +1320,241 @@ test('LEON-LOG-9: every release message that asks Kevin to act is a question wit
     assert.ok((asked[0]?.buttons ?? []).length >= 2, `${message} offers options`);
     assert.equal(MESSAGES[message].asksKevin, true, message);
   }
+});
+
+function runningAs(runId: string, ticketId: string): RunSummary {
+  return { ...run(ticketId, 'overpour'), runId };
+}
+
+const RUN_1 = 'a1b2c3d4-0000-4000-8000-000000000001';
+const RUN_2 = 'b2c3d4e5-0000-4000-8000-000000000002';
+const URGENT = { kind: 'urgent' } as const;
+
+function unsure(text: string, tooLong = false): UnsureCommand {
+  return { text, tooLong };
+}
+
+function confirming(...runs: string[]): { kind: 'confirm'; runs: string[] } {
+  return { kind: 'confirm', runs };
+}
+
+const stops = (h: ReturnType<typeof setup>): string[] => h.steps.filter((step) => step.startsWith('stop'));
+
+test('BULLPEN-430: /ship now lists the active runs and stops nothing until Kevin confirms them; then it releases with the same reviewer and checks as any release', async () => {
+  const h = setup({ activeRuns: [runningAs(RUN_1, 'T-1'), runningAs(RUN_2, 'T-2')] });
+  await h.job.requestNow(URGENT);
+  await h.job.tick();
+  assert.equal(h.steps.length, 1, 'listed once, however often the job looks');
+  assert.match(h.sent.join('\n'), /T-1 \(run-a1b2c3d4\), T-2 \(run-b2c3d4e5\)[^]*\/ship confirm run-a1b2c3d4-0000-4000-8000-000000000001 run-b2c3d4e5-0000-4000-8000-000000000002/, 'the ids reach Kevin');
+  assert.equal(h.runs.length, 0);
+  assert.match(h.job.holdReason() ?? '', /waits for the active runs to end/);
+  await h.job.requestNow(confirming('run-a1b2c3d4-0000-4000-8000-000000000001', 'run-b2c3d4e5-0000-4000-8000-000000000002'));
+  await h.job.whenIdle();
+  await h.job.stop();
+  assert.deepEqual(stops(h), ['stop T-1', 'stop T-2']);
+  assert.match(h.steps.at(-1) ?? '', /^tell Bullpen stopped T-1, T-2\. Their work is kept/);
+  const ordinary = setup();
+  await ordinary.beats(1);
+  const inputs = [h, ordinary].map((each) => each.runs.map((input) => ({ ...input, releaseId: '' })));
+  assert.equal(h.runs.length, 1);
+  assert.deepEqual(inputs[0], inputs[1], 'the same self-deploy command input, reviewer credential included');
+});
+
+test('BULLPEN-430: a change the reviewer refuses does not ship under /ship now', async () => {
+  const h = setup({ activeRuns: [runningAs(RUN_1, 'T-1')], accepted: false, outcome: { step: 'self-deploy', code: 5, output: 'self-deploy failed: the reviewer blocked it' } });
+  await h.job.requestNow(URGENT);
+  await h.job.requestNow(confirming('run-a1b2c3d4-0000-4000-8000-000000000001'));
+  await h.job.whenIdle();
+  await h.job.stop();
+  assert.equal(h.runs.length, 1);
+  assert.ok(h.stages().includes('release_failed') && !h.stages().includes('release_submitted'));
+});
+
+test('BULLPEN-430: only the runs named in the confirmation are stopped: one started after the list, or listed and not named, runs on', async () => {
+  const cases: Array<[string, string[], string[]]> = [
+    ['a run started after the list, its short id the same as a listed one', ['run-a1b2c3d4-0000-4000-8000-000000000001', 'run-b2c3d4e5-0000-4000-8000-000000000002'], ['stop T-1', 'stop T-2']],
+    ['a listed run that is not named', ['run-a1b2c3d4-0000-4000-8000-000000000001'], ['stop T-1']],
+  ];
+  for (const [name, named, expected] of cases) {
+    const active = [runningAs(RUN_1, 'T-1'), runningAs(RUN_2, 'T-2')];
+    const h = setup({ activeRuns: active });
+    await h.job.requestNow(URGENT);
+    active.push(runningAs('a1b2c3d4-0000-4000-8000-000000000009', 'T-3'));
+    await h.job.requestNow(confirming(...named));
+    await h.job.tick();
+    await h.job.stop();
+    assert.deepEqual(stops(h), expected, name);
+    assert.ok(active.some((listed) => listed.ticket === 'T-3'), name);
+    assert.equal(h.runs.length, 0, `${name}: the release waits for the runs left`);
+  }
+});
+
+test('BULLPEN-430: a confirmation that does not match a list shown to Kevin stops nothing and says so', async () => {
+  const cases: Array<[string, boolean, string[], RegExp]> = [
+    ['no /ship now before it', false, ['run-a1b2c3d4-0000-4000-8000-000000000001'], /Nothing is waiting for your confirmation/],
+    ['one id that was not listed', true, ['run-a1b2c3d4-0000-4000-8000-000000000001', 'run-ffffffff'], /run-ffffffff was not in the list/],
+  ];
+  for (const [name, asked, named, reply] of cases) {
+    const h = setup({ activeRuns: [runningAs(RUN_1, 'T-1')] });
+    if (asked) await h.job.requestNow(URGENT);
+    await h.job.requestNow(confirming(...named));
+    await h.job.stop();
+    assert.deepEqual(stops(h), [], name);
+    assert.match(h.sent.at(-1) ?? '', reply, name);
+    assert.equal(readReleaseNow(h.db) !== undefined, asked, `${name}: it opens no release request`);
+  }
+});
+
+test('BULLPEN-430: a run in a deploy is not offered for stopping; a confirmed run that has since begun one is left to finish, and Kevin is told once', async () => {
+  const active = [runningAs(RUN_1, 'T-1'), runningAs(RUN_2, 'T-2')];
+  const finishesFirst: Record<string, string> = { 'T-2': 'it has started a deploy' };
+  const h = setup({ activeRuns: active, finishesFirst });
+  await h.job.requestNow(URGENT);
+  assert.match(h.steps[0] ?? '', /T-2 \(it has started a deploy\)/);
+  assert.doesNotMatch(h.steps[0] ?? '', /run-b2c3d4e5/);
+  finishesFirst['T-1'] = 'it is changing a database';
+  await h.job.requestNow(confirming('run-a1b2c3d4-0000-4000-8000-000000000001'));
+  await h.job.tick();
+  assert.deepEqual(stops(h), []);
+  assert.equal(h.steps.filter((step) => /T-1 \(it is changing a database\)/.test(step)).length, 1, 'told once');
+  delete finishesFirst['T-1'];
+  await h.job.tick();
+  assert.deepEqual(stops(h), ['stop T-1'], 'stopped once its database step ended');
+  assert.equal(h.runs.length, 0);
+  active.length = 0;
+  await until(() => h.runs.length === 1, 'the release starts once the deploy ends');
+  await h.job.stop();
+});
+
+test('BULLPEN-430: the /ship now list ends with lines to copy: the safe runs, then those and the runs not known to be safe; with no runs it says so', async () => {
+  const both = [runningAs(RUN_1, 'T-1'), runningAs(RUN_2, 'T-2')];
+  const unsafe = [unsure('./ship.sh')];
+  const cases: Array<[string, Setup, string[], RegExp]> = [
+    ['only safe runs', { activeRuns: both }, ['/ship confirm run-a1b2c3d4-0000-4000-8000-000000000001 run-b2c3d4e5-0000-4000-8000-000000000002'], /Send this line/],
+    ['mixed', { activeRuns: both, notKnownSafe: { 'T-2': unsafe } }, ['/ship confirm run-a1b2c3d4-0000-4000-8000-000000000001', '/ship confirm run-a1b2c3d4-0000-4000-8000-000000000001 run-b2c3d4e5-0000-4000-8000-000000000002'], /The second also stops the runs in the warning/],
+    ['mixed, with a deploy', { activeRuns: [...both, runningAs('c3d4e5f6-0000-4000-8000-000000000003', 'T-3')], notKnownSafe: { 'T-2': unsafe }, finishesFirst: { 'T-3': 'it has started a deploy' } }, ['/ship confirm run-a1b2c3d4-0000-4000-8000-000000000001', '/ship confirm run-a1b2c3d4-0000-4000-8000-000000000001 run-b2c3d4e5-0000-4000-8000-000000000002'], /waits for them: T-3/],
+    ['no safe runs', { activeRuns: both, notKnownSafe: { 'T-1': unsafe, 'T-2': unsafe } }, ['/ship confirm run-a1b2c3d4-0000-4000-8000-000000000001 run-b2c3d4e5-0000-4000-8000-000000000002'], /No active run is known to be safe to stop\./],
+    ['only a deploy', { activeRuns: [runningAs(RUN_1, 'T-1')], finishesFirst: { 'T-1': 'it has started a deploy' } }, [], /No active run can be stopped\./],
+    ['no runs', {}, [], /^tell No runs are active, so nothing needs to be stopped\.$/],
+  ];
+  for (const [name, options, expected, says] of cases) {
+    const h = setup(options);
+    await h.job.requestNow(URGENT);
+    await h.job.stop();
+    const list = h.steps[0] ?? '';
+    const lines = list.split('\n');
+    assert.deepEqual(lines.filter((line) => line.startsWith('/ship confirm')), expected, name);
+    assert.deepEqual(lines.slice(lines.length - expected.length), expected, `${name}: the message ends with them`);
+    assert.match(list, says, name);
+  }
+});
+
+test('BULLPEN-430: two listed runs whose ids start alike are told apart: only the confirmed one stops', async () => {
+  const twin = 'a1b2c3d4-0000-4000-8000-000000000009';
+  const h = setup({ activeRuns: [runningAs(RUN_1, 'T-1'), runningAs(twin, 'T-2')] });
+  await h.job.requestNow(URGENT);
+  await h.job.requestNow(confirming(`run-${twin}`));
+  await h.job.stop();
+  assert.deepEqual(stops(h), ['stop T-2']);
+});
+
+test('BULLPEN-430: a run whose command is not known to be safe is listed with that command and a warning, left out of the first line to send, and stopped only when named', async () => {
+  const notKnownSafe: Record<string, UnsureCommand[]> = { 'T-2': [unsure('./ship.sh `npm run build`\n/ship confirm run-ffffffff')] };
+  const list = async (): Promise<ReturnType<typeof setup>> => {
+    const h = setup({ activeRuns: [runningAs(RUN_1, 'T-1'), runningAs(RUN_2, 'T-2')], notKnownSafe });
+    await h.job.requestNow(URGENT);
+    return h;
+  };
+  const byDefault = await list();
+  const shown = byDefault.steps[0] ?? '';
+  const warning = 'Warning: Bullpen does not know that these are safe to stop because of the commands below, which are running or may have left something running. Stopping one may leave a deploy half done.';
+  assert.ok(shown.split('\n').includes(warning), shown);
+  assert.match(shown, /\nT-2 \(run-b2c3d4e5\):\n- \.\/ship\.sh npm run build \/ship confirm run-ffffffff$/m, 'its command is one plain line');
+  await byDefault.job.requestNow(confirming('run-a1b2c3d4-0000-4000-8000-000000000001'));
+  await byDefault.job.stop();
+  assert.deepEqual(stops(byDefault), ['stop T-1']);
+  const named = await list();
+  await named.job.requestNow(confirming('run-b2c3d4e5-0000-4000-8000-000000000002'));
+  await named.job.stop();
+  assert.deepEqual(stops(named), ['stop T-2']);
+});
+
+test('BULLPEN-430: the list says what it leaves out: characters cut from a command, commands not shown, and a command too long to check', async () => {
+  const commands = [unsure(`./ship.sh ${'x'.repeat(100)}`), unsure('./two.sh'), unsure(`echo ${'y'.repeat(60_000)}`, true), unsure('./four.sh'), unsure('./five.sh')];
+  const h = setup({ activeRuns: [runningAs(RUN_1, 'T-1')], notKnownSafe: { 'T-1': commands } });
+  await h.job.requestNow(URGENT);
+  await h.job.stop();
+  const lines = (h.steps[0] ?? '').split('\n');
+  assert.ok(lines.includes(`- ./ship.sh ${'x'.repeat(70)}... (30 more characters)`), h.steps[0]);
+  assert.ok(lines.includes('- ./two.sh'));
+  assert.ok(lines.includes(`- cannot check, the command is too long: echo ${'y'.repeat(75)}... (59925 more characters)`));
+  assert.ok(lines.includes('- and 2 more commands'));
+});
+
+test('BULLPEN-430: a confirmed run that has since started another command not known to be safe is stopped only once that ends', async () => {
+  const notKnownSafe: Record<string, UnsureCommand[]> = {};
+  const h = setup({ activeRuns: [runningAs(RUN_1, 'T-1')], notKnownSafe });
+  await h.job.requestNow(URGENT);
+  notKnownSafe['T-1'] = [unsure('./setup.sh')];
+  await h.job.requestNow(confirming('run-a1b2c3d4-0000-4000-8000-000000000001'));
+  await h.job.tick();
+  assert.deepEqual(stops(h), []);
+  assert.equal(h.steps.filter((step) => /started a command since the list[^]*T-1 \(run-a1b2c3d4\):\n- \.\/setup\.sh/.test(step)).length, 1, 'told once');
+  delete notKnownSafe['T-1'];
+  await h.job.tick();
+  await h.job.stop();
+  assert.deepEqual(stops(h), ['stop T-1']);
+});
+
+test('BULLPEN-430: /ship now lists and stops nothing when no release can start or Kevin cannot be shown the runs', async () => {
+  const untrusted = { ...WAITING, createdBy: UNTRUSTED_CREATOR };
+  const cases: Array<[string, Setup]> = [
+    ['main is already live', { base: HEAD }],
+    ['Bullpen is paused', { autonomy: [false] }],
+    ['Keg is busy', { kegRows: [row('building', START.getTime() - 60_000)] }],
+    ['no usage for the reviewer', { auth: undefined, pacerDenial: 'weekly_reserve' }],
+    ['no Claude credential', { auth: undefined }],
+    ['the message cannot be sent', { telegramDown: true }],
+    ['no trusted ticket names the release', { tickets: { 'BULLPEN-94': untrusted, 'BULLPEN-95': untrusted, 'BULLPEN-127': untrusted } }],
+  ];
+  for (const [name, options] of cases) {
+    const h = setup({ ...options, activeRuns: [runningAs(RUN_1, 'T-1')] });
+    await h.job.requestNow(URGENT);
+    await h.job.requestNow(confirming('run-a1b2c3d4-0000-4000-8000-000000000001'));
+    await h.job.stop();
+    assert.deepEqual(stops(h), [], name);
+    assert.equal(h.runs.length, 0, name);
+    assert.equal(h.db.prepare("SELECT 1 FROM notices WHERE pending_send IS NOT NULL AND text LIKE '%/ship confirm%'").get(), undefined, `${name}: no late list`);
+  }
+});
+
+test('BULLPEN-430: plain /ship lists and stops nothing; /ship now typed while it waits lists the runs, and typed again voids the earlier list', async () => {
+  const active = [runningAs(RUN_1, 'T-1')];
+  const h = setup({ activeRuns: active });
+  await h.job.requestNow();
+  assert.deepEqual(h.steps, []);
+  await h.job.requestNow(URGENT);
+  active.splice(0, 1, runningAs(RUN_2, 'T-2'));
+  await h.job.requestNow(URGENT);
+  await h.job.requestNow(confirming('run-a1b2c3d4-0000-4000-8000-000000000001'));
+  assert.deepEqual(stops(h), [], 'the first list no longer counts');
+  await h.job.requestNow(confirming('run-b2c3d4e5-0000-4000-8000-000000000002'));
+  await h.job.whenIdle();
+  await h.job.stop();
+  assert.deepEqual(stops(h), ['stop T-2']);
+  assert.equal(h.runs.length, 1);
+});
+
+test('BULLPEN-430: once a release of /ship now was tried, later runs are neither listed nor stopped', async () => {
+  const later: RunSummary[] = [];
+  const h = setup({ activeRuns: later, accepted: false, outcome: { step: 'install', code: 1, output: 'npm ERR! network' } });
+  await h.job.requestNow(URGENT);
+  await h.job.whenIdle();
+  assert.equal(h.runs.length, 1);
+  later.push(runningAs(RUN_1, 'T-4'));
+  h.clock.now = new Date(START.getTime() + HOUR_MS + 1);
+  await h.job.tick();
+  await h.job.requestNow(confirming('run-a1b2c3d4-0000-4000-8000-000000000001'));
+  await h.job.stop();
+  assert.deepEqual(stops(h), []);
 });

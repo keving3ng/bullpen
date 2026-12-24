@@ -4,6 +4,7 @@ import { START_TEXT_CHANGED_OUTCOME } from '../ticket-starts.js';
 import { ticketFingerprint } from '../triage/approval.js';
 import assert from 'node:assert/strict';
 import { readDocsCheckBase, writeDocsCheckBase } from '../store/docs-check.js';
+import { clearLiveOverride, writeLiveOverride } from '../store/live-overrides.js';
 import { MUTED_PUSH_STAGE, mutePushes } from '../store/push-mutes.js';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
@@ -195,6 +196,9 @@ interface FakeOptions {
   onTicketStateRead?: (read: number) => unknown;
   /** BULLPEN-140: the audit writes (record_dispatch, record_delivery) are refused. */
   auditFails?: boolean;
+  onDispatchAudit?: () => void;
+  onLiveCheck?: () => void;
+  runReports?: unknown[];
   /** The claim gets Workbench's 409 project_paused. */
   claimPaused?: boolean;
   heartbeatMs?: number;
@@ -810,6 +814,7 @@ function makeHarness(options: FakeOptions): Harness {
     async recordDispatch(ticket, record) {
       if (options.auditFails === true) throw new WorkbenchError('audit down', 503);
       auditCalls.push({ kind: 'dispatch', ticket, record });
+      options.onDispatchAudit?.();
     },
     async recordDelivery(ticket, claimToken, record) {
       if (options.auditFails === true) throw new WorkbenchError('audit down', 503);
@@ -820,6 +825,7 @@ function makeHarness(options: FakeOptions): Harness {
     captureBefore: async () => undefined,
     verify: async (input) => {
       liveChecks.push(input);
+      options.onLiveCheck?.();
       return options.liveCheck ?? { kind: 'pass', note: 'Independent live check: passed.' };
     },
     discard: () => undefined,
@@ -841,6 +847,7 @@ function makeHarness(options: FakeOptions): Harness {
     config,
     workbench: options.recordVersions === true ? (agent: string) => recordingOwnVersions(fakeWb(agent), db, () => new Date()) : fakeWb,
     audit: () => audit,
+    ...(options.runReports === undefined ? {} : { runReport: () => ({ report: async (report) => { options.runReports?.push(report); } }) }),
     usageRows: createUsageRowSink({ db, poster: undefined }),
     getSecret: async (name: SecretName) => {
       const reads = (secretReads.get(name) ?? 0) + 1;
@@ -2548,6 +2555,21 @@ test('in-flight API-credit runs count their reservation toward the cap, P2 and P
   assert.equal(third.ok, true);
   await h.sup.whenIdle(third.runId ?? '');
   assert.equal(budgetArg(h.spawns.at(-1)), '7.5');
+});
+
+test('BULLPEN-428: a live run limit applies to the next dispatch, on the API credit too', async () => {
+  const now = new Date('2026-12-15T17:00:00Z');
+  const h = makeHarness({ fixture: 'stream-overflow-ok.jsonl', result: DONE_RESULT, pacer: () => recordingPacer(PAUSED).pacer, now, delayMs: 300, runLimits: { daytime: 1, sprint: 1 }, failoverCaps: { apiCreditMonthlyUsd: 90, openrouterMonthlyUsd: 0 } });
+  const start = (project: string, ticket: string) => h.sup.dispatch({ project, ticket, directiveId: 0, ...QUEUE_DISPATCH });
+  const first = await start('overpour', 'POUR-1');
+  assert.equal(first.ok, true);
+  assert.equal(await h.sup.apiCreditReady(2), false);
+  assert.equal((await start('second', 'POUR-2')).ok, false);
+  writeLiveOverride(h.db, 'run_limit', { value: 2, setBy: 'kevin', setAt: now });
+  assert.equal(await h.sup.apiCreditReady(2), true);
+  const second = await start('second', 'POUR-2');
+  assert.equal(second.ok, true);
+  for (const result of [first, second]) await h.sup.whenIdle(result.runId ?? '');
 });
 
 test('BULLPEN-159: OpenRouter only for a Kevin-named start with its switch on and the API credit unavailable', async () => {
@@ -4491,6 +4513,47 @@ test('BULLPEN-191: while a release waits, automatic starts are refused with the 
   assert.equal(late.spawns.length, 0);
 });
 
+test('BULLPEN-426: a waiting release refuses queue, approved and self-start-window starts, and the same start goes once the hold lifts; Kevin\'s "Start now" is not held', async () => {
+  const approvedFingerprint = ticketFingerprint(await makeHarness(PROTECTED_RUN).sup['deps'].workbench('probe').getTicket(TICKET_ID));
+  const cases: Array<[string, Partial<Parameters<Harness['sup']['dispatch']>[0]>, boolean]> = [
+    ['Ready queue: a beat, a run end or a retry', {}, true],
+    ['approved in keg-stamper', { approvedFingerprint }, true],
+    ['self-start window', { approvedFingerprint, selfStartWindow: true }, true],
+    ['triage question answered "Start now"', { approvedFingerprint, autonomous: false }, false],
+  ];
+  for (const [path, fields, held] of cases) {
+    let hold: string | undefined = 'a Bullpen release of aaaaaaaaaaaa waits for the active runs to end';
+    const project = fields.approvedFingerprint === undefined ? { fixture: 'stream-ok.jsonl', result: DONE_RESULT } : PROTECTED_RUN;
+    const h = makeHarness({ ...project, releaseHold: () => hold });
+    const request = { project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH, ...fields };
+    const during = await h.sup.dispatch(request);
+    assert.equal(during.ok ? 'started' : during.reason, held ? 'release_waiting' : 'started', path);
+    hold = undefined;
+    const started = held ? await h.sup.dispatch(request) : during;
+    assert.equal(started.ok, true, `${path}: starts without the hold`);
+    await h.sup.whenIdle(started.ok ? (started.runId ?? '') : '');
+  }
+});
+
+test('BULLPEN-429: a pause holds automatic starts and says so, Kevin\'s own start still goes, and resume lifts it; a pause set during a dispatch holds it too', async () => {
+  const pause = { value: 1, setBy: 'kevin', setAt: new Date('2026-12-15T17:00:00Z') };
+  const automatic = { project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH, autonomous: true };
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
+  writeLiveOverride(h.db, 'starts_paused', pause);
+  assert.deepEqual(await h.sup.dispatch(automatic), { ok: false, reason: 'starts_paused' });
+  assert.equal(h.wbCalls.length, 0, 'nothing is claimed');
+  assert.equal(h.events().find((event) => event.kind === 'refused')?.payload['reason'], 'starts_paused');
+  await dispatchAndWait(h, false);
+  assert.equal(h.spawns.length, 1, "Kevin's own start is not held");
+  clearLiveOverride(h.db, 'starts_paused');
+  await dispatchAndWait(h);
+  assert.equal(h.spawns.length, 2, 'resume lifts the pause');
+
+  const late = makeHarness({ ...MINT_PATH, duringMint: (db) => writeLiveOverride(db, 'starts_paused', pause) });
+  const refused = await late.sup.dispatch(automatic);
+  assert.deepEqual([refused.ok ? 'started' : refused.reason, late.spawns.length], ['starts_paused', 0]);
+});
+
 test('BULLPEN-289: a deploy blocked on Keg\'s open change request pauses the project\'s automatic starts with one notice; Kevin\'s own start still goes', async () => {
   const notices: Notice[] = [];
   const result = { status: 'blocked', summary: 's', evidence: {}, blocker_reason: 'deploy refused', deploy_failure: { code: 'configuration_change_required', request: 'INFRA-221' } };
@@ -4546,6 +4609,104 @@ test('BULLPEN-73: a done run never saves a branch (its work is pushed)', async (
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, gitResult: (args) => (args[0] === 'rev-list' ? { code: 0, stdout: '3\n' } : undefined) });
   await dispatchAndWait(h);
   assert.equal(h.gitCalls.some((call) => call.args[0] === 'rev-list'), false);
+});
+
+test('BULLPEN-430: a run stopped for /ship now keeps its commits on a branch, its ticket goes back to Ready with a note, and it is not a failure', async () => {
+  const runReports: unknown[] = [];
+  const h = makeHarness({
+    delayMs: 5_000, runReports,
+    gitResult: (args) => {
+      if (args[0] === 'rev-list') return { code: 0, stdout: '2\n' };
+      if (args[0] !== 'rev-parse') return undefined;
+      if (args[3] === `refs/heads/bullpen/${TICKET_ID}`) return { code: 0, stdout: 'c0ffee1234\n' };
+      return args[3]?.startsWith('refs/heads/bullpen-saved/') === true ? { code: 1, stdout: '' } : undefined;
+    },
+  });
+  const runId = await dispatchRunning(h);
+  assert.deepEqual(h.sup.releaseStopCandidates(), [{ runId, ticket: TICKET_ID, finishesFirst: undefined, notKnownSafe: [] }]);
+  assert.equal(h.sup.stopForRelease(runId, []), true);
+  assert.deepEqual(h.sup.releaseStopCandidates(), [], 'a run that is ending is not offered again');
+  await h.sup.whenIdle(runId);
+  const branch = `bullpen-saved/${TICKET_ID}-${runId}`;
+  const saved = h.gitCalls.findIndex((call) => call.args[0] === 'branch' && call.args[1] === branch);
+  const removed = h.gitCalls.findIndex((call) => call.args[0] === 'worktree' && call.args[1] === 'remove');
+  assert.ok(saved >= 0 && saved < removed, 'the commits are kept before the worktree goes');
+  const release = h.wbCalls.find((call) => call.method === 'release');
+  assert.match(String(release?.args[2]), /urgent Bullpen release \(\/ship now\).*returned the ticket to Ready\. The run did not fail\./);
+  assert.ok(String(release?.args[2]).includes(branch), 'the note names the branch');
+  assert.equal(release?.args[3], undefined, 'no blocker: back to Ready');
+  assert.equal(h.wbCalls.some((call) => call.method === 'updateTicket'), false);
+  assert.deepEqual([h.runRow(runId)?.['status'], h.runRow(runId)?.['outcome']], ['released', 'stopped_for_release']);
+  assert.equal(h.events().some((event) => event.kind === 'blocked' || event.kind === 'error'), false);
+  assert.deepEqual(runReports, [], 'not reported to Workbench as failed');
+});
+
+function withPackageJson(content: string): FakeOptions {
+  return {
+    onGit: async (args) => {
+      const workDir = args[4];
+      if (args[0] !== 'worktree' || args[2] !== '-B' || workDir === undefined) return;
+      mkdirSync(workDir, { recursive: true });
+      writeFileSync(join(workDir, 'package.json'), content);
+    },
+  };
+}
+
+test('BULLPEN-430: a run in a deploy, a push or a database change, or with its work finished, is not stopped, also once the database command has returned', async () => {
+  const cases: Array<[string, FakeOptions, RegExp | undefined]> = [
+    ['the project deploy command', { echo: 'npm run homelab:deploy' }, /started a deploy/],
+    ['another deploy command', { echo: 'cd app && npx wrangler deploy' }, /started a deploy/],
+    ['a push to main', { echo: 'git push origin HEAD:main' }, /pushing/],
+    ['a push in PR mode', { overpourDelivery: 'pr', fixture: 'stream-read-done.jsonl', echo: 'git push origin work' }, /pushing/],
+    ['a migration', { echo: 'psql -f up.sql' }, /database/],
+    ['a migration that outran its time limit', { fixture: 'stream-database-backgrounded.jsonl' }, /database/],
+    ['the result is out', { fixture: 'stream-usage.jsonl', result: DONE_RESULT }, /being delivered/],
+    ['a migration whose command returned', { fixture: 'stream-database-done.jsonl' }, /database/],
+    ['the repo\'s own tests', { echo: 'npm test', ...withPackageJson('{"scripts":{"test":"node --test"}}') }, undefined],
+  ];
+  for (const [name, options, reason] of cases) {
+    const h = options.overpourDelivery === 'pr' ? prHarness({ delayMs: 700, ...options }) : makeHarness({ delayMs: 700, ...options });
+    const runId = await dispatchRunning(h);
+    await waitFor(() => h.events().some((event) => event.kind === 'tool_use' || event.kind === 'usage'));
+    await waitFor(() => {
+      const [candidate] = h.sup.releaseStopCandidates();
+      return candidate !== undefined && (reason === undefined ? candidate.finishesFirst === undefined : reason.test(candidate.finishesFirst ?? ''));
+    });
+    assert.equal(h.sup.stopForRelease(runId, []), reason === undefined, name);
+    await h.sup.whenIdle(runId);
+    assert.equal(h.runRow(runId)?.['outcome'] === 'stopped_for_release', reason === undefined, name);
+  }
+});
+
+test('BULLPEN-430: a run whose command is not known to be safe is stopped only for that very command', async () => {
+  const command = { text: './ship.sh npm run build', tooLong: false };
+  const h = makeHarness({ delayMs: 5_000, echo: command.text });
+  const runId = await dispatchRunning(h);
+  await waitFor(() => h.sup.releaseStopCandidates()[0]?.notKnownSafe.some((running) => running.text === command.text) === true);
+  assert.equal(h.sup.stopForRelease(runId, []), false);
+  assert.equal(h.sup.stopForRelease(runId, [{ text: './setup.sh', tooLong: false }]), false);
+  assert.equal(h.sup.stopForRelease(runId, [command]), true);
+  await h.sup.whenIdle(runId);
+  assert.equal(h.runRow(runId)?.['outcome'], 'stopped_for_release');
+});
+
+test('BULLPEN-430: a run whose finished work Bullpen is still delivering is not stopped, and its ticket is done', async () => {
+  const stops: boolean[] = [];
+  const h: Harness = makeHarness({
+    fixture: 'stream-read-done.jsonl', result: DONE_RESULT,
+    onLiveCheck: () => { stops.push(h.sup.stopForRelease(h.sup.activeRuns()[0]?.runId ?? '', [])); },
+  });
+  const runId = await dispatchAndWait(h);
+  assert.deepEqual(stops, [false]);
+  assert.equal(h.runRow(runId)?.['outcome'], 'done');
+});
+
+test('BULLPEN-430: a run stopped just before its coordinator starts does not run on', async () => {
+  const h: Harness = makeHarness({ delayMs: 20_000, onDispatchAudit: () => { h.sup.stopForRelease(h.sup.activeRuns()[0]?.runId ?? '', []); } });
+  const began = Date.now();
+  const runId = await dispatchAndWait(h);
+  assert.equal(h.runRow(runId)?.['outcome'], 'stopped_for_release');
+  assert.ok(Date.now() - began < 15_000, 'the coordinator was ended at once');
 });
 
 test('BULLPEN-73: leftover work dirs are those of configured projects that no run uses; cleanup removes them', async () => {

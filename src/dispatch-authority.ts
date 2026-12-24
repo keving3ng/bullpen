@@ -6,6 +6,7 @@ import type { ProjectConfig } from './config.js';
 import { creatorNameBelievable } from './creator-auth.js';
 import type { AuthCutover } from './creator-auth.js';
 import { getTicketDirective } from './directives.js';
+import { RELEASE_STOP_OUTCOME } from './run-outcomes.js';
 import { ownVersion } from './store/ticket-versions.js';
 import { fenceUntrusted } from './untrusted.js';
 
@@ -131,10 +132,13 @@ export const CLAIM_UNREACHABLE_OUTCOME = 'claim_unreachable';
 /** Run outcomes that never started work on the ticket, so they never count toward the autonomous cap (BULLPEN-54). */
 export const UNSTARTED_RUN_OUTCOMES = ['claim_failed', CLAIM_UNREACHABLE_OUTCOME, 'setup_failed'] as const;
 
+const UNCOUNTED_RUN_OUTCOMES: readonly string[] = [...UNSTARTED_RUN_OUTCOMES, RELEASE_STOP_OUTCOME];
+
 /**
  * True once the ticket has had AUTO_DISPATCH_CAP autonomous dispatches (`dispatch` events with `payload.auto`) in
  * the last 24 h that count (BULLPEN-54):
- * - a dispatch whose run ended claim_failed or setup_failed never started work, so it never counts;
+ * - a dispatch whose run ended claim_failed or setup_failed never started work, so it never counts, nor does
+ *   a run that Kevin's /ship now stopped;
  * - the count starts again when someone other than Bullpen changed the ticket: its Workbench version is past the
  *   highest one Bullpen's own writes left it at (store/ticket-versions.ts). Seen at a dispatch, that dispatch is
  *   marked `reset` and only it and later ones count; seen now (`version`), nothing counts yet.
@@ -148,10 +152,10 @@ export function isAutoDispatchCapped(db: DatabaseSync, ticket: string, now: Date
   const row = db
     .prepare(`SELECT COUNT(*) AS n FROM events d LEFT JOIN runs r ON r.id = json_extract(d.payload, '$.runId')
       WHERE d.kind = 'dispatch' AND d.ticket = ? AND d.ts >= ? AND json_extract(d.payload, '$.auto') = 1
-        AND COALESCE(r.outcome, '') NOT IN (${UNSTARTED_RUN_OUTCOMES.map(() => '?').join(', ')})
+        AND COALESCE(r.outcome, '') NOT IN (${UNCOUNTED_RUN_OUTCOMES.map(() => '?').join(', ')})
         AND d.id >= (SELECT COALESCE(MAX(id), 0) FROM events WHERE kind = 'dispatch' AND ticket = ? AND ts >= ?
           AND json_extract(payload, '$.reset') = 1)`)
-    .get(ticket, since, ...UNSTARTED_RUN_OUTCOMES, ticket, since);
+    .get(ticket, since, ...UNCOUNTED_RUN_OUTCOMES, ticket, since);
   return Number(row?.['n'] ?? 0) >= AUTO_DISPATCH_CAP;
 }
 

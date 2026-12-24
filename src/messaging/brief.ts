@@ -23,6 +23,7 @@ import { mutedPushCounts } from '../store/push-mutes.js';
 import { latestReadings, readingsFromRateLimitInfo } from '../usage/readings.js';
 import { withDailyPace } from '../usage/daily-pace.js';
 import type { WindowReading } from '../usage/readings.js';
+import { isSprintNow } from '../usage/live-limits.js';
 import { isWeeklyPaceTight, weeklyPaceLine } from '../usage/weekly-pace.js';
 import type { Notice, NoticeButton, Notifier, NotifyResult, TicketHeading } from './notifier.js';
 import { latestReport, recordReport } from '../store/report-details.js';
@@ -408,8 +409,9 @@ function readingFor(readings: WindowReading[], window: WindowReading['window']):
 }
 
 /** The pace is news only when it holds work back. */
-function weeklyPaceNews(readings: WindowReading[], now: Date): string | undefined {
-  const line = isWeeklyPaceTight(readings, now) ? weeklyPaceLine(readings, now) : undefined;
+function weeklyPaceNews({ db, readings, now }: BriefInput): string | undefined {
+  const sprint = isSprintNow(db, now);
+  const line = isWeeklyPaceTight(readings, now, sprint) ? weeklyPaceLine(readings, now, sprint) : undefined;
   return line === undefined ? undefined : bullet(line);
 }
 
@@ -638,7 +640,7 @@ export function briefDetail(input: BriefInput): string {
     ...fyiSection([
       selfDeployTrouble(input.selfDeploys ?? []),
       highUsageLine(input.readings, input.tz),
-      weeklyPaceNews(input.readings, input.now),
+      weeklyPaceNews(input),
       input.learnedLine === undefined ? undefined : bullet(flatten(input.learnedLine, MAX_AUDIT_LINE_LENGTH)),
       input.failoverLine === undefined ? undefined : bullet(input.failoverLine),
       triageStuckLine(input.db, input.now),
@@ -787,7 +789,7 @@ export function buildBrief(input: BriefInput): string {
   const base = briefBase(input);
   const alerts = new Set(input.held.map((notice) => notice.text)).size;
   const triage = latestStuckCount(input.db, input.now);
-  const usageTight = highUsageLine(input.readings, input.tz) !== undefined || weeklyPaceNews(input.readings, input.now) !== undefined;
+  const usageTight = highUsageLine(input.readings, input.tz) !== undefined || weeklyPaceNews(input) !== undefined;
   const picture = bigPicture({
     name: 'Morning brief',
     period: 'day',

@@ -1,0 +1,2 @@
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_db","name":"Bash","input":{"command":"npm run migrate"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu_db","content":"Command was moved to the background (ID: bash_1) after running for 120s. Output is being written to: /tmp/x"}]}}

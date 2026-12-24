@@ -1,0 +1,2 @@
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_read","name":"Bash","input":{"command":"cat README.md"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu_read","content":"ok"}]}}
