@@ -62,7 +62,8 @@ function weeklyPaceStatus(db: DatabaseSync, now: Date, tz: string): string {
   return isWeeklyPaceTight(readings, now, false, weeklyRunCost) ? ' The weekly pace holds back P2 and P3 starts now, whatever the run limit.' : '';
 }
 
-function statusReply(db: DatabaseSync, deps: LiveOverrideCommandDeps): string {
+/** BULLPEN-428: sprint mode, the run limit and the start pause now, with who set each; the web Usage tab shows it read-only. */
+export function liveOverrideStatus(db: DatabaseSync, deps: LiveOverrideCommandDeps): string {
   const now = deps.now();
   const sprint = `Sprint mode is ${onOff(isSprintNow(db, now))} (${origin(readLiveOverride(db, 'sprint'), deps.tz)}).`;
   const runLimit = `Run limit is ${currentRunCeiling(db, now, deps.limits)} (${origin(readLiveOverride(db, 'run_limit'), deps.tz)}).`;
@@ -134,7 +135,7 @@ export function handleLiveOverrideCommand(db: DatabaseSync, redactor: Redactor, 
   const starts = STARTS_PATTERN.exec(text);
   if (starts !== null) {
     setStartsPaused(db, redactor, starts[1] === 'pause', deps.now());
-    return statusReply(db, deps);
+    return liveOverrideStatus(db, deps);
   }
   const sprint = SPRINT_PATTERN.exec(text);
   const runLimit = RUN_LIMIT_PATTERN.exec(text);
@@ -147,5 +148,5 @@ export function handleLiveOverrideCommand(db: DatabaseSync, redactor: Redactor, 
     if (limit === undefined) return RUN_LIMIT_REFUSAL;
     setRunLimit(db, redactor, limit, deps);
   }
-  return statusReply(db, deps);
+  return liveOverrideStatus(db, deps);
 }

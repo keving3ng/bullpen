@@ -13,6 +13,7 @@ import { createKegPrototypesClient } from './clients/keg-prototypes.js';
 import { createWorkbenchProjectSaver } from './clients/workbench-projects.js';
 import { runPrototypeSync, syncPrototypes } from './prototypes/sync.js';
 import { readBotkitToken } from './web/botkit-token.js';
+import { liveOverrideStatus } from './live-override-command.js';
 import type { Server } from 'node:http';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
@@ -1208,6 +1209,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     activeRuns: () => supervisor.activeRuns(),
     usage: () => pacer.status(),
     apiCredit: () => tierSpend(db, config.failoverCaps, 'anthropic', now(), config.tz),
+    liveSettings: () => liveOverrideStatus(db, { limits: config.runLimits, tz: config.tz, now }),
     // The services the heartbeat checks: one health key per project with a health_url.
     serviceKeys: [...healthUrlByService.keys()],
     tz: config.tz,

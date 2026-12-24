@@ -9,6 +9,8 @@ import { openDatabase } from '../store/db.js';
 import { appendEvent } from '../store/events.js';
 import { insertJob } from '../store/jobs.js';
 import { upsertHold } from '../store/holds.js';
+import { writeLiveOverride } from '../store/live-overrides.js';
+import { liveOverrideStatus } from '../live-override-command.js';
 import { Redactor } from '../store/redact.js';
 import { recordWriteup } from '../store/writeups.js';
 import type { UsageStatus } from '../usage/pacer.js';
@@ -43,6 +45,7 @@ function apiDeps(db: DatabaseSync, redactor: Redactor, now: () => Date, usage: U
     now,
     activeRuns: () => [{ runId: 'run-active', project: 'alpha', ticket: 'ALPHA-1', directiveId: 0, status: 'running', startedAt: new Date(NOW_MS - 12 * 60_000).toISOString() }],
     usage: () => usage, apiCredit,
+    liveSettings: () => liveOverrideStatus(db, { limits: { daytime: 2, sprint: 4 }, tz: 'America/Toronto', now }),
     serviceKeys: ['alpha-svc', 'beta-svc', 'gamma-svc'],
     tz: 'America/Toronto',
     history: () => ({ generated_at: NOW.toISOString(), time_zone: 'UTC', days: [], weeks: [], flow: flowOf([], new Set(), new Date(NOW_MS)) }),
@@ -382,11 +385,17 @@ test('usage and holds come from the pacer status and active holds', async () => 
     // BULLPEN-171 (review): the credit scans a month of events, so the polled overview never reads it.
     await getJson(h, '/api/overview');
     assert.equal(h.creditReads(), 0);
-    assert.deepEqual((await getJson(h, '/api/usage')).body, { band: 'daytime', windows: [], telemetry: { state: 'normal', detail: '' }, apiCredit: API_CREDIT, claudeUsage: [] });
+    const usage = (await getJson(h, '/api/usage')).body as Record<string, unknown>;
+    // BULLPEN-428: the Usage tab shows Kevin's live sprint and run limit settings and who set them.
+    const { liveSettings, ...rest } = usage;
+    assert.match(String(liveSettings), /^Sprint mode is on \(set by kevin \d{4}-\d{2}-\d{2} .+\)\. Run limit is 7 \(set by kevin .+\)\. Automatic starts are running\./);
+    assert.deepEqual(rest, { band: 'daytime', windows: [], telemetry: { state: 'normal', detail: '' }, apiCredit: API_CREDIT, claudeUsage: [] });
     const holds = (await getJson(h, '/api/holds')).body as { ticket: string }[];
     assert.deepEqual(holds.map((hold) => hold.ticket), ['ALPHA-5']);
   }, (db) => {
     upsertHold(db, { ticket: 'ALPHA-5', reason: 'wait', setBy: 'kevin', setAt: NOW.toISOString(), untilIso: undefined });
+    writeLiveOverride(db, 'sprint', { value: 1, setBy: 'kevin', setAt: NOW });
+    writeLiveOverride(db, 'run_limit', { value: 7, setBy: 'kevin', setAt: NOW });
     upsertHold(db, { ticket: 'ALPHA-6', reason: 'old', setBy: 'leon', setAt: NOW.toISOString(), untilIso: '2026-01-01T00:00:00Z' });
   });
 });

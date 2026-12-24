@@ -1084,6 +1084,8 @@ otherwise the reason is `daytime_reserve`.
   `starts_paused`, at the same check as a waiting release's hold); `/resume` lifts it. Kevin's own starts, running tickets
   and releases still go, unlike `/revoke 0`, which stops releases too. It is stored and logged like the live overrides,
   survives a restart and has no end time; `/sprint` and `/runlimit` alone show whether automatic starts are paused.
+- **Live settings on the web (BULLPEN-428):** the Usage tab (`/api/usage` field `liveSettings`) shows the same status
+  line as `/sprint`, read-only. The page cannot change it; only Kevin's Telegram commands do.
 - **Predicted run cost:** the median `runs.usage_delta` of the last 10 runs that recorded one,
   or 0.10 when none has. `usage_delta` is the run's last five-hour reading minus its first.
   It is NULL when the run reported none, or when the delta is negative because the window

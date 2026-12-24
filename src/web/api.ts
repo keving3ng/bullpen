@@ -57,6 +57,8 @@ export interface ApiDeps {
   usage(): UsageStatus;
   /** BULLPEN-171: the API credit's current monthly window, its spend in it and its cap. Scans a month of events, so only /api/usage asks. */
   apiCredit(): TierSpend;
+  /** BULLPEN-428: Kevin's live sprint, run limit and start pause settings in plain words, shown read-only on the Usage tab. */
+  liveSettings(): string;
   /** Health keys of the configured services (`healthServiceKey` per project), in config order. */
   serviceKeys: string[];
   /** The time zone times are shown in on the front page (Toronto). */
@@ -265,7 +267,7 @@ const ROUTES = new Map<string, ApiRoute>([
   ['/api/directives', directivesRoute],
   ['/api/jobs', jobsRoute],
   // BULLPEN-219: Claude usage per ticket over the last week, with no-ticket work as `unattributed` and estimated dollars.
-  ['/api/usage', (_query, deps) => ok({ ...deps.usage(), apiCredit: deps.apiCredit(), claudeUsage: usageByTicket(deps.db, deps.now(), CLAUDE_USAGE_DAYS) })],
+  ['/api/usage', (_query, deps) => ok({ ...deps.usage(), liveSettings: deps.liveSettings(), apiCredit: deps.apiCredit(), claudeUsage: usageByTicket(deps.db, deps.now(), CLAUDE_USAGE_DAYS) })],
   ['/api/services', (_query, deps) => ok(servicesView(deps.db, deps.serviceKeys))],
   ['/api/holds', holdsRoute],
   ['/api/chat', chatRoute],

@@ -54,6 +54,13 @@ function apiCreditLines(data: JsonRecord): HTMLElement[] {
   return [el('p', { text: `API credit: $${spent.toFixed(2)} of $${cap.toFixed(2)}, ${stringField(window, 'from')} to ${stringField(window, 'to')}` })];
 }
 
+/** BULLPEN-428: Kevin's live sprint and run limit settings, read-only here: only his Telegram commands change them. */
+function liveSettingsLines(data: JsonRecord): HTMLElement[] {
+  const settings = stringField(data, 'liveSettings');
+  if (settings === '') return [];
+  return [el('p', { className: 'live-settings', text: settings }), el('p', { className: 'muted', text: 'Change these from Telegram with /sprint, /runlimit, /pause or /resume.' })];
+}
+
 /** The Usage tab: the pacer's band, pause and latest window readings. */
 export function renderUsage(data: unknown): HTMLElement {
   if (!isRecord(data)) return emptyNote('No usage data.');
@@ -67,6 +74,7 @@ export function renderUsage(data: unknown): HTMLElement {
   ]);
   return el('div', {}, [
     el('p', { text: `Band: ${stringField(data, 'band')}` }),
+    ...liveSettingsLines(data),
     pauseLine(numberField(data, 'pausedUntil'), stringField(data, 'pauseReason')),
     ...apiCreditLines(data),
     section('Windows', windows.length === 0 ? emptyNote('No readings yet.') : renderTable(WINDOW_HEADERS, windows)),

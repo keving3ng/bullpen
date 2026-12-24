@@ -59,6 +59,9 @@ test('BULLPEN-171: the usage tab shows the API credit spend over its window', ()
   const apiCredit = { window: { key: '2026-12', from: '2026-12-18', to: '2027-01-17' }, spentUsd: 12.5, capUsd: 100 };
   const node = asFake(renderUsage({ band: 'daytime', windows: [], apiCredit }));
   assert.ok(node.textContent.includes('API credit: $12.50 of $100.00, 2026-12-18 to 2027-01-17'), node.textContent);
+  // BULLPEN-428: the live sprint and run limit settings show read-only, with where to change them.
+  const live = asFake(renderUsage({ band: 'daytime', windows: [], liveSettings: 'Sprint mode is on (set by kevin 2026-12-24 1:00 PM).' })).textContent;
+  for (const shown of ['Sprint mode is on (set by kevin', 'from Telegram with /sprint, /runlimit']) assert.ok(live.includes(shown), live);
   // BULLPEN-219: no-ticket work shows as its own bucket, and every dollar figure says it is an estimate.
   // An unmeasured row is said to be left out, never shown as a zero.
   const claudeUsage = [{ ticket: 'unattributed', sessions: 3, inputTokens: 1200, outputTokens: 40, cacheReadTokens: 0, cacheWriteTokens: 0, estimatedCostUsd: 1.5, unmeasuredRows: 2 }];
