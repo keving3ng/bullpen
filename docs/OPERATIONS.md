@@ -1097,11 +1097,13 @@ otherwise the reason is `daytime_reserve`.
     This keeps room for Kevin's own use.
   A weekly reading with no reset time uses the last known reset while that reset is still in the future. With no
   known reset, it keeps a fixed 0.80 ceiling.
-  `retryAt` is the next local day, or the time the reserve line admits the run, and never later than the reset.
+  `retryAt` is 24 hours after the reading that set the day's level (at least an hour from now), or the time the reserve
+  line admits the run if that is later, and never later than the reset.
   Releases skip the weekly pace (`skipWeeklyPace`), so the daily cap does not hold them back.
 
-- **Usage sprint (BULLPEN-81):** from 2026-12-08 01:00 to 2026-12-11 00:00 Toronto the reserve per day is
-  zero, so P1 to P3 start up to 95% of the week. It ends by itself. Every other limit still applies.
+- **Usage sprint (BULLPEN-81):** from 2026-12-08 01:00 to 2026-12-11 00:00 Toronto sprint mode lifts
+  both weekly limits, the daily cap and the reserve line, so P1 to P3 start up to 98% of the week. It ends by itself.
+  The run limit still applies: `BULLPEN_SPRINT_MAX_RUNS`, or Kevin's `/runlimit`.
 - **Hard ceiling:** nothing starts when use plus run cost would pass 0.98 on the weekly or five-hour
   window, P0 and Kevin's override included.
 - **Sprint, Dec 8 to Dec 11 Toronto (BULLPEN-81; the Dec 22 to Dec 25 window was ended on 24 Dec 2026, Kevin's decision):** each five-hour block is used to the
