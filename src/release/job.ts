@@ -42,7 +42,7 @@ import { BLOCKED_TICKETS_PREFIX, EXIT_CHANGE_REFUSED, EXIT_KEG_BUSY, KEG_BUSY_CO
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import { KegError } from '../clients/keg.js';
 import type { PacerDecision } from '../usage/pacer.js';
-import { isSprint } from '../usage/weekly-pace.js';
+import { isSprintNow } from '../usage/live-limits.js';
 import { notesLines, plainProblem, RELEASE_PLAIN_ENV, UNWRITTEN_SENTENCE } from '../selfdeploy/plain-notes.js';
 import type { ReleaseNotes, ReleaseTicketInput } from '../selfdeploy/plain-notes.js';
 import { ticketSummary } from '../store/ticket-summaries.js';
@@ -636,7 +636,7 @@ export class ReleaseJob {
    * SPRINT_DRAIN_MS, then lets starts through until SPRINT_DRAIN_GAP_MS has passed since that drain began.
    */
   private updateHold(now: Date): boolean {
-    if (!isSprint(now)) return true;
+    if (!isSprintNow(this.deps.db, now)) return true;
     // BULLPEN-378: a wait with no running ticket goes out at once; it starts no drain window.
     if (this.deps.supervisor.activeRuns().length === 0) return false;
     const nowMs = now.getTime();

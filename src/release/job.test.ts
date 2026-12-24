@@ -12,6 +12,7 @@ import type { MessageId } from '../messaging/message-catalog.js';
 import { createNotifier } from '../messaging/notifier.js';
 import type { Notice } from '../messaging/notifier.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
+import { writeLiveOverride } from '../store/live-overrides.js';
 import { openDatabase } from '../store/db.js';
 import { listEvents } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
@@ -946,6 +947,20 @@ test('BULLPEN-309: in a sprint a waiting release holds new starts for one drain 
   h.clock.now = new Date(sprint.getTime() + 62 * 60 * 1000);
   await h.beats(1);
   assert.equal(h.job.holdReason(), undefined, 'the next drain waits for the gap, not the next beat');
+});
+
+test('BULLPEN-428: a live sprint override decides whether a waiting release drains in windows or holds every start', async () => {
+  const normalDay = new Date('2026-12-15T17:00:00Z');
+  const codedSprintDay = new Date('2026-12-09T17:00:00Z');
+  for (const [name, start, value, held] of [['on', normalDay, 1, false], ['off', codedSprintDay, 0, true]] as const) {
+    const h = setup({ activeRuns: [run('T-1', 'overpour')] });
+    writeLiveOverride(h.db, 'sprint', { value, setBy: 'kevin', setAt: start });
+    h.clock.now = start;
+    await h.beats(1);
+    h.clock.now = new Date(start.getTime() + 61 * 60 * 1000);
+    await h.beats(1);
+    assert.equal(h.job.holdReason() !== undefined, held, name);
+  }
 });
 
 // BULLPEN-378: the replay of the release that starved on 23 Dec: the running ticket was still going at 30 minutes and

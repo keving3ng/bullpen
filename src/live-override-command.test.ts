@@ -1,0 +1,205 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import type { DatabaseSync } from 'node:sqlite';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { Notice } from './messaging/notifier.js';
+import { createOwnerMessageRouter } from './owner-router.js';
+import { openDatabase } from './store/db.js';
+import { listEvents } from './store/events.js';
+import { Redactor } from './store/redact.js';
+import { createTelegram } from './telegram.js';
+import type { OwnerMessage } from './telegram.js';
+import { currentRunCeiling, Pacer } from './usage/pacer.js';
+
+const OWNER = 42;
+const STRANGER = 99;
+const TZ = 'America/Toronto';
+const LIMITS = { daytime: 3, sprint: 3 };
+const DAYTIME = new Date('2026-12-15T17:00:00Z');
+const CODED_SPRINT_DAY = new Date('2026-12-09T17:00:00Z');
+const LIMIT_REFUSAL = 'The run limit must be a whole number from 1 to 16, for example /runlimit 5. Nothing changed.';
+
+interface Bot {
+  db: DatabaseSync;
+  notices: Notice[];
+  leonTexts: string[];
+  route: (message: OwnerMessage) => Promise<void>;
+  type: (text: string, extra?: Partial<OwnerMessage>) => Promise<string>;
+  pacer: Pacer;
+}
+
+function startBot(now: Date = DAYTIME, db: DatabaseSync = openDatabase(':memory:')): Bot {
+  const redactor = new Redactor();
+  const notices: Notice[] = [];
+  const leonTexts: string[] = [];
+  const route = createOwnerMessageRouter({
+    db,
+    redactor,
+    leon: { handle: async (text) => { leonTexts.push(text); return 'leon reply'; } },
+    notifier: { notify: async (notice) => { notices.push(notice); return 'sent'; } },
+    holds: { tz: TZ, now: () => now, lookupTicket: async () => 'exists' },
+    liveOverrides: { limits: LIMITS, tz: TZ, now: () => now },
+  });
+  const type = async (text: string, extra: Partial<OwnerMessage> = {}): Promise<string> => {
+    await route({ text, messageId: 1, ...extra });
+    return notices.at(-1)?.text ?? '';
+  };
+  const pacer = new Pacer({ db, redactor, tz: TZ, now: () => now, probe: undefined, limits: LIMITS });
+  return { db, notices, leonTexts, route, type, pacer };
+}
+
+function useFiveHour(bot: Bot, utilization: number, now: Date = DAYTIME): void {
+  bot.pacer.observe([{ window: 'five_hour', utilization, resetsAt: undefined, status: 'allowed', observedAt: now.toISOString(), source: 'coordinator' }]);
+}
+
+async function verdict(bot: Bot, activeRuns: number): Promise<string> {
+  const decision = await bot.pacer.admit({ priority: 2, activeRuns });
+  return decision.allow ? 'allowed' : decision.reason;
+}
+
+function answers(db: DatabaseSync): unknown[] {
+  return listEvents(db, 0, 50).filter((event) => event.kind === 'answer').map((event) => [event.actor, event.payload]);
+}
+
+test('BULLPEN-428: only Kevin\'s account can change the live overrides; anyone else is rejected (security)', async () => {
+  for (const [sender, expected] of [[OWNER, 7], [STRANGER, LIMITS.daytime]] as const) {
+    const bot = startBot();
+    const updates = [{ update_id: 1, message: { message_id: 2, from: { id: sender }, chat: { type: 'private' }, text: '/runlimit 7' } }];
+    const telegram = createTelegram({
+      token: 't', ownerId: OWNER, onMessage: bot.route, log: () => undefined,
+      fetch: async () => new Response(JSON.stringify({ ok: true, result: updates })),
+    });
+    await telegram.pollOnce();
+    assert.equal(currentRunCeiling(bot.db, DAYTIME, LIMITS), expected, `sender ${sender}`);
+    assert.equal(bot.notices.length, sender === OWNER ? 1 : 0);
+  }
+});
+
+test('BULLPEN-428: only a message Kevin typed counts: voice, forwards and button taps change nothing (security)', async () => {
+  const cases: [string, Partial<OwnerMessage>, boolean][] = [
+    ['typed', {}, true],
+    ['voice', { voice: true }, false],
+    ['forwarded', { forwarded: true }, false],
+    ['tapped', { askTap: { eventId: 1, optionIndex: 0 } }, false],
+  ];
+  for (const [name, extra, accepted] of cases) {
+    const bot = startBot();
+    useFiveHour(bot, 0.6);
+    await bot.type('/runlimit 7', extra);
+    await bot.type('/sprint on', extra);
+    assert.equal(currentRunCeiling(bot.db, DAYTIME, LIMITS), accepted ? 7 : LIMITS.daytime, name);
+    assert.equal(await verdict(bot, 0), accepted ? 'allowed' : 'daytime_reserve', name);
+    assert.equal(answers(bot.db).length, accepted ? 2 : 0, name);
+  }
+});
+
+test('BULLPEN-428: /sprint on and off change the next pacer decision, and off beats the dates in the code', async () => {
+  const bot = startBot();
+  useFiveHour(bot, 0.6);
+  assert.equal(await verdict(bot, 0), 'daytime_reserve');
+  await bot.type('/sprint on');
+  assert.equal(await verdict(bot, 0), 'allowed');
+  await bot.type('/sprint off');
+  assert.equal(await verdict(bot, 0), 'daytime_reserve');
+
+  const inCodedSprint = startBot(CODED_SPRINT_DAY);
+  useFiveHour(inCodedSprint, 0.6, CODED_SPRINT_DAY);
+  assert.equal(await verdict(inCodedSprint, 0), 'allowed');
+  await inCodedSprint.type('/sprint off');
+  assert.equal(await verdict(inCodedSprint, 0), 'daytime_reserve');
+});
+
+test('BULLPEN-428: sprint on drops the weekly reserve in the pacer and in its weekly line', async () => {
+  const bot = startBot();
+  const resetsAt = DAYTIME.getTime() / 1000 + 5 * 24 * 3600;
+  useFiveHour(bot, 0.1);
+  bot.pacer.observe([{ window: 'seven_day', utilization: 0.8, resetsAt, status: 'allowed', observedAt: DAYTIME.toISOString(), source: 'coordinator' }]);
+  assert.equal(await verdict(bot, 0), 'weekly_reserve');
+  await bot.type('/sprint on');
+  assert.equal(await verdict(bot, 0), 'allowed');
+  assert.match(bot.pacer.status().weekly ?? '', /Pace line for P2 and P3 is 98%\. All priorities can start\. Sprint mode is on\.$/);
+});
+
+test('BULLPEN-428: /runlimit raises and lowers the ceiling at once, with sprint mode on or off', async () => {
+  for (const sprint of ['off', 'on']) {
+    const bot = startBot();
+    useFiveHour(bot, 0.1);
+    await bot.type(`/sprint ${sprint}`);
+    assert.equal(await verdict(bot, 3), 'concurrency', sprint);
+    await bot.type('/runlimit 5');
+    assert.equal(await verdict(bot, 4), 'allowed', sprint);
+    assert.equal(await verdict(bot, 5), 'concurrency', sprint);
+    await bot.type('/runlimit 1');
+    assert.equal(await verdict(bot, 1), 'concurrency', sprint);
+    assert.equal(currentRunCeiling(bot.db, DAYTIME, LIMITS), 1, sprint);
+  }
+});
+
+test('BULLPEN-428: the overrides survive a restart', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bullpen-overrides-'));
+  try {
+    const path = join(dir, 'bullpen.db');
+    const before = startBot(DAYTIME, openDatabase(path));
+    await before.type('/sprint on');
+    await before.type('/runlimit 6');
+    before.db.close();
+    const after = startBot(DAYTIME, openDatabase(path));
+    useFiveHour(after, 0.6);
+    assert.equal(await verdict(after, 5), 'allowed');
+    assert.equal(await verdict(after, 6), 'concurrency');
+    after.db.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('BULLPEN-428: each change is logged with who set it and the old and new value', async () => {
+  const { db, type } = startBot();
+  await type('/sprint on');
+  await type('/runlimit 5');
+  await type('/runlimit 2');
+  await type('/sprint off');
+  assert.deepEqual(answers(db), [
+    ['kevin', { command: 'sprint', old: 'off', new: 'on' }],
+    ['kevin', { command: 'run_limit', old: 3, new: 5 }],
+    ['kevin', { command: 'run_limit', old: 5, new: 2 }],
+    ['kevin', { command: 'sprint', old: 'on', new: 'off' }],
+  ]);
+});
+
+test('BULLPEN-428: a run limit that is not a whole number from 1 to 16 is refused and changes nothing', async () => {
+  const bot = startBot();
+  await bot.type('/runlimit 4');
+  for (const value of ['0', '17', '-1', '2.5', '1e1', 'five', '5 6']) {
+    assert.equal(await bot.type(`/runlimit ${value}`), LIMIT_REFUSAL, value);
+    assert.equal(currentRunCeiling(bot.db, DAYTIME, LIMITS), 4, value);
+  }
+  assert.equal(answers(bot.db).length, 1);
+  await bot.type('/runlimit 16');
+  assert.equal(currentRunCeiling(bot.db, DAYTIME, LIMITS), 16);
+});
+
+test('BULLPEN-428: /sprint and /runlimit show the current state and when it was set', async () => {
+  const bot = startBot();
+  const defaults = 'Sprint mode is off (default). Run limit is 3 (default).';
+  assert.equal(await bot.type('/sprint'), defaults);
+  await bot.type('/sprint on');
+  await bot.type('/runlimit 5');
+  const changed = 'Sprint mode is on (set by kevin 2026-12-15 12:00). Run limit is 5 (set by kevin 2026-12-15 12:00).';
+  assert.equal(await bot.type('/sprint'), changed);
+  assert.equal(await bot.type('/runlimit'), changed);
+  assert.deepEqual(bot.leonTexts, []);
+});
+
+test('BULLPEN-428: a near miss gets the syntax, and "/sprint until 17:00" (BULLPEN-149) still reaches Leon', async () => {
+  const bot = startBot();
+  for (const text of ['/sprint yes', '/Sprint on', '/sprint  on', ' /sprint on']) {
+    assert.equal(await bot.type(text), 'Type exactly /sprint on, /sprint off or /sprint.', text);
+  }
+  assert.equal(await bot.type('/RunLimit 5'), 'Type exactly /runlimit <N> (N from 1 to 16) or /runlimit, for example /runlimit 5.');
+  assert.deepEqual(bot.leonTexts, []);
+  await bot.type('/sprint until 17:00');
+  assert.deepEqual(bot.leonTexts, ['/sprint until 17:00']);
+});

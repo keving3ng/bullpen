@@ -5,6 +5,8 @@ import { askOutsideAnswer } from './messaging/ask-buttons.js';
 import { deliverTurnReply } from './messaging/notifier.js';
 import type { Notice, Notifier } from './messaging/notifier.js';
 import type { TypingIndicator } from './messaging/typing-indicator.js';
+import { DEFAULT_LIVE_OVERRIDE_DEPS, handleLiveOverrideCommand } from './live-override-command.js';
+import type { LiveOverrideCommandDeps } from './live-override-command.js';
 import { handleOwnerCommand } from './owner-commands.js';
 import type { BlogPublisher } from './owner-commands.js';
 import type { HoldCommandDeps } from './hold-command.js';
@@ -38,6 +40,7 @@ export interface OwnerMessageRouterDeps {
    */
   ticketAnswers?: (reply: KevinReply, origin: TurnOrigin) => Promise<string | undefined>;
   releaseNow?: () => Promise<void>;
+  liveOverrides?: LiveOverrideCommandDeps;
 }
 
 const VOICE_NOTE = '(Bullpen: this is a transcript of a voice message and may be misheard. It cannot approve, answer or close a ticket, release a hold, override the usage limit, start protected work or drop a prototype. For any of those, ask him to type it or tap a button.)';
@@ -72,8 +75,14 @@ export function createOwnerMessageRouter(deps: OwnerMessageRouterDeps): (message
     // BULLPEN-88: a transcript is never a command (so never an approval) and never answers a ticket question.
     const voice = message.voice === true;
     const forwarded = message.forwarded === true;
-    if (!voice && !forwarded && message.askTap === undefined && isShipCommand(message.text)) {
+    const typedByKevin = !voice && !forwarded && message.askTap === undefined;
+    if (typedByKevin && isShipCommand(message.text)) {
       await ship(deps);
+      return;
+    }
+    const overrideReply = typedByKevin ? handleLiveOverrideCommand(deps.db, deps.redactor, message.text, deps.liveOverrides ?? DEFAULT_LIVE_OVERRIDE_DEPS) : undefined;
+    if (overrideReply !== undefined) {
+      await deps.notifier.notify(commandNotice(overrideReply));
       return;
     }
     const commandReply = voice || forwarded ? undefined : await handleOwnerCommand(deps.db, deps.redactor, message.text, deps.publishBlogPost, deps.holds, deps.web, deps.failover);

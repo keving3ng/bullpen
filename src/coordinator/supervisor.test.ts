@@ -4,6 +4,7 @@ import { START_TEXT_CHANGED_OUTCOME } from '../ticket-starts.js';
 import { ticketFingerprint } from '../triage/approval.js';
 import assert from 'node:assert/strict';
 import { readDocsCheckBase, writeDocsCheckBase } from '../store/docs-check.js';
+import { writeLiveOverride } from '../store/live-overrides.js';
 import { MUTED_PUSH_STAGE, mutePushes } from '../store/push-mutes.js';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
@@ -2548,6 +2549,21 @@ test('in-flight API-credit runs count their reservation toward the cap, P2 and P
   assert.equal(third.ok, true);
   await h.sup.whenIdle(third.runId ?? '');
   assert.equal(budgetArg(h.spawns.at(-1)), '7.5');
+});
+
+test('BULLPEN-428: a live run limit applies to the next dispatch, on the API credit too', async () => {
+  const now = new Date('2026-12-15T17:00:00Z');
+  const h = makeHarness({ fixture: 'stream-overflow-ok.jsonl', result: DONE_RESULT, pacer: () => recordingPacer(PAUSED).pacer, now, delayMs: 300, runLimits: { daytime: 1, sprint: 1 }, failoverCaps: { apiCreditMonthlyUsd: 90, openrouterMonthlyUsd: 0 } });
+  const start = (project: string, ticket: string) => h.sup.dispatch({ project, ticket, directiveId: 0, ...QUEUE_DISPATCH });
+  const first = await start('overpour', 'POUR-1');
+  assert.equal(first.ok, true);
+  assert.equal(await h.sup.apiCreditReady(2), false);
+  assert.equal((await start('second', 'POUR-2')).ok, false);
+  writeLiveOverride(h.db, 'run_limit', { value: 2, setBy: 'kevin', setAt: now });
+  assert.equal(await h.sup.apiCreditReady(2), true);
+  const second = await start('second', 'POUR-2');
+  assert.equal(second.ok, true);
+  for (const result of [first, second]) await h.sup.whenIdle(result.runId ?? '');
 });
 
 test('BULLPEN-159: OpenRouter only for a Kevin-named start with its switch on and the API credit unavailable', async () => {

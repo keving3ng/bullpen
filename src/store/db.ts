@@ -182,6 +182,12 @@ CREATE TABLE IF NOT EXISTS factory_switch (
   is_on INTEGER NOT NULL CHECK(is_on IN (0, 1)),
   set_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS live_overrides (
+  name TEXT PRIMARY KEY CHECK(name IN ('sprint', 'run_limit')),
+  value INTEGER NOT NULL,
+  set_by TEXT NOT NULL,
+  set_at TEXT NOT NULL
+);
 -- BULLPEN-159: Kevin's /apicredit and /openrouter switches. No row: both on. until_ms: a timed
 -- /openrouter on. exhausted_month: when the provider reported its credit used up (ISO time; before
 -- BULLPEN-171 a YYYY-MM month); closed for that credit window (src/usage/failover-switches.ts).

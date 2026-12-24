@@ -56,6 +56,7 @@ import { isSubscriptionUsageRefusal, resetDayOf, tierVerdict } from '../usage/fa
 import { isCreditExhausted, markCreditExhausted } from '../usage/failover-switches.js';
 import { OVERFLOW_CAP_STAGE, overflowCapLoggedThisMonth, remainingRunBudgetUsd } from '../usage/overflow.js';
 import type { OverflowProvider } from '../usage/overflow.js';
+import { isSprintNow, liveRunLimits } from '../usage/live-limits.js';
 import { currentRunCeiling, decideOffSubscription } from '../usage/pacer.js';
 import type { Pacer, PacerDecision } from '../usage/pacer.js';
 import { readingsFromRateLimitInfo } from '../usage/readings.js';
@@ -1144,12 +1145,18 @@ export class Supervisor {
    */
   private async failover(input: DispatchRequest, refusal: PacerRefusal): Promise<OverflowBilling | PacerRefusal> {
     if (!isSubscriptionUsageRefusal(refusal.reason)) return refusal;
-    const offSubscription = decideOffSubscription({ now: this.deps.now(), tz: this.deps.config.tz, activeRuns: this.active.size, priority: this.pacedPriority(input), limits: this.deps.config.runLimits });
+    const offSubscription = this.offSubscriptionVerdict(this.pacedPriority(input));
     if (!offSubscription.allow) return offSubscription;
     const apiCredit = await this.openTier(input, 'anthropic');
     if (apiCredit !== undefined) return apiCredit;
     if (!this.isKevinNamedTicket(input)) return refusal;
     return (await this.openTier(input, 'openrouter')) ?? refusal;
+  }
+
+  private offSubscriptionVerdict(priority: number): PacerDecision {
+    const { db, config } = this.deps;
+    const now = this.deps.now();
+    return decideOffSubscription({ now, tz: config.tz, activeRuns: this.active.size, priority, limits: liveRunLimits(db, config.runLimits), sprint: isSprintNow(db, now) });
   }
 
   /** OpenRouter is only for a ticket Kevin named in his own typed turn (src/usage/override.ts); never autonomous, P0 included. */
@@ -1184,7 +1191,7 @@ export class Supervisor {
    * the plan's API credit now (concurrency, switch, cap and key). The dispatch checks it all again.
    */
   async apiCreditReady(priority: number): Promise<boolean> {
-    if (!decideOffSubscription({ now: this.deps.now(), tz: this.deps.config.tz, activeRuns: this.active.size, priority, limits: this.deps.config.runLimits }).allow) return false;
+    if (!this.offSubscriptionVerdict(priority).allow) return false;
     if (!this.tierVerdictOf('anthropic').open) return false;
     return (await this.readOverflowKey('anthropic')) !== undefined;
   }
