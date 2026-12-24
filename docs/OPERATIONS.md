@@ -1920,6 +1920,8 @@ to Ready, or blocks it with a question for Kevin when that would mean guessing. 
     yes)`. A bare yes while Tess questions are the last thing shown but no single start question is applied to
     nothing: Kevin gets one line pointing to the buttons, and there is no Leon turn. Otherwise the yes is an ordinary
     Leon turn.
+    BULLPEN-452: every new outside question recommends `Not now`, and a typed yes never starts against a
+    recommendation, so it now starts only a question stored without one; for new ones Kevin taps the button.
   Every tap path PATCHes only while the ticket is still at the version triage blocked (stored in the
   `triage` event, the version right after its PATCH), using that version, and while its current blocker
   is still `cause: user_input` with `reason` equal to the stored question. Otherwise the tap is refused:

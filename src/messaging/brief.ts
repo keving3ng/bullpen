@@ -85,6 +85,8 @@ const NO_TICKET_PREFIX = '#';
 const BRIEF_ACTOR = 'bullpen';
 
 export interface BriefInput {
+  /** Tess's questions that go out behind the brief; counted from the event log when absent. */
+  triageQuestions?: number;
   db: DatabaseSync;
   since: Date;
   now: Date;
@@ -618,12 +620,16 @@ interface ReportBase {
   wanted: Need[];
 }
 
+function triageCountOf(input: BriefInput): number {
+  return input.triageQuestions ?? unsentTriageQuestions(input.db, input.since, input.now).length;
+}
+
 function briefBase(input: BriefInput): ReportBase {
   const stats = gatherStats(input.db, input.since, input.now);
   const standing = standingStats(input.db, input.now);
   const titleOf = titleSource(input.db, [stats, standing], input.titles);
   const parked = parkedSelfDeploys(input.db);
-  const tess = unsentTriageQuestions(input.db, input.since, input.now).length;
+  const tess = triageCountOf(input);
   const wanted = needs([
     ...ticketNeeds(standing, parked, input.resolved, input.now, titleOf),
     decisionNeed(decisionCountsOf(input)),
@@ -814,7 +820,7 @@ export function buildBrief(input: BriefInput): string {
   const actions = base.wanted.filter((item) => item.name !== undefined);
   const questions = base.wanted.filter((item) => item.name === undefined).reduce((sum, item) => sum + item.items, 0);
   // "It's next" only for what goes out right behind this message: not what waits in the queue.
-  const asked = unsentTriageQuestions(input.db, input.since, input.now).length + decisionCountsOf(input).places.filter((place) => place === 'sent').length;
+  const asked = triageCountOf(input) + decisionCountsOf(input).places.filter((place) => place === 'sent').length;
   return dailyBrief({
     finished: count === 0 ? 'nothing finished' : `${tickets(count)} finished, mostly in ${namedList(projects, 0, MAX_SUMMARY_PROJECTS)}`,
     ...(trouble.length === 0 ? {} : { problem: `${namedList(trouble, 0, trouble.length)}.` }),
@@ -1172,6 +1178,8 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
       ...flow,
     };
     const ref = briefRef(fireAt);
+    // Counted once, before they go out: a sent question reads as shown, and the stored detail must still name it.
+    input.triageQuestions = triageCountOf(input);
     const predicted = buildBrief(input);
     if (!(await sendSummary(deps, { kind: 'brief', text: predicted, ref, ...(buttons.length === 0 ? {} : { buttons }) }))) return 'error';
     held.clear();

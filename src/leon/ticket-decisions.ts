@@ -561,16 +561,15 @@ export function answerFromTyped(db: DatabaseSync, text: string, now: Date): Tick
   const generic = APPROVAL_PATTERN.test(reply) || PLAIN_NO_PATTERN.test(reply);
   if (generic && !found.named) return undefined;
   const index = matchingOption(ask.options, withoutTicket(text, ask.ticket));
-  // A typed yes never acts where Leon recommended not going ahead, even when an option is itself "Yes".
-  if (index !== ask.options.indexOf(ask.recommended?.option ?? '') && APPROVAL_PATTERN.test(reply) && recommendsNotGoingAhead(ask)) return undefined;
+  // A typed yes never acts against the recommendation, even when an option is itself "Yes".
+  if (APPROVAL_PATTERN.test(reply) && !yesAgrees(ask, index)) return undefined;
   if (index >= 0) return optionAnswer(ask, 'typed', ask.options[index] ?? reply, index, ask.resolving.includes(index));
   if (PLAIN_NO_PATTERN.test(reply)) return { ask, source: 'typed', answer: text.trim(), resolves: false };
   if (!generic || text.includes('?')) return undefined;
   if (ask.options.length === 0) return { ask, source: 'typed', answer: text.trim(), resolves: true };
   const only = ask.resolving.length === 1 ? ask.resolving[0] : undefined;
   const option = only === undefined ? undefined : ask.options[only];
-  // A yes never picks an option Leon recommended against: it could mean "yes, as you recommend".
-  if (option === undefined || (ask.recommended !== undefined && ask.recommended.option !== option)) return undefined;
+  if (option === undefined) return undefined;
   const mapped = optionAnswer(ask, 'typed', option, only, true);
   // BULLPEN-78: a generic "yes" never closes a ticket: Kevin must tap or type the close option itself.
   return mapped.closes === undefined ? mapped : undefined;
@@ -584,12 +583,16 @@ export interface KevinReply {
   askReply?: { eventId: number };
 }
 
-/** True when there is a recommendation and it is not plainly to go ahead: it holds the ticket or closes it. */
-function recommendsNotGoingAhead(ask: TicketAsk): boolean {
-  if (ask.recommended === undefined) return false;
+/**
+ * Whether a bare yes agrees with the recommendation: it must go ahead, and be what the yes picks (the option it
+ * matched, or the only one that resolves). No recommendation: a yes is read as before.
+ */
+function yesAgrees(ask: TicketAsk, matched: number): boolean {
+  if (ask.recommended === undefined) return true;
   const { option } = ask.recommended;
   const index = ask.options.indexOf(option);
-  return !ask.resolving.includes(index) || ask.closing[index] !== undefined || closingStatus(option, ask.ticket) !== undefined;
+  if (!ask.resolving.includes(index) || ask.closing[index] !== undefined || closingStatus(option, ask.ticket) !== undefined) return false;
+  return matched >= 0 ? matched === index : ask.resolving.length === 1;
 }
 
 /**
@@ -602,8 +605,8 @@ export function answerFromReply(db: DatabaseSync, eventId: number, text: string,
   const words = text.trim();
   if (ask === undefined || words === '' || !isOpen(db, ask, now) || isWithdrawn(db, ask)) return undefined;
   const index = matchingOption(ask.options, words);
-  // A yes where Leon recommended not going ahead is saved, not acted on.
-  const against = index !== ask.options.indexOf(ask.recommended?.option ?? '') && APPROVAL_PATTERN.test(normalize(withoutTicket(words, ask.ticket))) && recommendsNotGoingAhead(ask);
+  // A yes that does not agree with the recommendation is saved, not acted on.
+  const against = APPROVAL_PATTERN.test(normalize(withoutTicket(words, ask.ticket))) && !yesAgrees(ask, index);
   if (against) return optionAnswer(ask, 'typed', words, undefined, false);
   if (index >= 0) return optionAnswer(ask, 'typed', ask.options[index] ?? words, index, ask.resolving.includes(index));
   // BULLPEN-178: a plain close in Kevin's own words ("Skip it, close it") closes even though it reads hold-like.

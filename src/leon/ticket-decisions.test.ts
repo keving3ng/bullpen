@@ -234,6 +234,11 @@ test('BULLPEN-452: a typed or replied yes never picks what the recommendation is
   assert.equal(answerFromReply(db, yesNo, 'yes', NOW)?.resolves, false);
   const marked = storeAsk(db, { question: 'BULLPEN-65: enough?', options: ['Good as is', 'More work'], ticket: 'BULLPEN-65', resolving: [0, 1], closing: [{ index: 0, outcome: 'done' }], recommended: { option: 'Good as is', reason: 'Reason.' } }, 'BULLPEN-65');
   assert.equal(answerFromReply(db, marked, 'yes', NOW)?.resolves, false, 'a marked closing recommendation is not going ahead');
+  for (const [n, options] of [[66, ['Do nothing', 'Build it']], [67, ['Keep the old one', 'Yes']]] as const) {
+    const held = storeAsk(db, { question: `BULLPEN-${n}: which?`, options, ticket: `BULLPEN-${n}`, resolving: [0, 1], recommended: { option: options[0], reason: 'Reason.' } }, `BULLPEN-${n}`);
+    assert.equal(answerFromReply(db, held, 'yes', NOW)?.resolves, false, options[0]);
+    assert.equal(answerFromTyped(db, `yes BULLPEN-${n}`, NOW), undefined, options[0]);
+  }
   recordWithdrawnButton(db, new Redactor(), `ask:${askId}:0`);
   assert.equal(answerFromTyped(db, 'BULLPEN-62 Start now', NOW), undefined, 'a withdrawn question takes no typed answer');
   assert.equal(answerFromReply(db, askId, 'Start now', NOW), undefined);

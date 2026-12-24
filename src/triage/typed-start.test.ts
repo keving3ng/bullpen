@@ -72,25 +72,25 @@ function world(): World {
 }
 
 /** Tess blocks a ticket from outside with the provenance question and returns its buttons' data. */
-function triageOutside(w: World, id: string, recommend: 'Start now' | 'Not now' = 'Start now'): string[] {
+function triageOutside(w: World, id: string, recommend: 'none' | 'Not now' = 'none'): string[] {
   const decision = enforceProvenance(outsideTicket(id), { action: 'ready', fields: { acceptance: undefined, workType: undefined, addDependsOn: [] } }, CUTOVER);
   recordTriaged(w.db, new Redactor(), { projectId: 'pour', ticketId: id, version: 8 }, decision, { fields: ['status', 'blocker'], commented: true, version: 9, textFingerprint: 'fp' });
   const row = w.db.prepare("SELECT id FROM events WHERE kind = 'triage' AND ticket = ? ORDER BY id DESC LIMIT 1").get(id);
-  // The button order stays as Tess filed it; only which option is recommended differs per case.
-  w.db.prepare("UPDATE events SET payload = json_set(payload, '$.recommended.option', ?) WHERE id = ?").run(recommend, Number(row?.['id']));
+  // 'none' is a question stored before recommendations existed: the only kind a typed yes can still start.
+  if (recommend === 'none') w.db.prepare("UPDATE events SET payload = json_remove(payload, '$.recommended') WHERE id = ?").run(Number(row?.['id']));
   const question = storedBlockedQuestion(w.db, Number(row?.['id']));
   assert.ok(question);
   return triageButtons(question).map((button) => button.data);
 }
 
 /** The brief sends Tess's question to Kevin's chat exactly as sendTriageQuestions does. */
-async function showQuestion(w: World, id: string, recommend: 'Start now' | 'Not now' = 'Start now'): Promise<string[]> {
+async function showQuestion(w: World, id: string, recommend: 'none' | 'Not now' = 'none'): Promise<string[]> {
   const data = triageOutside(w, id, recommend);
   const row = w.db.prepare("SELECT id FROM events WHERE kind = 'triage' AND ticket = ? ORDER BY id DESC LIMIT 1").get(id);
   const question = storedBlockedQuestion(w.db, Number(row?.['id']));
   assert.ok(question);
-  assert.ok(question.recommended);
-  const text = singleQuestion({ question: question.question, option: question.recommended.option, reason: question.recommended.reason });
+  const { recommended } = question;
+  const text = recommended === undefined ? question.question : singleQuestion({ question: question.question, option: recommended.option, reason: recommended.reason });
   await w.notifier.notify({ kind: 'question', text, ref: triageNoticeRef(question.eventId), buttons: triageButtons(question), tickets: [{ id }] });
   return data;
 }

@@ -58,10 +58,12 @@ function startTap(question: BlockedQuestion): TypedStart {
  * A yes to a question Leon recommended against starting could mean "yes, as you recommend", so it starts nothing.
  * A question stored before recommendations has none.
  */
+// Deliberate: every outside question now recommends "Not now", so a typed yes on it only points to the buttons.
+// It starts only a question stored without a recommendation (asked before recommendations existed).
 function yesMeansStart(db: DatabaseSync, question: BlockedQuestion): boolean {
   // Nor after he tapped "Not now", or once Leon has asked about the ticket again: the yes may not be about this.
   if (saidNotNow(db, question.eventId) || askedSince(db, question)) return false;
-  return question.recommended === undefined || question.recommended.option === START_NOW_OPTION;
+  return question.recommended === undefined;
 }
 
 function askedSince(db: DatabaseSync, question: BlockedQuestion): boolean {

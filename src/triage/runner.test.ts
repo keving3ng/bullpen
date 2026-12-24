@@ -314,7 +314,7 @@ test('a ticket rewritten after a recorded answer stopped its question is asked a
 });
 
 test('BULLPEN-452: a comment saying Kevin has not answered keeps the question open', async () => {
-  const bodies = ['Kevin hasn\'t approved option (a) yet.', 'Kevin hasn\u2019t approved it.', 'Kevin didn\'t say Kevin approved it.', 'Kevin has yet to say he approved.', 'Kevin was asked whether this is approved.'];
+  const bodies = ['Kevin hasn\'t approved option (a) yet.', 'Kevin hasn\u2019t approved it.', 'Kevin didn\'t say Kevin approved it.', 'Kevin has yet to say he approved.', 'Kevin was asked whether this is approved.', 'Start this once Kevin has approved option (a).', 'Assuming Kevin approved option (a), this can start.', 'Nobody knows what Kevin chose.', 'Kevin chose to decide later.', 'Ask again: Kevin approved POUR-9, a different ticket.', 'Kevin approved option (a). He later withdrew that.', 'Kevin approved dropping this.'];
   for (const body of bodies) {
     const h = harness({ projects: { pour: [task('POUR-1', 2_000_000_000, { status: 'ready' })] }, comments: { 'POUR-1': [{ actor: 'claude-mac', body }] } });
     await runTriage(h.deps);

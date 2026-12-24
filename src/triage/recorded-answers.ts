@@ -12,7 +12,10 @@ import type { TriageCandidate } from './select.js';
  */
 export const RECORDED_ANSWER_AUTHORS: ReadonlySet<string> = new Set(['claude-mac']);
 /** Strict on purpose: a missed record only asks Kevin again, a false one leaves a ticket ready to start. */
-const ANSWER_PATTERN = /\bKevin\s+(?:(?:has\s+)?(?:approved|chose)\b|answered\b[^.\n?]*\bwith\s+["“]approved["”])/i;
+/** The sentence must open with the record itself and name what was picked ("option …" or his quoted word). */
+const ANSWER_PATTERN = /^\s*(?:Coordinator reports that )?Kevin\s+(?:(?:has\s+)?(?:approved|chose)\s+(?:option\b|["“(])|answered\b[^.\n?]*\bwith\s+["“]approved["”])/i;
+/** A later sentence that takes the answer back keeps the question open. */
+const TAKEN_BACK = /\b(withdr[ae]wn?|retract(?:ed|s)?|revoked?|reversed|reopen(?:ed)?|ask again)\b/i;
 /** A sentence that negates or conditions the answer keeps the question open; the rest of the comment is not read for it. */
 const NOT_AN_ANSWER = /\b(not|no|never|until|unless|if|whether|maybe|pending|waiting|wait|park|parked|parking|cancel|hold|against)\b|n['’]t\b|\?/i;
 const SENTENCE_BREAK = /(?<=[.?!])\s+|\n+/;
@@ -23,7 +26,7 @@ function isAnswerSentence(sentence: string): boolean {
 }
 
 export function hasRecordedAnswer(comments: readonly WorkbenchComment[]): boolean {
-  return comments.some((comment) => RECORDED_ANSWER_AUTHORS.has(comment.actor) && comment.body.split(SENTENCE_BREAK).some(isAnswerSentence));
+  return comments.some((comment) => RECORDED_ANSWER_AUTHORS.has(comment.actor) && !TAKEN_BACK.test(comment.body) && comment.body.split(SENTENCE_BREAK).some(isAnswerSentence));
 }
 
 /**
