@@ -581,7 +581,7 @@ test('BULLPEN-211: only Kevin\'s typed message or tap adds tickets from outside 
     [{ kind: 'heartbeat' }, `refused: ${ADD_TO_QUEUE_TURN_REFUSAL}`],
     [{ kind: 'kevin_telegram', messageId: 1, text: 'add POUR-21 to the queue', voice: true }, `refused: ${ADD_TO_QUEUE_TURN_REFUSAL}`],
     [{ kind: 'kevin_telegram', messageId: 2, text: 'add the audit fixes to the queue' }, 'POUR-21: added'],
-    [{ kind: 'kevin_telegram', messageId: 3, text: 'Add to the queue', tapped: true, tappedTickets: ['POUR-21'] }, 'POUR-21: added'],
+    [{ kind: 'kevin_telegram', messageId: 3, text: 'Add to the queue', tapped: true, tappedTickets: ['POUR-21'], outsideAnswer: 'Add to the queue' }, 'POUR-21: added'],
   ];
   for (const [origin, reply] of cases) {
     const h = harness();
@@ -1489,7 +1489,7 @@ test('BULLPEN-456: a Start now tap on one ticket never starts or queues another 
   const h = harness(PROTECTED_MANAGED);
   h.deps.ticketStarts = { status: async () => 'waiting' };
   h.setTicketProject('bench');
-  assert.equal((await dispatchBenchInTurn(h, origin)).text, `refused: ${KEVIN_START_REASON}`, 'another protected ticket');
+  assert.equal((await dispatchBenchInTurn(h, origin)).text, `refused: ${START_UNAPPROVED_REASON}`, 'another protected ticket');
   assert.equal(h.dispatched.length, 0);
 
   const outside = harness();
@@ -1500,11 +1500,28 @@ test('BULLPEN-456: a Start now tap on one ticket never starts or queues another 
   outside.turn.end();
   assert.equal(outside.dispatched.length, 0);
 
+  // A tap on a question's other options queues nothing and approves nothing from outside.
+  const other = harness();
+  other.setTicketCreator('github-sync');
+  other.turn.begin({ ...origin, outsideAnswer: undefined, tappedTickets: ['POUR-21'] });
+  assert.match((await call(other, 'add_to_queue', { tickets: ['POUR-21'] })).text, /^refused/);
+  assert.equal((await call(other, 'dispatch', { project: 'overpour', ticket: 'POUR-21' })).text, `refused: ${EXTERNAL_UNAPPROVED_REASON}`);
+  assert.match((await call(other, 'release_hold', { ticket: 'POUR-20' })).text, /not about this ticket/);
+  other.turn.end();
+
+  // "Add to the queue" on a two-ticket question still starts neither.
+  const queued = harness();
+  queued.setTicketCreator('github-sync');
+  queued.turn.begin({ ...origin, outsideAnswer: 'Add to the queue', tappedTickets: ['POUR-21', 'POUR-22'] });
+  await call(queued, 'add_to_queue', { tickets: ['POUR-21'] });
+  assert.match((await call(queued, 'dispatch', { project: 'overpour', ticket: 'POUR-21' })).text, /^refused: Kevin tapped/);
+  queued.turn.end();
+
   // A question about two tickets may queue both, but its tap starts neither.
   const both = harness(PROTECTED_MANAGED);
   both.deps.ticketStarts = { status: async () => 'waiting' };
   both.setTicketProject('bench');
-  assert.equal((await dispatchBenchInTurn(both, { ...origin, tappedTickets: ['BENCH-1', 'BENCH-2'] })).text, `refused: ${KEVIN_START_REASON}`);
+  assert.equal((await dispatchBenchInTurn(both, { ...origin, tappedTickets: ['BENCH-1', 'BENCH-2'] })).text, `refused: ${KEVIN_START_REASON}`, 'a two-ticket question');
 });
 
 test('update_ticket refuses edits to Workbench and kegclaude tickets', async () => {
@@ -1771,6 +1788,11 @@ test('BULLPEN-143: release_blocked_ticket moves a blocked ticket to Ready on Kev
     ['tap', setup({ ...typed, tapped: true }), 'accept it as is', /only Kevin's own typed message/],
     ['system', setup({ kind: 'system' }), 'accept it as is', /only Kevin's own typed message/],
     ['words not his', setup(typed), 'ship it now', /quoted exactly from Kevin's message/],
+    // BULLPEN-456: a yes inside another word or sentence, about another ticket, or naming none releases nothing.
+    ['yes inside a word', setup({ ...typed, text: 'POUR-1 was fine yesterday' }), 'yes', /not a plain yes/],
+    ['ok inside a word', setup({ ...typed, text: 'look at POUR-1' }), 'ok', /not a plain yes/],
+    ['another ticket', setup({ ...typed, text: 'POUR-2: accept it as is' }), 'accept it as is', /not a plain yes/],
+    ['names none', setup({ ...typed, text: 'accept it as is' }), 'accept it as is', /not a plain yes/],
     // BULLPEN-422: a quote that is not a yes, or a yes inside a negated, deferred or questioning message, never clears a blocker.
     ['quote not a yes', setup(typed), 'POUR-1', /not a plain yes/],
     ['quote of the ask', setup({ ...typed, text: 'POUR-1: the doc is ready for review' }), 'the doc is ready for review', /not a plain yes/],
@@ -1790,7 +1812,7 @@ test('BULLPEN-143: release_blocked_ticket moves a blocked ticket to Ready on Kev
     assert.deepEqual([h.updated, h.comments], [[], []], name);
   }
   const guarded = harness(PROTECTED_MANAGED);
-  guarded.turn.begin(typed);
+  guarded.turn.begin({ ...typed, text: 'BENCH-1: accept it as is' });
   guarded.setTicketProject('bench');
   guarded.setTicketStatus('blocked');
   guarded.setBlocker({ cause: 'x', reason: 'y', resolutionOwner: 'user' });

@@ -73,11 +73,18 @@ import { releaseApproval, untrustedRecommendation } from '../messaging/kevin-for
 import { MAX_REASON_CHARS } from '../selfdeploy/review-record.js';
 import type { ReleaseReview } from '../selfdeploy/review-record.js';
 
-/** "Approving" only when the reviewer's recorded verdict on this very release is clean and every ticket in it is trusted. */
-function releaseRecommendation(row: ReleaseRow): string {
+/**
+ * Only ever a reason to wait. The recorded verdict is written by the release run itself, so a clean one is never
+ * grounds to advise approving; an objection is still passed on.
+ */
+function adviceOf(row: ReleaseRow): { recommendation?: string } {
+  const recommendation = releaseRecommendation(row);
+  return recommendation === undefined ? {} : { recommendation };
+}
+
+function releaseRecommendation(row: ReleaseRow): string | undefined {
   if (row.untrusted.length > 0) return untrustedRecommendation(row.untrusted, KEG_STAMP_BOT);
-  if (row.review === undefined) return 'waiting: no review verdict was recorded for this release.';
-  return row.review.clean ? 'approving. The review found no blockers.' : 'waiting: the review objected.';
+  return row.review?.clean === false ? 'waiting: the review objected.' : undefined;
 }
 
 /** What changes, in one line: why the changes go together, else the first change, plus how many more. */
@@ -1424,7 +1431,7 @@ export class ReleaseJob {
       text: releaseApproval({
         change: releaseChange(row),
         ...(row.review?.reason === undefined ? {} : { why: row.review.reason }),
-        recommendation: releaseRecommendation(row),
+        ...adviceOf(row),
         fullList: KEG_STAMP_BOT_URL,
         approveIn: KEG_STAMP_BOT,
       }),

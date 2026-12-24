@@ -93,10 +93,12 @@ const RELEASE_YES = new RegExp(
 );
 
 /**
- * The quote releases a blocked ticket: it is itself a yes, and Kevin's message around it is not a question, negation or
- * deferral ("I won't accept it as is", "accept it as is after the release").
+ * The quote releases `ticket`: the quote is a yes, and so is Kevin's whole message, which names this ticket and no
+ * other. A yes found inside a longer message ("yesterday", "look at it") or about another ticket releases nothing.
  */
-export function isReleaseYes(quote: string, message: string): boolean {
+export function isReleaseYes(quote: string, message: string, ticket: string): boolean {
   if (message.includes('?') || negatesOrDefers(message)) return false;
-  return RELEASE_YES.test(plain(quote.replace(TICKET_ID, ' ')).replace(/^: ?/, ''));
+  const ids = ticketIds(message);
+  if (ids.size !== 1 || !ids.has(ticket.toUpperCase())) return false;
+  return [quote, message].every((words) => RELEASE_YES.test(plain(words.replace(TICKET_ID, ' ')).replace(/^: ?| ?:$/g, '')));
 }

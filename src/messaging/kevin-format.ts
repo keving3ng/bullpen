@@ -25,13 +25,15 @@ export interface ReleaseApproval {
   changeIsTitle?: boolean;
   /** Why Kevin is asked, or the reviewer's concern. Omitted when none was recorded. */
   why?: string;
-  /** The option Leon recommends, and why. */
-  recommendation: string;
+  /** The option Leon recommends, and why. Absent: no verified review result backs one, and the message says so. */
+  recommendation?: string;
   /** Link to the full list, which is also where Kevin approves. */
   fullList: string;
   /** The name of the place behind the link, e.g. "@KegStampBot". */
   approveIn: string;
 }
+
+export const NO_VERIFIED_REVIEW = 'No verified review result is attached.';
 
 /** A release approval: "Bullpen update ready: ...", why Kevin is asked, and the recommendation with the full list. */
 export function releaseApproval(approval: ReleaseApproval): string {
@@ -39,7 +41,8 @@ export function releaseApproval(approval: ReleaseApproval): string {
   const change = approval.changeIsTitle === true ? `the ticket titled “${oneLine(approval.change)}”` : oneLine(approval.change);
   const lines = [`Bullpen update ready: ${change}`];
   if (approval.why !== undefined && approval.why.trim() !== '') lines.push(`Why it needs you: ${oneLine(approval.why, MAX_WHY_CHARS)}`);
-  lines.push(`I recommend ${oneLine(approval.recommendation)} Full list and approve in ${oneLine(approval.approveIn)}: ${oneLine(approval.fullList)}`);
+  const advice = approval.recommendation === undefined ? NO_VERIFIED_REVIEW : `I recommend ${oneLine(approval.recommendation)}`;
+  lines.push(`${advice} Full list and approve in ${oneLine(approval.approveIn)}: ${oneLine(approval.fullList)}`);
   return lines.slice(0, MAX_RELEASE_LINES).join('\n');
 }
 

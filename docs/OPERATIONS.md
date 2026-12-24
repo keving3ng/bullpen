@@ -451,7 +451,7 @@ Other projects get neither the file nor the variable.
      and the row waits up to 7 days, then is blocked "self-deploy approval not given in 7 days".
      The morning brief lists each parked self-deploy. Right after the park Bullpen also sends one
      `approval_request` notice (ref `selfdeploy:<id>`): the Workbench title (which the run cannot edit), a
-     recommendation to wait (no review verdict is recorded for it) and a link to @KegStampBot. The run's own words are not repeated. When
+     line saying no verified review result is attached and a link to @KegStampBot. The run's own words are not repeated. When
      that parked self-deploy resolves (succeeded, rejected, rolled back, superseded, given up or failed) one short
      `job_report` note follows (ref `selfdeploy:<id>:resolved`). Each ref is sent once ever
      (BULLPEN-56; checked against the `notices` table by kind and ref). After Kevin's tap the ticket is finished when
@@ -997,6 +997,11 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
   in that turn dispatch refuses a ticket from outside after `Add to the queue` or `Not now` (other tickets are
   unaffected), and add_to_queue refuses after `Not now`; each refusal is logged.
   Only `Start now` lets Leon dispatch by hand.
+  BULLPEN-456: a tap counts only for the tickets its question was about (the ticket it was stored for, else the ids it
+  names). Only `Add to the queue` or `Start now` queues one, only `Start now` on a question about one ticket alone
+  approves starting a ticket from outside, and a tap never holds, releases, closes or starts another ticket as Kevin.
+  `release_blocked_ticket` needs Kevin's whole message to be a yes that names that one ticket. A release approval never
+  advises approving: the recorded review verdict is written by the release run itself.
 - **Kill switch:** `/revoke 0` pauses directive #0. Tickets moved to Ready are then no longer
   authorised, and dispatching under #0 is refused. The pause survives restarts, because seeding
   never overwrites the existing #0 row. `/approve 0` restores it.
@@ -1370,7 +1375,7 @@ the Telegram client.
   one line without quotes, links, @handles or ticket codes of Bullpen's projects). Self-deploy notices and
   recent_runs use a summary only for the run that wrote it. Templates never call a model; with no summary they quote the
   Workbench title. Examples (illustrative):
-  - `Bullpen update ready: the ticket titled “…”` / `I recommend waiting: no review verdict was recorded for it. Full list
+  - `Bullpen update ready: the ticket titled “…”` / `No verified review result is attached. Full list
     and approve in @KegStampBot: …`. A release-job approval has a middle line, `Why it needs you: …` (the reviewer's reason),
     and recommends approving only when the recorded verdict on that release is clean.
   - `Live now: Small tickets now wait for a quiet hour to run, to stretch the weekly usage budget. Nothing for

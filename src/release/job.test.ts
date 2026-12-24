@@ -461,16 +461,17 @@ test('BULLPEN-163: the self-deploy names the oldest trusted ticket and batches t
 });
 
 for (const [name, review, expected] of [
-  ['a clean review', { clean: true, reason: 'New owner commands change dispatch limits.' }, 'Why it needs you: New owner commands change dispatch limits.\nI recommend approving. The review found no blockers. '],
+  ['a clean review', { clean: true, reason: 'New owner commands change dispatch limits.' }, 'Why it needs you: New owner commands change dispatch limits.\nNo verified review result is attached. '],
   ['an objection', { clean: false, reason: 'The push gate can be skipped.' }, 'Why it needs you: The push gate can be skipped.\nI recommend waiting: the review objected. '],
-  ['no recorded verdict', undefined, 'I recommend waiting: no review verdict was recorded for this release. '],
+  ['no recorded verdict', undefined, 'No verified review result is attached. '],
 ] as const) {
   test(`BULLPEN-452: the release approval after ${name} never claims a clean review that was not recorded`, async () => {
     const h = setup({ status: { state: 'pending_approval', release_id: null, watch_result: null }, ...(review === undefined ? {} : { review }) });
     await h.beats(3);
     const text = h.sent.find((sent) => sent.includes('Bullpen update ready')) ?? '';
     assert.ok(text.includes(expected), text);
-    assert.equal(text.includes('found no blockers'), review?.clean === true, text);
+    // BULLPEN-452: the run writes the recorded verdict, so even a clean one never becomes advice to approve.
+  assert.doesNotMatch(text, /found no blockers|I recommend approving/);
   });
 }
 
@@ -904,7 +905,7 @@ test('BULLPEN-208: minor findings become tickets linked to their cause and never
     assert.deepEqual(given.tickets.map((entry) => [entry.id, entry.what, entry.commits.length]), [['BULLPEN-94', 'The brief lists releases', 1], ['BULLPEN-95', undefined, 2], ['BULLPEN-127', undefined, 1]], state);
     assert.equal(h.sent.length, 1, state);
     const text = h.sent[0] ?? '';
-    assert.match(text, state === 'succeeded' ? /update is live and healthy/ : /Bullpen update ready: All three make releases easier to follow\nI recommend .+Full list and approve in/, state);
+    assert.match(text, state === 'succeeded' ? /update is live and healthy/ : /Bullpen update ready: All three make releases easier to follow\n(?:I recommend|No verified review).+Full list and approve in/, state);
     // The approval is three short lines: the sentences are behind its full-list link, and come back once it is live.
     for (const line of state === 'succeeded' ? plainLines : []) assert.ok(text.includes(line), `${state}: ${line} in ${text}`);
     assert.doesNotMatch(text, /helper name|unused import|releaseTitle/, state);

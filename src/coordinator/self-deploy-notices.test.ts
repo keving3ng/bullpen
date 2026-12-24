@@ -120,7 +120,7 @@ test('a park sends one notice at once: the Workbench title and a recommendation,
   assert.equal(text.split('\n')[0], `${TICKET} \u00b7 Immediate one-tap notice`, 'BULLPEN-101: the ticket code and title head the message');
   assert.equal(bodyOf(text), [
     'Bullpen update ready: the ticket titled “Immediate one-tap notice”',
-    'I recommend waiting: no review verdict was recorded for it. Full list and approve in @KegStampBot: https://t.me/KegStampBot',
+    'No verified review result is attached. Full list and approve in @KegStampBot: https://t.me/KegStampBot',
   ].join('\n'));
   assertNoIds(text);
   assert.deepEqual(s.titleReads, [TICKET], 'the title, which the run cannot edit, is shown beside its words');

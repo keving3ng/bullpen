@@ -7,6 +7,7 @@ import type { TicketHold } from '../store/holds.js';
 import { fenceUntrusted } from '../untrusted.js';
 import { defineTool, LEON_ACTOR, requireManagedTicket } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
+import { tapNames } from './kevin-words.js';
 
 /**
  * Leon's hold tools (BULLPEN-37). hold_ticket and release_hold act only in a turn Kevin started
@@ -32,6 +33,8 @@ type HoldTool = 'hold_ticket' | 'release_hold';
 
 const KEVIN_ONLY_CHANGE_REASON = 'only Kevin can change this hold: /hold or /release';
 
+const OTHER_TICKET_TAP = 'the question Kevin tapped was not about this ticket';
+
 function kevinOnlyReleaseReason(ticket: string): string {
   return `only Kevin can release this hold: reply /release ${ticket}`;
 }
@@ -49,9 +52,12 @@ function refuseKevinsHold(deps: LeonToolDeps, tool: HoldTool, ticket: string): s
 
 /** The refusal text when this turn was not started by Kevin, or undefined when it was. */
 export function refuseOutsideKevinTurn(deps: LeonToolDeps, tool: HoldTool, ticket: string): string | undefined {
-  if (deps.turn.current().kind === 'kevin_telegram') return undefined;
-  appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', ticket, payload: { tool, reason: HOLDS_NEED_KEVIN } });
-  return `refused: ${HOLDS_NEED_KEVIN}`;
+  const origin = deps.turn.current();
+  // BULLPEN-456: a tap on another ticket's question neither holds nor releases this one.
+  const reason = origin.kind !== 'kevin_telegram' ? HOLDS_NEED_KEVIN : tapNames(origin, ticket) ? undefined : OTHER_TICKET_TAP;
+  if (reason === undefined) return undefined;
+  appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', ticket, payload: { tool, reason } });
+  return `refused: ${reason}`;
 }
 
 /** BULLPEN-88: releasing or changing a hold can let work start, so a transcript cannot do it. */

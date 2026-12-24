@@ -21,7 +21,7 @@ export const RELEASE_BLOCKED_SHAPE = {
 const TURN_REFUSAL = "refused: only Kevin's own typed message can release a blocked ticket (not voice, a button or a system turn); ask him to type it";
 const WORDS_REFUSAL = "refused: kevins_words must be quoted exactly from Kevin's message";
 /** BULLPEN-422: the quote must itself say yes, in a message with no question, negation or deferral. */
-const YES_REFUSAL = "refused: Kevin's words are not a plain yes to releasing it (a question, negation such as won't or isn't, or deferral never releases); ask him to type it";
+const YES_REFUSAL = "refused: not a plain yes about this ticket: Kevin's whole message must say yes and name it, e.g. \"POUR-1: accept it as is\"";
 
 function normalize(text: string): string {
   return text.toLowerCase().replace(/[\s"'“”‘’]+/g, ' ').trim();
@@ -42,7 +42,7 @@ export function buildReleaseBlockedTool(deps: LeonToolDeps): SdkMcpToolDefinitio
       if (!isTypedByKevin(origin) || origin.kind !== 'kevin_telegram' || origin.tapped === true) return refuse(input.id, 'turn', TURN_REFUSAL);
       const words = input.kevins_words.trim();
       if (normalize(words) === '' || !normalize(origin.text).includes(normalize(words))) return refuse(input.id, 'words', WORDS_REFUSAL);
-      if (!isReleaseYes(words, origin.text)) return refuse(input.id, 'not_yes', YES_REFUSAL);
+      if (!isReleaseYes(words, origin.text, input.id)) return refuse(input.id, 'not_yes', YES_REFUSAL);
       const state = await deps.workbench.getTicketState(input.id);
       const id = state.ticket.id;
       const refusal = releaseRefusal(state, deps.projects);

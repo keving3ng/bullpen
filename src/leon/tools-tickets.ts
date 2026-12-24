@@ -11,6 +11,7 @@ import { namesTicket } from '../usage/override.js';
 import type { TurnOrigin } from './turn-context.js';
 import { defineTool, LEON_ACTOR, requireManagedTicket, resolveProject } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
+import { tapNames } from './kevin-words.js';
 
 const IDEMPOTENCY_PREFIX = 'leon-';
 const DEFAULT_NEW_STATUS = 'ready';
@@ -207,6 +208,11 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     async (input) => {
       const current = await requireManagedTicket(deps, input.id);
       const origin = deps.turn.current();
+      // BULLPEN-456: a tap on another ticket's question cannot close this one.
+      if (input.status === 'cancelled' && !tapNames(origin, input.id)) {
+        appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', ticket: input.id, payload: { tool: 'update_ticket', reason: 'other_ticket_tap' } });
+        return 'refused: the question Kevin tapped was not about this ticket';
+      }
       if (input.status === 'cancelled' && origin.kind === 'kevin_telegram' && origin.voice === true) {
         appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', ticket: input.id, payload: { tool: 'update_ticket', reason: 'voice' } });
         return 'refused: a voice message cannot close a ticket; ask Kevin to type it';

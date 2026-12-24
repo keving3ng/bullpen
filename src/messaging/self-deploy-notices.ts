@@ -3,7 +3,7 @@ import { plainTitle, summaryPhrase } from '../store/ticket-summaries.js';
 import type { TicketSummary } from '../store/ticket-summaries.js';
 import type { Notice } from './notifier.js';
 import { plainBlocker } from './plain-words.js';
-import { releaseApproval } from './kevin-format.js';
+import { NO_VERIFIED_REVIEW, releaseApproval } from './kevin-format.js';
 
 /**
  * BULLPEN-56: a Bullpen self-deploy that parks for Kevin's keg-stamper tap tells him at once, in one notice
@@ -67,7 +67,7 @@ export interface ParkNoticeInput extends TicketAbout {
 /**
  * Example (illustrative):
  * Bullpen update ready: “Run small tickets in quiet hours”
- * I recommend waiting: no review verdict was recorded for it. [Full list](https://t.me/KegStampBot)
+ * No verified review result is attached. Full list and approve in @KegStampBot: https://t.me/KegStampBot
  */
 export function parkNotice(input: ParkNoticeInput): Notice {
   const title = titleOf(input);
@@ -75,7 +75,6 @@ export function parkNotice(input: ParkNoticeInput): Notice {
   const text = releaseApproval({
     change: title === '' ? 'a change whose title could not be read' : title,
     changeIsTitle: title !== '',
-    recommendation: 'waiting: no review verdict was recorded for it.',
     fullList: KEG_STAMP_BOT_URL,
         approveIn: KEG_STAMP_BOT,
   });
@@ -126,7 +125,7 @@ export function resolvedParkText(sent: string, about: TicketAbout, resolution: S
   const lines = sent.split('\n').map((line, index) => (index === lead ? status : line));
   const withStatus = lead === -1 ? [status, ...lines] : lines;
   // The ask goes once it is settled; "Check the change in" is how notices sent before 24 Dec worded it.
-  const kept = withStatus.filter((line) => !line.startsWith('I recommend ') && !line.startsWith(`Check the change in ${KEG_STAMP_BOT}`));
+  const kept = withStatus.filter((line) => !line.startsWith('I recommend ') && !line.startsWith(NO_VERIFIED_REVIEW) && !line.startsWith(`Check the change in ${KEG_STAMP_BOT}`));
   return [...kept, resolutionText(about, resolution)].join('\n');
 }
 
