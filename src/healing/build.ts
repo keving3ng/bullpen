@@ -52,7 +52,6 @@ const GITHUB_PROBE_URL = 'https://github.com/';
  * whose fingerprint did not change stays parked (Workbench re-blocks it while the condition is unmet).
  */
 const CLOSED_STATUSES = new Set(['done', 'cancelled']);
-const UNREADABLE_LABELS_CHECK_SECONDS = 60 * 60;
 
 export interface HealingBuildDeps {
   config: AppConfig;
@@ -199,15 +198,10 @@ export async function blockRepeatedTicket(workbench: Pick<WorkbenchClient, 'getT
   // Already blocked (a question for Kevin, an approval wait, or the failed attempt's own block): its blocker is kept, and
   // only the cap label is added, so the cap is still recorded and a later text change can release it once.
   if (state.ticket.status === 'blocked') return capAlreadyBlocked(workbench, state, fingerprint, onCapped);
-  // Labels that could not be read are never written back (the patch would drop them), so no cap label is set. The
-  // block is agent-owned with a short check: the label read usually works next time, and Kevin cannot fix it.
+  // Labels that could not be read are never written back (the patch would drop them), so no cap label is set.
+  // BULLPEN-457: without the label nothing else holds the ticket, so the block is Kevin's and never releases itself.
   if (state.ticket.labelsUnreadable === true) {
-    const blocker = {
-      cause: 'resource',
-      reason: cause,
-      check_after: Math.floor(nowMs / 1000) + UNREADABLE_LABELS_CHECK_SECONDS,
-      resolution: { owner: 'agent', action: 'Waits for a short check: the ticket labels could not be read, so no cap was set' },
-    };
+    const blocker = { cause: 'resource', reason: cause, resolution: { owner: 'user', action: 'Fix the cause, then move the ticket back to Ready' } };
     await workbench.updateTicket(ticket, state.ticket.version, { status: 'blocked', blocker });
     onCapped(fingerprint);
     return 'marked the ticket blocked with the cause; its labels were unreadable, so Kevin decides';

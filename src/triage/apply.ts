@@ -161,7 +161,9 @@ function labelsWithUndecided(ticket: WorkbenchTaskDetail): string[] {
 
 /** A ticket that Tess decides or sends to Kevin no longer waits undecided: the label is taken off. */
 function labelsWithoutUndecided(ticket: WorkbenchTaskDetail): Patch {
-  return ticket.labels.includes(UNDECIDED_LABEL) ? { labels: ticket.labels.filter((label) => label !== UNDECIDED_LABEL) } : {};
+  // BULLPEN-457: labels that could not be read are never written back, or the unreadable entry, and its hold, would go.
+  if (ticket.labelsUnreadable === true || !ticket.labels.includes(UNDECIDED_LABEL)) return {};
+  return { labels: ticket.labels.filter((label) => label !== UNDECIDED_LABEL) };
 }
 
 /** Blocked on an open point the agent could not decide: it is listed weekly and waits until the ticket's text changes. */
