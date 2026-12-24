@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 
-export type LiveOverrideName = 'sprint' | 'run_limit';
+export type LiveOverrideName = 'sprint' | 'run_limit' | 'starts_paused';
 
 export interface LiveOverride {
   value: number;

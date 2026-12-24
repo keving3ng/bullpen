@@ -12,3 +12,7 @@ export function liveRunLimits(db: DatabaseSync, configured: RunLimits): RunLimit
   const override = readLiveOverride(db, 'run_limit');
   return override === undefined ? configured : { daytime: override.value, sprint: override.value };
 }
+
+export function areStartsPaused(db: DatabaseSync): boolean {
+  return readLiveOverride(db, 'starts_paused') !== undefined;
+}

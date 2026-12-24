@@ -7,19 +7,22 @@ import { clearLiveOverride, readLiveOverride, writeLiveOverride } from './store/
 import type { LiveOverride, LiveOverrideName } from './store/live-overrides.js';
 import type { Redactor } from './store/redact.js';
 import { clockTime } from './usage/failover.js';
-import { isSprintNow } from './usage/live-limits.js';
+import { areStartsPaused, isSprintNow } from './usage/live-limits.js';
 import { currentRunCeiling, DEFAULT_RUN_LIMITS } from './usage/pacer.js';
 import type { RunLimits } from './usage/pacer.js';
 
 const AUTO = 'auto';
 const SPRINT_PATTERN = /^\/sprint(?: (on|off|auto))?$/;
 const RUN_LIMIT_PATTERN = /^\/runlimit(?: (.+))?$/;
+const STARTS_PATTERN = /^\/(pause|resume)$/;
 const WHOLE_NUMBER_PATTERN = /^[1-9]\d*$/;
 const KEVIN_ACTOR = 'kevin';
 type SprintSetting = 'on' | 'off' | typeof AUTO;
 const SPRINT_VALUES: Record<SprintSetting, number | undefined> = { on: 1, off: 0, auto: undefined };
 export const SPRINT_COMMAND_WORD = 'sprint';
 export const RUN_LIMIT_COMMAND_WORD = 'runlimit';
+export const STARTS_COMMAND_WORDS: readonly string[] = ['pause', 'resume'];
+export const STARTS_SYNTAX_REPLY = 'Type exactly /pause or /resume. Type /sprint to see the current state.';
 export const SPRINT_SYNTAX_REPLY = 'Type exactly /sprint on, /sprint off, /sprint auto or /sprint.';
 export const RUN_LIMIT_SYNTAX_REPLY = `Type exactly /runlimit <N> (N from 1 to ${MAX_RUN_LIMIT}), /runlimit auto or /runlimit, for example /runlimit 5.`;
 const RUN_LIMIT_REFUSAL = `The run limit must be a whole number from 1 to ${MAX_RUN_LIMIT}, or auto, for example /runlimit 5. Nothing changed.`;
@@ -43,11 +46,17 @@ function origin(override: LiveOverride | undefined, tz: string): string {
   return `set by ${override.setBy} ${date} ${clockTime(override.setAt, tz)}`;
 }
 
+function startsStatus(db: DatabaseSync, tz: string): string {
+  const pause = readLiveOverride(db, 'starts_paused');
+  if (pause === undefined) return 'Automatic starts are running.';
+  return `Automatic starts are paused (${origin(pause, tz)}). Your own starts and releases still go; type /resume to lift it.`;
+}
+
 function statusReply(db: DatabaseSync, deps: LiveOverrideCommandDeps): string {
   const now = deps.now();
   const sprint = `Sprint mode is ${onOff(isSprintNow(db, now))} (${origin(readLiveOverride(db, 'sprint'), deps.tz)}).`;
   const runLimit = `Run limit is ${currentRunCeiling(db, now, deps.limits)} (${origin(readLiveOverride(db, 'run_limit'), deps.tz)}).`;
-  return `${sprint} ${runLimit}`;
+  return `${sprint} ${runLimit} ${startsStatus(db, deps.tz)}`;
 }
 
 interface OverrideChange {
@@ -92,6 +101,14 @@ function setRunLimit(db: DatabaseSync, redactor: Redactor, wanted: number | type
   storeAndLog(db, redactor, { name: 'run_limit', value, old: currentRunCeiling(db, now, deps.limits), wanted }, now);
 }
 
+function pausedOrRunning(paused: boolean): 'paused' | 'running' {
+  return paused ? 'paused' : 'running';
+}
+
+function setStartsPaused(db: DatabaseSync, redactor: Redactor, paused: boolean, now: Date): void {
+  storeAndLog(db, redactor, { name: 'starts_paused', value: paused ? 1 : undefined, old: pausedOrRunning(areStartsPaused(db)), wanted: pausedOrRunning(paused) }, now);
+}
+
 function isSprintSetting(word: string | undefined): word is SprintSetting {
   return word === 'on' || word === 'off' || word === AUTO;
 }
@@ -104,6 +121,11 @@ function parseRunLimit(text: string): number | typeof AUTO | undefined {
 }
 
 export function handleLiveOverrideCommand(db: DatabaseSync, redactor: Redactor, text: string, deps: LiveOverrideCommandDeps): string | undefined {
+  const starts = STARTS_PATTERN.exec(text);
+  if (starts !== null) {
+    setStartsPaused(db, redactor, starts[1] === 'pause', deps.now());
+    return statusReply(db, deps);
+  }
   const sprint = SPRINT_PATTERN.exec(text);
   const runLimit = RUN_LIMIT_PATTERN.exec(text);
   if (sprint === null && runLimit === null) return undefined;

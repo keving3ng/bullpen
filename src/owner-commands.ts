@@ -8,7 +8,7 @@ import type { FailoverCommandDeps } from './failover-command.js';
 import { getDirective, setDirectiveActive, setDirectiveUrgent } from './directives.js';
 import { FACTORY_SYNTAX_REPLY, handleFactoryCommand } from './factory/switch.js';
 import { handleHoldCommand, HOLD_SYNTAX_REPLY } from './hold-command.js';
-import { RUN_LIMIT_COMMAND_WORD, RUN_LIMIT_SYNTAX_REPLY, SPRINT_COMMAND_WORD, SPRINT_SYNTAX_REPLY } from './live-override-command.js';
+import { RUN_LIMIT_COMMAND_WORD, RUN_LIMIT_SYNTAX_REPLY, SPRINT_COMMAND_WORD, SPRINT_SYNTAX_REPLY, STARTS_COMMAND_WORDS, STARTS_SYNTAX_REPLY } from './live-override-command.js';
 import { handlePushMuteCommand, PUSH_MUTE_COMMAND_WORDS, PUSH_MUTE_SYNTAX_REPLY } from './push-mute-command.js';
 import { SHIP_COMMAND_WORD, SHIP_SYNTAX_REPLY } from './ship-command.js';
 import type { HoldCommandDeps } from './hold-command.js';
@@ -37,7 +37,7 @@ const REVOKE_PATTERN = /^\/revoke (\d+)$/;
 const URGENT_PATTERN = /^\/urgent (\d+)$/;
 const URGENT_OFF_PATTERN = /^\/urgent (\d+) off$/;
 const PUBLISH_PATTERN = /^\/publish (\d+)$/;
-const NEAR_MISS_PATTERN = /^\s*\/(approve|revoke|urgent|publish|triage|hold|release|factory|mute-pushes|unmute-pushes|apicredit|openrouter|ship|runlimit|sprint(?!\s+until\b))/i;
+const NEAR_MISS_PATTERN = /^\s*\/(approve|revoke|urgent|publish|triage|hold|release|factory|mute-pushes|unmute-pushes|apicredit|openrouter|ship|pause|resume|runlimit|sprint(?!\s+until\b))/i;
 const SYNTAX_REPLY = 'Use exactly /approve <id> or /revoke <id>, for example /approve 3.';
 const URGENT_SYNTAX_REPLY = 'Use exactly /urgent <id> or /urgent <id> off, for example /urgent 3.';
 const PUBLISH_SYNTAX_REPLY = 'Use exactly /publish <id>, for example /publish 3.';
@@ -97,6 +97,7 @@ function nearMissReply(text: string): string | undefined {
   if (lower === SHIP_COMMAND_WORD) return SHIP_SYNTAX_REPLY;
   if (lower === SPRINT_COMMAND_WORD) return SPRINT_SYNTAX_REPLY;
   if (lower === RUN_LIMIT_COMMAND_WORD) return RUN_LIMIT_SYNTAX_REPLY;
+  if (STARTS_COMMAND_WORDS.includes(lower)) return STARTS_SYNTAX_REPLY;
   return SYNTAX_REPLY;
 }
 

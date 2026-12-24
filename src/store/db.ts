@@ -183,7 +183,7 @@ CREATE TABLE IF NOT EXISTS factory_switch (
   set_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS live_overrides (
-  name TEXT PRIMARY KEY CHECK(name IN ('sprint', 'run_limit')),
+  name TEXT PRIMARY KEY CHECK(name IN ('sprint', 'run_limit', 'starts_paused')),
   value INTEGER NOT NULL,
   set_by TEXT NOT NULL,
   set_at TEXT NOT NULL

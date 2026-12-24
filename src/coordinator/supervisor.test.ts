@@ -4,7 +4,7 @@ import { START_TEXT_CHANGED_OUTCOME } from '../ticket-starts.js';
 import { ticketFingerprint } from '../triage/approval.js';
 import assert from 'node:assert/strict';
 import { readDocsCheckBase, writeDocsCheckBase } from '../store/docs-check.js';
-import { writeLiveOverride } from '../store/live-overrides.js';
+import { clearLiveOverride, writeLiveOverride } from '../store/live-overrides.js';
 import { MUTED_PUSH_STAGE, mutePushes } from '../store/push-mutes.js';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
@@ -4527,6 +4527,25 @@ test('BULLPEN-426: a waiting release refuses queue, approved and self-start-wind
     assert.equal(started.ok, true, `${path}: starts without the hold`);
     await h.sup.whenIdle(started.ok ? (started.runId ?? '') : '');
   }
+});
+
+test('BULLPEN-429: a pause holds automatic starts and says so, Kevin\'s own start still goes, and resume lifts it; a pause set during a dispatch holds it too', async () => {
+  const pause = { value: 1, setBy: 'kevin', setAt: new Date('2026-12-15T17:00:00Z') };
+  const automatic = { project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH, autonomous: true };
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
+  writeLiveOverride(h.db, 'starts_paused', pause);
+  assert.deepEqual(await h.sup.dispatch(automatic), { ok: false, reason: 'starts_paused' });
+  assert.equal(h.wbCalls.length, 0, 'nothing is claimed');
+  assert.equal(h.events().find((event) => event.kind === 'refused')?.payload['reason'], 'starts_paused');
+  await dispatchAndWait(h, false);
+  assert.equal(h.spawns.length, 1, "Kevin's own start is not held");
+  clearLiveOverride(h.db, 'starts_paused');
+  await dispatchAndWait(h);
+  assert.equal(h.spawns.length, 2, 'resume lifts the pause');
+
+  const late = makeHarness({ ...MINT_PATH, duringMint: (db) => writeLiveOverride(db, 'starts_paused', pause) });
+  const refused = await late.sup.dispatch(automatic);
+  assert.deepEqual([refused.ok ? 'started' : refused.reason, late.spawns.length], ['starts_paused', 0]);
 });
 
 test('BULLPEN-289: a deploy blocked on Keg\'s open change request pauses the project\'s automatic starts with one notice; Kevin\'s own start still goes', async () => {

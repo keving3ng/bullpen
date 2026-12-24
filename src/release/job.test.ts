@@ -1005,6 +1005,17 @@ test('BULLPEN-426: a refused release keeps its hold while its retry is in flight
   assert.equal(deferred.job.holdReason(), undefined, 'a deferred release was not refused: its hold lifts whatever the flag says');
 });
 
+test('BULLPEN-429: a release still goes out while Kevin has paused automatic starts', async () => {
+  const active = [run('T-1', 'overpour')];
+  const h = setup({ activeRuns: active });
+  writeLiveOverride(h.db, 'starts_paused', { value: 1, setBy: 'kevin', setAt: START });
+  await h.beats(1);
+  active.length = 0;
+  await h.beats(1);
+  assert.equal(h.runs.length, 1);
+  assert.ok(h.stages().includes('release_submitted'));
+});
+
 test('BULLPEN-428 with BULLPEN-426: a live sprint override never delays a waiting release: automatic starts stay held and it goes out at the first beat with no active run', async () => {
   const normalDay = new Date('2026-12-15T17:00:00Z');
   for (const value of [1, 0]) {

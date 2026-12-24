@@ -11,6 +11,7 @@ import { listEvents } from './store/events.js';
 import { Redactor } from './store/redact.js';
 import { createTelegram } from './telegram.js';
 import type { OwnerMessage } from './telegram.js';
+import { areStartsPaused } from './usage/live-limits.js';
 import { currentRunCeiling, Pacer } from './usage/pacer.js';
 
 const OWNER = 42;
@@ -89,9 +90,14 @@ test('BULLPEN-428: only a message Kevin typed counts: voice, forwards and button
     useFiveHour(bot, 0.6);
     await bot.type('/runlimit 7', extra);
     await bot.type('/sprint on', extra);
+    await bot.type('/pause', extra);
+    assert.equal(areStartsPaused(bot.db), accepted, name);
     assert.equal(currentRunCeiling(bot.db, DAYTIME, LIMITS), accepted ? 7 : LIMITS.daytime, name);
     assert.equal(await verdict(bot, 0), accepted ? 'allowed' : 'daytime_reserve', name);
-    assert.equal(answers(bot.db).length, accepted ? 2 : 0, name);
+    assert.equal(answers(bot.db).length, accepted ? 3 : 0, name);
+    await bot.type('/pause');
+    await bot.type('/resume', extra);
+    assert.equal(areStartsPaused(bot.db), !accepted, `${name}: resume`);
   }
 });
 
@@ -175,10 +181,10 @@ test('BULLPEN-428: /sprint auto and /runlimit auto return the pacer and dispatch
   await bot.type('/sprint on');
   await bot.type('/runlimit 5');
   assert.equal(await verdict(bot, 4), 'allowed');
-  assert.equal(await bot.type('/runlimit auto'), 'Sprint mode is on (set by kevin 2026-12-15 12:00). Run limit is 3 (auto).');
+  assert.equal(await bot.type('/runlimit auto'), 'Sprint mode is on (set by kevin 2026-12-15 12:00). Run limit is 3 (auto). Automatic starts are running.');
   assert.equal(await verdict(bot, 3), 'concurrency');
   assert.equal(currentRunCeiling(bot.db, DAYTIME, LIMITS), LIMITS.daytime);
-  assert.equal(await bot.type('/sprint auto'), 'Sprint mode is off (auto). Run limit is 3 (auto).');
+  assert.equal(await bot.type('/sprint auto'), 'Sprint mode is off (auto). Run limit is 3 (auto). Automatic starts are running.');
   assert.equal(await verdict(bot, 0), 'daytime_reserve');
   assert.deepEqual(answers(bot.db).slice(2), [
     ['kevin', { command: 'run_limit', old: 5, new: 'auto' }],
@@ -193,7 +199,7 @@ test('BULLPEN-428: /sprint auto and /runlimit auto return the pacer and dispatch
 });
 
 test('BULLPEN-428: a change whose log entry cannot be written is not applied', async () => {
-  for (const [command, before] of [['/sprint off', '/sprint on'], ['/sprint auto', '/sprint on'], ['/runlimit 7', '/runlimit 5'], ['/runlimit auto', '/runlimit 5']] as const) {
+  for (const [command, before] of [['/sprint off', '/sprint on'], ['/sprint auto', '/sprint on'], ['/runlimit 7', '/runlimit 5'], ['/runlimit auto', '/runlimit 5'], ['/pause', '/resume'], ['/resume', '/pause']] as const) {
     const bot = startBot();
     await bot.type(before);
     const state = await bot.type('/sprint');
@@ -227,11 +233,11 @@ test('BULLPEN-428: a run limit that is not a whole number from 1 to 16 is refuse
 
 test('BULLPEN-428: /sprint and /runlimit show the current state and when it was set', async () => {
   const bot = startBot();
-  const defaults = 'Sprint mode is off (auto). Run limit is 3 (auto).';
+  const defaults = 'Sprint mode is off (auto). Run limit is 3 (auto). Automatic starts are running.';
   assert.equal(await bot.type('/sprint'), defaults);
   await bot.type('/sprint on');
   await bot.type('/runlimit 5');
-  const changed = 'Sprint mode is on (set by kevin 2026-12-15 12:00). Run limit is 5 (set by kevin 2026-12-15 12:00).';
+  const changed = 'Sprint mode is on (set by kevin 2026-12-15 12:00). Run limit is 5 (set by kevin 2026-12-15 12:00). Automatic starts are running.';
   assert.equal(await bot.type('/sprint'), changed);
   assert.equal(await bot.type('/runlimit'), changed);
   assert.deepEqual(bot.leonTexts, []);
@@ -242,8 +248,38 @@ test('BULLPEN-428: a near miss gets the syntax, and "/sprint until 17:00" (BULLP
   for (const text of ['/sprint yes', '/Sprint on', '/sprint  on', ' /sprint on']) {
     assert.equal(await bot.type(text), 'Type exactly /sprint on, /sprint off, /sprint auto or /sprint.', text);
   }
+  for (const text of ['/Pause', '/pause now', '/resume all']) {
+    assert.equal(await bot.type(text), 'Type exactly /pause or /resume. Type /sprint to see the current state.', text);
+  }
   assert.equal(await bot.type('/RunLimit 5'), 'Type exactly /runlimit <N> (N from 1 to 16), /runlimit auto or /runlimit, for example /runlimit 5.');
   assert.deepEqual(bot.leonTexts, []);
   await bot.type('/sprint until 17:00');
   assert.deepEqual(bot.leonTexts, ['/sprint until 17:00']);
+});
+
+test('BULLPEN-429: only Kevin\'s account can pause or resume automatic starts (security)', async () => {
+  for (const [sender, paused] of [[OWNER, true], [STRANGER, false]] as const) {
+    const bot = startBot();
+    const updates = [{ update_id: 1, message: { message_id: 2, from: { id: sender }, chat: { type: 'private' }, text: '/pause' } }];
+    const telegram = createTelegram({
+      token: 't', ownerId: OWNER, onMessage: bot.route, log: () => undefined,
+      fetch: async () => new Response(JSON.stringify({ ok: true, result: updates })),
+    });
+    await telegram.pollOnce();
+    assert.equal(areStartsPaused(bot.db), paused, `sender ${sender}`);
+  }
+});
+
+test('BULLPEN-429: /pause and /resume say the new state and log the old and new one; the status shows it', async () => {
+  const bot = startBot();
+  const paused = 'Sprint mode is off (auto). Run limit is 3 (auto). Automatic starts are paused (set by kevin 2026-12-15 12:00). Your own starts and releases still go; type /resume to lift it.';
+  const running = 'Sprint mode is off (auto). Run limit is 3 (auto). Automatic starts are running.';
+  assert.equal(await bot.type('/pause'), paused);
+  assert.equal(await bot.type('/sprint'), paused);
+  assert.equal(await bot.type('/resume'), running);
+  assert.deepEqual(answers(bot.db), [
+    ['kevin', { command: 'starts_paused', old: 'running', new: 'paused' }],
+    ['kevin', { command: 'starts_paused', old: 'paused', new: 'running' }],
+  ]);
+  assert.deepEqual(bot.leonTexts, []);
 });

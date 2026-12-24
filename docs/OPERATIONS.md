@@ -925,6 +925,7 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
   - `/apicredit on|off` and `/openrouter on|off|on <N>h` are handled the same way (see "Usage failover chain").
   - `/sprint on|off|auto`, `/runlimit <N>|auto` and their status forms `/sprint` and `/runlimit` count only as Kevin's own typed
     message, like `/ship`: voice, forwards and button taps change nothing (see "Live overrides").
+  - `/pause` and `/resume` pause and resume automatic starts, under the same rule (see "Live overrides").
   - `/publish <id>` is handled the same way (see "Leon's blog"): it approves blog draft #id and,
     when publishing is configured, publishes it. A near miss gets `Use exactly /publish <id>, for example /publish 3.`
   - `/triage on` and `/triage off` are handled the same way (see "Triage (Tess)"). A near
@@ -1024,6 +1025,10 @@ otherwise the reason is `daytime_reserve`.
   with sprint mode on or off; `auto` removes an override, so the dates in the code or those two values apply again. The stale-usage limits still
   apply on top. `/sprint` and `/runlimit` alone show both settings and when each was set. `/sprint until HH:MM` is
   different: it is the five-hour usage target.
+- **Pause automatic starts (BULLPEN-429):** `/pause` holds every new automatic start from the next dispatch (refused with
+  `starts_paused`, at the same check as a waiting release's hold); `/resume` lifts it. Kevin's own starts, running tickets
+  and releases still go, unlike `/revoke 0`, which stops releases too. It is stored and logged like the live overrides,
+  survives a restart and has no end time; `/sprint` and `/runlimit` alone show whether automatic starts are paused.
 - **Predicted run cost:** the median `runs.usage_delta` of the last 10 runs that recorded one,
   or 0.10 when none has. `usage_delta` is the run's last five-hour reading minus its first.
   It is NULL when the run reported none, or when the delta is negative because the window

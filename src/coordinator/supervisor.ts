@@ -56,7 +56,7 @@ import { isSubscriptionUsageRefusal, resetDayOf, tierVerdict } from '../usage/fa
 import { isCreditExhausted, markCreditExhausted } from '../usage/failover-switches.js';
 import { OVERFLOW_CAP_STAGE, overflowCapLoggedThisMonth, remainingRunBudgetUsd } from '../usage/overflow.js';
 import type { OverflowProvider } from '../usage/overflow.js';
-import { isSprintNow, liveRunLimits } from '../usage/live-limits.js';
+import { areStartsPaused, isSprintNow, liveRunLimits } from '../usage/live-limits.js';
 import { currentRunCeiling, decideOffSubscription } from '../usage/pacer.js';
 import type { Pacer, PacerDecision } from '../usage/pacer.js';
 import { readingsFromRateLimitInfo } from '../usage/readings.js';
@@ -442,6 +442,14 @@ const LEON_NOTES_PREAMBLE =
 const SHUTDOWN_REASON = 'shutdown';
 /** BULLPEN-191: the refusal of an automatic start while a release waits for the active runs to end. */
 export const RELEASE_WAITING = 'release_waiting';
+const STARTS_PAUSED = 'starts_paused';
+const STARTS_PAUSED_DETAIL = 'Kevin paused automatic starts (/pause); /resume lifts it';
+
+interface AutomaticHold {
+  reason: typeof RELEASE_WAITING | typeof STARTS_PAUSED;
+  detail: string;
+}
+
 const INTERRUPTED_RELEASE_REASON = 'Bullpen restarted; coordinator run interrupted';
 const HTTP_CONFLICT = 409;
 const TICKET_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
@@ -814,10 +822,10 @@ export class Supervisor {
     }
     // BULLPEN-191: a release waits for the active runs to end (its restart would interrupt them), or is running: no new
     // automatic run starts, so the queue drains. Kevin's own start still goes; the release waits for it too.
-    const releaseHold = input.autonomous ? this.deps.releaseHold?.() : undefined;
-    if (releaseHold !== undefined) {
-      this.logHoldRefusal(input, releaseHold, request, RELEASE_WAITING);
-      return { ok: false, reason: RELEASE_WAITING };
+    const automaticHold = this.automaticHold(input);
+    if (automaticHold !== undefined) {
+      this.logHoldRefusal(input, automaticHold.detail, request, automaticHold.reason);
+      return { ok: false, reason: automaticHold.reason };
     }
     // BULLPEN-289: while the project's Keg deploy waits on an infra change request, no automatic run starts there.
     const deployPause = input.autonomous ? await this.deployPause(input.project, input.ticket) : undefined;
@@ -921,11 +929,11 @@ export class Supervisor {
       return this.refuseGuardedConflict(input, request);
     }
     // BULLPEN-191: again with no await before startRun: a release may have become ready during the awaits above.
-    const lateHold = input.autonomous ? this.deps.releaseHold?.() : undefined;
+    const lateHold = this.automaticHold(input);
     if (lateHold !== undefined) {
-      this.logHoldRefusal(input, lateHold, request, RELEASE_WAITING);
+      this.logHoldRefusal(input, lateHold.detail, request, lateHold.reason);
       await this.revokeUnused(input, runId, credential);
-      return { ok: false, reason: RELEASE_WAITING };
+      return { ok: false, reason: lateHold.reason };
     }
     // After the last await: Kevin's switches and the monthly caps are checked again as of the run start.
     const overflow = failover === undefined ? undefined : this.recheckBilling(failover);
@@ -1399,6 +1407,13 @@ export class Supervisor {
     }));
   }
 
+  private automaticHold(input: DispatchRequest): AutomaticHold | undefined {
+    if (!input.autonomous) return undefined;
+    const release = this.deps.releaseHold?.();
+    if (release !== undefined) return { reason: RELEASE_WAITING, detail: release };
+    return areStartsPaused(this.deps.db) ? { reason: STARTS_PAUSED, detail: STARTS_PAUSED_DETAIL } : undefined;
+  }
+
   /** BULLPEN-73: the last `healing_hold` refusal written per ticket and hold, so a long hold does not flood the events. */
   private readonly holdRefusalsLogged = new Map<string, number>();
 
@@ -1406,7 +1421,7 @@ export class Supervisor {
    * One `refused` event per ticket and holding condition every HOLD_REFUSAL_LOG_MS. The key is the condition id (the
    * text before the first `:`), never the full reason, whose live figures change at every check.
    */
-  private logHoldRefusal(input: DispatchRequest, hold: string, request: Record<string, unknown>, reason: 'healing_hold' | typeof RELEASE_WAITING | typeof DEPLOY_PAUSED = 'healing_hold'): void {
+  private logHoldRefusal(input: DispatchRequest, hold: string, request: Record<string, unknown>, reason: 'healing_hold' | AutomaticHold['reason'] | typeof DEPLOY_PAUSED = 'healing_hold'): void {
     const condition = hold.split(':', 1)[0] ?? hold;
     const key = `${input.project}:${input.ticket}:${reason}:${condition}`;
     const now = this.deps.now().getTime();
