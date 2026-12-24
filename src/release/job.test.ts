@@ -719,15 +719,12 @@ test('BULLPEN-201: tickets stuck on the old per-ticket release questions close w
 });
 
 test('BULLPEN-236: a refused release stores its blocking findings for Leon, names them to Kevin, and a finding that blocks twice files a fix ticket', async () => {
-  const refused = (lines: string[], after: string[] = []): ReleaseRunOutcome => ({ step: 'self-deploy', code: 5, output: ['ok 1 - a test', ...lines, `reviewer minor: ${'x'.repeat(9000)}`, ...after, 'self-deploy failed: the reviewer blocked the change'].join('\n') });
-  // BULLPEN-210: a line in the new format says whether it blocks; an unverified ordinary finding is advice, not stored.
-  const formatted = ['reviewer important [BULLPEN-95] (unverified, not blocking): src/z.ts:4: retries forever Reproduce: none.', 'reviewer important [BULLPEN-127] (unverified, safety, blocking): src/w.ts: hold skipped Reproduce: none.'];
-  const options: Setup = { accepted: false, outcome: refused(['reviewer important [BULLPEN-94]: src/coordinator/dep-cache.ts: setup waits in one queue', 'reviewer critical: the token minted-secret is logged'], formatted) };
+  const refused = (lines: string[]): ReleaseRunOutcome => ({ step: 'self-deploy', code: 5, output: ['ok 1 - a test', ...lines, `reviewer minor: ${'x'.repeat(9000)}`, 'self-deploy failed: the reviewer blocked the change'].join('\n') });
+  const options: Setup = { accepted: false, outcome: refused(['reviewer important [BULLPEN-94]: src/coordinator/dep-cache.ts: setup waits in one queue', 'reviewer critical: the token minted-secret is logged']) };
   const h = setup(options);
   await h.beats(1);
   const stored = JSON.parse(String(h.db.prepare('SELECT findings FROM self_releases WHERE head = ?').get(HEAD)?.['findings'])) as Array<Record<string, string>>;
-  assert.deepEqual(stored.map((finding) => [finding['severity'], finding['ticket']]), [['important', 'BULLPEN-94'], ['critical', undefined], ['important', 'BULLPEN-127']], 'blocking findings only, with their ticket');
-  assert.deepEqual(Object.keys(stored[2] ?? {}).sort(), ['severity', 'text', 'ticket'], 'stored in the same shape as before');
+  assert.deepEqual(stored.map((finding) => [finding['severity'], finding['ticket']]), [['important', 'BULLPEN-94'], ['critical', undefined]], 'blocking findings only, with their ticket');
   assert.ok(!JSON.stringify(stored).includes('minted-secret'), 'redacted');
   // BULLPEN-185: the release_failed event carries every finding line, redacted and bounded.
   const event = String(listEvents(h.db, 0, 50).find((entry) => entry.payload['stage'] === 'release_failed')?.payload['findings']);
@@ -858,8 +855,7 @@ test('BULLPEN-163: the release title names every ticket within Keg\'s 120 charac
 
 test('BULLPEN-208: minor findings become tickets linked to their cause and never reach Kevin, who reads the same plain sentences before and after', async () => {
   const notes = { changes: ['The brief lists releases, so Kevin sees what shipped', 'Renamed releaseTitle', 'Behind the scenes: tidier logs'], together: 'All three make releases easier to follow' };
-  // BULLPEN-210: an important finding that did not block (unverified, ordinary) is advice: filed like a minor one.
-  const output = 'reviewer minor [BULLPEN-95]: the helper name is vague in src/x.ts\nreviewer minor: an unused import\nreviewer important [BULLPEN-127] (unverified, not blocking): src/y.ts:2: retries forever Reproduce: none.\n{"state":"succeeded"}';
+  const output = 'reviewer minor [BULLPEN-95]: the helper name is vague in src/x.ts\nreviewer minor: an unused import\n{"state":"succeeded"}';
   const plainLines = ['All three make releases easier to follow.', '• The brief lists releases, so Kevin sees what shipped.', `• ${UNWRITTEN_SENTENCE}.`, '• Behind the scenes: tidier logs.'];
   for (const state of ['pending_approval', 'succeeded']) {
     const h = setup({ notes, outcome: { step: 'self-deploy', code: 0, output }, ...(state === 'pending_approval' ? { status: { state, release_id: null, watch_result: null } } : {}) });
@@ -871,8 +867,8 @@ test('BULLPEN-208: minor findings become tickets linked to their cause and never
     const text = h.sent[0] ?? '';
     assert.match(text, state === 'succeeded' ? /update is live and healthy/ : /waits for your tap/, state);
     for (const line of plainLines) assert.ok(text.includes(line), `${state}: ${line} in ${text}`);
-    assert.doesNotMatch(text, /helper name|unused import|releaseTitle|retries forever/, state);
-    assert.deepEqual(h.filed.map((ticket) => [ticket.projectId, ticket.status, ticket.description.split(':')[0]]), [['bullpen', 'needs_spec', 'Linked to BULLPEN-95'], ['bullpen', 'needs_spec', 'Linked to BULLPEN-94'], ['bullpen', 'needs_spec', 'Linked to BULLPEN-127']], state);
+    assert.doesNotMatch(text, /helper name|unused import|releaseTitle/, state);
+    assert.deepEqual(h.filed.map((ticket) => [ticket.projectId, ticket.status, ticket.description.split(':')[0]]), [['bullpen', 'needs_spec', 'Linked to BULLPEN-95'], ['bullpen', 'needs_spec', 'Linked to BULLPEN-94']], state);
     assert.match(h.filed[0]?.description ?? '', /Finding: the helper name is vague in src\/x\.ts$/);
   }
 });

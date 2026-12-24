@@ -356,16 +356,7 @@ Flow for a bullpen ticket:
      empty temp directory, with only PATH, a temp HOME and config dir, and the Claude credential in
      its env, given only the diff and the ticket text, fenced as untrusted) at the same time. Claude Code does not pass its own
      auth env vars to the tool subprocesses that run this script, so the reviewer's credential comes from
-     `$BULLPEN_REVIEWER_AUTH_FILE` (see Reviewer credential below) unless the process env already has one. A test failure or any blocking finding exits 5 without calling Keg.
-     BULLPEN-210: each finding uses the shared review-finding format (kegclaude `docs/review-finding-format.md`):
-     `title`, `file`, `line`, `reproduce` (a command that shows the problem, or empty), `expected` (what it shows),
-     `status` and `blocking`, plus `severity`, `kind` (`security`, `data_loss`, `safety` or `other`) and `ticket`. The
-     reviewer has no tools and runs nothing, so Bullpen marks every finding `unverified` whatever it claims, and sets
-     `blocking` itself: an unverified finding blocks this release review only when it is `critical`, or `important` and of
-     kind `security`, `data_loss` or `safety`. Any other finding is advice: printed, and filed by the release job like a
-     minor one. A finding that does not match the format is kept as unverified (an unreadable severity counts as
-     `important`), never dropped. Each is printed as one line: `reviewer <severity> [<ticket>] (<status>[, <kind>],
-     blocking|not blocking): <file>:<line>: <title> Reproduce: \`<command>\` Expected: <output>.`
+     `$BULLPEN_REVIEWER_AUTH_FILE` (see Reviewer credential below) unless the process env already has one. A test failure or any critical or important finding exits 5 without calling Keg.
      BULLPEN-209: the reviewer reads the whole diff. A diff over 150,000 characters is split into parts that fit (a
      ticket's files together when they fit, else file by file, a huge file at hunks), each part is reviewed with the list
      of every changed file, and the findings are joined. When any part could not run or its answer did not parse, the

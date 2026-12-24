@@ -10,29 +10,10 @@ import type { ModelSetting } from '../models.js';
 export type ClaudeRunner = (prompt: string) => Promise<string>;
 
 export type FindingSeverity = 'critical' | 'important' | 'minor';
-/** BULLPEN-210: what a finding is about; security, data loss and safety findings keep the release gate. */
-export type FindingKind = 'security' | 'data_loss' | 'safety' | 'other';
 
-/**
- * BULLPEN-210: a finding in the shared review-finding format (kegclaude docs/review-finding-format.md, AGENTCONFIG-40):
- * where it is, a command that reproduces it, what that command shows, whether it was verified, and whether it blocks.
- */
 export interface ReviewFinding {
   severity: FindingSeverity;
-  kind: FindingKind;
-  /** The title: one line, what is wrong. */
   text: string;
-  /** Where it is; empty when the reviewer did not say. */
-  file: string;
-  line?: number;
-  /** A command a reader runs from the repo root to see the problem; empty when there is none. */
-  reproduce: string;
-  /** What `reproduce` shows today that proves the finding. */
-  expected: string;
-  /** `verified` only when the command was run and showed `expected`. The release reviewer runs nothing, so never. */
-  status: 'verified' | 'unverified';
-  /** Set by Bullpen from the rest, never the model's say-so. */
-  blocking: boolean;
   /** BULLPEN-201: the ticket whose change caused it, when the reviewer could tell (one of the release's tickets). */
   ticket?: string;
 }
@@ -97,31 +78,12 @@ const ReviewerEnvelope = z.object({
   result: z.string(),
 });
 
-const SEVERITIES = ['critical', 'important', 'minor'] as const;
-const KINDS = ['security', 'data_loss', 'safety', 'other'] as const;
-/** BULLPEN-210: findings of these kinds keep the release gate even when no command shows them. */
-const GATE_KINDS: readonly FindingKind[] = ['security', 'data_loss', 'safety'];
-/** What a malformed finding's severity is taken as: high enough that a security one still blocks. */
-const MALFORMED_SEVERITY: FindingSeverity = 'important';
-const MALFORMED_TEXT_CHARS = 300;
-
-/** A finding in the format the prompt asks for; one that does not match is kept as unverified (malformedFinding). */
-const WellFormedFinding = z.object({
-  severity: z.enum(SEVERITIES),
-  kind: z.enum(KINDS),
-  title: z.string().trim().min(1),
-  file: z.string(),
-  line: z.number().int().positive().nullish(),
-  reproduce: z.string(),
-  expected: z.string(),
-  status: z.enum(['verified', 'unverified']),
-  blocking: z.boolean(),
-  ticket: z.string().nullish(),
-}).refine((finding) => finding.reproduce.trim() === '' || finding.expected.trim() !== '', 'expected is required with reproduce');
-
-/** The answer's shape: only the array is required here, so one bad finding cannot drop the others (BULLPEN-210). */
 const ReviewerFindings = z.object({
-  findings: z.array(z.unknown()),
+  findings: z.array(z.object({
+    severity: z.enum(['critical', 'important', 'minor']),
+    text: z.string().min(1),
+    ticket: z.string().nullish(),
+  })),
   needs_kevin: z.string().nullish(),
 });
 const TICKET_ID = /^[A-Z][A-Z0-9_]*-\d+$/;
@@ -243,16 +205,8 @@ Severity:
 For each finding, set "ticket" to the ticket id whose commit caused it, when the commits tell you; leave it out when you cannot tell. A blocking finding on one ticket holds only that ticket's change and the rest ship.
 Set "needs_kevin" to one short reason only when the change needs Kevin's own judgement even though it is correct: it weakens or reshapes a security control, credential handling, an authority or untrusted-content rule, or destroys stored data. Leave it out otherwise; most changes need no one.
 
-Each finding follows the shared review-finding format:
-- "title": one line, what is wrong. "file" and "line": where it is.
-- "reproduce": a command a reader can run from the repo root to see the problem (a failing test, a script call, a grep), not a description of steps; "" when no command can show it (naming, design, a missing test).
-- "expected": what that command shows today that proves the finding (the failing assertion, the wrong output, the exit code); "" when reproduce is "".
-- "status": "verified" only when you ran the command and saw expected. You have no tools and run nothing, so every finding you write is "unverified".
-- "blocking": false. Bullpen decides what blocks: an unverified finding does not, except one about security, data loss or a safety check, which still stops this release.
-- "kind": "security" (secrets, credentials, authority, untrusted content, weakened checks), "data_loss" (stored data destroyed or corrupted), "safety" (a guard, gate, hold, approval or limit that stops harm made weaker or skippable), else "other". Name the kind honestly: it decides whether an unverified finding stops the release.
-
 Answer with only this JSON object and nothing else:
-{"findings": [{"severity": "critical" | "important" | "minor", "kind": "security" | "data_loss" | "safety" | "other", "title": "<one line: what is wrong>", "file": "<path>", "line": <number or null>, "reproduce": "<command or empty>", "expected": "<what it shows, or empty>", "status": "unverified", "blocking": false, "ticket": "<ticket id, optional>"}], "needs_kevin": "<reason, optional>"}
+{"findings": [{"severity": "critical" | "important" | "minor", "text": "<one sentence: file, problem>", "ticket": "<ticket id, optional>"}], "needs_kevin": "<reason, optional>"}
 An empty findings array means the change is fine.`;
 }
 
@@ -274,67 +228,20 @@ function parseJson(text: string): unknown {
   }
 }
 
-function ticketOf(raw: unknown): { ticket: string } | Record<string, never> {
-  const id = typeof raw === 'string' ? raw.trim().toUpperCase() : '';
-  return TICKET_ID.test(id) ? { ticket: id } : {};
-}
-
-/**
- * BULLPEN-210: an unverified finding blocks only when it is about security, data loss or a safety check (or is critical,
- * which the prompt defines as a secret leak, a weakened control or a production break), and is not minor. The
- * reviewer runs no commands, so every finding is unverified: on the release review, ordinary ones are advice.
- */
-function blocks(finding: Pick<ReviewFinding, 'severity' | 'kind' | 'status'>): boolean {
-  if (!BLOCKING_SEVERITIES.includes(finding.severity)) return false;
-  if (finding.status === 'verified') return true;
-  return finding.severity === 'critical' || GATE_KINDS.includes(finding.kind);
-}
-
-/** One field of a malformed finding, when it has the right type. */
-function field(raw: Record<string, unknown>, key: string): string {
-  const value = raw[key];
-  return typeof value === 'string' ? value.trim() : '';
-}
-
-/**
- * BULLPEN-210: a finding that does not match the format is kept, never dropped: unverified, with what can be read of
- * it. A severity or kind that cannot be read is taken as important and other; a critical or security one still blocks.
- */
-function malformedFinding(raw: unknown): ReviewFinding {
-  const record = typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
-  const severity = SEVERITIES.find((value) => value === record['severity']) ?? MALFORMED_SEVERITY;
-  const kind = KINDS.find((value) => value === record['kind']) ?? 'other';
-  const said = field(record, 'title') || field(record, 'text');
-  const text = `malformed finding: ${said || JSON.stringify(raw).slice(0, MALFORMED_TEXT_CHARS)}`;
-  const line = record['line'];
-  const where = typeof line === 'number' && Number.isInteger(line) && line > 0 ? { line } : {};
-  const reproduce = field(record, 'reproduce');
-  const finding = { severity, kind, text, file: field(record, 'file'), ...where, reproduce, expected: field(record, 'expected'), status: 'unverified' as const };
-  return { ...finding, blocking: blocks(finding), ...ticketOf(record['ticket']) };
-}
-
-/**
- * BULLPEN-210: a finding as Bullpen records it. The reviewer has no tools (REVIEWER_BASE_ARGS), so it cannot have run
- * its command: a "verified" it claims is unverified here, and `blocking` is Bullpen's own, never the model's.
- */
-function findingOf(raw: unknown): ReviewFinding {
-  const parsed = WellFormedFinding.safeParse(raw);
-  if (!parsed.success) return malformedFinding(raw);
-  const { severity, kind, title, file, line, reproduce, expected, ticket } = parsed.data;
-  const finding = { severity, kind, text: title.trim(), file: file.trim(), ...(line == null ? {} : { line }), reproduce: reproduce.trim(), expected: expected.trim(), status: 'unverified' as const };
-  return { ...finding, blocking: blocks(finding), ...ticketOf(ticket) };
-}
-
-/** `not_run` unless the envelope and the findings array both parse; the verdict comes from the findings, never the model's say-so. */
+/** `not_run` unless the envelope and the findings both parse; the verdict comes from the findings, never the model's say-so. */
 export function parseReviewerOutput(stdout: string): ReviewVerdict {
   const envelope = ReviewerEnvelope.safeParse(parseJson(stdout));
   if (!envelope.success) return notRun('reviewer output was not a claude JSON result');
   if (envelope.data.is_error === true) return notRun('reviewer run ended in an error');
   const parsed = ReviewerFindings.safeParse(parseJson(withoutCodeFence(envelope.data.result)));
   if (!parsed.success) return notRun('reviewer answer was not the findings JSON');
-  const findings = parsed.data.findings.map(findingOf);
+  const findings = parsed.data.findings.map(({ severity, text, ticket }) => {
+    const id = ticket?.trim().toUpperCase() ?? '';
+    return TICKET_ID.test(id) ? { severity, text, ticket: id } : { severity, text };
+  });
+  const blocks = findings.some((finding) => BLOCKING_SEVERITIES.includes(finding.severity));
   const needsKevin = parsed.data.needs_kevin?.trim() ?? '';
-  return { verdict: findings.some((finding) => finding.blocking) ? 'block' : 'pass', findings, ...(needsKevin === '' ? {} : { needsKevin }) };
+  return { verdict: blocks ? 'block' : 'pass', findings, ...(needsKevin === '' ? {} : { needsKevin }) };
 }
 
 async function reviewPart(part: DiffPart, ticket: ReviewTicket, run: ClaudeRunner): Promise<ReviewVerdict> {
@@ -388,7 +295,7 @@ function summaryOf(findings: ReviewFinding[]): string {
 /** True when the review blocks only on important findings: Kevin may overrule that in keg-stamper. */
 export function isOverrulable(review: ReviewVerdict): boolean {
   if (review.verdict !== 'block') return false;
-  return !review.findings.some((finding) => finding.blocking && finding.severity === 'critical');
+  return !review.findings.some((finding) => finding.severity === 'critical');
 }
 
 /** BULLPEN-201: the summary of a pass Kevin must approve, the reason first so keg-stamper shows it. */
@@ -420,7 +327,7 @@ export function toKegReview(review: ReviewVerdict, objectionsOverrulable = false
  * Undefined when any blocking finding names none (or another): then nothing can be held alone and the release fails whole.
  */
 export function blockedTickets(review: ReviewVerdict, tickets: readonly string[]): string[] | undefined {
-  const blocking = review.findings.filter((finding) => finding.blocking);
+  const blocking = review.findings.filter((finding) => BLOCKING_SEVERITIES.includes(finding.severity));
   if (blocking.length === 0) return undefined;
   const named = blocking.map((finding) => finding.ticket);
   if (named.some((id) => id === undefined || !tickets.includes(id))) return undefined;
