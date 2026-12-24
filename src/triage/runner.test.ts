@@ -53,9 +53,6 @@ function harness(options: HarnessOptions): Harness {
   const db = openDatabase(':memory:');
   const h: Harness = { db, prompts: [], updates: [], comments: [], docsAsked: [], deps: undefined as unknown as TriageRunDeps };
   const workbench: TriageRunDeps['workbench'] = {
-    async createTicket(): Promise<WorkbenchTicket> {
-      throw new Error('createTicket is not expected in this test');
-    },
     async listProjects(): Promise<WorkbenchProject[]> {
       return Object.keys(options.projects).map((id) => ({ id, name: id, status: 'active' as const }));
     },

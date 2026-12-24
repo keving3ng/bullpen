@@ -16,7 +16,7 @@ import type { CapabilityConfig } from './capability-ledger.js';
 import { hasCancelRequest } from './cancel-request.js';
 import type { TriageWorkbench } from './apply.js';
 import { validateDecision } from './decision.js';
-import { isStuck, kevinAnswersFor, recordRun, recordSkipped, recordTriaged, TRIAGE_ACTOR, triagedTicketIds } from './events.js';
+import { isStuck, kevinAnswersFor, recordRun, recordSkipped, recordTriaged, TRIAGE_ACTOR, triagedTicketIds, undecidedVersions } from './events.js';
 import type { TriagedTicket } from './events.js';
 import { buildTriagePrompt, KEVIN_ANSWER_LIMIT, TRIAGE_COMMENT_LIMIT } from './prompt.js';
 import { enforceProvenance } from './provenance.js';
@@ -270,7 +270,7 @@ export async function runTriage(deps: TriageRunDeps): Promise<TriageRunSummary> 
   const now = deps.now?.() ?? new Date();
   sweepGuarded(deps, gathered.projects, now);
   // Kevin's holds: Tess leaves a held ticket alone (it is neither triaged nor counted as stuck).
-  const candidates = triageCandidates(gathered.projects, triagedTicketIds(deps.db)).filter((candidate) => activeHold(deps.db, candidate.ticket.id, now) === undefined);
+  const candidates = triageCandidates(gathered.projects, triagedTicketIds(deps.db), undefined, undecidedVersions(deps.db)).filter((candidate) => activeHold(deps.db, candidate.ticket.id, now) === undefined);
   const workable = candidates.filter((candidate) => !isStuck(deps.db, candidate.ticket.id, candidate.ticket.version));
   const batch = oldestBatch(workable, deps.batchSize ?? TRIAGE_BATCH_SIZE, new Set(deps.lowUrgencyProjects ?? []));
   const start: TriageRunSummary = { triaged: 0, skipped: 0, stuck: candidates.length - workable.length, stopped: false };

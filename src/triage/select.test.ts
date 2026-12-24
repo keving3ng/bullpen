@@ -32,12 +32,19 @@ test('BULLPEN-232: every new open ticket is triaged, Ready ones included, once; 
     [{ status: 'ready', createdAt: since + 60, claimActive: true }, new Set(), false, 'claimed: being worked'],
     [{ status: 'in_progress', createdAt: since + 60 }, new Set(), false, 'another status: someone is handling it'],
     [{ status: 'needs_spec', createdAt: since - 1 }, new Set(['POUR-1']), true, 'needs_spec: always, even old or triaged before'],
-    [{ status: 'ready', createdAt: since + 60, labels: ['triage-decision'] }, new Set(), false, 'a decision ticket is never triaged, so it files no further decision'],
   ];
   for (const [overrides, triaged, expected, label] of cases) {
     const candidates = triageCandidates([{ projectId: 'pour', open: [task('pour-1', 0, overrides)] }], triaged);
     assert.equal(candidates.length === 1, expected, label);
   }
+});
+
+test('a ticket Tess could not decide is looked at again only once its version has moved on', () => {
+  const since = TRIAGE_EVERY_TICKET_SINCE;
+  const undecided = new Map([['POUR-1', 4]]);
+  const open = [task('pour-1', 0, { status: 'blocked', labels: ['triage-undecided'], version: 4, createdAt: since + 60 }), task('pour-2', 0, { status: 'blocked', labels: ['triage-undecided'], version: 9, createdAt: since + 60 })];
+  const ids = triageCandidates([{ projectId: 'pour', open }], new Set(), since, undecided).map((candidate) => candidate.ticket.id);
+  assert.deepEqual(ids, ['pour-2'], 'pour-1 is unchanged since Tess last looked; POUR-2 has moved on');
 });
 
 test('gatherOpenTickets lists every Workbench project and reports one that fails without stopping', async () => {

@@ -24,9 +24,6 @@ function fakeWorkbench(options: { updateError?: Error; commentError?: Error } = 
   const fake: FakeWorkbench = {
     updates: [],
     comments: [],
-    async createTicket(): Promise<WorkbenchTicket> {
-      return task({ id: 'POUR-50' });
-    },
     async updateTicket(id, version, patch): Promise<WorkbenchTicket> {
       if (options.updateError !== undefined) throw options.updateError;
       fake.updates.push({ id, version, patch });
@@ -68,29 +65,6 @@ test('provenance: a ticket from outside intake keeps Kevin\'s approval blocker; 
   });
 });
 
-test('an open point the agent can decide: a decision ticket holds it, and the original waits on that ticket', async () => {
-  const created: Array<Record<string, unknown>> = [];
-  const workbench = fakeWorkbench();
-  workbench.createTicket = async (input) => { created.push(input as unknown as Record<string, unknown>); return task({ id: 'POUR-50' }); };
-  const decision: TriageDecision = { action: 'blocked', fields: { acceptance: undefined, workType: undefined, addDependsOn: [] }, question: 'Use CSV headers?', options: ['Yes', 'No'], provenance: false, toKevin: false };
-  assert.equal((await applyDecision(workbench, task(), decision, IDENTITY)).kind, 'applied');
-  assert.equal(created.length, 1);
-  assert.equal(created[0]?.['idempotencyKey'], 'triage-decision:POUR-5');
-  assert.deepEqual(created[0]?.['labels'], ['triage-decision']);
-  assert.equal(workbench.updates[0]?.patch['status'], 'blocked');
-  assert.deepEqual(workbench.updates[0]?.patch['depends_on'], ['POUR-50']);
-  assert.equal((workbench.updates[0]?.patch['blocker'] as { cause: string }).cause, 'dependency');
-});
-
-test('an open point Kevin must answer (to_kevin true or missing) still goes to Kevin, as before', async () => {
-  const created: unknown[] = [];
-  const workbench = fakeWorkbench();
-  workbench.createTicket = async (input) => { created.push(input); return task({ id: 'POUR-50' }); };
-  const decision: TriageDecision = { action: 'blocked', fields: { acceptance: undefined, workType: undefined, addDependsOn: [] }, question: 'Pay the vendor?', options: ['Yes', 'No'], provenance: false, toKevin: true };
-  await applyDecision(workbench, task(), decision, IDENTITY);
-  assert.equal(created.length, 0);
-  assert.equal((workbench.updates[0]?.patch['blocker'] as { cause: string }).cause, 'user_input');
-});
 
 test('duplicate: status cancelled with a duplicate cancellation and nothing else', () => {
   assert.deepEqual(triagePatch(task({ acceptance: '' }), DUPLICATE, IDENTITY), {
@@ -181,4 +155,23 @@ test('BULLPEN-72: the reading list goes at the end of the description, redacted,
   }
   assert.match(triageComment(decision, redact), /added a reading list to the description/);
   assert.equal('description' in triagePatch(task(), READY, IDENTITY), false, 'no list, no description change');
+});
+
+test('an open point Tess decides: ready, with the choice and reason written into the spec, and no question to Kevin', () => {
+  const decision: TriageDecision = { action: 'ready', fields: { acceptance: undefined, workType: undefined, addDependsOn: [] }, agentDecision: { question: 'Use CSV headers?', option: 'Yes', reason: 'Existing exports have them.' } };
+  const patch = triagePatch(task({ description: 'Export rows.' }), decision, IDENTITY);
+  assert.equal(patch['status'], 'ready');
+  assert.equal(patch['blocker'], null);
+  assert.match(String(patch['description']), /^Export rows\.\n\n.*decided an open point.*Yes.*Existing exports have them\./s);
+});
+
+test('an open point Tess cannot decide: blocked on the agent with a weekly check, labelled until the text changes; no question to Kevin', () => {
+  const decision: TriageDecision = { action: 'blocked', fields: { acceptance: undefined, workType: undefined, addDependsOn: [] }, question: 'Use CSV headers?', options: ['Yes', 'No'], provenance: false, toKevin: false };
+  const patch = triagePatch(task(), decision, IDENTITY);
+  assert.equal(patch['status'], 'blocked');
+  assert.deepEqual(patch['labels'], ['triage-undecided']);
+  const blocker = patch['blocker'] as { cause: string; check_after: number; resolution: { owner: string; condition: unknown } };
+  assert.equal(blocker.resolution.owner, 'agent');
+  assert.deepEqual(blocker.resolution.condition, { kind: 'hold_cleared', label: 'triage-undecided' });
+  assert.ok(blocker.check_after > Date.now() / 1000);
 });

@@ -1,8 +1,8 @@
 import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchClient, WorkbenchTaskDetail } from '../clients/workbench.js';
 import { flattenDirectiveText } from '../directive-notice.js';
-import { DECISION_TICKET_LABEL, MAX_ACCEPTANCE_CHARS, MAX_READING_ENTRY_CHARS } from './decision.js';
-import type { DecisionFields, ReadingList, TriageDecision } from './decision.js';
+import { MAX_ACCEPTANCE_CHARS, MAX_READING_ENTRY_CHARS, UNDECIDED_LABEL } from './decision.js';
+import type { AgentDecision, DecisionFields, ReadingList, TriageDecision } from './decision.js';
 
 /**
  * Applies a validated triage decision to Workbench: one PATCH under the ticket's version, then exactly one
@@ -15,15 +15,15 @@ export const TRIAGE_ACCEPTANCE_MARKER = 'Added by triage (Tess):';
 export const READING_LIST_MARKER = 'Reading list (added by triage (Tess); hints only):';
 const BLOCKER_ACTION = 'Answer the triage question';
 const COMMENT_PREFIX = 'Triage (Tess):';
+const UNDECIDED_CHECK_SECONDS = 7 * 24 * 60 * 60;
 const OPTION_SEPARATOR = ' / ';
-const DECISION_TITLE_CHARS = 200;
 const VERSION_CONFLICT_STATUS = 409;
 const VERSION_CONFLICT_CODES: readonly string[] = ['stale_version', 'version_required'];
 
-export type TriageWorkbench = Pick<WorkbenchClient, 'updateTicket' | 'comment' | 'createTicket'>;
+export type TriageWorkbench = Pick<WorkbenchClient, 'updateTicket' | 'comment'>;
 
 /** Workbench field names this triage changed (for the event; never their values). */
-export type ChangedField = 'status' | 'description' | 'acceptance' | 'work_type' | 'complexity' | 'depends_on' | 'blocker' | 'cancellation';
+export type ChangedField = 'status' | 'description' | 'acceptance' | 'work_type' | 'complexity' | 'depends_on' | 'blocker' | 'cancellation' | 'labels';
 
 export type ApplyOutcome =
   /** `version` is the ticket's Workbench version right after triage's PATCH (a comment does not change it). */
@@ -124,55 +124,41 @@ export function triagePatch(ticket: WorkbenchTaskDetail, decision: TriageDecisio
     return { status: 'cancelled', cancellation: { resolution: 'duplicate', reason: duplicateReason(decision.duplicateOf) } };
   }
   const fields = fieldPatch(ticket, decision.fields, redact);
-  if (decision.action === 'ready') return { status: 'ready', blocker: null, ...fields };
-  // Kevin's blocker: a question for Kevin, and the provenance gate (a ticket from outside intake). An open point the
-  // agent can decide never reaches here (applyOpenPoint).
-  return { status: 'blocked', blocker: blockerFor(cleanModelText(decision.question, redact)), ...fields };
+  if (decision.action === 'ready') {
+    return { status: 'ready', blocker: null, ...agentNote(ticket, fields, decision.agentDecision, redact), ...labelsWithoutUndecided(ticket) };
+  }
+  if (decision.toKevin === false) {
+    return { status: 'blocked', blocker: undecidedBlocker(cleanModelText(decision.question, redact)), labels: labelsWithUndecided(ticket), ...fields };
+  }
+  // Kevin's blocker: a question for Kevin, and the provenance gate (a ticket from outside intake).
+  return { status: 'blocked', blocker: blockerFor(cleanModelText(decision.question, redact)), ...fields, ...labelsWithoutUndecided(ticket) };
 }
 
-/**
- * An open point the agent can decide: a decision ticket (one per original, idempotent) holds it, and the original waits
- * on that ticket as a dependency. The decision ticket is never triaged, so it never files another.
- */
-async function applyOpenPoint(
-  workbench: TriageWorkbench,
-  ticket: WorkbenchTaskDetail,
-  decision: Extract<TriageDecision, { action: 'blocked' }>,
-  redact: (text: string) => string,
-): Promise<ApplyOutcome> {
-  const question = cleanModelText(decision.question, redact);
-  const options = decision.options.map((option) => cleanModelText(option, redact)).join(OPTION_SEPARATOR);
-  let decisionTicket: { id: string };
-  try {
-    decisionTicket = await workbench.createTicket({
-      projectId: ticket.projectId,
-      title: `Decide: ${question}`.slice(0, DECISION_TITLE_CHARS),
-      description: `Open point on ${ticket.id}: ${question}\nOptions: ${options}\nRecord a recommendation as a comment on ${ticket.id}, then update its spec.`,
-      acceptance: `A recommendation for the open point is recorded as a comment on ${ticket.id}.`,
-      labels: [DECISION_TICKET_LABEL],
-      status: 'ready',
-      idempotencyKey: `triage-decision:${ticket.id}`,
-    });
-  } catch (error) {
-    return failureOf(error);
-  }
-  const fields = fieldPatch(ticket, decision.fields, redact);
-  const blocker = {
-    cause: 'dependency',
-    reason: `Waiting on ${decisionTicket.id} for an open point: ${question}`,
-    resolution: { owner: 'agent', action: `Answered by ${decisionTicket.id}`, task_id: decisionTicket.id },
+/** Tess's decision on an open point, written into the spec. It is the agent's decision, never Kevin's approval. */
+function agentNote(ticket: WorkbenchTaskDetail, fields: Patch, decided: AgentDecision | undefined, redact: (text: string) => string): Patch {
+  if (decided === undefined) return fields;
+  const base = typeof fields['description'] === 'string' ? fields['description'] : ticket.description;
+  const note = `Tess decided an open point (${cleanModelText(decided.question, redact)}): ${cleanModelText(decided.option, redact)}. Reason: ${cleanModelText(decided.reason, redact)}`;
+  return { ...fields, description: `${base}\n\n${note}` };
+}
+
+function labelsWithUndecided(ticket: WorkbenchTaskDetail): string[] {
+  return ticket.labels.includes(UNDECIDED_LABEL) ? ticket.labels : [...ticket.labels, UNDECIDED_LABEL];
+}
+
+/** A ticket that Tess decides or sends to Kevin no longer waits undecided: the label is taken off. */
+function labelsWithoutUndecided(ticket: WorkbenchTaskDetail): Patch {
+  return ticket.labels.includes(UNDECIDED_LABEL) ? { labels: ticket.labels.filter((label) => label !== UNDECIDED_LABEL) } : {};
+}
+
+/** Blocked on an open point the agent could not decide: it is listed weekly and waits until the ticket's text changes. */
+function undecidedBlocker(question: string): Record<string, unknown> {
+  return {
+    cause: 'verification',
+    reason: `Tess could not choose on an open point: ${question}`,
+    check_after: Math.floor(Date.now() / 1000) + UNDECIDED_CHECK_SECONDS,
+    resolution: { owner: 'agent', action: 'Tess decides when the ticket text changes; the weekly check lists it', condition: { kind: 'hold_cleared', label: UNDECIDED_LABEL } },
   };
-  // The decision ticket is added after the field changes, so a field patch that rewrites depends_on cannot drop it.
-  const fieldDependsOn = fields['depends_on'] as string[] | undefined;
-  const patch = { status: 'blocked', blocker, ...fields, depends_on: [...(fieldDependsOn ?? ticket.dependsOn), decisionTicket.id] };
-  let version: number;
-  try {
-    version = (await workbench.updateTicket(ticket.id, ticket.version, patch)).version;
-  } catch (error) {
-    return failureOf(error);
-  }
-  const commented = await commentOrFalse(workbench, ticket.id, `${COMMENT_PREFIX} open point filed to ${decisionTicket.id} for an agent to decide: ${question} ${notesSentence(decision.fields)}`);
-  return { kind: 'applied', fields: changedFields(patch), commented, version };
 }
 
 function fieldNotes(fields: DecisionFields): string[] {
@@ -190,16 +176,22 @@ function notesSentence(fields: DecisionFields): string {
   return notes.length === 0 ? 'No fields changed.' : `Also ${notes.join('; ')}.`;
 }
 
+function agentComment(decided: AgentDecision | undefined, redact: (text: string) => string): string {
+  if (decided === undefined) return '';
+  return `Decided the open point as ${cleanModelText(decided.option, redact)}: ${cleanModelText(decided.reason, redact)} `;
+}
+
 /** The one comment triage leaves on the ticket. `wasReady`: the ticket was already Ready (BULLPEN-232). */
 export function triageComment(decision: TriageDecision, redact: (text: string) => string, wasReady = false): string {
   if (decision.action === 'duplicate') return `${COMMENT_PREFIX} cancelled as a duplicate of ${decision.duplicateOf}. The original is ${decision.duplicateOf}.`;
-  if (decision.action === 'ready') return `${COMMENT_PREFIX} first pass done, ${wasReady ? 'left in' : 'moved to'} Ready. ${notesSentence(decision.fields)}`;
+  if (decision.action === 'ready') return `${COMMENT_PREFIX} first pass done, ${wasReady ? 'left in' : 'moved to'} Ready. ${agentComment(decision.agentDecision, redact)}${notesSentence(decision.fields)}`;
   const options = decision.options.map((option) => cleanModelText(option, redact)).join(OPTION_SEPARATOR);
+  if (decision.toKevin === false) return `${COMMENT_PREFIX} could not choose on an open point, so the ticket is blocked until its text changes: ${cleanModelText(decision.question, redact)} Options: ${options}. ${notesSentence(decision.fields)}`;
   return `${COMMENT_PREFIX} blocked on a question only Kevin can answer: ${cleanModelText(decision.question, redact)} Options: ${options}. ${notesSentence(decision.fields)}`;
 }
 
 function changedFields(patch: Patch): ChangedField[] {
-  const order: ChangedField[] = ['status', 'description', 'acceptance', 'work_type', 'complexity', 'depends_on', 'blocker', 'cancellation'];
+  const order: ChangedField[] = ['status', 'description', 'acceptance', 'work_type', 'complexity', 'depends_on', 'blocker', 'cancellation', 'labels'];
   return order.filter((field) => field in patch && patch[field] !== null);
 }
 
@@ -238,7 +230,6 @@ export async function applyDecision(
   decision: TriageDecision,
   redact: (text: string) => string,
 ): Promise<ApplyOutcome> {
-  if (decision.action === 'blocked' && !decision.provenance && decision.toKevin === false) return applyOpenPoint(workbench, ticket, decision, redact);
   const patch = triagePatch(ticket, decision, redact);
   const unchanged = isUnchangedReady(ticket, patch);
   let version = ticket.version;

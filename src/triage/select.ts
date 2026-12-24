@@ -1,5 +1,5 @@
 import type { WorkbenchClient, WorkbenchTaskDetail } from '../clients/workbench.js';
-import { DECISION_TICKET_LABEL } from './decision.js';
+import { UNDECIDED_LABEL } from './decision.js';
 
 /** At most this many tickets are triaged per run. */
 export const TRIAGE_BATCH_SIZE = 25;
@@ -52,10 +52,11 @@ export async function gatherOpenTickets(workbench: TriageListing): Promise<Gathe
  * A needs_spec ticket is triaged every time it is in needs_spec (Kevin's answers send tickets back there). A Ready
  * ticket is triaged once, and only when it was created since TRIAGE_EVERY_TICKET_SINCE. Other statuses were set by someone working the ticket, and a claimed ticket is being worked.
  */
-function needsTriage(ticket: WorkbenchTaskDetail, triaged: ReadonlySet<string>, since: number): boolean {
-  if (ticket.labels.includes(DECISION_TICKET_LABEL)) return false;
+function needsTriage(ticket: WorkbenchTaskDetail, triaged: ReadonlySet<string>, since: number, undecided: ReadonlyMap<string, number>): boolean {
   if (ticket.claimActive) return false;
   if (ticket.status === NEEDS_SPEC_STATUS) return true;
+  // Tess could not decide its open point: it is looked at again only once its text has changed since then.
+  if (ticket.labels.includes(UNDECIDED_LABEL)) return undecided.get(ticket.id.toUpperCase()) !== ticket.version;
   return ticket.status === READY_STATUS && ticket.createdAt >= since && !triaged.has(ticket.id.toUpperCase());
 }
 
@@ -68,9 +69,14 @@ function oldestFirst(a: TriageCandidate, b: TriageCandidate): number {
  * Every ticket triage should see across all projects: unclaimed needs_spec tickets, and
  * unclaimed Ready tickets created since `since` that triage never decided on (`triaged`: upper-case ids with a `triage` event).
  */
-export function triageCandidates(projects: readonly ProjectTickets[], triaged: ReadonlySet<string>, since = TRIAGE_EVERY_TICKET_SINCE): TriageCandidate[] {
+export function triageCandidates(
+  projects: readonly ProjectTickets[],
+  triaged: ReadonlySet<string>,
+  since = TRIAGE_EVERY_TICKET_SINCE,
+  undecided: ReadonlyMap<string, number> = new Map(),
+): TriageCandidate[] {
   return projects.flatMap((project) => project.open
-    .filter((ticket) => needsTriage(ticket, triaged, since))
+    .filter((ticket) => needsTriage(ticket, triaged, since, undecided))
     .map((ticket) => ({ projectId: project.projectId, ticket })));
 }
 

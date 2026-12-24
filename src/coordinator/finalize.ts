@@ -211,7 +211,7 @@ async function blockStopped(target: FinalizeTarget, reason: string): Promise<voi
 }
 
 const STEPS_QUESTION_OPTIONS = ['Steps done: move the ticket back to Ready', 'Not doing these steps'];
-const STEPS_QUESTION_CHARS = 1000;
+const STEPS_QUESTION_CHARS = 2000;
 
 /** The numbered steps as Kevin's hands_on question. */
 function stepsQuestion(decision: { reason: string; userAction: string }): KevinQuestion {

@@ -162,6 +162,23 @@ export function refuseUntriagedTicket(db: DatabaseSync, ticket: TriageWaitTicket
 }
 
 /** BULLPEN-232: upper-case ids of every ticket triage ever decided on (a `triage` event); a Ready one is not triaged again. */
+/**
+ * The ticket version Tess last recorded for each ticket whose latest triage decision was an open point it could not
+ * decide (upper-case ids). A ticket whose version has moved on is looked at again.
+ */
+export function undecidedVersions(db: DatabaseSync): Map<string, number> {
+  const rows = db.prepare("SELECT ticket, payload FROM events WHERE kind = 'triage' AND ticket IS NOT NULL ORDER BY id").all();
+  const latest = new Map<string, number>();
+  for (const row of rows) {
+    const payload = payloadOf(row);
+    const ticket = String(row['ticket']).toUpperCase();
+    const undecided = payload['action'] === 'blocked' && payload['toKevin'] === false && typeof payload['version'] === 'number';
+    if (undecided) latest.set(ticket, payload['version'] as number);
+    else latest.delete(ticket);
+  }
+  return latest;
+}
+
 export function triagedTicketIds(db: DatabaseSync): Set<string> {
   const rows = db.prepare("SELECT DISTINCT ticket FROM events WHERE kind = 'triage' AND ticket IS NOT NULL").all();
   return new Set(rows.map((row) => String(row['ticket']).toUpperCase()));
