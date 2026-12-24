@@ -323,10 +323,13 @@ test('BULLPEN-452: a comment saying Kevin has not answered keeps the question op
 });
 
 test('BULLPEN-452: a later comment taking the answer back reopens the question', async () => {
-  const comments = ['Kevin approved option (a) on 24 Dec.', 'Kevin withdrew that approval.'].map((body) => ({ actor: 'claude-mac', body }));
-  const h = harness({ projects: { pour: [task('POUR-1', 2_000_000_000, { status: 'ready' })] }, comments: { 'POUR-1': comments } });
-  await runTriage(h.deps);
-  assert.equal(events(h.db, 'triage_skipped').length, 0);
+  for (const [actor, body] of [['claude-mac', 'Kevin withdrew that approval.'], ['human', 'I rescind that.'], ['claude-mac', 'Kevin approved option (b) on pour-9.']] as const) {
+    const first = actor === 'claude-mac' && body.includes('pour-9') ? body : 'Kevin approved option (a) on 24 Dec.';
+    const comments = [{ actor: 'claude-mac', body: first }, { actor, body }];
+    const h = harness({ projects: { pour: [task('POUR-1', 2_000_000_000, { status: 'ready' })] }, comments: { 'POUR-1': comments } });
+    await runTriage(h.deps);
+    assert.equal(events(h.db, 'triage_skipped').length, 0, body);
+  }
 });
 
 test('BULLPEN-352: the two comments that recorded Kevin\'s answer stop a repeat question', async () => {

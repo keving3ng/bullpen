@@ -14,9 +14,9 @@ export const RECORDED_ANSWER_AUTHORS: ReadonlySet<string> = new Set(['claude-mac
 /** Strict on purpose: a missed record only asks Kevin again, a false one leaves a ticket ready to start. */
 /** The sentence must open with the record itself and name what was picked ("option …" or his quoted word). */
 const ANSWER_PATTERN = /^\s*(?:Coordinator reports that )?Kevin\s+(?:(?:has\s+)?(?:approved|chose)\s+(?:option\b|["“(])|answered\b[^.\n?]*\bwith\s+["“]approved["”])/i;
-/** Any trusted comment on the ticket that takes the answer back, or says one is still wanted, keeps the question open. */
-const TAKEN_BACK = /\b(withdr[ae]wn?|retract(?:ed|s)?|revoked?|reversed|reopen(?:ed)?|ask again|changed (?:his|their) mind|still needs)\b/i;
-const TICKET_ID = /\b[A-Z][A-Z0-9]*-\d+\b/g;
+/** Any comment on the ticket, from anyone, that takes an answer back or says one is still wanted keeps the question open: asking again is the safe side. */
+const TAKEN_BACK = /\b(withdr(?:aw|ew)(?:s|n|ing|al)?|retract(?:s|ed|ing|ion)?|revok(?:e|es|ed|ing)|revers(?:e|es|ed|ing|al)|reopen(?:s|ed|ing)?|rescind(?:s|ed|ing)?|overturn(?:s|ed)?|no longer|not approved|ask again|changed (?:his|their) mind|still needs)\b/i;
+const TICKET_ID = /\b[A-Z][A-Z0-9]*-\d+\b/gi;
 /** A sentence that negates or conditions the answer keeps the question open; the rest of the comment is not read for it. */
 const NOT_AN_ANSWER = /\b(not|no|never|until|unless|if|whether|maybe|pending|waiting|wait|park|parked|parking|cancel|hold|against)\b|n['’]t\b|\?/i;
 const SENTENCE_BREAK = /(?<=[.?!])\s+|\n+/;
@@ -24,13 +24,13 @@ const COMMENT_LIMIT = 50;
 
 function isAnswerSentence(sentence: string, ticketId: string): boolean {
   // A sentence naming another ticket records that ticket's answer.
-  const namesAnother = (sentence.match(TICKET_ID) ?? []).some((id) => id !== ticketId.toUpperCase());
+  const namesAnother = (sentence.match(TICKET_ID) ?? []).some((id) => id.toUpperCase() !== ticketId.toUpperCase());
   return ANSWER_PATTERN.test(sentence) && !NOT_AN_ANSWER.test(sentence) && !namesAnother;
 }
 
 export function hasRecordedAnswer(comments: readonly WorkbenchComment[], ticketId: string): boolean {
+  if (comments.some((comment) => TAKEN_BACK.test(comment.body))) return false;
   const trusted = comments.filter((comment) => RECORDED_ANSWER_AUTHORS.has(comment.actor));
-  if (trusted.some((comment) => TAKEN_BACK.test(comment.body))) return false;
   return trusted.some((comment) => comment.body.split(SENTENCE_BREAK).some((sentence) => isAnswerSentence(sentence, ticketId)));
 }
 
