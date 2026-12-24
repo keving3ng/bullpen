@@ -1,4 +1,5 @@
 const LINE_CONTINUATION = /\\\n/g;
+const COMMENT = /(?<=^|[\s;&|()])#[^\n]*/g;
 const COMMAND_SEPARATOR = /[;&|\n]/;
 const BRACKET = /[()`]/;
 const COMMAND_OR_BRACKET = /[;&|\n()`]/;
@@ -12,10 +13,12 @@ const NUMBER = /^\d+[smhd]?$/;
 const TEST_FILE = /\.(?:test|spec)\.\w+$/;
 const KEYWORDS: readonly string[] = ['if', 'then', 'elif', 'else', 'do', 'while', 'until', 'for', 'case', 'select', 'function', 'coproc'];
 const SHELLS: readonly string[] = ['bash', 'sh', 'zsh', 'dash'];
-const DETACHERS: readonly string[] = ['nohup', 'setsid', 'disown', 'tmux', 'screen', 'at', 'batch', 'daemonize', 'pm2', 'systemd-run', 'systemctl', 'launchctl', 'crontab', 'docker', 'podman'];
-const WRAPPERS: readonly string[] = ['sudo', 'doas', 'su', 'env', 'exec', 'command', 'nohup', 'setsid', 'nice', 'ionice', 'stdbuf', 'time', 'timeout', 'xargs', 'npx', 'bunx'];
 const INTERPRETERS: readonly string[] = ['node', 'tsx', 'ts-node', 'deno', 'bun', 'python', 'python3', 'ruby', 'perl', 'php'];
-const RUNNERS: readonly string[] = [...WRAPPERS.filter((name) => !['npx', 'bunx'].includes(name)), ...SHELLS, ...DETACHERS, ...INTERPRETERS, 'ssh', 'chroot', 'runuser', 'flock', 'watch', 'parallel'];
+const WRAPPERS: readonly string[] = ['sudo', 'doas', 'env', 'exec', 'command', 'nohup', 'setsid', 'nice', 'ionice', 'stdbuf', 'time', 'timeout', 'xargs', 'watch', 'npx', 'bunx'];
+const OPTIONS_WITH_VALUE: readonly string[] = ['-u', '-g', '-s', '-k', '-I', '-p', '-r', '-D', '--user', '--group', '--signal', '--chdir', '--package', '--import', '--require', '--loader', '--env-file'];
+const DETACHERS: readonly string[] = ['nohup', 'setsid', 'disown', 'tmux', 'screen', 'at', 'batch', 'daemonize', 'pm2', 'systemd-run', 'systemctl', 'launchctl', 'crontab', 'docker', 'podman'];
+const TAKES_ANY_WORDS: readonly string[] = [...DETACHERS.filter((name) => !WRAPPERS.includes(name)), 'ssh', 'su', 'runuser', 'chroot', 'flock', 'parallel'];
+const SSH_LOGIN = /^[\w.-]+@[\w.-]+$/;
 const RUNS_ITS_TEXT: readonly string[] = ['ssh', 'eval', 'alias'];
 const SOURCES_A_FILE: readonly string[] = ['.', 'source'];
 
@@ -35,36 +38,36 @@ function readingsOf(text: string): string[][] {
 }
 
 export function possibleCommandsIn(command: string): string[][] {
-  const joined = command.replace(LINE_CONTINUATION, '');
-  return [...new Set([joined, command])].flatMap(readingsOf).flatMap(commandsBetween);
+  const texts = [command, command.replace(COMMENT, '')];
+  return [...new Set([command, ...texts.map((text) => text.replace(LINE_CONTINUATION, ''))])].flatMap(readingsOf).flatMap(commandsBetween);
 }
 
 function isWrapping(word: string): boolean {
   return word.startsWith('-') || word.startsWith('$') || word === '!' || word === '{' || ASSIGNMENT.test(word) || NUMBER.test(word) || [...KEYWORDS, ...WRAPPERS, ...SHELLS].includes(nameOf(word));
 }
 
-function programIndexOf(words: readonly string[]): number {
-  const index = words.findIndex((word) => !isWrapping(word));
-  return index === -1 ? words.length : index;
+function wordsUpToProgram(words: readonly string[]): readonly string[] {
+  const last = words.findIndex((word, index) => !isWrapping(word) && !INTERPRETERS.includes(nameOf(word)) && !OPTIONS_WITH_VALUE.includes(words[index - 1] ?? ''));
+  const reached = last === -1 ? words : words.slice(0, last + 1);
+  return reached.some((word) => TAKES_ANY_WORDS.includes(nameOf(word))) ? words : reached;
 }
 
 export function possibleProgramsOf(words: readonly string[]): string[] {
-  const index = programIndexOf(words);
-  const hasRunner = words.slice(0, index + 1).some((word) => RUNNERS.includes(nameOf(word)));
-  const possible = hasRunner ? words.filter((word) => !word.includes('@')) : words.slice(index, index + 1);
-  return possible.filter((word) => !TEST_FILE.test(word)).map(nameOf);
+  const isLogin = (word: string): boolean => words.some((other) => nameOf(other) === 'ssh') && SSH_LOGIN.test(word);
+  return wordsUpToProgram(words).filter((word) => !isWrapping(word) && !isLogin(word) && !TEST_FILE.test(word)).map(nameOf);
 }
 
 export function detachesWork(command: string): boolean {
-  return BACKGROUND.test(command) || possibleCommandsIn(command).some((words) => possibleProgramsOf(words).some((program) => DETACHERS.includes(program)));
+  return BACKGROUND.test(command) || possibleCommandsIn(command).some((words) => wordsUpToProgram(words).some((word) => DETACHERS.includes(nameOf(word))));
 }
 
 function runsUnseenCommand(words: readonly string[]): boolean {
-  if (KEYWORDS.includes(words[0] ?? '') || SOURCES_A_FILE.includes(words[programIndexOf(words)] ?? '')) return true;
+  if (KEYWORDS.includes(words[0] ?? '') || SOURCES_A_FILE.includes(words.find((word) => !isWrapping(word)) ?? '')) return true;
   return words.some((word, index) => RUNS_ITS_TEXT.includes(nameOf(word)) || (SHELLS.includes(nameOf(word)) && words[index + 1]?.startsWith('-') !== false));
 }
 
 export function isReadExactly(command: string): boolean {
+  if (command.includes('#') && command.includes('\\\n')) return false;
   const unquoted = command.replace(LINE_CONTINUATION, '').replace(PLAIN_QUOTED_WORD, 'quoted');
   return PLAIN_TEXT.test(unquoted) && !possibleCommandsIn(command).some(runsUnseenCommand);
 }

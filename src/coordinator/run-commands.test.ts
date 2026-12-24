@@ -109,6 +109,22 @@ test('BULLPEN-430: which running commands leave a run safe to stop, need Kevin t
     ['ssh prod uptime', 'ask', 'ask'],
     ['./Deploy.sh', 'finish', 'finish'],
     ['# note \\\n./deploy.sh', 'finish', 'finish'],
+    ['# note \\\ngit \\\n push origin main', 'finish', 'finish'],
+    ['# note \\\ngh pr \\\n merge 5', 'finish', 'finish'],
+    ['ls # note \\\ngit \\\n push origin main', 'finish', 'finish'],
+    ['gh pr \\\n merge 5', 'finish', 'finish'],
+    ['# note \\\n./ship.sh', 'ask', 'ask'],
+    ['timeout 60 npx eslint src/deploy.ts', 'ask', 'safe'],
+    ['time rg x src/deploy.ts', 'ask', 'safe'],
+    ['nohup rg x src/deploy.ts', 'ask', 'ask'],
+    ['timeout -s KILL 60 ./deploy.sh', 'finish', 'finish'],
+    ['sudo -u app nohup ./deploy.sh', 'finish', 'finish'],
+    ['node --import tsx scripts/deploy.ts', 'finish', 'finish'],
+    ['tmux new -d ./deploy.sh', 'finish', 'finish'],
+    ['npx deploy@latest', 'finish', 'finish'],
+    ['gh api -X POST repos/o/r/merges -f base=main', 'finish', 'finish'],
+    ['curl -X PUT https://api.github.com/repos/o/r/pulls/5/merge', 'finish', 'finish'],
+    ['fly deploy', 'finish', 'finish'],
     ['make deploy', 'finish', 'finish'],
     ['sudo -u app ./deploy.sh', 'finish', 'finish'],
     ['setsid ./deploy.sh', 'finish', 'finish'],
@@ -256,6 +272,18 @@ test('BULLPEN-430: a tool other than Bash counts as a command too, unless it is 
       end(commands, 'ok');
       assert.equal(stateOf(commands), after, `${label}: once it ended`);
     }
+  });
+});
+
+test('BULLPEN-430: after EnterWorktree the first package.json no longer vouches for npm test', () => {
+  withPackage(JSON.stringify({ scripts: SCRIPTS }), (workDir) => {
+    const commands = new RunCommands();
+    const parsed = parseStreamLine(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'tu_1', name: 'EnterWorktree', input: { name: 'x' } }] } }));
+    for (const command of parsed.startedCommands) commands.started(command, { deployCommand: undefined, pushesToMain: true, checkoutDir: workDir });
+    end(commands, 'ok');
+    assert.equal(stateOf(commands), 'safe');
+    start(commands, workDir, 'npm test');
+    assert.equal(stateOf(commands), 'ask');
   });
 });
 

@@ -9,11 +9,11 @@ const SAFE_GIT_READ = /^git (?:status|log|diff|show)(?: (?!-)[\w./@~^-]+)*$/;
 const REPO_CHECKS: ReadonlyMap<string, string> = new Map([['npm test', 'test'], ['npm run test', 'test'], ['npm run lint', 'lint'], ['npm run build', 'build']]);
 const CHECK_TOOL = /^(?:tsc(?: --noEmit)?(?: -p [\w./-]+)?|eslint(?: \.| src)?|vitest run|jest|mocha|knip|vite build|next build|node --test)$/;
 const NAME = /^[\w:-]+$/;
-const MERGES = /(?:^|\/)merge$|mergePullRequest|enablePullRequestAutoMerge/i;
+const MERGES = /(?:^|\/)merges?(?:$|\?)|mergePullRequest|enablePullRequestAutoMerge/i;
 
 const PACKAGE_TOOLS: readonly string[] = ['npm', 'pnpm', 'yarn', 'bun'];
 const PACKAGE_SUBCOMMANDS: readonly string[] = ['ci', 'install', 'i', 'add', 'remove', 'uninstall', 'update', 'ls', 'view', 'audit', 'outdated', 'exec'];
-const DEPLOY_TOOLS: readonly string[] = [...PACKAGE_TOOLS, 'npx', 'make', 'just', 'wrangler', 'keg', 'manta', 'kegrun', 'vercel', 'netlify', 'flyctl'];
+const DEPLOY_TOOLS: readonly string[] = [...PACKAGE_TOOLS, 'npx', 'make', 'just', 'wrangler', 'keg', 'manta', 'kegrun', 'vercel', 'netlify', 'fly', 'flyctl'];
 const MIGRATION_TOOLS: readonly string[] = [...PACKAGE_TOOLS, 'npx', 'node', 'python', 'python3', 'php', 'rails', 'rake'];
 const DATABASE_TOOLS: readonly string[] = ['alembic', 'psql', 'mysql', 'mariadb', 'sqlite3', 'pg_restore', 'dbmate', 'flyway', 'drizzle-kit', 'prisma'];
 const GIT_OPTIONS_WITH_VALUE: readonly string[] = ['-C', '-c', '--git-dir', '--work-tree', '--namespace'];
@@ -27,7 +27,7 @@ const DEPLOY_VERBS: ReadonlyArray<[tools: readonly string[], ...words: Array<rea
   [['gh'], ['workflow'], ['run']],
 ];
 const DEPLOY_NAMES: readonly string[] = ['deploy', 'publish', 'rollback'];
-const DIRECTORY_CHANGES: readonly string[] = ['cd', 'pushd', 'popd'];
+const DIRECTORY_CHANGES: readonly string[] = ['cd', 'pushd', 'popd', 'EnterWorktree', 'ExitWorktree'];
 const MAX_COMMAND_CHARS = 50_000;
 const MAX_PACKAGE_FILE_BYTES = 200_000;
 
@@ -148,7 +148,7 @@ class StepReader {
   private stepsOfWords(words: readonly string[]): Step[] {
     const steps: Step[] = [];
     if (isDeploy(words)) steps.push(DEPLOY);
-    if (hasTool(words, ['gh']) && words.some((word) => MERGES.test(word))) steps.push(MERGE);
+    if (hasTool(words, ['gh', 'curl']) && words.some((word) => MERGES.test(word))) steps.push(MERGE);
     if (isGitPush(words)) steps.push({ finishesFirst: 'it is pushing its work', outlivesCommand: this.rules.pushesToMain });
     if (isDatabaseChange(words)) steps.push(DATABASE);
     return [...steps, ...[...new Set(scriptNamesIn(words))].flatMap((name) => this.stepsOfScript(name))];
