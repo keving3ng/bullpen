@@ -231,8 +231,9 @@ Name the infra entry `infra`, not `jonas-config`: `jonas-config` is the coordina
   would reach a coordinator under the creator's trust. It may still set `work_type` and `complexity` (BULLPEN-244):
   both are bounded values (a fixed list, an integer 1-10), set only when the ticket has none, and nothing on the
   trusted path reads them. The coordinator prompt never carries either, the model is Opus on a protected project
-  whatever the ticket says, and complexity reaches only the `model_choice` event as a number; work type only drops
-  research and proposals from the shipped list. A change that lets either steer dispatch, the model or the prompt
+  whatever the ticket says, and complexity reaches only the `model_choice` event as a number and the triage wait (a
+  ticket with acceptance and a score skips it, but a score from Tess means she already triaged it, and the ticket still
+  waits for Kevin's approval to start); work type only drops research and proposals from the shipped list. A change that lets either steer dispatch, the model or the prompt
   must drop the model's value on protected projects first;
 - the coordinator prompt adds a "Protected project" section. Workbench: code changes only, never deploy or restart the live
   Workbench, never touch its data, secrets or auth configuration. infra: code and config changes only, never deploy,
