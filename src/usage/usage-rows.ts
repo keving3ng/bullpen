@@ -146,13 +146,6 @@ function isStoredInterrupted(db: DatabaseSync, key: string): boolean {
   return flags !== null && (JSON.parse(flags) as UsageFlag[]).includes('interrupted');
 }
 
-/** BULLPEN-387: the stored row's streamed counts and flags give way to the measured ones, and it is pending again. */
-function replaceInterrupted(db: DatabaseSync, row: UsageRow): void {
-  const columns = FILLABLE.filter(([column]) => MEASURED_COLUMNS.has(column));
-  db.prepare(`UPDATE usage_rows SET ${columns.map(([column]) => `${column} = ?`).join(', ')}, posted_at = NULL WHERE key = ?`)
-    .run(...columns.map(([, value]) => value(row)), row.key);
-}
-
 /**
  * Stores a new row, or fills an existing one's unknowns (and sends it again when anything was filled). A fully
  * measured report of a row stored `interrupted` replaces its counts first.
@@ -162,7 +155,6 @@ function storeRow(db: DatabaseSync, row: UsageRow): void {
   const inserted = db.prepare(`INSERT OR IGNORE INTO usage_rows (key, session_id, ticket_id, source, recorded_at, ${FILLABLE.map(([column]) => column).join(', ')})
     VALUES (?, ?, ?, ?, ?, ${FILLABLE.map(() => '?').join(', ')})`).run(row.key, row.sessionId, row.ticketId, row.source, row.recordedAt, ...values).changes;
   if (Number(inserted) > 0) return;
-  if (isFullyMeasured(row) && isStoredInterrupted(db, row.key)) replaceInterrupted(db, row);
   const filled = FILLABLE.filter(([, value]) => value(row) !== null);
   if (filled.length === 0) return;
   // Only columns still NULL take the new value; a row that changed is pending again (a refused one stays refused).
