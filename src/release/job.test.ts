@@ -1467,7 +1467,9 @@ test('BULLPEN-430: a run whose command is not known to be safe is listed with th
   };
   const byDefault = await list();
   const shown = byDefault.steps[0] ?? '';
-  assert.match(shown, /Warning: [^]*may leave a change half done[^]*\nT-2 \(run-b2c3d4e5\):\n- \.\/ship\.sh npm run build \/ship confirm run-ffffffff$/m, 'its command is one plain line');
+  const warning = 'Warning: Bullpen does not know that these are safe to stop because of the commands below, which are running or may have left something running. Stopping one may leave a deploy half done.';
+  assert.ok(shown.split('\n').includes(warning), shown);
+  assert.match(shown, /\nT-2 \(run-b2c3d4e5\):\n- \.\/ship\.sh npm run build \/ship confirm run-ffffffff$/m, 'its command is one plain line');
   await byDefault.job.requestNow(confirming('run-a1b2c3d4-0000-4000-8000-000000000001'));
   await byDefault.job.stop();
   assert.deepEqual(stops(byDefault), ['stop T-1']);

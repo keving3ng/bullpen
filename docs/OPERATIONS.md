@@ -661,6 +661,21 @@ one, and offers to stop the active runs instead of waiting for them (`src/releas
   confirmed;
 - the release is the ordinary one: tests, the reviewer, Keg's checks, its backup and its tap.
 
+Known limits of that check. In the first five, the run shows as "not known to be safe" while the command runs, and as
+safe to stop once it returned:
+- a deploy or migration through a tool that is not on the list is not recognised: `firebase deploy`, `turbo run deploy`,
+  `go run ./cmd/migrate up`;
+- a wrapper that is not on the list can hide a script: `dotenv ./deploy.sh`, `doppler run -- ./deploy.sh`;
+- a package runner named by its path can hide a script: `/root/.local/bin/uv run ./deploy.sh`;
+- what a script file contains is not read. Text echoed into a script counts only when its own words name a recognised
+  deploy or migration; a script written any other way, then run, is judged by its name and arguments alone;
+- the lifecycle scripts of `npm install` and `npm ci` are not read, such as `prisma migrate deploy` in `postinstall`;
+- a command that only mentions a database tool by name (`cd prisma`, `git add prisma`) makes its run impossible to stop
+  until the run itself ends;
+- work left running after its command returned is noticed only for `&`, a command Claude Code moved to the background,
+  and the detaching tools the check knows (`DETACHERS` in `src/coordinator/shell-words.ts`: `tmux`, `nohup`, `setsid`,
+  `at` and similar).
+
 ### What a release tells Kevin (BULLPEN-208)
 
 A release tells Keg, and so Kevin, only plain sentences: never ticket codes, paths, file names, commit hashes, code

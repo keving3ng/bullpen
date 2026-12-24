@@ -68,7 +68,7 @@ function safeText(runs: readonly ReleaseStopCandidate[]): string[] {
 function warningText(runs: readonly ReleaseStopCandidate[]): string[] {
   if (runs.length === 0) return [];
   const named = runs.map(unsureRunText).join('\n');
-  return [`Warning: Bullpen does not know that these are safe to stop because of the commands below, which are running or may have left something running. Stopping one may leave a change half done.\n${named}`];
+  return [`Warning: Bullpen does not know that these are safe to stop because of the commands below, which are running or may have left something running. Stopping one may leave a deploy half done.\n${named}`];
 }
 
 function confirmLine(runs: readonly ReleaseStopCandidate[]): string {
