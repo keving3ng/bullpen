@@ -4,6 +4,7 @@ import { UNDECIDED_LABEL } from './decision.js';
 /** At most this many tickets are triaged per run. */
 export const TRIAGE_BATCH_SIZE = 25;
 const NEEDS_SPEC_STATUS = 'needs_spec';
+const BLOCKED_STATUS = 'blocked';
 const READY_STATUS = 'ready';
 /**
  * BULLPEN-232: every open ticket created at or after this moment (epoch seconds; 2026-12-20 01:00 Toronto, when
@@ -56,7 +57,7 @@ function needsTriage(ticket: WorkbenchTaskDetail, triaged: ReadonlySet<string>, 
   if (ticket.claimActive) return false;
   if (ticket.status === NEEDS_SPEC_STATUS) return true;
   // Tess could not decide its open point: it is looked at again only once its text has changed since then.
-  if (ticket.labels.includes(UNDECIDED_LABEL)) return undecided.get(ticket.id.toUpperCase()) !== ticket.version;
+  if (ticket.status === BLOCKED_STATUS && ticket.labels.includes(UNDECIDED_LABEL)) return undecided.get(ticket.id.toUpperCase()) !== ticket.version;
   return ticket.status === READY_STATUS && ticket.createdAt >= since && !triaged.has(ticket.id.toUpperCase());
 }
 

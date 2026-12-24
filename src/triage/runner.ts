@@ -15,6 +15,7 @@ import { sweepCapabilities } from './capability-ledger.js';
 import type { CapabilityConfig } from './capability-ledger.js';
 import { hasCancelRequest } from './cancel-request.js';
 import type { TriageWorkbench } from './apply.js';
+import type { TriageDecision } from './decision.js';
 import { validateDecision } from './decision.js';
 import { isStuck, kevinAnswersFor, recordRun, recordSkipped, recordTriaged, TRIAGE_ACTOR, triagedTicketIds, undecidedVersions } from './events.js';
 import type { TriagedTicket } from './events.js';
@@ -170,10 +171,12 @@ function isProtectedCandidate(deps: TriageRunDeps, candidate: TriageCandidate): 
  * a protected project always runs on Opus (coordinator/model.ts), and complexity only reaches the model_choice
  * event. If either ever steers dispatch, the model or the prompt, drop it here first (docs/OPERATIONS.md).
  */
-function withoutTriageText<T extends ReturnType<typeof enforceProvenance>>(decision: T): T {
+function withoutTriageText(decision: TriageDecision): TriageDecision {
   if (decision.action === 'duplicate') return decision;
   const { readingList: _dropped, ...fields } = decision.fields;
-  return { ...decision, fields: { ...fields, acceptance: undefined, addDependsOn: [] } };
+  const cleaned: TriageDecision = { ...decision, fields: { ...fields, acceptance: undefined, addDependsOn: [] } };
+  // Tess's own decision on an open point is triage text too: a protected ticket never gets it written into its spec.
+  return cleaned.action === 'ready' ? { action: 'ready', fields: cleaned.fields } : cleaned;
 }
 
 async function triageOne(deps: TriageRunDeps, state: RunState, candidate: TriageCandidate): Promise<TicketResult> {

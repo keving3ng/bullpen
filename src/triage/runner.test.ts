@@ -447,6 +447,18 @@ test('triage never writes acceptance into a protected project\'s ticket (built-i
   assert.match(String(h.updates.find((entry) => entry.id === 'POUR-1')?.patch['description']), /Start here:\n- src\//);
 });
 
+// BULLPEN-58: Tess's own decision on an open point is triage text, so a protected ticket never gets it in its spec.
+test("a protected project's ticket gets no agent decision written into its spec", async () => {
+  const submitted = { action: 'blocked', question: 'Use CSV?', options: ['Yes', 'No'], to_kevin: false, choice: 0, choice_reason: 'Existing exports have headers.' };
+  const h = harness({ projects: { wb2: [task('WB2-1', 1)] }, decide: () => ({ submitted, failure: undefined }) });
+  h.deps.protectedProjects = ['wb2'];
+  await runTriage(h.deps);
+  const update = h.updates.find((entry) => entry.id === 'WB2-1');
+  assert.ok(update !== undefined);
+  assert.equal('description' in update.patch, false, 'the decision note is never written into a protected ticket');
+  assert.equal(update.patch['status'], 'ready');
+});
+
 test('the latest comments reach the prompt, but a cancel, stop or withdraw request leaves the ticket alone (BULLPEN-231)', async () => {
   // BULLPEN-231 (PRECIPEBOX086C-4): a human asked for cancellation on Dec 12 and triage still asked a blocked question on Dec 15. Unread comments (Error) may hold one too.
   const cases: Array<[string | Error, boolean]> = [

@@ -43,8 +43,10 @@ test('a ticket Tess could not decide is looked at again only once its version ha
   const since = TRIAGE_EVERY_TICKET_SINCE;
   const undecided = new Map([['POUR-1', 4]]);
   const open = [task('pour-1', 0, { status: 'blocked', labels: ['triage-undecided'], version: 4, createdAt: since + 60 }), task('pour-2', 0, { status: 'blocked', labels: ['triage-undecided'], version: 9, createdAt: since + 60 })];
-  const ids = triageCandidates([{ projectId: 'pour', open }], new Set(), since, undecided).map((candidate) => candidate.ticket.id);
-  assert.deepEqual(ids, ['pour-2'], 'pour-1 is unchanged since Tess last looked; POUR-2 has moved on');
+  // A Ready ticket with a stale label is not re-triaged by the label rule: only a blocked one waiting on Tess is.
+  open.push(task('pour-3', 0, { status: 'ready', labels: ['triage-undecided'], version: 9, createdAt: since + 60 }));
+  const ids = triageCandidates([{ projectId: 'pour', open }], new Set(['POUR-3']), since, undecided).map((candidate) => candidate.ticket.id);
+  assert.deepEqual(ids, ['pour-2'], 'pour-1 is unchanged since Tess last looked; pour-2 has moved on; pour-3 is not blocked');
 });
 
 test('gatherOpenTickets lists every Workbench project and reports one that fails without stopping', async () => {
