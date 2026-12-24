@@ -165,6 +165,22 @@ test('an open point Tess decides: ready, with the choice and reason written into
   assert.match(String(patch['description']), /^Export rows\.\n\n.*decided an open point.*Yes.*Existing exports have them\./s);
 });
 
+test('an open point Tess cannot decide on a ticket whose labels are unreadable goes to Kevin, with no label written', async () => {
+  const decision: TriageDecision = { action: 'blocked', fields: { acceptance: undefined, workType: undefined, addDependsOn: [] }, question: 'Use CSV headers?', options: ['Yes', 'No'], provenance: false, toKevin: false };
+  const workbench = fakeWorkbench();
+  await applyDecision(workbench, task({ labelsUnreadable: true }), decision, IDENTITY);
+  assert.equal(workbench.updates[0]?.patch['labels'], undefined, 'unreadable labels are never written back');
+  assert.equal((workbench.updates[0]?.patch['blocker'] as { cause: string }).cause, 'user_input');
+});
+
+test('a decided open point held back on a protected ticket says so in its comment, not that Tess could not choose', async () => {
+  const decision: TriageDecision = { action: 'blocked', fields: { acceptance: undefined, workType: undefined, addDependsOn: [] }, question: 'Use CSV?', options: ['Yes'], provenance: false, toKevin: false, heldBack: { question: 'Use CSV?', option: 'Yes', reason: 'Existing exports have headers.' } };
+  const workbench = fakeWorkbench();
+  await applyDecision(workbench, task(), decision, IDENTITY);
+  assert.match(workbench.comments[0]?.body ?? '', /decision is not written in/);
+  assert.doesNotMatch(workbench.comments[0]?.body ?? '', /could not choose/);
+});
+
 test('an open point Tess cannot decide: blocked on the agent with a weekly check, labelled until the text changes; no question to Kevin', () => {
   const decision: TriageDecision = { action: 'blocked', fields: { acceptance: undefined, workType: undefined, addDependsOn: [] }, question: 'Use CSV headers?', options: ['Yes', 'No'], provenance: false, toKevin: false };
   const patch = triagePatch(task(), decision, IDENTITY);

@@ -134,6 +134,15 @@ export function triagePatch(ticket: WorkbenchTaskDetail, decision: TriageDecisio
   return { status: 'blocked', blocker: blockerFor(cleanModelText(decision.question, redact)), ...fields, ...labelsWithoutUndecided(ticket) };
 }
 
+/**
+ * Labels that could not be read are never written back (the patch would drop them), so an open point Tess cannot decide
+ * cannot be labelled to wait: it goes to Kevin instead, as before.
+ */
+function routedForLabels(ticket: WorkbenchTaskDetail, decision: TriageDecision): TriageDecision {
+  if (ticket.labelsUnreadable !== true || decision.action !== 'blocked' || decision.toKevin !== false) return decision;
+  return { ...decision, toKevin: true };
+}
+
 /** Tess's decision on an open point, written into the spec. It is the agent's decision, never Kevin's approval. */
 function agentNote(ticket: WorkbenchTaskDetail, fields: Patch, decided: AgentDecision | undefined, redact: (text: string) => string): Patch {
   if (decided === undefined) return fields;
@@ -186,6 +195,9 @@ export function triageComment(decision: TriageDecision, redact: (text: string) =
   if (decision.action === 'duplicate') return `${COMMENT_PREFIX} cancelled as a duplicate of ${decision.duplicateOf}. The original is ${decision.duplicateOf}.`;
   if (decision.action === 'ready') return `${COMMENT_PREFIX} first pass done, ${wasReady ? 'left in' : 'moved to'} Ready. ${agentComment(decision.agentDecision, redact)}${notesSentence(decision.fields)}`;
   const options = decision.options.map((option) => cleanModelText(option, redact)).join(OPTION_SEPARATOR);
+  if (decision.heldBack !== undefined) {
+    return `${COMMENT_PREFIX} decided an open point, but this project's tickets take no triage text, so the decision is not written in. Blocked until the ticket's text changes. Open point: ${cleanModelText(decision.heldBack.question, redact)} Decision: ${cleanModelText(decision.heldBack.option, redact)}. Reason: ${cleanModelText(decision.heldBack.reason, redact)}`;
+  }
   if (decision.toKevin === false) return `${COMMENT_PREFIX} could not choose on an open point, so the ticket is blocked until its text changes: ${cleanModelText(decision.question, redact)} Options: ${options}. ${notesSentence(decision.fields)}`;
   return `${COMMENT_PREFIX} blocked on a question only Kevin can answer: ${cleanModelText(decision.question, redact)} Options: ${options}. ${notesSentence(decision.fields)}`;
 }
@@ -227,9 +239,10 @@ function isUnchangedReady(ticket: WorkbenchTaskDetail, patch: Patch): boolean {
 export async function applyDecision(
   workbench: TriageWorkbench,
   ticket: WorkbenchTaskDetail,
-  decision: TriageDecision,
+  decisionAsModeled: TriageDecision,
   redact: (text: string) => string,
 ): Promise<ApplyOutcome> {
+  const decision = routedForLabels(ticket, decisionAsModeled);
   const patch = triagePatch(ticket, decision, redact);
   const unchanged = isUnchangedReady(ticket, patch);
   let version = ticket.version;

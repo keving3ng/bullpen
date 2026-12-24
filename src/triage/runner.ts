@@ -179,7 +179,7 @@ function withoutTriageText(decision: TriageDecision): TriageDecision {
   if (cleaned.agentDecision === undefined) return { action: 'ready', fields: cleaned.fields };
   // Tess's decision on an open point is triage text, which a protected ticket never gets. The open point waits
   // undecided instead of its decision being dropped, and is looked at again only once the ticket's text changes.
-  return { action: 'blocked', fields: cleaned.fields, question: cleaned.agentDecision.question, options: [cleaned.agentDecision.option], provenance: false, toKevin: false };
+  return { action: 'blocked', fields: cleaned.fields, question: cleaned.agentDecision.question, options: [cleaned.agentDecision.option], provenance: false, toKevin: false, heldBack: cleaned.agentDecision };
 }
 
 async function triageOne(deps: TriageRunDeps, state: RunState, candidate: TriageCandidate): Promise<TicketResult> {

@@ -94,7 +94,7 @@ export const UNDECIDED_ACTION = 'Tess decides when the ticket text changes; the 
 export type TriageDecision =
   | { action: 'ready'; fields: DecisionFields; agentDecision?: AgentDecision }
   /** `provenance` marks the code-written "came from outside" question (provenance.ts), not the model's. toKevin false: the agent's own open point. */
-  | { action: 'blocked'; fields: DecisionFields; question: string; options: string[]; provenance: boolean; toKevin?: boolean }
+  | { action: 'blocked'; fields: DecisionFields; question: string; options: string[]; provenance: boolean; toKevin?: boolean; heldBack?: AgentDecision }
   | { action: 'duplicate'; duplicateOf: string };
 
 /** Category names only: no model text is kept for a rejected decision. */
