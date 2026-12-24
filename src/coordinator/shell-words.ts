@@ -9,14 +9,18 @@ const PLAIN_QUOTED_WORD = /(?<=^|[\s=])(?:'[^'"()`$\\;&|\n]*'|"[^'"()`$\\;&|\n]*
 const PLAIN_TEXT = /^[\w\s./:@%+,=^;&|>~#-]*$/;
 const BACKGROUND = /(?<![&>])&(?![&>])/;
 const ASSIGNMENT = /^\w+=/;
-const NUMBER = /^\d+[smhd]?$/;
+const NUMBER = /^[+-]?(?:0x[\da-f.]+(?:p[+-]?\d+)?|(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?|inf(?:inity)?)[smhd]?$/i;
+const QUOTED_TEXT = /'[^']*'|"[^"]*"/g;
+const QUOTE = /['"]/g;
+const SHELL_MARK = /[\s;&|()`#]/g;
+const SCRIPT_FILE = /^\.{1,2}\/|\.(?:sh|bash|[cm]?js|ts|py|rb|pl)$/;
 const TEST_FILE = /\.(?:test|spec)\.\w+$/;
 const KEYWORDS: readonly string[] = ['if', 'then', 'elif', 'else', 'do', 'while', 'until', 'for', 'case', 'select', 'function', 'coproc'];
 const SHELLS: readonly string[] = ['bash', 'sh', 'zsh', 'dash'];
 const INTERPRETERS: readonly string[] = ['node', 'tsx', 'ts-node', 'python', 'python3', 'ruby', 'perl', 'php'];
 const WRAPPERS: readonly string[] = ['sudo', 'doas', 'env', 'exec', 'command', 'nohup', 'setsid', 'nice', 'ionice', 'stdbuf', 'time', 'timeout', 'xargs', 'watch', 'npx', 'bunx'];
-const OPTIONS_WITH_VALUE: readonly string[] = ['-u', '-g', '-s', '-k', '-I', '-p', '-r', '-D', '--user', '--group', '--signal', '--chdir', '--package', '--import', '--require', '--loader', '--env-file'];
-const OPTIONS_WITHOUT_VALUE: readonly string[] = ['-y', '--yes', '-E', '-H', '-n', '--test'];
+const OPTIONS_WITH_VALUE: readonly string[] = ['-E', '-u', '-g', '-s', '-k', '-I', '-p', '-r', '-D', '--user', '--group', '--signal', '--chdir', '--package', '--import', '--require', '--loader', '--env-file'];
+const OPTIONS_WITHOUT_VALUE: readonly string[] = ['-y', '--yes', '-H', '-n', '--test'];
 const DETACHERS: readonly string[] = ['nohup', 'setsid', 'disown', 'tmux', 'screen', 'at', 'batch', 'daemonize', 'pm2', 'systemd-run', 'systemctl', 'launchctl', 'crontab', 'docker', 'podman'];
 const TAKES_ANY_WORDS: readonly string[] = [...DETACHERS.filter((name) => !WRAPPERS.includes(name)), 'ssh', 'su', 'runuser', 'chroot', 'flock', 'parallel', 'deno', 'bun'];
 const SSH_LOGIN = /^[\w.-]+@[\w.-]+$/;
@@ -38,9 +42,13 @@ function readingsOf(text: string): string[][] {
   return [text.replace(SUBSTITUTION, ' ').split(COMMAND_SEPARATOR), text.split(COMMAND_SEPARATOR), text.split(COMMAND_OR_BRACKET)];
 }
 
+function withQuotedTextAsOneWord(text: string): string {
+  return text.replace(QUOTED_TEXT, (quoted) => quoted.replace(QUOTE, '').replace(SHELL_MARK, '_'));
+}
+
 export function possibleCommandsIn(command: string): string[][] {
-  const texts = [command, command.replace(COMMENT, '')];
-  return [...new Set([command, ...texts.map((text) => text.replace(LINE_CONTINUATION, ''))])].flatMap(readingsOf).flatMap(commandsBetween);
+  const joined = [command, command.replace(COMMENT, '')].map((text) => text.replace(LINE_CONTINUATION, ''));
+  return [...new Set([command, ...joined, ...joined.map(withQuotedTextAsOneWord)])].flatMap(readingsOf).flatMap(commandsBetween);
 }
 
 function isWrapping(word: string): boolean {
@@ -60,6 +68,10 @@ function wordsUpToProgram(words: readonly string[]): readonly string[] {
 export function possibleProgramsOf(words: readonly string[]): string[] {
   const isLogin = (word: string): boolean => words.some((other) => nameOf(other) === 'ssh') && SSH_LOGIN.test(word);
   return wordsUpToProgram(words).filter((word) => !isWrapping(word) && !isLogin(word) && !TEST_FILE.test(word)).map(nameOf);
+}
+
+export function runsScript(words: readonly string[]): boolean {
+  return wordsUpToProgram(words).some((word) => SCRIPT_FILE.test(word) || [...SHELLS, ...INTERPRETERS, 'deno', 'bun'].includes(nameOf(word)));
 }
 
 export function detachesWork(command: string): boolean {

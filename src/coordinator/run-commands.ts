@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { isRecord } from '../errors.js';
 import { realFsOps } from '../fs-ops.js';
-import { detachesWork, isReadExactly, nameOf, possibleCommandsIn, possibleProgramsOf } from './shell-words.js';
+import { detachesWork, isReadExactly, nameOf, possibleCommandsIn, possibleProgramsOf, runsScript } from './shell-words.js';
 import type { StartedCommand } from './stream.js';
 
 const SAFE_READ = /^(?:cat|head|tail|wc|ls|pwd|grep|rg)(?: (?!-)[\w./@-]+)*$/;
@@ -107,13 +107,13 @@ function isGitPush(words: readonly string[]): boolean {
 
 function isDeploy(words: readonly string[]): boolean {
   if (hasProgramLike(words, 'deploy')) return true;
-  if (hasTool(words, DEPLOY_TOOLS) && words.some((word) => isNamedLike(word, DEPLOY_NAMES))) return true;
+  if ((hasTool(words, DEPLOY_TOOLS) || runsScript(words)) && words.some((word) => isNamedLike(word, DEPLOY_NAMES))) return true;
   return DEPLOY_VERBS.some(([tools, ...groups]) => hasTool(words, tools) && groups.every((group) => words.some((word) => group.includes(word))));
 }
 
 function isDatabaseChange(words: readonly string[]): boolean {
   if (hasProgramLike(words, 'migrat') || hasTool(words, DATABASE_TOOLS) || (words.includes('d1') && words.includes('execute'))) return true;
-  return hasTool(words, MIGRATION_TOOLS) && words.some((word) => isNamedLike(word, ['migrat']));
+  return (hasTool(words, MIGRATION_TOOLS) || runsScript(words)) && words.some((word) => isNamedLike(word, ['migrat']));
 }
 
 function scriptNamesIn(words: readonly string[]): Array<string | undefined> {
@@ -150,7 +150,7 @@ class StepReader {
     if (isDeploy(words)) steps.push(DEPLOY);
     if (hasTool(words, ['gh', 'curl']) && words.some((word) => MERGES.test(word))) steps.push(MERGE);
     if (isGitPush(words)) steps.push({ finishesFirst: 'it is pushing its work', outlivesCommand: this.rules.pushesToMain });
-    if (isDatabaseChange(words)) steps.push(DATABASE);
+    if (isDatabaseChange(words)) steps.push({ ...DATABASE, outlivesCommand: runsScript(words) && !hasTool(words, MIGRATION_TOOLS) });
     return [...steps, ...[...new Set(scriptNamesIn(words))].flatMap((name) => this.stepsOfScript(name))];
   }
 
