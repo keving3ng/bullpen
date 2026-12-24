@@ -29,7 +29,7 @@ export type Termination =
 export type Decision =
   | { kind: 'done'; result: CoordinatorResult }
   /** `fromCoordinator`: the reason is the coordinator's own blocker_reason (BULLPEN-115 counts only those), not one Bullpen made. */
-  | { kind: 'blocked'; reason: string; cause?: BlockerCause; releaseCommit?: string; fromCoordinator?: true; retro?: Retro; /** BULLPEN-163: Kevin's numbered steps (self-deploy project only). */ userAction?: string; /** BULLPEN-216: the deploy waits on Keg's change request. */ configChange?: ConfigChangeWait }
+  | { kind: 'blocked'; reason: string; cause?: BlockerCause; releaseCommit?: string; /** BULLPEN-427: the finished run's `## Proof`, when only the release is left. */ releaseProof?: string; fromCoordinator?: true; retro?: Retro; /** BULLPEN-163: Kevin's numbered steps (self-deploy project only). */ userAction?: string; /** BULLPEN-216: the deploy waits on Keg's change request. */ configChange?: ConfigChangeWait }
   | { kind: 'limit_hit'; resetsAt: number | undefined }
   | { kind: 'setup_failed'; message: string; /** BULLPEN-193: GitHub or the vault was down: Bullpen retries once it answers. */ outage?: OutageService }
   | Termination;
@@ -117,9 +117,14 @@ export function decisionFromResult(result: CoordinatorResult | undefined, accept
   return { kind: 'blocked', reason, cause: result.blocker_cause, fromCoordinator: true, ...retro };
 }
 
+/** history/flow.ts reads this wording to count the ticket as waiting for its release. */
+function operatorReleaseAction(commit: string): string {
+  return `Operator: prepare Manta plan for Workbench ${commit} and request Kevin's release approval`;
+}
+
 /** Who resolves a coordinator's block: Kevin with his steps, the release job for merged work, else Leon. */
 function blockedResolution(decision: Extract<Decision, { kind: 'blocked' }>): Record<string, unknown> {
-  if (decision.releaseCommit !== undefined) return { owner: 'external_party', action: `Operator: prepare Manta plan for Workbench ${decision.releaseCommit} and request Kevin's release approval` };
+  if (decision.releaseCommit !== undefined) return { owner: 'external_party', action: operatorReleaseAction(decision.releaseCommit) };
   if (decision.userAction !== undefined) return { owner: 'user', action: USER_STEPS_ACTION, user_action: decision.userAction };
   if (decision.cause === AWAITING_RELEASE_CAUSE) return AWAITING_RELEASE_RESOLUTION;
   return REVIEW_RESOLUTION;
@@ -137,6 +142,37 @@ function healingBlockReason(reason: string): string {
 
 function requeueReason(reason: string): string {
   return `Bullpen's self-check ended the run and returned the ticket to Ready: ${reason}`;
+}
+
+/** Workbench's size limit for a finished wait's proof. */
+const MAX_PROOF_CHARS = 4000;
+
+/** BULLPEN-427: the summary from its `## Proof` line on, or undefined when it has none or it is too long to send whole. */
+export function finishedProof(summary: string): string | undefined {
+  const start = /^## Proof[ \t]*$/m.exec(summary)?.index;
+  if (start === undefined) return undefined;
+  const proof = summary.slice(start).trim();
+  return proof.length > MAX_PROOF_CHARS ? undefined : proof;
+}
+
+const PROOF_LINE = /^(?:## Proof|change:|slop:|tests:|red\/green:|ui:|live:|not verified:)/;
+const NOTHING_UNVERIFIED = /^not verified:\s*n\/a(?::\s*nothing outstanding)?\s*$/;
+
+/** Fails closed: anything but the plain proof lines, with one "not verified" that says nothing is, keeps a check open. */
+function hasOpenCheck(proof: string): boolean {
+  const lines = proof.split('\n').map((line) => line.trim()).filter((line) => line !== '');
+  const unverified = lines.filter((line) => /not\W*verified/i.test(line));
+  return !lines.every((line) => PROOF_LINE.test(line)) || unverified.length !== 1 || !NOTHING_UNVERIFIED.test(unverified[0] ?? '');
+}
+
+/**
+ * BULLPEN-427: finished work that waits only for its release. Workbench closes the ticket with its proof once the commit
+ * is live, instead of returning it to Ready to be run again. Only agent-owned waits are closed this way.
+ */
+function finishedWaitPatch(ticket: WorkbenchTicket, reason: string, commit: string, proof: string): Record<string, unknown> {
+  // Anything the proof leaves unverified keeps a check open: Workbench then sends the ticket to review, not done.
+  const condition = { kind: 'finished_live', project: ticket.projectId, commit, proof, open_check: hasOpenCheck(proof) };
+  return blockedPatch('verification', reason, { owner: 'agent', action: operatorReleaseAction(commit), condition });
 }
 
 function formatDoneResult(result: CoordinatorResult): string {
@@ -276,7 +312,23 @@ export async function applyDecisionToWorkbench(target: FinalizeTarget, decision:
   await applyDecisionToWorkbenchFallback(target, decision);
 }
 
+/** True when the finished_live wait was written; false when there is none to write or Workbench refused it. */
+async function wroteFinishedWait(target: FinalizeTarget, decision: Decision): Promise<boolean> {
+  if (decision.kind !== 'blocked' || decision.releaseCommit === undefined || decision.releaseProof === undefined) return false;
+  const { reason, releaseCommit, releaseProof } = decision;
+  try {
+    await updateWithRetry(target, (ticket) => finishedWaitPatch(ticket, reason, releaseCommit, releaseProof));
+    return true;
+  } catch (error) {
+    // A Workbench that refuses the condition must not leave the ticket claimed: the operator's plain wait follows.
+    if (!(error instanceof WorkbenchError) || isRetryable(error)) throw error;
+    console.warn(`${target.ticketId}: Workbench refused the finished_live wait, writing the operator wait instead: ${target.redact(error.message)}`);
+    return false;
+  }
+}
+
 async function applyDecisionToWorkbenchFallback(target: FinalizeTarget, decision: Decision): Promise<void> {
+  if (await wroteFinishedWait(target, decision)) return;
   if (decision.kind === 'blocked' && decision.configChange !== undefined) {
     const wait = decision.configChange;
     const requestStatus = await requestStatusOf(target, wait.request);

@@ -3597,9 +3597,30 @@ test('BULLPEN-287: Workbench runtime pushes wait for separate release approval e
     if (remote !== head) assert.match(JSON.stringify(patch['blocker']), /verify the Workbench change/);
     else if (status === 'blocked') {
       assert.match(JSON.stringify(patch['blocker']), new RegExp('Manta.*' + head));
-      assert.equal((patch['blocker'] as { resolution: { owner: string } }).resolution.owner, 'external_party', 'agent-owned blocks automatically requeue after 24h');
+      assert.equal((patch['blocker'] as { resolution: { owner: string } }).resolution.owner, 'external_party', 'without proof the wait has no condition, so an agent-owned block would requeue after 24h');
     }
   }
+});
+
+test('BULLPEN-427: a Workbench run with a Proof section waits on its live commit, which closes it', async () => {
+  const head = 'b'.repeat(40);
+  let listings = 0;
+  const h = makeHarness({
+    ...PROTECTED_RUN, overpourDeploy: { kind: 'none' }, liveCheckOff: true,
+    result: { ...DONE_RESULT, summary: 'Changed the page.\n\n## Proof\nchange: bbbbbbb on main, pushed to origin/main', evidence: { ...DONE_RESULT.evidence, commit: head } },
+    gitResult: (args) => {
+      if (args[0] === 'ls-remote') return { code: 0, stdout: `${++listings === 1 ? 'a'.repeat(40) : head}\trefs/heads/main\n` };
+      if (args.includes('log')) return { code: 0, stdout: rawDiff(['workbench/static/app.js']) };
+      return undefined;
+    },
+  });
+  await dispatchAndWait(h, false);
+  const patch = finalTicketWrite(h)?.args[2] as { status: string; blocker: { resolution: { owner: string; condition?: { kind: string; commit: string; proof: string } } } };
+  assert.equal(patch.status, 'blocked');
+  assert.equal(patch.blocker.resolution.owner, 'agent');
+  assert.equal(patch.blocker.resolution.condition?.kind, 'finished_live');
+  assert.equal(patch.blocker.resolution.condition?.commit, head);
+  assert.match(patch.blocker.resolution.condition?.proof ?? '', /^## Proof\nchange: bbbbbbb/);
 });
 
 function finalTicketWrite(h: Harness): WbCall | undefined {

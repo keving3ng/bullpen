@@ -176,6 +176,7 @@ test('protected projects get their own rules: Workbench code changes only, kegcl
   assert.match(workbench, /## Protected project/);
   assert.match(workbench, /never deploy or restart the live Workbench, never read or change its data, database, secrets or auth configuration/);
   assert.match(workbench, /5\. This project has no deploy; do not run a deploy command\./);
+  assert.match(workbench, /end your summary with a `## Proof` line/);
   const kegclaude = buildCoordinatorPrompt(TICKET, { ...DOCS_PROJECT, name: 'kegclaude', workbenchProject: 'agentconfig' }, DIRECTIVE);
   assert.match(kegclaude, /## Protected project/);
   assert.match(kegclaude, /loaded by Kevin's agents as instructions/);
