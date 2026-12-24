@@ -1,5 +1,4 @@
 import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
-import { hasTapGrant } from '../usage/override-offers.js';
 import { z } from 'zod';
 import type { WorkbenchTicket } from '../clients/workbench.js';
 import { ticketPrefixOf } from '../config.js';
@@ -199,7 +198,7 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       // BULLPEN-456: an answer about another ticket carries no approval for this one; one that says to wait starts nothing.
       const answered = answeredOf(origin);
       const covered = answerNames(origin, ticket.id);
-      const starts = answerAllows(origin, 'start', ticket.id) || (origin.kind === 'kevin_telegram' && origin.tapped === true && hasTapGrant(deps.db, ticket.id, new Date()));
+      const starts = answerAllows(origin, 'start', ticket.id);
       const tapped = origin.kind === 'kevin_telegram' && covered ? origin.outsideAnswer : undefined;
       const answerRefusal = isFromOutside(ticket, cutover, deps.selfTrustedCreators) ? outsideAnswerRefusal('dispatch', tapped) : undefined;
       if (answerRefusal !== undefined) return refuseDispatch(deps, project.name, ticket.id, answerRefusal);

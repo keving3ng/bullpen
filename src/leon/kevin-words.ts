@@ -82,6 +82,7 @@ export function answerAllows(origin: TurnOrigin, action: KevinAction, ticket: st
   const answered = answeredOf(origin);
   if (answered === undefined) return true;
   if (!answerNames(origin, ticket)) return false;
+  if (answered.grant === true && action === 'start') return true;
   if (answered.unasked === true) return action === 'queue' || action === 'release';
   return answered.option !== undefined && OPTION_ALLOWS[action](answered.option, answered);
 }
@@ -93,6 +94,11 @@ export function tapStarts(origin: TurnOrigin, ticket: string): boolean {
 }
 
 const BARE_ANSWER = /^(?:(?:yes|yep|yeah|ok|okay|sure|fine|no|nope)(?: |$))*(?:please )?(?:(?:i )?approved?(?: (?:it|this|that))?|go ahead(?: with (?:it|this|that))?|go for it|do (?:it|that)|proceed|carry on|ship it|lgtm|(?:looks|sounds) good|good to go|accept (?:it|this|that)(?: as (?:it )?is)?)?(?: please| thanks)?$/;
+
+/** BULLPEN-456: a bare answer that goes ahead: no "no", deferral or question. */
+export function isBareYes(message: string): boolean {
+  return isBareAnswer(message) && !message.includes('?') && !negatesOrDefers(message);
+}
 
 /** BULLPEN-456: the message is only a yes or a no, ticket ids aside. Deliberately broader than what grants anything. */
 export function isBareAnswer(message: string): boolean {

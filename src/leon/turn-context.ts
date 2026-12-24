@@ -8,8 +8,10 @@ export interface AnsweredQuestion {
   option?: string;
   /** What the chosen option closes the ticket as. */
   closes?: 'done' | 'cancelled';
-  /** A typed yes or no with no stored question behind it. */
+  /** A typed yes with no stored question behind it. */
   unasked?: true;
+  /** This tap is the button of a usage-limit offer that starts its tickets. */
+  grant?: true;
 }
 
 /**

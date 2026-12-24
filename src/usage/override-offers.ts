@@ -49,14 +49,18 @@ export function offerFor(db: DatabaseSync, now: Date, lastEventId: number): { as
   return tickets === undefined ? undefined : { askEventId: Number(row['id']), tickets };
 }
 
+/** The ids an offer's first button grants; undefined for any other button or any other ask. */
+export function offerTapTickets(db: DatabaseSync, tap: { eventId: number; optionIndex: number }): string[] | undefined {
+  if (tap.optionIndex !== GRANT_OPTION_INDEX) return undefined;
+  const row = db.prepare("SELECT payload FROM events WHERE id = ? AND kind = 'ask'").get(tap.eventId);
+  return row === undefined ? undefined : ticketsIn(parseJson(row['payload']));
+}
+
 /** Records Kevin's tap on an offer's first button as a grant for the offer's ids. Anything else (another button, another ask): nothing. */
 export function grantOverrideOnTap(db: DatabaseSync, redactor: Redactor, data: string): boolean {
   const tap = parseAskTap(data);
-  if (tap === undefined || tap.optionIndex !== GRANT_OPTION_INDEX) return false;
-  const row = db.prepare("SELECT payload FROM events WHERE id = ? AND kind = 'ask'").get(tap.eventId);
-  if (row === undefined) return false;
-  const tickets = ticketsIn(parseJson(row['payload']));
-  if (tickets === undefined) return false;
+  const tickets = tap === undefined ? undefined : offerTapTickets(db, tap);
+  if (tap === undefined || tickets === undefined) return false;
   appendEvent(db, redactor, { actor: 'kevin', kind: 'answer', payload: { command: GRANT_COMMAND, askEventId: tap.eventId, tickets } });
   return true;
 }
