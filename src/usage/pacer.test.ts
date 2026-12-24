@@ -195,7 +195,7 @@ test('stale readings: daytime with active run → stale_usage; BULLPEN-257: a we
 });
 
 test('BULLPEN-259: stale or missing usage lowers concurrency, runs important work first and paces on the recorded-run estimate', () => {
-  const SPRINT_DAY = new Date('2026-12-22T17:00:00Z');
+  const SPRINT_DAY = new Date('2026-12-09T17:00:00Z');
   const staleAt = (at: Date, used = 0.1) => [reading('five_hour', used, new Date(at.getTime() - 16 * MINUTE_MS))];
   const ago = (minutes: number) => new Date(DAYTIME.getTime() - minutes * MINUTE_MS).toISOString();
   const starts = (count: number, minutesAgo = 1) => Array.from({ length: count }, () => ({ startedAt: ago(minutesAgo), endedAt: ago(minutesAgo - 0.5) }));
@@ -355,7 +355,7 @@ test('a rejected reading without resetsAt expires 30 min after it was observed',
 });
 
 test('sprint allows five daytime runs at once; outside a sprint the daytime limit stays one', () => {
-  const sprintDay = new Date('2026-12-23T17:00:00Z');
+  const sprintDay = new Date('2026-12-09T17:00:00Z');
   const normalDay = new Date('2026-12-21T17:00:00Z');
   const quiet = [reading('five_hour', 0.1, sprintDay)];
   assert.equal(decide(input(sprintDay, { readings: quiet, activeRuns: 4 })).allow, true);
@@ -366,7 +366,7 @@ test('sprint allows five daytime runs at once; outside a sprint the daytime limi
 
 test('BULLPEN-298: configured run ceilings replace the defaults, daytime and sprint separately', () => {
   const limits = { daytime: 2, sprint: 3 };
-  const sprintDay = new Date('2026-12-23T17:00:00Z');
+  const sprintDay = new Date('2026-12-09T17:00:00Z');
   const normalDay = new Date('2026-12-21T17:00:00Z');
   const quiet = (at: Date) => [reading('five_hour', 0.1, at)];
   assert.equal(decide(input(normalDay, { readings: quiet(normalDay), activeRuns: 1, limits })).allow, true);
@@ -375,22 +375,20 @@ test('BULLPEN-298: configured run ceilings replace the defaults, daytime and spr
   assert.deepEqual(decide(input(sprintDay, { readings: quiet(sprintDay), activeRuns: 3, limits })), { allow: false, band: 'daytime', reason: 'concurrency', retryAt: undefined });
 });
 
-test('sprint (Dec 22 1 AM ET to Dec 25 2 AM ET): five-hour windows run to the hard ceiling and weekly pace drops its reserve', () => {
-  const sprintDay = new Date('2026-12-23T17:00:00Z');
+test('BULLPEN-81 sprint (Dec 8–11): five-hour windows run to the hard ceiling and weekly pace drops its reserve', () => {
+  const sprintDay = new Date('2026-12-09T17:00:00Z');
   const normalDay = new Date('2026-12-21T17:00:00Z');
   assert.equal(decide(input(sprintDay, { readings: [reading('five_hour', 0.8, sprintDay)], predictedCost: 0.1 })).allow, true);
   assert.equal(decide(input(normalDay, { readings: [reading('five_hour', 0.8, normalDay)], predictedCost: 0.1 })).allow, false);
-  const resetsAt = nowSeconds(sprintDay) + 3 * 24 * HOUR_S;
-  const weekly = (at: Date): WindowReading[] => [reading('five_hour', 0.1, at), reading('seven_day', 0.9, at, { resetsAt })];
+  const weekly = (at: Date): WindowReading[] => [reading('five_hour', 0.1, at), reading('seven_day', 0.9, at, { resetsAt: nowSeconds(at) + 3 * 24 * HOUR_S })];
   assert.equal(decide(input(sprintDay, { readings: weekly(sprintDay), predictedCost: 0.01 })).allow, true);
   assert.equal(decide(input(normalDay, { readings: weekly(normalDay), predictedCost: 0.01 })).allow, false);
 });
 
-test('Kevin 21 Dec: in the sprint the five-hour ceiling is 98% at any hour, and a five-hour warning blocks only outside it', () => {
-  const sprintMorning = new Date('2026-12-23T12:30:00Z'); // 07:30 Toronto, morning band
+test('BULLPEN-81 sprint: the five-hour ceiling is 98% at any hour, and a five-hour warning blocks only outside it', () => {
+  const sprintMorning = new Date('2026-12-09T12:30:00Z'); // 07:30 Toronto, morning band
   const normalMorning = new Date('2026-12-21T12:30:00Z');
-  const resetsAt = nowSeconds(sprintMorning) + HOUR_S;
-  const warned = (at: Date): WindowReading[] => [reading('five_hour', 0.5, at, { status: 'allowed_warning', resetsAt })];
+  const warned = (at: Date): WindowReading[] => [reading('five_hour', 0.5, at, { status: 'allowed_warning', resetsAt: nowSeconds(at) + HOUR_S })];
   const cases: [string, PacerInput, string | true][] = [
     ['sprint morning at 85% + 10% is under 98%', input(sprintMorning, { readings: [reading('five_hour', 0.85, sprintMorning)] }), true],
     ['sprint morning at 89% + 10% passes 98%', input(sprintMorning, { readings: [reading('five_hour', 0.89, sprintMorning)] }), 'daytime_reserve'],
@@ -423,7 +421,7 @@ test('Kevin 22 Dec: outside a sprint the 50/70/90 five-hour ceilings stand, and 
 });
 
 test('Kevin 22 Dec: a release with under 3% of the five-hour block left, or too little for its predicted cost, waits for the reset (release_waits_for_reset)', () => {
-  const sprintDay = new Date('2026-12-23T17:00:00Z');
+  const sprintDay = new Date('2026-12-09T17:00:00Z');
   const resetsAt = nowSeconds(sprintDay) + HOUR_S;
   const release = (utilization: number, predictedCost: number): PacerInput =>
     input(sprintDay, { priority: 1, skipWeeklyPace: true, skipConcurrency: true, predictedCost, readings: [reading('five_hour', utilization, sprintDay, { resetsAt })] });
@@ -753,7 +751,7 @@ test('BULLPEN-305: outside a sprint the ceiling rises as the weekly reset nears 
 
 test('BULLPEN-305: mid-sprint at 90% used keeps the full sprint ceiling', () => {
   const limits = { daytime: 1, sprint: 5 };
-  const sprintDay = new Date('2026-12-23T17:00:00Z');
+  const sprintDay = new Date('2026-12-09T17:00:00Z');
   const resetsAt = nowSeconds(sprintDay) + 2 * 24 * 3600;
   const readings = [reading('five_hour', 0.1, sprintDay), reading('seven_day', 0.9, sprintDay, { resetsAt })];
   assert.equal(decide(input(sprintDay, { readings, activeRuns: 4, limits })).allow, true);
@@ -761,8 +759,8 @@ test('BULLPEN-305: mid-sprint at 90% used keeps the full sprint ceiling', () => 
 });
 
 test('BULLPEN-305 with BULLPEN-259: overnight with no fresh reading is held to the degraded limit; with fresh usage the overall ceiling holds', () => {
-  const sprintNight = new Date('2026-12-22T06:30:00Z');
-  const staleNight = [reading('five_hour', 0.1, new Date('2026-12-22T00:00:00Z'))];
+  const sprintNight = new Date('2026-12-09T06:30:00Z');
+  const staleNight = [reading('five_hour', 0.1, new Date('2026-12-09T00:00:00Z'))];
   assert.equal(decide(input(sprintNight, { readings: staleNight, activeRuns: 1, skipWeeklyPace: true })).allow, true);
   assert.deepEqual(decide(input(sprintNight, { readings: staleNight, activeRuns: 2, skipWeeklyPace: true })), { allow: false, band: 'overnight', reason: 'stale_usage', retryAt: undefined });
   const freshNight = [reading('five_hour', 0.1, sprintNight)];

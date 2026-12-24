@@ -16,10 +16,9 @@ export const HIGH_RESERVE_PER_DAY = 0.05;
  * BULLPEN-81: Kevin's usage sprint. Nothing is held back per day from Dec 8 01:00 until Dec 11 00:00 Toronto
  * (start included, end not), so P1 to P3 start up to PACE_TARGET. Every other limit still applies.
  */
-/** Sprint windows [start, end). BULLPEN-81 (Dec 8–11) and the Dec 21 limit-reset window, from 1 AM ET Dec 22 to 2 AM ET Dec 25. */
+/** Sprint windows [start, end). BULLPEN-81 (Dec 8–11) only: the Dec 22–25 window is ended, so pacing and run limits are normal again. */
 const SPRINTS: [Date, Date][] = [
   [new Date('2026-12-08T06:00:00Z'), new Date('2026-12-11T05:00:00Z')],
-  [new Date('2026-12-22T06:00:00Z'), new Date('2026-12-25T07:00:00Z')],
 ];
 /** One full five-hour window is about a tenth of the week, which converts a run's five-hour cost to weekly. */
 export const WEEK_PER_FIVE_HOUR = 0.1;

@@ -392,7 +392,7 @@ test('BULLPEN-191 (review): automatic starts are held while a release gets ready
 });
 
 test('BUGHUNT sprint-auth-slip: in a sprint with no running ticket, automatic starts are still held while the release reads its credential', async () => {
-  const sprint = new Date('2026-12-23T17:00:00Z');
+  const sprint = new Date('2026-12-09T17:00:00Z');
   const holds: (string | undefined)[] = [];
   const options: Setup = { activeRuns: [] };
   const h = setup(options);
@@ -935,7 +935,7 @@ test('BULLPEN-304 (review 2): a one-off Workbench error on hand-back is retried,
   assert.equal(h.sent.length, 0, 'a passing glitch does not reach Kevin');
 });
 test('BULLPEN-309: in a sprint a waiting release holds new starts for one drain window, then lets them through', async () => {
-  const sprint = new Date('2026-12-23T17:00:00Z');
+  const sprint = new Date('2026-12-09T17:00:00Z');
   const h = setup({ activeRuns: [run('T-1', 'overpour')] });
   h.clock.now = sprint;
   await h.beats(1);
@@ -951,7 +951,7 @@ test('BULLPEN-309: in a sprint a waiting release holds new starts for one drain 
 // BULLPEN-378: the replay of the release that starved on 23 Dec: the running ticket was still going at 30 minutes and
 // finished by 50, so the release went out inside the drain window instead of waiting for the next gap.
 test('BULLPEN-378: a sprint release whose running ticket ends inside the one-hour drain goes out; the drain end is logged only if it runs out', async () => {
-  const sprint = new Date('2026-12-23T17:00:00Z');
+  const sprint = new Date('2026-12-09T17:00:00Z');
   const active = [{ ...run('T-1', 'overpour'), runId: 'run-1' }];
   const h = setup({ activeRuns: active });
   h.clock.now = sprint;
@@ -967,7 +967,7 @@ test('BULLPEN-378: a sprint release whose running ticket ends inside the one-hou
 });
 
 test('BULLPEN-378 (review): in a sprint with no running ticket, starts are still held while a release reads its credential', async () => {
-  const sprint = new Date('2026-12-23T17:00:00Z');
+  const sprint = new Date('2026-12-09T17:00:00Z');
   const holds: Array<string | undefined> = [];
   const options: Setup = { activeRuns: [], accepted: false };
   const h = setup(options);
@@ -981,7 +981,7 @@ test('BULLPEN-378 (review): in a sprint with no running ticket, starts are still
 });
 
 test('BULLPEN-378: a drain that runs out while the release waits is logged once, naming the runs still going', async () => {
-  const sprint = new Date('2026-12-23T17:00:00Z');
+  const sprint = new Date('2026-12-09T17:00:00Z');
   const h = setup({ activeRuns: [{ ...run('T-1', 'overpour'), runId: 'run-1' }] });
   h.clock.now = sprint;
   await h.beats(1);
@@ -1027,7 +1027,7 @@ test('BULLPEN-378: a release Keg holds for Kevin\'s tap does not hold starts whi
 });
 
 test('BULLPEN-378: a sprint wait with no running ticket goes out and logs no drain end', async () => {
-  const sprint = new Date('2026-12-23T17:00:00Z');
+  const sprint = new Date('2026-12-09T17:00:00Z');
   const h = setup({ activeRuns: [] });
   h.clock.now = sprint;
   await h.beats(1);
@@ -1051,7 +1051,7 @@ test('BULLPEN-378: the swap hold counts from Kevin\'s tap, not from the acceptan
 });
 
 test('BULLPEN-378: a release with no running ticket starts no drain, so the next release that day still gets its hour', async () => {
-  const sprint = new Date('2026-12-23T17:00:00Z');
+  const sprint = new Date('2026-12-09T17:00:00Z');
   const active: RunSummary[] = [];
   const h = setup({ activeRuns: active });
   h.clock.now = sprint;
@@ -1082,13 +1082,13 @@ test('BULLPEN-376: /ship releases at once without a beat, in one message edited 
 test('BULLPEN-376: /ship holds new starts in a sprint past its drain window and releases as soon as the running ticket ends', async () => {
   const active: RunSummary[] = [];
   const h = setup({ activeRuns: active });
-  h.clock.now = new Date('2026-12-22T12:00:00Z');
+  h.clock.now = new Date('2026-12-09T12:00:00Z');
   await h.beats(5);
   h.clock.head = NEXT_HEAD;
   active.push(run('T-2', 'overpour'));
-  h.clock.now = new Date('2026-12-22T12:40:00Z');
+  h.clock.now = new Date('2026-12-09T12:40:00Z');
   await h.beats(1);
-  h.clock.now = new Date('2026-12-22T13:45:00Z');
+  h.clock.now = new Date('2026-12-09T13:45:00Z');
   await h.beats(1);
   assert.equal(h.job.holdReason(), undefined, 'past the sprint drain window nothing is held without a request');
   await h.job.requestNow();

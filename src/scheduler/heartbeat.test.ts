@@ -29,7 +29,7 @@ const TZ = 'America/Toronto';
 const OVERNIGHT_NOW = new Date('2026-12-02T07:00:00Z');
 const DAYTIME_NOW = new Date('2026-12-02T17:00:00Z');
 /** 12:00 in Toronto on Dec 23, inside the Dec 22-25 sprint window (weekly-pace.ts). */
-const SPRINT_NOW = new Date('2026-12-23T17:00:00Z');
+const SPRINT_NOW = new Date('2026-12-09T17:00:00Z');
 const MINUTE_MS = 60_000;
 const PROJECTS: ProjectConfig[] = [
   { name: 'overpour', kind: 'code', workbenchProject: 'pour', repo: 'r', testCommand: ['t'], deploy: { kind: 'keg', kegService: 'pour-svc', deployCommand: ['d'] }, healthUrl: 'https://example.invalid/' },
