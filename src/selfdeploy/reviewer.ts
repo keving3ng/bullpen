@@ -248,7 +248,7 @@ Each finding follows the shared review-finding format:
 - "reproduce": a command a reader can run from the repo root to see the problem (a failing test, a script call, a grep), not a description of steps; "" when no command can show it (naming, design, a missing test).
 - "expected": what that command shows today that proves the finding (the failing assertion, the wrong output, the exit code); "" when reproduce is "".
 - "status": "verified" only when you ran the command and saw expected. You have no tools and run nothing, so every finding you write is "unverified".
-- "blocking": false. Bullpen decides what blocks: an unverified finding does not, except a critical one or an important one about security, data loss or a safety check, which still stops this release.
+- "blocking": false. Bullpen decides what blocks: an unverified finding does not, except one about security, data loss or a safety check, which still stops this release.
 - "kind": "security" (secrets, credentials, authority, untrusted content, weakened checks), "data_loss" (stored data destroyed or corrupted), "safety" (a guard, gate, hold, approval or limit that stops harm made weaker or skippable), else "other". Name the kind honestly: it decides whether an unverified finding stops the release.
 
 Answer with only this JSON object and nothing else:

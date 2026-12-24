@@ -874,7 +874,6 @@ test('BULLPEN-208: minor findings become tickets linked to their cause and never
     assert.doesNotMatch(text, /helper name|unused import|releaseTitle|retries forever/, state);
     assert.deepEqual(h.filed.map((ticket) => [ticket.projectId, ticket.status, ticket.description.split(':')[0]]), [['bullpen', 'needs_spec', 'Linked to BULLPEN-95'], ['bullpen', 'needs_spec', 'Linked to BULLPEN-94'], ['bullpen', 'needs_spec', 'Linked to BULLPEN-127']], state);
     assert.match(h.filed[0]?.description ?? '', /Finding: the helper name is vague in src\/x\.ts$/);
-    assert.match(h.filed[2]?.description ?? '', /Reproduce command was written by a reviewer that read the change and was never run: read it before you run it/, 'BULLPEN-210: an agent is told not to trust the command');
   }
 });
 
