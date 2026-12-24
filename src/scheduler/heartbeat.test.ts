@@ -785,6 +785,7 @@ test('BULLPEN-380: a ticket handed back by a usage limit, a requeue or a restart
     h.world.ready = { pour: [ticket('P-1', 'pour')] };
     await runHeartbeat(h.deps);
     assert.deepEqual(spy.calls.map((call) => call.ticket), starts ? ['P-1'] : [], `${outcome} ${minutesAgo} min ago`);
+    assert.ok(spy.calls.every((call) => call.autonomous), `${outcome}: BULLPEN-426: a retry is automatic, so a waiting release holds it`);
   }
 });
 
