@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { nowSeconds } from "./readings.js";
+import { latestReadings, nowSeconds } from "./readings.js";
 import type { DayStart, WindowReading } from "./readings.js";
 
 /** BULLPEN-432: a reading this far below the day's level is a candidate refill (a free reset mid-day). */
@@ -154,19 +154,26 @@ export function withDailyPace(
 		state.resetsAt === undefined
 	)
 		return readings;
-	// A day's level is only for its own day: until a new reading sets today's level, yesterday's must not pace today.
+	// Yesterday's level never paces a new day: until a reading sets today's level, the day starts from the latest use.
 	const isToday = state.day === localDay(now, tz);
-	const dayStart: DayStart = {
-		level: state.level,
-		startedAt: state.startedAt,
-		resetsAt: state.resetsAt,
-	};
+	const dayStart: DayStart = isToday
+		? { level: state.level, startedAt: state.startedAt, resetsAt: state.resetsAt }
+		: freshDayStart(db, state.resetsAt, now);
 	const lastReset = state.resetsAt > nowSeconds(now) ? state.resetsAt : undefined;
 	return readings.map((reading) => {
 		if (reading.window !== "seven_day") return reading;
 		const resetsAt = reading.resetsAt ?? lastReset;
 		if (resetsAt === undefined || !sameReset(resetsAt, state.resetsAt))
 			return reading;
-		return isToday ? { ...reading, resetsAt, dayStart } : { ...reading, resetsAt };
+		return { ...reading, resetsAt, dayStart };
 	});
+}
+
+/**
+ * A new day's start before its first reading sets the level: the latest allowed weekly use, from the usage store.
+ * It is the current use, not yesterday's level, so a day with only warnings or reset-less readings still has a cap.
+ */
+function freshDayStart(db: DatabaseSync, resetsAt: number, now: Date): DayStart {
+	const latest = latestReadings(db, now).find((reading) => reading.window === "seven_day" && reading.status === "allowed");
+	return { level: latest?.utilization ?? 0, startedAt: nowSeconds(now), resetsAt };
 }
