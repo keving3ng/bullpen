@@ -199,10 +199,10 @@ export function triageComment(decision: TriageDecision, redact: (text: string) =
   if (decision.action === 'ready') return `${COMMENT_PREFIX} first pass done, ${wasReady ? 'left in' : 'moved to'} Ready. ${agentComment(decision.agentDecision, redact)}${notesSentence(decision.fields)}`;
   const options = decision.options.map((option) => cleanModelText(option, redact)).join(OPTION_SEPARATOR);
   if (decision.heldBack !== undefined) {
-    return `${COMMENT_PREFIX} decided an open point, but this project's tickets take no triage text, so the decision is not written in. Blocked until the ticket's text changes. Open point: ${cleanModelText(decision.heldBack.question, redact)} Decision: ${cleanModelText(decision.heldBack.option, redact)}. Reason: ${cleanModelText(decision.heldBack.reason, redact)}`;
+    return `${COMMENT_PREFIX} decided an open point, but this project's tickets take no triage text, so the decision is not written in. Held until the ticket's text changes, and not dispatched meanwhile. Open point: ${cleanModelText(decision.heldBack.question, redact)} Decision: ${cleanModelText(decision.heldBack.option, redact)}. Reason: ${cleanModelText(decision.heldBack.reason, redact)}`;
   }
-  if (decision.toKevin === false && labelsUnreadable) return `${COMMENT_PREFIX} could not choose on an open point, and the ticket's labels could not be read, so it stays in needs-spec until they can: ${cleanModelText(decision.question, redact)} Options: ${options}. ${notesSentence(decision.fields)}`;
-  if (decision.toKevin === false) return `${COMMENT_PREFIX} could not choose on an open point, so the ticket is blocked until its text changes: ${cleanModelText(decision.question, redact)} Options: ${options}. ${notesSentence(decision.fields)}`;
+  if (decision.toKevin === false && labelsUnreadable) return `${COMMENT_PREFIX} could not choose on an open point, and the ticket's labels could not be read, so it stays in needs-spec until its text changes or they can be read: ${cleanModelText(decision.question, redact)} Options: ${options}.`;
+  if (decision.toKevin === false) return `${COMMENT_PREFIX} could not choose on an open point, so the ticket is blocked until its text changes: ${cleanModelText(decision.question, redact)} Options: ${options}.`;
   return `${COMMENT_PREFIX} blocked on a question only Kevin can answer: ${cleanModelText(decision.question, redact)} Options: ${options}. ${notesSentence(decision.fields)}`;
 }
 

@@ -68,6 +68,9 @@ export function ticketTextFingerprint(ticket: WorkbenchTaskDetail): string {
 
 function needsTriage(ticket: WorkbenchTaskDetail, triaged: ReadonlySet<string>, since: number, undecided: ReadonlyMap<string, string>): boolean {
   if (ticket.claimActive) return false;
+  // Unreadable labels: Tess parked it here after deciding it could not choose. It is not looked at again until its text
+  // changes, or until its labels can be read (then it is decided on the next run).
+  if (ticket.status === NEEDS_SPEC_STATUS && ticket.labelsUnreadable === true) return undecided.get(ticket.id.toUpperCase()) !== ticketTextFingerprint(ticket);
   if (ticket.status === NEEDS_SPEC_STATUS) return true;
   // Tess could not decide its open point: it is looked at again only once its text has changed since then.
   if (isWaitingOnTess(ticket)) return undecided.get(ticket.id.toUpperCase()) !== ticketTextFingerprint(ticket);

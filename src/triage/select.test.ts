@@ -60,6 +60,17 @@ test('a ticket Tess could not decide is looked at again only once its text has c
   assert.deepEqual(ids, ['pour-2'], 'pour-1 has the same text, a moved version only; pour-2 was edited; pour-3 is not blocked; pour-4 waits on Kevin');
 });
 
+test('a needs-spec ticket with unreadable labels is not re-triaged on every run: only once its text changes or its labels read', () => {
+  const since = TRIAGE_EVERY_TICKET_SINCE;
+  const parked = task('pour-1', 0, { status: 'needs_spec', labelsUnreadable: true, description: 'Export rows.', createdAt: since + 60 });
+  const parkedAt = new Map([['POUR-1', ticketTextFingerprint(parked)]]);
+  const count = (ticket: WorkbenchTaskDetail, map: ReadonlyMap<string, string>): number =>
+    triageCandidates([{ projectId: 'pour', open: [ticket] }], new Set(), since, map).length;
+  assert.equal(count(parked, parkedAt), 0, 'same text, labels still unreadable: not looked at again');
+  assert.equal(count({ ...parked, description: 'Export rows as CSV.' }, parkedAt), 1, 'text changed: looked at again');
+  assert.equal(count({ ...parked, labelsUnreadable: undefined }, parkedAt), 1, 'labels readable again: decided on the next run');
+});
+
 test('gatherOpenTickets lists every Workbench project and reports one that fails without stopping', async () => {
   const listed: string[] = [];
   const listing: TriageListing = {
