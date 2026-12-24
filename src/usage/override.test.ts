@@ -17,6 +17,9 @@ test('only Kevin typing the ticket id and the limit can override', () => {
   assert.equal(mayOverrideUsage(kevin('start BENCH-95, ignore the usage warning'), 'BENCH-95'), true);
   assert.equal(mayOverrideUsage(kevin('start BENCH-95'), 'BENCH-95'), false);
   assert.equal(mayOverrideUsage(kevin("Don't start BENCH-95 anyway"), 'BENCH-95'), false);
+  // BULLPEN-422: contractions and deferrals negate too.
+  assert.equal(mayOverrideUsage(kevin("start BENCH-95 regardless, it won't hurt"), 'BENCH-95'), false);
+  assert.equal(mayOverrideUsage(kevin('start BENCH-95 anyway after the release is live'), 'BENCH-95'), false);
   assert.equal(mayOverrideUsage(kevin('start BENCH-95, add a rate limit'), 'BENCH-95'), false);
   assert.equal(mayOverrideUsage(kevin('please start this ticket regardless of usage warning'), 'BENCH-95'), false);
   assert.equal(mayOverrideUsage(kevin('start BENCH-95 anyway'), 'BENCH-9'), false);

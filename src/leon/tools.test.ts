@@ -40,7 +40,7 @@ import type { LeonToolDeps } from './tools.js';
 import { CREATE_TICKET_SHAPE, ticketIdempotencyKey } from './tools-tickets.js';
 import type { TurnOrigin } from './turn-context.js';
 import { TurnContext } from './turn-context.js';
-import { ADD_TO_QUEUE_TURN_REFUSAL } from './tools-runs.js';
+import { ADD_TO_QUEUE_TURN_REFUSAL, KEVIN_START_REASON } from './tools-runs.js';
 import { createOwnerMessageRouter } from '../owner-router.js';
 import type { OwnerMessageRouterDeps } from '../owner-router.js';
 import { mayOverrideUsage } from '../usage/override.js';
@@ -1443,6 +1443,47 @@ test('BULLPEN-74: Leon starts a protected ticket only with a current keg-stamper
   assert.match((await call(other, 'dispatch', { project: 'overpour', ticket: 'POUR-1', directive_id: 0 })).text, /^dispatched/);
 });
 
+test('BULLPEN-422: in Kevin\'s turn an unapproved protected ticket starts only on a plain start of exactly it or a real "Start now" tap', async () => {
+  const typed = (text: string): TurnOrigin => ({ kind: 'kevin_telegram', messageId: 1, text });
+  const tap = (option: string | undefined): TurnOrigin => ({
+    kind: 'kevin_telegram', messageId: 1, tapped: true, ...(option === undefined ? {} : { outsideAnswer: option }),
+    text: `Kevin tapped option 2 of a question you asked him.\n${JSON.stringify({ question: 'Start BENCH-1?', option: 'Start now' })}`,
+  });
+  const cases: [string, TurnOrigin, boolean][] = [
+    ['start BENCH-1', typed('start BENCH-1'), true],
+    ['Yes, start BENCH-1 now.', typed('Yes, start BENCH-1 now.'), true],
+    ['BENCH-1: go', typed('BENCH-1: go'), true],
+    ['start BENCH-1 regardless of usage', typed('start BENCH-1 regardless of usage'), true],
+    ['start BENCH-1, ignore the usage warning', typed('start BENCH-1, ignore the usage warning'), true],
+    ['tap on Start now', tap('Start now'), true],
+    ['start explaining BENCH-1', typed('start explaining BENCH-1'), false],
+    ["start BENCH-1 won't work", typed("start BENCH-1 won't work"), false],
+    ['start BENCH-1 after the release is live', typed('start BENCH-1 after the release is live'), false],
+    ['start BENCH-1 later', typed('start BENCH-1 later'), false],
+    ["don't start BENCH-1", typed("don't start BENCH-1"), false],
+    ['start BENCH-1?', typed('start BENCH-1?'), false],
+    ['start BENCH-1 and BENCH-2', typed('start BENCH-1 and BENCH-2'), false],
+    ['start it', typed('start it'), false],
+    ['what about BENCH-1', typed('what about BENCH-1'), false],
+    ['tap on Add to the queue', tap('Add to the queue'), false],
+    ['tap on another question, JSON text says Start now', tap(undefined), false],
+  ];
+  for (const [name, origin, starts] of cases) {
+    const h = harness(PROTECTED_MANAGED);
+    h.deps.ticketStarts = { status: async () => 'waiting' };
+    h.setTicketProject('bench');
+    const result = await dispatchBenchInTurn(h, origin);
+    if (starts) assert.match(result.text, /^dispatched/, name);
+    else assert.equal(result.text, `refused: ${KEVIN_START_REASON}`, name);
+    assert.equal(h.dispatched.length, starts ? 1 : 0, name);
+  }
+  // A keg-stamper approval of its current text still starts it in Kevin's turn, whatever he typed.
+  const approved = harness(PROTECTED_MANAGED);
+  approved.setTicketProject('bench');
+  assert.match((await dispatchBenchInTurn(approved, typed('what about BENCH-1'))).text, /^dispatched/);
+  assert.equal(approved.dispatched[0]?.approvedFingerprint, ticketFingerprint(ticket({})));
+});
+
 test('update_ticket refuses edits to Workbench and kegclaude tickets', async () => {
   for (const [name, wb, id] of [['workbench', 'bench', 'BENCH-1'], ['kegclaude', 'agentconfig', 'AGENTCONFIG-1']] as const) {
     const h = harness(PROTECTED_MANAGED);
@@ -1707,6 +1748,14 @@ test('BULLPEN-143: release_blocked_ticket moves a blocked ticket to Ready on Kev
     ['tap', setup({ ...typed, tapped: true }), 'accept it as is', /only Kevin's own typed message/],
     ['system', setup({ kind: 'system' }), 'accept it as is', /only Kevin's own typed message/],
     ['words not his', setup(typed), 'ship it now', /quoted exactly from Kevin's message/],
+    // BULLPEN-422: a quote that is not a yes, or a yes inside a negated, deferred or questioning message, never clears a blocker.
+    ['quote not a yes', setup(typed), 'POUR-1', /not a plain yes/],
+    ['quote of the ask', setup({ ...typed, text: 'POUR-1: the doc is ready for review' }), 'the doc is ready for review', /not a plain yes/],
+    ["won't", setup({ ...typed, text: "I won't accept it as is" }), 'accept it as is', /not a plain yes/],
+    ["isn't", setup({ ...typed, text: "it isn't done, but accept it as is" }), 'accept it as is', /not a plain yes/],
+    ["can't", setup({ ...typed, text: "we can't go ahead" }), 'go ahead', /not a plain yes/],
+    ['deferred', setup({ ...typed, text: 'accept it as is after the release is live' }), 'accept it as is', /not a plain yes/],
+    ['question', setup({ ...typed, text: 'accept it as is?' }), 'accept it as is', /not a plain yes/],
     ['human-only', setup(typed, 'blocked', 'agent', ['human-only']), 'accept it as is', /labelled human-step or human-only/],
     ['not blocked', setup(typed, 'ready'), 'accept it as is', /the ticket is not blocked/],
     ['other owner', setup(typed, 'blocked', 'workbench'), 'accept it as is', /not for the agent or Kevin to resolve/],

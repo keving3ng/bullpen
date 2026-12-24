@@ -498,6 +498,9 @@ cleared, a code-written `result`, Workbench's `retroactive_reason` route since a
 `keep_blocked` never close. A generic typed approval ("yes BULLPEN-62") never closes: Kevin taps or types the close option itself. The same guards as Ready apply (Kevin's own Telegram turn, managed project, not
 human-only, blocker owner agent or user, same blocker as asked, Workbench and kegclaude tickets refused).
 A bare "Cancel" stays a hold answer: it may mean "don't do the proposed thing", not "cancel the ticket".
+Leon's `release_blocked_ticket` (Kevin's plain-chat "accept it as is") moves a blocked ticket to Ready only when the
+quoted words are themselves a yes ("accept it as is", "go ahead", "release it", "it's fine") and his message has no
+question, negation ("won't", "isn't", "can't") or deferral (BULLPEN-422).
 Each clause of the option (split at , ; . :) is matched whole, so "Close that gap, then ship" or "Mark done items
 and retry" is no close order. An option that speaks of closing but does not plainly close the asked ticket (names
 another ticket id, close words inside a longer clause, or shown only in part because the notifier's plainRefs dropped
@@ -1601,6 +1604,12 @@ keg-stamper, or when he asks Leon for it in his own Telegram turn (BULLPEN-74; K
   start.
 - **Leon.** His `dispatch` tool needs the same approval outside Kevin's turn. The supervisor refuses any autonomous
   protected dispatch that carries no approved fingerprint (`start_unapproved`).
+- **Kevin's turn (BULLPEN-422, `src/leon/kevin-words.ts`).** Without that approval, Kevin's own turn starts a protected
+  ticket only when he taps "Start now" (decided from the option stored for the button, never from the tap's text) or
+  types an instruction to start exactly that ticket now ("start BULLPEN-62", "yes, start BULLPEN-62 now", optionally
+  "regardless of usage"). Another ticket id, a question, a negation ("won't", "isn't", "can't", "not") or a deferral
+  ("after the release is live", "later") starts nothing, nor does "start explaining BULLPEN-62". Other taps and voice
+  never do.
 - **Keg unreachable, or without this API:** nothing protected starts, an `error` event is logged (`ticket_start_read`,
   `ticket_start_ask` or `ticket_start_answer`), and other projects go on.
 - **Record:** `ticket_start` events with the request id and `asked`, `approved`, `denied` or `denied_ticket_changed`.

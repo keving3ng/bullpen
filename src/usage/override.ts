@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { TurnOrigin } from '../leon/turn-context.js';
+import { negatesOrDefers } from '../leon/kevin-words.js';
 import { hasTapGrant, offerFor } from './override-offers.js';
 
 /**
@@ -7,7 +8,6 @@ import { hasTapGrant, offerFor } from './override-offers.js';
  * input: the turn must be a message Kevin typed (not a button tap) that names the ticket, plainly says to go past the limit and carries no negation.
  */
 const OVERRIDE_PHRASE = /\b(regardless|anyway|override|(despite|ignore|ignoring)\b[^.?!]{0,30}\b(usage|limits?|warning))\b/i;
-const NEGATION = /\b(don['’]?t|do not|never|not|no)\b/i;
 
 export const OVERRIDE_REFUSAL =
   'usage override needs Kevin\'s own typed message in this turn, naming the ticket id and saying to start it despite the usage limit (for example "start BENCH-95 regardless of usage")';
@@ -19,7 +19,7 @@ export function namesTicket(text: string, ticket: string): boolean {
 
 export function mayOverrideUsage(origin: TurnOrigin, ticket: string): boolean {
   if (origin.kind !== 'kevin_telegram' || origin.tapped === true || origin.voice === true) return false;
-  return namesTicket(origin.text, ticket) && OVERRIDE_PHRASE.test(origin.text) && !NEGATION.test(origin.text);
+  return namesTicket(origin.text, ticket) && OVERRIDE_PHRASE.test(origin.text) && !negatesOrDefers(origin.text);
 }
 
 /** BULLPEN-149: "those", "all of them": Kevin pointing back at the list Bullpen sent him. */
@@ -38,7 +38,7 @@ export function mayOverrideUsageFor(db: DatabaseSync, origin: TurnOrigin, ticket
   if (mayOverrideUsage(origin, ticket)) return true;
   if (origin.kind === 'kevin_telegram' && origin.tapped === true && origin.voice !== true) return hasTapGrant(db, ticket, now);
   if (!typedByKevin(origin)) return false;
-  if (!REFERS_BACK.test(origin.text) || !OVERRIDE_PHRASE.test(origin.text) || NEGATION.test(origin.text)) return false;
+  if (!REFERS_BACK.test(origin.text) || !OVERRIDE_PHRASE.test(origin.text) || negatesOrDefers(origin.text)) return false;
   // The offer must have been sent before this message arrived: one Leon makes later, even while the message queues, is not what Kevin saw.
   if (origin.receivedAfterEvent === undefined) return false;
   const offer = offerFor(db, now, origin.receivedAfterEvent);

@@ -14,6 +14,7 @@ import { listRecentRuns } from '../store/runs.js';
 import { START_UNAPPROVED_REASON } from '../ticket-starts.js';
 import { isFromOutside, recordOutsideApproval, refuseUnapprovedExternalTicket, ticketFingerprint } from '../triage/approval.js';
 import { outsideAnswerRefusal } from '../outside-answers.js';
+import { kevinStartsProtected } from './kevin-words.js';
 import { fenceUntrusted } from '../untrusted.js';
 import { mayOverrideUsage, mayOverrideUsageFor, OVERRIDE_REFUSAL } from '../usage/override.js';
 import { defineTool, LEON_ACTOR, requireManagedTicket, resolveProject } from './tool-kit.js';
@@ -118,6 +119,10 @@ function mayOverride(deps: LeonToolDeps, ticket: string): boolean {
 
 const READY_QUEUE_STATUS = 'ready';
 
+/** BULLPEN-422: Kevin's turn that neither taps "Start now" nor types a plain start of exactly this ticket. */
+export const KEVIN_START_REASON =
+  'a protected project\'s ticket starts in Kevin\'s turn only on his tap on "Start now" or his typed instruction to start exactly this ticket now (for example "start BULLPEN-62"), or after his keg-stamper approval; ask him to type it';
+
 /** BULLPEN-211: one ticket's line in add_to_queue's reply; records Kevin's approval of a Ready ticket from outside as it reads now. */
 async function addOneToQueue(deps: LeonToolDeps, id: string, approval: { via: 'typed' | 'tap'; messageId: number }): Promise<string> {
   let ticket: WorkbenchTicket;
@@ -212,8 +217,11 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       // It is logged and capped, but never changes the pacer's verdict.
       if (autonomous && isAutoDispatchCapped(deps.db, ticket.id, new Date(), ticket.version)) return refuseDispatch(deps, project.name, ticket.id, AUTO_CAP_REASON);
       // BULLPEN-74: outside Kevin's own turn, a protected project's ticket needs his keg-stamper approval of its current text.
-      const needsApproval = autonomous && isProtectedProject(project);
-      if (needsApproval && (await deps.ticketStarts.status(ticket)) !== 'approved') return refuseDispatch(deps, project.name, ticket.id, START_UNAPPROVED_REASON);
+      // BULLPEN-422: in his turn too, unless he tapped "Start now" or typed an instruction to start exactly this ticket.
+      const needsApproval = isProtectedProject(project) && (autonomous || !kevinStartsProtected(origin, ticket.id));
+      if (needsApproval && (await deps.ticketStarts.status(ticket)) !== 'approved') {
+        return refuseDispatch(deps, project.name, ticket.id, autonomous ? START_UNAPPROVED_REASON : KEVIN_START_REASON);
+      }
       const approved = needsApproval ? { approvedFingerprint: ticketFingerprint(ticket) } : {};
       const override = input.override_usage === true;
       if (override && !mayOverride(deps, ticket.id)) return refuseDispatch(deps, project.name, ticket.id, OVERRIDE_REFUSAL);

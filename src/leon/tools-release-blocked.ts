@@ -1,6 +1,7 @@
 import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import { appendEvent } from '../store/events.js';
+import { isReleaseYes } from './kevin-words.js';
 import { releaseRefusal } from './ticket-decisions.js';
 import { isTypedByKevin } from './turn-context.js';
 import { defineTool, LEON_ACTOR } from './tool-kit.js';
@@ -9,7 +10,7 @@ import type { LeonToolDeps } from './tool-kit.js';
 /**
  * BULLPEN-143: Kevin's typed plain-chat answer ("accept it as is") returns a blocked ticket to Ready. Only on Kevin's own
  * typed message (never voice, a button tap or a system turn), only with words quoted from that message, and only under
- * the same guards as an answer to a ticket question (releaseRefusal). The words go into a
+ * the same guards as an answer to a ticket question (releaseRefusal). BULLPEN-422: the quote must be a yes (isReleaseYes). The words go into a
  * comment, never into the spec. Dispatch rules are unchanged: a Bullpen self-ticket still needs Kevin's keg-stamper tap.
  */
 export const RELEASE_BLOCKED_SHAPE = {
@@ -19,6 +20,8 @@ export const RELEASE_BLOCKED_SHAPE = {
 
 const TURN_REFUSAL = "refused: only Kevin's own typed message can release a blocked ticket (not voice, a button or a system turn); ask him to type it";
 const WORDS_REFUSAL = "refused: kevins_words must be quoted exactly from Kevin's message";
+/** BULLPEN-422: the quote must itself say yes, in a message with no question, negation or deferral. */
+const YES_REFUSAL = "refused: Kevin's words are not a plain yes to releasing it (a question, negation such as won't or isn't, or deferral never releases); ask him to type it";
 
 function normalize(text: string): string {
   return text.toLowerCase().replace(/[\s"'“”‘’]+/g, ' ').trim();
@@ -39,6 +42,7 @@ export function buildReleaseBlockedTool(deps: LeonToolDeps): SdkMcpToolDefinitio
       if (!isTypedByKevin(origin) || origin.kind !== 'kevin_telegram' || origin.tapped === true) return refuse(input.id, 'turn', TURN_REFUSAL);
       const words = input.kevins_words.trim();
       if (normalize(words) === '' || !normalize(origin.text).includes(normalize(words))) return refuse(input.id, 'words', WORDS_REFUSAL);
+      if (!isReleaseYes(words, origin.text)) return refuse(input.id, 'not_yes', YES_REFUSAL);
       const state = await deps.workbench.getTicketState(input.id);
       const id = state.ticket.id;
       const refusal = releaseRefusal(state, deps.projects);
