@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import { errorMessage } from './errors.js';
-import { HAIKU, OPUS } from './models.js';
+import { HAIKU, OPUS, SONNET } from './models.js';
 import { pricesFor } from './usage/token-cost.js';
 import type { TokenPrices } from './usage/token-cost.js';
 
@@ -33,13 +33,14 @@ export const EXIT_FAILED = 1;
 export const EXIT_NEWER = 10;
 
 export interface ModelClass {
-  alias: 'opus' | 'haiku';
+  alias: 'opus' | 'sonnet' | 'haiku';
   current: string;
   prices: TokenPrices;
 }
 
 export const MODEL_CLASSES: readonly ModelClass[] = [
   { alias: 'opus', current: OPUS, prices: pricesFor(OPUS) },
+  { alias: 'sonnet', current: SONNET, prices: pricesFor(SONNET) },
   { alias: 'haiku', current: HAIKU, prices: HAIKU_PRICES },
 ];
 
@@ -138,7 +139,7 @@ async function main(): Promise<number> {
     const env = installEnv(process.env, dir);
     await run('npm', ['install', '--prefix', dir, `--before=${new Date(Date.now() - MIN_RELEASE_AGE_MS).toISOString()}`, CLI_PACKAGE], { env, timeout: INSTALL_TIMEOUT_MS });
     const claude = join(dir, 'node_modules', '.bin', 'claude');
-    const version = await run(claude, ['--version'], { env });
+    const version = await run(claude, ['--version'], { env, timeout: PROBE_TIMEOUT_MS });
     console.log(`newest CLI at least 3 days old: ${version.stdout.trim()}`);
     const verdicts: Verdict[] = [];
     for (const modelClass of MODEL_CLASSES) verdicts.push(await probeAlias(claude, dir, modelClass));

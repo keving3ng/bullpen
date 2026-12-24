@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { neutraliseTag } from '../untrusted.js';
-import { fallbackArgs, noSonnet, OPUS_MEDIUM } from '../models.js';
+import { fallbackArgs, OPUS_MEDIUM } from '../models.js';
 import type { ModelSetting } from '../models.js';
 
 /**
@@ -48,7 +48,7 @@ export interface KegReview {
 }
 
 /** The model the self-deploy reviewer runs on (BULLPEN-173: Opus 5.6 at medium effort). */
-export const REVIEWER_MODEL: ModelSetting = noSonnet(OPUS_MEDIUM);
+export const REVIEWER_MODEL: ModelSetting = OPUS_MEDIUM;
 /** No tools and no MCP servers: the reviewer reads the prompt and answers, nothing else. */
 const REVIEWER_BASE_ARGS = ['-p', '--output-format', 'json', '--tools', '', '--strict-mcp-config', '--no-session-persistence', '--model', REVIEWER_MODEL.model, '--effort', REVIEWER_MODEL.effort, ...fallbackArgs(REVIEWER_MODEL.model)];
 

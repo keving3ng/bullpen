@@ -16,8 +16,7 @@ export interface RuntimePart {
   effort: string;
 }
 
-/** BULLPEN-173: complexity no longer picks a model; only a ticket naming Haiku moves a run off Opus. */
-const COORDINATOR_MODEL: ModelSetting = { model: `${OPUS_MODEL} (Haiku at ${coordinatorEffort('haiku')} effort when the ticket asks, never Sonnet)`, effort: coordinatorEffort(OPUS_MODEL) };
+const COORDINATOR_MODEL: ModelSetting = { model: `${OPUS_MODEL} (Sonnet for well-scoped tickets; Haiku at ${coordinatorEffort('haiku')} effort when the ticket asks)`, effort: coordinatorEffort(OPUS_MODEL) };
 
 /** Each part with the model constant the code runs it on. */
 export function runtimePartsTable(): RuntimePart[] {

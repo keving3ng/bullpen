@@ -228,3 +228,9 @@ export function latestReadings(db: DatabaseSync, now: Date): WindowReading[] {
   }
   return readings;
 }
+
+const SONNET_NEAR_LIMIT = 0.8;
+
+export function isSonnetNearLimit(readings: WindowReading[]): boolean {
+  return readings.some((reading) => reading.window === 'seven_day_sonnet' && (reading.status !== 'allowed' || reading.utilization >= SONNET_NEAR_LIMIT));
+}

@@ -81,7 +81,7 @@ when to consult the advisor, not more advisor.
 botkit (the `bots/*` chat bots) lives in its own repository, which this ticket's run could not change. Its bots
 already default to Haiku 5.5, with Sonnet 5.5 in a `deep` slot.
 
-- Kevin's rule since 2026-12-14 is that nothing runs Sonnet, which already rules out the `deep` slot as it stands.
+- Kevin lifted the no-Sonnet rule on 2026-12-24, so the `deep` slot is allowed again.
 - Proposed follow-up in that repository:
   1. Swap `deep` for the advisor setting (Haiku executor, Opus 5.6 advisor), using the same API tool.
   2. Widen the ModelName literal to allow Opus.

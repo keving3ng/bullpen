@@ -167,10 +167,10 @@ function isProtectedCandidate(deps: TriageRunDeps, candidate: TriageCandidate): 
  * model wrote must not reach its coordinator: the acceptance criteria and dependencies triage would add are
  * dropped. Status, work type and complexity still apply (BULLPEN-244): they are bounded values (a fixed list, an
  * integer 1-10), never text, and nothing on the trusted path reads them. The coordinator prompt carries neither,
- * a protected project always runs on Opus (coordinator/model.ts), and complexity only reaches the model_choice
- * event and the triage wait (events.ts needsNoTriageWait): a score there means triage already ran, and a protected
- * ticket still waits for Kevin's approval to start. If either ever steers dispatch, the model or the prompt, drop it
- * here first (docs/OPERATIONS.md).
+ * a protected project always runs on Opus, decided before complexity is read (coordinator/model.ts), so on one it
+ * only reaches the model_choice event and the triage wait (events.ts needsNoTriageWait): a score there means triage already ran, and a protected
+ * ticket still waits for Kevin's approval to start. If either ever steers a protected project's dispatch, model or
+ * prompt, drop it here first (docs/OPERATIONS.md).
  */
 function withoutTriageText<T extends ReturnType<typeof enforceProvenance>>(decision: T): T {
   if (decision.action === 'duplicate') return decision;

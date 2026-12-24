@@ -59,7 +59,7 @@ import type { OverflowProvider } from '../usage/overflow.js';
 import { areStartsPaused, isSprintNow, liveRunLimits } from '../usage/live-limits.js';
 import { currentRunCeiling, decideOffSubscription } from '../usage/pacer.js';
 import type { Pacer, PacerDecision } from '../usage/pacer.js';
-import { readingsFromRateLimitInfo } from '../usage/readings.js';
+import { isSonnetNearLimit, latestReadings, readingsFromRateLimitInfo } from '../usage/readings.js';
 import { fastModeOffArgs } from '../runtime-settings.js';
 import { buildClaudeArgs, killProcessGroup, SIGNAL_EXIT_CODE, streamChild } from './attempt.js';
 import { createCoordExec, KILL_ALL_COORD_PROCESSES, removeTreeCommand } from './coord-exec.js';
@@ -87,7 +87,8 @@ import { deliveryReceiptOf } from './delivery-receipt.js';
 import { touchesInstructionPath } from './instruction-paths.js';
 import { isPushMuted, MUTED_PUSH_STAGE } from '../store/push-mutes.js';
 import { CHEAPER_MODEL_VISUAL_NOTE, chooseModel, isVisualPath, OPUS_MODEL } from './model.js';
-import { isOpusModel } from '../models.js';
+import type { ModelChoice } from './model.js';
+import { isOpusModel, subagentModelEnv } from '../models.js';
 import { START_TEXT_CHANGED_OUTCOME } from '../ticket-starts.js';
 import { SELF_START_WINDOW_ENDS, SELF_START_WINDOW_EVENT, windowAllowsClaim } from '../scheduler/self-start-window.js';
 import { ticketFingerprint } from '../triage/approval.js';
@@ -3404,7 +3405,7 @@ export class Supervisor {
     const args = grantedUsd === undefined ? buildClaudeArgs(prompt, model, { extraArgs }) : buildClaudeArgs(prompt, model, { maxBudgetUsd: grantedUsd, extraArgs });
     const child = this.deps.spawnClaude(args, {
       cwd: run.paths.worktreeDir,
-      env: { ...env, ...buildTicketEnv(ticket) },
+      env: { ...env, ...buildTicketEnv(ticket), ...subagentModelEnv(model) },
       user: this.userFor(run),
     });
     run.child = child;
@@ -3485,11 +3486,18 @@ export class Supervisor {
   private modelFor(run: ActiveRun, ticket: WorkbenchTicket): string {
     if (run.model !== undefined) return run.model;
     const protectedProject = isProtectedProject(run.project) || isProtectedTicket(ticket, this.deps.config.projects);
-    const choice = chooseModel(ticket, protectedProject);
+    const sonnetNearLimit = run.overflow === undefined && isSonnetNearLimit(latestReadings(this.deps.db, this.deps.now()));
+    const chosen = chooseModel(ticket, protectedProject, sonnetNearLimit);
+    const choice: ModelChoice = !isOpusModel(chosen.model) && this.neededOpusBefore(run.ticketId) ? { model: OPUS_MODEL, reason: 'earlier_retry' } : chosen;
     run.model = choice.model;
     this.deps.db.prepare('UPDATE runs SET model = ?, plain_title = ? WHERE id = ?').run(choice.model, plainTitle(ticket.title, run.ticketId, this.deps.config.projects.map(ticketPrefixOf)), run.runId);
     this.runEvent(run, 'model_choice', { runId: run.runId, model: choice.model, reason: choice.reason, ...(ticket.complexity === undefined ? {} : { complexity: ticket.complexity }) });
     return choice.model;
+  }
+
+  /** BULLPEN-450: a ticket whose earlier run had to move to Opus (a visual edit, or blocked) does not go back down. */
+  private neededOpusBefore(ticketId: string): boolean {
+    return this.deps.db.prepare('SELECT 1 FROM runs WHERE ticket = ? AND retry_model IS NOT NULL').get(ticketId) !== undefined;
   }
 
   /**

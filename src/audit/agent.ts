@@ -26,7 +26,7 @@ import { abortAfter } from '../async.js';
 import { auditScopeFor, SELF_AUDIT_JOB, WEEKLY_AUDIT_SCHEDULE, WEEKLY_AUDIT_SCOPE } from './phase.js';
 import type { AuditScope, FactoryPhase } from './phase.js';
 import { consumeQuery, isolatedOptions } from '../sdk-query.js';
-import { noSonnet, OPUS_MEDIUM } from '../models.js';
+import { OPUS_MEDIUM } from '../models.js';
 import type { ModelSetting } from '../models.js';
 
 /**
@@ -37,7 +37,7 @@ import type { ModelSetting } from '../models.js';
  */
 
 /** BULLPEN-173: Opus 5.6 at medium effort. */
-export const AUDIT_MODEL: ModelSetting = noSonnet(OPUS_MEDIUM);
+export const AUDIT_MODEL: ModelSetting = OPUS_MEDIUM;
 export const AUDIT_MAX_TURNS = 40;
 export const AUDIT_TIMEOUT_MS = 20 * 60_000;
 export const AUDIT_MCP_SERVER = 'bullpen-audit';

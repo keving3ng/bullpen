@@ -231,9 +231,9 @@ Name the infra entry `infra`, not `jonas-config`: `jonas-config` is the coordina
   would reach a coordinator under the creator's trust. It may still set `work_type` and `complexity` (BULLPEN-244):
   both are bounded values (a fixed list, an integer 1-10), set only when the ticket has none (a work type also over
   Workbench's default `planned`, BULLPEN-282), and nothing on the trusted path reads them. The coordinator prompt never carries either, the model is Opus on a protected project
-  whatever the ticket says, and complexity reaches only the `model_choice` event as a number and the triage wait (a
+  whatever the ticket says (decided before complexity is read), and there complexity reaches only the `model_choice` event as a number and the triage wait (a
   ticket with acceptance and a score skips it, but a score from Tess means she already triaged it, and the ticket still
-  waits for Kevin's approval to start); work type only drops research and proposals from the shipped list. A change that lets either steer dispatch, the model or the prompt
+  waits for Kevin's approval to start); work type only drops research and proposals from the shipped list. A change that lets either steer a protected project's dispatch, model or prompt
   must drop the model's value on protected projects first;
 - the coordinator prompt adds a "Protected project" section. Workbench: code changes only, never deploy or restart the live
   Workbench, never touch its data, secrets or auth configuration. infra: code and config changes only, never deploy,
@@ -2214,7 +2214,7 @@ kgeng.dev from Bullpen's records. Nothing is published without Kevin's exact `/p
 publishing is code, not an agent.
 
 - **Drafting** (`blog-draft`, kind `blog`, a P2 pacer job; a denial logs `job_skipped`, `reason: pacer_denied`):
-  its own SDK query (`claude-opus-5-6`, at most 30 turns, 15 min), never Leon's conversation, on a
+  its own SDK query (`claude-sonnet-5-6`, at most 30 turns, 15 min), never Leon's conversation, on a
   freshly read `claude-oauth-token`. Its MCP server `bullpen-blog` has exactly `blog_sources` (recent
   posts and slugs, recent runs), the self-audit's five read tools and `submit_draft { title ≤ 100 one
   line, slug /^[a-z0-9-]{3,80}$/ unused, markdown ≤ 20000 }`, once per run. All reads are fenced and
@@ -2320,34 +2320,35 @@ is the base URL); unset, nothing is built or sent.
 
 ## Models and effort (BULLPEN-71, BULLPEN-173)
 
-Kevin's rule (2026-12-14): Bullpen never runs Sonnet. Every Claude call runs on Opus 5.6 at medium effort or on
-Haiku 5.5 at an effort fitted to the task. Each part's setting lives next to its code and goes through `noSonnet`
-(`src/models.ts`), which throws on a Sonnet model, so no part can be set up to run one; a coordinator handed a
-Sonnet model runs on Opus at medium instead. Leon's `runtime_settings` tool shows these rows except the shadow ones.
+Kevin lifted the no-Sonnet rule on 2026-12-24: each part picks its model by Anthropic's model guide. Opus 5.6 for
+complex agentic work, reviews and judging; Sonnet 5.6 for well-scoped coding and writing; Haiku 5.5 for
+classification and routing. Each part's setting lives next to its code. Leon's `runtime_settings` tool shows these
+rows except the shadow ones.
 
 | Part | Model | Effort | Why |
 | --- | --- | --- | --- |
 | Leon | Opus 5.6 | medium | Kevin's chat and decisions |
-| Coordinators | Opus 5.6 | medium | coding runs (Haiku at high only when a ticket asks for it) |
+| Coordinators | Opus 5.6, or Sonnet 5.6 | medium | Sonnet for a ticket of complexity 1-3 with a description or acceptance, or one that asks; Haiku at high only when a ticket asks |
 | Self-deploy reviewer | Opus 5.6 | medium | reviewer |
-| Live check | Opus 5.6 | medium | reviewer of the live site (was Sonnet) |
-| Audit, blog drafts | Opus 5.6 | medium | reads and judges many runs |
+| Live check | Opus 5.6 | medium | reviewer of the live site |
+| Audit | Opus 5.6 | medium | reads and judges many runs |
+| Blog drafts | Sonnet 5.6 | medium | writing |
 | Tess (triage) | Haiku 5.5 | medium | a short classification that still moves tickets |
 | Shadow candidate / advisor / judge | Haiku 5.5 / Opus 5.6 / Opus 5.6 | high / the SDK's default / medium | the candidate stands in for Leon |
 | Leon with `BULLPEN_LEON_ADVISOR=on` (trial, off) | Haiku 5.5 + Opus 5.6 advisor | high / the SDK's default | the same pair as the shadow candidate, run live |
 
-**Newer models.** A model ID never changes, and the `opus` and `haiku` aliases move only with a newer Claude CLI.
-`npm run check-models` installs the newest CLI released at least 3 days ago in a temporary folder, runs both aliases with a tool call and a JSON
+**Newer models.** A model ID never changes, and the `opus`, `sonnet` and `haiku` aliases move only with a newer Claude CLI.
+`npm run check-models` installs the newest CLI released at least 3 days ago in a temporary folder, runs each alias with a tool call and a JSON
 schema, and compares the reported cost with the current price. It exits 0 when nothing is newer, 10 when a newer model
 of the same class passed, and 1 when a check failed (its line says why). A weekly Workbench ticket runs it. On 10 the
 ticket raises the CLI in the Dockerfile, the Agent SDK in `package.json`, the ID in `src/models.ts`, the price rows in
-`src/usage/token-cost.ts` and `src/model-check.ts`, and moves the old ID to `OPUS_PREVIOUS`; it then releases like any
-change, with Kevin's tap for the Dockerfile. Coordinators, Leon and the SDK queries fall back to `OPUS_PREVIOUS` when
-the CLI reports the Opus model unavailable, and the self-deploy reviewer does too. A run that fell back keeps
-`claude-opus-5-6` in `runs.model`; its usage row's `model_usage` names the model that answered.
+`src/usage/token-cost.ts` and `src/model-check.ts`, and moves the old ID to `OPUS_PREVIOUS` or `SONNET_PREVIOUS`; it then releases like any
+change, with Kevin's tap for the Dockerfile. Coordinators, Leon and the SDK queries fall back to `OPUS_PREVIOUS` or
+`SONNET_PREVIOUS` when the CLI reports the model unavailable, and the self-deploy reviewer does too. A run that fell back keeps
+the model it was chosen with in `runs.model`; its usage row's `model_usage` names the model that answered.
 
 The usage probe sends no turn, so it names no model. `seven_day_sonnet` in the usage readings is the name of an
-Anthropic usage window, not a model choice. Token prices still know Sonnet so older run rows can be priced.
+Anthropic usage window, not a model choice.
 
 Each coordinator run picks its model once, at its first attempt (`src/coordinator/model.ts`), and passes `--model`
 and `--effort` to `claude`:
@@ -2358,14 +2359,21 @@ and `--effort` to `claude`:
    `design`, `frontend`, `css`, `styling`, `style`, `layout` (any case), or its title, description or acceptance
    names a component, template, stylesheet or image file (`.tsx`, `.jsx`, `.vue`, `.svelte`, `.astro`, `.html`,
    `.hbs`, `.ejs`, `.njk`, `.liquid`, `.mustache`, `.css`, `.scss`, `.sass`, `.less`, `.svg`, `.png`, `.jpg`, `.gif`,
-   `.webp`, `.avif`, `.ico`, ...). The list is in `src/coordinator/model.ts`.
-3. The ticket's Workbench `model_selection.implementation_model`, when it names an Opus or Haiku model (`opus`,
-   `haiku` or a `claude-opus-*` / `claude-haiku-*` id). A Sonnet name runs on Opus and the `model_choice` event says
-   `sonnet_refused`. Free text and other families are ignored. Haiku on an unclear ticket (no description and no
-   acceptance, or unreadable labels) runs on Opus, reason `unclear`.
-4. Anything else, whatever the complexity: Opus (complexity 1-3 picked Sonnet before BULLPEN-173).
+   `.webp`, `.avif`, `.ico`, ...), or a visual thing (button, layout, colour, page, chart, dashboard, dark mode, mobile,
+   screen, icon, image and the like). Both lists are in `src/coordinator/model.ts`; the label `user-interface` counts too.
+3. The ticket's Workbench `model_selection.implementation_model`, when it names an Opus, Sonnet or Haiku model (the
+   alias, or an id listed in `src/models.ts`). Free text, other ids and other families are ignored. Sonnet or Haiku on an unclear ticket (no
+   description and no acceptance, or unreadable labels) runs on Opus, reason `unclear`.
+4. Otherwise Sonnet for a ticket of complexity 1-3 that has a description or acceptance (reason `well_scoped`), else Opus.
 
-A run on Haiku is told it must not make visual changes. When it edits a visual file anyway (an Edit, MultiEdit,
+A ticket whose earlier run had to move to Opus starts on Opus (reason `earlier_retry`). On an Opus run a subagent
+that asks for `sonnet` gets Opus (`ANTHROPIC_DEFAULT_SONNET_MODEL`).
+
+While the `seven_day_sonnet` usage window is warned, rejected or at 80%, a run that would use Sonnet uses Opus (reason
+`sonnet_limit`; not for runs on the API credit or OpenRouter). A warned or rejected window still holds back all
+dispatch as any weekly window does.
+
+A run on Sonnet or Haiku is told it must not make visual changes. When it edits a visual file anyway (an Edit, MultiEdit,
 Write or NotebookEdit tool call on one), Bullpen stops the attempt at once, records a `model_choice` event with reason
 `visual_midrun`, `from` and `path`, and reruns the ticket on Opus in the same worktree (the Opus retry below). A
 visual change it makes through a shell command is not seen; the prompt asks it to refuse such a change with a

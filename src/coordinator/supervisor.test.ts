@@ -84,6 +84,7 @@ const MINTED_ID = 'c'.repeat(64);
 const MINTED_EXPIRES = 1_800_000_000;
 const ALLOWED_ENV = new Set([
   'CLAUDE_CODE_OAUTH_TOKEN',
+  'ANTHROPIC_DEFAULT_SONNET_MODEL',
   'ANTHROPIC_API_KEY',
   'ANTHROPIC_AUTH_TOKEN',
   'ANTHROPIC_BASE_URL',
@@ -4799,17 +4800,41 @@ test('BULLPEN-71: a blocked Haiku run is retried once on Opus in the same worktr
   assert.deepEqual(h.events().find((e) => e.kind === 'model_retry')?.payload, { runId, from: 'haiku', to: OPUS, reason: 'tests fail and I cannot see why' });
 });
 
-test('BULLPEN-307: a Haiku run that edits a visual file is stopped and reruns on Opus; model_choice records the switch', async () => {
-  const h = makeHarness({ fixture: 'stream-visual-edit.jsonl', ticketFields: { implementationModel: 'haiku' }, results: [DONE_RESULT, DONE_RESULT], delayMs: [10_000, 0] });
+for (const cheaper of ['haiku', 'sonnet']) test(`BULLPEN-307, BULLPEN-450: a ${cheaper} run that edits a visual file is stopped and reruns on Opus; model_choice records the switch`, async () => {
+  const h = makeHarness({ fixture: 'stream-visual-edit.jsonl', ticketFields: { implementationModel: cheaper }, results: [DONE_RESULT, DONE_RESULT], delayMs: [10_000, 0] });
   const [started, runId] = [Date.now(), await dispatchAndWait(h)];
-  assert.deepEqual([h.spawns.map(modelArg), Date.now() - started < 9_000], [['haiku', OPUS], true], 'BULLPEN-311: the Haiku attempt (which would run 10 s) was cut short; the Opus rerun ends at once');
-  assert.ok((h.spawns[0]?.args[1] ?? '').includes('## Visual changes need the frontier model'), 'Haiku is told visual changes are not its to make');
+  assert.deepEqual([h.spawns.map(modelArg), Date.now() - started < 9_000], [[cheaper, OPUS], true], 'BULLPEN-311: the first attempt (which would run 10 s) was cut short; the Opus rerun ends at once');
+  assert.ok((h.spawns[0]?.args[1] ?? '').includes('## Visual changes need the frontier model'), 'the cheaper model is told visual changes are not its to make');
   assert.equal((h.spawns[1]?.args[1] ?? '').includes('## Visual changes need the frontier model'), false, 'Opus is not');
   assert.deepEqual(h.events().filter((e) => e.kind === 'model_choice').map((e) => e.payload), [
-    { runId, model: 'haiku', reason: 'ticket_model' },
-    { runId, model: OPUS, reason: 'visual_midrun', from: 'haiku', path: 'web/app.css' },
+    { runId, model: cheaper, reason: 'ticket_model' },
+    { runId, model: OPUS, reason: 'visual_midrun', from: cheaper, path: 'web/app.css' },
   ]);
   assert.deepEqual([h.runRow(runId)?.['status'], h.runRow(runId)?.['retry_model']], ['done', OPUS]);
+});
+
+test('BULLPEN-450: a small ticket runs on Sonnet, and on Opus while the Sonnet usage window is near its limit', async () => {
+  for (const [utilization, model, reason] of [[0.5, 'claude-sonnet-5-6', 'well_scoped'], [0.8, OPUS, 'sonnet_limit']] as const) {
+    const h = makeHarness({ fixture: 'stream-ok.jsonl', ticketFields: { complexity: 2, acceptance: 'The log line has the count' }, result: DONE_RESULT });
+    recordReadings(h.db, [{ window: 'seven_day_sonnet', utilization, resetsAt: undefined, status: 'allowed', observedAt: new Date().toISOString(), source: 'coordinator' }]);
+    const runId = await dispatchAndWait(h);
+    assert.deepEqual([h.spawns.map(modelArg), h.events().find((e) => e.kind === 'model_choice')?.payload], [[model], { runId, model, reason, complexity: 2 }]);
+  }
+});
+
+test('BULLPEN-450: subagents on an Opus run cannot drop to Sonnet, and a ticket that once needed Opus stays there', async () => {
+  const options = { fixture: 'stream-ok.jsonl', ticketFields: { complexity: 2, acceptance: 'The log line has the count' }, result: DONE_RESULT };
+  const small = makeHarness(options);
+  await dispatchAndWait(small);
+  assert.equal(small.spawns[0]?.env['ANTHROPIC_DEFAULT_SONNET_MODEL'], undefined);
+  const fields = { ...options.ticketFields, complexity: 8 };
+  const h = makeHarness({ ...options, ticketFields: fields });
+  await dispatchAndWait(h);
+  assert.equal(h.spawns[0]?.env['ANTHROPIC_DEFAULT_SONNET_MODEL'], OPUS);
+  h.db.prepare('UPDATE runs SET retry_model = ?').run(OPUS);
+  Object.assign(fields, { complexity: 2 });
+  const runId = await dispatchAndWait(h);
+  assert.deepEqual([h.spawns.map(modelArg), h.runRow(runId)?.['model']], [[OPUS, OPUS], OPUS]);
 });
 
 test('BULLPEN-71: no Opus retry for a run that started on Opus, a protected project, or a block that asks Kevin for input', async () => {

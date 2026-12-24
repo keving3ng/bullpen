@@ -9,7 +9,7 @@ import { appendEvent, listEvents } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import { decide, deadlineRunLimit, decideOffSubscription, Pacer, predictedRunCost } from './pacer.js';
 import type { PacerDecision, PacerInput, RunLimits } from './pacer.js';
-import { nowSeconds } from './readings.js';
+import { isSonnetNearLimit, nowSeconds } from './readings.js';
 import type { UsageWindow, WindowReading } from './readings.js';
 import { weeklyPaceLine } from './weekly-pace.js';
 
@@ -132,6 +132,10 @@ test('seven_day_opus 0.98 blocks overnight', () => {
   assert.equal(decide(input(DAYTIME, { readings: high })).allow, false);
   const sonnet = [reading('five_hour', 0.1, DAYTIME), reading('seven_day_sonnet', 0.99, DAYTIME)];
   assert.equal(decide(input(DAYTIME, { readings: sonnet })).allow, true);
+  for (const [utilization, status, near] of [[0.5, 'allowed', false], [0.8, 'allowed', true], [0.5, 'allowed_warning', true], [1, 'rejected', true]] as const) {
+    assert.equal(isSonnetNearLimit([reading('seven_day_sonnet', utilization, DAYTIME, { status })]), near, `BULLPEN-450: ${status} ${utilization}`);
+  }
+  assert.equal(isSonnetNearLimit([reading('seven_day', 1, DAYTIME, { status: 'rejected' })]), false);
 });
 
 test('BULLPEN-259 (stale-pause deadlock): a usage pause that has already ended does not block one start that refreshes a stale reading', async () => {
