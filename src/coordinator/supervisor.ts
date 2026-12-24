@@ -77,8 +77,7 @@ import { outageOf, recordOutageFailure } from '../outage-retry.js';
 import { fileCheckTicketIfRecurring, isCheckFix, missingCheckNote, ticketWasBlockedBefore } from './check-loop.js';
 import { applyDecisionToWorkbench, decisionFromResult, FINAL_STATUS, noResultReason, outcomeEventFor } from './finalize.js';
 import type { Decision, Termination } from './finalize.js';
-import { packageScriptsIn } from './package-scripts.js';
-import { UncuttableSteps } from './uncuttable-step.js';
+import { RunCommands } from './run-commands.js';
 import { RELEASE_STOP_OUTCOME } from '../run-outcomes.js';
 import { agentRunReport } from './run-report.js';
 import { changedOtherRefs, docsOtherRefsReason, docsUncheckedReason, docsViolationReason, MAX_NAMED_PATHS, nonDocChanges, parseLsRemote, parseRawDiff, protectedDocsReviewReason, docsGapNote } from './docs-guard.js';
@@ -314,6 +313,7 @@ export interface ReleaseStopCandidate {
   runId: string;
   ticket: string;
   finishesFirst: string | undefined;
+  notKnownSafe: string | undefined;
 }
 
 /** A bundle Bullpen fetched (`source`, in its own dir) and where the run dir gets its copy. */
@@ -595,7 +595,7 @@ interface ActiveRun {
   attemptsStarted: number;
   /** BULLPEN-187: the project's deploy command, as Bullpen saw the coordinator run it in this run's stream. */
   deployCommandsSeen: number;
-  uncuttable: UncuttableSteps;
+  commands: RunCommands;
   coordinatorEnded: boolean;
   /** BULLPEN-187: a started attempt's output ended without a result line, so a deploy it ran may not have been seen. */
   outputCutShort: boolean;
@@ -1501,21 +1501,26 @@ export class Supervisor {
   }
 
   releaseStopCandidates(): ReleaseStopCandidate[] {
-    return [...this.active.values()]
-      .filter((run) => run.termination === undefined)
-      .map((run) => ({ runId: run.runId, ticket: run.ticketId, finishesFirst: this.finishesFirst(run) }));
+    return [...this.active.values()].filter((run) => run.termination === undefined).map((run) => this.releaseStopCandidate(run));
   }
 
-  stopForRelease(runId: string): boolean {
+  stopForRelease(runId: string, acceptedCommand: string | undefined): boolean {
     const run = this.active.get(runId);
-    if (run === undefined || run.termination !== undefined || this.finishesFirst(run) !== undefined) return false;
+    if (run === undefined || run.termination !== undefined) return false;
+    const { finishesFirst, notKnownSafe } = this.releaseStopCandidate(run);
+    if (finishesFirst !== undefined || (notKnownSafe !== undefined && notKnownSafe !== acceptedCommand)) return false;
     this.terminate(run, { kind: RELEASE_STOP_OUTCOME, reason: releaseStopNote(run.ticketId, runId) });
     return true;
   }
 
-  private finishesFirst(run: ActiveRun): string | undefined {
-    if (run.coordinatorEnded || (run.child !== undefined && run.attemptResultSeen)) return 'its work is done and is being delivered';
-    return run.uncuttable.current();
+  private releaseStopCandidate(run: ActiveRun): ReleaseStopCandidate {
+    const isDelivering = run.coordinatorEnded || (run.child !== undefined && run.attemptResultSeen);
+    return {
+      runId: run.runId,
+      ticket: run.ticketId,
+      finishesFirst: isDelivering ? 'its work is done and is being delivered' : run.commands.finishesFirst(),
+      notKnownSafe: run.commands.notKnownSafe(),
+    };
   }
 
   /**
@@ -1669,7 +1674,7 @@ export class Supervisor {
       pictures: undefined,
       attemptsStarted: 0,
       deployCommandsSeen: 0,
-      uncuttable: new UncuttableSteps(),
+      commands: new RunCommands(),
       coordinatorEnded: false,
       outputCutShort: false,
       stage: 'setup',
@@ -3411,7 +3416,7 @@ export class Supervisor {
     const redact = (text: string): string => this.deps.redactor.redact(text);
     const exit = await streamChild(child, (line) => this.recordLineSafely(run, tracker, line), redact);
     run.child = undefined;
-    run.uncuttable.attemptEnded();
+    run.commands.attemptEnded();
     clearTimeout(run.killTimer);
     run.killTimer = undefined;
     this.chargeAttempt(run, grantedUsd, started);
@@ -3653,7 +3658,7 @@ export class Supervisor {
     const parsed = parseStreamLine(safeLine, commands);
     if (parsed.editedPaths.length > 0) this.stopForVisualEdit(run, parsed.editedPaths);
     const inferred = tracker.observe(parsed, safeLine);
-    this.noteUncuttableSteps(run, parsed);
+    this.noteCommands(run, parsed);
     if (parsed.assistantUsage !== undefined) run.attemptUsage.observe(parsed.assistantUsage);
     if (run.attemptSessionId === undefined && parsed.sessionId !== undefined) {
       run.attemptSessionId = parsed.sessionId;
@@ -3674,15 +3679,12 @@ export class Supervisor {
     }
   }
 
-  private noteUncuttableSteps(run: ActiveRun, parsed: ParsedLine): void {
+  private noteCommands(run: ActiveRun, parsed: ParsedLine): void {
     const { deploy } = run.project;
     const deployCommand = deploy.kind === 'keg' ? deploy.deployCommand : undefined;
-    const pushesToMain = deliveryModeOf(run.project) !== 'pr';
-    for (const command of parsed.startedCommands) {
-      const scripts = packageScriptsIn(run.paths.workDir, (error) => this.runEvent(run, 'warn', { stage: 'package_scripts_unreadable', message: errorMessage(error) }));
-      run.uncuttable.started(command, { deployCommand, pushesToMain, scripts });
-    }
-    for (const toolId of parsed.toolResultIds) run.uncuttable.ended(toolId);
+    const rules = { deployCommand, pushesToMain: deliveryModeOf(run.project) !== 'pr', checkoutDir: run.paths.worktreeDir };
+    for (const command of parsed.startedCommands) run.commands.started(command, rules);
+    for (const toolId of parsed.toolResultIds) run.commands.ended(toolId, parsed.backgroundedIds.includes(toolId));
   }
 
   private recordStreamEvent(run: ActiveRun, event: ParsedEvent): void {

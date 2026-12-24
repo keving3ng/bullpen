@@ -636,15 +636,16 @@ one, and offers to stop the active runs instead of waiting for them (`src/releas
   `bullpen-saved/<ticket>-<run>` (or in its work dir, when they cannot be saved there), the ticket goes back to Ready
   with a note, and it is neither a failure nor one of the day's or a prototype's automatic starts. The queue may start
   it again 10 minutes later;
-- a run that has started a deploy, pushed to main or set its pull request to merge, or whose finished work is being
-  delivered, is not offered. A confirmed run that has meanwhile begun such a step, or a database change, is left to
-  finish it, and Kevin is told; it is stopped at a later look only if that step ended with its command;
-- these steps are recognised from the coordinator's own Bash commands (`src/coordinator/uncuttable-step.ts`), which
-  leans to letting a run finish. Only commands known to be harmless (tests, lint, reading, git without a push) leave a
-  run open to stopping; any other protects it while it runs, and one that mentions a deploy, or that Bullpen cannot
-  read, protects it for good. A package script is judged by the command it runs, looked up in the run's `package.json`
-  files; a failed lookup protects the run (`warn` event, `stage: package_scripts_unreadable`). A script named exactly
-  `test` or `lint` is taken to be harmless. A program that starts a deploy in the background and exits is not seen;
+- a run counts as safe to stop only between commands, or while its command is exactly a plain file read, a plain git
+  read, or `npm test`, `npm run test`, `npm run lint` or `npm run build` whose script in the run's `package.json` names
+  nothing risky (`src/coordinator/run-commands.ts`). Any flag, wrapper, chain, redirect, background or other command
+  makes it "not known to be safe": the list shows the run with that command and a warning, and leaves it out of the line
+  to send. Kevin stops it only by adding its id, and only for the command he was shown; if it has since started another
+  one, it is stopped once that ends;
+- a run that has started a recognised deploy, pushed to main or set its pull request to merge, or whose finished work is
+  being delivered, is never offered. A recognised migration, or a push in PR mode, is left to end first. A command that
+  Claude Code moved to the background still counts as running. A deploy behind another name (`./ship.sh`) is not
+  recognised: it shows as "not known to be safe" while its command runs, and not after;
 - once its release was tried, or Bullpen restarted, the request waits like `/ship` and an old list can no longer be
   confirmed;
 - the release is the ordinary one: tests, the reviewer, Keg's checks, its backup and its tap.

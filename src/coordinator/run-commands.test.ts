@@ -1,0 +1,146 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { RunCommands } from './run-commands.js';
+import { parseStreamLine } from './stream.js';
+
+type State = 'safe' | 'ask' | 'finish';
+
+const SCRIPTS = { test: 'node --test', build: 'tsc && node scripts/build.mjs', lint: 'npm run ship-it', 'ship-it': 'wrangler deploy' };
+
+function stateOf(commands: RunCommands): State {
+  if (commands.finishesFirst() !== undefined) return 'finish';
+  return commands.notKnownSafe() === undefined ? 'safe' : 'ask';
+}
+
+function withPackage(content: string | undefined, check: (workDir: string) => void): void {
+  const workDir = mkdtempSync(join(tmpdir(), 'bullpen-commands-'));
+  try {
+    if (content !== undefined) writeFileSync(join(workDir, 'package.json'), content);
+    check(workDir);
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+}
+
+function start(commands: RunCommands, workDir: string, command: string, pushesToMain = true): void {
+  commands.started({ id: 'tu_1', command, background: false }, { deployCommand: ['make', 'release'], pushesToMain, checkoutDir: workDir });
+}
+
+function end(commands: RunCommands, text: string, result?: Record<string, unknown>): void {
+  const line = { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'tu_1', content: text }] }, ...(result === undefined ? {} : { tool_use_result: result }) };
+  const parsed = parseStreamLine(JSON.stringify(line));
+  for (const id of parsed.toolResultIds) commands.ended(id, parsed.backgroundedIds.includes(id));
+}
+
+test('BULLPEN-430: which running commands leave a run safe to stop, need Kevin to name the run, or finish first; and what holds once they end', () => {
+  const cases: Array<[string, State, State]> = [
+    ['cat src/deploy.ts', 'safe', 'safe'],
+    ['grep migrate src/store/db.ts', 'safe', 'safe'],
+    ['git status', 'safe', 'safe'],
+    ['git diff origin/main..HEAD', 'safe', 'safe'],
+    ['npm test', 'safe', 'safe'],
+    ['npm run build', 'safe', 'safe'],
+    ['npm run lint', 'ask', 'safe'],
+    ['npm run ship-it', 'ask', 'safe'],
+    ['npx concurrently "npm run build" "npm run ship-it"', 'ask', 'safe'],
+    ['./ship.sh npm run build', 'ask', 'safe'],
+    ['ssh prod npm run build', 'ask', 'safe'],
+    ['npm run --prefix build ship-it', 'ask', 'safe'],
+    ['npm run --workspace web ship-it', 'ask', 'safe'],
+    ['yarn --cwd web ship-it', 'ask', 'safe'],
+    ['echo go > /srv/trigger', 'ask', 'safe'],
+    ['cat a > b', 'ask', 'safe'],
+    ['cat a && rm b', 'ask', 'safe'],
+    ['cat a\nrm b', 'ask', 'safe'],
+    ['cat $(rm b)', 'ask', 'safe'],
+    ['git diff --output=x', 'ask', 'safe'],
+    ['git commit -m "explain the deploy and push waits"', 'ask', 'safe'],
+    ['npm test -- src/coordinator/deploy-pause.test.ts', 'ask', 'safe'],
+    ['bash -c "$STEP"', 'ask', 'safe'],
+    ['./setup.sh &', 'ask', 'ask'],
+    [`echo ${'"\' '.repeat(60_000)}x`, 'ask', 'ask'],
+    ['make release', 'finish', 'finish'],
+    ['npm run homelab:deploy', 'finish', 'finish'],
+    ['OUT=$(npx wrangler pages deploy dist 2>&1)', 'finish', 'finish'],
+    ['git fetch & npm run deploy', 'finish', 'finish'],
+    ['timeout 60 ./scripts/deploy.sh', 'finish', 'finish'],
+    ['bash -c "kubectl --context prod apply -f x"', 'finish', 'finish'],
+    ['helm -n web upgrade app .', 'finish', 'finish'],
+    ['terraform -chdir=infra apply', 'finish', 'finish'],
+    ['docker compose -f prod.yml up -d', 'finish', 'finish'],
+    ['gh pr -R o/r merge 5 --auto', 'finish', 'finish'],
+    ['OUT=$(git -C /work push origin HEAD:main 2>&1)', 'finish', 'finish'],
+    ['npm run migrate', 'finish', 'safe'],
+    ['OUT=$(psql -c "update t set a = 1")', 'finish', 'safe'],
+    ['npm run migrate > log 2>&1 &', 'finish', 'finish'],
+  ];
+  withPackage(JSON.stringify({ scripts: SCRIPTS }), (workDir) => {
+    for (const [command, during, after] of cases) {
+      const commands = new RunCommands();
+      const began = performance.now();
+      start(commands, workDir, command);
+      const name = command.slice(0, 80);
+      assert.equal(stateOf(commands), during, name);
+      end(commands, 'ok');
+      assert.equal(stateOf(commands), after, `${name}: once it ended`);
+      assert.ok(performance.now() - began < 1_000, `${name}: judged quickly`);
+    }
+    const pullRequestMode = new RunCommands();
+    start(pullRequestMode, workDir, 'git push origin bullpen/T-1', false);
+    assert.equal(stateOf(pullRequestMode), 'finish');
+    end(pullRequestMode, 'ok');
+    assert.equal(stateOf(pullRequestMode), 'safe', 'a pushed branch without a merge can be stopped');
+  });
+});
+
+test('BULLPEN-430: a command that Claude Code moved to the background at its time limit still counts as running', () => {
+  const moved = 'Command was moved to the background (ID: bash_1) after running for 120s. Output is being written to: /tmp/x';
+  const cases: Array<[string, string, Record<string, unknown> | undefined, State]> = [
+    ['npm run migrate', moved, undefined, 'finish'],
+    ['npm run migrate', 'reworded', { backgroundTaskId: 'bash_1' }, 'finish'],
+    ['npm test', moved, undefined, 'ask'],
+  ];
+  withPackage(JSON.stringify({ scripts: SCRIPTS }), (workDir) => {
+    for (const [command, text, result, expected] of cases) {
+      const commands = new RunCommands();
+      start(commands, workDir, command);
+      end(commands, text, result);
+      assert.equal(stateOf(commands), expected, `${command}: ${text}`);
+    }
+  });
+});
+
+test('BULLPEN-430: the repo\'s own test and build commands are safe only while its package.json can vouch for them', () => {
+  const cases: Array<[string, string | undefined]> = [
+    ['no package.json', undefined],
+    ['not JSON', '{'],
+    ['no such script', '{"scripts":{}}'],
+    ['too large', `${JSON.stringify({ scripts: SCRIPTS })}${' '.repeat(2_000_000)}`],
+    ['a script that deploys', '{"scripts":{"build":"tsc && wrangler deploy"}}'],
+    ['a post script that pushes', '{"scripts":{"build":"tsc","postbuild":"git push"}}'],
+  ];
+  for (const [name, content] of cases) {
+    withPackage(content, (workDir) => {
+      const commands = new RunCommands();
+      start(commands, workDir, 'npm run build');
+      assert.equal(stateOf(commands), 'ask', name);
+    });
+  }
+  withPackage(undefined, (workDir) => {
+    writeFileSync(join(workDir, 'real.json'), JSON.stringify({ scripts: SCRIPTS }));
+    symlinkSync(join(workDir, 'real.json'), join(workDir, 'package.json'));
+    const commands = new RunCommands();
+    start(commands, workDir, 'npm run build');
+    assert.equal(stateOf(commands), 'ask', 'a link');
+  });
+  withPackage(JSON.stringify({ scripts: SCRIPTS }), (workDir) => {
+    const commands = new RunCommands();
+    start(commands, workDir, 'cd other');
+    end(commands, 'ok');
+    start(commands, workDir, 'npm run build');
+    assert.equal(stateOf(commands), 'ask', 'the run left the folder the package.json is in');
+  });
+});

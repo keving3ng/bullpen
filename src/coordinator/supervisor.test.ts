@@ -4623,8 +4623,8 @@ test('BULLPEN-430: a run stopped for /ship now keeps its commits on a branch, it
     },
   });
   const runId = await dispatchRunning(h);
-  assert.deepEqual(h.sup.releaseStopCandidates(), [{ runId, ticket: TICKET_ID, finishesFirst: undefined }]);
-  assert.equal(h.sup.stopForRelease(runId), true);
+  assert.deepEqual(h.sup.releaseStopCandidates(), [{ runId, ticket: TICKET_ID, finishesFirst: undefined, notKnownSafe: undefined }]);
+  assert.equal(h.sup.stopForRelease(runId, undefined), true);
   assert.deepEqual(h.sup.releaseStopCandidates(), [], 'a run that is ending is not offered again');
   await h.sup.whenIdle(runId);
   const branch = `bullpen-saved/${TICKET_ID}-${runId}`;
@@ -4659,12 +4659,10 @@ test('BULLPEN-430: a run in a deploy, a push or a database change, or with its w
     ['a push to main', { echo: 'git push origin HEAD:main' }, /pushing/],
     ['a push in PR mode', { overpourDelivery: 'pr', fixture: 'stream-database-done.jsonl', echo: 'git push origin work' }, /pushing/],
     ['a migration', { echo: 'psql -f up.sql' }, /database/],
-    ['a neutral script that deploys', { echo: 'npm run ship-it', ...withPackageJson('{"scripts":{"ship-it":"wrangler deploy"}}') }, /started a deploy/],
-    ['a script whose package.json is broken', { echo: 'npm run ship-it', ...withPackageJson('{') }, /cannot check/],
-    ['a script known to be harmless', { echo: 'npm run types', ...withPackageJson('{"scripts":{"types":"tsc"}}') }, undefined],
+    ['a migration that outran its time limit', { fixture: 'stream-database-backgrounded.jsonl' }, /database/],
     ['the result is out', { fixture: 'stream-usage.jsonl', result: DONE_RESULT }, /being delivered/],
     ['a migration that ended', { fixture: 'stream-database-done.jsonl' }, undefined],
-    ['ordinary work', { echo: 'npm test' }, undefined],
+    ['the repo\'s own tests', { echo: 'npm test', ...withPackageJson('{"scripts":{"test":"node --test"}}') }, undefined],
   ];
   for (const [name, options, reason] of cases) {
     const h = options.overpourDelivery === 'pr' ? prHarness({ delayMs: 700, ...options }) : makeHarness({ delayMs: 700, ...options });
@@ -4674,17 +4672,29 @@ test('BULLPEN-430: a run in a deploy, a push or a database change, or with its w
       const [candidate] = h.sup.releaseStopCandidates();
       return candidate !== undefined && (reason === undefined ? candidate.finishesFirst === undefined : reason.test(candidate.finishesFirst ?? ''));
     });
-    assert.equal(h.sup.stopForRelease(runId), reason === undefined, name);
+    assert.equal(h.sup.stopForRelease(runId, undefined), reason === undefined, name);
     await h.sup.whenIdle(runId);
     assert.equal(h.runRow(runId)?.['outcome'] === 'stopped_for_release', reason === undefined, name);
   }
+});
+
+test('BULLPEN-430: a run whose command is not known to be safe is stopped only for that very command', async () => {
+  const command = './ship.sh npm run build';
+  const h = makeHarness({ delayMs: 5_000, echo: command });
+  const runId = await dispatchRunning(h);
+  await waitFor(() => h.sup.releaseStopCandidates()[0]?.notKnownSafe === command);
+  assert.equal(h.sup.stopForRelease(runId, undefined), false);
+  assert.equal(h.sup.stopForRelease(runId, './setup.sh'), false);
+  assert.equal(h.sup.stopForRelease(runId, command), true);
+  await h.sup.whenIdle(runId);
+  assert.equal(h.runRow(runId)?.['outcome'], 'stopped_for_release');
 });
 
 test('BULLPEN-430: a run whose finished work Bullpen is still delivering is not stopped, and its ticket is done', async () => {
   const stops: boolean[] = [];
   const h: Harness = makeHarness({
     fixture: 'stream-database-done.jsonl', result: DONE_RESULT,
-    onLiveCheck: () => { stops.push(h.sup.stopForRelease(h.sup.activeRuns()[0]?.runId ?? '')); },
+    onLiveCheck: () => { stops.push(h.sup.stopForRelease(h.sup.activeRuns()[0]?.runId ?? '', undefined)); },
   });
   const runId = await dispatchAndWait(h);
   assert.deepEqual(stops, [false]);
@@ -4692,7 +4702,7 @@ test('BULLPEN-430: a run whose finished work Bullpen is still delivering is not 
 });
 
 test('BULLPEN-430: a run stopped just before its coordinator starts does not run on', async () => {
-  const h: Harness = makeHarness({ delayMs: 20_000, onDispatchAudit: () => { h.sup.stopForRelease(h.sup.activeRuns()[0]?.runId ?? ''); } });
+  const h: Harness = makeHarness({ delayMs: 20_000, onDispatchAudit: () => { h.sup.stopForRelease(h.sup.activeRuns()[0]?.runId ?? '', undefined); } });
   const began = Date.now();
   const runId = await dispatchAndWait(h);
   assert.equal(h.runRow(runId)?.['outcome'], 'stopped_for_release');

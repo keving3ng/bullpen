@@ -43,6 +43,7 @@ export interface ParsedLine {
   subagentIds: string[];
   /** tool_use ids that received a tool_result on this line. */
   toolResultIds: string[];
+  backgroundedIds: string[];
   /** BULLPEN-307: files an Edit, MultiEdit, Write or NotebookEdit tool_use on this line changes. */
   editedPaths: string[];
   startedCommands: StartedCommand[];
@@ -178,10 +179,20 @@ function parseAssistant(line: JsonObject, commands: RunCommands | undefined, par
   }
 }
 
+const MOVED_TO_BACKGROUND = /\b(?:moved to|running in) the background\b|\brunning in background\b/;
+
+function wasMovedToBackground(line: JsonObject, block: JsonObject): boolean {
+  const result = line['tool_use_result'];
+  if (isObject(result) && result['backgroundTaskId'] !== undefined) return true;
+  return MOVED_TO_BACKGROUND.test(JSON.stringify(block['content'] ?? ''));
+}
+
 function parseUser(line: JsonObject, parsed: ParsedLine): void {
   for (const block of contentBlocks(line)) {
     const id = asString(block['tool_use_id']);
-    if (block['type'] === 'tool_result' && id !== undefined) parsed.toolResultIds.push(id);
+    if (block['type'] !== 'tool_result' || id === undefined) continue;
+    parsed.toolResultIds.push(id);
+    if (wasMovedToBackground(line, block)) parsed.backgroundedIds.push(id);
   }
 }
 
@@ -262,7 +273,7 @@ function parseResult(line: JsonObject, parsed: ParsedLine): void {
 }
 
 export function parseStreamLine(line: string, commands?: RunCommands): ParsedLine {
-  const parsed: ParsedLine = { events: [], subagentIds: [], toolResultIds: [], editedPaths: [], startedCommands: [] };
+  const parsed: ParsedLine = { events: [], subagentIds: [], toolResultIds: [], backgroundedIds: [], editedPaths: [], startedCommands: [] };
   let value: unknown;
   try {
     value = JSON.parse(line);

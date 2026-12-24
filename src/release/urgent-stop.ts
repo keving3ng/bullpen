@@ -6,7 +6,7 @@ import { SHIP_CONFIRM_COMMAND } from '../ship-command.js';
 
 export interface RunStopper {
   releaseStopCandidates(): ReleaseStopCandidate[];
-  stopForRelease(runId: string): boolean;
+  stopForRelease(runId: string, acceptedCommand: string | undefined): boolean;
   whenIdle(runId: string): Promise<void>;
 }
 
@@ -20,6 +20,7 @@ export interface UrgentStopDeps {
 
 const NOTICE_SENT = 'sent';
 const SHORT_ID_CHARS = 8;
+const SHOWN_COMMAND_CHARS = 80;
 export const NOTHING_TO_CONFIRM_REPLY = 'Nothing is waiting for your confirmation, so nothing was stopped. Type /ship now to see the active runs.';
 
 function shortIdOf(run: ReleaseStopCandidate): string {
@@ -36,14 +37,38 @@ function finishingText(runs: readonly ReleaseStopCandidate[]): string[] {
   return [`These cannot be stopped safely, so the release waits for them: ${named}.`];
 }
 
-function listText(stoppable: readonly ReleaseStopCandidate[], finishing: readonly ReleaseStopCandidate[]): string {
-  if (stoppable.length === 0) return finishingText(finishing).join('');
-  const named = stoppable.map((run) => `${run.ticket} (${shortIdOf(run)})`).join(', ');
+function shownCommandOf(run: ReleaseStopCandidate): string {
+  return (run.notKnownSafe ?? '').replace(/[\s`]+/g, ' ').slice(0, SHOWN_COMMAND_CHARS);
+}
+
+function safeText(runs: readonly ReleaseStopCandidate[]): string[] {
+  if (runs.length === 0) return [];
+  const named = runs.map((run) => `${run.ticket} (${shortIdOf(run)})`).join(', ');
   return [
     `To release now, Bullpen would stop these active runs: ${named}. Their work is kept, their tickets go back in the queue, and they do not count as failed.`,
-    ...finishingText(finishing),
-    `Nothing is stopped until you send this line; leave out any run that should go on:\n${SHIP_CONFIRM_COMMAND} ${stoppable.map(shortIdOf).join(' ')}`,
+    `Nothing is stopped until you send this line; leave out any run that should go on:\n${SHIP_CONFIRM_COMMAND} ${runs.map(shortIdOf).join(' ')}`,
+  ];
+}
+
+function warningText(runs: readonly ReleaseStopCandidate[]): string[] {
+  if (runs.length === 0) return [];
+  const named = runs.map((run) => `${run.ticket} (${shortIdOf(run)}) is running: ${shownCommandOf(run)}`).join('\n');
+  return [`Warning: Bullpen does not know that these are safe to stop, and stopping one may leave a change half done. Each goes on unless you name its id after ${SHIP_CONFIRM_COMMAND}:\n${named}`];
+}
+
+function listText(runs: readonly ReleaseStopCandidate[]): string {
+  const stoppable = runs.filter((run) => run.finishesFirst === undefined);
+  return [
+    ...safeText(stoppable.filter((run) => run.notKnownSafe === undefined)),
+    ...warningText(stoppable.filter((run) => run.notKnownSafe !== undefined)),
+    ...finishingText(runs.filter((run) => run.finishesFirst !== undefined)),
   ].join('\n\n');
+}
+
+function busyText(runs: readonly ReleaseStopCandidate[]): string[] {
+  if (runs.length === 0) return [];
+  const named = runs.map((run) => `${run.ticket}: ${shownCommandOf(run)}`).join('\n');
+  return [`These have started a command since the list that Bullpen does not know is safe to stop. Each is stopped once that ends; to stop it now, type /ship now for a new list.\n${named}`];
 }
 
 function stoppedText(runs: readonly ReleaseStopCandidate[]): string[] {
@@ -53,8 +78,8 @@ function stoppedText(runs: readonly ReleaseStopCandidate[]): string[] {
 
 export class UrgentStop {
   private listed: readonly ReleaseStopCandidate[] | undefined;
-  private readonly confirmed = new Set<string>();
-  private readonly toldFinishing = new Set<string>();
+  private readonly confirmed = new Map<string, ReleaseStopCandidate>();
+  private readonly toldWaiting = new Set<string>();
 
   constructor(private readonly deps: UrgentStopDeps) {}
 
@@ -72,7 +97,7 @@ export class UrgentStop {
     if (listed === undefined || listed.length === 0) return NOTHING_TO_CONFIRM_REPLY;
     const unknown = shortIds.filter((shortId) => !listed.some((run) => shortIdOf(run) === shortId));
     if (unknown.length > 0) return `Nothing was stopped: ${unknown.join(', ')} was not in the list. Type /ship now for a new one.`;
-    for (const run of listed) if (shortIds.includes(shortIdOf(run))) this.confirmed.add(run.runId);
+    for (const run of listed) if (shortIds.includes(shortIdOf(run))) this.confirmed.set(run.runId, run);
     return undefined;
   }
 
@@ -82,20 +107,22 @@ export class UrgentStop {
 
   private async listRuns(): Promise<void> {
     const runs = this.deps.supervisor.releaseStopCandidates();
-    const stoppable = runs.filter((run) => run.finishesFirst === undefined);
-    const finishing = runs.filter((run) => run.finishesFirst !== undefined);
-    if (!(await this.tellKevin(listText(stoppable, finishing)))) return;
-    this.listed = stoppable;
-    this.deps.log('deploy', { stage: 'release_runs_listed', runs: stoppable.map((run) => run.runId), finishing: finishing.map((run) => run.runId) });
+    if (!(await this.tellKevin(listText(runs)))) return;
+    this.listed = runs.filter((run) => run.finishesFirst === undefined);
+    this.deps.log('deploy', { stage: 'release_runs_listed', runs: this.listed.map((run) => run.runId) });
   }
 
   private async stopConfirmedRuns(): Promise<void> {
-    const stopped = this.confirmedRuns().filter((run) => this.deps.supervisor.stopForRelease(run.runId));
-    const finishing = this.confirmedRuns().filter((run) => run.finishesFirst !== undefined && !this.toldFinishing.has(run.runId));
-    for (const run of finishing) this.toldFinishing.add(run.runId);
-    const text = [...stoppedText(stopped), ...finishingText(finishing)].join(' ');
+    const stopped = this.confirmedRuns().filter((run) => this.deps.supervisor.stopForRelease(run.runId, this.confirmed.get(run.runId)?.notKnownSafe));
+    const waiting = this.confirmedRuns().filter((run) => !this.toldWaiting.has(run.runId) && !stopped.some((other) => other.runId === run.runId));
+    for (const run of waiting) this.toldWaiting.add(run.runId);
+    const text = [
+      ...stoppedText(stopped),
+      ...finishingText(waiting.filter((run) => run.finishesFirst !== undefined)),
+      ...busyText(waiting.filter((run) => run.finishesFirst === undefined)),
+    ].join('\n\n');
     if (text === '') return;
-    this.deps.log('deploy', { stage: 'release_runs_stopped', stopped: stopped.map((run) => run.runId), finishing: finishing.map((run) => run.runId) });
+    this.deps.log('deploy', { stage: 'release_runs_stopped', stopped: stopped.map((run) => run.runId), waiting: waiting.map((run) => run.runId) });
     await this.tellKevin(text);
     await this.settled(stopped);
   }

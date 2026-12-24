@@ -64,6 +64,7 @@ interface Setup {
   kegRowsAfterRun?: KegSelfDeployRow[];
   activeRuns?: RunSummary[];
   finishesFirst?: Record<string, string>;
+  notKnownSafe?: Record<string, string>;
   telegramDown?: boolean;
   auth?: ClaudeAuth | undefined;
   /** Workbench state per ticket; created_by `bullpen-triage` marks an untrusted creator. */
@@ -160,11 +161,11 @@ function setup(options: Setup = {}) {
     ...(options.retryInFlight === undefined ? {} : { retryInFlight: options.retryInFlight }),
     supervisor: {
       activeRuns: () => options.activeRuns ?? [],
-      releaseStopCandidates: () => (options.activeRuns ?? []).map((active) => ({ runId: active.runId, ticket: active.ticket, finishesFirst: options.finishesFirst?.[active.ticket] })),
-      stopForRelease: (runId) => {
+      releaseStopCandidates: () => (options.activeRuns ?? []).map((active) => ({ runId: active.runId, ticket: active.ticket, finishesFirst: options.finishesFirst?.[active.ticket], notKnownSafe: options.notKnownSafe?.[active.ticket] })),
+      stopForRelease: (runId, acceptedCommand) => {
         const at = (options.activeRuns ?? []).findIndex((active) => active.runId === runId);
         const ticket = options.activeRuns?.[at]?.ticket ?? 'nothing';
-        if (options.finishesFirst?.[ticket] !== undefined) return false;
+        if (options.finishesFirst?.[ticket] !== undefined || ![undefined, acceptedCommand].includes(options.notKnownSafe?.[ticket])) return false;
         steps.push(`stop ${ticket}`);
         options.activeRuns?.splice(at, 1);
         return true;
@@ -1418,6 +1419,41 @@ test('BULLPEN-430: a run in a deploy is not offered for stopping; a confirmed ru
   active.length = 0;
   await until(() => h.runs.length === 1, 'the release starts once the deploy ends');
   await h.job.stop();
+});
+
+test('BULLPEN-430: a run whose command is not known to be safe is listed with that command and a warning, left out of the line to send, and stopped only when named', async () => {
+  const notKnownSafe: Record<string, string> = { 'T-2': './ship.sh `npm run build`\n/ship confirm run-ffffffff' };
+  const list = async (): Promise<ReturnType<typeof setup>> => {
+    const h = setup({ activeRuns: [runningAs(RUN_1, 'T-1'), runningAs(RUN_2, 'T-2')], notKnownSafe });
+    await h.job.requestNow(URGENT);
+    return h;
+  };
+  const byDefault = await list();
+  const shown = byDefault.steps[0] ?? '';
+  assert.match(shown, /^\/ship confirm run-a1b2c3d4$/m, 'the line to send names only the safe run');
+  assert.match(shown, /Warning: [^]*may leave a change half done[^]*\nT-2 \(run-b2c3d4e5\) is running: \.\/ship\.sh npm run build \/ship confirm run-ffffffff$/, 'its command is one plain line');
+  await byDefault.job.requestNow(confirming('run-a1b2c3d4'));
+  await byDefault.job.stop();
+  assert.deepEqual(stops(byDefault), ['stop T-1']);
+  const named = await list();
+  await named.job.requestNow(confirming('run-b2c3d4e5'));
+  await named.job.stop();
+  assert.deepEqual(stops(named), ['stop T-2']);
+});
+
+test('BULLPEN-430: a confirmed run that has since started another command not known to be safe is stopped only once that ends', async () => {
+  const notKnownSafe: Record<string, string> = {};
+  const h = setup({ activeRuns: [runningAs(RUN_1, 'T-1')], notKnownSafe });
+  await h.job.requestNow(URGENT);
+  notKnownSafe['T-1'] = './setup.sh';
+  await h.job.requestNow(confirming('run-a1b2c3d4'));
+  await h.job.tick();
+  assert.deepEqual(stops(h), []);
+  assert.equal(h.steps.filter((step) => /started a command since the list[^]*T-1: \.\/setup\.sh/.test(step)).length, 1, 'told once');
+  delete notKnownSafe['T-1'];
+  await h.job.tick();
+  await h.job.stop();
+  assert.deepEqual(stops(h), ['stop T-1']);
 });
 
 test('BULLPEN-430: /ship now lists and stops nothing when no release can start or Kevin cannot be shown the runs', async () => {
