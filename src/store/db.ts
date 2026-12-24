@@ -66,6 +66,15 @@ CREATE TABLE IF NOT EXISTS usage_windows (
   observed_at TEXT NOT NULL,
   source TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS daily_pace (
+  id INTEGER PRIMARY KEY CHECK(id = 1),
+  day TEXT NOT NULL,
+  level REAL NOT NULL,
+  started_at INTEGER NOT NULL,
+  resets_at INTEGER NOT NULL,
+  pending_level REAL,
+  pending_observed_at INTEGER
+);
 CREATE TABLE IF NOT EXISTS pacer_state (
   id INTEGER PRIMARY KEY CHECK(id = 1),
   paused_until INTEGER,

@@ -21,6 +21,7 @@ import { blockedQuestionsSince, latestStuckCount } from '../triage/events.js';
 import { overflowSpentSince } from '../usage/overflow.js';
 import { mutedPushCounts } from '../store/push-mutes.js';
 import { latestReadings, readingsFromRateLimitInfo } from '../usage/readings.js';
+import { withDailyPace } from '../usage/daily-pace.js';
 import type { WindowReading } from '../usage/readings.js';
 import { isWeeklyPaceTight, weeklyPaceLine } from '../usage/weekly-pace.js';
 import type { Notice, NoticeButton, Notifier, NotifyResult, TicketHeading } from './notifier.js';
@@ -1135,7 +1136,7 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
       since,
       now,
       tz: deps.tz,
-      readings: latestReadings(deps.db, now),
+      readings: withDailyPace(deps.db, latestReadings(deps.db, now), now),
       readyCount,
       held: held.notices,
       logLine: log.line,
@@ -1197,7 +1198,7 @@ export function createDigestRunner(deps: BriefRunnerDeps): JobRunner {
       since,
       now,
       tz: deps.tz,
-      readings: latestReadings(deps.db, now),
+      readings: withDailyPace(deps.db, latestReadings(deps.db, now), now),
       overflowUsd: overflowSpentSince(deps.db, since, now),
       titles,
       resolved,

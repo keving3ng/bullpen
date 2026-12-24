@@ -5,6 +5,7 @@ import { appendEvent } from '../store/events.js';
 import type { EventKind } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { effectiveReading, latestReadings, nowSeconds, readingResetAt, recordReadings } from './readings.js';
+import { updateDailyPace, withDailyPace } from './daily-pace.js';
 import type { WindowReading } from './readings.js';
 import { HARD_CEILING, isSprint, PACE_TARGET, paceCeiling, pacedWindows, paceRetryAt, WEEK_PER_FIVE_HOUR, weeklyPaceLine } from './weekly-pace.js';
 
@@ -316,7 +317,7 @@ function weeklyDecision(input: PacerInput, band: Band, readings: WindowReading[]
   const cost = input.predictedCost * WEEK_PER_FIVE_HOUR;
   const over = pacedWindows(readings).find((reading) => reading.utilization + cost > paceCeiling(reading, input.now, input.priority));
   if (over === undefined) return undefined;
-  return deny(band, 'weekly_reserve', paceRetryAt(over, over.utilization + cost, input.priority) ?? over.resetsAt);
+  return deny(band, 'weekly_reserve', paceRetryAt(over, over.utilization + cost, input.priority, input.now) ?? over.resetsAt);
 }
 
 /** The hard ceiling near 100%, on both windows: nothing passes it, P0 and Kevin's override included. */
@@ -412,7 +413,7 @@ export class Pacer {
     this.resumeIfExpired();
     await this.probeIfStale();
     const now = this.deps.now();
-    const readings = latestReadings(this.deps.db, now);
+    const readings = withDailyPace(this.deps.db, latestReadings(this.deps.db, now), now);
     const decision = decide({
       now,
       tz: this.deps.tz,
@@ -446,6 +447,7 @@ export class Pacer {
   /** Stores readings; any rejected window pauses dispatch until its reset + 120 s (or 30 min without one). */
   observe(readings: WindowReading[]): void {
     if (readings.length === 0) return;
+    updateDailyPace(this.deps.db, readings, this.deps.tz);
     recordReadings(this.deps.db, readings);
     for (const reading of readings) {
       if (reading.status !== 'rejected') {
@@ -488,7 +490,7 @@ export class Pacer {
   status(): UsageStatus {
     const now = this.deps.now();
     const pause = this.pauseState();
-    const windows = latestReadings(this.deps.db, now);
+    const windows = withDailyPace(this.deps.db, latestReadings(this.deps.db, now), now);
     const weekly = weeklyPaceLine(windows, now);
     return {
       ...(weekly === undefined ? {} : { weekly }),
