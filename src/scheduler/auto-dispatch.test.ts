@@ -35,7 +35,7 @@ interface Setup {
   run(options?: { missing?: string[]; ready?: Record<string, WorkbenchTicket[]>; open?: Record<string, WorkbenchTicket[]>; active?: RunSummary[]; decision?: (priority: number) => PacerDecision; only?: string[]; projects?: ProjectConfig[]; cutover?: AuthCutover; paused?: string[]; githubAuthFailedAt?: Date; githubAuthSecret?: string; apiCreditReady?: boolean; now?: Date }): Promise<ReadyCandidate[]>;
 }
 
-function setup(): Setup {
+function setup(patches: Array<{ id: string; patch: Record<string, unknown> }> = []): Setup {
   const db = openDatabase(':memory:');
   seedDirectiveZero(db);
   const redactor = new Redactor();
@@ -50,7 +50,7 @@ function setup(): Setup {
         listReady: async (projectId) => ready[projectId] ?? [],
         getTicket: async () => { throw new Error('not used'); },
         createTicket: async () => { throw new Error('not used'); },
-        updateTicket: async () => { throw new Error('not used'); },
+        updateTicket: async (id, _version, patch) => { patches.push({ id, patch }); return ticket(id, 'pour', 2); },
         claim: async () => { throw new Error('not used'); },
         heartbeat: async () => { throw new Error('not used'); },
         release: async () => { throw new Error('not used'); },
@@ -133,6 +133,18 @@ test('BENCH-85: after the cutover a Bullpen ticket counts only when its creator 
   // No cutover (Workbench auth off): unchanged, the creator name alone decides.
   const off = await setup().run({ projects: SELF_PROJECTS, ready, cutover: {} });
   assert.deepEqual(off.map((c) => [c.ticket, c.verdict]), [['B-1', 'admissible'], ['B-2', 'admissible'], ['B-3', 'admissible'], ['B-4', 'admissible'], ['B-5', 'refused'], ['B-6', 'refused']]);
+});
+
+test('a human-only label refuses the Ready ticket, blocks it on hold_cleared, and starts no run', async () => {
+  const patches: Array<{ id: string; patch: Record<string, unknown> }> = [];
+  const labelled = { ...ticket('P-2', 'pour', 2), labels: ['Human-Only'] };
+  const candidates = await setup(patches).run({ ready: { pour: [labelled] } });
+  assert.deepEqual(candidates.map((c) => [c.ticket, c.verdict]), [['P-2', 'refused']]);
+  assert.deepEqual(patches.map((w) => w.id), ['P-2']);
+  const blocker = patches[0]?.patch['blocker'] as { resolution: { owner: string; condition: unknown } } | undefined;
+  assert.equal(patches[0]?.patch['status'], 'blocked');
+  assert.equal(blocker?.resolution.owner, 'agent');
+  assert.deepEqual(blocker?.resolution.condition, { kind: 'hold_cleared', label: 'human-only' });
 });
 
 test('BULLPEN-65: a BENCH ticket from an untrusted or unauthenticated creator is refused for dispatch', async () => {

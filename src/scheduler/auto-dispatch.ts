@@ -6,7 +6,7 @@ import { githubSecretsUsedBy, pauseCovers, pausedGithubSecrets } from '../coordi
 import type { Supervisor } from '../coordinator/supervisor.js';
 import type { AuthCutover } from '../creator-auth.js';
 import { getDirective } from '../directives.js';
-import { AUTO_CAP_REASON, SELF_PROJECT, isAutoDispatchCapped, isHumanOnlyTicket, protectedUnblockRefusal, isProtectedProject, openSubticketsOf, refuseSupervisedStart, refuseLabelledTicket, refuseRepeatClaimFailure, refuseUnclaimableTicket, refuseUntrustedSelfTicket, resolveDispatchDirective } from '../dispatch-authority.js';
+import { AUTO_CAP_REASON, SELF_PROJECT, isAutoDispatchCapped, isHumanOnlyTicket, protectedUnblockRefusal, isProtectedProject, openSubticketsOf, refuseSupervisedStart, refuseLabelledTicket, stoppingBlocker, stoppingLabel, refuseRepeatClaimFailure, refuseUnclaimableTicket, refuseUntrustedSelfTicket, resolveDispatchDirective } from '../dispatch-authority.js';
 import { inferredWaitsOf } from '../store/inferred-edges.js';
 import { refuseEditedPrototypeTicket } from '../prototypes/approval.js';
 import { refusePrototypeStart } from '../prototypes/budget.js';
@@ -143,10 +143,22 @@ function refused(base: CandidateBase, directiveId: number | undefined, reason: s
 }
 
 /** The first refusal that needs no directive, in the order the dispatch guard checks them. */
+/** The block is only the visible reason: a labelled ticket is refused before any run, and Workbench returns it to Ready on removal. */
+async function blockForStoppingLabel(deps: ReadyCandidateDeps, ticket: WorkbenchTicket, reason: string): Promise<void> {
+  const label = stoppingLabel(ticket);
+  if (label === undefined) return;
+  await deps.workbench.updateTicket(ticket.id, ticket.version, { status: 'blocked', blocker: stoppingBlocker(label, reason) });
+}
+
 async function refusalBeforeDirective(
   deps: ReadyCandidateDeps, project: ProjectConfig, ticket: WorkbenchTicket, openSubtickets: readonly string[], cutoverOnce: CutoverOnce,
 ): Promise<string | undefined> {
-  const humanRefusal = refuseLabelledTicket(ticket) ?? refuseSupervisedStart(project, ticket);
+  const labelRefusal = refuseLabelledTicket(ticket);
+  if (labelRefusal !== undefined) {
+    await blockForStoppingLabel(deps, ticket, labelRefusal);
+    return labelRefusal;
+  }
+  const humanRefusal = refuseSupervisedStart(project, ticket);
   if (humanRefusal !== undefined) return humanRefusal;
   const selfRefusal = refuseUntrustedSelfTicket(ticket, project.name, deps.projects, deps.selfTrustedCreators, await cutoverOnce());
   if (selfRefusal !== undefined) return selfRefusal;
