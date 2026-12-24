@@ -62,6 +62,8 @@ interface Setup {
   /** What Keg lists once a self-deploy has run (default: kegRows). */
   kegRowsAfterRun?: KegSelfDeployRow[];
   activeRuns?: RunSummary[];
+  finishesFirst?: Record<string, string>;
+  noticeFails?: { fail: boolean };
   auth?: ClaudeAuth | undefined;
   /** Workbench state per ticket; created_by `bullpen-triage` marks an untrusted creator. */
   tickets?: Record<string, FakeTicket>;
@@ -136,6 +138,7 @@ function setup(options: Setup = {}) {
   let lastOk = true;
   const sent: string[] = [];
   const notices: Notice[] = [];
+  const steps: string[] = [];
   const edits: string[] = [];
   const notifier = createNotifier({ db, redactor: new Redactor(), tz: 'America/Toronto', now: () => clock.now, send: async (text) => { sent.push(text); return [sent.length]; }, edit: async (_id, text) => { edits.push(text); } });
   const tickets: Record<string, FakeTicket> = { ...(options.tickets ?? ALL_WAITING) };
@@ -156,6 +159,14 @@ function setup(options: Setup = {}) {
     ...(options.retryInFlight === undefined ? {} : { retryInFlight: options.retryInFlight }),
     supervisor: {
       activeRuns: () => options.activeRuns ?? [],
+      releaseStopCandidates: () => (options.activeRuns ?? []).map((active) => ({ runId: active.runId, ticket: active.ticket, finishesFirst: options.finishesFirst?.[active.ticket] })),
+      stopForRelease: (runId) => {
+        const at = (options.activeRuns ?? []).findIndex((active) => active.runId === runId);
+        steps.push(`stop ${options.activeRuns?.[at]?.ticket ?? 'nothing'}`);
+        options.activeRuns?.splice(at, 1);
+        return true;
+      },
+      whenIdle: async () => undefined,
       remoteMain: async () => {
         if (options.remoteFails?.fail === true) throw new Error('git ls-remote failed');
         const head = clock.head;
@@ -248,8 +259,10 @@ function setup(options: Setup = {}) {
     readRecord: () => (accepted && lastOk ? { selfDeployId: SD_ID, commitSha: lastCommit, ...(options.notes === undefined ? {} : { notes: options.notes }) } : undefined),
     removeWorkspace: async () => undefined,
     removeBundle: () => undefined,
-    notify: (notice) => {
+    notify: async (notice) => {
+      if (options.noticeFails?.fail === true) throw new Error('Telegram is down');
       notices.push(notice);
+      if (notice.message === 'release.now_stopping') steps.push(`tell ${notice.text}`);
       return notifier.notify(notice);
     },
   };
@@ -262,7 +275,7 @@ function setup(options: Setup = {}) {
     }
   };
   const stages = (): unknown[] => listEvents(db, 0, 500).map((event) => event.payload['stage']);
-  return { db, deps, job, clock, runs, candidates, joins, updates, filed, pacerAsks, minted, revoked, sent, notices, edits, beats, stages, setAccepted: (value: boolean) => { accepted = value; } };
+  return { db, deps, job, clock, runs, candidates, joins, updates, filed, pacerAsks, minted, revoked, sent, notices, steps, edits, beats, stages, setAccepted: (value: boolean) => { accepted = value; } };
 }
 
 const FULL_DAY = Array.from({ length: 20 }, (_, index) => row('failed', START.getTime() - DAY_MS + 60_000 * (index + 1)));
@@ -1303,4 +1316,96 @@ test('LEON-LOG-9: every release message that asks Kevin to act is a question wit
     assert.ok((asked[0]?.buttons ?? []).length >= 2, `${message} offers options`);
     assert.equal(MESSAGES[message].asksKevin, true, message);
   }
+});
+
+function runningAs(runId: string, ticketId: string): RunSummary {
+  return { ...run(ticketId, 'overpour'), runId };
+}
+
+test('BULLPEN-430: /ship now shows Kevin the active runs, then stops them, then releases with the same reviewer and checks as any release', async () => {
+  const h = setup({ activeRuns: [runningAs('r1', 'T-1'), runningAs('r2', 'T-2')] });
+  await h.job.requestNow('urgent');
+  await h.job.whenIdle();
+  await h.job.stop();
+  assert.match(h.steps[0] ?? '', /^tell Bullpen is stopping these active runs to release now: T-1, T-2\. Their work is kept/);
+  assert.deepEqual(h.steps.slice(1), ['stop T-1', 'stop T-2']);
+  const ordinary = setup();
+  await ordinary.beats(1);
+  const inputs = [h, ordinary].map((each) => each.runs.map((input) => ({ ...input, releaseId: '' })));
+  assert.equal(h.runs.length, 1);
+  assert.deepEqual(inputs[0], inputs[1], 'the same self-deploy command input, reviewer credential included');
+});
+
+test('BULLPEN-430: a change the reviewer refuses does not ship under /ship now', async () => {
+  const h = setup({ activeRuns: [runningAs('r1', 'T-1')], accepted: false, outcome: { step: 'self-deploy', code: 5, output: 'self-deploy failed: the reviewer blocked it' } });
+  await h.job.requestNow('urgent');
+  await h.job.whenIdle();
+  await h.job.stop();
+  assert.equal(h.runs.length, 1);
+  assert.ok(h.stages().includes('release_failed') && !h.stages().includes('release_submitted'));
+});
+
+test('BULLPEN-430: a run in a deploy is left to finish, Kevin is told once, and the release waits for it with starts held', async () => {
+  const active = [runningAs('r1', 'T-1'), runningAs('r2', 'T-2')];
+  const h = setup({ activeRuns: active, finishesFirst: { 'T-2': 'it has started a deploy' } });
+  await h.job.requestNow('urgent');
+  await h.job.tick();
+  assert.equal(h.steps.length, 2, h.steps.join(' | '));
+  assert.match(h.steps[0] ?? '', /T-1\..*cannot be stopped safely, so the release waits for them: T-2 \(it has started a deploy\)\./);
+  assert.equal(h.steps[1], 'stop T-1');
+  assert.equal(h.runs.length, 0);
+  assert.match(h.job.holdReason() ?? '', /waits for the active runs to end/);
+  active.length = 0;
+  await until(() => h.runs.length === 1, 'the release starts once the deploy ends');
+  await h.job.stop();
+});
+
+test('BULLPEN-430: /ship now stops nothing when no release can start or Kevin cannot be shown the runs', async () => {
+  const cases: Array<[string, Setup]> = [
+    ['main is already live', { base: HEAD }],
+    ['Bullpen is paused', { autonomy: [false] }],
+    ['Keg is busy', { kegRows: [row('building', START.getTime() - 60_000)] }],
+    ['no usage for the reviewer', { auth: undefined, pacerDenial: 'weekly_reserve' }],
+    ['no Claude credential', { auth: undefined }],
+    ['the message cannot be sent', { noticeFails: { fail: true } }],
+  ];
+  for (const [name, options] of cases) {
+    const h = setup({ ...options, activeRuns: [runningAs('r1', 'T-1')] });
+    await h.job.requestNow('urgent');
+    await h.job.stop();
+    assert.equal(h.steps.filter((step) => step.startsWith('stop')).length, 0, name);
+    assert.equal(h.runs.length, 0, name);
+  }
+});
+
+test('BULLPEN-430: plain /ship stops nothing; /ship now typed while it waits stops the runs', async () => {
+  const h = setup({ activeRuns: [runningAs('r1', 'T-1')] });
+  await h.job.requestNow();
+  assert.deepEqual(h.steps, []);
+  await h.job.requestNow('urgent');
+  await h.job.whenIdle();
+  await h.job.stop();
+  assert.equal(h.steps.at(-1), 'stop T-1');
+  assert.equal(h.runs.length, 1);
+});
+
+test('BULLPEN-430: /ship now never stops a run Kevin starts after it, nor any run once its release has been tried', async () => {
+  const active = [runningAs('r1', 'T-1'), runningAs('r2', 'T-2')];
+  const waiting = setup({ activeRuns: active, finishesFirst: { 'T-1': 'it has started a deploy' } });
+  await waiting.job.requestNow('urgent');
+  active.push(runningAs('r3', 'T-3'));
+  await waiting.job.tick();
+  await waiting.job.stop();
+  assert.deepEqual(waiting.steps.filter((step) => step.startsWith('stop')), ['stop T-2']);
+
+  const later: RunSummary[] = [];
+  const deferred = setup({ activeRuns: later, accepted: false, outcome: { step: 'install', code: 1, output: 'npm ERR! network' } });
+  await deferred.job.requestNow('urgent');
+  await deferred.job.whenIdle();
+  assert.equal(deferred.runs.length, 1);
+  later.push(runningAs('r4', 'T-4'));
+  deferred.clock.now = new Date(START.getTime() + HOUR_MS + 1);
+  await deferred.job.tick();
+  await deferred.job.stop();
+  assert.deepEqual(deferred.steps, []);
 });

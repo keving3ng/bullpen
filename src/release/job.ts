@@ -64,6 +64,9 @@ import { JOIN_SUBJECT } from './candidate.js';
 import type { Candidate } from './candidate.js';
 import { endReleaseNow, readReleaseNow, setReleaseNowStatus, startReleaseNow } from './now-store.js';
 import type { ReleaseNowRequest } from './now-store.js';
+import { UrgentStop } from './urgent-stop.js';
+import type { RunStopper } from './urgent-stop.js';
+import type { ShipRequest } from '../ship-command.js';
 import { releaseNowStatus, usageWaitOf } from './now-status.js';
 import type { NothingToShip, ReleaseNowStatus, UsageDenial, UsageWait } from './now-status.js';
 
@@ -188,7 +191,7 @@ export interface ReleaseJobDeps {
   tz: string;
   /** Bullpen's own project name (`bullpen`). */
   projectName: string;
-  supervisor: {
+  supervisor: RunStopper & {
     activeRuns(): RunSummary[];
     remoteMain(projectName: string): Promise<string>;
     mainBundle(projectName: string): Promise<SeedBundle>;
@@ -401,6 +404,7 @@ export class ReleaseJob {
   private looking: Promise<void> | undefined;
   private lookGate: string | undefined;
   private requestWatch: Promise<void> | undefined;
+  private urgentStop: UrgentStop | undefined;
 
   constructor(private readonly deps: ReleaseJobDeps) {}
 
@@ -413,8 +417,9 @@ export class ReleaseJob {
     return this.looking;
   }
 
-  async requestNow(): Promise<void> {
+  async requestNow(request: ShipRequest = 'after_runs'): Promise<void> {
     if (!this.requested()) this.openRequest();
+    if (request === 'urgent') this.makeUrgent();
     await this.looking;
     await this.tick();
     await this.reportRequest();
@@ -423,6 +428,17 @@ export class ReleaseJob {
 
   resumeRequest(): void {
     if (readReleaseNow(this.deps.db) !== undefined) this.watchRequest();
+  }
+
+  private makeUrgent(): void {
+    this.event('deploy', { stage: 'release_now_urgent' });
+    this.urgentStop = new UrgentStop({
+      supervisor: this.deps.supervisor,
+      notify: this.deps.notify,
+      log: (kind, payload) => this.event(kind, payload),
+      settleMs: this.deps.requestPollMs ?? REQUEST_POLL_MS,
+      signal: this.abort.signal,
+    });
   }
 
   private openRequest(): void {
@@ -511,11 +527,16 @@ export class ReleaseJob {
     try {
       const status = this.requestStatus(request);
       if (status.text !== request.status) await this.deps.notify?.({ kind: 'command_reply', message: 'release.now_status', ref: request.ref, replacesRef: request.ref, text: status.text });
-      if (status.done) endReleaseNow(this.deps.db, request.ref);
+      if (status.done) this.endRequest(request.ref);
       else setReleaseNowStatus(this.deps.db, request.ref, status.text);
     } catch (error) {
       this.event('error', { stage: 'release_now_notice', message: errorMessage(error) });
     }
+  }
+
+  private endRequest(ref: string): void {
+    endReleaseNow(this.deps.db, ref);
+    this.urgentStop = undefined;
   }
 
   private requestStatus(request: ReleaseNowRequest): ReleaseNowStatus {
@@ -561,17 +582,24 @@ export class ReleaseJob {
     const waiting = this.waiting ?? { sinceMs: this.deps.now().getTime(), head: ready.head, announced: false };
     waiting.head = ready.head;
     this.waiting = waiting;
-    if (this.waitsForRuns(waiting)) return;
-    const auth = await this.releaseAuth(ready.head);
-    if (auth === undefined) {
-      // A denial is logged with its reason; anything else (no credential) used to end the wait with no record at all.
-      if (!this.lastAuthDenied) this.logNoCredential(ready.head);
-      this.lookUsage = usageWaitOf(this.lastAuthDenied ? this.lastDenial : undefined);
-      this.waiting = undefined;
-      return;
+    if (this.urgentStop !== undefined && this.deps.supervisor.activeRuns().length > 0) {
+      if ((await this.authOrEndWait(ready.head)) === undefined) return;
+      await this.urgentStop.stopRuns();
     }
     if (this.waitsForRuns(waiting)) return;
+    const auth = await this.authOrEndWait(ready.head);
+    if (auth === undefined || this.waitsForRuns(waiting)) return;
     this.startRelease(ready, auth);
+  }
+
+  private async authOrEndWait(head: string): Promise<ClaudeAuth | undefined> {
+    const auth = await this.releaseAuth(head);
+    if (auth !== undefined) return auth;
+    // A denial is logged with its reason; anything else (no credential) used to end the wait with no record at all.
+    if (!this.lastAuthDenied) this.logNoCredential(head);
+    this.lookUsage = usageWaitOf(this.lastAuthDenied ? this.lastDenial : undefined);
+    this.waiting = undefined;
+    return undefined;
   }
 
   private logNoCredential(head: string): void {
@@ -663,6 +691,7 @@ export class ReleaseJob {
   }
 
   private startRelease({ head, base, kegRows }: ReadyRelease, auth: ClaudeAuth): void {
+    this.urgentStop = undefined;
     // BULLPEN-163 (review): `busy` never rejects, so no failure here can become an unhandled rejection.
     this.busy = this.prepareAndRun(head, base, auth, kegRows)
       .catch((error: unknown) => this.event('error', { stage: 'release', message: errorMessage(error) }))

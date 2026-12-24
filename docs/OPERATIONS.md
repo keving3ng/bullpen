@@ -615,7 +615,7 @@ button tap), asks the release job for a release without waiting for the next 30-
 `release_now` (one row), so it survives the restart its own release causes. While it is open the job looks every
 minute instead of every beat, and:
 - every gate still applies: the retry window, autonomy, Keg's readiness, the pacer, and the wait for
-  running tickets. A running ticket is never stopped; the release starts at the first look after the last one ends;
+  running tickets. `/ship` never stops a running ticket; the release starts at the first look after the last one ends;
 - while it waits for running tickets, new automatic starts are held (`holdReason`). Kevin's own starts still go;
 - the release itself is unchanged: `npm run self-deploy` with its tests, reviewer and Keg's gated self-deploy and
   backup. Keg's protected-release tap is asked for as before, in its own message;
@@ -623,8 +623,22 @@ minute instead of every beat, and:
   releasing, that Keg has it, and that it is live (or why it is not). The request ends then, or once it is
   `RELEASE_WAIT_LIMIT_MS` old and the release's own wait has ended too (the hold lifts and the message names the runs
   still going), or a day after Keg accepted the release.
-Stopping running tickets to release sooner is not offered: a coordinator stopped mid-push could leave a half-finished
-change, and the release job never interrupts a run.
+
+**`/ship now` (BULLPEN-430)** is the urgent form, under the same owner rule. It opens the same request, or upgrades an open
+one, and stops the active runs instead of waiting for them (`src/release/urgent-stop.ts`):
+- runs are stopped only when the release could start at once: main has something to ship, no gate above holds it and
+  the reviewer has a Claude credential. A retry window or a busy Keg still makes it wait, and nothing is stopped then;
+- Kevin is first sent a message naming the runs. If it cannot be delivered, nothing is stopped at that look;
+- a stopped run ends as `stopped_for_release`: unpushed commits and uncommitted changes are kept on
+  `bullpen-saved/<ticket>-<run>`, the ticket goes back to Ready with a note, and it is neither a failure nor one of the
+  day's automatic starts. The queue may start it again 10 minutes later;
+- a run that has started a deploy or pushed to main, or whose finished work is being delivered, is left to finish. One
+  with a database command or another push open is stopped at a later look, once that command ends. Kevin is told which.
+  These are recognised from the coordinator's own Bash commands (`src/coordinator/uncuttable-step.ts`), so a deploy or a
+  migration hidden inside another script is not seen;
+- it stops only runs that were active when it first stopped any, and nothing after its release was tried once or
+  Bullpen restarted: from then on the request waits like `/ship`;
+- the release is the ordinary one: tests, the reviewer, Keg's checks, its backup and its tap.
 
 ### What a release tells Kevin (BULLPEN-208)
 

@@ -77,6 +77,8 @@ import { outageOf, recordOutageFailure } from '../outage-retry.js';
 import { fileCheckTicketIfRecurring, isCheckFix, missingCheckNote, ticketWasBlockedBefore } from './check-loop.js';
 import { applyDecisionToWorkbench, decisionFromResult, FINAL_STATUS, noResultReason, outcomeEventFor } from './finalize.js';
 import type { Decision, Termination } from './finalize.js';
+import { UncuttableSteps } from './uncuttable-step.js';
+import { RELEASE_STOP_OUTCOME } from '../run-outcomes.js';
 import { agentRunReport } from './run-report.js';
 import { changedOtherRefs, docsOtherRefsReason, docsUncheckedReason, docsViolationReason, MAX_NAMED_PATHS, nonDocChanges, parseLsRemote, parseRawDiff, protectedDocsReviewReason, docsGapNote } from './docs-guard.js';
 import { isWorkbenchProject, isProtectedProject, isProtectedTicket } from '../dispatch-authority.js';
@@ -120,10 +122,10 @@ import { isEnrolled } from './live-check-proofs.js';
 import { needsChecker, needsLiveCheck, pagesToCapture } from './live-check.js';
 import type { LiveCheckGate, LiveCheckOutcome } from './live-check.js';
 import { OutcomeTracker, parseStreamLine } from './stream.js';
-import type { ParsedEvent, ResultTokens, RunOutcome } from './stream.js';
+import type { ParsedEvent, ParsedLine, ResultTokens, RunOutcome } from './stream.js';
 import { KeyedLock } from './keyed-lock.js';
 import type { GuardRoot } from './resource-guard.js';
-import { addToolWorktree, prepareWorktreeFromBundle, pruneAndDeleteBranch, removeToolWorktree, removeWorktree, saveUnpushedBranch, seedRepoFromBundle } from './worktree.js';
+import { addToolWorktree, prepareWorktreeFromBundle, pruneAndDeleteBranch, removeToolWorktree, removeWorktree, savedBranchFor, saveUnpushedBranch, seedRepoFromBundle } from './worktree.js';
 import type { GitRunner, SaveUnpushedOutcome } from './worktree.js';
 import { errorMessage } from '../errors.js';
 import { SerialQueue, sleep } from '../async.js';
@@ -307,6 +309,12 @@ export interface RunActivity {
   ending: boolean;
 }
 
+export interface ReleaseStopCandidate {
+  runId: string;
+  ticket: string;
+  finishesFirst: string | undefined;
+}
+
 /** A bundle Bullpen fetched (`source`, in its own dir) and where the run dir gets its copy. */
 interface RunSeed {
   source: string;
@@ -377,7 +385,7 @@ function canBecomeBlocked(decision: Decision): boolean {
 
 /** The run's own reason, kept in a review block so neither is lost. */
 function decisionReason(decision: Decision): string | undefined {
-  if (decision.kind === 'blocked' || decision.kind === 'stopped' || decision.kind === 'timed_out' || decision.kind === 'requeued' || decision.kind === 'healing_blocked') return decision.reason;
+  if (decision.kind === 'blocked' || decision.kind === 'stopped' || decision.kind === 'timed_out' || decision.kind === 'requeued' || decision.kind === RELEASE_STOP_OUTCOME || decision.kind === 'healing_blocked') return decision.reason;
   if (decision.kind === 'setup_failed') return decision.message;
   return undefined;
 }
@@ -586,6 +594,8 @@ interface ActiveRun {
   attemptsStarted: number;
   /** BULLPEN-187: the project's deploy command, as Bullpen saw the coordinator run it in this run's stream. */
   deployCommandsSeen: number;
+  uncuttable: UncuttableSteps;
+  coordinatorEnded: boolean;
   /** BULLPEN-187: a started attempt's output ended without a result line, so a deploy it ran may not have been seen. */
   outputCutShort: boolean;
   /** BULLPEN-263: where the run is (setup, or which coordinator attempt), the last milestone and the last tool call seen (already redacted). */
@@ -702,6 +712,10 @@ const NO_SELF_DEPLOY_REASON = 'no self-deploy recorded: a bullpen ticket is done
 
 function isMissing(error: unknown): boolean {
   return typeof error === 'object' && error !== null && (error as NodeJS.ErrnoException).code === 'ENOENT';
+}
+
+function releaseStopNote(ticketId: string, runId: string): string {
+  return `Kevin asked for an urgent Bullpen release (/ship now), so Bullpen stopped this run and returned the ticket to Ready. The run did not fail. Any work it had not pushed is kept in Bullpen's clone on the branch ${savedBranchFor(ticketId, runId)}.`;
 }
 
 /** Why a kill-all failed, or undefined when it ran and found nothing (or only gone processes) to kill. */
@@ -1485,6 +1499,24 @@ export class Supervisor {
     return true;
   }
 
+  releaseStopCandidates(): ReleaseStopCandidate[] {
+    return [...this.active.values()]
+      .filter((run) => run.termination === undefined)
+      .map((run) => ({ runId: run.runId, ticket: run.ticketId, finishesFirst: this.finishesFirst(run) }));
+  }
+
+  stopForRelease(runId: string): boolean {
+    const run = this.active.get(runId);
+    if (run === undefined || run.termination !== undefined || this.finishesFirst(run) !== undefined) return false;
+    this.terminate(run, { kind: RELEASE_STOP_OUTCOME, reason: releaseStopNote(run.ticketId, runId) });
+    return true;
+  }
+
+  private finishesFirst(run: ActiveRun): string | undefined {
+    if (run.coordinatorEnded || (run.child !== undefined && run.attemptResultSeen)) return 'its work is done and is being delivered';
+    return run.uncuttable.current();
+  }
+
   /**
    * BULLPEN-73: run work dirs (`${data}/repos/<project>--<ticket>`, and the guarded ones) of configured projects that
    * no active, running or awaiting-deploy run uses: left over from ended runs.
@@ -1636,6 +1668,8 @@ export class Supervisor {
       pictures: undefined,
       attemptsStarted: 0,
       deployCommandsSeen: 0,
+      uncuttable: new UncuttableSteps(),
+      coordinatorEnded: false,
       outputCutShort: false,
       stage: 'setup',
       lastMilestone: undefined,
@@ -2696,6 +2730,14 @@ export class Supervisor {
    * result, not one asking Kevin for input, or no valid result) is retried once on Opus in the same worktree.
    */
   private async runCoordinatorAttempts(run: ActiveRun): Promise<Decision> {
+    try {
+      return await this.runCoordinatorPasses(run);
+    } finally {
+      run.coordinatorEnded = true;
+    }
+  }
+
+  private async runCoordinatorPasses(run: ActiveRun): Promise<Decision> {
     const env = await this.timedSetup(run);
     // BULLPEN-90: after setup (a guarded run's kill-all comes first), before any coordinator starts.
     await this.recordLiveBaseline(run);
@@ -3358,6 +3400,7 @@ export class Supervisor {
       user: this.userFor(run),
     });
     run.child = child;
+    if (run.termination !== undefined) this.endAttempt(run, child);
     // A child with a pid was started: it may have spent, whatever happens after.
     const started = child.pid !== undefined;
     if (started) run.attemptsStarted += 1;
@@ -3367,6 +3410,7 @@ export class Supervisor {
     const redact = (text: string): string => this.deps.redactor.redact(text);
     const exit = await streamChild(child, (line) => this.recordLineSafely(run, tracker, line), redact);
     run.child = undefined;
+    run.uncuttable.attemptEnded();
     clearTimeout(run.killTimer);
     run.killTimer = undefined;
     this.chargeAttempt(run, grantedUsd, started);
@@ -3608,6 +3652,7 @@ export class Supervisor {
     const parsed = parseStreamLine(safeLine, commands);
     if (parsed.editedPaths.length > 0) this.stopForVisualEdit(run, parsed.editedPaths);
     const inferred = tracker.observe(parsed, safeLine);
+    this.noteUncuttableSteps(run, parsed);
     if (parsed.assistantUsage !== undefined) run.attemptUsage.observe(parsed.assistantUsage);
     if (run.attemptSessionId === undefined && parsed.sessionId !== undefined) {
       run.attemptSessionId = parsed.sessionId;
@@ -3626,6 +3671,13 @@ export class Supervisor {
       if (event.kind === 'deploy') run.deployCommandsSeen += 1;
       this.recordStreamEvent(run, event);
     }
+  }
+
+  private noteUncuttableSteps(run: ActiveRun, parsed: ParsedLine): void {
+    const { deploy } = run.project;
+    const rules = { deployCommand: deploy.kind === 'keg' ? deploy.deployCommand : undefined, pushesToMain: deliveryModeOf(run.project) !== 'pr' };
+    for (const command of parsed.startedCommands) run.uncuttable.started(command, rules);
+    for (const toolId of parsed.toolResultIds) run.uncuttable.ended(toolId);
   }
 
   private recordStreamEvent(run: ActiveRun, event: ParsedEvent): void {
@@ -3852,7 +3904,7 @@ export class Supervisor {
   /** BULLPEN-222: posts the finished run's counts to Workbench. Best effort: a failure is an error event, never a stop. */
   private async reportRun(run: ActiveRun, decision: Decision): Promise<void> {
     const reporter = this.deps.runReport?.(run.agent);
-    if (reporter === undefined) return;
+    if (reporter === undefined || decision.kind === RELEASE_STOP_OUTCOME) return;
     const report = agentRunReport({
       runId: run.runId,
       ticketId: run.ticketId,

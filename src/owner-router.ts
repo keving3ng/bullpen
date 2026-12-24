@@ -14,7 +14,8 @@ import type { FailoverCommandDeps } from './failover-command.js';
 import type { KevinReply } from './leon/ticket-decisions.js';
 import type { Redactor } from './store/redact.js';
 import type { OwnerMessage } from './telegram.js';
-import { isShipCommand, SHIP_UNAVAILABLE_REPLY } from './ship-command.js';
+import { shipRequestOf, SHIP_UNAVAILABLE_REPLY } from './ship-command.js';
+import type { ShipRequest } from './ship-command.js';
 import { carriesLoginLink, WEB_LOGIN_STORED_TEXT } from './web-command.js';
 import type { WebCommandDeps } from './web-command.js';
 
@@ -39,7 +40,7 @@ export interface OwnerMessageRouterDeps {
    * Its note, if any, is appended to the text of Leon's turn. Absent = none.
    */
   ticketAnswers?: (reply: KevinReply, origin: TurnOrigin) => Promise<string | undefined>;
-  releaseNow?: () => Promise<void>;
+  releaseNow?: (request: ShipRequest) => Promise<void>;
   liveOverrides?: LiveOverrideCommandDeps;
 }
 
@@ -57,12 +58,12 @@ function commandNotice(reply: string): Notice {
   return { kind: 'command_reply', text: reply, storedText: WEB_LOGIN_STORED_TEXT, noLinkPreview: true };
 }
 
-async function ship(deps: OwnerMessageRouterDeps): Promise<void> {
+async function ship(deps: OwnerMessageRouterDeps, request: ShipRequest): Promise<void> {
   if (deps.releaseNow === undefined) {
     await deps.notifier.notify(commandNotice(SHIP_UNAVAILABLE_REPLY));
     return;
   }
-  await deps.releaseNow();
+  await deps.releaseNow(request);
 }
 
 /**
@@ -76,8 +77,9 @@ export function createOwnerMessageRouter(deps: OwnerMessageRouterDeps): (message
     const voice = message.voice === true;
     const forwarded = message.forwarded === true;
     const typedByKevin = !voice && !forwarded && message.askTap === undefined;
-    if (typedByKevin && isShipCommand(message.text)) {
-      await ship(deps);
+    const shipRequest = typedByKevin ? shipRequestOf(message.text) : undefined;
+    if (shipRequest !== undefined) {
+      await ship(deps, shipRequest);
       return;
     }
     const overrideReply = typedByKevin ? handleLiveOverrideCommand(deps.db, deps.redactor, message.text, deps.liveOverrides ?? DEFAULT_LIVE_OVERRIDE_DEPS) : undefined;

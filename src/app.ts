@@ -994,7 +994,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   const ticketAnswers = createTicketAnswerHandler({
     db, redactor, projects: config.projects, workbench: leonWorkbench, now,
   });
-  const routeMessage = createOwnerMessageRouter({ db, redactor, leon, notifier, leonNoticesIn: leonNotify.noticesIn, publishBlogPost, holds: { tz: config.tz, now, lookupTicket: workbenchTicketLookup(leonWorkbench) }, web: { publicUrl: config.publicUrl, now }, failover: { caps: config.failoverCaps, tz: config.tz, now }, liveOverrides: { limits: config.runLimits, tz: config.tz, now }, typing, ticketAnswers, ...(releaseJob === undefined ? {} : { releaseNow: () => releaseJob.requestNow() }) });
+  const routeMessage = createOwnerMessageRouter({ db, redactor, leon, notifier, leonNoticesIn: leonNotify.noticesIn, publishBlogPost, holds: { tz: config.tz, now, lookupTicket: workbenchTicketLookup(leonWorkbench) }, web: { publicUrl: config.publicUrl, now }, failover: { caps: config.failoverCaps, tz: config.tz, now }, liveOverrides: { limits: config.runLimits, tz: config.tz, now }, typing, ticketAnswers, ...(releaseJob === undefined ? {} : { releaseNow: (request) => releaseJob.requestNow(request) }) });
 
   // BULLPEN-95: links, pictures and forwarded messages are filed in code; only the rest reaches the router and Leon.
   const capture = createCaptureHandler({

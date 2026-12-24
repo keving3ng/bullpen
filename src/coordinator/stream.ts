@@ -20,6 +20,12 @@ export interface RateLimitSignal {
   raw: unknown;
 }
 
+export interface StartedCommand {
+  id: string | undefined;
+  command: string;
+  background: boolean;
+}
+
 export interface ParsedLine {
   events: ParsedEvent[];
   rateLimit?: RateLimitSignal;
@@ -39,6 +45,7 @@ export interface ParsedLine {
   toolResultIds: string[];
   /** BULLPEN-307: files an Edit, MultiEdit, Write or NotebookEdit tool_use on this line changes. */
   editedPaths: string[];
+  startedCommands: StartedCommand[];
 }
 
 /** BULLPEN-219: a result line's token totals for the whole claude process, and the models it used. */
@@ -131,6 +138,7 @@ function toolUseEvents(block: JsonObject, commands: RunCommands | undefined, par
     parsed.events.push({ kind: 'tool_use', payload: { name } });
     return;
   }
+  parsed.startedCommands.push({ id: asString(block['id']), command, background: isObject(input) && input['run_in_background'] === true });
   parsed.events.push({ kind: 'tool_use', payload: { name, command: command.slice(0, MAX_COMMAND_CHARS) } });
   parsed.events.push(...bashEvents(command, commands));
 }
@@ -254,7 +262,7 @@ function parseResult(line: JsonObject, parsed: ParsedLine): void {
 }
 
 export function parseStreamLine(line: string, commands?: RunCommands): ParsedLine {
-  const parsed: ParsedLine = { events: [], subagentIds: [], toolResultIds: [], editedPaths: [] };
+  const parsed: ParsedLine = { events: [], subagentIds: [], toolResultIds: [], editedPaths: [], startedCommands: [] };
   let value: unknown;
   try {
     value = JSON.parse(line);
