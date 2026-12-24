@@ -1019,6 +1019,18 @@ test('BULLPEN-378: a release Keg accepted holds starts until its swap, for at mo
   assert.equal(capped.length, 1, 'logged once');
 });
 
+test('BULLPEN-378: a release that swaps in inside the hour clears the hold, with no cap logged', async () => {
+  const options: Setup = { status: { state: 'building' } };
+  const h = setup(options);
+  await h.beats(1);
+  assert.match(h.job.holdReason() ?? '', /swapping in/, 'accepted and not yet swapped: starts held');
+  h.clock.now = new Date(START.getTime() + 20 * 60 * 1000);
+  options.status = {};
+  await h.beats(1);
+  assert.equal(h.job.holdReason(), undefined, 'the swap ends the hold');
+  assert.equal(listEvents(h.db, 0, 50).filter((entry) => entry.payload['stage'] === 'release_swap_capped').length, 0, 'no cap logged');
+});
+
 test('BULLPEN-378: a release Keg holds for Kevin\'s tap does not hold starts while it waits for him', async () => {
   const h = setup({ status: { state: 'pending_approval' } });
   await h.beats(2);
