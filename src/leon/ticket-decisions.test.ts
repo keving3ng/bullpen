@@ -16,6 +16,7 @@ import { refreshStaleAsks } from '../messaging/stale-asks.js';
 import { queueView } from '../messaging/decision-queue.js';
 import type { DecisionWorkbench, TicketAnswer, TicketDecisionDeps } from './ticket-decisions.js';
 import type { TurnOrigin } from './turn-context.js';
+import { recordWithdrawnButton } from '../messaging/withdrawn-buttons.js';
 
 const PROJECTS: ProjectConfig[] = [
   {
@@ -224,7 +225,13 @@ test('BULLPEN-452: a typed or replied yes never picks what the recommendation is
   assert.equal(answerFromTyped(db, 'yes BULLPEN-62', NOW), undefined);
   assert.equal(answerFromReply(db, askId, 'yes', NOW)?.closes, undefined);
   assert.equal(answerFromReply(db, askId, 'yes', NOW)?.resolves, false, 'saved, not acted on');
+  for (const words of ['yes BULLPEN-62', 'approve BULLPEN-62']) assert.equal(answerFromReply(db, askId, words, NOW)?.resolves, false, words);
+  const closing = storeAsk(db, { question: 'BULLPEN-63: keep it?', options: ['Close it', 'Ship it'], ticket: 'BULLPEN-63', resolving: [0, 1], recommended: { option: 'Close it', reason: 'Reason.' } }, 'BULLPEN-63');
+  assert.equal(answerFromReply(db, closing, 'yes', NOW)?.resolves, false, 'a bare yes never closes on a recommendation');
   assert.equal(answerFromTyped(db, 'BULLPEN-62 Start now', NOW)?.resolves, true, 'naming the option itself still answers');
+  recordWithdrawnButton(db, new Redactor(), `ask:${askId}:0`);
+  assert.equal(answerFromTyped(db, 'BULLPEN-62 Start now', NOW), undefined, 'a withdrawn question takes no typed answer');
+  assert.equal(answerFromReply(db, askId, 'Start now', NOW), undefined);
 });
 
 test('BULLPEN (Kevin, 24 Dec 2026): a question is not an approval, typed or in a topic reply, even when it matches the option', () => {

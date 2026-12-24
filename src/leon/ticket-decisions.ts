@@ -12,6 +12,7 @@ import type { Redactor } from '../store/redact.js';
 import type { Recommendation } from './recommended-option.js';
 import { isTypedByKevin } from './turn-context.js';
 import type { TurnOrigin } from './turn-context.js';
+import { isWithdrawnButton } from '../messaging/withdrawn-buttons.js';
 
 /**
  * BULLPEN-66: Kevin's Telegram answer to a Leon question about a blocked ticket unblocks it, in code.
@@ -487,6 +488,11 @@ export function answerFromTap(db: DatabaseSync, eventId: number, index: number, 
   return optionAnswer(ask, 'tap', option, index, ask.resolving.includes(index));
 }
 
+/** A question the queue clear withdrew takes no typed answer either, as its buttons take none. */
+function isWithdrawn(db: DatabaseSync, ask: TicketAsk): boolean {
+  return isWithdrawnButton(db, `${askNoticeRef(ask.eventId)}:0`);
+}
+
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -545,7 +551,7 @@ function askForTyped(db: DatabaseSync, asks: TicketAsk[], text: string): { ask: 
  * said to Kevin.
  */
 export function answerFromTyped(db: DatabaseSync, text: string, now: Date): TicketAnswer | undefined {
-  const found = askForTyped(db, openTicketAsks(db, now), text);
+  const found = askForTyped(db, openTicketAsks(db, now).filter((ask) => !isWithdrawn(db, ask)), text);
   if (found === undefined) return undefined;
   const { ask } = found;
   const reply = normalize(withoutTicket(text, ask.ticket));
@@ -576,10 +582,11 @@ export interface KevinReply {
   askReply?: { eventId: number };
 }
 
-/** True when the recommended option is one that leaves the ticket blocked. */
-function recommendsHolding(ask: TicketAsk): boolean {
-  const index = ask.recommended === undefined ? -1 : ask.options.indexOf(ask.recommended.option);
-  return index >= 0 && !ask.resolving.includes(index);
+/** True when there is a recommendation and it is not plainly to go ahead: it holds the ticket or closes it. */
+function recommendsNotGoingAhead(ask: TicketAsk): boolean {
+  if (ask.recommended === undefined) return false;
+  const { option } = ask.recommended;
+  return !ask.resolving.includes(ask.options.indexOf(option)) || closingStatus(option, ask.ticket) !== undefined;
 }
 
 /**
@@ -590,14 +597,14 @@ function recommendsHolding(ask: TicketAsk): boolean {
 export function answerFromReply(db: DatabaseSync, eventId: number, text: string, now: Date): TicketAnswer | undefined {
   const ask = storedTicketAsk(db, eventId);
   const words = text.trim();
-  if (ask === undefined || words === '' || !isOpen(db, ask, now)) return undefined;
+  if (ask === undefined || words === '' || !isOpen(db, ask, now) || isWithdrawn(db, ask)) return undefined;
   const index = matchingOption(ask.options, words);
   if (index >= 0) return optionAnswer(ask, 'typed', ask.options[index] ?? words, index, ask.resolving.includes(index));
   // BULLPEN-178: a plain close in Kevin's own words ("Skip it, close it") closes even though it reads hold-like.
   const clearYes = !words.includes('?') && APPROVAL_PATTERN.test(normalize(withoutTicket(words, ask.ticket)));
   // BULLPEN (Kevin, 24 Dec 2026): a question never closes the ticket, so "Close it?" is saved, not acted on.
   // Where the recommendation is not to go ahead, a bare yes is saved, not acted on.
-  const against = APPROVAL_PATTERN.test(normalize(words)) && recommendsHolding(ask);
+  const against = clearYes && recommendsNotGoingAhead(ask);
   const closes = !words.includes('?') && !against && (closingStatus(words, ask.ticket) !== undefined || clearYes);
   return optionAnswer(ask, 'typed', words, undefined, closes);
 }

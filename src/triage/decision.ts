@@ -207,16 +207,19 @@ function duplicateDecision(context: DecisionContext, parsed: ParsedDecision): De
   return { ok: true, decision: { action: 'duplicate', duplicateOf: target } };
 }
 
+/** Tess's indexes count blank options too, so each is mapped onto the cleaned list. */
+function cleanedIndex(parsed: ParsedDecision, options: readonly string[], index: number | undefined): number | undefined {
+  const picked = index === undefined ? undefined : parsed.options?.[index]?.trim();
+  return picked === undefined || picked === '' ? undefined : options.indexOf(picked);
+}
+
 function blockedDecision(context: DecisionContext, parsed: ParsedDecision): DecisionValidation {
   const question = parsed.question?.trim() ?? '';
   const options = (parsed.options ?? []).map((option) => option.trim()).filter((option) => option !== '');
   if (question === '' || options.length < MIN_OPTIONS) return { ok: false, reason: 'missing_question' };
   if (isIdeaSignalled(context.ticket) && parsed.changes_what_gets_built !== true) return { ok: true, decision: { action: 'ready', fields: fieldsOf(context, parsed) } };
-  if (parsed.to_kevin === false) return agentOpenPoint(context, parsed, question, options);
-  // The index Tess gave counts blank options too, so it is mapped onto the cleaned list.
-  const picked = parsed.recommended === undefined ? undefined : parsed.options?.[parsed.recommended]?.trim();
-  const at = picked === undefined || picked === '' ? undefined : options.indexOf(picked);
-  return kevinQuestion(context, { ...parsed, recommended: at }, question, options);
+  if (parsed.to_kevin === false) return agentOpenPoint(context, { ...parsed, choice: cleanedIndex(parsed, options, parsed.choice) }, question, options);
+  return kevinQuestion(context, { ...parsed, recommended: cleanedIndex(parsed, options, parsed.recommended) }, question, options);
 }
 
 /** A question for Kevin needs a recommendation; without one the submission is refused and Tess tries again. */

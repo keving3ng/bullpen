@@ -137,3 +137,13 @@ test('work_type is set only when missing or the default; BULLPEN-230: an idea go
     assert.deepEqual([decision.action, decision.action === 'duplicate' ? 'x' : decision.fields.workType], [action, workType], JSON.stringify({ ticket, raw }));
   }
 });
+
+test('BULLPEN-452: blank options never shift which option was chosen or recommended', () => {
+  const options = ['  ', 'Postgres', 'SQLite'];
+  const asked = validateDecision({ action: 'blocked', question: 'Which?', options, to_kevin: true, recommended: 2, recommended_reason: 'Reason.' }, context());
+  assert.ok(asked.ok && asked.decision.action === 'blocked');
+  assert.equal(asked.decision.recommended?.option, 'SQLite');
+  const chosen = validateDecision({ action: 'blocked', question: 'Which?', options, to_kevin: false, choice: 2, choice_reason: 'Reason.' }, context());
+  assert.ok(chosen.ok && chosen.decision.action === 'ready');
+  assert.equal(chosen.decision.agentDecision?.option, 'SQLite');
+});

@@ -623,7 +623,7 @@ function briefBase(input: BriefInput): ReportBase {
   const standing = standingStats(input.db, input.now);
   const titleOf = titleSource(input.db, [stats, standing], input.titles);
   const parked = parkedSelfDeploys(input.db);
-  const tess = blockedQuestionsSince(input.db, input.since, input.now).length;
+  const tess = unsentTriageQuestions(input.db, input.since, input.now).length;
   const wanted = needs([
     ...ticketNeeds(standing, parked, input.resolved, input.now, titleOf),
     decisionNeed(decisionCountsOf(input)),
@@ -813,7 +813,8 @@ export function buildBrief(input: BriefInput): string {
   const { count, projects } = finishedCount(base.stats);
   const actions = base.wanted.filter((item) => item.name !== undefined);
   const questions = base.wanted.filter((item) => item.name === undefined).reduce((sum, item) => sum + item.items, 0);
-  const asked = blockedQuestionsSince(input.db, input.since, input.now).length + decisionCountsOf(input).places.length;
+  // "It's next" only for what goes out right behind this message: not what waits in the queue.
+  const asked = unsentTriageQuestions(input.db, input.since, input.now).length + decisionCountsOf(input).places.filter((place) => place === 'sent').length;
   return dailyBrief({
     finished: count === 0 ? 'nothing finished' : `${tickets(count)} finished, mostly in ${namedList(projects, 0, MAX_SUMMARY_PROJECTS)}`,
     ...(trouble.length === 0 ? {} : { problem: `${namedList(trouble, 0, trouble.length)}.` }),
@@ -989,12 +990,15 @@ const SHOWN_RESULTS: readonly NotifyResult[] = ['sent', 'queued', 'waiting', 'up
  */
 async function sendTriageQuestions(deps: BriefRunnerDeps, since: Date, now: Date): Promise<void> {
   // Scanned over a fixed lookback, not the brief's window: a question that was held (not delivered) is asked again.
+  for (const question of unsentTriageQuestions(deps.db, since, now)) await sendTriageQuestion(deps, question);
+}
+
+/** What goes out behind the brief, so the brief counts exactly these. */
+function unsentTriageQuestions(db: DatabaseSync, since: Date, now: Date): BlockedQuestion[] {
   // Never less than the brief's own window: after skipped briefs that window reaches back further.
   const lookback = new Date(Math.min(since.getTime(), now.getTime() - QUESTION_LOOKBACK_MS));
-  for (const question of latestQuestionPerTicket(blockedQuestionsSince(deps.db, lookback, now))) {
-    if (questionAlreadyShown(deps.db, question) || isWithdrawnButton(deps.db, `triage:${question.eventId}:0`)) continue;
-    await sendTriageQuestion(deps, question);
-  }
+  return latestQuestionPerTicket(blockedQuestionsSince(db, lookback, now))
+    .filter((question) => !questionAlreadyShown(db, question) && !isWithdrawnButton(db, `triage:${question.eventId}:0`));
 }
 
 async function sendTriageQuestion(deps: BriefRunnerDeps, question: BlockedQuestion): Promise<void> {
