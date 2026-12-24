@@ -109,7 +109,8 @@ function deployAndVerifySteps(project: ProjectConfig): string {
   }
   if (isWorkbenchProject(project)) {
     return `5. This project has no deploy; do not run a deploy command.
-6. Report the full pushed main SHA in evidence.commit. Bullpen will hold runtime changes for a Manta operator to prepare a release for Kevin's approval. Never claim a push is live. ${NO_KEG_EVIDENCE}`;
+6. Report the full pushed main SHA in evidence.commit. Bullpen will hold runtime changes for a Manta operator to prepare a release for Kevin's approval. Never claim a push is live. ${NO_KEG_EVIDENCE}
+7. Only when the work is complete and nothing but that release is left (no open check, hold or step for Kevin), end your summary with a \`## Proof\` line, then one line each for change (\`<sha> on main, pushed to origin/main\`), slop, tests (the command in backticks and its exit code), red/green, ui, live and not verified. Write real evidence or \`n/a: <reason>\`; Workbench closes the ticket with these lines once the release is live.`;
   }
   return `5. This project has no deploy; do not run a deploy command.\n6. There is nothing to verify live. ${NO_KEG_EVIDENCE}`;
 }

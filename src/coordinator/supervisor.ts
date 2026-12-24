@@ -76,7 +76,7 @@ import { fileTicketIfRetroRecurs, recordRetro } from './retro.js';
 import { githubAuthPauseReason, githubAuthReason, GithubCredentialError, githubSecretsUsedBy, isGithubAuthFailure, pauseCovers, pausedGithubSecrets, prototypeRepoCredential, recordGithubAuthFailure } from './credential-pause.js';
 import { outageOf, recordOutageFailure } from '../outage-retry.js';
 import { fileCheckTicketIfRecurring, isCheckFix, missingCheckNote, ticketWasBlockedBefore } from './check-loop.js';
-import { applyDecisionToWorkbench, decisionFromResult, FINAL_STATUS, noResultReason, outcomeEventFor } from './finalize.js';
+import { applyDecisionToWorkbench, decisionFromResult, FINAL_STATUS, noResultReason, outcomeEventFor, finishedProof } from './finalize.js';
 import type { Decision, Termination } from './finalize.js';
 import { RunCommands } from './run-commands.js';
 import type { UnsureCommand } from './run-commands.js';
@@ -2279,8 +2279,9 @@ export class Supervisor {
       return { kind: 'blocked', cause: 'verification', reason: 'Could not verify the Workbench change on main. Check the pushed revision before release.' };
     }
     if (!needsChecker(paths) && !paths.some((path) => path === 'docs/agent-loop.md' || path.startsWith('workbench/'))) return decision;
+    const proof = finishedProof(decision.result.summary);
     return {
-      kind: 'blocked', cause: 'verification', releaseCommit: commit,
+      kind: 'blocked', cause: 'verification', releaseCommit: commit, ...(proof === undefined ? {} : { releaseProof: proof }),
       reason: `Workbench needs a separate Manta release for ${commit}. An operator must verify scope, build and plan this exact revision, obtain Kevin's approval for that image, then record the release, /readyz and behavior checks. Keep blocked if denied, expired or changed.`,
     };
   }

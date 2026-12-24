@@ -1,0 +1,47 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import type { WorkbenchClient } from '../clients/workbench.js';
+import { applyDecisionToWorkbench, finishedProof } from './finalize.js';
+import type { Decision } from './finalize.js';
+
+const COMMIT = 'a'.repeat(40);
+const PROOF = `## Proof\nchange: ${COMMIT.slice(0, 7)} on main, pushed to origin/main\ntests: \`npm test\` exit 0`;
+
+async function blockerFor(releaseProof: string | undefined): Promise<Record<string, unknown>> {
+  const patches: Array<Record<string, unknown>> = [];
+  const wb = {
+    getTicket: async () => ({ version: 2, projectId: 'bench' }),
+    updateTicket: async (_id: string, _version: number, patch: Record<string, unknown>) => { patches.push(patch); return {}; },
+  };
+  const decision: Decision = {
+    kind: 'blocked', cause: 'verification', releaseCommit: COMMIT, reason: 'Needs a Manta release.',
+    ...(releaseProof === undefined ? {} : { releaseProof }),
+  };
+  await applyDecisionToWorkbench(
+    { wb: wb as unknown as WorkbenchClient, ticketId: 'BENCH-1', claimToken: 'claim-1', redact: (text) => text, retryDelayMs: 0 },
+    decision,
+  );
+  assert.equal(patches.length, 1);
+  assert.equal(patches[0]?.['status'], 'blocked', 'a finished ticket waits; it is never sent to Ready');
+  return patches[0]?.['blocker'] as Record<string, unknown>;
+}
+
+test('BULLPEN-427: a finished run waiting on a release carries the live condition that closes it', async () => {
+  const blocker = await blockerFor(PROOF);
+  const resolution = blocker['resolution'] as Record<string, unknown>;
+  assert.equal(resolution['owner'], 'agent', 'Workbench closes only agent-owned waits');
+  assert.deepEqual(resolution['condition'], { kind: 'finished_live', project: 'bench', commit: COMMIT, proof: PROOF, open_check: false });
+});
+
+test('BULLPEN-427: without proof the release wait stays the operator\'s, with no condition', async () => {
+  const resolution = (await blockerFor(undefined))['resolution'] as Record<string, unknown>;
+  assert.equal(resolution['owner'], 'external_party');
+  assert.equal('condition' in resolution, false);
+});
+
+test('BULLPEN-427: proof is the summary\'s own Proof section, and only that', () => {
+  assert.equal(finishedProof(`Did the thing.\n\n${PROOF}`), PROOF);
+  assert.equal(finishedProof('Did the thing.'), undefined);
+  assert.equal(finishedProof('See ## Proof later.'), undefined);
+  assert.equal(finishedProof(`## Proof\n${'x'.repeat(4000)}`), undefined, 'a proof too long for Workbench is not cut');
+});

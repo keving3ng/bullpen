@@ -29,7 +29,7 @@ export type Termination =
 export type Decision =
   | { kind: 'done'; result: CoordinatorResult }
   /** `fromCoordinator`: the reason is the coordinator's own blocker_reason (BULLPEN-115 counts only those), not one Bullpen made. */
-  | { kind: 'blocked'; reason: string; cause?: BlockerCause; releaseCommit?: string; fromCoordinator?: true; retro?: Retro; /** BULLPEN-163: Kevin's numbered steps (self-deploy project only). */ userAction?: string; /** BULLPEN-216: the deploy waits on Keg's change request. */ configChange?: ConfigChangeWait }
+  | { kind: 'blocked'; reason: string; cause?: BlockerCause; releaseCommit?: string; /** BULLPEN-427: the finished run's `## Proof`, when only the release is left. */ releaseProof?: string; fromCoordinator?: true; retro?: Retro; /** BULLPEN-163: Kevin's numbered steps (self-deploy project only). */ userAction?: string; /** BULLPEN-216: the deploy waits on Keg's change request. */ configChange?: ConfigChangeWait }
   | { kind: 'limit_hit'; resetsAt: number | undefined }
   | { kind: 'setup_failed'; message: string; /** BULLPEN-193: GitHub or the vault was down: Bullpen retries once it answers. */ outage?: OutageService }
   | Termination;
@@ -137,6 +137,27 @@ function healingBlockReason(reason: string): string {
 
 function requeueReason(reason: string): string {
   return `Bullpen's self-check ended the run and returned the ticket to Ready: ${reason}`;
+}
+
+/** Workbench's size limit for a finished wait's proof. */
+const MAX_PROOF_CHARS = 4000;
+
+/** BULLPEN-427: the summary from its `## Proof` line on, or undefined when it has none or it is too long to send whole. */
+export function finishedProof(summary: string): string | undefined {
+  const start = /^## Proof[ \t]*$/m.exec(summary)?.index;
+  if (start === undefined) return undefined;
+  const proof = summary.slice(start).trim();
+  return proof.length > MAX_PROOF_CHARS ? undefined : proof;
+}
+
+/**
+ * BULLPEN-427: finished work that waits only for its release. Workbench closes the ticket with its proof once the commit
+ * is live, instead of returning it to Ready to be run again. Only agent-owned waits are closed this way.
+ */
+function finishedWaitPatch(ticket: WorkbenchTicket, reason: string, commit: string, proof: string): Record<string, unknown> {
+  const action = `Operator: release Workbench ${commit} through Manta with Kevin's approval; the ticket closes once it is live`;
+  const condition = { kind: 'finished_live', project: ticket.projectId, commit, proof, open_check: false };
+  return blockedPatch('verification', reason, { owner: 'agent', action, condition });
 }
 
 function formatDoneResult(result: CoordinatorResult): string {
@@ -277,6 +298,11 @@ export async function applyDecisionToWorkbench(target: FinalizeTarget, decision:
 }
 
 async function applyDecisionToWorkbenchFallback(target: FinalizeTarget, decision: Decision): Promise<void> {
+  if (decision.kind === 'blocked' && decision.releaseCommit !== undefined && decision.releaseProof !== undefined) {
+    const { reason, releaseCommit, releaseProof } = decision;
+    await updateWithRetry(target, (ticket) => finishedWaitPatch(ticket, reason, releaseCommit, releaseProof));
+    return;
+  }
   if (decision.kind === 'blocked' && decision.configChange !== undefined) {
     const wait = decision.configChange;
     const requestStatus = await requestStatusOf(target, wait.request);
