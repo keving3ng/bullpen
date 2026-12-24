@@ -269,6 +269,15 @@ test('provenance: an unknown creator such as github-sync is blocked, never ready
   assert.equal(events(h.db, 'triage')[0]?.payload['question'], 'This ticket came from outside (creator github-sync). Add it to the queue, or start it now?');
 });
 
+test('a ready ticket whose question for Kevin has no recommendation is held in needs-spec, not left dispatchable', async () => {
+  const h = harness({
+    projects: { pour: [task('POUR-1', 2_000_000_000, { status: 'ready' })] },
+    decide: () => ({ submitted: { action: 'blocked', question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'], to_kevin: true }, failure: undefined }),
+  });
+  await runTriage(h.deps);
+  assert.deepEqual(h.updates.map((update) => [update.id, update.patch['status']]), [['POUR-1', 'needs_spec']]);
+});
+
 test('provenance: a model blocked decision on an untrusted ticket asks the provenance question instead', async () => {
   const h = harness({
     projects: { pour: [task('POUR-1', 1, { createdBy: 'github-sync', externalSource: true })] },
