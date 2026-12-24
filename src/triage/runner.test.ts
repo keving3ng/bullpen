@@ -297,6 +297,16 @@ test('a ready ticket Kevin already answered in its Workbench comments is not ask
   assert.equal(events(h.db, 'triage').length, 0);
 });
 
+test('a comment that negates or conditions Kevin\'s answer keeps the question open', async () => {
+  const h = harness({
+    projects: { pour: [task('POUR-1', 2_000_000_000, { status: 'ready' })] },
+    comments: { 'POUR-1': [{ actor: 'claude-mac', body: 'Kevin has not approved option (a) yet.' }] },
+    decide: () => ({ submitted: { action: 'blocked', question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'], to_kevin: true, recommended: 0, recommended_reason: 'Reason.' }, failure: undefined }),
+  });
+  await runTriage(h.deps);
+  assert.equal(events(h.db, 'triage').length, 1, 'a negated answer is not an answer');
+});
+
 test('a comment from an untrusted author never stops a question about a ready ticket', async () => {
   const h = harness({
     projects: { pour: [task('POUR-1', 2_000_000_000, { status: 'ready' })] },

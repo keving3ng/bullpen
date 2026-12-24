@@ -10,11 +10,13 @@ import type { TriageCandidate } from './select.js';
  * never counts as Kevin's approval, and it never starts or moves a ticket.
  */
 export const RECORDED_ANSWER_AUTHORS: ReadonlySet<string> = new Set(['claude-mac']);
-const ANSWER_PATTERN = /\bKevin\b[^.\n]*\b(approved|answered|decided|chose|said)\b/i;
+const ANSWER_PATTERN = /\bKevin\b[^.\n?]*\b(approved|answered|decided|chose|said)\b/i;
+/** A sentence that negates or conditions the answer keeps the question open. */
+const NOT_AN_ANSWER = /\b(not|no|never|until|unless|if|whether|maybe|pending|waiting)\b|\?/i;
 const COMMENT_LIMIT = 50;
 
 export function hasRecordedAnswer(comments: readonly WorkbenchComment[]): boolean {
-  return comments.some((comment) => RECORDED_ANSWER_AUTHORS.has(comment.actor) && ANSWER_PATTERN.test(comment.body));
+  return comments.some((comment) => RECORDED_ANSWER_AUTHORS.has(comment.actor) && ANSWER_PATTERN.test(comment.body) && !NOT_AN_ANSWER.test(comment.body));
 }
 
 /**
@@ -33,7 +35,11 @@ export async function withoutRecordedAnswers(
       continue;
     }
     const answered = await readsAsAnswered(deps, candidate.ticket.id);
-    if (!answered) kept.push(candidate);
+    if (!answered) {
+      kept.push(candidate);
+      continue;
+    }
+    appendEvent(deps.db, deps.redactor, { actor: 'triage', kind: 'triage_skipped', ticket: candidate.ticket.id, payload: { ticket: candidate.ticket.id, reason: 'recorded_answer' } });
   }
   return kept;
 }
