@@ -480,16 +480,20 @@ test('blockRepeatedTicket blocks with the cause and never touches a closed ticke
       return (await workbench.getTicketState(id)).ticket;
     },
   };
-  assert.match(await blockRepeatedTicket(workbench as never, 'VIVI-5', 'failed 3 times'), /marked the ticket blocked/);
+  assert.match(await blockRepeatedTicket(workbench as never, 'VIVI-5', 'failed 3 times', 1_000_000_000, () => undefined), /marked the ticket blocked/);
   assert.deepEqual(updates[0], {
     id: 'VIVI-5', version: 4,
-    patch: { status: 'blocked', blocker: { cause: 'resource', reason: "Bullpen's self-check stopped retrying: failed 3 times", resolution: { owner: 'user', action: 'Fix the cause, then move the ticket back to Ready' } } },
+    patch: { status: 'blocked', labels: ['bullpen-capped'], blocker: { cause: 'resource', reason: "Bullpen's self-check stopped retrying: failed 3 times", check_after: 1_000_000 + 7 * 24 * 60 * 60, resolution: { owner: 'agent', action: 'Waits until the failure changes: a new commit or an edit to the ticket removes the cap label', condition: { kind: 'hold_cleared', label: 'bullpen-capped' } } } },
   });
   status = 'done';
-  assert.match(await blockRepeatedTicket(workbench as never, 'VIVI-5', 'x'), /left alone: the ticket is done/);
+  assert.match(await blockRepeatedTicket(workbench as never, 'VIVI-5', 'x', 0, () => undefined), /left alone: the ticket is done/);
+  // Regression: a released cap's one attempt can end in a block by the run itself; the cap must still be recorded.
   status = 'blocked';
-  assert.match(await blockRepeatedTicket(workbench as never, 'VIVI-5', 'x'), /left alone: the ticket is blocked/, 'an existing blocker (a question, an approval wait) is kept');
-  assert.equal(updates.length, 1);
+  const capped: string[] = [];
+  assert.match(await blockRepeatedTicket(workbench as never, 'VIVI-5', 'x', 0, (fingerprint) => capped.push(fingerprint)), /added the cap label to the blocked ticket/);
+  assert.equal(capped.length, 1, 'the cap is recorded for an already-blocked ticket');
+  assert.deepEqual(updates[1]?.patch, { labels: ['bullpen-capped'] }, 'an already-blocked ticket keeps its blocker; only the cap label is added');
+  assert.equal(updates.length, 2);
 });
 
 test('healedRecently finds the self-check\'s retry of a ticket for a condition', () => {

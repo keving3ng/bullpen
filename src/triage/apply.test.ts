@@ -39,7 +39,7 @@ function fakeWorkbench(options: { updateError?: Error; commentError?: Error } = 
 
 const READY: TriageDecision = { action: 'ready', fields: { acceptance: 'Exports a CSV', workType: undefined, addDependsOn: ['POUR-1'] } };
 const BLOCKED: TriageDecision = {
-  action: 'blocked', fields: { acceptance: undefined, workType: 'research', addDependsOn: [], complexity: 4 }, question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'], provenance: false,
+  action: 'blocked', fields: { acceptance: undefined, workType: 'research', addDependsOn: [], complexity: 4 }, question: 'Postgres or SQLite?', recommended: { option: 'Postgres', reason: 'Reason.' }, options: ['Postgres', 'SQLite'], provenance: false,
 };
 const DUPLICATE: TriageDecision = { action: 'duplicate', duplicateOf: 'POUR-1' };
 
@@ -56,6 +56,15 @@ test('blocked: status blocked with a user_input blocker whose user_action is the
     work_type: 'research', complexity: 4,
   });
 });
+
+test('provenance: a ticket from outside intake keeps Kevin\'s approval blocker; the gate is not loosened', () => {
+  assert.deepEqual(triagePatch(task(), { ...BLOCKED, provenance: true }, IDENTITY), {
+    status: 'blocked',
+    blocker: { cause: 'user_input', reason: 'Postgres or SQLite?', resolution: { owner: 'user', action: 'Answer the triage question', user_action: 'Postgres or SQLite?' } },
+    work_type: 'research', complexity: 4,
+  });
+});
+
 
 test('duplicate: status cancelled with a duplicate cancellation and nothing else', () => {
   assert.deepEqual(triagePatch(task({ acceptance: '' }), DUPLICATE, IDENTITY), {
@@ -111,7 +120,7 @@ test('the comment says what triage did', () => {
 test('the question and options are flattened to one line; acceptance keeps its lines', () => {
   const decision: TriageDecision = {
     action: 'blocked', fields: { acceptance: '- exports "CSV"\n- has a header', workType: undefined, addDependsOn: [] },
-    question: 'Use\n"Postgres"?', options: ['Postgres\nnow', 'SQLite'], provenance: false,
+    question: 'Use\n"Postgres"?', options: ['Postgres\nnow', 'SQLite'], provenance: true,
   };
   const cleaned = cleanDecision(decision, IDENTITY);
   assert.deepEqual(cleaned.action === 'blocked' ? [cleaned.question, cleaned.options, cleaned.fields.acceptance] : [], [
@@ -146,4 +155,50 @@ test('BULLPEN-72: the reading list goes at the end of the description, redacted,
   }
   assert.match(triageComment(decision, redact), /added a reading list to the description/);
   assert.equal('description' in triagePatch(task(), READY, IDENTITY), false, 'no list, no description change');
+});
+
+test('an open point Tess decides: ready, with the choice and reason written into the spec, and no question to Kevin', () => {
+  const decision: TriageDecision = { action: 'ready', fields: { acceptance: undefined, workType: undefined, addDependsOn: [] }, agentDecision: { question: 'Use CSV headers?', option: 'Yes', reason: 'Existing exports have them.' } };
+  const patch = triagePatch(task({ description: 'Export rows.' }), decision, IDENTITY);
+  assert.equal(patch['status'], 'ready');
+  assert.equal(patch['blocker'], null);
+  assert.match(String(patch['description']), /^Export rows\.\n\n.*decided an open point.*Yes.*Existing exports have them\./s);
+});
+
+test('an open point Tess cannot decide leaves the ticket text as it is, so the fingerprint it records is the text it reads', async () => {
+  const decision: TriageDecision = { action: 'blocked', fields: { acceptance: 'Exports headers', workType: undefined, addDependsOn: [] }, question: 'Use CSV headers?', recommended: { option: 'Yes', reason: 'Reason.' }, options: ['Yes', 'No'], provenance: false, toKevin: false };
+  const workbench = fakeWorkbench();
+  await applyDecision(workbench, task(), decision, IDENTITY);
+  const patch = workbench.updates[0]?.patch ?? {};
+  assert.equal('acceptance' in patch, false);
+  assert.equal('description' in patch, false);
+});
+
+test('an open point Tess cannot decide on a ticket whose labels are unreadable stays in needs-spec, with no label and no blocker written', async () => {
+  const decision: TriageDecision = { action: 'blocked', fields: { acceptance: undefined, workType: undefined, addDependsOn: [] }, question: 'Use CSV headers?', recommended: { option: 'Yes', reason: 'Reason.' }, options: ['Yes', 'No'], provenance: false, toKevin: false };
+  const workbench = fakeWorkbench();
+  await applyDecision(workbench, task({ labelsUnreadable: true }), decision, IDENTITY);
+  const patch = workbench.updates[0]?.patch ?? {};
+  assert.equal(patch['status'], 'needs_spec', 'never blocked: a blocker with no label would return to Ready undecided');
+  assert.equal('labels' in patch, false, 'unreadable labels are never written back');
+  assert.equal('blocker' in patch && patch['blocker'] !== null, false, 'no Kevin or agent blocker is written');
+});
+
+test('a decided open point held back on a protected ticket says so in its comment, not that Tess could not choose', async () => {
+  const decision: TriageDecision = { action: 'blocked', fields: { acceptance: undefined, workType: undefined, addDependsOn: [] }, question: 'Use CSV?', recommended: { option: 'Yes', reason: 'Reason.' }, options: ['Yes'], provenance: false, toKevin: false, heldBack: { question: 'Use CSV?', option: 'Yes', reason: 'Existing exports have headers.' } };
+  const workbench = fakeWorkbench();
+  await applyDecision(workbench, task(), decision, IDENTITY);
+  assert.match(workbench.comments[0]?.body ?? '', /decision is not written in/);
+  assert.doesNotMatch(workbench.comments[0]?.body ?? '', /could not choose/);
+});
+
+test('an open point Tess cannot decide: blocked on the agent with a weekly check, labelled until the text changes; no question to Kevin', () => {
+  const decision: TriageDecision = { action: 'blocked', fields: { acceptance: undefined, workType: undefined, addDependsOn: [] }, question: 'Use CSV headers?', recommended: { option: 'Yes', reason: 'Reason.' }, options: ['Yes', 'No'], provenance: false, toKevin: false };
+  const patch = triagePatch(task(), decision, IDENTITY);
+  assert.equal(patch['status'], 'blocked');
+  assert.deepEqual(patch['labels'], ['triage-undecided']);
+  const blocker = patch['blocker'] as { cause: string; check_after: number; resolution: { owner: string; condition: unknown } };
+  assert.equal(blocker.resolution.owner, 'agent');
+  assert.deepEqual(blocker.resolution.condition, { kind: 'hold_cleared', label: 'triage-undecided' });
+  assert.ok(blocker.check_after > Date.now() / 1000);
 });

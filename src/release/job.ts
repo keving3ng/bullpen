@@ -42,7 +42,7 @@ import { BLOCKED_TICKETS_PREFIX, EXIT_CHANGE_REFUSED, EXIT_KEG_BUSY, KEG_BUSY_CO
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import { KegError } from '../clients/keg.js';
 import type { PacerDecision } from '../usage/pacer.js';
-import { notesLines, plainProblem, RELEASE_PLAIN_ENV, UNWRITTEN_SENTENCE } from '../selfdeploy/plain-notes.js';
+import { notesLines, plainProblem, RELEASE_PLAIN_ENV, UNWRITTEN_SENTENCE, UNWRITTEN_TOGETHER } from '../selfdeploy/plain-notes.js';
 import type { ReleaseNotes, ReleaseTicketInput } from '../selfdeploy/plain-notes.js';
 import { ticketSummary } from '../store/ticket-summaries.js';
 import { appendEvent } from '../store/events.js';
@@ -69,6 +69,26 @@ import type { RunStopper } from './urgent-stop.js';
 import type { ShipRequest } from '../ship-command.js';
 import { releaseNowStatus, usageWaitOf } from './now-status.js';
 import type { NothingToShip, ReleaseNowStatus, UsageDenial, UsageWait } from './now-status.js';
+import { releaseApproval, untrustedRecommendation } from '../messaging/kevin-format.js';
+import { MAX_REASON_CHARS } from '../selfdeploy/review-record.js';
+import type { ReleaseReview } from '../selfdeploy/review-record.js';
+
+/** "Approving" only when the reviewer's recorded verdict on this very release is clean and every ticket in it is trusted. */
+function releaseRecommendation(row: ReleaseRow): string {
+  if (row.untrusted.length > 0) return untrustedRecommendation(row.untrusted, KEG_STAMP_BOT);
+  if (row.review === undefined) return 'waiting: no review verdict was recorded for this release.';
+  return row.review.clean ? 'approving. The review found no blockers.' : 'waiting: the review objected.';
+}
+
+/** What changes, in one line: why the changes go together, else the first change, plus how many more. */
+function releaseChange(row: ReleaseRow): string {
+  const count = row.tickets.length;
+  // The stand-in for an unwritten "why together" says nothing, so the first change leads instead.
+  const together = row.notes?.together === UNWRITTEN_TOGETHER ? undefined : row.notes?.together;
+  const lead = together ?? row.notes?.changes[0];
+  if (lead === undefined) return count === 1 ? 'one change' : `${count} changes`;
+  return together === undefined && count > 1 ? `${lead}, and ${count - 1} more` : lead;
+}
 
 /** A ticket not waiting on a release needs no word to Kevin: only an untrusted one is left unhandled. */
 function handBackHandled(result: HeldResult): boolean {
@@ -1264,7 +1284,7 @@ export class ReleaseJob {
   private adoptRecord(row: ReleaseRow): string | undefined {
     const record = this.deps.readRecord(releasePaths(this.deps.dataDir, row.id).recordFile, row.anchor);
     if (record === undefined || record.commitSha !== row.head) return undefined;
-    markSubmitted(this.deps.db, row.id, record.selfDeployId, checkedNotes(record.notes), record.reviewedFiles);
+    markSubmitted(this.deps.db, row.id, record.selfDeployId, checkedNotes(record.notes), record.reviewedFiles, this.redactedReview(record.review));
     this.accepted = { id: row.id, atMs: this.deps.now().getTime() };
     this.event('deploy', {
       stage: 'release_submitted',
@@ -1390,21 +1410,24 @@ export class ReleaseJob {
     }, LEFT_OPEN_OPTIONS);
   }
 
+  private redactedReview(review: ReleaseReview | undefined): ReleaseReview | undefined {
+    if (review?.reason === undefined) return review;
+    // A placeholder can be longer than the secret: cut again, or the stored verdict would fail its schema and be dropped.
+    return { clean: review.clean, reason: this.deps.redactor.redact(review.reason).slice(0, MAX_REASON_CHARS) };
+  }
+
   private async askKevin(row: ReleaseRow, selfDeployId: string): Promise<void> {
-    const why =
-      row.untrusted.length === 0
-        ? []
-        : [`It needs your tap because ${row.untrusted.join(', ')} was not filed by a trusted creator, so Bullpen named it to Keg rather than a trusted ticket.`];
     await this.noticeOnce({
       kind: 'approval_request',
       ref: parkNoticeRef(selfDeployId),
       tickets: row.tickets.map((id) => ({ id })),
-      text: [
-        `The next Bullpen release waits for your tap. It ships ${row.tickets.length === 1 ? 'one change' : `${row.tickets.length} changes`}.`,
-        ...(row.notes === undefined ? [] : notesLines(row.notes)),
-        ...why,
-        `Check the change in ${KEG_STAMP_BOT} and approve or reject it there: ${KEG_STAMP_BOT_URL}`,
-      ].join('\n'),
+      text: releaseApproval({
+        change: releaseChange(row),
+        ...(row.review?.reason === undefined ? {} : { why: row.review.reason }),
+        recommendation: releaseRecommendation(row),
+        fullList: KEG_STAMP_BOT_URL,
+        approveIn: KEG_STAMP_BOT,
+      }),
     });
   }
 

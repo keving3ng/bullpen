@@ -2,6 +2,8 @@ import { z } from 'zod';
 import type { WorkbenchTaskDetail } from '../clients/workbench.js';
 import type { AuthCutover } from '../creator-auth.js';
 import { hasExternalProvenance } from './provenance.js';
+import { orderWithRecommendation } from './recommendation.js';
+import type { Recommendation } from './recommendation.js';
 import { MAX_COMPLEXITY, MIN_COMPLEXITY } from './complexity.js';
 
 /**
@@ -54,6 +56,11 @@ export const SUBMIT_DECISION_SHAPE = {
   question: z.string().max(MAX_QUESTION_CHARS).optional().describe('Required for blocked: one short question for Kevin'),
   changes_what_gets_built: z.boolean().optional().describe('Required true for blocked on an idea or proposal ticket: the answer changes what gets built. Otherwise the ticket goes ready as a proposal with no question'),
   options: z.array(z.string().min(1).max(MAX_OPTION_CHARS)).min(MIN_OPTIONS).max(MAX_OPTIONS).optional().describe('Required for blocked: 2-4 short answer labels'),
+  to_kevin: z.boolean().optional().describe('For blocked: true only for money, player data, security, access or logins, going public, or product direction. False: you decide it (choice and choice_reason); if you cannot choose, leave choice out. Missing counts as true.'),
+  choice: z.number().int().min(0).max(MAX_OPTIONS - 1).optional().describe('For blocked with to_kevin false: the 0-based index of the option you chose'),
+  choice_reason: z.string().max(MAX_QUESTION_CHARS).optional().describe('For blocked with to_kevin false: why you chose it, one or two sentences'),
+  recommended: z.number().int().min(0).max(MAX_OPTIONS - 1).optional().describe('For blocked sent to Kevin (to_kevin true or missing): the 0-based index of the option you recommend. Required there: a question without it is not sent.'),
+  recommended_reason: z.string().max(MAX_QUESTION_CHARS).optional().describe('For blocked sent to Kevin: one line saying why you recommend that option'),
   start_here: z.array(z.string().max(MAX_READING_ENTRY_CHARS)).max(MAX_READING_ENTRIES).optional().describe('Only when asked: files and docs the coordinator should read first'),
   skip: z.array(z.string().max(MAX_READING_ENTRY_CHARS)).max(MAX_READING_ENTRIES).optional().describe('Only when asked: generated files, large fixtures and unrelated areas the coordinator need not read'),
   model_selection: z.string().max(MAX_MODEL_SELECTION_CHARS).optional().describe('Optional note on which model should work this; not acted on yet'),
@@ -77,14 +84,26 @@ export interface ReadingList {
   skip: string[];
 }
 
+/** An open point the agent decided: the option chosen and why. Written into the ticket's spec as Tess's decision, never as Kevin's approval. */
+export interface AgentDecision {
+  question: string;
+  option: string;
+  reason: string;
+}
+
+/** On a blocked ticket with an open point the agent could not decide (toKevin false). The ticket waits until its text changes. */
+export const UNDECIDED_LABEL = 'triage-undecided';
+/** The blocker action Tess writes when it cannot decide; a ticket is re-triaged only while it still carries this blocker. */
+export const UNDECIDED_ACTION = 'Tess decides when the ticket text changes; the weekly check lists it';
+
 export type TriageDecision =
-  | { action: 'ready'; fields: DecisionFields }
-  /** `provenance` marks the code-written "came from outside" question (provenance.ts), not the model's. */
-  | { action: 'blocked'; fields: DecisionFields; question: string; options: string[]; provenance: boolean }
+  | { action: 'ready'; fields: DecisionFields; agentDecision?: AgentDecision }
+  /** `provenance` marks the code-written "came from outside" question (provenance.ts), not the model's. toKevin false: the agent's own open point. */
+  | { action: 'blocked'; fields: DecisionFields; question: string; options: string[]; provenance: boolean; toKevin?: boolean; heldBack?: AgentDecision; recommended?: Recommendation }
   | { action: 'duplicate'; duplicateOf: string };
 
 /** Category names only: no model text is kept for a rejected decision. */
-export type InvalidDecisionReason = 'schema' | 'duplicate_target' | 'missing_question';
+export type InvalidDecisionReason = 'schema' | 'duplicate_target' | 'missing_question' | 'missing_recommendation';
 
 export type DecisionValidation = { ok: true; decision: TriageDecision } | { ok: false; reason: InvalidDecisionReason };
 
@@ -188,12 +207,42 @@ function duplicateDecision(context: DecisionContext, parsed: ParsedDecision): De
   return { ok: true, decision: { action: 'duplicate', duplicateOf: target } };
 }
 
+/** Tess's indexes count blank options too, so each is mapped onto the cleaned list. */
+function cleanedIndex(parsed: ParsedDecision, options: readonly string[], index: number | undefined): number | undefined {
+  const picked = index === undefined ? undefined : parsed.options?.[index]?.trim();
+  return picked === undefined || picked === '' ? undefined : options.indexOf(picked);
+}
+
 function blockedDecision(context: DecisionContext, parsed: ParsedDecision): DecisionValidation {
   const question = parsed.question?.trim() ?? '';
   const options = (parsed.options ?? []).map((option) => option.trim()).filter((option) => option !== '');
   if (question === '' || options.length < MIN_OPTIONS) return { ok: false, reason: 'missing_question' };
   if (isIdeaSignalled(context.ticket) && parsed.changes_what_gets_built !== true) return { ok: true, decision: { action: 'ready', fields: fieldsOf(context, parsed) } };
-  return { ok: true, decision: { action: 'blocked', fields: fieldsOf(context, parsed), question, options, provenance: false } };
+  if (parsed.to_kevin === false) return agentOpenPoint(context, { ...parsed, choice: cleanedIndex(parsed, options, parsed.choice) }, question, options);
+  return kevinQuestion(context, { ...parsed, recommended: cleanedIndex(parsed, options, parsed.recommended) }, question, options);
+}
+
+/** A question for Kevin needs a recommendation; without one the submission is refused and Tess tries again. */
+function kevinQuestion(context: DecisionContext, parsed: ParsedDecision, question: string, options: string[]): DecisionValidation {
+  const ordered = orderWithRecommendation(options, parsed.recommended, parsed.recommended_reason);
+  // Without a usable recommendation the submission is refused and Tess tries again: it never becomes an agent-decided point.
+  if (ordered === undefined) return { ok: false, reason: 'missing_recommendation' };
+  return { ok: true, decision: { action: 'blocked', fields: fieldsOf(context, parsed), question, options: ordered.options, provenance: false, toKevin: true, recommended: ordered.recommended } };
+}
+
+function undecided(context: DecisionContext, parsed: ParsedDecision, question: string, options: string[]): DecisionValidation {
+  return { ok: true, decision: { action: 'blocked', fields: fieldsOf(context, parsed), question, options, provenance: false, toKevin: false } };
+}
+
+/** The agent decides an open point itself when it names an option and a reason; otherwise the ticket waits undecided. */
+function agentOpenPoint(context: DecisionContext, parsed: ParsedDecision, question: string, options: string[]): DecisionValidation {
+  const index = parsed.choice;
+  const reason = parsed.choice_reason?.trim() ?? '';
+  const chosen = index === undefined ? undefined : options[index];
+  if (chosen !== undefined && reason !== '') {
+    return { ok: true, decision: { action: 'ready', fields: fieldsOf(context, parsed), agentDecision: { question, option: chosen, reason } } };
+  }
+  return undecided(context, parsed, question, options);
 }
 
 /** Validates the model's raw submission for this ticket. Never throws. */

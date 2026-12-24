@@ -6,6 +6,8 @@ import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import type { Decision } from './finalize.js';
 import type { CoordinatorResult } from './result.js';
 import { readCoordinatorJson } from './result.js';
+import { ReleaseReviewSchema } from '../selfdeploy/review-record.js';
+import type { ReleaseReview } from '../selfdeploy/review-record.js';
 
 /** Keg still working on these (contract §3): wait for them, up to SELF_DEPLOY_OVERALL_LIMIT_MS. */
 const IN_PROGRESS_STATES: readonly string[] = ['queued', 'fetching', 'building', 'classified', 'approved', 'deploying', 'watching'];
@@ -34,6 +36,8 @@ export interface SelfDeployRecord {
   notes?: ReleaseNotes;
   /** BULLPEN-209: every file the reviewer read the whole diff of; absent in a record from before it was kept. */
   reviewedFiles?: string[];
+  /** The reviewer's verdict on exactly this release; absent in a record from before it was kept. */
+  review?: ReleaseReview;
 }
 
 /** `git diff --shortstat` counts. Only numbers: the notice text never carries coordinator-written strings from here. */
@@ -53,6 +57,7 @@ const RecordFile = z.object({
   diff: z.unknown().optional(),
   notes: z.unknown().optional(),
   reviewed_files: z.unknown().optional(),
+  review: z.unknown().optional(),
 });
 const ReviewedFilesSchema = z.array(z.string().max(4096)).max(100_000);
 
@@ -75,6 +80,8 @@ export function readSelfDeployRecord(path: string, ticket: string): SelfDeployRe
   const reviewedFiles = ReviewedFilesSchema.safeParse(parsed.data.reviewed_files);
   if (reviewedFiles.success) record.reviewedFiles = reviewedFiles.data;
   if (notes.success) record.notes = notes.data.together === undefined ? { changes: notes.data.changes } : { changes: notes.data.changes, together: notes.data.together };
+  const review = ReleaseReviewSchema.safeParse(parsed.data.review);
+  if (review.success) record.review = review.data.reason === undefined ? { clean: review.data.clean } : { clean: review.data.clean, reason: review.data.reason };
   return record;
 }
 

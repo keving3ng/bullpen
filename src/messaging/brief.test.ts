@@ -20,6 +20,7 @@ import { listEvents } from '../store/events.js';
 import { placeHold } from '../holds.js';
 import { Redactor } from '../store/redact.js';
 import type { WindowReading } from '../usage/readings.js';
+import { recordWithdrawnButton } from './withdrawn-buttons.js';
 
 const TZ = 'America/Toronto';
 /** dist/messaging -> the repo's test fixtures (tests run from dist). */
@@ -189,7 +190,7 @@ test('held exceptions included and cleared', async () => {
   const status = await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW);
   assert.equal(status, 'ok');
   assert.equal(h.sent.length, 1);
-  assert.match(h.sent[0] ?? '', /^Trouble: .*1 alert overnight/m);
+  assert.match(h.sent[0] ?? '', /^Problem: .*1 alert overnight/m);
   assert.ok(storedDetail(h).includes('Also:\n- Alert held overnight: run for a ticket failed'), storedDetail(h));
   assert.deepEqual(h.deps.notifier.takeHeld().notices, []);
 });
@@ -239,7 +240,8 @@ test('brief names projects skipped for a missing Keg token as something Kevin mu
 test('brief runner includes the missing-token line', async () => {
   const h = runnerHarness(async () => 9, async () => ['vivisualizer', 'overpour']);
   assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
-  assert.ok((h.sent[0] ?? '').includes(MISSING_LINE));
+  assert.match(h.sent[0] ?? '', /^Waiting for you: a Keg token for .+\.$/m);
+  assert.ok(storedDetail(h).includes(MISSING_LINE), storedDetail(h));
 });
 
 test('brief still sends when the token check fails, without the line, and logs it', async () => {
@@ -261,7 +263,7 @@ test('the brief counts Tess\'s questions as needing Kevin and leaves out triage 
   insertTriageEvent(db, '2026-11-30T12:00:00Z', 'POUR-1', { action: 'ready' });
   insertTriageEvent(db, '2026-11-30T20:00:00Z', 'POUR-2', { action: 'ready' });
   insertTriageEvent(db, '2026-11-30T21:00:00Z', 'POUR-3', { action: 'duplicate', duplicateOf: 'POUR-2' });
-  insertTriageEvent(db, '2026-11-30T22:00:00Z', 'POUR-4', { action: 'blocked', question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'] });
+  insertTriageEvent(db, '2026-11-30T22:00:00Z', 'POUR-4', { action: 'blocked', question: 'Postgres or SQLite?', recommended: { option: 'Postgres', reason: 'Reason.' }, options: ['Postgres', 'SQLite'] });
   const text = briefDetail({ ...BASE, db });
   const lines = text.split('\n');
   assert.deepEqual(lines.slice(0, 2), ['Morning brief: 1 thing needs you.', '- Answer Tess\'s question about a new ticket; it is sent below.']);
@@ -280,16 +282,71 @@ test('after the brief, each Tess question goes out as its own message with a tap
   const redactor = new Redactor();
   const sent: Array<{ text: string; buttons: unknown }> = [];
   const notifier = createNotifier({ db, redactor, tz: TZ, now: () => BRIEF_NOW, send: async (text, opts) => { sent.push({ text, buttons: opts.buttons }); } });
-  insertTriageEvent(db, '2026-11-30T22:00:00Z', 'POUR-4', { action: 'blocked', question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'], provenance: false });
+  insertTriageEvent(db, '2026-11-30T22:00:00Z', 'POUR-4', { action: 'blocked', question: 'Postgres or SQLite?', recommended: { option: 'Postgres', reason: 'Reason.' }, options: ['Postgres', 'SQLite'], provenance: false });
   const eventId = Number(db.prepare("SELECT id FROM events WHERE kind = 'triage'").get()?.['id']);
   const deps: BriefRunnerDeps = { db, redactor, notifier, tz: TZ, now: () => BRIEF_NOW, readyCount: async () => 1, missingKegTokens: async () => [] };
   assert.equal(await createBriefRunner(deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
   assert.equal(sent.length, 2);
   assert.equal(sent[0]?.buttons, undefined);
   assert.deepEqual(sent[1], {
-    text: 'POUR-4\n\nTess asks (POUR-4): Postgres or SQLite?',
-    buttons: [{ label: 'POUR-4: Postgres', data: `triage:${eventId}:0` }, { label: 'POUR-4: SQLite', data: `triage:${eventId}:1` }],
+    text: 'POUR-4\n\nPostgres or SQLite?\nI recommend Postgres. Reason.',
+    buttons: [{ label: 'POUR-4: Postgres (recommended)', data: `triage:${eventId}:0` }, { label: 'POUR-4: SQLite', data: `triage:${eventId}:1` }],
   });
+});
+
+test('a ticket with two open questions gets one question to Kevin, and an unchanged question is not shown again', async () => {
+  const db = seededDb();
+  const redactor = new Redactor();
+  const sent: string[] = [];
+  const notifier = createNotifier({ db, redactor, tz: TZ, now: () => BRIEF_NOW, send: async (text) => { sent.push(text); } });
+  insertTriageEvent(db, '2026-11-30T21:00:00Z', 'POUR-4', { action: 'blocked', question: 'Postgres or SQLite?', recommended: { option: 'Postgres', reason: 'Reason.' }, options: ['Postgres', 'SQLite'], provenance: false });
+  insertTriageEvent(db, '2026-11-30T22:00:00Z', 'POUR-4', { action: 'blocked', question: 'Use Postgres 16?', recommended: { option: 'Yes', reason: 'Reason.' }, options: ['Yes', 'No'], provenance: false });
+  const deps: BriefRunnerDeps = { db, redactor, notifier, tz: TZ, now: () => BRIEF_NOW, readyCount: async () => 1, missingKegTokens: async () => [] };
+  await createBriefRunner(deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW);
+  assert.equal(sent.filter((text) => text.startsWith('POUR-4\n')).length, 1, 'one question per ticket: the latest');
+  assert.ok(sent.some((text) => text.includes('Use Postgres 16?')));
+  await createBriefRunner(deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW);
+  assert.equal(sent.filter((text) => text.startsWith('POUR-4\n')).length, 1, 'an unchanged question is shown once');
+});
+
+test('a question the agent decides (to_kevin false) is never put to Kevin', async () => {
+  const db = seededDb();
+  const redactor = new Redactor();
+  const sent: string[] = [];
+  const notifier = createNotifier({ db, redactor, tz: TZ, now: () => BRIEF_NOW, send: async (text) => { sent.push(text); } });
+  insertTriageEvent(db, '2026-11-30T22:00:00Z', 'POUR-4', { action: 'blocked', question: 'Use CSV?', recommended: { option: 'Yes', reason: 'Reason.' }, options: ['Yes', 'No'], provenance: false, toKevin: false });
+  const deps: BriefRunnerDeps = { db, redactor, notifier, tz: TZ, now: () => BRIEF_NOW, readyCount: async () => 1, missingKegTokens: async () => [] };
+  await createBriefRunner(deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW);
+  assert.equal(sent.some((text) => text.includes('I recommend')), false);
+});
+
+test('BULLPEN-452: a withdrawn question is not sent again by the brief, and a question stored before recommendations is still asked', async () => {
+  const db = seededDb();
+  const redactor = new Redactor();
+  const sent: string[] = [];
+  const notifier = createNotifier({ db, redactor, tz: TZ, now: () => BRIEF_NOW, send: async (text) => { sent.push(text); } });
+  insertTriageEvent(db, '2026-11-30T21:00:00Z', 'POUR-4', { action: 'blocked', question: 'Withdrawn one?', options: ['Yes', 'No'], provenance: false });
+  insertTriageEvent(db, '2026-11-30T22:00:00Z', 'POUR-5', { action: 'blocked', question: 'Old stored one?', options: ['Yes', 'No'], provenance: false });
+  const withdrawn = Number(db.prepare("SELECT id FROM events WHERE kind = 'triage' AND ticket = 'POUR-4'").get()?.['id']);
+  recordWithdrawnButton(db, redactor, `triage:${withdrawn}:0`);
+  const deps: BriefRunnerDeps = { db, redactor, notifier, tz: TZ, now: () => BRIEF_NOW, readyCount: async () => 1, missingKegTokens: async () => [] };
+  await createBriefRunner(deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW);
+  assert.equal(sent.some((text) => text.includes('Withdrawn one?')), false);
+  assert.ok(sent.some((text) => text.endsWith('Old stored one?')), sent.join('\n---\n'));
+});
+
+test('a question that was held (not delivered) is not marked shown: the next brief asks again', async () => {
+  const db = seededDb();
+  const redactor = new Redactor();
+  const asked: string[] = [];
+  const real = createNotifier({ db, redactor, tz: TZ, now: () => BRIEF_NOW, send: async () => undefined });
+  const held = { ...real, notify: async (notice: { text: string }) => { asked.push(notice.text); return 'held' as const; } };
+  insertTriageEvent(db, '2026-11-30T22:00:00Z', 'POUR-4', { action: 'blocked', question: 'Postgres or SQLite?', recommended: { option: 'Postgres', reason: 'Reason.' }, options: ['Postgres', 'SQLite'], provenance: false });
+  const deps: BriefRunnerDeps = { db, redactor, notifier: held as BriefRunnerDeps['notifier'], tz: TZ, now: () => BRIEF_NOW, readyCount: async () => 1, missingKegTokens: async () => [] };
+  await createBriefRunner(deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW);
+  const later = new Date(BRIEF_NOW.getTime() + 24 * 60 * 60 * 1000);
+  await createBriefRunner({ ...deps, now: () => later })(briefJob(BRIEF_SINCE.toISOString()), later);
+  assert.equal(asked.filter((text) => text.startsWith('Postgres or SQLite?')).length, 2, 'held questions are asked again');
 });
 
 const TUE_BRIEF_FIRE = new Date('2026-12-01T13:00:00Z');
@@ -300,7 +357,7 @@ function tessQuestionHarness(): { db: DatabaseSync; sent: string[]; runAt: (now:
   const db = openDatabase(':memory:');
   const redactor = new Redactor();
   const sent: string[] = [];
-  insertTriageEvent(db, '2026-12-01T14:00:00Z', 'POUR-4', { action: 'blocked', question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'], provenance: false });
+  insertTriageEvent(db, '2026-12-01T14:00:00Z', 'POUR-4', { action: 'blocked', question: 'Postgres or SQLite?', recommended: { option: 'Postgres', reason: 'Reason.' }, options: ['Postgres', 'SQLite'], provenance: false });
   const runAt = (now: Date): BriefRunnerDeps => ({
     db, redactor, tz: TZ, now: () => now, readyCount: async () => 1, missingKegTokens: async () => [],
     notifier: createNotifier({ db, redactor, tz: TZ, now: () => now, send: async (text) => { sent.push(text); } }),
@@ -309,7 +366,7 @@ function tessQuestionHarness(): { db: DatabaseSync; sent: string[]; runAt: (now:
 }
 
 function tessAsks(sent: readonly string[]): number {
-  return sent.filter((text) => text.includes('Tess asks')).length;
+  return sent.filter((text) => text.includes('I recommend')).length;
 }
 
 test('LEON-NOTICE-1: a brief that ran late does not send its Tess questions again in the next brief', async () => {
@@ -339,7 +396,7 @@ test('LEON-NOTICE-4: a brief cut off before its Tess question went out sends it 
   const h = tessQuestionHarness();
   const cutOff: BriefRunnerDeps = {
     ...h.runAt(TUE_LATE_RUN),
-    notifier: createNotifier({ db: h.db, redactor: new Redactor(), tz: TZ, now: () => TUE_LATE_RUN, send: (text) => (text.includes('Tess asks') ? new Promise(() => {}) : Promise.resolve()) }),
+    notifier: createNotifier({ db: h.db, redactor: new Redactor(), tz: TZ, now: () => TUE_LATE_RUN, send: (text) => (text.includes('I recommend') ? new Promise(() => {}) : Promise.resolve()) }),
   };
   void createBriefRunner(cutOff)(briefJob(BRIEF_SINCE.toISOString()), TUE_BRIEF_FIRE);
   await new Promise((resolve) => setImmediate(resolve));
@@ -356,7 +413,7 @@ test('LEON-NOTICE-8: after a skipped brief, the next brief covers the missed day
   const insert = h.db.prepare("INSERT INTO events (ts, actor, kind, project, ticket, payload) VALUES (?, 'bullpen', ?, 'pour', 'POUR-9', ?)");
   insert.run('2026-11-30T19:00:00Z', 'run_start', '{}');
   insert.run('2026-11-30T20:00:00Z', 'done', JSON.stringify({ title: 'Missed day work' }));
-  insertTriageEvent(h.db, '2026-11-30T21:00:00Z', 'POUR-5', { action: 'blocked', question: 'Monday question?', options: ['Yes', 'No'], provenance: false });
+  insertTriageEvent(h.db, '2026-11-30T21:00:00Z', 'POUR-5', { action: 'blocked', question: 'Monday question?', recommended: { option: 'Yes', reason: 'Reason.' }, options: ['Yes', 'No'], provenance: false });
   const mondayAsks = (): number => h.sent.filter((text) => text.includes('Monday question?')).length;
   assert.equal(await createBriefRunner(h.runAt(WED_BRIEF_FIRE))(briefJob(TUE_BRIEF_FIRE.toISOString()), WED_BRIEF_FIRE), 'ok');
   assert.equal(latestReport(h.db, 'brief')?.detail.split('Missed day work').length, 2, latestReport(h.db, 'brief')?.detail);
@@ -493,7 +550,7 @@ test('the brief runner asks Keg for the last 24 h and omits the lines when Keg f
   };
   assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
   assert.deepEqual(asked, [new Date(BRIEF_NOW.getTime() - 24 * HOUR_MS).toISOString()]);
-  assert.match(h.sent[0] ?? '', /^Trouble: .*one of Bullpen's own deploys went wrong/m);
+  assert.match(h.sent[0] ?? '', /^Problem: .*one of Bullpen's own deploys went wrong/m);
   assert.ok(storedDetail(h).includes("Bullpen's own deploys in the last day: 1 rolled back."), storedDetail(h));
   h.deps.selfDeploys = async () => {
     throw new Error('keg down');
@@ -539,8 +596,9 @@ test('BULLPEN-66: after the brief, each open ticket decision goes out once with 
   const latest = Number(insert.run(ts, 'BULLPEN-62', payload('BULLPEN-62: ship it?')).lastInsertRowid);
   assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
   assert.equal(h.sent.length, 2);
-  assert.match(h.sent[0] ?? '', /^1 thing needs you:\n- Answer 1 ticket decision; it is sent below with buttons\.$/m);
-  assert.match(h.sent[1] ?? '', /^BULLPEN-62\n\nDecision waiting: BULLPEN-62: ship it\?/);
+  assert.match(h.sent[0] ?? '', /^Waiting for you: 1 question\. It's next\.$/m);
+  assert.match(storedDetail(h), /^- Answer 1 ticket decision; it is sent below with buttons\.$/m);
+  assert.match(h.sent[1] ?? '', /^BULLPEN-62\n\nBULLPEN-62: ship it\?/);
   assert.deepEqual(buttons[1], [{ label: 'Yes', data: `ask:${latest}:0` }, { label: 'No', data: `ask:${latest}:1` }]);
 });
 
@@ -558,7 +616,7 @@ test('LEON-NOTICE-5: the brief does not re-send decisions Kevin already has; one
   sentNotice.run(ts, `ask:${ask('BULLPEN-63', false)}`, 88, null);
   ask('BULLPEN-64', true);
   assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
-  assert.match(h.sent[0] ?? '', /^- Answer 3 ticket decisions: 2 already sent \(BULLPEN-62 https:\/\/t\.me\/c\/1234567890\/77, BULLPEN-63\); 1 is sent below with buttons\.$/m);
+  assert.match(storedDetail(h), /^- Answer 3 ticket decisions: 2 already sent \(BULLPEN-62 https:\/\/t\.me\/c\/1234567890\/77, BULLPEN-63\); 1 is sent below with buttons\.$/m);
   assert.deepEqual(h.sent.slice(1).map((text) => text.split('\n')[0]), ['BULLPEN-64']);
 });
 
@@ -582,8 +640,8 @@ test('LEON-NOTICE-7: a decision still waiting in Kevin\'s queue only goes back t
   const brief = async (): Promise<string> => {
     h.sent.length = 0;
     assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), h.deps.now()), 'ok');
-    assert.equal(h.sent.filter((text) => text.includes('Decision waiting')).length, 0, h.sent.join('\n---\n'));
-    return h.sent.find((text) => text.startsWith('Morning brief')) ?? '';
+    assert.equal(h.sent.filter((text) => text.includes('ship it?')).length, 0, h.sent.join('\n---\n'));
+    return storedDetail(h);
   };
   const single = await brief();
   assert.match(single, /^- Answer 1 ticket decision; it is waiting in the queue\.$/m, single);
@@ -611,9 +669,8 @@ test('LEON-NOTICE-9: the brief words each decision by what happened to it: one s
       h.db.prepare("INSERT INTO events (ts, actor, kind, ticket, payload) VALUES (?, 'leon', 'ask', ?, ?)").run(ts, ticket, payload);
     }
     assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
-    const seen = editable ? (edits.at(-1) ?? '') : h.sent.filter((text) => !text.includes('Decision waiting')).join('\n');
-    assert.ok(seen.split('\n').includes(actual), `editable=${String(editable)}\n${h.sent.join('\n---\n')}\n---edits---\n${edits.join('\n')}`);
-    assert.ok((latestReport(h.db, 'brief')?.summary ?? '').split('\n').includes(actual), latestReport(h.db, 'brief')?.summary);
+    assert.deepEqual(edits, [], 'the short brief is never rewritten: how each decision went is in the details');
+    assert.ok(storedDetail(h).split('\n').includes(actual), `editable=${String(editable)}\n${storedDetail(h)}`);
   }
 });
 
@@ -624,7 +681,7 @@ test('LEON-NOTICE-11: a brief whose decisions went where it said is left alone, 
     db: h.db, redactor: h.deps.redactor, tz: TZ, now: () => BRIEF_NOW,
     send: async (text) => {
       h.sent.push(text);
-      if (text.includes('Decision waiting')) h.db.prepare("INSERT INTO events (ts, actor, kind, project, ticket, payload) VALUES (?, 'bullpen', 'done', 'kwant', 'KW-1', '{}')").run(new Date(BRIEF_NOW.getTime() - 1_000).toISOString());
+      if (text.includes('ship it?')) h.db.prepare("INSERT INTO events (ts, actor, kind, project, ticket, payload) VALUES (?, 'bullpen', 'done', 'kwant', 'KW-1', '{}')").run(new Date(BRIEF_NOW.getTime() - 1_000).toISOString());
       return [h.sent.length];
     },
     edit: async (_messageId: number, text: string) => { edits.push(text); },
@@ -784,7 +841,7 @@ test('the brief runner drops a Kevin block that Workbench reads as no longer blo
     blocker: undefined,
   });
   assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
-  assert.match(h.sent[0] ?? '', /^1 thing needs you:\n- bullpen: Pick a font is waiting/m);
+  assert.match(storedDetail(h), /^- bullpen: Pick a font is waiting/m);
   assert.doesNotMatch(h.sent[0] ?? '', /BULLPEN-8/);
 });
 
@@ -816,7 +873,7 @@ test('the runner reads each ticket from Workbench once, for both its title and w
   assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
   assert.equal(asked.filter((id) => id === 'BULLPEN-8').length, 1);
   assert.equal(new Set(asked).size, asked.length);
-  assert.match(h.sent[0] ?? '', /^- bullpen: Title of BULLPEN-8 is waiting for your input/m);
+  assert.match(storedDetail(h), /^- bullpen: Title of BULLPEN-8 is waiting for your input/m);
 });
 
 // ---- BULLPEN-169: the big picture, details only on request ----------------------------------------
@@ -836,13 +893,9 @@ test('BULLPEN-169: from a busy day, the brief and digest are a few sentences plu
   const hint = 'Reply "details" (or ask about any part) for more.';
   const cases: Array<[string, string, string[], number]> = [
     ['brief', brief, [
-      'Morning brief: 7 tickets finished since Mon 08:00, in bullpen, vivoot and overpour.',
-      "Trouble: 5 tickets stuck (mostly: waiting on Keg), 1 alert overnight and one of Bullpen's own deploys went wrong.",
-      '3 things need you:',
-      '- Approve the deploy of Done clears the park reason in keg-stamper; it has waited 4 h.',
-      ...actions,
-      '- Answer 1 ticket decision; it is sent below with buttons.',
-      hint,
+      'Yesterday: 7 tickets finished, mostly in bullpen, vivoot and overpour.',
+      "Problem: 5 tickets stuck (mostly: waiting on Keg), 1 alert overnight and one of Bullpen's own deploys went wrong.",
+      'Waiting for you: a deploy to approve, 1 other thing, and 1 question.',
     ], 5],
     ['digest', digest, [
       'Weekly digest: 7 tickets finished this week, in bullpen, vivoot and overpour.',
@@ -865,9 +918,9 @@ test('BULLPEN-169: from a busy day, the brief and digest are a few sentences plu
 
 test('BULLPEN-169: a quiet day or week is one line, plus only what Kevin must do', () => {
   const quiet: Array<[string, string]> = [
-    [buildBrief({ ...BASE, db: openDatabase(':memory:') }), 'Morning brief. Quiet day: nothing shipped, nothing broke.'],
+    [buildBrief({ ...BASE, db: openDatabase(':memory:') }), 'Yesterday: nothing finished.'],
     [buildDigest({ db: openDatabase(':memory:'), since: DIGEST_SINCE, now: BRIEF_NOW, tz: TZ, readings: [], overflowUsd: 0 }), 'Weekly digest. Quiet week: nothing shipped, nothing broke.'],
-    [buildBrief({ ...BASE, db: openDatabase(':memory:'), openQuestions: 1 }), 'Morning brief. Quiet day: nothing shipped, nothing broke.\n1 thing needs you:\n- Leon is waiting for your reply to a question.'],
+    [buildBrief({ ...BASE, db: openDatabase(':memory:'), openQuestions: 1 }), 'Yesterday: nothing finished.\nWaiting for you: 1 question.'],
   ];
   for (const [text, expected] of quiet) assert.equal(text, expected);
 });
@@ -889,12 +942,12 @@ test('BULLPEN-169: the full detail is stored with the sent summary and Leon answ
   assert.match(reply.detail, /^Done since Mon 08:00:\n- overpour: 5 tickets finished\.$/m);
 });
 
-test('LEON-LOG-5: the morning brief ends with one line about the log', async () => {
+test('LEON-LOG-5: the morning brief carries no log counter', async () => {
   const h = runnerHarness();
   const insert = h.db.prepare("INSERT INTO decision_queue (ts, kind, ref, text, send_state, tickets, decision_key, state) VALUES (?, ?, NULL, ?, '{}', '', '', ?)");
   insert.run(new Date(BRIEF_NOW.getTime() - HOUR_MS).toISOString(), 'exception', 'Deploy failed.', 'logged');
   insert.run(new Date(BRIEF_NOW.getTime() - 2 * HOUR_MS).toISOString(), 'job_report', 'Release is live.', 'logged');
   insert.run(new Date(BRIEF_NOW.getTime() - HOUR_MS).toISOString(), 'question', 'Ship it?', 'waiting');
   assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
-  assert.equal(h.sent[0]?.split('\n').at(-1), 'Log: 2 new since you last opened it, 2 in the last 7 days. Tap Log to read it.');
+  assert.doesNotMatch(h.sent[0] ?? '', /Log:|since you last opened/);
 });

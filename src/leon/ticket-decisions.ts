@@ -12,6 +12,7 @@ import type { Redactor } from '../store/redact.js';
 import type { Recommendation } from './recommended-option.js';
 import { isTypedByKevin } from './turn-context.js';
 import type { TurnOrigin } from './turn-context.js';
+import { isWithdrawnButton } from '../messaging/withdrawn-buttons.js';
 
 /**
  * BULLPEN-66: Kevin's Telegram answer to a Leon question about a blocked ticket unblocks it, in code.
@@ -487,6 +488,11 @@ export function answerFromTap(db: DatabaseSync, eventId: number, index: number, 
   return optionAnswer(ask, 'tap', option, index, ask.resolving.includes(index));
 }
 
+/** A question the queue clear withdrew takes no typed answer either, as its buttons take none. */
+function isWithdrawn(db: DatabaseSync, ask: TicketAsk): boolean {
+  return isWithdrawnButton(db, `${askNoticeRef(ask.eventId)}:0`);
+}
+
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -545,7 +551,7 @@ function askForTyped(db: DatabaseSync, asks: TicketAsk[], text: string): { ask: 
  * said to Kevin.
  */
 export function answerFromTyped(db: DatabaseSync, text: string, now: Date): TicketAnswer | undefined {
-  const found = askForTyped(db, openTicketAsks(db, now), text);
+  const found = askForTyped(db, openTicketAsks(db, now).filter((ask) => !isWithdrawn(db, ask)), text);
   if (found === undefined) return undefined;
   const { ask } = found;
   const reply = normalize(withoutTicket(text, ask.ticket));
@@ -555,6 +561,8 @@ export function answerFromTyped(db: DatabaseSync, text: string, now: Date): Tick
   const generic = APPROVAL_PATTERN.test(reply) || PLAIN_NO_PATTERN.test(reply);
   if (generic && !found.named) return undefined;
   const index = matchingOption(ask.options, withoutTicket(text, ask.ticket));
+  // A typed yes never acts against the recommendation, even when an option is itself "Yes".
+  if (APPROVAL_PATTERN.test(reply) && !yesAgrees(ask, index)) return undefined;
   if (index >= 0) return optionAnswer(ask, 'typed', ask.options[index] ?? reply, index, ask.resolving.includes(index));
   if (PLAIN_NO_PATTERN.test(reply)) return { ask, source: 'typed', answer: text.trim(), resolves: false };
   if (!generic || text.includes('?')) return undefined;
@@ -576,6 +584,18 @@ export interface KevinReply {
 }
 
 /**
+ * Whether a bare yes agrees with the recommendation: it must go ahead, and be what the yes picks (the option it
+ * matched, or the only one that resolves). No recommendation: a yes is read as before.
+ */
+function yesAgrees(ask: TicketAsk, matched: number): boolean {
+  if (ask.recommended === undefined) return true;
+  const { option } = ask.recommended;
+  const index = ask.options.indexOf(option);
+  if (!ask.resolving.includes(index) || ask.closing[index] !== undefined || closingStatus(option, ask.ticket) !== undefined) return false;
+  return matched >= 0 ? matched === index : ask.resolving.length === 1;
+}
+
+/**
  * BULLPEN-122: Kevin's own words in reply to question `eventId` (in a group topic). They answer it like an option would:
  * a reply that is exactly one of the options is that option; any other reply resolves the blocker only when it is a
  * plain approval, and never closes the ticket unless it is plainly a close option.
@@ -583,8 +603,11 @@ export interface KevinReply {
 export function answerFromReply(db: DatabaseSync, eventId: number, text: string, now: Date): TicketAnswer | undefined {
   const ask = storedTicketAsk(db, eventId);
   const words = text.trim();
-  if (ask === undefined || words === '' || !isOpen(db, ask, now)) return undefined;
+  if (ask === undefined || words === '' || !isOpen(db, ask, now) || isWithdrawn(db, ask)) return undefined;
   const index = matchingOption(ask.options, words);
+  // A yes that does not agree with the recommendation is saved, not acted on.
+  const against = APPROVAL_PATTERN.test(normalize(withoutTicket(words, ask.ticket))) && !yesAgrees(ask, index);
+  if (against) return optionAnswer(ask, 'typed', words, undefined, false);
   if (index >= 0) return optionAnswer(ask, 'typed', ask.options[index] ?? words, index, ask.resolving.includes(index));
   // BULLPEN-178: a plain close in Kevin's own words ("Skip it, close it") closes even though it reads hold-like.
   const clearYes = !words.includes('?') && APPROVAL_PATTERN.test(normalize(withoutTicket(words, ask.ticket)));

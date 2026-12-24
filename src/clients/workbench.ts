@@ -1,4 +1,6 @@
 import type { UsageRowPoster } from '../usage/usage-rows.js';
+import { kevinQuestionBody } from '../blockers/format.js';
+import type { KevinQuestion } from '../blockers/format.js';
 import { isRecord } from '../errors.js';
 import { sleep } from '../async.js';
 
@@ -820,6 +822,19 @@ export function createWorkbenchAskClient(opts: WorkbenchClientOptions): Workbenc
         if (error instanceof WorkbenchError && error.status === HTTP_CONFLICT) return 'refused';
         throw error;
       }
+    },
+  };
+}
+
+/** A question for Kevin, filed under the ticket's claim (Workbench POST /api/boardroom/questions). Off WorkbenchClient, like the ask client. */
+export interface WorkbenchQuestionClient {
+  fileQuestion(id: string, claimToken: string, question: KevinQuestion): Promise<void>;
+}
+
+export function createWorkbenchQuestionClient(opts: WorkbenchClientOptions): WorkbenchQuestionClient {
+  return {
+    async fileQuestion(id, claimToken, question) {
+      await workbenchRequest(opts, 'POST', '/api/boardroom/questions', kevinQuestionBody(id, question, claimToken));
     },
   };
 }

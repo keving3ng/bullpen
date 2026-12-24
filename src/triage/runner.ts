@@ -15,15 +15,18 @@ import { sweepCapabilities } from './capability-ledger.js';
 import type { CapabilityConfig } from './capability-ledger.js';
 import { hasCancelRequest } from './cancel-request.js';
 import type { TriageWorkbench } from './apply.js';
+import { withoutRecordedAnswers } from './recorded-answers.js';
+import type { TriageDecision } from './decision.js';
 import { validateDecision } from './decision.js';
-import { isStuck, kevinAnswersFor, recordRun, recordSkipped, recordTriaged, TRIAGE_ACTOR, triagedTicketIds } from './events.js';
+import { isStuck, kevinAnswersFor, recordRun, recordSkipped, recordTriaged, TRIAGE_ACTOR, triagedTicketIds, undecidedFingerprints } from './events.js';
 import type { TriagedTicket } from './events.js';
 import { buildTriagePrompt, KEVIN_ANSWER_LIMIT, TRIAGE_COMMENT_LIMIT } from './prompt.js';
 import { enforceProvenance } from './provenance.js';
 import type { RepoDoc, RepoDocsReader } from './repo-docs.js';
-import { gatherOpenTickets, oldestBatch, TRIAGE_BATCH_SIZE, triageCandidates } from './select.js';
+import { gatherOpenTickets, oldestBatch, ticketTextFingerprint, TRIAGE_BATCH_SIZE, triageCandidates } from './select.js';
 import type { ProjectListingFailure, ProjectTickets, TriageCandidate, TriageListing } from './select.js';
 import { errorMessage } from '../errors.js';
+import { hasExternalProvenance } from './provenance.js';
 
 /**
  * Tess's run (the `backlog-triage` job): the oldest unclaimed needs_spec tickets across every Workbench project (new Ready tickets
@@ -172,10 +175,24 @@ function isProtectedCandidate(deps: TriageRunDeps, candidate: TriageCandidate): 
  * ticket still waits for Kevin's approval to start. If either ever steers a protected project's dispatch, model or
  * prompt, drop it here first (docs/OPERATIONS.md).
  */
-function withoutTriageText<T extends ReturnType<typeof enforceProvenance>>(decision: T): T {
+function withoutTriageText(decision: TriageDecision): TriageDecision {
   if (decision.action === 'duplicate') return decision;
   const { readingList: _dropped, ...fields } = decision.fields;
-  return { ...decision, fields: { ...fields, acceptance: undefined, addDependsOn: [] } };
+  const cleaned: TriageDecision = { ...decision, fields: { ...fields, acceptance: undefined, addDependsOn: [] } };
+  if (cleaned.action !== 'ready') return cleaned;
+  if (cleaned.agentDecision === undefined) return { action: 'ready', fields: cleaned.fields };
+  // Tess's decision on an open point is triage text, which a protected ticket never gets. The open point waits
+  // undecided instead of its decision being dropped, and is looked at again only once the ticket's text changes.
+  return { action: 'blocked', fields: cleaned.fields, question: cleaned.agentDecision.question, options: [cleaned.agentDecision.option], provenance: false, toKevin: false, heldBack: cleaned.agentDecision };
+}
+
+/** A version conflict or outage here is logged and the run goes on; the next run holds the ticket. */
+async function holdUndecided(deps: TriageRunDeps, candidate: TriageCandidate): Promise<void> {
+  try {
+    await deps.workbench.updateTicket(candidate.ticket.id, candidate.ticket.version, { status: 'needs_spec' });
+  } catch (error) {
+    appendEvent(deps.db, deps.redactor, { actor: 'triage', kind: 'error', payload: { stage: 'triage_hold', ticket: candidate.ticket.id, message: error instanceof Error ? error.message : String(error) } });
+  }
 }
 
 async function triageOne(deps: TriageRunDeps, state: RunState, candidate: TriageCandidate): Promise<TicketResult> {
@@ -197,6 +214,8 @@ async function triageOne(deps: TriageRunDeps, state: RunState, candidate: Triage
   const validation = validateDecision(result.submitted, context);
   if (!validation.ok) {
     recordSkipped(deps.db, deps.redactor, ref(candidate), 'invalid_decision', validation.reason);
+    // Fail closed: a ready ticket Tess could not validly decide is held in needs-spec, never left dispatchable undecided.
+    if (candidate.ticket.status === 'ready') await holdUndecided(deps, candidate);
     return 'skipped';
   }
   const redact = (text: string): string => deps.redactor.redact(text);
@@ -215,7 +234,7 @@ async function triageOne(deps: TriageRunDeps, state: RunState, candidate: Triage
   }
   if (decision.action === 'duplicate') openTickets.delete(candidate.ticket.id.toUpperCase());
   if (!outcome.commented) logError(deps, 'triage_comment', 'the triage comment could not be posted', { ticket: candidate.ticket.id });
-  recordTriaged(deps.db, deps.redactor, ref(candidate), decision, { fields: outcome.fields, commented: outcome.commented, version: outcome.version });
+  recordTriaged(deps.db, deps.redactor, ref(candidate), decision, { fields: outcome.fields, commented: outcome.commented, version: outcome.version, textFingerprint: ticketTextFingerprint(candidate.ticket) });
   return 'triaged';
 }
 
@@ -272,11 +291,13 @@ export async function runTriage(deps: TriageRunDeps): Promise<TriageRunSummary> 
   const now = deps.now?.() ?? new Date();
   sweepGuarded(deps, gathered.projects, now);
   // Kevin's holds: Tess leaves a held ticket alone (it is neither triaged nor counted as stuck).
-  const candidates = triageCandidates(gathered.projects, triagedTicketIds(deps.db)).filter((candidate) => activeHold(deps.db, candidate.ticket.id, now) === undefined);
-  const workable = candidates.filter((candidate) => !isStuck(deps.db, candidate.ticket.id, candidate.ticket.version));
+  const candidates = triageCandidates(gathered.projects, triagedTicketIds(deps.db), undefined, undecidedFingerprints(deps.db)).filter((candidate) => activeHold(deps.db, candidate.ticket.id, now) === undefined);
+  const notStuck = candidates.filter((candidate) => !isStuck(deps.db, candidate.ticket.id, candidate.ticket.version));
+  const cutover = notStuck.length === 0 ? NO_CUTOVER : await deps.authCutover();
+  // A ready ticket whose answer from Kevin is already in its Workbench comments is not asked again (recorded-answers.ts).
+  const workable = await withoutRecordedAnswers(deps, notStuck, triagedTicketIds(deps.db), (candidate) => hasExternalProvenance(candidate.ticket, cutover));
   const batch = oldestBatch(workable, deps.batchSize ?? TRIAGE_BATCH_SIZE, new Set(deps.lowUrgencyProjects ?? []));
-  const start: TriageRunSummary = { triaged: 0, skipped: 0, stuck: candidates.length - workable.length, stopped: false };
-  const cutover = batch.length === 0 ? NO_CUTOVER : await deps.authCutover();
+  const start: TriageRunSummary = { triaged: 0, skipped: 0, stuck: candidates.length - notStuck.length, stopped: false };
   const summary = await triageBatch(deps, initialState(gathered.projects, cutover), batch, start);
   recordRun(deps.db, deps.redactor, summary);
   return summary;

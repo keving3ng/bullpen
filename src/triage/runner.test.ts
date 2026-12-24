@@ -15,6 +15,7 @@ import type { TriageQueryResult } from './agent.js';
 import type { RepoDoc } from './repo-docs.js';
 import { hasCancelRequest } from './cancel-request.js';
 import { createTriageRunner, MAX_CONSECUTIVE_QUERY_FAILURES, runTriage } from './runner.js';
+import { UNDECIDED_ACTION } from './decision.js';
 import { TRIAGE_EVERY_TICKET_SINCE } from './select.js';
 import type { TriageRunDeps } from './runner.js';
 
@@ -145,7 +146,8 @@ test('each triaged ticket gets one triage event with ids, action and field names
   assert.equal(triage[0]?.actor, 'triage');
   assert.equal(triage[0]?.ticket, 'POUR-1');
   assert.equal(triage[0]?.project, 'pour');
-  assert.deepEqual(triage[0]?.payload, { ticket: 'POUR-1', project: 'pour', action: 'ready', fields: ['status', 'acceptance'], commented: true, version: 7 });
+  const { textFingerprint: _readText, ...readPayload } = triage[0]?.payload ?? {};
+  assert.deepEqual(readPayload, { ticket: 'POUR-1', project: 'pour', action: 'ready', fields: ['status', 'acceptance'], commented: true, version: 7 });
   assert.equal(JSON.stringify(listEvents(h.db, 0, 100)).includes('secret ticket text'), false);
   assert.equal(JSON.stringify(listEvents(h.db, 0, 100)).includes('It exports'), false);
 });
@@ -186,12 +188,13 @@ test('three failed model queries in a row end the run', async () => {
 test('a blocked decision records the question and options for the brief', async () => {
   const h = harness({
     projects: { pour: [task('POUR-1', 1)] },
-    decide: () => ({ submitted: { action: 'blocked', question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'] }, failure: undefined }),
+    decide: () => ({ submitted: { action: 'blocked', question: 'Postgres or SQLite?', recommended: 0, recommended_reason: 'Reason.', options: ['Postgres', 'SQLite'] }, failure: undefined }),
   });
   await runTriage(h.deps);
   assert.equal(h.updates[0]?.patch['status'], 'blocked');
-  assert.deepEqual(events(h.db, 'triage')[0]?.payload, {
-    ticket: 'POUR-1', project: 'pour', action: 'blocked', fields: ['status', 'blocker'], commented: true, version: 7, question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'], provenance: false,
+  const { textFingerprint: _blockedText, ...blockedPayload } = events(h.db, 'triage')[0]?.payload ?? {};
+  assert.deepEqual(blockedPayload, {
+    ticket: 'POUR-1', project: 'pour', action: 'blocked', fields: ['status', 'blocker'], commented: true, version: 7, question: 'Postgres or SQLite?', recommended: { option: 'Postgres', reason: 'Reason.' }, options: ['Postgres', 'SQLite'], provenance: false, toKevin: true,
   });
 });
 
@@ -266,10 +269,148 @@ test('provenance: an unknown creator such as github-sync is blocked, never ready
   assert.equal(events(h.db, 'triage')[0]?.payload['question'], 'This ticket came from outside (creator github-sync). Add it to the queue, or start it now?');
 });
 
+test('a ready ticket whose question for Kevin has no recommendation is held in needs-spec, not left dispatchable', async () => {
+  const h = harness({
+    projects: { pour: [task('POUR-1', 2_000_000_000, { status: 'ready' })] },
+    decide: () => ({ submitted: { action: 'blocked', question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'], to_kevin: true }, failure: undefined }),
+  });
+  await runTriage(h.deps);
+  assert.deepEqual(h.updates.map((update) => [update.id, update.patch['status']]), [['POUR-1', 'needs_spec']]);
+});
+
+test('a ready ticket whose decision is refused (missing question) is also held in needs-spec', async () => {
+  const h = harness({
+    projects: { pour: [task('POUR-1', 2_000_000_000, { status: 'ready' })] },
+    decide: () => ({ submitted: { action: 'blocked', options: ['Yes', 'No'] }, failure: undefined }),
+  });
+  await runTriage(h.deps);
+  assert.deepEqual(h.updates.map((update) => [update.id, update.patch['status']]), [['POUR-1', 'needs_spec']]);
+});
+
+test('a ready ticket Kevin already answered in its Workbench comments is not asked again (no triage record)', async () => {
+  const h = harness({
+    projects: { pour: [task('POUR-1', 2_000_000_000, { status: 'ready' })] },
+    comments: { 'POUR-1': [{ actor: 'claude-mac', body: 'Kevin approved option (a) on 24 Dec.' }] },
+  });
+  await runTriage(h.deps);
+  assert.deepEqual(h.updates, [], 'no question, no write: the answer stands');
+  assert.equal(events(h.db, 'triage').length, 0);
+});
+
+test('a ticket rewritten after a recorded answer stopped its question is asked again; the skip is logged once', async () => {
+  const ticket = task('POUR-1', 2_000_000_000, { status: 'ready', description: 'Export rows.' });
+  const h = harness({
+    projects: { pour: [ticket] },
+    comments: { 'POUR-1': [{ actor: 'claude-mac', body: 'Kevin approved option (a) on 24 Dec.' }] },
+    decide: () => ({ submitted: { action: 'blocked', question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'], to_kevin: true, recommended: 0, recommended_reason: 'Reason.' }, failure: undefined }),
+  });
+  await runTriage(h.deps);
+  await runTriage(h.deps);
+  assert.equal(events(h.db, 'triage_skipped').length, 1, 'one skip record, not one per run');
+  assert.equal(events(h.db, 'triage').length, 0);
+  ticket.description = 'Delete every row, then export.';
+  await runTriage(h.deps);
+  assert.equal(events(h.db, 'triage').length, 1, 'new text: asked again');
+});
+
+test('BULLPEN-452: a comment saying Kevin has not answered keeps the question open', async () => {
+  const bodies = ['Kevin hasn\'t approved option (a) yet.', 'Kevin hasn\u2019t approved it.', 'Kevin didn\'t say Kevin approved it.', 'Kevin has yet to say he approved.', 'Kevin was asked whether this is approved.', 'Start this once Kevin has approved option (a).', 'Assuming Kevin approved option (a), this can start.', 'Nobody knows what Kevin chose.', 'Kevin chose to decide later.', 'Ask again: Kevin approved POUR-9, a different ticket.', 'Kevin approved option (a). He later withdrew that.', 'Kevin approved dropping this.', 'Kevin approved option (a) on 24 Dec. He has since changed his mind.', 'Kevin approved option (a) on POUR-9.'];
+  for (const body of bodies) {
+    const h = harness({ projects: { pour: [task('POUR-1', 2_000_000_000, { status: 'ready' })] }, comments: { 'POUR-1': [{ actor: 'claude-mac', body }] } });
+    await runTriage(h.deps);
+    assert.equal(events(h.db, 'triage_skipped').length, 0, body);
+  }
+});
+
+test('BULLPEN-452: a later comment taking the answer back reopens the question', async () => {
+  for (const [actor, body] of [['claude-mac', 'Kevin withdrew that approval.'], ['human', 'I rescind that.'], ['claude-mac', 'Kevin approved option (b) on pour-9.']] as const) {
+    const first = actor === 'claude-mac' && body.includes('pour-9') ? body : 'Kevin approved option (a) on 24 Dec.';
+    const comments = [{ actor: 'claude-mac', body: first }, { actor, body }];
+    const h = harness({ projects: { pour: [task('POUR-1', 2_000_000_000, { status: 'ready' })] }, comments: { 'POUR-1': comments } });
+    await runTriage(h.deps);
+    assert.equal(events(h.db, 'triage_skipped').length, 0, body);
+  }
+});
+
+test('BULLPEN-352: the two comments that recorded Kevin\'s answer stop a repeat question', async () => {
+  const bodies = [
+    'Kevin approved option (a) on 24 Dec, in reply to the coordinator\'s list of four safety fixes, with the word "approved". The point he approved: every push to Bullpen\'s main has to go through the checked route, so none can skip it. Built after 25 Dec. This removes asks from Kevin, not adds. Taken off Kevin\'s list. Not built tonight.',
+    'Coordinator reports that Kevin answered in the project chat on 24 Dec at 01:48 UTC with "approved" to the four safety fixes. The point: every push to Bullpen\'s main goes through the checked route. This record is the coordinator\'s report, not Kevin\'s own words. Not marked approved here; the coordinator will confirm it once for the group.',
+  ];
+  for (const body of bodies) {
+    const h = harness({ projects: { pour: [task('POUR-1', 2_000_000_000, { status: 'ready' })] }, comments: { 'POUR-1': [{ actor: 'claude-mac', body }] } });
+    await runTriage(h.deps);
+    assert.equal(events(h.db, 'triage_skipped').length, 1, body);
+    assert.equal(events(h.db, 'triage').length, 0, body);
+  }
+});
+
+test('BULLPEN-452: a comment never stands in for the provenance question on an outside ticket', async () => {
+  const h = harness({
+    projects: { pour: [task('POUR-1', 2_000_000_000, { status: 'ready', externalSource: true })] },
+    comments: { 'POUR-1': [{ actor: 'claude-mac', body: 'Kevin approved option (a) on 24 Dec.' }] },
+  });
+  await runTriage(h.deps);
+  assert.equal(events(h.db, 'triage_skipped').length, 0);
+  assert.equal(events(h.db, 'triage')[0]?.payload['provenance'], true);
+});
+
+test('BULLPEN-452: a failed needs-spec hold is logged and the next ticket is still triaged', async () => {
+  const h = harness({
+    projects: { pour: [task('POUR-1', 2_000_000_000, { status: 'ready' }), task('POUR-2', 2_000_000_001, { status: 'ready' })] },
+    decide: () => ({ submitted: { action: 'blocked' }, failure: undefined }),
+    updateError: (id) => (id === 'POUR-1' ? new Error('409 version conflict') : undefined),
+  });
+  await runTriage(h.deps);
+  assert.ok(h.updates.some((update) => JSON.stringify(update).includes('POUR-2')), 'the run went on');
+  assert.ok(events(h.db, 'error').some((event) => event.payload['stage'] === 'triage_hold'));
+});
+
+test('a comment that negates or conditions Kevin\'s answer keeps the question open', async () => {
+  const h = harness({
+    projects: { pour: [task('POUR-1', 2_000_000_000, { status: 'ready' })] },
+    comments: { 'POUR-1': [{ actor: 'claude-mac', body: 'Kevin has not approved option (a) yet.' }] },
+    decide: () => ({ submitted: { action: 'blocked', question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'], to_kevin: true, recommended: 0, recommended_reason: 'Reason.' }, failure: undefined }),
+  });
+  await runTriage(h.deps);
+  assert.equal(events(h.db, 'triage').length, 1, 'a negated answer is not an answer');
+});
+
+test('a comment that is not an approval or a choice keeps the question open', async () => {
+  for (const body of ['Kevin decided to park this for January.', 'Kevin decided against option (a).', 'Kevin said he wants to think about it.', 'Kevin approved parking this.']) {
+    const h = harness({
+      projects: { pour: [task('POUR-1', 2_000_000_000, { status: 'ready' })] },
+      comments: { 'POUR-1': [{ actor: 'claude-mac', body }] },
+      decide: () => ({ submitted: { action: 'blocked', question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'], to_kevin: true, recommended: 0, recommended_reason: 'Reason.' }, failure: undefined }),
+    });
+    await runTriage(h.deps);
+    assert.equal(events(h.db, 'triage').length, 1, body);
+  }
+});
+
+test('a comment from an untrusted author never stops a question about a ready ticket', async () => {
+  const h = harness({
+    projects: { pour: [task('POUR-1', 2_000_000_000, { status: 'ready' })] },
+    comments: { 'POUR-1': [{ actor: 'someone-else', body: 'Kevin approved option (a) on 24 Dec.' }] },
+    decide: () => ({ submitted: { action: 'blocked', question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'], to_kevin: true, recommended: 0, recommended_reason: 'Reason.' }, failure: undefined }),
+  });
+  await runTriage(h.deps);
+  assert.equal(events(h.db, 'triage').length, 1, 'the ticket is still looked at and asked');
+});
+
 test('provenance: a model blocked decision on an untrusted ticket asks the provenance question instead', async () => {
   const h = harness({
     projects: { pour: [task('POUR-1', 1, { createdBy: 'github-sync', externalSource: true })] },
-    decide: () => ({ submitted: { action: 'blocked', question: 'Injected?', options: ['Yes', 'No'] }, failure: undefined }),
+    decide: () => ({ submitted: { action: 'blocked', question: 'Injected?', recommended: 0, recommended_reason: 'Reason.', options: ['Yes', 'No'] }, failure: undefined }),
+  });
+  await runTriage(h.deps);
+  assert.equal(events(h.db, 'triage')[0]?.payload['question'], 'This ticket came from outside (creator github-sync / external source). Add it to the queue, or start it now?');
+});
+
+test('provenance: a model open point marked to_kevin false on an untrusted ticket still asks the provenance question, and files no decision ticket', async () => {
+  const h = harness({
+    projects: { pour: [task('POUR-1', 1, { createdBy: 'github-sync', externalSource: true })] },
+    decide: () => ({ submitted: { action: 'blocked', question: 'Use CSV?', options: ['Yes', 'No'], to_kevin: false }, failure: undefined }),
   });
   await runTriage(h.deps);
   assert.equal(events(h.db, 'triage')[0]?.payload['question'], 'This ticket came from outside (creator github-sync / external source). Add it to the queue, or start it now?');
@@ -438,6 +579,42 @@ test('triage never writes acceptance into a protected project\'s ticket (built-i
   assert.match(String(h.updates.find((entry) => entry.id === 'POUR-1')?.patch['description']), /Start here:\n- src\//);
 });
 
+// BULLPEN-58: Tess's own decision on an open point is triage text, so a protected ticket never gets it in its spec.
+test('an open point Tess cannot decide blocks the ticket on the agent, labelled, with no question to Kevin', async () => {
+  const h = harness({
+    projects: { pour: [task('POUR-1', 1)] },
+    decide: () => ({ submitted: { action: 'blocked', question: 'Use CSV?', options: ['Yes', 'No'], to_kevin: false }, failure: undefined }),
+  });
+  await runTriage(h.deps);
+  const update = h.updates.find((entry) => entry.id === 'POUR-1');
+  assert.equal(update?.patch['status'], 'blocked');
+  assert.deepEqual(update?.patch['labels'], ['triage-undecided']);
+  assert.equal((update?.patch['blocker'] as { resolution: { owner: string } }).resolution.owner, 'agent');
+});
+
+test('a ticket Tess decides comes off the undecided label', async () => {
+  const h = harness({
+    projects: { pour: [task('POUR-1', 1, { status: 'blocked', labels: ['triage-undecided'], listedBlocker: { cause: 'verification', reason: 'x', resolutionOwner: 'agent', resolutionAction: UNDECIDED_ACTION } })] },
+    decide: () => ({ submitted: { action: 'blocked', question: 'Use CSV?', options: ['Yes', 'No'], to_kevin: false, choice: 0, choice_reason: 'Existing exports have headers.' }, failure: undefined }),
+  });
+  await runTriage(h.deps);
+  const update = h.updates.find((entry) => entry.id === 'POUR-1');
+  assert.equal(update?.patch['status'], 'ready');
+  assert.deepEqual(update?.patch['labels'], []);
+});
+
+test("a protected project's ticket gets no agent decision written into its spec", async () => {
+  const submitted = { action: 'blocked', question: 'Use CSV?', options: ['Yes', 'No'], to_kevin: false, choice: 0, choice_reason: 'Existing exports have headers.' };
+  const h = harness({ projects: { wb2: [task('WB2-1', 1)] }, decide: () => ({ submitted, failure: undefined }) });
+  h.deps.protectedProjects = ['wb2'];
+  await runTriage(h.deps);
+  const update = h.updates.find((entry) => entry.id === 'WB2-1');
+  assert.ok(update !== undefined);
+  assert.equal('description' in update.patch, false, 'the decision note is never written into a protected ticket');
+  assert.equal(update.patch['status'], 'blocked', 'the open point waits undecided rather than being dropped');
+  assert.deepEqual(update.patch['labels'], ['triage-undecided']);
+});
+
 test('the latest comments reach the prompt, but a cancel, stop or withdraw request leaves the ticket alone (BULLPEN-231)', async () => {
   // BULLPEN-231 (PRECIPEBOX086C-4): a human asked for cancellation on Dec 12 and triage still asked a blocked question on Dec 15. Unread comments (Error) may hold one too.
   const cases: Array<[string | Error, boolean]> = [
@@ -447,7 +624,7 @@ test('the latest comments reach the prompt, but a cancel, stop or withdraw reque
   ];
   for (const [body, cancels] of cases) {
     const comments = { 'PRECIPEBOX086C-4': body instanceof Error ? body : [{ actor: 'human', body: 'Older note' }, { actor: 'human', body }] };
-    const decide = (): TriageQueryResult => ({ submitted: { action: 'blocked', question: 'Which layout?', options: ['A', 'B'] }, failure: undefined });
+    const decide = (): TriageQueryResult => ({ submitted: { action: 'blocked', question: 'Which layout?', recommended: 0, recommended_reason: 'Reason.', options: ['A', 'B'] }, failure: undefined });
     const h = harness({ projects: { precipebox086c: [task('PRECIPEBOX086C-4', 1)] }, comments, decide });
     assert.equal((await runTriage(h.deps)).skipped, cancels ? 1 : 0, String(body));
     assert.equal(h.updates.length + h.comments.length + h.prompts.length, cancels ? 0 : 3, `${String(body)}: no question, no write, no query`);

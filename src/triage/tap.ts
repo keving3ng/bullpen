@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { WorkbenchError } from '../clients/workbench.js';
+import { isWithdrawnButton } from '../messaging/withdrawn-buttons.js';
 import type { TicketState, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import type { Notifier } from '../messaging/notifier.js';
 import type { TriageTap } from '../messaging/triage-buttons.js';
@@ -64,7 +65,7 @@ function isAnswered(db: DatabaseSync, eventId: number): boolean {
   return row !== undefined;
 }
 
-function saidNotNow(db: DatabaseSync, eventId: number): boolean {
+export function saidNotNow(db: DatabaseSync, eventId: number): boolean {
   const row = db.prepare("SELECT 1 AS hit FROM events WHERE kind = 'triage_answer' AND json_extract(payload, '$.triageEventId') = ? AND json_extract(payload, '$.result') = 'not_now'").get(eventId);
   return row !== undefined;
 }
@@ -77,7 +78,7 @@ function isSuperseded(db: DatabaseSync, eventId: number, ticket: string): boolea
 
 /** BULLPEN-421: a Tess question Kevin can still answer: not answered (a "Not now" keeps it open) and not superseded. */
 export function isOpenTriageQuestion(db: DatabaseSync, question: Pick<BlockedQuestion, 'eventId' | 'ticket'>): boolean {
-  return !isAnswered(db, question.eventId) && !isSuperseded(db, question.eventId, question.ticket);
+  return !isWithdrawnButton(db, `triage:${question.eventId}:0`) && !isAnswered(db, question.eventId) && !isSuperseded(db, question.eventId, question.ticket);
 }
 
 function answerOf(db: DatabaseSync, tap: TriageTap, via: string): Answer | undefined {
@@ -193,6 +194,8 @@ async function applyToBlockedTicket(deps: TriageTapDeps, answer: Answer): Promis
 }
 
 async function answerTap(deps: TriageTapDeps, tap: TriageTap, via: string = VIA_TAP): Promise<TapReply | undefined> {
+  // A button on a question the queue clear withdrew does nothing.
+  if (isWithdrawnButton(deps.db, `triage:${tap.eventId}:${tap.optionIndex}`)) return undefined;
   const answer = answerOf(deps.db, tap, via);
   if (answer === undefined) return undefined;
   try {

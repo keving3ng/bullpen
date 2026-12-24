@@ -95,6 +95,16 @@ test('a dependency-blocked ticket goes Ready once its dependency is done', async
   assert.equal(listEvents(h.db, 0, 1000).filter((event) => event.kind === 'ticket_decision').length, 2);
 });
 
+test('a run Kevin stopped stays stopped: its user_input blocker is never swept, even when a task it names is done', async () => {
+  const stopped: TicketBlocker = { cause: 'user_input', reason: 'Run stopped: Kevin asked to stop', resolutionOwner: 'user', resolutionTaskId: 'BULLPEN-62' };
+  const h = harness({
+    'BULLPEN-62': { status: 'done' },
+    'BULLPEN-70': { status: 'blocked', blocker: stopped },
+  });
+  assert.deepEqual(await h.run(), []);
+  assert.deepEqual(h.updates, []);
+});
+
 test('nothing moves while the dependency is open, another dependency is open, or a guard refuses; BULLPEN-258: nor while merged work waits for its release', async () => {
   const h = harness({
     'BULLPEN-62': { status: 'in_progress' },

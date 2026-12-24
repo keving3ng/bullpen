@@ -4,6 +4,7 @@ import type { AuthCutover } from '../creator-auth.js';
 import { flattenDirectiveText } from '../directive-notice.js';
 import { OUTSIDE_START_OPTIONS } from '../outside-answers.js';
 import type { TriageDecision } from './decision.js';
+import { NOT_NOW_OPTION } from '../outside-answers.js';
 
 /**
  * Provenance rule for triage. A Ready ticket is dispatchable under directive #0, so a ticket whose content
@@ -100,5 +101,6 @@ export function enforceProvenance(ticket: WorkbenchTicket, decision: TriageDecis
     question: provenanceQuestion(ticket, cutover),
     options: [...PROVENANCE_OPTIONS],
     provenance: true,
+    recommended: { option: NOT_NOW_OPTION, reason: 'Changes nothing: the ticket stays as it is until you choose.' },
   };
 }

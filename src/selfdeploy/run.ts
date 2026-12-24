@@ -6,6 +6,8 @@ import type { PollSettings, SelfDeployOutcome } from './await-outcome.js';
 import { COMMIT_SHA_PATTERN, lastSucceededCommit, listRecentSelfDeploys, liveReleaseCommit, refusalReason, submitSelfDeploy } from './submit.js';
 import type { KegConnection, SelfDeployAccepted, SelfDeploySubmission } from './submit.js';
 import type { KegReview } from './reviewer.js';
+import { releaseReviewOf } from './review-record.js';
+import type { ReleaseReview } from './review-record.js';
 import { riskCategories } from './risk.js';
 import { notesSummary, notesTitle, parseReleasePlain, RELEASE_PLAIN_ENV, writeReleaseNotes } from './plain-notes.js';
 import type { ReleaseNotes, ReleaseTicketInput } from './plain-notes.js';
@@ -424,13 +426,13 @@ async function diffStatOrUndefined(git: GitRunner, base: string): Promise<DiffSt
  * Keg's deploy replaces the container this script runs in, so the supervisor may finish the run.
  * A failed write is reported but does not stop the wait: Keg already has the self-deploy.
  */
-async function recordSelfDeploy(deps: SelfDeployDeps, settings: RunSettings, accepted: SelfDeployAccepted, commitSha: string, review: { diff: DiffStat | undefined; reviewedFiles: string[] }, notes: ReleaseNotes | undefined): Promise<void> {
+async function recordSelfDeploy(deps: SelfDeployDeps, settings: RunSettings, accepted: SelfDeployAccepted, commitSha: string, review: { diff: DiffStat | undefined; reviewedFiles: string[]; summary: ReleaseReview }, notes: ReleaseNotes | undefined): Promise<void> {
   if (settings.recordFile === undefined) {
     deps.print('self-deploy: BULLPEN_SELF_DEPLOY_FILE is not set; not recording the self_deploy_id');
     return;
   }
-  const { diff, reviewedFiles } = review;
-  const record = { self_deploy_id: accepted.self_deploy_id, ticket: settings.ticket.id, commit_sha: commitSha, ...(diff === undefined ? {} : { diff }), reviewed_files: reviewedFiles, ...(notes === undefined ? {} : { notes }) };
+  const { diff, reviewedFiles, summary } = review;
+  const record = { self_deploy_id: accepted.self_deploy_id, ticket: settings.ticket.id, commit_sha: commitSha, ...(diff === undefined ? {} : { diff }), reviewed_files: reviewedFiles, review: summary, ...(notes === undefined ? {} : { notes }) };
   try {
     await deps.writeTextFile(settings.recordFile, `${JSON.stringify(record)}\n`);
   } catch (error) {
@@ -496,7 +498,8 @@ async function deploy(deps: SelfDeployDeps): Promise<void> {
   const submission = { commitSha, workbenchTaskId: settings.ticket.id, title, review, ...(notes === undefined ? {} : { notes }), attempt };
   const accepted = await submitOrRefuse(connection, submission, deps.fetch);
   deps.print(JSON.stringify(accepted));
-  await recordSelfDeploy(deps, settings, accepted, commitSha, { diff: diffStat, reviewedFiles: verdict.reviewedFiles ?? [] }, notes);
+  const summary = releaseReviewOf(verdict, riskCategories(diff).map(({ category }) => category));
+  await recordSelfDeploy(deps, settings, accepted, commitSha, { diff: diffStat, reviewedFiles: verdict.reviewedFiles ?? [], summary }, notes);
   const poll = pollSettingsFrom(deps);
   const outcome = await awaitSelfDeployOutcome(connection, accepted.self_deploy_id, accepted.state, deps.fetch, poll);
   reportOutcome(deps, accepted.self_deploy_id, outcome, poll.timeoutMs);

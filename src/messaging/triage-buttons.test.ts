@@ -4,9 +4,9 @@ import { MAX_CALLBACK_DATA_BYTES } from '../telegram.js';
 import { parseTriageTap, triageButtons } from './triage-buttons.js';
 
 test('one button per option, labelled with the ticket id, data naming the triage event and option', () => {
-  const buttons = triageButtons({ eventId: 123456789012, ticket: 'POUR-9', question: 'q', options: ['Work it', 'Cancel it'], provenance: true, version: 3 });
+  const buttons = triageButtons({ eventId: 123456789012, ticket: 'POUR-9', question: 'q', options: ['Work it', 'Cancel it'], provenance: true, version: 3, recommended: { option: 'Work it', reason: 'r' } });
   assert.deepEqual(buttons, [
-    { label: 'POUR-9: Work it', data: 'triage:123456789012:0' },
+    { label: 'POUR-9: Work it (recommended)', data: 'triage:123456789012:0' },
     { label: 'POUR-9: Cancel it', data: 'triage:123456789012:1' },
   ]);
   for (const button of buttons) assert.ok(Buffer.byteLength(button.data) < MAX_CALLBACK_DATA_BYTES);

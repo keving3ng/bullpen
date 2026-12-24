@@ -27,7 +27,7 @@ import { createKegClient, createKegMinterClient, createKegRequester } from './cl
 import { createKegTicketStartsClient } from './clients/keg-ticket-starts.js';
 import { createGitHubPullOpener, createGitHubPullReader, githubDeploymentProblem, githubUiSmokeProof, repoSlugOf } from './clients/github-pulls.js';
 import { recordingOwnVersions } from './store/ticket-versions.js';
-import { createWorkbenchAskClient, createWorkbenchAuditWriter, createWorkbenchAuthInfoReader, createWorkbenchClient, createWorkbenchHistoryReader, createWorkbenchRunReporter, createWorkbenchUsageRowPoster, WorkbenchError } from './clients/workbench.js';
+import { createWorkbenchAskClient, createWorkbenchQuestionClient, createWorkbenchAuditWriter, createWorkbenchAuthInfoReader, createWorkbenchClient, createWorkbenchHistoryReader, createWorkbenchRunReporter, createWorkbenchUsageRowPoster, WorkbenchError } from './clients/workbench.js';
 import { createAuthCutoverSource, sqliteAuthCutoverStore } from './creator-auth.js';
 import { loadWorkbenchToken } from './workbench-token.js';
 import { HistorySource } from './history/source.js';
@@ -122,6 +122,8 @@ import type { UsageRowSink } from './usage/usage-rows.js';
 import type { ModelWorkload } from './usage/model-calls.js';
 import { perTurnTotals } from './usage/turn-cost.js';
 import { buttonTapText, parseAskTap, recordAskTap } from './messaging/ask-buttons.js';
+import { clearQueueOnce } from './messaging/decision-queue.js';
+import { SETTLED_QUEUE_TICKETS } from './messaging/queue-settled.js';
 import { approveTapReply, createBoardroomAskRunner, loadApproveToken } from './messaging/boardroom-asks.js';
 import { runtimeDigestLine } from './runtime-parts.js';
 import { grantOverrideOnTap } from './usage/override-offers.js';
@@ -352,6 +354,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   syncBlogJob(db, config.blogSchedule);
   syncShadowJudgeJob(db, isShadowOn(config.shadow));
   const redactor = new Redactor();
+  // Coordinator, 24 Dec 2026: the one-time queue clear. It runs once, at the first start after this release; later starts find its event and do nothing.
+  clearQueueOnce({ db, redactor, now: () => new Date() }, SETTLED_QUEUE_TICKETS);
   logLayoutProblems(db, redactor, layoutProblems);
   const transcriptsDir = transcriptsDirFor(config.dataDir);
   prepareTranscripts(db, redactor, transcriptsDir);
@@ -528,6 +532,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   const credentialProbe = createCredentialProbe({ db, redactor, check: (token) => probeGithubToken(deps.fetch, token), getSecret, projects: () => config.projects, now: () => new Date() });
   const supervisor = new Supervisor({
     liveCheck,
+    questions: createWorkbenchQuestionClient({ baseUrl: config.workbenchUrl, agent: 'bullpen', fetch: deps.fetch, token: workbenchToken }),
     // BULLPEN-122: a blocked design ticket's screenshots and question go to the project's topic.
     askWithImages: (question) => askWithImages({
       db,

@@ -434,6 +434,7 @@ CREATE TABLE IF NOT EXISTS self_releases (
   ended_at TEXT,
   notes TEXT,
   reviewed_files TEXT,
+  review TEXT,
   findings TEXT
 );
 -- BULLPEN-260: the kgeng.dev/world feed's publication state, so a pending update, its back-off and an outage survive a restart.
@@ -650,6 +651,8 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   // BULLPEN-208: the release's plain notes (JSON {changes, together}) as sent to Keg, for the approval and live notices.
   { table: 'self_releases', column: 'notes', definition: 'TEXT' },
   { table: 'self_releases', column: 'reviewed_files', definition: 'TEXT' },
+  // BULLPEN-452: the release reviewer's verdict and reason (JSON {clean, reason}), for the approval notice.
+  { table: 'self_releases', column: 'review', definition: 'TEXT' },
   // BULLPEN-236: the blocking findings of a release the reviewer refused (JSON list of severity, ticket, text).
   { table: 'self_releases', column: 'findings', definition: 'TEXT' },
   // BULLPEN-201 (decision 6): a held-out release candidate's branch and the main commits it carries (JSON list).

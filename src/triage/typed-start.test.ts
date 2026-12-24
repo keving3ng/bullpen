@@ -6,7 +6,6 @@ import type { TurnOrigin } from '../leon/turn-context.js';
 import { createNotifier } from '../messaging/notifier.js';
 import type { Notifier } from '../messaging/notifier.js';
 import { parseTriageTap, triageButtons, triageNoticeRef } from '../messaging/triage-buttons.js';
-import { tessAsksLine } from '../messaging/triage-lines.js';
 import { createOwnerMessageRouter } from '../owner-router.js';
 import { NO_CUTOVER } from '../creator-auth.js';
 import { openDatabase } from '../store/db.js';
@@ -16,6 +15,8 @@ import { recordTriaged, storedBlockedQuestion } from './events.js';
 import { enforceProvenance } from './provenance.js';
 import { createTriageTapHandler } from './tap.js';
 import { createTypedStartHandler } from './typed-start.js';
+import { singleQuestion } from '../messaging/kevin-format.js';
+import { recordWithdrawnButton } from '../messaging/withdrawn-buttons.js';
 
 const NOW = new Date('2026-12-24T17:00:00Z');
 const CUTOVER = NO_CUTOVER;
@@ -71,22 +72,26 @@ function world(): World {
 }
 
 /** Tess blocks a ticket from outside with the provenance question and returns its buttons' data. */
-function triageOutside(w: World, id: string): string[] {
+function triageOutside(w: World, id: string, recommend: 'none' | 'Not now' = 'none'): string[] {
   const decision = enforceProvenance(outsideTicket(id), { action: 'ready', fields: { acceptance: undefined, workType: undefined, addDependsOn: [] } }, CUTOVER);
-  recordTriaged(w.db, new Redactor(), { projectId: 'pour', ticketId: id, version: 8 }, decision, { fields: ['status', 'blocker'], commented: true, version: 9 });
+  recordTriaged(w.db, new Redactor(), { projectId: 'pour', ticketId: id, version: 8 }, decision, { fields: ['status', 'blocker'], commented: true, version: 9, textFingerprint: 'fp' });
   const row = w.db.prepare("SELECT id FROM events WHERE kind = 'triage' AND ticket = ? ORDER BY id DESC LIMIT 1").get(id);
+  // 'none' is a question stored before recommendations existed: the only kind a typed yes can still start.
+  if (recommend === 'none') w.db.prepare("UPDATE events SET payload = json_remove(payload, '$.recommended') WHERE id = ?").run(Number(row?.['id']));
   const question = storedBlockedQuestion(w.db, Number(row?.['id']));
   assert.ok(question);
   return triageButtons(question).map((button) => button.data);
 }
 
 /** The brief sends Tess's question to Kevin's chat exactly as sendTriageQuestions does. */
-async function showQuestion(w: World, id: string): Promise<string[]> {
-  const data = triageOutside(w, id);
+async function showQuestion(w: World, id: string, recommend: 'none' | 'Not now' = 'none'): Promise<string[]> {
+  const data = triageOutside(w, id, recommend);
   const row = w.db.prepare("SELECT id FROM events WHERE kind = 'triage' AND ticket = ? ORDER BY id DESC LIMIT 1").get(id);
   const question = storedBlockedQuestion(w.db, Number(row?.['id']));
   assert.ok(question);
-  await w.notifier.notify({ kind: 'approval_request', text: tessAsksLine(question), ref: triageNoticeRef(question.eventId), buttons: triageButtons(question), tickets: [{ id }] });
+  const { recommended } = question;
+  const text = recommended === undefined ? question.question : singleQuestion({ question: question.question, option: recommended.option, reason: recommended.reason });
+  await w.notifier.notify({ kind: 'question', text, ref: triageNoticeRef(question.eventId), buttons: triageButtons(question), tickets: [{ id }] });
   return data;
 }
 
@@ -106,6 +111,30 @@ test('BULLPEN-421: a typed yes to the one start question on screen starts that t
   }
   assert.equal(outcomes[0], outcomes[1], 'Kevin gets the same replies');
   assert.match(outcomes[1] ?? '', /POUR-4: Start now\. Moved to Ready and approved; starting it now/);
+});
+
+test('BULLPEN-452: a named yes starts nothing once Kevin said Not now, Leon asked again, or the question was withdrawn', async () => {
+  const cases: Array<[string, (w: World, buttons: string[]) => Promise<void>]> = [
+    ['Not now tapped', async (w, buttons) => { await w.tap(buttons[2] ?? ''); }],
+    ['Leon asked again', async (w) => { w.db.prepare("INSERT INTO events (ts, actor, kind, ticket, payload) VALUES (?, 'leon', 'ask', 'POUR-4', '{}')").run(new Date().toISOString()); }],
+    ['withdrawn', async (w, buttons) => { recordWithdrawnButton(w.db, new Redactor(), buttons[0] ?? ''); }],
+  ];
+  for (const [name, arrange] of cases) {
+    const w = world();
+    await arrange(w, await showQuestion(w, 'POUR-4'));
+    await w.route({ text: 'yes POUR-4', messageId: 70 });
+    assert.deepEqual(w.started, [], name);
+  }
+});
+
+test('BULLPEN-452: a typed yes never starts a ticket the question recommends against starting', async () => {
+  for (const text of ['yes', 'yes POUR-4']) {
+    const w = world();
+    await showQuestion(w, 'POUR-4', 'Not now');
+    await w.route({ text, messageId: 70 });
+    assert.deepEqual([w.updates, w.started, w.leonTurns], [[], [], []], text);
+    assert.match(w.sent.at(-1) ?? '', /tap a button on the one you mean \(POUR-4\)/, text);
+  }
 });
 
 test('BULLPEN-421: a yes that answers no single start question is never applied; one on a Tess question gets one line pointing to the buttons', async () => {

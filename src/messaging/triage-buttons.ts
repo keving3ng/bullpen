@@ -1,6 +1,7 @@
 import type { BlockedQuestion } from '../triage/events.js';
 import { flattenDirectiveText } from '../directive-notice.js';
 import type { NoticeButton } from './notifier.js';
+import { RECOMMENDED_MARK } from '../triage/recommendation.js';
 
 /**
  * Tap-to-answer buttons for Tess's blocked questions. Only code builds them: callback_data names the stored
@@ -24,7 +25,7 @@ export function triageNoticeRef(eventId: number): string {
 
 export function triageButtons(question: BlockedQuestion): NoticeButton[] {
   return question.options.map((option, index) => ({
-    label: flattenDirectiveText(`${question.ticket}: ${option}`, MAX_BUTTON_LABEL_CHARS),
+    label: flattenDirectiveText(`${question.ticket}: ${option}${option === question.recommended?.option ? RECOMMENDED_MARK : ''}`, MAX_BUTTON_LABEL_CHARS),
     data: `${TRIAGE_TAP_PREFIX}:${question.eventId}:${index}`,
   }));
 }

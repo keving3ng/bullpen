@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { RunActivity } from '../coordinator/supervisor.js';
 import type { RunProgress } from '../coordinator/resource-guard.js';
+import { capReleasedSince, lastCap } from './cap.js';
 import { HEALING_KIND } from './healer.js';
 import type { Condition, Finding, Fix, FixResult } from './healer.js';
 
@@ -544,14 +545,60 @@ export function repeatFailureCondition(deps: RepeatFailureConditionDeps): Condit
       for (const [ticket, runs] of byTicket) {
         if (active.has(ticket)) continue;
         const blockedAt = lastBlockAt(ticket);
-        const recent = runs.filter((run) => blockedAt === undefined || run.ended_at > blockedAt).slice(0, deps.failures);
-        if (recent.length < deps.failures || !recent.every((run) => FAILURE_OUTCOMES.includes(run.outcome))) continue;
+        // A released cap allows exactly one attempt: one failure blocks again, the cap is not reset.
+        const need = blockedAt !== undefined && capReleasedSince(deps.db, ticket, blockedAt) ? 1 : deps.failures;
+        const recent = runs.filter((run) => blockedAt === undefined || run.ended_at > blockedAt).slice(0, need);
+        if (recent.length < need || !recent.every((run) => FAILURE_OUTCOMES.includes(run.outcome))) continue;
         const signatures = new Set(recent.map((run) => failureSignature(run.outcome, reasonOf(run.id))));
         if (signatures.size !== 1) continue;
         const [signature] = [...signatures];
         const project = recent[0]?.project;
         if (project === undefined) continue;
         findings.push({ key: ticket, project, ticket, summary: `${ticket} failed ${recent.length} times in a row the same way (${signature ?? ''})` });
+      }
+      return findings;
+    },
+  };
+}
+
+export interface CappedTicket {
+  project: string;
+  ticket: string;
+  /** The fingerprint of the ticket's text now (cap.ts capFingerprint). */
+  fingerprint: string;
+}
+
+export interface CapReleaseConditionDeps {
+  db: DatabaseSync;
+  /** Capped tickets still blocked with the cap label, read from Workbench now. */
+  cappedTickets(): Promise<CappedTicket[]>;
+  /** Removes the cap label: the ticket's text changed, so it gets one new attempt. Returns the detail for the event. */
+  release(ticket: string): Promise<string>;
+}
+
+/**
+ * A capped ticket whose text changed since it was capped gets one new attempt: the cap label is removed (Workbench's
+ * hold_cleared condition is then met, and the ticket returns to Ready at its next check). Released once per cap.
+ */
+export function capReleaseCondition(deps: CapReleaseConditionDeps): Condition {
+  return {
+    id: 'cap_release',
+    cooldownMs: 0,
+    fixes: [{
+      name: 'release_cap',
+      async apply(finding) {
+        if (finding.ticket === undefined) return { ok: false, detail: 'no ticket' };
+        return { ok: true, detail: await deps.release(finding.ticket) };
+      },
+    }],
+    giveUpAdvice: 'Check the capped ticket in Workbench: Bullpen could not remove its cap label.',
+    async detect() {
+      const findings: Finding[] = [];
+      for (const capped of await deps.cappedTickets()) {
+        const last = lastCap(deps.db, capped.ticket);
+        if (last === undefined || last.fingerprint === capped.fingerprint) continue;
+        if (capReleasedSince(deps.db, capped.ticket, last.ts)) continue;
+        findings.push({ key: capped.ticket, summary: `${capped.ticket}: its text changed since it was capped`, project: capped.project, ticket: capped.ticket });
       }
       return findings;
     },

@@ -3,6 +3,8 @@ import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import type { ChangedField } from './apply.js';
 import type { TriageAction, TriageDecision } from './decision.js';
+import { isRecommendation } from './recommendation.js';
+import type { Recommendation } from './recommendation.js';
 
 /**
  * Tess's event log: one `triage` event per triaged ticket (ids, action and the names of the fields changed;
@@ -49,6 +51,8 @@ export interface BlockedQuestion {
   provenance: boolean;
   /** The ticket version right after triage blocked it; undefined for events written before versions were stored. */
   version: number | undefined;
+  /** The option Tess recommends and why; options has it first. Undefined only for a question stored before recommendations. */
+  recommended: Recommendation | undefined;
 }
 
 /** One of Kevin's answers as Bullpen recorded it on his tap (a `triage_answer` event). */
@@ -76,7 +80,7 @@ export interface TriageRunRecord {
 
 function decisionDetail(decision: TriageDecision): Record<string, unknown> {
   if (decision.action === 'duplicate') return { duplicateOf: decision.duplicateOf };
-  if (decision.action === 'blocked') return { question: decision.question, options: decision.options, provenance: decision.provenance };
+  if (decision.action === 'blocked') return { question: decision.question, options: decision.options, provenance: decision.provenance, toKevin: decision.toKevin, recommended: decision.recommended };
   return {};
 }
 
@@ -85,6 +89,8 @@ export interface TriageWrite {
   fields: ChangedField[];
   commented: boolean;
   version: number;
+  /** The ticket's text as Tess read it (ticketTextFingerprint), recorded for an open point it could not decide. */
+  textFingerprint: string;
 }
 
 /** For a blocked ticket, `version` is the version Kevin's answer is bound to: a later edit voids the question. */
@@ -96,7 +102,7 @@ export function recordTriaged(db: DatabaseSync, redactor: Redactor, ticket: Tria
     ticket: ticket.ticketId,
     payload: {
       ticket: ticket.ticketId, project: ticket.projectId, action: decision.action, fields: write.fields, commented: write.commented,
-      version: write.version, ...decisionDetail(decision),
+      version: write.version, textFingerprint: write.textFingerprint, ...decisionDetail(decision),
     },
   });
 }
@@ -162,6 +168,24 @@ export function refuseUntriagedTicket(db: DatabaseSync, ticket: TriageWaitTicket
 }
 
 /** BULLPEN-232: upper-case ids of every ticket triage ever decided on (a `triage` event); a Ready one is not triaged again. */
+/**
+ * The ticket text Tess last read for each ticket whose latest triage decision was an open point it could not decide
+ * (upper-case ids). A ticket whose text has changed is looked at again.
+ */
+export function undecidedFingerprints(db: DatabaseSync): Map<string, string> {
+  const rows = db.prepare("SELECT ticket, payload FROM events WHERE kind = 'triage' AND ticket IS NOT NULL ORDER BY id").all();
+  const latest = new Map<string, string>();
+  for (const row of rows) {
+    const payload = payloadOf(row);
+    const ticket = String(row['ticket']).toUpperCase();
+    const fingerprint = payload['textFingerprint'];
+    const undecided = payload['action'] === 'blocked' && payload['toKevin'] === false && typeof fingerprint === 'string';
+    if (undecided) latest.set(ticket, fingerprint);
+    else latest.delete(ticket);
+  }
+  return latest;
+}
+
 export function triagedTicketIds(db: DatabaseSync): Set<string> {
   const rows = db.prepare("SELECT DISTINCT ticket FROM events WHERE kind = 'triage' AND ticket IS NOT NULL").all();
   return new Set(rows.map((row) => String(row['ticket']).toUpperCase()));
@@ -198,11 +222,12 @@ export function triageTotalsSince(db: DatabaseSync, since: Date, now: Date): Tri
 
 function blockedQuestionOf(id: number, ticket: string, payload: Record<string, unknown>): BlockedQuestion | undefined {
   const options = payload['options'];
-  if (payload['action'] !== 'blocked' || !Array.isArray(options)) return undefined;
+  // A question the agent decides (toKevin false) is never a question to Kevin.
+  if (payload['action'] !== 'blocked' || !Array.isArray(options) || payload['toKevin'] === false) return undefined;
   const version = payload['version'];
   return {
     eventId: id, ticket, question: stringOf(payload['question']), options: options.map(String), provenance: payload['provenance'] === true,
-    version: typeof version === 'number' ? version : undefined,
+    version: typeof version === 'number' ? version : undefined, recommended: isRecommendation(payload['recommended']) ? payload['recommended'] : undefined,
   };
 }
 

@@ -58,7 +58,7 @@ function fakeWorkbench(calls: Calls, db: DatabaseSync, options: FakeOptions = {}
 function blockedEvent(db: DatabaseSync, ticket: string, question: string, options: string[], provenance: boolean, version = 9): number {
   return appendEvent(db, new Redactor(), {
     actor: 'triage', kind: 'triage', project: 'pour', ticket,
-    payload: { ticket, project: 'pour', action: 'blocked', fields: ['status', 'blocker'], commented: true, version, question, options, provenance },
+    payload: { ticket, project: 'pour', action: 'blocked', fields: ['status', 'blocker'], commented: true, version, question, options, provenance, recommended: { option: options[0] ?? '', reason: 'Reason.' } },
   });
 }
 
@@ -189,7 +189,7 @@ test('a question stored without a version is never applied, and the ticket is no
   const { db, calls } = setup();
   const id = appendEvent(db, new Redactor(), {
     actor: 'triage', kind: 'triage', project: 'pour', ticket: 'POUR-4',
-    payload: { ticket: 'POUR-4', action: 'blocked', question: PROVENANCE_QUESTION, options: PROVENANCE_OPTIONS, provenance: true },
+    payload: { ticket: 'POUR-4', action: 'blocked', question: PROVENANCE_QUESTION, recommended: { option: 'Yes', reason: 'Reason.' }, options: PROVENANCE_OPTIONS, provenance: true },
   });
   await handleTriageTap({ db, redactor: new Redactor(), workbench: fakeWorkbench(calls, db) }, { eventId: id, optionIndex: 0 });
   assert.deepEqual(calls.updates, []);

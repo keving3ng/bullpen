@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { isAnswered } from '../leon/ticket-decisions.js';
 import { OUTSIDE_START_OPTIONS, outsideAnswerNote } from '../outside-answers.js';
+import { isWithdrawnButton } from './withdrawn-buttons.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { fenceUntrusted } from '../untrusted.js';
@@ -74,7 +75,7 @@ function storedAsk(db: DatabaseSync, eventId: number): { question: string; optio
  */
 export function askTapText(db: DatabaseSync, data: string): string | undefined {
   const match = TAP_PATTERN.exec(data);
-  if (match === null) return undefined;
+  if (match === null || isWithdrawnButton(db, data)) return undefined;
   const ask = storedAsk(db, Number(match[1]));
   const option = ask?.options[Number(match[2])];
   if (ask === undefined || option === undefined) return undefined;
@@ -102,7 +103,8 @@ export function askTapped(db: DatabaseSync, askEventId: number): boolean {
 export function recordAskTap(db: DatabaseSync, redactor: Redactor, data: string): 'first' | 'repeat' | undefined {
   const tap = parseAskTap(data);
   if (tap === undefined) return undefined;
-  if (askTapped(db, tap.eventId) || isAnswered(db, tap.eventId)) {
+  // A button on a question the queue clear withdrew does nothing: it is treated as a repeat tap.
+  if (askTapped(db, tap.eventId) || isAnswered(db, tap.eventId) || isWithdrawnButton(db, data)) {
     appendEvent(db, redactor, { actor: 'bullpen', kind: 'warn', payload: { stage: 'ask_tap_repeat', askEventId: tap.eventId, optionIndex: tap.optionIndex } });
     return 'repeat';
   }

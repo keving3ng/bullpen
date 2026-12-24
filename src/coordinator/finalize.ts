@@ -6,6 +6,8 @@ import type { OutageService } from '../outage-retry.js';
 import type { BlockerCause, CoordinatorResult, Retro } from './result.js';
 import { sleep } from '../async.js';
 import { configChangeEventFields, configChangePatch } from './config-change.js';
+import type { KevinQuestion } from '../blockers/format.js';
+import type { WorkbenchQuestionClient } from '../clients/workbench.js';
 import type { ConfigChangeWait } from './config-change.js';
 import { RELEASE_STOP_OUTCOME } from '../run-outcomes.js';
 
@@ -47,6 +49,11 @@ export interface FinalizeTarget {
    */
   retroactiveReason?: string;
   /**
+   * Numbered steps for Kevin are filed as a hands_on question when this is set and the ticket is claimed. Undefined, or
+   * Workbench refusing the filing, keeps the steps on the ticket as a user-owned blocker (as before).
+   */
+  questions?: WorkbenchQuestionClient;
+  /**
    * BULLPEN-163: sent as Workbench's `reason` with a patch that is not a done, for a ticket that may still sit in
    * review (a legacy PR-mode ticket): Workbench refuses to withdraw a task from review without one.
    */
@@ -61,6 +68,7 @@ export function noResultReason(problem: string): string {
 /** Total updateTicket attempts before finalize gives up. */
 export const FINALIZE_ATTEMPTS = 3;
 const LIMIT_RELEASE_REASON = 'Claude usage limit reached; returning to Ready';
+const MAX_REFUSAL_CHARS = 300;
 const REVIEW_RESOLUTION = { owner: 'agent', action: 'Leon reviews' };
 /** BULLPEN-163: merged work that is not live yet; the release job ships it and closes the ticket (src/release/). */
 export const AWAITING_RELEASE_ACTION = 'ships with next self-deploy';
@@ -209,6 +217,36 @@ async function blockStopped(target: FinalizeTarget, reason: string): Promise<voi
   }
 }
 
+const STEPS_QUESTION_OPTIONS = ['Steps done: move the ticket back to Ready', 'Not doing these steps'];
+const STEPS_QUESTION_CHARS = 2000;
+
+/** The numbered steps as Kevin's hands_on question. */
+function stepsQuestion(decision: { reason: string; userAction: string }): KevinQuestion {
+  return {
+    what: 'Do the numbered steps the run listed for this ticket',
+    why: decision.userAction.slice(0, STEPS_QUESTION_CHARS),
+    recommendation: 'Do the steps, then tap the first option: the ticket cannot finish without them',
+    kind: 'hands_on',
+    options: STEPS_QUESTION_OPTIONS,
+  };
+}
+
+/**
+ * Files the steps as a question under the claim. True when Workbench filed it (it then holds the ticket on Kevin's
+ * question). False when the filing was refused or failed: the caller blocks the ticket as before, which ends the claim.
+ */
+/** Undefined when the question was filed; otherwise the redacted refusal, so the fallback blocker records why. */
+async function fileStepsQuestion(target: FinalizeTarget, questions: WorkbenchQuestionClient, claimToken: string, decision: { reason: string; userAction: string }): Promise<string | undefined> {
+  // Redacted before the question is cut to size, so a secret straddling the cut is never sent.
+  const safe = { reason: target.redact(decision.reason), userAction: target.redact(decision.userAction) };
+  try {
+    await questions.fileQuestion(target.ticketId, claimToken, stepsQuestion(safe));
+    return undefined;
+  } catch (error) {
+    return target.redact(error instanceof Error ? error.message : String(error)).slice(0, MAX_REFUSAL_CHARS);
+  }
+}
+
 async function releaseWithRetry(target: FinalizeTarget, claimToken: string, reason: string): Promise<void> {
   for (let attempt = 1; attempt < FINALIZE_ATTEMPTS; attempt += 1) {
     if (await releasedOrRetryable(target, claimToken, reason)) return;
@@ -229,6 +267,16 @@ async function releasedOrRetryable(target: FinalizeTarget, claimToken: string, r
 
 /** Writes the decision to Workbench; throws when the write ultimately fails. lost_claim and shutdown never touch Workbench. */
 export async function applyDecisionToWorkbench(target: FinalizeTarget, decision: Decision): Promise<void> {
+  if (decision.kind === 'blocked' && decision.userAction !== undefined && decision.configChange === undefined && decision.releaseCommit === undefined && target.questions !== undefined && target.claimToken !== undefined) {
+    const refusal = await fileStepsQuestion(target, target.questions, target.claimToken, { reason: decision.reason, userAction: decision.userAction });
+    if (refusal === undefined) return;
+    await applyDecisionToWorkbenchFallback(target, { ...decision, reason: `${decision.reason} Filing the steps as a question was refused: ${refusal}` });
+    return;
+  }
+  await applyDecisionToWorkbenchFallback(target, decision);
+}
+
+async function applyDecisionToWorkbenchFallback(target: FinalizeTarget, decision: Decision): Promise<void> {
   if (decision.kind === 'blocked' && decision.configChange !== undefined) {
     const wait = decision.configChange;
     const requestStatus = await requestStatusOf(target, wait.request);

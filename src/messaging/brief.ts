@@ -7,7 +7,8 @@ import { flattenDirectiveText } from '../directive-notice.js';
 import { pendingGeneralAskCount } from '../leon/agent.js';
 import { askNoticeRef, MAX_BRIEF_DECISIONS, openTicketAsks, sameBlocker } from '../leon/ticket-decisions.js';
 import type { TicketAsk } from '../leon/ticket-decisions.js';
-import { recommendedLabels, withRecommendationLine } from '../leon/recommended-option.js';
+import { recommendedLabels } from '../leon/recommended-option.js';
+import { dailyBrief, singleQuestion } from './kevin-format.js';
 import type { TicketState } from '../clients/workbench.js';
 import { askButtons } from './ask-buttons.js';
 import { logCounts, LOG_VIEW_MS, QUEUE_LOG_DATA, queueView } from './decision-queue.js';
@@ -18,6 +19,8 @@ import { appendEvent } from '../store/events.js';
 import { listActiveHolds } from '../store/holds.js';
 import type { Redactor } from '../store/redact.js';
 import { blockedQuestionsSince, latestStuckCount } from '../triage/events.js';
+import type { BlockedQuestion } from '../triage/events.js';
+import { latestQuestionPerTicket, QUESTION_SHOWN_KIND, questionAlreadyShown, questionKey } from './triage-question-dedupe.js';
 import { overflowSpentSince } from '../usage/overflow.js';
 import { mutedPushCounts } from '../store/push-mutes.js';
 import { latestReadings, readingsFromRateLimitInfo } from '../usage/readings.js';
@@ -36,11 +39,11 @@ import { APPROVAL_WINDOW_MS, approvalRate, approvalRateLine, recordSelfDeploys }
 import { sentDecision } from './decision-links.js';
 import type { SentDecision } from './decision-links.js';
 import { triageButtons, triageNoticeRef } from './triage-buttons.js';
-import { tessAsksLine } from './triage-lines.js';
 import { STALE_WAIT_DAYS } from '../stale-waits.js';
 import { flowLines } from '../history/flow.js';
 import type { Flow } from '../history/flow.js';
 import type { StaleWaitGroup } from '../stale-waits.js';
+import { isWithdrawnButton } from './withdrawn-buttons.js';
 
 /**
  * BULLPEN-169: what Kevin gets each morning and Sunday is the big picture only: a few plain sentences on what
@@ -82,6 +85,8 @@ const NO_TICKET_PREFIX = '#';
 const BRIEF_ACTOR = 'bullpen';
 
 export interface BriefInput {
+  /** Tess's questions that go out behind the brief; counted from the event log when absent. */
+  triageQuestions?: number;
   db: DatabaseSync;
   since: Date;
   now: Date;
@@ -90,7 +95,6 @@ export interface BriefInput {
   /** Ready tickets across projects; undefined when Workbench could not be asked. Mentioned only on a day nothing ran. */
   readyCount: number | undefined;
   held: Notice[];
-  logLine?: string;
   /** Leon's open questions that are not ticket decisions. */
   openQuestions: number;
   /** Keg services whose token is not in the vault; their projects are skipped. */
@@ -332,6 +336,12 @@ function kevinBlockedLine(group: BlockedGroup, titleOf: TitleOf): string {
   return bullet(`${group.project}: ${names.length} tickets are ${group.blocker.phrase}: ${namedList(names, 0, names.length)}.`);
 }
 
+/** The first blocked ticket of a group, by its title; never by its code. */
+function blockedName(group: BlockedGroup, titleOf: TitleOf): string {
+  if (group.tickets.length > 1) return `your input on ${group.tickets.length} ${group.project} tickets`;
+  return `your input on ${actionName(group.tickets[0] ?? '', titleOf)}`;
+}
+
 function missingTokenLine(services: string[]): string | undefined {
   if (services.length === 0) return undefined;
   const named = namedList(services.map((service) => flatten(service, MAX_REASON_LENGTH)), 0, services.length);
@@ -348,10 +358,13 @@ function countNeed(count: number, one: string, many: (n: number) => string): Nee
 interface Need {
   line: string;
   items: number;
+  /** What the short brief calls it ("a deploy to approve"); undefined for questions, which it only counts. */
+  name?: string;
 }
 
-function need(line: string | undefined, items = 1): Need | undefined {
-  return line === undefined ? undefined : { line, items };
+function need(line: string | undefined, items = 1, name?: string): Need | undefined {
+  if (line === undefined) return undefined;
+  return name === undefined ? { line, items } : { line, items, name };
 }
 
 function needs(list: Array<Need | undefined>): Need[] {
@@ -592,8 +605,9 @@ export function standingKevinBlocks(db: DatabaseSync, now: Date): string[] {
  */
 function ticketNeeds(standing: WindowStats, parked: readonly ParkedSelfDeploy[], resolved: ReadonlySet<string> | undefined, now: Date, titleOf: TitleOf): Need[] {
   const skip = new Set([...parkedTickets(parked), ...(resolved ?? [])]);
-  const blocked = groupBlocked(standing, true, skip).map((group) => need(kevinBlockedLine(group, titleOf), group.tickets.length));
-  return needs([need(parkedLine(parked, now, titleOf), parked.length), ...blocked]);
+  const blocked = groupBlocked(standing, true, skip).map((group) => need(kevinBlockedLine(group, titleOf), group.tickets.length, blockedName(group, titleOf)));
+  const deploys = parked.length === 1 ? 'a deploy to approve' : `${parked.length} deploys to approve`;
+  return needs([need(parkedLine(parked, now, titleOf), parked.length, deploys), ...blocked]);
 }
 
 // ---- the brief ---------------------------------------------------------------------------------
@@ -606,18 +620,22 @@ interface ReportBase {
   wanted: Need[];
 }
 
+function triageCountOf(input: BriefInput): number {
+  return input.triageQuestions ?? unsentTriageQuestions(input.db, input.since, input.now).length;
+}
+
 function briefBase(input: BriefInput): ReportBase {
   const stats = gatherStats(input.db, input.since, input.now);
   const standing = standingStats(input.db, input.now);
   const titleOf = titleSource(input.db, [stats, standing], input.titles);
   const parked = parkedSelfDeploys(input.db);
-  const tess = blockedQuestionsSince(input.db, input.since, input.now).length;
+  const tess = triageCountOf(input);
   const wanted = needs([
     ...ticketNeeds(standing, parked, input.resolved, input.now, titleOf),
     decisionNeed(decisionCountsOf(input)),
     countNeed(tess, 'Answer Tess\'s question about a new ticket; it is sent below.', (n) => `Answer Tess's ${n} questions about new tickets; they are sent below.`),
     countNeed(input.openQuestions, 'Leon is waiting for your reply to a question.', (n) => `Leon is waiting for your replies to ${n} questions.`),
-    need(missingTokenLine(input.missingKegTokens)),
+    need(missingTokenLine(input.missingKegTokens), 1, `a Keg token for ${namedList(input.missingKegTokens.map((service) => flatten(service, MAX_REASON_LENGTH)), 0, input.missingKegTokens.length)}`),
   ]);
   return { stats, titleOf, parked, wanted };
 }
@@ -790,29 +808,32 @@ export function buildBrief(input: BriefInput): string {
   const alerts = new Set(input.held.map((notice) => notice.text)).size;
   const triage = latestStuckCount(input.db, input.now);
   const usageTight = highUsageLine(input.readings, input.tz) !== undefined || weeklyPaceNews(input) !== undefined;
-  const picture = bigPicture({
-    name: 'Morning brief',
-    period: 'day',
-    when: `since ${dayTime(input.since, input.tz)}`,
-    base,
-    trouble: [
-      stuckPart(base.stats, base.parked),
-      staleWaitLine(input.staleWaits),
-      countPart(alerts, '1 alert overnight', `${alerts} alerts overnight`),
-      selfDeployTroubleLine(input.selfDeploys ?? []) === undefined ? undefined : "one of Bullpen's own deploys went wrong",
-      countPart(triage, 'triage stuck on 1 ticket', `triage stuck on ${triage} tickets`),
-      usageTight ? 'usage near its limit' : undefined,
-    ],
+  const trouble = compact([
+    stuckPart(base.stats, base.parked),
+    staleWaitLine(input.staleWaits),
+    countPart(alerts, '1 alert overnight', `${alerts} alerts overnight`),
+    selfDeployTroubleLine(input.selfDeploys ?? []) === undefined ? undefined : "one of Bullpen's own deploys went wrong",
+    countPart(triage, 'triage stuck on 1 ticket', `triage stuck on ${triage} tickets`),
+    usageTight ? 'usage near its limit' : undefined,
+  ]);
+  const { count, projects } = finishedCount(base.stats);
+  const actions = base.wanted.filter((item) => item.name !== undefined);
+  const questions = base.wanted.filter((item) => item.name === undefined).reduce((sum, item) => sum + item.items, 0);
+  // "It's next" only for what goes out right behind this message: not what waits in the queue.
+  const asked = triageCountOf(input) + decisionCountsOf(input).places.filter((place) => place === 'sent').length;
+  return dailyBrief({
+    finished: count === 0 ? 'nothing finished' : `${tickets(count)} finished, mostly in ${namedList(projects, 0, MAX_SUMMARY_PROJECTS)}`,
+    ...(trouble.length === 0 ? {} : { problem: `${namedList(trouble, 0, trouble.length)}.` }),
+    ...(actions[0]?.name === undefined ? {} : { firstAction: actions[0].name }),
+    otherActions: actions.reduce((sum, item) => sum + item.items, 0) - (actions[0]?.items ?? 0),
+    questions,
+    questionsFollow: questions > 0 && asked >= questions,
   });
-  return input.logLine === undefined ? picture : `${picture}\n${input.logLine}`;
 }
 
-const LOG_DAYS = LOG_VIEW_MS / (24 * 60 * 60 * 1000);
-
-function logLineFor(db: DatabaseSync, now: Date): { line: string; buttons: NoticeButton[] } {
-  const counts = logCounts(db, now);
-  if (counts.lastWeek === 0) return { line: `Log: nothing in the last ${LOG_DAYS} days.`, buttons: [] };
-  return { line: `Log: ${counts.fresh} new since you last opened it, ${counts.lastWeek} in the last ${LOG_DAYS} days. Tap Log to read it.`, buttons: [{ label: 'Log', data: QUEUE_LOG_DATA }] };
+/** The brief's Log button, when the log holds anything. No counter or dump: the log is read on tap. */
+function logButtons(db: DatabaseSync, now: Date): NoticeButton[] {
+  return logCounts(db, now).lastWeek === 0 ? [] : [{ label: 'Log', data: QUEUE_LOG_DATA }];
 }
 
 /** The weekly digest Kevin gets: the big picture only (BULLPEN-169). */
@@ -966,17 +987,33 @@ function logSendFailure(deps: BriefRunnerDeps, stage: string, error: unknown): v
   appendEvent(deps.db, deps.redactor, { actor: BRIEF_ACTOR, kind: 'error', payload: { stage, message } });
 }
 
+const QUESTION_LOOKBACK_MS = 2 * 24 * 60 * 60 * 1000;
+const SHOWN_RESULTS: readonly NotifyResult[] = ['sent', 'queued', 'waiting', 'updated'];
+
 /**
  * After the brief: one message per Tess question in the window, with a tap button per option. One message
  * each, because a tap removes every button of its message. A failed send is logged; the brief stands.
  */
 async function sendTriageQuestions(deps: BriefRunnerDeps, since: Date, now: Date): Promise<void> {
-  for (const question of blockedQuestionsSince(deps.db, since, now)) {
-    try {
-      await deps.notifier.notify({ kind: 'approval_request', text: tessAsksLine(question), ref: triageNoticeRef(question.eventId), buttons: triageButtons(question), tickets: [await headingFor(deps, question.ticket)] });
-    } catch (error) {
-      logSendFailure(deps, 'brief_triage_question_send', error);
-    }
+  // Scanned over a fixed lookback, not the brief's window: a question that was held (not delivered) is asked again.
+  for (const question of unsentTriageQuestions(deps.db, since, now)) await sendTriageQuestion(deps, question);
+}
+
+/** What goes out behind the brief, so the brief counts exactly these. */
+function unsentTriageQuestions(db: DatabaseSync, since: Date, now: Date): BlockedQuestion[] {
+  // Never less than the brief's own window: after skipped briefs that window reaches back further.
+  const lookback = new Date(Math.min(since.getTime(), now.getTime() - QUESTION_LOOKBACK_MS));
+  return latestQuestionPerTicket(blockedQuestionsSince(db, lookback, now))
+    .filter((question) => !questionAlreadyShown(db, question) && !isWithdrawnButton(db, `triage:${question.eventId}:0`));
+}
+
+async function sendTriageQuestion(deps: BriefRunnerDeps, question: BlockedQuestion): Promise<void> {
+  try {
+    const result = await deps.notifier.notify({ kind: 'question', text: question.recommended === undefined ? question.question : singleQuestion({ question: question.question, option: question.recommended.option, reason: question.recommended.reason }), ref: triageNoticeRef(question.eventId), buttons: triageButtons(question), tickets: [await headingFor(deps, question.ticket)] });
+    // Only a question that reached Kevin (or is queued for him) counts as shown; a held or logged one is asked again.
+    if (SHOWN_RESULTS.includes(result)) appendEvent(deps.db, deps.redactor, { actor: BRIEF_ACTOR, kind: QUESTION_SHOWN_KIND, ticket: question.ticket, payload: { key: questionKey(question) } });
+  } catch (error) {
+    logSendFailure(deps, 'brief_triage_question_send', error);
   }
 }
 
@@ -1008,7 +1045,7 @@ async function openDecisions(deps: BriefRunnerDeps, now: Date): Promise<OpenDeci
   const unsent: TicketAsk[] = [];
   const already: SentDecision[] = [];
   for (const ask of openTicketAsks(deps.db, now)) {
-    if (!(await stillWaiting(deps, ask))) continue;
+    if (isWithdrawnButton(deps.db, `ask:${ask.eventId}:0`) || !(await stillWaiting(deps, ask))) continue;
     const sent = sentDecision(deps.db, ask.eventId, ask.ticket);
     if (sent === undefined) unsent.push(ask);
     else already.push(sent);
@@ -1036,7 +1073,7 @@ function placeOfResult(result: NotifyResult): DecisionPlace {
 }
 
 async function sendTicketDecision(deps: BriefRunnerDeps, ask: TicketAsk): Promise<DecisionPlace> {
-  const text = withRecommendationLine(`Decision waiting: ${ask.question}`, ask.recommended);
+  const text = ask.recommended === undefined ? ask.question : singleQuestion({ question: ask.question, option: ask.recommended.option, reason: ask.recommended.reason });
   // The ref records the delivery: a deferred question counts as seen by Kevin from here (ticket-decisions.ts).
   const ref = askNoticeRef(ask.eventId);
   const tickets = [await headingFor(deps, ask.ticket)];
@@ -1103,20 +1140,6 @@ function briefRef(fireAt: Date): string {
   return `brief:${fireAt.toISOString()}`;
 }
 
-function decisionLineOf(input: BriefInput): string {
-  return decisionNeed(decisionCountsOf(input))?.line ?? '';
-}
-
-async function correctDecisionLine(deps: BriefRunnerDeps, ref: string, actualLine: string, summary: string): Promise<void> {
-  const results = await deps.notifier.editByRef(ref, () => summary);
-  if (results.includes('edited')) return;
-  try {
-    await deps.notifier.notify({ kind: 'brief', text: `Brief update:\n${actualLine}` });
-  } catch (error) {
-    logSendFailure(deps, 'brief_update_send', error);
-  }
-}
-
 /** Job runner for the `brief` kind. Held notices are cleared only after the brief was sent. */
 export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
   return async (job, fireAt) => {
@@ -1132,7 +1155,7 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
     const staleWaits = await staleWaitsOrUndefined(deps);
     const flow = await flowOrEmpty(deps);
     const held = deps.notifier.takeHeld();
-    const log = logLineFor(deps.db, now);
+    const buttons = logButtons(deps.db, now);
     const input: BriefInput = {
       db: deps.db,
       since,
@@ -1141,7 +1164,6 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
       readings: withDailyPace(deps.db, latestReadings(deps.db, now), now, deps.tz),
       readyCount,
       held: held.notices,
-      logLine: log.line,
       openQuestions: pendingGeneralAskCount(deps.db),
       missingKegTokens,
       decisionPlaces: decisions.picked.map(() => (decisions.queued ? 'queue' : 'sent')),
@@ -1156,16 +1178,14 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
       ...flow,
     };
     const ref = briefRef(fireAt);
+    // Counted once, before they go out: a sent question reads as shown, and the stored detail must still name it.
+    input.triageQuestions = triageCountOf(input);
     const predicted = buildBrief(input);
-    if (!(await sendSummary(deps, { kind: 'brief', text: predicted, ref, ...(log.buttons.length === 0 ? {} : { buttons: log.buttons }) }))) return 'error';
+    if (!(await sendSummary(deps, { kind: 'brief', text: predicted, ref, ...(buttons.length === 0 ? {} : { buttons }) }))) return 'error';
     held.clear();
     await sendTriageQuestions(deps, since, now);
     const actual: BriefInput = { ...input, decisionPlaces: await sendTicketDecisions(deps, decisions.picked) };
-    const predictedLine = decisionLineOf(input);
-    const actualLine = decisionLineOf(actual);
-    const summary = predicted.replace(predictedLine, () => actualLine);
-    if (actualLine !== predictedLine) await correctDecisionLine(deps, ref, actualLine, summary);
-    recordReport(deps.db, deps.redactor, { kind: 'brief', at: now.toISOString(), summary, detail: briefDetail(actual) });
+    recordReport(deps.db, deps.redactor, { kind: 'brief', at: now.toISOString(), summary: predicted, detail: briefDetail(actual) });
     return 'ok';
   };
 }
