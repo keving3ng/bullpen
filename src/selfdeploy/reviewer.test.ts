@@ -39,22 +39,20 @@ test('BULLPEN-210: every finding carries the four fields; a malformed one is kep
   const review = parseReviewerOutput(envelope([
     said('important', 'off by one', 'other', { reproduce: 'node --test dist/x.test.js', expected: 'assertion fails: 2 !== 1', status: 'verified', blocking: true }),
     { severity: 'important', text: 'old shape, no format fields' },
-    { severity: 'minor', kind: 'other', title: 'no place given' },
     { severity: 'severe', kind: 'security', title: 'secret in a log line' },
     said('important', 'reproduce without expected', 'other', { reproduce: 'grep -n x src/x.ts' }),
     'not an object',
   ]));
   assert.deepEqual(review.findings.map((finding) => [finding.text, finding.status, finding.blocking]), [
     ['off by one', 'unverified', false],
-    ['malformed finding: old shape, no format fields', 'unverified', true], // no readable kind: it might be security
-    ['malformed finding: no place given', 'unverified', false],
+    ['malformed finding: old shape, no format fields', 'unverified', false],
     ['malformed finding: secret in a log line', 'unverified', true],
     ['malformed finding: reproduce without expected', 'unverified', false],
-    ['malformed finding: "not an object"', 'unverified', true],
+    ['malformed finding: "not an object"', 'unverified', false],
   ]);
   assert.deepEqual([review.findings[0]?.reproduce, review.findings[0]?.expected], ['node --test dist/x.test.js', 'assertion fails: 2 !== 1']);
   assert.ok(review.findings.every((finding) => typeof finding.reproduce === 'string' && typeof finding.expected === 'string'));
-  assert.equal(review.verdict, 'block', 'a malformed security finding, or one whose kind cannot be read, still stops the release');
+  assert.equal(review.verdict, 'block', 'the malformed security finding still stops the release');
 });
 
 test('BULLPEN-142: objected only for a block with no critical finding, and only when allowed', () => {

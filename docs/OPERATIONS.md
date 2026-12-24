@@ -363,8 +363,8 @@ Flow for a bullpen ticket:
      reviewer has no tools and runs nothing, so Bullpen marks every finding `unverified` whatever it claims, and sets
      `blocking` itself: an unverified finding blocks this release review only when it is `critical`, or `important` and of
      kind `security`, `data_loss` or `safety`. Any other finding is advice: printed, and filed by the release job like a
-     minor one. A finding that does not match the format is kept as unverified, never dropped: an unreadable severity
-     counts as `important`, and one whose kind cannot be read blocks unless it is minor (it might be security). Each is printed as one line: `reviewer <severity> [<ticket>] (<status>[, <kind>],
+     minor one. A finding that does not match the format is kept as unverified (an unreadable severity counts as
+     `important`), never dropped. Each is printed as one line: `reviewer <severity> [<ticket>] (<status>[, <kind>],
      blocking|not blocking): <file>:<line>: <title> Reproduce: \`<command>\` Expected: <output>.`
      BULLPEN-209: the reviewer reads the whole diff. A diff over 150,000 characters is split into parts that fit (a
      ticket's files together when they fit, else file by file, a huge file at hunks), each part is reviewed with the list

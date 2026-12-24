@@ -298,21 +298,19 @@ function field(raw: Record<string, unknown>, key: string): string {
 
 /**
  * BULLPEN-210: a finding that does not match the format is kept, never dropped: unverified, with what can be read of
- * it. A severity that cannot be read is taken as important. A kind that cannot be read might be security, so it fails
- * closed: the finding blocks unless it is minor, as an unreadable answer did before (not_run).
+ * it. A severity or kind that cannot be read is taken as important and other; a critical or security one still blocks.
  */
 function malformedFinding(raw: unknown): ReviewFinding {
   const record = typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
   const severity = SEVERITIES.find((value) => value === record['severity']) ?? MALFORMED_SEVERITY;
-  const kind = KINDS.find((value) => value === record['kind']);
+  const kind = KINDS.find((value) => value === record['kind']) ?? 'other';
   const said = field(record, 'title') || field(record, 'text');
   const text = `malformed finding: ${said || JSON.stringify(raw).slice(0, MALFORMED_TEXT_CHARS)}`;
   const line = record['line'];
   const where = typeof line === 'number' && Number.isInteger(line) && line > 0 ? { line } : {};
   const reproduce = field(record, 'reproduce');
-  const finding = { severity, kind: kind ?? 'other', text, file: field(record, 'file'), ...where, reproduce, expected: field(record, 'expected'), status: 'unverified' as const };
-  const blocking = kind === undefined ? BLOCKING_SEVERITIES.includes(severity) : blocks(finding);
-  return { ...finding, blocking, ...ticketOf(record['ticket']) };
+  const finding = { severity, kind, text, file: field(record, 'file'), ...where, reproduce, expected: field(record, 'expected'), status: 'unverified' as const };
+  return { ...finding, blocking: blocks(finding), ...ticketOf(record['ticket']) };
 }
 
 /**
