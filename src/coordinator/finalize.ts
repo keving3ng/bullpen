@@ -228,7 +228,9 @@ function stepsQuestion(decision: { reason: string; userAction: string }): KevinQ
  * question). False when the filing was refused or failed: the caller blocks the ticket as before, which ends the claim.
  */
 async function fileStepsQuestion(target: FinalizeTarget, questions: WorkbenchQuestionClient, claimToken: string, decision: { reason: string; userAction: string }): Promise<boolean> {
-  return questions.fileQuestion(target.ticketId, claimToken, stepsQuestion(decision)).then(() => true, () => false);
+  // Redacted before the question is cut to size, so a secret straddling the cut is never sent.
+  const safe = { reason: target.redact(decision.reason), userAction: target.redact(decision.userAction) };
+  return questions.fileQuestion(target.ticketId, claimToken, stepsQuestion(safe)).then(() => true, () => false);
 }
 
 /** Writes the decision to Workbench; throws when the write ultimately fails. lost_claim and shutdown never touch Workbench. */

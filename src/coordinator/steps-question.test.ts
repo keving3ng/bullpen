@@ -39,6 +39,18 @@ test('numbered steps are filed as a hands_on question under the claim, and the t
   assert.deepEqual(h.patches, [], 'Workbench holds the ticket on Kevin\'s question, so nothing else is written');
 });
 
+test('the filed question carries no secret, even one that straddles the size cut', async () => {
+  const h = fakes();
+  const secret = 'TOKEN-ABC123';
+  const long = `${'x'.repeat(995)}${secret}`;
+  const wb = h.wb;
+  const redacted = { ...target(wb, h.questions, 'claim-1'), redact: (text: string) => text.split(secret).join('[redacted]') };
+  await applyDecisionToWorkbench(redacted, { ...STEPS, userAction: long, reason: secret });
+  const sent = JSON.stringify(h.filed[0]?.question ?? {});
+  assert.equal(sent.includes(secret), false);
+  assert.equal(sent.includes('TOKEN-'), false, 'no part of the secret survives the cut');
+});
+
 test('when Workbench refuses the question, the steps stay on the ticket as the user-owned blocker, as before', async () => {
   const h = fakes(new Error('404 not found'));
   await applyDecisionToWorkbench(target(h.wb, h.questions, 'claim-1'), STEPS);
