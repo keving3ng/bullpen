@@ -685,22 +685,8 @@ export interface TicketAskPlan {
 
 export type TicketAskOutcome = { ok: true; plan: TicketAskPlan } | { ok: false; reason: string };
 
-/** The paragraph Bullpen adds to a ready ticket's acceptance when Kevin answers (foldedAcceptance), matched whole. */
-const FOLDED_DECISION_PARAGRAPH = /^Kevin's decision \(Telegram, \d{4}-\d{2}-\d{2}\): ".*"\.$/s;
-
-/**
- * The acceptance without the decision paragraphs Bullpen folded into it. Folding changes the acceptance, so a ticket
- * answered by a fold would look changed and its answer would never be reused; stripping only Bullpen's own paragraph
- * keeps the fingerprint steady for that alone. Any other edit still changes it.
- */
-function acceptanceWithoutFoldedDecisions(acceptance: string): string {
-  const paragraphs = acceptance.trimEnd().split('\n\n');
-  while (paragraphs.length > 0 && FOLDED_DECISION_PARAGRAPH.test(paragraphs[paragraphs.length - 1] ?? '')) paragraphs.pop();
-  return paragraphs.join('\n\n');
-}
-
-export function askedTicketText(ticket: Pick<WorkbenchTicket, 'title' | 'description' | 'acceptance'>): string {
-  return createHash('sha256').update(JSON.stringify([ticket.title, ticket.description, acceptanceWithoutFoldedDecisions(ticket.acceptance)])).digest('hex');
+function askedTicketText(ticket: Pick<WorkbenchTicket, 'title' | 'description' | 'acceptance'>): string {
+  return createHash('sha256').update(JSON.stringify([ticket.title, ticket.description, ticket.acceptance])).digest('hex');
 }
 
 /**

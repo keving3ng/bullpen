@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { askedTicketText } from './ticket-decisions.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { TicketBlocker, TicketState, WorkbenchTicket } from '../clients/workbench.js';
@@ -581,12 +580,4 @@ test('BULLPEN-361: a typed yes that is a question never resolves the ticket', as
     await createTicketAnswerHandler(deps)({ text }, KEVIN);
     assert.deepEqual(calls.updates, [], text);
   }
-});
-
-test('BULLPEN-200: a decision Bullpen folded into acceptance does not change the asked-ticket text; any other edit does', () => {
-  const base = { title: 'Ship it', description: 'desc', acceptance: 'It works.' };
-  const folded = { ...base, acceptance: `It works.\n\nKevin's decision (Telegram, 2026-12-24): "Option A".` };
-  const edited = { ...base, acceptance: 'It works, mostly.' };
-  assert.equal(askedTicketText(folded), askedTicketText(base));
-  assert.notEqual(askedTicketText(edited), askedTicketText(base));
 });
