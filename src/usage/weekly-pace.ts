@@ -174,10 +174,12 @@ export function isWeeklyPaceTight(
 	readings: WindowReading[],
 	now: Date,
 	sprint: boolean = isSprint(now),
+	weeklyRunCost: number = 0,
 ): boolean {
 	const week = tightest(readings, now, sprint);
 	return (
 		week !== undefined &&
-		week.utilization > paceCeiling(week, now, HIGH_PRIORITY + 1, sprint)
+		week.utilization + weeklyRunCost >
+			paceCeiling(week, now, HIGH_PRIORITY + 1, sprint)
 	);
 }

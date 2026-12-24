@@ -13,6 +13,7 @@ import { createTelegram } from './telegram.js';
 import type { OwnerMessage } from './telegram.js';
 import { areStartsPaused } from './usage/live-limits.js';
 import { currentRunCeiling, Pacer } from './usage/pacer.js';
+import { dailyCap } from './usage/weekly-pace.js';
 
 const OWNER = 42;
 const STRANGER = 99;
@@ -157,6 +158,18 @@ test('BULLPEN-428, BULLPEN-432: the daily cap holds under /runlimit and /resume,
   assert.match(off, CAP_HOLDS);
   assert.doesNotMatch(off, CAP_LIFTED);
   assert.equal(await verdict(bot, 0), 'weekly_reserve');
+});
+
+test('BULLPEN-428, BULLPEN-432: near the daily cap the reply counts the run cost, so it agrees with the verdict', async () => {
+  const nowS = DAYTIME.getTime() / 1000;
+  const cap = dailyCap({ level: 0.1, startedAt: nowS - HOUR_S, resetsAt: nowS + 72 * HOUR_S }, 2);
+  for (const [name, belowCap, expected] of [['less room than a run costs', 0.005, 'weekly_reserve'], ['more room than a run costs', 0.015, 'allowed']] as const) {
+    const bot = startBot();
+    useWeek(bot, DAYTIME, 0.1, cap - belowCap);
+    const reply = await bot.type('/runlimit 10');
+    assert.equal(await verdict(bot, 0), expected, name);
+    assert.equal(CAP_HOLDS.test(reply), expected === 'weekly_reserve', `${name}: ${reply}`);
+  }
 });
 
 test('BULLPEN-428, BULLPEN-432: a start the daily cap refuses after /sprint off on a coded sprint day is not retried at once', async () => {
