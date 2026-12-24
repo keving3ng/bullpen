@@ -1,0 +1,151 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import type { DatabaseSync } from 'node:sqlite';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { buildApp } from './app.js';
+import type { App } from './app.js';
+import { loadConfig } from './config.js';
+import { openDatabase } from './store/db.js';
+import { appendEvent } from './store/events.js';
+import { Redactor } from './store/redact.js';
+import { recordReadings } from './usage/readings.js';
+
+const OWNER = 123;
+const STRANGER = 99;
+const QUESTION = 'This ticket came from outside. Add it to the queue, or start it now?';
+const OPTIONS = ['Add to the queue', 'Start now', 'Not now', 'Cancel it'];
+const START_NOW = 1;
+const PROJECTS = JSON.stringify([
+  { name: 'sample-lib', workbench_project: 'lib', repo: 'https://git.example.test/owner/sample-lib.git', test_command: ['npm', 'test'], deploy: { kind: 'none' } },
+]);
+const TICKET = { project_id: 'lib', title: 'Tidy the parser', description: 'Split it.', acceptance: 'Tests pass.', version: 3, priority: 1, labels: [], created_by: 'human', created_by_authenticated: true };
+
+interface Outside {
+  fetch: typeof fetch;
+  sent: string[];
+  deliver: (update: Record<string, unknown>) => void;
+}
+
+const REPLY_DEADLINE_MS = 10_000;
+const POLL_MS = 5;
+
+async function waitForReply(replies: () => string[], expected: RegExp): Promise<void> {
+  const deadline = Date.now() + REPLY_DEADLINE_MS;
+  while (!replies().some((text) => expected.test(text))) {
+    assert.ok(Date.now() < deadline, `no reply matching ${String(expected)}: ${JSON.stringify(replies())}`);
+    await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+  }
+}
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), { status });
+}
+
+function fakeOutside(): Outside {
+  const sent: string[] = [];
+  const updates: Record<string, unknown>[] = [];
+  const statuses = new Map<string, string>();
+  let wake = (): void => undefined;
+  const nextUpdates = async (signal: AbortSignal | null | undefined): Promise<Response> => {
+    if (updates.length === 0) {
+      await new Promise<void>((resolve) => {
+        wake = resolve;
+        signal?.addEventListener('abort', () => resolve(), { once: true });
+      });
+    }
+    return json({ ok: true, result: updates.splice(0) });
+  };
+  const telegram = (method: string, init: RequestInit | undefined): Response | Promise<Response> => {
+    if (method === 'getUpdates') return nextUpdates(init?.signal);
+    if (method === 'sendMessage') sent.push(String((JSON.parse(String(init?.body)) as { text: string }).text));
+    return json({ ok: true, result: { message_id: 900 + sent.length } });
+  };
+  const vault = (path: string): Response => {
+    if (path.endsWith('/login')) return json({ auth: { client_token: 'vault-session' } });
+    const known = path.endsWith('/telegram-bot-token') || path.endsWith('/claude-oauth-token');
+    return known ? json({ data: { data: { value: 'made-up-value-for-tests' } } }) : json({}, 404);
+  };
+  const workbench = (url: URL, method: string): Response => {
+    if (url.pathname === '/api/projects') return json({ items: [{ id: 'lib', name: 'lib', status: 'active' }] });
+    if (url.pathname === '/api/tasks') {
+      const wanted = url.searchParams.get('status');
+      const items = [...statuses].filter(([, status]) => wanted === 'active' || status === wanted).map(([id, status]) => ({ ...TICKET, id, status, version: 4 }));
+      return json({ items });
+    }
+    const id = /^\/api\/tasks\/([^/]+)$/.exec(url.pathname)?.[1];
+    if (id === undefined) return json({}, url.pathname.endsWith('/comments') ? 200 : 404);
+    if (method === 'PATCH') {
+      statuses.set(id, 'ready');
+      return json({ ...TICKET, id, status: 'ready', version: 4 });
+    }
+    if (statuses.has(id)) return json({ ...TICKET, id, status: 'ready', version: 4, labels: ['human-only'] });
+    return json({ ...TICKET, id, status: 'blocked', blocker: { cause: 'user_input', reason: QUESTION } });
+  };
+  const fetchFn: typeof fetch = async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    if (url.hostname === 'api.telegram.org') return telegram(url.pathname.split('/').at(-1) ?? '', init);
+    if (url.hostname === 'bao.test') return vault(url.pathname);
+    if (url.hostname === 'workbench.test') return workbench(url, init?.method ?? 'GET');
+    return json({}, 404);
+  };
+  return { fetch: fetchFn, sent, deliver: (update) => { updates.push(update); wake(); } };
+}
+
+function markOneTicketRunning(db: DatabaseSync): void {
+  db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at) VALUES ('run-1', 'sample-lib', 'LIB-9', 0, 'running', ?)").run(new Date().toISOString());
+}
+
+function askAboutOutsideTicket(db: DatabaseSync, ticket: string): number {
+  return appendEvent(db, new Redactor(), {
+    actor: 'triage', kind: 'triage', project: 'sample-lib', ticket,
+    payload: { ticket, project: 'sample-lib', action: 'blocked', fields: ['status', 'blocker'], commented: true, version: 3, question: QUESTION, options: OPTIONS, provenance: true },
+  });
+}
+
+test('BULLPEN-428: in the built app, Kevin\'s typed /runlimit sets the override and the next dispatch obeys it', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-app-'));
+  const outside = fakeOutside();
+  const config = loadConfig({
+    WORKBENCH_URL: 'http://workbench.test', KEG_URL: 'http://keg.test', BAO_ADDR: 'http://bao.test', BAO_ROLE_ID: 'role-id',
+    BAO_SECRET_ID_FILE: '/unused', TELEGRAM_OWNER_ID: String(OWNER), BULLPEN_GIT_NAME: 'Test Committer', BULLPEN_GIT_EMAIL: 'committer@example.invalid',
+    BULLPEN_PUBLIC_URL: 'https://bullpen.example.test', BULLPEN_DATA_DIR: dataDir, BULLPEN_HEALING: 'off', BULLPEN_CREDENTIAL_PROBE: 'off',
+    BULLPEN_DAYTIME_MAX_RUNS: '2', BULLPEN_SPRINT_MAX_RUNS: '2',
+  }, PROJECTS);
+  let app: App | undefined;
+  let db: DatabaseSync | undefined;
+  try {
+    app = await buildApp(config, { fetch: outside.fetch, readSecretId: async () => 'secret-id', processEnv: { PATH: '/nonexistent', HOME: dataDir }, port: 0 });
+    db = openDatabase(join(dataDir, 'bullpen.db'));
+    db.exec('UPDATE jobs SET active = 0');
+    await app.start();
+    markOneTicketRunning(db);
+    recordReadings(db, [{ window: 'five_hour', utilization: 0.01, resetsAt: undefined, status: 'allowed', observedAt: new Date().toISOString(), source: 'probe' }]);
+
+    let updateId = 0;
+    const replyTo = async (update: Record<string, unknown>, expected: RegExp): Promise<void> => {
+      updateId += 1;
+      const before = outside.sent.length;
+      outside.deliver({ update_id: updateId, ...update });
+      await waitForReply(() => outside.sent.slice(before), expected);
+    };
+    const type = (sender: number, text: string): Record<string, unknown> => ({ message: { message_id: updateId + 10, from: { id: sender }, chat: { type: 'private' }, text } });
+    const tapStartNow = (ticket: string, opened: DatabaseSync): Record<string, unknown> => ({
+      callback_query: { id: 'tap', from: { id: OWNER }, data: `triage:${askAboutOutsideTicket(opened, ticket)}:${START_NOW}`, message: { message_id: updateId + 10, chat: { type: 'private' } } },
+    });
+
+    await replyTo(tapStartNow('LIB-1', db), /^LIB-1 was not started now: human_only\./);
+    updateId += 1;
+    outside.deliver({ update_id: updateId, ...type(STRANGER, '/runlimit 16') });
+    await replyTo(type(OWNER, '/runlimit'), /Run limit is 2 \(auto\)\.$/);
+    await replyTo(type(OWNER, '/runlimit 1'), /Run limit is 1 \(set by kevin /);
+    await replyTo(tapStartNow('LIB-2', db), /^LIB-2 was not started now: repo_busy\./);
+    await replyTo(type(OWNER, '/runlimit auto'), /Run limit is 2 \(auto\)\.$/);
+    await replyTo(tapStartNow('LIB-3', db), /^LIB-3 was not started now: human_only\./);
+  } finally {
+    db?.close();
+    await app?.shutdown();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
