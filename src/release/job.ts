@@ -67,6 +67,15 @@ import { endReleaseNow, readReleaseNow, setReleaseNowStatus, startReleaseNow } f
 import type { ReleaseNowRequest } from './now-store.js';
 import { releaseNowStatus, usageWaitOf } from './now-status.js';
 import type { NothingToShip, ReleaseNowStatus, UsageDenial, UsageWait } from './now-status.js';
+import { releaseApproval } from '../messaging/kevin-format.js';
+
+/** What changes, in one line: why the changes go together, else the first change, plus how many more. */
+function releaseChange(row: ReleaseRow): string {
+  const count = row.tickets.length;
+  const lead = row.notes?.together ?? row.notes?.changes[0];
+  if (lead === undefined) return count === 1 ? 'one change' : `${count} changes`;
+  return row.notes?.together === undefined && count > 1 ? `${lead}, and ${count - 1} more` : lead;
+}
 
 /** A ticket not waiting on a release needs no word to Kevin: only an untrusted one is left unhandled. */
 function handBackHandled(result: HeldResult): boolean {
@@ -1380,20 +1389,17 @@ export class ReleaseJob {
   }
 
   private async askKevin(row: ReleaseRow, selfDeployId: string): Promise<void> {
-    const why =
-      row.untrusted.length === 0
-        ? []
-        : [`It needs your tap because ${row.untrusted.join(', ')} was not filed by a trusted creator, so Bullpen named it to Keg rather than a trusted ticket.`];
     await this.noticeOnce({
       kind: 'approval_request',
       ref: parkNoticeRef(selfDeployId),
       tickets: row.tickets.map((id) => ({ id })),
-      text: [
-        `The next Bullpen release waits for your tap. It ships ${row.tickets.length === 1 ? 'one change' : `${row.tickets.length} changes`}.`,
-        ...(row.notes === undefined ? [] : notesLines(row.notes)),
-        ...why,
-        `Check the change in ${KEG_STAMP_BOT} and approve or reject it there: ${KEG_STAMP_BOT_URL}`,
-      ].join('\n'),
+      text: releaseApproval({
+        change: releaseChange(row),
+        recommendation: row.untrusted.length === 0
+          ? `reading the list in ${KEG_STAMP_BOT} first. I can't tell from here if a rule gets looser.`
+          : `checking ${row.untrusted.join(', ')} in ${KEG_STAMP_BOT} first: it was not filed by a trusted creator.`,
+        fullList: KEG_STAMP_BOT_URL,
+      }),
     });
   }
 

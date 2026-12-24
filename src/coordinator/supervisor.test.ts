@@ -3165,8 +3165,7 @@ test('BULLPEN-56: a live run parked for Kevin sends one approval notice at once 
   const runId = await dispatchAndWait(h);
   assert.equal(h.runRow(runId)?.['status'], 'awaiting_deploy');
   assert.deepEqual(notices.map((n) => n.ref), [`selfdeploy:${SELF_DEPLOY_ID}`]);
-  assert.match(notices[0]?.text ?? '', /^Bullpen update ready, needs your OK\.\nTicket title \(from Workbench, as written there\): “Add pour timer”\nWhat the run says it does \(its own words, not checked\): “Pours show a timer, so baristas can time them”\n/);
-  assert.match(notices[0]?.text ?? '', /2 files, \+30 -4 lines/);
+  assert.match(notices[0]?.text ?? '', /^Bullpen update ready: 'Add pour timer'\nI recommend checking it in /);
   assert.match(notices[0]?.text ?? '', /@KegStampBot/);
   await h.sup.recheckSelfDeploys();
   assert.equal(notices.length, 1, 'still pending: no second notice');

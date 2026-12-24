@@ -3,6 +3,7 @@ import { plainTitle, summaryPhrase } from '../store/ticket-summaries.js';
 import type { TicketSummary } from '../store/ticket-summaries.js';
 import type { Notice } from './notifier.js';
 import { plainBlocker } from './plain-words.js';
+import { releaseApproval } from './kevin-format.js';
 
 /**
  * BULLPEN-56: a Bullpen self-deploy that parks for Kevin's keg-stamper tap tells him at once, in one notice
@@ -58,22 +59,6 @@ function phraseOf(about: TicketAbout): string {
   return title === '' ? UNKNOWN_CHANGE : `“${title}”`;
 }
 
-/**
- * The run asks for its own approval, so its words are quoted on their own line and labelled as unchecked, never
- * mixed into Bullpen's sentence; the Workbench title, which the run cannot edit, is shown too.
- */
-function describedLines(about: TicketAbout): string[] {
-  const title = titleOf(about);
-  const lines = [title === '' ? 'Ticket title: could not be read.' : `Ticket title (from Workbench, as written there): “${title}”`];
-  if (about.summary !== undefined) lines.push(`What the run says it does (its own words, not checked): “${summaryPhrase(about.summary)}”`);
-  return lines;
-}
-
-function sizeLine(diff: SelfDeployDiffStat | undefined): string {
-  if (diff === undefined) return 'Size: not recorded.';
-  return `Size the run reported (not verified): ${plural(diff.files, 'file')}, +${diff.insertions} -${diff.deletions} lines.`;
-}
-
 export interface ParkNoticeInput extends TicketAbout {
   selfDeployId: string;
   diff: SelfDeployDiffStat | undefined;
@@ -81,19 +66,17 @@ export interface ParkNoticeInput extends TicketAbout {
 
 /**
  * Example (illustrative):
- * Bullpen update ready, needs your OK.
- * Ticket title (from Workbench, as written there): “Run small tickets in quiet hours”
- * What the run says it does (its own words, not checked): “Small tickets now wait for a quiet hour to run, to stretch the weekly usage budget”
- * Size the run reported (not verified): 3 files, +120 -14 lines.
- * Check the change in @KegStampBot and approve or reject it there: https://t.me/KegStampBot
+ * Bullpen update ready: “Run small tickets in quiet hours”
+ * I recommend checking it in @KegStampBot first: a run made it and Bullpen has not checked it. [Full list](https://t.me/KegStampBot)
  */
 export function parkNotice(input: ParkNoticeInput): Notice {
-  const text = [
-    'Bullpen update ready, needs your OK.',
-    ...describedLines(input),
-    sizeLine(input.diff),
-    `Check the change in ${KEG_STAMP_BOT} and approve or reject it there: ${KEG_STAMP_BOT_URL}`,
-  ].join('\n');
+  const title = titleOf(input);
+  // Only the Workbench title is shown: the run asks for its own approval, so its words are not repeated here.
+  const text = releaseApproval({
+    change: title === '' ? 'a change whose title could not be read' : `“${title}”`,
+    recommendation: `checking it in ${KEG_STAMP_BOT} first: a run made it and Bullpen has not checked it.`,
+    fullList: KEG_STAMP_BOT_URL,
+  });
   return { kind: 'approval_request', text, ref: parkNoticeRef(input.selfDeployId), tickets: [{ id: input.ticket, title: titleOf(input) }] };
 }
 
@@ -132,7 +115,7 @@ function resolvedLabel(resolution: SelfDeployResolution): string {
 
 /**
  * BULLPEN-100: the park notice as sent, edited once the self-deploy resolved: its "needs your OK" lead becomes one status
- * line and the keg-stamper step becomes the resolution line (LEON-NOTICE); the title, words and size lines stay as Kevin saw them.
+ * line and its recommendation gives way to the resolution line (LEON-NOTICE).
  */
 export function resolvedParkText(sent: string, about: TicketAbout, resolution: SelfDeployResolution): string {
   const status = `Bullpen update: ${resolvedLabel(resolution)}.`;
@@ -140,7 +123,8 @@ export function resolvedParkText(sent: string, about: TicketAbout, resolution: S
   const lead = sent.split('\n').findIndex((line) => line.startsWith('Bullpen update ready'));
   const lines = sent.split('\n').map((line, index) => (index === lead ? status : line));
   const withStatus = lead === -1 ? [status, ...lines] : lines;
-  const kept = withStatus.filter((line) => !line.startsWith(`Check the change in ${KEG_STAMP_BOT}`));
+  // The ask goes once it is settled; "Check the change in" is how notices sent before 24 Dec worded it.
+  const kept = withStatus.filter((line) => !line.startsWith('I recommend ') && !line.startsWith(`Check the change in ${KEG_STAMP_BOT}`));
   return [...kept, resolutionText(about, resolution)].join('\n');
 }
 

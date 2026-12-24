@@ -306,10 +306,8 @@ function wantedSummary(db: DatabaseSync, now: Date, answered: number): { text: s
   const decisions = items(db, `state = 'waiting' AND ${DECISION_SQL}`).length;
   if (decisions === 0) return undefined;
   const open = db.prepare(`SELECT 1 FROM decision_queue WHERE state = 'shown' AND ${DECISION_SQL} LIMIT 1`).get() !== undefined;
-  const fresh = logCounts(db, now).fresh;
   const line = decisionLine(decisions, open, answered);
-  const buttons: NoticeButton[] = [{ label: 'Ready', data: QUEUE_READY_DATA }, { label: 'Log', data: QUEUE_LOG_DATA }];
-  return { text: fresh > 0 ? `${line} Log: ${fresh} new.` : line, buttons };
+  return { text: line, buttons: [{ label: 'Ready', data: QUEUE_READY_DATA }, { label: 'Log', data: QUEUE_LOG_DATA }] };
 }
 
 async function tryEdit(host: QueueHost, row: SummaryRow, text: string, buttons: NoticeButton[]): Promise<boolean> {

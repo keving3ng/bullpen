@@ -451,7 +451,7 @@ test('BULLPEN-163 (review 4): an untrusted ticket in the release names it to Keg
   assert.ok(!(env[RELEASE_PLAIN_ENV] ?? '').includes(injected), 'BULLPEN-208: nor to the plain-notes writer');
   assert.match(acceptance, /- BULLPEN-95 \(not a trusted ticket: its text is not shown\)/);
   assert.equal(h.sent.length, 1);
-  assert.match(h.sent[0] ?? '', /needs your tap because BULLPEN-95 was not filed by a trusted creator/);
+  assert.match(h.sent[0] ?? '', /I recommend checking BULLPEN-95 in @KegStampBot first: it was not filed by a trusted creator\./);
 });
 
 test('BULLPEN-163: a ticket Workbench lacks never names the release; alone, nothing ships and Kevin gets the steps once', async () => {
@@ -865,8 +865,9 @@ test('BULLPEN-208: minor findings become tickets linked to their cause and never
     assert.deepEqual(given.tickets.map((entry) => [entry.id, entry.what, entry.commits.length]), [['BULLPEN-94', 'The brief lists releases', 1], ['BULLPEN-95', undefined, 2], ['BULLPEN-127', undefined, 1]], state);
     assert.equal(h.sent.length, 1, state);
     const text = h.sent[0] ?? '';
-    assert.match(text, state === 'succeeded' ? /update is live and healthy/ : /waits for your tap/, state);
-    for (const line of plainLines) assert.ok(text.includes(line), `${state}: ${line} in ${text}`);
+    assert.match(text, state === 'succeeded' ? /update is live and healthy/ : /Bullpen update ready: All three make releases easier to follow\nI recommend .+\[Full list\]/, state);
+    // The approval is three short lines: the sentences are behind its full-list link, and come back once it is live.
+    for (const line of state === 'succeeded' ? plainLines : []) assert.ok(text.includes(line), `${state}: ${line} in ${text}`);
     assert.doesNotMatch(text, /helper name|unused import|releaseTitle/, state);
     assert.deepEqual(h.filed.map((ticket) => [ticket.projectId, ticket.status, ticket.description.split(':')[0]]), [['bullpen', 'needs_spec', 'Linked to BULLPEN-95'], ['bullpen', 'needs_spec', 'Linked to BULLPEN-94']], state);
     assert.match(h.filed[0]?.description ?? '', /Finding: the helper name is vague in src\/x\.ts$/);
@@ -1208,7 +1209,7 @@ test('BULLPEN-376: after the restart its release causes, the same message says w
   await h.job.requestNow();
   await until(() => (releaseNowTexts(h.db)[0] ?? '').startsWith('Keg accepted'), 'Kevin is told Keg has it');
   await h.job.stop();
-  assert.ok(h.sent.some((text) => /waits for your tap/.test(text)), 'the protected-release tap message is unchanged');
+  assert.ok(h.sent.some((text) => /Bullpen update ready: /.test(text)), 'Keg still asks for the tap');
   options.status = {};
   const restarted = new ReleaseJob(h.deps);
   restarted.resumeRequest();

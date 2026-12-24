@@ -741,7 +741,7 @@ test('LEON-OPTIONS-2: a P2 question held for the morning brief keeps its recomme
   const job: Job = { id: 1, name: 'morning-brief', kind: 'brief', schedule: '', prompt: '', delivery: 'telegram', active: true, directiveId: undefined, lastFireAt: undefined };
   const brief = createBriefRunner({ db: h.db, redactor: h.deps.redactor, notifier, tz: 'UTC', now: () => new Date(), readyCount: async () => 0, missingKegTokens: async () => [] });
   assert.equal(await brief(job, new Date()), 'ok');
-  assert.match(briefTexts.at(-1) ?? '', /Decision waiting: POUR-1: Which fix\?\nRecommended: Nobody else needs it\.$/);
+  assert.match(briefTexts.at(-1) ?? '', /POUR-1: Which fix\?\nI recommend .+\. Nobody else needs it\.$/);
   assert.deepEqual(briefButtons.at(-1), [
     { label: 'Keep it private (recommended)', data: `ask:${ask?.id}:0` },
     { label: 'Widen access', data: `ask:${ask?.id}:1` },

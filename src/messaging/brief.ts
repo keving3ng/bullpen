@@ -7,7 +7,8 @@ import { flattenDirectiveText } from '../directive-notice.js';
 import { pendingGeneralAskCount } from '../leon/agent.js';
 import { askNoticeRef, MAX_BRIEF_DECISIONS, openTicketAsks, sameBlocker } from '../leon/ticket-decisions.js';
 import type { TicketAsk } from '../leon/ticket-decisions.js';
-import { recommendedLabels, withRecommendationLine } from '../leon/recommended-option.js';
+import { recommendedLabels } from '../leon/recommended-option.js';
+import { dailyBrief, singleQuestion } from './kevin-format.js';
 import type { TicketState } from '../clients/workbench.js';
 import { askButtons } from './ask-buttons.js';
 import { logCounts, LOG_VIEW_MS, QUEUE_LOG_DATA, queueView } from './decision-queue.js';
@@ -36,8 +37,6 @@ import { APPROVAL_WINDOW_MS, approvalRate, approvalRateLine, recordSelfDeploys }
 import { sentDecision } from './decision-links.js';
 import type { SentDecision } from './decision-links.js';
 import { triageButtons } from './triage-buttons.js';
-import { tessAsksLine } from './triage-lines.js';
-import { recommendedLine } from '../triage/recommendation.js';
 import { STALE_WAIT_DAYS } from '../stale-waits.js';
 import { flowLines } from '../history/flow.js';
 import type { Flow } from '../history/flow.js';
@@ -91,7 +90,6 @@ export interface BriefInput {
   /** Ready tickets across projects; undefined when Workbench could not be asked. Mentioned only on a day nothing ran. */
   readyCount: number | undefined;
   held: Notice[];
-  logLine?: string;
   /** Leon's open questions that are not ticket decisions. */
   openQuestions: number;
   /** Keg services whose token is not in the vault; their projects are skipped. */
@@ -790,29 +788,28 @@ export function buildBrief(input: BriefInput): string {
   const alerts = new Set(input.held.map((notice) => notice.text)).size;
   const triage = latestStuckCount(input.db, input.now);
   const usageTight = highUsageLine(input.readings, input.tz) !== undefined || weeklyPaceNews(input.readings, input.now) !== undefined;
-  const picture = bigPicture({
-    name: 'Morning brief',
-    period: 'day',
-    when: `since ${dayTime(input.since, input.tz)}`,
-    base,
-    trouble: [
-      stuckPart(base.stats, base.parked),
-      staleWaitLine(input.staleWaits),
-      countPart(alerts, '1 alert overnight', `${alerts} alerts overnight`),
-      selfDeployTroubleLine(input.selfDeploys ?? []) === undefined ? undefined : "one of Bullpen's own deploys went wrong",
-      countPart(triage, 'triage stuck on 1 ticket', `triage stuck on ${triage} tickets`),
-      usageTight ? 'usage near its limit' : undefined,
-    ],
+  const trouble = compact([
+    stuckPart(base.stats, base.parked),
+    staleWaitLine(input.staleWaits),
+    countPart(alerts, '1 alert overnight', `${alerts} alerts overnight`),
+    selfDeployTroubleLine(input.selfDeploys ?? []) === undefined ? undefined : "one of Bullpen's own deploys went wrong",
+    countPart(triage, 'triage stuck on 1 ticket', `triage stuck on ${triage} tickets`),
+    usageTight ? 'usage near its limit' : undefined,
+  ]);
+  const { count, projects } = finishedCount(base.stats);
+  const waiting = base.wanted.reduce((sum, item) => sum + item.items, 0);
+  const asked = blockedQuestionsSince(input.db, input.since, input.now).length + decisionCountsOf(input).places.length;
+  return dailyBrief({
+    finished: count === 0 ? 'nothing finished' : `${tickets(count)} finished, mostly in ${namedList(projects, 0, MAX_SUMMARY_PROJECTS)}`,
+    ...(trouble.length === 0 ? {} : { problem: `${namedList(trouble, 0, trouble.length)}.` }),
+    waitingForYou: waiting,
+    questionsFollow: waiting > 0 && asked >= waiting,
   });
-  return input.logLine === undefined ? picture : `${picture}\n${input.logLine}`;
 }
 
-const LOG_DAYS = LOG_VIEW_MS / (24 * 60 * 60 * 1000);
-
-function logLineFor(db: DatabaseSync, now: Date): { line: string; buttons: NoticeButton[] } {
-  const counts = logCounts(db, now);
-  if (counts.lastWeek === 0) return { line: `Log: nothing in the last ${LOG_DAYS} days.`, buttons: [] };
-  return { line: `Log: ${counts.fresh} new since you last opened it, ${counts.lastWeek} in the last ${LOG_DAYS} days. Tap Log to read it.`, buttons: [{ label: 'Log', data: QUEUE_LOG_DATA }] };
+/** The brief's Log button, when the log holds anything. No counter or dump: the log is read on tap. */
+function logButtons(db: DatabaseSync, now: Date): NoticeButton[] {
+  return logCounts(db, now).lastWeek === 0 ? [] : [{ label: 'Log', data: QUEUE_LOG_DATA }];
 }
 
 /** The weekly digest Kevin gets: the big picture only (BULLPEN-169). */
@@ -984,7 +981,7 @@ async function sendTriageQuestions(deps: BriefRunnerDeps, now: Date): Promise<vo
 
 async function sendTriageQuestion(deps: BriefRunnerDeps, question: BlockedQuestion): Promise<void> {
   try {
-    const result = await deps.notifier.notify({ kind: 'question', text: `${tessAsksLine(question)}\n${recommendedLine(question.recommended)}`, buttons: triageButtons(question), tickets: [await headingFor(deps, question.ticket)] });
+    const result = await deps.notifier.notify({ kind: 'question', text: singleQuestion({ question: question.question, option: question.recommended.option, reason: question.recommended.reason }), buttons: triageButtons(question), tickets: [await headingFor(deps, question.ticket)] });
     // Only a question that reached Kevin (or is queued for him) counts as shown; a held or logged one is asked again.
     if (SHOWN_RESULTS.includes(result)) appendEvent(deps.db, deps.redactor, { actor: BRIEF_ACTOR, kind: QUESTION_SHOWN_KIND, ticket: question.ticket, payload: { key: questionKey(question) } });
   } catch (error) {
@@ -1048,7 +1045,7 @@ function placeOfResult(result: NotifyResult): DecisionPlace {
 }
 
 async function sendTicketDecision(deps: BriefRunnerDeps, ask: TicketAsk): Promise<DecisionPlace> {
-  const text = withRecommendationLine(`Decision waiting: ${ask.question}`, ask.recommended);
+  const text = ask.recommended === undefined ? ask.question : singleQuestion({ question: ask.question, option: ask.recommended.option, reason: ask.recommended.reason });
   // The ref records the delivery: a deferred question counts as seen by Kevin from here (ticket-decisions.ts).
   const ref = askNoticeRef(ask.eventId);
   const tickets = [await headingFor(deps, ask.ticket)];
@@ -1115,20 +1112,6 @@ function briefRef(fireAt: Date): string {
   return `brief:${fireAt.toISOString()}`;
 }
 
-function decisionLineOf(input: BriefInput): string {
-  return decisionNeed(decisionCountsOf(input))?.line ?? '';
-}
-
-async function correctDecisionLine(deps: BriefRunnerDeps, ref: string, actualLine: string, summary: string): Promise<void> {
-  const results = await deps.notifier.editByRef(ref, () => summary);
-  if (results.includes('edited')) return;
-  try {
-    await deps.notifier.notify({ kind: 'brief', text: `Brief update:\n${actualLine}` });
-  } catch (error) {
-    logSendFailure(deps, 'brief_update_send', error);
-  }
-}
-
 /** Job runner for the `brief` kind. Held notices are cleared only after the brief was sent. */
 export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
   return async (job, fireAt) => {
@@ -1144,7 +1127,7 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
     const staleWaits = await staleWaitsOrUndefined(deps);
     const flow = await flowOrEmpty(deps);
     const held = deps.notifier.takeHeld();
-    const log = logLineFor(deps.db, now);
+    const buttons = logButtons(deps.db, now);
     const input: BriefInput = {
       db: deps.db,
       since,
@@ -1153,7 +1136,6 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
       readings: latestReadings(deps.db, now),
       readyCount,
       held: held.notices,
-      logLine: log.line,
       openQuestions: pendingGeneralAskCount(deps.db),
       missingKegTokens,
       decisionPlaces: decisions.picked.map(() => (decisions.queued ? 'queue' : 'sent')),
@@ -1169,15 +1151,11 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
     };
     const ref = briefRef(fireAt);
     const predicted = buildBrief(input);
-    if (!(await sendSummary(deps, { kind: 'brief', text: predicted, ref, ...(log.buttons.length === 0 ? {} : { buttons: log.buttons }) }))) return 'error';
+    if (!(await sendSummary(deps, { kind: 'brief', text: predicted, ref, ...(buttons.length === 0 ? {} : { buttons }) }))) return 'error';
     held.clear();
     await sendTriageQuestions(deps, now);
     const actual: BriefInput = { ...input, decisionPlaces: await sendTicketDecisions(deps, decisions.picked) };
-    const predictedLine = decisionLineOf(input);
-    const actualLine = decisionLineOf(actual);
-    const summary = predicted.replace(predictedLine, () => actualLine);
-    if (actualLine !== predictedLine) await correctDecisionLine(deps, ref, actualLine, summary);
-    recordReport(deps.db, deps.redactor, { kind: 'brief', at: now.toISOString(), summary, detail: briefDetail(actual) });
+    recordReport(deps.db, deps.redactor, { kind: 'brief', at: now.toISOString(), summary: predicted, detail: briefDetail(actual) });
     return 'ok';
   };
 }

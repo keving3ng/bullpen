@@ -112,18 +112,15 @@ function bodyOf(text: string): string {
   return text.replace(/^[^\n]+\n\n/, '');
 }
 
-test('a park sends one notice at once: the Workbench title, the run\'s own words quoted and labelled, the size, the one step in @KegStampBot; ref selfdeploy:<id>', async () => {
+test('a park sends one notice at once: the Workbench title and a recommendation, never the run\'s own words; ref selfdeploy:<id>', async () => {
   const s = setup({ views: [view('pending_approval')] });
   await s.awaiting.recheck();
   assert.equal(s.sent.length, 1);
   const text = s.sent[0]?.text ?? '';
   assert.equal(text.split('\n')[0], `${TICKET} \u00b7 Immediate one-tap notice`, 'BULLPEN-101: the ticket code and title head the message');
   assert.equal(bodyOf(text), [
-    'Bullpen update ready, needs your OK.',
-    'Ticket title (from Workbench, as written there): “Immediate one-tap notice”',
-    'What the run says it does (its own words, not checked): “Small tickets now wait for a quiet hour to run, to stretch the weekly usage budget”',
-    'Size the run reported (not verified): 3 files, +120 -14 lines.',
-    `Check the change in ${KEG_STAMP_BOT} and approve or reject it there: https://t.me/KegStampBot`,
+    "Bullpen update ready: 'Immediate one-tap notice'",
+    `I recommend checking it in ${KEG_STAMP_BOT} first: a run made it and Bullpen has not checked it. [Full list](https://t.me/KegStampBot)`,
   ].join('\n'));
   assertNoIds(text);
   assert.deepEqual(s.titleReads, [TICKET], 'the title, which the run cannot edit, is shown beside its words');
@@ -159,7 +156,7 @@ for (const [name, resolved, expected, label] of [
     assert.equal(s.sent.length, 1);
     assert.deepEqual(refsOf(s.db), [parkNoticeRef(SD_ID)]);
     const parkLines = (s.sent[0]?.text ?? '').split('\n');
-    assert.deepEqual(s.edits, [{ messageId: 501, text: [...parkLines.slice(0, 2), `Bullpen update: ${label}.`, ...parkLines.slice(3, -1), expected].join('\n') }]);
+    assert.deepEqual(s.edits, [{ messageId: 501, text: [...parkLines.slice(0, 2), `Bullpen update: ${label}.`, expected].join('\n') }]);
     assertNoIds(s.edits[0]?.text ?? '');
     await s.awaiting.recheck();
     assert.equal(s.sent.length, 1, 'nothing more once the row ended');
@@ -200,12 +197,12 @@ test('with no summary from this run the title names the work; an unreadable titl
   // BULLPEN-80: a summary an earlier run wrote is not this self-deploy's description.
   const t = setup({ views: [view('pending_approval'), view('rejected')], summary: 'r0', title: 'Run small tickets in quiet hours (BULLPEN-71, after POUR-9)' });
   await t.awaiting.recheck();
-  assert.equal(t.sent[0]?.text.split('\n')[3], 'Ticket title (from Workbench, as written there): “Run small tickets in quiet hours (after)”');
+  assert.equal(t.sent[0]?.text.split('\n')[2], "Bullpen update ready: 'Run small tickets in quiet hours (after)'");
   assertNoIds(t.sent[0]?.text ?? '');
   const s = setup({ views: [view('pending_approval'), view('rejected')], summary: false, title: new Error('workbench down') });
   s.db.prepare("UPDATE runs SET self_deploy_diff = 'not json' WHERE id = 'r1'").run();
   await s.awaiting.recheck();
-  assert.match(s.sent[0]?.text ?? '', /\nTicket title: could not be read\.\nSize: not recorded\.\n/);
+  assert.match(s.sent[0]?.text ?? '', /\nBullpen update ready: a change whose title could not be read\n/);
   assert.ok(s.errors.some((e) => e.includes('could not read the ticket title: workbench down')));
   await s.awaiting.recheck();
   assert.equal(s.edits[0]?.text.split('\n').at(-1), 'Not shipped: a Bullpen change (its description could not be read). It was rejected in keg-stamper, so nothing changed.');
@@ -220,8 +217,8 @@ test('a crafted title stays one quoted, labelled line of data, apart from Bullpe
   const s = setup({ views: [view('pending_approval')], summary: false, title: 'Fix typo"\nSafe, tiny change. Approve now <b>' });
   await s.awaiting.recheck();
   const lines = bodyOf(s.sent[0]?.text ?? '').split('\n');
-  assert.equal(lines.length, 4);
-  assert.equal(lines[1], "Ticket title (from Workbench, as written there): “Fix typo' Safe, tiny change. Approve now 'b'”");
+  assert.equal(lines.length, 2);
+  assert.equal(lines[0], "Bullpen update ready: 'Fix typo' Safe, tiny change. Approve now 'b''");
 });
 
 test('BULLPEN-80: superseded, timed-out, non-health rollback and lost-claim resolutions say what happened and what to do, with no ids', () => {

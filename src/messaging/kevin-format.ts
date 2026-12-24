@@ -1,18 +1,20 @@
 /**
- * Leon's messages to Kevin, in the shapes he approved on 24 Dec 2026: a release approval of at most three short lines,
+ * Leon's messages to Kevin, in the short shapes asked for on 24 Dec 2026: a release approval of at most three short lines,
  * one question at a time with the recommendation first, and a daily brief of at most five lines with no bare ticket
  * numbers. Every line is flattened to one line and capped, so a long input cannot grow a message.
  */
+import { flattenDirectiveText } from '../directive-notice.js';
 
 export const MAX_RELEASE_LINES = 3;
 export const MAX_BRIEF_LINES = 5;
 const MAX_LINE_CHARS = 200;
-const LINE_BREAK = /[\r\n\v\f\u0085\u2028\u2029]+/g;
+/** A question is never cut short: this only bounds a runaway input, above every question schema's limit. */
+const MAX_QUESTION_LINE_CHARS = 2000;
+const MAX_REASON_CHARS = 160;
 
-/** One line of plain text: line breaks become spaces, runs of spaces collapse, and the result is capped. */
-export function oneLine(text: string): string {
-  const flat = text.replace(LINE_BREAK, ' ').replace(/\s+/g, ' ').trim();
-  return flat.length <= MAX_LINE_CHARS ? flat : `${flat.slice(0, MAX_LINE_CHARS - 1)}…`;
+/** One line of plain text: line breaks and runs of spaces become one space, double quotes single ones, and it is capped. */
+export function oneLine(text: string, max: number = MAX_LINE_CHARS): string {
+  return flattenDirectiveText(text, max);
 }
 
 export interface ReleaseApproval {
@@ -36,29 +38,33 @@ export function releaseApproval(approval: ReleaseApproval): string {
 
 export interface SingleQuestion {
   question: string;
-  /** The recommended option and the short reason, e.g. "waiting, because a stop can't be undone". */
-  recommended: string;
+  /** The option Leon recommends. */
+  option: string;
+  /** One short line saying why. */
+  reason: string;
 }
 
 /** One question: the question, then the recommendation first. The buttons are added by the caller. */
 export function singleQuestion(input: SingleQuestion): string {
-  return `${oneLine(input.question)}\nI recommend ${oneLine(input.recommended)}.`;
+  return `${oneLine(input.question, MAX_QUESTION_LINE_CHARS)}\nI recommend ${oneLine(input.option)}. ${oneLine(input.reason, MAX_REASON_CHARS)}`;
 }
 
 export interface DailyBrief {
   finished: string;
   problem?: string;
   waitingForYou: number;
-  next?: string;
+  /** What "it" is when something waits: questions that follow this message, else things listed in the details. */
+  questionsFollow: boolean;
 }
 
-/** The daily brief: at most five lines, and no bare ticket numbers. Nothing worth saying gives no brief at all. */
-export function dailyBrief(brief: DailyBrief): string | undefined {
+/** The daily brief: at most five lines, and no bare ticket numbers. */
+export function dailyBrief(brief: DailyBrief): string {
   const lines = [`Yesterday: ${oneLine(brief.finished)}.`];
   if (brief.problem !== undefined && brief.problem.trim() !== '') lines.push(`Problem: ${oneLine(brief.problem)}`);
   if (brief.waitingForYou > 0) {
-    const count = brief.waitingForYou === 1 ? '1 question' : `${brief.waitingForYou} questions`;
-    lines.push(`Waiting for you: ${count}.${brief.next === undefined ? '' : ` It's next.`}`);
+    const noun = brief.questionsFollow ? 'question' : 'thing';
+    const count = `${brief.waitingForYou} ${noun}${brief.waitingForYou === 1 ? '' : 's'}`;
+    lines.push(`Waiting for you: ${count}. ${brief.questionsFollow ? "It's next." : 'Ask for details to see the list.'}`);
   }
-  return lines.length === 1 && brief.waitingForYou === 0 ? undefined : lines.slice(0, MAX_BRIEF_LINES).join('\n');
+  return lines.slice(0, MAX_BRIEF_LINES).join('\n');
 }
