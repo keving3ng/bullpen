@@ -633,9 +633,11 @@ one, and stops the active runs instead of waiting for them (`src/release/urgent-
   `bullpen-saved/<ticket>-<run>` (or in its work dir, when they cannot be saved there), the ticket goes back to Ready with a note, and it is neither a failure nor one of the
   day's automatic starts. The queue may start it again 10 minutes later;
 - a run that has started a deploy, pushed to main or set its pull request to merge, or whose finished work is being delivered, is left to finish. One
-  with a database command or another push open is stopped at a later look, once that command ends. Kevin is told which.
-  These are recognised from the coordinator's own Bash commands (`src/coordinator/uncuttable-step.ts`), so a deploy or a
-  migration that its command does not name (hidden inside another script) is not seen;
+  with a database command, a shell script or another push open is stopped at a later look, once that command ends. Kevin is told which.
+  These are recognised from the coordinator's own Bash commands (`src/coordinator/uncuttable-step.ts`), which lean to
+  letting a run finish: a command that mentions a deploy counts as one unless it plainly only tests, lints or reads,
+  and so does one Bullpen cannot read (`eval`, a pipe into a shell). A deploy or migration behind a neutral name (such
+  as `npm run ship-it`) is still not seen;
 - it stops only runs that were active when it first stopped any, and nothing after its release was tried once or
   Bullpen restarted: from then on the request waits like `/ship`;
 - the release is the ordinary one: tests, the reviewer, Keg's checks, its backup and its tap.
