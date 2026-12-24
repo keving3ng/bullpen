@@ -972,8 +972,9 @@ test('happy path → ticket done with evidence, events run_start…done…run_en
     '--permission-mode',
     'bypassPermissions',
     '--model',
-    'claude-opus-5-5',
+    'claude-opus-5-6',
     '--effort', 'medium', // BULLPEN-173
+    '--fallback-model', 'claude-opus-5-5',
     '--strict-mcp-config',
     // BULLPEN-163: BULLPEN_RUNTIME_SETTINGS is on by default, so fast mode is pinned off.
     '--settings',
@@ -4781,7 +4782,7 @@ test('BULLPEN-73: a leftover work dir whose work can be saved now is saved and r
 });
 
 // BULLPEN-71: the model trial (model.ts covers the choice table; these cover the run).
-const OPUS = 'claude-opus-5-5';
+const OPUS = 'claude-opus-5-6';
 const modelArg = (spawn: SpawnRecord | undefined): string | undefined => spawn?.args[(spawn?.args.indexOf('--model') ?? -2) + 1];
 const HAIKU_BLOCKED = { status: 'blocked', summary: 'stuck', evidence: {}, blocker_reason: 'tests fail and I cannot see why' };
 

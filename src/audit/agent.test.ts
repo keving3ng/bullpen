@@ -170,7 +170,7 @@ test('audit has read-only tools and writes no tickets or directives', async () =
   assert.deepEqual(Object.keys(options.mcpServers ?? {}), ['bullpen-audit']);
   assert.equal(options.permissionMode, 'dontAsk');
   assert.deepEqual([options.model, options.effort], [AUDIT_MODEL.model, AUDIT_MODEL.effort]);
-  assert.equal(options.model, 'claude-opus-5-5');
+  assert.equal(options.model, 'claude-opus-5-6');
   assert.equal(options.maxTurns, AUDIT_MAX_TURNS);
   assert.equal(options.maxTurns, 40);
   assert.equal(options.persistSession, false);

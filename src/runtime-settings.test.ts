@@ -50,14 +50,15 @@ test('BULLPEN-145, BULLPEN-163: every spawn site pins fast mode off unless the f
   assert.deepEqual(fastModeOffOptions({ [RUNTIME_SETTINGS_FLAG]: 'on' }), { settings: { fastMode: false } });
 });
 
-test('BULLPEN-145, BULLPEN-173: the runtime table is built from the constants the code runs on: Opus 5.5 at medium or Haiku 5.5, never Sonnet', () => {
+test('BULLPEN-145, BULLPEN-173: the runtime table is built from the constants the code runs on: Opus 5.6 at medium or Haiku 5.5, never Sonnet', () => {
   const table = runtimePartsTable();
   const settings = Object.fromEntries(table.map((row) => [row.part, `${row.model}@${row.effort}`]));
-  const opus = 'claude-opus-5-5@medium'; // BULLPEN-173: the live check was claude-sonnet-5-5
-  const coordinators = 'claude-opus-5-5 (Haiku at high effort when the ticket asks, never Sonnet)@medium';
+  const opus = 'claude-opus-5-6@medium'; // BULLPEN-173: the live check was claude-sonnet-5-5
+  const coordinators = 'claude-opus-5-6 (Haiku at high effort when the ticket asks, never Sonnet)@medium';
   assert.deepEqual(settings, { 'Leon': opus, 'coordinators': coordinators, 'self-deploy reviewer': opus, 'Tess (triage)': 'claude-haiku-5-5@medium', 'audit': opus, 'blog drafts': opus, 'live check': opus });
   assert.deepEqual([...new Set(table.map((row) => row.fastMode))], ['off (pinned)']);
-  assert.ok(reviewerArgs([]).join(' ').includes('--model claude-opus-5-5 --effort medium'));
+  assert.ok(reviewerArgs([]).join(' ').includes('--model claude-opus-5-6 --effort medium --fallback-model claude-opus-5-5'));
+  assert.equal(isolatedOptions({ abort: new AbortController(), systemPrompt: 's', model: { model: 'claude-opus-5-6', effort: 'medium' }, maxTurns: 1, serverName: 'x', tools: [], toolNames: [] }).fallbackModel, 'claude-opus-5-5');
   // BULLPEN-173: an SDK part set up with a Sonnet model throws instead of running it.
   assert.throws(() => isolatedOptions({ abort: new AbortController(), systemPrompt: 's', model: { model: 'claude-sonnet-5-5', effort: 'medium' }, maxTurns: 1, serverName: 'x', tools: [], toolNames: [] }), /Sonnet/);
 });
@@ -114,8 +115,8 @@ test('BULLPEN-145, BULLPEN-163: the usage probe, shadow judge and live check pin
   for (const [site, run] of QUERY_SITES) {
     const options = await withFlagAsync(undefined, run);
     assert.deepEqual(options?.settings, { fastMode: false }, `${site} default`);
-    // BULLPEN-173: the shadow judge and the live check (was Sonnet) run Opus 5.5 at medium effort.
-    if (site !== 'usage probe') assert.deepEqual([options?.model, options?.effort], ['claude-opus-5-5', 'medium'], site);
+    // BULLPEN-173: the shadow judge and the live check (was Sonnet) run Opus 5.6 at medium effort.
+    if (site !== 'usage probe') assert.deepEqual([options?.model, options?.effort], ['claude-opus-5-6', 'medium'], site);
     assert.equal((await withFlagAsync('off', run))?.settings, undefined, `${site} off`);
   }
 });

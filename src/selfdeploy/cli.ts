@@ -12,7 +12,7 @@ import type { Readable, Writable } from 'node:stream';
 import { Redactor } from '../store/redact.js';
 import { buildReviewerEnv, registerReviewerCredentials } from './reviewer-env.js';
 import { EXIT_FAIL, runSelfDeploy } from './run.js';
-import { reviewerArgs } from './reviewer.js';
+import { reviewerArgs, reviewerModels } from './reviewer.js';
 import { fastModeOffArgs } from '../runtime-settings.js';
 import { errorMessage } from '../errors.js';
 
@@ -82,7 +82,9 @@ function spawnReviewer(prompt: string, dir: string): Promise<string> {
 async function runClaude(prompt: string): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), REVIEWER_DIR_PREFIX));
   try {
-    return await spawnReviewer(prompt, dir);
+    const stdout = await spawnReviewer(prompt, dir);
+    console.error(`reviewer answered on: ${reviewerModels(stdout).join(', ') || 'unknown'}`);
+    return stdout;
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

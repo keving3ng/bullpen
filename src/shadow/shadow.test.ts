@@ -27,7 +27,7 @@ const ON: ShadowSettings = { functions: ['leon_chat'], dailyTokenCap: 1000 };
 const SECRET = 'sk-ant-oat-shadow-secret-value';
 
 function result(text: string, tokens: number): SDKMessage {
-  const modelUsage = { 'claude-haiku-5-5': { inputTokens: 400, outputTokens: 50, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD: 0.001 }, 'claude-opus-5-5': { inputTokens: 600, outputTokens: 60, cacheReadInputTokens: 30, cacheCreationInputTokens: 10, costUSD: 0.004 } };
+  const modelUsage = { 'claude-haiku-5-5': { inputTokens: 400, outputTokens: 50, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD: 0.001 }, 'claude-opus-5-6': { inputTokens: 600, outputTokens: 60, cacheReadInputTokens: 30, cacheCreationInputTokens: 10, costUSD: 0.004 } };
   return { type: 'result', subtype: 'success', is_error: false, result: text, usage: { input_tokens: tokens - 10, output_tokens: 10 }, total_cost_usd: 0.005, modelUsage } as unknown as SDKMessage;
 }
 
@@ -243,7 +243,7 @@ test('BULLPEN-161: a metered query passes every message through, logs one model_
   assert.equal(seen.length, 3);
   const logged = listEvents(db, 0, 10).filter((event) => event.kind === 'model_call');
   assert.deepEqual(logged.map((event) => event.payload['ok']), [true, true, false]);
-  assert.deepEqual(logged[0]?.payload['models'], ['claude-haiku-5-5', 'claude-opus-5-5'], 'an advisor model counts with its executor');
+  assert.deepEqual(logged[0]?.payload['models'], ['claude-haiku-5-5', 'claude-opus-5-6'], 'an advisor model counts with its executor');
   assert.doesNotMatch(JSON.stringify(logged), /secret prompt|first/, 'numbers only, never the prompt or the reply');
   const [row] = modelCallReport(db, new Date(Date.now() + 1000), 30);
   assert.deepEqual(
@@ -254,7 +254,7 @@ test('BULLPEN-161: a metered query passes every message through, logs one model_
 
 test('BULLPEN-129: a resumed session records each turn at its own cost, and a turn without a starting point at none', async () => {
   const db = openDatabase(':memory:');
-  const usage = (inputTokens: number): object => ({ 'claude-opus-5-5': { inputTokens, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, webSearchRequests: 0, costUSD: 0 } });
+  const usage = (inputTokens: number): object => ({ 'claude-opus-5-6': { inputTokens, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, webSearchRequests: 0, costUSD: 0 } });
   const sums: Array<[number, number] | undefined> = [[1, 100], [1.5, 160], undefined, [4, 400], [4.25, 410], [0, 0], [5, 500]];
   const query: QueryFn = () => (async function* (): AsyncGenerator<SDKMessage> {
     const sum = sums.shift();

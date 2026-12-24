@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import type { CoordUser } from '../config.js';
-import { isSonnetModel, OPUS_MEDIUM } from '../models.js';
+import { fallbackArgs, isSonnetModel, OPUS_MEDIUM } from '../models.js';
 import { coordinatorEffort } from './model.js';
 
 export type ChildProcessLike = Pick<ChildProcess, 'stdout' | 'stderr' | 'kill' | 'on' | 'pid'>;
@@ -38,7 +38,7 @@ export function buildClaudeArgs(prompt: string, model: string, opts?: { maxBudge
   // BULLPEN-173: never a Sonnet run, and the effort always stated. A Sonnet model (say one chosen before this rule)
   // runs on Opus at medium rather than failing the run.
   const setting = isSonnetModel(model) ? OPUS_MEDIUM : { model, effort: coordinatorEffort(model) };
-  const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose', '--permission-mode', 'bypassPermissions', '--model', setting.model, '--effort', setting.effort, '--strict-mcp-config', ...(opts?.extraArgs ?? [])];
+  const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose', '--permission-mode', 'bypassPermissions', '--model', setting.model, '--effort', setting.effort, ...fallbackArgs(setting.model), '--strict-mcp-config', ...(opts?.extraArgs ?? [])];
   if (opts?.maxBudgetUsd === undefined) return args;
   return [...args, '--max-budget-usd', String(opts.maxBudgetUsd)];
 }

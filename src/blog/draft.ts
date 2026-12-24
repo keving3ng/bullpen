@@ -28,7 +28,7 @@ import type { ModelSetting } from '../models.js';
  * `/publish <id>` approves, and publishing is code (publish.ts).
  */
 
-/** BULLPEN-173: Opus 5.5 at medium effort. */
+/** BULLPEN-173: Opus 5.6 at medium effort. */
 export const BLOG_MODEL: ModelSetting = noSonnet(OPUS_MEDIUM);
 export const BLOG_MAX_TURNS = 30;
 export const BLOG_TIMEOUT_MS = 15 * 60_000;

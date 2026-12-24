@@ -1,4 +1,5 @@
 import { fastModeOffOptions } from '../runtime-settings.js';
+import { fallbackOption } from '../sdk-query.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import type { Options, query, SDKMessage, SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
@@ -21,10 +22,10 @@ import type { ModelSetting } from '../models.js';
 import { advisorTally, logAdvisorUse } from '../shadow/advisor.js';
 import { SHADOW_ADVISOR_MODEL, SHADOW_CANDIDATE_MODEL } from '../shadow/settings.js';
 
-/** BULLPEN-173: Opus 5.5 at medium effort. */
+/** BULLPEN-173: Opus 5.6 at medium effort. */
 export const LEON_MODEL: ModelSetting = noSonnet(OPUS_MEDIUM);
 /**
- * BULLPEN-129 trial, only with BULLPEN_LEON_ADVISOR=on: Haiku 5.5 runs Leon's turn and may consult Opus 5.5 through the
+ * BULLPEN-129 trial, only with BULLPEN_LEON_ADVISOR=on: Haiku 5.5 runs Leon's turn and may consult Opus 5.6 through the
  * SDK's advisor tool. Off by default: Leon stays on LEON_MODEL until Kevin approves the switch.
  */
 export const LEON_ADVISOR_TRIAL = { model: SHADOW_CANDIDATE_MODEL, advisorModel: SHADOW_ADVISOR_MODEL } as const;
@@ -157,6 +158,7 @@ function buildOptions(deps: LeonDeps, env: Record<string, string>, resume: strin
     abortController,
     systemPrompt: deps.systemPrompt ?? LEON_SYSTEM_PROMPT,
     ...noSonnet(deps.model ?? LEON_MODEL),
+    ...fallbackOption((deps.model ?? LEON_MODEL).model),
     // A fresh server instance per turn (an in-process MCP server binds to one transport), with tools bound to this turn.
     mcpServers: { [LEON_MCP_SERVER]: createSdkMcpServer({ name: LEON_MCP_SERVER, version: MCP_SERVER_VERSION, tools }) },
     allowedTools: leonAllowedTools(deps.tools),

@@ -1,5 +1,5 @@
 // BULLPEN-129: shadow mode settings. Everything is off unless BULLPEN_SHADOW names a function; Opus stays the live model.
-import { HAIKU_5_5, noSonnet, OPUS_MEDIUM } from '../models.js';
+import { HAIKU, noSonnet, OPUS_MEDIUM } from '../models.js';
 import type { ModelSetting } from '../models.js';
 
 export const SHADOW_FUNCTIONS = ['leon_chat'] as const;
@@ -7,9 +7,9 @@ export type ShadowFunction = typeof SHADOW_FUNCTIONS[number];
 
 /** The model that shadows a live turn, and the stronger model it may consult through the SDK's advisor tool. */
 /** BULLPEN-173: high effort, since the candidate stands in for Leon's Opus reasoning. */
-export const SHADOW_CANDIDATE_MODEL: ModelSetting = noSonnet({ model: HAIKU_5_5, effort: 'high' });
+export const SHADOW_CANDIDATE_MODEL: ModelSetting = noSonnet({ model: HAIKU, effort: 'high' });
 export const SHADOW_ADVISOR_MODEL = noSonnet(OPUS_MEDIUM).model;
-/** The blind pairwise judge: Opus 5.5 at medium effort. */
+/** The blind pairwise judge: Opus 5.6 at medium effort. */
 export const SHADOW_JUDGE_MODEL: ModelSetting = noSonnet(OPUS_MEDIUM);
 
 /** The nightly judge job (kind `shadow_judge`); its row exists only while shadow mode is on. */

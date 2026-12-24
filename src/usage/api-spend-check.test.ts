@@ -9,7 +9,7 @@ const KEY_ID = 'apikey_test';
 const ADMIN_VALUE = 'sk-ant-admin01-test-value';
 
 function usageReport(): Response {
-  const result = { model: 'claude-opus-5-5', uncached_input_tokens: 1_000_000, output_tokens: 1_000_000, cache_read_input_tokens: 0, cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 0 } };
+  const result = { model: 'claude-opus-5-6', uncached_input_tokens: 1_000_000, output_tokens: 1_000_000, cache_read_input_tokens: 0, cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 0 } };
   return new Response(JSON.stringify({ data: [{ starting_at: '2026-12-12T00:00:00Z', results: [result] }], has_more: false }));
 }
 

@@ -16,7 +16,7 @@ const NOW = new Date('2026-12-18T09:30:00Z');
 
 function coordinatorRow(sessionId: string, ticketId: string, inputTokens: number): UsageRow {
   return {
-    key: usageRowKey(sessionId, ticketId), sessionId, ticketId, source: 'coordinator', runId: 'run-1', attempt: 1, model: 'claude-opus-5-5',
+    key: usageRowKey(sessionId, ticketId), sessionId, ticketId, source: 'coordinator', runId: 'run-1', attempt: 1, model: 'claude-opus-5-6',
     inputTokens, outputTokens: 50, cacheReadTokens: 1000, cacheWriteTokens: 200, estimatedCostUsd: 0.4, modelUsage: null, flags: [], recordedAt: NOW.toISOString(),
   };
 }
@@ -126,7 +126,7 @@ test('BULLPEN-219: work with no ticket is one unattributed row per turn, also on
   const db = openDatabase(':memory:');
   const bench = fakeWorkbench();
   const sink = createUsageRowSink({ db, poster: bench, now: () => NOW });
-  const modelUsage = { 'claude-opus-5-5': { inputTokens: 10, outputTokens: 20, cacheReadInputTokens: 30, cacheCreationInputTokens: 40, webSearchRequests: 0, costUSD: 0.25 } };
+  const modelUsage = { 'claude-opus-5-6': { inputTokens: 10, outputTokens: 20, cacheReadInputTokens: 30, cacheCreationInputTokens: 40, webSearchRequests: 0, costUSD: 0.25 } };
   let turn = 0;
   const query: QueryFn = () => (async function* (): AsyncGenerator<SDKMessage> {
     turn += 1;
@@ -140,7 +140,7 @@ test('BULLPEN-219: work with no ticket is one unattributed row per turn, also on
   assert.deepEqual(usageByTicket(db, NOW, 7), [{
     ticket: 'unattributed', sessions: 1, inputTokens: 20, outputTokens: 40, cacheReadTokens: 60, cacheWriteTokens: 80, estimatedCostUsd: 0.5, unmeasuredRows: 0,
   }]);
-  assert.deepEqual([...bench.rows.values()][0]?.modelUsage, { 'claude-opus-5-5': { inputTokens: 10, outputTokens: 20, cacheReadTokens: 30, cacheWriteTokens: 40 } }, 'per-model detail is kept');
+  assert.deepEqual([...bench.rows.values()][0]?.modelUsage, { 'claude-opus-5-6': { inputTokens: 10, outputTokens: 20, cacheReadTokens: 30, cacheWriteTokens: 40 } }, 'per-model detail is kept');
 });
 
 test('BULLPEN-386: an unticketed result stores model_usage as null without modelUsage, as the coordinator does, and as JSON with it', async () => {

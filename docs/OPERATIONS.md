@@ -827,7 +827,7 @@ pull request of a PR-mode project. Docs projects and `none` projects are never c
    documentation (`isDocPath`) or test-only (under a top-level `test/`, `tests/` or `__tests__/`, any `__tests__/` or
    `__snapshots__/`, or files such as `*.test.ts`, `*.spec.tsx`, `test_*.py`, `*.snap`; never `fixtures/`, `spec/` or
    `e2e/` under the source, which may ship), a separate checker runs: a fresh SDK query on
-   `claude-opus-5-5` at medium effort (BULLPEN-173; at most 30 turns, 10 minutes) with no built-in tools, no settings, no session, no repo and
+   `claude-opus-5-6` at medium effort (BULLPEN-173; at most 30 turns, 10 minutes) with no built-in tools, no settings, no session, no repo and
    no write access anywhere. Its only tools are `fetch_live` (an anonymous GET of a path on the project's live origin,
    the origin of its `health_url`; redirects not followed, at most 25 fetches, body fenced as untrusted and redacted)
    and `submit_check` (each criterion `met`, `not_met` or `not_observable`, plus `visible_change`). Any `not_met`
@@ -1735,7 +1735,7 @@ directives, jobs or messages.
   `{"truncated":true}` line. A failed write logs one `error` event and stops that run's tee; the run goes on.
   Retention, at every start and at each audit: files older than 30 days are deleted, then the oldest until
   the total is under 500 MiB.
-- The audit is its own SDK query (`claude-opus-5-5`, at most 40 turns, 20 min), never Leon's conversation:
+- The audit is its own SDK query (`claude-opus-5-6`, at most 40 turns, 20 min), never Leon's conversation:
   no resume, no saved session, no built-in tools, on a freshly read `claude-oauth-token` (never the
   overflow key). Its MCP server `bullpen-audit` has exactly `audit_events`, `audit_runs` (last 7 days;
   no claim tokens), `audit_transcript` (64 KiB per call), `audit_memory_list`, `audit_memory_read` and
@@ -2197,7 +2197,7 @@ kgeng.dev from Bullpen's records. Nothing is published without Kevin's exact `/p
 publishing is code, not an agent.
 
 - **Drafting** (`blog-draft`, kind `blog`, a P2 pacer job; a denial logs `job_skipped`, `reason: pacer_denied`):
-  its own SDK query (`claude-opus-5-5`, at most 30 turns, 15 min), never Leon's conversation, on a
+  its own SDK query (`claude-opus-5-6`, at most 30 turns, 15 min), never Leon's conversation, on a
   freshly read `claude-oauth-token`. Its MCP server `bullpen-blog` has exactly `blog_sources` (recent
   posts and slugs, recent runs), the self-audit's five read tools and `submit_draft { title ≤ 100 one
   line, slug /^[a-z0-9-]{3,80}$/ unused, markdown ≤ 20000 }`, once per run. All reads are fenced and
@@ -2303,21 +2303,31 @@ is the base URL); unset, nothing is built or sent.
 
 ## Models and effort (BULLPEN-71, BULLPEN-173)
 
-Kevin's rule (2026-12-14): Bullpen never runs Sonnet. Every Claude call runs on Opus 5.5 at medium effort or on
+Kevin's rule (2026-12-14): Bullpen never runs Sonnet. Every Claude call runs on Opus 5.6 at medium effort or on
 Haiku 5.5 at an effort fitted to the task. Each part's setting lives next to its code and goes through `noSonnet`
 (`src/models.ts`), which throws on a Sonnet model, so no part can be set up to run one; a coordinator handed a
 Sonnet model runs on Opus at medium instead. Leon's `runtime_settings` tool shows these rows except the shadow ones.
 
 | Part | Model | Effort | Why |
 | --- | --- | --- | --- |
-| Leon | Opus 5.5 | medium | Kevin's chat and decisions |
-| Coordinators | Opus 5.5 | medium | coding runs (Haiku at high only when a ticket asks for it) |
-| Self-deploy reviewer | Opus 5.5 | medium | reviewer |
-| Live check | Opus 5.5 | medium | reviewer of the live site (was Sonnet) |
-| Audit, blog drafts | Opus 5.5 | medium | reads and judges many runs |
+| Leon | Opus 5.6 | medium | Kevin's chat and decisions |
+| Coordinators | Opus 5.6 | medium | coding runs (Haiku at high only when a ticket asks for it) |
+| Self-deploy reviewer | Opus 5.6 | medium | reviewer |
+| Live check | Opus 5.6 | medium | reviewer of the live site (was Sonnet) |
+| Audit, blog drafts | Opus 5.6 | medium | reads and judges many runs |
 | Tess (triage) | Haiku 5.5 | medium | a short classification that still moves tickets |
-| Shadow candidate / advisor / judge | Haiku 5.5 / Opus 5.5 / Opus 5.5 | high / the SDK's default / medium | the candidate stands in for Leon |
-| Leon with `BULLPEN_LEON_ADVISOR=on` (trial, off) | Haiku 5.5 + Opus 5.5 advisor | high / the SDK's default | the same pair as the shadow candidate, run live |
+| Shadow candidate / advisor / judge | Haiku 5.5 / Opus 5.6 / Opus 5.6 | high / the SDK's default / medium | the candidate stands in for Leon |
+| Leon with `BULLPEN_LEON_ADVISOR=on` (trial, off) | Haiku 5.5 + Opus 5.6 advisor | high / the SDK's default | the same pair as the shadow candidate, run live |
+
+**Newer models.** A model ID never changes, and the `opus` and `haiku` aliases move only with a newer Claude CLI.
+`npm run check-models` installs the newest CLI released at least 3 days ago in a temporary folder, runs both aliases with a tool call and a JSON
+schema, and compares the reported cost with the current price. It exits 0 when nothing is newer, 10 when a newer model
+of the same class passed, and 1 when a check failed (its line says why). A weekly Workbench ticket runs it. On 10 the
+ticket raises the CLI in the Dockerfile, the Agent SDK in `package.json`, the ID in `src/models.ts`, the price rows in
+`src/usage/token-cost.ts` and `src/model-check.ts`, and moves the old ID to `OPUS_PREVIOUS`; it then releases like any
+change, with Kevin's tap for the Dockerfile. Coordinators, Leon and the SDK queries fall back to `OPUS_PREVIOUS` when
+the CLI reports the Opus model unavailable, and the self-deploy reviewer does too. A run that fell back keeps
+`claude-opus-5-6` in `runs.model`; its usage row's `model_usage` names the model that answered.
 
 The usage probe sends no turn, so it names no model. `seven_day_sonnet` in the usage readings is the name of an
 Anthropic usage window, not a model choice. Token prices still know Sonnet so older run rows can be priced.
@@ -2350,7 +2360,7 @@ a usage limit, a stop, a timeout or repeated crashes is not retried.
 
 The run row records `model`, `retry_model` (NULL when not retried) and `cost_usd` (the sum of the attempts' reported
 `total_cost_usd`; NULL when none reported one). Events `model_choice` and `model_retry` carry the reason. The audit's
-run list includes the three columns. Runs before BULLPEN-173 record Opus as `opus`, later ones as `claude-opus-5-5`. To compare models:
+run list includes the three columns. Runs before BULLPEN-173 record Opus as `opus`, later ones as `claude-opus-5-5` (BULLPEN-173 to this release) and `claude-opus-5-6` (from this release on). To compare models:
 
 ```sql
 SELECT model, COUNT(*) AS runs, SUM(status = 'blocked') AS blocked, COUNT(retry_model) AS retried,
@@ -2568,12 +2578,12 @@ An experiment: a candidate model (Haiku with the SDK's advisor tool set to Opus)
 | --- | --- |
 | `BULLPEN_SHADOW` | Comma-separated functions to shadow. Only `leon_chat` exists. Unset or empty: shadow mode is off and no `shadow-judge` job exists. An unknown name refuses to start. |
 | `BULLPEN_SHADOW_DAILY_TOKENS` | Input plus output tokens the shadow runs may use per UTC day (default 300000). Past it, turns are not shadowed until the next day. |
-| `BULLPEN_LEON_ADVISOR` | Exactly `on`: Leon's live turns run on Haiku 5.5 with the Opus 5.5 advisor (the shadow candidate's setup) instead of Opus. Off by default; switch it on only with Kevin's go. Refused together with `BULLPEN_SHADOW=leon_chat`. |
+| `BULLPEN_LEON_ADVISOR` | Exactly `on`: Leon's live turns run on Haiku 5.5 with the Opus 5.6 advisor (the shadow candidate's setup) instead of Opus. Off by default; switch it on only with Kevin's go. Refused together with `BULLPEN_SHADOW=leon_chat`. |
 
 - The shadow run starts after the live reply is ready, one at a time, and asks the usage guard at the lowest priority first. A failure is stored as a failed row and dropped.
 - Its tools are stubs: a call the live turn also made with the same input gets the live result, anything else gets "not executed". No live handler is reachable, so Telegram, Workbench writes, Keg and dispatch cannot happen from a shadow run.
 - Turns, both tool-call lists, tokens, latency, each side's list-price cost (the SDK's `total_cost_usd`) and the candidate's advisor calls, tokens and cost (the advisor model's `modelUsage` row) are stored in `shadow_turns` for 30 days.
-- The advisor is the API's native advisor tool (`advisor_20260301`), switched on through the SDK setting `advisorModel`; Haiku 5.5 decides when to consult Opus 5.5. Opus 5.5's advice is encrypted, so it is never stored. Every turn that consulted it (shadow or the live trial) writes one `advisor` event: each call's reason (the executor's text just before it, clipped) and step latency (time since the previous SDK message, an upper bound), and the turn's advisor tokens, advisor cost and whole-turn cost.
+- The advisor is the API's native advisor tool (`advisor_20260301`), switched on through the SDK setting `advisorModel`; Haiku 5.5 decides when to consult Opus 5.6. Opus 5.6's advice is encrypted, so it is never stored. Every turn that consulted it (shadow or the live trial) writes one `advisor` event: each call's reason (the executor's text just before it, clipped) and step latency (time since the previous SDK message, an upper bound), and the turn's advisor tokens, advisor cost and whole-turn cost.
 - The eval report is Leon's `report_details` tool with kind `shadow`: the last 30 days' judge verdicts, how often the actions differed, mean cost per turn (live, candidate, advisor share), p50 and p90 latency of each side, and the advisor call rate. The recommendation is in `docs/haiku-advisor-trial.md`.
 - The nightly `shadow-judge` job (04:00) has Opus compare each reply pair blind (A/B order fixed per turn, never labelled live or candidate) and store same, better or worse, whether the actions differed, and a reason. The morning brief's "Learned / changed" line summarises the last day.
 - Leon is the only function wired so far; triage, audit, blog and botkit bots are not shadowed yet (botkit lives in another repository).

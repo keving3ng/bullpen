@@ -3,7 +3,7 @@ import { isHaikuModel, isOpusModel, isSonnetModel, OPUS_MEDIUM } from '../models
 import type { Effort } from '../models.js';
 
 /**
- * BULLPEN-71, BULLPEN-173: which Claude model a coordinator run uses. Opus 5.5 at medium effort, unless the ticket's
+ * BULLPEN-71, BULLPEN-173: which Claude model a coordinator run uses. Opus 5.6 at medium effort, unless the ticket's
  * `model_selection.implementation_model` names an Opus or Haiku model. Sonnet is never used (Kevin, 2026-12-14): a
  * ticket asking for it runs on Opus and the `model_choice` event says `sonnet_refused`. Complexity no longer picks a
  * model. Protected projects (Bullpen itself, Workbench, kegclaude) always run on Opus, whatever the ticket asks for.

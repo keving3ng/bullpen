@@ -320,7 +320,7 @@ export interface AppConfig {
   /** FACTORY_PHASE: `early` (default) audits daily plus a weekly roll-up; `mature` audits weekly. One switch (BULLPEN-130). */
   factoryPhase: FactoryPhase;
   /**
-   * BULLPEN_LEON_ADVISOR=on (BULLPEN-129 trial): Leon runs on Haiku 5.5 and may consult Opus 5.5 through the SDK's advisor
+   * BULLPEN_LEON_ADVISOR=on (BULLPEN-129 trial): Leon runs on Haiku 5.5 and may consult Opus 5.6 through the SDK's advisor
    * tool. Off by default (Leon stays on Opus). Refused together with BULLPEN_SHADOW=leon_chat, which would compare Haiku with itself.
    */
   leonAdvisor: boolean;

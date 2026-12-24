@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildReviewerPrompt, MAX_REVIEW_DIFF_CHARS, MAX_REVIEWER_SUMMARY_CHARS, parseReviewerOutput, runReviewer, toKegReview } from './reviewer.js';
+import { buildReviewerPrompt, MAX_REVIEW_DIFF_CHARS, MAX_REVIEWER_SUMMARY_CHARS, parseReviewerOutput, runReviewer, toKegReview, reviewerModels } from './reviewer.js';
 import type { ReviewFinding, ReviewVerdict } from './reviewer.js';
 
 const TICKET = { id: 'BULLPEN-31', title: 'Fix the brief', acceptance: 'Brief lists self-deploys' };
@@ -88,4 +88,9 @@ test('the reviewer summary is capped at Keg\'s 500 characters', () => {
   const findings = Array.from({ length: 50 }, () => ({ severity: 'minor' as const, text: 'a long minor note about naming' }));
   const review = toKegReview({ verdict: 'pass', findings });
   assert.ok(review !== undefined && review.reviewer_summary.length <= MAX_REVIEWER_SUMMARY_CHARS);
+});
+
+test('BULLPEN-324: the reviewer log names the models that answered, so a fallback to 5.5 shows', () => {
+  assert.deepEqual(reviewerModels(JSON.stringify({ result: 'x', modelUsage: { 'claude-opus-5-5': {} } })), ['claude-opus-5-5']);
+  assert.deepEqual(reviewerModels('not json'), []);
 });
