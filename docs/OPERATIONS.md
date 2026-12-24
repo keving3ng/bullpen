@@ -642,8 +642,10 @@ one, and offers to stop the active runs instead of waiting for them (`src/releas
   Any other command makes it "not known to be safe": the list shows the run with a warning and up to three of those
   commands, says how much it left out, and leaves the run out of the line to send. Kevin stops it only by adding its id,
   and only for the commands listed then; if it has since started another one, it is stopped once that ends;
-- a command in the background, one Bullpen cannot read (a pipe into a shell, `eval`, a variable, over 50,000 characters)
-  and a package script it cannot find (also after a `cd`) keep the run "not known to be safe" after they end;
+- a command in the background, a package script Bullpen cannot find (also after a `cd`), and any command it cannot read
+  exactly keep the run "not known to be safe" after they end, until the run itself ends. It reads only plain words, whole
+  quoted words, and `;`, `&`, `|` and `>`: brackets, variables, backslashes, wildcards, shell keywords, `ssh`, `eval` and
+  text given to a shell count as unread, and so does a commit message passed through `$(cat <<EOF ...)`;
 - a run that has started a recognised deploy, pushed to main or set its pull request to merge, or whose finished work is
   being delivered, is never offered. A recognised migration, or a push in PR mode, is left to end first. A package script
   is judged by the command behind it. A command that Claude Code moved to the background still counts as running. A

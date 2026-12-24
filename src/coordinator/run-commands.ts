@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { isRecord } from '../errors.js';
 import { realFsOps } from '../fs-ops.js';
-import { nameOf, programOf, runsUnseenCommand, simpleCommandsIn } from './shell-words.js';
+import { isReadExactly, nameOf, possibleCommandsIn, programOf } from './shell-words.js';
 import type { StartedCommand } from './stream.js';
 
 const SAFE_READ = /^(?:cat|head|tail|wc|ls|pwd|grep|rg)(?: (?!-)[\w./@-]+)*$/;
@@ -95,7 +95,8 @@ function hasTool(words: readonly string[], tools: readonly string[]): boolean {
 }
 
 function isDeploy(words: readonly string[]): boolean {
-  if (nameOf(programOf(words) ?? '').toLowerCase().includes('deploy')) return true;
+  const programs = hasTool(words, ['ssh']) ? words.filter((word) => !word.includes('@')) : [programOf(words) ?? ''];
+  if (programs.some((program) => nameOf(program).toLowerCase().includes('deploy'))) return true;
   if (hasTool(words, DEPLOY_TOOLS) && words.some((word) => isNamedLike(word, DEPLOY_NAMES))) return true;
   return DEPLOY_VERBS.some(([tools, ...groups]) => hasTool(words, tools) && groups.every((group) => words.some((word) => group.includes(word))));
 }
@@ -122,7 +123,11 @@ class StepReader {
   stepsOf(command: string): Step[] {
     const configured = this.rules.deployCommand?.join(' ') ?? '';
     const isConfiguredDeploy = configured !== '' && command.includes(configured);
-    return [...(isConfiguredDeploy ? [DEPLOY] : []), ...simpleCommandsIn(command).flatMap((words) => this.stepsOfWords(words))];
+    return [
+      ...(isConfiguredDeploy ? [DEPLOY] : []),
+      ...(isReadExactly(command) ? [] : [UNSEEN]),
+      ...possibleCommandsIn(command).flatMap((words) => this.stepsOfWords(words)),
+    ];
   }
 
   private stepsOfWords(words: readonly string[]): Step[] {
@@ -131,7 +136,6 @@ class StepReader {
     if (hasTool(words, ['gh']) && words.includes('merge')) steps.push(MERGE);
     if (hasTool(words, ['git']) && words.find((word) => GIT_SUBCOMMANDS.includes(word)) === 'push') steps.push({ finishesFirst: 'it is pushing its work', outlivesCommand: this.rules.pushesToMain });
     if (isDatabaseChange(words)) steps.push(DATABASE);
-    if (runsUnseenCommand(words)) steps.push(UNSEEN);
     return [...steps, ...[...new Set(scriptNamesIn(words))].flatMap((name) => this.stepsOfScript(name))];
   }
 
@@ -160,7 +164,7 @@ export class RunCommands {
       this.lasting.push({ text, tooLong: true, isKnownSafe: false, finishesFirst: undefined });
       return;
     }
-    this.changedDirectory ||= simpleCommandsIn(text).some((words) => words.some((word) => DIRECTORY_CHANGES.includes(word)));
+    this.changedDirectory ||= possibleCommandsIn(text).some((words) => words.some((word) => DIRECTORY_CHANGES.includes(word)));
     const scripts = this.changedDirectory ? {} : scriptsIn(rules.checkoutDir);
     const inBackground = background || id === undefined || BACKGROUND.test(text);
     const isKnownSafe = !inBackground && isSafeCommand(text, scripts);

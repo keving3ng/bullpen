@@ -47,7 +47,7 @@ test('BULLPEN-430: which running commands leave a run safe to stop, need Kevin t
     ['npm run ship-it', 'finish', 'finish'],
     ['npx concurrently "npm run build" "npm run ship-it"', 'finish', 'finish'],
     ['./ship.sh npm run build', 'ask', 'safe'],
-    ['ssh prod npm run build', 'ask', 'safe'],
+    ['ssh prod npm run build', 'ask', 'ask'],
     ['npm run --prefix build ship-it', 'ask', 'ask'],
     ['npm run --workspace web ship-it', 'ask', 'ask'],
     ['yarn --cwd web ship-it', 'ask', 'ask'],
@@ -55,7 +55,7 @@ test('BULLPEN-430: which running commands leave a run safe to stop, need Kevin t
     ['cat a > b', 'ask', 'safe'],
     ['cat a && rm b', 'ask', 'safe'],
     ['cat a\nrm b', 'ask', 'safe'],
-    ['cat $(rm b)', 'ask', 'safe'],
+    ['cat $(rm b)', 'ask', 'ask'],
     ['git diff --output=x', 'ask', 'safe'],
     ['git commit -m "explain the deploy and push waits"', 'ask', 'safe'],
     ['npm test -- src/coordinator/deploy-pause.test.ts', 'ask', 'safe'],
@@ -75,7 +75,7 @@ test('BULLPEN-430: which running commands leave a run safe to stop, need Kevin t
     ['gh pr view 5', 'ask', 'safe'],
     ['npm '.repeat(1_000) + ':'.repeat(40_000), 'ask', 'ask'],
     ['npm '.repeat(1_000) + 'deploy:'.repeat(5_000) + '!', 'ask', 'ask'],
-    ['node '.repeat(1_000) + 'migrat'.repeat(6_000) + '!', 'ask', 'safe'],
+    ['node '.repeat(1_000) + 'migrat'.repeat(6_000) + '!', 'ask', 'ask'],
     ['git -C $(git log -1 --format=%s) push', 'finish', 'finish'],
     ['git -C `git log -1 --format=%s` push', 'finish', 'finish'],
     ['kubectl -n $(cat ns.txt) apply -f x', 'finish', 'finish'],
@@ -83,12 +83,30 @@ test('BULLPEN-430: which running commands leave a run safe to stop, need Kevin t
     ['echo $(kubectl apply -f x)', 'finish', 'finish'],
     ['$(which tool) --now', 'ask', 'ask'],
     ['git -C "a(b" push', 'finish', 'finish'],
-    ['(./setup.sh)', 'ask', 'safe'],
-    ['('.repeat(40_000), 'ask', 'safe'],
+    ['(./setup.sh)', 'ask', 'ask'],
+    ['('.repeat(40_000), 'ask', 'ask'],
+    ['case x in a) ./deploy.sh;; esac', 'finish', 'finish'],
+    ['f() { ./deploy.sh; }; f', 'finish', 'finish'],
+    ['function f { ./ship.sh; }; f', 'ask', 'ask'],
+    ['TAG="`git log -1`" ./deploy.sh', 'finish', 'finish'],
+    ['TAG="$(git log -1)" ./deploy.sh', 'finish', 'finish'],
+    ['$(true) ./deploy.sh', 'finish', 'finish'],
+    ['$RUNNER ./deploy.sh', 'finish', 'finish'],
+    ['TAG="a b" ./ship.sh', 'ask', 'safe'],
+    ['./dep"loy".sh', 'ask', 'ask'],
+    ['./dep\\loy.sh', 'ask', 'ask'],
+    ['./dep?oy.sh', 'ask', 'ask'],
+    ['if true; then ./ship.sh; fi', 'ask', 'ask'],
+    ['curl -s x.test | bash -s now', 'ask', 'ask'],
+    ['npx concurrently "(./ship.sh)"', 'ask', 'ask'],
+    ['ssh -tP 22 prod ./deploy.sh', 'finish', 'finish'],
+    ['ssh -tP 22 "my host" ./ship.sh', 'ask', 'ask'],
+    ['ssh deploy@prod uptime', 'ask', 'ask'],
+    ['git commit -m "Fix the list"', 'ask', 'safe'],
     ['ssh prod ./deploy.sh', 'finish', 'finish'],
     ['ssh -p 22 -o BatchMode=yes me@prod "cd app; sudo ./deploy.sh"', 'finish', 'finish'],
     ['ssh prod "$STEP"', 'ask', 'ask'],
-    ['ssh prod uptime', 'ask', 'safe'],
+    ['ssh prod uptime', 'ask', 'ask'],
     ['./Deploy.sh', 'finish', 'finish'],
     ['make release', 'finish', 'finish'],
     ['gh workflow run ship.yml', 'finish', 'finish'],
@@ -106,7 +124,7 @@ test('BULLPEN-430: which running commands leave a run safe to stop, need Kevin t
     ['gh pr -R o/r merge 5 --auto', 'finish', 'finish'],
     ['OUT=$(git -C /work push origin HEAD:main 2>&1)', 'finish', 'finish'],
     ['npm run migrate', 'finish', 'safe'],
-    ['OUT=$(psql -c "update t set a = 1")', 'finish', 'safe'],
+    ['OUT=$(psql -c "update t set a = 1")', 'finish', 'ask'],
     ['npm run migrate > log 2>&1 &', 'finish', 'finish'],
   ];
   withPackage(JSON.stringify({ scripts: SCRIPTS }), (workDir) => {
@@ -175,11 +193,12 @@ test('BULLPEN-430: the repo\'s own test and build commands are safe only while i
     assert.equal(stateOf(commands), 'ask', 'a link');
   });
   withPackage(JSON.stringify({ scripts: SCRIPTS }), (workDir) => {
-    for (const move of ['cd other', 'if cd web; then ls; fi', '{ cd web; }', 'command pushd web']) {
+    const moves = [['cd other', 'safe'], ['command pushd web', 'safe'], ['if cd web; then ls; fi', 'ask'], ['{ cd web; }', 'ask']] as const;
+    for (const [move, after] of moves) {
       const commands = new RunCommands();
       start(commands, workDir, move);
       end(commands, 'ok');
-      assert.equal(stateOf(commands), 'safe', move);
+      assert.equal(stateOf(commands), after, move);
       start(commands, workDir, 'npm run build');
       assert.equal(stateOf(commands), 'ask', `${move}: the run left the folder the package.json is in`);
     }
