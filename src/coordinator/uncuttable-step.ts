@@ -1,3 +1,5 @@
+import { directoriesNamedIn, packageScriptOf } from './package-scripts.js';
+import type { PackageScripts } from './package-scripts.js';
 import { runsInBackground, simpleCommandsOf } from './shell-command.js';
 import type { StartedCommand } from './stream.js';
 
@@ -23,6 +25,7 @@ const HARMLESS_COMMANDS = [TEST_OR_LINT_COMMAND, READING_COMMAND, GIT_COMMAND_WI
 export interface UncuttableStepRules {
   deployCommand: readonly string[] | undefined;
   pushesToMain: boolean;
+  scripts: PackageScripts;
 }
 
 type StepKind = 'deploy' | 'merge' | 'push' | 'unreadable' | 'database' | 'unknown';
@@ -48,6 +51,10 @@ const STEP_PATTERNS: ReadonlyArray<[StepKind, RegExp]> = [
   ['database', DATABASE_COMMAND],
 ];
 
+function hasTooLongLine(command: string): boolean {
+  return command.split('\n').some((line) => line.length > MAX_CHECKED_LINE_CHARS);
+}
+
 function isHarmless(command: string): boolean {
   return HARMLESS_COMMANDS.some((harmless) => harmless.test(command));
 }
@@ -58,20 +65,50 @@ function isUnreadable(command: string): boolean {
   return SHELL.test(command) && !SHELL_WITH_SCRIPT_FILE.test(command);
 }
 
+interface Step {
+  kind: StepKind;
+  background: boolean;
+}
+
 function kindsOfSimpleCommand(command: string): StepKind[] {
-  if (command.split('\n').some((line) => line.length > MAX_CHECKED_LINE_CHARS)) return ['unreadable'];
-  if (isHarmless(command)) return [];
   if (isUnreadable(command)) return ['unreadable'];
   if (XARGS.test(command)) return [];
   const kinds = STEP_PATTERNS.filter(([, pattern]) => pattern.test(command)).map(([kind]) => kind);
   return kinds.length > 0 ? kinds : ['unknown'];
 }
 
-function stepKindsOf(command: string, rules: UncuttableStepRules): Set<StepKind> {
-  const configured = rules.deployCommand?.join(' ') ?? '';
-  const kinds = new Set(simpleCommandsOf(command).flatMap(kindsOfSimpleCommand));
-  if (configured !== '' && command.includes(configured)) kinds.add('deploy');
-  return kinds;
+class CommandReader {
+  private readonly scriptsRead = new Set<string>();
+
+  constructor(private readonly rules: UncuttableStepRules) {}
+
+  stepsOf(command: string, inBackground: boolean): Step[] {
+    const background = inBackground || runsInBackground(command);
+    const configured = this.rules.deployCommand?.join(' ') ?? '';
+    const deploys: StepKind[] = configured !== '' && command.includes(configured) ? ['deploy'] : [];
+    const directories = directoriesNamedIn(command);
+    return [
+      ...deploys.map((kind) => ({ kind, background })),
+      ...simpleCommandsOf(command).flatMap((simple) => this.stepsOfSimpleCommand(simple, directories, background)),
+    ];
+  }
+
+  private stepsOfSimpleCommand(command: string, directories: readonly string[], background: boolean): Step[] {
+    if (hasTooLongLine(command)) return [{ kind: 'unreadable', background }];
+    if (isHarmless(command)) return [];
+    const steps = kindsOfSimpleCommand(command).map((kind) => ({ kind, background }));
+    const script = packageScriptOf(command);
+    if (script === undefined) return steps;
+    return [...steps.filter((step) => step.kind !== 'unknown'), ...this.stepsOfScript(script, directories, background)];
+  }
+
+  private stepsOfScript(name: string, directories: readonly string[], background: boolean): Step[] {
+    if (this.scriptsRead.has(name)) return [];
+    this.scriptsRead.add(name);
+    const commands = this.rules.scripts(name, directories);
+    if (commands === undefined) return [{ kind: 'unreadable', background }];
+    return commands.flatMap((command) => this.stepsOf(command, background));
+  }
 }
 
 export class UncuttableSteps {
@@ -79,9 +116,8 @@ export class UncuttableSteps {
   private readonly open = new Map<string, string>();
 
   started(command: StartedCommand, rules: UncuttableStepRules): void {
-    const inBackground = command.background || runsInBackground(command.command);
-    for (const kind of stepKindsOf(command.command, rules)) {
-      const outlivesItsCommand = LASTING_KINDS.has(kind) || (kind === 'push' && rules.pushesToMain) || inBackground;
+    for (const { kind, background } of new CommandReader(rules).stepsOf(command.command, command.background)) {
+      const outlivesItsCommand = LASTING_KINDS.has(kind) || (kind === 'push' && rules.pushesToMain) || background;
       if (outlivesItsCommand || command.id === undefined) this.lasting ??= STEP_WORDS[kind];
       else this.open.set(command.id, STEP_WORDS[kind]);
     }

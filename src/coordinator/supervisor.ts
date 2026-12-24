@@ -77,6 +77,7 @@ import { outageOf, recordOutageFailure } from '../outage-retry.js';
 import { fileCheckTicketIfRecurring, isCheckFix, missingCheckNote, ticketWasBlockedBefore } from './check-loop.js';
 import { applyDecisionToWorkbench, decisionFromResult, FINAL_STATUS, noResultReason, outcomeEventFor } from './finalize.js';
 import type { Decision, Termination } from './finalize.js';
+import { packageScriptsIn } from './package-scripts.js';
 import { UncuttableSteps } from './uncuttable-step.js';
 import { RELEASE_STOP_OUTCOME } from '../run-outcomes.js';
 import { agentRunReport } from './run-report.js';
@@ -3675,7 +3676,11 @@ export class Supervisor {
 
   private noteUncuttableSteps(run: ActiveRun, parsed: ParsedLine): void {
     const { deploy } = run.project;
-    const rules = { deployCommand: deploy.kind === 'keg' ? deploy.deployCommand : undefined, pushesToMain: deliveryModeOf(run.project) !== 'pr' };
+    const rules = {
+      deployCommand: deploy.kind === 'keg' ? deploy.deployCommand : undefined,
+      pushesToMain: deliveryModeOf(run.project) !== 'pr',
+      scripts: packageScriptsIn(run.paths.workDir, (error) => this.runEvent(run, 'warn', { stage: 'package_scripts_unreadable', message: errorMessage(error) })),
+    };
     for (const command of parsed.startedCommands) run.uncuttable.started(command, rules);
     for (const toolId of parsed.toolResultIds) run.uncuttable.ended(toolId);
   }

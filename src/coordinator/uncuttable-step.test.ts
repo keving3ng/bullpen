@@ -2,11 +2,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { UncuttableSteps } from './uncuttable-step.js';
 
+const SCRIPTS = new Map([['migrate', ['node up.mjs']], ['seed', ['node seed.mjs']]]);
+
 type Protection = 'lasting' | 'while_open' | 'none';
 
 function protectionOf(command: string, pushesToMain: boolean): Protection {
   const steps = new UncuttableSteps();
-  steps.started({ id: 'tu_1', command, background: false }, { deployCommand: ['make', 'release'], pushesToMain });
+  steps.started({ id: 'tu_1', command, background: false }, { deployCommand: ['make', 'release'], pushesToMain, scripts: (name) => SCRIPTS.get(name) });
   if (steps.current() === undefined) return 'none';
   steps.ended('tu_1');
   return steps.current() === undefined ? 'while_open' : 'lasting';

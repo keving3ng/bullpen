@@ -4641,13 +4641,27 @@ test('BULLPEN-430: a run stopped for /ship now keeps its commits on a branch, it
   assert.deepEqual(runReports, [], 'not reported to Workbench as failed');
 });
 
+function withPackageJson(content: string): FakeOptions {
+  return {
+    onGit: async (args) => {
+      const workDir = args[4];
+      if (args[0] !== 'worktree' || args[2] !== '-B' || workDir === undefined) return;
+      mkdirSync(workDir, { recursive: true });
+      writeFileSync(join(workDir, 'package.json'), content);
+    },
+  };
+}
+
 test('BULLPEN-430: a run in a deploy, a push or a database change, or with its work finished, is not stopped; an ended database step no longer protects it', async () => {
   const cases: Array<[string, FakeOptions, RegExp | undefined]> = [
     ['the project deploy command', { echo: 'npm run homelab:deploy' }, /started a deploy/],
     ['another deploy command', { echo: 'cd app && npx wrangler deploy' }, /started a deploy/],
     ['a push to main', { echo: 'git push origin HEAD:main' }, /pushing/],
     ['a push in PR mode', { overpourDelivery: 'pr', fixture: 'stream-database-done.jsonl', echo: 'git push origin work' }, /pushing/],
-    ['a migration', { echo: 'npm run migrate' }, /database/],
+    ['a migration', { echo: 'psql -f up.sql' }, /database/],
+    ['a neutral script that deploys', { echo: 'npm run ship-it', ...withPackageJson('{"scripts":{"ship-it":"wrangler deploy"}}') }, /started a deploy/],
+    ['a script whose package.json is broken', { echo: 'npm run ship-it', ...withPackageJson('{') }, /cannot check/],
+    ['a script known to be harmless', { echo: 'npm run types', ...withPackageJson('{"scripts":{"types":"tsc"}}') }, undefined],
     ['the result is out', { fixture: 'stream-usage.jsonl', result: DONE_RESULT }, /being delivered/],
     ['a migration that ended', { fixture: 'stream-database-done.jsonl' }, undefined],
     ['ordinary work', { echo: 'npm test' }, undefined],
