@@ -11,6 +11,11 @@ export const EMERGENCY_REFS: readonly string[] = [DATA_DISK_FULL, KEG_UNREACHABL
 /** BULLPEN (Kevin, 24 Dec 2026): a recovery notice rings as it did in c9cca0f, so he hears that a stop is over. */
 const RECOVERED_PREFIX = 'healing:recovered:';
 
+/** BULLPEN-420: a give-up ref ends in its outage's start (`<emergency ref>:<startedAt>`); a bare one is an older row. */
+function isEmergencyGiveUp(ref: string): boolean {
+  return EMERGENCY_REFS.some((base) => ref === base || ref.startsWith(`${base}:`));
+}
+
 export function isEmergency(ref: string | undefined): boolean {
-  return ref !== undefined && (EMERGENCY_REFS.includes(ref) || ref.startsWith(RECOVERED_PREFIX));
+  return ref !== undefined && (isEmergencyGiveUp(ref) || ref.startsWith(RECOVERED_PREFIX));
 }

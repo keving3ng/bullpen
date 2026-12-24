@@ -14,6 +14,7 @@ import type { TurnOrigin } from '../leon/turn-context.js';
 import { openDatabase } from '../store/db.js';
 import { listEvents } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
+import { Healer } from '../healing/healer.js';
 
 const TZ = 'America/Toronto';
 const HOUR_MS = 60 * 60 * 1000;
@@ -562,6 +563,49 @@ test('BULLPEN (Kevin, 24 Dec 2026): a recovery notice of a stopped service rings
   assert.equal(isEmergency('healing:recovered:unreachable:GitHub:1798097427'), true);
   assert.equal(isEmergency('healing:recovered:loop_stalled:Telegram polling:1'), true);
   assert.equal(isEmergency('push-health:vball:abc1234'), false);
+});
+
+test('BULLPEN-420: a dispatch-holding give-up rings once per outage, a second outage after a recovery rings again', async () => {
+  const t = queueSetup(DAYTIME);
+  let now = DAYTIME.getTime();
+  const at = (ms: number): void => {
+    now = ms;
+    t.setNow(new Date(ms));
+  };
+  let down = true;
+  const results: Array<{ ref: string; result: string }> = [];
+  const healer = new Healer({
+    conditions: [{
+      id: 'unreachable', cooldownMs: 0, holdOnGiveUp: true, alertOnRecovery: true, giveUpAdvice: 'Check GitHub.', fixes: [],
+      detect: async () => (down ? [{ key: 'GitHub', summary: 'GitHub unreachable' }] : []),
+    }],
+    record: () => undefined,
+    // Wired as app.ts wires the healer to the notifier.
+    notify: async (text, ref) => {
+      results.push({ ref, result: await t.notifier.notify({ kind: 'exception', message: 'healer.gave_up', text, ref }) });
+    },
+    now: () => now,
+  });
+  const check = async (): Promise<void> => {
+    await healer.check();
+    await healer.settled();
+  };
+  await t.ask('Waiting?');
+  await check();
+  at(now + 10 * 60_000);
+  await check();
+  const first = results[0]?.ref ?? '';
+  assert.equal(await t.notifier.notify({ kind: 'exception', message: 'healer.gave_up', text: 'again', ref: first }), 'deduped', 'a repeat within the outage is deduped');
+  at(now + 60 * 60_000);
+  down = false;
+  await check();
+  at(now + 60 * 60_000);
+  down = true;
+  await check();
+  assert.deepEqual(results.map((entry) => entry.result), ['sent', 'sent', 'sent'], JSON.stringify(results));
+  assert.equal(new Set(results.map((entry) => entry.ref)).size, 3, 'each outage and its recovery has its own ref');
+  const rang = [...t.chat.values()].filter((message) => !message.silent && /gave up on unreachable/.test(message.text));
+  assert.equal(rang.length, 2, 'the second outage rings too');
 });
 
 test('LEON-LOG-4: only the short named emergency list rings at once, even overnight; any other exception goes to the log', async () => {
