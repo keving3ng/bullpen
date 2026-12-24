@@ -16,9 +16,9 @@ const LEADING_YES = /^yes[\s,:]+/i;
 const TICKET_ID = /\b[A-Z][A-Z0-9]*-\d+\b/gi;
 const SAYS_NO = /^(?:no|nope|nah)\b/i;
 /** A message that opens by refusing ("don't start BENCH-1", "not yet", "leave that one"). */
-const OPENS_REFUSING = /^(?:no|nope|nah|not|don['’]?t|do not|leave|skip|hold off|👎)(?![\p{L}\p{N}])/iu;
+const OPENS_REFUSING = /^(?:please[\s,]+)?(?:no|nope|nah|not|don['’]?t|do not|leave|skip|hold off|👎)(?![\p{L}\p{N}])/iu;
 /** A refusal that goes on to order something ("no, start BENCH-2 instead") is read as his own words. */
-const THEN_ORDERS = /(?:[,;.]\s*|\bbut\s+|\bthen\s+)(?:start|run|do|queue|work on)\b/i;
+const THEN_ORDERS = /(?:[,;.]\s*|\bbut\s+|\bthen\s+)(?:start|run|do(?!\s+(?:not|nothing)\b)|queue|work on)\b/i;
 const REFUSAL: Pick<AnsweredQuestion, 'declined' | 'no'> = { declined: true, no: true };
 /** A verb that acts straight on a ticket ("do BENCH-1", "yes, go with BENCH-1"), not "go ahead" or "do it". */
 const ORDERS_WORK = /^(?:(?:yes|yep|yeah|ok|okay|please)[\s,]+)*(?:do|go with|ship)\s+[A-Z][A-Z0-9]*-\d+(?:\s+(?:now|please))*[.!\s]*$/i;

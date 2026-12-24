@@ -225,6 +225,8 @@ test('BULLPEN-456: a typed yes carries only the question it answers into Leon\'s
     ['no, leave that one for now', { tickets: ['POUR-1'], declined: true, no: true }],
     ['don\'t start POUR-9', { tickets: ['POUR-9'], declined: true, no: true }],
     ['POUR-1: no', { tickets: ['POUR-1'], option: 'POUR-1: no', declined: true, no: true }],
+    ['no, do not start POUR-9', { tickets: ['POUR-9'], declined: true, no: true }],
+    ['please don\'t start POUR-9', { tickets: ['POUR-9'], declined: true, no: true }],
     ['no, start POUR-9', undefined],
     ['nah', { tickets: ['POUR-1'], declined: true, no: true }],
     ['Not now POUR-50', { tickets: ['POUR-50'], declined: true, no: true }],
