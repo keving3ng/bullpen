@@ -95,6 +95,7 @@ export function cleanDecision(decision: TriageDecision, redact: (text: string) =
     fields,
     question: cleanModelText(decision.question, redact),
     options: decision.options.map((option) => cleanModelText(option, redact)),
+    ...(decision.recommended === undefined ? {} : { recommended: { option: cleanModelText(decision.recommended.option, redact), reason: cleanModelText(decision.recommended.reason, redact) } }),
   };
 }
 

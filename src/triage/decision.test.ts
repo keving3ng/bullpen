@@ -70,10 +70,10 @@ test('duplicate_of must name another open ticket of the same project', () => {
 });
 
 // BULLPEN-430: a question to Kevin without a usable recommendation is not sent; it goes back to Tess as an undecided point.
-test('a question for Kevin with no recommendation goes back to the agent, not to Kevin', () => {
-  const decided = decisionOf(validateDecision({ action: 'blocked', question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'], to_kevin: true }, context()));
-  assert.equal(decided.action, 'blocked');
-  assert.equal(decided.action === 'blocked' ? decided.toKevin : true, false);
+test('a question for Kevin with no usable recommendation is refused, never turned into an agent decision', () => {
+  const base = { action: 'blocked', question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'], to_kevin: true };
+  assert.deepEqual(validateDecision(base, context()), { ok: false, reason: 'missing_recommendation' });
+  assert.deepEqual(validateDecision({ ...base, recommended: 0, recommended_reason: 'two\nlines' }, context()), { ok: false, reason: 'missing_recommendation' });
 });
 
 test('blocked requires a question and 2-4 options', () => {

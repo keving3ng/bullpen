@@ -102,7 +102,7 @@ export type TriageDecision =
   | { action: 'duplicate'; duplicateOf: string };
 
 /** Category names only: no model text is kept for a rejected decision. */
-export type InvalidDecisionReason = 'schema' | 'duplicate_target' | 'missing_question';
+export type InvalidDecisionReason = 'schema' | 'duplicate_target' | 'missing_question' | 'missing_recommendation';
 
 export type DecisionValidation = { ok: true; decision: TriageDecision } | { ok: false; reason: InvalidDecisionReason };
 
@@ -206,10 +206,11 @@ function blockedDecision(context: DecisionContext, parsed: ParsedDecision): Deci
   return kevinQuestion(context, parsed, question, options);
 }
 
-/** A question for Kevin needs a recommendation; without one it goes back to the agent as an undecided point. */
+/** A question for Kevin needs a recommendation; without one the submission is refused and Tess tries again. */
 function kevinQuestion(context: DecisionContext, parsed: ParsedDecision, question: string, options: string[]): DecisionValidation {
   const ordered = orderWithRecommendation(options, parsed.recommended, parsed.recommended_reason);
-  if (ordered === undefined) return undecided(context, parsed, question, options);
+  // Without a usable recommendation the submission is refused and Tess tries again: it never becomes an agent-decided point.
+  if (ordered === undefined) return { ok: false, reason: 'missing_recommendation' };
   return { ok: true, decision: { action: 'blocked', fields: fieldsOf(context, parsed), question, options: ordered.options, provenance: false, toKevin: true, recommended: ordered.recommended } };
 }
 
