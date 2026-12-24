@@ -17,12 +17,12 @@ import { hasCancelRequest } from './cancel-request.js';
 import type { TriageWorkbench } from './apply.js';
 import type { TriageDecision } from './decision.js';
 import { validateDecision } from './decision.js';
-import { isStuck, kevinAnswersFor, recordRun, recordSkipped, recordTriaged, TRIAGE_ACTOR, triagedTicketIds, undecidedVersions } from './events.js';
+import { isStuck, kevinAnswersFor, recordRun, recordSkipped, recordTriaged, TRIAGE_ACTOR, triagedTicketIds, undecidedFingerprints } from './events.js';
 import type { TriagedTicket } from './events.js';
 import { buildTriagePrompt, KEVIN_ANSWER_LIMIT, TRIAGE_COMMENT_LIMIT } from './prompt.js';
 import { enforceProvenance } from './provenance.js';
 import type { RepoDoc, RepoDocsReader } from './repo-docs.js';
-import { gatherOpenTickets, oldestBatch, TRIAGE_BATCH_SIZE, triageCandidates } from './select.js';
+import { gatherOpenTickets, oldestBatch, ticketTextFingerprint, TRIAGE_BATCH_SIZE, triageCandidates } from './select.js';
 import type { ProjectListingFailure, ProjectTickets, TriageCandidate, TriageListing } from './select.js';
 import { errorMessage } from '../errors.js';
 
@@ -175,8 +175,11 @@ function withoutTriageText(decision: TriageDecision): TriageDecision {
   if (decision.action === 'duplicate') return decision;
   const { readingList: _dropped, ...fields } = decision.fields;
   const cleaned: TriageDecision = { ...decision, fields: { ...fields, acceptance: undefined, addDependsOn: [] } };
-  // Tess's own decision on an open point is triage text too: a protected ticket never gets it written into its spec.
-  return cleaned.action === 'ready' ? { action: 'ready', fields: cleaned.fields } : cleaned;
+  if (cleaned.action !== 'ready') return cleaned;
+  if (cleaned.agentDecision === undefined) return { action: 'ready', fields: cleaned.fields };
+  // Tess's decision on an open point is triage text, which a protected ticket never gets. The open point waits
+  // undecided instead of its decision being dropped, and is looked at again only once the ticket's text changes.
+  return { action: 'blocked', fields: cleaned.fields, question: cleaned.agentDecision.question, options: [cleaned.agentDecision.option], provenance: false, toKevin: false };
 }
 
 async function triageOne(deps: TriageRunDeps, state: RunState, candidate: TriageCandidate): Promise<TicketResult> {
@@ -216,7 +219,7 @@ async function triageOne(deps: TriageRunDeps, state: RunState, candidate: Triage
   }
   if (decision.action === 'duplicate') openTickets.delete(candidate.ticket.id.toUpperCase());
   if (!outcome.commented) logError(deps, 'triage_comment', 'the triage comment could not be posted', { ticket: candidate.ticket.id });
-  recordTriaged(deps.db, deps.redactor, ref(candidate), decision, { fields: outcome.fields, commented: outcome.commented, version: outcome.version });
+  recordTriaged(deps.db, deps.redactor, ref(candidate), decision, { fields: outcome.fields, commented: outcome.commented, version: outcome.version, textFingerprint: ticketTextFingerprint(candidate.ticket) });
   return 'triaged';
 }
 
@@ -273,7 +276,7 @@ export async function runTriage(deps: TriageRunDeps): Promise<TriageRunSummary> 
   const now = deps.now?.() ?? new Date();
   sweepGuarded(deps, gathered.projects, now);
   // Kevin's holds: Tess leaves a held ticket alone (it is neither triaged nor counted as stuck).
-  const candidates = triageCandidates(gathered.projects, triagedTicketIds(deps.db), undefined, undecidedVersions(deps.db)).filter((candidate) => activeHold(deps.db, candidate.ticket.id, now) === undefined);
+  const candidates = triageCandidates(gathered.projects, triagedTicketIds(deps.db), undefined, undecidedFingerprints(deps.db)).filter((candidate) => activeHold(deps.db, candidate.ticket.id, now) === undefined);
   const workable = candidates.filter((candidate) => !isStuck(deps.db, candidate.ticket.id, candidate.ticket.version));
   const batch = oldestBatch(workable, deps.batchSize ?? TRIAGE_BATCH_SIZE, new Set(deps.lowUrgencyProjects ?? []));
   const start: TriageRunSummary = { triaged: 0, skipped: 0, stuck: candidates.length - workable.length, stopped: false };

@@ -42,7 +42,8 @@ test('numbered steps are filed as a hands_on question under the claim, and the t
 test('the filed question carries no secret, even one that straddles the size cut', async () => {
   const h = fakes();
   const secret = 'TOKEN-ABC123';
-  const long = `${'x'.repeat(995)}${secret}`;
+  // The secret starts at 1995, so it straddles the 2000-character cut and only redacting first keeps it out.
+  const long = `${'x'.repeat(1995)}${secret}`;
   const wb = h.wb;
   const redacted = { ...target(wb, h.questions, 'claim-1'), redact: (text: string) => text.split(secret).join('[redacted]') };
   await applyDecisionToWorkbench(redacted, { ...STEPS, userAction: long, reason: secret });

@@ -15,6 +15,7 @@ import type { TriageQueryResult } from './agent.js';
 import type { RepoDoc } from './repo-docs.js';
 import { hasCancelRequest } from './cancel-request.js';
 import { createTriageRunner, MAX_CONSECUTIVE_QUERY_FAILURES, runTriage } from './runner.js';
+import { UNDECIDED_ACTION } from './decision.js';
 import { TRIAGE_EVERY_TICKET_SINCE } from './select.js';
 import type { TriageRunDeps } from './runner.js';
 
@@ -145,7 +146,8 @@ test('each triaged ticket gets one triage event with ids, action and field names
   assert.equal(triage[0]?.actor, 'triage');
   assert.equal(triage[0]?.ticket, 'POUR-1');
   assert.equal(triage[0]?.project, 'pour');
-  assert.deepEqual(triage[0]?.payload, { ticket: 'POUR-1', project: 'pour', action: 'ready', fields: ['status', 'acceptance'], commented: true, version: 7 });
+  const { textFingerprint: _readText, ...readPayload } = triage[0]?.payload ?? {};
+  assert.deepEqual(readPayload, { ticket: 'POUR-1', project: 'pour', action: 'ready', fields: ['status', 'acceptance'], commented: true, version: 7 });
   assert.equal(JSON.stringify(listEvents(h.db, 0, 100)).includes('secret ticket text'), false);
   assert.equal(JSON.stringify(listEvents(h.db, 0, 100)).includes('It exports'), false);
 });
@@ -190,7 +192,8 @@ test('a blocked decision records the question and options for the brief', async 
   });
   await runTriage(h.deps);
   assert.equal(h.updates[0]?.patch['status'], 'blocked');
-  assert.deepEqual(events(h.db, 'triage')[0]?.payload, {
+  const { textFingerprint: _blockedText, ...blockedPayload } = events(h.db, 'triage')[0]?.payload ?? {};
+  assert.deepEqual(blockedPayload, {
     ticket: 'POUR-1', project: 'pour', action: 'blocked', fields: ['status', 'blocker'], commented: true, version: 7, question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'], provenance: false, toKevin: true,
   });
 });
@@ -448,6 +451,29 @@ test('triage never writes acceptance into a protected project\'s ticket (built-i
 });
 
 // BULLPEN-58: Tess's own decision on an open point is triage text, so a protected ticket never gets it in its spec.
+test('an open point Tess cannot decide blocks the ticket on the agent, labelled, with no question to Kevin', async () => {
+  const h = harness({
+    projects: { pour: [task('POUR-1', 1)] },
+    decide: () => ({ submitted: { action: 'blocked', question: 'Use CSV?', options: ['Yes', 'No'], to_kevin: false }, failure: undefined }),
+  });
+  await runTriage(h.deps);
+  const update = h.updates.find((entry) => entry.id === 'POUR-1');
+  assert.equal(update?.patch['status'], 'blocked');
+  assert.deepEqual(update?.patch['labels'], ['triage-undecided']);
+  assert.equal((update?.patch['blocker'] as { resolution: { owner: string } }).resolution.owner, 'agent');
+});
+
+test('a ticket Tess decides comes off the undecided label', async () => {
+  const h = harness({
+    projects: { pour: [task('POUR-1', 1, { status: 'blocked', labels: ['triage-undecided'], listedBlocker: { cause: 'verification', reason: 'x', resolutionOwner: 'agent', resolutionAction: UNDECIDED_ACTION } })] },
+    decide: () => ({ submitted: { action: 'blocked', question: 'Use CSV?', options: ['Yes', 'No'], to_kevin: false, choice: 0, choice_reason: 'Existing exports have headers.' }, failure: undefined }),
+  });
+  await runTriage(h.deps);
+  const update = h.updates.find((entry) => entry.id === 'POUR-1');
+  assert.equal(update?.patch['status'], 'ready');
+  assert.deepEqual(update?.patch['labels'], []);
+});
+
 test("a protected project's ticket gets no agent decision written into its spec", async () => {
   const submitted = { action: 'blocked', question: 'Use CSV?', options: ['Yes', 'No'], to_kevin: false, choice: 0, choice_reason: 'Existing exports have headers.' };
   const h = harness({ projects: { wb2: [task('WB2-1', 1)] }, decide: () => ({ submitted, failure: undefined }) });
@@ -456,7 +482,8 @@ test("a protected project's ticket gets no agent decision written into its spec"
   const update = h.updates.find((entry) => entry.id === 'WB2-1');
   assert.ok(update !== undefined);
   assert.equal('description' in update.patch, false, 'the decision note is never written into a protected ticket');
-  assert.equal(update.patch['status'], 'ready');
+  assert.equal(update.patch['status'], 'blocked', 'the open point waits undecided rather than being dropped');
+  assert.deepEqual(update.patch['labels'], ['triage-undecided']);
 });
 
 test('the latest comments reach the prompt, but a cancel, stop or withdraw request leaves the ticket alone (BULLPEN-231)', async () => {

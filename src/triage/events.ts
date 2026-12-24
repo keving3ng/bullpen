@@ -85,6 +85,8 @@ export interface TriageWrite {
   fields: ChangedField[];
   commented: boolean;
   version: number;
+  /** The ticket's text as Tess read it (ticketTextFingerprint), recorded for an open point it could not decide. */
+  textFingerprint: string;
 }
 
 /** For a blocked ticket, `version` is the version Kevin's answer is bound to: a later edit voids the question. */
@@ -96,7 +98,7 @@ export function recordTriaged(db: DatabaseSync, redactor: Redactor, ticket: Tria
     ticket: ticket.ticketId,
     payload: {
       ticket: ticket.ticketId, project: ticket.projectId, action: decision.action, fields: write.fields, commented: write.commented,
-      version: write.version, ...decisionDetail(decision),
+      version: write.version, textFingerprint: write.textFingerprint, ...decisionDetail(decision),
     },
   });
 }
@@ -163,17 +165,18 @@ export function refuseUntriagedTicket(db: DatabaseSync, ticket: TriageWaitTicket
 
 /** BULLPEN-232: upper-case ids of every ticket triage ever decided on (a `triage` event); a Ready one is not triaged again. */
 /**
- * The ticket version Tess last recorded for each ticket whose latest triage decision was an open point it could not
- * decide (upper-case ids). A ticket whose version has moved on is looked at again.
+ * The ticket text Tess last read for each ticket whose latest triage decision was an open point it could not decide
+ * (upper-case ids). A ticket whose text has changed is looked at again.
  */
-export function undecidedVersions(db: DatabaseSync): Map<string, number> {
+export function undecidedFingerprints(db: DatabaseSync): Map<string, string> {
   const rows = db.prepare("SELECT ticket, payload FROM events WHERE kind = 'triage' AND ticket IS NOT NULL ORDER BY id").all();
-  const latest = new Map<string, number>();
+  const latest = new Map<string, string>();
   for (const row of rows) {
     const payload = payloadOf(row);
     const ticket = String(row['ticket']).toUpperCase();
-    const undecided = payload['action'] === 'blocked' && payload['toKevin'] === false && typeof payload['version'] === 'number';
-    if (undecided) latest.set(ticket, payload['version'] as number);
+    const fingerprint = payload['textFingerprint'];
+    const undecided = payload['action'] === 'blocked' && payload['toKevin'] === false && typeof fingerprint === 'string';
+    if (undecided) latest.set(ticket, fingerprint);
     else latest.delete(ticket);
   }
   return latest;

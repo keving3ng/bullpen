@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { WorkbenchProject, WorkbenchTaskDetail } from '../clients/workbench.js';
-import { gatherOpenTickets, oldestBatch, TRIAGE_EVERY_TICKET_SINCE, triageCandidates } from './select.js';
+import { UNDECIDED_ACTION, UNDECIDED_LABEL } from './decision.js';
+import { gatherOpenTickets, oldestBatch, ticketTextFingerprint, TRIAGE_EVERY_TICKET_SINCE, triageCandidates } from './select.js';
 import type { TriageListing } from './select.js';
 
 function task(id: string, createdAt: number, overrides: Partial<WorkbenchTaskDetail> = {}): WorkbenchTaskDetail {
@@ -39,14 +40,24 @@ test('BULLPEN-232: every new open ticket is triaged, Ready ones included, once; 
   }
 });
 
-test('a ticket Tess could not decide is looked at again only once its version has moved on', () => {
+test('a ticket Tess could not decide is looked at again only once its text has changed, and never while it waits on someone else', () => {
   const since = TRIAGE_EVERY_TICKET_SINCE;
-  const undecided = new Map([['POUR-1', 4]]);
-  const open = [task('pour-1', 0, { status: 'blocked', labels: ['triage-undecided'], version: 4, createdAt: since + 60 }), task('pour-2', 0, { status: 'blocked', labels: ['triage-undecided'], version: 9, createdAt: since + 60 })];
-  // A Ready ticket with a stale label is not re-triaged by the label rule: only a blocked one waiting on Tess is.
-  open.push(task('pour-3', 0, { status: 'ready', labels: ['triage-undecided'], version: 9, createdAt: since + 60 }));
+  const tessBlocker = { cause: 'verification', reason: 'x', resolutionOwner: 'agent', resolutionAction: UNDECIDED_ACTION };
+  const kevinBlocker = { cause: 'user_input', reason: 'x', resolutionOwner: 'user', resolutionAction: 'Answer' };
+  // pour-1: text unchanged, the weekly sweep only moved its version. pour-2: its text was edited.
+  const unchanged = task('pour-1', 0, { status: 'blocked', labels: [UNDECIDED_LABEL], version: 4, createdAt: since + 60, listedBlocker: tessBlocker, description: 'Export rows.' });
+  const edited = task('pour-2', 0, { status: 'blocked', labels: [UNDECIDED_LABEL], version: 9, createdAt: since + 60, listedBlocker: tessBlocker, description: 'Export rows as CSV.' });
+  const undecided = new Map([['POUR-1', ticketTextFingerprint(unchanged)], ['POUR-2', ticketTextFingerprint(task('pour-2', 0, { description: 'Export rows.' }))]]);
+  const open = [
+    { ...unchanged, version: 9 },
+    edited,
+    // A stale label on a ticket now waiting on Kevin: Tess must not re-triage it and clear Kevin's blocker.
+    task('pour-4', 0, { status: 'blocked', labels: [UNDECIDED_LABEL], version: 9, createdAt: since + 60, listedBlocker: kevinBlocker }),
+    // A Ready ticket with a stale label is not re-triaged by the label rule.
+    task('pour-3', 0, { status: 'ready', labels: [UNDECIDED_LABEL], version: 9, createdAt: since + 60 }),
+  ];
   const ids = triageCandidates([{ projectId: 'pour', open }], new Set(['POUR-3']), since, undecided).map((candidate) => candidate.ticket.id);
-  assert.deepEqual(ids, ['pour-2'], 'pour-1 is unchanged since Tess last looked; pour-2 has moved on; pour-3 is not blocked');
+  assert.deepEqual(ids, ['pour-2'], 'pour-1 has the same text, a moved version only; pour-2 was edited; pour-3 is not blocked; pour-4 waits on Kevin');
 });
 
 test('gatherOpenTickets lists every Workbench project and reports one that fails without stopping', async () => {

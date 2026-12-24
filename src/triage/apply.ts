@@ -1,7 +1,7 @@
 import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchClient, WorkbenchTaskDetail } from '../clients/workbench.js';
 import { flattenDirectiveText } from '../directive-notice.js';
-import { MAX_ACCEPTANCE_CHARS, MAX_READING_ENTRY_CHARS, UNDECIDED_LABEL } from './decision.js';
+import { MAX_ACCEPTANCE_CHARS, MAX_READING_ENTRY_CHARS, UNDECIDED_ACTION, UNDECIDED_LABEL } from './decision.js';
 import type { AgentDecision, DecisionFields, ReadingList, TriageDecision } from './decision.js';
 
 /**
@@ -157,7 +157,7 @@ function undecidedBlocker(question: string): Record<string, unknown> {
     cause: 'verification',
     reason: `Tess could not choose on an open point: ${question}`,
     check_after: Math.floor(Date.now() / 1000) + UNDECIDED_CHECK_SECONDS,
-    resolution: { owner: 'agent', action: 'Tess decides when the ticket text changes; the weekly check lists it', condition: { kind: 'hold_cleared', label: UNDECIDED_LABEL } },
+    resolution: { owner: 'agent', action: UNDECIDED_ACTION, condition: { kind: 'hold_cleared', label: UNDECIDED_LABEL } },
   };
 }
 

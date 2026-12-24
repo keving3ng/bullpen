@@ -88,6 +88,8 @@ export interface AgentDecision {
 
 /** On a blocked ticket with an open point the agent could not decide (toKevin false). The ticket waits until its text changes. */
 export const UNDECIDED_LABEL = 'triage-undecided';
+/** The blocker action Tess writes when it cannot decide; a ticket is re-triaged only while it still carries this blocker. */
+export const UNDECIDED_ACTION = 'Tess decides when the ticket text changes; the weekly check lists it';
 
 export type TriageDecision =
   | { action: 'ready'; fields: DecisionFields; agentDecision?: AgentDecision }

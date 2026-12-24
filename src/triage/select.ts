@@ -1,5 +1,6 @@
 import type { WorkbenchClient, WorkbenchTaskDetail } from '../clients/workbench.js';
-import { UNDECIDED_LABEL } from './decision.js';
+import { createHash } from 'node:crypto';
+import { UNDECIDED_ACTION, UNDECIDED_LABEL } from './decision.js';
 
 /** At most this many tickets are triaged per run. */
 export const TRIAGE_BATCH_SIZE = 25;
@@ -53,11 +54,23 @@ export async function gatherOpenTickets(workbench: TriageListing): Promise<Gathe
  * A needs_spec ticket is triaged every time it is in needs_spec (Kevin's answers send tickets back there). A Ready
  * ticket is triaged once, and only when it was created since TRIAGE_EVERY_TICKET_SINCE. Other statuses were set by someone working the ticket, and a claimed ticket is being worked.
  */
-function needsTriage(ticket: WorkbenchTaskDetail, triaged: ReadonlySet<string>, since: number, undecided: ReadonlyMap<string, number>): boolean {
+/** Blocked on the open point Tess could not decide, and not on Kevin's or anyone else's blocker. */
+function isWaitingOnTess(ticket: WorkbenchTaskDetail): boolean {
+  const blocker = ticket.listedBlocker;
+  return ticket.status === BLOCKED_STATUS && ticket.labels.includes(UNDECIDED_LABEL)
+    && blocker?.resolutionOwner === 'agent' && blocker.resolutionAction === UNDECIDED_ACTION;
+}
+
+/** The ticket's text (title, description, acceptance), hashed: what Tess reads. Workbench's weekly sweep moves the version, not the text. */
+export function ticketTextFingerprint(ticket: WorkbenchTaskDetail): string {
+  return createHash('sha256').update(JSON.stringify([ticket.title, ticket.description, ticket.acceptance])).digest('hex');
+}
+
+function needsTriage(ticket: WorkbenchTaskDetail, triaged: ReadonlySet<string>, since: number, undecided: ReadonlyMap<string, string>): boolean {
   if (ticket.claimActive) return false;
   if (ticket.status === NEEDS_SPEC_STATUS) return true;
   // Tess could not decide its open point: it is looked at again only once its text has changed since then.
-  if (ticket.status === BLOCKED_STATUS && ticket.labels.includes(UNDECIDED_LABEL)) return undecided.get(ticket.id.toUpperCase()) !== ticket.version;
+  if (isWaitingOnTess(ticket)) return undecided.get(ticket.id.toUpperCase()) !== ticketTextFingerprint(ticket);
   return ticket.status === READY_STATUS && ticket.createdAt >= since && !triaged.has(ticket.id.toUpperCase());
 }
 
@@ -74,7 +87,7 @@ export function triageCandidates(
   projects: readonly ProjectTickets[],
   triaged: ReadonlySet<string>,
   since = TRIAGE_EVERY_TICKET_SINCE,
-  undecided: ReadonlyMap<string, number> = new Map(),
+  undecided: ReadonlyMap<string, string> = new Map(),
 ): TriageCandidate[] {
   return projects.flatMap((project) => project.open
     .filter((ticket) => needsTriage(ticket, triaged, since, undecided))
