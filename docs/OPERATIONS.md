@@ -1070,8 +1070,7 @@ otherwise the reason is `daytime_reserve`.
 - **Live overrides (BULLPEN-428):** Kevin's `/sprint on|off|auto` and `/runlimit <N>|auto` (N: a whole number from 1 to 16) apply from
   the next dispatch or pacer decision, with no release. They are stored in `live_overrides`, so they survive a restart,
   and each change appends an `answer` event with the old and new value in the same database transaction: no log, no change. A sprint override replaces the sprint dates in
-  the code, the release job's too: with sprint mode on, a release waiting for running tickets holds new starts for one
-  hour, then lets them through until four hours after that hold began, so it may go out later. A run limit override replaces both `BULLPEN_DAYTIME_MAX_RUNS` and `BULLPEN_SPRINT_MAX_RUNS`, so it holds
+  the code. It does not change how a waiting release holds automatic starts (see "Waiting for runs"). A run limit override replaces both `BULLPEN_DAYTIME_MAX_RUNS` and `BULLPEN_SPRINT_MAX_RUNS`, so it holds
   with sprint mode on or off; `auto` removes an override, so the dates in the code or those two values apply again. The stale-usage limits still
   apply on top. `/sprint` and `/runlimit` alone show both settings and when each was set. `/sprint until HH:MM` is
   different: it is the five-hour usage target.
@@ -1090,15 +1089,16 @@ otherwise the reason is `daytime_reserve`.
   only while `used + run cost` is at or below the run's ceiling (reason `weekly_reserve`). Run cost is the predicted
   five-hour cost × 0.1 (a full five-hour window is about a tenth of a week).
   The ceiling is the lower of two limits:
-  - **Daily cap:** the day's level plus an even share of what is left up to 0.98, spread over the days until the reset.
+  - **Daily cap** (`seven_day` only; `seven_day_opus` has just the reserve line): the day's level plus an even share of what is left up to 0.98, spread over the days until the reset.
     The day's level is the first weekly reading of the local day, or the reading that confirms a refill. P1 may use one
     more share. Nothing passes 0.98.
   - **Reserve line:** `0.98 − reserve per day × days to reset`, where the reserve is 0.10 for P2/P3 and 0.05 for P1.
     This keeps room for Kevin's own use.
-  A weekly reading with no reset time uses the last known reset while that reset is still in the future. With no
-  known reset, it keeps a fixed 0.80 ceiling.
-  `retryAt` is 24 hours after the reading that set the day's level (at least an hour from now), or the time the reserve
-  line admits the run if that is later, and never later than the reset.
+  A `seven_day` reading with no reset time uses the last known reset while that reset is still in the future. With no
+  known reset, and for `seven_day_opus` with no reset time, a fixed 0.80 ceiling applies.
+  For `seven_day`, `retryAt` is 24 hours after the reading that set the day's level (at least an hour from now), or the
+  time the reserve line admits the run if that is later, and never later than the reset. For `seven_day_opus` it is the
+  time the reserve line admits the run.
   Releases skip the weekly pace (`skipWeeklyPace`), so the daily cap does not hold them back.
 
 - **Usage sprint (BULLPEN-81):** from 2026-12-08 01:00 to 2026-12-11 00:00 Toronto sprint mode lifts
@@ -2611,7 +2611,7 @@ On:
 
 ### Five-hour usage target (BULLPEN-146)
 
-Sprint mode (BULLPEN-81) only relaxes the weekly pace line. The five-hour window still has a per-band ceiling (daytime 50%, morning 70%, overnight 90%), which is why starts were refused with `daytime_reserve` during sprint mode at 61% used. `BULLPEN_USAGE_TARGET=on` (exactly `on`) gives Leon `set_usage_target`, which takes no input: it reads the percent and the end time from Kevin's own typed message this turn (not a button tap, not voice, no negation), which must say "usage target", a percent and "until HH:MM" local time, for example "set a usage target of 90% until 17:00". The target (50-98%) replaces the band ceiling until that time, then normal pacing returns on its own. The hard ceiling (98%), pauses and the stale-usage rule still apply, so 99% is capped at 98%. `usage_status` shows `fiveHourTarget`. Off by default; turn on in bullpen's `env` in jonas-config's `catalog.json`.
+Outside sprint mode the five-hour window has a per-band ceiling (daytime 50%, morning 70%, overnight 90%); past it, starts are refused with `daytime_reserve`. Sprint mode (BULLPEN-81) lifts these ceilings to 98% and ignores a five-hour usage warning, as well as lifting the weekly pace. `BULLPEN_USAGE_TARGET=on` (exactly `on`) gives Leon `set_usage_target`, which takes no input: it reads the percent and the end time from Kevin's own typed message this turn (not a button tap, not voice, no negation), which must say "usage target", a percent and "until HH:MM" local time, for example "set a usage target of 90% until 17:00". The target (50-98%) replaces the band ceiling until that time, then normal pacing returns on its own. The hard ceiling (98%), pauses and the stale-usage rule still apply, so 99% is capped at 98%. `usage_status` shows `fiveHourTarget`. Off by default; turn on in bullpen's `env` in jonas-config's `catalog.json`.
 
 ### Setup timing (BULLPEN-94)
 
