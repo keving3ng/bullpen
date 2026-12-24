@@ -229,6 +229,8 @@ test('BULLPEN-456: a typed yes carries only the question it answers into Leon\'s
     ['don\'t forget to start POUR-9', undefined],
     ['skip the tests on POUR-9', undefined],
     ['no, start it', undefined],
+    ['no, do it later', { tickets: ['POUR-1'], declined: true, no: true }],
+    ['no, start tomorrow', { tickets: ['POUR-1'], declined: true, no: true }],
     ['no, start POUR-9', undefined],
     ['no, cancel POUR-9', undefined],
     ['don\'t hold POUR-9, release it', undefined],
