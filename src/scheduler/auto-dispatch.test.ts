@@ -35,7 +35,7 @@ interface Setup {
   run(options?: { missing?: string[]; ready?: Record<string, WorkbenchTicket[]>; open?: Record<string, WorkbenchTicket[]>; active?: RunSummary[]; decision?: (priority: number) => PacerDecision; only?: string[]; projects?: ProjectConfig[]; cutover?: AuthCutover; paused?: string[]; githubAuthFailedAt?: Date; githubAuthSecret?: string; apiCreditReady?: boolean; now?: Date }): Promise<ReadyCandidate[]>;
 }
 
-function setup(patches: Array<{ id: string; patch: Record<string, unknown> }> = []): Setup {
+function setup(patches: Array<{ id: string; patch: Record<string, unknown> }> = [], failWrites = false): Setup {
   const db = openDatabase(':memory:');
   seedDirectiveZero(db);
   const redactor = new Redactor();
@@ -50,7 +50,11 @@ function setup(patches: Array<{ id: string; patch: Record<string, unknown> }> = 
         listReady: async (projectId) => ready[projectId] ?? [],
         getTicket: async () => { throw new Error('not used'); },
         createTicket: async () => { throw new Error('not used'); },
-        updateTicket: async (id, _version, patch) => { patches.push({ id, patch }); return ticket(id, 'pour', 2); },
+        updateTicket: async (id, _version, patch) => {
+          if (failWrites) throw new Error('write refused');
+          patches.push({ id, patch });
+          return ticket(id, 'pour', 2);
+        },
         claim: async () => { throw new Error('not used'); },
         heartbeat: async () => { throw new Error('not used'); },
         release: async () => { throw new Error('not used'); },
@@ -133,6 +137,20 @@ test('BENCH-85: after the cutover a Bullpen ticket counts only when its creator 
   // No cutover (Workbench auth off): unchanged, the creator name alone decides.
   const off = await setup().run({ projects: SELF_PROJECTS, ready, cutover: {} });
   assert.deepEqual(off.map((c) => [c.ticket, c.verdict]), [['B-1', 'admissible'], ['B-2', 'admissible'], ['B-3', 'admissible'], ['B-4', 'admissible'], ['B-5', 'refused'], ['B-6', 'refused']]);
+});
+
+test('a failed block write is logged, the labelled ticket stays refused, and the next ticket still dispatches', async () => {
+  const labelled = { ...ticket('P-2', 'pour', 2), labels: ['human-only'] };
+  const candidates = await setup([], true).run({ ready: { pour: [labelled, ticket('P-3', 'pour', 2)] } });
+  assert.deepEqual(candidates.map((c) => [c.ticket, c.verdict]), [['P-2', 'refused'], ['P-3', 'admissible']]);
+});
+
+test('a labelled ticket with an active claim is refused with no block written', async () => {
+  const patches: Array<{ id: string; patch: Record<string, unknown> }> = [];
+  const claimed = { ...ticket('P-2', 'pour', 2), labels: ['human-only'], claimActive: true };
+  const candidates = await setup(patches).run({ ready: { pour: [claimed] } });
+  assert.deepEqual(candidates.map((c) => [c.ticket, c.verdict]), [['P-2', 'refused']]);
+  assert.deepEqual(patches, []);
 });
 
 test('a labelled ticket in a protected project is refused with no new block written', async () => {
