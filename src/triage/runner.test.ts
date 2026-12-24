@@ -314,12 +314,19 @@ test('a ticket rewritten after a recorded answer stopped its question is asked a
 });
 
 test('BULLPEN-452: a comment saying Kevin has not answered keeps the question open', async () => {
-  const bodies = ['Kevin hasn\'t approved option (a) yet.', 'Kevin hasn\u2019t approved it.', 'Kevin didn\'t say Kevin approved it.', 'Kevin has yet to say he approved.', 'Kevin was asked whether this is approved.', 'Start this once Kevin has approved option (a).', 'Assuming Kevin approved option (a), this can start.', 'Nobody knows what Kevin chose.', 'Kevin chose to decide later.', 'Ask again: Kevin approved POUR-9, a different ticket.', 'Kevin approved option (a). He later withdrew that.', 'Kevin approved dropping this.'];
+  const bodies = ['Kevin hasn\'t approved option (a) yet.', 'Kevin hasn\u2019t approved it.', 'Kevin didn\'t say Kevin approved it.', 'Kevin has yet to say he approved.', 'Kevin was asked whether this is approved.', 'Start this once Kevin has approved option (a).', 'Assuming Kevin approved option (a), this can start.', 'Nobody knows what Kevin chose.', 'Kevin chose to decide later.', 'Ask again: Kevin approved POUR-9, a different ticket.', 'Kevin approved option (a). He later withdrew that.', 'Kevin approved dropping this.', 'Kevin approved option (a) on 24 Dec. He has since changed his mind.', 'Kevin approved option (a) on POUR-9.'];
   for (const body of bodies) {
     const h = harness({ projects: { pour: [task('POUR-1', 2_000_000_000, { status: 'ready' })] }, comments: { 'POUR-1': [{ actor: 'claude-mac', body }] } });
     await runTriage(h.deps);
     assert.equal(events(h.db, 'triage_skipped').length, 0, body);
   }
+});
+
+test('BULLPEN-452: a later comment taking the answer back reopens the question', async () => {
+  const comments = ['Kevin approved option (a) on 24 Dec.', 'Kevin withdrew that approval.'].map((body) => ({ actor: 'claude-mac', body }));
+  const h = harness({ projects: { pour: [task('POUR-1', 2_000_000_000, { status: 'ready' })] }, comments: { 'POUR-1': comments } });
+  await runTriage(h.deps);
+  assert.equal(events(h.db, 'triage_skipped').length, 0);
 });
 
 test('BULLPEN-352: the two comments that recorded Kevin\'s answer stop a repeat question', async () => {
