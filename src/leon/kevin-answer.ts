@@ -15,16 +15,16 @@ import type { AnsweredQuestion } from './turn-context.js';
 const LEADING_YES = /^yes[\s,:]+/i;
 const TICKET_ID = /\b[A-Z][A-Z0-9]*-\d+\b/gi;
 const SAYS_NO = /^(?:no|nope|nah)\b/i;
-/** A message that opens by refusing ("don't start BENCH-1", "not yet", "leave that one"). */
-const OPENS_REFUSING = /^(?:please[\s,]+)?(?:no|nope|nah|not|don['’]?t|do not|leave|skip|hold off|👎)(?![\p{L}\p{N}])/iu;
-/** A refusal that goes on to order something ("no, start BENCH-2 instead") is read as his own words. */
-const THEN_ORDERS = /(?:[,;.]|\bbut\b|\bthen\b|\band\b)\s*(?:please\s+)?(?:start|run|do(?!\s+(?:not|nothing)\b)|queue|work on|go ahead|add|cancel|close|drop|release|unblock|build|make|create|file)\b/i;
+/**
+ * The whole message is a refusal: "no, don't start BENCH-1 yet", "leave that one for now". Like a start instruction, it
+ * is matched whole: a message that says anything else is read as his own words.
+ */
+const WHOLE_REFUSAL = /^(?:please )?(?:(?:no|nope|nah|not yet|not now|hold off)(?: |$))?(?:please )?(?:(?:don['’]?t|do not) (?:start|run|do|queue)(?: (?:it|this|that|#))?|leave (?:it|this|that|#)(?: one)?(?: alone)?)?(?: (?:yet|now|for now|please|#))*$/;
 const REFUSAL: Pick<AnsweredQuestion, 'declined' | 'no'> = { declined: true, no: true };
 /** A verb that acts straight on a ticket ("do BENCH-1", "yes, go with BENCH-1"), not "go ahead" or "do it". */
 const ORDERS_WORK = /^(?:(?:yes|yep|yeah|ok|okay|please)[\s,]+)*(?:do|go with|ship)\s+[A-Z][A-Z0-9]*-\d+(?:\s+(?:now|please))*[.!\s]*$/i;
 /** A message this short that names no ticket, sent right after a question, can only be a reply to it. */
 const SHORT_REPLY_WORDS = 4;
-const REFUSAL_WORDS = 7;
 
 function ticketIds(text: string): string[] {
   return [...new Set((text.match(TICKET_ID) ?? []).map((id) => id.toUpperCase()))];
@@ -91,7 +91,9 @@ function fromTypedOption(db: DatabaseSync, text: string, now: Date): AnsweredQue
     const stale = named.length === 0 && OUTSIDE_START_OPTIONS.some((option) => optionWords(option) === typed);
     return stale ? { tickets: [], ...REFUSAL } : undefined;
   }
-  return other === undefined ? fromOption(db, match.eventId, match.option, undefined, named) : { tickets: [], declined: true };
+  if (other === undefined) return fromOption(db, match.eventId, match.option, undefined, named);
+  // Two questions offer it: nothing is allowed, and a refusal counts against both.
+  return SAYS_NO.test(optionWords(match.option)) || isHoldOption(match.option) ? { tickets: askedTickets(db, named, now), ...REFUSAL } : { tickets: [], declined: true };
 }
 
 /** A typed yes to a question with no ticket field picks "Add to the queue" only when that is what it recommended. */
@@ -133,11 +135,10 @@ function shortRefusal(db: DatabaseSync, text: string, now: Date): AnsweredQuesti
   return asked.length === 0 ? undefined : { tickets: asked, ...REFUSAL };
 }
 
-/** A short typed refusal counts against the tickets it names, or else the question just asked. */
+/** A typed refusal counts against the tickets it names, or else the question just asked. */
 function typedRefusal(db: DatabaseSync, text: string, now: Date): AnsweredQuestion | undefined {
-  const words = text.replace(TICKET_ID, ' ').replace(/^[\s:,.-]+/, '');
-  // A long message is something he is telling Leon ("don't ever deploy on Fridays ..."), not an answer.
-  if (!OPENS_REFUSING.test(words) || THEN_ORDERS.test(text) || words.trim().split(/\s+/).length > REFUSAL_WORDS) return undefined;
+  const words = text.replace(TICKET_ID, '#').toLowerCase().replace(/[\s,.:;!-]+/g, ' ').trim().replace(/^# /, '');
+  if (words === '' || words === '#' || !WHOLE_REFUSAL.test(words)) return undefined;
   const named = ticketIds(text);
   const tickets = named.length > 0 ? named : askedTickets(db, [], now);
   return tickets.length === 0 ? undefined : { tickets, ...REFUSAL };

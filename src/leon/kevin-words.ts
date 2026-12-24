@@ -101,7 +101,7 @@ export function tapStarts(origin: TurnOrigin, ticket: string): boolean {
 }
 
 const YES_WORDS = new Set(['yes', 'yep', 'yeah', 'yup', 'ok', 'okay', 'sure', 'fine', 'approve', 'approved', 'lgtm', 'proceed', 'go', 'do', 'ship', 'accept', 'good', '👍']);
-const OTHER_ANSWER_WORDS = new Set(['no', 'nope', 'please', 'thanks', 'thank', 'you', 'i', 'it', 'this', 'that', 'is', 'as', 'its', 'thats', 'ahead', 'with', 'for', 'carry', 'on', 'looks', 'sounds', 'to', '👎']);
+const OTHER_ANSWER_WORDS = new Set(['no', 'nope', 'nah', 'please', 'thanks', 'thank', 'you', 'i', 'it', 'this', 'that', 'is', 'as', 'its', 'thats', 'ahead', 'with', 'for', 'carry', 'on', 'looks', 'sounds', 'to', '👎']);
 
 function answerWords(message: string): string[] {
   return message.replace(TICKET_ID, ' ').toLowerCase().replace(/['’]/g, '').match(/\p{L}+|👍|👎/gu) ?? [];
