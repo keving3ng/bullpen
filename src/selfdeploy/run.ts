@@ -1,6 +1,6 @@
 import { dirname, join } from 'node:path';
 import { blockedTickets, isOverrulable, runReviewer, toKegReview } from './reviewer.js';
-import type { ClaudeRunner, ReviewTicket, ReviewVerdict } from './reviewer.js';
+import type { ClaudeRunner, ReviewFinding, ReviewTicket, ReviewVerdict } from './reviewer.js';
 import { awaitSelfDeployOutcome, DEFAULT_POLL_INTERVAL_MS, DEFAULT_POLL_TIMEOUT_MS, failureReason } from './await-outcome.js';
 import type { PollSettings, SelfDeployOutcome } from './await-outcome.js';
 import { COMMIT_SHA_PATTERN, lastSucceededCommit, listRecentSelfDeploys, liveReleaseCommit, refusalReason, submitSelfDeploy } from './submit.js';
@@ -324,8 +324,21 @@ function plainRequest(title: string, review: KegReview, verdict: ReviewVerdict, 
   return { title: notesTitle(notes), review: { ...review, reviewer_summary: notesSummary(notes, tap) } };
 }
 
+/**
+ * One line per finding, read back by the release job (FINDING_LINES, src/release/job.ts). BULLPEN-210: the line carries
+ * the finding's status, kind and whether it blocks, then where it is, its title, and the command that reproduces it,
+ * on one line however the reviewer wrapped them.
+ */
+function findingLine(finding: ReviewFinding): string {
+  const ticket = finding.ticket === undefined ? '' : ` [${finding.ticket}]`;
+  const kind = finding.kind === 'other' ? '' : `, ${finding.kind}`;
+  const where = finding.file === '' ? '' : `${finding.file}${finding.line === undefined ? '' : `:${finding.line}`}: `;
+  const reproduce = finding.reproduce === '' ? 'Reproduce: none.' : `Reproduce: \`${finding.reproduce}\` Expected: ${finding.expected || 'not given'}.`;
+  return `reviewer ${finding.severity}${ticket} (${finding.status}${kind}, ${finding.blocking ? 'blocking' : 'not blocking'}): ${where}${finding.text} ${reproduce}`.replace(/\s+/g, ' ');
+}
+
 function printFindings(deps: SelfDeployDeps, review: ReviewVerdict): void {
-  for (const finding of review.findings) deps.print(`reviewer ${finding.severity}${finding.ticket === undefined ? '' : ` [${finding.ticket}]`}: ${finding.text}`);
+  for (const finding of review.findings) deps.print(findingLine(finding));
 }
 
 /** BULLPEN_SELF_DEPLOY_OBJECTED=on (BULLPEN-142): a block with no critical finding goes to Keg as "objected" for Kevin to overrule. Off by default. */

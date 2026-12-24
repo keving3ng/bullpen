@@ -154,9 +154,12 @@ const MAX_ACCEPTANCE_CHARS = 4000;
 const RELEASE_AGENT = 'bullpen-release';
 const MAX_FINDINGS_CHARS = 4000;
 /** How `npm run self-deploy` prints a finding (`printFindings`, src/selfdeploy/run.ts), with its ticket since BULLPEN-201. */
-const FINDING_LINE = /^reviewer [a-z]+(?: \[[A-Z0-9_-]+\])?: /m;
-/** A finding's line: its severity, the ticket that caused it when the reviewer named one, and its text. */
-const FINDING_LINES = /^reviewer (critical|important|minor)(?: \[([A-Z0-9_-]+)\])?: (.+)$/gm;
+const FINDING_LINE = /^reviewer [a-z]+(?: \[[A-Z0-9_-]+\])?(?: \([a-z_, ]+\))?: /m;
+/**
+ * A finding's line: its severity, the ticket that caused it when the reviewer named one, BULLPEN-210's status and
+ * whether it blocks (a line without them is from before, when critical and important blocked), and its text.
+ */
+const FINDING_LINES = /^reviewer (critical|important|minor)(?: \[([A-Z0-9_-]+)\])?(?: \((?:verified|unverified)(?:, [a-z_]+)?, (blocking|not blocking)\))?: (.+)$/gm;
 const BLOCKING_SEVERITIES: readonly string[] = ['critical', 'important'];
 /** BULLPEN-236: how many blocking findings a refusal records and names in Kevin's notice, and how long each line may be. */
 const MAX_STORED_FINDINGS = 10;
@@ -308,12 +311,13 @@ function reviewerFindings(output: string): string | undefined {
 }
 
 /** BULLPEN-208, BULLPEN-236: the reviewer's findings in self-deploy's (already redacted) output, with the ticket each names. */
-function parsedFindings(output: string): StoredFinding[] {
+function parsedFindings(output: string): (StoredFinding & { blocking: boolean })[] {
   return [...output.matchAll(FINDING_LINES)].flatMap((match) => {
-    const text = (match[3] ?? '').trim();
+    const text = (match[4] ?? '').trim();
     if (text === '') return [];
     const severity = match[1] ?? 'important';
-    return [match[2] === undefined ? { severity, text } : { severity, ticket: match[2], text }];
+    const blocking = match[3] === undefined ? BLOCKING_SEVERITIES.includes(severity) : match[3] === 'blocking';
+    return [match[2] === undefined ? { severity, text, blocking } : { severity, ticket: match[2], text, blocking }];
   });
 }
 
@@ -325,7 +329,7 @@ function oneLine(text: string, limit: number): string {
 /** BULLPEN-331: the blocking findings' full text, so a credential shape is redacted before any truncation. */
 function untruncatedBlockingText(output: string): string {
   return parsedFindings(output)
-    .filter((finding) => BLOCKING_SEVERITIES.includes(finding.severity))
+    .filter((finding) => finding.blocking)
     .map((finding) => finding.text)
     .join(' ');
 }
@@ -333,9 +337,9 @@ function untruncatedBlockingText(output: string): string {
 /** BULLPEN-236: the blocking findings of a refused release, bounded, as they are stored for Leon. */
 function blockingFindings(output: string): StoredFinding[] {
   return parsedFindings(output)
-    .filter((finding) => BLOCKING_SEVERITIES.includes(finding.severity))
+    .filter((finding) => finding.blocking)
     .slice(0, MAX_STORED_FINDINGS)
-    .map((finding) => ({ ...finding, text: oneLine(finding.text, FINDING_LINE_CHARS) }));
+    .map(({ blocking: _blocking, ...finding }) => ({ ...finding, text: oneLine(finding.text, FINDING_LINE_CHARS) }));
 }
 
 /** BULLPEN-236: what makes two blocking findings the same: the ticket and the file they name, else their words. */
@@ -1220,9 +1224,10 @@ export class ReleaseJob {
    * BULLPEN-208: a minor finding is for agents, never Kevin: each one of a release Keg accepted is filed as a ticket in
    * Bullpen's project, linked to the ticket that caused it (or the release's anchor when the reviewer could not tell),
    * for the queue to fix. Filed once per release head and finding (Workbench's idempotency key); a failure is logged.
+   * BULLPEN-210: so is every other finding that did not block, such as an unverified important one: advice, never dropped.
    */
   private async fileMinorFindings(row: ReleaseRow, plan: Plan, output: string): Promise<void> {
-    for (const finding of parsedFindings(output).filter((found) => found.severity === 'minor').slice(0, MAX_FINDING_TICKETS)) {
+    for (const finding of parsedFindings(output).filter((found) => !found.blocking).slice(0, MAX_FINDING_TICKETS)) {
       const cause = finding.ticket !== undefined && plan.tickets.includes(finding.ticket) ? finding.ticket : plan.anchor;
       const digest = createHash('sha256').update(`${row.head}\n${finding.text}`).digest('hex').slice(0, 24);
       const brief = finding.text.length <= FINDING_TITLE_CHARS ? finding.text : `${finding.text.slice(0, FINDING_TITLE_CHARS - 1)}…`;
