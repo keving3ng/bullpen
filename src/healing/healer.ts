@@ -18,9 +18,9 @@ import { withTimeout } from '../async.js';
  * Detectors and fixes never throw out of the loop: a failure is an `error` event (once per distinct message).
  */
 
-export type ConditionId = 'memory' | 'stalled_run' | 'leftovers' | 'disk' | 'unreachable' | 'loop_stalled' | 'repeat_failure';
+export type ConditionId = 'memory' | 'stalled_run' | 'leftovers' | 'disk' | 'unreachable' | 'loop_stalled' | 'repeat_failure' | 'cap_release';
 
-export const CONDITION_IDS: readonly ConditionId[] = ['memory', 'stalled_run', 'leftovers', 'disk', 'unreachable', 'loop_stalled', 'repeat_failure'];
+export const CONDITION_IDS: readonly ConditionId[] = ['memory', 'stalled_run', 'leftovers', 'disk', 'unreachable', 'loop_stalled', 'repeat_failure', 'cap_release'];
 
 export const HEALING_KIND = 'healing';
 const HEALING_ACTOR = 'bullpen';

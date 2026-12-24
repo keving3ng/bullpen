@@ -6,7 +6,9 @@ import type { NewEvent } from '../store/events.js';
 import {
   diskCondition, healedRecently, leftoversCondition, loopStalledCondition, memoryCondition, repeatFailureCondition, stalledRunCondition, unreachableCondition,
 } from './conditions.js';
-import type { HealingGuard, HealingSupervisor, MemoryUsage, DiskUsage, ServiceProbe, WatchedLoop } from './conditions.js';
+import { capReleaseCondition } from './conditions.js';
+import type { CappedTicket, HealingGuard, HealingSupervisor, MemoryUsage, DiskUsage, ServiceProbe, WatchedLoop } from './conditions.js';
+import { capFingerprint, CAP_CONDITION, CAP_LABEL, CAP_CHECK_SECONDS } from './cap.js';
 import { Healer, HEALING_KIND } from './healer.js';
 import type { Condition, ConditionId } from './healer.js';
 
@@ -49,9 +51,8 @@ const GITHUB_PROBE_URL = 'https://github.com/';
  * changes (Bullpen removes it then, allowing exactly one new attempt). The check comes weekly, so a capped ticket
  * whose fingerprint did not change stays parked (Workbench re-blocks it while the condition is unmet).
  */
-export const CAP_LABEL = 'bullpen-capped';
-const CAP_CHECK_SECONDS = 7 * 24 * 60 * 60;
 const CLOSED_STATUSES = new Set(['done', 'cancelled']);
+const UNREADABLE_LABELS_RESOLUTION = { owner: 'user', action: 'Fix the cause, then move the ticket back to Ready' };
 
 export interface HealingBuildDeps {
   config: AppConfig;
@@ -126,6 +127,11 @@ export function buildHealer(deps: HealingBuildDeps): Healer | undefined {
       cooldownMs: t.loopCooldownMs,
       ...(settings.exitOnLoopStall ? { exit: deps.exit, exitedRecently: () => exitedRecently(deps.db, since(t.loopExitWindowMs)) } : {}),
     }),
+    capReleaseCondition({
+      db: deps.db,
+      cappedTickets: () => cappedTickets(deps.db, deps.workbench),
+      release: (ticket) => releaseCap(deps.workbench, ticket),
+    }),
     repeatFailureCondition({
       db: deps.db,
       // Runs that ended before the self-check was running (older history, tickets Kevin already looked at) never count.
@@ -134,11 +140,34 @@ export function buildHealer(deps: HealingBuildDeps): Healer | undefined {
       failures: t.repeatFailures,
       windowMs: t.repeatWindowMs,
       activeTickets: () => new Set(deps.supervisor.runActivity().map((run) => run.ticket)),
-      block: (_project, ticket, reason) => blockRepeatedTicket(deps.workbench, ticket, reason),
+      block: (_project, ticket, reason) => blockRepeatedTicket(deps.workbench, ticket, reason, deps.now(), (fingerprint) => deps.record({ actor: 'bullpen', kind: HEALING_KIND, ticket, payload: { condition: CAP_CONDITION, action: 'cap', ok: 1, fingerprint } })),
     }),
   ];
   const disabled = new Set<ConditionId>(settings.disabled);
   return new Healer({ conditions: all.filter((condition) => !disabled.has(condition.id)), record: deps.record, notify: deps.notify, now: deps.now });
+}
+
+/** Capped tickets (a cap was recorded for them) that are still blocked with the cap label, with their text fingerprint. */
+async function cappedTickets(db: DatabaseSync, workbench: Pick<WorkbenchClient, 'getTicketState'>): Promise<CappedTicket[]> {
+  const rows = db.prepare(
+    `SELECT DISTINCT ticket FROM events WHERE kind = ? AND json_extract(payload, '$.condition') = ? AND ticket IS NOT NULL`,
+  ).all(HEALING_KIND, CAP_CONDITION) as Array<{ ticket: string }>;
+  const capped: CappedTicket[] = [];
+  for (const row of rows) {
+    const state = await workbench.getTicketState(row.ticket);
+    if (state.ticket.status !== 'blocked' || !state.ticket.labels.includes(CAP_LABEL)) continue;
+    capped.push({ project: state.ticket.projectId, ticket: row.ticket, fingerprint: capFingerprint(state.ticket) });
+  }
+  return capped;
+}
+
+/** Removes the cap label from a ticket. Unreadable labels are never written back: the ticket is left alone. */
+async function releaseCap(workbench: Pick<WorkbenchClient, 'getTicketState' | 'updateTicket'>, ticket: string): Promise<string> {
+  const state = await workbench.getTicketState(ticket);
+  if (state.ticket.labelsUnreadable === true) return 'left alone: its labels are unreadable';
+  const labels = state.ticket.labels.filter((label) => label !== CAP_LABEL);
+  await workbench.updateTicket(ticket, state.ticket.version, { labels });
+  return `removed the cap label; the ticket returns to Ready at its next weekly check (${CAP_CHECK_SECONDS} seconds)`;
 }
 
 /** Bullpen exited for a stalled loop since `sinceIso` (the healing fix event is written before the exit). */
@@ -153,13 +182,21 @@ function exitedRecently(db: DatabaseSync, sinceIso: string): boolean {
  * example a question for Kevin or an approval wait, is kept as it is), is left alone; nothing is ever moved to Ready.
  * Workbench's version check makes a concurrent change win (the write then fails and healing alerts Kevin).
  */
-export async function blockRepeatedTicket(workbench: Pick<WorkbenchClient, 'getTicketState' | 'updateTicket'>, ticket: string, reason: string, nowMs: number = Date.now()): Promise<string> {
+export async function blockRepeatedTicket(workbench: Pick<WorkbenchClient, 'getTicketState' | 'updateTicket'>, ticket: string, reason: string, nowMs: number, onCapped: (fingerprint: string) => void): Promise<string> {
   const state = await workbench.getTicketState(ticket);
   if (CLOSED_STATUSES.has(state.ticket.status) || state.ticket.status === 'blocked') return `left alone: the ticket is ${state.ticket.status}`;
+  const cause = `Bullpen's self-check stopped retrying: ${reason}`;
+  const fingerprint = capFingerprint(state.ticket);
+  // Labels that could not be read are never written back: the patch would drop them. The ticket then waits on Kevin.
+  if (state.ticket.labelsUnreadable === true) {
+    await workbench.updateTicket(ticket, state.ticket.version, { status: 'blocked', blocker: { cause: 'resource', reason: cause, resolution: UNREADABLE_LABELS_RESOLUTION } });
+    onCapped(fingerprint);
+    return 'marked the ticket blocked with the cause; its labels were unreadable, so Kevin decides';
+  }
   const labels = state.ticket.labels.includes(CAP_LABEL) ? state.ticket.labels : [...state.ticket.labels, CAP_LABEL];
   const blocker = {
     cause: 'resource',
-    reason: `Bullpen's self-check stopped retrying: ${reason}`,
+    reason: cause,
     check_after: Math.floor(nowMs / 1000) + CAP_CHECK_SECONDS,
     resolution: {
       owner: 'agent',
@@ -168,5 +205,6 @@ export async function blockRepeatedTicket(workbench: Pick<WorkbenchClient, 'getT
     },
   };
   await workbench.updateTicket(ticket, state.ticket.version, { status: 'blocked', labels, blocker });
+  onCapped(fingerprint);
   return `marked the ticket blocked with the cause (it was ${state.ticket.status})`;
 }
