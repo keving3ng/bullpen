@@ -155,31 +155,39 @@ export function finishedProof(summary: string): string | undefined {
   return proof.length > MAX_PROOF_CHARS ? undefined : proof;
 }
 
+/** A line that admits, or may admit, something is still to do. */
+const UNFINISHED = /\b(?:not|unverified|unchecked|untested|unable|unknown|pending|todo|tbd|skip(?:ped|s)?|fail(?:ed|s|ing|ure)?|exit(?: code)? [1-9]\d*)\b|n['’]t\b/i;
+/** The same for "red/green", which names the failure its test caught. */
+const UNFINISHED_RED_GREEN = /\b(?:not|unverified|unchecked|untested|unable|unknown|pending|todo|tbd|skip(?:ped|s)?)\b|n['’]t\b/i;
+const NOT_APPLICABLE = /^n\/a: \S/;
+
 /** What each proof line must say; every one is needed exactly once. */
-const PROOF_FIELDS: Record<string, RegExp> = {
-  change: /^`?[0-9a-f]{7,40}`? on main, pushed to origin\/main$/,
-  slop: /^\S/,
-  tests: /^(?:`[^`]+` exit(?: code)? 0(?: \([^)]*\))?|n\/a: \S.*)$/,
-  'red/green': /^\S/,
-  ui: /^\S/,
-  live: /^\S/,
-  'not verified': /^n\/a(?::\s*nothing outstanding)?$/,
-};
-/** A line that admits something is still to do. "red/green" is exempt: it names the failure the test caught. */
-const UNFINISHED = /\b(?:not (?:checked|tested|verified|done)|fail(?:ed|s|ing|ure)?|skipped|pending|todo|unchecked|untested|exit [1-9]\d*)\b/i;
+const PROOF_FIELDS = new Map<string, (value: string, commit: string) => boolean>([
+  ['change', (value, commit) => {
+    const sha = /^`?([0-9a-f]{7,40})`? on main, pushed to origin\/main$/.exec(value)?.[1];
+    return sha !== undefined && commit.startsWith(sha);
+  }],
+  ['slop', (value) => NOT_APPLICABLE.test(value) || !UNFINISHED.test(value)],
+  ['tests', (value) => /^`[^`]+` exit(?: code)? 0(?: \([^)]*\))?$/.test(value) ? !UNFINISHED.test(value.replace(/`[^`]+`/, '')) : NOT_APPLICABLE.test(value)],
+  ['red/green', (value) => NOT_APPLICABLE.test(value) || !UNFINISHED_RED_GREEN.test(value)],
+  ['ui', (value) => NOT_APPLICABLE.test(value) || !UNFINISHED.test(value)],
+  ['live', (value) => NOT_APPLICABLE.test(value) || !UNFINISHED.test(value)],
+  ['not verified', (value) => /^n\/a(?::\s*nothing outstanding)?$/.test(value)],
+]);
+
 /** Fails closed: anything but the heading and each proof line once, saying what it must, keeps a check open. */
-function hasOpenCheck(proof: string): boolean {
+function hasOpenCheck(proof: string, commit: string): boolean {
   const [heading, ...lines] = proof.split('\n').map((line) => line.trim()).filter((line) => line !== '');
   const seen = new Set<string>();
   const clean = lines.every((line) => {
     const field = line.slice(0, line.indexOf(':'));
     const value = line.slice(field.length + 1).trim();
-    const expected = PROOF_FIELDS[field];
-    if (expected === undefined || seen.has(field) || !expected.test(value)) return false;
+    const accepts = PROOF_FIELDS.get(field);
+    if (accepts === undefined || value === '' || seen.has(field)) return false;
     seen.add(field);
-    return field === 'red/green' || field === 'not verified' || !UNFINISHED.test(value);
+    return accepts(value, commit);
   });
-  return heading !== '## Proof' || !clean || seen.size !== Object.keys(PROOF_FIELDS).length;
+  return heading !== '## Proof' || !clean || seen.size !== PROOF_FIELDS.size;
 }
 
 /**
@@ -188,7 +196,7 @@ function hasOpenCheck(proof: string): boolean {
  */
 function finishedWaitPatch(ticket: WorkbenchTicket, reason: string, commit: string, proof: string): Record<string, unknown> {
   // Anything the proof leaves unverified keeps a check open: Workbench then sends the ticket to review, not done.
-  const condition = { kind: 'finished_live', project: ticket.projectId, commit, proof, open_check: hasOpenCheck(proof) };
+  const condition = { kind: 'finished_live', project: ticket.projectId, commit, proof, open_check: hasOpenCheck(proof, commit) };
   return blockedPatch('verification', reason, { owner: 'agent', action: operatorReleaseAction(commit), condition });
 }
 

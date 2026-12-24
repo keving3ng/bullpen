@@ -100,6 +100,11 @@ test('BULLPEN-427: a proof with a missing, failing or unchecked line keeps a che
     PROOF.replace('ui: n/a: no interface', 'ui: not checked'),
     PROOF.replace('live: n/a: not released yet', 'live: pending'),
     `${PROOF}\ntests: \`npm run lint\` exit 2`,
+    PROOF.replace('red/green: the new test failed before the fix', 'red/green: not done'),
+    PROOF.replace('ui: n/a: no interface', 'ui: unverified'),
+    PROOF.replace('live: n/a: not released yet', 'live: could not check'),
+    PROOF.replace('a'.repeat(7), 'b'.repeat(7)),
+    `${PROOF}\nconstructor: x`,
   ]) {
     const resolution = (await blockerFor(proof))['resolution'] as { condition: { open_check: boolean } };
     assert.equal(resolution.condition.open_check, true, proof);
