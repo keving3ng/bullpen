@@ -8,13 +8,13 @@ const SAFE_READ = /^(?:cat|head|tail|wc|ls|pwd|grep|rg)(?: (?!-)[\w./@-]+)*$/;
 const SAFE_GIT_READ = /^git (?:status|log|diff|show)(?: (?!-)[\w./@~^-]+)*$/;
 const REPO_CHECKS: ReadonlyMap<string, string> = new Map([['npm test', 'test'], ['npm run test', 'test'], ['npm run lint', 'lint'], ['npm run build', 'build']]);
 const CHECK_TOOL = /^(?:tsc(?: --noEmit)?(?: -p [\w./-]+)?|eslint(?: \.| src)?|vitest run|jest|mocha|knip|vite build|next build|node --test)$/;
-const NAME = /^[\w:-]+$/;
+const NAME = /^(?:--?[\w:-]+=)?[\w:-]+$/;
 const MERGES = /(?:^|\/)merges?(?:$|\?)|mergePullRequest|enablePullRequestAutoMerge/i;
 
 const PACKAGE_TOOLS: readonly string[] = ['npm', 'pnpm', 'yarn', 'bun'];
 const PACKAGE_SUBCOMMANDS: readonly string[] = ['ci', 'install', 'i', 'add', 'remove', 'uninstall', 'update', 'ls', 'view', 'audit', 'outdated', 'exec'];
 const DEPLOY_TOOLS: readonly string[] = [...PACKAGE_TOOLS, 'npx', 'make', 'just', 'wrangler', 'keg', 'manta', 'kegrun', 'vercel', 'netlify', 'fly', 'flyctl'];
-const MIGRATION_TOOLS: readonly string[] = [...PACKAGE_TOOLS, 'npx', 'node', 'python', 'python3', 'php', 'rails', 'rake'];
+const MIGRATION_TOOLS: readonly string[] = [...PACKAGE_TOOLS, 'npx', 'make', 'just', 'wrangler', 'rails', 'rake'];
 const DATABASE_TOOLS: readonly string[] = ['alembic', 'psql', 'mysql', 'mariadb', 'sqlite3', 'pg_restore', 'dbmate', 'flyway', 'drizzle-kit', 'prisma'];
 const GIT_OPTIONS_WITH_VALUE: readonly string[] = ['-C', '-c', '--git-dir', '--work-tree', '--namespace'];
 const GIT_WITHOUT_PUSH: readonly string[] = ['commit', 'stash', 'log', 'show', 'grep'];
@@ -26,7 +26,8 @@ const DEPLOY_VERBS: ReadonlyArray<[tools: readonly string[], ...words: Array<rea
   [['gh'], ['release']],
   [['gh'], ['workflow'], ['run']],
 ];
-const DEPLOY_NAMES: readonly string[] = ['deploy', 'publish', 'rollback'];
+const DEPLOY_NAMES: readonly string[] = ['deploy', 'publish', 'rollback', 'release'];
+const PRINTS_ITS_WORDS: readonly string[] = ['echo', 'printf', 'grep', 'rg', 'cat', 'ls'];
 const DIRECTORY_CHANGES: readonly string[] = ['cd', 'pushd', 'popd', 'EnterWorktree', 'ExitWorktree'];
 const MAX_COMMAND_CHARS = 50_000;
 const MAX_PACKAGE_FILE_BYTES = 200_000;
@@ -98,21 +99,29 @@ function hasProgramLike(words: readonly string[], part: string): boolean {
   return possibleProgramsOf(words).some((program) => program.toLowerCase().includes(part));
 }
 
-function isGitPush(words: readonly string[]): boolean {
+function gitSubcommandOf(words: readonly string[]): string | undefined {
   const git = words.findIndex((word) => nameOf(word) === 'git');
-  if (git === -1 || !words.includes('push', git)) return false;
-  const subcommand = words.find((word, index) => index > git && !word.startsWith('-') && !GIT_OPTIONS_WITH_VALUE.includes(words[index - 1] ?? ''));
-  return !GIT_WITHOUT_PUSH.includes(subcommand ?? '');
+  return words.find((word, index) => index > git && !word.startsWith('-') && !GIT_OPTIONS_WITH_VALUE.includes(words[index - 1] ?? ''));
+}
+
+function isGitPush(words: readonly string[]): boolean {
+  return hasTool(words, ['git']) && words.includes('push') && !GIT_WITHOUT_PUSH.includes(gitSubcommandOf(words) ?? '');
+}
+
+function runsNoneOfItsWords(words: readonly string[]): boolean {
+  const [program, ...others] = possibleProgramsOf(words);
+  if (program === undefined || others.length > 0) return false;
+  return PRINTS_ITS_WORDS.includes(program) || (program === 'git' && GIT_WITHOUT_PUSH.includes(gitSubcommandOf(words) ?? ''));
 }
 
 function isDeploy(words: readonly string[]): boolean {
-  if (hasProgramLike(words, 'deploy')) return true;
+  if (hasProgramLike(words, 'deploy') || (runsScript(words) && DEPLOY_NAMES.some((name) => hasProgramLike(words, name)))) return true;
   if ((hasTool(words, DEPLOY_TOOLS) || runsScript(words)) && words.some((word) => isNamedLike(word, DEPLOY_NAMES))) return true;
   return DEPLOY_VERBS.some(([tools, ...groups]) => hasTool(words, tools) && groups.every((group) => words.some((word) => group.includes(word))));
 }
 
 function isDatabaseChange(words: readonly string[]): boolean {
-  if (hasProgramLike(words, 'migrat') || hasTool(words, DATABASE_TOOLS) || (words.includes('d1') && words.includes('execute'))) return true;
+  if (hasProgramLike(words, 'migrat') || possibleProgramsOf(words).some((program) => DATABASE_TOOLS.includes(program)) || (words.includes('d1') && words.includes('execute'))) return true;
   return (hasTool(words, MIGRATION_TOOLS) || runsScript(words)) && words.some((word) => isNamedLike(word, ['migrat']));
 }
 
@@ -137,10 +146,11 @@ class StepReader {
 
   stepsOf(command: string): Step[] {
     const detaches = detachesWork(command);
+    const isExact = isReadExactly(command);
     const steps = [
       ...(isConfiguredDeploy(command, this.rules) ? [DEPLOY] : []),
-      ...(isReadExactly(command) && !detaches ? [] : [UNSEEN]),
-      ...possibleCommandsIn(command).flatMap((words) => this.stepsOfWords(words)),
+      ...(isExact && !detaches ? [] : [UNSEEN]),
+      ...possibleCommandsIn(command).filter((words) => !isExact || !runsNoneOfItsWords(words)).flatMap((words) => this.stepsOfWords(words)),
     ];
     return detaches ? steps.map((step) => ({ ...step, outlivesCommand: true })) : steps;
   }

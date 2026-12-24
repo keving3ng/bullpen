@@ -17,10 +17,12 @@ const SCRIPT_FILE = /^\.{1,2}\/|\.(?:sh|bash|[cm]?js|ts|py|rb|pl)$/;
 const TEST_FILE = /\.(?:test|spec)\.\w+$/;
 const KEYWORDS: readonly string[] = ['if', 'then', 'elif', 'else', 'do', 'while', 'until', 'for', 'case', 'select', 'function', 'coproc'];
 const SHELLS: readonly string[] = ['bash', 'sh', 'zsh', 'dash'];
-const INTERPRETERS: readonly string[] = ['node', 'tsx', 'ts-node', 'python', 'python3', 'ruby', 'perl', 'php'];
-const WRAPPERS: readonly string[] = ['sudo', 'doas', 'env', 'exec', 'command', 'nohup', 'setsid', 'nice', 'ionice', 'stdbuf', 'time', 'timeout', 'xargs', 'watch', 'npx', 'bunx'];
-const OPTIONS_WITH_VALUE: readonly string[] = ['-E', '-u', '-g', '-s', '-k', '-I', '-p', '-r', '-D', '--user', '--group', '--signal', '--chdir', '--package', '--import', '--require', '--loader', '--env-file'];
-const OPTIONS_WITHOUT_VALUE: readonly string[] = ['-y', '--yes', '-H', '-n', '--test'];
+const INTERPRETERS: readonly string[] = ['node', 'tsx', 'ts-node', 'deno', 'bun', 'python', 'ruby', 'perl', 'php'];
+const VERSIONED_NAME = /^([a-z-]+)[\d.]*$/;
+const PACKAGE_RUNNERS: readonly string[] = ['npm', 'pnpm', 'yarn'];
+const WRAPPERS: readonly string[] = ['sudo', 'doas', 'env', 'exec', 'command', 'nohup', 'setsid', 'nice', 'ionice', 'stdbuf', 'time', 'timeout', 'xargs', 'watch', 'npx', 'bunx', 'dlx'];
+const OPTIONS_WITH_VALUE: readonly string[] = ['-u', '-g', '-s', '-k', '-I', '-p', '-r', '-D', '--user', '--group', '--signal', '--chdir', '--package', '--import', '--require', '--loader', '--env-file'];
+const OPTIONS_WITHOUT_VALUE: readonly string[] = ['-y', '--yes', '-E', '-H', '-n', '--test'];
 const DETACHERS: readonly string[] = ['nohup', 'setsid', 'disown', 'tmux', 'screen', 'at', 'batch', 'daemonize', 'pm2', 'systemd-run', 'systemctl', 'launchctl', 'crontab', 'docker', 'podman'];
 const TAKES_ANY_WORDS: readonly string[] = [...DETACHERS.filter((name) => !WRAPPERS.includes(name)), 'ssh', 'su', 'runuser', 'chroot', 'flock', 'parallel', 'deno', 'bun'];
 const SSH_LOGIN = /^[\w.-]+@[\w.-]+$/;
@@ -59,19 +61,24 @@ function isUnknownOption(word: string): boolean {
   return word.startsWith('-') && !word.includes('=') && !OPTIONS_WITH_VALUE.includes(word) && !OPTIONS_WITHOUT_VALUE.includes(word);
 }
 
+function isInterpreter(word: string): boolean {
+  return INTERPRETERS.includes(VERSIONED_NAME.exec(nameOf(word))?.[1] ?? '');
+}
+
 function wordsUpToProgram(words: readonly string[]): readonly string[] {
-  const last = words.findIndex((word, index) => !isWrapping(word) && !INTERPRETERS.includes(nameOf(word)) && !OPTIONS_WITH_VALUE.includes(words[index - 1] ?? ''));
+  const withValue = words.some((word) => nameOf(word) === 'xargs') ? [...OPTIONS_WITH_VALUE, '-E'] : OPTIONS_WITH_VALUE;
+  const last = words.findIndex((word, index) => !isWrapping(word) && !isInterpreter(word) && !PACKAGE_RUNNERS.includes(word) && !withValue.includes(words[index - 1] ?? ''));
   const reached = last === -1 ? words : words.slice(0, last + 1);
   return reached.some((word) => isUnknownOption(word) || TAKES_ANY_WORDS.includes(nameOf(word))) ? words : reached;
 }
 
 export function possibleProgramsOf(words: readonly string[]): string[] {
-  const isLogin = (word: string): boolean => words.some((other) => nameOf(other) === 'ssh') && SSH_LOGIN.test(word);
-  return wordsUpToProgram(words).filter((word) => !isWrapping(word) && !isLogin(word) && !TEST_FILE.test(word)).map(nameOf);
+  const usesSsh = words.some((word) => nameOf(word) === 'ssh');
+  return wordsUpToProgram(words).filter((word) => !isWrapping(word) && !(usesSsh && SSH_LOGIN.test(word)) && !TEST_FILE.test(word)).map(nameOf);
 }
 
 export function runsScript(words: readonly string[]): boolean {
-  return wordsUpToProgram(words).some((word) => SCRIPT_FILE.test(word) || [...SHELLS, ...INTERPRETERS, 'deno', 'bun'].includes(nameOf(word)));
+  return wordsUpToProgram(words).some((word) => SCRIPT_FILE.test(word) || isInterpreter(word) || SHELLS.includes(nameOf(word)));
 }
 
 export function detachesWork(command: string): boolean {

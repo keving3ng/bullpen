@@ -647,14 +647,16 @@ one, and offers to stop the active runs instead of waiting for them (`src/releas
 - a Claude Code tool other than `Bash` counts as a command, unless it is known to start none (`COMMANDLESS_TOOL_NAMES` in
   `src/coordinator/stream.ts`); one that takes a command, such as `Monitor`, counts as in the background;
 - a command in the background or handed to a tool that detaches it (`nohup`, `tmux`, `docker` and the like), a sourced
-  file, a package script Bullpen cannot find (also after a `cd`), and any command it cannot read exactly keep the run "not known to be safe" after they end, until the run itself ends. It reads only plain words, whole
-  quoted words, and `;`, `&`, `|` and `>`: brackets, variables, backslashes, wildcards, shell keywords, `ssh`, `eval` and
-  text given to a shell count as unread, and so does a commit message passed through `$(cat <<EOF ...)`;
+  file, a package script Bullpen cannot find (also after a `cd`), and any command it cannot read exactly keep the run
+  "not known to be safe" after they end, until the run itself ends. It reads only plain words, whole quoted words, and
+  `;`, `&`, `|` and `>`: brackets, variables, backslashes, wildcards, shell keywords, `ssh`, `eval` and text given to a
+  shell count as unread, and so does a commit message passed through `$(cat <<EOF ...)`;
 - a run that has started a recognised deploy or database change (any `psql`, `sqlite3` or migration command), pushed to
   main or set its pull request to merge, or whose finished work is being delivered, is never offered, also after that
-  command returned. A push in PR mode is left to end first. A package script is judged by the command behind it. A command that Claude Code moved to the background still counts as running. A
-  deploy behind another name (`./ship.sh`) is not recognised: it shows as "not known to be safe" while its command runs,
-  and not after;
+  command returned. A push in PR mode is left to end first. A package script is judged by the command behind it, and any
+  other script by its name and arguments (`deploy`, `publish`, `rollback`, `release`, `migrat`). A command that Claude
+  Code moved to the background still counts as running. A deploy behind another name (`./ship.sh`) is not recognised: it
+  shows as "not known to be safe" while its command runs, and not after;
 - once its release was tried, or Bullpen restarted, the request waits like `/ship` and an old list can no longer be
   confirmed;
 - the release is the ordinary one: tests, the reviewer, Keg's checks, its backup and its tap.
