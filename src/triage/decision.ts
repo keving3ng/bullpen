@@ -10,8 +10,9 @@ import { MAX_COMPLEXITY, MIN_COMPLEXITY } from './complexity.js';
  *
  * Priority: Workbench stores a priority on every ticket (create defaults it to P2 and validation requires
  * 0-3), so there is never an unset priority and triage never changes one. A submitted priority is checked
- * for shape and otherwise ignored. Work type: Workbench defaults it to `planned` and rejects anything else,
- * so the "set only when missing" rule below only acts on a malformed record.
+ * for shape and otherwise ignored. Work type: Workbench defaults it to `planned`. BULLPEN-282: on a ticket whose
+ * content is Kevin's (no external provenance), Tess's experimental or research replaces that default, as the
+ * ticket's own intent; a work type a person chose (experimental, research, proposal) is never replaced.
  *
  * BULLPEN-230: idea and proposal tickets (the ticket's own signals, isIdeaSignalled) get work_type proposal, replacing Workbench's default
  * `planned`, and a blocked decision on one is kept only when the model states its answer changes what gets
@@ -133,11 +134,20 @@ function isIdeaSignalled(ticket: WorkbenchTaskDetail): boolean {
   return IDEA_TITLE.test(ticket.title);
 }
 
+/**
+ * BULLPEN-282: what Tess may write over Workbench's default `planned`. Never proposal: the model's word never makes a
+ * ticket an idea (BULLPEN-230), and an idea's work type changes how its next triage treats a question.
+ */
+const INTENT_WORK_TYPES: readonly TriageWorkType[] = ['experimental', 'research'];
+
 function workTypeToSet(context: DecisionContext, parsed: ParsedDecision): TriageWorkType | undefined {
   const current = context.ticket.workType;
   if (isIdeaSignalled(context.ticket)) return current === '' || current === DEFAULT_WORK_TYPE || !isWorkType(current) ? 'proposal' : undefined;
-  if (isWorkType(current)) return undefined;
-  return parsed.work_type;
+  if (!isWorkType(current)) return parsed.work_type;
+  const intent = parsed.work_type;
+  if (current !== DEFAULT_WORK_TYPE || intent === undefined || !INTENT_WORK_TYPES.includes(intent)) return undefined;
+  // Outside text must not steer how a ticket is worked: only a ticket whose content is Kevin's gets Tess's classification.
+  return hasExternalProvenance(context.ticket, context.cutover) ? undefined : intent;
 }
 
 /** Unknown, closed, external, other-project, self and already-present ids are dropped. */
