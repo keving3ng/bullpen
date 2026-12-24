@@ -229,6 +229,11 @@ test('BULLPEN-452: a typed or replied yes never picks what the recommendation is
   const closing = storeAsk(db, { question: 'BULLPEN-63: keep it?', options: ['Close it', 'Ship it'], ticket: 'BULLPEN-63', resolving: [0, 1], recommended: { option: 'Close it', reason: 'Reason.' } }, 'BULLPEN-63');
   assert.equal(answerFromReply(db, closing, 'yes', NOW)?.resolves, false, 'a bare yes never closes on a recommendation');
   assert.equal(answerFromTyped(db, 'BULLPEN-62 Start now', NOW)?.resolves, true, 'naming the option itself still answers');
+  const yesNo = storeAsk(db, { question: 'BULLPEN-64: ship?', options: ['No', 'Yes'], ticket: 'BULLPEN-64', resolving: [1], recommended: { option: 'No', reason: 'Reason.' } }, 'BULLPEN-64');
+  assert.equal(answerFromTyped(db, 'yes BULLPEN-64', NOW), undefined, 'an option named Yes is still a yes');
+  assert.equal(answerFromReply(db, yesNo, 'yes', NOW)?.resolves, false);
+  const marked = storeAsk(db, { question: 'BULLPEN-65: enough?', options: ['Good as is', 'More work'], ticket: 'BULLPEN-65', resolving: [0, 1], closing: [{ index: 0, outcome: 'done' }], recommended: { option: 'Good as is', reason: 'Reason.' } }, 'BULLPEN-65');
+  assert.equal(answerFromReply(db, marked, 'yes', NOW)?.resolves, false, 'a marked closing recommendation is not going ahead');
   recordWithdrawnButton(db, new Redactor(), `ask:${askId}:0`);
   assert.equal(answerFromTyped(db, 'BULLPEN-62 Start now', NOW), undefined, 'a withdrawn question takes no typed answer');
   assert.equal(answerFromReply(db, askId, 'Start now', NOW), undefined);

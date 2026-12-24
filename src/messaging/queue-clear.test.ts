@@ -5,6 +5,7 @@ import { Redactor } from '../store/redact.js';
 import { appendEvent } from '../store/events.js';
 import { askButtons, askTapText, recordAskTap } from './ask-buttons.js';
 import { clearQueueOnce, logCounts } from './decision-queue.js';
+import { isWithdrawnButton } from './withdrawn-buttons.js';
 
 const NOW = new Date('2026-12-24T17:00:00Z');
 const OPTIONS = ['Yes', 'No'];
@@ -46,6 +47,13 @@ test('the one-time clear marks the log read, withdraws settled questions, keeps 
   assert.equal(first.withdrawn.length, 3, 'a skipped settled question is withdrawn too');
   const second = clearQueueOnce({ db, redactor, now: () => NOW }, SETTLED);
   assert.equal(second.alreadyCleared, true, 'a second clear does nothing');
+});
+
+test('BULLPEN-452: a withdrawn question without buttons is recorded as withdrawn too', () => {
+  const db = seed();
+  db.prepare("UPDATE decision_queue SET ref = 'ask:77', send_state = '{}' WHERE ref = 'ref-430'").run();
+  clearQueueOnce({ db, redactor: new Redactor(), now: () => NOW }, SETTLED);
+  assert.equal(isWithdrawnButton(db, 'ask:77:0'), true);
 });
 
 test('BULLPEN-430: an old button on a withdrawn question can no longer answer it', () => {

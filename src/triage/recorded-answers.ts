@@ -11,9 +11,10 @@ import type { TriageCandidate } from './select.js';
  * never counts as Kevin's approval, and it never starts or moves a ticket.
  */
 export const RECORDED_ANSWER_AUTHORS: ReadonlySet<string> = new Set(['claude-mac']);
-const ANSWER_PATTERN = /\bKevin\b[^.\n?]*\b(approved|chose)\b/i;
+/** Strict on purpose: a missed record only asks Kevin again, a false one leaves a ticket ready to start. */
+const ANSWER_PATTERN = /\bKevin\s+(?:(?:has\s+)?(?:approved|chose)\b|answered\b[^.\n?]*\bwith\s+["“]approved["”])/i;
 /** A sentence that negates or conditions the answer keeps the question open; the rest of the comment is not read for it. */
-const NOT_AN_ANSWER = /\b(not|no|never|until|unless|if|whether|maybe|pending|waiting|wait|park|parked|parking|cancel|hold|against)\b|\?/i;
+const NOT_AN_ANSWER = /\b(not|no|never|until|unless|if|whether|maybe|pending|waiting|wait|park|parked|parking|cancel|hold|against)\b|n['’]t\b|\?/i;
 const SENTENCE_BREAK = /(?<=[.?!])\s+|\n+/;
 const COMMENT_LIMIT = 50;
 

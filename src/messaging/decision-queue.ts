@@ -520,7 +520,8 @@ export function clearQueueOnce(host: Pick<QueueHost, 'db' | 'redactor' | 'now'>,
       continue;
     }
     setState(db, item.id, item.state === 'waiting' ? 'dropped' : 'withdrawn');
-    for (const button of item.send.buttons ?? []) recordWithdrawnButton(db, redactor, button.data);
+    // By its notice ref too: a question without buttons must also stop taking typed answers.
+    for (const data of [item.ref ?? '', ...(item.send.buttons ?? []).map((button) => button.data)]) recordWithdrawnButton(db, redactor, data);
     withdrawn.push(item.tickets.join(', '));
   }
   appendEvent(db, redactor, { actor: 'bullpen', kind: QUEUE_CLEARED_KIND, payload: { at: now.toISOString(), logsMarkedRead, withdrawn, kept } });

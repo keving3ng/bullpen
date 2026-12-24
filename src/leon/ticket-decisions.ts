@@ -561,6 +561,8 @@ export function answerFromTyped(db: DatabaseSync, text: string, now: Date): Tick
   const generic = APPROVAL_PATTERN.test(reply) || PLAIN_NO_PATTERN.test(reply);
   if (generic && !found.named) return undefined;
   const index = matchingOption(ask.options, withoutTicket(text, ask.ticket));
+  // A typed yes never acts where Leon recommended not going ahead, even when an option is itself "Yes".
+  if (index !== ask.options.indexOf(ask.recommended?.option ?? '') && APPROVAL_PATTERN.test(reply) && recommendsNotGoingAhead(ask)) return undefined;
   if (index >= 0) return optionAnswer(ask, 'typed', ask.options[index] ?? reply, index, ask.resolving.includes(index));
   if (PLAIN_NO_PATTERN.test(reply)) return { ask, source: 'typed', answer: text.trim(), resolves: false };
   if (!generic || text.includes('?')) return undefined;
@@ -586,7 +588,8 @@ export interface KevinReply {
 function recommendsNotGoingAhead(ask: TicketAsk): boolean {
   if (ask.recommended === undefined) return false;
   const { option } = ask.recommended;
-  return !ask.resolving.includes(ask.options.indexOf(option)) || closingStatus(option, ask.ticket) !== undefined;
+  const index = ask.options.indexOf(option);
+  return !ask.resolving.includes(index) || ask.closing[index] !== undefined || closingStatus(option, ask.ticket) !== undefined;
 }
 
 /**
@@ -599,13 +602,14 @@ export function answerFromReply(db: DatabaseSync, eventId: number, text: string,
   const words = text.trim();
   if (ask === undefined || words === '' || !isOpen(db, ask, now) || isWithdrawn(db, ask)) return undefined;
   const index = matchingOption(ask.options, words);
+  // A yes where Leon recommended not going ahead is saved, not acted on.
+  const against = index !== ask.options.indexOf(ask.recommended?.option ?? '') && APPROVAL_PATTERN.test(normalize(withoutTicket(words, ask.ticket))) && recommendsNotGoingAhead(ask);
+  if (against) return optionAnswer(ask, 'typed', words, undefined, false);
   if (index >= 0) return optionAnswer(ask, 'typed', ask.options[index] ?? words, index, ask.resolving.includes(index));
   // BULLPEN-178: a plain close in Kevin's own words ("Skip it, close it") closes even though it reads hold-like.
   const clearYes = !words.includes('?') && APPROVAL_PATTERN.test(normalize(withoutTicket(words, ask.ticket)));
   // BULLPEN (Kevin, 24 Dec 2026): a question never closes the ticket, so "Close it?" is saved, not acted on.
-  // Where the recommendation is not to go ahead, a bare yes is saved, not acted on.
-  const against = clearYes && recommendsNotGoingAhead(ask);
-  const closes = !words.includes('?') && !against && (closingStatus(words, ask.ticket) !== undefined || clearYes);
+  const closes = !words.includes('?') && (closingStatus(words, ask.ticket) !== undefined || clearYes);
   return optionAnswer(ask, 'typed', words, undefined, closes);
 }
 
