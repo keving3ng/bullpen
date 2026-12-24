@@ -74,7 +74,7 @@ import { fileTicketIfRetroRecurs, recordRetro } from './retro.js';
 import { githubAuthPauseReason, githubAuthReason, GithubCredentialError, githubSecretsUsedBy, isGithubAuthFailure, pauseCovers, pausedGithubSecrets, prototypeRepoCredential, recordGithubAuthFailure } from './credential-pause.js';
 import { outageOf, recordOutageFailure } from '../outage-retry.js';
 import { fileCheckTicketIfRecurring, isCheckFix, missingCheckNote, ticketWasBlockedBefore } from './check-loop.js';
-import { applyDecisionToWorkbench, decisionFromResult, FINAL_STATUS, outcomeEventFor } from './finalize.js';
+import { applyDecisionToWorkbench, decisionFromResult, FINAL_STATUS, noResultReason, outcomeEventFor } from './finalize.js';
 import type { Decision, Termination } from './finalize.js';
 import { agentRunReport } from './run-report.js';
 import { changedOtherRefs, docsOtherRefsReason, docsUncheckedReason, docsViolationReason, MAX_NAMED_PATHS, nonDocChanges, parseLsRemote, parseRawDiff, protectedDocsReviewReason, docsGapNote } from './docs-guard.js';
@@ -106,7 +106,7 @@ import type { SelfDeployRecord, SelfDeployStep } from './self-deploy-record.js';
 import { reviewerAuthFileContent } from '../selfdeploy/reviewer-env.js';
 import { SELF_DEPLOY_SERVICE } from '../selfdeploy/submit.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
-import { readResult } from './result.js';
+import { readResult, readResultFile } from './result.js';
 import { costFact, elapsedSecondsBetween, escalateIfRecurring, failureKindOf, recordRunDiagnostic, recoverableWorkOf, safeCommandSummary } from './run-diagnostic.js';
 import type { ResultFailure, RunDiagnostic } from './run-diagnostic.js';
 import { fileRepoProposal, PROPOSAL_AGENT } from './repo-proposal.js';
@@ -2760,7 +2760,7 @@ export class Supervisor {
 
   /** The pass a finished attempt leads to: its result file read, its proposal, plain summary and writeup recorded. */
   private passFromResult(run: ActiveRun): ModelPass {
-    const result = readResult(run.paths.resultFile);
+    const { result, problem } = readResultFile(run.paths.resultFile);
     // BULLPEN-263: a result file that is there but unusable is malformed; none at all is a missing result.
     run.resultFailure = result !== undefined ? undefined : { kind: existsSync(run.paths.resultFile) ? 'malformed_result' : 'no_result' };
     run.proposal = result?.proposal;
@@ -2770,7 +2770,8 @@ export class Supervisor {
     if (result?.status === 'done') this.recordRunWriteup(run, result);
     // BULLPEN-216: a deploy waiting on Keg's change request is not the model's to fix: no stronger-model retry.
     const configChange = result?.status === 'blocked' ? configChangeWaitOf(result.deploy_failure, run.ticketId, (request) => waitersOf(this.deps.db, request)) : undefined;
-    const decision = decisionFromResult(result, this.isSelfDeployProject(run.project.name), configChange);
+    // BULLPEN-418: no valid result is one blocked failure that names why, never a bare "no valid result".
+    const decision: Decision = problem !== undefined ? { kind: 'blocked', reason: noResultReason(problem) } : decisionFromResult(result, this.isSelfDeployProject(run.project.name), configChange);
     return { decision, modelFixable: result?.blocker_cause !== 'user_input' && configChange === undefined };
   }
 
