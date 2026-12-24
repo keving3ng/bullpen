@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
 import { z } from 'zod';
 import { ProposalRequest } from './repo-proposal.js';
 import { DeployFailure } from './config-change.js';
@@ -127,10 +127,39 @@ function hasReleaseEvidence(result: CoordinatorResult): boolean {
   return releaseId !== undefined && releaseId !== '' && health !== undefined && health !== '';
 }
 
+/**
+ * BULLPEN-418: a result file read, or why it gave no valid result, in a few fixed words (never the file's own text,
+ * which is coordinator-written): it names the run's one recorded failure.
+ */
+export type ResultRead = { result: CoordinatorResult; problem?: undefined } | { result: undefined; problem: string };
+
+function isMissing(path: string): boolean {
+  try {
+    lstatSync(path);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+/** The result, or the problem: missing, unreadable or not JSON, off-schema (the first field), or a `done` without release evidence. */
+export function readResultFile(path: string): ResultRead {
+  if (isMissing(path)) return { result: undefined, problem: 'no result file was written' };
+  const json = readCoordinatorJson(path);
+  if (json === undefined) return { result: undefined, problem: 'the result file is not readable JSON' };
+  const parsed = CoordinatorResult.safeParse(json);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    const field = issue === undefined || issue.path.length === 0 ? 'the result' : issue.path.join('.');
+    return { result: undefined, problem: `the result does not match the schema (${field}: ${issue?.code ?? 'invalid'})` };
+  }
+  if (parsed.data.status === 'done' && !hasReleaseEvidence(parsed.data)) {
+    return { result: undefined, problem: 'a done result without evidence.release_id and evidence.health' };
+  }
+  return { result: parsed.data };
+}
+
 /** Returns undefined when the file is missing, unparseable, off-schema, or a `done` without release evidence. */
 export function readResult(path: string): CoordinatorResult | undefined {
-  const parsed = CoordinatorResult.safeParse(readCoordinatorJson(path));
-  if (!parsed.success) return undefined;
-  if (parsed.data.status === 'done' && !hasReleaseEvidence(parsed.data)) return undefined;
-  return parsed.data;
+  return readResultFile(path).result;
 }

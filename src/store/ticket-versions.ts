@@ -46,8 +46,10 @@ export function recordingOwnVersions(client: WorkbenchClient, db: DatabaseSync, 
       note(ticket);
       return ticket;
     },
-    async claim(id, leaseSeconds) {
-      const claimed = await client.claim(id, leaseSeconds);
+    // BULLPEN-418: every argument goes through, so the BULLPEN-188 recovery claim keeps its reason (Workbench
+    // refused it with "reason is required" while this wrapper dropped it).
+    async claim(...args) {
+      const claimed = await client.claim(...args);
       note(claimed.ticket);
       return claimed;
     },

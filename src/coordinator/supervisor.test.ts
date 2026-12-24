@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import type { DatabaseSync } from 'node:sqlite';
 import { ticketSummary } from '../store/ticket-summaries.js';
 import { listRecentWriteups } from '../store/writeups.js';
-import { noteOwnVersion, ownVersion } from '../store/ticket-versions.js';
+import { noteOwnVersion, ownVersion, recordingOwnVersions } from '../store/ticket-versions.js';
 import { openDatabase } from '../store/db.js';
 import { appendEvent, listEvents } from '../store/events.js';
 import type { StoredEvent } from '../store/events.js';
@@ -189,6 +189,8 @@ interface FakeOptions {
   /** BULLPEN-188: the first claim times out but Workbench took it, for this agent (`self`) or another; then onClaimLanded. */
   claimLandsUnanswered?: string;
   onClaimLanded?: () => unknown;
+  /** BULLPEN-418: the supervisor's Workbench is wrapped in the version-recording client, as app.ts wires it. */
+  recordVersions?: boolean;
   /** BULLPEN-242: runs at the start of every getTicketState read (the lost-claim checks before and after the wait). */
   onTicketStateRead?: (read: number) => unknown;
   /** BULLPEN-140: the audit writes (record_dispatch, record_delivery) are refused. */
@@ -430,6 +432,8 @@ function fakeWorkbench(calls: WbCall[], options: FakeOptions, states: FakeTicket
           throw new WorkbenchError('workbench unreachable: POST /api/tasks/T/claim: The operation was aborted due to timeout', 0, 'unavailable');
         }
         if (claimHolder !== undefined && claimHolder !== agent) throw new WorkbenchError('Task has an active claim', 409);
+        // As Workbench: taking back a claim whose lease ended needs a reason (BULLPEN-188, BULLPEN-418).
+        if (claimHolder !== undefined && reason === undefined) throw new WorkbenchError('reason is required', 400);
         if (options.claimPaused === true) throw new WorkbenchError('project is paused', 409, 'project_paused');
         if (options.claimFails === true) throw new WorkbenchError('already claimed', 409);
         if (options.claimFails === 'unreachable') throw new WorkbenchError('workbench unreachable: POST /api/tasks/T/claim: The operation was aborted due to timeout', 0, 'unavailable');
@@ -674,6 +678,7 @@ function makeHarness(options: FakeOptions): Harness {
   };
   const wbCalls: WbCall[] = [];
   const ticketStates: FakeTicketStates = new Map();
+  const fakeWb = fakeWorkbench(wbCalls, options, ticketStates);
   const spawns: SpawnRecord[] = [];
   const gitCalls: GitCall[] = [];
   const fsCalls: FsCall[] = [];
@@ -834,7 +839,7 @@ function makeHarness(options: FakeOptions): Harness {
     db,
     redactor: new Redactor(),
     config,
-    workbench: fakeWorkbench(wbCalls, options, ticketStates),
+    workbench: options.recordVersions === true ? (agent: string) => recordingOwnVersions(fakeWb(agent), db, () => new Date()) : fakeWb,
     audit: () => audit,
     usageRows: createUsageRowSink({ db, poster: undefined }),
     getSecret: async (name: SecretName) => {
@@ -1079,25 +1084,25 @@ test('second dispatch same repo → repo_busy', async () => {
   await h.sup.whenIdle(a.runId ?? '');
 });
 
-test('missing result file → blocked "coordinator produced no valid result"', async () => {
-  const h = makeHarness({ fixture: 'stream-ok.jsonl' });
-  const runId = await dispatchAndWait(h);
-  const update = h.wbCalls.find((c) => c.method === 'updateTicket');
-  const patch = update?.args[2] as Record<string, unknown>;
-  assert.equal(patch['status'], 'blocked');
-  assert.deepEqual(patch['blocker'], {
-    cause: 'verification',
-    reason: 'coordinator produced no valid result',
-    resolution: { owner: 'agent', action: 'Leon reviews' },
-  });
-  assert.equal(
-    h.wbCalls.some((c) => c.method === 'release'),
-    false,
-  );
-  assert.equal(h.runRow(runId)?.['status'], 'blocked');
-  assert.equal(h.events().find((e) => e.kind === 'blocked')?.payload['reason'], 'coordinator produced no valid result');
-  // Factory slowdown fix: the runs row carries the same reason as the blocked event (it was NULL before).
-  assert.equal(h.runRow(runId)?.['reason'], 'coordinator produced no valid result');
+test('BULLPEN-418: "coordinator produced no valid result" is one blocked failure naming why, and the ticket is not sent back to start', async () => {
+  // [case, options, the named problem]
+  const cases: [string, FakeOptions, string][] = [
+    ['missing', { fixture: 'stream-ok.jsonl' }, 'no result file was written'],
+    ['not JSON', { fixture: 'stream-ok.jsonl', rawResult: '{not json' }, 'the result file is not readable JSON'],
+    ['off-schema', { fixture: 'stream-ok.jsonl', result: { status: 'blocked', blocker_reason: 'no summary or evidence' } }, 'the result does not match the schema (summary: invalid_type)'],
+    ['done without release', { fixture: 'stream-ok.jsonl', result: { ...DONE_RESULT, evidence: { commit: 'abc123' } } }, 'a done result without evidence.release_id and evidence.health'],
+  ];
+  for (const [name, options, problem] of cases) {
+    const h = makeHarness(options);
+    const runId = await dispatchAndWait(h);
+    const reason = `coordinator produced no valid result: ${problem}`;
+    const blocks = h.wbCalls.filter((c) => c.method === 'updateTicket').map((c) => c.args[2] as Record<string, unknown>);
+    assert.deepEqual(blocks.map((patch) => [patch['status'], patch['blocker']]), [['blocked', { cause: 'verification', reason, resolution: { owner: 'agent', action: 'Leon reviews' } }]], name);
+    assert.equal(h.wbCalls.some((c) => c.method === 'release'), false, `${name}: never released back to Ready`);
+    assert.deepEqual(h.events().filter((e) => ['dispatch', 'blocked'].includes(e.kind)).map((e) => [e.kind, e.payload['reason']]), [['dispatch', undefined], ['blocked', reason]], `${name}: one start, one named failure`);
+    // Factory slowdown fix: the runs row carries the same reason as the blocked event (it was NULL before).
+    assert.deepEqual([h.runRow(runId)?.['status'], h.runRow(runId)?.['reason']], ['blocked', reason], name);
+  }
 });
 
 test('BULLPEN-54: a dispatch that reads a version past Bullpen\'s own last write logs reset; the run end notes the version', async () => {
@@ -1536,6 +1541,15 @@ test('BULLPEN-188: a claim that timed out but landed is taken back with a reason
     const seen = [claims.length, /answer was lost/.test(claims[1] ?? ''), touched, h.spawns.length, h.runRow(runId)?.['outcome']];
     assert.deepEqual(seen, recovered ? [2, true, true, 1, 'done'] : [1, false, false, 0, holder === 'self' ? 'claim_unreachable' : 'claim_failed'], name);
   }
+});
+
+test('BULLPEN-418: "claim failed: reason is required": the recovery claim keeps its reason through the version-recording Workbench client', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, claimLandsUnanswered: 'self', recordVersions: true });
+  const runId = await dispatchAndWait(h);
+  const claims = h.wbCalls.filter((call) => call.method === 'claim');
+  assert.deepEqual(claims.map((call) => call.args.length === 3 && /answer was lost/.test(String(call.args[2]))), [false, true], 'the repeat claim carries a reason');
+  assert.equal(h.events().some((e) => /reason is required/.test(String(e.payload['message'] ?? e.payload['reason'] ?? ''))), false);
+  assert.deepEqual([h.runRow(runId)?.['outcome'], h.spawns.length], ['done', 1]);
 });
 
 test('BULLPEN-242: a run that takes a token for the ticket during the recovery wait stops the recovery claim', async () => {

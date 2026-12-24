@@ -52,6 +52,10 @@ export interface FinalizeTarget {
 }
 
 export const NO_RESULT_REASON = 'coordinator produced no valid result';
+/** BULLPEN-418: the blocker reason for a run with no valid result names why (readResultFile's problem). */
+export function noResultReason(problem: string): string {
+  return `${NO_RESULT_REASON}: ${problem}`;
+}
 /** Total updateTicket attempts before finalize gives up. */
 export const FINALIZE_ATTEMPTS = 3;
 const LIMIT_RELEASE_REASON = 'Claude usage limit reached; returning to Ready';
