@@ -201,8 +201,8 @@ async function triageOne(deps: TriageRunDeps, state: RunState, candidate: Triage
   const validation = validateDecision(result.submitted, context);
   if (!validation.ok) {
     recordSkipped(deps.db, deps.redactor, ref(candidate), 'invalid_decision', validation.reason);
-    // Fail closed: a ready ticket Tess could not decide is held in needs-spec, never left dispatchable undecided.
-    if (validation.reason === 'missing_recommendation' && candidate.ticket.status === 'ready') {
+    // Fail closed: a ready ticket Tess could not validly decide is held in needs-spec, never left dispatchable undecided.
+    if (candidate.ticket.status === 'ready') {
       await deps.workbench.updateTicket(candidate.ticket.id, candidate.ticket.version, { status: 'needs_spec' });
     }
     return 'skipped';

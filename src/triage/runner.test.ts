@@ -278,6 +278,15 @@ test('a ready ticket whose question for Kevin has no recommendation is held in n
   assert.deepEqual(h.updates.map((update) => [update.id, update.patch['status']]), [['POUR-1', 'needs_spec']]);
 });
 
+test('a ready ticket whose decision is refused (missing question) is also held in needs-spec', async () => {
+  const h = harness({
+    projects: { pour: [task('POUR-1', 2_000_000_000, { status: 'ready' })] },
+    decide: () => ({ submitted: { action: 'blocked', options: ['Yes', 'No'] }, failure: undefined }),
+  });
+  await runTriage(h.deps);
+  assert.deepEqual(h.updates.map((update) => [update.id, update.patch['status']]), [['POUR-1', 'needs_spec']]);
+});
+
 test('provenance: a model blocked decision on an untrusted ticket asks the provenance question instead', async () => {
   const h = harness({
     projects: { pour: [task('POUR-1', 1, { createdBy: 'github-sync', externalSource: true })] },
