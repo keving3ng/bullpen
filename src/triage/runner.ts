@@ -15,6 +15,7 @@ import { sweepCapabilities } from './capability-ledger.js';
 import type { CapabilityConfig } from './capability-ledger.js';
 import { hasCancelRequest } from './cancel-request.js';
 import type { TriageWorkbench } from './apply.js';
+import { withoutRecordedAnswers } from './recorded-answers.js';
 import type { TriageDecision } from './decision.js';
 import { validateDecision } from './decision.js';
 import { isStuck, kevinAnswersFor, recordRun, recordSkipped, recordTriaged, TRIAGE_ACTOR, triagedTicketIds, undecidedFingerprints } from './events.js';
@@ -281,9 +282,11 @@ export async function runTriage(deps: TriageRunDeps): Promise<TriageRunSummary> 
   sweepGuarded(deps, gathered.projects, now);
   // Kevin's holds: Tess leaves a held ticket alone (it is neither triaged nor counted as stuck).
   const candidates = triageCandidates(gathered.projects, triagedTicketIds(deps.db), undefined, undecidedFingerprints(deps.db)).filter((candidate) => activeHold(deps.db, candidate.ticket.id, now) === undefined);
-  const workable = candidates.filter((candidate) => !isStuck(deps.db, candidate.ticket.id, candidate.ticket.version));
+  const notStuck = candidates.filter((candidate) => !isStuck(deps.db, candidate.ticket.id, candidate.ticket.version));
+  // A ready ticket whose answer from Kevin is already in its Workbench comments is not asked again (recorded-answers.ts).
+  const workable = await withoutRecordedAnswers(deps, notStuck, triagedTicketIds(deps.db));
   const batch = oldestBatch(workable, deps.batchSize ?? TRIAGE_BATCH_SIZE, new Set(deps.lowUrgencyProjects ?? []));
-  const start: TriageRunSummary = { triaged: 0, skipped: 0, stuck: candidates.length - workable.length, stopped: false };
+  const start: TriageRunSummary = { triaged: 0, skipped: 0, stuck: candidates.length - notStuck.length, stopped: false };
   const cutover = batch.length === 0 ? NO_CUTOVER : await deps.authCutover();
   const summary = await triageBatch(deps, initialState(gathered.projects, cutover), batch, start);
   recordRun(deps.db, deps.redactor, summary);
