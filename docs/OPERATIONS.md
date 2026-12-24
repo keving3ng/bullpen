@@ -704,8 +704,9 @@ release waits for them too. A coordinator is stopped after 2 h (all its attempts
 it (push, deploy wait, live check) normally fit in another hour, so the active runs end within one wait. A wait that
 reaches 3 h (a stuck run, Kevin's back-to-back starts, GitHub or Keg unreachable) logs `release_wait_limit` with the
 runs still active, and automatic starts go again for one heartbeat before the next wait begins. Once the runs have
-ended, a release that gets no Claude credential stops holding. A run Kevin starts after Keg accepted the release is the
-one case still interrupted: the restart is Keg's from then on.
+ended, a release that gets no Claude credential stops holding. A refused release stops holding at once too, unless
+`retryInFlight` says its retry is in flight (the retry is BULLPEN-424; until it is wired in, nothing is). A run Kevin
+starts after Keg accepted the release is the one case still interrupted: the restart is Keg's from then on.
 
 ## Independent live check (BULLPEN-90, Factory 1)
 

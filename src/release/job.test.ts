@@ -55,6 +55,7 @@ interface FakeTicket {
 }
 
 interface Setup {
+  retryInFlight?: (releaseId: string) => boolean;
   base?: string | undefined;
   kegRows?: KegSelfDeployRow[];
   /** What Keg lists once a self-deploy has run (default: kegRows). */
@@ -151,6 +152,7 @@ function setup(options: Setup = {}) {
   let mintFailures = options.mintFailures ?? 0;
   const deps: ReleaseJobDeps = {
     db, redactor: new Redactor(), now: () => clock.now, kegUrl: 'https://keg.test', tz: 'America/Toronto', projectName: 'bullpen', dataDir: '/data', stopPollMs: 5, requestPollMs: 5,
+    ...(options.retryInFlight === undefined ? {} : { retryInFlight: options.retryInFlight }),
     supervisor: {
       activeRuns: () => options.activeRuns ?? [],
       remoteMain: async () => {
@@ -977,6 +979,29 @@ test('BULLPEN-426: a waiting release that is refused, deferred, given up or roll
     }
     assert.equal(h.db.prepare('SELECT state FROM self_releases ORDER BY rowid DESC LIMIT 1').get()?.['state'], state, name);
   }
+});
+
+test('BULLPEN-426: a refused release keeps its hold while its retry is in flight, and lifts it at once when none is', async () => {
+  const refused: ReleaseRunOutcome = { step: 'self-deploy', code: 5, output: 'self-deploy failed: tests failed' };
+  const retrying = new Set<string>();
+  const h = setup({ accepted: false, outcome: refused, retryInFlight: (releaseId) => retrying.has(releaseId) });
+  await h.beats(1);
+  assert.equal(h.job.holdReason(), undefined, 'no retry in flight: lifted at once');
+  retrying.add(h.runs[0]?.releaseId ?? '');
+  assert.match(h.job.holdReason() ?? '', /is being retried/, 'a retry in flight keeps the hold');
+  await h.beats(1);
+  assert.match(h.job.holdReason() ?? '', /is being retried/, 'a later beat does not lift it');
+  retrying.clear();
+  assert.equal(h.job.holdReason(), undefined, 'lifted at once when the retry ends');
+  retrying.add(h.runs[0]?.releaseId ?? '');
+  h.clock.head = NEXT_HEAD;
+  h.clock.now = new Date(START.getTime() + HOUR_MS);
+  await h.beats(1);
+  assert.equal(h.runs.length, 2, 'main moved');
+  assert.equal(h.job.holdReason(), undefined, 'an earlier release\'s flag does not hold starts after a newer release');
+  const deferred = setup({ accepted: false, outcome: { step: 'install', code: 1, output: 'npm ERR! network' }, retryInFlight: () => true });
+  await deferred.beats(1);
+  assert.equal(deferred.job.holdReason(), undefined, 'a deferred release was not refused: its hold lifts whatever the flag says');
 });
 
 test('BULLPEN-378 (review): in a sprint with no running ticket, starts are still held while a release reads its credential', async () => {

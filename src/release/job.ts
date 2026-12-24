@@ -55,7 +55,7 @@ import { recordSelfDeploys } from './approval-rate.js';
 import type { MainCommit } from './history.js';
 import { chooseAnchor, decidedByKeg, KEG_VERDICT_STATES, kegReadiness, releaseTickets, releaseTitle, revertedTickets } from './plan.js';
 import { unknownTicketNotice } from './unknown-notice.js';
-import { countCloseAttempt, deferredTriesOf, endRelease, finalReleaseOf, latestReleaseSince, insertRelease, markSubmitted, openRelease, blamedFor, liveCandidateOf, recordCandidate, recordHeld, recordFinal, recordFindings, refusedReleases, retryAfter, setCredentialId } from './store.js';
+import { countCloseAttempt, deferredTriesOf, endRelease, finalReleaseOf, latestReleaseSince, insertRelease, markSubmitted, newestRefusedId, openRelease, blamedFor, liveCandidateOf, recordCandidate, recordHeld, recordFinal, recordFindings, refusedReleases, retryAfter, setCredentialId } from './store.js';
 import type { CandidateRecord, EndedReleaseState, ReleaseRow, StoredFinding } from './store.js';
 import { releasePaths } from './workspace.js';
 import type { ReleaseRunInput, ReleaseRunOutcome } from './workspace.js';
@@ -220,6 +220,7 @@ export interface ReleaseJobDeps {
   /** How often a running release re-checks that it may still ship; default STOP_POLL_MS. */
   stopPollMs?: number;
   requestPollMs?: number;
+  retryInFlight?: (releaseId: string) => boolean;
   notify?: (notice: Notice) => Promise<unknown>;
 }
 
@@ -470,6 +471,8 @@ export class ReleaseJob {
     const open = openRelease(this.deps.db);
     if (open?.state === 'submitted' && this.awaitingKevin !== open.id && !this.swapHoldCapped(open)) return 'a Bullpen release that Keg accepted is swapping in';
     if (this.waiting !== undefined) return `a Bullpen release of ${this.waiting.head.slice(0, 12)} waits for the active runs to end`;
+    const refused = newestRefusedId(this.deps.db);
+    if (refused !== undefined && this.deps.retryInFlight?.(refused) === true) return 'a refused Bullpen release is being retried';
     return undefined;
   }
 
