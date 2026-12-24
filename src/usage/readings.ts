@@ -15,6 +15,15 @@ export interface WindowReading {
   status: RateLimitStatus;
   observedAt: string;
   source: 'coordinator' | 'leon' | 'probe';
+  /** BULLPEN-432: the day's starting level and time for this weekly reading (set by withDailyPace in src/usage/daily-pace.ts). */
+  dayStart?: DayStart;
+}
+
+/** BULLPEN-432: the weekly level at the start of a day, and when that day's pace began. */
+export interface DayStart {
+  level: number;
+  startedAt: number;
+  resetsAt: number;
 }
 
 const USAGE_WINDOWS: UsageWindow[] = ['five_hour', 'seven_day', 'seven_day_opus', 'seven_day_sonnet'];
