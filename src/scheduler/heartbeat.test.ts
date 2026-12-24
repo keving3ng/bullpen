@@ -24,6 +24,9 @@ import {
 } from './heartbeat.js';
 import type { HeartbeatDeps, HeartbeatSnapshot } from './heartbeat.js';
 
+/** One run at a time by day, as these tests were written; the config default is three. */
+const ONE_RUN_BY_DAY = { daytime: 1, sprint: 5 };
+
 const TZ = 'America/Toronto';
 /** 02:00 in Toronto (overnight band) and 12:00 (daytime band). */
 const OVERNIGHT_NOW = new Date('2026-12-02T07:00:00Z');
@@ -113,6 +116,7 @@ function harness(options: { db?: DatabaseSync; world?: World } = {}): Harness {
     db,
     redactor,
     tz: TZ,
+    runLimits: ONE_RUN_BY_DAY,
     projects: PROJECTS,
     workbench: fakeWorkbench(world),
     supervisor: { activeRuns: () => world.active, apiCreditReady: async () => false },

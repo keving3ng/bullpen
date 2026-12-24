@@ -2306,7 +2306,7 @@ test('limit_hit reaches the pacer; usage_delta is NULL with no readings', async 
 });
 
 test('concurrent dispatches are admitted one at a time', async () => {
-  const pacerFor = (db: DatabaseSync): Pacer => new Pacer({ db, redactor: new Redactor(), tz: 'America/Toronto', now: () => DAYTIME, probe: undefined });
+  const pacerFor = (db: DatabaseSync): Pacer => new Pacer({ db, redactor: new Redactor(), tz: 'America/Toronto', now: () => DAYTIME, probe: undefined, limits: { daytime: 1, sprint: 5 } });
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: 300, now: DAYTIME, pacer: pacerFor });
   recordReadings(h.db, [{ window: 'five_hour', utilization: 0.1, resetsAt: undefined, status: 'allowed', observedAt: DAYTIME.toISOString(), source: 'leon' }]);
   const first = h.sup.dispatch({ project: 'overpour', ticket: 'POUR-1', directiveId: 0, ...QUEUE_DISPATCH });
@@ -2318,7 +2318,7 @@ test('concurrent dispatches are admitted one at a time', async () => {
 });
 
 test('kevin-requested p1 waits in daytime', async () => {
-  const pacerFor = (db: DatabaseSync): Pacer => new Pacer({ db, redactor: new Redactor(), tz: 'America/Toronto', now: () => DAYTIME, probe: undefined });
+  const pacerFor = (db: DatabaseSync): Pacer => new Pacer({ db, redactor: new Redactor(), tz: 'America/Toronto', now: () => DAYTIME, probe: undefined, limits: { daytime: 1, sprint: 5 } });
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, now: DAYTIME, pacer: pacerFor });
   recordReadings(h.db, [{ window: 'five_hour', utilization: 0.45, resetsAt: undefined, status: 'allowed', observedAt: DAYTIME.toISOString(), source: 'leon' }]);
   // Kevin's own turn (autonomous false), P1, predicted cost defaults to 0.10: 0.55 > 0.50.

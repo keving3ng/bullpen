@@ -18,6 +18,9 @@ import type { HeartbeatDeps, HeartbeatResult } from './heartbeat.js';
 
 /** BULLPEN-74, end to end in code: the heartbeat, the start gate and the Keg client against a fake Keg and Workbench. */
 
+/** One run at a time by day, as these tests were written; the config default is three. */
+const ONE_RUN_BY_DAY = { daytime: 1, sprint: 5 };
+
 const NOW = new Date('2026-12-07T17:00:00Z');
 const ALLOW: PacerDecision = { allow: true, band: 'daytime' };
 const DENY: PacerDecision = { allow: false, band: 'daytime', reason: 'daytime_reserve', retryAt: undefined };
@@ -140,6 +143,7 @@ function world(): World {
   };
   const client = createKegTicketStartsClient({ baseUrl: 'http://keg.test', agent: 'bullpen', fetch: fakeKegFetch(starts, keg, tickets), getToken: async () => 'token' });
   const deps: HeartbeatDeps = {
+    runLimits: ONE_RUN_BY_DAY,
     db, redactor, tz: 'UTC', projects: PROJECTS, workbench,
     supervisor: { activeRuns: () => active, apiCreditReady: async () => false },
     pacer: { admit: async () => ALLOW },

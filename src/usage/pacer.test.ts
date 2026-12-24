@@ -416,8 +416,9 @@ test('Kevin 22 Dec: outside a sprint the 50/70/90 five-hour ceilings stand, and 
     assert.equal(decision.allow ? true : decision.reason, expected, name);
   }
   const nearReset = [fiveHour(normalDay, 0.3), reading('seven_day', 0.58, normalDay, { resetsAt: nowSeconds(normalDay) + 3 * HOUR_S })];
-  assert.equal(decide(input(normalDay, { readings: nearReset, activeRuns: 2 })).allow, true, 'BULLPEN-305: two runs at once under the daytime ceiling');
-  assert.equal(decide(input(normalDay, { readings: nearReset, activeRuns: 3 })).allow, false, 'BULLPEN-305: the run ceiling is the configured three');
+  const oneRunDay = { daytime: 1, sprint: 5 };
+  assert.equal(decide(input(normalDay, { readings: nearReset, activeRuns: 4, limits: oneRunDay })).allow, true, 'BULLPEN-305: five runs at once under the daytime ceiling');
+  assert.equal(decide(input(normalDay, { readings: nearReset, activeRuns: 5, limits: oneRunDay })).allow, false, 'BULLPEN-305: the run ceiling is five');
 });
 
 test('Kevin 22 Dec: a release with under 3% of the five-hour block left, or too little for its predicted cost, waits for the reset (release_waits_for_reset)', () => {
@@ -716,7 +717,7 @@ test('BULLPEN-166: skipWeeklyPace lifts only the weekly pace; the hard ceiling a
   assert.equal(decide({ ...overPace, skipWeeklyPace: true, pausedUntil: nowSeconds(DAYTIME) + HOUR_S }).allow, false, 'a pause still holds');
 });
 
-test('BULLPEN-168: skipConcurrency lifts only the one-run daytime limit; a pause still refuses', () => {
+test('BULLPEN-168: skipConcurrency lifts only the daytime run limit (three by default); a pause still refuses', () => {
   const busy = input(DAYTIME, { priority: 1, activeRuns: 3 });
   assert.equal(decide(busy).allow, false, 'without the exemption a running build refuses');
   assert.equal(decide({ ...busy, skipConcurrency: true }).allow, true);
