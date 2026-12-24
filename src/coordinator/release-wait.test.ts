@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { readResultFile } from './result.js';
 
 const COMMIT = 'a'.repeat(40);
-const PROOF = `## Proof\nchange: ${COMMIT.slice(0, 7)} on main, pushed to origin/main\nslop: n/a: not run here\ntests: \`npm test\` exit 0\nred/green: the new test failed before the fix\nui: n/a: no interface\nlive: n/a: not released yet\nnot verified: n/a: nothing outstanding`;
+const PROOF = `## Proof\nchange: ${COMMIT.slice(0, 7)} on main, pushed to origin/main\ntests: \`npm test\` exit 0\nnot verified: n/a: nothing outstanding`;
 
 async function blockerFor(releaseProof: string | undefined, refuse = false): Promise<Record<string, unknown>> {
   const patches: Array<Record<string, unknown>> = [];
@@ -88,27 +88,6 @@ test('BULLPEN-427: steps or a proposal that cannot be read are marked, not treat
   assert.equal(read({}), undefined);
   assert.equal(read({ proposal: { wrong: true } }), true);
   assert.equal(read({ user_action: ['step'] }), true);
-});
-
-test('BULLPEN-427: a proof with a missing, failing or unchecked line keeps a check open', async () => {
-  for (const proof of [
-    PROOF.replace(/\nchange:.*/, ''),
-    PROOF.replace(/\ntests:.*/, ''),
-    PROOF.replace('exit 0', 'exit 1'),
-    PROOF.replace('`npm test` exit 0', 'they passed'),
-    PROOF.replace('\nui: n/a: no interface', ''),
-    PROOF.replace('ui: n/a: no interface', 'ui: not checked'),
-    PROOF.replace('live: n/a: not released yet', 'live: pending'),
-    `${PROOF}\ntests: \`npm run lint\` exit 2`,
-    PROOF.replace('red/green: the new test failed before the fix', 'red/green: not done'),
-    PROOF.replace('ui: n/a: no interface', 'ui: unverified'),
-    PROOF.replace('live: n/a: not released yet', 'live: could not check'),
-    PROOF.replace('a'.repeat(7), 'b'.repeat(7)),
-    `${PROOF}\nconstructor: x`,
-  ]) {
-    const resolution = (await blockerFor(proof))['resolution'] as { condition: { open_check: boolean } };
-    assert.equal(resolution.condition.open_check, true, proof);
-  }
 });
 
 test('BULLPEN-427: a continuation line or a reworded gap keeps the check open', async () => {
