@@ -797,6 +797,24 @@ test('a throwing dispatcher is logged and the beat goes on', async () => {
   assert.equal(errorEventCount(h.db), 1);
 });
 
+test('BULLPEN-417: a ready release gets its look before the beat starts a ticket, and its hold keeps the ticket from starting', async () => {
+  const h = harness({ world: emptyWorld(DAYTIME_NOW) });
+  const spy = withDispatcher(h);
+  h.world.ready = { pour: [ticket('P-1', 'pour')] };
+  // The release job's look: with no run active it starts the release, whose hold the supervisor applies to autonomous starts.
+  const looks: string[][] = [];
+  h.deps.release = {
+    tick: async () => {
+      looks.push(h.world.active.map((run) => run.ticket));
+      spy.refuse = { ok: false, reason: 'release_waiting' };
+    },
+  };
+  const runners = createHeartbeatRunners(h.deps);
+  await runners.heartbeat({ id: 1, name: 'heartbeat', kind: 'heartbeat', schedule: 'every 30m', prompt: '', delivery: 'none', active: true, directiveId: undefined, lastFireAt: undefined }, DAYTIME_NOW);
+  assert.deepEqual(looks, [[]], 'the release looked once and saw no active run');
+  assert.deepEqual(h.world.active, [], 'no ticket started ahead of the release');
+});
+
 test('a failed wake is logged and the heartbeat event still written', async () => {
   const h = harness();
   h.world.ready = { pour: [ticket('P-1', 'pour')] };

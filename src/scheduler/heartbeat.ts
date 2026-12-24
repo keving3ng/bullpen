@@ -91,7 +91,7 @@ export interface HeartbeatDeps extends ReadyCandidateDeps {
    */
   inferOrdering?: (only?: readonly string[]) => Promise<void>;
   /**
-   * BULLPEN-163: the release job's look at main after each heartbeat (src/release/job.ts). It never throws, and the
+   * BULLPEN-163: the release job's look at main on each heartbeat, before its starts (BULLPEN-417; src/release/job.ts). It never throws, and the
    * self-deploy it may start runs in the background, so a beat never waits on tests or Keg. Absent: no release job.
    */
   release?: { tick(): Promise<void> };
@@ -886,9 +886,10 @@ export function createHeartbeatRunners(deps: HeartbeatDeps): HeartbeatRunners {
   };
   return {
     heartbeat: async () => {
-      const status = await runBeat({});
+      // BULLPEN-417: the release looks first, so a ready release sees the runs before this beat's starts and its hold
+      // (the supervisor's release_waiting) keeps them from taking the slot. Kevin's own starts are not held.
       await deps.release?.tick();
-      return status;
+      return runBeat({});
     },
     overnightKickoff: () => runBeat({ alwaysWake: true, reason: 'overnight_kickoff' }),
     afterRunEnd: (run) => serial(() => heartbeatAfterRunEnd(deps, run)),

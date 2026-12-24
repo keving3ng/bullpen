@@ -771,7 +771,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   const now = (): Date => new Date();
   const policies = secretPolicies(config.canaryMaxAgeDays);
   const secretsDue = createSecretsDue({ db, redactor, tz: config.tz, now, secrets, writes: config.rotationWrites, policies });
-  // BULLPEN-163: ships unreleased merges to main through Keg's gated self-deploy, after each heartbeat.
+  // BULLPEN-163: ships unreleased merges to main through Keg's gated self-deploy, on each heartbeat before its starts (BULLPEN-417).
   const releaseJob = createReleaseJob({
     db, redactor, config, supervisor, kegMinter, minterAgent: KEG_MINTER_AGENT,
     autonomyAllowed: async () => getDirective(db, DIRECTIVE_ZERO)?.active === true && (await releaseProjectActive(leonWorkbench, config.projects)),
