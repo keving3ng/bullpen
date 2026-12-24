@@ -420,7 +420,7 @@ export class Pacer {
     this.resumeIfExpired();
     await this.probeIfStale();
     const now = this.deps.now();
-    const readings = withDailyPace(this.deps.db, latestReadings(this.deps.db, now), now);
+    const readings = withDailyPace(this.deps.db, latestReadings(this.deps.db, now), now, this.deps.tz);
     const decision = decide({
       now,
       tz: this.deps.tz,
@@ -498,7 +498,7 @@ export class Pacer {
   status(): UsageStatus {
     const now = this.deps.now();
     const pause = this.pauseState();
-    const windows = withDailyPace(this.deps.db, latestReadings(this.deps.db, now), now);
+    const windows = withDailyPace(this.deps.db, latestReadings(this.deps.db, now), now, this.deps.tz);
     const weekly = weeklyPaceLine(windows, now, isSprintNow(this.deps.db, now));
     return {
       ...(weekly === undefined ? {} : { weekly }),

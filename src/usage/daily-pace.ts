@@ -145,6 +145,7 @@ export function withDailyPace(
 	db: DatabaseSync,
 	readings: WindowReading[],
 	now: Date,
+	tz: string,
 ): WindowReading[] {
 	const state = loadState(db);
 	if (
@@ -153,6 +154,8 @@ export function withDailyPace(
 		state.resetsAt === undefined
 	)
 		return readings;
+	// A day's level is only for its own day: until a new reading sets today's level, yesterday's must not pace today.
+	if (state.day !== localDay(now, tz)) return readings;
 	const dayStart: DayStart = {
 		level: state.level,
 		startedAt: state.startedAt,

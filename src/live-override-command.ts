@@ -55,9 +55,9 @@ function startsStatus(db: DatabaseSync, tz: string): string {
   return `Automatic starts are paused (${origin(pause, tz)}). Your own starts and releases still go; type /resume to lift it.`;
 }
 
-function weeklyPaceStatus(db: DatabaseSync, now: Date): string {
+function weeklyPaceStatus(db: DatabaseSync, now: Date, tz: string): string {
   if (isSprintNow(db, now)) return ' The daily usage cap is lifted while sprint mode is on; nothing passes 98% of the week.';
-  const readings = withDailyPace(db, latestReadings(db, now), now);
+  const readings = withDailyPace(db, latestReadings(db, now), now, tz);
   const weeklyRunCost = predictedRunCost(db) * WEEK_PER_FIVE_HOUR;
   return isWeeklyPaceTight(readings, now, false, weeklyRunCost) ? ' The weekly pace holds back P2 and P3 starts now, whatever the run limit.' : '';
 }
@@ -66,7 +66,7 @@ function statusReply(db: DatabaseSync, deps: LiveOverrideCommandDeps): string {
   const now = deps.now();
   const sprint = `Sprint mode is ${onOff(isSprintNow(db, now))} (${origin(readLiveOverride(db, 'sprint'), deps.tz)}).`;
   const runLimit = `Run limit is ${currentRunCeiling(db, now, deps.limits)} (${origin(readLiveOverride(db, 'run_limit'), deps.tz)}).`;
-  return `${sprint} ${runLimit} ${startsStatus(db, deps.tz)}${weeklyPaceStatus(db, now)}`;
+  return `${sprint} ${runLimit} ${startsStatus(db, deps.tz)}${weeklyPaceStatus(db, now, deps.tz)}`;
 }
 
 interface OverrideChange {

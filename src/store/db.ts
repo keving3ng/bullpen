@@ -555,9 +555,18 @@ function relaxUsageRows(db: DatabaseSync): void {
       DROP TABLE usage_rows_before_219;`);
     db.exec('COMMIT');
   } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
+    rollbackAndRethrow(db, error);
   }
+}
+
+/** A failed migration rethrows its own error; a rollback that also fails is reported with both, not in place of it. */
+function rollbackAndRethrow(db: DatabaseSync, cause: unknown): never {
+  try {
+    db.exec('ROLLBACK');
+  } catch (rollbackError) {
+    throw new AggregateError([cause, rollbackError], 'migration failed and its rollback failed', { cause });
+  }
+  throw cause;
 }
 
 function allowStartsPausedOverride(db: DatabaseSync): void {
@@ -571,8 +580,7 @@ function allowStartsPausedOverride(db: DatabaseSync): void {
       DROP TABLE live_overrides_before_429;`);
     db.exec('COMMIT');
   } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
+    rollbackAndRethrow(db, error);
   }
 }
 

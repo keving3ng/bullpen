@@ -171,7 +171,7 @@ function simulate(
 		used += kevinPointsPerHour(hour) / 100;
 		const reading = weekly(used, at);
 		updateDailyPace(db, [reading], tz);
-		const [withDay] = withDailyPace(db, [reading], new Date(at * 1000));
+		const [withDay] = withDailyPace(db, [reading], new Date(at * 1000), TZ);
 		while (
 			withDay !== undefined &&
 			used + 0.01 <= paceCeiling(withDay, new Date(at * 1000), 2)
@@ -216,7 +216,7 @@ test("a mid-day refill lowers the level, and the cap is recalculated from it", (
 	]) {
 		updateDailyPace(db, [reading], TZ);
 	}
-	const [after] = withDailyPace(db, [weekly(0.12, midDay + HOUR_S)], new Date((midDay + HOUR_S) * 1000));
+	const [after] = withDailyPace(db, [weekly(0.12, midDay + HOUR_S)], new Date((midDay + HOUR_S) * 1000), TZ);
 	db.close();
 	assert.equal(after?.dayStart?.level, 0.12);
 	assert.equal(after?.dayStart?.startedAt, midDay + 10 * MINUTE_S);
@@ -230,7 +230,7 @@ test("the state survives a restart", () => {
 		updateDailyPace(first, [weekly(0.3, START)], TZ);
 		first.close();
 		const second = openDatabase(path);
-		const [withDay] = withDailyPace(second, [weekly(0.3, START + HOUR_S)], new Date((START + HOUR_S) * 1000));
+		const [withDay] = withDailyPace(second, [weekly(0.3, START + HOUR_S)], new Date((START + HOUR_S) * 1000), TZ);
 		second.close();
 		assert.deepEqual(withDay?.dayStart, {
 			level: 0.3,
@@ -316,7 +316,7 @@ test("BULLPEN-432: a reset time within a minute of the day's reset is the same c
 test("BULLPEN-432: a reset time far from the day's reset gets no day start", () => {
 	const db = openDatabase(":memory:");
 	updateDailyPace(db, [weekly(0.3, START)], TZ);
-	const [far] = withDailyPace(db, [weekly(0.5, START + HOUR_S, RESET + 604800)], new Date((START + HOUR_S) * 1000));
+	const [far] = withDailyPace(db, [weekly(0.5, START + HOUR_S, RESET + 604800)], new Date((START + HOUR_S) * 1000), TZ);
 	db.close();
 	assert.equal(far?.dayStart, undefined);
 });
@@ -340,4 +340,13 @@ test("BULLPEN-432: a retry is at most the reset, and never in the past", () => {
 test("BULLPEN-432: a retry is clamped to the reset when the next day starts after it", () => {
 	const reading = { ...weekly(0.985, START), dayStart: { level: 0.12, startedAt: RESET - HOUR_S, resetsAt: RESET } };
 	assert.equal(paceRetryAt(reading, 0.985, 2, new Date((RESET - HOUR_S) * 1000)), RESET);
+});
+
+test("BULLPEN-432: yesterday's day level does not pace a new day before its first reading", () => {
+	const db = openDatabase(":memory:");
+	const yesterday = START;
+	updateDailyPace(db, [weekly(0.3, yesterday)], TZ);
+	const nextDay = yesterday + 26 * HOUR_S;
+	const [untouched] = withDailyPace(db, [weekly(0.5, nextDay)], new Date(nextDay * 1000), TZ);
+	assert.equal(untouched?.dayStart, undefined);
 });
