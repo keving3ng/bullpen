@@ -18,6 +18,7 @@ import { appendEvent } from '../store/events.js';
 import { listActiveHolds } from '../store/holds.js';
 import type { Redactor } from '../store/redact.js';
 import { blockedQuestionsSince, latestStuckCount } from '../triage/events.js';
+import type { BlockedQuestion } from '../triage/events.js';
 import { latestQuestionPerTicket, QUESTION_SHOWN_KIND, questionAlreadyShown, questionKey } from './triage-question-dedupe.js';
 import { overflowSpentSince } from '../usage/overflow.js';
 import { mutedPushCounts } from '../store/push-mutes.js';
@@ -964,6 +965,8 @@ function logSendFailure(deps: BriefRunnerDeps, stage: string, error: unknown): v
   appendEvent(deps.db, deps.redactor, { actor: BRIEF_ACTOR, kind: 'error', payload: { stage, message } });
 }
 
+const SHOWN_RESULTS: readonly NotifyResult[] = ['sent', 'queued', 'waiting', 'updated'];
+
 /**
  * After the brief: one message per Tess question in the window, with a tap button per option. One message
  * each, because a tap removes every button of its message. A failed send is logged; the brief stands.
@@ -971,12 +974,17 @@ function logSendFailure(deps: BriefRunnerDeps, stage: string, error: unknown): v
 async function sendTriageQuestions(deps: BriefRunnerDeps, since: Date, now: Date): Promise<void> {
   for (const question of latestQuestionPerTicket(blockedQuestionsSince(deps.db, since, now))) {
     if (questionAlreadyShown(deps.db, question)) continue;
-    try {
-      await deps.notifier.notify({ kind: 'question', text: tessAsksLine(question), buttons: triageButtons(question), tickets: [await headingFor(deps, question.ticket)] });
-      appendEvent(deps.db, deps.redactor, { actor: BRIEF_ACTOR, kind: QUESTION_SHOWN_KIND, ticket: question.ticket, payload: { key: questionKey(question) } });
-    } catch (error) {
-      logSendFailure(deps, 'brief_triage_question_send', error);
-    }
+    await sendTriageQuestion(deps, question);
+  }
+}
+
+async function sendTriageQuestion(deps: BriefRunnerDeps, question: BlockedQuestion): Promise<void> {
+  try {
+    const result = await deps.notifier.notify({ kind: 'question', text: tessAsksLine(question), buttons: triageButtons(question), tickets: [await headingFor(deps, question.ticket)] });
+    // Only a question that reached Kevin (or is queued for him) counts as shown; a held or logged one is asked again.
+    if (SHOWN_RESULTS.includes(result)) appendEvent(deps.db, deps.redactor, { actor: BRIEF_ACTOR, kind: QUESTION_SHOWN_KIND, ticket: question.ticket, payload: { key: questionKey(question) } });
+  } catch (error) {
+    logSendFailure(deps, 'brief_triage_question_send', error);
   }
 }
 
