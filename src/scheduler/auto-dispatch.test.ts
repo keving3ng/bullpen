@@ -135,6 +135,15 @@ test('BENCH-85: after the cutover a Bullpen ticket counts only when its creator 
   assert.deepEqual(off.map((c) => [c.ticket, c.verdict]), [['B-1', 'admissible'], ['B-2', 'admissible'], ['B-3', 'admissible'], ['B-4', 'admissible'], ['B-5', 'refused'], ['B-6', 'refused']]);
 });
 
+test('a labelled ticket in a protected project is refused with no new block written', async () => {
+  const patches: Array<{ id: string; patch: Record<string, unknown> }> = [];
+  const protectedProjects: ProjectConfig[] = [{ name: 'workbench', kind: 'code', workbenchProject: 'bench', repo: 'r', testCommand: ['t'], deploy: { kind: 'none' } }];
+  const labelled = { ...ticket('BENCH-5', 'bench', 2), labels: ['human-only'], createdBy: 'human', createdByAuthenticated: true };
+  const candidates = await setup(patches).run({ projects: protectedProjects, ready: { bench: [labelled] } });
+  assert.deepEqual(candidates.map((c) => [c.ticket, c.verdict]), [['BENCH-5', 'refused']]);
+  assert.deepEqual(patches, []);
+});
+
 test('a human-only label refuses the Ready ticket, blocks it on hold_cleared, and starts no run', async () => {
   const patches: Array<{ id: string; patch: Record<string, unknown> }> = [];
   const labelled = { ...ticket('P-2', 'pour', 2), labels: ['Human-Only'] };
