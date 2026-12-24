@@ -20,7 +20,7 @@ import { fenceUntrusted } from '../untrusted.js';
 import { mayOverrideUsage, mayOverrideUsageFor, OVERRIDE_REFUSAL } from '../usage/override.js';
 import { defineTool, LEON_ACTOR, requireManagedTicket, resolveProject } from './tool-kit.js';
 import { isTypedByKevin } from './turn-context.js';
-import type { TurnOrigin } from './turn-context.js';
+import type { AnsweredQuestion, TurnOrigin } from './turn-context.js';
 import type { LeonToolDeps } from './tool-kit.js';
 
 const DEFAULT_RECENT_RUNS = 10;
@@ -236,7 +236,7 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
         return refuseDispatch(deps, project.name, ticket.id, hisOwn ? KEVIN_START_REASON : START_UNAPPROVED_REASON);
       }
       // BULLPEN-456: "Not now", "Add to the queue" and other waiting options start nothing, whatever the ticket.
-      const waits = covered ? waitingOption(answered?.option) : undefined;
+      const waits = covered ? waitingAnswer(answered) : undefined;
       if (waits !== undefined) return refuseDispatch(deps, project.name, ticket.id, waits);
       const approved = needsApproval ? { approvedFingerprint: ticketFingerprint(ticket) } : {};
       const override = input.override_usage === true;
@@ -301,7 +301,10 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   return [dispatch, addToQueue, messageCoordinator, stopCoordinator, listRuns, recentRuns];
 }
 
-function waitingOption(option: string | undefined): string | undefined {
+function waitingAnswer(answered: AnsweredQuestion | undefined): string | undefined {
+  // BULLPEN-456: a typed "no" picks no option, and still starts nothing on the ticket it answers.
+  if (answered?.declined === true && answered.option === undefined) return `Kevin's answer did not say to start this ticket: leave it until he says so`;
+  const option = answered?.option;
   if (option === undefined || !(option === ADD_TO_QUEUE_OPTION || isHoldOption(option))) return undefined;
   return `Kevin answered "${option}": that does not start this ticket now`;
 }

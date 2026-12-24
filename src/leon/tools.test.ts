@@ -1565,6 +1565,14 @@ test('BULLPEN-456: an answered question allows only what the chosen answer says,
   }
 });
 
+test('BULLPEN-456: a no to a ticket\'s question starts that ticket nowhere in the turn, even an ordinary unprotected one', async () => {
+  const h = harness();
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 1, text: 'no POUR-21', answered: { tickets: ['POUR-21'], declined: true } });
+  assert.match((await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-21' })).text, /^refused: Kevin's answer did not say to start/);
+  h.turn.end();
+  assert.equal(h.dispatched.length, 0);
+});
+
 test('update_ticket refuses edits to Workbench and kegclaude tickets', async () => {
   for (const [name, wb, id] of [['workbench', 'bench', 'BENCH-1'], ['kegclaude', 'agentconfig', 'AGENTCONFIG-1']] as const) {
     const h = harness(PROTECTED_MANAGED);

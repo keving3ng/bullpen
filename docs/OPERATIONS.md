@@ -999,7 +999,7 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
   Only `Start now` lets Leon dispatch by hand.
   BULLPEN-456: an answer (a tapped button, a typed yes or no, or an option typed exactly) counts only for the tickets
   its question was about, and allows only what was chosen. `Start now` starts and queues, `Add to the queue` only
-  queues, an option that waits starts nothing, a release option releases a hold, and only an option that closes a ticket
+  queues, a "no" or an option that waits starts nothing on that ticket for the rest of the turn, a release option releases a hold, and only an option that closes a ticket
   as cancelled lets Leon cancel it. A yes to a stored question that picks no option allows none of these. A yes with no
   stored question may queue or release the ticket it names, never start it from outside or cancel it; a bare yes that
   names nothing touches no ticket. A directive is refused only when the answer declines or picks nothing; code does not
