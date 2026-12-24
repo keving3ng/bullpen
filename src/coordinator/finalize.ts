@@ -155,14 +155,31 @@ export function finishedProof(summary: string): string | undefined {
   return proof.length > MAX_PROOF_CHARS ? undefined : proof;
 }
 
-const PROOF_LINE = /^(?:## Proof|change:|slop:|tests:|red\/green:|ui:|live:|not verified:)/;
-const NOTHING_UNVERIFIED = /^not verified:\s*n\/a(?::\s*nothing outstanding)?\s*$/;
-
-/** Fails closed: anything but the plain proof lines, with one "not verified" that says nothing is, keeps a check open. */
+/** What each proof line must say; every one is needed exactly once. */
+const PROOF_FIELDS: Record<string, RegExp> = {
+  change: /^`?[0-9a-f]{7,40}`? on main, pushed to origin\/main$/,
+  slop: /^\S/,
+  tests: /^(?:`[^`]+` exit(?: code)? 0(?: \([^)]*\))?|n\/a: \S.*)$/,
+  'red/green': /^\S/,
+  ui: /^\S/,
+  live: /^\S/,
+  'not verified': /^n\/a(?::\s*nothing outstanding)?$/,
+};
+/** A line that admits something is still to do. "red/green" is exempt: it names the failure the test caught. */
+const UNFINISHED = /\b(?:not (?:checked|tested|verified|done)|fail(?:ed|s|ing|ure)?|skipped|pending|todo|unchecked|untested|exit [1-9]\d*)\b/i;
+/** Fails closed: anything but the heading and each proof line once, saying what it must, keeps a check open. */
 function hasOpenCheck(proof: string): boolean {
-  const lines = proof.split('\n').map((line) => line.trim()).filter((line) => line !== '');
-  const unverified = lines.filter((line) => /not\W*verified/i.test(line));
-  return !lines.every((line) => PROOF_LINE.test(line)) || unverified.length !== 1 || !NOTHING_UNVERIFIED.test(unverified[0] ?? '');
+  const [heading, ...lines] = proof.split('\n').map((line) => line.trim()).filter((line) => line !== '');
+  const seen = new Set<string>();
+  const clean = lines.every((line) => {
+    const field = line.slice(0, line.indexOf(':'));
+    const value = line.slice(field.length + 1).trim();
+    const expected = PROOF_FIELDS[field];
+    if (expected === undefined || seen.has(field) || !expected.test(value)) return false;
+    seen.add(field);
+    return field === 'red/green' || field === 'not verified' || !UNFINISHED.test(value);
+  });
+  return heading !== '## Proof' || !clean || seen.size !== Object.keys(PROOF_FIELDS).length;
 }
 
 /**

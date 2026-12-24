@@ -117,7 +117,7 @@ function fromBareWords(db: DatabaseSync, text: string, now: Date): AnsweredQuest
   if (recommended !== undefined) return recommended;
   const asked = askedTickets(db, named, now);
   // A yes to a stored question that picks no option, and a no, allow nothing.
-  const unpicked: Pick<AnsweredQuestion, 'declined' | 'no'> = !yes && (negatesOrDefers(text) || SAYS_NO.test(text.trim())) ? REFUSAL : { declined: true };
+  const unpicked: Pick<AnsweredQuestion, 'declined' | 'no'> = !yes && (negatesOrDefers(text) || SAYS_NO.test(text.trim()) || text.includes('👎')) ? REFUSAL : { declined: true };
   if (asked.length > 0) return { tickets: asked, ...unpicked };
   return { tickets: named, ...(yes ? { unasked: true } : unpicked) };
 }
