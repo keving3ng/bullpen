@@ -1233,7 +1233,7 @@ the Telegram client.
 | `command_reply` | Bullpen, for `/approve`, `/revoke`, `/urgent`, `/publish` and other owner commands | always sent |
 | `question` | `ask_kevin`; Bullpen when a provider's monthly failover cap first refuses | always sent |
 | `approval_request` | Bullpen, for a proposed standing rule, a blog draft, or a self-deploy parked for keg-stamper | always sent |
-| `brief`, `digest`, `job_report` | scheduled jobs; Bullpen's line when a parked self-deploy resolves | always sent |
+| `brief`, `digest`, `command_reply` | scheduled jobs; `/ship` status; act-and-tell; Bullpen's line when a parked self-deploy resolves | always sent |
 | `exception` | Leon's `notify_kevin` (category `exception`) | deduped and capped |
 | `rule_fired` | Bullpen, code only; also accepted from `notify_kevin` | deduped and capped |
 
@@ -1597,7 +1597,7 @@ Leon can propose cron jobs with `create_job` (`name` 3-40 chars of `a-z0-9-`, `s
   `monthly <1-28> HH:MM` (local `BULLPEN_TZ`); a bad schedule is refused.
 - A job run is a Leon turn with origin `job`: it cannot record a direct directive, never touches the
   `main` conversation, and its prompt is preceded by a header naming the job and its schedule and saying
-  the job's directive is the only authority. With delivery `telegram` the reply is sent as a `job_report`
+  the job's directive is the only authority. With delivery `telegram` the reply is sent as a `command_reply`
   notice (when it has text); with `none` nothing is sent.
 - `update_job { job_id, active: false }` only pauses a job Leon created; Leon cannot turn a job on or
   edit one (he proposes a new job). `list_jobs` fences the prompt of any job whose directive is not active.
@@ -2509,7 +2509,7 @@ To turn it off, add `"BULLPEN_ACT_THEN_TELL": "off"` to bullpen's `env` in `serv
 
 With it on:
 
-- **Act, then tell.** `act_and_tell` does a reversible step Leon recommends and sends one line (kind `job_report`) with an Undo button that works for 24 hours, once (`src/act-undo.ts`; the button is `undo:<event id>`, handled in code in `onButton`). Only a hold exists (Undo lifts Leon's hold, never one Kevin set later), and only in a turn Kevin started and not from a voice message, the same gates as `hold_ticket`. Muting push alerts is not offered: it suppresses security detection, so it stays Kevin's `/mute-pushes`. It refuses, and Leon asks as before, for a ticket labelled `security`, `security-core`, `design-choice`, `decision`, `human`, `human-only` or `human-step`, and for a ticket that is already on hold. The persona still lists what Leon asks first: anything irreversible or destructive, the security core, money or anything public, and a choice only Kevin can make. Closing, retrying, filing follow-ups, starting work, choosing between equivalent options and splitting a release use Leon's existing tools and are announced in one line; they have no Undo button yet.
+- **Act, then tell.** `act_and_tell` does a reversible step Leon recommends and sends one line (kind `command_reply`, a plain message) with an Undo button that works for 24 hours, once (`src/act-undo.ts`; the button is `undo:<event id>`, handled in code in `onButton`). Only a hold exists (Undo lifts Leon's hold, never one Kevin set later), and only in a turn Kevin started and not from a voice message, the same gates as `hold_ticket`. Muting push alerts is not offered: it suppresses security detection, so it stays Kevin's `/mute-pushes`. It refuses, and Leon asks as before, for a ticket labelled `security`, `security-core`, `design-choice`, `decision`, `human`, `human-only` or `human-step`, and for a ticket that is already on hold. The persona still lists what Leon asks first: anything irreversible or destructive, the security core, money or anything public, and a choice only Kevin can make. Closing, retrying, filing follow-ups, starting work, choosing between equivalent options and splitting a release use Leon's existing tools and are announced in one line; they have no Undo button yet.
 - **Reviewer deadlock.** After 2 `blocked` rounds on the same reviewer finding for one ticket (same normalised first line, reason names the reviewer), `ask_kevin` for that ticket is refused and the coordinator prompt gets a note to split the change or narrow the scope (`src/coordinator/reviewer-deadlock.ts`). The check ticket is the existing recurring-blocker loop (BULLPEN-115, `fileCheckTicketIfRecurring`), not a new filer. A finding that mentions the security core (approvals, auth, secrets, vault, tokens, release gate, instruction files) is still asked.
 - **Digest batching (not built).** Remaining questions are not yet batched into one digest every few hours; P2/P3 ticket questions already wait for the morning brief.
 

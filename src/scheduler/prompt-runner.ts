@@ -23,7 +23,7 @@ export function jobHeader(job: Job): string {
 
 /**
  * Runs a `prompt` job as a Leon turn with origin `job`. The scheduler only calls this while the job's
- * directive is active. With delivery `telegram` the reply goes out as a `job_report` through the notifier
+ * directive is active. With delivery `telegram` the reply goes out as a `command_reply` through the notifier
  * (when it has text); with delivery `none` nothing is sent.
  */
 export function createPromptRunner(deps: PromptRunnerDeps): JobRunner {

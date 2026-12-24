@@ -550,6 +550,13 @@ test('BULLPEN (Kevin, 24 Dec 2026): a /ship status or scheduled reply is sent pl
   assert.equal(await t.notifier.notify({ kind: 'command_reply', message: 'release.now_status', text: 'Release: starting.' }), 'sent');
 });
 
+test('BULLPEN (Kevin, 24 Dec 2026): a recovery notice of a stopped service rings', async () => {
+  const { isEmergency } = await import('./emergencies.js');
+  assert.equal(isEmergency('healing:recovered:unreachable:GitHub:1798097427'), true);
+  assert.equal(isEmergency('healing:recovered:loop_stalled:Telegram polling:1'), true);
+  assert.equal(isEmergency('push-health:vball:abc1234'), false);
+});
+
 test('LEON-LOG-4: only the short named emergency list rings at once, even overnight; any other exception goes to the log', async () => {
   assert.deepEqual(EMERGENCY_REFS, [DATA_DISK_FULL, KEG_UNREACHABLE, 'healing:gave_up:memory:container', 'healing:gave_up:unreachable:Workbench', 'healing:gave_up:unreachable:GitHub']);
   const cases: [string, string][] = [

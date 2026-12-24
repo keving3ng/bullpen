@@ -336,7 +336,7 @@ async function notifyNow(deps: NotifierDeps, sent: Notice): Promise<NotifyResult
   // An emergency rings whether or not the decision queue is on; only the queue's own routing depends on it.
   const emergency = isEmergency(notice.ref);
   const logged = deps.decisionQueue === true && isLogKind(notice.kind) && !emergency;
-  // Only an emergency rings overnight (the data disk full, or Keg unreachable: refs built in code from the real check).
+  // Only an emergency rings overnight (a dispatch-holding stop: disk, Keg, memory, Workbench or GitHub, or its recovery: refs built in code).
   // A question marked urgent by Leon, or a P0, is sent ahead of the queue but stays silent overnight.
   const silent = overnight && !emergency;
   // Labels are redacted and put in plain words like the text.

@@ -8,6 +8,9 @@ export const WORKBENCH_UNREACHABLE = giveUpRef('unreachable', 'Workbench');
 export const GITHUB_UNREACHABLE = giveUpRef('unreachable', 'GitHub');
 export const EMERGENCY_REFS: readonly string[] = [DATA_DISK_FULL, KEG_UNREACHABLE, MEMORY_HIGH, WORKBENCH_UNREACHABLE, GITHUB_UNREACHABLE];
 
+/** BULLPEN (Kevin, 24 Dec 2026): a recovery notice rings as it did in c9cca0f, so he hears that a stop is over. */
+const RECOVERED_PREFIX = 'healing:recovered:';
+
 export function isEmergency(ref: string | undefined): boolean {
-  return ref !== undefined && EMERGENCY_REFS.includes(ref);
+  return ref !== undefined && (EMERGENCY_REFS.includes(ref) || ref.startsWith(RECOVERED_PREFIX));
 }
