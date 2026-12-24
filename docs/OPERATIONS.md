@@ -1915,6 +1915,14 @@ to Ready, or blocks it with a question for Kevin when that would mean guessing. 
     `Kevin chose: <option> (via Telegram, on Kevin's tap)`;
   - any other question: the ticket goes back to `needs_spec`, then the same comment is posted; Tess
     re-triages it with the recorded answer.
+  - BULLPEN-421, typed yes (`src/triage/typed-start.ts`): Kevin's own plain yes in his private chat ("yes", "ok",
+    "go ahead"; never "yes?", a voice message or a forward) is his `Start now` tap on a provenance question when that
+    question was delivered to his chat (notice ref `triage:<event id>`) in the last 7 days, is still open, and is the
+    only Tess question shown since his last reply with nothing shown or said after it, or when the yes names its
+    ticket ("yes POUR-9"). It goes through the same tap code and rules; the comment says `(via Telegram, Kevin typed
+    yes)`. A bare yes while Tess questions are the last thing shown but no single start question is applied to
+    nothing: Kevin gets one line pointing to the buttons, and there is no Leon turn. Otherwise the yes is an ordinary
+    Leon turn.
   Every tap path PATCHes only while the ticket is still at the version triage blocked (stored in the
   `triage` event, the version right after its PATCH), using that version, and while its current blocker
   is still `cause: user_input` with `reason` equal to the stored question. Otherwise the tap is refused:

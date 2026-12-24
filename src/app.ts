@@ -138,6 +138,7 @@ import { createTriageRunner, runTriage, sweepOnly, TRIAGE_PRIORITY } from './tri
 import { capabilityFingerprint, weeklyCapabilityLine, weeklyCapabilityReport } from './triage/capability-ledger.js';
 import type { CapabilityConfig } from './triage/capability-ledger.js';
 import { createTriageTapHandler } from './triage/tap.js';
+import { createTypedStartHandler } from './triage/typed-start.js';
 import { healthUrlStatus } from './clients/health-url.js';
 import { Pacer } from './usage/pacer.js';
 import { createUsageProbe } from './usage/probe.js';
@@ -994,7 +995,19 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   const ticketAnswers = createTicketAnswerHandler({
     db, redactor, projects: config.projects, workbench: leonWorkbench, now,
   });
-  const routeMessage = createOwnerMessageRouter({ db, redactor, leon, notifier, leonNoticesIn: leonNotify.noticesIn, publishBlogPost, holds: { tz: config.tz, now, lookupTicket: workbenchTicketLookup(leonWorkbench) }, web: { publicUrl: config.publicUrl, now }, failover: { caps: config.failoverCaps, tz: config.tz, now }, liveOverrides: { limits: config.runLimits, tz: config.tz, now }, typing, ticketAnswers, ...(releaseJob === undefined ? {} : { releaseNow: (request) => releaseJob.requestNow(request) }) });
+  // Kevin's tap on a Tess question: Kevin-authority Workbench writes made in code, never a Leon turn.
+  const handleTriageTap = createTriageTapHandler({
+    db, redactor, workbench: triageWorkbench, notifier,
+    // BULLPEN-198: "Start now" starts the approved ticket in code, never through a Leon turn.
+    startNow: (ticket) => startApprovedTicket({
+      projects: config.projects,
+      candidates: (project) => readyCandidates({ db, projects: config.projects, runLimits: config.runLimits, workbench: leonWorkbench, supervisor, pacer, hasKegToken: hasDispatchKegToken, now, selfTrustedCreators: config.selfTrustedCreators, authCutover, ticketStarts, trustedStarts: config.trustedStarts }, [project]),
+      supervisor,
+    }, ticket),
+  });
+  // BULLPEN-421: Kevin's typed yes to the one start question he has on screen is his "Start now" tap on it.
+  const typedStart = createTypedStartHandler({ db, now, tap: handleTriageTap, notify: (notice) => notifier.notify(notice) });
+  const routeMessage = createOwnerMessageRouter({ db, redactor, leon, notifier, leonNoticesIn: leonNotify.noticesIn, publishBlogPost, holds: { tz: config.tz, now, lookupTicket: workbenchTicketLookup(leonWorkbench) }, web: { publicUrl: config.publicUrl, now }, failover: { caps: config.failoverCaps, tz: config.tz, now }, liveOverrides: { limits: config.runLimits, tz: config.tz, now }, typing, ticketAnswers, typedStart, ...(releaseJob === undefined ? {} : { releaseNow: (request) => releaseJob.requestNow(request) }) });
 
   // BULLPEN-95: links, pictures and forwarded messages are filed in code; only the rest reaches the router and Leon.
   const capture = createCaptureHandler({
@@ -1082,16 +1095,6 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     enqueueTurn('telegram_turn', () => routeInbound(message), onSettled);
   };
   const inbound = createInboundLedger({ db, redactor, now });
-  // Kevin's tap on a Tess question: Kevin-authority Workbench writes made in code, never a Leon turn.
-  const handleTriageTap = createTriageTapHandler({
-    db, redactor, workbench: triageWorkbench, notifier,
-    // BULLPEN-198: "Start now" starts the approved ticket in code, never through a Leon turn.
-    startNow: (ticket) => startApprovedTicket({
-      projects: config.projects,
-      candidates: (project) => readyCandidates({ db, projects: config.projects, runLimits: config.runLimits, workbench: leonWorkbench, supervisor, pacer, hasKegToken: hasDispatchKegToken, now, selfTrustedCreators: config.selfTrustedCreators, authCutover, ticketStarts, trustedStarts: config.trustedStarts }, [project]),
-      supervisor,
-    }, ticket),
-  });
   const enqueueTriageTap = (tap: TriageTap): void => {
     turns = turns.then(() => handleTriageTap(tap));
   };

@@ -41,6 +41,11 @@ export interface OwnerMessageRouterDeps {
    */
   ticketAnswers?: (reply: KevinReply, origin: TurnOrigin) => Promise<string | undefined>;
   releaseNow?: (request: ShipRequest) => Promise<void>;
+  /**
+   * BULLPEN-421: Kevin's typed plain yes in his private chat, read against Tess's start questions (typed-start.ts): true
+   * when it was handled in code (started as his "Start now" tap, or pointed to the buttons), so no Leon turn follows.
+   */
+  typedStart?: (text: string) => Promise<boolean>;
   liveOverrides?: LiveOverrideCommandDeps;
 }
 
@@ -92,6 +97,7 @@ export function createOwnerMessageRouter(deps: OwnerMessageRouterDeps): (message
       await deps.notifier.notify(commandNotice(commandReply));
       return;
     }
+    if (typedByKevin && message.group === undefined && deps.typedStart !== undefined && (await deps.typedStart(message.text))) return;
     const option = message.askTap === undefined ? undefined : askOutsideAnswer(deps.db, message.askTap);
     const tapped = message.askTap === undefined ? {} : { tapped: true, ...(option === undefined ? {} : { outsideAnswer: option }) };
     const origin: TurnOrigin = { kind: 'kevin_telegram', messageId: message.messageId, text: message.text, ...tapped, ...(voice || forwarded ? { voice: true } : {}) };

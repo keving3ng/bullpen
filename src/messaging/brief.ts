@@ -35,7 +35,7 @@ import { SELF_DEPLOY_WINDOW_MS, selfDeployTroubleLine } from './self-deploy-line
 import { APPROVAL_WINDOW_MS, approvalRate, approvalRateLine, recordSelfDeploys } from '../release/approval-rate.js';
 import { sentDecision } from './decision-links.js';
 import type { SentDecision } from './decision-links.js';
-import { triageButtons } from './triage-buttons.js';
+import { triageButtons, triageNoticeRef } from './triage-buttons.js';
 import { tessAsksLine } from './triage-lines.js';
 import { STALE_WAIT_DAYS } from '../stale-waits.js';
 import { flowLines } from '../history/flow.js';
@@ -973,7 +973,7 @@ function logSendFailure(deps: BriefRunnerDeps, stage: string, error: unknown): v
 async function sendTriageQuestions(deps: BriefRunnerDeps, since: Date, now: Date): Promise<void> {
   for (const question of blockedQuestionsSince(deps.db, since, now)) {
     try {
-      await deps.notifier.notify({ kind: 'approval_request', text: tessAsksLine(question), buttons: triageButtons(question), tickets: [await headingFor(deps, question.ticket)] });
+      await deps.notifier.notify({ kind: 'approval_request', text: tessAsksLine(question), ref: triageNoticeRef(question.eventId), buttons: triageButtons(question), tickets: [await headingFor(deps, question.ticket)] });
     } catch (error) {
       logSendFailure(deps, 'brief_triage_question_send', error);
     }

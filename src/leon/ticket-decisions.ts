@@ -613,6 +613,14 @@ function latestDecisionResult(db: DatabaseSync, askEventId: number): unknown {
   return decision?.['result'];
 }
 
+/**
+ * BULLPEN-421: Kevin's text is a plain yes ("yes", "ok", "go ahead", "yes POUR-9") once every ticket id is taken out.
+ * A question is never one (Kevin, 24 Dec 2026): "yes?" is not.
+ */
+export function isPlainYes(text: string): boolean {
+  return !text.includes('?') && APPROVAL_PATTERN.test(normalize(text.replace(TICKET_ID_PATTERN, ' ')));
+}
+
 /** BULLPEN-361: true when Kevin's reply to question `askEventId` was a plain no, saved as a comment, so the question is closed. */
 export function wasPlainNo(db: DatabaseSync, askEventId: number, text: string): boolean {
   const ask = storedTicketAsk(db, askEventId);
