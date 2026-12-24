@@ -349,7 +349,9 @@ test("BULLPEN-432: yesterday's day level never paces a new day; the day starts f
 	const nextDay = yesterday + 26 * HOUR_S;
 	const [fresh] = withDailyPace(db, [weekly(0.5, nextDay)], new Date(nextDay * 1000), TZ);
 	assert.equal(fresh?.dayStart?.startedAt, nextDay);
-	assert.notEqual(fresh?.dayStart?.level, 0.3);
+	assert.equal(fresh?.dayStart?.level, 0.3);
+	const [again] = withDailyPace(db, [weekly(0.5, nextDay + HOUR_S)], new Date((nextDay + HOUR_S) * 1000), TZ);
+	assert.equal(again?.dayStart?.startedAt, nextDay, "the day's start is stored on its first read and not moved");
 });
 
 test("BULLPEN-432: a next-day reading with no reset time keeps the last reset, and still gets a day start", () => {

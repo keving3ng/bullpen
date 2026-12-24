@@ -147,33 +147,37 @@ export function withDailyPace(
 	now: Date,
 	tz: string,
 ): WindowReading[] {
-	const state = loadState(db);
+	const stored = loadState(db);
 	if (
-		state.level === undefined ||
-		state.startedAt === undefined ||
-		state.resetsAt === undefined
+		stored.level === undefined ||
+		stored.startedAt === undefined ||
+		stored.resetsAt === undefined
 	)
 		return readings;
-	// Yesterday's level never paces a new day: until a reading sets today's level, the day starts from the latest use.
-	const isToday = state.day === localDay(now, tz);
-	const dayStart: DayStart = isToday
-		? { level: state.level, startedAt: state.startedAt, resetsAt: state.resetsAt }
-		: freshDayStart(db, state.resetsAt, now);
-	const lastReset = state.resetsAt > nowSeconds(now) ? state.resetsAt : undefined;
+	const state = stored.day === localDay(now, tz) ? stored : startNewDay(db, stored, now, tz);
+	const dayStart: DayStart = {
+		level: state.level ?? stored.level,
+		startedAt: state.startedAt ?? nowSeconds(now),
+		resetsAt: state.resetsAt ?? stored.resetsAt,
+	};
+	const lastReset = state.resetsAt !== undefined && state.resetsAt > nowSeconds(now) ? state.resetsAt : undefined;
 	return readings.map((reading) => {
 		if (reading.window !== "seven_day") return reading;
 		const resetsAt = reading.resetsAt ?? lastReset;
-		if (resetsAt === undefined || !sameReset(resetsAt, state.resetsAt))
+		if (resetsAt === undefined || !sameReset(resetsAt, dayStart.resetsAt))
 			return reading;
 		return { ...reading, resetsAt, dayStart };
 	});
 }
 
 /**
- * A new day's start before its first reading sets the level: the latest allowed weekly use, from the usage store.
- * It is the current use, not yesterday's level, so a day with only warnings or reset-less readings still has a cap.
+ * The first read of a new day stores its start, so the day's cap is fixed for the day and no later read moves it.
+ * The level is the latest allowed weekly use from the usage store; with none, the last known level.
  */
-function freshDayStart(db: DatabaseSync, resetsAt: number, now: Date): DayStart {
+function startNewDay(db: DatabaseSync, stored: DailyState, now: Date, tz: string): DailyState {
 	const latest = latestReadings(db, now).find((reading) => reading.window === "seven_day" && reading.status === "allowed");
-	return { level: latest?.utilization ?? 0, startedAt: nowSeconds(now), resetsAt };
+	const level = latest?.utilization ?? stored.level ?? 0;
+	const next = startOfDay(localDay(now, tz), level, nowSeconds(now), stored.resetsAt ?? nowSeconds(now));
+	saveState(db, next);
+	return next;
 }
