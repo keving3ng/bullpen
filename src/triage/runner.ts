@@ -26,6 +26,7 @@ import type { RepoDoc, RepoDocsReader } from './repo-docs.js';
 import { gatherOpenTickets, oldestBatch, ticketTextFingerprint, TRIAGE_BATCH_SIZE, triageCandidates } from './select.js';
 import type { ProjectListingFailure, ProjectTickets, TriageCandidate, TriageListing } from './select.js';
 import { errorMessage } from '../errors.js';
+import { hasExternalProvenance } from './provenance.js';
 
 /**
  * Tess's run (the `backlog-triage` job): the oldest unclaimed needs_spec tickets across every Workbench project (new Ready tickets
@@ -185,6 +186,15 @@ function withoutTriageText(decision: TriageDecision): TriageDecision {
   return { action: 'blocked', fields: cleaned.fields, question: cleaned.agentDecision.question, options: [cleaned.agentDecision.option], provenance: false, toKevin: false, heldBack: cleaned.agentDecision };
 }
 
+/** A version conflict or outage here is logged and the run goes on; the next run holds the ticket. */
+async function holdUndecided(deps: TriageRunDeps, candidate: TriageCandidate): Promise<void> {
+  try {
+    await deps.workbench.updateTicket(candidate.ticket.id, candidate.ticket.version, { status: 'needs_spec' });
+  } catch (error) {
+    appendEvent(deps.db, deps.redactor, { actor: 'triage', kind: 'error', payload: { stage: 'triage_hold', ticket: candidate.ticket.id, message: error instanceof Error ? error.message : String(error) } });
+  }
+}
+
 async function triageOne(deps: TriageRunDeps, state: RunState, candidate: TriageCandidate): Promise<TicketResult> {
   const comments = await commentsFor(deps, candidate.ticket.id);
   // BULLPEN-231: unread comments may hold a cancel request, so the ticket waits for the next run (no status: not stuck).
@@ -205,9 +215,7 @@ async function triageOne(deps: TriageRunDeps, state: RunState, candidate: Triage
   if (!validation.ok) {
     recordSkipped(deps.db, deps.redactor, ref(candidate), 'invalid_decision', validation.reason);
     // Fail closed: a ready ticket Tess could not validly decide is held in needs-spec, never left dispatchable undecided.
-    if (candidate.ticket.status === 'ready') {
-      await deps.workbench.updateTicket(candidate.ticket.id, candidate.ticket.version, { status: 'needs_spec' });
-    }
+    if (candidate.ticket.status === 'ready') await holdUndecided(deps, candidate);
     return 'skipped';
   }
   const redact = (text: string): string => deps.redactor.redact(text);
@@ -285,11 +293,11 @@ export async function runTriage(deps: TriageRunDeps): Promise<TriageRunSummary> 
   // Kevin's holds: Tess leaves a held ticket alone (it is neither triaged nor counted as stuck).
   const candidates = triageCandidates(gathered.projects, triagedTicketIds(deps.db), undefined, undecidedFingerprints(deps.db)).filter((candidate) => activeHold(deps.db, candidate.ticket.id, now) === undefined);
   const notStuck = candidates.filter((candidate) => !isStuck(deps.db, candidate.ticket.id, candidate.ticket.version));
+  const cutover = notStuck.length === 0 ? NO_CUTOVER : await deps.authCutover();
   // A ready ticket whose answer from Kevin is already in its Workbench comments is not asked again (recorded-answers.ts).
-  const workable = await withoutRecordedAnswers(deps, notStuck, triagedTicketIds(deps.db));
+  const workable = await withoutRecordedAnswers(deps, notStuck, triagedTicketIds(deps.db), (candidate) => hasExternalProvenance(candidate.ticket, cutover));
   const batch = oldestBatch(workable, deps.batchSize ?? TRIAGE_BATCH_SIZE, new Set(deps.lowUrgencyProjects ?? []));
   const start: TriageRunSummary = { triaged: 0, skipped: 0, stuck: candidates.length - notStuck.length, stopped: false };
-  const cutover = batch.length === 0 ? NO_CUTOVER : await deps.authCutover();
   const summary = await triageBatch(deps, initialState(gathered.projects, cutover), batch, start);
   recordRun(deps.db, deps.redactor, summary);
   return summary;

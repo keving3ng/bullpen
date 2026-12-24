@@ -65,7 +65,7 @@ function isAnswered(db: DatabaseSync, eventId: number): boolean {
   return row !== undefined;
 }
 
-function saidNotNow(db: DatabaseSync, eventId: number): boolean {
+export function saidNotNow(db: DatabaseSync, eventId: number): boolean {
   const row = db.prepare("SELECT 1 AS hit FROM events WHERE kind = 'triage_answer' AND json_extract(payload, '$.triageEventId') = ? AND json_extract(payload, '$.result') = 'not_now'").get(eventId);
   return row !== undefined;
 }

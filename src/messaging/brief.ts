@@ -987,9 +987,10 @@ const SHOWN_RESULTS: readonly NotifyResult[] = ['sent', 'queued', 'waiting', 'up
  * After the brief: one message per Tess question in the window, with a tap button per option. One message
  * each, because a tap removes every button of its message. A failed send is logged; the brief stands.
  */
-async function sendTriageQuestions(deps: BriefRunnerDeps, now: Date): Promise<void> {
+async function sendTriageQuestions(deps: BriefRunnerDeps, since: Date, now: Date): Promise<void> {
   // Scanned over a fixed lookback, not the brief's window: a question that was held (not delivered) is asked again.
-  const lookback = new Date(now.getTime() - QUESTION_LOOKBACK_MS);
+  // Never less than the brief's own window: after skipped briefs that window reaches back further.
+  const lookback = new Date(Math.min(since.getTime(), now.getTime() - QUESTION_LOOKBACK_MS));
   for (const question of latestQuestionPerTicket(blockedQuestionsSince(deps.db, lookback, now))) {
     if (questionAlreadyShown(deps.db, question) || isWithdrawnButton(deps.db, `triage:${question.eventId}:0`)) continue;
     await sendTriageQuestion(deps, question);
@@ -1170,7 +1171,7 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
     const predicted = buildBrief(input);
     if (!(await sendSummary(deps, { kind: 'brief', text: predicted, ref, ...(buttons.length === 0 ? {} : { buttons }) }))) return 'error';
     held.clear();
-    await sendTriageQuestions(deps, now);
+    await sendTriageQuestions(deps, since, now);
     const actual: BriefInput = { ...input, decisionPlaces: await sendTicketDecisions(deps, decisions.picked) };
     recordReport(deps.db, deps.redactor, { kind: 'brief', at: now.toISOString(), summary: predicted, detail: briefDetail(actual) });
     return 'ok';

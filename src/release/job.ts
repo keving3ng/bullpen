@@ -70,6 +70,7 @@ import type { ShipRequest } from '../ship-command.js';
 import { releaseNowStatus, usageWaitOf } from './now-status.js';
 import type { NothingToShip, ReleaseNowStatus, UsageDenial, UsageWait } from './now-status.js';
 import { releaseApproval, untrustedRecommendation } from '../messaging/kevin-format.js';
+import { MAX_REASON_CHARS } from '../selfdeploy/review-record.js';
 import type { ReleaseReview } from '../selfdeploy/review-record.js';
 
 /** "Approving" only when the reviewer's recorded verdict on this very release is clean and every ticket in it is trusted. */
@@ -1411,7 +1412,8 @@ export class ReleaseJob {
 
   private redactedReview(review: ReleaseReview | undefined): ReleaseReview | undefined {
     if (review?.reason === undefined) return review;
-    return { clean: review.clean, reason: this.deps.redactor.redact(review.reason) };
+    // A placeholder can be longer than the secret: cut again, or the stored verdict would fail its schema and be dropped.
+    return { clean: review.clean, reason: this.deps.redactor.redact(review.reason).slice(0, MAX_REASON_CHARS) };
   }
 
   private async askKevin(row: ReleaseRow, selfDeployId: string): Promise<void> {

@@ -10,7 +10,7 @@ export interface ReleaseReview {
   reason?: string;
 }
 
-const MAX_REASON_CHARS = 600;
+export const MAX_REASON_CHARS = 600;
 
 export const ReleaseReviewSchema = z.object({ clean: z.boolean(), reason: z.string().max(MAX_REASON_CHARS).optional() });
 

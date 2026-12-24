@@ -326,6 +326,27 @@ test('BULLPEN-352: the two comments that recorded Kevin\'s answer stop a repeat 
   }
 });
 
+test('BULLPEN-452: a comment never stands in for the provenance question on an outside ticket', async () => {
+  const h = harness({
+    projects: { pour: [task('POUR-1', 2_000_000_000, { status: 'ready', externalSource: true })] },
+    comments: { 'POUR-1': [{ actor: 'claude-mac', body: 'Kevin approved option (a) on 24 Dec.' }] },
+  });
+  await runTriage(h.deps);
+  assert.equal(events(h.db, 'triage_skipped').length, 0);
+  assert.equal(events(h.db, 'triage')[0]?.payload['provenance'], true);
+});
+
+test('BULLPEN-452: a failed needs-spec hold is logged and the next ticket is still triaged', async () => {
+  const h = harness({
+    projects: { pour: [task('POUR-1', 2_000_000_000, { status: 'ready' }), task('POUR-2', 2_000_000_001, { status: 'ready' })] },
+    decide: () => ({ submitted: { action: 'blocked' }, failure: undefined }),
+    updateError: (id) => (id === 'POUR-1' ? new Error('409 version conflict') : undefined),
+  });
+  await runTriage(h.deps);
+  assert.ok(h.updates.some((update) => JSON.stringify(update).includes('POUR-2')), 'the run went on');
+  assert.ok(events(h.db, 'error').some((event) => event.payload['stage'] === 'triage_hold'));
+});
+
 test('a comment that negates or conditions Kevin\'s answer keeps the question open', async () => {
   const h = harness({
     projects: { pour: [task('POUR-1', 2_000_000_000, { status: 'ready' })] },

@@ -561,7 +561,8 @@ export function answerFromTyped(db: DatabaseSync, text: string, now: Date): Tick
   if (ask.options.length === 0) return { ask, source: 'typed', answer: text.trim(), resolves: true };
   const only = ask.resolving.length === 1 ? ask.resolving[0] : undefined;
   const option = only === undefined ? undefined : ask.options[only];
-  if (option === undefined) return undefined;
+  // A yes never picks an option Leon recommended against: it could mean "yes, as you recommend".
+  if (option === undefined || (ask.recommended !== undefined && ask.recommended.option !== option)) return undefined;
   const mapped = optionAnswer(ask, 'typed', option, only, true);
   // BULLPEN-78: a generic "yes" never closes a ticket: Kevin must tap or type the close option itself.
   return mapped.closes === undefined ? mapped : undefined;
@@ -573,6 +574,12 @@ export interface KevinReply {
   askTap?: { eventId: number; optionIndex: number };
   /** BULLPEN-122: Kevin replied (Telegram reply) to this question in a group topic: his words answer exactly it. */
   askReply?: { eventId: number };
+}
+
+/** True when the recommended option is one that leaves the ticket blocked. */
+function recommendsHolding(ask: TicketAsk): boolean {
+  const index = ask.recommended === undefined ? -1 : ask.options.indexOf(ask.recommended.option);
+  return index >= 0 && !ask.resolving.includes(index);
 }
 
 /**
@@ -589,7 +596,9 @@ export function answerFromReply(db: DatabaseSync, eventId: number, text: string,
   // BULLPEN-178: a plain close in Kevin's own words ("Skip it, close it") closes even though it reads hold-like.
   const clearYes = !words.includes('?') && APPROVAL_PATTERN.test(normalize(withoutTicket(words, ask.ticket)));
   // BULLPEN (Kevin, 24 Dec 2026): a question never closes the ticket, so "Close it?" is saved, not acted on.
-  const closes = !words.includes('?') && (closingStatus(words, ask.ticket) !== undefined || clearYes);
+  // Where the recommendation is not to go ahead, a bare yes is saved, not acted on.
+  const against = APPROVAL_PATTERN.test(normalize(words)) && recommendsHolding(ask);
+  const closes = !words.includes('?') && !against && (closingStatus(words, ask.ticket) !== undefined || clearYes);
   return optionAnswer(ask, 'typed', words, undefined, closes);
 }
 

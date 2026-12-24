@@ -33,10 +33,12 @@ export async function withoutRecordedAnswers(
   deps: { db: DatabaseSync; redactor: Redactor; workbench: Pick<WorkbenchClient, 'listComments'> },
   candidates: readonly TriageCandidate[],
   triaged: ReadonlySet<string>,
+  /** True for an outside ticket: it always gets the provenance question, which no comment can answer. */
+  needsProvenance: (candidate: TriageCandidate) => boolean,
 ): Promise<TriageCandidate[]> {
   const kept: TriageCandidate[] = [];
   for (const candidate of candidates) {
-    if (candidate.ticket.status !== 'ready' || triaged.has(candidate.ticket.id.toUpperCase())) {
+    if (candidate.ticket.status !== 'ready' || triaged.has(candidate.ticket.id.toUpperCase()) || needsProvenance(candidate)) {
       kept.push(candidate);
       continue;
     }

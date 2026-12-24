@@ -213,7 +213,10 @@ function blockedDecision(context: DecisionContext, parsed: ParsedDecision): Deci
   if (question === '' || options.length < MIN_OPTIONS) return { ok: false, reason: 'missing_question' };
   if (isIdeaSignalled(context.ticket) && parsed.changes_what_gets_built !== true) return { ok: true, decision: { action: 'ready', fields: fieldsOf(context, parsed) } };
   if (parsed.to_kevin === false) return agentOpenPoint(context, parsed, question, options);
-  return kevinQuestion(context, parsed, question, options);
+  // The index Tess gave counts blank options too, so it is mapped onto the cleaned list.
+  const picked = parsed.recommended === undefined ? undefined : parsed.options?.[parsed.recommended]?.trim();
+  const at = picked === undefined || picked === '' ? undefined : options.indexOf(picked);
+  return kevinQuestion(context, { ...parsed, recommended: at }, question, options);
 }
 
 /** A question for Kevin needs a recommendation; without one the submission is refused and Tess tries again. */

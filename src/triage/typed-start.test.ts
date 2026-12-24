@@ -16,6 +16,7 @@ import { enforceProvenance } from './provenance.js';
 import { createTriageTapHandler } from './tap.js';
 import { createTypedStartHandler } from './typed-start.js';
 import { singleQuestion } from '../messaging/kevin-format.js';
+import { recordWithdrawnButton } from '../messaging/withdrawn-buttons.js';
 
 const NOW = new Date('2026-12-24T17:00:00Z');
 const CUTOVER = NO_CUTOVER;
@@ -110,6 +111,20 @@ test('BULLPEN-421: a typed yes to the one start question on screen starts that t
   }
   assert.equal(outcomes[0], outcomes[1], 'Kevin gets the same replies');
   assert.match(outcomes[1] ?? '', /POUR-4: Start now\. Moved to Ready and approved; starting it now/);
+});
+
+test('BULLPEN-452: a named yes starts nothing once Kevin said Not now, Leon asked again, or the question was withdrawn', async () => {
+  const cases: Array<[string, (w: World, buttons: string[]) => Promise<void>]> = [
+    ['Not now tapped', async (w, buttons) => { await w.tap(buttons[2] ?? ''); }],
+    ['Leon asked again', async (w) => { w.db.prepare("INSERT INTO events (ts, actor, kind, ticket, payload) VALUES (?, 'leon', 'ask', 'POUR-4', '{}')").run(new Date().toISOString()); }],
+    ['withdrawn', async (w, buttons) => { recordWithdrawnButton(w.db, new Redactor(), buttons[0] ?? ''); }],
+  ];
+  for (const [name, arrange] of cases) {
+    const w = world();
+    await arrange(w, await showQuestion(w, 'POUR-4'));
+    await w.route({ text: 'yes POUR-4', messageId: 70 });
+    assert.deepEqual(w.started, [], name);
+  }
 });
 
 test('BULLPEN-452: a typed yes never starts a ticket the question recommends against starting', async () => {

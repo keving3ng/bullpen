@@ -4,7 +4,7 @@ import type { TriageTap } from '../messaging/triage-buttons.js';
 import { START_NOW_OPTION } from '../outside-answers.js';
 import { storedBlockedQuestion } from './events.js';
 import type { BlockedQuestion } from './events.js';
-import { isOpenTriageQuestion } from './tap.js';
+import { isOpenTriageQuestion, saidNotNow } from './tap.js';
 
 /**
  * BULLPEN-421: Kevin's typed yes in his private chat, read against Tess's questions he has on screen.
@@ -58,8 +58,14 @@ function startTap(question: BlockedQuestion): TypedStart {
  * A yes to a question Leon recommended against starting could mean "yes, as you recommend", so it starts nothing.
  * A question stored before recommendations has none.
  */
-function yesMeansStart(question: BlockedQuestion): boolean {
+function yesMeansStart(db: DatabaseSync, question: BlockedQuestion): boolean {
+  // Nor after he tapped "Not now", or once Leon has asked about the ticket again: the yes may not be about this.
+  if (saidNotNow(db, question.eventId) || askedSince(db, question)) return false;
   return question.recommended === undefined || question.recommended.option === START_NOW_OPTION;
+}
+
+function askedSince(db: DatabaseSync, question: BlockedQuestion): boolean {
+  return db.prepare("SELECT 1 AS hit FROM events WHERE kind = 'ask' AND actor = 'leon' AND ticket = ? AND id > ? LIMIT 1").get(question.ticket, question.eventId) !== undefined;
 }
 
 function pointToButtons(tickets: readonly string[]): TypedStart {
@@ -83,7 +89,7 @@ export function typedStartOf(db: DatabaseSync, text: string, now: Date): TypedSt
     const starts = shown.filter((entry) => isStartQuestion(entry.question) && named.has(entry.question.ticket.toUpperCase()));
     const only = starts.length === 1 && named.size === 1 ? starts[0] : undefined;
     if (only === undefined) return undefined;
-    return yesMeansStart(only.question) ? startTap(only.question) : pointToButtons([only.question.ticket]);
+    return yesMeansStart(db, only.question) ? startTap(only.question) : pointToButtons([only.question.ticket]);
   }
   const last = lastShown(db, shown);
   if (last === undefined) return undefined;
@@ -91,7 +97,7 @@ export function typedStartOf(db: DatabaseSync, text: string, now: Date): TypedSt
   const lastReply = db.prepare(`SELECT MAX(id) AS id FROM notices WHERE sent = 1 AND kind IN ('conversation_reply', 'command_reply')`).get();
   const pending = shown.filter((entry) => entry.noticeId > Number(lastReply?.['id'] ?? 0));
   const tickets = [...new Set(pending.map((entry) => entry.question.ticket))];
-  if (tickets.length === 1 && isStartQuestion(last.question) && yesMeansStart(last.question)) return startTap(last.question);
+  if (tickets.length === 1 && isStartQuestion(last.question) && yesMeansStart(db, last.question)) return startTap(last.question);
   return pointToButtons(tickets);
 }
 

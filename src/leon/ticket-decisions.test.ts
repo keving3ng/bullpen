@@ -218,6 +218,15 @@ test('a typed reply that is exactly an option answers the only open question', a
   assert.match(calls.comments[0]?.[1] ?? '', /answer "Dedicated Unix user"/);
 });
 
+test('BULLPEN-452: a typed or replied yes never picks what the recommendation is against', () => {
+  const db = openDatabase(':memory:');
+  const askId = storeAsk(db, { question: 'BULLPEN-62: Start it?', options: ['Not now', 'Start now'], resolving: [1], recommended: { option: 'Not now', reason: 'Reason.' } });
+  assert.equal(answerFromTyped(db, 'yes BULLPEN-62', NOW), undefined);
+  assert.equal(answerFromReply(db, askId, 'yes', NOW)?.closes, undefined);
+  assert.equal(answerFromReply(db, askId, 'yes', NOW)?.resolves, false, 'saved, not acted on');
+  assert.equal(answerFromTyped(db, 'BULLPEN-62 Start now', NOW)?.resolves, true, 'naming the option itself still answers');
+});
+
 test('BULLPEN (Kevin, 24 Dec 2026): a question is not an approval, typed or in a topic reply, even when it matches the option', () => {
   const db = openDatabase(':memory:');
   const askId = storeAsk(db, { question: 'BULLPEN-62: Ship the isolation change?', options: ['Yes', 'No'], resolving: [0] });

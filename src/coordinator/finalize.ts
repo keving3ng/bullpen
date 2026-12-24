@@ -225,7 +225,7 @@ function stepsQuestion(decision: { reason: string; userAction: string }): KevinQ
   return {
     what: 'Do the numbered steps the run listed for this ticket',
     why: decision.userAction.slice(0, STEPS_QUESTION_CHARS),
-    recommendation: decision.reason.slice(0, STEPS_QUESTION_CHARS) || 'Do the steps, then move the ticket back to Ready',
+    recommendation: 'Do the steps, then tap the first option: the ticket cannot finish without them',
     kind: 'hands_on',
     options: STEPS_QUESTION_OPTIONS,
   };
