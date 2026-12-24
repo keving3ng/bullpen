@@ -54,6 +54,11 @@ export function askOutsideAnswer(db: DatabaseSync, tap: { eventId: number; optio
   return ask.options[tap.optionIndex];
 }
 
+/** The stored option a tap chose. */
+export function askOptionText(db: DatabaseSync, tap: { eventId: number; optionIndex: number }): string | undefined {
+  return storedAsk(db, tap.eventId)?.options[tap.optionIndex];
+}
+
 /**
  * BULLPEN-456: the tickets a tapped question was about: the ticket the question was stored for, else every ticket its
  * text names (a question about several outside tickets). Empty when it names none, so the tap approves nothing.

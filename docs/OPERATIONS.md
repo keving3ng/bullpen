@@ -997,9 +997,13 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
   in that turn dispatch refuses a ticket from outside after `Add to the queue` or `Not now` (other tickets are
   unaffected), and add_to_queue refuses after `Not now`; each refusal is logged.
   Only `Start now` lets Leon dispatch by hand.
-  BULLPEN-456: a tap counts only for the tickets its question was about (the ticket it was stored for, else the ids it
-  names). Only `Add to the queue` or `Start now` queues one, only `Start now` on a question about one ticket alone
-  approves starting a ticket from outside, and a tap never holds, releases, closes or starts another ticket as Kevin.
+  BULLPEN-456: an answer (a tapped button, a typed yes or no, or an option typed exactly) counts only for the tickets
+  its question was about, and allows only what was chosen. `Start now` starts and queues, `Add to the queue` only
+  queues, an option that waits starts nothing, a release option releases a hold, and only an option that closes a ticket
+  as cancelled lets Leon cancel it. A yes to a stored question that picks no option allows none of these. A yes with no
+  stored question may queue or release the ticket it names, never start it from outside or cancel it; a bare yes that
+  names nothing allows nothing. Only `Start now` on a question about one ticket approves starting a ticket from outside.
+  Instructions in Kevin's own words work as before.
   `release_blocked_ticket` needs Kevin's whole message to be a yes that names that one ticket. A release approval never
   advises approving: the recorded review verdict is written by the release run itself.
 - **Kill switch:** `/revoke 0` pauses directive #0. Tickets moved to Ready are then no longer

@@ -1,4 +1,5 @@
 import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
+import { hasTapGrant } from '../usage/override-offers.js';
 import { z } from 'zod';
 import type { WorkbenchTicket } from '../clients/workbench.js';
 import { ticketPrefixOf } from '../config.js';
@@ -14,7 +15,8 @@ import { listRecentRuns } from '../store/runs.js';
 import { START_UNAPPROVED_REASON } from '../ticket-starts.js';
 import { isFromOutside, recordOutsideApproval, refuseUnapprovedExternalTicket, ticketFingerprint } from '../triage/approval.js';
 import { ADD_TO_QUEUE_OPTION, outsideAnswerRefusal, START_NOW_OPTION } from '../outside-answers.js';
-import { kevinStartsProtected, tapNames, tapStarts } from './kevin-words.js';
+import { answerAllows, answeredOf, answerNames, kevinStartsProtected, tapStarts } from './kevin-words.js';
+import { isHoldOption } from './ticket-decisions.js';
 import { fenceUntrusted } from '../untrusted.js';
 import { mayOverrideUsage, mayOverrideUsageFor, OVERRIDE_REFUSAL } from '../usage/override.js';
 import { defineTool, LEON_ACTOR, requireManagedTicket, resolveProject } from './tool-kit.js';
@@ -154,8 +156,8 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
         appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', payload: { tool: 'add_to_queue', reason: ADD_TO_QUEUE_TURN_REFUSAL } });
         return `refused: ${ADD_TO_QUEUE_TURN_REFUSAL}`;
       }
-      // BULLPEN-198: a tap on "Not now" approves nothing. BULLPEN-456: nor does a tap on any option but the two that do.
-      const answerRefusal = outsideAnswerRefusal('add_to_queue', origin.outsideAnswer) ?? otherOptionTapRefusal(origin);
+      // BULLPEN-198: a tap on "Not now" approves nothing.
+      const answerRefusal = outsideAnswerRefusal('add_to_queue', origin.outsideAnswer);
       if (answerRefusal !== undefined) {
         appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', payload: { tool: 'add_to_queue', reason: answerRefusal } });
         return `refused: ${answerRefusal}`;
@@ -163,8 +165,8 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       const approval = { via: origin.tapped === true ? 'tap' as const : 'typed' as const, messageId: origin.messageId };
       const lines: string[] = [];
       for (const id of new Set(input.tickets.map((ticket) => ticket.trim().toUpperCase()))) {
-        // BULLPEN-456: a tap approves only the tickets its question was about.
-        lines.push(tapNames(origin, id) ? await addOneToQueue(deps, id, approval) : refuseOtherTicketTap(deps, id));
+        // BULLPEN-456: an answer queues only the tickets its question was about, and only when it says so.
+        lines.push(answerAllows(origin, 'queue', id) ? await addOneToQueue(deps, id, approval) : refuseUnansweredQueue(deps, origin, id));
       }
       return lines.join('\n');
     },
@@ -194,17 +196,19 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       const origin = deps.turn.current();
       // BULLPEN-198: after Kevin's tap on "Add to the queue" or "Not now", only "Start now" would have let Leon dispatch a
       // ticket from outside by hand. Other tickets are not what the question asked about.
-      // BULLPEN-456: after a tap on another ticket's question, this turn carries no approval for this one.
-      const covered = tapNames(origin, ticket.id);
+      // BULLPEN-456: an answer about another ticket carries no approval for this one; one that says to wait starts nothing.
+      const answered = answeredOf(origin);
+      const covered = answerNames(origin, ticket.id);
+      const starts = answerAllows(origin, 'start', ticket.id) || (origin.kind === 'kevin_telegram' && origin.tapped === true && hasTapGrant(deps.db, ticket.id, new Date()));
       const tapped = origin.kind === 'kevin_telegram' && covered ? origin.outsideAnswer : undefined;
       const answerRefusal = isFromOutside(ticket, cutover, deps.selfTrustedCreators) ? outsideAnswerRefusal('dispatch', tapped) : undefined;
       if (answerRefusal !== undefined) return refuseDispatch(deps, project.name, ticket.id, answerRefusal);
-      const autonomous = origin.kind !== 'kevin_telegram' || !covered || (origin.voice === true && isProtectedProject(project));
+      const autonomous = origin.kind !== 'kevin_telegram' || !starts || (origin.voice === true && isProtectedProject(project));
       const supervised = autonomous ? refuseSupervisedStart(project, ticket) : undefined;
       if (supervised !== undefined) return refuseDispatch(deps, project.name, ticket.id, supervised);
       // A transcript is never an approval of a ticket from outside, in any project.
-      // BULLPEN-456: a tapped turn approves a ticket from outside only with "Start now" on a question about it alone.
-      const otherTap = origin.kind === 'kevin_telegram' && origin.tapped === true && !(origin.outsideAnswer === START_NOW_OPTION && tapStarts(origin, ticket.id));
+      // BULLPEN-456: an answer approves a ticket from outside only with "Start now" on a question about it alone.
+      const otherTap = answered !== undefined && !(answered.option === START_NOW_OPTION && covered && answered.tickets.length === 1);
       const unapproved = autonomous || otherTap || (origin.kind === 'kevin_telegram' && origin.voice === true);
       const externalRefusal = unapproved ? refuseUnapprovedExternalTicket(deps.db, ticket, cutover, deps.selfTrustedCreators) : undefined;
       if (externalRefusal !== undefined) return refuseDispatch(deps, project.name, ticket.id, externalRefusal);
@@ -228,8 +232,13 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       // BULLPEN-422: in his turn too, unless he tapped "Start now" or typed an instruction to start exactly this ticket.
       const needsApproval = isProtectedProject(project) && (autonomous || !kevinStartsProtected(origin, ticket.id));
       if (needsApproval && (await deps.ticketStarts.status(ticket)) !== 'approved') {
-        return refuseDispatch(deps, project.name, ticket.id, autonomous ? START_UNAPPROVED_REASON : KEVIN_START_REASON);
+        // Kevin is told how to type it only when this turn is his and about this ticket.
+        const hisOwn = origin.kind === 'kevin_telegram' && covered && origin.voice !== true;
+        return refuseDispatch(deps, project.name, ticket.id, hisOwn ? KEVIN_START_REASON : START_UNAPPROVED_REASON);
       }
+      // BULLPEN-456: "Not now", "Add to the queue" and other waiting options start nothing, whatever the ticket.
+      const waits = covered ? waitingOption(answered?.option) : undefined;
+      if (waits !== undefined) return refuseDispatch(deps, project.name, ticket.id, waits);
       const approved = needsApproval ? { approvedFingerprint: ticketFingerprint(ticket) } : {};
       const override = input.override_usage === true;
       if (override && !mayOverride(deps, ticket.id)) return refuseDispatch(deps, project.name, ticket.id, OVERRIDE_REFUSAL);
@@ -293,14 +302,15 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   return [dispatch, addToQueue, messageCoordinator, stopCoordinator, listRuns, recentRuns];
 }
 
-function otherOptionTapRefusal(origin: TurnOrigin): string | undefined {
-  if (origin.kind !== 'kevin_telegram' || origin.tapped !== true) return undefined;
-  if (origin.outsideAnswer === ADD_TO_QUEUE_OPTION || origin.outsideAnswer === START_NOW_OPTION) return undefined;
-  return `the option Kevin tapped was not "${ADD_TO_QUEUE_OPTION}" or "${START_NOW_OPTION}"`;
+function waitingOption(option: string | undefined): string | undefined {
+  if (option === undefined || !(option === ADD_TO_QUEUE_OPTION || isHoldOption(option))) return undefined;
+  return `Kevin answered "${option}": that does not start this ticket now`;
 }
 
-function refuseOtherTicketTap(deps: LeonToolDeps, ticket: string): string {
-  const reason = 'the question Kevin tapped was not about this ticket';
+function refuseUnansweredQueue(deps: LeonToolDeps, origin: TurnOrigin, ticket: string): string {
+  const reason = answerNames(origin, ticket)
+    ? `Kevin's answer was not "${ADD_TO_QUEUE_OPTION}" or "${START_NOW_OPTION}": ask him with those options`
+    : `Kevin's answer was not about this ticket: ask him to type "queue ${ticket}"`;
   appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', ticket, payload: { tool: 'add_to_queue', reason } });
   return `${ticket}: not added: ${reason}`;
 }

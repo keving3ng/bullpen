@@ -1,7 +1,7 @@
 import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import { appendEvent } from '../store/events.js';
-import { isReleaseYes } from './kevin-words.js';
+import { answerAllows, isReleaseYes } from './kevin-words.js';
 import { releaseRefusal } from './ticket-decisions.js';
 import { isTypedByKevin } from './turn-context.js';
 import { defineTool, LEON_ACTOR } from './tool-kit.js';
@@ -42,7 +42,8 @@ export function buildReleaseBlockedTool(deps: LeonToolDeps): SdkMcpToolDefinitio
       if (!isTypedByKevin(origin) || origin.kind !== 'kevin_telegram' || origin.tapped === true) return refuse(input.id, 'turn', TURN_REFUSAL);
       const words = input.kevins_words.trim();
       if (normalize(words) === '' || !normalize(origin.text).includes(normalize(words))) return refuse(input.id, 'words', WORDS_REFUSAL);
-      if (!isReleaseYes(words, origin.text, input.id)) return refuse(input.id, 'not_yes', YES_REFUSAL);
+      // BULLPEN-456: a yes to a stored question releases only what the option it agrees with says.
+      if (!isReleaseYes(words, origin.text, input.id) || !answerAllows(origin, 'release', input.id)) return refuse(input.id, 'not_yes', YES_REFUSAL);
       const state = await deps.workbench.getTicketState(input.id);
       const id = state.ticket.id;
       const refusal = releaseRefusal(state, deps.projects);

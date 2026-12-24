@@ -581,7 +581,7 @@ test('BULLPEN-211: only Kevin\'s typed message or tap adds tickets from outside 
     [{ kind: 'heartbeat' }, `refused: ${ADD_TO_QUEUE_TURN_REFUSAL}`],
     [{ kind: 'kevin_telegram', messageId: 1, text: 'add POUR-21 to the queue', voice: true }, `refused: ${ADD_TO_QUEUE_TURN_REFUSAL}`],
     [{ kind: 'kevin_telegram', messageId: 2, text: 'add the audit fixes to the queue' }, 'POUR-21: added'],
-    [{ kind: 'kevin_telegram', messageId: 3, text: 'Add to the queue', tapped: true, tappedTickets: ['POUR-21'], outsideAnswer: 'Add to the queue' }, 'POUR-21: added'],
+    [{ kind: 'kevin_telegram', messageId: 3, text: 'Add to the queue', tapped: true, answered: { tickets: ['POUR-21'] }, outsideAnswer: 'Add to the queue' }, 'POUR-21: added'],
   ];
   for (const [origin, reply] of cases) {
     const h = harness();
@@ -607,17 +607,18 @@ test('BULLPEN-198: after Kevin\'s tap, only "Start now" lets Leon dispatch by ha
     ['github-sync', 'Start now', 'POUR-21: added', 'dispatched'],
     ['github-sync', 'Not now', 'refused: Kevin tapped "Not now"', 'refused: Kevin tapped "Not now"'],
     // Reviewer: a ticket not from outside is not what the question asked about.
-    ['human', 'Add to the queue', 'POUR-21: already in the queue', 'dispatched'],
+    // BULLPEN-456: the option says to queue, so it starts no ticket by hand, from outside or not.
+    ['human', 'Add to the queue', 'POUR-21: already in the queue', 'refused: Kevin answered "Add to the queue"'],
   ] as const;
   for (const [creator, outsideAnswer, queued, dispatched] of cases) {
     const h = harness();
     h.setTicketCreator(creator);
-    h.turn.begin({ kind: 'kevin_telegram', messageId: 6, text: 'Kevin tapped option 1 of a question you asked him.', tapped: true, outsideAnswer, tappedTickets: ['POUR-21'] });
+    h.turn.begin({ kind: 'kevin_telegram', messageId: 6, text: 'Kevin tapped option 1 of a question you asked him.', tapped: true, outsideAnswer, answered: { tickets: ['POUR-21'] } });
     assert.ok((await call(h, 'add_to_queue', { tickets: ['POUR-21'] })).text.startsWith(queued), outsideAnswer);
     assert.ok((await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-21' })).text.startsWith(dispatched), outsideAnswer);
     h.turn.end();
     assert.equal(h.dispatched.length, dispatched === 'dispatched' ? 1 : 0, outsideAnswer);
-    const refusals = listEvents(h.db, 0, 50).filter((event) => event.kind === 'refused' && String(event.payload['reason']).startsWith('Kevin tapped'));
+    const refusals = listEvents(h.db, 0, 50).filter((event) => event.kind === 'refused' && /^Kevin (tapped|answered)/.test(String(event.payload['reason'])));
     assert.equal(refusals.length, dispatched === 'dispatched' ? 0 : queued.startsWith('refused') ? 2 : 1, `${outsideAnswer}: every refusal is logged`);
   }
 });
@@ -1446,7 +1447,7 @@ test('BULLPEN-74: Leon starts a protected ticket only with a current keg-stamper
 test('BULLPEN-422: in Kevin\'s turn an unapproved protected ticket starts only on a plain start of exactly it or a real "Start now" tap', async () => {
   const typed = (text: string): TurnOrigin => ({ kind: 'kevin_telegram', messageId: 1, text });
   const tap = (option: string | undefined): TurnOrigin => ({
-    kind: 'kevin_telegram', messageId: 1, tapped: true, tappedTickets: ['BENCH-1'], ...(option === undefined ? {} : { outsideAnswer: option }),
+    kind: 'kevin_telegram', messageId: 1, tapped: true, answered: { tickets: ['BENCH-1'] }, ...(option === undefined ? {} : { outsideAnswer: option }),
     text: `Kevin tapped option 2 of a question you asked him.\n${JSON.stringify({ question: 'Start BENCH-1?', option: 'Start now' })}`,
   });
   const cases: [string, TurnOrigin, boolean][] = [
@@ -1485,7 +1486,7 @@ test('BULLPEN-422: in Kevin\'s turn an unapproved protected ticket starts only o
 });
 
 test('BULLPEN-456: a Start now tap on one ticket never starts or queues another ticket in the same turn', async () => {
-  const origin = { kind: 'kevin_telegram', messageId: 1, tapped: true, outsideAnswer: 'Start now', tappedTickets: ['BENCH-2'], text: 'Kevin tapped option 2 of a question you asked him.' } as const;
+  const origin = { kind: 'kevin_telegram', messageId: 1, tapped: true, outsideAnswer: 'Start now', answered: { tickets: ['BENCH-2'] }, text: 'Kevin tapped option 2 of a question you asked him.' } as const;
   const h = harness(PROTECTED_MANAGED);
   h.deps.ticketStarts = { status: async () => 'waiting' };
   h.setTicketProject('bench');
@@ -1494,7 +1495,7 @@ test('BULLPEN-456: a Start now tap on one ticket never starts or queues another 
 
   const outside = harness();
   outside.setTicketCreator('github-sync');
-  outside.turn.begin({ ...origin, tappedTickets: ['POUR-20'] });
+  outside.turn.begin({ ...origin, answered: { tickets: ['POUR-20'] } });
   assert.match((await call(outside, 'add_to_queue', { tickets: ['POUR-21'] })).text, /not added/, 'another outside ticket is not queued');
   assert.equal((await call(outside, 'dispatch', { project: 'overpour', ticket: 'POUR-21' })).text, `refused: ${EXTERNAL_UNAPPROVED_REASON}`, 'nor started');
   outside.turn.end();
@@ -1503,8 +1504,8 @@ test('BULLPEN-456: a Start now tap on one ticket never starts or queues another 
   // A tap on a question's other options queues nothing and approves nothing from outside.
   const other = harness();
   other.setTicketCreator('github-sync');
-  other.turn.begin({ ...origin, outsideAnswer: undefined, tappedTickets: ['POUR-21'] });
-  assert.match((await call(other, 'add_to_queue', { tickets: ['POUR-21'] })).text, /^refused/);
+  other.turn.begin({ ...origin, outsideAnswer: undefined, answered: { tickets: ['POUR-21'] } });
+  assert.match((await call(other, 'add_to_queue', { tickets: ['POUR-21'] })).text, /not added/);
   assert.equal((await call(other, 'dispatch', { project: 'overpour', ticket: 'POUR-21' })).text, `refused: ${EXTERNAL_UNAPPROVED_REASON}`);
   assert.match((await call(other, 'release_hold', { ticket: 'POUR-20' })).text, /not about this ticket/);
   other.turn.end();
@@ -1512,7 +1513,7 @@ test('BULLPEN-456: a Start now tap on one ticket never starts or queues another 
   // "Add to the queue" on a two-ticket question still starts neither.
   const queued = harness();
   queued.setTicketCreator('github-sync');
-  queued.turn.begin({ ...origin, outsideAnswer: 'Add to the queue', tappedTickets: ['POUR-21', 'POUR-22'] });
+  queued.turn.begin({ ...origin, outsideAnswer: 'Add to the queue', answered: { tickets: ['POUR-21', 'POUR-22'] } });
   await call(queued, 'add_to_queue', { tickets: ['POUR-21'] });
   assert.match((await call(queued, 'dispatch', { project: 'overpour', ticket: 'POUR-21' })).text, /^refused: Kevin tapped/);
   queued.turn.end();
@@ -1521,7 +1522,45 @@ test('BULLPEN-456: a Start now tap on one ticket never starts or queues another 
   const both = harness(PROTECTED_MANAGED);
   both.deps.ticketStarts = { status: async () => 'waiting' };
   both.setTicketProject('bench');
-  assert.equal((await dispatchBenchInTurn(both, { ...origin, tappedTickets: ['BENCH-1', 'BENCH-2'] })).text, `refused: ${KEVIN_START_REASON}`, 'a two-ticket question');
+  assert.equal((await dispatchBenchInTurn(both, { ...origin, answered: { tickets: ['BENCH-1', 'BENCH-2'] } })).text, `refused: ${KEVIN_START_REASON}`, 'a two-ticket question');
+});
+
+test('BULLPEN-456: an answered question allows only what the chosen answer says, on its own ticket', async () => {
+  type Answered = NonNullable<Extract<TurnOrigin, { kind: 'kevin_telegram' }>['answered']>;
+  const tools = ['dispatch', 'add_to_queue', 'release_hold', 'cancel', 'directive'] as const;
+  const cases: ReadonlyArray<readonly [string, boolean, Answered, ReadonlyArray<(typeof tools)[number]>]> = [
+    ['tap Start now', true, { tickets: ['POUR-21'], option: 'Start now' }, ['dispatch', 'add_to_queue', 'release_hold', 'directive']],
+    ['tap Add to the queue', true, { tickets: ['POUR-21'], option: 'Add to the queue' }, ['add_to_queue', 'directive']],
+    ['tap Not now', true, { tickets: ['POUR-21'], option: 'Not now' }, []],
+    ['tap another option', true, { tickets: ['POUR-21'], option: 'Use CSV' }, []],
+    ['tap Release the hold', true, { tickets: ['POUR-21'], option: 'Release the hold' }, ['release_hold']],
+    ['tap a closing option', true, { tickets: ['POUR-21'], option: 'Cancel it', closes: 'cancelled' }, ['cancel']],
+    ['typed yes against the recommendation', false, { tickets: ['POUR-21'] }, []],
+    ['typed yes, no stored question', false, { tickets: ['POUR-21'], unasked: true }, ['add_to_queue', 'release_hold', 'directive']],
+    ['another ticket', true, { tickets: ['POUR-20'], option: 'Start now' }, ['directive']],
+  ];
+  const args = {
+    dispatch: ['dispatch', { project: 'overpour', ticket: 'POUR-21' }],
+    add_to_queue: ['add_to_queue', { tickets: ['POUR-21'] }],
+    release_hold: ['release_hold', { ticket: 'POUR-21' }],
+    cancel: ['update_ticket', { id: 'POUR-21', version: 1, status: 'cancelled' }],
+    directive: ['create_directive', { kind: 'direct', text: 'Do it' }],
+  } as const;
+  const replyFor = async (origin: TurnOrigin, tool: (typeof tools)[number]): Promise<string> => {
+    const h = harness();
+    h.setTicketCreator('github-sync');
+    await call(h, 'hold_ticket', { ticket: 'POUR-21', reason: 'x' });
+    h.turn.begin(origin);
+    if (tool === 'dispatch') await call(h, 'release_hold', { ticket: 'POUR-21' });
+    const { text } = await call(h, args[tool][0], args[tool][1]);
+    h.turn.end();
+    return text;
+  };
+  const combined = cases.flatMap(([name, tapped, answered, allowed]) => tools.map((tool) => ({ name, tapped, answered, tool, expected: allowed.includes(tool) })));
+  for (const { name, tapped, answered, tool, expected } of combined) {
+    const text = await replyFor({ kind: 'kevin_telegram', messageId: 1, text: 'yes POUR-21', answered, ...(tapped ? { tapped: true } : {}) }, tool);
+    assert.equal(!text.includes('refused') && !text.includes('not added'), expected, `${name}: ${tool}: ${text}`);
+  }
 });
 
 test('update_ticket refuses edits to Workbench and kegclaude tickets', async () => {

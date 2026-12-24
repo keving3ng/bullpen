@@ -1,4 +1,7 @@
 import { buildBotTools } from './tools-bots.js';
+import type { TurnOrigin } from './turn-context.js';
+import { answerAllows, answeredOf } from './kevin-words.js';
+import { hasTapGrant } from '../usage/override-offers.js';
 import { buildPrototypeTools } from './tools-prototypes.js';
 import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
@@ -142,6 +145,15 @@ function directiveForLeon(directive: Directive): Directive {
   return { ...directive, text: fenceUntrusted('directive', directive.text) };
 }
 
+const ANSWER_NO_DIRECTIVE = 'Kevin answered a question without asking for new work: ask him to type what he wants done';
+
+/** BULLPEN-456: an answer to a stored question creates a directive only when it says to start or queue something. */
+function answerCreatesDirective(deps: LeonToolDeps, origin: TurnOrigin): boolean {
+  const answered = answeredOf(origin);
+  if (answered === undefined || answered.unasked === true) return true;
+  return answered.tickets.some((ticket) => answerAllows(origin, 'queue', ticket) || answerAllows(origin, 'start', ticket) || hasTapGrant(deps.db, ticket, new Date()));
+}
+
 /** Kind direct: active only when the turn's origin (never the tool input) is Kevin's Telegram message. */
 function createDirect(deps: LeonToolDeps, text: string): string | Promise<string> {
   const origin = deps.turn.current();
@@ -151,6 +163,10 @@ function createDirect(deps: LeonToolDeps, text: string): string | Promise<string
   }
   // BULLPEN-88: a transcript cannot give lasting authority; it is only proposed.
   if (origin.voice === true) return proposeStanding(deps, text);
+  if (!answerCreatesDirective(deps, origin)) {
+    appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', payload: { tool: 'create_directive', reason: ANSWER_NO_DIRECTIVE } });
+    return `refused: ${ANSWER_NO_DIRECTIVE}`;
+  }
   const source = { messageId: origin.messageId, text: origin.text };
   return JSON.stringify(recordDirectDirective(deps.db, deps.redactor, text, source));
 }

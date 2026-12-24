@@ -1,11 +1,23 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 
+/** BULLPEN-456: what Kevin's answer was about and said, resolved in code before it is recorded (kevin-answer.ts). */
+export interface AnsweredQuestion {
+  /** The tickets the answer is about. It counts for no other. */
+  tickets: readonly string[];
+  /** The option he chose; undefined when his words picked none. */
+  option?: string;
+  /** What the chosen option closes the ticket as. */
+  closes?: 'done' | 'cancelled';
+  /** A typed yes or no with no stored question behind it. */
+  unasked?: true;
+}
+
 /**
  * Who started the Leon turn that is running now. Tools that create authority (create_directive)
  * read the origin from here, never from their own input, so text Leon reads cannot claim to be Kevin.
  */
 export type TurnOrigin =
-  | { kind: 'kevin_telegram'; messageId: number; text: string; tapped?: boolean; /** BULLPEN-198: Kevin's tapped answer to a question that offered "Add to the queue", "Start now" and "Not now" (askOutsideAnswer). */ outsideAnswer?: string; /** BULLPEN-456: the tickets the tapped question was about; a tap counts for no other. */ tappedTickets?: readonly string[]; voice?: boolean; /** BULLPEN-149: the newest event id when the message was received (set by Leon's handle(), before it queues for a turn). */ receivedAfterEvent?: number }
+  | { kind: 'kevin_telegram'; messageId: number; text: string; tapped?: boolean; /** BULLPEN-198: Kevin's tapped answer to a question that offered "Add to the queue", "Start now" and "Not now" (askOutsideAnswer). */ outsideAnswer?: string; /** BULLPEN-456: set when the message is an answer (a tap, a yes or no, an option); it limits what the turn may do. */ answered?: AnsweredQuestion; voice?: boolean; /** BULLPEN-149: the newest event id when the message was received (set by Leon's handle(), before it queues for a turn). */ receivedAfterEvent?: number }
   | { kind: 'system' }
   | { kind: 'heartbeat' }
   | { kind: 'job'; jobId: number; directiveId: number | undefined };

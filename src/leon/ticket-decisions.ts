@@ -60,7 +60,7 @@ function firstWord(label: string): string {
   return label.trim().toLowerCase().replace(/^[^a-z']+/, '').split(/[^a-z']+/)[0] ?? '';
 }
 
-function isHoldOption(label: string): boolean {
+export function isHoldOption(label: string): boolean {
   return HOLD_FIRST_WORDS.includes(firstWord(label)) || HOLD_PHRASE_PATTERN.test(label);
 }
 
@@ -530,6 +530,11 @@ function isLastLeonWord(db: DatabaseSync, ask: TicketAsk): boolean {
     return db.prepare(`SELECT 1 AS hit FROM events WHERE ts > ? AND ${LATER_TURN_OR_ASK} LIMIT 1`).get(delivered) === undefined;
   }
   return db.prepare(`SELECT 1 AS hit FROM events WHERE id > ? AND ${LATER_TURN_OR_ASK} LIMIT 1`).get(ask.eventId) === undefined;
+}
+
+/** Open ticket questions that are still the last thing Leon said. */
+export function asksSinceKevinSpoke(db: DatabaseSync, now: Date): TicketAsk[] {
+  return openTicketAsks(db, now).filter((ask) => !isWithdrawn(db, ask) && isLastLeonWord(db, ask));
 }
 
 /**

@@ -7,7 +7,7 @@ import type { TicketHold } from '../store/holds.js';
 import { fenceUntrusted } from '../untrusted.js';
 import { defineTool, LEON_ACTOR, requireManagedTicket } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
-import { tapNames } from './kevin-words.js';
+import { answerAllows, answerNames } from './kevin-words.js';
 
 /**
  * Leon's hold tools (BULLPEN-37). hold_ticket and release_hold act only in a turn Kevin started
@@ -54,13 +54,21 @@ function refuseKevinsHold(deps: LeonToolDeps, tool: HoldTool, ticket: string): s
 export function refuseOutsideKevinTurn(deps: LeonToolDeps, tool: HoldTool, ticket: string): string | undefined {
   const origin = deps.turn.current();
   // BULLPEN-456: a tap on another ticket's question neither holds nor releases this one.
-  const reason = origin.kind !== 'kevin_telegram' ? HOLDS_NEED_KEVIN : tapNames(origin, ticket) ? undefined : OTHER_TICKET_TAP;
+  const reason = origin.kind !== 'kevin_telegram' ? HOLDS_NEED_KEVIN : answerNames(origin, ticket) ? undefined : OTHER_TICKET_TAP;
   if (reason === undefined) return undefined;
   appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', ticket, payload: { tool, reason } });
   return `refused: ${reason}`;
 }
 
 /** BULLPEN-88: releasing or changing a hold can let work start, so a transcript cannot do it. */
+/** BULLPEN-456: an answer releases or replaces a hold only when the chosen option says to release it. */
+function refuseUnsaidRelease(deps: LeonToolDeps, tool: HoldTool, ticket: string): string | undefined {
+  if (answerAllows(deps.turn.current(), 'release', ticket)) return undefined;
+  const reason = `Kevin's answer did not say to release it: ask him to type "release ${ticket}"`;
+  appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', ticket, payload: { tool, reason } });
+  return `refused: ${reason}`;
+}
+
 export function refuseVoice(deps: LeonToolDeps, tool: HoldTool, ticket: string): string | undefined {
   const origin = deps.turn.current();
   if (origin.kind !== 'kevin_telegram' || origin.voice !== true) return undefined;
@@ -85,7 +93,7 @@ export function buildHoldTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       const kevinsHold = refuseKevinsHold(deps, 'hold_ticket', ticket.id);
       if (kevinsHold !== undefined) return kevinsHold;
       // BULLPEN-88: replacing a hold with a short one would release it.
-      const voicedChange = activeHold(deps.db, ticket.id, new Date()) === undefined ? undefined : refuseVoice(deps, 'hold_ticket', ticket.id);
+      const voicedChange = activeHold(deps.db, ticket.id, new Date()) === undefined ? undefined : refuseVoice(deps, 'hold_ticket', ticket.id) ?? refuseUnsaidRelease(deps, 'hold_ticket', ticket.id);
       if (voicedChange !== undefined) return voicedChange;
       const now = new Date();
       const until = input.until === undefined ? undefined : resolveHoldUntil(input.until, now, deps.tz);
@@ -106,6 +114,8 @@ export function buildHoldTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       if (refusal !== undefined) return refusal;
       const kevinsHold = refuseKevinsHold(deps, 'release_hold', input.ticket);
       if (kevinsHold !== undefined) return kevinsHold;
+      const unsaid = refuseUnsaidRelease(deps, 'release_hold', input.ticket);
+      if (unsaid !== undefined) return unsaid;
       const released = liftHold(deps.db, deps.redactor, input.ticket, LEON_ACTOR, new Date());
       return released === undefined ? `no active hold on ${input.ticket}` : `released: ${input.ticket}`;
     },

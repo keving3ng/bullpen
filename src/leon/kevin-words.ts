@@ -1,5 +1,5 @@
-import { START_NOW_OPTION } from '../outside-answers.js';
-import type { TurnOrigin } from './turn-context.js';
+import { ADD_TO_QUEUE_OPTION, START_NOW_OPTION } from '../outside-answers.js';
+import type { AnsweredQuestion, TurnOrigin } from './turn-context.js';
 
 /**
  * BULLPEN-422: what Kevin's own words let code do, read in code, never from Leon's paraphrase.
@@ -47,16 +47,57 @@ export function isStartInstruction(text: string, ticket: string): boolean {
   return START_INSTRUCTION.test(plain(text.replace(TICKET_ID, ID_TOKEN)));
 }
 
-/** BULLPEN-456: false when this turn is a tap and the tapped question was not about `ticket`. */
-export function tapNames(origin: TurnOrigin, ticket: string): boolean {
-  if (origin.kind !== 'kevin_telegram' || origin.tapped !== true) return true;
-  return origin.tappedTickets?.includes(ticket.toUpperCase()) === true;
+/**
+ * BULLPEN-456: the answer this turn is limited to, or undefined when Kevin's message is not an answer. A tap with no
+ * resolved question allows nothing.
+ */
+export function answeredOf(origin: TurnOrigin): AnsweredQuestion | undefined {
+  if (origin.kind !== 'kevin_telegram') return undefined;
+  const answered = origin.answered ?? (origin.tapped === true ? { tickets: [] } : undefined);
+  if (answered === undefined) return undefined;
+  const option = answered.option ?? origin.outsideAnswer;
+  return option === undefined ? answered : { ...answered, option };
+}
+
+/** False when this turn answers a question that was not about `ticket`. */
+export function answerNames(origin: TurnOrigin, ticket: string): boolean {
+  const answered = answeredOf(origin);
+  return answered === undefined || answered.tickets.includes(ticket.toUpperCase());
+}
+
+export type KevinAction = 'start' | 'queue' | 'release' | 'cancel';
+
+const START_OPTION = /^(?:yes )?(?:start|run|dispatch)(?: (?:it|this))?(?: now)?$/;
+const RELEASE_OPTION = /^(?:yes )?(?:release|lift|unblock)(?: (?:it|this|the hold))?(?: now)?$/;
+
+const OPTION_ALLOWS: Record<KevinAction, (option: string, answered: AnsweredQuestion) => boolean> = {
+  start: (option) => START_OPTION.test(plain(option)),
+  queue: (option) => option === ADD_TO_QUEUE_OPTION || option === START_NOW_OPTION,
+  release: (option) => option === START_NOW_OPTION || RELEASE_OPTION.test(plain(option)),
+  cancel: (_option, answered) => answered.closes === 'cancelled',
+};
+
+/** BULLPEN-456: whether this turn's answer allows `action` on `ticket`. True when the message is not an answer. */
+export function answerAllows(origin: TurnOrigin, action: KevinAction, ticket: string): boolean {
+  const answered = answeredOf(origin);
+  if (answered === undefined) return true;
+  if (!answerNames(origin, ticket)) return false;
+  if (answered.unasked === true) return action === 'queue' || action === 'release';
+  return answered.option !== undefined && OPTION_ALLOWS[action](answered.option, answered);
 }
 
 /** BULLPEN-456: a tap can start `ticket` only when its question was about that ticket and no other. */
 export function tapStarts(origin: TurnOrigin, ticket: string): boolean {
   if (origin.kind !== 'kevin_telegram' || origin.tapped !== true) return true;
-  return tapNames(origin, ticket) && origin.tappedTickets?.length === 1;
+  return answerNames(origin, ticket) && answeredOf(origin)?.tickets.length === 1;
+}
+
+const BARE_ANSWER = /^(?:(?:yes|yep|yeah|ok|okay|sure|fine|no|nope)(?: |$))*(?:please )?(?:(?:i )?approved?(?: (?:it|this|that))?|go ahead(?: with (?:it|this|that))?|go for it|do (?:it|that)|proceed|carry on|ship it|lgtm|(?:looks|sounds) good|good to go|accept (?:it|this|that)(?: as (?:it )?is)?)?(?: please| thanks)?$/;
+
+/** BULLPEN-456: the message is only a yes or a no, ticket ids aside. Deliberately broader than what grants anything. */
+export function isBareAnswer(message: string): boolean {
+  const words = plain(message.replace(TICKET_ID, ' ')).replace(/^[: ]+|[: ?]+$/g, '');
+  return words !== '' && BARE_ANSWER.test(words);
 }
 
 /**
