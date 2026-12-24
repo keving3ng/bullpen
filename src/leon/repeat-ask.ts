@@ -120,7 +120,8 @@ export function answeredAsk(
 ): EarlierAnswer | undefined {
   const since = new Date(now.getTime() - ANSWER_STANDS_MS).toISOString();
   const rows = db
-    .prepare(`SELECT a.id, a.payload AS asked, d.ts, json_extract(d.payload, '$.result') AS result, json_extract(d.payload, '$.answer') AS answer
+    .prepare(`SELECT a.id, a.payload AS asked, d.ts, json_extract(d.payload, '$.result') AS result, json_extract(d.payload, '$.answer') AS answer,
+        json_extract(d.payload, '$.foldedFingerprint') AS folded
       FROM events d
       JOIN events a ON a.id = json_extract(d.payload, '$.askEventId') AND a.kind = 'ask'
       WHERE d.kind = 'ticket_decision' AND d.actor = ? AND d.ts >= ? AND upper(a.ticket) = ?
@@ -130,7 +131,9 @@ export function answeredAsk(
   if (latest === undefined) return undefined;
   const asked = parseAsked(latest['asked']);
   const answer = latest['answer'];
-  const stillSame = asked['fingerprint'] === current.fingerprint && asked['blockerReason'] === current.blockerReason;
+  // The ticket is the one asked about, or the one Bullpen wrote when it folded Kevin's answer into it (an exact match).
+  const sameText = asked['fingerprint'] === current.fingerprint || latest['folded'] === current.fingerprint;
+  const stillSame = sameText && asked['blockerReason'] === current.blockerReason;
   if (latest['result'] !== REUSED_RESULT || !stillSame) return undefined;
   if (typeof answer !== 'string' || answer.trim() === '' || !sameQuestion(asked, answer)) return undefined;
   return { askId: Number(latest['id']), answeredAt: String(latest['ts']), answer };

@@ -118,7 +118,7 @@ function rowOf(record: Record<string, unknown>): UsageRow {
   };
 }
 
-/** Columns a later report of the same key may fill while they are unknown; a known value is never changed (but see replaceInterrupted). */
+/** Columns a later report of the same key may fill while they are unknown; a known value is never changed. */
 const FILLABLE: ReadonlyArray<[column: string, value: (row: UsageRow) => string | number | null]> = [
   ['run_id', (row) => row.runId],
   ['attempt', (row) => row.attempt],
@@ -132,23 +132,8 @@ const FILLABLE: ReadonlyArray<[column: string, value: (row: UsageRow) => string 
   ['quality_flags', (row) => (row.flags.length === 0 ? null : JSON.stringify([...new Set(row.flags)].sort()))],
 ];
 
-/** The columns a measured report replaces on a row stored `interrupted` (BULLPEN-387); run, attempt and time stay. */
-const MEASURED_COLUMNS: ReadonlySet<string> = new Set(['model', 'input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens', 'estimated_cost_usd', 'model_usage', 'quality_flags']);
-
-/** A report from a real result line: every count measured and nothing flagged. */
-function isFullyMeasured(row: UsageRow): boolean {
-  const counts = [row.inputTokens, row.outputTokens, row.cacheReadTokens, row.cacheWriteTokens];
-  return row.flags.length === 0 && counts.every((count) => count !== null);
-}
-
-function isStoredInterrupted(db: DatabaseSync, key: string): boolean {
-  const flags = textOrNull(db.prepare('SELECT quality_flags FROM usage_rows WHERE key = ?').get(key)?.['quality_flags']);
-  return flags !== null && (JSON.parse(flags) as UsageFlag[]).includes('interrupted');
-}
-
 /**
- * Stores a new row, or fills an existing one's unknowns (and sends it again when anything was filled). A fully
- * measured report of a row stored `interrupted` replaces its counts first.
+ * Stores a new row, or fills an existing one's unknowns (and sends it again when anything was filled).
  */
 function storeRow(db: DatabaseSync, row: UsageRow): void {
   const values = FILLABLE.map(([, value]) => value(row));

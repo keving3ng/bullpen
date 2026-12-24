@@ -333,6 +333,8 @@ interface Applied {
   reason?: string;
   /** For 'ready': whether the decision was folded into the acceptance (false for protected projects). */
   folded?: boolean;
+  /** For a fold: the asked-ticket fingerprint of the ticket as Bullpen just wrote it, so a repeat ask can match it. */
+  foldedFingerprint?: string;
 }
 
 function recordDecision(deps: TicketDecisionDeps, answer: TicketAnswer, applied: Applied): void {
@@ -343,6 +345,7 @@ function recordDecision(deps: TicketDecisionDeps, answer: TicketAnswer, applied:
     payload: {
       askEventId: answer.ask.eventId, ticket: answer.ask.ticket, source: answer.source, question: answer.ask.question,
       answer: answer.answer, result: applied.result, reason: applied.reason ?? null,
+      foldedFingerprint: applied.foldedFingerprint ?? null,
     },
   });
 }
@@ -386,8 +389,9 @@ async function writeAnswer(deps: TicketDecisionDeps, answer: TicketAnswer): Prom
   // A first-version prototype ticket is also left as filed: its text is what Kevin's tap approved.
   const isPrototypeFiled = findPrototypeTicket(deps.db, state.ticket.id) !== undefined;
   const fold = !isPrototypeFiled && mayFoldIntoSpec(state, deps.projects);
-  const patch = fold
-    ? { status: READY_STATUS, blocker: null, acceptance: foldedAcceptance(state.ticket.acceptance, foldedDecision(answer.answer, deps.now())) }
+  const foldedText = fold ? foldedAcceptance(state.ticket.acceptance, foldedDecision(answer.answer, deps.now())) : undefined;
+  const patch = foldedText !== undefined
+    ? { status: READY_STATUS, blocker: null, acceptance: foldedText }
     : { status: READY_STATUS, blocker: null };
   await deps.workbench.updateTicket(state.ticket.id, state.ticket.version, patch);
   // BULLPEN-199: "Let runs there change code" on an unprotected docs project switches it to the code lifecycle.
@@ -405,7 +409,10 @@ async function writeAnswer(deps: TicketDecisionDeps, answer: TicketAnswer): Prom
     const message = error instanceof Error ? error.message : String(error);
     appendEvent(deps.db, deps.redactor, { actor: BULLPEN_ACTOR, kind: 'error', ticket: state.ticket.id, payload: { stage: 'ticket_answer_comment', message } });
   }
-  return { result: 'ready', folded: fold };
+  const foldedFingerprint = foldedText === undefined
+    ? undefined
+    : askedTicketText({ title: state.ticket.title, description: state.ticket.description, acceptance: foldedText });
+  return { result: 'ready', folded: fold, foldedFingerprint };
 }
 
 /**
