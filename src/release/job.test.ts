@@ -58,6 +58,8 @@ interface FakeTicket {
 }
 
 interface Setup {
+  /** HTTP statuses the next live-release records fail with, in order. */
+  recordFailures?: number[];
   /** BULLPEN-452: the reviewer's verdict the self-deploy recorded. */
   review?: { clean: boolean; reason?: string };
   retryInFlight?: (releaseId: string) => boolean;
@@ -149,6 +151,7 @@ function setup(options: Setup = {}) {
   const tickets: Record<string, FakeTicket> = { ...(options.tickets ?? ALL_WAITING) };
   const runs: Array<Parameters<ReleaseJobDeps['run']>[0]> = [];
   const updates: Array<{ id: string; patch: Record<string, unknown> }> = [];
+  const records: Array<Parameters<ReleaseJobDeps['recordLiveRelease']>[0]> = [];
   const filed: Array<Parameters<ReleaseJobDeps['workbench']['createTicket']>[0]> = [];
   const failures = { ...options.updateFailures };
   const pacerAsks: Array<{ skipWeeklyPace?: boolean; skipConcurrency?: boolean }> = [];
@@ -247,6 +250,11 @@ function setup(options: Setup = {}) {
       },
     },
     workbenchProject: 'bullpen',
+    recordLiveRelease: async (record) => {
+      records.push(record);
+      const failure = options.recordFailures?.shift();
+      if (failure !== undefined) throw new WorkbenchError('no', failure);
+    },
     autonomyAllowed: async () => (autonomy.length > 1 ? autonomy.shift() : autonomy[0]) ?? true,
     isTrustedAnchor: async (candidate) => candidate.createdBy === 'human',
     commitsSince: async () => (options.subjects ?? SUBJECTS).map((subject, index) => ({ sha: shaOf(index), subject })),
@@ -281,7 +289,7 @@ function setup(options: Setup = {}) {
     }
   };
   const stages = (): unknown[] => listEvents(db, 0, 500).map((event) => event.payload['stage']);
-  return { db, deps, job, clock, runs, candidates, joins, updates, filed, pacerAsks, minted, revoked, sent, notices, steps, edits, beats, stages, setAccepted: (value: boolean) => { accepted = value; } };
+  return { db, deps, job, clock, runs, candidates, joins, updates, records, filed, pacerAsks, minted, revoked, sent, notices, steps, edits, beats, stages, setAccepted: (value: boolean) => { accepted = value; } };
 }
 
 const FULL_DAY = Array.from({ length: 20 }, (_, index) => row('failed', START.getTime() - DAY_MS + 60_000 * (index + 1)));
@@ -592,6 +600,22 @@ test('BULLPEN-163: a live release closes only trusted tickets blocked on the rel
     const untrusted = name.includes('untrusted');
     assert.equal(h.sent.length, untrusted ? 1 : 0, name);
     if (untrusted) assert.match(h.sent[0] ?? '', /carries BULLPEN-127, which a trusted creator did not file/);
+  }
+});
+
+test('BULLPEN-201: a live release tells Workbench the commits it carries; a passing failure is retried, a refusal is told once', async () => {
+  const cases: Array<[string, number[], number, number]> = [
+    ['recorded', [], 1, 0],
+    ['Workbench down once', [503], 2, 0],
+    ['Workbench refuses this token', [403], 1, 1],
+  ];
+  for (const [name, recordFailures, tries, told] of cases) {
+    const h = setup({ recordFailures });
+    await h.beats(6);
+    assert.equal(h.records.length, tries, name);
+    assert.deepEqual(h.records[0], { projectId: 'bullpen', commitSha: HEAD, releaseId: RELEASE_ID, covers: [HEAD, ...SUBJECTS.map((_, index) => shaOf(index))] }, name);
+    assert.equal(h.sent.length, told, name);
+    assert.equal(h.stages().filter((stage) => stage === 'release_live').length, 1, name);
   }
 });
 

@@ -25,6 +25,8 @@ export interface ReleaseRow {
   closable: string[];
   /** Shipped tickets that fail the trust rule; with any, the anchor is one of them, so Keg asks Kevin's tap. */
   untrusted: string[];
+  /** BULLPEN-201: the main commits this release ships; empty for a row that predates the column. */
+  commits: string[];
   /** How many times closing the shipped tickets has been tried (a failed close is retried on later beats). */
   closeAttempts: number;
   state: OpenReleaseState | EndedReleaseState;
@@ -46,6 +48,7 @@ export interface NewRelease {
   anchor: string;
   closable: readonly string[];
   untrusted: readonly string[];
+  commits?: readonly string[];
 }
 
 function optionalText(value: unknown): string | undefined {
@@ -82,6 +85,7 @@ function rowOf(raw: Record<string, unknown>): ReleaseRow {
     anchor: String(raw['anchor']),
     closable: idList(raw['closable']),
     untrusted: idList(raw['untrusted']),
+    commits: idList(raw['shipped_commits'] ?? '[]'),
     closeAttempts: Number(raw['close_attempts'] ?? 0),
     state: String(raw['state']) as ReleaseRow['state'],
     selfDeployId: optionalText(raw['self_deploy_id']),
@@ -100,7 +104,7 @@ export function openRelease(db: DatabaseSync): ReleaseRow | undefined {
 
 export function insertRelease(db: DatabaseSync, release: NewRelease): void {
   db.prepare(
-    "INSERT INTO self_releases (id, started_at, head, tickets, anchor, closable, untrusted, state) VALUES (?, ?, ?, ?, ?, ?, ?, 'preparing')",
+    "INSERT INTO self_releases (id, started_at, head, tickets, anchor, closable, untrusted, shipped_commits, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'preparing')",
   ).run(
     release.id,
     release.startedAt,
@@ -109,6 +113,7 @@ export function insertRelease(db: DatabaseSync, release: NewRelease): void {
     release.anchor,
     JSON.stringify(release.closable),
     JSON.stringify(release.untrusted),
+    JSON.stringify(release.commits ?? []),
   );
 }
 

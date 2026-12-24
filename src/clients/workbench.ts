@@ -516,6 +516,15 @@ export function createWorkbenchAuditWriter(opts: WorkbenchClientOptions): Workbe
   };
 }
 
+/** BULLPEN-201: records that these project commits are live (POST /api/live-releases; listed release writers only). */
+export function createWorkbenchLiveRecorder(opts: WorkbenchClientOptions): LiveReleaseRecorder {
+  return async ({ projectId, commitSha, releaseId, covers }) => {
+    await workbenchRequest(opts, 'POST', '/api/live-releases', { project_id: projectId, commit_sha: commitSha, release_id: releaseId, covers });
+  };
+}
+
+export type LiveReleaseRecorder = (record: { projectId: string; commitSha: string; releaseId: string; covers: readonly string[] }) => Promise<void>;
+
 /** BULLPEN-222: one finished Bullpen run, as Workbench's POST /api/agent-runs records it. */
 export interface AgentRunReport {
   runKey: string;

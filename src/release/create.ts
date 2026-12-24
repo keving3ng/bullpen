@@ -40,6 +40,7 @@ export interface ReleaseJobOptions {
   /** Directive #0 active and the Workbench project active (app.ts). */
   autonomyAllowed: ReleaseJobDeps['autonomyAllowed'];
   notify: (notice: Notice) => Promise<unknown>;
+  recordLiveRelease: ReleaseJobDeps['recordLiveRelease'];
 }
 
 /** Whether Bullpen's own Workbench project is active (BENCH-124: a paused or archived project is not deployed). */
@@ -104,6 +105,7 @@ export function createReleaseJob(options: ReleaseJobOptions): ReleaseJob | undef
     supervisor: options.supervisor,
     keg: createReleaseKeg(options),
     workbench: options.workbench,
+    recordLiveRelease: options.recordLiveRelease,
     workbenchProject: project.workbenchProject,
     autonomyAllowed: options.autonomyAllowed,
     isTrustedAnchor: async (ticket) => ticket.projectId === project.workbenchProject && (await options.isTrustedAnchor(ticket)),

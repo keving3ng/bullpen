@@ -27,7 +27,7 @@ import { createKegClient, createKegMinterClient, createKegRequester } from './cl
 import { createKegTicketStartsClient } from './clients/keg-ticket-starts.js';
 import { createGitHubPullOpener, createGitHubPullReader, githubDeploymentProblem, githubUiSmokeProof, repoSlugOf } from './clients/github-pulls.js';
 import { recordingOwnVersions } from './store/ticket-versions.js';
-import { createWorkbenchAskClient, createWorkbenchQuestionClient, createWorkbenchAuditWriter, createWorkbenchAuthInfoReader, createWorkbenchClient, createWorkbenchHistoryReader, createWorkbenchRunReporter, createWorkbenchUsageRowPoster, WorkbenchError } from './clients/workbench.js';
+import { createWorkbenchAskClient, createWorkbenchQuestionClient, createWorkbenchAuditWriter, createWorkbenchLiveRecorder, createWorkbenchAuthInfoReader, createWorkbenchClient, createWorkbenchHistoryReader, createWorkbenchRunReporter, createWorkbenchUsageRowPoster, WorkbenchError } from './clients/workbench.js';
 import { createAuthCutoverSource, sqliteAuthCutoverStore } from './creator-auth.js';
 import { loadWorkbenchToken } from './workbench-token.js';
 import { HistorySource } from './history/source.js';
@@ -783,7 +783,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     db, redactor, config, supervisor, kegMinter, minterAgent: KEG_MINTER_AGENT,
     autonomyAllowed: async () => getDirective(db, DIRECTIVE_ZERO)?.active === true && (await releaseProjectActive(leonWorkbench, config.projects)),
     isTrustedAnchor: async (ticket) => refuseUntrustedSelfTicket(ticket, SELF_PROJECT, config.projects, config.selfTrustedCreators, await authCutover()) === undefined, readMinterToken, fetch: deps.fetch,
-    trustedGit: createGitRunner(), workbench: workbenchFor(RELEASE_AGENT), notify: (notice) => notifier.notify(notice),
+    trustedGit: createGitRunner(), workbench: workbenchFor(RELEASE_AGENT), recordLiveRelease: createWorkbenchLiveRecorder({ baseUrl: config.workbenchUrl, agent: RELEASE_AGENT, fetch: deps.fetch, token: workbenchToken }), notify: (notice) => notifier.notify(notice),
   });
   late.releaseJob = releaseJob;
   // One instance: heartbeat, overnight kickoff and the run-end hook serialise on it.

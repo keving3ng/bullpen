@@ -24,7 +24,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { sleepUnlessAborted } from '../async.js';
 import type { KegSelfDeployRow } from '../clients/keg-self-deploys.js';
 import { WorkbenchError } from '../clients/workbench.js';
-import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
+import type { LiveReleaseRecorder, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import { noticeRecorded } from '../coordinator/awaiting-deploy.js';
 import { envSafe, MAX_TICKET_TITLE_ENV_CHARS } from '../coordinator/env.js';
 import type { ClaudeAuth } from '../coordinator/env.js';
@@ -55,6 +55,7 @@ import { recordSelfDeploys } from './approval-rate.js';
 import type { MainCommit } from './history.js';
 import { chooseAnchor, decidedByKeg, KEG_VERDICT_STATES, kegReadiness, releaseTickets, releaseTitle, revertedTickets } from './plan.js';
 import { unknownTicketNotice } from './unknown-notice.js';
+import { recordLive } from './live-record.js';
 import { countCloseAttempt, deferredTriesOf, endRelease, finalReleaseOf, latestReleaseSince, insertRelease, markSubmitted, newestRefusedId, openRelease, blamedFor, liveCandidateOf, recordCandidate, recordHeld, recordFinal, recordFindings, refusedReleases, retryAfter, setCredentialId } from './store.js';
 import type { CandidateRecord, EndedReleaseState, ReleaseRow, StoredFinding } from './store.js';
 import { releasePaths } from './workspace.js';
@@ -232,6 +233,8 @@ export interface ReleaseJobDeps {
   workbench: Pick<WorkbenchClient, 'getTicket' | 'getTicketState' | 'updateTicket' | 'createTicket'>;
   /** Bullpen's own Workbench project id, where a minor finding is filed as a ticket (BULLPEN-208). */
   workbenchProject: string;
+  /** BULLPEN-201: records a live release's commits, as the release writer Workbench lists. */
+  recordLiveRelease: LiveReleaseRecorder;
   /**
    * Whether Kevin lets Bullpen start work on its own now: directive #0 active (`/revoke 0` pauses it) and the bullpen
    * Workbench project active (not paused or archived). False: no release starts; one already open is still followed.
@@ -905,7 +908,7 @@ export class ReleaseJob {
     return true;
   }
 
-  private newRelease(plan: Plan): { id: string; startedAt: string; head: string; tickets: string[]; anchor: string; closable: string[]; untrusted: string[] } {
+  private newRelease(plan: Plan): { id: string; startedAt: string; head: string; tickets: string[]; anchor: string; closable: string[]; untrusted: string[]; commits: string[] } {
     return {
       id: randomBytes(RELEASE_ID_BYTES).toString('hex'),
       startedAt: this.deps.now().toISOString(),
@@ -914,6 +917,7 @@ export class ReleaseJob {
       anchor: plan.anchor,
       closable: plan.closable,
       untrusted: plan.untrusted,
+      commits: plan.commits.map((commit) => commit.sha),
     };
   }
 
@@ -1373,16 +1377,29 @@ export class ReleaseJob {
       { workbench: deps.workbench, isTrusted: deps.isTrustedAnchor, redact: (text) => deps.redactor.redact(text) },
       release,
     );
+    const recorded = await recordLive(deps.recordLiveRelease, { projectId: deps.workbenchProject, releaseId, commit: row.head, shipped: row.commits });
     countCloseAttempt(deps.db, row.id);
     // BULLPEN-163 (review): a failed close is tried again on later beats (the row stays open) before it is reported.
-    if (outcome.failed.length > 0 && row.closeAttempts + 1 < MAX_CLOSE_ATTEMPTS) {
-      this.event('error', { stage: 'release_close_retry', release: row.id, failed: outcome.failed });
+    if ((outcome.failed.length > 0 || recorded.state === 'retry') && row.closeAttempts + 1 < MAX_CLOSE_ATTEMPTS) {
+      this.event('error', { stage: 'release_close_retry', release: row.id, failed: outcome.failed, record: recorded });
       return;
     }
     await this.reportLeftOpen(row, selfDeployId, outcome);
+    if (recorded.state !== 'recorded') await this.reportUnrecorded(row, recorded.message);
     await this.reportLive(row, selfDeployId);
     endRelease(deps.db, row.id, { state: 'succeeded', reason: `release ${releaseId}`, at: deps.now().toISOString() });
     this.event('deploy', { stage: 'release_live', release: row.id, selfDeployId, releaseId, ...outcome });
+  }
+
+  /** BULLPEN-201: told once, not per release: the same refusal would otherwise repeat with every one. */
+  private async reportUnrecorded(row: ReleaseRow, message: string): Promise<void> {
+    this.event('error', { stage: 'release_record_failed', release: row.id, message });
+    await this.noticeOnce({
+      kind: 'job_report',
+      message: 'release.unrecorded',
+      ref: 'release:live-record',
+      text: `Bullpen's update is live, but Workbench would not record it (${oneLine(message, FINDING_LINE_CHARS)}), so tickets waiting on that commit stay blocked until someone records it.`,
+    });
   }
 
   /** BULLPEN-208: Kevin's "it's live" notice, in the same plain sentences Keg showed him before; none without notes. */

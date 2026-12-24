@@ -651,6 +651,8 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   // BULLPEN-208: the release's plain notes (JSON {changes, together}) as sent to Keg, for the approval and live notices.
   { table: 'self_releases', column: 'notes', definition: 'TEXT' },
   { table: 'self_releases', column: 'reviewed_files', definition: 'TEXT' },
+  // BULLPEN-201: the main commits a release ships (JSON list), recorded in Workbench once it is live.
+  { table: 'self_releases', column: 'shipped_commits', definition: 'TEXT' },
   // BULLPEN-452: the release reviewer's verdict and reason (JSON {clean, reason}), for the approval notice.
   { table: 'self_releases', column: 'review', definition: 'TEXT' },
   // BULLPEN-236: the blocking findings of a release the reviewer refused (JSON list of severity, ticket, text).

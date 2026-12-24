@@ -400,6 +400,11 @@ Other projects get neither the file nor the variable.
    `reviewer blocked tickets: BULLPEN-x, ...` before exiting 5, and the release job holds only those (see "Holding one
    change" below). The reviewer may also mark a correct change `needs_kevin` with a reason (see "Kevin's approval").
 
+   Once a release is live the job records its commits in Workbench (`POST /api/live-releases`, as `bullpen-release`),
+   which releases `commit_live` waits and closes `finished_live` ones (BULLPEN-201). Workbench accepts that only from a
+   token issued for exactly `bullpen-release`. If it refuses, Bullpen says so once (`release.unrecorded`) and the
+   release still ends; record the commits by hand until the token is fixed.
+
    With `BULLPEN_SELF_DEPLOY_OBJECTED=on` (BULLPEN-142, default off; it stays off after BULLPEN-163 because it lets a
    change the reviewer blocked reach Keg, loosening a gate, and only Kevin should turn it on), a reviewer block with no `critical`
    finding is still submitted to Keg, as `reviewer_verdict: "objected"` with the findings in
