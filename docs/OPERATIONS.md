@@ -229,8 +229,8 @@ Name the infra entry `infra`, not `jonas-config`: `jonas-config` is the coordina
   "Starting protected tickets");
 - Tess's triage may still move their tickets, but never writes acceptance criteria or dependencies into them, because model text
   would reach a coordinator under the creator's trust. It may still set `work_type` and `complexity` (BULLPEN-244):
-  both are bounded values (a fixed list, an integer 1-10), set only when the ticket has none, and nothing on the
-  trusted path reads them. The coordinator prompt never carries either, the model is Opus on a protected project
+  both are bounded values (a fixed list, an integer 1-10), set only when the ticket has none (a work type also over
+  Workbench's default `planned`, BULLPEN-282), and nothing on the trusted path reads them. The coordinator prompt never carries either, the model is Opus on a protected project
   whatever the ticket says, and complexity reaches only the `model_choice` event as a number and the triage wait (a
   ticket with acceptance and a score skips it, but a score from Tess means she already triaged it, and the ticket still
   waits for Kevin's approval to start); work type only drops research and proposals from the shipped list. A change that lets either steer dispatch, the model or the prompt
@@ -1740,7 +1740,8 @@ to Ready, or blocks it with a question for Kevin when that would mean guessing. 
   - `blocked`: only for a real question only Kevin can answer that changes what gets built. Status
     `blocked`, blocker `{cause: user_input, reason: <question>, resolution: {owner: user, action: "Answer the triage question", user_action: <question>}}`.
   - Ready and blocked tickets may also get: acceptance criteria (only when the ticket has none; they
-    start with the line `Added by triage (Tess):`), `work_type` (only when missing) and dependencies
+    start with the line `Added by triage (Tess):`), `work_type` (when missing; BULLPEN-282: also
+    `experimental` or `research` over Workbench's default `planned`, on a ticket without external provenance) and dependencies
     (only open, non-external tickets of the same project; the ticket's existing dependencies are kept).
   - **Complexity (BULLPEN-233):** Tess scores every ready or blocked ticket 1-10 with the anchored rubric in
     `docs/complexity-rubric.md` (prompt text `COMPLEXITY_RUBRIC` in `src/triage/complexity.ts`). Bullpen writes it
@@ -1751,7 +1752,11 @@ to Ready, or blocks it with a question for Kevin when that would mean guessing. 
     characters).
   - **Priority is never changed.** Workbench gives every ticket a priority (P2 when filed without one),
     so there is never an unset priority to fill. Kevin steers through priorities alone. `work_type` is
-    likewise always set by Workbench (`planned` by default), so in practice triage leaves it alone.
+    always set by Workbench (`planned` by default). BULLPEN-282 (Kevin's decisions DOC-C512F0F6DDB7 and
+    DOC-97E90CDF5245): Tess classifies by the ticket's own intent, so her `experimental` or `research` replaces that
+    default on a ticket whose content is Kevin's; a work type a person chose (anything but `planned`) is never
+    replaced, her `proposal` never replaces `planned` (an idea is decided by the ticket's own signals, BULLPEN-230),
+    and no work type changes a start gate.
   - `model_selection` is accepted in the decision but not acted on yet (the coordinator reads the ticket's own
     Workbench `model_selection.implementation_model`; see "Coordinator model").
 - **Provenance rule (code, not the model):** a ticket whose content came from outside Kevin never
