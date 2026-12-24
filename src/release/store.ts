@@ -5,6 +5,8 @@
  */
 import type { DatabaseSync } from 'node:sqlite';
 import type { ReleaseNotes } from '../selfdeploy/plain-notes.js';
+import { ReleaseReviewSchema } from '../selfdeploy/review-record.js';
+import type { ReleaseReview } from '../selfdeploy/review-record.js';
 
 /** `preparing`: workspace, tests and reviewer, before Keg answered. `submitted`: Keg accepted it (self_deploy_id set). */
 export type OpenReleaseState = 'preparing' | 'submitted';
@@ -32,6 +34,8 @@ export interface ReleaseRow {
   notes: ReleaseNotes | undefined;
   /** BULLPEN-209: the files the reviewer read whole, once Keg accepted the release; undefined before or when not recorded. */
   reviewedFiles: string[] | undefined;
+  /** BULLPEN-452: the reviewer's verdict on this release; undefined when none was recorded. */
+  review: ReleaseReview | undefined;
 }
 
 export interface NewRelease {
@@ -62,6 +66,13 @@ function notesOf(raw: unknown): ReleaseNotes | undefined {
   return { changes: changes.map(String), ...(typeof together === 'string' ? { together } : {}) };
 }
 
+function reviewOf(raw: unknown): ReleaseReview | undefined {
+  if (typeof raw !== 'string' || raw === '') return undefined;
+  const parsed = ReleaseReviewSchema.safeParse(JSON.parse(raw));
+  if (!parsed.success) return undefined;
+  return parsed.data.reason === undefined ? { clean: parsed.data.clean } : { clean: parsed.data.clean, reason: parsed.data.reason };
+}
+
 function rowOf(raw: Record<string, unknown>): ReleaseRow {
   return {
     id: String(raw['id']),
@@ -76,6 +87,7 @@ function rowOf(raw: Record<string, unknown>): ReleaseRow {
     selfDeployId: optionalText(raw['self_deploy_id']),
     credentialId: optionalText(raw['credential_id']),
     notes: notesOf(raw['notes']),
+    review: reviewOf(raw['review']),
     reviewedFiles: raw['reviewed_files'] === null || raw['reviewed_files'] === undefined ? undefined : idList(raw['reviewed_files']),
   };
 }
@@ -126,11 +138,12 @@ export function setCredentialId(db: DatabaseSync, id: string, credentialId: stri
   db.prepare('UPDATE self_releases SET credential_id = ? WHERE id = ?').run(credentialId, id);
 }
 
-export function markSubmitted(db: DatabaseSync, id: string, selfDeployId: string, notes?: ReleaseNotes, reviewedFiles?: readonly string[]): void {
-  db.prepare("UPDATE self_releases SET state = 'submitted', self_deploy_id = ?, notes = ?, reviewed_files = ? WHERE id = ?").run(
+export function markSubmitted(db: DatabaseSync, id: string, selfDeployId: string, notes?: ReleaseNotes, reviewedFiles?: readonly string[], review?: ReleaseReview): void {
+  db.prepare("UPDATE self_releases SET state = 'submitted', self_deploy_id = ?, notes = ?, reviewed_files = ?, review = ? WHERE id = ?").run(
     selfDeployId,
     notes === undefined ? null : JSON.stringify(notes),
     reviewedFiles === undefined ? null : JSON.stringify(reviewedFiles),
+    review === undefined ? null : JSON.stringify(review),
     id,
   );
 }

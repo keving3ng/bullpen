@@ -67,15 +67,17 @@ export interface ParkNoticeInput extends TicketAbout {
 /**
  * Example (illustrative):
  * Bullpen update ready: “Run small tickets in quiet hours”
- * I recommend checking it in @KegStampBot first: a run made it and Bullpen has not checked it. [Full list](https://t.me/KegStampBot)
+ * I recommend waiting: no review verdict was recorded for it. [Full list](https://t.me/KegStampBot)
  */
 export function parkNotice(input: ParkNoticeInput): Notice {
   const title = titleOf(input);
   // Only the Workbench title is shown: the run asks for its own approval, so its words are not repeated here.
   const text = releaseApproval({
-    change: title === '' ? 'a change whose title could not be read' : `“${title}”`,
-    recommendation: `checking it in ${KEG_STAMP_BOT} first: a run made it and Bullpen has not checked it.`,
+    change: title === '' ? 'a change whose title could not be read' : title,
+    changeIsTitle: title !== '',
+    recommendation: 'waiting: no review verdict was recorded for it.',
     fullList: KEG_STAMP_BOT_URL,
+        approveIn: KEG_STAMP_BOT,
   });
   return { kind: 'approval_request', text, ref: parkNoticeRef(input.selfDeployId), tickets: [{ id: input.ticket, title: titleOf(input) }] };
 }

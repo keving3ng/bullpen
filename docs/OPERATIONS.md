@@ -449,11 +449,8 @@ Other projects get neither the file nor the variable.
      a failed block keeps renewing the claim and is retried), the in-progress clock is cleared,
      and the row waits up to 7 days, then is blocked "self-deploy approval not given in 7 days".
      The morning brief lists each parked self-deploy. Right after the park Bullpen also sends one
-     `approval_request` notice (ref `selfdeploy:<id>`): the Workbench title (which the run cannot edit), then what the
-     change is and why in the run's own words, quoted on their own line and labelled "not checked" (see "Ticket
-     notices" under Messaging), the diff size (from
-     `git diff --shortstat` of the range the reviewer saw, recorded by `npm run self-deploy` in the
-     coordinator-written record, so it is labelled "not verified") and a link to @KegStampBot. When
+     `approval_request` notice (ref `selfdeploy:<id>`): the Workbench title (which the run cannot edit), a
+     recommendation to wait (no review verdict is recorded for it) and a link to @KegStampBot. The run's own words are not repeated. When
      that parked self-deploy resolves (succeeded, rejected, rolled back, superseded, given up or failed) one short
      `job_report` note follows (ref `selfdeploy:<id>:resolved`). Each ref is sent once ever
      (BULLPEN-56; checked against the `notices` table by kind and ref). After Kevin's tap the ticket is finished when
@@ -1277,11 +1274,11 @@ the Telegram client.
   accepted it may still arrive twice: Telegram has no idempotency key.
 - **Stale messages are edited in place (BULLPEN-100):** the notifier keeps the Telegram `message_id` of every notice
   sent as one bubble (`notices.message_id`). An unanswered ticket question (ask_kevin with a ticket, or the brief's
-  "Decision waiting", ref `ask:<id>`) is checked every 5 minutes (`stale-asks.ts`, one Workbench read per open
+  one question per message, ref `ask:<id>`) is checked every 5 minutes (`stale-asks.ts`, one Workbench read per open
   question): once its ticket is no longer blocked, is blocked on something else, or was asked again, a status line
   (`Status: done`, `Status: replaced by a newer question`, ...) is added under the question and its buttons are
   removed (`editMessageText`). A self-deploy approval notice gets `Bullpen update: <how it ended>.` in place of its
-  "needs your OK" lead and keg-stamper step when the self-deploy resolves (the resolution line is still sent).
+  "update ready" lead and recommendation when the self-deploy resolves (the resolution line is still sent).
   Never edited: a message Kevin tapped a button on (`notices.settled = 'answered'`), an answered ticket question, a
   message sent 48 h ago or earlier (Telegram refuses; nothing is sent), and a notice sent in several bubbles. Each
   message is edited at most once (`settled = 'edited'`); a failed edit is logged (`error`, stage `notice_edit`) and
@@ -1296,9 +1293,9 @@ the Telegram client.
   one line without quotes, links, @handles or ticket codes of Bullpen's projects). Self-deploy notices and
   recent_runs use a summary only for the run that wrote it. Templates never call a model; with no summary they quote the
   Workbench title. Examples (illustrative):
-  - `Bullpen update ready, needs your OK.` / `Ticket title (from Workbench, as written there): “…”` / `What the run says it does (its own words, not checked): “Small
-    tickets now wait for a quiet hour to run, to stretch the weekly usage budget”` / `Size the run reported (not
-    verified): 3 files, +120 -14 lines.` / `Check the change in @KegStampBot and approve or reject it there: …`
+  - `Bullpen update ready: the ticket titled “…”` / `I recommend waiting: no review verdict was recorded for it. Full list
+    and approve in @KegStampBot: …`. A release-job approval has a middle line, `Why it needs you: …` (the reviewer's reason),
+    and recommends approving only when the recorded verdict on that release is clean.
   - `Live now: Small tickets now wait for a quiet hour to run, to stretch the weekly usage budget. Nothing for
     you to do.`
   - `Rolled back: … It failed its health check after going live, so Keg put the previous version back. Nothing

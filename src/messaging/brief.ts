@@ -41,6 +41,7 @@ import { STALE_WAIT_DAYS } from '../stale-waits.js';
 import { flowLines } from '../history/flow.js';
 import type { Flow } from '../history/flow.js';
 import type { StaleWaitGroup } from '../stale-waits.js';
+import { isWithdrawnButton } from './withdrawn-buttons.js';
 
 /**
  * BULLPEN-169: what Kevin gets each morning and Sunday is the big picture only: a few plain sentences on what
@@ -331,6 +332,12 @@ function kevinBlockedLine(group: BlockedGroup, titleOf: TitleOf): string {
   return bullet(`${group.project}: ${names.length} tickets are ${group.blocker.phrase}: ${namedList(names, 0, names.length)}.`);
 }
 
+/** The first blocked ticket of a group, by its title; never by its code. */
+function blockedName(group: BlockedGroup, titleOf: TitleOf): string {
+  if (group.tickets.length > 1) return `your input on ${group.tickets.length} ${group.project} tickets`;
+  return `your input on ${actionName(group.tickets[0] ?? '', titleOf)}`;
+}
+
 function missingTokenLine(services: string[]): string | undefined {
   if (services.length === 0) return undefined;
   const named = namedList(services.map((service) => flatten(service, MAX_REASON_LENGTH)), 0, services.length);
@@ -347,10 +354,13 @@ function countNeed(count: number, one: string, many: (n: number) => string): Nee
 interface Need {
   line: string;
   items: number;
+  /** What the short brief calls it ("a deploy to approve"); undefined for questions, which it only counts. */
+  name?: string;
 }
 
-function need(line: string | undefined, items = 1): Need | undefined {
-  return line === undefined ? undefined : { line, items };
+function need(line: string | undefined, items = 1, name?: string): Need | undefined {
+  if (line === undefined) return undefined;
+  return name === undefined ? { line, items } : { line, items, name };
 }
 
 function needs(list: Array<Need | undefined>): Need[] {
@@ -590,8 +600,9 @@ export function standingKevinBlocks(db: DatabaseSync, now: Date): string[] {
  */
 function ticketNeeds(standing: WindowStats, parked: readonly ParkedSelfDeploy[], resolved: ReadonlySet<string> | undefined, now: Date, titleOf: TitleOf): Need[] {
   const skip = new Set([...parkedTickets(parked), ...(resolved ?? [])]);
-  const blocked = groupBlocked(standing, true, skip).map((group) => need(kevinBlockedLine(group, titleOf), group.tickets.length));
-  return needs([need(parkedLine(parked, now, titleOf), parked.length), ...blocked]);
+  const blocked = groupBlocked(standing, true, skip).map((group) => need(kevinBlockedLine(group, titleOf), group.tickets.length, blockedName(group, titleOf)));
+  const deploys = parked.length === 1 ? 'a deploy to approve' : `${parked.length} deploys to approve`;
+  return needs([need(parkedLine(parked, now, titleOf), parked.length, deploys), ...blocked]);
 }
 
 // ---- the brief ---------------------------------------------------------------------------------
@@ -615,7 +626,7 @@ function briefBase(input: BriefInput): ReportBase {
     decisionNeed(decisionCountsOf(input)),
     countNeed(tess, 'Answer Tess\'s question about a new ticket; it is sent below.', (n) => `Answer Tess's ${n} questions about new tickets; they are sent below.`),
     countNeed(input.openQuestions, 'Leon is waiting for your reply to a question.', (n) => `Leon is waiting for your replies to ${n} questions.`),
-    need(missingTokenLine(input.missingKegTokens)),
+    need(missingTokenLine(input.missingKegTokens), 1, `a Keg token for ${namedList(input.missingKegTokens.map((service) => flatten(service, MAX_REASON_LENGTH)), 0, input.missingKegTokens.length)}`),
   ]);
   return { stats, titleOf, parked, wanted };
 }
@@ -797,13 +808,16 @@ export function buildBrief(input: BriefInput): string {
     usageTight ? 'usage near its limit' : undefined,
   ]);
   const { count, projects } = finishedCount(base.stats);
-  const waiting = base.wanted.reduce((sum, item) => sum + item.items, 0);
+  const actions = base.wanted.filter((item) => item.name !== undefined);
+  const questions = base.wanted.filter((item) => item.name === undefined).reduce((sum, item) => sum + item.items, 0);
   const asked = blockedQuestionsSince(input.db, input.since, input.now).length + decisionCountsOf(input).places.length;
   return dailyBrief({
     finished: count === 0 ? 'nothing finished' : `${tickets(count)} finished, mostly in ${namedList(projects, 0, MAX_SUMMARY_PROJECTS)}`,
     ...(trouble.length === 0 ? {} : { problem: `${namedList(trouble, 0, trouble.length)}.` }),
-    waitingForYou: waiting,
-    questionsFollow: waiting > 0 && asked >= waiting,
+    ...(actions[0]?.name === undefined ? {} : { firstAction: actions[0].name }),
+    otherActions: actions.reduce((sum, item) => sum + item.items, 0) - (actions[0]?.items ?? 0),
+    questions,
+    questionsFollow: questions > 0 && asked >= questions,
   });
 }
 
@@ -974,14 +988,14 @@ async function sendTriageQuestions(deps: BriefRunnerDeps, now: Date): Promise<vo
   // Scanned over a fixed lookback, not the brief's window: a question that was held (not delivered) is asked again.
   const lookback = new Date(now.getTime() - QUESTION_LOOKBACK_MS);
   for (const question of latestQuestionPerTicket(blockedQuestionsSince(deps.db, lookback, now))) {
-    if (questionAlreadyShown(deps.db, question)) continue;
+    if (questionAlreadyShown(deps.db, question) || isWithdrawnButton(deps.db, `triage:${question.eventId}:0`)) continue;
     await sendTriageQuestion(deps, question);
   }
 }
 
 async function sendTriageQuestion(deps: BriefRunnerDeps, question: BlockedQuestion): Promise<void> {
   try {
-    const result = await deps.notifier.notify({ kind: 'question', text: singleQuestion({ question: question.question, option: question.recommended.option, reason: question.recommended.reason }), buttons: triageButtons(question), tickets: [await headingFor(deps, question.ticket)] });
+    const result = await deps.notifier.notify({ kind: 'question', text: question.recommended === undefined ? question.question : singleQuestion({ question: question.question, option: question.recommended.option, reason: question.recommended.reason }), buttons: triageButtons(question), tickets: [await headingFor(deps, question.ticket)] });
     // Only a question that reached Kevin (or is queued for him) counts as shown; a held or logged one is asked again.
     if (SHOWN_RESULTS.includes(result)) appendEvent(deps.db, deps.redactor, { actor: BRIEF_ACTOR, kind: QUESTION_SHOWN_KIND, ticket: question.ticket, payload: { key: questionKey(question) } });
   } catch (error) {
@@ -1017,7 +1031,7 @@ async function openDecisions(deps: BriefRunnerDeps, now: Date): Promise<OpenDeci
   const unsent: TicketAsk[] = [];
   const already: SentDecision[] = [];
   for (const ask of openTicketAsks(deps.db, now)) {
-    if (!(await stillWaiting(deps, ask))) continue;
+    if (isWithdrawnButton(deps.db, `ask:${ask.eventId}:0`) || !(await stillWaiting(deps, ask))) continue;
     const sent = sentDecision(deps.db, ask.eventId, ask.ticket);
     if (sent === undefined) unsent.push(ask);
     else already.push(sent);

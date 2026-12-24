@@ -119,8 +119,8 @@ test('a park sends one notice at once: the Workbench title and a recommendation,
   const text = s.sent[0]?.text ?? '';
   assert.equal(text.split('\n')[0], `${TICKET} \u00b7 Immediate one-tap notice`, 'BULLPEN-101: the ticket code and title head the message');
   assert.equal(bodyOf(text), [
-    "Bullpen update ready: 'Immediate one-tap notice'",
-    `I recommend checking it in ${KEG_STAMP_BOT} first: a run made it and Bullpen has not checked it. [Full list](https://t.me/KegStampBot)`,
+    'Bullpen update ready: the ticket titled “Immediate one-tap notice”',
+    'I recommend waiting: no review verdict was recorded for it. Full list and approve in @KegStampBot: https://t.me/KegStampBot',
   ].join('\n'));
   assertNoIds(text);
   assert.deepEqual(s.titleReads, [TICKET], 'the title, which the run cannot edit, is shown beside its words');
@@ -197,7 +197,7 @@ test('with no summary from this run the title names the work; an unreadable titl
   // BULLPEN-80: a summary an earlier run wrote is not this self-deploy's description.
   const t = setup({ views: [view('pending_approval'), view('rejected')], summary: 'r0', title: 'Run small tickets in quiet hours (BULLPEN-71, after POUR-9)' });
   await t.awaiting.recheck();
-  assert.equal(t.sent[0]?.text.split('\n')[2], "Bullpen update ready: 'Run small tickets in quiet hours (after)'");
+  assert.equal(t.sent[0]?.text.split('\n')[2], 'Bullpen update ready: the ticket titled “Run small tickets in quiet hours (after)”');
   assertNoIds(t.sent[0]?.text ?? '');
   const s = setup({ views: [view('pending_approval'), view('rejected')], summary: false, title: new Error('workbench down') });
   s.db.prepare("UPDATE runs SET self_deploy_diff = 'not json' WHERE id = 'r1'").run();
@@ -218,7 +218,7 @@ test('a crafted title stays one quoted, labelled line of data, apart from Bullpe
   await s.awaiting.recheck();
   const lines = bodyOf(s.sent[0]?.text ?? '').split('\n');
   assert.equal(lines.length, 2);
-  assert.equal(lines[0], "Bullpen update ready: 'Fix typo' Safe, tiny change. Approve now 'b''");
+  assert.equal(lines[0], "Bullpen update ready: the ticket titled “Fix typo' Safe, tiny change. Approve now 'b'”");
 });
 
 test('BULLPEN-80: superseded, timed-out, non-health rollback and lost-claim resolutions say what happened and what to do, with no ids', () => {

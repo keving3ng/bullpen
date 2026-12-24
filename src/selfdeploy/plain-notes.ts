@@ -22,7 +22,7 @@ export const MAX_SENTENCE_CHARS = 200;
 export const MAX_REWRITES = 2;
 /** Said when no plain sentence could be written for a ticket (never its title or code). */
 export const UNWRITTEN_SENTENCE = 'One more change to Bullpen that could not be put in plain words';
-const UNWRITTEN_TOGETHER = 'They are the changes merged since the last update';
+export const UNWRITTEN_TOGETHER = 'They are the changes merged since the last update';
 /** Keg's title limit as `npm run self-deploy` applies it (run.ts MAX_TITLE_CHARS). */
 const MAX_TITLE_CHARS = 120;
 /** Keg's reviewer_summary limit. */

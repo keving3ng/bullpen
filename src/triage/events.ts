@@ -51,8 +51,8 @@ export interface BlockedQuestion {
   provenance: boolean;
   /** The ticket version right after triage blocked it; undefined for events written before versions were stored. */
   version: number | undefined;
-  /** The option Tess recommends and why; options has it first. */
-  recommended: Recommendation;
+  /** The option Tess recommends and why; options has it first. Undefined only for a question stored before recommendations. */
+  recommended: Recommendation | undefined;
 }
 
 /** One of Kevin's answers as Bullpen recorded it on his tap (a `triage_answer` event). */
@@ -224,12 +224,10 @@ function blockedQuestionOf(id: number, ticket: string, payload: Record<string, u
   const options = payload['options'];
   // A question the agent decides (toKevin false) is never a question to Kevin.
   if (payload['action'] !== 'blocked' || !Array.isArray(options) || payload['toKevin'] === false) return undefined;
-  // A question to Kevin with no recommendation is not sent: it was never a question a person could answer on its own.
-  if (!isRecommendation(payload['recommended'])) return undefined;
   const version = payload['version'];
   return {
     eventId: id, ticket, question: stringOf(payload['question']), options: options.map(String), provenance: payload['provenance'] === true,
-    version: typeof version === 'number' ? version : undefined, recommended: payload['recommended'],
+    version: typeof version === 'number' ? version : undefined, recommended: isRecommendation(payload['recommended']) ? payload['recommended'] : undefined,
   };
 }
 

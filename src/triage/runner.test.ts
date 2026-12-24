@@ -336,6 +336,18 @@ test('a comment that negates or conditions Kevin\'s answer keeps the question op
   assert.equal(events(h.db, 'triage').length, 1, 'a negated answer is not an answer');
 });
 
+test('a comment that is not an approval or a choice keeps the question open', async () => {
+  for (const body of ['Kevin decided to park this for January.', 'Kevin decided against option (a).', 'Kevin said he wants to think about it.', 'Kevin approved parking this.']) {
+    const h = harness({
+      projects: { pour: [task('POUR-1', 2_000_000_000, { status: 'ready' })] },
+      comments: { 'POUR-1': [{ actor: 'claude-mac', body }] },
+      decide: () => ({ submitted: { action: 'blocked', question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'], to_kevin: true, recommended: 0, recommended_reason: 'Reason.' }, failure: undefined }),
+    });
+    await runTriage(h.deps);
+    assert.equal(events(h.db, 'triage').length, 1, body);
+  }
+});
+
 test('a comment from an untrusted author never stops a question about a ready ticket', async () => {
   const h = harness({
     projects: { pour: [task('POUR-1', 2_000_000_000, { status: 'ready' })] },

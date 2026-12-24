@@ -20,7 +20,7 @@ export interface TriageTap {
 
 export function triageButtons(question: BlockedQuestion): NoticeButton[] {
   return question.options.map((option, index) => ({
-    label: flattenDirectiveText(`${question.ticket}: ${option}${option === question.recommended.option ? RECOMMENDED_MARK : ''}`, MAX_BUTTON_LABEL_CHARS),
+    label: flattenDirectiveText(`${question.ticket}: ${option}${option === question.recommended?.option ? RECOMMENDED_MARK : ''}`, MAX_BUTTON_LABEL_CHARS),
     data: `${TRIAGE_TAP_PREFIX}:${question.eventId}:${index}`,
   }));
 }

@@ -1,30 +1,31 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { dailyBrief, oneLine, releaseApproval, singleQuestion } from './kevin-format.js';
+import { dailyBrief, oneLine, releaseApproval, untrustedRecommendation, singleQuestion } from './kevin-format.js';
 
 const APPROVED_EXAMPLE = {
   change: 'releases no longer get stuck behind new work, and only words you type can approve things',
-  loosens: 'tickets you approved by name start without another tap until Christmas',
+  why: 'tickets you approved by name start without another tap until Christmas',
   recommendation: 'approving',
   fullList: 'https://example.test/full-list',
+  approveIn: '@Bot',
 };
 
 test('the release approval example renders as approved, at most three lines', () => {
   assert.equal(releaseApproval(APPROVED_EXAMPLE), [
     'Bullpen update ready: releases no longer get stuck behind new work, and only words you type can approve things',
-    'Loosens: tickets you approved by name start without another tap until Christmas',
-    'I recommend approving [Full list](https://example.test/full-list)',
+    'Why it needs you: tickets you approved by name start without another tap until Christmas',
+    'I recommend approving Full list and approve in @Bot: https://example.test/full-list',
   ].join('\n'));
 });
 
-test('a release approval with nothing looser has no Loosens line, and never more than three lines', () => {
-  const text = releaseApproval({ ...APPROVED_EXAMPLE, loosens: '' });
-  assert.equal(text.includes('Loosens'), false, 'no Loosens line when nothing gets looser');
+test('a release approval with nothing looser has no Why it needs you line, and never more than three lines', () => {
+  const text = releaseApproval({ ...APPROVED_EXAMPLE, why: '' });
+  assert.equal(text.includes('Why it needs you'), false, 'no Why it needs you line when nothing gets looser');
   assert.ok(text.split('\n').length <= 3);
 });
 
 test('a line break inside any input cannot add a line to a release approval', () => {
-  const text = releaseApproval({ ...APPROVED_EXAMPLE, change: 'one\ntwo\nthree\nfour', loosens: 'a\nb' });
+  const text = releaseApproval({ ...APPROVED_EXAMPLE, change: 'one\ntwo\nthree\nfour', why: 'a\nb' });
   assert.ok(text.split('\n').length <= 3, text);
 });
 
@@ -39,7 +40,8 @@ test('the daily brief example renders in at most five lines with no bare ticket 
   const text = dailyBrief({
     finished: '57 tickets finished, mostly in Overpour and Workbench',
     problem: 'one Bullpen release failed. It is being fixed, nothing for you to do',
-    waitingForYou: 1,
+    otherActions: 0,
+    questions: 1,
     questionsFollow: true,
   });
   assert.equal(text, [
@@ -50,8 +52,11 @@ test('the daily brief example renders in at most five lines with no bare ticket 
   assert.ok(!/[A-Z]+-\d+/.test(text), 'no ticket numbers');
 });
 
-test('waiting things that no message follows point to the details, not to a next question', () => {
-  assert.equal(dailyBrief({ finished: 'nothing finished', waitingForYou: 2, questionsFollow: false }), 'Yesterday: nothing finished.\nWaiting for you: 2 things. Ask for details to see the list.');
+test('the brief names the first thing only Kevin can do, then counts the rest', () => {
+  assert.equal(
+    dailyBrief({ finished: 'nothing finished', firstAction: 'a Keg token for overpour', otherActions: 2, questions: 1, questionsFollow: true }),
+    'Yesterday: nothing finished.\nWaiting for you: a Keg token for overpour, 2 other things, and 1 question.',
+  );
 });
 
 test('double quotes and line breaks in a question cannot break out of its line', () => {
@@ -66,4 +71,11 @@ test('a question longer than a normal line is never cut short', () => {
 test('oneLine flattens and caps any text', () => {
   assert.equal(oneLine('a \n b\u2028c'), 'a b c');
   assert.ok(oneLine('x'.repeat(500)).length <= 200);
+});
+
+test('a long list of untrusted tickets never cuts off the warning or hides how many there are', () => {
+  const ids = Array.from({ length: 15 }, (_, index) => `BULLPEN-${100 + index}`);
+  const text = releaseApproval({ change: 'x', recommendation: untrustedRecommendation(ids, '@Bot'), fullList: 'https://example.test/l', approveIn: '@Bot' });
+  assert.ok(text.includes('checking 15 tickets not filed by a trusted creator in @Bot first'), text);
+  assert.ok(text.includes('and 10 more.'), text);
 });

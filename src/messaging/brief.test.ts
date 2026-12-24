@@ -19,6 +19,7 @@ import { listEvents } from '../store/events.js';
 import { placeHold } from '../holds.js';
 import { Redactor } from '../store/redact.js';
 import type { WindowReading } from '../usage/readings.js';
+import { recordWithdrawnButton } from './withdrawn-buttons.js';
 
 const TZ = 'America/Toronto';
 /** dist/messaging -> the repo's test fixtures (tests run from dist). */
@@ -230,7 +231,7 @@ test('brief names projects skipped for a missing Keg token as something Kevin mu
 test('brief runner includes the missing-token line', async () => {
   const h = runnerHarness(async () => 9, async () => ['vivisualizer', 'overpour']);
   assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
-  assert.match(h.sent[0] ?? '', /^Waiting for you: 1 thing\. Ask for details to see the list\.$/m);
+  assert.match(h.sent[0] ?? '', /^Waiting for you: a Keg token for .+\.$/m);
   assert.ok(storedDetail(h).includes(MISSING_LINE), storedDetail(h));
 });
 
@@ -308,6 +309,21 @@ test('a question the agent decides (to_kevin false) is never put to Kevin', asyn
   const deps: BriefRunnerDeps = { db, redactor, notifier, tz: TZ, now: () => BRIEF_NOW, readyCount: async () => 1, missingKegTokens: async () => [] };
   await createBriefRunner(deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW);
   assert.equal(sent.some((text) => text.includes('I recommend')), false);
+});
+
+test('BULLPEN-452: a withdrawn question is not sent again by the brief, and a question stored before recommendations is still asked', async () => {
+  const db = seededDb();
+  const redactor = new Redactor();
+  const sent: string[] = [];
+  const notifier = createNotifier({ db, redactor, tz: TZ, now: () => BRIEF_NOW, send: async (text) => { sent.push(text); } });
+  insertTriageEvent(db, '2026-11-30T21:00:00Z', 'POUR-4', { action: 'blocked', question: 'Withdrawn one?', options: ['Yes', 'No'], provenance: false });
+  insertTriageEvent(db, '2026-11-30T22:00:00Z', 'POUR-5', { action: 'blocked', question: 'Old stored one?', options: ['Yes', 'No'], provenance: false });
+  const withdrawn = Number(db.prepare("SELECT id FROM events WHERE kind = 'triage' AND ticket = 'POUR-4'").get()?.['id']);
+  recordWithdrawnButton(db, redactor, `triage:${withdrawn}:0`);
+  const deps: BriefRunnerDeps = { db, redactor, notifier, tz: TZ, now: () => BRIEF_NOW, readyCount: async () => 1, missingKegTokens: async () => [] };
+  await createBriefRunner(deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW);
+  assert.equal(sent.some((text) => text.includes('Withdrawn one?')), false);
+  assert.ok(sent.some((text) => text.endsWith('Old stored one?')), sent.join('\n---\n'));
 });
 
 test('a question that was held (not delivered) is not marked shown: the next brief asks again', async () => {
@@ -870,7 +886,7 @@ test('BULLPEN-169: from a busy day, the brief and digest are a few sentences plu
     ['brief', brief, [
       'Yesterday: 7 tickets finished, mostly in bullpen, vivoot and overpour.',
       "Problem: 5 tickets stuck (mostly: waiting on Keg), 1 alert overnight and one of Bullpen's own deploys went wrong.",
-      'Waiting for you: 3 things. Ask for details to see the list.',
+      'Waiting for you: a deploy to approve, 1 other thing, and 1 question.',
     ], 5],
     ['digest', digest, [
       'Weekly digest: 7 tickets finished this week, in bullpen, vivoot and overpour.',
@@ -895,7 +911,7 @@ test('BULLPEN-169: a quiet day or week is one line, plus only what Kevin must do
   const quiet: Array<[string, string]> = [
     [buildBrief({ ...BASE, db: openDatabase(':memory:') }), 'Yesterday: nothing finished.'],
     [buildDigest({ db: openDatabase(':memory:'), since: DIGEST_SINCE, now: BRIEF_NOW, tz: TZ, readings: [], overflowUsd: 0 }), 'Weekly digest. Quiet week: nothing shipped, nothing broke.'],
-    [buildBrief({ ...BASE, db: openDatabase(':memory:'), openQuestions: 1 }), 'Yesterday: nothing finished.\nWaiting for you: 1 thing. Ask for details to see the list.'],
+    [buildBrief({ ...BASE, db: openDatabase(':memory:'), openQuestions: 1 }), 'Yesterday: nothing finished.\nWaiting for you: 1 question.'],
   ];
   for (const [text, expected] of quiet) assert.equal(text, expected);
 });

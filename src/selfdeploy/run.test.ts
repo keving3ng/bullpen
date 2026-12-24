@@ -338,7 +338,7 @@ test('the self_deploy_id is recorded for the supervisor right after the 202, bef
   const fake = makeFake();
   assert.equal(await runSelfDeploy(fake.deps), EXIT_OK);
   assert.deepEqual(fake.writes.map((w) => ({ path: w.path, record: JSON.parse(w.content), atPoll: w.atPoll })), [
-    { path: '/run/self-deploy.json', record: { self_deploy_id: DEPLOY_ID, ticket: 'BULLPEN-31', commit_sha: HEAD, reviewed_files: ['src/x.ts'] }, atPoll: 0 },
+    { path: '/run/self-deploy.json', record: { self_deploy_id: DEPLOY_ID, ticket: 'BULLPEN-31', commit_sha: HEAD, reviewed_files: ['src/x.ts'], review: { clean: true } }, atPoll: 0 },
   ]);
   const failing = makeFake();
   failing.deps.writeTextFile = async () => { throw new Error('EACCES'); };
