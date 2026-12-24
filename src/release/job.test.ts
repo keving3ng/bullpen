@@ -11,6 +11,7 @@ import type { RunSummary } from '../coordinator/supervisor.js';
 import { MESSAGES } from '../messaging/message-catalog.js';
 import type { MessageId } from '../messaging/message-catalog.js';
 import { createNotifier } from '../messaging/notifier.js';
+import { SendFailure } from '../messaging/send-failure.js';
 import type { Notice } from '../messaging/notifier.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import { writeLiveOverride } from '../store/live-overrides.js';
@@ -63,7 +64,7 @@ interface Setup {
   kegRowsAfterRun?: KegSelfDeployRow[];
   activeRuns?: RunSummary[];
   finishesFirst?: Record<string, string>;
-  noticeFails?: { fail: boolean };
+  telegramDown?: boolean;
   auth?: ClaudeAuth | undefined;
   /** Workbench state per ticket; created_by `bullpen-triage` marks an untrusted creator. */
   tickets?: Record<string, FakeTicket>;
@@ -140,7 +141,7 @@ function setup(options: Setup = {}) {
   const notices: Notice[] = [];
   const steps: string[] = [];
   const edits: string[] = [];
-  const notifier = createNotifier({ db, redactor: new Redactor(), tz: 'America/Toronto', now: () => clock.now, send: async (text) => { sent.push(text); return [sent.length]; }, edit: async (_id, text) => { edits.push(text); } });
+  const notifier = createNotifier({ db, redactor: new Redactor(), tz: 'America/Toronto', now: () => clock.now, send: async (text) => { if (options.telegramDown === true) throw new SendFailure('Telegram is down', true, 0); sent.push(text); return [sent.length]; }, edit: async (_id, text) => { edits.push(text); } });
   const tickets: Record<string, FakeTicket> = { ...(options.tickets ?? ALL_WAITING) };
   const runs: Array<Parameters<ReleaseJobDeps['run']>[0]> = [];
   const updates: Array<{ id: string; patch: Record<string, unknown> }> = [];
@@ -260,7 +261,6 @@ function setup(options: Setup = {}) {
     removeWorkspace: async () => undefined,
     removeBundle: () => undefined,
     notify: async (notice) => {
-      if (options.noticeFails?.fail === true) throw new Error('Telegram is down');
       notices.push(notice);
       if (notice.message === 'release.now_stopping') steps.push(`tell ${notice.text}`);
       return notifier.notify(notice);
@@ -1361,13 +1361,15 @@ test('BULLPEN-430: a run in a deploy is left to finish, Kevin is told once, and 
 });
 
 test('BULLPEN-430: /ship now stops nothing when no release can start or Kevin cannot be shown the runs', async () => {
+  const untrusted = { ...WAITING, createdBy: UNTRUSTED_CREATOR };
   const cases: Array<[string, Setup]> = [
     ['main is already live', { base: HEAD }],
     ['Bullpen is paused', { autonomy: [false] }],
     ['Keg is busy', { kegRows: [row('building', START.getTime() - 60_000)] }],
     ['no usage for the reviewer', { auth: undefined, pacerDenial: 'weekly_reserve' }],
     ['no Claude credential', { auth: undefined }],
-    ['the message cannot be sent', { noticeFails: { fail: true } }],
+    ['the message cannot be sent', { telegramDown: true }],
+    ['no trusted ticket names the release', { tickets: { 'BULLPEN-94': untrusted, 'BULLPEN-95': untrusted, 'BULLPEN-127': untrusted } }],
   ];
   for (const [name, options] of cases) {
     const h = setup({ ...options, activeRuns: [runningAs('r1', 'T-1')] });
@@ -1375,6 +1377,7 @@ test('BULLPEN-430: /ship now stops nothing when no release can start or Kevin ca
     await h.job.stop();
     assert.equal(h.steps.filter((step) => step.startsWith('stop')).length, 0, name);
     assert.equal(h.runs.length, 0, name);
+    assert.equal(h.db.prepare("SELECT 1 FROM notices WHERE pending_send IS NOT NULL AND text LIKE '%is stopping these%'").get(), undefined, `${name}: no late message about runs that were not stopped`);
   }
 });
 

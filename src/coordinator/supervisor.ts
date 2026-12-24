@@ -715,7 +715,7 @@ function isMissing(error: unknown): boolean {
 }
 
 function releaseStopNote(ticketId: string, runId: string): string {
-  return `Kevin asked for an urgent Bullpen release (/ship now), so Bullpen stopped this run and returned the ticket to Ready. The run did not fail. Any work it had not pushed is kept in Bullpen's clone on the branch ${savedBranchFor(ticketId, runId)}.`;
+  return `Kevin asked for an urgent Bullpen release (/ship now), so Bullpen stopped this run and returned the ticket to Ready. The run did not fail. Any work it had not pushed is kept in Bullpen's clone on the branch ${savedBranchFor(ticketId, runId)}, or in the run's work folder if it could not be saved there.`;
 }
 
 /** Why a kill-all failed, or undefined when it ran and found nothing (or only gone processes) to kill. */

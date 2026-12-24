@@ -108,7 +108,7 @@ function deferralKind(kegBusy: boolean, said: string): DeferralKind {
 }
 
 /**
- * BULLPEN-191: the longest one wait of a ready release holds automatic starts. A release never interrupts a run: at the
+ * BULLPEN-191: the longest one wait of a ready release holds automatic starts. Only Kevin's /ship now stops a run: at the
  * limit the wait ends with an event naming the runs still active, automatic starts go again for one beat, and the next
  * look begins a new wait. An hour longer than a coordinator's deadline, for Bullpen's own steps after it (push, deploy
  * wait, live check), so automatic runs normally end within one wait and the queue does not starve the release; a run
@@ -584,12 +584,25 @@ export class ReleaseJob {
     this.waiting = waiting;
     if (this.urgentStop !== undefined && this.deps.supervisor.activeRuns().length > 0) {
       if ((await this.authOrEndWait(ready.head)) === undefined) return;
+      if (!(await this.hasPlan(ready))) {
+        this.waiting = undefined;
+        return;
+      }
       await this.urgentStop.stopRuns();
     }
     if (this.waitsForRuns(waiting)) return;
     const auth = await this.authOrEndWait(ready.head);
     if (auth === undefined || this.waitsForRuns(waiting)) return;
     this.startRelease(ready, auth);
+  }
+
+  private async hasPlan({ base, kegRows }: ReadyRelease): Promise<boolean> {
+    const bundle = await this.deps.supervisor.mainBundle(this.deps.projectName);
+    try {
+      return (await this.plan(bundle, base, kegRows)) !== undefined;
+    } finally {
+      this.deps.removeBundle(bundle);
+    }
   }
 
   private async authOrEndWait(head: string): Promise<ClaudeAuth | undefined> {

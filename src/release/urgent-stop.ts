@@ -54,7 +54,7 @@ export class UrgentStop {
 
   private async showKevin(text: string): Promise<boolean> {
     try {
-      return (await this.deps.notify?.({ kind: 'command_reply', message: 'release.now_stopping', text })) === NOTICE_SENT;
+      return (await this.deps.notify?.({ kind: 'command_reply', message: 'release.now_stopping', text, storedText: text })) === NOTICE_SENT;
     } catch (error) {
       this.deps.log('error', { stage: 'release_now_stopping', message: errorMessage(error) });
       return false;

@@ -626,16 +626,16 @@ minute instead of every beat, and:
 
 **`/ship now` (BULLPEN-430)** is the urgent form, under the same owner rule. It opens the same request, or upgrades an open
 one, and stops the active runs instead of waiting for them (`src/release/urgent-stop.ts`):
-- runs are stopped only when the release could start at once: main has something to ship, no gate above holds it and
-  the reviewer has a Claude credential. A retry window or a busy Keg still makes it wait, and nothing is stopped then;
+- runs are stopped only when the release could start at once: main has something to ship that names a trusted
+  ticket, no gate above holds it and the reviewer has a Claude credential. A retry window or a busy Keg still makes it wait, and nothing is stopped then;
 - Kevin is first sent a message naming the runs. If it cannot be delivered, nothing is stopped at that look;
 - a stopped run ends as `stopped_for_release`: unpushed commits and uncommitted changes are kept on
-  `bullpen-saved/<ticket>-<run>`, the ticket goes back to Ready with a note, and it is neither a failure nor one of the
+  `bullpen-saved/<ticket>-<run>` (or in its work dir, when they cannot be saved there), the ticket goes back to Ready with a note, and it is neither a failure nor one of the
   day's automatic starts. The queue may start it again 10 minutes later;
-- a run that has started a deploy or pushed to main, or whose finished work is being delivered, is left to finish. One
+- a run that has started a deploy, pushed to main or set its pull request to merge, or whose finished work is being delivered, is left to finish. One
   with a database command or another push open is stopped at a later look, once that command ends. Kevin is told which.
   These are recognised from the coordinator's own Bash commands (`src/coordinator/uncuttable-step.ts`), so a deploy or a
-  migration hidden inside another script is not seen;
+  migration that its command does not name (hidden inside another script) is not seen;
 - it stops only runs that were active when it first stopped any, and nothing after its release was tried once or
   Bullpen restarted: from then on the request waits like `/ship`;
 - the release is the ordinary one: tests, the reviewer, Keg's checks, its backup and its tap.

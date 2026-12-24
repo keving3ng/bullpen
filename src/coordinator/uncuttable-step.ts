@@ -1,7 +1,13 @@
 import type { StartedCommand } from './stream.js';
 
-const DEPLOY_TOOL_COMMAND = /\b(?:npm|pnpm|yarn|npx|wrangler|keg|manta|kubectl|flyctl|vercel|kegrun)\b[^;&|\n]*\bdeploy/i;
-const PUSH_COMMAND = /\bgit\b[^;&|\n]*\bpush\b/;
+const SHELL_SEPARATOR = /&&|\|\||[;|\n]/;
+const SHELL_BACKGROUND = /(?<![&>])&(?![&>])/;
+const LEADING_ASSIGNMENTS = /^(?:\w+=\S*\s+)+/;
+const GIT_COMMAND = /^git\s/;
+const DEPLOY_TOOL_COMMAND = /\b(?:npm|pnpm|yarn|npx|wrangler|keg|manta|kubectl|flyctl|vercel|kegrun)\b.*\s(?!\S*[/.])\S*deploy/i;
+const DEPLOY_SCRIPT_COMMAND = /^(?:\S*deploy|(?:bash|sh|zsh|make|just|ssh|sudo)\s.*deploy)/i;
+const PUSH_COMMAND = /\bgit(?:\s+-\S+(?:\s+[^\s-]\S*)?)*\s+push\b(?!.*--dry-run)/;
+const PULL_REQUEST_MERGE_COMMAND = /\bgh\s+pr\s+merge\b/;
 const DATABASE_COMMAND = /\b(?:migrat\w*|alembic|psql|mysql|mariadb|sqlite3|pg_restore|dbmate|flyway|drizzle-kit|prisma|d1\s+execute|db:\w+)\b/i;
 
 export interface UncuttableStepRules {
@@ -9,21 +15,30 @@ export interface UncuttableStepRules {
   pushesToMain: boolean;
 }
 
-type StepKind = 'deploy' | 'push' | 'database';
+type StepKind = 'deploy' | 'merge' | 'push' | 'database';
 
 const STEP_WORDS: Record<StepKind, string> = {
   deploy: 'it has started a deploy',
+  merge: 'its pull request is set to merge',
   push: 'it is pushing its work',
   database: 'it is changing a database',
 };
 
-function stepKindsOf(command: string, rules: UncuttableStepRules): StepKind[] {
-  const configured = rules.deployCommand;
-  const isConfiguredDeploy = configured !== undefined && configured.length > 0 && command.includes(configured.join(' '));
+function kindsOfSimpleCommand(command: string): StepKind[] {
   const kinds: StepKind[] = [];
-  if (isConfiguredDeploy || DEPLOY_TOOL_COMMAND.test(command)) kinds.push('deploy');
+  if (PULL_REQUEST_MERGE_COMMAND.test(command)) kinds.push('merge');
   if (PUSH_COMMAND.test(command)) kinds.push('push');
+  if (GIT_COMMAND.test(command)) return kinds;
+  if (DEPLOY_TOOL_COMMAND.test(command) || DEPLOY_SCRIPT_COMMAND.test(command)) kinds.push('deploy');
   if (DATABASE_COMMAND.test(command)) kinds.push('database');
+  return kinds;
+}
+
+function stepKindsOf(command: string, rules: UncuttableStepRules): Set<StepKind> {
+  const configured = rules.deployCommand?.join(' ') ?? '';
+  const simpleCommands = command.split(SHELL_SEPARATOR).map((part) => part.trim().replace(LEADING_ASSIGNMENTS, ''));
+  const kinds = new Set(simpleCommands.flatMap(kindsOfSimpleCommand));
+  if (configured !== '' && command.includes(configured)) kinds.add('deploy');
   return kinds;
 }
 
@@ -32,8 +47,9 @@ export class UncuttableSteps {
   private readonly open = new Map<string, string>();
 
   started(command: StartedCommand, rules: UncuttableStepRules): void {
+    const inBackground = command.background || SHELL_BACKGROUND.test(command.command);
     for (const kind of stepKindsOf(command.command, rules)) {
-      const outlivesItsCommand = kind === 'deploy' || (kind === 'push' && rules.pushesToMain) || command.background;
+      const outlivesItsCommand = kind === 'deploy' || kind === 'merge' || (kind === 'push' && rules.pushesToMain) || inBackground;
       if (outlivesItsCommand || command.id === undefined) this.lasting ??= STEP_WORDS[kind];
       else this.open.set(command.id, STEP_WORDS[kind]);
     }
