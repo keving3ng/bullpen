@@ -228,6 +228,7 @@ test('BULLPEN-456: a typed yes carries only the question it answers into Leon\'s
     ['leave a comment on POUR-9', undefined],
     ['don\'t forget to start POUR-9', undefined],
     ['skip the tests on POUR-9', undefined],
+    ['no, start it', undefined],
     ['no, start POUR-9', undefined],
     ['no, cancel POUR-9', undefined],
     ['don\'t hold POUR-9, release it', undefined],

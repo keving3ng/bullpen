@@ -15,6 +15,8 @@ import type { AnsweredQuestion } from './turn-context.js';
 const LEADING_YES = /^yes[\s,:]+/i;
 const TICKET_ID = /\b[A-Z][A-Z0-9]*-\d+\b/gi;
 const SAYS_NO = /^(?:no|nope|nah)\b/i;
+/** "no, start it": the no is to what was said, and what follows is his own order. */
+const NO_THEN_ORDER = /^(?:no|nope|nah)\s*[,.;!]\s*(?:please\s+)?(?:start|run|queue|go ahead|release|ship|build|do(?!\s+(?:not|nothing)\b))\b/i;
 const REFUSAL: Pick<AnsweredQuestion, 'declined' | 'no'> = { declined: true, no: true };
 /** A verb that acts straight on a ticket ("do BENCH-1", "yes, go with BENCH-1"), not "go ahead" or "do it". */
 const ORDERS_WORK = /^(?:(?:yes|yep|yeah|ok|okay|please)[\s,]+)*(?:do|go with|ship)\s+[A-Z][A-Z0-9]*-\d+(?:\s+(?:now|please))*[.!\s]*$/i;
@@ -125,7 +127,7 @@ function fromBareWords(db: DatabaseSync, text: string, now: Date): AnsweredQuest
 /** "Not yet", "nah", "don't": a short refusal just after a question counts for no other ticket and records no work. */
 function shortRefusal(db: DatabaseSync, text: string, now: Date): AnsweredQuestion | undefined {
   const short = ticketIds(text).length === 0 && text.trim().split(/\s+/).length <= SHORT_REPLY_WORDS;
-  if (!short || !(negatesOrDefers(text) || SAYS_NO.test(text.trim()))) return undefined;
+  if (!short || NO_THEN_ORDER.test(text.trim()) || !(negatesOrDefers(text) || SAYS_NO.test(text.trim()))) return undefined;
   const asked = askedTickets(db, [], now);
   return asked.length === 0 ? undefined : { tickets: asked, ...REFUSAL };
 }
