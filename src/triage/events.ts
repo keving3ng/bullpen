@@ -76,7 +76,7 @@ export interface TriageRunRecord {
 
 function decisionDetail(decision: TriageDecision): Record<string, unknown> {
   if (decision.action === 'duplicate') return { duplicateOf: decision.duplicateOf };
-  if (decision.action === 'blocked') return { question: decision.question, options: decision.options, provenance: decision.provenance };
+  if (decision.action === 'blocked') return { question: decision.question, options: decision.options, provenance: decision.provenance, toKevin: decision.toKevin };
   return {};
 }
 
@@ -198,7 +198,8 @@ export function triageTotalsSince(db: DatabaseSync, since: Date, now: Date): Tri
 
 function blockedQuestionOf(id: number, ticket: string, payload: Record<string, unknown>): BlockedQuestion | undefined {
   const options = payload['options'];
-  if (payload['action'] !== 'blocked' || !Array.isArray(options)) return undefined;
+  // A question the agent decides (toKevin false) went to a decision ticket: it is never a question to Kevin.
+  if (payload['action'] !== 'blocked' || !Array.isArray(options) || payload['toKevin'] === false) return undefined;
   const version = payload['version'];
   return {
     eventId: id, ticket, question: stringOf(payload['question']), options: options.map(String), provenance: payload['provenance'] === true,

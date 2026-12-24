@@ -489,7 +489,9 @@ test('blockRepeatedTicket blocks with the cause and never touches a closed ticke
   assert.match(await blockRepeatedTicket(workbench as never, 'VIVI-5', 'x', 0, () => undefined), /left alone: the ticket is done/);
   // Regression: a released cap's one attempt can end in a block by the run itself; the cap must still be recorded.
   status = 'blocked';
-  assert.match(await blockRepeatedTicket(workbench as never, 'VIVI-5', 'x', 0, () => undefined), /added the cap label to the blocked ticket/);
+  const capped: string[] = [];
+  assert.match(await blockRepeatedTicket(workbench as never, 'VIVI-5', 'x', 0, (fingerprint) => capped.push(fingerprint)), /added the cap label to the blocked ticket/);
+  assert.equal(capped.length, 1, 'the cap is recorded for an already-blocked ticket');
   assert.deepEqual(updates[1]?.patch, { labels: ['bullpen-capped'] }, 'an already-blocked ticket keeps its blocker; only the cap label is added');
   assert.equal(updates.length, 2);
 });

@@ -298,6 +298,31 @@ test('a ticket with two open questions gets one question to Kevin, and an unchan
   assert.equal(sent.filter((text) => text.includes('Tess asks (POUR-4)')).length, 1, 'an unchanged question is shown once');
 });
 
+test('a question the agent decides (to_kevin false) is never put to Kevin', async () => {
+  const db = seededDb();
+  const redactor = new Redactor();
+  const sent: string[] = [];
+  const notifier = createNotifier({ db, redactor, tz: TZ, now: () => BRIEF_NOW, send: async (text) => { sent.push(text); } });
+  insertTriageEvent(db, '2026-11-30T22:00:00Z', 'POUR-4', { action: 'blocked', question: 'Use CSV?', options: ['Yes', 'No'], provenance: false, toKevin: false });
+  const deps: BriefRunnerDeps = { db, redactor, notifier, tz: TZ, now: () => BRIEF_NOW, readyCount: async () => 1, missingKegTokens: async () => [] };
+  await createBriefRunner(deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW);
+  assert.equal(sent.some((text) => text.includes('Tess asks')), false);
+});
+
+test('a question that was held (not delivered) is not marked shown: the next brief asks again', async () => {
+  const db = seededDb();
+  const redactor = new Redactor();
+  const asked: string[] = [];
+  const real = createNotifier({ db, redactor, tz: TZ, now: () => BRIEF_NOW, send: async () => undefined });
+  const held = { ...real, notify: async (notice: { text: string }) => { asked.push(notice.text); return 'held' as const; } };
+  insertTriageEvent(db, '2026-11-30T22:00:00Z', 'POUR-4', { action: 'blocked', question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'], provenance: false });
+  const deps: BriefRunnerDeps = { db, redactor, notifier: held as BriefRunnerDeps['notifier'], tz: TZ, now: () => BRIEF_NOW, readyCount: async () => 1, missingKegTokens: async () => [] };
+  await createBriefRunner(deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW);
+  const later = new Date(BRIEF_NOW.getTime() + 24 * 60 * 60 * 1000);
+  await createBriefRunner({ ...deps, now: () => later })(briefJob(BRIEF_SINCE.toISOString()), later);
+  assert.equal(asked.filter((text) => text.includes('Tess asks (POUR-4)')).length, 2, 'held questions are asked again');
+});
+
 const TUE_BRIEF_FIRE = new Date('2026-12-01T13:00:00Z');
 const TUE_LATE_RUN = new Date('2026-12-01T15:00:00Z');
 const WED_BRIEF_FIRE = new Date('2026-12-02T13:00:00Z');

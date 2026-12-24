@@ -162,7 +162,9 @@ async function applyOpenPoint(
     reason: `Waiting on ${decisionTicket.id} for an open point: ${question}`,
     resolution: { owner: 'agent', action: `Answered by ${decisionTicket.id}`, task_id: decisionTicket.id },
   };
-  const patch = { status: 'blocked', blocker, depends_on: [...ticket.dependsOn, decisionTicket.id], ...fields };
+  // The decision ticket is added after the field changes, so a field patch that rewrites depends_on cannot drop it.
+  const fieldDependsOn = fields['depends_on'] as string[] | undefined;
+  const patch = { status: 'blocked', blocker, ...fields, depends_on: [...(fieldDependsOn ?? ticket.dependsOn), decisionTicket.id] };
   let version: number;
   try {
     version = (await workbench.updateTicket(ticket.id, ticket.version, patch)).version;
