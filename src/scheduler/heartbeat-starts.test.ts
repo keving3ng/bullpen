@@ -565,3 +565,11 @@ test('BULLPEN-326: the start window starts only a granted Bullpen ticket from a 
     assert.deepEqual(w.dispatched.map((request) => request.selfStartWindow === true), started.map(() => true), name);
   }
 });
+
+test('a labelled ticket the heartbeat sees is blocked in Workbench, and never started', async () => {
+  const w = world();
+  w.add('BULLPEN-1', 'bullpen', { labels: ['human-step'], priority: 0 });
+  await w.beat();
+  assert.deepEqual(w.blocks.map((block) => block.id), ['BULLPEN-1']);
+  assert.deepEqual(w.dispatched, []);
+});
