@@ -146,8 +146,14 @@ function refused(base: CandidateBase, directiveId: number | undefined, reason: s
 /** The block is only the visible reason: a labelled ticket is refused before any run, and Workbench returns it to Ready on removal. */
 async function blockForStoppingLabel(deps: ReadyCandidateDeps, ticket: WorkbenchTicket, reason: string): Promise<void> {
   const label = stoppingLabel(ticket);
-  if (label === undefined) return;
-  await deps.workbench.updateTicket(ticket.id, ticket.version, { status: 'blocked', blocker: stoppingBlocker(label, reason) });
+  if (label === undefined || ticket.claimActive || protectedUnblockRefusal(ticket, deps.projects) !== undefined) return;
+  try {
+    await deps.workbench.updateTicket(ticket.id, ticket.version, { status: 'blocked', blocker: stoppingBlocker(label, reason) });
+  } catch (error) {
+    // The refusal still stands; a failed write must not stop dispatch for the other tickets.
+    const kind = error instanceof Error ? error.name : 'unknown error';
+    console.error(`bullpen: could not show ${ticket.id} as blocked on ${label} (${kind}); it stays refused`);
+  }
 }
 
 async function refusalBeforeDirective(
