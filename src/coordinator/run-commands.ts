@@ -56,7 +56,7 @@ type Scripts = Readonly<Record<string, unknown>>;
 
 const DEPLOY: Step = { finishesFirst: 'it has started a deploy', outlivesCommand: true };
 const MERGE: Step = { finishesFirst: 'its pull request is set to merge', outlivesCommand: true };
-const DATABASE: Step = { finishesFirst: 'it is changing a database', outlivesCommand: false };
+const DATABASE: Step = { finishesFirst: 'it has started a database change', outlivesCommand: true };
 const UNSEEN: Step = { finishesFirst: undefined, outlivesCommand: true };
 
 function scriptsIn(checkoutDir: string): Scripts {
@@ -150,7 +150,7 @@ class StepReader {
     if (isDeploy(words)) steps.push(DEPLOY);
     if (hasTool(words, ['gh', 'curl']) && words.some((word) => MERGES.test(word))) steps.push(MERGE);
     if (isGitPush(words)) steps.push({ finishesFirst: 'it is pushing its work', outlivesCommand: this.rules.pushesToMain });
-    if (isDatabaseChange(words)) steps.push({ ...DATABASE, outlivesCommand: runsScript(words) && !hasTool(words, MIGRATION_TOOLS) });
+    if (isDatabaseChange(words)) steps.push(DATABASE);
     return [...steps, ...[...new Set(scriptNamesIn(words))].flatMap((name) => this.stepsOfScript(name))];
   }
 

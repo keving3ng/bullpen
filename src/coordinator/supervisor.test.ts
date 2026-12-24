@@ -4652,16 +4652,16 @@ function withPackageJson(content: string): FakeOptions {
   };
 }
 
-test('BULLPEN-430: a run in a deploy, a push or a database change, or with its work finished, is not stopped; an ended database step no longer protects it', async () => {
+test('BULLPEN-430: a run in a deploy, a push or a database change, or with its work finished, is not stopped, also once the database command has returned', async () => {
   const cases: Array<[string, FakeOptions, RegExp | undefined]> = [
     ['the project deploy command', { echo: 'npm run homelab:deploy' }, /started a deploy/],
     ['another deploy command', { echo: 'cd app && npx wrangler deploy' }, /started a deploy/],
     ['a push to main', { echo: 'git push origin HEAD:main' }, /pushing/],
-    ['a push in PR mode', { overpourDelivery: 'pr', fixture: 'stream-database-done.jsonl', echo: 'git push origin work' }, /pushing/],
+    ['a push in PR mode', { overpourDelivery: 'pr', fixture: 'stream-read-done.jsonl', echo: 'git push origin work' }, /pushing/],
     ['a migration', { echo: 'psql -f up.sql' }, /database/],
     ['a migration that outran its time limit', { fixture: 'stream-database-backgrounded.jsonl' }, /database/],
     ['the result is out', { fixture: 'stream-usage.jsonl', result: DONE_RESULT }, /being delivered/],
-    ['a migration that ended', { fixture: 'stream-database-done.jsonl' }, undefined],
+    ['a migration whose command returned', { fixture: 'stream-database-done.jsonl' }, /database/],
     ['the repo\'s own tests', { echo: 'npm test', ...withPackageJson('{"scripts":{"test":"node --test"}}') }, undefined],
   ];
   for (const [name, options, reason] of cases) {
@@ -4693,7 +4693,7 @@ test('BULLPEN-430: a run whose command is not known to be safe is stopped only f
 test('BULLPEN-430: a run whose finished work Bullpen is still delivering is not stopped, and its ticket is done', async () => {
   const stops: boolean[] = [];
   const h: Harness = makeHarness({
-    fixture: 'stream-database-done.jsonl', result: DONE_RESULT,
+    fixture: 'stream-read-done.jsonl', result: DONE_RESULT,
     onLiveCheck: () => { stops.push(h.sup.stopForRelease(h.sup.activeRuns()[0]?.runId ?? '', [])); },
   });
   const runId = await dispatchAndWait(h);

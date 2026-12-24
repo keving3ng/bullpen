@@ -75,7 +75,7 @@ test('BULLPEN-430: which running commands leave a run safe to stop, need Kevin t
     ['gh pr view 5', 'ask', 'safe'],
     ['npm '.repeat(1_000) + ':'.repeat(40_000), 'ask', 'ask'],
     ['npm '.repeat(1_000) + 'deploy:'.repeat(5_000) + '!', 'ask', 'ask'],
-    ['node '.repeat(1_000) + 'migrat'.repeat(6_000) + '!', 'finish', 'ask'],
+    ['node '.repeat(1_000) + 'migrat'.repeat(6_000) + '!', 'finish', 'finish'],
     ['git -C $(git log -1 --format=%s) push', 'finish', 'finish'],
     ['git -C `git log -1 --format=%s` push', 'finish', 'finish'],
     ['kubectl -n $(cat ns.txt) apply -f x', 'finish', 'finish'],
@@ -163,7 +163,7 @@ test('BULLPEN-430: which running commands leave a run safe to stop, need Kevin t
     ['gh api -X PUT repos/o/r/pulls/5/merge', 'finish', 'finish'],
     ['git -C log push', 'finish', 'finish'],
     ['git stash push', 'ask', 'safe'],
-    ['node scripts/migrate.mjs', 'finish', 'safe'],
+    ['node scripts/migrate.mjs', 'finish', 'finish'],
     ['tmux new -d "npm run migrate"', 'finish', 'finish'],
     ['tmux new -d ./ship.sh', 'ask', 'ask'],
     ['nohup ./ship.sh', 'ask', 'ask'],
@@ -185,8 +185,8 @@ test('BULLPEN-430: which running commands leave a run safe to stop, need Kevin t
     ['docker compose -f prod.yml up -d', 'finish', 'finish'],
     ['gh pr -R o/r merge 5 --auto', 'finish', 'finish'],
     ['OUT=$(git -C /work push origin HEAD:main 2>&1)', 'finish', 'finish'],
-    ['npm run migrate', 'finish', 'safe'],
-    ['OUT=$(psql -c "update t set a = 1")', 'finish', 'ask'],
+    ['npm run migrate', 'finish', 'finish'],
+    ['OUT=$(psql -c "update t set a = 1")', 'finish', 'finish'],
     ['npm run migrate > log 2>&1 &', 'finish', 'finish'],
   ];
   withPackage(JSON.stringify({ scripts: SCRIPTS }), (workDir) => {
