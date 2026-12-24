@@ -54,6 +54,18 @@ function startTap(question: BlockedQuestion): TypedStart {
   return { kind: 'start', tap: { eventId: question.eventId, optionIndex: question.options.indexOf(START_NOW_OPTION) } };
 }
 
+/**
+ * A yes to a question Leon recommended against starting could mean "yes, as you recommend", so it starts nothing.
+ * A question stored before recommendations has none.
+ */
+function yesMeansStart(question: BlockedQuestion): boolean {
+  return question.recommended === undefined || question.recommended.option === START_NOW_OPTION;
+}
+
+function pointToButtons(tickets: readonly string[]): TypedStart {
+  return { kind: 'point', text: `Your yes did not answer a question: tap a button on the one you mean (${tickets.join(', ')}).` };
+}
+
 /** The question shown to Kevin last, when nothing he was shown or told came after it. */
 function lastShown(db: DatabaseSync, shown: readonly ShownQuestion[]): ShownQuestion | undefined {
   const last = shown.at(-1);
@@ -70,7 +82,8 @@ export function typedStartOf(db: DatabaseSync, text: string, now: Date): TypedSt
   if (named.size > 0) {
     const starts = shown.filter((entry) => isStartQuestion(entry.question) && named.has(entry.question.ticket.toUpperCase()));
     const only = starts.length === 1 && named.size === 1 ? starts[0] : undefined;
-    return only === undefined ? undefined : startTap(only.question);
+    if (only === undefined) return undefined;
+    return yesMeansStart(only.question) ? startTap(only.question) : pointToButtons([only.question.ticket]);
   }
   const last = lastShown(db, shown);
   if (last === undefined) return undefined;
@@ -78,8 +91,8 @@ export function typedStartOf(db: DatabaseSync, text: string, now: Date): TypedSt
   const lastReply = db.prepare(`SELECT MAX(id) AS id FROM notices WHERE sent = 1 AND kind IN ('conversation_reply', 'command_reply')`).get();
   const pending = shown.filter((entry) => entry.noticeId > Number(lastReply?.['id'] ?? 0));
   const tickets = [...new Set(pending.map((entry) => entry.question.ticket))];
-  if (tickets.length === 1 && isStartQuestion(last.question)) return startTap(last.question);
-  return { kind: 'point', text: `Your yes did not answer a question: tap a button on the one you mean (${tickets.join(', ')}).` };
+  if (tickets.length === 1 && isStartQuestion(last.question) && yesMeansStart(last.question)) return startTap(last.question);
+  return pointToButtons(tickets);
 }
 
 export interface TypedStartDeps {

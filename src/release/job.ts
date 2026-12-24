@@ -42,7 +42,6 @@ import { BLOCKED_TICKETS_PREFIX, EXIT_CHANGE_REFUSED, EXIT_KEG_BUSY, KEG_BUSY_CO
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import { KegError } from '../clients/keg.js';
 import type { PacerDecision } from '../usage/pacer.js';
-import { isSprint } from '../usage/weekly-pace.js';
 import { notesLines, plainProblem, RELEASE_PLAIN_ENV, UNWRITTEN_SENTENCE, UNWRITTEN_TOGETHER } from '../selfdeploy/plain-notes.js';
 import type { ReleaseNotes, ReleaseTicketInput } from '../selfdeploy/plain-notes.js';
 import { ticketSummary } from '../store/ticket-summaries.js';

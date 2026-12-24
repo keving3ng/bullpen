@@ -78,7 +78,7 @@ function isSuperseded(db: DatabaseSync, eventId: number, ticket: string): boolea
 
 /** BULLPEN-421: a Tess question Kevin can still answer: not answered (a "Not now" keeps it open) and not superseded. */
 export function isOpenTriageQuestion(db: DatabaseSync, question: Pick<BlockedQuestion, 'eventId' | 'ticket'>): boolean {
-  return !isAnswered(db, question.eventId) && !isSuperseded(db, question.eventId, question.ticket);
+  return !isWithdrawnButton(db, `triage:${question.eventId}:0`) && !isAnswered(db, question.eventId) && !isSuperseded(db, question.eventId, question.ticket);
 }
 
 function answerOf(db: DatabaseSync, tap: TriageTap, via: string): Answer | undefined {
