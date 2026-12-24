@@ -463,6 +463,15 @@ const FINALIZE_BACKOFF_MS = 1_000;
 const WRONG_PROJECT_REASON = 'ticket belongs to another project';
 const WRONG_PROJECT_STATUS = 'wrong_project';
 const HUMAN_ONLY_OUTCOME = 'human_only';
+
+/** A user-owned blocker: Kevin clears it, so Bullpen does not re-offer a ticket it may not claim. */
+function humanOnlyBlocker(reason: string): Record<string, unknown> {
+  return {
+    cause: 'user_input',
+    reason,
+    resolution: { owner: 'user', action: 'Take this ticket on yourself, or clear its human-only label or hold', user_action: reason },
+  };
+}
 /** A hold placed during the claim (a /hold or a Workbench hold), not a human-only label: stored as a hold, not as a human-only refusal. */
 const HELD_OUTCOME = 'held';
 const START_TEXT_CHANGED_REASON = 'The ticket text changed after Kevin approved its start';
@@ -1850,7 +1859,8 @@ export class Supervisor {
   private async refuseHumanOnlyClaim(run: ActiveRun, reason: string, outcome: string): Promise<void> {
     this.runEvent(run, 'refused', { runId: run.runId, reason });
     try {
-      await run.wb.release(run.ticketId, run.claimToken, reason);
+      // The ticket stays blocked on Kevin, so it is not offered for dispatch again until he acts.
+      await run.wb.release(run.ticketId, run.claimToken, reason, humanOnlyBlocker(reason));
     } catch (error) {
       this.runEvent(run, 'error', { runId: run.runId, message: `release after human-only label failed: ${errorMessage(error)}` });
     }
