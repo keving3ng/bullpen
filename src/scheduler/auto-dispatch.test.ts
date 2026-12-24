@@ -153,7 +153,7 @@ test('a human-only label refuses the Ready ticket, blocks it on hold_cleared, an
   const blocker = patches[0]?.patch['blocker'] as { resolution: { owner: string; condition: unknown } } | undefined;
   assert.equal(patches[0]?.patch['status'], 'blocked');
   assert.equal(blocker?.resolution.owner, 'agent');
-  assert.deepEqual(blocker?.resolution.condition, { kind: 'hold_cleared', label: 'human-only' });
+  assert.deepEqual(blocker?.resolution.condition, { kind: 'hold_cleared', label: 'Human-Only' });
 });
 
 test('BULLPEN-65: a BENCH ticket from an untrusted or unauthenticated creator is refused for dispatch', async () => {
