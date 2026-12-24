@@ -117,9 +117,14 @@ export function decisionFromResult(result: CoordinatorResult | undefined, accept
   return { kind: 'blocked', reason, cause: result.blocker_cause, fromCoordinator: true, ...retro };
 }
 
+/** history/flow.ts reads this wording to count the ticket as waiting for its release. */
+function operatorReleaseAction(commit: string): string {
+  return `Operator: prepare Manta plan for Workbench ${commit} and request Kevin's release approval`;
+}
+
 /** Who resolves a coordinator's block: Kevin with his steps, the release job for merged work, else Leon. */
 function blockedResolution(decision: Extract<Decision, { kind: 'blocked' }>): Record<string, unknown> {
-  if (decision.releaseCommit !== undefined) return { owner: 'external_party', action: `Operator: prepare Manta plan for Workbench ${decision.releaseCommit} and request Kevin's release approval` };
+  if (decision.releaseCommit !== undefined) return { owner: 'external_party', action: operatorReleaseAction(decision.releaseCommit) };
   if (decision.userAction !== undefined) return { owner: 'user', action: USER_STEPS_ACTION, user_action: decision.userAction };
   if (decision.cause === AWAITING_RELEASE_CAUSE) return AWAITING_RELEASE_RESOLUTION;
   return REVIEW_RESOLUTION;
@@ -155,9 +160,10 @@ export function finishedProof(summary: string): string | undefined {
  * is live, instead of returning it to Ready to be run again. Only agent-owned waits are closed this way.
  */
 function finishedWaitPatch(ticket: WorkbenchTicket, reason: string, commit: string, proof: string): Record<string, unknown> {
-  const action = `Operator: release Workbench ${commit} through Manta with Kevin's approval; the ticket closes once it is live`;
-  const condition = { kind: 'finished_live', project: ticket.projectId, commit, proof, open_check: false };
-  return blockedPatch('verification', reason, { owner: 'agent', action, condition });
+  // Anything the proof leaves unverified keeps a check open: Workbench then sends the ticket to review, not done.
+  const openCheck = !/^not verified:\s*n\/a\b/m.test(proof);
+  const condition = { kind: 'finished_live', project: ticket.projectId, commit, proof, open_check: openCheck };
+  return blockedPatch('verification', reason, { owner: 'agent', action: operatorReleaseAction(commit), condition });
 }
 
 function formatDoneResult(result: CoordinatorResult): string {
@@ -300,8 +306,13 @@ export async function applyDecisionToWorkbench(target: FinalizeTarget, decision:
 async function applyDecisionToWorkbenchFallback(target: FinalizeTarget, decision: Decision): Promise<void> {
   if (decision.kind === 'blocked' && decision.releaseCommit !== undefined && decision.releaseProof !== undefined) {
     const { reason, releaseCommit, releaseProof } = decision;
-    await updateWithRetry(target, (ticket) => finishedWaitPatch(ticket, reason, releaseCommit, releaseProof));
-    return;
+    try {
+      await updateWithRetry(target, (ticket) => finishedWaitPatch(ticket, reason, releaseCommit, releaseProof));
+      return;
+    } catch (error) {
+      // A Workbench that refuses the condition must not leave the ticket claimed: write the operator's plain wait.
+      if (!(error instanceof WorkbenchError) || isRetryable(error)) throw error;
+    }
   }
   if (decision.kind === 'blocked' && decision.configChange !== undefined) {
     const wait = decision.configChange;

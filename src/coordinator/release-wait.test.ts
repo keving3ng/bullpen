@@ -1,17 +1,23 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchClient } from '../clients/workbench.js';
 import { applyDecisionToWorkbench, finishedProof } from './finalize.js';
 import type { Decision } from './finalize.js';
 
 const COMMIT = 'a'.repeat(40);
-const PROOF = `## Proof\nchange: ${COMMIT.slice(0, 7)} on main, pushed to origin/main\ntests: \`npm test\` exit 0`;
+const PROOF = `## Proof\nchange: ${COMMIT.slice(0, 7)} on main, pushed to origin/main\ntests: \`npm test\` exit 0\nnot verified: n/a: nothing outstanding`;
 
-async function blockerFor(releaseProof: string | undefined): Promise<Record<string, unknown>> {
+async function blockerFor(releaseProof: string | undefined, refuse = false): Promise<Record<string, unknown>> {
   const patches: Array<Record<string, unknown>> = [];
   const wb = {
     getTicket: async () => ({ version: 2, projectId: 'bench' }),
-    updateTicket: async (_id: string, _version: number, patch: Record<string, unknown>) => { patches.push(patch); return {}; },
+    updateTicket: async (_id: string, _version: number, patch: Record<string, unknown>) => {
+      const blocker = patch['blocker'] as { resolution: Record<string, unknown> };
+      if (refuse && 'condition' in blocker.resolution) throw new WorkbenchError('unknown condition', 400);
+      patches.push(patch);
+      return {};
+    },
   };
   const decision: Decision = {
     kind: 'blocked', cause: 'verification', releaseCommit: COMMIT, reason: 'Needs a Manta release.',
@@ -44,4 +50,15 @@ test('BULLPEN-427: proof is the summary\'s own Proof section, and only that', ()
   assert.equal(finishedProof('Did the thing.'), undefined);
   assert.equal(finishedProof('See ## Proof later.'), undefined);
   assert.equal(finishedProof(`## Proof\n${'x'.repeat(4000)}`), undefined, 'a proof too long for Workbench is not cut');
+});
+
+test('BULLPEN-427: a proof that leaves something unverified keeps a check open, so it goes to review', async () => {
+  const open = PROOF.replace('not verified: n/a: nothing outstanding', 'not verified: the phone layout');
+  const resolution = (await blockerFor(open))['resolution'] as { condition: { open_check: boolean } };
+  assert.equal(resolution.condition.open_check, true);
+});
+
+test('BULLPEN-427: when Workbench refuses the condition, the ticket still gets the operator wait', async () => {
+  const resolution = (await blockerFor(PROOF, true))['resolution'] as Record<string, unknown>;
+  assert.equal(resolution['owner'], 'external_party');
 });
