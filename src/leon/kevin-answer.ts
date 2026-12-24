@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { askOptionText, askRecommendedOption, askTappedTickets } from '../messaging/ask-buttons.js';
 import { ADD_TO_QUEUE_OPTION, OUTSIDE_START_OPTIONS } from '../outside-answers.js';
 import { offerTapTickets } from '../usage/override-offers.js';
-import { isBareAnswer, isBareYes, isReleaseWording, isStartInstruction } from './kevin-words.js';
+import { isBareAnswer, isBareYes, isReleaseWording, isStartInstruction, negatesOrDefers } from './kevin-words.js';
 import { answerFromTap, answerFromTyped, asksSinceKevinSpoke, closingStatus, isHoldOption, latestAskIds, openTicketAsks, storedTicketAsk } from './ticket-decisions.js';
 import type { TicketAnswer } from './ticket-decisions.js';
 import type { AnsweredQuestion } from './turn-context.js';
@@ -14,6 +14,12 @@ import type { AnsweredQuestion } from './turn-context.js';
 
 const TICKET_ID = /\b[A-Z][A-Z0-9]*-\d+\b/gi;
 const SAYS_NO = /^(?:no|nope)\b/i;
+/** A verb that acts straight on a ticket ("do BENCH-1", "yes, go with BENCH-1"), not "go ahead" or "do it". */
+const ORDERS_WORK = /^(?:(?:yes|yep|yeah|ok|okay|please)[\s,]+)*(?:do|go with|ship)\s+[A-Z][A-Z0-9]*-\d+(?:\s+(?:now|please))*[.!\s]*$/i;
+/** Words that make a short message an instruction of its own, not a reply to the question just asked. */
+const ACTS_ON_TICKETS = /\b(?:start|run|dispatch|queue|add|release|lift|unblock|cancel|close|drop|hold|pause|stop|build|make|create|file)\b/i;
+/** A message this short that names no ticket, sent right after a question, is a reply to it. */
+const SHORT_REPLY_WORDS = 4;
 
 function ticketIds(text: string): string[] {
   return [...new Set((text.match(TICKET_ID) ?? []).map((id) => id.toUpperCase()))];
@@ -38,9 +44,14 @@ function fromAnswer(answer: TicketAnswer): AnsweredQuestion {
  * The chosen option of a question, about the tickets it names. A question stored with a ticket closes it only as that
  * record says (`stored`); one with no ticket field closes its single ticket when the option plainly says so.
  */
-function fromOption(db: DatabaseSync, eventId: number, option: string | undefined, stored: TicketAnswer | undefined): AnsweredQuestion {
-  const tickets = askTappedTickets(db, { eventId });
-  const only = storedTicketAsk(db, eventId) === undefined && tickets.length === 1 ? tickets[0] : undefined;
+function fromOption(db: DatabaseSync, eventId: number, option: string | undefined, stored: TicketAnswer | undefined, typedIds: string[] = []): AnsweredQuestion {
+  // Tickets he names narrow the question's own.
+  const tickets = typedIds.length > 0 ? typedIds : askTappedTickets(db, { eventId });
+  // An option that names one of the question's tickets says which one it closes.
+  const [named, more] = option === undefined ? [] : ticketIds(option);
+  const sole = tickets.length === 1 ? tickets[0] : undefined;
+  const about = named !== undefined && more === undefined && tickets.includes(named) ? named : sole;
+  const only = storedTicketAsk(db, eventId) === undefined ? about : undefined;
   const closes = stored?.closes ?? (only === undefined || option === undefined ? undefined : closingStatus(option, only));
   // An option that closes the ticket is a decision, not a refusal.
   return closes === undefined || option === undefined ? { tickets, ...chosen(option) } : { tickets, option, closes };
@@ -66,11 +77,20 @@ function fromTypedOption(db: DatabaseSync, text: string): AnsweredQuestion | und
       if (optionWords(option) === typed) return [{ eventId, option }];
     }
   });
-  const [match, other] = matches;
-  if (match === undefined) return OUTSIDE_START_OPTIONS.some((option) => optionWords(option) === typed) ? { tickets: [], declined: true } : undefined;
-  if (other !== undefined) return { tickets: [], declined: true };
-  const answered = fromOption(db, match.eventId, match.option, undefined);
-  return ticketIds(text).every((id) => answered.tickets.includes(id)) ? answered : { tickets: [], declined: true };
+  const named = ticketIds(text);
+  // Naming a ticket no matching question is about makes it an instruction in his own words ("cancel BENCH-2").
+  // An option that names tickets matches only those ids: "release BENCH-21" is not "Release BENCH-20".
+  const about = matches.filter((match) => {
+    const offered = ticketIds(match.option);
+    const sameIds = named.length === 0 || offered.length === 0 || (offered.length === named.length && offered.every((id) => named.includes(id)));
+    return sameIds && named.every((id) => askTappedTickets(db, { eventId: match.eventId }).includes(id));
+  });
+  const [match, other] = about;
+  if (match === undefined) {
+    const stale = named.length === 0 && OUTSIDE_START_OPTIONS.some((option) => optionWords(option) === typed);
+    return stale ? { tickets: [], declined: true } : undefined;
+  }
+  return other === undefined ? fromOption(db, match.eventId, match.option, undefined, named) : { tickets: [], declined: true };
 }
 
 /** A typed yes to a question with no ticket field picks "Add to the queue" only when that is what it recommended. */
@@ -103,6 +123,13 @@ function fromBareWords(db: DatabaseSync, text: string, now: Date): AnsweredQuest
   return { tickets: named, ...(yes ? { unasked: true } : { declined: true }) };
 }
 
+/** "Absolutely", "not yet", "nah": a short reply to the question just asked counts for no other ticket. */
+function shortReply(db: DatabaseSync, text: string, now: Date): AnsweredQuestion | undefined {
+  if (ticketIds(text).length > 0 || text.trim().split(/\s+/).length > SHORT_REPLY_WORDS) return undefined;
+  const asked = askedTickets(db, [], now);
+  return asked.length === 0 || ACTS_ON_TICKETS.test(text) ? undefined : { tickets: asked };
+}
+
 /**
  * The answer in Kevin's message, or undefined when it is an instruction in his own words. Read before the answer is
  * recorded, while the question is still open.
@@ -118,5 +145,9 @@ export function kevinAnswer(db: DatabaseSync, message: { text: string; askTap?: 
   if (option !== undefined) return option;
   // "accept it as is" about one ticket is a release in his own words, limited to that ticket.
   if (oneTicket !== undefined && isReleaseWording(message.text)) return { tickets: [oneTicket], unasked: true };
-  return isBareAnswer(message.text) ? fromBareWords(db, message.text, now) : undefined;
+  if (isBareAnswer(message.text)) {
+    const ordered = oneTicket !== undefined && ORDERS_WORK.test(message.text.trim()) && !negatesOrDefers(message.text);
+    return ordered && askedTickets(db, [oneTicket], now).length === 0 ? undefined : fromBareWords(db, message.text, now);
+  }
+  return shortReply(db, message.text, now);
 }

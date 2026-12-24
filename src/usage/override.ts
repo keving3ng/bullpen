@@ -36,7 +36,10 @@ function typedByKevin(origin: TurnOrigin): origin is Extract<TurnOrigin, { kind:
  */
 export function mayOverrideUsageFor(db: DatabaseSync, origin: TurnOrigin, ticket: string, now: Date): boolean {
   if (mayOverrideUsage(origin, ticket)) return true;
-  if (origin.kind === 'kevin_telegram' && origin.tapped === true && origin.voice !== true) return hasTapGrant(db, ticket, now);
+  if (origin.kind === 'kevin_telegram' && origin.tapped === true && origin.voice !== true) {
+    // BULLPEN-456: an earlier offer's grant does not ride on a tap about another ticket.
+    return (origin.answered === undefined || origin.answered.tickets.includes(ticket.toUpperCase())) && hasTapGrant(db, ticket, now);
+  }
   if (!typedByKevin(origin)) return false;
   if (!REFERS_BACK.test(origin.text) || !OVERRIDE_PHRASE.test(origin.text) || negatesOrDefers(origin.text)) return false;
   // The offer must have been sent before this message arrived: one Leon makes later, even while the message queues, is not what Kevin saw.

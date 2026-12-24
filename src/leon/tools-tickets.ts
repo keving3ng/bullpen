@@ -210,7 +210,7 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       const origin = deps.turn.current();
       // BULLPEN-456: an answer cancels only the ticket it was about, and only with an option that says so.
       if (input.status === 'cancelled' && !answerAllows(origin, 'cancel', input.id)) {
-        appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', ticket: input.id, payload: { tool: 'update_ticket', reason: 'other_ticket_tap' } });
+        appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', ticket: input.id, payload: { tool: 'update_ticket', reason: 'answer_did_not_cancel' } });
         return `refused: Kevin's answer did not say to cancel this ticket: ask him to type "cancel ${input.id}"`;
       }
       if (input.status === 'cancelled' && origin.kind === 'kevin_telegram' && origin.voice === true) {

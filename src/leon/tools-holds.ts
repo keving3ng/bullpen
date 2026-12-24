@@ -60,7 +60,6 @@ export function refuseOutsideKevinTurn(deps: LeonToolDeps, tool: HoldTool, ticke
   return `refused: ${reason}`;
 }
 
-/** BULLPEN-88: releasing or changing a hold can let work start, so a transcript cannot do it. */
 /** BULLPEN-456: an answer releases or replaces a hold only when the chosen option says to release it. */
 function refuseUnsaidRelease(deps: LeonToolDeps, tool: HoldTool, ticket: string): string | undefined {
   if (answerAllows(deps.turn.current(), 'release', ticket)) return undefined;
@@ -69,6 +68,7 @@ function refuseUnsaidRelease(deps: LeonToolDeps, tool: HoldTool, ticket: string)
   return `refused: ${reason}`;
 }
 
+/** BULLPEN-88: releasing or changing a hold can let work start, so a transcript cannot do it. */
 export function refuseVoice(deps: LeonToolDeps, tool: HoldTool, ticket: string): string | undefined {
   const origin = deps.turn.current();
   if (origin.kind !== 'kevin_telegram' || origin.voice !== true) return undefined;
