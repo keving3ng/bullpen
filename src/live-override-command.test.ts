@@ -192,6 +192,20 @@ test('BULLPEN-428: /sprint auto and /runlimit auto return the pacer and dispatch
   assert.equal(await verdict(inCodedSprint, 0), 'allowed', 'the sprint dates in the code apply again');
 });
 
+test('BULLPEN-428: a change whose log entry cannot be written is not applied', async () => {
+  for (const [command, before] of [['/sprint off', '/sprint on'], ['/sprint auto', '/sprint on'], ['/runlimit 7', '/runlimit 5'], ['/runlimit auto', '/runlimit 5']] as const) {
+    const bot = startBot();
+    await bot.type(before);
+    const state = await bot.type('/sprint');
+    bot.db.exec("CREATE TRIGGER refuse_events BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT, 'event log refused'); END");
+    await assert.rejects(bot.type(command), /event log refused/, command);
+    assert.equal(await bot.type('/sprint'), state, command);
+    bot.db.exec('DROP TRIGGER refuse_events');
+    await bot.type(command);
+    assert.notEqual(await bot.type('/sprint'), state, `${command} works again once the log does`);
+  }
+});
+
 test('BULLPEN-428: a run limit that is not a whole number from 1 to 16 is refused and changes nothing', async () => {
   const bot = startBot();
   await bot.type('/runlimit 4');

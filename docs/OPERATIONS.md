@@ -1018,7 +1018,7 @@ otherwise the reason is `daytime_reserve`.
 
 - **Live overrides (BULLPEN-428):** Kevin's `/sprint on|off|auto` and `/runlimit <N>|auto` (N: a whole number from 1 to 16) apply from
   the next dispatch or pacer decision, with no release. They are stored in `live_overrides`, so they survive a restart,
-  and each change appends an `answer` event with the old and new value. A sprint override replaces the sprint dates in
+  and each change appends an `answer` event with the old and new value in the same database transaction: no log, no change. A sprint override replaces the sprint dates in
   the code, the release job's too: with sprint mode on, a release waiting for running tickets holds new starts for one
   hour, then lets them through until four hours after that hold began, so it may go out later. A run limit override replaces both `BULLPEN_DAYTIME_MAX_RUNS` and `BULLPEN_SPRINT_MAX_RUNS`, so it holds
   with sprint mode on or off; `auto` removes an override, so the dates in the code or those two values apply again. The stale-usage limits still

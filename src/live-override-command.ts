@@ -49,22 +49,38 @@ function statusReply(db: DatabaseSync, deps: LiveOverrideCommandDeps): string {
   return `${sprint} ${runLimit}`;
 }
 
-function store(db: DatabaseSync, name: LiveOverrideName, value: number | undefined, now: Date): void {
+interface OverrideChange {
+  name: LiveOverrideName;
+  value: number | undefined;
+  old: string | number;
+  wanted: string | number;
+}
+
+function store(db: DatabaseSync, { name, value }: OverrideChange, now: Date): void {
   if (value === undefined) clearLiveOverride(db, name);
   else writeLiveOverride(db, name, { value, setBy: KEVIN_ACTOR, setAt: now });
 }
 
+function storeAndLog(db: DatabaseSync, redactor: Redactor, change: OverrideChange, now: Date): void {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    store(db, change, now);
+    appendEvent(db, redactor, { actor: KEVIN_ACTOR, kind: 'answer', payload: { command: change.name, old: change.old, new: change.wanted } });
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
 function setSprint(db: DatabaseSync, redactor: Redactor, wanted: SprintSetting, now: Date): void {
-  const old = onOff(isSprintNow(db, now));
-  store(db, 'sprint', SPRINT_VALUES[wanted], now);
-  appendEvent(db, redactor, { actor: KEVIN_ACTOR, kind: 'answer', payload: { command: 'sprint', old, new: wanted } });
+  storeAndLog(db, redactor, { name: 'sprint', value: SPRINT_VALUES[wanted], old: onOff(isSprintNow(db, now)), wanted }, now);
 }
 
 function setRunLimit(db: DatabaseSync, redactor: Redactor, wanted: number | typeof AUTO, deps: LiveOverrideCommandDeps): void {
   const now = deps.now();
-  const old = currentRunCeiling(db, now, deps.limits);
-  store(db, 'run_limit', wanted === AUTO ? undefined : wanted, now);
-  appendEvent(db, redactor, { actor: KEVIN_ACTOR, kind: 'answer', payload: { command: 'run_limit', old, new: wanted } });
+  const value = wanted === AUTO ? undefined : wanted;
+  storeAndLog(db, redactor, { name: 'run_limit', value, old: currentRunCeiling(db, now, deps.limits), wanted }, now);
 }
 
 function isSprintSetting(word: string | undefined): word is SprintSetting {
