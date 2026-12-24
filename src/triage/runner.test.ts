@@ -297,6 +297,22 @@ test('a ready ticket Kevin already answered in its Workbench comments is not ask
   assert.equal(events(h.db, 'triage').length, 0);
 });
 
+test('a ticket rewritten after a recorded answer stopped its question is asked again; the skip is logged once', async () => {
+  const ticket = task('POUR-1', 2_000_000_000, { status: 'ready', description: 'Export rows.' });
+  const h = harness({
+    projects: { pour: [ticket] },
+    comments: { 'POUR-1': [{ actor: 'claude-mac', body: 'Kevin approved option (a) on 24 Dec.' }] },
+    decide: () => ({ submitted: { action: 'blocked', question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'], to_kevin: true, recommended: 0, recommended_reason: 'Reason.' }, failure: undefined }),
+  });
+  await runTriage(h.deps);
+  await runTriage(h.deps);
+  assert.equal(events(h.db, 'triage_skipped').length, 1, 'one skip record, not one per run');
+  assert.equal(events(h.db, 'triage').length, 0);
+  ticket.description = 'Delete every row, then export.';
+  await runTriage(h.deps);
+  assert.equal(events(h.db, 'triage').length, 1, 'new text: asked again');
+});
+
 test('a comment that negates or conditions Kevin\'s answer keeps the question open', async () => {
   const h = harness({
     projects: { pour: [task('POUR-1', 2_000_000_000, { status: 'ready' })] },

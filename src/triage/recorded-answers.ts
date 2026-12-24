@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { WorkbenchClient, WorkbenchComment } from '../clients/workbench.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
+import { ticketTextFingerprint } from './select.js';
 import type { TriageCandidate } from './select.js';
 
 /**
@@ -34,14 +35,31 @@ export async function withoutRecordedAnswers(
       kept.push(candidate);
       continue;
     }
-    const answered = await readsAsAnswered(deps, candidate.ticket.id);
-    if (!answered) {
+    const fingerprint = ticketTextFingerprint(candidate.ticket);
+    const skippedAt = skippedFingerprint(deps.db, candidate.ticket.id);
+    // The text changed since the answer stopped a question: the answer may not fit it any more, so it is asked again.
+    const rewritten = skippedAt !== undefined && skippedAt !== fingerprint;
+    if (rewritten || !(await readsAsAnswered(deps, candidate.ticket.id))) {
       kept.push(candidate);
       continue;
     }
-    appendEvent(deps.db, deps.redactor, { actor: 'triage', kind: 'triage_skipped', ticket: candidate.ticket.id, payload: { ticket: candidate.ticket.id, reason: 'recorded_answer' } });
+    if (skippedAt === undefined) recordSkip(deps, candidate.ticket.id, fingerprint);
   }
   return kept;
+}
+
+const SKIP_REASON = 'recorded_answer';
+
+/** The ticket text as it was when its recorded answer first stopped a question, or undefined if none ever did. */
+function skippedFingerprint(db: DatabaseSync, ticketId: string): string | undefined {
+  const row = db
+    .prepare("SELECT json_extract(payload, '$.textFingerprint') AS fingerprint FROM events WHERE kind = 'triage_skipped' AND ticket = ? AND json_extract(payload, '$.reason') = ? ORDER BY id ASC LIMIT 1")
+    .get(ticketId, SKIP_REASON);
+  return row === undefined ? undefined : String(row['fingerprint']);
+}
+
+function recordSkip(deps: { db: DatabaseSync; redactor: Redactor }, ticketId: string, textFingerprint: string): void {
+  appendEvent(deps.db, deps.redactor, { actor: 'triage', kind: 'triage_skipped', ticket: ticketId, payload: { ticket: ticketId, reason: SKIP_REASON, textFingerprint } });
 }
 
 async function readsAsAnswered(deps: { db: DatabaseSync; redactor: Redactor; workbench: Pick<WorkbenchClient, 'listComments'> }, ticketId: string): Promise<boolean> {
