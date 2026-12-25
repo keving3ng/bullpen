@@ -89,12 +89,12 @@ export function decisionFromResult(result: CoordinatorResult | undefined, accept
   return { kind: 'blocked', reason, cause: result.blocker_cause, ...(mergedCommit === undefined ? {} : { mergedCommit }), fromCoordinator: true, ...retro };
 }
 
-const FULL_SHA = /^[0-9a-f]{40}$/;
+const COMMIT_ID = /^[0-9a-f]{7,40}$/;
 
 function mergedCommitOf(result: CoordinatorResult): string | undefined {
   if ([result.proposal, result.choice, result.partly_unread].some((left) => left !== undefined)) return undefined;
   const commit = result.evidence.commit?.trim().toLowerCase();
-  return commit !== undefined && FULL_SHA.test(commit) ? commit : undefined;
+  return commit !== undefined && COMMIT_ID.test(commit) ? commit : undefined;
 }
 
 function operatorReleaseAction(commit: string): string {

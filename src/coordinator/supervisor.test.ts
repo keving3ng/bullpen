@@ -3554,7 +3554,7 @@ test('BULLPEN-287: Workbench runtime pushes wait for separate release approval e
   const head = 'b'.repeat(40);
   for (const [path, status, remote] of [
     ['workbench/static/app.js', 'blocked', head], ['docs/agent-loop.md', 'blocked', head],
-    ['tests/test_routes.py', 'done', head], ['README.md', 'blocked', 'c'.repeat(40)],
+    ['tests/test_routes.py', 'done', head], ['README.md', 'done', 'c'.repeat(40)], ['workbench/static/app.js', 'blocked', 'c'.repeat(40)],
   ] as const) {
     let listings = 0;
     const h = makeHarness({
@@ -3569,12 +3569,27 @@ test('BULLPEN-287: Workbench runtime pushes wait for separate release approval e
     await dispatchAndWait(h, false);
     const patch = finalTicketWrite(h)?.args[2] as Record<string, unknown>;
     assert.equal(patch['status'], status, path);
-    if (remote !== head) assert.match(JSON.stringify(patch['blocker']), /verify the Workbench change/);
-    else if (status === 'blocked') {
+    if (status === 'blocked') {
       assert.match(JSON.stringify(patch['blocker']), new RegExp('Manta.*' + head));
       assert.equal((patch['blocker'] as { resolution: { owner: string } }).resolution.owner, 'external_party', 'without proof the wait has no condition, so an agent-owned block would requeue after 24h');
     }
   }
+});
+
+test('BULLPEN-474: a Workbench commit that is not on main stays unverified', async () => {
+  const head = 'b'.repeat(40);
+  let listings = 0;
+  const h = makeHarness({
+    ...PROTECTED_RUN, overpourDeploy: { kind: 'none' }, liveCheckOff: true,
+    result: { ...DONE_RESULT, evidence: { ...DONE_RESULT.evidence, commit: head } },
+    gitResult: (args) => {
+      if (args[0] === 'ls-remote') return { code: 0, stdout: `${(++listings === 1 ? 'a' : 'c').repeat(40)}\trefs/heads/main\n` };
+      if (args.includes('log')) return { code: 128, stdout: '' };
+      return undefined;
+    },
+  });
+  await dispatchAndWait(h, false);
+  assert.match(JSON.stringify((finalTicketWrite(h)?.args[2] as Record<string, unknown>)['blocker']), /verify the Workbench change/);
 });
 
 test('BULLPEN-427: a Workbench run with a Proof section waits on its live commit, which closes it', async () => {
@@ -3602,7 +3617,7 @@ test('BULLPEN-427: finished Bullpen work parks on its commit, or closes with pro
   const live = 'c'.repeat(40);
   const mine = 'd'.repeat(40);
   const PLAIN = { owner: 'agent', action: 'ships with next self-deploy' };
-  interface Case { closable?: string[]; tickets?: string[]; shipped?: string[]; extra?: Record<string, unknown>; labels?: string[]; held?: true; onMain?: false; state?: string; expected: 'parked' | 'done' | 'plain' }
+  interface Case { closable?: string[]; tickets?: string[]; shipped?: string[]; extra?: Record<string, unknown>; labels?: string[]; held?: true; onMain?: false; short?: true; state?: string; expected: 'parked' | 'done' | 'plain' }
   const cases: Array<[string, Case]> = [
     ['merged, not released yet', { expected: 'parked' }],
     ['a security ticket is parked, never closed here', { labels: ['security'], expected: 'parked' }],
@@ -3614,6 +3629,7 @@ test('BULLPEN-427: finished Bullpen work parks on its commit, or closes with pro
     ['live, with a hold label', { tickets: [TICKET_ID], closable: [TICKET_ID], shipped: [mine], labels: ['on-hold'], expected: 'plain' }],
     ['live, on Kevin\'s /hold', { tickets: [TICKET_ID], closable: [TICKET_ID], shipped: [mine], held: true, expected: 'plain' }],
     ['not live, on Kevin\'s /hold', { held: true, expected: 'plain' }],
+    ['BULLPEN-480: a short hash of a commit on main is expanded', { short: true, expected: 'parked' }],
     ['the commit is not on main', { onMain: false, expected: 'plain' }],
     ['a proposal for Kevin is left', { tickets: [TICKET_ID], closable: [TICKET_ID], shipped: [mine], extra: { proposal: { path: 'docs/x.md', title: 'X' } }, expected: 'plain' }],
     ['steps that cannot be read are left', { tickets: [TICKET_ID], closable: [TICKET_ID], shipped: [mine], extra: { user_action: ['step'] }, expected: 'plain' }],
@@ -3627,9 +3643,10 @@ test('BULLPEN-427: finished Bullpen work parks on its commit, or closes with pro
         harness.ticketLabels = options.labels ?? [];
         if (options.held === true) upsertHold(h.db, { ticket: TICKET_ID, reason: 'wait', setBy: 'kevin', setAt: '2026-12-01T00:00:00Z', untilIso: undefined });
       },
-      result: { status: 'blocked', summary: 'Merged', evidence: { commit: mine }, blocker_reason: 'merged', blocker_cause: 'dependency', ...options.extra },
+      result: { status: 'blocked', summary: 'Merged', evidence: { commit: options.short === true ? mine.slice(0, 7) : mine }, blocker_reason: 'merged', blocker_cause: 'dependency', ...options.extra },
       gitResult: (args) => {
         if (args[0] === 'ls-remote') return { code: 0, stdout: `${mine}\trefs/heads/main\n` };
+        if (args.includes('rev-parse') && args.at(-1) === `${mine.slice(0, 7)}^{commit}`) return { code: 0, stdout: `${mine}\n` };
         if (!args.includes('log')) return undefined;
         assert.equal(args.at(-1), `${live}..${mine}`, name);
         return options.onMain === false ? { code: 128, stdout: '' } : { code: 0, stdout: options.shipped === undefined || options.state === 'failed' ? rawDiff(['src/a.ts']) : '' };

@@ -1827,11 +1827,12 @@ export class Supervisor {
   private async workbenchHandoff(run: ActiveRun, decision: Extract<Decision, { kind: 'done' }>): Promise<Decision> {
     const commit = decision.result.evidence.commit?.trim().toLowerCase();
     const main = await this.mainHead(run.project).catch(() => undefined);
-    const paths = main === commit ? await this.liveChangedPaths(run.project, run.liveBase, commit) : undefined;
-    if (!commit || !paths?.length) {
+    if (!commit || !(await this.commitOnMain(run.project, commit))) {
       return { kind: 'blocked', cause: 'verification', reason: 'Could not verify the Workbench change on main. Check the pushed revision before release.' };
     }
-    if (!needsChecker(paths) && !paths.some((path) => path === 'docs/agent-loop.md' || path.startsWith('workbench/'))) return decision;
+    const own = await this.liveChangedPaths(run.project, run.liveBase, commit);
+    const paths = own?.length && main !== commit ? await this.liveChangedPaths(run.project, run.liveBase, main) : own;
+    if (paths?.length && !needsChecker(paths) && !paths.some((path) => path === 'docs/agent-loop.md' || path.startsWith('workbench/'))) return decision;
     const { proposal, user_action: steps, choice, partly_unread: unread } = decision.result;
     const onlyRelease = [proposal, steps, choice, unread].every((left) => left === undefined);
     const proof = onlyRelease ? finishedProof(decision.result.summary) : undefined;
@@ -1843,15 +1844,15 @@ export class Supervisor {
 
   private async settleMergedWork(run: ActiveRun, decision: Decision): Promise<Decision> {
     if (decision.kind !== 'blocked' || decision.mergedCommit === undefined) return decision;
-    const commit = decision.mergedCommit;
     try {
+      const commit = await this.fullCommitOnMain(run.project, decision.mergedCommit);
       const ticket = await run.wb.getTicket(run.ticketId);
       if (refuseWorkbenchHold(ticket) !== undefined || activeHold(this.deps.db, run.ticketId, this.deps.now()) !== undefined) return decision;
       const shipped = liveReleaseOf(this.deps.db, run.ticketId, commit);
       if (shipped !== undefined) return hasHumanHold(ticket) ? decision : closedByRelease(decision, shipped);
       const live = latestLiveRelease(this.deps.db)?.head;
       const unreleased = await this.changesOnMain(run.project, live, commit);
-      return unreleased.length === 0 ? decision : { ...decision, releaseWait: commit };
+      return unreleased.length === 0 ? decision : { ...decision, mergedCommit: commit, releaseWait: commit };
     } catch (error) {
       this.runEvent(run, 'warn', { runId: run.runId, stage: 'release_wait', message: this.deps.redactor.redact(errorMessage(error)) });
       return decision;
@@ -2502,7 +2503,21 @@ export class Supervisor {
     }
   }
 
-  private async walkMainInFreshRepo(project: ProjectConfig, checkDir: string, base: string, head: string): Promise<RawChange[]> {
+  private async fullCommitOnMain(project: ProjectConfig, commit: string): Promise<string> {
+    if (/^[0-9a-f]{40}$/.test(commit)) return commit;
+    const checkDir = mkdtempSync(join(tmpdir(), DOCS_CHECK_DIR_PREFIX));
+    try {
+      const gitEnv = await this.fetchMainInFreshRepo(project, checkDir);
+      const found = await this.trustedGit(['-C', checkDir, 'rev-parse', '--verify', `${commit}^{commit}`], this.deps.config.dataDir, gitEnv);
+      const sha = found.stdout.trim();
+      if (found.code !== 0 || !/^[0-9a-f]{40}$/.test(sha)) throw new Error(`no single commit on main starts with ${commit}`);
+      return sha;
+    } finally {
+      rmSync(checkDir, { recursive: true, force: true });
+    }
+  }
+
+  private async fetchMainInFreshRepo(project: ProjectConfig, checkDir: string): Promise<Record<string, string>> {
     const git = this.trustedGit;
     const gitEnv = { ...buildHardenedGitAuthEnv(await this.secret(githubTokenSecretOf(project)), checkDir), GIT_NO_REPLACE_OBJECTS: '1' };
     const steps: string[][] = [
@@ -2513,6 +2528,12 @@ export class Supervisor {
       const result = await git(args, this.deps.config.dataDir, gitEnv);
       if (result.code !== 0) throw new Error(`git ${args.includes('fetch') ? 'fetch' : 'init'} failed (exit ${result.code})`);
     }
+    return gitEnv;
+  }
+
+  private async walkMainInFreshRepo(project: ProjectConfig, checkDir: string, base: string, head: string): Promise<RawChange[]> {
+    const git = this.trustedGit;
+    const gitEnv = await this.fetchMainInFreshRepo(project, checkDir);
     const logArgs = ['-C', checkDir, '--no-replace-objects', 'log', '--raw', '-z', '--no-renames', '--no-abbrev', '-m', '--format=', `${base}..${head}`];
     const walk = await git(logArgs, this.deps.config.dataDir, gitEnv);
     if (walk.code !== 0) throw new Error(`git log failed (exit ${walk.code}); main may have been rewritten since the base`);
