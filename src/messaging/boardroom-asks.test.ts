@@ -5,9 +5,13 @@ import { openDatabase } from '../store/db.js';
 import { Redactor } from '../store/redact.js';
 import { createNotifier } from './notifier.js';
 import type { Notice, Notifier } from './notifier.js';
-import { approveTapReply, askNotice, CLOSED_QUESTION_TEXT, loadApproveToken, parseApproveTap, postOpenAsks, REFUSED_TEXT } from './boardroom-asks.js';
+import { approveTapReply, askNotice, CLOSED_QUESTION_TEXT, UNRECORDED_ANSWER_TEXT, loadApproveToken, parseApproveTap, postOpenAsks, REFUSED_TEXT } from './boardroom-asks.js';
 
 const ASK: OpenBoardroomAsk = { id: 'BR-A91F515D', version: 2, what: 'Raise the trial price', why: 'Flat conversion', defaultAction: 'keep it', deadline: 0 };
+
+function tapStore() {
+  return { db: openDatabase(':memory:'), redactor: new Redactor() };
+}
 
 function fakeAsks(asks: OpenBoardroomAsk[], refuse = false): { client: WorkbenchAskClient; approvals: string[][]; answers: string[][]; shown: string[][] } {
   const approvals: string[][] = [];
@@ -55,19 +59,19 @@ test('BULLPEN-220: each open Ask is posted once per version, and a new version i
 
 test('BULLPEN-220: a press approves that version for Kevin\'s Telegram id', async () => {
   const { client, approvals } = fakeAsks([]);
-  const reply = await approveTapReply({ asks: client, ownerTelegramId: 42 }, 'bra:BR-A91F515D:2');
+  const reply = await approveTapReply({ ...tapStore(), asks: client, ownerTelegramId: 42 }, 'bra:BR-A91F515D:2');
   assert.equal(reply, 'Approved BR-A91F515D.');
   assert.deepEqual(approvals, [['BR-A91F515D', '2', '42']]);
 });
 
 test('BULLPEN-220: a stale press is refused and says so, nothing else changes', async () => {
   const { client } = fakeAsks([], true);
-  assert.equal(await approveTapReply({ asks: client, ownerTelegramId: 42 }, 'bra:BR-A91F515D:1'), REFUSED_TEXT);
+  assert.equal(await approveTapReply({ ...tapStore(), asks: client, ownerTelegramId: 42 }, 'bra:BR-A91F515D:1'), REFUSED_TEXT);
 });
 
 test('BULLPEN-220: data that is not an Ask button is left to the other handlers', async () => {
   const { client } = fakeAsks([]);
-  assert.equal(await approveTapReply({ asks: client, ownerTelegramId: 42 }, 'ask:1:0'), undefined);
+  assert.equal(await approveTapReply({ ...tapStore(), asks: client, ownerTelegramId: 42 }, 'ask:1:0'), undefined);
 });
 
 test('BULLPEN-220: a missing or empty approve token turns the Ask buttons off, with a warning', async () => {
@@ -81,7 +85,7 @@ test('BULLPEN-220: a missing or empty approve token turns the Ask buttons off, w
 function telegramChat(refuseFirstEdit: boolean) {
   const db = openDatabase(':memory:');
   const redactor = new Redactor();
-  const shown = new Map<number, { text: string; buttons: string[] }>();
+  const shown = new Map<number, { text: string; buttons: string[]; labels?: string[] }>();
   let nextId = 100;
   let refuseEdit = refuseFirstEdit;
   const now = (): Date => new Date('2026-12-22T15:00:00Z');
@@ -93,7 +97,7 @@ function telegramChat(refuseFirstEdit: boolean) {
     topicReady: async () => true,
     send: async (text, opts) => {
       nextId += 1;
-      shown.set(nextId, { text, buttons: (opts.buttons ?? []).map((button) => button.data) });
+      shown.set(nextId, { text, buttons: (opts.buttons ?? []).map((button) => button.data), labels: (opts.buttons ?? []).map((button) => button.label) });
       return [nextId];
     },
     edit: async (messageId, text, opts) => {
@@ -105,7 +109,7 @@ function telegramChat(refuseFirstEdit: boolean) {
     },
   });
   const post = (ask: OpenBoardroomAsk): Promise<void> => postOpenAsks({ db, redactor, ownerTelegramId: 42, asks: fakeAsks([ask]).client, notifier, now });
-  return { shown, post };
+  return { shown, post, store: { db, redactor } };
 }
 
 test('LEON-NOTICE-1: a new version of an Ask is sent as a new message; the old one loses its Approve button and says it was replaced', async () => {
@@ -130,7 +134,7 @@ test('LEON-NOTICE-2: when the old message cannot be edited, the new version is s
   const staleButton = chat.shown.get(101)?.buttons[0] ?? '';
   assert.equal(staleButton, 'bra:BR-A91F515D:2');
   const { client, approvals } = fakeAsks([], true);
-  assert.equal(await approveTapReply({ asks: client, ownerTelegramId: 42 }, staleButton), REFUSED_TEXT);
+  assert.equal(await approveTapReply({ ...tapStore(), asks: client, ownerTelegramId: 42 }, staleButton), REFUSED_TEXT);
   assert.deepEqual(approvals, [['BR-A91F515D', '2', '42']]);
 });
 
@@ -167,12 +171,27 @@ test('BULLPEN-494: a question is posted once with its options, and reported show
   assert.deepEqual(shown, [['BR-Q1', '42'], ['BR-Q1', '42']]);
 });
 
-test('BULLPEN-494: a tap records that option for that question only, and a closed question records nothing', async () => {
-  const { client, answers } = fakeAsks([QUESTION]);
-  const deps = { asks: client, ownerTelegramId: 42 };
+test('BULLPEN-494: a tap records the option that was shown, even behind another question, and a failed one is sent again', async () => {
+  const chat = telegramChat(false);
+  await chat.post(QUESTION);
+  assert.match(chat.shown.get(101)?.text ?? '', /Recommended: Rotate/);
+  const { client, answers } = fakeAsks([]);
+  const deps = { ...chat.store, asks: client, ownerTelegramId: 42 };
   assert.equal(await approveTapReply(deps, 'brq:BR-Q1:1:1'), 'Recorded "Wait" for BR-Q1.');
   for (const stale of ['brq:BR-OLD:1:0', 'brq:BR-Q1:2:0', 'brq:BR-Q1:1:7']) {
     assert.equal(await approveTapReply(deps, stale), CLOSED_QUESTION_TEXT, stale);
   }
   assert.deepEqual(answers, [['BR-Q1', '1', 'Wait', '42']]);
+  const down = { ...client, answerQuestion: async () => Promise.reject(new Error('502')) };
+  assert.equal(await approveTapReply({ ...deps, asks: down }, 'brq:BR-Q1:1:0'), UNRECORDED_ANSWER_TEXT);
+  await chat.post(QUESTION);
+  assert.deepEqual(chat.shown.get(102)?.buttons, ['brq:BR-Q1:1:0', 'brq:BR-Q1:1:1']);
+});
+
+test('BULLPEN-494: question text and options reach Telegram as written', async () => {
+  const chat = telegramChat(false);
+  const options = ['Ship src/config/a.ts', 'Ship src/config/b.ts'];
+  await chat.post({ ...QUESTION, why: 'Disk full.\nDetails: deletes videos', question: { recommendation: 'Ship src/config/a.ts', options } });
+  assert.match(chat.shown.get(101)?.text ?? '', /Details: deletes videos\nRecommended: Ship src\/config\/a\.ts/);
+  assert.deepEqual(chat.shown.get(101)?.labels, options);
 });

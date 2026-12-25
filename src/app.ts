@@ -1023,7 +1023,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     await routeMessage(message);
   };
   const approveTap = async (data: string): Promise<string | undefined> =>
-    approveAsks === undefined ? undefined : approveTapReply({ asks: approveAsks, ownerTelegramId: config.telegramOwnerId }, data);
+    approveAsks === undefined ? undefined : approveTapReply({ db, redactor, asks: approveAsks, ownerTelegramId: config.telegramOwnerId }, data);
   const handleGroupTap = createGroupTapHandler({
     db,
     redactor,

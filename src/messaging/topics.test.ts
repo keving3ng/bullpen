@@ -119,7 +119,7 @@ async function setup(captureOn = true, failures: { createTopic?: boolean; topicG
   const tapInGroup = createGroupTapHandler({
     db, redactor, notify: (notice) => notifier.notify(notice), ticketAnswers,
     captureTap: async (data) => (isCaptureTap(data) ? (await capture.tap(data), true) : false),
-    approveTap: (data) => approveTapReply({ asks, ownerTelegramId: 42 }, data),
+    approveTap: (data) => approveTapReply({ db, redactor, asks, ownerTelegramId: 42 }, data),
   });
   if (failures.noGroup !== true) await routeGroup({ text: '/usegroup', messageId: 1, group: { chatId: GROUP } });
   const albums: { photos: number; target: unknown }[] = [];
