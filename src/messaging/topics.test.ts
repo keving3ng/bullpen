@@ -108,11 +108,13 @@ async function setup(captureOn = true, failures: { createTopic?: boolean; topicG
   const approvals: [string, number, string][] = [];
   const asks = {
     listOpenAsks: async () => [ASK],
+    answerQuestion: async () => 'approved' as const,
+    reportQuestionShown: async () => {},
     approveAsk: async (id: string, version: number, telegramId: string) => { approvals.push([id, version, telegramId]); return 'approved' as const; },
   };
   const postAsks = (hoursLater = 0): Promise<void> => {
     clock = new Date(NOW.getTime() + hoursLater * 60 * 60 * 1000);
-    return postOpenAsks({ db, redactor, asks, notifier, now });
+    return postOpenAsks({ db, redactor, ownerTelegramId: 42, asks, notifier, now });
   };
   const tapInGroup = createGroupTapHandler({
     db, redactor, notify: (notice) => notifier.notify(notice), ticketAnswers,

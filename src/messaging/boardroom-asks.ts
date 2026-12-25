@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { OpenBoardroomAsk, WorkbenchAskClient } from '../clients/workbench.js';
+import type { BoardroomQuestion, OpenBoardroomAsk, WorkbenchAskClient } from '../clients/workbench.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import type { JobRunner } from '../scheduler/scheduler.js';
@@ -9,6 +9,8 @@ import type { Notice, NoticeButton, Notifier } from './notifier.js';
 const ACTOR = 'bullpen';
 const APPROVE_PREFIX = 'bra';
 const TAP_PATTERN = /^bra:([A-Za-z0-9-]+):(\d+)$/;
+const ANSWER_PREFIX = 'brq';
+const ANSWER_PATTERN = /^brq:([A-Za-z0-9-]+):(\d+):(\d+)$/;
 const POSTED_KIND = 'boardroom_ask_posted';
 const NO_TOPIC_REF = 'boardroom_topic_missing';
 const NO_TOPIC_REMINDER_MS = 24 * 60 * 60 * 1000;
@@ -28,7 +30,16 @@ function askRef(askId: string, version: number): string {
   return `${POSTED_KIND}:${askId}:${version}`;
 }
 
+export const CLOSED_QUESTION_TEXT = 'That question is already answered or withdrawn, so nothing was recorded.';
+
+function questionNotice(ask: OpenBoardroomAsk, question: BoardroomQuestion): Notice {
+  const buttons = question.options.map((label, index) => ({ label, data: `${ANSWER_PREFIX}:${ask.id}:${ask.version}:${index}` }));
+  const text = [`Question ${ask.id}`, ask.what, `Why: ${ask.why}`, `Recommended: ${question.recommendation}`].join('\n');
+  return { kind: 'command_reply', text, buttons, ref: askRef(ask.id, ask.version), topic: BOARDROOM_TOPIC, topicOnly: true };
+}
+
 export function askNotice(ask: OpenBoardroomAsk): Notice {
+  if (ask.question !== undefined) return questionNotice(ask, ask.question);
   const button: NoticeButton = { label: 'Approve', data: approveButtonData(ask) };
   const text = [
     `Boardroom Ask ${ask.id} (version ${ask.version})`,
@@ -54,6 +65,7 @@ function earlierPostedVersions(db: DatabaseSync, ask: OpenBoardroomAsk): number[
 }
 
 export interface AskPostDeps {
+  ownerTelegramId: number;
   db: DatabaseSync;
   redactor: Redactor;
   asks: WorkbenchAskClient;
@@ -82,11 +94,17 @@ async function postAsk(deps: AskPostDeps, ask: OpenBoardroomAsk): Promise<boolea
   return true;
 }
 
+async function ensurePosted(deps: AskPostDeps, ask: OpenBoardroomAsk): Promise<boolean> {
+  if (alreadyPosted(deps.db, ask)) return true;
+  if (!(await postAsk(deps, ask))) return false;
+  appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: POSTED_KIND, payload: { askId: ask.id, version: ask.version } });
+  return true;
+}
+
 export async function postOpenAsks(deps: AskPostDeps): Promise<void> {
   for (const ask of await deps.asks.listOpenAsks()) {
-    if (alreadyPosted(deps.db, ask)) continue;
-    if (!(await postAsk(deps, ask))) return remindNoTopic(deps);
-    appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: POSTED_KIND, payload: { askId: ask.id, version: ask.version } });
+    if (!(await ensurePosted(deps, ask))) return remindNoTopic(deps);
+    if (ask.question !== undefined) await deps.asks.reportQuestionShown(ask.id, String(deps.ownerTelegramId));
   }
 }
 
@@ -121,7 +139,19 @@ export interface ApproveTapDeps {
   ownerTelegramId: number;
 }
 
+async function answerTapReply(deps: ApproveTapDeps, match: RegExpExecArray): Promise<string> {
+  const [, askId, version, index] = match;
+  const open = await deps.asks.listOpenAsks();
+  const ask = open.find((listed) => listed.id === askId && listed.version === Number(version));
+  const answer = ask?.question?.options[Number(index)];
+  if (ask === undefined || answer === undefined) return CLOSED_QUESTION_TEXT;
+  const outcome = await deps.asks.answerQuestion(ask.id, ask.version, answer, String(deps.ownerTelegramId));
+  return outcome === 'approved' ? `Recorded "${answer}" for ${ask.id}.` : CLOSED_QUESTION_TEXT;
+}
+
 export async function approveTapReply(deps: ApproveTapDeps, data: string): Promise<string | undefined> {
+  const answered = ANSWER_PATTERN.exec(data);
+  if (answered !== null) return answerTapReply(deps, answered);
   const tap = parseApproveTap(data);
   if (tap === undefined) return undefined;
   const outcome = await deps.asks.approveAsk(tap.askId, tap.version, String(deps.ownerTelegramId));

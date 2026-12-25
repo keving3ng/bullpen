@@ -5,20 +5,29 @@ import { openDatabase } from '../store/db.js';
 import { Redactor } from '../store/redact.js';
 import { createNotifier } from './notifier.js';
 import type { Notice, Notifier } from './notifier.js';
-import { approveTapReply, askNotice, loadApproveToken, parseApproveTap, postOpenAsks, REFUSED_TEXT } from './boardroom-asks.js';
+import { approveTapReply, askNotice, CLOSED_QUESTION_TEXT, loadApproveToken, parseApproveTap, postOpenAsks, REFUSED_TEXT } from './boardroom-asks.js';
 
 const ASK: OpenBoardroomAsk = { id: 'BR-A91F515D', version: 2, what: 'Raise the trial price', why: 'Flat conversion', defaultAction: 'keep it', deadline: 0 };
 
-function fakeAsks(asks: OpenBoardroomAsk[], refuse = false): { client: WorkbenchAskClient; approvals: string[][] } {
+function fakeAsks(asks: OpenBoardroomAsk[], refuse = false): { client: WorkbenchAskClient; approvals: string[][]; answers: string[][]; shown: string[][] } {
   const approvals: string[][] = [];
+  const answers: string[][] = [];
+  const shown: string[][] = [];
   const client: WorkbenchAskClient = {
     listOpenAsks: async () => asks,
     approveAsk: async (askId, version, telegramUserId) => {
       approvals.push([askId, String(version), telegramUserId]);
       return refuse ? 'refused' : 'approved';
     },
+    answerQuestion: async (askId, version, outcome, telegramUserId) => {
+      answers.push([askId, String(version), outcome, telegramUserId]);
+      return refuse ? 'refused' : 'approved';
+    },
+    reportQuestionShown: async (askId, telegramUserId) => {
+      shown.push([askId, telegramUserId]);
+    },
   };
-  return { client, approvals };
+  return { client, approvals, answers, shown };
 }
 
 test('BULLPEN-220: an Approve button names the Ask and its version, and only that version is parsed back', () => {
@@ -38,9 +47,9 @@ test('BULLPEN-220: each open Ask is posted once per version, and a new version i
   };
   const redactor = new Redactor();
   const now = (): Date => new Date('2026-12-22T15:00:00Z');
-  await postOpenAsks({ db, redactor, asks: fakeAsks([ASK]).client, notifier, now });
-  await postOpenAsks({ db, redactor, asks: fakeAsks([ASK]).client, notifier, now });
-  await postOpenAsks({ db, redactor, asks: fakeAsks([{ ...ASK, version: 3 }]).client, notifier, now });
+  await postOpenAsks({ db, redactor, ownerTelegramId: 42, asks: fakeAsks([ASK]).client, notifier, now });
+  await postOpenAsks({ db, redactor, ownerTelegramId: 42, asks: fakeAsks([ASK]).client, notifier, now });
+  await postOpenAsks({ db, redactor, ownerTelegramId: 42, asks: fakeAsks([{ ...ASK, version: 3 }]).client, notifier, now });
   assert.deepEqual(posted.map((notice) => notice.buttons?.[0]?.data), ['bra:BR-A91F515D:2', 'bra:BR-A91F515D:3']);
 });
 
@@ -95,7 +104,7 @@ function telegramChat(refuseFirstEdit: boolean) {
       shown.set(messageId, { text, buttons: (opts.buttons ?? []).map((button) => button.data) });
     },
   });
-  const post = (ask: OpenBoardroomAsk): Promise<void> => postOpenAsks({ db, redactor, asks: fakeAsks([ask]).client, notifier, now });
+  const post = (ask: OpenBoardroomAsk): Promise<void> => postOpenAsks({ db, redactor, ownerTelegramId: 42, asks: fakeAsks([ask]).client, notifier, now });
   return { shown, post };
 }
 
@@ -131,4 +140,39 @@ test('LEON-NOTICE-7: a lower version listed after a higher one never marks the h
   await chat.post(ASK);
   assert.deepEqual(chat.shown.get(101)?.buttons, ['bra:BR-A91F515D:3']);
   assert.doesNotMatch(chat.shown.get(101)?.text ?? '', /Replaced/);
+});
+
+const QUESTION: OpenBoardroomAsk = { ...ASK, id: 'BR-Q1', version: 1, question: { recommendation: 'Rotate', options: ['Rotate', 'Wait'] } };
+
+test('BULLPEN-494: a question is posted once with its options, and reported shown only once Telegram has it', async () => {
+  const db = openDatabase(':memory:');
+  const posted: Notice[] = [];
+  let topic = false;
+  const notifier: Pick<Notifier, 'notify' | 'editByRef'> = {
+    notify: async (notice) => {
+      if (!topic) return 'no_topic';
+      posted.push(notice);
+      return 'sent';
+    },
+    editByRef: async () => [],
+  };
+  const { client, shown } = fakeAsks([QUESTION]);
+  const deps = { db, redactor: new Redactor(), ownerTelegramId: 42, asks: client, notifier, now: (): Date => new Date('2026-12-22T15:00:00Z') };
+  await postOpenAsks({ ...deps, notifier: { ...notifier, notify: async (notice) => (notice.ref === 'boardroom_topic_missing' ? 'sent' : 'no_topic') } });
+  assert.deepEqual(shown, []);
+  topic = true;
+  await postOpenAsks(deps);
+  await postOpenAsks(deps);
+  assert.deepEqual(posted.map((notice) => notice.buttons?.map((button) => button.data)), [['brq:BR-Q1:1:0', 'brq:BR-Q1:1:1']]);
+  assert.deepEqual(shown, [['BR-Q1', '42'], ['BR-Q1', '42']]);
+});
+
+test('BULLPEN-494: a tap records that option for that question only, and a closed question records nothing', async () => {
+  const { client, answers } = fakeAsks([QUESTION]);
+  const deps = { asks: client, ownerTelegramId: 42 };
+  assert.equal(await approveTapReply(deps, 'brq:BR-Q1:1:1'), 'Recorded "Wait" for BR-Q1.');
+  for (const stale of ['brq:BR-OLD:1:0', 'brq:BR-Q1:2:0', 'brq:BR-Q1:1:7']) {
+    assert.equal(await approveTapReply(deps, stale), CLOSED_QUESTION_TEXT, stale);
+  }
+  assert.deepEqual(answers, [['BR-Q1', '1', 'Wait', '42']]);
 });

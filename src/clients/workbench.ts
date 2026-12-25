@@ -672,6 +672,12 @@ export interface OpenBoardroomAsk {
   why: string;
   defaultAction: string;
   deadline: number;
+  question?: BoardroomQuestion;
+}
+
+export interface BoardroomQuestion {
+  recommendation: string;
+  options: string[];
 }
 
 export type BoardroomApproval = 'approved' | 'refused';
@@ -679,20 +685,40 @@ export type BoardroomApproval = 'approved' | 'refused';
 export interface WorkbenchAskClient {
   listOpenAsks(): Promise<OpenBoardroomAsk[]>;
   approveAsk(askId: string, version: number, telegramUserId: string): Promise<BoardroomApproval>;
+  answerQuestion(askId: string, version: number, outcome: string, telegramUserId: string): Promise<BoardroomApproval>;
+  reportQuestionShown(askId: string, telegramUserId: string): Promise<void>;
 }
 
 function askOfRecord(record: unknown): OpenBoardroomAsk | undefined {
   if (!isRecord(record) || typeof record['id'] !== 'string' || !isRecord(record['body'])) return undefined;
   const body = record['body'];
-  if (typeof body['version'] !== 'number' || typeof body['deadline'] !== 'number') return undefined;
-  return {
+  if (typeof body['version'] !== 'number') return undefined;
+  const shared = {
     id: record['id'],
     version: body['version'],
     what: String(body['what'] ?? ''),
     why: String(body['why'] ?? ''),
     defaultAction: String(body['default_action'] ?? ''),
-    deadline: body['deadline'],
   };
+  if (body['question'] === true) return questionAsk(shared, body);
+  return typeof body['deadline'] === 'number' ? { ...shared, deadline: body['deadline'] } : undefined;
+}
+
+function questionAsk(shared: Omit<OpenBoardroomAsk, 'deadline'>, body: Record<string, unknown>): OpenBoardroomAsk | undefined {
+  const listed = Array.isArray(body['options']) ? body['options'] : [];
+  const options = listed.map((option) => (isRecord(option) && typeof option['label'] === 'string' ? option['label'] : ''));
+  if (options.length === 0 || options.includes('')) return undefined;
+  return { ...shared, deadline: 0, question: { recommendation: String(body['recommendation'] ?? ''), options } };
+}
+
+async function resolveAsk(opts: WorkbenchClientOptions, askId: string, resolution: Record<string, unknown>): Promise<BoardroomApproval> {
+  try {
+    await workbenchRequest(opts, 'POST', `/api/boardroom/asks/${encodeURIComponent(askId)}/resolve`, resolution);
+    return 'approved';
+  } catch (error) {
+    if (error instanceof WorkbenchError && error.status === HTTP_CONFLICT) return 'refused';
+    throw error;
+  }
 }
 
 export function createWorkbenchAskClient(opts: WorkbenchClientOptions): WorkbenchAskClient {
@@ -702,18 +728,10 @@ export function createWorkbenchAskClient(opts: WorkbenchClientOptions): Workbenc
       const items = isRecord(payload) && Array.isArray(payload['items']) ? payload['items'] : [];
       return items.map(askOfRecord).filter((ask): ask is OpenBoardroomAsk => ask !== undefined);
     },
-    async approveAsk(askId, version, telegramUserId) {
-      try {
-        await workbenchRequest(opts, 'POST', `/api/boardroom/asks/${encodeURIComponent(askId)}/resolve`, {
-          version,
-          outcome: 'approved',
-          telegram_user_id: telegramUserId,
-        });
-        return 'approved';
-      } catch (error) {
-        if (error instanceof WorkbenchError && error.status === HTTP_CONFLICT) return 'refused';
-        throw error;
-      }
+    approveAsk: (askId, version, telegramUserId) => resolveAsk(opts, askId, { version, outcome: 'approved', telegram_user_id: telegramUserId }),
+    answerQuestion: (askId, version, outcome, telegramUserId) => resolveAsk(opts, askId, { version, outcome, telegram_user_id: telegramUserId }),
+    async reportQuestionShown(askId, telegramUserId) {
+      await workbenchRequest(opts, 'POST', `/api/boardroom/questions/${encodeURIComponent(askId)}/shown`, { telegram_user_id: telegramUserId });
     },
   };
 }
