@@ -136,6 +136,11 @@ test('BULLPEN-318: an inferred edge clears when the earlier ticket is done or ca
   h.set('P-2', { dependsOn: [] });
   await h.sweep();
   assert.equal(h.patches.length, 1, 'removed by hand: not added again');
+  h.set('P-1', { status: 'ready', claimActive: false });
+  await h.sweep();
+  h.set('P-1', { status: 'in_progress', claimActive: true });
+  await h.sweep();
+  assert.equal(h.patches.length, 1, 'BULLPEN-478: still not added after the claim drops and returns');
   const two = harness({ 'P-1': { priority: 1, status: 'in_progress', claimActive: true, description: 'src/a.ts' }, 'P-2': { priority: 1, status: 'in_progress', claimActive: true, description: 'src/b.ts' }, 'P-3': { priority: 2, description: 'src/a.ts src/b.ts' } });
   await two.sweep();
   two.set('P-1', { status: 'done', claimActive: false });

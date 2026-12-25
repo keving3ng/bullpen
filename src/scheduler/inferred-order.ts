@@ -126,7 +126,8 @@ async function note(deps: InferredOrderDeps, project: string, ticket: string, bo
 
 async function clearIfIdle(deps: InferredOrderDeps, project: ProjectConfig, waiting: WorkbenchTaskDetail, edge: InferredEdgeRow, listed: WorkbenchTaskDetail | undefined): Promise<WorkbenchTaskDetail | undefined> {
   const status = listed?.status ?? (await deps.workbench.getTicket(edge.waitsOn)).status;
-  if (listed === undefined && !FINISHED_STATUSES.includes(status)) return undefined;
+  const removedByHand = !waiting.dependsOn.includes(edge.waitsOn);
+  if (!FINISHED_STATUSES.includes(status) && (listed === undefined || removedByHand)) return undefined;
   const why = FINISHED_STATUSES.includes(status) ? status : 'not being worked on';
   let after = waiting;
   if (waiting.dependsOn.includes(edge.waitsOn)) {

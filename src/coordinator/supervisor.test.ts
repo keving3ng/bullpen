@@ -3576,6 +3576,25 @@ test('BULLPEN-287: Workbench runtime pushes wait for separate release approval e
   }
 });
 
+test('BULLPEN-474: runtime code newer than the reported commit keeps the wait from closing the ticket', async () => {
+  const [base, mine, head] = ['a'.repeat(40), 'b'.repeat(40), 'c'.repeat(40)];
+  for (const [newerPath, closes] of [['workbench/static/more.js', false], ['tests/test_more.py', true]] as const) {
+    let listings = 0;
+    const h = makeHarness({
+      ...PROTECTED_RUN, overpourDeploy: { kind: 'none' }, liveCheckOff: true,
+      result: { ...DONE_RESULT, summary: 'Changed.\n\n## Proof\nchange: bbbbbbb on main', evidence: { ...DONE_RESULT.evidence, commit: mine } },
+      gitResult: (args) => {
+        if (args[0] === 'ls-remote') return { code: 0, stdout: `${++listings === 1 ? base : head}\trefs/heads/main\n` };
+        if (args.includes('log')) return { code: 0, stdout: rawDiff([args.at(-1) === `${mine}..${head}` ? newerPath : 'workbench/static/app.js']) };
+        return undefined;
+      },
+    });
+    await dispatchAndWait(h, false);
+    const patch = finalTicketWrite(h)?.args[2] as { blocker: { resolution: { condition?: { commit: string } } } };
+    assert.equal(patch.blocker.resolution.condition?.commit, closes ? mine : undefined, newerPath);
+  }
+});
+
 test('BULLPEN-474: a commit that was on main before the run waits for the release but can never close the ticket', async () => {
   const [base, old] = ['a'.repeat(40), 'b'.repeat(40)];
   const h = makeHarness({
