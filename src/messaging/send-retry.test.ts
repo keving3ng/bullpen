@@ -57,6 +57,16 @@ test('a sendMessage that fails twice is retried with backoff and delivered once'
   assert.ok(retries.every((m) => !m.includes('SECRET')));
 });
 
+test('BULLPEN-348: a send that times out is sent again, even though Telegram may have delivered it, so it is never lost', async () => {
+  const t = fakeTelegram();
+  t.state.failNext.push(() => {
+    t.state.delivered.push('approve?');
+    return new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+  });
+  await t.telegram.send('approve?');
+  assert.deepEqual(t.state.delivered, ['approve?', 'approve?']);
+});
+
 test('a 400 is never retried; exhausted retries throw a retryable SendFailure', async () => {
   const t = fakeTelegram();
   t.state.failNext.push(() => new Response('bad', { status: 400 }));

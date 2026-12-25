@@ -1435,7 +1435,10 @@ the Telegram client.
   notice (so its ref dedupes nothing) with an `error` event (stage `notice_resend`). At most 100 wait; past that a failed send, or a new notice behind them, throws as before. A queued
   `exception` or `rule_fired` notice is checked against the daily cap again when resent, and held for the brief past it. A notice whose
   stored text differs from the sent text is never queued. A send that timed out after Telegram
-  accepted it may still arrive twice: Telegram has no idempotency key.
+  accepted it may still arrive more than once, once per try that timed out that way. This is accepted (BULLPEN-348):
+  `sendMessage` has no idempotency key and the Bot API has no method that reads a bot's own chat back, so a retry
+  cannot check for the message first, and giving up after a timeout would lose approvals and alerts. A repeated
+  message is harmless; a lost one is not.
 - **Stale messages are edited in place (BULLPEN-100):** the notifier keeps the Telegram `message_id` of every notice
   sent as one bubble (`notices.message_id`). An unanswered ticket question (ask_kevin with a ticket, or the brief's
   one question per message, ref `ask:<id>`) is checked every 5 minutes (`stale-asks.ts`, one Workbench read per open
