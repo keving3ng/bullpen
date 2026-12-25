@@ -638,10 +638,13 @@ export function createWorkbenchHistoryReader(opts: WorkbenchClientOptions): Work
       const events: unknown[] = [];
       let after = 0;
       for (let page = 0; page < MAX_EVENT_PAGES; page += 1) {
-        const payload = await workbenchRequest(opts, 'GET', `/api/events?after=${after}`);
+        const payload = await workbenchRequest(opts, 'GET', `/api/events?after=${after}&limit=${EVENT_PAGE_SIZE}`);
         const items = itemsOf(payload, 'event');
         events.push(...items);
-        if (items.length < EVENT_PAGE_SIZE) return events;
+        // BULLPEN-297: Workbench says whether another page follows; a short page does not mean the log ended.
+        const more = isRecord(payload) ? payload['more'] : undefined;
+        if (typeof more !== 'boolean') throw new WorkbenchError('workbench event page did not say whether more follow', STATUS_BAD_RESPONSE);
+        if (!more) return events;
         const next = isRecord(payload) ? payload['next_cursor'] : undefined;
         if (typeof next !== 'number' || next <= after) throw new WorkbenchError('workbench event page had no next cursor', STATUS_BAD_RESPONSE);
         after = next;

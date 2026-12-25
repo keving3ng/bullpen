@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createWorkbenchAskClient, createWorkbenchAuditWriter, createWorkbenchAuthInfoReader, createWorkbenchClient, createWorkbenchRunReporter, createWorkbenchUsageRowPoster, WorkbenchError } from './workbench.js';
+import { createWorkbenchAskClient, createWorkbenchAuditWriter, createWorkbenchAuthInfoReader, createWorkbenchClient, createWorkbenchHistoryReader, createWorkbenchRunReporter, createWorkbenchUsageRowPoster, WorkbenchError } from './workbench.js';
 
 interface Recorded {
   url: string;
@@ -49,6 +49,23 @@ test('BULLPEN-287: malformed labels cannot look like an empty Workbench approval
       assert.equal((await clientWith(fake).listReady(project))[0]?.labelsUnreadable, true, `${project} ${String(labels)}`);
     }
   }
+});
+
+test('BULLPEN-297: the history reader follows `more`, not the page size Workbench happens to use', async () => {
+  const urls: string[] = [];
+  const pages = [{ items: [{ id: 1 }], next_cursor: 1, more: true }, { items: [{ id: 2 }], next_cursor: 2, more: false }];
+  const fetch = (async (input: string | URL | Request): Promise<Response> => {
+    urls.push(String(input));
+    return new Response(JSON.stringify(pages[urls.length - 1]), { status: 200 });
+  }) as typeof globalThis.fetch;
+  const reader = createWorkbenchHistoryReader({ baseUrl: 'http://wb.test', agent: 'bullpen-leon', fetch });
+  assert.deepEqual(await reader.listEvents(), [{ id: 1 }, { id: 2 }]);
+  assert.deepEqual(urls, ['http://wb.test/api/events?after=0&limit=500', 'http://wb.test/api/events?after=1&limit=500']);
+});
+
+test('BULLPEN-297: an event page that does not say whether more follow is an error, never a short history', async () => {
+  const reader = createWorkbenchHistoryReader({ baseUrl: 'http://wb.test', agent: 'bullpen-leon', fetch: makeFake(200, { items: [] }).fetch });
+  await assert.rejects(reader.listEvents(), /whether more follow/);
 });
 
 test('listReady requests ready tasks for the project and maps fields', async () => {

@@ -17,7 +17,7 @@ export const WORLD_FEED_MAX_CHANGES = 5000;
 
 /** The site's approved project keys (src/lib/outputCity/publicNames.ts), as Kevin approved them on 2026-12-08. */
 export const SITE_PUBLIC_PROJECT_KEYS: ReadonlySet<string> = new Set([
-  'bullpen', 'claudespace', 'icloud-mover', 'keg-discord', 'keg-watch', 'kegclaude', 'kegrun', 'kgeng-dev', 'kwant',
+  'boardroom', 'bullpen', 'claudespace', 'icloud-mover', 'keg-discord', 'keg-watch', 'kegclaude', 'kegrun', 'kgeng-dev', 'kwant',
   'matchamap', 'overpour', 'partiful-api', 'tv-but-better', 'vball-tracker', 'vivisualizer', 'vivoot', 'workbench',
 ]);
 

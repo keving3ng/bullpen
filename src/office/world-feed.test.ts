@@ -47,6 +47,12 @@ test('BULLPEN-121, BULLPEN-96: the feed is every change in the shipped history a
   });
 });
 
+test('BULLPEN-297: Boardroom is named on the map, as Kevin chose on SITE-90', () => {
+  const history = { days: [{ day: '2026-12-20', changes: [{ project: 'boardroom' }] }] } as unknown as HistoryFeed;
+  const feed = buildWorldFeed(history, { projects: [{ name: 'boardroom', workbenchProject: 'boardroom' }], publicProjects: ['boardroom'], now: () => NOW });
+  assert.deepEqual(feed.changes, [{ project: 'boardroom', day: '2026-12-20' }]);
+});
+
 test('BULLPEN-121: a project the site does not approve goes out as null even when Bullpen lists it as public', () => {
   const feed = buildWorldFeed(HISTORY, { projects: PROJECTS, publicProjects: ['secret-project'], now: () => NOW });
   assert.deepEqual(feed.changes.map((entry) => entry.project), [null, null, null, null]);
