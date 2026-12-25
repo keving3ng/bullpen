@@ -467,6 +467,20 @@ CREATE TABLE IF NOT EXISTS run_diagnostics (
   created_at TEXT NOT NULL,
   escalated_at TEXT
 );
+-- BULLPEN-222: each run's report to Workbench (src/coordinator/run-report.ts). outcome is NULL while the run works;
+-- seen_at_ms is its last checkpoint, and its end once closed.
+CREATE TABLE IF NOT EXISTS run_reports (
+  run_id TEXT PRIMARY KEY,
+  agent TEXT NOT NULL,
+  ticket TEXT NOT NULL,
+  turns INTEGER NOT NULL,
+  tool_calls INTEGER NOT NULL,
+  outcome TEXT,
+  started_at_ms INTEGER NOT NULL,
+  seen_at_ms INTEGER NOT NULL,
+  posted_at TEXT,
+  refused_at TEXT
+);
 -- BULLPEN-203: the capability preflight's latest verdict per open ticket (src/triage/capability-ledger.ts), at the
 -- ticket version and capability fingerprint it was computed from. closed_at is set while the ticket is not open.
 CREATE TABLE IF NOT EXISTS capability_verdicts (

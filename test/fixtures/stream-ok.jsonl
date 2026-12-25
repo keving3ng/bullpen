@@ -7,4 +7,4 @@
 {"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_4","name":"Bash","input":{"command":"git commit -m \"feat: thing\""}}]}}
 {"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_5","name":"Bash","input":{"command":"git push origin HEAD:main"}}]}}
 {"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_6","name":"Bash","input":{"command":"npm run homelab:deploy"}}]}}
-{"type":"result","subtype":"success","is_error":false,"result":"All done.","session_id":"sess-fixture-1"}
+{"type":"result","subtype":"success","is_error":false,"num_turns":6,"result":"All done.","session_id":"sess-fixture-1"}

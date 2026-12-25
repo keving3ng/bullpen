@@ -26,7 +26,7 @@ import { createDirective, linkTicket, seedDirectiveZero } from '../directives.js
 import type { FailoverCaps } from '../usage/failover.js';
 import { handleOwnerCommand } from '../owner-commands.js';
 import { WorkbenchError } from '../clients/workbench.js';
-import type { DeliveryRecord, DispatchRecord, WorkbenchAudit, WorkbenchClient, WorkbenchTicket, TicketBlocker } from '../clients/workbench.js';
+import type { AgentRunReport, DeliveryRecord, DispatchRecord, WorkbenchAudit, WorkbenchClient, WorkbenchTicket, TicketBlocker } from '../clients/workbench.js';
 import type { AppConfig, CoordUser, DeliveryMode, GitIdentity, GithubTokenSecretName, ProjectDeploy } from '../config.js';
 import type { ChecksView, GitHubPullOpener, GitHubPullReader, PullView } from '../clients/github-pulls.js';
 import type { GuardedPushInput, GuardedPushOutcome, SeedBundle, SeedInput } from './guarded-push.js';
@@ -60,6 +60,7 @@ import { placeHold } from '../holds.js';
 import { upsertHold } from '../store/holds.js';
 import { endRelease, insertRelease, markSubmitted } from '../release/store.js';
 import { createUsageRowSink } from '../usage/usage-rows.js';
+import { createRunReports } from './run-report.js';
 
 const FIXTURE_DIR = join(dirname(fileURLToPath(import.meta.url)), '../../test/fixtures');
 const FAKE_CLAUDE = join(FIXTURE_DIR, 'fake-claude.mjs');
@@ -201,7 +202,8 @@ interface FakeOptions {
   auditFails?: boolean;
   onDispatchAudit?: () => void;
   onLiveCheck?: () => void;
-  runReports?: unknown[];
+  /** BULLPEN-222: takes each run report posted to Workbench. */
+  runReports?: AgentRunReport[];
   /** The claim gets Workbench's 409 project_paused. */
   claimPaused?: boolean;
   heartbeatMs?: number;
@@ -261,6 +263,8 @@ interface FakeOptions {
   selfDeployList?: KegSelfDeployRow[] | Error;
   /** Holds every self-deploy read until it resolves (shutdown tests). */
   selfDeployGate?: Promise<void>;
+  /** Runs at the start of every self-deploy read, with its number (the first is before the run hands over to the wait). */
+  onSelfDeployRead?: (read: number) => void;
   /** Written to $BULLPEN_SELF_DEPLOY_FILE before the fake coordinator starts, as `npm run self-deploy` would. */
   selfDeployRecord?: Record<string, unknown>;
   /** The fake Keg minter rejects every revoke with this. */
@@ -742,6 +746,7 @@ function makeHarness(options: FakeOptions): Harness {
   const kegSelfDeploys = {
     getSelfDeploy: async (id: string, minterToken: string): Promise<SelfDeployStatus> => {
       selfDeployReads.push(`${id}:${minterToken}`);
+      options.onSelfDeployRead?.(selfDeployReads.length);
       await options.selfDeployGate;
       const views = options.selfDeployViews ?? [];
       const view = views[Math.min(selfDeployReads.length - 1, views.length - 1)];
@@ -833,6 +838,11 @@ function makeHarness(options: FakeOptions): Harness {
     },
     discard: () => undefined,
   };
+  const runReports = createRunReports({
+    db, now: () => options.now ?? new Date('2026-12-01T12:00:00Z'),
+    onError: (message) => { throw new Error(message); },
+    reporter: () => ({ report: async (report) => { options.runReports?.push(report); } }),
+  });
   const sup = new Supervisor({
     ...(options.liveCheck === null ? {} : { liveCheck }),
     guardedPush,
@@ -850,7 +860,7 @@ function makeHarness(options: FakeOptions): Harness {
     config,
     workbench: options.recordVersions === true ? (agent: string) => recordingOwnVersions(fakeWb(agent), db, () => new Date()) : fakeWb,
     audit: () => audit,
-    ...(options.runReports === undefined ? {} : { runReport: () => ({ report: async (report) => { options.runReports?.push(report); } }) }),
+    runReports,
     usageRows: createUsageRowSink({ db, poster: undefined }),
     getSecret: async (name: SecretName) => {
       const reads = (secretReads.get(name) ?? 0) + 1;
@@ -1662,6 +1672,54 @@ test('reconcileOnStartup marks running rows interrupted, releases claim, removes
   assert.equal(release?.agent, 'bullpen-coord-overpour-POUR-3');
   assert.equal(existsSync(worktree), false);
   assert.equal(h.events().at(-1)?.kind, 'run_end');
+});
+
+const laterBy = (seconds: number): Date => new Date(Date.parse('2026-12-01T12:00:00Z') + seconds * 1000);
+
+/** Runs `then` once the run's worktree is being added: after its start, before its coordinator. */
+function atWorktreeAdd(then: () => void): Pick<FakeOptions, 'onGit'> {
+  return { onGit: async (args) => { if (args[0] === 'worktree' && args[1] === 'add') then(); } };
+}
+
+test('BULLPEN-222: a done and a blocked run each report once, with their run id, start, duration and tool calls', async () => {
+  const blocked = { status: 'blocked', summary: 's', evidence: {}, blocker_reason: 'stuck' };
+  for (const [result, outcome] of [[DONE_RESULT, 'succeeded'], [blocked, 'failed']] as const) {
+    const runReports: AgentRunReport[] = [];
+    const options: FakeOptions = { ...atWorktreeAdd(() => { options.now = laterBy(90); }), fixture: 'stream-ok.jsonl', result, runReports };
+    const h = makeHarness(options);
+    const runId = await dispatchAndWait(h);
+    const toolCalls = h.events().filter((event) => event.kind === 'tool_use').length;
+    assert.ok(toolCalls > 0);
+    assert.deepEqual(runReports, [{ runKey: runId, taskId: TICKET_ID, turns: 6, toolCalls, outcome, durationSeconds: 90, startedAt: laterBy(0).getTime() / 1000 }]);
+  }
+});
+
+test('BULLPEN-222: a run a restart interrupts is reported once as failed, up to when it stopped, never the time Bullpen was down', async () => {
+  const runReports: AgentRunReport[] = [];
+  const options: FakeOptions = { fixture: 'stream-ok.jsonl', delayMs: 10_000, runReports };
+  const h = makeHarness(options);
+  const runId = await dispatchRunning(h);
+  options.now = laterBy(40);
+  await h.sup.stop(runId, 'shutdown');
+  assert.deepEqual([h.sup.activeRuns(), runReports], [[], []], 'the slot is free; the run is reported at the next start');
+  options.now = laterBy(3_600);
+  await h.sup.reconcileOnStartup();
+  await h.sup.reconcileOnStartup();
+  assert.deepEqual(runReports.map((report) => [report.runKey, report.outcome, report.durationSeconds]), [[runId, 'failed', 40]]);
+});
+
+test('BULLPEN-222: a crash leaves the run at the last thing its coordinator said', async () => {
+  const runReports: AgentRunReport[] = [];
+  const options: FakeOptions = { ...atWorktreeAdd(() => { options.now = laterBy(25); }), fixture: 'stream-ok.jsonl', runReports };
+  const h = makeHarness(options);
+  let atCrash: Record<string, unknown> | undefined;
+  options.onLiveCheck = () => { atCrash = h.db.prepare('SELECT outcome, tool_calls, seen_at_ms FROM run_reports').get(); };
+  options.result = DONE_RESULT;
+  await dispatchAndWait(h);
+  // Read after the coordinator and before Bullpen's own end of the run: what a process killed there leaves behind.
+  assert.equal(atCrash?.['outcome'], null);
+  assert.equal(atCrash?.['tool_calls'], runReports[0]?.toolCalls);
+  assert.equal(atCrash?.['seen_at_ms'], laterBy(25).getTime());
 });
 
 test('run env contains no keys beyond the allowlist and keg token file is deleted after run', async () => {
@@ -3117,8 +3175,10 @@ function insertSelfDeployRun(h: Harness, recorded: boolean): string {
   return worktree;
 }
 
+const SELF_DEPLOY_OPTIONS: FakeOptions = { overpourDeploy: SELF_DEPLOY_PROJECT_DEPLOY, missingSecrets: ['keg-token-bullpen'] };
+
 function selfHarness(options: FakeOptions): Harness {
-  return makeHarness({ overpourDeploy: SELF_DEPLOY_PROJECT_DEPLOY, missingSecrets: ['keg-token-bullpen'], ...options });
+  return makeHarness({ ...SELF_DEPLOY_OPTIONS, ...options });
 }
 
 function patchOf(h: Harness): Record<string, unknown> | undefined {
@@ -3173,8 +3233,14 @@ test('I1: an older self-deploy or another commit in the record is rejected', asy
 test('exit 3: a blocked run whose self-deploy waits for Kevin is blocked user_input, then finished done after the tap', async () => {
   const blocked = { status: 'blocked', summary: 'Waiting', evidence: {}, blocker_reason: 'waiting', blocker_cause: 'user_input' };
   const views = [selfDeployView('pending_approval', { workbench_task_id: TICKET_ID }), selfDeployView('pending_approval', { workbench_task_id: TICKET_ID }), succeededView(TICKET_ID)];
-  const h = selfHarness({ fixture: 'stream-ok.jsonl', result: blocked, selfDeployRecord: recordFor(TICKET_ID), selfDeployViews: views });
+  const runReports: AgentRunReport[] = [];
+  // Not selfHarness: it copies its options, and this clock moves.
+  const options: FakeOptions = { ...SELF_DEPLOY_OPTIONS, onSelfDeployRead: (read) => { if (read === 1) options.now = laterBy(90); }, fixture: 'stream-ok.jsonl', result: blocked, selfDeployRecord: recordFor(TICKET_ID), selfDeployViews: views, runReports };
+  const h = makeHarness(options);
   const runId = await dispatchAndWait(h);
+  // BULLPEN-222: the run's slot is free while Kevin's approval is awaited, and that wait is no part of its duration.
+  assert.deepEqual([h.sup.activeRuns(), runReports], [[], []]);
+  options.now = laterBy(3_600);
   assert.equal(blockerOf(h)?.['cause'], 'user_input');
   assert.equal(blockerOf(h)?.['reason'], `self-deploy waiting for Kevin's approval (keg-stamper): ${SELF_DEPLOY_ID}`);
   assert.equal(h.runRow(runId)?.['status'], 'awaiting_deploy');
@@ -3192,6 +3258,7 @@ test('exit 3: a blocked run whose self-deploy waits for Kevin is blocked user_in
   assert.ok(h.wbCalls.some((c) => c.method === 'getTicketState'), 'the parked ticket was re-read first');
   assert.equal(h.runRow(runId)?.['status'], 'done');
   assert.equal(h.runRow(runId)?.['self_deploy_since'], null, 'the in-progress clock stopped at the park');
+  assert.deepEqual(runReports.map((report) => [report.runKey, report.outcome, report.durationSeconds]), [[runId, 'succeeded', 90]]);
 });
 
 test('BULLPEN-56: a live run parked for Kevin sends one approval notice at once and one line when Keg resolves it', async () => {
@@ -3646,8 +3713,9 @@ test('BULLPEN-427: finished Bullpen work parks on its commit, or closes with pro
     ['steps that cannot be read are left', { tickets: [TICKET_ID], closable: [TICKET_ID], shipped: [mine], extra: { user_action: ['step'] }, expected: 'plain' }],
   ];
   for (const [name, options] of cases) {
+    const runReports: AgentRunReport[] = [];
     const harness: FakeOptions = {
-      overpourDeploy: SELF_DEPLOY_PROJECT_DEPLOY, missingSecrets: ['keg-token-bullpen'], fixture: 'stream-ok.jsonl',
+      runReports, overpourDeploy: SELF_DEPLOY_PROJECT_DEPLOY, missingSecrets: ['keg-token-bullpen'], fixture: 'stream-ok.jsonl',
       // Labels and holds land while the run works: a ticket that has them before is never started.
       onGit: async (args) => {
         if (args[0] !== 'worktree' || args[1] !== 'add') return;
@@ -3674,6 +3742,8 @@ test('BULLPEN-427: finished Bullpen work parks on its commit, or closes with pro
       endRelease(h.db, 'r1', { state: options.state === 'failed' ? 'failed' : 'succeeded', reason: 'release rel-1', at: '2026-12-02T01:00:00Z' });
     }
     await dispatchAndWait(h);
+    // BULLPEN-222: merged work that waits only for its release is a run that succeeded, though its ticket is blocked.
+    assert.deepEqual(runReports.map((report) => report.outcome), [options.expected === 'plain' ? 'failed' : 'succeeded'], name);
     const patch = finalTicketWrite(h)?.args[2] as { status: string; result?: string; blocker: { cause: string; resolution: Record<string, unknown> } | null };
     if (options.expected === 'done') {
       assert.equal(patch.status, 'done', name);
@@ -4700,7 +4770,7 @@ test('BULLPEN-73: a done run never saves a branch (its work is pushed)', async (
 });
 
 test('BULLPEN-430: a run stopped for /ship now keeps its commits on a branch, its ticket goes back to Ready with a note, and it is not a failure', async () => {
-  const runReports: unknown[] = [];
+  const runReports: AgentRunReport[] = [];
   const h = makeHarness({
     delayMs: 5_000, runReports,
     gitResult: (args) => {

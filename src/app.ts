@@ -119,6 +119,7 @@ import { jobReports, ROTATION_JOB_NAME, seedBuiltinJobs, syncAuditJobs, syncBlog
 import type { JobKind } from './store/jobs.js';
 import { Redactor } from './store/redact.js';
 import { meteredQuery } from './usage/model-calls.js';
+import { createRunReports } from './coordinator/run-report.js';
 import { createUsageRowSink } from './usage/usage-rows.js';
 import type { UsageRowSink } from './usage/usage-rows.js';
 import type { ModelWorkload } from './usage/model-calls.js';
@@ -403,6 +404,14 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     onError: (message) => appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'warn', payload: { stage: 'usage_rows', message } }),
   });
   void usageRows.flush();
+  // BULLPEN-222: each run's report, stored first; one Workbench did not take goes with the next run's end or startup.
+  const runReports = createRunReports({
+    db,
+    reporter: (agent) => createWorkbenchRunReporter({ baseUrl: config.workbenchUrl, agent, fetch: deps.fetch, token: workbenchToken }),
+    onError: (message) => appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'warn', payload: { stage: 'run_report', message } }),
+    now: () => new Date(),
+  });
+  void runReports.flush();
   // BULLPEN-54: every client notes the version Bullpen's own writes leave a ticket at (the autonomous cap's reset).
   const workbenchFor = (agent: string): ReturnType<typeof createWorkbenchClient> =>
     recordingOwnVersions(createWorkbenchClient({ baseUrl: config.workbenchUrl, agent, fetch: deps.fetch, token: workbenchToken }), db, () => new Date());
@@ -566,7 +575,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     workbench: workbenchFor,
     artifacts: (agent) => createWorkbenchArtifactUploader({ baseUrl: config.workbenchUrl, agent, fetch: deps.fetch, token: workbenchToken }),
     audit: (agent) => createWorkbenchAuditWriter({ baseUrl: config.workbenchUrl, agent, fetch: deps.fetch, token: workbenchToken }),
-    runReport: (agent) => createWorkbenchRunReporter({ baseUrl: config.workbenchUrl, agent, fetch: deps.fetch, token: workbenchToken }),
+    runReports,
     usageRows,
     getSecret,
     git: createGitRunner(gitRunnerOptions(config)),

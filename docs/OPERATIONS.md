@@ -1252,6 +1252,63 @@ keeps it unknown and its report counts the unknown rows), never as a stand-in 0.
   amount marked "(est.)". Unknown counts are left out of its sums, and a line under the table says how many
   sessions stopped before Claude reported all their usage.
 
+## Agent run reports for Workbench (BULLPEN-222)
+
+Each coordinator run posts one report to Workbench's `POST /api/agent-runs` when it ends
+(`src/coordinator/run-report.ts`). `GET /api/agent-runs/summary` counts them per agent and UTC start day.
+
+- **Identity.** `run_key` is Bullpen's run id. It stays the same over the run's attempts (a retry after a crash or a
+  self-check restart is the same run) and over every post. A ticket dispatched again is a new run with a new key.
+  Workbench keys a run by agent and `run_key`, and every post goes out as the run's own agent.
+- **Stored first.** The `run_reports` row opens once the ticket is claimed and is checkpointed at each line the
+  coordinator says and each heartbeat. The end closes it once and freezes it, so a replay carries the same numbers.
+  A post Workbench did not take goes with the next run's end or startup; 409 counts as posted; a 400, 413 or 422 sets
+  `refused_at`. Each failure is a `warn` event with stage `run_report`. Posting never holds a run slot.
+- **Outcome.** `succeeded` is a done, an open pull request in PR mode, or work Bullpen saw on main that waits only for
+  its release (the ticket is blocked, the run is over). Everything else is `failed`: blocked, timed out, stopped, a lost
+  claim, a usage limit, a setup failure, an interruption. Workbench has no third value. Merged work whose release wait
+  Bullpen did not set (a held ticket, a commit it could not verify) also counts as failed.
+- **Not reported.** A start that ended before the work began (claim refused, project paused, text changed), a run
+  stopped by `/ship now`, and a run already going when this table was first deployed.
+- **Duration.** From Bullpen's start of the run (before the claim) to the end of its cleanup.
+
+| How the run ended | `duration_seconds` ends at | `turns`, `tool_calls` |
+| --- | --- | --- |
+| Finished, blocked, timed out, stopped | the end of cleanup | all attempts, summed |
+| Waits for Keg's self-deploy | the hand-off, never Keg's later decision | all attempts |
+| Bullpen shut down | the shutdown | tool calls so far |
+| Bullpen was killed | the last checkpoint (at most one 10 minute heartbeat early) | tool calls so far |
+
+Claude reports turns only in an attempt's result line, so an attempt that was cut off adds 0 turns. Do not read a low
+turn count of a failed run as little work.
+
+### Run duration and slot occupancy
+
+A slot is an entry in the supervisor's active runs, the number the pacer compares with the run cap.
+`duration_seconds` is a close proxy for the time a run held its slot, not the same number:
+
+- The slot is taken when the run starts (with `started_at`) and given back after cleanup **and** the revoke of the run's
+  Keg credential. The revoke is outside the duration, so occupancy is slightly longer.
+- Setup, the guarded push, the live check and cleanup hold the slot, and are in the duration, although no model runs.
+- Starts that ended before the work began held a slot briefly and are not reported; nor are `/ship now` stops. Sums
+  of durations are therefore a lower bound of occupancy.
+- **A released wait ends occupancy.** A run that hands its ticket to a wait (its release, Keg's self-deploy or
+  Kevin's tap, an open pull request, a dependency) leaves the active runs then, however long the ticket stays blocked.
+  Do not use `runs.ended_at` for this: a run awaiting Keg or a pull request gets its `ended_at` when the wait resolves.
+- Waiting before a start (Ready queue, pacer, holds) holds no slot. Bullpen's own SDK work (triage, audit, Leon)
+  holds no run slot and has no report.
+
+**Overlapping workers.** Durations of runs that overlap add up to more than the clock. For a window W with cap C, clip
+each run to W first, then:
+
+- slot-seconds used = the sum of the clipped durations; mean slots busy = that sum / W; utilisation = that sum / (C x W);
+- time with any worker busy = the length of the union of the clipped intervals, never the sum.
+
+Example: runs at 0-60 min and 30-90 min in a 120 min window with cap 3 use 120 slot-minutes, are 1.0 slots busy on
+average, 33% utilised, and have a worker busy for 90 minutes. The cap changes (sprint, live override), so split W
+where it does. The summary endpoint gives only a daily count and mean, which cannot show overlap: use the run rows'
+`started_at` and `duration_seconds`, and note that the summary files a run that crosses midnight UTC under its start day.
+
 ## Usage failover chain (BULLPEN-159)
 
 When the subscription has no room for a start, Bullpen falls over in this order:

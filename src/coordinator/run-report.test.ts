@@ -1,28 +1,94 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { agentRunReport } from './run-report.js';
-import type { CreateTicketInput } from '../clients/workbench.js';
+import type { DatabaseSync } from 'node:sqlite';
+import { createRunReports } from './run-report.js';
+import type { RunReports, RunReportsDeps } from './run-report.js';
+import { createWorkbenchRunReporter, WorkbenchError } from '../clients/workbench.js';
+import type { AgentRunReport, CreateTicketInput } from '../clients/workbench.js';
 import { openDatabase } from '../store/db.js';
 import { listEvents } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import { DIAGNOSTIC_RECURRENCE_THRESHOLD, escalateIfRecurring, recordRunDiagnostic, recoverableWorkOf, safeCommandSummary } from './run-diagnostic.js';
 import type { EscalationDeps, RunDiagnostic } from './run-diagnostic.js';
 
-const TALLY = { runId: 'run-9', ticketId: 'BENCH-1', turns: 4, toolCalls: 7, succeeded: true, startedAtMs: 1797000000000, endedAtMs: 1797000012500 };
+const REPORTED = { runKey: 'run-9', taskId: 'BENCH-1', turns: 4, toolCalls: 7, outcome: 'succeeded', durationSeconds: 12.5, startedAt: 1797000000 };
+const STARTED_MS = REPORTED.startedAt * 1000;
 
-test('BULLPEN-222: a finished run reports its id as the run key, its counts, a succeeded outcome and seconds', () => {
-  assert.deepEqual(agentRunReport(TALLY), {
-    runKey: 'run-9', taskId: 'BENCH-1', turns: 4, toolCalls: 7, outcome: 'succeeded', durationSeconds: 12.5, startedAt: 1797000000,
-  });
+/** Workbench as its run_metrics.py keeps runs: one row per agent and run key, the first post wins, a second is a 409. */
+function workbenchRuns(answers: Array<Error | undefined> = []): { held: Map<string, AgentRunReport>; posts: AgentRunReport[]; reporter: RunReportsDeps['reporter'] } {
+  const held = new Map<string, AgentRunReport>();
+  const posts: AgentRunReport[] = [];
+  const fetchAs = (agent: string): typeof fetch => async (_url, init) => {
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    const report = { runKey: body['run_key'], taskId: body['task_id'], turns: body['turns'], toolCalls: body['tool_calls'], outcome: body['outcome'], durationSeconds: body['duration_seconds'], startedAt: body['started_at'] } as AgentRunReport;
+    posts.push(report);
+    const key = `${agent}/${report.runKey}`;
+    const known = held.has(key);
+    const answer = answers.shift();
+    if (answer instanceof WorkbenchError) return new Response('{"error":"refused"}', { status: answer.status });
+    if (!known) held.set(key, report);
+    // Any other error is an answer lost on the way back: Workbench recorded the run, Bullpen never heard.
+    if (answer !== undefined) throw answer;
+    return new Response('{}', { status: known ? 409 : 201 });
+  };
+  return { held, posts, reporter: (agent) => createWorkbenchRunReporter({ baseUrl: 'https://wb.test', agent, fetch: fetchAs(agent) }) };
+}
+
+function reportsOn(db: DatabaseSync, reporter: RunReportsDeps['reporter'], errors: string[] = []): RunReports {
+  return createRunReports({ db, reporter, onError: (message) => { errors.push(message); }, now: () => new Date(STARTED_MS) });
+}
+
+function finishRun(reports: RunReports, runId = 'run-9', agent = 'coord-a'): void {
+  reports.open({ runId, agent, ticketId: 'BENCH-1', startedAtMs: STARTED_MS });
+  reports.checkpoint(runId, { turns: 4, toolCalls: 7, atMs: STARTED_MS + 12_500 });
+  reports.close(runId, 'succeeded');
+}
+
+test('BULLPEN-222: a report whose answer was lost is replayed after a restart with the same key and numbers, and counts once', async () => {
+  const db = openDatabase(':memory:');
+  const errors: string[] = [];
+  const workbench = workbenchRuns([new TypeError('fetch failed')]);
+  const before = reportsOn(db, workbench.reporter, errors);
+  finishRun(before);
+  await before.flush();
+  assert.equal(errors.length > 0, true, 'the lost answer is told');
+  const after = reportsOn(db, workbench.reporter, errors);
+  // Nothing after the close moves a frozen report.
+  after.checkpoint('run-9', { turns: 99, toolCalls: 99, atMs: STARTED_MS + 9_000_000 });
+  after.close('run-9', 'failed');
+  await after.flush();
+  assert.equal(workbench.posts.length >= 2, true, 'posted again');
+  for (const post of workbench.posts) assert.deepEqual(post, REPORTED);
+  assert.deepEqual([...workbench.held], [['coord-a/run-9', REPORTED]]);
+  const settled = workbench.posts.length;
+  await after.flush();
+  assert.equal(workbench.posts.length, settled, 'the 409 settled it: not posted again');
 });
 
-test('BULLPEN-222: a run that did not finish done is reported as failed', () => {
-  assert.equal(agentRunReport({ ...TALLY, succeeded: false }).outcome, 'failed');
+test('BULLPEN-222: a report Workbench refuses for good is not sent again and holds up no other; a passing error is retried', async () => {
+  const cases: Array<[number, number]> = [[400, 1], [503, 2]];
+  for (const [status, posts] of cases) {
+    const workbench = workbenchRuns([new WorkbenchError('no', status)]);
+    const reports = reportsOn(openDatabase(':memory:'), workbench.reporter);
+    finishRun(reports);
+    await reports.flush();
+    finishRun(reports, 'run-10', 'coord-b');
+    await reports.flush();
+    assert.equal(workbench.held.has('coord-b/run-10'), true, String(status));
+    assert.equal(workbench.posts.filter((post) => post.runKey === 'run-9').length, posts, String(status));
+  }
 });
 
-test('BULLPEN-222: a clock that runs backwards reports no duration, never a negative one', () => {
-  assert.equal(agentRunReport({ ...TALLY, endedAtMs: TALLY.startedAtMs - 1000 }).durationSeconds, 0);
+test('BULLPEN-222: a clock that runs backwards reports no duration, never a negative one', async () => {
+  const workbench = workbenchRuns();
+  const reports = reportsOn(openDatabase(':memory:'), workbench.reporter);
+  reports.open({ runId: 'run-9', agent: 'coord-a', ticketId: 'BENCH-1', startedAtMs: STARTED_MS });
+  reports.checkpoint('run-9', { turns: 0, toolCalls: 0, atMs: STARTED_MS - 1000 });
+  reports.close('run-9', 'failed');
+  await reports.flush();
+  assert.equal(workbench.posts[0]?.durationSeconds, 0);
 });
+
 const NOW = new Date('2026-12-20T12:00:00Z');
 const SECRET = 'sk-live-very-secret-value';
 

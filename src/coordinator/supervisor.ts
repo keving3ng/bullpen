@@ -30,7 +30,6 @@ import type {
   TicketState,
   WorkbenchAudit,
   WorkbenchClient,
-  WorkbenchRunReporter,
   WorkbenchTicket,
 } from '../clients/workbench.js';
 import { AttemptUsageMeter, NO_USAGE_FLOOR_USD } from '../usage/token-cost.js';
@@ -85,7 +84,8 @@ import type { Decision, Termination } from './finalize.js';
 import { RunCommands } from './run-commands.js';
 import type { UnsureCommand } from './run-commands.js';
 import { RELEASE_STOP_OUTCOME } from '../run-outcomes.js';
-import { agentRunReport } from './run-report.js';
+import { runReportOutcome } from './run-report.js';
+import type { RunReports } from './run-report.js';
 import { changedOtherRefs, docsOtherRefsReason, docsUncheckedReason, docsViolationReason, MAX_NAMED_PATHS, nonDocChanges, parseLsRemote, parseRawDiff, protectedDocsReviewReason, docsGapNote } from './docs-guard.js';
 import { isWorkbenchProject, isProtectedProject, isProtectedTicket } from '../dispatch-authority.js';
 import { deliveryReceiptOf } from './delivery-receipt.js';
@@ -182,8 +182,8 @@ export interface SupervisorDeps {
   workbench: (agent: string) => WorkbenchClient;
   /** BULLPEN-140: writes the dispatch and delivery entries Workbench's audit shows. Absent: none are written. */
   audit?: (agent: string) => WorkbenchAudit;
-  /** BULLPEN-222: posts each finished run to Workbench as `agent`. Absent: no report is posted. */
-  runReport?: (agent: string) => WorkbenchRunReporter;
+  /** BULLPEN-222: stores each run's report and posts it to Workbench. Absent: none are kept. */
+  runReports?: RunReports;
   /** BULLPEN-219: stores and posts each attempt's Claude usage row. Absent: none are kept. */
   usageRows?: UsageRowSink;
   getSecret: (name: SecretName) => Promise<string>;
@@ -1985,7 +1985,11 @@ export class Supervisor {
 
   /** BULLPEN-186: the claim is renewed until the final Workbench write, so a slow push, deploy or check cannot outlive it. */
   private async workClaimed(run: ActiveRun): Promise<void> {
-    const heartbeat = setInterval(() => this.beat(run), this.deps.heartbeatMs);
+    this.deps.runReports?.open({ runId: run.runId, agent: run.agent, ticketId: run.ticketId, startedAtMs: run.startedAtMs });
+    const heartbeat = setInterval(() => {
+      this.checkpointReport(run);
+      this.beat(run);
+    }, this.deps.heartbeatMs);
     heartbeat.unref();
     try {
       const decision = await this.coordinateUntilDeadline(run);
@@ -3747,6 +3751,8 @@ export class Supervisor {
       run.attemptCostUsd = parsed.result.costUsd;
       run.attemptTokens = parsed.result.tokens;
     }
+    // A crash writes no last checkpoint, so each line that says something is one (the heartbeat covers silent stretches).
+    if (parsed.events.length > 0 || parsed.result !== undefined) this.checkpointReport(run);
     for (const event of [...parsed.events, ...inferred]) {
       this.noteProgress(run, event);
       if (event.kind === 'usage') this.observeUsage(run, event.payload);
@@ -3935,7 +3941,10 @@ export class Supervisor {
     if (decision.kind === 'shutdown') this.captureSelfDeployRecord(run);
     await this.removeRunDir(run.paths.runDir, context, [this.execFor(run)]);
     // Shutdown leaves the row 'running' and the worktree in place for reconcileOnStartup.
-    if (decision.kind === 'shutdown') return;
+    if (decision.kind === 'shutdown') {
+      this.checkpointReport(run);
+      return;
+    }
     const status = end?.status ?? (finalizeFailed ? FINALIZE_FAILED_STATUS : FINAL_STATUS[decision.kind]);
     const outcome = end?.outcome ?? (finalizeFailed ? FINALIZE_FAILED_STATUS : decision.kind);
     // BULLPEN-152: a requeue says why on the run_end event and the runs row, so Leon can answer "why did that start bounce".
@@ -3949,7 +3958,9 @@ export class Supervisor {
     await this.pruneMemory(run);
     this.recordUsageDelta(run);
     await this.recordDiagnostic(run, decision, saved);
-    await this.reportRun(run, decision);
+    this.checkpointReport(run);
+    if (decision.kind === RELEASE_STOP_OUTCOME) this.deps.runReports?.discard(run.runId);
+    else this.deps.runReports?.close(run.runId, runReportOutcome(decision));
     this.endRow(run.runId, status, outcome, endReason);
   }
 
@@ -3985,24 +3996,9 @@ export class Supervisor {
     }
   }
 
-  /** BULLPEN-222: posts the finished run's counts to Workbench. Best effort: a failure is an error event, never a stop. */
-  private async reportRun(run: ActiveRun, decision: Decision): Promise<void> {
-    const reporter = this.deps.runReport?.(run.agent);
-    if (reporter === undefined || decision.kind === RELEASE_STOP_OUTCOME) return;
-    const report = agentRunReport({
-      runId: run.runId,
-      ticketId: run.ticketId,
-      turns: run.reportTurns,
-      toolCalls: run.reportToolCalls,
-      succeeded: decision.kind === 'done',
-      startedAtMs: run.startedAtMs,
-      endedAtMs: this.deps.now().getTime(),
-    });
-    try {
-      await reporter.report(report);
-    } catch (error) {
-      this.contextStageEvent(this.contextOf(run), 'run_report', errorMessage(error));
-    }
+  /** BULLPEN-222: notes the run's counts and the time in its report, so a restart still knows how far it got. */
+  private checkpointReport(run: ActiveRun): void {
+    this.deps.runReports?.checkpoint(run.runId, { turns: run.reportTurns, toolCalls: run.reportToolCalls, atMs: this.deps.now().getTime() });
   }
 
   /** Enforces the memory quotas of the run's project area and the shared area, as coord. */
@@ -4113,6 +4109,8 @@ export class Supervisor {
     await this.removeRunDir(run.paths.runDir, context, [this.execFor(run)]);
     await this.pruneMemory(run);
     this.recordUsageDelta(run);
+    // BULLPEN-222: the run gives its slot back now; the wait for Keg is not run time, so its report ends here.
+    this.checkpointReport(run);
     const row = this.awaiting.row(run.runId);
     if (row !== undefined && step !== undefined) await this.awaiting.apply(row, step);
     this.awaiting.start();
@@ -4238,6 +4236,7 @@ export class Supervisor {
     this.unlinkIfPresent(kegTokenFileFor(this.deps.config.dataDir, row.id), runContext);
     await this.removeRunDir(runDirFor(this.deps.config.dataDir, row.id), runContext, this.allExecs());
     if (row.worktree !== null) await this.removeWorktreeLogged(row.project, row.ticket, row.worktree, row.id, decision.kind !== 'done');
+    this.deps.runReports?.close(row.id, runReportOutcome(decision));
     this.endRow(row.id, status, outcome);
     this.event('run_end', { ...context, payload: { runId: row.id, status, outcome } });
     if (row.keg_credential_id !== null) await this.revokeMintedCredential(runContext, row.keg_credential_id);
@@ -4250,6 +4249,7 @@ export class Supervisor {
   private async reconcileRow(row: RunningRow): Promise<void> {
     const runId = row.id;
     const context = { project: row.project, ticket: row.ticket };
+    this.deps.runReports?.close(runId, 'failed');
     this.endRow(runId, 'interrupted', 'interrupted');
     this.deps.liveCheck?.discard(runId);
     if (row.claim_token !== null) {
