@@ -14,6 +14,7 @@ const PERCENT = 100;
 export interface SupervisorShareRow {
   metric: typeof METRIC;
   day: string;
+  sampled_at: string;
   value: number;
   detail: { commits: number; touches: number; head: string };
 }
@@ -38,6 +39,7 @@ async function shareOn(deps: SupervisorShareDeps, token: string, dayStart: numbe
   return {
     metric: METRIC,
     day: new Date(dayStart).toISOString().slice(0, 'YYYY-MM-DD'.length),
+    sampled_at: new Date(dayStart + MS_PER_DAY - 1_000).toISOString(),
     value: Math.round((PERCENT * touches) / commits.length),
     detail: { commits: commits.length, touches, head },
   };

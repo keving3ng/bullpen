@@ -20,6 +20,7 @@ import type { UntrustedSource } from '../untrusted.js';
 import { EXTERNAL_UNAPPROVED_REASON } from '../triage/approval.js';
 import { REPO_BUSY_REASON, START_UNCHECKED_REASON, runCeilingNow, readyCandidates, readyP0Tickets } from './auto-dispatch.js';
 import type { CandidateVerdict, ReadyCandidate, ReadyCandidateDeps } from './auto-dispatch.js';
+import { areStartsPaused } from '../usage/live-limits.js';
 import { PACER_DENIALS } from '../usage/pacer.js';
 import { recordP0Wait } from './p0-waits.js';
 import type { JobRunner } from './scheduler.js';
@@ -490,6 +491,7 @@ function waitsOnBullpen(deps: HeartbeatDeps, candidate: ReadyCandidate): string 
 function waitingForSlot(deps: HeartbeatDeps, ready: ReadyCandidate[]): Record<string, number> {
   const running = new Set(deps.supervisor.activeRuns().map((run) => run.ticket));
   const counts: Record<string, number> = {};
+  if (areStartsPaused(deps.db)) return counts;
   for (const candidate of ready.filter((each) => !running.has(each.ticket))) {
     const reason = waitsOnBullpen(deps, candidate);
     if (reason !== undefined) counts[reason] = (counts[reason] ?? 0) + 1;
