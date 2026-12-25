@@ -70,7 +70,7 @@ import type { DepsOutcome, DepsReadier } from './dep-cache.js';
 import type { CoordExec, CoordExecResult } from './coord-exec.js';
 import type { ChildProcessLike, SpawnClaude } from './attempt.js';
 import { buildGitIdentityEnv, buildHardenedGitAuthEnv, buildRunEnv, buildTicketEnv } from './env.js';
-import { buildCandidate, joinLiveCandidate } from '../release/candidate.js';
+import { blameLines, buildCandidate, joinLiveCandidate } from '../release/candidate.js';
 import type { Candidate } from '../release/candidate.js';
 import { releaseProof } from '../release/close.js';
 import { latestLiveRelease, liveReleaseOf } from '../release/store.js';
@@ -970,6 +970,10 @@ export class Supervisor {
 
   async buildCandidate(projectName: string, input: { releaseId: string; expectedHead: string; base: string; held: readonly string[]; alreadyLive: readonly string[] }): Promise<Candidate> {
     return buildCandidate({ ...(await this.candidateGit(projectName)), ...input });
+  }
+
+  async blameLines(projectName: string, input: { expectedHead: string; locations: ReadonlyArray<{ path: string; line: number }> }): Promise<Array<string | undefined>> {
+    return blameLines({ ...(await this.candidateGit(projectName)), ...input });
   }
 
   async joinCandidate(projectName: string, input: { expectedHead: string; candidate: string; branch: string }): Promise<string> {

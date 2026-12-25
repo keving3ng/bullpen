@@ -185,3 +185,16 @@ export async function joinLiveCandidate(input: CandidateGit & { expectedHead: st
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+export async function blameLines(input: CandidateGit & { expectedHead: string; locations: ReadonlyArray<{ path: string; line: number }> }): Promise<Array<string | undefined>> {
+  const dir = mkdtempSync(join(input.checkParentDir, DIR_PREFIX));
+  try {
+    const git = await freshRepo(input, dir, input.expectedHead);
+    return await Promise.all(input.locations.map(async ({ path, line }) => {
+      const blamed = await git.output(['blame', '--porcelain', '-L', `${line},${line}`, MAIN_REF, '--', path]);
+      return blamed?.split(' ')[0];
+    }));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}

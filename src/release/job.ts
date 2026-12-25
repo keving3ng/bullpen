@@ -37,13 +37,14 @@ import { chooseAnchor, decidedByKeg, KEG_VERDICT_STATES, kegReadiness, releaseTi
 import { unknownTicketNotice } from './unknown-notice.js';
 import { recordLive } from './live-record.js';
 import { activeHold } from '../store/holds.js';
-import { countCloseAttempt, deferredTriesOf, endRelease, finalReleaseOf, latestReleaseSince, insertRelease, markSubmitted, newestRefusedId, openRelease, blamedFor, liveCandidateOf, recordCandidate, recordHeld, recordFinal, recordFindings, refusedReleases, retryAfter, setCredentialId } from './store.js';
+import { countCloseAttempt, deferredTriesOf, endRelease, finalReleaseOf, latestReleaseOfHead, latestReleaseSince, insertRelease, markSubmitted, newestRefusedId, openRelease, blamedFor, liveCandidateOf, recordCandidate, recordHeld, recordFinal, recordFindings, refusedReleases, retryAfter, setCredentialId } from './store.js';
 import type { CandidateRecord, EndedReleaseState, ReleaseRow, StoredFinding } from './store.js';
 import { releasePaths } from './workspace.js';
 import type { ReleaseRunInput, ReleaseRunOutcome } from './workspace.js';
 import { recordReviewerBlock } from './block-event.js';
 import { MAX_REWORK_RUNS, recordRework, reworkRuns } from './rework.js';
 import { JOIN_SUBJECT } from './candidate.js';
+import { fallbackHolds, findingLocations } from './fallback.js';
 import type { Candidate } from './candidate.js';
 import { endReleaseNow, readReleaseNow, setReleaseNowStatus, startReleaseNow } from './now-store.js';
 import type { ReleaseNowRequest } from './now-store.js';
@@ -177,6 +178,7 @@ export interface ReleaseJobDeps {
     mainBundle(projectName: string): Promise<SeedBundle>;
     buildCandidate(projectName: string, input: { releaseId: string; expectedHead: string; base: string; held: readonly string[]; alreadyLive: readonly string[] }): Promise<Candidate>;
     joinCandidate(projectName: string, input: { expectedHead: string; candidate: string; branch: string }): Promise<string>;
+    blameLines(projectName: string, input: { expectedHead: string; locations: ReadonlyArray<{ path: string; line: number }> }): Promise<Array<string | undefined>>;
     autonomousClaudeAuth(priority: number, options: { skipWeeklyPace?: boolean; skipConcurrency?: boolean; onDenied?: (decision: PacerDecision) => void }): Promise<ClaudeAuth | undefined>;
   };
   keg: ReleaseKeg;
@@ -198,6 +200,15 @@ export interface ReleaseJobDeps {
   retryInFlight?: (releaseId: string) => boolean;
   notify?: (notice: Notice) => Promise<unknown>;
 }
+
+const SHIPPED_STATES: readonly string[] = ['submitted', 'succeeded'];
+
+interface FallbackSearch {
+  named: string[];
+  refused: boolean;
+}
+
+type FallbackResult = 'shipped' | 'retry_later' | 'refused';
 
 interface Plan {
   head: string;
@@ -333,6 +344,7 @@ function stuckRef(sinceMs: number): string {
 export class ReleaseJob {
   private busy: Promise<void> | undefined;
   private waiting: ReleaseWait | undefined;
+  private search: FallbackSearch | undefined;
   private behindSinceMs: number | undefined;
   private lastAuthDenied = false;
   private lastDenial: UsageDenial | undefined;
@@ -1046,25 +1058,106 @@ export class ReleaseJob {
     const output = this.deps.redactor.redact(outcome.output);
     const said = lastLine(output);
     if (outcome.step === 'self-deploy' && outcome.code === EXIT_CHANGE_REFUSED) {
-      const findings = reviewerFindings(output);
-      const blocking = blockingFindings(output);
-      if (blocking.length > 0) {
-        recordFindings(this.deps.db, row.id, blocking);
-        await this.fileRepeatedFindings(row, plan, blocking, blamedTickets(output));
-      }
-      const named = blamedTickets(output);
-      const blockReason = blocking.length > 0 ? untruncatedBlockingText(output) : `refused, the reviewer gave no readable reason (release ${row.id})`;
-      recordReviewerBlock(this.deps.db, this.deps.redactor, this.deps.projectName, { release: row.id, blocked: named.length > 0 ? named : row.tickets, reason: blockReason, planHead: plan.mainHead });
-      if (await this.holdBlamed(row, plan, blamedTickets(output), findings)) return;
-      const reason = `the change was refused: ${said}`;
-      await this.end(row, 'failed', reason, undefined, findings === undefined ? {} : { findings }, blocking, { tellKevin: false });
-      const unhandled = await this.returnToAgent(row, reason, findings, blamedTickets(output));
-      if (unhandled.length > 0) await this.noticeFailed(unhandled, reason, blocking);
+      await this.refuse(row, plan, output);
       return;
     }
     const kegBusy = outcome.step === 'self-deploy' && outcome.code === EXIT_KEG_BUSY;
     const frozenText = outcome.step === 'self-deploy' ? said : '';
     await this.defer(row, `${outcome.step} did not finish (exit ${outcome.code}): ${said}`, deferralKind(kegBusy, frozenText));
+  }
+
+  private async refuse(row: ReleaseRow, plan: Plan, output: string): Promise<void> {
+    const reason = `the change was refused: ${lastLine(output)}`;
+    const named = blamedTickets(output);
+    if (this.search !== undefined) {
+      this.search.named = [...new Set([...this.search.named, ...named])];
+      this.search.refused = true;
+      await this.end(row, 'abandoned', reason);
+      return;
+    }
+    const findings = reviewerFindings(output);
+    const blocking = blockingFindings(output);
+    if (blocking.length > 0) {
+      recordFindings(this.deps.db, row.id, blocking);
+      await this.fileRepeatedFindings(row, plan, blocking, named);
+    }
+    const blockReason = blocking.length > 0 ? untruncatedBlockingText(output) : `refused, the reviewer gave no readable reason (release ${row.id})`;
+    recordReviewerBlock(this.deps.db, this.deps.redactor, this.deps.projectName, { release: row.id, blocked: named.length > 0 ? named : row.tickets, reason: blockReason, planHead: plan.mainHead });
+    const blamed = named.length > 0 ? named : await this.ticketsAtFindings(plan, blocking);
+    if (await this.holdBlamed(row, plan, blamed, findings)) return;
+    let alsoNamed: string[] = [];
+    if (blamed.length === 0) {
+      const search: FallbackSearch = { named: [], refused: false };
+      const result = await this.shipPassing(row, plan, search, findings);
+      if (result !== 'refused') return;
+      alsoNamed = search.named;
+    }
+    await this.end(row, 'failed', reason, undefined, findings === undefined ? {} : { findings }, blocking, { tellKevin: false });
+    const unhandled = await this.returnToAgent(row, reason, findings, [...new Set([...named, ...alsoNamed])]);
+    if (unhandled.length > 0) await this.noticeFailed(unhandled, reason, blocking);
+  }
+
+  private async ticketsAtFindings(plan: Plan, blocking: readonly StoredFinding[]): Promise<string[]> {
+    const locations = findingLocations(blocking);
+    if (locations === undefined || plan.candidate !== undefined || plan.base === undefined) return [];
+    try {
+      const shas = await this.deps.supervisor.blameLines(this.deps.projectName, { expectedHead: plan.mainHead, locations });
+      const tickets = shas.map((sha) => releaseTickets(plan.commits.filter((commit) => commit.sha === sha).map((commit) => commit.subject)));
+      return tickets.every((ids) => ids.length > 0) ? [...new Set(tickets.flat())] : [];
+    } catch (error) {
+      this.event('error', { stage: 'release_blame_failed', message: errorMessage(error) });
+      return [];
+    }
+  }
+
+  private async shipPassing(row: ReleaseRow, plan: Plan, search: FallbackSearch, findings: string | undefined): Promise<FallbackResult> {
+    const holds = fallbackHolds(plan.tickets.filter((id) => !plan.reverted.includes(id)));
+    if (plan.base === undefined || holds.length === 0) return 'refused';
+    await this.end(row, 'abandoned', 'the change was refused and names no ticket; smaller releases are tried');
+    this.search = search;
+    try {
+      return await this.tryInTurn(row, plan, holds, findings);
+    } finally {
+      this.search = undefined;
+    }
+  }
+
+  private async tryInTurn(row: ReleaseRow, plan: Plan, holds: readonly string[][], findings: string | undefined): Promise<FallbackResult> {
+    for (const newest of holds) {
+      if (this.abort.signal.aborted) return 'retry_later';
+      const result = await this.tryWithout(row, plan, newest, findings);
+      if (result !== 'refused') return result;
+    }
+    return 'refused';
+  }
+
+  private async tryWithout(row: ReleaseRow, plan: Plan, newest: readonly string[], findings: string | undefined): Promise<FallbackResult> {
+    const { search } = this;
+    if (search === undefined || plan.base === undefined) return 'refused';
+    const held = [...new Set([...plan.held, ...search.named, ...newest])];
+    let candidate: Candidate;
+    try {
+      candidate = await this.deps.supervisor.buildCandidate(this.deps.projectName, { releaseId: randomBytes(RELEASE_ID_BYTES).toString('hex'), expectedHead: plan.mainHead, base: plan.base, held, alreadyLive: plan.alreadyLive });
+    } catch (error) {
+      this.event('error', { stage: 'release_fallback_failed', release: row.id, held, message: errorMessage(error) });
+      return 'refused';
+    }
+    try {
+      const next = await this.candidatePlan(plan, candidate, search.named);
+      if (next === undefined) return 'refused';
+      const auth = await this.releaseAuth(next.head);
+      if (auth === undefined) return 'retry_later';
+      search.refused = false;
+      await this.release(next, auth);
+      const state = latestReleaseOfHead(this.deps.db, next.head)?.state;
+      this.event('deploy', { stage: 'release_fallback', release: row.id, held: candidate.held, candidate: candidate.bundle.commit, state });
+      if (state === undefined || !SHIPPED_STATES.includes(state)) return search.refused ? 'refused' : 'retry_later';
+      recordHeld(this.deps.db, plan.mainRowId ?? row.id, candidate.held, [...new Set([...plan.blamed, ...search.named])]);
+      await this.sendBack(row, search.named, search.named, findings);
+      return 'shipped';
+    } finally {
+      this.deps.removeBundle(candidate.bundle);
+    }
   }
 
   private async holdBlamed(row: ReleaseRow, plan: Plan, blamed: readonly string[], findings: string | undefined, retry = false): Promise<boolean> {

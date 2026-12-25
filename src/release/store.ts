@@ -243,6 +243,12 @@ export interface ReleaseOutcome {
   reason: string | undefined;
 }
 
+export function latestReleaseOfHead(db: DatabaseSync, head: string): ReleaseOutcome | undefined {
+  const raw = db.prepare('SELECT state, reason FROM self_releases WHERE head = ? ORDER BY started_at DESC, rowid DESC LIMIT 1').get(head);
+  if (raw === undefined) return undefined;
+  return { state: String(raw['state']) as ReleaseRow['state'], reason: optionalText(raw['reason']) };
+}
+
 export function latestReleaseSince(db: DatabaseSync, sinceIso: string): ReleaseOutcome | undefined {
   const raw = db.prepare('SELECT state, reason FROM self_releases WHERE started_at >= ? ORDER BY started_at DESC, rowid DESC LIMIT 1').get(sinceIso);
   if (raw === undefined) return undefined;

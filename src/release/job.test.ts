@@ -94,6 +94,7 @@ interface Setup {
   candidateFails?: boolean;
   dependents?: string[];
   outcomes?: ReleaseRunOutcome[];
+  blame?: Array<string | undefined>;
   notes?: { changes: string[]; together?: string };
   during?: ((step: 'auth' | 'bundle' | 'run') => void) | undefined;
 }
@@ -185,6 +186,7 @@ function setup(options: Setup = {}) {
         const picked = (options.subjects ?? SUBJECTS).flatMap((subject, index) => (held.some((id) => subject.includes(id)) || input.alreadyLive.includes(shaOf(index)) ? [] : [shaOf(index)]));
         return { bundle: { dir: '/cand', bundlePath: CANDIDATE_BUNDLE, commit: CANDIDATE }, held, picked, branch: 'bullpen-release/x' };
       },
+      blameLines: async () => options.blame ?? [],
       joinCandidate: async (_project, input) => {
         joins.push(input.candidate);
         if (options.joinFails === true) throw new Error('git fetch of the candidate failed');
@@ -651,7 +653,7 @@ test('BULLPEN-427: a shipped ticket on hold, by label or by /hold, stays blocked
 
 test('BULLPEN-163 (review 1): a failed release is never retried for the same main commit and Kevin hears once; a new commit ships', async () => {
   const cases: Array<[string, Setup]> = [
-    ['tests failed before Keg (exit 5)', { accepted: false, outcome: { step: 'self-deploy', code: 5, output: 'self-deploy failed: tests failed' } }],
+    ['tests failed before Keg (exit 5) with one ticket on main', { accepted: false, subjects: ['BULLPEN-94: setup timing'], outcome: { step: 'self-deploy', code: 5, output: 'self-deploy failed: tests failed' } }],
     ['the reviewer blamed every ticket', { accepted: false, outcome: blockedOn(SHIPPED) }],
     ['no candidate could be built without the blamed change', { accepted: false, outcome: blockedOn(['BULLPEN-95']), candidateFails: true }],
     ['Keg records no base, so the commits read may be live already', { accepted: false, outcome: blockedOn(['BULLPEN-95']), base: undefined }],
@@ -801,7 +803,7 @@ test('BULLPEN-236: a refused release stores its blocking findings for Leon, keep
   h.clock.head = NEXT_HEAD;
   options.outcome = refused(['reviewer critical [BULLPEN-94]: src/coordinator/dep-cache.ts: cold builds stall other runs Reproduce: `cat src/q.ts` Expected: a stall', 'reviewer critical [BULLPEN-95]: src/y.ts: new problem Reproduce: `cat src/coordinator/dep-cache.ts` Expected: a stall']);
   await h.beats(1);
-  assert.equal(h.runs.length, 2);
+  assert.equal(h.runs.length, 6, 'each whole refusal is followed by two smaller tries, which file nothing');
   assert.deepEqual(h.filed.map((ticket) => [ticket.status, ticket.priority, ticket.labels.join(), ticket.title]), [['ready', 1, 'release-finding', 'Release blocked twice on BULLPEN-94: src/coordinator/dep-cache.ts: cold builds stall other runs']]);
   assert.match(h.filed[0]?.description ?? '', /read it before you run it\.\n\nFinding: src\/coordinator\/dep-cache\.ts: cold builds stall other runs Reproduce: `cat src\/q\.ts` Expected: a stall$/);
   assert.ok(h.stages().includes('release_blocker_filed'));
@@ -1120,7 +1122,7 @@ test('BULLPEN-426: a waiting release holds automatic starts for its whole wait, 
 test('BULLPEN-426: a waiting release that is refused, deferred, given up or rolled back lifts its hold at once', async () => {
   const trouble: ReleaseRunOutcome = { step: 'install', code: 1, output: 'npm ERR! network' };
   const cases: Array<[string, Setup, number, string]> = [
-    ['refused', { accepted: false, outcome: { step: 'self-deploy', code: 5, output: 'self-deploy failed: tests failed' } }, 1, 'failed'],
+    ['refused', { accepted: false, subjects: ['BULLPEN-94: setup timing'], outcome: { step: 'self-deploy', code: 5, output: 'self-deploy failed: tests failed' } }, 1, 'failed'],
     ['deferred', { accepted: false, outcome: trouble }, 1, 'deferred'],
     ['given up', { accepted: false, outcome: trouble }, MAX_DEFERRED_TRIES, 'failed'],
     ['rolled back by Keg', { status: { state: 'rolled_back', release_id: null, watch_result: 'failed' } }, 1, 'failed'],
@@ -1145,7 +1147,7 @@ test('BULLPEN-426: a waiting release that is refused, deferred, given up or roll
 test('BULLPEN-426: a refused release keeps its hold while its retry is in flight, and lifts it at once when none is', async () => {
   const refused: ReleaseRunOutcome = { step: 'self-deploy', code: 5, output: 'self-deploy failed: tests failed' };
   const retrying = new Set<string>();
-  const h = setup({ accepted: false, outcome: refused, retryInFlight: (releaseId) => retrying.has(releaseId) });
+  const h = setup({ accepted: false, subjects: ['BULLPEN-94: setup timing'], outcome: refused, retryInFlight: (releaseId) => retrying.has(releaseId) });
   await h.beats(1);
   assert.equal(h.job.holdReason(), undefined, 'no retry in flight: lifted at once');
   retrying.add(h.runs[0]?.releaseId ?? '');
@@ -1504,7 +1506,7 @@ test('BULLPEN-430: /ship now lists the active runs and stops nothing until Kevin
 });
 
 test('BULLPEN-430: a change the reviewer refuses does not ship under /ship now', async () => {
-  const h = setup({ activeRuns: [runningAs(RUN_1, 'T-1')], accepted: false, outcome: { step: 'self-deploy', code: 5, output: 'self-deploy failed: the reviewer blocked it' } });
+  const h = setup({ activeRuns: [runningAs(RUN_1, 'T-1')], subjects: ['BULLPEN-94: setup timing'], accepted: false, outcome: { step: 'self-deploy', code: 5, output: 'self-deploy failed: the reviewer blocked it' } });
   await h.job.requestNow(URGENT);
   await h.job.requestNow(confirming('run-a1b2c3d4-0000-4000-8000-000000000001'));
   await h.job.whenIdle();
@@ -1772,4 +1774,59 @@ test('BULLPEN-497: a run ending with no release waiting starts none, so merged w
   await h.job.runEnded();
   await h.job.whenIdle();
   assert.equal(h.runs.length, 0);
+});
+
+const UNNAMED_REFUSAL: ReleaseRunOutcome = { step: 'self-deploy', code: 5, output: 'self-deploy failed: tests failed' };
+
+function releasedTitles(h: ReturnType<typeof setup>): Array<string | undefined> {
+  return h.runs.map((built) => built.selfDeployEnv['BULLPEN_TICKET_TITLE']);
+}
+
+function releaseStates(h: ReturnType<typeof setup>): unknown[] {
+  return h.db.prepare('SELECT state FROM self_releases ORDER BY rowid').all().map((found) => found['state']);
+}
+
+test('BULLPEN-424: a refusal naming no ticket ships the rest without the newest change, and blames nobody', async () => {
+  const h = setup({ outcomes: [UNNAMED_REFUSAL], subjects: [...SUBJECTS] });
+  await h.beats(1);
+  assert.deepEqual(h.candidates.map((built) => built.held), [['BULLPEN-127']]);
+  assert.equal(releasedTitles(h)[1], releaseTitle(['BULLPEN-94', 'BULLPEN-95']));
+  assert.deepEqual(h.updates, [], 'the held change is only suspected: it is not sent back');
+  assert.equal(h.db.prepare('SELECT held_blamed FROM self_releases WHERE head = ?').get(HEAD)?.['held_blamed'], '[]');
+  assert.deepEqual(releaseStates(h), ['abandoned', 'submitted'], 'main is not marked final');
+});
+
+test('BULLPEN-424: a second try holds more; when every try is refused main fails once and the tickets go back', async () => {
+  const second = setup({ outcomes: [UNNAMED_REFUSAL, UNNAMED_REFUSAL], subjects: [...SUBJECTS] });
+  await second.beats(1);
+  assert.deepEqual(second.candidates.map((built) => built.held), [['BULLPEN-127'], ['BULLPEN-95', 'BULLPEN-127']]);
+  assert.equal(releaseStates(second).at(-1), 'submitted');
+  const none = setup({ accepted: false, outcome: UNNAMED_REFUSAL, subjects: [...SUBJECTS] });
+  await none.beats(2);
+  assert.equal(none.runs.length, 3);
+  assert.deepEqual(releaseStates(none), ['failed', 'abandoned', 'abandoned']);
+  assert.deepEqual(none.updates.map((update) => update.id), ['BULLPEN-94', 'BULLPEN-95', 'BULLPEN-127']);
+});
+
+test('BULLPEN-424: a ticket the reviewer names in a try stays held in later tries and is the only one sent back', async () => {
+  const h = setup({ outcomes: [UNNAMED_REFUSAL, blockedOn(['BULLPEN-94'])], subjects: [...SUBJECTS] });
+  await h.beats(1);
+  assert.deepEqual(h.candidates.map((built) => built.held), [['BULLPEN-127'], ['BULLPEN-94', 'BULLPEN-95', 'BULLPEN-127']]);
+  assert.deepEqual(h.updates.map((update) => update.id), ['BULLPEN-94']);
+});
+
+test('BULLPEN-424: a try Keg cannot take yet stops the search and leaves main to be tried again', async () => {
+  const h = setup({ outcomes: [UNNAMED_REFUSAL, { step: 'self-deploy', code: 4, output: 'keg busy' }], subjects: [...SUBJECTS] });
+  await h.beats(1);
+  assert.equal(h.runs.length, 2);
+  assert.deepEqual(releaseStates(h), ['abandoned', 'deferred']);
+  assert.deepEqual(h.updates, []);
+});
+
+test('BULLPEN-424: a finding that names no ticket is placed by the commit that last changed its line', async () => {
+  const output = ['reviewer critical (verified, bug, blocking): src/a.ts:3: breaks', 'self-deploy failed: the reviewer blocked the change'].join('\n');
+  const h = setup({ outcomes: [{ step: 'self-deploy', code: 5, output }], subjects: [...SUBJECTS], blame: [shaOf(1)] });
+  await h.beats(1);
+  assert.deepEqual(h.candidates.map((built) => built.held), [['BULLPEN-95']]);
+  assert.deepEqual(h.updates.map((update) => [update.id, update.patch['status']]), [['BULLPEN-95', 'ready']]);
 });

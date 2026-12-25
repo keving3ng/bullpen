@@ -634,6 +634,19 @@ git in a fresh Bullpen-owned repository, hooks off, no force push):
    already shipped. A held ticket stays held (its candidate is rebuilt, never reviewed whole) until a commit naming it
    lands after the hold: its rework then ships with anything newer, reviewed whole again.
 
+**A refusal that names no ticket (BULLPEN-424).** A failed test run, or a finding with no ticket, does not stop
+everything behind it:
+
+1. **By line.** When every blocking finding gives a file and line, each is placed on the commit that last changed that
+   line (`git blame`, unreleased commits only). Those tickets are held as above.
+2. **Smaller releases.** Otherwise Bullpen holds the newest ticket and tries the rest, then the newest two, then the
+   newest three (at most 3 tries, never every ticket). Each try is a full candidate with its own tests and review.
+3. **Nobody is blamed on a guess.** A change held only because it was newest is not sent back and not kept held: the
+   next release takes it up again, and if it is the one at fault it is then refused on its own. A ticket the reviewer
+   names during a try is held in later tries and sent back.
+4. **Ending.** The first candidate that ships ends the search. A busy Keg, a pause or a shutdown stops it and leaves
+   main to be tried again. When every try is refused, main's release fails once and its tickets go back, as before.
+
 A block with any unattributed blocking finding, one that names every ticket, failing tests, no base recorded by Keg
 (the commits read may be live already), or a candidate that cannot be built (a conflict on a commit that names no
 ticket, a merge commit, everything would be held, main moved) fails the release whole, as before. The candidate asks

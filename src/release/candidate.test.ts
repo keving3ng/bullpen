@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createGitRunner } from '../coordinator/git.js';
-import { buildCandidate } from './candidate.js';
+import { blameLines, buildCandidate } from './candidate.js';
 
 const git = createGitRunner();
 const IDENTITY = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' };
@@ -80,5 +80,27 @@ test('BULLPEN-325: a merge commit on main is skipped only when re-merging its pa
   assert.equal(clean.files, 'after.txt\nours.txt\nshared.txt\nside.txt', 'the candidate carries both sides, not the held change');
   for (const kind of ['hand edit', 'hand-resolved conflict', 'octopus'] as const) {
     await assert.rejects(candidateOverMerge(kind), /merge commit .* a candidate cannot pick/, kind);
+  }
+});
+
+test('BULLPEN-424: a finding\'s line is placed on the commit that last changed it, and a bad place on none', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'bullpen-blame-'));
+  try {
+    const remote = join(root, 'remote.git');
+    const work = join(root, 'work');
+    const checkParentDir = join(root, 'check');
+    mkdirSync(checkParentDir);
+    await run(['init', '--quiet', '--bare', '--initial-branch=main', remote], root);
+    await run(['init', '--quiet', '--initial-branch=main', work], root);
+    const first = await commit(work, 'a.ts', 'one\ntwo\n', 'BULLPEN-1: first');
+    const second = await commit(work, 'a.ts', 'one\nchanged\n', 'BULLPEN-2: second');
+    await run(['push', '--quiet', remote, 'HEAD:refs/heads/main'], work);
+    const blamed = await blameLines({
+      trustedGit: git, checkParentDir, repoUrl: remote, authEnv: {}, identityEnv: IDENTITY, expectedHead: second,
+      locations: [{ path: 'a.ts', line: 1 }, { path: 'a.ts', line: 2 }, { path: 'a.ts', line: 9 }, { path: 'gone.ts', line: 1 }],
+    });
+    assert.deepEqual(blamed, [first, second, undefined, undefined]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
