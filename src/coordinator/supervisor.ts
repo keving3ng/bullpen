@@ -1470,8 +1470,8 @@ export class Supervisor {
 
   private async lostClaimState(run: ActiveRun): Promise<'ours' | 'other' | 'none'> {
     const state = await run.wb.getTicketState(run.ticketId).catch(() => undefined);
-    if (state?.claimActive !== true || state.ticket.status !== 'in_progress') return 'none';
-    if (state.claimOwner !== run.agent) return 'other';
+    if (state?.ticket.status !== 'in_progress') return 'none';
+    if (state.claimOwner !== run.agent) return state.claimActive === true ? 'other' : 'none';
     const held = this.deps.db
       .prepare("SELECT 1 FROM runs WHERE ticket = ? AND id != ? AND status != 'ended' AND claim_token IS NOT NULL AND claim_token != ''")
       .get(run.ticketId, run.runId);

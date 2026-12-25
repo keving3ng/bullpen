@@ -170,7 +170,7 @@ interface FakeOptions {
   claimLandsUnanswered?: string;
   onClaimLanded?: () => unknown;
   recordVersions?: boolean;
-  onTicketStateRead?: (read: number) => unknown;
+  onTicketStateRead?: (read: number) => string | undefined;
   auditFails?: boolean;
   onDispatchAudit?: () => void;
   onLiveCheck?: () => void;
@@ -411,9 +411,9 @@ function fakeWorkbench(calls: WbCall[], options: FakeOptions, states: FakeTicket
         if (cited instanceof Error) throw cited;
         if (cited !== undefined) return { ticket: { ...makeTicket(), id, ...cited }, blocker: undefined };
         ticketStateReads += 1;
-        options.onTicketStateRead?.(ticketStateReads);
+        claimHolder = options.onTicketStateRead?.(ticketStateReads) ?? claimHolder;
         const state = states.get(id) ?? { status: 'in_progress', blocker: undefined };
-        const claim = claimHolder === undefined ? {} : { claimActive: true, claimOwner: claimHolder };
+        const claim = claimHolder === undefined ? {} : { claimActive: claimHolder !== agent || ticketStateReads === 1, claimOwner: claimHolder };
         return { ticket: { ...makeTicket(), id, status: state.status, version: 5 }, blocker: state.blocker, ...claim };
       },
     };
@@ -1525,14 +1525,17 @@ test('BULLPEN-418: "claim failed: reason is required": the recovery claim keeps 
   assert.deepEqual([h.runRow(runId)?.['outcome'], h.spawns.length], ['done', 1]);
 });
 
-test('BULLPEN-242: a run that takes a token for the ticket during the recovery wait stops the recovery claim', async () => {
-  const holdTokenOnSecondRead = (read: number): void => {
-    if (read === 2) h.db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at, claim_token, cost_complete) VALUES ('meanwhile', 'overpour', ?, 0, 'awaiting_deploy', '', 'held', 1)").run(TICKET_ID);
+test('BULLPEN-242, BULLPEN-188: a run or another agent that takes the ticket during the recovery wait stops the recovery claim', async () => {
+  const holdToken = (): undefined => {
+    h.db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at, claim_token, cost_complete) VALUES ('meanwhile', 'overpour', ?, 0, 'awaiting_deploy', '', 'held', 1)").run(TICKET_ID);
   };
-  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, claimLandsUnanswered: 'self', onTicketStateRead: holdTokenOnSecondRead });
-  const runId = await dispatchAndWait(h);
-  const seen = [h.wbCalls.filter((call) => call.method === 'claim').length, h.wbCalls.filter((call) => call.method === 'getTicketState').length, h.spawns.length, h.runRow(runId)?.['outcome']];
-  assert.deepEqual(seen, [1, 2, 0, 'claim_unreachable']);
+  let h: ReturnType<typeof makeHarness>;
+  for (const [name, takeOver, outcome] of [['a Bullpen run', holdToken, 'claim_unreachable'], ['another agent', () => 'someone-else', 'claim_failed']] as const) {
+    h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, claimLandsUnanswered: 'self', onTicketStateRead: (read) => (read === 2 ? takeOver() : undefined) });
+    const runId = await dispatchAndWait(h);
+    const seen = [h.wbCalls.filter((call) => call.method === 'claim').length, h.wbCalls.filter((call) => call.method === 'getTicketState').length, h.spawns.length, h.runRow(runId)?.['outcome']];
+    assert.deepEqual(seen, [1, 2, 0, outcome], name);
+  }
 });
 
 test('BULLPEN-140: a run records one started dispatch with its run id, directive, model and trigger, and a done run its delivery before closing', async () => {
