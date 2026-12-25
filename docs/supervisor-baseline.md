@@ -204,3 +204,24 @@ To revert, find the commit with `git log --oneline --grep BULLPEN-272`, run `git
 `npm test`. No schema or stored data changed, so a revert needs no data step. The retro commit reverts alone. So does
 the usage commit. Revert the usage commit before the diagnostic one, because the usage commit edits a line the
 diagnostic commit added.
+
+### Notices, result pictures and design choices (BULLPEN-273)
+
+`presentation.ts` words and sends what a run shows Kevin. The supervisor keeps the run state (`run.choice`,
+`run.pictures`), decides when each step happens and records the events. Paths, file types and sizes are still checked in
+`choice-images.ts`.
+
+| `presentation.ts` | What it does | Supervisor calls it |
+| --- | --- | --- |
+| `readChoice`, `readPictures` | read the pictures a result names from the run's worktree | when the result file is read |
+| `showPictures` | uploads the pictures and adds them, or what went wrong, to the result | before the ticket is closed |
+| `askChoice` | sends a blocked run's design question with its pictures | after the ticket is written |
+| `notifyRefusedReview` | tells Kevin that Workbench will not let a ticket leave review | after the pull request watch has ended |
+| `proposalNote`, `uploader` | the line about a filed proposal, and the upload it uses | inside `fileRequestedProposal` |
+
+Filing a proposal stays in the supervisor, because it reads the GitHub token. The self-deploy, deploy-pause and
+API-credit notices already had their own modules, so they did not move.
+
+To revert, find the commit `presentation.ts sends notices, result pictures and design choices` with
+`git log --oneline --grep BULLPEN-273`, run `git revert <sha>`, then `npm test`. It reverts alone: the commit that pins
+today's behaviour comes before it and passes with or without it. No schema or stored data changed.
