@@ -378,10 +378,14 @@ Flow for a bullpen ticket:
      `git diff --name-only`: it exits 1 without calling Keg, so the release job tries again and then fails the release
      with its tickets still blocked for an agent; Kevin is not asked. The self-deploy record (`reviewed_files`) and the
      release row (`self_releases.reviewed_files`) list the files reviewed;
+     BULLPEN-483: each part's prompt also carries the design docs that match it (`src/selfdeploy/design-docs.ts`): the
+     sections of `docs/**/*.md` and every `AGENTS.md` that share the most paths, ticket ids, names and rare words with
+     the part, at most 60,000 characters, fenced as untrusted. They are read at the diff base, so a change cannot
+     rewrite the doc it is judged against. When git cannot read them the script exits 1 and nothing is reviewed;
    - otherwise sends `POST /api/services/bullpen/self-deploys` with `commit_sha`,
      `workbench_task_id` (`$WORKBENCH_TASK_ID`), `idempotency_key` (`<ticket>-<sha>`), `title`
      (`$BULLPEN_TICKET_TITLE`, else the ticket id), `reviewer_verdict` (`pass`, or `minor_only` when
-     there were minor findings) and `reviewer_summary` (at most 500 characters), and prints Keg's
+     there were findings that do not block; Keg has no word for important ones, see "What a release tells Kevin") and `reviewer_summary` (at most 500 characters), and prints Keg's
      202 (`{"self_deploy_id": "...", "state": "queued"}`). A synchronous refusal prints Keg's code:
      `self_deploy_frozen`, `self_deploy_in_flight`, `self_deploy_rate_limited` (Manta's own count; Bullpen keeps
      none) and `container_restart_in_progress` (a Keg restart lease is held; BULLPEN-342) exit 4
@@ -421,7 +425,7 @@ Other projects get neither the file nor the variable.
 
    Only a `critical` finding, an `important` one about security, data loss or a safety check (BULLPEN-210), a review that
    is `not_run` or failing tests stop a change from shipping. Other `important` findings and `minor` ones ship and each is filed as a follow-up ticket. Releases ship without asking Kevin; the one exception
-   is a change the reviewer marks `needs_kevin` (it clearly contradicts a documented design or decision, or removes a
+   is a change the reviewer marks `needs_kevin` (it clearly contradicts a design doc or decision it was shown, or removes a
    safeguard or destroys data that no ticket asked for), submitted as `reviewer_verdict: "objected"`.
 
 3. Keg builds the commit from a GitHub tarball (the Dockerfile runs the tests), classifies the diff,
@@ -560,7 +564,8 @@ When they differ (or Keg records none) it:
    release carries one, so Keg classifies the release protected and Kevin's tap is needed (his notice says why), else
    the oldest trusted ticket. When Keg's list (its newest 50) already has a self-deploy of this commit that Kevin
    rejected or Keg rolled back, superseded or shipped, under any ticket, it is never resubmitted: the head is recorded as failed and Kevin hears once.
-   The reviewer's ticket text lists every ticket, but only a trusted ticket's title (control characters removed); an
+   The reviewer's ticket text lists every ticket, but only a trusted ticket's title, description and acceptance (redacted,
+   control characters removed; 6,000 characters a ticket and 30,000 together, BULLPEN-483), so it sees the decisions they record. Comments are not included; an
    untrusted ticket is named by id only, so its text never reaches the reviewer;
 4. checks autonomy again, mints a Keg credential with `workbench_task_id` = the anchor, then as the coord user clones
    the bundle into `${data}/release/<id>/repo`, runs `npm ci` and `npm run self-deploy` with `WORKBENCH_TASK_ID` = the
@@ -728,7 +733,8 @@ Keg ignores fields it does not know (`validated_request`), so Bullpen keeps work
 them: for such a Keg the request's `title` is plain too (the one sentence, or "N changes: <why together>", 120
 characters at most) and `reviewer_summary` carries "Needs your tap: it changes <high-risk areas>, something the reviewer
 wants you to judge." (only when the reviewer marked the release `needs_kevin`) followed by the same sentences, cut at
-500 characters.
+500 characters. When important findings ship with the release, the summary says how many real problems the review found
+before those sentences (BULLPEN-483), since `minor_only` alone reads as "only small issues".
 
 The sentences are written into the self-deploy record (`notes`), checked again and stored on the release
 (`self_releases.notes`). Bullpen's "waits for your tap" notice and its "update is live and healthy" notice show the
@@ -1910,7 +1916,10 @@ path and commit. Title and content are redacted.
 **Review or publish (BULLPEN-299).** A document goes to Kevin's review queue only for a decision: money, security or
 access, public or launch, product direction, or a standing approval (`src/documents/review-rule.ts`). The result's
 `proposal.decision` names it; `none` publishes the document without review (Workbench's `routine` submit). A missing or
-unknown value goes to review. The self-audit uses the same rule on its findings (see "Self-audit").
+unknown value goes to review. BULLPEN-483: the document names its ticket (`task_id`, with the run's claim token), so
+Workbench can apply its own security check. A document always goes to review when its ticket has a `security` or
+`security-core` label, when the labels could not be read, or when Workbench refuses the link or the `routine` submit
+(the `proposal` event then has `notLinked` or `routineRefused`). The self-audit uses the same rule on its findings (see "Self-audit").
 
 **Digest.** Each document published this way is listed in one Bullpen document, "Bullpen digest: documents published
 without review" (project `bullpen`, agent `bullpen-proposals`, newest 100), updated in place and published without

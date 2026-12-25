@@ -208,6 +208,10 @@ test('createDocument posts a proposal and returns id, version and revision; subm
     ['POST', 'http://wb.test/api/documents/DOC-9/reviews', { action: 'submit', version: 1, revision: 2, review_reason: 'proposal_review' }],
   ]);
   assert.equal(fake.calls[0]?.headers['X-Agent'], 'bullpen-audit');
+  await client.createDocument({ projectId: 'bullpen', kind: 'proposal', title: 'Audit', content: 'x', task: { id: 'BULLPEN-76', claimToken: 'claim-76' } });
+  await client.submitDocument('DOC-9', 1, 2, { routine: true, claimToken: 'claim-76' });
+  assert.equal((fake.calls[2]?.body as Record<string, unknown> | undefined)?.['task_id'], 'BULLPEN-76', 'BULLPEN-483: Workbench can check the ticket behind the document');
+  assert.deepEqual(fake.calls.map((call) => call.headers['X-Claim-Token']), [undefined, undefined, 'claim-76', 'claim-76']);
 });
 
 test('BULLPEN-335: submitDocument sends a routine document with routine true and no review_reason; any other document keeps its review (BULLPEN-299)', async () => {

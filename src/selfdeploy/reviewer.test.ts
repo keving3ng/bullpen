@@ -123,6 +123,8 @@ test('BULLPEN-209: a ticket\'s files share a part; one part not reviewed makes t
 });
 
 test('the reviewer summary is capped at Keg\'s 500 characters', () => {
+  const buried = toKegReview({ verdict: 'pass', findings: [...Array.from({ length: 50 }, () => recorded('minor', 'a naming note')), recorded('important', 'off by one')] });
+  assert.match(buried?.reviewer_summary ?? '', /^important: off by one; minor: /, 'BULLPEN-483: the cap never cuts the worst finding');
   const findings = Array.from({ length: 50 }, () => recorded('minor', 'a long minor note about naming'));
   const review = toKegReview({ verdict: 'pass', findings });
   assert.ok(review !== undefined && review.reviewer_summary.length <= MAX_REVIEWER_SUMMARY_CHARS);

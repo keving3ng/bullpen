@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { createGitRunner } from './git.js';
 import { fileRepoProposal, MAX_PICTURE_BYTES, MAX_PROPOSAL_BYTES, ProposalRequest } from './repo-proposal.js';
 import type { ArtifactUpload } from '../clients/workbench-artifacts.js';
+import { WorkbenchError } from '../clients/workbench.js';
 import type { CreateDocumentInput } from '../clients/workbench.js';
 import type { PublishedDocument } from '../documents/digest.js';
 import type { RepoProposalInput } from './repo-proposal.js';
@@ -92,6 +93,8 @@ async function fixture(): Promise<Fixture> {
       authEnv: {},
       projectId: 'bullpen',
       ticketId: 'BULLPEN-76',
+      ticket: { labels: [] },
+      claimToken: 'claim-76',
       workbench: {
         createDocument: async (input) => {
           created.push(input);
@@ -146,6 +149,50 @@ test('BULLPEN-299: a proposal that holds a decision, or does not say, goes to re
     assert.deepEqual(f.submitted, [review ? 'doc-7@2.5' : 'doc-7@2.5 routine'], name);
     assert.deepEqual(f.digested, review ? [] : [{ docId: 'doc-7', projectId: 'bullpen', title: 'Design [redacted]' }], name);
   }
+});
+
+test('BULLPEN-483: a document filed for a ticket names it, and goes to review when security work or a Workbench refusal means it may not skip it', async () => {
+  const refusal = (status: number): WorkbenchError => new WorkbenchError(`refused ${SECRET}`, status);
+  const cases: [string, { ticket?: RepoProposalInput['ticket']; create?: Error; routine?: Error }, boolean, number][] = [
+    ['an ordinary ticket', {}, false, 1],
+    ['a security ticket', { ticket: { labels: [' Security '] } }, true, 1],
+    ['a security-core ticket', { ticket: { labels: ['security-core'] } }, true, 1],
+    ['labels that cannot be read', { ticket: { labels: [], labelsUnreadable: true } }, true, 1],
+    ['a ticket that was never read', { ticket: undefined }, true, 1],
+    ['Workbench refuses the link to the ticket', { create: refusal(409) }, true, 2],
+    ['Workbench refuses to publish it as routine', { routine: refusal(403) }, true, 1],
+  ];
+  for (const [name, options, review, creates] of cases) {
+    const f = await fixture();
+    const creations: Parameters<RepoProposalInput['workbench']['createDocument']>[0][] = [];
+    const submits: (boolean | undefined)[] = [];
+    const base = f.input('docs/specs/idea.md');
+    const outcome = await fileRepoProposal({
+      ...base,
+      request: ProposalRequest.parse({ path: 'docs/specs/idea.md', title: 'Design', decision: 'none' }),
+      ...('ticket' in options ? { ticket: options.ticket } : {}),
+      workbench: {
+        createDocument: async (document) => {
+          creations.push(document);
+          if (options.create !== undefined && document.task !== undefined) throw options.create;
+          return { id: 'doc-7', version: 2, revision: 5 };
+        },
+        submitDocument: async (_id, _version, _revision, sent) => {
+          if (options.routine !== undefined && sent?.routine === true) throw options.routine;
+          submits.push(sent?.routine);
+        },
+      },
+    });
+    assert.deepEqual(creations[0]?.task, { id: 'BULLPEN-76', claimToken: 'claim-76' }, name);
+    assert.equal(creations.length, creates, name);
+    assert.equal(outcome.kind === 'filed' && outcome.review, review, name);
+    assert.deepEqual(submits, [review ? undefined : true], name);
+    assert.equal(f.digested.length, review ? 0 : 1, name);
+    assert.ok(!JSON.stringify(outcome).includes(SECRET), name);
+  }
+  const down = await fixture();
+  const input = down.input('docs/specs/idea.md');
+  await assert.rejects(fileRepoProposal({ ...input, workbench: { ...input.workbench, createDocument: async () => { throw new WorkbenchError('down', 503); } } }), /down/, 'an outage is not a refusal, so nothing is filed twice');
 });
 
 test('BULLPEN-85: only a regular Markdown file under docs/ on main can be filed', async () => {

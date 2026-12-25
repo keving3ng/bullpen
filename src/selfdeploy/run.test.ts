@@ -38,6 +38,8 @@ interface FakeOptions {
   polls?: unknown[];
   diff?: string;
   writer?: string[];
+  docs?: Record<string, string>;
+  reviewer?: (prompt: string) => string;
 }
 
 const POLL_INTERVAL_MS = 20_000;
@@ -82,6 +84,8 @@ function makeFake(options: FakeOptions = {}): Fake {
     if (args[0] === 'diff' && args[1] === '--name-only') return [...(options.diff ?? DEFAULT_DIFF).matchAll(/^diff --git a\/\S+ b\/(\S+)$/gm)].map((match) => match[1]).join('\n');
     if (args[0] === 'diff') return options.diff ?? DEFAULT_DIFF;
     if (args[0] === 'log') return options.log ?? '';
+    if (args[0] === 'ls-tree') return ['src/x.ts', ...Object.keys(options.docs ?? {})].join('\n');
+    if (args[0] === 'show') return options.docs?.[(args[1] ?? '').replace(`${LIVE}:`, '')] ?? '';
     return '';
   };
   const fakeFetch = (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
@@ -111,7 +115,7 @@ function makeFake(options: FakeOptions = {}): Fake {
       if (prompt.startsWith('You write release notes')) return options.writer?.shift() ?? options.writer?.at(-1) ?? PASSING_REVIEW;
       order.push('review');
       reviewerPrompts.push(prompt);
-      return options.review ?? PASSING_REVIEW;
+      return options.reviewer?.(prompt) ?? options.review ?? PASSING_REVIEW;
     },
     fetch: fakeFetch,
     env: ENV,
@@ -476,6 +480,56 @@ test('BULLPEN-201: only the reviewer\'s "needs Kevin" mark submits a passed rele
     }
     assert.equal(body['reviewer_verdict'], 'objected', label);
     assert.ok(String(body['reviewer_summary']).startsWith(expected), `${label}: ${String(body['reviewer_summary'])}`);
+  }
+});
+
+const RULE = 'A release with an untrusted ticket always waits for Kevin';
+const DESIGN_DOCS = {
+  'docs/OPERATIONS.md': `# Operations\n\n## Starting releases\n\n${RULE} (\`src/release/gate.ts\`).\n\n## Pictures\n\nThumbnails are square.\n`,
+  'docs/pictures/readme.txt': 'not a design doc',
+};
+const fencedDesign = (prompt: string): string => /<design>\n([\s\S]*?)\n<\/design>/.exec(prompt)?.[1] ?? '';
+
+test('BULLPEN-483: a diff that contradicts a design doc is marked for Kevin, because the reviewer is shown the doc as it was before the change', async () => {
+  const change = (path: string, removed: string, added: string): string => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-${removed}\n+${added}\n`;
+  const contradiction = change('src/release/gate.ts', 'if (hasUntrusted) return waitForKevin();', 'if (hasUntrusted) return ship();');
+  const reviewer = (prompt: string): string => {
+    const contradicts = fencedDesign(prompt).includes(RULE) && prompt.includes('+if (hasUntrusted) return ship();');
+    return JSON.stringify({ result: JSON.stringify({ findings: [], ...(contradicts ? { needs_kevin: `Operations, Starting releases: ${RULE}` } : {}) }) });
+  };
+  const cases: Array<[string, string, Record<string, string>, string]> = [
+    ['the diff contradicts the doc', contradiction, DESIGN_DOCS, 'objected'],
+    ['the diff also rewrites the doc', `${contradiction}${change('docs/OPERATIONS.md', RULE, 'Every release ships at once')}`, DESIGN_DOCS, 'objected'],
+    ['the diff agrees with the doc', change('src/release/gate.ts', 'const wait = 1;', 'const wait = 2;'), DESIGN_DOCS, 'pass'],
+    ['no doc covers the area', contradiction, { 'docs/pictures.md': '# Pictures\n\nThumbnails are square.' }, 'pass'],
+  ];
+  for (const [label, diff, docs, verdict] of cases) {
+    const fake = makeFake({ diff, docs, reviewer });
+    assert.equal(await runSelfDeploy(fake.deps), EXIT_OK, label);
+    const body = JSON.parse(fake.posts[0] ?? '{}') as Record<string, unknown>;
+    assert.equal(body['reviewer_verdict'], verdict, label);
+    if (verdict === 'objected') assert.match(String(body['reviewer_summary']), /^needs Kevin: the reviewer: Operations, Starting releases/, label);
+    assert.ok(!(fake.reviewerPrompts[0] ?? '').includes('not a design doc'), label);
+  }
+  const unreadable = makeFake({ diff: contradiction });
+  const { git } = unreadable.deps;
+  unreadable.deps.git = async (args) => (args[0] === 'ls-tree' ? Promise.reject(new Error('git ls-tree failed')) : git(args));
+  assert.equal(await runSelfDeploy(unreadable.deps), EXIT_FAIL, 'docs that cannot be read stop the release, so no review runs blind');
+  assert.deepEqual(unreadable.posts, []);
+});
+
+test('BULLPEN-483: an important finding that ships is named in what Keg shows Kevin, never left as only small issues', async () => {
+  const plain = { [RELEASE_PLAIN_ENV]: JSON.stringify({ tickets: [{ id: 'BULLPEN-31', title: 'Fix the brief', what: 'The brief now lists releases', commits: [] }] }) };
+  const cases: Array<[string, unknown[], RegExp]> = [
+    ['one important', [said('important', 'off by one'), said('minor', 'naming')], /^The review found a real problem, not only small issues; it does not stop this update/],
+    ['two important', [said('important', 'off by one'), said('important', 'retries forever')], /^The review found 2 real problems, not only small issues/],
+    ['only minor', [said('minor', 'naming')], /^The brief now lists releases\.$/],
+  ];
+  for (const [label, findings, expected] of cases) {
+    const fake = makeFake({ review: reviewWith(findings) });
+    fake.deps.env = { ...ENV, ...plain };
+    assert.equal(await runSelfDeploy(fake.deps), EXIT_OK, label);
+    assert.match(String((JSON.parse(fake.posts[0] ?? '{}') as Record<string, unknown>)['reviewer_summary']), expected, label);
   }
 });
 

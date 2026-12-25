@@ -1,6 +1,6 @@
 import { dirname, join } from 'node:path';
 import { blockedTickets, runReviewer, toKegReview } from './reviewer.js';
-import type { ClaudeRunner, ReviewFinding, ReviewTicket, ReviewVerdict } from './reviewer.js';
+import type { ClaudeRunner, DiffPart, ReviewFinding, ReviewTicket, ReviewVerdict } from './reviewer.js';
 import { awaitSelfDeployOutcome, DEFAULT_POLL_INTERVAL_MS, DEFAULT_POLL_TIMEOUT_MS, failureReason } from './await-outcome.js';
 import type { PollSettings, SelfDeployOutcome } from './await-outcome.js';
 import { COMMIT_SHA_PATTERN, lastSucceededCommit, listRecentSelfDeploys, liveReleaseCommit, refusalReason, submitSelfDeploy } from './submit.js';
@@ -9,6 +9,7 @@ import type { KegReview } from './reviewer.js';
 import { releaseReviewOf } from './review-record.js';
 import type { ReleaseReview } from './review-record.js';
 import { riskCategories } from './risk.js';
+import { readDesignDocs, relevantDesign } from './design-docs.js';
 import { notesSummary, notesTitle, parseReleasePlain, RELEASE_PLAIN_ENV, writeReleaseNotes } from './plain-notes.js';
 import type { ReleaseNotes, ReleaseTicketInput } from './plain-notes.js';
 import { baseProblem, handOffNote, parseAlsoTickets, ticketsNamedBy } from './scope-check.js';
@@ -258,7 +259,8 @@ function needsKevinReasons(review: ReviewVerdict): string[] {
 function plainRequest(title: string, review: KegReview, verdict: ReviewVerdict, diff: string, notes: ReleaseNotes | undefined): { title: string; review: KegReview } {
   if (notes === undefined || verdict.verdict === 'block') return { title, review };
   const tap = verdict.needsKevin === undefined ? [] : [...riskCategories(diff).map(({ category }) => category), 'something the reviewer wants you to judge'];
-  return { title: notesTitle(notes), review: { ...review, reviewer_summary: notesSummary(notes, tap) } };
+  const problems = verdict.findings.filter((finding) => finding.severity !== 'minor').length;
+  return { title: notesTitle(notes), review: { ...review, reviewer_summary: notesSummary(notes, tap, problems) } };
 }
 
 function findingLine(finding: ReviewFinding): string {
@@ -302,7 +304,10 @@ async function requireWholeReview(deps: SelfDeployDeps, base: string, review: Re
 
 async function testAndReview(deps: SelfDeployDeps, diff: string, base: string, ticket: ReviewTicket, tickets: readonly string[]): Promise<ReviewVerdict> {
   const fileTickets = await fileTicketsOf(deps, base, ticket.id);
-  const [testsPassed, review] = await Promise.all([deps.runTests(), runReviewer(diff, ticket, deps.claude, fileTickets)]);
+  const docs = await readDesignDocs(deps.git, base);
+  const about = [ticket.title, ticket.acceptance, ticket.commits ?? ''].join('\n');
+  const designFor = (part: DiffPart): string => relevantDesign(docs, part, about);
+  const [testsPassed, review] = await Promise.all([deps.runTests(), runReviewer(diff, ticket, deps.claude, fileTickets, designFor)]);
   printFindings(deps, review);
   if (!testsPassed) throw new Refusal('tests failed', EXIT_CHANGE_REFUSED);
   await requireWholeReview(deps, base, review);

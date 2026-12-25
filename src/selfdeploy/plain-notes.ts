@@ -177,9 +177,10 @@ export function notesTitle(notes: ReleaseNotes): string {
   return clip(`${notes.changes.length} changes: ${notes.together}`, MAX_TITLE_CHARS);
 }
 
-export function notesSummary(notes: ReleaseNotes, tapCategories: readonly string[]): string {
+export function notesSummary(notes: ReleaseNotes, tapCategories: readonly string[], problems = 0): string {
   const lead = tapCategories.length === 0 ? [] : [`Needs your tap: it changes ${[...new Set(tapCategories)].join(', ')}.`];
-  const body = [...lead, ...(notes.together === undefined ? [] : [`${notes.together}.`]), ...notes.changes.map((sentence) => `${sentence}.`)];
+  const found = problems === 0 ? [] : [`The review found ${problems === 1 ? 'a real problem' : `${problems} real problems`}, not only small issues; ${problems === 1 ? 'it does' : 'they do'} not stop this update and a follow-up ticket is filed for each.`];
+  const body = [...lead, ...found, ...(notes.together === undefined ? [] : [`${notes.together}.`]), ...notes.changes.map((sentence) => `${sentence}.`)];
   return clip(body.join(' '), MAX_SUMMARY_CHARS);
 }
 

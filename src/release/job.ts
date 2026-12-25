@@ -134,7 +134,9 @@ function isKegRefusal(error: unknown): boolean {
 
 const WATCH_PASSED = 'passed';
 const RELEASE_ID_BYTES = 8;
-const MAX_ACCEPTANCE_CHARS = 4000;
+const MAX_ACCEPTANCE_CHARS = 40_000;
+const MAX_TICKET_TEXTS_CHARS = 30_000;
+const MAX_TICKET_TEXT_CHARS = 6000;
 const RELEASE_AGENT = 'bullpen-release';
 const MAX_FINDINGS_CHARS = 4000;
 const FINDING_LINE = /^reviewer [a-z]+(?: \[[A-Z0-9_-]+\])?(?: \([a-z_, ]+\))?: /m;
@@ -210,6 +212,7 @@ interface Plan {
   tickets: string[];
   reverted: string[];
   trustedTitles: Map<string, string>;
+  trustedText: Map<string, string>;
   anchor: string;
   closable: string[];
   untrusted: string[];
@@ -705,7 +708,7 @@ export class ReleaseJob {
     const commits = every.filter((commit) => !alreadyLive.includes(commit.sha) && !(alreadyLive.length > 0 && commit.subject === JOIN_SUBJECT));
     const subjects = commits.map((commit) => commit.subject);
     const tickets = releaseTickets(subjects);
-    const { trustedTitles, unknown } = await this.trustedTitlesOf(tickets);
+    const { trustedTitles, trustedText, unknown } = await this.trustedTicketsOf(tickets);
     const trustedAnchor = await chooseAnchor(tickets, async (id) => trustedTitles.has(id));
     if (trustedAnchor === undefined) {
       await this.noTrustedTicket(bundle.commit, tickets);
@@ -727,6 +730,7 @@ export class ReleaseJob {
       tickets,
       reverted,
       trustedTitles,
+      trustedText,
       anchor: untrustedKnown[0] ?? trustedAnchor,
       closable: tickets.filter((id) => trustedTitles.has(id) && !reverted.includes(id)),
       untrusted,
@@ -751,15 +755,19 @@ export class ReleaseJob {
     }, UNKNOWN_TICKET_OPTIONS);
   }
 
-  private async trustedTitlesOf(tickets: readonly string[]): Promise<{ trustedTitles: Map<string, string>; unknown: string[] }> {
+  private async trustedTicketsOf(tickets: readonly string[]): Promise<Pick<Plan, 'trustedTitles' | 'trustedText'> & { unknown: string[] }> {
     const trustedTitles = new Map<string, string>();
+    const trustedText = new Map<string, string>();
     const unknown: string[] = [];
     for (const id of tickets) {
       const ticket = await this.readTicket(id);
       if (ticket === undefined) unknown.push(id);
-      else if (await this.deps.isTrustedAnchor(ticket)) trustedTitles.set(id, ticket.title);
+      else if (await this.deps.isTrustedAnchor(ticket)) {
+        trustedTitles.set(id, ticket.title);
+        trustedText.set(id, this.deps.redactor.redact(`Description:\n${ticket.description}\nAcceptance:\n${ticket.acceptance}`));
+      }
     }
-    return { trustedTitles, unknown };
+    return { trustedTitles, trustedText, unknown };
   }
 
   private async readTicket(id: string): Promise<WorkbenchTicket | undefined> {
@@ -828,7 +836,7 @@ export class ReleaseJob {
       const title = plan.trustedTitles.get(id);
       return title === undefined ? `- ${id} (not a trusted ticket: its text is not shown)` : `- ${id}: ${envSafe(title, MAX_TICKET_TITLE_ENV_CHARS)}`;
     });
-    const acceptance = [`Release of main at ${plan.head}, carrying every ticket merged since the last release:`, ...lines].join('\n');
+    const acceptance = [`Release of main at ${plan.head}, carrying every ticket merged since the last release:`, ...lines, ...this.ticketDecisions(plan)].join('\n');
     return {
       [RELEASE_PLAIN_ENV]: JSON.stringify({ tickets: this.plainInput(plan) }),
       WORKBENCH_TASK_ID: plan.anchor,
@@ -838,6 +846,13 @@ export class ReleaseJob {
       BULLPEN_TICKET_ACCEPTANCE: acceptance.slice(0, MAX_ACCEPTANCE_CHARS),
       BULLPEN_SELF_DEPLOY_ALSO: plan.tickets.filter((id) => id !== plan.anchor).join(','),
     };
+  }
+
+  private ticketDecisions(plan: Plan): string[] {
+    if (plan.trustedText.size === 0) return [];
+    const share = Math.min(MAX_TICKET_TEXT_CHARS, Math.floor(MAX_TICKET_TEXTS_CHARS / plan.trustedText.size));
+    const blocks = [...plan.trustedText].map(([id, text]) => `\n${id}\n${envSafe(text, share)}`);
+    return ['\nWhat each trusted ticket asks for and the decisions it records (long ones are cut):', ...blocks];
   }
 
   private plainInput(plan: Plan): ReleaseTicketInput[] {

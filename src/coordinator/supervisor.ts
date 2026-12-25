@@ -1704,6 +1704,8 @@ export class Supervisor {
         authEnv: buildHardenedGitAuthEnv(await this.secret(githubTokenSecretOf(run.project)), checkParentDir),
         projectId: run.project.workbenchProject,
         ticketId: run.ticketId,
+        ticket: run.ticket,
+        claimToken: run.claimToken,
         workbench: this.deps.workbench(PROPOSAL_AGENT),
         digest: this.deps.documentDigest,
         attach: this.artifactUploader(PROPOSAL_AGENT),

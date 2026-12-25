@@ -3,8 +3,9 @@ import { join, posix } from 'node:path';
 import { z } from 'zod';
 import { artifactPicture, pictureType } from '../clients/workbench-artifacts.js';
 import type { ArtifactUploader } from '../clients/workbench-artifacts.js';
-import type { WorkbenchClient } from '../clients/workbench.js';
-import { DOCUMENT_DECISIONS, needsKevinsReview } from '../documents/review-rule.js';
+import { WorkbenchError } from '../clients/workbench.js';
+import type { CreateDocumentInput, WorkbenchClient, WorkbenchDocumentRef, WorkbenchTicket } from '../clients/workbench.js';
+import { DOCUMENT_DECISIONS, mayHoldSecurityWork, needsKevinsReview } from '../documents/review-rule.js';
 import type { DocumentDigest } from '../documents/digest.js';
 import type { GitRunner } from './worktree.js';
 
@@ -46,6 +47,8 @@ export interface RepoProposalInput {
   authEnv: Record<string, string>;
   projectId: string;
   ticketId: string;
+  ticket: Pick<WorkbenchTicket, 'labels' | 'labelsUnreadable'> | undefined;
+  claimToken: string;
   workbench: Pick<WorkbenchClient, 'createDocument' | 'submitDocument'>;
   digest: DocumentDigest;
   attach: ArtifactUploader;
@@ -54,7 +57,7 @@ export interface RepoProposalInput {
 }
 
 export type RepoProposalOutcome =
-  | { kind: 'filed'; docId: string; review: boolean; commit: string; blob: string; pictures: number; pictureProblems: string[] }
+  | { kind: 'filed'; docId: string; review: boolean; commit: string; blob: string; pictures: number; pictureProblems: string[]; notLinked?: string; routineRefused?: string }
   | { kind: 'already_filed'; commit: string; blob: string };
 
 async function step(input: RepoProposalInput, args: string[], what: string, env: Record<string, string> = {}): Promise<string> {
@@ -207,6 +210,29 @@ function proposalContent(input: RepoProposalInput, doc: MainDoc, ids: ReadonlyMa
   return `${origin}${missing}\n\n${withArtifactLinks(doc.text, ids)}`;
 }
 
+function refusalOf(error: unknown): string {
+  if (error instanceof WorkbenchError && error.status >= 400 && error.status < 500) return error.message;
+  throw error;
+}
+
+async function createForTicket(input: RepoProposalInput, document: CreateDocumentInput): Promise<{ created: WorkbenchDocumentRef; notLinked?: string }> {
+  try {
+    return { created: await input.workbench.createDocument({ ...document, task: { id: input.ticketId, claimToken: input.claimToken } }) };
+  } catch (error) {
+    const notLinked = input.redact(refusalOf(error));
+    return { created: await input.workbench.createDocument(document), notLinked };
+  }
+}
+
+async function publishRoutine(input: RepoProposalInput, created: WorkbenchDocumentRef): Promise<string | undefined> {
+  try {
+    await input.workbench.submitDocument(created.id, created.version, created.revision, { routine: true, claimToken: input.claimToken });
+    return undefined;
+  } catch (error) {
+    return input.redact(refusalOf(error));
+  }
+}
+
 export async function fileRepoProposal(input: RepoProposalInput): Promise<RepoProposalOutcome> {
   const problem = proposalPathProblem(input.request.path);
   if (problem !== undefined) throw new Error(`${input.request.path}: ${problem}`);
@@ -226,15 +252,17 @@ export async function fileRepoProposal(input: RepoProposalInput): Promise<RepoPr
   }
   const ids = await uploadPictures(input, doc.commit, pictures);
   const title = input.redact(input.request.title);
-  const created = await input.workbench.createDocument({
+  const { created, notLinked } = await createForTicket(input, {
     projectId: input.projectId,
     kind: 'proposal',
     title,
     content: input.redact(proposalContent(input, doc, ids, pictures.problems)),
   });
-  const review = needsKevinsReview([input.request.decision]);
-  await input.workbench.submitDocument(created.id, created.version, created.revision, { routine: !review });
+  const held = notLinked !== undefined || mayHoldSecurityWork(input.ticket) || needsKevinsReview([input.request.decision]);
+  const routineRefused = held ? undefined : await publishRoutine(input, created);
+  const review = held || routineRefused !== undefined;
+  if (review) await input.workbench.submitDocument(created.id, created.version, created.revision, notLinked === undefined ? { claimToken: input.claimToken } : {});
   if (!review) await input.digest.add({ docId: created.id, projectId: input.projectId, title });
   const pictureProblems = pictures.problems.map((line) => input.redact(line));
-  return { kind: 'filed', docId: created.id, review, commit: doc.commit, blob: doc.blob, pictures: ids.size, pictureProblems };
+  return { kind: 'filed', docId: created.id, review, commit: doc.commit, blob: doc.blob, pictures: ids.size, pictureProblems, ...(notLinked === undefined ? {} : { notLinked }), ...(routineRefused === undefined ? {} : { routineRefused }) };
 }

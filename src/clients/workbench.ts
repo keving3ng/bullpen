@@ -92,6 +92,7 @@ export interface CreateDocumentInput {
   kind: 'proposal';
   title: string;
   content: string;
+  task?: { id: string; claimToken: string };
 }
 
 export interface WorkbenchDocumentRef {
@@ -135,7 +136,7 @@ export interface WorkbenchClient {
   release(id: string, claimToken: string, reason: string, blocker?: Record<string, unknown>): Promise<void>;
   comment(id: string, body: string): Promise<void>;
   createDocument(input: CreateDocumentInput): Promise<WorkbenchDocumentRef>;
-  submitDocument(id: string, version: number, revision: number, options?: { routine?: boolean }): Promise<void>;
+  submitDocument(id: string, version: number, revision: number, options?: { routine?: boolean; claimToken?: string }): Promise<void>;
 }
 
 export class WorkbenchError extends Error {
@@ -434,7 +435,7 @@ export function createWorkbenchLiveRecorder(opts: WorkbenchClientOptions): LiveR
 
 export type WorkbenchDocumentUpdater = (
   id: string,
-  input: { version: number } & Omit<CreateDocumentInput, 'projectId'>,
+  input: { version: number } & Omit<CreateDocumentInput, 'projectId' | 'task'>,
 ) => Promise<WorkbenchDocumentRef>;
 
 export function createWorkbenchDocumentUpdater(opts: WorkbenchClientOptions): WorkbenchDocumentUpdater {
@@ -653,12 +654,13 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
       await request('POST', `${taskPath(id)}/comments`, { body });
     },
     async createDocument(input) {
-      const body = { project_id: input.projectId, kind: input.kind, title: input.title, content: input.content };
-      return documentRefFromJson(await request('POST', '/api/documents', body));
+      const task = input.task === undefined ? {} : { task_id: input.task.id };
+      const body = { project_id: input.projectId, ...task, kind: input.kind, title: input.title, content: input.content };
+      return documentRefFromJson(await request('POST', '/api/documents', body, input.task?.claimToken));
     },
     async submitDocument(id, version, revision, options) {
       const route = options?.routine === true ? { routine: true } : { review_reason: DOCUMENT_REVIEW_REASON };
-      await request('POST', `${documentPath(id)}/reviews`, { action: 'submit', version, revision, ...route });
+      await request('POST', `${documentPath(id)}/reviews`, { action: 'submit', version, revision, ...route }, options?.claimToken);
     },
   };
 }
