@@ -3576,6 +3576,24 @@ test('BULLPEN-287: Workbench runtime pushes wait for separate release approval e
   }
 });
 
+test('BULLPEN-474: a commit that was on main before the run waits for the release but can never close the ticket', async () => {
+  const [base, old] = ['a'.repeat(40), 'b'.repeat(40)];
+  const h = makeHarness({
+    ...PROTECTED_RUN, overpourDeploy: { kind: 'none' }, liveCheckOff: true,
+    result: { ...DONE_RESULT, summary: 'Already there.\n\n## Proof\nchange: bbbbbbb on main', evidence: { ...DONE_RESULT.evidence, commit: old } },
+    gitResult: (args) => {
+      if (args[0] === 'ls-remote') return { code: 0, stdout: `${base}\trefs/heads/main\n` };
+      if (args.includes('log')) return { code: 0, stdout: '' };
+      return undefined;
+    },
+  });
+  await dispatchAndWait(h, false);
+  const patch = finalTicketWrite(h)?.args[2] as { status: string; blocker: { resolution: { owner: string; condition?: unknown } } };
+  assert.equal(patch.status, 'blocked');
+  assert.equal(patch.blocker.resolution.owner, 'external_party');
+  assert.equal(patch.blocker.resolution.condition, undefined);
+});
+
 test('BULLPEN-474: a Workbench commit that is not on main stays unverified', async () => {
   const head = 'b'.repeat(40);
   let listings = 0;

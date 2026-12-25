@@ -1832,10 +1832,13 @@ export class Supervisor {
     }
     const own = await this.liveChangedPaths(run.project, run.liveBase, commit);
     const paths = own?.length && main !== commit ? await this.liveChangedPaths(run.project, run.liveBase, main) : own;
-    if (paths?.length && !needsChecker(paths) && !paths.some((path) => path === 'docs/agent-loop.md' || path.startsWith('workbench/'))) return decision;
+    if (paths === undefined) {
+      return { kind: 'blocked', cause: 'verification', reason: 'Could not verify the Workbench change on main. Check the pushed revision before release.' };
+    }
+    if (paths.length && !needsChecker(paths) && !paths.some((path) => path === 'docs/agent-loop.md' || path.startsWith('workbench/'))) return decision;
     const { proposal, user_action: steps, choice, partly_unread: unread } = decision.result;
     const onlyRelease = [proposal, steps, choice, unread].every((left) => left === undefined);
-    const proof = onlyRelease ? finishedProof(decision.result.summary) : undefined;
+    const proof = onlyRelease && own?.length ? finishedProof(decision.result.summary) : undefined;
     return {
       kind: 'blocked', cause: 'verification', releaseCommit: commit, ...(proof === undefined ? {} : { releaseProof: proof }),
       reason: `Workbench needs a separate Manta release for ${commit}. An operator must verify scope, build and plan this exact revision, obtain Kevin's approval for that image, then record the release, /readyz and behavior checks. Keep blocked if denied, expired or changed.`,
