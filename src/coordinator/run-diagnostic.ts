@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { CreateTicketInput } from '../clients/workbench.js';
+import { errorMessage } from '../errors.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { fenceUntrusted } from '../untrusted.js';
@@ -38,7 +39,7 @@ const DIAGNOSTIC_ACTOR = 'bullpen';
 const ASSIGNMENT = /\b([A-Za-z_][A-Za-z0-9_-]*)=("[^"]*"|'[^']*'|\S+)/g;
 const TOKEN_FLAG = /(?<!\S)(--?(?:token|password|secret|key|auth)[A-Za-z_-]*)(\s+|=)("[^"]*"|'[^']*'|\S+)/gi;
 
-export function failureKindOf(decision: Decision, resultFailure: ResultFailure | undefined): FailureKind | undefined {
+function failureKindOf(decision: Decision, resultFailure: ResultFailure | undefined): FailureKind | undefined {
   if (decision.kind === 'timed_out') return 'timeout';
   if (decision.kind === 'healing_blocked') return 'stalled';
   if (decision.kind === 'setup_failed') return 'setup';
@@ -66,7 +67,7 @@ export function costFact(reportedUsd: number | undefined, someAttemptUnreported:
   return { known: false, why: attemptsStarted === 0 ? 'no coordinator attempt started' : 'no attempt reported a cost' };
 }
 
-export function elapsedSecondsBetween(startedAtMs: number, endedAtMs: number): number {
+function elapsedSecondsBetween(startedAtMs: number, endedAtMs: number): number {
   return Math.max(0, endedAtMs - startedAtMs) / MS_PER_SECOND;
 }
 
@@ -152,4 +153,42 @@ export async function escalateIfRecurring(deps: EscalationDeps, runId: string, w
   const marked = deps.db.prepare('UPDATE run_diagnostics SET escalated_at = ? WHERE run_id = ?');
   for (const occurrence of seen) marked.run(deps.now().toISOString(), occurrence.runId);
   return true;
+}
+
+export interface RunFailureFacts {
+  runId: string;
+  project: string;
+  workbenchProject: string;
+  ticket: string;
+  stage: string;
+  lastMilestone: string | undefined;
+  lastCommand: string | undefined;
+  resultFailure: ResultFailure | undefined;
+  startedAtMs: number;
+  costUsd: RunDiagnostic['costUsd'];
+  workDir: string;
+  saved: SaveUnpushedOutcome | undefined;
+}
+
+export async function reportRunFailure(deps: EscalationDeps & { onError: (message: string) => void }, run: RunFailureFacts, decision: Decision): Promise<void> {
+  const kind = failureKindOf(decision, run.resultFailure);
+  if (kind === undefined) return;
+  try {
+    const diagnostic: RunDiagnostic = {
+      runId: run.runId,
+      project: run.project,
+      ticket: run.ticket,
+      kind,
+      stage: run.lastMilestone === undefined ? run.stage : `${run.stage}, after ${run.lastMilestone}`,
+      lastCommand: run.lastCommand === undefined ? { known: false, why: 'no tool call was seen in the run\'s output' } : { known: true, value: run.lastCommand },
+      reason: decision.kind === 'setup_failed' ? decision.message : 'reason' in decision ? decision.reason : kind,
+      elapsedSeconds: elapsedSecondsBetween(run.startedAtMs, deps.now().getTime()),
+      costUsd: run.costUsd,
+      recoverableWork: recoverableWorkOf(run.saved, run.workDir),
+    };
+    if (!recordRunDiagnostic(deps.db, deps.redactor, diagnostic, deps.now())) return;
+    await escalateIfRecurring(deps, run.runId, run.workbenchProject);
+  } catch (error) {
+    deps.onError(errorMessage(error));
+  }
 }

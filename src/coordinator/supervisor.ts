@@ -88,7 +88,7 @@ import type { Decision, Termination } from './finalize.js';
 import { RunCommands } from './run-commands.js';
 import type { UnsureCommand } from './run-commands.js';
 import { RELEASE_STOP_OUTCOME } from '../run-outcomes.js';
-import { runReportOutcome } from './run-report.js';
+import { endRunReport } from './run-report.js';
 import type { RunReports } from './run-report.js';
 import { changedOtherRefs, docsOtherRefsReason, docsUncheckedReason, docsViolationReason, MAX_NAMED_PATHS, nonDocChanges, parseLsRemote, parseRawDiff, protectedDocsReviewReason, docsGapNote } from './docs-guard.js';
 import { isWorkbenchProject, isProtectedProject, isProtectedTicket } from '../dispatch-authority.js';
@@ -122,8 +122,8 @@ import { reviewerAuthFileContent } from '../selfdeploy/reviewer-env.js';
 import { SELF_DEPLOY_SERVICE } from '../selfdeploy/submit.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import { readResult, readResultFile } from './result.js';
-import { costFact, elapsedSecondsBetween, escalateIfRecurring, failureKindOf, recordRunDiagnostic, recoverableWorkOf, safeCommandSummary } from './run-diagnostic.js';
-import type { ResultFailure, RunDiagnostic } from './run-diagnostic.js';
+import { costFact, reportRunFailure, safeCommandSummary } from './run-diagnostic.js';
+import type { ResultFailure } from './run-diagnostic.js';
 import { fileRepoProposal, PROPOSAL_AGENT } from './repo-proposal.js';
 import { artifactPicture, pictureType } from '../clients/workbench-artifacts.js';
 import type { ArtifactUploader } from '../clients/workbench-artifacts.js';
@@ -3260,37 +3260,31 @@ export class Supervisor {
     this.recordUsageDelta(run);
     await this.recordDiagnostic(run, decision, saved);
     this.checkpointReport(run);
-    if (decision.kind === RELEASE_STOP_OUTCOME) this.deps.runReports?.discard(run.runId);
-    else this.deps.runReports?.close(run.runId, runReportOutcome(decision));
+    endRunReport(this.deps.runReports, run.runId, decision);
     this.endRow(run.runId, status, outcome, endReason);
   }
 
   private async recordDiagnostic(run: ActiveRun, decision: Decision, saved: SaveUnpushedOutcome | undefined): Promise<void> {
-    const kind = failureKindOf(decision, run.resultFailure);
-    if (kind === undefined) return;
-    try {
-      const diagnostic: RunDiagnostic = {
-        runId: run.runId,
-        project: run.project.name,
-        ticket: run.ticketId,
-        kind,
-        stage: run.lastMilestone === undefined ? run.stage : `${run.stage}, after ${run.lastMilestone}`,
-        lastCommand: run.lastCommand === undefined ? { known: false, why: 'no tool call was seen in the run\'s output' } : { known: true, value: run.lastCommand },
-        reason: decision.kind === 'setup_failed' ? decision.message : 'reason' in decision ? decision.reason : kind,
-        elapsedSeconds: elapsedSecondsBetween(run.startedAtMs, this.deps.now().getTime()),
-        costUsd: costFact(run.reportedCostUsd, run.costMissing, run.attemptsStarted),
-        recoverableWork: recoverableWorkOf(saved, run.paths.workDir),
-      };
-      if (!recordRunDiagnostic(this.deps.db, this.deps.redactor, diagnostic, this.deps.now())) return;
-      await escalateIfRecurring({
-        db: this.deps.db,
-        redactor: this.deps.redactor,
-        now: this.deps.now,
-        createTicket: (input) => this.deps.workbench(CHECK_LOOP_AGENT).createTicket(input),
-      }, run.runId, run.project.workbenchProject);
-    } catch (error) {
-      this.runEvent(run, 'error', { runId: run.runId, stage: 'run_diagnostic', message: errorMessage(error) });
-    }
+    await reportRunFailure({
+      db: this.deps.db,
+      redactor: this.deps.redactor,
+      now: this.deps.now,
+      createTicket: (input) => this.deps.workbench(CHECK_LOOP_AGENT).createTicket(input),
+      onError: (message) => this.runEvent(run, 'error', { runId: run.runId, stage: 'run_diagnostic', message }),
+    }, {
+      runId: run.runId,
+      project: run.project.name,
+      workbenchProject: run.project.workbenchProject,
+      ticket: run.ticketId,
+      stage: run.stage,
+      lastMilestone: run.lastMilestone,
+      lastCommand: run.lastCommand,
+      resultFailure: run.resultFailure,
+      startedAtMs: run.startedAtMs,
+      costUsd: costFact(run.reportedCostUsd, run.costMissing, run.attemptsStarted),
+      workDir: run.paths.workDir,
+      saved,
+    }, decision);
   }
 
   private checkpointReport(run: ActiveRun): void {
@@ -3494,7 +3488,7 @@ export class Supervisor {
     this.unlinkIfPresent(kegTokenFileFor(this.deps.config.dataDir, row.id), runContext);
     await this.removeRunDir(runDirFor(this.deps.config.dataDir, row.id), runContext, this.allExecs());
     if (row.worktree !== null) await this.removeWorktreeLogged(row.project, row.ticket, row.worktree, row.id, decision.kind !== 'done');
-    this.deps.runReports?.close(row.id, runReportOutcome(decision));
+    endRunReport(this.deps.runReports, row.id, decision);
     this.endRow(row.id, status, outcome);
     this.event('run_end', { ...context, payload: { runId: row.id, status, outcome } });
     if (row.keg_credential_id !== null) await this.revokeMintedCredential(runContext, row.keg_credential_id);

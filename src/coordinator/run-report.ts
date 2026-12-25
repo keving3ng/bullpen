@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { AgentRunReport, WorkbenchRunReporter } from '../clients/workbench.js';
 import { errorMessage } from '../errors.js';
+import { RELEASE_STOP_OUTCOME } from '../run-outcomes.js';
 import type { Decision } from './finalize.js';
 
 export interface RunTally {
@@ -12,7 +13,7 @@ export interface RunTally {
 
 export type RunReportOutcome = AgentRunReport['outcome'];
 
-export function runReportOutcome(decision: Decision): RunReportOutcome {
+function runReportOutcome(decision: Decision): RunReportOutcome {
   if (decision.kind === 'done') return 'succeeded';
   return decision.kind === 'blocked' && decision.releaseWait !== undefined ? 'succeeded' : 'failed';
 }
@@ -23,6 +24,11 @@ export interface RunReports {
   close(runId: string, outcome: RunReportOutcome): void;
   discard(runId: string): void;
   flush(): Promise<void>;
+}
+
+export function endRunReport(reports: Pick<RunReports, 'close' | 'discard'> | undefined, runId: string, decision: Decision): void {
+  if (decision.kind === RELEASE_STOP_OUTCOME) reports?.discard(runId);
+  else reports?.close(runId, runReportOutcome(decision));
 }
 
 export interface RunReportsDeps {
