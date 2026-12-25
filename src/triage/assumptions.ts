@@ -94,6 +94,10 @@ function prerequisitesOf(ticket: CheckedTicket, prefixes: readonly string[]): Ma
   return found;
 }
 
+export function plainPrerequisites(ticket: CheckedTicket, prefixes: readonly string[]): string[] {
+  return prefixes.length === 0 ? [] : [...prerequisitesOf(ticket, prefixes)].filter(([, stated]) => stated.plain).map(([id]) => id);
+}
+
 function wordsOf(title: string): Set<string> {
   const words = title.toLowerCase().replace(/\b[a-z][a-z0-9]*-\d+\b/g, ' ').match(/[a-z][a-z0-9]{2,}/g) ?? [];
   return new Set(words.filter((word) => !FILLER_WORDS.has(word)).map((word) => word.replace(/s$/, '')));

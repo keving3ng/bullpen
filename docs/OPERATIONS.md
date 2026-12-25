@@ -1699,7 +1699,16 @@ it may start runs in the background.
     `waiting_on_dependencies: <id> (inferred)`. Only these edges are ever removed, when the earlier ticket is `done`,
     `cancelled` or no longer claimed (`result: cleared`); real prerequisites are never touched, and an inferred edge removed by hand is not
     added again. A ticket naming only bare file names or directories, or more than 8 files, gets no edge and is logged
-    once per version (`result: ambiguous`). P0 tickets and protected projects other than Bullpen are left alone.
+    once per version (`result: ambiguous`). Protected projects other than Bullpen are left alone.
+  - P0 tickets (BULLPEN-319): a P0 never gets an inferred edge, and a ticket promoted to P0 loses the ones it has at the
+    next beat, even while the earlier ticket runs (`inferred_order` event, `result: cleared`, `why: p0`). An edge to a
+    ticket its own text plainly says it depends on is kept as a real prerequisite (`result: kept_as_prerequisite`). The
+    P0 then starts in that same beat if every other check passes: approval, holds, prerequisites, caps, usage and run
+    limits all still apply. P1-P3 Ready tickets naming the same file wait for a running P0. Against a run already
+    going, both rebase onto main and re-test before pushing, and git refuses the push of whichever is behind.
+    A Ready P0 a beat did not start logs one `p0_wait` event per reason (`payload.reason`) until its next dispatch,
+    also when its whole repo was skipped (`repo_busy`, `github_auth_paused`, `workbench_project_inactive`,
+    `no_keg_token`).
   Protected projects require a current Manta start approval. Workbench also requires the
   authenticated, unheld creator check above. Only a ticket whose directive resolves to #0 is started; when the top admissible ticket is linked
   to another directive, that repo is left to Leon. A repo whose Workbench check failed this beat is

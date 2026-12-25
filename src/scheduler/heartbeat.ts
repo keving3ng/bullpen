@@ -18,8 +18,9 @@ import { START_TEXT_CHANGED_OUTCOME } from '../ticket-starts.js';
 import { fenceUntrusted } from '../untrusted.js';
 import type { UntrustedSource } from '../untrusted.js';
 import { EXTERNAL_UNAPPROVED_REASON } from '../triage/approval.js';
-import { runCeilingNow, readyCandidates } from './auto-dispatch.js';
+import { REPO_BUSY_REASON, runCeilingNow, readyCandidates, readyP0Tickets } from './auto-dispatch.js';
 import type { CandidateVerdict, ReadyCandidate, ReadyCandidateDeps } from './auto-dispatch.js';
+import { recordP0Wait } from './p0-waits.js';
 import type { JobRunner } from './scheduler.js';
 import { errorMessage, isRecord } from '../errors.js';
 import { SerialQueue } from '../async.js';
@@ -158,14 +159,14 @@ function selectedProjects(deps: HeartbeatDeps, only: string[] | undefined): Proj
 }
 
 async function collectReady(
-  deps: HeartbeatDeps, projects: ProjectConfig[], previous: HeartbeatSnapshot, failures: Record<string, number>,
+  deps: HeartbeatDeps, projects: ProjectConfig[], previous: HeartbeatSnapshot, failures: Record<string, number>, skipped: Map<ProjectConfig, string>,
 ): Promise<ReadyCandidate[]> {
   const checked = new Set(projects.map((project) => project.name));
   const configured = new Set(deps.projects.map((project) => project.name));
   const ready = previous.ready.filter((candidate) => configured.has(candidate.project) && !checked.has(candidate.project));
   for (const project of projects) {
     const last = previous.ready.filter((candidate) => candidate.project === project.name);
-    ready.push(...(await runCheck(deps, failures, `workbench:${project.name}`, () => readyCandidates({ ...deps, writeBlocks: true }, [project.name]), last)));
+    ready.push(...(await runCheck(deps, failures, `workbench:${project.name}`, () => readyCandidates({ ...deps, writeBlocks: true }, [project.name], (each, reason) => skipped.set(each, reason)), last)));
   }
   return ready.sort((a, b) => a.priority - b.priority);
 }
@@ -261,12 +262,12 @@ function failingChecks(failures: Record<string, number>): string[] {
     .sort();
 }
 
-async function collectState(deps: HeartbeatDeps, now: Date, previous: StoredHeartbeat | undefined, only?: string[]): Promise<StoredHeartbeat> {
+async function collectState(deps: HeartbeatDeps, now: Date, previous: StoredHeartbeat | undefined, skipped: Map<ProjectConfig, string>, only?: string[]): Promise<StoredHeartbeat> {
   const last = previous?.snapshot ?? EMPTY_SNAPSHOT;
   const failures = { ...(previous?.failures ?? {}) };
   const projects = selectedProjects(deps, only);
   const since = endedBadCursor(previous, now);
-  const ready = await collectReady(deps, projects, last, failures);
+  const ready = await collectReady(deps, projects, last, failures, skipped);
   const unhealthy = await collectUnhealthy(deps, projects, last, failures);
   const stuck = await runCheck(deps, failures, STUCK_CHECK, async () => stuckRunIds(deps, now), last.stuck);
   const endedBad = await runCheck(deps, failures, ENDED_CHECK, async () => endedBadRuns(deps.db, since), last.endedBad);
@@ -570,19 +571,19 @@ function pickAutoStart(deps: HeartbeatDeps, state: StoredHeartbeat, project: Pro
   return undefined;
 }
 
-async function dispatchAutoStart(deps: HeartbeatDeps, dispatcher: Pick<Supervisor, 'dispatch'>, project: ProjectConfig, top: ReadyCandidate): Promise<AutoStart | undefined> {
+async function dispatchAutoStart(deps: HeartbeatDeps, dispatcher: Pick<Supervisor, 'dispatch'>, project: ProjectConfig, top: ReadyCandidate): Promise<AutoStart | { refused: string }> {
   const approved = top.start?.status === 'approved' ? { approvedFingerprint: top.start.fingerprint, ...(top.start.selfWindow === true ? { selfStartWindow: true as const } : {}) } : {};
   try {
     const result = await dispatcher.dispatch({
       project: project.name, ticket: top.ticket, directiveId: READY_QUEUE_DIRECTIVE_ID, priority: top.priority, autonomous: true, ...approved,
     });
-    if (!result.ok) return undefined;
+    if (!result.ok) return { refused: result.reason };
     if (result.runId === undefined) logError(deps, 'auto_start_run_id', new Error(`dispatch of ${top.ticket} returned no run id`));
     const runId = result.runId ?? 'unknown (find it with list_runs)';
     return { project: project.name, ticket: top.ticket, title: top.title, priority: top.priority, runId };
   } catch (error) {
     logError(deps, 'auto_start', error);
-    return undefined;
+    return { refused: 'start_failed' };
   }
 }
 
@@ -599,7 +600,7 @@ function nextAutoStart(deps: HeartbeatDeps, state: StoredHeartbeat, remaining: S
   return best;
 }
 
-async function autoStart(deps: HeartbeatDeps, state: StoredHeartbeat, projects: ProjectConfig[]): Promise<AutoStart[]> {
+async function autoStart(deps: HeartbeatDeps, state: StoredHeartbeat, projects: ProjectConfig[], refusals: Map<string, string>): Promise<AutoStart[]> {
   const dispatcher = deps.dispatcher;
   if (dispatcher === undefined) return [];
   const started: AutoStart[] = [];
@@ -611,10 +612,51 @@ async function autoStart(deps: HeartbeatDeps, state: StoredHeartbeat, projects: 
     const { project, top } = best;
     tried.add(top.ticket);
     const startedRun = await dispatchAutoStart(deps, dispatcher, project, top);
-    if (startedRun === undefined) remaining.delete(project);
-    else started.push(startedRun);
+    if ('refused' in startedRun) {
+      refusals.set(top.ticket, startedRun.refused);
+      remaining.delete(project);
+    } else started.push(startedRun);
   }
   return started;
+}
+
+function p0WaitReason(deps: HeartbeatDeps, state: StoredHeartbeat, project: ProjectConfig, candidate: ReadyCandidate, refusals: ReadonlyMap<string, string>): string {
+  if (state.failures[`workbench:${project.name}`]) return 'workbench_check_failed';
+  if (candidate.verdict !== 'admissible') return candidate.reason ?? candidate.verdict;
+  const refusal = refusals.get(candidate.ticket) ?? lateRefusal(deps, candidate, deps.now());
+  if (refusal !== undefined) return refusal;
+  if (repoFull(project.name, deps.supervisor.activeRuns().map((run) => run.project), runCeilingNow(deps))) return REPO_BUSY_REASON;
+  if (isWorkbenchProject(project) && candidate.start?.trusted !== true) return 'creator_not_trusted_for_automatic_start';
+  if (candidate.directiveId !== READY_QUEUE_DIRECTIVE_ID) return `left_to_leon: linked to directive #${candidate.directiveId}`;
+  return 'behind_another_ticket_in_this_repo';
+}
+
+interface P0Beat {
+  state: StoredHeartbeat;
+  skipped: ReadonlyMap<ProjectConfig, string>;
+  startedTickets: ReadonlySet<string>;
+  refusals: ReadonlyMap<string, string>;
+}
+
+async function p0WaitsOf(deps: HeartbeatDeps, project: ProjectConfig, { state, skipped, startedTickets, refusals }: P0Beat): Promise<Array<{ ticket: string; reason: string }>> {
+  const reason = skipped.get(project);
+  if (reason !== undefined) return (await readyP0Tickets(deps.workbench, project)).map((ticket) => ({ ticket, reason }));
+  return state.snapshot.ready
+    .filter((candidate) => candidate.project === project.name && candidate.priority === 0 && !startedTickets.has(candidate.ticket))
+    .map((candidate) => ({ ticket: candidate.ticket, reason: p0WaitReason(deps, state, project, candidate, refusals) }));
+}
+
+async function recordProjectP0Waits(deps: HeartbeatDeps, project: ProjectConfig, p0Beat: P0Beat): Promise<void> {
+  try {
+    for (const wait of await p0WaitsOf(deps, project, p0Beat)) recordP0Wait(deps, project.name, wait.ticket, wait.reason);
+  } catch (error) {
+    logError(deps, 'p0_wait', error);
+  }
+}
+
+async function recordP0Waits(deps: HeartbeatDeps, projects: ProjectConfig[], p0Beat: P0Beat): Promise<void> {
+  if (deps.dispatcher === undefined) return;
+  for (const project of projects) await recordProjectP0Waits(deps, project, p0Beat);
 }
 
 function trustedStartWhileWaiting(startable: ReadyCandidate[]): ReadyCandidate | undefined {
@@ -667,8 +709,11 @@ async function beat(deps: HeartbeatDeps, options: HeartbeatOptions): Promise<Bea
   await deps.ticketStarts.applyAnswers();
   const now = deps.now();
   const previous = readStoredState(deps);
-  const collected = await collectState(deps, now, previous, options.only);
-  const started = await autoStart(deps, collected, selectedProjects(deps, options.only));
+  const skipped = new Map<ProjectConfig, string>();
+  const refusals = new Map<string, string>();
+  const collected = await collectState(deps, now, previous, skipped, options.only);
+  const started = await autoStart(deps, collected, selectedProjects(deps, options.only), refusals);
+  await recordP0Waits(deps, selectedProjects(deps, options.only), { state: collected, skipped, startedTickets: new Set(started.map((run) => run.ticket)), refusals });
   const next = withoutStartedRepos(deps, collected, started);
   await askForStarts(deps, next, selectedProjects(deps, options.only));
   const toReport = [...(previous?.unreportedStarts ?? []), ...started];

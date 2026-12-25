@@ -149,6 +149,32 @@ test('BULLPEN-318: an inferred edge clears when the earlier ticket is done or ca
   assert.deepEqual(two.patches.slice(-2), [['P-3', ['P-2']], ['P-3', []]], 'two edges cleared in one beat: each PATCH reads the list as it is now');
 });
 
+test('BULLPEN-319: promoting a ticket to P0 clears its inferred edges while the earlier ticket still runs, and keeps real prerequisites', async () => {
+  const running = { priority: 1, status: 'in_progress', claimActive: true };
+  const cases: [string, string, string[], string][] = [
+    ['guessed from the files alone', 'src/a.ts', ['POUR-50'], 'cleared'],
+    ['the ticket says it depends on it', 'src/a.ts. Depends on POUR-1.', ['POUR-50', 'POUR-1'], 'kept_as_prerequisite'],
+  ];
+  for (const [name, description, dependsOn, result] of cases) {
+    const h = harness({ 'POUR-1': { ...running, description: 'src/a.ts' }, 'POUR-2': { priority: 2, description, dependsOn: ['POUR-50'] }, 'POUR-3': { priority: 2, description: 'src/a.ts' }, 'POUR-50': { status: 'blocked' } });
+    await h.sweep();
+    assert.deepEqual(h.tasks.get('POUR-2')?.dependsOn, ['POUR-50', 'POUR-1'], name);
+    h.set('POUR-2', { priority: 0 });
+    await h.sweep();
+    await h.sweep();
+    assert.deepEqual(h.tasks.get('POUR-2')?.dependsOn, dependsOn, name);
+    assert.equal(inferredWaitsOf(h.db, 'POUR-2').size, 0, name);
+    assert.deepEqual(h.events().filter(([ticket]) => ticket === 'POUR-2'), [['POUR-2', 'added'], ['POUR-2', result]], name);
+    assert.deepEqual(h.tasks.get('POUR-3')?.dependsOn, ['POUR-1'], `${name}: a ticket that is not P0 keeps waiting`);
+  }
+});
+
+test('BULLPEN-319: a Ready ticket that names the same file as a running P0 waits for it, so their edits land one after the other', async () => {
+  const h = harness({ 'P-1': { priority: 0, status: 'in_progress', claimActive: true, description: 'src/a.ts' }, 'P-2': { priority: 1, description: 'src/a.ts' }, 'P-3': { priority: 0, description: 'src/a.ts' } });
+  await h.sweep();
+  assert.deepEqual(h.patches, [['P-2', ['P-1']]]);
+});
+
 test('BULLPEN-318: tickets of a protected project other than Bullpen are never edited', async () => {
   const h = harness({ 'B-1': { projectId: 'bench', priority: 1, status: 'in_progress', claimActive: true, description: 'src/a.ts' }, 'B-2': { projectId: 'bench', priority: 2, description: 'src/a.ts' } });
   await h.sweep();

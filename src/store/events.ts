@@ -21,6 +21,7 @@ export type EventKind =
   | 'run_diagnostic'
   | 'deploy_pause'
   | 'inferred_order'
+  | 'p0_wait'
   | 'housekeeping'
   | 'lesson'
   | 'assumption_check'

@@ -200,7 +200,13 @@ async function candidateFor(
   return decision.allow ? { ...passed, verdict: 'admissible' } : { ...passed, verdict: 'refused', reason: pacerReason(decision) };
 }
 
-export async function readyCandidates(deps: ReadyCandidateDeps, only?: string[]): Promise<ReadyCandidate[]> {
+export const REPO_BUSY_REASON = 'repo_busy';
+
+export async function readyP0Tickets(workbench: Pick<WorkbenchClient, 'listReady'>, project: ProjectConfig): Promise<string[]> {
+  return (await workbench.listReady(project.workbenchProject)).filter((ticket) => dispatchPriorityOf(project, ticket.priority) === 0).map((ticket) => ticket.id);
+}
+
+export async function readyCandidates(deps: ReadyCandidateDeps, only?: string[], onSkipped: (project: ProjectConfig, reason: string) => void = () => undefined): Promise<ReadyCandidate[]> {
   const running = deps.supervisor.activeRuns().map((run) => run.project);
   const busy = new Set(running);
   const runCeiling = runCeilingNow(deps);
@@ -218,15 +224,25 @@ export async function readyCandidates(deps: ReadyCandidateDeps, only?: string[])
 
   const paused = pausedGithubSecrets(deps.db, deps.now());
   const authPaused = (project: ProjectConfig): boolean => paused.length > 0 && pauseCovers(paused, githubSecretsUsedBy(project));
-  if (deps.projects.every(authPaused)) return [];
+  const selected = deps.projects.filter((project) => only === undefined || only.includes(project.name));
+  if (deps.projects.every(authPaused)) {
+    for (const project of selected) onSkipped(project, 'github_auth_paused');
+    return [];
+  }
   const inactive = await inactiveWorkbenchProjects(deps.workbench);
   const candidates: ReadyCandidate[] = [];
-  for (const project of deps.projects) {
-    if (only !== undefined && !only.includes(project.name)) continue;
-    if (repoFull(project.name, running, runCeiling)) continue;
-    if (authPaused(project)) continue;
-    if (inactive.has(project.workbenchProject)) continue;
-    if (project.deploy.kind === 'keg' && !(await deps.hasKegToken(project.deploy.kegService))) continue;
+  const skipReason = async (project: ProjectConfig): Promise<string | undefined> => {
+    if (repoFull(project.name, running, runCeiling)) return REPO_BUSY_REASON;
+    if (authPaused(project)) return 'github_auth_paused';
+    if (inactive.has(project.workbenchProject)) return 'workbench_project_inactive';
+    return project.deploy.kind === 'keg' && !(await deps.hasKegToken(project.deploy.kegService)) ? 'no_keg_token' : undefined;
+  };
+  for (const project of selected) {
+    const skipped = await skipReason(project);
+    if (skipped !== undefined) {
+      onSkipped(project, skipped);
+      continue;
+    }
     const tickets = (await deps.workbench.listReady(project.workbenchProject)).map((ticket) => withDispatchPriority(project, ticket)).sort(byPriority);
     const children = await openSubticketsOf(deps.workbench, project.workbenchProject, tickets);
     for (const ticket of tickets) candidates.push(await candidateFor(deps, project, ticket, busy, children.get(ticket.id.toUpperCase()) ?? [], cutoverOnce, admitOnce));

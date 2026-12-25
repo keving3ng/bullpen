@@ -8,11 +8,13 @@ import type { DispatchRequest, RunSummary } from '../coordinator/supervisor.js';
 import { createDirective, linkTicket, seedDirectiveZero, setDirectiveActive } from '../directives.js';
 import { placeHold } from '../holds.js';
 import { openDatabase } from '../store/db.js';
+import { appendEvent } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
-import { createTicketStartGate, START_TEXT_CHANGED_OUTCOME } from '../ticket-starts.js';
+import { createTicketStartGate, START_TEXT_CHANGED_OUTCOME, START_UNAPPROVED_REASON } from '../ticket-starts.js';
 import { ticketFingerprint } from '../triage/approval.js';
 import type { PacerDecision } from '../usage/pacer.js';
 import { runHeartbeat } from './heartbeat.js';
+import { createOrderingSweeper } from './inferred-order.js';
 import { SELF_START_WINDOW_ENDS } from './self-start-window.js';
 import type { HeartbeatDeps, HeartbeatResult } from './heartbeat.js';
 
@@ -562,4 +564,78 @@ test('a labelled ticket the heartbeat sees is blocked in Workbench, and never st
   await w.beat();
   assert.deepEqual(w.blocks.map((block) => block.id), ['BULLPEN-1']);
   assert.deepEqual(w.dispatched, []);
+});
+
+function p0Waits(w: World): unknown[][] {
+  return w.db.prepare("SELECT ticket, json_extract(payload, '$.reason') AS reason FROM events WHERE kind = 'p0_wait' ORDER BY id").all().map((row) => [row['ticket'], row['reason']]);
+}
+
+test('BULLPEN-319: a ticket promoted to P0 starts on the next beat although a running ticket names the same file; without the promotion it waits', async () => {
+  for (const [priority, started] of [[0, ['POUR-2']], [2, []]] as const) {
+    const w = world();
+    w.deps.runLimits = { daytime: 3, sprint: 5 };
+    w.add('POUR-1', 'pour', { status: 'in_progress', description: 'src/a.ts' });
+    w.add('POUR-2', 'pour', { description: 'src/a.ts' });
+    w.active.push({ runId: 'run-1', project: 'overpour', ticket: 'POUR-1', directiveId: 0, status: 'running', startedAt: NOW.toISOString() });
+    const detail = (ticket: WorkbenchTicket) => ({ ...ticket, dependsOn: ticket.dependsOn ?? [], createdAt: 1, claimActive: ticket.status === 'in_progress', workType: '', externalSource: false });
+    w.deps.workbench = {
+      ...w.deps.workbench,
+      listReady: async (projectId) => [...w.tickets.values()].filter((ticket) => ticket.projectId === projectId && ticket.status === 'ready').map((ticket) => ({ ...ticket, blockedBy: ticket.dependsOn ?? [] })),
+      listTasks: async (projectId) => [...w.tickets.values()].filter((ticket) => ticket.projectId === projectId).map(detail),
+      updateTicket: async (id, _version, patch) => {
+        w.edit(id, { dependsOn: patch['depends_on'] as string[] });
+        return w.tickets.get(id) as WorkbenchTicket;
+      },
+      comment: async () => undefined,
+    };
+    w.deps.inferOrdering = createOrderingSweeper({ db: w.db, redactor: w.redactor, projects: PROJECTS, workbench: w.deps.workbench, now: () => NOW });
+    await w.beat();
+    assert.deepEqual(w.tickets.get('POUR-2')?.dependsOn, ['POUR-1']);
+    assert.deepEqual(tickets(w), []);
+    w.edit('POUR-2', { priority });
+    await w.beat();
+    assert.deepEqual(tickets(w), started, `P${priority}`);
+    assert.deepEqual(p0Waits(w), [], `P${priority}: nothing waited as a P0`);
+  }
+});
+
+test('BULLPEN-319: a P0 never passes a hold, approval, prerequisite, cap, usage or run limit, and each wait is recorded once with its reason', async () => {
+  const run = (project: string, ticket: string): RunSummary => ({ runId: `run-${ticket}`, project, ticket, directiveId: 0, status: 'running', startedAt: NOW.toISOString() });
+  const cases: [string, Partial<WorkbenchTicket>, (w: World) => void, RegExp][] = [
+    ['real prerequisite', { blockedBy: ['POUR-50'] }, () => undefined, /^waiting_on_dependencies: POUR-50$/],
+    ['hold label', { labels: ['hold'], claimActive: true }, () => undefined, /labelled hold/],
+    ["Kevin's hold", {}, (w) => { placeHold(w.db, w.redactor, { ticket: 'POUR-1', until: undefined, reason: 'later', actor: 'kevin', now: NOW }); }, /^held by Kevin/],
+    ['usage limit', {}, (w) => { w.deps.pacer = { admit: async () => DENY }; }, /^daytime_reserve$/],
+    ['run ceiling of the repo', {}, (w) => { w.active.push(run('overpour', 'POUR-9')); }, /^repo_busy$/],
+    ['no deploy token', {}, (w) => {
+      w.deps.hasKegToken = async () => false;
+      w.deps.projects = [{ name: 'overpour', kind: 'code', workbenchProject: 'pour', repo: 'r', testCommand: ['t'], deploy: { kind: 'keg', kegService: 'overpour', deployCommand: ['d'] } }];
+    }, /^no_keg_token$/],
+    ['stopped a moment ago', {}, (w) => { endRun(w, 'POUR-1', 'blocked'); }, /^ended_undone_recently$/],
+    ['three starts in a day', {}, (w) => {
+      for (let i = 0; i < 3; i += 1) appendEvent(w.db, w.redactor, { actor: 'test', kind: 'dispatch', ticket: 'POUR-1', payload: { auto: true } });
+      w.db.prepare("UPDATE events SET ts = ? WHERE kind = 'dispatch'").run(NOW.toISOString());
+    }, /^autonomous dispatch cap reached/],
+    ['refused by the dispatcher', {}, (w) => { w.deps.dispatcher = { dispatch: async () => ({ ok: false, reason: 'starts_paused' }) }; }, /^starts_paused$/],
+  ];
+  for (const [name, overrides, arrange, reason] of cases) {
+    const w = world();
+    w.add('POUR-1', 'pour', { priority: 0, ...overrides });
+    arrange(w);
+    await w.beat();
+    await w.beat();
+    assert.deepEqual(tickets(w), [], name);
+    const waits = p0Waits(w);
+    assert.deepEqual(waits.map(([ticket]) => ticket), ['POUR-1'], `${name}: one event`);
+    assert.match(String(waits[0]?.[1]), reason, name);
+  }
+  const w = world();
+  w.add('BULLPEN-1', 'bullpen', { priority: 0 });
+  await w.beat();
+  await w.beat();
+  assert.deepEqual(tickets(w), [], 'approval');
+  assert.deepEqual(p0Waits(w), [['BULLPEN-1', START_UNAPPROVED_REASON]]);
+  w.tap('BULLPEN-1', 'approved');
+  await w.beat();
+  assert.deepEqual(tickets(w), ['BULLPEN-1'], 'approved: it starts');
 });

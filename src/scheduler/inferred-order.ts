@@ -1,11 +1,13 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { WorkbenchClient, WorkbenchTaskDetail, WorkbenchTicket } from '../clients/workbench.js';
+import { ticketPrefixOf } from '../config.js';
 import type { ProjectConfig } from '../config.js';
 import { errorMessage } from '../errors.js';
 import { appendEvent } from '../store/events.js';
 import { forgetInferredEdge, inferredEdgesOf, recordInferredEdge } from '../store/inferred-edges.js';
 import type { InferredEdgeRow } from '../store/inferred-edges.js';
 import type { Redactor } from '../store/redact.js';
+import { plainPrerequisites } from '../triage/assumptions.js';
 import { isOrderable, mayInferOrdering } from './auto-dispatch.js';
 
 const ACTOR = 'bullpen';
@@ -14,6 +16,7 @@ export const MAX_SCOPE_FILES = 8;
 const MAX_PATH_CHARS = 120;
 const FINISHED_STATUSES: readonly string[] = ['done', 'cancelled'];
 const READY_STATUS = 'ready';
+const EXPEDITED_PRIORITY = 0;
 const ORDERED_PRIORITIES: readonly number[] = [1, 2, 3];
 
 const PATH_RE = /(?<![\w./-])(?:\.\/)?((?:[\w.-]+\/)+[\w.-]*\w\.[A-Za-z]\w{0,5})(?![\w/*])/g;
@@ -79,7 +82,7 @@ function reaches(graph: Map<string, Set<string>>, from: string, to: string): boo
 
 export function planOrdering(tasks: readonly WorkbenchTaskDetail[], suppressed: (ticket: string, waitsOn: string) => boolean = () => false): OrderPlan {
   const graph = new Map(tasks.map((task) => [task.id, new Set(task.dependsOn)]));
-  const ordered = tasks.filter((task) => ORDERED_PRIORITIES.includes(task.priority) && isOrderable(task) && (isRunning(task) || task.status === READY_STATUS));
+  const ordered = tasks.filter((task) => isOrderable(task) && (isRunning(task) || (ORDERED_PRIORITIES.includes(task.priority) && task.status === READY_STATUS)));
   const sequence = [...ordered.filter(isRunning), ...ordered.filter((task) => !isRunning(task)).sort((a, b) => a.priority - b.priority)];
   const scopes = new Map(sequence.map((task) => [task.id, ticketScope(task)]));
   const plan: OrderPlan = { edges: [], ambiguous: [] };
@@ -124,18 +127,28 @@ async function note(deps: InferredOrderDeps, project: string, ticket: string, bo
   }
 }
 
+async function removeEdge(deps: InferredOrderDeps, project: ProjectConfig, waiting: WorkbenchTaskDetail, edge: InferredEdgeRow, body: string): Promise<WorkbenchTaskDetail> {
+  if (!waiting.dependsOn.includes(edge.waitsOn)) return waiting;
+  const dependsOn = waiting.dependsOn.filter((id) => id !== edge.waitsOn);
+  const updated = await deps.workbench.updateTicket(waiting.id, waiting.version, { depends_on: dependsOn });
+  await note(deps, project.name, waiting.id, body);
+  return { ...waiting, version: updated.version, dependsOn };
+}
+
+async function expedite(deps: InferredOrderDeps, project: ProjectConfig, waiting: WorkbenchTaskDetail, edge: InferredEdgeRow): Promise<WorkbenchTaskDetail> {
+  const real = plainPrerequisites(waiting, [ticketPrefixOf(project)]).includes(edge.waitsOn);
+  const after = real ? waiting : await removeEdge(deps, project, waiting, edge, `Bullpen: ${waiting.id} is P0, so the inferred ordering (${edge.reason}) was removed.`);
+  forgetInferredEdge(deps.db, edge.ticket, edge.waitsOn);
+  log(deps, project.name, edge.ticket, { result: real ? 'kept_as_prerequisite' : 'cleared', waitsOn: edge.waitsOn, why: 'p0' });
+  return after;
+}
+
 async function clearIfIdle(deps: InferredOrderDeps, project: ProjectConfig, waiting: WorkbenchTaskDetail, edge: InferredEdgeRow, listed: WorkbenchTaskDetail | undefined): Promise<WorkbenchTaskDetail | undefined> {
   const status = listed?.status ?? (await deps.workbench.getTicket(edge.waitsOn)).status;
   const removedByHand = !waiting.dependsOn.includes(edge.waitsOn);
   if (!FINISHED_STATUSES.includes(status) && (listed === undefined || removedByHand)) return undefined;
   const why = FINISHED_STATUSES.includes(status) ? status : 'not being worked on';
-  let after = waiting;
-  if (waiting.dependsOn.includes(edge.waitsOn)) {
-    const dependsOn = waiting.dependsOn.filter((id) => id !== edge.waitsOn);
-    const updated = await deps.workbench.updateTicket(waiting.id, waiting.version, { depends_on: dependsOn });
-    after = { ...waiting, version: updated.version, dependsOn };
-    await note(deps, project.name, waiting.id, `Bullpen: ${edge.waitsOn} is ${why}, so the inferred ordering (${edge.reason}) was removed.`);
-  }
+  const after = await removeEdge(deps, project, waiting, edge, `Bullpen: ${edge.waitsOn} is ${why}, so the inferred ordering (${edge.reason}) was removed.`);
   forgetInferredEdge(deps.db, edge.ticket, edge.waitsOn);
   log(deps, project.name, edge.ticket, { result: 'cleared', waitsOn: edge.waitsOn, status });
   return after;
@@ -143,6 +156,7 @@ async function clearIfIdle(deps: InferredOrderDeps, project: ProjectConfig, wait
 
 async function clearSafely(deps: InferredOrderDeps, project: ProjectConfig, waiting: WorkbenchTaskDetail, edge: InferredEdgeRow, listed: WorkbenchTaskDetail | undefined): Promise<WorkbenchTaskDetail> {
   try {
+    if (waiting.priority === EXPEDITED_PRIORITY) return await expedite(deps, project, waiting, edge);
     return (await clearIfIdle(deps, project, waiting, edge, listed)) ?? waiting;
   } catch (error) {
     logError(deps, project.name, edge.ticket, error);
@@ -156,7 +170,7 @@ async function clearFinished(deps: InferredOrderDeps, project: ProjectConfig, ta
     const waiting = active.get(edge.ticket);
     if (waiting === undefined) forgetInferredEdge(deps.db, edge.ticket, edge.waitsOn);
     const target = active.get(edge.waitsOn);
-    if (waiting === undefined || (target !== undefined && isRunning(target))) continue;
+    if (waiting === undefined || (waiting.priority !== EXPEDITED_PRIORITY && target !== undefined && isRunning(target))) continue;
     active.set(waiting.id, await clearSafely(deps, project, waiting, edge, target));
   }
   return [...active.values()];
