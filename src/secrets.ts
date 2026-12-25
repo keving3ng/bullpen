@@ -14,6 +14,7 @@ export type SecretName =
   | 'workbench-token'
   | 'workbench-approve-token'
   | 'workbench-question-token'
+  | 'bullpen-release-workbench-token'
   | 'chief-of-staff-workbench-token'
   | 'botkit-api-token'
   | `github-token-${string}`

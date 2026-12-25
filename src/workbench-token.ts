@@ -29,3 +29,22 @@ export async function loadWorkbenchToken(
   });
   return undefined;
 }
+
+const RELEASE_TOKEN_SECRET: SecretName = 'bullpen-release-workbench-token';
+
+export async function readReleaseToken(
+  getSecret: (name: SecretName) => Promise<string>,
+  shared: string | undefined,
+  warn: (warning: WorkbenchTokenWarning) => void,
+): Promise<string | undefined> {
+  try {
+    const value = await getSecret(RELEASE_TOKEN_SECRET);
+    return value === '' ? shared : value;
+  } catch (error) {
+    const code = error instanceof SecretError ? error.code : 'vault_unavailable';
+    if (code !== 'vault_secret_missing') {
+      warn({ stage: 'workbench_token', code, message: `kv/projects/bullpen/${RELEASE_TOKEN_SECRET} not read (${code}): the live release is recorded with the shared token` });
+    }
+    return shared;
+  }
+}
