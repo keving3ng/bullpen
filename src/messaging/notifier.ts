@@ -42,6 +42,7 @@ export interface Notice {
   about?: NoticeAbout;
   buttons?: NoticeButton[];
   storedText?: string;
+  verbatim?: boolean;
   noLinkPreview?: boolean;
   topic?: string;
   topicOnly?: boolean;
@@ -226,14 +227,15 @@ function replyWithNext(deps: NotifierDeps, notice: Notice): Notice {
 async function notifyNow(deps: NotifierDeps, sent: Notice): Promise<NotifyResult> {
   const original = replyWithNext(deps, asksKevin(sent.message) && isLogKind(sent.kind) ? { ...sent, kind: 'question' } : sent);
   const redacted = deps.redactor.redact(withTicketHeading(original.text, original.tickets));
-  const text = plainMessage(redacted);
+  const text = original.verbatim === true ? redacted : plainMessage(redacted);
   const overnight = bandAt(deps.now(), deps.tz) === 'overnight';
   const derived = original.about === undefined ? original.ref : noticeRef(original.kind, original.about);
   const notice: Notice = isCapped(original.kind) ? { ...original, ref: derived ?? redacted } : { ...original, ...(derived === undefined ? {} : { ref: derived }) };
   const emergency = isEmergency(notice.ref);
   const logged = deps.decisionQueue === true && isLogKind(notice.kind) && !emergency;
   const silent = overnight && !emergency;
-  const buttons = plainLabels(original.buttons?.map((button) => ({ label: deps.redactor.redact(button.label), data: button.data })));
+  const labelled = original.buttons?.map((button) => ({ label: deps.redactor.redact(button.label), data: button.data }));
+  const buttons = original.verbatim === true ? labelled : plainLabels(labelled);
   if (original.replacesRef !== undefined && await updateInPlace(deps, original.replacesRef, notice, text, buttons ?? [])) {
     logNotice(deps, notice, 'updated', silent);
     return 'updated';

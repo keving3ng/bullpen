@@ -12,6 +12,7 @@ const TAP_PATTERN = /^bra:([A-Za-z0-9-]+):(\d+)$/;
 const ANSWER_PREFIX = 'brq';
 const ANSWER_PATTERN = /^brq:([A-Za-z0-9-]+):(\d+):(\d+)$/;
 const POSTED_KIND = 'boardroom_ask_posted';
+const RETRY_KIND = 'boardroom_question_retry';
 const NO_TOPIC_REF = 'boardroom_topic_missing';
 const NO_TOPIC_REMINDER_MS = 24 * 60 * 60 * 1000;
 
@@ -31,11 +32,12 @@ function askRef(askId: string, version: number): string {
 }
 
 export const CLOSED_QUESTION_TEXT = 'That question is already answered or withdrawn, so nothing was recorded.';
+export const UNRECORDED_ANSWER_TEXT = 'That answer was not recorded because Workbench did not accept it. I will send the question again.';
 
 function questionNotice(ask: OpenBoardroomAsk, question: BoardroomQuestion): Notice {
   const buttons = question.options.map((label, index) => ({ label, data: `${ANSWER_PREFIX}:${ask.id}:${ask.version}:${index}` }));
   const text = [`Question ${ask.id}`, ask.what, `Why: ${ask.why}`, `Recommended: ${question.recommendation}`].join('\n');
-  return { kind: 'command_reply', text, buttons, ref: askRef(ask.id, ask.version), topic: BOARDROOM_TOPIC, topicOnly: true };
+  return { kind: 'command_reply', text, buttons, ref: askRef(ask.id, ask.version), topic: BOARDROOM_TOPIC, topicOnly: true, verbatim: true };
 }
 
 export function askNotice(ask: OpenBoardroomAsk): Notice {
@@ -52,9 +54,17 @@ export function askNotice(ask: OpenBoardroomAsk): Notice {
 
 function alreadyPosted(db: DatabaseSync, ask: OpenBoardroomAsk): boolean {
   const row = db
-    .prepare(`SELECT 1 AS hit FROM events WHERE kind = ? AND json_extract(payload, '$.askId') = ? AND json_extract(payload, '$.version') = ? LIMIT 1`)
-    .get(POSTED_KIND, ask.id, ask.version);
-  return row !== undefined;
+    .prepare(`SELECT kind FROM events WHERE kind IN (?, ?) AND json_extract(payload, '$.askId') = ? AND json_extract(payload, '$.version') = ? ORDER BY rowid DESC LIMIT 1`)
+    .get(POSTED_KIND, RETRY_KIND, ask.id, ask.version);
+  return row?.['kind'] === POSTED_KIND;
+}
+
+function postedOptions(db: DatabaseSync, askId: string, version: number): string[] {
+  const row = db
+    .prepare(`SELECT json_extract(payload, '$.options') AS options FROM events WHERE kind = ? AND json_extract(payload, '$.askId') = ? AND json_extract(payload, '$.version') = ? ORDER BY rowid DESC LIMIT 1`)
+    .get(POSTED_KIND, askId, version);
+  const options: unknown = JSON.parse(String(row?.['options'] ?? '[]'));
+  return Array.isArray(options) ? options.map(String) : [];
 }
 
 function earlierPostedVersions(db: DatabaseSync, ask: OpenBoardroomAsk): number[] {
@@ -97,7 +107,7 @@ async function postAsk(deps: AskPostDeps, ask: OpenBoardroomAsk): Promise<boolea
 async function ensurePosted(deps: AskPostDeps, ask: OpenBoardroomAsk): Promise<boolean> {
   if (alreadyPosted(deps.db, ask)) return true;
   if (!(await postAsk(deps, ask))) return false;
-  appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: POSTED_KIND, payload: { askId: ask.id, version: ask.version } });
+  appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: POSTED_KIND, payload: { askId: ask.id, version: ask.version, options: ask.question?.options ?? [] } });
   return true;
 }
 
@@ -135,18 +145,26 @@ export function createBoardroomAskRunner(deps: Omit<AskPostDeps, 'asks'> & { ask
 }
 
 export interface ApproveTapDeps {
+  db: DatabaseSync;
+  redactor: Redactor;
   asks: WorkbenchAskClient;
   ownerTelegramId: number;
 }
 
 async function answerTapReply(deps: ApproveTapDeps, match: RegExpExecArray): Promise<string> {
-  const [, askId, version, index] = match;
-  const open = await deps.asks.listOpenAsks();
-  const ask = open.find((listed) => listed.id === askId && listed.version === Number(version));
-  const answer = ask?.question?.options[Number(index)];
-  if (ask === undefined || answer === undefined) return CLOSED_QUESTION_TEXT;
-  const outcome = await deps.asks.answerQuestion(ask.id, ask.version, answer, String(deps.ownerTelegramId));
-  return outcome === 'approved' ? `Recorded "${answer}" for ${ask.id}.` : CLOSED_QUESTION_TEXT;
+  const askId = String(match[1]);
+  const version = Number(match[2]);
+  const answer = postedOptions(deps.db, askId, version)[Number(match[3])];
+  if (answer === undefined) return CLOSED_QUESTION_TEXT;
+  try {
+    const outcome = await deps.asks.answerQuestion(askId, version, answer, String(deps.ownerTelegramId));
+    return outcome === 'approved' ? `Recorded "${answer}" for ${askId}.` : CLOSED_QUESTION_TEXT;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: 'error', payload: { stage: 'boardroom_answer', message } });
+    appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: RETRY_KIND, payload: { askId, version } });
+    return UNRECORDED_ANSWER_TEXT;
+  }
 }
 
 export async function approveTapReply(deps: ApproveTapDeps, data: string): Promise<string | undefined> {

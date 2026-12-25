@@ -4,7 +4,7 @@ import type { Redactor } from './redact.js';
 export type EventKind =
   | 'message' | 'dispatch' | 'refused' | 'tool_use' | 'subagent_start' | 'subagent_stop'
   | 'test' | 'commit' | 'push' | 'deploy' | 'health' | 'stuck' | 'blocked' | 'done'
-  | 'usage' | 'usage_pause' | 'ask' | 'answer' | 'run_start' | 'run_end' | 'boardroom_ask_posted'
+  | 'usage' | 'usage_pause' | 'ask' | 'answer' | 'run_start' | 'run_end' | 'boardroom_ask_posted' | 'boardroom_question_retry'
   | 'telegram_rejected' | 'isolation_disabled' | 'error' | 'warn'
   | 'heartbeat' | 'job_run' | 'job_skipped' | 'usage_resume' | 'notice' | 'notice_edit' | 'decision_queue' | 'overflow_run' | 'rotation'
   | 'memory_pruned' | 'audit' | 'blog_draft' | 'blog_rejected' | 'blog_published' | 'triage' | 'triage_skipped' | 'triage_run' | 'triage_paused' | 'triage_answer' | 'triage_question_shown' | 'queue_cleared' | 'button_withdrawn'
