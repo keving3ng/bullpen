@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { REWORK_STAGE } from '../release/rework.js';
 import type { KegClient } from '../clients/keg.js';
 import { healthServiceKey } from '../config.js';
 import type { ProjectConfig } from '../config.js';
@@ -579,8 +580,9 @@ function endedUndoneRecently(db: DatabaseSync, ticket: string, now: Date): boole
   const retrySince = new Date(now.getTime() - RETRY_COOLDOWN_MS).toISOString();
   const row = db
     .prepare(`SELECT 1 AS hit FROM runs WHERE ticket = ? AND ended_at IS NOT NULL AND ended_at >= ? AND COALESCE(outcome, status) NOT IN ('done', ?)
-      AND (COALESCE(outcome, status) NOT IN (${RETRY_OUTCOMES.map(() => '?').join(', ')}) OR ended_at >= ?) LIMIT 1`)
-    .get(ticket, since, START_TEXT_CHANGED_OUTCOME, ...RETRY_OUTCOMES, retrySince);
+      AND (COALESCE(outcome, status) NOT IN (${RETRY_OUTCOMES.map(() => '?').join(', ')}) OR ended_at >= ?)
+      AND ended_at > COALESCE((SELECT MAX(ts) FROM events WHERE kind = 'deploy' AND ticket = runs.ticket AND json_extract(payload, '$.stage') = ? AND json_extract(payload, '$.rerun') = 1), '') LIMIT 1`)
+    .get(ticket, since, START_TEXT_CHANGED_OUTCOME, ...RETRY_OUTCOMES, retrySince, REWORK_STAGE);
   return row !== undefined;
 }
 

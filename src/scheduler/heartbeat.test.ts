@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { recordRework } from '../release/rework.js';
 import assert from 'node:assert/strict';
 import { LeonTurnError } from '../leon/agent.js';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
@@ -750,6 +751,18 @@ test('a ticket whose run was stopped or failed in the last 24 h is not auto-star
   done.world.ready = { pour: [ticket('P-1', 'pour')] };
   await runHeartbeat(done.deps);
   assert.deepEqual(doneSpy.calls.map((call) => call.ticket), ['P-1']);
+});
+
+test('BULLPEN-433: a ticket the release reviewer sent back starts again at once, though its last run did not end done', async () => {
+  const h = harness({ world: emptyWorld(DAYTIME_NOW) });
+  const spy = withDispatcher(h);
+  const ended = new Date(DAYTIME_NOW.getTime() - MINUTE_MS).toISOString();
+  h.db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at, ended_at, outcome) VALUES ('run-x', 'overpour', 'P-1', 0, 'blocked', ?, ?, 'blocked')").run(ended, ended);
+  recordRework(h.db, new Redactor(), { ticket: 'P-1', release: 'rel-1', project: 'bullpen', rerun: true, findings: 'broken' });
+  h.db.prepare("UPDATE events SET ts = ? WHERE ticket = 'P-1'").run(DAYTIME_NOW.toISOString());
+  h.world.ready = { pour: [ticket('P-1', 'pour')] };
+  await runHeartbeat(h.deps);
+  assert.deepEqual(spy.calls.map((call) => call.ticket), ['P-1']);
 });
 
 test('BULLPEN-380, BULLPEN-430: a ticket handed back by a usage limit, a requeue, a restart or /ship now starts again after 10 minutes; a failure waits a day', async () => {

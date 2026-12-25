@@ -28,7 +28,7 @@ export interface ReleaseJobOptions {
   readMinterToken: () => Promise<string | undefined>;
   fetch: typeof fetch;
   trustedGit: GitRunner;
-  workbench: Pick<WorkbenchClient, 'getTicket' | 'getTicketState' | 'updateTicket' | 'createTicket'>;
+  workbench: Pick<WorkbenchClient, 'getTicket' | 'getTicketState' | 'updateTicket' | 'createTicket' | 'comment'>;
   isTrustedAnchor: ReleaseJobDeps['isTrustedAnchor'];
   autonomyAllowed: ReleaseJobDeps['autonomyAllowed'];
   notify: (notice: Notice) => Promise<unknown>;

@@ -622,8 +622,10 @@ git in a fresh Bullpen-owned repository, hooks off, no force push):
    row: the workspace's `main` is the candidate, so `npm run self-deploy` retests and reviews exactly that commit
    against Keg's base with every gate (tests, reviewer, its `needs_kevin` mark, Keg's own classification and tap). Its row
    names and may close only the tickets it carries; a further block on one of them builds a smaller candidate.
-3. **Rework.** Each held ticket that is trusted and waits on a release goes back to `blocked` (cause `verification`,
-   owner agent) with the findings: fix it on main, and the next whole-main release reviews it again. BULLPEN-236's
+3. **Rework.** Each blamed ticket that is trusted and waits on a release goes back to `ready`, and its next run is given
+   the findings in its prompt (BULLPEN-433). After 3 such re-runs it is `blocked` (cause `verification`, owner agent)
+   with the findings instead, as is a held ticket that was not blamed. A refusal that fails the whole release and names
+   its tickets is handled the same way. Fix it on main, and the next whole-main release reviews it again. BULLPEN-236's
    remediation applies unchanged: findings are stored on the row for Leon, and a repeat files a fix ticket. Kevin gets
    one `job_report`, as news ("Nothing for you to do").
 4. **Join.** Once Keg runs the candidate, the next beat pushes one merge commit to main that keeps main's tree

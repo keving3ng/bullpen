@@ -42,6 +42,7 @@ import type { CandidateRecord, EndedReleaseState, ReleaseRow, StoredFinding } fr
 import { releasePaths } from './workspace.js';
 import type { ReleaseRunInput, ReleaseRunOutcome } from './workspace.js';
 import { recordReviewerBlock } from './block-event.js';
+import { MAX_REWORK_RUNS, recordRework, reworkRuns } from './rework.js';
 import { JOIN_SUBJECT } from './candidate.js';
 import type { Candidate } from './candidate.js';
 import { endReleaseNow, readReleaseNow, setReleaseNowStatus, startReleaseNow } from './now-store.js';
@@ -77,9 +78,9 @@ function handBackHandled(result: HeldResult): boolean {
   return result !== 'untrusted';
 }
 
-async function sendBackHeldOrNull(deps: Parameters<typeof sendBackHeld>[0], id: string, text: string): Promise<HeldResult | undefined> {
+async function sendBackHeldOrNull(deps: Parameters<typeof sendBackHeld>[0], id: string, text: string, rerun: boolean): Promise<HeldResult | undefined> {
   try {
-    return await sendBackHeld(deps, id, text);
+    return await sendBackHeld(deps, id, text, rerun);
   } catch {
     return undefined;
   }
@@ -179,7 +180,7 @@ export interface ReleaseJobDeps {
     autonomousClaudeAuth(priority: number, options: { skipWeeklyPace?: boolean; skipConcurrency?: boolean; onDenied?: (decision: PacerDecision) => void }): Promise<ClaudeAuth | undefined>;
   };
   keg: ReleaseKeg;
-  workbench: Pick<WorkbenchClient, 'getTicket' | 'getTicketState' | 'updateTicket' | 'createTicket'>;
+  workbench: Pick<WorkbenchClient, 'getTicket' | 'getTicketState' | 'updateTicket' | 'createTicket' | 'comment'>;
   workbenchProject: string;
   recordLiveRelease: LiveReleaseRecorder;
   autonomyAllowed: () => Promise<boolean>;
@@ -1049,7 +1050,7 @@ export class ReleaseJob {
       const blocking = blockingFindings(output);
       if (blocking.length > 0) {
         recordFindings(this.deps.db, row.id, blocking);
-        await this.fileRepeatedFindings(row, plan, blocking);
+        await this.fileRepeatedFindings(row, plan, blocking, blamedTickets(output));
       }
       const named = blamedTickets(output);
       const blockReason = blocking.length > 0 ? untruncatedBlockingText(output) : `refused, the reviewer gave no readable reason (release ${row.id})`;
@@ -1141,20 +1142,24 @@ export class ReleaseJob {
     for (const id of held) {
       const why = blamed.includes(id) ? 'The release reviewer held this change' : `This change builds on ${blamed.join(', ')}, which the release reviewer held, so it is held with it`;
       const rework = `${why}: Bullpen released everything else from a candidate without it, and main is unchanged. Fix what the reviewer found and merge the fix to main; the next whole-main release reviews it again.${findings === undefined ? '' : `\n\n${UNRUN_COMMAND_NOTE}\n${findings}`}`;
+      const isBlamed = blamed.includes(id);
+      const rerun = isBlamed && reworkRuns(this.deps.db, id) < MAX_REWORK_RUNS;
       try {
-        await sendBackHeld({ workbench: this.deps.workbench, isTrusted: this.deps.isTrustedAnchor, redact: (text) => this.deps.redactor.redact(text) }, id, rework);
+        const sent = await sendBackHeld(this.closeDeps(), id, rework, rerun);
+        await this.noteHandBack(row, id, sent, isBlamed, rerun, findings ?? why);
       } catch (error) {
         this.event('error', { stage: 'release_hold_ticket', release: row.id, ticket: id, message: errorMessage(error) });
       }
     }
   }
 
-  private async fileRepeatedFindings(row: ReleaseRow, plan: Plan, blocking: readonly StoredFinding[]): Promise<void> {
+  private async fileRepeatedFindings(row: ReleaseRow, plan: Plan, blocking: readonly StoredFinding[], blamed: readonly string[]): Promise<void> {
     const since = new Date(this.deps.now().getTime() - REPEAT_WINDOW_MS).toISOString();
     const earlier = new Set(refusedReleases(this.deps.db, since, row.id).flatMap((release) => release.findings.map(findingKey)));
     const repeated = new Map(blocking.filter((finding) => earlier.has(findingKey(finding))).map((finding) => [findingKey(finding), finding]));
     for (const [key, finding] of repeated) {
       const cause = finding.ticket !== undefined && plan.tickets.includes(finding.ticket) ? finding.ticket : plan.anchor;
+      if (blamed.includes(cause) && reworkRuns(this.deps.db, cause) < MAX_REWORK_RUNS) continue;
       const digest = createHash('sha256').update(key).digest('hex').slice(0, 24);
       try {
         const filed = await this.deps.workbench.createTicket({
@@ -1435,18 +1440,38 @@ export class ReleaseJob {
     const targets = named.length > 0 ? named : row.tickets;
     const unhandled: string[] = [];
     for (const id of targets) {
-      if (!(await this.handBack(row, id, text))) unhandled.push(id);
+      if (!(await this.handBack(row, id, text, named.includes(id), findings ?? reason))) unhandled.push(id);
     }
     return unhandled;
   }
 
-  private async handBack(row: ReleaseRow, id: string, text: string): Promise<boolean> {
-    const deps = { workbench: this.deps.workbench, isTrusted: this.deps.isTrustedAnchor, redact: (value: string) => this.deps.redactor.redact(value) };
+  private async handBack(row: ReleaseRow, id: string, text: string, blamed: boolean, findings: string): Promise<boolean> {
+    const rerun = blamed && reworkRuns(this.deps.db, id) < MAX_REWORK_RUNS;
     for (let attempt = 1; attempt < HAND_BACK_ATTEMPTS; attempt += 1) {
-      const sent = await sendBackHeldOrNull(deps, id, text);
-      if (sent !== undefined) return handBackHandled(sent);
+      const sent = await sendBackHeldOrNull(this.closeDeps(), id, text, rerun);
+      if (sent !== undefined) return this.noteHandBack(row, id, sent, blamed, rerun, findings);
     }
-    return sendBackHeldOrNull(deps, id, text).then((sent) => (sent === undefined ? this.failedHandBack(row, id) : handBackHandled(sent)));
+    const sent = await sendBackHeldOrNull(this.closeDeps(), id, text, rerun);
+    return sent === undefined ? this.failedHandBack(row, id) : this.noteHandBack(row, id, sent, blamed, rerun, findings);
+  }
+
+  private closeDeps(): Parameters<typeof sendBackHeld>[0] {
+    return { workbench: this.deps.workbench, isTrusted: this.deps.isTrustedAnchor, redact: (value: string) => this.deps.redactor.redact(value) };
+  }
+
+  private async noteHandBack(row: ReleaseRow, id: string, sent: HeldResult, blamed: boolean, rerun: boolean, findings: string): Promise<boolean> {
+    if (sent !== 'sent' || !blamed) return handBackHandled(sent);
+    recordRework(this.deps.db, this.deps.redactor, { ticket: id, release: row.id, project: this.deps.projectName, rerun, findings });
+    if (rerun) await this.commentFinding(row, id, findings);
+    return true;
+  }
+
+  private async commentFinding(row: ReleaseRow, id: string, findings: string): Promise<void> {
+    try {
+      await this.deps.workbench.comment(id, this.deps.redactor.redact(`The release reviewer refused this change, so it is Ready to be fixed again.\n\n${UNRUN_COMMAND_NOTE}\n${findings}`));
+    } catch (error) {
+      this.event('error', { stage: 'release_finding_comment', release: row.id, ticket: id, message: errorMessage(error) });
+    }
   }
 
   private failedHandBack(row: ReleaseRow, id: string): boolean {

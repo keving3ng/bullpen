@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { latestReworkFindings, recordRework } from './rework.js';
 import { KegError } from '../clients/keg.js';
 import type { KegSelfDeployRow } from '../clients/keg-self-deploys.js';
 import type { TicketBlocker, WorkbenchTicket } from '../clients/workbench.js';
@@ -133,6 +134,7 @@ function setup(options: Setup = {}) {
   const steps: string[] = [];
   const edits: string[] = [];
   const lifted: string[] = [];
+  const comments: Array<{ id: string; body: string }> = [];
   const notifier = createNotifier({ db, redactor: new Redactor(), tz: 'America/Toronto', now: () => clock.now, send: async (text) => { if (options.telegramDown === true) throw new SendFailure('Telegram is down', true, 0); sent.push(text); return [sent.length]; }, edit: async (_id, text) => { edits.push(text); } });
   const tickets: Record<string, FakeTicket> = { ...(options.tickets ?? ALL_WAITING) };
   const runs: Array<Parameters<ReleaseJobDeps['run']>[0]> = [];
@@ -231,6 +233,7 @@ function setup(options: Setup = {}) {
         tickets[id] = { status: String(patch['status']) };
         return ticket(id, tickets[id]);
       },
+      comment: async (id, body) => { comments.push({ id, body }); },
       createTicket: async (input) => {
         filed.push(input);
         return ticket(`BULLPEN-${900 + filed.length}`, { status: input.status });
@@ -275,7 +278,7 @@ function setup(options: Setup = {}) {
     }
   };
   const stages = (): unknown[] => listEvents(db, 0, 500).map((event) => event.payload['stage']);
-  return { db, deps, job, clock, runs, candidates, joins, updates, records, filed, pacerAsks, minted, revoked, sent, notices, steps, edits, lifted, beats, stages, setAccepted: (value: boolean) => { accepted = value; } };
+  return { db, deps, job, clock, runs, candidates, joins, updates, records, filed, pacerAsks, minted, revoked, sent, notices, steps, edits, comments, lifted, beats, stages, setAccepted: (value: boolean) => { accepted = value; } };
 }
 
 
@@ -712,8 +715,8 @@ test('BULLPEN-201 (decision 6): a reviewer block on one ticket holds only its ch
   assert.equal(h.pacerAsks.length, 2, 'the candidate asks the pacer for its own credential (reviewer finding)');
   assert.equal(h.runs[1]?.bundlePath, CANDIDATE_BUNDLE);
   assert.equal(h.runs[1]?.selfDeployEnv['BULLPEN_TICKET_TITLE'], releaseTitle(['BULLPEN-94', 'BULLPEN-127']), 'the shipped scope names only what the candidate carries');
-  assert.deepEqual(h.updates.map((update) => [update.id, update.patch['status'], (update.patch['blocker'] as { cause?: string } | undefined)?.cause]), [['BULLPEN-95', 'blocked', 'verification']]);
-  assert.match(String((h.updates[0]?.patch['blocker'] as { reason?: string } | undefined)?.reason), /main is unchanged[\s\S]*reviewer critical \[BULLPEN-95\]: misses acceptance/);
+  assert.deepEqual(h.updates.map((update) => [update.id, update.patch]), [['BULLPEN-95', { status: 'ready', blocker: null }]]);
+  assert.match(latestReworkFindings(h.db, 'BULLPEN-95') ?? '', /reviewer critical \[BULLPEN-95\]: misses acceptance/);
   assert.match(h.sent[0] ?? '', /holds that change back and releases the rest \(BULLPEN-94, BULLPEN-127\) without it\. Main is unchanged.*Nothing for you to do/);
   assert.equal(h.stages().filter((stage) => stage === 'release_failed').length, 0, 'not reported as a failed release');
   const candidateRow = h.db.prepare('SELECT tickets, closable, candidate_branch FROM self_releases WHERE head = ?').get(CANDIDATE);
@@ -1023,11 +1026,28 @@ test('BULLPEN-304 (review): a refused change returns only the blamed tickets to 
   const h = setup({ accepted: false, outcome: blockedOn(['BULLPEN-95']), candidateFails: true });
   await h.beats(1);
   assert.deepEqual(h.updates.map((update) => update.id), ['BULLPEN-95'], 'only the blamed ticket is sent back');
-  assert.equal(h.updates[0]?.patch['status'], 'blocked');
-  const blocker = h.updates[0]?.patch['blocker'] as { reason: string; resolution: { owner: string } } | undefined;
-  assert.equal(blocker?.resolution.owner, 'agent', 'BULLPEN-258: routed to the agent that can fix it');
-  assert.match(blocker?.reason ?? '', /reviewer blocked the change[\s\S]*reviewer critical \[BULLPEN-95\]: misses acceptance/, 'BULLPEN-258: the finding travels with the ticket');
+  assert.deepEqual(h.updates[0]?.patch, { status: 'ready', blocker: null }, 'BULLPEN-433: it re-runs without a Kevin step');
+  assert.match(latestReworkFindings(h.db, 'BULLPEN-95') ?? '', /reviewer critical \[BULLPEN-95\]: misses acceptance/, 'BULLPEN-258: the finding travels with the ticket');
+  assert.deepEqual(h.comments.map((comment) => comment.id), ['BULLPEN-95'], 'BULLPEN-433: an agent working by hand sees the finding too');
   assert.equal(h.sent.length, 0, 'a refused change is the agent\'s to fix: Kevin is not told');
+});
+
+test('BULLPEN-433: a ticket is re-run three times, then blocked with the finding', async () => {
+  for (const [earlier, status] of [[0, 'ready'], [2, 'ready'], [3, 'blocked']] as const) {
+    const h = setup({ accepted: false, outcome: blockedOn(['BULLPEN-95']), candidateFails: true });
+    for (let run = 0; run < earlier; run += 1) recordRework(h.db, new Redactor(), { ticket: 'BULLPEN-95', release: `rel-${run}`, project: 'bullpen', rerun: true, findings: 'earlier' });
+    await h.beats(1);
+    assert.equal(h.updates[0]?.patch['status'], status, `${earlier} earlier re-runs`);
+    const blocker = h.updates[0]?.patch['blocker'] as { reason: string } | null | undefined;
+    if (status === 'blocked') assert.match(blocker?.reason ?? '', /misses acceptance/);
+  }
+});
+
+test('BULLPEN-433: a fix that passes review after the last re-run releases and closes its ticket', async () => {
+  const h = setup();
+  for (let run = 0; run < 3; run += 1) recordRework(h.db, new Redactor(), { ticket: 'BULLPEN-95', release: `rel-${run}`, project: 'bullpen', rerun: true, findings: 'earlier' });
+  await h.beats(2);
+  assert.equal(h.updates.find((update) => update.id === 'BULLPEN-95')?.patch['status'], 'done');
 });
 
 test('BULLPEN-304 (review 3): a refused change does not tell Kevin about a ticket that is already done', async () => {

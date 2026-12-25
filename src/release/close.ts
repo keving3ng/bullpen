@@ -5,6 +5,7 @@ import { errorMessage } from '../errors.js';
 
 const BLOCKED = 'blocked';
 const DONE = 'done';
+const READY = 'ready';
 const RELEASE_WAIT_CAUSE = 'dependency';
 const RELEASE_WAIT_OWNER = 'agent';
 const USER_OWNER = 'user';
@@ -78,12 +79,13 @@ export function waitsOnRelease(state: TicketState): boolean {
 
 export type HeldResult = 'sent' | 'not_waiting' | 'untrusted';
 
-export async function sendBackHeld(deps: CloseDeps, ticketId: string, reason: string): Promise<HeldResult> {
+export async function sendBackHeld(deps: CloseDeps, ticketId: string, reason: string, rerun = false): Promise<HeldResult> {
   const state = await deps.workbench.getTicketState(ticketId);
   if (!waitsOnRelease(state)) return 'not_waiting';
   if (!(await deps.isTrusted(state.ticket))) return 'untrusted';
   const blocker = { cause: HELD_CAUSE, reason: deps.redact(reason), resolution: HELD_RESOLUTION };
-  await deps.workbench.updateTicket(ticketId, state.ticket.version, { status: BLOCKED, blocker });
+  const patch = rerun ? { status: READY, blocker: null } : { status: BLOCKED, blocker };
+  await deps.workbench.updateTicket(ticketId, state.ticket.version, patch);
   return 'sent';
 }
 

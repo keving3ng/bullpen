@@ -1,4 +1,4 @@
-export type UntrustedSource = 'workbench' | 'keg' | 'coordinator' | 'leon' | 'directive' | 'memory' | 'events' | 'transcript' | 'repo' | 'telegram' | 'live' | 'forwarded';
+export type UntrustedSource = 'workbench' | 'keg' | 'coordinator' | 'leon' | 'directive' | 'memory' | 'events' | 'transcript' | 'repo' | 'telegram' | 'live' | 'forwarded' | 'reviewer';
 
 const UNTRUSTED_TAG = 'untrusted';
 const TAG_NAME_PATTERN = /^[a-z][a-z-]*$/;
