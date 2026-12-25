@@ -21,6 +21,9 @@ const CHECKS_PER_RUN = 3;
 const ATTEMPTS_PER_QUESTION = 3;
 const COMMENTS_SHOWN = 10;
 const REASON_MAX_CHARS = 1500;
+const LAPSING_KIND = 'product_direction';
+const NEVER_LAPSING_LABELS: readonly string[] = ['security', 'security-core'];
+const SECURITY_DECLINE_REASON = 'This ticket is labelled security, so it cannot be asked as product_direction, which takes its recommendation if Kevin stays silent. File it under the kind that fits.';
 
 export const CHECK_SYSTEM_PROMPT = [
   'An agent wants to interrupt Kevin, the owner, with a question. You decide whether Kevin is really needed.',
@@ -66,8 +69,7 @@ function checkOptions(deps: QuestionCheckDeps, abort: AbortController): Options 
   };
 }
 
-async function checkPrompt(deps: QuestionCheckDeps, question: UncheckedQuestion): Promise<string> {
-  const ticket = await deps.getTicket(question.ticketId);
+async function checkPrompt(deps: QuestionCheckDeps, question: UncheckedQuestion, ticket: WorkbenchTicket): Promise<string> {
   const comments = await deps.listComments(question.ticketId, COMMENTS_SHOWN);
   const asked = [`Kind: ${question.kind}`, `Question: ${question.what}`, `Why: ${question.why}`, `Recommended: ${question.recommendation}`, `Options: ${question.options.join(' | ')}`];
   const about = [`Ticket ${ticket.id}: ${ticket.title}`, ticket.description, ...comments.map((comment) => `${comment.actor}: ${comment.body}`)];
@@ -98,7 +100,12 @@ function failedAttempts(db: DatabaseSync, askId: string): number {
 
 async function checkOne(deps: QuestionCheckDeps, client: WorkbenchQuestionCheckClient, question: UncheckedQuestion): Promise<void> {
   try {
-    const answer = await askModel(deps, await checkPrompt(deps, question));
+    const ticket = await deps.getTicket(question.ticketId);
+    if (question.kind === LAPSING_KIND && ticket.labels.some((label) => NEVER_LAPSING_LABELS.includes(label.trim().toLowerCase()))) {
+      await client.decide(question.id, 'decline', SECURITY_DECLINE_REASON);
+      return;
+    }
+    const answer = await askModel(deps, await checkPrompt(deps, question, ticket));
     await client.decide(question.id, answer.decision, deps.redactor.redact(answer.reason).slice(0, REASON_MAX_CHARS));
   } catch (error) {
     appendEvent(deps.db, deps.redactor, { actor: GATEKEEPER_AGENT, kind: 'warn', payload: { stage: STAGE, askId: question.id, message: errorMessage(error) } });
