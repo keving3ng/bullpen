@@ -96,20 +96,23 @@ test('validateDecision never throws on arbitrary model output; it returns a verd
 
 test('a secret with the wrong shape is reported without any part of its value', () => {
   const value = fc.stringMatching(/^[A-Z0-9]{12,40}$/);
+  const db = openDatabase(':memory:');
+  let lastEventId = 0;
   fc.assert(
     fc.property(value, (secret) => {
-      const db = openDatabase(':memory:');
       assert.equal(
         checkSecretShape(db, new Redactor(), 'CLAUDE_TOKEN', secret, [OAUTH_TOKEN_PREFIX, GITHUB_CLASSIC_PREFIX]),
         false,
       );
-      const stored = JSON.stringify(listEvents(db, 0, 10));
-      db.close();
+      const events = listEvents(db, lastEventId, 10);
+      lastEventId = events.at(-1)?.id ?? lastEventId;
+      const stored = JSON.stringify(events);
       assert.ok(stored.includes('CLAUDE_TOKEN'));
       assert.ok(!stored.includes(secret.slice(0, 8)), stored);
     }),
     RUN_OPTIONS,
   );
+  db.close();
 });
 
 test('redaction never shows a registered secret, raw or JSON-escaped, wherever it sits in the text', () => {
