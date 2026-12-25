@@ -807,13 +807,14 @@ test('BULLPEN-163: a non-self-deploy step that quotes the frozen code is a troub
 });
 
 test('BULLPEN-163: a commit that keeps failing for a passing reason is given up after 3 tries; a freeze waits 6 h; Keg-busy never counts', async () => {
-  const cases: Array<[string, ReleaseRunOutcome, number, number]> = [
-    ['reviewer outage every time', { step: 'self-deploy', code: 1, output: 'self-deploy failed: the reviewer could not run: API 529' }, MAX_DEFERRED_TRIES, 1],
-    ['Keg frozen every time: one try per 6 h, then given up', { step: 'self-deploy', code: 4, output: 'self-deploy failed: keg refused: self_deploy_frozen' }, MAX_DEFERRED_TRIES, 1],
-    ['Keg rate limited every time', { step: 'self-deploy', code: 4, output: 'self-deploy failed: keg refused: self_deploy_rate_limited' }, 15, 0],
+  const cases: Array<[string, Setup, number, number]> = [
+    ['reviewer outage every time', { accepted: false, outcome: { step: 'self-deploy', code: 1, output: 'self-deploy failed: the reviewer could not run: API 529' } }, MAX_DEFERRED_TRIES, 1],
+    ['Keg frozen every time: one try per 6 h, then given up', { accepted: false, outcome: { step: 'self-deploy', code: 4, output: 'self-deploy failed: keg refused: self_deploy_frozen' } }, MAX_DEFERRED_TRIES, 1],
+    ['Keg rate limited every time', { accepted: false, outcome: { step: 'self-deploy', code: 4, output: 'self-deploy failed: keg refused: self_deploy_rate_limited' } }, 15, 0],
+    ['BULLPEN-342: a Keg restart lease held every time', { status: { state: 'failed', release_id: null, watch_result: null, code: 'container_restart_in_progress' } }, 15, 0],
   ];
-  for (const [name, outcome, runs, notices] of cases) {
-    const h = setup({ accepted: false, outcome });
+  for (const [name, options, runs, notices] of cases) {
+    const h = setup(options);
     for (let hour = 0; hour < 15; hour += 1) {
       await h.beats(2);
       h.clock.now = new Date(h.clock.now.getTime() + HOUR_MS + 1);

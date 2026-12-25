@@ -382,9 +382,9 @@ Flow for a bullpen ticket:
      (`$BULLPEN_TICKET_TITLE`, else the ticket id), `reviewer_verdict` (`pass`, or `minor_only` when
      there were minor findings) and `reviewer_summary` (at most 500 characters), and prints Keg's
      202 (`{"self_deploy_id": "...", "state": "queued"}`). A synchronous refusal prints Keg's code:
-     `self_deploy_frozen`, `self_deploy_in_flight` and `self_deploy_rate_limited` (Manta's own count; Bullpen keeps
-     none) exit 4 (BULLPEN-163: Keg is busy, not the change's fault); `provenance_mismatch`
-     or `self_deploy_not_enabled` exit 1;
+     `self_deploy_frozen`, `self_deploy_in_flight`, `self_deploy_rate_limited` (Manta's own count; Bullpen keeps
+     none) and `container_restart_in_progress` (a Keg restart lease is held; BULLPEN-342) exit 4
+     (BULLPEN-163: Keg is busy, not the change's fault); `provenance_mismatch` or `self_deploy_not_enabled` exit 1;
    - polls `GET /api/services/bullpen/self-deploys/<id>` every 20 s for up to 15 minutes (Keg's
      build, deploy and 5-minute health watch). A poll that errors is retried at the next interval.
 

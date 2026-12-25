@@ -37,7 +37,7 @@ export const EXIT_KEG_BUSY = 4;
 export const BLOCKED_TICKETS_PREFIX = 'reviewer blocked tickets: ';
 export const REPRODUCE_LABEL = ' Reproduce: ';
 export const EXIT_CHANGE_REFUSED = 5;
-export const KEG_BUSY_CODES: readonly string[] = ['self_deploy_frozen', 'self_deploy_rate_limited', 'self_deploy_in_flight'];
+export const KEG_BUSY_CODES: readonly string[] = ['self_deploy_frozen', 'self_deploy_rate_limited', 'self_deploy_in_flight', 'container_restart_in_progress'];
 const MS_PER_MINUTE = 60_000;
 
 export const FALLBACK_DIFF_BASE = 'HEAD~1';

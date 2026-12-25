@@ -251,7 +251,7 @@ test('an important finding ships, a critical one or failing tests submit nothing
 });
 
 test('a Keg refusal exits non-zero with the code as the reason; BULLPEN-163: "not now" codes exit 4', async () => {
-  const cases: Array<[string, number]> = [['self_deploy_frozen', EXIT_KEG_BUSY], ['self_deploy_rate_limited', EXIT_KEG_BUSY], ['self_deploy_in_flight', EXIT_KEG_BUSY], ['provenance_mismatch', EXIT_FAIL]];
+  const cases: Array<[string, number]> = [['self_deploy_frozen', EXIT_KEG_BUSY], ['self_deploy_rate_limited', EXIT_KEG_BUSY], ['self_deploy_in_flight', EXIT_KEG_BUSY], ['container_restart_in_progress', EXIT_KEG_BUSY], ['provenance_mismatch', EXIT_FAIL]];
   for (const [code, exit] of cases) {
     const fake = makeFake({ submit: { status: 409, payload: { error: 'refused', code } } });
     assert.equal(await runSelfDeploy(fake.deps), exit, code);
