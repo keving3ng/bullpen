@@ -13,6 +13,7 @@ export type SecretName =
   | 'keg-minter-token'
   | 'workbench-token'
   | 'workbench-approve-token'
+  | 'workbench-question-token'
   | 'chief-of-staff-workbench-token'
   | 'botkit-api-token'
   | `github-token-${string}`
