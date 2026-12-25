@@ -76,9 +76,9 @@ test('BULLPEN-318: a ticket\'s scope is the files it names; a test file and its 
   }
 });
 
-test('BULLPEN-318: overlapping Ready tickets get one inferred edge with a reason; unrelated, P0 and ambiguous ones get none, and ambiguous ones are logged once', async () => {
+test('BULLPEN-318: a Ready ticket overlapping a claimed one gets one inferred edge with a reason; unrelated, P0 and ambiguous ones get none, and ambiguous ones are logged once', async () => {
   const h = harness({
-    'P-1': { priority: 1, description: 'Change src/scheduler/heartbeat.ts' },
+    'P-1': { priority: 1, status: 'in_progress', claimActive: true, description: 'Change src/scheduler/heartbeat.ts' },
     'P-2': { priority: 2, description: 'Also touches src/scheduler/heartbeat.test.ts and src/app.ts', dependsOn: ['P-50'] },
     'P-3': { priority: 2, description: 'Only web/style.css' },
     'P-4': { priority: 0, description: 'Urgent fix in src/app.ts' },
@@ -89,25 +89,27 @@ test('BULLPEN-318: overlapping Ready tickets get one inferred edge with a reason
   await h.sweep();
   assert.deepEqual(h.patches, [['P-2', ['P-50', 'P-1']]]);
   assert.deepEqual([...inferredWaitsOf(h.db, 'P-2')], ['P-1']);
-  assert.deepEqual(h.comments, ['P-2: Bullpen: inferred ordering, not a real prerequisite: P-2 waits for P-1: both name src/scheduler/heartbeat.test.ts. It is removed when P-1 is done or cancelled.']);
+  assert.deepEqual(h.comments, ['P-2: Bullpen: inferred ordering, not a real prerequisite: P-2 waits for P-1: both name src/scheduler/heartbeat.test.ts. It is removed when P-1 is no longer being worked on.']);
   assert.deepEqual(h.events(), [['P-5', 'ambiguous'], ['P-2', 'added']]);
 });
 
-test('BULLPEN-318: a running ticket goes first; a Ready ticket naming the same code waits for it, the next Ready one waits for the ticket it overlaps', async () => {
+test('BULLPEN-478: Ready tickets wait only on a claimed ticket, never on each other or on an unclaimed one', async () => {
   const h = harness({
     'P-1': { priority: 1, description: 'src/a.ts and src/b.ts' },
     'P-2': { priority: 3, status: 'in_progress', claimActive: true, description: 'src/a.ts' },
     'P-3': { priority: 2, description: 'src/b.ts' },
+    'P-4': { priority: 2, status: 'review', description: 'src/b.ts' },
+    'P-5': { priority: 2, status: 'in_progress', description: 'src/b.ts' },
   });
   await h.sweep();
-  assert.deepEqual(h.patches, [['P-1', ['P-2']], ['P-3', ['P-1']]]);
+  assert.deepEqual(h.patches, [['P-1', ['P-2']]]);
 });
 
 test('BULLPEN-318: an edge is never added when it would close a cycle, directly or through tickets outside the queue', async () => {
   const cases: [string, Record<string, Spec>][] = [
-    ['direct', { 'P-1': { priority: 1, description: 'src/a.ts', dependsOn: ['P-2'] }, 'P-2': { priority: 2, description: 'src/a.ts' } }],
+    ['direct', { 'P-1': { priority: 1, description: 'src/a.ts', dependsOn: ['P-2'] }, 'P-2': { priority: 2, status: 'in_progress', claimActive: true, description: 'src/a.ts' } }],
     ['through a blocked ticket', {
-      'P-1': { priority: 1, description: 'src/a.ts', dependsOn: ['P-9'] }, 'P-9': { status: 'blocked', dependsOn: ['P-2'] }, 'P-2': { priority: 2, description: 'src/a.ts' },
+      'P-1': { priority: 1, description: 'src/a.ts', dependsOn: ['P-9'] }, 'P-9': { status: 'blocked', dependsOn: ['P-2'] }, 'P-2': { priority: 2, status: 'in_progress', claimActive: true, description: 'src/a.ts' },
     }],
   ];
   for (const [name, specs] of cases) {
@@ -118,33 +120,32 @@ test('BULLPEN-318: an edge is never added when it would close a cycle, directly 
 });
 
 test('BULLPEN-318: an inferred edge clears when the earlier ticket is done or cancelled; real prerequisites stay, and an edge removed by hand is not re-added', async () => {
-  for (const status of ['done', 'cancelled']) {
-    const h = harness({ 'P-1': { priority: 1, description: 'src/a.ts' }, 'P-2': { priority: 2, description: 'src/a.ts', dependsOn: ['P-50'] }, 'P-50': { status: 'blocked' } });
+  for (const [status, why] of [['done', 'done'], ['cancelled', 'cancelled'], ['ready', 'not being worked on'], ['blocked', 'not being worked on']] as const) {
+    const h = harness({ 'P-1': { priority: 1, status: 'in_progress', claimActive: true, description: 'src/a.ts' }, 'P-2': { priority: 2, description: 'src/a.ts', dependsOn: ['P-50'] }, 'P-50': { status: 'blocked' } });
     await h.sweep();
-    h.set('P-1', { status: 'in_progress', claimActive: true });
     await h.sweep();
     assert.equal(h.patches.length, 1, `${status}: still running, the edge stays`);
-    h.set('P-1', { status });
+    h.set('P-1', { status, claimActive: false });
     await h.sweep();
     assert.deepEqual(h.patches.at(-1), ['P-2', ['P-50']], status);
     assert.equal(inferredWaitsOf(h.db, 'P-2').size, 0, status);
-    assert.match(h.comments.at(-1) ?? '', new RegExp(`P-1 is ${status}, so the inferred ordering`), status);
+    assert.match(h.comments.at(-1) ?? '', new RegExp(`P-1 is ${why}, so the inferred ordering`), status);
   }
-  const h = harness({ 'P-1': { priority: 1, description: 'src/a.ts' }, 'P-2': { priority: 2, description: 'src/a.ts' } });
+  const h = harness({ 'P-1': { priority: 1, status: 'in_progress', claimActive: true, description: 'src/a.ts' }, 'P-2': { priority: 2, description: 'src/a.ts' } });
   await h.sweep();
   h.set('P-2', { dependsOn: [] });
   await h.sweep();
   assert.equal(h.patches.length, 1, 'removed by hand: not added again');
-  const two = harness({ 'P-1': { priority: 1, description: 'src/a.ts' }, 'P-2': { priority: 1, description: 'src/b.ts' }, 'P-3': { priority: 2, description: 'src/a.ts src/b.ts' } });
+  const two = harness({ 'P-1': { priority: 1, status: 'in_progress', claimActive: true, description: 'src/a.ts' }, 'P-2': { priority: 1, status: 'in_progress', claimActive: true, description: 'src/b.ts' }, 'P-3': { priority: 2, description: 'src/a.ts src/b.ts' } });
   await two.sweep();
-  two.set('P-1', { status: 'done' });
-  two.set('P-2', { status: 'done' });
+  two.set('P-1', { status: 'done', claimActive: false });
+  two.set('P-2', { status: 'done', claimActive: false });
   await two.sweep();
   assert.deepEqual(two.patches.slice(-2), [['P-3', ['P-2']], ['P-3', []]], 'two edges cleared in one beat: each PATCH reads the list as it is now');
 });
 
 test('BULLPEN-318: tickets of a protected project other than Bullpen are never edited', async () => {
-  const h = harness({ 'B-1': { projectId: 'bench', priority: 1, description: 'src/a.ts' }, 'B-2': { projectId: 'bench', priority: 2, description: 'src/a.ts' } });
+  const h = harness({ 'B-1': { projectId: 'bench', priority: 1, status: 'in_progress', claimActive: true, description: 'src/a.ts' }, 'B-2': { projectId: 'bench', priority: 2, description: 'src/a.ts' } });
   await h.sweep();
   assert.deepEqual(h.patches, []);
 });

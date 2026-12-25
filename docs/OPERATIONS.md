@@ -1678,11 +1678,11 @@ it may start runs in the background.
   - inferred ordering (BULLPEN-318, part 1 of BULLPEN-261): before the Ready queue is read, each beat lists every
     project's active tasks and orders P1-P3 tickets that name the same code file (full paths in title, description or
     acceptance; a test file and its source are one module). A Ready ticket gets a Workbench `depends_on` on each
-    running ticket, or more urgent or older Ready ticket, that names the same file, unless either already reaches the
-    other (no cycles). Each edge is recorded in table `inferred_edges` with a one-line reason, logged as an
+    ticket with an active claim that names the same file, unless either already reaches the
+    other (no cycles). Ready tickets never wait on each other. Each edge is recorded in table `inferred_edges` with a one-line reason, logged as an
     `inferred_order` event (`result: added`) and noted on the ticket; the refusal then reads
-    `waiting_on_dependencies: <id> (inferred)`. Only these edges are ever removed, when the earlier ticket is `done` or
-    `cancelled` (`result: cleared`); real prerequisites are never touched, and an inferred edge removed by hand is not
+    `waiting_on_dependencies: <id> (inferred)`. Only these edges are ever removed, when the earlier ticket is `done`,
+    `cancelled` or no longer claimed (`result: cleared`); real prerequisites are never touched, and an inferred edge removed by hand is not
     added again. A ticket naming only bare file names or directories, or more than 8 files, gets no edge and is logged
     once per version (`result: ambiguous`). P0 tickets and protected projects other than Bullpen are left alone.
   Protected projects require a current Manta start approval. Workbench also requires the
