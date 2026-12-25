@@ -14,8 +14,8 @@ and Bullpen is the service behind him.
   apply.
 - **Self-deploy:** Bullpen deploys itself through Keg, my deployment service, from the main branch. Keg applies the
   same approval gate to Bullpen's own releases.
-- **Office UI:** a read-only web page shows an animated low-poly office where Leon, the coordinators and their
-  subagents visibly work, so the live state is easy to read at a glance.
+- **Web page:** a read-only page shows what is running, done, waiting on me and stuck, so the live state is easy to
+  read at a glance.
 
 The code is TypeScript. Design notes and plans are in `docs/superpowers/`; operating details are in
 [docs/OPERATIONS.md](docs/OPERATIONS.md). It is built for one person's setup, so expect to read the code rather
@@ -55,8 +55,6 @@ than install it. Licensed under the MIT license (see `LICENSE`).
 - **Automations:** recurring and triggered jobs the CoS owns.
 - **Web UI:** simple view of what is going on — conversations, coordinators, tasks,
   schedule, automations.
-- **The office:** a low-poly animated office where the CoS, coordinators, and their
-  subagents visibly work, so the system's live state is legible at a glance.
 
 ## Existing pieces to build on
 

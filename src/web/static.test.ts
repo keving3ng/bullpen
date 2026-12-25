@@ -206,6 +206,10 @@ test('npm run build produces dist/web/index.html that loads only whitelisted ass
   assert.doesNotMatch(html, /<style/i);
   assert.doesNotMatch(html, /\sstyle=/i);
   assert.doesNotMatch(html, /\son[a-z]+=/i);
-  assert.match(html, /<div[^>]*id="office"|<section[^>]*id="office"/);
-  for (const file of site.assets.values()) assert.doesNotMatch(file.body.toString('utf8'), /sourceMappingURL/);
+  assert.match(html, /<div[^>]*id="office"/);
+  for (const [name, file] of site.assets) {
+    const body = file.body.toString('utf8');
+    assert.doesNotMatch(body, /sourceMappingURL/);
+    assert.doesNotMatch(body, /requestAnimationFrame|webgl|3D office/i, `BULLPEN-292: ${name} brings back the office animation`);
+  }
 });

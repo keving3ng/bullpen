@@ -9,7 +9,7 @@ const TS = '2026-12-03T10:00:00.000Z';
 
 installFakeDocument();
 
-test('ui escapes untrusted text in the office tooltip and its no-WebGL summary', () => {
+test('ui escapes untrusted text in the summary of who is working', () => {
   const state = reduceAll(initialOfficeState(), [
     { id: 1, ts: TS, actor: 'bullpen', kind: 'dispatch', project: HOSTILE, ticket: HOSTILE, payload: { runId: 'r' } },
     { id: 2, ts: TS, actor: 'heartbeat', kind: 'heartbeat', project: '', ticket: '', payload: { ready: 2 } },

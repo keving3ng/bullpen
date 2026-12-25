@@ -2347,53 +2347,23 @@ the home network and Tailscale. The UI is read-only (Plan C): nothing in it chan
   out of its timer: a failure is logged once as an `error` event (stage `web_stream`).
 - **UI** (BULLPEN-14): `GET /` is the page, `GET /assets/<name>` its script and stylesheet; no login (BULLPEN-89),
   except for the chat panel, which needs a chat session.
-  - **Layout:** the office on the left (`#office`, see **Office** below); on the right, the chat with Leon (a read-only mirror of `/api/chat`, oldest at the top,
-    newest at the bottom, Kevin's messages right-aligned in blue and Leon's left-aligned with a gold edge) and
-    "Now / recent events" (the newest 50, newest first, live from the stream). Below both, tabs: Coordinators
-    (`/api/runs`), Queue, Directives, Jobs, Usage, Services, Holds, each read from its API when opened and every
-    15 s while open. Clicking a coordinator's ticket opens a side panel with the run and that ticket's last 10
-    events (from the events the page holds: the 500 replayed on load plus everything live since, at most
-    1,000). An inactive standing directive (`untrusted: true`) is shown with an amber `untrusted: Leon's text`
-    label and a marked, italic text; an unapproved job's prompt shows as withheld. Under 800 px wide the page
-    is one column (office, chat, events, tabs).
-  - **Office** (BULLPEN-15, spec §5.9): an isometric low-poly room drawn with three.js (bundled into the app
-    script, no CDN) from the events the page already holds; it makes no request of its own. Leon (gold) works in
-    a gold-edged office in the middle with his phone at its corner; Tess (silver, triage) sits at the back under
-    the whiteboard, which shows the Ready count from the last `heartbeat` (`payload.ready`) and a sticky note per
-    ticket (up to 14); a coffee machine stands on the right wall. Each project gets a pod with a desk, labelled,
-    in the order its first coordinator event was seen (append-only, so pods never move; more than 7 pods grow
-    the floor by a ring). Pod and figure colours come from a hash of the project name, stepping to the next free
-    palette colour when an earlier pod took it. Figures are faceted (five-sided torso, hexagonal head);
-    coordinators are full size, one per run's ticket (a second run in the same pod stands beside the desk), and
-    stay in their pod after the run ends until the next run starts there. Events are matched to a coordinator
-    by project and ticket (and a `run_end` also by run id); a late working event never revives an ended one,
-    and only working events seat a coordinator whose start fell out of the replay. Subagents are smaller and come
-    and go with `subagent_start` / `subagent_stop` (which has no id: the run's newest subagent leaves; all leave
-    at `run_end`). Motions (`web/office/state.ts`, a pure reducer; `visibleMotion` adds the time rules):
-    - `dispatch`: Leon walks the ticket to the pod and back (shown for 1 min), and the coordinator appears.
-    - `tool_use`, `test`, `commit`, `push`, `deploy`, `usage`, `subagent_start`: typing (while the run is
-      active); Leon types after his own `message`, Tess during triage events (each for 5 min).
-    - `done` after a `deploy` (or after a self-deploy park), or a `health` with `ok: true`: celebrate (jumps,
-      arms up; 10 min).
-    - `done` without a deploy, a `blocked` parked for a self-deploy, or a `run_end` with status
-      `awaiting_deploy`: stretch (finished, waiting; 10 min).
-    - `stuck`, or any other `blocked`: head scratch with a red "?" (until the next event for that pod).
-    - `rollback`, or a `blocked` / `error` whose reason or message says roll back: facepalm (10 min).
-    - Leon's `ask`: he walks to the phone and holds it until an `answer`.
-    - `usage_pause` (the pacer's, or a coordinator's limit hit): the office dims and everyone walks to the
-      coffee machine, until `usage_resume`, the next `dispatch`, or the pause's own end (`pausedUntil` /
-      `resetsAt`, epoch seconds) has passed.
-    - Otherwise idle filler (bobbing, looking around). An idle figure with an empty Ready queue sleeps at its
-      desk with a rising "z"; a coordinator whose run is still active never sleeps.
-    No event in the log today is literally `health`, `stuck` or `rollback`; the reducer accepts them should they
-    be logged later. Clicking a coordinator or subagent opens the coordinator detail for its ticket (run id,
-    project, ticket and the ticket's last 10 events; the directive is not in the events, so it is blank);
-    hovering shows a text tooltip naming the figure and what it is doing. Animation runs on
-    `requestAnimationFrame` and stops while the tab is hidden; with `prefers-reduced-motion: reduce` there is no
-    loop: figures stand at their spots in still poses, redrawn on each change and every 15 s. Without WebGL 2
-    (or if the 3D office fails to start) `#office` shows the same state as a text list instead. Labels, the
-    whiteboard, "?" and "z" are drawn into canvas textures, never HTML. On load the 500 replayed events build
-    the office, so a recent deploy can still be celebrating; older transient motions have already faded.
+  - **Layout** (BULLPEN-292): one centred column. First the day's summary (`/api/overview`) as four cards: what is
+    happening now, done today, waiting on you, stuck. Below it three sections, closed until clicked: Scoreboard
+    (`/api/history`, last 4 weeks), Who is working (`#office`, see below) and Chat with Leon (a read-only mirror of
+    `/api/chat`, oldest at the top, newest at the bottom, Kevin's messages right-aligned in blue and Leon's
+    left-aligned with a gold edge). "Details: on" in the header adds Recent events (the newest 50, newest first, live
+    from the stream) and the tabs: Coordinators (`/api/runs`), Queue, Directives, Jobs, Usage, Services, Holds, each
+    read from its API when opened and every 15 s while open. Clicking a coordinator's ticket opens a side panel with
+    the run and that ticket's last 10 events (from the events the page holds: the 500 replayed on load plus
+    everything live since, at most 1,000). An inactive standing directive (`untrusted: true`) is shown with an amber
+    `untrusted: Leon's text` label and a marked, italic text; an unapproved job's prompt shows as withheld. At 800 px
+    wide or less the cards stack and each table row becomes a list of labelled values.
+  - **Who is working** (BULLPEN-15, BULLPEN-292): a text list of Leon, Tess, the coordinators and their subagents with
+    what each is doing, plus the Ready count from the last `heartbeat`. It is built from the events the page already
+    holds and makes no request of its own; there is no animation and no render loop. `web/office/state.ts` is the pure
+    reducer, `visibleMotion` adds the time rules and `web/office/summary.ts` the words. A coordinator stays listed
+    after its run ends until the next run starts in that project; a late working event never revives an ended one.
+    `usage_pause` shows everyone as paused until `usage_resume`, the next `dispatch`, or the pause's own end.
   - **Live updates:** on load the page reads `/api/events?limit=500` and `/api/chat`, then opens
     `/api/stream`. After each `hello` it pages `/api/events?after=<newest id held>` (at most 5 pages; a `hello` during a
     catch-up runs one more pass after it) so a reconnect leaves no gap; events are de-duplicated by id. If the
@@ -2411,8 +2381,6 @@ the home network and Tailscale. The UI is read-only (Plan C): nothing in it chan
     `private, max-age=31536000, immutable` (private: no shared cache keeps them).
   - **Build:** `npm run build` runs `tsc`, type-checks `web/` (`web/tsconfig.json`, DOM types) and bundles it
     with esbuild (`scripts/build-web.mjs`) into `dist/web/index.html` and `dist/web/assets/` (no source maps).
-    `three` (pinned, a dev dependency like esbuild: it is only bundled, never loaded at runtime from
-    `node_modules`) makes the app script about 590 KB minified, 150 KB gzipped.
     The image's build stage runs it, so the UI ships in `/app/dist/web`. At startup Bullpen reads
     `index.html` and the `.js`/`.css` files directly in `assets/` into memory; only those exact names are
     served, so any other `/assets/` path (including `..` and encoded forms) is a plain 404, never the page.

@@ -61,6 +61,7 @@ interface PageElements {
   detailContent: HTMLElement;
   detailClose: HTMLElement;
   office: HTMLElement;
+  chatSection: HTMLElement;
   overview: HTMLElement;
   scoreboard: HTMLElement;
   detailsSwitch: HTMLElement;
@@ -84,6 +85,7 @@ function findElements(): PageElements {
     detailContent: byId('detail-content'),
     detailClose: byId('detail-close'),
     office: byId('office'),
+    chatSection: byId('chat-section'),
     overview: byId('overview'),
     scoreboard: byId('scoreboard'),
     detailsSwitch: byId('details-switch'),
@@ -120,13 +122,14 @@ class BullpenApp {
 
   constructor(private readonly page: PageElements) {
     this.chat = new ChatPanel(page.chat);
-    this.office = new OfficeView(page.office, (run) => this.showDetail(run));
+    this.office = new OfficeView(page.office);
     this.tabs = new TabView(page.tabs, page.tabPanel, this.tabSpecs());
     this.stream = new StreamClient({
       onHello: () => void this.catchUp(),
       onEvent: (event) => this.ingest([event]),
       onStatus: (status) => this.showStatus(status),
     });
+    page.chatSection.addEventListener('toggle', () => this.chat.scrollToLatest());
     page.detailClose.addEventListener('click', () => this.closeDetail());
     page.detailsSwitch.addEventListener('click', () => this.toggleDetails());
   }

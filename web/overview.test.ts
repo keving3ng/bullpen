@@ -54,6 +54,12 @@ test('BULLPEN-96: the scoreboard shows the four numbers per week, unknown where 
   assert.ok(asFake(renderScoreboard({ weeks: [] })).textContent.includes('Nothing shipped yet.'));
 });
 
+test('BULLPEN-292: every scoreboard value carries its column name, which a phone shows beside it', () => {
+  const root = asFake(renderScoreboard({ weeks: [{ from: '2026-12-08', to: '2026-12-14', shipped: 3 }] }));
+  const labels = allElements(root).filter((element) => element.tagName === 'TD').map((cell) => cell.attributes.get('data-label'));
+  assert.deepEqual(labels, ['Week', 'Shipped', 'Idea to live', 'Waiting on Kevin', 'Needed rework', 'Claude per change']);
+});
+
 test('BULLPEN-158 (review): a read the server never answers fails, so the page is shown without it', async (t) => {
   const limits: number[] = [];
   t.mock.method(AbortSignal, 'timeout', (ms: number) => { limits.push(ms); return AbortSignal.abort(new Error('timed out')); });

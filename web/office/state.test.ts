@@ -2,12 +2,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { WebEvent } from '../events.js';
 import type { JsonRecord } from '../read.js';
-import { toCoordinatorRun } from './detail-run.js';
-import { projectColor, projectColors, PROJECT_PALETTE } from './palette.js';
 import {
-  coordinatorId, coordinatorsOf, findAgent, initialOfficeState, isPaused, LEON_ID, reduce, reduceAll, subagentsOf, TESS_ID, visibleMotion,
+  coordinatorId, findAgent, initialOfficeState, isPaused, LEON_ID, reduce, reduceAll, subagentsOf, TESS_ID, visibleMotion,
 } from './state.js';
-import type { Motion, OfficeState } from './state.js';
+import type { Motion, OfficeAgent, OfficeState } from './state.js';
 
 const T0 = Date.parse('2026-12-03T10:00:00.000Z');
 const SECOND_MS = 1_000;
@@ -60,13 +58,14 @@ function motionOf(state: OfficeState, id: string, nowMs = T0 + SECOND_MS): Motio
   return visibleMotion(agent, state, nowMs);
 }
 
+function coordinatorsOf(state: OfficeState, project: string): OfficeAgent[] {
+  return state.agents.filter((agent) => agent.role === 'coordinator' && agent.project === project);
+}
+
 const COORD = coordinatorId('overpour', 'OVERPOUR-1');
 
-test('office: dispatch walks Leon to the pod and seats a coordinator there', () => {
+test('office: a dispatch shows Leon handing out the ticket and adds its coordinator', () => {
   const state = reduceAll(initialOfficeState(), dispatched());
-  const leon = findAgent(state, LEON_ID);
-  assert.equal(leon?.motion, 'walk-to-pod');
-  assert.equal(leon?.target, 'overpour');
   assert.equal(motionOf(state, LEON_ID), 'walk-to-pod');
   const coordinator = findAgent(state, COORD);
   assert.equal(coordinator?.active, true);
@@ -154,7 +153,6 @@ test('office: anything else is idle filler', () => {
   ]);
   assert.equal(motionOf(state, LEON_ID), 'idle');
   assert.equal(motionOf(state, TESS_ID), 'idle');
-  assert.deepEqual(state.projects, []);
   assert.equal(findAgent(state, coordinatorId('kwant', 'KWANT-1')), undefined);
 });
 
@@ -187,7 +185,7 @@ test('office: run_end sends the run\'s subagents away and a new dispatch replace
   let state = reduceAll(initialOfficeState(), [...dispatched(), coord('subagent_start', 'overpour', { name: 'Task' })]);
   state = reduce(state, run('run_end', 'overpour', { runId: 'run-overpour', status: 'blocked', outcome: 'blocked' }));
   assert.equal(subagentsOf(state, 'overpour').length, 0);
-  assert.equal(findAgent(state, COORD)?.outcome, 'blocked');
+  assert.equal(findAgent(state, COORD)?.active, false);
   const next = reduce(state, ev({ kind: 'dispatch', project: 'overpour', ticket: 'OVERPOUR-2', payload: { runId: 'run-2' } }));
   assert.equal(findAgent(next, COORD), undefined);
   const coordinator = findAgent(next, coordinatorId('overpour', 'OVERPOUR-2'));
@@ -226,14 +224,6 @@ test('office: a late working event never revives an ended coordinator, and an er
   assert.equal(findAgent(trimmed, coordinatorId('kwant', 'KWANT-1'))?.active, true);
 });
 
-test('office: pods keep the order projects were first seen, whatever comes later', () => {
-  let state = reduceAll(initialOfficeState(), [...dispatched('kwant'), ...dispatched('overpour'), coord('tool_use', 'kwant'), ...dispatched('vball')]);
-  assert.deepEqual(state.projects, ['kwant', 'overpour', 'vball']);
-  state = reduceAll(state, [run('run_end', 'kwant', { status: 'done' }), ...dispatched('kwant'), coord('tool_use', 'vball')]);
-  assert.deepEqual(state.projects, ['kwant', 'overpour', 'vball']);
-  assert.deepEqual(reduce(state, coord('tool_use', 'jem')).projects, ['kwant', 'overpour', 'vball', 'jem']);
-});
-
 test('office: reduce is pure and reduceAll applies events in id order', () => {
   const before = reduceAll(initialOfficeState(), dispatched());
   const snapshot = JSON.stringify(before);
@@ -243,24 +233,4 @@ test('office: reduce is pure and reduceAll applies events in id order', () => {
   const [first, second] = dispatched('kwant');
   assert.ok(first !== undefined && second !== undefined);
   assert.deepEqual(reduceAll(initialOfficeState(), [second, first]), reduceAll(initialOfficeState(), [first, second]));
-});
-
-test('office: a clicked coordinator opens the detail for its ticket', () => {
-  const state = reduceAll(initialOfficeState(), dispatched());
-  const coordinator = findAgent(state, COORD);
-  assert.ok(coordinator !== undefined);
-  const detail = toCoordinatorRun(coordinator);
-  assert.equal(detail.ticket, 'OVERPOUR-1');
-  assert.equal(detail.project, 'overpour');
-  assert.equal(detail.runId, 'run-overpour');
-  assert.equal(detail.active, true);
-  assert.equal(detail.status, 'running');
-});
-
-test('office: pods get distinct colours while there are no more projects than colours', () => {
-  const projects = ['vball-tracker', 'kwant', 'jem', 'matchamap', 'overpour', 'stuj', 'kgeng.dev', 'workbench'];
-  const colors = projectColors(projects);
-  assert.equal(new Set(colors.values()).size, projects.length);
-  assert.equal(colors.get('kwant'), projectColors(projects).get('kwant'));
-  assert.equal(colors.get('vball-tracker'), projectColor('vball-tracker'));
 });

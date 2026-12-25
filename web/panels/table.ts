@@ -3,7 +3,7 @@ import type { Child } from '../escape.js';
 
 export function renderTable(headers: readonly string[], rows: ReadonlyArray<readonly Child[]>): HTMLTableElement {
   const head = el('thead', {}, [el('tr', {}, headers.map((header) => el('th', { text: header })))]);
-  const body = el('tbody', {}, rows.map((cells) => el('tr', {}, cells.map((cell) => el('td', {}, [cell])))));
+  const body = el('tbody', {}, rows.map((cells) => el('tr', {}, cells.map((cell, column) => el('td', { attrs: { 'data-label': headers[column] ?? '' } }, [cell])))));
   return el('table', { className: 'data-table' }, [head, body]);
 }
 

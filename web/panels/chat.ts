@@ -56,6 +56,10 @@ export class ChatPanel {
     this.render(following);
   }
 
+  scrollToLatest(): void {
+    this.container.scrollTop = this.container.scrollHeight;
+  }
+
   private isFollowing(): boolean {
     const box = this.container;
     return box.scrollHeight - box.scrollTop - box.clientHeight < FOLLOW_THRESHOLD_PX;
@@ -67,6 +71,6 @@ export class ChatPanel {
       return;
     }
     replaceContent(this.list, this.messages.map(renderChatMessage));
-    if (scrollToBottom) this.container.scrollTop = this.container.scrollHeight;
+    if (scrollToBottom) this.scrollToLatest();
   }
 }

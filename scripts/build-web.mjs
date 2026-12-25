@@ -17,7 +17,6 @@ const FAVICON_PLACEHOLDER = '%FAVICON%';
 const FAVICON_HASH_LENGTH = 8;
 const ASSETS_URL_PREFIX = '/assets/';
 const FIRST_VIEW_JS_BUDGET_BYTES = 250_000;
-const LAZY_ONLY_INPUT = 'node_modules/three/';
 
 function outputNameFor(metafile, entryPoint) {
   const match = Object.entries(metafile.outputs).find(([, output]) => output.entryPoint === entryPoint);
@@ -25,24 +24,9 @@ function outputNameFor(metafile, entryPoint) {
   return basename(match[0]);
 }
 
-function firstViewOutputs(metafile, entry) {
-  const seen = new Set();
-  const visit = (path) => {
-    if (seen.has(path)) return;
-    seen.add(path);
-    for (const imported of metafile.outputs[path].imports) if (imported.kind === 'import-statement') visit(imported.path);
-  };
-  visit(entry);
-  return [...seen];
-}
-
 function checkFirstViewBudget(metafile, entryPoint) {
-  const entry = Object.keys(metafile.outputs).find((path) => metafile.outputs[path].entryPoint === entryPoint);
-  const outputs = firstViewOutputs(metafile, entry);
-  const bytes = outputs.reduce((sum, path) => sum + metafile.outputs[path].bytes, 0);
+  const { bytes } = Object.values(metafile.outputs).find((output) => output.entryPoint === entryPoint);
   if (bytes > FIRST_VIEW_JS_BUDGET_BYTES) throw new Error(`build-web: first-view JS is ${bytes} bytes, over the ${FIRST_VIEW_JS_BUDGET_BYTES} budget`);
-  const eager = outputs.flatMap((path) => Object.keys(metafile.outputs[path].inputs)).filter((input) => input.startsWith(LAZY_ONLY_INPUT));
-  if (eager.length > 0) throw new Error(`build-web: three.js is in the first-view JS (${eager[0]}); load it with import()`);
 }
 
 function fillOnce(template, placeholder, value) {
@@ -59,8 +43,6 @@ const result = await build({
   bundle: true,
   outdir: ASSETS_OUT_DIR,
   entryNames: '[name]-[hash]',
-  chunkNames: 'chunk-[hash]',
-  splitting: true,
   format: 'esm',
   platform: 'browser',
   target: 'es2022',

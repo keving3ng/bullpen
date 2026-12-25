@@ -22,17 +22,12 @@ export interface OfficeAgent {
   runId: string;
   motion: Motion;
   since: string;
-  target: string;
   active: boolean;
   deployed: boolean;
-  startedAt: string;
-  endedAt: string;
-  outcome: string;
 }
 
 export interface OfficeState {
   agents: readonly OfficeAgent[];
-  projects: readonly string[];
   queue: number | undefined;
   paused: boolean;
   pausedUntilMs: number | undefined;
@@ -60,21 +55,17 @@ const DESK_TYPING_TTL_MS = 5 * MINUTE_MS;
 
 function fixedAgent(id: string, role: AgentRole): OfficeAgent {
   return {
-    id, role, project: '', ticket: '', runId: '', motion: 'idle', since: '', target: '',
-    active: false, deployed: false, startedAt: '', endedAt: '', outcome: '',
+    id, role, project: '', ticket: '', runId: '', motion: 'idle', since: '',
+    active: false, deployed: false,
   };
 }
 
 export function initialOfficeState(): OfficeState {
-  return { agents: [fixedAgent(LEON_ID, 'leon'), fixedAgent(TESS_ID, 'tess')], projects: [], queue: undefined, paused: false, pausedUntilMs: undefined, nextSubagent: 1 };
+  return { agents: [fixedAgent(LEON_ID, 'leon'), fixedAgent(TESS_ID, 'tess')], queue: undefined, paused: false, pausedUntilMs: undefined, nextSubagent: 1 };
 }
 
 export function coordinatorId(project: string, ticket: string): string {
   return `coord:${project}:${ticket}`;
-}
-
-export function coordinatorsOf(state: OfficeState, project: string): OfficeAgent[] {
-  return state.agents.filter((agent) => agent.role === 'coordinator' && agent.project === project);
 }
 
 export function findAgent(state: OfficeState, id: string): OfficeAgent | undefined {
@@ -92,11 +83,6 @@ function updateAgent(state: OfficeState, id: string, change: Partial<OfficeAgent
 
 function setMotion(state: OfficeState, id: string, motion: Motion, event: WebEvent): OfficeState {
   return updateAgent(state, id, { motion, since: event.ts });
-}
-
-function withProject(state: OfficeState, project: string): OfficeState {
-  if (project === '' || state.projects.includes(project)) return state;
-  return { ...state, projects: [...state.projects, project] };
 }
 
 function textOf(payload: WebEvent['payload'], key: string): string {
@@ -119,7 +105,7 @@ function startCoordinator(state: OfficeState, event: WebEvent): OfficeState {
   if (existing !== undefined && existing.active) return updateAgent(state, id, { runId: runId === '' ? existing.runId : runId });
   const coordinator: OfficeAgent = {
     ...fixedAgent(id, 'coordinator'),
-    project: event.project, ticket: event.ticket, runId, since: event.ts, active: true, startedAt: event.ts,
+    project: event.project, ticket: event.ticket, runId, since: event.ts, active: true,
   };
   const endedHere = (agent: OfficeAgent): boolean => agent.role === 'coordinator' && agent.project === event.project && !agent.active;
   const others = state.agents.filter((agent) => agent.id !== id && !endedHere(agent) && !isSubagentOf(agent, event.project, event.ticket));
@@ -129,7 +115,7 @@ function startCoordinator(state: OfficeState, event: WebEvent): OfficeState {
 function addSubagent(state: OfficeState, event: WebEvent): OfficeState {
   const subagent: OfficeAgent = {
     ...fixedAgent(`sub:${event.project}:${state.nextSubagent}`, 'subagent'),
-    project: event.project, ticket: event.ticket, motion: 'typing', since: event.ts, active: true, startedAt: event.ts,
+    project: event.project, ticket: event.ticket, motion: 'typing', since: event.ts, active: true,
   };
   return { ...state, agents: [...state.agents, subagent], nextSubagent: state.nextSubagent + 1 };
 }
@@ -156,8 +142,7 @@ function blockedChange(event: WebEvent): Partial<OfficeAgent> {
 
 function endChange(coordinator: OfficeAgent, event: WebEvent): Partial<OfficeAgent> {
   const status = textOf(event.payload, 'status');
-  const outcome = textOf(event.payload, 'outcome');
-  const ended: Partial<OfficeAgent> = { active: false, endedAt: event.ts, outcome: outcome === '' ? status : outcome };
+  const ended: Partial<OfficeAgent> = { active: false };
   if (status === AWAITING_DEPLOY_STATUS) return { ...ended, motion: 'stretch', since: event.ts };
   if (coordinator.motion === 'typing') return { ...ended, motion: 'idle', since: event.ts };
   return ended;
@@ -207,7 +192,7 @@ function isCoordinatorEvent(event: WebEvent): boolean {
 }
 
 function reduceLeon(state: OfficeState, event: WebEvent): OfficeState {
-  if (event.kind === 'dispatch') return updateAgent(state, LEON_ID, { motion: 'walk-to-pod', since: event.ts, target: event.project });
+  if (event.kind === 'dispatch') return updateAgent(state, LEON_ID, { motion: 'walk-to-pod', since: event.ts });
   if (event.kind === 'ask' && event.actor === LEON_ACTOR) return setMotion(state, LEON_ID, 'walk-to-phone', event);
   if (event.kind === 'answer') return setMotion(state, LEON_ID, 'idle', event);
   if (event.kind === 'message' && event.actor === LEON_ACTOR) return setMotion(state, LEON_ID, 'typing', event);
@@ -241,7 +226,7 @@ export function reduce(state: OfficeState, event: WebEvent): OfficeState {
   next = reduceLeon(next, event);
   next = reduceTess(next, event);
   if (!isCoordinatorEvent(event)) return next;
-  return reduceCoordinatorEvent(withProject(next, event.project), event);
+  return reduceCoordinatorEvent(next, event);
 }
 
 export function reduceAll(state: OfficeState, events: readonly WebEvent[]): OfficeState {
