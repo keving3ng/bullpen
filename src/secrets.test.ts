@@ -264,6 +264,41 @@ test('Factory slowdown: one transient vault_unavailable (a 503 read) is retried 
   assert.equal(requests.filter((r) => r.method === 'GET').length, 2, 'the failed read was retried once');
 });
 
+test('BULLPEN-217: checkHealth reports up or down and when the store last answered, with no login and no secret', async () => {
+  const start = Date.parse('2026-12-17T09:00:00.000Z');
+  const HOUR_MS = 3_600_000;
+  const cases: [string, () => Response, { reachable: boolean; state: string }][] = [
+    ['unsealed', () => json(200, { version: CLIENT_TOKEN }), { reachable: true, state: 'up' }],
+    ['sealed', () => json(503, { version: CLIENT_TOKEN }), { reachable: false, state: 'sealed' }],
+    ['not initialized', () => json(501, {}), { reachable: false, state: 'not_initialized' }],
+    ['other failure', () => json(500, {}), { reachable: false, state: 'error' }],
+    ['network error', () => { throw new TypeError(`fetch failed for ${SECRET_ID}`); }, { reachable: false, state: 'no_answer' }],
+  ];
+  for (const [label, health, expected] of cases) {
+    let clock = start;
+    const { fetch: fakeFetch, requests } = makeFetch((request) => {
+      if (request.url.includes('/v1/sys/health')) return health();
+      return request.method === 'POST' ? loginOk() : readOk();
+    });
+    const reader = createSecretReader({ baoAddr: BAO_ADDR, roleId: 'role-1', readSecretId: async () => SECRET_ID, fetch: fakeFetch, redactor: new Redactor(), now: () => clock });
+    const lastReachedAt = (time: number): string | null => (expected.reachable ? new Date(time).toISOString() : null);
+    assert.deepEqual(await reader.checkHealth(), { ...expected, checkedAt: new Date(start).toISOString(), lastReachedAt: lastReachedAt(start) }, `${label}: before any read`);
+    assert.deepEqual(requests.map(({ method, token, body }) => ({ method, token, body })), [{ method: 'GET', token: null, body: null }], `${label}: one GET, no credentials`);
+
+    await reader.getSecret('github-token');
+    clock += HOUR_MS;
+    const later = await reader.checkHealth();
+    // A down check keeps the time of the last good answer: here, the secret read an hour earlier.
+    assert.deepEqual(later, { ...expected, checkedAt: new Date(clock).toISOString(), lastReachedAt: new Date(expected.reachable ? clock : start).toISOString() }, `${label}: after a read`);
+    for (const hidden of [SECRET_VALUE, SECRET_ID, CLIENT_TOKEN]) assert.ok(!JSON.stringify(later).includes(hidden), label);
+  }
+});
+
+test('BULLPEN-217: a store that never answers the health check is down, not a hang', async () => {
+  const health = await makeTimedReader(hangingFetch([], false)).checkHealth();
+  assert.equal(health.state, 'no_answer');
+});
+
 test('token secrets have all whitespace removed, including a line break from a wrapped paste', async () => {
   const wrapped = 'sk-ant-oat01-abcdefgh\nijklmnop  \r\n';
   const redactor = new Redactor();

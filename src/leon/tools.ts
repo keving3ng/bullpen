@@ -38,6 +38,7 @@ import { buildMemoryTools } from './tools-memory.js';
 import { buildTicketTools } from './tools-tickets.js';
 import { buildReleaseBlockedTool } from './tools-release-blocked.js';
 import { buildTriageTools } from './tools-triage.js';
+import { buildSecretStoreStatusTool } from './tools-secret-store.js';
 import { buildSelfDeployStatusTool } from './tools-self-deploy.js';
 
 export type { LeonToolDeps } from './tool-kit.js';
@@ -419,6 +420,7 @@ export function buildLeonTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     ...buildRunTools(deps),
     ...buildDirectiveTools(deps),
     buildServiceStatusTool(deps),
+    buildSecretStoreStatusTool(deps),
     buildAskKevinTool(deps),
     buildAskKevinSeriesTool(deps),
     buildNotifyKevinTool(deps),

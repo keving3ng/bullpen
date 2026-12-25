@@ -49,6 +49,7 @@ function harness(options: { guardedExec?: CoordExec; projects?: ProjectConfig[] 
     workbench: { listReady: unused, getTicket: unused, createTicket: unused, updateTicket: unused, claim: unused, heartbeat: unused, release: unused, comment: unused, createDocument: unused, submitDocument: unused, listProjects: unused, listTasks: unused, listComments: unused, getTicketState: unused },
     keg: { serviceStatus: unused },
     selfDeploys: unused,
+    secretStoreHealth: unused,
     supervisor: { dispatch: unused, stop: unused, message: unused, activeRuns: () => [] },
     notify: unused,
     turn: new TurnContext(),

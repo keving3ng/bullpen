@@ -1,3 +1,4 @@
+import type { SecretStoreHealth, SecretStoreState } from './secret-store-health.js';
 import type { Redactor } from './store/redact.js';
 
 export type SecretName =
@@ -75,7 +76,7 @@ export interface SecretReaderOptions {
   redactor: Redactor;
   /** Per-request timeout for login and read; default VAULT_TIMEOUT_MS. */
   timeoutMs?: number;
-  /** Clock for the token's age; default Date.now. */
+  /** Clock for the token's age and the store's last answer; default Date.now. */
   now?: () => number;
 }
 
@@ -90,11 +91,18 @@ export interface SecretReader {
   getSecretMetadata(name: SecretName): Promise<SecretMetadata>;
   /** Writes `value` as a new version only if the current version is `cas`; resolves to the new version. */
   putSecret(name: SecretName, value: string, cas: number): Promise<number>;
+  /** BULLPEN-217: asks the store's health endpoint, with no login and no secret read. Never throws. */
+  checkHealth(): Promise<SecretStoreHealth>;
 }
 
 const SECRET_NAME_PATTERN = /^[A-Za-z0-9_.-]+$/;
 const KV_PREFIX = '/v1/kv/data/projects/bullpen/';
 const METADATA_PREFIX = '/v1/kv/metadata/projects/bullpen/';
+/** `standbyok`: a standby node forwards requests, so it counts as up (200 instead of 429). */
+const HEALTH_PATH = '/v1/sys/health?standbyok=true';
+/** OpenBao's health answers for a store that cannot serve secrets. */
+const HEALTH_NOT_INITIALIZED = 501;
+const HEALTH_SEALED = 503;
 const LOGIN_PATH = '/v1/auth/approle/login';
 const HTTP_FORBIDDEN = 403;
 const HTTP_UNAUTHORIZED = 401;
@@ -161,12 +169,19 @@ function extractSecretValue(body: unknown): string | null {
   return typeof value === 'string' ? value : null;
 }
 
+function storeStateOf(status: number): SecretStoreState {
+  if (status === 200) return 'up';
+  if (status === HEALTH_SEALED) return 'sealed';
+  return status === HEALTH_NOT_INITIALIZED ? 'not_initialized' : 'error';
+}
+
 export function createSecretReader(options: SecretReaderOptions): SecretReader {
   const baoAddr = options.baoAddr.replace(/\/+$/, '');
   const timeoutMs = options.timeoutMs ?? VAULT_TIMEOUT_MS;
   const now = options.now ?? Date.now;
   let clientToken: string | null = null;
   let tokenIssuedAt = 0;
+  let lastReachedAt: number | null = null;
 
   async function send(
     name: string,
@@ -183,6 +198,7 @@ export function createSecretReader(options: SecretReaderOptions): SecretReader {
         signal: AbortSignal.timeout(timeoutMs),
       });
       const body: unknown = await response.json().catch(() => null);
+      if (response.status < HTTP_SERVER_ERROR_MIN) lastReachedAt = now();
       return { status: response.status, body };
     } catch {
       throw new SecretError('vault_unavailable', name);
@@ -291,5 +307,27 @@ export function createSecretReader(options: SecretReaderOptions): SecretReader {
     return version;
   }
 
-  return { getSecret, getSecretMetadata, putSecret };
+  async function healthState(): Promise<SecretStoreState> {
+    try {
+      const response = await options.fetch(`${baoAddr}${HEALTH_PATH}`, { method: 'GET', signal: AbortSignal.timeout(timeoutMs) });
+      await response.body?.cancel().catch(() => undefined);
+      return storeStateOf(response.status);
+    } catch {
+      return 'no_answer';
+    }
+  }
+
+  async function checkHealth(): Promise<SecretStoreHealth> {
+    const state = await healthState();
+    const checkedAt = now();
+    if (state === 'up') lastReachedAt = checkedAt;
+    return {
+      reachable: state === 'up',
+      state,
+      checkedAt: new Date(checkedAt).toISOString(),
+      lastReachedAt: lastReachedAt === null ? null : new Date(lastReachedAt).toISOString(),
+    };
+  }
+
+  return { getSecret, getSecretMetadata, putSecret, checkHealth };
 }

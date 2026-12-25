@@ -12,6 +12,7 @@ import type { Supervisor } from '../coordinator/supervisor.js';
 import type { AuthCutover } from '../creator-auth.js';
 import type { MemoryAccess } from '../memory/areas.js';
 import type { Notice, NotifyResult } from '../messaging/notifier.js';
+import type { SecretStoreHealth } from '../secret-store-health.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import type { TicketStartGate } from '../ticket-starts.js';
@@ -33,6 +34,8 @@ export interface LeonToolDeps {
   keg: KegClient;
   /** Keg's bullpen self-deploys created at or after an ISO time (read with the minter token); read by self_deploy_status. */
   selfDeploys: (sinceIso: string) => Promise<KegSelfDeployRow[]>;
+  /** The secret store's health (never a secret); read by secret_store_status. */
+  secretStoreHealth: () => Promise<SecretStoreHealth>;
   /** The clock for look-back windows (self_deploy_status); defaults to the system clock. */
   now?: () => Date;
   supervisor: Pick<Supervisor, 'dispatch' | 'stop' | 'message' | 'activeRuns'>;

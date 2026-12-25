@@ -2776,6 +2776,13 @@ failing setup in seconds and going back to Ready as `requeued`. Kevin's own star
 
 There is no Kevin toggle: ask him first if he wants fast mode available.
 
+## Secret store check (BULLPEN-217)
+
+Leon's read-only `secret_store_status` asks OpenBao's `/v1/sys/health` now, with no login and no secret read. It returns `reachable`, `state`
+(`up`; `sealed`, `not_initialized` or `error`: it answers but cannot serve secrets; `no_answer`: a network failure or timeout), `checkedAt` and
+`lastReachedAt`: the last good health check or answered secret request since Bullpen started (kept in memory; `null` when none). It does not test
+whether a credential is valid. Tickets that failed only on `vault_unavailable` go back to Ready by themselves once the store answers (BULLPEN-193).
+
 ## API-credit spend accuracy (BULLPEN-172)
 
 A run's charge to the monthly API-credit cap is its `result` line's `total_cost_usd`. A run killed by a restart or
