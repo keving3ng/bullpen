@@ -133,6 +133,7 @@ import type { Choice, CoordinatorResult, ResultPicture } from './result.js';
 import { isEnrolled } from './live-check-proofs.js';
 import { needsChecker, needsLiveCheck, pagesToCapture } from './live-check.js';
 import type { LiveCheckGate, LiveCheckOutcome } from './live-check.js';
+import { SUITE_RUN_EVENT, SuiteRuns } from './suite-runs.js';
 import { OutcomeTracker, parseStreamLine } from './stream.js';
 import type { ParsedEvent, ParsedLine, ResultTokens, RunOutcome } from './stream.js';
 import { KeyedLock } from './keyed-lock.js';
@@ -446,6 +447,7 @@ interface ActiveRun {
   assumptionNote: string;
   deployCommandsSeen: number;
   commands: RunCommands;
+  suiteRuns: SuiteRuns;
   coordinatorEnded: boolean;
   outputCutShort: boolean;
   stage: string;
@@ -1350,6 +1352,7 @@ export class Supervisor {
       assumptionNote: '',
       deployCommandsSeen: 0,
       commands: new RunCommands(),
+      suiteRuns: new SuiteRuns(),
       coordinatorEnded: false,
       outputCutShort: false,
       stage: 'setup',
@@ -2684,6 +2687,11 @@ export class Supervisor {
     return this.prototypeRunnersConfigured;
   }
 
+  repoOf(project: ProjectConfig): { git: GitRunner; dir: string } {
+    const sandbox = sandboxOf(project);
+    return { git: this.runnersFor(sandbox).git, dir: join(reposDirOf(this.deps.config.dataDir, sandbox), project.name) };
+  }
+
   private gitFor(run: ActiveRun): GitRunner {
     return this.runnersFor(sandboxOf(run.project)).git;
   }
@@ -2842,6 +2850,7 @@ export class Supervisor {
     const exit = await streamChild(child, (line) => this.recordLineSafely(run, tracker, line), redact);
     run.child = undefined;
     run.commands.attemptEnded();
+    run.suiteRuns.attemptEnded();
     clearTimeout(run.killTimer);
     run.killTimer = undefined;
     this.chargeAttempt(run, grantedUsd, started);
@@ -3061,6 +3070,7 @@ export class Supervisor {
     if (parsed.editedPaths.length > 0) this.stopForVisualEdit(run, parsed.editedPaths);
     const inferred = tracker.observe(parsed, safeLine);
     this.noteCommands(run, parsed);
+    this.noteSuiteRuns(run, parsed);
     if (parsed.assistantUsage !== undefined) run.attemptUsage.observe(parsed.assistantUsage);
     if (run.attemptSessionId === undefined && parsed.sessionId !== undefined) {
       run.attemptSessionId = parsed.sessionId;
@@ -3088,6 +3098,12 @@ export class Supervisor {
     const rules = { deployCommand, pushesToMain: deliveryModeOf(run.project) !== 'pr', checkoutDir: run.paths.worktreeDir };
     for (const command of parsed.startedCommands) run.commands.started(command, rules);
     for (const toolId of parsed.toolResultIds) run.commands.ended(toolId, parsed.backgroundedIds.includes(toolId));
+  }
+
+  private noteSuiteRuns(run: ActiveRun, parsed: ParsedLine): void {
+    for (const record of run.suiteRuns.observe(parsed, run.project.testCommand.join(' '), this.deps.now().getTime(), this.active.size)) {
+      this.recordStreamEvent(run, { kind: SUITE_RUN_EVENT, payload: { runId: run.runId, ...record } });
+    }
   }
 
   private recordStreamEvent(run: ActiveRun, event: ParsedEvent): void {

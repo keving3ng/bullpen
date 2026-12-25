@@ -60,7 +60,7 @@ function text(value: unknown): string | undefined {
   return value === null || value === undefined ? undefined : String(value);
 }
 
-function lastWeeklyReview(db: DatabaseSync, before: string): string | undefined {
+export function lastWeeklyReview(db: DatabaseSync, before: string): string | undefined {
   const row = db.prepare(
     "SELECT json_extract(payload, '$.at') AS at FROM events WHERE kind = 'audit' AND json_extract(payload, '$.status') = 'ok' "
       + "AND IFNULL(json_extract(payload, '$.cadence'), 'weekly') = 'weekly' AND json_extract(payload, '$.at') < ? ORDER BY id DESC LIMIT 1",
@@ -281,7 +281,7 @@ function bounded<T>(items: readonly T[], max: number, line: (item: T, index: num
   return [...items.slice(0, max).map(line), ...more];
 }
 
-export function renderWeeklyReview(review: WeeklyReview): string {
+export function renderWeeklyReview(review: WeeklyReview, tests: readonly string[]): string {
   const since = review.since === undefined ? `the start of this window (${review.from})` : `the last weekly review (${review.since})`;
   const incomplete = review.incomplete.length === 0 ? ['Complete week: every scheduled audit ran and this audit read every run.']
     : ['Incomplete week:', ...review.incomplete.map((reason) => `- ${reason}`)];
@@ -305,6 +305,8 @@ export function renderWeeklyReview(review: WeeklyReview): string {
     '### Recurring time loss',
     ...ranked,
     ...metricsLines(review.metrics),
+    '',
+    ...tests,
     '',
     `### Recommendations (at most ${MAX_RECOMMENDATIONS})`,
     'Suggestions only: nothing was filed, started or approved.',

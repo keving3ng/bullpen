@@ -23,7 +23,9 @@ export type EventKind =
   | 'inferred_order'
   | 'housekeeping'
   | 'lesson'
-  | 'assumption_check';
+  | 'assumption_check'
+  | 'suite_run'
+  | 'test_catalog';
 
 export interface NewEvent {
   actor: string;

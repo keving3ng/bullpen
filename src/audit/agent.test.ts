@@ -22,6 +22,7 @@ import type { AuditScope, FactoryPhase } from './phase.js';
 import { latestAuditLine, learnedChangedLine } from './report.js';
 import { auditFindingsView } from './findings-lifecycle.js';
 import type { BoardroomMetric } from './weekly-review.js';
+import type { TestSources } from './test-review.js';
 import { ensureTranscriptsDir, transcriptPathFor, TranscriptWriter } from './transcripts.js';
 
 const TZ = 'America/Toronto';
@@ -400,6 +401,8 @@ interface Lifecycle {
   audit(hours: number, scope: AuditScope, steps: Array<[string, unknown]>, statuses?: Record<string, string>): Promise<{ title: string; content: string } | undefined>;
   finding(id: string): Record<string, unknown>;
   metrics?: () => Promise<BoardroomMetric[] | undefined>;
+  testSources?: TestSources;
+  prompts: unknown[];
 }
 
 function lifecycle(): Lifecycle {
@@ -408,12 +411,13 @@ function lifecycle(): Lifecycle {
   const calls: WbCall[] = [];
   const outputs = new Map<string, string>();
   const h: Lifecycle = {
-    s, t0, calls, outputs,
+    s, t0, calls, outputs, prompts: [],
     async audit(hours, scope, steps, statuses = {}) {
       const capture: Capture = { options: [], tools: [], outputs };
+      const scripted = scriptedQuery(capture, steps);
       const result = await runAudit({
-        query: scriptedQuery(capture, steps), db: s.db, redactor: s.redactor, workbench: recordingWorkbench(calls, statuses),
-        transcriptsDir: s.transcriptsDir, now: () => new Date(t0 + hours * HOUR), buildServer: capturingServer(capture), boardroomMetrics: h.metrics,
+        query: (params) => { h.prompts.push(params.prompt); return scripted(params); }, db: s.db, redactor: s.redactor, workbench: recordingWorkbench(calls, statuses),
+        transcriptsDir: s.transcriptsDir, now: () => new Date(t0 + hours * HOUR), buildServer: capturingServer(capture), boardroomMetrics: h.metrics, testSources: h.testSources,
       }, scope);
       if (result === undefined) return undefined;
       const created = calls.filter((call) => call.method === 'createDocument').at(-1)?.args[0] as { title: string; content: string };
@@ -629,6 +633,28 @@ test('BULLPEN-264: a first, partial or interrupted week is named as incomplete, 
     assert.equal(await h.audit(2, WEEKLY_AUDIT_SCOPE, [submit([finding([{ kind: 'event', ref: e1 }], 'Flaky tests')])]), undefined, name);
     assert.equal(h.calls.filter((call) => call.method === 'createDocument').length, documents, `${name}: no second report`);
   }
+});
+
+test('BULLPEN-270: the weekly report judges the sampled tests in the same audit, files on test news alone, and a daily audit reads none of it', async () => {
+  const h = lifecycle();
+  h.s.db.prepare("UPDATE runs SET started_at = ? WHERE id = ?").run(new Date(h.t0 - HOUR).toISOString(), RUN_ID);
+  const log = `\x1e${'a'.repeat(40)}\x1f${new Date(h.t0 - HOUR).toISOString()}\x1fPOUR-1: totals\n\ndiff --git a/a.test.ts b/a.test.ts\n--- a/a.test.ts\n+++ b/a.test.ts\n@@ -0,0 +1,2 @@\n+test('adds ${SECRET}', () => {\n+});\n`;
+  let reads = 0;
+  h.testSources = {
+    projects: [{ name: 'overpour', kind: 'code', workbenchProject: 'pour', repo: 'r', testCommand: ['npm', 'test'], deploy: { kind: 'none' } }],
+    listProjects: async () => { reads += 1; return [{ id: 'pour', name: 'Overpour', status: 'active' }]; },
+    repoOf: () => ({ git: async () => ({ code: 0, stdout: log, stderr: '' }), dir: '/repo' }),
+  };
+  assert.equal(await h.audit(0, DAILY_AUDIT_SCOPE, [submit([])]), undefined);
+  assert.equal(reads, 0);
+  const verdict = { id: 'T1', verdict: 'unnecessary', reason: 'cannot fail' };
+  const weekly = await h.audit(0, WEEKLY_AUDIT_SCOPE, [['submit_findings', { findings: [], test_reviews: [verdict] }]]);
+  assert.match(String(h.prompts.at(-1)), /Sampled changed tests:[\s\S]*"id":"T1","project":"overpour","ticket":"POUR-1"/);
+  assert.ok(!String(h.prompts.at(-1)).includes(SECRET), 'a secret in a test never reaches the prompt');
+  const review = reviewOf(weekly?.content ?? '');
+  assert.match(review, /### Test value and friction\n[\s\S]*- overpour POUR-1: "adds [^\n]*" looks unnecessary, for Kevin to check\n[\s\S]*### Recommendations/);
+  weeklyReviewed(h.s.db, h.t0);
+  assert.equal(await h.audit(1, WEEKLY_AUDIT_SCOPE, [submit([])]), undefined, 'a duplicate weekly run files nothing');
 });
 
 test('BULLPEN-265: the audit files a proven lesson once for Kevin, and one from a single project only waits', async () => {

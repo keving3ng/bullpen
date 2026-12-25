@@ -84,8 +84,12 @@ function isKnownCheck(script: string): boolean {
   return script.split(' && ').every((command) => CHECK_TOOL.test(command));
 }
 
+export function isPlainRead(command: string): boolean {
+  return SAFE_READ.test(command) || SAFE_GIT_READ.test(command);
+}
+
 function isSafeCommand(command: string, scripts: Scripts): boolean {
-  if (SAFE_READ.test(command) || SAFE_GIT_READ.test(command)) return true;
+  if (isPlainRead(command)) return true;
   const check = REPO_CHECKS.get(command);
   return check !== undefined && commandsOfScript(check, scripts)?.every(isKnownCheck) === true;
 }

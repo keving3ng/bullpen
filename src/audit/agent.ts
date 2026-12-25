@@ -17,7 +17,9 @@ import { emptyLedger, runCoverage } from './coverage.js';
 import type { ReadLedger } from './coverage.js';
 import { applyLifecycle, evidenceTickets, isWaitingStatus, knownOpenFindings, planLifecycle, projectedCounts, waitingFindings } from './findings-lifecycle.js';
 import type { AuditWindow } from './findings-lifecycle.js';
-import { buildWeeklyReview, renderWeeklyReview, reviewHasChanges } from './weekly-review.js';
+import { collectTestReview, recordCatalog, renderTestReview, sampledTestsNote, testReviewHasNews } from './test-review.js';
+import type { TestReview, TestSources, TestVerdict } from './test-review.js';
+import { buildWeeklyReview, lastWeeklyReview, renderWeeklyReview, reviewHasChanges } from './weekly-review.js';
 import type { BoardroomMetric, MetricsRead } from './weekly-review.js';
 import { isTranscriptRunId, pruneTranscripts, readTranscriptChunk } from './transcripts.js';
 import { knownLessonsNote, LESSON_AUDIT_RULE, lessonReport, markLessonsReported, recordLessons } from '../lessons/propose.js';
@@ -118,6 +120,7 @@ export interface AuditDeps {
   memory?: MemoryReader;
   projects?: readonly LessonProject[];
   now: () => Date;
+  testSources?: TestSources;
   boardroomMetrics?: () => Promise<BoardroomMetric[] | undefined>;
   buildServer?: (tools: SdkMcpToolDefinition[]) => McpSdkServerConfigWithInstance;
 }
@@ -145,6 +148,7 @@ export interface AuditSession {
   findings: Finding[] | undefined;
   fixes?: VerifiedFix[];
   lessons?: LessonProposal[];
+  testVerdicts?: TestVerdict[];
   ledger?: ReadLedger;
 }
 
@@ -250,11 +254,12 @@ function requireMemory(deps: AuditReadDeps): MemoryReader {
   return deps.memory;
 }
 
-function submitFindings(session: AuditSession, findings: Finding[], fixes: VerifiedFix[] | undefined, lessons: LessonProposal[] | undefined): string {
+function submitFindings(session: AuditSession, findings: Finding[], fixes: VerifiedFix[] | undefined, lessons: LessonProposal[] | undefined, testVerdicts: TestVerdict[] | undefined): string {
   if (session.findings !== undefined) throw new Error('findings were already submitted; the audit is complete');
   session.findings = findings;
   session.fixes = fixes ?? [];
   session.lessons = lessons ?? [];
+  session.testVerdicts = testVerdicts ?? [];
   return `received ${findings.length} findings; the audit is complete, stop now`;
 }
 
@@ -278,7 +283,7 @@ export function buildAuditTools(deps: AuditDeps, session: AuditSession): SdkMcpT
   return [
     ...buildAuditReadTools(deps, session),
     defineAuditTool(deps, session, 'submit_findings', 'Submit your findings once (at most 20), each with event or run ids as evidence.', SUBMIT_FINDINGS_SHAPE,
-      async (input) => submitFindings(session, input.findings, input.verified_fixes, input.lessons)),
+      async (input) => submitFindings(session, input.findings, input.verified_fixes, input.lessons, input.test_reviews)),
   ];
 }
 
@@ -321,7 +326,7 @@ async function readMetrics(deps: AuditDeps): Promise<MetricsRead> {
   }
 }
 
-async function fileReport(deps: AuditDeps, session: AuditSession, window: AuditWindow): Promise<AuditResult | undefined> {
+async function fileReport(deps: AuditDeps, session: AuditSession, window: AuditWindow, tests: TestReview | undefined): Promise<AuditResult | undefined> {
   const { kept, dropped } = keepEvidencedFindings(deps.db, session.findings ?? []);
   const coverage = runCoverage(deps.db, window.start, window.end, session.ledger ?? emptyLedger());
   const tickets = await linkedTicketStates(deps, kept);
@@ -334,10 +339,11 @@ async function fileReport(deps: AuditDeps, session: AuditSession, window: AuditW
   const lessons = lessonReport(deps.db, projects, deps.now());
   const settled = plan.fixes.some((fix) => fix.accepted) || plan.releases.length > 0 || lessons.fresh.length > 0;
   let review: string | undefined;
-  if (window.cadence === 'weekly') {
+  if (tests !== undefined) {
     const weekly = buildWeeklyReview(deps.db, { window, plan, coverage, metrics: await readMetrics(deps) });
-    if (!reviewHasChanges(weekly) && !settled) return undefined;
-    review = renderWeeklyReview(weekly);
+    const verdicts = session.testVerdicts ?? [];
+    if (!reviewHasChanges(weekly) && !settled && !testReviewHasNews(tests, verdicts)) return undefined;
+    review = renderWeeklyReview(weekly, renderTestReview(tests, verdicts));
   } else if (kept.length === 0 && !settled) {
     return undefined;
   }
@@ -358,12 +364,16 @@ export async function runAudit(deps: AuditDeps, scope: AuditScope = WEEKLY_AUDIT
   pruneTranscripts(deps.transcriptsDir, deps.now());
   const end = deps.now();
   const window: AuditWindow = { cadence: scope.cadence, start: new Date(end.getTime() - scope.windowMs).toISOString(), end: end.toISOString() };
+  const tests = scope.cadence !== 'weekly' ? undefined : await collectTestReview({
+    db: deps.db, redactor: deps.redactor, sources: deps.testSources, from: lastWeeklyReview(deps.db, window.end) ?? window.start, end: window.end,
+  });
+  const sampled = tests === undefined ? undefined : sampledTestsNote(tests);
   const session: AuditSession = { open: true, findings: undefined, ledger: emptyLedger() };
   const tools = buildAuditTools({ ...deps, windowMs: scope.windowMs, now: () => end }, session);
   const { abort, cancel: cancelDeadline } = abortAfter(AUDIT_TIMEOUT_MS);
   let failure: string | undefined;
   try {
-    failure = await consumeQuery(deps.query, { prompt: auditPrompt(scope, `${knownFindingsNote(deps.db)}\n\n${knownLessonsNote(deps.db, deps.projects ?? [], end)}`), options: auditOptions(deps, tools, abort, scope) }, TIMEOUT_ERROR, (message) => {
+    failure = await consumeQuery(deps.query, { prompt: auditPrompt(scope, `${knownFindingsNote(deps.db)}\n\n${knownLessonsNote(deps.db, deps.projects ?? [], end)}${sampled === undefined ? '' : `\n\n${deps.redactor.redact(sampled)}`}`), options: auditOptions(deps, tools, abort, scope) }, TIMEOUT_ERROR, (message) => {
       usage.tokens = tokensOf(message) ?? usage.tokens;
     });
   } finally {
@@ -374,7 +384,9 @@ export async function runAudit(deps: AuditDeps, scope: AuditScope = WEEKLY_AUDIT
     if (failure !== undefined) throw new Error(`audit query failed: ${failure}`);
     return undefined;
   }
-  return fileReport(deps, session, window);
+  const result = await fileReport(deps, session, window, tests);
+  if (tests !== undefined) recordCatalog(deps.db, deps.redactor, tests, window.end);
+  return result;
 }
 
 export interface AuditRunnerDeps {

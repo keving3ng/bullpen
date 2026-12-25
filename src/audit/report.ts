@@ -4,6 +4,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import type { RunCoverage } from './coverage.js';
 import { LESSON_PROPOSAL_SCHEMA, MAX_PROPOSED_LESSONS } from '../lessons/propose.js';
+import { MAX_TEST_REVIEWS, TEST_REVIEW_SCHEMA } from './test-review.js';
 import { FINDING_ID_PATTERN } from './findings-lifecycle.js';
 import type { DatedEvidence, FindingObservation, FindingState, FindingRelease, FixDecision, LifecyclePlan } from './findings-lifecycle.js';
 
@@ -44,6 +45,8 @@ export const SUBMIT_FINDINGS_SHAPE = {
     .describe('Known findings you checked and found fixed, each with evidence that the fix holds. Not seeing an issue is not a fix: leave it out.'),
   lessons: z.array(LESSON_PROPOSAL_SCHEMA).max(MAX_PROPOSED_LESSONS).optional()
     .describe('Problems that retro events report repeatedly, for Kevin to turn into guidance'),
+  test_reviews: z.array(TEST_REVIEW_SCHEMA).max(MAX_TEST_REVIEWS).optional()
+    .describe('One verdict per sampled changed test listed in your prompt; omit when none is listed'),
 };
 
 export type Finding = z.output<typeof FINDING_SCHEMA>;

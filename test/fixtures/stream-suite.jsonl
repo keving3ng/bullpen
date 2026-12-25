@@ -1,0 +1,6 @@
+{"type":"system","subtype":"init","session_id":"sess-fixture-suite"}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_1","name":"Bash","input":{"command":"npm run build"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu_1","is_error":true,"content":"✖ POUR-3: pours once (4ms)\nℹ pass 1\nℹ fail 1"}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_2","name":"Bash","input":{"command":"npm run build"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu_2","content":"ℹ pass 2\nℹ fail 0"}]}}
+{"type":"result","subtype":"success","is_error":false,"num_turns":2,"result":"All done.","session_id":"sess-fixture-suite"}

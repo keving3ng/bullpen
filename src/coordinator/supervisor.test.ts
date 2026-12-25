@@ -1668,6 +1668,16 @@ test('BULLPEN-222: a crash leaves the run at the last thing its coordinator said
   assert.equal(atCrash?.['seen_at_ms'], laterBy(25).getTime());
 });
 
+test('BULLPEN-270: each finished suite run of a coordinator is recorded with its run, ticket and result, for the weekly review', async () => {
+  const h = makeHarness({ fixture: 'stream-suite.jsonl', result: DONE_RESULT });
+  const runId = await dispatchAndWait(h);
+  const recorded = h.events().filter((event) => event.kind === 'suite_run');
+  assert.deepEqual(recorded.map(({ project, payload }) => [project, payload['runId'], payload['full'], payload['outcome'], payload['shared']]), [
+    ['overpour', runId, true, 'failed', false], ['overpour', runId, true, 'passed', false],
+  ]);
+  assert.deepEqual(recorded[1]?.payload['afterFailure'], { change: 'none', failing: ['POUR-3: pours once'] });
+});
+
 test('run env contains no keys beyond the allowlist and keg token file is deleted after run', async () => {
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
   const runId = await dispatchAndWait(h);

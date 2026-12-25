@@ -1895,6 +1895,24 @@ directives, jobs or messages.
   inside the window, failed or skipped audits, partial coverage). Boardroom metrics are shown when a source is
   wired (`boardroomMetrics`; none is yet); otherwise it says they are missing and a failed read is logged as an
   `error` event. A weekly run with no change since the last weekly review (a duplicate run included) files nothing.
+- Test value and friction (BULLPEN-270): the weekly review has a `### Test value and friction` section
+  (`src/audit/test-review.ts`). A weekly run with test news and no new finding still files. There is no target for the
+  number of tests, and "missing" always means not measured, never zero.
+  - Projects: Workbench's project list against Bullpen's own. Only active projects are read. Paused and archived ones are
+    named and nothing of theirs is read or sampled. New, reactivated and newly held projects come from the last review's
+    list (`test_catalog` event). When the list cannot be read, the section is missing, because the holds are unknown.
+  - Sample: up to 8 changed tests from main, spread over projects, with their diffs in the audit's own prompt (no extra
+    model call). The auditor answers in `submit_findings.test_reviews`; a test it skips reads "not reviewed".
+  - Suite time: the supervisor records a `suite_run` event for each finished test command in a run (time, result,
+    runner, whether other runs were active, failing test names). Only passing runs of the whole command on the same
+    runner and load are compared, with the 28 days before. Fewer than 3 earlier like runs: not compared. Events start
+    with this release, so the first reports say missing.
+  - Flaky rerun: the suite passed after a failure with no edit and no command other than plain reads in between.
+  - Regressions protected: a failing test that is on main and that the ticket did not add, then an edit, then a pass.
+  - Growth: test lines on main (added minus removed), this period and the one before, as last fetched by a run.
+  - Outliers are for Kevin to look at, nothing is blocked: a suite run over 1.5 times and 30 s above the usual, a flaky
+    rerun, a ticket adding over 3 times and 200 lines more than the usual change.
+  - Test blocks: `blocked` and `refused` events that name BENCH-229. Workbench's own count is not read.
 - Read surface: `GET /api/audit-findings` (Bullpen's read API, redacted) gives counts by state and, per finding,
   its dates, reports, linked tasks and evidence links (Workbench report ids, event and run ids). Titles only with
   Kevin's session.

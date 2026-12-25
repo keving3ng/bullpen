@@ -809,6 +809,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       transcriptsDir,
       memory: createMemoryReader({ memory: leonMemory, projects: config.projects }),
       projects: config.projects,
+      testSources: { projects: config.projects, listProjects: () => workbenchFor(AUDIT_AGENT).listProjects(), repoOf: (project) => supervisor.repoOf(project) },
       now,
     }, scope, usage),
   });

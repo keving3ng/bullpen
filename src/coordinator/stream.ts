@@ -25,6 +25,12 @@ export interface StartedCommand {
   background: boolean;
 }
 
+export interface ToolResult {
+  id: string;
+  isError: boolean;
+  text: string;
+}
+
 export interface ParsedLine {
   events: ParsedEvent[];
   rateLimit?: RateLimitSignal;
@@ -35,6 +41,7 @@ export interface ParsedLine {
   assistantUsage?: MessageUsage;
   subagentIds: string[];
   toolResultIds: string[];
+  toolResults: ToolResult[];
   backgroundedIds: string[];
   editedPaths: string[];
   startedCommands: StartedCommand[];
@@ -183,11 +190,18 @@ function wasMovedToBackground(line: JsonObject, block: JsonObject): boolean {
   return MOVED_TO_BACKGROUND.test(JSON.stringify(block['content'] ?? ''));
 }
 
+function resultText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content.filter(isObject).map((part) => asString(part['text']) ?? '').join('\n');
+}
+
 function parseUser(line: JsonObject, parsed: ParsedLine): void {
   for (const block of contentBlocks(line)) {
     const id = asString(block['tool_use_id']);
     if (block['type'] !== 'tool_result' || id === undefined) continue;
     parsed.toolResultIds.push(id);
+    parsed.toolResults.push({ id, isError: block['is_error'] === true, text: resultText(block['content']) });
     if (wasMovedToBackground(line, block)) parsed.backgroundedIds.push(id);
   }
 }
@@ -265,7 +279,7 @@ function parseResult(line: JsonObject, parsed: ParsedLine): void {
 }
 
 export function parseStreamLine(line: string, commands?: RunCommands): ParsedLine {
-  const parsed: ParsedLine = { events: [], subagentIds: [], toolResultIds: [], backgroundedIds: [], editedPaths: [], startedCommands: [] };
+  const parsed: ParsedLine = { events: [], subagentIds: [], toolResultIds: [], toolResults: [], backgroundedIds: [], editedPaths: [], startedCommands: [] };
   let value: unknown;
   try {
     value = JSON.parse(line);
