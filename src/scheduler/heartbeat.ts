@@ -497,6 +497,15 @@ function waitingForSlot(deps: HeartbeatDeps, ready: ReadyCandidate[]): Record<st
   return counts;
 }
 
+function measuredWaiting(deps: HeartbeatDeps, ready: ReadyCandidate[]): Record<string, number> | undefined {
+  try {
+    return waitingForSlot(deps, ready);
+  } catch (error) {
+    logError(deps, 'idle_slot_waiting', error);
+    return undefined;
+  }
+}
+
 function logHeartbeat(
   deps: HeartbeatDeps, state: StoredHeartbeat, changes: HeartbeatChange[], wokeLeon: boolean, options: HeartbeatOptions, started: AutoStart[], checked: ReadyCandidate[],
 ): void {
@@ -522,7 +531,7 @@ function logHeartbeat(
       started: started.map((run) => `${run.project}:${run.ticket}`),
       wokeLeon,
       runCeiling: runCeilingNow(deps),
-      waiting: waitingForSlot(deps, checked),
+      waiting: measuredWaiting(deps, checked),
     },
   });
 }
