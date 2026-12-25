@@ -871,7 +871,6 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     cwd: config.dataDir,
     env: () => startupEnv,
     pacer,
-    activeRuns: () => supervisor.activeRuns().length,
     client: questionCheckClient,
     getTicket: (id) => workbenchFor(GATEKEEPER_READER_AGENT).getTicket(id),
     listComments: (id, limit) => workbenchFor(GATEKEEPER_READER_AGENT).listComments(id, limit),

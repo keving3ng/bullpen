@@ -31,7 +31,6 @@ function harness(reply: string, allow = true) {
     cwd: '.',
     env: () => ({}),
     pacer: { admit: async () => (allow ? { allow: true } : { allow: false, reason: 'paused' }) as Awaited<ReturnType<QuestionCheckDeps['pacer']['admit']>> },
-    activeRuns: () => 0,
     client: async () => client,
     getTicket: async () => TICKET,
     listComments: async () => [],
@@ -80,7 +79,7 @@ test('BULLPEN-507: being over the weekly pace or at the run limit does not hold 
   const { deps, decisions } = harness('{"decision":"confirm","reason":"x"}');
   await checkQuestions({
     ...deps,
-    pacer: { admit: async (input) => ({ allow: input.skipWeeklyPace === true && input.skipConcurrency === true }) as Awaited<ReturnType<QuestionCheckDeps['pacer']['admit']>> },
+    pacer: { admit: async (input) => ({ allow: input.skipWeeklyPace === true && input.skipConcurrency === true && input.activeRuns === 0 }) as Awaited<ReturnType<QuestionCheckDeps['pacer']['admit']>> },
   });
   assert.equal(decisions.length, 1);
 });
