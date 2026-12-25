@@ -34,6 +34,13 @@ test('readResult returns undefined for missing file, bad JSON and bad schema', (
   assert.equal(readResult(writeTemp(JSON.stringify({ status: 'done', summary: '' }))), undefined);
 });
 
+test('BULLPEN-479: a bad evidence field is dropped from a blocked result and still rejects a done one', () => {
+  const blocked = { status: 'blocked', summary: 'Needs a decision', evidence: { commit: 'abc1234', job_id: 7, url: null }, blocker_reason: 'pick one' };
+  assert.deepEqual(readResult(writeTemp(JSON.stringify(blocked))), { ...blocked, evidence: { commit: 'abc1234' } });
+  assert.deepEqual(readResult(writeTemp(JSON.stringify({ ...blocked, evidence: 'none' })))?.evidence, {});
+  assert.equal(readResult(writeTemp(JSON.stringify({ ...DONE, evidence: { ...DONE.evidence, job_id: 7 } }))), undefined);
+});
+
 test('done without release_id or health is invalid', () => {
   const noRelease = { ...DONE, evidence: { health: '200 OK' } };
   const noHealth = { ...DONE, evidence: { release_id: 'rel-1' } };

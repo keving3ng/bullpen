@@ -98,11 +98,18 @@ function isMissing(path: string): boolean {
   }
 }
 
+function withoutBadEvidence(json: unknown): unknown {
+  if (!isRecord(json) || json['status'] !== 'blocked') return json;
+  const given = isRecord(json['evidence']) ? json['evidence'] : {};
+  const evidence = Object.fromEntries(Object.entries(given).filter(([, value]) => typeof value === 'string'));
+  return { ...json, evidence };
+}
+
 export function readResultFile(path: string): ResultRead {
   if (isMissing(path)) return { result: undefined, problem: 'no result file was written' };
   const json = readCoordinatorJson(path);
   if (json === undefined) return { result: undefined, problem: 'the result file is not readable JSON' };
-  const parsed = CoordinatorResult.safeParse(json);
+  const parsed = CoordinatorResult.safeParse(withoutBadEvidence(json));
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
     const field = issue === undefined || issue.path.length === 0 ? 'the result' : issue.path.join('.');
