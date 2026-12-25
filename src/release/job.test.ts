@@ -20,7 +20,7 @@ import { openDatabase } from '../store/db.js';
 import { upsertHold } from '../store/holds.js';
 import { listEvents } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
-import { FROZEN_RETRY_MS, MAX_CLOSE_ATTEMPTS, MAX_DEFERRED_TRIES, RELEASE_WAIT_LIMIT_MS, ReleaseJob, SWAP_HOLD_CAP_MS } from './job.js';
+import { FOLLOW_ERROR_LIMIT_MS, FROZEN_RETRY_MS, MAX_CLOSE_ATTEMPTS, MAX_DEFERRED_TRIES, RELEASE_WAIT_LIMIT_MS, ReleaseJob, SWAP_HOLD_CAP_MS } from './job.js';
 import { readReleaseNow } from './now-store.js';
 import type { ReleaseJobDeps } from './job.js';
 import { REVIEWER_BLOCKED_STAGE } from './block-event.js';
@@ -77,6 +77,7 @@ interface Setup {
   status?: Partial<SelfDeployStatus>;
   selfDeployGone?: boolean;
   goneStatus?: number;
+  kegListDown?: boolean;
   unknown?: string[];
   workbenchDown?: { down: boolean };
   remoteFails?: { fail: boolean };
@@ -196,7 +197,7 @@ function setup(options: Setup = {}) {
     },
     keg: {
       liveCommit: async () => clock.base,
-      selfDeploys: async () => (runs.length > 0 ? (options.kegRowsAfterRun ?? options.kegRows) : options.kegRows) ?? [],
+      selfDeploys: async () => (options.kegListDown === true ? Promise.reject(new KegError('keg unreachable', 0)) : runs.length > 0 ? (options.kegRowsAfterRun ?? options.kegRows) ?? [] : options.kegRows ?? []),
       selfDeploy: async (id) => ((options.selfDeployGone === true) ? Promise.reject(new KegError('gone', options.goneStatus ?? 404)) : { id, state: 'succeeded', workbench_task_id: minted.at(-1) ?? 'BULLPEN-94', commit_sha: lastCommit, created_at: clock.now.getTime(), release_id: RELEASE_ID, watch_result: 'passed', watch_reason: null, error: null, code: null, ...options.status }),
       mint: async (anchor) => {
         if (options.unknown?.includes(anchor) === true) throw new KegError('provenance unavailable', 409, 'provenance_unavailable');
@@ -945,6 +946,70 @@ test('BULLPEN-317: a self-deploy that Keg answers with 410 ends abandoned, not s
   assert.equal(h.db.prepare("SELECT state FROM self_releases WHERE id = 'rel-410'").get()?.['state'], 'abandoned', 'a gone self-deploy is no longer open');
   await h.beats(1);
   assert.ok(h.minted.length > 0, 'a later beat can start a release again');
+});
+
+function submittedRelease(options: Setup): ReturnType<typeof setup> {
+  const h = setup(options);
+  insertRelease(h.db, { id: 'rel-open', startedAt: START.toISOString(), head: HEAD, tickets: ['BULLPEN-94'], anchor: 'BULLPEN-94', closable: ['BULLPEN-94'], untrusted: [] });
+  markSubmitted(h.db, 'rel-open', 'sd-open');
+  return h;
+}
+
+function openRowState(h: ReturnType<typeof setup>): unknown {
+  return h.db.prepare("SELECT state FROM self_releases WHERE id = 'rel-open'").get()?.['state'];
+}
+
+function moveClock(h: ReturnType<typeof setup>, sinceStartMs: number): void {
+  h.clock.now = new Date(START.getTime() + sinceStartMs);
+}
+
+test('BULLPEN-317: a self-deploy whose status keeps failing ends failed after the limit, Kevin hears once, and the next main commit releases', async () => {
+  const cases: Array<[string, Setup]> = [
+    ['403', { goneStatus: 403 }],
+    ['400', { goneStatus: 400 }],
+    ['403 for every Keg call', { goneStatus: 403, kegListDown: true }],
+    ['500 for this self-deploy only', { goneStatus: 500 }],
+  ];
+  for (const [name, options] of cases) {
+    const setupOptions: Setup = { selfDeployGone: true, ...options };
+    const h = submittedRelease(setupOptions);
+    await h.beats(1);
+    moveClock(h, FOLLOW_ERROR_LIMIT_MS - 1);
+    await h.beats(1);
+    assert.equal(openRowState(h), 'submitted', `${name}: kept open before the limit`);
+    moveClock(h, FOLLOW_ERROR_LIMIT_MS);
+    await h.beats(1);
+    assert.equal(openRowState(h), 'failed', `${name}: ended at the limit`);
+    setupOptions.kegListDown = false;
+    await h.beats(1);
+    assert.equal(h.runs.length, 0, `${name}: the same commit is not tried again`);
+    h.clock.head = 'e'.repeat(40);
+    await h.beats(1);
+    assert.equal(h.runs.length, 1, `${name}: a new main commit releases`);
+    const failed = h.notices.filter((notice) => notice.message === 'release.failed');
+    assert.equal(failed.length, 1, `${name}: one notice`);
+    assert.match(failed[0]?.text ?? '', /could not find out whether its release of BULLPEN-94 went live/, name);
+    assert.doesNotMatch(failed[0]?.text ?? '', /did not go live/, `${name}: the outcome is unknown, so the notice does not claim it`);
+  }
+});
+
+test('BULLPEN-317: a Keg outage or an answer in between never ends a submitted release', async () => {
+  const outage = submittedRelease({ selfDeployGone: true, goneStatus: 0, kegListDown: true });
+  await outage.beats(1);
+  moveClock(outage, 2 * FOLLOW_ERROR_LIMIT_MS);
+  await outage.beats(1);
+  assert.equal(openRowState(outage), 'submitted', 'Keg answers nothing, so nothing is known about this release');
+
+  const options: Setup = { selfDeployGone: true, goneStatus: 500, status: { state: 'building' } };
+  const recovered = submittedRelease(options);
+  await recovered.beats(1);
+  options.selfDeployGone = false;
+  moveClock(recovered, FOLLOW_ERROR_LIMIT_MS - 1);
+  await recovered.beats(1);
+  options.selfDeployGone = true;
+  moveClock(recovered, FOLLOW_ERROR_LIMIT_MS);
+  await recovered.beats(1);
+  assert.equal(openRowState(recovered), 'submitted', 'a good answer starts the count again');
 });
 
 test('BULLPEN-304 (review): a refused change returns only the blamed tickets to the agent; the others keep their state; BULLPEN-258: with the reviewer\'s finding attached', async () => {

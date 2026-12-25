@@ -108,6 +108,7 @@ export const STUCK_OPTIONS = ['Look into it', 'Leave it'] as const;
 const INTERRUPT_RUNS_AFTER_MS = 30 * 60 * 1000;
 export const STUCK_NOTICE_AFTER_MS = 2 * 60 * 60 * 1000;
 
+export const FOLLOW_ERROR_LIMIT_MS = 2 * 60 * 60 * 1000;
 export const MAX_DEFERRED_TRIES = 3;
 export const MAX_CLOSE_ATTEMPTS = 5;
 const STOP_POLL_MS = 30_000;
@@ -126,6 +127,11 @@ const HTTP_NOT_FOUND = 404;
 const GONE_STATUSES: readonly number[] = [HTTP_NOT_FOUND, 410];
 
 class WorkbenchUnavailable extends Error {}
+
+function isKegRefusal(error: unknown): boolean {
+  return error instanceof KegError && error.status >= 400 && error.status < 500;
+}
+
 const WATCH_PASSED = 'passed';
 const RELEASE_ID_BYTES = 8;
 const MAX_ACCEPTANCE_CHARS = 4000;
@@ -333,6 +339,7 @@ export class ReleaseJob {
   private swapCapLogged: string | undefined;
   private awaitingKevin: string | undefined;
   private accepted: { id: string; atMs: number } | undefined;
+  private followFailing: { id: string; sinceMs: number } | undefined;
   private readonly joined = new Set<string>();
   private readonly abort = new AbortController();
   private looking: Promise<void> | undefined;
@@ -404,7 +411,7 @@ export class ReleaseJob {
     try {
       const open = openRelease(this.deps.db);
       if (open === undefined) await this.maybeStart();
-      else await this.follow(open);
+      else await this.followOrGiveUp(open);
       await this.reportStuck();
     } catch (error) {
       this.event('error', { stage: 'release', message: errorMessage(error) });
@@ -1144,6 +1151,43 @@ export class ReleaseJob {
       ...(record.reviewedFiles === undefined ? {} : { reviewedFiles: record.reviewedFiles.length }),
     });
     return record.selfDeployId;
+  }
+
+  private async followOrGiveUp(row: ReleaseRow): Promise<void> {
+    try {
+      await this.follow(row);
+      this.followFailing = undefined;
+    } catch (error) {
+      await this.giveUpWhenLasting(row, error);
+      throw error;
+    }
+  }
+
+  private async giveUpWhenLasting(row: ReleaseRow, error: unknown): Promise<void> {
+    const nowMs = this.deps.now().getTime();
+    if (this.followFailing?.id !== row.id) this.followFailing = { id: row.id, sinceMs: nowMs };
+    if (nowMs - this.followFailing.sinceMs < FOLLOW_ERROR_LIMIT_MS) return;
+    if (!isKegRefusal(error) && !(await this.kegAnswers(row))) return;
+    this.followFailing = undefined;
+    const last = this.deps.redactor.redact(oneLine(errorMessage(error), FINDING_LINE_CHARS));
+    await this.end(row, 'failed', `Bullpen could not find out how it ended; the last error: ${last}`, undefined, {}, [], { tellKevin: false });
+    await this.noticeOnce({
+      kind: 'job_report',
+      message: 'release.failed',
+      ref: `release:unknown:${row.id}`,
+      tickets: row.tickets.map((id) => ({ id })),
+      text: `Bullpen could not find out whether its release of ${row.tickets.join(', ')} went live, so those tickets stay open. Asking Keg failed for over 2 hours; the last error: ${last}. Bullpen will not retry this commit; it releases again once main moves.`,
+    });
+  }
+
+  private async kegAnswers(row: ReleaseRow): Promise<boolean> {
+    try {
+      await this.deps.keg.selfDeploys();
+      return true;
+    } catch (error) {
+      this.event('error', { stage: 'release_keg_unavailable', release: row.id, message: errorMessage(error) });
+      return false;
+    }
   }
 
   private async follow(row: ReleaseRow): Promise<void> {
