@@ -646,6 +646,7 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: 'prototype_tickets', column: 'brief_hash', definition: 'TEXT' },
   { table: 'runs', column: 'started_by', definition: 'TEXT' },
   { table: 'decision_queue', column: 'standalone', definition: 'INTEGER NOT NULL DEFAULT 0' },
+  { table: 'decision_queue', column: 'walk_at', definition: 'TEXT' },
 ];
 
 function hasColumn(db: DatabaseSync, table: string, column: string): boolean {

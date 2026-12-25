@@ -619,6 +619,10 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       if (late.telegram === undefined) throw new Error('telegram is not started');
       await late.telegram.remove(messageId);
     },
+    setButtons: async (messageId, buttons) => {
+      if (late.telegram === undefined) throw new Error('telegram is not started');
+      await late.telegram.setButtons(messageId, buttons);
+    },
     decisionQueue: config.decisionQueue,
     logOwner: {
       workbench: workbenchFor(LEON_AGENT),
@@ -1067,8 +1071,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
         return;
       }
       if (await handleSeriesTap(tap.data, tap.messageId)) return;
-      notifier.markAnswered(tap.messageId);
       if (await notifier.queueTap(tap.data, tap.messageId)) return;
+      notifier.markAnswered(tap.messageId);
       const triageTap = parseTriageTap(tap.data);
       if (triageTap !== undefined) {
         enqueueTriageTap(triageTap);

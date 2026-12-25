@@ -6,7 +6,7 @@ import type { Redactor } from '../store/redact.js';
 import { plainMessage, plainRefs } from './plain-refs.js';
 import { isSendFailure } from './send-failure.js';
 import { reportSafely, SerialQueue } from '../async.js';
-import { withdrawQuestion, enqueue, handleQueueTap, isDecisionKind, isLogKind, logEntry, markShown, mustQueue, refreshSummary, settleOpen } from './decision-queue.js';
+import { withdrawQuestion, enqueue, handleQueueTap, isDecisionKind, isLogKind, logEntry, markShown, mustQueue, pausedWalkButtons, refreshSummary, settleOpen, walkButtonsOn, walkOnFrom } from './decision-queue.js';
 import type { QueueHost, QueueItemInput } from './decision-queue.js';
 import { isEmergency } from './emergencies.js';
 import { ownerTicketFor } from './log-owner.js';
@@ -95,6 +95,7 @@ export interface NotifierDeps {
   send: (text: string, opts: SendOptions) => Promise<readonly number[] | void>;
   edit?: (messageId: number, text: string, opts: { layout: boolean; buttons?: NoticeButton[]; topic?: string }) => Promise<void>;
   remove?: (messageId: number) => Promise<void>;
+  setButtons?: (messageId: number, buttons: NoticeButton[]) => Promise<void>;
   decisionQueue?: boolean;
   topicReady?: (topic: string) => Promise<boolean>;
   topicGone?: (topic: string, error: unknown) => boolean;
@@ -215,8 +216,14 @@ export function withTicketHeading(text: string, tickets: readonly TicketHeading[
   return text.startsWith(`${line}\n`) ? text : `${line}\n\n${text}`;
 }
 
+function replyWithNext(deps: NotifierDeps, notice: Notice): Notice {
+  if (deps.decisionQueue !== true || notice.kind !== 'conversation_reply' || notice.topic !== undefined || notice.buttons !== undefined) return notice;
+  const buttons = pausedWalkButtons(deps.db, deps.now());
+  return buttons.length === 0 ? notice : { ...notice, buttons };
+}
+
 async function notifyNow(deps: NotifierDeps, sent: Notice): Promise<NotifyResult> {
-  const original: Notice = asksKevin(sent.message) && isLogKind(sent.kind) ? { ...sent, kind: 'question' } : sent;
+  const original = replyWithNext(deps, asksKevin(sent.message) && isLogKind(sent.kind) ? { ...sent, kind: 'question' } : sent);
   const redacted = deps.redactor.redact(withTicketHeading(original.text, original.tickets));
   const text = plainMessage(redacted);
   const overnight = bandAt(deps.now(), deps.tz) === 'overnight';
@@ -293,7 +300,7 @@ async function updateInPlace(deps: NotifierDeps, oldRef: string, notice: Notice,
   const topic = row['topic'] === null ? undefined : String(row['topic']);
   try {
     if (text.length > MAX_EDIT_LENGTH) throw new Error('edited text too long');
-    await deps.edit(Number(row['message_id']), text, { layout: PHONE_LAYOUT_KINDS.includes(notice.kind), buttons, ...(topic === undefined ? {} : { topic }) });
+    await deps.edit(Number(row['message_id']), text, { layout: PHONE_LAYOUT_KINDS.includes(notice.kind), buttons: [...buttons, ...(topic === undefined ? walkButtonsOn(deps.db, deps.now(), Number(row['message_id'])) : [])], ...(topic === undefined ? {} : { topic }) });
   } catch (cause) {
     const message = cause instanceof Error ? cause.message : String(cause);
     if (!/not modified/i.test(message)) {
@@ -352,6 +359,7 @@ function queueHost(deps: NotifierDeps): QueueHost {
   const edit = deps.edit;
   if (edit !== undefined) host.edit = (messageId, text, buttons) => edit(messageId, text, { layout: false, buttons });
   if (deps.remove !== undefined) host.remove = deps.remove;
+  if (deps.setButtons !== undefined) host.setButtons = deps.setButtons;
   return host;
 }
 
@@ -486,8 +494,10 @@ async function editOne(deps: NotifierDeps, row: Record<string, unknown>, update:
   try {
     if (deps.edit === undefined) throw new Error('editing is not available');
     if (text.length > MAX_EDIT_LENGTH) throw new Error('edited text too long');
-    const topic = row['topic'] === null || row['topic'] === undefined ? {} : { topic: String(row['topic']) };
-    await deps.edit(Number(row['message_id']), text, { layout: PHONE_LAYOUT_KINDS.includes(String(row['kind']) as NoticeKind), ...topic });
+    const messageId = Number(row['message_id']);
+    const inTopic = row['topic'] !== null && row['topic'] !== undefined;
+    const place = inTopic ? { topic: String(row['topic']) } : { buttons: walkButtonsOn(deps.db, deps.now(), messageId) };
+    await deps.edit(messageId, text, { layout: PHONE_LAYOUT_KINDS.includes(String(row['kind']) as NoticeKind), ...place });
   } catch (cause) {
     settle(deps, id, 'edit_failed');
     appendEvent(deps.db, deps.redactor, { actor: NOTIFIER_ACTOR, kind: 'error', payload: { stage: 'notice_edit', ref, message: cause instanceof Error ? cause.message : String(cause) } });
@@ -511,9 +521,12 @@ async function editByRefNow(deps: NotifierDeps, ref: string, update: (sentText: 
 async function replaceNow(deps: NotifierDeps, messageId: number, rawText: string, rawButtons: readonly NoticeButton[]): Promise<number | undefined> {
   const text = plainMessage(deps.redactor.redact(rawText));
   const buttons = plainLabels(rawButtons.map((button) => ({ label: deps.redactor.redact(button.label), data: button.data }))) ?? [];
+  const sendState = JSON.stringify({ layout: true, buttons });
+  if (buttons.length > 0) buttons.push(...walkButtonsOn(deps.db, deps.now(), messageId));
   try {
     if (deps.edit === undefined) throw new Error('editing is not available');
     await deps.edit(messageId, text, { layout: true, buttons });
+    deps.db.prepare("UPDATE decision_queue SET send_state = ? WHERE message_id = ? AND state = 'shown'").run(sendState, messageId);
     return messageId;
   } catch (cause) {
     appendEvent(deps.db, deps.redactor, { actor: NOTIFIER_ACTOR, kind: 'warn', payload: { stage: 'notice_replace_edit', message: cause instanceof Error ? cause.message : String(cause) } });
@@ -528,7 +541,7 @@ async function replaceNow(deps: NotifierDeps, messageId: number, rawText: string
   }
   if (sent === null) return undefined;
   deps.db.prepare('UPDATE notices SET message_id = ? WHERE message_id = ? AND topic IS NULL').run(sent, messageId);
-  deps.db.prepare("UPDATE decision_queue SET message_id = ? WHERE message_id = ? AND state = 'shown'").run(sent, messageId);
+  deps.db.prepare("UPDATE decision_queue SET message_id = ?, send_state = ? WHERE message_id = ? AND state = 'shown'").run(sent, sendState, messageId);
   return sent;
 }
 
@@ -546,8 +559,8 @@ function takeHeldNotices(deps: NotifierDeps): HeldNotices {
 
 export function createNotifier(deps: NotifierDeps): Notifier {
   const queue = new SerialQueue();
-  const refreshLater = (): void => {
-    queue.run(() => refreshSummary(queueHost(deps))).catch((cause: unknown) => {
+  const updateLater = (update: (host: QueueHost) => Promise<void>): void => {
+    queue.run(() => update(queueHost(deps))).catch((cause: unknown) => {
       appendEvent(deps.db, deps.redactor, { actor: NOTIFIER_ACTOR, kind: 'error', payload: { stage: 'decision_summary', message: cause instanceof Error ? cause.message : String(cause) } });
     });
   };
@@ -567,7 +580,7 @@ export function createNotifier(deps: NotifierDeps): Notifier {
     },
     markAnswered(messageId) {
       markAnsweredNow(deps, messageId);
-      if (deps.decisionQueue === true && settleOpen(deps.db, { messageId })) refreshLater();
+      if (deps.decisionQueue === true && settleOpen(deps.db, { messageId })) updateLater((host) => walkOnFrom(host, messageId));
     },
     editByRef(ref, update) {
       return queue.run(() => editByRefNow(deps, ref, update));
@@ -577,7 +590,7 @@ export function createNotifier(deps: NotifierDeps): Notifier {
       return queue.run(() => handleQueueTap(queueHost(deps), data, messageId));
     },
     kevinWrote() {
-      if (deps.decisionQueue === true && settleOpen(deps.db, { typed: true })) refreshLater();
+      if (deps.decisionQueue === true && settleOpen(deps.db, { typed: true })) updateLater(refreshSummary);
     },
     replace(messageId, text, buttons) {
       return queue.run(() => replaceNow(deps, messageId, text, buttons));

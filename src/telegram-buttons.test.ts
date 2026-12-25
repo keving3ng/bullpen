@@ -57,11 +57,15 @@ test("Kevin's tap is acknowledged, its buttons removed, and routed to onButton; 
   }
 });
 
-test('BULLPEN-183: a question-series tap keeps its buttons (code edits the message to the next step)', async () => {
-  const t = setup([tap(1, OWNER, 'aqs:7:0:1')]);
-  await t.telegram.pollOnce();
-  assert.deepEqual(t.calls.slice(1).map((call) => call.url.split('/').at(-1)), ['answerCallbackQuery']);
-  assert.deepEqual(t.taps, [{ data: 'aqs:7:0:1', messageId: 500 }]);
+test('BULLPEN-183, BULLPEN-235: a question-series tap and a queue Next tap keep the buttons (code edits the message itself)', async () => {
+  for (const data of ['aqs:7:0:1', 'dq:next:7']) {
+    const t = setup([tap(1, OWNER, data)]);
+    await t.telegram.pollOnce();
+    assert.deepEqual(t.calls.slice(1).map((call) => call.url.split('/').at(-1)), ['answerCallbackQuery'], data);
+    assert.deepEqual(t.taps, [{ data, messageId: 500 }]);
+    await t.telegram.setButtons(500, [{ label: 'Yes', data: 'ask:7:0' }]);
+    assert.deepEqual(t.calls.at(-1)?.body, { chat_id: OWNER, message_id: 500, reply_markup: { inline_keyboard: [[{ text: 'Yes', callback_data: 'ask:7:0' }]] } });
+  }
 });
 
 test('a tap from anyone else, or from a group chat, is rejected and never routed (BULLPEN-122)', async () => {

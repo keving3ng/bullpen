@@ -319,6 +319,11 @@ function queueSetup(start: Date, path = ':memory:', extra: Partial<NotifierDeps>
       chat.delete(id);
       log.push(`delete ${id}`);
     },
+    setButtons: async (id, buttons) => {
+      const message = chat.get(id);
+      if (message === undefined) throw new Error('editMessageReplyMarkup failed: HTTP 400');
+      message.buttons = buttons.map((button) => button.data);
+    },
   });
   const summaryId = (): number => Number(db.prepare('SELECT message_id FROM decision_summary').get()?.['message_id']);
   const ask = (text: string, extra: Partial<Notice> = {}): Promise<string> => notifier.notify({ kind: 'question', text, buttons: [{ label: 'Yes', data: `ask:${nextId}:0` }], ...extra });
@@ -386,18 +391,16 @@ test('BULLPEN-174: Ready shows one item with its own buttons; answering updates 
   assert.equal(await t.notifier.queueTap('ask:1:0', summary), false, 'not a queue button');
   assert.equal(await t.notifier.queueTap('dq:ready', summary), true);
   const shown = [...t.chat.entries()].find(([, message]) => message.text === 'A?');
-  assert.deepEqual(shown?.[1], { text: 'A?', buttons: ['ask:100:0'], silent: false }, 'the ask buttons are unchanged, so a tap is handled as before');
+  assert.deepEqual(shown?.[1], { text: 'A?', buttons: ['ask:100:0', 'dq:next:1'], silent: false }, 'the ask buttons are unchanged, so a tap is handled as before');
   assert.equal(t.db.prepare("SELECT message_id FROM notices WHERE ref = 'ask:7' AND sent = 1").get()?.['message_id'], shown?.[0], 'recorded for tap and stale-ask handling');
   assert.equal(t.chat.get(summary)?.text, '1 more decision after the open one.');
-  t.notifier.markAnswered(shown?.[0] ?? 0);
-  await t.notifier.resendPending();
-  assert.deepEqual(t.chat.get(summary), { text: '1 decision left. Ready for next?', buttons: ['dq:ready', 'dq:notices'], silent: true });
   await t.notifier.queueTap('dq:notices', summary);
   assert.ok([...t.chat.values()].some((message) => message.text.includes('agent owns POUR-3: Deploy failed.')));
   assert.equal(t.db.prepare("SELECT state FROM decision_queue WHERE kind = 'exception'").get()?.['state'], 'logged');
-  assert.equal(t.chat.get(summary)?.text, '1 decision left. Ready for next?');
-  await t.notifier.queueTap('dq:ready', summary);
-  t.notifier.markAnswered(Math.max(...t.chat.keys()));
+  assert.deepEqual(t.chat.get(summary), { text: '1 more decision after the open one.', buttons: ['dq:ready', 'dq:notices'], silent: true });
+  t.notifier.markAnswered(shown?.[0] ?? 0);
+  await t.notifier.resendPending();
+  assert.equal(newestText(t.chat), 'B?');
   await t.notifier.resendPending();
   assert.equal(t.chat.get(summary)?.text, 'Decision queue clear.');
   assert.equal(t.db.prepare('SELECT COUNT(*) AS n FROM decision_summary').get()?.['n'], 0);
@@ -443,6 +446,142 @@ test('LEON-LOG-1: no decision ends up only in the log: every question and approv
   }
   const approval = [...t.chat.values()].find((message) => message.text === 'Approve rule #5?');
   assert.deepEqual(approval?.buttons, ['approve:5'], 'an approval keeps its own buttons');
+});
+
+function walkSetup() {
+  const t = queueSetup(LATE_EVENING);
+  const newest = () => {
+    const id = Math.max(...t.chat.keys());
+    return { id, text: '', buttons: [], ...t.chat.get(id) };
+  };
+  const nextOf = (message: { buttons: readonly string[] }): string => message.buttons.find((data) => data.startsWith('dq:next')) ?? '';
+  const answer = async (id: number): Promise<void> => {
+    t.notifier.markAnswered(id);
+    await t.notifier.resendPending();
+  };
+  const fixVault = (): Promise<string> => t.notifier.notify({ kind: 'job_report', message: 'rotation.kevin_fix', ref: 'rotation:canary', text: 'Next step: renew the vault policy.' });
+  const summary = (): string | undefined => t.chat.get(100)?.text;
+  return { ...t, newest, nextOf, answer, fixVault, summary };
+}
+
+test('BULLPEN-235: after Ready, questions and action notices arrive one by one at the bottom, and the information-only notices close the walk as one FYI', async () => {
+  const t = walkSetup();
+  await t.ask('Ship it?');
+  await t.fixVault();
+  await t.ask('Rename the map?');
+  for (const text of ['Deploy failed.', 'Backup slow.']) await t.notifier.notify({ kind: 'exception', about: { tickets: [text === 'Deploy failed.' ? 'POUR-3' : 'POUR-4'] }, text });
+  assert.equal(t.summary(), '3 decisions waiting.');
+
+  await t.notifier.queueTap(READY_TAP, 100);
+  const question = t.newest();
+  assert.equal(question.text, 'Ship it?');
+  assert.deepEqual(question.buttons, ['ask:100:0', 'dq:next:1']);
+  assert.equal(t.summary(), '2 more decisions after the open one.');
+
+  await t.answer(question.id);
+  const notice = t.newest();
+  assert.equal(notice.text, 'Next step: renew the vault policy.', 'answering brings the next item without a trip back to Ready');
+  assert.deepEqual(notice.buttons, ['dq:next:2']);
+  assert.equal(t.summary(), '1 more decision after the open one.');
+
+  await t.notifier.queueTap(t.nextOf(notice), notice.id);
+  const last = t.newest();
+  assert.equal(last.text, 'Rename the map?');
+  assert.deepEqual(t.chat.get(notice.id)?.buttons, [], 'the passed notice loses its Next button');
+  assert.equal(t.summary(), 'Decision queue clear.');
+
+  await t.answer(last.id);
+  const fyi = t.newest();
+  assert.match(fyi.text, /^FYI, nothing for you to do\. 2 updates/);
+  for (const text of ['Deploy failed.', 'Backup slow.']) assert.equal([...t.chat.values()].filter((message) => message.text.includes(text)).length, 1, `${text} only in the FYI`);
+  assert.deepEqual(t.log.filter((entry) => entry.startsWith('send')), ['send 100', 'send 101', 'send 102', 'send 103', 'send 104'], 'the summary, three items and one FYI; the count is only edited');
+  assert.deepEqual([...new Set(t.log.filter((entry) => !entry.startsWith('send')))], ['edit 100']);
+});
+
+test('BULLPEN-235: Next past an unanswered question keeps its answer buttons, a second tap on the same Next skips nothing, and the last notice says Done', async () => {
+  const t = walkSetup();
+  await t.ask('Ship it?');
+  await t.ask('Rename the map?');
+  await t.fixVault();
+  await t.notifier.queueTap(READY_TAP, 100);
+  const first = t.newest();
+  for (let tap = 0; tap < 2; tap += 1) await t.notifier.queueTap(t.nextOf(first), first.id);
+  assert.equal(t.newest().text, 'Rename the map?');
+  assert.deepEqual(t.chat.get(first.id)?.buttons, ['ask:100:0'], 'he can still answer the one he passed');
+  await t.answer(first.id);
+  assert.equal(t.newest().text, 'Rename the map?', 'a late answer to a passed question does not move the walk');
+  await t.answer(t.newest().id);
+  const last = t.newest();
+  assert.deepEqual(last.buttons, ['dq:next:3']);
+  await t.notifier.queueTap(t.nextOf(last), last.id);
+  assert.equal(t.newest().id, last.id, 'nothing follows the last item');
+  assert.deepEqual(t.newest().buttons, []);
+  assert.equal(t.db.prepare('SELECT state FROM decision_queue WHERE id = 3').get()?.['state'], 'done');
+});
+
+test('BULLPEN-235: a typed answer waits for the reply, which then carries Next; without a started queue a reply has no button', async () => {
+  const t = walkSetup();
+  await t.ask('What should the bot be called?', { buttons: [] });
+  await t.ask('Ship it?');
+  await t.notifier.notify({ kind: 'conversation_reply', text: 'Hello.' });
+  assert.deepEqual(t.newest().buttons, [], 'the queue is not started');
+  await t.notifier.queueTap(READY_TAP, 100);
+  t.notifier.kevinWrote();
+  await t.notifier.notify({ kind: 'conversation_reply', text: 'Pip it is.' });
+  const reply = t.newest();
+  assert.equal(reply.text, 'Pip it is.');
+  await t.notifier.queueTap(t.nextOf(reply), reply.id);
+  assert.equal(t.newest().text, 'Ship it?');
+  await t.notifier.notify({ kind: 'conversation_reply', text: 'Anything else?' });
+  assert.deepEqual(t.newest().buttons, [], 'an open item is not skipped from a reply');
+});
+
+test('BULLPEN-235: an open item that is withdrawn, stepped or reworded keeps its Next button, and a failed send keeps the item open', async () => {
+  const changes: [string, (t: ReturnType<typeof walkSetup>, id: number) => Promise<unknown>, string[]][] = [
+    ['withdrawn', (t) => t.notifier.editByRef('ask:7', (text) => `${text} Withdrawn.`), []],
+    ['next step of a series', (t, id) => t.notifier.replace(id, 'Step 2?', [{ label: 'B', data: 'aqs:7:1:0' }]), ['aqs:7:1:0']],
+    ['reworded', (t) => t.ask('Ship it today?', { replacesRef: 'ask:7', buttons: [{ label: 'Yes', data: 'ask:8:0' }] }), ['ask:8:0']],
+  ];
+  for (const [name, change, own] of changes) {
+    const t = walkSetup();
+    await t.ask('Ship it?', { ref: 'ask:7' });
+    await t.ask('Rename the map?');
+    await t.notifier.queueTap(READY_TAP, 100);
+    const open = t.newest();
+    await change(t, open.id);
+    assert.deepEqual(t.newest().buttons, [...own, 'dq:next:1'], name);
+    t.setFailSends(1);
+    await assert.rejects(t.notifier.queueTap('dq:next:1', open.id), /502/, name);
+    assert.deepEqual(t.newest().buttons, [...own, 'dq:next:1'], `${name}: Next still works after a failed send`);
+    await t.notifier.queueTap('dq:next:1', open.id);
+    assert.equal(t.newest().text, 'Rename the map?', name);
+    assert.deepEqual(t.chat.get(open.id)?.buttons, own, `${name}: only Next is removed`);
+  }
+});
+
+test('BULLPEN-235: Next and an answer on the same item, tapped together, move the walk by one', async () => {
+  const t = walkSetup();
+  for (const text of ['Ship it?', 'Rename the map?', 'Retire the old box?']) await t.ask(text);
+  await t.notifier.queueTap(READY_TAP, 100);
+  const open = t.newest();
+  const next = t.notifier.queueTap(t.nextOf(open), open.id);
+  await t.answer(open.id);
+  await next;
+  assert.equal(t.newest().text, 'Rename the map?');
+});
+
+test('BULLPEN-235: a long FYI stays one message, names how many more are in the log, and marks the log read', async () => {
+  const t = walkSetup();
+  await t.ask('Ship it?');
+  for (let index = 0; index < 28; index += 1) await t.notifier.notify({ kind: 'job_report', text: `Report ${index} ${'x'.repeat(500)}` });
+  await t.notifier.queueTap(READY_TAP, 100);
+  await t.answer(t.newest().id);
+  const fyi = t.newest();
+  assert.ok(fyi.text.length <= 4096, String(fyi.text.length));
+  assert.match(fyi.text, /28 updates since[\s\S]*13 more in the log\.$/);
+  assert.deepEqual(fyi.buttons, [LOG_TAP]);
+  await t.notifier.queueTap(LOG_TAP, fyi.id);
+  assert.match(t.newest().text, /0 new since you last opened it/);
 });
 
 test('LEON-LOG-2: a decision waiting before a restart is still waiting after it, 8 days later', async () => {
@@ -497,25 +636,25 @@ test('LEON-LOG-15: the first start on the live queue keeps all 28 notices in the
       sent.push(...[...t.chat.values()].map((message) => message.text));
     };
     const shownRows = (t: ReturnType<typeof queueSetup>): string[] => t.db.prepare("SELECT text FROM decision_queue WHERE state = 'shown'").all().map((row) => String(row['text']));
-    const serveAndAnswer = async (t: ReturnType<typeof queueSetup>, text: string): Promise<void> => {
-      await t.notifier.queueTap(READY_TAP, t.summaryId());
+    const answerOpen = async (t: ReturnType<typeof queueSetup>, text: string): Promise<void> => {
       assert.deepEqual(shownRows(t), [text], `only ${text} is on screen`);
       const shownId = Number(t.db.prepare("SELECT message_id FROM decision_queue WHERE state = 'shown'").get()?.['message_id']);
       t.notifier.markAnswered(shownId);
       await t.notifier.resendPending();
-      assert.deepEqual(shownRows(t), [], `${text} answered, the next waits for Ready`);
     };
     const first = queueSetup(DAYTIME, path);
     await first.notifier.resendPending();
     assert.equal(first.chat.get(first.summaryId())?.text, '4 decisions waiting.');
     const [firstDecision = '', ...laterDecisions] = decisions;
-    await serveAndAnswer(first, firstDecision);
+    await first.notifier.queueTap(READY_TAP, first.summaryId());
+    await answerOpen(first, firstDecision);
     keepSent(first);
     first.db.close();
     const t = queueSetup(new Date(DAYTIME.getTime() + HOUR_MS), path, {}, 1000);
     await t.notifier.resendPending();
-    for (const text of laterDecisions) await serveAndAnswer(t, text);
-    await t.notifier.queueTap(READY_TAP, t.summaryId());
+    for (const text of laterDecisions) await answerOpen(t, text);
+    assert.deepEqual(shownRows(t), [], 'BULLPEN-235: a restart in the middle of the walk does not stop it');
+    assert.match(newestText(t.chat), /^FYI, nothing for you to do\. 28 updates/);
     await t.notifier.queueTap(LOG_TAP, t.summaryId());
     const log = newestText(t.chat);
     keepSent(t);

@@ -1,0 +1,31 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<style>
+body{margin:0;font:15px -apple-system,Segoe UI,Roboto,sans-serif;background:#d7e3c9}
+.wrap{display:flex;flex-wrap:wrap;gap:24px;padding:16px;justify-content:center}
+.col{flex:1 1 330px;max-width:420px}
+h2{font-size:15px;margin:4px 0 10px;color:#234}
+.state{font-size:12px;color:#456;margin:12px 0 4px}
+.b{background:#fff;border-radius:12px;padding:8px 11px;margin:4px 0;max-width:88%;white-space:pre-line;box-shadow:0 1px 1px #0002}
+.btns{display:flex;flex-direction:column;gap:3px;max-width:88%}
+.btn{background:#5d8a4c;color:#fff;text-align:center;border-radius:8px;padding:7px;font-weight:600}
+.mark{font-size:12px;color:#a33;margin:2px 0 6px}
+</style></head><body><div class="wrap" id="root"></div>
+<script>
+const B=(t)=>`<div class="b">${t}</div>`;
+const btns=(...l)=>`<div class="btns">${l.map(x=>`<div class="btn">${x}</div>`).join('')}</div>`;
+const S=(t)=>`<div class="state">${t}</div>`;
+const panels={
+before:`<h2>Before: back up to the count message for every item</h2>
+${B('2 decisions left. Ready for next?')}${btns('Ready','Log')}<div class="mark">↑ scroll up here after each answer</div>
+${B('Publish the new map page?')}${S('Answered. Nothing follows until Ready is tapped above.')}`,
+after:`<h2>After: each item brings the next one</h2>
+${B('1 more decision after the open one.')}${btns('Ready','Log')}${S('The count above is edited in place')}
+${B('Publish the new map page?')}${S('Tapped "Yes": the next item arrives below')}
+${B('The backup key expires on Friday. Next step: renew it in the vault.')}${btns('Next →')}
+${S('Tapped "Next →"')}
+${B('Which name for the running dashboard?')}${btns('Pace','Laps','Next →')}
+${S('Answered: the information-only notices close the walk')}
+${B('FYI, nothing for you to do. 2 updates since you last looked, newest first.\n\n2026-12-24\n09:40 · news: The nightly backup finished.\n08:15 · agent owns POUR-3: A deploy failed and is being retried.')}${btns('Log')}`};
+const show=new URLSearchParams(location.search).get('show')||'before,after';
+document.getElementById('root').innerHTML=show.split(',').map(k=>`<div class="col">${panels[k]}</div>`).join('');
+</script></body></html>

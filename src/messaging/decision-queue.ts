@@ -7,6 +7,11 @@ import { recordWithdrawnButton } from './withdrawn-buttons.js';
 
 export const QUEUE_READY_DATA = 'dq:ready';
 export const QUEUE_LOG_DATA = 'dq:notices';
+const QUEUE_NEXT_DATA = 'dq:next';
+const NEXT_TAP_PATTERN = /^dq:next(?::(\d+))?$/;
+const NEXT_LABEL = 'Next →';
+const DONE_LABEL = 'Done';
+const WALK_PAUSE_MS = 12 * 60 * 60 * 1000;
 const QUEUE_ACTOR = 'bullpen';
 const SUMMARY_EDIT_WINDOW_MS = 48 * 60 * 60 * 1000;
 const VIEW_TEXT_LIMIT = 200;
@@ -14,6 +19,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const LOG_VIEW_DAYS = 7;
 export const LOG_VIEW_MS = LOG_VIEW_DAYS * DAY_MS;
 const LOG_SHOWN_MAX = 30;
+const FYI_SHOWN_MAX = 15;
 const TWO_DIGITS = 2;
 
 export const DECISION_KINDS = ['question', 'approval_request'] as const;
@@ -57,6 +63,7 @@ export interface QueueHost {
   send: (text: string, opts: { silent: boolean; layout: boolean; buttons?: NoticeButton[]; noLinkPreview?: boolean }) => Promise<readonly number[] | void>;
   edit?: (messageId: number, text: string, buttons: NoticeButton[]) => Promise<void>;
   remove?: (messageId: number) => Promise<void>;
+  setButtons?: (messageId: number, buttons: NoticeButton[]) => Promise<void>;
   recordSent: (kind: DecisionKind | 'command_reply', ref: string | undefined, text: string, messageId: number | null) => void;
 }
 
@@ -71,6 +78,7 @@ interface ItemRow {
   decisionKey: string;
   state: string;
   standalone: boolean;
+  messageId: number | null;
 }
 
 interface SummaryRow {
@@ -146,11 +154,12 @@ function toItem(row: Record<string, unknown>): ItemRow {
     decisionKey: String(row['decision_key'] ?? ''),
     state: String(row['state']),
     standalone: Number(row['standalone'] ?? 0) === 1,
+    messageId: row['message_id'] === null ? null : Number(row['message_id']),
   };
 }
 
 function items(db: DatabaseSync, where: string, ...params: (string | number)[]): ItemRow[] {
-  return db.prepare(`SELECT id, ts, kind, ref, text, send_state, tickets, decision_key, state, standalone FROM decision_queue WHERE ${where} ORDER BY id`).all(...params).map(toItem);
+  return db.prepare(`SELECT id, ts, kind, ref, text, send_state, tickets, decision_key, state, standalone, message_id FROM decision_queue WHERE ${where} ORDER BY id`).all(...params).map(toItem);
 }
 
 function setState(db: DatabaseSync, id: number, state: string, messageId?: number | null): void {
@@ -328,16 +337,81 @@ export async function refreshSummary(host: QueueHost, options: { editOnly?: bool
 }
 
 async function showNext(host: QueueHost): Promise<void> {
-  for (const open of items(host.db, "state = 'shown'")) setState(host.db, open.id, 'skipped');
   const next = items(host.db, `state = 'waiting' AND ${DECISION_SQL}`)[0];
+  let messageId: number | null = null;
+  if (next === undefined) await showFyi(host);
+  else {
+    const buttons = [...(next.send.buttons ?? []), ...walkButtons(host.db, host.now(), next)];
+    const ids = await host.send(next.text, { silent: false, ...next.send, buttons });
+    messageId = ids?.at(-1) ?? null;
+    host.recordSent(isDecisionKind(next.kind) ? next.kind : 'question', next.ref ?? undefined, next.text, ids?.length === 1 ? messageId : null);
+  }
+  const walked = items(host.db, 'walk_at IS NOT NULL');
+  for (const open of items(host.db, "state = 'shown'")) setState(host.db, open.id, open.standalone && !hasOwnButtons(open) ? 'done' : 'skipped');
+  host.db.prepare('UPDATE decision_queue SET walk_at = NULL WHERE walk_at IS NOT NULL').run();
   if (next !== undefined) {
-    const ids = await host.send(next.text, { silent: false, ...next.send });
-    const messageId = ids !== undefined && ids.length === 1 ? ids[0] ?? null : null;
-    host.recordSent(isDecisionKind(next.kind) ? next.kind : 'question', next.ref ?? undefined, next.text, messageId);
     setState(host.db, next.id, 'shown', messageId);
+    host.db.prepare('UPDATE decision_queue SET walk_at = ? WHERE id = ?').run(host.now().toISOString(), next.id);
     log(host, { action: 'shown', item: next.id });
   }
   await refreshSummary(host);
+  for (const item of walked) await dropWalkButton(host, item);
+}
+
+export async function walkOnFrom(host: QueueHost, messageId: number): Promise<void> {
+  const current = items(host.db, 'walk_at IS NOT NULL AND message_id = ?', messageId).length > 0;
+  if (current) await showNext(host);
+  else await refreshSummary(host);
+}
+
+export function isQueueNextTap(data: string): boolean {
+  return NEXT_TAP_PATTERN.test(data);
+}
+
+function hasOwnButtons(item: ItemRow): boolean {
+  return (item.send.buttons ?? []).length > 0;
+}
+
+function moreAfter(db: DatabaseSync, now: Date, itemId: number): boolean {
+  if (items(db, `state = 'waiting' AND id != ? AND ${DECISION_SQL}`, itemId).length > 0) return true;
+  return logCounts(db, now).fresh > 0;
+}
+
+function walkButtons(db: DatabaseSync, now: Date, item: ItemRow): NoticeButton[] {
+  const data = `${QUEUE_NEXT_DATA}:${item.id}`;
+  if (moreAfter(db, now, item.id)) return [{ label: NEXT_LABEL, data }];
+  return hasOwnButtons(item) ? [] : [{ label: DONE_LABEL, data }];
+}
+
+export function walkButtonsOn(db: DatabaseSync, now: Date, messageId: number): NoticeButton[] {
+  const item = items(db, 'walk_at IS NOT NULL AND message_id = ?', messageId)[0];
+  return item === undefined ? [] : walkButtons(db, now, item);
+}
+
+export function pausedWalkButtons(db: DatabaseSync, now: Date): NoticeButton[] {
+  const since = new Date(now.getTime() - WALK_PAUSE_MS).toISOString();
+  const last = items(db, 'walk_at >= ?', since).at(-1);
+  if (last === undefined || items(db, `state = 'shown' AND ${DECISION_SQL}`).length > 0 || !moreAfter(db, now, last.id)) return [];
+  return [{ label: NEXT_LABEL, data: QUEUE_NEXT_DATA }];
+}
+
+async function dropWalkButton(host: QueueHost, item: ItemRow): Promise<void> {
+  const tapped = item.state === 'answered' && hasOwnButtons(item);
+  if (tapped || item.messageId === null || host.setButtons === undefined) return;
+  try {
+    await host.setButtons(item.messageId, item.state === 'shown' ? item.send.buttons ?? [] : []);
+  } catch (cause) {
+    if (!/not modified/i.test(errorText(cause))) log(host, { stage: 'decision_walk_buttons', message: errorText(cause) }, 'error');
+  }
+}
+
+async function handleNextTap(host: QueueHost, itemId: string | undefined): Promise<void> {
+  const open = items(host.db, `state = 'shown' AND ${DECISION_SQL}`);
+  if (open.length > 0 && !open.some((item) => String(item.id) === itemId)) {
+    log(host, { action: 'next_stale', item: itemId ?? null });
+    return;
+  }
+  await showNext(host);
 }
 
 function pad(value: number): string {
@@ -349,20 +423,52 @@ function ownerOf(entry: ItemRow): string {
   return entry.kind === 'exception' ? 'ticket not filed yet, see the event log' : 'news';
 }
 
-function logText(entries: readonly ItemRow[], tz: string, fresh: number): string {
-  if (entries.length === 0) return `Log: nothing in the last ${LOG_VIEW_DAYS} days.`;
-  const lines = [`Log, last ${LOG_VIEW_DAYS} days, newest first. ${fresh} new since you last opened it.`];
+function datedLines(entries: readonly ItemRow[], tz: string): string[] {
+  const lines: string[] = [];
   let day = '';
-  for (const entry of entries.slice(0, LOG_SHOWN_MAX)) {
+  for (const entry of entries) {
     const parts = localParts(new Date(entry.ts), tz);
     const date = `${parts.year}-${pad(parts.month)}-${pad(parts.day)}`;
     if (date !== day) lines.push('', date);
     day = date;
     lines.push(`${pad(parts.hour)}:${pad(parts.minute)} · ${ownerOf(entry)}: ${entry.text}`);
   }
+  return lines;
+}
+
+function logText(entries: readonly ItemRow[], tz: string, fresh: number): string {
+  if (entries.length === 0) return `Log: nothing in the last ${LOG_VIEW_DAYS} days.`;
+  const lines = [`Log, last ${LOG_VIEW_DAYS} days, newest first. ${fresh} new since you last opened it.`, ...datedLines(entries.slice(0, LOG_SHOWN_MAX), tz)];
   const more = entries.length - LOG_SHOWN_MAX;
   if (more > 0) lines.push('', `${more} older ${more === 1 ? 'entry' : 'entries'} in the last ${LOG_VIEW_DAYS} days not shown.`);
   return lines.join('\n');
+}
+
+function shortText(text: string): string {
+  return text.length <= VIEW_TEXT_LIMIT ? text : `${text.slice(0, VIEW_TEXT_LIMIT)}…`;
+}
+
+function fyiText(entries: readonly ItemRow[], tz: string): string {
+  const shown = entries.slice(0, FYI_SHOWN_MAX).map((entry) => ({ ...entry, text: shortText(entry.text.replace(/\s+/g, ' ')) }));
+  const lines = [`FYI, nothing for you to do. ${plural(entries.length, 'update')} since you last looked, newest first.`, ...datedLines(shown, tz)];
+  const more = entries.length - shown.length;
+  if (more > 0) lines.push('', `${more} more in the log.`);
+  return lines.join('\n');
+}
+
+function markLogRead(host: QueueHost, now: Date): void {
+  host.db.prepare('INSERT INTO decision_log_read (id, opened_at) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET opened_at = excluded.opened_at').run(now.toISOString());
+}
+
+async function showFyi(host: QueueHost): Promise<void> {
+  const now = host.now();
+  const entries = items(host.db, `${LOG_SQL} AND ts > ?`, logSince(host.db, now)).reverse();
+  if (entries.length === 0) return;
+  const text = fyiText(entries, host.tz);
+  const ids = await host.send(text, { silent: false, layout: false, buttons: [{ label: 'Log', data: QUEUE_LOG_DATA }] });
+  host.recordSent('command_reply', undefined, text, ids !== undefined && ids.length === 1 ? ids[0] ?? null : null);
+  markLogRead(host, now);
+  log(host, { action: 'fyi_shown', entries: entries.length });
 }
 
 async function showLog(host: QueueHost): Promise<void> {
@@ -372,12 +478,17 @@ async function showLog(host: QueueHost): Promise<void> {
   const text = logText(entries, host.tz, logCounts(host.db, now).fresh);
   const ids = await host.send(text, { silent: false, layout: false });
   host.recordSent('command_reply', undefined, text, ids !== undefined && ids.length === 1 ? ids[0] ?? null : null);
-  host.db.prepare('INSERT INTO decision_log_read (id, opened_at) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET opened_at = excluded.opened_at').run(now.toISOString());
+  markLogRead(host, now);
   log(host, { action: 'log_shown', entries: entries.length });
   await refreshSummary(host);
 }
 
 export async function handleQueueTap(host: QueueHost, data: string, messageId: number): Promise<boolean> {
+  const next = NEXT_TAP_PATTERN.exec(data);
+  if (next !== null) {
+    await handleNextTap(host, next[1]);
+    return true;
+  }
   if (data !== QUEUE_READY_DATA && data !== QUEUE_LOG_DATA) return false;
   host.db.prepare("UPDATE decision_summary SET buttons = '[]' WHERE id = 1 AND message_id = ?").run(messageId);
   if (data === QUEUE_READY_DATA) await showNext(host);
@@ -388,7 +499,7 @@ export async function handleQueueTap(host: QueueHost, data: string, messageId: n
 export function settleOpen(db: DatabaseSync, answer: { messageId: number } | { typed: true }): boolean {
   const settled = 'messageId' in answer
     ? items(db, "state = 'shown' AND message_id = ?", answer.messageId)
-    : items(db, `state = 'shown' AND ${DECISION_SQL}`).filter((item) => (item.send.buttons ?? []).length === 0);
+    : items(db, `state = 'shown' AND ${DECISION_SQL}`).filter((item) => !hasOwnButtons(item));
   for (const item of settled) setState(db, item.id, 'answered');
   if (settled.length > 0) db.prepare('UPDATE decision_summary SET answered = answered + ? WHERE id = 1').run(settled.length);
   return settled.length > 0;
@@ -411,7 +522,7 @@ export interface QueueView {
 }
 
 export function queueView(db: DatabaseSync, now: Date): QueueView {
-  const shorten = (item: ItemRow): { text: string; tickets: string[] } => ({ text: item.text.length <= VIEW_TEXT_LIMIT ? item.text : `${item.text.slice(0, VIEW_TEXT_LIMIT)}…`, tickets: item.tickets });
+  const shorten = (item: ItemRow): { text: string; tickets: string[] } => ({ text: shortText(item.text), tickets: item.tickets });
   return {
     waiting: items(db, `state = 'waiting' AND ${DECISION_SQL}`).map(shorten),
     logNew: logCounts(db, now).fresh,

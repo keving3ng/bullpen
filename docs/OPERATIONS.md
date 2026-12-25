@@ -2895,8 +2895,12 @@ through the queue (src/messaging/decision-queue.ts, tables `decision_queue` and 
 - Waiting items are shown by one summary message in his private chat: "5 in decision queue" with a Ready button, and
   "Plus 2 notices" with a Notices button. It is edited in place as the queue changes; when the edit fails or the
   message is past Telegram's 48 h edit window, it is deleted and sent again. Never two.
-- Ready sends the next question with its own buttons (so ticket answers work as before); answering makes the summary
-  read "4 left in decision queue. Ready for next?". Notices sends all waiting notices in one message.
+- Ready starts a walk through everything waiting, questions and notices he must act on alike (BULLPEN-235). Each item is
+  its own message at the bottom of the chat with its own buttons plus "Next →" ("Done" on a last notice). A tapped answer
+  brings the next item by itself. After a typed answer, Leon's reply carries the Next button (for 12 hours). Next past an
+  unanswered question leaves its answer buttons working.
+- The walk ends with one "FYI" message that groups the log entries since he last opened the log (at most 15, the rest
+  counted) and marks the log read. The summary's count is edited in place all along. The Log button opens the last 7 days.
 - Questions about the same ticket, with the same `decision` name (ask_kevin), or with nearly the same content words
   collapse into one item, the newest kept. A waiting ticket question whose ticket moved on is dropped unseen.
 - Past the queue: `urgent` (ask_kevin or notify_kevin, or a P0 ticket; rings even overnight), questions asked in

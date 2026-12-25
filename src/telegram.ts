@@ -1,6 +1,7 @@
 import { layoutForPhone, phoneBubbles } from './messaging/phone-format.js';
 import { SendFailure } from './messaging/send-failure.js';
 import { isSeriesTap } from './messaging/ask-series.js';
+import { isQueueNextTap } from './messaging/decision-queue.js';
 import type { NewEvent } from './store/events.js';
 import { isRecord } from './errors.js';
 import { sleep } from './async.js';
@@ -76,6 +77,7 @@ export interface Telegram {
   pollOnce(): Promise<void>;
   send(text: string, opts?: TelegramSendOptions): Promise<number[]>;
   edit(messageId: number, text: string, buttons?: TelegramButton[], layout?: boolean, target?: TelegramTarget): Promise<void>;
+  setButtons(messageId: number, buttons: TelegramButton[]): Promise<void>;
   remove(messageId: number): Promise<void>;
   downloadFile(fileId: string, maxBytes: number): Promise<Uint8Array>;
   sendTyping(signal: AbortSignal): Promise<void>;
@@ -415,7 +417,7 @@ export function createTelegram(opts: TelegramOptions): Telegram {
     } catch (cause) {
       logError(describeFailure('acknowledgeTap', cause));
     }
-    if (messageId === undefined || (data !== undefined && isSeriesTap(data))) return;
+    if (messageId === undefined || (data !== undefined && (isSeriesTap(data) || isQueueNextTap(data)))) return;
     try {
       await postWithRetry('editMessageReplyMarkup', { chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: [] } });
     } catch (cause) {
@@ -575,6 +577,13 @@ export function createTelegram(opts: TelegramOptions): Telegram {
         await callApi('editMessageText', '', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(SEND_TIMEOUT_MS) });
       } catch (cause) {
         throw new Error(describeFailure('editMessageText', cause));
+      }
+    },
+    async setButtons(messageId, buttons) {
+      try {
+        await callApi('editMessageReplyMarkup', '', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chat_id: opts.ownerId, message_id: messageId, reply_markup: inlineKeyboard(buttons) }), signal: AbortSignal.timeout(SEND_TIMEOUT_MS) });
+      } catch (cause) {
+        throw new Error(describeFailure('editMessageReplyMarkup', cause));
       }
     },
     async remove(messageId) {
