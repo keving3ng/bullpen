@@ -124,11 +124,11 @@ import type { ResultFailure } from './run-diagnostic.js';
 import { RunUsage } from './run-usage.js';
 import type { DocumentDigest } from '../documents/digest.js';
 import { fileRepoProposal, PROPOSAL_AGENT } from './repo-proposal.js';
-import { artifactPicture, pictureType } from '../clients/workbench-artifacts.js';
 import type { ArtifactUploader } from '../clients/workbench-artifacts.js';
-import { readChoiceImages } from './choice-images.js';
+import { createPresentation, proposalNote } from './presentation.js';
+import type { ChoiceQuestion, Presentation, PresentedRun, ResultPictures } from './presentation.js';
 import type { ProposalRequest, RepoProposalInput, RepoProposalOutcome } from './repo-proposal.js';
-import type { Choice, CoordinatorResult, ResultPicture } from './result.js';
+import type { CoordinatorResult } from './result.js';
 import { isEnrolled } from './live-check-proofs.js';
 import { needsChecker, needsLiveCheck, pagesToCapture } from './live-check.js';
 import type { LiveCheckGate, LiveCheckOutcome } from './live-check.js';
@@ -445,13 +445,6 @@ interface ActiveRun {
   resultFailure: ResultFailure | undefined;
 }
 
-export interface ChoiceQuestion {
-  ticket: string;
-  question: string;
-  options: readonly string[];
-  images: readonly Uint8Array[];
-}
-
 interface ModelPass {
   decision: Decision;
   modelFixable: boolean;
@@ -553,19 +546,13 @@ function formatDuration(ms: number): string {
   return `${ms}ms`;
 }
 
-type ResultPictures = { shots: { caption: string; bytes: Uint8Array }[] } | { problem: string };
-
-function picturesNote(pictures: number, problems: readonly string[]): string {
-  const shown = pictures === 0 ? '' : ` It shows ${pictures} picture${pictures === 1 ? '' : 's'} from the repo.`;
-  return problems.length === 0 ? shown : `${shown}\nPictures that could not be shown:\n${problems.map((line) => `- ${line}`).join('\n')}`;
-}
-
 function needsWorkbenchRelease(paths: readonly string[]): boolean {
   return needsChecker(paths) || paths.some((path) => path === 'docs/agent-loop.md' || path.startsWith('workbench/'));
 }
 
 export class Supervisor {
   private readonly active = new Map<string, ActiveRun>();
+  private readonly presentation: Presentation;
   private readonly awaiting: AwaitingDeploys;
   private readonly prWatches: PrWatches;
   private readonly nextRunId: () => string;
@@ -620,6 +607,7 @@ export class Supervisor {
       runExec: this.exec,
     }));
     this.kegTokens = createKegTokenResolver((name) => this.secret(name));
+    this.presentation = createPresentation({ redactor: deps.redactor, artifacts: deps.artifacts, askWithImages: deps.askWithImages, notify: deps.notify });
     this.awaiting = this.createAwaitingDeploys();
     this.prWatches = this.createPrWatches();
   }
@@ -1620,72 +1608,26 @@ export class Supervisor {
     await this.askChoice(run, final);
   }
 
-  private readChoice(run: ActiveRun, choice: Choice): ChoiceQuestion | undefined {
-    if (this.deps.askWithImages === undefined) return undefined;
-    try {
-      return { ticket: run.ticketId, question: choice.question, options: choice.options, images: readChoiceImages(run.paths.worktreeDir, choice.images) };
-    } catch (error) {
-      this.runEvent(run, 'choice_ask', { runId: run.runId, status: 'refused', message: this.deps.redactor.redact(errorMessage(error)) });
-      return undefined;
-    }
+  private presentedRun(run: ActiveRun): PresentedRun {
+    return {
+      runId: run.runId,
+      ticketId: run.ticketId,
+      workbenchProject: run.project.workbenchProject,
+      worktreeDir: run.paths.worktreeDir,
+      record: (kind, payload) => this.runEvent(run, kind, payload),
+    };
   }
 
   private async askChoice(run: ActiveRun, decision: Decision): Promise<void> {
     const choice = run.choice;
     run.choice = undefined;
-    if (choice === undefined || decision.kind !== 'blocked' || this.deps.askWithImages === undefined) return;
-    try {
-      const outcome = await this.deps.askWithImages(choice);
-      this.runEvent(run, 'choice_ask', { runId: run.runId, status: 'done', outcome: this.deps.redactor.redact(outcome) });
-    } catch (error) {
-      this.runEvent(run, 'choice_ask', { runId: run.runId, status: 'failed', message: this.deps.redactor.redact(errorMessage(error)) });
-    }
-  }
-
-  private readResultPictures(run: ActiveRun, pictures: readonly ResultPicture[]): ResultPictures {
-    try {
-      const images = readChoiceImages(run.paths.worktreeDir, pictures.map((picture) => picture.path));
-      return { shots: pictures.map((picture, index) => ({ caption: picture.caption, bytes: images[index] ?? new Uint8Array() })) };
-    } catch (error) {
-      return { problem: errorMessage(error) };
-    }
+    await this.presentation.askChoice(this.presentedRun(run), choice, decision);
   }
 
   private async showResultPictures(run: ActiveRun, decision: Decision): Promise<Decision> {
     const pictures = run.pictures;
     run.pictures = undefined;
-    if (pictures === undefined || decision.kind !== 'done') return decision;
-    const { redactor } = this.deps;
-    const lines: string[] = [];
-    const problems: string[] = 'problem' in pictures ? [`the pictures could not be read: ${pictures.problem}`] : [];
-    const shots = 'shots' in pictures ? pictures.shots : [];
-    for (const [index, shot] of shots.entries()) {
-      const caption = redactor.redact(shot.caption);
-      try {
-        lines.push(artifactPicture(caption, await this.uploadResultPicture(run, shot.bytes, index)));
-      } catch (error) {
-        problems.push(`"${caption}" could not be uploaded: ${errorMessage(error)}`);
-      }
-    }
-    const message = problems.map((problem) => redactor.redact(problem));
-    this.runEvent(run, 'result_pictures', { runId: run.runId, shown: lines.length, problems: message });
-    const shown = lines.length === 0 ? '' : `\n\nPictures:\n\n${lines.join('\n\n')}`;
-    const missing = message.length === 0 ? '' : `\n\nPictures that could not be shown:\n${message.map((line) => `- ${line}`).join('\n')}`;
-    return { ...decision, result: { ...decision.result, summary: `${decision.result.summary}${shown}${missing}` } };
-  }
-
-  private async uploadResultPicture(run: ActiveRun, bytes: Uint8Array, index: number): Promise<string> {
-    const type = pictureType(bytes);
-    if (type === undefined) throw new Error('it is not a PNG or JPEG');
-    const { id } = await this.artifactUploader(PROPOSAL_AGENT)({
-      projectId: run.project.workbenchProject,
-      filename: `${run.ticketId}-${index + 1}.${type.extension}`,
-      mimeType: type.mime,
-      bytes,
-      source: { external: false, source: 'bullpen-result', ticket: run.ticketId },
-      sourceKey: `bullpen-result/${run.runId}/${index}`,
-    });
-    return id;
+    return this.presentation.showPictures(this.presentedRun(run), pictures, decision);
   }
 
   private async fileRequestedProposal(run: ActiveRun, decision: Decision): Promise<Decision> {
@@ -1708,15 +1650,13 @@ export class Supervisor {
         claimToken: run.claimToken,
         workbench: this.deps.workbench(PROPOSAL_AGENT),
         digest: this.deps.documentDigest,
-        attach: this.artifactUploader(PROPOSAL_AGENT),
+        attach: this.presentation.uploader(PROPOSAL_AGENT),
         redact: (text) => this.deps.redactor.redact(text),
         alreadyFiled: (blob) => this.proposalFiled(run.project.name, blob),
       });
       const { kind: status, ...rest } = outcome;
       this.runEvent(run, 'proposal', { runId: run.runId, status, path: request.path, ...rest });
-      note = outcome.kind === 'filed'
-        ? `Bullpen ${outcome.review ? `filed ${request.path} in Kevin's Workbench review queue` : `published ${request.path} in Workbench without review, as it asks for no decision`} (document ${outcome.docId}).${picturesNote(outcome.pictures, outcome.pictureProblems)}`
-        : `${request.path} was already filed in Workbench with this content.`;
+      note = proposalNote(request.path, outcome);
     } catch (error) {
       const message = this.deps.redactor.redact(errorMessage(error));
       this.runEvent(run, 'proposal', { runId: run.runId, status: 'failed', path: request.path, message });
@@ -1724,12 +1664,6 @@ export class Supervisor {
     }
     if (decision.kind === 'done') return { ...decision, result: { ...decision.result, summary: `${decision.result.summary}\n\n${note}` } };
     return { ...decision, reason: `${decision.reason}\n${note}` };
-  }
-
-  private artifactUploader(agent: string): ArtifactUploader {
-    return this.deps.artifacts?.(agent) ?? (async () => {
-      throw new Error('this Bullpen has no Workbench artifact uploader');
-    });
   }
 
   private proposalFiled(project: string, blob: string): boolean {
@@ -2165,17 +2099,13 @@ export class Supervisor {
   private async endRefusedReviewWatch(row: PrWatchRow, message: string): Promise<void> {
     this.event('error', { project: row.project, ticket: row.ticket, payload: { runId: row.run_id, stage: 'pr_check', message: `Workbench refused to move the ticket out of review; watch ended: ${message}` } });
     this.endRow(row.run_id, REVIEW_REFUSED_STATUS, REVIEW_REFUSED_STATUS, message);
-    try {
-      await this.deps.notify?.({
-        kind: 'job_report',
-        message: 'pr.review_refused',
-        ref: `pr-review-refused:${row.run_id}`,
-        tickets: [{ id: row.ticket }],
-        text: `${row.ticket} is in Workbench review and its pull request ${row.pr_url} is decided, but Workbench will not let Bullpen move it out of review (${this.deps.redactor.redact(message)}). Decide it in Workbench yourself.`,
-      });
-    } catch (error) {
-      this.event('error', { project: row.project, ticket: row.ticket, payload: { runId: row.run_id, stage: 'pr_review_notice', message: errorMessage(error) } });
-    }
+    await this.presentation.notifyRefusedReview({
+      runId: row.run_id,
+      ticketId: row.ticket,
+      prUrl: row.pr_url,
+      message,
+      onError: (failure) => this.event('error', { project: row.project, ticket: row.ticket, payload: { runId: row.run_id, stage: 'pr_review_notice', message: failure } }),
+    });
   }
 
   private afterPrMerged(row: PrWatchRow, decision: Extract<Decision, { kind: 'done' }>): void {
@@ -2372,8 +2302,8 @@ export class Supervisor {
     const { result, problem } = readResultFile(run.paths.resultFile);
     run.resultFailure = result !== undefined ? undefined : { kind: existsSync(run.paths.resultFile) ? 'malformed_result' : 'no_result' };
     run.proposal = result?.proposal;
-    run.choice = result?.status === 'blocked' && result.choice !== undefined ? this.readChoice(run, result.choice) : undefined;
-    run.pictures = result?.status === 'done' && result.pictures !== undefined ? this.readResultPictures(run, result.pictures) : undefined;
+    run.choice = result?.status === 'blocked' && result.choice !== undefined ? this.presentation.readChoice(this.presentedRun(run), result.choice) : undefined;
+    run.pictures = result?.status === 'done' && result.pictures !== undefined ? this.presentation.readPictures(run.paths.worktreeDir, result.pictures) : undefined;
     this.recordPlainSummary(run, result?.plain);
     if (result?.status === 'done') this.recordRunWriteup(run, result);
     const configChange = result?.status === 'blocked' ? configChangeWaitOf(result.deploy_failure, run.ticketId, (request) => waitersOf(this.deps.db, request)) : undefined;
