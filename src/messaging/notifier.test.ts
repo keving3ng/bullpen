@@ -868,3 +868,19 @@ test('LEON-LOG-14: a code-sent ask that asks Kevin to act is never replaced away
     assert.ok(kept, `${message} still waits for Kevin`);
   }
 });
+
+test('BULLPEN-491: with the newsletter on, questions never send on their own; the morning brief posts one Ready message for them', async () => {
+  const t = queueSetup(DAYTIME, ':memory:', { newsletter: true });
+  for (const text of OVERPOUR_NIGHT) assert.equal(await t.ask(text), 'waiting', text);
+  await t.notifier.resendPending();
+  await t.notifier.editByRef('ask:none', (sent) => sent);
+  assert.equal(t.log.length, 0, 'nothing reaches Kevin before the brief');
+  assert.equal(await t.notifier.notify({ kind: 'brief', text: 'Good morning.' }), 'sent');
+  assert.equal(t.log.length, 2, 'the brief and one Ready message');
+  assert.deepEqual(t.chat.get(t.summaryId())?.buttons, ['dq:ready', 'dq:notices']);
+  assert.equal(await t.ask('Which colour for the header?'), 'waiting');
+  assert.equal(t.log.filter((entry) => entry.startsWith('send')).length, 2, 'a later question only edits the Ready message');
+  const first = t.summaryId();
+  await t.notifier.notify({ kind: 'brief', text: 'Good morning again.' });
+  assert.equal(t.chat.has(first), false, 'yesterday\'s Ready message is replaced, not stacked');
+});

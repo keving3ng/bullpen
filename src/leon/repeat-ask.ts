@@ -115,3 +115,17 @@ export function answeredAsk(
 export function earlierAnswerLine(ticket: string, earlier: EarlierAnswer): string {
   return `Kevin already answered this decision on ${ticket} on ${earlier.answeredAt.slice(0, 10)} (ask ${earlier.askId}): "${earlier.answer.slice(0, 200)}"`;
 }
+
+const MAX_ANSWERS_PER_TICKET = 2;
+
+export function settledTicketRefusal(db: DatabaseSync, now: Date, ticket: string, newSince: string | undefined): string | undefined {
+  const since = new Date(now.getTime() - ANSWER_STANDS_MS).toISOString();
+  const rows = db
+    .prepare("SELECT ts, json_extract(payload, '$.answer') AS answer FROM events WHERE kind = 'ticket_decision' AND actor = ? AND ts >= ? AND upper(ticket) = ? AND json_extract(payload, '$.result') = ? ORDER BY id DESC")
+    .all(KEVIN_ACTOR, since, ticket, REUSED_RESULT);
+  const answers = rows.map((row) => `"${String(row['answer']).slice(0, 200)}" (${String(row['ts']).slice(0, 10)})`);
+  if (answers.length === 0 || (answers.length < MAX_ANSWERS_PER_TICKET && newSince !== undefined)) return undefined;
+  const said = `not sent: Kevin already answered on ${ticket}: ${answers.join(', ')}. His answer stands, even if the ticket or a document still says otherwise; act on it`;
+  if (answers.length >= MAX_ANSWERS_PER_TICKET) return `${said}. He is not asked about ${ticket} again: put his answers in a new ticket for what is left, and hold this one`;
+  return `${said}. If this asks something his answer does not cover, call again with new_since_his_answer`;
+}

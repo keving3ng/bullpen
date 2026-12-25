@@ -104,7 +104,6 @@ function deferralKind(kegBusy: boolean, said: string): DeferralKind {
 export const RELEASE_WAIT_LIMIT_MS = MAX_RUN_MS + 60 * 60 * 1000;
 
 export const SWAP_HOLD_CAP_MS = 60 * 60 * 1000;
-export const STUCK_OPTIONS = ['Look into it', 'Leave it'] as const;
 const INTERRUPT_RUNS_AFTER_MS = 30 * 60 * 1000;
 export const STUCK_NOTICE_AFTER_MS = 2 * 60 * 60 * 1000;
 
@@ -615,11 +614,12 @@ export class ReleaseJob {
     this.behindSinceMs ??= nowMs;
     if (nowMs - this.behindSinceMs < STUCK_NOTICE_AFTER_MS) return;
     const why = this.lookGate === undefined ? '' : ` Last reason: ${GATE_WORDS[this.lookGate] ?? this.lookGate}.`;
-    await this.askOnce({
+    await this.noticeOnce({
+      kind: 'job_report',
       message: 'release.stuck',
       ref: stuckRef(this.behindSinceMs),
       text: `Bullpen has had changes on main for over 2 hours that are not live (${head.slice(0, 12)}).${why}`,
-    }, STUCK_OPTIONS);
+    });
   }
 
   private swapHoldCapped(row: ReleaseRow): boolean {

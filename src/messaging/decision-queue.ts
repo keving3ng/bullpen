@@ -55,6 +55,7 @@ export interface QueueItemInput {
 }
 
 export interface QueueHost {
+  newsletter: boolean;
   db: DatabaseSync;
   redactor: Redactor;
   now: () => Date;
@@ -181,8 +182,8 @@ function errorText(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
-export function mustQueue(host: Pick<QueueHost, 'db' | 'overnight'>): boolean {
-  if (host.overnight()) return true;
+export function mustQueue(host: Pick<QueueHost, 'db' | 'overnight' | 'newsletter'>): boolean {
+  if (host.newsletter || host.overnight()) return true;
   if (summaryRow(host.db) !== undefined) return true;
   const busy = host.db.prepare(`SELECT 1 FROM decision_queue WHERE ${DECISION_SQL} AND state IN ('waiting', 'shown') LIMIT 1`).get();
   return busy !== undefined;
@@ -307,7 +308,7 @@ async function removeSummary(host: QueueHost, messageId: number): Promise<void> 
   }
 }
 
-export async function refreshSummary(host: QueueHost, options: { editOnly?: boolean } = {}): Promise<void> {
+export async function refreshSummary(host: QueueHost, options: { editOnly?: boolean; newsletter?: boolean } = {}): Promise<void> {
   const row = summaryRow(host.db);
   const wanted = wantedSummary(host.db, host.now(), row?.answered ?? 0);
   if (wanted === undefined) {
@@ -325,7 +326,7 @@ export async function refreshSummary(host: QueueHost, options: { editOnly?: bool
     log(host, { action: 'summary_edited' });
     return;
   }
-  if (options.editOnly === true) return;
+  if (options.editOnly === true || (host.newsletter && options.newsletter !== true)) return;
   if (row?.messageId !== null && row?.messageId !== undefined) await removeSummary(host, row.messageId);
   host.db
     .prepare('INSERT INTO decision_summary (id, message_id, ts, text, buttons, answered) VALUES (1, NULL, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET message_id = NULL, ts = excluded.ts, text = excluded.text, buttons = excluded.buttons')
@@ -334,6 +335,15 @@ export async function refreshSummary(host: QueueHost, options: { editOnly?: bool
   const messageId = ids !== undefined && ids.length === 1 ? ids[0] ?? null : null;
   host.db.prepare('UPDATE decision_summary SET message_id = ? WHERE id = 1').run(messageId);
   log(host, { action: 'summary_sent' });
+}
+
+export async function postSummary(host: QueueHost): Promise<void> {
+  const row = summaryRow(host.db);
+  if (row !== undefined) {
+    host.db.prepare('DELETE FROM decision_summary WHERE id = 1').run();
+    if (row.messageId !== null) await removeSummary(host, row.messageId);
+  }
+  await refreshSummary(host, { newsletter: true });
 }
 
 async function showNext(host: QueueHost): Promise<void> {

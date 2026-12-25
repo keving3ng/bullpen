@@ -35,7 +35,7 @@ export const SUBMIT_DECISION_SHAPE = {
   question: z.string().max(MAX_QUESTION_CHARS).optional().describe('Required for blocked: one short question for Kevin'),
   changes_what_gets_built: z.boolean().optional().describe('Required true for blocked on an idea or proposal ticket: the answer changes what gets built. Otherwise the ticket goes ready as a proposal with no question'),
   options: z.array(z.string().min(1).max(MAX_OPTION_CHARS)).min(MIN_OPTIONS).max(MAX_OPTIONS).optional().describe('Required for blocked: 2-4 short answer labels'),
-  to_kevin: z.boolean().optional().describe('For blocked: true only for money, player data, security, access or logins, going public, or product direction. False: you decide it (choice and choice_reason); if you cannot choose, leave choice out. Missing counts as true.'),
+  to_kevin: z.boolean().optional().describe('For blocked: true only for money or player data; logins, access or approval rules; deleting data; publishing something public for the first time; a hands-on step only Kevin can do; product direction. Retry, cancel, close and release timing are never his. False: you decide it (choice and choice_reason); if you cannot choose, leave choice out. Missing counts as true.'),
   choice: z.number().int().min(0).max(MAX_OPTIONS - 1).optional().describe('For blocked with to_kevin false: the 0-based index of the option you chose'),
   choice_reason: z.string().max(MAX_QUESTION_CHARS).optional().describe('For blocked with to_kevin false: why you chose it, one or two sentences'),
   recommended: z.number().int().min(0).max(MAX_OPTIONS - 1).optional().describe('For blocked sent to Kevin (to_kevin true or missing): the 0-based index of the option you recommend. Required there: a question without it is not sent.'),

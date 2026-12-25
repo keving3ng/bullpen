@@ -639,6 +639,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       await late.telegram.setButtons(messageId, buttons);
     },
     decisionQueue: config.decisionQueue,
+    newsletter: true,
     logOwner: {
       workbench: workbenchFor(LEON_AGENT),
       projects: config.projects,

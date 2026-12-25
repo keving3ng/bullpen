@@ -6,7 +6,7 @@ import type { Redactor } from '../store/redact.js';
 import { plainMessage, plainRefs } from './plain-refs.js';
 import { isSendFailure } from './send-failure.js';
 import { reportSafely, SerialQueue } from '../async.js';
-import { withdrawQuestion, enqueue, handleQueueTap, isDecisionKind, isLogKind, logEntry, markShown, mustQueue, pausedWalkButtons, refreshSummary, settleOpen, walkButtonsOn, walkOnFrom } from './decision-queue.js';
+import { withdrawQuestion, enqueue, handleQueueTap, isDecisionKind, isLogKind, logEntry, markShown, mustQueue, pausedWalkButtons, postSummary, refreshSummary, settleOpen, walkButtonsOn, walkOnFrom } from './decision-queue.js';
 import type { QueueHost, QueueItemInput } from './decision-queue.js';
 import { isEmergency } from './emergencies.js';
 import { ownerTicketFor } from './log-owner.js';
@@ -97,6 +97,7 @@ export interface NotifierDeps {
   remove?: (messageId: number) => Promise<void>;
   setButtons?: (messageId: number, buttons: NoticeButton[]) => Promise<void>;
   decisionQueue?: boolean;
+  newsletter?: boolean;
   topicReady?: (topic: string) => Promise<boolean>;
   topicGone?: (topic: string, error: unknown) => boolean;
   logOwner?: LogOwnerDeps;
@@ -288,7 +289,16 @@ async function notifyNow(deps: NotifierDeps, sent: Notice): Promise<NotifyResult
   record(deps, notice, original.storedText ?? text, { sent: true, held: false, messageId, topic: pending.topic });
   if (queueItem !== undefined && isDecisionKind(queueItem.kind) && pending.topic === undefined && messageId !== null) markShown(queueHost(deps), queueItem, messageId);
   logNotice(deps, notice, 'sent', silent);
+  if (notice.kind === 'brief' && deps.decisionQueue === true && deps.newsletter === true) await postSummarySafely(deps);
   return 'sent';
+}
+
+async function postSummarySafely(deps: NotifierDeps): Promise<void> {
+  try {
+    await postSummary(queueHost(deps));
+  } catch (cause) {
+    appendEvent(deps.db, deps.redactor, { actor: NOTIFIER_ACTOR, kind: 'error', payload: { stage: 'decision_summary', message: cause instanceof Error ? cause.message : String(cause) } });
+  }
 }
 
 async function updateInPlace(deps: NotifierDeps, oldRef: string, notice: Notice, text: string, buttons: NoticeButton[]): Promise<boolean> {
@@ -347,6 +357,7 @@ function queueHost(deps: NotifierDeps): QueueHost {
     redactor: deps.redactor,
     now: deps.now,
     tz: deps.tz,
+    newsletter: deps.newsletter === true,
     overnight: () => bandAt(deps.now(), deps.tz) === 'overnight',
     send: (text, opts) => {
       const options: SendOptions = { silent: opts.silent, layout: opts.layout };

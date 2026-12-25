@@ -237,7 +237,8 @@ function findTool(tools: SdkMcpToolDefinition[], name: string): SdkMcpToolDefini
 }
 
 async function call(h: Harness, name: string, args: Record<string, unknown>): Promise<{ text: string; isError: boolean }> {
-  const result = await findTool(h.tools, name).handler(args, {});
+  const asked = name.startsWith('ask_kevin') ? { category: 'product_direction', ...args } : args;
+  const result = await findTool(h.tools, name).handler(asked, {});
   const first = result.content[0];
   const text = first !== undefined && first.type === 'text' ? first.text : '';
   return { text, isError: result.isError === true };
@@ -812,7 +813,7 @@ test('BULLPEN-200: a decision Kevin already answered on a ticket is not asked ag
   h.turn.begin({ kind: 'kevin_telegram', messageId: 9, text: 'what about POUR-1?' });
   h.setTicketStatus('blocked');
   h.setBlocker({ cause: 'user_input', reason: 'Release the stuck changes together?', resolutionOwner: 'user' });
-  const ask = async (decision: string): Promise<string> => (await call(h, 'ask_kevin', { question: 'Release the stuck changes together?', options: ['All together', 'One at a time'], ticket: 'POUR-1', decision })).text;
+  const ask = async (decision: string, extra: Record<string, unknown> = {}): Promise<string> => (await call(h, 'ask_kevin', { question: 'Release the stuck changes together?', options: ['All together', 'One at a time'], ticket: 'POUR-1', decision, ...extra })).text;
   assert.match(await ask('release together'), /^asked/);
   const askId = Number(events(h.db).find((event) => event.kind === 'ask')?.id);
   const answer = answerFromTap(h.db, askId, 0, new Date());
@@ -823,7 +824,26 @@ test('BULLPEN-200: a decision Kevin already answered on a ticket is not asked ag
   const repeat = await ask('release together');
   assert.match(repeat, /^not sent: /, repeat);
   assert.equal(h.sent.length, sent, 'the folded ticket is not asked again');
-  assert.match(await ask('screenshot choice'), /^asked/, 'another decision on the same ticket is its own question');
+  assert.match(await ask('screenshot choice'), /^not sent: Kevin already answered on POUR-1: "All together"/, 'a reworded question on an answered ticket is refused');
+  assert.match(await ask('screenshot choice', { new_since_his_answer: 'which screenshots' }), /^asked/, 'a question his answer does not cover goes through');
+});
+
+test('BULLPEN-492: a question that names none of the six types is not put to Kevin', async () => {
+  const h = harness();
+  const result = await findTool(h.tools, 'ask_kevin').handler({ question: 'Retry the stuck run?', options: ['Retry', 'Leave it'] }, {});
+  assert.equal(result.isError, true);
+  assert.equal(h.sent.length, 0);
+});
+
+test('BULLPEN-492: a ticket Kevin answered twice is never put to him again', async () => {
+  const h = harness();
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 9, text: 'what about POUR-1?' });
+  for (const messageId of [5, 6]) {
+    appendEvent(h.db, new Redactor(), { actor: 'kevin', kind: 'ticket_decision', ticket: 'POUR-1', payload: { result: 'ready', answer: 'Allow it', askEventId: messageId } });
+  }
+  const result = await call(h, 'ask_kevin', { question: 'Allow the browser?', options: ['Allow', 'No'], ticket: 'POUR-1', new_since_his_answer: 'a different browser' });
+  assert.match(result.text, /^not sent: .*He is not asked about POUR-1 again/);
+  assert.equal(h.sent.length, 0);
 });
 
 const REUSE_BLOCKER: TicketBlocker = { cause: 'user_input', reason: 'Release the stuck changes together?', resolutionOwner: 'user' };
@@ -854,8 +874,8 @@ test('BULLPEN-200: only a ready answer to the same question on the same unedited
     h.turn.begin({ kind: 'kevin_telegram', messageId: 9, text: 'what about POUR-1?' });
     h.setTicketStatus('blocked');
     h.setBlocker(REUSE_BLOCKER);
-    const ask = async (question: string): Promise<string> => (await call(h, 'ask_kevin', {
-      question, options: REUSE_OPTIONS, ticket: 'POUR-1', decision: 'release together', keep_blocked: ['One at a time'], closing: [{ option: 'Cancel the ticket', outcome: 'cancelled' }],
+    const ask = async (question: string, extra: Record<string, unknown> = {}): Promise<string> => (await call(h, 'ask_kevin', {
+      ...extra, question, options: REUSE_OPTIONS, ticket: 'POUR-1', decision: 'release together', keep_blocked: ['One at a time'], closing: [{ option: 'Cancel the ticket', outcome: 'cancelled' }],
     })).text;
     assert.match(await ask(REUSE_QUESTION), /^asked/, reuse.name);
     const askId = Number(events(h.db).find((event) => event.kind === 'ask')?.id);
@@ -867,7 +887,8 @@ test('BULLPEN-200: only a ready answer to the same question on the same unedited
     h.setTicketStatus('blocked');
     h.setBlocker(REUSE_BLOCKER);
     reuse.afterAnswer?.(h);
-    assert.match(await ask(reuse.question ?? REUSE_QUESTION), /^asked/, reuse.name);
+    const again = await ask(reuse.question ?? REUSE_QUESTION, reuse.result === 'ready' ? { new_since_his_answer: 'the work changed' } : {});
+    assert.match(again, /^asked/, reuse.name);
   }
 });
 
