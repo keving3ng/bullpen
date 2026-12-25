@@ -3578,7 +3578,7 @@ test('BULLPEN-287: Workbench runtime pushes wait for separate release approval e
 
 test('BULLPEN-474: runtime code newer than the reported commit keeps the wait from closing the ticket', async () => {
   const [base, mine, head] = ['a'.repeat(40), 'b'.repeat(40), 'c'.repeat(40)];
-  for (const [newerPath, closes] of [['workbench/static/more.js', false], ['tests/test_more.py', true]] as const) {
+  for (const [newerPath, closes] of [['workbench/static/more.js', false], ['workbench/README.md', false], ['docs/agent-loop.md', false], ['tests/test_more.py', true]] as const) {
     let listings = 0;
     const h = makeHarness({
       ...PROTECTED_RUN, overpourDeploy: { kind: 'none' }, liveCheckOff: true,

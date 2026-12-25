@@ -559,6 +559,10 @@ function picturesNote(pictures: number, problems: readonly string[]): string {
   return problems.length === 0 ? shown : `${shown}\nPictures that could not be shown:\n${problems.map((line) => `- ${line}`).join('\n')}`;
 }
 
+function needsWorkbenchRelease(paths: readonly string[]): boolean {
+  return needsChecker(paths) || paths.some((path) => path === 'docs/agent-loop.md' || path.startsWith('workbench/'));
+}
+
 export class Supervisor {
   private readonly active = new Map<string, ActiveRun>();
   private readonly awaiting: AwaitingDeploys;
@@ -1835,11 +1839,11 @@ export class Supervisor {
     if (paths === undefined) {
       return { kind: 'blocked', cause: 'verification', reason: 'Could not verify the Workbench change on main. Check the pushed revision before release.' };
     }
-    if (paths.length && !needsChecker(paths) && !paths.some((path) => path === 'docs/agent-loop.md' || path.startsWith('workbench/'))) return decision;
+    if (paths.length && !needsWorkbenchRelease(paths)) return decision;
     const { proposal, user_action: steps, choice, partly_unread: unread } = decision.result;
     const onlyRelease = [proposal, steps, choice, unread].every((left) => left === undefined);
     const newer = !own?.length || main === commit ? undefined : await this.liveChangedPaths(run.project, commit, main);
-    const carriesAll = main === commit || (newer !== undefined && newer.length > 0 && !needsChecker(newer));
+    const carriesAll = main === commit || (newer !== undefined && newer.length > 0 && !needsWorkbenchRelease(newer));
     const proof = onlyRelease && own?.length && carriesAll ? finishedProof(decision.result.summary) : undefined;
     return {
       kind: 'blocked', cause: 'verification', releaseCommit: commit, ...(proof === undefined ? {} : { releaseProof: proof }),
