@@ -13,6 +13,8 @@ import { createKegPrototypesClient } from './clients/keg-prototypes.js';
 import { createWorkbenchProjectSaver } from './clients/workbench-projects.js';
 import { runPrototypeSync, syncPrototypes } from './prototypes/sync.js';
 import { readBotkitToken } from './web/botkit-token.js';
+import { Housekeeper, isHousekeepingTap } from './housekeeping/housekeeper.js';
+import { loadTasks } from './housekeeping/load.js';
 import { liveOverrideStatus } from './live-override-command.js';
 import type { Server } from 'node:http';
 import { join } from 'node:path';
@@ -113,7 +115,7 @@ import { DB_FILE_NAME, openDatabase } from './store/db.js';
 import { applyCodeLifecycles, requeueCodeLifecycleTickets } from './project-lifecycle.js';
 import { appendEvent } from './store/events.js';
 import type { NewEvent } from './store/events.js';
-import { jobReports, ROTATION_JOB_NAME, seedBuiltinJobs, syncAuditJobs, syncBlogJob, syncShadowJudgeJob } from './store/jobs.js';
+import { jobReports, ROTATION_JOB_NAME, seedBuiltinJobs, syncAuditJobs, syncBlogJob, syncHousekeepingJobs, syncShadowJudgeJob } from './store/jobs.js';
 import type { JobKind } from './store/jobs.js';
 import { Redactor } from './store/redact.js';
 import { meteredQuery } from './usage/model-calls.js';
@@ -353,6 +355,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   syncAuditJobs(db, config.factoryPhase);
   syncBlogJob(db, config.blogSchedule);
   syncShadowJudgeJob(db, isShadowOn(config.shadow));
+  const housekeepingTasks = await loadTasks();
+  syncHousekeepingJobs(db, housekeepingTasks);
   const redactor = new Redactor();
   // Coordinator, 24 Dec 2026: the one-time queue clear. It runs once, at the first start after this release; later starts find its event and do nothing.
   clearQueueOnce({ db, redactor, now: () => new Date() }, SETTLED_QUEUE_TICKETS);
@@ -957,6 +961,16 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     return filed.id;
   };
   const rotation = createRotationRunner({ db, redactor, tz: config.tz, now, secrets, writes: config.rotationWrites, notifier, policies, fileTicket: fileRotationTicket });
+  // BULLPEN-212: scheduled clean-ups, one module each in src/housekeeping/tasks; the first run of each asks Kevin.
+  const housekeeper = new Housekeeper({
+    tasks: housekeepingTasks,
+    context: {
+      db, redactor, now, fetch: deps.fetch, projects: () => config.projects, host: supervisor,
+      githubToken: (project) => getSecret(githubTokenSecretOf(project)),
+    },
+    notifier,
+    autonomyAllowed: () => getDirective(db, DIRECTIVE_ZERO)?.active === true,
+  });
   const scheduler = new Scheduler({
     db,
     redactor,
@@ -973,6 +987,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       shadow_judge: shadowJudge,
       triage,
       boardroom_asks: createBoardroomAskRunner({ db, redactor, asks: approveAsks, notifier }),
+      housekeeping: (job) => housekeeper.runJob(job.name),
       ...blogRunners,
     },
   });
@@ -1127,6 +1142,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     setChatPhoto: async (chatId, photo) => telegram.setChatPhoto(chatId, photo),
     reply: async (text) => { await notifier.notify({ kind: 'command_reply', text }); },
   };
+  let housekeepingTap: Promise<void> = Promise.resolve();
   const telegram = createTelegram({
     token: telegramToken,
     ownerId: config.telegramOwnerId,
@@ -1174,6 +1190,11 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       if (isUndoTap(tap.data)) {
         const reply = handleUndoTap(db, redactor, tap.data, now());
         if (reply !== undefined) await notifier.notify({ kind: 'command_reply', text: reply });
+        return;
+      }
+      // BULLPEN-212: Kevin's answer to a housekeeping list. Deleting can take minutes, so his messages do not wait for it.
+      if (isHousekeepingTap(tap.data)) {
+        housekeepingTap = Promise.all([housekeepingTap, housekeeper.tap(tap.data).catch(loopCrash('housekeeping_tap'))]).then(() => undefined);
         return;
       }
       if (isCaptureTap(tap.data)) {
@@ -1362,7 +1383,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     abort.abort();
     await waitAtMost(healer?.stop() ?? Promise.resolve(), SHUTDOWN_WAIT_MS);
     await Promise.all(supervisor.activeRuns().map((run) => supervisor.stop(run.runId, SHUTDOWN_REASON)));
-    await waitAtMost(Promise.all([polling.settled(), turns, scheduling.settled(), resending, staleAsks, outageRetries, apiSpendCheck]), SHUTDOWN_WAIT_MS);
+    await waitAtMost(Promise.all([polling.settled(), turns, scheduling.settled(), resending, staleAsks, outageRetries, apiSpendCheck, housekeepingTap]), SHUTDOWN_WAIT_MS);
     // Stops the stream's poll loop and drops its clients before the server closes and the DB is closed.
     eventStream.close();
     await closeServer(server);

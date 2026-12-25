@@ -1440,6 +1440,7 @@ Seeded at every start (`INSERT OR IGNORE`; only the heartbeat schedule is refres
 | `self-audit-retry` | `audit` | `days sun,mon 01:00` | Retries a self-audit the pacer deferred (see "Self-audit") |
 | `backlog-triage` | `triage` | `every 30m` | Tess triages every new ticket (`needs_spec` and new Ready ones; see "Triage (Tess)") |
 | `blog-draft` (opt-in) | `blog` | `BULLPEN_BLOG_SCHEDULE` | Only while that variable is set; see "Leon's blog" |
+| `housekeeping-<task>` | `housekeeping` | the task's own | One per housekeeping task; see "Housekeeping" |
 
 Leon's `prompt` jobs are described in "Scheduled jobs (Leon)".
 
@@ -1454,6 +1455,46 @@ Leon's `prompt` jobs are described in "Scheduled jobs (Leon)".
 - The heartbeat, the overnight kickoff and the run-end heartbeat share one queue, so beats
   never interleave. The run-end heartbeat is started without waiting: a coordinator's end never
   waits on a Leon turn.
+
+## Housekeeping (BULLPEN-212)
+
+Scheduled clean-ups run in code, with no model. Each task is one module in `src/housekeeping/tasks/`, found by its file
+at start, with its own scheduler job `housekeeping-<name>`.
+
+- **The first run asks.** Until Kevin has approved a task once, each scheduled run is a dry run: he gets the exact list
+  with "Delete these N" and "Not now", and nothing is deleted. His yes deletes only what that list named. From then on
+  the task runs on its schedule without asking. "Not now", or no answer, means a fresh list at the next run (an
+  unanswered list that would read the same is not sent again). Lists and answers are in the `housekeeping_plans` table.
+- **Every safety rule is checked twice**: when the list is made and again right before each delete. A check that fails
+  (GitHub does not answer) keeps the item.
+- `/revoke 0` pauses scheduled runs (`skipped`). To make a task ask again, stop Bullpen and run
+  `DELETE FROM housekeeping_plans WHERE task = '<name>' AND state = 'approved'`.
+- Each dry run, removal, kept item and answer is a `housekeeping` event. Problems are one `error` event
+  (`stage: housekeeping`) and the job's status is `error`. A run that deleted something adds a line to Kevin's Log.
+
+### `merged-branches` (Mondays 10:00)
+
+Covers the GitHub repository of every project in `projects.json`, protected projects included, read with the project's
+own token. Prototypes and archived repositories are left out. A branch is kept when it:
+
+1. is the default branch or `main`;
+2. is not fully merged into the default branch: every commit is there, or a pull request from exactly its current commit
+   was merged into it (a squash merge);
+3. is protected (branch protection, or any ruleset rule that applies to it);
+4. has an open pull request, from it or into it;
+5. had a push, a commit or its merge in the last 3 days;
+6. is used by a running coordinator: checked out in its worktree, or named after the ticket of a run that is active or
+   waiting on its deploy.
+
+The delete is a git push that GitHub refuses if the branch moved since the check. The leftover local work copy
+(`<project>--<ticket>`) of a deleted `bullpen/<ticket>` branch goes too, also when the branch was merged and deleted by
+someone else. Unpushed work in it is saved on a `bullpen-saved/` branch first; if that fails the copy is kept.
+
+### Adding a task or a rule
+
+Add `src/housekeeping/tasks/<name>.ts` exporting `task = defineTask({ name, title, schedule, rules, find, remove })`
+(`src/housekeeping/task.ts`). `find` lists candidates and changes nothing; `remove` removes one; each rule is a name and
+a `keeps` check. The dry run, approval, schedule and re-check come with it. A new rule is one more entry in `rules`.
 
 ## Pausing autonomy
 

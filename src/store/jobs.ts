@@ -5,7 +5,7 @@ import { SHADOW_JUDGE_JOB, SHADOW_JUDGE_SCHEDULE } from '../shadow/settings.js';
 
 export type JobKind =
   | 'heartbeat' | 'brief' | 'digest' | 'overnight_kickoff' | 'rotation' | 'prompt' | 'audit' | 'blog' | 'triage' | 'shadow_judge'
-  | 'boardroom_asks';
+  | 'boardroom_asks' | 'housekeeping';
 export type JobDelivery = 'telegram' | 'none';
 export type JobRunStatus = 'ok' | 'skipped' | 'error';
 
@@ -121,9 +121,28 @@ export function syncShadowJudgeJob(db: DatabaseSync, shadowOn: boolean): void {
     .run(SHADOW_JUDGE_JOB, SHADOW_JUDGE_SCHEDULE, SEED_PROMPT);
 }
 
+const HOUSEKEEPING_JOB_PREFIX = 'housekeeping-';
+
+export function housekeepingJobName(task: string): string {
+  return `${HOUSEKEEPING_JOB_PREFIX}${task}`;
+}
+
+/** BULLPEN-212: one job per housekeeping task, on the task's own schedule; a task that is gone loses its job. `active` is never touched. */
+export function syncHousekeepingJobs(db: DatabaseSync, tasks: ReadonlyArray<{ name: string; schedule: string }>): void {
+  const names = new Set(tasks.map((task) => housekeepingJobName(task.name)));
+  for (const job of listJobs(db, false)) {
+    if (job.kind === 'housekeeping' && !names.has(job.name)) db.prepare('DELETE FROM jobs WHERE id = ?').run(job.id);
+  }
+  for (const task of tasks) {
+    const name = housekeepingJobName(task.name);
+    db.prepare("INSERT OR IGNORE INTO jobs (name, kind, schedule, prompt, delivery, active) VALUES (?, 'housekeeping', ?, ?, 'none', 1)").run(name, task.schedule, SEED_PROMPT);
+    db.prepare("UPDATE jobs SET schedule = ? WHERE name = ? AND kind = 'housekeeping'").run(task.schedule, name);
+  }
+}
+
 /** Names the built-in jobs own; a Leon-created job may not take one. */
 export function isReservedJobName(name: string): boolean {
-  return name === BLOG_JOB_NAME || name === SELF_AUDIT_WEEKLY_JOB || name === SHADOW_JUDGE_JOB || SEED_JOBS.some((seed) => seed.name === name);
+  return name === BLOG_JOB_NAME || name === SELF_AUDIT_WEEKLY_JOB || name === SHADOW_JUDGE_JOB || name.startsWith(HOUSEKEEPING_JOB_PREFIX) || SEED_JOBS.some((seed) => seed.name === name);
 }
 
 /**

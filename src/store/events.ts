@@ -31,7 +31,9 @@ export type EventKind =
   // BULLPEN-289: a project's deploys paused on Keg's change request: its one notice, and its end.
   | 'deploy_pause'
   // BULLPEN-318: an ordering edge inferred between two tickets naming the same code, its clearing, or a scope too vague to judge.
-  | 'inferred_order';
+  | 'inferred_order'
+  // BULLPEN-212: a housekeeping task's dry run or run, Kevin's answer to its list, and each item removed or kept.
+  | 'housekeeping';
 
 export interface NewEvent {
   actor: string;

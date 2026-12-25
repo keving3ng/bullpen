@@ -505,6 +505,16 @@ CREATE TABLE IF NOT EXISTS inbound_messages (
   settled INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (chat, message_id)
 );
+-- BULLPEN-212: the lists housekeeping's dry runs sent Kevin. state: open, approved, declined or replaced; a task with an
+-- approved row runs by itself from then on. item_keys: JSON list of exactly what the list named.
+CREATE TABLE IF NOT EXISTS housekeeping_plans (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  item_keys TEXT NOT NULL,
+  state TEXT NOT NULL,
+  decided_at TEXT
+);
 `;
 
 /**

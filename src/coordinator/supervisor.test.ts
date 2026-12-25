@@ -4747,6 +4747,32 @@ test('BULLPEN-73: leftover work dirs are those of configured projects that no ru
   assert.ok(existsSync(join(repos, 'overpour')), 'the clone is never touched');
 });
 
+test('BULLPEN-212: a cleanup limited to some work dirs leaves the other leftovers', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
+  const dirOf = (ticket: string): string => join(h.dataDir, 'repos', `overpour--${ticket}`);
+  for (const ticket of ['POUR-3', 'POUR-4']) mkdirSync(dirOf(ticket), { recursive: true });
+  assert.deepEqual(await h.sup.cleanupLeftoverWorkDirs(new Set([dirOf('POUR-4')])), [dirOf('POUR-4')]);
+  assert.deepEqual(h.sup.leftoverWorkDirs().map((leftover) => leftover.ticket), ['POUR-3']);
+});
+
+test('BULLPEN-212: branches in use are those of active runs, as checked out now, and of runs waiting on a deploy', async () => {
+  let inUse: ReturnType<Supervisor['branchesInUse']> | undefined;
+  const h: Harness = makeHarness({
+    fixture: 'stream-read-done.jsonl', result: DONE_RESULT,
+    gitResult: (args) => (args[0] === 'symbolic-ref' ? { code: 0, stdout: 'feature/x\n' } : undefined),
+    onLiveCheck: () => {
+      mkdirSync(join(h.dataDir, 'repos', `overpour--${TICKET_ID}`, 'overpour'), { recursive: true });
+      h.db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at) VALUES ('r-await', 'overpour', 'POUR-4', 0, 'awaiting_deploy', '2026-12-01T00:00:00Z')").run();
+      inUse = h.sup.branchesInUse();
+    },
+  });
+  await dispatchAndWait(h);
+  const used = (await inUse) ?? [];
+  assert.ok(used.some((run) => run.ticket === TICKET_ID && run.branch === 'feature/x'));
+  assert.ok(used.some((run) => run.ticket === 'POUR-4'));
+  assert.deepEqual((await h.sup.branchesInUse()).map((run) => run.ticket), ['POUR-4'], 'an ended run holds nothing');
+});
+
 test('BULLPEN-73: while a leftover work dir is being removed, a dispatch of its ticket is refused (repo_busy), so a fresh run is never cleaned up', async () => {
   let release: () => void = () => undefined;
   const gate = new Promise<void>((resolve) => { release = resolve; });

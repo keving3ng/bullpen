@@ -8,6 +8,7 @@ import { buildApp } from './app.js';
 import type { App } from './app.js';
 import { loadConfig } from './config.js';
 import { openDatabase } from './store/db.js';
+import { listJobs } from './store/jobs.js';
 import { appendEvent } from './store/events.js';
 import { Redactor } from './store/redact.js';
 import { recordReadings } from './usage/readings.js';
@@ -143,6 +144,9 @@ test('BULLPEN-428: in the built app, Kevin\'s typed /runlimit sets the override 
     await replyTo(tapStartNow('LIB-2', db), /^LIB-2 was not started now: repo_busy\./);
     await replyTo(type(OWNER, '/runlimit auto'), /Run limit is 2 \(auto\)\. Automatic starts are running\.$/);
     await replyTo(tapStartNow('LIB-3', db), /^LIB-3 was not started now: human_only\./);
+    // BULLPEN-212: a housekeeping button reaches the housekeeper, whose weekly job is registered.
+    await replyTo({ callback_query: { id: 'tap', from: { id: OWNER }, data: 'hk:999:yes', message: { message_id: 999, chat: { type: 'private' } } } }, /^That button does not match any housekeeping list\./);
+    assert.equal(listJobs(db, false).find((job) => job.name === 'housekeeping-merged-branches')?.schedule, 'days mon 10:00');
   } finally {
     db?.close();
     await app?.shutdown();

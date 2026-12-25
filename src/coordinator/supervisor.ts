@@ -127,6 +127,7 @@ import type { LiveCheckGate, LiveCheckOutcome } from './live-check.js';
 import { OutcomeTracker, parseStreamLine } from './stream.js';
 import type { ParsedEvent, ParsedLine, ResultTokens, RunOutcome } from './stream.js';
 import { KeyedLock } from './keyed-lock.js';
+import { deleteRemoteBranch } from './delete-branch.js';
 import type { GuardRoot } from './resource-guard.js';
 import { addToolWorktree, prepareWorktreeFromBundle, pruneAndDeleteBranch, removeToolWorktree, removeWorktree, savedBranchFor, saveUnpushedBranch, seedRepoFromBundle } from './worktree.js';
 import type { GitRunner, SaveUnpushedOutcome } from './worktree.js';
@@ -1275,6 +1276,27 @@ export class Supervisor {
     return joinLiveCandidate({ ...(await this.candidateGit(projectName)), ...input });
   }
 
+  /** BULLPEN-212: deletes a branch on GitHub, only while it still points at `sha` (delete-branch.ts). */
+  async deleteRemoteBranch(projectName: string, branch: string, sha: string): Promise<void> {
+    const { trustedGit, checkParentDir, repoUrl, authEnv } = await this.candidateGit(projectName);
+    await deleteRemoteBranch({ trustedGit, checkParentDir, repoUrl, authEnv, branch, sha });
+  }
+
+  /**
+   * BULLPEN-212: every active run, and every run still waiting on its deploy, with the branch its worktree is on now
+   * (undefined when there is no worktree yet or any more, or a detached HEAD).
+   */
+  async branchesInUse(): Promise<Array<{ project: string; ticket: string; branch: string | undefined }>> {
+    const waiting = this.deps.db.prepare("SELECT project, ticket FROM runs WHERE status IN ('running', ?)").all(AWAITING_DEPLOY_STATUS)
+      .map((row) => ({ project: String(row['project']), ticket: String(row['ticket']), branch: undefined }));
+    const active = await Promise.all([...this.active.values()].map(async (run) => {
+      const { worktreeDir } = run.paths;
+      const head = this.fs.kind(worktreeDir) === 'directory' ? await this.gitFor(run)(['symbolic-ref', '--quiet', '--short', 'HEAD'], worktreeDir) : undefined;
+      return { project: run.project.name, ticket: run.ticketId, branch: head?.code === 0 ? head.stdout.trim() : undefined };
+    }));
+    return [...active, ...waiting];
+  }
+
   /**
    * The provider's key. A missing key means the tier is off; any other vault failure is logged. Either way the
    * dispatch falls through, never crashes.
@@ -1573,11 +1595,12 @@ export class Supervisor {
 
   /**
    * BULLPEN-73: removes leftover work dirs (leftoverWorkDirs, re-read now), saving unpushed commits on a branch first;
-   * a work dir whose commits could not be saved is kept. Returns the work dirs removed.
+   * a work dir whose commits could not be saved is kept. `only` limits it to these work dirs. Returns the work dirs removed.
    */
-  async cleanupLeftoverWorkDirs(): Promise<string[]> {
+  async cleanupLeftoverWorkDirs(only?: ReadonlySet<string>): Promise<string[]> {
     const removed: string[] = [];
     for (const candidate of this.leftoverWorkDirs()) {
+      if (only !== undefined && !only.has(candidate.workDir)) continue;
       // Re-checked right before, with no await between the check and the mark: a dispatch of the same ticket refuses
       // (repo_busy) while its work dir is being cleaned, so a fresh run's work dir is never removed mid-setup.
       const leftover = this.leftoverWorkDirs().find((entry) => entry.workDir === candidate.workDir);
