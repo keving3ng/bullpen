@@ -184,3 +184,23 @@ Coordination before each phase:
    the Ready and In Progress queues for tickets in the same area. Start a phase only while nothing else edits that
    area.
 3. A phase ships alone, in its own release, so that a revert is one commit.
+
+## 7. Moved so far
+
+### Reporting, usage accounting and retrospectives (BULLPEN-272)
+
+The supervisor still decides when each of these runs, and in what order. The modules get values and an `onError`
+callback, never the supervisor or its run object.
+
+| Commit subject | Now lives in | Supervisor calls |
+| --- | --- | --- |
+| `retro.ts records a finished run's retro and files its repeat` | `retro.ts` | `recordRunRetro` |
+| `run-diagnostic.ts builds a failed run's diagnostic, run-report.ts closes or drops its report` | `run-diagnostic.ts`, `run-report.ts` | `reportRunFailure`, `endRunReport` |
+| `run-usage.ts keeps each run's attempts, cost, tokens and usage window` | `run-usage.ts` | one `RunUsage` per run |
+
+Overflow admission, monthly caps and the pacer (the rest of area C) stay in the supervisor.
+
+To revert, find the commit with `git log --oneline --grep BULLPEN-272`, run `git revert <sha>` for it, then
+`npm test`. No schema or stored data changed, so a revert needs no data step. The retro commit reverts alone. So does
+the usage commit. Revert the usage commit before the diagnostic one, because the usage commit edits a line the
+diagnostic commit added.
