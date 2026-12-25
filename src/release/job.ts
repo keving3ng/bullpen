@@ -18,7 +18,7 @@ import type { MessageId } from '../messaging/message-catalog.js';
 import type { Notice } from '../messaging/notifier.js';
 import { KEG_STAMP_BOT, KEG_STAMP_BOT_URL, parkNoticeRef } from '../messaging/self-deploy-notices.js';
 import { FAILED_STATES, failureReason, PENDING_APPROVAL, SUCCEEDED } from '../selfdeploy/await-outcome.js';
-import { BLOCKED_TICKETS_PREFIX, EXIT_CHANGE_REFUSED, EXIT_KEG_BUSY, KEG_BUSY_CODES } from '../selfdeploy/run.js';
+import { BLOCKED_TICKETS_PREFIX, EXIT_CHANGE_REFUSED, EXIT_KEG_BUSY, KEG_BUSY_CODES, REPRODUCE_LABEL } from '../selfdeploy/run.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import { KegError } from '../clients/keg.js';
 import type { PacerDecision } from '../usage/pacer.js';
@@ -131,12 +131,14 @@ const RELEASE_ID_BYTES = 8;
 const MAX_ACCEPTANCE_CHARS = 4000;
 const RELEASE_AGENT = 'bullpen-release';
 const MAX_FINDINGS_CHARS = 4000;
-const FINDING_LINE = /^reviewer [a-z]+(?: \[[A-Z0-9_-]+\])?: /m;
-const FINDING_LINES = /^reviewer (critical|important|minor)(?: \[([A-Z0-9_-]+)\])?: (.+)$/gm;
-const BLOCKING_SEVERITIES: readonly string[] = ['critical'];
+const FINDING_LINE = /^reviewer [a-z]+(?: \[[A-Z0-9_-]+\])?(?: \([a-z_, ]+\))?: /m;
+const FINDING_LINES = /^reviewer (critical|important|minor)(?: \[([A-Z0-9_-]+)\])?(?: \((?:verified|unverified), [a-z_]+, (blocking|not blocking)\))?: (.+)$/gm;
+const UNLABELLED_BLOCKING_SEVERITY = 'critical';
+const UNRUN_COMMAND_NOTE = 'A Reproduce command below was written by a reviewer that only read the change and never ran it: read it before you run it.';
 const MAX_STORED_FINDINGS = 10;
 const MAX_NOTICE_FINDINGS = 3;
 const FINDING_LINE_CHARS = 200;
+const STORED_FINDING_CHARS = 1000;
 const BLOCKER_FIX_PRIORITY = 1;
 const FINDING_PATH = /[\w@-]+(?:\/[\w.@-]+)*\.(?:[cm]?[jt]sx?|json|md|ya?ml|sh|html|css|sql)\b|Dockerfile|keg\.json/;
 const REPEAT_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
@@ -245,12 +247,17 @@ function reviewerFindings(output: string): string | undefined {
   return start === -1 ? undefined : output.slice(start, start + MAX_FINDINGS_CHARS).trim();
 }
 
-function parsedFindings(output: string): StoredFinding[] {
+interface ParsedFinding extends StoredFinding {
+  blocking: boolean;
+}
+
+function parsedFindings(output: string): ParsedFinding[] {
   return [...output.matchAll(FINDING_LINES)].flatMap((match) => {
-    const text = (match[3] ?? '').trim();
+    const text = (match[4] ?? '').trim();
     if (text === '') return [];
     const severity = match[1] ?? 'important';
-    return [match[2] === undefined ? { severity, text } : { severity, ticket: match[2], text }];
+    const blocking = match[3] === undefined ? severity === UNLABELLED_BLOCKING_SEVERITY : match[3] === 'blocking';
+    return [{ severity, ...(match[2] === undefined ? {} : { ticket: match[2] }), text, blocking }];
   });
 }
 
@@ -261,26 +268,30 @@ function oneLine(text: string, limit: number): string {
 
 function untruncatedBlockingText(output: string): string {
   return parsedFindings(output)
-    .filter((finding) => BLOCKING_SEVERITIES.includes(finding.severity))
+    .filter((finding) => finding.blocking)
     .map((finding) => finding.text)
     .join(' ');
 }
 
 function blockingFindings(output: string): StoredFinding[] {
   return parsedFindings(output)
-    .filter((finding) => BLOCKING_SEVERITIES.includes(finding.severity))
+    .filter((finding) => finding.blocking)
     .slice(0, MAX_STORED_FINDINGS)
-    .map((finding) => ({ ...finding, text: oneLine(finding.text, FINDING_LINE_CHARS) }));
+    .map(({ blocking: _blocking, ...finding }) => ({ ...finding, text: oneLine(finding.text, STORED_FINDING_CHARS) }));
+}
+
+function headline(finding: StoredFinding): string {
+  return finding.text.split(REPRODUCE_LABEL)[0] ?? finding.text;
 }
 
 function findingKey(finding: StoredFinding): string {
-  const where = FINDING_PATH.exec(finding.text)?.[0] ?? finding.text.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const where = FINDING_PATH.exec(headline(finding))?.[0] ?? headline(finding).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
   return `${finding.ticket ?? ''}|${where}`;
 }
 
 function findingsSentence(findings: readonly StoredFinding[]): string {
   if (findings.length === 0) return '';
-  const named = findings.slice(0, MAX_NOTICE_FINDINGS).map((finding, at) => `${at + 1}. ${finding.ticket === undefined ? '' : `in ${finding.ticket}'s change: `}${finding.text.replace(/[.!?]?$/, '.')}`);
+  const named = findings.slice(0, MAX_NOTICE_FINDINGS).map((finding, at) => `${at + 1}. ${finding.ticket === undefined ? '' : `in ${finding.ticket}'s change: `}${oneLine(headline(finding), FINDING_LINE_CHARS).replace(/[.!?]?$/, '.')}`);
   const more = findings.length > MAX_NOTICE_FINDINGS ? ` (and ${findings.length - MAX_NOTICE_FINDINGS} more)` : '';
   return ` The reviewer found ${findings.length === 1 ? 'one problem' : `${findings.length} problems`}${more}: ${named.join(' ')}`;
 }
@@ -1057,7 +1068,7 @@ export class ReleaseJob {
   private async sendBack(row: ReleaseRow, held: readonly string[], blamed: readonly string[], findings: string | undefined): Promise<void> {
     for (const id of held) {
       const why = blamed.includes(id) ? 'The release reviewer held this change' : `This change builds on ${blamed.join(', ')}, which the release reviewer held, so it is held with it`;
-      const rework = `${why}: Bullpen released everything else from a candidate without it, and main is unchanged. Fix what the reviewer found and merge the fix to main; the next whole-main release reviews it again.\n\n${findings ?? ''}`.trim();
+      const rework = `${why}: Bullpen released everything else from a candidate without it, and main is unchanged. Fix what the reviewer found and merge the fix to main; the next whole-main release reviews it again.${findings === undefined ? '' : `\n\n${UNRUN_COMMAND_NOTE}\n${findings}`}`;
       try {
         await sendBackHeld({ workbench: this.deps.workbench, isTrusted: this.deps.isTrustedAnchor, redact: (text) => this.deps.redactor.redact(text) }, id, rework);
       } catch (error) {
@@ -1076,10 +1087,11 @@ export class ReleaseJob {
       try {
         const filed = await this.deps.workbench.createTicket({
           projectId: this.deps.workbenchProject,
-          title: `Release blocked twice on ${cause}: ${oneLine(finding.text, FINDING_TITLE_CHARS)}`,
+          title: `Release blocked twice on ${cause}: ${oneLine(headline(finding), FINDING_TITLE_CHARS)}`,
           description: [
             `The release reviewer refused main's release again on the same ${finding.severity} finding (last at ${row.head}), so every ticket on main waits on it.`,
             `Linked to ${cause}. Fix it on main; if it is a false positive, say why in the commit subject the reviewer reads.`,
+            UNRUN_COMMAND_NOTE,
             '',
             `Finding: ${finding.text}`,
           ].join('\n'),
@@ -1097,17 +1109,17 @@ export class ReleaseJob {
   }
 
   private async fileMinorFindings(row: ReleaseRow, plan: Plan, output: string): Promise<void> {
-    for (const finding of parsedFindings(output).filter((found) => !BLOCKING_SEVERITIES.includes(found.severity)).slice(0, MAX_FINDING_TICKETS)) {
+    for (const finding of parsedFindings(output).filter((found) => !found.blocking).slice(0, MAX_FINDING_TICKETS)) {
       const cause = finding.ticket !== undefined && plan.tickets.includes(finding.ticket) ? finding.ticket : plan.anchor;
       const digest = createHash('sha256').update(`${row.head}\n${finding.text}`).digest('hex').slice(0, 24);
-      const brief = finding.text.length <= FINDING_TITLE_CHARS ? finding.text : `${finding.text.slice(0, FINDING_TITLE_CHARS - 1)}…`;
       try {
         const filed = await this.deps.workbench.createTicket({
           projectId: this.deps.workbenchProject,
-          title: `Release reviewer note on ${cause}: ${brief}`,
+          title: `Release reviewer note on ${cause}: ${oneLine(headline(finding), FINDING_TITLE_CHARS)}`,
           description: [
             `Linked to ${cause}: the release reviewer found this in its change when main shipped at ${row.head}.`,
             'The change shipped. This finding is for agents: fix it, or close this with the reason it does not apply. It is never shown to Kevin.',
+            UNRUN_COMMAND_NOTE,
             '',
             `Finding: ${finding.text}`,
           ].join('\n'),
@@ -1307,7 +1319,7 @@ export class ReleaseJob {
   }
 
   private async returnToAgent(row: ReleaseRow, reason: string, findings: string | undefined, blamed: readonly string[]): Promise<string[]> {
-    const text = `${reason}. Bullpen will not retry this commit; fix what is wrong and merge the fix to main.${findings === undefined ? '' : `\n\n${findings}`}`;
+    const text = `${reason}. Bullpen will not retry this commit; fix what is wrong and merge the fix to main.${findings === undefined ? '' : `\n\n${UNRUN_COMMAND_NOTE}\n${findings}`}`;
     const named = row.tickets.filter((id) => blamed.includes(id));
     const targets = named.length > 0 ? named : row.tickets;
     const unhandled: string[] = [];

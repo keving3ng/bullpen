@@ -1,6 +1,6 @@
 import { dirname, join } from 'node:path';
 import { blockedTickets, runReviewer, toKegReview } from './reviewer.js';
-import type { ClaudeRunner, ReviewTicket, ReviewVerdict } from './reviewer.js';
+import type { ClaudeRunner, ReviewFinding, ReviewTicket, ReviewVerdict } from './reviewer.js';
 import { awaitSelfDeployOutcome, DEFAULT_POLL_INTERVAL_MS, DEFAULT_POLL_TIMEOUT_MS, failureReason } from './await-outcome.js';
 import type { PollSettings, SelfDeployOutcome } from './await-outcome.js';
 import { COMMIT_SHA_PATTERN, lastSucceededCommit, listRecentSelfDeploys, liveReleaseCommit, refusalReason, submitSelfDeploy } from './submit.js';
@@ -35,6 +35,7 @@ export const EXIT_FAIL = 1;
 export const EXIT_AWAITING_APPROVAL = 3;
 export const EXIT_KEG_BUSY = 4;
 export const BLOCKED_TICKETS_PREFIX = 'reviewer blocked tickets: ';
+export const REPRODUCE_LABEL = ' Reproduce: ';
 export const EXIT_CHANGE_REFUSED = 5;
 export const KEG_BUSY_CODES: readonly string[] = ['self_deploy_frozen', 'self_deploy_rate_limited', 'self_deploy_in_flight'];
 const MS_PER_MINUTE = 60_000;
@@ -260,8 +261,17 @@ function plainRequest(title: string, review: KegReview, verdict: ReviewVerdict, 
   return { title: notesTitle(notes), review: { ...review, reviewer_summary: notesSummary(notes, tap) } };
 }
 
+function findingLine(finding: ReviewFinding): string {
+  const ticket = finding.ticket === undefined ? '' : ` [${finding.ticket}]`;
+  const place = finding.line === undefined ? finding.file : `${finding.file}:${finding.line}`;
+  const where = finding.file === '' ? '' : `${place}: `;
+  const reproduce = finding.reproduce === '' ? 'none' : `\`${finding.reproduce}\` Expected: ${finding.expected || 'not given'}`;
+  const labels = [finding.status, finding.kind, finding.blocking ? 'blocking' : 'not blocking'].join(', ');
+  return `reviewer ${finding.severity}${ticket} (${labels}): ${where}${finding.text}${REPRODUCE_LABEL}${reproduce}`.replace(/\s+/g, ' ');
+}
+
 function printFindings(deps: SelfDeployDeps, review: ReviewVerdict): void {
-  for (const finding of review.findings) deps.print(`reviewer ${finding.severity}${finding.ticket === undefined ? '' : ` [${finding.ticket}]`}: ${finding.text}`);
+  for (const finding of review.findings) deps.print(findingLine(finding));
 }
 
 async function fileTicketsOf(deps: SelfDeployDeps, base: string, ticketId: string): Promise<Map<string, string>> {

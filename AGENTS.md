@@ -57,4 +57,5 @@ diff does any of these:
 Not blockers (mark minor): naming, test overlap that `scripts/check-tests.mjs` accepts, and docs
 that lag the code, unless the stale text is in `docs/OPERATIONS.md` and tells an operator to do the wrong thing.
 Every finding gives the file and line and a command that reproduces it. A finding without one is unverified, and it
-still blocks when it is critical or important, as the reviewer's blocking rule in `src/selfdeploy/reviewer.ts` says.
+still blocks when it is critical, or important and about security, data loss or a safety check, as the reviewer's blocking
+rule in `src/selfdeploy/reviewer.ts` says.

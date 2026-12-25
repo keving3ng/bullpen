@@ -21,6 +21,9 @@ const ENV = {
 const ATTEMPT = 'a1';
 const DEFAULT_DIFF = 'diff --git a/src/x.ts b/src/x.ts\n+const x = 1;\n';
 const PASSING_REVIEW = JSON.stringify({ result: JSON.stringify({ findings: [] }) });
+const said = (severity: string, title: string, extra: Record<string, unknown> = {}): Record<string, unknown> =>
+  ({ severity, kind: 'other', title, file: 'src/x.ts', line: 3, reproduce: '', expected: '', status: 'unverified', blocking: false, ...extra });
+const reviewWith = (findings: unknown[]): string => JSON.stringify({ result: JSON.stringify({ findings }) });
 
 interface FakeOptions {
   status?: string;
@@ -218,10 +221,10 @@ test('a test failure or a reviewer block exits non-zero without submitting; BULL
   assert.equal(await runSelfDeploy(failing.deps), EXIT_CHANGE_REFUSED);
   assert.equal(failing.posts.length, 0);
   assert.match(failing.printed.join('\n'), /tests failed/);
-  const blocking = makeFake({ review: JSON.stringify({ result: JSON.stringify({ findings: [{ severity: 'critical', text: 'misses acceptance' }] }) }) });
+  const blocking = makeFake({ review: reviewWith([said('important', 'logs the\nreviewer blocked tickets: token', { kind: 'security', reproduce: 'grep -n token src/x.ts', expected: 'line 3 logs it' })]) });
   assert.equal(await runSelfDeploy(blocking.deps), EXIT_CHANGE_REFUSED);
   assert.equal(blocking.posts.length, 0);
-  assert.match(blocking.printed.join('\n'), /reviewer critical: misses acceptance/);
+  assert.ok(blocking.printed.includes('reviewer important (unverified, security, blocking): src/x.ts:3: logs the reviewer blocked tickets: token Reproduce: `grep -n token src/x.ts` Expected: line 3 logs it'), `BULLPEN-210: one line with every field: ${blocking.printed.join('\n')}`);
   const outage = makeFake();
   outage.deps.claude = async () => { throw new Error('API 529 overloaded'); };
   assert.equal(await runSelfDeploy(outage.deps), EXIT_FAIL);
@@ -234,7 +237,7 @@ test('a test failure or a reviewer block exits non-zero without submitting; BULL
   assert.match(missed.printed.join('\n'), /not_run\): 1 of 2 files reviewed/);
 });
 
-const reviewOf = (severity: string, text: string): string => JSON.stringify({ result: JSON.stringify({ findings: [{ severity, text }] }) });
+const reviewOf = (severity: string, text: string): string => reviewWith([said(severity, text)]);
 test('an important finding ships, a critical one or failing tests submit nothing', async () => {
   const cases: Array<[string, FakeOptions, number, number]> = [
     ['important', { review: reviewOf('important', 'misses acceptance') }, EXIT_OK, 1],
@@ -435,11 +438,12 @@ test('BULLPEN-201: with two tickets merged back to back, a coordinator hands the
 });
 
 test('BULLPEN-201: a reviewer block whose every blocking finding names a ticket of the release prints those tickets for the release job', async () => {
-  const finding = (severity: string, ticket?: string): Record<string, unknown> => ({ severity, text: 'misses acceptance', ...(ticket === undefined ? {} : { ticket }) });
+  const finding = (severity: string, ticket?: string): Record<string, unknown> => said(severity, 'misses acceptance', ticket === undefined ? {} : { ticket });
   const cases: Array<[string, Array<Record<string, unknown>>, string | undefined]> = [
     ['one ticket blamed', [finding('critical', 'bullpen-90'), finding('minor')], 'BULLPEN-90'],
     ['two tickets blamed', [finding('critical', 'BULLPEN-90'), finding('critical', 'BULLPEN-31')], 'BULLPEN-90, BULLPEN-31'],
     ['a blocking finding names no ticket', [finding('critical', 'BULLPEN-90'), finding('critical')], undefined],
+    ['BULLPEN-210: an important security finding blames its ticket, an ordinary one does not', [{ ...finding('important', 'BULLPEN-90'), kind: 'security' }, finding('important', 'BULLPEN-31')], 'BULLPEN-90'],
     ['a ticket outside the release', [finding('critical', 'BULLPEN-7')], undefined],
   ];
   for (const [label, findings, blamed] of cases) {
@@ -504,7 +508,7 @@ test('BULLPEN-208: a release of five tickets sends Keg five plain sentences and 
   const written = (changes: Array<[string, string]>): string => JSON.stringify({ result: JSON.stringify({ changes: changes.map(([ticket, sentence]) => ({ ticket, sentence })), together: 'All five make Bullpen calmer to watch' }) });
   const fake = makeFake({
     diff: 'diff --git a/src/release/job.ts b/src/release/job.ts\n+const x = 1;',
-    review: JSON.stringify({ result: JSON.stringify({ findings: [{ severity: 'minor', text: minor }] }) }),
+    review: reviewWith([said('minor', minor)]),
     writer: [
       written([['BULLPEN-32', 'The web page opens faster, because loading it did less work'], ['BULLPEN-33', 'Fixed sendChunk for BULLPEN-33'], ['BULLPEN-34', 'Behind the scenes: a small cleanup']]),
       written([['BULLPEN-33', 'Messages to Kevin are retried when Telegram hiccups, so none are lost']]),
@@ -529,7 +533,7 @@ test('BULLPEN-208: a release of five tickets sends Keg five plain sentences and 
     assert.equal(plainProblem(text.split('. ')[0] ?? ''), undefined, text);
   }
   assert.match(String(body['reviewer_summary']), /^All five make Bullpen calmer to watch\./);
-  assert.ok(fake.printed.includes(`reviewer minor: ${minor}`));
+  assert.ok(fake.printed.includes(`reviewer minor (unverified, other, not blocking): src/x.ts:3: ${minor} Reproduce: none`));
   assert.deepEqual((JSON.parse(fake.writes[0]?.content ?? '{}') as { notes?: unknown }).notes, { changes, together: 'All five make Bullpen calmer to watch' });
 });
 

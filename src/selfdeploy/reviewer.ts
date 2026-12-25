@@ -5,11 +5,22 @@ import type { ModelSetting } from '../models.js';
 
 export type ClaudeRunner = (prompt: string) => Promise<string>;
 
-export type FindingSeverity = 'critical' | 'important' | 'minor';
+const SEVERITIES = ['critical', 'important', 'minor'] as const;
+const KINDS = ['security', 'data_loss', 'safety', 'other'] as const;
+
+export type FindingSeverity = (typeof SEVERITIES)[number];
+export type FindingKind = (typeof KINDS)[number];
 
 export interface ReviewFinding {
   severity: FindingSeverity;
+  kind: FindingKind;
   text: string;
+  file: string;
+  line?: number;
+  reproduce: string;
+  expected: string;
+  status: 'unverified';
+  blocking: boolean;
   ticket?: string;
 }
 
@@ -48,7 +59,9 @@ const DIFF_TAG = 'diff';
 const TICKET_TAG = 'ticket';
 const COMMITS_TAG = 'commits';
 const FILES_TAG = 'files';
-const BLOCKING_SEVERITIES: readonly FindingSeverity[] = ['critical'];
+const GATE_KINDS: readonly FindingKind[] = ['security', 'data_loss', 'safety'];
+const UNREADABLE_SEVERITY: FindingSeverity = 'important';
+const MALFORMED_TEXT_CHARS = 300;
 const NO_FINDINGS_SUMMARY = 'reviewer: no findings';
 const SUMMARY_ELLIPSIS = '…';
 const CODE_FENCE_PATTERN = /^```(?:json)?\s*([\s\S]*?)\s*```$/;
@@ -65,12 +78,23 @@ export function reviewerModels(stdout: string): string[] {
   return parsed.success ? Object.keys(parsed.data.modelUsage) : [];
 }
 
+const LineNumber = z.number().int().positive();
+
+const WellFormedFinding = z.object({
+  severity: z.enum(SEVERITIES),
+  kind: z.enum(KINDS),
+  title: z.string().trim().min(1),
+  file: z.string().trim(),
+  line: LineNumber.nullish(),
+  reproduce: z.string().trim(),
+  expected: z.string().trim(),
+  status: z.enum(['verified', 'unverified']),
+  blocking: z.boolean(),
+  ticket: z.unknown().optional(),
+}).refine((finding) => finding.reproduce === '' || finding.expected !== '', 'expected is required with reproduce');
+
 const ReviewerFindings = z.object({
-  findings: z.array(z.object({
-    severity: z.enum(['critical', 'important', 'minor']),
-    text: z.string().min(1),
-    ticket: z.string().nullish(),
-  })),
+  findings: z.array(z.unknown()),
   needs_kevin: z.string().nullish(),
 });
 const TICKET_ID = /^[A-Z][A-Z0-9_]*-\d+$/;
@@ -173,14 +197,22 @@ ${fenced(DIFF_TAG, diff)}
 Look for correctness bugs, security problems (secrets printed or logged, weakened checks, authority moved into prompts), and changes that do not meet the ticket's acceptance.
 Severity:
 - critical: only something seriously wrong: it would stop the service, releases, ticket starts or Kevin's commands; lose stored data; leak a secret; or open a security hole or remove a safeguard the ticket did not ask to remove. A critical finding stops the change from shipping.
-- important: a real bug or a missed acceptance criterion. The change still ships and a follow-up ticket is filed.
+- important: a real bug or a missed acceptance criterion. The change still ships and a follow-up ticket is filed, unless the finding's kind is security, data_loss or safety: then it stops the change too.
 - minor: style, naming, small cleanups.
 
 For each finding, set "ticket" to the ticket id whose commit caused it, when the commits tell you; leave it out when you cannot tell. A blocking finding on one ticket holds only that ticket's change and the rest ship.
 Set "needs_kevin" to one short reason only when Kevin really must decide before this ships: the change clearly contradicts a documented design or a decision stated in the ticket, or it deliberately removes a safeguard or destroys stored data in a way no ticket asked for. An ordinary change to login, secret or approval code that does what its ticket says does not need him. Releases ship without asking him, so leave it out unless something is seriously wrong.
 
+Each finding follows the shared review-finding format:
+- "title": one line, what is wrong. "file" and "line": where it is.
+- "reproduce": a command a reader can run from the repo root to see the problem (a failing test, a script call, a grep), not a description of steps; "" when no command can show it (naming, design, a missing test).
+- "expected": what that command shows today that proves the finding (the failing assertion, the wrong output, the exit code); "" when reproduce is "".
+- "status": "verified" is only for a command that was run and showed what is expected. You have no tools and run nothing, so write "unverified" on every finding.
+- "blocking": write false. Bullpen decides from the severity and the kind, not from this field.
+- "kind": the harm the problem does, not the topic of the code it is in. "security": a secret leaks, or a check on authority or untrusted content is weakened. "data_loss": stored data is destroyed or corrupted. "safety": a guard, gate, hold, approval or limit is weakened or can be skipped, or the service, releases, ticket starts or Kevin's commands stop. Anything else is "other".
+
 Answer with only this JSON object and nothing else:
-{"findings": [{"severity": "critical" | "important" | "minor", "text": "<one sentence: file, problem>", "ticket": "<ticket id, optional>"}], "needs_kevin": "<reason, optional>"}
+{"findings": [{"severity": "critical" | "important" | "minor", "kind": "security" | "data_loss" | "safety" | "other", "title": "<one line: what is wrong>", "file": "<path>", "line": <number or null>, "reproduce": "<command or empty>", "expected": "<what it shows, or empty>", "status": "unverified", "blocking": false, "ticket": "<ticket id, optional>"}], "needs_kevin": "<reason, optional>"}
 An empty findings array means the change is fine.`;
 }
 
@@ -202,17 +234,63 @@ function parseJson(text: string): unknown {
   }
 }
 
+function ticketOf(raw: unknown): { ticket: string } | Record<string, never> {
+  const id = typeof raw === 'string' ? raw.trim().toUpperCase() : '';
+  return TICKET_ID.test(id) ? { ticket: id } : {};
+}
+
+function blocksUnverified(severity: FindingSeverity | undefined, kind: FindingKind | undefined): boolean {
+  if (severity === 'minor') return false;
+  return severity === undefined || severity === 'critical' || kind === undefined || GATE_KINDS.includes(kind);
+}
+
+function malformedFinding(raw: unknown): ReviewFinding {
+  const record: Record<string, unknown> = typeof raw === 'object' && raw !== null ? { ...raw } : {};
+  const said = (key: string): string => (typeof record[key] === 'string' ? record[key].trim() : '');
+  const severity = SEVERITIES.find((value) => value === said('severity').toLowerCase());
+  const kind = KINDS.find((value) => value === said('kind').toLowerCase());
+  const line = LineNumber.safeParse(record['line']);
+  const title = said('title') || said('text') || JSON.stringify(raw).slice(0, MALFORMED_TEXT_CHARS);
+  return {
+    severity: severity ?? UNREADABLE_SEVERITY,
+    kind: kind ?? 'other',
+    text: `malformed finding: ${title}`,
+    file: said('file'),
+    ...(line.success ? { line: line.data } : {}),
+    reproduce: said('reproduce'),
+    expected: said('expected'),
+    status: 'unverified',
+    blocking: blocksUnverified(severity, kind),
+    ...ticketOf(record['ticket']),
+  };
+}
+
+function findingOf(raw: unknown): ReviewFinding {
+  const parsed = WellFormedFinding.safeParse(raw);
+  if (!parsed.success) return malformedFinding(raw);
+  const { severity, kind, title, file, line, reproduce, expected, ticket } = parsed.data;
+  return {
+    severity,
+    kind,
+    text: title,
+    file,
+    ...(line === null || line === undefined ? {} : { line }),
+    reproduce,
+    expected,
+    status: 'unverified',
+    blocking: blocksUnverified(severity, kind),
+    ...ticketOf(ticket),
+  };
+}
+
 export function parseReviewerOutput(stdout: string): ReviewVerdict {
   const envelope = ReviewerEnvelope.safeParse(parseJson(stdout));
   if (!envelope.success) return notRun('reviewer output was not a claude JSON result');
   if (envelope.data.is_error === true) return notRun('reviewer run ended in an error');
   const parsed = ReviewerFindings.safeParse(parseJson(withoutCodeFence(envelope.data.result)));
   if (!parsed.success) return notRun('reviewer answer was not the findings JSON');
-  const findings = parsed.data.findings.map(({ severity, text, ticket }) => {
-    const id = ticket?.trim().toUpperCase() ?? '';
-    return TICKET_ID.test(id) ? { severity, text, ticket: id } : { severity, text };
-  });
-  const blocks = findings.some((finding) => BLOCKING_SEVERITIES.includes(finding.severity));
+  const findings = parsed.data.findings.map(findingOf);
+  const blocks = findings.some((finding) => finding.blocking);
   const needsKevin = parsed.data.needs_kevin?.trim() ?? '';
   return { verdict: blocks ? 'block' : 'pass', findings, ...(needsKevin === '' ? {} : { needsKevin }) };
 }
@@ -273,7 +351,7 @@ export function toKegReview(review: ReviewVerdict, needsKevin: readonly string[]
 }
 
 export function blockedTickets(review: ReviewVerdict, tickets: readonly string[]): string[] | undefined {
-  const blocking = review.findings.filter((finding) => BLOCKING_SEVERITIES.includes(finding.severity));
+  const blocking = review.findings.filter((finding) => finding.blocking);
   if (blocking.length === 0) return undefined;
   const named = blocking.map((finding) => finding.ticket);
   if (named.some((id) => id === undefined || !tickets.includes(id))) return undefined;

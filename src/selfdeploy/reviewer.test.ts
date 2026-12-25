@@ -1,28 +1,68 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildReviewerPrompt, MAX_REVIEW_DIFF_CHARS, MAX_REVIEWER_SUMMARY_CHARS, parseReviewerOutput, runReviewer, toKegReview, reviewerModels } from './reviewer.js';
-import type { ReviewFinding, ReviewVerdict } from './reviewer.js';
+import type { FindingSeverity, ReviewFinding, ReviewVerdict } from './reviewer.js';
 
 const TICKET = { id: 'BULLPEN-31', title: 'Fix the brief', acceptance: 'Brief lists self-deploys' };
 const DIFF = 'diff --git a/src/x.ts b/src/x.ts\n+const x = 1;\n';
 
-function envelope(findings: ReviewFinding[]): string {
+function said(severity: string, title: string, kind = 'other', extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return { severity, kind, title, file: 'src/x.ts', line: 1, reproduce: '', expected: '', status: 'unverified', blocking: false, ...extra };
+}
+
+function envelope(findings: unknown[]): string {
   return JSON.stringify({ type: 'result', is_error: false, result: JSON.stringify({ findings }) });
 }
 
-test('findings decide the verdict: only critical blocks; important and minor ship', async () => {
-  const cases: [ReviewFinding[], ReturnType<typeof toKegReview>][] = [
-    [[{ severity: 'critical', text: 'bad' }, { severity: 'minor', text: 'nit' }], undefined],
-    [[{ severity: 'important', text: 'bad' }], { reviewer_verdict: 'minor_only', reviewer_summary: 'important: bad' }],
-    [[{ severity: 'minor', text: 'rename x' }], { reviewer_verdict: 'minor_only', reviewer_summary: 'minor: rename x' }],
-    [[], { reviewer_verdict: 'pass', reviewer_summary: 'reviewer: no findings' }],
+function recorded(severity: FindingSeverity, text: string, blocking = false): ReviewFinding {
+  return { severity, kind: 'other', text, file: '', reproduce: '', expected: '', status: 'unverified', blocking };
+}
+
+test('BULLPEN-210: an unverified ordinary finding ships; an unverified critical, security, data-loss or safety one stops the release', async () => {
+  const claimsVerified = { reproduce: 'npm test', expected: 'fails', status: 'verified', blocking: true };
+  const cases: [string, unknown[], ReturnType<typeof toKegReview>][] = [
+    ['critical', [said('critical', 'bad'), said('minor', 'nit')], undefined],
+    ['important security', [said('important', 'token logged', 'security')], undefined],
+    ['important data loss', [said('important', 'drops rows', 'data_loss')], undefined],
+    ['important safety', [said('important', 'hold skipped', 'safety')], undefined],
+    ['important ordinary', [said('important', 'off by one')], { reviewer_verdict: 'minor_only', reviewer_summary: 'important: off by one' }],
+    ['important ordinary that claims a run', [said('important', 'off by one', 'other', claimsVerified)], { reviewer_verdict: 'minor_only', reviewer_summary: 'important: off by one' }],
+    ['minor security', [said('minor', 'rename x', 'security')], { reviewer_verdict: 'minor_only', reviewer_summary: 'minor: rename x' }],
+    ['none', [], { reviewer_verdict: 'pass', reviewer_summary: 'reviewer: no findings' }],
   ];
-  for (const [findings, expected] of cases) assert.deepEqual(toKegReview(await runReviewer(DIFF, TICKET, async () => envelope(findings))), expected, JSON.stringify(findings));
+  for (const [label, findings, expected] of cases) assert.deepEqual(toKegReview(await runReviewer(DIFF, TICKET, async () => envelope(findings))), expected, label);
+});
+
+test('BULLPEN-210: every finding carries the four fields, and a malformed one is kept as unverified, never dropped', () => {
+  const review = parseReviewerOutput(envelope([
+    said('important', 'off by one', 'other', { reproduce: 'node --test x', expected: '2 !== 1', status: 'verified', blocking: true }),
+    { severity: 'important', text: 'no format fields' },
+    { severity: 'minor', title: 'no kind or place' },
+    { severity: 'severe', kind: 'security', title: 'secret in a log' },
+    said('important', 'no expected', 'other', { reproduce: 'grep -n x src/x.ts', ticket: 'bullpen-90' }),
+    said('blocker', 'unreadable severity'),
+    said('Important', 'capital letter'),
+    'not an object',
+    null,
+  ]));
+  assert.deepEqual(review.findings.map(({ text, reproduce, expected, status, blocking }) => [text, reproduce, expected, status, blocking]), [
+    ['off by one', 'node --test x', '2 !== 1', 'unverified', false],
+    ['malformed finding: no format fields', '', '', 'unverified', true],
+    ['malformed finding: no kind or place', '', '', 'unverified', false],
+    ['malformed finding: secret in a log', '', '', 'unverified', true],
+    ['malformed finding: no expected', 'grep -n x src/x.ts', '', 'unverified', false],
+    ['malformed finding: unreadable severity', '', '', 'unverified', true],
+    ['malformed finding: capital letter', '', '', 'unverified', false],
+    ['malformed finding: "not an object"', '', '', 'unverified', true],
+    ['malformed finding: null', '', '', 'unverified', true],
+  ]);
+  assert.deepEqual([review.findings[4]?.ticket, review.findings[4]?.file, review.findings[4]?.line], ['BULLPEN-90', 'src/x.ts', 1]);
+  assert.equal(review.verdict, 'block');
 });
 
 test('only a needs_kevin reason asks Kevin, and a critical block submits nothing', () => {
-  const important: ReviewVerdict = { verdict: 'pass', findings: [{ severity: 'important', text: 'bug' }] };
-  const critical: ReviewVerdict = { verdict: 'block', findings: [{ severity: 'critical', text: 'leak' }] };
+  const important: ReviewVerdict = { verdict: 'pass', findings: [recorded('important', 'bug')] };
+  const critical: ReviewVerdict = { verdict: 'block', findings: [recorded('critical', 'leak', true)] };
   assert.equal(toKegReview(important, ['contradicts the design'])?.reviewer_verdict, 'objected');
   assert.equal(toKegReview(critical, ['contradicts the design']), undefined);
 });
@@ -33,7 +73,7 @@ test('a fenced JSON answer still parses', () => {
 });
 
 test('BULLPEN-209: malformed reviewer output or a reviewer that cannot run is not_run, never a pass', async () => {
-  const outputs = ['not json', JSON.stringify({ result: 'looks good to me' }), JSON.stringify({ result: JSON.stringify({ findings: [{ severity: 'severe', text: 'x' }] }) }),
+  const outputs = ['not json', JSON.stringify({ result: 'looks good to me' }), JSON.stringify({ result: JSON.stringify({ findings: 'none' }) }),
     JSON.stringify({ result: JSON.stringify({ verdict: 'pass' }) }), JSON.stringify({ is_error: true, result: JSON.stringify({ findings: [] }) }), JSON.stringify({ findings: [] })];
   for (const stdout of outputs) {
     const review = await runReviewer(DIFF, TICKET, async () => stdout);
@@ -60,7 +100,7 @@ test('BULLPEN-209: a diff several times over the limit is reviewed in full, and 
   const prompts: string[] = [];
   const review = await runReviewer(diff, TICKET, async (prompt) => {
     prompts.push(prompt);
-    return envelope(fencedDiff(prompt).includes('file 9 line 9000 ') ? [{ severity: 'critical', text: 'src/f9.ts: off by one' }] : []);
+    return envelope(fencedDiff(prompt).includes('file 9 line 9000 ') ? [said('critical', 'src/f9.ts: off by one')] : []);
   });
   assert.ok(prompts.length >= 6 && prompts.every((prompt) => fencedDiff(prompt).length <= MAX_REVIEW_DIFF_CHARS && prompt.includes('src/f0.ts\nsrc/f1.ts')), 'each part fits and lists every file');
   assert.equal(prompts.map(fencedDiff).join(''), diff, 'every character of the diff is reviewed once, in order');
@@ -74,7 +114,7 @@ test('BULLPEN-209: a ticket\'s files share a part; one part not reviewed makes t
   const parts: string[][] = [];
   const review = await runReviewer(diff, TICKET, async (prompt) => {
     parts.push([...fencedDiff(prompt).matchAll(/^diff --git a\/(\S+)/gm)].map((match) => match[1] ?? ''));
-    return parts.length === 1 ? envelope([{ severity: 'minor', text: 'nit' }]) : 'not json';
+    return parts.length === 1 ? envelope([said('minor', 'nit')]) : 'not json';
   }, new Map([['src/f0.ts', 'BULLPEN-1'], ['src/f1.ts', 'BULLPEN-2'], ['src/f2.ts', 'BULLPEN-1'], ['src/f3.ts', 'BULLPEN-2']]));
   assert.deepEqual(parts, [['src/f0.ts', 'src/f2.ts'], ['src/f1.ts', 'src/f3.ts']]);
   assert.equal(review.verdict, 'not_run');
@@ -83,7 +123,7 @@ test('BULLPEN-209: a ticket\'s files share a part; one part not reviewed makes t
 });
 
 test('the reviewer summary is capped at Keg\'s 500 characters', () => {
-  const findings = Array.from({ length: 50 }, () => ({ severity: 'minor' as const, text: 'a long minor note about naming' }));
+  const findings = Array.from({ length: 50 }, () => recorded('minor', 'a long minor note about naming'));
   const review = toKegReview({ verdict: 'pass', findings });
   assert.ok(review !== undefined && review.reviewer_summary.length <= MAX_REVIEWER_SUMMARY_CHARS);
 });
