@@ -174,6 +174,7 @@ interface FakeOptions {
   auditFails?: boolean;
   onDispatchAudit?: () => void;
   onLiveCheck?: () => void;
+  createTicketFails?: boolean;
   runReports?: AgentRunReport[];
   claimPaused?: boolean;
   heartbeatMs?: number;
@@ -349,6 +350,7 @@ function fakeWorkbench(calls: WbCall[], options: FakeOptions, states: FakeTicket
       },
       async createTicket(input) {
         record('createTicket', input);
+        if (options.createTicketFails === true) throw new Error('could not file the ticket');
         return makeTicket();
       },
       async updateTicket(id, version, patch, claimToken) {
@@ -5076,6 +5078,53 @@ test('BULLPEN-115: a done fix for a check-labelled ticket that changed no test s
   };
   assert.ok((await run(['src/web/health.ts'])).includes(MISSING_CHECK_NOTE));
   assert.ok(!(await run(['src/web/health.ts', 'src/web/health.test.ts'])).includes(MISSING_CHECK_NOTE));
+});
+
+test('BULLPEN-272: a retried run and a run with no result each report once, with every attempt counted and each cost kept to its own attempt', async () => {
+  const cases: [string, FakeOptions, unknown[], unknown[], unknown[][]][] = [
+    ['retried on Opus', { fixtures: ['stream-overflow-ok.jsonl', 'stream-ok.jsonl'], ticketFields: { implementationModel: 'haiku' }, results: [HAIKU_BLOCKED, DONE_RESULT] },
+      [6, 'succeeded'], ['done', 2.5, 0], [['sess-fixture-overflow', 1, 2.5], ['sess-fixture-1', 2, null]]],
+    ['no result', { fixture: 'stream-ok.jsonl' }, [6, 'failed'], ['blocked', null, 0], [['sess-fixture-1', 1, null]]],
+  ];
+  for (const [name, options, reported, row, usage] of cases) {
+    const runReports: AgentRunReport[] = [];
+    const h = makeHarness({ ...options, runReports });
+    const runId = await dispatchAndWait(h);
+    const toolCalls = h.events().filter((event) => event.kind === 'tool_use').length;
+    assert.ok(toolCalls > 0, name);
+    assert.deepEqual(runReports.map((report) => [report.runKey, report.toolCalls, report.turns, report.outcome]), [[runId, toolCalls, ...reported]], name);
+    const run = h.runRow(runId);
+    assert.deepEqual([run?.['status'], run?.['cost_usd'], run?.['cost_complete']], row, name);
+    const rows = h.db.prepare('SELECT session_id, attempt, estimated_cost_usd, run_id, ticket_id FROM usage_rows ORDER BY attempt').all();
+    assert.deepEqual(rows.map((each) => Object.values(each)), usage.map((each) => [...each, runId, TICKET_ID]), name);
+  }
+});
+
+test('BULLPEN-272: a run is noted, ended, diagnosed and reported in that order, and a failed retro or diagnostic ticket stops none of it', async () => {
+  const secret = SECRETS['github-token'] ?? '';
+  const retro = { slowed_by: `the token ${secret} was printed`, wrong_or_missing: 'the release step has no dry run' };
+  const ends = new Set(['blocked', 'retro', 'error', 'run_end', 'run_diagnostic']);
+  const cases: [string, FakeOptions, string, string[]][] = [
+    ['blocked with a retro', { result: { ...HAIKU_BLOCKED, retro } }, 'retro', ['blocked', 'error', 'retro', 'error', 'run_end']],
+    ['no result', {}, 'run_diagnostic', ['blocked', 'run_end', 'run_diagnostic', 'error']],
+  ];
+  for (const [name, options, stage, order] of cases) {
+    const runReports: AgentRunReport[] = [];
+    const h = makeHarness({ fixture: 'stream-ok.jsonl', createTicketFails: true, runReports, ...options });
+    h.db.exec("CREATE TEMP TRIGGER report_before_row BEFORE UPDATE OF status ON runs WHEN NEW.status = 'blocked' AND (SELECT outcome FROM run_reports WHERE run_id = NEW.id) IS NULL BEGIN SELECT RAISE(ABORT, 'row ended before its report'); END");
+    for (const past of ['old-1', 'old-2']) {
+      const seen = await dispatchAndWait(h);
+      h.db.prepare('UPDATE run_diagnostics SET run_id = ? WHERE run_id = ?').run(past, seen);
+    }
+    const before = h.events().length;
+    runReports.length = 0;
+    const runId = await dispatchAndWait(h);
+    const after = h.events().slice(before).filter((event) => ends.has(event.kind));
+    assert.deepEqual(after.map((event) => event.kind), order, name);
+    assert.deepEqual(after.filter((event) => event.kind === 'error').at(-1)?.payload, { runId, stage, message: 'could not file the ticket' }, name);
+    assert.deepEqual([h.runRow(runId)?.['status'], runReports.map((report) => [report.runKey, report.outcome])], ['blocked', [[runId, 'failed']]], name);
+    assert.equal(JSON.stringify([h.events(), h.wbCalls.filter((call) => call.method === 'createTicket')]).includes(secret), false, `${name}: no secret in an event or a ticket`);
+  }
 });
 
 test('BULLPEN-265: a run is told the lessons Kevin put in use for its project, and which ones is recorded', async () => {
