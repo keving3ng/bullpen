@@ -13,6 +13,7 @@ import { MAX_RUN_MS } from '../coordinator/supervisor.js';
 import type { RunSummary } from '../coordinator/supervisor.js';
 import { errorMessage } from '../errors.js';
 import { askButtons } from '../messaging/ask-buttons.js';
+import { withdrawQuestion } from '../messaging/decision-queue.js';
 import type { MessageId } from '../messaging/message-catalog.js';
 import type { Notice } from '../messaging/notifier.js';
 import { KEG_STAMP_BOT, KEG_STAMP_BOT_URL, parkNoticeRef } from '../messaging/self-deploy-notices.js';
@@ -103,7 +104,8 @@ function deferralKind(kegBusy: boolean, said: string): DeferralKind {
 export const RELEASE_WAIT_LIMIT_MS = MAX_RUN_MS + 60 * 60 * 1000;
 
 export const SWAP_HOLD_CAP_MS = 60 * 60 * 1000;
-export const INTERRUPT_RUNS_AFTER_MS = 30 * 60 * 1000;
+export const STUCK_OPTIONS = ['Look into it', 'Leave it'] as const;
+const INTERRUPT_RUNS_AFTER_MS = 30 * 60 * 1000;
 export const STUCK_NOTICE_AFTER_MS = 2 * 60 * 60 * 1000;
 
 export const MAX_DEFERRED_TRIES = 3;
@@ -304,6 +306,10 @@ function unreworked(commits: readonly MainCommit[], of: string, held: readonly s
 
 function runRef(run: RunSummary): { runId: string; project: string; ticket: string } {
   return { runId: run.runId, project: run.project, ticket: run.ticket };
+}
+
+function stuckRef(sinceMs: number): string {
+  return `release:stuck:${new Date(sinceMs).toISOString()}`;
 }
 
 export class ReleaseJob {
@@ -584,6 +590,7 @@ export class ReleaseJob {
     const head = await this.deps.supervisor.remoteMain(this.deps.projectName);
     const isBehind = (await this.deps.keg.liveCommit()) !== head;
     if (!isBehind) {
+      if (this.behindSinceMs !== undefined) withdrawQuestion(this.deps.db, stuckRef(this.behindSinceMs));
       this.behindSinceMs = undefined;
       return;
     }
@@ -591,12 +598,11 @@ export class ReleaseJob {
     this.behindSinceMs ??= nowMs;
     if (nowMs - this.behindSinceMs < STUCK_NOTICE_AFTER_MS) return;
     const why = this.lookGate === undefined ? '' : ` Last reason: ${GATE_WORDS[this.lookGate] ?? this.lookGate}.`;
-    await this.noticeOnce({
-      kind: 'job_report',
+    await this.askOnce({
       message: 'release.stuck',
-      ref: `release:stuck:${new Date(this.behindSinceMs).toISOString()}`,
+      ref: stuckRef(this.behindSinceMs),
       text: `Bullpen has had changes on main for over 2 hours that are not live (${head.slice(0, 12)}).${why}`,
-    });
+    }, STUCK_OPTIONS);
   }
 
   private swapHoldCapped(row: ReleaseRow): boolean {
