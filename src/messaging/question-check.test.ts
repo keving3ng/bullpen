@@ -75,3 +75,12 @@ test('BULLPEN-507: a security ticket is never asked as a question that lapses, w
   }
   assert.deepEqual([decisions, prompts], [[['BR-Q1', 'decline'], ['BR-Q1', 'decline']], []]);
 });
+
+test('BULLPEN-507: being over the weekly pace or at the run limit does not hold a check', async () => {
+  const { deps, decisions } = harness('{"decision":"confirm","reason":"x"}');
+  await checkQuestions({
+    ...deps,
+    pacer: { admit: async (input) => ({ allow: input.skipWeeklyPace === true && input.skipConcurrency === true }) as Awaited<ReturnType<QuestionCheckDeps['pacer']['admit']>> },
+  });
+  assert.equal(decisions.length, 1);
+});

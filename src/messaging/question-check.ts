@@ -122,7 +122,7 @@ export async function checkQuestions(deps: QuestionCheckDeps): Promise<void> {
   const since = new Date(deps.now().getTime() - ATTEMPT_WINDOW_MS);
   const due = unchecked.filter((question) => failedAttempts(deps.db, question.id, since) < ATTEMPTS_PER_QUESTION).slice(0, CHECKS_PER_RUN);
   for (const question of due) {
-    const admitted = await deps.pacer.admit({ priority: CHECK_PRIORITY, activeRuns: deps.activeRuns() });
+    const admitted = await deps.pacer.admit({ priority: CHECK_PRIORITY, activeRuns: deps.activeRuns(), skipWeeklyPace: true, skipConcurrency: true });
     if (!admitted.allow) return;
     await checkOne(deps, client, question);
   }
