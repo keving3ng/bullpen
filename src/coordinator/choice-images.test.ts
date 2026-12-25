@@ -3,12 +3,13 @@ import assert from 'node:assert/strict';
 import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { linuxOnly } from '../linux-only.js';
 import { MAX_CHOICE_IMAGE_BYTES, readChoiceImages } from './choice-images.js';
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2]);
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 3]);
 
-test('BULLPEN-122: screenshots are read only from the run\'s worktree, only as PNG or JPEG within the size limit (security)', () => {
+test('BULLPEN-122: screenshots are read only from the run\'s worktree, only as PNG or JPEG within the size limit (security)', linuxOnly('the reader checks the opened file through /proc/self/fd'), () => {
   const base = mkdtempSync(join(tmpdir(), 'choice-'));
   try {
     const worktree = join(base, 'worktree');

@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import type { ProjectConfig } from '../config.js';
 import { createCoordExec } from '../coordinator/coord-exec.js';
 import type { CoordExec } from '../coordinator/coord-exec.js';
+import { linuxOnly } from '../linux-only.js';
 import { createRepoDocsReader, DOC_READ_BYTES, readDocCommand, READ_DOC_SCRIPT } from './repo-docs.js';
 
 const PROJECTS: ProjectConfig[] = [{
@@ -33,7 +34,7 @@ test('a managed project gets its README and AGENTS from the local clone; a missi
   assert.deepEqual(commands.map((args) => args[args.length - 2]), ['/data/repos/overpour/README.md', '/data/repos/overpour/AGENTS.md']);
 });
 
-test('the real script reads a plain doc and refuses a symlink, a FIFO and a file outside the repo', async () => {
+test('the real script reads a plain doc and refuses a symlink, a FIFO and a file outside the repo', linuxOnly('the doc reader runs under the GNU timeout command'), async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-docs-'));
   const repo = join(dataDir, 'repos', 'overpour');
   mkdirSync(repo, { recursive: true });

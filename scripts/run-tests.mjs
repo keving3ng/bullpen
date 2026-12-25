@@ -12,6 +12,7 @@ const HANG_GUIDANCE =
   'and make sure it stops every timer and process it starts.';
 
 const LINUX_ONLY_SUFFIX = '.linux.test.js';
+const LINUX_ONLY_SKIP = /^\s*﹣ .* # Linux only: \S/gmu;
 const files = process.argv
   .slice(2)
   .flatMap((pattern) => globSync(pattern))
@@ -57,6 +58,7 @@ const onSilence = () => {
 };
 let silenceTimer = setTimeout(onSilence, SILENCE_LIMIT_MS);
 let tail = '';
+let output = '';
 child.on('error', (error) => {
   console.error(`run-tests: could not start the test runner: ${error.message}`);
   process.exitCode = 1;
@@ -65,6 +67,7 @@ child.stdout.setEncoding('utf8');
 child.stdout.on('data', (text) => {
   process.stdout.write(text);
   tail = (tail + text).slice(-4096);
+  output += text;
   clearTimeout(silenceTimer);
   silenceTimer = setTimeout(onSilence, SILENCE_LIMIT_MS);
 });
@@ -82,11 +85,14 @@ child.on('close', (code, signal) => {
   };
   const skipped = count('skipped');
   const todo = count('todo');
+  const allowedSkips = onLinux ? 0 : [...output.matchAll(LINUX_ONLY_SKIP)].length;
   if (skipped === undefined || todo === undefined) {
     console.error('run-tests: could not read the skipped and todo counts from the test runner');
     process.exitCode = 1;
-  } else if (skipped > 0 || todo > 0) {
-    console.error(`run-tests: ${skipped} skipped and ${todo} todo tests; no test may be skipped (BULLPEN-91)`);
+  } else if (skipped > allowedSkips || todo > 0) {
+    console.error(`run-tests: ${skipped - allowedSkips} skipped and ${todo} todo tests; no test may be skipped (BULLPEN-91)`);
     process.exitCode = 1;
+  } else if (allowedSkips > 0) {
+    console.error(`run-tests: ${allowedSkips} Linux-only tests skipped on ${process.platform}, each with its reason above; npm run test:linux runs them`);
   }
 });

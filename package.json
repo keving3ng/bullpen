@@ -9,7 +9,7 @@
   "scripts": {
     "build": "tsc && tsc -p web/tsconfig.json && node scripts/build-web.mjs",
     "test:linux": "docker build --target test -t bullpen-test-linux .",
-    "test": "node -e \"if (process.platform === 'darwin') console.log('On macOS some suites need the Linux flags: run npm run test:linux for the true result.')\" && node scripts/check-tests.mjs && npm run lint && npm run knip && npm run build && tsc -p web/tsconfig.test.json && node --disable-warning=ExperimentalWarning scripts/run-tests.mjs 'dist/**/*.test.js'",
+    "test": "node -e \"if (process.platform === 'darwin') console.log('On macOS the Linux-only tests are skipped: run npm run test:linux for the full result.')\" && node scripts/check-tests.mjs && npm run lint && npm run knip && npm run build && tsc -p web/tsconfig.test.json && node --disable-warning=ExperimentalWarning scripts/run-tests.mjs 'dist/**/*.test.js'",
     "start": "node --disable-warning=ExperimentalWarning dist/main.js",
     "self-deploy": "tsc && node dist/selfdeploy/cli.js",
     "check-models": "tsc && node dist/model-check.js",

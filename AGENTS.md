@@ -12,8 +12,10 @@ lines, generated files, vendored files and Markdown are exempt. `npm run lint` f
 Tests are `src/**/*.test.ts` and `web/**/*.test.ts` (node:test). `npm test` runs `scripts/check-tests.mjs` first, then
 builds and runs the suite.
 
-On macOS some suites (the dependency snapshot, the screenshot reader) need GNU flags that production Linux has, so
-`npm test` cannot be green there. Run `npm run test:linux` (the Dockerfile test stage, Linux) for the true result. Follow these rules when you add or change tests (BULLPEN-68):
+On macOS a few tests (the dependency snapshot, the screenshot reader, the repo doc reader) are skipped because they need
+`/proc` or GNU tools that production Linux has. Each skip prints its reason. Mark such a test with
+`linuxOnly('<reason>')` from `src/linux-only.ts`; any other skip fails the run, and on Linux every skip does. Run
+`npm run test:linux` (the Dockerfile test stage, Linux) for the full result. Follow these rules when you add or change tests (BULLPEN-68):
 
 - **Test behaviour through public interfaces**, not internals. Assert what a caller or Kevin sees (results, events,
   Workbench calls, messages), not which private helper ran.

@@ -4,11 +4,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { realFsOps } from '../fs-ops.js';
+import { linuxOnly } from '../linux-only.js';
 import { createCoordExec } from './coord-exec.js';
 import type { CoordExec, CoordExecResult } from './coord-exec.js';
 import { createDepsReadier, depCacheDirFor } from './dep-cache.js';
 import type { DepsExec } from './dep-cache.js';
 
+const NEEDS_GNU_TOOLS = linuxOnly('the dependency snapshot uses GNU chown, chmod, mv and cp flags');
 const SELF = { uid: process.getuid?.() ?? 0, gid: process.getgid?.() ?? 0 };
 const OK: CoordExecResult = { code: 0, stdout: '', stderr: '' };
 const PKG = { version: '1.0.0', resolved: 'https://registry.npmjs.org/pkg/-/pkg-1.0.0.tgz', integrity: 'sha512-abc' };
@@ -64,7 +66,7 @@ function fixture(options: { ciCode?: number; rebuildCode?: number; ciGate?: Prom
 const runOf = (worktreeDir: string, project = 'app') => ({ project, worktreeDir, homeDir: join(worktreeDir, '..', 'home') });
 const npmCis = (f: Fixture) => f.depsCalls.filter((call) => call.args[0] === 'npm');
 
-test('BULLPEN-94: the first run builds the snapshot with no package code; later runs copy it, and no run\'s copy reaches another run or project', async () => {
+test('BULLPEN-94: the first run builds the snapshot with no package code; later runs copy it, and no run\'s copy reaches another run or project', NEEDS_GNU_TOOLS, async () => {
   const f = fixture();
   const lock = lockfile({ 'node_modules/pkg': PKG });
   const first = f.worktree('first', lock);
@@ -86,7 +88,7 @@ test('BULLPEN-94: the first run builds the snapshot with no package code; later 
   assert.deepEqual(await f.ready(runOf(second)), { outcome: 'none' }, 'node_modules already there');
 });
 
-test('BULLPEN-94: only lockfiles that pin every package to a registry tarball and sha512 get a snapshot', async () => {
+test('BULLPEN-94: only lockfiles that pin every package to a registry tarball and sha512 get a snapshot', NEEDS_GNU_TOOLS, async () => {
   const cases: Array<[string, string, string]> = [
     ['git dependency', lockfile({ 'node_modules/pkg': { ...PKG, resolved: 'git+ssh://git@github.com/x/pkg.git#abc' } }), 'refused'],
     ['other registry', lockfile({ 'node_modules/pkg': { ...PKG, resolved: 'https://evil.example/pkg.tgz' } }), 'refused'],
@@ -115,7 +117,7 @@ test('BULLPEN-94: only lockfiles that pin every package to a registry tarball an
   assert.equal(npmCis(f).length, 0);
 });
 
-test('BULLPEN-236 (release reviewer on BULLPEN-94): a run that waits too long behind another run\'s cold build installs on its own', async () => {
+test('BULLPEN-236 (release reviewer on BULLPEN-94): a run that waits too long behind another run\'s cold build installs on its own', NEEDS_GNU_TOOLS, async () => {
   let release = (): void => undefined;
   const f = fixture({ ciGate: new Promise((resolve) => { release = resolve; }), queueWaitMs: 20 });
   const lock = lockfile({ 'node_modules/pkg': PKG });
@@ -127,7 +129,7 @@ test('BULLPEN-236 (release reviewer on BULLPEN-94): a run that waits too long be
   assert.equal(realFsOps.kind(join(waiting, 'node_modules')), 'missing', 'the run that gave up never gets a copy later');
 });
 
-test('BULLPEN-94: install scripts run only in the run\'s own copy, as the run user with its HOME, and only when the lockfile has some', async () => {
+test('BULLPEN-94: install scripts run only in the run\'s own copy, as the run user with its HOME, and only when the lockfile has some', NEEDS_GNU_TOOLS, async () => {
   for (const scripts of [true, false]) {
     const f = fixture();
     const dir = f.worktree('w', lockfile({ 'node_modules/pkg': { ...PKG, hasInstallScript: scripts } }));
@@ -136,7 +138,7 @@ test('BULLPEN-94: install scripts run only in the run\'s own copy, as the run us
   }
 });
 
-test('BULLPEN-94: a failed build or rebuild leaves no snapshot, build dir or node_modules behind', async () => {
+test('BULLPEN-94: a failed build or rebuild leaves no snapshot, build dir or node_modules behind', NEEDS_GNU_TOOLS, async () => {
   const lock = lockfile({ 'node_modules/pkg': { ...PKG, hasInstallScript: true } });
   for (const [name, options] of [['npm ci', { ciCode: 1 }], ['npm rebuild', { rebuildCode: 1 }]] as const) {
     const f = fixture(options);
@@ -152,7 +154,7 @@ test('BULLPEN-94: a failed build or rebuild leaves no snapshot, build dir or nod
   assert.deepEqual(readdirSync(join(depCacheDirFor(f.dataDir), 'app')), [], 'a failed build leaves no snapshot');
 });
 
-test('BULLPEN-94 (INFRA-78): each project keeps only its two most recently used snapshots', async () => {
+test('BULLPEN-94 (INFRA-78): each project keeps only its two most recently used snapshots', NEEDS_GNU_TOOLS, async () => {
   const f = fixture();
   const projectDir = join(depCacheDirFor(f.dataDir), 'app');
   const snapshots = (): string[] => readdirSync(projectDir);

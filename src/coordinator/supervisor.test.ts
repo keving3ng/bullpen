@@ -35,6 +35,7 @@ import type { ArtifactUpload, ArtifactUploader } from '../clients/workbench-arti
 import type { RepoProposalInput, RepoProposalOutcome } from './repo-proposal.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import { realFsOps } from '../fs-ops.js';
+import { linuxOnly } from '../linux-only.js';
 import type { FsOps } from '../fs-ops.js';
 import { SecretError } from '../secrets.js';
 import type { SecretName } from '../secrets.js';
@@ -5021,6 +5022,7 @@ test('BULLPEN-71: no Opus retry for a run that started on Opus, a protected proj
 });
 
 const PROPOSAL = { path: 'docs/specs/idea.md', title: 'Idea to prototype' };
+const NEEDS_PICTURE_READER = linuxOnly('the picture reader checks the opened file through /proc/self/fd');
 const BLOCKED_RESULT = { status: 'blocked', summary: 'Design written', blocker_reason: 'Kevin must review the design', evidence: {} };
 
 test('BULLPEN-263: crash, timeout, malformed and missing results record a diagnostic; a normal blocked result does not', async () => {
@@ -5079,7 +5081,7 @@ test('BULLPEN-85: a result naming a doc on main has Bullpen file it under its pr
   assert.equal(plain.proposalCalls.length, 0, 'no proposal named: nothing filed');
 });
 
-test('BULLPEN-182: a done result\'s before and after pictures are uploaded and shown in the ticket result; one that cannot be read is named', async () => {
+test('BULLPEN-182: a done result\'s before and after pictures are uploaded and shown in the ticket result; one that cannot be read is named', NEEDS_PICTURE_READER, async () => {
   const png = Buffer.from('\x89PNG\r\n\x1a\nbefore', 'latin1');
   const pictures = [{ path: 'before.png', caption: 'Before, phone' }, { path: 'after.png', caption: 'After, phone' }];
   const cases: [string, Record<string, Uint8Array>, number, RegExp][] = [
@@ -5097,7 +5099,7 @@ test('BULLPEN-182: a done result\'s before and after pictures are uploaded and s
   }
 });
 
-test('BULLPEN-273: a picture that will not upload is named without its secret, the others still show, and all of it comes before the ticket closes', async () => {
+test('BULLPEN-273: a picture that will not upload is named without its secret, the others still show, and all of it comes before the ticket closes', NEEDS_PICTURE_READER, async () => {
   const secret = SECRETS['github-token'] ?? '';
   const png = Buffer.from('\x89PNG\r\n\x1a\nbefore', 'latin1');
   const jpeg = Buffer.from('\xff\xd8\xffafter', 'latin1');
@@ -5114,7 +5116,7 @@ test('BULLPEN-273: a picture that will not upload is named without its secret, t
   assert.deepEqual(shown[0]?.payload, { runId, shown: 2, problems: [problem] });
 });
 
-test('BULLPEN-273: a design choice is asked once, after the ticket is blocked, with only the last result\'s pictures; a refused or failed ask is recorded without secrets', async () => {
+test('BULLPEN-273: a design choice is asked once, after the ticket is blocked, with only the last result\'s pictures; a refused or failed ask is recorded without secrets', NEEDS_PICTURE_READER, async () => {
   const secret = SECRETS['github-token'] ?? '';
   const png = Buffer.from('\x89PNG\r\n\x1a\none', 'latin1');
   const jpeg = Buffer.from('\xff\xd8\xfftwo', 'latin1');
