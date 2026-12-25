@@ -117,14 +117,15 @@ export function earlierAnswerLine(ticket: string, earlier: EarlierAnswer): strin
 }
 
 const MAX_ANSWERS_PER_TICKET = 2;
+const NEVER_CAPPED: ReadonlySet<string> = new Set(['money_or_player_data', 'deleting_data', 'first_time_public']);
 
-export function settledTicketRefusal(db: DatabaseSync, now: Date, ticket: string, newSince: string | undefined): string | undefined {
+export function settledTicketRefusal(db: DatabaseSync, now: Date, ticket: string, newSince: string | undefined, category: string): string | undefined {
   const since = new Date(now.getTime() - ANSWER_STANDS_MS).toISOString();
   const rows = db
     .prepare("SELECT ts, json_extract(payload, '$.answer') AS answer FROM events WHERE kind = 'ticket_decision' AND actor = ? AND ts >= ? AND upper(ticket) = ? AND json_extract(payload, '$.result') = ? ORDER BY id DESC")
     .all(KEVIN_ACTOR, since, ticket, REUSED_RESULT);
   const answers = rows.map((row) => `"${String(row['answer']).slice(0, 200)}" (${String(row['ts']).slice(0, 10)})`);
-  if (answers.length === 0 || (answers.length < MAX_ANSWERS_PER_TICKET && newSince !== undefined)) return undefined;
+  if (answers.length === 0 || (newSince !== undefined && (answers.length < MAX_ANSWERS_PER_TICKET || NEVER_CAPPED.has(category)))) return undefined;
   const said = `not sent: Kevin already answered on ${ticket}: ${answers.join(', ')}. Act on what he chose there; it approves no start, release, access, secret or deletion beyond that`;
   if (answers.length >= MAX_ANSWERS_PER_TICKET) return `${said}. He is not asked about ${ticket} again: hold it, and if something he has not decided still needs him, put it on a new ticket that states his answers`;
   return `${said}. If this asks something his answer does not cover, call again with new_since_his_answer`;

@@ -10,7 +10,8 @@ import type { LeonToolDeps } from './tool-kit.js';
 export async function announceStandingRule(deps: LeonToolDeps, directive: Directive, subject: string): Promise<string> {
   const pending = `${subject} #${directive.id} is proposed and inactive. It takes effect only when Kevin replies /approve ${directive.id}.`;
   try {
-    await deps.notify({ kind: 'approval_request', text: standingRuleNotice(directive.id, directive.text), buttons: [approveButton(directive.id)] });
+    const bypass = deps.turn.current().kind === 'kevin_telegram' ? { bypassQueue: 'conversation' as const } : {};
+    await deps.notify({ kind: 'approval_request', text: standingRuleNotice(directive.id, directive.text), buttons: [approveButton(directive.id)], ...bypass });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'error', directive: directive.id, payload: { stage: 'standing_notice', message } });

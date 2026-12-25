@@ -236,7 +236,7 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
       let extra: Record<string, unknown> = {};
       let ticket: string | undefined;
       let project: string | undefined;
-      const settled = input.ticket === undefined ? undefined : settledTicketRefusal(deps.db, now, input.ticket.toUpperCase(), input.new_since_his_answer);
+      const settled = input.ticket === undefined ? undefined : settledTicketRefusal(deps.db, now, input.ticket.toUpperCase(), input.new_since_his_answer, input.category);
       if (settled !== undefined) return settled;
       let deferred = false;
       if (input.ticket !== undefined) {

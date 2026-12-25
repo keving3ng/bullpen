@@ -337,9 +337,29 @@ export async function refreshSummary(host: QueueHost, options: { editOnly?: bool
   log(host, { action: 'summary_sent' });
 }
 
-export async function postSummary(host: QueueHost): Promise<void> {
+const NEWSLETTER_HOUR = 8;
+const NEWSLETTER_SETTLE_MINUTES = 5;
+const NEWSLETTER_CUTOFF_HOUR = 9;
+
+function localDay(at: Date, tz: string): number {
+  const parts = localParts(at, tz);
+  return Date.UTC(parts.year, parts.month - 1, parts.day);
+}
+
+function isDueToday(queuedAt: Date, now: Date, tz: string): boolean {
+  return localDay(queuedAt, tz) < localDay(now, tz) || localParts(queuedAt, tz).hour < NEWSLETTER_CUTOFF_HOUR;
+}
+
+export async function postSummaryIfDue(host: QueueHost): Promise<void> {
+  const now = host.now();
+  const { hour, minute } = localParts(now, host.tz);
+  if (hour < NEWSLETTER_HOUR || (hour === NEWSLETTER_HOUR && minute < NEWSLETTER_SETTLE_MINUTES)) return;
+  const rows = host.db.prepare(`SELECT ts FROM decision_queue WHERE state = 'waiting' AND ${DECISION_SQL}`).all();
+  if (!rows.some((item) => isDueToday(new Date(String(item['ts'])), now, host.tz))) return;
   const row = summaryRow(host.db);
   if (row !== undefined) {
+    const postedToday = row.messageId !== null && localDay(new Date(row.ts), host.tz) === localDay(now, host.tz) && localParts(new Date(row.ts), host.tz).hour >= NEWSLETTER_HOUR;
+    if (postedToday) return;
     host.db.prepare('DELETE FROM decision_summary WHERE id = 1').run();
     if (row.messageId !== null) await removeSummary(host, row.messageId);
   }

@@ -6,7 +6,7 @@ import type { Redactor } from '../store/redact.js';
 import { plainMessage, plainRefs } from './plain-refs.js';
 import { isSendFailure } from './send-failure.js';
 import { reportSafely, SerialQueue } from '../async.js';
-import { withdrawQuestion, enqueue, handleQueueTap, isDecisionKind, isLogKind, logEntry, markShown, mustQueue, pausedWalkButtons, postSummary, refreshSummary, settleOpen, walkButtonsOn, walkOnFrom } from './decision-queue.js';
+import { withdrawQuestion, enqueue, handleQueueTap, isDecisionKind, isLogKind, logEntry, markShown, mustQueue, pausedWalkButtons, postSummaryIfDue, refreshSummary, settleOpen, walkButtonsOn, walkOnFrom } from './decision-queue.js';
 import type { QueueHost, QueueItemInput } from './decision-queue.js';
 import { isEmergency } from './emergencies.js';
 import { ownerTicketFor } from './log-owner.js';
@@ -289,16 +289,7 @@ async function notifyNow(deps: NotifierDeps, sent: Notice): Promise<NotifyResult
   record(deps, notice, original.storedText ?? text, { sent: true, held: false, messageId, topic: pending.topic });
   if (queueItem !== undefined && isDecisionKind(queueItem.kind) && pending.topic === undefined && messageId !== null) markShown(queueHost(deps), queueItem, messageId);
   logNotice(deps, notice, 'sent', silent);
-  if (notice.kind === 'brief' && deps.decisionQueue === true && deps.newsletter === true) await postSummarySafely(deps);
   return 'sent';
-}
-
-async function postSummarySafely(deps: NotifierDeps): Promise<void> {
-  try {
-    await postSummary(queueHost(deps));
-  } catch (cause) {
-    appendEvent(deps.db, deps.redactor, { actor: NOTIFIER_ACTOR, kind: 'error', payload: { stage: 'decision_summary', message: cause instanceof Error ? cause.message : String(cause) } });
-  }
 }
 
 async function updateInPlace(deps: NotifierDeps, oldRef: string, notice: Notice, text: string, buttons: NoticeButton[]): Promise<boolean> {
@@ -586,6 +577,7 @@ export function createNotifier(deps: NotifierDeps): Notifier {
       return queue.run(async () => {
         const waiting = await resendPendingNow(deps);
         if (deps.decisionQueue === true && waiting === 0) await refreshSummary(queueHost(deps));
+        if (deps.decisionQueue === true && deps.newsletter === true && waiting === 0) await postSummaryIfDue(queueHost(deps));
         return waiting;
       });
     },
