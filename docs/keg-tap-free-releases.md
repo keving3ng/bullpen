@@ -6,9 +6,9 @@ For Kevin, to file in the Keg project (keg-infra). Bullpen cannot change Keg, so
 
 Kevin (2026-12-15): "smooth out this process of releasing changes together and require my approval no more than 1%
 of the time". Bullpen now releases main as a whole: one release ships every merged ticket on main (BULLPEN-201). On
-Bullpen's side only a short list of high-risk changes asks for Kevin's tap (docs/OPERATIONS.md, "Kevin's approval: the
-high-risk list"). Bullpen submits those to Keg as `reviewer_verdict: "objected"` with `needs Kevin: <category>` in
-`reviewer_summary`, so Keg holds them today with no Keg change.
+Bullpen's side only a release the reviewer marks "needs Kevin" asks for his tap (docs/OPERATIONS.md, "Kevin's approval:
+the high-risk list"). Bullpen submits it to Keg as `reviewer_verdict: "objected"` with the reason in
+`reviewer_summary`, so Keg holds it today with no Keg change.
 
 Keg's own classification still holds many low-risk releases for a tap:
 

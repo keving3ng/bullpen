@@ -612,7 +612,7 @@ git in a fresh Bullpen-owned repository, hooks off, no force push):
 2. **Release of the exact candidate.** The main head's release ends `abandoned` with event `release_held` (blamed and
    held tickets, the candidate, its branch, the findings), and the candidate is released at once as its own release
    row: the workspace's `main` is the candidate, so `npm run self-deploy` retests and reviews exactly that commit
-   against Keg's base with every gate (tests, reviewer, the high-risk list, Keg's own classification and tap). Its row
+   against Keg's base with every gate (tests, reviewer, its `needs_kevin` mark, Keg's own classification and tap). Its row
    names and may close only the tickets it carries; a further block on one of them builds a smaller candidate.
 3. **Rework.** Each held ticket that is trusted and waits on a release goes back to `blocked` (cause `verification`,
    owner agent) with the findings: fix it on main, and the next whole-main release reviews it again. BULLPEN-236's
@@ -725,9 +725,9 @@ Fields added to Keg's `POST /api/services/bullpen/self-deploys` (Keg's half: INF
 
 Keg ignores fields it does not know (`validated_request`), so Bullpen keeps working with a Keg that does not show
 them: for such a Keg the request's `title` is plain too (the one sentence, or "N changes: <why together>", 120
-characters at most) and `reviewer_summary` carries "Needs your tap: it changes <high-risk categories>." (only when it
-does) followed by the same sentences, cut at 500 characters. An objection Kevin may overrule (BULLPEN-142, off by
-default) still carries the reviewer's own words, because that is the decision he is asked to make.
+characters at most) and `reviewer_summary` carries "Needs your tap: it changes <high-risk areas>, something the reviewer
+wants you to judge." (only when the reviewer marked the release `needs_kevin`) followed by the same sentences, cut at
+500 characters.
 
 The sentences are written into the self-deploy record (`notes`), checked again and stored on the release
 (`self_releases.notes`). Bullpen's "waits for your tap" notice and its "update is live and healthy" notice show the
@@ -747,11 +747,15 @@ blocked twice on BULLPEN-x", event `release_blocker_filed`), instead of waiting 
 
 ### Kevin's approval: the high-risk list (BULLPEN-201)
 
-Kevin's approval is needed only for these categories; everything else ships once the tests and the reviewer pass and
-Keg's health watch passes, with Keg's automatic rollback on a failed watch. `npm run self-deploy` checks the reviewed
-diff against the list (`src/selfdeploy/risk.ts`, keep the two equal) and submits a release that hits it as
-`reviewer_verdict: "objected"` with `needs Kevin: <category>: <paths>` first in `reviewer_summary`, so Keg holds it
-for his keg-stamper tap:
+Bullpen asks for Kevin's approval in one case: the reviewer marks the release `needs_kevin` with a reason, because the
+change clearly contradicts a documented design or a decision in its ticket, or removes a safeguard or destroys stored
+data in a way no ticket asked for. `npm run self-deploy` then submits it as `reviewer_verdict: "objected"`, so Keg holds
+it for his keg-stamper tap. Everything else ships once the tests and the reviewer pass and Keg's health watch passes,
+with Keg's automatic rollback on a failed watch.
+
+Since 25 Dec 2026 touching a path below does not ask Kevin by itself (before, any match was submitted as `objected`).
+`src/selfdeploy/risk.ts` (keep the two equal) only names the high-risk areas a release touches: in the recorded review,
+and in his approval message when the reviewer or Keg asks for his tap:
 
 | Category | What counts |
 | --- | --- |
@@ -759,7 +763,6 @@ for his keg-stamper tap:
 | credential handling | `src/secrets.ts`, `src/secret-shape.ts`, `src/store/redact.ts`, `src/rotation/`, `src/keg-token-presence.ts`, `src/workbench-token.ts`, `src/clients/keg.ts` |
 | authority and untrusted content | `src/untrusted.ts`, `src/dispatch-authority.ts`, `src/creator-auth.ts`, `src/trusted-start.ts`, `src/directives.ts`, `src/owner-router.ts`, `src/telegram.ts`, `src/leon/persona.ts`, `src/coordinator/prompt.ts`, `config/projects.json` |
 | destructive data migration | an added line in `src/store/db.ts` with `DROP TABLE/COLUMN/INDEX/VIEW`, `TRUNCATE` or `DELETE FROM` |
-| reviewer says "needs Kevin" | the reviewer's `needs_kevin` reason: a correct change that reshapes a security control, credential handling, an authority or untrusted-content rule, or destroys stored data |
 
 Unchanged gates outside the list: a ticket from an untrusted creator (Keg's provenance rule, and the release job's
 untrusted anchor), and Keg's own rules. Bullpen cannot change Keg: its protected list, its "large" rule (over 400 lines
