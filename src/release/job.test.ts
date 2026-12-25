@@ -803,7 +803,7 @@ test('BULLPEN-236: a refused release stores its blocking findings for Leon, keep
   h.clock.head = NEXT_HEAD;
   options.outcome = refused(['reviewer critical [BULLPEN-94]: src/coordinator/dep-cache.ts: cold builds stall other runs Reproduce: `cat src/q.ts` Expected: a stall', 'reviewer critical [BULLPEN-95]: src/y.ts: new problem Reproduce: `cat src/coordinator/dep-cache.ts` Expected: a stall']);
   await h.beats(1);
-  assert.equal(h.runs.length, 6, 'each whole refusal is followed by two smaller tries, which file nothing');
+  assert.equal(h.runs.length, 3, 'the first refusal gets a smaller try without the labelled tickets; the second labels too many to hold');
   assert.deepEqual(h.filed.map((ticket) => [ticket.status, ticket.priority, ticket.labels.join(), ticket.title]), [['ready', 1, 'release-finding', 'Release blocked twice on BULLPEN-94: src/coordinator/dep-cache.ts: cold builds stall other runs']]);
   assert.match(h.filed[0]?.description ?? '', /read it before you run it\.\n\nFinding: src\/coordinator\/dep-cache\.ts: cold builds stall other runs Reproduce: `cat src\/q\.ts` Expected: a stall$/);
   assert.ok(h.stages().includes('release_blocker_filed'));
@@ -1813,6 +1813,41 @@ test('BULLPEN-424: a ticket the reviewer names in a try stays held in later trie
   await h.beats(1);
   assert.deepEqual(h.candidates.map((built) => built.held), [['BULLPEN-127'], ['BULLPEN-94', 'BULLPEN-95', 'BULLPEN-127']]);
   assert.deepEqual(h.updates.map((update) => update.id), ['BULLPEN-94']);
+  assert.match(latestReworkFindings(h.db, 'BULLPEN-94') ?? '', /misses acceptance/);
+});
+
+test('BULLPEN-424: a ticket named in a try is held and sent back even when the search then stops', async () => {
+  const h = setup({ outcomes: [UNNAMED_REFUSAL, blockedOn(['BULLPEN-94']), { step: 'self-deploy', code: 4, output: 'keg busy' }], subjects: [...SUBJECTS] });
+  await h.beats(1);
+  assert.deepEqual(h.updates.map((update) => update.id), ['BULLPEN-94']);
+  h.clock.now = new Date(h.clock.now.getTime() + 2 * HOUR_MS);
+  await h.beats(1);
+  assert.equal(h.candidates.at(-1)?.held.includes('BULLPEN-94'), true);
+});
+
+test('BULLPEN-424: a ticket the reviewer labels is held even when another finding cannot be placed', async () => {
+  const output = ['reviewer critical [BULLPEN-94] (verified, bug, blocking): src/a.ts:3: breaks', 'reviewer critical (verified, bug, blocking): something is off', 'self-deploy failed: the reviewer blocked the change'].join('\n');
+  const h = setup({ outcomes: [{ step: 'self-deploy', code: 5, output }], subjects: [...SUBJECTS] });
+  await h.beats(1);
+  assert.deepEqual(h.candidates.map((built) => built.held), [['BULLPEN-94', 'BULLPEN-127']]);
+  assert.deepEqual(h.updates.map((update) => update.id), ['BULLPEN-94']);
+  assert.deepEqual(h.comments.map((comment) => comment.id).sort(), ['BULLPEN-127', 'BULLPEN-94']);
+});
+
+test('BULLPEN-424: a refusal with a finding nobody can place files it when a smaller release passes, and tells the held ticket', async () => {
+  const output = ['reviewer critical (verified, bug, blocking): something is off', 'self-deploy failed: the reviewer blocked the change'].join('\n');
+  const h = setup({ outcomes: [{ step: 'self-deploy', code: 5, output }], subjects: [...SUBJECTS] });
+  await h.beats(1);
+  assert.deepEqual([h.filed.length, h.comments.map((comment) => comment.id)], [1, ['BULLPEN-127']]);
+  assert.match(h.filed[0]?.description ?? '', /something is off/);
+});
+
+test('BULLPEN-424: main moving during a search stops it without failing anything', async () => {
+  const options: Setup = { outcomes: [UNNAMED_REFUSAL], subjects: [...SUBJECTS] };
+  const h = setup(options);
+  options.during = (step) => { if (step === 'run') h.clock.head = NEXT_HEAD; };
+  await h.beats(1);
+  assert.deepEqual([h.runs.length, releaseStates(h), h.updates], [1, ['abandoned'], []]);
 });
 
 test('BULLPEN-424: a try Keg cannot take yet stops the search and leaves main to be tried again', async () => {

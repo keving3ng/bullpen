@@ -2,7 +2,7 @@ import type { StoredFinding } from './store.js';
 
 export const MAX_FALLBACK_TRIES = 3;
 
-const LOCATION = /((?:[\w@.-]+\/)*(?:[\w@.-]+\.(?:[cm]?[jt]sx?|json|md|ya?ml|sh|html|css|sql)|Dockerfile)):([1-9]\d{0,6})\b/;
+const LOCATION = /^((?:[\w@.-]+\/)*(?:[\w@.-]+\.(?:[cm]?[jt]sx?|json|md|ya?ml|sh|html|css|sql)|Dockerfile)):([1-9]\d{0,6}): /;
 
 export interface FindingLocation {
   path: string;

@@ -645,7 +645,11 @@ everything behind it:
    next release takes it up again, and if it is the one at fault it is then refused on its own. A ticket the reviewer
    names during a try is held in later tries and sent back.
 4. **Ending.** The first candidate that ships ends the search. A busy Keg, a pause or a shutdown stops it and leaves
-   main to be tried again. When every try is refused, main's release fails once and its tickets go back, as before.
+   main to be tried again; so does main moving. When every try is refused, main's release fails once and its tickets
+   go back, as before. A ticket a finding is labelled with, or whose line it names, is held in every try.
+5. **Not lost.** Blocking findings that name neither a ticket nor a line are filed as a ticket when a smaller release
+   passes. Each ticket held on a guess gets a comment saying so. Known limit: if the oldest change is the bad one, no
+   try can pass, and main fails as before.
 
 A block with any unattributed blocking finding, one that names every ticket, failing tests, no base recorded by Keg
 (the commits read may be live already), or a candidate that cannot be built (a conflict on a commit that names no

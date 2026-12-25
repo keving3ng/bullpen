@@ -15,7 +15,7 @@ test('BULLPEN-424: the fallback holds the newest tickets first, one more each tr
 test('BULLPEN-424: a refusal is placed by line only when every blocking finding names a safe file and line', () => {
   const at = (text: string): { severity: string; text: string } => ({ severity: 'critical', text });
   assert.deepEqual(findingLocations([at('src/a.ts:12: breaks'), at('Dockerfile:3: root')]), [{ path: 'src/a.ts', line: 12 }, { path: 'Dockerfile', line: 3 }]);
-  for (const findings of [[], [at('misses acceptance')], [at('src/a.ts: no line')], [at('src/a.ts:12: x'), at('no place')], [at('../etc/a.sh:1: x')], [at('-x.ts:1: x')]]) {
+  for (const findings of [[], [at('misses acceptance')], [at('src/a.ts: no line')], [at('src/a.ts:12: x'), at('no place')], [at('../etc/a.sh:1: x')], [at('-x.ts:1: x')], [at('src/a.ts: breaks like src/b.ts:12: here')]]) {
     assert.equal(findingLocations(findings), undefined, findings.map((finding) => finding.text).join('; '));
   }
 });

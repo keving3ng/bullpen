@@ -204,8 +204,18 @@ export interface ReleaseJobDeps {
 const SHIPPED_STATES: readonly string[] = ['submitted', 'succeeded'];
 
 interface FallbackSearch {
-  named: string[];
+  named: Map<string, string>;
   refused: boolean;
+  unplaced: readonly StoredFinding[];
+}
+
+interface Attribution {
+  blamed: string[];
+  known: string[];
+}
+
+function namedByTry(search: FallbackSearch, ids: readonly string[], findings: string | undefined): void {
+  for (const id of ids) search.named.set(id, findings ?? '');
 }
 
 type FallbackResult = 'shipped' | 'retry_later' | 'refused';
@@ -1069,36 +1079,47 @@ export class ReleaseJob {
   private async refuse(row: ReleaseRow, plan: Plan, output: string): Promise<void> {
     const reason = `the change was refused: ${lastLine(output)}`;
     const named = blamedTickets(output);
+    const findings = reviewerFindings(output);
     if (this.search !== undefined) {
-      this.search.named = [...new Set([...this.search.named, ...named])];
-      this.search.refused = true;
-      await this.end(row, 'abandoned', reason);
+      await this.refuseTry(row, plan, this.search, named, reason, findings);
       return;
     }
-    const findings = reviewerFindings(output);
     const blocking = blockingFindings(output);
+    const attributed = named.length > 0 ? { blamed: named, known: named } : await this.attribute(plan, parsedFindings(output).filter((finding) => finding.blocking));
     if (blocking.length > 0) {
       recordFindings(this.deps.db, row.id, blocking);
-      await this.fileRepeatedFindings(row, plan, blocking, named);
+      await this.fileRepeatedFindings(row, plan, blocking, attributed.blamed);
     }
     const blockReason = blocking.length > 0 ? untruncatedBlockingText(output) : `refused, the reviewer gave no readable reason (release ${row.id})`;
     recordReviewerBlock(this.deps.db, this.deps.redactor, this.deps.projectName, { release: row.id, blocked: named.length > 0 ? named : row.tickets, reason: blockReason, planHead: plan.mainHead });
-    const blamed = named.length > 0 ? named : await this.ticketsAtFindings(plan, blocking);
-    if (await this.holdBlamed(row, plan, blamed, findings)) return;
-    let alsoNamed: string[] = [];
-    if (blamed.length === 0) {
-      const search: FallbackSearch = { named: [], refused: false };
-      const result = await this.shipPassing(row, plan, search, findings);
-      if (result !== 'refused') return;
-      alsoNamed = search.named;
-    }
+    if (await this.holdBlamed(row, plan, attributed.blamed, findings)) return;
+    const search: FallbackSearch = { named: new Map(), refused: false, unplaced: attributed.blamed.length > 0 ? [] : blocking };
+    namedByTry(search, attributed.blamed.length > 0 ? attributed.blamed : attributed.known, findings);
+    if (named.length === 0 && (await this.shipPassing(row, plan, search, findings)) !== 'refused') return;
     await this.end(row, 'failed', reason, undefined, findings === undefined ? {} : { findings }, blocking, { tellKevin: false });
-    const unhandled = await this.returnToAgent(row, reason, findings, [...new Set([...named, ...alsoNamed])]);
+    const said = [...new Set([findings, ...search.named.values()])].filter((text) => text !== undefined && text !== '').join('\n');
+    const unhandled = await this.returnToAgent(row, reason, said === '' ? undefined : said, [...new Set([...named, ...search.named.keys()])]);
     if (unhandled.length > 0) await this.noticeFailed(unhandled, reason, blocking);
   }
 
-  private async ticketsAtFindings(plan: Plan, blocking: readonly StoredFinding[]): Promise<string[]> {
-    const locations = findingLocations(blocking);
+  private async refuseTry(row: ReleaseRow, plan: Plan, search: FallbackSearch, named: readonly string[], reason: string, findings: string | undefined): Promise<void> {
+    search.refused = true;
+    namedByTry(search, named, findings);
+    if (named.length > 0) recordHeld(this.deps.db, plan.mainRowId ?? row.id, plan.held, [...new Set([...plan.blamed, ...named])]);
+    await this.end(row, 'abandoned', reason, undefined, findings === undefined ? {} : { findings });
+  }
+
+  private async attribute(plan: Plan, blocking: readonly StoredFinding[]): Promise<Attribution> {
+    const labelled = (finding: StoredFinding): boolean => finding.ticket !== undefined && plan.tickets.includes(finding.ticket);
+    const known = [...new Set(blocking.filter(labelled).flatMap((finding) => finding.ticket ?? []))];
+    const rest = blocking.filter((finding) => !labelled(finding));
+    if (rest.length === 0) return { blamed: [], known };
+    const placed = await this.ticketsAtLines(plan, rest);
+    return { blamed: placed.length === 0 ? [] : [...new Set([...known, ...placed])], known };
+  }
+
+  private async ticketsAtLines(plan: Plan, findings: readonly StoredFinding[]): Promise<string[]> {
+    const locations = findingLocations(findings);
     if (locations === undefined || plan.candidate !== undefined || plan.base === undefined) return [];
     try {
       const shas = await this.deps.supervisor.blameLines(this.deps.projectName, { expectedHead: plan.mainHead, locations });
@@ -1113,28 +1134,31 @@ export class ReleaseJob {
   private async shipPassing(row: ReleaseRow, plan: Plan, search: FallbackSearch, findings: string | undefined): Promise<FallbackResult> {
     const holds = fallbackHolds(plan.tickets.filter((id) => !plan.reverted.includes(id)));
     if (plan.base === undefined || holds.length === 0) return 'refused';
-    await this.end(row, 'abandoned', 'the change was refused and names no ticket; smaller releases are tried');
+    await this.end(row, 'abandoned', 'the change was refused and names no ticket; smaller releases are tried', undefined, findings === undefined ? {} : { findings });
     this.search = search;
     try {
-      return await this.tryInTurn(row, plan, holds, findings);
+      const result = await this.tryInTurn(row, plan, holds);
+      if (result !== 'refused') await this.sendBackNamed(row, search);
+      return result;
     } finally {
       this.search = undefined;
     }
   }
 
-  private async tryInTurn(row: ReleaseRow, plan: Plan, holds: readonly string[][], findings: string | undefined): Promise<FallbackResult> {
+  private async tryInTurn(row: ReleaseRow, plan: Plan, holds: readonly string[][]): Promise<FallbackResult> {
     for (const newest of holds) {
-      if (this.abort.signal.aborted) return 'retry_later';
-      const result = await this.tryWithout(row, plan, newest, findings);
+      if (this.abort.signal.aborted || (await this.deps.supervisor.remoteMain(this.deps.projectName)) !== plan.mainHead) return 'retry_later';
+      const result = await this.tryWithout(row, plan, newest);
       if (result !== 'refused') return result;
     }
     return 'refused';
   }
 
-  private async tryWithout(row: ReleaseRow, plan: Plan, newest: readonly string[], findings: string | undefined): Promise<FallbackResult> {
+  private async tryWithout(row: ReleaseRow, plan: Plan, newest: readonly string[]): Promise<FallbackResult> {
     const { search } = this;
     if (search === undefined || plan.base === undefined) return 'refused';
-    const held = [...new Set([...plan.held, ...search.named, ...newest])];
+    const named = [...search.named.keys()];
+    const held = [...new Set([...plan.held, ...named, ...newest])];
     let candidate: Candidate;
     try {
       candidate = await this.deps.supervisor.buildCandidate(this.deps.projectName, { releaseId: randomBytes(RELEASE_ID_BYTES).toString('hex'), expectedHead: plan.mainHead, base: plan.base, held, alreadyLive: plan.alreadyLive });
@@ -1143,7 +1167,7 @@ export class ReleaseJob {
       return 'refused';
     }
     try {
-      const next = await this.candidatePlan(plan, candidate, search.named);
+      const next = await this.candidatePlan(plan, candidate, named);
       if (next === undefined) return 'refused';
       const auth = await this.releaseAuth(next.head);
       if (auth === undefined) return 'retry_later';
@@ -1152,11 +1176,45 @@ export class ReleaseJob {
       const state = latestReleaseOfHead(this.deps.db, next.head)?.state;
       this.event('deploy', { stage: 'release_fallback', release: row.id, held: candidate.held, candidate: candidate.bundle.commit, state });
       if (state === undefined || !SHIPPED_STATES.includes(state)) return search.refused ? 'refused' : 'retry_later';
-      recordHeld(this.deps.db, plan.mainRowId ?? row.id, candidate.held, [...new Set([...plan.blamed, ...search.named])]);
-      await this.sendBack(row, search.named, search.named, findings);
+      recordHeld(this.deps.db, plan.mainRowId ?? row.id, candidate.held, [...new Set([...plan.blamed, ...search.named.keys()])]);
+      await this.noteHeldOnAGuess(row, candidate.held.filter((id) => !plan.held.includes(id) && !search.named.has(id)));
+      await this.fileUnplaced(row, search.unplaced);
       return 'shipped';
     } finally {
       this.deps.removeBundle(candidate.bundle);
+    }
+  }
+
+  private async sendBackNamed(row: ReleaseRow, search: FallbackSearch): Promise<void> {
+    for (const [id, findings] of search.named) await this.sendBack(row, [id], [id], findings === '' ? undefined : findings);
+  }
+
+  private async noteHeldOnAGuess(row: ReleaseRow, held: readonly string[]): Promise<void> {
+    for (const id of held) {
+      try {
+        await this.deps.workbench.comment(id, 'Bullpen released without this change this time, to get the rest out after a refusal that named no ticket. It is not blamed: it goes in the next release, and there is nothing to fix.');
+      } catch (error) {
+        this.event('error', { stage: 'release_held_comment', release: row.id, ticket: id, message: errorMessage(error) });
+      }
+    }
+  }
+
+  private async fileUnplaced(row: ReleaseRow, findings: readonly StoredFinding[]): Promise<void> {
+    if (findings.length === 0) return;
+    const digest = createHash('sha256').update(findings.map(findingKey).join('\n')).digest('hex').slice(0, 24);
+    try {
+      await this.deps.workbench.createTicket({
+        projectId: this.deps.workbenchProject,
+        title: `Check a release finding: ${oneLine(headline(findings[0] ?? { severity: '', text: '' }), FINDING_TITLE_CHARS)}`,
+        description: [`The release reviewer refused main with findings that name no ticket or line. A smaller release then passed review, so check they are not real.`, UNRUN_COMMAND_NOTE, '', ...findings.map((finding) => `Finding: ${finding.text}`)].join('\n'),
+        acceptance: '- Each finding is fixed on main, or shown to be wrong.',
+        labels: [FINDING_LABEL],
+        status: 'ready',
+        priority: BLOCKER_FIX_PRIORITY,
+        idempotencyKey: `release-unplaced-${digest}`,
+      });
+    } catch (error) {
+      this.event('error', { stage: 'release_blocker_file', release: row.id, message: errorMessage(error) });
     }
   }
 
