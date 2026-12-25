@@ -373,6 +373,30 @@ test('unreachable: dispatch is held, probes back off, Kevin is alerted once whil
   assert.deepEqual(w.notices.slice(1), ['Self-check: unreachable recovered (Workbench).']);
 });
 
+test('BULLPEN-268: services that go down together give one alert and one recovery; one that fails later gives its own', async () => {
+  const w = world();
+  const down = new Set(['Workbench', 'Keg']);
+  const service = (name: string): { name: string; reachable: () => Promise<boolean> } => ({ name, reachable: async () => !down.has(name) });
+  const healer = healerFor(w, unreachableCondition({
+    services: ['Workbench', 'Keg', 'GitHub'].map(service), now: () => w.now, failuresToDetect: 2, maxBackoffMs: 10 * MINUTE, alertAfterMs: 10 * MINUTE,
+  }));
+  await minutes(w, healer, 12);
+  assert.equal(w.notices.length, 1);
+  assert.match(w.notices[0] ?? '', /Workbench unreachable .*; Keg unreachable .*probably one cause/);
+  assert.equal(actions(w).filter((action) => action === 'gave_up').length, 2);
+  down.add('GitHub');
+  await minutes(w, healer, 20);
+  assert.equal(w.notices.length, 2);
+  assert.match(w.notices[1] ?? '', /: GitHub unreachable/);
+  down.delete('Workbench');
+  await minutes(w, healer, 12);
+  assert.equal(w.notices.length, 2, 'Keg is still down');
+  assert.match(healer.holdReason() ?? '', /^unreachable: /);
+  down.delete('Keg');
+  await minutes(w, healer, 12);
+  assert.deepEqual(w.notices.slice(2), ['Self-check: unreachable recovered (Workbench, Keg).']);
+});
+
 test('loops: a stalled Telegram poll is restarted; still stalled, Bullpen exits for a restart only when enabled', async () => {
   const w = world();
   const restarts: string[] = [];

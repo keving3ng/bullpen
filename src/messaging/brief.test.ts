@@ -15,6 +15,8 @@ import type { LeonToolDeps } from '../leon/tool-kit.js';
 import { recordTicketSummary } from '../store/ticket-summaries.js';
 import type { Job } from '../store/jobs.js';
 import { openDatabase } from '../store/db.js';
+import { dependencyHealth } from '../dependencies/health.js';
+import { recordSample } from '../dependencies/samples.js';
 import { writeLiveOverride } from '../store/live-overrides.js';
 import { listEvents } from '../store/events.js';
 import { placeHold } from '../holds.js';
@@ -475,6 +477,32 @@ test('BULLPEN-267: the brief and digest details show where work waits; a failed 
     assert.equal(await createDigestRunner(deps)({ ...briefJob(DIGEST_SINCE.toISOString()), kind: 'digest' }, BRIEF_NOW), 'ok');
     for (const kind of ['brief', 'digest'] as const) assert.equal(latestReport(db, kind)?.detail.includes(expected), shown, `${kind}, shown ${shown}`);
     assert.equal(listEvents(db, 0, 50).some((entry) => entry.payload['stage'] === 'brief_flow'), !shown);
+  }
+});
+
+test('BULLPEN-268: the brief shows one day and the digest seven of dependency health, with no notice of its own; a failed read drops only that section', async () => {
+  for (const fails of [false, true]) {
+    const db = openDatabase(':memory:');
+    const redactor = new Redactor();
+    const sent: string[] = [];
+    const notifier = createNotifier({ db, redactor, tz: TZ, now: () => BRIEF_NOW, send: async (text) => { sent.push(text); return undefined; } });
+    for (const minutesAgo of [8, 6, 4]) recordSample(db, 'vault', BRIEF_NOW.getTime() - minutesAgo * 60_000, { ok: minutesAgo === 8 });
+    const deps: BriefRunnerDeps = {
+      db, redactor, notifier, tz: TZ, now: () => BRIEF_NOW, readyCount: async () => 1, missingKegTokens: async () => [],
+      dependencies: (at, windowMs) => {
+        if (fails) throw new Error('samples unreadable');
+        return dependencyHealth(db, at, windowMs);
+      },
+    };
+    assert.equal(await createBriefRunner(deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
+    assert.equal(await createDigestRunner(deps)({ ...briefJob(DIGEST_SINCE.toISOString()), kind: 'digest' }, BRIEF_NOW), 'ok');
+    for (const [kind, heading] of [['brief', 'Dependencies, last 24 h:'], ['digest', 'Dependencies, last 7 days:']] as const) {
+      const detail = latestReport(db, kind)?.detail ?? '';
+      assert.equal(detail.includes(heading) && detail.includes('- vault: down now;'), !fails, `${kind}, fails ${fails}`);
+    }
+    assert.equal(sent.length, 2);
+    assert.doesNotMatch(sent.join('\n'), /vault/);
+    assert.equal(listEvents(db, 0, 50).some((entry) => entry.payload['stage'] === 'brief_dependencies'), fails);
   }
 });
 

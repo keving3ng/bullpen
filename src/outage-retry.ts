@@ -18,7 +18,7 @@ const BLOCKED_STATUS = 'blocked';
 
 const VAULT_DOWN = /\bvault_unavailable\b/;
 const GITHUB_NAMED = /github/i;
-const NETWORK_DOWN = /could not resolve host|failed to connect|connection (?:timed out|reset|refused)|operation timed out|returned error: 5\d\d|(?:http|status)(?: code)?:? ?50[0234]\b|service unavailable|bad gateway|gateway time-?out|early eof|remote end hung up unexpectedly|\beconnreset\b|\betimedout\b|\beconnrefused\b|\benotfound\b|\beai_again\b/i;
+export const NETWORK_DOWN = /could not resolve host|failed to connect|connection (?:timed out|reset|refused)|operation timed out|returned error: 5\d\d|(?:http|status)(?: code)?:? ?50[0234]\b|service unavailable|bad gateway|gateway time-?out|early eof|remote end hung up unexpectedly|\beconnreset\b|\betimedout\b|\beconnrefused\b|\benotfound\b|\beai_again\b/i;
 
 export function outageOf(message: string): OutageService | undefined {
   if (VAULT_DOWN.test(message)) return 'vault';

@@ -42,6 +42,8 @@ import { triageButtons, triageNoticeRef } from './triage-buttons.js';
 import { STALE_WAIT_DAYS } from '../stale-waits.js';
 import { flowLines } from '../history/flow.js';
 import type { Flow } from '../history/flow.js';
+import { BRIEF_WINDOW_MS, dependencyLines, DIGEST_WINDOW_MS } from '../dependencies/health.js';
+import type { DependencyHealth } from '../dependencies/health.js';
 import type { StaleWaitGroup } from '../stale-waits.js';
 import { isWithdrawnButton } from './withdrawn-buttons.js';
 
@@ -83,6 +85,7 @@ export interface BriefInput {
   resolved?: ReadonlySet<string>;
   titles?: ReadonlyMap<string, string>;
   flow?: Flow;
+  dependencies?: DependencyHealth;
 }
 
 export interface DigestInput {
@@ -99,6 +102,7 @@ export interface DigestInput {
   titles?: ReadonlyMap<string, string>;
   resolved?: ReadonlySet<string>;
   flow?: Flow;
+  dependencies?: DependencyHealth;
 }
 
 interface BlockedItem {
@@ -555,6 +559,7 @@ export function briefDetail(input: BriefInput): string {
     ...done,
     ...stuck,
     ...(input.flow === undefined ? [] : flowLines(input.flow)),
+    ...(input.dependencies === undefined ? [] : dependencyLines(input.dependencies, input.tz)),
     ...fyiSection([
       selfDeployTrouble(input.selfDeploys ?? []),
       highUsageLine(input.readings, input.tz),
@@ -614,6 +619,7 @@ export function digestDetail(input: DigestInput): string {
     ...done,
     ...stuck,
     ...(input.flow === undefined ? [] : flowLines(input.flow)),
+    ...(input.dependencies === undefined ? [] : dependencyLines(input.dependencies, input.tz)),
     ...fyiSection([input.approvalLine === undefined ? undefined : bullet(input.approvalLine), highPeakLine([...stats.usageReadings, ...input.readings]), overflowLine(input.overflowUsd), ...mutedPushLines(input.db, input.since, input.now), auditLine, input.runtimeLine === undefined ? undefined : bullet(input.runtimeLine), input.capabilityLine === undefined ? undefined : bullet(input.capabilityLine)]),
   ]).join('\n');
 }
@@ -754,6 +760,7 @@ export interface BriefRunnerDeps {
   selfDeploys?: (sinceIso: string) => Promise<KegSelfDeployRow[]>;
   ticketState?: (id: string) => Promise<TicketState>;
   flow?: () => Promise<Flow | undefined>;
+  dependencies?: (now: Date, windowMs: number) => DependencyHealth;
 }
 
 function previousFire(lastFireAt: string | undefined, now: Date, fallbackMs: number): Date {
@@ -813,6 +820,16 @@ async function flowOrEmpty(deps: BriefRunnerDeps): Promise<{ flow?: Flow }> {
     return flow === undefined ? {} : { flow };
   } catch (error) {
     logSendFailure(deps, 'brief_flow', error);
+    return {};
+  }
+}
+
+function dependenciesOrEmpty(deps: BriefRunnerDeps, now: Date, windowMs: number): { dependencies?: DependencyHealth } {
+  try {
+    const dependencies = deps.dependencies?.(now, windowMs);
+    return dependencies === undefined ? {} : { dependencies };
+  } catch (error) {
+    logSendFailure(deps, 'brief_dependencies', error);
     return {};
   }
 }
@@ -1005,6 +1022,7 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
       ...(staleWaits === undefined ? {} : { staleWaits }),
       ...(deps.failoverLine === undefined ? {} : { failoverLine: deps.failoverLine() }),
       ...flow,
+      ...dependenciesOrEmpty(deps, now, BRIEF_WINDOW_MS),
     };
     const ref = briefRef(fireAt);
     input.triageQuestions = triageCountOf(input);
@@ -1053,6 +1071,7 @@ export function createDigestRunner(deps: BriefRunnerDeps): JobRunner {
       ...runtimeLineOf(deps),
       ...capabilityLineOf(deps),
       ...(await flowOrEmpty(deps)),
+      ...dependenciesOrEmpty(deps, now, DIGEST_WINDOW_MS),
       ...(deps.selfDeploys === undefined ? {} : { approvalLine: approvalRateLine(approvalRate(deps.db, now)) }),
     };
     const summary = buildDigest(input);

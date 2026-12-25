@@ -78,6 +78,8 @@ import { createGroupRouter, createGroupTapHandler, createTopicRouting, ensureTop
 import type { TopicDeps } from './messaging/topics.js';
 import { askWithImages } from './messaging/image-ask.js';
 import { runStaleAskSweep } from './messaging/stale-asks.js';
+import { dependencyHealth } from './dependencies/health.js';
+import { dependencyProbes, runDependencyMonitor } from './dependencies/monitor.js';
 import { runOutageRetrySweep } from './outage-retry.js';
 import type { OutageService } from './outage-retry.js';
 import type { Notifier } from './messaging/notifier.js';
@@ -789,6 +791,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     selfDeploys: listOwnSelfDeploys,
     ticketState: (id: string) => leonWorkbench.getTicketState(id),
     flow: async () => (await history.current())?.flow,
+    dependencies: (at: Date, windowMs: number) => dependencyHealth(db, at, windowMs),
   };
   const audit = createAuditRunner({
     db,
@@ -1177,6 +1180,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   let resending: Promise<void> = Promise.resolve();
   let staleAsks: Promise<void> = Promise.resolve();
   let outageRetries: Promise<void> = Promise.resolve();
+  let dependencyChecks: Promise<void> = Promise.resolve();
   let shuttingDown: Promise<void> | undefined;
   const healer = buildHealer({
     config,
@@ -1234,6 +1238,11 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       staleAsks = runStaleAskSweep({ db, redactor, notifier, ticketState: (id) => leonWorkbench.getTicketState(id), now: () => new Date() }, abort.signal, loopCrash('stale_ask'));
       const healthUrl = (service: OutageService): string => (service === 'GitHub' ? 'https://github.com/' : new URL('/v1/sys/health', config.baoAddr).href);
       outageRetries = runOutageRetrySweep({ db, redactor, now: () => new Date(), healthy: (service) => httpReachable(healthUrl(service), deps.fetch), workbench: leonWorkbench, isProtectedTicket: (ticket) => protectedProjectOfTicket(ticket, config.projects) !== undefined }, abort.signal, loopCrash('outage_retry'));
+      const probes = dependencyProbes({
+        workbenchUrl: config.workbenchUrl, kegUrl: config.kegUrl, reachable: (url) => httpReachable(url, deps.fetch), secretStore: () => secrets.checkHealth(),
+        memoryUsage: () => cgroupMemoryUsage(), diskUsage: () => diskUsage(config.dataDir), now: () => Date.now(),
+      });
+      dependencyChecks = runDependencyMonitor({ db, probes, now: () => Date.now(), onError: loopCrash('dependency_check') }, abort.signal);
       await listen(server, deps.port);
       supervisor.startBackgroundChecks();
       runPrototypeSync(prototypeSync, abort.signal, loopCrash('prototype_sync'));
@@ -1252,7 +1261,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     abort.abort();
     await waitAtMost(healer?.stop() ?? Promise.resolve(), SHUTDOWN_WAIT_MS);
     await Promise.all(supervisor.activeRuns().map((run) => supervisor.stop(run.runId, SHUTDOWN_REASON)));
-    await waitAtMost(Promise.all([polling.settled(), turns, scheduling.settled(), resending, staleAsks, outageRetries, apiSpendCheck, housekeepingTap]), SHUTDOWN_WAIT_MS);
+    await waitAtMost(Promise.all([polling.settled(), turns, scheduling.settled(), resending, staleAsks, outageRetries, dependencyChecks, apiSpendCheck, housekeepingTap]), SHUTDOWN_WAIT_MS);
     eventStream.close();
     await closeServer(server);
     await waitAtMost(supervisor.stopBackgroundChecks(), SHUTDOWN_WAIT_MS);

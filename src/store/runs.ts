@@ -14,6 +14,7 @@ export interface RecentRun {
 
 export interface RecentRunsQuery {
   project?: string;
+  endedSince?: string;
   limit: number;
 }
 
@@ -86,10 +87,11 @@ function latestReasons(db: DatabaseSync, runIds: string[]): Map<string, string> 
 
 function endedRunRows(db: DatabaseSync, query: RecentRunsQuery): Record<string, unknown>[] {
   const order = 'ORDER BY ended_at DESC, rowid DESC LIMIT ?';
+  const since = query.endedSince ?? '';
   if (query.project === undefined) {
-    return db.prepare(`SELECT * FROM runs WHERE ended_at IS NOT NULL ${order}`).all(query.limit);
+    return db.prepare(`SELECT * FROM runs WHERE ended_at >= ? ${order}`).all(since, query.limit);
   }
-  return db.prepare(`SELECT * FROM runs WHERE ended_at IS NOT NULL AND project = ? ${order}`).all(query.project, query.limit);
+  return db.prepare(`SELECT * FROM runs WHERE ended_at >= ? AND project = ? ${order}`).all(since, query.project, query.limit);
 }
 
 export function listRecentRuns(db: DatabaseSync, query: RecentRunsQuery): RecentRun[] {

@@ -6,6 +6,7 @@ import { HEALING_KIND } from './healer.js';
 import type { Condition, Finding, Fix, FixResult } from './healer.js';
 
 const MINUTE_MS = 60_000;
+const SHARED_OUTAGE_MS = 5 * MINUTE_MS;
 const MIB = 1024 * 1024;
 const CLOCK_TICKS_PER_SECOND = 100;
 
@@ -306,6 +307,7 @@ export function unreachableCondition(deps: UnreachableConditionDeps): Condition 
     id: 'unreachable',
     cooldownMs: deps.alertAfterMs,
     alertOnRecovery: true,
+    sharedAlertMs: SHARED_OUTAGE_MS,
     fixes: [{
       name: 'hold_and_retry',
       async apply() {

@@ -38,6 +38,7 @@ export interface Condition {
   cooldownMs: number;
   holdOnGiveUp?: boolean;
   alertOnRecovery?: boolean;
+  sharedAlertMs?: number;
   giveUpAdvice: string;
   forget?(key: string): void;
 }
@@ -61,7 +62,7 @@ interface EpisodeState {
   nextAt: number;
   gaveUp: boolean;
   holding: boolean;
-  alerted: boolean;
+  alertedWith: EpisodeState[];
 }
 
 export function giveUpRef(conditionId: string, key: string): string {
@@ -143,7 +144,7 @@ export class Healer {
     const now = this.deps.now();
     let episode = this.episodes.get(id);
     if (episode === undefined) {
-      episode = { conditionId: condition.id, key: finding.key, summary: finding.summary, startedAt: now, seen: 0, attempts: 0, nextAt: now, gaveUp: false, holding: false, alerted: false };
+      episode = { conditionId: condition.id, key: finding.key, summary: finding.summary, startedAt: now, seen: 0, attempts: 0, nextAt: now, gaveUp: false, holding: false, alertedWith: [] };
       this.episodes.set(id, episode);
     }
     episode.summary = finding.summary;
@@ -179,13 +180,25 @@ export class Healer {
   }
 
   private giveUp(condition: Condition, finding: Finding, episode: EpisodeState): void {
-    episode.gaveUp = true;
-    if (condition.holdOnGiveUp === true) episode.holding = true;
-    episode.alerted = true;
-    this.event(condition, finding, { action: 'gave_up', attempts: episode.attempts, hold: episode.holding });
+    const together = [episode, ...this.sharedWith(condition, episode)];
+    for (const each of together) {
+      each.gaveUp = true;
+      if (condition.holdOnGiveUp === true) each.holding = true;
+      each.alertedWith = together;
+      this.event(condition, each === episode ? finding : { key: each.key, summary: each.summary }, { action: 'gave_up', attempts: each.attempts, hold: each.holding });
+    }
     const tried = condition.fixes.map((fix) => fix.name).join(', ');
     const triedText = tried === '' ? '' : ` after ${tried}`;
-    this.sendNotice(`Self-check gave up on ${condition.id}${triedText}: ${finding.summary}. ${condition.giveUpAdvice}`, episodeGiveUpRef(episode));
+    const summary = together.map((each) => each.summary).join('; ');
+    const shared = together.length === 1 ? '' : ' They failed together, so probably one cause.';
+    this.sendNotice(`Self-check gave up on ${condition.id}${triedText}: ${summary}.${shared} ${condition.giveUpAdvice}`, episodeGiveUpRef(episode));
+  }
+
+  private sharedWith(condition: Condition, episode: EpisodeState): EpisodeState[] {
+    const within = condition.sharedAlertMs;
+    if (within === undefined) return [];
+    return [...this.episodes.values()].filter((other) => other !== episode && other.conditionId === condition.id && !other.gaveUp
+      && other.attempts === condition.fixes.length && Math.abs(other.startedAt - episode.startedAt) <= within);
   }
 
   private recovered(condition: Condition, episode: EpisodeState): void {
@@ -195,8 +208,10 @@ export class Healer {
       kind: HEALING_KIND,
       payload: { condition: condition.id, key: episode.key, action: 'recovered', attempts: episode.attempts, gaveUp: episode.gaveUp, minutes: Math.round((this.deps.now() - episode.startedAt) / 60_000) },
     });
-    if (condition.alertOnRecovery === true && episode.alerted) {
-      this.sendNotice(`Self-check: ${condition.id} recovered (${episode.key}).`, `healing:recovered:${condition.id}:${episode.key}:${episode.startedAt}`);
+    const alerted = episode.alertedWith;
+    const allBack = alerted.length > 0 && !alerted.some((each) => this.episodes.get(`${each.conditionId}:${each.key}`) === each);
+    if (condition.alertOnRecovery === true && allBack) {
+      this.sendNotice(`Self-check: ${condition.id} recovered (${alerted.map((each) => each.key).join(', ')}).`, `healing:recovered:${condition.id}:${episode.key}:${episode.startedAt}`);
     }
   }
 

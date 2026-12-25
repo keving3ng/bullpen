@@ -133,6 +133,14 @@ CREATE TABLE IF NOT EXISTS push_mutes (
   set_by TEXT NOT NULL,
   set_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS dependency_samples (
+  dependency TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  ok INTEGER NOT NULL,
+  latency_ms INTEGER,
+  PRIMARY KEY (dependency, at)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS dependency_samples_at ON dependency_samples(at);
 CREATE TABLE IF NOT EXISTS lessons (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   sandbox TEXT NOT NULL CHECK(sandbox IN ('coord','guarded','prototype')),

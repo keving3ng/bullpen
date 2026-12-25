@@ -298,6 +298,8 @@ to read on a phone:
    overnight (code-composed, quoted once each with ticket codes replaced by the work's title, at most 3).
    The digest: peak usage at or above those levels, overflow spend (when above $0) and the self-audit line.
 
+The stored details also carry a "Dependencies" section (see "Dependency health").
+
 Titles come from the `title` field of `done`/`blocked` events (written since BULLPEN-50); for older events
 the runner reads up to 20 titles from Workbench. A ticket with no readable title is counted, not named.
 Triage totals, routine self-deploy counts, the Ready count (except on a day nothing ran) and usage
@@ -2713,7 +2715,7 @@ hard limits (2 h per run, BULLPEN-70's 45 min per command and memory cap, startu
 | Run with no output and no progress (`stalled_run`) | No coordinator stream line for 45 min AND its commands used less than 1 s of CPU over the same 45 min (the self-check's own samples, so it needs a full 45-minute window after a start or restart). A long test run uses CPU; a self-deploy (tests, then at most 15 min of reviewer and 15 min of Keg wait, both nearly silent) fits inside the window with its tests' CPU at the start. BULLPEN-70 still stops any single command at 45 min | 1. stop the run's current commands; 5 min later, still stalled: 2. restart the coordinator once in the same worktree (a fresh attempt, not one of the 2 attempts, with a prompt note saying why); a run that stalls again after its restart is ended and its ticket blocked with the cause | gave up: alert Kevin |
 | Leftover processes or work dirs (`leftovers`) | Coordinator-uid processes 10 min or older outside every run tree (only while no run is active: coordinators share a uid), or run work dirs no active, running or awaiting-deploy run uses; seen on 2 checks in a row | 1. stop those processes and remove those work dirs (unpushed commits saved first) | still there 10 min later (or nothing could be removed): alert Kevin |
 | Data disk nearly full (`disk`) | The data volume (`statfs` of `BULLPEN_DATA_DIR`) 90% or more used; room again only below 85% | 1. prune transcripts under their retention rules (30 days, 500 MiB in total) and remove leftover work dirs | still 90% 10 min later: hold dispatch and alert Kevin; the hold lifts when there is room |
-| Workbench, Keg or GitHub unreachable (`unreachable`) | 2 failed probes in a row (a GET of `WORKBENCH_URL`, `KEG_URL`, `https://github.com/` with no credentials; any status below 500 is up, 10 s timeout). While down, probes back off: 1, 2, 4, 8, then every 10 min | 1. hold dispatch and keep retrying | still down 10 min later: alert Kevin once; once more when it recovers |
+| Workbench, Keg or GitHub unreachable (`unreachable`) | 2 failed probes in a row (a GET of `WORKBENCH_URL`, `KEG_URL`, `https://github.com/` with no credentials; any status below 500 is up, 10 s timeout). While down, probes back off: 1, 2, 4, 8, then every 10 min | 1. hold dispatch and keep retrying | still down 10 min later: alert Kevin once; once more when it recovers. Services that went down within 5 min of each other share one alert, and one recovery message once all of them are back (BULLPEN-268) |
 | Telegram polling or scheduler loop stalled (`loop_stalled`) | No good Telegram poll, or no scheduler tick, for 5 min (`/readyz` already fails after 2 and 3 min). A Telegram API outage looks the same: a restart cannot fix it, and the exit is limited to once an hour. Polling itself retries a failed `getUpdates` after 5 s, doubling up to 1 min (BULLPEN-215); messages sent meanwhile wait at Telegram and are handled once it answers again, and the alert names the last failure (e.g. `getUpdates failed: TypeError`) | 1. restart that loop (the old loop is aborted and the new one starts only once it has ended, so two never overlap; one that ignores the abort stays stalled); 3 min later, still stalled: 2. only with `BULLPEN_HEALING_EXIT_ON_STALL=1` and no such exit in the last hour: shut down cleanly and exit with code 75 so the container restarts | gave up: alert Kevin |
 | Same ticket keeps failing the same way (`repeat_failure`) | The ticket's last 3 ended runs within 7 days (and since this process started, and since the self-check last blocked it) all failed (blocked, setup failure, timeout, requeued, healing block) with the same failure (outcome plus reason with numbers, hashes and ids blurred) and no run of it is active | 1. mark the ticket blocked in Workbench with cause `resource` and the repeated failure, so nothing retries it; a closed or already blocked ticket is left alone (its blocker is kept) | could not write Workbench: alert Kevin |
 
@@ -2907,6 +2909,28 @@ Leon's read-only `secret_store_status` asks OpenBao's `/v1/sys/health` now, with
 (`up`; `sealed`, `not_initialized` or `error`: it answers but cannot serve secrets; `no_answer`: a network failure or timeout), `checkedAt` and
 `lastReachedAt`: the last good health check or answered secret request since Bullpen started (kept in memory; `null` when none). It does not test
 whether a credential is valid. Tickets that failed only on `vault_unavailable` go back to Ready by themselves once the store answers (BULLPEN-193).
+
+## Dependency health (BULLPEN-268)
+
+Every 2 min Bullpen checks Workbench, the vault, Keg, GitHub, Claude, container memory and the data disk
+(`src/dependencies/monitor.ts`) and keeps one row per check (time, passed or not, latency; no URL, error text or
+secret) in `dependency_samples` for 14 days. The network checks are GETs with no credentials: any status below 500
+is up; the vault must also be unsealed. Memory and disk fail at 90% full. "Claude" means that `api.anthropic.com` answers, not that a model
+call would succeed; usage limits and missing usage readings stay with the usage pacer.
+
+The morning brief's details cover the last 24 h and the weekly digest's the last 7 days (reply "details"):
+
+- **State now.** `healthy`: the latest check passed. `down`: at least 2 checks in a row failed. `unknown`: no check in the last 6 min,
+  no check at all, one unconfirmed failure, or a value the host does not report (memory without a container limit).
+  Unknown is never shown as healthy, and a gap over 6 min is reported as "no data for ...".
+- **Counts.** Share of checks answered, failures, median and slowest latency of the checks that passed.
+- **Outages.** 2 or more failed checks in a row, with the time to the first good check. "Recovery not seen" means the checks stopped first.
+  Outages that start within 5 min of each other and overlap are shown as one shared outage. This is a guess from timing.
+  An outage whose start fell in a gap is never joined to another.
+- **Runs.** "Open" counts every run open during the outage. "Failed on it" counts only runs that did not finish and whose recorded reason
+  names that dependency as unreachable, from one check before the outage to 10 min after it.
+
+This section sends no message of its own. Alerts stay with the self-check ("Self-healing").
 
 ## API-credit spend accuracy (BULLPEN-172)
 
