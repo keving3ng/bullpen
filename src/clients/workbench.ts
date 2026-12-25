@@ -652,8 +652,8 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
       return documentRefFromJson(await request('POST', '/api/documents', body));
     },
     async submitDocument(id, version, revision, options) {
-      const body = { action: 'submit', version, revision, review_reason: DOCUMENT_REVIEW_REASON };
-      await request('POST', `${documentPath(id)}/reviews`, options?.routine === true ? { ...body, routine: true } : body);
+      const route = options?.routine === true ? { routine: true } : { review_reason: DOCUMENT_REVIEW_REASON };
+      await request('POST', `${documentPath(id)}/reviews`, { action: 'submit', version, revision, ...route });
     },
   };
 }

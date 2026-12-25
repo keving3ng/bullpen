@@ -64,6 +64,7 @@ test('BULLPEN-299: documents published at the same time go in one digest, update
   ]);
   const submits = s.requests.filter((request) => request.call.endsWith('/reviews')).map(({ body }) => [body['routine'], body['version'], body['revision']]);
   assert.deepEqual(submits, [[true, 1, 1], [true, 2, 4], [true, 3, 4]]);
+  assert.ok(s.requests.every(({ body }) => !('review_reason' in body)), 'BULLPEN-335: a routine submit names no review reason');
   const listed = String(s.requests[4]?.body['content']).split('\n').filter((line) => line.startsWith('- '));
   assert.deepEqual(listed, [
     '- 2026-12-25: Third (DOC-3, project bullpen)',

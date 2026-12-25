@@ -210,7 +210,7 @@ test('createDocument posts a proposal and returns id, version and revision; subm
   assert.equal(fake.calls[0]?.headers['X-Agent'], 'bullpen-audit');
 });
 
-test('submitDocument sends routine true only when the caller marks the document routine (BULLPEN-299)', async () => {
+test('BULLPEN-335: submitDocument sends a routine document with routine true and no review_reason; any other document keeps its review (BULLPEN-299)', async () => {
   const fake = makeFake(200, {});
   const client = createWorkbenchClient({ baseUrl: 'http://wb.test', agent: 'bullpen-audit', fetch: fake.fetch });
   await client.submitDocument('DOC-9', 1, 2);
@@ -219,7 +219,7 @@ test('submitDocument sends routine true only when the caller marks the document 
   assert.deepEqual(fake.calls.map((call) => call.body), [
     { action: 'submit', version: 1, revision: 2, review_reason: 'proposal_review' },
     { action: 'submit', version: 1, revision: 2, review_reason: 'proposal_review' },
-    { action: 'submit', version: 1, revision: 2, review_reason: 'proposal_review', routine: true },
+    { action: 'submit', version: 1, revision: 2, routine: true },
   ]);
 });
 

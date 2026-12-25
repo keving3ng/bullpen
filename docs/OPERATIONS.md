@@ -447,7 +447,8 @@ Other projects get neither the file nor the variable.
    and those steps in the blocker's `user_action`; for other projects the steps are appended to the reason.
    Every coordinator prompt says a release wait or a step for Kevin is never a reason for review: Kevin's review
    queue is only for a decision he must make, a security-labelled close, or a submitted document (Bullpen submits
-   documents with `review_reason: proposal_review`).
+   documents that need a decision with `review_reason: proposal_review`, and the rest with `routine: true` and no
+   review reason).
 5. Awaiting deploy (`src/coordinator/awaiting-deploy.ts`). The row's status is `awaiting_deploy`;
    `runs.self_deploy_id`, `self_deploy_commit` and `self_deploy_since` hold the record and when the
    wait began. The run dir and token file are removed and the coordinator's minted credential is
