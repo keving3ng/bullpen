@@ -495,14 +495,15 @@ export class ReleaseJob {
     waiting.head = ready.head;
     this.waiting = waiting;
     let auth: ClaudeAuth | undefined;
-    if (this.urgentStop?.hasWork() === true) {
+    const isUrgent = this.urgentStop?.hasWork() === true;
+    if (isUrgent || this.isInterruptDue(waiting)) {
       auth = await this.authOrEndWait(ready.head);
       if (auth === undefined) return;
       if (!(await this.hasPlan(ready))) {
         this.waiting = undefined;
         return;
       }
-      await this.urgentStop?.listOrStopRuns();
+      if (isUrgent) await this.urgentStop?.listOrStopRuns();
     }
     if (this.waitsForRuns(waiting)) return;
     auth ??= await this.authOrEndWait(ready.head);
@@ -565,8 +566,12 @@ export class ReleaseJob {
     if (active.length === 0) return false;
     if (!waiting.announced) this.event('deploy', { stage: 'release_waiting', head: waiting.head, runs: active.map(runRef) });
     waiting.announced = true;
-    if (this.deps.now().getTime() - waiting.sinceMs >= INTERRUPT_RUNS_AFTER_MS) this.interruptRuns(waiting.head);
+    if (this.isInterruptDue(waiting)) this.interruptRuns(waiting.head);
     return true;
+  }
+
+  private isInterruptDue(waiting: ReleaseWait): boolean {
+    return this.deps.supervisor.activeRuns().length > 0 && this.deps.now().getTime() - waiting.sinceMs >= INTERRUPT_RUNS_AFTER_MS;
   }
 
   private interruptRuns(head: string): void {
@@ -752,7 +757,7 @@ export class ReleaseJob {
       kind: 'job_report',
       message: 'release.unknown_untrusted',
       ref: `release:unknown:untrusted:${[...unknown].sort().join(',')}`,
-      text: `Main's unreleased commits name ${unknown.join(', ')}, which Workbench does not have (a typo or a deleted ticket). Bullpen treats them as untrusted: the release needs your tap and they are never closed.`,
+      text: `Main's unreleased commits name ${unknown.join(', ')}, which Workbench does not have (a typo or a deleted ticket). Bullpen treats them as untrusted and never closes them.`,
     });
   }
 

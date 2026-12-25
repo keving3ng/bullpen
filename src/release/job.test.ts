@@ -1565,3 +1565,30 @@ test('BULLPEN-430: once a release of /ship now was tried, later runs are neither
   await h.job.stop();
   assert.deepEqual(stops(h), []);
 });
+
+const AFTER_INTERRUPT_MS = 31 * 60_000;
+const AFTER_STUCK_MS = 2 * 60 * 60_000 + 60_000;
+
+test('BULLPEN-201: after 30 minutes runs are stopped only when a release can start and their command is safe to cut off', async () => {
+  const cases: Array<[string, Setup, string[]]> = [
+    ['a release can start', {}, ['stop T-1']],
+    ['no credential', { auth: undefined }, []],
+    ['a command not known to be safe', { notKnownSafe: { 'T-1': [unsure('./ship.sh')] } }, []],
+  ];
+  for (const [name, options, expected] of cases) {
+    const h = setup({ activeRuns: [run('T-1', 'overpour')], ...options });
+    await h.beats(1);
+    assert.deepEqual(h.steps.filter((step) => step.startsWith('stop ')), [], `${name}: nothing is stopped at first`);
+    h.clock.now = new Date(START.getTime() + AFTER_INTERRUPT_MS);
+    await h.beats(1);
+    assert.deepEqual(h.steps.filter((step) => step.startsWith('stop ')), expected, name);
+  }
+});
+
+test('BULLPEN-201: changes not live for over 2 hours are reported once', async () => {
+  const h = setup({ autonomy: [false] });
+  await h.beats(1);
+  h.clock.now = new Date(START.getTime() + AFTER_STUCK_MS);
+  await h.beats(2);
+  assert.equal(h.notices.filter((notice) => notice.message === 'release.stuck').length, 1);
+});
