@@ -33,7 +33,7 @@ import { createGitHubPullOpener, createGitHubPullReader, githubDeploymentProblem
 import { recordingOwnVersions } from './store/ticket-versions.js';
 import { createWorkbenchAskClient, createWorkbenchQuestionClient, createWorkbenchAuditWriter, createWorkbenchDocumentUpdater, createWorkbenchLiveRecorder, createWorkbenchAuthInfoReader, createWorkbenchClient, createWorkbenchHistoryReader, createWorkbenchRunReporter, createWorkbenchUsageRowPoster, WorkbenchError } from './clients/workbench.js';
 import { createAuthCutoverSource, sqliteAuthCutoverStore } from './creator-auth.js';
-import { loadWorkbenchToken } from './workbench-token.js';
+import { loadWorkbenchToken, readReleaseToken } from './workbench-token.js';
 import { HistorySource } from './history/source.js';
 import { logWebError } from './web/log-error.js';
 import type { WorkbenchClient } from './clients/workbench.js';
@@ -738,7 +738,12 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     db, redactor, config, supervisor, kegMinter, minterAgent: KEG_MINTER_AGENT,
     autonomyAllowed: async () => getDirective(db, DIRECTIVE_ZERO)?.active === true && (await releaseProjectActive(leonWorkbench, config.projects)),
     isTrustedAnchor: async (ticket) => refuseUntrustedSelfTicket(ticket, SELF_PROJECT, config.projects, config.selfTrustedCreators, await authCutover()) === undefined, readMinterToken, fetch: deps.fetch,
-    trustedGit: createGitRunner(), workbench: workbenchFor(RELEASE_AGENT), onHoldLifted: () => void late.heartbeat?.catchUp(), recordLiveRelease: createWorkbenchLiveRecorder({ baseUrl: config.workbenchUrl, agent: RELEASE_AGENT, fetch: deps.fetch, token: workbenchToken }), notify: (notice) => notifier.notify(notice),
+    trustedGit: createGitRunner(), workbench: workbenchFor(RELEASE_AGENT), onHoldLifted: () => void late.heartbeat?.catchUp(), recordLiveRelease: async (release) => {
+      const token = await readReleaseToken(getSecret, workbenchToken, (payload) => {
+        appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'warn', payload: { ...payload } });
+      });
+      await createWorkbenchLiveRecorder({ baseUrl: config.workbenchUrl, agent: RELEASE_AGENT, fetch: deps.fetch, token })(release);
+    }, notify: (notice) => notifier.notify(notice),
   });
   late.releaseJob = releaseJob;
   const heartbeat = createHeartbeatRunners({

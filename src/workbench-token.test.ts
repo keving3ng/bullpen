@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { SecretError, createSecretReader } from './secrets.js';
 import type { SecretName } from './secrets.js';
 import { Redactor } from './store/redact.js';
-import { loadWorkbenchToken } from './workbench-token.js';
+import { loadWorkbenchToken, readReleaseToken } from './workbench-token.js';
 import type { WorkbenchTokenWarning } from './workbench-token.js';
 
 const VALUE = 'workbench-token-value-abc123';
@@ -55,4 +55,30 @@ test('read through the secret reader, the value is registered with the redactor'
   const token = await loadWorkbenchToken((name) => secrets.getSecret(name), () => assert.fail('no warning expected'));
   assert.equal(token, VALUE);
   assert.ok(!redactor.redact(`x ${VALUE} y`).includes(VALUE));
+});
+
+const SHARED = 'shared-token-value';
+const refusal = (code: 'vault_secret_missing' | 'vault_auth_failed') => async (): Promise<string> => {
+  throw new SecretError(code, 'bullpen-release-workbench-token');
+};
+
+test('BULLPEN-506: the release job records with its own token when the vault has one', async () => {
+  const asked: SecretName[] = [];
+  const token = await readReleaseToken(async (name) => {
+    asked.push(name);
+    return VALUE;
+  }, SHARED, () => assert.fail('no warning expected'));
+  assert.equal(token, VALUE);
+  assert.deepEqual(asked, ['bullpen-release-workbench-token']);
+});
+
+test('BULLPEN-506: without its own token the release job keeps the shared one, warning only for a real vault fault', async () => {
+  const warnings: WorkbenchTokenWarning[] = [];
+  const warn = (warning: WorkbenchTokenWarning): void => {
+    warnings.push(warning);
+  };
+  assert.equal(await readReleaseToken(refusal('vault_secret_missing'), SHARED, warn), SHARED);
+  assert.equal(warnings.length, 0);
+  assert.equal(await readReleaseToken(refusal('vault_auth_failed'), SHARED, warn), SHARED);
+  assert.deepEqual(warnings.map((warning) => warning.code), ['vault_auth_failed']);
 });
