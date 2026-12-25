@@ -163,6 +163,8 @@ interface FakeOptions {
   result?: unknown;
   rawResult?: string;
   worktreeFiles?: Record<string, Uint8Array>;
+  uploadErrors?: (Error | undefined)[];
+  askWithImages?: (question: Parameters<NonNullable<SupervisorDeps['askWithImages']>>[0], h: { wbCalls: WbCall[] }) => Promise<string>;
   exit?: number;
   delayMs?: number | number[];
   echo?: string;
@@ -738,6 +740,8 @@ function makeHarness(options: FakeOptions): Harness {
   const artifactUploads: Harness['artifactUploads'] = [];
   const artifacts = (agent: string): ArtifactUploader => async (artifact) => {
     artifactUploads.push({ ...artifact, agent });
+    const refused = options.uploadErrors?.[artifactUploads.length - 1];
+    if (refused !== undefined) throw refused;
     return { id: `ART-${artifactUploads.length}` };
   };
   const fileProposal = async (input: RepoProposalInput): Promise<RepoProposalOutcome> => {
@@ -782,6 +786,7 @@ function makeHarness(options: FakeOptions): Harness {
     fileProposal,
     documentDigest: { add: async () => undefined },
     artifacts,
+    ...(options.askWithImages === undefined ? {} : { askWithImages: (question) => options.askWithImages?.(question, { wbCalls }) ?? Promise.reject(new Error('no answer')) }),
     guardedGit: makeFakeGit(guardedGitCalls, false, options.onGit, options.gitResult),
     guardedExec: recordingCoordExec(guardedExecCalls, options.killResult),
     prototypeGit: makeFakeGit(prototypeGitCalls, false, options.onGit, options.gitResult),
@@ -4140,6 +4145,24 @@ test('BULLPEN-163: Workbench refusing (403) a legacy review ticket ends the watc
   assert.equal(patches(h).length, 2, 'one refused write, then no retry');
   assert.deepEqual(notices.map((notice) => notice.kind), ['job_report']);
   assert.match(notices[0]?.text ?? '', /Workbench will not let Bullpen move it out of review/);
+  assert.deepEqual([notices[0]?.message, notices[0]?.ref, notices[0]?.tickets], ['pr.review_refused', `pr-review-refused:${runId}`, [{ id: TICKET_ID }]], 'BULLPEN-273: the ref that dedupes it');
+});
+
+test('BULLPEN-273: a refused-review notice that cannot be sent is recorded after the watch has ended, and shows no secret', async () => {
+  const secret = SECRETS['github-token'] ?? '';
+  const updateErrors: number[] = [];
+  const statusAtNotice: unknown[] = [];
+  const h = prHarness({ pullViews: [pullView(), pullView({ state: 'closed', merged: true, mergeCommitSha: 'a'.repeat(40) })], updateErrors, notify: async () => {
+    statusAtNotice.push(h.db.prepare('SELECT status FROM runs').get()?.['status']);
+    throw new Error(`telegram down ${secret}`);
+  } });
+  const runId = await dispatchAndWait(h);
+  h.ticketStates.set(TICKET_ID, { status: 'review', blocker: undefined });
+  updateErrors.push(403);
+  await h.sup.recheckPullRequests();
+  assert.deepEqual(statusAtNotice, ['review_refused']);
+  assert.deepEqual(h.events().filter((event) => event.kind === 'error').map((event) => event.payload['stage']), ['pr_check', 'pr_review_notice']);
+  assert.deepEqual(h.events().at(-1)?.payload, { runId, stage: 'pr_review_notice', message: 'telegram down [redacted]' });
 });
 
 test('PR mode: the coordinator prompt pushes only bullpen/<id>, opens a PR with auto-merge and never pushes main', async () => {
@@ -5071,6 +5094,56 @@ test('BULLPEN-182: a done result\'s before and after pictures are uploaded and s
     const done = patches(h).at(-1);
     assert.equal(done?.['status'], 'done', name);
     assert.match(JSON.stringify(done?.['result']), shown, name);
+  }
+});
+
+test('BULLPEN-273: a picture that will not upload is named without its secret, the others still show, and all of it comes before the ticket closes', async () => {
+  const secret = SECRETS['github-token'] ?? '';
+  const png = Buffer.from('\x89PNG\r\n\x1a\nbefore', 'latin1');
+  const jpeg = Buffer.from('\xff\xd8\xffafter', 'latin1');
+  const pictures = [{ path: 'a.png', caption: `Before ${secret}` }, { path: 'b.jpg', caption: 'After' }, { path: 'a.png', caption: 'Phone' }];
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: { ...DONE_RESULT, pictures }, worktreeFiles: { 'a.png': png, 'b.jpg': jpeg }, uploadErrors: [undefined, new Error(`HTTP 500 ${secret}`)] });
+  const runId = await dispatchAndWait(h);
+  assert.deepEqual(h.artifactUploads.map((upload) => [upload.filename, upload.mimeType, Buffer.from(upload.bytes), upload.sourceKey, upload.source]), [
+    [`${TICKET_ID}-1.png`, 'image/png', png], [`${TICKET_ID}-2.jpg`, 'image/jpeg', jpeg], [`${TICKET_ID}-3.png`, 'image/png', png],
+  ].map((upload, index) => [...upload, `bullpen-result/${runId}/${index}`, { external: false, source: 'bullpen-result', ticket: TICKET_ID }]));
+  const problem = '"After" could not be uploaded: HTTP 500 [redacted]';
+  assert.ok(String(patches(h).at(-1)?.['result']).includes(`\n\nPictures:\n\n![Before  redacted](artifact:ART-1)\n\n![Phone](artifact:ART-3)\n\nPictures that could not be shown:\n- ${problem}`));
+  const shown = h.events().filter((event) => ['result_pictures', 'done', 'run_end'].includes(event.kind));
+  assert.deepEqual(shown.map((event) => event.kind), ['result_pictures', 'done', 'run_end']);
+  assert.deepEqual(shown[0]?.payload, { runId, shown: 2, problems: [problem] });
+});
+
+test('BULLPEN-273: a design choice is asked once, after the ticket is blocked, with only the last result\'s pictures; a refused or failed ask is recorded without secrets', async () => {
+  const secret = SECRETS['github-token'] ?? '';
+  const png = Buffer.from('\x89PNG\r\n\x1a\none', 'latin1');
+  const jpeg = Buffer.from('\xff\xd8\xfftwo', 'latin1');
+  const choice = { question: 'Which header?', options: ['Tall', 'Short'], images: ['a.png', 'b.jpg'] };
+  const asked = { ticket: TICKET_ID, question: choice.question, options: choice.options, images: [png, jpeg] };
+  const blocked = { ...BLOCKED_RESULT, choice };
+  const retried = { fixtures: ['stream-overflow-ok.jsonl', 'stream-ok.jsonl'], ticketFields: { implementationModel: 'haiku' } };
+  const both = { 'a.png': png, 'b.jpg': jpeg };
+  const ok = async (): Promise<string> => `asked (ask 7) ${secret}`;
+  const done = { status: 'done', outcome: 'asked (ask 7) [redacted]' };
+  const cases: [string, FakeOptions, () => Promise<string>, unknown[], Record<string, unknown>[]][] = [
+    ['asked', { result: blocked, worktreeFiles: both }, ok, [asked], [done]],
+    ['send failed', { result: blocked, worktreeFiles: both }, async () => { throw new Error(`album refused ${secret}`); }, [asked], [{ status: 'failed', message: 'album refused [redacted]' }]],
+    ['picture missing', { result: blocked, worktreeFiles: { 'a.png': png } }, ok, [], [{ status: 'refused', message: '"b.jpg" could not be read' }]],
+    ['picture outside the worktree', { result: { ...blocked, choice: { ...choice, images: ['a.png', '../b.jpg'] } }, worktreeFiles: both }, ok, [], [{ status: 'refused', message: '"../b.jpg" is not a path inside the worktree' }]],
+    ['done result', { result: { ...DONE_RESULT, choice }, worktreeFiles: both }, ok, [], []],
+    ['retry finished the ticket', { ...retried, results: [{ ...HAIKU_BLOCKED, choice }, DONE_RESULT], worktreeFiles: both }, ok, [], []],
+    ['retry asked something else', { ...retried, results: [{ ...HAIKU_BLOCKED, choice: { ...choice, question: 'Old question?' } }, blocked], worktreeFiles: both }, ok, [asked], [done]],
+  ];
+  for (const [name, options, answer, questions, recorded] of cases) {
+    const seen: unknown[] = [];
+    const h = makeHarness({ fixture: 'stream-ok.jsonl', ...options, askWithImages: async (question, { wbCalls }) => {
+      assert.deepEqual(wbCalls.filter((call) => call.method === 'updateTicket').map((call) => (call.args[2] as Record<string, unknown>)['status']), ['blocked'], name);
+      seen.push({ ...question, images: question.images.map((image) => Buffer.from(image)) });
+      return answer();
+    } });
+    const runId = await dispatchAndWait(h);
+    assert.deepEqual(seen, questions, name);
+    assert.deepEqual(h.events().filter((event) => event.kind === 'choice_ask').map((event) => event.payload), recorded.map((payload) => ({ runId, ...payload })), name);
   }
 });
 
