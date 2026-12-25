@@ -926,7 +926,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       audit,
       shadow_judge: shadowJudge,
       triage,
-      boardroom_asks: createBoardroomAskRunner({ db, redactor, asks: approveAsks, notifier, now }),
+      boardroom_asks: createBoardroomAskRunner({ db, redactor, asks: approveAsks, notifier, now, ownerTelegramId: config.telegramOwnerId }),
       housekeeping: (job) => housekeeper.runJob(job.name),
       ...blogRunners,
     },
