@@ -134,7 +134,7 @@ import { buttonTapText, parseAskTap, recordAskTap } from './messaging/ask-button
 import { clearQueueOnce } from './messaging/decision-queue.js';
 import { SETTLED_QUEUE_TICKETS } from './messaging/queue-settled.js';
 import type { WorkbenchQuestionCheckClient } from './clients/workbench.js';
-import { createQuestionCheckedRunner, GATEKEEPER_AGENT } from './messaging/question-check.js';
+import { createQuestionCheckedRunner, GATEKEEPER_AGENT, GATEKEEPER_READER_AGENT } from './messaging/question-check.js';
 import { approveTapReply, createBoardroomAskRunner, loadApproveToken } from './messaging/boardroom-asks.js';
 import { runtimeDigestLine } from './runtime-parts.js';
 import { grantOverrideOnTap } from './usage/override-offers.js';
@@ -861,14 +861,15 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   const checkThenPost = createQuestionCheckedRunner({
     db,
     redactor,
+    now,
     query: meteredQuery(query, db, redactor, 'start_check', usageRows),
     cwd: config.dataDir,
     env: () => startupEnv,
     pacer,
     activeRuns: () => supervisor.activeRuns().length,
     client: questionCheckClient,
-    getTicket: (id) => workbenchFor(GATEKEEPER_AGENT).getTicket(id),
-    listComments: (id, limit) => workbenchFor(GATEKEEPER_AGENT).listComments(id, limit),
+    getTicket: (id) => workbenchFor(GATEKEEPER_READER_AGENT).getTicket(id),
+    listComments: (id, limit) => workbenchFor(GATEKEEPER_READER_AGENT).listComments(id, limit),
   }, createBoardroomAskRunner({ db, redactor, asks: approveAsks, notifier, now, ownerTelegramId: config.telegramOwnerId }));
   const shadowJudge = createShadowJudgeRunner({
     db,

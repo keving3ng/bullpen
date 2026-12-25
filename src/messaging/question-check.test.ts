@@ -26,6 +26,7 @@ function harness(reply: string, allow = true) {
   const deps: QuestionCheckDeps = {
     db: openDatabase(':memory:'),
     redactor: new Redactor(),
+    now: () => new Date(),
     query,
     cwd: '.',
     env: () => ({}),
@@ -47,11 +48,13 @@ test('BULLPEN-507: the model\'s confirm or decline is sent with its reason, and 
   }
 });
 
-test('BULLPEN-507: an unreadable answer sends nothing and is given up after three tries', async () => {
+test('BULLPEN-507: an unreadable answer sends nothing and is retried three times an hour at most', async () => {
   const { deps, decisions, prompts } = harness('{"decision":"approve","reason":"go"}');
   for (let run = 0; run < 5; run += 1) await checkQuestions(deps);
   assert.deepEqual(decisions, []);
   assert.equal(prompts.length, 3);
+  await checkQuestions({ ...deps, now: () => new Date(Date.now() + 2 * 60 * 60_000) });
+  assert.equal(prompts.length, 4);
 });
 
 test('BULLPEN-507: nothing is asked without the token or while usage is paused', async () => {
