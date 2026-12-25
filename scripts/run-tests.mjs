@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
 import { globSync } from 'node:fs';
+import { concurrencyArgs } from './test-concurrency.mjs';
 
 const TEST_TIMEOUT_MS = 30_000;
 const SILENCE_LIMIT_MS = 2 * TEST_TIMEOUT_MS;
@@ -39,6 +40,7 @@ const args = [
   '--test',
   '--test-reporter=spec',
   `--test-timeout=${TEST_TIMEOUT_MS}`,
+  ...concurrencyArgs(),
   ...runnable,
 ];
 const child = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'inherit'], detached: true });
