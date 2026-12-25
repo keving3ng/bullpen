@@ -33,6 +33,7 @@ export interface ReleaseJobOptions {
   autonomyAllowed: ReleaseJobDeps['autonomyAllowed'];
   notify: (notice: Notice) => Promise<unknown>;
   recordLiveRelease: ReleaseJobDeps['recordLiveRelease'];
+  onHoldLifted: () => void;
 }
 
 export async function releaseProjectActive(workbench: Pick<WorkbenchClient, 'listProjects'>, projects: readonly ProjectConfig[]): Promise<boolean> {
@@ -91,6 +92,7 @@ export function createReleaseJob(options: ReleaseJobOptions): ReleaseJob | undef
     tz: config.tz,
     projectName: project.name,
     supervisor: options.supervisor,
+    onHoldLifted: options.onHoldLifted,
     keg: createReleaseKeg(options),
     workbench: options.workbench,
     recordLiveRelease: options.recordLiveRelease,

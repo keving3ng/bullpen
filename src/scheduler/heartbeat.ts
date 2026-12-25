@@ -84,6 +84,7 @@ export interface HeartbeatRunners {
   heartbeat: JobRunner;
   overnightKickoff: JobRunner;
   afterRunEnd: (run: Pick<RunSummary, 'project'>) => Promise<void>;
+  catchUp: () => Promise<void>;
 }
 
 export interface StoredHeartbeat {
@@ -770,5 +771,12 @@ export function createHeartbeatRunners(deps: HeartbeatDeps): HeartbeatRunners {
     },
     overnightKickoff: () => runBeat({ alwaysWake: true, reason: 'overnight_kickoff' }),
     afterRunEnd: (run) => serial(() => heartbeatAfterRunEnd(deps, run)),
+    catchUp: async () => {
+      try {
+        await runBeat({});
+      } catch (error) {
+        logError(deps, 'heartbeat_catch_up', error);
+      }
+    },
   };
 }

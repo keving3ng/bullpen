@@ -52,6 +52,7 @@ import { getDirective, seedDirectiveZero } from './directives.js';
 import { buildHealer } from './healing/build.js';
 import type { Healer } from './healing/healer.js';
 import { cgroupMemoryUsage, diskUsage, httpReachable } from './healing/probes.js';
+import { errorMessage } from './errors.js';
 import { realFsOps } from './fs-ops.js';
 import { networkInterfaces } from 'node:os';
 import { probeGithubToken } from './clients/github-credential.js';
@@ -543,7 +544,14 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       void late.officePush?.();
       const heartbeat = late.heartbeat;
       if (heartbeat === undefined) return;
-      void heartbeat.afterRunEnd(run);
+      void (async () => {
+        try {
+          if (!abort.signal.aborted) await late.releaseJob?.runEnded();
+        } catch (error) {
+          appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage: 'release_run_end', message: errorMessage(error) } });
+        }
+        await heartbeat.afterRunEnd(run);
+      })();
     },
     onPushDeployDone: ({ project, ticket, commit }) => {
       const record = (kind: 'error' | 'health', payload: Record<string, unknown>): void => {
@@ -730,7 +738,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     db, redactor, config, supervisor, kegMinter, minterAgent: KEG_MINTER_AGENT,
     autonomyAllowed: async () => getDirective(db, DIRECTIVE_ZERO)?.active === true && (await releaseProjectActive(leonWorkbench, config.projects)),
     isTrustedAnchor: async (ticket) => refuseUntrustedSelfTicket(ticket, SELF_PROJECT, config.projects, config.selfTrustedCreators, await authCutover()) === undefined, readMinterToken, fetch: deps.fetch,
-    trustedGit: createGitRunner(), workbench: workbenchFor(RELEASE_AGENT), recordLiveRelease: createWorkbenchLiveRecorder({ baseUrl: config.workbenchUrl, agent: RELEASE_AGENT, fetch: deps.fetch, token: workbenchToken }), notify: (notice) => notifier.notify(notice),
+    trustedGit: createGitRunner(), workbench: workbenchFor(RELEASE_AGENT), onHoldLifted: () => void late.heartbeat?.catchUp(), recordLiveRelease: createWorkbenchLiveRecorder({ baseUrl: config.workbenchUrl, agent: RELEASE_AGENT, fetch: deps.fetch, token: workbenchToken }), notify: (notice) => notifier.notify(notice),
   });
   late.releaseJob = releaseJob;
   const heartbeat = createHeartbeatRunners({
@@ -1265,6 +1273,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       await requeueCodeLifecycleTickets({ db, redactor, projects: config.projects, isProtected: isProtectedProject, isHumanOnly: isHumanOnlyTicket, workbench: leonWorkbench, now: () => new Date() });
       scheduling.start();
       releaseJob?.resumeRequest();
+      releaseJob?.resumeFollow();
       scheduleFirstCanaryRotation({ db, redactor, writes: config.rotationWrites, signal: abort.signal, runJob: () => scheduler.runNow(ROTATION_JOB_NAME) });
       void reportInterruptedMessages();
       polling.start();

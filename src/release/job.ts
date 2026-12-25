@@ -192,6 +192,8 @@ export interface ReleaseJobDeps {
   dataDir: string;
   stopPollMs?: number;
   requestPollMs?: number;
+  followPollMs?: number;
+  onHoldLifted?: () => void;
   retryInFlight?: (releaseId: string) => boolean;
   notify?: (notice: Notice) => Promise<unknown>;
 }
@@ -347,16 +349,60 @@ export class ReleaseJob {
   private looking: Promise<void> | undefined;
   private lookGate: string | undefined;
   private requestWatch: Promise<void> | undefined;
+  private swapWatch: Promise<void> | undefined;
+  private closeRetryId: string | undefined;
   private urgentStop: UrgentStop | undefined;
 
   constructor(private readonly deps: ReleaseJobDeps) {}
 
   async tick(): Promise<void> {
     if (this.looking !== undefined) return this.looking;
+    const openedId = openRelease(this.deps.db)?.id;
     this.looking = this.look().finally(() => {
       this.looking = undefined;
+      this.afterLook(openedId);
     });
     return this.looking;
+  }
+
+  async runEnded(): Promise<void> {
+    if (this.abort.signal.aborted || this.deps.supervisor.activeRuns().length > 0) return;
+    await this.looking;
+    if (this.waiting !== undefined) await this.tick();
+  }
+
+  resumeFollow(): void {
+    this.watchSwap();
+  }
+
+  private afterLook(openedId: string | undefined): void {
+    if (this.abort.signal.aborted) return;
+    if (openedId !== undefined && openRelease(this.deps.db)?.id !== openedId) this.deps.onHoldLifted?.();
+    this.watchSwap();
+  }
+
+  private watchSwap(): void {
+    if (this.swapWatch !== undefined || !this.isSwapping()) return;
+    this.swapWatch = this.pollSwap()
+      .catch((error: unknown) => this.event('error', { stage: 'release_follow', message: errorMessage(error) }))
+      .finally(() => {
+        this.swapWatch = undefined;
+      });
+  }
+
+  private async pollSwap(): Promise<void> {
+    const pollMs = this.deps.followPollMs ?? REQUEST_POLL_MS;
+    while (!this.abort.signal.aborted && this.isSwapping()) {
+      await sleepUnlessAborted(pollMs, this.abort.signal);
+      if (this.abort.signal.aborted || !this.isSwapping()) return;
+      await this.tick();
+    }
+  }
+
+  private isSwapping(): boolean {
+    const open = openRelease(this.deps.db);
+    if (open?.state !== 'submitted' || this.awaitingKevin === open.id) return false;
+    return this.closeRetryId !== open.id && !this.swapHoldCapped(open);
   }
 
   async requestNow(request: ShipRequest = { kind: 'after_runs' }): Promise<void> {
@@ -422,6 +468,7 @@ export class ReleaseJob {
 
   async stop(): Promise<void> {
     this.abort.abort();
+    await this.swapWatch;
     await this.requestWatch;
     await this.busy;
   }
@@ -666,8 +713,15 @@ export class ReleaseJob {
       .catch((error: unknown) => this.event('error', { stage: 'release', message: errorMessage(error) }))
       .finally(() => {
         this.busy = undefined;
+        this.afterRelease();
       });
     this.waiting = undefined;
+  }
+
+  private afterRelease(): void {
+    if (this.abort.signal.aborted) return;
+    if (openRelease(this.deps.db) === undefined) this.deps.onHoldLifted?.();
+    else this.watchSwap();
   }
 
   private async prepareAndRun(head: string, base: string | undefined, auth: ClaudeAuth, kegRows: readonly KegSelfDeployRow[]): Promise<void> {
@@ -1267,12 +1321,14 @@ export class ReleaseJob {
     const triesLeft = row.closeAttempts + 1 < MAX_CLOSE_ATTEMPTS;
     if (outcome.failed.length > 0 && triesLeft) {
       countCloseAttempt(deps.db, row.id);
+      this.closeRetryId = row.id;
       this.event('error', { stage: 'release_close_retry', release: row.id, failed: outcome.failed });
       return;
     }
     const recorded = await recordLive(deps.recordLiveRelease, { projectId: deps.workbenchProject, releaseId, commit: row.head, shipped: row.commits });
     countCloseAttempt(deps.db, row.id);
     if (recorded.state === 'retry' && triesLeft) {
+      this.closeRetryId = row.id;
       this.event('error', { stage: 'release_close_retry', release: row.id, failed: outcome.failed, record: recorded });
       return;
     }

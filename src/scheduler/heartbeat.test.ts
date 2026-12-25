@@ -787,6 +787,16 @@ test('BULLPEN-417: a ready release gets its look before the beat starts a ticket
   assert.deepEqual(h.world.active, [], 'no ticket started ahead of the release');
 });
 
+test('BULLPEN-497: catching up after a release starts ready work without looking at the release', async () => {
+  const h = harness();
+  h.world.ready = { pour: [ticket('P-1', 'pour')] };
+  let looks = 0;
+  h.deps.release = { tick: async () => { looks += 1; } };
+  await createHeartbeatRunners(h.deps).catchUp();
+  assert.equal(looks, 0);
+  assert.equal(h.prompts.length, 1);
+});
+
 test('a failed wake is logged and the heartbeat event still written', async () => {
   const h = harness();
   h.world.ready = { pour: [ticket('P-1', 'pour')] };

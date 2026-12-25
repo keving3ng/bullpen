@@ -58,6 +58,7 @@ interface FakeTicket {
 }
 
 interface Setup {
+  followPollMs?: number;
   recordFailures?: number[];
   review?: { clean: boolean; reason?: string };
   retryInFlight?: (releaseId: string) => boolean;
@@ -131,6 +132,7 @@ function setup(options: Setup = {}) {
   const notices: Notice[] = [];
   const steps: string[] = [];
   const edits: string[] = [];
+  const lifted: string[] = [];
   const notifier = createNotifier({ db, redactor: new Redactor(), tz: 'America/Toronto', now: () => clock.now, send: async (text) => { if (options.telegramDown === true) throw new SendFailure('Telegram is down', true, 0); sent.push(text); return [sent.length]; }, edit: async (_id, text) => { edits.push(text); } });
   const tickets: Record<string, FakeTicket> = { ...(options.tickets ?? ALL_WAITING) };
   const runs: Array<Parameters<ReleaseJobDeps['run']>[0]> = [];
@@ -147,6 +149,8 @@ function setup(options: Setup = {}) {
   let accepted = options.accepted ?? true;
   let mintFailures = options.mintFailures ?? 0;
   const deps: ReleaseJobDeps = {
+    ...(options.followPollMs === undefined ? {} : { followPollMs: options.followPollMs }),
+    onHoldLifted: () => { lifted.push(clock.now.toISOString()); },
     db, redactor: new Redactor(), now: () => clock.now, kegUrl: 'https://keg.test', tz: 'America/Toronto', projectName: 'bullpen', dataDir: '/data', stopPollMs: 5, requestPollMs: 5,
     ...(options.retryInFlight === undefined ? {} : { retryInFlight: options.retryInFlight }),
     supervisor: {
@@ -271,7 +275,7 @@ function setup(options: Setup = {}) {
     }
   };
   const stages = (): unknown[] => listEvents(db, 0, 500).map((event) => event.payload['stage']);
-  return { db, deps, job, clock, runs, candidates, joins, updates, records, filed, pacerAsks, minted, revoked, sent, notices, steps, edits, beats, stages, setAccepted: (value: boolean) => { accepted = value; } };
+  return { db, deps, job, clock, runs, candidates, joins, updates, records, filed, pacerAsks, minted, revoked, sent, notices, steps, edits, lifted, beats, stages, setAccepted: (value: boolean) => { accepted = value; } };
 }
 
 
@@ -1707,4 +1711,45 @@ test('BULLPEN-201: changes not live for over 2 hours are reported once', async (
   h.clock.now = new Date(START.getTime() + AFTER_STUCK_MS);
   await h.beats(2);
   assert.equal(h.notices.filter((notice) => notice.message === 'release.stuck').length, 1);
+});
+
+test('BULLPEN-497: the last run ending starts a waiting release, without another heartbeat', async () => {
+  const activeRuns = [run('BULLPEN-1', 'sample'), run('BULLPEN-2', 'sample')];
+  const h = setup({ activeRuns });
+  await h.beats(1);
+  activeRuns.shift();
+  await h.job.runEnded();
+  await h.job.whenIdle();
+  assert.equal(h.runs.length, 0, 'still waits while a run is active');
+  activeRuns.shift();
+  await h.job.runEnded();
+  await h.job.whenIdle();
+  assert.equal(h.runs.length, 1);
+});
+
+test('BULLPEN-497: a restart follows an accepted release to live and lifts the hold, without another heartbeat', async () => {
+  const options: Setup = { followPollMs: 2, status: { state: 'building' } };
+  const h = submittedRelease(options);
+  h.job.resumeFollow();
+  assert.equal(h.lifted.length, 0);
+  options.status = { state: 'succeeded', commit_sha: HEAD, workbench_task_id: 'BULLPEN-94' };
+  await until(() => openRowState(h) === 'succeeded', 'the release is followed to live');
+  await until(() => h.lifted.length === 1, 'the hold is reported lifted');
+  await h.job.stop();
+});
+
+test('BULLPEN-497: a close being retried is left to the heartbeat, not spent by the quick follow', async () => {
+  const h = submittedRelease({ followPollMs: 2, recordFailures: [503, 503, 503, 503, 503], status: { commit_sha: HEAD, workbench_task_id: 'BULLPEN-94' } });
+  await h.job.tick();
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(h.records.length, 1);
+  assert.equal(openRowState(h), 'submitted');
+  await h.job.stop();
+});
+
+test('BULLPEN-497: a run ending with no release waiting starts none, so merged work still batches', async () => {
+  const h = setup();
+  await h.job.runEnded();
+  await h.job.whenIdle();
+  assert.equal(h.runs.length, 0);
 });

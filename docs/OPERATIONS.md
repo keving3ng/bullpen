@@ -539,7 +539,7 @@ It never calls Workbench.
 ### Release job (BULLPEN-163)
 
 Bullpen ships what is merged to main without waiting for the ticket that merged it (`src/release/`). After each
-heartbeat the release job compares main's HEAD (`git ls-remote` with the project token) with the commit of Keg's
+heartbeat, and when the last run ends while a release waits for runs (BULLPEN-497), the release job compares main's HEAD (`git ls-remote` with the project token) with the commit of Keg's
 newest bullpen release (`GET /api/services/bullpen/releases`, minter token; else the newest succeeded self-deploy).
 When they differ (or Keg records none) it:
 1. skips while: autonomy is paused (directive #0 revoked with `/revoke 0`, or the bullpen Workbench project paused
@@ -572,7 +572,9 @@ When they differ (or Keg records none) it:
    anchor, `BULLPEN_SELF_DEPLOY_ALSO` = the other tickets, `BULLPEN_TICKET_TITLE` = `Ship BULLPEN-a/b/c`, and the
    reviewer credential from step 1. Autonomy and the active runs are re-checked every 30 s while it runs; once
    paused, or once a run started, the child is aborted and the release abandoned (tried again on a later beat). The credential is revoked when the child exits;
-5. follows Keg on later beats (the deploy restarts Bullpen; the release's state is in SQLite): `pending_approval`
+5. follows Keg every minute for up to an hour after Keg accepts it, then on heartbeats (the deploy restarts Bullpen;
+   the release's state is in SQLite). A close that is being retried stays on heartbeats. Once the release ends, ready
+   work starts without waiting for a heartbeat (BULLPEN-497). On each look: `pending_approval`
    sends Kevin one `approval_request` (ref `selfdeploy:<id>`) listing the tickets; `succeeded` with a passed watch and
    a `release_id` marks each shipped trusted ticket blocked with cause `dependency`, owner `agent` and action `ships
    with next self-deploy` `done` with a `## Proof` result (Keg release, self-deploy id, commit, health watch) and
