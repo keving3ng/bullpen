@@ -753,3 +753,47 @@ export function createWorkbenchQuestionClient(opts: WorkbenchClientOptions): Wor
     },
   };
 }
+
+export interface UncheckedQuestion {
+  id: string;
+  ticketId: string;
+  kind: string;
+  what: string;
+  why: string;
+  recommendation: string;
+  options: string[];
+}
+
+export type QuestionDecision = 'confirm' | 'decline';
+
+export interface WorkbenchQuestionCheckClient {
+  listUnchecked(): Promise<UncheckedQuestion[]>;
+  decide(id: string, decision: QuestionDecision, reason: string): Promise<void>;
+}
+
+function uncheckedOfRecord(record: unknown): UncheckedQuestion | undefined {
+  if (!isRecord(record) || typeof record['id'] !== 'string' || typeof record['task_id'] !== 'string') return undefined;
+  const listed = Array.isArray(record['options']) ? record['options'] : [];
+  return {
+    id: record['id'],
+    ticketId: record['task_id'],
+    kind: String(record['kind'] ?? ''),
+    what: String(record['what'] ?? ''),
+    why: String(record['why'] ?? ''),
+    recommendation: String(record['recommendation'] ?? ''),
+    options: listed.map((option) => String(isRecord(option) ? option['label'] : option)),
+  };
+}
+
+export function createWorkbenchQuestionCheckClient(opts: WorkbenchClientOptions): WorkbenchQuestionCheckClient {
+  return {
+    async listUnchecked() {
+      const payload = await workbenchRequest(opts, 'GET', '/api/boardroom/questions/pending');
+      const items = isRecord(payload) && Array.isArray(payload['items']) ? payload['items'] : [];
+      return items.map(uncheckedOfRecord).filter((question): question is UncheckedQuestion => question !== undefined);
+    },
+    async decide(id, decision, reason) {
+      await workbenchRequest(opts, 'POST', `/api/boardroom/questions/${encodeURIComponent(id)}/confirm`, { version: 1, decision, reason });
+    },
+  };
+}

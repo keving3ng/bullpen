@@ -31,7 +31,7 @@ import { createKegClient, createKegMinterClient, createKegRequester } from './cl
 import { createKegTicketStartsClient } from './clients/keg-ticket-starts.js';
 import { createGitHubPullOpener, createGitHubPullReader, githubDeploymentProblem, githubUiSmokeProof, repoSlugOf } from './clients/github-pulls.js';
 import { recordingOwnVersions } from './store/ticket-versions.js';
-import { createWorkbenchAskClient, createWorkbenchQuestionClient, createWorkbenchAuditWriter, createWorkbenchDocumentUpdater, createWorkbenchLiveRecorder, createWorkbenchOkrPoster, createWorkbenchAuthInfoReader, createWorkbenchClient, createWorkbenchHistoryReader, createWorkbenchRunReporter, createWorkbenchUsageRowPoster, WorkbenchError } from './clients/workbench.js';
+import { createWorkbenchAskClient, createWorkbenchQuestionCheckClient, createWorkbenchQuestionClient, createWorkbenchAuditWriter, createWorkbenchDocumentUpdater, createWorkbenchLiveRecorder, createWorkbenchOkrPoster, createWorkbenchAuthInfoReader, createWorkbenchClient, createWorkbenchHistoryReader, createWorkbenchRunReporter, createWorkbenchUsageRowPoster, WorkbenchError } from './clients/workbench.js';
 import { createAuthCutoverSource, sqliteAuthCutoverStore } from './creator-auth.js';
 import { loadWorkbenchToken } from './workbench-token.js';
 import { HistorySource } from './history/source.js';
@@ -133,6 +133,8 @@ import { perTurnTotals } from './usage/turn-cost.js';
 import { buttonTapText, parseAskTap, recordAskTap } from './messaging/ask-buttons.js';
 import { clearQueueOnce } from './messaging/decision-queue.js';
 import { SETTLED_QUEUE_TICKETS } from './messaging/queue-settled.js';
+import type { WorkbenchQuestionCheckClient } from './clients/workbench.js';
+import { createQuestionCheckedRunner, GATEKEEPER_AGENT } from './messaging/question-check.js';
 import { approveTapReply, createBoardroomAskRunner, loadApproveToken } from './messaging/boardroom-asks.js';
 import { runtimeDigestLine } from './runtime-parts.js';
 import { grantOverrideOnTap } from './usage/override-offers.js';
@@ -852,6 +854,22 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       now,
     }, scope, usage),
   });
+  const questionCheckClient = async (): Promise<WorkbenchQuestionCheckClient | undefined> => {
+    const token = await getSecret('workbench-question-token').catch(() => '');
+    return token === '' ? undefined : createWorkbenchQuestionCheckClient({ baseUrl: config.workbenchUrl, agent: GATEKEEPER_AGENT, fetch: deps.fetch, token });
+  };
+  const checkThenPost = createQuestionCheckedRunner({
+    db,
+    redactor,
+    query: meteredQuery(query, db, redactor, 'start_check', usageRows),
+    cwd: config.dataDir,
+    env: () => startupEnv,
+    pacer,
+    activeRuns: () => supervisor.activeRuns().length,
+    client: questionCheckClient,
+    getTicket: (id) => workbenchFor(GATEKEEPER_AGENT).getTicket(id),
+    listComments: (id, limit) => workbenchFor(GATEKEEPER_AGENT).listComments(id, limit),
+  }, createBoardroomAskRunner({ db, redactor, asks: approveAsks, notifier, now, ownerTelegramId: config.telegramOwnerId }));
   const shadowJudge = createShadowJudgeRunner({
     db,
     pacer,
@@ -940,7 +958,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       audit,
       shadow_judge: shadowJudge,
       triage,
-      boardroom_asks: createBoardroomAskRunner({ db, redactor, asks: approveAsks, notifier, now, ownerTelegramId: config.telegramOwnerId }),
+      boardroom_asks: checkThenPost,
       housekeeping: (job) => housekeeper.runJob(job.name),
       ...blogRunners,
     },
