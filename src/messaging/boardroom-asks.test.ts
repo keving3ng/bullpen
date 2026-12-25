@@ -37,9 +37,10 @@ test('BULLPEN-220: each open Ask is posted once per version, and a new version i
     editByRef: async () => [],
   };
   const redactor = new Redactor();
-  await postOpenAsks({ db, redactor, asks: fakeAsks([ASK]).client, notifier });
-  await postOpenAsks({ db, redactor, asks: fakeAsks([ASK]).client, notifier });
-  await postOpenAsks({ db, redactor, asks: fakeAsks([{ ...ASK, version: 3 }]).client, notifier });
+  const now = (): Date => new Date('2026-12-22T15:00:00Z');
+  await postOpenAsks({ db, redactor, asks: fakeAsks([ASK]).client, notifier, now });
+  await postOpenAsks({ db, redactor, asks: fakeAsks([ASK]).client, notifier, now });
+  await postOpenAsks({ db, redactor, asks: fakeAsks([{ ...ASK, version: 3 }]).client, notifier, now });
   assert.deepEqual(posted.map((notice) => notice.buttons?.[0]?.data), ['bra:BR-A91F515D:2', 'bra:BR-A91F515D:3']);
 });
 
@@ -74,11 +75,13 @@ function telegramChat(refuseFirstEdit: boolean) {
   const shown = new Map<number, { text: string; buttons: string[] }>();
   let nextId = 100;
   let refuseEdit = refuseFirstEdit;
+  const now = (): Date => new Date('2026-12-22T15:00:00Z');
   const notifier = createNotifier({
     db,
     redactor,
     tz: 'America/Toronto',
-    now: () => new Date('2026-12-22T15:00:00Z'),
+    now,
+    topicReady: async () => true,
     send: async (text, opts) => {
       nextId += 1;
       shown.set(nextId, { text, buttons: (opts.buttons ?? []).map((button) => button.data) });
@@ -92,7 +95,7 @@ function telegramChat(refuseFirstEdit: boolean) {
       shown.set(messageId, { text, buttons: (opts.buttons ?? []).map((button) => button.data) });
     },
   });
-  const post = (ask: OpenBoardroomAsk): Promise<void> => postOpenAsks({ db, redactor, asks: fakeAsks([ask]).client, notifier });
+  const post = (ask: OpenBoardroomAsk): Promise<void> => postOpenAsks({ db, redactor, asks: fakeAsks([ask]).client, notifier, now });
   return { shown, post };
 }
 

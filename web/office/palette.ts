@@ -2,7 +2,7 @@
 
 /** Body colours for project figures and pods (the mockup's blue, violet and green first). */
 export const PROJECT_PALETTE: readonly number[] = [0x5aa9e8, 0xa98ae8, 0x5ae8a4, 0xe8875a, 0xe85a8f, 0x5ae0e8, 0xc7e85a, 0x8a9be8];
-/** Leon, the chief of staff, wears gold. */
+/** Leon, the dispatcher, wears gold. */
 export const LEON_COLOR = 0xe8c15a;
 /** Tess, the triage agent, wears silver. */
 export const TESS_COLOR = 0xb8c2d4;

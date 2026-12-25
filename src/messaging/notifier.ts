@@ -62,6 +62,11 @@ export interface Notice {
    */
   topic?: string;
   /**
+   * BULLPEN-221: only ever goes to `topic`, never to Kevin's private chat. With no such topic nothing is sent (result
+   * `no_topic`); a failed send throws and is not queued. The caller tries again later.
+   */
+  topicOnly?: boolean;
+  /**
    * BULLPEN-193: the ref of Kevin's open question this one asks again (same ticket and topic). When that message can
    * still be edited, it is updated in place with this text and these buttons (result `updated`); otherwise sent as usual.
    */
@@ -83,6 +88,9 @@ export interface Notice {
 /** BULLPEN-122: the group's General topic, for replies to what Kevin wrote there. */
 export const GENERAL_TOPIC = '#general';
 
+/** BULLPEN-221: the group's topic for Boardroom Asks. The "#" keeps it apart from a project named boardroom. */
+export const BOARDROOM_TOPIC = '#boardroom';
+
 /**
  * BULLPEN-100: what `editByRef` did with one message: `edited`; left alone because Kevin answered it (`answered`) or it is
  * past Telegram's 48 h edit window (`too_old`); or the edit `failed` (logged; never retried).
@@ -90,8 +98,9 @@ export const GENERAL_TOPIC = '#general';
 export type EditResult = 'edited' | 'answered' | 'too_old' | 'failed';
 
 /** `queued`: Telegram kept failing after its retries; the notice is kept and resent once Telegram recovers (BULLPEN-55). */
+/** `no_topic`: a `topicOnly` notice whose topic is not available; nothing was sent (BULLPEN-221). */
 /** `updated`: the open question named by `replacesRef` was edited in place; nothing new was sent (BULLPEN-193). */
-export type NotifyResult = 'sent' | 'deduped' | 'held' | 'queued' | 'waiting' | 'updated' | 'logged';
+export type NotifyResult = 'sent' | 'deduped' | 'held' | 'queued' | 'waiting' | 'updated' | 'logged' | 'no_topic';
 
 export interface SendOptions {
   /** Telegram `disable_notification`. */
@@ -374,8 +383,13 @@ async function notifyNow(deps: NotifierDeps, sent: Notice): Promise<NotifyResult
   }
   const topic = await resolvedTopic(deps, original.topic);
   if (topic !== undefined) pending.topic = topic;
+  else if (original.topicOnly === true) {
+    logNotice(deps, notice, 'no_topic', silent);
+    return 'no_topic';
+  }
   // A notice whose stored text differs from the sent text (a secret link) can never be resent, so it is never queued.
-  const queueable = original.storedText === undefined;
+  // Nor is a topic-only one: a resend falls back to Kevin's private chat.
+  const queueable = original.storedText === undefined && original.topicOnly !== true;
   // Order is kept: while older notices wait for Telegram, a new one waits behind them. An emergency is not held behind them.
   if (queueable && !emergency && pendingCount(deps) > 0) {
     await resendPendingNow(deps);
@@ -385,7 +399,7 @@ async function notifyNow(deps: NotifierDeps, sent: Notice): Promise<NotifyResult
   }
   let messageIds: readonly number[] | void;
   try {
-    messageIds = await sendOrFallBack(deps, text, pending, silent);
+    messageIds = await sendOrFallBack(deps, text, pending, silent, { topicOnly: original.topicOnly === true });
   } catch (cause) {
     // A permanent failure throws before anything is recorded, so a retry is not treated as a duplicate.
     if (!queueable || !isSendFailure(cause) || !cause.retryable || pendingCount(deps) >= MAX_PENDING_NOTICES) throw cause;
@@ -482,14 +496,16 @@ function queueHost(deps: NotifierDeps): QueueHost {
 
 /**
  * BULLPEN-122: a send to a topic that is gone (Kevin deleted or closed it) forgets the topic and goes to Kevin's
- * private chat instead, so the notice is not lost. `pending.topic` is cleared to say where it went.
+ * private chat instead, so the notice is not lost. `pending.topic` is cleared to say where it went. BULLPEN-221: with
+ * `topicOnly` it throws instead (the topic is still forgotten, so the next try creates a new one).
  */
-async function sendOrFallBack(deps: NotifierDeps, text: string, pending: PendingSend, silent: boolean, noRetry = false): Promise<readonly number[] | void> {
+async function sendOrFallBack(deps: NotifierDeps, text: string, pending: PendingSend, silent: boolean, how: { noRetry?: boolean; topicOnly?: boolean } = {}): Promise<readonly number[] | void> {
+  const noRetry = how.noRetry === true;
   try {
     return await deps.send(text, sendOptionsFor(pending, silent, noRetry));
   } catch (cause) {
     const topic = pending.topic;
-    if (topic === undefined || deps.topicGone?.(topic, cause) !== true) throw cause;
+    if (topic === undefined || deps.topicGone?.(topic, cause) !== true || how.topicOnly === true) throw cause;
     delete pending.topic;
     appendEvent(deps.db, deps.redactor, { actor: NOTIFIER_ACTOR, kind: 'warn', payload: { stage: 'notice_topic_gone', topic } });
     return deps.send(text, sendOptionsFor({ ...pending, deliveredChunks: 0 }, silent, noRetry));
@@ -549,7 +565,7 @@ type SendAttempt = { ok: true; messageIds: readonly number[] | void } | { ok: fa
 
 async function trySend(deps: NotifierDeps, text: string, pending: PendingSend, silent: boolean): Promise<SendAttempt> {
   try {
-    return { ok: true, messageIds: await sendOrFallBack(deps, text, pending, silent, true) };
+    return { ok: true, messageIds: await sendOrFallBack(deps, text, pending, silent, { noRetry: true }) };
   } catch (cause) {
     return { ok: false, cause };
   }

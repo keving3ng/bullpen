@@ -22,7 +22,7 @@ const MOTION_TEXT: Readonly<Record<Motion, string>> = {
 };
 
 function agentName(agent: OfficeAgent): string {
-  if (agent.role === 'leon') return 'Leon (chief of staff)';
+  if (agent.role === 'leon') return 'Leon (dispatch)';
   if (agent.role === 'tess') return 'Tess (triage)';
   if (agent.role === 'coordinator') return `${agent.project} coordinator, ${agent.ticket}`;
   return `${agent.project} subagent`;

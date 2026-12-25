@@ -29,7 +29,7 @@ const MACHINE_LIGHT_COLOR = 0xe85a5a;
 const PHONE_COLOR = 0x111111;
 const BOARD_FRAME_COLOR = 0x2a3142;
 const LABEL_TESS = 'Tess · triage';
-const LABEL_LEON = 'Leon · Chief of Staff';
+const LABEL_LEON = 'Leon · Dispatch';
 
 const FLOOR_THICKNESS = 0.3;
 const WALL_THICKNESS = 0.25;

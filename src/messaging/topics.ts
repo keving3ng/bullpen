@@ -12,7 +12,7 @@ import { isTopicGone } from '../telegram.js';
 import type { GroupPlace, OwnerButtonTap, OwnerMessage, TelegramTarget } from '../telegram.js';
 import { askButtons, buttonTapText, parseAskTap, recordAskTap } from './ask-buttons.js';
 import { isNoneOfTheseTap } from './image-ask.js';
-import { askOfTopicMessage, GENERAL_TOPIC } from './notifier.js';
+import { askOfTopicMessage, BOARDROOM_TOPIC, GENERAL_TOPIC } from './notifier.js';
 import type { Notice, NotifyResult } from './notifier.js';
 
 /**
@@ -26,11 +26,16 @@ import type { Notice, NotifyResult } from './notifier.js';
  * - In a project topic, Kevin's reply to a question Bullpen asked there answers it; for any other message the message
  *   router (BULLPEN-179) answers, gives the status, files a ticket in that project (capture.ts) or asks first. In
  *   General he talks to Leon as in his chat.
+ * - BULLPEN-221: Boardroom Asks go to the Boardroom topic and are approved only by Kevin's tap there. It is created on
+ *   first use or bound by his /boardroom typed in a topic; text written in it approves nothing.
  */
 
 const ACTOR = 'bullpen';
 const USE_GROUP_COMMAND = /^\/usegroup(?:@\w+)?$/i;
 const TOPIC_COMMAND = /^\/topic(?:@\w+)?\s+(\S+)$/i;
+const BOARDROOM_COMMAND = /^\/boardroom(?:@\w+)?$/i;
+const BOARDROOM_TOPIC_NAME = 'Boardroom';
+const BOARDROOM_TEXT_REPLY = 'Nothing was approved: in this topic only the Approve button counts. To reject an Ask, use the Boardroom page. For anything else, write to me in General or in a project topic.';
 /** Telegram's limit on a topic name. */
 const MAX_TOPIC_NAME = 128;
 
@@ -61,6 +66,12 @@ function setTopic(db: DatabaseSync, project: string, threadId: number, now: Date
   db.prepare('INSERT INTO telegram_topics (project, thread_id, set_at) VALUES (?, ?, ?)').run(project, threadId, now.toISOString());
 }
 
+/** What a topic event is about: its project, or for the Boardroom topic (no project) a payload field. */
+function logTopic(deps: Pick<TopicDeps, 'db' | 'redactor'>, actor: string, topic: string, payload: Record<string, unknown>): void {
+  const about = topic === BOARDROOM_TOPIC ? { payload: { ...payload, topic } } : { project: topic, payload };
+  appendEvent(deps.db, deps.redactor, { actor, kind: 'telegram_topic', ...about });
+}
+
 /** Where a send for `topic` goes: the group topic when it exists, else undefined (Kevin's private chat). */
 export function topicTarget(db: DatabaseSync, topic: string | undefined): TelegramTarget | undefined {
   const chatId = groupChatId(db);
@@ -80,8 +91,8 @@ export interface TopicDeps {
 }
 
 /**
- * The notifier's topicReady: true when a notice for `topic` can go to the group, creating a managed project's topic on
- * first use. False with no group, or for a name that is no managed project.
+ * The notifier's topicReady: true when a notice for `topic` can go to the group, creating a managed project's topic (or
+ * the Boardroom topic) on first use. False with no group, or for a name that is no managed project.
  */
 export async function ensureTopic(deps: TopicDeps, topic: string): Promise<boolean> {
   // Two notices for a new project at once share one createForumTopic call.
@@ -98,10 +109,11 @@ async function ensureTopicNow(deps: TopicDeps, topic: string): Promise<boolean> 
   const chatId = groupChatId(deps.db);
   if (chatId === undefined) return false;
   if (topic === GENERAL_TOPIC || topicThread(deps.db, topic) !== undefined) return true;
-  if (!deps.projects().some((project) => project.name === topic)) return false;
-  const threadId = await deps.createTopic(chatId, topic.slice(0, MAX_TOPIC_NAME));
+  const boardroom = topic === BOARDROOM_TOPIC;
+  if (!boardroom && !deps.projects().some((project) => project.name === topic)) return false;
+  const threadId = await deps.createTopic(chatId, boardroom ? BOARDROOM_TOPIC_NAME : topic.slice(0, MAX_TOPIC_NAME));
   setTopic(deps.db, topic, threadId, deps.now());
-  appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: 'telegram_topic', project: topic, payload: { threadId, how: 'created' } });
+  logTopic(deps, ACTOR, topic, { threadId, how: 'created' });
   return true;
 }
 
@@ -112,7 +124,7 @@ async function ensureTopicNow(deps: TopicDeps, topic: string): Promise<boolean> 
 export function forgetGoneTopic(deps: Pick<TopicDeps, 'db' | 'redactor'>, topic: string, error: unknown): boolean {
   if (!isTopicGone(error)) return false;
   deps.db.prepare('DELETE FROM telegram_topics WHERE project = ?').run(topic);
-  appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: 'telegram_topic', project: topic, payload: { how: 'gone' } });
+  logTopic(deps, ACTOR, topic, { how: 'gone' });
   return true;
 }
 
@@ -136,7 +148,7 @@ export async function sendToTopic(deps: TopicDeps, topic: string, send: (target:
   }
 }
 
-/** The project whose topic this group place is in; undefined in General, an unbound topic or another chat. */
+/** The project whose topic this group place is in (BOARDROOM_TOPIC in that topic); undefined in General, an unbound topic or another chat. */
 export function projectOfPlace(db: DatabaseSync, place: GroupPlace): string | undefined {
   if (place.chatId !== groupChatId(db) || place.threadId === undefined) return undefined;
   return projectOfThread(db, place.threadId);
@@ -190,11 +202,18 @@ export function createGroupRouter(deps: GroupRouterDeps): (message: OwnerMessage
       if (place.threadId === undefined) return say('Type /topic <project> inside the topic you want for that project.', GENERAL_TOPIC);
       if (project === undefined) return say(`I don't manage a project called ${(bind[1] ?? '').slice(0, 40)}.`, GENERAL_TOPIC);
       setTopic(deps.db, project.name, place.threadId, deps.now());
-      appendEvent(deps.db, deps.redactor, { actor: 'kevin', kind: 'telegram_topic', project: project.name, payload: { threadId: place.threadId, how: 'bound' } });
+      logTopic(deps, 'kevin', project.name, { threadId: place.threadId, how: 'bound' });
       return say(`This topic is now ${project.name}'s.`, project.name);
+    }
+    if (BOARDROOM_COMMAND.test(text) && message.forwarded !== true) {
+      if (place.threadId === undefined) return say('Type /boardroom inside the topic you want for approvals.', GENERAL_TOPIC);
+      setTopic(deps.db, BOARDROOM_TOPIC, place.threadId, deps.now());
+      logTopic(deps, 'kevin', BOARDROOM_TOPIC, { threadId: place.threadId, how: 'bound' });
+      return say('Boardroom Asks now come to this topic.', BOARDROOM_TOPIC);
     }
     const project = projectOfPlace(deps.db, place);
     if (project === undefined) return deps.route(message);
+    if (project === BOARDROOM_TOPIC) return say(BOARDROOM_TEXT_REPLY, BOARDROOM_TOPIC);
     const askEventId = place.replyTo === undefined || message.forwarded === true ? undefined : askOfTopicMessage(deps.db, project, place.replyTo);
     if (askEventId !== undefined) return answerInTopic(deps, message, askEventId, project);
     if (deps.fileInProject === undefined) return deps.route(message);
@@ -285,6 +304,8 @@ export interface GroupTapDeps {
   ticketAnswers: (reply: KevinReply, origin: TurnOrigin) => Promise<string | undefined>;
   /** A capture button (capture.ts): handled there, returns true. False for any other button. */
   captureTap: (data: string) => Promise<boolean>;
+  /** BULLPEN-221: an Approve button on a Boardroom Ask (approveTapReply): the reply, or undefined for any other button. */
+  approveTap?: (data: string) => Promise<string | undefined>;
 }
 
 /**
@@ -296,6 +317,11 @@ export function createGroupTapHandler(deps: GroupTapDeps): (tap: OwnerButtonTap,
   return async (tap, place) => {
     if (!inAdoptedGroup(deps.db, place)) return;
     const topic = projectOfPlace(deps.db, place) ?? GENERAL_TOPIC;
+    const approved = await deps.approveTap?.(tap.data);
+    if (approved !== undefined) {
+      await deps.notify({ kind: 'command_reply', text: approved, topic });
+      return;
+    }
     if (await deps.captureTap(tap.data)) return;
     const askTap = parseAskTap(tap.data);
     if (askTap === undefined) {

@@ -2047,7 +2047,7 @@ picture (marked external) in Workbench.
 
 One Telegram supergroup with forum topics: one topic per project plus General, and Leon as the only bot. Questions and
 notices about one project go to that project's topic; anything about several projects or the whole system (cause-based
-exceptions, briefs, approvals, self-deploy notices) stays in Kevin's private chat. Without a group everything stays in
+exceptions, briefs, Bullpen's own approvals such as rules, blog drafts and clean-ups, self-deploy notices) stays in Kevin's private chat. Without a group everything stays in
 the private chat, as before.
 
 **Setting it up (Kevin, about 2 minutes).** Create a group, turn on Topics, add Leon and make him an admin with
@@ -2062,6 +2062,14 @@ re-binds a project. **Adding a project** needs nothing more: its topic appears w
 bind one by hand with `/topic`. If a topic cannot be created (Leon lacks "Manage topics") or Kevin deleted or closed it,
 that message goes to the private chat instead; a deleted or closed topic is forgotten and the next message for the
 project creates a new one.
+
+**Boardroom topic (BULLPEN-221).** Open Boardroom Asks are posted only in the group's "Boardroom" topic, by the same bot,
+each with an Approve button. The topic is created with the first Ask; to use an existing one, type `/boardroom` inside
+it. Only Kevin's own tap approves (the owner gate drops everyone else's), and text written in the topic approves
+nothing. Rejecting stays on the Workbench Boardroom page. Asks never fall back to the private chat: with no group, or
+when the topic cannot be created, they wait and are tried again every 5 minutes, and Kevin is told in his private chat
+at most once a day. A deleted or closed topic is created again on the next try. Asks posted in the private chat before
+this change keep a working button there.
 
 **What goes where.**
 - Leon's `ask_kevin` about a ticket, and `notify_kevin` about tickets of one project, go to that project's topic.

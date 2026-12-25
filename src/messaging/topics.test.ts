@@ -7,8 +7,10 @@ import { createTicketAnswerHandler, openTicketAsks } from '../leon/ticket-decisi
 import { openDatabase } from '../store/db.js';
 import { Redactor } from '../store/redact.js';
 import type { OwnerMessage } from '../telegram.js';
+import type { OpenBoardroomAsk } from '../clients/workbench.js';
+import { approveTapReply, postOpenAsks } from './boardroom-asks.js';
 import { askWithImages } from './image-ask.js';
-import { createNotifier } from './notifier.js';
+import { BOARDROOM_TOPIC, createNotifier } from './notifier.js';
 import type { Notice, NotifyResult, SendOptions } from './notifier.js';
 import type { RouteDecision, RouteInput } from '../message-router.js';
 import { createGroupRouter, createGroupTapHandler, createTopicRouting, ensureTopic, forgetGoneTopic, sendToTopic, topicTarget } from './topics.js';
@@ -23,15 +25,19 @@ const PROJECTS = [
   { name: 'bullpen', kind: 'code', workbenchProject: 'bullpen', repo: 'https://example.invalid/b.git', testCommand: ['npm', 'test'], deploy: { kind: 'none' }, healthUrl: 'https://example.invalid/' },
 ] as ProjectConfig[];
 
+const ASK: OpenBoardroomAsk = { id: 'BR-A91F515D', version: 2, what: 'Raise the trial price', why: 'Flat conversion', defaultAction: 'keep it', deadline: 0 };
+const APPROVE = 'bra:BR-A91F515D:2';
+
 function ticket(id: string, projectId: string, status: string): WorkbenchTicket {
   return { id, projectId, title: 'Header design', description: 'd', acceptance: 'Show Kevin screenshots.', status, version: 3, labels: [], priority: 2, createdBy: 'human' };
 }
 
 /** One project group, adopted by Kevin's /usegroup, with Bullpen's notifier, ticket answers and capture wired as in app.ts. */
-async function setup(captureOn = true, failures: { createTopic?: boolean; topicGoneOnce?: boolean; nextSendFails?: boolean } = {}) {
+async function setup(captureOn = true, failures: { createTopic?: boolean; topicGoneOnce?: boolean; nextSendFails?: boolean; telegramDown?: boolean; noGroup?: boolean } = {}) {
   const db = openDatabase(':memory:');
   const redactor = new Redactor();
-  const now = (): Date => NOW;
+  let clock = NOW;
+  const now = (): Date => clock;
   const sent: { text: string; opts: SendOptions }[] = [];
   const topicsCreated: [number, string][] = [];
   const comments: [string, string][] = [];
@@ -58,7 +64,8 @@ async function setup(captureOn = true, failures: { createTopic?: boolean; topicG
   const notifier = createNotifier({
     db, redactor, tz: 'UTC', now,
     send: async (text, opts) => {
-      if (opts.topic === 'overpour' && failures.topicGoneOnce === true) {
+      if (failures.telegramDown === true) throw new SendFailure('sendMessage failed: HTTP 502', true, 0);
+      if (opts.topic !== undefined && opts.topic !== '#general' && failures.topicGoneOnce === true) {
         failures.topicGoneOnce = false;
         throw new SendFailure('sendMessage failed: HTTP 400 (topic gone)', false, 0);
       }
@@ -93,17 +100,28 @@ async function setup(captureOn = true, failures: { createTopic?: boolean; topicG
     db, redactor, now, projects: () => PROJECTS, notify: (notice) => notifier.notify(notice), ticketAnswers,
     ...(captureOn ? { fileInProject: topicRouting } : {}), route: async (message) => { route.push(message); },
   });
+  // BULLPEN-221: Workbench's one open Boardroom Ask, and the approvals it was sent.
+  const approvals: [string, number, string][] = [];
+  const asks = {
+    listOpenAsks: async () => [ASK],
+    approveAsk: async (id: string, version: number, telegramId: string) => { approvals.push([id, version, telegramId]); return 'approved' as const; },
+  };
+  const postAsks = (hoursLater = 0): Promise<void> => {
+    clock = new Date(NOW.getTime() + hoursLater * 60 * 60 * 1000);
+    return postOpenAsks({ db, redactor, asks, notifier, now });
+  };
   const tapInGroup = createGroupTapHandler({
     db, redactor, notify: (notice) => notifier.notify(notice), ticketAnswers,
     captureTap: async (data) => (isCaptureTap(data) ? (await capture.tap(data), true) : false),
+    approveTap: (data) => approveTapReply({ asks, ownerTelegramId: 42 }, data),
   });
-  await routeGroup({ text: '/usegroup', messageId: 1, group: { chatId: GROUP } });
+  if (failures.noGroup !== true) await routeGroup({ text: '/usegroup', messageId: 1, group: { chatId: GROUP } });
   const albums: { photos: number; target: unknown }[] = [];
   const ask = (notify = (notice: Notice): Promise<NotifyResult> => notifier.notify(notice), options = ['Design 1', 'Design 2'], images = [PNG, PNG]): Promise<string> => askWithImages({
     db, redactor, projects: PROJECTS, workbench, now, notify,
     sendPhotos: (_caption, photos, topic) => sendToTopic(topicDeps, topic, async (target) => { albums.push({ photos: photos.length, target }); }),
   }, { ticket: 'OVERPOUR-3', question: 'Which header do you like?', options, images });
-  return { db, sent, topicsCreated, comments, updates, filed, route, routeGroup, tapInGroup, albums, ask, decisions, routed };
+  return { db, sent, topicsCreated, comments, updates, filed, route, routeGroup, tapInGroup, albums, ask, decisions, routed, approvals, postAsks, notifier };
 }
 
 test('BULLPEN-122: a question with images goes to the project topic as an album, then the question with one button per option', async () => {
@@ -258,4 +276,76 @@ test('BULLPEN-122 (reviewer): when a topic cannot be created or is gone, the que
   await gone.ask();
   assert.equal(gone.sent.at(-1)?.opts.topic, undefined);
   assert.equal(topicTarget(gone.db, 'overpour'), undefined);
+});
+
+test('BULLPEN-221: an Ask is posted once, in the Boardroom topic, and Kevin\'s tap there approves it', async () => {
+  const t = await setup();
+  await t.postAsks();
+  await t.postAsks();
+  assert.deepEqual(t.topicsCreated, [[GROUP, 'Boardroom']]);
+  const posted = t.sent.filter((message) => message.opts.buttons?.[0]?.data === APPROVE);
+  assert.deepEqual(posted.map((message) => message.opts.topic), [BOARDROOM_TOPIC]);
+  assert.deepEqual(topicTarget(t.db, BOARDROOM_TOPIC), { chatId: GROUP, threadId: THREAD });
+  await t.tapInGroup({ data: APPROVE, messageId: 902 }, { chatId: -100999, threadId: THREAD });
+  assert.deepEqual(t.approvals, [], 'a tap in a group Kevin did not adopt approves nothing');
+  await t.tapInGroup({ data: APPROVE, messageId: 902 }, { chatId: GROUP, threadId: THREAD });
+  assert.deepEqual(t.approvals, [['BR-A91F515D', 2, '42']]);
+  assert.deepEqual([t.sent.at(-1)?.text, t.sent.at(-1)?.opts.topic], ['Approved BR-A91F515D.', BOARDROOM_TOPIC]);
+});
+
+test('BULLPEN-221: text in the Boardroom topic approves nothing, files nothing and starts no conversation', async () => {
+  const t = await setup();
+  await t.postAsks();
+  await t.routeGroup({ text: 'yes, approve it', messageId: 80, group: { chatId: GROUP, threadId: THREAD, replyTo: 902 } });
+  assert.deepEqual([t.approvals, t.filed, t.routed, t.route], [[], [], [], []]);
+  assert.match(t.sent.at(-1)?.text ?? '', /^Nothing was approved/);
+  assert.equal(t.sent.at(-1)?.opts.topic, BOARDROOM_TOPIC);
+});
+
+test('BULLPEN-221: /boardroom binds an existing topic, only when Kevin typed it himself', async () => {
+  const t = await setup();
+  await t.routeGroup({ text: '/boardroom', messageId: 80, forwarded: true, group: { chatId: GROUP, threadId: 71 } });
+  await t.routeGroup({ text: '/boardroom', messageId: 81, group: { chatId: GROUP } });
+  assert.equal(topicTarget(t.db, BOARDROOM_TOPIC), undefined);
+  await t.routeGroup({ text: '/boardroom', messageId: 82, group: { chatId: GROUP, threadId: 71 } });
+  await t.postAsks();
+  assert.deepEqual(t.topicsCreated, []);
+  assert.deepEqual(topicTarget(t.db, BOARDROOM_TOPIC), { chatId: GROUP, threadId: 71 });
+});
+
+test('BULLPEN-221: with no Boardroom topic an Ask never goes to the private chat; Kevin is told once a day and it is posted later', async () => {
+  for (const failures of [{ noGroup: true }, { createTopic: true }] as { noGroup?: boolean; createTopic?: boolean }[]) {
+    const name = JSON.stringify(failures);
+    const t = await setup(true, failures);
+    const before = t.sent.length;
+    await t.postAsks();
+    await t.postAsks(1);
+    const reminders = t.sent.slice(before);
+    assert.equal(reminders.length, 1, name);
+    assert.match(reminders[0]?.text ?? '', /\/usegroup/, name);
+    assert.doesNotMatch(reminders[0]?.text ?? '', /BR-A91F515D|trial price/, name);
+    assert.equal(reminders[0]?.opts.buttons, undefined, name);
+    await t.postAsks(25);
+    assert.equal(t.sent.length, before + 2, `${name}: told again the next day`);
+    failures.createTopic = false;
+    await t.routeGroup({ text: '/usegroup', messageId: 2, group: { chatId: GROUP } });
+    await t.postAsks(26);
+    assert.equal(t.sent.at(-1)?.opts.topic, BOARDROOM_TOPIC, name);
+    assert.equal(t.sent.at(-1)?.opts.buttons?.[0]?.data, APPROVE, name);
+  }
+});
+
+test('BULLPEN-221: an Ask whose send fails is neither queued nor sent to the private chat, and the next pass posts it in the topic', async () => {
+  for (const failure of ['topicGoneOnce', 'telegramDown'] as const) {
+    const failures: { topicGoneOnce?: boolean; telegramDown?: boolean } = {};
+    const t = await setup(true, failures);
+    const before = t.sent.length;
+    failures[failure] = true;
+    await assert.rejects(t.postAsks(), /sendMessage failed/, failure);
+    assert.equal(await t.notifier.resendPending(), 0, failure);
+    assert.equal(t.sent.length, before, failure);
+    failures[failure] = false;
+    await t.postAsks();
+    assert.deepEqual(t.sent.slice(before).map((message) => message.opts.topic), [BOARDROOM_TOPIC], failure);
+  }
 });

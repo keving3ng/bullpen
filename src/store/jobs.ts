@@ -49,7 +49,7 @@ const SEED_JOBS: SeedJob[] = [
   { name: SELF_AUDIT_JOB, kind: 'audit', schedule: WEEKLY_AUDIT_SCHEDULE, delivery: 'none' },
   { name: 'self-audit-retry', kind: 'audit', schedule: 'days sun,mon 01:00', delivery: 'none' },
   { name: TRIAGE_JOB_NAME, kind: 'triage', schedule: 'every 30m', delivery: 'none' },
-  // BULLPEN-220: open Boardroom Asks are posted to Kevin's chat, once per version.
+  // BULLPEN-220: open Boardroom Asks are posted to the Boardroom topic (BULLPEN-221), once per version.
   { name: BOARDROOM_ASKS_JOB_NAME, kind: 'boardroom_asks', schedule: BOARDROOM_ASKS_SCHEDULE, delivery: 'none' },
 ];
 const SEED_PROMPT = '';

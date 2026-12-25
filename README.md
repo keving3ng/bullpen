@@ -1,8 +1,8 @@
 # Bullpen
 
-Bullpen is a personal homelab project, not a product. It is a chief-of-staff service that reads tickets from
+Bullpen is a personal homelab project, not a product. It is a dispatch service that reads tickets from
 Workbench (a task tracker I also run), dispatches Claude Code agents to work on them,
-and reports back over Telegram and a web page. The chief of staff has a persona, **Leon**: Leon is who I talk to,
+and reports back over Telegram and a web page. The dispatcher has a persona, **Leon**: Leon is who I talk to about dispatch and engineering status,
 and Bullpen is the service behind him.
 
 ## How it works

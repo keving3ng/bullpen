@@ -986,7 +986,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       audit,
       shadow_judge: shadowJudge,
       triage,
-      boardroom_asks: createBoardroomAskRunner({ db, redactor, asks: approveAsks, notifier }),
+      boardroom_asks: createBoardroomAskRunner({ db, redactor, asks: approveAsks, notifier, now }),
       housekeeping: (job) => housekeeper.runJob(job.name),
       ...blogRunners,
     },
@@ -1087,12 +1087,16 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     if (config.capture && (await capture.message(message))) return;
     await routeMessage(message);
   };
+  // BULLPEN-220: an Approve button on a Boardroom Ask approves that Ask version, as Kevin, in Workbench.
+  const approveTap = async (data: string): Promise<string | undefined> =>
+    approveAsks === undefined ? undefined : approveTapReply({ asks: approveAsks, ownerTelegramId: config.telegramOwnerId }, data);
   const handleGroupTap = createGroupTapHandler({
     db,
     redactor,
     notify: (notice) => notifier.notify(notice),
     ticketAnswers,
     captureTap: async (data) => (isCaptureTap(data) ? (await capture.tap(data), true) : false),
+    approveTap,
   });
 
   // R14: one message at a time, in order; onMessage returns at once so polling never stalls.
@@ -1169,8 +1173,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
         enqueueCapture('telegram_group_tap', () => handleGroupTap(tap, group));
         return;
       }
-      // BULLPEN-220: an Approve button on a Boardroom Ask approves that Ask version, as Kevin, in Workbench.
-      const askReply = approveAsks === undefined ? undefined : await approveTapReply({ asks: approveAsks, ownerTelegramId: config.telegramOwnerId }, tap.data);
+      // Asks posted here before BULLPEN-221 moved them to the Boardroom topic keep a working button.
+      const askReply = await approveTap(tap.data);
       if (askReply !== undefined) {
         await notifier.notify({ kind: 'command_reply', text: askReply });
         return;
