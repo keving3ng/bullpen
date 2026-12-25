@@ -298,13 +298,21 @@ test('BULLPEN-163: unreleased main starts one batched self-deploy; released main
 });
 
 test('BULLPEN-366: a start that holds names its gate in one event, logged again only when the gate changes', async () => {
-  const cases: Array<[string, Setup, string[]]> = [
+  const ended = (state: string, head: string, fields: { retryAfter?: string; branch?: string } = {}) => (db: ReturnType<typeof setup>['db']): void => {
+    db.prepare("INSERT INTO self_releases (id, started_at, head, tickets, anchor, state, retry_after, candidate_branch, candidate_picked) VALUES ('r', '', ?, '[]', '', ?, ?, ?, '[]')").run(head, state, fields.retryAfter ?? null, fields.branch ?? null);
+  };
+  const cases: Array<[string, Setup, string[], ReturnType<typeof ended>?]> = [
+    ['a retry window still open', {}, ['retry_window'], ended('deferred', HEAD, { retryAfter: new Date(START.getTime() + HOUR_MS).toISOString() })],
+    ['main is already live', { base: HEAD }, ['already_live']],
+    ['main already has a final release', {}, ['already_final'], ended('failed', HEAD)],
+    ['the live candidate was just joined into main', { autonomy: [true, false] }, ['joined_candidate', 'autonomy'], ended('succeeded', BASE, { branch: 'bullpen-release/r' })],
     ['autonomy off', { autonomy: [false] }, ['autonomy']],
     ['a self-deploy in flight at Keg', { kegRows: [row('building', START.getTime() - 60_000)] }, ['keg_in_flight']],
     ['autonomy back on while Keg still has one in flight', { autonomy: [false, true], kegRows: [row('building', START.getTime() - 60_000)] }, ['autonomy', 'keg_in_flight']],
   ];
-  for (const [name, options, expected] of cases) {
+  for (const [name, options, expected, prepare] of cases) {
     const h = setup(options);
+    prepare?.(h.db);
     await h.beats(2);
     const gates = listEvents(h.db, 0, 50).filter((entry) => entry.payload['stage'] === 'release_gate').map((entry) => entry.payload['gate']);
     assert.deepEqual(gates, expected, name);
@@ -324,6 +332,21 @@ test('BULLPEN-366: a hold that clears and comes back is logged again, for the ga
   await h.beats(5);
   const held = h.stages().filter((stage) => stage === 'release_gate' || stage === 'release_no_credential');
   assert.deepEqual(held, ['release_gate', 'release_no_credential', 'release_gate', 'release_no_credential']);
+});
+
+test('BULLPEN-366: a candidate left without a credential logs it once, and a pacer denial is not logged as an empty credential', async () => {
+  const cases: Array<[string, Partial<Setup>, string[]]> = [
+    ['empty credential', { auth: undefined }, ['release_no_credential']],
+    ['pacer denial', { pacerDenial: 'usage_paused' }, ['release_pacer_denied']],
+  ];
+  for (const [name, later, expected] of cases) {
+    const options: Setup = { outcomes: [blockedOn(['BULLPEN-95'])], during: (step) => { if (step === 'run') Object.assign(options, later); } };
+    const h = setup(options);
+    await h.beats(1);
+    const logged = listEvents(h.db, 0, 500).filter((entry) => entry.payload['head'] === CANDIDATE).map((entry) => entry.payload['stage']);
+    assert.deepEqual(logged, expected, name);
+    assert.equal(h.runs.length, 1, name);
+  }
 });
 
 test('silent gate: an empty credential after a pacer denial is still logged', async () => {

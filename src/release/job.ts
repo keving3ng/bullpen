@@ -529,14 +529,14 @@ export class ReleaseJob {
   private async authOrEndWait(head: string): Promise<ClaudeAuth | undefined> {
     const auth = await this.releaseAuth(head);
     if (auth !== undefined) return auth;
-    if (!this.lastAuthDenied) this.logNoCredential(head);
+    this.logNoCredential(head);
     this.lookUsage = usageWaitOf(this.lastAuthDenied ? this.lastDenial : undefined);
     this.waiting = undefined;
     return undefined;
   }
 
   private logNoCredential(head: string): void {
-    if (this.noCredentialHead === head) return;
+    if (this.lastAuthDenied || this.noCredentialHead === head) return;
     this.event('deploy', { stage: 'release_no_credential', head });
     this.noCredentialHead = head;
   }
@@ -1015,7 +1015,10 @@ export class ReleaseJob {
         return true;
       }
       const candidateAuth = await this.releaseAuth(next.head);
-      if (candidateAuth === undefined) return true;
+      if (candidateAuth === undefined) {
+        this.logNoCredential(next.head);
+        return true;
+      }
       await this.release(next, candidateAuth);
       return true;
     } finally {
