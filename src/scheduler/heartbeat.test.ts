@@ -570,6 +570,15 @@ test('BULLPEN-156: a heartbeat passes over tickets Workbench would refuse to cla
   assert.deepEqual(heartbeatEvents(h.db)[0]?.['unclaimable'], { waiting_on_dependencies: 1, claimed_by_another_agent: 1 });
 });
 
+test('BULLPEN-498: the heartbeat counts as waiting only tickets held back by Bullpen itself', async () => {
+  const h = harness();
+  const spy = withDispatcher(h);
+  spy.refuse = { ok: false, reason: 'no_worktree' };
+  h.world.ready = { pour: [{ ...ticket('P-1', 'pour', 0), blockedBy: ['P-0'] }, ticket('P-3', 'pour')] };
+  await runHeartbeat(h.deps);
+  assert.deepEqual(heartbeatEvents(h.db)[0]?.['waiting'], { not_started: 1 });
+});
+
 test('BULLPEN-290: the top runnable tickets across idle repos start in priority order with stable ties', async () => {
   for (const now of [DAYTIME_NOW, OVERNIGHT_NOW]) {
     const h = harness({ world: emptyWorld(now) });

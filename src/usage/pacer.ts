@@ -10,7 +10,8 @@ import { updateDailyPace, withDailyPace } from './daily-pace.js';
 import type { WindowReading } from './readings.js';
 import { HARD_CEILING, isSprint, PACE_TARGET, paceCeiling, pacedWindows, paceRetryAt, WEEK_PER_FIVE_HOUR, weeklyPaceLine } from './weekly-pace.js';
 
-export type PacerDenial = 'usage_paused' | 'usage_warning' | 'daytime_reserve' | 'weekly_reserve' | 'concurrency' | 'stale_usage' | 'release_waits_for_reset';
+export const PACER_DENIALS = ['usage_paused', 'usage_warning', 'daytime_reserve', 'weekly_reserve', 'concurrency', 'stale_usage', 'release_waits_for_reset'] as const;
+export type PacerDenial = (typeof PACER_DENIALS)[number];
 
 export type PacerDecision =
   | { allow: true; band: Band }

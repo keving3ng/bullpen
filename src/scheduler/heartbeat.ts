@@ -18,8 +18,9 @@ import { START_TEXT_CHANGED_OUTCOME } from '../ticket-starts.js';
 import { fenceUntrusted } from '../untrusted.js';
 import type { UntrustedSource } from '../untrusted.js';
 import { EXTERNAL_UNAPPROVED_REASON } from '../triage/approval.js';
-import { REPO_BUSY_REASON, runCeilingNow, readyCandidates, readyP0Tickets } from './auto-dispatch.js';
+import { REPO_BUSY_REASON, START_UNCHECKED_REASON, runCeilingNow, readyCandidates, readyP0Tickets } from './auto-dispatch.js';
 import type { CandidateVerdict, ReadyCandidate, ReadyCandidateDeps } from './auto-dispatch.js';
+import { PACER_DENIALS } from '../usage/pacer.js';
 import { recordP0Wait } from './p0-waits.js';
 import type { JobRunner } from './scheduler.js';
 import { errorMessage, isRecord } from '../errors.js';
@@ -55,6 +56,7 @@ export interface HeartbeatDeps extends ReadyCandidateDeps {
   inferOrdering?: (only?: readonly string[]) => Promise<void>;
   release?: { tick(): Promise<void> };
   outages?: () => string[];
+  reportIdleSlots?: () => Promise<void>;
 }
 
 export interface AutoStart {
@@ -109,6 +111,7 @@ const SECRETS_CHECK = 'secrets';
 const DOCS_GAPS_CHECK = 'docs:gaps';
 const RESOURCE_CHECK = 'runs:resource_limits';
 const MAX_BREACH_COMMAND_CHARS = 120;
+const SYSTEM_WAITS: ReadonlySet<string> = new Set([START_UNCHECKED_REASON, ...PACER_DENIALS]);
 const EMPTY_SNAPSHOT: HeartbeatSnapshot = { ready: [], stuck: [], endedBad: [], unhealthy: [], failingChecks: [], secretsDue: [] };
 const CHANGE_SOURCES: Record<HeartbeatChange['kind'], UntrustedSource | undefined> = {
   ready_changed: 'workbench',
@@ -479,6 +482,21 @@ export function buildWakePrompt(
   ].join('\n');
 }
 
+function waitsOnBullpen(deps: HeartbeatDeps, candidate: ReadyCandidate): string | undefined {
+  if (candidate.verdict === 'admissible') return lateRefusal(deps, candidate, deps.now()) === undefined ? 'not_started' : undefined;
+  return candidate.verdict === 'refused' && SYSTEM_WAITS.has(candidate.reason ?? '') ? candidate.reason : undefined;
+}
+
+function waitingForSlot(deps: HeartbeatDeps, ready: ReadyCandidate[]): Record<string, number> {
+  const running = new Set(deps.supervisor.activeRuns().map((run) => run.ticket));
+  const counts: Record<string, number> = {};
+  for (const candidate of ready.filter((each) => !running.has(each.ticket))) {
+    const reason = waitsOnBullpen(deps, candidate);
+    if (reason !== undefined) counts[reason] = (counts[reason] ?? 0) + 1;
+  }
+  return counts;
+}
+
 function logHeartbeat(
   deps: HeartbeatDeps, state: StoredHeartbeat, changes: HeartbeatChange[], wokeLeon: boolean, options: HeartbeatOptions, started: AutoStart[], checked: ReadyCandidate[],
 ): void {
@@ -503,6 +521,8 @@ function logHeartbeat(
       changes: changes.length,
       started: started.map((run) => `${run.project}:${run.ticket}`),
       wokeLeon,
+      runCeiling: runCeilingNow(deps),
+      waiting: waitingForSlot(deps, checked),
     },
   });
 }
@@ -739,6 +759,7 @@ async function beat(deps: HeartbeatDeps, options: HeartbeatOptions): Promise<Bea
   const wakeFailed = shouldWake && !wokeLeon;
   saveStoredState(deps.db, wakeFailed ? stateAfterFailedWake(previous, next, now, toReport) : next);
   logHeartbeat(deps, next, changes, wokeLeon, options, started, collected.snapshot.ready);
+  await deps.reportIdleSlots?.();
   const result: HeartbeatResult = started.length === 0 ? { changes, wokeLeon } : { changes, wokeLeon, started };
   return { result, wakeFailed };
 }

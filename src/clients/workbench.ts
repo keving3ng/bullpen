@@ -445,6 +445,12 @@ export function createWorkbenchDocumentUpdater(opts: WorkbenchClientOptions): Wo
 
 export type LiveReleaseRecorder = (record: { projectId: string; commitSha: string; releaseId: string; covers: readonly string[] }) => Promise<void>;
 
+export function createWorkbenchOkrPoster(opts: WorkbenchClientOptions): (rows: readonly object[]) => Promise<void> {
+  return async (rows) => {
+    await workbenchRequest(opts, 'POST', '/api/okr/history', { rows });
+  };
+}
+
 export interface AgentRunReport {
   runKey: string;
   taskId: string;
