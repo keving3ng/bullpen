@@ -62,9 +62,12 @@ function decisionDetail(decision: TriageDecision): Record<string, unknown> {
   return {};
 }
 
+const HELD_ACTION = 'held';
+
 export interface TriageWrite {
   fields: ChangedField[];
   commented: boolean;
+  held?: true;
   version: number;
   textFingerprint: string;
 }
@@ -76,7 +79,7 @@ export function recordTriaged(db: DatabaseSync, redactor: Redactor, ticket: Tria
     project: ticket.projectId,
     ticket: ticket.ticketId,
     payload: {
-      ticket: ticket.ticketId, project: ticket.projectId, action: decision.action, fields: write.fields, commented: write.commented,
+      ticket: ticket.ticketId, project: ticket.projectId, action: write.held === true ? HELD_ACTION : decision.action, fields: write.fields, commented: write.commented,
       version: write.version, textFingerprint: write.textFingerprint, ...decisionDetail(decision),
     },
   });
@@ -134,8 +137,8 @@ export function undecidedFingerprints(db: DatabaseSync): Map<string, string> {
     const payload = payloadOf(row);
     const ticket = String(row['ticket']).toUpperCase();
     const fingerprint = payload['textFingerprint'];
-    const undecided = payload['action'] === 'blocked' && payload['toKevin'] === false && typeof fingerprint === 'string';
-    if (undecided) latest.set(ticket, fingerprint);
+    const undecided = payload['action'] === HELD_ACTION || (payload['action'] === 'blocked' && payload['toKevin'] === false);
+    if (undecided && typeof fingerprint === 'string') latest.set(ticket, fingerprint);
     else latest.delete(ticket);
   }
   return latest;

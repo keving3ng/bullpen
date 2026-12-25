@@ -18,9 +18,11 @@ function isAnswerSentence(sentence: string, ticketId: string): boolean {
   return ANSWER_PATTERN.test(sentence) && !NOT_AN_ANSWER.test(sentence) && !namesAnother;
 }
 
-export function hasRecordedAnswer(comments: readonly WorkbenchComment[], ticketId: string): boolean {
+type AuthorBelievable = (comment: WorkbenchComment) => boolean;
+
+export function hasRecordedAnswer(comments: readonly WorkbenchComment[], ticketId: string, authorBelievable: AuthorBelievable): boolean {
   if (comments.some((comment) => TAKEN_BACK.test(comment.body))) return false;
-  const trusted = comments.filter((comment) => RECORDED_ANSWER_AUTHORS.has(comment.actor));
+  const trusted = comments.filter((comment) => RECORDED_ANSWER_AUTHORS.has(comment.actor) && authorBelievable(comment));
   return trusted.some((comment) => comment.body.split(SENTENCE_BREAK).some((sentence) => isAnswerSentence(sentence, ticketId)));
 }
 
@@ -29,6 +31,7 @@ export async function withoutRecordedAnswers(
   candidates: readonly TriageCandidate[],
   triaged: ReadonlySet<string>,
   needsProvenance: (candidate: TriageCandidate) => boolean,
+  authorBelievable: AuthorBelievable,
 ): Promise<TriageCandidate[]> {
   const kept: TriageCandidate[] = [];
   for (const candidate of candidates) {
@@ -39,7 +42,7 @@ export async function withoutRecordedAnswers(
     const fingerprint = ticketTextFingerprint(candidate.ticket);
     const skippedAt = skippedFingerprint(deps.db, candidate.ticket.id);
     const rewritten = skippedAt !== undefined && skippedAt !== fingerprint;
-    if (rewritten || !(await readsAsAnswered(deps, candidate.ticket.id))) {
+    if (rewritten || !(await readsAsAnswered(deps, candidate.ticket.id, authorBelievable))) {
       kept.push(candidate);
       continue;
     }
@@ -61,9 +64,9 @@ function recordSkip(deps: { db: DatabaseSync; redactor: Redactor }, ticketId: st
   appendEvent(deps.db, deps.redactor, { actor: 'triage', kind: 'triage_skipped', ticket: ticketId, payload: { ticket: ticketId, reason: SKIP_REASON, textFingerprint } });
 }
 
-async function readsAsAnswered(deps: { db: DatabaseSync; redactor: Redactor; workbench: Pick<WorkbenchClient, 'listComments'> }, ticketId: string): Promise<boolean> {
+async function readsAsAnswered(deps: { db: DatabaseSync; redactor: Redactor; workbench: Pick<WorkbenchClient, 'listComments'> }, ticketId: string, authorBelievable: AuthorBelievable): Promise<boolean> {
   try {
-    return hasRecordedAnswer(await deps.workbench.listComments(ticketId, COMMENT_LIMIT), ticketId);
+    return hasRecordedAnswer(await deps.workbench.listComments(ticketId, COMMENT_LIMIT), ticketId, authorBelievable);
   } catch (error) {
     appendEvent(deps.db, deps.redactor, { actor: 'triage', kind: 'error', payload: { stage: 'recorded_answers', ticket: ticketId, message: error instanceof Error ? error.message : String(error) } });
     return false;

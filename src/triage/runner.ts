@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { WorkbenchClient, WorkbenchComment, WorkbenchTaskDetail } from '../clients/workbench.js';
-import { NO_CUTOVER } from '../creator-auth.js';
+import { creatorNameBelievable, NO_CUTOVER } from '../creator-auth.js';
 import { PROTECTED_WORKBENCH_PROJECTS, SELF_TRUSTED_CREATORS } from '../dispatch-authority.js';
 import type { AuthCutover } from '../creator-auth.js';
 import type { JobRunner } from '../scheduler/scheduler.js';
@@ -188,7 +188,7 @@ async function triageOne(deps: TriageRunDeps, state: RunState, candidate: Triage
   }
   if (decision.action === 'duplicate') openTickets.delete(candidate.ticket.id.toUpperCase());
   if (!outcome.commented) logError(deps, 'triage_comment', 'the triage comment could not be posted', { ticket: candidate.ticket.id });
-  recordTriaged(deps.db, deps.redactor, ref(candidate), decision, { fields: outcome.fields, commented: outcome.commented, version: outcome.version, textFingerprint: ticketTextFingerprint(candidate.ticket) });
+  recordTriaged(deps.db, deps.redactor, ref(candidate), decision, { fields: outcome.fields, commented: outcome.commented, ...(outcome.held === true ? { held: true } : {}), version: outcome.version, textFingerprint: ticketTextFingerprint(candidate.ticket) });
   return 'triaged';
 }
 
@@ -251,7 +251,11 @@ export async function runTriage(deps: TriageRunDeps): Promise<TriageRunSummary> 
   const candidates = triageCandidates(gathered.projects, triagedTicketIds(deps.db), undefined, undecidedFingerprints(deps.db)).filter((candidate) => activeHold(deps.db, candidate.ticket.id, now) === undefined);
   const notStuck = candidates.filter((candidate) => !isStuck(deps.db, candidate.ticket.id, candidate.ticket.version));
   const cutover = notStuck.length === 0 ? NO_CUTOVER : await deps.authCutover();
-  const workable = await withoutRecordedAnswers(deps, notStuck, triagedTicketIds(deps.db), (candidate) => hasExternalProvenance(candidate.ticket, cutover));
+  const workable = await withoutRecordedAnswers(
+    deps, notStuck, triagedTicketIds(deps.db),
+    (candidate) => hasExternalProvenance(candidate.ticket, cutover),
+    (comment) => creatorNameBelievable({ createdByAuthenticated: comment.actorAuthenticated, createdAt: comment.createdAt }, cutover),
+  );
   const batch = oldestBatch(workable, deps.batchSize ?? TRIAGE_BATCH_SIZE, new Set(deps.lowUrgencyProjects ?? []));
   const start: TriageRunSummary = { triaged: 0, skipped: 0, stuck: candidates.length - notStuck.length, stopped: false };
   const summary = await triageBatch(deps, initialState(gathered.projects, cutover), batch, start);

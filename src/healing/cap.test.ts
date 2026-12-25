@@ -43,7 +43,7 @@ test('a capped ticket whose text changed gets exactly one release per cap', asyn
   assert.deepEqual(await condition.detect(), [], 'the same cap is not released twice');
 });
 
-test('BULLPEN-457: a capped ticket with unreadable labels is blocked until Kevin looks, without writing labels or the cap condition', async () => {
+test('BULLPEN-457: a capped ticket with unreadable labels is blocked until Kevin looks, without writing labels or recording a cap', async () => {
   const updates: Array<{ patch: Record<string, unknown> }> = [];
   const workbench = {
     getTicketState: async () => ({ ticket: { id: 'VIVI-9', status: 'ready', version: 3, labels: [], labelsUnreadable: true, description: TEXT.description, acceptance: TEXT.acceptance } }),
@@ -55,7 +55,7 @@ test('BULLPEN-457: a capped ticket with unreadable labels is blocked until Kevin
   assert.equal('labels' in patch, false);
   assert.equal(JSON.stringify(patch).includes('hold_cleared'), false);
   assert.deepEqual(patch.blocker, { cause: 'resource', reason: "Bullpen's self-check stopped retrying: failed 3 times", resolution: { owner: 'user', action: 'Fix the cause, then move the ticket back to Ready' } });
-  assert.equal(fingerprints.length, 1);
+  assert.deepEqual(fingerprints, [], 'no cap label was set, so no cap is recorded');
   assert.ok(!JSON.stringify(patch).includes(CAP_LABEL));
 });
 

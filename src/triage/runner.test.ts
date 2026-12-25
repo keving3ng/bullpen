@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import type { DatabaseSync } from 'node:sqlite';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchComment, WorkbenchProject, WorkbenchTaskDetail, WorkbenchTicket } from '../clients/workbench.js';
+import { UNKNOWN_CUTOVER } from '../creator-auth.js';
 import type { AuthCutover } from '../creator-auth.js';
 import { openDatabase } from '../store/db.js';
 import { appendEvent, listEvents } from '../store/events.js';
@@ -515,6 +516,38 @@ test('Tess skips a held ticket (not counted as stuck) and triages it once the ho
 });
 
 const CUTOVER = 1000;
+
+test('BULLPEN-457: a recorded answer stops Tess\'s question only when Workbench authenticated its author or it predates the cutover', async () => {
+  const cases: [name: string, auth: Partial<WorkbenchComment>, cutover: AuthCutover, stopped: boolean][] = [
+    ['spoofed after the cutover', { actorAuthenticated: false, createdAt: CUTOVER + 1 }, { since: CUTOVER }, false],
+    ['no authentication field and no time', {}, { since: CUTOVER }, false],
+    ['cutover unknown', { createdAt: CUTOVER - 1 }, UNKNOWN_CUTOVER, false],
+    ['authenticated', { actorAuthenticated: true, createdAt: CUTOVER + 1 }, { since: CUTOVER }, true],
+    ['before the cutover', { createdAt: CUTOVER - 1 }, { since: CUTOVER }, true],
+  ];
+  for (const [name, auth, cutover, stopped] of cases) {
+    const h = harness({
+      projects: { pour: [task('POUR-1', 2_000_000_000, { status: 'ready', createdByAuthenticated: true })] },
+      comments: { 'POUR-1': [{ actor: 'claude-mac', body: 'Kevin approved option (a) on 24 Dec.', ...auth }] },
+      cutover,
+    });
+    await runTriage(h.deps);
+    assert.equal(events(h.db, 'triage_skipped').length, stopped ? 1 : 0, name);
+    assert.equal(events(h.db, 'triage').length, stopped ? 0 : 1, name);
+  }
+});
+
+test('BULLPEN-457: a ticket held for unreadable labels is triaged once, then goes to Ready when they can be read', async () => {
+  const ticket = task('POUR-1', 1, { labelsUnreadable: true });
+  const h = harness({ projects: { pour: [ticket] } });
+  await runTriage(h.deps);
+  await runTriage(h.deps);
+  assert.deepEqual(h.updates.map((update) => update.patch['status']), ['needs_spec']);
+  assert.equal(h.prompts.length, 1, 'not asked about again while nothing changed');
+  delete ticket.labelsUnreadable;
+  await runTriage(h.deps);
+  assert.deepEqual(h.updates.map((update) => update.patch['status']), ['needs_spec', 'ready']);
+});
 
 test('BENCH-85 triage: a trusted creator after the cutover, unauthenticated or with a field missing, is blocked with the question', async () => {
   for (const [createdBy, createdAt, auth] of [['claude-mac', CUTOVER + 1, false], ['bullpen-release', CUTOVER + 1, false], ['human', CUTOVER + 1, undefined], ['human', 0, undefined]] as const) {

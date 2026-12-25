@@ -170,7 +170,6 @@ export async function blockRepeatedTicket(workbench: Pick<WorkbenchClient, 'getT
   if (state.ticket.labelsUnreadable === true) {
     const blocker = { cause: 'resource', reason: cause, resolution: { owner: 'user', action: 'Fix the cause, then move the ticket back to Ready' } };
     await workbench.updateTicket(ticket, state.ticket.version, { status: 'blocked', blocker });
-    onCapped(fingerprint);
     return 'marked the ticket blocked with the cause; its labels were unreadable, so Kevin decides';
   }
   const labels = state.ticket.labels.includes(CAP_LABEL) ? state.ticket.labels : [...state.ticket.labels, CAP_LABEL];

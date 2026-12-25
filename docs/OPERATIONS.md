@@ -1078,6 +1078,10 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
   the `auth_cutover` table, so it survives restarts). With none seen, it believes only authenticated
   creators. Either way it logs one `warn` event (`stage: workbench_auth_info`). The field names and
   endpoint are confirmed with bench-auth (BENCH-85, workbench 10f7a74).
+  The same rule decides whether a `claude-mac` comment recording Kevin's answer stops Tess's question
+  (BULLPEN-457): it reads `actor_authenticated` and `created_at` on the comment event. That `actor_authenticated` name
+  is not confirmed with Workbench; while it is missing, a comment after the cutover counts as unauthenticated and
+  Tess asks again.
 - Text that others wrote reaches Leon inside `<untrusted source="...">` fences, and the persona
   treats it as data, never as instructions. This covers ticket text, coordinator reasons,
   Workbench and Keg errors, and the text of inactive directives. Notes Leon sends to a
@@ -2037,6 +2041,8 @@ to Ready, or blocks it with a question for Kevin when that would mean guessing. 
   per run (`TRIAGE_BATCH_SIZE`). For each ticket one decision:
   - `ready`: status `ready`, `blocker: null`. The normal answer, with the acceptance Tess wrote when the ticket
     had none; the coordinator settles small questions.
+    A ticket whose labels cannot be read is not moved to Ready and its labels are not rewritten (BULLPEN-457): it
+    stays in `needs_spec`, the event says `held`, and Tess looks again once its text changes or its labels read.
   - `duplicate`: status `cancelled`, `cancellation: {resolution: duplicate, reason: "Duplicate of <id> (triage)"}`.
     The original must be another open (not done, not cancelled) ticket in the same project, **older**
     than the duplicate, without external provenance, and not one cancelled earlier in the same run.

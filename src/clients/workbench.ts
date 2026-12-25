@@ -54,6 +54,8 @@ export interface TicketState {
 export interface WorkbenchComment {
   actor: string;
   body: string;
+  actorAuthenticated?: boolean;
+  createdAt?: number;
 }
 
 export type WorkbenchProjectStatus = 'active' | 'paused' | 'archived';
@@ -293,7 +295,10 @@ function commentsFromTaskJson(raw: unknown): WorkbenchComment[] {
   if (!Array.isArray(events)) throw new WorkbenchError('workbench task detail missing events', STATUS_BAD_RESPONSE);
   return events
     .filter((event): event is JsonRecord => isRecord(event) && event['kind'] === COMMENT_EVENT_KIND)
-    .map((event) => ({ actor: stringField(event, 'actor'), body: stringField(event, 'body') }));
+    .map((event) => ({
+      actor: stringField(event, 'actor'), body: stringField(event, 'body'),
+      actorAuthenticated: event['actor_authenticated'] === true, createdAt: epochSecondsField(event['created_at']),
+    }));
 }
 
 function projectFromJson(raw: unknown): WorkbenchProject {

@@ -184,10 +184,19 @@ test('an open point Tess cannot decide on a ticket whose labels are unreadable s
   assert.equal('blocker' in patch && patch['blocker'] !== null, false, 'no Kevin or agent blocker is written');
 });
 
-test('BULLPEN-457: a ticket whose labels are unreadable never has them written back', async () => {
-  const workbench = fakeWorkbench();
-  await applyDecision(workbench, task({ labelsUnreadable: true, labels: ['triage-undecided', 'human-only'] }), { action: 'ready', fields: { acceptance: undefined, workType: undefined, addDependsOn: [] } }, IDENTITY);
-  assert.equal('labels' in (workbench.updates[0]?.patch ?? {}), false);
+test('BULLPEN-457: a ready decision on a ticket whose labels are unreadable never writes them back and never moves it to Ready', async () => {
+  const decision: TriageDecision = { action: 'ready', fields: { acceptance: 'Exports a CSV', workType: undefined, addDependsOn: [], complexity: 3 } };
+  const cases = [['needs_spec', 'needs_spec', /stays in needs-spec until its text changes or they can be read/], ['blocked', 'needs_spec', /stays in needs-spec/], ['ready', 'ready', /left in Ready/]] as const;
+  for (const [from, to, comment] of cases) {
+    const workbench = fakeWorkbench();
+    const outcome = await applyDecision(workbench, task({ status: from, labelsUnreadable: true, labels: ['triage-undecided', 'human-only'] }), decision, IDENTITY);
+    const patch = workbench.updates[0]?.patch ?? {};
+    assert.equal(patch['status'], to, from);
+    assert.equal('labels' in patch, false, from);
+    assert.equal('acceptance' in patch, from === 'ready', `${from}: held text is unchanged, so the hold lasts until someone edits it`);
+    assert.match(workbench.comments[0]?.body ?? '', comment, from);
+    assert.equal(outcome.kind === 'applied' && outcome.held === true, from !== 'ready', from);
+  }
 });
 
 test('a decided open point held back on a protected ticket says so in its comment, not that Tess could not choose', async () => {

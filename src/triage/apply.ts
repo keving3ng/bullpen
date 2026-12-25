@@ -18,7 +18,7 @@ export type TriageWorkbench = Pick<WorkbenchClient, 'updateTicket' | 'comment'>;
 export type ChangedField = 'status' | 'description' | 'acceptance' | 'work_type' | 'complexity' | 'depends_on' | 'blocker' | 'cancellation' | 'labels';
 
 export type ApplyOutcome =
-  | { kind: 'applied'; fields: ChangedField[]; commented: boolean; version: number }
+  | { kind: 'applied'; fields: ChangedField[]; commented: boolean; held?: true; version: number }
   | { kind: 'conflict' }
   | { kind: 'failed'; status: number; code: string | undefined };
 
@@ -101,11 +101,17 @@ function duplicateReason(original: string): string {
   return `Duplicate of ${original} (triage)`;
 }
 
+function isHeldForLabels(decision: TriageDecision, wasReady: boolean, labelsUnreadable: boolean): boolean {
+  return decision.action === 'ready' && labelsUnreadable && !wasReady;
+}
+
 export function triagePatch(ticket: WorkbenchTaskDetail, decision: TriageDecision, redact: (text: string) => string): Patch {
   if (decision.action === 'duplicate') {
     return { status: 'cancelled', cancellation: { resolution: 'duplicate', reason: duplicateReason(decision.duplicateOf) } };
   }
   const fields = fieldPatch(ticket, decision.fields, redact);
+  const held = isHeldForLabels(decision, ticket.status === 'ready', ticket.labelsUnreadable === true);
+  if (held) return { status: 'needs_spec', blocker: null, ...withoutTextFields(fields) };
   if (decision.action === 'ready') {
     return { status: 'ready', blocker: null, ...agentNote(ticket, fields, decision.agentDecision, redact), ...labelsWithoutUndecided(ticket) };
   }
@@ -174,6 +180,7 @@ function agentComment(decided: AgentDecision | undefined, redact: (text: string)
 
 export function triageComment(decision: TriageDecision, redact: (text: string) => string, wasReady = false, labelsUnreadable = false): string {
   if (decision.action === 'duplicate') return `${COMMENT_PREFIX} cancelled as a duplicate of ${decision.duplicateOf}. The original is ${decision.duplicateOf}.`;
+  if (isHeldForLabels(decision, wasReady, labelsUnreadable)) return `${COMMENT_PREFIX} first pass done, but the ticket's labels could not be read, so it stays in needs-spec until its text changes or they can be read. ${notesSentence(withoutTextNotes(decision.fields))}`;
   if (decision.action === 'ready') return `${COMMENT_PREFIX} first pass done, ${wasReady ? 'left in' : 'moved to'} Ready. ${agentComment(decision.agentDecision, redact)}${notesSentence(decision.fields)}`;
   const options = decision.options.map((option) => cleanModelText(option, redact)).join(OPTION_SEPARATOR);
   if (decision.heldBack !== undefined) {
@@ -230,6 +237,8 @@ export async function applyDecision(
       return failureOf(error);
     }
   }
-  const commented = await commentOrFalse(workbench, ticket.id, triageComment(decision, redact, ticket.status === 'ready', ticket.labelsUnreadable === true));
-  return { kind: 'applied', fields: unchanged ? [] : changedFields(patch), commented, version };
+  const wasReady = ticket.status === 'ready';
+  const labelsUnreadable = ticket.labelsUnreadable === true;
+  const commented = await commentOrFalse(workbench, ticket.id, triageComment(decision, redact, wasReady, labelsUnreadable));
+  return { kind: 'applied', fields: unchanged ? [] : changedFields(patch), commented, ...(isHeldForLabels(decision, wasReady, labelsUnreadable) ? { held: true } : {}), version };
 }
