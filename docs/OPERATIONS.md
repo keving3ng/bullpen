@@ -1870,7 +1870,7 @@ directives, jobs or messages.
   no claim tokens), `audit_transcript` (64 KiB per call), `audit_memory_list`, `audit_memory_read` and
   `submit_findings`. All read output is fenced (`events`, `transcript`, `memory`) and redacted.
 - `submit_findings`: at most 20 findings `{ title, category, evidence: [{ kind: event|run, ref }], recommendation }`.
-  Code drops a finding if any evidence id does not exist. No valid finding (and no verified fix): no document.
+  Code drops a finding if any evidence id does not exist. No valid finding (and no verified fix or newly proven lesson, see "Lessons"): no document.
 - Findings lifecycle (BULLPEN-262): each finding has a stable id `AF-<10 hex>` (category plus normalised title,
   or a known id the auditor names with `finding_id`; the prompt lists open findings, fenced). Every report that
   mentions it adds a dated observation (cadence, exact window, evidence with timestamps) in `audit_findings`,
@@ -1901,6 +1901,44 @@ directives, jobs or messages.
   A denial on Monday gives up for the week: an `audit` event (`status: gave_up`) and `job_skipped`
   (`job: self-audit`, `reason: pacer_denied`). Once a week's audit is `ok` or `failed`, the retries do nothing.
 - The weekly digest shows `Self-audit: <n> findings for review (<doc id>)` for a document filed in the last 7 days.
+
+## Lessons (BULLPEN-265)
+
+A lesson is a problem coordinators of at least two projects reported. It becomes advice in coordinator prompts only in
+words Kevin types. The model's text is evidence for Kevin and never reaches a coordinator's prompt.
+
+1. **Proposed.** The self-audit names a repeated problem in `submit_findings.lessons` with the `retro` event ids it read
+   and any memory file that mentions it. Code refuses it (a `lesson` event, `change: refused`) if an id was not read, is
+   not a retro, belongs to no configured project, crosses sandboxes, or the text looks like a secret. The same lesson
+   (known id, same wording or same evidence) is kept once and gains the evidence.
+2. **Proven.** Retros from two projects in the last 90 days. Memory notes are listed as support but never count: any
+   coordinator of the same user can write them. A newly proven lesson is listed once in the audit report under
+   `## Repeated lessons` (that alone is reason to file a report).
+3. **In use.** `/lesson <n>` shows the evidence, then `/lesson <n> use <your words>` puts those words in the prompts
+   under `## Lessons from earlier runs`. At most 300 characters; refused if they repeat the model's text or look like a
+   secret. Two matching reports show that a problem repeats, not that the advice is right: that judgement is Kevin's.
+4. **Ended.** After 60 days it stops by itself.
+
+| Command (typed by Kevin; not by voice, a forward or a button) | What it does |
+| --- | --- |
+| `/lessons` | Lists lessons in use, waiting and ended |
+| `/lesson 3` | Shows the evidence, notes and any run that calls it outdated |
+| `/lesson 3 use <words>` | Starts it for the projects that reported it. On a lesson in use: corrects the words, keeps its projects and restarts the 60 days |
+| `/lesson 3 use for overpour, bullpen: <words>` or `for all:` | The same, for the named projects or all projects of its sandbox |
+| `/lesson 3 drop` | Revokes it |
+
+**Revoking outdated advice.** Coordinators are asked to report `lesson 3 is outdated` in their retro. The next filed
+audit report, `/lessons` and `/lesson 3` then show it. Send `/lesson 3 drop` (or `use` with corrected words). It takes
+effect with the next prompt Bullpen builds; a run already going keeps what it was told. A dropped lesson is not
+proposed again; `/lesson 3 use <words>` brings it back while it is still proven.
+
+**Boundaries.** A lesson belongs to one sandbox (normal, guarded or prototype), taken from its evidence, and reaches only
+projects of that sandbox, `for all` included. The text of a guarded or prototype lesson stays out of the audit report.
+A project gets at most 8 lessons.
+
+**Provenance.** Tables `lessons`, `lesson_evidence` and `lesson_notes`; every change is a `lesson` event with the words
+before and after, scope, end date and evidence ids, and each prompt that carries lessons logs `change: given` with the
+run id and lesson numbers.
 
 ## Triage (Tess)
 

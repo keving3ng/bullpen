@@ -20,6 +20,9 @@ import type { AuditWindow } from './findings-lifecycle.js';
 import { buildWeeklyReview, renderWeeklyReview, reviewHasChanges } from './weekly-review.js';
 import type { BoardroomMetric, MetricsRead } from './weekly-review.js';
 import { isTranscriptRunId, pruneTranscripts, readTranscriptChunk } from './transcripts.js';
+import { knownLessonsNote, LESSON_AUDIT_RULE, lessonReport, markLessonsReported, recordLessons } from '../lessons/propose.js';
+import type { LessonProposal } from '../lessons/propose.js';
+import type { LessonProject } from '../lessons/store.js';
 import { errorMessage } from '../errors.js';
 import { errorResult, textResult } from '../tool-results.js';
 import { abortAfter } from '../async.js';
@@ -63,6 +66,7 @@ Rules:
 - Every finding needs evidence: event ids from audit_events or run ids from audit_runs that you actually saw. Findings whose evidence ids do not exist are discarded.
 - Known findings from earlier audits are listed in your prompt with ids. When you see the same issue with the same cause again, give its finding_id; a different cause is a new finding with its own title.
 - Put a known finding in verified_fixes only when you read evidence dated after its last evidence that shows it no longer happens. Not seeing it is not a fix. A fix is refused unless you read every run in the window: page audit_runs with offset until it says there are no more.
+${LESSON_AUDIT_RULE}
 - Call submit_findings exactly once, with at most 20 findings, most important first. Submit an empty list if nothing is worth Kevin's time. Then stop.`;
 
 function auditPrompt(scope: AuditScope, known: string): string {
@@ -112,6 +116,7 @@ export interface AuditDeps {
   workbench: AuditWorkbench;
   transcriptsDir: string;
   memory?: MemoryReader;
+  projects?: readonly LessonProject[];
   now: () => Date;
   boardroomMetrics?: () => Promise<BoardroomMetric[] | undefined>;
   buildServer?: (tools: SdkMcpToolDefinition[]) => McpSdkServerConfigWithInstance;
@@ -139,6 +144,7 @@ export interface AuditSession {
   open: boolean;
   findings: Finding[] | undefined;
   fixes?: VerifiedFix[];
+  lessons?: LessonProposal[];
   ledger?: ReadLedger;
 }
 
@@ -244,10 +250,11 @@ function requireMemory(deps: AuditReadDeps): MemoryReader {
   return deps.memory;
 }
 
-function submitFindings(session: AuditSession, findings: Finding[], fixes: VerifiedFix[] | undefined): string {
+function submitFindings(session: AuditSession, findings: Finding[], fixes: VerifiedFix[] | undefined, lessons: LessonProposal[] | undefined): string {
   if (session.findings !== undefined) throw new Error('findings were already submitted; the audit is complete');
   session.findings = findings;
   session.fixes = fixes ?? [];
+  session.lessons = lessons ?? [];
   return `received ${findings.length} findings; the audit is complete, stop now`;
 }
 
@@ -271,7 +278,7 @@ export function buildAuditTools(deps: AuditDeps, session: AuditSession): SdkMcpT
   return [
     ...buildAuditReadTools(deps, session),
     defineAuditTool(deps, session, 'submit_findings', 'Submit your findings once (at most 20), each with event or run ids as evidence.', SUBMIT_FINDINGS_SHAPE,
-      async (input) => submitFindings(session, input.findings, input.verified_fixes)),
+      async (input) => submitFindings(session, input.findings, input.verified_fixes, input.lessons)),
   ];
 }
 
@@ -322,7 +329,10 @@ async function fileReport(deps: AuditDeps, session: AuditSession, window: AuditW
     window, observedAt: deps.now(), findings: kept, fixes: session.fixes ?? [],
     waitingTickets: tickets.waiting, unblockedTickets: tickets.unblocked, coverageComplete: !coverage.partial,
   });
-  const settled = plan.fixes.some((fix) => fix.accepted) || plan.releases.length > 0;
+  const projects = deps.projects ?? [];
+  await recordLessons({ db: deps.db, redactor: deps.redactor, projects, memory: deps.memory, eventsRead: session.ledger?.events ?? new Set(), now: deps.now() }, session.lessons ?? []);
+  const lessons = lessonReport(deps.db, projects, deps.now());
+  const settled = plan.fixes.some((fix) => fix.accepted) || plan.releases.length > 0 || lessons.fresh.length > 0;
   let review: string | undefined;
   if (window.cadence === 'weekly') {
     const weekly = buildWeeklyReview(deps.db, { window, plan, coverage, metrics: await readMetrics(deps) });
@@ -331,7 +341,7 @@ async function fileReport(deps: AuditDeps, session: AuditSession, window: AuditW
   } else if (kept.length === 0 && !settled) {
     return undefined;
   }
-  const report = renderAuditReport(plan, dropped, coverage, projectedCounts(deps.db, plan), review);
+  const report = renderAuditReport(plan, dropped, coverage, projectedCounts(deps.db, plan), review, lessons.text);
   const doc = await deps.workbench.createDocument({
     projectId: AUDIT_WORKBENCH_PROJECT,
     kind: 'proposal',
@@ -340,6 +350,7 @@ async function fileReport(deps: AuditDeps, session: AuditSession, window: AuditW
   });
   await deps.workbench.submitDocument(doc.id, doc.version, doc.revision);
   applyLifecycle(deps.db, plan, doc.id);
+  markLessonsReported(deps.db, lessons.fresh, deps.now());
   return { docId: doc.id, findings: kept.length };
 }
 
@@ -352,7 +363,7 @@ export async function runAudit(deps: AuditDeps, scope: AuditScope = WEEKLY_AUDIT
   const { abort, cancel: cancelDeadline } = abortAfter(AUDIT_TIMEOUT_MS);
   let failure: string | undefined;
   try {
-    failure = await consumeQuery(deps.query, { prompt: auditPrompt(scope, knownFindingsNote(deps.db)), options: auditOptions(deps, tools, abort, scope) }, TIMEOUT_ERROR, (message) => {
+    failure = await consumeQuery(deps.query, { prompt: auditPrompt(scope, `${knownFindingsNote(deps.db)}\n\n${knownLessonsNote(deps.db, deps.projects ?? [], end)}`), options: auditOptions(deps, tools, abort, scope) }, TIMEOUT_ERROR, (message) => {
       usage.tokens = tokensOf(message) ?? usage.tokens;
     });
   } finally {

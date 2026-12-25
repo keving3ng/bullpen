@@ -76,6 +76,8 @@ import { releaseProof } from '../release/close.js';
 import { latestLiveRelease, liveReleaseOf } from '../release/store.js';
 import type { ClaudeAuth } from './env.js';
 import { fileTicketIfRetroRecurs, recordRetro } from './retro.js';
+import { lessonSection } from '../lessons/prompt.js';
+import { lessonsFor } from '../lessons/store.js';
 import { githubAuthPauseReason, githubAuthReason, GithubCredentialError, githubSecretsUsedBy, isGithubAuthFailure, pauseCovers, pausedGithubSecrets, prototypeRepoCredential, recordGithubAuthFailure } from './credential-pause.js';
 import { outageOf, recordOutageFailure } from '../outage-retry.js';
 import { fileCheckTicketIfRecurring, isCheckFix, missingCheckNote, ticketWasBlockedBefore } from './check-loop.js';
@@ -2990,12 +2992,18 @@ export class Supervisor {
     return limitsSection({ now: this.deps.now(), deadline: new Date(run.deadlineAtMs), tz: config.tz, commandMaxMinutes: config.commandMaxMinutes, ...(budgetUsd === undefined ? {} : { budgetUsd }) });
   }
 
+  private lessonNote(run: ActiveRun): string {
+    const lessons = lessonsFor(this.deps.db, run.project, this.deps.now());
+    if (lessons.length > 0) this.runEvent(run, 'lesson', { runId: run.runId, change: 'given', lessons: lessons.map((lesson) => lesson.id) });
+    return lessonSection(lessons);
+  }
+
   private promptFor(run: ActiveRun, ticket: WorkbenchTicket, priorNote: string, budgetUsd: number | undefined): string {
     const deadlockNote = this.deps.config.actThenTell ? deadlockPromptNote(this.deps.db, ticket.id) : '';
     const depsNote = run.depsReady ? DEPS_READY_NOTE : '';
     const visualNote = run.model !== undefined && !isOpusModel(run.model) ? CHEAPER_MODEL_VISUAL_NOTE : '';
     const resumeNote = configChangeResumeNote(this.deps.db, ticket.id);
-    const base = buildCoordinatorPrompt(ticket, run.project, run.directive, this.deps.config.liveCheck) + this.limitsNote(run, budgetUsd) + visualNote + depsNote + deadlockNote + resumeNote + priorNote;
+    const base = buildCoordinatorPrompt(ticket, run.project, run.directive, this.deps.config.liveCheck) + this.lessonNote(run) + this.limitsNote(run, budgetUsd) + visualNote + depsNote + deadlockNote + resumeNote + priorNote;
     const restarted = run.restartNote === undefined ? base : `${base}\n${RESTART_HEADING}\n${RESTART_PREAMBLE} Why: ${run.restartNote}\n`;
     const prompt = run.modelRetryNote === undefined ? restarted : `${restarted}\n${MODEL_RETRY_HEADING}\n${MODEL_RETRY_PREAMBLE} ${fenceUntrusted('coordinator', run.modelRetryNote)}\n`;
     run.restartNote = undefined;

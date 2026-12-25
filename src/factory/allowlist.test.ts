@@ -71,6 +71,7 @@ test('BULLPEN-91: a change to any never-allowed group is stopped, even when it i
     [ADDED('docs/operations.md'), 'it changed the agent instructions'],
     [EDITED('config/projects.json'), 'it changed the agent instructions'],
     [ADDED('src/memory/new.test.ts'), 'it changed the agent instructions'],
+    [ADDED('src/lessons/new.test.ts'), 'it changed the agent instructions'],
     [ADDED('.claude/settings.json'), 'it changed a file git treats specially'],
     [ADDED('.github/workflows/ci.yml'), 'it changed a file git treats specially'],
     [ADDED('.gitattributes'), 'it changed a file git treats specially'],

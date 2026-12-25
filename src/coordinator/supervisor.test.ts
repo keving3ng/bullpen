@@ -5020,3 +5020,15 @@ test('BULLPEN-115: a done fix for a check-labelled ticket that changed no test s
   assert.ok((await run(['src/web/health.ts'])).includes(MISSING_CHECK_NOTE));
   assert.ok(!(await run(['src/web/health.ts', 'src/web/health.test.ts'])).includes(MISSING_CHECK_NOTE));
 });
+
+test('BULLPEN-265: a run is told the lessons Kevin put in use for its project, and which ones is recorded', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
+  const insert = h.db.prepare("INSERT INTO lessons (sandbox, summary, state, guidance, scope, proposed_at, expires_at) VALUES ('coord', 'model text', 'active', ?, ?, '2026-11-01', '2027-01-01T00:00:00.000Z')");
+  insert.run('Install the packages first.', '["overpour"]');
+  insert.run('Not for this project.', '["second"]');
+  const runId = await dispatchAndWait(h);
+  const prompt = h.spawns[0]?.args[1] ?? '';
+  assert.match(prompt, /## Lessons from earlier runs\n[^\n]*\n- Lesson 1 \(until 2027-01-01\): Install the packages first\.\n/);
+  assert.ok(!prompt.includes('Not for this project.') && !prompt.includes('model text'));
+  assert.deepEqual(h.events().filter((event) => event.kind === 'lesson').map((event) => event.payload), [{ runId, change: 'given', lessons: [1] }]);
+});

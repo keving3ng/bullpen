@@ -186,12 +186,16 @@ const SECRET_SHAPE_PATTERNS: readonly RegExp[] = [
   /\b(api[_-]?key|secret|token|password)\s*[:=]\s*["']?[a-z0-9_\-./+]{16,}/i,
 ];
 
+export function hasSecretShape(text: string): boolean {
+  return SECRET_SHAPE_PATTERNS.some((pattern) => pattern.test(text));
+}
+
 export function screenshotRefusal(page: PageRead, redact: (text: string) => string): string | undefined {
   if (page.status >= 300 && page.status < 400) return `the page redirects (HTTP ${page.status}), likely to a sign-in page`;
   if (page.status !== 200) return `the page answered HTTP ${page.status}`;
   if (SIGN_IN_PATTERNS.some((pattern) => pattern.test(page.body))) return 'the page looks like a sign-in page';
   if (redact(page.body) !== page.body) return 'the page shows a secret Bullpen holds';
-  if (SECRET_SHAPE_PATTERNS.some((pattern) => pattern.test(page.body))) return 'the page shows something shaped like a secret';
+  if (hasSecretShape(page.body)) return 'the page shows something shaped like a secret';
   return undefined;
 }
 

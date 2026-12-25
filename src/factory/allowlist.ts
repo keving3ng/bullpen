@@ -49,7 +49,7 @@ export const NEVER_GROUPS: readonly { label: string; patterns: readonly string[]
   { label: 'the tap-free list itself', patterns: ['src/factory/**'] },
   {
     label: 'the agent instructions',
-    patterns: ['.claude/**', '**/README*', 'docs/superpowers/**', 'docs/OPERATIONS*', 'src/memory/**', 'src/audit/**', 'config/**'],
+    patterns: ['.claude/**', '**/README*', 'docs/superpowers/**', 'docs/OPERATIONS*', 'src/memory/**', 'src/audit/**', 'src/lessons/**', 'config/**'],
   },
   { label: 'the entry points', patterns: ['src/main*', 'src/app*', 'src/config*'] },
 ];

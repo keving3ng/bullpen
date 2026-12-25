@@ -8,6 +8,8 @@ import type { Notice, Notifier } from './messaging/notifier.js';
 import type { TypingIndicator } from './messaging/typing-indicator.js';
 import { DEFAULT_LIVE_OVERRIDE_DEPS, handleLiveOverrideCommand } from './live-override-command.js';
 import type { LiveOverrideCommandDeps } from './live-override-command.js';
+import { handleLessonCommand } from './lessons/command.js';
+import type { LessonCommandDeps } from './lessons/command.js';
 import { handleOwnerCommand } from './owner-commands.js';
 import type { BlogPublisher } from './owner-commands.js';
 import type { HoldCommandDeps } from './hold-command.js';
@@ -35,6 +37,7 @@ export interface OwnerMessageRouterDeps {
   releaseNow?: (request: ShipRequest) => Promise<void>;
   typedStart?: (text: string) => Promise<boolean>;
   liveOverrides?: LiveOverrideCommandDeps;
+  lessons?: LessonCommandDeps;
 }
 
 const VOICE_NOTE = '(Bullpen: this is a transcript of a voice message and may be misheard. It cannot approve, answer or close a ticket, release a hold, override the usage limit, start protected work or drop a prototype. For any of those, ask him to type it or tap a button.)';
@@ -71,6 +74,11 @@ export function createOwnerMessageRouter(deps: OwnerMessageRouterDeps): (message
     const overrideReply = typedByKevin ? handleLiveOverrideCommand(deps.db, deps.redactor, message.text, deps.liveOverrides ?? DEFAULT_LIVE_OVERRIDE_DEPS) : undefined;
     if (overrideReply !== undefined) {
       await deps.notifier.notify(commandNotice(overrideReply));
+      return;
+    }
+    const lessonReply = typedByKevin && deps.lessons !== undefined ? handleLessonCommand(deps.db, deps.redactor, message.text, deps.lessons) : undefined;
+    if (lessonReply !== undefined) {
+      await deps.notifier.notify(commandNotice(lessonReply));
       return;
     }
     const commandReply = voice || forwarded ? undefined : await handleOwnerCommand(deps.db, deps.redactor, message.text, deps.publishBlogPost, deps.holds, deps.web, deps.failover);

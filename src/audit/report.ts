@@ -3,6 +3,7 @@ import type { ShadowSummary } from '../shadow/store.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import type { RunCoverage } from './coverage.js';
+import { LESSON_PROPOSAL_SCHEMA, MAX_PROPOSED_LESSONS } from '../lessons/propose.js';
 import { FINDING_ID_PATTERN } from './findings-lifecycle.js';
 import type { DatedEvidence, FindingObservation, FindingState, FindingRelease, FixDecision, LifecyclePlan } from './findings-lifecycle.js';
 
@@ -41,6 +42,8 @@ export const SUBMIT_FINDINGS_SHAPE = {
   findings: z.array(FINDING_SCHEMA).max(MAX_FINDINGS).describe(`At most ${MAX_FINDINGS} findings, each backed by event or run ids you saw`),
   verified_fixes: z.array(VERIFIED_FIX_SCHEMA).max(MAX_FINDINGS).optional()
     .describe('Known findings you checked and found fixed, each with evidence that the fix holds. Not seeing an issue is not a fix: leave it out.'),
+  lessons: z.array(LESSON_PROPOSAL_SCHEMA).max(MAX_PROPOSED_LESSONS).optional()
+    .describe('Problems that retro events report repeatedly, for Kevin to turn into guidance'),
 };
 
 export type Finding = z.output<typeof FINDING_SCHEMA>;
@@ -139,6 +142,7 @@ export function renderAuditReport(
   coverage: RunCoverage,
   counts: Record<FindingState, number>,
   review?: string,
+  lessons?: string,
 ): { title: string; content: string } {
   const { window } = plan;
   const title = `Bullpen ${window.cadence} self-audit, ${window.start} to ${window.end}`;
@@ -153,8 +157,8 @@ export function renderAuditReport(
     countsLine(counts),
   ].join('\n');
   const sections = plan.observations.map((observation, index) => findingSection(observation, index));
-  const reviewSection = review === undefined ? [] : [review];
-  return { title, content: [header, ...reviewSection, ...sections, ...fixesSection(plan.fixes), ...releasesSection(plan.releases)].join('\n\n') };
+  const extras = [review, lessons].filter((section) => section !== undefined);
+  return { title, content: [header, ...extras, ...sections, ...fixesSection(plan.fixes), ...releasesSection(plan.releases)].join('\n\n') };
 }
 
 export type AuditStatus = 'ok' | 'deferred' | 'gave_up' | 'failed';

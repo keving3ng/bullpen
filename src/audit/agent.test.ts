@@ -630,3 +630,28 @@ test('BULLPEN-264: a first, partial or interrupted week is named as incomplete, 
     assert.equal(h.calls.filter((call) => call.method === 'createDocument').length, documents, `${name}: no second report`);
   }
 });
+
+test('BULLPEN-265: the audit files a proven lesson once for Kevin, and one from a single project only waits', async () => {
+  const s = setup();
+  const retro = (project: string): number => appendEvent(s.db, s.redactor, { actor: 'retro', kind: 'retro', project, ticket: `${project}-1`, payload: { wrongOrMissing: 'no packages' } });
+  const events = [retro('overpour'), retro('second')];
+  const wbCalls: WbCall[] = [];
+  const audit = async (retroEvents: number[]): Promise<{ result: AuditResult | undefined; prompt: unknown }> => {
+    const capture: Capture = { options: [], tools: [], outputs: new Map() };
+    const scripted = scriptedQuery(capture, [['audit_events', { kind: 'retro' }], ['submit_findings', { findings: [], lessons: [{ summary: 'Packages are missing', retro_events: retroEvents }] }]]);
+    let prompt: unknown;
+    const result = await runAudit({
+      query: (params) => { prompt = params.prompt; return scripted(params); },
+      db: s.db, redactor: s.redactor, workbench: recordingWorkbench(wbCalls), transcriptsDir: s.transcriptsDir, now: () => new Date(),
+      projects: [{ name: 'overpour' }, { name: 'second' }], buildServer: capturingServer(capture),
+    }, DAILY_AUDIT_SCOPE);
+    return { result, prompt };
+  };
+  assert.equal((await audit(events.slice(0, 1))).result, undefined);
+  assert.deepEqual((await audit(events)).result, { docId: 'DOC-1', findings: 0 });
+  const created = wbCalls.find((call) => call.method === 'createDocument')?.args[0] as Record<string, unknown>;
+  assert.match(String(created['content']), /## Repeated lessons[\s\S]*- Lesson 1, seen in overpour, second: Packages are missing/);
+  const again = await audit(events);
+  assert.equal(again.result, undefined, 'the same lesson is not filed twice');
+  assert.match(String(again.prompt), /Known lessons:\n<untrusted source="events">\[\{"lesson_id":1,/);
+});

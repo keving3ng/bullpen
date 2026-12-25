@@ -133,6 +133,29 @@ CREATE TABLE IF NOT EXISTS push_mutes (
   set_by TEXT NOT NULL,
   set_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS lessons (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  sandbox TEXT NOT NULL CHECK(sandbox IN ('coord','guarded','prototype')),
+  summary TEXT NOT NULL,
+  state TEXT NOT NULL CHECK(state IN ('proposed','active','dropped')),
+  guidance TEXT,
+  scope TEXT NOT NULL,
+  proposed_at TEXT NOT NULL,
+  reported_at TEXT,
+  expires_at TEXT
+);
+CREATE TABLE IF NOT EXISTS lesson_evidence (
+  lesson_id INTEGER NOT NULL,
+  event_id INTEGER NOT NULL,
+  PRIMARY KEY (lesson_id, event_id)
+);
+CREATE TABLE IF NOT EXISTS lesson_notes (
+  lesson_id INTEGER NOT NULL,
+  area TEXT NOT NULL,
+  project TEXT NOT NULL,
+  name TEXT NOT NULL,
+  PRIMARY KEY (lesson_id, area, project, name)
+);
 CREATE TABLE IF NOT EXISTS push_mute_seeded (id INTEGER PRIMARY KEY CHECK(id = 1));
 -- Kevin muted kegclaude on 2026-12-10, once: later /unmute-pushes must not bring the row back.
 INSERT INTO push_mutes (project, set_by, set_at) SELECT 'kegclaude', 'kevin', '2026-12-10T00:00:00.000Z' WHERE NOT EXISTS (SELECT 1 FROM push_mute_seeded);

@@ -10,6 +10,8 @@ import { createOwnerMessageRouter } from './owner-router.js';
 import { bindToolsToTurn } from './leon/agent.js';
 import { TurnContext } from './leon/turn-context.js';
 import { createLeonNotify } from './leon/turn-notices.js';
+import { recordLessons } from './lessons/propose.js';
+import { lessonsFor } from './lessons/store.js';
 import { openDatabase } from './store/db.js';
 import { appendEvent } from './store/events.js';
 import { Redactor } from './store/redact.js';
@@ -476,4 +478,26 @@ test('BULLPEN-376: /ship without a release job says so; a near miss gets the syn
     assert.deepEqual(notices, [{ kind: 'command_reply', text: reply }], text);
     assert.deepEqual(calls, [], text);
   }
+});
+
+test('BULLPEN-265: only words Kevin types can promote a lesson, not a button Leon worded, a voice message or a forward', async () => {
+  const { db, redactor, calls } = setup();
+  const now = new Date('2026-12-10T12:00:00Z');
+  const projects = [{ name: 'overpour' }, { name: 'bullpen' }];
+  const events = projects.map(({ name }) => Number(db.prepare("INSERT INTO events (ts, actor, kind, project, ticket, payload) VALUES (?, 'retro', 'retro', ?, 'T-1', '{}')").run(now.toISOString(), name).lastInsertRowid));
+  await recordLessons({ db, redactor, projects, eventsRead: new Set(events), now }, [{ summary: 'Packages are missing', retro_events: events }]);
+  const notices: Notice[] = [];
+  const route = createOwnerMessageRouter({
+    db, redactor, leon: { handle: async (text, origin) => { calls.push([text, origin]); return 'ok'; } }, notifier: { notify: async (notice) => { notices.push(notice); return 'sent'; } },
+    holds: { tz: 'America/Toronto', now: () => now, lookupTicket: async () => 'exists' }, lessons: { projects, now: () => now },
+  });
+  const text = '/lesson 1 use Install first.';
+  const untyped: Partial<OwnerMessage>[] = [{ askTap: { eventId: 9, optionIndex: 0 } }, { voice: true }, { forwarded: true }];
+  for (const extra of untyped) await route({ text, messageId: 1, ...extra });
+  assert.equal(calls.length, untyped.length);
+  assert.deepEqual(lessonsFor(db, { name: 'overpour' }, now), []);
+  await route({ text, messageId: 2 });
+  assert.equal(calls.length, untyped.length);
+  assert.match(notices.at(-1)?.text ?? '', /^Lesson 1 is in use/);
+  assert.equal(lessonsFor(db, { name: 'overpour' }, now)[0]?.guidance, 'Install first.');
 });

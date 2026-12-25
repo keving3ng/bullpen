@@ -27,8 +27,12 @@ export interface WriteupInput {
   now: Date;
 }
 
+export function carriesToken(text: string): boolean {
+  return TOKEN_PREFIXED.test(text) || LONG_OPAQUE.test(text);
+}
+
 export function cleanWriteupText(text: string, codePrefixes: readonly string[]): string | undefined {
-  if (TOKEN_PREFIXED.test(text) || LONG_OPAQUE.test(text)) return undefined;
+  if (carriesToken(text)) return undefined;
   const flat = plainLine(plainRefs(text), MAX_WRITEUP_CHARS * 2, codePrefixes);
   const sentences = flat.split(SENTENCE_END).filter((sentence) => sentence !== '');
   const kept = sentences.slice(0, MAX_WRITEUP_SENTENCES).join(' ').slice(0, MAX_WRITEUP_CHARS).trim();
@@ -38,7 +42,7 @@ export function cleanWriteupText(text: string, codePrefixes: readonly string[]):
 
 function safeLink(link: string | undefined): string | undefined {
   if (link === undefined || link.length > MAX_LINK_CHARS || !SAFE_LINK.test(link)) return undefined;
-  return TOKEN_PREFIXED.test(link) || LONG_OPAQUE.test(link) ? undefined : link;
+  return carriesToken(link) ? undefined : link;
 }
 
 export function recordWriteup(db: DatabaseSync, input: WriteupInput): boolean {

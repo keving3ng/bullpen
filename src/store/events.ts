@@ -21,7 +21,8 @@ export type EventKind =
   | 'run_diagnostic'
   | 'deploy_pause'
   | 'inferred_order'
-  | 'housekeeping';
+  | 'housekeeping'
+  | 'lesson';
 
 export interface NewEvent {
   actor: string;

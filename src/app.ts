@@ -805,6 +805,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       workbench: workbenchFor(AUDIT_AGENT),
       transcriptsDir,
       memory: createMemoryReader({ memory: leonMemory, projects: config.projects }),
+      projects: config.projects,
       now,
     }, scope, usage),
   });
@@ -924,7 +925,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     }, ticket),
   });
   const typedStart = createTypedStartHandler({ db, now, tap: handleTriageTap, notify: (notice) => notifier.notify(notice) });
-  const routeMessage = createOwnerMessageRouter({ db, redactor, leon, notifier, leonNoticesIn: leonNotify.noticesIn, publishBlogPost, holds: { tz: config.tz, now, lookupTicket: workbenchTicketLookup(leonWorkbench) }, web: { publicUrl: config.publicUrl, now }, failover: { caps: config.failoverCaps, tz: config.tz, now }, liveOverrides: { limits: config.runLimits, tz: config.tz, now }, typing, ticketAnswers, typedStart, ...(releaseJob === undefined ? {} : { releaseNow: (request) => releaseJob.requestNow(request) }) });
+  const routeMessage = createOwnerMessageRouter({ db, redactor, leon, notifier, leonNoticesIn: leonNotify.noticesIn, publishBlogPost, holds: { tz: config.tz, now, lookupTicket: workbenchTicketLookup(leonWorkbench) }, web: { publicUrl: config.publicUrl, now }, failover: { caps: config.failoverCaps, tz: config.tz, now }, liveOverrides: { limits: config.runLimits, tz: config.tz, now }, lessons: { projects: config.projects, now }, typing, ticketAnswers, typedStart, ...(releaseJob === undefined ? {} : { releaseNow: (request) => releaseJob.requestNow(request) }) });
 
   const capture = createCaptureHandler({
     isProtected: isProtectedProject,
