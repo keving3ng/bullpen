@@ -63,10 +63,12 @@ test('BULLPEN-507: nothing is asked without the token or while usage is paused',
 
 test('BULLPEN-507: a security ticket is never asked as a question that lapses, whatever the model would say', async () => {
   const { deps, decisions, prompts } = harness('{"decision":"confirm","reason":"fine"}');
-  await checkQuestions({
-    ...deps,
-    client: async () => ({ listUnchecked: async () => [{ ...QUESTION, kind: 'product_direction' }], decide: async (id, decision) => { decisions.push([id, decision]); } }),
-    getTicket: async () => ({ ...TICKET, labels: ['Security'] }),
-  });
-  assert.deepEqual([decisions, prompts], [[['BR-Q1', 'decline']], []]);
+  for (const ticket of [{ ...TICKET, labels: ['Security'] }, { ...TICKET, labelsUnreadable: true as const }]) {
+    await checkQuestions({
+      ...deps,
+      client: async () => ({ listUnchecked: async () => [{ ...QUESTION, kind: 'product_direction' }], decide: async (id, decision) => { decisions.push([id, decision]); } }),
+      getTicket: async () => ticket,
+    });
+  }
+  assert.deepEqual([decisions, prompts], [[['BR-Q1', 'decline'], ['BR-Q1', 'decline']], []]);
 });

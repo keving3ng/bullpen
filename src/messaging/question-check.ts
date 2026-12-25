@@ -3,6 +3,7 @@ import type { Options, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import { abortAfter } from '../async.js';
 import type { UncheckedQuestion, WorkbenchComment, WorkbenchQuestionCheckClient, WorkbenchTicket } from '../clients/workbench.js';
+import { mayHoldSecurityWork } from '../documents/review-rule.js';
 import { errorMessage } from '../errors.js';
 import type { QueryFn } from '../leon/agent.js';
 import { SONNET_MEDIUM } from '../models.js';
@@ -22,8 +23,7 @@ const ATTEMPTS_PER_QUESTION = 3;
 const COMMENTS_SHOWN = 10;
 const REASON_MAX_CHARS = 1500;
 const LAPSING_KIND = 'product_direction';
-const NEVER_LAPSING_LABELS: readonly string[] = ['security', 'security-core'];
-const SECURITY_DECLINE_REASON = 'This ticket is labelled security, so it cannot be asked as product_direction, which takes its recommendation if Kevin stays silent. File it under the kind that fits.';
+const SECURITY_DECLINE_REASON = 'This ticket may hold security work, so it cannot be asked as product_direction, which takes its recommendation if Kevin stays silent. File it under the kind that fits.';
 
 export const CHECK_SYSTEM_PROMPT = [
   'An agent wants to interrupt Kevin, the owner, with a question. You decide whether Kevin is really needed.',
@@ -101,7 +101,7 @@ function failedAttempts(db: DatabaseSync, askId: string): number {
 async function checkOne(deps: QuestionCheckDeps, client: WorkbenchQuestionCheckClient, question: UncheckedQuestion): Promise<void> {
   try {
     const ticket = await deps.getTicket(question.ticketId);
-    if (question.kind === LAPSING_KIND && ticket.labels.some((label) => NEVER_LAPSING_LABELS.includes(label.trim().toLowerCase()))) {
+    if (question.kind === LAPSING_KIND && mayHoldSecurityWork(ticket)) {
       await client.decide(question.id, 'decline', SECURITY_DECLINE_REASON);
       return;
     }
