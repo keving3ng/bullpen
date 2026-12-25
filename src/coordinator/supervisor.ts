@@ -52,6 +52,8 @@ import type { EventKind } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { isMemoryProjectName, projectAreaOf, pruneArea, sharedAreaOf } from '../memory/areas.js';
 import { fenceUntrusted } from '../untrusted.js';
+import { ASSUMPTION_EVENT, assumptionNote, heldBefore, holdFor, isUrgent, readWorkbenchFacts, runAssumptionCheck } from './assumption-check.js';
+import type { WorkbenchReads } from './assumption-check.js';
 import { priorEffectsNote, readFact } from './prior-effects.js';
 import type { EffectFact } from './prior-effects.js';
 import { isSubscriptionUsageRefusal, resetDayOf, tierVerdict } from '../usage/failover.js';
@@ -441,6 +443,7 @@ interface ActiveRun {
   choice: ChoiceQuestion | undefined;
   pictures: ResultPictures | undefined;
   attemptsStarted: number;
+  assumptionNote: string;
   deployCommandsSeen: number;
   commands: RunCommands;
   coordinatorEnded: boolean;
@@ -1344,6 +1347,7 @@ export class Supervisor {
       choice: undefined,
       pictures: undefined,
       attemptsStarted: 0,
+      assumptionNote: '',
       deployCommandsSeen: 0,
       commands: new RunCommands(),
       coordinatorEnded: false,
@@ -2288,7 +2292,10 @@ export class Supervisor {
   }
 
   private async runCoordinatorPasses(run: ActiveRun): Promise<Decision> {
+    const workbenchReads = run.ticket === undefined ? undefined : readWorkbenchFacts(run.wb, run.ticket, this.deps.config.projects.map(ticketPrefixOf));
     const env = await this.timedSetup(run);
+    const hold = workbenchReads === undefined ? undefined : await this.checkAssumptions(run, await workbenchReads);
+    if (hold !== undefined) return hold;
     await this.recordLiveBaseline(run);
     await this.recordCheckBaseline(run);
     const first = await this.runModelPass(run, env);
@@ -2299,6 +2306,20 @@ export class Supervisor {
     this.deps.db.prepare('UPDATE runs SET retry_model = ? WHERE id = ?').run(OPUS_MODEL, run.runId);
     this.runEvent(run, 'model_retry', { runId: run.runId, from, to: OPUS_MODEL, reason: first.decision.reason });
     return (await this.runModelPass(run, env)).decision;
+  }
+
+  private async checkAssumptions(run: ActiveRun, workbench: WorkbenchReads): Promise<Decision | undefined> {
+    const { ticket } = run;
+    if (ticket === undefined || run.termination !== undefined) return undefined;
+    const check = await runAssumptionCheck({ ticket, prefixes: this.deps.config.projects.map(ticketPrefixOf), workbench, git: this.gitFor(run), repoDir: run.paths.repoDir });
+    run.assumptionNote = this.deps.redactor.redact(assumptionNote(check));
+    const fingerprint = ticketFingerprint(ticket);
+    const mayHold = run.trigger === 'auto' && !isUrgent(ticket) && !heldBefore(this.deps.db, run.ticketId, fingerprint);
+    const hold = mayHold ? holdFor(check.findings) : undefined;
+    if (check.findings.length > 0 || check.unread.length > 0) {
+      this.runEvent(run, ASSUMPTION_EVENT, { runId: run.runId, fingerprint, held: hold !== undefined, findings: check.findings, unread: check.unread });
+    }
+    return hold;
   }
 
   private async timedSetup(run: ActiveRun): Promise<Record<string, string>> {
@@ -3003,7 +3024,7 @@ export class Supervisor {
     const depsNote = run.depsReady ? DEPS_READY_NOTE : '';
     const visualNote = run.model !== undefined && !isOpusModel(run.model) ? CHEAPER_MODEL_VISUAL_NOTE : '';
     const resumeNote = configChangeResumeNote(this.deps.db, ticket.id);
-    const base = buildCoordinatorPrompt(ticket, run.project, run.directive, this.deps.config.liveCheck) + this.lessonNote(run) + this.limitsNote(run, budgetUsd) + visualNote + depsNote + deadlockNote + resumeNote + priorNote;
+    const base = buildCoordinatorPrompt(ticket, run.project, run.directive, this.deps.config.liveCheck) + this.lessonNote(run) + run.assumptionNote + this.limitsNote(run, budgetUsd) + visualNote + depsNote + deadlockNote + resumeNote + priorNote;
     const restarted = run.restartNote === undefined ? base : `${base}\n${RESTART_HEADING}\n${RESTART_PREAMBLE} Why: ${run.restartNote}\n`;
     const prompt = run.modelRetryNote === undefined ? restarted : `${restarted}\n${MODEL_RETRY_HEADING}\n${MODEL_RETRY_PREAMBLE} ${fenceUntrusted('coordinator', run.modelRetryNote)}\n`;
     run.restartNote = undefined;

@@ -26,7 +26,7 @@ import { createDirective, linkTicket, seedDirectiveZero } from '../directives.js
 import type { FailoverCaps } from '../usage/failover.js';
 import { handleOwnerCommand } from '../owner-commands.js';
 import { WorkbenchError } from '../clients/workbench.js';
-import type { AgentRunReport, DeliveryRecord, DispatchRecord, WorkbenchAudit, WorkbenchClient, WorkbenchTicket, TicketBlocker } from '../clients/workbench.js';
+import type { AgentRunReport, DeliveryRecord, DispatchRecord, WorkbenchAudit, WorkbenchClient, WorkbenchTicket, TicketBlocker, WorkbenchTaskDetail } from '../clients/workbench.js';
 import type { AppConfig, CoordUser, DeliveryMode, GitIdentity, GithubTokenSecretName, ProjectDeploy } from '../config.js';
 import type { ChecksView, GitHubPullOpener, GitHubPullReader, PullView } from '../clients/github-pulls.js';
 import type { GuardedPushInput, GuardedPushOutcome, SeedBundle, SeedInput } from './guarded-push.js';
@@ -47,6 +47,7 @@ import type { Notice, Notifier } from '../messaging/notifier.js';
 import { KegError } from '../clients/keg.js';
 import type { KegMintRequest } from '../clients/keg.js';
 import type { KegSelfDeployRow } from '../clients/keg-self-deploys.js';
+import { ASSUMPTIONS_HEADING } from './assumption-check.js';
 import { PRIOR_EFFECTS_HEADING } from './prior-effects.js';
 import { kegCredentialTtlSeconds, MAX_KEG_CREDENTIAL_TTL_SECONDS, Supervisor } from './supervisor.js';
 import type { ChildProcessLike, PushDeployDone, RunSummary, SupervisorDeps } from './supervisor.js';
@@ -220,6 +221,8 @@ interface FakeOptions {
   recheckGithubCredentials?: () => Promise<void>;
   ticketFields?: Partial<WorkbenchTicket>;
   results?: unknown[];
+  citedTickets?: Record<string, Partial<WorkbenchTicket> | Error>;
+  openTickets?: WorkbenchTaskDetail[];
   proposalOutcome?: RepoProposalOutcome | Error;
   duringProposal?: () => Promise<void>;
   stderrError?: string;
@@ -394,13 +397,17 @@ function fakeWorkbench(calls: WbCall[], options: FakeOptions, states: FakeTicket
         throw new Error('not used');
       },
       async listTasks() {
-        throw new Error('not used');
+        record('listTasks');
+        return options.openTickets ?? [];
       },
       async listComments() {
         throw new Error('not used');
       },
       async getTicketState(id) {
         record('getTicketState', id);
+        const cited = options.citedTickets?.[id];
+        if (cited instanceof Error) throw cited;
+        if (cited !== undefined) return { ticket: { ...makeTicket(), id, ...cited }, blocker: undefined };
         ticketStateReads += 1;
         options.onTicketStateRead?.(ticketStateReads);
         const state = states.get(id) ?? { status: 'in_progress', blocker: undefined };
@@ -1186,6 +1193,46 @@ test('error outcome retries once in the same worktree, then blocked', async () =
   assert.equal(patch['status'], 'blocked');
   assert.match(String((patch['blocker'] as Record<string, unknown>)['reason']), /Reached max turns/);
   assert.equal(h.runRow(runId)?.['status'], 'blocked');
+});
+
+test('BULLPEN-266: a run is held before any paid attempt only for a concrete blocker, and is told of uncertain matches', async () => {
+  const similar = { ...makeTicket(), id: 'POUR-8', title: 'Add the pour timer to the brew page', createdAt: 1, claimActive: false, workType: 'planned', dependsOn: [], externalSource: false };
+  const waits = { description: 'Depends on POUR-3.' };
+  const open = { citedTickets: { 'POUR-3': { status: 'ready' } } };
+  const cases: [string, FakeOptions, boolean, 'dependency' | 'verification' | undefined, RegExp | undefined][] = [
+    ['open prerequisite', { ticketFields: waits, ...open }, true, 'dependency', undefined],
+    ['cancelled prerequisite', { ticketFields: waits, citedTickets: { 'POUR-3': { status: 'cancelled' } } }, true, 'verification', undefined],
+    ['prerequisite Workbench does not have', { ticketFields: waits, citedTickets: { 'POUR-3': new WorkbenchError('no such task', 404) } }, true, 'verification', undefined],
+    ['prerequisite that could not be read', { ticketFields: waits, citedTickets: { 'POUR-3': new WorkbenchError('unreachable', 0) } }, true, undefined, undefined],
+    ["Kevin's own start", { ticketFields: waits, ...open }, false, undefined, /open_prerequisite.*POUR-3 is still ready/],
+    ['P0', { ticketFields: { ...waits, priority: 0 }, ...open }, true, undefined, undefined],
+    ['possible duplicate', { ticketFields: { title: 'Add a pour timer to the brew page' }, openTickets: [similar] }, true, undefined, /duplicate \(uncertain\): open ticket POUR-8/],
+    ['valid ticket', {}, true, undefined, undefined],
+  ];
+  for (const [name, options, autonomous, cause, told] of cases) {
+    const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, ...options });
+    await dispatchAndWait(h, autonomous);
+    const patch = finalTicketWrite(h)?.args[2] as Record<string, unknown>;
+    assert.equal(h.spawns.length, cause === undefined ? 1 : 0, name);
+    assert.equal(patch['status'], cause === undefined ? 'done' : 'blocked', name);
+    if (cause !== undefined) assert.equal((patch['blocker'] as { cause: string }).cause, cause, name);
+    assert.deepEqual(patch['depends_on'], cause === 'dependency' ? ['POUR-3'] : undefined, name);
+    const prompt = h.spawns[0]?.args[1] ?? '';
+    assert.equal(prompt.includes(ASSUMPTIONS_HEADING), told !== undefined, name);
+    if (told !== undefined) assert.match(prompt, told, name);
+    assert.ok(writes(h.wbCalls).every((call) => call.args[0] === TICKET_ID), `no other ticket is written: ${name}`);
+    if (name === 'P0') assert.ok(!h.wbCalls.some((call) => call.method === 'listTasks' || call.args[0] === 'POUR-3'), 'a P0 waits for no Workbench read');
+  }
+});
+
+test('BULLPEN-266: a ticket put back to Ready with the same text after a hold runs', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, ticketFields: { description: 'Depends on POUR-3.' }, citedTickets: { 'POUR-3': { status: 'cancelled' } } });
+  await dispatchAndWait(h);
+  assert.equal(h.spawns.length, 0);
+  h.db.prepare('UPDATE runs SET id = ?').run('earlier-run');
+  await dispatchAndWait(h);
+  assert.equal(h.spawns.length, 1);
+  assert.match(h.spawns[0]?.args[1] ?? '', /stale_decision.*POUR-3 was cancelled/);
 });
 
 test('BULLPEN-187: a retried attempt\'s prompt names the commit, pull request and Keg deploy the first attempt made, or says a source is unknown', async () => {
@@ -3615,7 +3662,7 @@ test('docs project: a run that changed only documentation on main is done; refs 
     assert.deepEqual(call.args, ['ls-remote', 'https://github.com/keving3ng/overpour.git']);
     assert.equal(call.cwd, h.dataDir, 'outside any clone');
   }
-  const diff = h.gitCalls.find((call) => call.args.includes('log'));
+  const diff = h.gitCalls.find((call) => call.args.includes('--raw'));
   assert.ok(diff !== undefined);
   assert.equal(diff.args.at(-1), `${DOCS_BASE}..${DOCS_HEAD}`);
   assert.ok(diff.args.includes('--no-replace-objects'));
@@ -3675,7 +3722,7 @@ test('docs project: a push between docs runs is named by the next run as a gap n
   const h = gapHarness((range) => (range === `checked0..${DOCS_HEAD}` ? ['scripts/late.sh'] : []));
   writeDocsCheckBase(h.db, 'overpour', new Map([['refs/heads/main', 'checked0']]), new Date());
   await dispatchAndWait(h);
-  assert.deepEqual(h.gitCalls.filter((call) => call.args.includes('log')).map((call) => call.args.at(-1)), [`checked0..${DOCS_HEAD}`]);
+  assert.deepEqual(h.gitCalls.filter((call) => call.args.includes('--raw')).map((call) => call.args.at(-1)), [`checked0..${DOCS_HEAD}`]);
   const write = JSON.stringify(finalTicketWrite(h));
   assert.match(write, /"status":"done"/, 'a code-free run is not blocked for a push it did not make');
   const gap = h.events().find((event) => event.kind === 'warn' && event.payload['stage'] === 'docs_gap');
@@ -3829,7 +3876,7 @@ test('docs project: a lost claim is never turned into a block, and is not checke
 test('code projects run no docs-only check', async () => {
   const h = makeHarness({ overpourDeploy: { kind: 'none' }, fixture: 'stream-ok.jsonl', result: DONE_RESULT });
   await dispatchAndWait(h);
-  assert.equal(h.gitCalls.some((call) => call.args.includes('log') || call.args[0] === 'ls-remote'), false);
+  assert.equal(h.gitCalls.some((call) => call.args.includes('--raw') || call.args[0] === 'ls-remote'), false);
   assert.match(JSON.stringify(finalTicketWrite(h)), /"status":"done"/);
 });
 

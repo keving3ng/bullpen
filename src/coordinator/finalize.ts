@@ -22,7 +22,7 @@ export type Termination =
 
 export type Decision =
   | { kind: 'done'; result: CoordinatorResult }
-  | { kind: 'blocked'; reason: string; cause?: BlockerCause; releaseCommit?: string; releaseProof?: string; mergedCommit?: string; releaseWait?: string; fromCoordinator?: true; retro?: Retro; userAction?: string; configChange?: ConfigChangeWait }
+  | { kind: 'blocked'; reason: string; cause?: BlockerCause; releaseCommit?: string; releaseProof?: string; mergedCommit?: string; releaseWait?: string; fromCoordinator?: true; retro?: Retro; userAction?: string; configChange?: ConfigChangeWait; waitsOn?: readonly string[] }
   | { kind: 'limit_hit'; resetsAt: number | undefined }
   | { kind: 'setup_failed'; message: string; outage?: OutageService }
   | Termination;
@@ -50,6 +50,8 @@ export const AWAITING_RELEASE_ACTION = 'ships with next self-deploy';
 const AWAITING_RELEASE_RESOLUTION = { owner: 'agent', action: AWAITING_RELEASE_ACTION };
 const USER_STEPS_ACTION = 'Do the numbered steps in user_action, then move the ticket back to Ready';
 const AWAITING_RELEASE_CAUSE: BlockerCause = 'dependency';
+const PREREQUISITE_CAUSE: BlockerCause = 'dependency';
+const PREREQUISITE_ACTION = 'Bullpen moves the ticket back to Ready when its prerequisites are done';
 const DEFAULT_BLOCKED_CAUSE: BlockerCause = 'verification';
 const STOPPED_CAUSE = 'user_input';
 const STOPPED_RESOLUTION = { owner: 'user', action: 'Move the ticket back to Ready to resume it' };
@@ -146,6 +148,11 @@ function mergedWaitPatch(ticket: WorkbenchTicket, reason: string, commit: string
   const proof = `## Proof\nchange: ${commit} on main, pushed to origin/main\nnot verified: the live release; Bullpen's release job had not closed the ticket when the commit went live`;
   const condition = { kind: 'finished_live', project: ticket.projectId, commit, proof, open_check: true };
   return blockedPatch(AWAITING_RELEASE_CAUSE, reason, { ...AWAITING_RELEASE_RESOLUTION, condition });
+}
+
+function prerequisitePatch(ticket: WorkbenchTicket, reason: string, waitsOn: readonly string[]): Record<string, unknown> {
+  const resolution = { owner: 'agent', action: PREREQUISITE_ACTION, task_id: waitsOn[0] };
+  return { ...blockedPatch(PREREQUISITE_CAUSE, reason, resolution), depends_on: [...new Set([...(ticket.dependsOn ?? []), ...waitsOn])] };
 }
 
 function liveWaitPatchOf(decision: Decision): PatchOf | undefined {
@@ -292,6 +299,11 @@ async function applyDecisionToWorkbenchFallback(target: FinalizeTarget, decision
     const requestStatus = await requestStatusOf(target, wait.request);
     const withdraw = target.withdrawReason !== undefined ? { reason: target.withdrawReason } : {};
     await updateWithRetry(target, (ticket) => ({ ...configChangePatch(ticket, wait, requestStatus, decision.reason), ...withdraw }));
+    return;
+  }
+  if (decision.kind === 'blocked' && decision.waitsOn !== undefined) {
+    const { reason, waitsOn } = decision;
+    await updateWithRetry(target, (ticket) => prerequisitePatch(ticket, reason, waitsOn));
     return;
   }
   const patch = ticketPatchFor(decision);

@@ -22,7 +22,8 @@ export type EventKind =
   | 'deploy_pause'
   | 'inferred_order'
   | 'housekeeping'
-  | 'lesson';
+  | 'lesson'
+  | 'assumption_check';
 
 export interface NewEvent {
   actor: string;

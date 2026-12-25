@@ -2123,6 +2123,24 @@ to Ready, or blocks it with a question for Kevin when that would mean guessing. 
   asks for an approval. The weekly digest's detail carries a "Capability check" line: open tickets by
   verdict, coverage, runs blocked on a capability this week, the ones the check missed and flagged
   tickets that finished anyway, for the routing follow-up.
+- **Assumption check (BULLPEN-266):** after a run claims its ticket, and before its first paid attempt, Bullpen compares
+  the ticket's text with Workbench and main (rules in `src/triage/assumptions.ts`, reads in
+  `src/coordinator/assumption-check.ts`; no model call). It looks for commits on main that name the ticket or read like
+  it, open tickets with a similar title, cited tickets that were cancelled or do not exist, files not on main,
+  Workbench documents a run cannot open, and empty or vague acceptance. Listing Ready tickets does none of this, so
+  the dispatcher is no slower; the Workbench reads run beside the worktree setup, at most six cited tickets, each
+  given up after 10 seconds.
+  - *Uncertain* matches go into the run's prompt with their evidence, fenced ("Check these before you build"). They never
+    close, block or change a ticket.
+  - *Concrete* blockers stop the run before any attempt: only a sentence that says nothing but "depends on / blocked by /
+    waits for <ticket>". If that ticket is open, this one is blocked on it (`depends_on` is added) and returns to
+    Ready by itself when it is done; if it was cancelled or does not exist, the block goes to Leon. A prerequisite
+    merged and waiting for its release, or one that waits on this ticket, is only flagged.
+  - Never held: a P0 (which also skips the Workbench reads), a run Kevin started himself, and a ticket already held
+    once with the same text. To overrule a hold, move the ticket back to Ready (remove the added dependency if it is
+    still open).
+  - Each check that found something or could not read a source logs an `assumption_check` event (`held`, `findings`,
+    `unread`). A source that cannot be read never stops a run.
 
 ## Captures from Telegram (BULLPEN-95)
 
