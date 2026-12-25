@@ -3052,6 +3052,7 @@ through the queue (src/messaging/decision-queue.ts, tables `decision_queue` and 
 - BULLPEN (Kevin, 24 Dec 2026): exception notices go to the log, except a stop that holds all dispatch until it recovers
   (memory, Workbench, GitHub, Keg, the data disk), which rings once per outage (BULLPEN-420: a second outage after its recovery rings again). The `/ship` status and scheduled-job replies are
   plain messages (`command_reply`): they are never queued and never hold a question back.
+- With the daily newsletter (BULLPEN-491, how Bullpen runs) no question is sent on its own, by day or night: each waits, and the morning brief replaces the summary message below. Only the named emergencies and replies to something Kevin typed or tapped send at once. Kevin is asked only about money or player data; logins, access and approval rules; deleting data; publishing something public for the first time; hands-on steps only he can do; product direction. A ticket he has answered twice is not put to him again (BULLPEN-492).
 - Waiting items are shown by one summary message in his private chat: "5 in decision queue" with a Ready button, and
   "Plus 2 notices" with a Notices button. It is edited in place as the queue changes; when the edit fails or the
   message is past Telegram's 48 h edit window, it is deleted and sent again. Never two.
