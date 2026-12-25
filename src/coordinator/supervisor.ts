@@ -32,9 +32,6 @@ import type {
   WorkbenchClient,
   WorkbenchTicket,
 } from '../clients/workbench.js';
-import { AttemptUsageMeter, NO_USAGE_FLOOR_USD } from '../usage/token-cost.js';
-import { unknownUsage, usageRowKey } from '../usage/usage-rows.js';
-import type { UsageFlag } from '../usage/usage-rows.js';
 import type { UsageRowSink } from '../usage/usage-rows.js';
 import { ensureTranscriptsDir, transcriptPathFor, TranscriptWriter } from '../audit/transcripts.js';
 import { CLAIM_UNREACHABLE_OUTCOME, refuseSupervisedStart, refuseHumanOnlyTicket, refuseLabelledTicket, refuseWorkbenchHold } from '../dispatch-authority.js';
@@ -58,7 +55,7 @@ import { priorEffectsNote, readFact } from './prior-effects.js';
 import type { EffectFact } from './prior-effects.js';
 import { isSubscriptionUsageRefusal, resetDayOf, tierVerdict } from '../usage/failover.js';
 import { isCreditExhausted, markCreditExhausted } from '../usage/failover-switches.js';
-import { OVERFLOW_CAP_STAGE, overflowCapLoggedThisMonth, remainingRunBudgetUsd } from '../usage/overflow.js';
+import { OVERFLOW_CAP_STAGE, overflowCapLoggedThisMonth } from '../usage/overflow.js';
 import type { OverflowProvider } from '../usage/overflow.js';
 import { areStartsPaused, isSprintNow, liveRunLimits } from '../usage/live-limits.js';
 import { currentRunCeiling, decideOffSubscription } from '../usage/pacer.js';
@@ -122,8 +119,9 @@ import { reviewerAuthFileContent } from '../selfdeploy/reviewer-env.js';
 import { SELF_DEPLOY_SERVICE } from '../selfdeploy/submit.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import { readResult, readResultFile } from './result.js';
-import { costFact, reportRunFailure, safeCommandSummary } from './run-diagnostic.js';
+import { reportRunFailure, safeCommandSummary } from './run-diagnostic.js';
 import type { ResultFailure } from './run-diagnostic.js';
+import { RunUsage } from './run-usage.js';
 import { fileRepoProposal, PROPOSAL_AGENT } from './repo-proposal.js';
 import { artifactPicture, pictureType } from '../clients/workbench-artifacts.js';
 import type { ArtifactUploader } from '../clients/workbench-artifacts.js';
@@ -135,7 +133,7 @@ import { needsChecker, needsLiveCheck, pagesToCapture } from './live-check.js';
 import type { LiveCheckGate, LiveCheckOutcome } from './live-check.js';
 import { SUITE_RUN_EVENT, SuiteRuns } from './suite-runs.js';
 import { OutcomeTracker, parseStreamLine } from './stream.js';
-import type { ParsedEvent, ParsedLine, ResultTokens, RunOutcome } from './stream.js';
+import type { ParsedEvent, ParsedLine, RunOutcome } from './stream.js';
 import { KeyedLock } from './keyed-lock.js';
 import { deleteRemoteBranch } from './delete-branch.js';
 import type { GuardRoot } from './resource-guard.js';
@@ -408,18 +406,9 @@ interface ActiveRun {
   leaseLost: boolean;
   messages: string[];
   finished: Promise<void>;
-  firstFiveHour: number | undefined;
-  lastFiveHour: number | undefined;
   overflow: OverflowBilling | undefined;
-  costUsd: number;
-  attemptResultSeen: boolean;
-  attemptCostUsd: number | undefined;
-  attemptSessionId: string | undefined;
-  attemptTokens: ResultTokens | undefined;
-  reportTurns: number;
-  reportToolCalls: number;
+  usage: RunUsage;
   startedAtMs: number;
-  attemptUsage: AttemptUsageMeter;
   transcript: TranscriptWriter | undefined;
   transcriptFailed: boolean;
   kegToken: string;
@@ -437,13 +426,10 @@ interface ActiveRun {
   model: string | undefined;
   modelRetryNote: string | undefined;
   visualSwitch: string | undefined;
-  reportedCostUsd: number | undefined;
-  costMissing: boolean;
   liveBase: string | undefined;
   proposal: ProposalRequest | undefined;
   choice: ChoiceQuestion | undefined;
   pictures: ResultPictures | undefined;
-  attemptsStarted: number;
   assumptionNote: string;
   deployCommandsSeen: number;
   commands: RunCommands;
@@ -1208,7 +1194,7 @@ export class Supervisor {
   }
 
   private releaseStopCandidate(run: ActiveRun): ReleaseStopCandidate {
-    const isDelivering = run.coordinatorEnded || (run.child !== undefined && run.attemptResultSeen);
+    const isDelivering = run.coordinatorEnded || (run.child !== undefined && run.usage.attemptResultSeen);
     return {
       runId: run.runId,
       ticket: run.ticketId,
@@ -1313,18 +1299,9 @@ export class Supervisor {
       leaseLost: false,
       messages: [],
       finished: Promise.resolve(),
-      firstFiveHour: undefined,
-      lastFiveHour: undefined,
       overflow,
-      costUsd: 0,
-      attemptResultSeen: false,
-      attemptCostUsd: undefined,
-      attemptSessionId: undefined,
-      attemptTokens: undefined,
-      reportTurns: 0,
-      reportToolCalls: 0,
+      usage: new RunUsage({ db: this.deps.db, usageRows: this.deps.usageRows, now: this.deps.now }, { runId, ticketId, budgetUsd: overflow?.budgetUsd }),
       startedAtMs: this.deps.now().getTime(),
-      attemptUsage: new AttemptUsageMeter(),
       transcript: undefined,
       transcriptFailed: false,
       kegToken: credential.token,
@@ -1342,13 +1319,10 @@ export class Supervisor {
       model: undefined,
       modelRetryNote: undefined,
       visualSwitch: undefined,
-      reportedCostUsd: undefined,
-      costMissing: false,
       liveBase: undefined,
       proposal: undefined,
       choice: undefined,
       pictures: undefined,
-      attemptsStarted: 0,
       assumptionNote: '',
       deployCommandsSeen: 0,
       commands: new RunCommands(),
@@ -1404,7 +1378,7 @@ export class Supervisor {
     } catch (error) {
       this.runEvent(run, 'error', { runId: run.runId, message: `supervisor failure: ${errorMessage(error)}` });
     } finally {
-      if (run.overflow !== undefined) this.runEvent(run, 'overflow_run', { runId: run.runId, provider: run.overflow.provider, costUsd: run.costUsd });
+      if (run.overflow !== undefined) this.runEvent(run, 'overflow_run', { runId: run.runId, provider: run.overflow.provider, costUsd: run.usage.spentUsd });
       await this.revokeRunCredential(run);
       this.closeTranscript(run);
       this.active.delete(run.runId);
@@ -2345,7 +2319,7 @@ export class Supervisor {
     run.resultFailure = undefined;
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
       if (run.termination !== undefined) return fixed(run.termination);
-      if (this.isOverflowBudgetSpent(run)) {
+      if (run.usage.isBudgetSpent()) {
         return fixed({ kind: 'blocked', reason: `overflow run budget of $${run.overflow?.budgetUsd ?? 0} spent: ${lastError}` });
       }
       this.unlinkIfPresent(run.paths.resultFile, this.contextOf(run));
@@ -2372,7 +2346,7 @@ export class Supervisor {
   }
 
   private keepsResultDespiteError(run: ActiveRun, outcome: RunOutcome, earlierResultLeft: boolean): boolean {
-    if (outcome.kind !== 'error' || !run.attemptResultSeen || earlierResultLeft) return false;
+    if (outcome.kind !== 'error' || !run.usage.attemptResultSeen || earlierResultLeft) return false;
     if (readResult(run.paths.resultFile) === undefined) return false;
     this.runEvent(run, 'warn', { runId: run.runId, stage: 'attempt_after_result', message: `result kept after: ${outcome.message}` });
     return true;
@@ -2725,57 +2699,6 @@ export class Supervisor {
     return { kind: 'oauth', token: await this.secret('claude-oauth-token') };
   }
 
-  private attemptBudgetUsd(run: ActiveRun): number | undefined {
-    return run.overflow === undefined ? undefined : remainingRunBudgetUsd(run.overflow.budgetUsd, run.costUsd);
-  }
-
-  private chargeAttempt(run: ActiveRun, grantedUsd: number | undefined, started: boolean): void {
-    if (grantedUsd === undefined || !started) return;
-    const estimated = Math.min(grantedUsd, run.attemptUsage.estimateUsd() ?? NO_USAGE_FLOOR_USD);
-    run.costUsd += run.attemptCostUsd ?? estimated;
-  }
-
-  private recordUsageRow(run: ActiveRun, ended: boolean): void {
-    const sessionId = run.attemptSessionId;
-    if (this.deps.usageRows === undefined || sessionId === undefined) return;
-    const row = {
-      key: usageRowKey(sessionId, run.ticketId), sessionId, ticketId: run.ticketId, source: 'coordinator' as const,
-      runId: run.runId, attempt: run.attemptsStarted, recordedAt: this.deps.now().toISOString(),
-    };
-    const measured = run.attemptTokens;
-    if (ended && measured !== undefined) {
-      this.deps.usageRows.record({
-        ...row,
-        model: measured.models.length === 0 ? null : measured.models.join(','),
-        inputTokens: measured.inputTokens, outputTokens: measured.outputTokens,
-        cacheReadTokens: measured.cacheReadTokens, cacheWriteTokens: measured.cacheWriteTokens,
-        estimatedCostUsd: run.attemptCostUsd ?? run.attemptUsage.estimateUsd() ?? null,
-        modelUsage: Object.keys(measured.byModel).length === 0 ? null : measured.byModel,
-        flags: [],
-      });
-      return;
-    }
-    if (!ended) {
-      this.deps.usageRows.record({ ...row, ...unknownUsage(), flags: [] });
-      return;
-    }
-    const streamed = run.attemptUsage.tokens();
-    const flags: UsageFlag[] = [...(run.attemptResultSeen ? [] : ['interrupted' as const]), ...(streamed === undefined ? [] : ['output_placeholder' as const])];
-    this.deps.usageRows.record({
-      ...row, ...unknownUsage(), flags,
-      estimatedCostUsd: run.attemptCostUsd ?? run.attemptUsage.estimateUsd() ?? null,
-      ...(streamed === undefined ? {} : {
-        model: Object.keys(streamed.byModel).join(','),
-        inputTokens: streamed.inputTokens, cacheReadTokens: streamed.cacheReadTokens, cacheWriteTokens: streamed.cacheWriteTokens,
-        modelUsage: streamed.byModel,
-      }),
-    });
-  }
-
-  private isOverflowBudgetSpent(run: ActiveRun): boolean {
-    return run.overflow !== undefined && remainingRunBudgetUsd(run.overflow.budgetUsd, run.costUsd) <= 0;
-  }
-
   private prepareRunDir(paths: RunPaths, kegToken: string, reviewerAuth: ClaudeAuth | undefined, user: CoordUser | undefined, seeds: readonly RunSeed[] = []): void {
     this.fs.mkdir(dirname(paths.runDir), RUNS_DIR_MODE);
     this.fs.mkdirNew(paths.runDir, RUN_DIR_MODE);
@@ -2814,15 +2737,11 @@ export class Supervisor {
 
   private async runAttempt(run: ActiveRun, env: Record<string, string>): Promise<RunOutcome> {
     const ticket = run.ticket ?? (await run.wb.getTicket(run.ticketId));
-    const grantedUsd = this.attemptBudgetUsd(run);
-    run.attemptResultSeen = false;
-    run.attemptCostUsd = undefined;
-    run.attemptSessionId = undefined;
-    run.attemptTokens = undefined;
-    run.attemptUsage = new AttemptUsageMeter();
+    const grantedUsd = run.usage.remainingBudgetUsd();
+    run.usage.beginAttempt();
     const model = this.modelFor(run, ticket);
     if (!run.dispatchRecorded) await this.auditDispatch(run, { model, outcome: 'started' });
-    const priorNote = run.attemptsStarted > 0 ? await this.priorEffectsNoteFor(run) : '';
+    const priorNote = run.usage.attemptsStarted > 0 ? await this.priorEffectsNoteFor(run) : '';
     const prompt = this.promptFor(run, ticket, priorNote, grantedUsd);
     const extraArgs = fastModeOffArgs();
     const args = grantedUsd === undefined ? buildClaudeArgs(prompt, model, { extraArgs }) : buildClaudeArgs(prompt, model, { maxBudgetUsd: grantedUsd, extraArgs });
@@ -2834,8 +2753,8 @@ export class Supervisor {
     run.child = child;
     if (run.termination !== undefined) this.endAttempt(run, child);
     const started = child.pid !== undefined;
-    if (started) run.attemptsStarted += 1;
-    run.stage = `coordinator attempt ${run.attemptsStarted} on ${model ?? 'the default model'}`;
+    if (started) run.usage.countStart();
+    run.stage = `coordinator attempt ${run.usage.attemptsStarted} on ${model ?? 'the default model'}`;
     const startWriteError = this.recordAttemptStart(run, child, started);
     const tracker = new OutcomeTracker();
     const redact = (text: string): string => this.deps.redactor.redact(text);
@@ -2845,11 +2764,9 @@ export class Supervisor {
     run.suiteRuns.attemptEnded();
     clearTimeout(run.killTimer);
     run.killTimer = undefined;
-    this.chargeAttempt(run, grantedUsd, started);
-    this.recordUsageRow(run, true);
-    run.outputCutShort ||= started && !run.attemptResultSeen;
-    this.recordReportedCost(run);
-    if (started) this.recordCostCompleteness(run);
+    run.usage.chargeAttempt(grantedUsd, started);
+    run.outputCutShort ||= started && !run.usage.attemptResultSeen;
+    run.usage.recordCost(started);
     if (startWriteError !== undefined) throw startWriteError;
     if (exit.spawnError !== undefined) return { kind: 'error', message: `could not start claude: ${exit.spawnError}` };
     if (exit.stdoutError !== undefined) return { kind: 'error', message: `lost claude's output: ${exit.stdoutError}` };
@@ -2863,7 +2780,7 @@ export class Supervisor {
   private recordAttemptStart(run: ActiveRun, child: ChildProcessLike, started: boolean): Error | undefined {
     try {
       this.deps.db.prepare('UPDATE runs SET pid = ? WHERE id = ?').run(child.pid ?? null, run.runId);
-      if (started) this.deps.db.prepare('UPDATE runs SET cost_complete = 0 WHERE id = ?').run(run.runId);
+      if (started) run.usage.markCostOpen();
       return undefined;
     } catch (error) {
       this.endAttempt(run, child);
@@ -2917,17 +2834,6 @@ export class Supervisor {
     run.visualSwitch = path;
     this.runEvent(run, 'model_choice', { runId: run.runId, model: OPUS_MODEL, reason: 'visual_midrun', from: run.model, path });
     if (run.child !== undefined) this.endAttempt(run, run.child);
-  }
-
-  private recordReportedCost(run: ActiveRun): void {
-    if (run.attemptCostUsd === undefined) return;
-    run.reportedCostUsd = (run.reportedCostUsd ?? 0) + run.attemptCostUsd;
-    this.deps.db.prepare('UPDATE runs SET cost_usd = ? WHERE id = ?').run(run.reportedCostUsd, run.runId);
-  }
-
-  private recordCostCompleteness(run: ActiveRun): void {
-    run.costMissing ||= run.attemptCostUsd === undefined;
-    this.deps.db.prepare('UPDATE runs SET cost_complete = ? WHERE id = ?').run(run.costMissing ? 0 : 1, run.runId);
   }
 
   private async priorEffectsNoteFor(run: ActiveRun): Promise<string> {
@@ -3063,18 +2969,7 @@ export class Supervisor {
     const inferred = tracker.observe(parsed, safeLine);
     this.noteCommands(run, parsed);
     this.noteSuiteRuns(run, parsed);
-    if (parsed.assistantUsage !== undefined) run.attemptUsage.observe(parsed.assistantUsage);
-    if (run.attemptSessionId === undefined && parsed.sessionId !== undefined) {
-      run.attemptSessionId = parsed.sessionId;
-      this.recordUsageRow(run, false);
-    }
-    run.reportToolCalls += parsed.events.filter((event) => event.kind === 'tool_use').length;
-    if (parsed.result !== undefined && !run.attemptResultSeen) {
-      run.reportTurns += parsed.result.numTurns ?? 0;
-      run.attemptResultSeen = true;
-      run.attemptCostUsd = parsed.result.costUsd;
-      run.attemptTokens = parsed.result.tokens;
-    }
+    run.usage.observeLine(parsed);
     if (parsed.events.length > 0 || parsed.result !== undefined) this.checkpointReport(run);
     for (const event of [...parsed.events, ...inferred]) {
       this.noteProgress(run, event);
@@ -3148,11 +3043,7 @@ export class Supervisor {
 
   private observeUsage(run: ActiveRun, payload: Record<string, unknown>): void {
     const readings = readingsFromRateLimitInfo(payload, 'coordinator', this.deps.now().toISOString());
-    const fiveHour = readings.find((reading) => reading.window === 'five_hour');
-    if (fiveHour !== undefined) {
-      run.firstFiveHour ??= fiveHour.utilization;
-      run.lastFiveHour = fiveHour.utilization;
-    }
+    run.usage.observeReadings(readings);
     this.deps.pacer?.observe(readings);
   }
 
@@ -3257,7 +3148,7 @@ export class Supervisor {
     await this.removeWorktreeLogged(run.project.name, run.ticketId, run.paths.workDir, run.runId, decision.kind !== 'done', (outcome) => { saved = outcome; });
     await this.killCoordProcessesIfOnlyRun(run.runId);
     await this.pruneMemory(run);
-    this.recordUsageDelta(run);
+    run.usage.recordDelta();
     await this.recordDiagnostic(run, decision, saved);
     this.checkpointReport(run);
     endRunReport(this.deps.runReports, run.runId, decision);
@@ -3281,14 +3172,14 @@ export class Supervisor {
       lastCommand: run.lastCommand,
       resultFailure: run.resultFailure,
       startedAtMs: run.startedAtMs,
-      costUsd: costFact(run.reportedCostUsd, run.costMissing, run.attemptsStarted),
+      costUsd: run.usage.costFact(),
       workDir: run.paths.workDir,
       saved,
     }, decision);
   }
 
   private checkpointReport(run: ActiveRun): void {
-    this.deps.runReports?.checkpoint(run.runId, { turns: run.reportTurns, toolCalls: run.reportToolCalls, atMs: this.deps.now().getTime() });
+    this.deps.runReports?.checkpoint(run.runId, run.usage.tally());
   }
 
   private async pruneMemory(run: ActiveRun): Promise<void> {
@@ -3307,12 +3198,6 @@ export class Supervisor {
     } catch (error) {
       this.runEvent(run, 'error', { runId: run.runId, message: `memory prune failed: ${errorMessage(error)}` });
     }
-  }
-
-  private recordUsageDelta(run: ActiveRun): void {
-    if (run.firstFiveHour === undefined || run.lastFiveHour === undefined) return;
-    const delta = run.lastFiveHour - run.firstFiveHour;
-    this.deps.db.prepare('UPDATE runs SET usage_delta = ? WHERE id = ?').run(delta < 0 ? null : delta, run.runId);
   }
 
   private isSelfDeployProject(name: string): boolean {
@@ -3377,7 +3262,7 @@ export class Supervisor {
     await this.killCoordProcessesIfOnlyRun(run.runId);
     await this.removeRunDir(run.paths.runDir, context, [this.execFor(run)]);
     await this.pruneMemory(run);
-    this.recordUsageDelta(run);
+    run.usage.recordDelta();
     this.checkpointReport(run);
     const row = this.awaiting.row(run.runId);
     if (row !== undefined && step !== undefined) await this.awaiting.apply(row, step);
