@@ -572,7 +572,7 @@ function pickAutoStart(deps: HeartbeatDeps, state: StoredHeartbeat, project: Pro
 }
 
 async function dispatchAutoStart(deps: HeartbeatDeps, dispatcher: Pick<Supervisor, 'dispatch'>, project: ProjectConfig, top: ReadyCandidate): Promise<AutoStart | { refused: string }> {
-  const approved = top.start?.status === 'approved' ? { approvedFingerprint: top.start.fingerprint, ...(top.start.selfWindow === true ? { selfStartWindow: true as const } : {}) } : {};
+  const approved = top.start?.status === 'approved' ? { approvedFingerprint: top.start.fingerprint, ...(top.start.selfStart === true ? { selfStart: true as const } : {}) } : {};
   try {
     const result = await dispatcher.dispatch({
       project: project.name, ticket: top.ticket, directiveId: READY_QUEUE_DIRECTIVE_ID, priority: top.priority, autonomous: true, ...approved,
@@ -666,20 +666,30 @@ function trustedStartWhileWaiting(startable: ReadyCandidate[]): ReadyCandidate |
 
 function pickStartQuestion(deps: HeartbeatDeps, state: StoredHeartbeat, project: string, now: Date): ReadyCandidate | undefined {
   const startable = state.snapshot.ready.filter(
-    (candidate) => candidate.project === project && candidate.start !== undefined && lateRefusal(deps, candidate, now) === undefined,
+    (candidate) => candidate.project === project && candidate.start !== undefined && candidate.start.selfStart !== true && candidate.start.status !== 'auto_approved' && lateRefusal(deps, candidate, now) === undefined,
   );
   if (!startable.some((candidate) => candidate.start?.status !== 'unasked')) return startable[0];
   const workbench = deps.projects.some((entry) => entry.name === project && isWorkbenchProject(entry));
   return trustedStartWhileWaiting(workbench ? startable.filter((candidate) => candidate.start?.trusted) : startable);
 }
 
-async function askForStarts(deps: HeartbeatDeps, state: StoredHeartbeat, projects: ProjectConfig[]): Promise<void> {
+async function askForStart(deps: HeartbeatDeps, state: StoredHeartbeat, project: ProjectConfig): Promise<void> {
+  const next = pickStartQuestion(deps, state, project.name, deps.now());
+  if (next?.start !== undefined) await deps.ticketStarts.ask(next.ticket, next.start.fingerprint);
+  for (const { project: name, ticket, title, start } of state.snapshot.ready.filter((candidate) => lateRefusal(deps, candidate, deps.now()) === undefined)) {
+    if (name === project.name && start?.status === 'auto_approved') await deps.ticketStarts.askForTypedStart({ id: ticket, title, fingerprint: start.fingerprint });
+  }
+}
+
+async function askForStarts(deps: HeartbeatDeps, collected: StoredHeartbeat, projects: ProjectConfig[], started: AutoStart[]): Promise<void> {
   if (deps.dispatcher === undefined) return;
+  const startedTickets = new Set(started.map((run) => run.ticket));
+  const byRule = new Set(collected.snapshot.ready.filter((candidate) => candidate.start?.selfStart === true && startedTickets.has(candidate.ticket)).map((candidate) => candidate.ticket));
+  const state = { ...collected, snapshot: { ...collected.snapshot, ready: collected.snapshot.ready.filter((candidate) => !startedTickets.has(candidate.ticket)) } };
   for (const project of projects.filter(isProtectedProject)) {
-    const running = deps.supervisor.activeRuns().map((run) => run.project);
+    const running = deps.supervisor.activeRuns().filter((run) => !byRule.has(run.ticket)).map((run) => run.project);
     if (repoFull(project.name, running, runCeilingNow(deps)) || (state.failures[`workbench:${project.name}`] ?? 0) > 0) continue;
-    const next = pickStartQuestion(deps, state, project.name, deps.now());
-    if (next?.start !== undefined) await deps.ticketStarts.ask(next.ticket, next.start.fingerprint);
+    await askForStart(deps, state, project);
   }
 }
 
@@ -715,7 +725,7 @@ async function beat(deps: HeartbeatDeps, options: HeartbeatOptions): Promise<Bea
   const started = await autoStart(deps, collected, selectedProjects(deps, options.only), refusals);
   await recordP0Waits(deps, selectedProjects(deps, options.only), { state: collected, skipped, startedTickets: new Set(started.map((run) => run.ticket)), refusals });
   const next = withoutStartedRepos(deps, collected, started);
-  await askForStarts(deps, next, selectedProjects(deps, options.only));
+  await askForStarts(deps, collected, selectedProjects(deps, options.only), started);
   const toReport = [...(previous?.unreportedStarts ?? []), ...started];
   const changes = [
     ...diffSnapshots(previous?.snapshot, next.snapshot),

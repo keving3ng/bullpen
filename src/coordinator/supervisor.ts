@@ -96,7 +96,7 @@ import { CHEAPER_MODEL_VISUAL_NOTE, chooseModel, isVisualPath, OPUS_MODEL } from
 import type { ModelChoice } from './model.js';
 import { isOpusModel, subagentModelEnv } from '../models.js';
 import { START_TEXT_CHANGED_OUTCOME } from '../ticket-starts.js';
-import { SELF_START_WINDOW_ENDS, SELF_START_WINDOW_EVENT, windowAllowsClaim } from '../scheduler/self-start-window.js';
+import { SELF_START_EVENT, ruleAllowsClaim } from '../scheduler/self-start-rule.js';
 import { ticketFingerprint } from '../triage/approval.js';
 import { readDocsCheckBase, writeDocsCheckBase } from '../store/docs-check.js';
 import type { RawChange } from './docs-guard.js';
@@ -162,7 +162,7 @@ export interface DispatchRequest {
   autonomous: boolean;
   approvedFingerprint?: string;
   usageOverride?: boolean;
-  selfStartWindow?: true;
+  selfStart?: true;
 }
 
 export interface SupervisorDeps {
@@ -370,6 +370,7 @@ const WRONG_PROJECT_STATUS = 'wrong_project';
 const HUMAN_ONLY_OUTCOME = 'human_only';
 const HELD_OUTCOME = 'held';
 const START_TEXT_CHANGED_REASON = 'The ticket text changed after Kevin approved its start';
+const RULE_RECHECK_REASON = 'The ticket no longer passes the rule for starting without Kevin, so it is checked again before any start';
 export const HUMAN_ONLY_UNREADABLE_REASON = 'ticket labels unreadable, so a human-only label cannot be ruled out';
 const FINALIZE_FAILED_STATUS = 'finalize_failed';
 const NO_SUCH_PROCESS = 'No such process';
@@ -424,7 +425,7 @@ interface ActiveRun {
   restarted: boolean;
   depsReady: boolean;
   approvedFingerprint: string | undefined;
-  selfStartWindow: boolean;
+  selfStart: boolean;
   model: string | undefined;
   modelRetryNote: string | undefined;
   visualSwitch: string | undefined;
@@ -481,14 +482,14 @@ interface RunRequest {
   autonomous: boolean;
   approvedFingerprint?: string;
   usageOverride?: boolean;
-  selfStartWindow?: true;
+  selfStart?: true;
 }
 
-type StartBasis = 'kevin' | 'keg_approval' | 'self_start_window' | 'queue';
+type StartBasis = 'kevin' | 'keg_approval' | 'self_start_rule' | 'queue';
 
 function startBasisOf(request: RunRequest): StartBasis {
   if (!request.autonomous) return 'kevin';
-  if (request.selfStartWindow === true) return 'self_start_window';
+  if (request.selfStart === true) return 'self_start_rule';
   return request.approvedFingerprint === undefined ? 'queue' : 'keg_approval';
 }
 
@@ -744,8 +745,8 @@ export class Supervisor {
       return this.refusePacer(input, refusal, request);
     }
     const run = this.startRun(runId, target, input, overflow, credential, ticketVersion);
-    if (input.selfStartWindow === true) {
-      this.event(SELF_START_WINDOW_EVENT, { project: input.project, ticket: input.ticket, payload: { runId: run.runId, fingerprint: input.approvedFingerprint, autonomous: input.autonomous, until: SELF_START_WINDOW_ENDS.toISOString() } });
+    if (input.selfStart === true) {
+      this.event(SELF_START_EVENT, { project: input.project, ticket: input.ticket, payload: { runId: run.runId, fingerprint: input.approvedFingerprint, autonomous: input.autonomous } });
     }
     return { ...guard, runId: run.runId };
   }
@@ -1321,7 +1322,7 @@ export class Supervisor {
       restarted: false,
       depsReady: false,
       approvedFingerprint: request.approvedFingerprint,
-      selfStartWindow: request.selfStartWindow === true,
+      selfStart: request.selfStart === true,
       model: undefined,
       modelRetryNote: undefined,
       visualSwitch: undefined,
@@ -1372,7 +1373,7 @@ export class Supervisor {
         await this.refuseChangedText(run);
         return;
       }
-      if (run.selfStartWindow && !this.windowClaimAllowed(run)) {
+      if (run.selfStart && !this.ruleAllows(run)) {
         await this.refuseChangedText(run);
         return;
       }
@@ -1534,12 +1535,12 @@ export class Supervisor {
     this.runEvent(run, 'run_end', { runId: run.runId, status: 'ended', outcome });
   }
 
-  private windowClaimAllowed(run: ActiveRun): boolean {
+  private ruleAllows(run: ActiveRun): boolean {
     if (run.ticket === undefined) return false;
     try {
-      return windowAllowsClaim(this.deps.db, { ...run.ticket, id: run.ticket.id, digest: ticketFingerprint(run.ticket) }, this.deps.now());
+      return ruleAllowsClaim(this.deps.db, run.ticket);
     } catch (error) {
-      this.runEvent(run, 'error', { runId: run.runId, message: `window recheck failed: ${errorMessage(error)}` });
+      this.runEvent(run, 'error', { runId: run.runId, message: `self-start recheck failed: ${errorMessage(error)}` });
       return false;
     }
   }
@@ -1547,7 +1548,7 @@ export class Supervisor {
   private async refuseChangedText(run: ActiveRun): Promise<void> {
     this.runEvent(run, 'refused', { runId: run.runId, reason: START_TEXT_CHANGED_OUTCOME });
     try {
-      await run.wb.release(run.ticketId, run.claimToken, START_TEXT_CHANGED_REASON);
+      await run.wb.release(run.ticketId, run.claimToken, run.selfStart ? RULE_RECHECK_REASON : START_TEXT_CHANGED_REASON);
     } catch (error) {
       this.runEvent(run, 'error', { runId: run.runId, message: `release after changed text failed: ${errorMessage(error)}` });
     }

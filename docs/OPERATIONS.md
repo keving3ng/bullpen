@@ -228,7 +228,8 @@ Name the infra entry `infra`, not `jonas-config`: `jonas-config` is the coordina
 - dispatch needs a trusted, believable creator (the self-ticket trust rule under "Directives and approvals");
 - Leon cannot edit their tickets;
 - a ticket starts only once Kevin approved it in keg-stamper, or when he asks for it in his own Telegram turn (see
-  "Starting protected tickets");
+  "Starting protected tickets"); in `bullpen` only, an ordinary ticket from a trusted creator also starts by rule (see
+  "Ordinary Bullpen tickets");
 - Tess's triage may still move their tickets, but never writes acceptance criteria or dependencies into them, because model text
   would reach a coordinator under the creator's trust. It may still set `work_type` and `complexity` (BULLPEN-244):
   both are bounded values (a fixed list, an integer 1-10), set only when the ticket has none (a work type also over
@@ -761,7 +762,7 @@ and in his approval message when the reviewer or Keg asks for his tap:
 | --- | --- |
 | security core | `Dockerfile`, `keg.json`, `.github/`, `src/isolation.ts`, `src/coordinator/env.ts`, `src/coordinator/git.ts`, `src/coordinator/guarded-push.ts`, `src/coordinator/denied-paths.ts`, `src/web/client-gate.ts`, `src/web/host-check.ts`, `src/selfdeploy/`, `src/release/` |
 | credential handling | `src/secrets.ts`, `src/secret-shape.ts`, `src/store/redact.ts`, `src/rotation/`, `src/keg-token-presence.ts`, `src/workbench-token.ts`, `src/clients/keg.ts` |
-| authority and untrusted content | `src/untrusted.ts`, `src/dispatch-authority.ts`, `src/creator-auth.ts`, `src/trusted-start.ts`, `src/directives.ts`, `src/owner-router.ts`, `src/telegram.ts`, `src/leon/persona.ts`, `src/coordinator/prompt.ts`, `config/projects.json` |
+| authority and untrusted content | `src/untrusted.ts`, `src/dispatch-authority.ts`, `src/creator-auth.ts`, `src/trusted-start.ts`, `src/ticket-starts.ts`, `src/scheduler/auto-dispatch.ts`, `src/scheduler/self-start-rule.ts`, `src/scheduler/sensitivity-check.ts`, `src/directives.ts`, `src/owner-router.ts`, `src/telegram.ts`, `src/leon/persona.ts`, `src/coordinator/prompt.ts`, `config/projects.json` |
 | destructive data migration | an added line in `src/store/db.ts` with `DROP TABLE/COLUMN/INDEX/VIEW`, `TRUNCATE` or `DELETE FROM` |
 
 Unchanged gates outside the list: a ticket from an untrusted creator (Keg's provenance rule, and the release job's
@@ -1648,7 +1649,7 @@ Holds live in Bullpen's database (`ticket_holds`), not in Leon's memory notes.
   at once if the label is on the claimed ticket, and never moved back to Ready by the outage retry. A keg-stamper
   approval does not lift it. Removing the label lifts it.
 - **Attribution (BULLPEN-282):** each `dispatch` event records `basis`, what the start rests on as of that moment:
-  `kevin` (his own start), `keg_approval` (a keg-stamper approval of the ticket text), `self_start_window` or
+  `kevin` (his own start), `keg_approval` (a keg-stamper approval of the ticket text), `self_start_rule` (see "Ordinary Bullpen tickets") or
   `queue` (the Ready queue; the event's directive names the rule), so a later edit or approval cannot change it.
 - **Visibility:** active holds are listed in the Kevin-turn status snapshot, the heartbeat wake prompt
   and the morning brief (counted under "Also:"). When Leon dispatches a ticket that was held since its last dispatch
@@ -1743,8 +1744,8 @@ it may start runs in the background.
 
 ## Starting protected tickets
 
-A ticket of a protected project (`bullpen`, `workbench`, `kegclaude`) starts only after Kevin taps Approve in
-keg-stamper, or when he asks Leon for it in his own Telegram turn (BULLPEN-74; Keg's side is INFRA-91). Code:
+Apart from "Ordinary Bullpen tickets" below, a ticket of a protected project (`bullpen`, `workbench`, `kegclaude`) starts
+only after Kevin taps Approve in keg-stamper, or when he asks Leon for it in his own Telegram turn (BULLPEN-74; Keg's side is INFRA-91). Code:
 `src/ticket-starts.ts`, `src/clients/keg-ticket-starts.ts`, table `ticket_starts`.
 - **Asking.** On each beat, for each idle protected project, Bullpen takes the top Ready ticket that could start but
   for this approval and posts it to Keg (`POST /api/ticket-starts`, with the minter token). Tickets refused for any
@@ -1771,6 +1772,39 @@ keg-stamper, or when he asks Leon for it in his own Telegram turn (BULLPEN-74; K
 - **Keg unreachable, or without this API:** nothing protected starts, an `error` event is logged (`ticket_start_read`,
   `ticket_start_ask` or `ticket_start_answer`), and other projects go on.
 - **Record:** `ticket_start` events with the request id and `asked`, `approved`, `denied` or `denied_ticket_changed`.
+
+### Ordinary Bullpen tickets (BULLPEN-419)
+
+Kevin allowed this permanently on 24 Dec 2026: an ordinary ticket in the `bullpen` project starts without a tap when
+someone he trusts filed it. It covers no other project. Code: `src/scheduler/self-start-rule.ts` (the rule and the word
+list), `src/scheduler/sensitivity-check.ts` (the check), `src/scheduler/auto-dispatch.ts`. It replaced the one-off start
+window of 23 to 25 December (BULLPEN-326).
+
+A ticket starts by the rule only when all of this holds; anything else asks Kevin:
+
+- **Creator.** Workbench authenticated the creator as `human` or `claude-mac` (`created_by_authenticated`); the name alone
+  never counts, and neither does `BULLPEN_SELF_TRUSTED_CREATORS`. The ticket is not marked as from outside.
+- **No reason to ask.** No human-held or unreadable label, no earlier denial, no start request still waiting for an answer.
+- **Word list.** Title, description, acceptance and labels hold no sensitive word, look-alike spelling or unusual character.
+  It is coarse on purpose: a mere mention of a token or an approval asks.
+- **The check.** A separate Opus query with no tools but its verdict reads the current text as untrusted data and answers
+  `ordinary`, `sensitive` or `unclear`. Sensitive is anything that touches approvals, logins, secrets, money, deleting
+  data, Jonas, how Bullpen starts and releases itself, or this rule, check and list. Only `ordinary` starts.
+
+A verdict is kept for exactly the text and labels it read (`self_start_check` event), so an edit is checked again. After
+the claim the supervisor tests the creator, labels, words, denials and the verdict once more on the claimed text, and
+releases the ticket if any fails (`start_text_changed`). A failed check (error, 60 s timeout, no verdict) asks Kevin, is
+tried again after an hour, and ends the checks of that beat. At most 5 new texts are checked per beat, and none while usage limits refuse the
+start; a ticket not checked yet neither starts nor asks. Every other brake (holds, pauses, caps, a waiting release) still
+applies, and a sensitive ticket is asked about even when an ordinary one starts on the same beat.
+
+Keg has its own rule that approves trusted-creator tickets without a tap (BULLPEN-126). In `bullpen` that approval no longer
+starts a ticket the rule above refuses: Keg cannot be asked for a tap any more, so Bullpen sends Kevin one message per ticket
+text (another after a run that did not finish it), and he starts it by typing `start BULLPEN-n`. Bullpen reads Keg's `decided_by`: `auto` is Keg's rule. When the field is
+missing and the creator is one Keg's rule trusts, Bullpen treats it as Keg's rule, whatever the labels say now.
+
+Record: a `self_start` event per start, and `basis: self_start_rule` on its `dispatch` event. To stop the rule at once,
+use `/pause` (it stops every automatic start).
 
 ## Secret age and rotation
 
@@ -2858,7 +2892,7 @@ With it on:
 
 ## Trusted-creator starts (BULLPEN-126)
 
-Keg decides every start approval. Since INFRA-123 (live) Keg approves a protected project's ticket by rule, with no tap, when Workbench shows an authenticated creator `human` or `claude-mac` and no label that keeps it with a human, and records it with `decided_by=auto` and the rule. Bullpen already reads that approval like a tap (`ticketStarts.status`), so the start itself needed no change. What this flag changes is Bullpen's queue and voice.
+Keg decides every start approval. Since INFRA-123 (live) Keg approves a protected project's ticket by rule, with no tap, when Workbench shows an authenticated creator `human` or `claude-mac` and no label that keeps it with a human, and records it with `decided_by=auto` and the rule. Bullpen already reads that approval like a tap (`ticketStarts.status`), except in `bullpen` (see "Ordinary Bullpen tickets"), so the start itself needed no change. What this flag changes is Bullpen's queue and voice.
 
 **Outside Workbench, off by default (`BULLPEN_TRUSTED_STARTS`, exactly `on` enables).** It stays off after BULLPEN-163 turned the other new flags on: it starts trusted-creator tickets without Kevin's tap, loosening an approval gate, so only Kevin turns it on. Off: the heartbeat asks about one start at a time per project, and Leon's prompt is the unchanged base prompt. To turn it on, add `"BULLPEN_TRUSTED_STARTS": "on"` to bullpen's `env` in `services/keg-config/catalog.json` (jonas-config) and let Keg apply the config; remove the line to turn it off.
 

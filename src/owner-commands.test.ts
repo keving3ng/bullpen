@@ -440,7 +440,7 @@ test('/triage without a seeded job says so', async () => {
 
 test('BULLPEN-91: /factory is off by default, /factory on changes nothing until it is built, both are logged', async () => {
   const { db, redactor } = setup();
-  const offReply = 'Tap-free starts are off: every protected ticket asks you.';
+  const offReply = 'This switch is off. Ordinary Bullpen tickets you or your Mac agent filed start by themselves; every other protected ticket asks you.';
   assert.equal(isFactoryOn(db), false, 'off until Kevin turns it on');
   assert.equal(await handleOwnerCommand(db, redactor, '/factory'), offReply);
   assert.match(await handleOwnerCommand(db, redactor, '/factory on') ?? '', /not built yet/);

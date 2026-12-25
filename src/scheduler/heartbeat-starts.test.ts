@@ -7,6 +7,7 @@ import type { ProjectConfig } from '../config.js';
 import type { DispatchRequest, RunSummary } from '../coordinator/supervisor.js';
 import { createDirective, linkTicket, seedDirectiveZero, setDirectiveActive } from '../directives.js';
 import { placeHold } from '../holds.js';
+import type { Notice } from '../messaging/notifier.js';
 import { openDatabase } from '../store/db.js';
 import { appendEvent } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
@@ -15,7 +16,8 @@ import { ticketFingerprint } from '../triage/approval.js';
 import type { PacerDecision } from '../usage/pacer.js';
 import { runHeartbeat } from './heartbeat.js';
 import { createOrderingSweeper } from './inferred-order.js';
-import { SELF_START_WINDOW_ENDS } from './self-start-window.js';
+import { MAX_START_CHECKS } from './auto-dispatch.js';
+import { checkDigest } from './self-start-rule.js';
 import type { HeartbeatDeps, HeartbeatResult } from './heartbeat.js';
 
 const ONE_RUN_BY_DAY = { daytime: 1, sprint: 5 };
@@ -37,6 +39,7 @@ interface KegStart {
   project_id: string;
   fingerprint: string;
   state: string;
+  decided_by?: string;
 }
 
 type KegMode = 'up' | 'down' | 'without_api' | 'post_times_out';
@@ -52,6 +55,7 @@ interface World {
   active: RunSummary[];
   dispatched: DispatchRequest[];
   prompts: string[];
+  notices: Notice[];
   add(id: string, projectId: string, overrides?: Partial<WorkbenchTicket>): void;
   edit(id: string, overrides: Partial<WorkbenchTicket>): void;
   tap(id: string, state: 'approved' | 'denied'): void;
@@ -87,7 +91,7 @@ function fakeKegFetch(starts: KegStart[], keg: World['keg'], tickets: Map<string
     const auto = keg.auto === true && (['human', 'claude-mac'].includes(ticket.createdBy) || (ticket.projectId === 'bench' && ticket.createdBy === 'codex-mac')) &&
       ticket.createdByAuthenticated === true && !ticket.labels.includes('security');
     if (auto) {
-      const approved = { id: `start-${starts.length + 1}`, task_id: ticket.id, project_id: ticket.projectId, fingerprint: body.fingerprint, state: 'approved' };
+      const approved = { id: `start-${starts.length + 1}`, task_id: ticket.id, project_id: ticket.projectId, fingerprint: body.fingerprint, state: 'approved', decided_by: 'auto' };
       starts.push(approved);
       return json(201, approved);
     }
@@ -115,6 +119,7 @@ function world(): World {
   const active: RunSummary[] = [];
   const dispatched: DispatchRequest[] = [];
   const prompts: string[] = [];
+  const notices: Notice[] = [];
   const read = (id: string): WorkbenchTicket => {
     const ticket = tickets.get(id);
     if (ticket === undefined) throw new Error(`no ticket ${id}`);
@@ -148,7 +153,7 @@ function world(): World {
     keg: { serviceStatus: notUsed },
     leon: { handle: async (text) => { prompts.push(text); return ''; } },
     now: () => NOW,
-    ticketStarts: createTicketStartGate({ db, redactor, keg: client, workbench, now: () => NOW }),
+    ticketStarts: createTicketStartGate({ notify: async (notice) => { notices.push(notice); }, db, redactor, keg: client, workbench, now: () => NOW }),
     dispatcher: {
       dispatch: async (request) => {
         dispatched.push(request);
@@ -159,7 +164,7 @@ function world(): World {
     },
   };
   return {
-    db, redactor, deps, tickets, starts, keg, blocks, active, dispatched, prompts, edit,
+    db, redactor, deps, tickets, starts, keg, blocks, active, dispatched, prompts, notices, edit,
     add: (id, projectId, overrides = {}) => {
       tickets.set(id, { id, projectId, title: `title ${id}`, description: 'd', acceptance: 'a', status: 'ready', version: 1, labels: [], priority: 2, createdBy: 'human', ...overrides });
     },
@@ -168,6 +173,7 @@ function world(): World {
       assert.ok(pending, `no pending request for ${id}`);
       for (const start of starts) if (state === 'denied' && start.task_id === id && start.state === 'approved') start.state = 'superseded';
       pending.state = state;
+      pending.decided_by = 'kevin';
     },
     beat: () => runHeartbeat(deps),
     asked: () => starts.map((start) => start.task_id),
@@ -481,16 +487,16 @@ test('BULLPEN-287: a renamed Workbench still needs approval and rechecks held la
 
 test('BULLPEN-126: with the flag on, a trusted-creator ticket is asked for and starts with no tap while another start waits; an untrusted one still queues', async () => {
   const cases: Array<[string, boolean, string[], string[]]> = [
-    ['flag off: one start asked at a time', false, ['BULLPEN-1'], []],
-    ['flag on: the trusted ticket is asked for beside the waiting one and starts', true, ['BULLPEN-1', 'BULLPEN-2'], ['BULLPEN-2']],
+    ['flag off: one start asked at a time', false, ['INFRA-1'], []],
+    ['flag on: the trusted ticket is asked for beside the waiting one and starts', true, ['INFRA-1', 'INFRA-2'], ['INFRA-2']],
   ];
   for (const [name, flag, asked, started] of cases) {
     const w = world();
     w.keg.auto = true;
     w.deps.trustedStarts = flag;
-    w.add('BULLPEN-1', 'bullpen', { createdBy: 'human', createdByAuthenticated: false });
-    w.add('BULLPEN-2', 'bullpen', { priority: 3, createdBy: 'claude-mac', createdByAuthenticated: true });
-    w.add('BULLPEN-3', 'bullpen', { priority: 3, createdBy: 'human', createdByAuthenticated: false });
+    w.add('INFRA-1', 'infra', { createdBy: 'human', createdByAuthenticated: false });
+    w.add('INFRA-2', 'infra', { priority: 3, createdBy: 'claude-mac', createdByAuthenticated: true });
+    w.add('INFRA-3', 'infra', { priority: 3, createdBy: 'human', createdByAuthenticated: false });
     for (let i = 0; i < 3; i += 1) await w.beat();
     assert.deepEqual(w.asked(), asked, name);
     assert.deepEqual(tickets(w), started, name);
@@ -515,46 +521,164 @@ test('BULLPEN-126: with the flag on, a human-held label, an unauthenticated crea
   }
 });
 
-const GRANTED_267: Partial<WorkbenchTicket> = {
-  title: 'Show Leon where work waits between implementation and healthy release',
-  description: 'Approved process review #8 (Dec 19). Reuse the BULLPEN-96 scoreboard history in briefings. Separate queued, active, implemented and verified, waiting for release, live and external waits.',
-  acceptance: 'Show stage counts and median implementation and release waits with time windows. Verify five ticket timelines including a retry and a failed release. Count each ticket once per stage, mark missing times unknown and never label a merge live.',
-};
+const TRUSTED: Partial<WorkbenchTicket> = { createdBy: 'human', createdByAuthenticated: true };
 
-test('BULLPEN-330: the start window reads Keg\'s list at any text: a request Bullpen has not read (denied or waiting) or an unreadable list refuses it', async () => {
+function judgeWith(w: World, judge: (ticket: WorkbenchTicket) => 'ordinary' | 'sensitive' | 'unclear' | 'failed'): string[] {
+  const checked: string[] = [];
+  w.deps.selfStartCheck = async (ticket) => {
+    checked.push(ticket.id);
+    const verdict = judge(ticket);
+    appendEvent(w.db, w.redactor, { actor: 'start-check', kind: 'self_start_check', ticket: ticket.id, payload: { digest: checkDigest(ticket), verdict } });
+    return verdict;
+  };
+  return checked;
+}
+
+test('BULLPEN-419: an ordinary Bullpen ticket from a trusted creator starts without a tap; every other one asks Kevin and starts nothing', async () => {
   const cases: Array<[string, (w: World) => void, string[]]> = [
-    ['nothing at Keg: the window starts it', () => undefined, ['BULLPEN-267']],
-    ['denied at an earlier text, answer not read yet', (w) => w.starts.push({ id: 'old', task_id: 'BULLPEN-267', project_id: 'bullpen', fingerprint: 'earlier-text', state: 'denied' }), []],
-    ['denied after an earlier start, answer not read yet', (w) => w.starts.push({ id: 'old', task_id: 'BULLPEN-267', project_id: 'bullpen', fingerprint: ticketFingerprint(w.tickets.get('BULLPEN-267') as WorkbenchTicket), state: 'denied' }), []],
-    ['waiting for Kevin, request not recorded', (w) => w.starts.push({ id: 'old', task_id: 'BULLPEN-267', project_id: 'bullpen', fingerprint: ticketFingerprint(w.tickets.get('BULLPEN-267') as WorkbenchTicket), state: 'pending' }), []],
+    ['ordinary, from Kevin', (w) => w.add('BULLPEN-1', 'bullpen', TRUSTED), ['BULLPEN-1']],
+    ['ordinary, from claude-mac', (w) => w.add('BULLPEN-1', 'bullpen', { ...TRUSTED, createdBy: 'claude-mac' }), ['BULLPEN-1']],
+    ['sensitive', (w) => { w.add('BULLPEN-1', 'bullpen', TRUSTED); judgeWith(w, () => 'sensitive'); }, []],
+    ['unclear', (w) => { w.add('BULLPEN-1', 'bullpen', TRUSTED); judgeWith(w, () => 'unclear'); }, []],
+    ['check failed', (w) => { w.add('BULLPEN-1', 'bullpen', TRUSTED); judgeWith(w, () => 'failed'); }, []],
+    ['check threw', (w) => { w.add('BULLPEN-1', 'bullpen', TRUSTED); w.deps.selfStartCheck = async () => { throw new Error('broken'); }; }, []],
+    ['no check wired', (w) => { w.add('BULLPEN-1', 'bullpen', TRUSTED); delete w.deps.selfStartCheck; }, []],
+    ['the check says ordinary, the words do not', (w) => w.add('BULLPEN-1', 'bullpen', { ...TRUSTED, description: 'Count each t0ken twice' }), []],
+    ['creator not authenticated', (w) => w.add('BULLPEN-1', 'bullpen', { createdBy: 'human', createdByAuthenticated: false }), []],
+    ['the self-audit, trusted to file but not to start', (w) => w.add('BULLPEN-1', 'bullpen', { ...TRUSTED, createdBy: 'bullpen-audit' }), []],
+    ['another protected project', (w) => w.add('BENCH-1', 'bench', TRUSTED), []],
+  ];
+  for (const [name, arrange, started] of cases) {
+    const w = world();
+    judgeWith(w, () => 'ordinary');
+    arrange(w);
+    await w.beat();
+    assert.deepEqual(tickets(w), started, name);
+    assert.deepEqual(w.asked(), started.length > 0 ? [] : [...w.tickets.keys()], `${name}: asked`);
+    assert.ok(w.dispatched.every((request) => request.selfStart === true && request.autonomous && request.approvedFingerprint !== undefined), `${name}: automatic, so every brake holds it`);
+  }
+  const stranger = world();
+  judgeWith(stranger, () => 'ordinary');
+  stranger.add('BULLPEN-1', 'bullpen', { createdBy: 'stranger', createdByAuthenticated: true });
+  await stranger.beat();
+  assert.deepEqual([tickets(stranger), stranger.asked()], [[], []], 'an unknown creator is refused outright');
+});
+
+test('BULLPEN-419: a text edited after the check is checked again, an unchanged one is not', async () => {
+  const w = world();
+  const checked = judgeWith(w, (ticket) => (ticket.description === 'd' ? 'ordinary' : 'sensitive'));
+  w.deps.dispatcher = { dispatch: async () => ({ ok: false, reason: 'release_waiting' }) };
+  w.add('BULLPEN-1', 'bullpen', TRUSTED);
+  await w.beat();
+  await w.beat();
+  assert.deepEqual([checked, w.asked()], [['BULLPEN-1'], []]);
+  w.edit('BULLPEN-1', { description: 'now something else' });
+  await w.beat();
+  assert.deepEqual([checked, w.asked()], [['BULLPEN-1', 'BULLPEN-1'], ['BULLPEN-1']]);
+});
+
+test('BULLPEN-419: a sensitive ticket is asked about even though an ordinary one starts on the same beat', async () => {
+  const w = world();
+  judgeWith(w, (ticket) => (ticket.id === 'BULLPEN-1' ? 'sensitive' : 'ordinary'));
+  w.add('BULLPEN-1', 'bullpen', { ...TRUSTED, priority: 1 });
+  w.add('BULLPEN-2', 'bullpen', TRUSTED);
+  w.add('BULLPEN-3', 'bullpen', TRUSTED);
+  await w.beat();
+  assert.deepEqual([tickets(w), w.asked()], [['BULLPEN-2'], ['BULLPEN-1']]);
+});
+
+test('BULLPEN-419: Keg\'s own rule cannot start a sensitive Bullpen ticket: Kevin is told once how to start it; his own tap still starts it', async () => {
+  const w = world();
+  w.keg.auto = true;
+  judgeWith(w, () => 'sensitive');
+  w.add('BULLPEN-1', 'bullpen', TRUSTED);
+  for (let i = 0; i < 4; i += 1) await w.beat();
+  assert.deepEqual([w.asked(), tickets(w)], [['BULLPEN-1'], []]);
+  assert.deepEqual(w.notices.map((notice) => [notice.kind, notice.tickets?.[0]?.id]), [['approval_request', 'BULLPEN-1']]);
+  assert.match(w.notices[0]?.text ?? '', /type: start BULLPEN-1$/);
+  for (const [decidedBy, started] of [[undefined, []], ['kevin', ['BULLPEN-1']]] as const) {
+    const start = w.starts[0];
+    assert.ok(start);
+    if (decidedBy === undefined) delete start.decided_by;
+    else start.decided_by = decidedBy;
+    await w.beat();
+    assert.deepEqual(tickets(w), started, `decided by ${String(decidedBy)}`);
+  }
+});
+
+test('BULLPEN-419: every sensitive ticket Keg approved by its rule reaches Kevin, also beside others, and again after a run that did not finish it', async () => {
+  const w = world();
+  w.keg.auto = true;
+  judgeWith(w, () => 'sensitive');
+  for (const id of ['BULLPEN-1', 'BULLPEN-2', 'BULLPEN-3']) w.add(id, 'bullpen', TRUSTED);
+  w.add('BULLPEN-4', 'bullpen', { ...TRUSTED, createdByAuthenticated: false });
+  for (let i = 0; i < 6; i += 1) await w.beat();
+  const told = (): (string | undefined)[] => w.notices.map((notice) => notice.tickets?.[0]?.id);
+  assert.deepEqual([told(), w.asked()], [['BULLPEN-1', 'BULLPEN-2', 'BULLPEN-3'], ['BULLPEN-1', 'BULLPEN-2', 'BULLPEN-3', 'BULLPEN-4']]);
+  const later = new Date(Date.now() + 60_000).toISOString();
+  w.db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at, ended_at, outcome) VALUES ('r', 'bullpen', 'BULLPEN-2', 0, 'ended', ?, ?, 'interrupted')").run(later, later);
+  w.deps.now = () => new Date(Date.now() + 48 * 60 * 60_000);
+  await w.beat();
+  assert.deepEqual(told(), ['BULLPEN-1', 'BULLPEN-2', 'BULLPEN-3', 'BULLPEN-2']);
+  assert.deepEqual(tickets(w), []);
+});
+
+test('BULLPEN-419: an approval that does not say who gave it is not taken for a tap when a hold label is added later', async () => {
+  const w = world();
+  w.keg.auto = true;
+  judgeWith(w, () => 'sensitive');
+  w.add('BULLPEN-1', 'bullpen', TRUSTED);
+  await w.beat();
+  for (const start of w.starts) delete start.decided_by;
+  w.edit('BULLPEN-1', { labels: ['security'] });
+  await w.beat();
+  assert.deepEqual([w.starts.map((start) => start.state), tickets(w)], [['approved'], []]);
+});
+
+test('BULLPEN-419: a ticket whose check keeps failing does not keep the next one from being checked and started', async () => {
+  const w = world();
+  w.keg.auto = true;
+  const checked = judgeWith(w, (ticket) => (ticket.id === 'BULLPEN-1' ? 'failed' : 'ordinary'));
+  w.add('BULLPEN-1', 'bullpen', { ...TRUSTED, priority: 1 });
+  w.add('BULLPEN-2', 'bullpen', TRUSTED);
+  await w.beat();
+  assert.deepEqual([checked, tickets(w), w.asked()], [['BULLPEN-1'], [], ['BULLPEN-1']]);
+  await w.beat();
+  assert.deepEqual([checked, tickets(w)], [['BULLPEN-1', 'BULLPEN-2'], ['BULLPEN-2']]);
+});
+
+test('BULLPEN-419: a beat checks a few new texts at most, none while usage refuses the start, and stops after a failed check; an unchecked ticket neither starts nor asks', async () => {
+  const cases: Array<[string, PacerDecision, 'sensitive' | 'failed', number, string[]]> = [
+    ['limit per beat', ALLOW, 'sensitive', MAX_START_CHECKS, ['BULLPEN-1']],
+    ['usage refuses', DENY, 'sensitive', 0, []],
+    ['a failed check', ALLOW, 'failed', 1, ['BULLPEN-1']],
+  ];
+  for (const [name, decision, verdict, checks, asked] of cases) {
+    const w = world();
+    w.deps.pacer = { admit: async () => decision };
+    const checked = judgeWith(w, () => verdict);
+    for (let i = 1; i <= MAX_START_CHECKS + 2; i += 1) w.add(`BULLPEN-${i}`, 'bullpen', TRUSTED);
+    await w.beat();
+    assert.deepEqual([checked.length, w.asked(), tickets(w)], [checks, asked, []], name);
+  }
+});
+
+test('BULLPEN-330: the rule reads Keg\'s list at any text: a request Bullpen has not read (denied or waiting) or an unreadable list refuses it', async () => {
+  const cases: Array<[string, (w: World) => void, string[]]> = [
+    ['nothing at Keg: the rule starts it', () => undefined, ['BULLPEN-1']],
+    ['denied at an earlier text, answer not read yet', (w) => w.starts.push({ id: 'old', task_id: 'BULLPEN-1', project_id: 'bullpen', fingerprint: 'earlier-text', state: 'denied' }), []],
+    ['denied after an earlier start, answer not read yet', (w) => w.starts.push({ id: 'old', task_id: 'BULLPEN-1', project_id: 'bullpen', fingerprint: ticketFingerprint(w.tickets.get('BULLPEN-1') as WorkbenchTicket), state: 'denied' }), []],
+    ['waiting for Kevin, request not recorded', (w) => w.starts.push({ id: 'old', task_id: 'BULLPEN-1', project_id: 'bullpen', fingerprint: ticketFingerprint(w.tickets.get('BULLPEN-1') as WorkbenchTicket), state: 'pending' }), []],
     ['Keg list unreadable', (w) => { w.keg.mode = 'down'; }, []],
   ];
   for (const [name, arrange, started] of cases) {
     const w = world();
-    w.add('BULLPEN-267', 'bullpen', GRANTED_267);
+    judgeWith(w, () => 'ordinary');
+    w.add('BULLPEN-1', 'bullpen', TRUSTED);
     arrange(w);
     await w.beat();
     assert.deepEqual(tickets(w), started, name);
     if (w.keg.mode === 'down') assert.ok(errorStages(w.db).includes('ticket_start_list'), name);
-  }
-});
-
-test('BULLPEN-326: the start window starts only a granted Bullpen ticket from a trusted creator, before its end, with no sensitive change', async () => {
-  const cases: Array<[string, (w: World) => void, string[]]> = [
-    ['granted Bullpen ticket in the window', (w) => w.add('BULLPEN-267', 'bullpen', GRANTED_267), ['BULLPEN-267']],
-    ['window end passed', (w) => { w.add('BULLPEN-267', 'bullpen', GRANTED_267); w.deps.now = () => SELF_START_WINDOW_ENDS; }, []],
-    ['untrusted creator, same granted text', (w) => w.add('BULLPEN-267', 'bullpen', { ...GRANTED_267, createdBy: 'stranger' }), []],
-    ['another protected project (workbench), trusted creator, same id and text', (w) => w.add('BULLPEN-267', 'bench', { ...GRANTED_267, createdByAuthenticated: true }), []],
-    ['sensitive label added', (w) => w.add('BULLPEN-267', 'bullpen', { ...GRANTED_267, labels: ['tokens'] }), []],
-    ['sensitive text added', (w) => w.add('BULLPEN-267', 'bullpen', { ...GRANTED_267, description: `${String(GRANTED_267.description)} Also print the deploy token.` }), []],
-  ];
-  for (const [name, arrange, started] of cases) {
-    const w = world();
-    arrange(w);
-    await w.beat();
-    assert.deepEqual(tickets(w), started, name);
-    assert.deepEqual(w.dispatched.map((request) => request.selfStartWindow === true), started.map(() => true), name);
-    assert.ok(w.dispatched.every((request) => request.autonomous), `${name}: BULLPEN-426: automatic, so a waiting release holds it`);
   }
 });
 

@@ -5,7 +5,7 @@ import type { Redactor } from '../store/redact.js';
 const FACTORY_COMMAND_PATTERN = /^\/factory(?: (on|off))?$/;
 const KEVIN_ACTOR = 'kevin';
 export const FACTORY_SYNTAX_REPLY = 'Use exactly /factory on, /factory off or /factory.';
-const NOT_BUILT_REPLY = 'Tap-free starts are not built yet, so there is nothing to turn on and nothing changed. Every protected ticket still asks you.';
+const NOT_BUILT_REPLY = 'This switch is not built yet, so there is nothing to turn on and nothing changed. Ordinary Bullpen tickets you or your Mac agent filed already start by themselves; every other protected ticket still asks you.';
 
 export function isFactoryOn(db: DatabaseSync): boolean {
   try {
@@ -23,7 +23,7 @@ function storeOff(db: DatabaseSync, now: Date): void {
 function statusReply(on: boolean): string {
   return on
     ? 'Tap-free starts are on: small, safe changes to Bullpen may start without your tap. Reply /factory off to stop them.'
-    : 'Tap-free starts are off: every protected ticket asks you.';
+    : 'This switch is off. Ordinary Bullpen tickets you or your Mac agent filed start by themselves; every other protected ticket asks you.';
 }
 
 export function handleFactoryCommand(db: DatabaseSync, redactor: Redactor, text: string, now: Date = new Date()): string | undefined {

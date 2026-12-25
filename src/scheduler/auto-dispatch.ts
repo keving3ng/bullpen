@@ -15,8 +15,8 @@ import type { HasKegToken } from '../keg-token-presence.js';
 import { START_UNAPPROVED_REASON } from '../ticket-starts.js';
 import type { StartStatus, TicketStartGate } from '../ticket-starts.js';
 import { hasHumanHold, isTrustedCreatorStart } from '../trusted-start.js';
-import { hasOpenTicketStart } from '../store/ticket-starts.js';
-import { SELF_START_GRANTS, hasRecordedDenial, selfStartWindowAllows } from './self-start-window.js';
+import { checkFailedRecently, recordedVerdict, ruleCovers } from './self-start-rule.js';
+import type { SelfStartCheck } from './self-start-rule.js';
 import { refuseUnapprovedExternalTicket, ticketFingerprint } from '../triage/approval.js';
 import { refuseUntriagedTicket } from '../triage/events.js';
 import { capabilityRefusal, preflightTicket } from '../triage/preflight.js';
@@ -40,7 +40,7 @@ export interface ReadyCandidate {
   verdict: CandidateVerdict;
   reason?: string;
   version?: number;
-  start?: { fingerprint: string; status: StartStatus; trusted?: true; selfWindow?: true };
+  start?: { fingerprint: string; status: StartStatus; trusted?: true; selfStart?: true };
 }
 
 export interface ReadyCandidateDeps {
@@ -56,6 +56,7 @@ export interface ReadyCandidateDeps {
   authCutover: () => Promise<AuthCutover>;
   ticketStarts: TicketStartGate;
   trustedStarts?: boolean;
+  selfStartCheck?: SelfStartCheck;
   runLimits?: RunLimits;
 }
 
@@ -87,11 +88,35 @@ export async function inactiveWorkbenchProjects(workbench: Pick<WorkbenchClient,
   }
 }
 
-function windowAllowsTicket(db: DatabaseSync, ticket: WorkbenchTicket, status: StartStatus, now: Date): boolean {
+export const MAX_START_CHECKS = 5;
+export const START_UNCHECKED_REASON = 'waiting for the check that decides whether it may start without Kevin';
+
+interface CheckRound {
+  left: number;
+  failed: boolean;
+}
+
+type RuleAnswer = 'start' | 'ask' | 'later';
+
+async function checkedVerdict(deps: ReadyCandidateDeps, ticket: WorkbenchTicket, round: CheckRound, usageAllows: () => Promise<boolean>): Promise<RuleAnswer> {
+  const recorded = recordedVerdict(deps.db, ticket);
+  if (recorded !== undefined) return recorded === 'ordinary' ? 'start' : 'ask';
+  if (deps.selfStartCheck === undefined || checkFailedRecently(deps.db, ticket, deps.now())) return 'ask';
+  if (round.failed || round.left === 0 || !(await usageAllows())) return 'later';
+  round.left -= 1;
+  const verdict = await deps.selfStartCheck(ticket);
+  round.failed = verdict === 'failed';
+  return verdict === 'ordinary' ? 'start' : 'ask';
+}
+
+async function answerOfRule(deps: ReadyCandidateDeps, ticket: WorkbenchTicket, round: CheckRound, usageAllows: () => Promise<boolean>): Promise<RuleAnswer> {
   try {
-    return selfStartWindowAllows(SELF_START_GRANTS, { ...ticket, id: ticket.id, digest: ticketFingerprint(ticket), status, denied: hasRecordedDenial(db, ticket.id), openRequest: hasOpenTicketStart(db, ticket.id) }, now);
-  } catch {
-    return false;
+    if (!ruleCovers(deps.db, ticket)) return 'ask';
+    const answer = await checkedVerdict(deps, ticket, round, usageAllows);
+    return answer === 'start' && (await deps.ticketStarts.deniedOrWaitingAtKeg(ticket.id)) ? 'ask' : answer;
+  } catch (error) {
+    console.error(`bullpen: the start check of ${ticket.id} failed (${error instanceof Error ? error.name : 'unknown error'}); it asks Kevin`);
+    return 'ask';
   }
 }
 
@@ -177,6 +202,7 @@ async function candidateFor(
   openSubtickets: readonly string[],
   cutoverOnce: CutoverOnce,
   admitOnce: AdmitOnce,
+  round: CheckRound,
 ): Promise<ReadyCandidate> {
   const base = { project: project.name, ticket: ticket.id, title: ticket.title, priority: ticket.priority, version: ticket.version };
   const earlyRefusal = await refusalBeforeDirective(deps, project, ticket, openSubtickets, cutoverOnce);
@@ -191,9 +217,13 @@ async function candidateFor(
   if (prototypeRefusal !== undefined) return refused(base, directive.directiveId, prototypeRefusal);
   const trusted = (deps.trustedStarts === true || project.workbenchProject === 'bench') && isTrustedCreatorStart(ticket);
   const realStatus = isProtectedProject(project) ? await deps.ticketStarts.status(ticket) : undefined;
-  const selfWindow = project.name === SELF_PROJECT && realStatus === 'unasked' && windowAllowsTicket(deps.db, ticket, realStatus, deps.now())
-    && !(await deps.ticketStarts.deniedOrWaitingAtKeg(ticket.id));
-  const start = isProtectedProject(project) && realStatus !== undefined ? { fingerprint: ticketFingerprint(ticket), status: selfWindow ? 'approved' as const : realStatus, ...(trusted ? { trusted: true as const } : {}), ...(selfWindow ? { selfWindow: true as const } : {}) } : undefined;
+  const ruled = project.name === SELF_PROJECT && (realStatus === 'unasked' || realStatus === 'auto_approved')
+    ? await answerOfRule(deps, ticket, round, async () => (await admitOnce(ticket.priority)).allow) : 'ask';
+  if (ruled === 'later') return refused(base, directive.directiveId, START_UNCHECKED_REASON);
+  const start = realStatus === undefined ? undefined : {
+    fingerprint: ticketFingerprint(ticket), status: ruled === 'start' ? 'approved' as const : realStatus,
+    ...(trusted ? { trusted: true as const } : {}), ...(ruled === 'start' ? { selfStart: true as const } : {}),
+  };
   const passed = { ...base, directiveId: directive.directiveId, ...(start === undefined ? {} : { start }) };
   if (start !== undefined && start.status !== 'approved') return { ...passed, verdict: 'refused', reason: START_UNAPPROVED_REASON };
   const decision = await admitOnce(ticket.priority);
@@ -231,6 +261,7 @@ export async function readyCandidates(deps: ReadyCandidateDeps, only?: string[],
   }
   const inactive = await inactiveWorkbenchProjects(deps.workbench);
   const candidates: ReadyCandidate[] = [];
+  const round: CheckRound = { left: MAX_START_CHECKS, failed: false };
   const skipReason = async (project: ProjectConfig): Promise<string | undefined> => {
     if (repoFull(project.name, running, runCeiling)) return REPO_BUSY_REASON;
     if (authPaused(project)) return 'github_auth_paused';
@@ -245,7 +276,7 @@ export async function readyCandidates(deps: ReadyCandidateDeps, only?: string[],
     }
     const tickets = (await deps.workbench.listReady(project.workbenchProject)).map((ticket) => withDispatchPriority(project, ticket)).sort(byPriority);
     const children = await openSubticketsOf(deps.workbench, project.workbenchProject, tickets);
-    for (const ticket of tickets) candidates.push(await candidateFor(deps, project, ticket, busy, children.get(ticket.id.toUpperCase()) ?? [], cutoverOnce, admitOnce));
+    for (const ticket of tickets) candidates.push(await candidateFor(deps, project, ticket, busy, children.get(ticket.id.toUpperCase()) ?? [], cutoverOnce, admitOnce, round));
   }
   return candidates.sort((a, b) => a.priority - b.priority);
 }

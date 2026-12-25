@@ -137,6 +137,7 @@ import { grantOverrideOnTap } from './usage/override-offers.js';
 import { createDependencySweeper } from './leon/dependency-unblock.js';
 import { createTicketAnswerHandler } from './leon/ticket-decisions.js';
 import { createTelegram } from './telegram.js';
+import { createSelfStartCheck } from './scheduler/sensitivity-check.js';
 import { createTicketStartGate } from './ticket-starts.js';
 import { parseTriageTap } from './messaging/triage-buttons.js';
 import type { TriageTap } from './messaging/triage-buttons.js';
@@ -681,7 +682,12 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       },
     }),
     workbench: leonWorkbench,
+    notify: (notice) => notifier.notify(notice),
     now: () => new Date(),
+  });
+  const selfStartCheck = createSelfStartCheck({
+    db, redactor,
+    query: auditQuery({ getSecret, buildEnv: buildLeonEnv, cwd: config.dataDir, pacer, meter: { db, redactor, usageRows, workload: 'start_check' } }),
   });
   const leonMemory = {
     dataDir: config.dataDir,
@@ -744,6 +750,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     secretsDue,
     ticketStarts,
     trustedStarts: config.trustedStarts,
+    selfStartCheck,
     dispatcher: supervisor,
     docsGaps: () => supervisor.checkDocsGaps(),
     unblockDependencies: createDependencySweeper({ db, redactor, projects: config.projects, workbench: leonWorkbench }, now),
@@ -948,7 +955,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     db, redactor, workbench: triageWorkbench, notifier,
     startNow: (ticket) => startApprovedTicket({
       projects: config.projects,
-      candidates: (project) => readyCandidates({ db, projects: config.projects, runLimits: config.runLimits, workbench: leonWorkbench, supervisor, pacer, hasKegToken: hasDispatchKegToken, now, selfTrustedCreators: config.selfTrustedCreators, authCutover, ticketStarts, trustedStarts: config.trustedStarts }, [project]),
+      candidates: (project) => readyCandidates({ db, projects: config.projects, runLimits: config.runLimits, workbench: leonWorkbench, supervisor, pacer, hasKegToken: hasDispatchKegToken, now, selfTrustedCreators: config.selfTrustedCreators, authCutover, ticketStarts, trustedStarts: config.trustedStarts, selfStartCheck }, [project]),
       supervisor,
     }, ticket),
   });

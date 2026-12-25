@@ -2,17 +2,37 @@ import type { DatabaseSync } from 'node:sqlite';
 import { isStartNotFound, isStartPending } from './clients/keg-ticket-starts.js';
 import type { KegTicketStartsClient, TicketStart } from './clients/keg-ticket-starts.js';
 import type { WorkbenchClient, WorkbenchTicket } from './clients/workbench.js';
+import type { Notice } from './messaging/notifier.js';
 import { appendEvent } from './store/events.js';
 import type { Redactor } from './store/redact.js';
 import { closeTicketStart, findOpenTicketStart, isTicketStartRecorded, listUnansweredTicketStarts, markTicketStartApproved, recordTicketStart } from './store/ticket-starts.js';
 import type { TicketStartRow } from './store/ticket-starts.js';
+import { SELF_START_PROJECT } from './scheduler/self-start-rule.js';
+import { hasTrustedCreator } from './trusted-start.js';
 import { ticketFingerprint } from './triage/approval.js';
 
-export type StartStatus = 'approved' | 'unasked' | 'waiting' | 'unavailable';
+export type StartStatus = 'approved' | 'auto_approved' | 'unasked' | 'waiting' | 'unavailable';
 
 export const START_UNAPPROVED_REASON = 'tickets in protected projects start only after Kevin approves them in keg-stamper, which Bullpen asks for by itself, or when he asks for the start in Telegram';
 export const START_TEXT_CHANGED_OUTCOME = 'start_text_changed';
 export const START_DENIED_REASON = 'Denied by Kevin in keg-stamper';
+
+const KEG_RULE_DECIDER = 'auto';
+const TOLD_KEVIN_STATE = 'told_kevin';
+
+function mayBeKegsOwnRule(ticket: WorkbenchTicket, start: TicketStart): boolean {
+  if (ticket.projectId !== SELF_START_PROJECT) return false;
+  return start.decidedBy === undefined ? hasTrustedCreator(ticket) : start.decidedBy === KEG_RULE_DECIDER;
+}
+
+function typedStartNotice(ticket: StartQuestion): Notice {
+  return {
+    kind: 'approval_request',
+    text: `This may touch something you keep for yourself, so it did not start.\nTo start it, type: start ${ticket.id}`,
+    ref: `start-${ticket.id}-${ticket.fingerprint}`,
+    tickets: [{ id: ticket.id, title: ticket.title }],
+  };
+}
 
 const DENIED_BLOCKER = {
   cause: 'user_input',
@@ -22,7 +42,14 @@ const DENIED_BLOCKER = {
 const READY_STATUS = 'ready';
 const STARTS_ACTOR = 'ticket-starts';
 
+export interface StartQuestion {
+  id: string;
+  title: string;
+  fingerprint: string;
+}
+
 export interface TicketStartGateDeps {
+  notify: (notice: Notice) => Promise<unknown>;
   db: DatabaseSync;
   redactor: Redactor;
   keg: KegTicketStartsClient;
@@ -35,6 +62,7 @@ export interface TicketStartGate {
   ask(ticket: string, fingerprint: string): Promise<void>;
   applyAnswers(): Promise<void>;
   deniedOrWaitingAtKeg(ticket: string): Promise<boolean>;
+  askForTypedStart(ticket: StartQuestion): Promise<void>;
 }
 
 export function createTicketStartGate(deps: TicketStartGateDeps): TicketStartGate {
@@ -93,7 +121,8 @@ export function createTicketStartGate(deps: TicketStartGateDeps): TicketStartGat
       try {
         const start = await readOpen(row);
         if (start === undefined) return 'unasked';
-        return start.state === 'approved' ? 'approved' : 'waiting';
+        if (start.state !== 'approved') return 'waiting';
+        return mayBeKegsOwnRule(ticket, start) ? 'auto_approved' : 'approved';
       } catch (error) {
         logError('ticket_start_read', ticket.id, error);
         return 'unavailable';
@@ -125,6 +154,18 @@ export function createTicketStartGate(deps: TicketStartGateDeps): TicketStartGat
       } catch (error) {
         logError('ticket_start_list', ticket, error);
         return true;
+      }
+    },
+    async askForTypedStart(ticket) {
+      const told = db
+        .prepare("SELECT 1 AS hit FROM events WHERE kind = 'ticket_start' AND ticket = ? AND json_extract(payload, '$.state') = ? AND json_extract(payload, '$.request') = ? AND ts >= COALESCE((SELECT MAX(started_at) FROM runs WHERE runs.ticket = events.ticket), '') LIMIT 1")
+        .get(ticket.id, TOLD_KEVIN_STATE, ticket.fingerprint);
+      if (told !== undefined) return;
+      try {
+        await deps.notify(typedStartNotice(ticket));
+        logStart(ticket.id, ticket.fingerprint, TOLD_KEVIN_STATE);
+      } catch (error) {
+        logError('ticket_start_telegram', ticket.id, error);
       }
     },
   };

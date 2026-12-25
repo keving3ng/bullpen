@@ -26,8 +26,8 @@ export function findOpenTicketStart(db: DatabaseSync, ticket: string, fingerprin
   return row === undefined ? undefined : rowOf(row);
 }
 
-export function hasOpenTicketStart(db: DatabaseSync, ticket: string): boolean {
-  return db.prepare('SELECT 1 AS hit FROM ticket_starts WHERE ticket = ? AND closed_at IS NULL LIMIT 1').get(ticket) !== undefined;
+export function hasUnansweredTicketStart(db: DatabaseSync, ticket: string): boolean {
+  return db.prepare('SELECT 1 AS hit FROM ticket_starts WHERE ticket = ? AND closed_at IS NULL AND approved_seen = 0 LIMIT 1').get(ticket) !== undefined;
 }
 
 export function listUnansweredTicketStarts(db: DatabaseSync): TicketStartRow[] {

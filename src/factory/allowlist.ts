@@ -30,7 +30,7 @@ export const NEVER_GROUPS: readonly { label: string; patterns: readonly string[]
   },
   {
     label: 'the code that decides what agents may start',
-    patterns: ['src/dispatch-authority*', 'src/directives*', 'src/scheduler/auto-dispatch*', 'src/leon/**', 'src/usage/**'],
+    patterns: ['src/dispatch-authority*', 'src/directives*', 'src/scheduler/auto-dispatch*', 'src/scheduler/self-start-rule*', 'src/scheduler/sensitivity-check*', 'src/trusted-start*', 'src/leon/**', 'src/usage/**'],
   },
   {
     label: 'the security or login code',

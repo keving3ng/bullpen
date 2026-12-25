@@ -7,7 +7,11 @@ export function hasHumanHold(ticket: Pick<WorkbenchTicket, 'labels' | 'labelsUnr
   return ticket.labelsUnreadable === true || !Array.isArray(ticket.labels) || ticket.labels.some((label) => HUMAN_HELD_LABELS.includes(label.trim().toLowerCase()));
 }
 
-export function isTrustedCreatorStart(ticket: Pick<WorkbenchTicket, 'createdBy' | 'createdByAuthenticated' | 'labels' | 'labelsUnreadable' | 'projectId'>): boolean {
+export function hasTrustedCreator(ticket: Pick<WorkbenchTicket, 'createdBy' | 'createdByAuthenticated' | 'projectId'>): boolean {
   const scoped = ticket.projectId === 'bench' && ticket.createdBy === 'codex-mac';
-  return (scoped || TRUSTED_START_CREATORS.includes(ticket.createdBy)) && ticket.createdByAuthenticated === true && !hasHumanHold(ticket);
+  return (scoped || TRUSTED_START_CREATORS.includes(ticket.createdBy)) && ticket.createdByAuthenticated === true;
+}
+
+export function isTrustedCreatorStart(ticket: Pick<WorkbenchTicket, 'createdBy' | 'createdByAuthenticated' | 'labels' | 'labelsUnreadable' | 'projectId'>): boolean {
+  return hasTrustedCreator(ticket) && !hasHumanHold(ticket);
 }

@@ -8,6 +8,7 @@ export interface TicketStart {
   ticket: string;
   fingerprint: string;
   state: TicketStartState;
+  decidedBy?: string;
 }
 
 export interface KegTicketStartsClient {
@@ -38,7 +39,8 @@ function parseStart(payload: unknown): TicketStart {
   if (typeof id !== 'string' || id === '' || typeof ticket !== 'string' || typeof fingerprint !== 'string' || state === undefined) {
     throw new KegError('keg returned a malformed ticket start', STATUS_BAD_RESPONSE);
   }
-  return { id, ticket, fingerprint, state };
+  const decidedBy = raw['decided_by'];
+  return { id, ticket, fingerprint, state, ...(typeof decidedBy === 'string' && decidedBy !== '' ? { decidedBy } : {}) };
 }
 
 function requireMatch(matches: boolean): void {

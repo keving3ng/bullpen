@@ -1,3 +1,4 @@
+import { checkDigest } from '../scheduler/self-start-rule.js';
 import { NO_USAGE_FLOOR_USD } from '../usage/token-cost.js';
 import { test } from 'node:test';
 import { START_TEXT_CHANGED_OUTCOME } from '../ticket-starts.js';
@@ -3513,15 +3514,29 @@ test('a claimed ticket that still reads as approved runs', async () => {
   assert.equal(h.spawns.length > 0, true);
 });
 
-test('BULLPEN-326: a start the sprint window allows is logged with its ticket; an ordinary approved start is not', async () => {
-  const probe = makeHarness(PROTECTED_RUN);
-  const ticket = await probe.sup['deps'].workbench('probe').getTicket(TICKET_ID);
-  for (const [windowed, logged] of [[true, [TICKET_ID]], [false, []]] as const) {
-    const h = makeHarness(PROTECTED_RUN);
-    const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, priority: 2, autonomous: true, approvedFingerprint: ticketFingerprint(ticket), ...(windowed ? { selfStartWindow: true as const } : {}) });
+const SELF_RUN = { overpourWorkbenchProject: 'bullpen', claimProjectId: 'bullpen', fixture: 'stream-ok.jsonl', result: DONE_RESULT };
+
+test('BULLPEN-419: a start by the rule runs only when the claimed ticket still passes it, and is logged; an ordinary approved start is not logged as one', async () => {
+  const checked = { ...makeTicket(), projectId: 'bullpen', createdByAuthenticated: true };
+  const cases: Array<[string, { selfStart?: true; verdict?: string; claimLabels?: string[]; ticketFields?: Partial<WorkbenchTicket> }, boolean]> = [
+    ['checked ordinary', { selfStart: true, verdict: 'ordinary' }, true],
+    ['never checked', { selfStart: true }, false],
+    ['checked sensitive', { selfStart: true, verdict: 'sensitive' }, false],
+    ['label added after the check', { selfStart: true, verdict: 'ordinary', claimLabels: ['security'] }, false],
+    ['harmless label added after the check, so never checked as it reads now', { selfStart: true, verdict: 'ordinary', claimLabels: ['docs'] }, false],
+    ['creator not authenticated', { selfStart: true, verdict: 'ordinary', ticketFields: { createdByAuthenticated: false } }, false],
+    ['text edited after the check', { selfStart: true, verdict: 'ordinary', ticketFields: { createdByAuthenticated: true, description: 'Timer, and print the vault' } }, false],
+    ['approved in keg-stamper', {}, true],
+  ];
+  for (const [name, { selfStart, verdict, claimLabels, ticketFields }, runs] of cases) {
+    const h = makeHarness({ ...SELF_RUN, ticketFields: ticketFields ?? { createdByAuthenticated: true }, ...(claimLabels === undefined ? {} : { claimLabels }) });
+    if (verdict !== undefined) appendEvent(h.db, new Redactor(), { actor: 'start-check', kind: 'self_start_check', ticket: TICKET_ID, payload: { digest: checkDigest(checked), verdict } });
+    const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, priority: 2, autonomous: true, approvedFingerprint: ticketFingerprint({ ...checked, ...ticketFields }), ...(selfStart === undefined ? {} : { selfStart }) });
     await h.sup.whenIdle(guard.ok ? (guard.runId ?? '') : '');
-    const rows = h.db.prepare("SELECT ticket FROM events WHERE kind = 'self_start_window'").all().map((row) => row['ticket']);
-    assert.deepEqual(rows, logged, `windowed ${windowed}`);
+    assert.equal(h.spawns.length > 0, runs, name);
+    assert.equal(h.wbCalls.some((call) => call.method === 'release' && /no longer passes the rule/.test(String(call.args[2]))), !runs, name);
+    const logged = h.db.prepare("SELECT ticket FROM events WHERE kind = 'self_start'").all().map((row) => row['ticket']);
+    assert.deepEqual(logged, selfStart === true ? [TICKET_ID] : [], name);
   }
 });
 
@@ -4620,12 +4635,12 @@ test('BULLPEN-191: while a release waits, automatic starts are refused with the 
   assert.equal(late.spawns.length, 0);
 });
 
-test('BULLPEN-426: a waiting release refuses queue, approved and self-start-window starts, and the same start goes once the hold lifts; Kevin\'s "Start now" is not held', async () => {
+test('BULLPEN-426: a waiting release refuses queue, approved and self-start-rule starts, and the same start goes once the hold lifts; Kevin\'s "Start now" is not held', async () => {
   const approvedFingerprint = ticketFingerprint(await makeHarness(PROTECTED_RUN).sup['deps'].workbench('probe').getTicket(TICKET_ID));
   const cases: Array<[string, Partial<Parameters<Harness['sup']['dispatch']>[0]>, boolean]> = [
     ['Ready queue: a beat, a run end or a retry', {}, true],
     ['approved in keg-stamper', { approvedFingerprint }, true],
-    ['self-start window', { approvedFingerprint, selfStartWindow: true }, true],
+    ['self-start rule', { approvedFingerprint, selfStart: true }, true],
     ['triage question answered "Start now"', { approvedFingerprint, autonomous: false }, false],
   ];
   for (const [path, fields, held] of cases) {

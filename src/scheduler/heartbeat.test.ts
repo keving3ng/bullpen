@@ -117,7 +117,7 @@ function harness(options: { db?: DatabaseSync; world?: World } = {}): Harness {
     pacer: { admit: async () => ALLOW },
     selfTrustedCreators: [],
     authCutover: async () => ({}),
-    ticketStarts: { status: async () => 'unasked', ask: async () => undefined, applyAnswers: async () => undefined, deniedOrWaitingAtKeg: async () => false },
+    ticketStarts: { status: async () => 'unasked', ask: async () => undefined, applyAnswers: async () => undefined, deniedOrWaitingAtKeg: async () => false, askForTypedStart: async () => undefined },
     hasKegToken: async (service) => {
       if (world.failingTokenCheck) throw new Error('vault unavailable');
       return !world.missingTokens.has(service);
