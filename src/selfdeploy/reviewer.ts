@@ -172,7 +172,7 @@ ${fenced(DIFF_TAG, diff)}
 
 Look for correctness bugs, security problems (secrets printed or logged, weakened checks, authority moved into prompts), and changes that do not meet the ticket's acceptance.
 Severity:
-- critical: only something seriously wrong: it would stop the service, releases, ticket starts or Kevin's commands; lose stored data; or leak a secret. A critical finding stops the change from shipping.
+- critical: only something seriously wrong: it would stop the service, releases, ticket starts or Kevin's commands; lose stored data; leak a secret; or open a security hole or remove a safeguard the ticket did not ask to remove. A critical finding stops the change from shipping.
 - important: a real bug or a missed acceptance criterion. The change still ships and a follow-up ticket is filed.
 - minor: style, naming, small cleanups.
 

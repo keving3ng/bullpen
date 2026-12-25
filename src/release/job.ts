@@ -571,7 +571,7 @@ export class ReleaseJob {
 
   private interruptRuns(head: string): void {
     const { supervisor } = this.deps;
-    const stopped = supervisor.releaseStopCandidates().filter((run) => supervisor.stopForRelease(run.runId, run.notKnownSafe));
+    const stopped = supervisor.releaseStopCandidates().filter((run) => supervisor.stopForRelease(run.runId, []));
     if (stopped.length > 0) this.event('deploy', { stage: 'release_runs_interrupted', head, runs: stopped.map((run) => run.runId) });
   }
 
