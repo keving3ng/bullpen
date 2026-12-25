@@ -7,6 +7,7 @@
  */
 import type { TicketState, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import { AWAITING_RELEASE_ACTION } from '../coordinator/finalize.js';
+import { hasWorkbenchHoldLabel } from '../ask-first-labels.js';
 import { errorMessage } from '../errors.js';
 
 const BLOCKED = 'blocked';
@@ -18,6 +19,8 @@ const HELD_CAUSE = 'verification';
 const HELD_RESOLUTION = { owner: 'agent', action: 'Leon reviews' };
 /** The status reported for a shipped ticket left open because it is not a trusted ticket. */
 export const UNTRUSTED_SKIP = 'untrusted';
+/** The status reported for a shipped ticket left open because it is on hold (BULLPEN-427). */
+const HELD_SKIP = 'on hold';
 
 export interface ShippedRelease {
   selfDeployId: string;
@@ -36,6 +39,11 @@ export interface CloseDeps {
   /** Dispatch's trust rule for a bullpen ticket: an untrusted ticket is never closed. */
   isTrusted: (ticket: WorkbenchTicket) => Promise<boolean>;
   redact: (text: string) => string;
+}
+
+export interface CloseShippedDeps extends CloseDeps {
+  /** Kevin's hold in Bullpen (`/hold`) on this ticket: a held ticket is never closed. */
+  isHeld: (ticketId: string) => boolean;
 }
 
 /** What happened to each shipped ticket. */
@@ -113,10 +121,11 @@ export async function sendBackHeld(deps: CloseDeps, ticketId: string, reason: st
 }
 
 /** Closes one ticket when it is trusted and waits on a release; returns why it was left otherwise. */
-async function closeOne(deps: CloseDeps, release: ShippedRelease, ticketId: string): Promise<string | undefined> {
+async function closeOne(deps: CloseShippedDeps, release: ShippedRelease, ticketId: string): Promise<string | undefined> {
   const state = await deps.workbench.getTicketState(ticketId);
   if (!(await deps.isTrusted(state.ticket))) return UNTRUSTED_SKIP;
   if (!waitsOnRelease(state)) return state.ticket.status;
+  if (hasWorkbenchHoldLabel(state.ticket.labels) || deps.isHeld(ticketId)) return HELD_SKIP;
   const patch = {
     status: DONE,
     blocker: null,
@@ -128,7 +137,7 @@ async function closeOne(deps: CloseDeps, release: ShippedRelease, ticketId: stri
 }
 
 /** Closes one ticket and records what happened to it in `outcome`; never throws. */
-async function closeInto(deps: CloseDeps, release: ShippedRelease, ticket: string, outcome: CloseOutcome): Promise<void> {
+async function closeInto(deps: CloseShippedDeps, release: ShippedRelease, ticket: string, outcome: CloseOutcome): Promise<void> {
   try {
     const leftIn = await closeOne(deps, release, ticket);
     if (leftIn === undefined) outcome.closed.push(ticket);
@@ -139,7 +148,7 @@ async function closeInto(deps: CloseDeps, release: ShippedRelease, ticket: strin
 }
 
 /** Closes every shipped ticket it may; one failure never stops the others. */
-export async function closeShippedTickets(deps: CloseDeps, release: ShippedRelease): Promise<CloseOutcome> {
+export async function closeShippedTickets(deps: CloseShippedDeps, release: ShippedRelease): Promise<CloseOutcome> {
   const outcome: CloseOutcome = { closed: [], skipped: [], failed: [] };
   for (const ticket of release.closable) await closeInto(deps, release, ticket, outcome);
   return outcome;

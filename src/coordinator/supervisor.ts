@@ -41,6 +41,8 @@ import { ensureTranscriptsDir, transcriptPathFor, TranscriptWriter } from '../au
 import { CLAIM_UNREACHABLE_OUTCOME, refuseSupervisedStart, refuseHumanOnlyTicket, refuseLabelledTicket, refuseWorkbenchHold } from '../dispatch-authority.js';
 import { checkDispatch, getDirective, previewDispatch } from '../directives.js';
 import { refuseHeldTicket } from '../holds.js';
+import { activeHold } from '../store/holds.js';
+import { hasHumanHold } from '../trusted-start.js';
 import type { Directive, GuardResult, HumanOnlyRefusal, KegProvenanceRefusal } from '../directives.js';
 import { createKegTokenResolver } from '../keg-token-presence.js';
 import type { KegTokenResolver } from '../keg-token-presence.js';
@@ -71,6 +73,8 @@ import type { ChildProcessLike, SpawnClaude } from './attempt.js';
 import { buildGitIdentityEnv, buildHardenedGitAuthEnv, buildRunEnv, buildTicketEnv } from './env.js';
 import { buildCandidate, joinLiveCandidate } from '../release/candidate.js';
 import type { Candidate } from '../release/candidate.js';
+import { releaseProof } from '../release/close.js';
+import { latestLiveRelease, liveReleaseOf } from '../release/store.js';
 import type { ClaudeAuth } from './env.js';
 import { fileTicketIfRetroRecurs, recordRetro } from './retro.js';
 import { githubAuthPauseReason, githubAuthReason, GithubCredentialError, githubSecretsUsedBy, isGithubAuthFailure, pauseCovers, pausedGithubSecrets, prototypeRepoCredential, recordGithubAuthFailure } from './credential-pause.js';
@@ -502,6 +506,14 @@ interface DocsGap {
   note: string;
   paths: string[];
   failed: boolean;
+}
+
+/** BULLPEN-427: the done a live release proves for a finished ticket, in the release job's own words. */
+function closedByRelease(decision: Extract<Decision, { kind: 'blocked' }>, shipped: NonNullable<ReturnType<typeof liveReleaseOf>>): Decision {
+  const { release, releaseId } = shipped;
+  const summary = releaseProof({ selfDeployId: release.selfDeployId ?? 'unknown', releaseId, commit: release.head, watch: 'passed', tickets: release.tickets, closable: release.closable });
+  const evidence = { commit: release.head, release_id: releaseId, health: 'watch passed' };
+  return { kind: 'done', result: { status: 'done', summary, evidence, ...(decision.retro === undefined ? {} : { retro: decision.retro }) } };
 }
 
 interface ActiveRun {
@@ -2031,7 +2043,7 @@ export class Supervisor {
     }
     const live = delivered.kind === 'done' && isWorkbenchProject(run.project)
       ? await this.workbenchHandoff(run, delivered)
-      : delivered.kind === 'done' && this.liveCheckApplies(run.project) ? await this.checkLiveRun(run, delivered) : delivered;
+      : delivered.kind === 'done' && this.liveCheckApplies(run.project) ? await this.checkLiveRun(run, delivered) : await this.settleMergedWork(run, delivered);
     const checked = live.kind === 'done' ? await this.showResultPictures(run, await this.flagMissingCheck(run, live)) : live;
     const final: Decision = (await endHeartbeat()) ? { kind: 'lost_claim' } : checked;
     await this.finish(run, final);
@@ -2310,6 +2322,29 @@ export class Supervisor {
       kind: 'blocked', cause: 'verification', releaseCommit: commit, ...(proof === undefined ? {} : { releaseProof: proof }),
       reason: `Workbench needs a separate Manta release for ${commit}. An operator must verify scope, build and plan this exact revision, obtain Kevin's approval for that image, then record the release, /readyz and behavior checks. Keep blocked if denied, expired or changed.`,
     };
+  }
+
+  /**
+   * BULLPEN-427: a finished Bullpen ticket is never run again for a release. When a live release already carries its work
+   * it closes with that release's proof; when its commit is on main and not live yet the block waits on the commit. A
+   * held ticket, a label that keeps the close with Kevin, or anything Bullpen cannot verify keeps the plain block.
+   */
+  private async settleMergedWork(run: ActiveRun, decision: Decision): Promise<Decision> {
+    if (decision.kind !== 'blocked' || decision.mergedCommit === undefined) return decision;
+    const commit = decision.mergedCommit;
+    try {
+      const ticket = await run.wb.getTicket(run.ticketId);
+      if (refuseWorkbenchHold(ticket) !== undefined || activeHold(this.deps.db, run.ticketId, this.deps.now()) !== undefined) return decision;
+      const shipped = liveReleaseOf(this.deps.db, run.ticketId, commit);
+      if (shipped !== undefined) return hasHumanHold(ticket) ? decision : closedByRelease(decision, shipped);
+      const live = latestLiveRelease(this.deps.db)?.head;
+      // Fails unless the commit is on main; no changes since the live release means it is live already.
+      const unreleased = await this.changesOnMain(run.project, live, commit);
+      return unreleased.length === 0 ? decision : { ...decision, releaseWait: commit };
+    } catch (error) {
+      this.runEvent(run, 'warn', { runId: run.runId, stage: 'release_wait', message: this.deps.redactor.redact(errorMessage(error)) });
+      return decision;
+    }
   }
 
   /** The live run's check; workClaimed keeps its claim alive meanwhile. */

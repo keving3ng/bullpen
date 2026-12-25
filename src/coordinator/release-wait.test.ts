@@ -96,3 +96,21 @@ test('BULLPEN-427: a continuation line or a reworded gap keeps the check open', 
     assert.equal(resolution.condition.open_check, true, proof);
   }
 });
+
+test("BULLPEN-427: when Workbench refuses the wait on Bullpen's own commit, the ticket keeps the release job's plain wait", async () => {
+  const sent: Array<Record<string, unknown>> = [];
+  const wb = {
+    getTicket: async () => ({ version: 2, projectId: 'bullpen' }),
+    updateTicket: async (_id: string, _version: number, patch: Record<string, unknown>) => {
+      sent.push(patch);
+      if (sent.length === 1) throw new WorkbenchError('unknown condition', 400);
+      return {};
+    },
+  };
+  await applyDecisionToWorkbench(
+    { wb: wb as unknown as WorkbenchClient, ticketId: 'BULLPEN-1', claimToken: 'claim-1', redact: (text) => text, retryDelayMs: 0 },
+    { kind: 'blocked', cause: 'dependency', reason: 'merged', releaseWait: COMMIT },
+  );
+  assert.deepEqual(sent.at(-1), { status: 'blocked', blocker: { cause: 'dependency', reason: 'merged', resolution: { owner: 'agent', action: 'ships with next self-deploy' } } });
+  assert.equal(sent.length, 2);
+});

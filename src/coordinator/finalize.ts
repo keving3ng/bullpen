@@ -29,7 +29,7 @@ export type Termination =
 export type Decision =
   | { kind: 'done'; result: CoordinatorResult }
   /** `fromCoordinator`: the reason is the coordinator's own blocker_reason (BULLPEN-115 counts only those), not one Bullpen made. */
-  | { kind: 'blocked'; reason: string; cause?: BlockerCause; releaseCommit?: string; /** BULLPEN-427: the finished run's `## Proof`, when only the release is left. */ releaseProof?: string; fromCoordinator?: true; retro?: Retro; /** BULLPEN-163: Kevin's numbered steps (self-deploy project only). */ userAction?: string; /** BULLPEN-216: the deploy waits on Keg's change request. */ configChange?: ConfigChangeWait }
+  | { kind: 'blocked'; reason: string; cause?: BlockerCause; releaseCommit?: string; /** BULLPEN-427: the finished run's `## Proof`, when only the release is left. */ releaseProof?: string; /** BULLPEN-427: the main commit a finished self-deploy project run says waits only for its release. */ mergedCommit?: string; /** BULLPEN-427: `mergedCommit`, once Bullpen saw it on main and not live: the block waits on it. */ releaseWait?: string; fromCoordinator?: true; retro?: Retro; /** BULLPEN-163: Kevin's numbered steps (self-deploy project only). */ userAction?: string; /** BULLPEN-216: the deploy waits on Keg's change request. */ configChange?: ConfigChangeWait }
   | { kind: 'limit_hit'; resetsAt: number | undefined }
   | { kind: 'setup_failed'; message: string; /** BULLPEN-193: GitHub or the vault was down: Bullpen retries once it answers. */ outage?: OutageService }
   | Termination;
@@ -114,7 +114,17 @@ export function decisionFromResult(result: CoordinatorResult | undefined, accept
   }
   if (userAction !== undefined) return { kind: 'blocked', reason, cause: 'user_input', userAction, fromCoordinator: true, ...retro };
   if (result.blocker_cause === undefined) return { kind: 'blocked', reason, fromCoordinator: true, ...retro };
-  return { kind: 'blocked', reason, cause: result.blocker_cause, fromCoordinator: true, ...retro };
+  const mergedCommit = result.blocker_cause === AWAITING_RELEASE_CAUSE ? mergedCommitOf(result) : undefined;
+  return { kind: 'blocked', reason, cause: result.blocker_cause, ...(mergedCommit === undefined ? {} : { mergedCommit }), fromCoordinator: true, ...retro };
+}
+
+const FULL_SHA = /^[0-9a-f]{40}$/;
+
+/** The full commit a run says waits only for its release; undefined when it also left something for Kevin, or something unreadable. */
+function mergedCommitOf(result: CoordinatorResult): string | undefined {
+  if ([result.proposal, result.choice, result.partly_unread].some((left) => left !== undefined)) return undefined;
+  const commit = result.evidence.commit?.trim().toLowerCase();
+  return commit !== undefined && FULL_SHA.test(commit) ? commit : undefined;
 }
 
 /** history/flow.ts reads this wording to count the ticket as waiting for its release. */
@@ -178,6 +188,27 @@ function finishedWaitPatch(ticket: WorkbenchTicket, reason: string, commit: stri
   // Anything the proof leaves unverified keeps a check open: Workbench then sends the ticket to review, not done.
   const condition = { kind: 'finished_live', project: ticket.projectId, commit, proof, open_check: hasOpenCheck(proof) };
   return blockedPatch('verification', reason, { owner: 'agent', action: operatorReleaseAction(commit), condition });
+}
+
+/**
+ * BULLPEN-427: Bullpen's own merged work, parked on its commit. Workbench returns an agent-owned block with no condition
+ * to Ready after 24 hours, which ran finished tickets again every day. The action stays the release job's, which closes
+ * the ticket itself with Keg's proof (src/release/close.ts). `open_check` is always true: a ticket the job may not close
+ * goes to review once the commit is live, and Workbench never closes it on this wait.
+ */
+function mergedWaitPatch(ticket: WorkbenchTicket, reason: string, commit: string): Record<string, unknown> {
+  const proof = `## Proof\nchange: ${commit} on main, pushed to origin/main\nnot verified: the live release; Bullpen's release job had not closed the ticket when the commit went live`;
+  const condition = { kind: 'finished_live', project: ticket.projectId, commit, proof, open_check: true };
+  return blockedPatch(AWAITING_RELEASE_CAUSE, reason, { ...AWAITING_RELEASE_RESOLUTION, condition });
+}
+
+/** The patch of a wait Workbench ends by itself when the commit is live; undefined when the decision is none. */
+function liveWaitPatchOf(decision: Decision): PatchOf | undefined {
+  if (decision.kind !== 'blocked') return undefined;
+  const { reason, releaseWait, releaseCommit, releaseProof } = decision;
+  if (releaseWait !== undefined) return (ticket) => mergedWaitPatch(ticket, reason, releaseWait);
+  if (releaseCommit === undefined || releaseProof === undefined) return undefined;
+  return (ticket) => finishedWaitPatch(ticket, reason, releaseCommit, releaseProof);
 }
 
 function formatDoneResult(result: CoordinatorResult): string {
@@ -319,15 +350,15 @@ export async function applyDecisionToWorkbench(target: FinalizeTarget, decision:
 
 /** True when the finished_live wait was written; false when there is none to write or Workbench refused it. */
 async function wroteFinishedWait(target: FinalizeTarget, decision: Decision): Promise<boolean> {
-  if (decision.kind !== 'blocked' || decision.releaseCommit === undefined || decision.releaseProof === undefined) return false;
-  const { reason, releaseCommit, releaseProof } = decision;
+  const patch = liveWaitPatchOf(decision);
+  if (patch === undefined) return false;
   try {
-    await updateWithRetry(target, (ticket) => finishedWaitPatch(ticket, reason, releaseCommit, releaseProof));
+    await updateWithRetry(target, patch);
     return true;
   } catch (error) {
-    // A Workbench that refuses the condition must not leave the ticket claimed: the operator's plain wait follows.
+    // A Workbench that refuses the condition must not leave the ticket claimed: the plain wait follows.
     if (!(error instanceof WorkbenchError) || isRetryable(error)) throw error;
-    console.warn(`${target.ticketId}: Workbench refused the finished_live wait, writing the operator wait instead: ${target.redact(error.message)}`);
+    console.warn(`${target.ticketId}: Workbench refused the finished_live wait, writing the plain wait instead: ${target.redact(error.message)}`);
     return false;
   }
 }

@@ -267,6 +267,25 @@ export function newestRefusedId(db: DatabaseSync): string | undefined {
   return raw?.['state'] === 'failed' || raw?.['state'] === 'abandoned' ? String(raw['id']) : undefined;
 }
 
+/** The newest release that went live. */
+export function latestLiveRelease(db: DatabaseSync): ReleaseRow | undefined {
+  const raw = db.prepare("SELECT * FROM self_releases WHERE state = 'succeeded' ORDER BY started_at DESC, rowid DESC LIMIT 1").get();
+  return raw === undefined ? undefined : rowOf(raw);
+}
+
+/**
+ * BULLPEN-427: the newest live release that names `ticket`, when it may close the ticket (trusted, and not reverted by
+ * that release) and `commit` is live too. A release ends `succeeded` only after Keg's health watch passed.
+ */
+export function liveReleaseOf(db: DatabaseSync, ticket: string, commit: string): { release: ReleaseRow; releaseId: string } | undefined {
+  const rows = db.prepare("SELECT * FROM self_releases WHERE state = 'succeeded' ORDER BY started_at DESC, rowid DESC").all();
+  const live = rows.map((raw) => ({ release: rowOf(raw), releaseId: /^release (\S+)$/.exec(String(raw['reason'] ?? ''))?.[1] }));
+  const named = live.find(({ release }) => release.tickets.includes(ticket));
+  if (named?.releaseId === undefined || !named.release.closable.includes(ticket)) return undefined;
+  if (!live.some(({ release }) => release.head === commit || release.commits.includes(commit))) return undefined;
+  return { release: named.release, releaseId: named.releaseId };
+}
+
 export interface ReleaseOutcome {
   state: ReleaseRow['state'];
   reason: string | undefined;

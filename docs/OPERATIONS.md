@@ -567,6 +567,14 @@ When they differ (or Keg records none) it:
    out (fix or recreate the ticket in Workbench and push again, or `keg deploy bullpen` as admin).
 
 The tickets' coordinators leave them `blocked` (cause `dependency`, action `ships with next self-deploy`) until then.
+BULLPEN-427: that block also carries Workbench's `finished_live` condition on the commit, once Bullpen saw it on main and
+not in the last live release, because Workbench returns an agent-owned block with no condition to Ready after 24 hours
+and the finished ticket ran again. The release job still closes the ticket itself, before it records the commits as live;
+the condition is always sent with an open check, so a ticket the job may not close goes to review and is never closed by
+the wait. A run that reports a commit a live release already carries closes its ticket at once with that release's proof,
+when that release may close it. A ticket on hold (a `hold` or `on-hold` label, or `/hold`) is closed by neither, and a
+ticket whose label keeps it with Kevin is not closed by a run. If main went live outside the release job, record its
+commits by hand (`POST /api/live-releases`), or the tickets parked on them stay blocked.
 BULLPEN-201: a live release also closes a shipped trusted ticket that is blocked (owner agent or Kevin) for one of the
 old per-ticket release reasons: the scope refusal (`This release bundles`, `BULLPEN_SELF_DEPLOY_ALSO`), a self-deploy
 that waited for Kevin's approval or was superseded, a Keg-busy refusal, or `stale_base`. So the tickets stuck before

@@ -17,6 +17,7 @@ import type { Notice } from '../messaging/notifier.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import { writeLiveOverride } from '../store/live-overrides.js';
 import { openDatabase } from '../store/db.js';
+import { upsertHold } from '../store/holds.js';
 import { listEvents } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import { FROZEN_RETRY_MS, MAX_CLOSE_ATTEMPTS, MAX_DEFERRED_TRIES, RELEASE_WAIT_LIMIT_MS, ReleaseJob, SWAP_HOLD_CAP_MS } from './job.js';
@@ -55,6 +56,7 @@ interface FakeTicket {
   createdBy?: string;
   title?: string;
   blocker?: TicketBlocker;
+  labels?: string[];
 }
 
 interface Setup {
@@ -122,7 +124,7 @@ const WAITING: FakeTicket = { status: 'blocked', blocker: RELEASE_WAIT };
 const ALL_WAITING = { 'BULLPEN-94': WAITING, 'BULLPEN-95': WAITING, 'BULLPEN-127': WAITING };
 
 function ticket(id: string, fake: FakeTicket | undefined): WorkbenchTicket {
-  return { id, projectId: 'bullpen', title: fake?.title ?? `title of ${id}`, description: '', acceptance: '', status: fake?.status ?? 'done', version: 3, labels: [], priority: 1, createdBy: fake?.createdBy ?? 'human', createdByAuthenticated: true };
+  return { id, projectId: 'bullpen', title: fake?.title ?? `title of ${id}`, description: '', acceptance: '', status: fake?.status ?? 'done', version: 3, labels: fake?.labels ?? [], priority: 1, createdBy: fake?.createdBy ?? 'human', createdByAuthenticated: true };
 }
 
 /** The fake commit id of the subject at `index` (oldest first). */
@@ -626,11 +628,20 @@ test('BULLPEN-163 (review 3): a failed close is retried on later beats; one that
   assert.deepEqual(flaky.updates.filter((update) => update.id === 'BULLPEN-95').length, 3);
   assert.equal(flaky.sent.length, 0);
   assert.equal(flaky.stages().filter((stage) => stage === 'release_live').length, 1);
+  assert.equal(flaky.records.length, 1, 'BULLPEN-427: Workbench hears the commit is live only once the closes settled, or it sends the ticket to review');
   const stuck = setup({ updateFailures: { 'BULLPEN-95': Number.POSITIVE_INFINITY } });
   await stuck.beats(MAX_CLOSE_ATTEMPTS + 4);
   assert.equal(stuck.updates.filter((update) => update.id === 'BULLPEN-95').length, MAX_CLOSE_ATTEMPTS);
   assert.equal(stuck.sent.length, 1);
   assert.match(stuck.sent[0] ?? '', /could not close BULLPEN-95 after 5 tries/);
+  assert.equal(stuck.records.length, 1, 'BULLPEN-427: a close that keeps failing does not keep the live commit from Workbench');
+});
+
+test('BULLPEN-427: a shipped ticket on hold, by label or by /hold, stays blocked when its release goes live', async () => {
+  const h = setup({ tickets: { ...ALL_WAITING, 'BULLPEN-94': { ...WAITING, labels: ['On-Hold'] } } });
+  upsertHold(h.db, { ticket: 'BULLPEN-95', reason: 'wait', setBy: 'kevin', setAt: START.toISOString(), untilIso: undefined });
+  await h.beats(3);
+  assert.deepEqual(h.updates.map((update) => update.id), ['BULLPEN-127']);
 });
 
 test('BULLPEN-163 (review 1): a failed release is never retried for the same main commit and Kevin hears once; a new commit ships', async () => {

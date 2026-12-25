@@ -57,6 +57,8 @@ import type { CoordExec } from './coord-exec.js';
 import { GITHUB_CREDENTIAL_HELPER } from './env.js';
 import { HUMAN_ONLY_REASON, WORKBENCH_HOLD_REASON, refuseRepeatClaimFailure } from '../dispatch-authority.js';
 import { placeHold } from '../holds.js';
+import { upsertHold } from '../store/holds.js';
+import { endRelease, insertRelease, markSubmitted } from '../release/store.js';
 import { createUsageRowSink } from '../usage/usage-rows.js';
 
 const FIXTURE_DIR = join(dirname(fileURLToPath(import.meta.url)), '../../test/fixtures');
@@ -3621,6 +3623,70 @@ test('BULLPEN-427: a Workbench run with a Proof section waits on its live commit
   assert.equal(patch.blocker.resolution.condition?.kind, 'finished_live');
   assert.equal(patch.blocker.resolution.condition?.commit, head);
   assert.match(patch.blocker.resolution.condition?.proof ?? '', /^## Proof\nchange: bbbbbbb/);
+});
+
+test('BULLPEN-427: finished Bullpen work parks on its commit, or closes with proof when a release already carries it', async () => {
+  const live = 'c'.repeat(40);
+  const mine = 'd'.repeat(40);
+  const PLAIN = { owner: 'agent', action: 'ships with next self-deploy' };
+  interface Case { closable?: string[]; tickets?: string[]; shipped?: string[]; extra?: Record<string, unknown>; labels?: string[]; held?: true; onMain?: false; state?: string; expected: 'parked' | 'done' | 'plain' }
+  const cases: Array<[string, Case]> = [
+    ['merged, not released yet', { expected: 'parked' }],
+    ['a security ticket is parked, never closed here', { labels: ['security'], expected: 'parked' }],
+    ['a live release carries it', { tickets: [TICKET_ID], closable: [TICKET_ID], shipped: [mine], expected: 'done' }],
+    ['a release that did not go live proves nothing', { tickets: [TICKET_ID], closable: [TICKET_ID], shipped: [mine], state: 'failed', expected: 'parked' }],
+    ['the live release may not close it (untrusted or reverted)', { tickets: [TICKET_ID], closable: [], shipped: [mine], expected: 'plain' }],
+    ['the live release never named the ticket', { shipped: [mine], expected: 'plain' }],
+    ['live, with a label that keeps it with Kevin', { tickets: [TICKET_ID], closable: [TICKET_ID], shipped: [mine], labels: ['security'], expected: 'plain' }],
+    ['live, with a hold label', { tickets: [TICKET_ID], closable: [TICKET_ID], shipped: [mine], labels: ['on-hold'], expected: 'plain' }],
+    ['live, on Kevin\'s /hold', { tickets: [TICKET_ID], closable: [TICKET_ID], shipped: [mine], held: true, expected: 'plain' }],
+    ['not live, on Kevin\'s /hold', { held: true, expected: 'plain' }],
+    ['the commit is not on main', { onMain: false, expected: 'plain' }],
+    ['a proposal for Kevin is left', { tickets: [TICKET_ID], closable: [TICKET_ID], shipped: [mine], extra: { proposal: { path: 'docs/x.md', title: 'X' } }, expected: 'plain' }],
+    ['steps that cannot be read are left', { tickets: [TICKET_ID], closable: [TICKET_ID], shipped: [mine], extra: { user_action: ['step'] }, expected: 'plain' }],
+  ];
+  for (const [name, options] of cases) {
+    const harness: FakeOptions = {
+      overpourDeploy: SELF_DEPLOY_PROJECT_DEPLOY, missingSecrets: ['keg-token-bullpen'], fixture: 'stream-ok.jsonl',
+      // Labels and holds land while the run works: a ticket that has them before is never started.
+      onGit: async (args) => {
+        if (args[0] !== 'worktree' || args[1] !== 'add') return;
+        harness.ticketLabels = options.labels ?? [];
+        if (options.held === true) upsertHold(h.db, { ticket: TICKET_ID, reason: 'wait', setBy: 'kevin', setAt: '2026-12-01T00:00:00Z', untilIso: undefined });
+      },
+      result: { status: 'blocked', summary: 'Merged', evidence: { commit: mine }, blocker_reason: 'merged', blocker_cause: 'dependency', ...options.extra },
+      gitResult: (args) => {
+        if (args[0] === 'ls-remote') return { code: 0, stdout: `${mine}\trefs/heads/main\n` };
+        if (!args.includes('log')) return undefined;
+        // git walks what main's last live release lacks; it fails on a commit main does not have.
+        assert.equal(args.at(-1), `${live}..${mine}`, name);
+        return options.onMain === false ? { code: 128, stdout: '' } : { code: 0, stdout: options.shipped === undefined || options.state === 'failed' ? rawDiff(['src/a.ts']) : '' };
+      },
+    };
+    const h = makeHarness(harness);
+    const release = { startedAt: '2026-12-01T00:00:00Z', head: live, anchor: 'T-1', untrusted: [] };
+    insertRelease(h.db, { ...release, id: 'r0', tickets: ['T-1'], closable: ['T-1'], commits: [live] });
+    markSubmitted(h.db, 'r0', 'sd-0');
+    endRelease(h.db, 'r0', { state: 'succeeded', reason: 'release rel-0', at: '2026-12-01T01:00:00Z' });
+    if (options.shipped !== undefined) {
+      insertRelease(h.db, { ...release, startedAt: '2026-12-02T00:00:00Z', id: 'r1', tickets: options.tickets ?? ['T-1'], closable: options.closable ?? ['T-1'], commits: options.shipped });
+      markSubmitted(h.db, 'r1', 'sd-1');
+      endRelease(h.db, 'r1', { state: options.state === 'failed' ? 'failed' : 'succeeded', reason: 'release rel-1', at: '2026-12-02T01:00:00Z' });
+    }
+    await dispatchAndWait(h);
+    const patch = finalTicketWrite(h)?.args[2] as { status: string; result?: string; blocker: { cause: string; resolution: Record<string, unknown> } | null };
+    if (options.expected === 'done') {
+      assert.equal(patch.status, 'done', name);
+      assert.match(patch.result ?? '', /## Proof[^]*live: Keg release rel-1, self-deploy sd-1 succeeded[^]*health watch passed/, name);
+      continue;
+    }
+    assert.equal(patch.status, 'blocked', name);
+    assert.equal(patch.blocker?.cause, 'dependency', name);
+    const { condition, ...resolution } = patch.blocker?.resolution as { condition?: Record<string, unknown> };
+    assert.deepEqual(resolution, PLAIN, `${name}: the release job closes only this wait`);
+    if (options.expected === 'plain') assert.equal(condition, undefined, name);
+    else assert.deepEqual({ ...condition, proof: undefined }, { kind: 'finished_live', project: 'pour', commit: mine, proof: undefined, open_check: true }, name);
+  }
 });
 
 function finalTicketWrite(h: Harness): WbCall | undefined {

@@ -56,6 +56,7 @@ import type { MainCommit } from './history.js';
 import { chooseAnchor, decidedByKeg, KEG_VERDICT_STATES, kegReadiness, releaseTickets, releaseTitle, revertedTickets } from './plan.js';
 import { unknownTicketNotice } from './unknown-notice.js';
 import { recordLive } from './live-record.js';
+import { activeHold } from '../store/holds.js';
 import { countCloseAttempt, deferredTriesOf, endRelease, finalReleaseOf, latestReleaseSince, insertRelease, markSubmitted, newestRefusedId, openRelease, blamedFor, liveCandidateOf, recordCandidate, recordHeld, recordFinal, recordFindings, refusedReleases, retryAfter, setCredentialId } from './store.js';
 import type { CandidateRecord, EndedReleaseState, ReleaseRow, StoredFinding } from './store.js';
 import { releasePaths } from './workspace.js';
@@ -1374,13 +1375,20 @@ export class ReleaseJob {
     const { deps } = this;
     const release = { selfDeployId, releaseId, commit: row.head, watch: WATCH_PASSED, tickets: row.tickets, closable: row.closable };
     const outcome = await closeShippedTickets(
-      { workbench: deps.workbench, isTrusted: deps.isTrustedAnchor, redact: (text) => deps.redactor.redact(text) },
+      { workbench: deps.workbench, isTrusted: deps.isTrustedAnchor, redact: (text) => deps.redactor.redact(text), isHeld: (id) => activeHold(deps.db, id, deps.now()) !== undefined },
       release,
     );
+    const triesLeft = row.closeAttempts + 1 < MAX_CLOSE_ATTEMPTS;
+    // BULLPEN-427: the record sends a ticket still parked on its commit to review, so a close to be retried goes first.
+    if (outcome.failed.length > 0 && triesLeft) {
+      countCloseAttempt(deps.db, row.id);
+      this.event('error', { stage: 'release_close_retry', release: row.id, failed: outcome.failed });
+      return;
+    }
     const recorded = await recordLive(deps.recordLiveRelease, { projectId: deps.workbenchProject, releaseId, commit: row.head, shipped: row.commits });
     countCloseAttempt(deps.db, row.id);
-    // BULLPEN-163 (review): a failed close is tried again on later beats (the row stays open) before it is reported.
-    if ((outcome.failed.length > 0 || recorded.state === 'retry') && row.closeAttempts + 1 < MAX_CLOSE_ATTEMPTS) {
+    // BULLPEN-163 (review): a failed close or record is tried again on later beats (the row stays open) before it is reported.
+    if (recorded.state === 'retry' && triesLeft) {
       this.event('error', { stage: 'release_close_retry', release: row.id, failed: outcome.failed, record: recorded });
       return;
     }
