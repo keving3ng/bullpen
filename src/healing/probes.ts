@@ -1,8 +1,6 @@
 import { readFile, statfs } from 'node:fs/promises';
 import type { DiskUsage, MemoryUsage } from './conditions.js';
 
-/** BULLPEN-73: the real readers behind the self-check's detectors (replaced by fakes in tests). */
-
 const CGROUP_DIR = '/sys/fs/cgroup';
 const PROBE_TIMEOUT_MS = 10_000;
 const HTTP_SERVER_ERROR_MIN = 500;
@@ -11,10 +9,6 @@ type ReadText = (path: string) => Promise<string>;
 
 const readText: ReadText = (path) => readFile(path, 'utf8');
 
-/**
- * The container's memory in use (cgroup v2 `memory.current` minus `inactive_file` from `memory.stat`: page cache the
- * kernel can drop at once is not pressure) against `memory.max`. Undefined with no limit (`max`) or no cgroup v2.
- */
 export async function cgroupMemoryUsage(read: ReadText = readText): Promise<MemoryUsage | undefined> {
   try {
     const max = (await read(`${CGROUP_DIR}/memory.max`)).trim();
@@ -31,7 +25,6 @@ export async function cgroupMemoryUsage(read: ReadText = readText): Promise<Memo
   }
 }
 
-/** The data volume's use (statfs): blocks in use against all blocks. Undefined when unreadable. */
 export async function diskUsage(dir: string): Promise<DiskUsage | undefined> {
   try {
     const stats = await statfs(dir);
@@ -43,10 +36,6 @@ export async function diskUsage(dir: string): Promise<DiskUsage | undefined> {
   }
 }
 
-/**
- * True when `url` answers with any HTTP status below 500 within 10 s (a 401 or 404 still means the service is up).
- * Sends nothing but a GET with no credentials.
- */
 export async function httpReachable(url: string, fetchFn: typeof fetch): Promise<boolean> {
   try {
     const response = await fetchFn(url, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });

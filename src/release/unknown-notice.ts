@@ -7,16 +7,10 @@ export interface UnknownNoticeCommit {
 
 export interface UnknownNoticeInput {
   head: string;
-  /** Ticket ids the release's commits name that Workbench does not have. */
   unknown: readonly string[];
-  /** The commits the release would carry, oldest first. */
   commits: readonly UnknownNoticeCommit[];
 }
 
-/**
- * BULLPEN-302: the refusal text for a release blocked by tickets Workbench does not have. It names each commit that
- * names one, so the fix can start from the commit, and says what unblocks the release.
- */
 export function unknownTicketNotice(input: UnknownNoticeInput): string {
   const unknown = new Set(input.unknown);
   const ids = input.unknown.join(', ');

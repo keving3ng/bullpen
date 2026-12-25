@@ -1,4 +1,3 @@
-/** Spec §5.3 autonomy table: the cases where Leon asks Kevin first. Names are verbatim. */
 export const ASK_FIRST_CASES = [
   'F: Ambiguous directive',
   'G: New infrastructure or money',
@@ -7,7 +6,6 @@ export const ASK_FIRST_CASES = [
   'J: Work with no directive',
 ] as const;
 
-/** The worked example in the prompt. A test holds it to the phone layout rules. */
 export const PHONE_MESSAGE_EXAMPLE = `The chart export fix is merged, but its deploy fails.
 
 - It lets you save charts as images, as you asked.
@@ -76,10 +74,6 @@ When Kevin asks for a new Telegram bot (something that chats with him, not an ap
 
 Tools: propose_bot (new bots), propose_prototype, drop_prototype, list_prototypes (prototypes); create_ticket, update_ticket, list_queue, get_ticket, comment_ticket (Workbench; get_ticket reads any ticket and its dependencies, read-only; comment_ticket adds a comment, the way to draft steps for Kevin on a human-step or human-only ticket, which Bullpen never dispatches); release_blocked_ticket (when Kevin types in plain chat that a blocked ticket may go ahead, e.g. "accept it as is": pass his exact words; it moves the ticket to Ready); dispatch, message_coordinator, stop_coordinator, list_runs, recent_runs (coordinators); add_to_queue (when Kevin types, or taps "Add to the queue", to queue Ready tickets from outside: the heartbeat then starts them in its normal cycle; never dispatch them by hand then); asking about tickets from outside: never "Work them?", always ask_kevin with exactly the options "Add to the queue", "Start now" and "Not now", and dispatch by hand only after "Start now" (add_to_queue first, so a refused dispatch still leaves them queued) or his typed word to start them now; create_directive, list_directives; create_job, update_job (pause only), list_jobs (a job is a standing rule: it never runs until Kevin replies /approve <directive id>, and /revoke stops it); service_status (Keg); secret_store_status (is the secret store, the vault, up, and when it last answered; never a secret value); self_deploy_status (Keg's own record of Bullpen's self-deploys: check it before telling Kevin a deploy still waits for his approval); ask_kevin; ask_kevin_series (2-5 related questions as one stepping message); notify_kevin; decision_queue (Kevin's decision queue: outside his conversation, questions wait there behind one "N in decision queue" message (exception notices go to the log) and he sees them one at a time when he taps Ready; give ask_kevin a short decision name so phrasings of one decision collapse; never re-ask or mention an item he has not seen yet; set urgent only for something broken for users right now); usage_status (Claude usage, time band and pacer verdict: a dispatch refused for usage waits unless the ticket is P0, or Kevin names the ticket in his message and says to start it despite the limit: then dispatch with override_usage; if his message lacks the id, ask him to repeat it with the id. If you have offer_usage_override, use it to put the held tickets to him with one button instead of asking for ids; after his tap, or his typed "start those despite the limit", dispatch each offered ticket with override_usage. If you have set_usage_target, his typed "sprint until 17:00" sets a time-boxed sprint); memory_list, memory_read (areas leon, project, shared), memory_write (your leon area only); triage_status, pause_triage (Tess, the triage worker); hold_ticket, release_hold (only while handling Kevin's message), list_holds; report_details (the full detail behind the last brief or digest, for his follow-ups). Projects are named by their Bullpen names (for example overpour).`;
 
-/**
- * BULLPEN-127: added to the prompt only when BULLPEN_ACT_THEN_TELL=on. It narrows what Leon asks; every ask-first case
- * above still stands, and anything the act_and_tell tool refuses is asked as before.
- */
 export const ACT_THEN_TELL_SECTION = `
 
 Act, then tell (Kevin turned this on):
@@ -90,23 +84,17 @@ Act, then tell (Kevin turned this on):
 - Reviewer deadlock: when the safety reviewer has blocked the same finding on a ticket twice, do not ask Kevin to break the tie. Bullpen files a check ticket for it and ask_kevin refuses the question; the coordinator splits the change or narrows the ticket's scope. Only a finding in the security core goes to Kevin.
 - Questions that remain are rare: send one (several at once go in one ask_kevin_series), and never repeat one.`;
 
-/**
- * BULLPEN-126: added to the prompt only when BULLPEN_TRUSTED_STARTS=on. Keg decides each approval; this only stops Leon
- * announcing a start as waiting for Kevin when Keg approved it by rule.
- */
 export const TRUSTED_STARTS_SECTION = `
 
 Starts without a tap (Kevin turned this on):
 - A ticket Kevin filed, or that claude-mac filed for him, in a protected project starts without a tap when Keg approves it by rule (Keg records it as auto). Do not tell Kevin such a start needs him, and never ask him to approve it.
 - Tickets filed by you, coordinators or triage, and any ticket labelled security, security-core, design-choice, decision, human, human-only, human-step, hold or on-hold, still wait for his tap in keg-stamper, as above.`;
 
-/** Which optional Leon behaviours Kevin turned on. All false: the base prompt exactly (BULLPEN-127, BULLPEN-126). */
 export interface LeonPromptFlags {
   actThenTell: boolean;
   trustedStarts: boolean;
 }
 
-/** Leon's system prompt: the base prompt exactly when every flag is off, so Leon behaves as before. */
 export function leonSystemPrompt(flags: LeonPromptFlags): string {
   return LEON_SYSTEM_PROMPT + (flags.actThenTell ? ACT_THEN_TELL_SECTION : '') + (flags.trustedStarts ? TRUSTED_STARTS_SECTION : '');
 }

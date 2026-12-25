@@ -13,7 +13,6 @@ interface CheckResult {
   output: string;
 }
 
-// Runs a copy of scripts/check-tests.mjs over a throwaway suite: the script checks the tree one level above itself.
 function runCheckOn(testFiles: ReadonlyArray<readonly [string, string]>): CheckResult {
   const root = mkdtempSync(join(tmpdir(), 'check-tests-'));
   mkdirSync(join(root, 'scripts'));

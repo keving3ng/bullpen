@@ -3,11 +3,6 @@ import { appendEvent } from './store/events.js';
 import { listPushMutes, mutePushes, unmutePushes } from './store/push-mutes.js';
 import type { Redactor } from './store/redact.js';
 
-/**
- * Kevin's `/mute-pushes <project>`, `/unmute-pushes <project>` and `/mute-pushes` (BULLPEN-123): mutes or restores the
- * "someone outside Bullpen pushed" alert for one project, or lists what is muted. Exact text only.
- */
-
 const PROJECT_SOURCE = '[a-z0-9][a-z0-9._-]{0,63}';
 const MUTE_PATTERN = new RegExp(`^/mute-pushes (${PROJECT_SOURCE})$`);
 const UNMUTE_PATTERN = new RegExp(`^/unmute-pushes (${PROJECT_SOURCE})$`);
@@ -26,7 +21,6 @@ function logChange(db: DatabaseSync, redactor: Redactor, project: string, change
   appendEvent(db, redactor, { actor: KEVIN_ACTOR, kind: 'warn', project, payload: { stage: 'push_mute_changed', change, project } });
 }
 
-/** The reply to an exact mute command, or undefined when `text` is not one. */
 export function handlePushMuteCommand(db: DatabaseSync, redactor: Redactor, text: string, now: Date): string | undefined {
   const mute = MUTE_PATTERN.exec(text)?.[1];
   if (mute !== undefined) {

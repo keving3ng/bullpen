@@ -1,16 +1,14 @@
 #!/usr/bin/env node
-// BULLPEN-104: runs eslint (eslint.config.mjs) against a ratchet baseline. scripts/lint-baseline.json lists, per rule,
-// how many existing violations each file may still have and the ticket that removes them. The baseline may only
-// shrink: a new violation fails, and so does a file that now has fewer violations than its entry (lower the entry).
 import { readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ESLint } from 'eslint';
+import { commentsInTree } from './file-comments.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const BASELINE_PATH = join('scripts', 'lint-baseline.json');
-const LINT_TARGETS = ['src', 'web', 'scripts', 'eslint.config.mjs'];
-const NO_RULE = '(eslint: parse error or unused directive)';
+const LINT_TARGETS = ['src', 'web', 'scripts', 'test', 'eslint.config.mjs'];
+const NO_RULE = '(eslint: parse error or inline directive)';
 
 function readBaseline() {
   const raw = JSON.parse(readFileSync(join(root, BASELINE_PATH), 'utf8'));
@@ -47,6 +45,9 @@ const groups = groupMessages(results);
 const baseline = readBaseline();
 const newProblems = [];
 const shrinkable = [];
+
+for (const { file, line } of commentsInTree(root))
+  newProblems.push(`  ${file}:${line}:1  bullpen/no-comment  Delete the comment; a reason goes on the ticket.`);
 
 for (const [key, messages] of groups) {
   const allowedCount = baseline.get(key)?.count ?? 0;

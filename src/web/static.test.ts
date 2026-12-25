@@ -25,7 +25,6 @@ const STATUS_FORBIDDEN = 403;
 const STATUS_NOT_FOUND = 404;
 const STATUS_UNAVAILABLE = 503;
 const PUBLIC_URL = 'https://bullpen.example.test';
-/** The test gate refuses this forwarded address (the real gate is tested in client-gate.test.ts). */
 const REFUSED_CLIENT = '172.27.0.2';
 const EXPECTED_CSP =
   "default-src 'self'; connect-src 'self' wss://bullpen.example.test; img-src 'self'; style-src 'self'; script-src 'self'; object-src 'none'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'";
@@ -38,7 +37,6 @@ interface Harness {
   base: string;
 }
 
-/** A site directory like dist/web: index.html, assets/ with a script, a stylesheet and files that must not be served. */
 function makeSiteDir(): string {
   const dir = mkdtempSync(join(tmpdir(), 'bullpen-static-'));
   mkdirSync(join(dir, 'assets', 'nested'), { recursive: true });
@@ -82,7 +80,6 @@ async function withFixtureSite(run: (harness: Harness) => Promise<void>): Promis
   }
 }
 
-/** A GET with the raw target as written (fetch would normalise `..` and `%2e`). */
 async function rawGet(base: string, path: string, host = new URL(base).host, forwardedFor?: string): Promise<{ status: number; body: string }> {
   const { port } = new URL(base);
   return new Promise((resolve, reject) => {
@@ -195,7 +192,6 @@ test('an unbuilt site answers 503 at / and 404 for assets', async () => {
 });
 
 test('npm run build produces dist/web/index.html that loads only whitelisted assets and has no inline code', () => {
-  // npm test runs the build first; this reads the real output beside the compiled static.js.
   const site = loadStaticSite(defaultSiteDir(), PUBLIC_URL);
   const html = site.index?.toString('utf8');
   assert.ok(html !== undefined, 'dist/web/index.html is missing: run npm run build');

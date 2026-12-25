@@ -1,6 +1,4 @@
-/** No single API response carries more than this much row JSON. */
 export const MAX_RESPONSE_BYTES = 1_048_576;
-/** Separator bytes counted per row (the comma between array items). */
 const SEPARATOR_BYTES = 1;
 
 export type KeepEnd = 'first' | 'last';
@@ -10,10 +8,6 @@ export interface SizeCapped<T> {
   truncated: boolean;
 }
 
-/**
- * Keeps rows from one end while their serialized size fits in `maxBytes`, in their original order. At least
- * one row is kept, so a reader paging by id always moves forward.
- */
 export function capBySize<T>(items: readonly T[], keep: KeepEnd, maxBytes: number = MAX_RESPONSE_BYTES): SizeCapped<T> {
   const ordered = keep === 'first' ? [...items] : [...items].reverse();
   const kept: T[] = [];

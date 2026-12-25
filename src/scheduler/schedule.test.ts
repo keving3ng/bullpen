@@ -126,7 +126,6 @@ test('once: parses a real local date and fires only at or after it', () => {
   assert.throws(() => parseSchedule('once 2026-13-01 03:30'), ScheduleError);
   assert.throws(() => parseSchedule('once 2026-12-04 3:30'), ScheduleError);
   const once = parseSchedule('once 2026-12-04 03:30');
-  // 03:30 in Toronto (EST, UTC-5) is 08:30Z.
   assert.equal(latestFireAtOrBefore(once, new Date('2026-12-04T08:29:00Z'), TORONTO), undefined);
   assert.equal(latestFireAtOrBefore(once, new Date('2026-12-04T08:30:00Z'), TORONTO)?.toISOString(), '2026-12-04T08:30:00.000Z');
   assert.equal(latestFireAtOrBefore(once, new Date('2026-12-09T00:00:00Z'), TORONTO)?.toISOString(), '2026-12-04T08:30:00.000Z');

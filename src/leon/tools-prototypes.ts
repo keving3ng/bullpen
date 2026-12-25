@@ -1,7 +1,3 @@
-/**
- * Leon's prototype tools. Asking for one creates no authority: Keg shows Kevin its own copy of the brief and only
- * his tap builds it. Dropping one needs Kevin's own typed "drop <name>" (never a button or a system turn).
- */
 import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { KegError } from '../clients/keg.js';
 import type { KegPrototypesClient } from '../clients/keg-prototypes.js';

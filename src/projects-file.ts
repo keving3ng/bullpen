@@ -1,7 +1,6 @@
 import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 
-/** Env var naming the projects file. Unset: `projects.json` in the data directory. */
 export const PROJECTS_FILE_ENV = "BULLPEN_PROJECTS_FILE";
 const DATA_DIR_ENV = "BULLPEN_DATA_DIR";
 const DEFAULT_DATA_DIR = "/data";
@@ -15,7 +14,6 @@ export class ProjectsFileError extends Error {
 	}
 }
 
-/** Where the real project list lives: BULLPEN_PROJECTS_FILE, else `${BULLPEN_DATA_DIR or /data}/projects.json`. */
 export function projectsFilePath(env: NodeJS.ProcessEnv): string {
 	const explicit = env[PROJECTS_FILE_ENV];
 	if (explicit !== undefined && explicit !== "") return explicit;
@@ -26,10 +24,6 @@ export function projectsFilePath(env: NodeJS.ProcessEnv): string {
 	);
 }
 
-/**
- * Reads the real project list. A missing or empty file is a startup error: Bullpen never falls back to the
- * example list, because it would then run with projects that are not the owner's.
- */
 export function readProjectsFile(
 	env: NodeJS.ProcessEnv,
 	read: (path: string) => string = (path) => readFileSync(path, "utf8"),

@@ -3,29 +3,18 @@ import { realFsOps } from '../fs-ops.js';
 import { OPENROUTER_BASE_URL } from '../usage/failover.js';
 
 const CLAUDE_CONFIG_DIR_NAME = '.claude';
-/**
- * The only Claude credentials the reviewer may use; whichever the coordinator has. ANTHROPIC_AUTH_TOKEN is the
- * OpenRouter key (BULLPEN-159): it always runs against OpenRouter's endpoint, with ANTHROPIC_API_KEY empty.
- */
 const CLAUDE_CREDENTIAL_KEYS = ['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'] as const;
 const OPENROUTER_TOKEN_KEY = 'ANTHROPIC_AUTH_TOKEN';
 
 type CredentialKey = (typeof CLAUDE_CREDENTIAL_KEYS)[number];
 
-/**
- * The coordinator env var naming the per-run reviewer-auth file. Claude Code does not pass its own auth
- * env vars to the tool subprocesses that run `npm run self-deploy`, so the reviewer reads this file instead.
- */
 export const REVIEWER_AUTH_FILE_ENV = 'BULLPEN_REVIEWER_AUTH_FILE';
-/** The file is one short `KEY=value` line; anything bigger is refused. */
 export const MAX_REVIEWER_AUTH_FILE_BYTES = 4096;
 
-/** The reviewer-auth file's whole content for a credential: `KEY=value` and a newline. */
 export function reviewerAuthFileContent(credential: { key: string; value: string }): string {
   return `${credential.key}=${credential.value}\n`;
 }
 
-/** Reads at most `maxBytes` of a file, refusing a symlink at the path. */
 export type ReviewerAuthFileReader = (path: string, maxBytes: number) => string;
 
 interface FileCredential {
@@ -51,7 +40,6 @@ function readAuthFileText(path: string, readFile: ReviewerAuthFileReader): strin
   return text;
 }
 
-/** Strict: exactly one `KEY=value` line, an allowed key, a non-empty value. */
 function parseAuthFile(text: string): FileCredential {
   const lines = text.endsWith('\n') ? text.slice(0, -1).split('\n') : text.split('\n');
   const line = lines[0] ?? '';
@@ -72,7 +60,6 @@ function credentialFromProcessEnv(processEnv: NodeJS.ProcessEnv): FileCredential
   return undefined;
 }
 
-/** The credential from the process env, else from the reviewer-auth file; throws naming each source that had none. */
 function resolveCredential(processEnv: NodeJS.ProcessEnv, readFile: ReviewerAuthFileReader): FileCredential {
   const fromEnv = credentialFromProcessEnv(processEnv);
   if (fromEnv !== undefined) return fromEnv;
@@ -83,12 +70,6 @@ function resolveCredential(processEnv: NodeJS.ProcessEnv, readFile: ReviewerAuth
   return parseAuthFile(readAuthFileText(authFile, readFile));
 }
 
-/**
- * The reviewer's whole environment: PATH, a throwaway HOME and Claude config dir, and one Claude
- * credential. Nothing else: no GitHub token or git credential config, no KEG_*, no memory paths.
- * The credential comes from the process env when present, else from the file named by
- * BULLPEN_REVIEWER_AUTH_FILE. Throws, never printing the value, when neither source has one.
- */
 export function buildReviewerEnv(
   processEnv: NodeJS.ProcessEnv,
   dir: string,
@@ -106,7 +87,6 @@ export function buildReviewerEnv(
   return env;
 }
 
-/** Hands every credential in a reviewer env to the caller's redactor; call before anything can print. */
 export function registerReviewerCredentials(env: Record<string, string>, register: (value: string) => void): void {
   for (const key of CLAUDE_CREDENTIAL_KEYS) {
     const value = env[key];

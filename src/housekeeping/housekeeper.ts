@@ -8,12 +8,6 @@ import { housekeepingJobName } from '../store/jobs.js';
 import type { JobRunStatus } from '../store/jobs.js';
 import type { HousekeepingContext, HousekeepingTask, Plan, Removable } from './task.js';
 
-/**
- * BULLPEN-212: runs housekeeping tasks. Until Kevin has approved a task once, each scheduled run is a dry run: he gets
- * the list with two buttons and nothing is removed. His tap removes only what that list named (each safety rule checked
- * again first); from then on the task runs on its schedule by itself. One run at a time, taps included.
- */
-
 const ACTOR = 'bullpen';
 const TAP_PATTERN = /^hk:(\d+):(yes|no)$/;
 const ALL_WEEKDAYS = 7;
@@ -22,7 +16,6 @@ export interface HousekeeperDeps {
   tasks: readonly HousekeepingTask[];
   context: HousekeepingContext;
   notifier: Pick<Notifier, 'notify' | 'editByRef'>;
-  /** False while Kevin has paused autonomous work (`/revoke 0`): scheduled runs then do nothing. */
   autonomyAllowed: () => boolean;
 }
 
@@ -64,7 +57,6 @@ function isApproved(db: DatabaseSync, task: string): boolean {
   return db.prepare("SELECT 1 AS hit FROM housekeeping_plans WHERE task = ? AND state = 'approved' LIMIT 1").get(task) !== undefined;
 }
 
-/** Moves an open plan to its final state; false when it was not open any more. */
 function settlePlan(db: DatabaseSync, id: number, state: 'approved' | 'declined' | 'replaced', now: Date): boolean {
   return Number(db.prepare("UPDATE housekeeping_plans SET state = ?, decided_at = ? WHERE id = ? AND state = 'open'").run(state, now.toISOString(), id).changes) === 1;
 }
@@ -82,7 +74,6 @@ function cadence(schedule: string): string {
   }
 }
 
-/** The exact name when Kevin's plain-words filter leaves it alone, else its link (which the filter never touches). */
 function itemLine(item: Removable): string {
   const line = `- ${item.label}`;
   return plainRefs(line) === line || item.link === undefined ? line : `- ${item.link}`;
@@ -114,7 +105,6 @@ export class Housekeeper {
 
   constructor(private readonly deps: HousekeeperDeps) {}
 
-  /** The scheduler's runner for a `housekeeping-<task>` job. */
   runJob(jobName: string): Promise<JobRunStatus> {
     return this.queue.run(async () => {
       const task = this.deps.tasks.find((each) => housekeepingJobName(each.name) === jobName);
@@ -126,7 +116,6 @@ export class Housekeeper {
     });
   }
 
-  /** Kevin's tap on a list's button (already past the owner gate), does nothing for any other button. */
   async tap(data: string): Promise<void> {
     const match = TAP_PATTERN.exec(data);
     if (match === null) return;
@@ -151,7 +140,6 @@ export class Housekeeper {
     const listed = new Set(approved.keys);
     const fresh = await task.plan(this.deps.context);
     const tally = await this.removeAll(task, fresh.removable.filter((item) => listed.has(item.key)));
-    // What the fresh look no longer offers changed since the list, unless looking itself failed.
     const missing = approved.keys.filter((key) => !fresh.removable.some((item) => item.key === key)).length;
     if (fresh.problems.length > 0) this.logProblems(task, fresh.problems);
     const total: Tally = fresh.problems.length > 0
@@ -170,7 +158,6 @@ export class Housekeeper {
     return [...plan.problems, ...tally.problems];
   }
 
-  /** Dry run: sends Kevin the list. An unanswered list that would read the same is not sent again. */
   private async propose(task: HousekeepingTask, plan: Plan): Promise<string[]> {
     const { db, now } = this.deps.context;
     this.logPlan(task, plan, 'dry_run');
@@ -182,7 +169,6 @@ export class Housekeeper {
     try {
       await this.deps.notifier.notify({ kind: 'approval_request', text: proposalText(task, plan.removable), buttons, ref: planRef(id), noLinkPreview: true });
     } catch (error) {
-      // Kevin never saw it: forgotten, so the next run sends its list rather than taking this one as asked.
       db.prepare('DELETE FROM housekeeping_plans WHERE id = ?').run(id);
       throw error;
     }

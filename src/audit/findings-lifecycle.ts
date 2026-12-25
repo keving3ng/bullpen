@@ -3,24 +3,6 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { AuditCadence } from './phase.js';
 import type { Evidence, Finding, VerifiedFix } from './report.js';
 
-/**
- * BULLPEN-262: self-audit findings tracked from first observation to verified resolution.
- *
- * Identity: a finding is `AF-` plus 10 hex of sha256(category | key), where key is the auditor's `finding_id` when it
- * names a known finding, else the normalised title. Distinct causes have distinct titles, so they get distinct ids;
- * the same issue filed again keeps its id.
- *
- * Every report that mentions a finding adds a dated observation (its cadence, exact window and evidence), so the
- * history is kept, not overwritten. A daily and a weekly audit with overlapping windows that cite the same evidence
- * observe the same occurrence: only evidence not seen before counts as a recurrence.
- *
- * States: new (first report), open (seen again), waiting (a linked Workbench task is blocked or waiting), resolved
- * (only by a verified fix: the auditor cites evidence dated after the finding's last evidence, and the run read was
- * complete), reopened (evidence dated after the evidence that verified the fix: a regression). A report that does not mention a finding,
- * a skipped audit or partial coverage never resolves a finding; a waiting finding returns to open once every linked task
- * is read as no longer waiting.
- */
-
 export const FINDING_STATES = ['new', 'open', 'waiting', 'resolved', 'reopened'] as const;
 export type FindingState = typeof FINDING_STATES[number];
 export type FindingCounts = Record<FindingState, number>;
@@ -28,11 +10,9 @@ export type FindingCounts = Record<FindingState, number>;
 const ID_PREFIX = 'AF-';
 const ID_HEX_CHARS = 10;
 export const FINDING_ID_PATTERN = /^AF-[0-9a-f]{10}$/;
-/** Workbench statuses that mean a linked task is waiting on someone (blocked, waiting_*, in review). */
 const WAITING_STATUS = /^(blocked|waiting|in_review)/;
 
 export interface DatedEvidence extends Evidence {
-  /** The event's ts or the run's started_at; undefined if the row is gone. */
   at: string | undefined;
 }
 
@@ -57,16 +37,13 @@ export interface FindingRecord {
   tickets: string[];
 }
 
-/** What one report does to one finding: rendered into the report, then applied with the report's doc id. */
 export interface FindingObservation {
   id: string;
   finding: Finding;
   previous: FindingRecord | undefined;
   next: FindingState;
   evidence: DatedEvidence[];
-  /** True when this report cites evidence no earlier report of this finding cited. */
   recurrence: boolean;
-  /** True when a resolved finding has evidence dated after the evidence that verified its fix. */
   regression: boolean;
   tickets: string[];
 }
@@ -74,7 +51,6 @@ export interface FindingObservation {
 export interface FixDecision {
   id: string;
   accepted: boolean;
-  /** Why a claim was refused, in plain words. */
   reason: string | undefined;
   evidence: DatedEvidence[];
 }
@@ -101,7 +77,6 @@ function idFor(category: string, key: string): string {
   return ID_PREFIX + createHash('sha256').update(`${category}|${key}`).digest('hex').slice(0, ID_HEX_CHARS);
 }
 
-/** The finding's stable id: a known id the auditor named (same category), else one derived from category and title. */
 export function findingId(db: DatabaseSync, finding: Pick<Finding, 'category' | 'title' | 'finding_id'>): string {
   const named = finding.finding_id;
   if (named !== undefined && FINDING_ID_PATTERN.test(named)) {
@@ -137,12 +112,10 @@ export function readFinding(db: DatabaseSync, id: string): FindingRecord | undef
   return row === undefined ? undefined : recordOf(row);
 }
 
-/** Findings by most recent observation first. */
 export function listFindings(db: DatabaseSync, limit: number): FindingRecord[] {
   return db.prepare('SELECT * FROM audit_findings ORDER BY last_seen DESC, id ASC LIMIT ?').all(limit).map(recordOf);
 }
 
-/** Findings still in play (not resolved), for the auditor to name by id when it sees them again. */
 export function knownOpenFindings(db: DatabaseSync, limit: number): FindingRecord[] {
   return db.prepare("SELECT * FROM audit_findings WHERE state != 'resolved' ORDER BY last_seen DESC LIMIT ?").all(limit).map(recordOf);
 }
@@ -162,7 +135,6 @@ function datedEvidence(db: DatabaseSync, evidence: readonly Evidence[]): DatedEv
   return evidence.map((item) => ({ kind: item.kind, ref: item.ref, at: evidenceTime(db, item) }));
 }
 
-/** The Workbench tasks the evidence names (event or run ticket column): the finding's linked tasks. */
 export function evidenceTickets(db: DatabaseSync, evidence: readonly Evidence[]): string[] {
   const tickets = new Set<string>();
   for (const item of evidence) {
@@ -195,11 +167,6 @@ function nextState(previous: FindingRecord | undefined, regression: boolean, wai
   return previous.reopens > 0 ? 'reopened' : 'open';
 }
 
-/**
- * The time the fix was verified at: its latest verification evidence. A regression is evidence dated after it, not after
- * the audit that accepted the fix ran: with overlapping daily and weekly windows, a later report can cite a repeat that
- * happened between the verifying evidence and that audit (BULLPEN-262).
- */
 function verifiedThrough(db: DatabaseSync, id: string): string | undefined {
   const row = db.prepare("SELECT MAX(at) AS at FROM audit_finding_evidence WHERE finding_id = ? AND role = 'verified'").get(id);
   return row === undefined ? undefined : optionalText(row['at']);
@@ -238,14 +205,11 @@ export interface PlanInput {
   observedAt: Date;
   findings: readonly Finding[];
   fixes: readonly VerifiedFix[];
-  /** Linked Workbench tasks whose status is waiting (see isWaitingStatus). */
   waitingTickets: ReadonlySet<string>;
   unblockedTickets: ReadonlySet<string>;
-  /** False when the audit read fewer runs than its window holds: then no fix is accepted. */
   coverageComplete: boolean;
 }
 
-/** Works out what this report does to each finding, without writing anything (the doc id is not known yet). */
 export function planLifecycle(db: DatabaseSync, input: PlanInput): LifecyclePlan {
   const observations: FindingObservation[] = [];
   const ids = new Set<string>();
@@ -320,7 +284,6 @@ function applyRelease(db: DatabaseSync, plan: LifecyclePlan, docId: string, rele
   ).run(release.id, docId, plan.window.cadence, plan.window.start, plan.window.end, plan.observedAt, release.next);
 }
 
-/** Writes the plan once its report is filed as `docId`. */
 export function applyLifecycle(db: DatabaseSync, plan: LifecyclePlan, docId: string): void {
   for (const observation of plan.observations) applyObservation(db, plan, docId, observation);
   for (const fix of plan.fixes) applyFix(db, plan, docId, fix);
@@ -353,7 +316,6 @@ export interface FindingHistoryEntry {
   state: string;
 }
 
-/** A finding's dated reports and evidence, oldest first. */
 export function findingHistory(db: DatabaseSync, id: string): { reports: FindingHistoryEntry[]; evidence: FindingEvidenceLink[] } {
   const reports = db
     .prepare('SELECT doc_id, cadence, window_start, window_end, observed_at, state FROM audit_finding_observations WHERE finding_id = ? ORDER BY id ASC')
@@ -379,7 +341,6 @@ export function findingHistory(db: DatabaseSync, id: string): { reports: Finding
   return { reports, evidence };
 }
 
-/** The counts once `plan` is applied: the report shows them before its own doc id exists. */
 export function projectedCounts(db: DatabaseSync, plan: LifecyclePlan): FindingCounts {
   const counts = findingCounts(db);
   const move = (from: FindingState | undefined, to: FindingState): void => {
@@ -396,11 +357,6 @@ export function projectedCounts(db: DatabaseSync, plan: LifecyclePlan): FindingC
 
 const VIEW_LIMIT = 100;
 
-/**
- * BULLPEN-262: the read surface for the weekly review and Boardroom (GET /api/audit-findings). Counts by state and, per
- * finding, its id, state, dates and evidence links (Workbench report ids, Bullpen event and run ids). Titles were written
- * by a model reading untrusted logs, so only a viewer with a session sees them; the caller redacts the whole body.
- */
 export function auditFindingsView(db: DatabaseSync, withTitles: boolean): Record<string, unknown> {
   const findings = listFindings(db, VIEW_LIMIT).map((finding) => {
     const history = findingHistory(db, finding.id);

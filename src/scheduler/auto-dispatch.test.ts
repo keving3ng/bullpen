@@ -128,14 +128,13 @@ test('BENCH-85: after the cutover a Bullpen ticket counts only when its creator 
       { ...ticket('B-3', 'bullpen', 2), createdBy: 'human', createdByAuthenticated: true, createdAt: 2000 },
       { ...ticket('B-4', 'bullpen', 2), createdBy: 'claude-mac', createdAt: 999 },
       { ...ticket('B-5', 'bullpen', 2), createdBy: 'bullpen-leon', createdByAuthenticated: true, createdAt: 10 },
-      { ...ticket('B-6', 'bullpen', 2), createdBy: 'bullpen-release', createdByAuthenticated: true, createdAt: 2000 }, // BULLPEN-256: triage trust only
+      { ...ticket('B-6', 'bullpen', 2), createdBy: 'bullpen-release', createdByAuthenticated: true, createdAt: 2000 },
     ],
   };
   const after = await s.run({ projects: SELF_PROJECTS, ready, cutover: { since: 1000 } });
   assert.deepEqual(after.map((c) => [c.ticket, c.verdict, c.reason]), [
     ['B-1', 'refused', reason], ['B-2', 'refused', reason], ['B-3', 'admissible', undefined], ['B-4', 'admissible', undefined], ['B-5', 'refused', SELF_REFUSAL], ['B-6', 'refused', SELF_REFUSAL],
   ]);
-  // No cutover (Workbench auth off): unchanged, the creator name alone decides.
   const off = await setup().run({ projects: SELF_PROJECTS, ready, cutover: {} });
   assert.deepEqual(off.map((c) => [c.ticket, c.verdict]), [['B-1', 'admissible'], ['B-2', 'admissible'], ['B-3', 'admissible'], ['B-4', 'admissible'], ['B-5', 'refused'], ['B-6', 'refused']]);
 });

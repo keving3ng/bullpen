@@ -10,7 +10,6 @@ import { Scheduler } from './scheduler.js';
 import type { JobRunner } from './scheduler.js';
 
 const TZ = 'America/Toronto';
-// 2026-12-02 is a Wednesday; Toronto is UTC-5 in December, so 08:00 local is 13:00Z.
 const BRIEF_FIRE = '2026-12-02T13:00:00.000Z';
 
 function at(iso: string): () => Date {

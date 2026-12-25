@@ -27,7 +27,6 @@ function healerFor(w: World, conditions: Condition[]): Healer {
   });
 }
 
-/** A condition whose findings and fix results the test sets. */
 function scripted(overrides: Partial<Condition> & { findings: () => Finding[]; results?: FixResult[] }): Condition & { applied: string[] } {
   const applied: string[] = [];
   const results = overrides.results ?? [];
@@ -176,9 +175,7 @@ test('a failing detector is one error event per distinct message; a throwing fix
   assert.match(String(fix?.payload['detail']), /fix failed: rm failed/);
 });
 
-// BULLPEN-111: fake time. With a real 20 ms timer the step timeout is unref'd, so nothing kept the event loop alive and
-// node:test cancelled the test ("event loop has already resolved"), more often under load.
-test('a detector that hangs is abandoned after the step timeout, so one condition cannot stall the others', async (t) => {
+test('a detector that hangs is abandoned after the step timeout, so one condition cannot stall the others (BULLPEN-111)', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const w = world();
   const hung: Condition = { id: 'unreachable', cooldownMs: 0, giveUpAdvice: '', fixes: [], detect: () => new Promise(() => undefined) };

@@ -38,7 +38,6 @@ function ev(spec: EventSpec): WebEvent {
   };
 }
 
-/** What a coordinator for `project` logs: the run's events carry project and ticket (supervisor runEvent). */
 function run(kind: string, project = 'overpour', payload: JsonRecord = {}, actor = 'bullpen'): WebEvent {
   return ev({ kind, actor, project, ticket: `${project.toUpperCase()}-1`, payload });
 }
@@ -74,14 +73,12 @@ test('office: dispatch walks Leon to the pod and seats a coordinator there', () 
   assert.equal(coordinator?.ticket, 'OVERPOUR-1');
   assert.equal(coordinator?.runId, 'run-overpour');
   assert.equal(motionOf(state, COORD), 'idle');
-  // The walk is transient: a minute later Leon is back to idle filler.
   assert.equal(motionOf(state, LEON_ID, T0 + 2 * 60 * SECOND_MS), 'idle');
 });
 
 test('office: a working coordinator or subagent types at the desk', () => {
   const state = reduceAll(initialOfficeState(), [...dispatched(), coord('tool_use', 'overpour', { name: 'Edit' })]);
   assert.equal(motionOf(state, COORD), 'typing');
-  // Typing lasts while the run is active, however long ago the last tool call was.
   assert.equal(motionOf(state, COORD, T0 + HOUR_MS), 'typing');
 });
 
@@ -92,7 +89,6 @@ test('office: deploy then done (health OK) makes the coordinator celebrate', () 
   ]);
   assert.equal(motionOf(state, COORD), 'celebrate');
   assert.equal(findAgent(state, COORD)?.active, false);
-  // A literal health OK event (none is logged today) celebrates too.
   const healthy = reduceAll(initialOfficeState(), [...dispatched(), run('health', 'overpour', { ok: true })]);
   assert.equal(motionOf(healthy, COORD), 'celebrate');
 });
@@ -108,7 +104,6 @@ test('office: idle with an empty queue sleeps; a Ready ticket wakes it', () => {
   assert.equal(motionOf(empty, TESS_ID), 'sleep');
   const ready = reduce(empty, heartbeat(3));
   assert.equal(motionOf(ready, COORD), 'idle');
-  // An active coordinator never sleeps, even with nothing Ready.
   const active = reduce(reduceAll(initialOfficeState(), dispatched()), heartbeat(0));
   assert.equal(motionOf(active, COORD), 'idle');
 });
@@ -128,7 +123,6 @@ const POSES: Array<[string, () => WebEvent[], Motion]> = [
 
 test('office: a coordinator\'s pose follows how its run is going', () => {
   for (const [label, events, expected] of POSES) assert.equal(motionOf(reduceAll(initialOfficeState(), [...dispatched(), ...events()]), COORD), expected, label);
-  // Stuck persists: a stuck ticket stays visibly stuck.
   const stuck = reduceAll(initialOfficeState(), [...dispatched(), run('blocked', 'overpour', { reason: 'tests fail on main' })]);
   assert.equal(motionOf(stuck, COORD, T0 + HOUR_MS), 'head-scratch');
 });
@@ -146,10 +140,8 @@ test('office: usage_pause dims the office and sends everyone for coffee until us
   const paused = reduce(working, ev({ kind: 'usage_pause', payload: { pausedUntil: pausedUntilSeconds, reason: 'window' } }));
   assert.equal(paused.paused, true);
   for (const agent of paused.agents) assert.equal(visibleMotion(agent, paused, T0), 'coffee');
-  // The pacer resumes lazily: once the stated end has passed the office lights up again without a usage_resume.
   assert.equal(isPaused(paused, T0 + 2 * HOUR_MS), false);
   assert.equal(motionOf(paused, COORD, T0 + 2 * HOUR_MS), 'typing');
-  // A coordinator's own limit hit (finalize: usage_pause with project and ticket) pauses the office too.
   assert.equal(reduce(working, run('usage_pause', 'overpour', { resetsAt: null })).paused, true);
   const resumed = reduce(paused, ev({ kind: 'usage_resume', payload: { pausedUntil: pausedUntilSeconds, reason: null } }));
   assert.equal(resumed.paused, false);
@@ -173,7 +165,6 @@ test('office: Leon types when he writes and Tess types while triaging; both fade
   assert.equal(motionOf(state, LEON_ID), 'typing');
   assert.equal(motionOf(state, TESS_ID), 'typing');
   assert.equal(motionOf(state, LEON_ID, T0 + HOUR_MS), 'idle');
-  // Kevin's messages move nobody.
   assert.equal(motionOf(reduce(initialOfficeState(), ev({ kind: 'message', actor: 'kevin', payload: { text: 'hi' } })), LEON_ID), 'idle');
 });
 
@@ -187,7 +178,6 @@ test('office: subagents appear on subagent_start and leave on subagent_stop, new
   assert.deepEqual(subagentsOf(state, 'overpour').map((agent) => agent.id), [started[0]?.id]);
   state = reduce(state, coord('subagent_stop'));
   assert.equal(subagentsOf(state, 'overpour').length, 0);
-  // A stop with no subagent open changes nothing (and never goes negative).
   const extra = reduce(state, coord('subagent_stop'));
   assert.equal(subagentsOf(extra, 'overpour').length, 0);
   assert.equal(extra.agents.length, state.agents.length);
@@ -221,7 +211,6 @@ test('office: two runs in one pod keep their own coordinators (a parked self-dep
   assert.equal(subagentsOf(state, 'overpour', 'OVERPOUR-2').length, 1);
   assert.equal(motionOf(state, COORD), 'celebrate');
   assert.equal(findAgent(state, COORD)?.active, false);
-  // A run_end naming another run id of the same ticket leaves the coordinator alone.
   const stale = reduce(state, b('run_end', { runId: 'run-old', status: 'stopped', outcome: 'stopped' }));
   assert.equal(findAgent(stale, second)?.active, true);
 });
@@ -233,7 +222,6 @@ test('office: a late working event never revives an ended coordinator, and an er
   assert.equal(motionOf(state, COORD), 'idle');
   const errorOnly = reduce(initialOfficeState(), run('error', 'kwant', { message: 'workbench finalize failed' }));
   assert.equal(coordinatorsOf(errorOnly, 'kwant').length, 0);
-  // A working event whose start was trimmed from history does seat its coordinator.
   const trimmed = reduce(initialOfficeState(), coord('tool_use', 'kwant'));
   assert.equal(findAgent(trimmed, coordinatorId('kwant', 'KWANT-1'))?.active, true);
 });
@@ -241,10 +229,8 @@ test('office: a late working event never revives an ended coordinator, and an er
 test('office: pods keep the order projects were first seen, whatever comes later', () => {
   let state = reduceAll(initialOfficeState(), [...dispatched('kwant'), ...dispatched('overpour'), coord('tool_use', 'kwant'), ...dispatched('vball')]);
   assert.deepEqual(state.projects, ['kwant', 'overpour', 'vball']);
-  // Ending runs, replacing coordinators and new events for old projects never reorder the pods.
   state = reduceAll(state, [run('run_end', 'kwant', { status: 'done' }), ...dispatched('kwant'), coord('tool_use', 'vball')]);
   assert.deepEqual(state.projects, ['kwant', 'overpour', 'vball']);
-  // The office keeps its state as events stream in, so pods hold even after the event log forgets old events.
   assert.deepEqual(reduce(state, coord('tool_use', 'jem')).projects, ['kwant', 'overpour', 'vball', 'jem']);
 });
 
@@ -276,6 +262,5 @@ test('office: pods get distinct colours while there are no more projects than co
   const colors = projectColors(projects);
   assert.equal(new Set(colors.values()).size, projects.length);
   assert.equal(colors.get('kwant'), projectColors(projects).get('kwant'));
-  // The first project always gets its own hash colour.
   assert.equal(colors.get('vball-tracker'), projectColor('vball-tracker'));
 });

@@ -8,24 +8,9 @@ import { closeTicketStart, findOpenTicketStart, isTicketStartRecorded, listUnans
 import type { TicketStartRow } from './store/ticket-starts.js';
 import { ticketFingerprint } from './triage/approval.js';
 
-/**
- * BULLPEN-74: a ticket of a protected project (dispatch-authority.ts) starts only after Kevin approves it in
- * keg-stamper, or when he asks for it in his own Telegram turn. The approval is read from Keg by request id before
- * every start, never from a comment, the ticket's status or model text. It covers the ticket's text: an edit to the
- * title, description or acceptance needs a new one, while an interrupted run does not.
- * Nothing here throws: a failure is logged and means "not approved".
- */
-
-/**
- * - approved: Kevin approved the ticket as it reads now;
- * - unasked: no open request covers this text;
- * - waiting: Kevin has not answered, or his denial is not applied yet;
- * - unavailable: Keg could not say.
- */
 export type StartStatus = 'approved' | 'unasked' | 'waiting' | 'unavailable';
 
 export const START_UNAPPROVED_REASON = 'tickets in protected projects start only after Kevin approves them in keg-stamper, which Bullpen asks for by itself, or when he asks for the start in Telegram';
-/** Run outcome: the ticket's text changed between Kevin's approval and the claim, so it was handed back unworked. */
 export const START_TEXT_CHANGED_OUTCOME = 'start_text_changed';
 export const START_DENIED_REASON = 'Denied by Kevin in keg-stamper';
 
@@ -47,14 +32,8 @@ export interface TicketStartGateDeps {
 
 export interface TicketStartGate {
   status(ticket: WorkbenchTicket): Promise<StartStatus>;
-  /** Asks Kevin about one ticket. While another ticket of the project is waiting for his answer, nothing is asked. */
   ask(ticket: string, fingerprint: string): Promise<void>;
-  /** Reads Kevin's new answers; a denied ticket that is still Ready with the same text becomes Blocked, once per denial. */
   applyAnswers(): Promise<void>;
-  /**
-   * BULLPEN-330: whether Keg lists a request for this ticket, at any text, that Kevin denied or has not answered yet,
-   * whether or not Bullpen recorded it or read its answer. True (fail closed) when Keg's list cannot be read.
-   */
   deniedOrWaitingAtKeg(ticket: string): Promise<boolean>;
 }
 
@@ -70,7 +49,6 @@ export function createTicketStartGate(deps: TicketStartGateDeps): TicketStartGat
     appendEvent(db, redactor, { actor: STARTS_ACTOR, kind: 'ticket_start', ticket, payload: { request: id, state } });
   }
 
-  /** The request as Keg has it now; undefined (and the row closed) when it can no longer be answered. */
   async function readOpen(row: TicketStartRow): Promise<TicketStart | undefined> {
     let start: TicketStart;
     try {
@@ -102,10 +80,6 @@ export function createTicketStartGate(deps: TicketStartGateDeps): TicketStartGat
     logStart(row.ticket, row.id, 'approved');
   }
 
-  /**
-   * Keg messages Kevin before it answers the POST, so a POST that timed out may have made a request Bullpen never
-   * recorded. Found here, its answer counts (a denial above all) and Kevin is not asked twice.
-   */
   async function findUnrecorded(ticket: string, fingerprint: string): Promise<TicketStart | undefined> {
     const latest = (await keg.list()).find((start) => start.ticket === ticket && start.fingerprint === fingerprint);
     if (latest === undefined || latest.state === 'superseded' || isTicketStartRecorded(db, latest.id)) return undefined;

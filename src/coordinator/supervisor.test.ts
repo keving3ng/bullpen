@@ -65,9 +65,7 @@ import { createRunReports } from './run-report.js';
 const FIXTURE_DIR = join(dirname(fileURLToPath(import.meta.url)), '../../test/fixtures');
 const FAKE_CLAUDE = join(FIXTURE_DIR, 'fake-claude.mjs');
 const TICKET_ID = 'POUR-7';
-/** A Ready-queue dispatch from a system turn at the default Workbench priority. */
 const QUEUE_DISPATCH = { priority: 2, autonomous: true };
-/** The overall run ceiling across all repos, so runs in different repos can run side by side. */
 const CEILING_OF_THREE = { daytime: 3, sprint: 3 };
 const CLAIM_TOKEN = 'claim-token-abcdef123';
 const SECRETS: Record<string, string> = {
@@ -80,7 +78,6 @@ const SECRETS: Record<string, string> = {
   'github-token-infra': 'github-infra-machine-token-value-only-for-overpour',
 };
 const MINTER_VALUE = SECRETS['keg-minter-token'] ?? '';
-/** BULLPEN-63: the Keg CLI clone's own read-only token; stored only when a test sets FakeOptions.kegCliToken. */
 const KEG_CLI_TOKEN = 'github-keg-cli-readonly-token-value-supervisor-only';
 const MINTED_TOKEN = 'minted-keg-token-value-for-one-run';
 const MINTED_ID = 'c'.repeat(64);
@@ -136,157 +133,95 @@ interface WbCall {
 
 interface FakeOptions {
   runLimits?: AppConfig['runLimits'];
-  /** The `overpour` project's denied_paths (BULLPEN-62; default: none). */
   overpourDeniedPaths?: string[];
-  /** BULLPEN-375: the `overpour` project's own commit author (default: none, the global identity). */
   overpourAuthor?: GitIdentity;
-  /** What the fake guarded push answers (default: pushed). */
   guardedOutcome?: GuardedPushOutcome;
-  /** What the fake PR opener answers (default: PR_URL with auto-merge on); an Error rejects. */
+  writesHeldBundle?: boolean;
   openedPull?: { url: string; autoMergeError?: string } | Error;
-  /** The `overpour` project's delivery mode (default: unset, a push to main). */
   overpourDelivery?: DeliveryMode;
   prototypeCoordUser?: CoordUser;
-  /** overpour is a prototype of this name. */
   overpourPrototype?: string;
-  /** The `overpour` project's own GitHub token secret (default: none, github-token). */
   overpourGithubTokenSecret?: GithubTokenSecretName;
-  /** GitHub's view of pull requests (BULLPEN-61); each read takes the next view (the last repeats). */
   pullViews?: (PullView | Error)[];
-  /** BULLPEN-187: the open pull requests GitHub lists for the ticket's branch; an Error rejects. */
   openPulls?: string[] | Error;
   pullChecks?: ChecksView;
-  /** What directMainCommits answers when main moved during a PR-mode run (default: none direct). */
   directMainCommits?: string[] | Error;
-  /** Workbench id of the overpour project (for example 'agentconfig' to make it a protected project). */
   overpourWorkbenchProject?: string;
-  /** Replaces the `overpour` project's deploy settings (default: keg). */
   overpourDeploy?: ProjectDeploy;
-  /** The `overpour` project's kind (default: code). */
   overpourKind?: 'code' | 'docs';
-  /** A fake git call's result for these args, instead of success with no output. */
   gitResult?: (args: string[]) => { code: number; stdout: string } | undefined;
-  /** `fs.kind` throws for any path containing this text. */
   failKindFor?: string;
-  /** BULLPEN-394: `fs.unlink` fails (not as missing) for any path containing this text. */
   failUnlinkFor?: string;
   failToolClone?: boolean;
-  /** BULLPEN-162: the seed fetch of this repo URL fails with GitHub's "Invalid username or token". */
   seedAuthFailFor?: string;
-  /** Awaited at the start of every fake git call; may throw to simulate a git runner failure. */
   onGit?: (args: string[], cwd: string) => Promise<void>;
-  /** Tee the coordinator stream into `${dataDir}/transcripts`. */
   transcripts?: boolean;
   fixture?: string;
-  /** BULLPEN-394: each successive spawn replays its own fixture (the last repeats). */
   fixtures?: string[];
   result?: unknown;
-  /** BULLPEN-394: this exact text is written as the result file, instead of `result` as JSON. */
   rawResult?: string;
-  /** BULLPEN-182: files the fake coordinator leaves in its worktree (path relative to it). */
   worktreeFiles?: Record<string, Uint8Array>;
   exit?: number;
-  delayMs?: number | number[]; // BULLPEN-311: a list gives each successive spawn its own wait (the last repeats)
+  delayMs?: number | number[];
   echo?: string;
   heartbeatError?: number;
-  /** true: Workbench refuses the claim (409); 'unreachable': it never answers (status 0, after the client's retries). */
   claimFails?: boolean | 'unreachable';
-  /** BULLPEN-188: the first claim times out but Workbench took it, for this agent (`self`) or another; then onClaimLanded. */
   claimLandsUnanswered?: string;
   onClaimLanded?: () => unknown;
-  /** BULLPEN-418: the supervisor's Workbench is wrapped in the version-recording client, as app.ts wires it. */
   recordVersions?: boolean;
-  /** BULLPEN-242: runs at the start of every getTicketState read (the lost-claim checks before and after the wait). */
   onTicketStateRead?: (read: number) => unknown;
-  /** BULLPEN-140: the audit writes (record_dispatch, record_delivery) are refused. */
   auditFails?: boolean;
   onDispatchAudit?: () => void;
   onLiveCheck?: () => void;
-  /** BULLPEN-222: takes each run report posted to Workbench. */
   runReports?: AgentRunReport[];
-  /** The claim gets Workbench's 409 project_paused. */
   claimPaused?: boolean;
   heartbeatMs?: number;
   failSecret?: SecretName;
-  /** failSecret only throws from this many reads of that secret onward (the presence check is the first read). */
   failSecretAfterReads?: number;
-  /** These secrets throw SecretError vault_secret_missing. */
   missingSecrets?: SecretName[];
-  /** github-keg-cli-token is stored (KEG_CLI_TOKEN); otherwise it is missing, as before Kevin stores it. */
   kegCliToken?: boolean;
   ignoreSigterm?: boolean;
   claimProjectId?: string;
-  /** Labels on the ticket getTicket returns (the pre-dispatch human-only read). */
   ticketLabels?: string[];
-  /** Labels on the ticket the claim returns (a label added after the pre-dispatch read). */
   claimLabels?: string[];
-  /** BULLPEN-282: called as the claim is made, before Workbench answers (e.g. to place a hold during the claim). */
   onClaim?: () => unknown;
-  /** getTicket throws (Workbench unreachable). */
   getTicketFails?: boolean;
-  /** HTTP statuses thrown by successive updateTicket calls (0 = unreachable); afterwards calls succeed. */
   updateErrors?: number[];
   heartbeatDelayMs?: number;
   maxRunMs?: number;
   killGraceMs?: number;
   coordUser?: CoordUser;
-  /** BULLPEN-62: the dedicated guarded uid/gid (deniedHarness sets it; unset = guarded runs are refused). */
   guardedCoordUser?: CoordUser;
   runId?: string;
-  /** The fake coordinator replaces its keg-token file with a directory. */
   plantDirAtToken?: boolean;
-  /** What the recorded kill-all returns (default: code 0, no output). */
   killResult?: Awaited<ReturnType<CoordExec>>;
   onOverflowCap?: SupervisorDeps['onOverflowCap'];
-  /** BULLPEN-159: the failover caps (default: both 0, so no run leaves the subscription). */
   failoverCaps?: FailoverCaps;
-  /** BULLPEN-56: the notifier send for self-deploy park/resolution notices. */
   notify?: SupervisorDeps['notify'];
-  /** BULLPEN-90: what the fake live check answers (default: a pass); `null` wires no live check at all. */
   liveCheck?: LiveCheckOutcome | null;
-  /** BULLPEN_LIVE_CHECK at its default (off); the other tests run with it on. */
   liveCheckOff?: boolean;
   setupTiming?: boolean;
-  /** BULLPEN-94: the dependency readier (also turns BULLPEN_DEP_CACHE on); default none. */
   depsReadier?: SupervisorDeps['depsReadier'];
-  /** Builds the pacer from the harness db (default: no pacer). */
   pacer?: (db: DatabaseSync) => NonNullable<SupervisorDeps['pacer']>;
   onRunEnd?: (run: RunSummary) => void;
   onPushDeployDone?: (deploy: PushDeployDone) => void;
-  /** Supervisor clock (default 2026-12-01T12:00:00Z). */
   now?: Date;
-  /** The fake Keg minter rejects every mint with this. */
   mintError?: Error;
-  /** Keg's successive views of a self-deploy (an Error rejects that read); the last one repeats. */
   selfDeployViews?: (SelfDeployStatus | Error)[];
-  /** BULLPEN-187: Keg's self-deploy list; an Error rejects. */
   selfDeployList?: KegSelfDeployRow[] | Error;
-  /** Holds every self-deploy read until it resolves (shutdown tests). */
   selfDeployGate?: Promise<void>;
-  /** Runs at the start of every self-deploy read, with its number (the first is before the run hands over to the wait). */
   onSelfDeployRead?: (read: number) => void;
-  /** Written to $BULLPEN_SELF_DEPLOY_FILE before the fake coordinator starts, as `npm run self-deploy` would. */
   selfDeployRecord?: Record<string, unknown>;
-  /** The fake Keg minter rejects every revoke with this. */
   revokeError?: Error;
-  /** No Keg minter client at all (minting not configured). */
   noMinter?: boolean;
-  /** Runs inside the fake mint, before it resolves: changes state during the dispatch's await. */
   duringMint?: (db: DatabaseSync) => void;
-  /** BULLPEN-73: the self-check's dispatch hold. */
   dispatchHold?: () => string | undefined;
-  /** BULLPEN-191: the release job's hold on automatic starts. */
   releaseHold?: () => string | undefined;
   recheckGithubCredentials?: () => Promise<void>;
-  /** BULLPEN-71: fields merged into every ticket Workbench returns (complexity, implementationModel). */
   ticketFields?: Partial<WorkbenchTicket>;
-  /** BULLPEN-71: the result each successive coordinator spawn writes (the last repeats); overrides `result`. */
   results?: unknown[];
-  /** BULLPEN-85: what the fake proposal filer answers (default: filed as doc-1); an Error rejects. */
   proposalOutcome?: RepoProposalOutcome | Error;
-  /** BULLPEN-186: runs while the fake filer works (a slow step after the coordinator). */
   duringProposal?: () => Promise<void>;
-  /** BULLPEN-336: reading the coordinator's stderr fails with this message as soon as it starts. */
   stderrError?: string;
 }
 
@@ -304,7 +239,6 @@ interface GitCall {
   args: string[];
   cwd: string;
   env: Record<string, string> | undefined;
-  /** Git as Bullpen itself (SupervisorDeps.trustedGit), never as a coordinator user. */
   trusted?: boolean;
 }
 
@@ -314,10 +248,8 @@ interface SpawnRecord {
   env: Record<string, string>;
   kegTokenMode: number;
   kegTokenValue: string;
-  /** Every file under the run dir at spawn time, path and content. */
   runDirFiles: Record<string, string>;
   user: CoordUser | undefined;
-  /** The fake coordinator's pid, once spawned. */
   pid: number | undefined;
 }
 
@@ -329,7 +261,6 @@ interface FsCall {
   gid?: number;
 }
 
-/** BULLPEN-140: one write the fake Workbench audit received. */
 interface AuditCall {
   kind: 'dispatch' | 'delivery';
   ticket: string;
@@ -339,24 +270,17 @@ interface AuditCall {
 
 interface Harness {
   auditCalls: AuditCall[];
-  /** BULLPEN-85: every request to file a doc on main as a proposal, with the Workbench identity it was given. */
   proposalCalls: (RepoProposalInput & { order: number })[];
-  /** BULLPEN-182: every picture uploaded as a Workbench artifact, with the identity it was uploaded as. */
   artifactUploads: (ArtifactUpload & { agent: string })[];
-  /** BULLPEN-90: every input the fake live check was asked to verify. */
   liveChecks: LiveCheckInput[];
   guardedInputs: GuardedPushInput[];
-  /** Git run as the guarded user (its clone, worktree, bundle and held branch). */
   guardedGitCalls: GitCall[];
-  /** Commands run as the guarded user (kill-all, removals, memory prune). */
   guardedExecCalls: string[][];
   prototypeGitCalls: GitCall[];
   prototypeExecCalls: string[][];
-  /** Each fetch of main into a seed bundle Bullpen made (guarded-push.ts seedMainBundle). */
   seedInputs: SeedInput[];
   openCalls: { head: string; title: string; body: string; token: string }[];
   pullReads: { url: string; token: string }[];
-  /** How often each secret was read through getSecret. */
   secretReads: Map<string, number>;
   ticketStates: FakeTicketStates;
   selfDeployReads: string[];
@@ -389,7 +313,6 @@ function makeTicket(): WorkbenchTicket {
   };
 }
 
-/** What the fake Workbench remembers of a ticket after updates: its status and blocker. */
 type FakeTicketStates = Map<string, { status: string; blocker: TicketBlocker | undefined }>;
 
 function blockerIn(patch: Record<string, unknown>): TicketBlocker | undefined {
@@ -399,7 +322,6 @@ function blockerIn(patch: Record<string, unknown>): TicketBlocker | undefined {
   return { cause: String(fields['cause']), reason: String(fields['reason']) };
 }
 
-/** Like Workbench: done needs the active claim's token, or a retroactive_reason (store.py require_completion_authority). */
 function requireCompletionAuthority(patch: Record<string, unknown>, claimToken: string | undefined): void {
   if (patch['status'] !== 'done' || claimToken !== undefined || typeof patch['retroactive_reason'] === 'string') return;
   throw new WorkbenchError('Marking a task done needs your active claim on it', 409, 'claim_required_for_done');
@@ -443,7 +365,6 @@ function fakeWorkbench(calls: WbCall[], options: FakeOptions, states: FakeTicket
           throw new WorkbenchError('workbench unreachable: POST /api/tasks/T/claim: The operation was aborted due to timeout', 0, 'unavailable');
         }
         if (claimHolder !== undefined && claimHolder !== agent) throw new WorkbenchError('Task has an active claim', 409);
-        // As Workbench: taking back a claim whose lease ended needs a reason (BULLPEN-188, BULLPEN-418).
         if (claimHolder !== undefined && reason === undefined) throw new WorkbenchError('reason is required', 400);
         if (options.claimPaused === true) throw new WorkbenchError('project is paused', 409, 'project_paused');
         if (options.claimFails === true) throw new WorkbenchError('already claimed', 409);
@@ -518,7 +439,6 @@ function fixtureEnv(options: FakeOptions, spawnCount = 1): Record<string, string
   return env;
 }
 
-/** Real filesystem ops, except chown, which needs root: it is only recorded. */
 function recordingFsOps(calls: FsCall[], failKindFor?: string, failUnlinkFor?: string): FsOps {
   return {
     mkdir: (path, mode) => {
@@ -562,7 +482,6 @@ function recordingFsOps(calls: FsCall[], failKindFor?: string, failUnlinkFor?: s
 const KILL_COMMAND = KILL_ALL_COORD_PROCESSES.join(' ');
 const asCommand = (args: string[]): string => args.join(' ');
 
-/** Runs commands as the test user, except the kill-all, which is only recorded (it would kill the test runner). */
 function recordingCoordExec(calls: string[][], killResult?: Awaited<ReturnType<CoordExec>>): CoordExec {
   const real = createCoordExec(undefined);
   return async (args, cwd) => {
@@ -604,10 +523,8 @@ test('a prototype never runs without its own user', async () => {
 
 const KEG_CLI_REPO = 'https://github.com/keving3ng/jonas-config.git';
 const PROJECT_REPO = 'https://github.com/keving3ng/overpour.git';
-/** The harness's overpour project deploying as Bullpen itself (Keg service bullpen). */
 const SELF_DEPLOY_PROJECT_DEPLOY: ProjectDeploy = { kind: 'keg', kegService: 'bullpen', deployCommand: ['npm', 'run', 'self-deploy'] };
 
-/** Path → content of every regular file under `dir`, recursively. */
 function filesUnder(dir: string): Record<string, string> {
   const files: Record<string, string> = {};
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -777,6 +694,10 @@ function makeHarness(options: FakeOptions): Harness {
   const guardedInputs: GuardedPushInput[] = [];
   const guardedPush = async (input: GuardedPushInput): Promise<GuardedPushOutcome> => {
     guardedInputs.push(input);
+    if (options.writesHeldBundle === true && input.heldBundlePath !== undefined) {
+      mkdirSync(dirname(input.heldBundlePath), { recursive: true });
+      writeFileSync(input.heldBundlePath, 'bundle');
+    }
     return options.guardedOutcome ?? { kind: 'pushed', commit: 'e'.repeat(40), base: MAIN_BEFORE, paths: ['src/a.ts'] };
   };
   const seedInputs: SeedInput[] = [];
@@ -872,7 +793,6 @@ function makeHarness(options: FakeOptions): Harness {
       return SECRETS[name] ?? 'unknown-secret-value';
     },
     git: makeFakeGit(gitCalls, options.failToolClone === true, options.onGit, options.gitResult),
-    // Git as Bullpen itself (ls-remote, the fresh-repo walks): the same record, marked trusted.
     trustedGit: makeFakeGit(gitCalls, false, options.onGit, options.gitResult, true),
     spawnClaude,
     now: () => options.now ?? new Date('2026-12-01T12:00:00Z'),
@@ -930,7 +850,6 @@ function makeHarness(options: FakeOptions): Harness {
   };
 }
 
-/** `autonomous: false` (Kevin's own dispatch) is for protected projects, where an autonomous one needs his approval. */
 async function dispatchAndWait(h: Harness, autonomous = true): Promise<string> {
   const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH, autonomous });
   assert.equal(guard.ok, true);
@@ -942,7 +861,7 @@ async function dispatchAndWait(h: Harness, autonomous = true): Promise<string> {
 const kinds = (events: StoredEvent[]): string[] => events.map((e) => e.kind);
 const writes = (calls: WbCall[]): WbCall[] => calls.filter((c) => ['updateTicket', 'release'].includes(c.method));
 
-test('happy path → ticket done with evidence, events run_start…done…run_end', async () => {
+test('happy path → ticket done with evidence, events run_start…done…run_end (BULLPEN-50, BULLPEN-188, BULLPEN-173, BULLPEN-163)', async () => {
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
   const runId = await dispatchAndWait(h);
   const k = kinds(h.events());
@@ -951,7 +870,6 @@ test('happy path → ticket done with evidence, events run_start…done…run_en
   for (const kind of ['test', 'commit', 'push', 'deploy', 'subagent_start', 'subagent_stop']) assert.ok(k.includes(kind), kind);
   assert.equal(k.at(-2), 'done');
   assert.equal(k.at(-1), 'run_end');
-  // BULLPEN-50: the done event carries the ticket title, so the brief names the work, not the code.
   assert.equal(h.events().at(-2)?.payload['title'], 'Add pour timer');
   const update = h.wbCalls.find((c) => c.method === 'updateTicket');
   assert.ok(update);
@@ -966,7 +884,6 @@ test('happy path → ticket done with evidence, events run_start…done…run_en
     h.wbCalls.every((c) => c.agent === `bullpen-coord-overpour-${TICKET_ID}`),
     true,
   );
-  // BULLPEN-188: a short first lease, renewed to the full one by a heartbeat at once (well before the 60 s interval).
   assert.deepEqual([h.wbCalls.find((c) => c.method === 'claim')?.args, h.wbCalls.find((c) => c.method === 'heartbeat')?.args], [[TICKET_ID, 120], [TICKET_ID, CLAIM_TOKEN]]);
   const row = h.runRow(runId);
   assert.equal(row?.['status'], 'done');
@@ -986,10 +903,9 @@ test('happy path → ticket done with evidence, events run_start…done…run_en
     'bypassPermissions',
     '--model',
     'claude-opus-5-6',
-    '--effort', 'medium', // BULLPEN-173
+    '--effort', 'medium',
     '--fallback-model', 'claude-opus-5-5',
     '--strict-mcp-config',
-    // BULLPEN-163: BULLPEN_RUNTIME_SETTINGS is on by default, so fast mode is pinned off.
     '--settings',
     '{"fastMode":false}',
   ]);
@@ -1031,7 +947,6 @@ test('BULLPEN-90: a Keg or push done is written only after a passing live check;
 });
 
 test('release fix: with the live check off (the default) a finished ticket completes as before it, and the check is never asked', async () => {
-  // The wired check would block everything, standing in for Keg rows with no state or commit and no GitHub deployments.
   const wouldBlock: LiveCheckOutcome = { kind: 'blocked', reason: 'Independent live check: blocked', cause: 'verification' };
   const off: FakeOptions = { fixture: 'stream-ok.jsonl', result: DONE_RESULT, liveCheck: wouldBlock, liveCheckOff: true };
   const self: FakeOptions = { ...off, overpourDeploy: SELF_DEPLOY_PROJECT_DEPLOY, missingSecrets: ['keg-token-bullpen'], selfDeployRecord: recordFor(TICKET_ID) };
@@ -1106,7 +1021,6 @@ test('second dispatch same repo → repo_busy', async () => {
 });
 
 test('BULLPEN-418: "coordinator produced no valid result" is one blocked failure naming why, and the ticket is not sent back to start', async () => {
-  // [case, options, the named problem]
   const cases: [string, FakeOptions, string][] = [
     ['missing', { fixture: 'stream-ok.jsonl' }, 'no result file was written'],
     ['not JSON', { fixture: 'stream-ok.jsonl', rawResult: '{not json' }, 'the result file is not readable JSON'],
@@ -1121,7 +1035,6 @@ test('BULLPEN-418: "coordinator produced no valid result" is one blocked failure
     assert.deepEqual(blocks.map((patch) => [patch['status'], patch['blocker']]), [['blocked', { cause: 'verification', reason, resolution: { owner: 'agent', action: 'Leon reviews' } }]], name);
     assert.equal(h.wbCalls.some((c) => c.method === 'release'), false, `${name}: never released back to Ready`);
     assert.deepEqual(h.events().filter((e) => ['dispatch', 'blocked'].includes(e.kind)).map((e) => [e.kind, e.payload['reason']]), [['dispatch', undefined], ['blocked', reason]], `${name}: one start, one named failure`);
-    // Factory slowdown fix: the runs row carries the same reason as the blocked event (it was NULL before).
     assert.deepEqual([h.runRow(runId)?.['status'], h.runRow(runId)?.['reason']], ['blocked', reason], name);
   }
 });
@@ -1133,7 +1046,6 @@ test('BULLPEN-54: a dispatch that reads a version past Bullpen\'s own last write
   const dispatch = h.events().find((e) => e.kind === 'dispatch');
   assert.equal(dispatch?.payload['version'], 5);
   assert.equal(dispatch?.payload['reset'], true);
-  // Whatever happened during the run is Bullpen's own: the ticket's version at the end (the fake's 5) is noted.
   assert.equal(ownVersion(h.db, TICKET_ID), 5);
 });
 
@@ -1145,7 +1057,7 @@ test('BULLPEN-282: the dispatch event snapshots what the start rests on: Kevin\'
   }
 });
 
-test('blocked result → ticket blocked with the coordinator reason', async () => {
+test('blocked result → ticket blocked with the coordinator reason (BULLPEN-80, BULLPEN-54)', async () => {
   const h = makeHarness({
     fixture: 'stream-ok.jsonl',
     result: { status: 'blocked', summary: 'Stuck', evidence: {}, blocker_reason: 'tests fail on main', plain: { what: 'The pour timer shows seconds (POUR-1)', why: 'To make pours repeatable.' } },
@@ -1153,10 +1065,8 @@ test('blocked result → ticket blocked with the coordinator reason', async () =
   const runId = await dispatchAndWait(h);
   const patch = h.wbCalls.find((c) => c.method === 'updateTicket')?.args[2] as Record<string, unknown>;
   assert.equal((patch['blocker'] as Record<string, unknown>)['reason'], 'tests fail on main');
-  // BULLPEN-80: the run's plain what-and-why is stored, cleaned, for Kevin's notices about the ticket.
   assert.deepEqual(ticketSummary(h.db, TICKET_ID), { what: 'The pour timer shows seconds', why: 'to make pours repeatable' });
   assert.equal(h.runRow(runId)?.['status'], 'blocked');
-  // BULLPEN-54: the dispatch logs the version it read; Bullpen never wrote this ticket before, so it is no reset.
   assert.equal(h.events().find((e) => e.kind === 'dispatch')?.payload['version'], 5);
   assert.equal(h.events().find((e) => e.kind === 'dispatch')?.payload['reset'], false);
 });
@@ -1173,7 +1083,7 @@ test('BULLPEN-125: a finished run stores its write-up for Kevin; without one the
   assert.deepEqual(listRecentWriteups(blocked.db, 10), []);
 });
 
-test('blocker_cause counts only for the self-deploy project; elsewhere the cause is verification', async () => {
+test('blocker_cause counts only for the self-deploy project; elsewhere the cause is verification (BULLPEN-50, BULLPEN-163, BULLPEN-80)', async () => {
   const waiting = makeHarness({
     overpourDeploy: SELF_DEPLOY_PROJECT_DEPLOY,
     missingSecrets: ['keg-token-bullpen'],
@@ -1183,7 +1093,6 @@ test('blocker_cause counts only for the self-deploy project; elsewhere the cause
   await dispatchAndWait(waiting);
   const waitingPatch = waiting.wbCalls.find((c) => c.method === 'updateTicket')?.args[2] as Record<string, unknown>;
   assert.equal((waitingPatch['blocker'] as Record<string, unknown>)['cause'], 'user_input');
-  // BULLPEN-50: the blocked event keeps the cause, so the brief knows the ticket waits on Kevin.
   const waitingEvent = waiting.events().find((e) => e.kind === 'blocked');
   assert.equal(waitingEvent?.payload['cause'], 'user_input');
   assert.equal(waitingEvent?.payload['title'], 'Add pour timer');
@@ -1192,11 +1101,8 @@ test('blocker_cause counts only for the self-deploy project; elsewhere the cause
     await dispatchAndWait(other);
     const patch = other.wbCalls.find((c) => c.method === 'updateTicket')?.args[2] as Record<string, unknown>;
     assert.equal((patch['blocker'] as Record<string, unknown>)['cause'], 'verification', cause);
-    // BULLPEN-50: outside the self-deploy project the blocked event carries no cause either, so the brief never
-    // lists such a ticket under "needs you" from a coordinator's word.
     assert.equal('cause' in (other.events().find((e) => e.kind === 'blocked')?.payload ?? { cause: 'missing event' }), false, cause);
   }
-  // BULLPEN-163: merged work waiting for a release stays blocked for the release job; Kevin's steps go to him as user_action.
   const selfCases: Array<[Record<string, unknown>, Record<string, unknown>]> = [
     [{ blocker_cause: 'dependency' }, { cause: 'dependency', resolution: { owner: 'agent', action: 'ships with next self-deploy' } }],
     [{ blocker_cause: 'verification', user_action: '1. Tap Approve\n2. Reply done' }, { cause: 'user_input', resolution: { owner: 'user', action: 'Do the numbered steps in user_action, then move the ticket back to Ready', user_action: '1. Tap Approve\n2. Reply done' } }],
@@ -1212,7 +1118,6 @@ test('blocker_cause counts only for the self-deploy project; elsewhere the cause
   const elsewhereBlocker = (elsewhere.wbCalls.find((c) => c.method === 'updateTicket')?.args[2] as Record<string, unknown>)['blocker'] as Record<string, unknown>;
   assert.equal(elsewhereBlocker['cause'], 'verification');
   assert.equal(elsewhereBlocker['reason'], 'needs a DNS record\n\nSteps for Kevin:\n1. Add the record');
-  // BULLPEN-80: a malformed plain summary never invalidates the result; nothing is stored.
   const plain = makeHarness({ fixture: 'stream-ok.jsonl', result: { status: 'blocked', summary: 'Stuck', evidence: {}, blocker_reason: 'tests fail', plain: 'not an object' } });
   await dispatchAndWait(plain);
   const plainPatch = plain.wbCalls.find((c) => c.method === 'updateTicket')?.args[2] as Record<string, unknown>;
@@ -1449,13 +1354,11 @@ test('a claimed ticket from another Workbench project is released and refused wi
   assert.equal(h.events().at(-1)?.kind, 'run_end');
 });
 
-test('finalize re-reads the version and retries after a 409', async () => {
+test('finalize re-reads the version and retries after a 409 (BULLPEN-54)', async () => {
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, updateErrors: [409] });
   const runId = await dispatchAndWait(h);
-  // After the claim: the pre-dispatch human-only label read is not part of finalize.
   const afterClaim = h.wbCalls.slice(h.wbCalls.findIndex((c) => c.method === 'claim'));
   const finalizeCalls = afterClaim.filter((c) => ['getTicket', 'updateTicket'].includes(c.method)).map((c) => c.method);
-  // The last getTicket notes the version the run ended at (BULLPEN-54), after cleanup.
   assert.deepEqual(finalizeCalls, ['getTicket', 'updateTicket', 'getTicket', 'updateTicket', 'getTicket']);
   assert.equal(h.runRow(runId)?.['status'], 'done');
 });
@@ -1517,14 +1420,13 @@ test('Workbench finalize text is redacted', async () => {
   assert.ok(!JSON.stringify(patch).includes(secret), 'secret sent to Workbench');
 });
 
-test('a blocked reason containing a secret is redacted before Workbench', async () => {
+test('a blocked reason containing a secret is redacted before Workbench (BULLPEN-80)', async () => {
   const secret = SECRETS['keg-token-overpour'] ?? '';
   const plain = { what: `Uses ${secret}`, why: `to leak ${secret}` };
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: { status: 'blocked', summary: 's', evidence: {}, blocker_reason: `bad ${secret}`, plain } });
   await dispatchAndWait(h);
   const patch = h.wbCalls.find((c) => c.method === 'updateTicket')?.args[2] as Record<string, unknown>;
   assert.ok(!JSON.stringify(patch).includes(secret), 'secret sent to Workbench');
-  // BULLPEN-80: the stored plain summary is redacted too.
   assert.ok(!JSON.stringify(ticketSummary(h.db, TICKET_ID)).includes(secret), 'secret stored in the ticket summary');
 });
 
@@ -1552,7 +1454,6 @@ test('BULLPEN-214: a claim that never reaches Workbench leaves the ticket Ready,
 });
 
 test('BULLPEN-188: a claim that timed out but landed is taken back with a reason and worked; one held by anyone else is never touched', async () => {
-  // [case, who the claim landed for, a token Bullpen holds for the ticket (another live row) appears meanwhile, recovered]
   for (const [name, holder, tokenHeld, recovered] of [['ours', 'self', false, true], ['another agent', 'someone-else', false, false], ['ours, Bullpen holds a token', 'self', true, false]] as const) {
     const holdToken = (): unknown => h.db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at, claim_token, cost_complete) VALUES ('old', 'overpour', ?, 0, 'awaiting_deploy', '', 'held', 1)").run(TICKET_ID);
     const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, claimLandsUnanswered: holder, ...(tokenHeld ? { onClaimLanded: holdToken } : {}) });
@@ -1676,7 +1577,6 @@ test('reconcileOnStartup marks running rows interrupted, releases claim, removes
 
 const laterBy = (seconds: number): Date => new Date(Date.parse('2026-12-01T12:00:00Z') + seconds * 1000);
 
-/** Runs `then` once the run's worktree is being added: after its start, before its coordinator. */
 function atWorktreeAdd(then: () => void): Pick<FakeOptions, 'onGit'> {
   return { onGit: async (args) => { if (args[0] === 'worktree' && args[1] === 'add') then(); } };
 }
@@ -1716,7 +1616,6 @@ test('BULLPEN-222: a crash leaves the run at the last thing its coordinator said
   options.onLiveCheck = () => { atCrash = h.db.prepare('SELECT outcome, tool_calls, seen_at_ms FROM run_reports').get(); };
   options.result = DONE_RESULT;
   await dispatchAndWait(h);
-  // Read after the coordinator and before Bullpen's own end of the run: what a process killed there leaves behind.
   assert.equal(atCrash?.['outcome'], null);
   assert.equal(atCrash?.['tool_calls'], runReports[0]?.toolCalls);
   assert.equal(atCrash?.['seen_at_ms'], laterBy(25).getTime());
@@ -1745,7 +1644,6 @@ test('run env contains no keys beyond the allowlist and keg token file is delete
 });
 
 test('event log has no registered secret after a run', async () => {
-  // A subscription run never reads the overflow key (the overflow test covers its redaction); a per-service run never reads the minter token.
   const runSecrets = Object.entries(SECRETS).filter(([name]) => name !== 'anthropic-overflow-key' && name !== 'openrouter-overflow-key' && name !== 'keg-minter-token' && name !== 'github-token-infra').map(([, value]) => value);
   const echo = `echo ${runSecrets.join(' ')}`;
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, echo });
@@ -1777,7 +1675,7 @@ test('secret straddling the truncation boundary leaves no fragment in the event 
   assert.ok(!raw.includes(secret.slice(0, 10)), 'secret fragment leaked');
 });
 
-test('setup failure after claim (secret unavailable) → ticket blocked, not released', async () => {
+test('setup failure after claim (secret unavailable) → ticket blocked, not released (BULLPEN-263)', async () => {
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, failSecret: 'github-token' });
   const runId = await dispatchAndWait(h);
   assert.equal(h.spawns.length, 0);
@@ -1793,7 +1691,6 @@ test('setup failure after claim (secret unavailable) → ticket blocked, not rel
   assert.match(String(blocker['reason']), /github-token: vault_unavailable/);
   const k = kinds(h.events());
   assert.ok(k.includes('blocked'));
-  // BULLPEN-263: the setup failure's diagnostic follows run_end, as the worktree save it names does.
   assert.deepEqual(k.slice(-2), ['run_end', 'run_diagnostic']);
   assert.deepEqual(h.events().at(-1)?.payload['stage'], 'setup');
   const row = h.runRow(runId);
@@ -1811,7 +1708,6 @@ test('token-bearing git runs only as Bullpen in its own fresh repositories, hard
   for (const input of h.seedInputs) {
     assert.equal(input.checkParentDir, join(h.dataDir, 'guarded-push'), 'a Bullpen-owned dir, never a coordinator-writable one');
     assert.equal(input.authEnv['GITHUB_TOKEN'], token);
-    // Hardened: repo-planted helpers reset, then only Bullpen's helper; no hooks or fsmonitor.
     assert.equal(input.authEnv['GIT_CONFIG_COUNT'], '5');
     assert.equal(input.authEnv['GIT_CONFIG_KEY_0'], 'credential.helper');
     assert.equal(input.authEnv['GIT_CONFIG_VALUE_0'], '');
@@ -1820,7 +1716,6 @@ test('token-bearing git runs only as Bullpen in its own fresh repositories, hard
     assert.equal(input.authEnv['GIT_CONFIG_VALUE_2'], '/dev/null');
     assert.equal(input.authEnv['GIT_CONFIG_VALUE_3'], 'false');
   }
-  // Every git call in the coord-writable clone and tool cache carries no credential and never talks to GitHub.
   assert.ok(h.gitCalls.length > 0);
   for (const call of h.gitCalls.filter((c) => c.trusted !== true)) {
     assert.equal(call.env?.['GITHUB_TOKEN'], undefined, `token in coord git ${call.args.join(' ')}`);
@@ -2006,7 +1901,6 @@ test('BULLPEN-133: a GitHub auth failure at setup sends the ticket back to Ready
   const runId = await dispatchAndWait(first);
   assert.equal(first.spawns.length, 0);
   assert.notEqual(first.runRow(runId)?.['status'], 'blocked');
-  // BULLPEN-152: the requeue reason is on the run_end event, the runs row and recent_runs.
   assert.equal(first.runRow(runId)?.['outcome'], 'requeued');
   assert.match(String(first.runRow(runId)?.['reason']), /kv\/projects\/bullpen\/github-token/);
   assert.match(String(first.events().find((e) => e.kind === 'run_end')?.payload['reason']), /kv\/projects\/bullpen\/github-token/);
@@ -2016,7 +1910,6 @@ test('BULLPEN-133: a GitHub auth failure at setup sends the ticket back to Ready
   assert.match(String(errors[0]?.payload['message']), /kv\/projects\/bullpen\/github-token/);
   recordGithubAuthFailure(first.db, new Redactor(), new Date(), { project: 'overpour', ticket: 'POUR-9', secretName: 'github-token' });
   assert.equal(first.events().filter((e) => e.kind === 'error' && e.payload['stage'] === 'github_auth').length, 1, 'one exception only');
-  // BULLPEN-151: every start waits (Leon's, Kevin's with override_usage), refused before the claim instead of bouncing in seconds.
   const kevin = { project: 'overpour', ticket: TICKET_ID, directiveId: 0, priority: 2, autonomous: false, usageOverride: true };
   for (const input of [{ ...kevin, autonomous: true }, kevin]) assert.deepEqual(await first.sup.dispatch(input), { ok: false, reason: 'github_auth_paused' }, `autonomous ${String(input.autonomous)}`);
   assert.equal(first.wbCalls.filter((c) => c.method === 'claim').length, 1, 'no claim after the rejection');
@@ -2044,7 +1937,7 @@ test('BULLPEN-189: a slow GitHub re-check for one project holds only that projec
 
 test('BULLPEN-162: a GitHub auth failure at setup names the secret the failing fetch used, in the event, the reason and Leon\'s notice', async () => {
   const vault = (name: string): [string, string] => [`kv/projects/bullpen/${name}`, `vault secret kv/projects/bullpen/${name}`];
-  for (const [repo, kegCliToken, prototype, [secret, named]] of [[KEG_CLI_REPO, true, false, vault('github-keg-cli-token')], [KEG_CLI_REPO, false, false, vault('github-token')], [PROJECT_REPO, true, false, vault('github-token')], [PROJECT_REPO, true, true, ['keg-prototype-repo-token:films', 'the Keg-minted repo token of prototype films']]] as const) { // a prototype's token is Keg's, not the vault's
+  for (const [repo, kegCliToken, prototype, [secret, named]] of [[KEG_CLI_REPO, true, false, vault('github-keg-cli-token')], [KEG_CLI_REPO, false, false, vault('github-token')], [PROJECT_REPO, true, false, vault('github-token')], [PROJECT_REPO, true, true, ['keg-prototype-repo-token:films', 'the Keg-minted repo token of prototype films']]] as const) {
     const h = (prototype ? prototypeHarness : makeHarness)({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, kegCliToken, seedAuthFailFor: repo });
     const runId = await dispatchAndWait(h);
     const auth = (kind: string) => h.events().find((e) => e.kind === kind && e.payload['stage'] === 'github_auth')?.payload;
@@ -2309,9 +2202,6 @@ test('secrets are read per run, not cached: a rotated claude-oauth-token reaches
   }
 });
 
-// ---- pacer (Task B4) ---------------------------------------------------------------------------
-
-/** 12:00 in Toronto (December, UTC-5): daytime band. */
 const DAYTIME = new Date('2026-12-01T17:00:00Z');
 
 interface RecordingPacer {
@@ -2342,7 +2232,7 @@ function recordingPacer(decision: PacerDecision): RecordingPacer {
   return record;
 }
 
-test('supervisor refuses with pacer reason and records usage_delta', async () => {
+test('supervisor refuses with pacer reason and records usage_delta (BULLPEN-157)', async () => {
   const paused = recordingPacer({ allow: false, band: 'daytime', reason: 'usage_paused', retryAt: 1796200120 });
   const refused = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, pacer: () => paused.pacer });
   const guard = await refused.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, priority: 0, autonomous: true });
@@ -2354,7 +2244,6 @@ test('supervisor refuses with pacer reason and records usage_delta', async () =>
   assert.equal(refusal?.payload['reason'], 'usage_paused');
   assert.equal(refusal?.payload['retryAt'], 1796200120);
   assert.equal(refusal?.payload['auto'], true);
-  // BULLPEN-157: a stale refusal after a failed usage refresh says so in the event.
   const stale = recordingPacer({ allow: false, band: 'daytime', reason: 'stale_usage', retryAt: 1796200300, usageRefresh: 'failed' });
   const staleH = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, pacer: () => stale.pacer });
   await staleH.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, priority: 0, autonomous: true });
@@ -2380,7 +2269,6 @@ test('limit_hit reaches the pacer; usage_delta is NULL with no readings', async 
   const runId = await dispatchAndWait(h);
   assert.deepEqual(open.limitHits, [1796200000]);
   assert.equal(open.observed[0]?.[0]?.status, 'rejected');
-  // One five-hour reading: last minus first is 0.
   assert.equal(h.runRow(runId)?.['usage_delta'], 0);
 
   const quiet = makeHarness({ fixture: 'stream-error.jsonl', exit: 1 });
@@ -2404,7 +2292,6 @@ test('kevin-requested p1 waits in daytime', async () => {
   const pacerFor = (db: DatabaseSync): Pacer => new Pacer({ db, redactor: new Redactor(), tz: 'America/Toronto', now: () => DAYTIME, probe: undefined, limits: { daytime: 1, sprint: 5 } });
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, now: DAYTIME, pacer: pacerFor });
   recordReadings(h.db, [{ window: 'five_hour', utilization: 0.45, resetsAt: undefined, status: 'allowed', observedAt: DAYTIME.toISOString(), source: 'leon' }]);
-  // Kevin's own turn (autonomous false), P1, predicted cost defaults to 0.10: 0.55 > 0.50.
   const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, priority: 1, autonomous: false });
   assert.deepEqual(guard, { ok: false, reason: 'daytime_reserve' });
   assert.equal(h.spawns.length, 0);
@@ -2419,8 +2306,6 @@ test('usage_delta is NULL when the five-hour window reset during the run', async
   assert.equal(h.runRow(runId)?.['usage_delta'], null);
 });
 
-// ---- usage failover (BULLPEN-159; was the overflow key, Task B5) ---------------------------------
-
 const OVERFLOW_KEY = SECRETS['anthropic-overflow-key'] ?? '';
 const OPENROUTER_KEY = SECRETS['openrouter-overflow-key'] ?? '';
 const PAUSED: PacerDecision = { allow: false, band: 'daytime', reason: 'usage_paused', retryAt: 1796200120 };
@@ -2428,13 +2313,11 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const API_CREDIT_ONLY: FailoverCaps = { apiCreditMonthlyUsd: 100, openrouterMonthlyUsd: 0 };
 const BOTH_TIERS: FailoverCaps = { apiCreditMonthlyUsd: 100, openrouterMonthlyUsd: 25 };
 const OPENROUTER_ONLY: FailoverCaps = { apiCreditMonthlyUsd: 0, openrouterMonthlyUsd: 25 };
-/** Kevin's own typed turn naming the ticket (src/usage/override.ts). */
 const KEVIN_NAMED = { project: 'overpour', ticket: TICKET_ID, directiveId: 0, priority: 2, autonomous: false, usageOverride: true };
 const AUTONOMOUS = { project: 'overpour', ticket: TICKET_ID, directiveId: 0, priority: 2, autonomous: true };
 
 let earlierRuns = 0;
 
-/** A finished run's overflow_run event at an explicit time (appendEvent always stamps the real clock). */
 function insertOverflowCost(db: DatabaseSync, at: Date, costUsd: number, provider?: 'openrouter'): void {
   earlierRuns += 1;
   db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, 'bullpen', 'overflow_run', ?)")
@@ -2451,7 +2334,6 @@ function budgetArg(spawn: SpawnRecord | undefined): string | undefined {
 
 const capEvents = (h: Harness): StoredEvent[] => h.events().filter((e) => e.kind === 'error' && e.payload['stage'] === 'overflow_cap');
 
-/** The Claude credentials a spawn's env holds, by name (absent keys left out). */
 function claudeCredentials(spawn: SpawnRecord | undefined): Record<string, string> {
   const keys = ['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL'];
   const env = spawn?.env ?? {};
@@ -2478,7 +2360,6 @@ test('BULLPEN-159: a usage refusal runs on the API credit for autonomous and Kev
   for (const [reason, autonomous, runs] of cases) {
     const label = `${reason} autonomous=${autonomous}`;
     const refusing = recordingPacer({ allow: false, band: 'daytime', reason, retryAt: undefined });
-    // The fake coordinator echoes the key: it must reach the event log redacted.
     const h = makeHarness({ fixture: 'stream-overflow-ok.jsonl', result: DONE_RESULT, pacer: () => refusing.pacer, failoverCaps: BOTH_TIERS, echo: `echo ${OVERFLOW_KEY}` });
     const guard = await h.sup.dispatch(autonomous ? AUTONOMOUS : KEVIN_NAMED);
     if (!runs) {
@@ -2500,7 +2381,6 @@ test('BULLPEN-159: a usage refusal runs on the API credit for autonomous and Kev
   }
 });
 
-/** True while a process with this pid exists (signal 0 only checks). */
 function isAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
@@ -2532,7 +2412,6 @@ test('BULLPEN-337: a db write that fails after the coordinator starts still char
     const dead = await waitUntilDead(pid, 2_000);
     if (!dead) process.kill(-pid, 'SIGKILL');
     assert.ok(dead, `${label}: the coordinator is still running after its run ended`);
-    // Charged its reported cost, or the no-usage floor when it was ended before it reported (a race).
     const charged = Number(overflowPayloads(h).at(-1)?.['costUsd'] ?? 0);
     assert.ok(charged > 0, `${label}: the attempt is charged, got ${charged}`);
     assert.equal(h.spawns.length, 1, `${label}: no second coordinator`);
@@ -2555,12 +2434,11 @@ test('BULLPEN-159: the API credit is skipped when its cap is 0, /apicredit is of
     assert.deepEqual(await h.sup.dispatch(AUTONOMOUS), { ok: false, reason: 'usage_paused' }, label);
     assert.equal(h.spawns.length, 0, label);
     assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM runs').get()?.['n'], 0, label);
-    // Only a reached cap is news for Kevin: once per month and provider, never for a tier that is simply off.
     assert.equal(capEvents(h).length, label === 'cap reached' ? 1 : 0, label);
   }
 });
 
-test('the monthly cap counts only this local month and this provider; one question notice per month', async () => {
+test('the monthly cap counts only this local month and this provider; one question notice per month (BULLPEN-80)', async () => {
   const now = new Date('2026-12-15T17:00:00Z');
   const paused = recordingPacer(PAUSED);
   const pending: Promise<unknown>[] = [];
@@ -2584,7 +2462,6 @@ test('the monthly cap counts only this local month and this provider; one questi
   notifier = createNotifier({ db: h.db, redactor: new Redactor(), tz: 'America/Toronto', now: () => now, send: async (text) => void sent.push(text) });
   insertOverflowCost(h.db, now, 60);
   insertOverflowCost(h.db, now, 30);
-  // Last month's spend and OpenRouter's spend do not count toward this month's API-credit cap.
   insertOverflowCost(h.db, new Date(now.getTime() - 40 * DAY_MS), 500);
   insertOverflowCost(h.db, now, 20, 'openrouter');
   assert.deepEqual(await h.sup.dispatch(AUTONOMOUS), { ok: false, reason: 'usage_paused' });
@@ -2594,25 +2471,21 @@ test('the monthly cap counts only this local month and this provider; one questi
   const caps = capEvents(h);
   assert.equal(caps.length, 1);
   assert.deepEqual([caps[0]?.payload['provider'], caps[0]?.payload['spentUsd'], caps[0]?.payload['capUsd']], ['anthropic', 90, 90]);
-  // BULLPEN-80: plain what, what it means, what Kevin can do; no ticket code.
   assert.deepEqual(sent, ["This month's API credit budget is used up ($90 of $90), so work now waits for the subscription limit to reset (or, for a ticket you name, uses OpenRouter). Nothing to do unless you want more: raise BULLPEN_API_CREDIT_MONTHLY_USD."]);
   assert.deepEqual(h.db.prepare('SELECT kind, sent FROM notices').all().map((r) => [r['kind'], r['sent']]), [['question', 1]]);
 });
 
-test('in-flight API-credit runs count their reservation toward the cap, P2 and P0 alike, under the overall run ceiling', async () => {
+test('in-flight API-credit runs count their reservation toward the cap, P2 and P0 alike, under the overall run ceiling (BULLPEN-259)', async () => {
   const now = new Date('2026-12-15T17:00:00Z');
   const paused = recordingPacer(PAUSED);
   const h = makeHarness({ fixture: 'stream-overflow-ok.jsonl', result: DONE_RESULT, pacer: () => paused.pacer, now, delayMs: 300, runLimits: CEILING_OF_THREE, failoverCaps: { apiCreditMonthlyUsd: 90, openrouterMonthlyUsd: 0 } });
   insertOverflowCost(h.db, now, 80);
-  // BULLPEN-259: two P0 starts at once: the dispatch queue and the cap recheck before the reservation let only one run (80 + 10 + 10 > 90).
   const both = await Promise.all(['overpour', 'second'].map(async (project, i) => h.sup.dispatch({ project, ticket: `POUR-${i + 1}`, directiveId: 0, priority: 0, autonomous: false })));
   assert.deepEqual(both.map((guard) => guard.ok), [true, false]);
   const [first] = both;
-  // One run is under the overall ceiling of three, but 80 spent + 10 reserved for the run in flight = 90: the cap.
   assert.deepEqual(await h.sup.dispatch({ project: 'second', ticket: 'POUR-2', directiveId: 0, priority: 2, autonomous: true }), { ok: false, reason: 'usage_paused' });
   assert.deepEqual(await h.sup.dispatch({ project: 'second', ticket: 'POUR-2', directiveId: 0, priority: 0, autonomous: false }), { ok: false, reason: 'usage_paused' });
   await h.sup.whenIdle(first?.runId ?? '');
-  // The finished run cost 2.5: 82.5 spent, nothing in flight, so the next run gets the $7.50 left.
   const third = await h.sup.dispatch({ project: 'second', ticket: 'POUR-2', directiveId: 0, priority: 0, autonomous: false });
   assert.equal(third.ok, true);
   await h.sup.whenIdle(third.runId ?? '');
@@ -2702,7 +2575,6 @@ test('BULLPEN-159: a billing error closes that tier for the month: no retry, the
   assert.ok(h.wbCalls.some((c) => c.method === 'release'), 'the ticket goes back to Ready');
   assert.deepEqual(paused.limitHits, [], 'the subscription is not paused for it');
   assert.equal(h.events().filter((e) => e.kind === 'usage_pause').length, 0, 'no usage_pause: it would tighten the stale-usage rule');
-  // Closed for the month: autonomous work waits; Kevin's named ticket falls over to OpenRouter.
   assert.deepEqual(await h.sup.dispatch(AUTONOMOUS), { ok: false, reason: 'usage_paused' });
   const named = await h.sup.dispatch(KEVIN_NAMED);
   await h.sup.whenIdle(named.runId ?? '');
@@ -2743,17 +2615,12 @@ test('BULLPEN-172: an overflow attempt with no reported cost is charged its stre
   const killedGuard = await killed.sup.dispatch(AUTONOMOUS);
   await killed.sup.whenIdle(killedGuard.runId ?? '');
   const charged = overflowPayloads(killed).at(-1)?.['costUsd'];
-  // 21 recorded Opus 5.5 messages (run 3cf9f065, 2026-12-12): priced at list rates with cache reads, cache writes and the 600-token output floor.
   assert.equal(typeof charged === 'number' ? Number(charged.toFixed(4)) : charged, 0.6521);
 
   const silent = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, pacer: () => paused.pacer, failoverCaps: API_CREDIT_ONLY });
   const silentGuard = await silent.sup.dispatch(AUTONOMOUS);
   await silent.sup.whenIdle(silentGuard.runId ?? '');
   assert.deepEqual(overflowPayloads(silent).at(-1), { runId: silentGuard.runId, provider: 'anthropic', costUsd: NO_USAGE_FLOOR_USD }, 'no usage seen: the small floor');
-  // BULLPEN-219: each attempt is one usage row keyed by its session and the ticket, linked to its run and attempt; without a
-  // result line it is flagged interrupted, its streamed input and cache tokens stand in and its output is unknown (null), not
-  // the streamed placeholder. A result line with no usage in it (and nothing streamed) is not interrupted, but every count and the
-  // cost are unknown, never a measured 0.
   const usageRow = (h: Harness): unknown[] => h.db.prepare(`SELECT key, ticket_id, source, run_id, attempt, output_tokens, cache_read_tokens > 0 AS cached,
     round(estimated_cost_usd, 4) AS usd, quality_flags, model_usage IS NOT NULL AS per_model FROM usage_rows`).all().map((row) => Object.values(row));
   assert.deepEqual(usageRow(killed), [['sess-fixture-172:' + TICKET_ID, TICKET_ID, 'coordinator', killedGuard.runId, 1, null, 1, 0.6521, '["interrupted","output_placeholder"]', 1]]);
@@ -2818,9 +2685,6 @@ test('no per-service token and no minter token: refused as missing before any cl
   assert.equal(h.events().some((e) => e.kind === 'error'), false);
 });
 
-// ---- minted Keg credentials (INFRA-57 Option A) ------------------------------------------------
-
-/** A dispatch that must mint: the per-service token is absent, the minter token present. */
 const MINT_PATH: FakeOptions = { missingSecrets: ['keg-token-overpour'] };
 
 const credentialIdOf = (h: Harness, runId: string): unknown => h.runRow(runId)?.['keg_credential_id'];
@@ -2858,7 +2722,6 @@ test('a failing credential-id update after revoke is logged as keg_revoke and te
   const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
   const runId = guard.runId ?? '';
   await waitFor(() => h.spawns.length === 1);
-  // The column disappears mid-run, so the post-revoke UPDATE throws.
   h.db.exec('ALTER TABLE runs DROP COLUMN keg_credential_id');
   await h.sup.whenIdle(runId);
   assert.deepEqual(h.revokes.map((call) => call.id), [MINTED_ID]);
@@ -2925,7 +2788,6 @@ test('a per-service Keg token wins: nothing is minted or revoked and the minter 
 test('the minter path mints for the run: the token file holds the minted token, the minter value appears nowhere', async () => {
   const h = makeHarness({ ...MINT_PATH, fixture: 'stream-ok.jsonl', result: DONE_RESULT, echo: `echo ${MINTED_TOKEN} ${MINTER_VALUE}`, transcripts: true });
   const runId = await dispatchAndWait(h);
-  // The harness runs with maxRunMs 60 s: TTL 60 + 900 s.
   assert.deepEqual(h.mints, [{ request: { service: 'overpour', subject: runId, ttlSeconds: kegCredentialTtlSeconds(60_000) }, minterToken: MINTER_VALUE }]);
   const spawned = h.spawns[0];
   assert.ok(spawned);
@@ -3017,7 +2879,6 @@ test('a per-service read failure never falls through to minting', async () => {
   assert.equal(h.mints.length, 0);
 });
 
-/** Deactivates every non-#0 directive while the mint is in flight, so the binding guard refuses after minting. */
 const DEACTIVATE_DURING_MINT = (db: DatabaseSync): void => {
   db.prepare('UPDATE directives SET active = 0 WHERE id <> 0').run();
 };
@@ -3135,12 +2996,9 @@ test('reconcileOnStartup: a revoke 404 clears the id, any other failure is logge
   assert.equal(failure?.payload['runId'], 'r2');
 });
 
-// ---- B3: a bullpen ticket is done only through Keg's self-deploy ----
-
 const SELF_DEPLOY_ID = 'd'.repeat(32);
 const SELF_DEPLOY_SHA = 'e'.repeat(40);
 const SELF_CREDENTIAL_ID = 'f'.repeat(64);
-/** After both the inserted rows' start (2026-11-30) and the live runs' start (the harness clock). */
 const SELF_DEPLOY_CREATED_AT = Date.parse('2026-12-01T12:00:00Z');
 const OLD_RUN_TICKET = 'POUR-3';
 
@@ -3158,7 +3016,6 @@ function recordFor(ticket: string): Record<string, unknown> {
   return { self_deploy_id: SELF_DEPLOY_ID, ticket, commit_sha: SELF_DEPLOY_SHA };
 }
 
-/** A 'running' row of the self-deploying project left by a restart, its worktree, and optionally its record file. */
 function insertSelfDeployRun(h: Harness, recorded: boolean): string {
   const worktree = join(h.dataDir, 'repos', `overpour--${OLD_RUN_TICKET}`);
   mkdirSync(worktree, { recursive: true });
@@ -3230,15 +3087,13 @@ test('I1: an older self-deploy or another commit in the record is rejected', asy
 });
 
 
-test('exit 3: a blocked run whose self-deploy waits for Kevin is blocked user_input, then finished done after the tap', async () => {
+test('exit 3: a blocked run whose self-deploy waits for Kevin is blocked user_input, then finished done after the tap (BULLPEN-222)', async () => {
   const blocked = { status: 'blocked', summary: 'Waiting', evidence: {}, blocker_reason: 'waiting', blocker_cause: 'user_input' };
   const views = [selfDeployView('pending_approval', { workbench_task_id: TICKET_ID }), selfDeployView('pending_approval', { workbench_task_id: TICKET_ID }), succeededView(TICKET_ID)];
   const runReports: AgentRunReport[] = [];
-  // Not selfHarness: it copies its options, and this clock moves.
   const options: FakeOptions = { ...SELF_DEPLOY_OPTIONS, onSelfDeployRead: (read) => { if (read === 1) options.now = laterBy(90); }, fixture: 'stream-ok.jsonl', result: blocked, selfDeployRecord: recordFor(TICKET_ID), selfDeployViews: views, runReports };
   const h = makeHarness(options);
   const runId = await dispatchAndWait(h);
-  // BULLPEN-222: the run's slot is free while Kevin's approval is awaited, and that wait is no part of its duration.
   assert.deepEqual([h.sup.activeRuns(), runReports], [[], []]);
   options.now = laterBy(3_600);
   assert.equal(blockerOf(h)?.['cause'], 'user_input');
@@ -3262,7 +3117,6 @@ test('exit 3: a blocked run whose self-deploy waits for Kevin is blocked user_in
 });
 
 test('BULLPEN-56: a live run parked for Kevin sends one approval notice at once and one line when Keg resolves it', async () => {
-  // BULLPEN-80: both say what the run's plain summary says, not the ticket code or release id.
   const plain = { what: 'Pours show a timer', why: 'so baristas can time them' };
   const blocked = { status: 'blocked', summary: 'Waiting', evidence: {}, blocker_reason: 'waiting', blocker_cause: 'user_input', plain };
   const views = [selfDeployView('pending_approval', { workbench_task_id: TICKET_ID }), selfDeployView('pending_approval', { workbench_task_id: TICKET_ID }), succeededView(TICKET_ID)];
@@ -3364,7 +3218,6 @@ test('I5: Keg unreachable counts from its first failure, then blocks after an ho
   const h = selfHarness({ selfDeployViews: [new Error('keg unreachable')] });
   insertSelfDeployRun(h, true);
   await h.sup.reconcileOnStartup();
-  // Waiting for three hours already: that alone never blocks an unreachable check.
   h.db.prepare("UPDATE runs SET self_deploy_since = '2026-12-01T09:00:00Z' WHERE id = 'old-run'").run();
   await h.sup.recheckSelfDeploys();
   assert.equal(h.runRow('old-run')?.['status'], 'awaiting_deploy');
@@ -3457,7 +3310,6 @@ function assertNoWorkbenchToken(h: Harness, workbenchTokenValue: string): void {
 test('BENCH-85: the Workbench token is never read for a run and reaches no coordinator env, reviewer-auth or run dir file', async () => {
   const workbenchTokenValue = 'workbench-bearer-value-main-process-only';
   const saved = process.env['WORKBENCH_TOKEN'];
-  // Even if the token ever sat in Bullpen's own env, the coordinator env is an allowlist.
   process.env['WORKBENCH_TOKEN'] = workbenchTokenValue;
   try {
     for (const h of [makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, coordUser: COORD_USER }), selfHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, coordUser: COORD_USER })]) {
@@ -3470,7 +3322,6 @@ test('BENCH-85: the Workbench token is never read for a run and reaches no coord
   }
 });
 
-// BULLPEN-60: a ticket labelled human-step or human-only needs Kevin's hands; the supervisor never claims it.
 for (const label of ['human-step', 'human-only', ' Human-Only ']) {
   test(`a ticket labelled ${JSON.stringify(label)} is refused before any mint or claim, Kevin's dispatch included`, async () => {
     const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, ticketLabels: ['infra', label] });
@@ -3514,7 +3365,6 @@ test('a human-only label seen on the claim releases the ticket at once, with no 
   assert.equal(row?.['outcome'], 'human_only');
 });
 
-// BULLPEN-282: a Workbench hold label keeps the ticket out of every start, Kevin's own included, before any mint or claim.
 for (const label of ['hold', ' On-Hold ']) {
   test(`BULLPEN-282: a ticket labelled ${JSON.stringify(label)} is refused before any mint or claim, Kevin's dispatch included`, async () => {
     const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, ticketLabels: ['infra', label] });
@@ -3544,7 +3394,6 @@ test('BULLPEN-282: a hold that lands during the claim releases the ticket at onc
     const h: Harness = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, onClaim: () => placeHold(h.db, new Redactor(), { ticket: TICKET_ID, reason: 'not today', actor: 'kevin', until: undefined, now: new Date() }) });
     return h;
   };
-  // BULLPEN-282 follow-up: a Workbench hold label is a human-only refusal; a /hold placed in flight is stored as held.
   const cases: Array<[string, () => Harness, string, string]> = [
     ['a hold label on the claimed ticket', () => makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, claimLabels: ['on-hold'] }), WORKBENCH_HOLD_REASON, 'human_only'],
     ['Kevin\'s /hold placed while the claim was in flight', kevinHolds, 'held by Kevin: not today', 'held'],
@@ -3561,7 +3410,6 @@ test('BULLPEN-282: a hold that lands during the claim releases the ticket at onc
   }
 });
 
-// BULLPEN-74: the last gate for protected projects, whichever path dispatched.
 const PROTECTED_RUN = { overpourWorkbenchProject: 'bench', claimProjectId: 'bench', fixture: 'stream-ok.jsonl', result: DONE_RESULT };
 test('BULLPEN-291: an approved Workbench start cannot consume an attempt on a supervised ticket', async () => {
   const h = makeHarness({ ...PROTECTED_RUN, ticketLabels: [' Security '] });
@@ -3613,12 +3461,10 @@ test('BULLPEN-326: a start the sprint window allows is logged with its ticket; a
   }
 });
 
-/** `git log --raw -z` output for regular files modified at these paths. */
 function rawDiff(paths: string[]): string {
   return paths.map((path) => `:100644 100644 ${'a'.repeat(40)} ${'b'.repeat(40)} M\0${path}\0`).join('');
 }
 
-/** A docs run: ls-remote lists main at DOCS_BASE before and DOCS_HEAD after; the diff lists `changed` (or fails). */
 const DOCS_BASE = 'base0000';
 const DOCS_HEAD = 'head1111';
 function docsHarness(changed: string[] | 'fail', options: { extraRefAfter?: string; workbenchProject?: string } = {}): Harness {
@@ -3633,7 +3479,6 @@ function docsHarness(changed: string[] | 'fail', options: { extraRefAfter?: stri
     gitResult: (args) => {
       if (args[0] === 'ls-remote') {
         listings += 1;
-        // As real ls-remote output: HEAD follows main, so it moves too.
         if (listings === 1) return { code: 0, stdout: `${DOCS_BASE}\tHEAD\n${DOCS_BASE}\trefs/heads/main\n` };
         const extra = options.extraRefAfter === undefined ? '' : `fff\t${options.extraRefAfter}\n`;
         return { code: 0, stdout: `${DOCS_HEAD}\tHEAD\n${DOCS_HEAD}\trefs/heads/main\n${extra}` };
@@ -3716,7 +3561,6 @@ test('BULLPEN-427: finished Bullpen work parks on its commit, or closes with pro
     const runReports: AgentRunReport[] = [];
     const harness: FakeOptions = {
       runReports, overpourDeploy: SELF_DEPLOY_PROJECT_DEPLOY, missingSecrets: ['keg-token-bullpen'], fixture: 'stream-ok.jsonl',
-      // Labels and holds land while the run works: a ticket that has them before is never started.
       onGit: async (args) => {
         if (args[0] !== 'worktree' || args[1] !== 'add') return;
         harness.ticketLabels = options.labels ?? [];
@@ -3726,7 +3570,6 @@ test('BULLPEN-427: finished Bullpen work parks on its commit, or closes with pro
       gitResult: (args) => {
         if (args[0] === 'ls-remote') return { code: 0, stdout: `${mine}\trefs/heads/main\n` };
         if (!args.includes('log')) return undefined;
-        // git walks what main's last live release lacks; it fails on a commit main does not have.
         assert.equal(args.at(-1), `${live}..${mine}`, name);
         return options.onMain === false ? { code: 128, stdout: '' } : { code: 0, stdout: options.shipped === undefined || options.state === 'failed' ? rawDiff(['src/a.ts']) : '' };
       },
@@ -3742,7 +3585,6 @@ test('BULLPEN-427: finished Bullpen work parks on its commit, or closes with pro
       endRelease(h.db, 'r1', { state: options.state === 'failed' ? 'failed' : 'succeeded', reason: 'release rel-1', at: '2026-12-02T01:00:00Z' });
     }
     await dispatchAndWait(h);
-    // BULLPEN-222: merged work that waits only for its release is a run that succeeded, though its ticket is blocked.
     assert.deepEqual(runReports.map((report) => report.outcome), [options.expected === 'plain' ? 'failed' : 'succeeded'], name);
     const patch = finalTicketWrite(h)?.args[2] as { status: string; result?: string; blocker: { cause: string; resolution: Record<string, unknown> } | null };
     if (options.expected === 'done') {
@@ -3773,7 +3615,6 @@ test('docs project: a run that changed only documentation on main is done; refs 
     assert.deepEqual(call.args, ['ls-remote', 'https://github.com/keving3ng/overpour.git']);
     assert.equal(call.cwd, h.dataDir, 'outside any clone');
   }
-  // Fetched by URL into a fresh bare repo (never the shared clone), then compared by sha.
   const diff = h.gitCalls.find((call) => call.args.includes('log'));
   assert.ok(diff !== undefined);
   assert.equal(diff.args.at(-1), `${DOCS_BASE}..${DOCS_HEAD}`);
@@ -3814,7 +3655,6 @@ test('docs project: when the diff cannot be read the run is blocked, never done'
   assert.match(write, /could not check that only documentation changed on main/);
 });
 
-/** A docs harness whose remote lists `head` every time, with `log` answering by range. */
 function gapHarness(logFor: (range: string) => string[], options: { workbenchProject?: string } = {}): Harness {
   return makeHarness({
     overpourDeploy: { kind: 'none' },
@@ -4013,8 +3853,6 @@ test('docs project: the check also runs when the run ends without a result (fail
   assert.match(JSON.stringify(finalTicketWrite(h)), /not documentation during the run \(src\/app\.py\)/);
 });
 
-// ---- BULLPEN-61: PR mode and per-project GitHub tokens ----------------------------------------------------
-
 const PR_URL = 'https://github.com/keving3ng/overpour/pull/12';
 const PR_DONE_RESULT = {
   status: 'done',
@@ -4040,7 +3878,6 @@ function pullView(overrides: Partial<PullView> = {}): PullView {
 const MAIN_BEFORE = '1'.repeat(40);
 const MAIN_AFTER = '2'.repeat(40);
 
-/** ls-remote lists main at each of `heads` in turn (the last repeats). */
 function mainListing(heads: string[]): (args: string[]) => { code: number; stdout: string } | undefined {
   let listed = 0;
   return (args) => {
@@ -4207,7 +4044,6 @@ test('github_token_secret: the project uses only its own token; other projects n
   for (const call of h.gitCalls) if (call.env?.['GITHUB_TOKEN'] !== undefined) assert.equal(call.env['GITHUB_TOKEN'], infraValue);
   assert.ok(h.pullReads.length > 0 && h.pullReads.every((read) => read.token === infraValue));
 
-  // Another project in the same Bullpen: the default token only, never the infra one.
   const guard = await h.sup.dispatch({ project: 'second', ticket: 'POUR-8', directiveId: 0, ...QUEUE_DISPATCH });
   assert.equal(guard.ok, true);
   await h.sup.whenIdle(guard.runId ?? '');
@@ -4276,8 +4112,6 @@ test('PR mode: a Workbench failure when the PR is decided keeps the watch and re
   assert.equal(h.runRow(runId)?.['status'], 'blocked');
 });
 
-// ---- BULLPEN-62: per-project denied paths, checked and pushed by Bullpen -----------------------------------
-
 const DENIED = ['services/vaultctl/**', '.github/**', 'CLAUDE.md'];
 const GUARDED_USER: CoordUser = { uid: 1002, gid: 1002 };
 const CHECKED = 'e'.repeat(40);
@@ -4318,6 +4152,16 @@ test('denied paths: a diff touching a denied path is not pushed; the ticket is b
   assert.ok(!h.events().some((e) => e.kind === 'done'));
   assert.ok(h.events().some((e) => e.kind === 'warn' && e.payload['stage'] === 'denied_paths'));
   assert.equal(h.runRow(runId)?.['status'], 'blocked');
+});
+
+test('BULLPEN-225: the block reason names the held bundle only when it was written', async () => {
+  for (const writesHeldBundle of [true, false]) {
+    const h = deniedHarness({ writesHeldBundle, guardedOutcome: { kind: 'failed', message: 'git push failed', commit: CHECKED } });
+    await dispatchAndWait(h);
+    const reason = String(lastBlocker(h)['reason']);
+    assert.match(reason, /bullpen-held\/POUR-7/);
+    assert.equal(reason.includes("Bullpen's own bundle"), writesHeldBundle, reason);
+  }
 });
 
 test('denied paths: the coordinator gets no GitHub credential and a prompt that never pushes', async () => {
@@ -4451,16 +4295,12 @@ test('denied paths: a failed kill-all before setup blocks the run before any coo
   assert.match(String(lastBlocker(h)['reason']), /could not stop every coordinator process/);
 });
 
-// ---- BULLPEN-62: denied_paths runs as a dedicated Unix user ------------------------------------------------
-
-/** The last owner each path was chowned to, and the mode it was created or chmodded with. */
 function ownership(h: Harness, path: string): { owner: CoordUser | undefined; mode: number | undefined } {
   const chown = h.fsCalls.filter((c) => c.op === 'chown' && c.path === path).at(-1);
   const modeCall = h.fsCalls.filter((c) => (c.op === 'chmod' || c.op === 'mkdir' || c.op === 'mkdirNew') && c.path === path).at(-1);
   return { owner: chown === undefined ? undefined : { uid: chown.uid ?? -1, gid: chown.gid ?? -1 }, mode: modeCall?.mode };
 }
 
-/** Private (0700) to `user` and not group/other writable: no other coordinator user can write it. */
 function assertPrivateTo(h: Harness, path: string, user: CoordUser, what: string): void {
   const { owner, mode } = ownership(h, path);
   assert.deepEqual(owner, user, `${what} owner`);
@@ -4480,7 +4320,6 @@ test('guarded run: spawns as the guarded uid/gid; its clone, run dir and memory 
   assert.equal(spawn?.cwd, join(guardedRepos, `overpour--${TICKET_ID}`, 'overpour'), 'its worktree is under guarded-repos');
   assert.equal(spawn?.env['BULLPEN_MEMORY_PROJECT'], join(h.dataDir, 'memory', 'guarded-projects', 'overpour'));
   assert.equal(spawn?.env['BULLPEN_MEMORY_SHARED'], join(h.dataDir, 'memory', 'guarded-shared'));
-  // Its clone is set up by the guarded user only, from the seed bundle in its run dir, with no credential.
   const clone = join(guardedRepos, 'overpour');
   assert.deepEqual(h.guardedGitCalls.slice(0, 5).map((c) => c.args.slice(0, 2)), [
     ['init', '--quiet'], ['config', 'remote.origin.url'], ['fetch', '--quiet'], ['worktree', 'prune'], ['worktree', 'add'],
@@ -4493,16 +4332,13 @@ test('guarded run: spawns as the guarded uid/gid; its clone, run dir and memory 
     assert.equal(call.env?.['GITHUB_TOKEN'], undefined, `token in guarded git ${call.args.join(' ')}`);
     assert.equal(call.env?.['GIT_CONFIG_COUNT'], undefined);
   }
-  // Token-bearing git ran only as Bullpen (the seed fetch), never as coord or the guarded user, and never touched the tool cache.
   assert.equal(h.seedInputs.length, 1);
   assert.equal(h.seedInputs[0]?.checkParentDir, join(h.dataDir, 'guarded-push'));
   assert.equal(h.seedInputs[0]?.authEnv['GITHUB_TOKEN'], SECRETS['github-token']);
   assert.equal(h.seedInputs[0]?.authEnv['GIT_CONFIG_VALUE_0'], '');
   assert.ok(!h.gitCalls.some((c) => c.cwd.includes('jonas-config') || c.args.some((arg) => arg.includes('jonas-config'))), 'no tool cache git');
   assert.ok(!h.gitCalls.some((c) => c.cwd.startsWith(join(h.dataDir, 'repos'))), 'no coord git in the normal repos dir');
-  // Nothing of the guarded run is owned by coord.
   assert.ok(!h.fsCalls.some((c) => c.op === 'chown' && c.uid === COORD_USER.uid), 'nothing chowned to coord');
-  // Its end runs as the guarded user: run dir and work dir removal, kill-all.
   assert.ok(removedAsCoord(h.guardedExecCalls, runDir), 'run dir emptied as the guarded user');
   assert.ok(removedAsCoord(h.guardedExecCalls, join(guardedRepos, `overpour--${TICKET_ID}`)), 'work dir removed as the guarded user');
   assert.ok(!removedAsCoord(h.execCalls, runDir), 'coord never touches the guarded run dir');
@@ -4570,7 +4406,6 @@ test('guarded run: refused without isolation too, and projects without denied_pa
 test('guarded run: a failed guarded kill-all before setup blocks the run before any git or coordinator runs', async () => {
   const h = deniedHarness();
   const guardedKill: CoordExec = async (args) => (asCommand(args) === KILL_COMMAND ? { code: 1, stdout: '', stderr: 'kill: boom' } : { code: 0, stdout: '', stderr: '' });
-  // Rebuild with a guarded exec whose kill-all fails while coord's succeeds.
   const sup = new Supervisor({ ...(h.sup as unknown as { deps: SupervisorDeps }).deps, guardedExec: guardedKill });
   const guard = await sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
   await sup.whenIdle(guard.runId ?? '');
@@ -4579,8 +4414,6 @@ test('guarded run: a failed guarded kill-all before setup blocks the run before 
   assert.equal(h.guardedGitCalls.length, 0);
   assert.match(String(lastBlocker(h)['reason']), /could not stop every guarded coordinator process/);
 });
-
-// ---- BULLPEN-73: self-check hooks -----------------------------------------------------------------------------
 
 async function dispatchRunning(h: Harness): Promise<string> {
   const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
@@ -4647,7 +4480,6 @@ test('BULLPEN-73: a self-check hold refuses every dispatch before anything is re
   const event = h.events().find((candidate) => candidate.kind === 'refused');
   assert.equal(event?.payload['reason'], 'healing_hold');
   assert.equal(event?.payload['detail'], hold);
-  // The figures in the reason change at every check: still one event per ticket and condition.
   hold = 'memory: container memory at 98% of 6144 MiB';
   await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, priority: 0, autonomous: false });
   assert.equal(h.events().filter((candidate) => candidate.kind === 'refused').length, 1);
@@ -4664,7 +4496,6 @@ test('BULLPEN-191: while a release waits, automatic starts are refused with the 
   assert.deepEqual([event?.payload['reason'], event?.payload['detail'], h.spawns.length], ['release_waiting', hold, 0]);
   await dispatchAndWait(h, false);
   assert.equal(h.spawns.length, 1, "Kevin's own start is not held");
-  // Review: a release that becomes ready while the dispatch awaits (Workbench, Keg) holds it too, before the run starts.
   const reads = [undefined, hold];
   const late = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, releaseHold: () => reads.shift() });
   assert.deepEqual(await late.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH, autonomous: true }), { ok: false, reason: 'release_waiting' });
@@ -4731,7 +4562,6 @@ test('BULLPEN-73: unpushed commits on the ticket branch are saved on a branch be
     gitResult: (args) => {
       if (args[0] === 'rev-list') return { code: 0, stdout: '2\n' };
       if (args[0] === 'rev-parse' && args[3] === `refs/heads/bullpen/${TICKET_ID}`) return { code: 0, stdout: 'c0ffee1234\n' };
-      // The first saved name is taken (an earlier save): it is never overwritten, the next suffix is used.
       if (args[0] === 'rev-parse' && args[3] === `refs/heads/bullpen-saved/${TICKET_ID}-abcdef0123456789-2`) return { code: 1, stdout: '' };
       return undefined;
     },
@@ -4964,7 +4794,6 @@ test('BULLPEN-73: a leftover work dir whose work can be saved now is saved and r
   assert.equal(h.runRow(runId)?.['status'], 'done');
 });
 
-// BULLPEN-71: the model trial (model.ts covers the choice table; these cover the run).
 const OPUS = 'claude-opus-5-6';
 const modelArg = (spawn: SpawnRecord | undefined): string | undefined => spawn?.args[(spawn?.args.indexOf('--model') ?? -2) + 1];
 const HAIKU_BLOCKED = { status: 'blocked', summary: 'stuck', evidence: {}, blocker_reason: 'tests fail and I cannot see why' };
@@ -5035,12 +4864,9 @@ test('BULLPEN-71: no Opus retry for a run that started on Opus, a protected proj
   }
 });
 
-// ---- BULLPEN-85: a finished doc on main, filed for Kevin's review by Bullpen ------------------------------
-
 const PROPOSAL = { path: 'docs/specs/idea.md', title: 'Idea to prototype' };
 const BLOCKED_RESULT = { status: 'blocked', summary: 'Design written', blocker_reason: 'Kevin must review the design', evidence: {} };
 
-// BULLPEN-263: a run that ends without a usable result gets Bullpen's own diagnostic, keyed by its run id.
 test('BULLPEN-263: crash, timeout, malformed and missing results record a diagnostic; a normal blocked result does not', async () => {
   const cases: [string, FakeOptions, string | undefined, boolean][] = [
     ['crash', { fixture: 'stream-error.jsonl', exit: 1 }, 'crash', false],
@@ -5054,7 +4880,6 @@ test('BULLPEN-263: crash, timeout, malformed and missing results record a diagno
     const runId = await dispatchAndWait(h);
     const diagnostics = h.events().filter((e) => e.kind === 'run_diagnostic');
     assert.equal(diagnostics.length, kind === undefined ? 0 : 1, name);
-    // Cleanup and claim handling are unchanged: the ticket is blocked, the row ends blocked, nothing errors.
     assert.equal(patches(h).at(-1)?.['status'], 'blocked', name);
     assert.equal(h.runRow(runId)?.['status'], 'blocked', name);
     assert.equal(h.events().some((e) => e.kind === 'error' && e.payload['stage'] === 'run_diagnostic'), false, name);
@@ -5075,7 +4900,6 @@ test('BULLPEN-85: a result naming a doc on main has Bullpen file it under its pr
     ['done', () => makeHarness({ fixture: 'stream-ok.jsonl', result: { ...DONE_RESULT, proposal: PROPOSAL } }), 'done', /filed docs\/specs\/idea\.md in Kevin's Workbench review queue \(document doc-1\)/],
     ['blocked, filing refused', () => makeHarness({ fixture: 'stream-ok.jsonl', result: { ...BLOCKED_RESULT, proposal: PROPOSAL }, proposalOutcome: new Error('docs/specs/idea.md is not a regular file on main') }), 'blocked', /could not file docs\/specs\/idea\.md for Kevin's review: .*not a regular file on main/],
     ['guarded push first', () => deniedHarness({ result: { ...COMMITTED_RESULT, proposal: PROPOSAL } }), 'done', /filed docs\/specs\/idea\.md/],
-    // BULLPEN-182: a picture that did not come along is named on the ticket, never dropped silently.
     ['done, one picture missing', () => makeHarness({ fixture: 'stream-ok.jsonl', result: { ...DONE_RESULT, proposal: PROPOSAL }, proposalOutcome: { kind: 'filed', docId: 'doc-1', commit: 'f'.repeat(40), blob: 'b'.repeat(40), pictures: 1, pictureProblems: ['`b.png` is missing.'] } }), 'done', /It shows 1 picture from the repo\.\\nPictures that could not be shown:\\n- `b\.png` is missing\./],
   ];
   for (const [name, harness, status, note] of cases) {

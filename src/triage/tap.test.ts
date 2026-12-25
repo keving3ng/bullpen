@@ -25,7 +25,6 @@ interface Calls {
 interface FakeOptions {
   status?: string;
   failUpdate?: boolean;
-  /** The ticket's current blocker; default: Tess's latest stored question for it (cause user_input). */
   blocker?: TicketBlocker | null;
 }
 
@@ -97,7 +96,6 @@ test('BULLPEN-198: each answer to the provenance question has its own effect, an
     const version = patch === undefined ? null : 10;
     const fingerprint = patch === undefined ? null : ticketFingerprint(ticketOf('POUR-4', String(patch.status), 10));
     assert.deepEqual(answer?.payload, { triageEventId: id, ticket: 'POUR-4', question: PROVENANCE_QUESTION, option, optionIndex, result, version, fingerprint }, option);
-    // Reviewer: "Not now" keeps the other buttons live (a second "Not now" writes nothing); any other answer closes the question.
     const again = async (index: number): Promise<boolean> => (await handleTriageTap({ db, redactor: new Redactor(), workbench: fakeWorkbench(calls, db) }, { eventId: id, optionIndex: index })) !== undefined;
     assert.deepEqual([await again(2), await again(0)], [false, result === 'not_now'], option);
   }
@@ -206,7 +204,6 @@ test('BULLPEN-198: "Start now" starts the ticket in code only when the heartbeat
     [[{ ...base, verdict: 'admissible' }], started, 'POUR-4 started (run r1).', [request]],
     [[{ ...base, verdict: 'capped' }], started, 'POUR-4 started (run r1).', [request]],
     [[{ ...base, verdict: 'admissible', start: { fingerprint: 'f', status: 'approved' } }], started, 'POUR-4 started (run r1).', [{ ...request, approvedFingerprint: 'f' }]],
-    // Reviewer: an edit after Kevin's tap voids his approval, so the heartbeat's check refuses it.
     [[{ ...base, verdict: 'refused', reason: EXTERNAL_UNAPPROVED_REASON }], started, `POUR-4 was not started now: ${EXTERNAL_UNAPPROVED_REASON}. ${queued}`, []],
     [[], started, `POUR-4 was not started now: overpour is busy or cannot start work right now. ${queued}`, []],
     [[{ ...base, verdict: 'admissible' }], { ok: false, reason: 'repo_busy' }, `POUR-4 was not started now: repo_busy. ${queued}`, [request]],

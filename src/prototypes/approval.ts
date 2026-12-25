@@ -1,8 +1,3 @@
-/**
- * Kevin's tap covers the first-version tickets only as Bullpen filed them from the approved brief: if one was edited
- * since (by Leon, a coordinator's output or anyone), or Keg's active record now carries another brief (its full hash
- * differs from the one the ticket was filed from), it no longer starts by itself.
- */
 import type { DatabaseSync } from 'node:sqlite';
 import type { WorkbenchTicket } from '../clients/workbench.js';
 import { findPrototype, findPrototypeTicket } from '../store/prototypes.js';

@@ -14,7 +14,6 @@ import type { EscalationDeps, RunDiagnostic } from './run-diagnostic.js';
 const REPORTED = { runKey: 'run-9', taskId: 'BENCH-1', turns: 4, toolCalls: 7, outcome: 'succeeded', durationSeconds: 12.5, startedAt: 1797000000 };
 const STARTED_MS = REPORTED.startedAt * 1000;
 
-/** Workbench as its run_metrics.py keeps runs: one row per agent and run key, the first post wins, a second is a 409. */
 function workbenchRuns(answers: Array<Error | undefined> = []): { held: Map<string, AgentRunReport>; posts: AgentRunReport[]; reporter: RunReportsDeps['reporter'] } {
   const held = new Map<string, AgentRunReport>();
   const posts: AgentRunReport[] = [];
@@ -27,7 +26,6 @@ function workbenchRuns(answers: Array<Error | undefined> = []): { held: Map<stri
     const answer = answers.shift();
     if (answer instanceof WorkbenchError) return new Response('{"error":"refused"}', { status: answer.status });
     if (!known) held.set(key, report);
-    // Any other error is an answer lost on the way back: Workbench recorded the run, Bullpen never heard.
     if (answer !== undefined) throw answer;
     return new Response('{}', { status: known ? 409 : 201 });
   };
@@ -53,7 +51,6 @@ test('BULLPEN-222: a report whose answer was lost is replayed after a restart wi
   await before.flush();
   assert.equal(errors.length > 0, true, 'the lost answer is told');
   const after = reportsOn(db, workbench.reporter, errors);
-  // Nothing after the close moves a frozen report.
   after.checkpoint('run-9', { turns: 99, toolCalls: 99, atMs: STARTED_MS + 9_000_000 });
   after.close('run-9', 'failed');
   await after.flush();

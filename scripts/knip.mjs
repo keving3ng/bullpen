@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-// BULLPEN-108: runs knip (knip.json) and, when it finds dead code, says what to do about it.
-// KNIP_DISABLE_RAW_TRANSFER: knip's parser otherwise reserves 6 GiB of virtual memory up front, which a
-// memory-limited container (the Docker build, a coordinator under the resource guard) refuses.
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';

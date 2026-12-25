@@ -53,7 +53,6 @@ function setup(deliver: 'end' | 'each' = 'end') {
 
 test('BULLPEN-183: a 3-question series edits one message through the questions (Back undoes, a double tap does nothing) and ends as a summary', async () => {
   const t = setup();
-  // Two taps on one step at once (a double tap): only the first counts.
   await Promise.all([t.tap(7, 0, 0), t.tap(7, 0, 1)]);
   assert.deepEqual(t.shown.get(7), {
     text: 'Running dashboard · 2 of 3\n✓ Who uses it? Just me\nWhere do runs come from?',
@@ -77,7 +76,6 @@ test('BULLPEN-183: Leon gets every answer in one fenced message, or one per answ
 
   const each = setup('each');
   for (const [step, choice] of [[0, 0], [1, 'back'], [0, 1], [1, 1], [2, 0]] as const) await each.tap(7, step, choice);
-  // BULLPEN-183 review: a Back tells Leon the answer is withdrawn, so the next answer to it is not a silent second one.
   assert.deepEqual(each.delivered.map((message) => message.text.split(' ').slice(0, 5).join(' ')), [
     'Kevin tapped his answer to', 'Kevin tapped Back in your', 'Kevin tapped his answer to', 'Kevin tapped his answer to', 'Kevin tapped his answers to',
   ]);

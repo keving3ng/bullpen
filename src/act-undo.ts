@@ -5,13 +5,6 @@ import { appendEvent } from './store/events.js';
 import { activeHold } from './store/holds.js';
 import type { Redactor } from './store/redact.js';
 
-/**
- * BULLPEN-127: the Undo of a step Leon took on his own recommendation (act_and_tell). Each step is an event naming what
- * was done; the Undo button carries only that event's id, so a tap is resolved from Bullpen's own record, never from text
- * Telegram sends back. An Undo works for 24 hours, once, and only reverses what that step changed: a hold Kevin set
- * later with /hold is his and is left alone.
- */
-
 export const ACT_STAGE = 'act_and_tell';
 const UNDONE_STAGE = 'act_and_tell_undone';
 export const UNDO_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -58,7 +51,6 @@ function reverse(db: DatabaseSync, redactor: Redactor, act: ActRecord, now: Date
   return `${act.target} is released: it can be dispatched again.`;
 }
 
-/** The reply to an Undo tap (already past the owner gate), or undefined when `data` is not an Undo button. */
 export function handleUndoTap(db: DatabaseSync, redactor: Redactor, data: string, now: Date): string | undefined {
   const match = UNDO_PATTERN.exec(data);
   if (match === null) return undefined;

@@ -3,14 +3,10 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
-/** dist/messaging -> the repo's src (tests run from dist). */
 const SRC_DIR = new URL('../../src/', import.meta.url).pathname;
-/** Only these may touch the Telegram client: its own module, and app.ts (which wires it to the notifier). */
 const ALLOWED_FILES = ['telegram.ts', 'app.ts'];
 const APP_FILE = 'app.ts';
-/** A call on anything named telegram: `telegram.send(`, `late.telegram.send(`, `deps.telegram?.send(`. */
 const TELEGRAM_SEND_CALL = /\btelegram\w*\??\.send\s*\(/i;
-/** Building or typing the Telegram client elsewhere would give it a path around the notifier. */
 const TELEGRAM_CLIENT_USE = /\bcreateTelegram\b|import\s+(?:type\s+)?\{[^}]*\bTelegram\b[^}]*\}\s+from\s+'[^']*telegram\.js'/;
 
 function sourceFiles(dir: string): string[] {

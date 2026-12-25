@@ -1,12 +1,7 @@
-/**
- * BULLPEN-88: turns Kevin's voice message into the same owner message a typed one makes, marked `voice`. The audio
- * is only ever held in memory. Neither the audio nor the transcript is logged here.
- */
 import { isRecord } from './errors.js';
 import type { Notice, NotifyResult } from './messaging/notifier.js';
 import type { OwnerMessage, OwnerVoice } from './telegram.js';
 
-/** The speech-to-text service's own limit. */
 export const MAX_VOICE_BYTES = 5 * 1024 * 1024;
 const TRANSCRIBE_TIMEOUT_MS = 400_000;
 export const VOICE_FAILED_REPLY = "I couldn't turn that voice message into text. Please type it.";
@@ -14,7 +9,6 @@ export const VOICE_EMPTY_REPLY = "I didn't hear any words in that one. Try again
 
 export interface VoiceDeps {
   download: (fileId: string, maxBytes: number) => Promise<Uint8Array>;
-  /** Base URL of the speech-to-text service. */
   sttUrl: string;
   fetch: typeof fetch;
   notify: (notice: Notice) => Promise<NotifyResult>;
@@ -30,7 +24,6 @@ async function transcribe(deps: VoiceDeps, audio: Uint8Array): Promise<string> {
     signal: AbortSignal.timeout(TRANSCRIBE_TIMEOUT_MS),
   });
   if (!response.ok) throw new Error(`speech-to-text answered HTTP ${response.status}`);
-  // Never the parse error itself: its message quotes the start of the body, which can be the transcript.
   const body: unknown = await response.json().catch(() => {
     throw new Error('speech-to-text answered something that is not JSON');
   });

@@ -48,12 +48,9 @@ test('createGitRunner disables hooks with -c core.hooksPath=/dev/null', async ()
   assert.equal(result.stdout.trim(), '/dev/null');
 });
 
-// ---- BULLPEN-62: token-bearing git ignores repo-planted credential helpers, hooks and fsmonitor -------------
-
 const PLANT_TOKEN = 'planted-test-token-value-42';
 const IDENTITY_ENV = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' };
 
-/** A repository a coordinator could have written: every planted command appends its name to `marker`. */
 function plantedRepo(): { repo: string; remote: string; marker: string } {
   const root = mkdtempSync(join(tmpdir(), 'bullpen-planted-'));
   const marker = join(root, 'marker');

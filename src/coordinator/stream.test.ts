@@ -113,7 +113,6 @@ test('without commands, no test or deploy events are emitted', () => {
 test('a result line carries a finite, non-negative total_cost_usd as costUsd; anything else is missing', () => {
   const priced = parseStreamLine(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok', total_cost_usd: 2.5 }));
   assert.deepEqual(priced.result, { isError: false, message: 'ok', costUsd: 2.5, numTurns: undefined });
-  // JSON has no Infinity/NaN literal: an overflowing number (1e999) parses to Infinity.
   const cases: Array<[string, number | undefined]> = [['', undefined], [',"total_cost_usd":"9"', undefined], [',"total_cost_usd":-1', undefined],
     [',"total_cost_usd":-0.01', undefined], [',"total_cost_usd":1e999', undefined], [',"total_cost_usd":0', 0]];
   for (const [cost, expected] of cases) {
@@ -135,7 +134,6 @@ test('BULLPEN-219: a result line carries its session and the process token total
     'claude-haiku-5-5': { inputTokens: 40, outputTokens: 100, cacheReadInputTokens: 0, cacheCreationInputTokens: 500 },
   };
   assert.equal(parseStreamLine(line({ modelUsage })).sessionId, 'sess-9');
-  // A Haiku helper's tokens count too: the top-level usage covers only the main loop. Each model's share is kept.
   assert.deepEqual(parseStreamLine(line({ modelUsage })).result?.tokens, {
     models: ['claude-opus-5-6', 'claude-haiku-5-5'], inputTokens: 45, outputTokens: 1000, cacheReadTokens: 70000, cacheWriteTokens: 3500,
     byModel: {

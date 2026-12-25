@@ -1,7 +1,3 @@
-/**
- * The three tickets of a prototype's first version: fixed text filled with the brief Kevin approved. Kevin's tap
- * covers exactly this text, so a first-version ticket starts only while it still reads like this.
- */
 import type { PrototypeBrief } from './brief.js';
 import type { PrototypeStep } from '../store/prototypes.js';
 

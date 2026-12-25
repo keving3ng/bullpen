@@ -11,7 +11,7 @@ function plantSymlinkToFile(): { dir: string; link: string; target: string } {
   const dir = mkdtempSync(join(tmpdir(), 'bullpen-fsops-'));
   const target = join(dir, 'target');
   writeFileSync(target, 'secret', { mode: 0o644 });
-  chmodSync(target, 0o644); // BULLPEN-110: the create mode is masked by the umask; the asserts compare exact modes.
+  chmodSync(target, 0o644);
   const link = join(dir, 'link');
   symlinkSync(target, link);
   return { dir, link, target };

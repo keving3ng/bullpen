@@ -21,13 +21,6 @@ import { consumeQuery, isolatedOptions } from '../sdk-query.js';
 import { SONNET_MEDIUM } from '../models.js';
 import type { ModelSetting } from '../models.js';
 
-/**
- * Leon's blog drafts (Task B15). A separate SDK query, never Leon's conversation, reads Bullpen's own
- * records through read-only tools and submits one draft. Code checks it (checkDraft), stores it, files a
- * Workbench proposal document and asks Kevin. No tool here can approve or publish: only Kevin's exact
- * `/publish <id>` approves, and publishing is code (publish.ts).
- */
-
 export const BLOG_MODEL: ModelSetting = SONNET_MEDIUM;
 export const BLOG_MAX_TURNS = 30;
 export const BLOG_TIMEOUT_MS = 15 * 60_000;
@@ -35,12 +28,10 @@ export const BLOG_MCP_SERVER = 'bullpen-blog';
 export const BLOG_TOOL_NAMES = [
   'blog_sources', 'audit_events', 'audit_runs', 'audit_transcript', 'audit_memory_list', 'audit_memory_read', 'submit_draft',
 ] as const;
-/** Bullpen's own Workbench project: where the review document goes. */
 export const BLOG_WORKBENCH_PROJECT = 'bullpen';
 export const BLOG_DRAFT_JOB = 'blog-draft';
 export const MAX_TITLE_CHARS = 100;
 export const MAX_MARKDOWN_CHARS = 20_000;
-/** Pacer priority: an ordinary (P2) autonomous job, so it obeys every limit. */
 const BLOG_PRIORITY = 2;
 const BLOG_ACTOR = 'blog';
 const RECENT_POST_LIMIT = 50;
@@ -75,11 +66,9 @@ export interface BlogDraftDeps {
   memory?: MemoryReader;
   privateTerms: readonly string[];
   now: () => Date;
-  /** Builds the in-process MCP server from the blog tools; tests capture the tools here. */
   buildServer?: (tools: SdkMcpToolDefinition[]) => McpSdkServerConfigWithInstance;
 }
 
-/** One draft query's mutable state: whether its tools still answer, and what was submitted. */
 interface BlogSession {
   open: boolean;
   draft: PublicPost | undefined;
@@ -94,7 +83,6 @@ export const SUBMIT_DRAFT_SHAPE = {
 };
 const SUBMIT_DRAFT_SCHEMA = z.object(SUBMIT_DRAFT_SHAPE);
 
-/** Refuses calls after the query ended, redacts output and turns throws into tool errors. */
 function guarded(deps: BlogDraftDeps, session: BlogSession, body: (args: unknown) => string): SdkMcpToolDefinition['handler'] {
   return async (args: unknown): Promise<CallToolResult> => {
     if (!session.open) return { content: [{ type: 'text', text: STALE_TOOL_CALL_ERROR }], isError: true };
@@ -106,7 +94,6 @@ function guarded(deps: BlogDraftDeps, session: BlogSession, body: (args: unknown
   };
 }
 
-/** Recent posts (to avoid repeats and taken slugs) and recently finished runs, fenced. */
 function readSources(deps: BlogDraftDeps): string {
   const since = new Date(deps.now().getTime() - SOURCES_LOOKBACK_MS).toISOString();
   const runs = deps.db
@@ -124,7 +111,6 @@ function submitDraft(deps: BlogDraftDeps, session: BlogSession, args: unknown): 
   return 'draft received; Kevin will review it. Stop now.';
 }
 
-/** Exactly the blog tools: blog_sources, the audit's five fenced reads and submit_draft. None writes a post's status. */
 export function buildBlogTools(deps: BlogDraftDeps, session: BlogSession): SdkMcpToolDefinition[] {
   return [
     {
@@ -143,7 +129,6 @@ export function buildBlogTools(deps: BlogDraftDeps, session: BlogSession): SdkMc
   ];
 }
 
-/** A fresh, unsaved session: no resume, no persisted transcript, no built-in tools, no settings files. */
 function blogOptions(deps: BlogDraftDeps, tools: SdkMcpToolDefinition[], abort: AbortController): Options {
   return isolatedOptions({
     abort, systemPrompt: BLOG_SYSTEM_PROMPT, model: BLOG_MODEL, maxTurns: BLOG_MAX_TURNS, serverName: BLOG_MCP_SERVER,
@@ -151,7 +136,6 @@ function blogOptions(deps: BlogDraftDeps, tools: SdkMcpToolDefinition[], abort: 
   });
 }
 
-/** Category names only: the agent can read the event log, so no matched text, title or slug is logged. */
 function rejectDraft(deps: BlogDraftDeps, reasons: string[]): undefined {
   appendEvent(deps.db, deps.redactor, { actor: BLOG_ACTOR, kind: 'blog_rejected', payload: { reasons } });
   return undefined;
@@ -173,7 +157,6 @@ function reviewDocument(id: number, draft: PublicPost): { title: string; content
   };
 }
 
-/** Files the review document and records its id on the draft; a draft without one can never be approved. */
 async function fileReviewDocument(deps: BlogDraftDeps, id: number, draft: PublicPost): Promise<string> {
   const document = reviewDocument(id, draft);
   const doc = await deps.workbench.createDocument({
@@ -191,7 +174,6 @@ export function approvalRequestText(id: number, title: string, docId: string): s
   return `Blog draft #${id} "${title}" is ready: ${docId}. Reply /publish ${id} to publish it on kgeng.dev.`;
 }
 
-/** Checks, stores, files and announces a submitted draft. Undefined (and nothing stored) when it is rejected. */
 async function storeDraft(deps: BlogDraftDeps, draft: PublicPost): Promise<number | undefined> {
   const check = checkDraft(publicText(draft), deps.redactor, deps.privateTerms);
   if (!check.ok) return rejectDraft(deps, check.reasons);
@@ -203,11 +185,6 @@ async function storeDraft(deps: BlogDraftDeps, draft: PublicPost): Promise<numbe
   return id;
 }
 
-/**
- * Runs the draft query (15 min limit) and stores its one draft if it passes checkDraft. Returns the new
- * post id, or undefined when nothing was submitted or the draft was rejected. Throws when the query failed
- * before submitting, or when Workbench refuses the document (the draft then stays unapprovable).
- */
 export async function runBlogDraft(deps: BlogDraftDeps): Promise<number | undefined> {
   const session: BlogSession = { open: true, draft: undefined };
   const tools = buildBlogTools(deps, session);
@@ -230,13 +207,10 @@ export interface BlogRunnerDeps {
   db: DatabaseSync;
   redactor: Redactor;
   pacer: Pick<Pacer, 'admit'>;
-  /** Coordinators running now, for the pacer's concurrency check. */
   activeRuns: () => number;
-  /** One draft (runBlogDraft with its deps bound). */
   draft: () => Promise<number | undefined>;
 }
 
-/** Runner for the `blog` kind (`blog-draft`, opt-in via BULLPEN_BLOG_SCHEDULE). The pacer gates every run. */
 export function createBlogRunner(deps: BlogRunnerDeps): JobRunner {
   return async (_job, fireAt) => {
     const decision = await deps.pacer.admit({ priority: BLOG_PRIORITY, activeRuns: deps.activeRuns() });

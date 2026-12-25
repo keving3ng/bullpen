@@ -178,7 +178,6 @@ test('release posts reason with claim token', async () => {
 test('BULLPEN-214: a read or a claim that times out is retried within the budget; a claim Workbench shows taken, a comment or a refused answer is tried once', async () => {
   type Call = (client: ReturnType<typeof createWorkbenchClient>) => Promise<unknown>;
   const claim: Call = (c) => c.claim('T-1', 1800);
-  // [case, timeouts before an answer, answer status, call, tries made, succeeds, claim_active in the check before a claim retry]
   const cases: Array<[string, number, number, Call, number, boolean, boolean]> = [
     ['a claim recovers after a timeout while Workbench shows the ticket Ready and unclaimed', 1, 200, claim, 2, true, false], ['a claim gives up after three tries', 99, 200, claim, 3, false, false],
     ['listing recovers after one', 1, 200, (c) => c.listTasks('pour', 'active'), 2, true, false], ['read gives up after three tries', 99, 200, (c) => c.getTicket('T-1'), 3, false, false],
@@ -198,7 +197,7 @@ test('BULLPEN-214: a read or a claim that times out is retried within the budget
   }
 });
 
-test('createDocument posts a proposal and returns id, version and revision; submitDocument submits that version', async () => {
+test('createDocument posts a proposal and returns id, version and revision; submitDocument submits that version (BULLPEN-163, BENCH-145)', async () => {
   const fake = makeFake(201, { id: 'DOC-9', version: 1, revision: 2, title: 'x' });
   const client = createWorkbenchClient({ baseUrl: 'http://wb.test/', agent: 'bullpen-audit', fetch: fake.fetch });
   const doc = await client.createDocument({ projectId: 'bullpen', kind: 'proposal', title: 'Audit', content: '# Audit' });
@@ -206,7 +205,6 @@ test('createDocument posts a proposal and returns id, version and revision; subm
   await client.submitDocument('DOC-9', 1, 2);
   assert.deepEqual(fake.calls.map((call) => [call.method, call.url, call.body]), [
     ['POST', 'http://wb.test/api/documents', { project_id: 'bullpen', kind: 'proposal', title: 'Audit', content: '# Audit' }],
-    // BULLPEN-163: a document submission names its review reason (BENCH-145).
     ['POST', 'http://wb.test/api/documents/DOC-9/reviews', { action: 'submit', version: 1, revision: 2, review_reason: 'proposal_review' }],
   ]);
   assert.equal(fake.calls[0]?.headers['X-Agent'], 'bullpen-audit');
@@ -334,7 +332,6 @@ test('getTicket upper-cases blocked_by; missing reads as none; BULLPEN-156: read
 
 const WB_TOKEN = 'wb-bearer-token-value';
 
-/** Calls every client method once against a fake that answers each with a payload the method accepts. */
 async function callEveryMethod(client: ReturnType<typeof createWorkbenchClient>): Promise<void> {
   await client.listReady('pour');
   await client.listProjects();
@@ -465,7 +462,6 @@ test('BULLPEN-219: a usage row posts its key, ticket, raw tokens, source and est
     idempotency_key: 's-1:BULLPEN-7', session_id: 's-1', task_id: null, source: 'leon_chat', machine: 'jonas', model: 'claude-opus-5-6',
     input_tokens: 1, output_tokens: 2, cache_read_input_tokens: 3, cache_creation_input_tokens: 4, estimated_cost_usd: 0.5, quality_flags: null, recorded_at: '2026-12-18T09:00:00.000Z',
   };
-  // BENCH-237 contract: an unmeasured count is null, never 0, and the flags say why; no flags is null, so a later post can add them.
   const stopped = { ...row, model: null, inputTokens: 9, outputTokens: null, cacheReadTokens: null, cacheWriteTokens: null, estimatedCostUsd: null, flags: ['interrupted' as const, 'output_placeholder' as const] };
   const stoppedWire = { ...wire, model: null, input_tokens: 9, output_tokens: null, cache_read_input_tokens: null, cache_creation_input_tokens: null, estimated_cost_usd: null, quality_flags: ['interrupted', 'output_placeholder'] };
   for (const [posted, body] of [[row, wire], [stopped, stoppedWire]] as const) {
@@ -474,7 +470,6 @@ test('BULLPEN-219: a usage row posts its key, ticket, raw tokens, source and est
     assert.deepEqual(fake.calls.map((call) => [call.method, call.url]), [['POST', 'https://wb.test/api/usage-rows']]);
     assert.deepEqual(fake.calls[0]?.body, body, posted.key);
   }
-  // 200 is a filled earlier row, 409 a key Workbench already holds whole.
   for (const [status, answer] of [[200, 'taken'], [409, 'taken'], [422, 'refused']] as const) {
     assert.equal(await createWorkbenchUsageRowPoster({ baseUrl: 'https://wb.test', agent: 'bullpen', fetch: makeFake(status, { error: 'no' }).fetch }).post(row), answer, String(status));
   }

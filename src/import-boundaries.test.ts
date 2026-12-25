@@ -1,5 +1,3 @@
-// BULLPEN-106: import-boundary check, run by `npm test`. Kevin approved these allowlists in chat ("106 yes").
-// Extending any list below needs Kevin: these modules hold secrets, approvals and dispatch authority.
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { posix } from 'node:path';
@@ -8,7 +6,6 @@ import { test } from 'node:test';
 import ts from 'typescript';
 
 interface SourceFile {
-  /** Path from the repo root with forward slashes, e.g. `src/app.ts`. */
   path: string;
   text: string;
 }
@@ -16,7 +13,6 @@ interface SourceFile {
 interface ProtectedModule {
   path: string;
   api: string;
-  /** Production files (no tests) allowed to import the module. Frozen from origin/main on 2026-12-09. */
   importers: readonly string[];
 }
 
@@ -53,7 +49,6 @@ const PROTECTED_MODULES: readonly ProtectedModule[] = [
   },
 ];
 
-/** src/prototypes/* may take only these names from approval and dispatch modules; any other guarded module: none. */
 const PROTOTYPE_DIR = 'src/prototypes/';
 const PROTOTYPE_ALLOWED_NAMES: Readonly<Record<string, readonly string[]>> = {
   'src/dispatch-authority.ts': ['UNSTARTED_RUN_OUTCOMES', 'isProtectedProject'],
@@ -61,7 +56,6 @@ const PROTOTYPE_ALLOWED_NAMES: Readonly<Record<string, readonly string[]>> = {
 };
 const PROTOTYPE_GUARDED_MODULES: readonly string[] = ['src/dispatch-authority.ts', 'src/creator-auth.ts', 'src/ticket-starts.ts', 'src/job-approval.ts', 'src/triage/approval.ts'];
 
-/** Production files that may call fetch directly, besides src/clients/. */
 const CLIENTS_DIR = 'src/clients/';
 const RAW_FETCH_FILES: readonly string[] = ['src/blog/publish-check.ts', 'src/blog/publish.ts', 'src/office/snapshot-push.ts', 'src/secrets.ts', 'src/telegram.ts', 'src/voice.ts'];
 

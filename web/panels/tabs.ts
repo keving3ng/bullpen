@@ -2,22 +2,18 @@ import { getJson } from '../api-client.js';
 import { el, replaceContent } from '../escape.js';
 import { emptyNote } from './table.js';
 
-/** The open tab is re-read from its API this often (the server caches /api/runs for 5 s). */
 export const TAB_REFRESH_MS = 15_000;
 
 export interface TabSpec {
   id: string;
   label: string;
-  /** The read-API path the tab shows. */
   path: string;
   render(data: unknown): HTMLElement;
 }
 
-/** The bottom tab bar: one tab open at a time, loaded from its API on open and refreshed while open. */
 export class TabView {
   private activeId: string;
   private readonly buttons = new Map<string, HTMLButtonElement>();
-  /** Bumped on each load, so a slow response for a tab no longer open is dropped. */
   private loadSeq = 0;
 
   constructor(
@@ -44,7 +40,6 @@ export class TabView {
     void this.refresh();
   }
 
-  /** Re-reads the open tab; used by the timer and after live events. */
   async refresh(): Promise<void> {
     const tab = this.tabs.find((candidate) => candidate.id === this.activeId);
     if (tab === undefined) return;

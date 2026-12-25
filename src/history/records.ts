@@ -1,16 +1,13 @@
 import { epochSecondsField } from '../clients/workbench.js';
 import { isRecord } from '../errors.js';
 
-/** BULLPEN-96: the parts of Workbench's done tasks and event log the history reads. No text is kept but `title`. */
 export interface DoneTask {
   id: string;
   projectId: string;
-  /** Read only to leave read-only audits out; never copied into the feed. */
   title: string;
   labels: string[];
   workType: string;
   parentId: string | undefined;
-  /** Epoch seconds; undefined when missing. */
   createdAt: number | undefined;
   completedAt: number | undefined;
 }
@@ -20,9 +17,7 @@ export interface TaskEvent {
   taskId: string;
   kind: string;
   actor: string;
-  /** Epoch seconds. */
   at: number;
-  /** The event body when it is a JSON object, else empty. */
   data: Record<string, unknown>;
 }
 
@@ -50,7 +45,6 @@ function bodyData(body: unknown): Record<string, unknown> {
     const parsed: unknown = JSON.parse(text(body));
     return isRecord(parsed) ? parsed : {};
   } catch {
-    // Claim and release bodies are plain text.
     return {};
   }
 }

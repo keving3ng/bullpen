@@ -3,22 +3,12 @@ import type { RunCoverage } from './coverage.js';
 import { readFinding } from './findings-lifecycle.js';
 import type { AuditWindow, FindingState, LifecyclePlan } from './findings-lifecycle.js';
 
-/**
- * BULLPEN-264: the weekly roll-up's outcome review. Built in code from what the daily and weekly audits already
- * recorded (no extra model call, no second schedule): what changed since the last weekly review, whether earlier
- * verified fixes still hold, which recurring findings cost the most run time, and at most three recommendations, each
- * tied to an existing finding and its linked tasks. It only writes text into the report: no ticket, directive or job
- * is created, so nothing new is authorised.
- */
-
-/** One Boardroom number, when Bullpen has a source for them. */
 export interface BoardroomMetric {
   name: string;
   value: number;
   previous?: number;
 }
 
-/** ok: the metrics read; missing: no source or none returned; failed: the read threw (logged by the caller). */
 export type MetricsRead = { kind: 'ok'; metrics: BoardroomMetric[] } | { kind: 'missing' } | { kind: 'failed' };
 
 export const MAX_RECOMMENDATIONS = 3;
@@ -29,7 +19,6 @@ const MAX_METRICS = 5;
 const MAX_RECOMMENDATION_CHARS = 300;
 const MINUTE_MS = 60_000;
 const DAY_MS = 24 * 60 * MINUTE_MS;
-/** A last weekly review older than this (a week plus a day of retries) means a week was missed. */
 const STALE_BASELINE_MS = 8 * DAY_MS;
 
 type ChangeLabel = 'came back after a fix' | 'fixed' | 'new' | 'recurred' | 'state changed' | 'unchanged';
@@ -39,7 +28,6 @@ interface FindingWeek {
   title: string;
   state: FindingState;
   label: ChangeLabel;
-  /** Distinct events and runs dated since the last weekly review. */
   occurrences: number;
   runs: number;
   minutes: number;
@@ -72,7 +60,6 @@ function text(value: unknown): string | undefined {
   return value === null || value === undefined ? undefined : String(value);
 }
 
-/** The last weekly audit that finished (`ok`) before now; pre-BULLPEN-130 records have no cadence and were weekly. */
 function lastWeeklyReview(db: DatabaseSync, before: string): string | undefined {
   const row = db.prepare(
     "SELECT json_extract(payload, '$.at') AS at FROM events WHERE kind = 'audit' AND json_extract(payload, '$.status') = 'ok' "
@@ -110,7 +97,6 @@ function occurrencesSince(db: DatabaseSync, plan: LifecyclePlan, id: string, fro
   return [...seen.values()];
 }
 
-/** Run time and cost of the runs among the occurrences: the time this finding lost this week. */
 function runCost(db: DatabaseSync, occurrences: readonly Occurrence[]): { runs: number; minutes: number; costUsd: number } {
   let runs = 0;
   let minutes = 0;
@@ -209,7 +195,6 @@ function firstRecord(db: DatabaseSync): string | undefined {
   return row === undefined ? undefined : text(row['at']);
 }
 
-/** Why this week's review may be missing something: each reason is named, so a quiet week is never read as clean. */
 function incompleteReasons(db: DatabaseSync, window: AuditWindow, since: string | undefined, coverage: RunCoverage): string[] {
   const reasons: string[] = [];
   if (since === undefined) reasons.push('No earlier weekly review: changes are counted from the start of this window.');
@@ -254,7 +239,6 @@ export function buildWeeklyReview(db: DatabaseSync, input: ReviewInput): WeeklyR
   };
 }
 
-/** False when nothing happened since the last weekly review: then the weekly roll-up files no report (BULLPEN-264). */
 export function reviewHasChanges(review: WeeklyReview): boolean {
   return review.changes.length > 0;
 }
@@ -297,7 +281,6 @@ function bounded<T>(items: readonly T[], max: number, line: (item: T, index: num
   return [...items.slice(0, max).map(line), ...more];
 }
 
-/** The `## Week in review` section: bounded lists, and at most three recommendations, none of them acted on. */
 export function renderWeeklyReview(review: WeeklyReview): string {
   const since = review.since === undefined ? `the start of this window (${review.from})` : `the last weekly review (${review.since})`;
   const incomplete = review.incomplete.length === 0 ? ['Complete week: every scheduled audit ran and this audit read every run.']

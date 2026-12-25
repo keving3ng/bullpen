@@ -2,7 +2,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { layoutForPhone, PHONE_BUBBLE_LIMIT, PHONE_LINE_LIMIT, phoneBubbles, phoneFormatProblems } from './phone-format.js';
 
-/** Leon's 2026-12-03T00:01Z heartbeat reply: the kind of message that was hard to read on a phone. */
 const HEAVY_REPLY = [
   'No dispatch this time: vivisualizer deploys fail on a host permission problem that Kevin has to fix, so any new run would hit the same error.',
   '',

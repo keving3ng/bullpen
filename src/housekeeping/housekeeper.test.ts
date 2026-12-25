@@ -17,9 +17,7 @@ const JOB = 'housekeeping-crumbs';
 
 interface Harness {
   housekeeper: Housekeeper;
-  /** What the fake task finds. */
   items: CleanupItem[];
-  /** Keys the fake task's rule keeps, and keys whose removal fails. */
   kept: Set<string>;
   failing: Set<string>;
   removed: string[];

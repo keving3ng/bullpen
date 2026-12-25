@@ -13,7 +13,6 @@ function isTask(value: unknown): value is HousekeepingTask {
     && typeof value['title'] === 'string' && typeof value['schedule'] === 'string' && typeof value['plan'] === 'function';
 }
 
-/** Every task module in `dir` (each exports `task`), by file name. Throws on a module that is not a valid task or a name used twice. */
 export async function loadTasks(dir: string = TASKS_DIR): Promise<HousekeepingTask[]> {
   const files = readdirSync(dir).filter((file) => /\.m?js$/.test(file) && !file.includes('.test.')).sort();
   const tasks: HousekeepingTask[] = [];

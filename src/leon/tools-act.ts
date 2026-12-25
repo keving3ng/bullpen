@@ -10,12 +10,6 @@ import { refuseOutsideKevinTurn, refuseVoice } from './tools-holds.js';
 import { defineTool, LEON_ACTOR, requireManagedTicket } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
 
-/**
- * act_and_tell (BULLPEN-127, only with BULLPEN_ACT_THEN_TELL=on): Leon does a reversible step he recommends and tells
- * Kevin in one line with an Undo button (src/act-undo.ts). Only a hold is here: muting push alerts suppresses security detection, so it stays Kevin's own /mute-pushes command. act_and_tell never does more than hold_ticket: it applies the same Kevin-turn and voice gates, read from the turn origin. Anything that
- * touches the security core, or that Kevin set himself, is refused so Leon asks as before.
- */
-
 const MAX_REASON_LENGTH = 300;
 
 export const ACT_AND_TELL_SHAPE = {
@@ -34,14 +28,12 @@ function refuse(deps: LeonToolDeps, action: ActAction, target: string, reason: s
 
 async function holdStep(deps: LeonToolDeps, input: ActInput): Promise<{ target: string; line: string } | string> {
   if (input.ticket === undefined) return 'hold needs a ticket';
-  // The same gates as hold_ticket, decided from the turn origin and never from tool input.
   const gate = refuseOutsideKevinTurn(deps, 'hold_ticket', input.ticket) ?? refuseVoice(deps, 'hold_ticket', input.ticket);
   if (gate !== undefined) return gate;
   const ticket = await requireManagedTicket(deps, input.ticket);
   const held = ticket.labels.map((label) => label.toLowerCase()).find((label) => ASK_FIRST_LABELS.includes(label));
   if (held !== undefined) return refuse(deps, 'hold', ticket.id, `${ticket.id} carries the label ${held}, which stays with Kevin`);
   const now = (deps.now ?? (() => new Date()))();
-  // Replacing a hold could shorten or take over one Kevin or Leon already set.
   if (activeHold(deps.db, ticket.id, now) !== undefined) return refuse(deps, 'hold', ticket.id, `${ticket.id} is already on hold`);
   const until = input.until === undefined ? undefined : resolveHoldUntil(input.until, now, deps.tz);
   const placed = placeHold(deps.db, deps.redactor, { ticket: ticket.id, reason: input.reason, actor: LEON_ACTOR, until, now });

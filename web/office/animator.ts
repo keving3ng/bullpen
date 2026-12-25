@@ -1,14 +1,8 @@
-/**
- * Plays the reducer's motions on the figures, locally in the browser: walking between spots, then a pose per
- * motion (spec §5.9). Each figure keeps a little state here (where it is, Leon's trip to a pod); the office
- * state itself stays pure. With reduced motion, figures jump to their spot and hold a still pose.
- */
 import type { FigureRig } from './figures.js';
 import { SLEEP_MARK_BASE_Y } from './figures.js';
 import type { FloorPoint } from './layout.js';
 import type { Motion } from './state.js';
 
-/** Where a figure can go. `pod` is Leon's walk-to-pod destination, when he has one. */
 export interface Places {
   home: FloorPoint;
   pod: FloorPoint | undefined;
@@ -18,9 +12,7 @@ export interface Places {
 
 export interface FigureCue {
   motion: Motion;
-  /** Changes whenever a new event sets the motion: a new key starts a new trip. */
   key: string;
-  /** Spreads idle bobbing so figures do not move in lockstep. */
   seed: number;
 }
 
@@ -34,16 +26,11 @@ interface FigureState {
   waitLeft: number;
 }
 
-/** World units per second. */
 const WALK_SPEED = 2.6;
 const ARRIVED_DISTANCE = 0.05;
-/** Leon lingers at the pod this long, handing over the ticket. */
 const TRIP_WAIT_SECONDS = 1.8;
-/** Facing the camera (+x +z). */
 const FACING_ROOM = Math.PI / 4;
-/** Facing the coffee machine on the right back wall (-z). */
 const FACING_MACHINE = Math.PI;
-/** A pose at this time shows every motion at its most legible (arms up mid-stretch, a "z" rising). */
 const STILL_TIME = 4.5;
 
 const WALK_CYCLE = 10;
@@ -189,7 +176,6 @@ function poseHandOver(rig: FigureRig): void {
   rig.prop.visible = true;
 }
 
-/** The still pose for a motion, at time `t`. */
 function poseFor(rig: FigureRig, motion: Motion, t: number, seed: number): void {
   if (motion === 'typing') return poseTyping(rig, t, seed);
   if (motion === 'celebrate') return poseCelebrate(rig, t, seed);
@@ -206,17 +192,12 @@ function poseFor(rig: FigureRig, motion: Motion, t: number, seed: number): void 
 export class Animator {
   private readonly figures = new Map<string, FigureState>();
 
-  /** Forgets figures that left the room. */
   retain(agentIds: ReadonlySet<string>): void {
     for (const id of this.figures.keys()) {
       if (!agentIds.has(id)) this.figures.delete(id);
     }
   }
 
-  /**
-   * Moves and poses one figure for this frame. `still` (reduced motion) places it at once and holds a
-   * representative pose instead of animating.
-   */
   step(rig: FigureRig, cue: FigureCue, places: Places, dt: number, t: number, still: boolean): void {
     const state = this.stateOf(rig.agentId, places.home);
     const destination = this.destination(state, cue, places, still);
@@ -255,7 +236,6 @@ export class Animator {
     return state.tripPhase === 'out' || state.tripPhase === 'wait' ? places.pod : places.home;
   }
 
-  /** Leon's trip: out to the pod, a pause to hand the ticket over, then back to his desk. */
   private advanceTrip(state: FigureState, moving: { distance: number }, dt: number): void {
     const arrived = moving.distance <= ARRIVED_DISTANCE;
     if (state.tripPhase === 'out' && arrived) {

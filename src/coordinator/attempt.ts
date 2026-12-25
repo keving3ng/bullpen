@@ -9,18 +9,14 @@ export type ChildProcessLike = Pick<ChildProcess, 'stdout' | 'stderr' | 'kill' |
 export interface SpawnClaudeOptions {
   cwd: string;
   env: Record<string, string>;
-  /** Run as this uid/gid (needs a root parent); undefined = same user as Bullpen. */
   user: CoordUser | undefined;
 }
 export type SpawnClaude = (args: string[], opts: SpawnClaudeOptions) => ChildProcessLike;
 
 export interface ChildExit {
-  /** Exit code; SIGNAL_EXIT_CODE when the child was killed by a signal or failed to start. */
   code: number;
   spawnError: string | undefined;
-  /** BULLPEN-336: set when reading stdout failed; the attempt lost its output and the child was stopped. */
   stdoutError?: string;
-  /** BULLPEN-336: set when reading stderr failed; the child was left to finish, since its result comes over stdout. */
   stderrError?: string;
   stderrTail: string;
 }
@@ -29,11 +25,6 @@ export const SIGNAL_EXIT_CODE = -1;
 const CLAUDE_BINARY = 'claude';
 const MAX_STDERR_CHARS = 2_000;
 
-/**
- * `model` is the run's model (BULLPEN-71, model.ts). `maxBudgetUsd` caps what this claude process may spend (overflow API-key runs only). `--strict-mcp-config` with no
- * `--mcp-config` (BULLPEN-70): no MCP server from a repo's `.mcp.json` or any settings file is started, so `claude`
- * has no long-lived children and the resource guard's time limit can apply to every command it starts.
- */
 export function buildClaudeArgs(prompt: string, model: string, opts?: { maxBudgetUsd?: number; extraArgs?: readonly string[] }): string[] {
   const setting = { model, effort: coordinatorEffort(model) };
   const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose', '--permission-mode', 'bypassPermissions', '--model', setting.model, '--effort', setting.effort, ...fallbackArgs(setting.model), '--strict-mcp-config', ...(opts?.extraArgs ?? [])];
@@ -41,38 +32,24 @@ export function buildClaudeArgs(prompt: string, model: string, opts?: { maxBudge
   return [...args, '--max-budget-usd', String(opts.maxBudgetUsd)];
 }
 
-/**
- * The exact options handed to spawn: stdin closed so `-p` never waits on it; detached so the
- * coordinator leads its own process group and killProcessGroup reaches its subprocesses; and,
- * when isolation is on, the unprivileged coord uid/gid.
- */
 export function claudeSpawnOptions(opts: SpawnClaudeOptions): SpawnOptions {
   const options: SpawnOptions = { cwd: opts.cwd, env: opts.env, stdio: ['ignore', 'pipe', 'pipe'], detached: true };
   if (opts.user === undefined) return options;
   return { ...options, uid: opts.user.uid, gid: opts.user.gid };
 }
 
-/** Real coordinator spawner: `claude` from PATH. */
 export const spawnClaudeFromPath: SpawnClaude = (args, opts) => spawn(CLAUDE_BINARY, args, claudeSpawnOptions(opts));
 
-/** Signals the child's whole process group; falls back to the child alone when it leads no group. */
 export function killProcessGroup(child: ChildProcessLike, signal: NodeJS.Signals): void {
   if (child.pid !== undefined) {
     try {
       process.kill(-child.pid, signal);
       return;
-    } catch {
-      // No such group (not spawned detached, or already gone): signal the child directly.
-    }
+    } catch {}
   }
   child.kill(signal);
 }
 
-/**
- * Resolves once stdout is drained, or with the error message when reading it fails (BULLPEN-336). On a read error
- * readline emits 'error' and may never emit 'close', so either ends the wait; the child, whose output is now lost,
- * is stopped so the attempt does not run on unrecorded.
- */
 function waitForStdout(child: ChildProcessLike, onLine: (line: string) => void): Promise<string | undefined> {
   if (child.stdout === null) return Promise.resolve(undefined);
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
@@ -88,19 +65,13 @@ function waitForStdout(child: ChildProcessLike, onLine: (line: string) => void):
 
 interface StderrCollector {
   tail: () => string;
-  /** The first read error on stderr, if any (BULLPEN-336). */
   error: () => string | undefined;
 }
 
-/**
- * Keeps the last MAX_STDERR_CHARS of stderr. A read error is recorded rather than crashing Bullpen; the child is left
- * to finish, because stderr only carries diagnostics and stopping it would throw away a run that may still succeed.
- */
 function collectStderr(child: ChildProcessLike, redact: (text: string) => string): StderrCollector {
   let tail = '';
   let readError: string | undefined;
   child.stderr?.on('data', (chunk: Buffer) => {
-    // Redact before slicing so the cut can never leave an unmatchable fragment of a secret.
     tail = redact(tail + chunk.toString('utf8')).slice(-MAX_STDERR_CHARS);
   });
   child.stderr?.on('error', (error: Error) => {
@@ -122,7 +93,6 @@ function waitForClose(child: ChildProcessLike): Promise<{ code: number; spawnErr
   });
 }
 
-/** Streams stdout line by line to `onLine` and resolves once the child has closed and stdout is drained. */
 export async function streamChild(
   child: ChildProcessLike,
   onLine: (line: string) => void,

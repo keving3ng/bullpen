@@ -14,25 +14,18 @@ import type { SessionRecord } from './sessions.js';
 
 export const STREAM_POLL_MS = 1_000;
 export const STREAM_PING_MS = 30_000;
-/** A client whose unsent data exceeds this is too slow to keep: it is dropped, never waited on. */
 export const MAX_CLIENT_BUFFER_BYTES = 1_048_576;
-/** Events read per poll: a burst drains over several ticks instead of blocking one. */
 export const STREAM_BATCH_LIMIT = 500;
-/** Open streams in total, and per client (see clientKey in upgrade.ts: a phone and a Mac with a few tabs). */
 export const MAX_STREAM_CLIENTS = 10;
 export const MAX_CLIENTS_PER_KEY = 5;
-/** Close code when the stream cannot read the event log to start (RFC 6455 1011: internal error). */
 export const UNAVAILABLE_CLOSE_CODE = 1011;
-/** Close code when the caps were reached between the upgrade check and the handshake (1013: try again later). */
 export const TRY_AGAIN_LATER_CLOSE_CODE = 1013;
 const UNAVAILABLE_REASON = 'stream unavailable';
 const TRY_AGAIN_LATER_REASON = 'too many streams';
-/** The stream is send-only; clients have nothing to say beyond pong frames. */
 const MAX_INBOUND_PAYLOAD_BYTES = 1_024;
 const ERROR_STAGE = 'web_stream';
 const BAD_EVENT_STAGE = 'web_stream bad_event';
 
-/** The part of a WebSocket the stream uses (a fake in tests). */
 export interface StreamClient {
   readonly bufferedAmount: number;
   send(data: string): void;
@@ -50,28 +43,17 @@ export interface EventStreamDeps {
 }
 
 interface ClientState {
-  /** Cleared at each ping; a client that has not answered by the next ping is dropped. */
   alive: boolean;
-  /** Who opened it (clientKey in upgrade.ts), for the per-client cap; undefined only for test fakes. */
   key: string | undefined;
-  /** The chat session it opened with (hash and expiry, never the raw id); undefined: no chat is sent to it. */
   session: SessionRecord | undefined;
 }
 
-/**
- * The live event stream at /api/stream. One server-side poll loop reads new event rows every second and
- * sends each to every client as `{type:'event', event}`. The loop starts with the first client and stops when
- * the last one leaves or at shutdown. Host and Origin are checked before `acceptUpgrade` (see upgrade.ts).
- * Only clients that opened with a session get events whole; the rest get the public view (chat-privacy.ts). The
- * session is re-checked before each batch: once it has expired or been deleted the client gets the public view.
- */
 export class EventStream {
   private readonly clients = new Map<StreamClient, ClientState>();
   private readonly server = new WebSocketServer({ noServer: true, maxPayload: MAX_INBOUND_PAYLOAD_BYTES });
   private readonly pollMs: number;
   private readonly pingMs: number;
   private readonly now: () => Date;
-  /** The id of the last event row read; undefined until the event log could be read for this run of the loop. */
   private lastId: number | undefined;
   private pollTimer: NodeJS.Timeout | undefined;
   private pingTimer: NodeJS.Timeout | undefined;
@@ -84,14 +66,12 @@ export class EventStream {
     this.now = deps.now ?? ((): Date => new Date());
   }
 
-  /** True when one more client (with this key, if given) stays within the total and per-client caps. */
   hasRoom(key: string | undefined): boolean {
     if (this.clients.size >= MAX_STREAM_CLIENTS) return false;
     if (key === undefined) return true;
     return this.countForKey(key) < MAX_CLIENTS_PER_KEY;
   }
 
-  /** Completes a WebSocket upgrade the caller has already authorised. After `close`, the socket is destroyed. */
   acceptUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer, key: string, session: SessionRecord | undefined): void {
     if (this.closed) {
       socket.destroy();
@@ -100,7 +80,6 @@ export class EventStream {
     this.server.handleUpgrade(req, socket, head, (ws) => this.attachSocket(ws, key, session));
   }
 
-  /** Registers a client and sends it `{type:'hello', lastId}`: every later event reaches it through the loop. */
   addClient(client: StreamClient, key?: string, session?: SessionRecord): void {
     if (this.closed) {
       client.terminate();
@@ -125,7 +104,6 @@ export class EventStream {
     if (this.clients.size === 0) this.stopLoop();
   }
 
-  /** One poll: sends the next batch of new events to every client (chat only to clients with a live session). Public for tests. */
   pollOnce(): void {
     const afterId = this.ensureCursor();
     if (afterId === undefined) return;
@@ -137,7 +115,6 @@ export class EventStream {
     this.lastId = page.lastScannedId ?? afterId;
   }
 
-  /** One keepalive round: drops clients that missed the last ping and pings the rest. Public for tests. */
   pingOnce(): void {
     for (const [client, state] of [...this.clients]) {
       if (!state.alive) {
@@ -157,7 +134,6 @@ export class EventStream {
     return this.clients.size;
   }
 
-  /** Shutdown: stops the loop, drops every client and refuses new ones. */
   close(): void {
     this.closed = true;
     this.stopLoop();
@@ -173,7 +149,6 @@ export class EventStream {
     this.addClient(ws, key, session);
   }
 
-  /** A session that expired or whose row was deleted no longer sees the chat. */
   private forgetEndedSessions(): void {
     const now = this.now();
     for (const state of this.clients.values()) {
@@ -207,11 +182,9 @@ export class EventStream {
     clearInterval(this.pingTimer);
     this.pollTimer = undefined;
     this.pingTimer = undefined;
-    // The next start re-reads the newest id, so its hello is current.
     this.lastId = undefined;
   }
 
-  /** Nothing a timer callback does may throw out of setInterval (that would end the process). */
   private runSafely(work: () => void): void {
     try {
       work();
@@ -221,7 +194,6 @@ export class EventStream {
     }
   }
 
-  /** The id to read after; reads the newest id when the loop has none yet. Undefined while the log is unreadable. */
   private ensureCursor(): number | undefined {
     if (this.lastId !== undefined) return this.lastId;
     try {
@@ -242,14 +214,12 @@ export class EventStream {
     }
   }
 
-  /** A corrupt row is skipped (the cursor moves past it) and logged once, with its id. */
   private logBadRows(badIds: number[]): void {
     for (const id of badIds) {
       logWebError(this.deps.db, this.deps.redactor, BAD_EVENT_STAGE, new Error(`event ${id} skipped: its payload does not parse`));
     }
   }
 
-  /** Logged once per run of failures, not every second. */
   private reportFailure(error: unknown): void {
     if (this.failing) return;
     this.failing = true;

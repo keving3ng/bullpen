@@ -137,11 +137,27 @@ test('source: the last cutover seen survives a restart, so a failed read after i
   assert.deepEqual(await first(), CUTOVER);
   const restarted = createAuthCutoverSource({ read: async () => { throw new Error('down'); }, store: sqliteAuthCutoverStore(db) });
   assert.deepEqual(await restarted(), CUTOVER);
-  // Back to off is saved too.
   await createAuthCutoverSource({ read: async () => ({ mode: 'off' }), store })();
   assert.deepEqual(store.load(), NO_CUTOVER);
   const afterOff = createAuthCutoverSource({ read: async () => { throw new Error('down'); }, store });
   assert.deepEqual(await afterOff(), NO_CUTOVER);
+});
+
+test('BULLPEN-225: a cutover whose save failed is saved at the next read, so a restart still fails closed to it', async () => {
+  const saved: AuthCutover[] = [];
+  let failures = 1;
+  const store = {
+    load: () => saved.at(-1),
+    save: (cutover: AuthCutover) => {
+      if (failures-- > 0) throw new Error('database is locked');
+      saved.push(cutover);
+    },
+  };
+  const read = createAuthCutoverSource({ read: async () => ({ mode: 'warn', authenticated_since: 1000 }), store, ttlMs: 0 });
+  assert.deepEqual(await read(), CUTOVER);
+  assert.deepEqual(saved, []);
+  for (let i = 0; i < 2; i += 1) assert.deepEqual(await read(), CUTOVER);
+  assert.deepEqual(saved, [CUTOVER], 'saved once, then left alone');
 });
 
 test('epochSecondsField: one parser for created_at and authenticated_since (seconds, milliseconds, ISO)', () => {
@@ -163,4 +179,3 @@ test('source: Workbench in warn with authenticated_since null keeps every truste
   assert.deepEqual(cutover, NO_CUTOVER);
   assert.equal(creatorNameBelievable({ createdByAuthenticated: false, createdAt: 1_796_000_000 }, cutover), true);
 });
-

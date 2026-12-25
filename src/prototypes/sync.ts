@@ -1,9 +1,3 @@
-/**
- * Keeps Bullpen's projects in step with Keg's prototype list, which Bullpen reads and cannot write. A prototype
- * appears only after Kevin's tap: it becomes a project (no release needed), gets a Workbench project and its three
- * first tickets, and Kevin is told as each stage lands. `projects` is the one list every part of Bullpen reads, so
- * it is changed in place.
- */
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { KegPrototypesClient, PrototypeRecord } from '../clients/keg-prototypes.js';
@@ -40,7 +34,6 @@ export interface PrototypeSyncDeps extends DeliverDeps {
   workbench: Pick<WorkbenchClient, 'createTicket' | 'getTicket'>;
   saveProject: WorkbenchProjectSaver;
   projects: ProjectConfig[];
-  /** Makes the data dirs of a project that appeared at runtime. */
   prepareProject: (project: ProjectConfig) => void;
 }
 
@@ -65,10 +58,6 @@ function addProject(deps: PrototypeSyncDeps, project: ProjectConfig): void {
   deps.projects.push(project);
 }
 
-/**
- * Files the three first tickets, each waiting for the one before. Idempotent per brief: a step already filed from
- * this brief is never filed again, so a pass cut off part way finishes on the next one.
- */
 async function fileFirstTickets(deps: PrototypeSyncDeps, record: PrototypeRecord, project: ProjectConfig): Promise<void> {
   const texts = prototypeTickets(record.name, record.brief);
   adoptLegacyPrototypeTickets(deps.db, record.name, record.brief_hash, new Map(texts.map((text) => [text.step, ticketFingerprint(text)])));
@@ -93,37 +82,27 @@ async function fileFirstTickets(deps: PrototypeSyncDeps, record: PrototypeRecord
       idempotencyKey: `${project.name}-${record.brief_hash.slice(0, 16)}-${text.step}`,
       ...(previous === undefined ? {} : { dependsOn: [previous] }),
     });
-    // The fingerprint is of Bullpen's own text, not of what Workbench echoed back.
     recordPrototypeTicket(deps.db, ticket.id, { name: record.name, step: text.step, fingerprint: ticketFingerprint(text), briefHash: record.brief_hash });
     previous = ticket.id;
   }
 }
 
-/** A finished ticket's status, as remembered, or an open ticket as Workbench has it now. */
 type TicketRead = { finished: true; status: string } | { finished: false; status: string; ticket: WorkbenchTicket };
 
 const FINISHED_CHECK_MS = 60 * 60_000;
-/** Each ticket waits up to this much longer than the hour, so tickets finished on the same pass are checked apart. */
 const FINISHED_CHECK_SPREAD_MS = 15 * 60_000;
 const HASH_PREFIX_HEX_DIGITS = 8;
 const HEX_RADIX = 16;
 
-/** The next time a finished ticket is read: an hour from now plus the ticket's own fixed share of the spread. */
 function nextFinishedCheck(id: string, now: Date): Date {
   const hashed = Number.parseInt(createHash('sha256').update(id).digest('hex').slice(0, HASH_PREFIX_HEX_DIGITS), HEX_RADIX);
   return new Date(now.getTime() + FINISHED_CHECK_MS + (hashed % FINISHED_CHECK_SPREAD_MS));
 }
 
-/**
- * BULLPEN-197: reads a prototype ticket from Workbench while it is open. Once it is done or cancelled its status is
- * kept in the database (so a restart does not read it either) and it is read again only at its next check, about
- * hourly, to notice a reopen. A reopened ticket is forgotten as finished and followed on every pass again.
- */
 async function readPrototypeTicket(deps: PrototypeSyncDeps, id: string): Promise<TicketRead> {
   const now = deps.now();
   const remembered = findFinishedPrototypeTicket(deps.db, id);
   if (remembered !== undefined && now < remembered.nextCheckAt) return { finished: true, status: remembered.status };
-  // Set before the read, so a read that fails is tried at the next check, not on every pass.
   if (remembered !== undefined) recordFinishedPrototypeTicket(deps.db, id, { status: remembered.status, nextCheckAt: nextFinishedCheck(id, now) }, now);
   const ticket = await deps.workbench.getTicket(id);
   if (!FINISHED_STATUSES.includes(ticket.status)) {
@@ -140,7 +119,6 @@ function stageText(record: PrototypeRecord, step: PrototypeStep, what: string): 
   return `${record.name} is ready: ${record.url}\n${what}.\nReply with changes, or say keep or drop. Don't put anything private in it.`;
 }
 
-/** A stage or a change is announced once, when its ticket is done (the checked version also needs a healthy deploy). */
 async function announceProgress(deps: PrototypeSyncDeps, record: PrototypeRecord): Promise<void> {
   const stages = listPrototypeTickets(deps.db, record.name, record.brief_hash).map((entry) => ({ ...entry, key: `stage:${entry.ticket}` }));
   const changes = listPrototypeChanges(deps.db, record.name).map((ticket) => ({ ticket, step: undefined, key: `change:${ticket}` }));
@@ -154,10 +132,6 @@ async function announceProgress(deps: PrototypeSyncDeps, record: PrototypeRecord
   }
 }
 
-/**
- * Kevin is told once when Bullpen will not go on by itself: the runs are used up, a first-version ticket was edited,
- * or tickets filed from an earlier brief are still open (they never start by themselves again).
- */
 async function announceStall(deps: PrototypeSyncDeps, record: PrototypeRecord, project: ProjectConfig): Promise<void> {
   const superseded: string[] = [];
   for (const ticket of listOtherBriefTickets(deps.db, record.name, record.brief_hash)) {
@@ -187,7 +161,6 @@ async function applyActive(deps: PrototypeSyncDeps, record: PrototypeRecord, own
     log(deps, 'error', `prototype refused: ${built.reason}`, record.name);
     return;
   }
-  // A restore after a drop: botkit offers a bot again, unless it never let the connected one go.
   const before = findPrototype(deps.db, record.name);
   if (before !== undefined && before.state !== 'active' && before.botStatus !== 'connected') setPrototypeBotStatus(deps.db, record.name, 'none');
   savePrototype(deps.db, { name: record.name, workbenchProject: built.project.workbenchProject, state: 'active', briefHash: record.brief_hash }, deps.now());
@@ -206,12 +179,10 @@ async function applyRecord(deps: PrototypeSyncDeps, record: PrototypeRecord, own
   if (record.state === 'failed') await tellOnce(deps, record.name, key, `${record.name}: setting it up failed at "${record.error?.step ?? 'an unknown step'}". Nothing was left behind.`);
   const known = findPrototype(deps.db, record.name);
   if (record.state === 'archived' && known?.state === 'active') {
-    // Always listed to botkit until it says `released`: it may have offered a bot nobody has started yet.
     setPrototypeState(deps.db, record.name, 'dropped');
   }
 }
 
-/** One pass. A Keg without the prototype API (404) means there are none. */
 export async function syncPrototypes(deps: PrototypeSyncDeps): Promise<void> {
   let list: Awaited<ReturnType<KegPrototypesClient['list']>>;
   try {
@@ -234,7 +205,6 @@ export async function syncPrototypes(deps: PrototypeSyncDeps): Promise<void> {
 
 const SYNC_INTERVAL_MS = 60_000;
 
-/** Syncs every minute until shutdown, one pass at a time. The timer never keeps the process alive. */
 export function runPrototypeSync(sync: () => Promise<void>, signal: AbortSignal, onError: (error: unknown) => void): void {
   let running = false;
   const pass = (): void => {

@@ -6,20 +6,11 @@ import { BLOG_SLUG_PATTERN, getBlogPost, markApproved, markPublished, sha256Hex 
 import type { BlogPost, BlogStatus } from './posts.js';
 import { errorMessage } from '../errors.js';
 
-/**
- * Approval and publishing of Leon's blog posts (Task B15). Code, never an agent: only Kevin's exact
- * `/publish <id>` approves (owner-commands.ts), and publishApproved sends a post only while its body is
- * byte-for-byte what was approved and still passes checkDraft. Every refusal and failure is logged by
- * category and status code only.
- */
-
 export type PublishOutcome = 'published' | 'refused' | 'failed';
 
-/** kgeng.dev's scoped publish secret (its BULLPEN_PUBLISH_SECRET; the vault name is historical). The only credential publishing uses. */
 export const CMS_SECRET_NAME = 'kgeng-cms-admin-secret';
 const PUBLISH_TIMEOUT_MS = 30_000;
 const HTTP_OK = 200;
-/** First status past the 2xx range. */
 const HTTP_SUCCESS_END = 300;
 const BLOG_SOURCE = 'bullpen';
 const BLOG_ACTOR = 'blog';
@@ -29,7 +20,6 @@ export interface PublishDeps {
   db: DatabaseSync;
   redactor: Redactor;
   privateTerms: readonly string[];
-  /** Origin of kgeng.dev (BULLPEN_BLOG_PUBLISH_URL); paths are appended to it. */
   baseUrl: string;
   fetch: typeof fetch;
   getSecret: (name: typeof CMS_SECRET_NAME) => Promise<string>;
@@ -42,10 +32,6 @@ export type ApproveResult =
   | { kind: 'not_draft'; status: BlogStatus }
   | { kind: 'no_document' };
 
-/**
- * draft -> approved for Kevin's `/publish <id>`: binds approved_sha256 to body_sha256. A draft whose
- * review document was never filed cannot be approved (Kevin has not seen it).
- */
 export function approveBlogPost(db: DatabaseSync, redactor: Redactor, id: number, now: Date): ApproveResult {
   const post = getBlogPost(db, id);
   if (post === undefined) return { kind: 'missing' };
@@ -67,7 +53,6 @@ function fail(deps: PublishDeps, id: number, detail: Record<string, unknown>): '
   return 'failed';
 }
 
-/** Why `post` may not be published now, or an empty list. Hashes the body itself, never trusting body_sha256. */
 function refusalReasons(post: BlogPost | undefined): string[] {
   if (post === undefined) return ['no such post'];
   if (post.status !== 'approved') return [`status is ${post.status}, not approved`];
@@ -95,7 +80,6 @@ async function putPost(deps: PublishDeps, post: BlogPost, secret: string): Promi
   return response.status;
 }
 
-/** Unauthenticated, so a 200 proves the post is publicly visible. */
 async function getPublicStatus(deps: PublishDeps, slug: string): Promise<number> {
   const response = await deps.fetch(publicPostUrl(deps, slug), {
     method: 'GET',
@@ -123,11 +107,6 @@ async function sendAndVerify(deps: PublishDeps, post: BlogPost, secret: string):
   return 'published';
 }
 
-/**
- * Publishes an approved post: refuses unless the status is `approved`, the current body hashes to
- * approved_sha256 and checkDraft passes again (after the CMS secret is read, so it is registered too).
- * Then PUT /api/cms/posts/<slug> and GET /api/posts/<slug> must answer 200. Only then is it `published`.
- */
 export async function publishApproved(deps: PublishDeps, id: number): Promise<PublishOutcome> {
   const post = getBlogPost(deps.db, id);
   const reasons = refusalReasons(post);

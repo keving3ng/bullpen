@@ -12,19 +12,12 @@ import { capFingerprint, CAP_CONDITION, CAP_LABEL, CAP_CHECK_SECONDS } from './c
 import { Healer, HEALING_KIND } from './healer.js';
 import type { Condition, ConditionId } from './healer.js';
 
-/**
- * BULLPEN-73: the self-check's thresholds. Chosen so healthy work is never touched: a long test run uses CPU, and a
- * self-deploy (its tests, then up to 15 min of reviewer and up to 15 min of Keg wait, both nearly silent) fits well
- * inside the 45 min quiet window, whose start then holds the tests' CPU; and BULLPEN-70's limits (45 min per command, the
- * memory cap) and the 2 h run limit still apply on their own. docs/OPERATIONS.md lists them.
- */
 export const HEALING_THRESHOLDS = {
   memoryPercent: 90,
   memoryRecoverPercent: 80,
   memorySustainChecks: 3,
   memoryCooldownMs: 2 * 60_000,
   stallQuietMs: 45 * 60_000,
-  /** 1 s of CPU in 45 min. */
   stallMinCpuTicks: 100,
   stallCooldownMs: 5 * 60_000,
   leftoverProcessAgeMs: 10 * 60_000,
@@ -37,20 +30,13 @@ export const HEALING_THRESHOLDS = {
   unreachableAlertAfterMs: 10 * 60_000,
   loopMaxAgeMs: 5 * 60_000,
   loopCooldownMs: 3 * 60_000,
-  /** The process exits for a stalled loop at most once per hour (persisted in events, so a restart cannot loop). */
   loopExitWindowMs: 60 * 60_000,
   repeatFailures: 3,
   repeatWindowMs: 7 * 24 * 60 * 60_000,
-  /** "Retry once": a ticket the self-check returned to Ready within this window is blocked the next time. */
   retryWindowMs: 24 * 60 * 60_000,
 } as const;
 
 const GITHUB_PROBE_URL = 'https://github.com/';
-/**
- * A capped ticket waits on Workbench's `hold_cleared` condition: the label stays on it until the failure's fingerprint
- * changes (Bullpen removes it then, allowing exactly one new attempt). The check comes weekly, so a capped ticket
- * whose fingerprint did not change stays parked (Workbench re-blocks it while the condition is unmet).
- */
 const CLOSED_STATUSES = new Set(['done', 'cancelled']);
 
 export interface HealingBuildDeps {
@@ -63,18 +49,14 @@ export interface HealingBuildDeps {
   workbench: Pick<WorkbenchClient, 'getTicketState' | 'updateTicket'>;
   memoryUsage: () => Promise<MemoryUsage | undefined>;
   diskUsage: () => Promise<DiskUsage | undefined>;
-  /** Telegram polling and the scheduler loop. */
   loops: WatchedLoop[];
-  /** Clean shutdown and exit (only used when BULLPEN_HEALING_EXIT_ON_STALL=1). */
   exit: () => void;
   transcriptsDir: string;
   startedAt: number;
   now: () => number;
-  /** True when the URL answers below 500 (probes.ts httpReachable): no credentials are sent. */
   reachable: (url: string) => Promise<boolean>;
 }
 
-/** Undefined when healing is off (BULLPEN_HEALING=off, or no healing settings). */
 export function buildHealer(deps: HealingBuildDeps): Healer | undefined {
   const settings = deps.config.healing;
   if (settings === undefined || !settings.enabled) return undefined;
@@ -111,7 +93,6 @@ export function buildHealer(deps: HealingBuildDeps): Healer | undefined {
       recoverPercent: t.diskRecoverPercent,
       cooldownMs: t.diskCooldownMs,
       prune: async () => {
-        // The transcripts' own retention (age and total size) and leftover work dirs; nothing else is deleted.
         pruneTranscripts(deps.transcriptsDir, new Date(deps.now()));
         const removed = await deps.supervisor.cleanupLeftoverWorkDirs();
         return `pruned transcripts under their retention rules and removed ${removed.length} leftover work dir(s)`;
@@ -133,7 +114,6 @@ export function buildHealer(deps: HealingBuildDeps): Healer | undefined {
     }),
     repeatFailureCondition({
       db: deps.db,
-      // Runs that ended before the self-check was running (older history, tickets Kevin already looked at) never count.
       since: deps.startedAt,
       now: deps.now,
       failures: t.repeatFailures,
@@ -146,7 +126,6 @@ export function buildHealer(deps: HealingBuildDeps): Healer | undefined {
   return new Healer({ conditions: all.filter((condition) => !disabled.has(condition.id)), record: deps.record, notify: deps.notify, now: deps.now });
 }
 
-/** Capped tickets (a cap was recorded for them) that are still blocked with the cap label, with their text fingerprint. */
 async function cappedTickets(db: DatabaseSync, workbench: Pick<WorkbenchClient, 'getTicketState'>): Promise<CappedTicket[]> {
   const rows = db.prepare(
     `SELECT DISTINCT ticket FROM events WHERE kind = ? AND json_extract(payload, '$.condition') = ? AND ticket IS NOT NULL`,
@@ -160,7 +139,6 @@ async function cappedTickets(db: DatabaseSync, workbench: Pick<WorkbenchClient, 
   return capped;
 }
 
-/** Removes the cap label from a ticket. Unreadable labels are never written back: the ticket is left alone. */
 async function releaseCap(workbench: Pick<WorkbenchClient, 'getTicketState' | 'updateTicket'>, ticket: string): Promise<string> {
   const state = await workbench.getTicketState(ticket);
   if (state.ticket.labelsUnreadable === true) return 'left alone: its labels are unreadable';
@@ -169,14 +147,12 @@ async function releaseCap(workbench: Pick<WorkbenchClient, 'getTicketState' | 'u
   return `removed the cap label; the ticket returns to Ready at its next weekly check (${CAP_CHECK_SECONDS} seconds)`;
 }
 
-/** Bullpen exited for a stalled loop since `sinceIso` (the healing fix event is written before the exit). */
 function exitedRecently(db: DatabaseSync, sinceIso: string): boolean {
   return db.prepare(
     `SELECT 1 FROM events WHERE kind = ? AND ts >= ? AND json_extract(payload, '$.fix') = 'exit_for_restart' AND json_extract(payload, '$.ok') = 1 LIMIT 1`,
   ).get(HEALING_KIND, sinceIso) !== undefined;
 }
 
-/** Adds the cap label to an already-blocked ticket and keeps its blocker. Unreadable labels are never written back. */
 async function capAlreadyBlocked(workbench: Pick<WorkbenchClient, 'updateTicket'>, state: TicketState, fingerprint: string, onCapped: (fingerprint: string) => void): Promise<string> {
   if (state.ticket.labelsUnreadable === true) return 'left alone: the ticket is blocked and its labels are unreadable';
   const labels = state.ticket.labels.includes(CAP_LABEL) ? state.ticket.labels : [...state.ticket.labels, CAP_LABEL];
@@ -185,21 +161,12 @@ async function capAlreadyBlocked(workbench: Pick<WorkbenchClient, 'updateTicket'
   return 'added the cap label to the blocked ticket; its blocker is kept';
 }
 
-/**
- * Marks a repeatedly failing ticket blocked with the cause. A closed ticket, and one already blocked (its blocker, for
- * example a question for Kevin or an approval wait, is kept as it is), is left alone; nothing is ever moved to Ready.
- * Workbench's version check makes a concurrent change win (the write then fails and healing alerts Kevin).
- */
 export async function blockRepeatedTicket(workbench: Pick<WorkbenchClient, 'getTicketState' | 'updateTicket'>, ticket: string, reason: string, nowMs: number, onCapped: (fingerprint: string) => void): Promise<string> {
   const state = await workbench.getTicketState(ticket);
   if (CLOSED_STATUSES.has(state.ticket.status)) return `left alone: the ticket is ${state.ticket.status}`;
   const cause = `Bullpen's self-check stopped retrying: ${reason}`;
   const fingerprint = capFingerprint(state.ticket);
-  // Already blocked (a question for Kevin, an approval wait, or the failed attempt's own block): its blocker is kept, and
-  // only the cap label is added, so the cap is still recorded and a later text change can release it once.
   if (state.ticket.status === 'blocked') return capAlreadyBlocked(workbench, state, fingerprint, onCapped);
-  // Labels that could not be read are never written back (the patch would drop them), so no cap label is set.
-  // BULLPEN-457: without the label nothing else holds the ticket, so the block is Kevin's and never releases itself.
   if (state.ticket.labelsUnreadable === true) {
     const blocker = { cause: 'resource', reason: cause, resolution: { owner: 'user', action: 'Fix the cause, then move the ticket back to Ready' } };
     await workbench.updateTicket(ticket, state.ticket.version, { status: 'blocked', blocker });

@@ -1,12 +1,3 @@
-/**
- * One-shot operator check for plan Task B4a Step 0 (run on Jonas, never by the app):
- *   docker exec bullpen node dist/usage/probe-check.js
- * Builds the real usage probe with Leon's environment and the vault OAuth token (as the app does),
- * prints the stored readings, probes twice ~20 s apart and prints a verdict. Writes nothing to the
- * Bullpen database (opened read-only; the probe's own failure events go to a throwaway in-memory
- * log) and never prints a secret: every secret read is registered with the redactor, and every
- * printed line is redacted. Exit 0 = enable, 2 = keep-disabled, 1 = error.
- */
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -32,7 +23,6 @@ function print(line: string): void {
   process.stdout.write(`${redactor.redact(line)}\n`);
 }
 
-/** The probe's own error events (in the scratch log), already redacted by appendEvent. */
 function printProbeErrors(scratch: DatabaseSync): void {
   const rows = scratch.prepare("SELECT json_extract(payload, '$.message') AS message FROM events WHERE kind = 'error' ORDER BY id").all();
   for (const row of rows) print(`probe error: ${String(row['message'])}`);

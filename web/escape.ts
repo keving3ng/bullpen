@@ -1,24 +1,14 @@
-/**
- * The one way the web UI puts data on the page. Every value becomes a text node or `textContent`, never markup,
- * so ticket titles, coordinator output and Workbench or Keg text show as literal text. No markup-parsing DOM
- * API is used anywhere in web/ (web/no-inner-html.test.ts checks).
- */
-
 export type Child = Node | string;
 
 export interface ElementOptions {
   className?: string;
-  /** Shown as text: strings as they are, other values as JSON. */
   text?: unknown;
-  /** The hover title, as text. */
   title?: unknown;
-  /** Plain attributes; only roles, tabindex, type, aria-* and data-* are allowed (never on*, style, href, src). */
   attrs?: Readonly<Record<string, string>>;
 }
 
 const SAFE_ATTRIBUTE = /^(role|tabindex|type|aria-[a-z]+|data-[a-z-]+)$/;
 
-/** Any value as display text: '' for null and undefined, JSON for objects and arrays. */
 export function displayText(value: unknown): string {
   if (value === null || value === undefined) return '';
   if (typeof value === 'string') return value;
@@ -42,7 +32,6 @@ function setSafeAttributes(node: HTMLElement, attrs: Readonly<Record<string, str
   }
 }
 
-/** Creates an element whose text and title are set as text and whose children are appended as nodes. */
 export function el<K extends keyof HTMLElementTagNameMap>(tag: K, options: ElementOptions = {}, children: readonly Child[] = []): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);
   if (options.className !== undefined) node.className = options.className;
@@ -53,7 +42,6 @@ export function el<K extends keyof HTMLElementTagNameMap>(tag: K, options: Eleme
   return node;
 }
 
-/** Replaces everything inside `node` with `children` (strings become text nodes). */
 export function replaceContent(node: Element, children: readonly Child[]): void {
   node.replaceChildren(...children.map(toNode));
 }

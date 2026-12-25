@@ -1,7 +1,3 @@
-/**
- * BULLPEN-95: POST /api/artifacts, attaching a file held in memory to a ticket. BULLPEN-182: also a project's own
- * picture (no ticket), whose id a document or result shows as `![alt](artifact:ART-…)` (Workbench BENCH-152).
- */
 import { WorkbenchError } from './workbench.js';
 
 const REQUEST_TIMEOUT_MS = 30_000;
@@ -9,25 +5,20 @@ const ARTIFACT_ID = /^ART-[0-9A-Za-z]{1,40}$/;
 
 export interface ArtifactUpload {
   projectId: string;
-  /** The ticket the file is attached to; absent: the project's own (no claim needed). */
   taskId?: string;
   filename: string;
   mimeType: string;
   bytes: Uint8Array;
-  /** Provenance; default: outside content captured by Bullpen. */
   source?: Record<string, string | boolean>;
-  /** Workbench returns the stored artifact for a repeated key with the same bytes, so a retry stores no copy. */
   sourceKey?: string;
 }
 
 export type ArtifactUploader = (artifact: ArtifactUpload) => Promise<{ id: string }>;
 
-/** BULLPEN-182: how a document or ticket result shows a stored picture (Workbench BENCH-152). */
 export function artifactPicture(alt: string, id: string): string {
   return `![${alt.replace(/[[\]\n\r]/g, ' ').trim()}](artifact:${id})`;
 }
 
-/** The picture type by its first bytes, never by a name or what a sender claims: the types Workbench shows inline. */
 export function pictureType(bytes: Uint8Array): { mime: string; extension: string } | undefined {
   const head = Buffer.from(bytes.subarray(0, 12)).toString('latin1');
   if (head.startsWith('\xff\xd8\xff')) return { mime: 'image/jpeg', extension: 'jpg' };
@@ -51,7 +42,6 @@ export function createWorkbenchArtifactUploader(opts: { baseUrl: string; agent: 
         ...(artifact.taskId === undefined ? {} : { task_id: artifact.taskId }),
         filename: artifact.filename,
         mime_type: artifact.mimeType,
-        // A captured picture is outside content.
         source: artifact.source ?? { external: true, source: 'bullpen-capture' },
         ...(artifact.sourceKey === undefined ? {} : { source_key: artifact.sourceKey }),
         content_base64: Buffer.from(artifact.bytes).toString('base64'),

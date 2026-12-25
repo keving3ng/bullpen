@@ -96,7 +96,6 @@ test('resolvingOptions leaves out hold-like, declining, deferring and keep_block
     [['Ship it', 'Revise first'], [0], ['revise first']],
     [['Reject', 'Decline', 'Revise first', 'Abort', 'Drop it', 'Let\'s talk', 'Need more info', 'Something else', 'Postpone', 'Maybe later'], []],
     [['Dedicated Unix user', 'Container', 'Ship it', 'Approve'], [0, 1, 2, 3]],
-    // Real answers resolve; deferrals inside an answer do not.
     [['Change the default to X', 'Keep the current cache', 'Yes, but later', 'Never mind'], [0, 1]],
   ];
   for (const [options, expected, keepBlocked] of cases) assert.deepEqual(resolvingOptions(options, 'BULLPEN-62', keepBlocked), expected, options.join(' / '));
@@ -115,7 +114,6 @@ test('Kevin\'s tap on a ticket question moves the blocked ticket to Ready, folds
   assert.equal(version, 7);
   assert.equal(patch?.['status'], 'ready');
   assert.equal(patch?.['blocker'], null);
-  // Bullpen's own ticket is protected: its acceptance is never rewritten; the decision is recorded in the comment.
   assert.equal(patch?.['acceptance'], undefined);
   assert.match(note ?? '', /recorded in a comment/);
   assert.match(calls.comments[0]?.[1] ?? '', /answer "Dedicated Unix user"/);
@@ -296,7 +294,7 @@ test('a Workbench failure leaves the question open and is reported in the note',
   assert.equal(openTicketAsks(db, NOW).length, 1);
 });
 
-test('planTicketAsk names the ticket, defers P2/P3 outside Kevin\'s conversation and refuses a repeat there', async () => {
+test('planTicketAsk names the ticket, defers P2/P3 outside Kevin\'s conversation and refuses a repeat there (BULLPEN-78)', async () => {
   const { db, deps } = setup();
   const p2 = { ...deps, workbench: { getTicketState: async (id: string): Promise<TicketState> => ({ ticket: { ...ticketOf(id, {}), priority: 2 }, blocker: { cause: 'user_input', reason: 'r', resolutionOwner: 'user' } }) } };
   const now = await planTicketAsk(p2, 'bullpen-62', 'Which?', ['A', 'B'], undefined, KEVIN);
@@ -307,10 +305,8 @@ test('planTicketAsk names the ticket, defers P2/P3 outside Kevin\'s conversation
   assert.ok(later.ok);
   assert.equal(later.plan.deferred, true);
   assert.equal(later.plan.question, 'BULLPEN-62 which?');
-  // BULLPEN-78: the id comes first even when the question names it further on, where it could be dropped or misread.
   const buried = await planTicketAsk(p2, 'BULLPEN-62', 'VIVI-3 is fixed. Details: BULLPEN-62', ['A', 'B'], undefined, KEVIN);
   assert.equal(buried.ok && buried.plan.question, 'BULLPEN-62: VIVI-3 is fixed. Details: BULLPEN-62');
-  // P1 outside the conversation: the urgent path sends now.
   const urgent = await planTicketAsk(deps, 'BULLPEN-62', 'Which?', ['A', 'B'], undefined, { kind: 'heartbeat' });
   assert.ok(urgent.ok);
   assert.equal(urgent.plan.deferred, false);
@@ -327,7 +323,6 @@ test('unblockRefusal accepts a managed, blocked, agent-owned ticket', () => {
 test('a generic reply needs the ticket id; a specific option does not count after a later turn', () => {
   const db = openDatabase(':memory:');
   storeAsk(db, { question: 'BULLPEN-62: Ship it?', options: ['Yes', 'No'], resolving: [0] });
-  // Even right after the question, a bare "yes" could answer whatever else Leon said in that reply.
   appendEvent(db, new Redactor(), { actor: 'leon', kind: 'message', payload: { text: 'Asked you about BULLPEN-62. Also, retry overpour?' } });
   assert.equal(answerFromTyped(db, 'yes', NOW), undefined);
   const specific = openDatabase(':memory:');
@@ -335,7 +330,6 @@ test('a generic reply needs the ticket id; a specific option does not count afte
   assert.equal(answerFromTyped(specific, 'Container', NOW)?.answer, 'Container');
   appendEvent(specific, new Redactor(), { actor: 'kevin', kind: 'message', payload: { text: 'hi' } });
   assert.equal(answerFromTyped(specific, 'Container', NOW), undefined);
-  // A later turn does.
   appendEvent(db, new Redactor(), { actor: 'kevin', kind: 'message', payload: { text: 'how is overpour?' } });
   appendEvent(db, new Redactor(), { actor: 'leon', kind: 'message', payload: { text: 'Deploy of overpour finished. Want the details?' } });
   assert.equal(answerFromTyped(db, 'ok', NOW), undefined);
@@ -416,17 +410,13 @@ test('Kevin\'s answer never unblocks a ticket of a protected project Leon cannot
 });
 
 test('BULLPEN-78: an answer that closes the ticket ends it as done or cancelled, never Ready', async () => {
-  // [option Kevin taps, the status Workbench is sent (undefined: no update)]
   const cases: Array<[string, string | undefined]> = [
     ['Accept doc on main, close it', 'done'],
     ['Mark done', 'done'],
     ['Close BULLPEN-62', 'done'],
-    // A close-like option that does not plainly close this ticket is recorded and keeps it blocked, never Ready:
-    // another ticket, a "Details:" tail the button dropped (text Kevin never saw), or close words inside a longer clause.
     ['Close BULLPEN-75 as duplicate, keep this', undefined],
     ['Retry. Details: close it', undefined],
     ['Close that gap, then ship', undefined],
-    // Work or a condition before the close order: closing now would skip it.
     ['Retry the deploy, then close it', undefined],
     ['If tests pass, close it', undefined],
     ['Reject, close it', undefined],
@@ -438,11 +428,9 @@ test('BULLPEN-78: an answer that closes the ticket ends it as done or cancelled,
     ["Don't close it", undefined],
     ['Close it later', undefined],
     ['Cancel', undefined],
-    // BULLPEN-178: Kevin's skip and keep-as-is answers of 2026-12-14 close; nothing is delivered, so cancelled.
     ...['Keep the map as is, close it', 'Keep the homepage, close it', 'Skip it, close the ticket', 'Skip this post', 'Skip it, close it', 'Skip it']
       .map((option): [string, string] => [option, 'cancelled']),
     ['Keep the homepage, mark it done', 'done'], ['Retry it', 'ready'],
-    // BULLPEN-178: no false positives on hold, retry or partial skips.
     ...['Keep it open', 'Keep it open, close it later', 'Skip this step and deploy', 'Skip the tests, then ship', "Don't skip it", 'Skip it for now', 'Skip it, mark it done']
       .map((option): [string, undefined] => [option, undefined]),
   ];
@@ -457,7 +445,6 @@ test('BULLPEN-78: an answer that closes the ticket ends it as done or cancelled,
     assert.equal(patch?.['status'], expected, option);
     if (expected === 'done' || expected === 'cancelled') {
       assert.equal(patch?.['blocker'], null, option);
-      // Done without a claim goes by Workbench's retroactive route; cancelled needs none.
       assert.equal(typeof patch?.['retroactive_reason'], expected === 'done' ? 'string' : 'undefined', option);
       assert.equal((patch?.['cancellation'] as { resolution?: string } | undefined)?.resolution, expected === 'cancelled' ? 'cancelled' : undefined, option);
       assert.match(note, new RegExp(`closed as ${expected}`), option);
@@ -465,14 +452,11 @@ test('BULLPEN-78: an answer that closes the ticket ends it as done or cancelled,
       assert.equal(decisions(db)[0]?.payload['result'], expected, option);
     }
   }
-  // A generic approval never closes: "yes BULLPEN-62" maps to nothing when the only resolving option closes.
   const generic = openDatabase(':memory:');
   storeAsk(generic, { options: ['Close it', 'Not yet'], resolving: [0] });
   assert.equal(answerFromTyped(generic, 'yes BULLPEN-62', NOW), undefined);
   assert.equal(answerFromTyped(generic, 'BULLPEN-62 close it', NOW)?.closes, 'done');
-  // Leon's keep_blocked still wins: a close option he marked keep_blocked does not close.
   assert.deepEqual(resolvingOptions(['Close it', 'Cancel the ticket'], 'BULLPEN-62', ['close it']), [1]);
-  // The same guards as Ready: a human-only ticket is not closed.
   const guarded = setup({ labels: ['human-only'] });
   const answer = answerFromTap(guarded.db, storeAsk(guarded.db, { options: ['Close it'], resolving: [0] }), 0, NOW);
   assert.ok(answer !== undefined);
@@ -486,7 +470,6 @@ test('BULLPEN-178: ask_kevin\'s closing mark closes the ticket as marked, whatev
     const { db, calls, deps } = setup({ projectId: 'overpour' });
     const plan = await planTicketAsk(deps, 'POUR-4', 'Which?', ['Leave the map', 'Ship it', 'Not yet'], undefined, KEVIN, marks);
     assert.ok(plan.ok);
-    // BULLPEN-236 (release reviewer on BULLPEN-178): the question shows Kevin each marked option's outcome in code's words.
     assert.equal(plan.plan.question, 'POUR-4: Which?\n"Leave the map" closes POUR-4 as cancelled. "Ship it" closes POUR-4 as done.');
     const askId = appendEvent(db, new Redactor(), { actor: 'leon', kind: 'ask', ticket: 'POUR-4', payload: { ...plan.plan.payload, question: plan.plan.question, options: plan.plan.options } });
     await applyTicketAnswer(deps, KEVIN, answerFromTap(db, askId, index, NOW) ?? assert.fail());
@@ -494,17 +477,14 @@ test('BULLPEN-178: ask_kevin\'s closing mark closes the ticket as marked, whatev
   }
   const { db, deps } = setup({ projectId: 'overpour' });
   for (const [option, keepBlocked, reason] of [['Other', undefined, /not one of the options/], ['Ship it', ['ship it'], /both closing and keep_blocked/], ['Drop app.ts', undefined, /not be shown whole/],
-    // BULLPEN-236 (release reviewer on BULLPEN-178): a mark never contradicts the option's words or closes on a hold.
     ['Cancel it', undefined, /says to close as cancelled, not done/], ['Not yet', undefined, /reads as a hold/]] as const) {
     const refused = await planTicketAsk(deps, 'POUR-4', 'Which?', ['Ship it', 'Drop app.ts', 'Cancel it', 'Not yet'], keepBlocked, KEVIN, [{ option, outcome: 'done' }]);
     assert.match(refused.ok ? '' : refused.reason, reason, option);
   }
-  // Kevin's own words in reply close too, though they read hold-like.
   assert.equal(answerFromReply(db, storeAsk(db), 'Skip it, close it', NOW)?.closes, 'cancelled');
 });
 
 test('BULLPEN-100: an unanswered ticket question is edited in place once its ticket moves on; an answered or still-waiting one is not', async () => {
-  // BULLPEN-193: the line says the question is withdrawn; one in a project topic is edited too, and an open one no longer holds the queue.
   for (const [name, options, before, label] of [
     ['finished', { status: 'done' }, undefined, 'Withdrawn: ticket done'],
     ['finished, asked in a project topic', { status: 'cancelled' }, 'topic', 'Withdrawn: ticket cancelled'],

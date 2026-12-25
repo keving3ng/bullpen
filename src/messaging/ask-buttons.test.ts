@@ -67,7 +67,6 @@ test('BULLPEN-198: a tap on an outside-ticket answer says in code what it lets L
   const id = appendEvent(db, new Redactor(), { actor: 'leon', kind: 'ask', payload: { question: 'Eleven fixes from outside?', options } });
   const cases = [[0, /\nBullpen: Kevin chose "Add to the queue": .*Do not dispatch them by hand\.$/], [1, /\nBullpen: Kevin chose "Start now": .*dispatch them now/], [2, /\nBullpen: Kevin chose "Not now": leave those tickets as they are/], [3, /<\/untrusted>$/]] as const;
   for (const [index, expected] of cases) assert.match(askTapText(db, `ask:${id}:${index}`) ?? '', expected, options[index]);
-  // Reviewer: another question's "Not now" is no outside-ticket answer.
   const other = appendEvent(db, new Redactor(), { actor: 'leon', kind: 'ask', payload: { question: 'Deploy tonight?', options: ['Yes', 'Not now'] } });
   assert.match(askTapText(db, `ask:${other}:1`) ?? '', /<\/untrusted>$/);
 });

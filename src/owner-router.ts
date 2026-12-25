@@ -25,27 +25,14 @@ export interface OwnerMessageRouterDeps {
   redactor: Redactor;
   leon: Pick<Leon, 'handle'>;
   notifier: Pick<Notifier, 'notify'>;
-  /** Set only when BULLPEN_BLOG_PUBLISH_URL is: `/publish` then publishes after approving. */
   publishBlogPost?: BlogPublisher;
-  /** BULLPEN_TZ, the clock and the Workbench ticket lookup, for `/hold`. */
   holds: HoldCommandDeps;
-  /** BULLPEN_PUBLIC_URL and the clock, for `/web`. */
   web?: WebCommandDeps;
-  /** BULLPEN-159: the failover caps, BULLPEN_TZ and the clock, for `/apicredit` and `/openrouter`. */
   failover?: FailoverCommandDeps;
-  /** BULLPEN-39: shows Telegram's "typing…" while Leon works on the message, until the reply is sent. Absent = none. */
   typing?: TypingIndicator;
   leonNoticesIn?: (messageId: number) => number;
-  /**
-   * BULLPEN-66: maps Kevin's reply to an open ticket question and applies it in code (createTicketAnswerHandler).
-   * Its note, if any, is appended to the text of Leon's turn. Absent = none.
-   */
   ticketAnswers?: (reply: KevinReply, origin: TurnOrigin) => Promise<string | undefined>;
   releaseNow?: (request: ShipRequest) => Promise<void>;
-  /**
-   * BULLPEN-421: Kevin's typed plain yes in his private chat, read against Tess's start questions (typed-start.ts): true
-   * when it was handled in code (started as his "Start now" tap, or pointed to the buttons), so no Leon turn follows.
-   */
   typedStart?: (text: string) => Promise<boolean>;
   liveOverrides?: LiveOverrideCommandDeps;
 }
@@ -58,7 +45,6 @@ function withForwardedNote(text: string, forwarded: boolean): string {
   return forwarded ? `${text}\n\n${FORWARDED_NOTE}` : text;
 }
 
-/** A login link goes out with link previews off (no preview card; GET /login never burns the token) and is stored as a placeholder. */
 function commandNotice(reply: string): Notice {
   if (!carriesLoginLink(reply)) return { kind: 'command_reply', text: reply };
   return { kind: 'command_reply', text: reply, storedText: WEB_LOGIN_STORED_TEXT, noLinkPreview: true };
@@ -72,14 +58,8 @@ async function ship(deps: OwnerMessageRouterDeps, request: ShipRequest): Promise
   await deps.releaseNow(request);
 }
 
-/**
- * Routes one of Kevin's Telegram messages (already past the owner gate) and sends the reply through
- * the notifier. Owner commands are answered by Bullpen and never reach Leon (a `command_reply`);
- * anything else is a Leon turn whose origin is this message (a `conversation_reply`).
- */
 export function createOwnerMessageRouter(deps: OwnerMessageRouterDeps): (message: OwnerMessage) => Promise<void> {
   return async (message) => {
-    // BULLPEN-88: a transcript is never a command (so never an approval) and never answers a ticket question.
     const voice = message.voice === true;
     const forwarded = message.forwarded === true;
     const typedByKevin = !voice && !forwarded && message.askTap === undefined;
@@ -108,13 +88,10 @@ export function createOwnerMessageRouter(deps: OwnerMessageRouterDeps): (message
       const note = voice ? VOICE_NOTE : forwarded || deps.ticketAnswers === undefined ? undefined : await deps.ticketAnswers(reply, origin);
       const shown = withForwardedNote(message.text, forwarded);
       const text = note === undefined ? shown : `${shown}\n\n${note}`;
-      // BULLPEN-122: a message from the group's General topic is answered in Kevin's private chat: the group may have
-      // other members, and Leon's conversation is Kevin's alone.
       const noticesBefore = deps.leonNoticesIn?.(message.messageId) ?? 0;
       const answer = await deps.leon.handle(text, origin);
       await deliverTurnReply(deps.notifier, origin, answer, (deps.leonNoticesIn?.(message.messageId) ?? 0) > noticesBefore);
     };
-    // The indicator never changes the outcome: it returns or throws exactly what the turn does.
     await (deps.typing === undefined ? leonTurn() : deps.typing(leonTurn));
   };
 }

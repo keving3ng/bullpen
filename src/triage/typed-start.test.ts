@@ -28,7 +28,6 @@ function outsideTicket(id: string): WorkbenchTicket {
 interface World {
   db: DatabaseSync;
   notifier: Notifier;
-  /** What Kevin's chat shows, in order. */
   sent: string[];
   updates: Array<[string, Record<string, unknown>]>;
   comments: string[];
@@ -71,19 +70,16 @@ function world(): World {
   return { db, notifier, sent, updates, comments, started, leonTurns, route, tap };
 }
 
-/** Tess blocks a ticket from outside with the provenance question and returns its buttons' data. */
 function triageOutside(w: World, id: string, recommend: 'none' | 'Not now' = 'none'): string[] {
   const decision = enforceProvenance(outsideTicket(id), { action: 'ready', fields: { acceptance: undefined, workType: undefined, addDependsOn: [] } }, CUTOVER);
   recordTriaged(w.db, new Redactor(), { projectId: 'pour', ticketId: id, version: 8 }, decision, { fields: ['status', 'blocker'], commented: true, version: 9, textFingerprint: 'fp' });
   const row = w.db.prepare("SELECT id FROM events WHERE kind = 'triage' AND ticket = ? ORDER BY id DESC LIMIT 1").get(id);
-  // 'none' is a question stored before recommendations existed: the only kind a typed yes can still start.
   if (recommend === 'none') w.db.prepare("UPDATE events SET payload = json_remove(payload, '$.recommended') WHERE id = ?").run(Number(row?.['id']));
   const question = storedBlockedQuestion(w.db, Number(row?.['id']));
   assert.ok(question);
   return triageButtons(question).map((button) => button.data);
 }
 
-/** The brief sends Tess's question to Kevin's chat exactly as sendTriageQuestions does. */
 async function showQuestion(w: World, id: string, recommend: 'none' | 'Not now' = 'none'): Promise<string[]> {
   const data = triageOutside(w, id, recommend);
   const row = w.db.prepare("SELECT id FROM events WHERE kind = 'triage' AND ticket = ? ORDER BY id DESC LIMIT 1").get(id);

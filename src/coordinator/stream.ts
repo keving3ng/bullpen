@@ -5,7 +5,6 @@ import type { MessageUsage } from '../usage/token-cost.js';
 export type RunOutcome =
   | { kind: 'ok' }
   | { kind: 'limit_hit'; resetsAt: number | undefined }
-  /** BULLPEN-159: the API said the account's credit is used up (error `billing_error` or "credit balance is too low"). */
   | { kind: 'billing_exhausted'; message: string }
   | { kind: 'error'; message: string };
 
@@ -29,40 +28,29 @@ export interface StartedCommand {
 export interface ParsedLine {
   events: ParsedEvent[];
   rateLimit?: RateLimitSignal;
-  /** `costUsd` is the line's `total_cost_usd` (what this claude process spent) when it is a finite amount >= 0. */
   result?: { isError: boolean; message: string; costUsd: number | undefined; numTurns: number | undefined; tokens?: ResultTokens };
-  /** BULLPEN-219: the claude process's session id, on any line that carries one. */
   sessionId?: string;
-  /** True when an assistant or result line reports a rate-limit error (error "rate_limit" or api_error_status 429). */
   rateLimitError?: boolean;
-  /** True when an assistant or result line reports a billing error (error "billing_error", or the credit-balance text). */
   billingError?: boolean;
-  /** BULLPEN-172: the token usage of an assistant message, for pricing a run that never reports its cost. */
   assistantUsage?: MessageUsage;
-  /** tool_use ids of subagent (Task/Agent) starts on this line. */
   subagentIds: string[];
-  /** tool_use ids that received a tool_result on this line. */
   toolResultIds: string[];
   backgroundedIds: string[];
-  /** BULLPEN-307: files an Edit, MultiEdit, Write or NotebookEdit tool_use on this line changes. */
   editedPaths: string[];
   startedCommands: StartedCommand[];
 }
 
-/** BULLPEN-219: a result line's token totals for the whole claude process, and the models it used. */
 export interface ResultTokens {
   models: string[];
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
-  /** Each model's share, from `modelUsage`; empty when the line had only its top-level `usage`. */
   byModel: Record<string, ModelTokens>;
 }
 
 export interface RunCommands {
   testCommand: string[];
-  /** Undefined for `push` and `none` projects: there is no deploy command to recognise. */
   deployCommand: string[] | undefined;
 }
 
@@ -89,7 +77,6 @@ function asNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
-/** A dollar amount: finite and not negative, else undefined (treated as unknown, never as free). */
 function asCost(value: unknown): number | undefined {
   const cost = asNumber(value);
   return cost !== undefined && cost >= 0 ? cost : undefined;
@@ -109,7 +96,6 @@ function bashEvents(command: string, commands: RunCommands | undefined): ParsedE
   if (command.includes('git commit')) events.push({ kind: 'commit', payload: { command: truncated } });
   if (command.includes('git push')) events.push({ kind: 'push', payload: { command: truncated } });
   if (commands !== undefined) {
-    // A docs project may configure no test command: an empty one would match every command.
     if (commands.testCommand.length > 0 && command.includes(commands.testCommand.join(' '))) {
       events.push({ kind: 'test', payload: { command: truncated } });
     }
@@ -120,10 +106,8 @@ function bashEvents(command: string, commands: RunCommands | undefined): ParsedE
   return events;
 }
 
-/** BULLPEN-307: the claude tools that change a file named in their input. */
 const EDIT_TOOL_NAMES: readonly string[] = ['Edit', 'MultiEdit', 'Write', 'NotebookEdit'];
 
-/** BULLPEN-430: the claude tools that start no command. Any other tool counts as one, so a run is not stopped inside it. */
 const COMMANDLESS_TOOL_NAMES: readonly string[] = [...EDIT_TOOL_NAMES, 'Read', 'NotebookRead', 'Glob', 'Grep', 'LS', 'LSP', 'TodoWrite', 'TaskCreate', 'TaskUpdate', 'TaskGet', 'TaskList', 'WebFetch', 'WebSearch', 'ToolSearch', 'BashOutput', 'TaskOutput'];
 
 function startedCommandOf(name: string, block: JsonObject): StartedCommand | undefined {
@@ -236,10 +220,6 @@ function parseRateLimit(line: JsonObject, parsed: ParsedLine): void {
   parsed.rateLimit = signal;
 }
 
-/**
- * BULLPEN-219: the result line's tokens, summed over `modelUsage` (every model the process used, as its
- * `total_cost_usd` is) like the SDK workloads' rows; a line without `modelUsage` falls back to its top-level `usage`.
- */
 function resultTokens(line: JsonObject): ResultTokens | undefined {
   const byModel = line['modelUsage'];
   if (isObject(byModel)) {
@@ -310,16 +290,10 @@ export function parseStreamLine(line: string, commands?: RunCommands): ParsedLin
 export class OutcomeTracker {
   private limitHit = false;
   private billingError = false;
-  /** resetsAt from the most recent rate_limit_event that carried one, whatever its status. */
   private lastResetsAt: number | undefined;
   private resultError: string | undefined;
   private readonly openSubagents = new Set<string>();
 
-  /**
-   * Records state from one parsed line. Returns extra events the stateless
-   * parser cannot know about: a `subagent_stop` for each tool_result that
-   * answers a previously seen subagent tool_use.
-   */
   observe(p: ParsedLine, _rawLine: string): ParsedEvent[] {
     if (p.rateLimit?.resetsAt !== undefined) this.lastResetsAt = p.rateLimit.resetsAt;
     if (p.rateLimit?.status === 'rejected') this.limitHit = true;
@@ -334,7 +308,6 @@ export class OutcomeTracker {
     return stops;
   }
 
-  /** `offSubscription` (BULLPEN-159): only a run on the API credit or OpenRouter reads a billing error as billing_exhausted. */
   outcome(exitCode: number, offSubscription = false): RunOutcome {
     if (offSubscription && this.billingError) return { kind: 'billing_exhausted', message: this.resultError ?? 'billing error' };
     if (this.limitHit) return { kind: 'limit_hit', resetsAt: this.lastResetsAt };

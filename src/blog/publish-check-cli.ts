@@ -1,11 +1,3 @@
-/**
- * One-shot operator check for BULLPEN-21 (run on Jonas, never by the app):
- *   docker exec bullpen node dist/blog/publish-check-cli.js
- * Reads the CMS secret from the vault as the app does, writes the fixed check post with
- * `published: false`, and confirms it is not public (see publish-check.ts). Prints status codes only;
- * the secret is registered with the redactor and every printed line is redacted.
- * Exit 0 = pass, 1 = fail or error, 3 = the check post is public.
- */
 import { readFile } from 'node:fs/promises';
 import { loadConfig } from '../config.js';
 import { hardenProcess } from '../isolation.js';

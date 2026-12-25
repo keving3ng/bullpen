@@ -48,7 +48,6 @@ test('with writes on and no recorded canary rotation, the job runs once after a 
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(h.runs.length, 1);
 
-  // The next start (or a second call) sees the recorded success and schedules nothing.
   assert.equal(scheduleFirstCanaryRotation(h.deps(runJob)), false);
   assert.equal(h.timers.pending.length, 1);
 });

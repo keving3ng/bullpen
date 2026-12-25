@@ -32,7 +32,6 @@ interface Harness {
   db: DatabaseSync;
   redactor: Redactor;
   base: string;
-  /** A valid chat session cookie (from a /web link exchanged at /login). */
   cookie: string;
   setNow(at: Date): void;
   creditReads(): number;
@@ -82,7 +81,6 @@ async function withApi(run: (h: Harness) => Promise<void>, seed: (db: DatabaseSy
   }
 }
 
-/** GETs `path` as the open page does, or with Kevin's chat session when `signedIn`. */
 async function getJson(h: Harness, path: string, signedIn = false): Promise<{ status: number; body: unknown; headers: Headers }> {
   const res = await fetch(`${h.base}${path}`, signedIn ? { headers: { cookie: h.cookie } } : {});
   const text = await res.text();
@@ -117,7 +115,6 @@ test('BULLPEN-89 (directive #23): the chat stays behind a login; the open page g
     assert.deepEqual(refused.body, { error: 'login_required' });
     const forged = await fetch(`${h.base}/api/chat`, { headers: { cookie: `bullpen_session=${'a'.repeat(64)}` } });
     assert.equal(forged.status, 401, 'a forged session is no session');
-    // BULLPEN-158: the overview tells the page whether to ask for the chat at all, so a signed-out load logs no 401.
     for (const signedIn of [false, true]) assert.equal(((await getJson(h, '/api/overview', signedIn)).body as Record<string, unknown>)['signed_in'], signedIn);
     for (const path of ['/api/events', '/api/events?after=0']) {
       const open = JSON.stringify((await getJson(h, path)).body);
@@ -192,7 +189,6 @@ test('payloads are redacted before sending, even data stored before the secret w
   });
 });
 
-/** A stored capability verdict as the triage sweep writes it (src/triage/capability-ledger.ts). */
 function seedCapability(db: DatabaseSync, ticket: string, evidence: string): void {
   const gaps = JSON.stringify([{ reason: 'needs_kevins_mac', evidence, route: 'handoff', owner: 'foreground_agent', remedy: 'hand it to his foreground agent' }]);
   db.prepare("INSERT INTO capability_verdicts (ticket, workbench_project, project, version, fingerprint, verdict, gaps, checked_at, changed_at) VALUES (?, 'alpha', 'alpha', 4, ?, 'unavailable', ?, ?, ?)")
@@ -240,7 +236,6 @@ test('BULLPEN-397: blocks come newest first, and a malformed deploy payload is s
   });
 });
 
-/** One self-audit finding filed in report DOC-7, with event evidence. */
 function seedAuditFinding(db: DatabaseSync, title: string): void {
   const event = String(db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, 'bullpen', 'blocked', '{}')").run(NOW.toISOString()).lastInsertRowid);
   const plan = planLifecycle(db, {
@@ -270,7 +265,6 @@ test('BULLPEN-89: credential-shaped text no redactor knows is cut from the page,
     `hvs.${'CAESI'.repeat(6)}`,
     `Bearer ${'eyJhbGciOi'.repeat(3)}`,
     `/login?t=${'0f'.repeat(32)}`,
-    // Escaped as "\n"/"\t" in JSON, which hid them from a word boundary; and the Bot API URL form.
     `\nghp_${'c3D4'.repeat(9)}`,
     `\thvs.${'QWERT'.repeat(6)}`,
     `Bearer\n${'abcdEFGH'.repeat(3)}`,
@@ -380,13 +374,11 @@ test('queue and services report no state before the first heartbeat', async () =
   });
 });
 
-test('usage and holds come from the pacer status and active holds', async () => {
+test('usage and holds come from the pacer status and active holds (BULLPEN-171, BULLPEN-428)', async () => {
   await withApi(async (h) => {
-    // BULLPEN-171 (review): the credit scans a month of events, so the polled overview never reads it.
     await getJson(h, '/api/overview');
     assert.equal(h.creditReads(), 0);
     const usage = (await getJson(h, '/api/usage')).body as Record<string, unknown>;
-    // BULLPEN-428: the Usage tab shows Kevin's live sprint and run limit settings and who set them.
     const { liveSettings, ...rest } = usage;
     assert.match(String(liveSettings), /^Sprint mode is on \(set by kevin \d{4}-\d{2}-\d{2} .+\)\. Run limit is 7 \(set by kevin .+\)\. Automatic starts are running\./);
     assert.deepEqual(rest, { band: 'daytime', windows: [], telemetry: { state: 'normal', detail: '' }, apiCredit: API_CREDIT, claudeUsage: [] });
@@ -467,7 +459,6 @@ test('runs are cached for 5 s', async () => {
 
 test('an unapproved standing directive is shown and marked untrusted', async () => {
   await withApi(async (h) => {
-    // Release fix: directive text is the chat's, so the open page gets none of it.
     assert.doesNotMatch(JSON.stringify((await getJson(h, '/api/directives')).body), /proposed rule|kevin asked/);
     const directives = (await getJson(h, '/api/directives', true)).body as { text: string; untrusted: boolean }[];
     const byText = new Map(directives.map((directive) => [directive.text, directive.untrusted]));
@@ -493,7 +484,6 @@ test('release fix: without a session only listed event kinds and fields are serv
     appendEvent(db, redactor, { actor: 'prototype-replies', kind: 'prototype_reply', payload: { prototype: 'gut', text: 'chat-reply' } });
     appendEvent(db, redactor, { actor: 'bullpen', kind: 'answer', payload: { runId: 'r1', text: 'From Leon: chat-steer' } });
     appendEvent(db, redactor, { actor: 'triage', kind: 'triage', payload: { action: 'blocked', question: 'chat-question', recommended: { option: 'chat-question', reason: 'Reason.' }, options: ['chat-question'] } });
-    // A kind nobody has listed (a later release's) starts private, and so does an unlisted field.
     db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, 'bullpen', 'brand_new_kind', ?)").run(NOW.toISOString(), '{"text":"chat-novel"}');
     appendEvent(db, redactor, { actor: 'bullpen', kind: 'run_start', payload: { runId: 'r1', words: 'chat-field' } });
     appendEvent(db, redactor, { actor: 'coord-1', kind: 'commit', project: 'proto-gut', payload: { command: 'git commit -m chat-command' } });
@@ -503,7 +493,6 @@ test('release fix: without a session only listed event kinds and fields are serv
 
 const AGENT_ONLY_WORDS = /run-|ALPHA-|BETA-|GAMMA-|\bdispatch\b|run_start|model_choice|claim|payload|[{}]/;
 
-/** Every string value in a JSON body except links, joined: the words a person would read. */
 function shownWords(body: unknown): string {
   const words: string[] = [];
   const walk = (value: unknown, key: string): void => {
@@ -543,9 +532,7 @@ test('BULLPEN-331: a reviewer block is one open event naming the blocked tickets
   await withApi(async (h) => {
     const { events } = (await getJson(h, '/api/events')).body as { events: Array<{ payload: Record<string, unknown> }> };
     assert.equal(events.length, 1);
-    // BULLPEN-331 (security review): the reviewer's words stay off the public page; the names and the head remain.
     assert.deepEqual(events[0]?.payload, { stage: 'release_reviewer_blocked', release: 'rel-1', blocked: ['BULLPEN-1', 'BULLPEN-2'], planHead });
-    // The stored event too, not only the page: no known secret, no credential shape.
     const stored = JSON.stringify(h.db.prepare('SELECT payload FROM events').all());
     for (const secret of [SECRET, unknownToken]) assert.equal(stored.includes(secret), false, secret);
   }, (db, redactor) => {

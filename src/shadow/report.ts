@@ -1,5 +1,3 @@
-// BULLPEN-129: the eval report on shadowed turns: Opus (live) against Haiku with the Opus advisor (candidate), on the
-// same real prompts. Quality is the nightly blind judge's verdict; cost is the SDK's list-price figure per turn.
 import type { DatabaseSync } from 'node:sqlite';
 
 export interface ShadowReport {
@@ -10,18 +8,13 @@ export interface ShadowReport {
   better: number;
   same: number;
   worse: number;
-  /** Turns where the two sides would have taken a different action (tool calls). */
   actedDifferently: number;
-  /** Share of successful candidate turns that consulted the advisor at least once, and calls per successful turn. */
   advisorTurnRate: number;
   advisorCallsPerTurn: number;
-  /** Successful turns whose live cost is known: the costs below are means over these only, so both sides cover the same turns. */
   pricedTurns: number;
-  /** Mean list-price cost per turn in US dollars; the candidate's includes its advisor, also shown on its own. */
   liveCostPerTurn: number;
   candidateCostPerTurn: number;
   advisorCostPerTurn: number;
-  /** Median and 90th-percentile wall-clock time of a turn, in ms. */
   liveMs: { p50: number; p90: number };
   candidateMs: { p50: number; p90: number };
 }
@@ -40,7 +33,6 @@ function mean(rows: Array<Record<string, unknown>>, key: string): number {
   return rows.length === 0 ? 0 : rows.reduce((sum, row) => sum + Number(row[key] ?? 0), 0) / rows.length;
 }
 
-/** The report over every shadowed turn since `since` (an ISO time); the store keeps 30 days. */
 export function shadowReport(db: DatabaseSync, since: string): ShadowReport {
   const rows = db.prepare(
     'SELECT error, verdict, action_diverged, advisor_calls, live_turn_cost_usd, shadow_cost_usd, advisor_cost_usd, live_ms, shadow_ms '

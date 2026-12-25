@@ -1,8 +1,3 @@
-/**
- * GitHub's view of a repository's branches, for the housekeeping cleanup of merged branches (BULLPEN-212). Read only:
- * the delete itself is git with a lease on the commit (src/coordinator/delete-branch.ts). The token goes only into
- * the request header; an error names the path and status, never the body.
- */
 import { isRecord } from '../errors.js';
 import { slugText } from './github-pulls.js';
 import type { RepoSlug } from './github-pulls.js';
@@ -11,7 +6,6 @@ const GITHUB_API = 'https://api.github.com';
 const GITHUB_TIMEOUT_MS = 15_000;
 const HTTP_NOT_FOUND = 404;
 const PAGE_SIZE = 100;
-/** A list longer than this many pages is refused, never cut short. */
 const MAX_PAGES = 50;
 
 export interface RepoView {
@@ -32,15 +26,10 @@ export interface MergedPull {
 export interface GitHubBranchReader {
   repo(): Promise<RepoView>;
   branches(): Promise<BranchHead[]>;
-  /** Branch protection, or any active ruleset rule that applies to the branch. */
   isProtected(branch: string): Promise<boolean>;
-  /** An open pull request from this branch, or into it (deleting its base would close it). */
   hasOpenPull(branch: string): Promise<boolean>;
-  /** Whether every commit of `sha` is on `base`. */
   isContainedIn(base: string, sha: string): Promise<boolean>;
-  /** The merged pull requests from this branch of the same repository into `base`. */
   mergedPulls(branch: string, base: string): Promise<MergedPull[]>;
-  /** The newest of the branch's last push, creation or restore and its last commit. */
   lastActivityAt(branch: string): Promise<Date>;
 }
 
@@ -113,7 +102,6 @@ export function createGitHubBranchReader(fetchFn: typeof fetch, slug: RepoSlug, 
     async isContainedIn(base, sha) {
       const path = `/compare/${encodeURIComponent(base)}...${encodeURIComponent(sha)}?per_page=1`;
       const response = await request(path);
-      // GitHub answers 404 when the two share no history: then nothing of the branch is on the base.
       if (response.status === HTTP_NOT_FOUND) return false;
       const raw = await bodyOf(response, path);
       if (!isRecord(raw) || typeof raw['ahead_by'] !== 'number') throw new Error('GitHub compare response has no ahead_by');
@@ -121,7 +109,6 @@ export function createGitHubBranchReader(fetchFn: typeof fetch, slug: RepoSlug, 
     },
     async mergedPulls(branch, base) {
       const pulls = await getAll(`/pulls?state=closed&head=${headFilter(branch)}&base=${encodeURIComponent(base)}`, 'closed pull requests');
-      // The filters are checked again here: a filter GitHub ignored must never make an unmerged branch look merged.
       return pulls.flatMap((raw) => {
         const head = recordAt(raw, 'head');
         const fromHere = isRecord(head['repo']) && textAt(head['repo'], 'full_name').toLowerCase() === slugText(slug).toLowerCase();

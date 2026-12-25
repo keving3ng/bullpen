@@ -8,41 +8,27 @@ import {
 } from './snapshot-schema.js';
 import type { AgentState, OfficeSnapshot, SnapshotAgent, SnapshotProject } from './snapshot-schema.js';
 
-/**
- * Builds the public office snapshot from Bullpen's own records. Everything it emits is an enum, a count,
- * a timestamp, or a project key and label derived in code from an allowlisted project name
- * (BULLPEN_PUBLIC_PROJECTS). A coordinator on a project that is not allowlisted is shown with project null.
- */
-
 export interface SnapshotBuildDeps {
   db: DatabaseSync;
-  /** All configured projects; an allowlisted name that is not configured is ignored. */
   projects: ProjectConfig[];
-  /** BULLPEN_PUBLIC_PROJECTS. */
   publicProjects: readonly string[];
   now: () => Date;
-  /** Coordinators running now, in start order. */
   activeRuns: () => RunSummary[];
-  /** True while a Leon turn is open. */
   leonBusy: () => boolean;
-  /** True while a triage pass is running. */
   triageBusy: () => boolean;
 }
 
 const TRIAGE_KIND = 'triage';
-/** Leon and Tess take two of the agent slots. */
 const MAX_COORDINATORS = MAX_AGENTS - 2;
 const KEY_SEPARATORS = /[^a-z0-9-]+/g;
 const EDGE_HYPHENS = /^-+|-+$/g;
 const LABEL_WORD_SEPARATORS = /[^A-Za-z0-9.]+/;
 
-/** A project name as a schema key: lowercase, other characters become hyphens. Undefined when no valid key results. */
 export function projectKeyOf(name: string): string | undefined {
   const key = name.toLowerCase().replace(KEY_SEPARATORS, '-').replace(EDGE_HYPHENS, '');
   return PROJECT_KEY_PATTERN.test(key) ? key : undefined;
 }
 
-/** A title-case label from a project name, restricted to the schema's characters. Undefined when none results. */
 export function projectLabelOf(name: string): string | undefined {
   const words = name.split(LABEL_WORD_SEPARATORS).filter((word) => word.length > 0);
   const label = words.map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join(' ').slice(0, MAX_LABEL_LENGTH).trim();
@@ -61,7 +47,6 @@ interface PublicProject {
   label: string;
 }
 
-/** The allowlisted, configured projects with a valid key and label, without duplicate keys, in config order. */
 function publicProjectsOf(deps: SnapshotBuildDeps): PublicProject[] {
   const allowed = new Set(deps.publicProjects);
   const chosen: PublicProject[] = [];

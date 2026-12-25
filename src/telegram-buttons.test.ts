@@ -9,7 +9,6 @@ const OWNER = 42;
 
 interface Call { url: string; body: Record<string, unknown> | undefined }
 
-/** `failures`: per Bot API method, the HTTP statuses its next calls fail with (then it succeeds). */
 function setup(updates: unknown[], failures: Record<string, number[]> = {}) {
   const calls: Call[] = [];
   const fakeFetch = (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
@@ -65,8 +64,7 @@ test('BULLPEN-183: a question-series tap keeps its buttons (code edits the messa
   assert.deepEqual(t.taps, [{ data: 'aqs:7:0:1', messageId: 500 }]);
 });
 
-test('a tap from anyone else, or from a group chat, is rejected and never routed', async () => {
-  // BULLPEN-122: a supergroup tap by another member is rejected too (security).
+test('a tap from anyone else, or from a group chat, is rejected and never routed (BULLPEN-122)', async () => {
   const t = setup([tap(1, 99, 'ask:7:0'), tap(2, OWNER, 'ask:7:0', 'group'), tap(3, 99, 'ask:7:0', 'supergroup')]);
   await t.telegram.pollOnce();
   assert.deepEqual(t.taps, []);

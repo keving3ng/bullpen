@@ -1,12 +1,6 @@
 import type { TicketState } from '../clients/workbench.js';
 import { reportSafely } from '../async.js';
 
-/**
- * BULLPEN-141: the front page reads synchronously, so it asks this cache for a ticket's Workbench status. A status
- * not held yet (or older than the TTL) reads as unknown while one read goes out in the background; the page polls,
- * so the next load has it. An unreadable ticket stays unknown, which the page treats as "still stuck".
- */
-
 const STATUS_TTL_MS = 60_000;
 
 interface CachedStatus {
@@ -15,7 +9,6 @@ interface CachedStatus {
 }
 
 export interface TicketStatusCache {
-  /** The last known Workbench status of the ticket, or undefined when none is held yet. */
   statusOf(ticket: string): string | undefined;
 }
 

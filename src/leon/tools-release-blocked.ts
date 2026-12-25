@@ -7,12 +7,6 @@ import { isTypedByKevin } from './turn-context.js';
 import { defineTool, LEON_ACTOR } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
 
-/**
- * BULLPEN-143: Kevin's typed plain-chat answer ("accept it as is") returns a blocked ticket to Ready. Only on Kevin's own
- * typed message (never voice, a button tap or a system turn), only with words quoted from that message, and only under
- * the same guards as an answer to a ticket question (releaseRefusal). BULLPEN-422: the quote must be a yes (isReleaseYes). The words go into a
- * comment, never into the spec. Dispatch rules are unchanged: a Bullpen self-ticket still needs Kevin's keg-stamper tap.
- */
 export const RELEASE_BLOCKED_SHAPE = {
   id: z.string().min(1).describe('The blocked ticket in a managed project'),
   kevins_words: z.string().min(1).max(2000).describe("Kevin's exact words from his message that release it, quoted"),
@@ -20,7 +14,6 @@ export const RELEASE_BLOCKED_SHAPE = {
 
 const TURN_REFUSAL = "refused: only Kevin's own typed message can release a blocked ticket (not voice, a button or a system turn); ask him to type it";
 const WORDS_REFUSAL = "refused: kevins_words must be quoted exactly from Kevin's message";
-/** BULLPEN-422: the quote must itself say yes, in a message with no question, negation or deferral. */
 const YES_REFUSAL = "refused: not a plain yes about this ticket: Kevin's whole message must say yes and name it, e.g. \"POUR-1: accept it as is\"";
 
 function normalize(text: string): string {
@@ -42,7 +35,6 @@ export function buildReleaseBlockedTool(deps: LeonToolDeps): SdkMcpToolDefinitio
       if (!isTypedByKevin(origin) || origin.kind !== 'kevin_telegram' || origin.tapped === true) return refuse(input.id, 'turn', TURN_REFUSAL);
       const words = input.kevins_words.trim();
       if (normalize(words) === '' || !normalize(origin.text).includes(normalize(words))) return refuse(input.id, 'words', WORDS_REFUSAL);
-      // BULLPEN-456: a yes to a stored question releases only what the option it agrees with says.
       if (!isReleaseYes(words, origin.text, input.id) || !answerAllows(origin, 'release', input.id)) return refuse(input.id, 'not_yes', YES_REFUSAL);
       const state = await deps.workbench.getTicketState(input.id);
       const id = state.ticket.id;
@@ -51,7 +43,6 @@ export function buildReleaseBlockedTool(deps: LeonToolDeps): SdkMcpToolDefinitio
       await deps.workbench.updateTicket(id, state.ticket.version, { status: 'ready', blocker: null });
       const day = (deps.now?.() ?? new Date()).toISOString().slice(0, 10);
       let commented = true;
-      // The ticket is Ready now: a failed comment must not report the release as unapplied.
       try {
         await deps.workbench.comment(id, `Kevin's words (Telegram, ${day}): "${words}". Bullpen cleared the blocker and moved the ticket to Ready on them.`);
       } catch (error) {

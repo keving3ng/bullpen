@@ -13,7 +13,6 @@ const COOKIE_VALUE_SEPARATOR = '=';
 const NOT_USED = 0;
 const USED = 1;
 
-/** The stored form of a secret: only this SHA-256 is ever written to the database. */
 function hashSecret(secret: string): string {
   return createHash('sha256').update(secret).digest('hex');
 }
@@ -27,12 +26,10 @@ function insertRow(db: DatabaseSync, secret: string, kind: string, expiresAtMs: 
     .run(hashSecret(secret), kind, new Date(expiresAtMs).toISOString(), NOT_USED);
 }
 
-/** Expired rows are removed lazily, when a login token is issued (never on unauthenticated requests). */
 function deleteExpired(db: DatabaseSync, now: Date): void {
   db.prepare('DELETE FROM web_sessions WHERE expires_at <= ?').run(now.toISOString());
 }
 
-/** Returns a raw single-use login token (valid 10 minutes); only its hash is stored. */
 export function issueLoginToken(db: DatabaseSync, now: Date): string {
   deleteExpired(db, now);
   const token = newSecret();
@@ -40,14 +37,12 @@ export function issueLoginToken(db: DatabaseSync, now: Date): string {
   return token;
 }
 
-/** True for a valid, unused, unexpired login token. Reads only: showing the sign-in page must not burn it. */
 export function loginTokenUsable(db: DatabaseSync, token: string, now: Date): boolean {
   const row = db.prepare('SELECT 1 AS found FROM web_sessions WHERE id_hash = ? AND kind = ? AND used = ? AND expires_at > ?')
     .get(hashSecret(token), KIND_LOGIN, NOT_USED, now.toISOString());
   return row !== undefined;
 }
 
-/** Burns a valid, unused login token and returns a new raw session id (valid 12 h); undefined for any other token. */
 export function exchangeLoginToken(db: DatabaseSync, token: string, now: Date): string | undefined {
   const burned = db.prepare('UPDATE web_sessions SET used = ? WHERE id_hash = ? AND kind = ? AND used = ? AND expires_at > ?')
     .run(USED, hashSecret(token), KIND_LOGIN, NOT_USED, now.toISOString());
@@ -57,7 +52,6 @@ export function exchangeLoginToken(db: DatabaseSync, token: string, now: Date): 
   return sessionId;
 }
 
-/** Every `bullpen_session` value in a Cookie header (a browser may send several). */
 function readSessionCookies(cookieHeader: string | undefined): string[] {
   if (cookieHeader === undefined) return [];
   const values: string[] = [];
@@ -76,18 +70,15 @@ function isStoredSession(db: DatabaseSync, sessionId: string, now: Date): boolea
   return row !== undefined;
 }
 
-/** True when any session cookie in the header holds a session id whose hash is stored, unexpired, as a session. */
 export function sessionValid(db: DatabaseSync, cookieHeader: string | undefined, now: Date): boolean {
   return readSessionCookies(cookieHeader).some((sessionId) => isStoredSession(db, sessionId, now));
 }
 
-/** A validated session as a long-lived connection keeps it: the stored hash and expiry, never the raw id. */
 export interface SessionRecord {
   idHash: string;
   expiresAt: Date;
 }
 
-/** The first session cookie in the header that is stored, unexpired, as a session; undefined when none is. */
 export function findSession(db: DatabaseSync, cookieHeader: string | undefined, now: Date): SessionRecord | undefined {
   for (const sessionId of readSessionCookies(cookieHeader)) {
     if (sessionId === '') continue;
@@ -99,7 +90,6 @@ export function findSession(db: DatabaseSync, cookieHeader: string | undefined, 
   return undefined;
 }
 
-/** True while the record has not expired and its row is still stored (deleting rows ends the session). */
 export function sessionRecordValid(db: DatabaseSync, record: SessionRecord, now: Date): boolean {
   if (now.getTime() >= record.expiresAt.getTime()) return false;
   const row = db.prepare('SELECT 1 AS found FROM web_sessions WHERE id_hash = ? AND kind = ? AND expires_at > ?')

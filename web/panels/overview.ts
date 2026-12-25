@@ -4,11 +4,6 @@ import { isRecord, recordsField, stringField } from '../read.js';
 import type { JsonRecord } from '../read.js';
 import { emptyNote, section } from './table.js';
 
-/**
- * BULLPEN-125: Kevin's front page, from /api/overview. Everything shown is already plain words from the server (no run
- * ids, event kinds or JSON); a link is shown as text, never as an anchor, like all untrusted text on this page.
- */
-
 function projectLine(project: string, line: string): string {
   return project === '' ? line : `${project}: ${line}`;
 }
@@ -35,7 +30,6 @@ function noteItem(item: JsonRecord): Child {
   return el('span', {}, [el('strong', { text: projectLine(stringField(item, 'project'), stringField(item, 'line')) }), el('span', { text: ` — ${stringField(item, 'note')}` })]);
 }
 
-/** The front page: what is running, what finished today, what waits on Kevin, what is stuck, and the usage line. */
 export function renderOverview(data: unknown): HTMLElement {
   if (!isRecord(data)) return emptyNote('Nothing to show yet.');
   const pacer = stringField(data, 'pacer');

@@ -6,13 +6,6 @@ import type { JobRunner } from '../scheduler/scheduler.js';
 import { BOARDROOM_TOPIC } from './notifier.js';
 import type { Notice, NoticeButton, Notifier } from './notifier.js';
 
-/**
- * BULLPEN-220, BULLPEN-221: open Boardroom Asks go to the Boardroom topic of Leon's group, and nowhere else, with an Approve button. The button's data names the Ask and its
- * version, so a press approves only that version. A press is approved in Workbench with the approve-only token and
- * Kevin's Telegram id; any other sender never reaches this code (the owner gate runs first).
- * Rejecting stays on the Workbench approval page: this token can only approve.
- */
-
 const ACTOR = 'bullpen';
 const APPROVE_PREFIX = 'bra';
 const TAP_PATTERN = /^bra:([A-Za-z0-9-]+):(\d+)$/;
@@ -26,7 +19,6 @@ export function approveButtonData(ask: OpenBoardroomAsk): string {
   return `${APPROVE_PREFIX}:${ask.id}:${ask.version}`;
 }
 
-/** The Ask and version a press names, or undefined for any other button data. */
 export function parseApproveTap(data: string): { askId: string; version: number } | undefined {
   const match = TAP_PATTERN.exec(data);
   return match === null ? undefined : { askId: String(match[1]), version: Number(match[2]) };
@@ -69,7 +61,6 @@ export interface AskPostDeps {
   now: () => Date;
 }
 
-/** Tells Kevin in his own chat, at most once a day, that Asks wait for a topic. Names no Ask and carries no button. */
 async function remindNoTopic(deps: AskPostDeps): Promise<void> {
   const since = new Date(deps.now().getTime() - NO_TOPIC_REMINDER_MS).toISOString();
   if (deps.db.prepare('SELECT 1 FROM notices WHERE ref = ? AND ts >= ? LIMIT 1').get(NO_TOPIC_REF, since) !== undefined) return;
@@ -83,7 +74,6 @@ async function remindNoTopic(deps: AskPostDeps): Promise<void> {
   await deps.notifier.notify({ kind: 'command_reply', text, ref: NO_TOPIC_REF });
 }
 
-/** False when there is no Boardroom topic to post in: nothing was sent. */
 async function postAsk(deps: AskPostDeps, ask: OpenBoardroomAsk): Promise<boolean> {
   if ((await deps.notifier.notify(askNotice(ask))) === 'no_topic') return false;
   for (const version of earlierPostedVersions(deps.db, ask)) {
@@ -92,7 +82,6 @@ async function postAsk(deps: AskPostDeps, ask: OpenBoardroomAsk): Promise<boolea
   return true;
 }
 
-/** Posts each open Ask once (per version). A failure leaves the Ask unposted, so the next pass retries it. */
 export async function postOpenAsks(deps: AskPostDeps): Promise<void> {
   for (const ask of await deps.asks.listOpenAsks()) {
     if (alreadyPosted(deps.db, ask)) continue;
@@ -101,7 +90,6 @@ export async function postOpenAsks(deps: AskPostDeps): Promise<void> {
   }
 }
 
-/** The approve-only token's secret, or undefined when it is not stored (the Ask buttons then stay off). */
 export async function loadApproveToken(
   getSecret: (name: 'workbench-approve-token') => Promise<string>,
   warn: (message: string) => void,
@@ -115,7 +103,6 @@ export async function loadApproveToken(
   }
 }
 
-/** The scheduler's runner for the posting job: nothing to do until the approve token is stored. */
 export function createBoardroomAskRunner(deps: Omit<AskPostDeps, 'asks'> & { asks: WorkbenchAskClient | undefined }): JobRunner {
   return async () => {
     if (deps.asks === undefined) return 'skipped';
@@ -134,7 +121,6 @@ export interface ApproveTapDeps {
   ownerTelegramId: number;
 }
 
-/** The reply for a press on an Approve button. Undefined when the data is not an Ask button. */
 export async function approveTapReply(deps: ApproveTapDeps, data: string): Promise<string | undefined> {
   const tap = parseApproveTap(data);
   if (tap === undefined) return undefined;

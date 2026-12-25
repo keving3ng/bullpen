@@ -6,16 +6,6 @@ import { HARD_CEILING } from '../usage/weekly-pace.js';
 import { defineTool, LEON_ACTOR } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
 
-/**
- * set_usage_target (BULLPEN-146, only with BULLPEN_USAGE_TARGET=on): Kevin's time-boxed five-hour usage target.
- * While it is active the five-hour ceiling is the target instead of the band's ceiling. It never passes the hard
- * ceiling, pauses or stale-usage rules, and it ends on its own at the end time.
- *
- * Gated like mayOverrideUsage (src/usage/override.ts): code reads the turn, never the tool input. The tool takes no
- * parameters; the percent and the end time come from Kevin's own typed text, which must say "usage target", give a
- * percent and "until HH:MM" (his local time), and carry no negation. A button tap or a voice transcript never sets it.
- */
-
 const MIN_PERCENT = 50;
 const MAX_PERCENT = Math.floor(HARD_CEILING * 100);
 const PERCENT_TO_FRACTION = 100;
@@ -23,7 +13,6 @@ const MS_PER_SECOND = 1000;
 const TARGET_PHRASE = /\b(usage|five[- ]?hour|5[- ]?hour)\s+target\b/i;
 const PERCENT_PATTERN = /\b(\d{2,3})\s*%/;
 const UNTIL_PATTERN = /\buntil\s+([01]?\d|2[0-3]):([0-5]\d)\b/i;
-/** BULLPEN-149: the whole message "sprint until 17:00" (with or without a slash) is a target at the hard ceiling until then. */
 const SPRINT_COMMAND = /^\s*\/?sprint\s+until\s+([01]?\d|2[0-3]):([0-5]\d)\s*$/i;
 const NEGATION = /\b(don['’]?t|do not|never|not|no)\b/i;
 

@@ -1,8 +1,3 @@
-/**
- * `npm run self-deploy`, run by the release job (src/release/workspace.ts; a coordinator run is refused, see run.ts):
- * tests and a fresh reviewer pass in parallel, then Keg's gated self-deploy endpoint.
- * Every printed line goes through a redactor holding the Keg token.
- */
 import { execFile, spawn } from 'node:child_process';
 import type { ChildProcessByStdio } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -21,7 +16,6 @@ const REVIEWER_TIMEOUT_MS = 15 * 60 * 1000;
 const REVIEWER_DIR_PREFIX = 'bullpen-reviewer-';
 const TEST_COMMAND = 'npm';
 const TEST_ARGS = ['test'];
-/** Test output goes to stderr so stdout carries only this script's own lines. */
 const STDERR_FD = 2;
 
 type ReviewerChild = ChildProcessByStdio<Writable, Readable, null>;
@@ -50,7 +44,6 @@ function runTests(): Promise<boolean> {
   });
 }
 
-/** Resolves to the child's stdout when it exits 0; rejects on a spawn error or any other exit. */
 function collectStdout(child: ReviewerChild): Promise<string> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
@@ -65,20 +58,14 @@ function collectStdout(child: ReviewerChild): Promise<string> {
 
 function spawnReviewer(prompt: string, dir: string): Promise<string> {
   const env = buildReviewerEnv(process.env, dir);
-  // Registered before the child starts, so nothing it or this script prints can carry the credential.
   registerReviewerCredentials(env, (value) => redactor.register(value));
   const child = spawn('claude', reviewerArgs(fastModeOffArgs(process.env)), { cwd: dir, env, stdio: ['pipe', 'pipe', 'inherit'], timeout: REVIEWER_TIMEOUT_MS });
   const stdout = collectStdout(child);
-  // A claude that dies before reading its prompt surfaces through 'close'; the broken pipe is not a second failure.
   child.stdin.on('error', () => undefined);
   child.stdin.end(prompt);
   return stdout;
 }
 
-/**
- * The reviewer runs in a fresh empty directory with a fresh HOME and config dir and an allowlisted env,
- * so the change under review cannot steer it (CLAUDE.md, .claude settings, hooks, .mcp.json) and it holds no other credential.
- */
 async function runClaude(prompt: string): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), REVIEWER_DIR_PREFIX));
   try {

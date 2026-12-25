@@ -1,5 +1,12 @@
 # Bullpen: notes for agents
 
+## No comments
+
+Code, tests, scripts, YAML, CSS, HTML and the Dockerfile carry no comments and no docstrings (BULLPEN-225, the rule of
+AGENTCONFIG-47). Rewrite the code until it needs no explanation; a reason or a shortcut goes on the ticket. Only shebang
+lines, generated files, vendored files and Markdown are exempt. `npm run lint` fails on any comment
+(`bullpen/no-comment`), and inline `eslint-disable` directives have no effect.
+
 ## Testing
 
 Tests are `src/**/*.test.ts` and `web/**/*.test.ts` (node:test). `npm test` runs `scripts/check-tests.mjs` first, then
@@ -16,7 +23,7 @@ On macOS some suites (the dependency snapshot, the screenshot reader) need GNU f
   copy-pasted tests that differ only in input.
 - **No tests for trivial code**: getters, constants, one-line wrappers, type shapes, or Node/SQLite/zod behaviour.
 - **Every regression test names the bug it guards**: put the ticket id (e.g. `BULLPEN-63:`) in the test name or in
-  a comment on the assertion.
+  the assertion message.
 - **A new test must fail without the change it covers.** Check it once (revert the change or break the line) before
   you commit.
 - **Delete tests with the code they test.** A test for an export used only by tests is dead: remove both.
@@ -47,7 +54,7 @@ diff does any of these:
   default, or untrusted content (tickets, messages, web pages) reaches a prompt without its fence.
 - **Swallowed error**: a catch that drops the error or its cause, or a floating promise.
 
-Not blockers (mark minor): naming, comment wording, test overlap that `scripts/check-tests.mjs` accepts, and docs
+Not blockers (mark minor): naming, test overlap that `scripts/check-tests.mjs` accepts, and docs
 that lag the code, unless the stale text is in `docs/OPERATIONS.md` and tells an operator to do the wrong thing.
 Every finding gives the file and line and a command that reproduces it. A finding without one is unverified, and it
 still blocks when it is critical or important, as the reviewer's blocking rule in `src/selfdeploy/reviewer.ts` says.

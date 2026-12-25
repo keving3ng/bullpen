@@ -13,7 +13,6 @@ const LOGIN_TOKEN_SHAPE = /^[0-9a-f]{64}$/;
 const NOSNIFF_HEADER = 'nosniff';
 const HOME_PATH = '/';
 const FORM_CONTENT_TYPE = 'application/x-www-form-urlencoded';
-/** A login form body is `t=` plus 64 hex characters; anything much larger is not one. */
 const MAX_LOGIN_BODY_BYTES = 1024;
 const BAD_LOGIN_PAGE = "This login link is invalid, used or expired. Send /web to Leon's bot for a new one.\n";
 const BAD_FORM_PAGE = 'Sign in with the button on the login page.\n';
@@ -21,7 +20,6 @@ const COOKIE_ATTRIBUTES = `Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${
 const SIGN_IN_STYLE = 'body{font:18px system-ui,sans-serif;margin:3rem 1.5rem;text-align:center}'
   + 'button{font:inherit;padding:1rem 2.5rem;border-radius:.6rem;border:0;background:#2b5cd6;color:#fff}';
 const SIGN_IN_STYLE_HASH = createHash('sha256').update(SIGN_IN_STYLE).digest('base64');
-/** The sign-in page runs no script, loads nothing, and may only post its form back to this origin. */
 const SIGN_IN_CSP = `default-src 'none'; style-src 'sha256-${SIGN_IN_STYLE_HASH}'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`;
 
 export interface WebAuthDeps {
@@ -34,7 +32,6 @@ function sendPlainPage(res: ServerResponse, status: number, body: string): void 
   res.end(body);
 }
 
-/** The sign-in page. `token` has already matched LOGIN_TOKEN_SHAPE (hex only), so it is safe inside the attribute. */
 function signInPage(token: string): string {
   return '<!doctype html><html lang="en"><head><meta charset="utf-8">'
     + '<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">'
@@ -47,18 +44,10 @@ function isWellFormedToken(token: string | null): token is string {
   return token !== null && LOGIN_TOKEN_SHAPE.test(token);
 }
 
-/**
- * True when the request carries a valid session cookie. Since BULLPEN-89 a session is needed only to see Kevin's
- * chat with Leon (directive #23); the rest of the page is open. Writes nothing.
- */
 export function hasSession(req: IncomingMessage, deps: WebAuthDeps): boolean {
   return sessionValid(deps.db, req.headers.cookie, deps.now());
 }
 
-/**
- * GET /login?t=<token>: shows a "Sign in" button that posts the token, and never burns it, so a link
- * prefetcher or preview crawler cannot use the link up. A token that could not sign in gets the 401 page.
- */
 export function handleLoginPage(query: URLSearchParams, res: ServerResponse, deps: WebAuthDeps): void {
   const token = query.get(LOGIN_TOKEN_PARAM);
   if (!isWellFormedToken(token) || !loginTokenUsable(deps.db, token, deps.now())) {
@@ -74,7 +63,6 @@ export function handleLoginPage(query: URLSearchParams, res: ServerResponse, dep
   res.end(signInPage(token));
 }
 
-/** Burns the token: a good one sets the session cookie and redirects home; anything else is the 401 page. */
 function exchangeAndRedirect(token: string | null, res: ServerResponse, deps: WebAuthDeps): void {
   const sessionId = isWellFormedToken(token) ? exchangeLoginToken(deps.db, token, deps.now()) : undefined;
   if (sessionId === undefined) return sendPlainPage(res, HTTP_UNAUTHORIZED, BAD_LOGIN_PAGE);
@@ -93,7 +81,6 @@ function isFormBody(req: IncomingMessage): boolean {
   return contentType.split(';')[0]?.trim().toLowerCase() === FORM_CONTENT_TYPE;
 }
 
-/** POST /login with a form body `t=<token>`: the only request that uses up a login token. */
 export function handleLoginSubmit(req: IncomingMessage, res: ServerResponse, deps: WebAuthDeps): void {
   if (!isFormBody(req)) {
     req.resume();
@@ -107,7 +94,6 @@ export function handleLoginSubmit(req: IncomingMessage, res: ServerResponse, dep
       chunks.push(chunk);
       return;
     }
-    // Answer now and stop reading: a client streaming an endless body must not hold the connection open.
     req.off('data', onData);
     req.off('end', onEnd);
     req.pause();

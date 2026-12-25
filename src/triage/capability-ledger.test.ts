@@ -109,12 +109,10 @@ function endRun(db: ReturnType<typeof openDatabase>, id: string, ticketId: strin
 test('BULLPEN-203: the weekly review counts capability blocks, the ones the check missed, flagged tickets that finished, unknowns and coverage', () => {
   const { db, sweep } = setup();
   sweep([{ projectId: 'tv', open: [TV16, DOCS, { ...ticket('TV-21', ''), acceptance: '' }] }]);
-  // TV-22's verdict was computed after its run started, so its run is not compared with it.
   sweep([{ projectId: 'tv', open: [TV16, DOCS, { ...ticket('TV-21', ''), acceptance: '' }, ticket('TV-22', 'Document the cast.')] }], LATER);
   endRun(db, 'r1', 'TV-20', 'blocked', "this needs Kevin's Mac, where the skill lives");
   endRun(db, 'r2', 'TV-16', 'done', null);
   endRun(db, 'r3', 'TV-20', 'blocked', 'tests fail');
-  // An unrelated concurrent change to main gives this block too: not a capability failure.
   endRun(db, 'r4', 'TV-20', 'blocked', 'docs project: main changed paths that are not documentation during the run (x.ts)');
   endRun(db, 'r5', 'TV-22', 'blocked', 'another repo is needed: botkit');
   const report = weeklyCapabilityReport(db, capabilityFingerprint(CONFIG), LATER);

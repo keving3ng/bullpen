@@ -21,10 +21,6 @@ function coordinatorRow(sessionId: string, ticketId: string, inputTokens: number
   };
 }
 
-/**
- * A Workbench that, like the real one (BENCH-237), keeps each idempotency key to one row: a repeat only fills the
- * fields it still holds as unknown (null), and can be down.
- */
 function fakeWorkbench(): UsageRowPoster & { rows: Map<string, UsageRow>; posts: number; down: boolean; refuse: Set<string> } {
   const bench = {
     rows: new Map<string, UsageRow>(), posts: 0, down: false, refuse: new Set<string>(),
@@ -52,9 +48,7 @@ test('BULLPEN-219: a retried post and a claim transfer that reports the same ses
   assert.equal(bench.rows.size, 0);
   assert.deepEqual(errors, ['usage row not posted: Workbench 503'], 'a failed post is reported and the row kept for the next round');
   bench.down = false;
-  // The ticket's claim moved to another run, which reports the same session again (with other numbers): the first is kept.
   sink.record(coordinatorRow('sess-1', 'BULLPEN-7', 999));
-  // A new session on the same ticket is real new usage: its own row.
   sink.record(coordinatorRow('sess-2', 'BULLPEN-7', 300));
   await sink.flush();
   await sink.flush();

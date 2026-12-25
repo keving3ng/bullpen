@@ -5,13 +5,6 @@ import { capReleasedSince, lastCap } from './cap.js';
 import { HEALING_KIND } from './healer.js';
 import type { Condition, Finding, Fix, FixResult } from './healer.js';
 
-/**
- * BULLPEN-73: the self-check's conditions (src/healing/healer.ts runs them). Each takes narrow dependencies so tests
- * can simulate the failure; app.ts wires the real ones (src/healing/probes.ts, the supervisor, the resource guard).
- * Only coordinator-owned processes (through the resource guard) and Bullpen-created files (run work dirs, transcripts)
- * are ever touched, and unpushed commits are saved on a branch before any work dir is removed (supervisor).
- */
-
 const MINUTE_MS = 60_000;
 const MIB = 1024 * 1024;
 const CLOCK_TICKS_PER_SECOND = 100;
@@ -28,7 +21,6 @@ function minutes(ms: number): number {
   return Math.round(ms / MINUTE_MS);
 }
 
-/** The supervisor's side of the run fixes. */
 export interface HealingSupervisor {
   runActivity(): RunActivity[];
   restartAttempt(runId: string, reason: string): boolean;
@@ -37,7 +29,6 @@ export interface HealingSupervisor {
   cleanupLeftoverWorkDirs(): Promise<string[]>;
 }
 
-/** The resource guard's side: /proc reads and stops of coordinator-uid processes only. */
 export interface HealingGuard {
   runProgress(): Promise<Map<string, RunProgress>>;
   stopLargestCommand(why: string): Promise<{ runId: string | undefined; pid: number; rssMiB: number } | undefined>;
@@ -46,10 +37,6 @@ export interface HealingGuard {
   stopLeftovers(minAgeMs: number, why: string): Promise<number>;
 }
 
-/**
- * Did the self-check already return this ticket to Ready (or restart it) for this condition recently? Then the next
- * time it is blocked with the cause instead of retried ("retry once").
- */
 export function healedRecently(db: DatabaseSync, ticket: string, condition: string, sinceIso: string): boolean {
   const row = db.prepare(
     `SELECT 1 FROM events WHERE kind = ? AND ticket = ? AND ts >= ? AND json_extract(payload, '$.condition') = ?
@@ -58,34 +45,22 @@ export function healedRecently(db: DatabaseSync, ticket: string, condition: stri
   return row !== undefined;
 }
 
-// ---- 1. Container memory high for several minutes ---------------------------------------------------------
-
 export interface MemoryUsage {
-  /** Memory in use that cannot simply be dropped (cgroup memory.current minus inactive file cache). */
   usedBytes: number;
   limitBytes: number;
 }
 
 export interface MemoryConditionDeps {
-  /** Undefined: no container limit to compare against (local dev); the condition is then never detected. */
   usage(): Promise<MemoryUsage | undefined>;
   guard: Pick<HealingGuard, 'stopLargestCommand' | 'runProgress'>;
   supervisor: Pick<HealingSupervisor, 'runActivity' | 'endForHealing'>;
-  /** The ticket was already returned to Ready for memory recently: block it instead. */
   retriedBefore(ticket: string): boolean;
   thresholdPercent: number;
-  /** Once detected, memory has recovered (and the hold lifts) only below this, so the hold does not flap. */
   recoverPercent: number;
-  /** Consecutive one-minute checks over the threshold before acting. */
   sustainChecks: number;
   cooldownMs: number;
 }
 
-/**
- * The 2026-12-06 case. First fix: stop the largest coordinator-owned command (the guard's SIGTERM, then SIGKILL).
- * Second: stop the run that owned it (else the run with the most memory), return its ticket to Ready (blocked with
- * the cause if memory already sent it back once), and hold dispatch until memory recovers.
- */
 export function memoryCondition(deps: MemoryConditionDeps): Condition {
   let lastOwner: string | undefined;
   let high = false;
@@ -151,15 +126,11 @@ export function memoryCondition(deps: MemoryConditionDeps): Condition {
   };
 }
 
-// ---- 2. Run with no output and no progress --------------------------------------------------------------
-
 export interface StalledRunConditionDeps {
   supervisor: Pick<HealingSupervisor, 'runActivity' | 'restartAttempt' | 'endForHealing'>;
   guard: Pick<HealingGuard, 'runProgress' | 'stopRunCommands'>;
   now: () => number;
-  /** No coordinator output for this long... */
   quietMs: number;
-  /** ...and less than this much command CPU over that same window. */
   minCpuTicks: number;
   cooldownMs: number;
 }
@@ -169,13 +140,6 @@ interface CpuSample {
   cpuTicks: number;
 }
 
-/**
- * Stalled: no coordinator stream line for `quietMs` AND its commands used less than `minCpuTicks` of CPU over that
- * window (measured by the self-check's own samples, so a fresh start or a restart needs a full window first). A long
- * test run uses CPU; a deploy wait (at most 15 min) is shorter than the window. First fix: stop the run's current
- * commands. Second: restart the coordinator once in the same worktree; a run that stalls again after its restart is
- * ended and its ticket blocked with the cause (no more retries).
- */
 export function stalledRunCondition(deps: StalledRunConditionDeps): Condition {
   const samples = new Map<string, CpuSample[]>();
   const activity = new Map<string, RunActivity>();
@@ -219,7 +183,6 @@ export function stalledRunCondition(deps: StalledRunConditionDeps): Condition {
       const findings: Finding[] = [];
       for (const run of runs) {
         const current = progress.get(run.runId);
-        // No live coordinator process (setup, between attempts): not this condition's business (the 2 h limit holds).
         if (current === undefined) {
           samples.delete(run.runId);
           continue;
@@ -245,22 +208,13 @@ export function stalledRunCondition(deps: StalledRunConditionDeps): Condition {
   };
 }
 
-// ---- 3. Leftover processes or worktrees from ended runs -------------------------------------------------
-
 export interface LeftoversConditionDeps {
   supervisor: Pick<HealingSupervisor, 'runActivity' | 'leftoverWorkDirs' | 'cleanupLeftoverWorkDirs'>;
   guard: Pick<HealingGuard, 'leftoverProcesses' | 'stopLeftovers'>;
-  /** A coordinator-uid process younger than this is never a leftover (Bullpen's own short git and kill commands). */
   minProcessAgeMs: number;
   cooldownMs: number;
 }
 
-/**
- * Leftover coordinator-uid processes are looked for only while no run is active: coordinators share a uid, so with a
- * run active Bullpen cannot tell a leftover from that run's own background process. Leftover work dirs are those no
- * active, running or awaiting-deploy run uses. Seen on two checks in a row, then cleaned up (unpushed commits saved
- * first); if they are still there after that, Kevin is alerted.
- */
 export function leftoversCondition(deps: LeftoversConditionDeps): Condition {
   return {
     id: 'leftovers',
@@ -287,8 +241,6 @@ export function leftoversCondition(deps: LeftoversConditionDeps): Condition {
   };
 }
 
-// ---- 4. Data disk nearly full ---------------------------------------------------------------------------
-
 export interface DiskUsage {
   usedBytes: number;
   totalBytes: number;
@@ -296,15 +248,12 @@ export interface DiskUsage {
 
 export interface DiskConditionDeps {
   usage(): Promise<DiskUsage | undefined>;
-  /** Prunes under the existing retention rules (transcripts, leftover work dirs); returns what it did. */
   prune(): Promise<string>;
   thresholdPercent: number;
-  /** Once detected, the disk has room again (and a hold lifts) only below this. */
   recoverPercent: number;
   cooldownMs: number;
 }
 
-/** First fix: prune under the existing retention rules. If the disk is still nearly full: hold dispatch, alert Kevin. */
 export function diskCondition(deps: DiskConditionDeps): Condition {
   let full = false;
   return {
@@ -332,22 +281,16 @@ export function diskCondition(deps: DiskConditionDeps): Condition {
   };
 }
 
-// ---- 5. Workbench, Keg or GitHub unreachable ------------------------------------------------------------
-
 export interface ServiceProbe {
   name: string;
-  /** True when the service answered (any HTTP status below 500). Must settle (bounded by the caller's timeout). */
   reachable(): Promise<boolean>;
 }
 
 export interface UnreachableConditionDeps {
   services: ServiceProbe[];
   now: () => number;
-  /** Failed probes in a row before the service counts as unreachable. */
   failuresToDetect: number;
-  /** Probe backoff while a service is down: doubles from one check up to this. */
   maxBackoffMs: number;
-  /** How long dispatch is held (and probes retried) before Kevin is alerted. */
   alertAfterMs: number;
 }
 
@@ -357,10 +300,6 @@ interface ProbeState {
   nextAt: number;
 }
 
-/**
- * Back off and retry; hold dispatch while a service is unreachable. Kevin is alerted once when it stays down past
- * `alertAfterMs`, and once more when it recovers.
- */
 export function unreachableCondition(deps: UnreachableConditionDeps): Condition {
   const states = new Map<string, ProbeState>();
   return {
@@ -400,31 +339,20 @@ export function unreachableCondition(deps: UnreachableConditionDeps): Condition 
   };
 }
 
-// ---- 6. Telegram polling or scheduler loop stalled -------------------------------------------------------
-
 export interface WatchedLoop {
   name: string;
-  /** Epoch ms of the loop's last sign of life (Telegram's last good poll, the scheduler's last tick). */
   lastOkAt(): number | undefined;
-  /** BULLPEN-215: why the loop's last try failed (e.g. "getUpdates failed: TypeError"), named in Kevin's alert. */
   lastFailure?(): string | undefined;
-  /** Aborts the loop and starts a fresh one. */
   restart(): void;
 }
 
 export interface LoopConditionDeps {
   loops: WatchedLoop[];
   now: () => number;
-  /** When this process started: a loop that has not reported yet is measured from here. */
   startedAt: number;
   maxAgeMs: number;
   cooldownMs: number;
-  /**
-   * Shuts Bullpen down cleanly and exits so the container restarts. Only set once the container's restart policy is
-   * confirmed (BULLPEN_HEALING_EXIT_ON_STALL=1); otherwise healing gives up with an alert after the restart.
-   */
   exit?: () => void;
-  /** Bullpen already exited for a stalled loop recently (persisted, so a restart cannot loop). */
   exitedRecently?: () => boolean;
 }
 
@@ -471,23 +399,16 @@ export function loopStalledCondition(deps: LoopConditionDeps): Condition {
   };
 }
 
-// ---- 7. Same ticket keeps failing the same way ------------------------------------------------------------
-
 export interface RepeatFailureConditionDeps {
   db: DatabaseSync;
   now: () => number;
-  /** Failed runs in a row, with the same failure, before retries stop. */
   failures: number;
   windowMs: number;
-  /** Epoch ms: runs that ended before this (before the self-check started) never count. */
   since: number;
-  /** Tickets with an active run are left alone. */
   activeTickets(): Set<string>;
-  /** Marks the ticket blocked in Workbench with the cause (never moves it to Ready). Returns what it did. */
   block(project: string, ticket: string, reason: string): Promise<string>;
 }
 
-/** Run outcomes that count as a failure (Kevin's or Leon's stop, a lost claim, a usage pause or a restart do not). */
 const FAILURE_OUTCOMES = ['blocked', 'setup_failed', 'timed_out', 'requeued', 'healing_blocked'];
 
 interface EndedRun {
@@ -498,16 +419,11 @@ interface EndedRun {
   ended_at: string;
 }
 
-/** The failure's shape: outcome plus its reason with numbers, hashes and ids blurred, so retries compare equal. */
 export function failureSignature(outcome: string, reason: string | undefined): string {
   const text = (reason ?? '').toLowerCase().replace(/[0-9a-f]{7,}/g, '#').replace(/\d+/g, '#').replace(/\s+/g, ' ').trim().slice(0, 160);
   return text === '' ? outcome : `${outcome}: ${text}`;
 }
 
-/**
- * The last `failures` ended runs of a ticket (within the window, since the self-check last blocked it) all failed
- * with the same signature: retrying again would fail the same way, so the ticket is marked blocked with the cause.
- */
 export function repeatFailureCondition(deps: RepeatFailureConditionDeps): Condition {
   const reasonOf = (runId: string): string | undefined => {
     const row = deps.db.prepare("SELECT payload FROM events WHERE kind IN ('blocked', 'error') AND json_extract(payload, '$.runId') = ? ORDER BY id DESC LIMIT 1").get(runId);
@@ -545,7 +461,6 @@ export function repeatFailureCondition(deps: RepeatFailureConditionDeps): Condit
       for (const [ticket, runs] of byTicket) {
         if (active.has(ticket)) continue;
         const blockedAt = lastBlockAt(ticket);
-        // A released cap allows exactly one attempt: one failure blocks again, the cap is not reset.
         const need = blockedAt !== undefined && capReleasedSince(deps.db, ticket, blockedAt) ? 1 : deps.failures;
         const recent = runs.filter((run) => blockedAt === undefined || run.ended_at > blockedAt).slice(0, need);
         if (recent.length < need || !recent.every((run) => FAILURE_OUTCOMES.includes(run.outcome))) continue;
@@ -564,22 +479,15 @@ export function repeatFailureCondition(deps: RepeatFailureConditionDeps): Condit
 export interface CappedTicket {
   project: string;
   ticket: string;
-  /** The fingerprint of the ticket's text now (cap.ts capFingerprint). */
   fingerprint: string;
 }
 
 export interface CapReleaseConditionDeps {
   db: DatabaseSync;
-  /** Capped tickets still blocked with the cap label, read from Workbench now. */
   cappedTickets(): Promise<CappedTicket[]>;
-  /** Removes the cap label: the ticket's text changed, so it gets one new attempt. Returns the detail for the event. */
   release(ticket: string): Promise<string>;
 }
 
-/**
- * A capped ticket whose text changed since it was capped gets one new attempt: the cap label is removed (Workbench's
- * hold_cleared condition is then met, and the ticket returns to Ready at its next check). Released once per cap.
- */
 export function capReleaseCondition(deps: CapReleaseConditionDeps): Condition {
   return {
     id: 'cap_release',

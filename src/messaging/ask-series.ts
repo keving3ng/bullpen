@@ -7,19 +7,11 @@ import type { NoticeButton, Notifier } from './notifier.js';
 import { NO_REPLY } from './notifier.js';
 import { isWithdrawnButton } from './withdrawn-buttons.js';
 
-/**
- * BULLPEN-183: a question series (ask_kevin_series) is one Telegram message that steps through its questions. Each
- * button names the series' `ask` event, the step it was shown at and the option (`aqs:<eventId>:<step>:<option>`, or
- * `back`), so a tap is resolved from Bullpen's own record and a stale or doubled tap does nothing. Code edits the message
- * to the next step, then into a one-line summary, and hands Leon all the answers in one message.
- */
-
 export interface SeriesQuestion {
   question: string;
   options: string[];
 }
 
-/** `end`: Leon gets every answer in one message once the last is tapped. `each`: one message per answer. */
 export type SeriesDelivery = 'end' | 'each';
 
 export interface StoredSeries {
@@ -37,18 +29,15 @@ const SERIES_TAP_COMMAND = 'series_tap';
 const KEVIN_ACTOR = 'kevin';
 const BULLPEN_ACTOR = 'bullpen';
 
-/** True for a series button: Telegram leaves its buttons alone on a tap, since code edits the message to the next step. */
 export function isSeriesTap(data: string): boolean {
   return TAP_PATTERN.test(data);
 }
 
-/** The buttons of step `step`: its options, then Back from the second step on. */
 export function seriesButtons(eventId: number, step: number, options: readonly string[]): NoticeButton[] {
   const buttons = options.map((label, index) => ({ label, data: `${SERIES_PREFIX}:${eventId}:${step}:${index}` }));
   return step === 0 ? buttons : [...buttons, { label: BACK_LABEL, data: `${SERIES_PREFIX}:${eventId}:${step}:${BACK}` }];
 }
 
-/** The message at step `answers.length`: header with progress, the answers so far, then the question. */
 export function seriesStepText(series: Pick<StoredSeries, 'title' | 'questions'>, answers: readonly string[]): string {
   const step = answers.length;
   const progress = `${step + 1} of ${series.questions.length}`;
@@ -57,7 +46,6 @@ export function seriesStepText(series: Pick<StoredSeries, 'title' | 'questions'>
   return [header, ...done, series.questions[step]?.question ?? ''].join('\n');
 }
 
-/** The finished message: one line with every answer. */
 export function seriesSummaryText(series: Pick<StoredSeries, 'title'>, answers: readonly string[]): string {
   return `✓ ${series.title ?? 'Answered'}: ${answers.join(' · ')}`;
 }
@@ -76,7 +64,6 @@ export function storedSeries(db: DatabaseSync, eventId: number): StoredSeries | 
   return { eventId, title, questions, deliver: payload['deliver'] === 'each' ? 'each' : 'end' };
 }
 
-/** Kevin's answers so far, replayed from the accepted taps (a Back drops the last one). */
 export function seriesAnswers(db: DatabaseSync, series: StoredSeries): string[] {
   const rows = db
     .prepare("SELECT payload FROM events WHERE kind = 'answer' AND json_extract(payload, '$.command') = ? AND json_extract(payload, '$.askEventId') = ? ORDER BY id")
@@ -94,11 +81,9 @@ export interface SeriesTapDeps {
   db: DatabaseSync;
   redactor: Redactor;
   notifier: Pick<Notifier, 'replace' | 'markAnswered'>;
-  /** Hands Leon a message that stands for Kevin's taps (queued like his own messages). */
   deliver: (text: string, messageId: number, askTap: { eventId: number; optionIndex: number }) => void;
 }
 
-/** What Leon reads once answers are in: fenced (Leon wrote the questions), with the rule that a tap needs no acknowledgement. */
 function answersText(series: StoredSeries, answers: readonly string[], event: 'finished' | 'one' | 'back'): string {
   const pairs = answers.map((answer, index) => ({ question: series.questions[index]?.question ?? '', answer }));
   const total = series.questions.length;
@@ -111,15 +96,9 @@ function answersText(series: StoredSeries, answers: readonly string[], event: 'f
   return `${lead} ${rule}\n${fenceUntrusted('leon', JSON.stringify(pairs))}`;
 }
 
-/**
- * Handles a tap on a series button: edits the message to the next step or the summary, records the tap, and hands Leon
- * the answers. A tap on a step that is no longer showing (a double tap, an old copy) is logged and does nothing more.
- * Returns false for data that is no series button.
- */
 async function handleSeriesTap(deps: SeriesTapDeps, data: string, messageId: number): Promise<boolean> {
   const match = TAP_PATTERN.exec(data);
   if (match === null) return false;
-  // A step of a withdrawn question: consumed, so nothing is recorded or delivered.
   if (isWithdrawnButton(deps.db, data)) return true;
   const series = storedSeries(deps.db, Number(match[1]));
   const step = Number(match[2]);
@@ -145,14 +124,11 @@ async function handleSeriesTap(deps: SeriesTapDeps, data: string, messageId: num
     shown = await deps.notifier.replace(messageId, next.text, next.buttons);
   } catch (cause) {
     appendEvent(deps.db, deps.redactor, { actor: BULLPEN_ACTOR, kind: 'error', payload: { stage: 'series_step', askEventId: series.eventId, message: cause instanceof Error ? cause.message : String(cause) } });
-    // Before the last answer the tap is not recorded: the step still showing keeps working buttons, so Kevin taps again.
     if (!finished) return true;
   }
-  // Recorded only once the next step shows (or, on the last answer, always: the answers are complete without the summary).
   appendEvent(deps.db, deps.redactor, { actor: KEVIN_ACTOR, kind: 'answer', payload: { command: SERIES_TAP_COMMAND, askEventId: series.eventId, step, option: option ?? BACK } });
   const askTap = { eventId: series.eventId, optionIndex: choice === BACK ? -1 : Number(choice) };
   if (finished) {
-    // BULLPEN-100/174: the series is answered only now: one decision-queue item, settled once.
     deps.notifier.markAnswered(shown ?? messageId);
     deps.deliver(answersText(series, answers, 'finished'), shown ?? messageId, askTap);
   } else if (series.deliver === 'each') {
@@ -161,10 +137,6 @@ async function handleSeriesTap(deps: SeriesTapDeps, data: string, messageId: num
   return true;
 }
 
-/**
- * The tap handler for series buttons. Taps are handled one at a time, so two taps on one step can never both pass the
- * stale check before either is recorded. Resolves false for data that is no series button.
- */
 export function createSeriesTapHandler(deps: SeriesTapDeps): (data: string, messageId: number) => Promise<boolean> {
   const queue = new SerialQueue();
   return (data, messageId) => (TAP_PATTERN.test(data) ? queue.run(() => handleSeriesTap(deps, data, messageId)) : Promise.resolve(false));

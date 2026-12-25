@@ -19,15 +19,12 @@ function lockfile(packages: Record<string, unknown>, version = 3): string {
 
 interface Fixture {
   dataDir: string;
-  /** Every deps-user command, with its env. */
   depsCalls: Array<{ args: string[]; env: Record<string, string> }>;
-  /** The run user's npm commands (the rest run for real). */
   runNpm: string[][];
   worktree: (name: string, lock: string) => string;
   ready: ReturnType<typeof createDepsReadier>;
 }
 
-/** The fake `npm ci` writes node_modules/pkg/index.js (mode 0666) and a .bin symlink; npm rebuild is recorded. */
 function fixture(options: { ciCode?: number; rebuildCode?: number; ciGate?: Promise<void>; queueWaitMs?: number } = {}): Fixture {
   const root = mkdtempSync(join(tmpdir(), 'bullpen-deps-'));
   const dataDir = join(root, 'data');
@@ -79,7 +76,6 @@ test('BULLPEN-94: the first run builds the snapshot with no package code; later 
   const snapshotFile = join(depCacheDirFor(f.dataDir), 'app', readdirSync(join(depCacheDirFor(f.dataDir), 'app'))[0] ?? '', 'node_modules', 'pkg', 'index.js');
   assert.equal(statSync(snapshotFile).mode & 0o022, 0, 'nobody but Bullpen may write the snapshot');
   assert.equal(readFileSync(join(first, 'node_modules', '.bin', 'pkg'), 'utf8'), 'v1', 'the .bin link is copied as a link');
-  // The first run poisons its own copy; the next run of the project, and another project, still get the lockfile's bytes.
   writeFileSync(join(first, 'node_modules', 'pkg', 'index.js'), 'poisoned');
   const second = f.worktree('second', lock);
   assert.deepEqual(await f.ready(runOf(second)), { outcome: 'hit' });
@@ -113,7 +109,6 @@ test('BULLPEN-94: only lockfiles that pin every package to a registry tarball an
   symlinkSync(join(linked, 'real-lock.json'), join(linked, 'package-lock.json'));
   assert.deepEqual(await f.ready(runOf(linked)), { outcome: 'none' }, 'a symlinked lockfile is never read');
   assert.equal(npmCis(f).length, 0);
-  // BULLPEN-236 (release reviewer on BULLPEN-94): npm rebuild never runs the root's own scripts, so such a project installs itself.
   const own = f.worktree('own', lockfile({ 'node_modules/pkg': PKG }));
   writeFileSync(join(own, 'package.json'), '{"name":"app","scripts":{"test":"x","postinstall":"patch-package"}}');
   assert.deepEqual(await f.ready(runOf(own)), { outcome: 'refused', reason: 'package.json has its own install scripts (postinstall)' });

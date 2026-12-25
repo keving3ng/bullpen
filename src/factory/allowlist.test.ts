@@ -11,7 +11,6 @@ import type { FactoryChange } from './allowlist.js';
 const ADDED = (path: string): RawChange => ({ path, oldMode: '000000', newMode: '100644' });
 const EDITED = (path: string): RawChange => ({ path, oldMode: '100644', newMode: '100644' });
 
-/** A change whose commits made exactly these path changes, one line each, adding `lines` to every file. */
 function change(entries: RawChange[], lines: string[] = ['assert.ok(true);']): FactoryChange {
   return {
     walked: entries,
@@ -87,7 +86,6 @@ test('BULLPEN-91: a change to any never-allowed group is stopped, even when it i
     [ADDED('src/office/new.ts'), 'it changed a file outside the tap-free list'],
   ];
   for (const [entry, expected] of cases) {
-    // Next to an allowed change, so the stop is the path's doing, not the change as a whole.
     assert.deepEqual(reasons([ADDED('src/office/new.test.ts'), entry]), [expected], entry.path);
   }
 });
@@ -96,7 +94,6 @@ test('BULLPEN-91: deletions, renames, odd modes, binaries, skipped tests, size a
   const allowed = 'src/office/activity.test.ts';
   const cases: [string, FactoryChange, string, string][] = [
     ['deletion', change([{ path: allowed, oldMode: '100644', newMode: '000000' }]), 'bullpen', 'it deleted or renamed a file'],
-    // A rename is a deletion plus an addition under --no-renames; a deletion in an earlier commit counts too.
     ['rename', { ...change([ADDED('src/office/renamed.test.ts')]), walked: [{ path: allowed, oldMode: '100644', newMode: '000000' }, ADDED('src/office/renamed.test.ts')] }, 'bullpen', 'it deleted or renamed a file'],
     ['symlink', change([{ path: 'src/office/link.test.ts', oldMode: '000000', newMode: '120000' }]), 'bullpen', 'it changed a file that is not plain text'],
     ['executable', change([{ path: allowed, oldMode: '100644', newMode: '100755' }]), 'bullpen', 'it changed a file that is not plain text'],
@@ -111,7 +108,6 @@ test('BULLPEN-91: deletions, renames, odd modes, binaries, skipped tests, size a
   for (const [name, input, project, expected] of cases) {
     assert.deepEqual(reasonsOf(project, input), [expected], name);
   }
-  // A file new in an earlier commit is new on main; an existing test edited away and back is not.
   const touchedBack = { ...change([ADDED('src/office/new.test.ts')]), walked: [ADDED('src/office/new.test.ts'), EDITED('src/secrets.test.ts')] };
   assert.deepEqual(reasonsOf('bullpen', touchedBack), ['it changed the password and secret code']);
   for (const line of ["+test.skip('x', () => {});", "+it.only('x')", "+test('x', { skip: true }, () => {})", "+test('x', { todo: 'later' })", "+describe ['skip']('x')", '+test . only(', "+const skip = true; test('x', { skip }, () => {})", '+// only this one for now']) {
@@ -149,7 +145,7 @@ test('BULLPEN-91: the check reads modes, binaries, deletions and skipped tests f
       const verdict = await checkFactoryCommits((args) => git(args), 'bullpen', base, await commit());
       return verdict.ok ? [] : verdict.reasons;
     };
-    write('src/office/todo-list.test.ts', "test('new', () => {});\n"); // a path with 'todo' is not a skipped test
+    write('src/office/todo-list.test.ts', "test('new', () => {});\n");
     write('docs/note.md', 'todo: more\n');
     assert.deepEqual(await check(), [], 'a new test and an edited docs note pass');
     write('docs/other.md', 'new\n');

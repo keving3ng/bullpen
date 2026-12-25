@@ -2,7 +2,6 @@ import type { DatabaseSync } from 'node:sqlite';
 import { SHADOW_RETENTION_DAYS } from './settings.js';
 import type { ShadowFunction } from './settings.js';
 
-/** A tool call a model made in a turn; `output` is what it got back (live: the real result, shadow: a replay or a stub). */
 export interface ToolCall {
   name: string;
   input: unknown;
@@ -24,13 +23,10 @@ export interface ShadowTurnRecord {
   liveMs: number;
   shadowMs: number;
   advisorCalls: number;
-  /** Tokens and list-price cost of the advisor model in the candidate turn (0 when it was not consulted). */
   advisorTokens?: number;
   advisorCostUsd?: number;
-  /** List-price cost of each side's turn (live: undefined when not known); the candidate's includes the advisor. */
   liveCostUsd?: number;
   shadowCostUsd?: number;
-  /** Why the shadow run failed; its other fields are then empty. */
   error?: string;
 }
 
@@ -57,14 +53,12 @@ export function insertShadowTurn(db: DatabaseSync, record: ShadowTurnRecord): nu
   return Number(result.lastInsertRowid);
 }
 
-/** Tokens the shadow runs used on the UTC day of `now`. */
 export function shadowTokensToday(db: DatabaseSync, now: Date): number {
   const dayStart = `${now.toISOString().slice(0, 10)}T00:00:00.000Z`;
   const row = db.prepare('SELECT COALESCE(SUM(shadow_tokens), 0) AS n FROM shadow_turns WHERE ts >= ?').get(dayStart);
   return Number(row?.['n'] ?? 0);
 }
 
-/** Deletes turns past the retention limit; returns how many. */
 export function pruneShadowTurns(db: DatabaseSync, now: Date): number {
   const cutoff = new Date(now.getTime() - SHADOW_RETENTION_DAYS * MS_PER_DAY).toISOString();
   return Number(db.prepare('DELETE FROM shadow_turns WHERE ts < ?').run(cutoff).changes);
@@ -102,7 +96,6 @@ function toStored(row: Record<string, unknown>): StoredShadowTurn {
   return turn;
 }
 
-/** Shadow turns that finished without error and have no verdict yet, oldest first. */
 export function unjudgedTurns(db: DatabaseSync, limit: number): StoredShadowTurn[] {
   return db.prepare('SELECT * FROM shadow_turns WHERE verdict IS NULL AND error IS NULL ORDER BY id ASC LIMIT ?').all(limit).map(toStored);
 }
@@ -122,7 +115,6 @@ export interface ShadowSummary {
   shadowTokens: number;
 }
 
-/** Counts of the turns shadowed since `since` (an ISO time). */
 export function shadowSummarySince(db: DatabaseSync, since: string): ShadowSummary {
   const row = db
     .prepare(

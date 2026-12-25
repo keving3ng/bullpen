@@ -1,8 +1,3 @@
-/**
- * The room: an isometric low-poly office seen through an orthographic camera. Leon's gold-edged office in the
- * middle, Tess's desk at the back, a pod with a desk per project (in first-seen order), the whiteboard with the
- * queue on the left wall, a coffee machine on the right wall and Leon's phone at the corner of his office.
- */
 import {
   AmbientLight, BoxGeometry, Color, DirectionalLight, Group, HemisphereLight, Mesh, MeshBasicMaterial, OrthographicCamera, PlaneGeometry, Scene,
   Sprite,
@@ -38,11 +33,9 @@ const RUG_HEIGHT = 0.03;
 const RUG_BORDER = 0.12;
 const DESK_TOP_Y = 0.78;
 const LABEL_Y = 0.05;
-/** The camera sits along (1, 1, 1): a true isometric view. */
 const CAMERA_DISTANCE = 60;
 const CAMERA_TARGET_Y = 0.8;
 const VIEW_MARGIN = 1.08;
-/** Projected size factors of the floor diamond and the walls in an isometric view. */
 const ISO_WIDTH_FACTOR = 2 * Math.SQRT2;
 const ISO_FLOOR_HEIGHT_FACTOR = (2 * Math.SQRT2) / Math.sqrt(3);
 const ISO_WALL_HEIGHT_FACTOR = Math.sqrt(2 / 3);
@@ -54,7 +47,6 @@ const DIM_FACTOR = 0.35;
 const BOARD_WIDTH = 4.2;
 const BOARD_HEIGHT = 2.1;
 const BOARD_Y = 1.9;
-/** The board's face sits just proud of its frame. */
 const BOARD_STANDOFF = 0.07;
 const BOARD_CANVAS_WIDTH = 512;
 const BOARD_CANVAS_HEIGHT = 256;
@@ -85,7 +77,6 @@ function at(object: Object3D, x: number, y: number, z: number): Object3D {
   return object;
 }
 
-/** A desk turned to face the room, its monitor's back to the camera. Placed at `point`. */
 function buildDesk(point: FloorPoint): Group {
   const desk = new Group();
   desk.add(
@@ -114,7 +105,6 @@ function darken(color: number, amount: number): number {
   return new Color(color).lerp(new Color(FLOOR_COLOR), 1 - amount).getHex();
 }
 
-/** A label at the front corner of a cell. */
 function frontLabel(text: string, color: number, point: FloorPoint): Sprite {
   const sprite = textSprite(text, color);
   sprite.position.set(point.x + RUG_SIZE / 2, LABEL_Y, point.z + RUG_SIZE / 2);
@@ -148,7 +138,6 @@ function drawStickies(context: CanvasRenderingContext2D, count: number): void {
   }
 }
 
-/** The queue as the whiteboard shows it: the count, and one sticky note per Ready ticket (up to 14). */
 function drawBoard(canvas: HTMLCanvasElement, queue: number | undefined): void {
   const context = context2d(canvas);
   context.fillStyle = BOARD_PAPER;
@@ -162,7 +151,6 @@ function drawBoard(canvas: HTMLCanvasElement, queue: number | undefined): void {
   drawStickies(context, Math.min(queue ?? 0, MAX_STICKIES));
 }
 
-/** Room and pod meshes own their geometry (only figures share theirs); labels own their texture. */
 function disposeObject(object: Object3D): void {
   if (object instanceof Sprite) disposeSprite(object);
   if (object instanceof Mesh && object.geometry instanceof BoxGeometry) object.geometry.dispose();
@@ -176,7 +164,6 @@ export class OfficeScene {
   private readonly ambient = new AmbientLight(0xffffff, AMBIENT_INTENSITY);
   private readonly boardCanvas = newCanvas(BOARD_CANVAS_WIDTH, BOARD_CANVAS_HEIGHT);
   private readonly boardTexture = canvasTexture(this.boardCanvas);
-  /** Kept across room rebuilds (its plane is not a box, so replaceGroup does not free it). */
   private readonly board = new Mesh(new PlaneGeometry(BOARD_WIDTH, BOARD_HEIGHT), new MeshBasicMaterial({ map: this.boardTexture }));
   private room = new Group();
   private pods = new Group();
@@ -200,7 +187,6 @@ export class OfficeScene {
     return this.rings;
   }
 
-  /** Lays out a pod per project; rebuilds only when the list changed. Grows the floor when pods need a new ring. */
   setProjects(projects: readonly string[]): void {
     if (projects.length === this.projects.length && projects.every((project, index) => this.projects[index] === project)) return;
     this.projects = [...projects];
@@ -215,7 +201,6 @@ export class OfficeScene {
     this.boardTexture.needsUpdate = true;
   }
 
-  /** A usage pause dims the whole office. */
   setDimmed(dimmed: boolean): void {
     if (dimmed === this.dimmed) return;
     this.dimmed = dimmed;
@@ -225,12 +210,10 @@ export class OfficeScene {
     this.scene.background = new Color(dimmed ? BACKGROUND_DIMMED : BACKGROUND);
   }
 
-  /** The project's pod colour (distinct from the other pods' while the palette lasts). */
   colorOf(project: string): number {
     return this.colors.get(project) ?? projectColor(project);
   }
 
-  /** Where a project's coordinator stands, behind its pod desk. */
   podStand(project: string): FloorPoint {
     const index = this.projects.indexOf(project);
     return standSpot(podCentre(Math.max(index, 0)));
@@ -295,7 +278,6 @@ export class OfficeScene {
     return pod;
   }
 
-  /** Swaps a group's children, freeing the old ones' geometry and label textures. Shared materials stay. */
   private replaceGroup(group: Group, children: readonly Object3D[]): void {
     for (const child of [...group.children]) {
       child.traverse(disposeObject);

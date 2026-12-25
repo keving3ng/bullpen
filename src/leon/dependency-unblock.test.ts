@@ -22,9 +22,7 @@ interface Spec {
   labels?: string[];
   blocker?: TicketBlocker;
   blockedBy?: string[];
-  /** Default: the blocker's task, when it names one. */
   dependsOn?: string[];
-  /** Default 3; the harness bumps it on each accepted update, as Workbench does. */
   version?: number;
 }
 
@@ -62,7 +60,7 @@ function harness(tickets: Record<string, Spec>, failComment = false, projects: P
     async updateTicket(id, version, patch) {
       updates.push([id, patch]);
       const spec = specOf(tickets, id);
-      if (version !== (spec.version ?? 3)) throw new WorkbenchError('version conflict', 409); // as Workbench refuses a stale read
+      if (version !== (spec.version ?? 3)) throw new WorkbenchError('version conflict', 409);
       tickets[id] = { ...spec, status: String(patch['status']), version: version + 1, ...(patch['blocker'] === null ? { blocker: undefined } : {}) };
       return detail(id, specOf(tickets, id));
     },
@@ -79,13 +77,12 @@ function harness(tickets: Record<string, Spec>, failComment = false, projects: P
 
 const waitsOn = (task: string, owner = 'agent'): TicketBlocker => ({ cause: 'dependency', reason: `waits on ${task}`, resolutionOwner: owner, resolutionTaskId: task });
 
-test('a dependency-blocked ticket goes Ready once its dependency is done', async () => {
+test('a dependency-blocked ticket goes Ready once its dependency is done (BULLPEN-39)', async () => {
   const h = harness({
     'BULLPEN-62': { status: 'done' },
     'BULLPEN-63': { status: 'blocked', blocker: waitsOn('BULLPEN-62') },
     'BULLPEN-39': { status: 'blocked', blocker: waitsOn('BULLPEN-62', 'user') },
   });
-  // BULLPEN-39's blocker is Kevin's (owner user): Kevin's decision "Yes, auto-clear" covers it too.
   assert.deepEqual(await h.run(), ['BULLPEN-63 (BULLPEN-62 done)', 'BULLPEN-39 (BULLPEN-62 done)']);
   assert.deepEqual(h.updates.map(([id, patch]) => [id, patch]), [
     ['BULLPEN-63', { status: 'ready', blocker: null }],
@@ -115,7 +112,6 @@ test('nothing moves while the dependency is open, another dependency is open, or
     'BULLPEN-66': { status: 'blocked', blocker: waitsOn('BULLPEN-61', 'human') },
     'BULLPEN-67': { status: 'blocked', blocker: { cause: 'user_input', reason: 'q', resolutionOwner: 'user' } },
     'BULLPEN-68': { status: 'blocked', blocker: { cause: 'user_input', reason: 'decide', resolutionOwner: 'user', resolutionTaskId: 'BULLPEN-61' } },
-    // BULLPEN-258: merged work waiting for a release is closed by the release job, never requeued, even once its dependencies are done.
     'BULLPEN-69': { status: 'blocked', blocker: { cause: 'dependency', reason: 'merged', resolutionOwner: 'agent', resolutionAction: AWAITING_RELEASE_ACTION }, dependsOn: ['BULLPEN-61'] },
     'BULLPEN-75': { status: 'blocked', blocker: { cause: 'dependency', reason: 'merged', resolutionOwner: 'agent', resolutionAction: AWAITING_RELEASE_ACTION, resolutionTaskId: 'BULLPEN-61' }, dependsOn: ['BULLPEN-61'] },
   });
@@ -226,7 +222,6 @@ test('BULLPEN-PICK-2b: a ticket whose own blocker task was cancelled goes back t
   assert.deepEqual(h.updates, [['BULLPEN-63', { status: 'needs_spec', blocker: null }]]);
   assert.equal(h.comments.length, 1);
   assert.match(h.comments[0] ?? '', /^BULLPEN-63: .*BULLPEN-61 was cancelled/);
-  // The fixture still reads blocked on BULLPEN-61: a second sweep and a later scoped poll add nothing.
   assert.deepEqual(await h.run(), []);
   assert.deepEqual(await h.poll(['bullpen']), []);
   assert.equal(h.updates.length, 1);

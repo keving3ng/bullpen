@@ -8,7 +8,6 @@ import { defineTool } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
 
 const DEFAULT_HOURS = 24;
-/** Keg returns at most SELF_DEPLOYS_LIST_LIMIT rows anyway; a week is plenty to look back. */
 const MAX_HOURS = 7 * 24;
 const MS_PER_HOUR = 60 * 60 * 1000;
 
@@ -35,10 +34,6 @@ function sameTicket(a: string | null, b: string | undefined): boolean {
   return b === undefined || (a !== null && a.toUpperCase() === b.trim().toUpperCase());
 }
 
-/**
- * Read-only: Keg's own record of Bullpen's self-deploys (the source of truth for "is it deployed?"),
- * plus the runs Bullpen itself still holds parked for Kevin's keg-stamper tap. Keg's rows are fenced.
- */
 export function buildSelfDeployStatusTool(deps: LeonToolDeps): SdkMcpToolDefinition {
   return defineTool(
     deps,
@@ -57,7 +52,6 @@ export function buildSelfDeployStatusTool(deps: LeonToolDeps): SdkMcpToolDefinit
         fenceUntrusted('keg', JSON.stringify(rows.map(rowForLeon))),
         'Parked in Bullpen, waiting for Kevin\'s keg-stamper approval (empty: none):',
         fenceUntrusted('coordinator', JSON.stringify(parked)),
-        // BULLPEN-236: what the release reviewer found when it refused a whole-main release (severity, ticket, one line).
         'Whole-main releases the reviewer refused, with its blocking findings (empty: none):',
         fenceUntrusted('events', JSON.stringify(refusedReleases(deps.db, since).filter((release) => input.ticket === undefined || release.tickets.includes(input.ticket.trim().toUpperCase())))),
       ].join('\n');

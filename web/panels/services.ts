@@ -11,7 +11,6 @@ const STATUS_MODIFIERS = new Map<string, string>([
   ['unknown', 'muted'],
 ]);
 
-/** The Services tab: last known Keg health per service, from the heartbeat state. */
 export function renderServices(data: unknown): HTMLElement {
   if (!isRecord(data)) return emptyNote('No service data.');
   const services = recordsField(data, 'services');

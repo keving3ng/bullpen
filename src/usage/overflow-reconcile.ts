@@ -7,7 +7,6 @@ import { appendEvent } from '../store/events.js';
 import { AttemptUsageMeter } from './token-cost.js';
 
 const ACTOR = 'bullpen';
-/** `overflow_run` events from before this are never touched: a month is at most 31 days. */
 const LOOKBACK_DAYS = 40;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
@@ -19,7 +18,6 @@ interface ChargeRow {
   payload: string;
 }
 
-/** The cost of the visible token usage in a run's transcript, or undefined when it holds none. */
 export function estimateTranscriptCostUsd(transcript: string): number | undefined {
   const meter = new AttemptUsageMeter();
   for (const line of transcript.split('\n')) {
@@ -36,12 +34,6 @@ function latestCharge(db: DatabaseSync, runId: string): Record<string, unknown> 
   return first === undefined ? undefined : (JSON.parse(first.payload) as Record<string, unknown>);
 }
 
-/**
- * BULLPEN-172: runs charged before the fix paid their whole $10 grant when killed or stopped without a result line.
- * For each such run with a transcript, logs a corrected final `overflow_run` charge priced from its token usage.
- * Never raises a charge, and runs again as a no-op: a corrected charge carries `reconciled: true`.
- * Returns how many runs it corrected.
- */
 export function reconcileUnreportedOverflowCharges(db: DatabaseSync, redactor: Redactor, transcriptsDir: string, now: Date): number {
   const since = new Date(now.getTime() - LOOKBACK_DAYS * MS_PER_DAY).toISOString();
   const runs = db

@@ -56,14 +56,13 @@ test('without isolation, the dirs exist with the same modes and nothing is chown
   assert.equal(mode(join(dataDir, 'repos')), 0o700);
 });
 
-test('a symlink planted at any layout path is refused: target mode and owner untouched, problem reported', () => {
+test('a symlink planted at any layout path is refused: target mode and owner untouched, problem reported (BULLPEN-110)', () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-iso-'));
   const outside = mkdtempSync(join(tmpdir(), 'bullpen-outside-'));
   const fileTarget = join(outside, 'precious-file');
   writeFileSync(fileTarget, 'x', { mode: 0o644 });
   const dirTarget = join(outside, 'precious-dir');
   mkdirSync(dirTarget, { mode: 0o755 });
-  // BULLPEN-110: create modes are masked by the umask; set them exactly so "untouched" is checked under umask 077 too.
   chmodSync(fileTarget, 0o644);
   chmodSync(dirTarget, 0o755);
   const planted = {
@@ -87,10 +86,10 @@ test('a symlink planted at any layout path is refused: target mode and owner unt
   assert.equal(existsSync(join(dirTarget, '.claude')), false);
 });
 
-test('a layout path of the wrong type is refused', () => {
+test('a layout path of the wrong type is refused (BULLPEN-110)', () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-iso-'));
   writeFileSync(join(dataDir, 'repos'), 'not a dir', { mode: 0o644 });
-  chmodSync(join(dataDir, 'repos'), 0o644); // BULLPEN-110: exact mode regardless of the umask.
+  chmodSync(join(dataDir, 'repos'), 0o644);
   const problems = prepareDataDirs(dataDir, { uid: 1001, gid: 1002 }, fsRecordingChowns([]), []);
   assert.ok(problems.some((problem) => problem.path === join(dataDir, 'repos') && problem.message.includes('file')));
   assert.equal(mode(join(dataDir, 'repos')), 0o644);
@@ -158,7 +157,6 @@ test('layout creates areas with modes and owners, refuses symlink', () => {
     assert.deepEqual(owner(path), { path, uid, gid: uid === 0 ? 0 : 1002 }, relative);
   }
 
-  // A symlink planted at `memory` is refused and nothing is created or changed through it.
   const planted = mkdtempSync(join(tmpdir(), 'bullpen-iso-'));
   const outside = mkdtempSync(join(tmpdir(), 'bullpen-outside-'));
   symlinkSync(outside, join(planted, 'memory'));
@@ -171,7 +169,6 @@ test('layout creates areas with modes and owners, refuses symlink', () => {
   assert.equal(mode(outside), 0o700);
   assert.equal(plantedChowns.some((c) => c.path.startsWith(join(planted, 'memory'))), false);
 
-  // A symlinked coord area is refused too; its target is untouched.
   const areaLink = mkdtempSync(join(tmpdir(), 'bullpen-iso-'));
   mkdirSync(join(areaLink, 'memory', 'projects'), { recursive: true });
   const target = mkdtempSync(join(tmpdir(), 'bullpen-outside-'));
@@ -220,7 +217,6 @@ test('BULLPEN-62: the guarded user owns guarded-repos and its memory areas (0700
     assert.deepEqual(owner(path), { path, ...coord }, path);
     assert.equal(mode(path), 0o700, path);
   }
-  // The guarded project has no area coord can write, and the guarded parents are root's.
   assert.equal(existsSync(join(dataDir, 'memory', 'projects', 'infra')), false);
   assert.deepEqual(owner(join(dataDir, 'memory', 'guarded-projects')), { path: join(dataDir, 'memory', 'guarded-projects'), uid: 0, gid: 0 });
   assert.equal(mode(join(dataDir, 'memory', 'guarded-projects')), 0o711);

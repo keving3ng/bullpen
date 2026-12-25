@@ -1,8 +1,3 @@
-/**
- * BULLPEN-179: what the message router may answer from, for one project: its link and health, a prototype's brief,
- * the project's open tickets, its last runs and (for Kevin's own projects) the start of its README. Each source that
- * fails is left out with one line saying so; this never throws. Every line is fenced by the router as untrusted.
- */
 import type { DatabaseSync } from 'node:sqlite';
 import type { PrototypeRecord } from './clients/keg-prototypes.js';
 import type { WorkbenchClient } from './clients/workbench.js';
@@ -19,7 +14,6 @@ const MAX_README_CHARS = 1_500;
 export interface RouterFactsDeps {
   db: DatabaseSync;
   workbench: Pick<WorkbenchClient, 'listTasks'>;
-  /** Keg's record of a prototype, or undefined when Keg has none. */
   prototype: (name: string) => Promise<PrototypeRecord | undefined>;
   repoDocs: RepoDocsReader;
 }

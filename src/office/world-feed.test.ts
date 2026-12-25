@@ -16,7 +16,6 @@ const TZ = 'America/Toronto';
 const change = (project: string, shippedAt: string) => ({
   ticket: 'X-1', project, shipped_at: shippedAt, idea_to_live_hours: 1, waiting_on_kevin_hours: 0, reworked: false, claude_cost_usd: 1,
 });
-/** The shipped history (src/history/) as the private scoreboard reads it: Workbench project ids, days in Toronto time. */
 const HISTORY: HistoryFeed = {
   generated_at: NOW.toISOString(),
   time_zone: TZ,
@@ -60,7 +59,6 @@ test('BULLPEN-121: a project the site does not approve goes out as null even whe
 
 type Reply = number | Error | 'hang';
 
-/** A pusher on `db` (a second one on the same db is a restart) with a clock and retry timers the test drives. */
 function pusherWith(replies: Reply[] | Reply, options: { db?: DatabaseSync; history?: () => HistoryFeed | undefined; clock?: { ms: number } } = {}) {
   const db = options.db ?? openDatabase(':memory:');
   const clock = options.clock ?? { ms: NOW.getTime() };
@@ -80,7 +78,6 @@ function pusherWith(replies: Reply[] | Reply, options: { db?: DatabaseSync; hist
     projects: PROJECTS, publicProjects: ['overpour'], history: async () => history(), schedule: (retry, ms) => { timers.push({ at: clock.ms + ms, retry }); },
   });
   const events = () => listEvents(db, 0, 100).filter((event) => event.payload['stage'] === 'world_feed');
-  /** Moves the clock to the earliest retry timer and fires it; resolves after its push. */
   const fireNextRetry = async (): Promise<void> => {
     timers.sort((a, b) => a.at - b.at);
     const timer = timers.shift();
@@ -124,7 +121,6 @@ test('BULLPEN-121, BULLPEN-260: repeated failures back off, log only the step an
   assert.deepEqual(down.events().map((event) => [event.kind, event.payload]), errors, 'a network failure names no host; the repeated 500 is logged once');
   assert.ok(!JSON.stringify(listEvents(down.db, 0, 100)).includes('cms-secret-value'));
 
-  // Restart mid back-off: the pending update and its retry time are read back; nothing is sent early.
   history = { ...HISTORY, days: [...HISTORY.days, { day: '2026-12-10', changes: [change('pour', '2026-12-10T12:00:00Z')] }] };
   const restarted = pusherWith(200, { db: down.db, clock: down.clock, history: () => history });
   await restarted.push();
@@ -147,7 +143,6 @@ test('BULLPEN-260: a hanging or failing site never holds up a coordinator job', 
   assert.equal(hanging.posts.length, 1, 'the push started');
   const failing = pusherWith(500);
   await failing.push();
-  // In back-off the trigger returns at once without a request.
   assert.equal(await pushAfterJob(async () => 'ok', failing.push)(job, NOW), 'ok');
   await failing.push();
   assert.equal(failing.posts.length, 1);

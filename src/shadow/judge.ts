@@ -1,5 +1,4 @@
 import { fastModeOffOptions } from '../runtime-settings.js';
-// BULLPEN-129: the nightly blind pairwise comparison of each shadowed turn: the live reply against the candidate's.
 import type { DatabaseSync } from 'node:sqlite';
 import type { Options, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
@@ -43,7 +42,6 @@ function clip(text: string): string {
   return text.length <= MAX_REPLY_CHARS ? text : `${text.slice(0, MAX_REPLY_CHARS)}…`;
 }
 
-/** The live reply is A when the turn id is even; the order is fixed per turn and says nothing to the judge. */
 export function liveIsA(turn: Pick<StoredShadowTurn, 'id'>): boolean {
   return turn.id % 2 === 0;
 }
@@ -56,7 +54,6 @@ export function judgePrompt(turn: StoredShadowTurn): string {
   return [`Message the owner sent (with the context the assistant got):\n${fenceUntrusted('leon', clip(turn.prompt))}`, section('A', a), section('B', b)].join('\n\n');
 }
 
-/** Maps the judge's A/B verdict back to the candidate: better, same or worse than live. */
 export function verdictForShadow(answer: Pick<JudgeAnswer, 'verdict'>, turn: Pick<StoredShadowTurn, 'id'>): ShadowVerdict {
   if (answer.verdict === 'same') return 'same';
   const aWins = answer.verdict === 'a_better';
@@ -111,7 +108,6 @@ async function judgeOne(deps: JudgeDeps, turn: StoredShadowTurn): Promise<void> 
   }
 }
 
-/** Judges the oldest unjudged turns; one failure is logged and the turn is retried tomorrow. Returns how many got a verdict. */
 export async function judgePendingTurns(deps: JudgeDeps): Promise<number> {
   let judged = 0;
   for (const turn of unjudgedTurns(deps.db, JUDGE_TURNS_PER_RUN)) {
@@ -132,7 +128,6 @@ export interface JudgeRunnerDeps {
   judge: () => Promise<number>;
 }
 
-/** Runner for the `shadow_judge` kind: nothing to judge costs nothing; otherwise the pacer gates it like any autonomous job. */
 export function createShadowJudgeRunner(deps: JudgeRunnerDeps): JobRunner {
   return async () => {
     if (unjudgedTurns(deps.db, 1).length === 0) return 'skipped';

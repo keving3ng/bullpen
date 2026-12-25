@@ -4,19 +4,12 @@ import type { Finish } from './finish.js';
 import type { DoneTask, TaskEvent } from './records.js';
 import { secondsWaitingOnKevin } from './waiting.js';
 
-/**
- * BULLPEN-96: one shipped change per ticket, dated when it landed, as kgeng.dev src/lib/outputCity/history.ts groups
- * commits. That file reads git only; the ticket exclusions are the SITE-36 preview's: imported or historical tickets,
- * research and proposals, read-only audits, umbrella tickets (their parts count) and tickets whose log shows no
- * finish. The preview also dropped a hand-picked list of tickets, which is not repeated here.
- */
 const IMPORT_LABELS = new Set(['imported', 'historical']);
 const NOT_A_CHANGE_TYPES = new Set(['research', 'proposal']);
 const AUDIT_TITLE = /^read-only working-tree audit/i;
 const COORDINATOR_PREFIX = 'bullpen-coord-';
 const SECONDS_PER_HOUR = 3_600;
 const MS_PER_SECOND = 1_000;
-/** Workbench logs a retroactive close and its move to done in one write. */
 const SAME_WRITE_SECONDS = 1;
 const HOUR_DECIMALS = 100;
 const COST_DECIMALS = 10_000;
@@ -25,7 +18,6 @@ const FINISHED = new Set(['review', 'done']);
 export const UNKNOWN = 'unknown';
 export type Known<T> = T | typeof UNKNOWN;
 
-/** One change: ids and numbers only, never ticket text. */
 export interface ShippedChange {
   ticket: string;
   project: string;
@@ -36,11 +28,8 @@ export interface ShippedChange {
   claude_cost_usd: Known<number>;
 }
 
-/** What Bullpen's own database knows. */
 export interface BullpenRecords {
-  /** Cost of each run per ticket; null for a run whose cost is not fully known. */
   runCosts: ReadonlyMap<string, (number | null)[]>;
-  /** Tickets that waited for a start approval in keg-stamper, whose answer time Bullpen does not record. */
   startApprovals: ReadonlySet<string>;
 }
 
@@ -52,16 +41,11 @@ function hours(seconds: number): number {
   return rounded(seconds / SECONDS_PER_HOUR, HOUR_DECIMALS);
 }
 
-/** A block for failed verification: it may mean the work was redone, or only that someone had to look. */
 function failedVerification(event: TaskEvent): boolean {
   const blocker = event.data['blocker'];
   return statusSetBy(event) === 'blocked' && isRecord(blocker) && blocker['cause'] === 'verification';
 }
 
-/**
- * True when sent back after being handed in or called done, or picked up again after failing verification. Unknown
- * when it failed verification and nothing shows whether more work followed.
- */
 function reworkOf(events: TaskEvent[]): Known<boolean> {
   let handedIn = false;
   let failed = false;
@@ -76,10 +60,8 @@ function reworkOf(events: TaskEvent[]): Known<boolean> {
   return failed ? UNKNOWN : false;
 }
 
-/** Claude spend on a ticket, unknown unless every piece of work on it is a Bullpen run that reported a cost. */
 function claudeCost(ticket: string, events: TaskEvent[], records: BullpenRecords): Known<number> {
   const costs = records.runCosts.get(ticket) ?? [];
-  // A claim or a close by anyone else means some of the work may have no Bullpen run.
   const workedElsewhere = events.some(
     (event) => (event.kind.startsWith('claim') || statusSetBy(event) === 'done') && !event.actor.startsWith(COORDINATOR_PREFIX),
   );
@@ -89,11 +71,9 @@ function claudeCost(ticket: string, events: TaskEvent[], records: BullpenRecords
     if (cost === null) return UNKNOWN;
     total += cost;
   }
-  // No spend at all means no attempt ever started: nothing says what the work cost.
   return total === 0 ? UNKNOWN : rounded(total, COST_DECIMALS);
 }
 
-/** Closed after the fact by someone other than a coordinator: the date is when it was written down, not when it went live. */
 function closedLaterByHand(events: TaskEvent[], doneAt: number): boolean {
   return events.some(
     (event) => event.kind === 'completed_retroactively' && !event.actor.startsWith(COORDINATOR_PREFIX)
@@ -129,7 +109,6 @@ function umbrellasOf(tasks: DoneTask[]): Set<string> {
   return new Set(tasks.flatMap((task) => (task.parentId === undefined ? [] : [task.parentId])));
 }
 
-/** BULLPEN-267: done tickets the scoreboard never counts as a change (imports, research, audits, umbrellas). */
 export function notChanges(tasks: DoneTask[]): Set<string> {
   const umbrellas = umbrellasOf(tasks);
   return new Set(tasks.filter((task) => notAChange(task, umbrellas)).map((task) => task.id));
@@ -145,11 +124,9 @@ function byTask(events: TaskEvent[]): Map<string, TaskEvent[]> {
   return grouped;
 }
 
-/** Every shipped change, oldest first. */
 export function shippedChanges(tasks: DoneTask[], events: TaskEvent[], records: BullpenRecords): ShippedChange[] {
   const umbrellas = umbrellasOf(tasks);
   const grouped = byTask(events);
-  // Offset paging can return a task twice when another finishes between pages.
   const unique = [...new Map(tasks.map((task) => [task.id, task])).values()];
   const changes = unique.flatMap((task) => {
     const own = grouped.get(task.id) ?? [];

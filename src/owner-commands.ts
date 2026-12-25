@@ -18,20 +18,6 @@ import { handleTriageCommand, TRIAGE_SYNTAX_REPLY } from './triage-command.js';
 import { handleWebCommand } from './web-command.js';
 import type { WebCommandDeps } from './web-command.js';
 
-/**
- * Kevin's directive commands, handled in app code before Leon sees the message. Only exact
- * `/approve <id>`, `/revoke <id>`, `/urgent <id>` and `/urgent <id> off` act; anything else that
- * starts like one gets the syntax and never reaches Leon. The Telegram owner gate already limits
- * callers to Kevin. `/revoke 0` is Kevin's kill switch for the Ready-queue authority; `/approve 0`
- * restores it. `/urgent` only sets a flag that no longer gates anything (BULLPEN-159: the API credit is automatic).
- * `/publish <id>` approves blog draft #id (bound to its body hash) and, when publishing is configured,
- * publishes it through code; on an already approved post it only (re)publishes (Task B15).
- * `/triage on` and `/triage off` resume or pause Tess's triage (triage-command.ts).
- * `/hold <TICKET> [until HH:MM]` and `/release <TICKET>` hold a ticket from every dispatch path (hold-command.ts).
- * `/web` replies with the web UI's address and a one-time chat login link (web-command.ts).
- * `/factory off` and `/factory` switch tap-free starts off or show the switch (factory/switch.ts); `/factory on` waits for the build.
- * `/apicredit on|off` and `/openrouter on|off|on <N>h` set the usage failover switches (failover-command.ts).
- */
 const APPROVE_PATTERN = /^\/approve (\d+)$/;
 const REVOKE_PATTERN = /^\/revoke (\d+)$/;
 const URGENT_PATTERN = /^\/urgent (\d+)$/;
@@ -48,21 +34,16 @@ const FACTORY_COMMAND_WORD = 'factory';
 const APICREDIT_COMMAND_WORD = 'apicredit';
 const OPENROUTER_COMMAND_WORD = 'openrouter';
 const HOLD_COMMAND_WORDS: readonly string[] = ['hold', 'release'];
-/** Used when the caller passes no hold deps (tests); the app always passes BULLPEN_TZ and a Workbench lookup. */
 const DEFAULT_HOLD_DEPS: HoldCommandDeps = { tz: DEFAULT_TZ, now: () => new Date(), lookupTicket: async () => 'unknown' };
-/** Used when the caller passes no web deps (tests); the app always passes BULLPEN_PUBLIC_URL. */
 const DEFAULT_WEB_DEPS: WebCommandDeps = { publicUrl: 'https://bullpen.example.test', now: () => new Date() };
-/** Used when the caller passes no failover deps (tests); the app always passes its caps and BULLPEN_TZ. */
 const DEFAULT_FAILOVER_DEPS: FailoverCommandDeps = { caps: DEFAULT_FAILOVER_CAPS, tz: DEFAULT_TZ, now: () => new Date() };
 const KEVIN_ACTOR = 'kevin';
-/** #0 is the standing Ready-queue authority: Leon dispatches under it, so it can never be urgent. */
 const DIRECTIVE_ZERO_ID = 0;
 const DIRECTIVE_ZERO_URGENT_REPLY = 'Directive #0 cannot be urgent: it covers the whole Ready queue. Mark the specific directive instead.';
 
 type Command = 'approve' | 'revoke' | 'urgent' | 'urgent_off' | 'publish';
 type DirectiveCommand = Exclude<Command, 'publish'>;
 
-/** Publishes an approved blog post (publishApproved with its deps bound); absent while BULLPEN_BLOG_PUBLISH_URL is unset. */
 export type BlogPublisher = (id: number) => Promise<PublishOutcome>;
 
 const COMMAND_PATTERNS: { command: Command; pattern: RegExp }[] = [
@@ -81,7 +62,6 @@ function parseCommand(text: string): { command: Command; digits: string } | unde
   return undefined;
 }
 
-/** The syntax reply for a near miss, or undefined when `text` does not start like a command. */
 function nearMissReply(text: string): string | undefined {
   const word = NEAR_MISS_PATTERN.exec(text)?.[1];
   if (word === undefined) return undefined;
@@ -124,7 +104,6 @@ function revoke(db: DatabaseSync, redactor: Redactor, id: number): string {
   return `Directive #${id} is revoked. Reply /approve ${id} to restore it.`;
 }
 
-/** Only an active directive other than #0 can be marked urgent. */
 function markUrgent(db: DatabaseSync, redactor: Redactor, id: number): string {
   if (id === DIRECTIVE_ZERO_ID) return DIRECTIVE_ZERO_URGENT_REPLY;
   const directive = getDirective(db, id);
@@ -135,7 +114,6 @@ function markUrgent(db: DatabaseSync, redactor: Redactor, id: number): string {
   return `Directive #${id} is marked urgent. This changes nothing any more: any work runs on the API credit when the subscription has no room (/apicredit).`;
 }
 
-/** Clearing works on an inactive directive too (/revoke leaves the flag; a later /approve would restore it). */
 function clearUrgent(db: DatabaseSync, redactor: Redactor, id: number): string {
   if (id === DIRECTIVE_ZERO_ID) return DIRECTIVE_ZERO_URGENT_REPLY;
   const directive = getDirective(db, id);
@@ -145,7 +123,6 @@ function clearUrgent(db: DatabaseSync, redactor: Redactor, id: number): string {
   return `Directive #${id} is no longer marked urgent. This changes nothing: the API credit is switched with /apicredit.`;
 }
 
-/** Reply while BULLPEN_BLOG_PUBLISH_URL is unset: the approval stands and a later /publish publishes it. */
 function site31WaitReply(id: number): string {
   return `Blog draft #${id} is approved. Publishing will be possible once the kgeng.dev CMS endpoint (SITE-31) exists; `
     + `send /publish ${id} again then. Nothing was sent.`;
@@ -157,16 +134,11 @@ const PUBLISH_OUTCOME_REPLIES: Record<PublishOutcome, (id: number) => string> = 
   failed: (id) => `Blog post #${id} is approved but publishing failed (see the event log).`,
 };
 
-/** Publishes an approved post when a publisher is configured (publishApproved re-checks the hash and the content). */
 async function publishIfConfigured(id: number, publisher: BlogPublisher | undefined): Promise<string> {
   if (publisher === undefined) return site31WaitReply(id);
   return PUBLISH_OUTCOME_REPLIES[await publisher(id)](id);
 }
 
-/**
- * A `draft` with a filed review document is approved first; an already `approved` post is only
- * (re)published, never re-approved, so its approved_sha256 is unchanged. `published` and `rejected` are final.
- */
 async function publish(db: DatabaseSync, redactor: Redactor, id: number, publisher: BlogPublisher | undefined): Promise<string> {
   const approval = approveBlogPost(db, redactor, id, new Date());
   if (approval.kind === 'missing') return `No blog draft #${id}.`;
@@ -184,11 +156,6 @@ const HANDLERS: Record<DirectiveCommand, (db: DatabaseSync, redactor: Redactor, 
   urgent_off: clearUrgent,
 };
 
-/**
- * Returns the reply to send Kevin when `text` is (or looks like) an owner command, or undefined to pass
- * it to Leon. `publisher` is undefined while blog publishing is not configured: `/publish` then only approves.
- * `holdDeps` gives `/hold` its zone, time and Workbench ticket lookup. `webDeps` gives `/web` its address and clock.
- */
 export async function handleOwnerCommand(
   db: DatabaseSync,
   redactor: Redactor,

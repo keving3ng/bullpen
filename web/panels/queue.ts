@@ -10,7 +10,6 @@ function asOf(at: string): HTMLElement {
   return el('p', { className: 'as-of', text: at.length > 0 ? `As of the heartbeat at ${formatTime(at)}` : 'No heartbeat yet.' });
 }
 
-/** The Queue tab: the Ready candidates, stuck runs and badly ended runs from the last heartbeat snapshot. */
 export function renderQueue(data: unknown): HTMLElement {
   if (!isRecord(data)) return emptyNote('No queue data.');
   const ready = recordsField(data, 'ready').map((item) => [

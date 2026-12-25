@@ -1,9 +1,3 @@
-/**
- * The internal endpoints botkit calls for its bots (/internal/botkit/*). One bearer secret, accepted here and
- * nowhere else; without it every request is refused. Nothing here reaches Leon. A reply reaches only the message
- * router's small model (BULLPEN-179), which can answer, file a change in that prototype, or ask Kevin to confirm one.
- * An outbox message may carry `buttons` ({label, reply}): botkit sends a tap back as a reply whose text is `reply`.
- */
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { DatabaseSync } from 'node:sqlite';
@@ -17,7 +11,6 @@ import { logWebError } from './log-error.js';
 import { sendClientJson } from './client-json.js';
 
 export const BOTKIT_PREFIX = '/internal/botkit/';
-/** Every botkit route: all another container may reach (health.ts). */
 export const BOTKIT_ROUTES: readonly string[] = ['outbox', 'ack', 'bot', 'replies'].map((name) => `${BOTKIT_PREFIX}${name}`);
 const MAX_BODY_BYTES = 32_768;
 const MAX_MESSAGES_PER_PROTOTYPE = 20;
@@ -35,7 +28,6 @@ const nameSchema = z.string().regex(/^[a-z][a-z0-9-]{1,30}$/);
 const idsSchema = z.array(z.string().regex(/^\d{1,15}$/)).max(500).default([]);
 const ackSchema = z.object({ messages: idsSchema, bot_proposals: idsSchema });
 const botSchema = z.object({ prototype: nameSchema, status: z.enum(['connected', 'released']) });
-// BULLPEN-179: `from` is the sender's Telegram user id, when botkit sends it (a number or a digit string).
 const replySchema = z.object({
   id: z.string().min(1).max(100),
   prototype: nameSchema,
@@ -46,7 +38,6 @@ const replySchema = z.object({
 export interface BotkitRouteDeps {
   db: DatabaseSync;
   redactor: Redactor;
-  /** The shared secret, or undefined while Kevin has not stored it (every request is then refused). */
   token: () => Promise<string | undefined>;
   replies: PrototypeReplyDeps;
   now: () => Date;
@@ -64,7 +55,6 @@ async function isAuthorized(req: IncomingMessage, deps: BotkitRouteDeps): Promis
   return timingSafeEqual(digest(header.slice(BEARER_PREFIX.length)), digest(token));
 }
 
-/** The request body as JSON, or undefined when it is too large or not JSON. */
 async function readJson(req: IncomingMessage): Promise<unknown> {
   const chunks: Buffer[] = [];
   let size = 0;
@@ -97,7 +87,6 @@ function recordBot(deps: BotkitRouteDeps, name: string, status: 'connected' | 'r
   const prototype = findPrototype(deps.db, name);
   if (prototype === undefined) return false;
   setPrototypeBotStatus(deps.db, name, status);
-  // A dropped prototype leaves the outbox once botkit has let its bot go.
   if (status === 'released' && prototype.state === 'dropped') setPrototypeState(deps.db, name, 'released');
   return true;
 }
@@ -130,7 +119,6 @@ async function post(path: string, body: unknown, deps: BotkitRouteDeps): Promise
 }
 
 async function serve(req: IncomingMessage, res: ServerResponse, path: string, deps: BotkitRouteDeps): Promise<void> {
-  // botkit is not a browser: a request with an Origin comes from a page (a prototype's is same-site), so it is refused.
   if (req.headers.origin !== undefined) return sendClientJson(res, deps.redactor, HTTP_FORBIDDEN, { error: 'forbidden' });
   if (!(await isAuthorized(req, deps))) return sendClientJson(res, deps.redactor, HTTP_UNAUTHORIZED, { error: 'unauthorized' });
   if (req.method === 'GET' && path === `${BOTKIT_PREFIX}outbox`) return sendClientJson(res, deps.redactor, HTTP_OK, outbox(deps));
@@ -139,7 +127,6 @@ async function serve(req: IncomingMessage, res: ServerResponse, path: string, de
   sendClientJson(res, deps.redactor, result.status, result.body);
 }
 
-/** Handles one /internal/botkit/* request. A failure answers 503, which botkit retries. */
 export function handleBotkitRequest(req: IncomingMessage, res: ServerResponse, path: string, deps: BotkitRouteDeps): void {
   serve(req, res, path, deps).catch((error: unknown) => {
     logWebError(deps.db, deps.redactor, 'botkit_route', error);

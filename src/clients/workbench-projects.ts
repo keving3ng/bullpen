@@ -1,4 +1,3 @@
-/** POST /api/projects: creates a prototype's Workbench project, or updates it when the id exists. */
 import { WorkbenchError } from './workbench.js';
 
 const REQUEST_TIMEOUT_MS = 15_000;

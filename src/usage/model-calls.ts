@@ -1,13 +1,3 @@
-/**
- * BULLPEN-161: one `model_call` event per finished SDK query of the short, one-off workloads (Tess's triage, the
- * self-audit, the blog drafter, the live check, the message router, the shadow judge) and of Leon's own turns, so the
- * proposal to move some of them to the API credit (docs/api-credit-routing.md) is measured, not guessed.
- *
- * Only numbers are logged (tokens, list-price dollars, time); never a prompt or a reply. `cost_usd` is the result
- * line's `total_cost_usd`: the SDK prices every query at API list prices, also on the subscription, so it is what
- * the same call would have cost on the API credit. A result whose own cost is unknown (a resumed Leon session without
- * a starting point, src/usage/turn-cost.ts) is not logged: a zero would pull the averages down.
- */
 import type { DatabaseSync } from 'node:sqlite';
 import type { SDKMessage, SDKResultMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { QueryFn } from '../leon/agent.js';
@@ -24,7 +14,6 @@ const DAYS_PER_MONTH = 30;
 
 interface ModelCallPayload {
   workload: ModelWorkload;
-  /** Every model the query used (an advisor shows up as a second model). */
   models: string[];
   input_tokens: number;
   output_tokens: number;
@@ -39,7 +28,6 @@ function finite(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
 }
 
-/** The `model_call` payload of one result message; undefined for any other message and for a result of unknown cost. */
 function modelCallOf(workload: ModelWorkload, message: SDKMessage, ms: number): ModelCallPayload | undefined {
   if (message.type !== 'result' || message.total_cost_usd === undefined) return undefined;
   const totals = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 };
@@ -59,12 +47,9 @@ function logModelCall(db: DatabaseSync, redactor: Redactor, call: ModelCallPaylo
   if (call === undefined) return;
   try {
     appendEvent(db, redactor, { actor: ACTOR, kind: 'model_call', payload: { ...call } });
-  } catch {
-    // A full or locked database must not fail the caller's query: the meter is for the report only.
-  }
+  } catch {}
 }
 
-/** Each model's share of a result, as the SDK measured it; null when it names no model, as the coordinator's row does (BULLPEN-386). */
 function modelTokensOf(message: SDKResultMessage): Record<string, ModelTokens> | null {
   const detail: Record<string, ModelTokens> = {};
   for (const [model, usage] of Object.entries(message.modelUsage ?? {})) {
@@ -76,11 +61,6 @@ function modelTokensOf(message: SDKResultMessage): Record<string, ModelTokens> |
   return Object.keys(detail).length === 0 ? null : detail;
 }
 
-/**
- * BULLPEN-219: the result's usage row, filed under no ticket (Workbench's unattributed bucket). Leon's session is
- * resumed turn after turn, so the turn's result id joins the key: each turn is its own row, a repeat of it is not.
- * A result whose own totals are unknown is still a row, with every count unknown (null), not zero.
- */
 function recordUnattributed(usageRows: UsageRowSink, workload: ModelWorkload, message: SDKResultMessage, call: ModelCallPayload | undefined, now: number): void {
   const common = { key: usageRowKey(message.session_id, null, message.uuid), sessionId: message.session_id, ticketId: null, source: workload, runId: null, attempt: null, recordedAt: new Date(now).toISOString() };
   if (call === undefined) {
@@ -100,7 +80,6 @@ function recordUnattributed(usageRows: UsageRowSink, workload: ModelWorkload, me
   });
 }
 
-/** One query's usage rows: each result's, or, when it ends without one, an `interrupted` row keyed by its first message. */
 class CallWatch {
   private opened: { sessionId: string; uuid: string } | undefined;
   private resulted = false;
@@ -126,12 +105,6 @@ class CallWatch {
   }
 }
 
-/**
- * `query` that also logs one `model_call` event for each result line it yields, and stores its usage row when given
- * `usageRows`. A query that named its session but ended without a result line (it threw, or its caller stopped
- * reading) is still a row: every count unknown, flagged `interrupted`, keyed by its first message. Logging never
- * breaks the query.
- */
 export function meteredQuery(query: QueryFn, db: DatabaseSync, redactor: Redactor, workload: ModelWorkload, usageRows?: UsageRowSink, now: () => number = Date.now): QueryFn {
   return (params) => (async function* () {
     const started = now();
@@ -153,11 +126,9 @@ interface WorkloadUsage {
   workload: string;
   calls: number;
   callsPerDay: number;
-  /** Median and 90th-percentile tokens read per call (input plus cache reads and writes) and written. */
   inputTokens: { p50: number; p90: number };
   outputTokens: { p50: number; p90: number };
   costPerCallUsd: number;
-  /** List-price dollars a 30-day month of this volume would take from the API credit. */
   monthlyUsd: number;
   p90Ms: number;
 }
@@ -174,7 +145,6 @@ function spread(values: number[]): { p50: number; p90: number } {
 
 const round2 = (value: number): number => Math.round(value * 100) / 100;
 
-/** Per-workload volumes and list-price cost of the `model_call` events of the last `days` days, costliest first. */
 export function modelCallReport(db: DatabaseSync, now: Date, days: number): WorkloadUsage[] {
   const since = new Date(now.getTime() - days * DAY_MS).toISOString();
   const rows = db.prepare("SELECT payload FROM events WHERE kind = 'model_call' AND ts >= ?").all(since);

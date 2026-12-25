@@ -1,6 +1,5 @@
 import { messageCostUsd } from '../usage/token-cost.js';
 
-/** BULLPEN-172: Anthropic's own count of what one API key spent, from the Admin API usage report (needs an Admin API key). */
 const USAGE_REPORT_URL = 'https://api.anthropic.com/v1/organizations/usage_report/messages';
 const ANTHROPIC_VERSION = '2023-06-01';
 const MAX_PAGES = 20;
@@ -32,7 +31,6 @@ function resultCostUsd(result: JsonObject): number {
   );
 }
 
-/** The cost of the token counts in one page of the report: `data[].results[]`, summed. */
 export function pageCostUsd(page: unknown): number {
   if (!isObject(page) || !Array.isArray(page['data'])) throw new Error('usage report page has no data array');
   return page['data'].reduce<number>((total, bucket) => total + bucketCostUsd(bucket), 0);
@@ -51,7 +49,6 @@ export interface AdminSpendQuery {
   fetch: typeof fetch;
 }
 
-/** Dollars the key spent over the completed UTC days in `[startingAt, endingAt)`, priced from Anthropic's token counts. */
 export async function adminSpentUsd(query: AdminSpendQuery): Promise<number> {
   let total = 0;
   let page: string | undefined;

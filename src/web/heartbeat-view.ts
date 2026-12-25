@@ -2,13 +2,11 @@ import type { DatabaseSync } from 'node:sqlite';
 import { loadStoredState } from '../scheduler/heartbeat.js';
 import type { HeartbeatSnapshot } from '../scheduler/heartbeat.js';
 
-/** The heartbeat names each service check `keg:<service key>` (push projects included). */
 const SERVICE_CHECK_PREFIX = 'keg:';
 
 export type ServiceStatus = 'ok' | 'unhealthy' | 'check_failing' | 'unknown';
 
 export interface QueueView {
-  /** When the heartbeat stored this snapshot; null before the first heartbeat. */
   at: string | null;
   ready: HeartbeatSnapshot['ready'];
   stuck: string[];
@@ -26,7 +24,6 @@ export interface ServicesView {
   services: ServiceView[];
 }
 
-/** The Ready queue as the last heartbeat saw it (no Workbench call). Throws on a corrupt stored state. */
 export function queueView(db: DatabaseSync): QueueView {
   const state = loadStoredState(db);
   if (state === undefined) return { at: null, ready: [], stuck: [], endedBad: [] };
@@ -40,10 +37,6 @@ function serviceStatus(snapshot: HeartbeatSnapshot, service: string): ServiceSta
   return 'ok';
 }
 
-/**
- * Last known health per configured service, from the heartbeat state (no Keg call). A service that the
- * heartbeat reported not running is `unhealthy`; one whose check failed 3 times in a row is `check_failing`.
- */
 export function servicesView(db: DatabaseSync, serviceKeys: readonly string[]): ServicesView {
   const state = loadStoredState(db);
   if (state === undefined) {

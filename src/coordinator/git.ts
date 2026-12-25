@@ -6,14 +6,11 @@ import type { GitRunner } from './worktree.js';
 const GIT_TIMEOUT_MS = 300_000;
 const MAX_BUFFER_BYTES = 10 * 1024 * 1024;
 
-/** Hooks never run for supervisor git: a coordinator could have planted them in the shared clone. */
 const NO_HOOKS_ARGS = ['-c', 'core.hooksPath=/dev/null'];
-/** Under isolation git gets no HOME and no global/system config a coordinator could have written. */
 const NO_HOME = '/nonexistent';
 const NO_CONFIG_FILE = '/dev/null';
 
 export interface GitRunnerOptions {
-  /** Run git as this uid/gid (needs a root parent); undefined = same user as Bullpen. */
   user?: CoordUser;
 }
 
@@ -30,7 +27,6 @@ function gitEnv(isolated: boolean): Record<string, string> {
   return env;
 }
 
-/** The exact options handed to execFile: minimal env plus `extraEnv`, and the coord uid/gid when configured. */
 export function gitExecOptions(cwd: string, extraEnv: Record<string, string> | undefined, options: GitRunnerOptions): ExecFileOptions {
   const execOptions: ExecFileOptions = {
     cwd,
@@ -48,7 +44,6 @@ function exitCodeOf(error: unknown): number {
   return typeof code === 'number' ? code : 1;
 }
 
-/** Runs `git -c core.hooksPath=/dev/null` with a minimal env (plus any per-call `env`); resolves with the exit code instead of rejecting. */
 export function createGitRunner(options: GitRunnerOptions = {}): GitRunner {
   return (args, cwd, env) =>
     new Promise((resolve) => {

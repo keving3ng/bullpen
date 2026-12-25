@@ -1,5 +1,3 @@
-// BULLPEN-129: runs the candidate model (Haiku with the SDK's advisor tool) on a copy of a live turn, off the hot
-// path, and stores both outcomes. It never delays or fails the live reply: every error is logged and dropped.
 import type { DatabaseSync } from 'node:sqlite';
 import type { McpSdkServerConfigWithInstance, Options, SDKMessage, SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { abortAfter } from '../async.js';
@@ -23,21 +21,17 @@ const SHADOW_ACTOR = 'shadow';
 const SHADOW_MCP_SERVER = 'bullpen';
 const TIMEOUT_ERROR = 'shadow run timed out';
 
-/** What the live turn did, handed over after its reply is ready. */
 export interface LiveTurn {
   fn: ShadowFunction;
-  /** The exact prompt the live model got (prefaces and the message). */
   prompt: string;
   reply: string;
   tools: readonly ToolCall[];
   tokens: number;
   ms: number;
-  /** The live turn's own list-price cost; undefined when it is not known. */
   costUsd?: number;
 }
 
 export interface Shadow {
-  /** Starts a shadow run in the background when shadow mode is on for the turn's function. Returns at once; never throws. */
   observe(turn: LiveTurn): void;
 }
 
@@ -46,15 +40,12 @@ export interface ShadowDeps {
   db: DatabaseSync;
   redactor: Redactor;
   settings: ShadowSettings;
-  /** The live tools: only their names and schemas are used. */
   tools: SdkMcpToolDefinition[];
   systemPrompt: string;
   env: () => Record<string, string>;
   cwd: string;
   now: () => Date;
-  /** Asks the usage guard whether a low-priority autonomous run may start now; shadow runs never override it. */
   admit: () => Promise<boolean>;
-  /** Builds the in-process MCP server from the stubbed tools; tests capture the tools here. */
   buildServer?: (tools: SdkMcpToolDefinition[]) => McpSdkServerConfigWithInstance;
 }
 
@@ -68,12 +59,10 @@ function shadowOptions(deps: ShadowDeps, tools: SdkMcpToolDefinition[], abort: A
   return isolatedOptions({
     abort, systemPrompt: deps.systemPrompt, model: SHADOW_CANDIDATE_MODEL, maxTurns: SHADOW_MAX_TURNS, serverName: SHADOW_MCP_SERVER,
     tools, toolNames: tools.map((tool) => tool.name), buildServer: deps.buildServer,
-    // The SDK's native advisor tool: the candidate may consult the stronger model. Fast mode stays pinned off.
     extra: { settings: { ...fastModeOffOptions().settings, advisorModel: SHADOW_ADVISOR_MODEL }, cwd: deps.cwd, env: deps.env() },
   });
 }
 
-/** What a result message says: the reply when it succeeded, else why it did not (the advisor use is tallied by the caller). */
 function resultOf(message: SDKMessage): { outcome?: Omit<ShadowOutcome, 'advisor'>; failure?: string } | undefined {
   if (message.type !== 'result') return undefined;
   if (message.subtype === 'success' && !message.is_error) {
@@ -82,7 +71,6 @@ function resultOf(message: SDKMessage): { outcome?: Omit<ShadowOutcome, 'advisor
   return { failure: message.subtype === 'success' ? message.result : message.errors.join('; ') };
 }
 
-/** Runs the candidate to its result; throws the failure text when it did not succeed. */
 async function runCandidate(deps: ShadowDeps, prompt: string, tools: SdkMcpToolDefinition[], abort: AbortController): Promise<ShadowOutcome> {
   let outcome: Omit<ShadowOutcome, 'advisor'> | undefined;
   let failure: string | undefined;
@@ -126,7 +114,6 @@ function redactedRecord<T extends object>(redactor: Redactor, record: T): T {
   return JSON.parse(redactor.redact(JSON.stringify(record))) as T;
 }
 
-/** Records a failed shadow run without its (missing) outcome; a failure of this write is only logged. */
 function recordFailure(deps: ShadowDeps, turn: LiveTurn, error: unknown): void {
   const message = deps.redactor.redact(errorMessage(error));
   try {

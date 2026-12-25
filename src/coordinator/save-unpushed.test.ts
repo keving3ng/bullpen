@@ -6,8 +6,6 @@ import { join } from 'node:path';
 import { createGitRunner } from './git.js';
 import { branchName, removeWorktree, saveUnpushedBranch, savedBranchFor, SNAPSHOT_MAX_FILE_BYTES, looksLikeSecret } from './worktree.js';
 
-/** BULLPEN-73: unpushed work survives every self-check fix (real git repos in a temp dir). */
-
 const git = createGitRunner();
 const IDENTITY = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' };
 
@@ -17,7 +15,6 @@ async function run(args: string[], cwd: string): Promise<string> {
   return result.stdout.trim();
 }
 
-/** A bare remote with main, a clone (as Bullpen's repos/<project>) and a run worktree on the ticket branch. */
 async function fixture(): Promise<{ clone: string; worktree: string; commit: (name: string) => Promise<string> }> {
   const root = mkdtempSync(join(tmpdir(), 'bullpen-save-'));
   const remote = join(root, 'remote.git');

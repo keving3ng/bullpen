@@ -1,23 +1,6 @@
 import type { NewEvent } from '../store/events.js';
 import { withTimeout } from '../async.js';
 
-/**
- * BULLPEN-73: Bullpen's self-check. Kevin asked (2026-12-06) for Bullpen to notice trouble between its hard limits
- * (2 h per run, 45 min per command, BULLPEN-70's memory cap) and recover on its own, after one test process held the
- * container at 99% memory for nearly an hour until a person killed it.
- *
- * Every minute, in code (no model calls), each condition's detector runs. A condition has an ordered list of safe
- * fixes; each fix is one attempt, so the list length is the attempt limit:
- * - a finding must be seen on `sustain` consecutive checks before the first fix (a short spike is not trouble);
- * - after a fix, the next one waits `cooldownMs` (a fix that did nothing, `ok: false`, does not wait);
- * - when the condition is still there after the last fix and its cooldown, healing gives up: one `gave_up` event and
- *   one alert to Kevin, and nothing more is tried until the condition clears (then a `recovered` event);
- * - a fix may hold every dispatch (memory, disk, unreachable services); the hold lasts until the condition clears.
- * Every detection and fix is a `healing` event. Kevin gets one short Telegram line for a fix that stopped or restarted
- * a run, and an alert only when healing gave up (or, for conditions that ask for it, once on recovery after an alert).
- * Detectors and fixes never throw out of the loop: a failure is an `error` event (once per distinct message).
- */
-
 export type ConditionId = 'memory' | 'stalled_run' | 'leftovers' | 'disk' | 'unreachable' | 'loop_stalled' | 'repeat_failure' | 'cap_release';
 
 export const CONDITION_IDS: readonly ConditionId[] = ['memory', 'stalled_run', 'leftovers', 'disk', 'unreachable', 'loop_stalled', 'repeat_failure', 'cap_release'];
@@ -25,10 +8,8 @@ export const CONDITION_IDS: readonly ConditionId[] = ['memory', 'stalled_run', '
 export const HEALING_KIND = 'healing';
 const HEALING_ACTOR = 'bullpen';
 export const DEFAULT_CHECK_MS = 60_000;
-/** A detector or fix that takes longer than this is abandoned for this check (it may still finish later). */
 export const STEP_TIMEOUT_MS = 30_000;
 
-/** One instance of a condition, e.g. one stalled run. `key` is stable while the trouble lasts. */
 export interface Finding {
   key: string;
   summary: string;
@@ -37,14 +18,10 @@ export interface Finding {
 }
 
 export interface FixResult {
-  /** False: the fix found nothing to act on; the next fix may run at the next check, without the cooldown. */
   ok: boolean;
   detail: string;
-  /** A run the fix stopped, restarted or ended: Kevin gets one short line. */
   stoppedRun?: { project: string; ticket: string };
-  /** Hold every dispatch until the condition clears. */
   hold?: boolean;
-  /** The ticket was given its one retry (returned to Ready, or its run restarted): the next time it is blocked instead. */
   retried?: boolean;
 }
 
@@ -55,28 +32,19 @@ export interface Fix {
 
 export interface Condition {
   id: ConditionId;
-  /** Current findings; an empty list means the condition is clear. */
   detect(): Promise<Finding[]>;
-  /** Consecutive checks a finding must be seen on before the first fix (default 1). */
   sustain?: number;
-  /** In order; each is one attempt. */
   fixes: Fix[];
-  /** Wait after a fix before the next one (or giving up). */
   cooldownMs: number;
-  /** Hold dispatch once healing gave up, until the condition clears (disk). */
   holdOnGiveUp?: boolean;
-  /** After a give-up alert, tell Kevin once when the condition clears (unreachable services). */
   alertOnRecovery?: boolean;
-  /** What Kevin should do when healing gives up (appended to the alert). */
   giveUpAdvice: string;
-  /** Called when a finding's episode ends (the condition cleared), so a condition can drop its own per-key state. */
   forget?(key: string): void;
 }
 
 export interface HealerDeps {
   conditions: Condition[];
   record: (event: NewEvent) => void;
-  /** One Telegram line; `ref` dedupes. Must not hang forever; failures are logged. */
   notify: (text: string, ref: string) => Promise<void>;
   now: () => number;
   checkMs?: number;
@@ -90,19 +58,16 @@ interface EpisodeState {
   startedAt: number;
   seen: number;
   attempts: number;
-  /** When the next fix (or the give-up) may happen. */
   nextAt: number;
   gaveUp: boolean;
   holding: boolean;
   alerted: boolean;
 }
 
-/** The give-up ref of a condition and key, without an outage: the emergency list names these. */
 export function giveUpRef(conditionId: string, key: string): string {
   return `healing:gave_up:${conditionId}:${key}`;
 }
 
-/** BULLPEN-420: each outage (episode) has its own give-up ref, so a second outage after a recovery rings again. */
 function episodeGiveUpRef(episode: EpisodeState): string {
   return `${giveUpRef(episode.conditionId, episode.key)}:${episode.startedAt}`;
 }
@@ -136,7 +101,6 @@ export class Healer {
     await Promise.all([...this.notices]);
   }
 
-  /** Why dispatch is held, or undefined. Read by the supervisor at every dispatch. */
   holdReason(): string | undefined {
     for (const episode of this.episodes.values()) {
       if (episode.holding) return `${episode.conditionId}: ${episode.summary}`;
@@ -144,7 +108,6 @@ export class Healer {
     return undefined;
   }
 
-  /** One pass over every condition, in order. Never rejects. */
   async check(): Promise<void> {
     for (const condition of this.deps.conditions) {
       if (this.stopped) return;
@@ -152,7 +115,6 @@ export class Healer {
     }
   }
 
-  /** Resolves when every notice sent so far has settled (tests). */
   async settled(): Promise<void> {
     await Promise.all([...this.notices]);
   }
@@ -202,11 +164,8 @@ export class Healer {
     } catch (error) {
       result = { ok: false, detail: `fix failed: ${error instanceof Error ? error.message : String(error)}` };
     }
-    // A fix that did nothing does not wait out the cooldown: the next fix runs at the next check.
     episode.nextAt = result.ok ? this.deps.now() + condition.cooldownMs : this.deps.now();
     if (result.hold === true) episode.holding = true;
-    // The run a fix acted on names the event's project and ticket (the memory finding itself names none), so the
-    // "retry once" limit (conditions.ts healedRecently) can find it.
     const subject = result.stoppedRun === undefined ? finding : { ...finding, ...result.stoppedRun };
     this.event(condition, subject, {
       action: 'fix', fix: fix.name, attempt: episode.attempts, maxAttempts: condition.fixes.length, ok: result.ok, detail: result.detail,
@@ -230,7 +189,6 @@ export class Healer {
   }
 
   private recovered(condition: Condition, episode: EpisodeState): void {
-    // A finding never seen long enough to be detected ends silently.
     if (episode.seen < (condition.sustain ?? 1)) return;
     this.safeRecord({
       actor: HEALING_ACTOR,
@@ -270,12 +228,9 @@ export class Healer {
     return withTimeout(work, this.deps.stepTimeoutMs ?? STEP_TIMEOUT_MS, what);
   }
 
-  /** The DB may already be closed at shutdown. */
   private safeRecord(event: NewEvent): void {
     try {
       this.deps.record(event);
-    } catch {
-      // Nothing else to do.
-    }
+    } catch {}
   }
 }

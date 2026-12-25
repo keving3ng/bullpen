@@ -28,11 +28,11 @@ test('prepareLeonEnv requires PATH and HOME', () => {
   assert.throws(() => prepareLeonEnv({ oauthToken: 't', processEnv: { PATH: '/usr/bin' }, dataDir }), /HOME is not set/);
 });
 
-test('prepareLeonEnv enforces mode 0700 on the config dir, even when it already exists', () => {
+test('prepareLeonEnv enforces mode 0700 on the config dir, even when it already exists (BULLPEN-110)', () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-leon-'));
   const configDir = join(dataDir, 'claude-leon');
   mkdirSync(configDir, { mode: 0o755 });
-  chmodSync(configDir, 0o755); // BULLPEN-110: under umask 077 the mkdir alone would already give 0700.
+  chmodSync(configDir, 0o755);
   prepareLeonEnv({ oauthToken: 't', processEnv: { PATH: '/usr/bin', HOME: '/root' }, dataDir });
   assert.equal(statSync(configDir).mode & 0o777, 0o700);
   const freshDir = mkdtempSync(join(tmpdir(), 'bullpen-leon-'));
@@ -49,10 +49,10 @@ test('prepareLeonEnv refuses a symlinked config dir and leaves the target mode a
   assert.equal(statSync(target).mode & 0o777, 0o755);
 });
 
-test('prepareLeonEnv forces an existing TMPDIR to 0700 and refuses a symlinked one', () => {
+test('prepareLeonEnv forces an existing TMPDIR to 0700 and refuses a symlinked one (BULLPEN-110)', () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-leon-'));
   mkdirSync(join(dataDir, 'claude-leon', 'tmp'), { recursive: true, mode: 0o755 });
-  chmodSync(join(dataDir, 'claude-leon', 'tmp'), 0o755); // BULLPEN-110: exact starting mode regardless of the umask.
+  chmodSync(join(dataDir, 'claude-leon', 'tmp'), 0o755);
   prepareLeonEnv({ oauthToken: 't', processEnv: { PATH: '/usr/bin', HOME: '/root' }, dataDir });
   assert.equal(statSync(join(dataDir, 'claude-leon', 'tmp')).mode & 0o777, 0o700);
 

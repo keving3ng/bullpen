@@ -1,17 +1,9 @@
-/**
- * BULLPEN-124: Kevin sets Leon's pictures from his own chat. A photo he sends captioned /botphoto becomes Leon's
- * profile picture (setMyProfilePhoto, Bot API 9.4); captioned /groupphoto it becomes the project group's photo
- * (setChatPhoto). The bot key stays inside the Telegram client: Kevin only sends the picture.
- *
- * A forwarded photo never counts: its caption is someone else's words, not Kevin's command.
- */
 import type { DatabaseSync } from 'node:sqlite';
 import type { OwnerPhoto } from '../telegram.js';
 import { groupChatId } from './topics.js';
 
 const BOT_PHOTO = /^\/botphoto(?:@\w+)?$/i;
 const GROUP_PHOTO = /^\/groupphoto(?:@\w+)?$/i;
-/** Telegram's own cap on a profile or chat photo upload is far above this; a portrait is well under it. */
 const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
 
 export interface BotPhotoDeps {
@@ -22,14 +14,12 @@ export interface BotPhotoDeps {
   reply: (text: string) => Promise<void>;
 }
 
-/** True when the photo carries /botphoto or /groupphoto from Kevin himself. */
 export function isBotPhotoCommand(photo: OwnerPhoto): boolean {
   if (photo.forwarded === true) return false;
   const caption = photo.caption.trim();
   return BOT_PHOTO.test(caption) || GROUP_PHOTO.test(caption);
 }
 
-/** Sets the picture the caption names and tells Kevin how it went. Call only when isBotPhotoCommand is true. */
 export async function setPhotoFromCommand(deps: BotPhotoDeps, photo: OwnerPhoto): Promise<void> {
   const forGroup = GROUP_PHOTO.test(photo.caption.trim());
   const chatId = forGroup ? groupChatId(deps.db) : undefined;

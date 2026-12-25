@@ -4,11 +4,9 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 
-// dist/web-test/no-inner-html.test.js -> <repo>/web
 const WEB_DIR = fileURLToPath(new URL('../../web/', import.meta.url));
 const SOURCE_EXTENSIONS = ['.ts', '.html'];
 const TEST_SUFFIX = '.test.ts';
-/** Every DOM API that parses a string as markup. The names are split so this file does not match itself. */
 const MARKUP_SINKS = [
   ['inner', 'HTML'],
   ['outer', 'HTML'],
@@ -21,13 +19,12 @@ const MARKUP_SINKS = [
   ['parse', 'HTMLUnsafe'],
 ].map((parts) => parts.join(''));
 
-/** Other ways text could become code, a navigation or a loaded resource. Assignments only (`===` is fine). */
 const CODE_SINKS: RegExp[] = [
   /\.(href|src|action|formAction)\s*=(?!=)/,
   /\blocation\s*=(?!=)/,
   /\beval\(/,
   /\bnew\s+Function\b/,
-  /\bimport\((?!'\.\.?\/[\w./-]+\.js'\))/, // BULLPEN-158: only a fixed relative chunk (the 3D office) may load at run time, never a value
+  /\bimport\((?!'\.\.?\/[\w./-]+\.js'\))/,
   /createElement\(['"](script|a|iframe|object|embed)['"]/,
   /\bel\(['"](script|a|iframe|object|embed)['"]/,
 ];

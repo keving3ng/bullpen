@@ -1,8 +1,3 @@
-/**
- * A tiny stand-in for the browser DOM, enough for the escape helper and the panel renderers to run under
- * node --test. Text set through `textContent` or text nodes stays text: nothing here parses markup.
- */
-
 export class FakeText {
   constructor(public data: string) {}
 
@@ -66,7 +61,6 @@ function toFakeChild(node: unknown): FakeChild {
   throw new Error('fake DOM: only fake nodes can be appended');
 }
 
-/** Installs the fake as `globalThis.document` (createElement and createTextNode only). */
 export function installFakeDocument(): void {
   const fakeDocument = {
     createElement: (tag: string): FakeElement => new FakeElement(tag.toUpperCase()),
@@ -75,13 +69,11 @@ export function installFakeDocument(): void {
   Object.defineProperty(globalThis, 'document', { value: fakeDocument, configurable: true, writable: true });
 }
 
-/** Narrows a rendered node to the fake it really is. */
 export function asFake(node: unknown): FakeElement {
   if (node instanceof FakeElement) return node;
   throw new Error('not a fake element');
 }
 
-/** Every element in the tree, the root included. */
 export function allElements(root: FakeElement): FakeElement[] {
   return [root, ...root.children.flatMap(allElements)];
 }

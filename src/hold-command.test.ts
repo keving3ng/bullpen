@@ -9,7 +9,6 @@ import { listEvents } from './store/events.js';
 import { listActiveHolds } from './store/holds.js';
 import { Redactor } from './store/redact.js';
 
-/** 2026-12-03 14:00 in Toronto. */
 const NOW = new Date('2026-12-03T19:00:00Z');
 const VIVI_IDS = ['VIVI-73', 'VIVI-74'];
 

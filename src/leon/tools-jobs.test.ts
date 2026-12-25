@@ -23,7 +23,6 @@ import type { TurnOrigin } from './turn-context.js';
 
 const TZ = 'America/Toronto';
 const SECRET = 'super-secret-token-value';
-// 2026-12-02 is a Wednesday; Toronto is UTC-5, so 08:00 local is 13:00Z.
 const FIRST_TICK = '2026-12-02T13:01:00Z';
 const NEXT_DAY_TICK = '2026-12-03T13:01:00Z';
 const THIRD_DAY_TICK = '2026-12-04T13:01:00Z';

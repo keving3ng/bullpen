@@ -26,7 +26,6 @@ function updatesResponse(result: unknown[]): Response {
   return new Response(JSON.stringify({ ok: true, result }));
 }
 
-/** Message ids are update id + 1000, so tests can tell them apart. */
 const MESSAGE_ID_OFFSET = 1000;
 
 function msg(updateId: number, fromId: number, text?: string, chatType = 'private'): unknown {
@@ -60,7 +59,6 @@ test('owner message calls onMessage', async () => {
 test('BULLPEN-92: a forwarded owner message is marked forwarded', async () => {
   const seen: (boolean | undefined)[] = [];
   const update = { update_id: 1, message: { message_id: 2, from: { id: OWNER }, chat: { type: 'private' }, text: '/approve 1', forward_origin: {} } };
-  // BULLPEN-95: so is one sent through an inline bot.
   const viaBot = { update_id: 2, message: { message_id: 3, from: { id: OWNER }, chat: { type: 'private' }, text: '/approve 1', via_bot: { id: 9 } } };
   const telegram = createTelegram({ token: 't', ownerId: OWNER, fetch: async () => updatesResponse([update, viaBot]), onMessage: async (message) => { seen.push(message.forwarded); }, log: () => undefined });
   await telegram.pollOnce();
@@ -94,7 +92,6 @@ test('BULLPEN-122: in a group only Kevin passes; anyone else, a bot or an anonym
     const events: NewEvent[] = [];
     const telegram = createTelegram({ token: 't', ownerId: OWNER, fetch: async () => updatesResponse([update]), onMessage: async (m) => { places.push(m.group); }, log: (e) => events.push(e) });
     await telegram.pollOnce();
-    // The topic's own first message is no reply Kevin made: replyTo stays unset.
     assert.deepEqual(places, passes ? [{ chatId: GROUP, threadId: 9 }] : [], name);
     assert.deepEqual(events.map((e) => e.kind), passes ? [] : ['telegram_rejected'], name);
   }
@@ -206,8 +203,6 @@ test('send failure throws without leaking token', async () => {
   await assert.rejects(t.telegram.send('hi'), (e: Error) => e.message === 'sendMessage failed: HTTP 400' && !e.message.includes('SECRET'));
 });
 
-// BULLPEN-215: a TypeError ("fetch failed") or our 60 s TimeoutError is retried with a doubling wait; the message
-// Kevin sent during the gap waits at Telegram (until a higher offset confirms it) and is handled once, on recovery.
 for (const [name, failure] of [['TypeError', new TypeError('fetch failed')], ['TimeoutError', new DOMException('timed out', 'TimeoutError')]] as const) {
   test(`BULLPEN-215: run retries a getUpdates ${name} with growing backoff and picks up the message sent during the gap`, async () => {
     const controller = new AbortController();

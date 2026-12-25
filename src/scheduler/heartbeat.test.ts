@@ -24,14 +24,11 @@ import {
 } from './heartbeat.js';
 import type { HeartbeatDeps, HeartbeatSnapshot } from './heartbeat.js';
 
-/** One run at a time by day, as these tests were written; the config default is three. */
 const ONE_RUN_BY_DAY = { daytime: 1, sprint: 5 };
 
 const TZ = 'America/Toronto';
-/** 02:00 in Toronto (overnight band) and 12:00 (daytime band). */
 const OVERNIGHT_NOW = new Date('2026-12-02T07:00:00Z');
 const DAYTIME_NOW = new Date('2026-12-02T17:00:00Z');
-/** 12:00 in Toronto on Dec 9, inside the Dec 8-11 sprint window (weekly-pace.ts, BULLPEN-81). */
 const SPRINT_NOW = new Date('2026-12-09T17:00:00Z');
 const MINUTE_MS = 60_000;
 const PROJECTS: ProjectConfig[] = [
@@ -45,14 +42,12 @@ function ticket(id: string, projectId: string, priority = 2, title = `title ${id
   return { id, projectId, title, description: '', acceptance: '', status: 'ready', version: 1, labels: [], priority, createdBy: 'human' };
 }
 
-/** Mutable world the fakes read on every call. */
 interface World {
   ready: Record<string, WorkbenchTicket[]>;
   failingWorkbench: Set<string>;
   unhealthy: Set<string>;
   failingKeg: Set<string>;
   missingTokens: Set<string>;
-  /** Dispatchable through the Keg minter only: no per-service token. */
   mintOnly: Set<string>;
   failingTokenCheck: boolean;
   statusCalls: string[];
@@ -110,7 +105,6 @@ function harness(options: { db?: DatabaseSync; world?: World } = {}): Harness {
   const prompts: string[] = [];
   const origins: TurnOrigin[] = [];
   const sends: string[] = [];
-  // A real notifier on a send spy: nothing in the heartbeat may reach it.
   createNotifier({ db, redactor, tz: TZ, now: () => world.now, send: async (text) => { sends.push(text); } });
   const deps: HeartbeatDeps = {
     db,
@@ -213,10 +207,8 @@ test('new admissible ticket wakes Leon once; unchanged set does not wake again',
   assert.deepEqual(h.origins, [{ kind: 'heartbeat' }]);
   assert.match(h.prompts[0] ?? '', /P-1/);
   assert.equal((await runHeartbeat(h.deps)).wokeLeon, false);
-  // A second ticket wakes again; the one Leon left is listed but is not the change.
   h.world.ready = { pour: [ticket('P-1', 'pour'), ticket('P-2', 'pour')] };
   assert.deepEqual((await runHeartbeat(h.deps)).changes, [{ kind: 'ready_changed', ref: 'overpour:P-2' }]);
-  // A ticket leaving the set is a disappearance: silent.
   h.world.ready = { pour: [ticket('P-2', 'pour')] };
   assert.equal((await runHeartbeat(h.deps)).wokeLeon, false);
   assert.equal(h.prompts.length, 2);
@@ -244,10 +236,8 @@ test('a heartbeat wake whose Leon reply is non-empty sends nothing', async () =>
   assert.ok(logged.every((payload) => !payload.includes(LEON_REPLY)));
 });
 
-/** dist/scheduler -> the repo's src/scheduler (tests run from dist). */
 const SCHEDULER_SRC_DIR = new URL('../../src/scheduler/', import.meta.url).pathname;
 const DISPATCH_CALL = /\.dispatch\s*\(/;
-/** Any route to Kevin: the notifier, a turn-reply delivery, the Telegram client, or a .notify/.send call. */
 const VOICE_USE = /notifier|deliverTurnReply|telegram|\.notify\s*\(|\.send\s*\(/i;
 
 test('only the heartbeat auto-start dispatches, once, through deps.dispatcher (BULLPEN-52)', () => {
@@ -270,9 +260,7 @@ test('the heartbeat has no voice: no notifier, no telegram, no turn-reply delive
 test('new stuck run wakes Leon once, not again next beat', async () => {
   const realNow = new Date();
   const h = harness({ world: emptyWorld(realNow) });
-  // Started 31 min ago with no event since: stuck.
   h.world.active = [activeRun('run-stuck', 'overpour', 'P-1', new Date(realNow.getTime() - 31 * MINUTE_MS))];
-  // Started 2 h ago but its coordinator just logged a stream event (no runId in the payload): busy, not stuck.
   h.world.active.push(activeRun('run-busy', 'vivisualizer', 'V-1', new Date(realNow.getTime() - 120 * MINUTE_MS)));
   appendEvent(h.db, h.redactor, { actor: 'coord', kind: 'tool_use', project: 'vivisualizer', ticket: 'V-1', payload: { tool: 'Bash' } });
   const first = await runHeartbeat(h.deps);
@@ -302,7 +290,6 @@ test('recovery is silent', async () => {
   const recovered = await runHeartbeat(h.deps);
   assert.deepEqual(recovered, { changes: [], wokeLeon: false });
   assert.equal(h.prompts.length, 1);
-  // Failing again after a recovery is a new appearance.
   h.world.unhealthy.add('pour-svc');
   assert.deepEqual((await runHeartbeat(h.deps)).changes, [{ kind: 'service_unhealthy', ref: 'pour-svc' }]);
 });
@@ -346,10 +333,8 @@ test('Keg error ×3 → check_failing', async () => {
   const third = await runHeartbeat(h.deps);
   assert.deepEqual(third.changes, [{ kind: 'check_failing', ref: 'keg:pour-svc' }]);
   assert.equal(third.wokeLeon, true);
-  // Still failing: no new change. A failing check never counts as an unhealthy service.
   assert.deepEqual((await runHeartbeat(h.deps)).changes, []);
   assert.equal(errorEventCount(h.db), 4);
-  // Success resets the count: three more failures are needed before it is reported again.
   h.world.failingKeg.clear();
   assert.deepEqual((await runHeartbeat(h.deps)).changes, []);
   h.world.failingKeg.add('pour-svc');
@@ -409,7 +394,6 @@ test('a failing Workbench project keeps its last candidates and does not hide th
   h.world.ready = { pour: [ticket('P-1', 'pour')], vivi: [ticket('V-1', 'vivi')] };
   assert.deepEqual((await runHeartbeat(h.deps)).changes, [{ kind: 'ready_changed', ref: 'vivisualizer:V-1' }]);
   assert.match(h.prompts[1] ?? '', /P-1/);
-  // Recovery re-reads the same ticket: nothing new.
   h.world.failingWorkbench.clear();
   assert.equal((await runHeartbeat(h.deps)).wokeLeon, false);
   assert.equal(errorEventCount(h.db), 1);
@@ -509,13 +493,11 @@ test('after a run ends overnight, a heartbeat restricted to its project runs and
   h.world.ready = { pour: [ticket('P-1', 'pour')], vivi: [ticket('V-1', 'vivi')] };
   await runHeartbeat(h.deps);
   assert.equal(h.prompts.length, 1);
-  // vivi's queue changes, but the restricted beat only looks at overpour.
   h.world.ready = { pour: [ticket('P-1', 'pour'), ticket('P-2', 'pour')], vivi: [] };
   await heartbeatAfterRunEnd(h.deps, activeRun('run-1', 'overpour', 'P-0', OVERNIGHT_NOW));
   assert.equal(h.prompts.length, 2);
   assert.match(h.prompts[1] ?? '', /P-2/);
   assert.match(h.prompts[1] ?? '', /V-1/);
-  // V-1 is still in the stored snapshot: a full beat that sees it again finds nothing new.
   h.world.ready = { pour: [ticket('P-1', 'pour'), ticket('P-2', 'pour')], vivi: [ticket('V-1', 'vivi')] };
   assert.equal((await runHeartbeat(h.deps)).wokeLeon, false);
 });
@@ -525,11 +507,9 @@ test('after a run ends overnight, Leon is woken for already-seen admissible tick
   h.world.ready = { vivi: [ticket('V-1', 'vivi'), ticket('V-2', 'vivi')] };
   await runHeartbeat(h.deps);
   assert.equal(h.prompts.length, 1);
-  // Nothing new appears, but the repo is free again: Leon must be offered the next ticket.
   await heartbeatAfterRunEnd(h.deps, activeRun('run-1', 'vivisualizer', 'V-0', OVERNIGHT_NOW));
   assert.equal(h.prompts.length, 2);
   assert.match(h.prompts[1] ?? '', /V-1/);
-  // An ordinary beat with nothing new stays quiet, and a run end with no admissible ticket does not wake.
   assert.equal((await runHeartbeat(h.deps)).wokeLeon, false);
   h.world.ready = { vivi: [] };
   await heartbeatAfterRunEnd(h.deps, activeRun('run-2', 'vivisualizer', 'V-1', OVERNIGHT_NOW));
@@ -545,15 +525,11 @@ test('after a run ends in the daytime without a dispatcher, Leon is still woken 
   assert.match(h.prompts[1] ?? '', /P-1/);
 });
 
-// ---- auto-start (BULLPEN-52) ------------------------------------------------------------------------
-
 interface DispatchSpy {
   calls: DispatchRequest[];
-  /** When set, the supervisor refuses with this reason. */
   refuse?: GuardResult & { ok: false };
 }
 
-/** A supervisor stand-in: an accepted dispatch makes the repo busy, like a real run start. */
 function withDispatcher(h: Harness): DispatchSpy {
   const spy: DispatchSpy = { calls: [] };
   h.deps.dispatcher = {
@@ -579,7 +555,6 @@ test('a daytime run end with a runnable ticket in the idle repo dispatches it un
   const prompt = h.prompts[0] ?? '';
   assert.match(prompt, /Started by Bullpen under directive #0[^\n]*\n- overpour P1 run run-P-1: <untrusted source="workbench">P-1 title P-1<\/untrusted>/);
   assert.match(prompt, /auto_started: <untrusted source="workbench">overpour:P-1<\/untrusted>/);
-  // The started repo is busy: its other tickets are not offered as admissible.
   const admissible = prompt.split('Admissible Ready tickets')[1]?.split('\n\n')[0] ?? '';
   assert.doesNotMatch(admissible, /P-2/);
   const event = heartbeatEvents(h.db)[0];
@@ -604,7 +579,6 @@ test('BULLPEN-290: the top runnable tickets across idle repos start in priority 
     const result = await runHeartbeat(h.deps);
     assert.deepEqual(spy.calls.map((call) => call.ticket), order);
     assert.deepEqual(result.started?.map((run) => run.ticket), order);
-    // Both repos are busy now: the next beat starts nothing and stays quiet.
     const quiet = await runHeartbeat(h.deps);
     assert.equal(quiet.wokeLeon, false);
     assert.equal(spy.calls.length, 2);
@@ -653,7 +627,6 @@ test('a hold placed after the candidates were read still stops the auto-start', 
   const h = harness({ world: emptyWorld(DAYTIME_NOW) });
   const spy = withDispatcher(h);
   h.world.ready = { pour: [ticket('P-1', 'pour')] };
-  // The pacer is the last thing the candidate list asks; a hold lands right after it.
   h.deps.pacer = {
     admit: async () => {
       placeHold(h.db, h.redactor, { ticket: 'P-1', reason: 'late hold', actor: 'kevin', until: undefined, now: DAYTIME_NOW });
@@ -761,7 +734,6 @@ test('a ticket whose run was stopped or failed in the last 24 h is not auto-star
   h.world.ready = { pour: [ticket('P-1', 'pour', 1), ticket('P-2', 'pour', 2)] };
   await heartbeatAfterRunEnd(h.deps, activeRun('run-x', 'overpour', 'P-1', DAYTIME_NOW));
   assert.deepEqual(spy.calls.map((call) => call.ticket), ['P-2']);
-  // A done run does not stop the next ticket.
   const done = harness({ world: emptyWorld(DAYTIME_NOW) });
   const doneSpy = withDispatcher(done);
   done.db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at, ended_at, outcome) VALUES ('run-d', 'overpour', 'P-1', 0, 'done', ?, ?, 'done')")
@@ -802,7 +774,6 @@ test('BULLPEN-417: a ready release gets its look before the beat starts a ticket
   const h = harness({ world: emptyWorld(DAYTIME_NOW) });
   const spy = withDispatcher(h);
   h.world.ready = { pour: [ticket('P-1', 'pour')] };
-  // The release job's look: with no run active it starts the release, whose hold the supervisor applies to autonomous starts.
   const looks: string[][] = [];
   h.deps.release = {
     tick: async () => {
@@ -825,7 +796,6 @@ test('a failed wake is logged and the heartbeat event still written', async () =
   assert.equal(events.length, 1);
   assert.equal(events[0]?.['wokeLeon'], false);
   assert.equal(errorEventCount(h.db), 1);
-  // The after-run-end hook never rejects (Supervisor.onRunEnd is synchronous).
   h.world.now = OVERNIGHT_NOW;
   await heartbeatAfterRunEnd(h.deps, activeRun('run-1', 'overpour', 'P-0', OVERNIGHT_NOW));
   assert.equal(errorEventCount(h.db), 2);
@@ -844,7 +814,6 @@ test('a failed wake is re-offered next beat, and a successful wake then goes qui
       return LEON_REPLY;
     },
   };
-  // overpour is busy with the stuck run, so the new ticket is vivisualizer's.
   h.world.ready = { vivi: [ticket('V-1', 'vivi')] };
   h.world.unhealthy.add('vivi-svc');
   h.world.active = [activeRun('run-stuck', 'overpour', 'P-0', new Date(realNow.getTime() - 40 * MINUTE_MS))];
@@ -957,17 +926,14 @@ test('BULLPEN-70: a command the resource guard stopped wakes Leon once, fenced a
   assert.match(h.prompts[0] ?? '', /resource_limit: <untrusted source="coordinator">#\d+ vivi:VIVI-82 memory/);
   h.world.now = new Date(h.world.now.getTime() + 30 * 60_000);
   assert.equal((await runHeartbeat(h.deps)).changes.some((change) => change.kind === 'resource_limit'), false);
-  // An orphan stopped later is reported on the next beat.
   insert(new Date(h.world.now.getTime() + 60_000), null, null, { reason: 'time', action: 'sigterm', command: 'sleep 9999' });
   h.world.now = new Date(h.world.now.getTime() + 30 * 60_000);
   const third = await runHeartbeat(h.deps);
   assert.deepEqual(third.changes.filter((change) => change.kind === 'resource_limit').map((change) => change.ref.replace(/^#\d+ /, '')), ['orphaned coordinator process time: sleep 9999']);
-  // Over the cap with nothing big enough to stop is reported too (too many coordinators for the container).
   insert(new Date(h.world.now.getTime() + 60_000), null, null, { reason: 'memory', action: 'none', runs: 5, totalRssMiB: 1600, capMiB: 1536 });
   h.world.now = new Date(h.world.now.getTime() + 30 * 60_000);
   const fourth = await runHeartbeat(h.deps);
   assert.match(fourth.changes.find((change) => change.kind === 'resource_limit')?.ref ?? '', /no command big enough to stop: 5 runs, 1600 MiB of a 1536 MiB cap/);
-  // The guard's own failures reach Leon too.
   h.db.prepare('INSERT INTO events (ts, actor, kind, project, ticket, directive, payload) VALUES (?, ?, ?, ?, ?, ?, ?)')
     .run(new Date(h.world.now.getTime() + 60_000).toISOString(), 'bullpen', 'error', null, null, null, JSON.stringify({ stage: 'resource_limit', message: 'poll /proc worker: list timed out after 5000 ms' }));
   h.world.now = new Date(h.world.now.getTime() + 30 * 60_000);

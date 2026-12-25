@@ -1,11 +1,6 @@
 import type { DeliveryRecord } from '../clients/workbench.js';
 import type { CoordinatorResult } from './result.js';
 
-/**
- * BULLPEN-140: what a done result reports, as the Workbench delivery receipt. Bullpen delivers to main (a push, a merged
- * pull request or a self-deploy), so the branch is main. Without a commit there is no receipt.
- */
-
 const DELIVERY_BRANCH = 'main';
 const UNHEALTHY_PATTERN = /unhealthy|fail|error|rolled back|rollback/i;
 const HEALTHY_PATTERN = /pass|healthy|\bok\b|merged/i;

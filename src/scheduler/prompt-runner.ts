@@ -10,7 +10,6 @@ export interface PromptRunnerDeps {
   db: DatabaseSync;
 }
 
-/** Tells Leon this is a scheduled turn and that only the job's approved directive carries authority. */
 export function jobHeader(job: Job): string {
   return [
     `This is a scheduled job turn, not a message from Kevin. Job: ${job.name}. Schedule: ${job.schedule}.`,
@@ -21,15 +20,9 @@ export function jobHeader(job: Job): string {
   ].join('\n');
 }
 
-/**
- * Runs a `prompt` job as a Leon turn with origin `job`. The scheduler only calls this while the job's
- * directive is active. With delivery `telegram` the reply goes out as a `command_reply` through the notifier
- * (when it has text); with delivery `none` nothing is sent.
- */
 export function createPromptRunner(deps: PromptRunnerDeps): JobRunner {
   return async (job: Job): Promise<JobRunStatus> => {
     const origin = { kind: 'job' as const, jobId: job.id, directiveId: job.directiveId };
-    // A failed turn rejects (LeonTurnError): the scheduler records 'error' and nothing is sent.
     const reply = await deps.leon.handle(`${jobHeader(job)}\n${job.prompt}`, origin);
     if (job.delivery !== 'telegram') return 'ok';
     if (reply.trim() === '') return 'ok';

@@ -42,7 +42,6 @@ function healerFor(w: World, condition: Condition): Healer {
   });
 }
 
-/** One check per simulated minute. */
 async function minutes(w: World, healer: Healer, count: number, each?: () => void): Promise<void> {
   for (let i = 0; i < count; i += 1) {
     each?.();
@@ -63,7 +62,6 @@ class FakeSupervisor implements HealingSupervisor {
   restarts: Array<{ runId: string; reason: string }> = [];
   ends: Array<{ runId: string; reason: string; requeue: boolean }> = [];
   leftovers: Array<{ project: string; ticket: string; workDir: string }> = [];
-  /** cleanupLeftoverWorkDirs removes them (false: a work dir whose unpushed commits could not be saved is kept). */
   removable = true;
   constructor(private readonly w: World) {}
   runActivity(): RunActivity[] {
@@ -122,12 +120,8 @@ class FakeGuard implements HealingGuard {
   }
 }
 
-// ---- 1. memory: the 2026-12-06 replay ------------------------------------------------------------------------
-
-/** A /proc with one run's `claude` (pid 100) and the incident's `vitest run --root /` command under it. */
 class IncidentProc implements ProcSource {
   signals: Array<[number, string]> = [];
-  /** The hog ignores SIGTERM until SIGKILL (as in the incident); with `survives` it ignores SIGKILL too (disk wait). */
   constructor(public entries: ProcEntry[]) {}
   async list(): Promise<ProcEntry[]> {
     return this.entries;
@@ -147,14 +141,13 @@ function entry(pid: number, ppid: number, rssMiB: number, comm = 'node'): ProcEn
   return { pid, ppid, uid: COORD_UID, comm, rssBytes: rssMiB * MIB, startTicks: pid * 10, ageMs: 50 * MINUTE, cpuTicks: 0, childCpuTicks: 0 };
 }
 
-test('2026-12-06 replay: a coordinator command filling memory is stopped, then its run, the ticket goes back to Ready, dispatch is held, and Bullpen stays responsive', async () => {
+test('2026-12-06 replay: a coordinator command filling memory is stopped, then its run, the ticket goes back to Ready, dispatch is held, and Bullpen stays responsive (BULLPEN-70)', async () => {
   const w = world();
   const proc = new IncidentProc([entry(100, 1, 250, 'claude'), entry(200, 100, 5, 'bash'), entry(201, 200, 1700)]);
   const root: GuardRoot = { pid: 100, runId: 'run-1', project: 'vivi', ticket: 'VIVI-82', agent: 'coord-vivi', directive: 0 };
   const guardEvents: NewEvent[] = [];
   const guard = new ResourceGuard({
     proc,
-    // BULLPEN-70's own cap is not reached here (the container fills from elsewhere too): only the self-check acts.
     limits: async () => ({ memoryCapBytes: 5 * GIB, commandMaxMs: 45 * MINUTE }),
     roots: () => [root],
     coordUids: [COORD_UID],
@@ -178,7 +171,6 @@ test('2026-12-06 replay: a coordinator command filling memory is stopped, then i
     cooldownMs: 2 * MINUTE,
   });
   const healer = healerFor(w, condition);
-  // Responsive: the event loop keeps turning during every check (nothing blocks it).
   let ticks = 0;
   const ticker = setInterval(() => { ticks += 1; }, 0);
   try {
@@ -192,12 +184,10 @@ test('2026-12-06 replay: a coordinator command filling memory is stopped, then i
     assert.equal(stop?.payload['command'], 'cmd-200');
     assert.match(String(stop?.payload['why']), /memory stayed high \(99% of 6144 MiB\)/);
     assert.equal(healer.holdReason(), undefined, 'stopping one command does not hold dispatch');
-    // Memory stays high (the hog survived in disk wait): after the cooldown the run itself is stopped.
     await minutes(w, healer, 2);
     assert.deepEqual(supervisor.ends, [{ runId: 'run-1', reason: 'container memory stayed high (99% of 6144 MiB) after its largest command was stopped', requeue: true }]);
     assert.match(healer.holdReason() ?? '', /^memory: container memory at 99%/);
     assert.deepEqual(w.notices, ['Self-check (memory): vivi VIVI-82: stopped the run and returned the ticket to Ready; dispatch held until memory recovers']);
-    // Memory recovers: the hold is lifted and the episode is recorded as recovered.
     usage = { usedBytes: 2 * GIB, limitBytes: 6 * GIB };
     await minutes(w, healer, 1);
     assert.equal(healer.holdReason(), undefined);
@@ -229,7 +219,6 @@ test('memory: a ticket memory already sent back once is blocked with the cause i
     cooldownMs: 2 * MINUTE,
   });
   const healer = healerFor(w, condition);
-  // No command to stop (the first fix finds nothing), so the run is stopped at the next check.
   await minutes(w, healer, 2);
   assert.deepEqual(supervisor.ends.map((end) => end.requeue), [false]);
   assert.match(supervisor.ends[0]?.reason ?? '', /again after a retry$/);
@@ -250,7 +239,7 @@ test('stall: a healthy 50-minute test run with no output but steady CPU is never
   const { w, supervisor, guard, healer } = stallSetup();
   let cpu = 0;
   await minutes(w, healer, 50, () => {
-    cpu += 3000; // 30 s of CPU a minute
+    cpu += 3000;
     guard.progress.set('run-1', { commands: 1, cpuTicks: cpu, rssBytes: 0 });
   });
   assert.deepEqual(actions(w), []);
@@ -262,7 +251,6 @@ test('stall: 15-minute deploy waits (no output, almost no CPU) are never touched
   const { w, supervisor, guard, healer } = stallSetup();
   const run = supervisor.runs[0];
   assert.ok(run !== undefined);
-  // Three self-deploys in a row: each waits 15 min on Keg in silence, then prints its result.
   for (let deploy = 0; deploy < 3; deploy += 1) {
     await minutes(w, healer, 15);
     run.lastOutputAtMs = w.now;
@@ -277,12 +265,10 @@ test('stall: a run with no output and no progress has its command stopped, then 
   assert.deepEqual(guard.stoppedRuns, [], 'not before a full 30-minute window');
   await minutes(w, healer, 1);
   assert.deepEqual(guard.stoppedRuns, ['run-1']);
-  // Still quiet after the cooldown: the coordinator is restarted in the same worktree (its one retry).
   await minutes(w, healer, 5);
   assert.equal(supervisor.restarts.length, 1);
   assert.match(supervisor.restarts[0]?.reason ?? '', /^vivi VIVI-82: no output for 3\d min and 0\.0 s of command CPU/);
   assert.deepEqual(w.notices, ['Self-check (stalled_run): vivi VIVI-82: restarted the coordinator in the same worktree (its one retry)']);
-  // The fresh attempt stalls too: a new full window, its command stopped (none left: no wait), then the run is ended blocked.
   guard.commandsToStop = 0;
   await minutes(w, healer, 32);
   assert.deepEqual(supervisor.ends, [{ runId: 'run-1', reason: supervisor.ends[0]?.reason ?? '', requeue: false }]);
@@ -297,8 +283,6 @@ test('stall: a run without a live coordinator process (setup) is not judged', as
   await minutes(w, healer, 40);
   assert.deepEqual(actions(w), []);
 });
-
-// ---- 3. leftovers ------------------------------------------------------------------------------------------
 
 test('leftovers: leftover processes and work dirs from ended runs are cleaned up after two checks', async () => {
   const w = world();
@@ -332,8 +316,6 @@ test('leftovers: processes are not judged while a run is active; a work dir that
   assert.match(w.notices[0] ?? '', /^Self-check gave up on leftovers after clean_up: 0 leftover process group\(s\) and 1 leftover work dir\(s\): vivi--VIVI-3/);
 });
 
-// ---- 4. disk ----------------------------------------------------------------------------------------------
-
 test('disk: nearly full is pruned first; still full holds dispatch and alerts Kevin; room again lifts the hold', async () => {
   const w = world();
   let used = 95;
@@ -363,8 +345,6 @@ test('disk: nearly full is pruned first; still full holds dispatch and alerts Ke
   assert.equal(prunes, 1);
 });
 
-// ---- 5. unreachable ----------------------------------------------------------------------------------------
-
 test('unreachable: dispatch is held, probes back off, Kevin is alerted once while it stays down and once on recovery', async () => {
   const w = world();
   let workbenchUp = false;
@@ -384,7 +364,6 @@ test('unreachable: dispatch is held, probes back off, Kevin is alerted once whil
   await minutes(w, healer, 1);
   assert.match(healer.holdReason() ?? '', /^unreachable: Workbench unreachable/);
   await minutes(w, healer, 28);
-  // Probes at 0, 1, 3, 7, 15 and 25 min (1, 2, 4, 8, then 10 min apart), not 30.
   assert.equal(workbenchProbes, 6);
   assert.equal(w.notices.length, 1);
   assert.match(w.notices[0] ?? '', /^Self-check gave up on unreachable after hold_and_retry: Workbench unreachable/);
@@ -393,8 +372,6 @@ test('unreachable: dispatch is held, probes back off, Kevin is alerted once whil
   assert.equal(healer.holdReason(), undefined);
   assert.deepEqual(w.notices.slice(1), ['Self-check: unreachable recovered (Workbench).']);
 });
-
-// ---- 6. stalled loops --------------------------------------------------------------------------------------
 
 test('loops: a stalled Telegram poll is restarted; still stalled, Bullpen exits for a restart only when enabled', async () => {
   const w = world();
@@ -425,8 +402,6 @@ test('loops: Bullpen does not exit again within the hour after an exit for a sta
   assert.deepEqual(actions(w), ['detected', 'fix:restart_loop', 'fix:exit_for_restart', 'gave_up']);
 });
 
-// ---- 7. same ticket failing the same way --------------------------------------------------------------------
-
 function insertRun(db: ReturnType<typeof openDatabase>, id: string, ticket: string, outcome: string, endedAt: Date, reason: string | undefined): void {
   db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at, ended_at, outcome) VALUES (?, 'vivi', ?, 0, ?, ?, ?, ?)")
     .run(id, ticket, outcome, endedAt.toISOString(), endedAt.toISOString(), outcome);
@@ -440,7 +415,6 @@ test('repeat failure: three runs failing the same way mark the ticket blocked wi
   insertRun(db, 'r2', 'VIVI-5', 'blocked', new Date(now - 2 * 3_600_000), 'npm test failed: 4 tests failed in src/a.test.ts (exit 1)');
   insertRun(db, 'r3', 'VIVI-5', 'timed_out', new Date(now - 1 * 3_600_000), undefined);
   insertRun(db, 'r4', 'VIVI-5', 'blocked', new Date(now - 30 * 60_000), 'npm test failed: 7 tests failed in src/a.test.ts (exit 1)');
-  // Different failures each time: retrying may still help.
   insertRun(db, 'o1', 'VIVI-6', 'blocked', new Date(now - 3 * 3_600_000), 'tests failed');
   insertRun(db, 'o2', 'VIVI-6', 'blocked', new Date(now - 2 * 3_600_000), 'deploy failed');
   insertRun(db, 'o3', 'VIVI-6', 'blocked', new Date(now - 1 * 3_600_000), 'tests failed');
@@ -455,7 +429,6 @@ test('repeat failure: three runs failing the same way mark the ticket blocked wi
     notify: async () => undefined,
     now: () => Date.now(),
   });
-  // r4, r3, r2: r3 timed out, so the three latest are not the same failure.
   await healer.check();
   assert.equal(blocks.length, 0);
   insertRun(db, 'r5', 'VIVI-5', 'blocked', new Date(now - 20 * 60_000), 'npm test failed: 9 tests failed in src/a.test.ts (exit 1)');
@@ -487,7 +460,6 @@ test('blockRepeatedTicket blocks with the cause and never touches a closed ticke
   });
   status = 'done';
   assert.match(await blockRepeatedTicket(workbench as never, 'VIVI-5', 'x', 0, () => undefined), /left alone: the ticket is done/);
-  // Regression: a released cap's one attempt can end in a block by the run itself; the cap must still be recorded.
   status = 'blocked';
   const capped: string[] = [];
   assert.match(await blockRepeatedTicket(workbench as never, 'VIVI-5', 'x', 0, (fingerprint) => capped.push(fingerprint)), /added the cap label to the blocked ticket/);
@@ -562,12 +534,12 @@ test('memory replay, second time: the retry limit reads the recorded fix event a
     now: () => w.now,
   });
   supervisor.runs = [activity('run-1')];
-  await healer.check(); // no command big enough to stop
-  await healer.check(); // the run is stopped and its ticket returned to Ready
+  await healer.check();
+  await healer.check();
   used = 50;
-  await healer.check(); // recovered
+  await healer.check();
   used = 99;
-  supervisor.runs = [activity('run-2')]; // the same ticket, dispatched again
+  supervisor.runs = [activity('run-2')];
   await healer.check();
   await healer.check();
   assert.deepEqual(supervisor.ends.map((end) => [end.runId, end.requeue]), [['run-1', true], ['run-2', false]]);
@@ -581,7 +553,6 @@ test('stall, real thresholds: a whole self-deploy (tests, 15 min reviewer, 15 mi
   const t = HEALING_THRESHOLDS;
   const healer = healerFor(w, stalledRunCondition({ supervisor, guard, now: () => w.now, quietMs: t.stallQuietMs, minCpuTicks: t.stallMinCpuTicks, cooldownMs: t.stallCooldownMs }));
   let cpu = 0;
-  // Two minutes of tests (heavy CPU), then 30 min with almost none, twice in a row (a second self-deploy after a fix).
   for (let deploy = 0; deploy < 2; deploy += 1) {
     await minutes(w, healer, 2, () => { cpu += 6000; guard.progress.set('run-1', { commands: 1, cpuTicks: cpu, rssBytes: 0 }); });
     await minutes(w, healer, 30, () => { cpu += 1; guard.progress.set('run-1', { commands: 1, cpuTicks: cpu, rssBytes: 0 }); });

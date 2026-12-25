@@ -2,12 +2,6 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { GitRunner } from './worktree.js';
 
-/**
- * BULLPEN-212: deletes one branch on GitHub, only while it still points at the commit that was checked (git's
- * `--force-with-lease`: the server refuses when anything was pushed since). Runs as Bullpen, in a fresh repository
- * Bullpen owns, like the guarded push. Main is refused here whatever the caller checked.
- */
-
 const DELETE_DIR_PREFIX = 'bullpen-delete-branch-';
 const SHA_PATTERN = /^[0-9a-f]{40}$/;
 const MAIN_BRANCH = 'main';
@@ -15,13 +9,10 @@ const MAX_STDERR_CHARS = 300;
 
 export interface DeleteBranchInput {
   trustedGit: GitRunner;
-  /** Bullpen-owned dir (`${data}/guarded-push`) the fresh repository is created in, and trusted git's cwd. */
   checkParentDir: string;
   repoUrl: string;
-  /** Hardened GitHub credential env (buildHardenedGitAuthEnv). */
   authEnv: Record<string, string>;
   branch: string;
-  /** The commit the branch was checked at. */
   sha: string;
 }
 

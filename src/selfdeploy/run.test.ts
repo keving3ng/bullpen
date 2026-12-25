@@ -18,7 +18,6 @@ const ENV = {
   BULLPEN_TICKET_TITLE: 'Fix the brief',
   BULLPEN_TICKET_ACCEPTANCE: 'Brief lists self-deploys',
 };
-/** The release job's attempt id beside the token file (BULLPEN-381: without it the script refuses). */
 const ATTEMPT = 'a1';
 const DEFAULT_DIFF = 'diff --git a/src/x.ts b/src/x.ts\n+const x = 1;\n';
 const PASSING_REVIEW = JSON.stringify({ result: JSON.stringify({ findings: [] }) });
@@ -31,15 +30,10 @@ interface FakeOptions {
   recent?: { status: number; payload: unknown };
   submit?: { status: number; payload: unknown };
   liveIsAncestor?: boolean;
-  /** GET .../releases; default 403 (the minted credential may not read it). */
   releases?: { status: number; payload: unknown };
-  /** Output of `git log` for the ticket-range fallback. */
   log?: string;
-  /** Bodies of successive `GET .../self-deploys/<id>` polls; the last one repeats. */
   polls?: unknown[];
-  /** Output of `git diff base..HEAD` (the reviewed diff). */
   diff?: string;
-  /** BULLPEN-208: the plain-notes writer's successive answers (claude JSON envelopes); the last one repeats. */
   writer?: string[];
 }
 
@@ -233,7 +227,6 @@ test('a test failure or a reviewer block exits non-zero without submitting; BULL
   assert.equal(await runSelfDeploy(outage.deps), EXIT_FAIL);
   assert.equal(outage.posts.length, 0);
   assert.match(outage.printed.join('\n'), /\(not_run\): part 1 of 1: reviewer could not run: API 529/);
-  // BULLPEN-209: a file git says changed but the reviewer never read is a review not run, never a pass.
   const missed = makeFake();
   const missedGit = missed.deps.git;
   missed.deps.git = async (args) => (args[1] === '--name-only' ? 'src/x.ts\nweb/index.html' : missedGit(args));
@@ -374,7 +367,6 @@ test('with no Keg base, the diff covers every recent commit naming the ticket', 
     logRecord(LIVE, 'Earlier work (BULLPEN-3)'),
   ].join('');
   const fake = makeFake({ releases: { status: 200, payload: { items: [{ id: 'r1', commit: null }] } }, recent: { status: 200, payload: { items: [] } }, log });
-  // The fake git returns the whole log for the range too, so the older tickets in it are named on purpose.
   fake.deps.env = { ...ENV, BULLPEN_SELF_DEPLOY_ALSO: 'BULLPEN-310,BULLPEN-3' };
   assert.equal(await runSelfDeploy(fake.deps), EXIT_OK);
   assert.equal(diffBaseOf(fake), `${FIRST_TICKET_COMMIT}~1`);
@@ -437,9 +429,7 @@ test('parseShortstat reads files, insertions and deletions', () => {
 const OTHER_TICKET_COMMIT = '4'.repeat(40);
 
 test('BULLPEN-201: with two tickets merged back to back, a coordinator hands the release to the release job (exit 4, a note, no question), whose run names both and goes through', async () => {
-  // BULLPEN-54, 1st refusal: no Keg base, so the diff was HEAD~1..HEAD, an unrelated later change (BULLPEN-90).
   const unrelatedLater = makeFake({ recent: { status: 200, payload: { items: [] } }, log: logRecord(OTHER_TICKET_COMMIT, 'BULLPEN-90: turn the live check off unless BULLPEN_LIVE_CHECK=on') });
-  // BULLPEN-54, 2nd refusal: the ticket's own commits are already live; only a later docs commit of another ticket remains.
   const nothingNew = makeFake({ log: logRecord(OTHER_TICKET_COMMIT, 'BULLPEN-85: file the design doc') });
   for (const [label, fake, other] of [['unrelated later change', unrelatedLater, 'BULLPEN-90'], ['nothing new to ship', nothingNew, 'BULLPEN-85']] as const) {
     assert.equal(await runSelfDeploy(fake.deps), EXIT_KEG_BUSY, label);
@@ -449,8 +439,6 @@ test('BULLPEN-201: with two tickets merged back to back, a coordinator hands the
     assert.ok(printed.includes(OTHER_TICKET_COMMIT.slice(0, 8)), `${label}: names the extra commit`);
     assert.deepEqual(fake.order, [], `${label}: no tests, reviewer or submit`);
   }
-  // BULLPEN-200: nobody is asked whether to release tickets together; the release job names every ticket on main, so
-  // its run goes through and the reviewer sees each commit's ticket.
   const released = makeFake({ recent: { status: 200, payload: { items: [] } }, log: logRecord(OTHER_TICKET_COMMIT, 'BULLPEN-90: turn the live check off') });
   released.deps.env = { ...ENV, BULLPEN_SELF_DEPLOY_ALSO: 'bullpen-90' };
   assert.equal(await runSelfDeploy(released.deps), EXIT_OK);
@@ -499,7 +487,6 @@ test('BULLPEN-201: only the high-risk list or the reviewer\'s "needs Kevin" mark
 });
 
 test('BULLPEN-109: Keg\'s base that is not an ancestor of HEAD is refused before the reviewer instead of reviewing HEAD~1', async () => {
-  // BULLPEN-40: the reviewer was shown the wrong base.
   const fake = makeFake({ liveIsAncestor: false });
   assert.equal(await runSelfDeploy(fake.deps), EXIT_FAIL);
   assert.match(fake.printed.join('\n'), new RegExp(`Keg classifies against its own base ${LIVE}, which is not an ancestor of HEAD`));
@@ -553,7 +540,6 @@ test('BULLPEN-208: a release of five tickets sends Keg five plain sentences and 
     assert.equal(plainProblem(text.split('. ')[0] ?? ''), undefined, text);
   }
   assert.match(String(body['reviewer_summary']), /^Needs your tap: it changes security core\. All five make Bullpen calmer to watch\./);
-  // The finding stays in the output for the release job, which files it (never Kevin's text), and the notes are recorded.
   assert.ok(fake.printed.includes(`reviewer minor: ${minor}`));
   assert.deepEqual((JSON.parse(fake.writes[0]?.content ?? '{}') as { notes?: unknown }).notes, { changes, together: 'All five make Bullpen calmer to watch' });
 });

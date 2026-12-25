@@ -22,14 +22,12 @@ function projects(): ProjectConfig[] {
 
 test('BULLPEN-199: the seeded decision runs tv-but-better the code lifecycle; a protected or unrecorded docs project stays docs', () => {
   const db = openDatabase(':memory:');
-  // A row naming a protected project is never applied (BULLPEN-175).
   db.prepare("INSERT INTO project_lifecycles (project, kind, decision, decided_at) VALUES ('kegclaude', 'code', 'x', 'y')").run();
   const list = projects();
   assert.deepEqual(applyCodeLifecycles(db, list, isProtectedProject), ['tv-but-better']);
   assert.deepEqual(list.map((project) => project.kind), ['code', 'docs', 'docs']);
   const prompt = buildCoordinatorPrompt({ id: 'TV-16', projectId: 'tv', title: 't', description: 'd', acceptance: 'a', status: 'ready', version: 1, labels: [], priority: 1, createdBy: 'human' }, list[0] as ProjectConfig, { id: 1, text: 'x' } as never);
   assert.doesNotMatch(prompt, /Change documentation only/);
-  // No configured test command: the run uses the repo's tests, adds its own, and never reaches a real device.
   assert.match(prompt, /3\. This project configures no test command\..*never reach a real device/);
   assert.doesNotMatch(prompt, /``/);
 });

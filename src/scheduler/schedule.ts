@@ -4,7 +4,6 @@ export type Schedule =
   | { kind: 'every'; minutes: number }
   | { kind: 'days'; days: Weekday[]; hour: number; minute: number }
   | { kind: 'monthly'; day: number; hour: number; minute: number }
-  /** Fires once, at a local date and time. The scheduler never refires at or before a job's last fire. */
   | { kind: 'once'; year: number; month: number; day: number; hour: number; minute: number };
 
 export type Band = 'overnight' | 'morning' | 'daytime';
@@ -161,11 +160,6 @@ interface CalendarDay {
   day: number;
 }
 
-/**
- * The instant a local wall-clock time occurs on a calendar day.
- * Spring-forward: a nonexistent local time has no instant (undefined), so that day does not fire.
- * Fall-back: an ambiguous local time resolves to its first (earlier) occurrence.
- */
 function instantOfLocalTime(date: CalendarDay, time: TimeOfDay, tz: string): Date | undefined {
   const wallClockAsUtcMs = Date.UTC(date.year, date.month - 1, date.day, time.hour, time.minute);
   const offsets = new Set([
@@ -200,7 +194,6 @@ function calendarDayBack(today: CalendarDay, daysBack: number): CalendarDay {
   return { year: moved.getUTCFullYear(), month: moved.getUTCMonth() + 1, day: moved.getUTCDate() };
 }
 
-/** The local date and time as an instant (undefined if it does not exist in `tz`, e.g. spring-forward). */
 export function onceInstant(s: Extract<Schedule, { kind: 'once' }>, tz: string): Date | undefined {
   return instantOfLocalTime({ year: s.year, month: s.month, day: s.day }, s, tz);
 }
@@ -230,18 +223,12 @@ export function bandAt(at: Date, tz: string): Band {
   return 'daytime';
 }
 
-/** Parses a local `HH:MM` (00:00-23:59); throws ScheduleError otherwise. */
 export function parseTimeOfDay(text: string): { hour: number; minute: number } {
   return parseTime(text);
 }
 
-/** Days tried for the next occurrence of a local time: today, tomorrow, and one more for a DST gap. */
 const NEXT_LOCAL_TIME_DAYS = 3;
 
-/**
- * The first instant strictly after `now` at which the local clock in `tz` reads `time`: today if
- * that is still ahead, otherwise tomorrow. A day where the time does not exist (spring-forward) is skipped.
- */
 export function nextLocalTime(time: { hour: number; minute: number }, now: Date, tz: string): Date {
   const today = localParts(now, tz);
   for (let daysAhead = 0; daysAhead < NEXT_LOCAL_TIME_DAYS; daysAhead += 1) {

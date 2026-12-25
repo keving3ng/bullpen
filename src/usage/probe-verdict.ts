@@ -1,15 +1,7 @@
 import type { UsageWindow, WindowReading } from './readings.js';
 
-/**
- * Plan Task B4a Step 0: decides whether the experimental usage probe is fit to wire into the pacer.
- * It is only when the SDK returns rate limits at all, and probing does not itself move the
- * five-hour window (two probes ~20 s apart differ by less than FIVE_HOUR_TOLERANCE).
- */
-
 export const PROBE_INTERVAL_MS = 20_000;
-/** The largest five-hour change between the two probes that still counts as "the probe costs nothing". */
 const FIVE_HOUR_TOLERANCE = 0.01;
-/** Deltas are printed rounded to this many decimals (floating-point noise only). */
 const DELTA_DECIMALS = 4;
 const PRINTED_WINDOWS: readonly UsageWindow[] = ['five_hour', 'seven_day'];
 
@@ -18,17 +10,13 @@ export const EXIT_ERROR = 1;
 export const EXIT_KEEP_DISABLED = 2;
 
 export interface ProbeVerdict {
-  /** `non-null` only when both probes returned readings. */
   rateLimits: 'non-null' | 'null';
-  /** |second - first| five-hour utilization; undefined when either probe lacks it. */
   fiveHourDelta: number | undefined;
   enable: boolean;
 }
 
 export interface ProbeCheckDeps {
-  /** The latest stored readings (usage_windows); read only. */
   storedReadings: () => WindowReading[];
-  /** One probe run: its readings, or undefined for null rate limits / failure / timeout. */
   probe: () => Promise<WindowReading[] | undefined>;
   wait: (ms: number) => Promise<void>;
   print: (line: string) => void;
@@ -66,7 +54,6 @@ function verdictLines(verdict: ProbeVerdict): string[] {
   return [`rate_limits: ${verdict.rateLimits}`, `five_hour delta: ${delta}`, `VERDICT: ${verdict.enable ? 'enable' : 'keep-disabled'}`];
 }
 
-/** Prints stored readings, probes twice PROBE_INTERVAL_MS apart, prints the verdict; resolves to the exit code. */
 export async function runProbeCheck(deps: ProbeCheckDeps): Promise<number> {
   for (const line of storedLines(deps.storedReadings())) deps.print(line);
   const first = await deps.probe();

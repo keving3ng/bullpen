@@ -6,7 +6,6 @@ import type { HistoryFeed } from './feed.js';
 import { HistorySource } from './source.js';
 
 const HOUR = 3_600;
-/** 2026-12-01T12:00:00Z */
 const START = 1_796_126_400;
 const NOW = new Date('2026-12-08T12:00:00Z');
 const COORDINATOR = 'bullpen-coord-alpha-X';
@@ -21,7 +20,6 @@ const done = (hour: number, extra: object = {}): Step => [hour, 'updated', { sta
 async function build(tickets: { id: string; steps: Step[]; task?: object }[], runs: [ticket: string, cost: number | null][] = []): Promise<HistoryFeed> {
   const db = openDatabase(':memory:');
   runs.forEach(([ticket, cost], index) => {
-    // A null cost stands for a run with an attempt that never reported (cost_complete 0).
     db.prepare('INSERT INTO runs (id, project, ticket, directive, status, started_at, cost_usd, cost_complete) VALUES (?, ?, ?, 0, ?, ?, ?, ?)')
       .run(`run-${index}`, 'alpha', ticket, 'ended', NOW.toISOString(), cost ?? 1, cost === null ? 0 : 1);
   });
@@ -112,13 +110,9 @@ test('BULLPEN-96: weekly numbers summarise the same changes, as far back as the 
   const feed = await build(
     [
       { id: 'A-1', steps: [CREATED, CLAIM, done(2)] },
-      // Sent back after the hand-in: ships at the final done.
       { id: 'A-2', steps: [CREATED, [1, 'updated', { status: 'review' }], [2, 'review_decided', { to: 'ready' }], done(6)] },
-      // Approved after review: ships at the hand-in, not at the approval.
       { id: 'A-3', steps: [CREATED, [10, 'updated', { status: 'review' }], [14, 'review_decided', { to: 'done' }]] },
-      // A failed verification may or may not have meant rework.
       { id: 'A-4', steps: [CREATED, [1, 'updated', { status: 'blocked', blocker: { cause: 'verification', resolution: { owner: 'agent', action: 'retry' } } }], done(6)] },
-      // Claimed again after failing verification: rework.
       { id: 'A-5', steps: [CREATED, [1, 'updated', { status: 'blocked', blocker: { cause: 'verification', resolution: { owner: 'agent', action: 'retry' } } }], [2, 'updated', { status: 'ready' }], [3, 'claim', 'claim'], done(6)] },
     ],
     [['A-1', 3]],
@@ -131,9 +125,7 @@ test('BULLPEN-96: weekly numbers summarise the same changes, as far back as the 
     },
     {
       from: '2026-11-25', to: '2026-12-01', shipped: 5,
-      // A-2 waited 1 h and A-3 4 h; A-4 and A-5 were blocked on an agent.
       idea_to_live_hours: { value: 6, known: 5 }, waiting_on_kevin_hours_per_change: { value: 1, known: 5 },
-      // A-4's record cannot say.
       reworked_share: { value: 0.5, known: 4 }, claude_cost_usd_per_change: { value: 3, known: 1 },
     },
   ]);
@@ -152,7 +144,6 @@ test('BULLPEN-96: a failed rebuild is reported, retried ever more slowly, and le
   await source.refresh();
   assert.equal(source.read(), undefined);
   assert.equal(errors.length, 1);
-  // Seconds after the previous failure, and the number of failures once a read then has had its chance to retry.
   for (const [seconds, expected] of [[59, 1], [1, 2], [60, 2], [60, 3]] as const) {
     clock += seconds * 1_000;
     source.read();
@@ -168,18 +159,12 @@ test('BULLPEN-267: ticket timelines give stage counts and median waits, each tic
   const releaseJobProof = { result: 'Live: shipped by Bullpen\'s release job in Keg release rel-2 (self-deploy sd-2) at abc.\n\n## Proof\nlive: Keg release rel-2, self-deploy sd-2 succeeded, commit abc, health watch passed' };
   const merged = { result: `PRIVATE\n\nEvidence: ${JSON.stringify({ commit: 'abc', health: 'pushed to main by Bullpen after the denied-paths check' })}` };
   const feed = await build([
-    // Released by its own run, but no claim is logged: neither wait is known.
     { id: 'A-1', steps: [CREATED, done(3, liveEvidence)] },
-    // Merged, waited 6 h for the release job, then live.
     { id: 'A-2', steps: [CREATED, [2, 'claim', 'claim', COORDINATOR], [4, 'updated', awaiting, COORDINATOR], [10, 'updated', { status: 'done', blocker: null, ...releaseJobProof }]] },
-    // A retry: failed a check, back to Ready, claimed again, now waiting for release. Queued and active count once.
     { id: 'A-3', steps: [CREATED, CLAIM, [2, 'updated', failedCheck, COORDINATOR], [5, 'updated', { status: 'ready' }], [6, 'claim', 'claim', COORDINATOR], [9, 'updated', awaiting, COORDINATOR]] },
-    // A failed release: waiting for release, then held for rework, so it is an outside wait and never live.
     { id: 'A-4', steps: [CREATED, CLAIM, [3, 'updated', awaiting, COORDINATOR], [5, 'updated', { blocker: failedCheck.blocker }]] },
-    // A merge closed as done with no release: implemented and verified, not live.
     { id: 'A-5', steps: [CREATED, CLAIM, done(2, merged)] },
     { id: 'A-6', steps: [CREATED] },
-    // Handed in for review after 2 h and approved much later: implemented at the hand-in, still not live.
     { id: 'A-7', steps: [CREATED, CLAIM, [3, 'updated', { status: 'review' }, COORDINATOR], [20, 'review_decided', { to: 'done' }, 'kevin']] },
   ]);
   const counts = (queued: number, active: number, implemented: number, release: number, live: number, external: number) => ({
@@ -190,9 +175,7 @@ test('BULLPEN-267: ticket timelines give stage counts and median waits, each tic
   for (const window of feed.flow.windows) {
     assert.equal(window.to, NOW.toISOString());
     assert.deepEqual(window.entered, counts(7, 5, 2, 3, 2, 3), `${window.days} days`);
-    // A-2 2 h, A-3 8 h (claim to its wait for release), A-4 2 h, A-5 1 h, A-7 2 h; A-1 unknown.
     assert.deepEqual(window.implementation_hours, { value: 2, known: 5, tickets: 6 });
-    // A-2 waited 6 h; A-1 went live in its run.
     assert.deepEqual(window.release_wait_hours, { value: 6, known: 1, tickets: 2 });
   }
   const reviewed = await build([{ id: 'A-7', steps: [CREATED, CLAIM, [3, 'updated', { status: 'review' }, COORDINATOR], [20, 'review_decided', { to: 'done' }, 'kevin']] }]);

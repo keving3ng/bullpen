@@ -23,13 +23,10 @@ import type { WindowReading } from '../usage/readings.js';
 import { recordWithdrawnButton } from './withdrawn-buttons.js';
 
 const TZ = 'America/Toronto';
-/** dist/messaging -> the repo's test fixtures (tests run from dist). */
 const FIXTURE = new URL('../../test/fixtures/brief-events.json', import.meta.url);
-/** Mon 08:00 and Tue 08:00 in Toronto (UTC-5). */
 const BRIEF_SINCE = new Date('2026-11-30T13:00:00Z');
 const BRIEF_NOW = new Date('2026-12-01T13:00:00Z');
 const DIGEST_SINCE = new Date('2026-11-24T13:00:00Z');
-/** 10:40 Toronto on 2026-12-01, in epoch seconds. */
 const RESETS_AT = 1796139600;
 const HOUR_MS = 60 * 60 * 1000;
 const AN_HOUR_LATER = new Date(BRIEF_NOW.getTime() + HOUR_MS);
@@ -169,7 +166,6 @@ function runnerHarness(
   return { db, sent, deps, setSendFails: (fails) => { sendFails = fails; } };
 }
 
-/** The full detail stored with the last report the runner sent (BULLPEN-169). */
 function storedDetail(h: RunnerHarness, kind?: 'brief' | 'digest'): string {
   return latestReport(h.db, kind)?.detail ?? '';
 }
@@ -509,14 +505,13 @@ test('a self-deploy waiting for Kevin\'s keg-stamper tap leads the brief, named 
   ].join('\n'));
 });
 
-test('several parked self-deploys share one line, and their blocked events are not repeated', () => {
+test('several parked self-deploys share one line, and their blocked events are not repeated (BULLPEN-80)', () => {
   const db = openDatabase(':memory:');
   parkRun(db, 'a', 'BULLPEN-48', '2026-11-30T20:00:00Z');
   parkRun(db, 'b', 'BULLPEN-49', '2026-12-01T10:00:00Z');
   const blocked = db.prepare("INSERT INTO events (ts, actor, kind, project, ticket, payload) VALUES (?, 'bullpen', 'blocked', 'bullpen', ?, ?)");
   blocked.run('2026-11-30T20:00:00Z', 'BULLPEN-48', JSON.stringify({ reason: "self-deploy waiting for Kevin's approval (keg-stamper): aaaa", cause: 'user_input', title: 'Workbench Bearer token' }));
   blocked.run('2026-12-01T10:00:00Z', 'BULLPEN-49', JSON.stringify({ reason: "self-deploy waiting for Kevin's approval (keg-stamper): bbbb", cause: 'user_input' }));
-  // BULLPEN-80: with no title, the ticket's stored plain summary names it.
   recordTicketSummary(db, { ticket: 'BULLPEN-49', runId: 'b', what: 'Only signed-in people can file tickets', why: undefined, codePrefixes: [], now: BRIEF_NOW });
   const text = briefDetail({ ...BASE, db });
   assert.equal(text, [
@@ -570,7 +565,6 @@ test('BULLPEN-201: the weekly digest shows how many releases needed Kevin over 3
   let listed: KegSelfDeployRow[] = [...routine, large];
   h.deps.selfDeploys = async () => listed;
   assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
-  // Keg lists only its newest: the brief's read is remembered; Kevin's tap on the large one is counted once.
   listed = [{ ...large, state: 'succeeded', approved: true }, selfDeployRow({ id: id(200), approved: true, createdAtMs: BRIEF_NOW.getTime() - 31 * 24 * HOUR_MS })];
   assert.equal(await createDigestRunner(h.deps)(briefJob(DIGEST_SINCE.toISOString()), BRIEF_NOW), 'ok');
   assert.match(h.sent.at(-1) ?? '', /^Releases: 100 in the last 30 days; 1 needed your approval \(1%, within the 1% target\)\.$/m);
@@ -695,8 +689,6 @@ test('LEON-NOTICE-11: a brief whose decisions went where it said is left alone, 
   assert.equal(latestReport(h.db, 'brief')?.summary, h.sent[0]);
 });
 
-// ---- BULLPEN-50: a busy day, grouping and titles ------------------------------------------------
-
 interface BusyEvent {
   kind: 'run_start' | 'done' | 'blocked';
   project: string;
@@ -704,7 +696,6 @@ interface BusyEvent {
   payload: Record<string, unknown>;
 }
 
-/** A day shaped like 2026-12-04: many runs, repeated blocks of one ticket, three tickets waiting on Keg. */
 function busyDayDb(): DatabaseSync {
   const db = openDatabase(':memory:');
   const events: BusyEvent[] = [];
@@ -725,7 +716,6 @@ function busyDayDb(): DatabaseSync {
   for (const [ticket, title] of [['VIVI-74', 'Container icon for the sidebar'], ['VIVI-75', 'Container icon for the toolbar'], ['VIVI-76', 'Container icon for the dock']] as const) {
     blocked('vivoot', ticket, `waiting on Keg: keg job ${ticket} queued behind 3 others (exit 2)`, title);
   }
-  // A cause on a blocked event is the gated one: only the self-deploy project (bullpen) keeps a coordinator's cause.
   blocked('bullpen', 'BULLPEN-55', 'Which schedule should the brief use? Stripe or Adyen. Needs Kevin.', 'Pick the brief schedule', 'user_input');
   blocked('overpour', 'POUR-14', 'Needs Kevin: which payment provider, or approval from finance?', 'Pick a payment provider');
   const insert = db.prepare("INSERT INTO events (ts, actor, kind, project, ticket, payload) VALUES (?, 'bullpen', ?, ?, ?, ?)");
@@ -737,7 +727,6 @@ function busyDayDb(): DatabaseSync {
   return db;
 }
 
-/** One phone screen at a glance: about 16 short lines. */
 const PHONE_LINES = 16;
 const PHONE_CHARS = 1_400;
 
@@ -767,7 +756,6 @@ test('a busy day fits on one phone screen, leads with what needs Kevin, and grou
   const lines = text.split('\n');
   assert.ok(lines.length <= PHONE_LINES, `${lines.length} lines`);
   assert.ok(text.length <= PHONE_CHARS, `${text.length} chars`);
-  // Codes only next to an action; no raw blocker or coordinator text; no stats without an action.
   for (const line of lines) {
     if (/[A-Z]+-\d+/.test(line)) assert.match(line, /Approve|waiting for your input/, line);
   }
@@ -825,9 +813,7 @@ test('a ticket blocked on Kevin before the window still leads the brief and dige
   const line = '- bullpen: Pick a color is waiting for your input (details in Workbench).';
   assert.equal(briefDetail({ ...BASE, db }), `Morning brief: 1 thing needs you.\n${line}\nNothing ran since Mon 08:00. 9 tickets are Ready.`);
   assert.ok(digestDetail({ db, since: DIGEST_SINCE, now: BRIEF_NOW, tz: TZ, readings: [], overflowUsd: 0 }).startsWith(`Weekly digest: 1 thing needs you.\n${line}`));
-  // Read as no longer blocked in Workbench: dropped.
   assert.match(briefDetail({ ...BASE, db, resolved: new Set(['BULLPEN-8']) }), /^Morning brief: nothing needs you\./);
-  // A new run supersedes the block.
   db.prepare("INSERT INTO events (ts, actor, kind, project, ticket, payload) VALUES ('2026-11-21T06:00:00.000Z', 'bullpen', 'run_start', 'bullpen', 'BULLPEN-8', '{}')").run();
   assert.match(briefDetail({ ...BASE, db }), /^Morning brief: nothing needs you\./);
 });
@@ -876,9 +862,6 @@ test('the runner reads each ticket from Workbench once, for both its title and w
   assert.match(storedDetail(h), /^- bullpen: Title of BULLPEN-8 is waiting for your input/m);
 });
 
-// ---- BULLPEN-169: the big picture, details only on request ----------------------------------------
-
-/** Every title the busy day finished or left stuck: none may appear in what Kevin gets unasked. */
 const BUSY_TITLES = /Self-deploy README|login bodies|Dark mode|Faster checkout|Container icon|Push health|payment provider/;
 
 test('BULLPEN-169: from a busy day, the brief and digest are a few sentences plus Kevin\'s actions, one line each', () => {

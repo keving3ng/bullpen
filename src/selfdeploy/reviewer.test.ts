@@ -52,13 +52,12 @@ test('the prompt fences the ticket and diff as untrusted and they cannot close t
   assert.equal(prompt.split('</ticket>').length, 2, 'only the real ticket closer remains');
 });
 
-/** A diff of `count` files of about `size` characters each, every line marked with its file and number. */
 const bigDiff = (count: number, size: number, from = 0): string => Array.from({ length: count }, (_, at) => from + at).map((file) =>
   `diff --git a/src/f${file}.ts b/src/f${file}.ts\n@@ -0,0 +1 @@\n${Array.from({ length: Math.ceil(size / 40) }, (_, line) => `+// file ${file} line ${line} ${'x'.repeat(12)}\n`).join('')}`).join('');
 const fencedDiff = (prompt: string): string => /<diff>\n([\s\S]*)\n<\/diff>/.exec(prompt)?.[1] ?? '';
 
 test('BULLPEN-209: a diff several times over the limit is reviewed in full, and a block in its last part blocks', async () => {
-  const diff = bigDiff(9, 60_000) + bigDiff(1, 400_000, 9); // ~6x the limit; the last file is cut at lines
+  const diff = bigDiff(9, 60_000) + bigDiff(1, 400_000, 9);
   const prompts: string[] = [];
   const review = await runReviewer(diff, TICKET, async (prompt) => {
     prompts.push(prompt);

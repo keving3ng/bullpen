@@ -62,7 +62,6 @@ function weeklyPaceStatus(db: DatabaseSync, now: Date, tz: string): string {
   return isWeeklyPaceTight(readings, now, false, weeklyRunCost) ? ' The weekly pace holds back P2 and P3 starts now, whatever the run limit.' : '';
 }
 
-/** BULLPEN-428: sprint mode, the run limit and the start pause now, with who set each; the web Usage tab shows it read-only. */
 export function liveOverrideStatus(db: DatabaseSync, deps: LiveOverrideCommandDeps): string {
   const now = deps.now();
   const sprint = `Sprint mode is ${onOff(isSprintNow(db, now))} (${origin(readLiveOverride(db, 'sprint'), deps.tz)}).`;

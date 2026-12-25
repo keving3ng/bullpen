@@ -19,9 +19,7 @@ import { Healer } from '../healing/healer.js';
 const TZ = 'America/Toronto';
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
-/** 10:00 on 2026-12-02 in Toronto (UTC-5). */
 const DAYTIME = new Date('2026-12-02T15:00:00Z');
-/** 23:30 on 2026-12-02 in Toronto. */
 const LATE_EVENING = new Date('2026-12-03T04:30:00Z');
 
 interface Sent {
@@ -132,21 +130,16 @@ test('7th exception of the day held, returned by takeHeld', async () => {
   assert.equal(t.sent.length, 6);
   const held = t.notifier.takeHeld();
   assert.deepEqual(held.notices, [{ kind: 'exception', ref: 'T-7', text: 'run for T-7 failed' }]);
-  // Taking is not clearing: until the brief is sent the notice stays held.
   assert.equal(t.notifier.takeHeld().notices.length, 1);
   held.clear();
   assert.deepEqual(t.notifier.takeHeld().notices, []);
-  // A held notice is not sent again by a repeat within 24 h.
   assert.equal(await t.notifier.notify(exception('T-7')), 'deduped');
-  // rule_fired shares the cap.
   assert.equal(await t.notifier.notify({ kind: 'rule_fired', ref: '3:T-8', text: 'rule' }), 'held');
-  // The next local day starts a new count.
   t.setNow(new Date(DAYTIME.getTime() + DAY_MS));
   assert.equal(await t.notifier.notify(exception('T-9')), 'sent');
 });
 
 test('the daily cap counts the local day, not the UTC day', async () => {
-  // 21:00 Toronto on Dec 2 is Dec 3 02:00Z: same local day as 10:00 Dec 2.
   const t = setup(new Date('2026-12-02T15:00:00Z'));
   for (let i = 1; i <= MAX_ALERTS_PER_LOCAL_DAY; i += 1) await t.notifier.notify(exception(`T-${i}`));
   t.setNow(new Date('2026-12-03T02:00:00Z'));
@@ -229,7 +222,6 @@ test('BULLPEN-79: no notice kind or button label reaches Telegram with a file pa
   const calls: { text: string; opts: SendOptions }[] = [];
   const notifier = createNotifier({ db, redactor: new Redactor(), tz: TZ, now: () => DAYTIME, send: async (text, opts) => { calls.push({ text, opts }); } });
   const kinds: Notice['kind'][] = ['conversation_reply', 'command_reply', 'brief', 'digest', 'exception', 'rule_fired', 'question', 'approval_request', 'job_report'];
-  // Coordinator and reviewer text as it arrives: a blocker reason and a review line, with paths and hashes.
   const text = 'Blocked: tests fail in src/coordinator/supervisor.ts.\nReviewer: README.md and startup-context-audit.md (d3ff2f6..6d17680) at 771276d.';
   for (const kind of kinds) {
     await notifier.notify({ kind, ref: kind, text, buttons: [{ label: 'Revert 771276d in src/app.ts', data: 'ask:1:0' }] });
@@ -241,7 +233,6 @@ test('BULLPEN-79: no notice kind or button label reaches Telegram with a file pa
     assert.doesNotMatch(message, /\w\/\w|\.(?:ts|md)\b|\b[0-9a-f]{7,}\b/, message);
   }
   assert.match(calls[0]?.text ?? '', /tests fail in a file\.\nReviewer: 2 files\.$/);
-  // Buttons that would read the same in plain words are numbered, so Kevin can tell them apart.
   await notifier.notify({ kind: 'question', text: 'Which?', buttons: [{ label: 'Revert 771276d', data: 'ask:2:0' }, { label: 'Revert abc1234', data: 'ask:2:1' }, { label: '771276d', data: 'ask:2:2' }] });
   assert.deepEqual(calls.at(-1)?.opts.buttons?.map((button) => button.label), ['Revert (option 1)', 'Revert (option 2)', 'Option 3']);
 });
@@ -299,7 +290,6 @@ test('BULLPEN-101: the header line is not added twice, and a long title is cut',
   assert.ok((long.split('\n')[0] ?? '').length <= 'BULLPEN-9 · '.length + 80, long);
 });
 
-/** BULLPEN-174: a notifier with the decision queue on, over a fake chat that keeps message ids, edits and deletes. */
 function queueSetup(start: Date, path = ':memory:', extra: Partial<NotifierDeps> = {}, firstMessageId = 100) {
   const db = openDatabase(path);
   const chat = new Map<number, { text: string; buttons: string[]; silent: boolean }>();
@@ -580,7 +570,6 @@ test('BULLPEN-420: a dispatch-holding give-up rings once per outage, a second ou
       detect: async () => (down ? [{ key: 'GitHub', summary: 'GitHub unreachable' }] : []),
     }],
     record: () => undefined,
-    // Wired as app.ts wires the healer to the notifier.
     notify: async (text, ref) => {
       results.push({ ref, result: await t.notifier.notify({ kind: 'exception', message: 'healer.gave_up', text, ref }) });
     },

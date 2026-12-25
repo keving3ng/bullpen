@@ -14,7 +14,6 @@ function areaDir(): string {
   return mkdtempSync(join(tmpdir(), 'bullpen-memory-'));
 }
 
-/** Writes a file and gives it an mtime `ageRank` seconds after BASE_SECONDS (higher = newer). */
 function writeAged(dir: string, name: string, bytes: number, ageRank: number): void {
   const path = join(dir, name);
   writeFileSync(path, 'x'.repeat(bytes));
@@ -30,15 +29,12 @@ test('over-quota area pruned oldest-first', async () => {
   for (const gone of ['note-000.md', 'note-001.md', 'note-002.md']) assert.equal(left.includes(gone), false, gone);
   assert.ok(left.includes('note-003.md'));
 
-  // 36 files of 60 KiB = 2160 KiB > 2048 KiB: the two oldest go (34 x 60 = 2040 KiB fits).
   const byBytes = areaDir();
   const names = Array.from({ length: 36 }, (_, index) => `big-${String(index).padStart(2, '0')}.md`);
-  // Written newest-first so creation order and age disagree: only the mtime decides.
   for (const [index, name] of [...names.entries()].reverse()) writeAged(byBytes, name, 60 * 1024, index);
   assert.deepEqual(await pruneArea(exec, byBytes), { removed: 2 });
   assert.deepEqual(readdirSync(byBytes).sort(), names.slice(2));
 
-  // Within quota: nothing removed.
   assert.deepEqual(await pruneArea(exec, byBytes), { removed: 0 });
 });
 

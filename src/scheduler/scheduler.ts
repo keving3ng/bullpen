@@ -20,7 +20,6 @@ export interface SchedulerDeps {
 
 const SCHEDULER_ACTOR = 'scheduler';
 const DEFAULT_TICK_MS = 60_000;
-/** A fire time later than this when noticed is logged job_skipped instead of run. */
 const MAX_LATE_MS = 3 * 60 * 60 * 1000;
 
 type SkipReason = 'missed' | 'still_running' | 'no_runner' | 'directive_inactive' | 'bad_schedule';
@@ -35,15 +34,12 @@ export class Scheduler {
     this.tickMs = deps.tickMs ?? DEFAULT_TICK_MS;
   }
 
-  /** Epoch ms (injected clock) when the latest tick started, or undefined before the first. */
   lastTickAt(): number | undefined {
     return this.lastTickMs;
   }
 
-  /** Starts every due job and resolves when those runs finish. The due check itself is synchronous. */
   async tick(): Promise<void> {
     const now = this.deps.now();
-    // Stamped before any job runs, so a long job (a 5 min Leon turn) never makes the loop look stalled.
     this.lastTickMs = now.getTime();
     const started: Promise<JobRunStatus>[] = [];
     for (const job of listJobs(this.deps.db, true)) {
@@ -55,7 +51,6 @@ export class Scheduler {
     await Promise.all(started);
   }
 
-  /** Ticks until aborted. Ticks are not awaited one by one, so a slow job cannot stop later fire times being seen. */
   async run(signal: AbortSignal): Promise<void> {
     const inFlight = new Set<Promise<void>>();
     while (!signal.aborted) {
@@ -67,7 +62,6 @@ export class Scheduler {
     await Promise.all(inFlight);
   }
 
-  /** Runs a job now regardless of its schedule. Does not consume a scheduled fire time. */
   async runNow(name: string): Promise<JobRunStatus> {
     const job = listJobs(this.deps.db, false).find((candidate) => candidate.name === name);
     if (job === undefined) throw new Error(`Unknown job: ${name}`);
@@ -102,7 +96,6 @@ export class Scheduler {
     return undefined;
   }
 
-  /** An unapproved prompt job is skipped at every fire time; it is reported once, not forever. */
   private alreadyReportedInactive(job: Job, reason: SkipReason): boolean {
     return reason === 'directive_inactive' && job.lastStatus === 'skipped';
   }
@@ -173,7 +166,6 @@ export class Scheduler {
     });
   }
 
-  /** BULLPEN-184: the failing tick's own database may be unwritable; a throw here would end the process. */
   private logTickFailure(error: unknown): void {
     const message = errorMessage(error);
     try {

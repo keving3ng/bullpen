@@ -25,7 +25,6 @@ interface FakeCms {
   fetch: typeof fetch;
 }
 
-/** A fake kgeng.dev: PUT /api/cms/posts/<slug> stores the post under the admin bearer; GET /api/posts/<slug> serves it. */
 function fakeCms(options: { putStatus?: number; getStatus?: number } = {}): FakeCms {
   const calls: FakeCall[] = [];
   const stored = new Set<string>();
@@ -97,10 +96,8 @@ function approve(s: Setup, id: number): void {
 test('publish refuses without /publish or after an edit', async () => {
   const s = setup();
   const id = draft(s.db);
-  // No /publish yet: status is draft.
   assert.equal(await publishApproved(s.deps, id), 'refused');
   assert.equal(getBlogPost(s.db, id)?.status, 'draft');
-  // Approved, then the body is edited (even with body_sha256 updated to match).
   approve(s, id);
   s.db.prepare("UPDATE blog_posts SET body = 'Edited after approval', body_sha256 = 'x' WHERE id = ?").run(id);
   assert.equal(await publishApproved(s.deps, id), 'refused');
@@ -109,7 +106,6 @@ test('publish refuses without /publish or after an edit', async () => {
   assert.equal(s.secretReads, 0);
   const refusals = listEvents(s.db, 0, 50).filter((event) => event.kind === 'refused');
   assert.deepEqual(refusals.map((event) => event.payload['reasons']), [['status is draft, not approved'], ['body changed since approval']]);
-  // An unknown id is refused too.
   assert.equal(await publishApproved(s.deps, 999), 'refused');
 });
 
@@ -133,7 +129,6 @@ test('an approved post is PUT to the CMS, verified with a public GET and marked 
   const published = listEvents(s.db, 0, 50).filter((event) => event.kind === 'blog_published');
   assert.deepEqual(published.map((event) => event.payload), [{ blogPostId: id, slug: 'flaky-tests' }]);
   assert.ok(!JSON.stringify(listEvents(s.db, 0, 50)).includes(CMS_SECRET));
-  // Published is final: a second call is refused and sends nothing.
   assert.equal(await publishApproved(s.deps, id), 'refused');
   assert.equal(s.cms.calls.length, 2);
 });

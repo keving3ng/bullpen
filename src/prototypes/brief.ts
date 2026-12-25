@@ -1,4 +1,3 @@
-/** The four-field brief Kevin approves in keg-stamper (jonas-config docs/PROTOTYPES-CONTRACT.md §1 and §4). */
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 
@@ -25,7 +24,6 @@ export const BRIEF_SHAPE = {
 export const briefSchema = z.strictObject(BRIEF_SHAPE);
 export type PrototypeBrief = z.infer<typeof briefSchema>;
 
-/** The same method Keg uses, so Bullpen can tell the brief it holds is the one Kevin approved. */
 export function briefHash(brief: PrototypeBrief): string {
   return createHash('sha256').update(JSON.stringify([brief.does, brief.leaves_out, brief.stack, brief.effort])).digest('hex');
 }

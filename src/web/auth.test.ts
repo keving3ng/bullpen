@@ -17,9 +17,6 @@ import { clientAddress } from './client-gate.js';
 import { exchangeLoginToken, issueLoginToken, sessionValid } from './sessions.js';
 import { WEB_SYNTAX_REPLY } from '../web-command.js';
 
-// BULLPEN-89 (Kevin's directive #23): the page is open on the home network, but the chat needs a session from a
-// one-time /web link. These tests cover that login: the link, the sign-in page, the session and its expiry.
-
 const NOW = new Date('2026-12-03T19:00:00Z');
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -30,7 +27,6 @@ const STATUS_UNAUTHORIZED = 401;
 const STATUS_FORBIDDEN = 403;
 const BAD_LINK_PAGE = "This login link is invalid, used or expired. Send /web to Leon's bot for a new one.\n";
 const SESSION_COOKIE_PATTERN = /^bullpen_session=[0-9a-f]{64}; Path=\/; HttpOnly; Secure; SameSite=Strict; Max-Age=43200$/;
-/** The test gate refuses this forwarded address (the real gate is tested in client-gate.test.ts). */
 const REFUSED_CLIENT = '172.27.0.2';
 const FORM_CONTENT_TYPE = 'application/x-www-form-urlencoded';
 
@@ -54,7 +50,6 @@ async function withServer(run: (base: string, db: Db, setNow: (at: Date) => void
   }
 }
 
-/** POST /login with the form body the sign-in page submits. */
 async function login(base: string, token: string, headers: Record<string, string> = {}): Promise<Response> {
   return fetch(`${base}/login`, { method: 'POST', redirect: 'manual', headers: { 'content-type': FORM_CONTENT_TYPE, ...headers }, body: `t=${token}` });
 }
@@ -181,11 +176,10 @@ test('POST /login answers 413 to a body that never ends, without waiting for it'
       const timer = setTimeout(() => { socket.destroy(); reject(new Error('no 413 before the client finished sending')); }, 5000);
       socket.on('data', (data: Buffer) => { received += data.toString('utf8'); });
       socket.on('close', () => { clearTimeout(timer); resolve(received); });
-      socket.on('error', () => { /* the server may reset the unread rest of the body */ });
+      socket.on('error', () => {});
       socket.write(`POST /login HTTP/1.1\r\nhost: ${host}\r\ncontent-type: ${FORM_CONTENT_TYPE}\r\ntransfer-encoding: chunked\r\n\r\n`);
       const chunk = `t=${token}&pad=${'a'.repeat(2048)}`;
       socket.write(`${chunk.length.toString(16)}\r\n${chunk}\r\n`);
-      // Keep sending without ever writing the final chunk, as a slow-body client would.
       const drip = setInterval(() => { if (!socket.destroyed) socket.write('1\r\na\r\n'); }, 20);
       socket.on('close', () => clearInterval(drip));
     });

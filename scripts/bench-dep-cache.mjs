@@ -1,7 +1,3 @@
-// BULLPEN-94: before/after timing of a run's npm dependencies. Before is a cold `npm ci` with a fresh HOME (what a
-// coordinator did); after is the real dep-cache module (dist/), one build then hits. `npm ls --all` must pass after
-// each, so the work really happened. Every role runs as the caller's own uid, so this never runs the build's kill-all.
-// Usage: npm run build && node scripts/bench-dep-cache.mjs <dir with package.json and package-lock.json> [runs=3]
 import { execFile, execFileSync } from 'node:child_process';
 import { cpSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';

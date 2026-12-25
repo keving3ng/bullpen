@@ -1,17 +1,3 @@
-/**
- * BULLPEN-94 (Factory 7): ready-made npm dependencies, so a run starts with `node_modules` in place instead of the
- * coordinator spending a cold `npm ci` (15-30 s for bullpen) and turns finding out that it has to.
- *
- * One snapshot per project and lockfile, `${data}/dep-cache/<project>/<sha256 of package-lock.json>/node_modules`:
- * - Built by the deps user (BULLPEN_DEPS_UID/GID), which no coordinator shares, with `npm ci --ignore-scripts` in a
- *   fresh dir: no package code runs, and only lockfiles whose every package comes from the npm registry with a
- *   sha512 integrity are accepted, so the snapshot holds exactly the bytes the lockfile pins.
- * - Then handed to Bullpen (chown) and made read-only for everyone else, before it moves into place. No run, of this
- *   project or another, can write to a snapshot or its build dir; the build's npm download cache goes with the build dir.
- * - Each run gets its own full copy (never a hard link or symlink), made as the run's user; install scripts then run
- *   in that copy only (`npm rebuild`), as `npm ci` would have run them. What a run does to its copy stays in it.
- * At most KEEP_PER_PROJECT snapshots stay per project (Jonas's Docker space, INFRA-78).
- */
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { join } from 'node:path';
@@ -43,21 +29,10 @@ const INTEGRITY_PREFIX = 'sha512-';
 const SAFE_NAME = /^[a-z0-9][a-z0-9._-]*$/i;
 const LOCKFILE_VERSIONS: readonly unknown[] = [2, 3];
 const REASON_MAX_CHARS = 200;
-/**
- * The root package's own lifecycle scripts: `npm ci` runs them but `npm rebuild` does not, so a project with any is
- * refused a snapshot and installs as before (release reviewer finding on BULLPEN-94).
- */
 const ROOT_INSTALL_SCRIPTS: readonly string[] = ['preinstall', 'install', 'postinstall', 'prepublish', 'preprepare', 'prepare', 'postprepare'];
-/** How long a run waits behind other runs' cache work before it installs on its own (release reviewer finding on BULLPEN-94). */
 export const DEPS_QUEUE_WAIT_MS = 2 * 60_000;
 const QUEUE_BUSY: DepsResult = { outcome: 'refused', reason: 'the dependency cache was busy with other runs' };
 
-/**
- * - `none`: no root `package-lock.json`, or `node_modules` is already there: nothing done.
- * - `hit`: copied from an existing snapshot. `built`: the snapshot was built for this run, then copied.
- * - `refused`: the lockfile is not one a snapshot may be built from (the coordinator installs as before).
- * - `failed`: the build, the copy or the install scripts failed; the run's `node_modules` is removed again.
- */
 export type DepsOutcome = 'none' | 'hit' | 'built' | 'refused' | 'failed';
 
 export interface DepsResult {
@@ -68,29 +43,21 @@ export interface DepsResult {
 export interface DepsRunInput {
   project: string;
   worktreeDir: string;
-  /** The run's own HOME: `npm rebuild` writes its logs there, never in the cache. */
   homeDir: string;
 }
 
-/** Readies one run's dependencies; never rejects. */
 export type DepsReadier = (input: DepsRunInput) => Promise<DepsResult>;
 
-/** A command as the deps user with exactly `env`. */
 export type DepsExec = (args: string[], cwd: string, env: Record<string, string>) => Promise<CoordExecResult>;
 
 export interface DepCacheDeps {
   dataDir: string;
   fs: FsOps;
-  /** The deps user: owns only the build dir and its npm cache while a build runs. */
   depsUser: CoordUser;
-  /** Bullpen's own uid/gid: every finished snapshot is chowned to it. */
   owner: CoordUser;
   depsExec: DepsExec;
-  /** As Bullpen itself: chown, chmod, mv and rm of paths under the cache only. */
   bullpenExec: CoordExec;
-  /** As the run's user: the copy into the worktree, `npm rebuild`, and removing a failed copy. */
   runExec: CoordExec;
-  /** How long a run waits for its turn; default DEPS_QUEUE_WAIT_MS. */
   queueWaitMs?: number;
 }
 
@@ -98,7 +65,6 @@ export function depCacheDirFor(dataDir: string): string {
   return join(dataDir, CACHE_DIR_NAME);
 }
 
-/** The root package.json's own install scripts, which `npm rebuild` would not run; unreadable JSON counts as none. */
 function rootInstallScripts(manifest: string): string[] {
   let parsed: unknown;
   try {
@@ -111,7 +77,6 @@ function rootInstallScripts(manifest: string): string[] {
   return ROOT_INSTALL_SCRIPTS.filter((name) => typeof (scripts as Record<string, unknown>)[name] === 'string');
 }
 
-/** Why no snapshot may be built from this lockfile, or undefined; `scripts` when a package has install scripts. */
 export function lockfileRefusal(text: string): { refusal: string } | { scripts: boolean } {
   let parsed: unknown;
   try {
@@ -128,7 +93,6 @@ export function lockfileRefusal(text: string): { refusal: string } | { scripts: 
     const entry = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>;
     if (!path.startsWith(`${MODULES}/`) || entry['link'] === true) return { refusal: `${path} is not a registry package` };
     if (entry['hasInstallScript'] === true) scripts = true;
-    // A bundled package ships inside its parent's tarball, which the parent's integrity covers.
     if (entry['inBundle'] === true) continue;
     const resolved = entry['resolved'];
     const integrity = entry['integrity'];
@@ -154,7 +118,6 @@ export function createDepsReadier(deps: DepCacheDeps): DepsReadier {
     if (failure !== undefined) throw new Error(failure);
   }
 
-  /** Builds the snapshot of `lockfile` at `snapDir`; the build dir is always removed. */
   async function build(snapDir: string, manifest: string, lockfile: string): Promise<void> {
     const buildDir = join(root, `${BUILD_PREFIX}${randomBytes(8).toString('hex')}`);
     fs.mkdirNew(buildDir, PRIVATE_DIR_MODE);
@@ -166,7 +129,6 @@ export function createDepsReadier(deps: DepCacheDeps): DepsReadier {
       for (const dir of [buildDir, home]) fs.chown(dir, deps.depsUser.uid, deps.depsUser.gid);
       const env: Record<string, string> = {
         HOME: home,
-        // Its own download cache, removed with the build dir: no cache outlives a build or grows on Jonas's disk.
         npm_config_cache: join(home, NPM_CACHE_DIR_NAME),
         npm_config_ignore_scripts: 'true',
         npm_config_audit: 'false',
@@ -175,7 +137,6 @@ export function createDepsReadier(deps: DepCacheDeps): DepsReadier {
       };
       if (process.env['PATH'] !== undefined) env['PATH'] = process.env['PATH'];
       const installed = await deps.depsExec(['npm', 'ci', '--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=error'], buildDir, env);
-      // Nothing the deps user started may outlive the build and write to the snapshot after the chown.
       await deps.depsExec([...KILL_ALL_COORD_PROCESSES], buildDir, env);
       const failure = failedStep('npm ci', installed);
       if (failure !== undefined) throw new Error(failure);
@@ -190,7 +151,6 @@ export function createDepsReadier(deps: DepCacheDeps): DepsReadier {
     }
   }
 
-  /** Keeps the KEEP_PER_PROJECT most recently used snapshots of the project, and no stale build dir. */
   async function prune(projectDir: string): Promise<void> {
     for (const entry of fs.listDir(root)) {
       if (entry.name.startsWith(BUILD_PREFIX)) await deps.bullpenExec(removeTreeCommand(join(root, entry.name)), root);
@@ -207,7 +167,6 @@ export function createDepsReadier(deps: DepCacheDeps): DepsReadier {
     if (fs.kind(lockPath) !== 'file' || fs.kind(target) !== 'missing') return { outcome: 'none' };
     if (!SAFE_NAME.test(input.project)) return { outcome: 'refused', reason: 'the project name is not a safe dir name' };
     if (fs.kind(join(input.worktreeDir, MANIFEST)) !== 'file') return { outcome: 'refused', reason: 'no package.json' };
-    // Both read through O_NOFOLLOW: the worktree is the run's to write, so a symlink here is refused, never read.
     const lockfile = fs.readFile(lockPath, MAX_LOCKFILE_BYTES);
     const manifest = fs.readFile(join(input.worktreeDir, MANIFEST), MAX_MANIFEST_BYTES);
     const checked = lockfileRefusal(lockfile);
@@ -234,11 +193,8 @@ export function createDepsReadier(deps: DepCacheDeps): DepsReadier {
   }
 
   return (input) => {
-    // One at a time: builds share the deps user (its kill-all) and prunes must not race a copy. A run that waits longer
-    // than queueWaitMs for its turn gives it up and installs on its own, so a few cold builds never stall other runs.
     let started = false;
     let gaveUp = false;
-    // A ref'd deadline: it keeps the process alive while the run waits, and is cancelled once the run's turn comes.
     const deadline = abortAfter(deps.queueWaitMs ?? DEPS_QUEUE_WAIT_MS);
     const waited = new Promise<DepsResult>((resolve) => {
       deadline.abort.signal.addEventListener('abort', () => {
@@ -258,7 +214,6 @@ export function createDepsReadier(deps: DepCacheDeps): DepsReadier {
   };
 }
 
-/** The deps user's commands: exactly `env`, its uid/gid, a long timeout for a cold install. */
 export function createDepsExec(user: CoordUser): DepsExec {
   return (args, cwd, env) => new Promise((resolve) => {
     const [command, ...rest] = args;

@@ -32,7 +32,6 @@ function ticket(id: string, projectId: string, status: string): WorkbenchTicket 
   return { id, projectId, title: 'Header design', description: 'd', acceptance: 'Show Kevin screenshots.', status, version: 3, labels: [], priority: 2, createdBy: 'human' };
 }
 
-/** One project group, adopted by Kevin's /usegroup, with Bullpen's notifier, ticket answers and capture wired as in app.ts. */
 async function setup(captureOn = true, failures: { createTopic?: boolean; topicGoneOnce?: boolean; nextSendFails?: boolean; telegramDown?: boolean; noGroup?: boolean } = {}) {
   const db = openDatabase(':memory:');
   const redactor = new Redactor();
@@ -84,7 +83,6 @@ async function setup(captureOn = true, failures: { createTopic?: boolean; topicG
     attach: async () => ({ id: 'ART-1' }), download: async () => new Uint8Array(), notify: (notice) => notifier.notify(notice),
   });
   const route: OwnerMessage[] = [];
-  // BULLPEN-179: the message router, scripted: each call takes the next decision (default: file the words as they are).
   const decisions: RouteDecision[] = [];
   const routed: RouteInput[] = [];
   const topicRouting = createTopicRouting({
@@ -100,7 +98,6 @@ async function setup(captureOn = true, failures: { createTopic?: boolean; topicG
     db, redactor, now, projects: () => PROJECTS, notify: (notice) => notifier.notify(notice), ticketAnswers,
     ...(captureOn ? { fileInProject: topicRouting } : {}), route: async (message) => { route.push(message); },
   });
-  // BULLPEN-221: Workbench's one open Boardroom Ask, and the approvals it was sent.
   const approvals: [string, number, string][] = [];
   const asks = {
     listOpenAsks: async () => [ASK],
@@ -147,8 +144,6 @@ test('BULLPEN-122: Kevin\'s button press records his choice on the ticket; a tap
   assert.match(t.comments[0]?.[1] ?? '', /answer "Design 2"/);
   assert.equal(t.updates[0]?.[1]['status'], 'ready');
   assert.equal(t.sent.at(-1)?.opts.topic, 'overpour');
-  // BULLPEN-200: a later run offering the same pictures with the design he picked is not asked again (no album, no
-  // question); new pictures are, even under the same labels.
   const [sent, albums] = [t.sent.length, t.albums.length];
   assert.match(await t.ask(undefined, ['Design 2', 'Design 3']), /^not sent: Kevin already answered this decision on OVERPOUR-3 .*"Design 2"/);
   assert.deepEqual([t.sent.length, t.albums.length], [sent, albums]);
@@ -231,23 +226,19 @@ test('BULLPEN-122/179: in the overpour topic the router answers, files an overpo
   assert.match(t.sent.at(-1)?.text ?? '', /Filed OVERPOUR-9 in overpour from your note\. The timer is fixed\./);
   assert.equal(t.sent.at(-1)?.opts.topic, 'overpour');
   assert.deepEqual([t.routed[0]?.place, t.routed[0]?.project], ['topic:overpour', 'overpour'], 'the project comes from the topic');
-  // A question is answered in the topic, with no ticket.
   t.decisions.push({ action: 'answer', reply: 'It is live at https://overpour.example.invalid', title: '' });
   await t.routeGroup({ text: 'is it live?', messageId: 82, group: { chatId: GROUP, threadId: THREAD } });
   assert.equal(t.filed.length, 1);
   assert.deepEqual([t.sent.at(-1)?.text, t.sent.at(-1)?.opts.topic], ['It is live at https://overpour.example.invalid', 'overpour']);
-  // Unclear intent asks the router's question first, in the topic, and files nothing until the tap.
   t.decisions.push({ action: 'confirm', reply: 'Make the timer survive a locked screen?', title: 'Timer survives a locked screen' });
   await t.routeGroup({ text: 'the timer thing', messageId: 83, group: { chatId: GROUP, threadId: THREAD } });
   assert.equal(t.filed.length, 1);
   assert.match(t.sent.at(-1)?.text ?? '', /Make the timer survive a locked screen\?/);
   await t.tapInGroup({ data: t.sent.at(-1)?.opts.buttons?.[0]?.data ?? '', messageId: 903 }, { chatId: GROUP, threadId: THREAD });
   assert.equal(t.filed[1]?.['title'], 'Captured note: the timer thing', 'the title is Kevin\'s words, never the model\'s');
-  // Reviewer: when routing fails, the message still takes the capture path and Kevin gets a reply.
   t.decisions.push({ action: 'answer', reply: 'THROW', title: '' });
   await t.routeGroup({ text: 'The pour button sticks on Android phones', messageId: 85, group: { chatId: GROUP, threadId: THREAD } });
   assert.equal(t.filed.length, 3);
-  // General is the normal conversation.
   await t.routeGroup({ text: 'how is it going', messageId: 84, group: { chatId: GROUP } });
   assert.equal(t.route.length, 1);
 });
@@ -271,7 +262,6 @@ test('BULLPEN-122 (reviewer): when a topic cannot be created or is gone, the que
   assert.match(await noTopic.ask(), /asked/);
   assert.deepEqual(noTopic.albums, [{ photos: 2, target: undefined }]);
   assert.equal(noTopic.sent.at(-1)?.opts.topic, undefined);
-  // Kevin deleted the topic: the question goes to his chat, and the topic is forgotten (the next use creates a new one).
   const gone = await setup(true, { topicGoneOnce: true });
   await gone.ask();
   assert.equal(gone.sent.at(-1)?.opts.topic, undefined);

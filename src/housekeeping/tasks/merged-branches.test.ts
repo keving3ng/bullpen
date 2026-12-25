@@ -17,11 +17,9 @@ const COPY: LeftoverWorkDir = { project: 'site', ticket: 'SITE-7', workDir: '/da
 
 interface FakePull { state: 'open' | 'closed'; head: string; base: string; sha: string; mergedAt: string | null; headRepo?: string }
 
-/** One GitHub repository, kev/site, with `main` and one branch. By default the branch is old, merged and unused. */
 interface World {
   branch: string;
   defaultBranch: string;
-  /** The branch's commits are all on the default branch. */
   contained: boolean;
   protectedFlag: boolean;
   rulesetRules: unknown[];
@@ -31,11 +29,8 @@ interface World {
   runs: Array<{ project: string; ticket: string; branch: string | undefined }>;
   leftovers: LeftoverWorkDir[];
   archived: boolean;
-  /** API paths (after the repository) GitHub answers with HTTP 500. */
   broken: string;
-  /** The branch exists on GitHub. */
   exists: boolean;
-  /** cleanupLeftoverWorkDirs could not save the work, so nothing goes. */
   copyStuck: boolean;
 }
 
@@ -89,7 +84,6 @@ function setup(changes: Partial<World> = {}, projects: ProjectConfig[] = [SITE])
 
 const MERGED_PULL: FakePull = { state: 'closed', head: 'fix/old', base: 'main', sha: SHA, mergedAt: OLD };
 
-/** Each exclusion of BULLPEN-212, as the one thing that differs from a branch that would be deleted. */
 const EXCLUSIONS: Array<[string, Partial<World>, string]> = [
   ['the default branch', { branch: 'trunk', defaultBranch: 'trunk' }, 'is the default branch'],
   ['main when it is not the default branch', { branch: 'main', defaultBranch: 'trunk' }, 'is the default branch'],
@@ -117,7 +111,6 @@ for (const [reason, change, rule] of EXCLUSIONS) {
     assert.deepEqual(plan.problems, []);
     assert.equal(plan.kept.find((item) => item.key.startsWith(`branch kev/site ${listed.world.branch} `))?.rule, rule);
 
-    // The default branch's name is fixed when the list is made (GitHub itself refuses to delete a new default).
     if (rule === 'is the default branch') return;
     const later = setup({ branch: listed.world.branch });
     const [item] = (await task.plan(later.context)).removable;

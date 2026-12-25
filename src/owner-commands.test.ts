@@ -125,8 +125,6 @@ test('a non-owner /approve never reaches the command handler (existing Telegram 
   assert.equal(getDirective(db, proposed.id)?.active, false);
 });
 
-// ---- /urgent (Task B5) -------------------------------------------------------------------------
-
 const URGENT_SYNTAX_REPLY = 'Use exactly /urgent <id> or /urgent <id> off, for example /urgent 3.';
 
 test('/urgent marks an active directive urgent and /urgent <id> off clears it, each logging an answer', async () => {
@@ -190,8 +188,6 @@ test('/urgent 0 and /urgent 0 off are refused: #0 can never be urgent', async ()
   assert.equal(listEvents(db, 0, 10).filter((event) => event.kind === 'answer').length, 0);
 });
 
-// ---- /apicredit and /openrouter (BULLPEN-159) ------------------------------------------------------
-
 const FAILOVER_NOW = new Date('2026-12-15T17:00:00Z');
 const FAILOVER_DEPS = { caps: { apiCreditMonthlyUsd: 100, openrouterMonthlyUsd: 25 }, tz: 'America/Toronto', now: () => FAILOVER_NOW };
 const STATUS_ON = 'Backup billing: API credit on, $0.00 of $100.00 this month; OpenRouter on, $0.00 of $25.00 this month.';
@@ -252,8 +248,6 @@ test('BULLPEN-159: near-miss /apicredit and /openrouter get the exact usage and 
   assert.equal(readProviderSwitch(db, 'openrouter', FAILOVER_NOW).on, true, 'default on, untouched');
 });
 
-// ---- /publish (Task B15) -----------------------------------------------------------------------
-
 const PUBLISH_SYNTAX_REPLY = 'Use exactly /publish <id>, for example /publish 3.';
 
 function blogDraft(db: ReturnType<typeof openDatabase>, slug = 'flaky-tests'): number {
@@ -290,7 +284,6 @@ test('/publish with publishing unconfigured approves only and says to send it ag
   const post = getBlogPost(db, id);
   assert.equal(post?.status, 'approved');
   assert.equal(post?.approvedSha256, post?.bodySha256);
-  // Again while still unconfigured: same reply, approval unchanged.
   assert.equal(await handleOwnerCommand(db, redactor, `/publish ${id}`), site31Reply(id));
   assert.deepEqual(getBlogPost(db, id), post);
   assert.equal(await handleOwnerCommand(db, redactor, '/publish 999'), 'No blog draft #999.');
@@ -308,7 +301,6 @@ test('/publish approves, then calls the publisher and reports its outcome', asyn
     const id = blogDraft(db, `post-${outcome}`);
     const seen: number[] = [];
     const publisher = async (publishId: number): Promise<typeof outcome> => {
-      // Approval is recorded before the publisher runs.
       assert.equal(getBlogPost(db, publishId)?.status, 'approved');
       seen.push(publishId);
       return outcome;
@@ -332,13 +324,10 @@ test('/publish refuses a draft without a review document, and never touches a re
   assert.equal(calls, 0);
 });
 
-// ---- /publish retry on an approved post (Task B15 fix round 1) --------------------------------
-
 const CMS_SECRET = 'cms-admin-secret-value-xyz';
 
 const notFound = (async (): Promise<Response> => new Response('', { status: 404 })) as typeof fetch;
 
-/** A fake kgeng.dev CMS; the first `putFailures` PUTs answer 500, later ones succeed. */
 function fakeCms(putFailures: number): { fetch: typeof fetch; puts: number } {
   const stored = new Set<string>();
   let failuresLeft = putFailures;

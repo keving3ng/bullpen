@@ -1,7 +1,3 @@
-/**
- * BULLPEN-163: builds the release job from Bullpen's own parts (app.ts): Keg through the minter token, git as Bullpen
- * for main's history, the coord user for the workspace, and dispatch's trust rule for the anchor ticket.
- */
 import { rmSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import type { KegMinterClient } from '../clients/keg.js';
@@ -19,9 +15,7 @@ import { ReleaseJob } from './job.js';
 import type { ReleaseJobDeps, ReleaseKeg } from './job.js';
 import { removeWorkspace, runReleaseSelfDeploy } from './workspace.js';
 
-/** Long enough for the clone, install, tests, reviewer and submit (the run revokes it right after). */
 const CREDENTIAL_TTL_SECONDS = 7200;
-/** The list's lower bound: the epoch, so Keg's whole list (its own limit) is read. */
 const EVERY_SELF_DEPLOY_SINCE = new Date(0).toISOString();
 
 export interface ReleaseJobOptions {
@@ -35,15 +29,12 @@ export interface ReleaseJobOptions {
   fetch: typeof fetch;
   trustedGit: GitRunner;
   workbench: Pick<WorkbenchClient, 'getTicket' | 'getTicketState' | 'updateTicket' | 'createTicket'>;
-  /** Dispatch's trust rule for a bullpen ticket (app.ts wires refuseUntrustedSelfTicket). */
   isTrustedAnchor: ReleaseJobDeps['isTrustedAnchor'];
-  /** Directive #0 active and the Workbench project active (app.ts). */
   autonomyAllowed: ReleaseJobDeps['autonomyAllowed'];
   notify: (notice: Notice) => Promise<unknown>;
   recordLiveRelease: ReleaseJobDeps['recordLiveRelease'];
 }
 
-/** Whether Bullpen's own Workbench project is active (BENCH-124: a paused or archived project is not deployed). */
 export async function releaseProjectActive(workbench: Pick<WorkbenchClient, 'listProjects'>, projects: readonly ProjectConfig[]): Promise<boolean> {
   const own = projects.find((project) => project.name === SELF_DEPLOY_SERVICE);
   if (own === undefined) return false;
@@ -62,11 +53,9 @@ function createReleaseKeg(options: ReleaseJobOptions): ReleaseKeg {
     agent: options.minterAgent,
     token: await minterToken(),
   });
-  // BULLPEN-163 (review): every self-deploy Keg lists, of any age, so an old one still in flight blocks a new release.
   const selfDeploys: ReleaseKeg['selfDeploys'] = async () => options.kegMinter.listSelfDeploys(EVERY_SELF_DEPLOY_SINCE, await minterToken());
   return {
     selfDeploys,
-    // Keg's own base, as run.ts reads it; when releases are unreadable, the newest succeeded self-deploy.
     liveCommit: async () => {
       try {
         return await liveReleaseCommit(await connection(), options.fetch);
@@ -90,7 +79,6 @@ function createReleaseKeg(options: ReleaseJobOptions): ReleaseKeg {
   };
 }
 
-/** The release job, or undefined when Bullpen is not one of its own managed Keg projects. */
 export function createReleaseJob(options: ReleaseJobOptions): ReleaseJob | undefined {
   const { config } = options;
   const project = config.projects.find((candidate) => candidate.name === SELF_DEPLOY_SERVICE);

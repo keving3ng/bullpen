@@ -1,6 +1,4 @@
-/** Runs operations that share a key one at a time, in call order; different keys run concurrently. */
 export class KeyedLock {
-  /** Tail of the promise chain per key. */
   private readonly tails = new Map<string, Promise<void>>();
 
   async run<T>(key: string, operation: () => Promise<T>): Promise<T> {

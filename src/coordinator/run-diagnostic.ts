@@ -1,7 +1,3 @@
-// BULLPEN-263: when a coordinator ends without a usable result (it crashed, timed out, wrote a malformed result or
-// none, or its setup or the self-check stopped it) there is no retro from the model. Bullpen records its own
-// diagnostic summary instead, from what the supervisor saw, keyed by the BULLPEN-222 run id: one per run however
-// often finalization repeats, and a cause that recurs across runs is grouped into one escalation ticket.
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { CreateTicketInput } from '../clients/workbench.js';
@@ -13,19 +9,15 @@ import type { Decision } from './finalize.js';
 import type { SaveUnpushedOutcome } from './worktree.js';
 
 export type FailureKind = 'crash' | 'timeout' | 'malformed_result' | 'no_result' | 'setup' | 'stalled';
-/** What the run's last model pass left behind when it ended without a result Bullpen could use. */
 export type ResultFailure = { kind: 'crash' | 'malformed_result' | 'no_result' };
 
-/** A fact Bullpen read, or why it could not: unavailable data is named, never shown as zero or none. */
 export type Fact<T> = { known: true; value: T } | { known: false; why: string };
 
 export interface RunDiagnostic {
-  /** The BULLPEN-222 run id: the same key as the run's Workbench agent-run report. */
   runId: string;
   project: string;
   ticket: string;
   kind: FailureKind;
-  /** Where the run was: setup, or the coordinator attempt and the last milestone (commit, push, test, deploy) seen. */
   stage: string;
   lastCommand: Fact<string>;
   reason: string;
@@ -34,7 +26,6 @@ export interface RunDiagnostic {
   recoverableWork: Fact<string>;
 }
 
-/** The same cause seen this many times in the window (distinct runs) becomes one escalation. */
 export const DIAGNOSTIC_RECURRENCE_THRESHOLD = 3;
 export const DIAGNOSTIC_RECURRENCE_WINDOW_DAYS = 7;
 export const DIAGNOSTIC_TICKET_LABELS: readonly string[] = ['self-improvement', 'check'];
@@ -44,14 +35,9 @@ const MS_PER_DAY = 86_400_000;
 const MS_PER_SECOND = 1000;
 const KEY_HASH_CHARS = 16;
 const DIAGNOSTIC_ACTOR = 'bullpen';
-/** `NAME=value` on a command line (an env assignment or a flag value): the value is dropped, whatever it is. */
 const ASSIGNMENT = /\b([A-Za-z_][A-Za-z0-9_-]*)=("[^"]*"|'[^']*'|\S+)/g;
 const TOKEN_FLAG = /(?<!\S)(--?(?:token|password|secret|key|auth)[A-Za-z_-]*)(\s+|=)("[^"]*"|'[^']*'|\S+)/gi;
 
-/**
- * The kind of failure a run's end was, or undefined for an end with a usable result (done, or the coordinator's own
- * blocked result: that carries its own retro) or one that is not a failure (stopped, lost claim, usage limit, requeue).
- */
 export function failureKindOf(decision: Decision, resultFailure: ResultFailure | undefined): FailureKind | undefined {
   if (decision.kind === 'timed_out') return 'timeout';
   if (decision.kind === 'healing_blocked') return 'stalled';
@@ -60,7 +46,6 @@ export function failureKindOf(decision: Decision, resultFailure: ResultFailure |
   return undefined;
 }
 
-/** A command's first line, assignments and secret-looking flag values dropped, redacted, cut short. */
 export function safeCommandSummary(command: string, redact: (text: string) => string): string {
   const firstLine = (command.split('\n')[0] ?? '').replace(TOKEN_FLAG, '$1$2…').replace(ASSIGNMENT, '$1=…');
   const collapsed = redact(firstLine).replace(/\s+/g, ' ').trim();
@@ -68,7 +53,6 @@ export function safeCommandSummary(command: string, redact: (text: string) => st
   return more ? `${collapsed.slice(0, MAX_COMMAND_SUMMARY_CHARS)}…` : collapsed;
 }
 
-/** What is left of the run's work once its worktree is gone. */
 export function recoverableWorkOf(saved: SaveUnpushedOutcome | undefined, workDir: string): Fact<string> {
   if (saved === undefined) return { known: false, why: `the work dir was not checked for unpushed commits; it was kept at ${workDir}` };
   if (saved.kind === 'none') return { known: true, value: 'none: no commits beyond the remote' };
@@ -86,7 +70,6 @@ export function elapsedSecondsBetween(startedAtMs: number, endedAtMs: number): n
   return Math.max(0, endedAtMs - startedAtMs) / MS_PER_SECOND;
 }
 
-/** The cause key recurrences are grouped by: the kind and the reason with ids, numbers and paths taken out. */
 export function causeSignature(kind: FailureKind, reason: string): string {
   return `${kind}:${normalizeReason(reason)}`;
 }
@@ -110,10 +93,6 @@ function redacted(diagnostic: RunDiagnostic, redact: (text: string) => string): 
   };
 }
 
-/**
- * Stores the run's diagnostic (redacted) and its `run_diagnostic` event. Returns false, storing nothing, when the
- * run already has one: a repeated finalization of the same run is one diagnostic.
- */
 export function recordRunDiagnostic(db: DatabaseSync, redactor: Redactor, diagnostic: RunDiagnostic, now: Date): boolean {
   const safe = redacted(diagnostic, (text) => redactor.redact(text));
   const signature = causeSignature(safe.kind, safe.reason);
@@ -145,11 +124,6 @@ function occurrences(db: DatabaseSync, project: string, signature: string, now: 
     .map((row) => ({ runId: String(row['run_id']), ticket: String(row['ticket']), createdAt: String(row['created_at']), escalated: row['escalated_at'] !== null }));
 }
 
-/**
- * Files one check ticket for the run's cause once it has recurred DIAGNOSTIC_RECURRENCE_THRESHOLD times in the window,
- * naming every run and ticket it grouped. A cause already escalated in the window is not filed again (and the
- * idempotency key makes a retried filing one ticket). Returns whether a filing was made.
- */
 export async function escalateIfRecurring(deps: EscalationDeps, runId: string, workbenchProject: string): Promise<boolean> {
   const row = deps.db.prepare('SELECT project, signature, kind, summary FROM run_diagnostics WHERE run_id = ?').get(runId);
   if (row === undefined) return false;
@@ -172,7 +146,6 @@ export async function escalateIfRecurring(deps: EscalationDeps, runId: string, w
     ].join('\n\n'),
     acceptance: 'The recurring failure has a fix guarded by a test or check that fails without it.',
     labels: [...DIAGNOSTIC_TICKET_LABELS],
-    // The reason may quote coordinator output, so Kevin or Leon promotes it; never an automatic dispatch.
     status: 'needs_spec',
     idempotencyKey: diagnosticIdempotencyKey(project, signature),
   });

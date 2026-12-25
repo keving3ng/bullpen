@@ -1,7 +1,3 @@
-// Cheap guard against test bloat (BULLPEN-68), run by `npm test` before the suite.
-// Fails when two tests in one file have the same name (a restated case, or a copy-paste left behind).
-// BULLPEN-269: there is no total file or line budget any more. Review checks each new test for the behaviour it adds
-// (Testing rules in AGENTS.md, docs/test-budget-pilot.md).
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,11 +18,8 @@ const files = ['src', 'web'].flatMap((d) => testFiles(join(root, d))).sort();
 const problems = [];
 let lines = 0;
 let tests = 0;
-// A test name written as a plain string literal right after test( or it(. Template literals and
-// computed names (table-driven cases) are skipped: they are generated, so duplicates show at run time.
 const NAME = /^\s*(?:test|it)(?:\.only|\.skip)?\(\s*(['"])((?:\\.|(?!\1).)*)\1/gm;
 
-// Each name that appears again after its first use, once per repeat.
 function duplicates(names) {
   const seen = new Set();
   const repeated = [];

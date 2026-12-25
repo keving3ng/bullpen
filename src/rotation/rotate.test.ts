@@ -13,7 +13,6 @@ import type { RotationDeps, RotationTicket } from './rotate.js';
 const TZ = 'America/Toronto';
 const BAO_ADDR = 'http://bao.test:8200';
 const DAY_MS = 24 * 60 * 60 * 1000;
-/** 03:30 on 2026-12-02 in Toronto (UTC-5). */
 const NOW = new Date('2026-12-02T08:30:00Z');
 const OLD_CANARY = 'canary-old-value-0001';
 const TAMPERED_VALUE = 'tampered-read-back-value-0001';
@@ -44,17 +43,13 @@ interface VaultRequest {
   body: string | null;
 }
 
-/** A stateful KV v2 fake: versions per secret, real check-and-set, optional forced failures. */
 class FakeVault {
   readonly secrets = new Map<string, StoredSecret>();
   readonly requests: VaultRequest[] = [];
   metadataStatus = 200;
-  /** Status every write gets (e.g. 403 for a vault policy denial); 200 applies it. */
   writeStatus = 200;
-  /** The read right after a successful write returns TAMPERED_VALUE, so the read-back verify fails. */
   tamperReadBack = false;
   private justWrote = false;
-  /** Runs before a write is applied; lets a test simulate a concurrent writer. */
   beforeWrite: (name: string) => void = () => undefined;
 
   constructor(private readonly clock: { now: Date }) {}
@@ -81,7 +76,6 @@ class FakeVault {
     this.requests.push({ method, path, body });
     if (path === '/v1/auth/approle/login') return json(200, { auth: { client_token: 'client-token-xyz' } });
     if (path.startsWith('/v1/kv/metadata/projects/bullpen/')) {
-      // A new rotation attempt starts with a metadata read: an earlier write is no longer "just written".
       this.justWrote = false;
       return this.metadata(path.slice('/v1/kv/metadata/projects/bullpen/'.length));
     }
@@ -160,7 +154,6 @@ function rotationStages(db: ReturnType<typeof openDatabase>, secret: string): st
     .map((payload) => payload.stage);
 }
 
-/** A successful canary rotation already in the event log: from now on only age makes the canary due. */
 function recordPriorCanaryRotation(db: ReturnType<typeof openDatabase>): void {
   db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, 'rotation', 'rotation', ?)")
     .run(daysAgo(30), JSON.stringify({ secret: 'rotation-canary', stage: 'rotated', fromVersion: 1, version: 2 }));
@@ -208,7 +201,6 @@ test('writes on and no prior successful canary rotation → the canary rotates e
   t.vault.seed('rotation-canary', OLD_CANARY, 1, daysAgo(0));
   assert.equal(await rotateSecret(t.deps, policyFor('rotation-canary')), 'rotated');
   assert.equal(t.vault.current('rotation-canary').version, 2);
-  // The proof run is the job's business, not the heartbeat's: a fresh canary is never reported due.
   assert.deepEqual(await createSecretsDue(t.deps)(), []);
 });
 
@@ -349,7 +341,6 @@ test('no rotation event contains the value', async () => {
   const rows = rawEventRows(t.db);
   assert.ok(rows.some((row) => row.includes('"rotation"')), 'rotation events were written');
   for (const row of rows) {
-    // Checked unredacted: a value that reached a payload would show as [redacted], so that marker fails too.
     assert.ok(!row.includes('[redacted]'), `event row was redacted: ${row}`);
     for (const value of values) assert.ok(!row.includes(value), 'event row holds a secret value');
   }
@@ -384,7 +375,6 @@ test('a failed rotation stays due after the restore resets updated_time', async 
   assert.ok((await createSecretsDue(t.deps)()).includes('rotation-canary'));
   assert.equal(await rotateSecret(t.deps, policyFor('rotation-canary')), 'failed', 'retried the next day');
 
-  // A newer version written by hand clears it: the restored value is now younger than actAtDays.
   const restored = t.vault.current('rotation-canary').version;
   t.vault.seed('rotation-canary', 'canary-hand-written-0001', restored + 1, t.clock.now.toISOString());
   assert.ok(!(await createSecretsDue(t.deps)()).includes('rotation-canary'));

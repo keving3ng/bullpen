@@ -1,24 +1,16 @@
-/**
- * Faceted low-poly people: box legs, a five-sided tapered torso, box arms on shoulder pivots and a hexagonal
- * head with a hair cap. Body colour is the project's (Leon gold, Tess silver). Subagents are the same figure
- * at a smaller scale. Geometry is shared by every figure; materials are cached per colour.
- */
 import { BoxGeometry, CylinderGeometry, Group, Mesh, MeshLambertMaterial } from 'three';
 import type { Object3D, Sprite } from 'three';
 import { glyphSprite } from './labels.js';
 
 export interface FigureRig {
   agentId: string;
-  /** Placed on the floor and turned to face its way. */
   root: Group;
-  /** Everything above the feet: bobs, jumps and leans. */
   body: Group;
   head: Group;
   armLeft: Group;
   armRight: Group;
   legLeft: Group;
   legRight: Group;
-  /** A ticket card while walking to a pod, a cup at the coffee machine, a handset at the phone. */
   prop: Mesh;
   question: Sprite;
   sleepMark: Sprite;
@@ -41,9 +33,7 @@ const SHOULDER_X = 0.38;
 const ARM_LENGTH = 0.62;
 const NECK_Y = LEG_HEIGHT + TORSO_HEIGHT + 0.04;
 const HEAD_HEIGHT = 0.36;
-/** The head is a hexagonal prism: six sides. */
 const HEAD_SIDES = 6;
-/** The torso is faceted: five sides. */
 const TORSO_SIDES = 5;
 const MARK_HEIGHT = NECK_Y + HEAD_HEIGHT + 0.45;
 
@@ -58,7 +48,6 @@ const GEOMETRY = {
 
 const materials = new Map<number, MeshLambertMaterial>();
 
-/** One flat-shaded material per colour, shared. */
 export function flatMaterial(color: number): MeshLambertMaterial {
   const cached = materials.get(color);
   if (cached !== undefined) return cached;
@@ -87,7 +76,6 @@ function placeMark(sprite: Sprite): Sprite {
   return sprite;
 }
 
-/** A figure for one agent, feet at the origin, facing +z. */
 export function buildFigure(agentId: string, color: number, small: boolean): FigureRig {
   const bodyMaterial = flatMaterial(color);
   const legLeft = pivot(-HIP_X, LEG_HEIGHT, new Mesh(GEOMETRY.leg, flatMaterial(TROUSER_COLOR)));
@@ -110,7 +98,6 @@ export function buildFigure(agentId: string, color: number, small: boolean): Fig
   return { agentId, root, body, head, armLeft, armRight, legLeft, legRight, prop, question, sleepMark };
 }
 
-/** The agent a raycast hit belongs to: the nearest ancestor tagged with an agent id. */
 export function agentIdOf(object: Object3D): string | undefined {
   let current: Object3D | null = object;
   while (current !== null) {

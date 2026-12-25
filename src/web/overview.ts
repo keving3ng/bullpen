@@ -8,12 +8,6 @@ import type { UsageStatus } from '../usage/pacer.js';
 import type { RunSummary } from '../coordinator/supervisor.js';
 import { PROTOTYPE_PROJECT_PREFIX } from './chat-privacy.js';
 
-/**
- * BULLPEN-125: the front page for Kevin, in plain words. Nothing here carries a run id, ticket code, event kind or
- * JSON: those stay in the other routes, behind the page's "details" switch. Times are in the configured time zone
- * (Toronto). The same privacy rule as /api/runs: a prototype's text needs a session.
- */
-
 const ENDED_RUNS_READ = 50;
 const WRITEUPS_READ = 40;
 const DONE_TODAY_SHOWN = 20;
@@ -24,7 +18,6 @@ const NO_TITLE = 'working on a ticket';
 const USER_INPUT_CAUSE = 'user_input';
 const ENDED_BAD_STATUSES = new Set(['blocked', 'finalize_failed', 'timed_out', 'setup_failed']);
 const FIRST_LINE_MAX_CHARS = 200;
-/** BULLPEN-141: a ticket in one of these Workbench statuses is no longer stuck, whatever its newest run says. */
 const NOT_STUCK_STATUSES = new Set(['done', 'cancelled', 'review', 'ready']);
 
 export interface RunningItem { project: string; line: string; since: string }
@@ -37,7 +30,6 @@ export interface OverviewView {
   waiting: NoteItem[];
   stuck: NoteItem[];
   pacer: string;
-  /** BULLPEN-158: whether this viewer has a chat session, so the page asks for the chat only when it can have it. */
   signed_in: boolean;
 }
 
@@ -47,7 +39,6 @@ export interface OverviewDeps {
   tz: string;
   activeRuns(): RunSummary[];
   usage(): UsageStatus;
-  /** BULLPEN-141: a ticket's last known Workbench status. Absent, or undefined for a ticket: no filtering. */
   ticketStatus?(ticket: string): string | undefined;
 }
 
@@ -73,7 +64,6 @@ function visibleTo(project: string, viewer: Viewer): boolean {
   return viewer.chat || !project.startsWith(PROTOTYPE_PROJECT_PREFIX);
 }
 
-/** The ticket in a few plain words: what the dispatch recorded for the run, else the last write-up, else a stand-in. */
 function titleOf(db: DatabaseSync, runId: string, ticket: string): string {
   const row = db.prepare('SELECT plain_title FROM runs WHERE id = ?').get(runId);
   const recorded = row?.['plain_title'];
@@ -86,7 +76,6 @@ function firstPlainLine(text: string): string {
   return line.length > FIRST_LINE_MAX_CHARS ? `${line.slice(0, FIRST_LINE_MAX_CHARS).trimEnd()}…` : line;
 }
 
-/** True when the run's latest blocked event says Kevin has to act (a question or an approval). */
 function needsKevin(db: DatabaseSync, runId: string): boolean {
   const row = db.prepare("SELECT payload FROM events WHERE kind = 'blocked' AND json_extract(payload, '$.runId') = ? ORDER BY id DESC LIMIT 1").get(runId);
   if (row === undefined) return false;
@@ -119,7 +108,6 @@ function resolvedInWorkbench(deps: OverviewDeps, ticket: string): boolean {
   return status !== undefined && NOT_STUCK_STATUSES.has(status);
 }
 
-/** Each ticket's newest ended run, when it ended badly and nothing newer (a done run, a running one) replaced it. */
 function openProblems(deps: OverviewDeps, viewer: Viewer): RecentRun[] {
   const active = new Set(deps.activeRuns().map((run) => run.ticket));
   const seen = new Set<string>();
@@ -138,7 +126,6 @@ function noteFor(run: RecentRun, deps: OverviewDeps): NoteItem {
 }
 
 function pacerLine(usage: UsageStatus, tz: string): string {
-  // BULLPEN-259: an exhausted window without a stored pause still says so.
   if (usage.pausedUntil === undefined && usage.telemetry.state === 'exhausted') return firstPlainLine(usage.telemetry.detail);
   if (usage.pausedUntil === undefined) {
     const state = usage.telemetry.state === 'degraded' ? 'Usage readings missing: running carefully, fewer at once, important work first.' : 'Working normally.';

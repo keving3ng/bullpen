@@ -3,10 +3,6 @@ import { runtimePartsTable } from '../runtime-parts.js';
 import { defineTool } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
 
-/**
- * runtime_settings (BULLPEN-145, only with BULLPEN_RUNTIME_SETTINGS=on): read-only. Returns the model, fast mode and
- * effort each part of Bullpen runs with, from the constants the code itself uses (src/runtime-parts.ts).
- */
 export function buildRuntimeSettingsTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const runtimeSettings = defineTool(
     deps,

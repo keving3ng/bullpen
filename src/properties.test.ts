@@ -1,6 +1,3 @@
-// BULLPEN-114: property-based tests for the parsers and filters that guard what Kevin sees and what a coordinator may
-// do. Seeded and bounded (PROPERTY_RUNS each), so the suite stays deterministic; a failure prints the seed and the
-// smallest counterexample fast-check found.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fc from 'fast-check';
@@ -87,7 +84,6 @@ test('validateDecision never throws on arbitrary model output; it returns a verd
     fc.property(fc.oneof(fc.jsonValue(), decisionLike), (raw) => {
       const validation = validateDecision(raw, context);
       if (!validation.ok) return;
-      // Whatever the model sent, an accepted decision never points the ticket at itself or at a ticket not open here.
       const targets =
         validation.decision.action === 'duplicate'
           ? [validation.decision.duplicateOf]

@@ -3,11 +3,6 @@ import { appendEvent } from './store/events.js';
 import { findBuiltinJob, setJobActive, TRIAGE_JOB_NAME } from './store/jobs.js';
 import type { Redactor } from './store/redact.js';
 
-/**
- * Kevin's `/triage on` and `/triage off`: resume or pause Tess's backlog-triage job. Exact text only;
- * the owner-command router sends any other `/triage...` the syntax reply. Leon can only pause (pause_triage).
- */
-
 const TRIAGE_COMMAND_PATTERN = /^\/triage (on|off)$/;
 const TRIAGE_KIND = 'triage';
 const KEVIN_ACTOR = 'kevin';
@@ -41,7 +36,6 @@ function switchTriage(db: DatabaseSync, redactor: Redactor, wanted: TriageSwitch
   return changedReply(wanted, job.schedule);
 }
 
-/** The reply to `/triage on` or `/triage off`, or undefined when `text` is not exactly one of them. */
 export function handleTriageCommand(db: DatabaseSync, redactor: Redactor, text: string): string | undefined {
   const wanted = parseSwitch(text);
   if (wanted === undefined) return undefined;

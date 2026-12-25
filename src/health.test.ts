@@ -46,7 +46,6 @@ test('BULLPEN-89 (directive #23): a peer the connection guard refuses gets no an
   });
 });
 
-/** Writes raw bytes on one connection and returns everything the server answered before it closed. */
 function exchange(base: string, raw: string): Promise<string> {
   const { hostname, port } = new URL(base);
   return new Promise((resolve) => {
@@ -68,7 +67,6 @@ test('release fix: another container reaches only botkit\'s routes, checked on e
   const outbox = get('/internal/botkit/outbox', 'Authorization: Bearer botkit-test-token\r\n');
   await withServer(deps, async (base) => {
     assert.match(await exchange(base, get('/internal/botkit/outbox', 'Connection: close\r\n')), /^HTTP\/1\.1 401 /, 'the bearer check stays');
-    // A second request on the same connection (pipelined) gets nothing: one answer, then the socket is gone.
     for (const next of ['/healthz', '/api/chat']) {
       const answered = await exchange(base, outbox + get(next));
       assert.equal(answered.match(/HTTP\/1\.1 \d+/g)?.length ?? 0, answered === '' ? 0 : 1, next);
@@ -132,7 +130,6 @@ test('readyz?deep=1 reports the signals in epoch ms, with the same verdict as re
     const after = await fetch(`${base}/readyz?deep=1`);
     assert.equal(after.status, 200);
     assert.deepEqual(await after.json(), { ready: true, started_at: NOW_MS - 60_000, last_scheduler_tick_at: tickAt, last_poll_ok_at: NOW_MS - 2_000 });
-    // Plain readyz keeps its small body; other query strings still route by path.
     assert.deepEqual(await (await fetch(`${base}/readyz`)).json(), { ready: true });
     assert.deepEqual(await (await fetch(`${base}/readyz?deep=0`)).json(), { ready: true });
     assert.equal((await fetch(`${base}/healthz?x=1`)).status, 200);
@@ -155,16 +152,13 @@ test('readyz?deep=1 leaves jobs out instead of crashing when the job query throw
 
 test('the Dockerfile builds from source, tests in a separate stage, and ships only the build stage', async () => {
   const { readFile } = await import('node:fs/promises');
-  // dist/health.test.js -> repo root (the build stage copies the Dockerfile in for this test).
   const dockerfile = await readFile(new URL('../Dockerfile', import.meta.url), 'utf8');
   assert.match(dockerfile, /^RUN npm ci$/m);
-  // build compiles without ever seeing test/; test runs the suite in its own stage.
   const build = stageBody(dockerfile, 'build');
   const testStage = stageBody(dockerfile, 'test');
   assert.match(build, /^RUN npm run build$/m);
   assert.doesNotMatch(build, /test/);
   assert.match(testStage, /^RUN npm test$/m);
-  // The final image takes code only from build, and only a marker from test (so a failing test fails the build).
   assert.match(dockerfile, /^COPY --from=build \/src\/dist \.\/dist$/m);
   assert.match(dockerfile, /^COPY --from=build \/src\/node_modules \.\/node_modules$/m);
   assert.match(dockerfile, /^COPY --from=test \/tmp\/tests-passed \/tmp\/tests-passed$/m);
@@ -189,7 +183,6 @@ test('a malformed request target gets a 404 and the server keeps serving', async
   });
 });
 
-/** The lines of one named stage (`FROM ... AS <name>` up to the next FROM). */
 function stageBody(dockerfile: string, name: string): string {
   const start = dockerfile.search(new RegExp(`^FROM .* AS ${name}$`, 'm'));
   assert.ok(start >= 0, `stage ${name} missing`);

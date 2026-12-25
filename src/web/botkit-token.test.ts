@@ -7,7 +7,6 @@ import { Redactor } from '../store/redact.js';
 
 const TOKEN_VALUE = 'botkit-token-value-206';
 
-/** A vault-shaped error: the code is what botkit-token reads. */
 function vaultError(code: string): Error {
   return Object.assign(new Error(code), { code });
 }

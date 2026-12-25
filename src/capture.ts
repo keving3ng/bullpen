@@ -1,12 +1,3 @@
-/**
- * BULLPEN-95: a link, screenshot or forwarded message Kevin sends (or a message he starts with "task", "note", ...)
- * is filed as one Workbench ticket, with an Undo button. Filing is code: no model is called here. Tess's read-only
- * triage reads the ticket later and can only ask Kevin whether to work it.
- *
- * Only Kevin's own words pick the project. A captured ticket is always needs_spec with `source.external`, so triage
- * asks Kevin before any work and dispatch refuses it until he says so; it is never filed in a protected project.
- * Links are not opened. A screenshot is held in memory and attached to the ticket; Bullpen writes no file.
- */
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { WorkbenchClient, WorkbenchTicket } from './clients/workbench.js';
@@ -24,13 +15,10 @@ export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_TITLE_CHARS = 90;
 const ACTOR = 'bullpen';
 
-/** A message is a capture only when it is clearly one: anything else stays a normal Leon turn. */
-// Everyday words, so they count only before a separator or "for" ("capture" and "file this": "for <project>").
 const SEPARATOR = String.raw`\s*[:,.]|\s+[-–—]`;
 const SHORT_WORD = new RegExp(String.raw`^(task|note|idea)(${SEPARATOR}|\s+for\b)`, 'i');
 const CAPTURE_PHRASE = new RegExp(String.raw`^(capture|file this)(${SEPARATOR})`, 'i');
 const CAPTURE_PHRASE_FOR = /^(capture|file this)\s+for\s+/i;
-/** A link's label that says nothing more than "file it". */
 const BARE_LABELS: readonly string[] = ['', 'task', 'note', 'idea', 'capture', 'file this'];
 const CAPTURE_LABEL = 'capture';
 const TICKET_ID = /\b[A-Z][A-Z0-9]*-\d+\b/;
@@ -43,34 +31,24 @@ type Kind = 'link' | 'screenshot' | 'forwarded message' | 'voice note' | 'note';
 interface Capture {
   kind: Kind;
   messageId: number;
-  /** Kevin's own typed or spoken words. */
   own: string;
-  /** Random, so no one can have used it first; a retried tap reuses it. */
   key?: string;
-  /** Someone else's words or a link: fenced in the ticket. */
   outside: string;
   photoFileId?: string;
-  /** Projects offered on the buttons, in button order. */
   offered?: string[];
-  /** BULLPEN-122: written in this project's group topic: the replies go there too. */
   topic?: string;
-  /** BULLPEN-179: the message router's one-line summary, for the reply to Kevin only (never on the ticket). */
   summary?: string;
 }
 
-/** BULLPEN-179: the message router's choice for a topic message: file it now, or ask Kevin first. */
 export interface RoutedChange {
   action: 'file' | 'confirm';
-  /** file: one plain line on what will change; confirm: the question. */
   reply: string;
 }
 
 export interface CaptureDeps {
-  /** Protected projects (Workbench, kegclaude, Bullpen itself) never take a capture. Passed in by the composition root, which owns the dispatch-authority import. */
   isProtected: (project: ProjectConfig) => boolean;
   db: DatabaseSync;
   redactor: Redactor;
-  /** Read at each capture: prototypes are added and removed while Bullpen runs. */
   projects: readonly ProjectConfig[];
   workbench: Pick<WorkbenchClient, 'createTicket' | 'getTicket' | 'updateTicket'>;
   attach: ArtifactUploader;
@@ -79,16 +57,9 @@ export interface CaptureDeps {
 }
 
 export interface CaptureHandler {
-  /** True when the message was a capture and has been dealt with; false leaves it to the normal router. */
   message(message: OwnerMessage): Promise<boolean>;
   photo(photo: OwnerPhoto): Promise<void>;
-  /** A tap on one of this module's buttons (see isCaptureTap). */
   tap(data: string): Promise<void>;
-  /**
-   * BULLPEN-122: Kevin's message in `project`'s group topic. A clear capture, or a statement of a few words or more, is
-   * filed there; a question or a word or two asks first ("File this in <project>?"). Replies go to that topic.
-   * BULLPEN-179: with `routed`, the message router has chosen instead (file now, or ask its question first).
-   */
   fileIn(message: OwnerMessage, project: string, routed?: RoutedChange): Promise<void>;
 }
 
@@ -110,7 +81,6 @@ function namesProject(words: string, project: ProjectConfig): boolean {
 function isAsked(words: string, projects: readonly ProjectConfig[]): boolean {
   if (TICKET_ID.test(words)) return false;
   if (SHORT_WORD.test(words)) return true;
-  // A bare "capture" or "file this" counts only with a link (see BARE_LABELS).
   if (CAPTURE_PHRASE.test(words)) return true;
   const phrase = CAPTURE_PHRASE_FOR.exec(words);
   if (phrase === null) return false;
@@ -118,7 +88,6 @@ function isAsked(words: string, projects: readonly ProjectConfig[]): boolean {
   return projects.some((p) => [p.name, p.workbenchProject].some((n) => rest.startsWith(n.toLowerCase()) && !/^[\w-]/.test(rest.slice(n.length))));
 }
 
-/** What a message from Kevin is, or undefined when it is conversation. */
 function classify(message: OwnerMessage, projects: readonly ProjectConfig[]): Capture | undefined {
   const { text, messageId } = message;
   if (message.askTap !== undefined) return undefined;
@@ -133,21 +102,18 @@ function classify(message: OwnerMessage, projects: readonly ProjectConfig[]): Ca
   return { kind, messageId, own: words, outside: links.join('\n') };
 }
 
-/** BULLPEN-122: a question, a word or two, or a command is not plainly a ticket: Bullpen asks before filing it. */
 const MIN_CLEAR_WORDS = 3;
 function isUnclear(text: string): boolean {
   const words = text.trim();
   return words.startsWith('/') || words.endsWith('?') || words.split(/\s+/).filter((word) => word !== '').length < MIN_CLEAR_WORDS;
 }
 
-/** BULLPEN-122: the group topic a capture row was written in, if any. */
 function topicOf(row: Record<string, unknown>): string | undefined {
   const topic = (JSON.parse(String(row['payload'] ?? '{}')) as { topic?: unknown }).topic;
   return typeof topic === 'string' ? topic : undefined;
 }
 
 function titleOf(capture: Capture): string {
-  // Kevin's words only: a title is not fenced, so outside content never goes in it.
   const detail = flattenDirectiveText(capture.own, MAX_TITLE_CHARS);
   return detail === '' ? `Captured ${capture.kind}` : `Captured ${capture.kind}: ${detail}`;
 }
@@ -176,7 +142,6 @@ export function createCaptureHandler(deps: CaptureDeps): CaptureHandler {
 
   const isOurs = (ticket: WorkbenchTicket): boolean => ticket.externalSource === true && ticket.labels.includes(CAPTURE_LABEL);
 
-  /** Creates the one ticket a capture can cause. */
   async function file(id: number, capture: Capture, project: ProjectConfig): Promise<void> {
     if (deps.isProtected(project)) return say("Captures can't go into a protected project.", undefined, capture.topic);
     const ticket = await deps.workbench.createTicket({
@@ -189,10 +154,8 @@ export function createCaptureHandler(deps: CaptureDeps): CaptureHandler {
       source: { external: true, source: 'bullpen-capture' },
       idempotencyKey: capture.key ?? `capture-${randomUUID()}`,
     });
-    // A retried tap may find the ticket already blocked: Tess asks "Add it to the queue, or start it now?" about it.
     const parked = ticket.status === 'needs_spec' || ticket.status === 'blocked';
     if (!parked || !isOurs(ticket) || ticket.projectId !== project.workbenchProject) throw new Error(`Workbench returned ${ticket.id}, which is not a parked capture`);
-    // Only the topic is kept (BULLPEN-122: the Undo reply goes where the capture was filed).
     deps.db.prepare("UPDATE captures SET state = 'filed', ticket = ?, payload = ? WHERE id = ?").run(ticket.id, JSON.stringify(capture.topic === undefined ? {} : { topic: capture.topic }), id);
     appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: 'capture', project: project.name, ticket: ticket.id, payload: { kind: capture.kind } });
     const missing = capture.photoFileId === undefined ? '' : await attachPicture(capture.photoFileId, project.workbenchProject, ticket.id);
@@ -200,7 +163,6 @@ export function createCaptureHandler(deps: CaptureDeps): CaptureHandler {
     await say(`Filed ${ticket.id} in ${project.name} from your ${capture.kind}.${what}${missing}`, [undoButton(id)], capture.topic);
   }
 
-  /** Returns what to add to the reply: nothing when the picture is attached. */
   async function attachPicture(fileId: string, projectId: string, ticketId: string): Promise<string> {
     try {
       const bytes = await deps.download(fileId, MAX_IMAGE_BYTES);
@@ -229,7 +191,6 @@ export function createCaptureHandler(deps: CaptureDeps): CaptureHandler {
   const projectButtons = (id: number, offered: readonly string[]): NoticeButton[] => offered.map((name, index) => ({ label: name, data: `cap:to:${id}:${index}` }));
   const undoButton = (id: number): NoticeButton => ({ label: 'Undo', data: `cap:undo:${id}` });
 
-  /** Telegram removes the buttons on a tap, so a tap that failed gets them again. */
   async function offerAgain(data: string): Promise<void> {
     const id = Number(BUTTON.exec(data)?.[2]);
     const row = deps.db.prepare('SELECT payload, state FROM captures WHERE id = ?').get(id);
@@ -265,7 +226,6 @@ export function createCaptureHandler(deps: CaptureDeps): CaptureHandler {
     await file(id, capture, project);
   }
 
-  /** A capture never falls through to Leon, so a failure is answered here. */
   async function guarded(work: () => Promise<void>, topic?: string): Promise<void> {
     try {
       await work();
@@ -275,10 +235,8 @@ export function createCaptureHandler(deps: CaptureDeps): CaptureHandler {
     }
   }
 
-  /** BULLPEN-122: a message in a project's topic; the project is the topic's, never guessed from the words. */
   async function takeInTopic(message: OwnerMessage, project: ProjectConfig, routed: RoutedChange | undefined): Promise<void> {
     const classified = classify(message, [project]);
-    // Someone else's words (forwarded) are never Kevin's own: classify fences them as outside content.
     const raw: Capture = classified ?? (message.forwarded === true
       ? { kind: 'forwarded message', messageId: message.messageId, own: '', outside: message.text }
       : { kind: 'note', messageId: message.messageId, own: message.text.trim(), outside: '' });

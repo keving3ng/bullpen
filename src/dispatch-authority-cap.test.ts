@@ -11,10 +11,6 @@ const NOW = new Date();
 const TICKET = 'BULLPEN-43';
 const redactor = new Redactor();
 
-/**
- * One autonomous dispatch as the supervisor logs it (with the version it read and whether that was a reset), its runs
- * row, and when it ended its outcome; `ownAfter` is the version Bullpen's own writes during the run left the ticket at.
- */
 function autoRun(db: DatabaseSync, runId: string, options: { outcome?: string; dispatchedAt?: number; reset?: boolean; ownAfter?: number } = {}): void {
   db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at) VALUES (?, 'bullpen', ?, 0, 'running', ?)")
     .run(runId, TICKET, NOW.toISOString());
@@ -31,7 +27,6 @@ test('runs that ended claim_failed or setup_failed never count toward the cap', 
   for (let i = 0; i < 6; i += 1) autoRun(db, `setup-${i}`, { outcome: 'setup_failed' });
   for (let i = 0; i < 6; i += 1) autoRun(db, `ship-${i}`, { outcome: 'stopped_for_release' });
   assert.equal(isAutoDispatchCapped(db, TICKET, NOW, undefined), false, 'BULLPEN-430: nor does a run /ship now stopped');
-  // Started runs still count, alongside the failures.
   for (let i = 1; i < AUTO_DISPATCH_CAP; i += 1) autoRun(db, `blocked-${i}`, { outcome: 'blocked' });
   assert.equal(isAutoDispatchCapped(db, TICKET, NOW, undefined), false);
   autoRun(db, 'blocked-last', { outcome: 'blocked' });
@@ -48,7 +43,6 @@ test('BULLPEN-316: runs that refuse after the claim still count toward the cap, 
 
 test('Bullpen\'s own writes during failed runs never reset the count', () => {
   const db = openDatabase(':memory:');
-  // Started runs and setup failures interleaved; each run's claim and closing write bump the version (Bullpen's own).
   autoRun(db, 'r1', { outcome: 'blocked', dispatchedAt: 1, ownAfter: 3 });
   autoRun(db, 'f1', { outcome: 'setup_failed', dispatchedAt: 4, ownAfter: 6 });
   autoRun(db, 'r2', { outcome: 'requeued', dispatchedAt: 6, ownAfter: 8 });
@@ -73,7 +67,6 @@ test('a version bump past Bullpen\'s own last write resets the count', () => {
   assert.equal(isAutoDispatchCapped(db, TICKET, NOW, 9), true, 'unchanged since Bullpen\'s last write: capped');
   assert.equal(isAutoDispatchCapped(db, TICKET, NOW, undefined), true, 'version unknown: nothing resets');
   assert.equal(isAutoDispatchCapped(db, TICKET, NOW, 10), false, 'bumped by someone else: fresh attempts');
-  // Leon commenting or editing is Bullpen's own write: it moves the version Bullpen left, so it lifts nothing.
   noteOwnVersion(db, TICKET, 10, NOW);
   assert.equal(isAutoDispatchCapped(db, TICKET, NOW, 10), true);
 });
@@ -82,7 +75,6 @@ test('a dispatch marked reset counts from itself on', () => {
   const db = openDatabase(':memory:');
   autoRun(db, 'r1', { outcome: 'requeued', dispatchedAt: 1, ownAfter: 3 });
   autoRun(db, 'r2', { outcome: 'blocked', dispatchedAt: 3, ownAfter: 6 });
-  // Someone else changed the ticket (6 -> 7) before it was dispatched again.
   autoRun(db, 'r3', { outcome: 'requeued', dispatchedAt: 7, reset: true, ownAfter: 9 });
   assert.equal(isAutoDispatchCapped(db, TICKET, NOW, 9), false);
   autoRun(db, 'r4', { outcome: 'requeued', dispatchedAt: 9, ownAfter: 11 });

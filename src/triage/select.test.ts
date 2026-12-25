@@ -44,16 +44,13 @@ test('a ticket Tess could not decide is looked at again only once its text has c
   const since = TRIAGE_EVERY_TICKET_SINCE;
   const tessBlocker = { cause: 'verification', reason: 'x', resolutionOwner: 'agent', resolutionAction: UNDECIDED_ACTION };
   const kevinBlocker = { cause: 'user_input', reason: 'x', resolutionOwner: 'user', resolutionAction: 'Answer' };
-  // pour-1: text unchanged, the weekly sweep only moved its version. pour-2: its text was edited.
   const unchanged = task('pour-1', 0, { status: 'blocked', labels: [UNDECIDED_LABEL], version: 4, createdAt: since + 60, listedBlocker: tessBlocker, description: 'Export rows.' });
   const edited = task('pour-2', 0, { status: 'blocked', labels: [UNDECIDED_LABEL], version: 9, createdAt: since + 60, listedBlocker: tessBlocker, description: 'Export rows as CSV.' });
   const undecided = new Map([['POUR-1', ticketTextFingerprint(unchanged)], ['POUR-2', ticketTextFingerprint(task('pour-2', 0, { description: 'Export rows.' }))]]);
   const open = [
     { ...unchanged, version: 9 },
     edited,
-    // A stale label on a ticket now waiting on Kevin: Tess must not re-triage it and clear Kevin's blocker.
     task('pour-4', 0, { status: 'blocked', labels: [UNDECIDED_LABEL], version: 9, createdAt: since + 60, listedBlocker: kevinBlocker }),
-    // A Ready ticket with a stale label is not re-triaged by the label rule.
     task('pour-3', 0, { status: 'ready', labels: [UNDECIDED_LABEL], version: 9, createdAt: since + 60 }),
   ];
   const ids = triageCandidates([{ projectId: 'pour', open }], new Set(['POUR-3']), since, undecided).map((candidate) => candidate.ticket.id);

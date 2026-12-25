@@ -8,12 +8,6 @@ import { Redactor } from '../store/redact.js';
 import { listRecentRuns } from '../store/runs.js';
 import { briefDetail, digestDetail } from './brief.js';
 
-/**
- * BULLPEN-51: a self-deploy that parked for Kevin's approval and then succeeded is done. Its park text must
- * not reach recent_runs, Leon's status preface or the brief (Leon told Kevin twice that BULLPEN-48 and 49
- * still waited for approval after both had deployed).
- */
-
 const PARK_REASON = "self-deploy waiting for Kevin's approval (keg-stamper)";
 const TZ = 'America/Toronto';
 const SINCE = new Date('2026-12-04T13:00:00Z');

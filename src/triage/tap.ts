@@ -12,28 +12,11 @@ import type { BlockedQuestion } from './events.js';
 import { ADD_TO_QUEUE_OPTION, NOT_NOW_OPTION, START_NOW_OPTION } from '../outside-answers.js';
 import { CANCEL_IT_OPTION, WORK_IT_OPTION } from './provenance.js';
 
-/**
- * Kevin's tap on a Tess question (a code-built `triage:<eventId>:<index>` button; Telegram's owner gate has
- * already checked it is Kevin). Handled in code, never by Leon, and resolved against the stored `triage`
- * event. These are Kevin-authority writes, made with the triage Workbench client:
- * - the provenance question (BULLPEN-198): "Add to the queue" moves the ticket to Ready, approved for the heartbeat's
- *   normal cycle; "Start now" does the same, then starts it at once in code (createTriageTapHandler's startNow);
- *   "Not now" writes only the comment and leaves the ticket blocked with its buttons live; "Cancel it" cancels it. A tap on an old
- *   "Work it" button counts as "Add to the queue";
- * - any other question: the ticket goes back to needs_spec, so Tess re-triages it with Kevin's recorded answer.
- * Each applied answer is one PATCH, then a comment with Kevin's choice.
- * Kevin's answer is bound to the ticket version triage blocked and to Tess's question still being the ticket's
- * blocker (cause user_input, reason the stored question). Otherwise the tap is refused: only a comment is
- * written, the ticket keeps its status and blocker.
- * A tap on an unknown, already answered or superseded question is ignored (undefined).
- */
-
 const KEVIN_ACTOR = 'kevin';
 const TAP_ACTOR = 'triage';
 const BLOCKED_STATUS = 'blocked';
 const USER_INPUT_CAUSE = 'user_input';
 const VIA_TAP = '(via Telegram, on Kevin\'s tap)';
-/** BULLPEN-421: Kevin typed a plain yes to the one start question open (typed-start.ts); it is applied as his "Start now" tap. */
 const VIA_TYPED_YES = '(via Telegram, Kevin typed yes)';
 
 export type TapWorkbench = Pick<WorkbenchClient, 'getTicketState' | 'updateTicket' | 'comment'>;
@@ -42,10 +25,6 @@ export interface TriageTapDeps {
   db: DatabaseSync;
   redactor: Redactor;
   workbench: TapWorkbench;
-  /**
-   * BULLPEN-198: starts a ticket Kevin approved with "Start now", in code (start-now.ts), and returns his reply line.
-   * Called by createTriageTapHandler after the tap's reply. Absent: the ticket waits for the heartbeat like "Add to the queue".
-   */
   startNow?: (ticket: { id: string; projectId: string }) => Promise<string>;
 }
 
@@ -60,7 +39,6 @@ interface Answer {
 }
 
 function isAnswered(db: DatabaseSync, eventId: number): boolean {
-  // BULLPEN-198: "Not now" leaves the question open, so Kevin can still tap another answer later.
   const row = db.prepare("SELECT 1 AS hit FROM events WHERE kind = 'triage_answer' AND json_extract(payload, '$.triageEventId') = ? AND json_extract(payload, '$.result') != 'not_now'").get(eventId);
   return row !== undefined;
 }
@@ -70,13 +48,11 @@ export function saidNotNow(db: DatabaseSync, eventId: number): boolean {
   return row !== undefined;
 }
 
-/** A later triage of the same ticket supersedes this question. */
 function isSuperseded(db: DatabaseSync, eventId: number, ticket: string): boolean {
   const row = db.prepare("SELECT MAX(id) AS id FROM events WHERE kind = 'triage' AND ticket = ?").get(ticket);
   return Number(row?.['id'] ?? 0) !== eventId;
 }
 
-/** BULLPEN-421: a Tess question Kevin can still answer: not answered (a "Not now" keeps it open) and not superseded. */
 export function isOpenTriageQuestion(db: DatabaseSync, question: Pick<BlockedQuestion, 'eventId' | 'ticket'>): boolean {
   return !isWithdrawnButton(db, `triage:${question.eventId}:0`) && !isAnswered(db, question.eventId) && !isSuperseded(db, question.eventId, question.ticket);
 }
@@ -86,7 +62,6 @@ function answerOf(db: DatabaseSync, tap: TriageTap, via: string): Answer | undef
   const option = question?.options[tap.optionIndex];
   if (question === undefined || option === undefined) return undefined;
   if (!isOpenTriageQuestion(db, question)) return undefined;
-  // Reviewer: a repeated "Not now" writes nothing more.
   if (option === NOT_NOW_OPTION && saidNotNow(db, tap.eventId)) return undefined;
   return { question, option, optionIndex: tap.optionIndex, eventId: tap.eventId, via };
 }
@@ -95,16 +70,11 @@ function choiceComment(answer: Answer): string {
   return `Kevin chose: ${answer.option} ${answer.via}. Question: ${answer.question.question}`;
 }
 
-/** What an applied tap did, and the ticket as its PATCH left it (undefined when nothing was written). */
 interface TapOutcome {
   result: TapResult;
   updated: WorkbenchTicket | undefined;
 }
 
-/**
- * Each applied answer is one PATCH under `boundVersion` (the version triage blocked, checked equal to the
- * current one), then the comment.
- */
 async function patchThenComment(deps: TriageTapDeps, state: TicketState, answer: Answer, write: AnswerWrite): Promise<TapOutcome> {
   const updated = write.patch === undefined ? undefined : await deps.workbench.updateTicket(state.ticket.id, write.boundVersion, write.patch);
   await deps.workbench.comment(state.ticket.id, choiceComment(answer));
@@ -113,7 +83,6 @@ async function patchThenComment(deps: TriageTapDeps, state: TicketState, answer:
 
 interface AnswerWrite {
   boundVersion: number;
-  /** Undefined: nothing but the comment is written. */
   patch: Record<string, unknown> | undefined;
   result: TapResult;
 }
@@ -129,11 +98,9 @@ function answerWrite(answer: Answer, boundVersion: number): AnswerWrite {
     const cancellation = { resolution: 'cancelled', reason: `Kevin chose: ${CANCEL_IT_OPTION} ${answer.via}` };
     return { boundVersion, patch: { status: 'cancelled', cancellation }, result: 'cancelled' };
   }
-  // Back to needs_spec: Tess re-triages it with Kevin's recorded answer in front of her.
   return { boundVersion, patch: { status: 'needs_spec', blocker: null }, result: 'needs_spec' };
 }
 
-/** The ticket changed, or is blocked for another reason: nothing is written to it but a comment. */
 async function refuseStale(deps: TriageTapDeps, state: TicketState, answer: Answer): Promise<TapOutcome> {
   const asked = answer.question.version === undefined ? 'unknown' : String(answer.question.version);
   const body = `Triage (Tess): Kevin's tap "${answer.option}" was not applied: the ticket changed after triage asked `
@@ -142,7 +109,6 @@ async function refuseStale(deps: TriageTapDeps, state: TicketState, answer: Answ
   return { result: 'refused', updated: undefined };
 }
 
-/** Still at the version triage blocked, and still blocked on exactly Tess's question. */
 function isStillTessQuestion(state: TicketState, answer: Answer): boolean {
   if (answer.question.version === undefined || answer.question.version !== state.ticket.version) return false;
   return state.blocker?.cause === USER_INPUT_CAUSE && state.blocker.reason === answer.question.question;
@@ -162,7 +128,6 @@ const RESULT_TEXT: Record<TapResult, string> = {
   refused: 'Not applied: the ticket changed after Tess asked. It was left as it is.',
 };
 
-/** The fingerprint binds an "Add to the queue" or "Start now" approval to the ticket's text (approval.ts). */
 function recordAnswer(deps: TriageTapDeps, ticketId: string, answer: Answer, outcome: TapOutcome): void {
   appendEvent(deps.db, deps.redactor, {
     actor: KEVIN_ACTOR,
@@ -176,7 +141,6 @@ function recordAnswer(deps: TriageTapDeps, ticketId: string, answer: Answer, out
   });
 }
 
-/** Kevin's reply, and the ticket to start now (only an applied "Start now" on the provenance question). */
 interface TapReply {
   text: string;
   startNow?: { id: string; projectId: string };
@@ -194,7 +158,6 @@ async function applyToBlockedTicket(deps: TriageTapDeps, answer: Answer): Promis
 }
 
 async function answerTap(deps: TriageTapDeps, tap: TriageTap, via: string = VIA_TAP): Promise<TapReply | undefined> {
-  // A button on a question the queue clear withdrew does nothing.
   if (isWithdrawnButton(deps.db, `triage:${tap.eventId}:${tap.optionIndex}`)) return undefined;
   const answer = answerOf(deps.db, tap, via);
   if (answer === undefined) return undefined;
@@ -206,12 +169,10 @@ async function answerTap(deps: TriageTapDeps, tap: TriageTap, via: string = VIA_
   }
 }
 
-/** The reply for Kevin, or undefined when the tap names no open question (ignored). */
 export async function handleTriageTap(deps: TriageTapDeps, tap: TriageTap): Promise<string | undefined> {
   return (await answerTap(deps, tap))?.text;
 }
 
-/** Reviewer: a start that throws still gets Kevin a reply; the ticket is already queued. */
 async function startOrSay(startNow: NonNullable<TriageTapDeps['startNow']>, ticket: { id: string; projectId: string }): Promise<string> {
   try {
     return await startNow(ticket);
@@ -225,10 +186,6 @@ export interface TriageTapHandlerDeps extends TriageTapDeps {
   notifier: Pick<Notifier, 'notify'>;
 }
 
-/**
- * Handles one tap end to end: Kevin gets the reply as a command reply; an ignored tap is logged. Never throws.
- * BULLPEN-421: `typedYes` marks Kevin's typed yes applied as this tap; only the comment's wording differs.
- */
 export function createTriageTapHandler(deps: TriageTapHandlerDeps): (tap: TriageTap, typedYes?: boolean) => Promise<void> {
   return async (tap, typedYes) => {
     try {

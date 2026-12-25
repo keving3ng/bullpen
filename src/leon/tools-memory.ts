@@ -13,7 +13,6 @@ import { fenceUntrusted } from '../untrusted.js';
 import { defineTool, resolveProject } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
 
-/** leon: Leon's own notes (root-only); project: one project's coordinator notes; shared: notes all coordinators share. */
 export const MEMORY_AREAS = ['leon', 'project', 'shared'] as const;
 export type MemoryArea = (typeof MEMORY_AREAS)[number];
 
@@ -23,7 +22,6 @@ const NAME_FIELD = z.string().regex(MEMORY_NAME_PATTERN).describe('Flat file nam
 
 export const MEMORY_LIST_SHAPE = { area: AREA_FIELD, project: PROJECT_FIELD };
 export const MEMORY_READ_SHAPE = { area: AREA_FIELD, project: PROJECT_FIELD, name: NAME_FIELD };
-/** Writes go to Leon's own area only: `area` accepts nothing but 'leon', so asking for another area fails validation. */
 export const MEMORY_WRITE_SHAPE = {
   area: z.literal('leon').optional().describe('Only leon: you cannot write coordinator memory'),
   name: NAME_FIELD,
@@ -40,26 +38,18 @@ export interface ListedFile {
   modified: string;
 }
 
-/**
- * Read-only access to every memory area, shared by Leon's memory tools and the self-audit. Returns raw
- * text: each caller fences it exactly once.
- */
 export interface MemoryReader {
-  /** The valid memory files of an area, sorted by name. */
   list(area: MemoryArea, project: string | undefined): Promise<ListedFile[]>;
-  /** One listed memory file (at most READ_LIMIT_BYTES). Throws when the area does not list it. */
   read(area: MemoryArea, project: string | undefined, name: string): Promise<string>;
 }
 
 type MemoryReaderDeps = Pick<LeonToolDeps, 'memory' | 'projects'>;
 
-/** An area's directory and the user its files are read as (coord, or the guarded user for a guarded project). */
 interface AreaLocation {
   dir: string;
   exec: CoordExec;
 }
 
-/** The area's directory. Throws on a project that is missing, unknown or given for another area. */
 function areaDirFor(deps: MemoryReaderDeps, area: MemoryArea, project: string | undefined): AreaLocation {
   const dataDir = deps.memory.dataDir;
   const coord = deps.memory.exec;
@@ -70,23 +60,19 @@ function areaDirFor(deps: MemoryReaderDeps, area: MemoryArea, project: string | 
   const resolved = resolveProject(deps.projects, project);
   const sandbox = sandboxOf(resolved);
   const exec = { coord, guarded: deps.memory.guardedExec, prototype: deps.memory.prototypeExec }[sandbox];
-  // BULLPEN-62: a dedicated area is readable only as its own user.
   if (exec === undefined) throw new Error(`project ${resolved.name} is ${sandbox} and the ${sandbox} user is not configured, so its notes cannot be read`);
   return { dir: projectAreaOf(dataDir, resolved.name, sandbox), exec };
 }
 
-/** Leon's area is root-owned: listed by root with lstat (symlinks reported, never followed). */
 function leonEntries(memory: MemoryAccess): DirEntry[] {
   return memory.fs.listDir(leonAreaFor(memory.dataDir));
 }
 
-/** Coord areas are listed as coord, so root never reads inside a coord tree. */
 async function areaEntries(memory: MemoryAccess, area: MemoryArea, location: AreaLocation): Promise<Array<DirEntry | AreaEntry>> {
   if (area === 'leon') return leonEntries(memory);
   return listArea(location.exec, location.dir);
 }
 
-/** Only valid memory files are shown: names that failed the pattern or symlinks never reach Leon or a path. */
 function listedFiles(entries: ReadonlyArray<DirEntry | AreaEntry>): ListedFile[] {
   return entries
     .filter(isKeepableEntry)
@@ -99,7 +85,6 @@ async function listAreaFiles(deps: MemoryReaderDeps, area: MemoryArea, project: 
   return listedFiles(await areaEntries(deps.memory, area, location));
 }
 
-/** Reads one file: Leon's area through an O_NOFOLLOW read, a coord area as coord after a listing shows a regular file. */
 async function readAreaFile(deps: MemoryReaderDeps, area: MemoryArea, project: string | undefined, name: string): Promise<string> {
   const location = areaDirFor(deps, area, project);
   const files = listedFiles(await areaEntries(deps.memory, area, location));
@@ -126,7 +111,6 @@ async function readMemoryFile(deps: LeonToolDeps, input: ReadInput): Promise<str
   return fenceUntrusted('memory', content);
 }
 
-/** Why the write would break Leon's area quota, or undefined. An overwrite does not count the replaced file. */
 function quotaProblem(deps: LeonToolDeps, name: string, bytes: number): string | undefined {
   const others = listedFiles(leonEntries(deps.memory)).filter((file) => file.name !== name);
   if (others.length + 1 > MAX_FILES) return `the leon area already holds ${others.length} files (at most ${MAX_FILES}); overwrite or reuse a file`;
@@ -135,7 +119,6 @@ function quotaProblem(deps: LeonToolDeps, name: string, bytes: number): string |
   return undefined;
 }
 
-/** Redacts secrets before anything touches the disk, then writes through FsOps (O_NOFOLLOW) into Leon's own area. */
 function writeMemory(deps: LeonToolDeps, input: WriteInput): string {
   const content = deps.redactor.redact(input.content);
   const bytes = Buffer.byteLength(content, 'utf8');
@@ -150,7 +133,6 @@ function writeMemory(deps: LeonToolDeps, input: WriteInput): string {
   return `saved ${input.name} in the leon area (${bytes} bytes${redactedNote})`;
 }
 
-/** memory_list, memory_read (any area, output fenced as memory) and memory_write (Leon's own area only). */
 export function buildMemoryTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const list = defineTool(
     deps,

@@ -33,7 +33,7 @@ test('BULLPEN-142, BULLPEN-145: the self-deploy objected and runtime-settings fl
   assert.equal(env['BULLPEN_RUNTIME_SETTINGS'], 'on');
 });
 
-test('buildRunEnv contains exactly the allowlisted keys', () => {
+test('buildRunEnv contains exactly the allowlisted keys (BULLPEN-62)', () => {
   const env = buildRunEnv(BASE);
   assert.deepEqual(Object.keys(env).sort(), [
     'BULLPEN_MEMORY_PROJECT', 'BULLPEN_MEMORY_SHARED', 'BULLPEN_RESULT_FILE', 'BULLPEN_SELF_DEPLOY_FILE', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CONFIG_DIR', 'GITHUB_TOKEN', 'GIT_AUTHOR_EMAIL', 'GIT_AUTHOR_NAME',
@@ -44,7 +44,6 @@ test('buildRunEnv contains exactly the allowlisted keys', () => {
   for (const key of ['BULLPEN_TZ', 'BULLPEN_HEARTBEAT_MINUTES', 'BULLPEN_ROTATION_WRITES']) {
     assert.equal(key in env, false, `${key} must not reach the coordinator env`);
   }
-  // BULLPEN-62: hardened like Bullpen's own git: planted helpers reset first, then only the GitHub helper.
   assert.equal(env['GIT_CONFIG_COUNT'], '5');
   assert.equal(env['GIT_CONFIG_KEY_0'], 'credential.helper');
   assert.equal(env['GIT_CONFIG_VALUE_0'], '');
@@ -95,7 +94,7 @@ test('buildRunEnv carries no BAO_*, TELEGRAM_*, WORKBENCH_* (except WORKBENCH_TA
   }
 });
 
-test('env holds exactly one claude credential', () => {
+test('env holds exactly one claude credential (BULLPEN-159)', () => {
   const credentialKeys = ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN'];
   const oauth = buildRunEnv(BASE);
   assert.deepEqual(Object.keys(oauth).filter((key) => credentialKeys.includes(key)), ['CLAUDE_CODE_OAUTH_TOKEN']);
@@ -110,7 +109,6 @@ test('env holds exactly one claude credential', () => {
     'GIT_CONFIG_KEY_3', 'GIT_CONFIG_KEY_4', 'GIT_CONFIG_VALUE_0', 'GIT_CONFIG_VALUE_1', 'GIT_CONFIG_VALUE_2', 'GIT_CONFIG_VALUE_3',
     'GIT_CONFIG_VALUE_4', 'HOME', 'KEG_AGENT', 'KEG_TOKEN_FILE', 'KEG_URL', 'PATH', 'WORKBENCH_TASK_ID',
   ]);
-  // BULLPEN-159: OpenRouter's token with its endpoint and ANTHROPIC_API_KEY present but empty; never an OAuth token.
   const openrouter = buildRunEnv({ ...BASE, claudeAuth: { kind: 'openrouter', token: 'openrouter-key-value' } });
   const claudeKeys = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'CLAUDE_CODE_OAUTH_TOKEN'];
   assert.deepEqual(Object.fromEntries(Object.entries(openrouter).filter(([key]) => claudeKeys.includes(key))), {

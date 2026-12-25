@@ -2,7 +2,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deniedMatches, deniedPatternProblem, deniedPatternRegExp, isDeniedPath } from './denied-paths.js';
 
-/** jonas-config's list from the approved INFRA-82 proposal. */
 const JONAS_CONFIG = [
   'services/vaultctl/**',
   'scripts/vaultctl-*',

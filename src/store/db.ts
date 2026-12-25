@@ -2,11 +2,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { realFsOps } from '../fs-ops.js';
 
 const MEMORY_DB = ':memory:';
-/** Bullpen's database file inside the data dir. */
 export const DB_FILE_NAME = 'bullpen.db';
-/** Root-only: coordinators (uid coord) must not read or write Bullpen's database. */
 const DB_FILE_MODE = 0o600;
-/** BULLPEN-184: how long a statement waits for another connection's lock. It blocks the event loop, so it stays short. */
 const LOCK_WAIT_MS = 5000;
 const DB_SIDE_FILE_SUFFIXES = ['', '-wal', '-shm'];
 
@@ -531,10 +528,6 @@ CREATE TABLE IF NOT EXISTS housekeeping_plans (
 );
 `;
 
-/**
- * BULLPEN-219: a count or cost NULL is one Bullpen did not measure (never a stand-in 0), as Workbench's BENCH-237
- * receiver takes it; run_id and attempt link a coordinator row to its run; model_usage is the per-model detail.
- */
 function usageRowsTable(name: string): string {
   return `CREATE TABLE IF NOT EXISTS ${name} (
   key TEXT PRIMARY KEY,
@@ -558,11 +551,6 @@ function usageRowsTable(name: string): string {
 CREATE INDEX IF NOT EXISTS usage_rows_pending ON ${name}(posted_at, recorded_at);`;
 }
 
-/**
- * BULLPEN-219: a volume from before the counts could be unknown has them NOT NULL: rebuild the table nullable.
- * A pending row that measured nothing (no model, every count and the cost 0) was an unknown stored as zeros: it goes
- * out as unknown. A posted one stays as Workbench holds it.
- */
 function relaxUsageRows(db: DatabaseSync): void {
   const inputColumn = db.prepare('PRAGMA table_info(usage_rows)').all().find((row) => row['name'] === 'input_tokens');
   if (inputColumn === undefined || Number(inputColumn['notnull']) === 0) return;
@@ -584,7 +572,6 @@ function relaxUsageRows(db: DatabaseSync): void {
   }
 }
 
-/** A failed migration rethrows its own error; a rollback that also fails is reported with both, not in place of it. */
 function rollbackAndRethrow(db: DatabaseSync, cause: unknown): never {
   try {
     db.exec('ROLLBACK');
@@ -609,93 +596,54 @@ function allowStartsPausedOverride(db: DatabaseSync): void {
   }
 }
 
-/** Columns added after the first release: ALTER TABLE ... ADD COLUMN when missing (old volumes). */
 const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
-  // BULLPEN-179: buttons botkit shows under a prototype bot message (JSON [{label, reply}]); NULL for none.
   { table: 'prototype_messages', column: 'buttons', definition: 'TEXT' },
-  // BULLPEN-61: 1 once GitHub confirmed the watched PR's branch, base and auto-merge (until then each check requires them).
   { table: 'pr_watches', column: 'verified', definition: 'INTEGER NOT NULL DEFAULT 0' },
-  // Audit trail of a direct directive: the Telegram message (id, redacted text) of the turn that created it.
   { table: 'directives', column: 'source_message_id', definition: 'INTEGER' },
   { table: 'directives', column: 'source_text', definition: 'TEXT' },
-  // Plan B scheduler: what a job does, which standing directive gates it, and when/how it last fired.
   { table: 'jobs', column: 'kind', definition: "TEXT NOT NULL DEFAULT 'prompt'" },
   { table: 'jobs', column: 'directive_id', definition: 'INTEGER' },
   { table: 'jobs', column: 'last_fire_at', definition: 'TEXT' },
   { table: 'jobs', column: 'last_status', definition: 'TEXT' },
-  // Plan B pacer: the run's five-hour utilization delta (last minus first reading; NULL when unknown or negative).
   { table: 'runs', column: 'usage_delta', definition: 'REAL' },
-  // BULLPEN-152: why a run ended without finishing the ticket (a requeue's reason); NULL otherwise.
   { table: 'runs', column: 'reason', definition: 'TEXT' },
-  // BULLPEN-219: a usage row Workbench read and will never take (a volume may hold the table from before the column).
   { table: 'usage_rows', column: 'refused_at', definition: 'TEXT' },
-  // Plan B overflow: set only by Kevin's `/urgent <id>`; an urgent directive may use the overflow API key.
   { table: 'directives', column: 'urgent', definition: 'INTEGER NOT NULL DEFAULT 0' },
-  // INFRA-57: the id (never the token) of the Keg credential minted for the run; NULL once revoked or when none was minted.
   { table: 'runs', column: 'keg_credential_id', definition: 'TEXT' },
-  // B3: a bullpen run's Keg self-deploy id, and when Bullpen started waiting on Keg's outcome.
   { table: 'runs', column: 'self_deploy_id', definition: 'TEXT' },
   { table: 'runs', column: 'self_deploy_since', definition: 'TEXT' },
   { table: 'runs', column: 'self_deploy_commit', definition: 'TEXT' },
-  // When Keg first stopped answering about the awaited self-deploy (cleared when it answers again).
   { table: 'runs', column: 'self_deploy_unreachable_since', definition: 'TEXT' },
-  // When the ticket was blocked for Kevin's keg-stamper approval while the self-deploy waited.
   { table: 'runs', column: 'self_deploy_parked_at', definition: 'TEXT' },
-  // BULLPEN-56: the recorded diff stat (JSON {files, insertions, deletions}) for Kevin's approval notice.
   { table: 'runs', column: 'self_deploy_diff', definition: 'TEXT' },
-  // BULLPEN-71: the run's model (model.ts), the model of its one retry (NULL when none), and the summed cost its
-  // attempts reported (total_cost_usd; NULL when none reported one).
   { table: 'runs', column: 'model', definition: 'TEXT' },
   { table: 'runs', column: 'retry_model', definition: 'TEXT' },
   { table: 'runs', column: 'cost_usd', definition: 'REAL' },
-  // BULLPEN-96: 1 while every started attempt has reported its cost, 0 once one has not (or is still running). NULL on
-  // rows from before this column, which cannot be told apart: the history reads their cost as unknown.
   { table: 'runs', column: 'cost_complete', definition: 'INTEGER' },
-  // BULLPEN-55: a notice whose send failed with a retryable error: JSON send state (buttons, layout, delivered bubbles)
-  // until it is delivered (then NULL, sent = 1) or fails for good (then NULL, sent = 0).
   { table: 'notices', column: 'pending_send', definition: 'TEXT' },
-  // BULLPEN-100: the Telegram message_id of a one-bubble notice (NULL otherwise), so a stale message can be edited in place,
-  // and why Bullpen stopped tracking it: 'answered' (Kevin tapped it), 'edited', or 'edit_failed'. NULL while tracked.
   { table: 'notices', column: 'message_id', definition: 'INTEGER' },
   { table: 'notices', column: 'settled', definition: 'TEXT' },
-  // BULLPEN-125: the ticket's plain title as the web page shows it for a running ticket.
   { table: 'runs', column: 'plain_title', definition: 'TEXT' },
-  // BULLPEN-146: Kevin's time-boxed five-hour usage target (a fraction) and when it ends (Unix seconds); NULL when none.
   { table: 'pacer_state', column: 'five_hour_target', definition: 'REAL' },
   { table: 'pacer_state', column: 'five_hour_target_until', definition: 'INTEGER' },
-  // BULLPEN-122: the project whose group topic a notice went to (NULL: Kevin's private chat). Its message_id is the group's.
   { table: 'notices', column: 'topic', definition: 'TEXT' },
-  // BULLPEN-129: the candidate's advisor tokens and cost, and each side's list-price turn cost (0 on older rows).
   { table: 'shadow_turns', column: 'advisor_tokens', definition: 'INTEGER NOT NULL DEFAULT 0' },
   { table: 'shadow_turns', column: 'advisor_cost_usd', definition: 'REAL NOT NULL DEFAULT 0' },
   { table: 'shadow_turns', column: 'live_cost_usd', definition: 'REAL NOT NULL DEFAULT 0' },
   { table: 'shadow_turns', column: 'shadow_cost_usd', definition: 'REAL NOT NULL DEFAULT 0' },
-  // BULLPEN-129: the live turn's own cost, NULL when unknown. live_cost_usd held the whole session's sum and is no longer used.
   { table: 'shadow_turns', column: 'live_turn_cost_usd', definition: 'REAL' },
-  // BULLPEN-208: the release's plain notes (JSON {changes, together}) as sent to Keg, for the approval and live notices.
   { table: 'self_releases', column: 'notes', definition: 'TEXT' },
   { table: 'self_releases', column: 'reviewed_files', definition: 'TEXT' },
-  // BULLPEN-201: the main commits a release ships (JSON list), recorded in Workbench once it is live.
   { table: 'self_releases', column: 'shipped_commits', definition: 'TEXT' },
-  // BULLPEN-452: the release reviewer's verdict and reason (JSON {clean, reason}), for the approval notice.
   { table: 'self_releases', column: 'review', definition: 'TEXT' },
-  // BULLPEN-236: the blocking findings of a release the reviewer refused (JSON list of severity, ticket, text).
   { table: 'self_releases', column: 'findings', definition: 'TEXT' },
-  // BULLPEN-201 (decision 6): a held-out release candidate's branch and the main commits it carries (JSON list).
   { table: 'self_releases', column: 'candidate_branch', definition: 'TEXT' },
   { table: 'self_releases', column: 'candidate_picked', definition: 'TEXT' },
-  // BULLPEN-201: the tickets held out of a main head's release, so a retry of that head rebuilds the candidate instead.
   { table: 'self_releases', column: 'held_tickets', definition: 'TEXT' },
-  // BULLPEN-201: the held tickets the reviewer blamed (the rest of held_tickets are their dependents); NULL on older rows.
   { table: 'self_releases', column: 'held_blamed', definition: 'TEXT' },
-  // BULLPEN-201: the main head a candidate was built from; a candidate refused for good makes that head final.
   { table: 'self_releases', column: 'candidate_of', definition: 'TEXT' },
-  // BULLPEN-83: the full brief hash of Keg's active prototype record, and the one each first-version ticket was filed
-  // from. A ticket counts as approved only while the two match (src/prototypes/approval.ts); NULL on older rows.
   { table: 'prototypes', column: 'brief_hash', definition: 'TEXT' },
   { table: 'prototype_tickets', column: 'brief_hash', definition: 'TEXT' },
-  // BULLPEN-84: who started the run: 'auto' (Bullpen by itself) or 'tap' (Kevin). Only 'auto' runs spend a prototype's
-  // run budget; NULL on older rows, which count as automatic.
   { table: 'runs', column: 'started_by', definition: 'TEXT' },
   { table: 'decision_queue', column: 'standalone', definition: 'INTEGER NOT NULL DEFAULT 0' },
 ];
@@ -711,10 +659,6 @@ function addMissingColumns(db: DatabaseSync): void {
   }
 }
 
-/**
- * chmod 0600 the db file and any WAL/SHM file (SQLite gives side files the main file's mode when it
- * creates them). Never follows a symlink: a symlinked db file makes this throw (startup fails closed).
- */
 function restrictDbFiles(path: string): void {
   for (const suffix of DB_SIDE_FILE_SUFFIXES) {
     const file = `${path}${suffix}`;

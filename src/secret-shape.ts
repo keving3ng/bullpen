@@ -9,11 +9,6 @@ export const GITHUB_CLASSIC_PREFIX = 'ghp_';
 const SHAPE_ACTOR = 'bullpen';
 const SHAPE_STAGE = 'secret_shape';
 
-/**
- * Appends an `error` event (stage `secret_shape`) when `value` starts with none of `prefixes`.
- * The payload names the secret and the expected prefixes; it never carries any part of the value.
- * Returns whether the shape was acceptable.
- */
 export function checkSecretShape(
   db: DatabaseSync,
   redactor: Redactor,

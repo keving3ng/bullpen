@@ -210,14 +210,12 @@ test('rejects secret names that could escape the kv prefix', async () => {
   assert.equal(requests.length, 0);
 });
 
-/** A fetch that never answers; it rejects only when the request's signal aborts. */
 function hangingFetch(signals: (AbortSignal | undefined)[], answerLogin: boolean): typeof fetch {
   return (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const signal = init?.signal ?? undefined;
     signals.push(signal);
     if (answerLogin && String(input).endsWith('/v1/auth/approle/login')) return loginOk();
     return new Promise<Response>((_resolve, reject) => {
-      // AbortSignal.timeout's timer does not keep the event loop alive; this one does, until the abort.
       const keepAlive = setInterval(() => undefined, 1_000);
       signal?.addEventListener('abort', () => {
         clearInterval(keepAlive);
@@ -288,7 +286,6 @@ test('BULLPEN-217: checkHealth reports up or down and when the store last answer
     await reader.getSecret('github-token');
     clock += HOUR_MS;
     const later = await reader.checkHealth();
-    // A down check keeps the time of the last good answer: here, the secret read an hour earlier.
     assert.deepEqual(later, { ...expected, checkedAt: new Date(clock).toISOString(), lastReachedAt: new Date(expected.reachable ? clock : start).toISOString() }, `${label}: after a read`);
     for (const hidden of [SECRET_VALUE, SECRET_ID, CLIENT_TOKEN]) assert.ok(!JSON.stringify(later).includes(hidden), label);
   }

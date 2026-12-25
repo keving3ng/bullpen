@@ -90,7 +90,6 @@ export const ASK_KEVIN_SHAPE = {
     .describe('The option you recommend, one of options, and one short line saying why. It is shown first, marked "(recommended)", with the reason under the question. Leave it out when the choice is purely Kevin\'s to make.'),
 };
 
-/** BULLPEN-183: 2 to 5 related questions in one message that steps through them. */
 export const ASK_SERIES_MAX_QUESTIONS = 5;
 const SERIES_TITLE_MAX_CHARS = 60;
 const SERIES_QUESTION_MAX_CHARS = 200;
@@ -116,10 +115,8 @@ function leonDecisionKey(name: string): string {
   return CODE_DECISION_PREFIX.test(name) ? `leon ${name}` : name;
 }
 
-/** BULLPEN-53: conditions not about particular tickets. With tickets, they key a notice's dedupe ref (noticeRef). */
 export const NOTICE_CAUSES = ['service_down', 'dispatch_cap', 'usage_limit', 'telegram_down', 'workbench_down', 'keg_down', 'other'] as const;
 
-/** Only these may be raised by Leon: every other kind is sent by code or by Kevin's own turn. */
 export const NOTIFY_KEVIN_SHAPE = {
   category: z.enum(['exception', 'rule_fired']).describe('exception: something broke or needs Kevin; rule_fired: a standing rule did something'),
   tickets: z.array(z.string().min(1).max(64)).min(1).max(20).optional()
@@ -133,13 +130,11 @@ export const NOTIFY_KEVIN_SHAPE = {
   text: z.string().min(1).max(MAX_NOTIFY_TEXT_LENGTH),
 };
 
-/** BULLPEN-174: why a notice skips Kevin's decision queue, or undefined when it waits in it like the rest. */
 function queueBypass(deps: LeonToolDeps, urgent: boolean): Notice['bypassQueue'] {
   if (urgent) return 'urgent';
   return deps.turn.current().kind === 'kevin_telegram' ? 'conversation' : undefined;
 }
 
-/** An inactive directive (unapproved proposal or revoked) is not Kevin's authority: its text is fenced. */
 function directiveForLeon(directive: Directive): Directive {
   if (directive.active) return directive;
   return { ...directive, text: fenceUntrusted('directive', directive.text) };
@@ -147,16 +142,13 @@ function directiveForLeon(directive: Directive): Directive {
 
 const ANSWER_NO_DIRECTIVE = 'Kevin declined, or his answer picked nothing: ask him to type what he wants done';
 
-/** Kind direct: active only when the turn's origin (never the tool input) is Kevin's Telegram message. */
 function createDirect(deps: LeonToolDeps, text: string): string | Promise<string> {
   const origin = deps.turn.current();
   if (origin.kind !== 'kevin_telegram') {
     appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', payload: { tool: 'create_directive', reason: DIRECT_NEEDS_KEVIN } });
     return `refused: ${DIRECT_NEEDS_KEVIN}`;
   }
-  // BULLPEN-88: a transcript cannot give lasting authority; it is only proposed.
   if (origin.voice === true) return proposeStanding(deps, text);
-  // BULLPEN-456: an answer that declines, or picks nothing, records no directive.
   if (answeredOf(origin)?.declined === true) {
     appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', payload: { tool: 'create_directive', reason: ANSWER_NO_DIRECTIVE } });
     return `refused: ${ANSWER_NO_DIRECTIVE}`;
@@ -225,18 +217,14 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
       if (!resolved.ok) return resolved.reason;
       const ordered = recommendedFirst(resolved.options, input.recommended);
       if (!ordered.ok) return ordered.reason;
-      // BULLPEN-127: with act-then-tell on, a reviewer deadlock is split by the coordinator, never handed to Kevin.
       const deadlock = deps.actThenTell === true && input.ticket !== undefined ? deadlockAskRefusal(deps.db, input.ticket.toUpperCase()) : undefined;
       if (deadlock !== undefined) return deadlock;
       const now = (deps.now ?? (() => new Date()))();
-      // BULLPEN-193: a run that failed only because GitHub or the vault was down is retried by Bullpen, not asked about.
       const outage = input.ticket === undefined ? undefined : outageRetryRefusal(deps.db, input.ticket, now);
       if (outage !== undefined) return outage;
       const decisionKey = decisionKeyOf(input.decision);
-      // BULLPEN-53: one open question per set of tickets (or per wording, when it names none).
       const prefixes = deps.projects.map(ticketPrefixOf);
       const ticketsOf = (text: string, id: string | undefined): string[] => [...new Set([...findTicketCodes(text, prefixes), ...(id === undefined ? [] : [id.toUpperCase()])])].sort();
-      // BULLPEN-193: the same ticket and topic asked again updates Kevin's open question in place instead of a new message.
       const replacing = sameKeyAsk(deps.db, now, input.question, input.ticket, input.decision, ticketsOf);
       let options: readonly string[] = ordered.options;
       let question = input.question;
@@ -256,7 +244,6 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
       }
       const repeated = replacing === undefined ? repeatedAsk(deps.db, now, question, ticket, ticketsOf, input.decision) : undefined;
       if (repeated !== undefined) return `not sent: Kevin already has this question open (ask ${repeated}) and has not replied since; its buttons still work, so wait for his answer`;
-      // Logged first: the buttons name this event, so a tap resolves against Bullpen's own record.
       const topic = decisionKey;
       const recommendation = input.recommended === undefined ? {} : { recommended: { option: ordered.options[0], reason: input.recommended.reason.trim() } };
       const askEvent = { actor: LEON_ACTOR, kind: 'ask' as const, payload: { question, options, ...extra, ...recommendation, ...(topic === '' ? {} : { decision: topic }) } };
@@ -264,13 +251,9 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
       if (deferred) return `queued: ${ticket ?? ''} is P2/P3 and Kevin is not in the conversation, so the question goes out with buttons in the morning brief; his answer there unblocks it`;
       const shown = withRecommendationLine(question, input.recommended);
       const notice: Notice = options.length === 0 ? { kind: 'question', text: shown } : { kind: 'question', text: shown, buttons: askButtons(askId, recommendedLabels(options, input.recommended)) };
-      // BULLPEN-100: a question carries its ask's ref, so it is edited in place once its ticket moves on (stale-asks.ts)
-      // or (BULLPEN-193) when the same question is asked again.
       notice.ref = askNoticeRef(askId);
       if (replacing !== undefined) notice.replacesRef = askNoticeRef(replacing);
-      // BULLPEN-122: a question about one project's ticket goes to that project's topic in Leon's group.
       if (project !== undefined) notice.topic = project;
-      // BULLPEN-174: outside Kevin's conversation a question waits in his decision queue; same ticket or decision is one item.
       notice.decision = { tickets: ticketsOf(question, ticket), ...(input.decision === undefined ? {} : { key: leonDecisionKey(input.decision) }) };
       const bypass = queueBypass(deps, urgent);
       if (bypass !== undefined) notice.bypassQueue = bypass;
@@ -283,11 +266,6 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
   );
 }
 
-/**
- * BULLPEN-183: several related questions as one Telegram message. Bullpen steps through them in code (editing the message
- * on each tap, then into a one-line summary) and hands Leon the answers in one message; no ticket questions (they keep
- * ask_kevin's ticket handling).
- */
 function buildAskKevinSeriesTool(deps: LeonToolDeps): SdkMcpToolDefinition {
   return defineTool(
     deps,
@@ -296,7 +274,6 @@ function buildAskKevinSeriesTool(deps: LeonToolDeps): SdkMcpToolDefinition {
     ASK_KEVIN_SERIES_SHAPE,
     async (input) => {
       const questions = input.questions.map((entry) => ({ question: entry.question, options: [...entry.options] }));
-      // The stored question is every line, so a repeat of the same series is refused like a repeated ask_kevin.
       const question = [input.title, ...questions.map((entry) => entry.question)].filter((line) => line !== undefined).join(' / ');
       const prefixes = deps.projects.map(ticketPrefixOf);
       const ticketsOf = (text: string): string[] => [...new Set(findTicketCodes(text, prefixes))].sort();
@@ -309,7 +286,6 @@ function buildAskKevinSeriesTool(deps: LeonToolDeps): SdkMcpToolDefinition {
         kind: 'question',
         text: seriesStepText({ title: input.title, questions }, []),
         buttons: seriesButtons(askId, 0, first?.options ?? []),
-        // BULLPEN-174: the whole series is one item in Kevin's decision queue.
         decision: { tickets: ticketsOf(question), ...(input.decision === undefined ? {} : { key: leonDecisionKey(input.decision) }) },
       };
       const bypass = queueBypass(deps, input.urgent === true);
@@ -322,7 +298,6 @@ function buildAskKevinSeriesTool(deps: LeonToolDeps): SdkMcpToolDefinition {
   );
 }
 
-/** BULLPEN-101: each ticket with its Workbench title, for a notice's header; a title that cannot be read leaves the code alone. */
 async function headingsFor(deps: LeonToolDeps, ids: readonly string[]): Promise<TicketHeading[]> {
   return Promise.all(ids.map(async (id) => ({ id, title: await titleOrUndefined(deps, id) })));
 }
@@ -342,19 +317,15 @@ function buildNotifyKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
     'Write a short entry in Kevin\'s log, in plain words with no file names, paths or commit hashes (Bullpen strips them). It does not message him: he opens the log on purpose. Only for an exception (something broke) or a standing rule that acted. Say what it is about with tickets (the ids) or cause: Bullpen builds the dedupe key from that, so a repeat about the same tickets or cause within 24 h is dropped however it is worded. Anything Kevin must act on goes through ask_kevin with options instead. Not for chat or progress.',
     NOTIFY_KEVIN_SHAPE,
     async (input) => {
-      // BULLPEN-80: blocked, stuck, failure and cap notices are Leon's; a ticket code in one means nothing to Kevin.
       const code = findTicketCode(input.text, deps.projects.map(ticketPrefixOf));
       if (code !== undefined) return `refused: the text names ${code}; Kevin does not know ticket codes. Say what the work is in plain words (recent_runs' plain field, or the title), why it was done, and what he needs to do, then send it again. The code belongs in tickets.`;
-      // BULLPEN-53: the dedupe ref is built in code from what the notice is about; Leon never picks it.
       if ((input.tickets === undefined) === (input.cause === undefined)) return 'refused: say what the notice is about with tickets (the ticket ids) or cause, exactly one of them, then send it again.';
-      // A made-up id would make a fresh key: every id must be a whole ticket code of a managed project.
       const prefixes = deps.projects.map(ticketPrefixOf);
       const unknown = (input.tickets ?? []).find((id) => findTicketCodes(id, prefixes).join() !== id.trim().toUpperCase());
       if (unknown !== undefined) return `refused: ${unknown.slice(0, 64)} is not a ticket id of a managed project; pass real ticket ids, or a cause.`;
       if (input.cause === 'other' && input.subject === undefined) return 'refused: cause other needs a subject (one word for what it is about), then send it again.';
       const about: NoticeAbout = input.cause === undefined ? { tickets: input.tickets ?? [] } : { cause: input.cause, ...(input.subject === undefined ? {} : { subject: input.subject }) };
       const headings = await headingsFor(deps, input.tickets ?? []);
-      // BULLPEN-122: a notice about one project's tickets goes to its topic; a cause or several projects stay in the chat.
       const projects = [...new Set((input.tickets ?? []).map((id) => deps.projects.find((candidate) => id.trim().toUpperCase().startsWith(`${ticketPrefixOf(candidate)}-`))?.name))];
       const topic = input.cause === undefined && projects.length === 1 ? projects[0] : undefined;
       const bypass = queueBypass(deps, input.urgent === true);
@@ -387,7 +358,6 @@ function decisionJson(decision: PacerDecision | undefined): Record<string, unkno
   return { ...decision, retryAt: decision.retryAt ?? null };
 }
 
-/** Explicit nulls, so Leon sees "no pause" rather than a missing field. Times are Unix seconds. */
 function usageStatusJson(status: UsageStatus, backupBilling: string | undefined): string {
   return JSON.stringify({
     band: status.band,
@@ -412,7 +382,6 @@ function buildUsageStatusTool(deps: LeonToolDeps): SdkMcpToolDefinition {
   );
 }
 
-/** Leon's whole tool set. Plan B adds usage_status, self_deploy_status, the job tools, the memory tools, the triage tools and the hold tools. */
 export function buildLeonTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   return [
     ...buildTicketTools(deps),

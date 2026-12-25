@@ -1,4 +1,3 @@
-/** Bots Leon proposed, waiting for botkit to collect them. Kevin approves or ignores each one in botkit. */
 import type { DatabaseSync } from 'node:sqlite';
 
 export interface BotProposal {
@@ -11,7 +10,6 @@ export function queueBotProposal(db: DatabaseSync, specYaml: string, persona: st
   db.prepare('INSERT INTO bot_proposals (spec_yaml, persona, created_at) VALUES (?, ?, ?)').run(specYaml, persona, now.toISOString());
 }
 
-/** Proposals botkit has not confirmed receiving, oldest first. */
 export function listUnackedBotProposals(db: DatabaseSync, limit: number): BotProposal[] {
   return db.prepare('SELECT id, spec_yaml, persona FROM bot_proposals WHERE acked_at IS NULL ORDER BY id LIMIT ?')
     .all(limit)

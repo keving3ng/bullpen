@@ -6,21 +6,10 @@ import type { TaskEvent } from './records.js';
 import { rounded, UNKNOWN } from './shipped.js';
 import type { Known } from './shipped.js';
 
-/**
- * BULLPEN-267: where work waits between implementation and a healthy release, from the same Workbench event log the
- * scoreboard reads (BULLPEN-96). Each ticket is in one stage at a time:
- * - queued: Ready; active: claimed or in progress;
- * - implemented and verified: done, but no healthy release on record (a merge, a docs change, an approved review);
- * - waiting for release: merged and blocked on the release job or on Kevin's release tap;
- * - live: done with a release id and a passed health check in its result: a merge alone is never live;
- * - external: blocked on anything else (Kevin, another person, another ticket, a failed check) or in Kevin's review.
- * Times the log does not hold are unknown, never guessed.
- */
 export const STAGES = ['queued', 'active', 'implemented_verified', 'waiting_for_release', 'live', 'external'] as const;
 export type Stage = (typeof STAGES)[number];
 export type StageCounts = Record<Stage, number>;
 
-/** A median over the tickets whose record says, out of `tickets`. */
 export interface FlowMeasure {
   value: Known<number>;
   known: number;
@@ -29,29 +18,21 @@ export interface FlowMeasure {
 
 export interface FlowWindow {
   days: number;
-  /** ISO instants. */
   from: string;
   to: string;
-  /** Tickets that entered each stage in the window, each ticket once per stage however often it re-entered. */
   entered: StageCounts;
-  /** First claim to first finished (done, waiting for release or handed in for review), over tickets finished in the window. */
   implementation_hours: FlowMeasure;
-  /** First wait for release to live, over tickets live in the window; unknown when the run released it itself. */
   release_wait_hours: FlowMeasure;
 }
 
 export interface Flow {
-  /** Tickets in each stage now. */
   now: StageCounts;
-  /** Shortest first. */
   windows: FlowWindow[];
 }
 
-/** Ticket timeline: when it entered each stage (epoch seconds, oldest first) and where it is now. */
 export interface Timeline {
   stage: Stage | undefined;
   entries: ReadonlyMap<Stage, readonly number[]>;
-  /** First hand-in for Kevin's review: the implementation was finished then, whatever he decided later. */
   handedIn: number | undefined;
 }
 
@@ -61,9 +42,7 @@ const SECONDS_PER_HOUR = 3_600;
 const MS_PER_SECOND = 1_000;
 const HOUR_DECIMALS = 10;
 const CLAIM_KINDS = new Set(['claim', 'claim_resumed', 'claim_recovered', 'claim_transferred']);
-/** A Workbench handoff (finalize.ts): merged, waiting for the operator's release. */
 const OPERATOR_RELEASE_ACTION = /^Operator: prepare .* release approval$/;
-/** A health check that passed: Keg's watch, or an HTTP 2xx. "pushed to main" and the like are not. */
 const HEALTHY = /\bwatch passed\b|\bHTTP 2\d\d\b/i;
 const KEG_RELEASE_PROOF = /\bKeg release \S+/;
 const EVIDENCE_MARKER = '\n\nEvidence: ';
@@ -82,7 +61,6 @@ function waitsOnRelease(blocker: unknown): boolean {
   return action === AWAITING_RELEASE_ACTION || OPERATOR_RELEASE_ACTION.test(action);
 }
 
-/** The coordinator's `Evidence: {...}` (finalize.ts), when the result ends with one. */
 function evidenceOf(result: string): Record<string, unknown> | undefined {
   const at = result.lastIndexOf(EVIDENCE_MARKER);
   if (at < 0) return undefined;
@@ -94,7 +72,6 @@ function evidenceOf(result: string): Record<string, unknown> | undefined {
   }
 }
 
-/** A done result that names a release and a passed health check: the release job's proof or a coordinator's evidence. */
 export function provesHealthyRelease(result: unknown): boolean {
   const body = text(result);
   if (body === '') return false;
@@ -109,7 +86,6 @@ function stageOf(status: string, blocker: unknown, result: unknown): Stage | und
   if (status === 'blocked') return waitsOnRelease(blocker) ? 'waiting_for_release' : 'external';
   if (status === 'review') return 'external';
   if (status === 'done') return provesHealthyRelease(result) ? 'live' : 'implemented_verified';
-  // Backlog, cancelled and the like are outside the flow.
   return undefined;
 }
 
@@ -118,7 +94,6 @@ interface Position {
   blocker: unknown;
 }
 
-/** The stage after `event`, or `false` when the event moves nothing (a comment, a field edit). */
 function stageAfter(position: Position, event: TaskEvent): Stage | undefined | false {
   if (CLAIM_KINDS.has(event.kind)) {
     position.status = 'in_progress';
@@ -132,12 +107,10 @@ function stageAfter(position: Position, event: TaskEvent): Stage | undefined | f
   const hasBlocker = 'blocker' in event.data;
   if (set === undefined && !hasBlocker) return false;
   position.status = set ?? position.status;
-  // Workbench keeps a blocker until an update replaces or clears it.
   if (hasBlocker) position.blocker = event.data['blocker'];
   return position.status === undefined ? false : stageOf(position.status, position.blocker, event.data['result']);
 }
 
-/** One ticket's events, oldest first. */
 export function timelineOf(events: readonly TaskEvent[]): Timeline {
   const entries = new Map<Stage, number[]>();
   const position: Position = { status: undefined, blocker: undefined };
@@ -162,19 +135,16 @@ function first(timeline: Timeline, stages: Iterable<Stage>, also?: number): numb
   return earliest;
 }
 
-/** First done, waiting for release or handed in for review. */
 function finishedAt(timeline: Timeline): number | undefined {
   return first(timeline, FINISHED, timeline.handedIn);
 }
 
-/** Seconds from first claim to first finished; undefined (unknown) when no claim is logged before it. */
 export function implementationSeconds(timeline: Timeline): number | undefined {
   const claimed = first(timeline, ['active']);
   const finished = finishedAt(timeline);
   return claimed === undefined || finished === undefined || claimed > finished ? undefined : finished - claimed;
 }
 
-/** Seconds from the first wait for release to live; undefined (unknown) when the log shows no wait before it. */
 export function releaseWaitSeconds(timeline: Timeline): number | undefined {
   const live = first(timeline, ['live']);
   const waited = first(timeline, ['waiting_for_release']);
@@ -201,7 +171,6 @@ function inWindow(at: number | undefined, from: number, to: number): boolean {
   return at !== undefined && at >= from && at <= to;
 }
 
-/** Each stage the ticket entered in the window, once however often it re-entered. */
 function enteredStages(timeline: Timeline, from: number, to: number): Stage[] {
   return [...timeline.entries].filter(([, times]) => times.some((at) => inWindow(at, from, to))).map(([stage]) => stage);
 }
@@ -224,7 +193,6 @@ function windowOf(timelines: readonly Timeline[], days: number, nowSeconds: numb
   };
 }
 
-/** The flow over every ticket in the log but `skip` (done tickets that are not changes, as the scoreboard skips them). */
 export function flowOf(events: readonly TaskEvent[], skip: ReadonlySet<string>, now: Date): Flow {
   const byTicket = new Map<string, TaskEvent[]>();
   for (const event of [...events].sort((a, b) => a.id - b.id)) {
@@ -238,8 +206,6 @@ export function flowOf(events: readonly TaskEvent[], skip: ReadonlySet<string>, 
   return { now: counts, windows: WINDOW_DAYS.map((days) => windowOf(timelines, days, nowSeconds)) };
 }
 
-// ---- the briefing lines ----------------------------------------------------------------------------------------
-
 const STAGE_WORDS: Record<Stage, [one: string, many: string]> = {
   queued: ['queued', 'queued'],
   active: ['active', 'active'],
@@ -248,7 +214,6 @@ const STAGE_WORDS: Record<Stage, [one: string, many: string]> = {
   live: ['live', 'live'],
   external: ['outside wait', 'outside waits'],
 };
-/** Stages a ticket sits in; done ones are counted per window instead. */
 const OPEN_STAGES: readonly Stage[] = ['queued', 'active', 'waiting_for_release', 'external'];
 
 function countsLine(counts: StageCounts, stages: readonly Stage[]): string {
@@ -260,7 +225,6 @@ function measureLine(name: string, measure: FlowMeasure): string {
   return `median ${name} ${value} (${measure.known} of ${measure.tickets} known)`;
 }
 
-/** The briefing's section: counts now, then per window what entered each stage and the median waits. */
 export function flowLines(flow: Flow): string[] {
   const outside = '(blocked on Kevin, someone else or another ticket, or in his review)';
   return [

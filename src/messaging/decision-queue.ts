@@ -5,19 +5,9 @@ import type { Redactor } from '../store/redact.js';
 import type { NoticeButton } from './notifier.js';
 import { recordWithdrawnButton } from './withdrawn-buttons.js';
 
-/**
- * BULLPEN-174: Kevin's decision queue. Questions (and exception notices that need no decision) that arrive while
- * another one is open, or overnight, wait here instead of each pinging Kevin. His chat then holds one summary message
- * ("5 in decision queue", Ready button) that is edited in place as the queue grows or shrinks; when an edit fails
- * (too old, deleted) the summary is deleted and sent again, so there is never more than one. Tapping Ready shows the
- * next item with its own buttons; answering it updates the count. Questions about the same ticket or the same decision
- * collapse into one item, keeping the newest.
- */
-
 export const QUEUE_READY_DATA = 'dq:ready';
 export const QUEUE_LOG_DATA = 'dq:notices';
 const QUEUE_ACTOR = 'bullpen';
-/** Telegram does not edit a message older than 48 h (BULLPEN-100). */
 const SUMMARY_EDIT_WINDOW_MS = 48 * 60 * 60 * 1000;
 const VIEW_TEXT_LIMIT = 200;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -42,7 +32,6 @@ export function isLogKind(kind: string): kind is LogKind {
   return (LOG_KINDS as readonly string[]).includes(kind);
 }
 
-/** How a queued item is sent when Kevin asks for it (always to his private chat). */
 export interface QueuedSend {
   layout: boolean;
   buttons?: NoticeButton[];
@@ -52,12 +41,9 @@ export interface QueuedSend {
 export interface QueueItemInput {
   kind: QueueKind;
   ref: string | undefined;
-  /** As it is sent: redacted and in plain words already. */
   text: string;
   send: QueuedSend;
-  /** Ticket ids the item is about (upper case). */
   tickets: readonly string[];
-  /** The decision's own short name, when the asker gave one. */
   decisionKey: string | undefined;
   standalone: boolean;
 }
@@ -67,15 +53,10 @@ export interface QueueHost {
   redactor: Redactor;
   now: () => Date;
   tz: string;
-  /** True 23:00-07:00 (BULLPEN_TZ): sends are silent. */
   overnight: () => boolean;
-  /** Sends to Kevin's private chat; the message ids of the bubbles delivered. */
   send: (text: string, opts: { silent: boolean; layout: boolean; buttons?: NoticeButton[]; noLinkPreview?: boolean }) => Promise<readonly number[] | void>;
-  /** editMessageText with these buttons (none when empty). Absent: the summary is always replaced. */
   edit?: (messageId: number, text: string, buttons: NoticeButton[]) => Promise<void>;
-  /** deleteMessage. Absent or failing: the old summary is left (logged) and a new one is sent. */
   remove?: (messageId: number) => Promise<void>;
-  /** Records a message sent to Kevin in `notices` (so taps, stale-ask edits and the status preface see it). */
   recordSent: (kind: DecisionKind | 'command_reply', ref: string | undefined, text: string, messageId: number | null) => void;
 }
 
@@ -107,7 +88,6 @@ const STOP_WORDS = new Set([
   'kevin', 'please', 'also', 'there', 'then', 'than', 'about', 'have', 'has', 'was', 'were', 'been', 'being',
 ]);
 
-/** Content words of a question, ticket codes left out, lightly stemmed so "retiring" and "retire" meet. */
 function contentWords(text: string): Set<string> {
   const words = text.toLowerCase().replace(/\b[a-z][a-z0-9]*-\d+\b/g, ' ').split(/[^\p{L}\p{N}]+/u);
   const out = new Set<string>();
@@ -118,14 +98,9 @@ function contentWords(text: string): Set<string> {
   return out;
 }
 
-/** Min-set word overlap and shared-word floor for two unlabelled questions to count as one decision. */
 const SAME_WORDS_OVERLAP = 0.8;
 const SAME_WORDS_MIN_SHARED = 4;
 
-/**
- * Two questions are one decision when they name the same ticket, carry the same decision name, or (when at least one
- * names no ticket) share nearly all their content words.
- */
 type DecisionLike = Pick<QueueItemInput, 'text' | 'tickets' | 'decisionKey'> & { standalone?: boolean; ref?: string | null | undefined };
 
 export function sameDecision(a: DecisionLike, b: DecisionLike): boolean {
@@ -197,10 +172,6 @@ function errorText(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
-/**
- * Whether a new item must wait in the queue rather than go out now: overnight always; otherwise while a summary is up
- * or items wait, and (for a question) while Kevin has a question from the queue open.
- */
 export function mustQueue(host: Pick<QueueHost, 'db' | 'overnight'>): boolean {
   if (host.overnight()) return true;
   if (summaryRow(host.db) !== undefined) return true;
@@ -215,15 +186,10 @@ function insert(db: DatabaseSync, now: Date, item: QueueItemInput, state: 'waiti
   return Number(result.lastInsertRowid);
 }
 
-/** A question sent straight to Kevin's private chat: tracked as open, so the next one waits behind it. */
 export function markShown(host: Pick<QueueHost, 'db' | 'now'>, item: QueueItemInput, messageId: number | null): void {
   insert(host.db, host.now(), item, 'shown', messageId);
 }
 
-/**
- * Puts an item in the queue and brings the summary up to date. A question that is the same decision as one Kevin has
- * open returns `deduped` (nothing is added); one that matches waiting questions replaces them (newest kept).
- */
 function keepInLog(host: QueueHost, item: Pick<QueueItemInput, 'ref' | 'text' | 'send' | 'tickets' | 'decisionKey'>): void {
   const id = insert(host.db, host.now(), { ...item, kind: 'job_report', standalone: false }, 'logged', null);
   log(host, { action: 'logged', item: id, kind: 'job_report', ref: item.ref ?? null });
@@ -294,7 +260,6 @@ function plural(count: number, word: string): string {
   return `${count} ${word}${count === 1 ? '' : 's'}`;
 }
 
-/** The summary's text and buttons for the queue as it stands; undefined when nothing waits. */
 function decisionLine(decisions: number, open: boolean, answered: number): string {
   const word = decisions === 1 ? 'decision' : 'decisions';
   if (open) return `${decisions} more ${word} after the open one.`;
@@ -317,14 +282,12 @@ async function tryEdit(host: QueueHost, row: SummaryRow, text: string, buttons: 
     await host.edit(row.messageId, text, buttons);
     return true;
   } catch (cause) {
-    // Telegram refuses an edit that changes nothing: the message already says this.
     if (/not modified/i.test(errorText(cause))) return true;
     log(host, { stage: 'decision_summary_edit', message: errorText(cause) }, 'error');
     return false;
   }
 }
 
-/** Deletes a summary message; a failure is logged (the message stays, Bullpen forgets it). */
 async function removeSummary(host: QueueHost, messageId: number): Promise<void> {
   try {
     if (host.remove === undefined) throw new Error('deleting is not available');
@@ -335,11 +298,6 @@ async function removeSummary(host: QueueHost, messageId: number): Promise<void> 
   }
 }
 
-/**
- * Makes Kevin's chat hold exactly one summary that matches the queue: edited in place; when that fails, the old one
- * is deleted and a new one sent. With nothing waiting, the summary says so and is forgotten. Never throws for an
- * edit or delete; a failed send leaves the summary marked unsent, and the next refresh sends it.
- */
 export async function refreshSummary(host: QueueHost, options: { editOnly?: boolean } = {}): Promise<void> {
   const row = summaryRow(host.db);
   const wanted = wantedSummary(host.db, host.now(), row?.answered ?? 0);
@@ -347,7 +305,6 @@ export async function refreshSummary(host: QueueHost, options: { editOnly?: bool
     if (row === undefined) return;
     host.db.prepare('DELETE FROM decision_summary WHERE id = 1').run();
     if (row.messageId === null) return;
-    // A summary that cannot say it is clear goes, so no dead Ready button is left.
     if (await tryEdit(host, row, 'Decision queue clear.', [])) log(host, { action: 'summary_cleared' });
     else await removeSummary(host, row.messageId);
     return;
@@ -361,7 +318,6 @@ export async function refreshSummary(host: QueueHost, options: { editOnly?: bool
   }
   if (options.editOnly === true) return;
   if (row?.messageId !== null && row?.messageId !== undefined) await removeSummary(host, row.messageId);
-  // Marked unsent first: if the send fails, the next refresh sends it rather than editing a deleted message.
   host.db
     .prepare('INSERT INTO decision_summary (id, message_id, ts, text, buttons, answered) VALUES (1, NULL, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET message_id = NULL, ts = excluded.ts, text = excluded.text, buttons = excluded.buttons')
     .run(host.now().toISOString(), wanted.text, buttons, row?.answered ?? 0);
@@ -371,12 +327,10 @@ export async function refreshSummary(host: QueueHost, options: { editOnly?: bool
   log(host, { action: 'summary_sent' });
 }
 
-/** Kevin tapped Ready: an open question he skipped stays answerable by its buttons; the next one is sent. */
 async function showNext(host: QueueHost): Promise<void> {
   for (const open of items(host.db, "state = 'shown'")) setState(host.db, open.id, 'skipped');
   const next = items(host.db, `state = 'waiting' AND ${DECISION_SQL}`)[0];
   if (next !== undefined) {
-    // Kevin asked for it: never silent.
     const ids = await host.send(next.text, { silent: false, ...next.send });
     const messageId = ids !== undefined && ids.length === 1 ? ids[0] ?? null : null;
     host.recordSent(isDecisionKind(next.kind) ? next.kind : 'question', next.ref ?? undefined, next.text, messageId);
@@ -423,10 +377,6 @@ async function showLog(host: QueueHost): Promise<void> {
   await refreshSummary(host);
 }
 
-/**
- * A tap on one of the queue's own buttons; false for any other button. Telegram already removed the tapped message's
- * buttons, so the summary is redrawn whatever the tap leads to.
- */
 export async function handleQueueTap(host: QueueHost, data: string, messageId: number): Promise<boolean> {
   if (data !== QUEUE_READY_DATA && data !== QUEUE_LOG_DATA) return false;
   host.db.prepare("UPDATE decision_summary SET buttons = '[]' WHERE id = 1 AND message_id = ?").run(messageId);
@@ -435,10 +385,6 @@ export async function handleQueueTap(host: QueueHost, data: string, messageId: n
   return true;
 }
 
-/**
- * Kevin answered the open question carried by this message (a button tap) or, with `typed`, wrote anything (which
- * answers an open question that has no buttons). Returns true when the queue changed and the summary needs a refresh.
- */
 export function settleOpen(db: DatabaseSync, answer: { messageId: number } | { typed: true }): boolean {
   const settled = 'messageId' in answer
     ? items(db, "state = 'shown' AND message_id = ?", answer.messageId)
@@ -448,30 +394,22 @@ export function settleOpen(db: DatabaseSync, answer: { messageId: number } | { t
   return settled.length > 0;
 }
 
-/**
- * A question whose ticket moved on (stale-asks) is withdrawn: a waiting one leaves the queue unseen; BULLPEN-193: one
- * on Kevin's screen no longer holds the next question back. True when either did.
- */
 export function withdrawQuestion(db: DatabaseSync, ref: string): boolean {
   const dropped = Number(db.prepare(`UPDATE decision_queue SET state = 'dropped' WHERE ref = ? AND state = 'waiting' AND ${DECISION_SQL}`).run(ref).changes);
   const withdrawn = Number(db.prepare(`UPDATE decision_queue SET state = 'withdrawn' WHERE ref = ? AND state = 'shown' AND ${DECISION_SQL}`).run(ref).changes);
   return dropped + withdrawn > 0;
 }
 
-/** Refs of ticket questions still waiting in the queue (stale-asks checks them too). */
 export function waitingAskRefs(db: DatabaseSync): string[] {
   return db.prepare("SELECT DISTINCT ref FROM decision_queue WHERE state = 'waiting' AND ref LIKE 'ask:%'").all().map((row) => String(row['ref']));
 }
 
 export interface QueueView {
-  /** Questions Kevin has not seen yet, oldest first. */
   waiting: { text: string; tickets: string[] }[];
   logNew: number;
-  /** Questions on Kevin's screen that he has not answered. */
   open: { text: string; tickets: string[] }[];
 }
 
-/** What Leon may know of the queue: so he neither asks again nor talks about items Kevin has not seen. */
 export function queueView(db: DatabaseSync, now: Date): QueueView {
   const shorten = (item: ItemRow): { text: string; tickets: string[] } => ({ text: item.text.length <= VIEW_TEXT_LIMIT ? item.text : `${item.text.slice(0, VIEW_TEXT_LIMIT)}…`, tickets: item.tickets });
   return {
@@ -490,7 +428,6 @@ export interface QueueClearResult {
   kept: string[];
 }
 
-/** The tickets a question is about, all of them in `settled`. A question about no ticket is never settled here. */
 function isSettledQuestion(item: ItemRow, settled: ReadonlySet<string>): boolean {
   return item.kind === 'question' && item.tickets.length > 0 && item.tickets.every((ticket) => settled.has(ticket));
 }
@@ -499,11 +436,6 @@ function keptLine(item: ItemRow): string {
   return `${item.kind}: ${item.tickets.length > 0 ? item.tickets.join(', ') : item.text.slice(0, VIEW_TEXT_LIMIT)}`;
 }
 
-/**
- * The one-time queue clear (coordinator, 24 Dec 2026). It runs once: the log is marked read (nothing deleted), and each
- * waiting or shown question about settled tickets is withdrawn, with its buttons recorded so an old tap does nothing.
- * Approvals and questions about other tickets stay open and are listed back. Records what it did in one event.
- */
 export function clearQueueOnce(host: Pick<QueueHost, 'db' | 'redactor' | 'now'>, settled: ReadonlySet<string>): QueueClearResult {
   const { db, redactor } = host;
   const now = host.now();
@@ -520,7 +452,6 @@ export function clearQueueOnce(host: Pick<QueueHost, 'db' | 'redactor' | 'now'>,
       continue;
     }
     setState(db, item.id, item.state === 'waiting' ? 'dropped' : 'withdrawn');
-    // By its notice ref too: a question without buttons must also stop taking typed answers.
     for (const data of [item.ref ?? '', ...(item.send.buttons ?? []).map((button) => button.data)]) recordWithdrawnButton(db, redactor, data);
     withdrawn.push(item.tickets.join(', '));
   }

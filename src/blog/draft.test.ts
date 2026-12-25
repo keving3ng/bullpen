@@ -147,7 +147,6 @@ test('a clean draft is stored, filed as a proposal and announced with the exact 
     ref: `blog-${id}`,
   }]);
   assert.equal(listEvents(s.db, 0, 50).filter((event) => event.kind === 'blog_draft').length, 1);
-  // Options: a fresh, tool-limited, unsaved session.
   const options = capture.options[0];
   assert.deepEqual([options?.model, options?.effort], [BLOG_MODEL.model, BLOG_MODEL.effort]);
   assert.deepEqual(options?.allowedTools, EXPECTED_TOOLS.map((name) => `mcp__bullpen-blog__${name}`));
@@ -169,7 +168,6 @@ test('rejected draft not stored', async () => {
     assert.deepEqual(s.notices, []);
     const rejected = listEvents(s.db, 0, 50).filter((event) => event.kind === 'blog_rejected');
     assert.equal(rejected.length, 1, markdown);
-    // Only category names are logged: never the matched text.
     const logged = JSON.stringify(listEvents(s.db, 0, 50));
     for (const fragment of ['192.0.2.10', 'wiki.keglab', 'kevin@example.com', 'Acme', SECRET]) assert.ok(!logged.includes(fragment), fragment);
   }
@@ -189,7 +187,6 @@ test('submit_draft enforces the limits, a once-only submit and an unused slug', 
   const capture = newCapture();
   const query = scriptedQuery(capture, [['blog_sources', {}]]);
   await runBlogDraft(s.deps(query, capture));
-  // The query has ended: tools refuse.
   const submit = capture.tools.find((tool) => tool.name === 'submit_draft');
   assert.ok(submit);
   assert.equal((await submit.handler(CLEAN_DRAFT, {})).isError, true);
@@ -239,19 +236,16 @@ test('no agent tool sets approved', async () => {
     ['submit_draft', CLEAN_DRAFT],
   ]);
   const id = await runBlogDraft(s.deps(query, capture));
-  // Exactly the blog tools, none of which names approval or publishing.
   assert.deepEqual(capture.tools.map((tool) => tool.name), EXPECTED_TOOLS);
   assert.deepEqual([...BLOG_TOOL_NAMES], EXPECTED_TOOLS);
   assert.deepEqual(capture.tools.map((tool) => tool.name).filter((name) => /approv|publish|status/i.test(name)), []);
   for (const tool of capture.tools) {
     assert.deepEqual(Object.keys(tool.inputSchema).filter((key) => /approv|publish|status|sha/i.test(key)), [], tool.name);
   }
-  // Calling every tool left the post a draft with no approval hash.
   const post = getBlogPost(s.db, id ?? -1);
   assert.equal(post?.status, 'draft');
   assert.equal(post?.approvedSha256, undefined);
   assert.equal(s.db.prepare("SELECT COUNT(*) AS n FROM blog_posts WHERE status IN ('approved','published') OR approved_sha256 IS NOT NULL").get()?.['n'], 0);
-  // The drafting module never imports or runs an approval or publish path.
   const source = readFileSync(fileURLToPath(new URL('./draft.js', import.meta.url)), 'utf8');
   for (const forbidden of ['markApproved', 'markPublished', 'approveBlogPost', 'publishApproved', 'publish.js', 'approved_sha256', "'approved'", "'published'"]) {
     assert.ok(!source.includes(forbidden), `draft.js mentions ${forbidden}`);

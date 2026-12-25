@@ -34,7 +34,6 @@ const record = (name: string, over: Record<string, unknown> = {}): Record<string
 
 const OWN: ProjectConfig = { name: 'bullpen', kind: 'code', workbenchProject: 'bullpen', repo: 'r', testCommand: ['npm', 'test'], deploy: { kind: 'none' } };
 
-/** A fake Keg (its prototype list) and a fake Workbench around the real client and sync. */
 function setup(db = openDatabase(':memory:'), tickets = new Map<string, WorkbenchTicket>()) {
   let items: Record<string, unknown>[] = [];
   const reads: string[] = [];
@@ -81,7 +80,7 @@ function setup(db = openDatabase(':memory:'), tickets = new Map<string, Workbenc
   return { db, projects, filed, told, tickets, reads, sync, finish, advance, list: (next: Record<string, unknown>[]) => void (items = next) };
 }
 
-test('an approved prototype becomes a fixed-shape project with three chained tickets, once', async () => {
+test('an approved prototype becomes a fixed-shape project with three chained tickets, once (BULLPEN-214)', async () => {
   const app = setup();
   app.list([record('gut-check'), record('waiting', { state: 'pending_approval' })]);
   await app.sync();
@@ -90,7 +89,6 @@ test('an approved prototype becomes a fixed-shape project with three chained tic
   assert.equal(rest.length, 0);
   assert.deepEqual(
     [project?.name, project?.repo, project?.testCommand, project?.deploy, project?.healthUrl, project?.deniedPaths, project?.githubTokenSecret],
-    // BULLPEN-214: prototype deploys run the Manta deploy script.
     ['proto-gut-check', 'https://github.com/keg-protos/gut-check.git', ['npm', 'test'],
       { kind: 'keg', kegService: 'proto-gut-check', deployCommand: ['../jonas-config/scripts/manta', 'deploy'] }, undefined, undefined, undefined],
   );
@@ -115,13 +113,12 @@ test('a repo outside keg-protos, a brief that is not the approved one and a take
   }
 });
 
-test('a first-version ticket starts only while it reads as filed from the brief whose full hash Keg holds', async () => {
+test('a first-version ticket starts only while it reads as filed from the brief whose full hash Keg holds (BULLPEN-83)', async () => {
   const app = setup();
   app.list([record('gut-check')]);
   await app.sync();
   const ticket = app.tickets.get('P-2') as WorkbenchTicket, refused = (id: string | WorkbenchTicket) => refuseEditedPrototypeTicket(app.db, typeof id === 'string' ? app.tickets.get(id) as WorkbenchTicket : id) !== undefined;
   assert.deepEqual([refused(ticket), refused({ ...ticket, description: `${ticket.description}\nalso add a login` })], [false, true]);
-  // BULLPEN-83 (reviewer): rows from before the hash was kept adopt it from their text; a cut-off pass files only what is missing.
   app.db.exec("UPDATE prototype_tickets SET brief_hash = NULL; DELETE FROM prototype_tickets WHERE step = 'smoke'");
   await app.sync();
   await app.sync();
@@ -153,7 +150,7 @@ test('Kevin hears each stage once, the link only with a healthy deploy, and a dr
   assert.deepEqual(app.projects.map((project) => project.name), ['bullpen']);
 });
 
-test('Kevin hears once that Bullpen will not go on by itself, and a drop stays listed for botkit with or without a bot', async () => {
+test('Kevin hears once that Bullpen will not go on by itself, and a drop stays listed for botkit with or without a bot (BULLPEN-84)', async () => {
   const app = setup();
   app.list([record('gut-check')]);
   await app.sync();
@@ -162,7 +159,6 @@ test('Kevin hears once that Bullpen will not go on by itself, and a drop stays l
   await app.sync();
   await app.sync();
   assert.deepEqual(app.told.map((notice) => [notice.kind, notice.text.includes('edited')]), [['prototype_news', true]]);
-  // BULLPEN-84: automatic runs stop at 6 (then 4 per round after Kevin's change) and he is asked once per round.
   const asked: number[] = [];
   app.tickets.set('P-9', { id: 'P-9', status: 'ready' } as WorkbenchTicket);
   for (const [count, at] of [[6, '09:00'], [3, '09:40'], [1, '09:41']] as const) {

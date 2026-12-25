@@ -18,7 +18,6 @@ const COORD_UID = 1001;
 const LIMITS: ResourceLimits = { memoryCapBytes: 1000 * MIB, commandMaxMs: 40 * MINUTE };
 const ROOT: GuardRoot = { pid: 100, runId: 'run-1', project: 'vivi', ticket: 'VIVI-82', agent: 'coord-vivi', directive: 0 };
 
-/** Pids 200-299 and 300-399 ending in 00 are shells (Bash tool calls), like 400 (an orphaned shell); the rest node. */
 function proc(pid: number, ppid: number, rssMiB: number, ageMin = 1, uid = COORD_UID, startTicks = pid * 10, comm = pid % 100 === 0 && pid >= 200 ? 'bash' : 'node'): ProcEntry {
   return { pid, ppid, uid, comm, rssBytes: rssMiB * MIB, startTicks, ageMs: ageMin * MINUTE };
 }
@@ -26,7 +25,6 @@ function proc(pid: number, ppid: number, rssMiB: number, ageMin = 1, uid = COORD
 class FakeProc implements ProcSource {
   signals: Array<[number, string]> = [];
   oom: Array<[number, number]> = [];
-  /** Signals and cmdline reads in order. */
   calls: string[] = [];
   constructor(public entries: ProcEntry[]) {}
   async list(): Promise<ProcEntry[]> {
@@ -67,7 +65,6 @@ function harness(entries: ProcEntry[], overrides: Partial<ResourceGuardDeps> = {
     notify: async (pid, uid, message) => {
       notes.push({ pid, uid, message });
     },
-    // The `limits` event (first pass, and on change) has its own test; the others look at stops only.
     record: (event) => {
       if (event.payload['action'] === 'limits') limitEvents.push(event);
       else events.push(event);
@@ -78,7 +75,6 @@ function harness(entries: ProcEntry[], overrides: Partial<ResourceGuardDeps> = {
   return { guard, fake, events, notes, limitEvents };
 }
 
-/** Bullpen (7) -> claude (100) -> bash (200) -> vitest (201) and its worker (202); bash (300) -> rg (301). */
 function tree(vitestMiB: number, vitestAgeMin = 1): ProcEntry[] {
   return [
     proc(1, 0, 1, 100, 0),
@@ -121,7 +117,6 @@ test('memory over the cap: the biggest command subtree gets the reason, SIGTERM,
   assert.equal(event?.payload['command'], 'cmd-200');
   assert.equal(event?.payload['capMiB'], 1000);
   assert.equal(event?.payload['notified'], true);
-  // The processes ignored SIGTERM (still listed): SIGKILL after the grace period, recorded too.
   await h.guard.settled();
   assert.deepEqual(h.fake.signals.filter(([, signal]) => signal === 'SIGKILL').map(([pid]) => pid).sort(), [200, 201, 202]);
   assert.equal(h.events[1]?.payload['action'], 'sigkill');
@@ -152,11 +147,9 @@ test('a command that survives SIGKILL (disk wait) is not stopped or recorded aga
   await h.guard.settled();
   assert.equal(h.events.length, 2);
   h.fake.signals = [];
-  // Still listed after SIGKILL: no new stop, and its memory does not get the rg command (300) stopped.
   await h.guard.check();
   assert.deepEqual(h.fake.signals, []);
   assert.equal(h.events.length, 2);
-  // Once it is gone, a new breach by the same pid with another start time is a new command.
   h.fake.entries = [...tree(100).filter((entry) => entry.pid < 200 || entry.pid >= 300), proc(200, 100, 3, 1, COORD_UID, 5), proc(201, 200, 1700, 1, COORD_UID, 6)];
   await h.guard.check();
   assert.equal(h.events.length, 3);
@@ -166,7 +159,6 @@ test('a command that survives SIGKILL (disk wait) is not stopped or recorded aga
 test('SIGKILL only reaches processes still alive with the same start time (no pid reuse), plus children they started since', async () => {
   const h = harness(tree(100, 57));
   await h.guard.check();
-  // 201 exited and its pid was reused; 202 is still there and started 203.
   h.fake.entries = [proc(100, SELF_PID, 250, 50), proc(201, 1, 10, 0, COORD_UID, 99_999), proc(202, 1, 50, 57), proc(203, 202, 5, 0)];
   h.fake.signals = [];
   await h.guard.settled();
@@ -185,12 +177,9 @@ test('no SIGKILL and no second event when the command is gone after SIGTERM', as
 test('orphaned coordinator processes count and are stopped, and so does anything else of a coordinator uid outside the run trees', async () => {
   const entries = [
     ...tree(100),
-    // A vitest left behind by an ended run (reparented to tini) and its worker.
     proc(400, 1, 900, 70),
     proc(401, 400, 100, 70),
-    // A coordinator-uid tree under Bullpen with no pinned claude (e.g. a stuck git of Bullpen's own): not exempt.
     proc(500, SELF_PID, 900, 70),
-    // Another uid entirely.
     proc(600, 1, 900, 70, 0),
   ];
   const h = harness(entries);
@@ -233,7 +222,6 @@ test('the time limit applies to every command: one that exec\'d in place (node u
 test('a run\'s claude is pinned by start time: a reused pid after claude exited is not treated as that run', async () => {
   const h = harness(tree(100));
   await h.guard.check();
-  // claude 100 exited, the pid was reused by an unrelated root process with an old child.
   h.fake.entries = [proc(SELF_PID, 1, 150, 100, 0), proc(100, 1, 10, 0, 0, 77), proc(260, 100, 10, 90, 0)];
   await h.guard.check();
   assert.deepEqual(h.fake.signals, []);
@@ -243,7 +231,6 @@ test('a run\'s next attempt (a new claude, a new pid) is pinned afresh: never tr
   let roots: GuardRoot[] = [ROOT];
   const h = harness(tree(100), { roots: () => roots });
   await h.guard.check();
-  // Attempt 2: claude 150, old and big, with an old big command; attempt 1's claude is gone.
   roots = [{ ...ROOT, pid: 150 }];
   h.fake.entries = [proc(SELF_PID, 1, 150, 100, 0), proc(150, SELF_PID, 400, 90, COORD_UID, 1500, 'claude'), proc(160, 150, 1000, 90)];
   await h.guard.check();
@@ -267,7 +254,6 @@ test('a process that exited and had its pid reused while notify ran is not sent 
   let calls = 0;
   fake.list = async () => {
     calls += 1;
-    // First list: the tree. Second (just before SIGTERM): 202 was replaced by another process with the same pid.
     return calls === 1 ? original : original.map((entry) => (entry.pid === 202 ? { ...entry, startTicks: 1 } : entry));
   };
   await h.guard.check();
@@ -290,7 +276,6 @@ test('over the cap with no command of at least 256 MiB: nothing is stopped, one 
   assert.equal(h.events.length, 1);
   assert.equal(h.events[0]?.payload['action'], 'none');
   assert.equal(h.events[0]?.payload['runs'], 5);
-  // Under the cap again, then over again: a new episode.
   h.fake.entries = entries.slice(0, 3);
   await h.guard.check();
   h.fake.entries = entries;
@@ -301,7 +286,6 @@ test('over the cap with no command of at least 256 MiB: nothing is stopped, one 
 test('children that outlive their stopped parent (reparented) are not stopped or recorded a second time as an orphan', async () => {
   const h = harness(tree(100, 57), { killGraceMs: 300 });
   await h.guard.check();
-  // 200 died; 201 and 202 (members of the command being stopped) were reparented to tini.
   h.fake.entries = [proc(1, 0, 1, 100, 0), proc(SELF_PID, 1, 150, 100, 0), proc(100, SELF_PID, 250, 50), proc(201, 1, 100, 57), proc(202, 201, 50, 57)];
   h.fake.signals = [];
   await h.guard.check();
@@ -316,7 +300,6 @@ test('children that outlive their stopped parent (reparented) are not stopped or
 test('the cap is the container limit minus Bullpen\'s headroom, an explicit value, or the floor', async () => {
   assert.equal(memoryCapBytes(undefined, 2048 * MIB), 2048 * MIB - BULLPEN_HEADROOM_BYTES);
   assert.equal(memoryCapBytes(1024, 2048 * MIB), 1024 * MIB);
-  // An explicit value above the container-derived cap is clamped: it can never switch the cap off.
   assert.equal(memoryCapBytes(8192, 2048 * MIB), 2048 * MIB - BULLPEN_HEADROOM_BYTES);
   assert.equal(memoryCapBytes(undefined, 600 * MIB), MIN_MEMORY_CAP_BYTES);
   assert.deepEqual(await containerMemoryLimit(async () => '2147483648\n', 8 * 1024 * MIB), { bytes: 2048 * MIB, source: 'cgroup' });
@@ -326,9 +309,8 @@ test('the cap is the container limit minus Bullpen\'s headroom, an explicit valu
   }, 4096 * MIB), { bytes: 4096 * MIB, source: 'host' });
 });
 
-test('parseProcEntry reads ppid, uid, VmRSS and start time (a comm with spaces and parens included)', () => {
+test('parseProcEntry reads ppid, uid, VmRSS and start time (a comm with spaces and parens included) (BULLPEN-73)', () => {
   const status = 'Name:\tvitest\nPPid:\t200\nUid:\t1001\t1001\t1001\t1001\nVmRSS:\t  1740800 kB\n';
-  // State, ppid, 9 more fields, then utime 30, stime 12, cutime 5, cstime 3 (BULLPEN-73), more, starttime 12345.
   const fields = ['S', '200', ...Array.from({ length: 9 }, () => '0'), '30', '12', '5', '3', ...Array.from({ length: 4 }, () => '0'), '12345', '0', '0'];
   const stat = `201 (node (vitest) x) ${fields.join(' ')}`;
   assert.deepEqual(parseProcEntry(201, status, stat, 200), { pid: 201, ppid: 200, uid: 1001, comm: 'node (vitest) x', rssBytes: 1740800 * 1024, startTicks: 12345, ageMs: 76_550, cpuTicks: 42, childCpuTicks: 8 });
@@ -352,7 +334,7 @@ test('a lasting failure is one error event, not one per pass', async () => {
   h.fake.list = async () => {
     throw new Error('proc worker stuck 3 times');
   };
-  await h.guard.check(); // a failing /proc read is an error event, never a throw
+  await h.guard.check();
   await h.guard.check();
   assert.equal(h.events[0]?.kind, 'error');
   assert.equal(h.events.filter((event) => event.kind === 'error').length, 1);
@@ -361,20 +343,15 @@ test('a lasting failure is one error event, not one per pass', async () => {
 test('the worker /proc source: calls that block time out; one stalled worker is one strike; stalls of cmdline never touch the poll', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'bullpen-procworker-'));
   const script = join(dir, 'stuck-worker.mjs');
-  // Answers list at once, never anything else: like a cmdline read blocked on a process's mmap lock.
   writeFileSync(script, "import { parentPort } from 'node:worker_threads'; parentPort.on('message', (m) => { if (m.op === 'list') parentPort.postMessage({ id: m.id, ok: true, result: [] }); });\n");
   const source = createWorkerProcSource(pathToFileURL(script));
   const started = Date.now();
-  // Several calls stalled on the same worker together: abandoned once, so the next calls still get a fresh worker.
   const together = await Promise.allSettled([source.setOomScoreAdj(1, 1, 1000), source.setOomScoreAdj(2, 2, 1000), source.setOomScoreAdj(3, 3, 1000), source.cmdline(4)]);
   assert.ok(together.every((result) => result.status === 'rejected'));
   await assert.rejects(source.cmdline(5), /timed out/);
-  // The poll has its own worker: unaffected by the stalled aux calls.
   assert.deepEqual(await source.list(), []);
   assert.ok(Date.now() - started < 10_000);
 });
-
-// ---- BULLPEN-73: the self-check's requests ------------------------------------------------------------------------
 
 function withCpu(entries: ProcEntry[], cpu: Record<number, [number, number]>): ProcEntry[] {
   return entries.map((entry) => {

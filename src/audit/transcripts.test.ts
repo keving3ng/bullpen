@@ -37,7 +37,6 @@ test('transcript capped and redacted', () => {
   assert.ok(!text.includes(SECRET), 'secret reached the transcript');
   assert.deepEqual(text.split('\n'), ['{"line":"token [redacted]"}', '{"line":"second"}', TRUNCATED_LINE, '']);
   assert.equal(TRUNCATED_LINE, '{"truncated":true}');
-  // A second writer on the same run (a retry attempt) keeps the cap and the single marker.
   const again = new TranscriptWriter(path, redactor, cap);
   again.append('{"line":"more"}');
   again.close();
@@ -70,7 +69,6 @@ test('readTranscriptChunk returns a bounded slice and the total size', () => {
 function plantTranscript(dir: string, name: string, bytes: number, ageMs: number): void {
   const path = join(dir, name);
   writeFileSync(path, '');
-  // Sparse: the size counts toward the quota without using disk.
   truncateSync(path, bytes);
   const at = new Date(NOW.getTime() - ageMs);
   utimesSync(path, at, at);
@@ -85,7 +83,6 @@ test('prune by age then size', () => {
   plantTranscript(dir, 'newest.jsonl', 200 * MIB, 1 * DAY_MS);
   pruneTranscripts(dir, NOW);
   assert.deepEqual(readdirSync(dir).sort(), ['middle.jsonl', 'newest.jsonl']);
-  // A missing directory is not an error.
   pruneTranscripts(join(dir, 'absent'), NOW);
   assert.equal(existsSync(join(dir, 'absent')), false);
 });

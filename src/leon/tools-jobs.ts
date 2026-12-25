@@ -11,7 +11,6 @@ import { announceStandingRule, hiddenRuleTextProblem } from './standing-proposal
 import { defineTool } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
 
-/** Printable ASCII only: any other character (invisible marks, blank-looking letters, bidi) can hide text from Kevin. */
 const PRINTABLE_ASCII_ONLY = /^[\x20-\x7E]*$/;
 const JOB_NAME_PATTERN = /^[a-z0-9-]{3,40}$/;
 
@@ -22,7 +21,6 @@ export const CREATE_JOB_SHAPE = {
   delivery: z.enum(['telegram', 'none']).describe('telegram: the reply of each run is sent to Kevin; none: nothing is sent'),
 };
 
-/** Leon can only pause a job: `true` is not accepted, so no tool call can turn one on. */
 export const UPDATE_JOB_SHAPE = {
   job_id: z.number().int().min(1),
   active: z.literal(false).describe('Only false (pause). To change a job, propose a new one with create_job.'),
@@ -33,7 +31,6 @@ export const LIST_JOBS_SHAPE = {};
 type CreateJobInput = z.output<z.ZodObject<typeof CREATE_JOB_SHAPE>>;
 type UpdateJobInput = z.output<z.ZodObject<typeof UPDATE_JOB_SHAPE>>;
 
-/** The whole job as Kevin will read it in the approval request, so approving it means approving exactly this. */
 export function jobDirectiveText(name: string, schedule: string, tz: string, delivery: JobDelivery, prompt: string): string {
   return `Scheduled job "${name}" (${schedule}, ${tz}, delivery ${delivery}): ${prompt}`;
 }
@@ -56,14 +53,12 @@ function scheduleProblem(schedule: string, tz: string, now: Date): string | unde
   }
 }
 
-/** The prompt must already be the exact one-line text Kevin sees, so what he approves is what runs. */
 function promptFormProblem(prompt: string): string | undefined {
   if (!PRINTABLE_ASCII_ONLY.test(prompt)) return 'the prompt must be plain ASCII on one line (printable characters 0x20-0x7E only: no newlines, accents, emoji or invisible characters)';
   if (flattenDirectiveText(prompt) !== prompt) return 'the prompt must be one line with single spaces, no double quotes and no leading or trailing space, exactly as Kevin will read it';
   return undefined;
 }
 
-/** Why this job cannot be proposed, or undefined when it can. Nothing is stored before every check passes. */
 function creationProblem(deps: LeonToolDeps, input: CreateJobInput, text: string): string | undefined {
   const badSchedule = scheduleProblem(input.schedule, deps.tz, new Date());
   if (badSchedule !== undefined) return `bad schedule: ${badSchedule}`;
@@ -80,11 +75,6 @@ function creationProblem(deps: LeonToolDeps, input: CreateJobInput, text: string
   return undefined;
 }
 
-/**
- * A job is a standing rule: it is stored with an inactive directive, and the scheduler runs it only
- * while that directive is active, i.e. after Kevin's /approve (and not after /revoke). This works from any
- * turn origin because it can only propose.
- */
 async function createJob(deps: LeonToolDeps, input: CreateJobInput): Promise<string> {
   const schedule = input.schedule.trim();
   const text = jobDirectiveText(input.name, schedule, deps.tz, input.delivery, input.prompt);
@@ -104,7 +94,6 @@ async function createJob(deps: LeonToolDeps, input: CreateJobInput): Promise<str
   return `Job ${input.name} proposed. ${announced}`;
 }
 
-/** Pause only, and only Leon's own jobs: the built-in jobs (heartbeat, briefs, rotation) are not his to stop. */
 function pauseJob(deps: LeonToolDeps, input: UpdateJobInput): string {
   const job = listJobs(deps.db, false).find((candidate) => candidate.id === input.job_id);
   if (job === undefined) return refuse(`no job with id ${input.job_id}`);
@@ -117,7 +106,6 @@ function isApproved(deps: LeonToolDeps, job: Job): boolean {
   return isJobApproved(deps.db, job);
 }
 
-/** The prompt of a job whose directive is not active (unapproved or revoked) is not Kevin's authority: fenced. */
 function jobForLeon(deps: LeonToolDeps, job: Job): Record<string, unknown> {
   const approved = isApproved(deps, job);
   return {

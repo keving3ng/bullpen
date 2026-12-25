@@ -1,4 +1,3 @@
-/** Keg's prototype API (jonas-config docs/PROTOTYPES-CONTRACT.md §3 to §5). */
 import { z } from 'zod';
 import { briefSchema, prototypeNameSchema } from '../prototypes/brief.js';
 import type { PrototypeBrief } from '../prototypes/brief.js';
@@ -25,18 +24,15 @@ export type PrototypeRecord = z.infer<typeof recordSchema>;
 const repoTokenSchema = z.object({ token: z.string().min(1), expires_at: z.number() });
 
 export interface KegPrototypesClient {
-  /** Every prototype in every state. A record that does not fit the contract is skipped and counted in `invalid`. */
   list(): Promise<{ items: PrototypeRecord[]; invalid: number }>;
   request(name: string, brief: PrototypeBrief): Promise<PrototypeRecord>;
   drop(name: string): Promise<void>;
-  /** A one-hour token for that prototype's repo only, asked with the credential Keg minted for its service. */
   repoToken(name: string, mintedToken: string): Promise<string>;
 }
 
 export interface KegPrototypesOptions {
   baseUrl: string;
   agent: string;
-  /** The minter token. */
   getToken: () => Promise<string>;
   fetch: typeof fetch;
 }

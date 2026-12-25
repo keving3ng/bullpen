@@ -5,7 +5,6 @@ import type { ModelTicket } from './model.js';
 
 const OPUS = 'claude-opus-5-6';
 const SONNET = 'claude-sonnet-5-6';
-/** A pure code ticket: nothing in it is visual, and it says enough to tell. */
 const CODE: ModelTicket = { title: 'Retry the Workbench claim', labels: ['bug'], description: 'Fix src/clients/workbench.ts', acceptance: 'A test covers it' };
 
 test('BULLPEN-71, BULLPEN-307, BULLPEN-450: Sonnet for a well-scoped ticket, the ticket-named model otherwise; protected projects and visual or unclear tickets stay on Opus', () => {
@@ -35,14 +34,12 @@ test('BULLPEN-71, BULLPEN-307, BULLPEN-450: Sonnet for a well-scoped ticket, the
     ['free text is not a model', { implementationModel: 'haiku implements, opus reviews' }, false, `${OPUS}:default`],
     ['flag-like value is not a model', { implementationModel: '--dangerously-skip' }, false, `${OPUS}:default`],
     ['protected project, ticket asks for haiku', { implementationModel: 'haiku' }, true, `${OPUS}:protected_project`],
-    // BULLPEN-307: visual work runs on the frontier model whatever the ticket asks for or how small it is.
     ['BULLPEN-307: visual label, haiku asked', { implementationModel: 'haiku', labels: ['visual'], complexity: 1 }, false, `${OPUS}:visual`],
     ['BULLPEN-307: stylesheet named, haiku asked', { implementationModel: 'claude-haiku-5-5', description: 'Tighten web/app.css spacing' }, false, `${OPUS}:visual`],
     ['BULLPEN-307: visual, sonnet asked', { implementationModel: 'sonnet', labels: ['UI'] }, false, `${OPUS}:visual`],
     ['BULLPEN-307: visual, an Opus id asked is kept', { implementationModel: 'claude-opus-5-5[1m]', labels: ['layout'] }, false, 'claude-opus-5-5[1m]:visual'],
     ['BULLPEN-307: visual, nothing asked', { acceptance: 'The logo.svg is centred' }, false, `${OPUS}:visual`],
     ['BULLPEN-307: protected project wins over visual', { labels: ['visual'] }, true, `${OPUS}:protected_project`],
-    // BULLPEN-307: too little to tell whether it is visual: not trusted to Haiku.
     ['BULLPEN-307: haiku asked, no description or acceptance', { implementationModel: 'haiku', description: ' ', acceptance: '' }, false, `${OPUS}:unclear`],
     ['BULLPEN-307: haiku asked, labels unreadable', { implementationModel: 'haiku', labelsUnreadable: true }, false, `${OPUS}:unclear`],
   ];

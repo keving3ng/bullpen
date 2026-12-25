@@ -46,7 +46,6 @@ interface Setup {
   build: { snapshot: () => OfficeSnapshot };
   secretReads: { count: number; fail: boolean };
   sleeps: number[];
-  /** Runs once on the next fetch, before it answers (to trigger during an in-flight push). */
   duringFetch: { hook: (() => void) | undefined };
   push: () => Promise<void>;
 }

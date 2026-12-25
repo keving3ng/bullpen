@@ -8,13 +8,6 @@ import { abortAfter } from '../async.js';
 import { HAIKU } from '../models.js';
 import type { ModelSetting } from '../models.js';
 
-/**
- * One triage query per ticket: a fresh, unsaved SDK session on a cheap model whose only tool is
- * submit_decision. It has no built-in tools (no shell, files or web), no settings files and no
- * credentials beyond the OAuth token. What it submits is untrusted and validated by code (decision.ts).
- */
-
-/** BULLPEN-173: Haiku 5.5; medium effort, since a triage decision moves a ticket into or out of the Ready queue. */
 export const TRIAGE_MODEL: ModelSetting = { model: HAIKU, effort: 'medium' };
 export const TRIAGE_MAX_TURNS = 4;
 export const TRIAGE_TIMEOUT_MS = 2 * 60_000;
@@ -30,17 +23,14 @@ type CallToolResult = Awaited<ReturnType<SdkMcpToolDefinition['handler']>>;
 
 export interface TriageQueryDeps {
   query: QueryFn;
-  /** Builds the in-process MCP server; tests capture the tool here. */
   buildServer?: (tools: SdkMcpToolDefinition[]) => McpSdkServerConfigWithInstance;
 }
 
-/** What one query produced: the raw submission (untrusted, unvalidated) and why the query failed, if it did. */
 export interface TriageQueryResult {
   submitted: unknown;
   failure: string | undefined;
 }
 
-/** Decides one ticket from its prompt (runTriageQuery with its deps bound). */
 export type DecideTicket = (prompt: string) => Promise<TriageQueryResult>;
 
 interface QuerySession {
@@ -52,7 +42,6 @@ function errorResult(text: string): CallToolResult {
   return { content: [{ type: 'text', text }], isError: true };
 }
 
-/** Checks the shape only, so the model can correct a malformed call; the meaning is checked by code later. */
 function submitHandler(session: QuerySession): SdkMcpToolDefinition['handler'] {
   return async (args: unknown): Promise<CallToolResult> => {
     if (!session.open) return errorResult(STALE_TOOL_CALL_ERROR);
@@ -80,7 +69,6 @@ function triageOptions(deps: TriageQueryDeps, tools: SdkMcpToolDefinition[], abo
   });
 }
 
-/** Runs one triage query (TRIAGE_TIMEOUT_MS limit). Never throws. */
 export async function runTriageQuery(deps: TriageQueryDeps, prompt: string): Promise<TriageQueryResult> {
   const session: QuerySession = { open: true, submitted: undefined };
   const tools = buildTriageTools(session);

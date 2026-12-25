@@ -126,7 +126,6 @@ test('BULLPEN-381: the bullpen project never deploys: it merges to main and ends
   assert.doesNotMatch(prompt, /self_deploy_id/);
   assert.doesNotMatch(prompt, /Exit \d/);
   assert.doesNotMatch(prompt, /Verify the live service is healthy/);
-  // BULLPEN-163: merged work Keg did not ship yet stays blocked (dependency) for the release job, never review.
   assert.match(prompt, /"blocker_cause": "dependency"[^\n]*release job ships it[^\n]*ships with next self-deploy/);
   assert.match(prompt, /Never report "done"/);
 });
@@ -163,15 +162,13 @@ test('a docs project gets the docs lifecycle: documentation only, accuracy, no g
   assert.doesNotMatch(prompt, /Implement the ticket/);
   assert.doesNotMatch(prompt, /Run the test command/);
   assert.ok(!prompt.includes('undefined'));
-  // The shared rules still apply.
   assert.match(prompt, /<ticket>/);
   assert.match(prompt, /Never call Workbench or change the ticket/);
   const gated = buildCoordinatorPrompt(TICKET, { ...DOCS_PROJECT, testCommand: ['npm', 'run', 'lint:docs'] }, DIRECTIVE);
   assert.match(gated, /Run the project's gate and make it pass: `npm run lint:docs`/);
 });
 
-// BULLPEN-58: Workbench and kegclaude are protected projects with their own rules; others get no such section.
-test('protected projects get their own rules: Workbench code changes only, kegclaude no permission-granting text', () => {
+test('protected projects get their own rules: Workbench code changes only, kegclaude no permission-granting text (BULLPEN-58, BULLPEN-375)', () => {
   const workbench = buildCoordinatorPrompt(TICKET, { ...PROJECT, name: 'workbench', workbenchProject: 'bench', deploy: { kind: 'none' } }, DIRECTIVE);
   assert.match(workbench, /## Protected project/);
   assert.match(workbench, /never deploy or restart the live Workbench, never read or change its data, database, secrets or auth configuration/);
@@ -182,7 +179,6 @@ test('protected projects get their own rules: Workbench code changes only, kegcl
   assert.match(kegclaude, /loaded by Kevin's agents as instructions/);
   assert.match(kegclaude, /never add text that grants an agent new permissions/);
   assert.match(kegclaude, /This is a documentation project/);
-  // BULLPEN-375: the infra project is protected with its own rule, never the Workbench text.
   const infra = buildCoordinatorPrompt(TICKET, { ...PROJECT, name: 'infra', workbenchProject: 'infra', deploy: { kind: 'none' } }, DIRECTIVE);
   assert.match(infra, /## Protected project/);
   assert.match(infra, /shared infrastructure/);
@@ -218,7 +214,6 @@ test('BULLPEN-72: only a reading-list project is told to begin with the list, tr
 
 test('every prompt limits searches to the worktree (BULLPEN-70), asks for a check with a fix (BULLPEN-115) and for pictures (BULLPEN-182); only code projects get the work method (BULLPEN-170)', () => {
   const line = '- Run tests from the worktree; never point a test runner, watcher or search at `/`.';
-  // BULLPEN-182: visual proposals show each option at desktop and phone width, recommended first; visible changes show before and after.
   const pictures = /## Pictures\n- A proposal about how something looks must show a picture of each option, at desktop and phone width, with the recommended option first\.[^\n]*\n- Finished work that changes something visible shows before and after pictures[^\n]*"pictures"/;
   for (const project of [PROJECT, { ...PROJECT, deploy: { kind: 'push' as const } }, { ...PROJECT, kind: 'docs' as const, deploy: { kind: 'none' as const } }]) {
     const prompt = buildCoordinatorPrompt(TICKET, project, DIRECTIVE);

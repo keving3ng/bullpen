@@ -5,11 +5,6 @@ import { latestStuckCount, recentTriageDecisions, skippedCountSince, triageTotal
 import { defineTool, LEON_ACTOR } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
 
-/**
- * Leon can see what Tess (the triage worker) did and pause her; he cannot resume her or triage himself.
- * Only Kevin's /triage on turns triage back on.
- */
-
 const STATUS_WINDOW_MS = 24 * 60 * 60 * 1000;
 const RECENT_DECISION_LIMIT = 10;
 const TRIAGE_KIND = 'triage';

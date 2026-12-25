@@ -9,7 +9,6 @@ const SERVICE_VALUE = 'per-service-secret-value';
 const MINTER_VALUE = 'minter-secret-value';
 const OPTED_IN: KegServiceCatalog = { vivisualizer: { deployers: ['bullpen'] }, overpour: { deployers: [] } };
 
-/** A vault holding exactly `secrets`; every other name is vault_secret_missing. */
 function vault(secrets: Record<string, string>, asked: string[] = []): (name: SecretName) => Promise<string> {
   return async (name) => {
     asked.push(name);

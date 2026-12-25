@@ -1,5 +1,3 @@
-// BULLPEN-119: the reach table. Adding a guard or a required field? Add the caller or entry to the table in these
-// tests; do not special-case it in the guard. Never loosen a guard to make a row pass: the guard fails closed.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
@@ -17,7 +15,6 @@ const TRUSTED_PROXY = '172.27.0.1';
 const BOTKIT_CONTAINER = '172.30.0.2';
 const NOW_MS = 1_000_000;
 const ANSWERED = [200, 400, 422];
-/** The routes' method: botkit polls the outbox with GET and posts everything else. */
 const GET_ROUTES: readonly string[] = [`${BOTKIT_PREFIX}outbox`];
 
 const v4 = (address: string, cidr: string): NetworkInterfaceInfo => ({ address, cidr, netmask: '', family: 'IPv4', mac: '', internal: false });

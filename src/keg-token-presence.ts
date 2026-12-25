@@ -7,27 +7,17 @@ const MINTER_SECRET: SecretName = 'keg-minter-token';
 
 export type HasKegToken = (service: string) => Promise<boolean>;
 
-/** The longest a fetched Keg service catalog is trusted for dispatch presence. */
 export const KEG_CATALOG_CACHE_MS = 60_000;
 
 export interface KegCatalogSource {
-  /** The Keg service catalog, fetched with the minter token (shared discovery). */
   catalog: (minterToken: string) => Promise<KegServiceCatalog>;
-  /** Clock for the catalog cache; default Date.now. */
   now?: () => number;
 }
 
 export interface KegTokenResolver {
-  /** The per-service token only; undefined when it is missing. Other errors reject. */
   readServiceKegToken: (service: string) => Promise<string | undefined>;
-  /** Whether the per-service token exists (status reads need it). Value discarded. */
   hasServiceKegToken: HasKegToken;
-  /**
-   * Whether a dispatch for the service can get a Keg credential: the per-service token exists, or
-   * the minter token exists and the service opted Bullpen in (Keg catalog `deployers`). Never mints.
-   */
   hasDispatchKegToken: HasKegToken;
-  /** The mint-only token; undefined when it is missing. Supervisor code only, never a coordinator. */
   readMinterToken: () => Promise<string | undefined>;
 }
 
@@ -44,7 +34,6 @@ export async function readIfPresent(getSecret: (name: SecretName) => Promise<str
   }
 }
 
-/** Caches a successful catalog fetch for KEG_CATALOG_CACHE_MS; a failure is never cached. */
 function cachedCatalog(source: KegCatalogSource): (minterToken: string) => Promise<KegServiceCatalog> {
   const now = source.now ?? Date.now;
   let cached: { catalog: KegServiceCatalog; fetchedAt: number } | undefined;
@@ -56,13 +45,6 @@ function cachedCatalog(source: KegCatalogSource): (minterToken: string) => Promi
   };
 }
 
-/**
- * Only a missing secret counts as absent: any other failure (outage, auth, Keg unreachable) is
- * rethrown, so it never looks like a missing or a present token. The metadata endpoint is not
- * permitted by the vault policy, so presence is a read whose value is dropped. Secrets are never
- * cached: a token Kevin just created counts on the next check. Without a catalog source the minter
- * path never counts as present.
- */
 export function createKegTokenResolver(getSecret: (name: SecretName) => Promise<string>, catalogSource?: KegCatalogSource): KegTokenResolver {
   const catalog = catalogSource === undefined ? undefined : cachedCatalog(catalogSource);
   const readServiceKegToken = (service: string): Promise<string | undefined> => readIfPresent(getSecret, `keg-token-${service}`);
@@ -82,7 +64,6 @@ export function createKegTokenResolver(getSecret: (name: SecretName) => Promise<
   };
 }
 
-/** The services (deduplicated, in the given order) whose Keg token is missing. A check failure rejects. */
 export async function missingKegServices(services: string[], hasKegToken: HasKegToken): Promise<string[]> {
   const missing: string[] = [];
   for (const service of [...new Set(services)]) {

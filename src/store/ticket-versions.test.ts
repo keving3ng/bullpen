@@ -10,7 +10,6 @@ function ticketAt(version: number): WorkbenchTicket {
   return { id: 'POUR-1', projectId: 'pour', title: 't', description: '', acceptance: '', status: 'ready', version, labels: [], priority: 2, createdBy: 'human' };
 }
 
-/** A Workbench where every write bumps the version by one; `failReads` makes getTicket throw. */
 function fakeWorkbench(): { client: WorkbenchClient; bump: () => void; failReads: boolean } {
   let version = 1;
   const state = { failReads: false, bump: () => { version += 1; }, client: undefined as unknown as WorkbenchClient };
@@ -52,7 +51,6 @@ test('claims, updates, heartbeats, releases and comments note the version they l
   assert.equal(ownVersion(db, 'POUR-1'), 5);
   await wb.comment('POUR-1', 'note');
   assert.equal(ownVersion(db, 'POUR-1'), 6);
-  // Someone else edits: the version moves past Bullpen's own.
   fake.bump();
   assert.equal(ownVersion(db, 'POUR-1'), 6);
 });

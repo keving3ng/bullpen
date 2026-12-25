@@ -1,10 +1,3 @@
-/**
- * The publish-path check behind `dist/blog/publish-check-cli.js` (an operator one-shot, never run by the
- * app). It proves Bullpen's secret and URL reach kgeng.dev's CMS without making anything public:
- * PUT a fixed post with `published: false`, then confirm the public read does not show it.
- * The check post stays in the CMS, unpublished; a rerun only updates it.
- */
-
 export const CHECK_SLUG = 'bullpen-publish-check';
 const CHECK_TITLE = 'Bullpen publish check';
 const CHECK_MARKDOWN = 'Not public. Written by Bullpen to check its publish path.';
@@ -16,7 +9,6 @@ const HTTP_NOT_FOUND = 404;
 
 export const EXIT_PASS = 0;
 export const EXIT_FAIL = 1;
-/** The check post is publicly visible: someone must unpublish it. */
 export const EXIT_PUBLIC = 3;
 
 export interface PublishCheckDeps {
@@ -46,7 +38,6 @@ async function publicStatus(deps: PublishCheckDeps): Promise<number> {
   return response.status;
 }
 
-/** Runs the check and returns the exit code. Prints status codes only, never the secret. */
 export async function runPublishCheck(deps: PublishCheckDeps): Promise<number> {
   const putStatus = await putUnpublished(deps);
   deps.print(`PUT ${deps.baseUrl}/api/cms/posts/${CHECK_SLUG} (published:false): HTTP ${putStatus}`);

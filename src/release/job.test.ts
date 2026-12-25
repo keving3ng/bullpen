@@ -31,8 +31,6 @@ import { recordTicketSummary } from '../store/ticket-summaries.js';
 import type { ReleaseRunOutcome } from './workspace.js';
 import type { PacerDenial } from '../usage/pacer.js';
 
-/** BULLPEN-163: the release job ships unreleased merges to main through Keg's gated self-deploy, batched. */
-
 const START = new Date('2026-12-12T15:00:00Z');
 const HEAD = 'a'.repeat(40);
 const NEXT_HEAD = 'e'.repeat(40);
@@ -48,7 +46,6 @@ const OK_RUN: ReleaseRunOutcome = { step: 'self-deploy', code: 0, output: '{"sta
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 const UNTRUSTED_CREATOR = 'bullpen-triage';
-/** How long a fake run waits to be aborted before it ends on its own. */
 const RUN_WAIT_MS = 1000;
 
 interface FakeTicket {
@@ -60,65 +57,43 @@ interface FakeTicket {
 }
 
 interface Setup {
-  /** HTTP statuses the next live-release records fail with, in order. */
   recordFailures?: number[];
-  /** BULLPEN-452: the reviewer's verdict the self-deploy recorded. */
   review?: { clean: boolean; reason?: string };
   retryInFlight?: (releaseId: string) => boolean;
   base?: string | undefined;
   kegRows?: KegSelfDeployRow[];
-  /** What Keg lists once a self-deploy has run (default: kegRows). */
   kegRowsAfterRun?: KegSelfDeployRow[];
   activeRuns?: RunSummary[];
   finishesFirst?: Record<string, string>;
   notKnownSafe?: Record<string, UnsureCommand[]>;
   telegramDown?: boolean;
   auth?: ClaudeAuth | undefined;
-  /** Workbench state per ticket; created_by `bullpen-triage` marks an untrusted creator. */
   tickets?: Record<string, FakeTicket>;
   subjects?: string[];
-  /** autonomyAllowed's answers in order; the last one repeats. */
   autonomy?: boolean[];
   outcome?: ReleaseRunOutcome;
-  /** The run waits until it is aborted (and reports a kill). */
   runUntilAborted?: boolean;
-  /** Whether `npm run self-deploy` recorded Keg's 202 for this release. */
   accepted?: boolean;
   status?: Partial<SelfDeployStatus>;
-  /** Keg has no self-deploy by the id submitted (404). */
   selfDeployGone?: boolean;
   goneStatus?: number;
-  /** Ticket ids Workbench does not have (404). */
   unknown?: string[];
-  /** Workbench reads fail with a 503 while this is true. */
   workbenchDown?: { down: boolean };
-  /** remoteMain (ls-remote of main) throws while this is true. */
   remoteFails?: { fail: boolean };
-  /** mainBundle (Bullpen's fetch of main) throws while this is true. */
   fetchFails?: { fail: boolean };
-  /** Keg's mint answers 5xx this many times first. */
   mintFailures?: number;
-  /** Workbench refuses this many updates of each ticket before accepting (Infinity: always). */
   updateFailures?: Record<string, number>;
-  /** The pacer's refusal of the release's Claude request (BULLPEN-166); the fake reports it through onDenied. */
   pacerDenial?: PacerDenial;
   beforeRemote?: (() => Promise<void>) | undefined;
   pacerRetryAt?: number;
-  /** BULLPEN-201 (decision 6): joining the live candidate into main fails. */
   joinFails?: boolean;
-  /** BULLPEN-201 (decision 6): building the held-out candidate fails. */
   candidateFails?: boolean;
-  /** BULLPEN-201: tickets the candidate build holds as dependents of the blamed ones. */
   dependents?: string[];
-  /** Each run's outcome in turn (then `outcome`); with it, Keg accepted only a run that succeeded. */
   outcomes?: ReleaseRunOutcome[];
-  /** BULLPEN-208: the plain notes `npm run self-deploy` recorded with Keg's 202. */
   notes?: { changes: string[]; together?: string };
-  /** Called as the release reads its credential, fetches main and runs its commands. */
   during?: ((step: 'auth' | 'bundle' | 'run') => void) | undefined;
 }
 
-/** Bullpen's own awaiting-release blocker (finalize.ts), the only block the release job closes. */
 const RELEASE_WAIT: TicketBlocker = { cause: 'dependency', reason: 'merged', resolutionOwner: 'agent', resolutionAction: AWAITING_RELEASE_ACTION };
 const WAITING: FakeTicket = { status: 'blocked', blocker: RELEASE_WAIT };
 const ALL_WAITING = { 'BULLPEN-94': WAITING, 'BULLPEN-95': WAITING, 'BULLPEN-127': WAITING };
@@ -127,7 +102,6 @@ function ticket(id: string, fake: FakeTicket | undefined): WorkbenchTicket {
   return { id, projectId: 'bullpen', title: fake?.title ?? `title of ${id}`, description: '', acceptance: '', status: fake?.status ?? 'done', version: 3, labels: fake?.labels ?? [], priority: 1, createdBy: fake?.createdBy ?? 'human', createdByAuthenticated: true };
 }
 
-/** The fake commit id of the subject at `index` (oldest first). */
 function shaOf(index: number): string {
   return String(index + 1).padStart(40, '0');
 }
@@ -219,7 +193,6 @@ function setup(options: Setup = {}) {
       selfDeploys: async () => (runs.length > 0 ? (options.kegRowsAfterRun ?? options.kegRows) : options.kegRows) ?? [],
       selfDeploy: async (id) => ((options.selfDeployGone === true) ? Promise.reject(new KegError('gone', options.goneStatus ?? 404)) : { id, state: 'succeeded', workbench_task_id: minted.at(-1) ?? 'BULLPEN-94', commit_sha: lastCommit, created_at: clock.now.getTime(), release_id: RELEASE_ID, watch_result: 'passed', watch_reason: null, error: null, code: null, ...options.status }),
       mint: async (anchor) => {
-        // Like Keg's real mint: no credential for a ticket Workbench does not have.
         if (options.unknown?.includes(anchor) === true) throw new KegError('provenance unavailable', 409, 'provenance_unavailable');
         if (mintFailures > 0) {
           mintFailures -= 1;
@@ -283,7 +256,6 @@ function setup(options: Setup = {}) {
     },
   };
   const job = new ReleaseJob(deps);
-  /** Heartbeats: each one looks, then waits for whatever it started. */
   const beats = async (count: number): Promise<void> => {
     for (let beat = 0; beat < count; beat += 1) {
       await job.tick();
@@ -460,10 +432,8 @@ test('BULLPEN-163: the self-deploy names the oldest trusted ticket and batches t
   assert.equal(h.runs.length, 1);
   const env = h.runs[0]?.selfDeployEnv ?? {};
   assert.equal(env['WORKBENCH_TASK_ID'], 'BULLPEN-94');
-  // BULLPEN-200: every unreleased ticket on main rides in this one release on its own, with no approval asked.
   assert.equal(env['BULLPEN_SELF_DEPLOY_ALSO'], 'BULLPEN-95,BULLPEN-127');
   assert.equal(env['BULLPEN_TICKET_TITLE'], 'Ship BULLPEN-94/95/127');
-  // BULLPEN-163 (security review): trusted titles lose control characters.
   assert.match(env['BULLPEN_TICKET_ACCEPTANCE'] ?? '', /- BULLPEN-127: act then tell$/m);
   assert.deepEqual(h.minted, ['BULLPEN-94']);
   assert.deepEqual(h.revoked, ['cred-1']);
@@ -480,7 +450,6 @@ for (const [name, review, expected] of [
     await h.beats(3);
     const text = h.sent.find((sent) => sent.includes('Bullpen update ready')) ?? '';
     assert.ok(text.includes(expected), text);
-    // BULLPEN-452: the run writes the recorded verdict, so even a clean one never becomes advice to approve.
   assert.doesNotMatch(text, /found no blockers|I recommend approving/);
   });
 }
@@ -596,7 +565,6 @@ test('BULLPEN-163: a live release closes only trusted tickets blocked on the rel
     assert.equal(patch['blocker'], null);
     assert.match(String(patch['result']), new RegExp(`live: Keg release ${RELEASE_ID}, self-deploy ${SD_ID} succeeded, commit ${HEAD}, health watch passed`));
     assert.match(String(patch['retroactive_reason']), new RegExp(SD_ID));
-    // Closed once: the release is ended, so later beats close nothing again.
     await h.beats(2);
     assert.equal(h.updates.length, 2, name);
     const untrusted = name.includes('untrusted');
@@ -647,7 +615,6 @@ test('BULLPEN-427: a shipped ticket on hold, by label or by /hold, stays blocked
 test('BULLPEN-163 (review 1): a failed release is never retried for the same main commit and Kevin hears once; a new commit ships', async () => {
   const cases: Array<[string, Setup]> = [
     ['tests failed before Keg (exit 5)', { accepted: false, outcome: { step: 'self-deploy', code: 5, output: 'self-deploy failed: tests failed' } }],
-    // BULLPEN-201: a block that cannot be held on part of the release fails it whole, as before.
     ['the reviewer blamed every ticket', { accepted: false, outcome: blockedOn(SHIPPED) }],
     ['no candidate could be built without the blamed change', { accepted: false, outcome: blockedOn(['BULLPEN-95']), candidateFails: true }],
     ['Keg records no base, so the commits read may be live already', { accepted: false, outcome: blockedOn(['BULLPEN-95']), base: undefined }],
@@ -661,11 +628,9 @@ test('BULLPEN-163 (review 1): a failed release is never retried for the same mai
       h.clock.now = new Date(h.clock.now.getTime() + 2 * HOUR_MS);
     }
     assert.equal(h.runs.length, 1, name);
-    // BULLPEN-304 (noise): a refused change is the agent's to fix, so Kevin is not told; a Keg-side end still is.
     const refused = options.outcome !== undefined;
     assert.equal(h.sent.length, refused ? 0 : 1, name);
     if (!refused) assert.match(h.sent[0] ?? '', /did not go live, so those tickets stay open/, name);
-    // BULLPEN-258: Kevin is told why, so he can act on it.
     if (name === 'Keg rolled it back') assert.match(h.sent[0] ?? '', /readyz failed/, name);
     h.clock.head = NEXT_HEAD;
     await h.beats(1);
@@ -673,7 +638,6 @@ test('BULLPEN-163 (review 1): a failed release is never retried for the same mai
   }
 });
 
-/** `npm run self-deploy`'s output when the reviewer pinned its block on `tickets` (BULLPEN-201). */
 function blockedOn(tickets: readonly string[]): ReleaseRunOutcome {
   const output = [`reviewer important [${tickets[0] ?? ''}]: misses acceptance`, `reviewer blocked tickets: ${tickets.join(', ')}`, 'self-deploy failed: the reviewer blocked the change'].join('\n');
   return { step: 'self-deploy', code: 5, output };
@@ -720,28 +684,21 @@ test('BULLPEN-201 (decision 6): a reviewer block on one ticket holds only its ch
   assert.equal(h.stages().filter((stage) => stage === 'release_failed').length, 0, 'not reported as a failed release');
   const candidateRow = h.db.prepare('SELECT tickets, closable, candidate_branch FROM self_releases WHERE head = ?').get(CANDIDATE);
   assert.deepEqual([candidateRow?.['tickets'], candidateRow?.['closable']], ['["BULLPEN-94","BULLPEN-127"]', '["BULLPEN-94","BULLPEN-127"]'], 'a held ticket is never closed by the candidate');
-  // Live and healthy: only the candidate's tickets close.
   await h.beats(1);
   assert.deepEqual(h.updates.slice(1).map((update) => [update.id, update.patch['status']]), [['BULLPEN-94', 'done'], ['BULLPEN-127', 'done']]);
-  // Keg now runs the candidate: main is joined to it (no file changes), then the held work ships alone on the next beat.
   h.clock.base = CANDIDATE;
   await h.beats(1);
   assert.deepEqual([h.joins, h.clock.head, h.runs.length], [[CANDIDATE], JOINED, 2]);
   options.subjects?.push('BULLPEN-96: next');
   await h.beats(1);
-  // Reviewer findings: BULLPEN-95 has no rework yet, so it stays held (never reviewed whole again), and a chained
-  // candidate keeps what the live one shipped out of its scope.
   assert.deepEqual([h.runs.length, h.candidates[1]?.held, h.candidates[1]?.alreadyLive], [3, ['BULLPEN-95'], [shaOf(0), shaOf(2), shaOf(4)]]);
   assert.equal(h.runs[2]?.selfDeployEnv['BULLPEN_TICKET_TITLE'], releaseTitle(['BULLPEN-96']), 'what the candidate shipped is not shipped again');
   assert.equal(h.db.prepare('SELECT candidate_picked FROM self_releases WHERE candidate_branch IS NOT NULL ORDER BY rowid DESC').get()?.['candidate_picked'], JSON.stringify([0, 2, 4, 5].map(shaOf)));
-  // BULLPEN-201 (reviewer finding): a candidate Keg cannot take yet leaves main's head to be released again.
   const busy = setup({ outcomes: [blockedOn(['BULLPEN-95']), { step: 'self-deploy', code: 4, output: 'self-deploy failed: keg busy' }] });
   await busy.beats(1);
   busy.clock.now = new Date(busy.clock.now.getTime() + 2 * HOUR_MS);
   await busy.beats(1);
   assert.deepEqual([busy.runs.length, busy.runs[2]?.bundlePath, busy.candidates.at(-1)?.held], [3, CANDIDATE_BUNDLE, ['BULLPEN-95']], 'the retry rebuilds the candidate, never main whole');
-  // Reviewer findings: a nested hold (the candidate's reviewer blocks one more) is kept for the retry too, and a
-  // candidate Kevin rejects later makes main's head final.
   const nested = setup({ outcomes: [blockedOn(['BULLPEN-95']), blockedOn(['BULLPEN-127']), { step: 'self-deploy', code: 4, output: 'keg busy' }] });
   await nested.beats(1);
   nested.clock.now = new Date(nested.clock.now.getTime() + 2 * HOUR_MS);
@@ -750,13 +707,10 @@ test('BULLPEN-201 (decision 6): a reviewer block on one ticket holds only its ch
   const rejected = setup({ outcomes: [blockedOn(['BULLPEN-95'])], status: { state: 'rejected', release_id: null, watch_result: null } });
   await rejected.beats(4);
   assert.equal(rejected.runs.length, 2);
-  // Reviewer finding: a join that fails is reported once and main's release still goes ahead.
   const unjoined = setup({ joinFails: true });
   unjoined.db.prepare("INSERT INTO self_releases (id, started_at, head, tickets, anchor, state, candidate_branch, candidate_picked) VALUES ('c', '', ?, '[]', '', 'succeeded', 'bullpen-release/c', '[]')").run(BASE);
   await unjoined.beats(2);
   assert.deepEqual([unjoined.joins.length > 0, unjoined.runs.length, unjoined.sent.filter((text) => /could not join the live release/.test(text)).length], [true, 1, 1]);
-  // Reviewer findings: a retry whose candidate cannot be rebuilt never reviews main whole, and a candidate left with only
-  // an unknown untrusted ticket is not named on it.
   const broken: Setup = { outcomes: [blockedOn(['BULLPEN-95']), { step: 'self-deploy', code: 4, output: 'keg busy' }] };
   const fails = setup(broken);
   await fails.beats(1);
@@ -769,7 +723,6 @@ test('BULLPEN-201 (decision 6): a reviewer block on one ticket holds only its ch
   unknown.clock.now = new Date(unknown.clock.now.getTime() + 2 * HOUR_MS);
   await unknown.beats(1);
   assert.deepEqual([unknown.runs.length, unknown.candidates.length, unknown.stages().includes('release_candidate_unnamed')], [1, 1, true], 'final, not rebuilt');
-  // Reviewer finding: reworking the blamed ticket frees a dependent held with it (no commit names it), so main ships whole.
   const reworked: Setup = { outcomes: [blockedOn(['BULLPEN-95'])], subjects: [...SUBJECTS], dependents: ['BULLPEN-127'] };
   const again = setup(reworked);
   again.clock.head = shaOf(SUBJECTS.length - 1);
@@ -802,14 +755,11 @@ test('BULLPEN-236: a refused release stores its blocking findings for Leon, name
   const stored = JSON.parse(String(h.db.prepare('SELECT findings FROM self_releases WHERE head = ?').get(HEAD)?.['findings'])) as Array<Record<string, string>>;
   assert.deepEqual(stored.map((finding) => [finding['severity'], finding['ticket']]), [['important', 'BULLPEN-94'], ['critical', undefined]], 'blocking findings only, with their ticket');
   assert.ok(!JSON.stringify(stored).includes('minted-secret'), 'redacted');
-  // BULLPEN-185: the release_failed event carries every finding line, redacted and bounded.
   const event = String(listEvents(h.db, 0, 50).find((entry) => entry.payload['stage'] === 'release_failed')?.payload['findings']);
   assert.match(event, /^reviewer important \[BULLPEN-94\]: .*\nreviewer critical: the token \S+ is logged\nreviewer minor: x/);
   assert.ok(!event.includes('minted-secret') && event.length <= 4000);
-  // Refused change: the agent gets the findings on its tickets, Kevin is not told (noise).
   assert.equal(h.sent.length, 0, 'a refused change is not news to Kevin');
   assert.equal(h.filed.length, 0, 'a first refusal files nothing');
-  // Main moves; the reviewer words the same finding (same ticket, same file) differently and adds a new one.
   h.clock.head = NEXT_HEAD;
   options.outcome = refused(['reviewer important [BULLPEN-94]: src/coordinator/dep-cache.ts: cold builds stall other runs', 'reviewer important [BULLPEN-95]: src/y.ts: new problem']);
   await h.beats(1);
@@ -846,7 +796,6 @@ test('BULLPEN-163: a commit that keeps failing for a passing reason is given up 
 });
 
 test('BULLPEN-163 (review 1): a commit Keg already decided under any ticket is never resubmitted', async () => {
-  // Under another ticket than the one that would name this try: the commit is decided whatever the ticket.
   const rejected = row('rejected', START.getTime() - 3 * DAY_MS, { ticket: 'BULLPEN-1', commitSha: HEAD });
   const h = setup({ kegRows: [rejected] });
   await h.beats(4);
@@ -858,7 +807,6 @@ test('BULLPEN-163 (review 1): a commit Keg already decided under any ticket is n
 test('BULLPEN-163 (review 1): Keg busy (exit 4) waits an hour, or until Keg\'s own limit frees up if later', async () => {
   const busyRun: ReleaseRunOutcome = { step: 'self-deploy', code: 4, output: 'self-deploy failed: keg refused: self_deploy_rate_limited' };
   const freesAt = START.getTime() + 3 * HOUR_MS;
-  // Newest first, as Keg lists them; filled by another client between the pre-check and the submit.
   const window = Array.from({ length: 20 }, (_, index) => row('failed', freesAt - DAY_MS + 60_000 * index)).reverse();
   const cases: Array<[string, KegSelfDeployRow[], number]> = [
     ['frozen: Keg names no time', [], START.getTime() + HOUR_MS],
@@ -942,7 +890,6 @@ test('BULLPEN-208: minor findings become tickets linked to their cause and never
     assert.equal(h.sent.length, 1, state);
     const text = h.sent[0] ?? '';
     assert.match(text, state === 'succeeded' ? /update is live and healthy/ : /Bullpen update ready: All three make releases easier to follow\n(?:I recommend|No verified review).+Full list and approve in/, state);
-    // The approval is three short lines: the sentences are behind its full-list link, and come back once it is live.
     for (const line of state === 'succeeded' ? plainLines : []) assert.ok(text.includes(line), `${state}: ${line} in ${text}`);
     assert.doesNotMatch(text, /helper name|unused import|releaseTitle/, state);
     assert.deepEqual(h.filed.map((ticket) => [ticket.projectId, ticket.status, ticket.description.split(':')[0]]), [['bullpen', 'needs_spec', 'Linked to BULLPEN-95'], ['bullpen', 'needs_spec', 'Linked to BULLPEN-94']], state);
@@ -1007,7 +954,6 @@ test('BULLPEN-304 (review): a refusal that cannot reach an untrusted ticket tell
 test('BULLPEN-304 (review 2): a one-off Workbench error on hand-back is retried, so Kevin is not told', async () => {
   const h = setup({ accepted: false, outcome: { step: 'self-deploy', code: 5, output: 'self-deploy failed: tests failed' }, updateFailures: { 'BULLPEN-127': 1 } });
   await h.beats(1);
-  // The failed attempt is recorded too, so BULLPEN-127 appears twice: the retry is the second call.
   assert.deepEqual(h.updates.map((update) => update.id), ['BULLPEN-94', 'BULLPEN-95', 'BULLPEN-127', 'BULLPEN-127'], 'the retry lands');
   assert.equal(h.sent.length, 0, 'a passing glitch does not reach Kevin');
 });

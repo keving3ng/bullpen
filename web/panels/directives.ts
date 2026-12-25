@@ -6,7 +6,6 @@ import type { JsonRecord } from '../read.js';
 import { badge, emptyNote, renderTable } from './table.js';
 
 const HEADERS = ['#', 'Kind', 'State', 'Text', 'Created'];
-/** Shown on a directive whose text is Leon's (a proposed or revoked standing rule), not Kevin's. */
 const SIGN_IN_FOR_TEXT = '(sign in to read)';
 export const UNTRUSTED_LABEL = 'untrusted: Leon\'s text';
 
@@ -24,7 +23,6 @@ function textCell(directive: JsonRecord): HTMLElement {
   return el('div', { className }, children);
 }
 
-/** The Directives tab: every directive, with Leon-authored ones marked untrusted. */
 export function renderDirectives(data: unknown): HTMLElement {
   const directives = asRecords(data);
   if (directives.length === 0) return emptyNote('No directives.');

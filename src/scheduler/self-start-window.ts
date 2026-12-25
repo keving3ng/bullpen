@@ -3,11 +3,6 @@ import type { WorkbenchTicket } from '../clients/workbench.js';
 import { hasOpenTicketStart } from '../store/ticket-starts.js';
 import { hasHumanHold } from '../trusted-start.js';
 
-/**
- * BULLPEN-326: Kevin's exact list of Bullpen tickets that may start without a per-ticket keg-stamper approval, until
- * SELF_START_WINDOW_ENDS. Each entry binds a ticket id to the digest of its current text (ticketFingerprint), so an
- * edited ticket drops off the list. The list is only ever changed by a reviewed commit that Kevin approved by name.
- */
 type WindowStartStatus = 'approved' | 'unasked' | 'waiting' | 'unavailable';
 
 export interface SelfStartGrant {
@@ -19,25 +14,17 @@ export const SELF_START_WINDOW_ENDS = new Date('2026-12-25T07:00:00Z');
 
 export const SELF_START_WINDOW_EVENT = 'self_start_window';
 
-/**
- * Stems matched against the ticket text with every non-letter removed, so "t-o-k-e-n", "log in" and "sign_in" match too.
- * A false match only means Kevin is asked as before.
- */
 const SENSITIVE_STEMS: readonly string[] = [
   'approv', 'login', 'logon', 'loggedin', 'loggingin', 'logsin', 'signin', 'signedin', 'signingin', 'signon', 'signoff',
   'secret', 'token', 'cred', 'password', 'passwd', 'passphrase', 'apikey', 'privatekey', 'privkey', 'sshkey', 'keychain',
   'auth', 'trust', 'allowlist', 'whitelist', 'stamper', 'selfstart', 'startwindow', 'permission', 'passcode', 'bearer',
   'keyfile', 'keyring', 'consent', 'sudo', 'ghp', 'privilege', 'impersonat', 'certificate',
 ];
-/** Short words matched whole only (as stems they would match inside ordinary words). */
 const SENSITIVE_WORDS: ReadonlySet<string> = new Set([
   'pat', 'pats', 'otp', 'totp', 'mfa', '2fa', 'sso', 'key', 'keys', 'ssh', 'gpg', 'pgp', 'vault', 'jwt', 'cookie', 'cookies', 'session', 'sessions', 'pin', 'pins', 'cert', 'certs', 'root',
 ]);
-/** Typographic punctuation Kevin's own text uses; any other non-ASCII character left after normalising is sensitive. */
 const ALLOWED_NON_ASCII = /[\u2013\u2014\u2018\u2019\u201C\u201D\u2022\u2192\u2713\u00D7]/gu;
-/** A letter, then a digit or symbol that is not a word separator, then a letter ("lo6in", "t%ken", "s\u20ACcret"). */
 const MIXED_WORD = /[a-z][^a-z\s\-_/.:,;()[\]{}'"`#]+[a-z]/;
-/** Digits and symbols written for letters ("t0ken", "s3cret", "p@ss"); "1" is tried as both "i" and "l". */
 const LOOKALIKES: Readonly<Record<string, string>> = { '0': 'o', '3': 'e', '4': 'a', '5': 's', '7': 't', '8': 'b', '@': 'a', '$': 's', '!': 'i', '|': 'l' };
 
 function spellings(text: string): string[] {
@@ -45,12 +32,6 @@ function spellings(text: string): string[] {
   return [text, mapped.replace(/1/g, 'i'), mapped.replace(/1/g, 'l')];
 }
 
-/**
- * Whether the ticket's text or labels touch approvals, logins, secrets or tokens. Text is decomposed (NFKD) with marks
- * and invisible format characters dropped, so accents, full-width letters and zero-width joins do not hide a word. Any
- * character left outside ASCII (a look-alike such as Cyrillic "о", "ł" or "€") but common typographic punctuation, and
- * any word with a digit or symbol between letters ("lo6in", "t%ken"), counts as sensitive.
- */
 export function isSensitiveTicket(ticket: Pick<WorkbenchTicket, 'title' | 'description' | 'acceptance' | 'labels'>): boolean {
   const parts = [ticket.title, ticket.description, ticket.acceptance, ...(Array.isArray(ticket.labels) ? ticket.labels : [])];
   const text = parts.map((part) => (typeof part === 'string' ? part : String(part))).join('\n')
@@ -63,7 +44,6 @@ export function isSensitiveTicket(ticket: Pick<WorkbenchTicket, 'title' | 'descr
   });
 }
 
-/** Kevin's approval (22 Dec 2026, 06:39 UTC) of these six ids, each bound to its text digest. */
 export const SELF_START_GRANTS: readonly SelfStartGrant[] = [
   { ticket: 'BULLPEN-239', digest: '41ec78f7d9f1f4864335814b1684e99fa1173ed430c9344498dd4c9cd8b74c1c' },
   { ticket: 'BULLPEN-252', digest: 'f1d1fdbf8742790d3d298645e48e0b8995329dd9f5aaafda2b5768b8a3ca2d79' },
@@ -72,11 +52,6 @@ export const SELF_START_GRANTS: readonly SelfStartGrant[] = [
   { ticket: 'BULLPEN-271', digest: '124981cb412ea0d6ed6d89ac2133c1f82713265f998e5a878e1ab5a679c9daba' },
 ];
 
-/**
- * Whether a granted Bullpen ticket may start without its approval now. Refuses: after the window, an unlisted ticket, a
- * text that no longer matches the digest, and any ticket with an open decision (a denial or a pending request, which
- * the status reports as waiting). An approved status is never reached here.
- */
 export type WindowTicket = Pick<WorkbenchTicket, 'labels' | 'labelsUnreadable'> & {
   readonly id: string;
   readonly digest: string;
@@ -96,21 +71,12 @@ export function selfStartWindowAllows(grants: readonly SelfStartGrant[], ticket:
   }
 }
 
-/**
- * Whether a claimed window start may still run: the window is open, no denial is recorded, and the text matches its grant.
- * A read error throws, and the claim is then refused.
- */
 export function windowAllowsClaim(db: DatabaseSync, ticket: Omit<WindowTicket, 'status' | 'denied' | 'openRequest'> & { readonly id: string; readonly digest: string }, now: Date): boolean {
   return selfStartWindowAllows(SELF_START_GRANTS, { ...ticket, status: 'unasked', denied: hasRecordedDenial(db, ticket.id), openRequest: hasOpenTicketStart(db, ticket.id) }, now);
 }
 
-/** The ticket-start outcomes that record a denial by Kevin (ticket-starts.ts applyDenial), whatever the text now is. */
 const DENIAL_STATES = ['denied', 'denied_ticket_changed'] as const;
 
-/**
- * Whether Kevin ever denied this ticket's start, at any text. Kevin's "no" always wins, so a denied ticket never starts
- * in the window. Throws when the record cannot be read; the caller treats that as a refusal.
- */
 export function hasRecordedDenial(db: DatabaseSync, ticket: string): boolean {
   const row = db
     .prepare(`SELECT 1 AS hit FROM events WHERE kind = 'ticket_start' AND ticket = ? AND json_extract(payload, '$.state') IN (?, ?) LIMIT 1`)

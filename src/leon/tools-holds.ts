@@ -9,11 +9,6 @@ import { defineTool, LEON_ACTOR, requireManagedTicket } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
 import { answerAllows, answerNames } from './kevin-words.js';
 
-/**
- * Leon's hold tools (BULLPEN-37). hold_ticket and release_hold act only in a turn Kevin started
- * (the TurnContext origin, never tool input), like create_directive's direct rule; list_holds works in any turn.
- */
-
 const MAX_HOLD_REASON_LENGTH = 300;
 const HOLDS_NEED_KEVIN = 'holds can only be set or released while handling a message from Kevin; this turn was not started by him';
 
@@ -39,10 +34,6 @@ function kevinOnlyReleaseReason(ticket: string): string {
   return `only Kevin can release this hold: reply /release ${ticket}`;
 }
 
-/**
- * A hold Kevin set with /hold is his: Leon may neither replace it (hold_ticket) nor lift it
- * (release_hold), even in Kevin's turn. Returns the refusal (logged), or undefined.
- */
 function refuseKevinsHold(deps: LeonToolDeps, tool: HoldTool, ticket: string): string | undefined {
   if (activeHold(deps.db, ticket, new Date())?.setBy !== 'kevin') return undefined;
   const reason = tool === 'release_hold' ? kevinOnlyReleaseReason(ticket) : KEVIN_ONLY_CHANGE_REASON;
@@ -50,17 +41,14 @@ function refuseKevinsHold(deps: LeonToolDeps, tool: HoldTool, ticket: string): s
   return `refused: ${reason}`;
 }
 
-/** The refusal text when this turn was not started by Kevin, or undefined when it was. */
 export function refuseOutsideKevinTurn(deps: LeonToolDeps, tool: HoldTool, ticket: string): string | undefined {
   const origin = deps.turn.current();
-  // BULLPEN-456: a tap on another ticket's question neither holds nor releases this one.
   const reason = origin.kind !== 'kevin_telegram' ? HOLDS_NEED_KEVIN : answerNames(origin, ticket) ? undefined : OTHER_TICKET_TAP;
   if (reason === undefined) return undefined;
   appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', ticket, payload: { tool, reason } });
   return `refused: ${reason}`;
 }
 
-/** BULLPEN-456: an answer releases or replaces a hold only when the chosen option says to release it. */
 function refuseUnsaidRelease(deps: LeonToolDeps, tool: HoldTool, ticket: string): string | undefined {
   if (answerAllows(deps.turn.current(), 'release', ticket)) return undefined;
   const reason = `Kevin's answer did not say to release it: ask him to type "release ${ticket}"`;
@@ -68,7 +56,6 @@ function refuseUnsaidRelease(deps: LeonToolDeps, tool: HoldTool, ticket: string)
   return `refused: ${reason}`;
 }
 
-/** BULLPEN-88: releasing or changing a hold can let work start, so a transcript cannot do it. */
 export function refuseVoice(deps: LeonToolDeps, tool: HoldTool, ticket: string): string | undefined {
   const origin = deps.turn.current();
   if (origin.kind !== 'kevin_telegram' || origin.voice !== true) return undefined;
@@ -92,7 +79,6 @@ export function buildHoldTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       const ticket = await requireManagedTicket(deps, input.ticket);
       const kevinsHold = refuseKevinsHold(deps, 'hold_ticket', ticket.id);
       if (kevinsHold !== undefined) return kevinsHold;
-      // BULLPEN-88: replacing a hold with a short one would release it.
       const voicedChange = activeHold(deps.db, ticket.id, new Date()) === undefined ? undefined : refuseVoice(deps, 'hold_ticket', ticket.id) ?? refuseUnsaidRelease(deps, 'hold_ticket', ticket.id);
       if (voicedChange !== undefined) return voicedChange;
       const now = new Date();
@@ -126,7 +112,6 @@ export function buildHoldTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     'list_holds',
     'List tickets on hold now (ticket, reason, who set it, until). Expired holds are not listed.',
     LIST_HOLDS_SHAPE,
-    // Reasons were written by Leon or by code: fenced like Leon's other stored text.
     async () => fenceUntrusted('leon', JSON.stringify(listActiveHolds(deps.db, new Date()).map((held) => holdJson(held, deps.tz)))),
   );
 

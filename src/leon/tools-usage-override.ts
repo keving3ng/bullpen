@@ -7,13 +7,6 @@ import { OVERRIDE_BUTTON_LABEL, OVERRIDE_DECLINE_LABEL } from '../usage/override
 import { defineTool, LEON_ACTOR, requireManagedTicket } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
 
-/**
- * offer_usage_override (BULLPEN-149, only with BULLPEN_USAGE_OVERRIDE=on): sends Kevin the list of tickets Leon wants to
- * start past the usage limit, with a "Start despite limit" button. Code writes the list into the question from the
- * tickets' Workbench titles and stores the ids with the ask, so the button and a later "start those" cover exactly
- * these ids. Sending the offer authorizes nothing: only Kevin's tap or his own typed words do (src/usage/override.ts).
- */
-
 const MAX_OFFER_TICKETS = 20;
 const MAX_TITLE_CHARS = 80;
 const WHITESPACE = /\s+/g;
@@ -42,7 +35,6 @@ export function buildUsageOverrideTools(deps: LeonToolDeps): SdkMcpToolDefinitio
       const options = [OVERRIDE_BUTTON_LABEL, OVERRIDE_DECLINE_LABEL];
       const askId = appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'ask', payload: { question, options, overrideTickets: tickets.map((ticket) => ticket.id) } });
       const notice: Notice = { kind: 'question', text: question, buttons: askButtons(askId, options), decision: { tickets: tickets.map((ticket) => ticket.id), key: 'usage override' } };
-      // BULLPEN-174: offered while Kevin talks to Leon, it goes now; otherwise it waits in his decision queue.
       if (deps.turn.current().kind === 'kevin_telegram') notice.bypassQueue = 'conversation';
       await deps.notify(notice);
       return `offered ${lines.length} ticket${lines.length === 1 ? '' : 's'}; wait for Kevin's tap or his own words before dispatching with override_usage`;

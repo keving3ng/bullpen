@@ -5,7 +5,6 @@ import { test } from 'node:test';
 import { createClientGate, DEFAULT_WEB_CLIENT_NETS } from './client-gate.js';
 import { createConnectionGuard } from './connection-guard.js';
 
-/** app-net's gateway: host-network Caddy reaches the published port through it. */
 const PROXY = '172.24.0.1';
 
 function request(peer: string | undefined, forwardedFor?: string): IncomingMessage {
@@ -51,7 +50,6 @@ test('BULLPEN-89 (directive #23): the connection guard limits other containers t
   const cases: [string, string | undefined, 'all' | 'botkit' | 'none'][] = [
     ['the host through app-net\'s gateway, the trusted proxy (the reverse proxy)', '::ffff:172.27.0.1', 'all'],
     ['the host through bot-net\'s gateway', '172.30.0.1', 'all'],
-    // Release fix: botkit's own container address must not be dropped.
     ['botkit on bot-net', '172.30.0.2', 'botkit'],
     ['botkit, IPv4-mapped', '::ffff:172.30.0.2', 'botkit'],
     ['a container attached to Bullpen\'s network later', '172.27.0.5', 'botkit'],

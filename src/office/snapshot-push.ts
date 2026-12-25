@@ -7,25 +7,12 @@ import { MAX_SNAPSHOT_BYTES, validateOfficeSnapshot } from './snapshot-schema.js
 import type { OfficeSnapshot } from './snapshot-schema.js';
 import { sleep as defaultSleep } from '../async.js';
 
-/**
- * Pushes the office snapshot to kgeng.dev: PUT <origin>/api/cms/bullpen-snapshot with the CMS bearer
- * secret. The body is validated locally first and an invalid one is never sent. A body identical to the
- * last accepted one (ignoring the times that merely say "now") is skipped for 25 minutes, so the site
- * still hears from Bullpen well inside its 90-minute staleness window. Triggers are never dropped: one
- * that arrives during a push is coalesced into a single trailing push, at least 5 s after the last attempt
- * and 60 s after a 429, 503 or network failure. A failure logs an `error` event (a step name and a status
- * code, nothing else) when it changes, or hourly while it repeats; it never throws or notifies Kevin.
- */
-
 const SNAPSHOT_PATH = '/api/cms/bullpen-snapshot';
 const PUSH_TIMEOUT_MS = 30_000;
 const HTTP_OK = 200;
 const DEDUPE_WINDOW_MS = 25 * 60 * 1000;
-/** The site allows 60 PUTs a minute; Bullpen keeps at least this long between attempts. */
 const MIN_GAP_MS = 5_000;
-/** After a 429, 503 or network failure nothing is sent for this long. */
 const BACKOFF_MS = 60_000;
-/** A failure that stays the same is logged again only after this long. */
 const REPEAT_LOG_MS = 60 * 60 * 1000;
 const BACKOFF_STATUSES = [429, 503];
 const OFFICE_ACTOR = 'office';
@@ -34,17 +21,14 @@ const ERROR_STAGE = 'office_snapshot';
 export interface SnapshotPushDeps {
   db: DatabaseSync;
   redactor: Redactor;
-  /** Origin of kgeng.dev (BULLPEN_BLOG_PUBLISH_URL). */
   baseUrl: string;
   fetch: typeof fetch;
   getSecret: (name: typeof CMS_SECRET_NAME) => Promise<string>;
   now: () => Date;
   snapshot: () => OfficeSnapshot;
-  /** Waits (real timers in the app; tests inject their own). */
   sleep?: (ms: number) => Promise<void>;
 }
 
-/** Requests a push; resolves when the work it started (including a trailing push) is done. Never rejects. */
 export type SnapshotPusher = () => Promise<void>;
 
 interface LastPush {
@@ -52,7 +36,6 @@ interface LastPush {
   at: number;
 }
 
-/** The snapshot without the times that only say "now" (generated_at, and any since equal to it): what dedupe compares. */
 export function dedupeKeyOf(snapshot: OfficeSnapshot): string {
   const agents = snapshot.agents.map((agent) => (agent.since === snapshot.generated_at ? { ...agent, since: '' } : agent));
   return JSON.stringify({ ...snapshot, generated_at: '', agents });
@@ -69,13 +52,10 @@ async function putSnapshot(deps: SnapshotPushDeps, body: string, secret: string)
   const status = response.status;
   try {
     await response.body?.cancel();
-  } catch {
-    // The status is already read; an unreadable body does not matter.
-  }
+  } catch {}
   return status;
 }
 
-/** What one attempt did: `backoff` when the site or network says to slow down. */
 type AttemptResult = 'sent' | 'skipped' | 'failed' | 'backoff';
 
 export function createSnapshotPusher(deps: SnapshotPushDeps): SnapshotPusher {
@@ -94,12 +74,9 @@ export function createSnapshotPusher(deps: SnapshotPushDeps): SnapshotPusher {
     lastLogged = { signature, at: nowMs };
     try {
       appendEvent(deps.db, deps.redactor, { actor: OFFICE_ACTOR, kind: 'error', payload: { stage: ERROR_STAGE, ...detail } });
-    } catch {
-      // The log itself failed; there is nowhere further to report it.
-    }
+    } catch {}
   }
 
-  /** The serialised snapshot, or undefined after logging why it must not be sent. */
   function checkedBody(snapshot: OfficeSnapshot): string | undefined {
     const problems = validateOfficeSnapshot(snapshot);
     if (problems.length > 0) {
@@ -139,7 +116,6 @@ export function createSnapshotPusher(deps: SnapshotPushDeps): SnapshotPusher {
     try {
       status = await putSnapshot(deps, body, secret);
     } catch {
-      // The cause text could name a host, so only the step is logged.
       logFailure({ step: 'put' });
       return 'backoff';
     }
@@ -163,7 +139,6 @@ export function createSnapshotPusher(deps: SnapshotPushDeps): SnapshotPusher {
     return send(body, key, secret);
   }
 
-  /** Waits out the minimum gap and any back-off, so PUTs stay under the site's rate limit. */
   async function waitForTurn(): Promise<void> {
     const nowMs = deps.now().getTime();
     const gapEnd = lastAttemptAt === undefined ? 0 : lastAttemptAt + MIN_GAP_MS;
@@ -173,7 +148,6 @@ export function createSnapshotPusher(deps: SnapshotPushDeps): SnapshotPusher {
 
   async function runOnce(): Promise<void> {
     await waitForTurn();
-    // Read after the wait, so the trailing push shows the state at send time.
     pending = false;
     lastAttemptAt = deps.now().getTime();
     try {
@@ -199,10 +173,6 @@ export function createSnapshotPusher(deps: SnapshotPushDeps): SnapshotPusher {
   };
 }
 
-/**
- * A job runner that pushes the snapshot after `runner` finishes (not waiting for the push), returning
- * the runner's own result. A runner that throws is not followed by a push.
- */
 export function pushAfterJob(runner: JobRunner, push: SnapshotPusher): JobRunner {
   return async (job, fireAt) => {
     const status = await runner(job, fireAt);

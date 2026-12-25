@@ -59,14 +59,12 @@ test('BULLPEN-457: a capped ticket with unreadable labels is blocked until Kevin
   assert.ok(!JSON.stringify(patch).includes(CAP_LABEL));
 });
 
-/** BULLPEN-cap: a released cap gives one attempt; a single failure after it caps the ticket again (the cap is not reset). */
 test('after a cap is released, one failed attempt blocks the ticket again', async () => {
   const db = openDatabase(':memory:');
   const redactor = new Redactor();
   const now = Date.now();
   appendEvent(db, redactor, { actor: 'bullpen', kind: 'healing', project: 'vivi', ticket: 'VIVI-9', payload: { condition: 'repeat_failure', action: 'fix', ok: 1, fix: 'block_ticket' } });
   appendEvent(db, redactor, { actor: 'bullpen', kind: 'healing', ticket: 'VIVI-9', payload: { condition: 'cap_release', action: 'fix', ok: 1, fix: 'release_cap' } });
-  // The attempt after the release ends after the release event, which is written with the current time.
   const attemptEnd = new Date(Date.now() + 1_000).toISOString();
   db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at, ended_at, outcome) VALUES ('after', 'vivi', 'VIVI-9', 0, 'blocked', ?, ?, 'blocked')")
     .run(attemptEnd, attemptEnd);

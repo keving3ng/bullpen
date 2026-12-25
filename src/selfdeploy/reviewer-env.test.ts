@@ -22,7 +22,6 @@ test('the reviewer env is PATH, a temp HOME and config dir, and the Claude crede
 const AUTH_PATH = '/data/run/r1/reviewer-auth';
 const FILE_ENV = { PATH: '/usr/bin', [REVIEWER_AUTH_FILE_ENV]: AUTH_PATH };
 
-/** A reader that serves `text` for AUTH_PATH only, recording what it was asked for. */
 function readerOf(text: string, asked: string[] = []): ReviewerAuthFileReader {
   return (path, maxBytes) => {
     asked.push(`${path}:${maxBytes}`);
@@ -31,7 +30,7 @@ function readerOf(text: string, asked: string[] = []): ReviewerAuthFileReader {
   };
 }
 
-test('with no credential in the env, the reviewer reads the one in BULLPEN_REVIEWER_AUTH_FILE', () => {
+test('with no credential in the env, the reviewer reads the one in BULLPEN_REVIEWER_AUTH_FILE (BULLPEN-159)', () => {
   const asked: string[] = [];
   const oauth = buildReviewerEnv(FILE_ENV, '/tmp/rev', readerOf('CLAUDE_CODE_OAUTH_TOKEN=file-oauth-value\n', asked));
   assert.deepEqual(oauth, { HOME: '/tmp/rev', CLAUDE_CONFIG_DIR: '/tmp/rev/.claude', PATH: '/usr/bin', CLAUDE_CODE_OAUTH_TOKEN: 'file-oauth-value' });
@@ -39,7 +38,6 @@ test('with no credential in the env, the reviewer reads the one in BULLPEN_REVIE
   const apiKey = buildReviewerEnv(FILE_ENV, '/tmp/rev', readerOf('ANTHROPIC_API_KEY=file-key-value'));
   assert.equal(apiKey['ANTHROPIC_API_KEY'], 'file-key-value');
   assert.equal('CLAUDE_CODE_OAUTH_TOKEN' in apiKey, false);
-  // BULLPEN-159: an OpenRouter run's reviewer gets OpenRouter's endpoint and an empty ANTHROPIC_API_KEY, never an OAuth token.
   const openrouter = buildReviewerEnv(FILE_ENV, '/tmp/rev', readerOf('ANTHROPIC_AUTH_TOKEN=file-or-value\n'));
   assert.deepEqual(openrouter, {
     HOME: '/tmp/rev', CLAUDE_CONFIG_DIR: '/tmp/rev/.claude', PATH: '/usr/bin', ANTHROPIC_BASE_URL: 'https://openrouter.ai/api', ANTHROPIC_API_KEY: '', ANTHROPIC_AUTH_TOKEN: 'file-or-value',

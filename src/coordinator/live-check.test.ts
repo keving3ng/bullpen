@@ -37,7 +37,6 @@ test('BULLPEN-90: only a docs-only or test-only change skips the checker; unknow
     [['docs/a.md', 'src/x.spec.tsx'], false],
     [['src/timer.ts', 'README.md'], true],
     [['.github/workflows/test.yml'], true],
-    // Shipped code or served assets under test-looking directories still need the checker.
     [['src/fixtures/seed.ts'], true],
     [['public/test/app.js'], true],
     [['src/e2e/flow.ts'], true],
@@ -87,9 +86,7 @@ test('BULLPEN-90: the checker may fetch only paths on the live site\'s own origi
 });
 
 interface Script {
-  /** Tool calls the fake checker makes, in order. */
   calls: Array<[string, unknown]>;
-  /** The query throws instead of running. */
   throws?: boolean;
 }
 
@@ -101,7 +98,6 @@ interface Fixture {
   fetched: string[];
 }
 
-/** A fake page per URL path: `/` and `/healthz` answer 200, Keg's release names COMMIT, screenshots differ. */
 function fixture(script: Script, overrides: { home?: string; dom?: string; release?: unknown; shots?: Uint8Array[]; deployment?: string; health?: string[] } = {}): Fixture {
   const queries: Array<Options | undefined> = [];
   const sent: ScreenshotPair[] = [];
@@ -218,7 +214,6 @@ test('BULLPEN-98: a ticket naming /settings gets a before and after pair for tha
 
 test('BULLPEN-90: a broken change, a checker that cannot run, and a release that is not the commit all block; none is a pass', async () => {
   const cases: Array<[string, Script, Parameters<typeof fixture>[1], RegExp]> = [
-    // The acceptance's deliberately broken change: the checker sees the live page does not meet the ticket.
     ['broken change', { calls: [FETCH_HOME, NOT_MET] }, {}, /does not meet the ticket: not_met: The home page shows a timer/],
     ['checker cannot start', { calls: [], throws: true }, {}, /could not give a verdict \(the checker could not run: claude would not start\); this is an error, not a pass/],
     ['no verdict', { calls: [FETCH_HOME] }, {}, /the checker gave no verdict/],
@@ -234,7 +229,6 @@ test('BULLPEN-90: a broken change, a checker that cannot run, and a release that
     assert.match(outcome.kind === 'blocked' ? outcome.reason : '', reason, label);
     assert.deepEqual(f.sent, [], `${label}: no screenshots`);
   }
-  // Nothing could be seen live: not a pass; Kevin decides.
   const f = fixture({ calls: [FETCH_HOME, ['submit_check', { criteria: [{ criterion: 'Leon retries', result: 'not_observable', evidence: 'internal' }], visible_change: false }]] });
   const outcome = await new LiveCheckGate(f.deps).verify(input());
   assert.equal(outcome.kind === 'blocked' ? outcome.cause : 'pass', 'user_input');
@@ -280,7 +274,6 @@ test('BULLPEN-90 (directive #27): the browser runs only as the screenshot user, 
     writeFileSync(shot.slice('--screenshot='.length), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 7]));
     return { code: 0, stdout: `<p>${args.at(-1)}</p>`, stderr: '' };
   };
-  // No dedicated user: nothing runs (never coord, never Bullpen itself).
   await assert.rejects(createChromiumScreenshot({ dataDir, user: undefined, exec })(`${ORIGIN}/`), { message: NO_SCREENSHOT_USER });
   assert.deepEqual(calls, []);
 
@@ -303,7 +296,7 @@ test('BULLPEN-90 (directive #27): the browser\'s network reaches only the photog
   };
   const site = await listen(createServer((_req, res) => res.end('origin')));
   const other = await listen(createServer((_req, res) => res.end('other')));
-  const tls = await listen(createNetServer((socket) => socket.pipe(socket))); // stands in for an https origin
+  const tls = await listen(createNetServer((socket) => socket.pipe(socket)));
   type Answer = string | number;
   const viaProxy = (port: number, method: string, path: string): Promise<Answer> => new Promise((resolve) => {
     const req = httpRequest({ host: '127.0.0.1', port, method, path });
@@ -340,9 +333,7 @@ test('BULLPEN-90 (directive #27): the browser\'s network reaches only the photog
   await screenshot(`http://127.0.0.1:${site}/`);
   await screenshot(`https://127.0.0.1:${tls}/`);
   assert.deepEqual(seen, {
-    // the page's own origin; another port, another name for the host and a tunnel are refused
     [`http://127.0.0.1:${site}/`]: ['origin', 403, 403, 403],
-    // an https origin is reached only by a tunnel to exactly its host and port
     [`https://127.0.0.1:${tls}/`]: ['tunnel', 403, 403],
   });
   assert.equal(await viaProxy(proxyPort, 'GET', `http://127.0.0.1:${site}/`), 'ECONNREFUSED', 'the proxy closes with the shot');
@@ -353,7 +344,6 @@ test('release fix: a prototype with no health URL passes on Keg\'s own release h
   const started = Date.parse('2026-12-08T10:00:00Z');
   const proto: ProjectConfig = { ...KEG_PROJECT, name: 'proto-gut', prototype: 'gut', healthUrl: undefined } as ProjectConfig;
   const after = started / 1000 + 60;
-  // Real Keg rows carry no state, and no commit for an ordinary deploy.
   const release = { id: 'rel-1', commit: null, created: after };
   const healthy = { ok: true, release_id: 'rel-1' };
   const cases: Array<[string, ProjectConfig, object, { ok: boolean; release_id: string } | undefined, 'pass' | 'blocked']> = [
@@ -400,7 +390,6 @@ test('BULLPEN-134: a vivisualizer-style release row (no commit, no state) is mat
     const outcome = await new LiveCheckGate({ ...f.deps, deployJob }).verify(input());
     assert.equal(outcome.kind === 'pass', expected === true, `${name}: ${JSON.stringify(outcome)}`);
   }
-  // Acceptance 1 end to end: vivisualizer with its built-in enrolment and per-project on, the row matched through its job.
   const vivi: ProjectConfig = { ...KEG_PROJECT, name: 'vivisualizer' };
   const health = JSON.stringify({ status: 'ok', reasons: [] });
   const v = fixture({ calls: [FETCH_HOME, MET] }, { release: { items: [row] }, health: [health, health] });
@@ -416,7 +405,6 @@ test('release fix: Bullpen\'s own ticket passes on the self-deploy record and he
   const gate = new LiveCheckGate(f.deps);
   assert.equal((await gate.verify(input({ releaseVerified: true, kegTokens: async () => [] }))).kind, 'pass');
   assert.deepEqual([f.queries.length, f.fetched], [0, [`${ORIGIN}/healthz`]]);
-  // Without the self-deploy record the same run is not waved through.
   assert.equal((await gate.verify(input({ releaseVerified: false }))).kind, 'blocked');
 });
 
@@ -477,7 +465,6 @@ test('BULLPEN-148: with diff routes on, a page the diff touched is photographed 
   const changedPaths = ['web/src/pages/settings.tsx', 'web/src/pages/exports.tsx', 'web/src/pages/tags.tsx'];
   const cases: Array<[boolean, string[]]> = [[true, ['Live now: The pour page shows a countdown timer', 'Live now: The pour page shows a countdown timer (/settings)']], [false, ['Live now: The pour page shows a countdown timer']]];
   for (const [diffRoutes, captions] of cases) {
-    // /exports and /tags answer 404 on the fake site: the sign-in/error-page guard refuses them, and the cap keeps /tags out anyway.
     const f = fixture({ calls: [FETCH_HOME, MET] }, { shots: [PNG_BEFORE, new Uint8Array([7]), PNG_AFTER, new Uint8Array([8])] });
     const gate = new LiveCheckGate({ ...f.deps, diffRoutes });
     await gate.captureBefore('run-1', project, ['/settings', '/exports']);

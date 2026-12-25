@@ -4,7 +4,6 @@ import { isRecord, numberField, recordsField, stringField } from '../read.js';
 import type { JsonRecord } from '../read.js';
 import { emptyNote, renderTable, section } from './table.js';
 
-/** One coordinator run, active or ended, as the Coordinators tab and the detail view show it. */
 export interface CoordinatorRun {
   runId: string;
   project: string;
@@ -43,7 +42,6 @@ function toRun(record: JsonRecord, active: boolean): CoordinatorRun {
   };
 }
 
-/** /api/runs ({active, ended}) as runs; anything malformed is dropped. */
 export function toCoordinatorRuns(data: unknown): { active: CoordinatorRun[]; ended: CoordinatorRun[] } {
   if (!isRecord(data)) return { active: [], ended: [] };
   return {
@@ -52,7 +50,6 @@ export function toCoordinatorRuns(data: unknown): { active: CoordinatorRun[]; en
   };
 }
 
-/** The ticket cell: a button that opens the run's detail (ticket and last 10 events). */
 function ticketButton(run: CoordinatorRun, onSelect: SelectRun): HTMLElement {
   const button = el('button', { className: 'link-button', text: run.ticket, attrs: { type: 'button' } });
   button.addEventListener('click', () => onSelect(run));
@@ -71,7 +68,6 @@ function endedTable(runs: readonly CoordinatorRun[], onSelect: SelectRun): HTMLE
   return renderTable(ENDED_HEADERS, rows);
 }
 
-/** The Coordinators tab: running runs, then the latest ended ones. */
 export function renderCoordinators(data: unknown, onSelect: SelectRun): HTMLElement {
   const runs = toCoordinatorRuns(data);
   return el('div', {}, [section('Running', activeTable(runs.active, onSelect)), section('Recently ended', endedTable(runs.ended, onSelect))]);

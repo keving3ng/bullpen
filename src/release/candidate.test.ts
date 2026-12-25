@@ -24,7 +24,6 @@ async function commit(work: string, path: string, text: string, message: string)
 
 type MergeKind = 'clean' | 'hand edit' | 'hand-resolved conflict' | 'octopus';
 
-/** Merges the side branch (and the third, for an octopus) into main as the kind says. */
 async function merge(work: string, kind: MergeKind): Promise<void> {
   if (kind === 'hand-resolved conflict') {
     assert.equal((await git(['merge', '--quiet', '--no-edit', 'side'], work, IDENTITY)).code, 1, 'the merge conflicts');
@@ -38,10 +37,6 @@ async function merge(work: string, kind: MergeKind): Promise<void> {
   await run(['commit', '--quiet', '--amend', '--no-edit'], work);
 }
 
-/**
- * Main after the live release: a held ticket, a side branch (BULLPEN-2) and a main commit (BULLPEN-3), joined by a
- * merge commit of the given kind. Resolves to the candidate, or rejects.
- */
 async function candidateOverMerge(kind: MergeKind): Promise<{ picked: string[]; files: string; side: string; ours: string }> {
   const root = mkdtempSync(join(tmpdir(), 'bullpen-candidate-'));
   try {

@@ -1,35 +1,17 @@
 import type { WorkbenchTicket } from '../clients/workbench.js';
 import type { ProjectConfig } from '../config.js';
 
-/**
- * BULLPEN-203: a deterministic preflight of what a ticket needs against what a Bullpen run for its project can do,
- * made before a paid coordinator starts. Leon's audit of 2026-12-14/15 found runs that worked for a while and then
- * blocked on a mismatch visible in the ticket text: code asked of a docs-only project, work that needs Kevin's Mac,
- * a deploy the project does not have, Bullpen's own database, or another repository. Each cost a run and then a
- * question for Kevin.
- *
- * The check reads only the ticket text and Bullpen's project config: it never starts a run, changes a permission or
- * asks for an approval. Its verdict is about capability only (dependencies, approvals, holds and the pacer are
- * checked elsewhere). In this phase a mismatch is a recommendation: an autonomous start is refused with the route,
- * and Kevin's own start goes ahead.
- */
-
 export type CapabilityVerdict = 'supported' | 'unavailable' | 'unknown';
 
-/** Where a mismatch goes: a one-tap Bullpen config change, a handoff to Kevin's Mac or foreground agent, or a split/link to another repo. */
 export type CapabilityRoute = 'config_change' | 'handoff' | 'split_or_link' | 'attach_data';
 
-/** Stable reason codes, one per capability a run lacks. */
 export type CapabilityReason = 'code_in_docs_project' | 'needs_kevins_mac' | 'needs_bigger_model' | 'no_deploy' | 'bullpen_data' | 'other_repo' | 'no_ticket_text'
-  // Ledger only (src/triage/capability-ledger.ts): the ticket's Workbench project is no Bullpen project, or the evidence is missing or stale.
   | 'no_bullpen_project' | 'stale_evidence' | 'not_assessed';
 
-/** Bumped whenever the rules below change what they find, so every stored verdict is recomputed (capability-ledger.ts). */
 export const PREFLIGHT_RULES_VERSION = 1;
 
 export interface CapabilityGap {
   reason: CapabilityReason;
-  /** The words in the ticket that showed the need (at most 60 characters). */
   evidence: string;
   route: CapabilityRoute;
   remedy: string;
@@ -38,15 +20,12 @@ export interface CapabilityGap {
 
 export interface PreflightResult {
   verdict: CapabilityVerdict;
-  /** The ticket version the verdict was computed from: a later edit makes it stale. */
   version: number;
   gaps: CapabilityGap[];
 }
 
-/** The refusal reason prefix for a Ready ticket a run cannot do (src/scheduler/auto-dispatch.ts, Leon's dispatch). */
 export const CAPABILITY_MISMATCH_REASON = 'capability_mismatch';
 
-/** A line naming another ticket (an example, a precedent) describes that ticket, not this one's needs. */
 const OTHER_TICKET_ID = /\b[A-Z][A-Z0-9]+-\d+\b/;
 
 const CODE_FILE = /\b(?:edit|change|update|fix|modify|add|write)\s+(?:the\s+|a\s+)?`?[\w./-]+\.(?:ts|tsx|js|mjs|cjs|py|sh|go|rs|rb|java|swift|kt|json|ya?ml|toml)\b/i;
@@ -57,10 +36,8 @@ const DEPLOY = /\b(?:deploy(?:ed|ing|s)?|go(?:es)?\s+live|live\s+via|ship\s+to\s
 const BULLPEN_DATA = /\b(?:read|reads|query|queries|look\s+at|inspect|pull|count|from)\s+(?:the\s+)?(?:bullpen'?s\s+(?:own\s+)?(?:database|db|sqlite)|bullpen\.db|(?:production|live)\s+database)\b/i;
 const NAMED_REPO = /\b(?:the|in|from|to)\s+([a-z][\w.-]{2,})\s+(?:repo|repository)\b/gi;
 const REPO_URL = /github\.com\/[\w.-]+\/([\w.-]+?)(?:\.git)?\b/gi;
-/** Words before "repo" that name no particular repository. */
 const NOT_A_REPO_NAME = new Set(['this', 'that', 'same', 'other', 'another', 'project', 'project\'s', 'its', 'own', 'main', 'docs', 'code', 'new', 'right', 'wrong', 'shared', 'git', 'github', 'remote', 'local', 'upstream', 'target', 'source', 'whole', 'entire', 'kevin\'s', 'his', 'a', 'an', 'the', 'one', 'each', 'every', 'any']);
 
-/** The ticket text the rules read: title, description and acceptance, without lines that cite another ticket. */
 function ticketLines(ticket: Pick<WorkbenchTicket, 'id' | 'title' | 'description' | 'acceptance'>): string[] {
   const own = ticket.id.toUpperCase();
   return [ticket.title, ticket.description, ticket.acceptance].join('\n').split('\n').filter((line) => {
@@ -81,7 +58,6 @@ function repoBasename(url: string): string {
   return (url.split('/').at(-1) ?? '').replace(/\.git$/, '').toLowerCase();
 }
 
-/** Every repository name the ticket names ("the botkit repo", a GitHub URL), lower case, in order. */
 function namedRepos(lines: readonly string[]): string[] {
   const text = lines.join('\n');
   return [...text.matchAll(NAMED_REPO), ...text.matchAll(REPO_URL)].map((match) => (match[1] ?? '').toLowerCase());
@@ -91,7 +67,6 @@ function projectNames(project: ProjectConfig): string[] {
   return [project.name.toLowerCase(), project.workbenchProject.toLowerCase(), repoBasename(project.repo)];
 }
 
-/** Another repository the ticket names: one no Bullpen project carries, or another project's. */
 function otherRepo(lines: readonly string[], project: ProjectConfig, projects: readonly ProjectConfig[]): { name: string; project?: string } | undefined {
   const own = new Set(projectNames(project));
   const name = namedRepos(lines).find((candidate) => candidate !== '' && !own.has(candidate) && !NOT_A_REPO_NAME.has(candidate));
@@ -125,10 +100,6 @@ function repoGap(lines: readonly string[], project: ProjectConfig, projects: rea
   return { reason: 'other_repo', evidence: other.name, route: 'split_or_link', owner: other.project === undefined ? 'kevin' : 'leon', remedy };
 }
 
-/**
- * What the ticket needs that a run for `project` cannot do. `protectedProject` is isProtectedProject(project); it is
- * passed in so this module stays free of the dispatch-authority import.
- */
 export function preflightTicket(
   ticket: Pick<WorkbenchTicket, 'id' | 'title' | 'description' | 'acceptance' | 'version'>, project: ProjectConfig, projects: readonly ProjectConfig[], protectedProject: boolean,
 ): PreflightResult {
@@ -150,7 +121,6 @@ export function preflightTicket(
   return { verdict: gaps.length === 0 ? 'supported' : 'unavailable', version: ticket.version, gaps };
 }
 
-/** The dispatch refusal for an unavailable verdict, or undefined: `capability_mismatch: <reason>: <remedy>` per gap. */
 export function capabilityRefusal(result: PreflightResult): string | undefined {
   if (result.verdict !== 'unavailable') return undefined;
   return `${CAPABILITY_MISMATCH_REASON}: ${result.gaps.map((gap) => `${gap.reason} ("${gap.evidence}"): ${gap.remedy}`).join('; ')}`;

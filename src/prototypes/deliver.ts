@@ -1,4 +1,3 @@
-/** Where news about a prototype goes: its own bot once botkit has one connected, otherwise Leon's chat. */
 import type { DatabaseSync } from 'node:sqlite';
 import type { Notice, NotifyResult } from '../messaging/notifier.js';
 import { findPrototype, queuePrototypeMessage } from '../store/prototypes.js';

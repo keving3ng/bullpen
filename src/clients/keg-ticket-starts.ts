@@ -1,11 +1,6 @@
 import { createKegRequester, KegError } from './keg.js';
 import { isRecord } from '../errors.js';
 
-/**
- * Keg's ticket-start requests (INFRA-91): Keg asks Kevin in keg-stamper whether a protected project's ticket may start.
- * Bullpen can only ask and read; no HTTP route approves or denies.
- */
-
 export type TicketStartState = 'pending' | 'approved' | 'denied' | 'superseded';
 
 export interface TicketStart {
@@ -16,10 +11,8 @@ export interface TicketStart {
 }
 
 export interface KegTicketStartsClient {
-  /** The open or approved request for this ticket and text, or a new one. Rejects when another ticket's is open: see isStartPending. */
   request(ticket: string, fingerprint: string): Promise<TicketStart>;
   get(id: string): Promise<TicketStart>;
-  /** Keg's latest requests, newest first. */
   list(): Promise<TicketStart[]>;
 }
 
@@ -27,7 +20,6 @@ export interface KegTicketStartsOptions {
   baseUrl: string;
   agent: string;
   fetch: typeof fetch;
-  /** Bullpen's Keg identity (the minter token); read for each call, never held. */
   getToken: () => Promise<string>;
 }
 
@@ -49,17 +41,14 @@ function parseStart(payload: unknown): TicketStart {
   return { id, ticket, fingerprint, state };
 }
 
-/** Keg's answer must be about what was asked, so one ticket's approval can never be read as another's. */
 function requireMatch(matches: boolean): void {
   if (!matches) throw new KegError('keg answered about a different ticket start', STATUS_BAD_RESPONSE);
 }
 
-/** 409: another ticket of the project is waiting for Kevin's answer. */
 export function isStartPending(error: unknown): boolean {
   return error instanceof KegError && error.status === HTTP_CONFLICT && error.code === PENDING_CODE;
 }
 
-/** Keg has the API but not this request. A 404 without the code is a Keg without the API. */
 export function isStartNotFound(error: unknown): boolean {
   return error instanceof KegError && error.status === HTTP_NOT_FOUND && error.code === NOT_FOUND_CODE;
 }

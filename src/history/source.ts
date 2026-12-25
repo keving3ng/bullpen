@@ -7,9 +7,7 @@ import { doneTaskFromJson, taskEventFromJson } from './records.js';
 import { notChanges, shippedChanges } from './shipped.js';
 import type { BullpenRecords } from './shipped.js';
 
-/** The history is daily; an hourly rebuild keeps today's changes close enough. */
 const REFRESH_MS = 60 * 60 * 1000;
-/** After a failed rebuild, wait this long, doubling with each further failure up to REFRESH_MS. */
 const RETRY_MS = 60 * 1000;
 
 export interface HistorySourceDeps {
@@ -24,7 +22,6 @@ function bullpenRecords(db: DatabaseSync): BullpenRecords {
   const runCosts = new Map<string, (number | null)[]>();
   for (const row of db.prepare('SELECT ticket, cost_usd, cost_complete FROM runs').all()) {
     const ticket = String(row['ticket']);
-    // A complete run with no cost started no attempt, so it spent nothing.
     const reported = typeof row['cost_usd'] === 'number' ? row['cost_usd'] : 0;
     const cost = row['cost_complete'] === 1 ? reported : null;
     runCosts.set(ticket, [...(runCosts.get(ticket) ?? []), cost]);
@@ -33,10 +30,6 @@ function bullpenRecords(db: DatabaseSync): BullpenRecords {
   return { runCosts, startApprovals: new Set(starts.map((row) => String(row['ticket']))) };
 }
 
-/**
- * Holds the last built feed. Reading it never waits: a stale one starts a rebuild in the background and the old feed
- * (undefined before the first build) is returned.
- */
 export class HistorySource {
   private feed: HistoryFeed | undefined;
   private nextBuildMs = 0;
@@ -50,14 +43,12 @@ export class HistorySource {
     return this.feed;
   }
 
-  /** Like `read`, but with no feed yet it waits for the first build (or the next retry it is due); undefined while that fails. */
   async current(): Promise<HistoryFeed | undefined> {
     const due = this.building !== undefined || this.deps.now().getTime() >= this.nextBuildMs;
     if (this.feed === undefined && due) await this.refresh();
     return this.read();
   }
 
-  /** Rebuilds the feed, or joins the rebuild already running. Never rejects: failures go to `onError`. */
   refresh(): Promise<void> {
     this.building ??= this.build().finally(() => {
       this.building = undefined;

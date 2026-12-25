@@ -10,32 +10,8 @@ import type { CoordExec } from './coord-exec.js';
 import type { LiveCheckDeps } from './live-check.js';
 import { SerialQueue, withTimeout } from '../async.js';
 
-/**
- * BULLPEN-90: a PNG of a live page from headless Chromium (the image's `chromium` package), in a fresh profile: no
- * cookies, no sign-in, no Bullpen credential in its env (CoordExec passes PATH only, plus HOME here).
- *
- * Directive #27, the browser's sandbox: Chromium's own sandbox needs user namespaces (or CAP_SYS_ADMIN for its setuid
- * helper), which the container's seccomp profile and capabilities refuse, so it runs with `--no-sandbox`. That is
- * only ever done as the dedicated screenshot user (BULLPEN_SCREENSHOT_UID/GID): it shares no uid or gid with a
- * coordinator, so a page that took over the browser cannot read, signal or ptrace a coordinator, its token-bearing
- * environment or its files. Without that user no browser runs at all; never as coord, never as Bullpen.
- * Every process of that user is killed before and after each shot, and shots run one at a time.
- *
- * Directive #27, the browser's requests: every request the browser makes (http, https, WebSockets, loopback
- * included) goes through a proxy Bullpen opens on 127.0.0.1 for that one shot, which lets through only the live
- * page's own origin (scheme, host and port) and answers 403 to anything else: other services, Bullpen's own port,
- * other containers, the LAN and third-party hosts. WebRTC may not send UDP outside the proxy, names the browser would
- * resolve itself resolve to nothing, and background networking is off. The proxy closes with the shot.
- * The network limit is enforced by Chromium's flags, so it covers a page (its scripts, links and assets). The browser
- * runs as a dedicated user with no access to the files, signals or environments of a coordinator or of Bullpen.
- *
- * The page was already read anonymously and checked by screenshotRefusal (live-check.ts) before this is called. The
- * rendered DOM and the PNG come from ONE page load, so the DOM that is checked is the page that was photographed.
- */
-
 type ScreenshotDeps = Pick<LiveCheckDeps, 'screenshot' | 'sendScreenshots'>;
 
-/** The live check's screenshot hooks, or none while BULLPEN_SCREENSHOTS is off: then no browser is ever started. */
 export function screenshotDepsWhen(enabled: boolean, deps: ScreenshotDeps): ScreenshotDeps {
   return enabled ? deps : {};
 }
@@ -45,15 +21,10 @@ const WINDOW_SIZE = '1280,900';
 const SHOT_FILE = 'shot.png';
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const NO_SUCH_PROCESS = 'No such process';
-/** A page that never finishes loading fails here (then every process is killed), so it never holds a run or the queue. */
 export const SHOT_TIMEOUT_MS = 45_000;
 
 export const NO_SCREENSHOT_USER = 'no dedicated screenshot user is configured (BULLPEN_SCREENSHOT_UID/GID): the browser never runs as a coordinator or as Bullpen';
 
-/**
- * One load: `--dump-dom` (the rendered DOM on stdout) and `--screenshot` of the same page, in a fresh profile, with
- * every request sent through the origin-only proxy on `proxyPort` (`<-loopback>` sends loopback through it too).
- */
 export function chromiumArgs(dir: string, url: string, proxyPort: number): string[] {
   return [
     'env', `HOME=${dir}`, 'chromium', '--headless', '--no-sandbox', '--disable-gpu', '--hide-scrollbars', '--no-first-run',
@@ -64,7 +35,6 @@ export function chromiumArgs(dir: string, url: string, proxyPort: number): strin
   ];
 }
 
-/** `URL.hostname` keeps the brackets of an IPv6 literal; sockets want the bare address. */
 function hostOf(url: URL): string {
   return url.hostname.startsWith('[') ? url.hostname.slice(1, -1) : url.hostname;
 }
@@ -73,7 +43,6 @@ function portOf(url: URL): string {
   return url.port !== '' ? url.port : url.protocol === 'https:' ? '443' : '80';
 }
 
-/** The target a proxy request names, or undefined when it is not exactly `origin` (CONNECT: https origins only). */
 function allowedTarget(req: IncomingMessage, origin: URL): URL | undefined {
   try {
     const target = req.method === 'CONNECT' ? new URL(`https://${req.url ?? ''}`) : new URL(req.url ?? '');
@@ -88,17 +57,12 @@ function allowedTarget(req: IncomingMessage, origin: URL): URL | undefined {
 const DENIED = 'HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n';
 const HOP_HEADERS = ['proxy-connection', 'proxy-authorization', 'proxy-authenticate', 'connection', 'keep-alive', 'te', 'trailer', 'transfer-encoding', 'upgrade'];
 
-/** Headers without the hop-by-hop ones (RFC 9110 7.6.1), including those the Connection header names. */
 function endToEnd(headers: IncomingMessage['headers']): IncomingMessage['headers'] {
   const named = String(headers.connection ?? '').split(',').map((name) => name.trim().toLowerCase());
   const drop = new Set([...HOP_HEADERS, ...named]);
   return Object.fromEntries(Object.entries(headers).filter(([name]) => !drop.has(name.toLowerCase())));
 }
 
-/**
- * Directive #27: a proxy on 127.0.0.1 (a free port) that lets through only `origin` and refuses everything else
- * with 403. `close` ends it and every connection through it.
- */
 export async function startOriginProxy(origin: string): Promise<{ port: number; close: () => Promise<void> }> {
   const allowed = new URL(origin);
   const sockets = new Set<Socket>();
@@ -141,7 +105,6 @@ export async function startOriginProxy(origin: string): Promise<{ port: number; 
     upstream.on('error', () => client.destroy());
     client.on('close', () => upstream.destroy());
   });
-  // A WebSocket upgrade sent as a plain proxy request (not CONNECT) is never forwarded.
   server.on('upgrade', (_req: IncomingMessage, client: Socket) => client.end(DENIED));
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
@@ -156,7 +119,6 @@ export async function startOriginProxy(origin: string): Promise<{ port: number; 
   };
 }
 
-/** Reads the shot without following a link the browser's user could have planted; regular PNG files only. */
 function readShot(path: string): Uint8Array {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
@@ -174,7 +136,6 @@ function failure(result: { code: number; spawnError?: string }): Error {
   return new Error(`chromium exited ${result.code}${result.spawnError === undefined ? '' : ` (${result.spawnError})`}`);
 }
 
-/** Kills every process of the screenshot user (the exec runs as that user). Nothing left to kill is fine. */
 async function killAll(exec: CoordExec, dir: string): Promise<void> {
   const result = await exec([...KILL_ALL_COORD_PROCESSES], dir);
   if (result.spawnError !== undefined) throw new Error(`could not stop the screenshot user's processes: ${result.spawnError}`);
@@ -184,7 +145,6 @@ async function killAll(exec: CoordExec, dir: string): Promise<void> {
 
 type ShotOptions = { exec: CoordExec; timeoutMs?: number };
 
-/** Loads `url` in Chromium behind a proxy that allows only its origin; returns the rendered DOM. Stops everything it started. */
 async function renderDom(opts: ShotOptions, dir: string, url: string): Promise<string> {
   const proxy = await startOriginProxy(new URL(url).origin);
   try {
@@ -192,7 +152,6 @@ async function renderDom(opts: ShotOptions, dir: string, url: string): Promise<s
     if (run.code !== 0) throw failure(run);
     return run.stdout;
   } finally {
-    // Nothing of the browser outlives the shot, and nothing of it runs while the directory is read and removed.
     await stopBrowser(opts.exec, dir, proxy);
   }
 }
@@ -205,10 +164,6 @@ async function stopBrowser(exec: CoordExec, dir: string, proxy: { close: () => P
   }
 }
 
-/**
- * The rendered DOM and the PNG of one load. `exec` must run as `user`, the dedicated screenshot user; with no user
- * every call fails and nothing runs. Over 1 MiB of DOM fails (the exec's buffer): no screenshot.
- */
 export function createChromiumScreenshot(opts: { dataDir: string; user: CoordUser | undefined; exec: CoordExec; timeoutMs?: number }): (url: string) => Promise<{ png: Uint8Array; dom: string }> {
   const queue = new SerialQueue();
   const shoot = async (url: string, user: CoordUser): Promise<{ png: Uint8Array; dom: string }> => {

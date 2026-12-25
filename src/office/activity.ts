@@ -1,7 +1,3 @@
-/**
- * Whether a piece of work is running right now (Tess's triage pass), for the office snapshot. The work
- * itself does not change: whileActive only marks it, and clears the mark however it ends.
- */
 export class ActivityFlag {
   private depth = 0;
 

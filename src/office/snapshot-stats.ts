@@ -3,11 +3,6 @@ import { MAX_READY, MAX_TOTAL } from './snapshot-schema.js';
 import type { SnapshotTotals } from './snapshot-schema.js';
 import { isRecord } from '../errors.js';
 
-/**
- * The database reads behind the office snapshot: counts and timestamps only. Nothing here returns a
- * ticket id, title, run id or any other text, so none can reach the public payload.
- */
-
 const DAY_MS = 24 * 60 * 60 * 1000;
 const HEARTBEAT_STATE_ID = 1;
 const SHIPPED_OUTCOME = 'done';
@@ -22,7 +17,6 @@ function cutoffIso(now: Date): string {
   return new Date(now.getTime() - DAY_MS).toISOString();
 }
 
-/** Counts over the last 24 hours, each capped at the schema maximum. */
 export function totalsSince(db: DatabaseSync, now: Date): SnapshotTotals {
   const since = cutoffIso(now);
   return {
@@ -32,7 +26,6 @@ export function totalsSince(db: DatabaseSync, now: Date): SnapshotTotals {
   };
 }
 
-/** When the project's latest run that ended `done` ended, or undefined when none did. */
 export function lastShippedAt(db: DatabaseSync, project: string): string | undefined {
   const row = db.prepare('SELECT MAX(ended_at) AS at FROM runs WHERE project = ? AND outcome = ?').get(project, SHIPPED_OUTCOME);
   const at = row?.['at'];
@@ -44,10 +37,6 @@ function readyProjectsOf(snapshot: unknown): string[] {
   return snapshot['ready'].flatMap((candidate: unknown) => (isRecord(candidate) && typeof candidate['project'] === 'string' ? [candidate['project']] : []));
 }
 
-/**
- * Ready tickets per project from the last heartbeat's stored snapshot (every verdict counts; a project
- * with a run in progress is not checked by the heartbeat and so reads 0). Empty when there is no usable state.
- */
 export function readyCountsByProject(db: DatabaseSync): Map<string, number> {
   const counts = new Map<string, number>();
   const row = db.prepare('SELECT snapshot FROM heartbeat_state WHERE id = ?').get(HEARTBEAT_STATE_ID);
@@ -69,7 +58,6 @@ function latestTs(db: DatabaseSync, sql: string): string | undefined {
   return typeof ts === 'string' ? ts : undefined;
 }
 
-/** When Tess was last paused (by Leon's tool or Kevin's /triage off). */
 export function triagePausedAt(db: DatabaseSync): string | undefined {
   return latestTs(
     db,
@@ -78,7 +66,6 @@ export function triagePausedAt(db: DatabaseSync): string | undefined {
   );
 }
 
-/** When Tess's latest run finished. */
 export function triageLastRunAt(db: DatabaseSync): string | undefined {
   return latestTs(db, "SELECT MAX(ts) AS ts FROM events WHERE kind = 'triage_run'");
 }

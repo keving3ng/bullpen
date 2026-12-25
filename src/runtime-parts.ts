@@ -18,7 +18,6 @@ export interface RuntimePart {
 
 const COORDINATOR_MODEL: ModelSetting = { model: `${OPUS_MODEL} (Sonnet for well-scoped tickets; Haiku at ${coordinatorEffort('haiku')} effort when the ticket asks)`, effort: coordinatorEffort(OPUS_MODEL) };
 
-/** Each part with the model constant the code runs it on. */
 export function runtimePartsTable(): RuntimePart[] {
   const parts: [string, ModelSetting][] = [
     ['Leon', LEON_MODEL],
@@ -32,7 +31,6 @@ export function runtimePartsTable(): RuntimePart[] {
   return parts.map(([part, setting]) => ({ part, model: setting.model, fastMode: FAST_MODE, effort: setting.effort }));
 }
 
-/** The weekly digest's one line. */
 export function runtimeDigestLine(): string {
   return 'Models: fast mode is off everywhere; ask Leon which model each part uses.';
 }

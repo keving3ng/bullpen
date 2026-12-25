@@ -21,7 +21,6 @@ async function run(args: string[], cwd: string): Promise<string> {
 
 const PNG = Buffer.from('\x89PNG\r\n\x1a\nmockup-a', 'latin1');
 const WEBP = Buffer.from('RIFF\0\0\0\0WEBPmockup-b', 'latin1');
-/** BULLPEN-182: a visual proposal: two good pictures, and one each missing, outside the repo, too large, of another type. */
 const VISUAL = [
   '# Three directions',
   '![Direction A](mockups/a.png)',
@@ -47,7 +46,6 @@ interface Fixture {
   input: (path: string, overrides?: Partial<RepoProposalInput>) => RepoProposalInput;
 }
 
-/** A bare "GitHub" remote whose main has the design doc, plus a branch with a different version of it. */
 async function fixture(): Promise<Fixture> {
   const root = mkdtempSync(join(tmpdir(), 'bullpen-proposal-'));
   const remote = join(root, 'remote.git');

@@ -1,13 +1,6 @@
-/**
- * Keg's list of bullpen self-deploys, as the morning brief reads it with the minter token (Task B5).
- * Rows carry no secrets. Fields Keg does not send read as null, so an older Keg still yields rows.
- */
-
 import { isRecord } from '../errors.js';
 
-/** Bullpen's self-deploy list (keg-self-deploy-contract.md §3): `{"items": [...]}`, newest first. */
 export const SELF_DEPLOYS_LIST_PATH = '/api/services/bullpen/self-deploys';
-/** More than a day's worth: Keg allows at most 20 self-deploy requests per rolling 24 h. */
 export const SELF_DEPLOYS_LIST_LIMIT = 50;
 
 export interface KegSelfDeployRow {
@@ -15,14 +8,10 @@ export interface KegSelfDeployRow {
   state: string;
   ticket: string | null;
   commitSha: string | null;
-  /** Epoch ms when Keg accepted it. */
   createdAtMs: number;
   releaseId: string | null;
-  /** The health watch's result (`passed`, `failed`, ...), when Keg reported one. */
   watchResult: string | null;
-  /** `routine`, `large`, `dependency`, `protected`, ... */
   classification: string | null;
-  /** Kevin approved it in keg-stamper. */
   approved: boolean;
   files: number | null;
   lines: number | null;
@@ -82,7 +71,6 @@ function approvedOf(entry: JsonRecord): boolean {
   return stringOrNull(entry['approved_by']) !== null || entry['approved_at'] !== undefined && entry['approved_at'] !== null;
 }
 
-/** Where a diff stat may sit: the entry itself, its classification object, or a stat object. */
 function statRecords(entry: JsonRecord): JsonRecord[] {
   const records: JsonRecord[] = [entry];
   const classification = entry['classification'];
@@ -117,7 +105,6 @@ function rowOf(entry: unknown): KegSelfDeployRow | undefined {
   };
 }
 
-/** The rows created at or after `sinceMs`; malformed entries and entries without a time are dropped. */
 export function parseSelfDeployList(payload: unknown, sinceMs: number): KegSelfDeployRow[] | undefined {
   const items = isRecord(payload) ? payload['items'] : undefined;
   if (!Array.isArray(items)) return undefined;

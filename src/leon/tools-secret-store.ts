@@ -2,7 +2,6 @@ import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { defineTool } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
 
-/** BULLPEN-217: read-only health of the secret store. The check logs in to nothing and reads no secret. */
 export function buildSecretStoreStatusTool(deps: LeonToolDeps): SdkMcpToolDefinition {
   return defineTool(
     deps,

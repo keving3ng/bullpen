@@ -22,11 +22,9 @@ import { layoutForPhone, phoneFormatProblems } from '../messaging/phone-format.j
 const ENV = { CLAUDE_CODE_OAUTH_TOKEN: 'oauth-token-value-123', PATH: '/usr/bin', HOME: '/home/bullpen' };
 const SECRET = 'oauth-token-value-123';
 
-// Compile-time check: the real SDK query satisfies the injected type.
 const REAL_QUERY: QueryFn = query;
 void REAL_QUERY;
 
-/** 'hang' yields nothing until the turn's abortController fires, then throws like the SDK does. */
 type Script = SDKMessage[] | Error | 'hang';
 
 interface FakeQuery {
@@ -34,7 +32,6 @@ interface FakeQuery {
   calls: Options[];
 }
 
-/** Test fixtures carry only the fields Leon reads; the cast is confined to these builders. */
 function successResult(result: string, sessionId: string): SDKMessage {
   return { type: 'result', subtype: 'success', is_error: false, result, session_id: sessionId, usage: { input_tokens: 40, output_tokens: 2 } } as unknown as SDKMessage;
 }
@@ -53,7 +50,6 @@ function waitForAbort(signal: AbortSignal | undefined): Promise<never> {
   });
 }
 
-/** Each call consumes the next script: yields its messages, throws its error, or hangs until aborted. */
 function fakeQuery(scripts: Script[]): FakeQuery {
   const calls: Options[] = [];
   const fn: QueryFn = (params) => {
@@ -97,7 +93,6 @@ function setup(scripts: Script[], turnTimeoutMs?: number, queryOverride?: QueryF
 
 let nextMessageId = 100;
 
-/** A Kevin Telegram origin for `text`, with a fresh message id. */
 function kevin(text: string): TurnOrigin {
   nextMessageId += 1;
   return { kind: 'kevin_telegram', messageId: nextMessageId, text };
@@ -419,7 +414,6 @@ function unusedTool(): never {
   throw new Error('not used in this test');
 }
 
-/** Leon's real tools with stubbed collaborators; only create_directive is exercised. */
 function realToolsFor(db: DatabaseSync, turn: TurnContext): SdkMcpToolDefinition[] {
   return buildLeonTools({
     db,

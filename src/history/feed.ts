@@ -7,24 +7,18 @@ const DAYS_PER_WEEK = 7;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const SUMMARY_DECIMALS = 10_000;
 
-/** A weekly number and how many of the week's changes it covers. */
 export interface Measure {
   value: Known<number>;
   known: number;
 }
 
-/** Seven days ending today, or a whole number of weeks before it. */
 export interface Week {
   from: string;
   to: string;
   shipped: number;
-  /** Median hours from ticket filed to shipped. */
   idea_to_live_hours: Measure;
-  /** Average hours a change waited on Kevin, over the changes whose record says; unknown under half of them. */
   waiting_on_kevin_hours_per_change: Measure;
-  /** Share (0 to 1) of changes that needed rework, over the changes whose record says. */
   reworked_share: Measure;
-  /** Average reported Claude cost (USD) per change. */
   claude_cost_usd_per_change: Measure;
 }
 
@@ -36,15 +30,11 @@ export interface Day {
 export interface HistoryFeed {
   generated_at: string;
   time_zone: string;
-  /** Oldest first; days with nothing shipped are left out. */
   days: Day[];
-  /** Newest first; none from before the first shipped change. */
   weeks: Week[];
-  /** BULLPEN-267: where work waits between implementation and a healthy release. */
   flow: Flow;
 }
 
-/** YYYY-MM-DD of an instant in the given zone. */
 function dayIn(date: Date, timeZone: string): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(date);
 }
@@ -73,7 +63,6 @@ function median(values: number[]): number {
   return (lower + upper) / 2;
 }
 
-/** Waiting is unknown for the changes most likely to have waited, so a minority of records says too little. */
 function ifHalfKnown(result: Measure, shipped: number): Measure {
   return result.known * 2 < shipped ? { ...result, value: UNKNOWN } : result;
 }
@@ -103,7 +92,6 @@ function weeksOf(days: Day[], today: string): Week[] {
   return weeks;
 }
 
-/** The daily history and the weekly numbers, both from the same changes (oldest first). */
 export function historyFeed(changes: ShippedChange[], flow: Flow, now: Date, timeZone: string): HistoryFeed {
   const byDay = new Map<string, ShippedChange[]>();
   for (const change of changes) {

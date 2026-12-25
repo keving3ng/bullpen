@@ -16,7 +16,6 @@ test('BULLPEN-165: the releases dir is traversable by coord even under Bullpen\'
   writeFileSync(bundlePath, 'not a real bundle');
   const previousMask = process.umask(OWNER_MASK);
   try {
-    // An aborted signal ends the clone at once; the workspace is prepared before it.
     const outcome = await runReleaseSelfDeploy(realFsOps, {
       dataDir,
       user: undefined,

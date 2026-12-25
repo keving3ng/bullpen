@@ -23,25 +23,16 @@ import { renderUsage } from './panels/usage.js';
 import { StreamClient } from './stream-client.js';
 import type { StreamStatus } from './stream-client.js';
 
-/** Replay on load: the newest events, as many as the API allows. */
 const INITIAL_EVENTS_PATH = '/api/events?limit=500';
 const CHAT_PATH = '/api/chat';
 const OVERVIEW_PATH = '/api/overview';
-/** The front page is re-read this often. */
 const OVERVIEW_REFRESH_MS = 10_000;
-/** BULLPEN-96: the weekly numbers; the server rebuilds them hourly, so a 10-minute re-read is plenty. */
 const SCOREBOARD_PATH = '/api/history';
 const SCOREBOARD_REFRESH_MS = 10 * 60_000;
 const HTTP_UNAVAILABLE = 503;
 const DETAILS_CLASS = 'details-on';
-/**
- * BULLPEN-158: index.html starts the body with this class, which keeps the sections under the overview invisible
- * until the overview, scoreboard and history have first loaded. They then appear in their final place instead of
- * being pushed down as the overview above them fills in (the layout shift the audit measured).
- */
 const LOADING_CLASS = 'page-loading';
 const SIGNED_OUT_SCOREBOARD = 'Open the page from your Telegram /web link to see the scoreboard.';
-/** /api/chat refused for want of a session: the rest of the page is open, the chat is not (BULLPEN-89). */
 const SIGNED_OUT = Symbol('signed out');
 
 function signedOutChat(error: unknown): typeof SIGNED_OUT {
@@ -49,9 +40,7 @@ function signedOutChat(error: unknown): typeof SIGNED_OUT {
   throw error;
 }
 const EVENTS_AFTER_PATH = '/api/events?limit=500&after=';
-/** Catch-up after a reconnect pages forward at most this many times (2,500 events); the stream carries on from there. */
 const MAX_CATCH_UP_PAGES = 5;
-/** A failed history load is retried after 2 s, doubling to at most 60 s. */
 const HISTORY_RETRY_INITIAL_MS = 2_000;
 const HISTORY_RETRY_MAX_MS = 60_000;
 const HISTORY_RETRY_FACTOR = 2;
@@ -101,14 +90,12 @@ function findElements(): PageElements {
   };
 }
 
-/** Why the scoreboard is not shown, in plain words. */
 function scoreboardProblem(error: unknown): string {
   if (isLoginRequired(error)) return SIGNED_OUT_SCOREBOARD;
   if (error instanceof HttpError && error.status === HTTP_UNAVAILABLE) return 'Still counting; check back in a minute.';
   return `Could not load the scoreboard: ${String(error)}`;
 }
 
-/** The events in a batch the log has not seen yet, each id once: the office reduces every event exactly once. */
 function unseenEvents(log: EventLog, events: readonly WebEvent[]): WebEvent[] {
   const taken = new Set<number>();
   return events.filter((event) => {
@@ -118,7 +105,6 @@ function unseenEvents(log: EventLog, events: readonly WebEvent[]): WebEvent[] {
   });
 }
 
-/** The whole page: replayed history, the live stream, the chat mirror, the tabs and the coordinator detail. */
 class BullpenApp {
   private readonly log = new EventLog();
   private readonly chat: ChatPanel;
@@ -127,10 +113,8 @@ class BullpenApp {
   private readonly office: OfficeView;
   private selectedRun: CoordinatorRun | undefined;
   private catchingUp = false;
-  /** A hello arrived during a catch-up: run one more pass when it finishes. */
   private catchUpAgain = false;
   private historyRetryMs = HISTORY_RETRY_INITIAL_MS;
-  /** From the latest overview: false means no chat session, so the chat and scoreboard are not asked for (no 401 in the console). */
   private signedIn: boolean | undefined;
   private tabsStarted = false;
 
@@ -147,12 +131,10 @@ class BullpenApp {
     page.detailsSwitch.addEventListener('click', () => this.toggleDetails());
   }
 
-  /** The details switch: agent-facing panels (events, run ids, jobs, directives) show only while it is on. */
   private toggleDetails(): void {
     const on = !document.body.classList.contains(DETAILS_CLASS);
     document.body.classList.toggle(DETAILS_CLASS, on);
     if (on && !this.tabsStarted) {
-      // The tabs are read only once someone looks at them, not on every load.
       this.tabsStarted = true;
       this.tabs.start();
     }
@@ -184,12 +166,11 @@ class BullpenApp {
     replaceContent(this.page.scoreboard, [content]);
   }
 
-  /** The first load: the overview first says whether there is a session, then the rest; the page shows once all have answered. */
   async start(): Promise<void> {
     const overview = this.refreshOverview();
     const scoreboard = overview.then(() => this.refreshScoreboard());
     const events = getJson(INITIAL_EVENTS_PATH);
-    events.catch(() => undefined); // handled in loadHistory; this only keeps an early failure from being "unhandled"
+    events.catch(() => undefined);
     await Promise.all([scoreboard, this.loadHistory(events, overview)]);
     document.body.classList.remove(LOADING_CLASS);
     window.setInterval(() => void this.refreshOverview(), OVERVIEW_REFRESH_MS);
@@ -197,7 +178,6 @@ class BullpenApp {
     this.stream.start();
   }
 
-  /** The chat history, or SIGNED_OUT without asking when the overview said there is no session. */
   private async loadChat(): Promise<unknown> {
     if (this.signedIn === false) return SIGNED_OUT;
     return getJson(CHAT_PATH).catch(signedOutChat);
@@ -215,7 +195,6 @@ class BullpenApp {
     ];
   }
 
-  /** `firstEvents` is the first load's request, already on its way; a retry asks again. `overviewRead` settles once the overview has answered. */
   private async loadHistory(firstEvents?: Promise<unknown>, overviewRead?: Promise<void>): Promise<void> {
     try {
       const [events, chat] = await Promise.all([firstEvents ?? getJson(INITIAL_EVENTS_PATH), (overviewRead ?? Promise.resolve()).then(() => this.loadChat())]);
@@ -230,17 +209,12 @@ class BullpenApp {
     }
   }
 
-  /** Retries the history load with backoff, so a failed first load does not leave the page empty for good. */
   private scheduleHistoryRetry(): void {
     const delay = this.historyRetryMs;
     this.historyRetryMs = Math.min(HISTORY_RETRY_MAX_MS, this.historyRetryMs * HISTORY_RETRY_FACTOR);
     window.setTimeout(() => void this.loadHistory(), delay);
   }
 
-  /**
-   * After each hello, pages /api/events forward from the newest id held, so a reconnect leaves no gap. A hello
-   * during a running catch-up is not dropped: one more pass runs when the current one ends.
-   */
   private async catchUp(): Promise<void> {
     if (this.catchingUp) {
       this.catchUpAgain = true;

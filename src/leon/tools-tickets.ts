@@ -15,19 +15,15 @@ import { answerAllows } from './kevin-words.js';
 
 const IDEMPOTENCY_PREFIX = 'leon-';
 const DEFAULT_NEW_STATUS = 'ready';
-/** Directive #0 ("work the Ready queue") covers Ready tickets (moved there by Kevin or by triage), never ones Leon creates. */
 const READY_QUEUE_DIRECTIVE_ID = 0;
 const RESERVED_DIRECTIVE_ERROR = 'directive #0 is reserved for tickets moved to Ready by Kevin or triage';
 const NEEDS_SPEC_STATUS = 'needs_spec';
-/** The dispatch gate trusts a Bullpen ticket's creator, so Leon must not be able to rewrite one and dispatch it. */
 const SELF_TICKET_EDIT_REFUSAL = "refused: Bullpen's own tickets can only be edited by Kevin or the self-audit";
-/** Tickets of the other protected projects (Workbench, kegclaude) are edited only by Kevin or the self-audit too. */
 function protectedEditRefusal(name: string): string {
   return `refused: tickets in protected project ${name} can only be edited by Kevin or the self-audit`;
 }
 const READY_STATUS = 'ready';
 const MAX_PRIORITY = 3;
-/** P0 jumps the usage pacer, so only Kevin's own message may ask for it; untrusted text must not escalate a ticket. */
 const URGENT_PRIORITY = 0;
 const PRIORITY_OFF_REFUSAL = 'refused: setting a ticket priority is not enabled (BULLPEN_TICKET_PRIORITY)';
 const P0_REFUSAL = "refused: P0 needs Kevin's own typed message that asks for P0 (and, to change a ticket, names it)";
@@ -60,7 +56,6 @@ export const GET_TICKET_SHAPE = {
   id: z.string().min(1).describe('Workbench ticket id, in any project (e.g. VIVI-74)'),
 };
 
-/** Dependencies read per get_ticket call; the rest are named by id only. */
 export const MAX_DEPENDENCIES_READ = 10;
 
 export const COMMENT_TICKET_SHAPE = {
@@ -74,13 +69,11 @@ export const LIST_QUEUE_SHAPE = {
 
 type UpdateTicketInput = z.output<z.ZodObject<typeof UPDATE_TICKET_SHAPE>>;
 
-/** Stable across retries of the same request, so Workbench dedupes a repeated create. */
 export function ticketIdempotencyKey(project: string, title: string, directiveId: number): string {
   const digest = createHash('sha256').update(JSON.stringify([project, title, directiveId])).digest('hex');
   return `${IDEMPOTENCY_PREFIX}${digest}`;
 }
 
-/** The ticket as Leon sees it: fenced, since title, status and labels come from Workbench. */
 function summarize(ticket: WorkbenchTicket): string {
   const summary = { id: ticket.id, title: ticket.title, status: ticket.status, version: ticket.version, labels: ticket.labels };
   return fenceUntrusted('workbench', JSON.stringify(summary));
@@ -92,16 +85,11 @@ function requireActiveDirective(deps: LeonToolDeps, directiveId: number): void {
   if (!directive.active) throw new Error(`directive ${directiveId} is not active`);
 }
 
-/**
- * Moving a ticket to needs_spec hands it to Tess for triage, so Leon may only demote a Ready ticket: he can
- * never re-feed a blocked, cancelled or done ticket (or one from outside) to triage. Returns the refusal.
- */
 function needsSpecRefusal(ticket: WorkbenchTicket, input: UpdateTicketInput): string | undefined {
   if (input.status !== NEEDS_SPEC_STATUS || ticket.status === READY_STATUS) return undefined;
   return `refused: a ticket can only be moved back to needs_spec from ready (ticket is ${fenceUntrusted('workbench', ticket.status)}); needs_spec tickets are re-triaged`;
 }
 
-/** Returns the refusal for a priority Leon may not set: the flag is off, or P0 outside Kevin's own message. */
 function priorityRefusal(deps: LeonToolDeps, priority: number | undefined, ticketId?: string): string | undefined {
   if (priority === undefined) return undefined;
   if (deps.ticketPriority !== true) return PRIORITY_OFF_REFUSAL;
@@ -109,7 +97,6 @@ function priorityRefusal(deps: LeonToolDeps, priority: number | undefined, ticke
   return undefined;
 }
 
-/** Same bar as mayOverrideUsage: Kevin's own typed text (no tap, no voice), plainly asking for P0, no negation; an edit also names the ticket. */
 function kevinAskedForP0(origin: TurnOrigin, ticketId: string | undefined): boolean {
   if (origin.kind !== 'kevin_telegram' || origin.tapped === true || origin.voice === true) return false;
   if (!P0_PHRASE.test(origin.text) || NEGATION.test(origin.text)) return false;
@@ -142,10 +129,6 @@ async function dependencyView(deps: LeonToolDeps, id: string): Promise<Dependenc
   }
 }
 
-/**
- * Read-only: one ticket from any Workbench project, with each dependency's title and status. A dependency
- * that cannot be read is listed with its error rather than failing the whole read. All of it is fenced.
- */
 async function getTicketView(deps: LeonToolDeps, id: string): Promise<string> {
   const ticket = await deps.workbench.getTicket(id);
   const dependsOn = ticket.dependsOn ?? [];
@@ -194,7 +177,6 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
         idempotencyKey: ticketIdempotencyKey(input.project, input.title, input.directive_id),
       });
       linkTicket(deps.db, ticket.id, input.directive_id);
-      // A change Kevin asks Leon for counts like one sent to the prototype's own bot: no run limit, and it is announced.
       if (project.prototype !== undefined && deps.turn.current().kind === 'kevin_telegram') recordPrototypeChange(deps.db, ticket.id, project.prototype, new Date());
       return summarize(ticket);
     },
@@ -208,7 +190,6 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     async (input) => {
       const current = await requireManagedTicket(deps, input.id);
       const origin = deps.turn.current();
-      // BULLPEN-456: an answer cancels only the ticket it was about, and only with an option that says so.
       if (input.status === 'cancelled' && !answerAllows(origin, 'cancel', input.id)) {
         appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', ticket: input.id, payload: { tool: 'update_ticket', reason: 'answer_did_not_cancel' } });
         return `refused: Kevin's answer did not say to cancel this ticket: ask him to type "cancel ${input.id}"`;
@@ -248,7 +229,6 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     async (input) => getTicketView(deps, input.id),
   );
 
-  // Labels are not checked: a human-step or human-only ticket may be commented on (steps drafted for Kevin), never claimed.
   const commentTicket = defineTool(
     deps,
     'comment_ticket',

@@ -13,7 +13,6 @@ function promptCell(job: JsonRecord): HTMLElement {
   return el('span', { className: 'prompt', text: prompt });
 }
 
-/** The Jobs tab: every scheduled job; an unapproved prompt job's prompt is not sent by the API at all. */
 export function renderJobs(data: unknown): HTMLElement {
   const jobs = asRecords(data);
   if (jobs.length === 0) return emptyNote('No jobs.');

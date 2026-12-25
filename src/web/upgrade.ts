@@ -15,11 +15,8 @@ const NOT_FOUND_RESPONSE = 'HTTP/1.1 404 Not Found\r\nConnection: close\r\nConte
 
 export interface UpgradeDeps {
   stream: EventStream;
-  /** BULLPEN_PUBLIC_URL's origin: the only Host and the only Origin an upgrade may carry. */
   publicOrigin: string;
-  /** Refuses containers and anything outside the home network and Tailscale (client-gate.ts). */
   allowClient: ClientGate;
-  /** A stream opened with a chat session also carries the chat (chat-privacy.ts); without one it does not. */
   auth: WebAuthDeps;
 }
 
@@ -29,18 +26,11 @@ function targetPath(target: string | undefined): string {
   return index === -1 ? raw : raw.slice(0, index);
 }
 
-/** Writes the status line, then destroys the socket once it is flushed. */
 function reject(socket: Duplex, response: string): void {
   socket.once('finish', () => socket.destroy());
   socket.end(response);
 }
 
-/**
- * The HTTP `upgrade` event. Deny by default, like the web router: the Host and the Origin must both be
- * BULLPEN_PUBLIC_URL's and the client must pass the gate (else 403; DNS rebinding, cross-site WebSocket
- * hijacking, containers), then the path (else 404),
- * then the stream caps (else 503: at most 10 streams, 5 per client), each before any WebSocket frame is sent.
- */
 export function handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer, deps: UpgradeDeps): void {
   socket.on('error', () => socket.destroy());
   if (!isPublicHost(req, deps.publicOrigin) || !deps.allowClient(req)) return reject(socket, FORBIDDEN_RESPONSE);

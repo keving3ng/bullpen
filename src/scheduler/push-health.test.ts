@@ -29,7 +29,6 @@ interface Harness {
   errors: string[];
 }
 
-/** A fake clock that advances by each sleep; probes answer from `outcomes`, repeating the last one. */
 function harness(outcomes: ProbeOutcome[]): Harness {
   let clock = 0;
   const h: Harness = { tickets: [], notices: [], probes: [], sleeps: [], errors: [], deps: undefined as unknown as PushHealthDeps };

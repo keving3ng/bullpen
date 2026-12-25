@@ -69,8 +69,7 @@ test('duplicate_of must name another open ticket of the same project', () => {
   }
 });
 
-// BULLPEN-430: a question to Kevin without a usable recommendation is not sent; it goes back to Tess as an undecided point.
-test('a question for Kevin with no usable recommendation is refused, never turned into an agent decision', () => {
+test('a question for Kevin with no usable recommendation is refused, never turned into an agent decision (BULLPEN-430)', () => {
   const base = { action: 'blocked', question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'], to_kevin: true };
   assert.deepEqual(validateDecision(base, context()), { ok: false, reason: 'missing_recommendation' });
   assert.deepEqual(validateDecision({ ...base, recommended: 0, recommended_reason: 'two\nlines' }, context()), { ok: false, reason: 'missing_recommendation' });
@@ -116,12 +115,11 @@ test('a ticket with external provenance can be neither a duplicate target nor a 
 test('work_type is set only when missing or the default; BULLPEN-230: an idea goes ready as a proposal unless its question changes what gets built', () => {
   const asked = { action: 'blocked', question: 'Cover phones too?', recommended: 0, recommended_reason: 'Reason.', options: ['Yes', 'No'] };
   const cases: Array<[Partial<WorkbenchTaskDetail>, Record<string, unknown>, string, string | undefined]> = [
-    [{ title: 'Idea: a weekly digest of shipped work' }, asked, 'ready', 'proposal'], // the INTAKE-8 shape, blocked before
+    [{ title: 'Idea: a weekly digest of shipped work' }, asked, 'ready', 'proposal'],
     [{ labels: ['Idea'] }, asked, 'ready', 'proposal'],
     [{ workType: 'proposal' }, { ...asked, changes_what_gets_built: false }, 'ready', undefined],
-    [{}, { ...asked, work_type: 'proposal' }, 'blocked', undefined], [{ workType: '' }, { ...asked, work_type: 'proposal' }, 'blocked', 'proposal'], // BULLPEN-230, BULLPEN-246: the model's proposal fills only a missing work type and never skips the question
+    [{}, { ...asked, work_type: 'proposal' }, 'blocked', undefined], [{ workType: '' }, { ...asked, work_type: 'proposal' }, 'blocked', 'proposal'],
     [{ title: 'Idea: try sqlite-vec', workType: 'research' }, { action: 'ready' }, 'ready', undefined],
-    // BULLPEN-282: Tess's experimental or research replaces Workbench's default planned on Kevin's ticket; never a type a person chose, never proposal, never on outside content.
     [{ workType: 'planned' }, { action: 'ready', work_type: 'research' }, 'ready', 'research'],
     [{ workType: 'planned' }, { action: 'ready', work_type: 'experimental' }, 'ready', 'experimental'],
     [{ workType: 'planned' }, { action: 'ready', work_type: 'proposal' }, 'ready', undefined],

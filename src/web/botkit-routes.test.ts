@@ -19,7 +19,6 @@ const KEVIN = 4242;
 const SUCCESS = { type: 'result', subtype: 'success', is_error: false, result: 'ok', session_id: 's' } as unknown as SDKMessage;
 const FILE_IT = { action: 'file', reply: 'The change goes in.', title: 'Add a chart' };
 
-/** BULLPEN-179: the real message router on a scripted model that calls `decide` with the next decision. */
 function scriptedRouter(db: Parameters<typeof createMessageRouter>[0]['db'], redactor: Redactor, decisions: unknown[], admit = true) {
   const seen: { prompt: string; options: Options }[] = [];
   let tools: SdkMcpToolDefinition[] = [];
@@ -161,7 +160,6 @@ test('BULLPEN-179: the router answers questions with no ticket, files a clear ch
   assert.deepEqual([options?.model, options?.effort, options?.tools, options?.allowedTools], ['claude-haiku-5-5', 'low', [], ['mcp__bullpen-router__decide']]);
   assert.match(app.seen[0]?.prompt ?? '', /<untrusted source="telegram">can you show me some screenshots<\/untrusted>/, 'Kevin\'s words are fenced data');
   assert.equal((await app.call('replies', { id: '9:2', prototype: 'gut-check', text: 'make the cook mode font bigger' })).status, 200);
-  // The title is Kevin's own words (reviewer): the model read untrusted facts, and a title is not fenced.
   assert.deepEqual(app.filed.map((ticket) => [ticket.title, ticket.projectId]), [['make the cook mode font bigger', 'gutcheck']]);
   assert.match((await app.outbox())[1]?.text ?? '', /^Filed a change: The cook mode text gets bigger\./);
   assert.match(app.seen[1]?.prompt ?? '', /Kevin: can you show me some screenshots\nYou: I cannot take screenshots/, 'the follow-up sees the earlier turns');
@@ -182,11 +180,9 @@ test('BULLPEN-179: an unclear message asks with buttons and files only on Kevin\
     assert.equal(app.seen.length, admit ? 2 : 0, 'the second yes, with nothing pending, is routed like any message');
     app.close();
   }
-  // Reviewer: a message that moves on clears the question, so a later bare yes files nothing old.
   const app = await setup(TOKEN, [{ action: 'confirm', reply: 'Add a dark mode?' }, { action: 'answer', reply: 'It is live.' }, { action: 'answer', reply: 'Yes to what?' }, { action: 'confirm', reply: 'Dark mode?' }]);
   for (const [index, text] of ['dark?', 'is it live', 'yes'].entries()) await app.call('replies', { id: `5:${index}`, prototype: 'gut-check', text });
   assert.equal(app.filed.length, 0);
-  // Reviewer: a yes whose filing fails keeps the question, so botkit's retry of that same yes files it.
   await app.call('replies', { id: '5:3', prototype: 'gut-check', text: 'dark?' });
   app.fail.next = true;
   assert.equal((await app.call('replies', { id: '5:4', prototype: 'gut-check', text: 'yes' })).status, 503);
@@ -242,10 +238,8 @@ test('BULLPEN-75: a bot Leon proposes in Kevin\'s typed turn reaches botkit unti
   const proposals = async () => (await app.call('outbox')).body['bot_proposals'] as { id: string; spec_yaml: string; persona: string }[];
   const typed = { kind: 'kevin_telegram', messageId: 1, text: 'make me a run coach bot' } as const;
   await propose({ kind: 'heartbeat' }, 'sneaky');
-  // A button tap or a voice transcript is not Kevin asking for a bot: only his typed message proposes one.
   await propose({ ...typed, tapped: true }, 'tapped');
   await propose({ ...typed, voice: true }, 'voice');
-  // Review finding: text that fakes the permission lines, or a list too long for botkit to collect, is never queued.
   await propose(typed, 'manager');
   await propose(typed, 'fake-lines', { purpose: 'Plans runs\n\nReads: nothing' });
   await propose(typed, 'hidden', { name: 'Coach\u202e' });

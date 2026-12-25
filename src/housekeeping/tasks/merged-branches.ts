@@ -9,19 +9,12 @@ import { errorMessage } from '../../errors.js';
 import { defineTask } from '../task.js';
 import type { CleanupItem, Found, HousekeepingContext, LeftoverWorkDir, SafetyRule } from '../task.js';
 
-/**
- * BULLPEN-212: deletes branches that are fully merged into the default branch of Kevin's repos (every managed GitHub
- * project; prototypes are Keg's), and the local work copies whose branch is gone.
- */
-
 const DAY_MS = 24 * 60 * 60 * 1000;
 const QUIET_DAYS = 3;
 const MAIN_BRANCH = 'main';
 
-/** One GitHub repository and every project that uses it. */
 interface Repo {
   slug: RepoSlug;
-  /** The project whose token and URL are used. */
   project: ProjectConfig;
   projectNames: string[];
   defaultBranch: string;
@@ -35,7 +28,6 @@ interface BranchItem extends CleanupItem {
   sha: string;
 }
 
-/** A leftover work dir whose ticket branch is not on GitHub. */
 interface WorkCopyItem extends CleanupItem {
   kind: 'work_copy';
   repo: Repo;
@@ -46,33 +38,25 @@ interface WorkCopyItem extends CleanupItem {
 type Item = BranchItem | WorkCopyItem;
 
 function branchKeyPrefix(slug: RepoSlug, branch: string): string {
-  // A space cannot be in a branch name, so one branch's prefix never matches another's key.
   return `branch ${slugText(slug)} ${branch} `;
 }
 
-/** Whether housekeeping itself deleted this branch before (its `removed` event). */
 function wasDeletedHere(db: DatabaseSync, slug: RepoSlug, branch: string): boolean {
   return db.prepare("SELECT 1 AS hit FROM events WHERE kind = 'housekeeping' AND json_extract(payload, '$.action') = 'removed' AND instr(json_extract(payload, '$.key'), ?) = 1 LIMIT 1")
     .get(branchKeyPrefix(slug, branch)) !== undefined;
 }
 
-/**
- * Every commit is on the default branch, or a pull request from exactly this commit was merged into it (a squash merge
- * leaves the branch's own commits off the default branch). A commit pushed after the merge makes it unmerged again.
- */
 async function isFullyMerged(item: BranchItem): Promise<boolean> {
   const { github, defaultBranch } = item.repo;
   if (await github.isContainedIn(defaultBranch, item.sha)) return true;
   return (await github.mergedPulls(item.branch, defaultBranch)).some((pull) => pull.headSha === item.sha);
 }
 
-/** A work copy has no branch left to compare: its branch must have been merged and deleted, not merely never pushed. */
 async function hadMergedBranch(item: WorkCopyItem, db: DatabaseSync): Promise<boolean> {
   if (wasDeletedHere(db, item.repo.slug, item.branch)) return true;
   return (await item.repo.github.mergedPulls(item.branch, item.repo.defaultBranch)).length > 0;
 }
 
-/** `bullpen/SITE-12`, `site-12-fix`: the ticket's code as a whole word, any case. */
 function namesTicket(branch: string, ticket: string): boolean {
   const code = ticket.replace(/[^A-Za-z0-9]/g, '\\$&');
   return new RegExp(`(?:^|[^a-z0-9])${code}(?:$|[^a-z0-9])`, 'i').test(branch);
@@ -90,7 +74,6 @@ const RULES: readonly [SafetyRule<Item>, ...SafetyRule<Item>[]] = [
     name: `had activity in the last ${QUIET_DAYS} days`,
     keeps: async (item, { now }) => item.kind === 'branch' && now().getTime() - (await lastActivity(item)) < QUIET_DAYS * DAY_MS,
   },
-  // Last, so it is the freshest answer when the branch goes.
   {
     name: 'is used by a running coordinator',
     keeps: async (item, { host }) => (await host.branchesInUse())
@@ -98,14 +81,12 @@ const RULES: readonly [SafetyRule<Item>, ...SafetyRule<Item>[]] = [
   },
 ];
 
-/** Pushes, commits and the merge of its pull request all count. */
 async function lastActivity(item: BranchItem): Promise<number> {
   const pushed = await item.repo.github.lastActivityAt(item.branch);
   const merges = await item.repo.github.mergedPulls(item.branch, item.repo.defaultBranch);
   return Math.max(pushed.getTime(), ...merges.map((pull) => pull.mergedAt.getTime()));
 }
 
-/** Projects by GitHub repository, so a repository two projects share is read once and in use when either is. */
 function projectsByRepo(projects: readonly ProjectConfig[]): Array<{ slug: RepoSlug; projects: [ProjectConfig, ...ProjectConfig[]] }> {
   const repos = new Map<string, { slug: RepoSlug; projects: [ProjectConfig, ...ProjectConfig[]] }>();
   for (const project of projects) {
@@ -161,7 +142,6 @@ async function find(context: HousekeepingContext): Promise<Found<Item>> {
   return found;
 }
 
-/** Removes these work copies; what is still there afterwards (its unpushed work could not be saved) is the problem returned. */
 async function pruneCopies(copies: LeftoverWorkDir[], { host }: HousekeepingContext): Promise<string | undefined> {
   if (copies.length === 0) return undefined;
   const removed = await host.cleanupLeftoverWorkDirs(new Set(copies.map((copy) => copy.workDir)));
@@ -179,7 +159,6 @@ async function remove(item: Item, context: HousekeepingContext): Promise<string 
   try {
     return await pruneCopies(leftoversOf(item.repo, context).filter((leftover) => prBranchFor(leftover.ticket) === item.branch), context);
   } catch (error) {
-    // The branch is gone all the same: the next run finds the work copy by itself.
     return `${item.key}: deleted, but its local work copy was not: ${errorMessage(error)}`;
   }
 }

@@ -11,12 +11,6 @@ import { recordTicketSummary } from '../store/ticket-summaries.js';
 import { AwaitingDeploys } from './awaiting-deploy.js';
 import type { AwaitingDeployHost, AwaitingRow } from './awaiting-deploy.js';
 
-/**
- * BULLPEN-56: one notice when a self-deploy parks for Kevin's approval, one line when it resolves, deduped by id.
- * BULLPEN-80: each says what changed and why (the run's stored summary, else the title) and what Kevin must do,
- * with no ticket code, self-deploy or release id, or commit hash. The examples are illustrative.
- */
-
 const SD_ID = 'a'.repeat(32);
 const SHA = 'b'.repeat(40);
 const RELEASE = 'fce3759600d64004a5147d6715f8c60d';
@@ -35,7 +29,6 @@ function view(state: string, extra: Partial<SelfDeployStatus> = {}): SelfDeployS
 
 interface Options {
   views: SelfDeployStatus[];
-  /** Which run wrote the plain what-and-why: this row's run 'r1' by default; false for none. */
   summary?: false | string;
   title?: string | Error;
   notifyFails?: boolean;
@@ -102,12 +95,10 @@ function refsOf(db: ReturnType<typeof openDatabase>): string[] {
   return db.prepare('SELECT ref FROM notices ORDER BY id').all().map((row) => String(row['ref']));
 }
 
-/** BULLPEN-80: nothing Kevin cannot read: no ticket code, self-deploy or release id, or commit hash. */
 function assertNoIds(text: string): void {
   for (const id of [TICKET, SD_ID, SHA, RELEASE, 'release', 'self-deploy']) assert.ok(!bodyOf(text).includes(id), `${id} in: ${text}`);
 }
 
-/** BULLPEN-101: a notice about a ticket starts with a header line and a blank line; the body is what follows. */
 function bodyOf(text: string): string {
   return text.replace(/^[^\n]+\n\n/, '');
 }
@@ -134,7 +125,6 @@ test('while it stays pending no second notice goes out, and a second park of the
   await s.awaiting.recheck();
   await s.awaiting.recheck();
   assert.equal(s.sent.length, 1);
-  // A park repeated for the same self-deploy id (e.g. the park write was cleared) sends nothing new.
   s.db.prepare("UPDATE runs SET self_deploy_parked_at = NULL WHERE id = 'r1'").run();
   await s.awaiting.recheck();
   assert.equal(s.sent.length, 1);
@@ -193,8 +183,7 @@ test('a self-deploy that never parked resolves without any notice', async () => 
   assert.equal(s.sent.length, 0);
 });
 
-test('with no summary from this run the title names the work; an unreadable title or diff still sends; a failed send is logged', async () => {
-  // BULLPEN-80: a summary an earlier run wrote is not this self-deploy's description.
+test('with no summary from this run the title names the work; an unreadable title or diff still sends; a failed send is logged (BULLPEN-80)', async () => {
   const t = setup({ views: [view('pending_approval'), view('rejected')], summary: 'r0', title: 'Run small tickets in quiet hours (BULLPEN-71, after POUR-9)' });
   await t.awaiting.recheck();
   assert.equal(t.sent[0]?.text.split('\n')[2], 'Bullpen update ready: the ticket titled “Run small tickets in quiet hours (after)”');

@@ -53,7 +53,7 @@ test('BULLPEN-145, BULLPEN-163: every spawn site pins fast mode off unless the f
 test('BULLPEN-145, BULLPEN-173: the runtime table is built from the constants the code runs on: Opus, Sonnet and Haiku as each part is set', () => {
   const table = runtimePartsTable();
   const settings = Object.fromEntries(table.map((row) => [row.part, `${row.model}@${row.effort}`]));
-  const opus = 'claude-opus-5-6@medium'; // BULLPEN-173: the live check was claude-sonnet-5-5
+  const opus = 'claude-opus-5-6@medium';
   const coordinators = 'claude-opus-5-6 (Sonnet for well-scoped tickets; Haiku at high effort when the ticket asks)@medium';
   assert.deepEqual(settings, { 'Leon': opus, 'coordinators': coordinators, 'self-deploy reviewer': opus, 'Tess (triage)': 'claude-haiku-5-5@medium', 'audit': opus, 'blog drafts': 'claude-sonnet-5-6@medium', 'live check': opus });
   assert.deepEqual([...new Set(table.map((row) => row.fastMode))], ['off (pinned)']);
@@ -75,7 +75,6 @@ async function withFlagAsync<T>(value: string | undefined, body: () => Promise<T
 
 const SUCCESS = { type: 'result', subtype: 'success', is_error: false, result: '{"verdict":"same","action_diverged":false,"reason":"r"}', session_id: 's' } as unknown as SDKMessage;
 
-/** Each runs its real entry point once with a fake query and returns the options that query was given. */
 const QUERY_SITES: [string, () => Promise<Options | undefined>][] = [
   ['usage probe', async () => {
     let seen: Options | undefined;
@@ -113,7 +112,6 @@ test('BULLPEN-145, BULLPEN-163: the usage probe, shadow judge and live check pin
   for (const [site, run] of QUERY_SITES) {
     const options = await withFlagAsync(undefined, run);
     assert.deepEqual(options?.settings, { fastMode: false }, `${site} default`);
-    // BULLPEN-173: the shadow judge and the live check run Opus 5.6 at medium effort.
     if (site !== 'usage probe') assert.deepEqual([options?.model, options?.effort], ['claude-opus-5-6', 'medium'], site);
     assert.equal((await withFlagAsync('off', run))?.settings, undefined, `${site} off`);
   }

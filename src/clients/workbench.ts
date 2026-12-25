@@ -14,101 +14,62 @@ export interface WorkbenchTicket {
   version: number;
   labels: string[];
   labelsUnreadable?: true;
-  /** Workbench P0–P3 (0 is most urgent); missing or malformed reads as DEFAULT_PRIORITY. */
   priority: number;
-  /** Workbench `created_by` (the agent or human that created the ticket); '' when missing. */
   createdBy: string;
-  /**
-   * Workbench `created_by_authenticated` (BENCH-85): true only when Workbench authenticated the creator; anything else
-   * (false, missing, not a boolean) is false. Optional so hand-built tickets read as unauthenticated.
-   */
   createdByAuthenticated?: boolean;
-  /** Epoch seconds (Workbench `created_at`); undefined or 0 when missing. */
   createdAt?: number;
-  /** Upper-case ids of dependencies not yet done (Workbench `blocked_by`); Workbench refuses a claim while any remain. Undefined reads as none. */
   blockedBy?: string[];
-  /** Upper-case ids this ticket depends on, done or not (Workbench `depends_on`). Undefined reads as none. */
   dependsOn?: string[];
-  /** BULLPEN-156: upper-case Workbench `parent_id`; Workbench refuses to claim a parent while a subticket is unfinished. */
   parentId?: string;
-  /** True while a claim lease is live (Workbench `claim_active`); Workbench refuses another claim. Optional on hand-built tickets. */
   claimActive?: boolean;
-  /**
-   * True when the task's content came from outside Kevin: its Workbench `source` has `external: true`, or
-   * it was imported from a GitHub repository other than Kevin's private intake repo (`source.source: 'github'`).
-   * Optional so hand-built tickets read as not external.
-   */
   externalSource?: boolean;
-  /** BULLPEN-71: Workbench `complexity` when it is an integer; undefined when missing or malformed. */
   complexity?: number;
-  /** BULLPEN-71: Workbench `model_selection.implementation_model` when it is a non-empty string. */
   implementationModel?: string;
 }
 
-/** A listed task with the fields triage needs on top of WorkbenchTicket. */
 export interface WorkbenchTaskDetail extends WorkbenchTicket {
-  /** Epoch seconds (Workbench `created_at`); 0 when missing. */
   createdAt: number;
   claimActive: boolean;
-  /** Workbench `work_type`; '' when missing. */
   workType: string;
-  /** Upper-case ids this task depends on (Workbench `depends_on`). */
   dependsOn: string[];
   externalSource: boolean;
-  /**
-   * The listed task's blocker when the listing carries one (BULLPEN-66): null when the listing says none, undefined
-   * when the listing has no `blocker` field (then only GET /api/tasks/{id} tells).
-   */
   listedBlocker?: TicketBlocker | null;
 }
 
-/** A task's structured blocker, as far as triage needs it (Workbench `blocker.cause` and `blocker.reason`). */
 export interface TicketBlocker {
   cause: string;
   reason: string;
-  /** Workbench `blocker.resolution.owner` (who resolves it: agent, user, ...); undefined when missing. */
   resolutionOwner?: string;
-  /** Workbench `blocker.resolution.task_id` (the ticket this one waits on), upper-case; undefined when missing. */
   resolutionTaskId?: string;
-  /** Workbench `blocker.resolution.action`; undefined when missing (BULLPEN-163: the release job closes only release waits). */
   resolutionAction?: string;
 }
 
-/** A ticket with its current blocker (undefined when it has none). */
 export interface TicketState {
   ticket: WorkbenchTicket;
   blocker: TicketBlocker | undefined;
-  /** Workbench `claim_active`: a claim lease is live. Undefined (hand-built states) reads as unknown. */
   claimActive?: boolean;
-  /** BULLPEN-188: Workbench `claim_owner`, the agent holding the claim; undefined when unclaimed or not sent. */
   claimOwner?: string;
 }
 
-/** One comment on a task (a Workbench `comment` event). */
 export interface WorkbenchComment {
   actor: string;
   body: string;
 }
 
-/** Workbench project status (BENCH-124): only an `active` project is worked; `paused` and `archived` are left alone. */
 export type WorkbenchProjectStatus = 'active' | 'paused' | 'archived';
 
 export interface WorkbenchProject {
   id: string;
   name: string;
-  /** A missing or unknown status reads as active, so an older Workbench changes nothing. */
   status: WorkbenchProjectStatus;
 }
 
-/** The code of the 409 a claim gets in a paused project. */
 export const PROJECT_PAUSED_CODE = 'project_paused';
 
-/** Whether this is Workbench refusing a claim because the ticket's project is paused. */
 export function isProjectPausedError(error: unknown): boolean {
   return error instanceof WorkbenchError && error.status === HTTP_CONFLICT && error.code === PROJECT_PAUSED_CODE;
 }
 
-/** Status filter of GET /api/tasks: one status, or `active` (every status but done and cancelled). */
 export type TaskListStatus = 'needs_spec' | 'active';
 
 export interface CreateTicketInput {
@@ -119,11 +80,8 @@ export interface CreateTicketInput {
   labels: string[];
   status: 'needs_spec' | 'ready';
   idempotencyKey: string;
-  /** Workbench priority 0 (highest) to 3; omitted: Workbench's default. */
   priority?: number;
-  /** Ticket ids this one waits for. */
   dependsOn?: string[];
-  /** Workbench provenance. `external: true` keeps the ticket from being worked until Kevin says so (triage, dispatch). */
   source?: { external: true; source: string };
 }
 
@@ -134,7 +92,6 @@ export interface CreateDocumentInput {
   content: string;
 }
 
-/** A stored Workbench document version; `version` and `revision` are what a review action must name. */
 export interface WorkbenchDocumentRef {
   id: string;
   version: number;
@@ -145,26 +102,12 @@ export interface WorkbenchClientOptions {
   baseUrl: string;
   agent: string;
   fetch: typeof fetch;
-  /**
-   * Bullpen's Workbench token (BENCH-85, OpenBao `workbench-token`), sent as `Authorization: Bearer` on every
-   * request. Undefined or empty: no Authorization header (Workbench auth `off`/`warn` accepts that).
-   */
   token?: string;
-  /**
-   * BULLPEN-214: waits before each retry of a read or a claim that could not reach Workbench (a timeout or network
-   * error); its length is the number of retries. Default WORKBENCH_RETRY_DELAYS_MS.
-   */
   retryDelaysMs?: readonly number[];
 }
 
-/**
- * BULLPEN-214: a read or claim that could not reach Workbench is tried twice more, after 2 s and then 5 s, so the
- * budget is three tries (at most 3 × REQUEST_TIMEOUT_MS + 7 s). A claim is retried only while Workbench still shows
- * the ticket Ready and unclaimed. A ticket create is retried with its idempotency key (LEON-RETRY-1), also on a 502 or 503 (LEON-RETRY-3); other writes are not.
- */
 export const WORKBENCH_RETRY_DELAYS_MS: readonly number[] = [2_000, 5_000];
 
-/** BULLPEN-214: the request never reached Workbench or got no answer in time (status 0, code `unavailable`). */
 export function isWorkbenchUnreachable(error: unknown): boolean {
   return error instanceof WorkbenchError && error.status === STATUS_UNREACHABLE;
 }
@@ -178,29 +121,18 @@ function isCreateRetryable(error: unknown): boolean {
 
 export interface WorkbenchClient {
   listReady(projectId: string): Promise<WorkbenchTicket[]>;
-  /** GET /api/projects: every Workbench project. */
   listProjects(): Promise<WorkbenchProject[]>;
-  /** GET /api/tasks for one project and status filter, every page (Workbench order: priority, then age). */
   listTasks(projectId: string, status: TaskListStatus): Promise<WorkbenchTaskDetail[]>;
-  /** GET /api/tasks/{id}: the ticket and its current blocker. */
   getTicketState(id: string): Promise<TicketState>;
-  /** The task's latest `limit` comments, oldest first (from GET /api/tasks/{id}, whose `events` include comments). */
   listComments(id: string, limit: number): Promise<WorkbenchComment[]>;
   getTicket(id: string): Promise<WorkbenchTicket>;
   createTicket(input: CreateTicketInput): Promise<WorkbenchTicket>;
   updateTicket(id: string, version: number, patch: Record<string, unknown>, claimToken?: string): Promise<WorkbenchTicket>;
-  /** `reason`: BULLPEN-188, Workbench's recovery of a claim whose lease ended (required unless the same agent resumes it). */
   claim(id: string, leaseSeconds: number, reason?: string): Promise<{ claimToken: string; ticket: WorkbenchTicket }>;
   heartbeat(id: string, claimToken: string): Promise<void>;
-  /** Releases the claim: back to Ready, or to blocked when a `blocker` is given. */
   release(id: string, claimToken: string, reason: string, blocker?: Record<string, unknown>): Promise<void>;
   comment(id: string, body: string): Promise<void>;
-  /** POST /api/documents. */
   createDocument(input: CreateDocumentInput): Promise<WorkbenchDocumentRef>;
-  /**
-   * Submits a document version (POST /api/documents/{id}/reviews, action submit). Kevin reviews it unless
-   * `routine` is true, which publishes it without review; only a document that asks Kevin nothing may set it.
-   */
   submitDocument(id: string, version: number, revision: number, options?: { routine?: boolean }): Promise<void>;
 }
 
@@ -224,9 +156,7 @@ const DEFAULT_PRIORITY = 2;
 const STATUS_UNREACHABLE = 0;
 const STATUS_CONFLICT = 409;
 const STATUS_BAD_RESPONSE = 502;
-/** Workbench's largest page for GET /api/tasks. */
 const TASK_PAGE_SIZE = 500;
-/** Stops paging a runaway listing: 20 pages of 500 is far beyond any real project. */
 const MAX_TASK_PAGES = 20;
 
 type JsonRecord = Record<string, unknown>;
@@ -269,7 +199,6 @@ function ticketFromJson(raw: unknown): WorkbenchTicket {
   };
 }
 
-/** BULLPEN-156: only fields that are present, so a payload without them reads as claimable as before. */
 function claimabilityFields(raw: JsonRecord): Pick<WorkbenchTicket, 'parentId' | 'claimActive'> {
   const parent = raw['parent_id'];
   return {
@@ -278,7 +207,6 @@ function claimabilityFields(raw: JsonRecord): Pick<WorkbenchTicket, 'parentId' |
   };
 }
 
-/** Only fields that are present: a ticket without them reads exactly as before BULLPEN-71. */
 function modelFields(raw: JsonRecord): Pick<WorkbenchTicket, 'complexity' | 'implementationModel'> {
   const complexity = raw['complexity'];
   const selection = raw['model_selection'];
@@ -289,21 +217,14 @@ function modelFields(raw: JsonRecord): Pick<WorkbenchTicket, 'complexity' | 'imp
   };
 }
 
-/** A number above this is taken as epoch milliseconds, not seconds (year 5138 in seconds). */
 const MAX_EPOCH_SECONDS = 1e11;
 const ISO_WITH_ZONE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/i;
 
-/**
- * Epoch seconds from a positive number (seconds, or milliseconds when above MAX_EPOCH_SECONDS) or an ISO 8601
- * string; undefined when missing, non-positive or malformed. The one parser for Workbench times (created_at,
- * authenticated_since), so both sides of the BENCH-85 cutover comparison read the same way.
- */
 export function epochSecondsField(value: unknown): number | undefined {
   if (typeof value === 'number') {
     if (!Number.isFinite(value) || value <= 0) return undefined;
     return value > MAX_EPOCH_SECONDS ? value / 1000 : value;
   }
-  // An ISO string must name its zone (Z or ±hh:mm): Date.parse reads a zoneless one as host-local time.
   if (typeof value !== 'string' || !ISO_WITH_ZONE.test(value.trim())) return undefined;
   const ms = Date.parse(value.trim());
   return Number.isNaN(ms) || ms <= 0 ? undefined : ms / 1000;
@@ -328,7 +249,6 @@ function taskDetailFromJson(raw: unknown): WorkbenchTaskDetail {
 }
 
 const GITHUB_SOURCE = 'github';
-/** Kevin's private intake repo, where he files his own ideas: Workbench intake imports from it (intake.py). */
 export const TRUSTED_GITHUB_INTAKE_REPOSITORIES: readonly string[] = ['keving3ng/workbench-intake'];
 
 function isUntrustedGithubSource(source: Record<string, unknown>): boolean {
@@ -421,12 +341,9 @@ function errorFromResponse(status: number, payload: unknown): WorkbenchError {
   return new WorkbenchError(message, status, code);
 }
 
-/** Where Workbench's auth (bench-auth, BENCH-85) reports its mode and cutover. */
 export const AUTH_INFO_PATH = '/api/auth/info';
-/** BULLPEN-163 (BENCH-145): why a submission goes to Kevin's review; Bullpen submits only documents. */
 const DOCUMENT_REVIEW_REASON = 'proposal_review';
 
-/** One Workbench JSON request with Bullpen's headers; resolves to the parsed body of a 2xx, else rejects with a WorkbenchError. */
 async function workbenchRequest(opts: WorkbenchClientOptions, method: string, path: string, body?: JsonRecord, claimToken?: string): Promise<unknown> {
   const baseUrl = opts.baseUrl.replace(/\/+$/, '');
   const headers: Record<string, string> = { 'X-Agent': opts.agent, 'Content-Type': 'application/json' };
@@ -449,26 +366,19 @@ async function workbenchRequest(opts: WorkbenchClientOptions, method: string, pa
   return payload;
 }
 
-/**
- * GET /api/auth/info (BENCH-85): Workbench's auth mode and `authenticated_since` cutover, raw. Kept off WorkbenchClient
- * so the many client fakes need no new method; parsed by src/creator-auth.ts.
- */
 export function createWorkbenchAuthInfoReader(opts: WorkbenchClientOptions): () => Promise<unknown> {
   return () => workbenchRequest(opts, 'GET', AUTH_INFO_PATH);
 }
 
-/** BULLPEN-140: one dispatch Bullpen performed, as Workbench's audit shows it (POST /api/tasks/{id}/dispatches). */
 export interface DispatchRecord {
   runId: string;
   directiveId: number;
   model: string;
   trigger: 'auto' | 'tap';
-  /** `failed` (with `reason`) is a start that did not happen, for example a failed claim. */
   outcome: 'started' | 'failed';
   reason?: string;
 }
 
-/** BULLPEN-140: the release receipt of a verified done (POST /api/tasks/{id}/delivery). */
 export interface DeliveryRecord {
   commitSha: string;
   branch: string;
@@ -479,13 +389,8 @@ export interface DeliveryRecord {
   evidence: string;
 }
 
-/**
- * The audit writes Workbench shows beside a run (BENCH-114). Kept off WorkbenchClient so the many client fakes need
- * no new method; the supervisor takes it as an optional dependency.
- */
 export interface WorkbenchAudit {
   recordDispatch(ticketId: string, record: DispatchRecord): Promise<void>;
-  /** Needs the run's active claim token. */
   recordDelivery(ticketId: string, claimToken: string, record: DeliveryRecord): Promise<void>;
 }
 
@@ -516,7 +421,6 @@ export function createWorkbenchAuditWriter(opts: WorkbenchClientOptions): Workbe
   };
 }
 
-/** BULLPEN-201: records that these project commits are live (POST /api/live-releases; listed release writers only). */
 export function createWorkbenchLiveRecorder(opts: WorkbenchClientOptions): LiveReleaseRecorder {
   return async ({ projectId, commitSha, releaseId, covers }) => {
     await workbenchRequest(opts, 'POST', '/api/live-releases', { project_id: projectId, commit_sha: commitSha, release_id: releaseId, covers });
@@ -525,7 +429,6 @@ export function createWorkbenchLiveRecorder(opts: WorkbenchClientOptions): LiveR
 
 export type LiveReleaseRecorder = (record: { projectId: string; commitSha: string; releaseId: string; covers: readonly string[] }) => Promise<void>;
 
-/** BULLPEN-222: one finished Bullpen run, as Workbench's POST /api/agent-runs records it. */
 export interface AgentRunReport {
   runKey: string;
   taskId: string;
@@ -537,14 +440,9 @@ export interface AgentRunReport {
 }
 
 export interface WorkbenchRunReporter {
-  /**
-   * Posts one run. A report Workbench already holds (409) counts as recorded, so a retry never double counts. Other
-   * failures throw.
-   */
   report(report: AgentRunReport): Promise<void>;
 }
 
-/** BULLPEN-222: the run-report writer. Off WorkbenchClient so the client fakes need no new method. */
 export function createWorkbenchRunReporter(opts: WorkbenchClientOptions): WorkbenchRunReporter {
   return {
     async report(report) {
@@ -567,15 +465,8 @@ export function createWorkbenchRunReporter(opts: WorkbenchClientOptions): Workbe
   };
 }
 
-/** A row Workbench read and will never take (bad shape, too large). A 404 is not one: the endpoint may not be live yet. */
 const USAGE_ROW_REFUSALS = new Set([400, 413, 422]);
 
-/**
- * BULLPEN-219: the Claude usage row writer (POST /api/usage-rows, Workbench's BENCH-237 receiver). Off WorkbenchClient
- * so the client fakes need no new method. An unmeasured count or cost goes as null (Workbench keeps it unknown, and a
- * later post of the same key fills it: 200); quality flags go only when there are some, so a later post can still add them.
- * The run, attempt and per-model detail stay in Bullpen's table: the receiver has no field for them.
- */
 export function createWorkbenchUsageRowPoster(opts: WorkbenchClientOptions): UsageRowPoster {
   return {
     async post(row) {
@@ -598,9 +489,7 @@ export function createWorkbenchUsageRowPoster(opts: WorkbenchClientOptions): Usa
         await workbenchRequest(opts, 'POST', '/api/usage-rows', body);
       } catch (error) {
         if (!(error instanceof WorkbenchError)) throw error;
-        // The key is already held: a retry or a second report of the same session and ticket, never counted twice.
         if (error.status === HTTP_CONFLICT) return 'taken';
-        // Workbench read the row and said no: sending it again gets the same answer, so it must not hold up the rest.
         if (USAGE_ROW_REFUSALS.has(error.status)) return 'refused';
         throw error;
       }
@@ -609,16 +498,11 @@ export function createWorkbenchUsageRowPoster(opts: WorkbenchClientOptions): Usa
   };
 }
 
-/** Workbench's largest page of GET /api/events. */
 const EVENT_PAGE_SIZE = 500;
-/** Stops paging a runaway event log: 400 pages is 200,000 events. */
 const MAX_EVENT_PAGES = 400;
 
-/** BULLPEN-96: the raw reads behind the history feed. Off WorkbenchClient for the same reason as the auth info reader. */
 export interface WorkbenchHistoryReader {
-  /** Every done task, every page, as Workbench returns it. */
   listDoneTasks(): Promise<unknown[]>;
-  /** The whole event log, oldest first. */
   listEvents(): Promise<unknown[]>;
 }
 
@@ -641,7 +525,6 @@ export function createWorkbenchHistoryReader(opts: WorkbenchClientOptions): Work
         const payload = await workbenchRequest(opts, 'GET', `/api/events?after=${after}&limit=${EVENT_PAGE_SIZE}`);
         const items = itemsOf(payload, 'event');
         events.push(...items);
-        // BULLPEN-297: Workbench says whether another page follows; a short page does not mean the log ended.
         const more = isRecord(payload) ? payload['more'] : undefined;
         if (typeof more !== 'boolean') throw new WorkbenchError('workbench event page did not say whether more follow', STATUS_BAD_RESPONSE);
         if (!more) return events;
@@ -657,7 +540,6 @@ export function createWorkbenchHistoryReader(opts: WorkbenchClientOptions): Work
 export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchClient {
   const request = (method: string, path: string, body?: JsonRecord, claimToken?: string): Promise<unknown> =>
     workbenchRequest(opts, method, path, body, claimToken);
-  /** BULLPEN-214: a GET (or a keyed ticket create) retried with backoff while `isRetryable` holds; any other answer is final. */
   const retried = async (method: string, path: string, body?: JsonRecord, isRetryable = isWorkbenchUnreachable): Promise<unknown> => {
     for (const delay of opts.retryDelaysMs ?? WORKBENCH_RETRY_DELAYS_MS) {
       const outcome = await request(method, path, body).then((payload) => ({ payload }), (error: unknown) => ({ error }));
@@ -667,19 +549,11 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
     }
     return request(method, path, body);
   };
-  /**
-   * BULLPEN-214: a claim that could not reach Workbench is retried with the same backoff, but only after Workbench
-   * shows the ticket still Ready and unclaimed: a claim that landed but lost its answer already holds the lease, so a
-   * blind retry would be refused (409). When the check fails or shows a claim, the timeout is final.
-   */
   const claimRetried = async (id: string, leaseSeconds: number, reason: string | undefined): Promise<unknown> => {
     const body = reason === undefined ? { lease_seconds: leaseSeconds } : { lease_seconds: leaseSeconds, reason };
     const post = (): Promise<unknown> => request('POST', `${taskPath(id)}/claim`, body);
-    // BULLPEN-236: once an answer was lost, a refusal on a later try may be the first try landing late (the ticket
-    // now shows claimed by us, with no token). That is reported as unreachable, so the caller takes the recovery route.
     let answerLost: Error | undefined;
     const refusedAfterLoss = (error: unknown): unknown => {
-      // Only a conflict on the claim itself can mean the first try landed; a paused project or another refusal is its own answer.
       const conflict = error instanceof WorkbenchError && error.status === STATUS_CONFLICT && error.code !== PROJECT_PAUSED_CODE;
       if (answerLost === undefined || isWorkbenchUnreachable(error) || !conflict) return error;
       const detail = error instanceof Error ? error.message : String(error);
@@ -702,7 +576,6 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
     return state !== undefined && state.claimActive !== true && state.ticket.status === 'ready';
   };
 
-  /** Every page of a project's tasks in one status, as Workbench returns them. */
   const listTaskPages = async (projectId: string, status: string): Promise<unknown[]> => {
     const tasks: unknown[] = [];
     for (let page = 0; page < MAX_TASK_PAGES; page += 1) {
@@ -721,7 +594,6 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
 
   return {
     async listReady(projectId) {
-      // BULLPEN-PICK-1: every page; Workbench returns 100 tasks when no limit is given, so later Ready tickets were never offered.
       return (await listTaskPages(projectId, 'ready')).map(ticketFromJson);
     },
     async listProjects() {
@@ -741,7 +613,6 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
       return ticketFromJson(await retried('GET', taskPath(id)));
     },
     async createTicket(input) {
-      // BULLPEN (release review, 24 Dec 2026): a create without an idempotency key is never retried, since a retry may file a second ticket.
       const keyed = input.idempotencyKey !== undefined && input.idempotencyKey !== '';
       return ticketFromJson(await retried('POST', '/api/tasks', createTicketBody(input), keyed ? isCreateRetryable : () => false));
     },
@@ -771,15 +642,12 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
       return documentRefFromJson(await request('POST', '/api/documents', body));
     },
     async submitDocument(id, version, revision, options) {
-      // BULLPEN-163 (BENCH-145): a document Bullpen submits names its review reason; BENCH-255 lets a
-      // routine document (no decision for Kevin) publish without review instead.
       const body = { action: 'submit', version, revision, review_reason: DOCUMENT_REVIEW_REASON };
       await request('POST', `${documentPath(id)}/reviews`, options?.routine === true ? { ...body, routine: true } : body);
     },
   };
 }
 
-/** BULLPEN-220: one open Boardroom Ask as Workbench lists it (GET /api/boardroom/asks). */
 export interface OpenBoardroomAsk {
   id: string;
   version: number;
@@ -793,10 +661,6 @@ export type BoardroomApproval = 'approved' | 'refused';
 
 export interface WorkbenchAskClient {
   listOpenAsks(): Promise<OpenBoardroomAsk[]>;
-  /**
-   * Approves an Ask for a press from Kevin's Telegram id (the approve-only token). A version that changed, expired or was
-   * already resolved differently (409) is 'refused': nothing was approved. Other failures throw.
-   */
   approveAsk(askId: string, version: number, telegramUserId: string): Promise<BoardroomApproval>;
 }
 
@@ -814,7 +678,6 @@ function askOfRecord(record: unknown): OpenBoardroomAsk | undefined {
   };
 }
 
-/** BULLPEN-220: the Ask client, built with the approve-only token. Off WorkbenchClient like the run reporter. */
 export function createWorkbenchAskClient(opts: WorkbenchClientOptions): WorkbenchAskClient {
   return {
     async listOpenAsks() {
@@ -838,7 +701,6 @@ export function createWorkbenchAskClient(opts: WorkbenchClientOptions): Workbenc
   };
 }
 
-/** A question for Kevin, filed under the ticket's claim (Workbench POST /api/boardroom/questions). Off WorkbenchClient, like the ask client. */
 export interface WorkbenchQuestionClient {
   fileQuestion(id: string, claimToken: string, question: KevinQuestion): Promise<void>;
 }

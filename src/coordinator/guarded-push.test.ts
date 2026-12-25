@@ -33,7 +33,6 @@ interface Fixture {
   commitAll: (message: string) => Promise<string>;
 }
 
-/** A bare "GitHub" remote with one commit on main, and a clone on the ticket branch standing in for the run's worktree. */
 async function fixture(): Promise<Fixture> {
   const root = mkdtempSync(join(tmpdir(), 'bullpen-guarded-'));
   const remote = join(root, 'remote.git');
@@ -228,9 +227,7 @@ for (const name of ['services/vaultctl/evil\n.hcl', 'services/vaultctl/\nx', '.g
   });
 }
 
-// ---- BULLPEN-62: the guarded clone is set up from Bullpen's own fetch, with no credential --------------------
-
-test('seed + guarded worktree: Bullpen bundles main, the guarded clone is set up from the bundle only, and the push round-trips', async () => {
+test('seed + guarded worktree: Bullpen bundles main, the guarded clone is set up from the bundle only, and the push round-trips (BULLPEN-62)', async () => {
   const f = await fixture();
   const main = await f.remoteHead();
   const seed = await seedMainBundle({ trustedGit: git, checkParentDir: join(f.root, 'check'), repoUrl: f.remote, authEnv: {} });
@@ -247,7 +244,6 @@ test('seed + guarded worktree: Bullpen bundles main, the guarded clone is set up
   assert.equal(await run(['rev-parse', 'HEAD'], worktree), main, 'the worktree starts at main');
   assert.equal(await run(['rev-parse', '--abbrev-ref', 'HEAD'], worktree), 'bullpen/INFRA-2');
   assert.equal(await run(['config', '--get', 'remote.origin.url'], clone), 'https://github.com/example/infra.git');
-  // A change is pushed; a second run then reuses the clone and fetches the newer main from its own bundle.
   write(worktree, 'services/app/config.yaml', 'a: 3\n');
   await run(['add', '-A'], worktree);
   await run(['commit', '--quiet', '-m', 'change'], worktree);
@@ -304,13 +300,13 @@ test('BULLPEN-201 (decision 6): a held ticket, its inseparable and dependent cha
   write(f.work, 'docs/ops.md', lines('held', 'z'));
   await f.commitAll('BULLPEN-1: held change');
   write(f.work, 'src/lines.ts', lines('held', 'uses it'));
-  await f.commitAll('BULLPEN-6: same file as the held change, applies cleanly without it'); // a dependent all the same
+  await f.commitAll('BULLPEN-6: same file as the held change, applies cleanly without it');
   write(f.work, 'services/app/held.txt', 'held, then extended\n');
-  await f.commitAll('BULLPEN-3: builds on the held change'); // conflicts without BULLPEN-1: a dependent
+  await f.commitAll('BULLPEN-3: builds on the held change');
   write(f.work, 'services/app/both.txt', 'both\n');
-  await f.commitAll('BULLPEN-1 BULLPEN-4: one commit for two tickets'); // inseparable from BULLPEN-1
+  await f.commitAll('BULLPEN-1 BULLPEN-4: one commit for two tickets');
   write(f.work, 'services/app/config.yaml', 'a: 2\n');
-  write(f.work, 'docs/ops.md', lines('held', 'five')); // a shared doc: applies cleanly, so not a dependent
+  write(f.work, 'docs/ops.md', lines('held', 'five'));
   const other = await f.commitAll('BULLPEN-5: independent change');
   await run(['push', '--quiet', 'origin', 'HEAD:main'], f.work);
   const main = await f.remoteHead();

@@ -1,10 +1,3 @@
-/**
- * BULLPEN-233: the complexity rubric Tess scores tickets with. Each level is anchored on what the factory does
- * for the ticket (files, areas, repos, deploy, shared infrastructure), not on how long the ticket text is.
- * docs/complexity-rubric.md has the same levels with real example tickets and the measured footprints behind them;
- * change both together.
- */
-
 export const MIN_COMPLEXITY = 1;
 export const MAX_COMPLEXITY = 10;
 

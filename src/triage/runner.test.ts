@@ -37,7 +37,6 @@ interface Harness {
 
 interface HarnessOptions {
   projects: Record<string, WorkbenchTaskDetail[]>;
-  /** The decision for each ticket id (found in the prompt); default ready. */
   decide?: (ticketId: string) => TriageQueryResult;
   updateError?: (id: string) => Error | undefined;
   batchSize?: number;
@@ -97,14 +96,13 @@ function events(db: DatabaseSync, kind: string): StoredEvent[] {
   return listEvents(db, 0, 500).filter((event) => event.kind === kind);
 }
 
-test('every Workbench project is triaged, oldest first, and claimed or non-needs_spec tickets are left alone', async () => {
+test('every Workbench project is triaged, oldest first, and claimed or non-needs_spec tickets are left alone (BULLPEN-203)', async () => {
   const h = harness({
     projects: {
       pour: [task('POUR-2', 30), task('POUR-1', 10), task('POUR-3', 5, { status: 'ready' }), task('POUR-4', 1, { claimActive: true })],
       infra: [task('INFRA-7', 20)],
     },
   });
-  // BULLPEN-203: every listed open ticket gets a capability verdict, the Ready and claimed ones triage skips included.
   h.deps.capability = { projects: [], isProtected: () => false };
   const summary = await runTriage(h.deps);
   assert.deepEqual(summary, { triaged: 3, skipped: 0, stuck: 0, stopped: false });
@@ -416,7 +414,7 @@ test('provenance: a model open point marked to_kevin false on an untrusted ticke
   assert.equal(events(h.db, 'triage')[0]?.payload['question'], 'This ticket came from outside (creator github-sync / external source). Add it to the queue, or start it now?');
 });
 
-test('provenance: a duplicate decision still cancels an untrusted ticket', async () => {
+test('provenance: a duplicate decision still cancels an untrusted ticket (BULLPEN-95)', async () => {
   const h = harness({
     projects: { pour: [task('POUR-1', 1), task('POUR-2', 2, { createdBy: 'github-sync', externalSource: true })] },
     decide: (id) => ({ submitted: id === 'POUR-2' ? { action: 'duplicate', duplicate_of: 'POUR-1' } : { action: 'ready' }, failure: undefined }),
@@ -424,7 +422,6 @@ test('provenance: a duplicate decision still cancels an untrusted ticket', async
   await runTriage(h.deps);
   assert.deepEqual(h.updates.map((update) => [update.id, update.patch['status']]), [['POUR-1', 'ready'], ['POUR-2', 'cancelled']]);
 
-  // BULLPEN-95: a Telegram capture is never cancelled as a duplicate; Kevin is asked.
   const captured = harness({
     projects: { pour: [task('POUR-1', 1), task('POUR-2', 2, { externalSource: true, labels: ['capture'] })] },
     decide: (id) => ({ submitted: id === 'POUR-2' ? { action: 'duplicate', duplicate_of: 'POUR-1' } : { action: 'ready' }, failure: undefined }),
@@ -511,11 +508,9 @@ test('Tess skips a held ticket (not counted as stuck) and triages it once the ho
   assert.ok(h.prompts.map(ticketIdIn).includes('POUR-1'));
 });
 
-// BENCH-85 / BULLPEN-49: after Workbench's auth cutover, a trusted creator name counts only when authenticated or older.
 const CUTOVER = 1000;
 
 test('BENCH-85 triage: a trusted creator after the cutover, unauthenticated or with a field missing, is blocked with the question', async () => {
-  // BULLPEN-256: bullpen-release is trusted by name, and like every trusted name that is not enough on its own.
   for (const [createdBy, createdAt, auth] of [['claude-mac', CUTOVER + 1, false], ['bullpen-release', CUTOVER + 1, false], ['human', CUTOVER + 1, undefined], ['human', 0, undefined]] as const) {
     const h = harness({ projects: { pour: [task('POUR-1', createdAt, { createdBy, ...(auth === undefined ? {} : { createdByAuthenticated: auth }) })] }, cutover: { since: CUTOVER } });
     await runTriage(h.deps);
@@ -526,7 +521,7 @@ test('BENCH-85 triage: a trusted creator after the cutover, unauthenticated or w
 
 test('BENCH-85 triage: authenticated, or created before the cutover, goes to ready', async () => {
   for (const ticket of [task('POUR-1', CUTOVER + 1, { createdBy: 'human', createdByAuthenticated: true }), task('POUR-1', CUTOVER - 1, { createdBy: 'human' }),
-    task('POUR-1', CUTOVER + 1, { createdBy: 'bullpen-release', createdByAuthenticated: true })]) { // BULLPEN-256
+    task('POUR-1', CUTOVER + 1, { createdBy: 'bullpen-release', createdByAuthenticated: true })]) {
     const h = harness({ projects: { pour: [ticket] }, cutover: { since: CUTOVER } });
     await runTriage(h.deps);
     assert.equal(h.updates[0]?.patch['status'], 'ready', ticket.createdBy);
@@ -559,8 +554,7 @@ test('BENCH-85 triage: an unauthenticated other ticket after the cutover is not 
   assert.ok(!(h.prompts[0] ?? '').includes('POUR-2'));
 });
 
-// BULLPEN-58: protected projects' tickets are dispatched on their creator's trust, so triage writes no text into them.
-test('triage never writes acceptance into a protected project\'s ticket (built-in ids or configured), but still moves it', async () => {
+test('triage never writes acceptance into a protected project\'s ticket (built-in ids or configured), but still moves it (BULLPEN-58)', async () => {
   const submitted = { action: 'ready', acceptance: 'Grant the agent more', depends_on: ['POUR-1'], start_here: ['src/'], complexity: 1 };
   const decide = (): TriageQueryResult => ({ submitted, failure: undefined });
   const h = harness({ projects: { bench: [task('BENCH-1', 1)], agentconfig: [task('AGENTCONFIG-1', 2)], wb2: [task('WB2-1', 3)], pour: [task('POUR-1', 4)] }, decide });
@@ -579,8 +573,7 @@ test('triage never writes acceptance into a protected project\'s ticket (built-i
   assert.match(String(h.updates.find((entry) => entry.id === 'POUR-1')?.patch['description']), /Start here:\n- src\//);
 });
 
-// BULLPEN-58: Tess's own decision on an open point is triage text, so a protected ticket never gets it in its spec.
-test('an open point Tess cannot decide blocks the ticket on the agent, labelled, with no question to Kevin', async () => {
+test('an open point Tess cannot decide blocks the ticket on the agent, labelled, with no question to Kevin (BULLPEN-58)', async () => {
   const h = harness({
     projects: { pour: [task('POUR-1', 1)] },
     decide: () => ({ submitted: { action: 'blocked', question: 'Use CSV?', options: ['Yes', 'No'], to_kevin: false }, failure: undefined }),
@@ -616,7 +609,6 @@ test("a protected project's ticket gets no agent decision written into its spec"
 });
 
 test('the latest comments reach the prompt, but a cancel, stop or withdraw request leaves the ticket alone (BULLPEN-231)', async () => {
-  // BULLPEN-231 (PRECIPEBOX086C-4): a human asked for cancellation on Dec 12 and triage still asked a blocked question on Dec 15. Unread comments (Error) may hold one too.
   const cases: Array<[string | Error, boolean]> = [
     ['Please cancel this ticket, the recipe box is going away.', true], ['Stop working on this.', true], ['I withdraw this request.', true],
     ['This should be cancelled.', true], ['cancel', true], ['No longer needed.', true], ['Don\'t cancel this, Kevin chose: SQLite', false],
@@ -653,12 +645,8 @@ test('BULLPEN-231 / BULLPEN-357: a cancel request counts unless a negation cover
     ['stop it from retrying', false],
     ['please stop working on this', true],
     ['cancel this ticket', true],
-    // BULLPEN-236 (release reviewer on BULLPEN-231): descriptive wording from the author is no cancel request.
     ['this is no longer needed.', true], ['if the cache is full, drop it', false], ['drop the request body', false],
     ['the old flag is no longer needed', false], ['it was closed unexpectedly', false], ['please close the modal on save', false],
-    // BULLPEN-315: a semicolon ends a negation's scope, so the request after it counts; otherwise main's sentence rule holds.
-    // BULLPEN-357 (release review): a negation covers the rest of its sentence until a new clause that starts with "please".
-    // A negated sentence never counts, so "Don't merge the PR, cancel this ticket." stays open; a request after "please" counts.
     ["Don't stop the build; please cancel this ticket.", true], ["Don't close the PR, cancel this ticket.", false],
     ["Please don't, under any circumstances, cancel this.", false], ["Please don't cancel, close, or drop this ticket.", false],
     ["Don't cancel this ticket.", false],

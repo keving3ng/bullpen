@@ -16,9 +16,7 @@ export interface ProxyWatchDeps {
 }
 
 export interface ProxyWatch {
-  /** Called for a request the client gate refused. Never changes the verdict and never throws. */
   observe(req: IncomingMessage): void;
-  /** Warnings seen today (UTC), for the health payload. */
   warnings(): string[];
 }
 
@@ -26,11 +24,6 @@ export function untrustedProxyMessage(address: string): string {
   return `proxy at ${address} is not trusted; add it to BULLPEN_TRUSTED_PROXY in Keg if it is Keg's proxy`;
 }
 
-/**
- * BULLPEN-113: a signal, not a bypass. When the peer is a Docker network gateway that sends X-Forwarded-For but is not
- * in BULLPEN_TRUSTED_PROXY (Docker moved the published port to another network), the request stays refused and one
- * error event per address per UTC day names the fix.
- */
 export function createProxyWatch(deps: ProxyWatchDeps): ProxyWatch {
   const trusted = new Set(deps.trustedProxies.map(plainAddress));
   const reportedOn = new Map<string, string>();

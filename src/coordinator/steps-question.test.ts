@@ -42,7 +42,6 @@ test('numbered steps are filed as a hands_on question under the claim, and the t
 test('the filed question carries no secret, even one that straddles the size cut', async () => {
   const h = fakes();
   const secret = 'TOKEN-ABC123';
-  // The secret starts at 1994, so the 2000-character cut keeps its first six characters: only redacting first keeps them out.
   const long = `${'x'.repeat(1994)}${secret}`;
   const wb = h.wb;
   const redacted = { ...target(wb, h.questions, 'claim-1'), redact: (text: string) => text.split(secret).join('[redacted]') };

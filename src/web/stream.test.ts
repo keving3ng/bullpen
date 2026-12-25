@@ -15,9 +15,7 @@ import { exchangeLoginToken, issueLoginToken } from './sessions.js';
 
 const NOW = new Date('2026-12-03T19:00:00Z');
 const SECRET = 'sk-web-stream-secret-value';
-/** Long enough that the loop never ticks on its own during a test: tests call pollOnce and pingOnce. */
 const IDLE_MS = 3_600_000;
-/** The test gate refuses this forwarded address (the real gate is tested in client-gate.test.ts). */
 const REFUSED_CLIENT = '172.27.0.2';
 const SETTLE_MS = 100;
 
@@ -26,7 +24,6 @@ interface Harness {
   redactor: Redactor;
   stream: EventStream;
   url: string;
-  /** The server's public origin (`http://127.0.0.1:<port>`): the Host and Origin a stream must carry. */
   origin: string;
 }
 
@@ -92,7 +89,6 @@ interface Connection {
   messages: unknown[];
 }
 
-/** Opens a stream as the page would; `forwardedFor` is the X-Forwarded-For Keg's proxy would add, `cookie` a chat session. */
 function connect(h: Harness, forwardedFor = '192.0.2.1', cookie?: string): Promise<Connection> {
   const headers: Record<string, string> = { origin: h.origin, 'x-forwarded-for': forwardedFor };
   if (cookie !== undefined) headers['cookie'] = cookie;
@@ -105,7 +101,6 @@ function connect(h: Harness, forwardedFor = '192.0.2.1', cookie?: string): Promi
   });
 }
 
-/** Resolves with the HTTP status of a refused upgrade, and the messages received (must be none). A null header is not sent. */
 function refusedStatus(
   url: string,
   headers: { origin: string | null; host?: string; forwardedFor?: string },
@@ -273,7 +268,6 @@ test('stream loop stops at shutdown with a client still connected', async () => 
   });
 });
 
-/** After shutdown an allowed upgrade is not accepted: the socket is destroyed. */
 function refusedOrClosed(h: Harness): Promise<string> {
   const socket = new WebSocket(h.url, { headers: { origin: h.origin } });
   return new Promise((resolve) => {

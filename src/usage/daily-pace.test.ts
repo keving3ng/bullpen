@@ -18,7 +18,6 @@ import { recordReadings } from "./readings.js";
 import type { WindowReading } from "./readings.js";
 import { dailyCap, paceCeiling, paceRetryAt } from "./weekly-pace.js";
 
-// Real numbers: reset 29 Dec 06:00 UTC; a refill to 12% on 24 Dec at 07:07 UTC (02:07 ET).
 const RESET = 1798524000;
 const START = 1798096025;
 const HOUR_S = 3600;
@@ -51,7 +50,6 @@ function dayOf(at: number): string {
 	return localDay(new Date(at * 1000), TZ);
 }
 
-/** Folds readings through the pure transition, as the stored state would. */
 function fold(readings: WindowReading[]): DailyState {
 	return readings.reduce(
 		(state, reading) =>
@@ -156,10 +154,6 @@ test("a retry is now while under the cap, and the next day start (or the reset) 
 	assert.equal(paceRetryAt(reading, 0.5, 2, now), START + DAY_S);
 });
 
-/**
- * One reading per hour from the refill to the reset. Kevin adds his own use, then Bullpen starts 1-point runs while
- * its daily cap allows. Each hour goes through the same stored state the pacer uses. Returns total weekly use per hour.
- */
 function simulate(
 	kevinPointsPerHour: (hour: number) => number,
 	tz = TZ,

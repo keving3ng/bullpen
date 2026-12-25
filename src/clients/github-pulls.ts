@@ -1,8 +1,3 @@
-/**
- * GitHub's view of one pull request, for PR-mode projects (BULLPEN-61, src/coordinator/pr-watch.ts).
- * Read with the project's own GitHub token (github_token_secret, else github-token); never logged.
- */
-
 import { isRecord } from '../errors.js';
 
 const GITHUB_HOST = 'github.com';
@@ -10,7 +5,6 @@ const GITHUB_API = 'https://api.github.com';
 const GITHUB_TIMEOUT_MS = 15_000;
 const SLUG_SEGMENT = /^[A-Za-z0-9_.-]+$/;
 const PR_NUMBER = /^[1-9]\d{0,9}$/;
-/** Check-run conclusions and commit-status states that mean the check failed. */
 const FAILED_CHECK_CONCLUSIONS = new Set(['failure', 'timed_out', 'cancelled', 'action_required', 'startup_failure', 'stale']);
 const FAILED_STATUS_STATES = new Set(['failure', 'error']);
 const CHECK_RUNS_PAGE_SIZE = 100;
@@ -28,19 +22,15 @@ export interface PullRef {
 export interface PullView {
   state: 'open' | 'closed';
   merged: boolean;
-  /** The squash/merge commit on main once merged. */
   mergeCommitSha: string | undefined;
   headRef: string;
   headSha: string;
-  /** `owner/repo` of the head branch's repository (a fork would differ from the base). */
   headRepo: string | undefined;
   baseRef: string;
   baseRepo: string | undefined;
-  /** Whether auto-merge is turned on (GitHub's `auto_merge` is not null). */
   autoMerge: boolean;
 }
 
-/** The failing checks on a commit (check runs and commit statuses); empty when none failed (yet). */
 export interface ChecksView {
   failed: string[];
 }
@@ -48,28 +38,19 @@ export interface ChecksView {
 export interface GitHubPullReader {
   readPull(ref: PullRef, token: string): Promise<PullView>;
   readChecks(slug: RepoSlug, sha: string, token: string): Promise<ChecksView>;
-  /**
-   * Walks main's first-parent chain from `head` back to `base` and returns the commits that are not the merge
-   * commit of a merged pull request into main (so were pushed to main directly). Rejects when GitHub cannot
-   * answer or the chain is longer than MAX_MAIN_WALK without reaching `base`.
-   */
   directMainCommits(slug: RepoSlug, base: string, head: string, token: string): Promise<string[]>;
-  /** BULLPEN-187: the URLs of the open pull requests from `head` (a branch of the same repository). */
   openPullUrls(slug: RepoSlug, head: string, token: string): Promise<string[]>;
 }
 
-/** The most first-parent commits walked between main's two heads. */
 export const MAX_MAIN_WALK = 50;
 const SHA_PATTERN = /^[0-9a-f]{40}$/;
 
-/** First parent of GET .../commits/{sha}; undefined for a root commit. */
 export function firstParentOf(raw: unknown): string | undefined {
   if (!isRecord(raw) || !Array.isArray(raw['parents'])) throw new Error('GitHub commit response has no parents');
   const first: unknown = raw['parents'][0];
   return isRecord(first) ? stringAt(first, 'sha') : undefined;
 }
 
-/** Whether GET .../commits/{sha}/pulls lists a merged pull request into main whose merge commit is `sha`. */
 export function isPullMergeCommit(raw: unknown, sha: string): boolean {
   if (!Array.isArray(raw)) throw new Error('GitHub commit pulls response is not a list');
   return raw.some((pull) => isRecord(pull)
@@ -82,7 +63,6 @@ function segmentOk(value: string | undefined): value is string {
   return value !== undefined && value !== '.' && value !== '..' && SLUG_SEGMENT.test(value);
 }
 
-/** `owner/repo` of a `https://github.com/<owner>/<repo>(.git)` URL (case kept); undefined for anything else. */
 export function repoSlugOf(repoUrl: string): RepoSlug | undefined {
   let url: URL;
   try {
@@ -107,10 +87,6 @@ export function slugText(slug: RepoSlug): string {
   return `${slug.owner}/${slug.repo}`;
 }
 
-/**
- * The pull request a PR URL names, only when it is `https://github.com/<owner>/<repo>/pull/<n>` of this project's
- * repository (any other repository, host or path is refused: the coordinator's URL is untrusted).
- */
 export function parsePullUrl(prUrl: string, projectRepo: string): PullRef | undefined {
   const projectSlug = repoSlugOf(projectRepo);
   if (projectSlug === undefined) return undefined;
@@ -130,7 +106,6 @@ export function parsePullUrl(prUrl: string, projectRepo: string): PullRef | unde
   return { slug: projectSlug, number: Number(number) };
 }
 
-/** The canonical URL of a pull request. */
 export function pullUrlOf(ref: PullRef): string {
   return `https://${GITHUB_HOST}/${slugText(ref.slug)}/pull/${ref.number}`;
 }
@@ -145,7 +120,6 @@ function repoFullName(side: unknown): string | undefined {
   return stringAt(side['repo'], 'full_name');
 }
 
-/** Parses GET /repos/{o}/{r}/pulls/{n}; throws when a field the watch relies on is missing. */
 export function pullViewFromJson(raw: unknown): PullView {
   if (!isRecord(raw)) throw new Error('GitHub pull response is not an object');
   const state = stringAt(raw, 'state');
@@ -169,7 +143,6 @@ export function pullViewFromJson(raw: unknown): PullView {
   };
 }
 
-/** Names the failing check runs (GET .../commits/{sha}/check-runs). */
 export function failedCheckRuns(raw: unknown): string[] {
   if (!isRecord(raw) || !Array.isArray(raw['check_runs'])) throw new Error('GitHub check-runs response has no check_runs');
   const failed: string[] = [];
@@ -181,7 +154,6 @@ export function failedCheckRuns(raw: unknown): string[] {
   return failed;
 }
 
-/** Names the failing commit statuses (GET .../commits/{sha}/status). */
 export function failedStatuses(raw: unknown): string[] {
   if (!isRecord(raw) || !Array.isArray(raw['statuses'])) throw new Error('GitHub status response has no statuses');
   const failed: string[] = [];
@@ -195,7 +167,6 @@ export function failedStatuses(raw: unknown): string[] {
 
 export interface GitHubPullReaderOptions {
   fetch: typeof fetch;
-  /** Default https://api.github.com. */
   apiUrl?: string;
 }
 
@@ -207,7 +178,6 @@ export function createGitHubPullReader(options: GitHubPullReaderOptions): GitHub
       headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}`, 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'bullpen' },
       signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS),
     });
-    // Never echo the body: an error page could quote request details.
     if (!response.ok) throw new Error(`GitHub HTTP ${response.status} for ${path.split('?')[0]}`);
     return response.json();
   }
@@ -243,27 +213,16 @@ export function createGitHubPullReader(options: GitHubPullReaderOptions): GitHub
   };
 }
 
-/**
- * BULLPEN-62: opens a pull request for a project whose coordinator holds no GitHub credential (denied_paths in
- * PR mode), after Bullpen itself pushed the checked branch. Written with the project's own token; never logged.
- */
 export interface GitHubPullOpener {
-  /**
-   * Opens a pull request from `head` (a branch of the same repository) to main, or reuses the open one, and asks
-   * GitHub for squash auto-merge. Resolves with the PR URL and, when auto-merge could not be turned on, why
-   * (the PR watch then blocks the ticket, since PR mode requires auto-merge). Rejects when no PR could be found or opened.
-   */
   open(slug: RepoSlug, head: string, title: string, body: string, token: string): Promise<{ url: string; autoMergeError?: string }>;
 }
 
 const PR_BASE = 'main';
 const MAX_PR_TITLE_CHARS = 256;
 const MAX_PR_BODY_CHARS = 60_000;
-/** HTTP status GitHub answers when a pull request for the branch already exists. */
 const UNPROCESSABLE = 422;
 const ENABLE_AUTO_MERGE = 'mutation($id: ID!) { enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: SQUASH}) { clientMutationId } }';
 
-/** The number and GraphQL node id of a pull request object (POST or GET .../pulls). */
 export function openedPullFromJson(raw: unknown): { number: number; nodeId: string } {
   if (!isRecord(raw)) throw new Error('GitHub pull response is not an object');
   const number = raw['number'];
@@ -284,7 +243,6 @@ export function createGitHubPullOpener(options: GitHubPullReaderOptions): GitHub
     };
     if (body !== undefined) init.body = JSON.stringify(body);
     const response = await options.fetch(`${api}${path}`, init);
-    // Never echo the body: an error page could quote request details.
     return { status: response.status, json: response.ok ? await response.json() : undefined };
   }
   async function findOpen(slug: RepoSlug, head: string, token: string): Promise<{ number: number; nodeId: string }> {
@@ -318,7 +276,6 @@ export function createGitHubPullOpener(options: GitHubPullReaderOptions): GitHub
   };
 }
 
-/** A GET of GitHub's REST API with `token`; a refusal throws with the path only, never the body. */
 function githubGetter(options: GitHubPullReaderOptions, token: string): (path: string) => Promise<unknown> {
   const api = options.apiUrl ?? GITHUB_API;
   return async (path) => {
@@ -332,14 +289,9 @@ function githubGetter(options: GitHubPullReaderOptions, token: string): (path: s
   };
 }
 
-/** Deployment status states that mean the commit was deployed (`inactive`: deployed, then replaced by a newer one). */
 const DEPLOYED_STATES: readonly string[] = ['success', 'inactive'];
 const DEPLOYMENTS_PAGE_SIZE = 10;
 
-/**
- * BULLPEN-90: why GitHub does not show `sha` deployed (GET .../deployments?sha=, then each deployment's newest status),
- * or undefined when one of its deployments succeeded. GitHub Pages and most CI deploy actions record deployments.
- */
 export async function githubDeploymentProblem(options: GitHubPullReaderOptions, slug: RepoSlug, sha: string, token: string): Promise<string | undefined> {
   const get = githubGetter(options, token);
   if (!/^[0-9a-f]{40}$/.test(sha)) return `${sha} is not a full commit`;
@@ -358,11 +310,9 @@ export async function githubDeploymentProblem(options: GitHubPullReaderOptions, 
   return `GitHub shows no successful deployment of commit ${sha} (latest state: ${latest})`;
 }
 
-/** BULLPEN-134: the CI job (and its artifact) that photographs every route of a project, vivisualizer's `ui-smoke` (VIVI-96). */
 export const UI_SMOKE_NAME = 'ui-smoke';
 const ARTIFACTS_PAGE_SIZE = 100;
 
-/** What GitHub shows of a commit's ui-smoke screenshots: links to the commit's artifact and to main's one before it. */
 export type UiSmokeProof =
   | { kind: 'passed'; after: string; before: string | undefined }
   | { kind: 'pending'; reason: string }
@@ -392,17 +342,11 @@ function artifactsOf(raw: unknown, slug: RepoSlug): ArtifactView[] {
   return views;
 }
 
-/**
- * BULLPEN-134: the commit's `ui-smoke` check run must have completed with `success`, and its `ui-smoke` artifact
- * (screenshots and report.json) must still be kept. Before: the newest unexpired artifact of another main commit
- * listed after it (GitHub lists artifacts newest first). Read with the project's own token (needs Actions read).
- */
 export async function githubUiSmokeProof(options: GitHubPullReaderOptions, slug: RepoSlug, sha: string, token: string): Promise<UiSmokeProof> {
   if (!SHA_PATTERN.test(sha)) return { kind: 'failed', reason: `${sha} is not a full commit` };
   const get = githubGetter(options, token);
   const runs = await get(`/repos/${slugText(slug)}/commits/${sha}/check-runs?check_name=${UI_SMOKE_NAME}&per_page=${CHECK_RUNS_PAGE_SIZE}`);
   const checks = (isRecord(runs) && Array.isArray(runs['check_runs']) ? runs['check_runs'] : []).filter(isRecord);
-  // The newest run (highest id) decides: a failed re-run is not hidden by an older pass.
   const newest = checks.reduce<Record<string, unknown> | undefined>((best, check) => (typeof check['id'] === 'number' && (best === undefined || check['id'] > (best['id'] as number)) ? check : best), undefined);
   if (newest === undefined) return { kind: 'pending', reason: `GitHub shows no ${UI_SMOKE_NAME} job for commit ${sha} yet` };
   if (newest['status'] !== 'completed') return { kind: 'pending', reason: `the ${UI_SMOKE_NAME} job for commit ${sha} has not finished` };

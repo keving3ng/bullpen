@@ -78,10 +78,8 @@ interface Harness {
   setTicketPriority(priority: number): void;
   setTicketCreator(creator: string): void;
   setTicketDescription(description: string): void;
-  /** BENCH-85: created_by_authenticated / created_at on the ticket getTicket returns. */
   setTicketAuth(fields: Pick<WorkbenchTicket, 'createdByAuthenticated' | 'createdAt'>): void;
   updated: unknown[][];
-  /** [id, body] of each Workbench comment. */
   comments: string[][];
   setTicketLabels(labels: string[]): void;
   setBlocker(blocker: TicketBlocker | undefined): void;
@@ -141,7 +139,6 @@ function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string
     updateTicket: async (id, version, patch) => {
       if (updateFails) throw new Error(`ticket is claimed (${SECRET})`);
       updated.push([id, version, patch]);
-      // Like Workbench: a status or acceptance in the patch is what the ticket reads back as afterwards.
       if (typeof patch['status'] === 'string') ticketStatus = patch['status'];
       if (typeof patch['acceptance'] === 'string') ticketAcceptance = patch['acceptance'];
       return ticket({ id, version: version + 1 });
@@ -248,7 +245,6 @@ async function call(h: Harness, name: string, args: Record<string, unknown>): Pr
 
 const FENCE_PATTERN = /^<untrusted source="([a-z]+)">([\s\S]*)<\/untrusted>$/;
 
-/** Returns the fenced body, asserting the whole text is one fence from `source`. */
 function unfence(text: string, source: string): string {
   const match = FENCE_PATTERN.exec(text);
   assert.ok(match, `not fenced: ${text}`);
@@ -256,7 +252,6 @@ function unfence(text: string, source: string): string {
   return match[2] ?? '';
 }
 
-/** The body of the fence from `source`, when a text holds several fences. */
 function unfenceFrom(text: string, source: string): string {
   const match = new RegExp(`<untrusted source="${source}">([\\s\\S]*?)</untrusted>`).exec(text);
   assert.ok(match, `no ${source} fence: ${text}`);
@@ -561,7 +556,6 @@ test('BULLPEN-69: an unapproved ticket from outside is dispatched only in Kevin\
   h.turn.end();
   assert.equal(refused.text, `refused: ${EXTERNAL_UNAPPROVED_REASON}`);
   assert.deepEqual(h.dispatched, []);
-  // BULLPEN-88: a transcript is not his approval either.
   h.turn.begin({ kind: 'kevin_telegram', messageId: 4, text: 'work POUR-21', voice: true });
   assert.equal((await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-21' })).text, `refused: ${EXTERNAL_UNAPPROVED_REASON}`);
   h.turn.end();
@@ -607,8 +601,6 @@ test('BULLPEN-198: after Kevin\'s tap, only "Start now" lets Leon dispatch by ha
     ['github-sync', 'Add to the queue', 'POUR-21: added', 'refused: Kevin tapped "Add to the queue", not "Start now"'],
     ['github-sync', 'Start now', 'POUR-21: added', 'dispatched'],
     ['github-sync', 'Not now', 'refused: Kevin tapped "Not now"', 'refused: Kevin tapped "Not now"'],
-    // Reviewer: a ticket not from outside is not what the question asked about.
-    // BULLPEN-456: the option says to queue, so it starts no ticket by hand, from outside or not.
     ['human', 'Add to the queue', 'POUR-21: already in the queue', 'refused: Kevin answered "Add to the queue"'],
   ] as const;
   for (const [creator, outsideAnswer, queued, dispatched] of cases) {
@@ -828,8 +820,6 @@ test('BULLPEN-200: a decision Kevin already answered on a ticket is not asked ag
   await applyTicketAnswer({ db: h.db, redactor: new Redactor(), projects: PROJECTS, workbench: h.deps.workbench as never, now: () => new Date() }, { kind: 'kevin_telegram', messageId: 5, text: 'All together' }, answer);
   h.setTicketStatus('blocked');
   const sent = h.sent.length;
-  // BULLPEN-200: his ready answer was folded into the unprotected ticket's acceptance. The fold is recorded with the
-  // ticket's fingerprint as written, so the same decision on the ticket as it now stands reuses his answer, unasked.
   const repeat = await ask('release together');
   assert.match(repeat, /^not sent: /, repeat);
   assert.equal(h.sent.length, sent, 'the folded ticket is not asked again');
@@ -955,7 +945,7 @@ test('Leon has no blog tool', () => {
   assert.deepEqual(names.filter((name) => /blog|publish|draft|post/i.test(name)), []);
 });
 
-test('recent_runs returns ended runs with the reason, filtered by project', async () => {
+test('recent_runs returns ended runs with the reason, filtered by project (BULLPEN-80)', async () => {
   const h = harness();
   const insert = h.db.prepare(
     'INSERT INTO runs (id, project, ticket, directive, status, started_at, ended_at, outcome) VALUES (?, ?, ?, 0, ?, ?, ?, ?)',
@@ -964,7 +954,6 @@ test('recent_runs returns ended runs with the reason, filtered by project', asyn
   insert.run('r2', 'vivisualizer', 'VIVI-1', 'done', '2026-12-01T00:00:00Z', '2026-12-01T02:00:00Z', 'done');
   h.db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES ('t', 'bullpen', 'blocked', ?)")
     .run(JSON.stringify({ runId: 'r1', reason: 'tests fail on main' }));
-  // BULLPEN-80: the ticket's plain what-and-why comes along, so Leon can name the work to Kevin without its code.
   recordTicketSummary(h.db, { ticket: 'POUR-1', runId: 'r1', what: 'The pour timer shows seconds', why: 'to make pours repeatable', codePrefixes: [], now: new Date() });
   const result = await call(h, 'recent_runs', { project: 'overpour' });
   assert.equal(result.isError, false, result.text);
@@ -1093,7 +1082,7 @@ test('the standing-rule notice collapses newlines and quotes; a rule over 300 ch
 test('BULLPEN-53: notify_kevin sends what the notice is about for Bullpen to key it, never a ref of Leon\'s; within 1000 chars', async () => {
   const h = harness();
   const cases: [Record<string, unknown>, Notice | string][] = [
-    [{ category: 'exception', tickets: ['POUR-1', 'POUR-2'], ref: 'leon-picked', text: 'Deploy failed twice' }, { kind: 'exception', message: 'leon.notice', about: { tickets: ['POUR-1', 'POUR-2'] }, text: 'Deploy failed twice', tickets: [{ id: 'POUR-1', title: 't' }, { id: 'POUR-2', title: 't' }], topic: 'overpour' }], // BULLPEN-122: one project's tickets: its topic
+    [{ category: 'exception', tickets: ['POUR-1', 'POUR-2'], ref: 'leon-picked', text: 'Deploy failed twice' }, { kind: 'exception', message: 'leon.notice', about: { tickets: ['POUR-1', 'POUR-2'] }, text: 'Deploy failed twice', tickets: [{ id: 'POUR-1', title: 't' }, { id: 'POUR-2', title: 't' }], topic: 'overpour' }],
     [{ category: 'rule_fired', cause: 'service_down', subject: 'instagram', text: 'Instagram is down' }, { kind: 'rule_fired', message: 'leon.rule_fired', about: { cause: 'service_down', subject: 'instagram' }, text: 'Instagram is down' }],
     [{ category: 'exception', cause: 'dispatch_cap', text: 'The dispatch cap was hit' }, { kind: 'exception', message: 'leon.notice', about: { cause: 'dispatch_cap' }, text: 'The dispatch cap was hit' }],
     [{ category: 'exception', text: 'Something broke' }, 'refused: say what the notice is about'],
@@ -1271,7 +1260,6 @@ test("BULLPEN-51: self_deploy_status reads Keg's self-deploys, filters by ticket
   assert.deepEqual(rows.map((row: { id: string }) => row.id), ['sd_1', 'sd_2']);
   assert.deepEqual(rows[0], { id: 'sd_1', state: 'succeeded', ticket: 'BULLPEN-48', commit: 'abc', createdAt: '2026-12-04T10:00:00.000Z', releaseId: 'rel_1', watch: 'passed', classification: 'routine', approved: true });
   assert.deepEqual(JSON.parse(unfenceFrom(all.text, 'coordinator')), [{ ticket: 'BULLPEN-50', selfDeployId: 'sd_2', parkedAt: '2026-12-04T10:05:00Z' }]);
-  // BULLPEN-236: what the release reviewer found on a refused whole-main release, for Leon to tell Kevin.
   assert.deepEqual(JSON.parse(unfenceFrom(all.text, 'events')), [{ head: 'h1', endedAt: '2026-12-05T08:00:00Z', tickets: ['BULLPEN-48', 'BULLPEN-94'], findings: [{ severity: 'important', ticket: 'BULLPEN-94', text: 'src/x.ts: setup stalls' }] }]);
 
   const one = await call(h, 'self_deploy_status', { ticket: 'bullpen-48', hours: 48 });
@@ -1334,7 +1322,6 @@ test('BULLPEN_SELF_TRUSTED_CREATORS adds creators trusted for Bullpen tickets', 
   assert.match(ok.text, /^dispatched/);
 });
 
-// BENCH-85 / BULLPEN-49: after Workbench's auth cutover a trusted creator name counts only when authenticated or older.
 const SELF_UNAUTH_REFUSAL = `refused: ${SELF_UNAUTHENTICATED_REASON}`;
 
 async function dispatchSelfUnderCutover(creator: string, auth: Pick<WorkbenchTicket, 'createdByAuthenticated' | 'createdAt'>, cutover: AuthCutover): Promise<{ text: string; dispatched: number }> {
@@ -1400,7 +1387,6 @@ test('a ticket of the project named bullpen is Bullpen\'s own even under another
   assert.equal(refuseUntrustedSelfTicket({ ...ticket, createdBy: 'human' }, 'not-the-name', RENAMED_SELF_PROJECTS, [], {}), undefined);
 });
 
-// BULLPEN-58: Workbench (Bullpen's authorization source) and kegclaude (live agent instructions) are protected like Bullpen.
 const PROTECTED_MANAGED: ProjectConfig[] = [
   ...PROJECTS,
   { name: 'workbench', kind: 'code', workbenchProject: 'bench', repo: 'https://example.invalid/workbench.git', testCommand: ['npm', 'test'], deploy: { kind: 'none' } },
@@ -1453,7 +1439,6 @@ test('BULLPEN-74: Leon starts a protected ticket only with a current keg-stamper
   approved.setTicketProject('bench');
   assert.match((await call(approved, 'dispatch', { project: 'workbench', ticket: 'BENCH-1', directive_id: 0 })).text, /^dispatched/);
   assert.equal(approved.dispatched[0]?.approvedFingerprint, ticketFingerprint(ticket({})));
-  // Other projects never ask.
   const other = harness(PROTECTED_MANAGED);
   other.deps.ticketStarts = { status: notUsed };
   assert.match((await call(other, 'dispatch', { project: 'overpour', ticket: 'POUR-1', directive_id: 0 })).text, /^dispatched/);
@@ -1493,7 +1478,6 @@ test('BULLPEN-422: in Kevin\'s turn an unapproved protected ticket starts only o
     else assert.equal(result.text, `refused: ${KEVIN_START_REASON}`, name);
     assert.equal(h.dispatched.length, starts ? 1 : 0, name);
   }
-  // A keg-stamper approval of its current text still starts it in Kevin's turn, whatever he typed.
   const approved = harness(PROTECTED_MANAGED);
   approved.setTicketProject('bench');
   assert.match((await dispatchBenchInTurn(approved, typed('what about BENCH-1'))).text, /^dispatched/);
@@ -1516,7 +1500,6 @@ test('BULLPEN-456: a Start now tap on one ticket never starts or queues another 
   outside.turn.end();
   assert.equal(outside.dispatched.length, 0);
 
-  // A tap on a question's other options queues nothing and approves nothing from outside.
   const other = harness();
   other.setTicketCreator('github-sync');
   other.turn.begin({ ...origin, outsideAnswer: undefined, answered: { tickets: ['POUR-21'] } });
@@ -1525,7 +1508,6 @@ test('BULLPEN-456: a Start now tap on one ticket never starts or queues another 
   assert.match((await call(other, 'release_hold', { ticket: 'POUR-20' })).text, /not about this ticket/);
   other.turn.end();
 
-  // "Add to the queue" on a two-ticket question still starts neither.
   const queued = harness();
   queued.setTicketCreator('github-sync');
   queued.turn.begin({ ...origin, outsideAnswer: 'Add to the queue', answered: { tickets: ['POUR-21', 'POUR-22'] } });
@@ -1533,7 +1515,6 @@ test('BULLPEN-456: a Start now tap on one ticket never starts or queues another 
   assert.match((await call(queued, 'dispatch', { project: 'overpour', ticket: 'POUR-21' })).text, /^refused: Kevin tapped/);
   queued.turn.end();
 
-  // A question about two tickets may queue both, but its tap starts neither.
   const both = harness(PROTECTED_MANAGED);
   both.deps.ticketStarts = { status: async () => 'waiting' };
   both.setTicketProject('bench');
@@ -1586,7 +1567,6 @@ test('BULLPEN-456: a no to a ticket\'s question starts that ticket nowhere in th
   assert.match((await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-21' })).text, /^refused: Kevin's answer did not say to start/);
   h.turn.end();
   assert.equal(h.dispatched.length, 0);
-  // A yes that picks no option is not a no.
   h.turn.begin({ kind: 'kevin_telegram', messageId: 2, text: 'yes', answered: { tickets: ['POUR-21'], declined: true } });
   assert.match((await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-21' })).text, /^dispatched/);
   h.turn.end();
@@ -1612,8 +1592,6 @@ test('the protected rule holds by Workbench id even when the project is renamed 
   assert.equal(isProtectedTicket({ projectId: 'pour' }, renamed), false);
   assert.equal(refuseUntrustedSelfTicket({ ...ticket, projectId: 'pour' }, 'overpour', renamed, [], {}), undefined);
 });
-
-// ---- holds (BULLPEN-37) -------------------------------------------------------------------------
 
 const HOUR_MS = 60 * 60 * 1000;
 
@@ -1750,7 +1728,6 @@ test('a hold note is reported once: a later dispatch of the same ticket carries 
   const h = harness();
   h.setTicketProject('vivi');
   placeHold(h.db, new Redactor(), { ticket: 'VIVI-73', reason: 'wait', actor: 'kevin', until: new Date(Date.now() - 1), now: new Date(Date.now() - HOUR_MS) });
-  // The real supervisor logs a dispatch event while dispatching; the fake one does it here.
   h.deps.supervisor.dispatch = async (input) => {
     h.dispatched.push(input);
     appendEvent(h.db, new Redactor(), { actor: 'supervisor', kind: 'dispatch', ticket: input.ticket, payload: {} });
@@ -1799,7 +1776,6 @@ test('the dispatch guard (checkDispatch) refuses a held ticket and does not link
   assert.equal(getTicketDirective(h.db, 'POUR-9'), undefined);
 });
 
-// BULLPEN-60: human-step / human-only tickets need Kevin's hands. Leon never dispatches them, in any project, but may comment.
 for (const [label, project, id] of [['human-step', 'pour', 'POUR-7'], ['human-only', 'vivi', 'VIVI-7'], ['HUMAN-ONLY', 'pour', 'POUR-8']] as const) {
   for (const kind of ['kevin_telegram', 'heartbeat'] as const) {
     test(`dispatch refuses a ticket labelled ${label} (${project}, ${kind} turn) before the supervisor is asked`, async () => {
@@ -1832,7 +1808,6 @@ test('comment_ticket lets Leon comment on a human-step or human-only ticket, wit
   }
 });
 
-// BULLPEN-143: Kevin's typed plain-chat answer returns a blocked ticket to Ready, under the unblock guards.
 test('BULLPEN-143: release_blocked_ticket moves a blocked ticket to Ready on Kevin\'s typed words, else refuses with the reason', async () => {
   const typed: TurnOrigin = { kind: 'kevin_telegram', messageId: 1, text: 'POUR-1: accept it as is' };
   const setup = (origin: TurnOrigin, status = 'blocked', owner = 'agent', labels: string[] = []): Harness => {
@@ -1856,12 +1831,10 @@ test('BULLPEN-143: release_blocked_ticket moves a blocked ticket to Ready on Kev
     ['tap', setup({ ...typed, tapped: true }), 'accept it as is', /only Kevin's own typed message/],
     ['system', setup({ kind: 'system' }), 'accept it as is', /only Kevin's own typed message/],
     ['words not his', setup(typed), 'ship it now', /quoted exactly from Kevin's message/],
-    // BULLPEN-456: a yes inside another word or sentence, about another ticket, or naming none releases nothing.
     ['yes inside a word', setup({ ...typed, text: 'POUR-1 was fine yesterday' }), 'yes', /not a plain yes/],
     ['ok inside a word', setup({ ...typed, text: 'look at POUR-1' }), 'ok', /not a plain yes/],
     ['another ticket', setup({ ...typed, text: 'POUR-2: accept it as is' }), 'accept it as is', /not a plain yes/],
     ['names none', setup({ ...typed, text: 'accept it as is' }), 'accept it as is', /not a plain yes/],
-    // BULLPEN-422: a quote that is not a yes, or a yes inside a negated, deferred or questioning message, never clears a blocker.
     ['quote not a yes', setup(typed), 'POUR-1', /not a plain yes/],
     ['quote of the ask', setup({ ...typed, text: 'POUR-1: the doc is ready for review' }), 'the doc is ready for review', /not a plain yes/],
     ["won't", setup({ ...typed, text: "I won't accept it as is" }), 'accept it as is', /not a plain yes/],
@@ -1996,7 +1969,6 @@ test('BULLPEN-127: 2 blocked reviewer rounds on one finding suppress the questio
     const h = harness(PROJECTS, [], flag);
     recordBlocked(h, 'POUR-1', reason, rounds);
     const result = await call(h, 'ask_kevin', { question: 'Which way should we go?', options: ['Split it', 'Ship as is'], ticket: 'POUR-1' });
-    // A question that is allowed goes on to the ticket-decision path, which this harness does not stub; only the deadlock refusal is asserted.
     assert.equal(result.text.startsWith('not sent: the reviewer has blocked'), !sends, `${name}: ${result.text}`);
     if (!sends) assert.equal(h.notices.length, 0, name);
   }

@@ -10,13 +10,11 @@ const BACKOFF_FACTOR = 2;
 export type StreamStatus = 'connecting' | 'live' | 'reconnecting';
 
 export interface StreamHandlers {
-  /** Sent first on every (re)connect: the newest event id; later events follow it. */
   onHello(lastId: number): void;
   onEvent(event: WebEvent): void;
   onStatus(status: StreamStatus): void;
 }
 
-/** The next reconnect delay: doubles from 1 s up to 30 s. */
 export function nextBackoff(currentMs: number): number {
   return Math.min(MAX_BACKOFF_MS, currentMs * BACKOFF_FACTOR);
 }
@@ -26,7 +24,6 @@ function streamUrl(): string {
   return `${scheme}//${location.host}${STREAM_PATH}`;
 }
 
-/** The live event stream, reconnecting with backoff whenever it drops. */
 export class StreamClient {
   private backoffMs = INITIAL_BACKOFF_MS;
 

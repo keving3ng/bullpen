@@ -1,13 +1,6 @@
 import { closeSync, constants, fstatSync, openSync, readlinkSync, readSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, relative, sep } from 'node:path';
 
-/**
- * BULLPEN-122: the screenshots a coordinator named for Kevin's design choice, read by Bullpen from the run's own
- * worktree only. Each path must be relative and stay inside the worktree, after every symlink is resolved (checked
- * again on the open file, so a link swapped in between cannot point elsewhere); the file must be a regular PNG or JPEG
- * (by its first bytes) of at most MAX_CHOICE_IMAGE_BYTES. Bytes are held in memory only. Throws a plain reason.
- */
-
 export const MAX_CHOICE_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 40 * 1024 * 1024;
 const READ_SAFELY = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
@@ -38,11 +31,9 @@ function readOne(root: string, name: string): Buffer {
     const resolved = realpathSync(join(root, name));
     if (!inside(root, resolved)) throw new Error(`${shown} leads outside the worktree`);
     fd = openSync(resolved, READ_SAFELY);
-    // The file actually opened, whatever happened to the path since realpath.
     if (!inside(root, readlinkSync(`/proc/self/fd/${fd}`))) throw new Error(`${shown} leads outside the worktree`);
     const stat = fstatSync(fd);
     if (!stat.isFile()) throw new Error(`${shown} is not a regular file`);
-    // A hard link can name a file outside the worktree under a path inside it.
     if (stat.nlink !== 1) throw new Error(`${shown} has other links, so it may live outside the worktree`);
     if (stat.size > MAX_CHOICE_IMAGE_BYTES) throw new Error(`${shown} is over ${MAX_CHOICE_IMAGE_BYTES / 1024 / 1024} MB`);
     const image = readAll(fd, stat.size);

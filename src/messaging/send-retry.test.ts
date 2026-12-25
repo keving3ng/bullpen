@@ -9,14 +9,11 @@ import { listEvents } from '../store/events.js';
 import type { NewEvent } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 
-// BULLPEN-55: sendMessage retries with backoff, and undelivered notices are kept and resent once Telegram recovers.
-
 const TOKEN = '123456:SECRET-token';
 const OWNER = 42;
 const OK = (): Response => new Response(JSON.stringify({ ok: true, result: {} }));
 const DOWN = (): Response => new Response('bad gateway', { status: 502 });
 
-/** A Telegram whose sendMessage answers from `state.down`; every attempt and every delivered text is recorded. */
 function fakeTelegram(delays: number[] = [0, 0, 0]) {
   const state = { down: false, attempts: 0, delivered: [] as string[], failNext: [] as (() => Response | Error)[] };
   const events: NewEvent[] = [];
@@ -90,7 +87,6 @@ test('a partly delivered message reports its delivered bubbles and a resend skip
   await t.telegram.send(long).catch((e: unknown) => { failure = e as SendFailure; });
   assert.equal(failure?.deliveredChunks, 1);
   await t.telegram.send(long, { skipChunks: 1 });
-  // Each bubble reached Kevin exactly once.
   assert.deepEqual(t.state.delivered, ['a'.repeat(4000), 'b'.repeat(4000)]);
 });
 
@@ -99,7 +95,6 @@ test('acceptance: a reply Telegram refuses is kept, then delivered once when Tel
   const { db, notifier } = notifierOver(t.telegram);
   t.state.down = true;
   assert.equal(await notifier.notify({ kind: 'conversation_reply', text: 'Adding the projects now.' }), 'queued');
-  // A later notice waits behind the first, so Kevin reads them in order.
   assert.equal(await notifier.notify({ kind: 'command_reply', text: 'second' }), 'queued');
   assert.equal(await notifier.resendPending(), 2);
   assert.deepEqual(t.state.delivered, []);
@@ -109,7 +104,6 @@ test('acceptance: a reply Telegram refuses is kept, then delivered once when Tel
   t.state.down = false;
   assert.equal(await notifier.resendPending(), 0);
   assert.deepEqual(t.state.delivered, ['Adding the projects now.', 'second']);
-  // Nothing left: further resends and a new notice never repeat a delivered one.
   assert.equal(await notifier.resendPending(), 0);
   assert.equal(await notifier.notify({ kind: 'command_reply', text: 'third' }), 'sent');
   assert.deepEqual(t.state.delivered, ['Adding the projects now.', 'second', 'third']);

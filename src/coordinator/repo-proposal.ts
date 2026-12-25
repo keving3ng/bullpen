@@ -6,44 +6,24 @@ import type { ArtifactUploader } from '../clients/workbench-artifacts.js';
 import type { WorkbenchClient } from '../clients/workbench.js';
 import type { GitRunner } from './worktree.js';
 
-/**
- * BULLPEN-85: a coordinator may not write Workbench documents, but its result may name a finished design doc on
- * main (`proposal`). Bullpen then reads that doc itself, from main fetched into a fresh repository it owns (never
- * the coordinator-writable clone), and files and submits it as a proposal under its own proposal identity, so it
- * lands in Kevin's review queue. Only Markdown under `docs/` is accepted, at most MAX_PROPOSAL_BYTES.
- *
- * BULLPEN-182: pictures the doc shows by a relative path (`![alt](mockups/b-phone.png)`) come along. Each is read from
- * the same commit as the doc, must stay inside the repo, be a regular PNG, JPEG, WebP or GIF file (by its bytes) of
- * at most MAX_PICTURE_BYTES, and is uploaded as a Workbench artifact of the project; the filed doc then shows it as
- * `![alt](artifact:ART-…)` (Workbench BENCH-152). A picture that cannot come along keeps its link and is named, with
- * the reason, at the top of the doc and in `pictureProblems`, which Bullpen writes on the ticket.
- */
-
-/** The coordinator's request. A malformed one never invalidates the result: it reads as unset. */
 export const ProposalRequest = z.object({ path: z.string().min(1).max(300), title: z.string().min(1).max(200) });
 export type ProposalRequest = z.infer<typeof ProposalRequest>;
 
-/** Bullpen's Workbench identity for repo proposals: it only creates and submits proposal documents and uploads their pictures (and a done result's, BULLPEN-182). */
 export const PROPOSAL_AGENT = 'bullpen-proposals';
 export const MAX_PROPOSAL_BYTES = 256 * 1024;
-/** Workbench's own artifact limit. */
 export const MAX_PICTURE_BYTES = 10 * 1024 * 1024;
 const MAX_PICTURES = 20;
 const MAX_PICTURES_TOTAL_BYTES = 40 * 1024 * 1024;
 const PICTURE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif']);
-/** `![alt](target)` or `![alt](target "title")`: the alt has no brackets or line breaks, the target no spaces. */
 const PICTURE_LINK = /!\[([^\]\n]*)\]\(\s*([^\s()]+)(?:\s+"[^"\n]*")?\s*\)/g;
-/** A target with a scheme (https:, data:, artifact:) or a fragment is not a repo file and is left alone. */
 const NOT_A_FILE = /^(?:[A-Za-z][A-Za-z0-9+.-]*:|#)/;
 const SHOWN_TARGET_CHARS = 120;
 const MAIN_REF = 'refs/heads/main';
 const SHA_PATTERN = /^[0-9a-f]{40}$/;
 const MAX_STDERR_CHARS = 300;
 const DIR_PREFIX = 'bullpen-proposal-';
-/** Plain path segments only: no `..`, no hidden files, no spaces or shell or git revision syntax. */
 const SEGMENT = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/;
 
-/** Why `path` may not be filed, or undefined when it is a Markdown file under docs/ with plain segments. */
 export function proposalPathProblem(path: string): string | undefined {
   const segments = path.split('/');
   if (segments[0] !== 'docs' || segments.length < 2) return 'only a file under docs/ can be filed';
@@ -54,29 +34,19 @@ export function proposalPathProblem(path: string): string | undefined {
 
 export interface RepoProposalInput {
   request: ProposalRequest;
-  /** Git as Bullpen itself (never a coordinator user). */
   trustedGit: GitRunner;
-  /** Bullpen-owned dir the fresh repository is created in (and removed from), and trusted git's cwd. */
   checkParentDir: string;
   repoUrl: string;
-  /** Hardened GitHub credential env (buildHardenedGitAuthEnv). */
   authEnv: Record<string, string>;
-  /** The Workbench project the document is filed in. */
   projectId: string;
-  /** Names the run in the document's first line (for example "BULLPEN-76"). */
   ticketId: string;
-  /** Workbench as PROPOSAL_AGENT. */
   workbench: Pick<WorkbenchClient, 'createDocument' | 'submitDocument'>;
-  /** BULLPEN-182: uploads the doc's pictures as the project's artifacts, as PROPOSAL_AGENT. */
   attach: ArtifactUploader;
-  /** Applied to the title and content before they leave Bullpen. */
   redact: (text: string) => string;
-  /** True when this exact file content was already filed (the caller's record); nothing is filed again. */
   alreadyFiled: (blob: string) => boolean;
 }
 
 export type RepoProposalOutcome =
-  /** `pictures`: how many came along; `pictureProblems`: one plain line per picture that did not. */
   | { kind: 'filed'; docId: string; commit: string; blob: string; pictures: number; pictureProblems: string[] }
   | { kind: 'already_filed'; commit: string; blob: string };
 
@@ -94,9 +64,7 @@ interface MainDoc {
 
 type RepoGit = (args: string[], what: string, env?: Record<string, string>) => Promise<string>;
 
-/** The regular file's blob and size at `commit`, or undefined when there is none (missing, a link, a folder, a submodule). */
 async function regularFile(git: RepoGit, commit: string, path: string): Promise<{ blob: string; size: number } | undefined> {
-  // ls-tree names the entry's mode and type, so a symlink or submodule at the path is refused, not followed.
   const entry = await git(['ls-tree', '-z', '--full-tree', commit, '--', path], 'git ls-tree');
   const match = /^100(?:644|755) blob ([0-9a-f]{40})\t([^\0]*)\0$/.exec(entry);
   if (match === null || match[2] !== path) return undefined;
@@ -120,12 +88,8 @@ async function readMainDoc(input: RepoProposalInput, git: RepoGit, repo: string)
   return { commit, blob: file.blob, text };
 }
 
-// ---- BULLPEN-182: the doc's pictures ----------------------------------------------------------
-
 interface Picture {
-  /** The link target exactly as written in the doc. */
   target: string;
-  /** Its repo path. */
   path: string;
   bytes: Buffer;
   mime: string;
@@ -140,7 +104,6 @@ function shown(target: string): string {
   return `\`${target.slice(0, SHOWN_TARGET_CHARS).replace(/`/g, "'")}\``;
 }
 
-/** The distinct relative targets of the doc's picture links (URLs, artifact links and fragments left out). */
 function pictureTargets(text: string): string[] {
   const targets = new Set<string>();
   for (const match of text.matchAll(PICTURE_LINK)) {
@@ -150,7 +113,6 @@ function pictureTargets(text: string): string[] {
   return [...targets];
 }
 
-/** The repo path a target names, relative to the doc's folder, or why it names none. */
 function repoPathOf(docPath: string, target: string): { path: string } | { problem: string } {
   let decoded: string;
   try {
@@ -167,7 +129,6 @@ function repoPathOf(docPath: string, target: string): { path: string } | { probl
   return { path };
 }
 
-/** Reads each linked picture from `commit` into memory; anything that cannot come along is a problem line. */
 async function readPictures(git: RepoGit, docPath: string, commit: string, text: string, outDir: string): Promise<Pictures> {
   const found: Picture[] = [];
   const problems: string[] = [];
@@ -193,7 +154,6 @@ async function readPictures(git: RepoGit, docPath: string, commit: string, text:
       problems.push(`${shown(target)} is too large (${file.size} bytes; the limit is ${limit}).`);
       continue;
     }
-    // The bytes go to a file Bullpen owns (git's stdout is text); the path is literal, never a pattern.
     await git(['--literal-pathspecs', `--work-tree=${outDir}`, 'checkout', '--quiet', commit, '--', where.path], 'git checkout of a picture');
     const bytes = readFileSync(join(outDir, where.path));
     const type = pictureType(bytes);
@@ -207,7 +167,6 @@ async function readPictures(git: RepoGit, docPath: string, commit: string, text:
   return { found, problems };
 }
 
-/** Uploads each picture; the targets that came along, mapped to their artifact ids. An upload that fails is a problem line. */
 async function uploadPictures(input: RepoProposalInput, commit: string, pictures: Pictures): Promise<Map<string, string>> {
   const ids = new Map<string, string>();
   for (const picture of pictures.found) {
@@ -228,7 +187,6 @@ async function uploadPictures(input: RepoProposalInput, commit: string, pictures
   return ids;
 }
 
-/** The doc with each uploaded picture's link rewritten to its artifact; every other link stays as written. */
 function withArtifactLinks(text: string, ids: ReadonlyMap<string, string>): string {
   return text.replace(PICTURE_LINK, (link, alt: string, target: string) => {
     const id = ids.get(target);
@@ -236,21 +194,12 @@ function withArtifactLinks(text: string, ids: ReadonlyMap<string, string>): stri
   });
 }
 
-/**
- * The filed document: a first line naming where it came from, a line naming any picture that did not come along,
- * then the doc as on main with its uploaded pictures' links pointing at their artifacts.
- */
 function proposalContent(input: RepoProposalInput, doc: MainDoc, ids: ReadonlyMap<string, string>, problems: readonly string[]): string {
   const origin = `_Filed by Bullpen for ${input.ticketId} from \`${input.request.path}\` on main at ${doc.commit.slice(0, 12)}._`;
   const missing = problems.length === 0 ? '' : `\n\n_Pictures that could not be shown: ${problems.join(' ')}_`;
   return `${origin}${missing}\n\n${withArtifactLinks(doc.text, ids)}`;
 }
 
-/**
- * Reads the requested doc and its pictures from main, uploads the pictures and files and submits the doc for Kevin's
- * review. Throws (after removing its dir) when the path is refused, the doc is not a regular file on main, is too
- * large, or Workbench refuses the document. A picture that cannot come along never stops the filing.
- */
 export async function fileRepoProposal(input: RepoProposalInput): Promise<RepoProposalOutcome> {
   const problem = proposalPathProblem(input.request.path);
   if (problem !== undefined) throw new Error(`${input.request.path}: ${problem}`);

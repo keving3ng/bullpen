@@ -13,9 +13,7 @@ import { overflowCapLoggedThisMonth, overflowSpentThisMonth, remainingRunBudgetU
 
 const TORONTO = 'America/Toronto';
 const NOW = new Date('2026-12-15T12:00:00Z');
-/** Nov 30, 22:00 in Toronto (UTC-5): last month there, this month in UTC. */
 const TORONTO_NOVEMBER = '2026-12-01T03:00:00Z';
-/** Dec 1, 01:00 in Toronto: this month everywhere. */
 const TORONTO_DECEMBER = '2026-12-01T06:00:00Z';
 
 function insertEvent(db: DatabaseSync, ts: string, kind: string, payload: Record<string, unknown>): void {
@@ -72,38 +70,31 @@ test('a reservation without a final cost counts $10 after reopening the DB; a fi
 
 test('BULLPEN-171: the credit window runs from the reset day to the day before it next month, in BULLPEN_TZ', () => {
   const cases: Array<[string, string, number, string, string]> = [
-    // Around the reset day (Toronto is UTC-5 in winter): Dec 17 23:59 local is still the old window.
     ['2026-12-18T04:59:00Z', TORONTO, 18, '2026-11-18', '2026-12-17'],
     ['2026-12-18T05:00:00Z', TORONTO, 18, '2026-12-18', '2027-01-17'],
-    // Same instant in UTC is already Dec 18.
     ['2026-12-18T04:59:00Z', 'UTC', 18, '2026-12-18', '2027-01-17'],
-    // Month lengths: a window that holds a short or long month.
     ['2027-02-10T12:00:00Z', TORONTO, 18, '2027-01-18', '2027-02-17'],
     ['2027-03-05T12:00:00Z', TORONTO, 28, '2027-02-28', '2027-03-27'],
     ['2028-02-29T12:00:00Z', TORONTO, 1, '2028-02-01', '2028-02-29'],
     ['2027-02-28T12:00:00Z', TORONTO, 1, '2027-02-01', '2027-02-28'],
     ['2026-12-31T12:00:00Z', TORONTO, 1, '2026-12-01', '2026-12-31'],
-    // Across the year: Jan 5 belongs to the window that started Dec 18.
     ['2027-01-05T12:00:00Z', TORONTO, 18, '2026-12-18', '2027-01-17'],
   ];
   for (const [at, tz, resetDay, from, to] of cases) {
     const window = creditWindow(new Date(at), tz, resetDay);
     assert.deepEqual({ from: window.from, to: window.to }, { from, to }, `${at} ${tz} day ${resetDay}`);
   }
-  // Reset day 1 keeps the calendar-month key stored before BULLPEN-171.
   assert.equal(creditWindow(new Date('2026-12-15T12:00:00Z'), TORONTO, 1).key, '2026-12');
 });
 
 test('BULLPEN-171: the API-credit cap and "credit used up" mark last until the reset day, not the 1st', () => {
   const caps: FailoverCaps = { apiCreditMonthlyUsd: 100, openrouterMonthlyUsd: 25, apiCreditResetDay: 18 };
   const db = openDatabase(':memory:');
-  // Nov 20 and Dec 13 spend fill the Nov 18 - Dec 17 window.
   insertEvent(db, '2026-11-20T15:00:00Z', 'overflow_run', { runId: 'a', costUsd: 40 });
   insertEvent(db, '2026-12-13T15:00:00Z', 'overflow_run', { runId: 'b', costUsd: 60 });
   const verdict = (at: string): ReturnType<typeof tierVerdict> => tierVerdict({ db, caps, provider: 'anthropic', now: new Date(at), tz: TORONTO });
   assert.deepEqual(verdict('2026-12-18T04:59:00Z'), { open: false, closed: 'cap_reached', spentUsd: 100, capUsd: 100 }, 'Dec 17, 23:59 local');
   assert.deepEqual(verdict('2026-12-18T05:00:00Z'), { open: true, budgetUsd: 10 }, 'Dec 18, 00:00 local');
-  // OpenRouter keeps the calendar month.
   assert.equal(tierVerdict({ db, caps, provider: 'openrouter', now: new Date('2026-12-15T12:00:00Z'), tz: TORONTO }).open, true);
 
   markCreditExhausted(db, 'anthropic', new Date('2027-01-02T12:00:00Z'));
@@ -115,7 +106,6 @@ test('BULLPEN-171: the API-credit cap and "credit used up" mark last until the r
     'Backup billing: API credit on, $100.00 of $100.00 since Nov 18 (renews Dec 18); OpenRouter on, $0.00 of $25.00 this month.',
   );
 
-  // Review: a mark outlives a change of the reset day, also one stored as a calendar month before BULLPEN-171.
   const closedOn = (day: string, resetDay: number): boolean => isCreditExhausted(db, 'anthropic', new Date(`${day}T17:00:00Z`), TORONTO, resetDay);
   markCreditExhausted(db, 'anthropic', new Date('2026-12-10T12:00:00Z'));
   assert.deepEqual([closedOn('2026-12-15', 1), closedOn('2026-12-15', 18), closedOn('2026-12-18', 18)], [true, true, false]);

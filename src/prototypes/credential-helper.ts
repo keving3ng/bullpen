@@ -1,8 +1,3 @@
-/**
- * git credential helper of a prototype's coordinator: each git operation asks Keg for a fresh one-hour token for
- * that prototype's repo only, with the run's own minted Keg credential (KEG_TOKEN_FILE). So a run longer than an
- * hour keeps pushing, and the coordinator holds nothing that reaches another repo. Nothing is logged.
- */
 import { readFileSync } from 'node:fs';
 import { createKegPrototypesClient } from '../clients/keg-prototypes.js';
 

@@ -14,9 +14,6 @@ import { configChangeResumeNote, configChangeWaitOf, waitersOf } from './config-
 import { buildCoordinatorPrompt } from './prompt.js';
 import { deployPauseOf } from './deploy-pause.js';
 
-// BULLPEN-216: VIVI-109's deploy failed with configuration_change_required and the ticket showed the coordinator's
-// "All code already on main" and looped, instead of waiting on Keg's infra change request.
-
 const VIVI: ProjectConfig = {
   name: 'vivisualizer', kind: 'code', workbenchProject: 'vivi', repo: 'https://example.invalid/vivi.git', testCommand: ['npm', 'test'],
   deploy: { kind: 'keg', kegService: 'vivi', deployCommand: ['keg', 'deploy'] },
@@ -31,7 +28,6 @@ function ticket(id: string, row: Row): WorkbenchTicket {
   return { id, projectId: row.projectId ?? 'vivi', title: id, description: '', acceptance: '', status: row.status, version: 4, labels: [], priority: 2, createdBy: 'human', createdAt: 1, dependsOn: row.dependsOn ?? [], blockedBy: [] };
 }
 
-/** A Workbench where PATCHes land on the rows, so the sweep reads what finalize wrote. */
 function world(rows: Record<string, Row>) {
   const patches: Array<[string, Record<string, unknown>]> = [];
   const comments: string[] = [];
@@ -87,7 +83,6 @@ test('BULLPEN-216: a configuration_change_required deploy blocks on Keg\'s reque
   const h = world(rows);
   await finalizeBlocked(h, db, 'VIVI-111');
   await finalizeBlocked(h, db, 'VIVI-109');
-  // Duplicate report (a retried finalize, the same event twice): one link, the same blocker.
   await finalizeBlocked(h, db, 'VIVI-109');
   const blocker = rows['VIVI-109']?.blocker as Record<string, unknown>;
   assert.equal(blocker['cause'], 'external_system');
@@ -97,11 +92,9 @@ test('BULLPEN-216: a configuration_change_required deploy blocks on Keg\'s reque
   assert.deepEqual(rows['VIVI-109']?.dependsOn, ['VIVI-100', 'INFRA-221']);
   assert.deepEqual(rows['VIVI-111']?.dependsOn, ['INFRA-221']);
 
-  // Unresolved: nothing moves, however often the sweep runs.
   assert.deepEqual(await sweep(h, db), []);
   assert.deepEqual(await sweep(h, db), []);
 
-  // Resolved: every waiter goes back to Ready, and the next run alone is told to rerun only the deploy.
   rows['INFRA-221'] = { status: 'done', projectId: 'infra' };
   assert.deepEqual(await sweep(h, db), ['VIVI-109 (INFRA-221 done)', 'VIVI-111 (INFRA-221 done)']);
   assert.deepEqual(await sweep(h, db), [], 'a second sweep (duplicate event) does nothing');
@@ -132,7 +125,6 @@ test('BULLPEN-216: a cancelled, already done or unreadable request never resumes
     assert.deepEqual(await sweep(h, db), [], label);
     assert.equal(rows['VIVI-109']?.status, 'blocked', label);
   }
-  // Cancelled after the ticket started waiting: Kevin decides, once, and the sweep stops looking.
   const db = openDatabase(':memory:');
   const rows: Record<string, Row> = { 'INFRA-221': { status: 'todo', projectId: 'infra' }, 'VIVI-109': { status: 'in_progress' } };
   const h = world(rows);

@@ -2,7 +2,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { CHOICES_IN_TEXT_REFUSAL, resolveAskOptions } from './ask-options.js';
 
-/** Leon's real asks from 2026-12-03, all sent with options: []. */
 const LISTED = "vivisualizer has 8 Ready tickets and nothing has started since 04:04. Should I start them now under #0? Options: 1) Start all 8 now  2) Start one at a time  3) Wait for tonight's 23:00 kickoff";
 const ALTERNATIVES = 'You said "that\'s fine" about the 8 Ready vivisualizer tickets. Does that mean start them all now, start them one at a time, or wait for tonight\'s 23:00 kickoff?';
 const YES_NO = 'Should the existing 23:00 overnight kickoff be paused now that the 3:30 AM EST one is proposed?';

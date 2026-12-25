@@ -87,7 +87,6 @@ test('BULLPEN-318: overlapping Ready tickets get one inferred edge with a reason
   });
   await h.sweep();
   await h.sweep();
-  // P-2 keeps its real prerequisite; the second beat adds nothing again.
   assert.deepEqual(h.patches, [['P-2', ['P-50', 'P-1']]]);
   assert.deepEqual([...inferredWaitsOf(h.db, 'P-2')], ['P-1']);
   assert.deepEqual(h.comments, ['P-2: Bullpen: inferred ordering, not a real prerequisite: P-2 waits for P-1: both name src/scheduler/heartbeat.test.ts. It is removed when P-1 is done or cancelled.']);

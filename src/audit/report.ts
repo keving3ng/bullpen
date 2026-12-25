@@ -6,19 +6,12 @@ import type { RunCoverage } from './coverage.js';
 import { FINDING_ID_PATTERN } from './findings-lifecycle.js';
 import type { DatedEvidence, FindingObservation, FindingState, FindingRelease, FixDecision, LifecyclePlan } from './findings-lifecycle.js';
 
-/**
- * The self-audit's findings (Task B14): their schema, the evidence check, the proposal document Kevin
- * reviews, and the digest line. Finding text comes from a model that read untrusted logs, so code keeps
- * only findings whose every evidence id exists, and the document says the text is a lead, not a fact.
- */
-
 export const FINDING_CATEGORIES = ['failure', 'duplication', 'knowledge', 'friction', 'tooling', 'security', 'idea'] as const;
 export const MAX_FINDINGS = 20;
 const MAX_TITLE_CHARS = 120;
 const MAX_RECOMMENDATION_CHARS = 2000;
 const MAX_EVIDENCE = 10;
 const MAX_REF_CHARS = 64;
-/** The digest only mentions an audit filed within this window. */
 const AUDIT_LINE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const EVENT_ID_PATTERN = /^[1-9][0-9]{0,15}$/;
 
@@ -60,7 +53,6 @@ function evidenceExists(db: DatabaseSync, evidence: Evidence): boolean {
   return db.prepare('SELECT 1 FROM events WHERE id = ?').get(Number(evidence.ref)) !== undefined;
 }
 
-/** Keeps a finding only if every one of its evidence ids exists in Bullpen's events or runs. */
 export function keepEvidencedFindings(db: DatabaseSync, findings: readonly Finding[]): { kept: Finding[]; dropped: number } {
   const kept = findings.filter((finding) => finding.evidence.every((evidence) => evidenceExists(db, evidence)));
   return { kept, dropped: findings.length - kept.length };
@@ -129,7 +121,6 @@ function droppedNote(dropped: number): string {
   return `${dropped} ${noun} dropped because their evidence ids do not exist.`;
 }
 
-/** How much of the window the audit actually read; partial coverage is named, so a quiet report is never read as clean. */
 function coverageNote(coverage: RunCoverage): string {
   const runs = `Coverage: read ${coverage.runsRead} of ${coverage.runsInWindow} runs and ${coverage.eventsRead} of ${coverage.eventsInWindow} events in the window.`;
   if (!coverage.partial) return runs;
@@ -142,10 +133,6 @@ function countsLine(counts: Record<FindingState, number>): string {
 
 const CADENCE_WORDS = { daily: 'Daily', weekly: 'Weekly' } as const;
 
-/**
- * The proposal document: title and Markdown content. BULLPEN-262: the title names the audit's own cadence and exact
- * window, so a daily and a weekly report filed the same day never share a title. The caller redacts before it leaves Bullpen.
- */
 export function renderAuditReport(
   plan: LifecyclePlan,
   dropped: number,
@@ -170,10 +157,8 @@ export function renderAuditReport(
   return { title, content: [header, ...reviewSection, ...sections, ...fixesSection(plan.fixes), ...releasesSection(plan.releases)].join('\n\n') };
 }
 
-/** How one week's audit ended: ok (filed or nothing to file), deferred (pacer, will retry), gave_up, failed. */
 export type AuditStatus = 'ok' | 'deferred' | 'gave_up' | 'failed';
 
-/** The `audit` event payload. `week` is the ISO time of the week's Saturday 01:00 fire. */
 export interface AuditRecord {
   status: AuditStatus;
   week: string;
@@ -181,12 +166,10 @@ export interface AuditRecord {
   docId?: string;
   findings?: number;
   reason?: string;
-  /** BULLPEN-130: daily or weekly, and the tokens the query used (input + output). */
   cadence?: 'daily' | 'weekly';
   tokens?: number;
 }
 
-/** Whether this week's audit has finished one way or another (only `deferred` leaves it pending). */
 export function isAuditWeekSettled(db: DatabaseSync, week: string): boolean {
   const row = db
     .prepare(
@@ -197,7 +180,6 @@ export function isAuditWeekSettled(db: DatabaseSync, week: string): boolean {
   return row !== undefined;
 }
 
-/** `Self-audit: <n> findings for review (<doc id>)` for an audit filed in the last 7 days, else undefined. */
 export function latestAuditLine(db: DatabaseSync, now: Date): string | undefined {
   const since = new Date(now.getTime() - AUDIT_LINE_MAX_AGE_MS).toISOString();
   const row = db
@@ -247,10 +229,6 @@ function retroCountSince(db: DatabaseSync, since: string): number {
   return row === undefined ? 0 : Number(row['n']);
 }
 
-/**
- * BULLPEN-130: the daily "Learned / changed" line for the morning brief: the last day's audit result and token use,
- * and how many ticket retros were recorded. Undefined when neither happened, so a quiet day adds no line.
- */
 export function learnedChangedLine(db: DatabaseSync, now: Date): string | undefined {
   const since = new Date(now.getTime() - LEARNED_WINDOW_MS).toISOString();
   const audit = recentAudit(db, since, now);
@@ -268,7 +246,6 @@ export function learnedChangedLine(db: DatabaseSync, now: Date): string | undefi
   return `Learned / changed: ${parts.join(', ')}.`;
 }
 
-/** BULLPEN-129: how the candidate model did against the live one on yesterday's shadowed turns. */
 function shadowPart(shadow: ShadowSummary): string {
   const judged = shadow.better + shadow.same + shadow.worse;
   const failed = shadow.failed === 0 ? '' : `, ${shadow.failed} failed`;

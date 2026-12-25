@@ -1,7 +1,3 @@
-/**
- * The office as text (the default view, and the fallback for a browser without WebGL): who is in the room and what each one is doing. Every value
- * goes on the page as text through escape.ts.
- */
 import { el } from '../escape.js';
 import type { Motion, OfficeAgent, OfficeState } from './state.js';
 import { isPaused, visibleMotion } from './state.js';
@@ -28,7 +24,6 @@ function agentName(agent: OfficeAgent): string {
   return `${agent.project} subagent`;
 }
 
-/** One agent as text: who, then what they are doing now (the office tooltip and the fallback list). */
 export function describeAgent(agent: OfficeAgent, state: OfficeState, nowMs: number): string {
   return `${agentName(agent)}: ${MOTION_TEXT[visibleMotion(agent, state, nowMs)]}`;
 }
@@ -38,7 +33,6 @@ function queueText(state: OfficeState): string {
   return `Ready queue: ${state.queue}.`;
 }
 
-/** The summary block, freshly built: the queue and the usage pause, then one line per agent. */
 export function renderOfficeSummary(state: OfficeState, nowMs: number): HTMLElement {
   const lines = state.agents.map((agent) => el('li', { text: describeAgent(agent, state, nowMs) }));
   const facts = [queueText(state), isPaused(state, nowMs) ? 'Usage pause: the office is dimmed.' : ''].filter((text) => text !== '').join(' ');

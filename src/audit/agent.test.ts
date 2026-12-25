@@ -36,10 +36,6 @@ interface WbCall {
   args: unknown[];
 }
 
-/**
- * Records every method called, whatever it is: the audit must only ever call the two document methods and the
- * ticket status read. Each created document gets the next id (DOC-1, DOC-2, ...); `statuses` sets a ticket's status.
- */
 function recordingWorkbench(calls: WbCall[], statuses: Record<string, string> = {}): WorkbenchClient {
   const handler: ProxyHandler<object> = {
     get: (_target, property) => async (...args: unknown[]) => {
@@ -108,7 +104,6 @@ interface Capture {
   outputs: Map<string, string>;
 }
 
-/** A fake query that calls each scripted tool (name, input) in order, then yields a result. */
 function scriptedQuery(capture: Capture, calls: Array<[string, unknown]>): QueryFn {
   return (params) => {
     capture.options.push(params.options ?? {});
@@ -135,7 +130,7 @@ function finding(evidence: Array<{ kind: 'event' | 'run'; ref: string }>, title:
   return { title, category: 'failure', evidence, recommendation: `Fix: ${title}` };
 }
 
-test('audit has read-only tools and writes no tickets or directives', async () => {
+test('audit has read-only tools and writes no tickets or directives (BULLPEN-262)', async () => {
   const s = setup();
   const before = snapshot(s.db);
   const capture: Capture = { options: [], tools: [], outputs: new Map() };
@@ -175,7 +170,6 @@ test('audit has read-only tools and writes no tickets or directives', async () =
   assert.equal(options.maxTurns, 40);
   assert.equal(options.persistSession, false);
   assert.equal(options.resume, undefined);
-  // Every read tool's output is fenced, redacted and never carries a claim token.
   for (const name of EXPECTED_TOOLS.slice(0, 5)) {
     const output = capture.outputs.get(name) ?? '';
     assert.match(output, /^<untrusted source="(events|transcript|memory)">/, `${name} output is not fenced: ${output}`);
@@ -184,7 +178,6 @@ test('audit has read-only tools and writes no tickets or directives', async () =
   }
   assert.ok((capture.outputs.get('audit_transcript') ?? '').includes('[redacted]'));
   assert.ok((capture.outputs.get('audit_memory_read') ?? '').includes('[untrusted-tag removed]'));
-  // Authority is unchanged: Workbench saw one read of the linked task's status (BULLPEN-262) and the proposal document.
   assert.deepEqual(snapshot(s.db), before);
   assert.deepEqual(wbCalls.map((call) => call.method), ['getTicketState', 'createDocument', 'submitDocument']);
   assert.deepEqual(wbCalls[0]?.args, ['POUR-1']);
@@ -242,7 +235,6 @@ const SELF_AUDIT: Job = {
   id: 1, name: 'self-audit', kind: 'audit', schedule: 'days sat 01:00', prompt: '', delivery: 'none', active: true, directiveId: undefined, lastFireAt: undefined,
 };
 const SELF_AUDIT_RETRY: Job = { ...SELF_AUDIT, id: 2, name: 'self-audit-retry', schedule: 'days sun,mon 01:00' };
-// 01:00 America/Toronto (EST, UTC-5).
 const SAT_0100 = new Date('2026-12-05T06:00:00Z');
 const SUN_0100 = new Date('2026-12-06T06:00:00Z');
 const MON_0100 = new Date('2026-12-07T06:00:00Z');
@@ -298,11 +290,9 @@ test('pacer denial → skipped', async () => {
   assert.deepEqual(h.admits[0], { priority: 2, activeRuns: 1 });
   assert.equal(h.audits.count, 0);
   assert.deepEqual(skippedEvents(h.db), []);
-  // Sunday's retry is denied too: still deferred, no job_skipped yet.
   h.clock.now = SUN_0100;
   assert.equal(await h.run(SELF_AUDIT_RETRY, SUN_0100), 'skipped');
   assert.deepEqual(skippedEvents(h.db), []);
-  // Monday 01:00 is the last retry before Monday 07:00: denial now gives up with job_skipped.
   h.clock.now = MON_0100;
   assert.equal(await h.run(SELF_AUDIT_RETRY, MON_0100), 'skipped');
   assert.equal(h.audits.count, 0);
@@ -321,7 +311,6 @@ test('a denied Saturday audit runs on the Sunday retry, and later retries that w
   assert.equal(h.audits.count, 1);
   assert.equal(h.admits.length, 2);
   assert.equal(latestAuditLine(h.db, MON_0100), 'Self-audit: 3 findings for review (DOC-7)');
-  // A week later the line is stale and omitted.
   assert.equal(latestAuditLine(h.db, new Date(SUN_0100.getTime() + 8 * 24 * 60 * 60 * 1000)), undefined);
 });
 
@@ -396,8 +385,6 @@ test('BULLPEN-130: the Learned / changed line counts the last audit, its tokens 
   assert.equal(learnedChangedLine(h.db, new Date(SAT_0300.getTime() + 2 * 24 * 60 * 60 * 1000)), undefined);
 });
 
-// BULLPEN-262: findings tracked across reports, from first observation to verified resolution.
-
 const HOUR = 60 * 60 * 1000;
 
 function eventAt(db: DatabaseSync, at: number, ticket: string | null = null): string {
@@ -410,10 +397,8 @@ interface Lifecycle {
   t0: number;
   calls: WbCall[];
   outputs: Map<string, string>;
-  /** One audit at t0 + hours; returns the filed document's title and content, or undefined when nothing was filed. */
   audit(hours: number, scope: AuditScope, steps: Array<[string, unknown]>, statuses?: Record<string, string>): Promise<{ title: string; content: string } | undefined>;
   finding(id: string): Record<string, unknown>;
-  /** BULLPEN-264: the Boardroom metrics source the next audits get (none when unset). */
   metrics?: () => Promise<BoardroomMetric[] | undefined>;
 }
 
@@ -465,7 +450,6 @@ test('BULLPEN-262: a daily and a weekly audit over overlapping windows name thei
   const id = idIn(daily?.content ?? '', 'Flaky tests block runs');
   const tracked = h.finding(id);
   assert.deepEqual([tracked['state'], tracked['reports'], tracked['recurrences']], ['open', 2, 0]);
-  // Dated evidence is kept per report, with each report's own cadence and exact window.
   assert.deepEqual((tracked['history'] as Array<Record<string, unknown>>).map((entry) => [entry['docId'], entry['cadence'], entry['windowStart'], entry['windowEnd']]),
     [['DOC-1', 'daily', iso(-24), iso(0)], ['DOC-2', 'weekly', iso(1 - 7 * 24), iso(1)]]);
   assert.deepEqual((tracked['evidence'] as Array<Record<string, unknown>>).map((item) => [item['docId'], item['ref'], item['at']]),
@@ -519,8 +503,6 @@ test('BULLPEN-262: only a verified fix with full run coverage resolves; silence 
   const stale = await h.audit(4, WEEKLY_AUDIT_SCOPE, [submit([finding([{ kind: 'event', ref: e1 }], 'Deploys stall on review')])]);
   assert.match(stale?.content ?? '', /resolved earlier; this evidence predates the fix/);
   assert.equal(h.finding(id)['state'], 'resolved', 'a weekly report over the old window is not a regression');
-  // BULLPEN-262: the repeat happened after the verifying event but before the audit that accepted the fix; a weekly
-  // report over the overlapping window still reopens it.
   const regression = eventAt(h.s.db, h.t0 + 2 * HOUR);
   const reopened = await h.audit(5, WEEKLY_AUDIT_SCOPE, [submit([finding([{ kind: 'event', ref: regression }], 'Deploys stall on review')])]);
   assert.match(reopened?.content ?? '', /reopened after a fix[\s\S]*It came back after a verified fix\./);
@@ -556,14 +538,11 @@ test('BULLPEN-262: audit_runs pages past 100 runs, and a report that read fewer 
   assert.doesNotMatch(full?.content ?? '', /Partial coverage/);
 });
 
-// BULLPEN-264: the weekly roll-up reviews the week's outcomes and recommends at most three things, without acting on them.
-
 function runAt(db: DatabaseSync, id: string, startHours: number, minutes: number, t0: number, ticket = 'POUR-2'): void {
   db.prepare("INSERT INTO runs (id, project, ticket, directive, status, claim_token, started_at, ended_at, cost_usd) VALUES (?, 'overpour', ?, 5, 'done', 't', ?, ?, 1.5)")
     .run(id, ticket, new Date(t0 + startHours * HOUR).toISOString(), new Date(t0 + startHours * HOUR + minutes * 60_000).toISOString());
 }
 
-/** The audit event the runner appends once a weekly audit finished: the next weekly review counts changes from it. */
 function weeklyReviewed(db: DatabaseSync, at: number, status = 'ok', cadence = 'weekly'): void {
   db.prepare("INSERT INTO events (ts, actor, kind, project, ticket, directive, payload) VALUES (?, 'audit', 'audit', NULL, NULL, NULL, ?)")
     .run(new Date(at).toISOString(), JSON.stringify({ status, cadence, week: new Date(at).toISOString(), at: new Date(at).toISOString() }));
@@ -578,7 +557,7 @@ function reviewOf(content: string): string {
 test('BULLPEN-264: the weekly review lists changes since the last weekly review, checks earlier fixes, ranks recurring run time and recommends at most three linked findings', async () => {
   const h = lifecycle();
   const { db } = h.s;
-  eventAt(db, h.t0 - 200 * HOUR); // Bullpen's record covers the whole week.
+  eventAt(db, h.t0 - 200 * HOUR);
   runAt(db, 'run-slow-1', -50, 90, h.t0, 'POUR-7');
   runAt(db, 'run-mid-1', -50, 30, h.t0);
   const [b1, d1, e1, k1] = [eventAt(db, h.t0 - 50 * HOUR), eventAt(db, h.t0 - 50 * HOUR), eventAt(db, h.t0 - 50 * HOUR), eventAt(db, h.t0 - 50 * HOUR)];
@@ -645,7 +624,6 @@ test('BULLPEN-264: a first, partial or interrupted week is named as incomplete, 
     assert.match(review, /holding|No verified fixes yet\./, name);
     const failures = listEvents(h.s.db, 0, 100).filter((event) => event.kind === 'error' && event.payload['stage'] === 'audit boardroom metrics');
     assert.equal(failures.length, name === 'metrics read fails' ? 1 : 0, name);
-    // The runner records the finished weekly audit; the same findings again (a duplicate run) are no change.
     weeklyReviewed(h.s.db, h.t0 + HOUR);
     const documents = h.calls.filter((call) => call.method === 'createDocument').length;
     assert.equal(await h.audit(2, WEEKLY_AUDIT_SCOPE, [submit([finding([{ kind: 'event', ref: e1 }], 'Flaky tests')])]), undefined, name);

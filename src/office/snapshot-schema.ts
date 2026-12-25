@@ -1,15 +1,6 @@
-/**
- * The public office snapshot Bullpen pushes to kgeng.dev (BULLPEN-29), schema v1, agreed with the site.
- * Only enums, counts, timestamps and allowlisted project keys and labels: no ticket ids, titles,
- * hostnames or any other free text. The site rejects unknown keys, duplicate ids and keys, and an
- * agents[].project that is not in projects; validateOfficeSnapshot enforces the same rules here, so an
- * invalid body is never sent.
- */
-
 import { isRecord } from '../errors.js';
 
 export const SNAPSHOT_VERSION = 1;
-/** The site answers 413 above this many bytes; the schema's own limits keep every valid body far below it. */
 export const MAX_SNAPSHOT_BYTES = 16 * 1024;
 export const MAX_AGENTS = 12;
 export const MAX_PROJECTS = 20;
@@ -56,7 +47,6 @@ export interface OfficeSnapshot {
 export const AGENT_ID_PATTERN = /^(leon|tess|coord-([1-9]|1[0-9]))$/;
 export const PROJECT_KEY_PATTERN = /^[a-z0-9-]{2,40}$/;
 export const LABEL_PATTERN = /^[A-Za-z0-9 .-]{1,40}$/;
-/** A UTC ISO-8601 timestamp as Date.toISOString writes it (the millisecond part is optional). */
 const ISO_UTC_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
 
 const TOP_KEYS = ['version', 'generated_at', 'agents', 'projects', 'totals'];
@@ -74,7 +64,6 @@ function isIntegerInRange(value: unknown, max: number): boolean {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= max;
 }
 
-/** An object with exactly these keys (all required, no others). Returns it, or undefined after recording the problem. */
 function exactObject(value: unknown, keys: string[], where: string, problems: Problems): Record<string, unknown> | undefined {
   if (!isRecord(value)) {
     problems.push(`${where}: not an object`);
@@ -156,7 +145,6 @@ function checkTotals(value: unknown, problems: Problems): void {
   }
 }
 
-/** Every way `value` breaks the v1 schema (messages carry paths and rule names, never values). Empty means valid. */
 export function validateOfficeSnapshot(value: unknown): string[] {
   const problems: Problems = [];
   const body = exactObject(value, TOP_KEYS, 'snapshot', problems);

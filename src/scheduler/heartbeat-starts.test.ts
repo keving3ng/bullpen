@@ -16,9 +16,6 @@ import { runHeartbeat } from './heartbeat.js';
 import { SELF_START_WINDOW_ENDS } from './self-start-window.js';
 import type { HeartbeatDeps, HeartbeatResult } from './heartbeat.js';
 
-/** BULLPEN-74, end to end in code: the heartbeat, the start gate and the Keg client against a fake Keg and Workbench. */
-
-/** One run at a time by day, as these tests were written; the config default is three. */
 const ONE_RUN_BY_DAY = { daytime: 1, sprint: 5 };
 
 const NOW = new Date('2026-12-07T17:00:00Z');
@@ -40,7 +37,6 @@ interface KegStart {
   state: string;
 }
 
-/** post_times_out: Keg makes the request, but Bullpen never gets the answer. */
 type KegMode = 'up' | 'down' | 'without_api' | 'post_times_out';
 
 interface World {
@@ -56,7 +52,6 @@ interface World {
   prompts: string[];
   add(id: string, projectId: string, overrides?: Partial<WorkbenchTicket>): void;
   edit(id: string, overrides: Partial<WorkbenchTicket>): void;
-  /** Kevin's tap on the pending request of this ticket. */
   tap(id: string, state: 'approved' | 'denied'): void;
   beat(): Promise<HeartbeatResult>;
   asked(): string[];
@@ -66,7 +61,6 @@ function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 }
 
-/** Keg's side of the INFRA-91 contract. */
 function fakeKegFetch(starts: KegStart[], keg: World['keg'], tickets: Map<string, WorkbenchTicket>): typeof fetch {
   return async (input, init) => {
     if (keg.mode === 'down') throw new Error('connect ECONNREFUSED');
@@ -88,7 +82,6 @@ function fakeKegFetch(starts: KegStart[], keg: World['keg'], tickets: Map<string
     if (ticket === undefined || ticket.status !== 'ready' || ticketFingerprint(ticket) !== body.fingerprint) return json(409, { error: 'refused', code: 'start_refused' });
     const same = starts.find((start) => start.task_id === body.task_id && start.fingerprint === body.fingerprint && ['pending', 'approved'].includes(start.state));
     if (same !== undefined) return json(200, same);
-    // Keg's INFRA-123 rule, when the fake Keg has it on: an authenticated trusted creator is approved with no tap and no queue.
     const auto = keg.auto === true && (['human', 'claude-mac'].includes(ticket.createdBy) || (ticket.projectId === 'bench' && ticket.createdBy === 'codex-mac')) &&
       ticket.createdByAuthenticated === true && !ticket.labels.includes('security');
     if (auto) {
@@ -171,7 +164,6 @@ function world(): World {
     tap: (id, state) => {
       const pending = starts.find((start) => start.task_id === id && start.state === 'pending');
       assert.ok(pending, `no pending request for ${id}`);
-      // A denial also ends earlier approvals of the same ticket.
       for (const start of starts) if (state === 'denied' && start.task_id === id && start.state === 'approved') start.state = 'superseded';
       pending.state = state;
     },
@@ -194,18 +186,17 @@ function tickets(w: World): string[] {
   return w.dispatched.map((request) => request.ticket);
 }
 
-test('each protected project is asked about once and starts nothing without an answer; other projects start as before', async () => {
+test('each protected project is asked about once and starts nothing without an answer; other projects start as before (BULLPEN-375)', async () => {
   const w = world();
   w.add('BULLPEN-1', 'bullpen');
   w.add('BENCH-1', 'bench');
   w.add('AGENTCONFIG-1', 'agentconfig');
-  w.add('INFRA-1', 'infra'); // BULLPEN-375: the infra project is protected too
+  w.add('INFRA-1', 'infra');
   w.add('POUR-1', 'pour');
   for (let i = 0; i < 3; i += 1) await w.beat();
   assert.deepEqual(w.dispatched, [{ project: 'overpour', ticket: 'POUR-1', directiveId: 0, priority: 2, autonomous: true }]);
   assert.deepEqual(w.asked(), ['BULLPEN-1', 'BENCH-1', 'AGENTCONFIG-1', 'INFRA-1']);
   assert.equal(w.keg.posts, 4);
-  // Leon hears about the overpour start only: no reminder about the waiting tickets.
   assert.equal(w.prompts.length, 1);
   assert.doesNotMatch(w.prompts.join('\n'), /BULLPEN-1|BENCH-1|AGENTCONFIG-1|INFRA-1/);
 });
@@ -522,7 +513,6 @@ test('BULLPEN-126: with the flag on, a human-held label, an unauthenticated crea
   }
 });
 
-/** BULLPEN-267's text as Kevin granted it in the BULLPEN-326 start window. */
 const GRANTED_267: Partial<WorkbenchTicket> = {
   title: 'Show Leon where work waits between implementation and healthy release',
   description: 'Approved process review #8 (Dec 19). Reuse the BULLPEN-96 scoreboard history in briefings. Separate queued, active, implemented and verified, waiting for release, live and external waits.',
@@ -561,7 +551,6 @@ test('BULLPEN-326: the start window starts only a granted Bullpen ticket from a 
     arrange(w);
     await w.beat();
     assert.deepEqual(tickets(w), started, name);
-    // The window start is flagged so the supervisor logs it (self_start_window); nothing else carries the flag.
     assert.deepEqual(w.dispatched.map((request) => request.selfStartWindow === true), started.map(() => true), name);
     assert.ok(w.dispatched.every((request) => request.autonomous), `${name}: BULLPEN-426: automatic, so a waiting release holds it`);
   }

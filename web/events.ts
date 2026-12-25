@@ -1,7 +1,6 @@
 import { isRecord, numberField, recordField, stringField } from './read.js';
 import type { JsonRecord } from './read.js';
 
-/** One event row as the API and the stream send it (see src/store/events.ts StoredEvent). */
 export interface WebEvent {
   id: number;
   ts: string;
@@ -12,7 +11,6 @@ export interface WebEvent {
   payload: JsonRecord;
 }
 
-/** Checks one event from the API or stream; undefined when it has no numeric id. */
 export function toWebEvent(value: unknown): WebEvent | undefined {
   if (!isRecord(value)) return undefined;
   const id = numberField(value, 'id');
@@ -28,7 +26,6 @@ export function toWebEvent(value: unknown): WebEvent | undefined {
   };
 }
 
-/** The events in a list, dropping anything malformed. */
 export function toWebEvents(value: unknown): WebEvent[] {
   if (!Array.isArray(value)) return [];
   const events: WebEvent[] = [];

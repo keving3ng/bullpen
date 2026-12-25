@@ -60,7 +60,6 @@ interface Harness {
   deps: ShadowDeps;
 }
 
-/** The scripted candidate calls each (name, input) through the tools it was given, then answers. */
 function harness(options: { settings?: ShadowSettings; calls?: Array<[string, unknown]>; fail?: Error; admit?: boolean; messages?: SDKMessage[] } = {}): Harness {
   const db = openDatabase(':memory:');
   const redactor = new Redactor();
@@ -108,7 +107,6 @@ test('BULLPEN-129: the candidate is Haiku with the SDK advisor set to Opus, no r
   await waitForRow(h.db);
   const options = h.seen[0];
   assert.deepEqual([options?.model, options?.effort], ['claude-haiku-5-5', 'high']);
-  // BULLPEN-129: the advisor setting must not drop the fast-mode pin (BULLPEN-145) that every spawn carries.
   assert.deepEqual(options?.settings, { fastMode: false, advisorModel: SHADOW_ADVISOR_MODEL });
   assert.equal(options?.resume, undefined);
   assert.equal(options?.persistSession, false);

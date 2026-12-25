@@ -1,6 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
 
-/** An ended coordinator run as Leon sees it. */
 export interface RecentRun {
   runId: string;
   project: string;
@@ -10,11 +9,6 @@ export interface RecentRun {
   outcome: string | null;
   startedAt: string;
   endedAt: string;
-  /**
-   * From the run's latest blocked/error/usage_pause event, when there is one and no later `done` event
-   * superseded it. Never set on a run whose outcome is done: a self-deploy park's "waiting for approval"
-   * text must not outlive the deploy that then succeeded.
-   */
   reason?: string;
 }
 
@@ -23,7 +17,7 @@ export interface RecentRunsQuery {
   limit: number;
 }
 
-/** `done` is read too, only so that a later done event clears an earlier reason. */
+export const AWAITING_DEPLOY_STATUS = 'awaiting_deploy';
 const REASON_EVENT_KINDS = "'blocked', 'error', 'usage_pause', 'done'";
 const DONE_KIND = 'done';
 const DONE_OUTCOME = 'done';
@@ -57,7 +51,6 @@ function reasonFromEvent(kind: string, payload: Record<string, unknown>): string
   return typeof text === 'string' ? text : undefined;
 }
 
-/** A corrupt payload gives no reason rather than failing the whole list. */
 function reasonFromRow(row: Record<string, unknown>): string | undefined {
   let payload: unknown;
   try {
@@ -69,11 +62,6 @@ function reasonFromRow(row: Record<string, unknown>): string | undefined {
   return reasonFromEvent(String(row['kind']), payload as Record<string, unknown>);
 }
 
-/**
- * The reason of each listed run from its latest blocked/error/usage_pause/done event, in one query (the
- * events_kind_id index narrows it to those kinds) instead of one scan per run. When that latest event is
- * done, the run has no reason.
- */
 function latestReasons(db: DatabaseSync, runIds: string[]): Map<string, string> {
   const reasons = new Map<string, string>();
   if (runIds.length === 0) return reasons;
@@ -104,10 +92,6 @@ function endedRunRows(db: DatabaseSync, query: RecentRunsQuery): Record<string, 
   return db.prepare(`SELECT * FROM runs WHERE ended_at IS NOT NULL AND project = ? ${order}`).all(query.project, query.limit);
 }
 
-/**
- * Ended runs (never running ones), newest first, each with its blocked/error reason when one was logged
- * and not superseded. A run whose outcome is done never carries a reason.
- */
 export function listRecentRuns(db: DatabaseSync, query: RecentRunsQuery): RecentRun[] {
   const rows = endedRunRows(db, query);
   const runs = rows.map(toRecentRun);
@@ -118,7 +102,6 @@ export function listRecentRuns(db: DatabaseSync, query: RecentRunsQuery): Recent
   }
   const reasons = latestReasons(db, runs.map((run) => run.runId));
   return runs.map((run) => {
-    // BULLPEN-152: a reason stored on the run's own row (a requeue's) beats one found in its events.
     const recorded = recordedReasons.get(run.runId);
     const reason = recorded ?? (run.outcome === DONE_OUTCOME ? undefined : reasons.get(run.runId));
     return reason === undefined ? run : { ...run, reason };

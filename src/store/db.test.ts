@@ -28,7 +28,6 @@ test('openDatabase twice on same file is idempotent', () => {
   }
 });
 
-/** Takes the write lock from a second connection, says so, and lets go 300 ms later. */
 const HOLD_WRITE_LOCK = `
 const { parentPort, workerData } = require('node:worker_threads');
 const db = new (require('node:sqlite').DatabaseSync)(workerData);
@@ -96,7 +95,6 @@ function directiveColumns(db: ReturnType<typeof openDatabase>): string[] {
   return db.prepare('PRAGMA table_info(directives)').all().map((row) => String(row['name']));
 }
 
-/** Writes a db with `oldSchema`, opens it twice (migrations are idempotent) and passes the second open to `check`. */
 function withMigratedDb(oldSchema: string, check: (db: DatabaseSync) => void): void {
   const dir = mkdtempSync(join(tmpdir(), 'bullpen-db-'));
   try {

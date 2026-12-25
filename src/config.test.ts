@@ -8,7 +8,6 @@ import { isWorkbenchProject, isProtectedProject, PROTECTED_PROJECTS, PROTECTED_W
 import { decide } from './usage/pacer.js';
 import type { WindowReading } from './usage/readings.js';
 
-// Made-up list in the real file's shape, with the protected projects the gate names (BULLPEN-118: the real list is outside the repo).
 const PROJECTS_JSON = readFileSync(new URL('../test/fixtures/projects.json', import.meta.url), 'utf8');
 
 const FULL_ENV: NodeJS.ProcessEnv = {
@@ -56,8 +55,7 @@ test('FIX1-NOCAP: BULLPEN_PER_REPO_RUNS is no longer read, so a deployment that 
   }
 });
 
-test('the projects fixture has valid deploy kinds and matches the protected-project gate', () => {
-  // Loads test/fixtures/projects.json (the real list is outside the repo, BULLPEN-118), so it also fails if the shape stops parsing.
+test('the projects fixture has valid deploy kinds and matches the protected-project gate (BULLPEN-118, BULLPEN-72, BULLPEN-65, BULLPEN-375)', () => {
   const expected: Record<string, 'keg' | 'push' | 'none'> = {
     'sample-app': 'keg',
     'sample-svc': 'keg',
@@ -77,17 +75,12 @@ test('the projects fixture has valid deploy kinds and matches the protected-proj
     assert.equal(project.kind, docsProjects.includes(project.name) ? 'docs' : 'code', project.name);
     if (project.kind === 'code') assert.ok(project.testCommand.length > 0, `${project.name} has a test command`);
   }
-  // BULLPEN-72: the reading-list trial is limited by configuration.
   assert.deepEqual(projects.filter((project) => project.readingList === true).map((project) => project.name), ['sample-app']);
-  // Workbench never deploys from Bullpen (Kevin deploys it through Keg); kegclaude is docs with no gate.
   const workbench = projects.find((project) => project.name === 'workbench');
-  // BULLPEN-65: only Kevin deploys Workbench (deploy kind none), even when the heartbeat starts the coding work.
   assert.deepEqual(workbench?.deploy, { kind: 'none' });
   assert.deepEqual(projects.filter(isWorkbenchProject).map((project) => project.name), ['workbench']);
-  // The protected projects in the list match the gate's lists (src/dispatch-authority.ts).
   assert.deepEqual(projects.filter(isProtectedProject).map((project) => project.name), [...PROTECTED_PROJECTS]);
   assert.deepEqual(projects.filter(isProtectedProject).map((project) => project.workbenchProject), [...PROTECTED_WORKBENCH_PROJECTS]);
-  // BULLPEN-375: the infra project (jonas-config, Workbench id infra) is protected by its id even under another name.
   assert.ok(PROTECTED_PROJECTS.includes('infra') && PROTECTED_WORKBENCH_PROJECTS.includes('infra'));
   assert.equal(isProtectedProject({ name: 'renamed-infra', workbenchProject: 'infra' }), true);
   const bullpen = projects.find((project) => project.name === 'bullpen');
@@ -134,7 +127,6 @@ test('rejects duplicate project names', () => {
   );
 });
 
-/** Every AppConfig field: a retired or unknown env var must never add one. */
 const CONFIG_KEYS = [
   'actThenTell', 'allowUnisolated', 'apiCreditKeyId', 'baoAddr', 'baoRoleId', 'baoSecretIdFile', 'blogPrivateTerms', 'blogPublishUrl', 'blogSchedule', 'canaryMaxAgeDays', 'capture', 'commandMaxMinutes', 'coordMemoryCapMiB', 'coordUser',
   'credentialProbe', 'dataDir', 'decisionQueue', 'depCache', 'depsUser', 'factoryPhase', 'failoverCaps', 'gitIdentity', 'guardedCoordUser', 'healing', 'heartbeatMinutes', 'kegCliRepo', 'kegUrl', 'leonAdvisor', 'liveCheck', 'liveCheckProjects', 'projects', 'prototypeCoordUser', 'publicProjects', 'publicUrl', 'rotationWrites', 'runLimits', 'runtimeSettings', 'screenshotDiffRoutes', 'screenshotUser', 'screenshots', 'selfTrustedCreators', 'setupTiming', 'shadow', 'sttUrl', 'telegramOwnerId', 'ticketPriority', 'trustedProxies', 'trustedStarts', 'tz', 'usageOverride', 'usageTarget',
@@ -142,7 +134,6 @@ const CONFIG_KEYS = [
 ];
 
 test('unknown and retired env vars are ignored silently, whatever their value', () => {
-  // Retired variables may linger in the deploy env: invalid values beside http URLs must still load.
   const extra = { BULLPEN_RETIRED_IP: 'not-an-ip', SOME_OTHER_IP: '192.0.2.10', UNRELATED: '' };
   const config = loadConfig({ ...FULL_ENV, ...extra }, PROJECTS_JSON);
   assert.deepEqual(Object.keys(config).sort(), CONFIG_KEYS);
@@ -225,7 +216,6 @@ test('BULLPEN-159: the failover caps default to $100 (API credit) and $25 (OpenR
   const set = loadConfig({ ...FULL_ENV, BULLPEN_API_CREDIT_MONTHLY_USD: '0', BULLPEN_OPENROUTER_MONTHLY_USD: '12.5', BULLPEN_API_CREDIT_RESET_DAY: '18' }, PROJECTS_JSON);
   assert.deepEqual(set.failoverCaps, { apiCreditMonthlyUsd: 0, openrouterMonthlyUsd: 12.5, apiCreditResetDay: 18 });
   assert.throws(() => loadConfig({ ...FULL_ENV, BULLPEN_OPENROUTER_MONTHLY_USD: '-1' }, PROJECTS_JSON), /BULLPEN_OPENROUTER_MONTHLY_USD/);
-  // BULLPEN-171: the reset day is a day every month has.
   for (const bad of ['0', '29', '31', '1.5', 'x']) assert.throws(() => loadConfig({ ...FULL_ENV, BULLPEN_API_CREDIT_RESET_DAY: bad }, PROJECTS_JSON), /BULLPEN_API_CREDIT_RESET_DAY/, bad);
 });
 
@@ -499,8 +489,6 @@ test('BULLPEN-375: an invalid author refuses to start', () => {
   }
 });
 
-// ---- BULLPEN-62: the dedicated guarded coordinator user ------------------------------------------------------
-
 const COORD_ENV = { ...FULL_ENV, BULLPEN_COORD_UID: '1001', BULLPEN_COORD_GID: '1001' };
 
 test('BULLPEN_GUARDED_COORD_UID/GID parse to the guarded uid/gid; unset (or empty) leaves it undefined', () => {
@@ -638,7 +626,6 @@ test('BULLPEN-129: BULLPEN_SHADOW names the shadowed functions, defaults to none
   assert.deepEqual(loadConfig({ ...FULL_ENV }, PROJECTS_JSON).shadow, { functions: [], dailyTokenCap: 300_000 });
   assert.deepEqual(loadConfig({ ...FULL_ENV, BULLPEN_SHADOW: 'leon_chat', BULLPEN_SHADOW_DAILY_TOKENS: '5000' }, PROJECTS_JSON).shadow, { functions: ['leon_chat'], dailyTokenCap: 5000 });
   assert.throws(() => loadConfig({ ...FULL_ENV, BULLPEN_SHADOW: 'leon_chat,triage' }, PROJECTS_JSON), /BULLPEN_SHADOW/);
-  // BULLPEN-129: the live advisor trial and Leon's shadow together would compare Haiku with itself.
   assert.throws(() => loadConfig({ ...FULL_ENV, BULLPEN_SHADOW: 'leon_chat', BULLPEN_LEON_ADVISOR: 'on' }, PROJECTS_JSON), /BULLPEN_LEON_ADVISOR/);
 });
 
@@ -646,7 +633,6 @@ const ON_ONLY_FLAGS: Array<[string, string]> = [
   ['BULLPEN_TRUSTED_STARTS', 'trustedStarts'], ['BULLPEN_USAGE_TARGET', 'usageTarget'], ['BULLPEN_LEON_ADVISOR', 'leonAdvisor'],
 ];
 
-/** BULLPEN-163: new behaviour ships on; only exactly "off" turns these off. */
 const DEFAULT_ON_FLAGS: Array<[string, string]> = [
   ['BULLPEN_ACT_THEN_TELL', 'actThenTell'], ['BULLPEN_LIVE_CHECK_PROJECTS', 'liveCheckProjects'], ['BULLPEN_SCREENSHOT_DIFF_ROUTES', 'screenshotDiffRoutes'],
   ['BULLPEN_USAGE_OVERRIDE', 'usageOverride'], ['BULLPEN_RUNTIME_SETTINGS', 'runtimeSettings'], ['BULLPEN_CAPTURE', 'capture'], ['BULLPEN_DECISION_QUEUE', 'decisionQueue'],
@@ -672,4 +658,3 @@ test('BULLPEN-147: live_check_proofs takes release, health, screenshots and refu
   assert.equal(loadConfig({ ...COORD_ENV }, PROJECTS_JSON).projects[0]?.liveCheckProofs, undefined);
   assert.throws(() => loadConfig({ ...COORD_ENV }, withProofs(['ui:smoke'])), /live_check_proofs/);
 });
-

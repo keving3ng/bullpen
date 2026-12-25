@@ -8,7 +8,6 @@ import { activeHold, listActiveHolds } from './store/holds.js';
 import { Redactor } from './store/redact.js';
 
 const TZ = 'America/Toronto';
-/** 2026-12-03 14:00 in Toronto (EST, UTC-5). */
 const AFTERNOON = new Date('2026-12-03T19:00:00Z');
 
 function setup(): { db: ReturnType<typeof openDatabase>; redactor: Redactor } {
@@ -38,7 +37,6 @@ test('a hold refuses with "held by <setter>: <reason>" until released, and logs 
   ]);
   assert.equal(holdReasonSinceLastDispatch(db, 'VIVI-73'), 'wait for the kickoff');
   assert.equal(holdReasonSinceLastDispatch(db, 'VIVI-74'), undefined);
-  // A later dispatch makes the old hold old news.
   appendEvent(db, redactor, { actor: 'supervisor', kind: 'dispatch', ticket: 'VIVI-73', payload: {} });
   assert.equal(holdReasonSinceLastDispatch(db, 'VIVI-73'), undefined);
 });
@@ -52,7 +50,6 @@ test('a hold expires exactly at its until and is then ignored', () => {
   assert.equal(activeHold(db, 'VIVI-73', until), undefined);
   assert.equal(refuseHeldTicket(db, 'VIVI-73', until), undefined);
   assert.deepEqual(listActiveHolds(db, until), []);
-  // Releasing an expired hold changes nothing visible and logs nothing.
   assert.equal(liftHold(db, redactor, 'VIVI-73', 'kevin', until), undefined);
   assert.equal(listEvents(db, 0, 10).filter((event) => event.kind === 'hold_released').length, 0);
 });

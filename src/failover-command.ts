@@ -5,12 +5,6 @@ import { clockTime, failoverStatusLine } from './usage/failover.js';
 import type { FailoverCaps } from './usage/failover.js';
 import { writeProviderSwitch } from './usage/failover-switches.js';
 
-/**
- * BULLPEN-159: Kevin's `/apicredit on|off`, `/openrouter on|off` and `/openrouter on <N>h` (N from 1 to 72): the
- * switches of the usage failover tiers. Exact text only; the owner-command router sends any other `/apicredit...` or
- * `/openrouter...` the syntax reply, so it never reaches Leon. Leon has no tool that changes either switch.
- */
-
 const APICREDIT_PATTERN = /^\/apicredit (on|off)$/;
 const OPENROUTER_PATTERN = /^\/openrouter (on|off)$/;
 const OPENROUTER_TIMED_PATTERN = /^\/openrouter on (\d{1,2})h$/;
@@ -52,7 +46,6 @@ function openrouterReply(change: Change, untilMs: number | undefined, tz: string
   return `${when}: a ticket you name yourself may run on it when the subscription and the API credit both have no room.`;
 }
 
-/** The reply to an exact failover command, or undefined when `text` is not one. */
 export function handleFailoverCommand(db: DatabaseSync, redactor: Redactor, text: string, deps: FailoverCommandDeps): string | undefined {
   const change = parseChange(text);
   if (change === undefined) return undefined;

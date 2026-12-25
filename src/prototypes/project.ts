@@ -1,8 +1,3 @@
-/**
- * The Bullpen project a prototype gets. Every field but the name is fixed here, so nothing in a catalog entry can
- * point a coordinator at a repo outside keg-protos, give it a deploy or health setting of its own, or take the
- * name or Workbench project of one of Kevin's projects.
- */
 import { createHash } from 'node:crypto';
 import type { PrototypeRecord } from '../clients/keg-prototypes.js';
 import type { ProjectConfig } from '../config.js';
@@ -13,10 +8,8 @@ const PROTOTYPE_PREFIX = 'proto-';
 const REPO_ORG = 'keg-protos';
 const WORKBENCH_NAME_CHARS = 11;
 const WORKBENCH_HASH_CHARS = 4;
-// BULLPEN-214: Kevin confirmed prototype deploys go through the Manta script (answer 2026-12-18).
 const KEG_DEPLOY_COMMAND = ['../jonas-config/scripts/manta', 'deploy'];
 
-/** "p" + the name without hyphens (cut) + a hash: a valid Workbench id that cannot be one of Kevin's projects'. */
 export function workbenchProjectFor(name: string): string {
   const hash = createHash('sha256').update(name).digest('hex').slice(0, WORKBENCH_HASH_CHARS);
   return `p${name.replaceAll('-', '').slice(0, WORKBENCH_NAME_CHARS)}${hash}`;

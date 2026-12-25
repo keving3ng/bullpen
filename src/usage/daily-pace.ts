@@ -2,13 +2,10 @@ import type { DatabaseSync } from "node:sqlite";
 import { latestReadings, nowSeconds } from "./readings.js";
 import type { DayStart, WindowReading } from "./readings.js";
 
-/** BULLPEN-432: a reading this far below the day's level is a candidate refill (a free reset mid-day). */
 export const REFILL_DROP = 0.1;
-/** A second reading this close to the candidate confirms it. */
 export const CONFIRM_TOLERANCE = 0.02;
 
 const ROW_ID = 1;
-/** Sources round the reset time differently (the probe floors it), so resets this close count as the same cycle. */
 const RESET_TOLERANCE_S = 60;
 
 function sameReset(a: number | undefined, b: number | undefined): boolean {
@@ -20,7 +17,6 @@ interface Pending {
 	observedAt: number;
 }
 
-/** The stored state for the weekly window: the day's level, when that day's pace began, and a pending candidate. */
 export interface DailyState {
 	day: string | undefined;
 	resetsAt: number | undefined;
@@ -37,7 +33,6 @@ export const NO_DAILY_STATE: DailyState = {
 	pending: undefined,
 };
 
-/** The calendar day of an instant in a time zone, as YYYY-MM-DD. */
 export function localDay(at: Date, tz: string): string {
 	return new Intl.DateTimeFormat("en-CA", {
 		timeZone: tz,
@@ -56,12 +51,6 @@ function startOfDay(
 	return { day, resetsAt, level, startedAt: at, pending: undefined };
 }
 
-/**
- * Pure transition for one weekly reading. Only `allowed` readings with a reset time count: a warning can carry a
- * threshold rather than the true percentage. The first reading of a day sets the day's level. Within the day, a
- * reading well below the level is a candidate refill; the next reading that agrees with it sets the level again.
- * A wrong high reading is ignored. A wrong low reading that is not repeated disappears at the next reading.
- */
 export function nextDailyState(
 	state: DailyState,
 	reading: WindowReading,
@@ -128,7 +117,6 @@ function saveState(db: DatabaseSync, state: DailyState): void {
 	);
 }
 
-/** Call before the readings are stored. Only the weekly reading is used. */
 export function updateDailyPace(
 	db: DatabaseSync,
 	readings: WindowReading[],
@@ -140,7 +128,6 @@ export function updateDailyPace(
 	saveState(db, nextDailyState(loadState(db), weekly, day));
 }
 
-/** Attaches the day's start to the weekly reading, so the pace line can use it. */
 export function withDailyPace(
 	db: DatabaseSync,
 	readings: WindowReading[],
@@ -171,11 +158,6 @@ export function withDailyPace(
 	});
 }
 
-/**
- * The first read of a new day stores its start from that day's first allowed weekly reading, so the day's cap is
- * fixed for the day. Until such a reading exists the day is stored nowhere and has no day start: the reserve line
- * still applies, and the next read tries again. Yesterday's level never stands in for it.
- */
 function startNewDay(db: DatabaseSync, stored: DailyState, now: Date, tz: string): DailyState | undefined {
 	const today = localDay(now, tz);
 	const todays = latestReadings(db, now).find(

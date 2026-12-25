@@ -68,7 +68,6 @@ h4 { font-size: 13px; margin: 12px 0 6px; color: var(--muted); }
   min-height: 200px;
 }
 .office-placeholder { color: var(--muted); font-size: 16px; }
-/* The 3D office (BULLPEN-15): the canvas fills the area; the text summary is its no-WebGL fallback. */
 .office--live { display: block; overflow: hidden; }
 .office-canvas { display: block; width: 100%; height: 100%; }
 .office-canvas--pointer { cursor: pointer; }
@@ -151,10 +150,8 @@ h4 { font-size: 13px; margin: 12px 0 6px; color: var(--muted); }
   .chat-msg { max-width: 95%; }
 }
 
-/* BULLPEN-158: what sits under the overview stays invisible (but laid out) until the first data is in, so it never jumps. */
 body.page-loading .after-overview { visibility: hidden; }
 
-/* BULLPEN-125: agent-facing panels are hidden until the details switch is on. */
 body:not(.details-on) .agent-only { display: none !important; }
 .topbar-right { display: flex; align-items: center; gap: 12px; }
 .overview-area { margin: var(--gap); background: var(--panel); border: 1px solid var(--panel-edge); border-radius: var(--radius); padding: 4px 12px 12px; }

@@ -14,9 +14,7 @@ import type { UsageWindow, WindowReading } from './readings.js';
 import { weeklyPaceLine } from './weekly-pace.js';
 
 const TZ = 'America/Toronto';
-/** The run ceilings from config.ts's defaults: an overall ceiling of three outside a sprint. */
 const CONFIG_DEFAULT_LIMITS = { daytime: 3, sprint: 3 };
-/** Toronto in December is UTC-5. */
 const DAYTIME = new Date('2026-12-01T17:00:00Z');
 const MORNING = new Date('2026-12-01T13:00:00Z');
 const OVERNIGHT = new Date('2026-12-02T05:00:00Z');
@@ -68,7 +66,6 @@ test('daytime ceiling', () => {
     retryAt: undefined,
   });
   assert.deepEqual(decide(input(OVERNIGHT, { readings: [reading('five_hour', 0.45, OVERNIGHT)] })), { allow: true, band: 'overnight' });
-  // Exactly at the ceiling is allowed (utilization + cost ≤ ceiling).
   assert.equal(
     decide(
       input(DAYTIME, {
@@ -78,7 +75,6 @@ test('daytime ceiling', () => {
     ).allow,
     true,
   );
-  // Morning ceiling is 0.70.
   assert.equal(decide(input(MORNING, { readings: [reading('five_hour', 0.625, MORNING)] })).allow, false);
   assert.equal(decide(input(MORNING, { readings: [reading('five_hour', 0.5, MORNING)] })).allow, true);
 });
@@ -127,7 +123,6 @@ test('seven_day_opus 0.98 blocks overnight', () => {
     reason: 'weekly_reserve',
     retryAt: resetsAt,
   });
-  // Without a reset time the fixed 0.80 ceiling applies; seven_day_sonnet never blocks unless warned.
   const high = [reading('five_hour', 0.1, DAYTIME), reading('seven_day', 0.85, DAYTIME)];
   assert.equal(decide(input(DAYTIME, { readings: high })).allow, false);
   const sonnet = [reading('five_hour', 0.1, DAYTIME), reading('seven_day_sonnet', 0.99, DAYTIME)];
@@ -188,7 +183,6 @@ test('stale readings: daytime with active run → stale_usage; BULLPEN-257: a we
   const weekly = (at: Date, used = 0.5, age = 0) => [
     reading('seven_day', used, new Date(at.getTime() - age), { resetsAt: nowSeconds(at) + 3 * 24 * HOUR_S }),
   ];
-  // A fresh weekly reading is not stale: with a run active the concurrency limit refuses daytime and morning instead.
   for (const at of [DAYTIME, MORNING]) {
     const decision = decide(input(at, { readings: weekly(at), activeRuns: 3 }));
     assert.equal(decision.allow === false && decision.reason, 'concurrency', at.toISOString());
@@ -266,7 +260,6 @@ test('p0 bypasses reserve not pause', () => {
     }),
   ];
   assert.deepEqual(decide(input(DAYTIME, { readings: full, activeRuns: 1, priority: 0 })), { allow: true, band: 'daytime' });
-  // The stale-usage rule is not on P0's bypass list.
   const stale = [reading('five_hour', 0.1, new Date(DAYTIME.getTime() - 16 * MINUTE_MS))];
   assert.deepEqual(decide(input(DAYTIME, { readings: stale, activeRuns: 1, priority: 0 })), {
     allow: false,
@@ -312,7 +305,6 @@ test('pause persists across reopen', async () => {
     const during = new Date(OVERNIGHT.getTime() + MINUTE_MS);
     assert.deepEqual(await pacerAt(db, during).admit({ priority: 2, activeRuns: 0 }), paused);
     assert.deepEqual(await pacerAt(db, during).admit({ priority: 0, activeRuns: 0 }), paused);
-    // After resetsAt the window itself reads as reset, but the stored pause runs to resetsAt + 120 s.
     assert.deepEqual(await pacerAt(db, new Date((resetsAt + 119) * 1000)).admit({ priority: 2, activeRuns: 0 }), paused);
     assert.equal(listEvents(db, 0, 100).filter((e) => e.kind === 'usage_resume').length, 0);
 
@@ -334,7 +326,6 @@ test('missing resetsAt → 30 min pause', async () => {
   pacer.onLimitHit(undefined);
   const retryAt = nowSeconds(OVERNIGHT) + 30 * 60;
   assert.deepEqual(await pacer.admit({ priority: 0, activeRuns: 0 }), { allow: false, band: 'overnight', reason: 'usage_paused', retryAt });
-  // A rejected reading without resetsAt pauses for 30 min too; an earlier pause never shortens a later one.
   const later = new Date(OVERNIGHT.getTime() + 10 * MINUTE_MS);
   pacerAt(db, later).observe([reading('five_hour', 1, later, { status: 'rejected' })]);
   assert.equal(pacerAt(db, later).status().pausedUntil, nowSeconds(later) + 30 * 60);
@@ -390,7 +381,7 @@ test('BULLPEN-81 sprint (Dec 8–11): five-hour windows run to the hard ceiling 
 });
 
 test('BULLPEN-81 sprint: the five-hour ceiling is 98% at any hour, and a five-hour warning blocks only outside it', () => {
-  const sprintMorning = new Date('2026-12-09T12:30:00Z'); // 07:30 Toronto, morning band
+  const sprintMorning = new Date('2026-12-09T12:30:00Z');
   const normalMorning = new Date('2026-12-21T12:30:00Z');
   const warned = (at: Date): WindowReading[] => [reading('five_hour', 0.5, at, { status: 'allowed_warning', resetsAt: nowSeconds(at) + HOUR_S })];
   const cases: [string, PacerInput, string | true][] = [
@@ -506,7 +497,6 @@ test('BULLPEN-157: a burst of starts on a stale reading makes one refresh, then 
     probes += 1;
     return [reading('five_hour', utilization, clock, { source: 'probe' })];
   }, CONFIG_DEFAULT_LIMITS);
-  // P0 beside a running coordinator: without the refresh this is stale_usage. Three at once wait on one refresh.
   const burst = await Promise.all([0, 0, 0].map(async () => pacer.admit({ priority: 0, activeRuns: 1 })));
   assert.deepEqual(burst, [0, 0, 0].map(() => ({ allow: true, band: 'daytime' })));
   assert.equal(probes, 1);
@@ -515,7 +505,6 @@ test('BULLPEN-157: a burst of starts on a stale reading makes one refresh, then 
   assert.deepEqual(await pacer.admit({ priority: 2, activeRuns: 0 }), { allow: false, band: 'daytime', reason: 'daytime_reserve', retryAt: undefined });
   assert.equal(probes, 2);
   clock = new Date(DAYTIME.getTime() + 22 * MINUTE_MS);
-  // The 20-min probe's reading is fresh: no probe needed, and none would be allowed yet.
   await pacer.admit({ priority: 2, activeRuns: 0 });
   assert.equal(probes, 2);
 });
@@ -536,7 +525,6 @@ test('BULLPEN-157: a failed refresh refuses as stale_usage, says so, retries in 
     assert.equal(probes, probesAfter, `minute ${minute}`);
   }
   assert.equal(listEvents(db, 0, 100).find((e) => e.kind === 'error')?.payload['stage'], 'usage_probe');
-  // A probe that turned itself off until restart promises no refresh.
   const off = new Pacer({ db: openDatabase(':memory:'), redactor: new Redactor(), tz: TZ, now: () => DAYTIME, probe: Object.assign(async () => undefined, { available: () => false }) });
   assert.deepEqual(await off.admit({ priority: 2, activeRuns: 1 }), { allow: false, band: 'daytime', reason: 'stale_usage', retryAt: undefined, usageRefresh: 'unavailable' });
 });
@@ -550,23 +538,19 @@ test('BULLPEN-259: outage, recovery and reset: status says normal, degraded or e
   const minutesAgo = (minutes: number) => new Date(clock.getTime() - minutes * MINUTE_MS).toISOString();
   const insert = db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at, ended_at) VALUES (?, 'p', 't', 0, 'done', ?, ?)");
   const run = { run: (id: string, startedAt: string) => insert.run(id, startedAt, new Date(Date.parse(startedAt) + MINUTE_MS).toISOString()) };
-  // Outage: no reading at all. Four runs in the last 5 h (one older is not counted) + this one = 50%, the daytime ceiling.
   for (const [id, minutes] of [['a', 30], ['b', 60], ['c', 90], ['d', 120], ['old', 400]] as const) run.run(id, minutesAgo(minutes));
   assert.deepEqual(await pacer.admit({ priority: 2, activeRuns: 0 }), { allow: true, band: 'daytime' });
   assert.equal(pacer.status().telemetry.state, 'degraded');
   assert.match(pacer.status().telemetry.detail, /Probe: usage response has no rate_limits/);
   run.run('e', minutesAgo(10));
   assert.deepEqual(await pacer.admit({ priority: 2, activeRuns: 0 }), { allow: false, band: 'daytime', reason: 'daytime_reserve', retryAt: undefined });
-  // Exhausted on the estimate: nine recorded runs at 10% each, and the next would pass the hard ceiling (P0 refused too).
   for (const id of ['f', 'g', 'h', 'i']) run.run(id, minutesAgo(5));
   assert.equal(pacer.status().telemetry.state, 'exhausted');
   assert.equal((await pacer.admit({ priority: 0, activeRuns: 0 })).allow, false);
-  // Recovery: the probe reads 20%; the earlier runs are in that reading, so they no longer count.
   fresh = 0.2;
   clock = new Date(DAYTIME.getTime() + 6 * MINUTE_MS);
   assert.deepEqual(await pacer.admit({ priority: 2, activeRuns: 0 }), { allow: true, band: 'daytime' });
   assert.deepEqual(pacer.status().telemetry, { state: 'normal', detail: 'Usage readings are fresh.', lastReadingAt: clock.toISOString() });
-  // A rejected window is exhausted until it resets; after the reset dispatch resumes.
   pacer.observe([reading('five_hour', 1, clock, { status: 'rejected', resetsAt: nowSeconds(clock) + 600 })]);
   assert.equal(pacer.status().telemetry.state, 'exhausted');
   assert.equal((await pacer.admit({ priority: 0, activeRuns: 0 })).allow, false);
@@ -588,7 +572,6 @@ test('predicted run cost is the median of the last 10 non-null deltas, default 0
 });
 
 test('BULLPEN-313: runs that recorded no (or almost no) usage gain cannot make a run look free to the pacer', async () => {
-  // [five-hour use, delta of each of the last ten runs]: the default 0.10 cost refuses both.
   for (const [fiveHour, delta] of [[0.5, 0], [0.45, 0.001]] as const) {
     const db = openDatabase(':memory:');
     for (let i = 0; i < 10; i += 1) db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at, usage_delta) VALUES (?, 'p', 't', 0, 'done', '2026-11-02T00:00:00Z', ?)").run(`z${i}`, delta);
@@ -623,7 +606,6 @@ test('status reports band, windows, pause and the last decision', async () => {
   assert.deepEqual(status.lastDecision, { allow: false, band: 'daytime', reason: 'daytime_reserve', retryAt: undefined });
 });
 
-/** Weekly use with this many hours left before the reset, five-hour nearly empty. */
 function week(utilization: number, hoursLeft: number, extra: Partial<WindowReading> = {}, fiveHour = 0.02): WindowReading[] {
   const resetsAt = nowSeconds(DAYTIME) + hoursLeft * HOUR_S;
   return [reading('five_hour', fiveHour, DAYTIME), reading('seven_day', utilization, DAYTIME, { resetsAt, ...extra })];
@@ -650,7 +632,6 @@ test('a fast burn early in the week throttles, P1 outlasts P2, P0 passes', () =>
 test('a pace refusal says when the pace line catches up', () => {
   const decision = decide(input(DAYTIME, { readings: week(0.5, 120), predictedCost: 0 }));
   assert.equal(decision.allow === false && decision.reason, 'weekly_reserve');
-  // 0.98 - 0.50 = 48 points of room, at 10 points a day: 4.8 days before the reset.
   assert.equal(decision.allow === false && decision.retryAt, nowSeconds(DAYTIME) + 4.8 * HOUR_S);
 });
 

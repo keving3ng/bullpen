@@ -11,7 +11,7 @@ const GUT = project('proto-gut', 'gut');
 const OTHER = project('proto-other', 'other');
 const REAL = project('overpour');
 
-test('automatic prototype runs stop at 6, then at 4 per round after Kevin\'s change, which always starts', () => {
+test('automatic prototype runs stop at 6, then at 4 per round after Kevin\'s change, which always starts (BULLPEN-84)', () => {
   const db = openDatabase(':memory:');
   let next = 0;
   const run = (ticket: string, at: string, outcome = 'done', startedBy: string | null = 'auto') =>
@@ -21,9 +21,9 @@ test('automatic prototype runs stop at 6, then at 4 per round after Kevin\'s cha
 
   for (let i = 0; i < 5; i++) run('GUT-1', '2026-12-08T01:00:00.000Z');
   run('GUT-1', '2026-12-08T01:00:00.000Z', 'claim_failed');
-  run('GUT-1', '2026-12-08T01:00:00.000Z', 'done', 'tap'); // BULLPEN-84: a run Kevin started himself spends no budget
+  run('GUT-1', '2026-12-08T01:00:00.000Z', 'done', 'tap');
   assert.equal(refusal('GUT-2'), undefined);
-  run('GUT-2', '2026-12-08T01:00:00.000Z', 'done', null); // rows from before started_by count as automatic
+  run('GUT-2', '2026-12-08T01:00:00.000Z', 'done', null);
   assert.equal(refusal('GUT-3'), PROTOTYPE_BUDGET_REASON);
 
   recordPrototypeChange(db, 'GUT-4', 'gut', new Date('2026-12-08T02:00:00.000Z'));

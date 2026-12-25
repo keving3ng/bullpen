@@ -1,6 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
 
-/** BULLPEN-318: one ordering edge Bullpen inferred (table inferred_edges); upper-case ticket ids. */
 export interface InferredEdgeRow {
   ticket: string;
   waitsOn: string;
@@ -12,7 +11,6 @@ export function inferredEdgesOf(db: DatabaseSync, project: string): InferredEdge
     .map((row) => ({ ticket: String(row['ticket']), waitsOn: String(row['waits_on']), reason: String(row['reason']) }));
 }
 
-/** The tickets `ticket` waits on only because Bullpen inferred an ordering (upper-case ids). */
 export function inferredWaitsOf(db: DatabaseSync, ticket: string): Set<string> {
   const rows = db.prepare('SELECT waits_on FROM inferred_edges WHERE ticket = ?').all(ticket.toUpperCase());
   return new Set(rows.map((row) => String(row['waits_on'])));

@@ -14,7 +14,6 @@ function blockedEvent(db: ReturnType<typeof openDatabase>, ticket: string, reaso
   appendEvent(db, new Redactor(), { actor: 'bullpen', kind: 'blocked', project: PROJECT, ticket, payload: { reason, ...extra } });
 }
 
-/** A Workbench that, like the real one, keeps a repeated idempotency key to one ticket. */
 function fakeWorkbench(): { filed: Map<string, CreateTicketInput>; createTicket: (input: CreateTicketInput) => Promise<unknown> } {
   const filed = new Map<string, CreateTicketInput>();
   return { filed, createTicket: async (input) => { if (!filed.has(input.idempotencyKey)) filed.set(input.idempotencyKey, input); return input; } };

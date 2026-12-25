@@ -1,9 +1,3 @@
-/**
- * The running 3D office: a three.js renderer on a canvas in #office, one figure per agent, animated with
- * requestAnimationFrame. The loop stops while the tab is hidden; with prefers-reduced-motion it does not run at
- * all and the office is redrawn in still poses when something changes. Clicking a coordinator or subagent opens
- * the coordinator detail for its ticket. Nothing here fetches: it draws the state it is given.
- */
 import { Raycaster, Vector2, WebGLRenderer } from 'three';
 import { replaceContent } from '../escape.js';
 import type { CoordinatorRun } from '../panels/coordinators.js';
@@ -24,19 +18,15 @@ import { describeAgent } from './summary.js';
 export type SelectRun = (run: CoordinatorRun) => void;
 
 const MAX_PIXEL_RATIO = 2;
-/** A frame after a long gap (a background tab, a debugger) moves figures at most this far in time. */
 const MAX_FRAME_SECONDS = 0.1;
 const MS_PER_SECOND = 1_000;
-/** With reduced motion, the still office is redrawn this often so faded motions fade. */
 const STILL_REFRESH_MS = 15_000;
 const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
 const CANVAS_CLASS = 'office-canvas';
 const POINTER_CLASS = 'office-canvas--pointer';
 export const LIVE_CLASS = 'office--live';
 const SEED_STEP = 1.7;
-/** Leon stands across the pod desk from its coordinator while handing a ticket over. */
 const HAND_OVER_OFFSET = 1.2;
-/** People at the phone and the coffee machine stand beside them, in a row. */
 const PHONE_STAND: FloorPoint = { x: PHONE_SPOT.x - 0.7, z: PHONE_SPOT.z + 0.2 };
 const COFFEE_ROW = 6;
 const COFFEE_SPACING = 0.8;
@@ -50,7 +40,6 @@ function webgl2Available(): boolean {
   }
 }
 
-/** Builds the renderer, or undefined when this browser cannot (no WebGL 2, or context creation failed). */
 export function createRenderer(): WebGLRenderer | undefined {
   if (!webgl2Available()) return undefined;
   try {
@@ -97,7 +86,6 @@ export class LiveOffice {
     this.updateLoop();
   }
 
-  /** Takes a new office state: pods, whiteboard, dimming and who is in the room. */
   sync(state: OfficeState): void {
     this.state = state;
     this.scene.setProjects(state.projects);
@@ -134,7 +122,6 @@ export class LiveOffice {
     return this.reducedMotion.matches;
   }
 
-  /** Runs the animation loop only while the tab is visible and motion is welcome; otherwise draws still. */
   private updateLoop(): void {
     const hidden = document.visibilityState === 'hidden';
     if (hidden || this.isStill()) this.stopLoop();
@@ -195,7 +182,6 @@ export class LiveOffice {
     return offsetBy(this.scene.podCentreOf(agent.project), offset.x, offset.z);
   }
 
-  /** The pod's first coordinator stands at the desk; any others running at once stand beside it. */
   private coordinatorHome(agent: OfficeAgent): FloorPoint {
     const place = coordinatorsOf(this.state, agent.project).indexOf(agent);
     if (place <= 0) return this.scene.podStand(agent.project);
@@ -219,7 +205,6 @@ export class LiveOffice {
     if (this.isStill()) this.drawStill();
   }
 
-  /** The agent under the pointer, if any. */
   private agentAt(event: MouseEvent): OfficeAgent | undefined {
     const rect = this.renderer.domElement.getBoundingClientRect();
     if (rect.width === 0 || rect.height === 0) return undefined;
@@ -234,7 +219,6 @@ export class LiveOffice {
     return undefined;
   }
 
-  /** The run a click on `agent` opens: its own (a subagent's is its coordinator's), when it has a ticket. */
   private runFor(agent: OfficeAgent): CoordinatorRun | undefined {
     if (agent.role !== 'coordinator' && agent.role !== 'subagent') return undefined;
     const coordinator = findAgent(this.state, coordinatorId(agent.project, agent.ticket)) ?? agent;
@@ -248,7 +232,6 @@ export class LiveOffice {
     if (run !== undefined) this.onSelect(run);
   }
 
-  /** The tooltip (the canvas title, as text) names the figure under the pointer; a clickable one gets a hand. */
   private hover(event: MouseEvent): void {
     const agent = this.agentAt(event);
     const canvas = this.renderer.domElement;
