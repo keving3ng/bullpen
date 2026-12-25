@@ -573,7 +573,7 @@ test('BULLPEN-156: a heartbeat passes over tickets Workbench would refuse to cla
 test('BULLPEN-498: the heartbeat counts as waiting only tickets held back by Bullpen itself', async () => {
   const h = harness();
   const spy = withDispatcher(h);
-  spy.refuse = { ok: false, reason: 'no_worktree' };
+  spy.refuse = { ok: false, reason: 'concurrency' };
   h.world.ready = { pour: [{ ...ticket('P-1', 'pour', 0), blockedBy: ['P-0'] }, ticket('P-3', 'pour')] };
   await runHeartbeat(h.deps);
   assert.deepEqual(heartbeatEvents(h.db)[0]?.['waiting'], { not_started: 1 });
