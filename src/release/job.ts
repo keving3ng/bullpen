@@ -103,6 +103,8 @@ function deferralKind(kegBusy: boolean, said: string): DeferralKind {
 export const RELEASE_WAIT_LIMIT_MS = MAX_RUN_MS + 60 * 60 * 1000;
 
 export const SWAP_HOLD_CAP_MS = 60 * 60 * 1000;
+export const INTERRUPT_RUNS_AFTER_MS = 30 * 60 * 1000;
+export const STUCK_NOTICE_AFTER_MS = 2 * 60 * 60 * 1000;
 
 export const MAX_DEFERRED_TRIES = 3;
 export const MAX_CLOSE_ATTEMPTS = 5;
@@ -115,7 +117,6 @@ const GATE_WORDS: Record<string, string> = {
   retry_window: 'a release retry is scheduled',
   autonomy: 'Bullpen is paused',
   keg_in_flight: 'Keg is still busy with an earlier self-deploy',
-  keg_rate_limited: "Keg's limit on self-deploys is reached for now",
 };
 const HAND_BACK_ATTEMPTS = 2;
 const AUTONOMY_PAUSED = 'autonomy was paused before Keg accepted the release';
@@ -130,7 +131,7 @@ const RELEASE_AGENT = 'bullpen-release';
 const MAX_FINDINGS_CHARS = 4000;
 const FINDING_LINE = /^reviewer [a-z]+(?: \[[A-Z0-9_-]+\])?: /m;
 const FINDING_LINES = /^reviewer (critical|important|minor)(?: \[([A-Z0-9_-]+)\])?: (.+)$/gm;
-const BLOCKING_SEVERITIES: readonly string[] = ['critical', 'important'];
+const BLOCKING_SEVERITIES: readonly string[] = ['critical'];
 const MAX_STORED_FINDINGS = 10;
 const MAX_NOTICE_FINDINGS = 3;
 const FINDING_LINE_CHARS = 200;
@@ -143,6 +144,7 @@ const MAX_FINDING_TICKETS = 10;
 const FINDING_TITLE_CHARS = 90;
 const FINDING_LABEL = 'release-finding';
 const FINDING_PRIORITY = 3;
+const IMPORTANT_FINDING_PRIORITY = 2;
 
 export interface ReleaseKeg {
   liveCommit(): Promise<string | undefined>;
@@ -307,6 +309,7 @@ function runRef(run: RunSummary): { runId: string; project: string; ticket: stri
 export class ReleaseJob {
   private busy: Promise<void> | undefined;
   private waiting: ReleaseWait | undefined;
+  private behindSinceMs: number | undefined;
   private lastAuthDenied = false;
   private lastDenial: UsageDenial | undefined;
   private lookUsage: UsageWait | undefined;
@@ -389,6 +392,7 @@ export class ReleaseJob {
       const open = openRelease(this.deps.db);
       if (open === undefined) await this.maybeStart();
       else await this.follow(open);
+      await this.reportStuck();
     } catch (error) {
       this.event('error', { stage: 'release', message: errorMessage(error) });
     }
@@ -541,7 +545,7 @@ export class ReleaseJob {
     if (finalReleaseOf(deps.db, head) !== undefined) return this.gate('already_final', head);
     const kegRows = await deps.keg.selfDeploys();
     recordSelfDeploys(deps.db, kegRows);
-    const readiness = kegReadiness(kegRows, deps.now().getTime());
+    const readiness = kegReadiness(kegRows);
     if (readiness.kind !== 'ok') return this.gate(`keg_${readiness.kind}`, head);
     this.lastGate = undefined;
     return { head, base, kegRows };
@@ -561,7 +565,33 @@ export class ReleaseJob {
     if (active.length === 0) return false;
     if (!waiting.announced) this.event('deploy', { stage: 'release_waiting', head: waiting.head, runs: active.map(runRef) });
     waiting.announced = true;
+    if (this.deps.now().getTime() - waiting.sinceMs >= INTERRUPT_RUNS_AFTER_MS) this.interruptRuns(waiting.head);
     return true;
+  }
+
+  private interruptRuns(head: string): void {
+    const { supervisor } = this.deps;
+    const stopped = supervisor.releaseStopCandidates().filter((run) => supervisor.stopForRelease(run.runId, run.notKnownSafe));
+    if (stopped.length > 0) this.event('deploy', { stage: 'release_runs_interrupted', head, runs: stopped.map((run) => run.runId) });
+  }
+
+  private async reportStuck(): Promise<void> {
+    const head = await this.deps.supervisor.remoteMain(this.deps.projectName);
+    const isBehind = (await this.deps.keg.liveCommit()) !== head;
+    if (!isBehind) {
+      this.behindSinceMs = undefined;
+      return;
+    }
+    const nowMs = this.deps.now().getTime();
+    this.behindSinceMs ??= nowMs;
+    if (nowMs - this.behindSinceMs < STUCK_NOTICE_AFTER_MS) return;
+    const why = this.lookGate === undefined ? '' : ` Last reason: ${GATE_WORDS[this.lookGate] ?? this.lookGate}.`;
+    await this.noticeOnce({
+      kind: 'job_report',
+      message: 'release.stuck',
+      ref: `release:stuck:${new Date(this.behindSinceMs).toISOString()}`,
+      text: `Bullpen has had changes on main for over 2 hours that are not live (${head.slice(0, 12)}).${why}`,
+    });
   }
 
   private swapHoldCapped(row: ReleaseRow): boolean {
@@ -1053,7 +1083,7 @@ export class ReleaseJob {
   }
 
   private async fileMinorFindings(row: ReleaseRow, plan: Plan, output: string): Promise<void> {
-    for (const finding of parsedFindings(output).filter((found) => found.severity === 'minor').slice(0, MAX_FINDING_TICKETS)) {
+    for (const finding of parsedFindings(output).filter((found) => !BLOCKING_SEVERITIES.includes(found.severity)).slice(0, MAX_FINDING_TICKETS)) {
       const cause = finding.ticket !== undefined && plan.tickets.includes(finding.ticket) ? finding.ticket : plan.anchor;
       const digest = createHash('sha256').update(`${row.head}\n${finding.text}`).digest('hex').slice(0, 24);
       const brief = finding.text.length <= FINDING_TITLE_CHARS ? finding.text : `${finding.text.slice(0, FINDING_TITLE_CHARS - 1)}…`;
@@ -1063,14 +1093,14 @@ export class ReleaseJob {
           title: `Release reviewer note on ${cause}: ${brief}`,
           description: [
             `Linked to ${cause}: the release reviewer found this in its change when main shipped at ${row.head}.`,
-            'A minor finding is for agents: fix it, or close this with the reason it does not apply. It is never shown to Kevin.',
+            'The change shipped. This finding is for agents: fix it, or close this with the reason it does not apply. It is never shown to Kevin.',
             '',
             `Finding: ${finding.text}`,
           ].join('\n'),
           acceptance: `- The finding is fixed in the code, or this ticket is closed with the reason it does not apply.\n- Related: ${cause}.`,
           labels: [FINDING_LABEL],
           status: 'needs_spec',
-          priority: FINDING_PRIORITY,
+          priority: finding.severity === 'important' ? IMPORTANT_FINDING_PRIORITY : FINDING_PRIORITY,
           idempotencyKey: `release-finding-${digest}`,
         });
         this.event('deploy', { stage: 'release_finding_filed', release: row.id, cause, filed: filed.id });
@@ -1239,13 +1269,7 @@ export class ReleaseJob {
       return;
     }
     const nowMs = this.deps.now().getTime();
-    let retryAtMs = nowMs + (kind === 'frozen' ? FROZEN_RETRY_MS : BUSY_RETRY_MS);
-    try {
-      const readiness = kegReadiness(await this.deps.keg.selfDeploys(), nowMs);
-      if (readiness.kind === 'rate_limited') retryAtMs = Math.max(retryAtMs, readiness.retryAtMs);
-    } catch (error) {
-      this.event('error', { stage: 'release_defer', release: row.id, message: errorMessage(error) });
-    }
+    const retryAtMs = nowMs + (kind === 'frozen' ? FROZEN_RETRY_MS : BUSY_RETRY_MS);
     await this.end(row, 'deferred', reason, { retryAfter: new Date(retryAtMs).toISOString(), countsTowardCap: counts });
   }
 

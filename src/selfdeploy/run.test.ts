@@ -218,10 +218,10 @@ test('a test failure or a reviewer block exits non-zero without submitting; BULL
   assert.equal(await runSelfDeploy(failing.deps), EXIT_CHANGE_REFUSED);
   assert.equal(failing.posts.length, 0);
   assert.match(failing.printed.join('\n'), /tests failed/);
-  const blocking = makeFake({ review: JSON.stringify({ result: JSON.stringify({ findings: [{ severity: 'important', text: 'misses acceptance' }] }) }) });
+  const blocking = makeFake({ review: JSON.stringify({ result: JSON.stringify({ findings: [{ severity: 'critical', text: 'misses acceptance' }] }) }) });
   assert.equal(await runSelfDeploy(blocking.deps), EXIT_CHANGE_REFUSED);
   assert.equal(blocking.posts.length, 0);
-  assert.match(blocking.printed.join('\n'), /reviewer important: misses acceptance/);
+  assert.match(blocking.printed.join('\n'), /reviewer critical: misses acceptance/);
   const outage = makeFake();
   outage.deps.claude = async () => { throw new Error('API 529 overloaded'); };
   assert.equal(await runSelfDeploy(outage.deps), EXIT_FAIL);
@@ -235,27 +235,16 @@ test('a test failure or a reviewer block exits non-zero without submitting; BULL
 });
 
 const reviewOf = (severity: string, text: string): string => JSON.stringify({ result: JSON.stringify({ findings: [{ severity, text }] }) });
-const OBJECTED_ON = { ...ENV, BULLPEN_SELF_DEPLOY_OBJECTED: 'on' };
-
-test('BULLPEN-142: with the flag on, an important-only block is submitted as objected and waits for Kevin', async () => {
-  const fake = makeFake({ review: reviewOf('important', 'misses acceptance'), polls: [deployView('pending_approval')] });
-  fake.deps.env = OBJECTED_ON;
-  assert.equal(await runSelfDeploy(fake.deps), EXIT_AWAITING_APPROVAL);
-  assert.equal(fake.posts.length, 1);
-  const body = JSON.parse(fake.posts[0] ?? '{}') as Record<string, unknown>;
-  assert.equal(body['reviewer_verdict'], 'objected');
-  assert.equal(body['reviewer_summary'], 'important: misses acceptance');
-});
-
-test('BULLPEN-142: with the flag on, a critical block or failing tests still refuse and submit nothing', async () => {
-  const critical = makeFake({ review: reviewOf('critical', 'leaks a secret') });
-  critical.deps.env = OBJECTED_ON;
-  assert.equal(await runSelfDeploy(critical.deps), EXIT_CHANGE_REFUSED);
-  assert.equal(critical.posts.length, 0);
-  const failing = makeFake({ testsPass: false, review: reviewOf('important', 'misses acceptance') });
-  failing.deps.env = OBJECTED_ON;
-  assert.equal(await runSelfDeploy(failing.deps), EXIT_CHANGE_REFUSED);
-  assert.equal(failing.posts.length, 0);
+test('an important finding ships, a critical one or failing tests submit nothing', async () => {
+  const cases: Array<[string, FakeOptions, number, number]> = [
+    ['important', { review: reviewOf('important', 'misses acceptance') }, EXIT_OK, 1],
+    ['critical', { review: reviewOf('critical', 'leaks a secret') }, EXIT_CHANGE_REFUSED, 0],
+    ['failing tests', { testsPass: false, review: reviewOf('important', 'misses acceptance') }, EXIT_CHANGE_REFUSED, 0],
+  ];
+  for (const [name, options, exit, posts] of cases) {
+    const fake = makeFake(options);
+    assert.deepEqual([await runSelfDeploy(fake.deps), fake.posts.length], [exit, posts], name);
+  }
 });
 
 test('a Keg refusal exits non-zero with the code as the reason; BULLPEN-163: "not now" codes exit 4', async () => {
@@ -448,10 +437,10 @@ test('BULLPEN-201: with two tickets merged back to back, a coordinator hands the
 test('BULLPEN-201: a reviewer block whose every blocking finding names a ticket of the release prints those tickets for the release job', async () => {
   const finding = (severity: string, ticket?: string): Record<string, unknown> => ({ severity, text: 'misses acceptance', ...(ticket === undefined ? {} : { ticket }) });
   const cases: Array<[string, Array<Record<string, unknown>>, string | undefined]> = [
-    ['one ticket blamed', [finding('important', 'bullpen-90'), finding('minor')], 'BULLPEN-90'],
-    ['two tickets blamed', [finding('critical', 'BULLPEN-90'), finding('important', 'BULLPEN-31')], 'BULLPEN-90, BULLPEN-31'],
-    ['a blocking finding names no ticket', [finding('important', 'BULLPEN-90'), finding('important')], undefined],
-    ['a ticket outside the release', [finding('important', 'BULLPEN-7')], undefined],
+    ['one ticket blamed', [finding('critical', 'bullpen-90'), finding('minor')], 'BULLPEN-90'],
+    ['two tickets blamed', [finding('critical', 'BULLPEN-90'), finding('critical', 'BULLPEN-31')], 'BULLPEN-90, BULLPEN-31'],
+    ['a blocking finding names no ticket', [finding('critical', 'BULLPEN-90'), finding('critical')], undefined],
+    ['a ticket outside the release', [finding('critical', 'BULLPEN-7')], undefined],
   ];
   for (const [label, findings, blamed] of cases) {
     const fake = makeFake({ log: logRecord(OTHER_TICKET_COMMIT, 'BULLPEN-90: turn the live check off'), review: JSON.stringify({ result: JSON.stringify({ findings }) }) });
@@ -461,16 +450,16 @@ test('BULLPEN-201: a reviewer block whose every blocking finding names a ticket 
   }
 });
 
-test('BULLPEN-201: only the high-risk list or the reviewer\'s "needs Kevin" mark submits a passed release as objected for Kevin\'s tap', async () => {
+test('BULLPEN-201: only the reviewer\'s "needs Kevin" mark submits a passed release as objected for Kevin\'s tap', async () => {
   const diffOf = (path: string, added: string): string => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n+${added}`;
   const cases: Array<[string, string, string, string]> = [
     ['an ordinary change', diffOf('src/messaging/brief.ts', 'const x = 1;'), PASSING_REVIEW, 'pass'],
-    ['credential handling', diffOf('src/secrets.ts', 'const x = 1;'), PASSING_REVIEW, 'needs Kevin: credential handling: src/secrets.ts'],
-    ['security core', diffOf('src/release/job.ts', 'const x = 1;'), PASSING_REVIEW, 'needs Kevin: security core: src/release/job.ts'],
-    ['authority rules', diffOf('src/dispatch-authority.ts', 'const x = 1;'), PASSING_REVIEW, 'needs Kevin: authority and untrusted content'],
-    ['a destructive migration', diffOf('src/store/db.ts', 'DROP TABLE runs;'), PASSING_REVIEW, 'needs Kevin: destructive data migration'],
+    ['credential handling', diffOf('src/secrets.ts', 'const x = 1;'), PASSING_REVIEW, 'pass'],
+    ['security core', diffOf('src/release/job.ts', 'const x = 1;'), PASSING_REVIEW, 'pass'],
+    ['authority rules', diffOf('src/dispatch-authority.ts', 'const x = 1;'), PASSING_REVIEW, 'pass'],
+    ['a destructive migration', diffOf('src/store/db.ts', 'DROP TABLE runs;'), PASSING_REVIEW, 'pass'],
     ['a schema change that adds', diffOf('src/store/db.ts', 'CREATE TABLE x (id TEXT);'), PASSING_REVIEW, 'pass'],
-    ['a header-like added line cannot hide a drop', `${diffOf('src/store/db.ts', '++ b/src/other.ts')}\n+DROP TABLE runs;`, PASSING_REVIEW, 'needs Kevin: destructive data migration'],
+    ['a header-like added line cannot hide a drop', `${diffOf('src/store/db.ts', '++ b/src/other.ts')}\n+DROP TABLE runs;`, PASSING_REVIEW, 'pass'],
     ['the reviewer marks it', diffOf('src/messaging/brief.ts', 'const x = 1;'), JSON.stringify({ result: JSON.stringify({ findings: [], needs_kevin: 'changes who may approve' }) }), 'needs Kevin: the reviewer: changes who may approve'],
   ];
   for (const [label, diff, review, expected] of cases) {
@@ -533,13 +522,13 @@ test('BULLPEN-208: a release of five tickets sends Keg five plain sentences and 
     'Behind the scenes: tidier logs, to make faults easier to find',
   ]);
   assert.equal(body['why_together'], 'All five make Bullpen calmer to watch');
-  assert.equal(body['reviewer_verdict'], 'objected', 'the high-risk list still asks for Kevin\'s tap');
+  assert.equal(body['reviewer_verdict'], 'minor_only', 'the high-risk list no longer asks for a tap');
   const kevinReads = [body['title'], body['reviewer_summary'], body['why_together'], ...changes].map(String);
   for (const text of kevinReads) {
     assert.doesNotMatch(text, /BULLPEN-|src\/|\.ts\b|a1b2c3d4e5|helper name|fileMinorFindings|Ship /, text);
     assert.equal(plainProblem(text.split('. ')[0] ?? ''), undefined, text);
   }
-  assert.match(String(body['reviewer_summary']), /^Needs your tap: it changes security core\. All five make Bullpen calmer to watch\./);
+  assert.match(String(body['reviewer_summary']), /^All five make Bullpen calmer to watch\./);
   assert.ok(fake.printed.includes(`reviewer minor: ${minor}`));
   assert.deepEqual((JSON.parse(fake.writes[0]?.content ?? '{}') as { notes?: unknown }).notes, { changes, together: 'All five make Bullpen calmer to watch' });
 });

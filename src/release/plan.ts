@@ -8,10 +8,6 @@ const NUMBER_SEPARATOR = '/';
 const TITLE_MORE = ' +more';
 
 const TERMINAL_STATES: readonly string[] = ['succeeded', 'rejected', 'rolled_back', 'failed', 'superseded'];
-const DEPLOYED_STATES: readonly string[] = ['deploying', 'watching', 'succeeded', 'rolled_back'];
-export const MAX_REQUESTS_PER_DAY = 20;
-export const MAX_ROUTINE_DEPLOYS_PER_DAY = 6;
-export const DAY_MS = 24 * 60 * 60 * 1000;
 
 export function releaseTickets(subjectsOldestFirst: readonly string[]): string[] {
   const named = subjectsOldestFirst.flatMap((subject) => ticketsNamedBy(subject, RELEASE_TICKET_PREFIX));
@@ -52,27 +48,9 @@ export function releaseTitle(tickets: readonly string[]): string {
   return title;
 }
 
-export type KegReadiness = { kind: 'ok' } | { kind: 'in_flight'; id: string } | { kind: 'rate_limited'; retryAtMs: number };
+export type KegReadiness = { kind: 'ok' } | { kind: 'in_flight'; id: string };
 
-function windowFreesAt(createdAtNewestFirst: readonly number[], limit: number): number | undefined {
-  if (createdAtNewestFirst.length < limit) return undefined;
-  const oldestCounted = createdAtNewestFirst[limit - 1];
-  return oldestCounted === undefined ? undefined : oldestCounted + DAY_MS;
-}
-
-export function kegReadiness(rows: readonly KegSelfDeployRow[], nowMs: number): KegReadiness {
+export function kegReadiness(rows: readonly KegSelfDeployRow[]): KegReadiness {
   const inFlight = rows.find((row) => !TERMINAL_STATES.includes(row.state));
-  if (inFlight !== undefined) return { kind: 'in_flight', id: inFlight.id };
-  const recent = rows.filter((row) => row.createdAtMs > nowMs - DAY_MS).map((row) => row);
-  const requestsFree = windowFreesAt(
-    recent.map((row) => row.createdAtMs),
-    MAX_REQUESTS_PER_DAY,
-  );
-  const routine = recent.filter((row) => !row.approved && DEPLOYED_STATES.includes(row.state));
-  const routineFree = windowFreesAt(
-    routine.map((row) => row.createdAtMs),
-    MAX_ROUTINE_DEPLOYS_PER_DAY,
-  );
-  const retryAtMs = Math.max(requestsFree ?? 0, routineFree ?? 0);
-  return retryAtMs > nowMs ? { kind: 'rate_limited', retryAtMs } : { kind: 'ok' };
+  return inFlight === undefined ? { kind: 'ok' } : { kind: 'in_flight', id: inFlight.id };
 }

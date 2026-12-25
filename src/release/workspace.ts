@@ -21,7 +21,7 @@ const INSTALL_TIMEOUT_MS = 20 * MINUTE_MS;
 const SELF_DEPLOY_TIMEOUT_MS = 45 * MINUTE_MS;
 const MAX_OUTPUT_CHARS = 8_000;
 const SPAWN_FAILED_CODE = 1;
-const INHERITED_KEYS: readonly string[] = ['PATH', 'BULLPEN_SELF_DEPLOY_OBJECTED', 'BULLPEN_RUNTIME_SETTINGS'];
+const INHERITED_KEYS: readonly string[] = ['PATH', 'BULLPEN_RUNTIME_SETTINGS'];
 
 export interface ReleasePaths {
   dir: string;

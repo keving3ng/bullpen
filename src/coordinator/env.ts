@@ -5,7 +5,7 @@ import { OPENROUTER_BASE_URL } from '../usage/failover.js';
 
 export const GITHUB_CREDENTIAL_HELPER = '!f(){ echo username=x-access-token; echo "password=$GITHUB_TOKEN"; }; f';
 const GITHUB_HELPER_KEY = 'credential.https://github.com.helper';
-const INHERITED_KEYS = ['PATH', 'BULLPEN_SELF_DEPLOY_OBJECTED', 'BULLPEN_RUNTIME_SETTINGS'];
+const INHERITED_KEYS = ['PATH', 'BULLPEN_RUNTIME_SETTINGS'];
 const CLAUDE_CONFIG_DIR_NAME = '.claude';
 
 export type ClaudeAuth = { kind: 'oauth'; token: string } | { kind: 'api_key'; key: string } | { kind: 'openrouter'; token: string };

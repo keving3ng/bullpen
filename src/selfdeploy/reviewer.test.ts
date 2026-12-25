@@ -10,22 +10,21 @@ function envelope(findings: ReviewFinding[]): string {
   return JSON.stringify({ type: 'result', is_error: false, result: JSON.stringify({ findings }) });
 }
 
-test('findings decide the verdict: critical or important block; minor only and none pass', async () => {
+test('findings decide the verdict: only critical blocks; important and minor ship', async () => {
   const cases: [ReviewFinding[], ReturnType<typeof toKegReview>][] = [
     [[{ severity: 'critical', text: 'bad' }, { severity: 'minor', text: 'nit' }], undefined],
-    [[{ severity: 'important', text: 'bad' }], undefined],
+    [[{ severity: 'important', text: 'bad' }], { reviewer_verdict: 'minor_only', reviewer_summary: 'important: bad' }],
     [[{ severity: 'minor', text: 'rename x' }], { reviewer_verdict: 'minor_only', reviewer_summary: 'minor: rename x' }],
     [[], { reviewer_verdict: 'pass', reviewer_summary: 'reviewer: no findings' }],
   ];
   for (const [findings, expected] of cases) assert.deepEqual(toKegReview(await runReviewer(DIFF, TICKET, async () => envelope(findings))), expected, JSON.stringify(findings));
 });
 
-test('BULLPEN-142: objected only for a block with no critical finding, and only when allowed', () => {
-  const important: ReviewVerdict = { verdict: 'block', findings: [{ severity: 'important', text: 'bug' }, { severity: 'minor', text: 'nit' }] };
-  const critical: ReviewVerdict = { verdict: 'block', findings: [{ severity: 'critical', text: 'leak' }, { severity: 'important', text: 'bug' }] };
-  assert.deepEqual(toKegReview(important, true), { reviewer_verdict: 'objected', reviewer_summary: 'important: bug; minor: nit' });
-  assert.equal(toKegReview(important, false), undefined);
-  assert.equal(toKegReview(critical, true), undefined);
+test('only a needs_kevin reason asks Kevin, and a critical block submits nothing', () => {
+  const important: ReviewVerdict = { verdict: 'pass', findings: [{ severity: 'important', text: 'bug' }] };
+  const critical: ReviewVerdict = { verdict: 'block', findings: [{ severity: 'critical', text: 'leak' }] };
+  assert.equal(toKegReview(important, ['contradicts the design'])?.reviewer_verdict, 'objected');
+  assert.equal(toKegReview(critical, ['contradicts the design']), undefined);
 });
 
 test('a fenced JSON answer still parses', () => {
@@ -39,7 +38,7 @@ test('BULLPEN-209: malformed reviewer output or a reviewer that cannot run is no
   for (const stdout of outputs) {
     const review = await runReviewer(DIFF, TICKET, async () => stdout);
     assert.equal(review.verdict, 'not_run', stdout);
-    assert.equal(toKegReview(review, true), undefined, stdout);
+    assert.equal(toKegReview(review), undefined, stdout);
   }
   const failed = await runReviewer(DIFF, TICKET, async () => { throw new Error('claude exited with 1'); });
   assert.deepEqual([failed.verdict, failed.notRun], ['not_run', 'part 1 of 1: reviewer could not run: claude exited with 1']);
@@ -61,7 +60,7 @@ test('BULLPEN-209: a diff several times over the limit is reviewed in full, and 
   const prompts: string[] = [];
   const review = await runReviewer(diff, TICKET, async (prompt) => {
     prompts.push(prompt);
-    return envelope(fencedDiff(prompt).includes('file 9 line 9000 ') ? [{ severity: 'important', text: 'src/f9.ts: off by one' }] : []);
+    return envelope(fencedDiff(prompt).includes('file 9 line 9000 ') ? [{ severity: 'critical', text: 'src/f9.ts: off by one' }] : []);
   });
   assert.ok(prompts.length >= 6 && prompts.every((prompt) => fencedDiff(prompt).length <= MAX_REVIEW_DIFF_CHARS && prompt.includes('src/f0.ts\nsrc/f1.ts')), 'each part fits and lists every file');
   assert.equal(prompts.map(fencedDiff).join(''), diff, 'every character of the diff is reviewed once, in order');

@@ -48,7 +48,7 @@ const DIFF_TAG = 'diff';
 const TICKET_TAG = 'ticket';
 const COMMITS_TAG = 'commits';
 const FILES_TAG = 'files';
-const BLOCKING_SEVERITIES: readonly FindingSeverity[] = ['critical', 'important'];
+const BLOCKING_SEVERITIES: readonly FindingSeverity[] = ['critical'];
 const NO_FINDINGS_SUMMARY = 'reviewer: no findings';
 const SUMMARY_ELLIPSIS = '…';
 const CODE_FENCE_PATTERN = /^```(?:json)?\s*([\s\S]*?)\s*```$/;
@@ -172,12 +172,12 @@ ${fenced(DIFF_TAG, diff)}
 
 Look for correctness bugs, security problems (secrets printed or logged, weakened checks, authority moved into prompts), and changes that do not meet the ticket's acceptance.
 Severity:
-- critical: would break production, leak a secret, or weaken a security control.
-- important: a real bug or a missed acceptance criterion.
+- critical: only something seriously wrong: it would stop the service, releases, ticket starts or Kevin's commands; lose stored data; or leak a secret. A critical finding stops the change from shipping.
+- important: a real bug or a missed acceptance criterion. The change still ships and a follow-up ticket is filed.
 - minor: style, naming, small cleanups.
 
 For each finding, set "ticket" to the ticket id whose commit caused it, when the commits tell you; leave it out when you cannot tell. A blocking finding on one ticket holds only that ticket's change and the rest ship.
-Set "needs_kevin" to one short reason only when the change needs Kevin's own judgement even though it is correct: it weakens or reshapes a security control, credential handling, an authority or untrusted-content rule, or destroys stored data. Leave it out otherwise; most changes need no one.
+Set "needs_kevin" to one short reason only when Kevin really must decide before this ships: the change clearly contradicts a documented design or a decision stated in the ticket, or it deliberately removes a safeguard or destroys stored data in a way no ticket asked for. An ordinary change to login, secret or approval code that does what its ticket says does not need him. Releases ship without asking him, so leave it out unless something is seriously wrong.
 
 Answer with only this JSON object and nothing else:
 {"findings": [{"severity": "critical" | "important" | "minor", "text": "<one sentence: file, problem>", "ticket": "<ticket id, optional>"}], "needs_kevin": "<reason, optional>"}
@@ -259,23 +259,14 @@ function summaryOf(findings: ReviewFinding[]): string {
   return `${text.slice(0, MAX_REVIEWER_SUMMARY_CHARS - SUMMARY_ELLIPSIS.length)}${SUMMARY_ELLIPSIS}`;
 }
 
-export function isOverrulable(review: ReviewVerdict): boolean {
-  if (review.verdict !== 'block') return false;
-  return !review.findings.some((finding) => finding.severity === 'critical');
-}
-
 function needsKevinSummary(reasons: readonly string[], findings: ReviewFinding[]): string {
   const lead = `needs Kevin: ${reasons.join('; ')}`;
   const text = findings.length === 0 ? lead : `${lead}. ${summaryOf(findings)}`;
   return text.length <= MAX_REVIEWER_SUMMARY_CHARS ? text : `${text.slice(0, MAX_REVIEWER_SUMMARY_CHARS - SUMMARY_ELLIPSIS.length)}${SUMMARY_ELLIPSIS}`;
 }
 
-export function toKegReview(review: ReviewVerdict, objectionsOverrulable = false, needsKevin: readonly string[] = []): KegReview | undefined {
-  if (review.verdict === 'not_run') return undefined;
-  if (review.verdict === 'block') {
-    if (!objectionsOverrulable || !isOverrulable(review)) return undefined;
-    return { reviewer_verdict: 'objected', reviewer_summary: summaryOf(review.findings) };
-  }
+export function toKegReview(review: ReviewVerdict, needsKevin: readonly string[] = []): KegReview | undefined {
+  if (review.verdict !== 'pass') return undefined;
   if (needsKevin.length > 0) return { reviewer_verdict: 'objected', reviewer_summary: needsKevinSummary(needsKevin, review.findings) };
   const verdict = review.findings.length === 0 ? 'pass' : 'minor_only';
   return { reviewer_verdict: verdict, reviewer_summary: summaryOf(review.findings) };

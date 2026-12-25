@@ -1,5 +1,5 @@
 import { dirname, join } from 'node:path';
-import { blockedTickets, isOverrulable, runReviewer, toKegReview } from './reviewer.js';
+import { blockedTickets, runReviewer, toKegReview } from './reviewer.js';
 import type { ClaudeRunner, ReviewTicket, ReviewVerdict } from './reviewer.js';
 import { awaitSelfDeployOutcome, DEFAULT_POLL_INTERVAL_MS, DEFAULT_POLL_TIMEOUT_MS, failureReason } from './await-outcome.js';
 import type { PollSettings, SelfDeployOutcome } from './await-outcome.js';
@@ -250,27 +250,18 @@ function releaseCommits(ticketId: string, commits: readonly RangeCommit[]): { ti
   return { tickets: [...tickets], lines: lines.join('\n') };
 }
 
-function needsKevinReasons(diff: string, review: ReviewVerdict): string[] {
-  const reasons = riskCategories(diff).map(({ category, paths }) => `${category}: ${paths.join(', ')}`);
-  return review.needsKevin === undefined ? reasons : [...reasons, `the reviewer: ${review.needsKevin}`];
+function needsKevinReasons(review: ReviewVerdict): string[] {
+  return review.needsKevin === undefined ? [] : [`the reviewer: ${review.needsKevin}`];
 }
 
 function plainRequest(title: string, review: KegReview, verdict: ReviewVerdict, diff: string, notes: ReleaseNotes | undefined): { title: string; review: KegReview } {
   if (notes === undefined || verdict.verdict === 'block') return { title, review };
-  const categories = riskCategories(diff).map(({ category }) => category);
-  const tap = verdict.needsKevin === undefined ? categories : [...categories, 'something the reviewer wants you to judge'];
+  const tap = verdict.needsKevin === undefined ? [] : [...riskCategories(diff).map(({ category }) => category), 'something the reviewer wants you to judge'];
   return { title: notesTitle(notes), review: { ...review, reviewer_summary: notesSummary(notes, tap) } };
 }
 
 function printFindings(deps: SelfDeployDeps, review: ReviewVerdict): void {
   for (const finding of review.findings) deps.print(`reviewer ${finding.severity}${finding.ticket === undefined ? '' : ` [${finding.ticket}]`}: ${finding.text}`);
-}
-
-export const OBJECTED_FLAG_ENV = 'BULLPEN_SELF_DEPLOY_OBJECTED';
-const OBJECTED_FLAG_ON = 'on';
-
-function objectionsOverrulable(deps: SelfDeployDeps): boolean {
-  return deps.env[OBJECTED_FLAG_ENV]?.trim().toLowerCase() === OBJECTED_FLAG_ON;
 }
 
 async function fileTicketsOf(deps: SelfDeployDeps, base: string, ticketId: string): Promise<Map<string, string>> {
@@ -305,12 +296,11 @@ async function testAndReview(deps: SelfDeployDeps, diff: string, base: string, t
   printFindings(deps, review);
   if (!testsPassed) throw new Refusal('tests failed', EXIT_CHANGE_REFUSED);
   await requireWholeReview(deps, base, review);
-  if (review.verdict === 'block' && !(objectionsOverrulable(deps) && isOverrulable(review))) {
+  if (review.verdict === 'block') {
     const blamed = blockedTickets(review, tickets);
     if (blamed !== undefined) deps.print(`${BLOCKED_TICKETS_PREFIX}${blamed.join(', ')}`);
     throw new Refusal('the reviewer blocked the change', EXIT_CHANGE_REFUSED);
   }
-  if (review.verdict === 'block') deps.print('self-deploy: the reviewer objected; submitting for Kevin to approve or reject in keg-stamper');
   return review;
 }
 
@@ -394,9 +384,9 @@ async function deploy(deps: SelfDeployDeps): Promise<void> {
   deps.print(`self-deploy: reviewing ${base}..${commitSha} and running tests`);
   const diff = await deps.git(['diff', `${base}..HEAD`]);
   const verdict = await testAndReview(deps, diff, base, { ...settings.ticket, commits: range.lines }, range.tickets);
-  const needsKevin = needsKevinReasons(diff, verdict);
+  const needsKevin = needsKevinReasons(verdict);
   if (needsKevin.length > 0) deps.print(`self-deploy: needs Kevin's approval (${needsKevin.join('; ')}); Keg holds it for his tap`);
-  const kegReview = toKegReview(verdict, objectionsOverrulable(deps), needsKevin);
+  const kegReview = toKegReview(verdict, needsKevin);
   const diffStat = await diffStatOrUndefined(deps.git, base);
   if (kegReview === undefined) throw new Refusal('the reviewer blocked the change');
   const notes = settings.releasePlain === undefined ? undefined : await writeReleaseNotes(settings.releasePlain, deps.claude);

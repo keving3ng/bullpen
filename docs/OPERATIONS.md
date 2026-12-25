@@ -373,8 +373,8 @@ Flow for a bullpen ticket:
      (`$BULLPEN_TICKET_TITLE`, else the ticket id), `reviewer_verdict` (`pass`, or `minor_only` when
      there were minor findings) and `reviewer_summary` (at most 500 characters), and prints Keg's
      202 (`{"self_deploy_id": "...", "state": "queued"}`). A synchronous refusal prints Keg's code:
-     `self_deploy_frozen`, `self_deploy_in_flight` and `self_deploy_rate_limited` (6 routine deploys or
-     20 requests in 24 h) exit 4 (BULLPEN-163: Keg is busy, not the change's fault); `provenance_mismatch`
+     `self_deploy_frozen`, `self_deploy_in_flight` and `self_deploy_rate_limited` (Manta's own count; Bullpen keeps
+     none) exit 4 (BULLPEN-163: Keg is busy, not the change's fault); `provenance_mismatch`
      or `self_deploy_not_enabled` exit 1;
    - polls `GET /api/services/bullpen/self-deploys/<id>` every 20 s for up to 15 minutes (Keg's
      build, deploy and 5-minute health watch). A poll that errors is retried at the next interval.
@@ -409,11 +409,10 @@ Other projects get neither the file nor the variable.
    token issued for exactly `bullpen-release`. If it refuses, Bullpen says so once (`release.unrecorded`) and the
    release still ends; record the commits by hand until the token is fixed.
 
-   With `BULLPEN_SELF_DEPLOY_OBJECTED=on` (BULLPEN-142, default off; it stays off after BULLPEN-163 because it lets a
-   change the reviewer blocked reach Keg, loosening a gate, and only Kevin should turn it on), a reviewer block with no `critical`
-   finding is still submitted to Keg, as `reviewer_verdict: "objected"` with the findings in
-   `reviewer_summary`; Kevin's Approve in keg-stamper overrules it. A `critical` finding, a review
-   that is `not_run` and failing tests still refuse and submit nothing.
+   Only a `critical` finding, a review that is `not_run` or failing tests stop a change from shipping. `important` and
+   `minor` findings ship and each is filed as a follow-up ticket. Releases ship without asking Kevin; the one exception
+   is a change the reviewer marks `needs_kevin` (it clearly contradicts a documented design or decision, or removes a
+   safeguard or destroys data that no ticket asked for), submitted as `reviewer_verdict: "objected"`.
 
 3. Keg builds the commit from a GitHub tarball (the Dockerfile runs the tests), classifies the diff,
    and either deploys it (routine) or holds it as `pending_approval` for Kevin's tap on keg-stamper.
@@ -532,7 +531,7 @@ When they differ (or Keg records none) it:
 1. skips while: autonomy is paused (directive #0 revoked with `/revoke 0`, or the bullpen Workbench project paused
    or archived), a release of its own is open (one at a time, row in `self_releases`), a deferred release's
    `retry_after` has not passed, a run of any project is active (BULLPEN-191, below), Keg's self-deploy list shows one in flight (any
-   age) or the rate limit would refuse (20 requests, or 6 deploys Kevin did not approve, in 24 h), the pacer and
+   age), the pacer and
    failover (BULLPEN-159) give no Claude credential for an autonomous start (subscription, else API credit; never
    OpenRouter), or a release of this main commit already ended for good. Only a verdict on the change is final: the
    tests failed or the reviewer blocked it (`npm run self-deploy` exit 5), or Keg rejected, rolled back or superseded
@@ -765,8 +764,9 @@ reached `deploying` or that Keg held for Kevin; it asked Kevin when he approved 
 the last 30 days; 0 needed your approval (0%, within the 1% target).`; over the target it ends `Why Keg asked: 2 large,
 1 protected.` from Keg's classification of those releases.
 
-**Waiting for runs (BULLPEN-191).** The restart a release ends in interrupts every run, so a release never starts or
-submits over an active one, of any project. A ready release waits (`release_waiting` event) and automatic starts are
+**Waiting for runs (BULLPEN-191).** The restart a release ends in interrupts every run, so a ready release first waits for
+the active runs of every project. After 30 minutes it stops those still running (their work is kept and their tickets
+requeue), except a run that is delivering or has started a deploy (`release_runs_interrupted` event). A ready release waits (`release_waiting` event) and automatic starts are
 refused with `release_waiting` until it is done, in a sprint too (BULLPEN-426); Kevin's own starts still go, and the
 release waits for them too. A coordinator is stopped after 2 h (all its attempts together) and Bullpen's own steps after
 it (push, deploy wait, live check) normally fit in another hour, so the active runs end within one wait. A wait that
@@ -775,6 +775,8 @@ runs still active, and automatic starts go again for one heartbeat before the ne
 ended, a release that gets no Claude credential stops holding. A refused release stops holding at once too, unless
 `retryInFlight` says its retry is in flight (the retry is BULLPEN-424; until it is wired in, nothing is). A run Kevin
 starts after Keg accepted the release is the one case still interrupted: the restart is Keg's from then on.
+
+Main left unreleased for 2 hours sends Kevin one `release.stuck` notice with the last reason.
 
 ## Independent live check (BULLPEN-90, Factory 1)
 

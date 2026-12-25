@@ -35,7 +35,8 @@ Keg's own classification still holds many low-risk releases for a tap:
    `dependency`, `objected`, `provenance`), so Bullpen's weekly digest can say why Kevin was asked when the approval
    rate is over 1%.
 
-Unchanged and still required: Keg's provenance rule (an untrusted ticket always needs a tap), the 5-minute health
+Superseded on 25 Dec by Kevin: releases no longer ask him (see OPERATIONS.md, "Self-deploy"), and Bullpen keeps no
+release count of its own. The rules as first written: Keg's provenance rule (an untrusted ticket always needs a tap), the 5-minute health
 watch with automatic rollback, the freeze, the in-flight limit, and the rate limits (20 requests and 6 routine deploys
 per 24 h). With whole-main releases Bullpen needs far fewer deploys, so the limits stay as they are.
 
