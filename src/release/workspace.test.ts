@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, statSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -33,4 +34,32 @@ test('BULLPEN-165: the releases dir is traversable by coord even under Bullpen\'
   } finally {
     process.umask(previousMask);
   }
+});
+
+test('BULLPEN-208: a long review keeps its first finding, so every minor finding can be filed', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-release-'));
+  const source = join(dataDir, 'source');
+  const bundlePath = join(dataDir, 'seed.bundle');
+  mkdirSync(source);
+  const identity = { name: 'release-fixture', version: '1.0.0' };
+  writeFileSync(join(source, 'package.json'), JSON.stringify({ ...identity, scripts: { 'self-deploy': 'node print.js' } }));
+  writeFileSync(join(source, 'package-lock.json'), JSON.stringify({ ...identity, lockfileVersion: 3, packages: { '': identity } }));
+  writeFileSync(join(source, 'print.js'), "for (let n = 1; n <= 40; n += 1) console.log(`reviewer minor: note ${n} ${'x'.repeat(500)}`);");
+  const git = (...args: string[]): void => { execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: source, stdio: 'ignore' }); };
+  git('init', '-b', 'main');
+  git('add', '.');
+  git('commit', '-m', 'fixture');
+  git('bundle', 'create', bundlePath, 'main');
+  const outcome = await runReleaseSelfDeploy(realFsOps, {
+    dataDir,
+    user: undefined,
+    releaseId: RELEASE_ID,
+    bundlePath,
+    kegToken: 'token',
+    reviewerCredential: { key: 'CLAUDE_CODE_OAUTH_TOKEN', value: 'credential' },
+    selfDeployEnv: {},
+    signal: new AbortController().signal,
+  });
+  assert.deepEqual([outcome.step, outcome.code], ['self-deploy', 0], outcome.output);
+  assert.equal(outcome.output.match(/^reviewer minor: note \d+ /gm)?.length, 40);
 });

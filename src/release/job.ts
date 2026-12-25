@@ -136,7 +136,6 @@ const FINDING_LINES = /^reviewer (critical|important|minor)(?: \[([A-Z0-9_-]+)\]
 const UNLABELLED_BLOCKING_SEVERITY = 'critical';
 const UNRUN_COMMAND_NOTE = 'A Reproduce command below was written by a reviewer that only read the change and never ran it: read it before you run it.';
 const MAX_STORED_FINDINGS = 10;
-const MAX_NOTICE_FINDINGS = 3;
 const FINDING_LINE_CHARS = 200;
 const STORED_FINDING_CHARS = 1000;
 const BLOCKER_FIX_PRIORITY = 1;
@@ -144,7 +143,6 @@ const FINDING_PATH = /[\w@-]+(?:\/[\w.@-]+)*\.(?:[cm]?[jt]sx?|json|md|ya?ml|sh|h
 const REPEAT_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
 const MAX_PLAIN_COMMITS = 5;
 const MAX_PLAIN_TEXT_CHARS = 300;
-const MAX_FINDING_TICKETS = 10;
 const FINDING_TITLE_CHARS = 90;
 const FINDING_LABEL = 'release-finding';
 const FINDING_PRIORITY = 3;
@@ -291,9 +289,7 @@ function findingKey(finding: StoredFinding): string {
 
 function findingsSentence(findings: readonly StoredFinding[]): string {
   if (findings.length === 0) return '';
-  const named = findings.slice(0, MAX_NOTICE_FINDINGS).map((finding, at) => `${at + 1}. ${finding.ticket === undefined ? '' : `in ${finding.ticket}'s change: `}${oneLine(headline(finding), FINDING_LINE_CHARS).replace(/[.!?]?$/, '.')}`);
-  const more = findings.length > MAX_NOTICE_FINDINGS ? ` (and ${findings.length - MAX_NOTICE_FINDINGS} more)` : '';
-  return ` The reviewer found ${findings.length === 1 ? 'one problem' : `${findings.length} problems`}${more}: ${named.join(' ')}`;
+  return ` The reviewer found ${findings.length === 1 ? 'one problem' : `${findings.length} problems`}; Leon has the details.`;
 }
 
 function checkedNotes(notes: ReleaseNotes | undefined): ReleaseNotes | undefined {
@@ -1109,7 +1105,7 @@ export class ReleaseJob {
   }
 
   private async fileMinorFindings(row: ReleaseRow, plan: Plan, output: string): Promise<void> {
-    for (const finding of parsedFindings(output).filter((found) => !found.blocking).slice(0, MAX_FINDING_TICKETS)) {
+    for (const finding of parsedFindings(output).filter((found) => !found.blocking)) {
       const cause = finding.ticket !== undefined && plan.tickets.includes(finding.ticket) ? finding.ticket : plan.anchor;
       const digest = createHash('sha256').update(`${row.head}\n${finding.text}`).digest('hex').slice(0, 24);
       try {

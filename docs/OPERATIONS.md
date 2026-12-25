@@ -737,7 +737,8 @@ as before.
 
 **Refused releases (BULLPEN-236).** When the reviewer refuses a whole-main release, its blocking findings (severity,
 the ticket the reviewer named, one line each, redacted) are stored on the release (`self_releases.findings`). Leon
-reads them with `self_deploy_status`, and the "did not go live" notice names up to three of them. A blocking finding
+reads them with `self_deploy_status`; a "did not go live" notice to Kevin says only how many there are, never their
+words (BULLPEN-208). A blocking finding
 that already refused an earlier release in the last 14 days (same ticket and the same file it names, else the same
 words) is filed once as a fix ticket in Bullpen's project (`ready`, priority 1, label `release-finding`, "Release
 blocked twice on BULLPEN-x", event `release_blocker_filed`), instead of waiting for main to move.

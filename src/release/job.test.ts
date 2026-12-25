@@ -774,7 +774,7 @@ test('BULLPEN-201: tickets stuck on the old per-ticket release questions close w
   assert.deepEqual(h.updates.map((update) => [update.id, update.patch['status']]), [['BULLPEN-94', 'done'], ['BULLPEN-95', 'done'], ['BULLPEN-127', 'done']]);
 });
 
-test('BULLPEN-236: a refused release stores its blocking findings for Leon, names them to Kevin, and a finding that blocks twice files a fix ticket', async () => {
+test('BULLPEN-236: a refused release stores its blocking findings for Leon, keeps them from Kevin, and a finding that blocks twice files a fix ticket', async () => {
   const refused = (lines: string[]): ReleaseRunOutcome => ({ step: 'self-deploy', code: 5, output: ['ok 1 - a test', ...lines, `reviewer minor: ${'x'.repeat(9000)}`, 'self-deploy failed: the reviewer blocked the change'].join('\n') });
   const options: Setup = { accepted: false, outcome: refused(['reviewer critical [BULLPEN-94]: src/coordinator/dep-cache.ts: setup waits in one queue', 'reviewer critical: the token minted-secret is logged', 'reviewer important [BULLPEN-95] (unverified, other, not blocking): src/z.ts:4: retries forever Reproduce: none', 'reviewer important [BULLPEN-127] (unverified, safety, blocking): src/w.ts:2: hold skipped Reproduce: none']) };
   const h = setup(options);
@@ -978,6 +978,28 @@ test('BULLPEN-304 (review): a refusal that cannot reach an untrusted ticket tell
   assert.equal(h.sent.length, 1, 'the untrusted one is not reachable by the agent: Kevin is told');
   assert.match(told(h.sent)[0] ?? '', /did not go live, so those tickets stay open: the change was refused/);
   assert.match(h.sent[0] ?? '', /BULLPEN-94/);
+});
+
+test('BULLPEN-208: a refusal Kevin must hear about counts the reviewer\'s problems and never quotes them', async () => {
+  const cases: Array<[string[], RegExp]> = [
+    [['reviewer critical [BULLPEN-94]: the helper leaks its token'], /The reviewer found one problem; Leon has the details\./],
+    [['reviewer critical [BULLPEN-94]: the helper leaks its token', 'reviewer critical: the loop has no limit', 'reviewer minor: an unused import'], /The reviewer found 2 problems; Leon has the details\./],
+  ];
+  for (const [lines, expected] of cases) {
+    const output = [...lines, 'self-deploy failed: the reviewer blocked the change'].join('\n');
+    const h = setup({ accepted: false, outcome: { step: 'self-deploy', code: 5, output }, tickets: { ...ALL_WAITING, 'BULLPEN-94': { ...WAITING, createdBy: UNTRUSTED_CREATOR } } });
+    await h.beats(1);
+    assert.equal(h.sent.length, 1);
+    assert.match(h.sent[0] ?? '', expected);
+    assert.doesNotMatch(h.sent[0] ?? '', /helper|token|loop|unused import/);
+  }
+});
+
+test('BULLPEN-208: every minor finding of a big release is filed, not only the first ten', async () => {
+  const lines = Array.from({ length: 14 }, (_, index) => `reviewer minor [BULLPEN-95]: note number ${index + 1}`);
+  const h = setup({ outcome: { step: 'self-deploy', code: 0, output: [...lines, '{"state":"succeeded"}'].join('\n') } });
+  await h.beats(1);
+  assert.deepEqual(h.filed.map((ticket) => ticket.description.split('Finding: ')[1]), lines.map((line) => line.split(': ')[1]));
 });
 
 test('BULLPEN-304 (review 2): a one-off Workbench error on hand-back is retried, so Kevin is not told', async () => {
