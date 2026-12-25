@@ -58,7 +58,8 @@ test('BULLPEN-53: only the first tap on a question counts; a repeat tap, or one 
     ['approve:3', undefined],
   ];
   for (const [data, expected] of cases) assert.equal(recordAskTap(db, redactor, data), expected, data);
-  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'answer'").get()?.['n'], 1);
+  const stored = db.prepare("SELECT json_extract(payload, '$.option') AS option FROM events WHERE kind = 'answer'").all();
+  assert.deepEqual(stored.map((row) => row['option']), ['Yes'], "BULLPEN-304: one answer is stored, in the chosen option's words");
 });
 
 test('BULLPEN-198: a tap on an outside-ticket answer says in code what it lets Leon do', () => {
