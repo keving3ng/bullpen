@@ -768,7 +768,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     ...(releaseJob === undefined ? {} : { release: releaseJob }),
     outages: () => worldFeedOutages(db),
     reportOkrs: createOkrReporter({
-      db, redactor, now, fetch: deps.fetch, projects: config.projects, heartbeatMinutes: config.heartbeatMinutes,
+      db, redactor, now, fetch: deps.fetch, projects: config.projects, selfProject: SELF_PROJECT, heartbeatMinutes: config.heartbeatMinutes,
       token: (project) => getSecret(githubTokenSecretOf(project)),
       post: createWorkbenchOkrPoster({ baseUrl: config.workbenchUrl, agent: LEON_AGENT, fetch: deps.fetch, token: workbenchToken }),
     }),
