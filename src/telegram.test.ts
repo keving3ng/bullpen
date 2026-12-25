@@ -272,7 +272,7 @@ test('sendTyping posts sendChatAction typing to the owner chat; failures name th
 });
 
 test('BULLPEN-90: sendPhotos posts one album to the owner chat, caption on the first photo; failures name the status only', async () => {
-  const t = setup((_c, i) => (i === 0 ? new Response(JSON.stringify({ ok: true, result: [] })) : new Response('no', { status: 500 })));
+  const t = setup((_c, i) => (i < 2 ? new Response(JSON.stringify({ ok: true, result: [] })) : new Response('no', { status: 500 })));
   await t.telegram.sendPhotos('Live now: a timer', [new Uint8Array([1]), new Uint8Array([2])]);
   assert.match(t.calls[0]?.url ?? '', /\/sendMediaGroup$/);
   const form = t.calls[0]?.init?.body as FormData;
@@ -282,7 +282,11 @@ test('BULLPEN-90: sendPhotos posts one album to the owner chat, caption on the f
     { type: 'photo', media: 'attach://photo1' },
   ]);
   assert.ok(form.get('photo1') instanceof Blob);
-  await assert.rejects(t.telegram.sendPhotos('x', [new Uint8Array([1])]), (e: Error) => e.message === 'sendMediaGroup failed: HTTP 500' && !e.message.includes('SECRET'));
+  await t.telegram.sendPhotos('Home page', [new Uint8Array([1])], { chatId: -100777, threadId: 55 });
+  assert.match(t.calls[1]?.url ?? '', /\/sendPhoto$/);
+  const single = t.calls[1]?.init?.body as FormData;
+  assert.deepEqual([single.get('chat_id'), single.get('message_thread_id'), single.get('caption'), single.get('photo') instanceof Blob], ['-100777', '55', 'Home page', true]);
+  await assert.rejects(t.telegram.sendPhotos('x', [new Uint8Array([1]), new Uint8Array([2])]), (e: Error) => e.message === 'sendMediaGroup failed: HTTP 500' && !e.message.includes('SECRET'));
 });
 
 test('BULLPEN-124: setProfilePhoto uploads a static setMyProfilePhoto, setChatPhoto the group photo; failures name the status only', async () => {

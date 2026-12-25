@@ -471,6 +471,16 @@ export class LiveCheckGate {
     return mayPhotograph(project) && proofCounts(this.deps.perProject === true, project, 'screenshots');
   }
 
+  canPhotographOnRequest(project: ProjectConfig): boolean {
+    return this.deps.screenshot !== undefined && mayPhotograph(project) && liveOriginOf(project) !== undefined;
+  }
+
+  async photographOnRequest(project: ProjectConfig): Promise<Uint8Array | undefined> {
+    const origin = liveOriginOf(project);
+    if (origin === undefined || !this.canPhotographOnRequest(project)) return undefined;
+    return this.safeScreenshot(`request-${project.name}`, `${origin}/`);
+  }
+
   private async keepHealthReasons(runId: string, dir: string, healthUrl: string): Promise<void> {
     try {
       const reasons = healthReasonsOf((await readPage(this.deps.fetch, healthUrl)).body);

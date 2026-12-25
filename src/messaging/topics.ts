@@ -216,6 +216,18 @@ export interface TopicRoutingDeps {
   facts: (project: string) => Promise<string[]>;
   capture: Pick<CaptureHandler, 'fileIn'>;
   notify: (notice: Notice) => Promise<NotifyResult>;
+  sendScreenshot: (project: string, caption: string) => Promise<boolean>;
+}
+
+const NO_SCREENSHOT = 'I could not take a screenshot of it just now.';
+
+async function screenshotSent(deps: TopicRoutingDeps, project: string, caption: string): Promise<boolean> {
+  try {
+    return await deps.sendScreenshot(project, caption);
+  } catch (error) {
+    appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: 'error', payload: { stage: 'topic_screenshot', message: error instanceof Error ? error.message : String(error) } });
+    return false;
+  }
 }
 
 export function createTopicRouting(deps: TopicRoutingDeps): (message: OwnerMessage, project: string) => Promise<void> {
@@ -235,7 +247,9 @@ export function createTopicRouting(deps: TopicRoutingDeps): (message: OwnerMessa
       return deps.capture.fileIn(message, project, { action: decision.action, reply: decision.reply });
     }
     try {
-      await deps.notify({ kind: 'command_reply', text: decision.reply, topic: project, noLinkPreview: true });
+      if (decision.screenshot === true && (await screenshotSent(deps, project, decision.reply))) return;
+      const text = decision.screenshot === true ? NO_SCREENSHOT : decision.reply;
+      await deps.notify({ kind: 'command_reply', text, topic: project, noLinkPreview: true });
     } catch (error) {
       appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: 'error', payload: { stage: 'topic_route_reply', message: error instanceof Error ? error.message : String(error) } });
     }

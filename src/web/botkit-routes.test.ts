@@ -9,6 +9,8 @@ import type { TurnOrigin } from '../leon/turn-context.js';
 import { createHealthServer } from '../health.js';
 import type { CreateTicketInput, WorkbenchTicket } from '../clients/workbench.js';
 import { createMessageRouter } from '../message-router.js';
+import { routerFacts } from '../router-facts.js';
+import type { ProjectConfig } from '../config.js';
 import { openDatabase } from '../store/db.js';
 import { isPrototypeChange, queuePrototypeMessage, savePrototype } from '../store/prototypes.js';
 import { Redactor } from '../store/redact.js';
@@ -164,6 +166,23 @@ test('BULLPEN-179: the router answers questions with no ticket, files a clear ch
   assert.match((await app.outbox())[1]?.text ?? '', /^Filed a change: The cook mode text gets bigger\./);
   assert.match(app.seen[1]?.prompt ?? '', /Kevin: can you show me some screenshots\nYou: I cannot take screenshots/, 'the follow-up sees the earlier turns');
   app.close();
+});
+
+test('BULLPEN-179: only an answer can ask for a screenshot, and the facts offer one only where Bullpen may take it', async () => {
+  const db = openDatabase(':memory:');
+  const { route } = scriptedRouter(db, new Redactor(), [{ action: 'answer', reply: 'Here it is.', screenshot: true }, { action: 'file', reply: 'Bigger text.', title: 'Bigger text', screenshot: true }]);
+  const ask = { place: 'topic:overpour', project: 'overpour', facts: [], text: 'show me' };
+  assert.deepEqual([(await route(ask)).screenshot, (await route(ask)).screenshot], [true, undefined]);
+  const project = { name: 'overpour', workbenchProject: 'overpour', healthUrl: 'https://overpour.example.test/healthz' } as ProjectConfig;
+  const cases: [ProjectConfig, boolean, RegExp][] = [
+    [project, true, /can send a fresh screenshot of the home page/],
+    [project, false, /cannot take screenshots of this project/],
+    [{ ...project, prototype: 'gut-check' }, true, /cannot take screenshots of prototypes/],
+  ];
+  for (const [target, canScreenshot, expected] of cases) {
+    const facts = await routerFacts({ db, workbench: { listTasks: async () => [] }, prototype: async () => undefined, repoDocs: async () => [], canScreenshot: () => canScreenshot }, target);
+    assert.match(facts.at(-1) ?? '', expected);
+  }
 });
 
 test('BULLPEN-179: an unclear message asks with buttons and files only on Kevin\'s yes; without the pacer\'s go-ahead the model is not called', async () => {

@@ -16,6 +16,7 @@ export interface RouterFactsDeps {
   workbench: Pick<WorkbenchClient, 'listTasks'>;
   prototype: (name: string) => Promise<PrototypeRecord | undefined>;
   repoDocs: RepoDocsReader;
+  canScreenshot: (project: ProjectConfig) => boolean;
 }
 
 const clip = (text: string, max = MAX_LINE_CHARS): string => (text.length <= max ? text : `${text.slice(0, max - 1)}…`);
@@ -54,6 +55,11 @@ function runFacts(deps: RouterFactsDeps, project: ProjectConfig): string[] {
   })];
 }
 
+function screenshotFact(deps: RouterFactsDeps, project: ProjectConfig): string {
+  if (project.prototype !== undefined) return 'Bullpen cannot take screenshots of prototypes: their sites are never opened in its browser.';
+  return deps.canScreenshot(project) ? 'Bullpen can send a fresh screenshot of the home page.' : 'Bullpen cannot take screenshots of this project.';
+}
+
 async function guard(label: string, read: () => Promise<string[]> | string[]): Promise<string[]> {
   try {
     return await read();
@@ -67,8 +73,5 @@ export async function routerFacts(deps: RouterFactsDeps, project: ProjectConfig)
     ? guard('the project details', () => ownFacts(deps, project))
     : guard('the prototype details', () => prototypeFacts(deps, project.prototype ?? ''));
   const parts = await Promise.all([about, guard('the tickets', () => ticketFacts(deps, project)), guard('the runs', () => runFacts(deps, project))]);
-  const screenshots = project.prototype === undefined
-    ? 'Bullpen cannot take screenshots on request.'
-    : 'Bullpen cannot take screenshots of prototypes: their sites are never opened in its browser.';
-  return [...parts.flat(), screenshots];
+  return [...parts.flat(), screenshotFact(deps, project)];
 }

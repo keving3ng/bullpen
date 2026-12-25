@@ -269,6 +269,13 @@ function describeFailure(method: string, cause: unknown): string {
   return `${method} failed: ${errorName(cause)}`;
 }
 
+function appendAlbum(form: FormData, caption: string, photos: readonly Uint8Array[]): void {
+  form.append('media', JSON.stringify(photos.map((_, index) => ({ type: 'photo', media: `attach://photo${index}`, ...(index === 0 ? { caption } : {}) }))));
+  photos.forEach((photo, index) => {
+    form.append(`photo${index}`, imageBlob(photo), `photo${index}.${isJpeg(photo) ? 'jpg' : 'png'}`);
+  });
+}
+
 const TOPIC_GONE = 'topic gone';
 const TOPIC_GONE_PATTERN = /thread not found|TOPIC_(?:DELETED|CLOSED|ID_INVALID)/i;
 
@@ -603,15 +610,18 @@ export function createTelegram(opts: TelegramOptions): Telegram {
     async sendPhotos(caption, photos, target) {
       const form = new FormData();
       for (const [key, value] of Object.entries(targetFields(target, opts.ownerId))) form.append(key, String(value));
-      const media = photos.map((_, index) => ({ type: 'photo', media: `attach://photo${index}`, ...(index === 0 ? { caption } : {}) }));
-      form.append('media', JSON.stringify(media));
-      photos.forEach((photo, index) => {
-        form.append(`photo${index}`, imageBlob(photo), `photo${index}.${isJpeg(photo) ? 'jpg' : 'png'}`);
-      });
+      const only = photos.length === 1 ? photos[0] : undefined;
+      const method = only === undefined ? 'sendMediaGroup' : 'sendPhoto';
+      if (only !== undefined) {
+        form.append('caption', caption);
+        form.append('photo', imageBlob(only), `photo.${isJpeg(only) ? 'jpg' : 'png'}`);
+      } else {
+        appendAlbum(form, caption, photos);
+      }
       try {
-        await callApi('sendMediaGroup', '', { method: 'POST', body: form, signal: AbortSignal.timeout(SEND_TIMEOUT_MS * 4) });
+        await callApi(method, '', { method: 'POST', body: form, signal: AbortSignal.timeout(SEND_TIMEOUT_MS * 4) });
       } catch (cause) {
-        throw new Error(describeFailure('sendMediaGroup', cause));
+        throw new Error(describeFailure(method, cause));
       }
     },
     async createTopic(chatId, name) {

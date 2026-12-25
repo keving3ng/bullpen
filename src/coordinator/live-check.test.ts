@@ -258,6 +258,27 @@ test('BULLPEN-90: no screenshot of a sign-in page or a secret, whether the raw p
   }
 });
 
+test('BULLPEN-179: a picture Kevin asks for keeps the page guards, and no browser opens a prototype or runs while screenshots are off (security)', async () => {
+  const cases: Array<[string, Parameters<typeof fixture>[1], Partial<ProjectConfig>, boolean, boolean]> = [
+    ['own project', {}, {}, true, true],
+    ['sign-in page', { home: '<title>Log in</title><input type="password">' }, {}, true, false],
+    ['rendered secret', { dom: `<p>${SECRET}</p>` }, {}, true, false],
+    ['prototype', {}, { prototype: 'proto-x' }, true, false],
+    ['screenshots off', {}, {}, false, false],
+  ];
+  for (const [label, overrides, project, on, taken] of cases) {
+    const f = fixture({ calls: [] }, overrides);
+    const { screenshot, ...off } = f.deps;
+    const opened: string[] = [];
+    const camera: LiveCheckDeps['screenshot'] = async (url) => { opened.push(url); assert.ok(screenshot); return screenshot(url); };
+    const gate = new LiveCheckGate(on ? { ...off, screenshot: camera } : off);
+    const target = { ...KEG_PROJECT, ...project };
+    assert.equal((await gate.photographOnRequest(target)) !== undefined, taken, label);
+    assert.equal(gate.canPhotographOnRequest(target), on && target.prototype === undefined, label);
+    assert.deepEqual(opened, taken || label === 'rendered secret' ? [`${ORIGIN}/`] : [], label);
+  }
+});
+
 test('BULLPEN-90 (directive #27): the browser runs only as the screenshot user, one load per shot, one shot at a time, its processes killed around it', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'live-shot-test-'));
   const calls: string[] = [];

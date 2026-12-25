@@ -33,6 +33,7 @@ export interface RouteDecision {
   action: RouteAction;
   reply: string;
   title: string;
+  screenshot?: boolean;
 }
 
 export interface RouteInput {
@@ -57,12 +58,13 @@ const DECIDE_SHAPE = {
   action: z.enum(ROUTE_ACTIONS),
   reply: z.string().min(1).max(MAX_REPLY_CHARS),
   title: z.string().max(MAX_TITLE_CHARS).optional(),
+  screenshot: z.boolean().optional(),
 };
 const DECIDE_SCHEMA = z.object(DECIDE_SHAPE);
 
 export const ROUTER_SYSTEM_PROMPT = `You route messages Kevin sends to the Telegram bot of one of his projects. Read his newest message and pick exactly one action with the decide tool, then stop.
 
-- answer: a question about the app: what it does, whether it is live, its link, how something works, screenshots. Answer in "reply" from the facts only; never make anything up. When you cannot do what he asks (for example take screenshots), say so plainly in one line and give the link if the facts have one.
+- answer: a question about the app: what it does, whether it is live, its link, how something works, screenshots. Answer in "reply" from the facts only; never make anything up. When he asks to see the app and the facts say Bullpen can send a screenshot, set "screenshot" to true and make "reply" a one-line caption for it. When you cannot do what he asks (for example the facts say Bullpen cannot take screenshots), say so plainly in one line and give the link if the facts have one.
 - status: he asks what is happening, what is being worked on, or how a change is going. Answer in "reply" from the tickets and runs in the facts.
 - file: a clear request to change the app. "title": the change as a short, self-contained ticket title (resolve "that" or "it" from the earlier conversation). "reply": one plain line on what will change.
 - confirm: it may be a change, but you cannot tell what, or whether he wants it done. "title": the change as you understand it. "reply": a one-line yes/no question naming that change.
@@ -106,7 +108,7 @@ function fallback(text: string): RouteDecision {
 function decideTool(session: { open: boolean; submitted: z.infer<typeof DECIDE_SCHEMA> | undefined }): SdkMcpToolDefinition {
   return {
     name: 'decide',
-    description: 'Submit your one routing decision for Kevin\'s newest message: answer, status, file or confirm, with reply and (file/confirm) title.',
+    description: 'Submit your one routing decision for Kevin\'s newest message: answer, status, file or confirm, with reply, (file/confirm) title and (answer) screenshot.',
     inputSchema: DECIDE_SHAPE,
     handler: async (args: unknown) => {
       const parsed = DECIDE_SCHEMA.safeParse(args);
@@ -155,7 +157,8 @@ async function ask(deps: RouterDeps, input: RouteInput, turns: readonly { who: s
   if (submitted === undefined) throw new Error(failure ?? 'the router decided nothing');
   const changes = submitted.action === 'file' || submitted.action === 'confirm';
   const title = changes ? (submitted.title?.trim() || titleFromText(input.text)) : '';
-  return { action: submitted.action, reply: submitted.reply.trim(), title };
+  const screenshot = submitted.action === 'answer' && submitted.screenshot === true;
+  return { action: submitted.action, reply: submitted.reply.trim(), title, ...(screenshot ? { screenshot } : {}) };
 }
 
 export function pendingChange(db: DatabaseSync, place: string, now: Date): { title: string; text: string; key: string } | undefined {

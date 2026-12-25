@@ -952,6 +952,16 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       projects: config.projects,
       isRepoBusy: (name) => supervisor.activeRuns().some((run) => run.project === name),
     }),
+    canScreenshot: (project: ProjectConfig) => liveCheck.canPhotographOnRequest(project),
+  };
+  const sendScreenshot = async (name: string, caption: string): Promise<boolean> => {
+    const project = config.projects.find((candidate) => candidate.name === name);
+    const photo = project === undefined ? undefined : await liveCheck.photographOnRequest(project);
+    if (photo === undefined) return false;
+    if (late.telegram === undefined) throw new Error('telegram is not started');
+    const telegram = late.telegram;
+    await sendToTopic(topicDeps, name, (target) => telegram.sendPhotos(caption, [photo], target));
+    return true;
   };
   const factsFor = async (match: (project: ProjectConfig) => boolean): Promise<string[]> => {
     const project = config.projects.find(match);
@@ -964,7 +974,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     projects: () => config.projects,
     notify: (notice) => notifier.notify(notice),
     ticketAnswers,
-    ...(config.capture ? { fileInProject: createTopicRouting({ db, redactor, now, route: routeToAction, facts: (name) => factsFor((project) => project.name === name), capture, notify: (notice) => notifier.notify(notice) }) } : {}),
+    ...(config.capture ? { fileInProject: createTopicRouting({ db, redactor, now, route: routeToAction, facts: (name) => factsFor((project) => project.name === name), capture, sendScreenshot, notify: (notice) => notifier.notify(notice) }) } : {}),
     route: routeMessage,
   });
   const routeInbound = async (message: OwnerMessage): Promise<void> => {

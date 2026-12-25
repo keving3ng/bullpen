@@ -2144,8 +2144,12 @@ is read by one small model, Haiku 5.5 at low effort (`src/message-router.ts`), w
 `answer` (a question about the app), `status` (what is happening), `file` (a clear change: filed at once, with a
 one-line summary of what will change) or `confirm` (unclear: a one-line question, nothing filed until Kevin says
 yes). It answers only from facts Bullpen gathers (`src/router-facts.ts`): the link and health, a prototype's brief,
-the project's open tickets, its last five runs, and the start of the README for Kevin's own projects. It cannot
-take screenshots: prototype sites are never opened in a browser, and it says so. Its only tool is `decide`; the
+the project's open tickets, its last five runs, and the start of the README for Kevin's own projects. In a
+project topic, asked to see the app, it answers with a fresh screenshot of the live home page: only with
+`BULLPEN_SCREENSHOTS=on`, only for Keg and push projects with a `health_url`, at the address in the project's
+config, under the page guards and sandbox of the live check ("Independent live check", step 4; `live_check_proofs`
+does not limit it, since Kevin asked). When none can be taken it says so. It cannot
+take screenshots of prototypes: their sites are never opened in a browser, and it says so. Its only tool is `decide`; the
 project comes from the bot or topic, never from the text; the facts, the last eight turns of the conversation (six
 hours, table `router_turns`) and the message are fenced as untrusted data. Each call asks the usage pacer first at
 priority 1 (not the overall run ceiling, since no run starts); a refusal, a failure or a timeout (60 s)

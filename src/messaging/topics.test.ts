@@ -85,7 +85,14 @@ async function setup(captureOn = true, failures: { createTopic?: boolean; topicG
   const route: OwnerMessage[] = [];
   const decisions: RouteDecision[] = [];
   const routed: RouteInput[] = [];
+  const pictures: [string, string][] = [];
+  const camera: { outcome: boolean | 'throw' } = { outcome: true };
   const topicRouting = createTopicRouting({
+    sendScreenshot: async (project, caption) => {
+      if (camera.outcome === 'throw') throw new Error('sendMediaGroup failed: HTTP 500');
+      if (camera.outcome) pictures.push([project, caption]);
+      return camera.outcome;
+    },
     db, redactor, now, capture, notify: (notice) => notifier.notify(notice), facts: async () => ['Link: https://overpour.example.invalid'],
     route: async (input) => {
       routed.push(input);
@@ -118,7 +125,7 @@ async function setup(captureOn = true, failures: { createTopic?: boolean; topicG
     db, redactor, projects: PROJECTS, workbench, now, notify,
     sendPhotos: (_caption, photos, topic) => sendToTopic(topicDeps, topic, async (target) => { albums.push({ photos: photos.length, target }); }),
   }, { ticket: 'OVERPOUR-3', question: 'Which header do you like?', options, images });
-  return { db, sent, topicsCreated, comments, updates, filed, route, routeGroup, tapInGroup, albums, ask, decisions, routed, approvals, postAsks, notifier };
+  return { db, sent, topicsCreated, comments, updates, filed, route, routeGroup, tapInGroup, albums, ask, decisions, routed, pictures, camera, approvals, postAsks, notifier };
 }
 
 test('BULLPEN-122: a question with images goes to the project topic as an album, then the question with one button per option', async () => {
@@ -241,6 +248,20 @@ test('BULLPEN-122/179: in the overpour topic the router answers, files an overpo
   assert.equal(t.filed.length, 3);
   await t.routeGroup({ text: 'how is it going', messageId: 84, group: { chatId: GROUP } });
   assert.equal(t.route.length, 1);
+});
+
+test('BULLPEN-179: asked for screenshots in a topic, Kevin gets one with no ticket, or a plain line when none can be taken', async () => {
+  for (const outcome of [true, false, 'throw'] as const) {
+    const t = await setup();
+    await t.routeGroup({ text: '/topic overpour', messageId: 2, group: { chatId: GROUP, threadId: THREAD } });
+    t.camera.outcome = outcome;
+    t.decisions.push({ action: 'answer', reply: 'Here is the home page.', title: '', screenshot: true });
+    const before = t.sent.length;
+    await t.routeGroup({ text: 'can you show me some screenshots', messageId: 3, group: { chatId: GROUP, threadId: THREAD } });
+    assert.deepEqual(t.pictures, outcome === true ? [['overpour', 'Here is the home page.']] : [], String(outcome));
+    assert.deepEqual(t.sent.slice(before).map(({ text, opts }) => [text, opts.topic]), outcome === true ? [] : [['I could not take a screenshot of it just now.', 'overpour']], String(outcome));
+    assert.deepEqual(t.filed, [], String(outcome));
+  }
 });
 
 test('BULLPEN-122 (reviewer): a question that never reached Kevin is not left open to take his later answers', async () => {
