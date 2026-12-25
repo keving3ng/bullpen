@@ -100,7 +100,7 @@ import { scheduleFirstCanaryRotation } from './rotation/first-run.js';
 import { secretPolicies } from './rotation/policy.js';
 import { createRotationRunner, createSecretsDue } from './rotation/rotate.js';
 import type { RotationTicket } from './rotation/rotate.js';
-import { createIdleSlotReporter, idleHoldMs } from './scheduler/idle-slots.js';
+import { createOkrReporter } from './scheduler/okr-reports.js';
 import { createHeartbeatRunners } from './scheduler/heartbeat.js';
 import { createReleaseJob, releaseProjectActive } from './release/create.js';
 import type { ReleaseJob } from './release/job.js';
@@ -767,8 +767,9 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     inferOrdering: createOrderingSweeper({ db, redactor, projects: config.projects, workbench: leonWorkbench, now }),
     ...(releaseJob === undefined ? {} : { release: releaseJob }),
     outages: () => worldFeedOutages(db),
-    reportIdleSlots: createIdleSlotReporter({
-      db, redactor, now, maxHoldMs: idleHoldMs(config.heartbeatMinutes),
+    reportOkrs: createOkrReporter({
+      db, redactor, now, fetch: deps.fetch, projects: config.projects, heartbeatMinutes: config.heartbeatMinutes,
+      token: (project) => getSecret(githubTokenSecretOf(project)),
       post: createWorkbenchOkrPoster({ baseUrl: config.workbenchUrl, agent: LEON_AGENT, fetch: deps.fetch, token: workbenchToken }),
     }),
   });

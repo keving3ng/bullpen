@@ -56,7 +56,7 @@ export interface HeartbeatDeps extends ReadyCandidateDeps {
   inferOrdering?: (only?: readonly string[]) => Promise<void>;
   release?: { tick(): Promise<void> };
   outages?: () => string[];
-  reportIdleSlots?: () => Promise<void>;
+  reportOkrs?: () => Promise<void>;
 }
 
 export interface AutoStart {
@@ -767,7 +767,7 @@ async function beat(deps: HeartbeatDeps, options: HeartbeatOptions): Promise<Bea
   const wakeFailed = shouldWake && !wokeLeon;
   saveStoredState(deps.db, wakeFailed ? stateAfterFailedWake(previous, next, now, toReport) : next);
   logHeartbeat(deps, next, changes, wokeLeon, options, started, collected.snapshot.ready);
-  await deps.reportIdleSlots?.();
+  await deps.reportOkrs?.();
   const result: HeartbeatResult = started.length === 0 ? { changes, wokeLeon } : { changes, wokeLeon, started };
   return { result, wakeFailed };
 }
