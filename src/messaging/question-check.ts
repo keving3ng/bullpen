@@ -15,11 +15,13 @@ import { fenceUntrusted } from '../untrusted.js';
 import type { Pacer } from '../usage/pacer.js';
 
 export const GATEKEEPER_AGENT = 'gatekeeper';
+export const GATEKEEPER_READER_AGENT = 'bullpen-gatekeeper';
 const STAGE = 'question_check';
 const CHECK_TIMEOUT_MS = 3 * 60_000;
 const CHECK_PRIORITY = 1;
 const CHECKS_PER_RUN = 3;
 const ATTEMPTS_PER_QUESTION = 3;
+const ATTEMPT_WINDOW_MS = 60 * 60_000;
 const COMMENTS_SHOWN = 10;
 const REASON_MAX_CHARS = 1500;
 const LAPSING_KIND = 'product_direction';
@@ -43,6 +45,7 @@ const CheckAnswer = z.object({ decision: z.enum(['confirm', 'decline']), reason:
 export interface QuestionCheckDeps {
   db: DatabaseSync;
   redactor: Redactor;
+  now: () => Date;
   query: QueryFn;
   cwd: string;
   env: () => Record<string, string>;
@@ -91,10 +94,10 @@ async function askModel(deps: QuestionCheckDeps, prompt: string): Promise<z.infe
   }
 }
 
-function failedAttempts(db: DatabaseSync, askId: string): number {
+function failedAttempts(db: DatabaseSync, askId: string, since: Date): number {
   const row = db
-    .prepare(`SELECT count(*) AS n FROM events WHERE kind = 'warn' AND json_extract(payload, '$.stage') = ? AND json_extract(payload, '$.askId') = ?`)
-    .get(STAGE, askId);
+    .prepare(`SELECT count(*) AS n FROM events WHERE kind = 'warn' AND json_extract(payload, '$.stage') = ? AND json_extract(payload, '$.askId') = ? AND ts >= ?`)
+    .get(STAGE, askId, since.toISOString());
   return Number(row?.['n'] ?? 0);
 }
 
@@ -116,7 +119,8 @@ export async function checkQuestions(deps: QuestionCheckDeps): Promise<void> {
   const client = await deps.client();
   if (client === undefined) return;
   const unchecked = await client.listUnchecked();
-  const due = unchecked.filter((question) => failedAttempts(deps.db, question.id) < ATTEMPTS_PER_QUESTION).slice(0, CHECKS_PER_RUN);
+  const since = new Date(deps.now().getTime() - ATTEMPT_WINDOW_MS);
+  const due = unchecked.filter((question) => failedAttempts(deps.db, question.id, since) < ATTEMPTS_PER_QUESTION).slice(0, CHECKS_PER_RUN);
   for (const question of due) {
     const admitted = await deps.pacer.admit({ priority: CHECK_PRIORITY, activeRuns: deps.activeRuns() });
     if (!admitted.allow) return;
@@ -126,11 +130,12 @@ export async function checkQuestions(deps: QuestionCheckDeps): Promise<void> {
 
 export function createQuestionCheckedRunner(deps: QuestionCheckDeps, post: JobRunner): JobRunner {
   return async (...args) => {
+    const posted = await post(...args);
     try {
       await checkQuestions(deps);
     } catch (error) {
       appendEvent(deps.db, deps.redactor, { actor: GATEKEEPER_AGENT, kind: 'error', payload: { stage: STAGE, message: errorMessage(error) } });
     }
-    return post(...args);
+    return posted;
   };
 }
