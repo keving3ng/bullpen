@@ -129,7 +129,7 @@ test('rejects duplicate project names', () => {
 
 const CONFIG_KEYS = [
   'actThenTell', 'allowUnisolated', 'apiCreditKeyId', 'baoAddr', 'baoRoleId', 'baoSecretIdFile', 'blogPrivateTerms', 'blogPublishUrl', 'blogSchedule', 'canaryMaxAgeDays', 'capture', 'commandMaxMinutes', 'coordMemoryCapMiB', 'coordUser',
-  'credentialProbe', 'dataDir', 'decisionQueue', 'depCache', 'depsUser', 'factoryPhase', 'failoverCaps', 'gitIdentity', 'guardedCoordUser', 'healing', 'heartbeatMinutes', 'kegCliRepo', 'kegUrl', 'leonAdvisor', 'liveCheck', 'liveCheckProjects', 'projects', 'prototypeCoordUser', 'publicProjects', 'publicUrl', 'rotationWrites', 'runLimits', 'runtimeSettings', 'screenshotDiffRoutes', 'screenshotUser', 'screenshots', 'selfTrustedCreators', 'setupTiming', 'shadow', 'sttUrl', 'telegramOwnerId', 'ticketPriority', 'trustedProxies', 'trustedStarts', 'tz', 'usageOverride', 'usageTarget',
+  'credentialProbe', 'dataDir', 'decisionQueue', 'depCache', 'depsUser', 'factoryPhase', 'failoverCaps', 'gitIdentity', 'guardedCoordUser', 'healing', 'heartbeatMinutes', 'kegCliRepo', 'kegUrl', 'leonAdvisor', 'liveCheck', 'liveCheckProjects', 'projects', 'prototypeCoordUser', 'publicProjects', 'publicUrl', 'reroute', 'rotationWrites', 'runLimits', 'runtimeSettings', 'screenshotDiffRoutes', 'screenshotUser', 'screenshots', 'selfTrustedCreators', 'setupTiming', 'shadow', 'sttUrl', 'telegramOwnerId', 'ticketPriority', 'trustedProxies', 'trustedStarts', 'tz', 'usageOverride', 'usageTarget',
   'webClientNets', 'workbenchUrl',
 ];
 
@@ -657,4 +657,18 @@ test('BULLPEN-147: live_check_proofs takes release, health, screenshots and refu
   assert.deepEqual(loadConfig({ ...COORD_ENV }, withProofs(['health', 'health', 'screenshots'])).projects[0]?.liveCheckProofs, ['health', 'screenshots']);
   assert.equal(loadConfig({ ...COORD_ENV }, PROJECTS_JSON).projects[0]?.liveCheckProofs, undefined);
   assert.throws(() => loadConfig({ ...COORD_ENV }, withProofs(['ui:smoke'])), /live_check_proofs/);
+});
+
+test('BULLPEN-288: hand-offs default to suggestions with no agents, and only a complete agent entry is accepted', () => {
+  assert.deepEqual(loadConfig(FULL_ENV, PROJECTS_JSON).reroute, { mode: 'shadow', agents: [] });
+  const agent = { name: 'codex-mac', handles: ['needs_bigger_model'], workbench_projects: ['site'], workbench_write: true };
+  const load = (agents: unknown, mode = 'on') => loadConfig({ ...FULL_ENV, BULLPEN_REROUTE: mode, BULLPEN_REROUTE_AGENTS: typeof agents === 'string' ? agents : JSON.stringify(agents) }, PROJECTS_JSON).reroute;
+  assert.deepEqual(load([agent]), { mode: 'on', agents: [{ name: 'codex-mac', handles: ['needs_bigger_model'], workbenchProjects: ['site'], workbenchWrite: true }] });
+  const { workbench_write: _write, ...untrusted } = agent;
+  const refused: Array<[string, unknown]> = [
+    ['not JSON', '{'], ['no explicit write trust', [untrusted]], ['a policy reason', [{ ...agent, handles: ['code_in_docs_project'] }]], ['a Mac step', [{ ...agent, handles: ['needs_kevins_mac'] }]],
+    ['one of Bullpen\'s own agents', [{ ...agent, name: 'bullpen-leon' }]], ['twice the same agent', [agent, agent]], ['no projects', [{ ...agent, workbench_projects: [] }]],
+  ];
+  for (const [label, agents] of refused) assert.throws(() => load(agents), ConfigError, label);
+  assert.throws(() => load([agent], 'live'), ConfigError);
 });

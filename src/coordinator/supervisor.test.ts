@@ -589,6 +589,7 @@ function makeHarness(options: FakeOptions): Harness {
     blogPrivateTerms: [],
     publicProjects: [],
     selfTrustedCreators: [],
+    reroute: { mode: 'off', agents: [] },
     projects: [
       {
         name: 'overpour',

@@ -1,7 +1,10 @@
 import type { ServerResponse } from 'node:http';
 import { usageByTicket } from '../usage/usage-rows.js';
 import { auditFindingsView } from '../audit/findings-lifecycle.js';
-import { CAPABILITY_EXCLUDES, capabilityOf, listCapabilities } from '../triage/capability-ledger.js';
+import type { RerouteMode } from '../reroute/policy.js';
+import { rerouteGate, rerouteReport } from '../reroute/report.js';
+import { recommendationsSince, transfersSince } from '../reroute/store.js';
+import { CAPABILITY_EXCLUDES, capabilityOf, listCapabilities, weeklyCapabilityReport } from '../triage/capability-ledger.js';
 import type { DatabaseSync } from 'node:sqlite';
 import type { RunSummary } from '../coordinator/supervisor.js';
 import { listDirectives } from '../directives.js';
@@ -58,6 +61,7 @@ export interface ApiDeps {
   ticketStatus?(ticket: string): string | undefined;
   history(): HistoryFeed | undefined;
   capabilityFingerprint?(): string;
+  rerouteMode?: RerouteMode;
 }
 
 interface ApiResult {
@@ -226,8 +230,24 @@ function capabilityRoute(query: URLSearchParams, deps: ApiDeps, viewer: Viewer):
   return ok({ ...scope, tickets: capped.items, truncated: capped.truncated });
 }
 
+const REROUTE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
+function reroutesRoute(_query: URLSearchParams, deps: ApiDeps, viewer: Viewer): ApiResult {
+  if (deps.capabilityFingerprint === undefined || deps.rerouteMode === undefined) return { status: HTTP_NOT_FOUND, body: { error: 'not_found' } };
+  const now = deps.now();
+  const since = new Date(now.getTime() - REROUTE_WINDOW_MS);
+  const gate = rerouteGate(deps.db, weeklyCapabilityReport(deps.db, deps.capabilityFingerprint(), now), now);
+  const recommendations = capBySize(recommendationsSince(deps.db, since).map(({ textFingerprint: _text, waitingOn, ...row }) => (viewer.chat && waitingOn !== undefined ? { ...row, waitingOn } : row)), 'first');
+  const transfers = capBySize(transfersSince(deps.db, since).map(({ textFingerprint: _text, detail, ...row }) => (viewer.chat && detail !== undefined ? { ...row, detail } : row)), 'first');
+  return ok({
+    mode: deps.rerouteMode, gate, report: rerouteReport(deps.db, now),
+    recommendations: recommendations.items, transfers: transfers.items, truncated: recommendations.truncated || transfers.truncated,
+  });
+}
+
 const ROUTES = new Map<string, ApiRoute>([
   ['/api/capability', capabilityRoute],
+  ['/api/reroutes', reroutesRoute],
   ['/api/events', eventsRoute],
   ['/api/queue', queueRoute],
   ['/api/directives', directivesRoute],

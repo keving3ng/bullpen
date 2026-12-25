@@ -46,6 +46,7 @@ export interface TriageRunDeps {
   protectedProjects?: readonly string[];
   readingListProjects?: readonly string[];
   capability?: CapabilityConfig;
+  reroute?: (listed: readonly ProjectTickets[]) => Promise<void>;
 }
 
 export interface TriageRunSummary {
@@ -227,9 +228,18 @@ function sweepGuarded(deps: Pick<TriageRunDeps, 'db' | 'redactor' | 'capability'
   }
 }
 
-export async function sweepOnly(deps: Pick<TriageRunDeps, 'db' | 'redactor' | 'workbench' | 'capability' | 'now'>): Promise<void> {
+async function rerouteGuarded(deps: Pick<TriageRunDeps, 'db' | 'redactor' | 'reroute'>, listed: ProjectTickets[]): Promise<void> {
+  try {
+    await deps.reroute?.(listed);
+  } catch (error) {
+    appendEvent(deps.db, deps.redactor, { actor: TRIAGE_ACTOR, kind: 'error', payload: { stage: 'reroute', message: errorMessage(error) } });
+  }
+}
+
+export async function sweepOnly(deps: Pick<TriageRunDeps, 'db' | 'redactor' | 'workbench' | 'capability' | 'reroute' | 'now'>): Promise<void> {
   const gathered = await gatherOpenTickets(deps.workbench);
   sweepGuarded(deps, gathered.projects, deps.now?.() ?? new Date());
+  await rerouteGuarded(deps, gathered.projects);
 }
 
 export async function runTriage(deps: TriageRunDeps): Promise<TriageRunSummary> {
@@ -237,6 +247,7 @@ export async function runTriage(deps: TriageRunDeps): Promise<TriageRunSummary> 
   logListingFailures(deps, gathered.failures);
   const now = deps.now?.() ?? new Date();
   sweepGuarded(deps, gathered.projects, now);
+  await rerouteGuarded(deps, gathered.projects);
   const candidates = triageCandidates(gathered.projects, triagedTicketIds(deps.db), undefined, undecidedFingerprints(deps.db)).filter((candidate) => activeHold(deps.db, candidate.ticket.id, now) === undefined);
   const notStuck = candidates.filter((candidate) => !isStuck(deps.db, candidate.ticket.id, candidate.ticket.version));
   const cutover = notStuck.length === 0 ? NO_CUTOVER : await deps.authCutover();

@@ -14,7 +14,7 @@ import { refuseHeldTicket } from '../holds.js';
 import type { HasKegToken } from '../keg-token-presence.js';
 import { START_UNAPPROVED_REASON } from '../ticket-starts.js';
 import type { StartStatus, TicketStartGate } from '../ticket-starts.js';
-import { isTrustedCreatorStart } from '../trusted-start.js';
+import { hasHumanHold, isTrustedCreatorStart } from '../trusted-start.js';
 import { hasOpenTicketStart } from '../store/ticket-starts.js';
 import { SELF_START_GRANTS, hasRecordedDenial, selfStartWindowAllows } from './self-start-window.js';
 import { refuseUnapprovedExternalTicket, ticketFingerprint } from '../triage/approval.js';
@@ -22,6 +22,7 @@ import { refuseUntriagedTicket } from '../triage/events.js';
 import { capabilityRefusal, preflightTicket } from '../triage/preflight.js';
 import { TRIAGE_EVERY_TICKET_SINCE } from '../triage/select.js';
 import { isSubscriptionUsageRefusal } from '../usage/failover.js';
+import { areStartsPaused } from '../usage/live-limits.js';
 import { currentRunCeiling } from '../usage/pacer.js';
 import type { Pacer, PacerDecision, RunLimits } from '../usage/pacer.js';
 import { repoFull } from '../repo-limit.js';
@@ -133,13 +134,39 @@ async function refusalBeforeDirective(
   }
   const humanRefusal = refuseSupervisedStart(project, ticket);
   if (humanRefusal !== undefined) return humanRefusal;
-  const selfRefusal = refuseUntrustedSelfTicket(ticket, project.name, deps.projects, deps.selfTrustedCreators, await cutoverOnce());
+  return (await policyRefusal(deps, project.name, ticket, openSubtickets, cutoverOnce))
+    ?? capabilityRefusal(preflightTicket(ticket, project, deps.projects, isProtectedProject(project)));
+}
+
+type PolicyDeps = Pick<ReadyCandidateDeps, 'db' | 'projects' | 'selfTrustedCreators' | 'now'>;
+
+async function policyRefusal(
+  deps: PolicyDeps, projectName: string, ticket: WorkbenchTicket, openSubtickets: readonly string[], cutoverOnce: CutoverOnce,
+): Promise<string | undefined> {
+  const selfRefusal = refuseUntrustedSelfTicket(ticket, projectName, deps.projects, deps.selfTrustedCreators, await cutoverOnce());
   if (selfRefusal !== undefined) return selfRefusal;
   const externalRefusal = refuseUnapprovedExternalTicket(deps.db, ticket, await cutoverOnce(), deps.selfTrustedCreators);
   if (externalRefusal !== undefined) return externalRefusal;
   return refuseUnclaimableTicket(ticket, openSubtickets, inferredWaitsOf(deps.db, ticket.id)) ?? refuseRepeatClaimFailure(deps.db, ticket, deps.now()) ?? refuseHeldTicket(deps.db, ticket.id, deps.now())
-    ?? refuseUntriagedTicket(deps.db, ticket, deps.now(), TRIAGE_EVERY_TICKET_SINCE)
-    ?? capabilityRefusal(preflightTicket(ticket, project, deps.projects, isProtectedProject(project)));
+    ?? refuseUntriagedTicket(deps.db, ticket, deps.now(), TRIAGE_EVERY_TICKET_SINCE);
+}
+
+export type HandoffCheckDeps = PolicyDeps & Pick<ReadyCandidateDeps, 'workbench' | 'authCutover'>;
+
+export async function refuseHandoff(deps: HandoffCheckDeps, ticket: WorkbenchTicket): Promise<string | undefined> {
+  const labelRefusal = refuseLabelledTicket(ticket);
+  if (labelRefusal !== undefined) return labelRefusal;
+  if (hasHumanHold(ticket)) return 'ticket has a label that keeps it for Kevin, or its labels cannot be read';
+  if (areStartsPaused(deps.db)) return 'automatic starts are paused';
+  const inactive = (await deps.workbench.listProjects()).some((project) => project.id === ticket.projectId && project.status !== 'active');
+  if (inactive) return `Workbench project ${ticket.projectId} is paused or archived`;
+  const subtickets = (await openSubticketsOf(deps.workbench, ticket.projectId, [ticket])).get(ticket.id.toUpperCase()) ?? [];
+  const refusal = await policyRefusal(deps, ticket.projectId, ticket, subtickets, deps.authCutover);
+  if (refusal !== undefined) return refusal;
+  const directive = resolveDispatchDirective(deps.db, ticket, undefined);
+  if (!directive.ok) return directive.reason;
+  if (getDirective(deps.db, directive.directiveId)?.active !== true) return INACTIVE_DIRECTIVE_REASON;
+  return isAutoDispatchCapped(deps.db, ticket.id, deps.now(), ticket.version) ? AUTO_CAP_REASON : undefined;
 }
 
 async function candidateFor(

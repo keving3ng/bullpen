@@ -11,6 +11,7 @@ import { insertJob } from '../store/jobs.js';
 import { upsertHold } from '../store/holds.js';
 import { writeLiveOverride } from '../store/live-overrides.js';
 import { liveOverrideStatus } from '../live-override-command.js';
+import { endTransfer, recordRecommendation, reserveTransfer, setWaitingOn } from '../reroute/store.js';
 import { Redactor } from '../store/redact.js';
 import { recordWriteup } from '../store/writeups.js';
 import type { UsageStatus } from '../usage/pacer.js';
@@ -49,6 +50,7 @@ function apiDeps(db: DatabaseSync, redactor: Redactor, now: () => Date, usage: U
     tz: 'America/Toronto',
     history: () => ({ generated_at: NOW.toISOString(), time_zone: 'UTC', days: [], weeks: [], flow: flowOf([], new Set(), new Date(NOW_MS)) }),
     capabilityFingerprint: () => CAPABILITY_FINGERPRINT,
+    rerouteMode: 'shadow',
   };
 }
 
@@ -207,6 +209,22 @@ test('BULLPEN-203: /api/capability lists and details stored verdicts, read-only,
     assert.equal((await getJson(h, '/api/capability?project=other')).body !== undefined, true);
     for (const bad of ['ticket=../x', 'project=a%20b']) assert.equal((await getJson(h, `/api/capability?${bad}`)).status, 400, bad);
   }, (db) => seedCapability(db, 'ALPHA-3', 'on the Mac'));
+});
+
+test('BULLPEN-288: /api/reroutes reports suggestions and transfers, with hold reasons and errors only behind a session', async () => {
+  await withApi(async (h) => {
+    const open = (await getJson(h, '/api/reroutes')).body as { mode: string; gate: { open: boolean }; report: Record<string, unknown>; transfers: Array<Record<string, unknown>> };
+    assert.deepEqual([open.mode, open.gate.open, open.report['transfersFailed'], open.transfers[0]?.['state']], ['shadow', false, 1, 'failed']);
+    assert.equal(JSON.stringify(open).includes('private reason'), false);
+    const signed = JSON.stringify((await getJson(h, '/api/reroutes', true)).body);
+    assert.match(signed, /private reason one[\s\S]*private reason two/);
+  }, (db) => {
+    const plan = { kind: 'route', agent: 'codex-mac' } as const;
+    const { recommendation } = recordRecommendation(db, { ticket: 'ALPHA-3', workbenchProject: 'alpha', version: 1, textFingerprint: 'f', reasons: ['needs_bigger_model'], plan }, NOW);
+    setWaitingOn(db, recommendation.id, 'private reason one');
+    const transfer = reserveTransfer(db, recommendation, 'codex-mac', NOW);
+    endTransfer(db, transfer?.id ?? 0, 'failed', 'private reason two', NOW);
+  });
 });
 
 test('BULLPEN-397: a blocked release reason is read only with a session; the open page and a bad token get nothing', async () => {

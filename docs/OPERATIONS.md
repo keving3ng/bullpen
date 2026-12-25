@@ -45,6 +45,8 @@
 | `BULLPEN_API_CREDIT_RESET_DAY` | no | BULLPEN-171: the local day of the month (`1`-`28`, default `1`) the plan's API credit renews. The API-credit cap and its "credit used up" mark count from that day to the day before it next month, in `BULLPEN_TZ` (default: the calendar month). Kevin's credit arrives on the 18th, so production sets `18`. OpenRouter always uses the calendar month. Anything else is a config error |
 | `BULLPEN_API_CREDIT_KEY_ID` | no | BULLPEN-172: the API-credit key's id in the Console (`apikey_...`, not a secret). With the `anthropic-admin-key` vault secret it switches on the daily check of the ledger against Anthropic's own token counts for that key (see "API-credit spend accuracy"). Unset: no check |
 | `BULLPEN_OPENROUTER_MONTHLY_USD` | no | BULLPEN-159: monthly cap in dollars on runs billed to OpenRouter (tier 3), default `25`; `0` turns that tier off. See "Usage failover chain" |
+| `BULLPEN_REROUTE` | no | Hand-offs of tickets a run cannot do (BULLPEN-288): `shadow` (default) only records suggestions, `on` also hands off once the accuracy check passes, `off` does neither and takes back unclaimed offers. See "Hand-offs to other agents" |
+| `BULLPEN_REROUTE_AGENTS` | no | JSON list of the agents that may take hand-offs. Default `[]`: none. See "Hand-offs to other agents" |
 | `BULLPEN_CAPTURE`, `BULLPEN_CREDENTIAL_PROBE`, `BULLPEN_SETUP_TIMING`, `BULLPEN_TICKET_PRIORITY`, `BULLPEN_USAGE_OVERRIDE`, `BULLPEN_RUNTIME_SETTINGS` | no | On by default since BULLPEN-163 (BULLPEN-95, 153, 94, 150, 149, 145); `off` (exactly) turns each off. See each one's section |
 | `BULLPEN_DECISION_QUEUE` | no | BULLPEN-174: on by default; `off` (exactly) sends every question and notice as it comes. See "Decision queue" |
 | `PORT` | no | Health server port, default `8410` |
@@ -3010,3 +3012,41 @@ through the queue (src/messaging/decision-queue.ts, tables `decision_queue` and 
 Runs in a protected docs-only project (kegclaude) may change documentation only, and Bullpen never moves such tickets
 to Ready. A one-tap code-run grant was built under BULLPEN-175 and then reverted (Kevin, 2026-12-18): no tap grants code
 changes, no grant approves a start, and no run takes grant paths. Re-enabling needs a gated design and Kevin's approval.
+
+## Hand-offs to other agents (BULLPEN-288)
+
+When the capability check (BULLPEN-203) says a run cannot do a Ready ticket, the router in `src/reroute/` decides after
+each triage sweep (every 30 minutes) whether another agent may take it.
+
+- **What can move.** Only `needs_bigger_model` and `no_bullpen_project`. A ticket with any other reason is never handed
+  off: a step on Kevin's Mac, code in a docs-only project or a missing deploy (policy), another repository, Bullpen's own
+  data, and every protected project. It gets an explanation with the next step instead.
+- **Who may take it.** Only an agent in `BULLPEN_REROUTE_AGENTS`, for example
+  `[{"name": "codex-mac", "handles": ["needs_bigger_model"], "workbench_projects": ["site"], "workbench_write": true}]`.
+  `name` is the agent's Workbench name (what it claims as), `workbench_projects` the Workbench project ids it may work in,
+  and `workbench_write` Kevin's explicit statement that Workbench lets it write. Bullpen has no Workbench call that reads
+  another agent's trust, so set it to `false` (or remove the agent) as soon as that trust ends.
+- **Shadow (default).** Nothing is written to Workbench. Each suggestion is stored (`reroute_recommendations`) and later
+  compared with what happened: `confirmed` (the named agent claimed it, or a run blocked for the missing capability),
+  `false_block` (a run finished it), `misroute` (another agent claimed it), `superseded` (the text changed) or
+  `unverified` (it closed unseen).
+- **Before the first live hand-off.** `on` still hands nothing off until: the first suggestion naming an agent is a week
+  old, at least 10 such suggestions from the last 28 days have a known outcome, at most 10% of those were wrong, and the
+  week's capability check covers at least 90% of open tickets with at most 10% of flagged tickets finished anyway. If
+  accuracy drops later, new hand-offs stop by themselves. With `on`, explanations are commented on tickets (once per text)
+  even while this check is not met.
+- **A hand-off.** Bullpen re-reads the ticket, claims it, checks everything again under the claim (text, project, fresh
+  capability evidence, agent and trust, labels, holds, dependencies, subtickets, outside approval, `/pause`, directive,
+  start cap), adds the label `handoff:<agent>`, comments, and releases it to Ready. Status, priority and dependencies are
+  unchanged. While the label is there, no Bullpen start takes the ticket, Kevin's own included. Anything that fails undoes
+  the label. If the undo fails too, the transfer stays `returning` and every sweep retries it.
+- **When it ends.** `completed` (the agent was seen holding the claim and the ticket is done), `closed` (closed without
+  that), `returned` (not claimed within a day, given back, blocked, or a check no longer passes), `misrouted` (another
+  agent claimed it), `failed`, or `rolled_back`. The same text is never offered to the same agent twice, and a ticket gets at
+  most 3 tries in 7 days.
+- **Roll back.** Set `BULLPEN_REROUTE=shadow` (or `off`): the next sweep takes back every unclaimed offer. A ticket its
+  agent already claimed stays with it until the agent finishes or releases it. To take one ticket back, remove its label.
+- **Where to look.** `GET /api/reroutes` (last 7 days: mode, accuracy check, suggestions, transfers; hold reasons and errors
+  only with a session), `reroute` events, and the "Hand-offs to other agents" part of the weekly digest's capability line.
+  A wasted run counts as avoided when a hand-off completed and no Bullpen run started on the ticket after it.
+- **Not known.** Whether an agent notices a hand-off: Bullpen has no channel to wake one, only the label and the comment.

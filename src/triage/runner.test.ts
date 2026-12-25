@@ -104,8 +104,14 @@ test('every Workbench project is triaged, oldest first, and claimed or non-needs
     },
   });
   h.deps.capability = { projects: [], isProtected: () => false };
+  const rerouted: string[] = [];
+  h.deps.reroute = async (listed) => {
+    rerouted.push(...listed.map((project) => project.projectId));
+    throw new Error('router down');
+  };
   const summary = await runTriage(h.deps);
-  assert.deepEqual(summary, { triaged: 3, skipped: 0, stuck: 0, stopped: false });
+  assert.deepEqual(summary, { triaged: 3, skipped: 0, stuck: 0, stopped: false }, 'BULLPEN-288: a failing router does not stop triage');
+  assert.deepEqual(rerouted, ['pour', 'infra']);
   assert.deepEqual(h.db.prepare('SELECT ticket FROM capability_verdicts ORDER BY ticket').all().map((row) => row['ticket']), ['INFRA-7', 'POUR-1', 'POUR-2', 'POUR-3', 'POUR-4']);
   assert.deepEqual(h.updates.map((update) => update.id), ['POUR-1', 'INFRA-7', 'POUR-2']);
   assert.ok(h.updates.every((update) => update.version === 7 && update.patch['status'] === 'ready'));

@@ -48,7 +48,7 @@ function isWaitingOnTess(ticket: WorkbenchTaskDetail): boolean {
     && blocker?.resolutionOwner === 'agent' && blocker.resolutionAction === UNDECIDED_ACTION;
 }
 
-export function ticketTextFingerprint(ticket: WorkbenchTaskDetail): string {
+export function ticketTextFingerprint(ticket: Pick<WorkbenchTaskDetail, 'title' | 'description' | 'acceptance'>): string {
   return createHash('sha256').update(JSON.stringify([ticket.title, ticket.description, ticket.acceptance])).digest('hex');
 }
 

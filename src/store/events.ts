@@ -25,7 +25,8 @@ export type EventKind =
   | 'lesson'
   | 'assumption_check'
   | 'suite_run'
-  | 'test_catalog';
+  | 'test_catalog'
+  | 'reroute';
 
 export interface NewEvent {
   actor: string;

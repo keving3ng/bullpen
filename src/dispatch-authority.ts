@@ -6,6 +6,7 @@ import type { ProjectConfig } from './config.js';
 import { creatorNameBelievable } from './creator-auth.js';
 import type { AuthCutover } from './creator-auth.js';
 import { getTicketDirective } from './directives.js';
+import { reroutedTo } from './reroute/label.js';
 import { RELEASE_STOP_OUTCOME } from './run-outcomes.js';
 import { ownVersion } from './store/ticket-versions.js';
 import { fenceUntrusted } from './untrusted.js';
@@ -190,7 +191,9 @@ export function isHumanOnlyTicket(ticket: Pick<WorkbenchTicket, 'labels'>): bool
 }
 
 export function refuseHumanOnlyTicket(ticket: Pick<WorkbenchTicket, 'labels'>): string | undefined {
-  return isHumanOnlyTicket(ticket) ? HUMAN_ONLY_REASON : undefined;
+  if (isHumanOnlyTicket(ticket)) return HUMAN_ONLY_REASON;
+  const agent = reroutedTo(ticket.labels);
+  return agent === undefined ? undefined : `ticket is handed off to another agent (label handoff:${agent}): Bullpen starts it again only once the label is removed`;
 }
 
 export const WORKBENCH_HOLD_REASON = 'ticket is labelled hold or on-hold in Workbench: no start, retry or approval takes it until the label is removed';

@@ -66,7 +66,7 @@ import { createMemoryReader } from './leon/tools-memory.js';
 import { TurnContext } from './leon/turn-context.js';
 import { createLeonNotify } from './leon/turn-notices.js';
 import { startApprovedTicket } from './triage/start-now.js';
-import { inactiveWorkbenchProjects, readyCandidates } from './scheduler/auto-dispatch.js';
+import { inactiveWorkbenchProjects, refuseHandoff, readyCandidates } from './scheduler/auto-dispatch.js';
 import { createOrderingSweeper } from './scheduler/inferred-order.js';
 import { createBriefRunner, createDigestRunner } from './messaging/brief.js';
 import { createNotifier, runPendingResend } from './messaging/notifier.js';
@@ -145,6 +145,8 @@ import { routerFacts } from './router-facts.js';
 import { createTriageRunner, runTriage, sweepOnly, TRIAGE_PRIORITY } from './triage/runner.js';
 import { capabilityFingerprint, weeklyCapabilityLine, weeklyCapabilityReport } from './triage/capability-ledger.js';
 import type { CapabilityConfig } from './triage/capability-ledger.js';
+import { rerouteGate, rerouteReport, weeklyRerouteLine } from './reroute/report.js';
+import { createRerouter, REROUTE_AGENT } from './reroute/router.js';
 import { createTriageTapHandler } from './triage/tap.js';
 import { createTypedStartHandler } from './triage/typed-start.js';
 import { healthUrlStatus } from './clients/health-url.js';
@@ -787,7 +789,11 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     staleWaits: () => staleWaitsOrReport(db, redactor, () => currentWaitRows({ db, projects: config.projects, inactiveProjects: async () => inactiveWorkbenchProjects(leonWorkbench), listTasks: (projectId, status) => leonWorkbench.listTasks(projectId, status), onError: (message) => appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage: 'stale_waits', message } }) }).then((rows) => groupStaleWaits(rows, now()))),
     failoverLine: () => failoverStatusLine(db, config.failoverCaps, now(), config.tz),
     runtimeLine: () => (config.runtimeSettings ? runtimeDigestLine() : undefined),
-    capabilityLine: () => weeklyCapabilityLine(weeklyCapabilityReport(db, capabilityFingerprint(capabilityConfig), now())),
+    capabilityLine: () => {
+      const baseline = weeklyCapabilityReport(db, capabilityFingerprint(capabilityConfig), now());
+      const lines = [weeklyCapabilityLine(baseline), weeklyRerouteLine(rerouteReport(db, now()), config.reroute.mode, rerouteGate(db, baseline, now()))].filter((line) => line !== undefined);
+      return lines.length === 0 ? undefined : lines.join(' ');
+    },
     selfDeploys: listOwnSelfDeploys,
     ticketState: (id: string) => leonWorkbench.getTicketState(id),
     flow: async () => (await history.current())?.flow,
@@ -839,18 +845,25 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     }),
   };
   const triageWorkbench = workbenchFor(TRIAGE_AGENT);
+  const rerouteWorkbench = workbenchFor(REROUTE_AGENT);
+  const reroute = createRerouter({
+    db, redactor, workbench: rerouteWorkbench, capability: capabilityConfig, settings: config.reroute, now,
+    isProtectedTicket: (ticket) => protectedProjectOfTicket(ticket, config.projects) !== undefined,
+    refuse: (ticket) => refuseHandoff({ db, projects: config.projects, workbench: rerouteWorkbench, selfTrustedCreators: config.selfTrustedCreators, authCutover, now }, ticket),
+  });
   const triage = createTriageRunner({
     db,
     redactor,
     pacer,
     activeRuns: () => supervisor.activeRuns().length,
-    sweepOnly: () => sweepOnly({ db, redactor, workbench: triageWorkbench, capability: capabilityConfig, now }),
+    sweepOnly: () => sweepOnly({ db, redactor, workbench: triageWorkbench, capability: capabilityConfig, reroute, now }),
     triage: () => whileActive(triageActivity, () => runTriage({
       db,
       redactor,
       workbench: triageWorkbench,
       authCutover,
       capability: capabilityConfig,
+      reroute,
       lowUrgencyProjects: config.projects.filter((project) => project.kind === 'docs').map((project) => project.workbenchProject),
       protectedProjects: config.projects.filter(isProtectedProject).map((project) => project.workbenchProject),
       readingListProjects: config.projects.filter((project) => project.readingList === true).map((project) => project.workbenchProject),
@@ -1133,6 +1146,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     ticketStatus: (ticket) => ticketStatuses.statusOf(ticket),
     history: () => history.read(),
     capabilityFingerprint: () => capabilityFingerprint(capabilityConfig),
+    rerouteMode: config.reroute.mode,
   });
   const webSite = loadStaticSite(defaultSiteDir(), config.publicUrl);
   if (webSite.index === undefined) {

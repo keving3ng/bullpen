@@ -20,6 +20,10 @@ export const CAPABILITY_EXCLUDES = ['dependencies', 'human_approvals', 'release_
 
 const CAPABILITY_BLOCK = /capability_mismatch|not a bullpen project|kevin'?s (?:mac|laptop)|home folder|only on the mac|bigger model|max(?:imum)? effort|(?:has|have) no deploy|no deploy (?:configured|step)|(?:cannot|can't|could not) (?:read|reach|open) (?:bullpen'?s (?:own )?database|the (?:\w+ )?repo)|another repo(?:sitory)?|not a (?:managed|configured) (?:project|repo)/i;
 
+export function isCapabilityBlock(reason: string): boolean {
+  return CAPABILITY_BLOCK.test(reason);
+}
+
 export type CapabilityFreshness = 'fresh' | 'stale';
 
 export interface CapabilityRow {
@@ -198,7 +202,7 @@ export function weeklyCapabilityReport(db: DatabaseSync, fingerprint: string, no
   };
   const since = now.getTime() - WEEK_MS;
   const week = listRecentRuns(db, { limit: WEEKLY_RUNS_LIMIT }).filter((run) => Date.parse(run.endedAt) >= since);
-  const capabilityBlocks = week.filter((run) => run.outcome === BLOCKED_OUTCOME && CAPABILITY_BLOCK.test(run.reason ?? ''));
+  const capabilityBlocks = week.filter((run) => run.outcome === BLOCKED_OUTCOME && isCapabilityBlock(run.reason ?? ''));
   const missed = [...new Set(capabilityBlocks.filter((run) => verdictAtStart(run) === 'supported').map((run) => run.ticket.toUpperCase()))];
   const incorrectBlocks = [...new Set(week.filter((run) => run.outcome === DONE_OUTCOME && verdictAtStart(run) === 'unavailable').map((run) => run.ticket.toUpperCase()))];
   return {

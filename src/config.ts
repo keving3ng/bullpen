@@ -10,6 +10,8 @@ import { parseSchedule } from './scheduler/schedule.js';
 import { deniedPatternProblem } from './coordinator/denied-paths.js';
 import { CONDITION_IDS } from './healing/healer.js';
 import type { ConditionId } from './healing/healer.js';
+import { REROUTE_MODES, ROUTABLE_REASONS } from './reroute/policy.js';
+import type { RerouteAgent, RerouteMode } from './reroute/policy.js';
 import { DEFAULT_WEB_CLIENT_NETS, parseClientNets } from './web/client-gate.js';
 
 const DEFAULT_DATA_DIR = '/data';
@@ -188,6 +190,7 @@ export interface AppConfig {
   coordMemoryCapMiB: number | undefined;
   commandMaxMinutes: number;
   healing?: HealingSettings;
+  reroute: { mode: RerouteMode; agents: RerouteAgent[] };
   projects: ProjectConfig[];
 }
 
@@ -289,6 +292,22 @@ function isHttpsOrigin(value: string): boolean {
   return url.username === '' && url.password === '' && url.search === '' && url.hash === '' && url.pathname === '/';
 }
 
+const rerouteAgentsSchema = z.array(z.object({
+  name: z.string().regex(/^[a-z][a-z0-9-]{0,39}$/, 'must be a Workbench agent name in lower case').refine((name) => !name.startsWith('bullpen'), 'must not be one of Bullpen\'s own agents'),
+  handles: z.array(z.enum(ROUTABLE_REASONS)).min(1),
+  workbench_projects: z.array(requiredString).min(1),
+  workbench_write: z.boolean(),
+}).strict()).refine((agents) => findDuplicateNames(agents.map((agent) => agent.name)).length === 0, 'agent names must be unique');
+
+function parseJson(value: string, ctx: z.RefinementCtx): unknown {
+  try {
+    return JSON.parse(value);
+  } catch {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'must be JSON' });
+    return z.NEVER;
+  }
+}
+
 const envSchema = z.object({
   BULLPEN_DATA_DIR: requiredString.default(DEFAULT_DATA_DIR),
   WORKBENCH_URL: requiredString,
@@ -365,6 +384,8 @@ const envSchema = z.object({
     z.string().refine((value) => parseCommaList(value).every((id) => (CONDITION_IDS as readonly string[]).includes(id)), `must be a comma-separated list of ${CONDITION_IDS.join(', ')}`).optional(),
   ),
   BULLPEN_HEALING_EXIT_ON_STALL: z.preprocess(emptyToUndefined, z.enum(['1', '0']).optional()),
+  BULLPEN_REROUTE: z.preprocess(emptyToUndefined, z.enum(REROUTE_MODES).default('shadow')),
+  BULLPEN_REROUTE_AGENTS: z.preprocess(emptyToUndefined, z.string().default('[]').transform(parseJson).pipe(rerouteAgentsSchema)),
   BULLPEN_COMMAND_MAX_MINUTES: z.preprocess(
     emptyToUndefined,
     z.string().regex(/^\d+$/, 'must be a whole number of minutes').refine((value) => isPositiveSafeInteger(value) && Number(value) <= MAX_COMMAND_MINUTES, `must be 1..${MAX_COMMAND_MINUTES}`).default(DEFAULT_COMMAND_MAX_MINUTES),
@@ -711,6 +732,10 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
       enabled: values.BULLPEN_HEALING !== 'off' && values.BULLPEN_HEALING !== '0',
       disabled: parseCommaList(values.BULLPEN_HEALING_DISABLE) as ConditionId[],
       exitOnLoopStall: values.BULLPEN_HEALING_EXIT_ON_STALL === '1',
+    },
+    reroute: {
+      mode: values.BULLPEN_REROUTE,
+      agents: values.BULLPEN_REROUTE_AGENTS.map((agent) => ({ name: agent.name, handles: agent.handles, workbenchProjects: agent.workbench_projects, workbenchWrite: agent.workbench_write })),
     },
     projects,
   };

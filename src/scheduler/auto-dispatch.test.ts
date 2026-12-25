@@ -14,7 +14,9 @@ import type { PacerDecision, PacerDenial } from '../usage/pacer.js';
 import { HUMAN_ONLY_REASON, WORKBENCH_HOLD_REASON } from '../dispatch-authority.js';
 import { EXTERNAL_UNAPPROVED_REASON, ticketFingerprint } from '../triage/approval.js';
 import { TRIAGE_EVERY_TICKET_SINCE } from '../triage/select.js';
-import { readyCandidates } from './auto-dispatch.js';
+import { writeLiveOverride } from '../store/live-overrides.js';
+import { readyCandidates, refuseHandoff } from './auto-dispatch.js';
+import type { HandoffCheckDeps } from './auto-dispatch.js';
 import type { ReadyCandidate } from './auto-dispatch.js';
 
 const NOW = new Date();
@@ -475,4 +477,39 @@ test('a preview listing refuses a labelled Ready ticket and writes nothing to Wo
   const candidates = await setup(patches).run({ ready: { pour: [labelled] } });
   assert.deepEqual(candidates.map((c) => [c.ticket, c.verdict]), [['P-2', 'refused']]);
   assert.deepEqual(patches, []);
+});
+
+test('BULLPEN-288: a hand-off keeps every hold, approval, dependency and pause, and a handed-off ticket is never started', async () => {
+  const base = { ...ticket('P-1', 'pour', 2), createdAt: 1 };
+  const cases: Array<[string, Partial<WorkbenchTicket>, (s: Setup, deps: HandoffCheckDeps) => void, RegExp | undefined]> = [
+    ['free', {}, () => undefined, undefined],
+    ['human step', { labels: ['human-step'] }, () => undefined, /human-step/],
+    ['Workbench hold', { labels: ['hold'] }, () => undefined, /hold/],
+    ['a security decision', { labels: ['security'] }, () => undefined, /keeps it for Kevin/],
+    ['unreadable labels', { labelsUnreadable: true }, () => undefined, /cannot be read/],
+    ['already handed off', { labels: ['handoff:codex-mac'] }, () => undefined, /handed off to another agent/],
+    ['unmet dependency', { blockedBy: ['P-0'] }, () => undefined, /waiting_on_dependencies: P-0/],
+    ['open subticket', {}, (_s, deps) => { deps.workbench.listTasks = async () => [{ ...base, id: 'P-2', parentId: 'P-1', createdAt: 1, claimActive: false, workType: '', dependsOn: [], externalSource: false }]; }, /waiting_on_subtickets: P-2/],
+    ['from outside, unapproved', { externalSource: true }, () => undefined, /has not approved/],
+    ['protected project, unknown creator', { projectId: 'bench', createdBy: 'stranger' }, () => undefined, /protected project/],
+    ['Kevin\'s hold', {}, (s) => { placeHold(s.db, s.redactor, { ticket: 'P-1', reason: 'wait', actor: 'kevin', until: undefined, now: NOW }); }, /held by Kevin/],
+    ['starts paused', {}, (s) => writeLiveOverride(s.db, 'starts_paused', { value: 1, setBy: 'kevin', setAt: NOW }), /paused/],
+    ['paused Workbench project', {}, (_s, deps) => { deps.workbench.listProjects = async () => [{ id: 'pour', name: 'pour', status: 'paused' }]; }, /paused or archived/],
+    ['directive off', {}, (s) => { setDirectiveActive(s.db, 0, false); }, /inactive_directive/],
+    ['start cap reached', {}, (s) => recordAutoDispatches(s, 'P-1', 3), /cap reached/],
+  ];
+  for (const [label, overrides, prepare, reason] of cases) {
+    const s = setup();
+    const workbench = { listProjects: async () => [], listTasks: async () => [] } as unknown as WorkbenchClient;
+    const deps: HandoffCheckDeps = { db: s.db, projects: PROJECTS, workbench, selfTrustedCreators: [], authCutover: async () => ({}), now: () => NOW };
+    prepare(s, deps);
+    const refusal = await refuseHandoff(deps, { ...base, ...overrides });
+    if (reason === undefined) assert.equal(refusal, undefined, label);
+    else assert.match(refusal ?? '', reason, label);
+  }
+  const patches: Array<{ id: string; patch: Record<string, unknown> }> = [];
+  const [candidate] = await setup(patches).run({ writeBlocks: true, ready: { pour: [{ ...base, labels: ['handoff:codex-mac'] }] } });
+  assert.equal(candidate?.verdict, 'refused');
+  assert.match(candidate?.reason ?? '', /handoff:codex-mac/);
+  assert.deepEqual(patches, [], 'and it stays Ready for the other agent');
 });

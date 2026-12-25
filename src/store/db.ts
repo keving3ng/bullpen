@@ -523,6 +523,41 @@ CREATE TABLE IF NOT EXISTS capability_verdicts (
   changed_at TEXT NOT NULL,
   closed_at TEXT
 );
+-- BULLPEN-288: what the capability router suggested for a ticket a run cannot do (src/reroute/), one row per ticket text and
+-- plan, and how it turned out. agent and why are '' when absent, so the UNIQUE key treats repeats as the same row.
+CREATE TABLE IF NOT EXISTS reroute_recommendations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ticket TEXT NOT NULL,
+  workbench_project TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  text_fingerprint TEXT NOT NULL,
+  reasons TEXT NOT NULL,
+  agent TEXT NOT NULL,
+  why TEXT NOT NULL,
+  explanation TEXT,
+  waiting_on TEXT,
+  created_at TEXT NOT NULL,
+  explained_at TEXT,
+  outcome TEXT,
+  settled_at TEXT,
+  UNIQUE (ticket, text_fingerprint, reasons, agent, why)
+);
+-- BULLPEN-288: each live transfer. Rows are never deleted; the partial index allows one open transfer per ticket.
+CREATE TABLE IF NOT EXISTS reroute_transfers (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  recommendation INTEGER NOT NULL,
+  ticket TEXT NOT NULL,
+  agent TEXT NOT NULL,
+  text_fingerprint TEXT NOT NULL,
+  state TEXT NOT NULL,
+  ends_as TEXT,
+  detail TEXT,
+  created_at TEXT NOT NULL,
+  offered_at TEXT,
+  accepted_at TEXT,
+  ended_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS reroute_transfers_open ON reroute_transfers(ticket) WHERE ended_at IS NULL;
 -- BULLPEN-318: ordering edges Bullpen added to Workbench depends_on because two tickets name the same code. Only these
 -- are ever removed again (when waits_on is done or cancelled); every other depends_on entry is a real prerequisite.
 CREATE TABLE IF NOT EXISTS inferred_edges (
