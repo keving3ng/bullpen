@@ -1833,11 +1833,22 @@ writes are redacted before they reach the disk, and coordinators are told never 
 ## Design docs for Kevin's review (BULLPEN-85)
 
 Coordinators never create Workbench documents. A coordinator whose ticket asks for a design to go to Kevin's
-review queue pushes the doc to main and names it in its result: `"proposal": {"path": "docs/...md", "title": "..."}`.
+review queue pushes the doc to main and names it in its result: `"proposal": {"path": "docs/...md", "title": "...", "decision": "..."}`.
 When the run ends done or blocked, Bullpen fetches main into a fresh repository it owns (with the project's GitHub
-token, never the coordinator's clone), reads that file at main's head, and files and submits it as a **proposal
+token, never the coordinator's clone), reads that file at main's head, and files it as a **proposal
 document** in the project's Workbench project (agent `bullpen-proposals`), with a first line naming the ticket,
 path and commit. Title and content are redacted.
+
+**Review or publish (BULLPEN-299).** A document goes to Kevin's review queue only for a decision: money, security or
+access, public or launch, product direction, or a standing approval (`src/documents/review-rule.ts`). The result's
+`proposal.decision` names it; `none` publishes the document without review (Workbench's `routine` submit). A missing or
+unknown value goes to review. The self-audit uses the same rule on its findings (see "Self-audit").
+
+**Digest.** Each document published this way is listed in one Bullpen document, "Bullpen digest: documents published
+without review" (project `bullpen`, agent `bullpen-proposals`, newest 100), updated in place and published without
+review. Its id is in the `document_digest` table and the list in `published_documents`. A failed update logs an `error`
+event (stage `document digest`) and the next published document writes the full list again. If Workbench answers 404 or
+409 for the digest, Bullpen logs it and starts a new one.
 
 - Only a regular Markdown file under `docs/` (plain path segments, no symlink or submodule), at most 256 KiB.
 - The same file content (git blob) is filed once per project; a rerun with an unchanged doc files nothing.
@@ -1860,7 +1871,9 @@ path and commit. Title and content are redacted.
 ## Self-audit
 
 A weekly read-only review of Bullpen itself. It files a Workbench **proposal document** in project
-`bullpen` (agent `bullpen-audit`) and submits it for Kevin's review. It never creates tickets,
+`bullpen` (agent `bullpen-audit`). It is published without review and listed in the digest when every finding says
+`decision: none`; a finding with a decision or none stated, a finding in category `security`, or a newly proven lesson
+sends the whole report to Kevin's review (BULLPEN-299; daily and weekly alike). It never creates tickets,
 directives, jobs or messages.
 
 - Transcripts: every coordinator stream line is redacted and appended to `/data/transcripts/<run-id>.jsonl`
@@ -1922,7 +1935,7 @@ directives, jobs or messages.
   logs an `audit` event (`status: deferred`) and `self-audit-retry` tries again Sunday and Monday 01:00.
   A denial on Monday gives up for the week: an `audit` event (`status: gave_up`) and `job_skipped`
   (`job: self-audit`, `reason: pacer_denied`). Once a week's audit is `ok` or `failed`, the retries do nothing.
-- The weekly digest shows `Self-audit: <n> findings for review (<doc id>)` for a document filed in the last 7 days.
+- The weekly digest shows `Self-audit: <n> findings for review (<doc id>)` (or `<n> findings, no decision needed`) for a document filed in the last 7 days.
 
 ## Lessons (BULLPEN-265)
 

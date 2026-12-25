@@ -592,6 +592,17 @@ CREATE TABLE IF NOT EXISTS housekeeping_plans (
   state TEXT NOT NULL,
   decided_at TEXT
 );
+CREATE TABLE IF NOT EXISTS published_documents (
+  doc_id TEXT PRIMARY KEY,
+  project TEXT NOT NULL,
+  title TEXT NOT NULL,
+  published_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS document_digest (
+  id INTEGER PRIMARY KEY CHECK(id = 1),
+  doc_id TEXT NOT NULL,
+  version INTEGER NOT NULL
+);
 `;
 
 function usageRowsTable(name: string): string {

@@ -122,6 +122,7 @@ import { readResult, readResultFile } from './result.js';
 import { reportRunFailure, safeCommandSummary } from './run-diagnostic.js';
 import type { ResultFailure } from './run-diagnostic.js';
 import { RunUsage } from './run-usage.js';
+import type { DocumentDigest } from '../documents/digest.js';
 import { fileRepoProposal, PROPOSAL_AGENT } from './repo-proposal.js';
 import { artifactPicture, pictureType } from '../clients/workbench-artifacts.js';
 import type { ArtifactUploader } from '../clients/workbench-artifacts.js';
@@ -205,6 +206,7 @@ export interface SupervisorDeps {
   liveCheck?: Pick<LiveCheckGate, 'captureBefore' | 'verify' | 'discard'>;
   guardedPush?: (input: GuardedPushInput) => Promise<GuardedPushOutcome>;
   fileProposal?: (input: RepoProposalInput) => Promise<RepoProposalOutcome>;
+  documentDigest: DocumentDigest;
   artifacts?: (agent: string) => ArtifactUploader;
   askWithImages?: (question: ChoiceQuestion) => Promise<string>;
   guardedSeed?: (input: SeedInput) => Promise<SeedBundle>;
@@ -1698,6 +1700,7 @@ export class Supervisor {
         projectId: run.project.workbenchProject,
         ticketId: run.ticketId,
         workbench: this.deps.workbench(PROPOSAL_AGENT),
+        digest: this.deps.documentDigest,
         attach: this.artifactUploader(PROPOSAL_AGENT),
         redact: (text) => this.deps.redactor.redact(text),
         alreadyFiled: (blob) => this.proposalFiled(run.project.name, blob),
@@ -1705,12 +1708,12 @@ export class Supervisor {
       const { kind: status, ...rest } = outcome;
       this.runEvent(run, 'proposal', { runId: run.runId, status, path: request.path, ...rest });
       note = outcome.kind === 'filed'
-        ? `Bullpen filed ${request.path} in Kevin's Workbench review queue (document ${outcome.docId}).${picturesNote(outcome.pictures, outcome.pictureProblems)}`
-        : `${request.path} was already in Kevin's Workbench review queue with this content.`;
+        ? `Bullpen ${outcome.review ? `filed ${request.path} in Kevin's Workbench review queue` : `published ${request.path} in Workbench without review, as it asks for no decision`} (document ${outcome.docId}).${picturesNote(outcome.pictures, outcome.pictureProblems)}`
+        : `${request.path} was already filed in Workbench with this content.`;
     } catch (error) {
       const message = this.deps.redactor.redact(errorMessage(error));
       this.runEvent(run, 'proposal', { runId: run.runId, status: 'failed', path: request.path, message });
-      note = `Bullpen could not file ${request.path} for Kevin's review: ${message}`;
+      note = `Bullpen could not file ${request.path} in Workbench: ${message}`;
     }
     if (decision.kind === 'done') return { ...decision, result: { ...decision.result, summary: `${decision.result.summary}\n\n${note}` } };
     return { ...decision, reason: `${decision.reason}\n${note}` };

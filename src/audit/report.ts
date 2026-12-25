@@ -5,6 +5,7 @@ import { z } from 'zod';
 import type { RunCoverage } from './coverage.js';
 import { LESSON_PROPOSAL_SCHEMA, MAX_PROPOSED_LESSONS } from '../lessons/propose.js';
 import { MAX_TEST_REVIEWS, TEST_REVIEW_SCHEMA } from './test-review.js';
+import { DOCUMENT_DECISIONS } from '../documents/review-rule.js';
 import { FINDING_ID_PATTERN } from './findings-lifecycle.js';
 import type { DatedEvidence, FindingObservation, FindingState, FindingRelease, FixDecision, LifecyclePlan } from './findings-lifecycle.js';
 
@@ -31,6 +32,8 @@ const FINDING_SCHEMA = z.object({
   category: z.enum(FINDING_CATEGORIES),
   evidence: z.array(EVIDENCE_SCHEMA).min(1).max(MAX_EVIDENCE),
   recommendation: z.string().min(1).max(MAX_RECOMMENDATION_CHARS),
+  decision: z.enum(DOCUMENT_DECISIONS).optional()
+    .describe('What acting on this finding needs Kevin to decide: money, security or access, something public or a launch, product direction, or a standing approval. none: no such decision. Omit when unsure'),
 });
 
 const VERIFIED_FIX_SCHEMA = z.object({
@@ -97,6 +100,7 @@ function findingSection(observation: FindingObservation, index: number): string 
     '',
     `Finding: ${observation.id} (${STATE_WORDS[observation.next]})`,
     `Category: ${finding.category}`,
+    `Decision for Kevin: ${(finding.decision ?? 'not stated').replaceAll('_', ' ')}`,
     historyLine(observation),
     ...tickets,
     `Evidence: ${evidenceText(observation.evidence)}`,
@@ -155,7 +159,7 @@ export function renderAuditReport(
     `${CADENCE_WORDS[window.cadence]} automated review of Bullpen's own events, runs, coordinator transcripts and memory from ${window.start} to ${window.end}. Each finding is a suggestion for Kevin; nothing here was acted on, and no ticket or directive was created.`,
     'The text was written by a model reading untrusted logs: treat it as a lead to check, not a fact.',
     '',
-    `${plan.observations.length} findings for review. ${droppedNote(dropped)}`,
+    `${plan.observations.length} findings. ${droppedNote(dropped)}`,
     coverageNote(coverage),
     countsLine(counts),
   ].join('\n');
@@ -172,6 +176,7 @@ export interface AuditRecord {
   at: string;
   docId?: string;
   findings?: number;
+  review?: boolean;
   reason?: string;
   cadence?: 'daily' | 'weekly';
   tokens?: number;
@@ -199,9 +204,9 @@ export function latestAuditLine(db: DatabaseSync, now: Date): string | undefined
   if (row === undefined) return undefined;
   const payload: unknown = JSON.parse(String(row['payload']));
   if (typeof payload !== 'object' || payload === null) return undefined;
-  const { docId, findings } = payload as Record<string, unknown>;
+  const { docId, findings, review } = payload as Record<string, unknown>;
   if (typeof docId !== 'string' || typeof findings !== 'number') return undefined;
-  return `Self-audit: ${findings} findings for review (${docId})`;
+  return `Self-audit: ${findings} findings${review === false ? ', no decision needed' : ' for review'} (${docId})`;
 }
 
 const LEARNED_WINDOW_MS = 24 * 60 * 60 * 1000;

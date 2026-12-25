@@ -427,6 +427,16 @@ export function createWorkbenchLiveRecorder(opts: WorkbenchClientOptions): LiveR
   };
 }
 
+export type WorkbenchDocumentUpdater = (
+  id: string,
+  input: { version: number } & Omit<CreateDocumentInput, 'projectId'>,
+) => Promise<WorkbenchDocumentRef>;
+
+export function createWorkbenchDocumentUpdater(opts: WorkbenchClientOptions): WorkbenchDocumentUpdater {
+  return async (id, { version, kind, title, content }) =>
+    documentRefFromJson(await workbenchRequest(opts, 'PATCH', `/api/documents/${encodeURIComponent(id)}`, { version, kind, title, content }));
+}
+
 export type LiveReleaseRecorder = (record: { projectId: string; commitSha: string; releaseId: string; covers: readonly string[] }) => Promise<void>;
 
 export interface AgentRunReport {

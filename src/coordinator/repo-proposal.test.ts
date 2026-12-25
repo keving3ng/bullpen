@@ -4,9 +4,10 @@ import { mkdirSync, mkdtempSync, readdirSync, symlinkSync, writeFileSync } from 
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createGitRunner } from './git.js';
-import { fileRepoProposal, MAX_PICTURE_BYTES, MAX_PROPOSAL_BYTES } from './repo-proposal.js';
+import { fileRepoProposal, MAX_PICTURE_BYTES, MAX_PROPOSAL_BYTES, ProposalRequest } from './repo-proposal.js';
 import type { ArtifactUpload } from '../clients/workbench-artifacts.js';
 import type { CreateDocumentInput } from '../clients/workbench.js';
+import type { PublishedDocument } from '../documents/digest.js';
 import type { RepoProposalInput } from './repo-proposal.js';
 
 const git = createGitRunner();
@@ -43,6 +44,7 @@ interface Fixture {
   created: CreateDocumentInput[];
   uploads: ArtifactUpload[];
   submitted: string[];
+  digested: PublishedDocument[];
   input: (path: string, overrides?: Partial<RepoProposalInput>) => RepoProposalInput;
 }
 
@@ -74,12 +76,14 @@ async function fixture(): Promise<Fixture> {
   await run(['push', '--quiet', remote, 'HEAD:refs/heads/bullpen/BULLPEN-76'], seed);
   const created: CreateDocumentInput[] = [];
   const submitted: string[] = [];
+  const digested: PublishedDocument[] = [];
   const uploads: ArtifactUpload[] = [];
   return {
     checkParent,
     created,
     uploads,
     submitted,
+    digested,
     input: (path, overrides = {}) => ({
       request: { path, title: `Design ${SECRET}` },
       trustedGit: git,
@@ -93,10 +97,11 @@ async function fixture(): Promise<Fixture> {
           created.push(input);
           return { id: 'doc-7', version: 2, revision: 5 };
         },
-        submitDocument: async (id, version, revision) => {
-          submitted.push(`${id}@${version}.${revision}`);
+        submitDocument: async (id, version, revision, options) => {
+          submitted.push(`${id}@${version}.${revision}${options?.routine === true ? ' routine' : ''}`);
         },
       },
+      digest: { add: async (document) => { digested.push(document); } },
       attach: async (artifact) => {
         uploads.push(artifact);
         return { id: `ART-${uploads.length}` };
@@ -124,6 +129,23 @@ test('BULLPEN-85: a doc on main is filed and submitted as a redacted proposal fr
   const again = await fileRepoProposal(f.input('docs/specs/idea.md', { alreadyFiled: (blob) => outcome.kind === 'filed' && blob === outcome.blob }));
   assert.equal(again.kind, 'already_filed', 'the same content is never filed twice');
   assert.equal(f.created.length, 1);
+});
+
+test('BULLPEN-299: a proposal that holds a decision, or does not say, goes to review; one declared to hold none is published and goes in the digest', async () => {
+  const cases: [string, unknown, boolean][] = [
+    ['decision', 'product_direction', true],
+    ['not stated', undefined, true],
+    ['unknown value', 'nothing much', true],
+    ['no decision', 'none', false],
+  ];
+  for (const [name, decision, review] of cases) {
+    const f = await fixture();
+    const request = ProposalRequest.parse({ path: 'docs/specs/idea.md', title: `Design ${SECRET}`, decision });
+    const outcome = await fileRepoProposal(f.input(request.path, { request }));
+    assert.equal(outcome.kind === 'filed' && outcome.review, review, name);
+    assert.deepEqual(f.submitted, [review ? 'doc-7@2.5' : 'doc-7@2.5 routine'], name);
+    assert.deepEqual(f.digested, review ? [] : [{ docId: 'doc-7', projectId: 'bullpen', title: 'Design [redacted]' }], name);
+  }
 });
 
 test('BULLPEN-85: only a regular Markdown file under docs/ on main can be filed', async () => {

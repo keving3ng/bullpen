@@ -27,6 +27,9 @@ import type { LessonProposal } from '../lessons/propose.js';
 import type { LessonProject } from '../lessons/store.js';
 import { errorMessage } from '../errors.js';
 import { errorResult, textResult } from '../tool-results.js';
+import type { DocumentDigest } from '../documents/digest.js';
+import { needsKevinsReview } from '../documents/review-rule.js';
+import type { DocumentDecision } from '../documents/review-rule.js';
 import { abortAfter } from '../async.js';
 import { auditScopeFor, SELF_AUDIT_JOB, WEEKLY_AUDIT_SCHEDULE, WEEKLY_AUDIT_SCOPE } from './phase.js';
 import type { AuditScope, FactoryPhase } from './phase.js';
@@ -69,6 +72,7 @@ Rules:
 - Known findings from earlier audits are listed in your prompt with ids. When you see the same issue with the same cause again, give its finding_id; a different cause is a new finding with its own title.
 - Put a known finding in verified_fixes only when you read evidence dated after its last evidence that shows it no longer happens. Not seeing it is not a fix. A fix is refused unless you read every run in the window: page audit_runs with offset until it says there are no more.
 ${LESSON_AUDIT_RULE}
+- Give each finding a decision: what acting on it needs Kevin to decide (money, security_or_access, public_or_launch, product_direction, standing_approval), or none. A report whose findings are all none is published without his review; when unsure, leave decision out.
 - Call submit_findings exactly once, with at most 20 findings, most important first. Submit an empty list if nothing is worth Kevin's time. Then stop.`;
 
 function auditPrompt(scope: AuditScope, known: string): string {
@@ -116,6 +120,7 @@ export interface AuditDeps {
   db: DatabaseSync;
   redactor: Redactor;
   workbench: AuditWorkbench;
+  digest: DocumentDigest;
   transcriptsDir: string;
   memory?: MemoryReader;
   projects?: readonly LessonProject[];
@@ -138,6 +143,7 @@ export interface AuditUsage {
 export interface AuditResult {
   docId: string;
   findings: number;
+  review: boolean;
 }
 
 type CallToolResult = Awaited<ReturnType<SdkMcpToolDefinition['handler']>>;
@@ -326,6 +332,10 @@ async function readMetrics(deps: AuditDeps): Promise<MetricsRead> {
   }
 }
 
+function declaredDecision(finding: Finding): DocumentDecision | undefined {
+  return finding.category === 'security' ? 'security_or_access' : finding.decision;
+}
+
 async function fileReport(deps: AuditDeps, session: AuditSession, window: AuditWindow, tests: TestReview | undefined): Promise<AuditResult | undefined> {
   const { kept, dropped } = keepEvidencedFindings(deps.db, session.findings ?? []);
   const coverage = runCoverage(deps.db, window.start, window.end, session.ledger ?? emptyLedger());
@@ -348,16 +358,19 @@ async function fileReport(deps: AuditDeps, session: AuditSession, window: AuditW
     return undefined;
   }
   const report = renderAuditReport(plan, dropped, coverage, projectedCounts(deps.db, plan), review, lessons.text);
+  const title = deps.redactor.redact(report.title);
   const doc = await deps.workbench.createDocument({
     projectId: AUDIT_WORKBENCH_PROJECT,
     kind: 'proposal',
-    title: deps.redactor.redact(report.title),
+    title,
     content: deps.redactor.redact(report.content),
   });
-  await deps.workbench.submitDocument(doc.id, doc.version, doc.revision);
+  const needsReview = lessons.fresh.length > 0 || needsKevinsReview(kept.map(declaredDecision));
+  await deps.workbench.submitDocument(doc.id, doc.version, doc.revision, { routine: !needsReview });
   applyLifecycle(deps.db, plan, doc.id);
   markLessonsReported(deps.db, lessons.fresh, deps.now());
-  return { docId: doc.id, findings: kept.length };
+  if (!needsReview) await deps.digest.add({ docId: doc.id, projectId: AUDIT_WORKBENCH_PROJECT, title });
+  return { docId: doc.id, findings: kept.length, review: needsReview };
 }
 
 export async function runAudit(deps: AuditDeps, scope: AuditScope = WEEKLY_AUDIT_SCOPE, usage: AuditUsage = { tokens: 0 }): Promise<AuditResult | undefined> {
@@ -448,7 +461,7 @@ export function createAuditRunner(deps: AuditRunnerDeps): JobRunner {
       recordAudit(deps, period, 'failed', { reason: errorMessage(error), cadence: scope.cadence, tokens: usage.tokens });
       throw error;
     }
-    const filed = result === undefined ? { findings: 0 } : { docId: result.docId, findings: result.findings };
+    const filed = result === undefined ? { findings: 0 } : { docId: result.docId, findings: result.findings, review: result.review };
     recordAudit(deps, period, 'ok', { ...filed, cadence: scope.cadence, tokens: usage.tokens });
     return 'ok';
   };

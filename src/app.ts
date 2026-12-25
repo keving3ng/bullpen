@@ -20,6 +20,8 @@ import type { Server } from 'node:http';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { query } from '@anthropic-ai/claude-agent-sdk';
+import { createDocumentDigest } from './documents/digest.js';
+import { PROPOSAL_AGENT } from './coordinator/repo-proposal.js';
 import { createAuditRunner, runAudit } from './audit/agent.js';
 import { latestAuditLine, learnedChangedLine } from './audit/report.js';
 import { ensureTranscriptsDir, pruneTranscripts, transcriptsDirFor } from './audit/transcripts.js';
@@ -29,7 +31,7 @@ import { createKegClient, createKegMinterClient, createKegRequester } from './cl
 import { createKegTicketStartsClient } from './clients/keg-ticket-starts.js';
 import { createGitHubPullOpener, createGitHubPullReader, githubDeploymentProblem, githubUiSmokeProof, repoSlugOf } from './clients/github-pulls.js';
 import { recordingOwnVersions } from './store/ticket-versions.js';
-import { createWorkbenchAskClient, createWorkbenchQuestionClient, createWorkbenchAuditWriter, createWorkbenchLiveRecorder, createWorkbenchAuthInfoReader, createWorkbenchClient, createWorkbenchHistoryReader, createWorkbenchRunReporter, createWorkbenchUsageRowPoster, WorkbenchError } from './clients/workbench.js';
+import { createWorkbenchAskClient, createWorkbenchQuestionClient, createWorkbenchAuditWriter, createWorkbenchDocumentUpdater, createWorkbenchLiveRecorder, createWorkbenchAuthInfoReader, createWorkbenchClient, createWorkbenchHistoryReader, createWorkbenchRunReporter, createWorkbenchUsageRowPoster, WorkbenchError } from './clients/workbench.js';
 import { createAuthCutoverSource, sqliteAuthCutoverStore } from './creator-auth.js';
 import { loadWorkbenchToken } from './workbench-token.js';
 import { HistorySource } from './history/source.js';
@@ -481,7 +483,15 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     },
   };
   const credentialProbe = createCredentialProbe({ db, redactor, check: (token) => probeGithubToken(deps.fetch, token), getSecret, projects: () => config.projects, now: () => new Date() });
+  const documentDigest = createDocumentDigest({
+    db,
+    redactor,
+    workbench: workbenchFor(PROPOSAL_AGENT),
+    update: createWorkbenchDocumentUpdater({ baseUrl: config.workbenchUrl, agent: PROPOSAL_AGENT, fetch: deps.fetch, token: workbenchToken }),
+    now: () => new Date(),
+  });
   const supervisor = new Supervisor({
+    documentDigest,
     liveCheck,
     questions: createWorkbenchQuestionClient({ baseUrl: config.workbenchUrl, agent: 'bullpen', fetch: deps.fetch, token: workbenchToken }),
     askWithImages: (question) => askWithImages({
@@ -812,6 +822,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       db,
       redactor,
       workbench: workbenchFor(AUDIT_AGENT),
+      digest: documentDigest,
       transcriptsDir,
       memory: createMemoryReader({ memory: leonMemory, projects: config.projects }),
       projects: config.projects,

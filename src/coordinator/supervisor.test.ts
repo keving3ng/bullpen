@@ -742,7 +742,7 @@ function makeHarness(options: FakeOptions): Harness {
   const fileProposal = async (input: RepoProposalInput): Promise<RepoProposalOutcome> => {
     proposalCalls.push({ ...input, order: guardedInputs.length });
     await options.duringProposal?.();
-    const answer = options.proposalOutcome ?? { kind: 'filed', docId: 'doc-1', commit: 'f'.repeat(40), blob: 'b'.repeat(40), pictures: 0, pictureProblems: [] };
+    const answer = options.proposalOutcome ?? { kind: 'filed', docId: 'doc-1', review: true, commit: 'f'.repeat(40), blob: 'b'.repeat(40), pictures: 0, pictureProblems: [] };
     if (answer instanceof Error) throw answer;
     if (answer.kind === 'filed') await input.workbench.createDocument({ projectId: input.projectId, kind: 'proposal', title: input.request.title, content: 'doc' });
     return answer;
@@ -779,6 +779,7 @@ function makeHarness(options: FakeOptions): Harness {
     guardedPush,
     guardedSeed,
     fileProposal,
+    documentDigest: { add: async () => undefined },
     artifacts,
     guardedGit: makeFakeGit(guardedGitCalls, false, options.onGit, options.gitResult),
     guardedExec: recordingCoordExec(guardedExecCalls, options.killResult),
@@ -4958,9 +4959,10 @@ test('BULLPEN-263: crash, timeout, malformed and missing results record a diagno
 test('BULLPEN-85: a result naming a doc on main has Bullpen file it under its proposal identity, never the coordinator\'s', async () => {
   const cases: [string, () => Harness, string, RegExp][] = [
     ['done', () => makeHarness({ fixture: 'stream-ok.jsonl', result: { ...DONE_RESULT, proposal: PROPOSAL } }), 'done', /filed docs\/specs\/idea\.md in Kevin's Workbench review queue \(document doc-1\)/],
-    ['blocked, filing refused', () => makeHarness({ fixture: 'stream-ok.jsonl', result: { ...BLOCKED_RESULT, proposal: PROPOSAL }, proposalOutcome: new Error('docs/specs/idea.md is not a regular file on main') }), 'blocked', /could not file docs\/specs\/idea\.md for Kevin's review: .*not a regular file on main/],
+    ['blocked, filing refused', () => makeHarness({ fixture: 'stream-ok.jsonl', result: { ...BLOCKED_RESULT, proposal: PROPOSAL }, proposalOutcome: new Error('docs/specs/idea.md is not a regular file on main') }), 'blocked', /could not file docs\/specs\/idea\.md in Workbench: .*not a regular file on main/],
+    ['BULLPEN-299: published without review', () => makeHarness({ fixture: 'stream-ok.jsonl', result: { ...DONE_RESULT, proposal: PROPOSAL }, proposalOutcome: { kind: 'filed', docId: 'doc-1', review: false, commit: 'f'.repeat(40), blob: 'b'.repeat(40), pictures: 0, pictureProblems: [] } }), 'done', /published docs\/specs\/idea\.md in Workbench without review, as it asks for no decision \(document doc-1\)/],
     ['guarded push first', () => deniedHarness({ result: { ...COMMITTED_RESULT, proposal: PROPOSAL } }), 'done', /filed docs\/specs\/idea\.md/],
-    ['done, one picture missing', () => makeHarness({ fixture: 'stream-ok.jsonl', result: { ...DONE_RESULT, proposal: PROPOSAL }, proposalOutcome: { kind: 'filed', docId: 'doc-1', commit: 'f'.repeat(40), blob: 'b'.repeat(40), pictures: 1, pictureProblems: ['`b.png` is missing.'] } }), 'done', /It shows 1 picture from the repo\.\\nPictures that could not be shown:\\n- `b\.png` is missing\./],
+    ['done, one picture missing', () => makeHarness({ fixture: 'stream-ok.jsonl', result: { ...DONE_RESULT, proposal: PROPOSAL }, proposalOutcome: { kind: 'filed', docId: 'doc-1', review: true, commit: 'f'.repeat(40), blob: 'b'.repeat(40), pictures: 1, pictureProblems: ['`b.png` is missing.'] } }), 'done', /It shows 1 picture from the repo\.\\nPictures that could not be shown:\\n- `b\.png` is missing\./],
   ];
   for (const [name, harness, status, note] of cases) {
     const h = harness();

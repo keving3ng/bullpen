@@ -19,6 +19,7 @@ import { AUDIT_MAX_TURNS, AUDIT_MCP_SERVER, AUDIT_MODEL, AUDIT_TOOL_NAMES, creat
 import type { AuditResult } from './agent.js';
 import { DAILY_AUDIT_SCOPE, WEEKLY_AUDIT_SCOPE } from './phase.js';
 import type { AuditScope, FactoryPhase } from './phase.js';
+import type { DocumentDigest, PublishedDocument } from '../documents/digest.js';
 import { latestAuditLine, learnedChangedLine } from './report.js';
 import { auditFindingsView } from './findings-lifecycle.js';
 import type { BoardroomMetric } from './weekly-review.js';
@@ -49,6 +50,8 @@ function recordingWorkbench(calls: WbCall[], statuses: Record<string, string> = 
   };
   return new Proxy({}, handler) as WorkbenchClient;
 }
+
+const NO_DIGEST: DocumentDigest = { add: async () => undefined };
 
 const MEMORY: MemoryReader = {
   list: async () => [{ name: 'notes.md', bytes: 5, modified: '2026-12-01T00:00:00.000Z' }],
@@ -148,13 +151,13 @@ test('audit has read-only tools and writes no tickets or directives (BULLPEN-262
     query,
     db: s.db,
     redactor: s.redactor,
-    workbench: recordingWorkbench(wbCalls),
+    workbench: recordingWorkbench(wbCalls), digest: NO_DIGEST,
     transcriptsDir: s.transcriptsDir,
     memory: MEMORY,
     now: () => new Date(),
     buildServer: capturingServer(capture),
   });
-  assert.deepEqual(result, { docId: 'DOC-1', findings: 1 });
+  assert.deepEqual(result, { docId: 'DOC-1', findings: 1, review: true });
   assert.deepEqual(capture.tools.map((tool) => tool.name), EXPECTED_TOOLS);
   assert.deepEqual([...AUDIT_TOOL_NAMES], EXPECTED_TOOLS);
   const options = capture.options[0];
@@ -186,7 +189,30 @@ test('audit has read-only tools and writes no tickets or directives (BULLPEN-262
   assert.equal(created['projectId'], 'bullpen');
   assert.equal(created['kind'], 'proposal');
   assert.ok(String(created['content']).includes('Flaky tests block runs'));
-  assert.deepEqual(wbCalls[2]?.args, ['DOC-1', 1, 1]);
+  assert.deepEqual(wbCalls[2]?.args, ['DOC-1', 1, 1, { routine: false }]);
+});
+
+test('BULLPEN-299: a routine audit is published without review and goes in the digest; one with a decision, an unstated one or a security finding goes to review', async () => {
+  const cases: Array<[string, Array<Record<string, unknown>>, boolean]> = [
+    ['routine', [{ decision: 'none' }, { decision: 'none' }], false],
+    ['one of two findings needs a decision', [{ decision: 'none' }, { decision: 'money' }], true],
+    ['one finding does not say', [{ decision: 'none' }, {}], true],
+    ['a security finding declared routine', [{ category: 'security', decision: 'none' }], true],
+  ];
+  for (const [name, declared, review] of cases) {
+    const s = setup();
+    const capture: Capture = { options: [], tools: [], outputs: new Map() };
+    const wbCalls: WbCall[] = [];
+    const digested: PublishedDocument[] = [];
+    const findings = declared.map((fields, index) => ({ ...finding([{ kind: 'event', ref: String(s.eventId) }], `Finding ${index}`), ...fields }));
+    const result = await runAudit({
+      query: scriptedQuery(capture, [['submit_findings', { findings }]]), db: s.db, redactor: s.redactor, workbench: recordingWorkbench(wbCalls),
+      digest: { add: async (document) => { digested.push(document); } }, transcriptsDir: s.transcriptsDir, now: () => new Date(), buildServer: capturingServer(capture),
+    }, DAILY_AUDIT_SCOPE);
+    assert.deepEqual(result, { docId: 'DOC-1', findings: declared.length, review }, name);
+    assert.deepEqual(wbCalls.at(-1), { method: 'submitDocument', args: ['DOC-1', 1, 1, { routine: !review }] }, name);
+    assert.deepEqual(digested.map(({ docId, projectId }) => [docId, projectId]), review ? [] : [['DOC-1', 'bullpen']], name);
+  }
 });
 
 test('finding without valid evidence dropped', async () => {
@@ -207,12 +233,12 @@ test('finding without valid evidence dropped', async () => {
     query,
     db: s.db,
     redactor: s.redactor,
-    workbench: recordingWorkbench(wbCalls),
+    workbench: recordingWorkbench(wbCalls), digest: NO_DIGEST,
     transcriptsDir: s.transcriptsDir,
     now: () => new Date(),
     buildServer: capturingServer(capture),
   });
-  assert.deepEqual(result, { docId: 'DOC-1', findings: 1 });
+  assert.deepEqual(result, { docId: 'DOC-1', findings: 1, review: true });
   const content = String((wbCalls[0]?.args[0] as Record<string, unknown>)['content']);
   assert.ok(content.includes('Kept finding'));
   for (const dropped of ['Unknown event', 'One bad run ref', 'Malformed event ref']) assert.ok(!content.includes(dropped), dropped);
@@ -225,7 +251,7 @@ test('audit with no valid findings creates no document', async () => {
   const wbCalls: WbCall[] = [];
   const query = scriptedQuery(capture, [['submit_findings', { findings: [finding([{ kind: 'run', ref: 'ghost' }], 'Ghost')] }]]);
   const result = await runAudit({
-    query, db: s.db, redactor: s.redactor, workbench: recordingWorkbench(wbCalls), transcriptsDir: s.transcriptsDir, now: () => new Date(),
+    query, db: s.db, redactor: s.redactor, workbench: recordingWorkbench(wbCalls), digest: NO_DIGEST, transcriptsDir: s.transcriptsDir, now: () => new Date(),
     buildServer: capturingServer(capture),
   });
   assert.equal(result, undefined);
@@ -286,7 +312,7 @@ const skippedEvents = (db: DatabaseSync): unknown[] =>
   listEvents(db, 0, 100).filter((event) => event.kind === 'job_skipped').map((event) => event.payload);
 
 test('pacer denial → skipped', async () => {
-  const h = runnerSetup([DENIED, DENIED, DENIED], { docId: 'DOC-7', findings: 3 });
+  const h = runnerSetup([DENIED, DENIED, DENIED], { docId: 'DOC-7', findings: 3, review: true });
   assert.equal(await h.run(SELF_AUDIT, SAT_0100), 'skipped');
   assert.deepEqual(h.admits[0], { priority: 2, activeRuns: 1 });
   assert.equal(h.audits.count, 0);
@@ -302,7 +328,7 @@ test('pacer denial → skipped', async () => {
 });
 
 test('a denied Saturday audit runs on the Sunday retry, and later retries that week do nothing', async () => {
-  const h = runnerSetup([DENIED], { docId: 'DOC-7', findings: 3 });
+  const h = runnerSetup([DENIED], { docId: 'DOC-7', findings: 3, review: true });
   assert.equal(await h.run(SELF_AUDIT, SAT_0100), 'skipped');
   h.clock.now = SUN_0100;
   assert.equal(await h.run(SELF_AUDIT_RETRY, SUN_0100), 'ok');
@@ -312,11 +338,14 @@ test('a denied Saturday audit runs on the Sunday retry, and later retries that w
   assert.equal(h.audits.count, 1);
   assert.equal(h.admits.length, 2);
   assert.equal(latestAuditLine(h.db, MON_0100), 'Self-audit: 3 findings for review (DOC-7)');
+  const routine = runnerSetup([], { docId: 'DOC-8', findings: 2, review: false });
+  assert.equal(await routine.run(SELF_AUDIT, SAT_0100), 'ok');
+  assert.equal(latestAuditLine(routine.db, MON_0100), 'Self-audit: 2 findings, no decision needed (DOC-8)', 'BULLPEN-299');
   assert.equal(latestAuditLine(h.db, new Date(SUN_0100.getTime() + 8 * 24 * 60 * 60 * 1000)), undefined);
 });
 
 test('a retry with no pending audit does not ask the pacer', async () => {
-  const h = runnerSetup([], { docId: 'DOC-8', findings: 2 });
+  const h = runnerSetup([], { docId: 'DOC-8', findings: 2, review: true });
   assert.equal(await h.run(SELF_AUDIT, SAT_0100), 'ok');
   h.clock.now = SUN_0100;
   assert.equal(await h.run(SELF_AUDIT_RETRY, SUN_0100), 'skipped');
@@ -328,7 +357,7 @@ const auditPayloads = (db: DatabaseSync): Array<Record<string, unknown>> =>
   listEvents(db, 0, 100).filter((event) => event.kind === 'audit').map((event) => event.payload);
 
 test('BULLPEN-130: in the early phase self-audit is a daily 24h audit and the weekly roll-up keeps the 7 day window', async () => {
-  const h = runnerSetup([], { docId: 'DOC-1', findings: 2 }, 'early');
+  const h = runnerSetup([], { docId: 'DOC-1', findings: 2, review: true }, 'early');
   assert.equal(await h.run(SELF_AUDIT, SAT_0300), 'ok');
   assert.equal(await h.run(SELF_AUDIT, SAT_0300), 'skipped');
   assert.equal(await h.run(SELF_AUDIT_WEEKLY, SAT_0100), 'ok');
@@ -363,7 +392,7 @@ test('BULLPEN-130: runAudit gives a daily audit the 24h window, a doubled budget
   const query = scriptedQuery(capture, [['audit_events', { kind: 'blocked' }], ['submit_findings', { findings: [] }]]);
   const usage = { tokens: 0 };
   await runAudit({
-    query, db: s.db, redactor: s.redactor, workbench: recordingWorkbench([]), transcriptsDir: s.transcriptsDir,
+    query, db: s.db, redactor: s.redactor, workbench: recordingWorkbench([]), digest: NO_DIGEST, transcriptsDir: s.transcriptsDir,
     memory: MEMORY, now: () => new Date(), buildServer: capturingServer(capture),
   }, DAILY_AUDIT_SCOPE, usage);
   const options = capture.options[0];
@@ -378,7 +407,7 @@ test('BULLPEN-130: runAudit gives a daily audit the 24h window, a doubled budget
 });
 
 test('BULLPEN-130: the Learned / changed line counts the last audit, its tokens and ticket retros, and is empty on a quiet day', async () => {
-  const h = runnerSetup([], { docId: 'DOC-9', findings: 4 }, 'early');
+  const h = runnerSetup([], { docId: 'DOC-9', findings: 4, review: true }, 'early');
   assert.equal(learnedChangedLine(h.db, SAT_0300), undefined);
   await h.run(SELF_AUDIT, SAT_0300);
   h.db.prepare("INSERT INTO events (ts, actor, kind, project, ticket, directive, payload) VALUES (?, 'retro', 'retro', 'overpour', 'POUR-1', NULL, '{}')").run(SAT_0300.toISOString());
@@ -416,7 +445,7 @@ function lifecycle(): Lifecycle {
       const capture: Capture = { options: [], tools: [], outputs };
       const scripted = scriptedQuery(capture, steps);
       const result = await runAudit({
-        query: (params) => { h.prompts.push(params.prompt); return scripted(params); }, db: s.db, redactor: s.redactor, workbench: recordingWorkbench(calls, statuses),
+        query: (params) => { h.prompts.push(params.prompt); return scripted(params); }, db: s.db, redactor: s.redactor, workbench: recordingWorkbench(calls, statuses), digest: NO_DIGEST,
         transcriptsDir: s.transcriptsDir, now: () => new Date(t0 + hours * HOUR), buildServer: capturingServer(capture), boardroomMetrics: h.metrics, testSources: h.testSources,
       }, scope);
       if (result === undefined) return undefined;
@@ -668,13 +697,13 @@ test('BULLPEN-265: the audit files a proven lesson once for Kevin, and one from 
     let prompt: unknown;
     const result = await runAudit({
       query: (params) => { prompt = params.prompt; return scripted(params); },
-      db: s.db, redactor: s.redactor, workbench: recordingWorkbench(wbCalls), transcriptsDir: s.transcriptsDir, now: () => new Date(),
+      db: s.db, redactor: s.redactor, workbench: recordingWorkbench(wbCalls), digest: NO_DIGEST, transcriptsDir: s.transcriptsDir, now: () => new Date(),
       projects: [{ name: 'overpour' }, { name: 'second' }], buildServer: capturingServer(capture),
     }, DAILY_AUDIT_SCOPE);
     return { result, prompt };
   };
   assert.equal((await audit(events.slice(0, 1))).result, undefined);
-  assert.deepEqual((await audit(events)).result, { docId: 'DOC-1', findings: 0 });
+  assert.deepEqual((await audit(events)).result, { docId: 'DOC-1', findings: 0, review: true });
   const created = wbCalls.find((call) => call.method === 'createDocument')?.args[0] as Record<string, unknown>;
   assert.match(String(created['content']), /## Repeated lessons[\s\S]*- Lesson 1, seen in overpour, second: Packages are missing/);
   const again = await audit(events);

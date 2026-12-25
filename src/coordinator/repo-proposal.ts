@@ -4,9 +4,15 @@ import { z } from 'zod';
 import { artifactPicture, pictureType } from '../clients/workbench-artifacts.js';
 import type { ArtifactUploader } from '../clients/workbench-artifacts.js';
 import type { WorkbenchClient } from '../clients/workbench.js';
+import { DOCUMENT_DECISIONS, needsKevinsReview } from '../documents/review-rule.js';
+import type { DocumentDigest } from '../documents/digest.js';
 import type { GitRunner } from './worktree.js';
 
-export const ProposalRequest = z.object({ path: z.string().min(1).max(300), title: z.string().min(1).max(200) });
+export const ProposalRequest = z.object({
+  path: z.string().min(1).max(300),
+  title: z.string().min(1).max(200),
+  decision: z.enum(DOCUMENT_DECISIONS).optional().catch(undefined),
+});
 export type ProposalRequest = z.infer<typeof ProposalRequest>;
 
 export const PROPOSAL_AGENT = 'bullpen-proposals';
@@ -41,13 +47,14 @@ export interface RepoProposalInput {
   projectId: string;
   ticketId: string;
   workbench: Pick<WorkbenchClient, 'createDocument' | 'submitDocument'>;
+  digest: DocumentDigest;
   attach: ArtifactUploader;
   redact: (text: string) => string;
   alreadyFiled: (blob: string) => boolean;
 }
 
 export type RepoProposalOutcome =
-  | { kind: 'filed'; docId: string; commit: string; blob: string; pictures: number; pictureProblems: string[] }
+  | { kind: 'filed'; docId: string; review: boolean; commit: string; blob: string; pictures: number; pictureProblems: string[] }
   | { kind: 'already_filed'; commit: string; blob: string };
 
 async function step(input: RepoProposalInput, args: string[], what: string, env: Record<string, string> = {}): Promise<string> {
@@ -218,13 +225,16 @@ export async function fileRepoProposal(input: RepoProposalInput): Promise<RepoPr
     rmSync(dir, { recursive: true, force: true });
   }
   const ids = await uploadPictures(input, doc.commit, pictures);
+  const title = input.redact(input.request.title);
   const created = await input.workbench.createDocument({
     projectId: input.projectId,
     kind: 'proposal',
-    title: input.redact(input.request.title),
+    title,
     content: input.redact(proposalContent(input, doc, ids, pictures.problems)),
   });
-  await input.workbench.submitDocument(created.id, created.version, created.revision);
+  const review = needsKevinsReview([input.request.decision]);
+  await input.workbench.submitDocument(created.id, created.version, created.revision, { routine: !review });
+  if (!review) await input.digest.add({ docId: created.id, projectId: input.projectId, title });
   const pictureProblems = pictures.problems.map((line) => input.redact(line));
-  return { kind: 'filed', docId: created.id, commit: doc.commit, blob: doc.blob, pictures: ids.size, pictureProblems };
+  return { kind: 'filed', docId: created.id, review, commit: doc.commit, blob: doc.blob, pictures: ids.size, pictureProblems };
 }
