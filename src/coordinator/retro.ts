@@ -1,10 +1,12 @@
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { CreateTicketInput } from '../clients/workbench.js';
+import { errorMessage } from '../errors.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { fenceUntrusted } from '../untrusted.js';
 import { normalizeReason } from './check-loop.js';
+import type { Decision } from './finalize.js';
 import type { Retro } from './result.js';
 
 export const RETRO_RECURRENCE_THRESHOLD = 2;
@@ -95,4 +97,16 @@ export async function fileTicketIfRetroRecurs(deps: RetroDeps, subject: RetroSub
   if (tickets.length < RETRO_RECURRENCE_THRESHOLD) return false;
   await deps.createTicket(ticketFor(deps, subject, gap, tickets, retro));
   return true;
+}
+
+export async function recordRunRetro(deps: RetroDeps & { onError: (message: string) => void }, run: Omit<RetroSubject, 'outcome'>, decision: Decision): Promise<void> {
+  const retro = decision.kind === 'done' ? decision.result.retro : decision.kind === 'blocked' ? decision.retro : undefined;
+  if (retro === undefined) return;
+  try {
+    const subject: RetroSubject = { ...run, outcome: decision.kind === 'done' ? 'done' : 'blocked' };
+    recordRetro(deps, subject, retro);
+    await fileTicketIfRetroRecurs(deps, subject, retro);
+  } catch (error) {
+    deps.onError(errorMessage(error));
+  }
 }

@@ -77,7 +77,7 @@ import type { Candidate } from '../release/candidate.js';
 import { releaseProof } from '../release/close.js';
 import { latestLiveRelease, liveReleaseOf } from '../release/store.js';
 import type { ClaudeAuth } from './env.js';
-import { fileTicketIfRetroRecurs, recordRetro } from './retro.js';
+import { recordRunRetro } from './retro.js';
 import { lessonSection } from '../lessons/prompt.js';
 import { lessonsFor } from '../lessons/store.js';
 import { githubAuthPauseReason, githubAuthReason, GithubCredentialError, githubSecretsUsedBy, isGithubAuthFailure, pauseCovers, pausedGithubSecrets, prototypeRepoCredential, recordGithubAuthFailure } from './credential-pause.js';
@@ -1817,21 +1817,13 @@ export class Supervisor {
   }
 
   private async recordMicroRetro(run: ActiveRun, decision: Decision): Promise<void> {
-    const retro = decision.kind === 'done' ? decision.result.retro : decision.kind === 'blocked' ? decision.retro : undefined;
-    if (retro === undefined) return;
-    try {
-      const deps = {
-        db: this.deps.db,
-        redactor: this.deps.redactor,
-        now: this.deps.now,
-        createTicket: (input: CreateTicketInput) => this.deps.workbench(CHECK_LOOP_AGENT).createTicket(input),
-      };
-      const subject = { project: run.project.name, workbenchProject: run.project.workbenchProject, ticket: run.ticketId, outcome: decision.kind === 'done' ? 'done' : 'blocked' } as const;
-      recordRetro(deps, subject, retro);
-      await fileTicketIfRetroRecurs(deps, subject, retro);
-    } catch (error) {
-      this.runEvent(run, 'error', { runId: run.runId, stage: 'retro', message: errorMessage(error) });
-    }
+    await recordRunRetro({
+      db: this.deps.db,
+      redactor: this.deps.redactor,
+      now: this.deps.now,
+      createTicket: (input) => this.deps.workbench(CHECK_LOOP_AGENT).createTicket(input),
+      onError: (message) => this.runEvent(run, 'error', { runId: run.runId, stage: 'retro', message }),
+    }, { project: run.project.name, workbenchProject: run.project.workbenchProject, ticket: run.ticketId }, decision);
   }
 
   private async liveChangedPaths(project: ProjectConfig, base: string | undefined, commit: string | undefined): Promise<string[] | undefined> {
