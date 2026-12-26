@@ -24,6 +24,7 @@ import type { CandidateVerdict, ReadyCandidate, ReadyCandidateDeps } from './aut
 import { areStartsPaused } from '../usage/live-limits.js';
 import { PACER_DENIALS } from '../usage/pacer.js';
 import { recordP0Wait } from './p0-waits.js';
+import { canJoinNextWake, withPendingChanges } from './wake-batching.js';
 import type { JobRunner } from './scheduler.js';
 import { errorMessage, isRecord } from '../errors.js';
 import { SerialQueue } from '../async.js';
@@ -96,6 +97,9 @@ export interface StoredHeartbeat {
   failures: Record<string, number>;
   endedBadSince: string;
   unreportedStarts?: AutoStart[];
+  lastWakeAt?: string;
+  pendingChanges?: HeartbeatChange[];
+  wakeOwed?: boolean;
   at: string;
 }
 
@@ -391,12 +395,16 @@ function isFailureCounts(value: unknown): value is Record<string, number> {
   return isRecord(value) && Object.values(value).every((count) => typeof count === 'number');
 }
 
+function isStoredChange(value: unknown): value is HeartbeatChange {
+  return isRecord(value) && typeof value['kind'] === 'string' && typeof value['ref'] === 'string';
+}
+
 export function loadStoredState(db: DatabaseSync): StoredHeartbeat | undefined {
   const row = db.prepare('SELECT snapshot, at FROM heartbeat_state WHERE id = ?').get(STATE_ROW_ID);
   if (row === undefined) return undefined;
   const parsed: unknown = JSON.parse(String(row['snapshot']));
   if (!isRecord(parsed)) throw new Error('heartbeat state is not an object');
-  const { snapshot, failures, endedBadSince, unreportedStarts } = parsed;
+  const { snapshot, failures, endedBadSince, unreportedStarts, lastWakeAt, pendingChanges, wakeOwed } = parsed;
   if (!isSnapshot(snapshot) || !isFailureCounts(failures) || typeof endedBadSince !== 'string') {
     throw new Error('heartbeat state has an unexpected shape');
   }
@@ -405,6 +413,9 @@ export function loadStoredState(db: DatabaseSync): StoredHeartbeat | undefined {
   }
   const state: StoredHeartbeat = { snapshot, failures, endedBadSince, at: String(row['at']) };
   if (unreportedStarts !== undefined && unreportedStarts.length > 0) state.unreportedStarts = unreportedStarts;
+  if (typeof lastWakeAt === 'string') state.lastWakeAt = lastWakeAt;
+  if (Array.isArray(pendingChanges) && pendingChanges.every(isStoredChange)) state.pendingChanges = pendingChanges;
+  if (wakeOwed === true) state.wakeOwed = true;
   return state;
 }
 
@@ -419,7 +430,7 @@ function readStoredState(deps: HeartbeatDeps): StoredHeartbeat | undefined {
 
 function saveStoredState(db: DatabaseSync, state: StoredHeartbeat): void {
   const unreported = state.unreportedStarts ?? [];
-  const stored = { snapshot: state.snapshot, failures: state.failures, endedBadSince: state.endedBadSince };
+  const stored = { snapshot: state.snapshot, failures: state.failures, endedBadSince: state.endedBadSince, lastWakeAt: state.lastWakeAt, pendingChanges: state.pendingChanges, wakeOwed: state.wakeOwed };
   const snapshot = JSON.stringify(unreported.length === 0 ? stored : { ...stored, unreportedStarts: unreported });
   db.prepare(
     'INSERT INTO heartbeat_state (id, snapshot, at) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET snapshot = excluded.snapshot, at = excluded.at',
@@ -539,15 +550,39 @@ function logHeartbeat(
   });
 }
 
-function stateAfterFailedWake(previous: StoredHeartbeat | undefined, next: StoredHeartbeat, now: Date, unreported: AutoStart[]): StoredHeartbeat {
+function stateKeepingChanges(previous: StoredHeartbeat | undefined, next: StoredHeartbeat, now: Date, unreported: AutoStart[]): StoredHeartbeat {
   const state: StoredHeartbeat = {
     snapshot: previous?.snapshot ?? EMPTY_SNAPSHOT,
     failures: next.failures,
     endedBadSince: endedBadCursor(previous, now),
     at: next.at,
   };
+  if (previous?.lastWakeAt !== undefined) state.lastWakeAt = previous.lastWakeAt;
+  if (previous?.pendingChanges !== undefined) state.pendingChanges = previous.pendingChanges;
+  if (previous?.wakeOwed === true) state.wakeOwed = true;
   if (unreported.length > 0) state.unreportedStarts = unreported;
   return state;
+}
+
+interface BeatState {
+  previous: StoredHeartbeat | undefined;
+  next: StoredHeartbeat;
+  now: Date;
+  toReport: AutoStart[];
+  changes: HeartbeatChange[];
+  deferred: boolean;
+  shouldWake: boolean;
+  wokeLeon: boolean;
+}
+
+function stateAfterBeat({ previous, next, now, toReport, changes, deferred, shouldWake, wokeLeon }: BeatState): StoredHeartbeat {
+  if (shouldWake && !wokeLeon) return stateKeepingChanges(previous, next, now, toReport);
+  if (wokeLeon) return { ...next, lastWakeAt: now.toISOString() };
+  const lastWake = previous?.lastWakeAt === undefined ? {} : { lastWakeAt: previous.lastWakeAt };
+  const quiet = { ...next, ...lastWake, unreportedStarts: toReport };
+  if (!deferred) return quiet;
+  const pendingChanges = changes.filter((change) => change.kind !== 'auto_started');
+  return { ...quiet, endedBadSince: endedBadCursor(previous, now), pendingChanges, wakeOwed: true };
 }
 
 interface BeatOutcome {
@@ -761,18 +796,20 @@ async function beat(deps: HeartbeatDeps, options: HeartbeatOptions): Promise<Bea
   const next = withoutStartedRepos(deps, collected, started);
   await askForStarts(deps, collected, selectedProjects(deps, options.only), started);
   const toReport = [...(previous?.unreportedStarts ?? []), ...started];
-  const changes = [
+  const fresh = [
     ...diffSnapshots(previous?.snapshot, next.snapshot),
     ...changesOf('auto_started', toReport.map((run) => `${run.project}:${run.ticket}`)),
     ...changesOf('dependency_ready', unblocked),
   ];
+  const { changes, snapshot } = withPendingChanges(fresh, previous?.pendingChanges ?? [], next.snapshot);
   const newForLeon = changes.some((change) => change.kind !== 'auto_started');
-  const shouldWake = newForLeon || options.alwaysWake === true || hasAdmissibleIn(next.snapshot, options);
+  const wanted = newForLeon || previous?.wakeOwed === true || options.alwaysWake === true || hasAdmissibleIn(snapshot, options);
+  const deferred = wanted && options.alwaysWake !== true && canJoinNextWake(changes, snapshot, previous, now);
+  const shouldWake = wanted && !deferred;
   const holds = { holds: listActiveHolds(deps.db, now), tz: deps.tz };
-  const wokeLeon = shouldWake ? await wakeLeon(deps, buildWakePrompt(changes, next.snapshot, options.reason, holds, toReport)) : false;
+  const wokeLeon = shouldWake ? await wakeLeon(deps, buildWakePrompt(changes, snapshot, options.reason, holds, toReport)) : false;
   const wakeFailed = shouldWake && !wokeLeon;
-  const carried = shouldWake ? next : { ...next, unreportedStarts: toReport };
-  saveStoredState(deps.db, wakeFailed ? stateAfterFailedWake(previous, next, now, toReport) : carried);
+  saveStoredState(deps.db, stateAfterBeat({ previous, next, now, toReport, changes, deferred, shouldWake, wokeLeon }));
   logHeartbeat(deps, next, changes, wokeLeon, options, started, collected.snapshot.ready);
   await deps.reportOkrs?.();
   const result: HeartbeatResult = started.length === 0 ? { changes, wokeLeon } : { changes, wokeLeon, started };

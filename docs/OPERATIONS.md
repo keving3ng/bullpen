@@ -1759,7 +1759,13 @@ it may start runs in the background.
   `auto_started` change; he reviews each and keeps it or stops it with `stop_coordinator`. A start alone does not wake
   him (BULLPEN-536): the starts are kept in `heartbeat_state` until the next wake for something else. A blocked
   run whose wait Bullpen itself resumes (merged work waiting on a release, or a named prerequisite ticket) is not
-  listed as ended badly (BULLPEN-551). Kevin
+  listed as ended badly (BULLPEN-551).
+  **Batched wakes (BULLPEN-565):** within 10 minutes of the last wake, a beat whose only changes are blocked
+  bad endings, ready-queue changes, docs gaps or auto-starts does not wake Leon. The changes are kept and
+  reach him on the next beat after the 10 minutes (a run end or the scheduled heartbeat, so at most
+  `BULLPEN_HEARTBEAT_MINUTES` later). Anything else wakes him at once: an unhealthy service, a failing check,
+  a stuck run, a due secret, a resource limit, any other bad ending, an unblocked dependency, a newly ready
+  P0 ticket and the overnight kickoff. Kevin's own messages do not go through the heartbeat. Kevin
   can `/hold` the ticket or `/revoke 0` (which stops all auto-starts at once). The `heartbeat` event's `payload.started` lists `project:ticket` for each start.
   If that wake fails, the starts are kept in `heartbeat_state` (`unreportedStarts`) and offered again
   on the next beat until Leon has seen them.

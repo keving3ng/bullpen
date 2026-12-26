@@ -24,6 +24,7 @@ import {
   buildWakePrompt, createHeartbeatRunners, diffSnapshots, heartbeatAfterRunEnd, runHeartbeat,
 } from './heartbeat.js';
 import type { HeartbeatDeps, HeartbeatSnapshot } from './heartbeat.js';
+import { WAKE_BATCH_MS } from './wake-batching.js';
 
 const ONE_RUN_BY_DAY = { daytime: 1, sprint: 5 };
 
@@ -155,6 +156,10 @@ function endRun(db: DatabaseSync, runId: string, status: string, outcome: string
     .run(runId, status, endedAt.toISOString(), endedAt.toISOString(), outcome);
 }
 
+function pastWakeBatch(h: Harness): void {
+  h.world.now = new Date(h.world.now.getTime() + WAKE_BATCH_MS);
+}
+
 function countOf(text: string, needle: string): number {
   return text.split(needle).length - 1;
 }
@@ -209,6 +214,7 @@ test('new admissible ticket wakes Leon once; unchanged set does not wake again',
   assert.match(h.prompts[0] ?? '', /P-1/);
   assert.equal((await runHeartbeat(h.deps)).wokeLeon, false);
   h.world.ready = { pour: [ticket('P-1', 'pour'), ticket('P-2', 'pour')] };
+  pastWakeBatch(h);
   assert.deepEqual((await runHeartbeat(h.deps)).changes, [{ kind: 'ready_changed', ref: 'overpour:P-2' }]);
   h.world.ready = { pour: [ticket('P-2', 'pour')] };
   assert.equal((await runHeartbeat(h.deps)).wokeLeon, false);
@@ -393,6 +399,7 @@ test('a failing Workbench project keeps its last candidates and does not hide th
   await runHeartbeat(h.deps);
   h.world.failingWorkbench.add('pour');
   h.world.ready = { pour: [ticket('P-1', 'pour')], vivi: [ticket('V-1', 'vivi')] };
+  pastWakeBatch(h);
   assert.deepEqual((await runHeartbeat(h.deps)).changes, [{ kind: 'ready_changed', ref: 'vivisualizer:V-1' }]);
   assert.match(h.prompts[1] ?? '', /P-1/);
   h.world.failingWorkbench.clear();
@@ -465,6 +472,7 @@ test('a project removed from config drops out of the stored snapshot', async () 
   await runHeartbeat(h.deps);
   h.deps.projects = PROJECTS.filter((project) => project.name === 'overpour');
   h.world.ready = { pour: [ticket('P-1', 'pour'), ticket('P-2', 'pour')], vivi: [ticket('V-1', 'vivi')] };
+  pastWakeBatch(h);
   await runHeartbeat(h.deps);
   assert.equal(h.prompts.length, 2);
   assert.doesNotMatch(h.prompts[1] ?? '', /V-1/);
@@ -512,6 +520,7 @@ test('after a run ends overnight, a heartbeat restricted to its project runs and
   await runHeartbeat(h.deps);
   assert.equal(h.prompts.length, 1);
   h.world.ready = { pour: [ticket('P-1', 'pour'), ticket('P-2', 'pour')], vivi: [] };
+  pastWakeBatch(h);
   await heartbeatAfterRunEnd(h.deps, activeRun('run-1', 'overpour', 'P-0', OVERNIGHT_NOW));
   assert.equal(h.prompts.length, 2);
   assert.match(h.prompts[1] ?? '', /P-2/);
@@ -997,3 +1006,86 @@ test('BULLPEN-532: across repos the higher score auto-starts first', async () =>
   await runHeartbeat(h.deps);
   assert.deepEqual(spy.calls.map((call) => call.ticket), ['V-HIGH', 'P-LOW']);
 });
+
+test('BULLPEN-565: a blocked ending and a new ticket just after a wake reach Leon once, later, across a project beat and a restart', async () => {
+  const h = harness();
+  h.world.ready = { pour: [ticket('P-1', 'pour')] };
+  await runHeartbeat(h.deps);
+  h.world.now = new Date(DAYTIME_NOW.getTime() + 2 * MINUTE_MS);
+  endRun(h.db, 'run-blocked', 'blocked', 'blocked', h.world.now);
+  h.world.ready = { pour: [ticket('P-1', 'pour'), ticket('P-2', 'pour')] };
+  assert.equal((await runHeartbeat(h.deps)).wokeLeon, false);
+  await heartbeatAfterRunEnd(h.deps, activeRun('run-v', 'vivisualizer', 'V-0', h.world.now));
+  assert.equal(h.prompts.length, 1);
+
+  const restarted = harness({ db: h.db, world: h.world });
+  pastWakeBatch(restarted);
+  const flushed = await runHeartbeat(restarted.deps);
+  assert.deepEqual(flushed.changes, [{ kind: 'ready_changed', ref: 'overpour:P-2' }, { kind: 'newly_ended_bad', ref: 'run-blocked' }]);
+  assert.equal(flushed.wokeLeon, true);
+  pastWakeBatch(restarted);
+  assert.deepEqual((await runHeartbeat(restarted.deps)).changes, []);
+});
+
+test('BULLPEN-565: what cannot wait wakes Leon straight after another wake', async () => {
+  const cases: Array<[string, (h: Harness) => void]> = [
+    ['unhealthy service', (h) => { h.world.unhealthy.add('pour-svc'); }],
+    ['timed out run', (h) => { endRun(h.db, 'run-timeout', 'blocked', 'timed_out', h.world.now); }],
+    ['new P0 ticket', (h) => { h.world.ready = { pour: [ticket('P-1', 'pour'), ticket('P-0', 'pour', 0)] }; }],
+  ];
+  for (const [name, happen] of cases) {
+    const h = harness();
+    h.world.ready = { pour: [ticket('P-1', 'pour')] };
+    await runHeartbeat(h.deps);
+    h.world.now = new Date(DAYTIME_NOW.getTime() + MINUTE_MS);
+    happen(h);
+    assert.equal((await runHeartbeat(h.deps)).wokeLeon, true, name);
+  }
+});
+
+test('BULLPEN-565: a docs gap reported once by its check, found just after a wake, still reaches Leon', async () => {
+  const h = harness();
+  h.world.ready = { pour: [ticket('P-1', 'pour')] };
+  let gaps: string[] = [];
+  h.deps.docsGaps = async () => { const found = gaps; gaps = []; return found; };
+  await runHeartbeat(h.deps);
+  h.world.now = new Date(DAYTIME_NOW.getTime() + MINUTE_MS);
+  gaps = ['docs: AGENTS.md changed'];
+  assert.equal((await runHeartbeat(h.deps)).wokeLeon, false);
+  pastWakeBatch(h);
+  assert.equal((await runHeartbeat(h.deps)).wokeLeon, true);
+  assert.match(h.prompts[1] ?? '', /AGENTS\.md changed/);
+});
+
+test('BULLPEN-565: a service that recovers and fails again while a change waits wakes Leon at once', async () => {
+  const h = harness();
+  h.world.ready = { pour: [ticket('P-1', 'pour')] };
+  h.world.unhealthy.add('pour-svc');
+  await runHeartbeat(h.deps);
+  h.world.now = new Date(DAYTIME_NOW.getTime() + MINUTE_MS);
+  h.world.unhealthy.clear();
+  h.world.ready = { pour: [ticket('P-1', 'pour'), ticket('P-2', 'pour')] };
+  assert.equal((await runHeartbeat(h.deps)).wokeLeon, false);
+  h.world.unhealthy.add('pour-svc');
+  assert.equal((await runHeartbeat(h.deps)).wokeLeon, true);
+  assert.match(h.prompts[1] ?? '', /P-2/);
+});
+
+test('BULLPEN-565: a run-end wake held back still reaches Leon after its new ticket goes away', async () => {
+  const h = harness();
+  h.world.ready = { pour: [ticket('P-1', 'pour')] };
+  await runHeartbeat(h.deps);
+  h.world.now = new Date(DAYTIME_NOW.getTime() + MINUTE_MS);
+  h.world.ready = { pour: [ticket('P-1', 'pour'), ticket('P-2', 'pour')] };
+  await heartbeatAfterRunEnd(h.deps, activeRun('run-1', 'overpour', 'P-0', h.world.now));
+  h.world.ready = { pour: [ticket('P-1', 'pour')] };
+  await runHeartbeat(h.deps);
+  assert.equal(h.prompts.length, 1);
+  pastWakeBatch(h);
+  await runHeartbeat(h.deps);
+  assert.equal(h.prompts.length, 2);
+  pastWakeBatch(h);
+  await runHeartbeat(h.deps);
+  assert.equal(h.prompts.length, 2);
+});
+
