@@ -28,6 +28,7 @@ export interface SelfDeployDeps {
   writeTextFile: (path: string, content: string) => Promise<void>;
   registerSecret: (value: string) => void;
   print: (line: string) => void;
+  reportUsage: () => void;
   poll?: Partial<PollSettings>;
 }
 
@@ -407,6 +408,7 @@ async function deploy(deps: SelfDeployDeps): Promise<void> {
   const notes = settings.releasePlain === undefined ? undefined : await writeReleaseNotes(settings.releasePlain, deps.claude);
   const { title, review } = plainRequest(settings.ticket.title, kegReview, verdict, diff, notes);
   const submission = { commitSha, workbenchTaskId: settings.ticket.id, title, review, ...(notes === undefined ? {} : { notes }), attempt };
+  deps.reportUsage();
   const accepted = await submitOrRefuse(connection, submission, deps.fetch);
   deps.print(JSON.stringify(accepted));
   const summary = releaseReviewOf(verdict, riskCategories(diff).map(({ category }) => category));

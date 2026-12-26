@@ -126,6 +126,7 @@ function makeFake(options: FakeOptions = {}): Fake {
     writeTextFile: async (path, content) => { writes.push({ path, content, atPoll: pollUrls.length }); },
     registerSecret: (value) => registered.push(value),
     print: (line) => printed.push(line),
+    reportUsage: () => { order.push('usage'); },
     poll: {
       intervalMs: POLL_INTERVAL_MS,
       timeoutMs: POLL_TIMEOUT_MS,
@@ -192,6 +193,12 @@ test('a passing run tests and reviews, then submits and prints the self_deploy i
   assert.ok(!fake.printed.join('\n').includes(TOKEN), 'token printed');
   assert.match(fake.reviewerPrompts[0] ?? '', /Brief lists self-deploys/);
 });
+test('BULLPEN-543: the reviewer usage is reported before Keg is asked to deploy, because the deploy restarts Bullpen and ends this process', async () => {
+  const fake = makeFake();
+  assert.equal(await runSelfDeploy(fake.deps), EXIT_OK);
+  assert.deepEqual(fake.order.slice(-2), ['usage', 'submit']);
+});
+
 test('BULLPEN-163: the attempt id comes only from the file beside the token file; the env var is ignored', async () => {
   const keyWith = async (env: Record<string, string | undefined>, attemptFile: string): Promise<unknown> => {
     const fake = makeFake();

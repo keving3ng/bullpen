@@ -82,6 +82,10 @@ async function runClaude(prompt: string): Promise<string> {
   }
 }
 
+function reportUsage(): void {
+  for (const line of usageLines.splice(0)) console.error(line);
+}
+
 async function deploy(): Promise<number> {
   return runSelfDeploy({
     git,
@@ -93,6 +97,7 @@ async function deploy(): Promise<number> {
     writeTextFile: (path, content) => writeFile(path, content, 'utf8'),
     registerSecret: (value) => redactor.register(value),
     print,
+    reportUsage,
   });
 }
 
@@ -100,7 +105,7 @@ async function main(): Promise<number> {
   try {
     return await deploy();
   } finally {
-    for (const line of usageLines) console.error(line);
+    reportUsage();
   }
 }
 
