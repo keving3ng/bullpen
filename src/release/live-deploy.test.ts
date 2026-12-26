@@ -202,3 +202,10 @@ test('BULLPEN-583: a process the tests leave running does not hold up the releas
   assert.equal(outcome.code, 0, outcome.output);
   assert.equal(submissions.length, 1);
 });
+
+test('BULLPEN-583: a code file with a byte the reviewer cannot read is refused, not waved through', async (t) => {
+  const { outcome, submissions } = await release(t, { change: { 'src/x.ts': 'export const x = 1; // \0\n' } });
+  assert.notEqual(outcome.code, 0);
+  assert.match(outcome.output, /cannot read a changed file[^\n]*src\/x\.ts/);
+  assert.deepEqual(submissions, []);
+});

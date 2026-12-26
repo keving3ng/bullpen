@@ -298,6 +298,15 @@ async function fileTicketsOf(deps: SelfDeployDeps, base: string, ticketId: strin
   return fileTickets;
 }
 
+const MEDIA_FILE = /\.(png|jpe?g|gif|webp|ico|pdf|woff2?|mp3|mp4)$/i;
+const BINARY_NUMSTAT = '-\t-\t';
+
+async function requireReadableFiles(deps: SelfDeployDeps, base: string): Promise<void> {
+  const stats = await deps.git(['diff', `${base}..HEAD`, ...PLAIN_DIFF_FLAGS, '--numstat']);
+  const unreadable = stats.split('\n').filter((line) => line.startsWith(BINARY_NUMSTAT)).map((line) => line.slice(BINARY_NUMSTAT.length)).filter((path) => !MEDIA_FILE.test(path));
+  if (unreadable.length > 0) throw new Refusal(`the reviewer cannot read a changed file that is not a picture, font or recording: ${unreadable.join(', ')}`, EXIT_CHANGE_REFUSED);
+}
+
 async function requireWholeReview(deps: SelfDeployDeps, base: string, review: ReviewVerdict): Promise<void> {
   if (review.verdict === 'not_run') throw new Refusal(`the reviewer did not review the whole change (not_run): ${review.notRun ?? ''}`);
   const changed = (await deps.git(['diff', `${base}..HEAD`, ...PLAIN_DIFF_FLAGS, '--name-only'])).split('\n').filter((line) => line.trim() !== '').length;
@@ -314,6 +323,7 @@ async function testAndReview(deps: SelfDeployDeps, diff: string, base: string, t
   const [testsPassed, review] = await Promise.all([deps.runTests(), runReviewer(diff, ticket, deps.claude, fileTickets, designFor)]);
   printFindings(deps, review);
   if (!testsPassed) throw new Refusal('tests failed', EXIT_CHANGE_REFUSED);
+  await requireReadableFiles(deps, base);
   await requireWholeReview(deps, base, review);
   if (review.verdict === 'block') {
     const blamed = blockedTickets(review, tickets);
