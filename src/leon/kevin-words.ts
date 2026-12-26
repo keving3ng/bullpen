@@ -46,7 +46,7 @@ export function answerNames(origin: TurnOrigin, ticket: string): boolean {
   return answered === undefined || answered.tickets.includes(ticket.toUpperCase());
 }
 
-export type KevinAction = 'start' | 'queue' | 'release' | 'cancel';
+export type KevinAction = 'start' | 'queue' | 'release' | 'cancel' | 'complete';
 
 const START_OPTION = /^(?:yes )?(?:start|run|dispatch)(?: (?:it|this))?(?: now)?$/;
 const RELEASE_OPTION = /^(?:yes )?(?:release|lift|unblock)(?: (?:it|this|the hold))?(?: now)?$/;
@@ -60,6 +60,7 @@ const OPTION_ALLOWS: Record<KevinAction, (option: string, answered: AnsweredQues
   queue: (option) => option === ADD_TO_QUEUE_OPTION || option === START_NOW_OPTION,
   release: (option) => option === START_NOW_OPTION || RELEASE_OPTION.test(optionWords(option)),
   cancel: (_option, answered) => answered.closes === 'cancelled',
+  complete: (_option, answered) => answered.closes === 'done',
 };
 
 export function answerAllows(origin: TurnOrigin, action: KevinAction, ticket: string): boolean {

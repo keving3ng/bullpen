@@ -12,6 +12,8 @@ import type { TurnOrigin } from './turn-context.js';
 import { defineTool, LEON_ACTOR, requireManagedTicket, resolveProject } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
 import { answerAllows } from './kevin-words.js';
+import { closeWithRecord, reopenClosed, securityCloseRefusal } from './ticket-close.js';
+import type { CloseDeps, ClosingStatus } from './ticket-close.js';
 
 const IDEMPOTENCY_PREFIX = 'leon-';
 const DEFAULT_NEW_STATUS = 'ready';
@@ -48,8 +50,13 @@ export const UPDATE_TICKET_SHAPE = {
   title: z.string().min(1).optional(),
   description: z.string().optional(),
   acceptance: z.string().optional(),
-  status: z.enum(['needs_spec', 'cancelled']).optional(),
+  status: z.enum(['needs_spec', 'cancelled', 'done']).optional(),
+  reason: z.string().min(1).max(1000).optional().describe('Why the ticket is closed; required with status done or cancelled'),
   priority: z.number().int().min(URGENT_PRIORITY).max(MAX_PRIORITY).optional().describe(PRIORITY_DESCRIPTION),
+};
+
+export const REOPEN_TICKET_SHAPE = {
+  id: z.string().min(1).describe('A ticket Bullpen closed, to put back as it was'),
 };
 
 export const GET_TICKET_SHAPE = {
@@ -154,6 +161,34 @@ async function getTicketView(deps: LeonToolDeps, id: string): Promise<string> {
   return fenceUntrusted('workbench', JSON.stringify(view));
 }
 
+function closeDeps(deps: LeonToolDeps): CloseDeps {
+  return { db: deps.db, redactor: deps.redactor, workbench: deps.workbench, now: deps.now ?? (() => new Date()) };
+}
+
+function refuseClose(deps: LeonToolDeps, ticket: string, cause: string, text: string): string {
+  appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', ticket, payload: { tool: 'update_ticket', reason: cause } });
+  return text;
+}
+
+async function closeTicket(deps: LeonToolDeps, origin: TurnOrigin, input: UpdateTicketInput, status: ClosingStatus): Promise<string> {
+  const verb = status === 'done' ? 'complete' : 'cancel';
+  if (!answerAllows(origin, verb, input.id)) {
+    return refuseClose(deps, input.id, `answer_did_not_${verb}`, `refused: Kevin's answer did not say to ${verb} this ticket: ask him to type "${verb} ${input.id}"`);
+  }
+  if (origin.kind === 'kevin_telegram' && origin.voice === true) {
+    return refuseClose(deps, input.id, 'voice', 'refused: a voice message cannot close a ticket; ask Kevin to type it');
+  }
+  if (input.reason === undefined) return 'refused: closing a ticket needs a reason';
+  if (Object.keys(buildPatch(input)).length > 1) return 'refused: close a ticket on its own, with no other change';
+  const state = await deps.workbench.getTicketState(input.id);
+  const secured = securityCloseRefusal(state.ticket);
+  if (secured !== undefined) return refuseClose(deps, input.id, 'security', `refused: ${secured}`);
+  if (state.claimActive === true) return 'refused: an agent holds this ticket; stop it first';
+  if (state.ticket.version !== input.version) return `refused: ${input.id} is at version ${state.ticket.version}; read it again`;
+  await closeWithRecord(closeDeps(deps), state, { status, actor: 'leon', reason: input.reason }, `Reason: ${input.reason}.`);
+  return `${input.id} closed as ${status}; reopen_ticket undoes it`;
+}
+
 export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const createTicket = defineTool(
     deps,
@@ -185,19 +220,12 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const updateTicket = defineTool(
     deps,
     'update_ticket',
-    'Edit an unclaimed ticket in a managed project (title, description, acceptance, priority 0-3 with P0 only when Kevin\'s typed message asks for it, or status needs_spec/cancelled). Status needs_spec only demotes a ready ticket. Needs the current version.',
+    'Edit an unclaimed ticket in a managed project (title, description, acceptance, priority 0-3 with P0 only when Kevin\'s typed message asks for it, or status needs_spec), or close it (status done or cancelled, with a reason, nothing else in the call). Any project can be closed this way except security tickets; protected projects still cannot be edited. Needs the current version.',
     UPDATE_TICKET_SHAPE,
     async (input) => {
       const current = await requireManagedTicket(deps, input.id);
       const origin = deps.turn.current();
-      if (input.status === 'cancelled' && !answerAllows(origin, 'cancel', input.id)) {
-        appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', ticket: input.id, payload: { tool: 'update_ticket', reason: 'answer_did_not_cancel' } });
-        return `refused: Kevin's answer did not say to cancel this ticket: ask him to type "cancel ${input.id}"`;
-      }
-      if (input.status === 'cancelled' && origin.kind === 'kevin_telegram' && origin.voice === true) {
-        appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', ticket: input.id, payload: { tool: 'update_ticket', reason: 'voice' } });
-        return 'refused: a voice message cannot close a ticket; ask Kevin to type it';
-      }
+      if (input.status === 'cancelled' || input.status === 'done') return closeTicket(deps, origin, input, input.status);
       if (isSelfTicket(current, deps.projects)) return SELF_TICKET_EDIT_REFUSAL;
       const protectedName = protectedProjectOfTicket(current, deps.projects);
       if (protectedName !== undefined) return protectedEditRefusal(protectedName);
@@ -205,6 +233,19 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       if (refusal !== undefined) return refusal;
       const ticket = await deps.workbench.updateTicket(input.id, input.version, buildPatch(input));
       return summarize(ticket);
+    },
+  );
+
+  const reopenTicket = defineTool(
+    deps,
+    'reopen_ticket',
+    'Undo a close Bullpen made: put the ticket back as it was. Only while handling a typed message from Kevin.',
+    REOPEN_TICKET_SHAPE,
+    async (input) => {
+      const origin = deps.turn.current();
+      if (origin.kind !== 'kevin_telegram' || origin.voice === true) return 'refused: reopening needs a typed message from Kevin';
+      await requireManagedTicket(deps, input.id);
+      return reopenClosed(closeDeps(deps), input.id);
     },
   );
 
@@ -241,5 +282,5 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     },
   );
 
-  return [createTicket, updateTicket, listQueue, getTicket, commentTicket];
+  return [createTicket, updateTicket, reopenTicket, listQueue, getTicket, commentTicket];
 }

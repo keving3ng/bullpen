@@ -226,7 +226,8 @@ Kevin's agents as instructions, and infra (jonas-config, BULLPEN-375) is the sha
 Name the infra entry `infra`, not `jonas-config`: `jonas-config` is the coordinators' tool worktree directory
 (src/coordinator/paths.ts) and a project of that name would share its path. For all four:
 - dispatch needs a trusted, believable creator (the self-ticket trust rule under "Directives and approvals");
-- Leon cannot edit their tickets;
+- Leon cannot edit their tickets (closing them is allowed except for security tickets, see "Kevin's answers to ticket
+  questions");
 - a ticket starts only once Kevin approved it in keg-stamper, or when he asks for it in his own Telegram turn (see
   "Starting protected tickets"); in `bullpen` only, an ordinary ticket from a trusted creator also starts by rule (see
   "Ordinary Bullpen tickets");
@@ -521,6 +522,13 @@ cleared, a code-written `result`, Workbench's `retroactive_reason` route since a
 `cancelled`. Negated or deferred forms ("don't close it", "close it later") and options Leon marked
 `keep_blocked` never close. A generic typed approval ("yes BULLPEN-62") never closes: Kevin taps or types the close option itself. The same guards as Ready apply (Kevin's own Telegram turn, managed project, not
 human-only, blocker owner agent or user, same blocker as asked, Workbench and kegclaude tickets refused).
+Closing is the exception (BULLPEN-574): a closing option also closes `human-step`/`human-only` and protected-project
+tickets, and only `security`/`security-core` tickets are refused. The answer is recorded in Workbench as Kevin's
+decision first (approve token and his Telegram id), which Workbench requires to complete a held ticket (BENCH-338).
+Leon may also close any managed ticket with `update_ticket` (status `done` or `cancelled` plus a reason), never a
+security one; editing protected tickets stays refused. Every close is a `ticket_closed` event and a ticket comment,
+and `reopen_ticket` (Kevin's typed message) puts the previous status and blocker back. Reopening does not re-block
+tickets that the close had released.
 A bare "Cancel" stays a hold answer: it may mean "don't do the proposed thing", not "cancel the ticket".
 Leon's `release_blocked_ticket` (Kevin's plain-chat "accept it as is") moves a blocked ticket to Ready only when the
 quoted words are themselves a yes ("accept it as is", "go ahead", "release it", "it's fine") and his message has no

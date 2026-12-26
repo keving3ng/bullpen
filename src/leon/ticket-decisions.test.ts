@@ -409,6 +409,24 @@ test('Kevin\'s answer never unblocks a ticket of a protected project Leon cannot
   assert.equal(decisions(db)[0]?.payload['result'], 'refused');
 });
 
+test('BULLPEN-574: Kevin\'s closing answer closes a protected ticket, records his decision and never a security one', async () => {
+  const cases: Array<[string[], string, number]> = [[[], 'cancelled', 1], [['human-step'], 'cancelled', 1], [['security'], 'refused', 0], [['security-core'], 'refused', 0]];
+  for (const [labels, result, updates] of cases) {
+    const { db, calls, deps } = setup({ projectId: 'bench', labels });
+    const recorded: string[][] = [];
+    deps.recordKevinDecision = async (...decision) => { recorded.push(decision); };
+    const askId = storeAsk(db, { question: 'BENCH-9: Keep it off?', options: ['Cancel the ticket'], resolving: [0], closing: [{ index: 0, outcome: 'cancelled' }] }, 'BENCH-9');
+    const answer = answerFromTap(db, askId, 0, NOW);
+    assert.ok(answer !== undefined);
+    await applyTicketAnswer(deps, KEVIN, answer);
+    const label = labels.join();
+    assert.equal(decisions(db)[0]?.payload['result'], result, label);
+    assert.equal(calls.updates.length, updates, label);
+    assert.equal(recorded.length, updates, label);
+    assert.equal(listEvents(db, 0, 100).filter((event) => event.kind === 'ticket_closed').length, updates, label);
+  }
+});
+
 test('BULLPEN-78: an answer that closes the ticket ends it as done or cancelled, never Ready', async () => {
   const cases: Array<[string, string | undefined]> = [
     ['Accept doc on main, close it', 'done'],
@@ -457,10 +475,10 @@ test('BULLPEN-78: an answer that closes the ticket ends it as done or cancelled,
   assert.equal(answerFromTyped(generic, 'yes BULLPEN-62', NOW), undefined);
   assert.equal(answerFromTyped(generic, 'BULLPEN-62 close it', NOW)?.closes, 'done');
   assert.deepEqual(resolvingOptions(['Close it', 'Cancel the ticket'], 'BULLPEN-62', ['close it']), [1]);
-  const guarded = setup({ labels: ['human-only'] });
+  const guarded = setup({ labels: ['security'] });
   const answer = answerFromTap(guarded.db, storeAsk(guarded.db, { options: ['Close it'], resolving: [0] }), 0, NOW);
   assert.ok(answer !== undefined);
-  assert.match(await applyTicketAnswer(guarded.deps, KEVIN, answer) ?? '', /not closed as done \(the ticket is labelled human-step or human-only\)/);
+  assert.match(await applyTicketAnswer(guarded.deps, KEVIN, answer) ?? '', /not closed as done \(the ticket is labelled security/);
   assert.deepEqual(guarded.calls.updates, []);
 });
 

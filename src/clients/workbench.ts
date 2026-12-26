@@ -699,6 +699,7 @@ export interface WorkbenchAskClient {
   approveAsk(askId: string, version: number, telegramUserId: string): Promise<BoardroomApproval>;
   answerQuestion(askId: string, version: number, outcome: string, telegramUserId: string): Promise<BoardroomApproval>;
   reportQuestionShown(askId: string, telegramUserId: string): Promise<void>;
+  recordDecision(taskId: string, what: string, outcome: string, telegramUserId: string): Promise<void>;
 }
 
 function askOfRecord(record: unknown): OpenBoardroomAsk | undefined {
@@ -723,6 +724,9 @@ function questionAsk(shared: Omit<OpenBoardroomAsk, 'deadline'>, body: Record<st
   return { ...shared, deadline: 0, question: { recommendation: String(body['recommendation'] ?? ''), options } };
 }
 
+const MAX_DECISION_WHAT = 500;
+const MAX_DECISION_OUTCOME = 200;
+
 async function resolveAsk(opts: WorkbenchClientOptions, askId: string, resolution: Record<string, unknown>): Promise<BoardroomApproval> {
   try {
     await workbenchRequest(opts, 'POST', `/api/boardroom/asks/${encodeURIComponent(askId)}/resolve`, resolution);
@@ -742,6 +746,10 @@ export function createWorkbenchAskClient(opts: WorkbenchClientOptions): Workbenc
     },
     approveAsk: (askId, version, telegramUserId) => resolveAsk(opts, askId, { version, outcome: 'approved', telegram_user_id: telegramUserId }),
     answerQuestion: (askId, version, outcome, telegramUserId) => resolveAsk(opts, askId, { version, outcome, telegram_user_id: telegramUserId }),
+    async recordDecision(taskId, what, outcome, telegramUserId) {
+      const decision = { task_id: taskId, what: what.slice(0, MAX_DECISION_WHAT), outcome: outcome.slice(0, MAX_DECISION_OUTCOME), telegram_user_id: telegramUserId };
+      await workbenchRequest(opts, 'POST', '/api/boardroom/decisions', decision);
+    },
     async reportQuestionShown(askId, telegramUserId) {
       await workbenchRequest(opts, 'POST', `/api/boardroom/questions/${encodeURIComponent(askId)}/shown`, { telegram_user_id: telegramUserId });
     },
