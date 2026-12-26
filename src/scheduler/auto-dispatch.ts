@@ -126,7 +126,7 @@ function pacerReason(decision: PacerDecision): string {
 }
 
 async function admitWithFailover(deps: ReadyCandidateDeps, priority: number): Promise<PacerDecision> {
-  const decision = await deps.pacer.admit({ priority, activeRuns: deps.supervisor.activeRuns().length });
+  const decision = await deps.pacer.admit({ priority, activeRuns: deps.supervisor.activeRuns().length, staleSlack: true });
   if (decision.allow || !isSubscriptionUsageRefusal(decision.reason)) return decision;
   return (await deps.supervisor.apiCreditReady(priority)) ? { allow: true, band: decision.band } : decision;
 }

@@ -2308,7 +2308,7 @@ test('supervisor refuses with pacer reason and records usage_delta (BULLPEN-157)
   const refused = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, pacer: () => paused.pacer });
   const guard = await refused.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, priority: 0, autonomous: true });
   assert.deepEqual(guard, { ok: false, reason: 'usage_paused' });
-  assert.deepEqual(paused.admitted, [{ priority: 0, activeRuns: 0 }]);
+  assert.deepEqual(paused.admitted, [{ priority: 0, activeRuns: 0, staleSlack: true }]);
   assert.equal(refused.spawns.length, 0);
   assert.equal(refused.db.prepare('SELECT COUNT(*) AS n FROM runs').get()?.['n'], 0);
   const refusal = refused.events().find((e) => e.kind === 'refused');

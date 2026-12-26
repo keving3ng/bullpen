@@ -30,6 +30,7 @@ export interface PacerInput {
   fiveHourTarget?: number;
   skipWeeklyPace?: boolean;
   skipConcurrency?: boolean;
+  staleSlack?: boolean;
   limits?: RunLimits;
   sprint?: boolean;
   recentRuns?: RecordedRun[];
@@ -247,6 +248,18 @@ function weeklyDecision(input: PacerInput, band: Band, readings: WindowReading[]
   return deny(band, 'weekly_reserve', paceRetryAt(over, over.utilization + cost, input.priority, input.now, inSprint(input)) ?? over.resetsAt);
 }
 
+const STALE_PACE_SLACK = 0.05;
+const STALE_PACE_IDLE_MS = 3 * MS_PER_HOUR;
+
+function hasStalePaceSlack(input: PacerInput, readings: WindowReading[]): boolean {
+  if (input.staleSlack !== true || input.activeRuns > 0) return false;
+  const paced = pacedWindows(readings);
+  const lastSeen = [...paced.map((reading) => reading.observedAt), ...(input.recentRuns ?? []).map((run) => run.startedAt)];
+  if (input.now.getTime() - Date.parse(latestIso(lastSeen)) < STALE_PACE_IDLE_MS) return false;
+  const cost = input.predictedCost * WEEK_PER_FIVE_HOUR;
+  return paced.every((reading) => reading.utilization + cost <= paceCeiling(reading, input.now, input.priority, inSprint(input)) + STALE_PACE_SLACK);
+}
+
 function hardCeilingDecision(input: PacerInput, band: Band, readings: WindowReading[]): PacerDecision | undefined {
   const weeklyCost = input.predictedCost * WEEK_PER_FIVE_HOUR;
   const week = pacedWindows(readings).find((reading) => reading.utilization + weeklyCost > HARD_CEILING);
@@ -286,7 +299,8 @@ export function decide(input: PacerInput): PacerDecision {
   if (concurrency !== undefined) return concurrency;
   if (input.priority === P0_PRIORITY) return { allow: true, band };
   if (input.override === true) return { allow: true, band };
-  const weekly = input.skipWeeklyPace === true ? undefined : weeklyDecision(input, band, estimated);
+  const unpaced = input.skipWeeklyPace === true || hasStalePaceSlack(input, readings);
+  const weekly = unpaced ? undefined : weeklyDecision(input, band, estimated);
   const refusal = warningDecision(band, fiveHour, inSprint(input)) ?? weekly ?? fiveHourDecision(input, band, fiveHour);
   return refusal ?? { allow: true, band };
 }
@@ -320,7 +334,7 @@ export class Pacer {
 
   constructor(private readonly deps: PacerDeps) {}
 
-  async admit(input: { priority: number; activeRuns: number; override?: boolean; skipWeeklyPace?: boolean; skipConcurrency?: boolean }): Promise<PacerDecision> {
+  async admit(input: { priority: number; activeRuns: number; override?: boolean; skipWeeklyPace?: boolean; skipConcurrency?: boolean; staleSlack?: boolean }): Promise<PacerDecision> {
     this.resumeIfExpired();
     await this.probeIfStale();
     const now = this.deps.now();
@@ -338,6 +352,7 @@ export class Pacer {
       override: input.override === true,
       skipWeeklyPace: input.skipWeeklyPace === true,
       skipConcurrency: input.skipConcurrency === true,
+      staleSlack: input.staleSlack === true,
       limits: liveRunLimits(this.deps.db, this.deps.limits ?? DEFAULT_RUN_LIMITS),
       sprint: isSprintNow(this.deps.db, now),
       ...this.targetInput(now),

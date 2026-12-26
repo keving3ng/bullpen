@@ -883,7 +883,7 @@ export class Supervisor {
     if (this.deps.pacer === undefined) return undefined;
     const priority = this.pacedPriority(input);
     const override = input.usageOverride === true && !input.autonomous ? { override: true } : {};
-    const decision = await this.deps.pacer.admit({ priority, activeRuns: this.active.size, ...override });
+    const decision = await this.deps.pacer.admit({ priority, activeRuns: this.active.size, staleSlack: true, ...override });
     return decision.allow ? undefined : decision;
   }
 

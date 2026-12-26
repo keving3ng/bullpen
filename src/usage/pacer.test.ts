@@ -830,3 +830,20 @@ test('usage pacing: a reading with no reset time stops counting once a whole win
     assert.equal(verdict.allow, true, label);
   }
 });
+
+test('BULLPEN-533: an idle ticket start may pass the weekly pace by 5 points once the reading is hours old', () => {
+  const ago = (hours: number) => new Date(DAYTIME.getTime() - hours * 60 * MINUTE_MS);
+  const readings = (utilization: number, at: Date) => week(utilization, 72).map((item) => ({ ...item, observedAt: at.toISOString() }));
+  const run = (at: Date) => [{ startedAt: at.toISOString(), endedAt: at.toISOString() }];
+  const cases: [string, boolean, WindowReading[], Partial<PacerInput>][] = [
+    ['hours old, just over the line', true, readings(0.69, ago(4)), {}],
+    ['not a ticket start', false, readings(0.69, ago(4)), { staleSlack: false }],
+    ['reading 20 minutes old', false, readings(0.69, ago(0.34)), {}],
+    ['a run started an hour ago', false, readings(0.69, ago(4)), { recentRuns: run(ago(1)) }],
+    ['a run is active', false, readings(0.69, ago(4)), { activeRuns: 1 }],
+    ['more than 5 points over', false, readings(0.75, ago(4)), {}],
+  ];
+  for (const [name, allow, windows, extra] of cases) {
+    assert.equal(verdictFor(windows, { priority: 2, staleSlack: true, ...extra }), allow, name);
+  }
+});
