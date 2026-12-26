@@ -4,10 +4,8 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { DEFAULT_GITHUB_TOKEN_SECRET, KEG_CLI_TOKEN_SECRET, deliveryModeOf, dispatchPriorityOf, githubTokenSecretOf, guardedRunRefusal, hasGuardedPush, prBranchFor, prototypeRunRefusal, sandboxOf, ticketPrefixOf } from '../config.js';
+import { DEFAULT_GITHUB_TOKEN_SECRET, KEG_CLI_TOKEN_SECRET, deliveryModeOf, dispatchPriorityOf, githubTokenSecretOf, guardedRunRefusal, hasGuardedPush, prBranchFor, sandboxOf, ticketPrefixOf } from '../config.js';
 import type { AppConfig, CoordUser, ProjectConfig, Sandbox } from '../config.js';
-import { refuseEditedPrototypeTicket } from '../prototypes/approval.js';
-import { refusePrototypeStart } from '../prototypes/budget.js';
 import { realFsOps } from '../fs-ops.js';
 import type { FsOps } from '../fs-ops.js';
 import { classifyMintFailure, isAlreadyRevoked, mintProvenanceCode } from '../clients/keg.js';
@@ -38,7 +36,6 @@ import type {
 import type { UsageRowSink } from '../usage/usage-rows.js';
 import { ensureTranscriptsDir, transcriptPathFor, TranscriptWriter } from '../audit/transcripts.js';
 import { CLAIM_UNREACHABLE_OUTCOME, refuseSupervisedStart, refuseHumanOnlyTicket, refuseLabelledTicket, refuseWorkbenchHold } from '../dispatch-authority.js';
-import { checkDispatch, getDirective } from '../directives.js';
 import { refuseHeldTicket } from '../holds.js';
 import type { Directive, GuardResult, KegProvenanceRefusal } from '../directives.js';
 import { createKegTokenResolver } from '../keg-token-presence.js';
@@ -59,7 +56,7 @@ import { isCreditExhausted, markCreditExhausted } from '../usage/failover-switch
 import { OVERFLOW_CAP_STAGE, overflowCapLoggedThisMonth } from '../usage/overflow.js';
 import type { OverflowProvider } from '../usage/overflow.js';
 import { isSprintNow, liveRunLimits } from '../usage/live-limits.js';
-import { currentRunCeiling, decideOffSubscription } from '../usage/pacer.js';
+import { decideOffSubscription } from '../usage/pacer.js';
 import type { Pacer, PacerDecision } from '../usage/pacer.js';
 import { isSonnetNearLimit, latestReadings, readingsFromRateLimitInfo } from '../usage/readings.js';
 import { fastModeOffArgs } from '../runtime-settings.js';
@@ -558,54 +555,16 @@ export class Supervisor {
       this.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: step.refusal, ...request } });
       return { ok: false, reason: step.refusal };
     }
-    const knownProjects = this.deps.config.projects.map((project) => project.name);
-    const guard = checkDispatch(this.deps.db, { ...input, knownProjects, runCeiling: currentRunCeiling(this.deps.db, new Date(), this.deps.config.runLimits) });
-    if (!guard.ok) {
-      this.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: guard.reason, ...request } });
+    const authorization = this.eligibility.authorize(input, admission, runId, step.credential);
+    if (authorization.refused !== undefined) {
       await this.revokeUnused(input, runId, step.credential);
-      return guard;
+      return authorization.refused();
     }
-    if (this.eligibility.guardedRunConflict(input.project)) {
-      await this.revokeUnused(input, runId, step.credential);
-      return this.eligibility.refuseGuardedConflict(input, request);
-    }
-    const credential = step.credential;
-    if (credential === undefined) throw new Error(`project ${input.project} passed the dispatch guard without a Keg credential`);
-    const target = { project: this.projectNamed(input.project), ticketId: input.ticket, directive: this.directiveFor(guard.directiveId) };
-    const workDir = runPaths(this.deps.config.dataDir, target.project.name, target.ticketId, runId, sandboxOf(target.project)).workDir;
-    if (this.cleaningWorkDirs.has(workDir)) {
-      this.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: 'repo_busy', detail: 'the self-check is removing a leftover work dir of this ticket', ...request } });
-      await this.revokeUnused(input, runId, credential);
-      return { ok: false, reason: 'repo_busy' };
-    }
-    const ticketVersion = admission.ticket.version;
-    const editedPrototype = input.autonomous ? refuseEditedPrototypeTicket(this.deps.db, admission.ticket) : undefined;
-    if (editedPrototype !== undefined) {
-      this.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: 'prototype_limit', detail: editedPrototype, ...request } });
-      await this.revokeUnused(input, runId, credential);
-      return { ok: false, reason: 'prototype_limit' };
-    }
-    const lateRefusal = input.autonomous ? refusePrototypeStart(this.deps.db, target.project, input.ticket, this.eligibility.activeProjectNames(), this.deps.config.projects) : undefined;
-    if (lateRefusal !== undefined || this.eligibility.guardedRunConflict(input.project)) {
-      await this.revokeUnused(input, runId, credential);
-      return this.eligibility.refuseGuardedConflict(input, request);
-    }
-    const lateHold = this.eligibility.automaticHold(input);
-    if (lateHold !== undefined) {
-      this.eligibility.logHoldRefusal(input, lateHold.detail, request, lateHold.reason);
-      await this.revokeUnused(input, runId, credential);
-      return { ok: false, reason: lateHold.reason };
-    }
-    const billing = admission.confirmBilling();
-    if ('refuse' in billing) {
-      await this.revokeUnused(input, runId, credential);
-      return billing.refuse();
-    }
-    const run = this.startRun(runId, target, input, billing.billing, credential, ticketVersion);
+    const run = this.startRun(runId, authorization.target, input, authorization.billing, authorization.credential, admission.ticket.version);
     if (input.selfStart === true) {
       this.event(SELF_START_EVENT, { project: input.project, ticket: input.ticket, payload: { runId: run.runId, fingerprint: input.approvedFingerprint, autonomous: input.autonomous } });
     }
-    return { ...guard, runId: run.runId };
+    return { ...authorization.guard, runId: run.runId };
   }
 
   private async kegCredentialFor(input: DispatchRequest, runId: string): Promise<KegCredentialStep> {
@@ -1102,6 +1061,8 @@ export class Supervisor {
       dispatchHold: () => this.deps.dispatchHold?.(),
       releaseHold: () => this.deps.releaseHold?.(),
       activeProjects: () => [...this.active.values()].map((run) => run.project),
+      projectNamed: (name) => this.projectNamed(name),
+      isCleaningWorkDir: (workDir) => this.cleaningWorkDirs.has(workDir),
       admitBilling: (input, request) => this.admitBilling(input, request),
       isProtectedProject,
       refuseHumanOnlyTicket,
@@ -2814,11 +2775,5 @@ export class Supervisor {
     const project = this.deps.config.projects.find((candidate) => candidate.name === name);
     if (project === undefined) throw new Error(`project ${name} passed the dispatch guard but is not configured`);
     return project;
-  }
-
-  private directiveFor(id: number): Directive {
-    const directive = getDirective(this.deps.db, id);
-    if (directive === undefined) throw new Error(`directive ${id} passed the dispatch guard but does not exist`);
-    return directive;
   }
 }
