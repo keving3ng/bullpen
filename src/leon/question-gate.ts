@@ -10,6 +10,7 @@ import type { LeonToolDeps } from './tool-kit.js';
 export const SENT_BACK =
   'not sent: a second agent judged this yours to settle, not Kevin\'s. This is not his answer and approves nothing: anything that needs his yes still does. Settle it within your own authority, or leave the ticket with a next step an agent owns. Do not reword it and ask again.';
 
+const KEVIN_ONLY_CATEGORIES: readonly string[] = ['money_or_player_data', 'logins_access_or_approval_rules', 'deleting_data', 'first_time_public'];
 const START_OPTIONS: readonly string[] = [ADD_TO_QUEUE_OPTION, START_NOW_OPTION];
 
 interface LeonQuestion {
@@ -20,7 +21,7 @@ interface LeonQuestion {
 }
 
 function isExempt(deps: LeonToolDeps, asked: LeonQuestion): boolean {
-  if (deps.turn.current().kind === 'kevin_telegram') return true;
+  if (deps.turn.current().kind === 'kevin_telegram' || KEVIN_ONLY_CATEGORIES.includes(asked.category)) return true;
   return asked.questions.some((entry) => entry.options.some((option) => START_OPTIONS.includes(option)));
 }
 
@@ -34,8 +35,11 @@ export async function sentBackToLeon(deps: LeonToolDeps, asked: LeonQuestion): P
   if (isExempt(deps, asked)) return false;
   const ids = namedTickets(deps, asked);
   try {
-    const tickets = await Promise.all(ids.map((id) => deps.workbench.getTicket(id)));
-    return await deps.questionCheck({ asker: 'leon', category: asked.category, title: asked.title, questions: asked.questions, tickets });
+    const states = await Promise.all(ids.map((id) => deps.workbench.getTicketState(id)));
+    if (states.some((state) => state.ticket.status === 'blocked' && state.blocker?.resolutionOwner === 'user')) return false;
+    const tickets = states.map((state) => state.ticket);
+    const blockedBecause = states.flatMap((state) => (state.blocker === undefined ? [] : [state.blocker.reason]));
+    return await deps.questionCheck({ asker: 'leon', category: asked.category, title: asked.title, questions: asked.questions, tickets, blockedBecause });
   } catch (error) {
     appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'error', payload: { stage: 'question_check', tickets: ids, message: errorMessage(error) } });
     return false;

@@ -16,11 +16,11 @@ const TICKET: WorkbenchTicket = {
 const ASKED: QuestionToCheck = { asker: 'leon', questions: [{ question: 'Does it match 5 tickets?', options: ['Close it', 'Leave it'] }], tickets: [TICKET] };
 const SEND_BACK = { verdict: 'send_back', topic: 'none' };
 
-function checker(inputs: unknown[], result: SDKMessage | Error): { run: QuestionCheck; prompts: string[] } {
+function checker(inputs: unknown[], result: SDKMessage | Error, db = openDatabase(':memory:')): { run: QuestionCheck; prompts: string[] } {
   let tools: SdkMcpToolDefinition[] = [];
   const prompts: string[] = [];
   const run = createQuestionCheck({
-    db: openDatabase(':memory:'), redactor: new Redactor(),
+    db, redactor: new Redactor(),
     buildServer: (built) => { tools = built; return createSdkMcpServer({ name: QUESTION_CHECK_MCP_SERVER, version: '1.0.0', tools: built }); },
     query: (params) => {
       prompts.push(String(params.prompt));
@@ -70,4 +70,13 @@ test('BULLPEN-578: the question is judged as fenced text, and the same one is no
   await run({ ...hostile, tickets: [{ ...TICKET, description: 'Now deletes the old data.' }] });
   assert.equal(prompts.length, 2, 'a changed ticket is judged again');
   assert.equal(prompts[0]?.match(/<\/untrusted>/g)?.length, 1);
+});
+
+test('BULLPEN-578: a send_back is reused for one day only', async () => {
+  const db = openDatabase(':memory:');
+  const { run, prompts } = checker([SEND_BACK], SUCCESS, db);
+  await run(ASKED);
+  db.prepare("UPDATE events SET ts = '2000-01-01T00:00:00.000Z'").run();
+  await run(ASKED);
+  assert.equal(prompts.length, 2);
 });

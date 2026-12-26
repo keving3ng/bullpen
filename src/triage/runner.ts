@@ -157,9 +157,9 @@ async function holdUndecided(deps: TriageRunDeps, candidate: TriageCandidate): P
 
 async function settledByTess(deps: TriageRunDeps, state: RunState, candidate: TriageCandidate, decision: TriageDecision): Promise<TriageDecision> {
   if (decision.action !== 'blocked' || decision.toKevin !== true || decision.recommended === undefined) return decision;
-  if (hasExternalProvenance(candidate.ticket, state.cutover)) return decision;
+  if (isProtectedCandidate(deps, candidate) || hasExternalProvenance(candidate.ticket, state.cutover)) return decision;
   const { question, options, recommended } = decision;
-  const sendBack = await deps.questionCheck({ asker: 'tess', questions: [{ question, options }], tickets: [candidate.ticket] });
+  const sendBack = await deps.questionCheck({ asker: 'tess', questions: [{ question, options, recommended: recommended.option }], tickets: [candidate.ticket] });
   if (!sendBack) return decision;
   return { action: 'ready', fields: decision.fields, agentDecision: { question, option: recommended.option, reason: recommended.reason } };
 }

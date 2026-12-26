@@ -783,7 +783,7 @@ test('BULLPEN-578: a question the second agent sends back records and sends noth
   const h = harness();
   h.setSendBack(true);
   h.setTicketStatus('blocked');
-  h.setBlocker({ cause: 'user_input', reason: 'Close it?', resolutionOwner: 'user' });
+  h.setBlocker({ cause: 'verification', reason: 'Compare 5 tickets.', resolutionOwner: 'agent' });
   const series = { questions: [{ question: 'Did the figures match?', options: ['Yes', 'No'] }, { question: 'Close it?', options: ['Yes', 'No'] }] };
   assert.equal((await call(h, 'ask_kevin', { question: 'Do 5 tickets match?', options: ['All match', 'Accept as is'], ticket: 'POUR-1' })).text, SENT_BACK);
   assert.equal((await call(h, 'ask_kevin_series', series)).text, SENT_BACK);
@@ -791,6 +791,19 @@ test('BULLPEN-578: a question the second agent sends back records and sends noth
   await call(h, 'ask_kevin', { question: 'Is pour-7 still wanted?', options: ['Yes', 'No'] });
   assert.deepEqual(h.checked.at(-1)?.tickets?.map((entry) => entry.id), ['POUR-7'], 'a ticket named only in the words is read too');
   assert.deepEqual([events(h.db).filter((event) => event.kind === 'ask'), h.notices, h.comments], [[], [], []]);
+});
+
+test('BULLPEN-578: a ticket already waiting on Kevin, a sensitive category or an unreadable ticket is never sent back', async () => {
+  const h = harness();
+  h.setSendBack(true);
+  h.setTicketStatus('blocked');
+  h.setBlocker({ cause: 'user_input', reason: 'Close it?', resolutionOwner: 'user' });
+  const ask = async (args: Record<string, unknown>): Promise<string> => (await call(h, 'ask_kevin', args)).text;
+  assert.notEqual(await ask({ question: 'Close it?', options: ['Yes', 'No'], ticket: 'POUR-1' }), SENT_BACK);
+  assert.notEqual(await ask({ question: 'May the release go out?', options: ['Yes', 'No'], category: 'logins_access_or_approval_rules' }), SENT_BACK);
+  h.deps.workbench.getTicketState = async () => Promise.reject(new Error('503'));
+  assert.notEqual(await ask({ question: 'Is POUR-9 wanted?', options: ['Yes', 'No'] }), SENT_BACK);
+  assert.deepEqual(h.checked, []);
 });
 
 test('BULLPEN-578: start questions and questions while Kevin is in the conversation are never checked', async () => {

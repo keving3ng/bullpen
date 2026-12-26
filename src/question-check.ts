@@ -41,7 +41,9 @@ Kevin wants to be asked only about:
 - hands_on: only his body or identity can do it, such as entering a secret, signing in as himself, or touching a physical device
 - risk: a step that cannot be undone or could cause real harm
 
-Everything else is secretary work that the agent must settle itself (send_back, topic none), for example: closing or accepting finished work, comparing figures or checking that something works, reading a page an agent can read, choosing between engineering approaches, retrying, timing of a release, cleaning up tickets, or asking him to type a command.
+When the asker is tess, sending back applies the recommended option and the work may start. Then send_back only if that option is a way of building the ticket; if it declines, waits, closes, cancels or drops anything, answer ask.
+
+Everything else is secretary work that the agent must settle itself (send_back, topic none), for example: closing or accepting finished work, comparing figures or checking that something works, reading a page an agent can read, choosing between engineering approaches, retrying, cleaning up tickets, or asking him to type a command.
 
 Judge what an answer would authorise, not how the question describes itself. If any answer could authorise something on the list, the verdict is ask. With several questions, send_back only when every one of them is secretary work.
 
@@ -53,7 +55,8 @@ export interface QuestionToCheck {
   asker: 'leon' | 'tess';
   category?: string;
   title?: string;
-  questions: readonly { question: string; options: readonly string[] }[];
+  questions: readonly { question: string; options: readonly string[]; recommended?: string }[];
+  blockedBecause?: readonly string[];
   tickets?: readonly WorkbenchTicket[];
 }
 
@@ -123,9 +126,10 @@ function ticketText(ticket: WorkbenchTicket): string {
 
 function questionText(asked: QuestionToCheck): string {
   const title = asked.title === undefined ? [] : [`Title: ${asked.title}`];
-  const questions = asked.questions.map((entry) => `Question: ${entry.question}\nOptions: ${entry.options.join(' | ')}`);
+  const questions = asked.questions.map((entry) => `Question: ${entry.question}\nOptions: ${entry.options.join(' | ')}${entry.recommended === undefined ? '' : `\nRecommended: ${entry.recommended}`}`);
   const header = [`Asked by: ${asked.asker}`, `Agent's own category: ${asked.category ?? 'none'}`];
-  return [...header, ...title, ...questions, ...(asked.tickets ?? []).map(ticketText)].join('\n\n');
+  const blocked = (asked.blockedBecause ?? []).map((reason) => `Ticket is blocked because: ${reason}`);
+  return [...header, ...title, ...questions, ...blocked, ...(asked.tickets ?? []).map(ticketText)].join('\n\n');
 }
 
 function sentBackBefore(db: DatabaseSync, digest: string): boolean {
@@ -142,7 +146,7 @@ export function createQuestionCheck(deps: QuestionCheckDeps): QuestionCheck {
     const digest = createHash('sha256').update(text).digest('hex');
     if (sentBackBefore(deps.db, digest)) return true;
     const outcome = await askModel(deps, text);
-    const event = { actor: ACTOR, kind: EVENT_KIND, payload: { digest, asker: asked.asker, ...outcome } } as const;
+    const event = { actor: ACTOR, kind: EVENT_KIND, payload: { digest, asker: asked.asker, questions: asked.questions, ...outcome } } as const;
     const [first] = tickets;
     appendEvent(deps.db, deps.redactor, first === undefined ? event : { ...event, ticket: first.id });
     return outcome.sendBack;

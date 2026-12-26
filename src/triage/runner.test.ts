@@ -639,10 +639,10 @@ test('BULLPEN-578: a Tess question sent back takes her recommendation, never pas
   h.deps.protectedProjects = ['wb2'];
   await runTriage(h.deps);
   const patchOf = (id: string): Record<string, unknown> => h.updates.find((entry) => entry.id === id)?.patch ?? {};
-  assert.deepEqual(h.checked, ['POUR-1', 'WB2-1'], 'an outside ticket keeps its own question, unchecked');
+  assert.deepEqual(h.checked, ['POUR-1'], 'outside and protected tickets keep their own question, unchecked');
   assert.equal(patchOf('POUR-1')['status'], 'ready');
   assert.match(String(patchOf('POUR-1')['description']), /Tess decided an open point \(Use CSV\?\): Yes\. Reason: Existing exports are CSV\./);
-  assert.deepEqual([patchOf('WB2-1')['status'], patchOf('WB2-1')['labels'], 'description' in patchOf('WB2-1')], ['blocked', ['triage-undecided'], false]);
+  assert.equal(events(h.db, 'triage').find((event) => event.ticket === 'WB2-1')?.payload['toKevin'] === false, false, 'a protected ticket still reaches Kevin');
   assert.equal(events(h.db, 'triage').find((event) => event.ticket === 'VIVI-1')?.payload['provenance'], true);
 });
 

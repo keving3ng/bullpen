@@ -3136,7 +3136,8 @@ through the queue (src/messaging/decision-queue.ts, tables `decision_queue` and 
 - Second-agent check (BULLPEN-578, src/question-check.ts): before a question from Leon (`ask_kevin`,
   `ask_kevin_series`) or Tess is recorded or queued, a second model reads it and may send secretary work back to the
   agent that asked. It never answers or approves anything. Leon gets a "not sent" reply; Tess's recommendation is taken,
-  under the same outside-ticket and protected-project rules as any decision of hers. Never checked: questions while
+  under the same outside-ticket and protected-project rules as any decision of hers. Never checked: Leon's money, access, deletion and first-time-public questions, tickets already waiting on Kevin,
+  protected projects' Tess questions, questions while
   Kevin is in the conversation, outside-ticket start questions, provenance questions, tickets labelled security or
   decision or otherwise held for a person, and Bullpen's own code-built notices. A failed or unsure check sends the question. Events: `question_check`.
 - Past the queue: `urgent` (ask_kevin or notify_kevin, or a P0 ticket; rings even overnight), questions asked in
