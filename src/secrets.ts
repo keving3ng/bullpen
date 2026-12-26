@@ -23,15 +23,19 @@ export type SecretName =
 
 export type SecretErrorCode = 'vault_unavailable' | 'vault_auth_failed' | 'vault_secret_missing' | 'vault_cas_conflict' | 'vault_bad_response';
 
+export type SecretFailureKind = 'timeout' | 'network' | `http_${number}`;
+
 export class SecretError extends Error {
   readonly code: SecretErrorCode;
   readonly secretName: string;
+  readonly failureKind: SecretFailureKind | undefined;
 
-  constructor(code: SecretErrorCode, secretName: string) {
+  constructor(code: SecretErrorCode, secretName: string, failureKind?: SecretFailureKind) {
     super(`secret ${secretName}: ${code}`);
     this.name = 'SecretError';
     this.code = code;
     this.secretName = secretName;
+    this.failureKind = failureKind;
   }
 }
 
@@ -150,8 +154,9 @@ export function createSecretReader(options: SecretReaderOptions): SecretReader {
       const body: unknown = await response.json().catch(() => null);
       if (response.status < HTTP_SERVER_ERROR_MIN) lastReachedAt = now();
       return { status: response.status, body };
-    } catch {
-      throw new SecretError('vault_unavailable', name);
+    } catch (error) {
+      const timedOut = error instanceof Error && error.name === 'TimeoutError';
+      throw new SecretError('vault_unavailable', name, timedOut ? 'timeout' : 'network');
     }
   }
 
@@ -164,7 +169,7 @@ export function createSecretReader(options: SecretReaderOptions): SecretReader {
     }
     const body = JSON.stringify({ role_id: options.roleId, secret_id: secretId });
     const response = await send(name, LOGIN_PATH, { method: 'POST', body });
-    if (response.status >= HTTP_SERVER_ERROR_MIN) throw new SecretError('vault_unavailable', name);
+    if (response.status >= HTTP_SERVER_ERROR_MIN) throw new SecretError('vault_unavailable', name, `http_${response.status}`);
     const token = extractClientToken(response.body);
     if (response.status !== 200 || token === null) throw new SecretError('vault_auth_failed', name);
     clientToken = token;
@@ -194,7 +199,7 @@ export function createSecretReader(options: SecretReaderOptions): SecretReader {
   function requireOk(name: string, response: VaultResponse): void {
     if (response.status === HTTP_NOT_FOUND) throw new SecretError('vault_secret_missing', name);
     if (response.status === HTTP_UNAUTHORIZED) throw new SecretError('vault_auth_failed', name);
-    if (response.status !== 200) throw new SecretError('vault_unavailable', name);
+    if (response.status !== 200) throw new SecretError('vault_unavailable', name, `http_${response.status}`);
   }
 
   function requireValidName(name: string): void {

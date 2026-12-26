@@ -348,3 +348,17 @@ test('BULLPEN-206: a metadata body that does not parse is vault_bad_response, no
   const error = await rejection(makeReader(fakeFetch).getSecretMetadata('github-token'));
   assert.equal(error.code, 'vault_bad_response');
 });
+
+test('BULLPEN-577: a failed read keeps what caused it as a short kind, never the response body', async () => {
+  const cases: [string, Responder, string][] = [
+    ['timed out', () => { throw new DOMException('slow', 'TimeoutError'); }, 'timeout'],
+    ['connection refused', () => { throw new TypeError('fetch failed'); }, 'network'],
+    ['login answered 502', () => json(502, { errors: ['body-text'] }), 'http_502'],
+    ['read answered 429', (request) => (request.url.endsWith('/v1/auth/approle/login') ? loginOk() : json(429, { errors: ['body-text'] })), 'http_429'],
+  ];
+  for (const [name, responder, kind] of cases) {
+    const error = await rejection(makeReader(makeFetch(responder).fetch).getSecret('github-token'));
+    assert.deepEqual([error.code, error.failureKind], ['vault_unavailable', kind], name);
+    assert.doesNotMatch(error.message, /body-text/, name);
+  }
+});

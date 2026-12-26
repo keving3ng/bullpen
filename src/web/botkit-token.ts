@@ -30,11 +30,16 @@ function failureCode(error: unknown): string {
 
 type RecordFailure = (attempt: number, elapsedMs: number, error: unknown) => void;
 
+function failureCause(error: unknown): { cause?: string } {
+  if (typeof error !== 'object' || error === null || !('failureKind' in error)) return {};
+  return typeof error.failureKind === 'string' ? { cause: error.failureKind } : {};
+}
+
 function recordFailure(deps: BotkitTokenDeps, attempt: number, elapsedMs: number, error: unknown, suppressed = 0): void {
   appendEvent(deps.db, deps.redactor, {
     actor: WEB_ACTOR,
     kind: 'error',
-    payload: { stage: 'botkit_token', attempt, elapsed_ms: elapsedMs, code: failureCode(error), ...(suppressed === 0 ? {} : { suppressed }) },
+    payload: { stage: 'botkit_token', attempt, elapsed_ms: elapsedMs, code: failureCode(error), ...failureCause(error), ...(suppressed === 0 ? {} : { suppressed }) },
   });
 }
 

@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHealthServer } from '../health.js';
+import { SecretError } from '../secrets.js';
 import { BotkitTokenUnavailableError, createBotkitTokenReader, readBotkitToken } from './botkit-token.js';
 import { openDatabase } from '../store/db.js';
 import { listEvents } from '../store/events.js';
@@ -110,4 +111,11 @@ test('BULLPEN-354: wrong bearers cause no new vault read while the token is cach
     server.close();
     server.closeAllConnections();
   }
+});
+
+test('BULLPEN-577: the botkit_token event names what caused the failed vault read', async () => {
+  const d = deps(async () => { throw new SecretError('vault_unavailable', 'botkit-api-token', 'http_503'); });
+  await assert.rejects(readBotkitToken(d));
+  const payload = listEvents(d.db, 0, 10)[0]?.payload;
+  assert.deepEqual([payload?.['code'], payload?.['cause']], ['vault_unavailable', 'http_503']);
 });
