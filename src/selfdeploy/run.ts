@@ -301,10 +301,14 @@ async function fileTicketsOf(deps: SelfDeployDeps, base: string, ticketId: strin
 const MEDIA_FILE = /\.(png|jpe?g|gif|webp|ico|pdf|woff2?|ttf|otf|eot|mp3|mp4)$/i;
 const BINARY_NUMSTAT = '-\t-\t';
 
+function quotedPath(path: string): string {
+  return JSON.stringify(path).replace(/[\u2028\u2029]/g, ' ');
+}
+
 async function requireReadableFiles(deps: SelfDeployDeps, base: string): Promise<void> {
   const stats = await deps.git(['diff', `${base}..HEAD`, ...PLAIN_DIFF_FLAGS, '--diff-filter=d', '--numstat', '-z']);
   const unreadable = stats.split('\0').filter((line) => line.startsWith(BINARY_NUMSTAT)).map((line) => line.slice(BINARY_NUMSTAT.length)).filter((path) => !MEDIA_FILE.test(path));
-  if (unreadable.length > 0) throw new Refusal(`the reviewer cannot read a changed file that is not a picture, font or recording: ${unreadable.join(', ')}`, EXIT_CHANGE_REFUSED);
+  if (unreadable.length > 0) throw new Refusal(`the reviewer cannot read a changed file that is not a picture, font or recording: ${unreadable.map(quotedPath).join(', ')}`, EXIT_CHANGE_REFUSED);
 }
 
 async function requireWholeReview(deps: SelfDeployDeps, base: string, review: ReviewVerdict): Promise<void> {

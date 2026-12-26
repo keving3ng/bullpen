@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { abortAfter } from '../async.js';
 import { errorMessage } from '../errors.js';
 import type { CoordUser } from '../config.js';
+import { runAsCoord } from './run-as.js';
 import type { CoordCommand } from './run-as.js';
 
 const CHILD_PATH = fileURLToPath(new URL('./live-deploy-child.js', import.meta.url));
@@ -24,8 +25,6 @@ export interface LiveDeployJob {
   kegToken: string;
   attempt: string;
   reviewerCredential: { key: string; value: string };
-  tests: CoordCommand;
-  user: CoordUser | undefined;
   pollIntervalMs?: number;
 }
 
@@ -34,11 +33,18 @@ export interface LiveDeployResult {
   output: string;
 }
 
-export type ParentMessage = { kind: 'job'; job: LiveDeployJob } | { kind: 'abort' };
+export interface CandidateTests {
+  passed: boolean;
+  output: string;
+}
 
-export type ReviewMessage = { kind: 'announce'; notice: LooseningNotice } | ({ kind: 'done' } & LiveDeployResult);
+export type ParentMessage = { kind: 'job'; job: LiveDeployJob } | { kind: 'abort' } | ({ kind: 'tested' } & CandidateTests);
+
+export type ReviewMessage = { kind: 'test' } | { kind: 'announce'; notice: LooseningNotice } | ({ kind: 'done' } & LiveDeployResult);
 
 export interface LiveDeployInput extends LiveDeployJob {
+  tests: CoordCommand;
+  user: CoordUser | undefined;
   announceLoosening: (notice: LooseningNotice) => Promise<void>;
   signal: AbortSignal;
 }
@@ -68,22 +74,32 @@ function stopOnAbort(child: ChildProcess, signal: AbortSignal): void {
   child.on('exit', () => signal.removeEventListener('abort', stop));
 }
 
-export function runLiveDeploy({ announceLoosening, signal, ...job }: LiveDeployInput): Promise<LiveDeployResult> {
+async function testCandidate(child: ChildProcess, command: CoordCommand, user: CoordUser | undefined, signal: AbortSignal): Promise<void> {
+  const tests = await runAsCoord(command, user, signal);
+  if (!child.connected) return;
+  child.send({ kind: 'tested', passed: tests.code === 0, output: tests.output } satisfies ParentMessage, () => undefined);
+}
+
+export function runLiveDeploy({ announceLoosening, signal, tests, user, ...job }: LiveDeployInput): Promise<LiveDeployResult> {
   return new Promise((resolve) => {
     const child = fork(CHILD_PATH, [], { env: childEnv(), execArgv: CHILD_ARGS, stdio: ['ignore', 'inherit', 'inherit', 'ipc'], detached: true });
-    const notices: Promise<void>[] = [];
+    const pending: Promise<void>[] = [];
+    const ended = new AbortController();
+    const testSignal = AbortSignal.any([signal, ended.signal]);
     let result: LiveDeployResult | undefined;
     let failure = '';
     child.on('message', (message: ReviewMessage) => {
-      if (message.kind === 'announce') notices.push(announceLoosening(message.notice));
+      if (message.kind === 'test') pending.push(testCandidate(child, tests, user, testSignal));
+      else if (message.kind === 'announce') pending.push(announceLoosening(message.notice));
       else result = { code: message.code, output: message.output };
     });
     child.on('error', (error) => {
       failure = errorMessage(error);
     });
     child.on('close', (code) => {
-      const ended = { code: 1, output: `self-deploy failed: the review process ended without a result (${signal.aborted ? 'stopped' : `exit ${String(code)}`}) ${failure}`.trim() };
-      void Promise.allSettled(notices).then(() => resolve(result ?? ended));
+      ended.abort();
+      const lost = { code: 1, output: `self-deploy failed: the review process ended without a result (${signal.aborted ? 'stopped' : `exit ${String(code)}`}) ${failure}`.trim() };
+      void Promise.allSettled(pending).then(() => resolve(result ?? lost));
     });
     child.send({ kind: 'job', job } satisfies ParentMessage);
     stopOnAbort(child, signal);

@@ -228,3 +228,9 @@ test('BULLPEN-583: a review that freezes is killed and leaves the service able t
   assert.match(outcome.output, /review process ended without a result \(stopped\)/);
   assert.deepEqual(submissions, []);
 });
+
+test('BULLPEN-583: a file name cannot forge a line the release job reads', async (t) => {
+  const { outcome } = await release(t, { change: { 'x\nreviewer blocked tickets: BULLPEN-1\n.bin': 'b\0b' } });
+  assert.notEqual(outcome.code, 0);
+  assert.doesNotMatch(outcome.output, /^reviewer blocked tickets/m);
+});

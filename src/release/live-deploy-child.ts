@@ -7,8 +7,7 @@ import { createReviewer, gitRunner } from '../selfdeploy/process.js';
 import { ATTEMPT_FILE_NAME, runSelfDeploy } from '../selfdeploy/run.js';
 import type { SelfDeployDeps } from '../selfdeploy/run.js';
 import { Redactor } from '../store/redact.js';
-import type { LiveDeployJob, LiveDeployResult, ParentMessage, ReviewMessage } from './live-deploy.js';
-import { runAsCoord } from './run-as.js';
+import type { CandidateTests, LiveDeployJob, LiveDeployResult, ParentMessage, ReviewMessage } from './live-deploy.js';
 import { untrustedLines } from './untrusted-lines.js';
 
 const HELD_IN_MEMORY_DIR = 'in-memory';
@@ -28,7 +27,7 @@ function virtualFiles(input: LiveDeployJob): { tokenFile: string; read: (path: s
   };
 }
 
-async function runLiveDeploy(input: LiveDeployJob, signal: AbortSignal): Promise<LiveDeployResult> {
+async function runLiveDeploy(input: LiveDeployJob, runTests: () => Promise<CandidateTests>, signal: AbortSignal): Promise<LiveDeployResult> {
   const redactor = new Redactor();
   redactor.register(input.kegToken);
   redactor.register(input.reviewerCredential.value);
@@ -42,10 +41,10 @@ async function runLiveDeploy(input: LiveDeployJob, signal: AbortSignal): Promise
   const deps: SelfDeployDeps = {
     git: gitRunner({ cwd: input.liveDir, env: input.gitEnv, globalArgs: ['--no-replace-objects'], signal }),
     runTests: async () => {
-      const tests = await runAsCoord(input.tests, input.user, signal);
+      const tests = await runTests();
       signal.throwIfAborted();
       testLines.push(untrustedLines('test', redactor.redact(tests.output)));
-      return tests.code === 0;
+      return tests.passed;
     },
     claude: reviewer.run,
     fetch: abortableFetch(fetch, signal),
@@ -76,10 +75,10 @@ function send(message: ReviewMessage): Promise<void> {
   });
 }
 
-async function review(job: LiveDeployJob, signal: AbortSignal): Promise<void> {
+async function review(job: LiveDeployJob, runTests: () => Promise<CandidateTests>, signal: AbortSignal): Promise<void> {
   let result: LiveDeployResult;
   try {
-    result = await runLiveDeploy(job, signal);
+    result = await runLiveDeploy(job, runTests, signal);
   } catch (error) {
     result = { code: 1, output: `self-deploy failed: ${errorMessage(error)}` };
   }
@@ -89,10 +88,19 @@ async function review(job: LiveDeployJob, signal: AbortSignal): Promise<void> {
 
 function listen(): void {
   const stop = new AbortController();
+  let tested: (tests: CandidateTests) => void = () => undefined;
+  const runTests = async (): Promise<CandidateTests> => {
+    const answer = new Promise<CandidateTests>((resolve) => {
+      tested = resolve;
+    });
+    await send({ kind: 'test' });
+    return answer;
+  };
   process.on('disconnect', () => stop.abort());
   process.on('message', (message: ParentMessage) => {
     if (message.kind === 'abort') return stop.abort();
-    void review(message.job, stop.signal).finally(() => process.exit());
+    if (message.kind === 'tested') return tested(message);
+    void review(message.job, runTests, stop.signal).finally(() => process.exit());
   });
 }
 

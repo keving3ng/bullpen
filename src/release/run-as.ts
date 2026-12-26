@@ -24,6 +24,10 @@ export function runAsCoord(command: CoordCommand, user: CoordUser | undefined, s
       resolve({ code: SPAWN_FAILED_CODE, output: 'empty command' });
       return;
     }
+    if (signal.aborted) {
+      resolve({ code: SPAWN_FAILED_CODE, output: 'stopped before it started' });
+      return;
+    }
     const ids = user === undefined ? {} : { uid: user.uid, gid: user.gid };
     const child = spawn(file, rest, {
       cwd: command.cwd,
@@ -32,9 +36,10 @@ export function runAsCoord(command: CoordCommand, user: CoordUser | undefined, s
       timeout: command.timeoutMs,
       killSignal: 'SIGKILL',
       detached: true,
-      signal,
       ...ids,
     });
+    const stop = (): void => killGroup(child.pid);
+    signal.addEventListener('abort', stop, { once: true });
     let output = '';
     const collect = (chunk: Buffer): void => {
       output = keepTail(output + chunk.toString('utf8'));
@@ -48,6 +53,7 @@ export function runAsCoord(command: CoordCommand, user: CoordUser | undefined, s
       }),
     );
     child.on('exit', () => {
+      signal.removeEventListener('abort', stop);
       killGroup(child.pid);
       const grace = abortAfter(PIPE_GRACE_MS);
       grace.abort.signal.addEventListener('abort', () => {
