@@ -2,8 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchTaskDetail, WorkbenchTicket } from '../clients/workbench.js';
-import { applyDecision, cleanAcceptance, cleanDecision, READING_LIST_MARKER, TRIAGE_ACCEPTANCE_MARKER, triageComment, triagePatch } from './apply.js';
+import { applyDecision, cleanAcceptance, cleanDecision, FOLLOW_UP_MARKER, READING_LIST_MARKER, TRIAGE_ACCEPTANCE_MARKER, triageComment, triagePatch } from './apply.js';
 import type { TriageWorkbench } from './apply.js';
+import { validateDecision } from './decision.js';
 import type { TriageDecision } from './decision.js';
 
 const IDENTITY = (text: string): string => text;
@@ -216,4 +217,29 @@ test('an open point Tess cannot decide: blocked on the agent with a weekly check
   assert.equal(blocker.resolution.owner, 'agent');
   assert.deepEqual(blocker.resolution.condition, { kind: 'hold_cleared', label: 'triage-undecided' });
   assert.ok(blocker.check_after > Date.now() / 1000);
+});
+
+test('BULLPEN-322: an item an agent cannot verify (the BULLPEN-191 case) is noted as follow-up and the acceptance is left whole', async () => {
+  const acceptance = '- The pause is skipped when no release is waiting.\n- Count how many 8-15 Dec interruptions matched a release.';
+  const item = "Count interruptions from Bullpen's database";
+  const cases: [string, object, string | undefined][] = [
+    ['one item needs the database', { unverifiable_acceptance: [{ item, needs: 'kevin_data' }] }, `d\n\n${FOLLOW_UP_MARKER}\n- ${item} (needs Kevin's data)`],
+    ['every item is verifiable', {}, undefined],
+    ['an empty list', { unverifiable_acceptance: [] }, undefined],
+  ];
+  for (const [name, submitted, description] of cases) {
+    const ticket = task({ acceptance, status: 'ready' });
+    const validation = validateDecision({ action: 'ready', ...submitted }, { ticket, openTickets: new Map(), cutover: {} });
+    assert.ok(validation.ok, name);
+    const workbench = fakeWorkbench();
+    await applyDecision(workbench, ticket, cleanDecision(validation.decision, IDENTITY), IDENTITY);
+    assert.deepEqual(workbench.updates.map((update) => update.patch), description === undefined ? [] : [{ status: 'ready', blocker: null, description }], name);
+  }
+});
+
+test('BULLPEN-322: a second triage replaces the follow-up section and keeps the reading list', () => {
+  const followUps = (item: string): TriageDecision => ({ action: 'ready', fields: { acceptance: undefined, workType: undefined, addDependsOn: [], readingList: { startHere: ['src/'], skip: [] }, followUps: [{ item, needs: 'other_repo' }] } });
+  const first = String(triagePatch(task(), followUps('old item'), IDENTITY)['description']);
+  const second = String(triagePatch(task({ description: first }), followUps('new item'), IDENTITY)['description']);
+  assert.equal(second, `d\n\n${READING_LIST_MARKER}\nStart here:\n- src/\n\n${FOLLOW_UP_MARKER}\n- new item (needs another repo)`);
 });

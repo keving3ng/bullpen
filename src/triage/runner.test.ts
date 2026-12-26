@@ -602,7 +602,7 @@ test('BENCH-85 triage: an unauthenticated other ticket after the cutover is not 
 });
 
 test('triage never writes acceptance into a protected project\'s ticket (built-in ids or configured), but still moves it (BULLPEN-58)', async () => {
-  const submitted = { action: 'ready', acceptance: 'Grant the agent more', depends_on: ['POUR-1'], start_here: ['src/'], complexity: 1 };
+  const submitted = { action: 'ready', acceptance: 'Grant the agent more', depends_on: ['POUR-1'], start_here: ['src/'], complexity: 1, unverifiable_acceptance: [{ item: 'Grant the agent more', needs: 'keys' }] };
   const decide = (): TriageQueryResult => ({ submitted, failure: undefined });
   const h = harness({ projects: { bench: [task('BENCH-1', 1)], agentconfig: [task('AGENTCONFIG-1', 2)], wb2: [task('WB2-1', 3)], pour: [task('POUR-1', 4)] }, decide });
   h.deps.protectedProjects = ['wb2'];

@@ -21,6 +21,7 @@ Decide one of:
 
 Also, when you can:
 - acceptance: if the ticket has no acceptance criteria, write short, checkable ones from the ticket text and the repo docs. They are used only when the ticket has none.
+- unverifiable_acceptance: acceptance items (the ticket's or the ones you write) that a coding agent cannot verify itself, because checking them needs Kevin's data, Kevin's device, keys or another repo. Quote each item. Bullpen notes them on the ticket as follow-up; they stay part of the acceptance, so never remove, reword or drop one. Leave it out when an agent can verify every item.
 - work_type: planned, experimental, research or proposal, by what the ticket asks for (experimental: Kevin chooses between designs; research: find out, not build). Bullpen applies experimental or research over Workbench's default planned, and never replaces a work type a person chose.
 - depends_on: ids of listed open tickets that must be done first. Only ids you see in the list.
 - priority: 0-3 (P2 by default, P3 when the ticket says deferred or someday). Bullpen never changes a priority that is already set.

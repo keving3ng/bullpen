@@ -16,6 +16,9 @@ export const MAX_OPTIONS = 4;
 export const MAX_READING_ENTRIES = 8;
 export const MAX_READING_ENTRY_CHARS = 120;
 const MAX_TICKET_ID_CHARS = 100;
+export const MAX_FOLLOW_UP_CHARS = 300;
+const MAX_FOLLOW_UPS = 10;
+export const FOLLOW_UP_NEEDS = ['kevin_data', 'kevin_device', 'keys', 'other_repo'] as const;
 const MAX_DEPENDENCIES = 20;
 const MAX_MODEL_SELECTION_CHARS = 500;
 const MIN_PRIORITY = 0;
@@ -42,6 +45,8 @@ export const SUBMIT_DECISION_SHAPE = {
   recommended_reason: z.string().max(MAX_QUESTION_CHARS).optional().describe('For blocked sent to Kevin: one line saying why you recommend that option'),
   start_here: z.array(z.string().max(MAX_READING_ENTRY_CHARS)).max(MAX_READING_ENTRIES).optional().describe('Only when asked: files and docs the coordinator should read first'),
   skip: z.array(z.string().max(MAX_READING_ENTRY_CHARS)).max(MAX_READING_ENTRIES).optional().describe('Only when asked: generated files, large fixtures and unrelated areas the coordinator need not read'),
+  unverifiable_acceptance: z.array(z.object({ item: z.string().min(1).max(MAX_FOLLOW_UP_CHARS), needs: z.enum(FOLLOW_UP_NEEDS) })).max(MAX_FOLLOW_UPS).optional()
+    .describe('Acceptance items a coding agent cannot verify itself, each quoted, with what checking it needs; they are noted as follow-up and stay part of the acceptance'),
   model_selection: z.string().max(MAX_MODEL_SELECTION_CHARS).optional().describe('Optional note on which model should work this; not acted on yet'),
 };
 const SUBMIT_DECISION_SCHEMA = z.object(SUBMIT_DECISION_SHAPE);
@@ -52,6 +57,12 @@ export interface DecisionFields {
   addDependsOn: string[];
   complexity?: number;
   readingList?: ReadingList | undefined;
+  followUps?: FollowUp[];
+}
+
+export interface FollowUp {
+  item: string;
+  needs: (typeof FOLLOW_UP_NEEDS)[number];
 }
 
 export interface ReadingList {
@@ -140,6 +151,11 @@ function readingListOf(context: DecisionContext, parsed: ParsedDecision): Readin
   return list.startHere.length === 0 && list.skip.length === 0 ? undefined : list;
 }
 
+function followUpsOf(context: DecisionContext, parsed: ParsedDecision, added: string | undefined): FollowUp[] {
+  if (context.ticket.acceptance.trim() === '' && added === undefined) return [];
+  return (parsed.unverifiable_acceptance ?? []).filter((followUp) => followUp.item.trim() !== '');
+}
+
 function fieldsOf(context: DecisionContext, parsed: ParsedDecision): DecisionFields {
   const fields: DecisionFields = {
     acceptance: acceptanceToAdd(context, parsed),
@@ -149,6 +165,8 @@ function fieldsOf(context: DecisionContext, parsed: ParsedDecision): DecisionFie
   if (parsed.complexity !== undefined && context.ticket.complexity === undefined) fields.complexity = parsed.complexity;
   const readingList = readingListOf(context, parsed);
   if (readingList !== undefined) fields.readingList = readingList;
+  const followUps = followUpsOf(context, parsed, fields.acceptance);
+  if (followUps.length > 0) fields.followUps = followUps;
   return fields;
 }
 

@@ -1,11 +1,15 @@
 import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchClient, WorkbenchTaskDetail } from '../clients/workbench.js';
 import { flattenDirectiveText } from '../directive-notice.js';
-import { MAX_ACCEPTANCE_CHARS, MAX_READING_ENTRY_CHARS, UNDECIDED_ACTION, UNDECIDED_LABEL } from './decision.js';
-import type { AgentDecision, DecisionFields, ReadingList, TriageDecision } from './decision.js';
+import { MAX_ACCEPTANCE_CHARS, MAX_FOLLOW_UP_CHARS, MAX_READING_ENTRY_CHARS, UNDECIDED_ACTION, UNDECIDED_LABEL } from './decision.js';
+import type { AgentDecision, DecisionFields, FollowUp, ReadingList, TriageDecision } from './decision.js';
 
 export const TRIAGE_ACCEPTANCE_MARKER = 'Added by triage (Tess):';
 export const READING_LIST_MARKER = 'Reading list (added by triage (Tess); hints only):';
+export const FOLLOW_UP_MARKER = 'Follow-up acceptance items (added by triage (Tess); an agent cannot verify these; they are not waived):';
+const FOLLOW_UP_NEEDS_TEXT: Record<FollowUp['needs'], string> = {
+  kevin_data: "Kevin's data", kevin_device: "Kevin's device", keys: 'keys', other_repo: 'another repo',
+};
 const BLOCKER_ACTION = 'Answer the triage question';
 const COMMENT_PREFIX = 'Triage (Tess):';
 const UNDECIDED_CHECK_SECONDS = 7 * 24 * 60 * 60;
@@ -48,7 +52,7 @@ function listLines(title: string, entries: readonly string[]): string[] {
 
 const LIST_TITLES = new Set(['Start here:', 'Skip:']);
 
-function endOfReadingList(lines: string[], markerLine: number): number {
+function endOfSection(lines: string[], markerLine: number): number {
   let end = markerLine + 1;
   while (end < lines.length) {
     const line = lines[end] ?? '';
@@ -58,20 +62,33 @@ function endOfReadingList(lines: string[], markerLine: number): number {
   return end;
 }
 
-export function withReadingList(description: string, list: ReadingList): string {
-  const section = [READING_LIST_MARKER, ...listLines('Start here:', list.startHere), ...listLines('Skip:', list.skip)];
+function withSection(description: string, marker: string, body: readonly string[]): string {
+  const section = [marker, ...body];
   const lines = description.split('\n');
-  const markerLine = lines.lastIndexOf(READING_LIST_MARKER);
+  const markerLine = lines.lastIndexOf(marker);
   const own = (markerLine === -1 ? description : lines.slice(0, markerLine).join('\n')).trimEnd();
-  const below = markerLine === -1 ? '' : lines.slice(endOfReadingList(lines, markerLine)).join('\n').trim();
+  const below = markerLine === -1 ? '' : lines.slice(endOfSection(lines, markerLine)).join('\n').trim();
   return [own, section.join('\n'), below].filter((part) => part !== '').join('\n\n');
+}
+
+export function withReadingList(description: string, list: ReadingList): string {
+  return withSection(description, READING_LIST_MARKER, [...listLines('Start here:', list.startHere), ...listLines('Skip:', list.skip)]);
+}
+
+function cleanFollowUps(followUps: readonly FollowUp[], redact: (text: string) => string): FollowUp[] {
+  return followUps.map(({ item, needs }) => ({ item: cleanModelText(item, redact, MAX_FOLLOW_UP_CHARS), needs }));
+}
+
+function withFollowUps(description: string, followUps: readonly FollowUp[]): string {
+  return withSection(description, FOLLOW_UP_MARKER, followUps.map(({ item, needs }) => `- ${item} (needs ${FOLLOW_UP_NEEDS_TEXT[needs]})`));
 }
 
 export function cleanDecision(decision: TriageDecision, redact: (text: string) => string): TriageDecision {
   if (decision.action === 'duplicate') return decision;
   const acceptance = decision.fields.acceptance === undefined ? undefined : cleanAcceptance(decision.fields.acceptance, redact);
   const readingList = cleanReadingList(decision.fields.readingList, redact);
-  const fields = { ...decision.fields, acceptance, ...(readingList === undefined ? {} : { readingList }) };
+  const followUps = decision.fields.followUps === undefined ? {} : { followUps: cleanFollowUps(decision.fields.followUps, redact) };
+  const fields = { ...decision.fields, acceptance, ...(readingList === undefined ? {} : { readingList }), ...followUps };
   if (decision.action === 'ready') return { ...decision, fields };
   return {
     ...decision,
@@ -86,6 +103,10 @@ function fieldPatch(ticket: WorkbenchTaskDetail, fields: DecisionFields, redact:
   const patch: Patch = {};
   const readingList = cleanReadingList(fields.readingList, redact);
   if (readingList !== undefined) patch['description'] = withReadingList(ticket.description, readingList);
+  if (fields.followUps !== undefined) {
+    const base = typeof patch['description'] === 'string' ? patch['description'] : ticket.description;
+    patch['description'] = withFollowUps(base, cleanFollowUps(fields.followUps, redact));
+  }
   if (fields.acceptance !== undefined) patch['acceptance'] = `${TRIAGE_ACCEPTANCE_MARKER}\n${cleanAcceptance(fields.acceptance, redact)}`;
   if (fields.workType !== undefined) patch['work_type'] = fields.workType;
   if (fields.complexity !== undefined) patch['complexity'] = fields.complexity;
@@ -158,6 +179,7 @@ function fieldNotes(fields: DecisionFields): string[] {
   const notes: string[] = [];
   if (fields.readingList !== undefined) notes.push('added a reading list to the description (hints only)');
   if (fields.acceptance !== undefined) notes.push('added acceptance criteria (marked as added by triage)');
+  if (fields.followUps !== undefined) notes.push(`noted ${fields.followUps.length} acceptance item(s) an agent cannot verify as follow-up in the description`);
   if (fields.workType !== undefined) notes.push(`set work type ${fields.workType}`);
   if (fields.complexity !== undefined) notes.push(`set complexity ${fields.complexity}`);
   if (fields.addDependsOn.length > 0) notes.push(`added dependencies ${fields.addDependsOn.join(', ')}`);
@@ -170,7 +192,8 @@ function notesSentence(fields: DecisionFields): string {
 }
 
 function withoutTextNotes(fields: DecisionFields): DecisionFields {
-  return { ...fields, acceptance: undefined, readingList: undefined };
+  const { followUps: _followUps, ...rest } = fields;
+  return { ...rest, acceptance: undefined, readingList: undefined };
 }
 
 function agentComment(decided: AgentDecision | undefined, redact: (text: string) => string): string {
