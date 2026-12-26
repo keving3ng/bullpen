@@ -399,7 +399,7 @@ test('usage and holds come from the pacer status and active holds (BULLPEN-171, 
     const usage = (await getJson(h, '/api/usage')).body as Record<string, unknown>;
     const { liveSettings, ...rest } = usage;
     assert.match(String(liveSettings), /^Sprint mode is on \(set by kevin \d{4}-\d{2}-\d{2} .+\)\. Run limit is 7 \(set by kevin .+\)\. Automatic starts are running\./);
-    assert.deepEqual(rest, { band: 'daytime', windows: [], telemetry: { state: 'normal', detail: '' }, apiCredit: API_CREDIT, claudeUsage: [] });
+    assert.deepEqual(rest, { band: 'daytime', windows: [], telemetry: { state: 'normal', detail: '' }, apiCredit: API_CREDIT, claudeUsage: [], claudeUsageBySource: [] });
     const holds = (await getJson(h, '/api/holds')).body as { ticket: string }[];
     assert.deepEqual(holds.map((hold) => hold.ticket), ['ALPHA-5']);
   }, (db) => {

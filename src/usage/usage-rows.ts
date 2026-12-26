@@ -218,3 +218,23 @@ export function usageByTicket(db: DatabaseSync, now: Date, days: number): Ticket
       unmeasuredRows: Number(row['unmeasured'] ?? 0),
     }));
 }
+
+export interface SourceUsage {
+  source: UsageSource;
+  sessions: number;
+  estimatedCostUsd: number;
+  unmeasuredRows: number;
+}
+
+export function usageBySource(db: DatabaseSync, now: Date, days: number): SourceUsage[] {
+  const since = new Date(now.getTime() - days * DAY_MS).toISOString();
+  return db.prepare(`SELECT source, COUNT(DISTINCT session_id) AS sessions, SUM(estimated_cost_usd) AS estimated_cost_usd,
+      SUM(estimated_cost_usd IS NULL) AS unmeasured
+    FROM usage_rows WHERE recorded_at >= ? GROUP BY source ORDER BY COALESCE(SUM(estimated_cost_usd), 0) DESC`).all(since)
+    .map((row) => ({
+      source: String(row['source']) as UsageSource,
+      sessions: Number(row['sessions']),
+      estimatedCostUsd: Math.round(Number(row['estimated_cost_usd'] ?? 0) * 100) / 100,
+      unmeasuredRows: Number(row['unmeasured'] ?? 0),
+    }));
+}

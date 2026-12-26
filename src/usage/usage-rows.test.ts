@@ -9,7 +9,7 @@ import type { QueryFn } from '../leon/agent.js';
 import { openDatabase } from '../store/db.js';
 import { Redactor } from '../store/redact.js';
 import { meteredQuery } from './model-calls.js';
-import { createUsageRowSink, unknownUsage, usageByTicket, usageRowKey } from './usage-rows.js';
+import { createUsageRowSink, unknownUsage, usageBySource, usageByTicket, usageRowKey } from './usage-rows.js';
 import type { UsageRow, UsageRowPoster } from './usage-rows.js';
 
 const NOW = new Date('2026-12-18T09:30:00Z');
@@ -134,6 +134,7 @@ test('BULLPEN-219: work with no ticket is one unattributed row per turn, also on
   assert.deepEqual(usageByTicket(db, NOW, 7), [{
     ticket: 'unattributed', sessions: 1, inputTokens: 20, outputTokens: 40, cacheReadTokens: 60, cacheWriteTokens: 80, estimatedCostUsd: 0.5, unmeasuredRows: 0,
   }]);
+  assert.deepEqual(usageBySource(db, NOW, 7), [{ source: 'leon_chat', sessions: 1, estimatedCostUsd: 0.5, unmeasuredRows: 0 }], 'BULLPEN-534');
   assert.deepEqual([...bench.rows.values()][0]?.modelUsage, { 'claude-opus-5-6': { inputTokens: 10, outputTokens: 20, cacheReadTokens: 30, cacheWriteTokens: 40 } }, 'per-model detail is kept');
 });
 
