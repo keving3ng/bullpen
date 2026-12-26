@@ -558,7 +558,7 @@ function newsLines(input: BriefInput): string[] {
   const published = publishedPart(input);
   const exceptions = exceptionsPart(input);
   return compact([
-    published === undefined ? undefined : `Published: `,
+    published === undefined ? undefined : `Published: ${published}`,
     exceptions === undefined ? undefined : `Exceptions: ${exceptions}`,
   ]);
 }
