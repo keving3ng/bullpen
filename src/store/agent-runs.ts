@@ -104,11 +104,11 @@ export function listAgentRecordJson(db: DatabaseSync, id: string): string[] {
     .map((row) => String(row['record']));
 }
 
-export function listStoredAgentRecords(db: DatabaseSync, id: string): Array<{ json: string; receivedAt: string | undefined }> {
+export function listStoredAgentRecords(db: DatabaseSync, id: string): Array<StoredAgentRecord & { receivedAt: string | undefined }> {
   return db
-    .prepare('SELECT record, received_at FROM agent_run_records WHERE run_id = ? ORDER BY seq')
+    .prepare('SELECT seq, record, received_at FROM agent_run_records WHERE run_id = ? ORDER BY seq')
     .all(id)
-    .map((row) => ({ json: String(row['record']), receivedAt: optionalText(row['received_at']) }));
+    .map((row) => ({ seq: Number(row['seq']), json: String(row['record']), receivedAt: optionalText(row['received_at']) }));
 }
 
 export function readThroughOf(db: DatabaseSync, id: string): number {

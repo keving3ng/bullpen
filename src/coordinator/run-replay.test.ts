@@ -167,3 +167,24 @@ test('BULLPEN-525: a death between writing a record’s effects and its read pos
     assert.deepEqual(written(restarted.db), whole.written, `died at record ${failing}`);
   }
 });
+
+const ALWAYS_THROWS = [
+  { name: 'a line that is not JSON', spoil: (db: DatabaseSync) => db.prepare("UPDATE agent_run_records SET record = 'not json' WHERE run_id = 'agent-1' AND seq = 2").run() },
+  { name: 'a line that no longer fits the record contract', spoil: (db: DatabaseSync) => db.prepare(`UPDATE agent_run_records SET record = '{"kind":"other","seq":2}' WHERE run_id = 'agent-1' AND seq = 2`).run() },
+  { name: 'a line whose event can never be written', spoil: (db: DatabaseSync) => db.exec("CREATE TRIGGER refuse BEFORE INSERT ON events WHEN NEW.kind = 'test' BEGIN SELECT RAISE(ABORT, 'refused'); END") },
+];
+
+test('BULLPEN-525: a saved record that always throws is warned about once and does not block the replay', () => {
+  for (const { name, spoil } of ALWAYS_THROWS) {
+    const spoiled = bullpen();
+    spoiled.save(TOTAL);
+    spoil(spoiled.db);
+    const first = spoiled.replay();
+    const events = spoiled.db.prepare('SELECT kind, payload FROM events ORDER BY id').all();
+    assert.deepEqual(first.outcomes.at(-1), { kind: 'ok' }, name);
+    assert.ok(events.some((event) => String(event['payload']).includes('not replayed')), name);
+    assert.deepEqual(readThroughOf(spoiled.db, 'agent-1'), RECORDED.length, name);
+    spoiled.replay();
+    assert.deepEqual(spoiled.db.prepare('SELECT kind, payload FROM events ORDER BY id').all(), events, name);
+  }
+});

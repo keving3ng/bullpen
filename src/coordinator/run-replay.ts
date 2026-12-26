@@ -1,4 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { ZodError } from 'zod';
+import { errorMessage } from '../errors.js';
 import { listStoredAgentRecords, readThroughOf, saveReadThrough } from '../store/agent-runs.js';
 import type { Redactor } from '../store/redact.js';
 import { inTransaction } from '../store/transaction.js';
@@ -32,22 +34,30 @@ interface Replay {
   readThrough: number;
 }
 
-interface TimedRecord {
-  record: AgentRecord;
-  atMs: number;
-}
+type StoredRecord = ReturnType<typeof listStoredAgentRecords>[number];
 
 const ALREADY_APPLIED: LineSink = { event: () => {}, notice: () => {}, visualEdit: () => {}, readings: () => {}, checkpoint: () => {} };
+const SQLITE_PRIMARY_CODES = 256;
+const TRANSIENT_SQLITE_CODES: ReadonlySet<number> = new Set([5, 6, 10, 13]);
 
-function recordsOf(deps: ReplayDeps, agentRunId: string): TimedRecord[] {
-  return listStoredAgentRecords(deps.db, agentRunId).map(({ json, receivedAt }) => ({
-    record: agentRecordSchema.parse(JSON.parse(json)),
-    atMs: receivedAt === undefined ? deps.now().getTime() : Date.parse(receivedAt),
-  }));
+function isTransient(error: unknown): boolean {
+  if (!(error instanceof Error) || !('errcode' in error) || typeof error.errcode !== 'number') return false;
+  return TRANSIENT_SQLITE_CODES.has(error.errcode % SQLITE_PRIMARY_CODES);
 }
 
-function apply(replay: Replay, { record, atMs }: TimedRecord, sink: LineSink): RunOutcome | undefined {
+function parsedRecord(json: string): AgentRecord | undefined {
+  try {
+    return agentRecordSchema.parse(JSON.parse(json));
+  } catch (error) {
+    if (error instanceof SyntaxError || error instanceof ZodError) return undefined;
+    throw error;
+  }
+}
+
+function apply(replay: Replay, stored: StoredRecord, sink: LineSink): RunOutcome | undefined {
   const { target, context, attempt, tracker } = replay;
+  const record = agentRecordSchema.parse(JSON.parse(stored.json));
+  const atMs = stored.receivedAt === undefined ? replay.deps.now().getTime() : Date.parse(stored.receivedAt);
   if (record.kind === 'exit') {
     foldAttemptEnd(target, attempt.grantedUsd, record.spawnError === undefined);
     return exitOutcome({ ...record, spawnError: record.spawnError }, tracker, { runId: context.runId, offSubscription: attempt.offSubscription }, sink);
@@ -59,25 +69,44 @@ function apply(replay: Replay, { record, atMs }: TimedRecord, sink: LineSink): R
   return undefined;
 }
 
-function applyOnce(replay: Replay, timed: TimedRecord, sink: LineSink): RunOutcome | undefined {
-  const { seq } = timed.record;
-  if (seq <= replay.readThrough) return apply(replay, timed, ALREADY_APPLIED);
-  return inTransaction(replay.deps.db, () => {
-    const outcome = apply(replay, timed, sink);
+function skipRecord(replay: Replay, seq: number, error: unknown, sink: LineSink): void {
+  const message = replay.deps.redactor.redact(`saved coordinator record ${seq} not replayed: ${errorMessage(error)}`);
+  inTransaction(replay.deps.db, () => {
+    sink.notice('warn', { runId: replay.context.runId, stage: 'record_line', message });
     saveReadThrough(replay.deps.db, replay.attempt.agentRunId, seq);
-    return outcome;
   });
 }
 
+function applyOnce(replay: Replay, stored: StoredRecord, sink: LineSink): RunOutcome | undefined {
+  const applied = stored.seq <= replay.readThrough;
+  try {
+    if (applied) return apply(replay, stored, ALREADY_APPLIED);
+    return inTransaction(replay.deps.db, () => {
+      const outcome = apply(replay, stored, sink);
+      saveReadThrough(replay.deps.db, replay.attempt.agentRunId, stored.seq);
+      return outcome;
+    });
+  } catch (error) {
+    if (isTransient(error)) throw error;
+    if (!applied) skipRecord(replay, stored.seq, error, sink);
+    return undefined;
+  }
+}
+
+function couldNotStart({ json }: StoredRecord): boolean {
+  const record = parsedRecord(json);
+  return record?.kind === 'exit' && record.spawnError !== undefined;
+}
+
 export function replayAttempt(deps: ReplayDeps, target: FoldTarget, context: ReplayContext, attempt: SavedAgentAttempt, sink: LineSink): RunOutcome | undefined {
-  const records = recordsOf(deps, attempt.agentRunId);
+  const records = listStoredAgentRecords(deps.db, attempt.agentRunId);
   const replay: Replay = { deps, target, context, attempt, tracker: new OutcomeTracker(), readThrough: readThroughOf(deps.db, attempt.agentRunId) };
   target.usage.beginAttempt();
-  if (!records.some(({ record }) => record.kind === 'exit' && record.spawnError !== undefined)) {
+  if (!records.some(couldNotStart)) {
     target.usage.countStart();
     target.usage.markCostOpen();
   }
   let outcome: RunOutcome | undefined;
-  for (const timed of records) outcome = applyOnce(replay, timed, sink) ?? outcome;
+  for (const stored of records) outcome = applyOnce(replay, stored, sink) ?? outcome;
   return outcome;
 }
