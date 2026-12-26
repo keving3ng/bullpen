@@ -1995,3 +1995,21 @@ test('BULLPEN-347: candidates rebuilt under new commits share the tries of their
   }
   assert.equal(h.runs.length, 1 + MAX_DEFERRED_TRIES, 'the whole of main once, then the candidate until the cap');
 });
+
+test('BULLPEN-349: a folder that cannot be removed is logged and the rest are still removed', async () => {
+  const h = setup({ base: HEAD });
+  const removed: string[] = [];
+  h.deps.workspaceIds = () => ['stuck', 'next'];
+  h.deps.removeWorkspace = async (id) => {
+    if (id === 'stuck') throw new Error('busy');
+    removed.push(id);
+  };
+  for (const id of ['stuck', 'next']) {
+    insertRelease(h.db, { id, startedAt: START.toISOString(), head: HEAD, tickets: [], anchor: '', closable: [], untrusted: [] });
+    endRelease(h.db, id, { state: 'abandoned', reason: '', at: START.toISOString() });
+  }
+  await h.beats(1);
+  assert.deepEqual(removed, ['next']);
+  const logged = listEvents(h.db, 0, 50).filter((entry) => entry.payload['stage'] === 'release_sweep');
+  assert.deepEqual(logged.map((entry) => entry.payload['release']), ['stuck']);
+});

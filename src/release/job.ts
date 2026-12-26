@@ -488,11 +488,24 @@ export class ReleaseJob {
   private async sweepLeftovers(): Promise<void> {
     if (this.sweptLeftovers) return;
     this.sweptLeftovers = true;
+    for (const id of this.leftoverIds()) await this.removeLeftover(id);
+  }
+
+  private leftoverIds(): string[] {
     try {
       const finished = finishedReleaseIds(this.deps.db);
-      for (const id of this.deps.workspaceIds().filter((name) => finished.has(name))) await this.deps.removeWorkspace(id);
+      return this.deps.workspaceIds().filter((name) => finished.has(name));
     } catch (error) {
       this.event('error', { stage: 'release_sweep', message: errorMessage(error) });
+      return [];
+    }
+  }
+
+  private async removeLeftover(id: string): Promise<void> {
+    try {
+      await this.deps.removeWorkspace(id);
+    } catch (error) {
+      this.event('error', { stage: 'release_sweep', release: id, message: errorMessage(error) });
     }
   }
 
