@@ -6,7 +6,7 @@ import type { Redactor } from '../store/redact.js';
 import { plainMessage, plainRefs } from './plain-refs.js';
 import { isSendFailure } from './send-failure.js';
 import { reportSafely, SerialQueue } from '../async.js';
-import { withdrawQuestion, enqueue, handleQueueTap, isDecisionKind, isLogKind, logEntry, markShown, mustQueue, pausedWalkButtons, postSummaryIfDue, refreshSummary, settleOpen, walkButtonsOn, walkOnFrom } from './decision-queue.js';
+import { withdrawQuestion, enqueue, handleQueueTap, isDecisionKind, isLogKind, logEntry, markShown, mustQueue, pausedWalkButtons, postDailyUpdate, postSummaryIfDue, refreshSummary, settleOpen, walkButtonsOn, walkOnFrom } from './decision-queue.js';
 import type { QueueHost, QueueItemInput } from './decision-queue.js';
 import { isEmergency } from './emergencies.js';
 import { ownerTicketFor } from './log-owner.js';
@@ -234,6 +234,11 @@ async function notifyNow(deps: NotifierDeps, sent: Notice): Promise<NotifyResult
   const emergency = isEmergency(notice.ref);
   const logged = deps.decisionQueue === true && isLogKind(notice.kind) && !emergency;
   const silent = overnight && !emergency;
+  if (deps.decisionQueue === true && deps.newsletter === true && notice.kind === 'brief' && notice.ref !== undefined) {
+    const result = await postDailyUpdate(queueHost(deps), { ref: notice.ref, lead: text });
+    logNotice(deps, notice, result, silent);
+    return result;
+  }
   const labelled = original.buttons?.map((button) => ({ label: deps.redactor.redact(button.label), data: button.data }));
   const buttons = original.verbatim === true ? labelled : plainLabels(labelled);
   if (original.replacesRef !== undefined && await updateInPlace(deps, original.replacesRef, notice, text, buttons ?? [])) {

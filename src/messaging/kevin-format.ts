@@ -53,6 +53,8 @@ export function singleQuestion(input: SingleQuestion): string {
 export interface DailyBrief {
   finished: string;
   problem?: string;
+  published?: string;
+  exceptions?: string;
   firstAction?: string;
   otherActions: number;
   questions: number;
@@ -77,6 +79,8 @@ function waitingLine(brief: DailyBrief): string | undefined {
 export function dailyBrief(brief: DailyBrief): string {
   const lines = [`Yesterday: ${oneLine(brief.finished)}.`];
   if (brief.problem !== undefined && brief.problem.trim() !== '') lines.push(`Problem: ${oneLine(brief.problem)}`);
+  if (brief.published !== undefined) lines.push(`Published since yesterday: ${oneLine(brief.published)}`);
+  if (brief.exceptions !== undefined) lines.push(`Exceptions: ${oneLine(brief.exceptions)}`);
   const waiting = waitingLine(brief);
   if (waiting !== undefined) lines.push(waiting);
   return lines.slice(0, MAX_BRIEF_LINES).join('\n');

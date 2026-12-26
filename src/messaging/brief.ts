@@ -11,7 +11,7 @@ import { recommendedLabels } from '../leon/recommended-option.js';
 import { dailyBrief, singleQuestion } from './kevin-format.js';
 import type { TicketState } from '../clients/workbench.js';
 import { askButtons } from './ask-buttons.js';
-import { logCounts, LOG_VIEW_MS, QUEUE_LOG_DATA, queueView } from './decision-queue.js';
+import { logCounts, LOG_VIEW_MS, QUEUE_LOG_DATA, queueView, dailyUpdatePostedAt } from './decision-queue.js';
 import { localParts } from '../scheduler/schedule.js';
 import type { JobRunner } from '../scheduler/scheduler.js';
 import type { Job } from '../store/jobs.js';
@@ -66,6 +66,7 @@ const BRIEF_ACTOR = 'bullpen';
 
 export interface BriefInput {
   triageQuestions?: number;
+  newsletter?: boolean;
   db: DatabaseSync;
   since: Date;
   now: Date;
@@ -529,6 +530,39 @@ function triageCountOf(input: BriefInput): number {
   return input.triageQuestions ?? unsentTriageQuestions(input.db, input.since, input.now).length;
 }
 
+const MAX_NAMED_DOCUMENTS = 3;
+
+function publishedTitles(input: BriefInput): string[] {
+  return input.db.prepare('SELECT title FROM published_documents WHERE published_at > ? AND published_at <= ? ORDER BY published_at, rowid')
+    .all(input.since.toISOString(), input.now.toISOString())
+    .map((row) => workName(flatten(String(row['title']), MAX_REASON_LENGTH)));
+}
+
+function publishedPart(input: BriefInput): string | undefined {
+  const titles = publishedTitles(input);
+  return titles.length === 0 ? undefined : `${titles.length} ${plural(titles.length, 'document', 'documents')}: ${namedList(titles, 0, MAX_NAMED_DOCUMENTS)}.`;
+}
+
+function exceptionsPart(input: BriefInput): string | undefined {
+  const rows = input.db.prepare("SELECT tickets FROM decision_queue WHERE kind = 'exception' AND ts > ? AND ts <= ? ORDER BY id")
+    .all(input.since.toISOString(), input.now.toISOString());
+  if (rows.length === 0) return undefined;
+  const owners = [...new Set(rows.flatMap((row) => String(row['tickets']).split(',').filter((ticket) => ticket !== '')))];
+  const unowned = rows.filter((row) => String(row['tickets']) === '').length;
+  const owned = owners.length === 0 ? '' : ` Agents own them: ${namedList(owners, 0, MAX_NAMED_DOCUMENTS)}.`;
+  const orphaned = unowned === 0 ? '' : ` ${unowned} ${plural(unowned, 'has', 'have')} no ticket yet.`;
+  return `${rows.length}.${owned}${orphaned}`;
+}
+
+function newsLines(input: BriefInput): string[] {
+  const published = publishedPart(input);
+  const exceptions = exceptionsPart(input);
+  return compact([
+    published === undefined ? undefined : `Published: `,
+    exceptions === undefined ? undefined : `Exceptions: ${exceptions}`,
+  ]);
+}
+
 function briefBase(input: BriefInput): ReportBase {
   const stats = gatherStats(input.db, input.since, input.now);
   const standing = standingStats(input.db, input.now);
@@ -558,6 +592,7 @@ export function briefDetail(input: BriefInput): string {
     quiet,
     ...done,
     ...stuck,
+    ...newsLines(input),
     ...(input.flow === undefined ? [] : flowLines(input.flow)),
     ...(input.dependencies === undefined ? [] : dependencyLines(input.dependencies, input.tz)),
     ...fyiSection([
@@ -705,15 +740,20 @@ export function buildBrief(input: BriefInput): string {
   ]);
   const { count, projects } = finishedCount(base.stats);
   const actions = base.wanted.filter((item) => item.name !== undefined);
-  const questions = base.wanted.filter((item) => item.name === undefined).reduce((sum, item) => sum + item.items, 0);
+  const unqueued = input.newsletter === true ? (input.sentDecisions ?? []).length + input.openQuestions : undefined;
+  const questions = unqueued ?? base.wanted.filter((item) => item.name === undefined).reduce((sum, item) => sum + item.items, 0);
   const asked = triageCountOf(input) + decisionCountsOf(input).places.filter((place) => place === 'sent').length;
+  const published = publishedPart(input);
+  const exceptions = exceptionsPart(input);
   return dailyBrief({
+    ...(published === undefined ? {} : { published }),
+    ...(exceptions === undefined ? {} : { exceptions }),
     finished: count === 0 ? 'nothing finished' : `${tickets(count)} finished, mostly in ${namedList(projects, 0, MAX_SUMMARY_PROJECTS)}`,
     ...(trouble.length === 0 ? {} : { problem: `${namedList(trouble, 0, trouble.length)}.` }),
     ...(actions[0]?.name === undefined ? {} : { firstAction: actions[0].name }),
     otherActions: actions.reduce((sum, item) => sum + item.items, 0) - (actions[0]?.items ?? 0),
     questions,
-    questionsFollow: questions > 0 && asked >= questions,
+    questionsFollow: input.newsletter !== true && questions > 0 && asked >= questions,
   });
 }
 
@@ -747,6 +787,7 @@ export interface BriefRunnerDeps {
   db: DatabaseSync;
   redactor: Redactor;
   notifier: Pick<Notifier, 'notify' | 'takeHeld' | 'editByRef'>;
+  newsletter?: boolean;
   tz: string;
   now: () => Date;
   readyCount: () => Promise<number>;
@@ -991,7 +1032,8 @@ function briefRef(fireAt: Date): string {
 export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
   return async (job, fireAt) => {
     if (alreadyReported(deps, 'brief', fireAt)) return 'ok';
-    const now = deps.now();
+    const ref = briefRef(fireAt);
+    const now = dailyUpdatePostedAt(deps.db, ref) ?? deps.now();
     const since = reportWindowStart(deps, 'brief', job, now, FIRST_BRIEF_LOOKBACK_MS);
     const selfDeploys = await selfDeploysOrUndefined(deps, now);
     const decisions = await openDecisions(deps, now);
@@ -1012,7 +1054,8 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
       held: held.notices,
       openQuestions: pendingGeneralAskCount(deps.db),
       missingKegTokens,
-      decisionPlaces: decisions.picked.map(() => (decisions.queued ? 'queue' : 'sent')),
+      decisionPlaces: decisions.picked.map(() => (decisions.queued || deps.newsletter === true ? 'queue' : 'sent')),
+      ...(deps.newsletter === true ? { newsletter: true } : {}),
       moreDecisions: decisions.more,
       sentDecisions: decisions.already,
       resolved,
@@ -1024,7 +1067,6 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
       ...flow,
       ...dependenciesOrEmpty(deps, now, BRIEF_WINDOW_MS),
     };
-    const ref = briefRef(fireAt);
     input.triageQuestions = triageCountOf(input);
     const predicted = buildBrief(input);
     if (!(await sendSummary(deps, { kind: 'brief', text: predicted, ref, ...(buttons.length === 0 ? {} : { buttons }) }))) return 'error';

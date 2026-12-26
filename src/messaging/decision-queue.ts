@@ -1,8 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { localParts } from '../scheduler/schedule.js';
+import { latestFireAtOrBefore, localParts, parseSchedule } from '../scheduler/schedule.js';
 import { appendEvent } from '../store/events.js';
+import { listJobs } from '../store/jobs.js';
 import type { Redactor } from '../store/redact.js';
 import type { NoticeButton } from './notifier.js';
+import { isSendFailure } from './send-failure.js';
 import { recordWithdrawnButton } from './withdrawn-buttons.js';
 
 export const QUEUE_READY_DATA = 'dq:ready';
@@ -64,7 +66,7 @@ export interface QueueHost {
   edit?: (messageId: number, text: string, buttons: NoticeButton[]) => Promise<void>;
   remove?: (messageId: number) => Promise<void>;
   setButtons?: (messageId: number, buttons: NoticeButton[]) => Promise<void>;
-  recordSent: (kind: DecisionKind | 'command_reply', ref: string | undefined, text: string, messageId: number | null) => void;
+  recordSent: (kind: DecisionKind | 'command_reply' | 'brief', ref: string | undefined, text: string, messageId: number | null) => void;
 }
 
 interface ItemRow {
@@ -87,6 +89,9 @@ interface SummaryRow {
   text: string;
   buttons: string;
   answered: number;
+  lead: string | null;
+  leadRef: string | null;
+  unsent: boolean;
 }
 
 const STOP_WORDS = new Set([
@@ -168,9 +173,10 @@ function setState(db: DatabaseSync, id: number, state: string, messageId?: numbe
 }
 
 function summaryRow(db: DatabaseSync): SummaryRow | undefined {
-  const row = db.prepare('SELECT message_id, ts, text, buttons, answered FROM decision_summary WHERE id = 1').get();
+  const row = db.prepare('SELECT message_id, ts, text, buttons, answered, lead, lead_ref, unsent FROM decision_summary WHERE id = 1').get();
   if (row === undefined) return undefined;
-  return { messageId: row['message_id'] === null ? null : Number(row['message_id']), ts: String(row['ts']), text: String(row['text']), buttons: String(row['buttons']), answered: Number(row['answered']) };
+  return { messageId: row['message_id'] === null ? null : Number(row['message_id']), ts: String(row['ts']), text: String(row['text']), buttons: String(row['buttons']), answered: Number(row['answered']),
+    lead: row['lead'] === null ? null : String(row['lead']), leadRef: row['lead_ref'] === null ? null : String(row['lead_ref']), unsent: Number(row['unsent']) === 1 };
 }
 
 function log(host: QueueHost, payload: Record<string, unknown>, kind: 'decision_queue' | 'error' = 'decision_queue'): void {
@@ -307,8 +313,78 @@ async function removeSummary(host: QueueHost, messageId: number): Promise<void> 
   }
 }
 
+function dailyUpdate(db: DatabaseSync, now: Date, lead: string, answered: number): { text: string; buttons: NoticeButton[] } {
+  const wanted = wantedSummary(db, now, answered);
+  if (wanted !== undefined) return { text: `${lead}\n${wanted.text}`, buttons: wanted.buttons };
+  return { text: lead, buttons: logCounts(db, now).lastWeek === 0 ? [] : [{ label: 'Log', data: QUEUE_LOG_DATA }] };
+}
+
+async function refreshDailyUpdate(host: QueueHost, row: SummaryRow, lead: string): Promise<void> {
+  if (row.unsent) return;
+  const { text, buttons } = dailyUpdate(host.db, host.now(), lead, row.answered);
+  const encoded = JSON.stringify(buttons);
+  if (row.text === text && row.buttons === encoded) return;
+  if (!(await tryEdit(host, row, text, buttons))) return;
+  host.db.prepare('UPDATE decision_summary SET text = ?, buttons = ? WHERE id = 1').run(text, encoded);
+  log(host, { action: 'summary_edited' });
+}
+
+async function sendDailyUpdate(host: QueueHost, row: SummaryRow, lead: string): Promise<'sent' | 'queued'> {
+  const { text, buttons } = dailyUpdate(host.db, host.now(), lead, row.answered);
+  let ids: readonly number[] | void;
+  try {
+    ids = await host.send(text, { silent: host.overnight(), layout: false, buttons });
+  } catch (cause) {
+    if (!isSendFailure(cause) || !cause.retryable) {
+      host.db.prepare('DELETE FROM decision_summary WHERE id = 1').run();
+      throw cause;
+    }
+    log(host, { stage: 'daily_update_send', message: errorText(cause) }, 'error');
+    return 'queued';
+  }
+  const messageId = ids !== undefined && ids.length === 1 ? ids[0] ?? null : null;
+  host.db.prepare('UPDATE decision_summary SET message_id = ?, ts = ?, text = ?, buttons = ?, unsent = 0 WHERE id = 1').run(messageId, host.now().toISOString(), text, JSON.stringify(buttons));
+  host.recordSent('brief', row.leadRef ?? undefined, text, messageId);
+  log(host, { action: 'daily_update_sent' });
+  return 'sent';
+}
+
+async function retireSummary(host: QueueHost, row: SummaryRow): Promise<void> {
+  host.db.prepare('DELETE FROM decision_summary WHERE id = 1').run();
+  if (row.messageId === null) return;
+  if (row.lead === null) {
+    await removeSummary(host, row.messageId);
+    return;
+  }
+  try {
+    await host.setButtons?.(row.messageId, []);
+  } catch (cause) {
+    if (!/not modified/i.test(errorText(cause))) log(host, { stage: 'daily_update_retire', message: errorText(cause) }, 'error');
+  }
+}
+
+export function dailyUpdatePostedAt(db: DatabaseSync, ref: string): Date | undefined {
+  const row = summaryRow(db);
+  return row?.leadRef === ref ? new Date(row.ts) : undefined;
+}
+
+export async function postDailyUpdate(host: QueueHost, update: { ref: string; lead: string }): Promise<'sent' | 'queued' | 'deduped'> {
+  const previous = summaryRow(host.db);
+  if (previous?.leadRef === update.ref) return 'deduped';
+  if (previous !== undefined) await retireSummary(host, previous);
+  host.db
+    .prepare("INSERT INTO decision_summary (id, message_id, ts, text, buttons, answered, lead, lead_ref, unsent) VALUES (1, NULL, ?, ?, '[]', 0, ?, ?, 1)")
+    .run(host.now().toISOString(), update.lead, update.lead, update.ref);
+  const row = summaryRow(host.db);
+  return row === undefined ? 'queued' : sendDailyUpdate(host, row, update.lead);
+}
+
 export async function refreshSummary(host: QueueHost, options: { editOnly?: boolean; newsletter?: boolean } = {}): Promise<void> {
   const row = summaryRow(host.db);
+  if (row !== undefined && row.lead !== null) {
+    await refreshDailyUpdate(host, row, row.lead);
+    return;
+  }
   const wanted = wantedSummary(host.db, host.now(), row?.answered ?? 0);
   if (wanted === undefined) {
     if (row === undefined) return;
@@ -349,18 +425,42 @@ function isDueToday(queuedAt: Date, now: Date, tz: string): boolean {
   return localDay(queuedAt, tz) < localDay(now, tz) || localParts(queuedAt, tz).hour < NEWSLETTER_CUTOFF_HOUR;
 }
 
+function briefStillDue(host: QueueHost, now: Date): boolean {
+  const today = localDay(now, host.tz);
+  return listJobs(host.db, true).some((job) => {
+    if (job.kind !== 'brief') return false;
+    try {
+      const fireAt = latestFireAtOrBefore(parseSchedule(job.schedule), now, host.tz);
+      if (fireAt === undefined || localDay(fireAt, host.tz) !== today) return false;
+      return job.lastFireAt === undefined || Date.parse(job.lastFireAt) < fireAt.getTime();
+    } catch (cause) {
+      log(host, { stage: 'daily_update_schedule', message: errorText(cause) }, 'error');
+      return false;
+    }
+  });
+}
+
+function postedToday(row: SummaryRow, now: Date, tz: string): boolean {
+  const postedAt = new Date(row.ts);
+  if (localDay(postedAt, tz) !== localDay(now, tz)) return false;
+  return row.lead !== null || (row.messageId !== null && localParts(postedAt, tz).hour >= NEWSLETTER_HOUR);
+}
+
 export async function postSummaryIfDue(host: QueueHost): Promise<void> {
+  const row = summaryRow(host.db);
+  if (row !== undefined && row.unsent && row.lead !== null) {
+    await sendDailyUpdate(host, row, row.lead);
+    return;
+  }
   const now = host.now();
   const { hour, minute } = localParts(now, host.tz);
   if (hour < NEWSLETTER_HOUR || (hour === NEWSLETTER_HOUR && minute < NEWSLETTER_SETTLE_MINUTES)) return;
+  if (briefStillDue(host, now)) return;
   const rows = host.db.prepare(`SELECT ts FROM decision_queue WHERE state = 'waiting' AND ${DECISION_SQL}`).all();
   if (!rows.some((item) => isDueToday(new Date(String(item['ts'])), now, host.tz))) return;
-  const row = summaryRow(host.db);
   if (row !== undefined) {
-    const postedToday = row.messageId !== null && localDay(new Date(row.ts), host.tz) === localDay(now, host.tz) && localParts(new Date(row.ts), host.tz).hour >= NEWSLETTER_HOUR;
-    if (postedToday) return;
-    host.db.prepare('DELETE FROM decision_summary WHERE id = 1').run();
-    if (row.messageId !== null) await removeSummary(host, row.messageId);
+    if (postedToday(row, now, host.tz)) return;
+    await retireSummary(host, row);
   }
   await refreshSummary(host, { newsletter: true });
 }

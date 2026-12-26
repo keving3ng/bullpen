@@ -306,6 +306,14 @@ to read on a phone:
    overnight (code-composed, quoted once each with ticket codes replaced by the work's title, at most 3).
    The digest: peak usage at or above those levels, overflow spend (when above $0) and the self-audit line.
 
+The brief also says what was published since the last brief (only the documents Bullpen published without review)
+and how many exceptions were logged, with the tickets that own them. With the daily newsletter the sent brief is
+the one daily message: it gains the "N decisions waiting." line and the Ready button, and is edited in place as the
+queue changes (see "Decision queue").
+
+A stale wait is dated from the Workbench ticket's own events (BULLPEN-353). A ticket whose events cannot be read is
+counted as having no recorded block time.
+
 The stored details also carry a "Dependencies" section (see "Dependency health").
 
 Titles come from the `title` field of `done`/`blocked` events (written since BULLPEN-50); for older events
@@ -3110,9 +3118,12 @@ through the queue (src/messaging/decision-queue.ts, tables `decision_queue` and 
 - BULLPEN (Kevin, 24 Dec 2026): exception notices go to the log, except a stop that holds all dispatch until it recovers
   (memory, Workbench, GitHub, Keg, the data disk), which rings once per outage (BULLPEN-420: a second outage after its recovery rings again). The `/ship` status and scheduled-job replies are
   plain messages (`command_reply`): they are never queued and never hold a question back.
-- With the daily newsletter (BULLPEN-491, how Bullpen runs) no question is sent on its own, by day or night: each waits, and one summary message (below) is posted after the 08:00 morning brief, replacing yesterday's. Only the named emergencies and replies to something Kevin typed or tapped send at once. Kevin is asked only about money or player data; logins, access and approval rules; deleting data; publishing something public for the first time; hands-on steps only he can do; product direction. A ticket he has answered twice is not put to him again, except a new question about money, deleting data or first-time publishing (BULLPEN-492). Picture questions in a project topic and Boardroom Asks still send at once.
+- With the daily newsletter (BULLPEN-491, how Bullpen runs) no question is sent on its own, by day or night: each waits, and the 08:00 morning brief is the one daily message that shows them, with the summary line and buttons (below) on it. A brief Telegram refused is kept and retried every minute. Only the named emergencies and replies to something Kevin typed or tapped send at once. Kevin is asked only about money or player data; logins, access and approval rules; deleting data; publishing something public for the first time; hands-on steps only he can do; product direction. A ticket he has answered twice is not put to him again, except a new question about money, deleting data or first-time publishing (BULLPEN-492). Picture questions in a project topic and Boardroom Asks still send at once.
 - Waiting items are shown by one summary message in his private chat: "5 decisions waiting." with a Ready button and a Log button. It is edited in place as the queue changes; when the edit fails or the
-  message is past Telegram's 48 h edit window, it is deleted and sent again. Never two.
+  message is past Telegram's 48 h edit window, it is deleted and sent again. Never two. With the newsletter the
+  summary is that line under the morning brief: the brief's text is never deleted, the next brief only takes the old
+  one's buttons away, and a separate summary message is posted only on a day with no brief (Sunday, which has the
+  weekly digest, or a brief job that failed).
 - Ready starts a walk through everything waiting, questions and notices he must act on alike (BULLPEN-235). Each item is
   its own message at the bottom of the chat with its own buttons plus "Next →" ("Done" on a last notice). A tapped answer
   brings the next item by itself. After a typed answer, Leon's reply carries the Next button (for 12 hours). Next past an
