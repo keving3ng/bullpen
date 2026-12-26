@@ -69,7 +69,7 @@ export interface TicketStartGateDeps {
   keg: KegTicketStartsClient;
   workbench: Pick<WorkbenchClient, 'getTicket' | 'updateTicket'>;
   now: () => Date;
-  recordBuildApproval?: (ticket: string) => Promise<void>;
+  recordBuildApproval?: (approved: WorkbenchTicket) => Promise<void>;
 }
 
 const BUILD_UNLOCKED_LABELS: readonly string[] = ['needs-kevin', 'design-choice', 'decision'];
@@ -150,7 +150,7 @@ export function createTicketStartGate(deps: TicketStartGateDeps): TicketStartGat
   async function approvedByKevin(ticket: WorkbenchTicket): Promise<void> {
     if (!ticket.labels.some((label) => BUILD_UNLOCKED_LABELS.includes(label.trim().toLowerCase()))) return;
     try {
-      await deps.recordBuildApproval?.(ticket.id);
+      await deps.recordBuildApproval?.(ticket);
     } catch (error) {
       logError('build_approval_record', ticket.id, error);
     }

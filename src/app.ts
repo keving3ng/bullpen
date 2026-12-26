@@ -37,7 +37,7 @@ import { createAuthCutoverSource, sqliteAuthCutoverStore } from './creator-auth.
 import { loadWorkbenchToken, readReleaseToken } from './workbench-token.js';
 import { HistorySource } from './history/source.js';
 import { logWebError } from './web/log-error.js';
-import type { WorkbenchClient } from './clients/workbench.js';
+import type { WorkbenchClient, WorkbenchTicket } from './clients/workbench.js';
 import { githubTokenSecretOf, hasGuardedPush, healthServiceKey, kegServicesOf, PUSH_HEALTH_KEY_PREFIX } from './config.js';
 import { isBarredFromRedeploy, isHumanOnlyTicket, isProtectedProject, protectedProjectOfTicket, refuseUntrustedSelfTicket, SELF_PROJECT } from './dispatch-authority.js';
 import type { AppConfig, CoordUser, ProjectConfig } from './config.js';
@@ -698,7 +698,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     }),
     workbench: leonWorkbench,
     notify: (notice) => notifier.notify(notice),
-    ...(approveAsks === undefined ? {} : { recordBuildApproval: (ticket: string) => approveAsks.recordBuildApproval(ticket, String(config.telegramOwnerId)) }),
+    ...(approveAsks === undefined ? {} : { recordBuildApproval: (approved: WorkbenchTicket) => approveAsks.recordBuildApproval(approved, String(config.telegramOwnerId)) }),
     now: () => new Date(),
   });
   const selfStartCheck = createSelfStartCheck({

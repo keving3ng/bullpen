@@ -698,13 +698,15 @@ export interface BoardroomQuestion {
 
 export type BoardroomApproval = 'approved' | 'refused';
 
+export type ApprovedBuild = Pick<WorkbenchTicket, 'id' | 'title' | 'description' | 'acceptance' | 'labels'>;
+
 export interface WorkbenchAskClient {
   listOpenAsks(): Promise<OpenBoardroomAsk[]>;
   approveAsk(askId: string, version: number, telegramUserId: string): Promise<BoardroomApproval>;
   answerQuestion(askId: string, version: number, outcome: string, telegramUserId: string): Promise<BoardroomApproval>;
   reportQuestionShown(askId: string, telegramUserId: string): Promise<void>;
   recordDecision(taskId: string, what: string, outcome: string, telegramUserId: string): Promise<void>;
-  recordBuildApproval(taskId: string, telegramUserId: string): Promise<void>;
+  recordBuildApproval(approved: ApprovedBuild, telegramUserId: string): Promise<void>;
 }
 
 function askOfRecord(record: unknown): OpenBoardroomAsk | undefined {
@@ -755,8 +757,8 @@ export function createWorkbenchAskClient(opts: WorkbenchClientOptions): Workbenc
       const decision = { task_id: taskId, what: what.slice(0, MAX_DECISION_WHAT), outcome: outcome.slice(0, MAX_DECISION_OUTCOME), telegram_user_id: telegramUserId, closes: true };
       await workbenchRequest(opts, 'POST', '/api/boardroom/decisions', decision);
     },
-    async recordBuildApproval(taskId, telegramUserId) {
-      const approval = { task_id: taskId, what: 'Build this ticket?', outcome: 'approved', telegram_user_id: telegramUserId, approves_build: true };
+    async recordBuildApproval({ id, title, description, acceptance, labels }, telegramUserId) {
+      const approval = { task_id: id, what: 'Build this ticket?', outcome: 'approved', telegram_user_id: telegramUserId, approves_build: true, approved: { title, description, acceptance, labels } };
       await workbenchRequest(opts, 'POST', '/api/boardroom/decisions', approval);
     },
     async reportQuestionShown(askId, telegramUserId) {

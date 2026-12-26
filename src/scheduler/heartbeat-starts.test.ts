@@ -155,7 +155,7 @@ function world(): World {
     keg: { serviceStatus: notUsed },
     leon: { handle: async (text) => { prompts.push(text); return ''; } },
     now: () => NOW,
-    ticketStarts: createTicketStartGate({ notify: async (notice) => { notices.push(notice); }, db, redactor, keg: client, workbench, now: () => NOW, recordBuildApproval: async (id) => { approvals.push(id); } }),
+    ticketStarts: createTicketStartGate({ notify: async (notice) => { notices.push(notice); }, db, redactor, keg: client, workbench, now: () => NOW, recordBuildApproval: async (approved) => { approvals.push(approved.id); } }),
     dispatcher: {
       dispatch: async (request) => {
         dispatched.push(request);
