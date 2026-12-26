@@ -160,8 +160,9 @@ Rules for every phase. They follow AGENTS.md and the refactor rules in the coord
 | 7 | G Workspace and isolation | `createRunWorkspace({ fs, exec, git, guarded, config })` with `prepare(run)`, `cleanup(run, ...)`, `leftovers()` | coord uid separation, guarded user, token files, symlink refusal, kill-all | 546-562, 1523-2114, 3255, 3967-4213, 4330-4435 | revert one commit; last because it carries the most risk |
 | stays | A, D, E, F, L | `Supervisor` keeps dispatch authority, the run lifecycle and the attempts | dispatch authority, owner and trust gates | as above | n/a |
 
-Areas A, E and F stay in the class on purpose. The dispatch guard is where the import-boundary allowlist expects
-dispatch authority to sit. The lifecycle and the attempts hold the shared run state that every other area hangs from.
+Areas E and F stay in the class on purpose: the lifecycle and the attempts hold the shared run state that every other
+area hangs from. Area A was planned to stay too. BULLPEN-278 later moved its checks before the claim, and dispatch
+authority still comes from the supervisor, the importer the boundary allowlist names (section 7).
 
 ## 6. Work running at the same time
 
@@ -297,3 +298,35 @@ each, newest first, then `npm test`. All four reverted in that order give the co
 `self-deploy-handoff.ts` and `guarded-delivery.ts` commits also revert alone. The `pr-delivery.ts` and
 `live-delivery.ts` commits conflict in `supervisor.ts` unless the newer ones are reverted first. No schema or stored data
 changed, so a revert needs no data step.
+
+### Dispatch eligibility and authorization (BULLPEN-278)
+
+`dispatch-eligibility.ts` answers whether a dispatch may start: the gates before a Keg credential is minted, and the
+final authorization after it. It imports no protected module. The supervisor passes in `isProtectedProject`,
+`refuseHumanOnlyTicket`, `refuseWorkbenchHold` and `refuseSupervisedStart`, each a required field, so a missing one fails
+the build. The supervisor keeps:
+
+- The serial queue, the ticket id check and the GitHub re-check that runs outside the queue.
+- The pacer, overflow billing and overflow keys. The module asks for billing and confirms it last; it never sees a key.
+- Minting and revoking the credential, the `active` map, the leftover work dir set, `startRun` and the `self_start` event.
+- The checks after the claim (project, labels, hold, approved text, self-start rule, supervised labels). They did not move.
+
+| `DispatchEligibility` | What it does | Supervisor calls it |
+| --- | --- | --- |
+| `admit` | every gate before the mint, in the order it had, ending with the one Workbench label read | inside the serial queue |
+| `authorize` | the final checks; synchronous, so nothing can change between the last gate and `startRun` | after the mint |
+| `githubAuthRefusal` | whether a GitHub token pause covers the project | before the re-check |
+| `deployPause` | whether an open Keg change request pauses the project | when a run ends blocked on one |
+
+A refusal from `authorize` comes back as a function. The supervisor revokes the credential and then calls it. A gate that
+logged before the revoke has already logged; the two guarded-run refusals and the billing refusal log when called, after
+it. `RELEASE_WAITING` and `HUMAN_ONLY_UNREADABLE_REASON` moved with the gates and the supervisor no longer exports them;
+nothing imported them.
+
+BULLPEN-203's preflight runs in `scheduler/auto-dispatch.ts` before `dispatch` and did not move. A search of git history
+found no BULLPEN-261 commit.
+
+To revert, find the two commits with `git log --oneline --grep 'BULLPEN-278: dispatch-eligibility'`, run
+`git revert <sha>` for each, newest first, then `npm test`. Both reverted give the code the pinning commit tested. The
+`final authorization` commit also reverts alone. The `before a credential is minted` commit conflicts unless the newer one
+is reverted first. The pinning commit passes with or without them. No schema or stored data changed.
