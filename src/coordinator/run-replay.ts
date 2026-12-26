@@ -73,7 +73,10 @@ export function replayAttempt(deps: ReplayDeps, target: FoldTarget, context: Rep
   const records = recordsOf(deps, attempt.agentRunId);
   const replay: Replay = { deps, target, context, attempt, tracker: new OutcomeTracker(), readThrough: readThroughOf(deps.db, attempt.agentRunId) };
   target.usage.beginAttempt();
-  if (!records.some(({ record }) => record.kind === 'exit' && record.spawnError !== undefined)) target.usage.countStart();
+  if (!records.some(({ record }) => record.kind === 'exit' && record.spawnError !== undefined)) {
+    target.usage.countStart();
+    target.usage.markCostOpen();
+  }
   let outcome: RunOutcome | undefined;
   for (const timed of records) outcome = applyOnce(replay, timed, sink) ?? outcome;
   return outcome;

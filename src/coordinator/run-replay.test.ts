@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { DatabaseSync } from 'node:sqlite';
 import type { ProjectConfig } from '../config.js';
-import { insertAgentRun, readThroughOf, saveAgentRecords } from '../store/agent-runs.js';
+import { insertAgentRun, listStoredAgentRecords, readThroughOf, saveAgentRecords } from '../store/agent-runs.js';
 import { openDatabase } from '../store/db.js';
 import { appendEvent } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
@@ -51,28 +51,43 @@ const RECORDED: AgentRecordBody[] = [
   { kind: 'exit', code: 1, stderrTail: 'late warning' },
 ];
 
+const RETRIED: AgentRecordBody[] = [
+  toolUse('suite-3', 'Bash', { command: 'npm test' }),
+  toolResult('suite-3', 'ℹ pass 2\nℹ fail 0'),
+  { kind: 'line', text: JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok', total_cost_usd: 0.5, num_turns: 2, session_id: 'session-2' }) },
+  { kind: 'exit', code: 0, stderrTail: '' },
+];
+
+const ATTEMPTS = [{ agentRunId: 'agent-1', records: RECORDED }, { agentRunId: 'agent-2', records: RETRIED }];
+const TOTAL = RECORDED.length + RETRIED.length;
+
+interface Replayed {
+  outcomes: Array<RunOutcome | undefined>;
+  state: unknown;
+}
+
 interface Bullpen {
   db: DatabaseSync;
   save: (through: number) => void;
-  replay: () => { outcome: RunOutcome | undefined; state: unknown };
+  replay: () => Replayed;
 }
 
 function bullpen(): Bullpen {
   const db = openDatabase(':memory:');
   const redactor = new Redactor();
   const now = (): Date => new Date(START_MS);
-  insertAgentRun(db, 'agent-1', `sha256:${'a'.repeat(64)}`, now());
+  for (const { agentRunId } of ATTEMPTS) insertAgentRun(db, agentRunId, `sha256:${'a'.repeat(64)}`, now());
   db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at) VALUES (?, 'overpour', 'POUR-3', 0, 'running', ?)").run(RUN_ID, now().toISOString());
+  const stream = ATTEMPTS.flatMap(({ agentRunId, records }) => records.map((body, index) => ({ agentRunId, body, seq: index + 1 })));
   let saved = 0;
   const save = (through: number): void => {
-    for (const [index, body] of RECORDED.slice(saved, through).entries()) {
-      const seq = saved + index + 1;
-      const record = { seq, json: JSON.stringify({ ...body, seq }) };
-      saveAgentRecords(db, 'agent-1', { records: [record], ackedThrough: seq, exited: body.kind === 'exit', receivedAt: new Date(START_MS + seq * 1_000) });
+    for (const [index, { agentRunId, body, seq }] of stream.slice(saved, through).entries()) {
+      const records = [{ seq, json: JSON.stringify({ ...body, seq }) }];
+      saveAgentRecords(db, agentRunId, { records, ackedThrough: seq, exited: body.kind === 'exit', receivedAt: new Date(START_MS + (saved + index) * 1_000) });
     }
     saved = Math.max(saved, through);
   };
-  const event = (kind: 'warn' | 'error' | Parameters<LineSink['event']>[0]['kind'], payload: Record<string, unknown>): void => {
+  const event = (kind: Parameters<LineSink['event']>[0]['kind'], payload: Record<string, unknown>): void => {
     appendEvent(db, redactor, { actor: 'test', kind, payload });
   };
   const sink: LineSink = {
@@ -82,19 +97,24 @@ function bullpen(): Bullpen {
     readings: (readings) => recordReadings(db, readings),
     checkpoint: () => {},
   };
-  const replay = (): ReturnType<Bullpen['replay']> => {
+  const replay = (): Replayed => {
     const usage = new RunUsage({ db, usageRows: createUsageRowSink({ db, poster: undefined, now }), now }, { runId: RUN_ID, ticketId: 'POUR-3', budgetUsd: 5 });
     const target = {
       lastOutputAtMs: 0, lastMilestone: undefined, lastCommand: undefined, deployCommandsSeen: 0, visualSwitch: undefined,
       outputCutShort: false, commands: new RunCommands(), suiteRuns: new SuiteRuns('test runner'), usage,
     };
     const context = { runId: RUN_ID, project: PROJECT, activeRuns: 1, model: 'claude-sonnet-5-6', ending: false };
-    const outcome = replayAttempt({ db, redactor, now }, target, context, { agentRunId: 'agent-1', grantedUsd: 5, offSubscription: false }, sink);
+    const started = ATTEMPTS.filter(({ agentRunId }) => listStoredAgentRecords(db, agentRunId).length > 0);
+    const outcomes = started.map(({ agentRunId }) => replayAttempt({ db, redactor, now }, target, context, { agentRunId, grantedUsd: 5, offSubscription: false }, sink));
     const { commands, suiteRuns, usage: spent, ...progress } = target;
     const state = { ...progress, finishesFirst: commands.finishesFirst(), unsafe: commands.notKnownSafe(), suiteRuns, spentUsd: spent.spentUsd, turns: spent.tally().turns, toolCalls: spent.tally().toolCalls };
-    return { outcome, state };
+    return { outcomes, state };
   };
   return { db, save, replay };
+}
+
+function runRow(db: DatabaseSync): unknown {
+  return { ...db.prepare('SELECT cost_usd, cost_complete FROM runs').get() };
 }
 
 function written(db: DatabaseSync): unknown {
@@ -102,36 +122,44 @@ function written(db: DatabaseSync): unknown {
     events: db.prepare('SELECT kind, payload FROM events ORDER BY id').all(),
     usageRows: db.prepare('SELECT * FROM usage_rows ORDER BY key').all(),
     windows: db.prepare('SELECT * FROM usage_windows ORDER BY window').all(),
-    runs: db.prepare('SELECT cost_usd, cost_complete FROM runs').all(),
-    readThrough: readThroughOf(db, 'agent-1'),
+    run: runRow(db),
+    readThrough: ATTEMPTS.map(({ agentRunId }) => readThroughOf(db, agentRunId)),
   };
 }
 
-function uninterrupted(): { result: ReturnType<Bullpen['replay']>; written: unknown } {
+function uninterrupted(): { result: Replayed; written: unknown } {
   const whole = bullpen();
-  whole.save(RECORDED.length);
+  whole.save(TOTAL);
   return { result: whole.replay(), written: written(whole.db) };
 }
 
 test('BULLPEN-525: a run replayed from any point ends with the same result and writes each event once', () => {
   const whole = uninterrupted();
-  assert.deepEqual(whole.result.outcome, { kind: 'error', message: 'claude exited with code 1' });
-  for (let stoppedAfter = 0; stoppedAfter <= RECORDED.length; stoppedAfter += 1) {
+  assert.deepEqual(whole.result.outcomes, [{ kind: 'error', message: 'claude exited with code 1' }, { kind: 'ok' }]);
+  for (let stoppedAfter = 0; stoppedAfter <= TOTAL; stoppedAfter += 1) {
     const restarted = bullpen();
     restarted.save(stoppedAfter);
     restarted.replay();
-    restarted.save(RECORDED.length);
+    restarted.save(TOTAL);
     assert.deepEqual(restarted.replay(), whole.result, `stopped after record ${stoppedAfter}`);
     assert.deepEqual(written(restarted.db), whole.written, `stopped after record ${stoppedAfter}`);
   }
+});
+
+test('BULLPEN-525: a replay during a later attempt leaves the run cost marked incomplete', () => {
+  const restarted = bullpen();
+  restarted.save(RECORDED.length + 1);
+  restarted.replay();
+  restarted.replay();
+  assert.deepEqual(runRow(restarted.db), { cost_usd: 1.25, cost_complete: 0 });
 });
 
 test('BULLPEN-525: a death between writing a record’s effects and its read position writes neither', () => {
   const whole = uninterrupted();
   for (let failing = 1; failing <= RECORDED.length; failing += 1) {
     const restarted = bullpen();
-    restarted.save(RECORDED.length);
-    restarted.db.exec(`CREATE TRIGGER die BEFORE UPDATE OF read_through ON agent_runs WHEN NEW.read_through = ${failing} BEGIN SELECT RAISE(ABORT, 'died'); END`);
+    restarted.save(TOTAL);
+    restarted.db.exec(`CREATE TRIGGER die BEFORE UPDATE OF read_through ON agent_runs WHEN NEW.id = 'agent-1' AND NEW.read_through = ${failing} BEGIN SELECT RAISE(ABORT, 'died'); END`);
     assert.throws(() => restarted.replay(), /died/);
     assert.equal(readThroughOf(restarted.db, 'agent-1'), failing - 1);
     restarted.db.exec('DROP TRIGGER die');

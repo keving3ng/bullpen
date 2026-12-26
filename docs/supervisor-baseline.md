@@ -341,8 +341,13 @@ Stage 1 of BULLPEN-M2. Live restart behaviour is unchanged: `reconcileOnStartup`
 | `store/run-state.ts` | saves each run's deadline, attempts, queued messages, restart reason and termination, redacted | `Supervisor` writes; only tests read so far |
 | `run-replay.ts` | rebuilds an attempt's trackers from `agent_run_records` and applies each record's effects once, in one transaction with `agent_runs.read_through` | only tests so far |
 
-A replayed line at or before `read_through` changes memory only. Usage rows and run cost are written again, which changes
-nothing because they are keyed or absolute. A replay that throws leaves its trackers half updated: build new ones.
+`replayAttempt` reads an attempt from its first record. A record at or before `read_through` emits no event, notice,
+reading, checkpoint or signal. Usage rows and run cost are written again: rows are stored by key, and cost is right only
+when every attempt of the run is replayed in order on one fresh target. There is no incremental read, and replaying twice
+on one target counts twice. A replay that throws leaves its trackers half updated: build new ones.
+
+A visual edit is signalled before its record commits, so a death can repeat the signal but not skip it. The later
+`SIGKILL` timer is lost with the process.
 
 Not yet covered, so reattaching a run must handle these first:
 
@@ -353,7 +358,12 @@ Not yet covered, so reattaching a run must handle these first:
 - Delivery baselines held only in memory: `liveBase`, `docsRefsBefore`, `docsGap`, PR mode's `before` head.
 - `received_at` is when Bullpen got a record, so suite durations are wrong for records sent after an outage.
 - `SuiteRuns.shared` uses the number of active runs, which no record holds.
-- Replayed commands never count as known safe to stop, because the checkout's `package.json` may have changed.
+- Replayed npm checks do not count as known safe to stop, because the checkout's `package.json` may have changed. Plain
+  reads still do.
+- A record that throws every time stops the replay there on every try. A live run logs a warning and goes on.
+- An agent run that is marked lost and has no exit record replays to no outcome, so nothing ends the run.
+- The restart reason has no time, so it does not say whether the restarted attempt had begun.
+- A queued message's `answer` event and its `run_messages` row are separate writes.
 - A replay does not write the transcript.
 
 The schema changes only add tables and columns, so reverting needs no data step: find the commits with
