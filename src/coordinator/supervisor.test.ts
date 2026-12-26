@@ -3647,7 +3647,7 @@ function docsHarness(changed: string[] | 'fail', options: { extraRefAfter?: stri
   });
 }
 
-test('BULLPEN-287: Workbench runtime pushes wait for separate release approval even with live checks off', async () => {
+test('BULLPEN-287: Workbench runtime pushes wait for a separate release even with live checks off', async () => {
   const head = 'b'.repeat(40);
   for (const [path, status, remote] of [
     ['workbench/static/app.js', 'blocked', head], ['docs/agent-loop.md', 'blocked', head],
@@ -3668,6 +3668,8 @@ test('BULLPEN-287: Workbench runtime pushes wait for separate release approval e
     assert.equal(patch['status'], status, path);
     if (status === 'blocked') {
       assert.match(JSON.stringify(patch['blocker']), new RegExp('Manta.*' + head));
+      assert.match(JSON.stringify(patch['blocker']), /tests and an independent review pass.*Ask Kevin first if it changes logins, secrets, access or approval rules, or deletes data/, 'BULLPEN-563: the standing approval replaces the per-release ask and keeps its exceptions');
+      assert.doesNotMatch(JSON.stringify(patch['blocker']), /obtain Kevin's approval|request Kevin's release approval/, 'BULLPEN-563');
       assert.equal((patch['blocker'] as { resolution: { owner: string } }).resolution.owner, 'external_party', 'without proof the wait has no condition, so an agent-owned block would requeue after 24h');
     }
   }

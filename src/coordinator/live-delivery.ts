@@ -98,7 +98,7 @@ export class LiveDelivery {
     const proof = onlyRelease && own?.length && carriesAll ? finishedProof(decision.result.summary) : undefined;
     return {
       kind: 'blocked', cause: 'verification', releaseCommit: commit, ...(proof === undefined ? {} : { releaseProof: proof }),
-      reason: `Workbench needs a separate Manta release for ${commit}. An operator must verify scope, build and plan this exact revision, obtain Kevin's approval for that image, then record the release, /readyz and behavior checks. Keep blocked if denied, expired or changed.`,
+      reason: `Workbench needs a separate Manta release for ${commit}. Kevin's standing approval of 22 Dec 2026 covers it once its tests and an independent review pass. An operator must verify scope, build and plan this exact revision, then record the release, /readyz and behavior checks, and record the commit as live in Workbench. If this ticket is still blocked after that, close it by hand; if it moved to review, leave it there. Ask Kevin first if it changes logins, secrets, access or approval rules, or deletes data. Keep blocked if a check fails or the plan is denied, expired or changed.`,
     };
   }
 

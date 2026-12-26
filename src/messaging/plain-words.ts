@@ -21,6 +21,7 @@ export const STUCK_BLOCKER: PlainBlocker = { phrase: 'stuck with no progress', n
 
 const BLOCKER_RULES: readonly BlockerRule[] = [
   { test: /reviewer/, phrase: 'the reviewer turned the change down' },
+  { test: /workbench needs a separate manta release/, phrase: 'waiting for a Workbench release' },
   { test: /approval|keg-stamper|exit 3\b/, phrase: APPROVAL_PHRASE },
   { test: /frozen/, phrase: 'held by a deploy freeze' },
   { test: /stale_base|stale base/, phrase: 'main moved on before it could deploy' },

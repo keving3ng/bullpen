@@ -172,6 +172,8 @@ test('protected projects get their own rules: Workbench code changes only, kegcl
   const workbench = buildCoordinatorPrompt(TICKET, { ...PROJECT, name: 'workbench', workbenchProject: 'bench', deploy: { kind: 'none' } }, DIRECTIVE);
   assert.match(workbench, /## Protected project/);
   assert.match(workbench, /never deploy or restart the live Workbench, never read or change its data, database, secrets or auth configuration/);
+  assert.match(workbench, /An operator outside Bullpen releases Workbench after tests and an independent review/, 'BULLPEN-563');
+  assert.doesNotMatch(workbench, /for Kevin's approval|Deploys stay with Kevin/, 'BULLPEN-563');
   assert.match(workbench, /5\. This project has no deploy; do not run a deploy command\./);
   assert.match(workbench, /end your summary with a `## Proof` line/);
   const kegclaude = buildCoordinatorPrompt(TICKET, { ...DOCS_PROJECT, name: 'kegclaude', workbenchProject: 'agentconfig' }, DIRECTIVE);

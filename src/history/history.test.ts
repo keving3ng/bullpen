@@ -178,6 +178,15 @@ test('BULLPEN-267: ticket timelines give stage counts and median waits, each tic
     assert.deepEqual(window.implementation_hours, { value: 2, known: 5, tickets: 6 });
     assert.deepEqual(window.release_wait_hours, { value: 6, known: 1, tickets: 2 });
   }
+  const operatorActions = [
+    'Operator: prepare Manta plan for Workbench abc and request Kevin\'s release approval',
+    'Operator: release Workbench abc through Manta once its tests and an independent review pass',
+  ];
+  for (const action of operatorActions) {
+    const blocker = { cause: 'verification', reason: 'PRIVATE', resolution: { owner: 'external_party', action } };
+    const waiting = await build([{ id: 'A-8', steps: [CREATED, CLAIM, [2, 'updated', { status: 'blocked', blocker }, COORDINATOR]] }]);
+    assert.equal(waiting.flow.now.waiting_for_release, 1, `BULLPEN-563: ${action}`);
+  }
   const reviewed = await build([{ id: 'A-7', steps: [CREATED, CLAIM, [3, 'updated', { status: 'review' }, COORDINATOR], [20, 'review_decided', { to: 'done' }, 'kevin']] }]);
   assert.equal(reviewed.flow.windows[0]?.implementation_hours.value, 2, 'implemented at the hand-in, not at the approval');
 });

@@ -4,6 +4,7 @@ import { MAX_TITLE_LENGTH, namedList, plainBlocker, tickets, workName } from './
 
 test('raw blocker reasons become short plain phrases, and never wait on Kevin by their text alone', () => {
   const cases: Array<[string, string]> = [
+    ["Workbench needs a separate Manta release for abc. Kevin's standing approval of 22 Dec 2026 covers it", 'waiting for a Workbench release'],
     ["self-deploy waiting for Kevin's approval (keg-stamper): abc", 'waiting for an approval (details in Workbench)'],
     ['self-deploy failed: the reviewer blocked the change', 'the reviewer turned the change down'],
     ['self-deploy failed: Keg refused (self_deploy_frozen)', 'held by a deploy freeze'],

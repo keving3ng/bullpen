@@ -253,10 +253,14 @@ Workbench (BULLPEN-65) is managed with three extra limits, because it is Bullpen
   `codex-mac` once Manta approves the current ticket text (BULLPEN-287). Human-held labels stay out of
   automatic dispatch. An unrelated manual approval can wait while an eligible start is requested.
 - Deployment stays with a separate operator. Bullpen cannot mint Workbench deployment credentials.
-  A runtime push leaves the ticket blocked with the main commit and an external operator as owner, outside the 24-hour retry sweep. The operator checks scope, builds and
-  plans that revision through Manta, and asks Kevin to approve that specific image and plan. Re-plan and
-  request new consent if the scope or image changes. Leave a denied or expired plan blocked without retries.
-  Record release ID, image, commit, /readyz and behavior evidence before closing. Test and documentation
+  A runtime push leaves the ticket blocked with the main commit and an external operator as owner, outside the 24-hour retry sweep. The operator checks scope,
+  confirms that the tests and an independent review passed, then builds, plans and releases that revision through
+  Manta under Kevin's standing approval of 22 Dec 2026 (BULLPEN-563). Ask Kevin first when the change touches logins,
+  secrets, access or approval rules, or deletes data. Re-plan and repeat the review if the scope or image changes.
+  Leave a denied or expired plan blocked without retries.
+  Record release ID, image, commit, /readyz and behavior evidence before closing, and record the commits it covers with
+  `POST /api/live-releases` (a human session, `claude-mac` or `bullpen-release` only), or tickets waiting on them stay
+  blocked. A ticket whose block carries no live condition is not moved by that record: close it by hand. Test and documentation
   changes outside the shipped app can finish after a verified push. The bundled agent loop ships with the app.
 Its gate is `npm test` (stdlib unittest plus node). Coordinators never touch Workbench's data or its auth
 configuration (`WORKBENCH_AUTH_MODE`, the admin password hash). kegclaude is a docs project, so the docs-only check above also applies, and it never touches the

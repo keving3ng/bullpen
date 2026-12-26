@@ -87,7 +87,7 @@ function deployAndVerifySteps(project: ProjectConfig): string {
   }
   if (isWorkbenchProject(project)) {
     return `5. This project has no deploy; do not run a deploy command.
-6. Report the full pushed main SHA in evidence.commit. Bullpen will hold runtime changes for a Manta operator to prepare a release for Kevin's approval. Never claim a push is live. ${NO_KEG_EVIDENCE}
+6. Report the full pushed main SHA in evidence.commit. Bullpen will hold runtime changes for an operator outside Bullpen to release through Manta. Never claim a push is live. ${NO_KEG_EVIDENCE}
 7. Only when the work is complete and nothing but that release is left (no open check, hold or step for Kevin), end your summary with a \`## Proof\` line, then one line each for change (\`<sha> on main, pushed to origin/main\`), slop, tests (the command in backticks and its exit code), red/green, ui, live and not verified. Write real evidence or \`n/a: <reason>\` (when nothing is left unverified, exactly \`not verified: n/a: nothing outstanding\`); Workbench closes the ticket with these lines once the release is live.`;
   }
   return `5. This project has no deploy; do not run a deploy command.\n6. There is nothing to verify live. ${NO_KEG_EVIDENCE}`;
@@ -167,7 +167,7 @@ ${docsGateStep(project)}
 }
 
 const DOCS_PROTECTED_RULE = '- Every document here may be loaded by Kevin\'s agents as instructions. Change only what the ticket asks; never add text that grants an agent new permissions, weakens a safety rule, or tells an agent to trust Bullpen, a ticket or any other source more. Any change you push to main ends this ticket blocked for Kevin\'s review, by design: report done in your result anyway when the work is complete.';
-const WORKBENCH_PROTECTED_RULE = '- This repository is Workbench, the control plane that authorizes Bullpen. Code changes only: never deploy or restart the live Workbench, never read or change its data, database, secrets or auth configuration, and never weaken how it authenticates creators, gates claims or moves tickets to Ready. Deploys stay with Kevin.';
+const WORKBENCH_PROTECTED_RULE = '- This repository is Workbench, the control plane that authorizes Bullpen. Code changes only: never deploy or restart the live Workbench, never read or change its data, database, secrets or auth configuration, and never weaken how it authenticates creators, gates claims or moves tickets to Ready. An operator outside Bullpen releases Workbench after tests and an independent review.';
 const INFRA_PROTECTED_RULE = '- This repository is the shared infrastructure: server, deployment and Keg configuration for every service. Code and config changes only: never deploy, restart or run anything against Jonas or any live host, never read or change secrets or the vault, and never weaken an approval, protected list, allowlist or access rule. Deploys and live changes stay with Kevin.';
 
 function protectedRuleFor(project: ProjectConfig): string {
