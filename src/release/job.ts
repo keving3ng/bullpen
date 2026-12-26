@@ -55,7 +55,7 @@ import { releaseNowStatus, usageWaitOf } from './now-status.js';
 import type { NothingToShip, ReleaseNowStatus, UsageDenial, UsageWait } from './now-status.js';
 import { releaseApproval, untrustedRecommendation } from '../messaging/kevin-format.js';
 import { MAX_REASON_CHARS } from '../selfdeploy/review-record.js';
-import { reviewerUsageRows } from '../selfdeploy/reviewer-usage.js';
+import { reviewerUsageRows, withoutReviewerUsage } from '../selfdeploy/reviewer-usage.js';
 import type { UsageRowSink } from '../usage/usage-rows.js';
 import type { ReleaseReview } from '../selfdeploy/review-record.js';
 
@@ -1018,7 +1018,7 @@ export class ReleaseJob {
     try {
       const outcome = await this.deps.run(input, controller.signal);
       for (const row of reviewerUsageRows(outcome.output, this.deps.now().toISOString())) this.deps.usageRows?.record(row);
-      return { outcome, stopped };
+      return { outcome: { ...outcome, output: withoutReviewerUsage(outcome.output) }, stopped };
     } finally {
       finished.abort();
       await watching;

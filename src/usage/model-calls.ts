@@ -1,3 +1,4 @@
+import type { HeartbeatChange } from '../scheduler/heartbeat.js';
 import type { DatabaseSync } from 'node:sqlite';
 import type { SDKMessage, SDKResultMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { QueryFn } from '../leon/agent.js';
@@ -174,30 +175,28 @@ export interface LeonCauseUsage {
   estimatedCostUsd: number;
 }
 
-const TURN_SOURCES: ReadonlySet<string> = new Set(['kevin_telegram', 'system', 'heartbeat', 'job']);
+const CHANGE_KINDS: Record<HeartbeatChange['kind'], true> = {
+  ready_changed: true, newly_stuck: true, newly_ended_bad: true, service_unhealthy: true, check_failing: true, secret_due: true,
+  capped: true, auto_started: true, docs_gap: true, dependency_ready: true, resource_limit: true,
+};
+const SOURCE_CAUSES: ReadonlyMap<string, string> = new Map([['kevin_telegram', 'Kevin chat'], ['system', 'system'], ['job', 'scheduled job']]);
 const CHANGES_HEADING = 'Changes since the last heartbeat:\n';
-const CHANGE_KIND = /^- ([a-z_]+):/gm;
-const PROMPT_TAG = /^\[([A-Za-z -]{1,40})\]/;
+const CHANGE_LINE = /^- ([a-z_]+):/gm;
+const KICKOFF_TAG = '[Overnight kickoff]';
 const UNKNOWN_CAUSE = 'unknown';
 
 function heartbeatCause(text: string): string {
-  const tag = PROMPT_TAG.exec(text)?.[1];
-  if (tag !== undefined && tag !== 'Heartbeat') return `heartbeat: ${tag}`;
-  const listed = text.split(CHANGES_HEADING)[1]?.split('\n\n')[0] ?? '';
-  const kinds = [...new Set([...listed.matchAll(CHANGE_KIND)].map((match) => match[1] ?? ''))].sort();
+  if (text.startsWith(KICKOFF_TAG)) return 'heartbeat: overnight kickoff';
+  const listed = text.split(CHANGES_HEADING)[1] ?? '';
+  const found = [...listed.matchAll(CHANGE_LINE)].map((match) => match[1] ?? '');
+  const kinds = [...new Set(found.filter((kind) => Object.hasOwn(CHANGE_KINDS, kind)))].sort();
   return `heartbeat: ${kinds.length === 0 ? 'nothing new' : kinds.join(' + ')}`;
-}
-
-function turnCause(source: string, text: string): string {
-  if (source === 'kevin_telegram') return 'Kevin chat';
-  if (source === 'heartbeat') return heartbeatCause(text);
-  const tag = PROMPT_TAG.exec(text)?.[1];
-  return tag === undefined ? source : `${source}: ${tag}`;
 }
 
 function causeAfter(cause: string, payload: Record<string, unknown>): string {
   const source = String(payload['source']);
-  return TURN_SOURCES.has(source) ? turnCause(source, String(payload['text'])) : cause;
+  if (source === 'heartbeat') return heartbeatCause(String(payload['text']));
+  return SOURCE_CAUSES.get(source) ?? cause;
 }
 
 export function leonUsageByCause(db: DatabaseSync, now: Date, days: number): LeonCauseUsage[] {

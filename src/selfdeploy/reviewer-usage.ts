@@ -54,3 +54,7 @@ export function reviewerUsageRows(output: string, recordedAt: string): UsageRow[
     return call === undefined ? [] : [usageRow(call, recordedAt)];
   });
 }
+
+export function withoutReviewerUsage(output: string): string {
+  return output.split('\n').filter((line) => !line.startsWith(PREFIX)).join('\n');
+}

@@ -67,20 +67,22 @@ function spawnReviewer(prompt: string, dir: string): Promise<string> {
   return stdout;
 }
 
+const usageLines: string[] = [];
+
 async function runClaude(prompt: string): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), REVIEWER_DIR_PREFIX));
   try {
     const stdout = await spawnReviewer(prompt, dir);
     console.error(`reviewer answered on: ${reviewerModels(stdout).join(', ') || 'unknown'}`);
     const usage = reviewerUsageLine(stdout);
-    if (usage !== undefined) console.error(usage);
+    if (usage !== undefined) usageLines.push(usage);
     return stdout;
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
 }
 
-async function main(): Promise<number> {
+async function deploy(): Promise<number> {
   return runSelfDeploy({
     git,
     runTests,
@@ -92,6 +94,14 @@ async function main(): Promise<number> {
     registerSecret: (value) => redactor.register(value),
     print,
   });
+}
+
+async function main(): Promise<number> {
+  try {
+    return await deploy();
+  } finally {
+    for (const line of usageLines) console.error(line);
+  }
 }
 
 function exitWith(code: number): never {

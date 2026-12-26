@@ -1098,6 +1098,13 @@ test('BULLPEN-543: the release records what its reviewer used', async () => {
   assert.deepEqual(h.usage.map((row) => [row.source, row.estimatedCostUsd]), [['release_reviewer', 2]]);
 });
 
+test('BULLPEN-543: a usage line printed last does not become the reason a release was put off', async () => {
+  const line = 'reviewer usage: {"session_id":"s-9","total_cost_usd":2,"modelUsage":{}}';
+  const h = setup({ accepted: false, outcome: { step: 'self-deploy', code: 1, output: `self-deploy failed: tests failed\n${line}` } });
+  await h.beats(1);
+  assert.ok(!JSON.stringify(listEvents(h.db, 0, 500)).includes('reviewer usage'));
+});
+
 test('BULLPEN-535: every minor finding of a big release is recorded as an event and none is filed', async () => {
   const lines = Array.from({ length: 14 }, (_, index) => `reviewer minor [BULLPEN-95]: note number ${index + 1}`);
   const h = setup({ outcome: { step: 'self-deploy', code: 0, output: [...lines, '{"state":"succeeded"}'].join('\n') } });
