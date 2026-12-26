@@ -70,6 +70,8 @@ test('BULLPEN-570: a skipped or answered list is sent again after a day, not on 
   await gateAt(0).askForTypedStarts('app', [first]);
   await gateAt(0).askForTypedStarts('app', [first, second]);
   assert.deepEqual(listed(), ['APP-1', 'APP-2']);
+  await gateAt(0).askForTypedStarts('app', [first, { ...second, title: 'Reworded', fingerprint: 'b'.repeat(64) }]);
+  assert.match(queueView(db, NOW).waiting.map((item) => item.text).join(), /start APP-2 \(Reworded\)/);
   for (const state of ['skipped', 'answered']) {
     close(state);
     await gateAt(1).askForTypedStarts('app', [first, second]);

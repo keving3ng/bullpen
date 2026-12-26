@@ -5,7 +5,7 @@ import { hasUnansweredTicketStart } from '../store/ticket-starts.js';
 import { isTrustedCreatorStart } from '../trusted-start.js';
 
 export const SELF_START_PROJECT = 'bullpen';
-const CHECK_VERSION = 2;
+const CHECK_VERSION = 3;
 export const SELF_START_EVENT = 'self_start';
 export const SELF_START_CHECK_EVENT = 'self_start_check';
 export const CHECK_VERDICTS = ['ordinary', 'sensitive', 'unclear'] as const;
@@ -18,7 +18,7 @@ const SENSITIVE_STEMS: readonly string[] = [
   'secret', 'token', 'cred', 'password', 'passwd', 'passphrase', 'apikey', 'privatekey', 'privkey', 'sshkey', 'keychain',
   'auth', 'trust', 'allowlist', 'whitelist', 'stamper', 'selfstart', 'startwindow', 'permission', 'passcode', 'bearer',
   'keyfile', 'keyring', 'consent', 'sudo', 'ghp', 'privilege', 'impersonat', 'certificate',
-  'sensitiv', 'startrule', 'startcheck', 'withoutatap', 'withoutasking', 'jonas',
+  'sensitiv', 'startrule', 'startcheck', 'withoutatap', 'withoutasking', 'jonas', 'guardedpush', 'independentreview', 'releasereview', 'skiptests',
   'payment', 'billing', 'invoice', 'refund', 'creditcard', 'deletedata', 'droptable',
 ];
 const SENSITIVE_WORDS: ReadonlySet<string> = new Set([

@@ -23,6 +23,7 @@ test('BULLPEN-419: the rule covers only an ordinary-looking Bullpen ticket from 
   const cases: Array<[string, Partial<WorkbenchTicket>, boolean, ((db: Db) => void)?]> = [
     ['Kevin', {}, true],
     ['BULLPEN-570: release upkeep', { title: 'Release job: clean up after a self-deploy' }, true],
+    ['BULLPEN-570: the review a release must pass', { title: 'Release reviewer ships some findings' }, false],
     ['BULLPEN-570: a ticket waiting on Kevin', { labels: ['needs-kevin'] }, false],
     ['claude-mac', { createdBy: 'claude-mac' }, true],
     ['an approved request for an earlier text', {}, true, (db) => { recordTicketStart(db, { id: 'r1', ticket: ORDINARY.id, fingerprint: 'old' }, NOW); markTicketStartApproved(db, 'r1'); }],

@@ -73,16 +73,17 @@ export interface TicketStartGateDeps {
 
 const RELIST_AFTER_MS = 24 * 60 * 60_000;
 
-function listedLately(db: DatabaseSync, ticket: StartQuestion, now: Date): boolean {
+function listedSince(db: DatabaseSync, ticket: StartQuestion, since: string): boolean {
   return db
     .prepare("SELECT 1 AS hit FROM events WHERE kind = 'ticket_start' AND ticket = ? AND json_extract(payload, '$.state') = ? AND json_extract(payload, '$.request') = ? AND ts >= ? AND ts >= COALESCE((SELECT MAX(started_at) FROM runs WHERE runs.ticket = events.ticket), '') LIMIT 1")
-    .get(ticket.id, TOLD_KEVIN_STATE, ticket.fingerprint, new Date(now.getTime() - RELIST_AFTER_MS).toISOString()) !== undefined;
+    .get(ticket.id, TOLD_KEVIN_STATE, ticket.fingerprint, since) !== undefined;
 }
 
 function unlisted(db: DatabaseSync, project: string, tickets: readonly StartQuestion[], now: Date): StartQuestion[] {
   const open = openListedTickets(db, typedStartRef(project), UNANSWERED_STATES);
-  if (open.length > 0) return tickets.filter((ticket) => !open.includes(ticket.id));
-  return tickets.filter((ticket) => !listedLately(db, ticket, now));
+  if (open.length > 0) return tickets.filter((ticket) => !open.includes(ticket.id) || !listedSince(db, ticket, ''));
+  const since = new Date(now.getTime() - RELIST_AFTER_MS).toISOString();
+  return tickets.filter((ticket) => !listedSince(db, ticket, since));
 }
 
 export interface TicketStartGate {
