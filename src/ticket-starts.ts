@@ -102,8 +102,9 @@ export function createTicketStartGate(deps: TicketStartGateDeps): TicketStartGat
     appendEvent(db, redactor, { actor: STARTS_ACTOR, kind: 'error', ticket, payload: { stage, message } });
   }
 
-  function logStart(ticket: string, id: string, state: string): void {
-    appendEvent(db, redactor, { actor: STARTS_ACTOR, kind: 'ticket_start', ticket, payload: { request: id, state } });
+  function logStart(ticket: string, id: string, state: string, decidedBy?: string): void {
+    const payload = { request: id, state, ...(decidedBy === undefined ? {} : { decidedBy }) };
+    appendEvent(db, redactor, { actor: STARTS_ACTOR, kind: 'ticket_start', ticket, payload });
   }
 
   async function readOpen(row: TicketStartRow): Promise<TicketStart | undefined> {
@@ -121,20 +122,20 @@ export function createTicketStartGate(deps: TicketStartGateDeps): TicketStartGat
     return undefined;
   }
 
-  async function applyDenial(row: TicketStartRow): Promise<void> {
+  async function applyDenial(row: TicketStartRow, decidedBy: string | undefined): Promise<void> {
     const ticket = await workbench.getTicket(row.ticket);
     const blocks = ticket.status === READY_STATUS && ticketFingerprint(ticket) === row.fingerprint;
     if (blocks) await workbench.updateTicket(ticket.id, ticket.version, { status: 'blocked', blocker: DENIED_BLOCKER });
     closeTicketStart(db, row.id, now());
-    logStart(row.ticket, row.id, blocks ? 'denied' : 'denied_ticket_changed');
+    logStart(row.ticket, row.id, blocks ? 'denied' : 'denied_ticket_changed', decidedBy);
   }
 
   async function applyAnswer(row: TicketStartRow): Promise<void> {
     const start = await readOpen(row);
-    if (start?.state === 'denied') await applyDenial(row);
+    if (start?.state === 'denied') await applyDenial(row, start.decidedBy);
     if (start?.state !== 'approved') return;
     markTicketStartApproved(db, row.id);
-    logStart(row.ticket, row.id, 'approved');
+    logStart(row.ticket, row.id, 'approved', start.decidedBy);
   }
 
   async function findUnrecorded(ticket: string, fingerprint: string): Promise<TicketStart | undefined> {

@@ -372,6 +372,8 @@ test('a POST that timed out after Keg messaged Kevin: his answer still counts, a
     assert.deepEqual(tickets(w), answer === 'denied' ? [] : ['BULLPEN-1'], answer);
     assert.deepEqual(w.asked(), ['BULLPEN-1'], answer);
     assert.equal(w.keg.posts, 1, answer);
+    const answered = w.db.prepare("SELECT json_extract(payload, '$.decidedBy') AS by FROM events WHERE kind = 'ticket_start' AND json_extract(payload, '$.state') = ?").get(answer);
+    assert.equal(answered?.['by'], 'kevin', 'BULLPEN-584: the count of asks needs to know who answered');
   }
 });
 
