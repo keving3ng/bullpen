@@ -5575,3 +5575,81 @@ test('BULLPEN-277: a GitHub token that cannot be read at push time pushes nothin
   assert.equal(h.runRow(runId)?.['status'], 'blocked');
   assert.match(String(lastBlocker(h)['reason']), /could not set up its check .*pushed nothing/);
 });
+
+const BLOCKED_DEPLOY_CHANGE = { configChangeRequest: 'INFRA-221' };
+
+test('BULLPEN-278: with every early gate shut they answer in order, P0 lifts none of them, and nothing is minted or started', async () => {
+  let healing: string | undefined = 'memory: full';
+  let release: string | undefined = 'a release waits';
+  const h = makeHarness({
+    ...MINT_PATH,
+    overpourWorkbenchProject: 'bench',
+    ticketLabels: ['human-only'],
+    noMinter: true,
+    dispatchHold: () => healing,
+    releaseHold: () => release,
+    pacer: () => ({ admit: async () => pacing, observe: () => undefined, onLimitHit: () => undefined }),
+  });
+  let pacing: PacerDecision = PAUSED;
+  const input: { project: string; ticket: string; directiveId: number | undefined; priority: number; autonomous: boolean; approvedFingerprint?: string } = { project: 'overpour', ticket: TICKET_ID, directiveId: undefined, priority: 0, autonomous: true };
+  placeHold(h.db, new Redactor(), { ticket: TICKET_ID, reason: 'wait', actor: 'kevin', until: undefined, now: new Date() });
+  writeLiveOverride(h.db, 'starts_paused', { value: 1, setBy: 'kevin', setAt: new Date() });
+  appendEvent(h.db, new Redactor(), { actor: 'bullpen', kind: 'blocked', project: 'overpour', payload: BLOCKED_DEPLOY_CHANGE });
+  recordGithubAuthFailure(h.db, new Redactor(), new Date(), { project: 'overpour', ticket: 'POUR-9', secretName: 'github-token' });
+  const lifts: Array<[string, () => void]> = [
+    ['held by Kevin: wait', () => h.db.prepare('DELETE FROM ticket_holds').run()],
+    ['healing_hold', () => { healing = undefined; }],
+    ['release_waiting', () => { release = undefined; }],
+    ['starts_paused', () => clearLiveOverride(h.db, 'starts_paused')],
+    ['deploy_paused', () => h.db.prepare("DELETE FROM events WHERE kind = 'blocked'").run()],
+    ['github_auth_paused', () => recordGithubAuthAccepted(h.db, new Redactor())],
+    ['start_unapproved', () => { input.approvedFingerprint = 'approved'; }],
+    ['usage_paused', () => { pacing = { allow: true, band: 'daytime' }; }],
+    ['no_directive', () => { input.directiveId = 0; }],
+    ['human_only', () => undefined],
+  ];
+  for (const [reason, lift] of lifts) {
+    assert.deepEqual(await h.sup.dispatch(input), { ok: false, reason }, reason);
+    assert.deepEqual([h.mints.length, h.spawns.length, h.db.prepare('SELECT COUNT(*) AS n FROM runs').get()?.['n']], [0, 0, 0], reason);
+    lift();
+  }
+});
+
+test('BULLPEN-278: a gate that shuts while the credential is minted revokes it once and starts nothing, logging and revoking in its own order', async () => {
+  const now = new Date('2026-12-15T17:00:00Z');
+  const eventFirst = ['refused', 'error'];
+  const revokeFirst = ['error', 'refused'];
+  type LateCase = [name: string, options: FakeOptions, during: (h: Harness) => void, reason: string, logged: string, order: string[], autonomous?: boolean];
+  const approvedFingerprint = 'approved';
+  const cases: LateCase[] = [
+    ['directive ended', {}, (h) => DEACTIVATE_DURING_MINT(h.db), 'inactive_directive', 'inactive_directive', eventFirst],
+    ['leftover work dir being removed', {}, (h) => {
+      mkdirSync(join(h.dataDir, 'repos', `overpour--${TICKET_ID}`), { recursive: true });
+      void h.sup.cleanupLeftoverWorkDirs();
+    }, 'repo_busy', 'repo_busy', eventFirst],
+    ['prototype ticket edited', {}, (h) => h.db.prepare("INSERT INTO prototype_tickets (ticket, name, step, fingerprint) VALUES (?, 'films', 'build', 'old')").run(TICKET_ID), 'prototype_limit', 'prototype_limit', eventFirst],
+    ['starts paused', {}, (h) => writeLiveOverride(h.db, 'starts_paused', { value: 1, setBy: 'kevin', setAt: now }), 'starts_paused', 'starts_paused', eventFirst],
+    ['overflow cap spent', { pacer: () => recordingPacer(PAUSED).pacer, now, failoverCaps: { apiCreditMonthlyUsd: 90, openrouterMonthlyUsd: 0 } }, (h) => insertOverflowCost(h.db, now, 90), 'usage_paused', 'usage_paused', revokeFirst],
+    ['prototype runs used up', { overpourPrototype: 'films', coordUser: COORD_USER, prototypeCoordUser: PROTOTYPE_USER }, (h) => {
+      for (let i = 0; i < 6; i += 1) h.db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at) VALUES (?, 'overpour', ?, 0, 'done', ?)").run(`earlier-${i}`, `POUR-${20 + i}`, now.toISOString());
+    }, 'guarded_run_exclusive', 'guarded_run_exclusive', revokeFirst],
+  ];
+  for (const [name, options, during, reason, logged, order] of cases) {
+    const h: Harness = makeHarness({ ...MINT_PATH, ...options, revokeError: new KegError('keg unreachable', 0), duringMint: () => during(h) });
+    const runsBefore = (): unknown => h.db.prepare("SELECT COUNT(*) AS n FROM runs WHERE ticket = ?").get(TICKET_ID)?.['n'];
+    const directive = createDirective(h.db, new Redactor(), 'direct', 'ship it');
+    const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: directive.id, ...QUEUE_DISPATCH, approvedFingerprint });
+    assert.deepEqual(guard, { ok: false, reason }, name);
+    assert.deepEqual([h.mints.length, h.revokes.length, h.spawns.length, runsBefore()], [1, 1, 0, 0], name);
+    const trail = h.events().filter((e) => e.kind === 'refused' || e.payload['stage'] === 'keg_revoke');
+    assert.deepEqual(trail.map((e) => e.kind), order, name);
+    assert.equal(trail.find((e) => e.kind === 'refused')?.payload['reason'], logged, name);
+  }
+});
+
+test('BULLPEN-278: a prototype with its automatic runs used up is refused before any mint', async () => {
+  const h = makeHarness({ ...MINT_PATH, overpourPrototype: 'films', coordUser: COORD_USER, prototypeCoordUser: PROTOTYPE_USER });
+  for (let i = 0; i < 6; i += 1) h.db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at) VALUES (?, 'overpour', ?, 0, 'done', ?)").run(`earlier-${i}`, `POUR-${20 + i}`, new Date().toISOString());
+  assert.deepEqual(await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH }), { ok: false, reason: 'prototype_limit' });
+  assert.deepEqual([h.mints.length, h.wbCalls.length], [0, 0]);
+});
