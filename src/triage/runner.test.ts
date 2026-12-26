@@ -649,8 +649,8 @@ test('BULLPEN-578: a Tess question sent back takes her recommendation, never pas
   assert.equal(events(h.db, 'triage').find((event) => event.ticket === 'VIVI-1')?.payload['provenance'], true);
 });
 
-test('BULLPEN-578: a recommendation to wait or cancel is never applied by sending the question back', async () => {
-  for (const option of ['Wait', 'Cancel it']) {
+test('BULLPEN-578: a recommendation that does not build the ticket is never applied by sending the question back', async () => {
+  for (const option of ['Wait', 'Cancel it', 'Close as done', 'Do not build it', 'Don\u2019t build it', 'Just close it', 'Delete the old export']) {
     const submitted = { action: 'blocked', question: 'What now?', options: [option, 'Build it'], recommended: 0, recommended_reason: 'Reason.' };
     const h = harness({ projects: { pour: [task('POUR-1', 1)] }, sendBack: true, decide: () => ({ submitted, failure: undefined }) });
     await runTriage(h.deps);
