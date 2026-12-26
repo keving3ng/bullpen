@@ -163,7 +163,8 @@ test('a docs project gets the docs lifecycle: documentation only, accuracy, no g
   assert.doesNotMatch(prompt, /Run the test command/);
   assert.ok(!prompt.includes('undefined'));
   assert.match(prompt, /<ticket>/);
-  assert.match(prompt, /Never call Workbench or change the ticket/);
+  assert.match(prompt, /GET requests to \$BULLPEN_WORKBENCH_READ_URL/);
+  assert.match(prompt, /no other kind of request, and never change the ticket/);
   const gated = buildCoordinatorPrompt(TICKET, { ...DOCS_PROJECT, testCommand: ['npm', 'run', 'lint:docs'] }, DIRECTIVE);
   assert.match(gated, /Run the project's gate and make it pass: `npm run lint:docs`/);
 });
@@ -171,7 +172,7 @@ test('a docs project gets the docs lifecycle: documentation only, accuracy, no g
 test('protected projects get their own rules: Workbench code changes only, kegclaude no permission-granting text (BULLPEN-58, BULLPEN-375)', () => {
   const workbench = buildCoordinatorPrompt(TICKET, { ...PROJECT, name: 'workbench', workbenchProject: 'bench', deploy: { kind: 'none' } }, DIRECTIVE);
   assert.match(workbench, /## Protected project/);
-  assert.match(workbench, /never deploy or restart the live Workbench, never read or change its data, database, secrets or auth configuration/);
+  assert.match(workbench, /never deploy or restart the live Workbench, never change its data, never open its database, secrets or auth configuration/);
   assert.match(workbench, /An operator outside Bullpen releases Workbench after tests and an independent review/, 'BULLPEN-563');
   assert.doesNotMatch(workbench, /for Kevin's approval|Deploys stay with Kevin/, 'BULLPEN-563');
   assert.match(workbench, /5\. This project has no deploy; do not run a deploy command\./);

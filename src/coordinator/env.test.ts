@@ -8,6 +8,7 @@ const BASE = {
   claudeAuth: { kind: 'oauth', token: 'claude-token-value' } as const,
   githubToken: 'github-token-value',
   kegUrl: 'https://keg.test',
+  workbenchReadUrl: 'https://workbench.test',
   kegTokenFile: '/data/run/r1/keg-token',
   selfDeployFile: '/data/run/r1/self-deploy.json',
   agent: 'bullpen-coord-overpour-POUR-7',
@@ -35,7 +36,7 @@ test('BULLPEN-142, BULLPEN-145: the self-deploy objected and runtime-settings fl
 test('buildRunEnv contains exactly the allowlisted keys (BULLPEN-62)', () => {
   const env = buildRunEnv(BASE);
   assert.deepEqual(Object.keys(env).sort(), [
-    'BULLPEN_MEMORY_PROJECT', 'BULLPEN_MEMORY_SHARED', 'BULLPEN_RESULT_FILE', 'BULLPEN_SELF_DEPLOY_FILE', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CONFIG_DIR', 'GITHUB_TOKEN', 'GIT_AUTHOR_EMAIL', 'GIT_AUTHOR_NAME',
+    'BULLPEN_MEMORY_PROJECT', 'BULLPEN_MEMORY_SHARED', 'BULLPEN_RESULT_FILE', 'BULLPEN_SELF_DEPLOY_FILE', 'BULLPEN_WORKBENCH_READ_URL', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CONFIG_DIR', 'GITHUB_TOKEN', 'GIT_AUTHOR_EMAIL', 'GIT_AUTHOR_NAME',
     'GIT_COMMITTER_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_KEY_1', 'GIT_CONFIG_KEY_2',
     'GIT_CONFIG_KEY_3', 'GIT_CONFIG_KEY_4', 'GIT_CONFIG_VALUE_0', 'GIT_CONFIG_VALUE_1', 'GIT_CONFIG_VALUE_2', 'GIT_CONFIG_VALUE_3',
     'GIT_CONFIG_VALUE_4', 'HOME', 'KEG_AGENT', 'KEG_TOKEN_FILE', 'KEG_URL', 'PATH', 'WORKBENCH_TASK_ID',
@@ -103,7 +104,7 @@ test('env holds exactly one claude credential (BULLPEN-159)', () => {
   assert.deepEqual(Object.keys(apiKey).filter((key) => credentialKeys.includes(key)), ['ANTHROPIC_API_KEY']);
   assert.equal(apiKey['ANTHROPIC_API_KEY'], 'overflow-key-value');
   assert.deepEqual(Object.keys(apiKey).sort(), [
-    'ANTHROPIC_API_KEY', 'BULLPEN_MEMORY_PROJECT', 'BULLPEN_MEMORY_SHARED', 'BULLPEN_RESULT_FILE', 'BULLPEN_SELF_DEPLOY_FILE', 'CLAUDE_CONFIG_DIR', 'GITHUB_TOKEN', 'GIT_AUTHOR_EMAIL', 'GIT_AUTHOR_NAME',
+    'ANTHROPIC_API_KEY', 'BULLPEN_MEMORY_PROJECT', 'BULLPEN_MEMORY_SHARED', 'BULLPEN_RESULT_FILE', 'BULLPEN_SELF_DEPLOY_FILE', 'BULLPEN_WORKBENCH_READ_URL', 'CLAUDE_CONFIG_DIR', 'GITHUB_TOKEN', 'GIT_AUTHOR_EMAIL', 'GIT_AUTHOR_NAME',
     'GIT_COMMITTER_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_KEY_1', 'GIT_CONFIG_KEY_2',
     'GIT_CONFIG_KEY_3', 'GIT_CONFIG_KEY_4', 'GIT_CONFIG_VALUE_0', 'GIT_CONFIG_VALUE_1', 'GIT_CONFIG_VALUE_2', 'GIT_CONFIG_VALUE_3',
     'GIT_CONFIG_VALUE_4', 'HOME', 'KEG_AGENT', 'KEG_TOKEN_FILE', 'KEG_URL', 'PATH', 'WORKBENCH_TASK_ID',

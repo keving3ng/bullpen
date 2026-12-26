@@ -66,7 +66,7 @@ export interface GuardedRun extends WorkspaceRun {
 }
 
 export interface RunWorkspaceDeps {
-  config: Pick<AppConfig, 'dataDir' | 'gitIdentity' | 'kegCliRepo' | 'kegUrl' | 'depCache' | 'coordUser' | 'depsUser'>;
+  config: Pick<AppConfig, 'dataDir' | 'gitIdentity' | 'kegCliRepo' | 'kegUrl' | 'workbenchUrl' | 'depCache' | 'coordUser' | 'depsUser'>;
   fs: FsOps;
   repoLocks: KeyedLock;
   trustedGit: GitRunner;
@@ -207,6 +207,7 @@ export function createRunWorkspace(deps: RunWorkspaceDeps): RunWorkspace {
       claudeAuth: run.claudeAuth,
       ...gitAccess,
       kegUrl: config.kegUrl,
+      workbenchReadUrl: config.workbenchUrl,
       kegTokenFile: paths.kegTokenFile,
       selfDeployFile: paths.selfDeployFile,
       reviewerAuthFile: run.reviewerAuth === undefined ? undefined : paths.reviewerAuthFile,

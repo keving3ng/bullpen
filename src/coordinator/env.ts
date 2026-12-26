@@ -16,6 +16,7 @@ export interface RunEnvInput {
   gitCredentialHelper?: string;
   kegUrl: string;
   kegTokenFile: string;
+  workbenchReadUrl: string;
   selfDeployFile: string;
   reviewerAuthFile?: string;
   agent: string;
@@ -114,6 +115,7 @@ export function buildRunEnv(input: RunEnvInput): Record<string, string> {
     KEG_URL: input.kegUrl,
     KEG_TOKEN_FILE: input.kegTokenFile,
     KEG_AGENT: input.agent,
+    BULLPEN_WORKBENCH_READ_URL: input.workbenchReadUrl,
     BULLPEN_SELF_DEPLOY_FILE: input.selfDeployFile,
     WORKBENCH_TASK_ID: input.ticketId,
     BULLPEN_RESULT_FILE: input.resultFile,
