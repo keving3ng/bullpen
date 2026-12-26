@@ -522,10 +522,44 @@ function slotMeasures(deps: HeartbeatDeps, ready: ReadyCandidate[]): { runCeilin
   }
 }
 
+function beatWideRefusal(deps: HeartbeatDeps): string | undefined {
+  if (areStartsPaused(deps.db)) return 'starts_paused';
+  if (deps.dispatcher === undefined) return 'auto_start_off';
+  return undefined;
+}
+
+function notStartedReason(deps: HeartbeatDeps, candidate: ReadyCandidate, only: string[] | undefined, p0Beat: P0Beat): string | undefined {
+  const project = selectedProjects(deps, only).find((each) => each.name === candidate.project);
+  if (project === undefined) return 'project_not_checked';
+  const reason = beatWideRefusal(deps) ?? p0WaitReason(deps, p0Beat.state, project, candidate, p0Beat.refusals);
+  return reason.split(':')[0];
+}
+
+function notStartedCounts(deps: HeartbeatDeps, only: string[] | undefined, p0Beat: P0Beat): Record<string, number> {
+  const running = new Set(deps.supervisor.activeRuns().map((run) => run.ticket));
+  const counts: Record<string, number> = {};
+  for (const candidate of p0Beat.state.snapshot.ready) {
+    if (candidate.verdict !== 'admissible' || running.has(candidate.ticket) || p0Beat.startedTickets.has(candidate.ticket)) continue;
+    const reason = notStartedReason(deps, candidate, only, p0Beat) ?? 'unknown';
+    counts[reason] = (counts[reason] ?? 0) + 1;
+  }
+  return counts;
+}
+
+function notStartedMeasure(deps: HeartbeatDeps, only: string[] | undefined, p0Beat: P0Beat): { notStarted?: Record<string, number> } {
+  try {
+    return { notStarted: notStartedCounts(deps, only, p0Beat) };
+  } catch (error) {
+    logError(deps, 'not_started_reasons', error);
+    return {};
+  }
+}
+
 function logHeartbeat(
-  deps: HeartbeatDeps, state: StoredHeartbeat, changes: HeartbeatChange[], wokeLeon: boolean, options: HeartbeatOptions, started: AutoStart[], checked: ReadyCandidate[],
+  deps: HeartbeatDeps, state: StoredHeartbeat, changes: HeartbeatChange[], wokeLeon: boolean, options: HeartbeatOptions, started: AutoStart[], p0Beat: P0Beat,
 ): void {
   const { snapshot } = state;
+  const checked = p0Beat.state.snapshot.ready;
   appendEvent(deps.db, deps.redactor, {
     actor: HEARTBEAT_ACTOR,
     kind: 'heartbeat',
@@ -547,6 +581,7 @@ function logHeartbeat(
       started: started.map((run) => `${run.project}:${run.ticket}`),
       wokeLeon,
       ...slotMeasures(deps, checked),
+      ...notStartedMeasure(deps, options.only, p0Beat),
     },
   });
 }
@@ -797,7 +832,8 @@ async function beat(deps: HeartbeatDeps, options: HeartbeatOptions): Promise<Bea
   const refusals = new Map<string, string>();
   const collected = await collectState(deps, now, previous, skipped, options.only);
   const started = await autoStart(deps, collected, selectedProjects(deps, options.only), refusals);
-  await recordP0Waits(deps, selectedProjects(deps, options.only), { state: collected, skipped, startedTickets: new Set(started.map((run) => run.ticket)), refusals });
+  const p0Beat: P0Beat = { state: collected, skipped, startedTickets: new Set(started.map((run) => run.ticket)), refusals };
+  await recordP0Waits(deps, selectedProjects(deps, options.only), p0Beat);
   const next = withoutStartedRepos(deps, collected, started);
   await askForStarts(deps, collected, selectedProjects(deps, options.only), started);
   const toReport = [...(previous?.unreportedStarts ?? []), ...started];
@@ -815,7 +851,7 @@ async function beat(deps: HeartbeatDeps, options: HeartbeatOptions): Promise<Bea
   const wokeLeon = shouldWake ? await wakeLeon(deps, buildWakePrompt(changes, snapshot, options.reason, holds, toReport)) : false;
   const wakeFailed = shouldWake && !wokeLeon;
   saveStoredState(deps.db, stateAfterBeat({ previous, next, now, toReport, changes, deferred, shouldWake, wokeLeon }));
-  logHeartbeat(deps, next, changes, wokeLeon, options, started, collected.snapshot.ready);
+  logHeartbeat(deps, next, changes, wokeLeon, options, started, p0Beat);
   await deps.reportOkrs?.();
   const result: HeartbeatResult = started.length === 0 ? { changes, wokeLeon } : { changes, wokeLeon, started };
   return { result, wakeFailed };

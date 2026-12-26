@@ -606,6 +606,26 @@ test('BULLPEN-498: the heartbeat counts as waiting only tickets held back by Bul
   assert.deepEqual(heartbeatEvents(h.db)[0]?.['waiting'], { not_started: 1 });
 });
 
+test('BULLPEN-561: each heartbeat counts by reason code the admissible tickets it did not start, and not the started ones', async () => {
+  const h = harness({ world: emptyWorld(DAYTIME_NOW) });
+  const spy = withDispatcher(h);
+  endRun(h.db, 'run-old', 'blocked', 'blocked', new Date(DAYTIME_NOW.getTime() - 60_000));
+  h.world.ready = { pour: [ticket('P-9', 'pour', 0)], vivi: [ticket('V-1', 'vivi')] };
+  await runHeartbeat(h.deps);
+  assert.deepEqual(spy.calls.map((call) => call.ticket), ['V-1']);
+  assert.deepEqual(heartbeatEvents(h.db)[0]?.['notStarted'], { ended_undone_recently: 1 });
+  spy.refuse = { ok: false, reason: 'concurrency' };
+  h.world.active = [];
+  h.world.ready = { pour: [ticket('P-1', 'pour'), ticket('P-2', 'pour')] };
+  await runHeartbeat(h.deps);
+  assert.deepEqual(heartbeatEvents(h.db)[1]?.['notStarted'], { concurrency: 1, behind_another_ticket_in_this_repo: 1 });
+  delete h.deps.dispatcher;
+  await runHeartbeat(h.deps);
+  assert.deepEqual(heartbeatEvents(h.db)[2]?.['notStarted'], { auto_start_off: 2 });
+  await runHeartbeat(h.deps, { only: ['vivisualizer'] });
+  assert.deepEqual(heartbeatEvents(h.db)[3]?.['notStarted'], { project_not_checked: 2 });
+});
+
 test('BULLPEN-290: the top runnable tickets across idle repos start in priority order with stable ties', async () => {
   for (const now of [DAYTIME_NOW, OVERNIGHT_NOW]) {
     const h = harness({ world: emptyWorld(now) });
