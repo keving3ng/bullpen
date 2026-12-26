@@ -6,6 +6,7 @@ import { Redactor } from '../store/redact.js';
 import { asksRows, createAsksReporter } from './asks-of-kevin.js';
 import type { AsksRow } from './asks-of-kevin.js';
 
+const PREFIXES = ['APP'];
 const NOW = new Date('2026-03-10T12:00:00Z');
 type Db = ReturnType<typeof openDatabase>;
 
@@ -26,21 +27,27 @@ test('BULLPEN-584: each ask that reached Kevin counts once, under who asked, wit
   const db = openDatabase(':memory:');
   notice(db, '2026-03-01T09:00:00.000Z', 'brief', null, 'Morning');
   const price = ask(db, 'leon', 'APP-1', { question: 'Which price should the page show?' });
-  const again = ask(db, 'leon', 'APP-1', { question: 'Which price do you want on the page?' });
+  const again = ask(db, 'leon', 'APP-1', { question: 'Which price should the page show?' });
   const waiting = ask(db, 'leon', 'APP-2', { question: 'Which colour?' });
-  const series = ask(db, 'leon', undefined, { question: 'a / b', series: [{ question: 'May I close APP-3?' }, { question: 'Can you paste the log for APP-4?' }] });
+  ask(db, 'leon', undefined, { question: 'a / b', series: [{ question: 'May I close APP-3?' }, { question: 'Can you paste the log for APP-4?' }] });
+  ask(db, 'leon', undefined, { question: 'Start them?', overrideTickets: ['APP-9'] });
+  const other = ask(db, 'leon', 'APP-1', { question: 'Which name should the shop have?' });
+  db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES ('2026-03-01', 'leon', 'ask', '{broken')").run();
   const release = ask(db, 'release', undefined, { question: 'Release APP-5 now?' });
+  db.prepare("UPDATE events SET ts = '2026-03-03T09:00:00.000Z'").run();
   notice(db, '2026-03-04T09:00:00.000Z', 'question', price, 'shown');
   notice(db, '2026-03-05T09:00:00.000Z', 'question', again, 'shown');
   notice(db, '2026-03-05T09:01:00.000Z', 'question', waiting, 'queued only', 0);
-  notice(db, '2026-03-05T09:02:00.000Z', 'question', series, 'shown');
+  notice(db, '2026-03-05T09:02:00.000Z', 'question', null, 'Question 1 of 2\nMay I close APP-3?');
+  notice(db, '2026-03-05T09:02:30.000Z', 'question', null, 'The budget is used up. Nothing to do unless you want more');
+  notice(db, '2026-03-05T09:02:40.000Z', 'question', other, 'shown');
   notice(db, '2026-03-05T09:03:00.000Z', 'question', release, 'shown');
-  notice(db, '2026-03-05T09:04:00.000Z', 'approval_request', 'start-list:bullpen', 'To start one, type its line:\nstart APP-6 (One)\nstart APP-7 (Two)');
+  notice(db, '2026-03-05T09:04:00.000Z', 'approval_request', 'start-list:bullpen', 'To start one, type its line:\nstart APP-6 (Follow up APP-2: keep UTF-8 names)\nstart APP-7 (Two)');
   notice(db, '2026-03-06T09:04:00.000Z', 'approval_request', 'start-list:bullpen', 'To start one, type its line:\nstart APP-6 (One)\nstart APP-8 (New)');
   notice(db, '2026-03-05T09:05:00.000Z', 'approval_request', 'selfdeploy:9', 'Approve in Keg Stamper');
-  const rows = asksRows(db, NOW);
+  const rows = asksRows(db, NOW, PREFIXES);
   assert.deepEqual(reported(rows, 'leon', '2026-03-04'), [1, ['decision APP-1']]);
-  assert.deepEqual(reported(rows, 'leon', '2026-03-05'), [2, ['closing APP-3', 'manual_step APP-4']], 'a repeat and a question he never saw do not count');
+  assert.deepEqual(reported(rows, 'leon', '2026-03-05'), [3, ['closing APP-3', 'manual_step APP-4', 'decision APP-1']], 'a repeat and a question he never saw do not count');
   assert.deepEqual(reported(rows, 'bullpen', '2026-03-05'), [3, ['approval APP-5', 'approval APP-6', 'approval APP-7']], 'a release approval belongs to Keg Stamper');
   assert.deepEqual(reported(rows, 'bullpen', '2026-03-06'), [1, ['approval APP-8']]);
   assert.deepEqual(reported(rows, 'leon', '2026-03-01'), [null, []], 'a day before full records is unknown, not zero');
@@ -58,14 +65,26 @@ test('BULLPEN-584: Keg Stamper counts release approvals and the starts Kevin tap
     start.run(id, ticket, 'f', '2026-03-04T10:00:00.000Z');
     appendEvent(db, new Redactor(), { actor: 'ticket-starts', kind: 'ticket_start', ticket, payload: { request: id, state: 'approved', decidedBy } });
   }
-  assert.deepEqual(reported(asksRows(db, NOW), 'keg_stamper', '2026-03-04'), [2, ['approval', 'approval APP-1']]);
+  assert.deepEqual(reported(asksRows(db, NOW, PREFIXES), 'keg_stamper', '2026-03-04'), [2, ['approval', 'approval APP-1']]);
+});
+
+test('BULLPEN-584: an ask repeated every day stays one ask, whichever day the report is made', () => {
+  const db = openDatabase(':memory:');
+  const daily = ask(db, 'leon', 'APP-1', { question: 'Which price should the page show?' });
+  const at = (day: number): string => new Date(Date.UTC(2026, 0, day, 9)).toISOString();
+  notice(db, at(1), 'brief', null, 'Morning');
+  for (let day = 5; day <= 30; day += 1) notice(db, at(day), 'question', daily, 'shown');
+  for (const madeOn of [20, 40, 43]) {
+    const counted = asksRows(db, new Date(at(madeOn)), PREFIXES).filter((row) => row.metric === 'asks_raw_leon' && (row.value ?? 0) > 0);
+    assert.deepEqual(counted.map((row) => row.day), madeOn === 20 ? ['2026-01-05'] : [], String(madeOn));
+  }
 });
 
 test('BULLPEN-584: the report goes out once a day and is tried again after a failed post', async () => {
   const db = openDatabase(':memory:');
   let fails = true;
   let posts = 0;
-  const report = createAsksReporter({ db, redactor: new Redactor(), now: () => NOW, post: async () => {
+  const report = createAsksReporter({ db, redactor: new Redactor(), projects: [], now: () => NOW, post: async () => {
     if (fails) throw new Error('Workbench is away');
     posts += 1;
   } });

@@ -627,9 +627,13 @@ const LISTED_TICKET = /^(?:To start it, type: )?start (\S+)/gm;
 export const UNANSWERED_STATES = ['waiting', 'shown'] as const;
 export const OPEN_STATES = [...UNANSWERED_STATES, 'skipped'] as const;
 
+export function listedTickets(text: string): string[] {
+  return [...text.matchAll(LISTED_TICKET)].map((match) => String(match[1]));
+}
+
 export function openListedTickets(db: DatabaseSync, ref: string, states: readonly string[]): string[] {
   const row = db.prepare(`SELECT text FROM decision_queue WHERE ref = ? AND state IN (${states.map(() => '?').join(', ')}) ORDER BY id DESC LIMIT 1`).get(ref, ...states);
-  return [...String(row?.['text'] ?? '').matchAll(LISTED_TICKET)].map((match) => String(match[1]));
+  return listedTickets(String(row?.['text'] ?? ''));
 }
 
 export function openNoticeRefs(db: DatabaseSync): string[] {
