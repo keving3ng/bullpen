@@ -16,7 +16,14 @@ export interface RateLimitSignal {
   resetsAt?: number;
   rateLimitType?: string;
   utilization?: number;
+  windows: WindowSignal[];
   raw: unknown;
+}
+
+export interface WindowSignal {
+  type: string;
+  resetsAt?: number;
+  rejected: boolean;
 }
 
 export interface StartedCommand {
@@ -69,6 +76,7 @@ const RATE_LIMIT_ERROR = 'rate_limit';
 const BILLING_ERROR = 'billing_error';
 const CREDIT_TOO_LOW = /credit balance is too low/i;
 const HTTP_TOO_MANY_REQUESTS = 429;
+const FIVE_HOUR_TYPE = 'five_hour';
 
 type JsonObject = Record<string, unknown>;
 
@@ -215,6 +223,15 @@ function findUtilization(info: JsonObject, rateLimitType: string | undefined): n
   return isObject(window) ? asNumber(window['utilization']) : undefined;
 }
 
+function unifiedSignals(payload: JsonObject): WindowSignal[] {
+  const windows = payload['unifiedWindows'];
+  if (!isObject(windows)) return [];
+  return Object.entries(windows).filter((entry): entry is [string, JsonObject] => isObject(entry[1])).map(([type, window]) => {
+    const resetsAt = asNumber(window['resetsAt']);
+    return { type, rejected: window['status'] === 'rejected', ...(resetsAt === undefined ? {} : { resetsAt }) };
+  });
+}
+
 function parseRateLimit(line: JsonObject, parsed: ParsedLine): void {
   const info = line['rate_limit_info'];
   if (!isObject(info)) return;
@@ -224,7 +241,7 @@ function parseRateLimit(line: JsonObject, parsed: ParsedLine): void {
 
   const status = asString(info['status']);
   if (status === undefined || !RATE_LIMIT_STATUSES.includes(status)) return;
-  const signal: RateLimitSignal = { status: status as RateLimitStatus, raw: payload };
+  const signal: RateLimitSignal = { status: status as RateLimitStatus, windows: unifiedSignals(payload), raw: payload };
   const resetsAt = asNumber(info['resetsAt']);
   const rateLimitType = asString(info['rateLimitType']);
   if (resetsAt !== undefined) signal.resetsAt = resetsAt;
@@ -304,13 +321,13 @@ export function parseStreamLine(line: string, commands?: RunCommands): ParsedLin
 export class OutcomeTracker {
   private limitHit = false;
   private billingError = false;
-  private lastResetsAt: number | undefined;
+  private readonly resets = new Map<string, number>();
+  private readonly rejected = new Set<string>();
   private resultError: string | undefined;
   private readonly openSubagents = new Set<string>();
 
   observe(p: ParsedLine, _rawLine: string): ParsedEvent[] {
-    if (p.rateLimit?.resetsAt !== undefined) this.lastResetsAt = p.rateLimit.resetsAt;
-    if (p.rateLimit?.status === 'rejected') this.limitHit = true;
+    if (p.rateLimit !== undefined) this.observeRateLimit(p.rateLimit);
     if (p.rateLimitError === true) this.limitHit = true;
     if (p.billingError === true) this.billingError = true;
     if (p.result?.isError === true) this.resultError = p.result.message;
@@ -322,9 +339,27 @@ export class OutcomeTracker {
     return stops;
   }
 
+  private observeRateLimit(signal: RateLimitSignal): void {
+    for (const window of signal.windows) this.observeWindow(window);
+    const resetsAt = signal.resetsAt === undefined ? {} : { resetsAt: signal.resetsAt };
+    this.observeWindow({ type: signal.rateLimitType ?? '', rejected: signal.status === 'rejected', ...resetsAt });
+    if (signal.status === 'rejected') this.limitHit = true;
+  }
+
+  private observeWindow(window: WindowSignal): void {
+    if (window.resetsAt !== undefined) this.resets.set(window.type, window.resetsAt);
+    if (window.rejected) this.rejected.add(window.type);
+  }
+
+  private limitResetsAt(): number | undefined {
+    if (this.rejected.size === 0) return this.resets.get(FIVE_HOUR_TYPE);
+    const known = [...this.rejected].flatMap((type) => this.resets.get(type) ?? []);
+    return known.length === 0 ? undefined : Math.max(...known);
+  }
+
   outcome(exitCode: number, offSubscription = false): RunOutcome {
     if (offSubscription && this.billingError) return { kind: 'billing_exhausted', message: this.resultError ?? 'billing error' };
-    if (this.limitHit) return { kind: 'limit_hit', resetsAt: this.lastResetsAt };
+    if (this.limitHit) return { kind: 'limit_hit', resetsAt: this.limitResetsAt() };
     if (this.resultError !== undefined) return { kind: 'error', message: this.resultError };
     if (exitCode !== 0) return { kind: 'error', message: `claude exited with code ${exitCode}` };
     return { kind: 'ok' };

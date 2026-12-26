@@ -1277,7 +1277,9 @@ otherwise the reason is `daytime_reserve`.
 
 **Pause behaviour.** A `rejected` reading on any window, or a coordinator ending on
 `limit_hit`, pauses all dispatch (P0 included, reason `usage_paused`). The pause lasts until
-that window's `resetsAt` + 120 s, or 30 min from now when no reset time is known. The pause is
+that window's `resetsAt` + 120 s, or 30 min from now when no reset time is known. A `limit_hit` with no
+rejected window waits for the five-hour reset (from the run's stream, else the recorded reading), never
+the weekly one. The pause is
 stored in `pacer_state`, so a restarted Bullpen keeps refusing until it ends. A later pause can
 only extend it. Bullpen logs `usage_pause` when the pause is set or extended. At the first
 dispatch attempt after the pause ends, it clears the pause and logs `usage_resume`.

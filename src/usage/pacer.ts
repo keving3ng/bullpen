@@ -399,7 +399,13 @@ export class Pacer {
   }
 
   onLimitHit(resetsAt: number | undefined): void {
-    this.extendPause(pauseEnd(resetsAt, this.deps.now()), LIMIT_HIT_REASON);
+    const now = this.deps.now();
+    this.extendPause(pauseEnd(resetsAt ?? this.nextFiveHourReset(now), now), LIMIT_HIT_REASON);
+  }
+
+  private nextFiveHourReset(now: Date): number | undefined {
+    const resetsAt = latestReadings(this.deps.db, now).find((reading) => reading.window === 'five_hour')?.resetsAt;
+    return resetsAt !== undefined && resetsAt > nowSeconds(now) ? resetsAt : undefined;
   }
 
   status(): UsageStatus {

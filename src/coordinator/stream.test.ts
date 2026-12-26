@@ -143,3 +143,26 @@ test('BULLPEN-219: a result line carries its session and the process token total
   });
   assert.deepEqual(parseStreamLine(line({})).result?.tokens, { models: [], inputTokens: 5, outputTokens: 900, cacheReadTokens: 70000, cacheWriteTokens: 3000, byModel: {} }, 'no modelUsage: the top-level usage');
 });
+
+test('BULLPEN-351: a bare 429 after a weekly warning waits for the five-hour reset; an explicit rejection waits for its own window', () => {
+  const weekly = { rateLimitType: 'seven_day', resetsAt: 1796900000 };
+  const event = (info: object): object => ({ type: 'rate_limit_event', rate_limit_info: info });
+  const bare = { type: 'assistant', message: { content: [] }, error: 'rate_limit' };
+  const fiveHour = event({ status: 'allowed', rateLimitType: 'five_hour', resetsAt: 1796300000 });
+  const warning = event({ status: 'allowed_warning', ...weekly });
+  const cases: [string, object[], number | undefined][] = [
+    ['warning after the five-hour reading', [fiveHour, warning, bare], 1796300000],
+    ['five-hour reset only inside the warning', [event({ status: 'allowed_warning', ...weekly, unifiedWindows: { five_hour: { resetsAt: 1796300000 } } }), bare], 1796300000],
+    ['five-hour reset unknown', [warning, bare], undefined],
+    ['weekly rejection', [fiveHour, event({ status: 'rejected', ...weekly }), bare], 1796900000],
+    ['weekly rejection inside a five-hour event', [event({ status: 'allowed', rateLimitType: 'five_hour', resetsAt: 1796300000, unifiedWindows: { seven_day: { status: 'rejected', resetsAt: 1796900000 } } }), bare], 1796900000],
+  ];
+  for (const [name, messages, resetsAt] of cases) {
+    const tracker = new OutcomeTracker();
+    for (const message of messages) {
+      const line = JSON.stringify(message);
+      tracker.observe(parseStreamLine(line), line);
+    }
+    assert.deepEqual(tracker.outcome(1), { kind: 'limit_hit', resetsAt }, name);
+  }
+});
