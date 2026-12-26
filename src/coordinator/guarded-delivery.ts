@@ -30,6 +30,7 @@ export interface GuardedRun {
   heldBranch: string;
   coordGit: GitRunner;
   record: (kind: EventKind, payload: Record<string, unknown>) => void;
+  claimLost: () => Promise<boolean>;
 }
 
 export interface GuardedDeliveryHost {
@@ -74,6 +75,7 @@ export async function pushGuarded(host: GuardedDeliveryHost, run: GuardedRun, de
     return { kind: 'blocked', reason: `denied paths: Bullpen could not set up its check (GitHub token or check dir), so it pushed nothing (${errorMessage(error)})` };
   }
   const branch = prBranchFor(run.ticketId);
+  if (await run.claimLost()) return { kind: 'lost_claim' };
   const outcome = await host.push({
     coordGit: run.coordGit,
     trustedGit: host.trustedGit,
@@ -85,7 +87,9 @@ export async function pushGuarded(host: GuardedDeliveryHost, run: GuardedRun, de
     targetRef: pr ? `refs/heads/${branch}` : MAIN_HEAD_REF,
     deniedPatterns: deniedPathsOf(run.project),
     heldBundlePath: heldBundlePath(host, run),
+    claimLost: run.claimLost,
   });
+  if (outcome.kind === 'lost_claim') return { kind: 'lost_claim' };
   if (outcome.kind === 'denied') {
     const held = await holdCommit(host, run, outcome.commit);
     const named = outcome.matches.slice(0, MAX_NAMED_PATHS).join(', ');
@@ -107,6 +111,7 @@ export async function pushGuarded(host: GuardedDeliveryHost, run: GuardedRun, de
   if (!pr || slug === undefined || host.opener === undefined) {
     return { kind: 'done', result: { ...decision.result, evidence: { ...evidence, health: 'pushed to main by Bullpen after the denied-paths check' } } };
   }
+  if (await run.claimLost()) return { kind: 'lost_claim' };
   try {
     const title = `${run.ticketId}: ${run.ticket?.title ?? 'Bullpen change'}`;
     const body = host.redactor.redact(`${decision.result.summary}\n\nPushed by Bullpen after its denied-paths check (${outcome.paths.length} changed path(s), none denied).`);

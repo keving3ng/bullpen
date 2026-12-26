@@ -77,14 +77,25 @@ export class ClaimLease {
 
   renew(): void {
     if (this.renewal !== undefined || this.options.isEnding()) return;
-    this.renewal = this.sendHeartbeat().then(() => undefined).finally(() => {
-      this.renewal = undefined;
-    });
+    this.startRenewal();
+  }
+
+  async confirmLost(): Promise<boolean> {
+    await this.renewal;
+    if (this.lost) return true;
+    this.startRenewal();
+    return this.settledLost();
   }
 
   async settledLost(): Promise<boolean> {
     await this.renewal;
     return this.lost;
+  }
+
+  private startRenewal(): void {
+    this.renewal = this.sendHeartbeat().then(() => undefined).finally(() => {
+      this.renewal = undefined;
+    });
   }
 
   private async sendHeartbeat(): Promise<boolean> {

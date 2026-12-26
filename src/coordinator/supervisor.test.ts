@@ -4320,8 +4320,8 @@ const COMMITTED_RESULT = {
   evidence: { commit: CHECKED, release_id: CHECKED, health: 'committed, Bullpen pushes' },
 };
 
-function deniedHarness(options: Partial<FakeOptions> = {}): Harness {
-  return makeHarness({
+function deniedOptions(options: Partial<FakeOptions> = {}): FakeOptions {
+  return {
     fixture: 'stream-ok.jsonl',
     result: COMMITTED_RESULT,
     overpourDeploy: { kind: 'push' },
@@ -4329,7 +4329,11 @@ function deniedHarness(options: Partial<FakeOptions> = {}): Harness {
     coordUser: COORD_USER,
     guardedCoordUser: GUARDED_USER,
     ...options,
-  });
+  };
+}
+
+function deniedHarness(options: Partial<FakeOptions> = {}): Harness {
+  return makeHarness(deniedOptions(options));
 }
 
 const lastBlocker = (h: Harness): Record<string, unknown> => (patches(h).at(-1)?.['blocker'] ?? {}) as Record<string, unknown>;
@@ -4444,6 +4448,37 @@ test('projects without denied_paths are unchanged: the coordinator pushes with i
   assert.ok(!h.gitCalls.some((c) => c.args.includes('bullpen-held/POUR-7')));
   assert.deepEqual(patches(h).map((p) => p['status']), ['done']);
   assert.ok(String(patches(h).at(-1)?.['result']).includes('abc123'));
+});
+
+const LATE_LOSS_PICTURES = { result: { ...DONE_RESULT, pictures: [{ path: 'a.png', caption: 'After' }] }, worktreeFiles: { 'a.png': new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) } };
+
+test('BULLPEN-555: a lease lost after the coordinator ends stops the next push or upload and writes nothing to the ticket', async () => {
+  const cases: Array<[string, FakeOptions]> = [
+    ['guarded push', deniedOptions()],
+    ['proposal filing', { fixture: 'stream-ok.jsonl', result: { ...DONE_RESULT, proposal: PROPOSAL } }],
+    ['result pictures', { fixture: 'stream-ok.jsonl', ...LATE_LOSS_PICTURES }],
+  ];
+  for (const [name, options] of cases) {
+    options.delayMs = 100;
+    const h = makeHarness(options);
+    const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
+    await waitFor(() => h.spawns.length === 1);
+    options.heartbeatError = 409;
+    await h.sup.whenIdle(guard.runId ?? '');
+    assert.equal(h.runRow(guard.runId ?? '')?.['status'], 'lost_claim', name);
+    assert.deepEqual([h.guardedInputs.length, h.proposalCalls.length, h.artifactUploads.length], [0, 0, 0], name);
+    assert.deepEqual(writes(h.wbCalls), [], name);
+  }
+});
+
+test('BULLPEN-555: a lease lost during the guarded push opens no pull request', async () => {
+  const options = deniedOptions({ overpourDelivery: 'pr', overpourDeploy: { kind: 'none' }, gitResult: mainListing([MAIN_BEFORE]) });
+  options.onGuardedPush = () => { options.heartbeatError = 409; };
+  const h = makeHarness(options);
+  const runId = await dispatchAndWait(h);
+  assert.equal(h.runRow(runId)?.['status'], 'lost_claim');
+  assert.equal(h.openCalls.length, 0);
+  assert.deepEqual(writes(h.wbCalls), []);
 });
 
 test('denied paths: no other run starts beside a denied_paths run (exclusive, defence in depth beside its own Unix user)', async () => {

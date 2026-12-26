@@ -27,12 +27,14 @@ export interface GuardedPushInput {
   targetRef: string;
   deniedPatterns: readonly string[];
   heldBundlePath?: string;
+  claimLost: () => Promise<boolean>;
 }
 
 export type GuardedPushOutcome =
   | { kind: 'pushed'; commit: string; base: string; paths: string[] }
   | { kind: 'denied'; commit: string; base: string; paths: string[]; matches: string[] }
-  | { kind: 'failed'; message: string; commit?: string };
+  | { kind: 'failed'; message: string; commit?: string }
+  | { kind: 'lost_claim' };
 
 class StepError extends Error {}
 
@@ -144,6 +146,7 @@ export async function guardedPush(input: GuardedPushInput): Promise<GuardedPushO
       return { kind: 'denied', commit, base, paths, matches };
     }
     const force = input.targetRef !== MAIN_REF ? '+' : '';
+    if (await input.claimLost()) return { kind: 'lost_claim' };
     await git(['push', '--quiet', '--no-verify', input.repoUrl, `${force}${commit}:${input.targetRef}`], `git push to ${input.targetRef}`, input.authEnv);
     return { kind: 'pushed', commit, base, paths };
   } catch (error) {
