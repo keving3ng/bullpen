@@ -1757,7 +1757,9 @@ it may start runs in the background.
   admissible for Leon; a throw is logged as an `error` (`stage: auto_start`).
   Leon is woken with a "Started by Bullpen" section (project, priority, run id, ticket) and an
   `auto_started` change; he reviews each and keeps it or stops it with `stop_coordinator`. A start alone does not wake
-  him (BULLPEN-536): the starts are kept in `heartbeat_state` until the next wake for something else. Kevin
+  him (BULLPEN-536): the starts are kept in `heartbeat_state` until the next wake for something else. A run that
+  ends blocked with cause `dependency` (it waits on a release or another ticket) is not listed as ended badly
+  (BULLPEN-551). Kevin
   can `/hold` the ticket or `/revoke 0` (which stops all auto-starts at once). The `heartbeat` event's `payload.started` lists `project:ticket` for each start.
   If that wake fails, the starts are kept in `heartbeat_state` (`unreportedStarts`) and offered again
   on the next beat until Leon has seen them.
