@@ -9,7 +9,7 @@ function removedMarker(tag: string): string {
 
 export function neutraliseTag(text: string, tag: string): string {
   if (!TAG_NAME_PATTERN.test(tag)) throw new Error(`invalid tag name: ${tag}`);
-  const pattern = new RegExp(`<\\s*\\/?\\s*${tag}\\b`, 'gi');
+  const pattern = new RegExp(`<\\s*(?:\\/\\s*)?${tag}\\b`, 'gi');
   return text.replace(pattern, removedMarker(tag));
 }
 

@@ -62,6 +62,7 @@ function collectStdout(child: ReviewerChild): Promise<string> {
 function spawnReviewer(prompt: string, dir: string, settings: ReviewerSettings): Promise<string> {
   const env = buildReviewerEnv(settings.source, dir);
   registerReviewerCredentials(env, settings.register);
+  env['CLAUDE_CODE_TMPDIR'] = dir;
   const { signal } = settings;
   const child = spawn('claude', reviewerArgs(fastModeOffArgs(process.env)), { cwd: dir, env, stdio: ['pipe', 'pipe', 'inherit'], timeout: REVIEWER_TIMEOUT_MS, ...(signal === undefined ? {} : { signal }) });
   const stdout = collectStdout(child);

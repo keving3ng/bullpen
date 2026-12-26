@@ -25,8 +25,7 @@ test('BULLPEN-165: the releases dir is traversable by coord even under Bullpen\'
       reviewerCredential: { key: 'CLAUDE_CODE_OAUTH_TOKEN', value: 'credential' },
       selfDeployEnv: {},
       announceLoosening: async () => {},
-      fetch,
-      signal: AbortSignal.abort(),
+        signal: AbortSignal.abort(),
     });
     assert.equal(outcome.step, 'clone');
     const releasesDir = join(dataDir, 'release');

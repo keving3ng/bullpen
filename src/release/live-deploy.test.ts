@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -51,7 +51,10 @@ interface Scenario {
   answer?: Record<string, unknown>;
   change?: Record<string, string>;
   reviewerHangs?: boolean;
+  reviewerFreezes?: boolean;
   testScript?: string;
+  earlier?: Record<string, string>;
+  remove?: string[];
 }
 
 interface Result {
@@ -72,23 +75,25 @@ function writeFiles(root: string, files: Record<string, string>): void {
   }
 }
 
-function fixture(root: string, change: Record<string, string>, testScript: string): { bundlePath: string; base: string; marker: string } {
+function fixture(root: string, scenario: Scenario): { bundlePath: string; base: string; marker: string } {
   const source = join(root, 'source');
   const marker = join(root, 'candidate-reviewer-ran');
   const identity = { name: 'release-fixture', version: '1.0.0' };
   mkdirSync(source);
   const git = (...args: string[]): string => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: source }).toString().trim();
   writeFiles(source, {
-    'package.json': JSON.stringify({ ...identity, scripts: { test: testScript, 'self-deploy': `touch ${marker}` } }),
+    'package.json': JSON.stringify({ ...identity, scripts: { test: scenario.testScript ?? 'node probe.cjs', 'self-deploy': `touch ${marker}` } }),
     'package-lock.json': JSON.stringify({ ...identity, lockfileVersion: 3, packages: { '': identity } }),
     'probe.cjs': COORD === undefined ? PROBE : `process.env.PROBE_ISOLATED = '1';\n${PROBE}`,
   });
+  writeFiles(source, scenario.earlier ?? {});
   git('init', '-q', '-b', 'main');
   git('add', '.');
   git('commit', '-qm', 'BULLPEN-1: base');
   const base = git('rev-parse', 'HEAD');
-  writeFiles(source, change);
-  git('add', '.');
+  writeFiles(source, scenario.change ?? { 'src/x.ts': 'export const x = 1;\n' });
+  for (const name of scenario.remove ?? []) rmSync(join(source, name));
+  git('add', '-A');
   git('commit', '-qm', 'BULLPEN-2: change');
   const bundlePath = join(root, 'seed.bundle');
   git('bundle', 'create', bundlePath, 'main');
@@ -119,7 +124,8 @@ function fakeClaude(t: TestContext, root: string, scenario: Scenario): string {
   const bin = join(root, 'bin');
   const answer = JSON.stringify({ result: JSON.stringify({ findings: [], ...scenario.answer }) });
   const reply = scenario.reviewerHangs === true ? 'exec sleep 60' : 'cat "$(dirname "$0")/answer"';
-  writeFiles(bin, { answer, claude: `#!/bin/sh\ncat >> "$(dirname "$0")/prompts"\npwd -P >> "$(dirname "$0")/dirs"\nprintf "[%s]" "$@" >> "$(dirname "$0")/args"\n${reply}\n` });
+  const freeze = scenario.reviewerFreezes === true ? 'kill -STOP $PPID\nexec sleep 60\n' : '';
+  writeFiles(bin, { answer, claude: `#!/bin/sh\ncat >> "$(dirname "$0")/prompts"\npwd -P >> "$(dirname "$0")/dirs"\nprintf "[%s]" "$@" >> "$(dirname "$0")/args"\n${freeze}${reply}\n` });
   chmodSync(join(bin, 'claude'), 0o755);
   const before = process.env['PATH'];
   process.env['PATH'] = `${bin}${delimiter}${before ?? ''}`;
@@ -130,13 +136,13 @@ function fakeClaude(t: TestContext, root: string, scenario: Scenario): string {
 async function release(t: TestContext, scenario: Scenario = {}): Promise<Result> {
   const root = mkdtempSync(join(tmpdir(), 'bullpen-live-'));
   chmodSync(root, TRAVERSE_ONLY);
-  const { bundlePath, base, marker } = fixture(root, scenario.change ?? { 'src/x.ts': 'export const x = 1;\n' }, scenario.testScript ?? 'node probe.cjs');
+  const { bundlePath, base, marker } = fixture(root, scenario);
   const promptFile = fakeClaude(t, root, scenario);
   const submissions: Result['submissions'] = [];
   const notices: LooseningNotice[] = [];
   const stop = new AbortController();
   const prompts = (): string => (existsSync(promptFile) ? readFileSync(promptFile, 'utf8') : '');
-  if (scenario.reviewerHangs === true) {
+  if (scenario.reviewerHangs === true || scenario.reviewerFreezes === true) {
     const watch = setInterval(() => { if (prompts() !== '') stop.abort(); }, 20);
     t.after(() => { clearInterval(watch); });
   }
@@ -150,11 +156,13 @@ async function release(t: TestContext, scenario: Scenario = {}): Promise<Result>
     selfDeployEnv: { WORKBENCH_TASK_ID: 'BULLPEN-2', KEG_URL: await fakeKeg(t, base, submissions), KEG_AGENT: 'bullpen-release' },
     announceLoosening: async (notice) => { notices.push(notice); },
     pollIntervalMs: 10,
-    fetch,
     signal: stop.signal,
   });
   assert.equal(existsSync(releasePaths(root, RELEASE_ID).live), true, outcome.output);
-  const logged = (name: string): string => readFileSync(join(dirname(promptFile), name), 'utf8');
+  const logged = (name: string): string => {
+    const path = join(dirname(promptFile), name);
+    return existsSync(path) ? readFileSync(path, 'utf8') : '';
+  };
   const releaseDir = realpathSync(releasePaths(root, RELEASE_ID).dir);
   return { outcome, prompts: prompts(), submissions, notices, marker, dirs: logged('dirs'), args: logged('args'), releaseDir };
 }
@@ -207,5 +215,16 @@ test('BULLPEN-583: a code file with a byte the reviewer cannot read is refused, 
   const { outcome, submissions } = await release(t, { change: { 'src/x.ts': 'export const x = 1; // \0\n' } });
   assert.notEqual(outcome.code, 0);
   assert.match(outcome.output, /cannot read a changed file[^\n]*src\/x\.ts/);
+  assert.deepEqual(submissions, []);
+});
+
+test('BULLPEN-583: removing an unreadable file and adding a font or an oddly named picture still ships', async (t) => {
+  const { outcome } = await release(t, { earlier: { 'old.zip': 'z\0z' }, remove: ['old.zip'], change: { 'a.ttf': 'f\0f', 'shot\u202f1.png': 'p\0p' } });
+  assert.equal(outcome.code, 0, outcome.output);
+});
+
+test('BULLPEN-583: a review that freezes is killed and leaves the service able to go on', { timeout: 40_000 }, async (t) => {
+  const { outcome, submissions } = await release(t, { reviewerFreezes: true });
+  assert.match(outcome.output, /review process ended without a result \(stopped\)/);
   assert.deepEqual(submissions, []);
 });

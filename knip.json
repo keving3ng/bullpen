@@ -3,6 +3,7 @@
   "entry": [
     "src/main.ts",
     "src/selfdeploy/cli.ts",
+    "src/release/live-deploy-child.ts",
     "web/app.ts",
     "src/blog/publish-check-cli.ts",
     "src/usage/probe-check.ts",

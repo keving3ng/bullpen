@@ -298,12 +298,12 @@ async function fileTicketsOf(deps: SelfDeployDeps, base: string, ticketId: strin
   return fileTickets;
 }
 
-const MEDIA_FILE = /\.(png|jpe?g|gif|webp|ico|pdf|woff2?|mp3|mp4)$/i;
+const MEDIA_FILE = /\.(png|jpe?g|gif|webp|ico|pdf|woff2?|ttf|otf|eot|mp3|mp4)$/i;
 const BINARY_NUMSTAT = '-\t-\t';
 
 async function requireReadableFiles(deps: SelfDeployDeps, base: string): Promise<void> {
-  const stats = await deps.git(['diff', `${base}..HEAD`, ...PLAIN_DIFF_FLAGS, '--numstat']);
-  const unreadable = stats.split('\n').filter((line) => line.startsWith(BINARY_NUMSTAT)).map((line) => line.slice(BINARY_NUMSTAT.length)).filter((path) => !MEDIA_FILE.test(path));
+  const stats = await deps.git(['diff', `${base}..HEAD`, ...PLAIN_DIFF_FLAGS, '--diff-filter=d', '--numstat', '-z']);
+  const unreadable = stats.split('\0').filter((line) => line.startsWith(BINARY_NUMSTAT)).map((line) => line.slice(BINARY_NUMSTAT.length)).filter((path) => !MEDIA_FILE.test(path));
   if (unreadable.length > 0) throw new Refusal(`the reviewer cannot read a changed file that is not a picture, font or recording: ${unreadable.join(', ')}`, EXIT_CHANGE_REFUSED);
 }
 
@@ -316,6 +316,7 @@ async function requireWholeReview(deps: SelfDeployDeps, base: string, review: Re
 }
 
 async function testAndReview(deps: SelfDeployDeps, diff: string, base: string, ticket: ReviewTicket, tickets: readonly string[]): Promise<ReviewVerdict> {
+  await requireReadableFiles(deps, base);
   const fileTickets = await fileTicketsOf(deps, base, ticket.id);
   const docs = await readDesignDocs(deps.git, base);
   const about = [ticket.title, ticket.acceptance, ticket.commits ?? ''].join('\n');
@@ -323,7 +324,6 @@ async function testAndReview(deps: SelfDeployDeps, diff: string, base: string, t
   const [testsPassed, review] = await Promise.all([deps.runTests(), runReviewer(diff, ticket, deps.claude, fileTickets, designFor)]);
   printFindings(deps, review);
   if (!testsPassed) throw new Refusal('tests failed', EXIT_CHANGE_REFUSED);
-  await requireReadableFiles(deps, base);
   await requireWholeReview(deps, base, review);
   if (review.verdict === 'block') {
     const blamed = blockedTickets(review, tickets);

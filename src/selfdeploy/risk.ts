@@ -89,12 +89,18 @@ function readHeader(reading: DiffReading, line: string): void {
   if (line.startsWith(HUNK_START)) reading.inHeader = false;
 }
 
+function addedIn(reading: DiffReading, path: string): string[] {
+  const lines = reading.added.get(path) ?? [];
+  reading.added.set(path, lines);
+  return lines;
+}
+
 function readDiff(diff: string): DiffReading {
   const reading: DiffReading = { paths: new Set(), added: new Map(), current: undefined, inHeader: false };
   for (const line of diff.split('\n')) {
     if (line.startsWith(DIFF_START)) startFile(reading, line);
     else if (reading.inHeader) readHeader(reading, line);
-    else if (reading.current !== undefined && line.startsWith('+')) reading.added.set(reading.current, [...(reading.added.get(reading.current) ?? []), line.slice(1)]);
+    else if (reading.current !== undefined && line.startsWith('+')) addedIn(reading, reading.current).push(line.slice(1));
   }
   return reading;
 }

@@ -14,6 +14,7 @@ const MIN_WORD_CHARS = 4;
 const PATH_WEIGHT = 4;
 const TICKET_WEIGHT = 3;
 const NAME_WEIGHT = 2;
+const MAX_TERM_LINE_CHARS = 2000;
 const DOC_FILE = /^(?:docs\/.+\.md|(?:.+\/)?AGENTS\.md)$/;
 const HEADING = /^(#{1,6})\s+(.+?)\s*$/;
 const CODE_FENCE = /^\s*(?:```|~~~)/;
@@ -53,7 +54,7 @@ export function docSections(path: string, markdown: string): DocSection[] {
   };
   for (const line of markdown.split('\n')) {
     if (CODE_FENCE.test(line)) inCode = !inCode;
-    const heading = inCode ? null : HEADING.exec(line);
+    const heading = inCode ? null : HEADING.exec(line.slice(0, MAX_TERM_LINE_CHARS));
     if (heading === null) {
       lines.push(line);
       continue;
@@ -74,8 +75,6 @@ export async function readDesignDocs(git: GitRunner, commit: string): Promise<Do
   }
   return sections;
 }
-
-const MAX_TERM_LINE_CHARS = 2000;
 
 function addTerms(source: string, weights: Map<string, number>): void {
   const text = source.split('\n').map((line) => line.slice(0, MAX_TERM_LINE_CHARS)).join('\n');

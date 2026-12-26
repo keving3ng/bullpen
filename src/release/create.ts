@@ -108,7 +108,6 @@ export function createReleaseJob(options: ReleaseJobOptions): ReleaseJob | undef
         ...input,
         dataDir: config.dataDir,
         user: config.coordUser,
-        fetch: options.fetch,
         signal,
       }),
     readRecord: readSelfDeployRecord,

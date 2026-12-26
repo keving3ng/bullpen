@@ -1,27 +1,22 @@
-import { writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
-import { sleepUnlessAborted } from '../async.js';
-import { abortableFetch } from '../clients/abortable-fetch.js';
-import { createReviewer, gitRunner } from '../selfdeploy/process.js';
-import { ATTEMPT_FILE_NAME, runSelfDeploy } from '../selfdeploy/run.js';
-import type { SelfDeployDeps } from '../selfdeploy/run.js';
-import { Redactor } from '../store/redact.js';
-import { untrustedLines } from './untrusted-lines.js';
+import { fork } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { abortAfter } from '../async.js';
+import { errorMessage } from '../errors.js';
+import type { CoordUser } from '../config.js';
+import type { CoordCommand } from './run-as.js';
 
-const HELD_IN_MEMORY_DIR = 'in-memory';
-const TOKEN_NAME = 'keg-token';
-
-export interface CandidateTests {
-  passed: boolean;
-  output: string;
-}
+const CHILD_PATH = fileURLToPath(new URL('./live-deploy-child.js', import.meta.url));
+const CHILD_ARGS = ['--disable-warning=ExperimentalWarning'];
+const CHILD_ENV_KEYS: readonly string[] = ['PATH', 'BULLPEN_RUNTIME_SETTINGS'];
+const STOP_GRACE_MS = 10_000;
 
 export interface LooseningNotice {
   commitSha: string;
   text: string;
 }
 
-export interface LiveDeployInput {
+export interface LiveDeployJob {
   liveDir: string;
   gitEnv: Record<string, string>;
   selfDeployEnv: Record<string, string>;
@@ -29,65 +24,68 @@ export interface LiveDeployInput {
   kegToken: string;
   attempt: string;
   reviewerCredential: { key: string; value: string };
-  runTests: (signal: AbortSignal) => Promise<CandidateTests>;
-  fetch: typeof fetch;
+  tests: CoordCommand;
+  user: CoordUser | undefined;
   pollIntervalMs?: number;
+}
+
+export interface LiveDeployResult {
+  code: number;
+  output: string;
+}
+
+export type ParentMessage = { kind: 'job'; job: LiveDeployJob } | { kind: 'abort' };
+
+export type ReviewMessage = { kind: 'announce'; notice: LooseningNotice } | ({ kind: 'done' } & LiveDeployResult);
+
+export interface LiveDeployInput extends LiveDeployJob {
   announceLoosening: (notice: LooseningNotice) => Promise<void>;
   signal: AbortSignal;
 }
 
-function virtualFiles(input: LiveDeployInput): { tokenFile: string; read: (path: string) => Promise<string> } {
-  const dir = join(dirname(input.recordFile), HELD_IN_MEMORY_DIR);
-  const tokenFile = join(dir, TOKEN_NAME);
-  const files = new Map([[tokenFile, input.kegToken], [join(dir, ATTEMPT_FILE_NAME), input.attempt]]);
-  return {
-    tokenFile,
-    read: async (path) => {
-      const content = files.get(path);
-      if (content === undefined) throw new Error(`the release job holds no file at ${path}`);
-      return content;
-    },
-  };
+function childEnv(): NodeJS.ProcessEnv {
+  return Object.fromEntries(CHILD_ENV_KEYS.map((key) => [key, process.env[key]]));
 }
 
-export async function runLiveDeploy(input: LiveDeployInput): Promise<{ code: number; output: string }> {
-  const { signal } = input;
-  const redactor = new Redactor();
-  redactor.register(input.kegToken);
-  redactor.register(input.reviewerCredential.value);
-  const testLines: string[] = [];
-  const lines: string[] = [];
-  const print = (line: string): void => void lines.push(redactor.redact(line));
-  const register = (value: string): void => void redactor.register(value);
-  const source = { PATH: process.env['PATH'], [input.reviewerCredential.key]: input.reviewerCredential.value };
-  const reviewer = createReviewer({ source, register, signal, workRoot: dirname(input.recordFile) });
-  const files = virtualFiles(input);
-  const deps: SelfDeployDeps = {
-    git: gitRunner({ cwd: input.liveDir, env: input.gitEnv, globalArgs: ['--no-replace-objects'], signal }),
-    runTests: async () => {
-      const tests = await input.runTests(signal);
-      signal.throwIfAborted();
-      testLines.push(untrustedLines('test', redactor.redact(tests.output)));
-      return tests.passed;
-    },
-    claude: reviewer.run,
-    fetch: abortableFetch(input.fetch, signal),
-    env: { ...input.selfDeployEnv, KEG_TOKEN_FILE: files.tokenFile, BULLPEN_SELF_DEPLOY_FILE: input.recordFile },
-    readTextFile: files.read,
-    writeTextFile: (path, content) => writeFile(path, content, 'utf8'),
-    registerSecret: register,
-    print,
-    reportUsage: () => lines.push(...reviewer.takeUsageLines()),
-    announceLoosening: input.announceLoosening,
-    poll: {
-      sleep: async (ms) => {
-        await sleepUnlessAborted(ms, signal);
-        signal.throwIfAborted();
-      },
-      ...(input.pollIntervalMs === undefined ? {} : { intervalMs: input.pollIntervalMs }),
-    },
+function killGroup(child: ChildProcess): void {
+  if (child.pid === undefined || child.exitCode !== null) return;
+  try {
+    process.kill(-child.pid, 'SIGKILL');
+  } catch (error) {
+    if (!(error instanceof Error && 'code' in error && error.code === 'ESRCH')) throw error;
+  }
+}
+
+function stopOnAbort(child: ChildProcess, signal: AbortSignal): void {
+  const stop = (): void => {
+    child.send({ kind: 'abort' } satisfies ParentMessage, () => undefined);
+    const grace = abortAfter(STOP_GRACE_MS);
+    grace.abort.signal.addEventListener('abort', () => killGroup(child));
+    child.on('exit', grace.cancel);
   };
-  const code = await runSelfDeploy(deps);
-  deps.reportUsage();
-  return { code, output: [...testLines, ...lines].join('\n') };
+  if (signal.aborted) return stop();
+  signal.addEventListener('abort', stop, { once: true });
+  child.on('exit', () => signal.removeEventListener('abort', stop));
+}
+
+export function runLiveDeploy({ announceLoosening, signal, ...job }: LiveDeployInput): Promise<LiveDeployResult> {
+  return new Promise((resolve) => {
+    const child = fork(CHILD_PATH, [], { env: childEnv(), execArgv: CHILD_ARGS, stdio: ['ignore', 'inherit', 'inherit', 'ipc'], detached: true });
+    const notices: Promise<void>[] = [];
+    let result: LiveDeployResult | undefined;
+    let failure = '';
+    child.on('message', (message: ReviewMessage) => {
+      if (message.kind === 'announce') notices.push(announceLoosening(message.notice));
+      else result = { code: message.code, output: message.output };
+    });
+    child.on('error', (error) => {
+      failure = errorMessage(error);
+    });
+    child.on('close', (code) => {
+      const ended = { code: 1, output: `self-deploy failed: the review process ended without a result (${signal.aborted ? 'stopped' : `exit ${String(code)}`}) ${failure}`.trim() };
+      void Promise.allSettled(notices).then(() => resolve(result ?? ended));
+    });
+    child.send({ kind: 'job', job } satisfies ParentMessage);
+    stopOnAbort(child, signal);
+  });
 }

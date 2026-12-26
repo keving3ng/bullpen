@@ -608,7 +608,8 @@ When they differ (or Keg records none) it:
    `npm test` there; candidate code gets no token and no reviewer credential. Root clones its own copy into `live`
    (in-tree attributes cannot hide a file's contents from the diff), and the running Bullpen reviews that copy with its
    own reviewer and submits to Keg. `claude` runs as root with no tools and no settings files, in a folder under the
-   release folder. `BULLPEN_SELF_DEPLOY_ALSO` = the other tickets and `BULLPEN_TICKET_TITLE` = `Ship BULLPEN-a/b/c`.
+   release folder. The review runs in its own process, killed if it has not stopped 10 s after the release is stopped or
+   its 45 minutes end, so nothing in a change can stall the service. `BULLPEN_SELF_DEPLOY_ALSO` = the other tickets and `BULLPEN_TICKET_TITLE` = `Ship BULLPEN-a/b/c`.
    When the reviewer says the change loosens an approval, login, access or secret rule, Kevin gets one notice after
    Keg accepts it; nothing is held.
    Autonomy and the active runs are re-checked every 30 s while it runs; once
