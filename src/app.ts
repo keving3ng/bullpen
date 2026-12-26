@@ -13,7 +13,7 @@ import { createKegPrototypesClient } from './clients/keg-prototypes.js';
 import { createTicketEventReader } from './clients/workbench-events.js';
 import { createWorkbenchProjectSaver } from './clients/workbench-projects.js';
 import { runPrototypeSync, syncPrototypes } from './prototypes/sync.js';
-import { readBotkitToken } from './web/botkit-token.js';
+import { createBotkitTokenReader } from './web/botkit-token.js';
 import { Housekeeper, isHousekeepingTap } from './housekeeping/housekeeper.js';
 import { loadTasks } from './housekeeping/load.js';
 import { liveOverrideStatus } from './live-override-command.js';
@@ -1240,7 +1240,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       redactor,
       now: () => new Date(),
       replies: botkitReplies,
-      token: () => readBotkitToken({ db, redactor, getSecret, now: () => Date.now() }),
+      token: createBotkitTokenReader({ db, redactor, getSecret, now: () => Date.now() }),
     },
     isDbOk: () => isDbOk(db),
     githubCredential: () => credentialProbe.state(),

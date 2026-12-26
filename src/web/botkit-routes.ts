@@ -9,6 +9,7 @@ import { ackPrototypeMessages, findPrototype, listPrototypes, listUnackedMessage
 import type { Redactor } from '../store/redact.js';
 import { logWebError } from './log-error.js';
 import { sendClientJson } from './client-json.js';
+import { BotkitTokenUnavailableError } from './botkit-token.js';
 
 export const BOTKIT_PREFIX = '/internal/botkit/';
 export const BOTKIT_ROUTES: readonly string[] = ['outbox', 'ack', 'bot', 'replies'].map((name) => `${BOTKIT_PREFIX}${name}`);
@@ -129,7 +130,7 @@ async function serve(req: IncomingMessage, res: ServerResponse, path: string, de
 
 export function handleBotkitRequest(req: IncomingMessage, res: ServerResponse, path: string, deps: BotkitRouteDeps): void {
   serve(req, res, path, deps).catch((error: unknown) => {
-    logWebError(deps.db, deps.redactor, 'botkit_route', error);
+    if (!(error instanceof BotkitTokenUnavailableError)) logWebError(deps.db, deps.redactor, 'botkit_route', error);
     if (!res.headersSent) sendClientJson(res, deps.redactor, HTTP_UNAVAILABLE, { error: 'unavailable' });
   });
 }
