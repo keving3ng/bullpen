@@ -12,7 +12,7 @@ import type { TurnOrigin } from './turn-context.js';
 import { defineTool, LEON_ACTOR, requireManagedTicket, resolveProject } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
 import { answerAllows } from './kevin-words.js';
-import { closeWithRecord, reopenClosed, securityCloseRefusal } from './ticket-close.js';
+import { closeWithRecord, reopenClosed, securityCloseRefusal, undoRefusal } from './ticket-close.js';
 import type { CloseDeps, ClosingStatus } from './ticket-close.js';
 
 const IDEMPOTENCY_PREFIX = 'leon-';
@@ -183,6 +183,8 @@ async function closeTicket(deps: LeonToolDeps, origin: TurnOrigin, input: Update
   const state = await deps.workbench.getTicketState(input.id);
   const secured = securityCloseRefusal(state.ticket);
   if (secured !== undefined) return refuseClose(deps, input.id, 'security', `refused: ${secured}`);
+  const irreversible = undoRefusal(state.ticket.status);
+  if (irreversible !== undefined) return `refused: ${irreversible}`;
   if (state.claimActive === true) return 'refused: an agent holds this ticket; stop it first';
   if (state.ticket.version !== input.version) return `refused: ${input.id} is at version ${state.ticket.version}; read it again`;
   await closeWithRecord(closeDeps(deps), state, { status, actor: 'leon', reason: input.reason }, `Reason: ${input.reason}.`);
@@ -220,7 +222,7 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const updateTicket = defineTool(
     deps,
     'update_ticket',
-    'Edit an unclaimed ticket in a managed project (title, description, acceptance, priority 0-3 with P0 only when Kevin\'s typed message asks for it, or status needs_spec), or close it (status done or cancelled, with a reason, nothing else in the call). Any project can be closed this way except security tickets; protected projects still cannot be edited. Needs the current version.',
+    'Edit an unclaimed ticket in a managed project (title, description, acceptance, priority 0-3 with P0 only when Kevin\'s typed message asks for it, or status needs_spec), or close it (status done or cancelled, with a reason, nothing else in the call). Any project can be closed this way except security tickets (a ticket Kevin holds by label can be cancelled, but is done only on his answer); protected projects still cannot be edited. Needs the current version.',
     UPDATE_TICKET_SHAPE,
     async (input) => {
       const current = await requireManagedTicket(deps, input.id);
@@ -243,7 +245,9 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     REOPEN_TICKET_SHAPE,
     async (input) => {
       const origin = deps.turn.current();
-      if (origin.kind !== 'kevin_telegram' || origin.voice === true) return 'refused: reopening needs a typed message from Kevin';
+      if (origin.kind !== 'kevin_telegram' || origin.voice === true || origin.tapped === true || !namesTicket(origin.text, input.id)) {
+        return `refused: reopening needs a typed message from Kevin that names ${input.id}`;
+      }
       await requireManagedTicket(deps, input.id);
       return reopenClosed(closeDeps(deps), input.id);
     },

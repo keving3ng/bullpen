@@ -9,9 +9,8 @@ export type CloseActor = 'kevin' | 'leon';
 
 export const SECURITY_CLOSE_REFUSAL = 'the ticket is labelled security: only Kevin closes it, in Workbench';
 const SECURITY_LABELS: readonly string[] = ['security', 'security-core'];
-const BLOCKED_STATUS = 'blocked';
-const NEEDS_SPEC_STATUS = 'needs_spec';
-const READY_STATUS = 'ready';
+const UNDOABLE_STATUSES: readonly string[] = ['blocked', 'ready', 'needs_spec'];
+const INVISIBLE_CHARACTERS = /\p{Cf}/gu;
 
 export interface CloseDeps {
   db: DatabaseSync;
@@ -27,7 +26,7 @@ export interface Closure {
 }
 
 export function securityCloseRefusal(ticket: Pick<WorkbenchTicket, 'labels'>): string | undefined {
-  const isSecurity = (ticket.labels ?? []).some((label) => SECURITY_LABELS.includes(label.trim().toLowerCase()));
+  const isSecurity = (ticket.labels ?? []).some((label) => SECURITY_LABELS.includes(label.normalize('NFKC').replace(INVISIBLE_CHARACTERS, '').trim().toLowerCase()));
   return isSecurity ? SECURITY_CLOSE_REFUSAL : undefined;
 }
 
@@ -46,22 +45,27 @@ async function commentOrLog(deps: CloseDeps, ticket: string, body: string): Prom
   }
 }
 
+export function undoRefusal(status: string): string | undefined {
+  return UNDOABLE_STATUSES.includes(status) ? undefined : 'only a blocked, ready or needs_spec ticket can be closed, so that it can be undone';
+}
+
 export async function closeWithRecord(deps: CloseDeps, state: TicketState, closure: Closure, line: string): Promise<void> {
   const { id, version, status: previousStatus } = state.ticket;
-  await deps.workbench.updateTicket(id, version, closingPatch(closure, deps.now().toISOString().slice(0, 10)));
+  const closed = await deps.workbench.updateTicket(id, version, closingPatch(closure, deps.now().toISOString().slice(0, 10)));
   appendEvent(deps.db, deps.redactor, {
     actor: closure.actor,
     kind: 'ticket_closed',
     ticket: id,
-    payload: { status: closure.status, reason: closure.reason, previousStatus, previousBlocker: state.blocker ?? null },
+    payload: { status: closure.status, reason: closure.reason, previousStatus, previousBlocker: state.rawBlocker ?? null, previousResult: state.result ?? null, closedVersion: closed.version },
   });
   await commentOrLog(deps, id, `${line} Bullpen closed the ticket as ${closure.status}${closure.actor === 'kevin' ? " on Kevin's answer" : ''}. To undo, tell Bullpen "reopen ${id}".`);
 }
 
 interface ClosedRecord {
-  status: string;
   previousStatus: string;
-  previousBlocker: TicketState['blocker'] | null;
+  previousBlocker: Record<string, unknown> | null;
+  previousResult: string | null;
+  closedVersion: number;
 }
 
 function lastClosed(db: DatabaseSync, ticket: string): ClosedRecord | undefined {
@@ -70,16 +74,11 @@ function lastClosed(db: DatabaseSync, ticket: string): ClosedRecord | undefined 
 }
 
 function reopeningPatch(record: ClosedRecord): Record<string, unknown> {
-  const blocker = record.previousBlocker;
-  if (record.previousStatus !== BLOCKED_STATUS || !blocker) {
-    return { status: record.previousStatus === NEEDS_SPEC_STATUS ? NEEDS_SPEC_STATUS : READY_STATUS };
-  }
-  const resolution = {
-    owner: blocker.resolutionOwner ?? 'user',
-    action: blocker.resolutionAction ?? 'Reopened after an undo',
-    ...(blocker.resolutionTaskId === undefined ? {} : { task_id: blocker.resolutionTaskId }),
+  return {
+    status: record.previousStatus,
+    ...(record.previousBlocker === null ? {} : { blocker: record.previousBlocker }),
+    ...(record.previousResult === null ? {} : { result: record.previousResult }),
   };
-  return { status: BLOCKED_STATUS, blocker: { cause: blocker.cause, reason: blocker.reason, resolution } };
 }
 
 export async function reopenClosed(deps: CloseDeps, ticketId: string): Promise<string> {
@@ -88,7 +87,7 @@ export async function reopenClosed(deps: CloseDeps, ticketId: string): Promise<s
   if (record === undefined) return `refused: Bullpen did not close ${id}; reopen it in Workbench`;
   try {
     const state = await deps.workbench.getTicketState(id);
-    if (state.ticket.status !== record.status) return `refused: ${id} changed since Bullpen closed it`;
+    if (state.ticket.version !== record.closedVersion) return `refused: ${id} changed since Bullpen closed it`;
     const patch = reopeningPatch(record);
     await deps.workbench.updateTicket(id, state.ticket.version, patch);
     appendEvent(deps.db, deps.redactor, { actor: 'leon', kind: 'ticket_reopened', ticket: id, payload: { status: patch['status'] } });

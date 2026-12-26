@@ -50,6 +50,8 @@ export interface TicketState {
   blocker: TicketBlocker | undefined;
   claimActive?: boolean;
   claimOwner?: string;
+  rawBlocker?: Record<string, unknown>;
+  result?: string;
 }
 
 export interface WorkbenchComment {
@@ -294,6 +296,8 @@ function ticketStateFromJson(raw: unknown): TicketState {
   return {
     ticket: ticketFromJson(raw), blocker: blockerFromJson(isRecord(raw) ? raw['blocker'] : undefined), claimActive,
     ...(owner === '' ? {} : { claimOwner: owner }),
+    ...(isRecord(raw) && isRecord(raw['blocker']) ? { rawBlocker: raw['blocker'] } : {}),
+    ...(isRecord(raw) ? { result: stringField(raw, 'result') } : {}),
   };
 }
 
@@ -747,7 +751,7 @@ export function createWorkbenchAskClient(opts: WorkbenchClientOptions): Workbenc
     approveAsk: (askId, version, telegramUserId) => resolveAsk(opts, askId, { version, outcome: 'approved', telegram_user_id: telegramUserId }),
     answerQuestion: (askId, version, outcome, telegramUserId) => resolveAsk(opts, askId, { version, outcome, telegram_user_id: telegramUserId }),
     async recordDecision(taskId, what, outcome, telegramUserId) {
-      const decision = { task_id: taskId, what: what.slice(0, MAX_DECISION_WHAT), outcome: outcome.slice(0, MAX_DECISION_OUTCOME), telegram_user_id: telegramUserId };
+      const decision = { task_id: taskId, what: what.slice(0, MAX_DECISION_WHAT), outcome: outcome.slice(0, MAX_DECISION_OUTCOME), telegram_user_id: telegramUserId, closes: true };
       await workbenchRequest(opts, 'POST', '/api/boardroom/decisions', decision);
     },
     async reportQuestionShown(askId, telegramUserId) {
