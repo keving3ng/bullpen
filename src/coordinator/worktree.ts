@@ -82,8 +82,10 @@ const MAX_SAVED_NAME_TRIES = 20;
 export const SNAPSHOT_MAX_FILES = 500;
 export const SNAPSHOT_MAX_FILE_BYTES = 2 * 1024 * 1024;
 export const SNAPSHOT_MAX_TOTAL_BYTES = 10 * 1024 * 1024;
+const ENV_FILE_NAME = /^\.env(\..+)?$/i;
+
 const SECRET_NAME_PATTERNS = [
-  /^\.env(\..+)?$/i, /\.(pem|key|p12|pfx|keystore|jks)$/i, /^id_(rsa|dsa|ecdsa|ed25519)(\.pub)?$/i,
+  ENV_FILE_NAME, /\.(pem|key|p12|pfx|keystore|jks)$/i, /^id_(rsa|dsa|ecdsa|ed25519)(\.pub)?$/i,
   /^\.(netrc|npmrc|pypirc|git-credentials)$/i, /^credentials(\.[a-z]+)?$/i, /^secrets?(\.[a-z]+)?$/i, /\.(token|secret)$/i, /^token(\.[a-z]+)?$/i,
 ];
 
@@ -128,7 +130,7 @@ async function snapshotUncommitted(git: GitRunner, worktreeDir: string): Promise
   if (tracked.code !== 0) return gitFailure('diff', tracked);
   const committed = await git(['diff', '--name-only', '-z', '--no-renames', '--diff-filter=a', 'HEAD'], worktreeDir);
   if (committed.code !== 0) return gitFailure('diff', committed);
-  const committedSources = new Set(committed.stdout.split('\0').filter((path) => SOURCE_CODE_NAME.test(path)));
+  const committedSources = new Set(committed.stdout.split('\0').filter((path) => SOURCE_CODE_NAME.test(path) && !ENV_FILE_NAME.test(path.split('/').at(-1) ?? path)));
   const untracked = await git(['ls-files', '-z', '--others', '--exclude-standard'], worktreeDir);
   if (untracked.code !== 0) return gitFailure('ls-files', untracked);
   const paths = [...new Set(`${tracked.stdout}\0${untracked.stdout}`.split('\0').filter((path) => path !== ''))];

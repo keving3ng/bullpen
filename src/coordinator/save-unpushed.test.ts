@@ -131,19 +131,22 @@ test('an uncommitted file that looks like a credential is never copied into the 
 });
 
 test('BULLPEN-485: a committed source file with a credential-like name is saved; the same name uncommitted or as data is not', async () => {
-  const cases: [string, boolean, 'saved' | 'failed'][] = [
-    ['secrets.ts', true, 'saved'],
-    ['token.py', true, 'saved'],
-    ['secrets.ts', false, 'failed'],
-    ['secrets.json', true, 'failed'],
-    ['.env', true, 'failed'],
+  const cases: [string, 'committed' | 'untracked' | 'staged', 'saved' | 'failed'][] = [
+    ['secrets.ts', 'committed', 'saved'],
+    ['token.py', 'committed', 'saved'],
+    ['secrets.ts', 'untracked', 'failed'],
+    ['secrets.ts', 'staged', 'failed'],
+    ['secrets.json', 'committed', 'failed'],
+    ['.env', 'committed', 'failed'],
+    ['.env.js', 'committed', 'failed'],
   ];
-  for (const [name, committed, expected] of cases) {
+  for (const [name, state, expected] of cases) {
     const f = await fixture();
-    if (committed) await f.commit(name);
+    if (state === 'committed') await f.commit(name);
     writeFileSync(join(f.worktree, name), 'edited\n');
+    if (state === 'staged') await run(['add', name], f.worktree);
     const outcome = await saveUnpushedBranch(git, f.clone, 'VIVI-9', 'run485', f.worktree);
-    assert.equal(outcome.kind, expected, `BULLPEN-485: ${name}, committed ${String(committed)}`);
+    assert.equal(outcome.kind, expected, `BULLPEN-485: ${name}, ${state}`);
   }
 });
 

@@ -769,6 +769,7 @@ function fakeLogWorkbench() {
   const created: CreateTicketInput[] = [];
   const comments: { id: string; body: string }[] = [];
   const closed = new Set<string>();
+  const unreadable = new Set<string>();
   const workbench = {
     createTicket: async (input: CreateTicketInput): Promise<WorkbenchTicket> => {
       created.push(input);
@@ -777,12 +778,15 @@ function fakeLogWorkbench() {
     comment: async (id: string, body: string): Promise<void> => {
       comments.push({ id, body });
     },
-    getTicketState: async (id: string): Promise<TicketState> => ({
-      ticket: { id, projectId: 'bullpen', title: '', description: '', acceptance: '', status: closed.has(id) ? 'done' : 'needs_spec', version: 1, labels: [], priority: 2, createdBy: 'bullpen-leon' },
-      blocker: undefined,
-    }),
+    getTicketState: async (id: string): Promise<TicketState> => {
+      if (unreadable.has(id)) throw new Error('read failed');
+      return {
+        ticket: { id, projectId: 'bullpen', title: '', description: '', acceptance: '', status: closed.has(id) ? 'done' : 'needs_spec', version: 1, labels: [], priority: 2, createdBy: 'bullpen-leon' },
+        blocker: undefined,
+      };
+    },
   };
-  return { created, comments, closed, workbench };
+  return { created, comments, closed, unreadable, workbench };
 }
 
 test('LEON-LOG-8: an exception with no ticket opens one in its project, or bullpen when unknown; a repeat adds to that ticket; no log entry reads "no owner"', async () => {
@@ -823,6 +827,9 @@ test('BULLPEN-485: the same self-check give-up after a restart reuses its open t
   fake.closed.add('BULLPEN-1');
   await giveUp(4, 'POUR-1');
   assert.equal(fake.created.length, 3);
+  fake.unreadable.add('BULLPEN-3');
+  await giveUp(5, 'POUR-1');
+  assert.equal(fake.created.length, 4, 'an unreadable ticket never leaves the problem without an owner');
 });
 
 test('LEON-LOG-9: every message that asks Kevin to act is a question, never a log entry', async () => {

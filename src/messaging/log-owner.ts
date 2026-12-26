@@ -49,8 +49,11 @@ async function openTicketForSameGiveUp(deps: LogOwnerDeps, db: DatabaseSync, pro
       .get(`${condition}:%`, problem.text),
   );
   if (ticket === undefined) return undefined;
-  const state = await deps.workbench.getTicketState(ticket);
-  return CLOSED_STATUSES.has(state.ticket.status) ? undefined : ticket;
+  const state = await deps.workbench.getTicketState(ticket).catch((cause: unknown) => {
+    console.warn(`log owner: could not read ${ticket}, filing a new ticket: ${cause instanceof Error ? cause.message : String(cause)}`);
+    return undefined;
+  });
+  return state === undefined || CLOSED_STATUSES.has(state.ticket.status) ? undefined : ticket;
 }
 
 function titleOf(text: string): string {
