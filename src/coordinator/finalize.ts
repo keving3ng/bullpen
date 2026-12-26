@@ -99,7 +99,7 @@ function mergedCommitOf(result: CoordinatorResult): string | undefined {
 }
 
 function operatorReleaseAction(commit: string): string {
-  return `Operator: release Workbench ${commit} through Manta once its tests and an independent review pass`;
+  return `Operator: release Workbench ${commit} through Manta once its tests and an independent review pass; ask Kevin first if it changes logins, secrets, access or approval rules, or deletes data`;
 }
 
 function blockedResolution(decision: Extract<Decision, { kind: 'blocked' }>): Record<string, unknown> {

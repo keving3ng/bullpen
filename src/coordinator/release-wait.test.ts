@@ -40,6 +40,7 @@ test('BULLPEN-427: a finished run waiting on a release carries the live conditio
   const blocker = await blockerFor(PROOF);
   const resolution = blocker['resolution'] as Record<string, unknown>;
   assert.equal(resolution['owner'], 'agent', 'Workbench closes only agent-owned waits');
+  assert.match(String(resolution['action']), /ask Kevin first if it changes logins, secrets, access or approval rules, or deletes data$/, 'BULLPEN-563: the action alone still says when to ask');
   assert.deepEqual(resolution['condition'], { kind: 'finished_live', project: 'bench', commit: COMMIT, proof: PROOF, open_check: false });
 });
 
