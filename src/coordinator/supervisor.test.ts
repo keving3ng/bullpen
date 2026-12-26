@@ -6066,7 +6066,7 @@ test('BULLPEN-321: merged work whose deploy did not go out gets one deploy-only 
     await dispatchAndWait(h);
     assert.match(h.spawns[0]?.args[1] ?? '', /"code": "deploy_pending"/, label);
     assert.ok(!(h.spawns[0]?.args[1] ?? '').includes('## Resume: only the deploy is left'), label);
-    assert.match(h.spawns[1]?.args[1] ?? '', new RegExp(`## Resume: only the deploy is left[^]*job job-7[^]*${UNDEPLOYED}`), label);
+    assert.match(h.spawns[1]?.args[1] ?? '', new RegExp(`## Resume: only the deploy is left[^]*job job-7[^]*${UNDEPLOYED}[^]*first check job job-7 and Keg's newest release[^]*already live, do not deploy again`), label);
     assert.equal(h.liveChecks.length, 1, label);
     assert.equal(h.liveChecks[0]?.changedPaths, undefined, `${label}: the checker compares the acceptance, never skips as docs only`);
     const patch = lastPatch(h);
@@ -6108,6 +6108,7 @@ test('BULLPEN-321: a waiting deploy is not rerun on a held or labelled ticket, o
   const cases: Array<[string, Parameters<typeof deploySweep>[1], boolean]> = [
     ['held', {}, true],
     ['labelled', { labels: ['hold'] }, false],
+    ['kept from Bullpen', { labels: ['no-bullpen'] }, false],
     ['moved on', { status: 'ready' }, false],
     ['blocked for another reason', { action: 'Leon reviews' }, false],
     ['protected project', { projectId: 'infra' }, false],

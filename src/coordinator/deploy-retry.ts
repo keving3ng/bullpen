@@ -28,7 +28,7 @@ export interface DeployPending {
   jobId?: string;
 }
 
-export const DEPLOY_PENDING_RULE = `   If your commit is pushed to main, nothing but the deploy is left, and the new release never went live (Keg was busy or refused for a reason other than ${CONFIG_CHANGE_CODE}, the build or deploy job failed before releasing, or the command could not run), write a "blocked" result with "deploy_failure": {"code": "${DEPLOY_PENDING_CODE}", "commit": "<the full 40-character main commit>", "job_id": "<the failed job, if there is one>"}. Bullpen reruns only the deploy, once, later. Never use this when a release went live and then failed its health check or was rolled back, or when anything else is unfinished.`;
+export const DEPLOY_PENDING_RULE = `   If your commit is pushed to main, nothing but the deploy is left, and the new release never went live because Keg was busy or unreachable, the deploy command could not run, or a build or deploy job ended as failed before releasing, write a "blocked" result with "deploy_failure": {"code": "${DEPLOY_PENDING_CODE}", "commit": "<the full 40-character main commit>", "job_id": "<the failed job, if there is one>"}. Bullpen reruns only the deploy, once, later. Never use this when Keg refused for an approval, permission, policy or configuration reason (denied, expired, still waiting or ${CONFIG_CHANGE_CODE}), when a job is still queued or running, when a release went live and then failed its health check or was rolled back, or when anything else is unfinished.`;
 
 export function deployPendingOf(failure: DeployFailure | undefined): DeployPending | undefined {
   if (failure?.code !== DEPLOY_PENDING_CODE) return undefined;
@@ -66,9 +66,10 @@ export function deployRetryResumeNote(db: DatabaseSync, ticketId: string): strin
   const retry = activeDeployRetry(db, ticketId);
   if (retry === undefined) return '';
   const job = retry.jobId === undefined ? '' : ` (job ${retry.jobId})`;
+  const jobCheck = retry.jobId === undefined ? '' : `job ${retry.jobId} and `;
   return `\n## Resume: only the deploy is left
 The last attempt finished the code and pushed it; only its deploy did not go out${job}.
-If commit ${retry.commit} is still on origin/main (\`git merge-base --is-ancestor ${retry.commit} origin/main\`), do not redo the code: run only the deploy step, once, then verify and report. In evidence.commit put the full commit that Keg released, which must contain ${retry.commit}. If it is not on origin/main, work the ticket normally.
+If commit ${retry.commit} is still on origin/main (\`git merge-base --is-ancestor ${retry.commit} origin/main\`), do not redo the code. An accepted Keg job can finish after the run that started it, so first check ${jobCheck}Keg's newest release of this service. If a release that contains the commit is already live, do not deploy again: verify and report that release. Otherwise run only the deploy step, once, then verify and report. In evidence.commit put the full commit that Keg released, which must contain ${retry.commit}. If it is not on origin/main, work the ticket normally.
 `;
 }
 

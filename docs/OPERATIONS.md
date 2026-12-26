@@ -323,11 +323,13 @@ below the thresholds are left out.
 
 ## Deploy-only reruns for merged work
 
-BULLPEN-321: a coordinator whose commit is on main but whose Keg deploy never released (busy, refused, build or job
-failed) reports `deploy_failure` with code `deploy_pending` and the full commit. For an unprotected `keg` project (not
+BULLPEN-321: a coordinator whose commit is on main but whose Keg deploy never released (Keg busy or unreachable, the
+command could not run, or a build or deploy job ended as failed; never an approval, permission, policy or
+configuration refusal) reports `deploy_failure` with code `deploy_pending` and the full commit. For an unprotected `keg` project (not
 a prototype), with the commit confirmed on main and no held or ask-first label, the ticket is blocked with the action
 "Bullpen reruns only the deploy, once". After 15 minutes the sweep (src/coordinator/deploy-retry.ts, every 5 minutes)
-moves it to Ready, and the next run is told to deploy only. The run starts under the usual gates with its own minted
+moves it to Ready, and the next run is told to check the earlier job and the newest release, and to deploy only if the
+commit is not live yet. The run starts under the usual gates with its own minted
 Keg credential. Its `done` goes through the live check where the project is enrolled (`live_check_proofs`), and the
 checker compares the acceptance even when nothing changed during the run. A project that is not enrolled closes on the
 run's own evidence, as its other tickets do. One rerun per ticket per 24 hours and per commit; after that the ticket
