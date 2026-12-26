@@ -464,7 +464,7 @@ function walkSetup() {
   return { ...t, newest, nextOf, answer, fixVault, summary };
 }
 
-test('BULLPEN-235: after Ready, questions and action notices arrive one by one at the bottom, and the information-only notices close the walk as one FYI', async () => {
+test('BULLPEN-235: after Ready, questions and action notices arrive one by one at the bottom, and information-only notices stay in the log', async () => {
   const t = walkSetup();
   await t.ask('Ship it?');
   await t.fixVault();
@@ -491,10 +491,9 @@ test('BULLPEN-235: after Ready, questions and action notices arrive one by one a
   assert.equal(t.summary(), 'Decision queue clear.');
 
   await t.answer(last.id);
-  const fyi = t.newest();
-  assert.match(fyi.text, /^FYI, nothing for you to do\. 2 updates/);
-  for (const text of ['Deploy failed.', 'Backup slow.']) assert.equal([...t.chat.values()].filter((message) => message.text.includes(text)).length, 1, `${text} only in the FYI`);
-  assert.deepEqual(t.log.filter((entry) => entry.startsWith('send')), ['send 100', 'send 101', 'send 102', 'send 103', 'send 104'], 'the summary, three items and one FYI; the count is only edited');
+  assert.equal(t.newest().id, last.id, 'BULLPEN-575: nothing follows the last decision');
+  for (const text of ['Deploy failed.', 'Backup slow.']) assert.ok(![...t.chat.values()].some((message) => message.text.includes(text)), `BULLPEN-575: ${text} is not sent`);
+  assert.deepEqual(t.log.filter((entry) => entry.startsWith('send')), ['send 100', 'send 101', 'send 102', 'send 103'], 'the summary and three items; the count is only edited');
   assert.deepEqual([...new Set(t.log.filter((entry) => !entry.startsWith('send')))], ['edit 100']);
 });
 
@@ -570,20 +569,6 @@ test('BULLPEN-235: Next and an answer on the same item, tapped together, move th
   assert.equal(t.newest().text, 'Rename the map?');
 });
 
-test('BULLPEN-235: a long FYI stays one message, names how many more are in the log, and marks the log read', async () => {
-  const t = walkSetup();
-  await t.ask('Ship it?');
-  for (let index = 0; index < 28; index += 1) await t.notifier.notify({ kind: 'job_report', text: `Report ${index} ${'x'.repeat(500)}` });
-  await t.notifier.queueTap(READY_TAP, 100);
-  await t.answer(t.newest().id);
-  const fyi = t.newest();
-  assert.ok(fyi.text.length <= 4096, String(fyi.text.length));
-  assert.match(fyi.text, /28 updates since[\s\S]*13 more in the log\.$/);
-  assert.deepEqual(fyi.buttons, [LOG_TAP]);
-  await t.notifier.queueTap(LOG_TAP, fyi.id);
-  assert.match(t.newest().text, /0 new since you last opened it/);
-});
-
 test('LEON-LOG-2: a decision waiting before a restart is still waiting after it, 8 days later', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'leon-log-'));
   const path = join(dir, 'bullpen.db');
@@ -654,7 +639,7 @@ test('LEON-LOG-15: the first start on the live queue keeps all 28 notices in the
     await t.notifier.resendPending();
     for (const text of laterDecisions) await answerOpen(t, text);
     assert.deepEqual(shownRows(t), [], 'BULLPEN-235: a restart in the middle of the walk does not stop it');
-    assert.match(newestText(t.chat), /^FYI, nothing for you to do\. 28 updates/);
+    assert.deepEqual([...t.chat.values()].filter((message) => message.text.includes('Made-up notice')), [], 'BULLPEN-575: the walk ends without a digest');
     await t.notifier.queueTap(LOG_TAP, t.summaryId());
     const log = newestText(t.chat);
     keepSent(t);

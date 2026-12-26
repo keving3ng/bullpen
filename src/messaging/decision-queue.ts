@@ -19,7 +19,6 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const LOG_VIEW_DAYS = 7;
 export const LOG_VIEW_MS = LOG_VIEW_DAYS * DAY_MS;
 const LOG_SHOWN_MAX = 30;
-const FYI_SHOWN_MAX = 15;
 const TWO_DIGITS = 2;
 
 export const DECISION_KINDS = ['question', 'approval_request'] as const;
@@ -369,9 +368,8 @@ export async function postSummaryIfDue(host: QueueHost): Promise<void> {
 async function showNext(host: QueueHost): Promise<void> {
   const next = items(host.db, `state = 'waiting' AND ${DECISION_SQL}`)[0];
   let messageId: number | null = null;
-  if (next === undefined) await showFyi(host);
-  else {
-    const buttons = [...(next.send.buttons ?? []), ...walkButtons(host.db, host.now(), next)];
+  if (next !== undefined) {
+    const buttons = [...(next.send.buttons ?? []), ...walkButtons(host.db, next)];
     const ids = await host.send(next.text, { silent: false, ...next.send, buttons });
     messageId = ids?.at(-1) ?? null;
     host.recordSent(isDecisionKind(next.kind) ? next.kind : 'question', next.ref ?? undefined, next.text, ids?.length === 1 ? messageId : null);
@@ -402,26 +400,25 @@ function hasOwnButtons(item: ItemRow): boolean {
   return (item.send.buttons ?? []).length > 0;
 }
 
-function moreAfter(db: DatabaseSync, now: Date, itemId: number): boolean {
-  if (items(db, `state = 'waiting' AND id != ? AND ${DECISION_SQL}`, itemId).length > 0) return true;
-  return logCounts(db, now).fresh > 0;
+function moreAfter(db: DatabaseSync, itemId: number): boolean {
+  return items(db, `state = 'waiting' AND id != ? AND ${DECISION_SQL}`, itemId).length > 0;
 }
 
-function walkButtons(db: DatabaseSync, now: Date, item: ItemRow): NoticeButton[] {
+function walkButtons(db: DatabaseSync, item: ItemRow): NoticeButton[] {
   const data = `${QUEUE_NEXT_DATA}:${item.id}`;
-  if (moreAfter(db, now, item.id)) return [{ label: NEXT_LABEL, data }];
+  if (moreAfter(db, item.id)) return [{ label: NEXT_LABEL, data }];
   return hasOwnButtons(item) ? [] : [{ label: DONE_LABEL, data }];
 }
 
-export function walkButtonsOn(db: DatabaseSync, now: Date, messageId: number): NoticeButton[] {
+export function walkButtonsOn(db: DatabaseSync, messageId: number): NoticeButton[] {
   const item = items(db, 'walk_at IS NOT NULL AND message_id = ?', messageId)[0];
-  return item === undefined ? [] : walkButtons(db, now, item);
+  return item === undefined ? [] : walkButtons(db, item);
 }
 
 export function pausedWalkButtons(db: DatabaseSync, now: Date): NoticeButton[] {
   const since = new Date(now.getTime() - WALK_PAUSE_MS).toISOString();
   const last = items(db, 'walk_at >= ?', since).at(-1);
-  if (last === undefined || items(db, `state = 'shown' AND ${DECISION_SQL}`).length > 0 || !moreAfter(db, now, last.id)) return [];
+  if (last === undefined || items(db, `state = 'shown' AND ${DECISION_SQL}`).length > 0 || !moreAfter(db, last.id)) return [];
   return [{ label: NEXT_LABEL, data: QUEUE_NEXT_DATA }];
 }
 
@@ -478,27 +475,8 @@ function shortText(text: string): string {
   return text.length <= VIEW_TEXT_LIMIT ? text : `${text.slice(0, VIEW_TEXT_LIMIT)}…`;
 }
 
-function fyiText(entries: readonly ItemRow[], tz: string): string {
-  const shown = entries.slice(0, FYI_SHOWN_MAX).map((entry) => ({ ...entry, text: shortText(entry.text.replace(/\s+/g, ' ')) }));
-  const lines = [`FYI, nothing for you to do. ${plural(entries.length, 'update')} since you last looked, newest first.`, ...datedLines(shown, tz)];
-  const more = entries.length - shown.length;
-  if (more > 0) lines.push('', `${more} more in the log.`);
-  return lines.join('\n');
-}
-
 function markLogRead(host: QueueHost, now: Date): void {
   host.db.prepare('INSERT INTO decision_log_read (id, opened_at) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET opened_at = excluded.opened_at').run(now.toISOString());
-}
-
-async function showFyi(host: QueueHost): Promise<void> {
-  const now = host.now();
-  const entries = items(host.db, `${LOG_SQL} AND ts > ?`, logSince(host.db, now)).reverse();
-  if (entries.length === 0) return;
-  const text = fyiText(entries, host.tz);
-  const ids = await host.send(text, { silent: false, layout: false, buttons: [{ label: 'Log', data: QUEUE_LOG_DATA }] });
-  host.recordSent('command_reply', undefined, text, ids !== undefined && ids.length === 1 ? ids[0] ?? null : null);
-  markLogRead(host, now);
-  log(host, { action: 'fyi_shown', entries: entries.length });
 }
 
 async function showLog(host: QueueHost): Promise<void> {

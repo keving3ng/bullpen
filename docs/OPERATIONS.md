@@ -3102,15 +3102,14 @@ through the queue (src/messaging/decision-queue.ts, tables `decision_queue` and 
   (memory, Workbench, GitHub, Keg, the data disk), which rings once per outage (BULLPEN-420: a second outage after its recovery rings again). The `/ship` status and scheduled-job replies are
   plain messages (`command_reply`): they are never queued and never hold a question back.
 - With the daily newsletter (BULLPEN-491, how Bullpen runs) no question is sent on its own, by day or night: each waits, and one summary message (below) is posted after the 08:00 morning brief, replacing yesterday's. Only the named emergencies and replies to something Kevin typed or tapped send at once. Kevin is asked only about money or player data; logins, access and approval rules; deleting data; publishing something public for the first time; hands-on steps only he can do; product direction. A ticket he has answered twice is not put to him again, except a new question about money, deleting data or first-time publishing (BULLPEN-492). Picture questions in a project topic and Boardroom Asks still send at once.
-- Waiting items are shown by one summary message in his private chat: "5 in decision queue" with a Ready button, and
-  "Plus 2 notices" with a Notices button. It is edited in place as the queue changes; when the edit fails or the
+- Waiting items are shown by one summary message in his private chat: "5 decisions waiting." with a Ready button and a Log button. It is edited in place as the queue changes; when the edit fails or the
   message is past Telegram's 48 h edit window, it is deleted and sent again. Never two.
 - Ready starts a walk through everything waiting, questions and notices he must act on alike (BULLPEN-235). Each item is
   its own message at the bottom of the chat with its own buttons plus "Next →" ("Done" on a last notice). A tapped answer
   brings the next item by itself. After a typed answer, Leon's reply carries the Next button (for 12 hours). Next past an
   unanswered question leaves its answer buttons working.
-- The walk ends with one "FYI" message that groups the log entries since he last opened the log (at most 15, the rest
-  counted) and marks the log read. The summary's count is edited in place all along. The Log button opens the last 7 days.
+- The walk ends with the last decision. Log entries are never sent after it (BULLPEN-575): they stay in the log, which
+  the Log button opens (the last 7 days). The summary's count is edited in place all along.
 - Questions about the same ticket, with the same `decision` name (ask_kevin), or with nearly the same content words
   collapse into one item, the newest kept. A waiting ticket question whose ticket moved on is dropped unseen.
 - Past the queue: `urgent` (ask_kevin or notify_kevin, or a P0 ticket; rings even overnight), questions asked in

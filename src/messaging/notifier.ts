@@ -303,7 +303,7 @@ async function updateInPlace(deps: NotifierDeps, oldRef: string, notice: Notice,
   const topic = row['topic'] === null ? undefined : String(row['topic']);
   try {
     if (text.length > MAX_EDIT_LENGTH) throw new Error('edited text too long');
-    await deps.edit(Number(row['message_id']), text, { layout: PHONE_LAYOUT_KINDS.includes(notice.kind), buttons: [...buttons, ...(topic === undefined ? walkButtonsOn(deps.db, deps.now(), Number(row['message_id'])) : [])], ...(topic === undefined ? {} : { topic }) });
+    await deps.edit(Number(row['message_id']), text, { layout: PHONE_LAYOUT_KINDS.includes(notice.kind), buttons: [...buttons, ...(topic === undefined ? walkButtonsOn(deps.db, Number(row['message_id'])) : [])], ...(topic === undefined ? {} : { topic }) });
   } catch (cause) {
     const message = cause instanceof Error ? cause.message : String(cause);
     if (!/not modified/i.test(message)) {
@@ -500,7 +500,7 @@ async function editOne(deps: NotifierDeps, row: Record<string, unknown>, update:
     if (text.length > MAX_EDIT_LENGTH) throw new Error('edited text too long');
     const messageId = Number(row['message_id']);
     const inTopic = row['topic'] !== null && row['topic'] !== undefined;
-    const place = inTopic ? { topic: String(row['topic']) } : { buttons: walkButtonsOn(deps.db, deps.now(), messageId) };
+    const place = inTopic ? { topic: String(row['topic']) } : { buttons: walkButtonsOn(deps.db, messageId) };
     await deps.edit(messageId, text, { layout: PHONE_LAYOUT_KINDS.includes(String(row['kind']) as NoticeKind), ...place });
   } catch (cause) {
     settle(deps, id, 'edit_failed');
@@ -526,7 +526,7 @@ async function replaceNow(deps: NotifierDeps, messageId: number, rawText: string
   const text = plainMessage(deps.redactor.redact(rawText));
   const buttons = plainLabels(rawButtons.map((button) => ({ label: deps.redactor.redact(button.label), data: button.data }))) ?? [];
   const sendState = JSON.stringify({ layout: true, buttons });
-  if (buttons.length > 0) buttons.push(...walkButtonsOn(deps.db, deps.now(), messageId));
+  if (buttons.length > 0) buttons.push(...walkButtonsOn(deps.db, messageId));
   try {
     if (deps.edit === undefined) throw new Error('editing is not available');
     await deps.edit(messageId, text, { layout: true, buttons });
