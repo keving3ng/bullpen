@@ -205,8 +205,7 @@ test('each protected project is asked about once and starts nothing without an a
   assert.deepEqual(w.dispatched, [{ project: 'overpour', ticket: 'POUR-1', directiveId: 0, priority: 2, autonomous: true }]);
   assert.deepEqual(w.asked(), ['BULLPEN-1', 'BENCH-1', 'AGENTCONFIG-1', 'INFRA-1']);
   assert.equal(w.keg.posts, 4);
-  assert.equal(w.prompts.length, 1);
-  assert.doesNotMatch(w.prompts.join('\n'), /BULLPEN-1|BENCH-1|AGENTCONFIG-1|INFRA-1/);
+  assert.equal(w.prompts.length, 0, 'BULLPEN-536: neither the asked-about tickets nor the start wake Leon');
 });
 
 test('an approved ticket is started with the approved fingerprint', async () => {

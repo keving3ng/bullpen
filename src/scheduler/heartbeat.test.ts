@@ -545,21 +545,21 @@ function withDispatcher(h: Harness): DispatchSpy {
   return spy;
 }
 
-test('a daytime run end with a runnable ticket in the idle repo dispatches it under #0 and tells Leon', async () => {
+test('BULLPEN-536: a run end starts the idle repo\'s ticket under #0 without waking Leon, who reads of it on the next wake', async () => {
   const h = harness({ world: emptyWorld(DAYTIME_NOW) });
   const spy = withDispatcher(h);
   h.world.active = [activeRun('run-1', 'vivisualizer', 'V-0', DAYTIME_NOW)];
   h.world.ready = { pour: [ticket('P-2', 'pour', 2), ticket('P-1', 'pour', 1)], vivi: [ticket('V-1', 'vivi')] };
   await heartbeatAfterRunEnd(h.deps, activeRun('run-0', 'overpour', 'P-0', DAYTIME_NOW));
   assert.deepEqual(spy.calls, [{ project: 'overpour', ticket: 'P-1', directiveId: 0, priority: 1, autonomous: true }]);
-  assert.equal(h.prompts.length, 1);
+  assert.deepEqual(h.prompts, []);
+  assert.deepEqual(heartbeatEvents(h.db)[0]?.['started'], ['overpour:P-1']);
+  await runHeartbeat(h.deps, { alwaysWake: true });
   const prompt = h.prompts[0] ?? '';
   assert.match(prompt, /Started by Bullpen under directive #0[^\n]*\n- overpour P1 run run-P-1: <untrusted source="workbench">P-1 title P-1<\/untrusted>/);
   assert.match(prompt, /auto_started: <untrusted source="workbench">overpour:P-1<\/untrusted>/);
   const admissible = prompt.split('Admissible Ready tickets')[1]?.split('\n\n')[0] ?? '';
   assert.doesNotMatch(admissible, /P-2/);
-  const event = heartbeatEvents(h.db)[0];
-  assert.deepEqual(event?.['started'], ['overpour:P-1']);
 });
 
 test('BULLPEN-156: a heartbeat passes over tickets Workbench would refuse to claim and counts them by reason', async () => {
@@ -702,11 +702,11 @@ test('a run started while Leon cannot be woken is reported on the next wake, onc
   const spy = withDispatcher(h);
   h.world.ready = { pour: [ticket('P-1', 'pour')] };
   h.deps.leon = { handle: async () => { throw new Error('system turn timed out'); } };
-  assert.equal((await runHeartbeat(h.deps)).wokeLeon, false);
+  assert.equal((await runHeartbeat(h.deps, { alwaysWake: true })).wokeLeon, false);
   assert.equal(spy.calls.length, 1);
   const prompts: string[] = [];
   h.deps.leon = { handle: async (text) => { prompts.push(text); return LEON_REPLY; } };
-  const retried = await runHeartbeat(h.deps);
+  const retried = await runHeartbeat(h.deps, { alwaysWake: true });
   assert.equal(retried.wokeLeon, true);
   assert.equal(retried.started, undefined);
   assert.deepEqual(retried.changes, [{ kind: 'auto_started', ref: 'overpour:P-1' }]);
