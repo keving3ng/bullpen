@@ -84,9 +84,16 @@ export function recordAgentRunLost(db: DatabaseSync, id: string, reason: string)
   db.prepare('UPDATE agent_runs SET lost_reason = ? WHERE id = ? AND lost_reason IS NULL AND exited = 0').run(reason, id);
 }
 
-export function saveAgentRecords(db: DatabaseSync, id: string, records: readonly StoredAgentRecord[], ackedThrough: number, exited: boolean): void {
-  const insert = db.prepare('INSERT INTO agent_run_records (run_id, seq, record) VALUES (?, ?, ?)');
-  for (const record of records) insert.run(id, record.seq, record.json);
+export interface ReceivedRecords {
+  records: readonly StoredAgentRecord[];
+  ackedThrough: number;
+  exited: boolean;
+  receivedAt: Date;
+}
+
+export function saveAgentRecords(db: DatabaseSync, id: string, { records, ackedThrough, exited, receivedAt }: ReceivedRecords): void {
+  const insert = db.prepare('INSERT INTO agent_run_records (run_id, seq, record, received_at) VALUES (?, ?, ?, ?)');
+  for (const record of records) insert.run(id, record.seq, record.json, receivedAt.toISOString());
   db.prepare('UPDATE agent_runs SET acked_through = ?, exited = MAX(exited, ?) WHERE id = ?').run(ackedThrough, exited ? 1 : 0, id);
 }
 
@@ -95,4 +102,19 @@ export function listAgentRecordJson(db: DatabaseSync, id: string): string[] {
     .prepare('SELECT record FROM agent_run_records WHERE run_id = ? ORDER BY seq')
     .all(id)
     .map((row) => String(row['record']));
+}
+
+export function listStoredAgentRecords(db: DatabaseSync, id: string): Array<{ json: string; receivedAt: string | undefined }> {
+  return db
+    .prepare('SELECT record, received_at FROM agent_run_records WHERE run_id = ? ORDER BY seq')
+    .all(id)
+    .map((row) => ({ json: String(row['record']), receivedAt: optionalText(row['received_at']) }));
+}
+
+export function readThroughOf(db: DatabaseSync, id: string): number {
+  return Number(db.prepare('SELECT read_through FROM agent_runs WHERE id = ?').get(id)?.['read_through'] ?? 0);
+}
+
+export function saveReadThrough(db: DatabaseSync, id: string, seq: number): void {
+  db.prepare('UPDATE agent_runs SET read_through = ? WHERE id = ?').run(seq, id);
 }

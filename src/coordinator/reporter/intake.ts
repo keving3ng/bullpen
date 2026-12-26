@@ -19,6 +19,7 @@ import type { AgentRunRow } from '../../store/agent-runs.js';
 import { appendEvent } from '../../store/events.js';
 import type { Redactor } from '../../store/redact.js';
 import { errorMessage } from '../../errors.js';
+import { inTransaction } from '../../store/transaction.js';
 import { MAX_STDERR_CHARS } from '../attempt.js';
 import { acceptRecords, agentRecordSchema, batchSchema, CONTRACT_VERSION, jobSchema, jobSecretForms } from './contract.js';
 import type { AgentRecord, Job } from './contract.js';
@@ -162,26 +163,6 @@ async function readContractBody(request: IncomingMessage, maxBytes: number): Pro
   return body;
 }
 
-function inTransaction<T>(db: DatabaseSync, work: () => T): T {
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const result = work();
-    db.exec('COMMIT');
-    return result;
-  } catch (error) {
-    rollbackAndRethrow(db, error);
-  }
-}
-
-function rollbackAndRethrow(db: DatabaseSync, cause: unknown): never {
-  try {
-    db.exec('ROLLBACK');
-  } catch (rollbackError) {
-    throw new AggregateError([cause, rollbackError], `${errorMessage(cause)}; its rollback failed`, { cause });
-  }
-  throw cause;
-}
-
 function stateOf(run: AgentRunRow): AgentRunState {
   if (run.exited || run.lostReason !== undefined) return 'confirmed';
   if (run.stopRequested) return 'stop';
@@ -275,7 +256,8 @@ async function records(context: Context, request: IncomingMessage, runId: string
     const run = authenticateAgent(context, request, runId, runHash);
     const result = acceptRecords(run.ackedThrough, batch.records);
     const stored = result.accepted.map((record) => ({ seq: record.seq, json: JSON.stringify(redactRecord(context.redactor, record)) }));
-    saveAgentRecords(context.db, runId, stored, result.ackedThrough, result.accepted.some((record) => record.kind === 'exit'));
+    const exited = result.accepted.some((record) => record.kind === 'exit');
+    saveAgentRecords(context.db, runId, { records: stored, ackedThrough: result.ackedThrough, exited, receivedAt: context.now() });
     return result.ackedThrough;
   });
   return { ackedThrough };

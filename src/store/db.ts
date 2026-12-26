@@ -763,6 +763,8 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: 'decision_queue', column: 'standalone', definition: 'INTEGER NOT NULL DEFAULT 0' },
   { table: 'decision_queue', column: 'walk_at', definition: 'TEXT' },
   { table: 'agent_runs', column: 'container_token_hash', definition: 'TEXT' },
+  { table: 'agent_runs', column: 'read_through', definition: 'INTEGER NOT NULL DEFAULT 0' },
+  { table: 'agent_run_records', column: 'received_at', definition: 'TEXT' },
 ];
 
 function hasColumn(db: DatabaseSync, table: string, column: string): boolean {
