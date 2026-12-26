@@ -248,3 +248,26 @@ It is the setup and removal half of area G. The supervisor keeps what decides an
 To revert, find the commit `run-workspace.ts prepares and removes each run's environment and worktrees` with
 `git log --oneline --grep BULLPEN-275`, run `git revert <sha>`, then `npm test`. It reverts alone: the commit that pins
 today's behaviour comes before it and passes with or without it. No schema or stored data changed.
+
+### Claims and leases (BULLPEN-276)
+
+`claim-lease.ts` claims a run's ticket, recovers a claim whose answer was lost, renews the lease and remembers that it
+was lost. Each run has one `ClaimLease`, which holds the only in-memory copy of the claim token (the `runs` row keeps a stored one). It gets `db` (to see whether
+another run holds a token), a Workbench client cut down to claim, read and heartbeat, and callbacks. The supervisor keeps:
+
+- The heartbeat interval and the run deadline, because timers in a new file would need a new lint baseline entry.
+- Cancellation (`terminate` and the process kill). The lease asks whether the run is ending and reports a lost lease.
+- The `UPDATE runs SET claim_token` write, the failed-claim outcome and comment, every release, and restart
+  reconciliation.
+
+| `claim-lease.ts` | What it does | Supervisor calls it |
+| --- | --- | --- |
+| `acquire` | claims the ticket, or takes back its own claim after a lost answer | when the run starts |
+| `renewFirst` | renews the first short lease, with retries | right after the token is stored |
+| `renew` | renews once, unless a renewal is in flight or the run is ending | on each heartbeat interval |
+| `settledLost` | waits for the renewal in flight and says whether the lease was lost | before delivery and before the final write |
+| `renewStoredClaim` | renews a claim kept in a `runs` row | while a run waits on a self-deploy |
+
+To revert, find the commit `claim-lease.ts claims each ticket, recovers a lost claim answer and keeps the lease` with
+`git log --oneline --grep BULLPEN-276`, run `git revert <sha>`, then `npm test`. It reverts alone: the commit that pins
+today's behaviour comes before it and passes with or without it. No schema or stored data changed.
