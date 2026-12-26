@@ -139,6 +139,7 @@ interface FakeOptions {
   overpourDeniedPaths?: string[];
   overpourAuthor?: GitIdentity;
   guardedOutcome?: GuardedPushOutcome;
+  onGuardedPush?: () => void;
   writesHeldBundle?: boolean;
   openedPull?: { url: string; autoMergeError?: string } | Error;
   overpourDelivery?: DeliveryMode;
@@ -708,6 +709,7 @@ function makeHarness(options: FakeOptions): Harness {
   const guardedInputs: GuardedPushInput[] = [];
   const guardedPush = async (input: GuardedPushInput): Promise<GuardedPushOutcome> => {
     guardedInputs.push(input);
+    options.onGuardedPush?.();
     if (options.writesHeldBundle === true && input.heldBundlePath !== undefined) {
       mkdirSync(dirname(input.heldBundlePath), { recursive: true });
       writeFileSync(input.heldBundlePath, 'bundle');
@@ -5411,4 +5413,102 @@ test('BULLPEN-275: dependencies that could not be installed are recorded, not na
   assert.doesNotMatch(h.spawns[0]?.args.join(' ') ?? '', /## Dependencies/);
   const timing = h.events().find((e) => e.kind === 'setup_timing')?.payload;
   assert.deepEqual([timing?.['deps'], timing?.['depsReason']], ['failed', 'npm ci exited 1']);
+});
+
+async function loseLease(h: Harness, options: FakeOptions): Promise<void> {
+  const landed = (): number => h.wbCalls.filter((call) => call.method === 'heartbeat_done').length;
+  options.heartbeatError = 409;
+  const before = landed();
+  await waitFor(() => landed() > before);
+}
+
+test('BULLPEN-277: a lease lost while a proposal is filed hands no pull request to the watch', async () => {
+  const options: FakeOptions = { fixture: 'stream-ok.jsonl', result: { ...PR_DONE_RESULT, proposal: PROPOSAL }, heartbeatMs: 20, gitResult: mainListing([MAIN_BEFORE]), overpourDeploy: { kind: 'none' }, overpourDelivery: 'pr', pullViews: [pullView()] };
+  const h = makeHarness(options);
+  options.duringProposal = () => loseLease(h, options);
+  const runId = await dispatchAndWait(h);
+  assert.equal(h.runRow(runId)?.['status'], 'lost_claim');
+  assert.deepEqual(writes(h.wbCalls), []);
+  assert.equal(h.pullReads.length, 0);
+  assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM pr_watches').get()?.['n'], 0);
+});
+
+test('BULLPEN-277: a lease lost during the first Keg read hands no run to the self-deploy wait', async () => {
+  let answer = (): void => undefined;
+  const selfDeployGate = new Promise<void>((resolve) => { answer = resolve; });
+  const options: FakeOptions = { ...SELF_DEPLOY_OPTIONS, fixture: 'stream-ok.jsonl', result: DONE_RESULT, heartbeatMs: 20, selfDeployRecord: recordFor(TICKET_ID), selfDeployViews: [selfDeployView('watching', { workbench_task_id: TICKET_ID })], selfDeployGate };
+  const h = makeHarness(options);
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
+  await waitFor(() => h.selfDeployReads.length === 1);
+  await loseLease(h, options);
+  answer();
+  await h.sup.whenIdle(guard.runId ?? '');
+  assert.equal(h.runRow(guard.runId ?? '')?.['status'], 'lost_claim');
+  assert.equal(h.runRow(guard.runId ?? '')?.['self_deploy_since'], null);
+  assert.deepEqual(writes(h.wbCalls), []);
+});
+
+test('BULLPEN-277: a stored pull request watch is picked up after a restart and closed', async () => {
+  const h = prHarness({ heartbeatMs: 10, pullViews: [pullView({ state: 'closed', merged: true, mergeCommitSha: 'a'.repeat(40) })] });
+  h.db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at) VALUES ('old-run', 'overpour', ?, 0, 'review', '2026-11-30T00:00:00Z')").run(TICKET_ID);
+  h.db.prepare("INSERT INTO pr_watches (run_id, project, ticket, pr_url, since, unreachable_since, verified) VALUES ('old-run', 'overpour', ?, ?, '2026-11-30T00:00:00Z', NULL, 1)").run(TICKET_ID, PR_URL);
+  h.ticketStates.set(TICKET_ID, { status: 'review', blocker: undefined });
+  await h.sup.reconcileOnStartup();
+  h.sup.startBackgroundChecks();
+  await waitFor(() => h.runRow('old-run')?.['status'] === 'done');
+  await h.sup.stopBackgroundChecks();
+  assert.deepEqual(patches(h).map((p) => p['status']), ['done']);
+  assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM pr_watches').get()?.['n'], 0);
+});
+
+test('BULLPEN-277: a merged pull request closes its ticket and starts the push check once, however often it is rechecked', async () => {
+  const deploys: PushDeployDone[] = [];
+  const h = prHarness({ overpourDeploy: { kind: 'push' }, pullViews: [pullView(), pullView({ state: 'closed', merged: true, mergeCommitSha: 'a'.repeat(40) })], onPushDeployDone: (deploy) => deploys.push(deploy) });
+  await dispatchAndWait(h);
+  assert.equal(deploys.length, 0, 'nothing is live while the pull request is open');
+  await Promise.all([h.sup.recheckPullRequests(), h.sup.recheckPullRequests()]);
+  await h.sup.recheckPullRequests();
+  assert.deepEqual(patches(h).map((p) => p['status']), ['blocked', 'done']);
+  assert.equal(h.events().filter((e) => e.kind === 'done').length, 1);
+  assert.deepEqual(deploys.map((deploy) => [deploy.project.name, deploy.ticket, deploy.commit]), [['overpour', TICKET_ID, 'a'.repeat(40)]]);
+});
+
+test('BULLPEN-277: a live check that fails after a merge blocks the ticket and starts no push check', async () => {
+  const deploys: PushDeployDone[] = [];
+  const failed: LiveCheckOutcome = { kind: 'blocked', reason: 'Independent live check: not_met', cause: 'verification' };
+  const h = prHarness({ overpourDeploy: { kind: 'push' }, liveCheck: failed, pullViews: [pullView(), pullView({ state: 'closed', merged: true, mergeCommitSha: 'a'.repeat(40) })], onPushDeployDone: (deploy) => deploys.push(deploy) });
+  const runId = await dispatchAndWait(h);
+  await h.sup.recheckPullRequests();
+  assert.deepEqual(patches(h).map((p) => p['status']), ['blocked', 'blocked']);
+  assert.equal(lastBlocker(h)['reason'], failed.reason);
+  assert.equal(h.runRow(runId)?.['status'], 'blocked');
+  assert.deepEqual(h.liveChecks.map((check) => check.releaseVerified), [false]);
+  assert.deepEqual(deploys, []);
+});
+
+test('BULLPEN-277: a self-deploy Keg finishes later is live checked, then closed exactly once', async () => {
+  const failed: LiveCheckOutcome = { kind: 'blocked', reason: 'Independent live check: not_met', cause: 'verification' };
+  for (const [liveCheck, status] of [[undefined, 'done'], [failed, 'blocked']] as const) {
+    const views = [selfDeployView('watching', { workbench_task_id: TICKET_ID }), succeededView(TICKET_ID)];
+    const h = selfHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, selfDeployRecord: recordFor(TICKET_ID), selfDeployViews: views, ...(liveCheck === undefined ? {} : { liveCheck }) });
+    const runId = await dispatchAndWait(h);
+    await Promise.all([h.sup.recheckSelfDeploys(), h.sup.recheckSelfDeploys()]);
+    await h.sup.recheckSelfDeploys();
+    assert.deepEqual(patches(h).map((p) => p['status']), [status], status);
+    assert.equal(h.runRow(runId)?.['status'], status, status);
+    assert.equal(h.events().filter((e) => e.kind === 'run_end').length, 1, status);
+    assert.equal(h.events().filter((e) => e.kind === status).length, 1, status);
+    assert.deepEqual(h.liveChecks.map((check) => check.releaseVerified), [true], status);
+  }
+});
+
+test('BULLPEN-277: every coordinator process is stopped again after the run, before Bullpen pushes', async () => {
+  const seen: number[] = [];
+  const holder: { h?: Harness } = {};
+  const count = (): number => kills(holder.h?.guardedExecCalls ?? []);
+  const h = deniedHarness({ onDispatchAudit: () => seen.push(count()), onGuardedPush: () => seen.push(count()) });
+  holder.h = h;
+  await dispatchAndWait(h);
+  assert.equal(seen.length, 2);
+  assert.ok((seen[1] ?? 0) > (seen[0] ?? 0), `kill-all counts at spawn and at push: ${seen.join(', ')}`);
 });
