@@ -237,9 +237,9 @@ test('BULLPEN-322: an item an agent cannot verify (the BULLPEN-191 case) is note
   }
 });
 
-test('BULLPEN-322: a second triage replaces the follow-up section and keeps the reading list', () => {
+test('BULLPEN-322: a second triage replaces the follow-up section and keeps the reading list and what a person wrote below', () => {
   const followUps = (item: string): TriageDecision => ({ action: 'ready', fields: { acceptance: undefined, workType: undefined, addDependsOn: [], readingList: { startHere: ['src/'], skip: [] }, followUps: [{ item, needs: 'other_repo' }] } });
   const first = String(triagePatch(task(), followUps('old item'), IDENTITY)['description']);
-  const second = String(triagePatch(task({ description: first }), followUps('new item'), IDENTITY)['description']);
-  assert.equal(second, `d\n\n${READING_LIST_MARKER}\nStart here:\n- src/\n\n${FOLLOW_UP_MARKER}\n- new item (needs another repo)`);
+  const second = String(triagePatch(task({ description: `${first}\n- a person's bullet` }), followUps('new item'), IDENTITY)['description']);
+  assert.equal(second, `d\n\n${READING_LIST_MARKER}\nStart here:\n- src/\n\n${FOLLOW_UP_MARKER}\n- new item (needs another repo)\n\n- a person's bullet`);
 });

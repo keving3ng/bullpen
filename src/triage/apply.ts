@@ -51,28 +51,29 @@ function listLines(title: string, entries: readonly string[]): string[] {
 }
 
 const LIST_TITLES = new Set(['Start here:', 'Skip:']);
+type OwnsLine = (line: string) => boolean;
 
-function endOfSection(lines: string[], markerLine: number): number {
+const isReadingListLine: OwnsLine = (line) => LIST_TITLES.has(line) || line.startsWith('- ');
+
+const isFollowUpLine: OwnsLine = (line) => line.startsWith('- ') && Object.values(FOLLOW_UP_NEEDS_TEXT).some((needs) => line.endsWith(` (needs ${needs})`));
+
+function endOfSection(lines: string[], markerLine: number, owns: OwnsLine): number {
   let end = markerLine + 1;
-  while (end < lines.length) {
-    const line = lines[end] ?? '';
-    if (!LIST_TITLES.has(line) && !line.startsWith('- ')) break;
-    end += 1;
-  }
+  while (end < lines.length && owns(lines[end] ?? '')) end += 1;
   return end;
 }
 
-function withSection(description: string, marker: string, body: readonly string[]): string {
+function withSection(description: string, marker: string, body: readonly string[], owns: OwnsLine): string {
   const section = [marker, ...body];
   const lines = description.split('\n');
   const markerLine = lines.lastIndexOf(marker);
   const own = (markerLine === -1 ? description : lines.slice(0, markerLine).join('\n')).trimEnd();
-  const below = markerLine === -1 ? '' : lines.slice(endOfSection(lines, markerLine)).join('\n').trim();
+  const below = markerLine === -1 ? '' : lines.slice(endOfSection(lines, markerLine, owns)).join('\n').trim();
   return [own, section.join('\n'), below].filter((part) => part !== '').join('\n\n');
 }
 
 export function withReadingList(description: string, list: ReadingList): string {
-  return withSection(description, READING_LIST_MARKER, [...listLines('Start here:', list.startHere), ...listLines('Skip:', list.skip)]);
+  return withSection(description, READING_LIST_MARKER, [...listLines('Start here:', list.startHere), ...listLines('Skip:', list.skip)], isReadingListLine);
 }
 
 function cleanFollowUps(followUps: readonly FollowUp[], redact: (text: string) => string): FollowUp[] {
@@ -80,7 +81,7 @@ function cleanFollowUps(followUps: readonly FollowUp[], redact: (text: string) =
 }
 
 function withFollowUps(description: string, followUps: readonly FollowUp[]): string {
-  return withSection(description, FOLLOW_UP_MARKER, followUps.map(({ item, needs }) => `- ${item} (needs ${FOLLOW_UP_NEEDS_TEXT[needs]})`));
+  return withSection(description, FOLLOW_UP_MARKER, followUps.map(({ item, needs }) => `- ${item} (needs ${FOLLOW_UP_NEEDS_TEXT[needs]})`), isFollowUpLine);
 }
 
 export function cleanDecision(decision: TriageDecision, redact: (text: string) => string): TriageDecision {
