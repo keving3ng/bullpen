@@ -1,13 +1,13 @@
 import { writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { sleepUnlessAborted } from '../async.js';
+import { abortableFetch } from '../clients/abortable-fetch.js';
 import { createReviewer, gitRunner } from '../selfdeploy/process.js';
 import { ATTEMPT_FILE_NAME, runSelfDeploy } from '../selfdeploy/run.js';
 import type { SelfDeployDeps } from '../selfdeploy/run.js';
 import { Redactor } from '../store/redact.js';
+import { untrustedLines } from './untrusted-lines.js';
 
-const TEST_LINE_PREFIX = 'test| ';
-const LINE_BREAKS = /\r\n|[\r\n\u2028\u2029]/;
 const HELD_IN_MEMORY_DIR = 'in-memory';
 const TOKEN_NAME = 'keg-token';
 
@@ -34,10 +34,6 @@ export interface LiveDeployInput {
   pollIntervalMs?: number;
   announceLoosening: (notice: LooseningNotice) => Promise<void>;
   signal: AbortSignal;
-}
-
-function asTestOutput(output: string): string[] {
-  return output.split(LINE_BREAKS).map((line) => `${TEST_LINE_PREFIX}${line}`);
 }
 
 function virtualFiles(input: LiveDeployInput): { tokenFile: string; read: (path: string) => Promise<string> } {
@@ -71,14 +67,14 @@ export async function runLiveDeploy(input: LiveDeployInput): Promise<{ code: num
     runTests: async () => {
       const tests = await input.runTests(signal);
       signal.throwIfAborted();
-      testLines.push(...asTestOutput(redactor.redact(tests.output)));
+      testLines.push(untrustedLines('test', redactor.redact(tests.output)));
       return tests.passed;
     },
     claude: reviewer.run,
-    fetch: (url, init) => input.fetch(url, { ...init, signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal }),
+    fetch: abortableFetch(input.fetch, signal),
     env: { ...input.selfDeployEnv, KEG_TOKEN_FILE: files.tokenFile, BULLPEN_SELF_DEPLOY_FILE: input.recordFile },
     readTextFile: files.read,
-    writeTextFile: (path, content) => writeFile(path, content, { encoding: 'utf8', signal }),
+    writeTextFile: (path, content) => writeFile(path, content, 'utf8'),
     registerSecret: register,
     print,
     reportUsage: () => lines.push(...reviewer.takeUsageLines()),

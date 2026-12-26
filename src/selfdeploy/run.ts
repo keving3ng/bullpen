@@ -436,10 +436,10 @@ async function deploy(deps: SelfDeployDeps): Promise<void> {
   deps.reportUsage();
   const accepted = await submitOrRefuse(connection, submission, deps.fetch);
   deps.print(JSON.stringify(accepted));
-  const held = needsKevin.length > 0 || accepted.state === PENDING_APPROVAL;
-  await announceLoosening(deps, verdict.loosens, commitSha, range.tickets, held);
   const summary = releaseReviewOf(verdict, riskCategories(diff).map(({ category }) => category));
   await recordSelfDeploy(deps, settings, accepted, commitSha, { diff: diffStat, reviewedFiles: verdict.reviewedFiles ?? [], summary }, notes);
+  const held = needsKevin.length > 0 || accepted.state === PENDING_APPROVAL;
+  await announceLoosening(deps, verdict.loosens, commitSha, range.tickets, held);
   const poll = pollSettingsFrom(deps);
   const outcome = await awaitSelfDeployOutcome(connection, accepted.self_deploy_id, accepted.state, deps.fetch, poll);
   reportOutcome(deps, accepted.self_deploy_id, outcome, poll.timeoutMs);

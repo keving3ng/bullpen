@@ -7,6 +7,7 @@ import { COORD_DIR_MODE, RUNS_DIR_MODE } from '../coordinator/paths.js';
 import type { FsOps } from '../fs-ops.js';
 import { runLiveDeploy } from './live-deploy.js';
 import type { CandidateTests, LooseningNotice } from './live-deploy.js';
+import { untrustedLines } from './untrusted-lines.js';
 
 const RELEASES_DIR_NAME = 'release';
 const CANDIDATE_DIR_NAME = 'candidate';
@@ -161,7 +162,7 @@ export async function runReleaseSelfDeploy(fs: FsOps, input: ReleaseRunInput): P
     input.user,
     input.signal,
   );
-  if (clone.code !== 0) return { step: 'clone', ...clone };
+  if (clone.code !== 0) return { step: 'clone', code: clone.code, output: untrustedLines('clone', clone.output) };
   const gitEnv = inheritedEnv(paths.liveHome);
   const liveClone = await runAsCoord(
     { args: ['git', 'clone', '--quiet', '--branch', 'main', input.bundlePath, paths.live], cwd: paths.dir, env: gitEnv, timeoutMs: CLONE_TIMEOUT_MS },
@@ -174,7 +175,7 @@ export async function runReleaseSelfDeploy(fs: FsOps, input: ReleaseRunInput): P
     input.user,
     input.signal,
   );
-  if (install.code !== 0) return { step: 'install', ...install };
+  if (install.code !== 0) return { step: 'install', code: install.code, output: untrustedLines('install', install.output) };
   const deploy = await runLiveDeploy({
     liveDir: paths.live,
     gitEnv,
