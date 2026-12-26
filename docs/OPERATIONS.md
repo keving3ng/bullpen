@@ -572,7 +572,7 @@ When they differ (or Keg records none) it:
    it. Such a commit is never retried: the next release waits for main to move. Everything else is passing trouble
    and backs off an hour with no notice: fetching main, Workbench reads, the clone, `npm ci`, minting, Keg unreachable
    or busy, a reviewer outage (exit 1), or Keg ending it `failed`. A commit that defers 3 times for a reason other than Keg being rate limited or busy with another self-deploy is
-   recorded final with one notice naming the last error. Keg's freeze cannot be read, so a freeze refusal waits 6 h and
+   recorded final with one notice naming the last error. The tries of a candidate (below) count against main's commit, however many times it is rebuilt (BULLPEN-347). Keg's freeze cannot be read, so a freeze refusal waits 6 h and
    counts toward those 3. Each attempt writes its release id to `self-deploy-attempt` beside the Keg token file in its
    own workspace; `npm run self-deploy` reads it only from there (never from env) and adds it to Keg's idempotency
    key, so a retry is a new request rather than a replay or an `idempotency_conflict`;

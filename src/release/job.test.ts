@@ -1978,3 +1978,20 @@ test('BULLPEN-364: ending an in-flight hold keeps the wait and the counted try o
   assert.equal(h.db.prepare("SELECT retry_after FROM self_releases WHERE id = 'rel-open'").get()?.['retry_after'], new Date(START.getTime() + HOUR_MS).toISOString());
   assert.equal(deferredTriesOf(h.db, HEAD), 1);
 });
+
+test('BULLPEN-347: candidates rebuilt under new commits share the tries of their main head, so the cap holds', async () => {
+  const outage: ReleaseRunOutcome = { step: 'self-deploy', code: 1, output: 'self-deploy failed: the reviewer could not run: API 529' };
+  const h = setup({ accepted: false, outcomes: [blockedOn(['BULLPEN-95'])], outcome: outage });
+  const build = h.deps.supervisor.buildCandidate;
+  let built = 0;
+  h.deps.supervisor.buildCandidate = async (project, input) => {
+    const candidate = await build(project, input);
+    built += 1;
+    return { ...candidate, bundle: { ...candidate.bundle, commit: String(built).padStart(40, '7') } };
+  };
+  for (let beat = 0; beat < 8; beat += 1) {
+    await h.beats(1);
+    h.clock.now = new Date(h.clock.now.getTime() + HOUR_MS + 1);
+  }
+  assert.equal(h.runs.length, 1 + MAX_DEFERRED_TRIES, 'the whole of main once, then the candidate until the cap');
+});

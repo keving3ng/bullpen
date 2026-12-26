@@ -1583,7 +1583,7 @@ export class ReleaseJob {
 
   private async defer(row: ReleaseRow, reason: string, kind: DeferralKind = 'trouble'): Promise<void> {
     const counts = kind !== 'keg_busy' && kind !== 'keg_in_flight';
-    if (counts && deferredTriesOf(this.deps.db, row.head) + 1 >= MAX_DEFERRED_TRIES) {
+    if (counts && deferredTriesOf(this.deps.db, row.candidateOf ?? row.head) + 1 >= MAX_DEFERRED_TRIES) {
       await this.end(row, 'failed', `gave up after ${MAX_DEFERRED_TRIES} tries; the last error: ${reason}`);
       return;
     }

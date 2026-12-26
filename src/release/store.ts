@@ -10,6 +10,7 @@ export interface ReleaseRow {
   id: string;
   startedAt: string;
   head: string;
+  candidateOf: string | undefined;
   tickets: string[];
   anchor: string;
   closable: string[];
@@ -65,6 +66,7 @@ function rowOf(raw: Record<string, unknown>): ReleaseRow {
     id: String(raw['id']),
     startedAt: String(raw['started_at']),
     head: String(raw['head']),
+    candidateOf: optionalText(raw['candidate_of']),
     tickets: idList(raw['tickets']),
     anchor: String(raw['anchor']),
     closable: idList(raw['closable']),
@@ -156,8 +158,8 @@ export function endRelease(
   );
 }
 
-export function deferredTriesOf(db: DatabaseSync, head: string): number {
-  const raw = db.prepare("SELECT COUNT(*) AS n FROM self_releases WHERE head = ? AND state = 'deferred' AND counts_toward_cap = 1").get(head);
+export function deferredTriesOf(db: DatabaseSync, mainHead: string): number {
+  const raw = db.prepare("SELECT COUNT(*) AS n FROM self_releases WHERE COALESCE(candidate_of, head) = ? AND state = 'deferred' AND counts_toward_cap = 1").get(mainHead);
   return Number(raw?.['n'] ?? 0);
 }
 
