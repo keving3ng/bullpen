@@ -287,8 +287,8 @@ or a yes/no check.
 | `pr-delivery.ts` | hands a pull request to the watch, decides and writes a watched one, checks main was not pushed | `handOff`, `checkWatched`, `finishWatch`, `checkMainUntouched` |
 | `self-deploy-handoff.ts` | whether a self-deploy run waits for Keg, its recorded self-deploy, claim renewal, park and final ticket writes (the watch stays in `awaiting-deploy.ts`) | `runEnd`, `captureRecord`, `recordFor`, `renewClaim`, `park`, `writeFinish` |
 
-Reconciled with BULLPEN-201 on main: stopping runs for a release (`releaseStopCandidates`, `stopForRelease`) stays in the
-supervisor, and closing merged work from a live release moved unchanged into `live-delivery.ts`.
+Reconciled with BULLPEN-201 on main: what it added to the supervisor is the release job's candidate helpers
+(`buildCandidate`, `joinCandidate` and their git setup). They are area D, not delivery, and stay where they are.
 
 BULLPEN-555 (a lease lost after the coordinator ends can still reach the guarded push) is unchanged.
 

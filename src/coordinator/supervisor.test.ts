@@ -5512,3 +5512,17 @@ test('BULLPEN-277: every coordinator process is stopped again after the run, bef
   assert.equal(seen.length, 2);
   assert.ok((seen[1] ?? 0) > (seen[0] ?? 0), `kill-all counts at spawn and at push: ${seen.join(', ')}`);
 });
+
+test('BULLPEN-277: a GitHub token that cannot be read at push time pushes nothing and blocks the ticket', async () => {
+  let readsBeforePush = 0;
+  const holder: { h?: Harness } = {};
+  const counted = deniedHarness({ onGuardedPush: () => { readsBeforePush = holder.h?.secretReads.get('github-token') ?? 0; } });
+  holder.h = counted;
+  await dispatchAndWait(counted);
+  const h = deniedHarness({ failSecret: 'github-token', failSecretAfterReads: readsBeforePush - 1 });
+  const runId = await dispatchAndWait(h);
+  assert.equal(h.spawns.length, 1, 'setup succeeded');
+  assert.equal(h.guardedInputs.length, 0);
+  assert.equal(h.runRow(runId)?.['status'], 'blocked');
+  assert.match(String(lastBlocker(h)['reason']), /could not set up its check .*pushed nothing/);
+});
