@@ -5288,3 +5288,87 @@ test('BULLPEN-265: a run is told the lessons Kevin put in use for its project, a
   assert.ok(!prompt.includes('Not for this project.') && !prompt.includes('model text'));
   assert.deepEqual(h.events().filter((event) => event.kind === 'lesson').map((event) => event.payload), [{ runId, change: 'given', lessons: [1] }]);
 });
+
+const seedDirs = (h: Harness): string[] => readdirSync(join(h.dataDir, 'guarded-push')).filter((name) => name.startsWith('seed-'));
+const workDirIn = (h: Harness, reposDir: string): string => join(h.dataDir, reposDir, `overpour--${TICKET_ID}`);
+
+test('BULLPEN-275: a worktree that cannot be added leaves no seed dir, run dir or work dir, in a normal and a guarded run', async () => {
+  const gitResult = (args: string[]): { code: number; stdout: string } | undefined => (args[0] === 'worktree' && args[2] === '-B' ? { code: 128, stdout: '' } : undefined);
+  const cases: Array<[Harness, string]> = [
+    [makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, gitResult }), 'repos'],
+    [deniedHarness({ gitResult }), 'guarded-repos'],
+  ];
+  for (const [h, reposDir] of cases) {
+    const runId = await dispatchAndWait(h);
+    assert.equal(h.spawns.length, 0, reposDir);
+    assert.equal(h.runRow(runId)?.['outcome'], 'setup_failed', reposDir);
+    assert.match(String(lastBlocker(h)['reason']), /git worktree failed \(exit 128\)/, reposDir);
+    assert.deepEqual(seedDirs(h), [], reposDir);
+    assert.equal(existsSync(join(h.dataDir, 'run', runId)), false, reposDir);
+    assert.equal(existsSync(workDirIn(h, reposDir)), false, reposDir);
+  }
+});
+
+test('BULLPEN-275: a tool repo that cannot be fetched drops the project seed already made and creates no run dir', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, failToolClone: true });
+  await dispatchAndWait(h);
+  assert.equal(h.seedInputs.length, 2);
+  assert.deepEqual(seedDirs(h), []);
+  assert.deepEqual(h.fsCalls.filter((c) => c.op === 'writeNewFile' || c.op === 'mkdirNew'), []);
+});
+
+test('BULLPEN-275: a coordinator credential that cannot be read stops setup before a GitHub token is read or anything is fetched', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, failSecret: 'claude-oauth-token' });
+  const runId = await dispatchAndWait(h);
+  assert.equal(h.runRow(runId)?.['outcome'], 'setup_failed');
+  assert.equal(h.secretReads.get('github-token'), undefined);
+  assert.equal(h.secretReads.get('github-keg-cli-token'), undefined);
+  assert.equal(h.seedInputs.length, 0);
+});
+
+test('BULLPEN-275: a stop during setup spawns no coordinator and removes the run dir and work dir', async () => {
+  let reached = false;
+  let release = (): void => {};
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const h = makeHarness({
+    fixture: 'stream-ok.jsonl', result: DONE_RESULT,
+    onGit: async (args) => {
+      if (args[0] !== 'worktree' || args[2] !== '-B') return;
+      reached = true;
+      await gate;
+    },
+  });
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
+  const runId = guard.runId ?? '';
+  await waitFor(() => reached);
+  const stopped = h.sup.stop(runId, 'Kevin asked to stop');
+  release();
+  await stopped;
+  assert.equal(h.spawns.length, 0);
+  assert.equal(h.runRow(runId)?.['status'], 'stopped');
+  assert.equal(existsSync(join(h.dataDir, 'run', runId)), false);
+  assert.equal(existsSync(workDirIn(h, 'repos')), false);
+});
+
+test('BULLPEN-275: a work dir of a sandbox whose user is not configured is kept, with a warning and no git', async () => {
+  const h = makeHarness({});
+  const workDir = workDirIn(h, 'guarded-repos');
+  mkdirSync(workDir, { recursive: true });
+  h.db
+    .prepare("INSERT INTO runs (id, project, ticket, directive, status, claim_token, worktree, started_at) VALUES ('old-run', 'overpour', ?, 0, 'running', ?, ?, '2026-11-30T00:00:00Z')")
+    .run(TICKET_ID, CLAIM_TOKEN, workDir);
+  await h.sup.reconcileOnStartup();
+  assert.ok(existsSync(workDir));
+  assert.ok(h.events().some((e) => e.kind === 'warn' && String(e.payload['message']).includes('the guarded user is not configured')));
+  assert.equal(h.gitCalls.length, 0);
+});
+
+test('BULLPEN-275: dependencies that could not be installed are recorded, not named in the prompt, and the run goes on', async () => {
+  const depsReadier: SupervisorDeps['depsReadier'] = async () => ({ outcome: 'failed', reason: 'npm ci exited 1' });
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, setupTiming: true, depsReadier });
+  const runId = await dispatchAndWait(h);
+  assert.equal(h.runRow(runId)?.['status'], 'done');
+  assert.doesNotMatch(h.spawns[0]?.args.join(' ') ?? '', /## Dependencies/);
+  const timing = h.events().find((e) => e.kind === 'setup_timing')?.payload;
+  assert.deepEqual([timing?.['deps'], timing?.['depsReason']], ['failed', 'npm ci exited 1']);
+});
