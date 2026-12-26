@@ -5695,7 +5695,7 @@ interface RecordedRun {
 
 const STUCK_RESULT = { status: 'blocked', summary: 'Stuck', evidence: {}, blocker_reason: 'tests fail and I cannot see why' };
 const CHEAPER = { ticketFields: { implementationModel: 'haiku' } };
-const SAVED_TABLES = ['run_state', 'run_attempts', 'run_facts'] as const;
+const SAVED_TABLES = ['run_state', 'run_attempts', 'run_facts', 'run_messages'] as const;
 
 const RESTARTED_CASE = 'a restarted attempt does not use up an attempt';
 
@@ -5930,11 +5930,37 @@ test('BULLPEN-525: an unfinished run rebuilds with what its next attempt needs, 
     ['no decision yet', 'SELECT 1', 'pending'],
     ['the approval was never saved', "DELETE FROM run_facts WHERE name = 'approvedFingerprint'", 'unresolved'],
     ['the self start cannot be read', "UPDATE run_facts SET value = '{' WHERE name = 'selfStart'", 'unresolved'],
+    ['the deadline was never saved', 'UPDATE run_state SET deadline_at = NULL', 'unresolved'],
+    ['the deadline cannot be read', "UPDATE run_state SET deadline_at = 'half'", 'unresolved'],
   ];
   for (const [label, sql, kind] of cases) {
     const db = savedUpTo(failedRun, 0, 0);
     db.exec(sql);
     assert.equal(rebuildSaved(db, failedRun).kind, kind, label);
+  }
+});
+
+test('BULLPEN-525: an unfinished run rebuilds from any point with its deadline, each queued message once and the restart note its next attempt has not seen', async () => {
+  const h = makeHarness({ fixtures: ['stream-ok.jsonl', 'stream-error.jsonl', 'stream-ok.jsonl'], results: [undefined, undefined, DONE_RESULT], delayMs: [5_000, 0, 0] });
+  const runId = await dispatchRunning(h);
+  await h.sup.message(runId, 'use the timer');
+  await h.sup.message(runId, 'then the kettle');
+  assert.equal(h.sup.restartAttempt(runId, 'no output'), true);
+  await h.sup.whenIdle(runId);
+  const records = [fixtureRecords('stream-ok.jsonl', 143), fixtureRecords('stream-error.jsonl', 0)];
+  const deadlineAt = new Date(readRunState(h.db, runId).deadlineAt ?? '');
+  const needsOf = (rebuilt: Rebuilt): unknown => rebuilt.kind === 'pending' && [rebuilt.deadlineAt, rebuilt.messages, rebuilt.restartNote, rebuilt.passAttempt];
+  const expected: [number, string | undefined, number][] = [[1, 'no output', 1], [2, undefined, 2]];
+  for (const [attempt, restartNote, passAttempt] of expected) {
+    const run: RecordedRun = { h, runId, records: records.slice(0, attempt) };
+    const length = run.records.at(-1)?.length ?? 0;
+    for (let stoppedAfter = 0; stoppedAfter <= length; stoppedAfter += 1) {
+      const db = savedUpTo(run, attempt, stoppedAfter);
+      rebuildSaved(db, run);
+      saveRecords(db, run, attempt, length);
+      db.prepare('UPDATE run_attempts SET result = ? WHERE attempt = ?').run(h.db.prepare('SELECT result FROM run_attempts WHERE attempt = ?').get(attempt)?.['result'] ?? null, attempt);
+      assert.deepEqual(needsOf(rebuildSaved(db, run)), [deadlineAt, ['use the timer', 'then the kettle'], restartNote, passAttempt], `attempt ${attempt} stopped after record ${stoppedAfter}`);
+    }
   }
 });
 

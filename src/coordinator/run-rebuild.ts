@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { deliveryModeOf } from '../config.js';
 import { RELEASE_STOP_OUTCOME } from '../run-outcomes.js';
 import { readRunState } from '../store/run-state.js';
-import type { SavedAttempt } from '../store/run-state.js';
+import type { SavedAttempt, SavedRunState } from '../store/run-state.js';
 import { attemptsFailedDecision, budgetSpentDecision, creditDecision, judgeAttempt, limitDecision, MAX_ATTEMPTS, needsModelRetry, passFromRead, savedSnapshot, visualDecision } from './attempt-verdict.js';
 import type { AttemptVerdict, ModelPass, ResultRules, ResultSnapshot } from './attempt-verdict.js';
 import type { Decision, Termination } from './finalize.js';
@@ -34,6 +34,9 @@ export interface Leftovers {
 }
 
 export interface NextAttemptNeeds {
+  deadlineAt: Date;
+  messages: string[];
+  restartNote: string | undefined;
   approvedFingerprint: RunFact<'approvedFingerprint'>;
   selfStart: RunFact<'selfStart'>;
   depsReady: RunFact<'depsReady'>;
@@ -169,7 +172,13 @@ function leftovers(rebuild: Rebuild, progress: Progress | undefined): Leftovers 
   };
 }
 
-function nextAttemptNeeds(rebuild: Rebuild): NextAttemptNeeds {
+function savedDeadline(deadlineAt: string | undefined): Date {
+  const deadline = new Date(deadlineAt ?? Number.NaN);
+  if (Number.isNaN(deadline.getTime())) throw new Unresolved('the deadline was not saved or cannot be read');
+  return deadline;
+}
+
+function nextAttemptNeeds(rebuild: Rebuild, state: SavedRunState): NextAttemptNeeds {
   const { db } = rebuild.deps;
   const { runId } = rebuild.input.context;
   const approvedFingerprint = readRunFact(db, runId, 'approvedFingerprint');
@@ -177,6 +186,9 @@ function nextAttemptNeeds(rebuild: Rebuild): NextAttemptNeeds {
   if (!approvedFingerprint.known) throw new Unresolved(approvedFingerprint.why);
   if (!selfStart.known) throw new Unresolved(selfStart.why);
   return {
+    deadlineAt: savedDeadline(state.deadlineAt),
+    messages: state.messages,
+    restartNote: state.attempts.at(-1)?.restarted === true ? state.restartReason : undefined,
     approvedFingerprint,
     selfStart,
     depsReady: readRunFact(db, runId, 'depsReady'),
@@ -207,7 +219,8 @@ function asComparable(decision: Decision): unknown {
   return [decision.kind, 'reason' in decision ? decision.reason : undefined];
 }
 
-function judged(rebuild: Rebuild, attempts: SavedAttempt[], ended: Decision | undefined): Reached {
+function judged(rebuild: Rebuild, state: SavedRunState, ended: Decision | undefined): Reached {
+  const { attempts } = state;
   const progress: Progress = { pass: 1, passAttempt: 1, lastError: '', restartPending: false, decision: undefined, result: undefined, resultFailure: undefined, modelRetryNote: undefined, attempts: [] };
   for (const [index, saved] of attempts.entries()) judge(rebuild, progress, saved, index === attempts.length - 1);
   const { decision, pass, passAttempt, lastError } = progress;
@@ -216,7 +229,7 @@ function judged(rebuild: Rebuild, attempts: SavedAttempt[], ended: Decision | un
   }
   if (decision !== undefined) return { kind: 'coordinator_decided', decision, attempts: progress.attempts, ...leftovers(rebuild, progress) };
   const modelRetryNote = passAttempt === 1 ? progress.modelRetryNote : undefined;
-  return { kind: 'pending', pass, passAttempt, lastError, modelRetryNote, attempts: progress.attempts, ...nextAttemptNeeds(rebuild) };
+  return { kind: 'pending', pass, passAttempt, lastError, modelRetryNote, attempts: progress.attempts, ...nextAttemptNeeds(rebuild, state) };
 }
 
 function requireEveryAttempt(rebuild: Rebuild, attempts: SavedAttempt[], restartReason: string | undefined): void {
@@ -239,13 +252,14 @@ function requireBaselines(rebuild: Rebuild): void {
 }
 
 function rebuildFrom(rebuild: Rebuild, runId: string): Reached {
-  const { attempts, termination, restartReason } = readRunState(rebuild.deps.db, runId);
+  const state = readRunState(rebuild.deps.db, runId);
+  const { attempts, termination, restartReason } = state;
   requireBaselines(rebuild);
   requireEveryAttempt(rebuild, attempts, restartReason);
   const ended = savedDecision(rebuild);
   if (ended !== undefined && (attempts.length === 0 || SAVED_TERMINATION.safeParse(ended).success)) return terminated(rebuild, attempts, ended);
   if (ended === undefined && termination !== undefined) return terminated(rebuild, attempts, savedTermination(termination));
-  return judged(rebuild, attempts, ended);
+  return judged(rebuild, state, ended);
 }
 
 function reach(deps: ReplayDeps, input: RebuildInput, sink: LineSink): Reached {

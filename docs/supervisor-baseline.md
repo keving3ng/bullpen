@@ -349,7 +349,8 @@ Stage 1 of BULLPEN-M2. Live restart behaviour is unchanged: `reconcileOnStartup`
 PR run and `docsRefsBefore` and `docsGap` for a docs run. `coordinator_decided` is the decision before delivery: the docs,
 pushed-main, proposal and live checks are still owed. `liveBase` can be unknown on a run that goes on, so it is returned as is.
 It also returns `unresolved` when a saved decision cannot be read, and instead of `pending` when `approvedFingerprint` or
-`selfStart` is unknown. Every result carries `savedStop`, the stop saved for the run, so a stop that does not change the
+`selfStart` is unknown or the deadline is missing or unreadable. A `pending` result carries the deadline, every queued
+message and, when the last attempt was the restarted one, the restart reason. Every result carries `savedStop`, the stop saved for the run, so a stop that does not change the
 outcome, or that an `unresolved` run could not replay, is still visible.
 
 A saved decision that is a stop, timeout, requeue, lost claim or healing block is returned as saved. For any other saved
@@ -376,6 +377,7 @@ Not yet covered, so reattaching a run must handle these first:
 - A death between an attempt's exit and the save of its result resolves only if the result file is still on disk.
 - A save that fails only warns. If an overwrite of a taken mark fails, the old `false` stays, so filing must still check
   what was filed.
+- A queued message whose save failed is missing from the rebuilt list; only the warning event says so.
 - Picture and choice image bytes are not saved, only the paths in the result.
 - Config-change waiters are read from the database at rebuild time.
 - `received_at` is when Bullpen got a record, so suite durations are wrong for records sent after an outage.
