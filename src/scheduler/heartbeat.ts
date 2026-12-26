@@ -223,7 +223,7 @@ function endedBadRuns(db: DatabaseSync, since: string): HeartbeatSnapshot['ended
   const rows = db
     .prepare(
       `SELECT id, status, outcome FROM runs WHERE ended_at > ? AND (status IN (${placeholders}) OR outcome IN (${placeholders})) `
-        + "AND id NOT IN (SELECT json_extract(payload, '$.runId') FROM events WHERE kind = 'blocked' AND json_extract(payload, '$.cause') = 'dependency' AND json_extract(payload, '$.runId') IS NOT NULL) "
+        + "AND NOT (status = 'blocked' AND outcome = 'blocked' AND id IN (SELECT json_extract(payload, '$.runId') FROM events WHERE kind = 'blocked' AND json_extract(payload, '$.waitsOnCode') = 1)) "
         + 'ORDER BY ended_at ASC, rowid ASC',
     )
     .all(since, ...ENDED_BAD_VALUES, ...ENDED_BAD_VALUES);

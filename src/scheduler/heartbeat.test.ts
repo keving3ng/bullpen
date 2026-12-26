@@ -429,16 +429,21 @@ test('a run that ended badly since the last heartbeat is reported once', async (
   assert.equal((await runHeartbeat(h.deps)).wokeLeon, false);
 });
 
-test('BULLPEN-551: a run waiting on a release or another ticket has not ended badly; other blocked runs have', async () => {
+test('BULLPEN-551: only a run whose wait Bullpen itself resumes has not ended badly', async () => {
   const h = harness();
   await runHeartbeat(h.deps);
   const ended = new Date(DAYTIME_NOW.getTime() + 5 * MINUTE_MS);
-  for (const [runId, cause] of [['run-waits', 'dependency'], ['run-asks', 'user_input'], ['run-silent', undefined]] as const) {
-    appendEvent(h.db, new Redactor(), { actor: 'bullpen', kind: 'blocked', payload: { runId, reason: 'r', ...(cause === undefined ? {} : { cause }) } });
-    endRun(h.db, runId, 'blocked', 'blocked', ended);
+  const runs = [
+    ['run-waits', { cause: 'dependency', waitsOnCode: true }, 'blocked'],
+    ['run-unmerged', { cause: 'dependency' }, 'blocked'],
+    ['run-write-failed', { cause: 'dependency', waitsOnCode: true }, 'finalize_failed'],
+  ] as const;
+  for (const [runId, payload, status] of runs) {
+    appendEvent(h.db, new Redactor(), { actor: 'bullpen', kind: 'blocked', payload: { runId, reason: 'r', ...payload } });
+    endRun(h.db, runId, status, 'blocked', ended);
   }
   h.world.now = new Date(DAYTIME_NOW.getTime() + 30 * MINUTE_MS);
-  assert.deepEqual((await runHeartbeat(h.deps)).changes, [{ kind: 'newly_ended_bad', ref: 'run-asks' }, { kind: 'newly_ended_bad', ref: 'run-silent' }]);
+  assert.deepEqual((await runHeartbeat(h.deps)).changes, [{ kind: 'newly_ended_bad', ref: 'run-unmerged' }, { kind: 'newly_ended_bad', ref: 'run-write-failed' }]);
 });
 
 test('a failed ended-runs query does not skip the runs that ended meanwhile', async () => {
