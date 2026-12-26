@@ -9,6 +9,7 @@ import { Redactor } from '../store/redact.js';
 import { isOpenTriageQuestion } from '../triage/tap.js';
 import { queueView } from './decision-queue.js';
 import { createNotifier } from './notifier.js';
+import type { Notice } from './notifier.js';
 import { refreshStaleNotices } from './stale-notices.js';
 
 const NOW = new Date('2026-12-26T16:00:00Z');
@@ -38,11 +39,11 @@ test('BULLPEN-570: single start asks and ended self-deploys leave the queue; the
 
 test('BULLPEN-570: a start list loses no ticket, and leaves the queue once none still waits', async () => {
   const { db, redactor, notifier, run, waiting } = harness();
-  const gate = createTicketStartGate({ db, redactor, notify: (notice) => notifier.notify(notice), now: () => NOW } as unknown as TicketStartGateDeps);
+  const gate = createTicketStartGate({ db, redactor, notify: (notice: Notice) => notifier.notify(notice), now: () => NOW } as unknown as TicketStartGateDeps);
   const ticket = (id: string) => ({ id, title: `T ${id}`, fingerprint: FINGERPRINT });
   const [first, second] = [ticket('APP-1'), ticket('APP-2')];
   const ask = (...tickets: (typeof first)[]) => gate.askForTypedStarts('app', tickets);
-  const listed = () => queueView(db, NOW).waiting.flatMap((item) => item.text.match(/APP-\d/g) ?? []);
+  const listed = () => queueView(db, NOW).waiting.flatMap((item) => item.text.match(/(?<=start )APP-\d/g) ?? []);
   await ask(first);
   await run('ready');
   assert.equal(waiting(), 1);
@@ -53,7 +54,7 @@ test('BULLPEN-570: a start list loses no ticket, and leaves the queue once none 
   assert.equal(waiting(), 0);
   await ask(first);
   assert.equal(waiting(), 0);
-  await createTicketStartGate({ db, redactor, notify: (notice) => notifier.notify(notice), now: () => new Date(Date.now() + 25 * 60 * 60_000) } as unknown as TicketStartGateDeps).askForTypedStarts('app', [first]);
+  await createTicketStartGate({ db, redactor, notify: (notice: Notice) => notifier.notify(notice), now: () => new Date(Date.now() + 25 * 60 * 60_000) } as unknown as TicketStartGateDeps).askForTypedStarts('app', [first]);
   assert.deepEqual(listed(), ['APP-1']);
   await run('done');
   assert.equal(waiting(), 0);
