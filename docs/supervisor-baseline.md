@@ -271,3 +271,29 @@ another run holds a token), a Workbench client cut down to claim, read and heart
 To revert, find the commit `claim-lease.ts claims each ticket, recovers a lost claim answer and keeps the lease` with
 `git log --oneline --grep BULLPEN-276`, run `git revert <sha>`, then `npm test`. It reverts alone: the commit that pins
 today's behaviour comes before it and passes with or without it. No schema or stored data changed.
+
+### Delivery and verification (BULLPEN-277)
+
+The supervisor still runs delivery: `deliverRun` keeps the order (proposal, self-deploy hand-off, guarded push, pull
+request or live check, lease check, final write), and it keeps every release, cleanup, run close, the kill-all before a
+push, restart adoption and the two background watches' wiring. The four new modules get a narrow view of the run and
+functions passed in. They import no protected module and never read the vault: the supervisor hands each a token reader
+or a yes/no check.
+
+| Module | What it does | Supervisor calls it |
+| --- | --- | --- |
+| `live-delivery.ts` | the independent live check, the Workbench release hand-off, the release wait for merged work | `applies`, `changedPaths`, `workbenchHandoff`, `checkRun`, `settleMergedWork`, `checkLater` |
+| `guarded-delivery.ts` | the denied-paths push, holding a refused commit, opening its pull request (the push itself stays in `guarded-push.ts`) | `pushGuarded`, after the kill-all |
+| `pr-delivery.ts` | hands a pull request to the watch, decides and writes a watched one, checks main was not pushed | `handOff`, `checkWatched`, `finishWatch`, `checkMainUntouched` |
+| `self-deploy-handoff.ts` | whether a self-deploy run waits for Keg, its recorded self-deploy, claim renewal, park and final ticket writes (the watch stays in `awaiting-deploy.ts`) | `runEnd`, `captureRecord`, `recordFor`, `renewClaim`, `park`, `writeFinish` |
+
+Reconciled with BULLPEN-201 on main: stopping runs for a release (`releaseStopCandidates`, `stopForRelease`) stays in the
+supervisor, and closing merged work from a live release moved unchanged into `live-delivery.ts`.
+
+BULLPEN-555 (a lease lost after the coordinator ends can still reach the guarded push) is unchanged.
+
+To revert, find the four commits with `git log --oneline --grep 'BULLPEN-277: [a-z-]*\.ts'`, run `git revert <sha>` for
+each, newest first, then `npm test`. All four reverted in that order give the code the pinning commit tested. The
+`self-deploy-handoff.ts` and `guarded-delivery.ts` commits also revert alone. The `pr-delivery.ts` and
+`live-delivery.ts` commits conflict in `supervisor.ts` unless the newer ones are reverted first. No schema or stored data
+changed, so a revert needs no data step.
