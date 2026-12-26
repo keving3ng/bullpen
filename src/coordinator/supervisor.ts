@@ -23,7 +23,7 @@ import type { GuardedPushInput, GuardedPushOutcome, SeedBundle, SeedInput } from
 import { createGitRunner } from './git.js';
 import { evaluatePull, insertPrWatch, prOpenPatch, PR_REVIEW_OUTCOME, PR_REVIEW_STATUS, PrWatches, waitsOnPull } from './pr-watch.js';
 import type { PrStep, PrWatchRow } from './pr-watch.js';
-import { plainTitle, recordTicketSummary, ticketSummary } from '../store/ticket-summaries.js';
+import { plainTitle, recordTicketSummary } from '../store/ticket-summaries.js';
 import { recordWriteup } from '../store/writeups.js';
 import { noteOwnVersion, ownVersion } from '../store/ticket-versions.js';
 import type {
@@ -38,8 +38,6 @@ import { ensureTranscriptsDir, transcriptPathFor, TranscriptWriter } from '../au
 import { CLAIM_UNREACHABLE_OUTCOME, refuseSupervisedStart, refuseHumanOnlyTicket, refuseLabelledTicket, refuseWorkbenchHold } from '../dispatch-authority.js';
 import { checkDispatch, getDirective, previewDispatch } from '../directives.js';
 import { refuseHeldTicket } from '../holds.js';
-import { activeHold } from '../store/holds.js';
-import { hasHumanHold } from '../trusted-start.js';
 import type { Directive, GuardResult, HumanOnlyRefusal, KegProvenanceRefusal } from '../directives.js';
 import { createKegTokenResolver } from '../keg-token-presence.js';
 import type { KegTokenResolver } from '../keg-token-presence.js';
@@ -73,8 +71,6 @@ import type { ChildProcessLike, SpawnClaude } from './attempt.js';
 import { buildGitIdentityEnv, buildHardenedGitAuthEnv, buildTicketEnv } from './env.js';
 import { blameLines, buildCandidate, joinLiveCandidate } from '../release/candidate.js';
 import type { Candidate } from '../release/candidate.js';
-import { releaseProof } from '../release/close.js';
-import { latestLiveRelease, liveReleaseOf } from '../release/store.js';
 import type { ClaudeAuth } from './env.js';
 import { recordRunRetro } from './retro.js';
 import { lessonSection } from '../lessons/prompt.js';
@@ -82,7 +78,7 @@ import { lessonsFor } from '../lessons/store.js';
 import { githubAuthPauseReason, githubAuthReason, GithubCredentialError, githubSecretsUsedBy, isGithubAuthFailure, pauseCovers, pausedGithubSecrets, prototypeRepoCredential, recordGithubAuthFailure } from './credential-pause.js';
 import { outageOf, recordOutageFailure } from '../outage-retry.js';
 import { fileCheckTicketIfRecurring, isCheckFix, missingCheckNote, ticketWasBlockedBefore } from './check-loop.js';
-import { applyDecisionToWorkbench, decisionFromResult, FINAL_STATUS, noResultReason, outcomeEventFor, finishedProof } from './finalize.js';
+import { applyDecisionToWorkbench, decisionFromResult, FINAL_STATUS, noResultReason, outcomeEventFor } from './finalize.js';
 import type { Decision, Termination } from './finalize.js';
 import { RunCommands } from './run-commands.js';
 import type { UnsureCommand } from './run-commands.js';
@@ -129,9 +125,10 @@ import { createPresentation, proposalNote } from './presentation.js';
 import type { ChoiceQuestion, Presentation, PresentedRun, ResultPictures } from './presentation.js';
 import type { ProposalRequest, RepoProposalInput, RepoProposalOutcome } from './repo-proposal.js';
 import type { CoordinatorResult } from './result.js';
-import { isEnrolled } from './live-check-proofs.js';
-import { needsChecker, needsLiveCheck, pagesToCapture } from './live-check.js';
-import type { LiveCheckGate, LiveCheckOutcome } from './live-check.js';
+import { pagesToCapture } from './live-check.js';
+import type { LiveCheckGate } from './live-check.js';
+import { LiveDelivery } from './live-delivery.js';
+import type { LiveRun } from './live-delivery.js';
 import { SUITE_RUN_EVENT, SuiteRuns } from './suite-runs.js';
 import { OutcomeTracker, parseStreamLine } from './stream.js';
 import type { ParsedEvent, ParsedLine, RunOutcome } from './stream.js';
@@ -361,13 +358,6 @@ interface DocsGap {
   failed: boolean;
 }
 
-function closedByRelease(decision: Extract<Decision, { kind: 'blocked' }>, shipped: NonNullable<ReturnType<typeof liveReleaseOf>>): Decision {
-  const { release, releaseId } = shipped;
-  const summary = releaseProof({ selfDeployId: release.selfDeployId ?? 'unknown', releaseId, commit: release.head, watch: 'passed', tickets: release.tickets, closable: release.closable });
-  const evidence = { commit: release.head, release_id: releaseId, health: 'watch passed' };
-  return { kind: 'done', result: { status: 'done', summary, evidence, ...(decision.retro === undefined ? {} : { retro: decision.retro }) } };
-}
-
 interface ActiveRun {
   runId: string;
   project: ProjectConfig;
@@ -519,13 +509,10 @@ function formatDuration(ms: number): string {
   return `${ms}ms`;
 }
 
-function needsWorkbenchRelease(paths: readonly string[]): boolean {
-  return needsChecker(paths) || paths.some((path) => path === 'docs/agent-loop.md' || path.startsWith('workbench/'));
-}
-
 export class Supervisor {
   private readonly active = new Map<string, ActiveRun>();
   private readonly presentation: Presentation;
+  private readonly live: LiveDelivery;
   private readonly awaiting: AwaitingDeploys;
   private readonly prWatches: PrWatches;
   private readonly nextRunId: () => string;
@@ -568,6 +555,7 @@ export class Supervisor {
     this.kegTokens = createKegTokenResolver((name) => this.secret(name));
     this.presentation = createPresentation({ redactor: deps.redactor, artifacts: deps.artifacts, askWithImages: deps.askWithImages, notify: deps.notify });
     this.workspace = this.createWorkspace();
+    this.live = this.createLiveDelivery();
     this.awaiting = this.createAwaitingDeploys();
     this.prWatches = this.createPrWatches();
   }
@@ -1557,13 +1545,44 @@ export class Supervisor {
       return;
     }
     const live = delivered.kind === 'done' && isWorkbenchProject(run.project)
-      ? await this.workbenchHandoff(run, delivered)
-      : delivered.kind === 'done' && this.liveCheckApplies(run.project) ? await this.checkLiveRun(run, delivered) : await this.settleMergedWork(run, delivered);
+      ? await this.live.workbenchHandoff(this.liveRunOf(run), delivered)
+      : delivered.kind === 'done' && this.live.applies(run.project) ? await this.live.checkRun(this.liveRunOf(run), delivered) : await this.live.settleMergedWork(this.liveRunOf(run), delivered);
     const checked = live.kind === 'done' ? await this.showResultPictures(run, await this.flagMissingCheck(run, live)) : live;
     const final: Decision = (await endHeartbeat()) ? { kind: 'lost_claim' } : checked;
     await this.finish(run, final);
     this.afterPushDeploy(run, final);
     await this.askChoice(run, final);
+  }
+
+  private createLiveDelivery(): LiveDelivery {
+    return new LiveDelivery({
+      db: this.deps.db,
+      config: this.deps.config,
+      redactor: this.deps.redactor,
+      now: this.deps.now,
+      liveCheck: this.deps.liveCheck,
+      workbench: this.deps.workbench,
+      minterTokenIfAny: () => this.minterTokenIfAny(),
+      isHeldInWorkbench: (ticket) => refuseWorkbenchHold(ticket) !== undefined,
+      isSelfDeployProject: (name) => this.isSelfDeployProject(name),
+      mainHead: (project) => this.mainHead(project),
+      changesOnMain: (project, base, head) => this.changesOnMain(project, base, head),
+      fullCommitOnMain: (project, commit) => this.fullCommitOnMain(project, commit),
+      event: (kind, fields) => this.event(kind, fields),
+    });
+  }
+
+  private liveRunOf(run: ActiveRun): LiveRun {
+    return {
+      runId: run.runId,
+      ticketId: run.ticketId,
+      project: run.project,
+      ticket: run.ticket,
+      liveBase: run.liveBase,
+      kegToken: run.kegToken,
+      wb: run.wb,
+      record: (kind, payload) => this.runEvent(run, kind, payload),
+    };
   }
 
   private presentedRun(run: ActiveRun): PresentedRun {
@@ -1632,12 +1651,8 @@ export class Supervisor {
     return row !== undefined;
   }
 
-  private liveCheckApplies(project: ProjectConfig): boolean {
-    return this.deps.config.liveCheck && needsLiveCheck(project) && isEnrolled(this.deps.config.liveCheckProjects, project);
-  }
-
   private async recordLiveBaseline(run: ActiveRun): Promise<void> {
-    const checkLive = this.liveCheckApplies(run.project);
+    const checkLive = this.live.applies(run.project);
     if (!checkLive && !isWorkbenchProject(run.project)) return;
     if (run.project.prototype !== undefined) {
       await this.deps.liveCheck?.captureBefore(run.runId, run.project, pagesToCapture(run.project, run.ticket, this.deps.config.screenshotDiffRoutes));
@@ -1668,7 +1683,7 @@ export class Supervisor {
   private async flagMissingCheck(run: ActiveRun, decision: Extract<Decision, { kind: 'done' }>): Promise<Decision> {
     try {
       if (!this.isCheckFixRun(run)) return decision;
-      const changedPaths = await this.liveChangedPaths(run.project, run.liveBase, decision.result.evidence.commit);
+      const changedPaths = await this.live.changedPaths(run.project, run.liveBase, decision.result.evidence.commit);
       const note = missingCheckNote(true, changedPaths);
       if (note === undefined) return decision;
       this.runEvent(run, 'health', { runId: run.runId, stage: 'check_missing', note });
@@ -1702,125 +1717,6 @@ export class Supervisor {
     }, { project: run.project.name, workbenchProject: run.project.workbenchProject, ticket: run.ticketId }, decision);
   }
 
-  private async liveChangedPaths(project: ProjectConfig, base: string | undefined, commit: string | undefined): Promise<string[] | undefined> {
-    const head = commit?.trim().toLowerCase();
-    if (base === undefined || head === undefined || !/^[0-9a-f]{40}$/.test(head) || project.prototype !== undefined) return undefined;
-    try {
-      return (await this.changesOnMain(project, base, head)).map((change) => change.path);
-    } catch {
-      return undefined;
-    }
-  }
-
-  private async commitOnMain(project: ProjectConfig, commit: string | undefined): Promise<boolean> {
-    const sha = commit?.trim().toLowerCase();
-    if (sha === undefined || !/^[0-9a-f]{40}$/.test(sha) || project.prototype !== undefined) return false;
-    try {
-      await this.changesOnMain(project, sha, await this.mainHead(project));
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  private async workbenchHandoff(run: ActiveRun, decision: Extract<Decision, { kind: 'done' }>): Promise<Decision> {
-    const commit = decision.result.evidence.commit?.trim().toLowerCase();
-    const main = await this.mainHead(run.project).catch(() => undefined);
-    if (!commit || !(await this.commitOnMain(run.project, commit))) {
-      return { kind: 'blocked', cause: 'verification', reason: 'Could not verify the Workbench change on main. Check the pushed revision before release.' };
-    }
-    const own = await this.liveChangedPaths(run.project, run.liveBase, commit);
-    const paths = own?.length && main !== commit ? await this.liveChangedPaths(run.project, run.liveBase, main) : own;
-    if (paths === undefined) {
-      return { kind: 'blocked', cause: 'verification', reason: 'Could not verify the Workbench change on main. Check the pushed revision before release.' };
-    }
-    if (paths.length && !needsWorkbenchRelease(paths)) return decision;
-    const { proposal, user_action: steps, choice, partly_unread: unread } = decision.result;
-    const onlyRelease = [proposal, steps, choice, unread].every((left) => left === undefined);
-    const newer = !own?.length || main === commit ? undefined : await this.liveChangedPaths(run.project, commit, main);
-    const carriesAll = main === commit || (newer !== undefined && newer.length > 0 && !needsWorkbenchRelease(newer));
-    const proof = onlyRelease && own?.length && carriesAll ? finishedProof(decision.result.summary) : undefined;
-    return {
-      kind: 'blocked', cause: 'verification', releaseCommit: commit, ...(proof === undefined ? {} : { releaseProof: proof }),
-      reason: `Workbench needs a separate Manta release for ${commit}. An operator must verify scope, build and plan this exact revision, obtain Kevin's approval for that image, then record the release, /readyz and behavior checks. Keep blocked if denied, expired or changed.`,
-    };
-  }
-
-  private async settleMergedWork(run: ActiveRun, decision: Decision): Promise<Decision> {
-    if (decision.kind !== 'blocked' || decision.mergedCommit === undefined) return decision;
-    try {
-      const commit = await this.fullCommitOnMain(run.project, decision.mergedCommit);
-      const ticket = await run.wb.getTicket(run.ticketId);
-      if (refuseWorkbenchHold(ticket) !== undefined || activeHold(this.deps.db, run.ticketId, this.deps.now()) !== undefined) return decision;
-      const shipped = liveReleaseOf(this.deps.db, run.ticketId, commit);
-      if (shipped !== undefined) return hasHumanHold(ticket) ? decision : closedByRelease(decision, shipped);
-      const live = latestLiveRelease(this.deps.db)?.head;
-      const unreleased = await this.changesOnMain(run.project, live, commit);
-      return unreleased.length === 0 ? decision : { ...decision, mergedCommit: commit, releaseWait: commit };
-    } catch (error) {
-      this.runEvent(run, 'warn', { runId: run.runId, stage: 'release_wait', message: this.deps.redactor.redact(errorMessage(error)) });
-      return decision;
-    }
-  }
-
-  private async checkLiveRun(run: ActiveRun, decision: Extract<Decision, { kind: 'done' }>): Promise<Decision> {
-    const changedPaths = await this.liveChangedPaths(run.project, run.liveBase, decision.result.evidence.commit);
-    const tokens = async (): Promise<string[]> => [run.kegToken, ...(await this.minterTokenIfAny())].filter((token) => token !== '');
-    return this.applyLiveCheck({ project: run.project.name, ticket: run.ticketId, runId: run.runId }, decision, async (gate) => gate.verify({
-      runId: run.runId,
-      project: run.project,
-      ticket: this.checkTicketOf(run.ticketId, run.ticket),
-      commit: decision.result.evidence.commit,
-      changedPaths,
-      onMain: changedPaths !== undefined || (await this.commitOnMain(run.project, decision.result.evidence.commit)),
-      kegTokens: tokens,
-      releaseVerified: this.isSelfDeployProject(run.project.name),
-      runStartedAtMs: this.runStartedAtMs(run.runId),
-      plainLine: this.plainLineFor(run.ticketId, run.runId, run.ticket?.title),
-    }));
-  }
-
-  private async checkLiveLater(projectName: string, ticketId: string, runId: string, decision: Extract<Decision, { kind: 'done' }>, releaseVerified: boolean): Promise<Decision> {
-    const project = this.deps.config.projects.find((candidate) => candidate.name === projectName);
-    if (project === undefined || !this.liveCheckApplies(project)) return decision;
-    const context = { project: projectName, ticket: ticketId, runId };
-    return this.applyLiveCheck(context, decision, async (gate) => {
-      const ticket = (await this.deps.workbench(coordinatorAgent(projectName, ticketId)).getTicketState(ticketId)).ticket;
-      return gate.verify({
-        runId,
-        project,
-        ticket: this.checkTicketOf(ticketId, ticket),
-        commit: decision.result.evidence.commit,
-        changedPaths: undefined,
-        onMain: await this.commitOnMain(project, decision.result.evidence.commit),
-        kegTokens: async () => this.minterTokenIfAny(),
-        releaseVerified,
-        runStartedAtMs: this.runStartedAtMs(runId),
-        plainLine: this.plainLineFor(ticketId, runId, ticket.title),
-      });
-    });
-  }
-
-  private async applyLiveCheck(
-    context: { project: string; ticket: string; runId: string },
-    decision: Extract<Decision, { kind: 'done' }>,
-    verify: (gate: NonNullable<SupervisorDeps['liveCheck']>) => Promise<LiveCheckOutcome>,
-  ): Promise<Decision> {
-    const gate = this.deps.liveCheck;
-    let outcome: LiveCheckOutcome;
-    try {
-      outcome = gate === undefined
-        ? { kind: 'blocked', reason: 'Independent live check: no checker is configured, so the live result was not checked', cause: 'verification' }
-        : await verify(gate);
-    } catch (error) {
-      outcome = { kind: 'blocked', reason: `Independent live check: the check could not run: ${errorMessage(error)}`, cause: 'verification' };
-    }
-    const payload = outcome.kind === 'pass' ? { runId: context.runId, stage: 'live_check', result: 'passed', note: outcome.note } : { runId: context.runId, stage: 'live_check', result: 'blocked', reason: outcome.reason };
-    this.event('health', { project: context.project, ticket: context.ticket, payload });
-    if (outcome.kind === 'blocked') return { kind: 'blocked', reason: outcome.reason, cause: outcome.cause };
-    return { kind: 'done', result: { ...decision.result, summary: `${decision.result.summary}\n\n${outcome.note}` } };
-  }
-
   private async minterTokenIfAny(): Promise<string[]> {
     try {
       const token = await this.kegTokens.readMinterToken();
@@ -1828,20 +1724,6 @@ export class Supervisor {
     } catch {
       return [];
     }
-  }
-
-  private runStartedAtMs(runId: string): number | undefined {
-    const row = this.deps.db.prepare('SELECT started_at FROM runs WHERE id = ?').get(runId);
-    const at = Date.parse(String(row?.['started_at']));
-    return Number.isNaN(at) ? undefined : at;
-  }
-
-  private checkTicketOf(ticketId: string, ticket: WorkbenchTicket | undefined): { id: string; title: string; description: string; acceptance: string } {
-    return { id: ticketId, title: ticket?.title ?? '', description: ticket?.description ?? '', acceptance: ticket?.acceptance ?? '' };
-  }
-
-  private plainLineFor(ticketId: string, runId: string, title: string | undefined): string {
-    return ticketSummary(this.deps.db, ticketId, runId)?.what ?? title ?? 'a change went live';
   }
 
   private async pushGuarded(run: ActiveRun, decision: Extract<Decision, { kind: 'done' }>): Promise<Decision> {
@@ -2025,7 +1907,7 @@ export class Supervisor {
       this.endRow(row.run_id, TICKET_CHANGED_STATUS, TICKET_CHANGED_STATUS);
       return true;
     }
-    const decision = merged.kind === 'done' ? await this.checkLiveLater(row.project, row.ticket, row.run_id, merged, false) : merged;
+    const decision = merged.kind === 'done' ? await this.live.checkLater(row.project, row.ticket, row.run_id, merged, false) : merged;
     if (decision.kind !== 'done' && decision.kind !== 'blocked') return false;
     const target = {
       wb,
@@ -3135,7 +3017,7 @@ export class Supervisor {
 
   private async finishAwaiting(row: AwaitingRow, keg: AwaitingDecision): Promise<void> {
     const context = { project: row.project, ticket: row.ticket };
-    const checked = keg.kind === 'done' ? await this.checkLiveLater(row.project, row.ticket, row.id, keg, this.isSelfDeployProject(row.project)) : keg;
+    const checked = keg.kind === 'done' ? await this.live.checkLater(row.project, row.ticket, row.id, keg, this.isSelfDeployProject(row.project)) : keg;
     const decision: AwaitingDecision = checked.kind === 'done' || checked.kind === 'blocked' || checked.kind === 'lost_claim' ? checked : keg;
     this.deps.liveCheck?.discard(row.id);
     const runContext = { ...context, runId: row.id };
