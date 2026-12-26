@@ -40,7 +40,9 @@ function earlierTicket(db: DatabaseSync, ref: string): string | undefined {
   return firstTicket(db.prepare("SELECT tickets FROM decision_queue WHERE kind = 'exception' AND ref = ? AND tickets != '' ORDER BY id DESC LIMIT 1").get(ref));
 }
 
-async function openTicketForSameGiveUp(deps: LogOwnerDeps, db: DatabaseSync, problem: LogProblem): Promise<string | undefined> {
+type Warn = (message: string) => void;
+
+async function openTicketForSameGiveUp(deps: LogOwnerDeps, db: DatabaseSync, problem: LogProblem, warn: Warn): Promise<string | undefined> {
   const condition = GIVE_UP_REF.exec(problem.ref)?.[1];
   if (condition === undefined) return undefined;
   const ticket = firstTicket(
@@ -50,7 +52,7 @@ async function openTicketForSameGiveUp(deps: LogOwnerDeps, db: DatabaseSync, pro
   );
   if (ticket === undefined) return undefined;
   const state = await deps.workbench.getTicketState(ticket).catch((cause: unknown) => {
-    console.warn(`log owner: could not read ${ticket}, filing a new ticket: ${cause instanceof Error ? cause.message : String(cause)}`);
+    warn(`could not read ${ticket}, filing a new ticket: ${cause instanceof Error ? cause.message : String(cause)}`);
     return undefined;
   });
   return state === undefined || CLOSED_STATUSES.has(state.ticket.status) ? undefined : ticket;
@@ -65,8 +67,8 @@ function keyOf(project: string, ref: string): string {
   return `leon-log-${createHash('sha256').update(`${project}\n${ref}`).digest('hex').slice(0, KEY_HEX_CHARS)}`;
 }
 
-export async function ownerTicketFor(deps: LogOwnerDeps, db: DatabaseSync, problem: LogProblem): Promise<string> {
-  const earlier = earlierTicket(db, problem.ref) ?? (await openTicketForSameGiveUp(deps, db, problem));
+export async function ownerTicketFor(deps: LogOwnerDeps, db: DatabaseSync, problem: LogProblem, warn: Warn): Promise<string> {
+  const earlier = earlierTicket(db, problem.ref) ?? (await openTicketForSameGiveUp(deps, db, problem, warn));
   if (earlier !== undefined) {
     await deps.workbench.comment(earlier, `Happened again at ${problem.at}: ${problem.text}`);
     return earlier;

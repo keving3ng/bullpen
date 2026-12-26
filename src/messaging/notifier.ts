@@ -323,7 +323,9 @@ async function withLogOwner(deps: NotifierDeps, notice: Notice, topic: string | 
   if (notice.kind !== 'exception' || item.tickets.length > 0 || deps.logOwner === undefined || notice.ref === undefined) return item;
   const problem = { ref: notice.ref, topic: topic === GENERAL_TOPIC ? undefined : topic, text: item.text, at: deps.now().toISOString() };
   try {
-    const ticket = await ownerTicketFor(deps.logOwner, deps.db, problem);
+    const ticket = await ownerTicketFor(deps.logOwner, deps.db, problem, (message) => {
+      appendEvent(deps.db, deps.redactor, { actor: NOTIFIER_ACTOR, kind: 'warn', payload: { stage: 'log_owner_ticket', ref: problem.ref, message } });
+    });
     return { ...item, tickets: [ticket.trim().toUpperCase()] };
   } catch (cause) {
     appendEvent(deps.db, deps.redactor, { actor: NOTIFIER_ACTOR, kind: 'error', payload: { stage: 'log_owner_ticket', ref: notice.ref, message: cause instanceof Error ? cause.message : String(cause) } });
