@@ -194,6 +194,12 @@ test('BULLPEN-537: bad logins, strangers, bad versions, bad bodies and big bodie
   assert.deepEqual(h.intake.readRun('run-1')?.records, []);
 });
 
+test('BULLPEN-537: a run id the launcher would reject is never queued', async (t) => {
+  const h = await start(t);
+  for (const id of ['', '-run', '_run', 'run.1', 'r'.repeat(65)]) assert.throws(() => h.intake.queueRun(id, IMAGE), id);
+  assert.equal(await claim(h), null);
+});
+
 test('BULLPEN-537: records and ackedThrough are saved together or not at all', async (t) => {
   const h = await start(t);
   h.intake.queueRun('run-1', IMAGE);

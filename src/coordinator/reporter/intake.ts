@@ -34,9 +34,10 @@ const HTTP_TOO_LARGE = 413;
 const HTTP_UPGRADE_REQUIRED = 426;
 const HTTP_UNAVAILABLE = 503;
 const CLAIM_PATH = '/agent/claim';
-const RUN_PATH = /^\/agent\/runs\/(?<runId>[A-Za-z0-9_-]{1,128})(?<action>\/lost|\/records)?$/;
+const RUN_ID = '[A-Za-z0-9][A-Za-z0-9_-]{0,63}';
+const RUN_PATH = new RegExp(`^/agent/runs/(?<runId>${RUN_ID})(?<action>/lost|/records)?$`);
 
-const runIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
+const runIdSchema = z.string().regex(new RegExp(`^${RUN_ID}$`));
 const imageDigestSchema = z.string().regex(/^sha256:[0-9a-f]{64}$/);
 const versionSchema = z.object({ contractVersion: z.number().int() });
 const claimSchema = z.object({ launcherId: z.string().min(1), activeRunIds: z.array(z.string()) });
