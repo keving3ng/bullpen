@@ -570,12 +570,6 @@ function hasAdmissibleIn(snapshot: HeartbeatSnapshot, options: HeartbeatOptions)
   return snapshot.ready.some((candidate) => candidate.verdict === 'admissible' && projects.includes(candidate.project));
 }
 
-function leonIsNeeded(deps: HeartbeatDeps, next: HeartbeatSnapshot, changes: HeartbeatChange[], options: HeartbeatOptions): boolean {
-  const automatic = deps.dispatcher !== undefined && getDirective(deps.db, READY_QUEUE_DIRECTIVE_ID)?.active === true;
-  if (!automatic) return changes.length > 0 || hasAdmissibleIn(next, options);
-  return changes.some((change) => change.kind !== 'auto_started');
-}
-
 const RECENT_UNDONE_MS = 24 * 60 * MINUTE_MS;
 
 const RETRY_OUTCOMES = ['limit_hit', 'requeued', 'interrupted', RELEASE_STOP_OUTCOME] as const;
@@ -771,7 +765,8 @@ async function beat(deps: HeartbeatDeps, options: HeartbeatOptions): Promise<Bea
     ...changesOf('auto_started', toReport.map((run) => `${run.project}:${run.ticket}`)),
     ...changesOf('dependency_ready', unblocked),
   ];
-  const shouldWake = options.alwaysWake === true || leonIsNeeded(deps, next.snapshot, changes, options);
+  const newForLeon = changes.some((change) => change.kind !== 'auto_started');
+  const shouldWake = newForLeon || options.alwaysWake === true || hasAdmissibleIn(next.snapshot, options);
   const holds = { holds: listActiveHolds(deps.db, now), tz: deps.tz };
   const wokeLeon = shouldWake ? await wakeLeon(deps, buildWakePrompt(changes, next.snapshot, options.reason, holds, toReport)) : false;
   const wakeFailed = shouldWake && !wokeLeon;
