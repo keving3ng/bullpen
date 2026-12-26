@@ -3,6 +3,7 @@ import { errorMessage } from '../errors.js';
 import { ticketPrefixOf } from '../config.js';
 import type { ProjectConfig } from '../config.js';
 import { listedTickets, sameDecision } from '../messaging/decision-queue.js';
+import { plainMessage } from '../messaging/plain-refs.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { findTicketCodes } from '../store/ticket-summaries.js';
@@ -44,6 +45,7 @@ interface AskEvent {
   actor: string;
   ticket: string | undefined;
   questions: string[];
+  firstAsShown: string;
   decision: string | undefined;
 }
 
@@ -73,12 +75,14 @@ function toAskEvent(row: Record<string, unknown>): AskEvent {
   const payload = JSON.parse(String(row['payload'])) as Record<string, unknown>;
   const series = Array.isArray(payload['series']) ? payload['series'] as Array<{ question?: unknown }> : [];
   const asked = series.length > 0 ? series.map((entry) => entry.question) : [payload['question']];
+  const questions = asked.map((question) => textOf(question) ?? '');
   return {
     at: Date.parse(String(row['ts'])),
     ref: `ask:${String(row['id'])}`,
     actor: String(row['actor']),
     ticket: textOf(row['ticket']),
-    questions: asked.map((question) => textOf(question) ?? ''),
+    questions,
+    firstAsShown: plainMessage(questions[0] ?? '').trim(),
     decision: series.length > 0 ? undefined : textOf(payload['decision']),
   };
 }
@@ -89,7 +93,7 @@ function toNotice(row: Record<string, unknown>): SentNotice {
 
 function askShownIn(notice: SentNotice, newestFirst: readonly AskEvent[]): AskEvent | undefined {
   if (notice.ref !== '') return newestFirst.find((ask) => ask.ref === notice.ref);
-  return newestFirst.find((ask) => ask.at <= notice.at && ask.questions[0] !== '' && notice.text.includes(ask.questions[0] ?? ''));
+  return newestFirst.find((ask) => ask.at <= notice.at && ask.firstAsShown !== '' && notice.text.includes(ask.firstAsShown));
 }
 
 function questionCategory(text: string): AskCategory {

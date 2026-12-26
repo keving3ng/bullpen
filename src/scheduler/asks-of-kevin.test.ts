@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { plainMessage } from '../messaging/plain-refs.js';
 import { openDatabase } from '../store/db.js';
 import { appendEvent } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
@@ -29,7 +30,7 @@ test('BULLPEN-584: each ask that reached Kevin counts once, under who asked, wit
   const price = ask(db, 'leon', 'APP-1', { question: 'Which price should the page show?' });
   const again = ask(db, 'leon', 'APP-1', { question: 'Which price should the page show?' });
   const waiting = ask(db, 'leon', 'APP-2', { question: 'Which colour?' });
-  ask(db, 'leon', undefined, { question: 'a / b', series: [{ question: 'May I close APP-3?' }, { question: 'Can you paste the log for APP-4?' }] });
+  ask(db, 'leon', undefined, { question: 'a / b', series: [{ question: 'May I close APP-3 with src/app.ts as it is? ' }, { question: 'Can you paste the log for APP-4?' }] });
   ask(db, 'leon', undefined, { question: 'Start them?', overrideTickets: ['APP-9'] });
   const other = ask(db, 'leon', 'APP-1', { question: 'Which name should the shop have?' });
   db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES ('2026-03-01', 'leon', 'ask', '{broken')").run();
@@ -38,7 +39,7 @@ test('BULLPEN-584: each ask that reached Kevin counts once, under who asked, wit
   notice(db, '2026-03-04T09:00:00.000Z', 'question', price, 'shown');
   notice(db, '2026-03-05T09:00:00.000Z', 'question', again, 'shown');
   notice(db, '2026-03-05T09:01:00.000Z', 'question', waiting, 'queued only', 0);
-  notice(db, '2026-03-05T09:02:00.000Z', 'question', null, 'Question 1 of 2\nMay I close APP-3?');
+  notice(db, '2026-03-05T09:02:00.000Z', 'question', null, plainMessage('Question 1 of 2\nMay I close APP-3 with src/app.ts as it is? '));
   notice(db, '2026-03-05T09:02:30.000Z', 'question', null, 'The budget is used up. Nothing to do unless you want more');
   notice(db, '2026-03-05T09:02:40.000Z', 'question', other, 'shown');
   notice(db, '2026-03-05T09:03:00.000Z', 'question', release, 'shown');
