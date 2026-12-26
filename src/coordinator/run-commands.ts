@@ -43,7 +43,7 @@ export interface UnsureCommand {
 export interface CommandRules {
   deployCommand: readonly string[] | undefined;
   pushesToMain: boolean;
-  checkoutDir: string;
+  checkoutDir: string | undefined;
 }
 
 interface RunningCommand extends UnsureCommand {
@@ -205,7 +205,7 @@ export class RunCommands {
       return;
     }
     this.changedDirectory ||= possibleCommandsIn(text).some((words) => words.some((word) => DIRECTORY_CHANGES.includes(word)));
-    const scripts = this.changedDirectory ? {} : scriptsIn(rules.checkoutDir);
+    const scripts = this.changedDirectory || rules.checkoutDir === undefined ? {} : scriptsIn(rules.checkoutDir);
     const inBackground = background || id === undefined;
     const isKnownSafe = !inBackground && !isConfiguredDeploy(text, rules) && isSafeCommand(text, scripts);
     const steps = isKnownSafe ? [] : new StepReader(rules, scripts).stepsOf(text);

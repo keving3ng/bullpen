@@ -58,9 +58,9 @@ import type { OverflowProvider } from '../usage/overflow.js';
 import { isSprintNow, liveRunLimits } from '../usage/live-limits.js';
 import { decideOffSubscription } from '../usage/pacer.js';
 import type { Pacer, PacerDecision } from '../usage/pacer.js';
-import { isSonnetNearLimit, latestReadings, readingsFromRateLimitInfo } from '../usage/readings.js';
+import { isSonnetNearLimit, latestReadings } from '../usage/readings.js';
 import { fastModeOffArgs } from '../runtime-settings.js';
-import { buildClaudeArgs, killProcessGroup, SIGNAL_EXIT_CODE, streamChild } from './attempt.js';
+import { buildClaudeArgs, killProcessGroup, streamChild } from './attempt.js';
 import { createCoordExec, KILL_ALL_COORD_PROCESSES } from './coord-exec.js';
 import type { DepsOutcome, DepsReadier } from './dep-cache.js';
 import { createRunWorkspace } from './run-workspace.js';
@@ -89,7 +89,7 @@ import { isWorkbenchProject, isProtectedProject, isProtectedTicket } from '../di
 import { deliveryReceiptOf } from './delivery-receipt.js';
 import { touchesInstructionPath } from './instruction-paths.js';
 import { isPushMuted, MUTED_PUSH_STAGE } from '../store/push-mutes.js';
-import { CHEAPER_MODEL_VISUAL_NOTE, chooseModel, isVisualPath, OPUS_MODEL } from './model.js';
+import { CHEAPER_MODEL_VISUAL_NOTE, chooseModel, OPUS_MODEL } from './model.js';
 import type { ModelChoice } from './model.js';
 import { isOpusModel, subagentModelEnv } from '../models.js';
 import { START_TEXT_CHANGED_OUTCOME } from '../ticket-starts.js';
@@ -116,7 +116,7 @@ import type { SelfDeployRecord, SelfDeployStep } from './self-deploy-record.js';
 import { SELF_DEPLOY_SERVICE } from '../selfdeploy/submit.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import { readResult, readResultFile } from './result.js';
-import { reportRunFailure, safeCommandSummary } from './run-diagnostic.js';
+import { reportRunFailure } from './run-diagnostic.js';
 import type { ResultFailure } from './run-diagnostic.js';
 import { RunUsage } from './run-usage.js';
 import type { DocumentDigest } from '../documents/digest.js';
@@ -130,9 +130,11 @@ import { pagesToCapture } from './live-check.js';
 import type { LiveCheckGate } from './live-check.js';
 import { LiveDelivery } from './live-delivery.js';
 import type { LiveRun } from './live-delivery.js';
-import { SUITE_RUN_EVENT, SuiteRuns } from './suite-runs.js';
-import { OutcomeTracker, parseStreamLine } from './stream.js';
-import type { ParsedEvent, ParsedLine, RunOutcome } from './stream.js';
+import { SuiteRuns } from './suite-runs.js';
+import { exitOutcome, foldAttemptEnd, foldLine } from './line-fold.js';
+import type { LineSink } from './line-fold.js';
+import { OutcomeTracker } from './stream.js';
+import type { ParsedEvent, RunOutcome } from './stream.js';
 import { KeyedLock } from './keyed-lock.js';
 import { deleteRemoteBranch } from './delete-branch.js';
 import type { GuardRoot } from './resource-guard.js';
@@ -292,7 +294,6 @@ const PRIOR_EFFECTS_DIR_PREFIX = 'bullpen-prior-effects-';
 const PRIOR_EFFECTS_TIMEOUT_MS = 60_000;
 const MAX_PRIOR_COMMITS = 20;
 const MAX_ATTEMPTS = 2;
-const MILESTONE_KINDS: ReadonlySet<string> = new Set(['commit', 'push', 'test', 'deploy']);
 const SUPERVISOR_ACTOR = 'bullpen';
 const CHECK_LOOP_AGENT = 'bullpen-check-loop';
 const PAUSED_PROJECT_OUTCOME = 'project_paused';
@@ -2155,21 +2156,11 @@ export class Supervisor {
     const redact = (text: string): string => this.deps.redactor.redact(text);
     const exit = await streamChild(child, (line) => this.recordLineSafely(run, tracker, line), redact);
     run.child = undefined;
-    run.commands.attemptEnded();
-    run.suiteRuns.attemptEnded();
     clearTimeout(run.killTimer);
     run.killTimer = undefined;
-    run.usage.chargeAttempt(grantedUsd, started);
-    run.outputCutShort ||= started && !run.usage.attemptResultSeen;
-    run.usage.recordCost(started);
+    foldAttemptEnd(run, grantedUsd, started);
     if (startWriteError !== undefined) throw startWriteError;
-    if (exit.spawnError !== undefined) return { kind: 'error', message: `could not start claude: ${exit.spawnError}` };
-    if (exit.stdoutError !== undefined) return { kind: 'error', message: `lost claude's output: ${exit.stdoutError}` };
-    if (exit.stderrError !== undefined) this.runEvent(run, 'warn', { runId: run.runId, stage: 'stderr_lost', message: `stderr lost: ${exit.stderrError}` });
-    if (exit.code !== 0 && exit.code !== SIGNAL_EXIT_CODE && exit.stderrTail !== '') {
-      this.runEvent(run, 'error', { runId: run.runId, message: 'claude stderr', stderr: exit.stderrTail });
-    }
-    return tracker.outcome(exit.code, run.overflow !== undefined);
+    return exitOutcome(exit, tracker, { runId: run.runId, offSubscription: run.overflow !== undefined }, this.lineSink(run));
   }
 
   private recordAttemptStart(run: ActiveRun, child: ChildProcessLike, started: boolean): Error | undefined {
@@ -2220,15 +2211,6 @@ export class Supervisor {
 
   private neededOpusBefore(ticketId: string): boolean {
     return this.deps.db.prepare('SELECT 1 FROM runs WHERE ticket = ? AND retry_model IS NOT NULL').get(ticketId) !== undefined;
-  }
-
-  private stopForVisualEdit(run: ActiveRun, paths: readonly string[]): void {
-    if (run.visualSwitch !== undefined || run.model === undefined || isOpusModel(run.model) || run.termination !== undefined) return;
-    const path = paths.find(isVisualPath);
-    if (path === undefined) return;
-    run.visualSwitch = path;
-    this.runEvent(run, 'model_choice', { runId: run.runId, model: OPUS_MODEL, reason: 'visual_midrun', from: run.model, path });
-    if (run.child !== undefined) this.endAttempt(run, run.child);
   }
 
   private async priorEffectsNoteFor(run: ActiveRun): Promise<string> {
@@ -2355,37 +2337,31 @@ export class Supervisor {
 
   private recordLine(run: ActiveRun, tracker: OutcomeTracker, line: string): void {
     if (line.trim() === '') return;
-    run.lastOutputAtMs = this.deps.now().getTime();
-    const commands = { testCommand: run.project.testCommand, deployCommand: run.project.deploy.kind === 'keg' ? run.project.deploy.deployCommand : undefined };
-    const safeLine = this.deps.redactor.redact(line);
+    const atMs = this.deps.now().getTime();
+    run.lastOutputAtMs = atMs;
+    const redact = (text: string): string => this.deps.redactor.redact(text);
+    const safeLine = redact(line);
     this.teeTranscript(run, safeLine);
-    const parsed = parseStreamLine(safeLine, commands);
-    if (parsed.editedPaths.length > 0) this.stopForVisualEdit(run, parsed.editedPaths);
-    const inferred = tracker.observe(parsed, safeLine);
-    this.noteCommands(run, parsed);
-    this.noteSuiteRuns(run, parsed);
-    run.usage.observeLine(parsed);
-    if (parsed.events.length > 0 || parsed.result !== undefined) this.checkpointReport(run);
-    for (const event of [...parsed.events, ...inferred]) {
-      this.noteProgress(run, event);
-      if (event.kind === 'usage') this.observeUsage(run, event.payload);
-      if (event.kind === 'deploy') run.deployCommandsSeen += 1;
-      this.recordStreamEvent(run, event);
-    }
+    const context = {
+      runId: run.runId, project: run.project, atMs, activeRuns: this.active.size, model: run.model,
+      ending: run.termination !== undefined, checkoutDir: run.paths.worktreeDir, redact,
+    };
+    foldLine(run, tracker, context, safeLine, this.lineSink(run));
   }
 
-  private noteCommands(run: ActiveRun, parsed: ParsedLine): void {
-    const { deploy } = run.project;
-    const deployCommand = deploy.kind === 'keg' ? deploy.deployCommand : undefined;
-    const rules = { deployCommand, pushesToMain: deliveryModeOf(run.project) !== 'pr', checkoutDir: run.paths.worktreeDir };
-    for (const command of parsed.startedCommands) run.commands.started(command, rules);
-    for (const toolId of parsed.toolResultIds) run.commands.ended(toolId, parsed.backgroundedIds.includes(toolId));
+  private lineSink(run: ActiveRun): LineSink {
+    return {
+      event: (event) => this.recordStreamEvent(run, event),
+      notice: (kind, payload) => this.runEvent(run, kind, payload),
+      visualEdit: (path) => this.switchForVisualEdit(run, path),
+      readings: (readings) => this.deps.pacer?.observe(readings),
+      checkpoint: () => this.checkpointReport(run),
+    };
   }
 
-  private noteSuiteRuns(run: ActiveRun, parsed: ParsedLine): void {
-    for (const record of run.suiteRuns.observe(parsed, run.project.testCommand.join(' '), this.deps.now().getTime(), this.active.size)) {
-      this.recordStreamEvent(run, { kind: SUITE_RUN_EVENT, payload: { runId: run.runId, ...record } });
-    }
+  private switchForVisualEdit(run: ActiveRun, path: string): void {
+    this.runEvent(run, 'model_choice', { runId: run.runId, model: OPUS_MODEL, reason: 'visual_midrun', from: run.model, path });
+    if (run.child !== undefined) this.endAttempt(run, run.child);
   }
 
   private recordStreamEvent(run: ActiveRun, event: ParsedEvent): void {
@@ -2400,14 +2376,6 @@ export class Supervisor {
     } catch (error) {
       this.reportUnrecordedLine(run, error);
     }
-  }
-
-  private noteProgress(run: ActiveRun, event: ParsedEvent): void {
-    if (MILESTONE_KINDS.has(event.kind)) run.lastMilestone = event.kind;
-    if (event.kind !== 'tool_use') return;
-    const name = String(event.payload['name'] ?? 'unknown');
-    const command = event.payload['command'];
-    run.lastCommand = typeof command === 'string' ? `${name}: ${safeCommandSummary(command, (text) => this.deps.redactor.redact(text))}` : name;
   }
 
   private teeTranscript(run: ActiveRun, safeLine: string): void {
@@ -2434,12 +2402,6 @@ export class Supervisor {
     } catch (error) {
       this.runEvent(run, 'error', { runId: run.runId, message: `transcript close failed: ${errorMessage(error)}` });
     }
-  }
-
-  private observeUsage(run: ActiveRun, payload: Record<string, unknown>): void {
-    const readings = readingsFromRateLimitInfo(payload, 'coordinator', this.deps.now().toISOString());
-    run.usage.observeReadings(readings);
-    this.deps.pacer?.observe(readings);
   }
 
   private terminate(run: ActiveRun, termination: Termination): void {
