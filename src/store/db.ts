@@ -607,6 +607,7 @@ CREATE TABLE IF NOT EXISTS agent_runs (
   id TEXT PRIMARY KEY,
   image_digest TEXT NOT NULL,
   launcher_id TEXT,
+  container_token_hash TEXT,
   token_hash TEXT,
   acked_through INTEGER NOT NULL DEFAULT 0,
   exited INTEGER NOT NULL DEFAULT 0,
@@ -741,6 +742,7 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: 'runs', column: 'started_by', definition: 'TEXT' },
   { table: 'decision_queue', column: 'standalone', definition: 'INTEGER NOT NULL DEFAULT 0' },
   { table: 'decision_queue', column: 'walk_at', definition: 'TEXT' },
+  { table: 'agent_runs', column: 'container_token_hash', definition: 'TEXT' },
 ];
 
 function hasColumn(db: DatabaseSync, table: string, column: string): boolean {

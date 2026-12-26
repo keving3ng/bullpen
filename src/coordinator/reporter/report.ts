@@ -1,0 +1,63 @@
+import { errorMessage } from '../../errors.js';
+import { killProcessGroup, SIGNAL_EXIT_CODE, streamChild } from '../attempt.js';
+import type { ChildProcessLike } from '../attempt.js';
+import type { SendBatch } from './contract.js';
+import { Delivery } from './delivery.js';
+import type { Spool } from './spool.js';
+
+const NEVER_STARTED = 'stopped before the command started';
+
+export interface Report {
+  child: ChildProcessLike | undefined;
+  spool: Spool;
+  spoolPath: string;
+  runId: string;
+  send: SendBatch;
+  log: (message: string) => void;
+  redact: (text: string) => string;
+}
+
+async function record(child: ChildProcessLike, { spool, redact }: Report, delivery: Delivery): Promise<void> {
+  let failure: unknown;
+  const exit = await streamChild(
+    child,
+    (text) => {
+      try {
+        spool.append({ kind: 'line', text: redact(text) });
+        delivery.notify();
+      } catch (error) {
+        failure ??= error;
+        killProcessGroup(child, 'SIGKILL');
+      }
+    },
+    redact,
+  );
+  if (failure !== undefined) throw new Error(`could not save output: ${errorMessage(failure)}`, { cause: failure });
+  const redacted = { ...exit };
+  for (const field of ['spawnError', 'stdoutError', 'stderrError'] as const) {
+    const value = exit[field];
+    if (value !== undefined) redacted[field] = redact(value);
+  }
+  spool.append({ kind: 'exit', ...redacted });
+}
+
+export async function report(run: Report): Promise<void> {
+  const { child, spool, spoolPath, runId, send, log } = run;
+  const delivery = new Delivery({ spool, runId, send, log });
+  if (child !== undefined) {
+    for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => killProcessGroup(child, signal));
+  }
+  const refused = delivery.run().then(
+    () => undefined,
+    (error: unknown) => {
+      if (child !== undefined) killProcessGroup(child, 'SIGKILL');
+      return new Error(`delivery stopped, output kept in ${spoolPath}: ${errorMessage(error)}`, { cause: error });
+    },
+  );
+  if (child === undefined) spool.append({ kind: 'exit', code: SIGNAL_EXIT_CODE, spawnError: undefined, stderrTail: NEVER_STARTED });
+  else await record(child, run, delivery);
+  delivery.finish();
+  const failure = await refused;
+  spool.close();
+  if (failure !== undefined) throw failure;
+}

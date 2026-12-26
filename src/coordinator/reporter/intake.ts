@@ -8,17 +8,20 @@ import {
   findClaimableAgentRun,
   insertAgentRun,
   listAgentRecordJson,
+  listSilentStartedRunIds,
   recordAgentRunLost,
+  recordUnstartedAgentRunsLost,
   requestAgentRunStop,
   saveAgentRecords,
+  startAgentRun,
 } from '../../store/agent-runs.js';
 import type { AgentRunRow } from '../../store/agent-runs.js';
 import { appendEvent } from '../../store/events.js';
 import type { Redactor } from '../../store/redact.js';
 import { errorMessage } from '../../errors.js';
 import { MAX_STDERR_CHARS } from '../attempt.js';
-import { acceptRecords, agentRecordSchema, batchSchema, CONTRACT_VERSION } from './contract.js';
-import type { AgentRecord } from './contract.js';
+import { acceptRecords, agentRecordSchema, batchSchema, CONTRACT_VERSION, jobSchema, jobSecretForms } from './contract.js';
+import type { AgentRecord, Job } from './contract.js';
 
 const MAX_CONTROL_BYTES = 64 * 1024;
 const MAX_RECORDS_BYTES = 32 * 1024 * 1024;
@@ -35,7 +38,10 @@ const HTTP_UPGRADE_REQUIRED = 426;
 const HTTP_UNAVAILABLE = 503;
 const CLAIM_PATH = '/agent/claim';
 const RUN_ID = '[A-Za-z0-9][A-Za-z0-9_-]{0,63}';
-const RUN_PATH = new RegExp(`^/agent/runs/(?<runId>${RUN_ID})(?<action>/lost|/records)?$`);
+const RUN_PATH = new RegExp(`^/agent/runs/(?<runId>${RUN_ID})(?<action>/lost|/records|/start)?$`);
+const LOST_IN_RESTART = 'Bullpen restarted before the run started, and the job was held only in memory';
+const STOPPED_BEFORE_START = 'stopped before the run started';
+const GONE_BEFORE_REPORTING = 'the container is gone and it never reported';
 
 const runIdSchema = z.string().regex(new RegExp(`^${RUN_ID}$`));
 const imageDigestSchema = z.string().regex(/^sha256:[0-9a-f]{64}$/);
@@ -64,7 +70,7 @@ export interface AgentIntakeDeps {
 
 export interface AgentIntake {
   handle(request: IncomingMessage, response: ServerResponse): void;
-  queueRun(runId: string, imageDigest: string): void;
+  queueRun(runId: string, imageDigest: string, job: Job): void;
   stopRun(runId: string): void;
   readRun(runId: string): AgentRun | undefined;
 }
@@ -81,6 +87,7 @@ interface Context {
   redactor: Redactor;
   launcherHashes: ReadonlyArray<readonly [string, string]>;
   now: () => Date;
+  jobs: Map<string, Job>;
 }
 
 function hashToken(token: string): string {
@@ -104,13 +111,17 @@ function authenticateLauncher(context: Context, request: IncomingMessage): strin
   return match[0];
 }
 
-function authenticateRun(context: Context, request: IncomingMessage, runId: string): AgentRunRow {
+function authenticateAgent(context: Context, request: IncomingMessage, runId: string, hashOf: (run: AgentRunRow) => string | undefined): AgentRunRow {
   const presented = hashToken(bearerToken(request));
   const run = findAgentRun(context.db, runId);
   if (run === undefined) throw new Refusal(HTTP_NOT_FOUND);
-  if (run.tokenHash === undefined || !sameHash(run.tokenHash, presented)) throw new Refusal(HTTP_UNAUTHORIZED);
+  const expected = hashOf(run);
+  if (expected === undefined || !sameHash(expected, presented)) throw new Refusal(HTTP_UNAUTHORIZED);
   return run;
 }
+
+const containerHash = (run: AgentRunRow): string | undefined => run.containerTokenHash;
+const runHash = (run: AgentRunRow): string | undefined => run.tokenHash;
 
 function ownedRun(context: Context, launcherId: string, runId: string): AgentRunRow {
   const run = findAgentRun(context.db, runId);
@@ -181,15 +192,42 @@ async function claim(context: Context, request: IncomingMessage): Promise<object
   const launcherId = authenticateLauncher(context, request);
   const body = parseBody(claimSchema, await readContractBody(request, MAX_CONTROL_BYTES));
   if (body.launcherId !== launcherId) throw new Refusal(HTTP_UNAUTHORIZED);
-  const runToken = randomBytes(RUN_TOKEN_BYTES).toString('base64url');
+  const containerToken = newToken();
   const run = inTransaction(context.db, () => {
+    loseVanishedRuns(context.db, launcherId, body.activeRunIds);
     const found = findClaimableAgentRun(context.db, launcherId, body.activeRunIds);
-    if (found !== undefined) assignAgentRun(context.db, found.id, launcherId, hashToken(runToken));
+    if (found !== undefined) assignAgentRun(context.db, found.id, launcherId, hashToken(containerToken));
     return found;
   });
   if (run === undefined) return { run: null };
+  context.redactor.register(containerToken);
+  return { run: { runId: run.id, runToken: containerToken, imageDigest: run.imageDigest } };
+}
+
+function newToken(): string {
+  return randomBytes(RUN_TOKEN_BYTES).toString('base64url');
+}
+
+function loseVanishedRuns(db: DatabaseSync, launcherId: string, activeRunIds: readonly string[]): void {
+  for (const runId of listSilentStartedRunIds(db, launcherId)) {
+    if (!activeRunIds.includes(runId)) recordAgentRunLost(db, runId, GONE_BEFORE_REPORTING);
+  }
+}
+
+async function start(context: Context, request: IncomingMessage, runId: string): Promise<object> {
+  authenticateAgent(context, request, runId, containerHash);
+  await readContractBody(request, MAX_CONTROL_BYTES);
+  const runToken = newToken();
+  const job = inTransaction(context.db, () => {
+    const run = authenticateAgent(context, request, runId, containerHash);
+    const held = context.jobs.get(runId);
+    if (held === undefined || run.tokenHash !== undefined || run.lostReason !== undefined) throw new Refusal(HTTP_UNAUTHORIZED);
+    startAgentRun(context.db, runId, hashToken(runToken));
+    return held;
+  });
+  context.jobs.delete(runId);
   context.redactor.register(runToken);
-  return { run: { runId: run.id, runToken, imageDigest: run.imageDigest } };
+  return { runToken, job };
 }
 
 function tokenSizedSlices(text: string): string[] {
@@ -205,10 +243,13 @@ function registerRunToken(redactor: Redactor, text: string, tokenHash: string): 
 
 async function lost(context: Context, request: IncomingMessage, runId: string): Promise<object> {
   const launcherId = authenticateLauncher(context, request);
-  const { tokenHash } = ownedRun(context, launcherId, runId);
+  const { containerTokenHash, tokenHash } = ownedRun(context, launcherId, runId);
   const body = parseBody(lostSchema, await readContractBody(request, MAX_CONTROL_BYTES));
-  if (tokenHash !== undefined) registerRunToken(context.redactor, body.reason, tokenHash);
+  for (const hash of [containerTokenHash, tokenHash]) {
+    if (hash !== undefined) registerRunToken(context.redactor, body.reason, hash);
+  }
   recordAgentRunLost(context.db, runId, context.redactor.redact(body.reason));
+  context.jobs.delete(runId);
   return {};
 }
 
@@ -226,12 +267,12 @@ function redactRecord(redactor: Redactor, record: AgentRecord): AgentRecord {
 }
 
 async function records(context: Context, request: IncomingMessage, runId: string): Promise<object> {
-  authenticateRun(context, request, runId);
+  authenticateAgent(context, request, runId, runHash);
   context.redactor.register(bearerToken(request));
   const batch = parseBody(batchSchema, await readContractBody(request, MAX_RECORDS_BYTES));
   if (batch.runId !== runId) throw new Refusal(HTTP_BAD_REQUEST);
   const ackedThrough = inTransaction(context.db, () => {
-    const run = authenticateRun(context, request, runId);
+    const run = authenticateAgent(context, request, runId, runHash);
     const result = acceptRecords(run.ackedThrough, batch.records);
     const stored = result.accepted.map((record) => ({ seq: record.seq, json: JSON.stringify(redactRecord(context.redactor, record)) }));
     saveAgentRecords(context.db, runId, stored, result.ackedThrough, result.accepted.some((record) => record.kind === 'exit'));
@@ -248,6 +289,7 @@ async function route(context: Context, request: IncomingMessage): Promise<object
   if (request.method === 'GET' && action === undefined) {
     return { state: stateOf(ownedRun(context, authenticateLauncher(context, request), runId)) };
   }
+  if (request.method === 'POST' && action === '/start') return start(context, request, runId);
   if (request.method === 'POST' && action === '/lost') return lost(context, request, runId);
   if (request.method === 'POST' && action === '/records') return records(context, request, runId);
   throw new Refusal(HTTP_NOT_FOUND);
@@ -286,6 +328,20 @@ function readRun(context: Context, runId: string): AgentRun | undefined {
   return { runId, imageDigest, launcherId, state: stateOf(run), ackedThrough, lostReason, records: saved };
 }
 
+function queueRun(context: Context, runId: string, imageDigest: string, job: Job): void {
+  const held = jobSchema.parse(job);
+  for (const secret of jobSecretForms(held)) context.redactor.register(secret);
+  insertAgentRun(context.db, runIdSchema.parse(runId), imageDigestSchema.parse(imageDigest), context.now());
+  context.jobs.set(runId, held);
+}
+
+function stopRun(context: Context, runId: string): void {
+  requestAgentRunStop(context.db, runId);
+  if (findAgentRun(context.db, runId)?.tokenHash !== undefined) return;
+  recordAgentRunLost(context.db, runId, STOPPED_BEFORE_START);
+  context.jobs.delete(runId);
+}
+
 export function createAgentIntake(deps: AgentIntakeDeps): AgentIntake {
   for (const token of deps.launcherTokens.values()) deps.redactor.register(token);
   const context: Context = {
@@ -293,12 +349,13 @@ export function createAgentIntake(deps: AgentIntakeDeps): AgentIntake {
     redactor: deps.redactor,
     launcherHashes: [...deps.launcherTokens].map(([id, token]) => [id, hashToken(token)] as const),
     now: deps.now,
+    jobs: new Map(),
   };
+  recordUnstartedAgentRunsLost(context.db, LOST_IN_RESTART);
   return {
     handle: (request, response) => void serve(context, request, response),
-    queueRun: (runId, imageDigest) =>
-      insertAgentRun(context.db, runIdSchema.parse(runId), imageDigestSchema.parse(imageDigest), context.now()),
-    stopRun: (runId) => requestAgentRunStop(context.db, runId),
+    queueRun: (runId, imageDigest, job) => queueRun(context, runId, imageDigest, job),
+    stopRun: (runId) => stopRun(context, runId),
     readRun: (runId) => readRun(context, runId),
   };
 }

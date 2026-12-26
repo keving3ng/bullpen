@@ -4,6 +4,7 @@ export interface AgentRunRow {
   id: string;
   imageDigest: string;
   launcherId: string | undefined;
+  containerTokenHash: string | undefined;
   tokenHash: string | undefined;
   ackedThrough: number;
   exited: boolean;
@@ -16,7 +17,7 @@ export interface StoredAgentRecord {
   json: string;
 }
 
-const COLUMNS = 'id, image_digest, launcher_id, token_hash, acked_through, exited, stop_requested, lost_reason';
+const COLUMNS = 'id, image_digest, launcher_id, container_token_hash, token_hash, acked_through, exited, stop_requested, lost_reason';
 
 function optionalText(value: unknown): string | undefined {
   return value === null ? undefined : String(value);
@@ -27,6 +28,7 @@ function rowOf(row: Record<string, unknown>): AgentRunRow {
     id: String(row['id']),
     imageDigest: String(row['image_digest']),
     launcherId: optionalText(row['launcher_id']),
+    containerTokenHash: optionalText(row['container_token_hash']),
     tokenHash: optionalText(row['token_hash']),
     ackedThrough: Number(row['acked_through']),
     exited: Number(row['exited']) === 1,
@@ -45,18 +47,33 @@ export function findAgentRun(db: DatabaseSync, id: string): AgentRunRow | undefi
 }
 
 export function findClaimableAgentRun(db: DatabaseSync, launcherId: string, activeRunIds: readonly string[]): AgentRunRow | undefined {
-  const unanswered = db
-    .prepare(`SELECT ${COLUMNS} FROM agent_runs WHERE launcher_id = ? AND acked_through = 0 AND stop_requested = 0 AND lost_reason IS NULL ORDER BY rowid`)
+  const unstarted = db
+    .prepare(`SELECT ${COLUMNS} FROM agent_runs WHERE launcher_id = ? AND token_hash IS NULL AND lost_reason IS NULL ORDER BY rowid`)
     .all(launcherId)
     .map(rowOf)
     .find((run) => !activeRunIds.includes(run.id));
-  if (unanswered !== undefined) return unanswered;
-  const queued = db.prepare(`SELECT ${COLUMNS} FROM agent_runs WHERE launcher_id IS NULL AND stop_requested = 0 ORDER BY rowid LIMIT 1`).get();
+  if (unstarted !== undefined) return unstarted;
+  const queued = db.prepare(`SELECT ${COLUMNS} FROM agent_runs WHERE launcher_id IS NULL AND lost_reason IS NULL ORDER BY rowid LIMIT 1`).get();
   return queued === undefined ? undefined : rowOf(queued);
 }
 
-export function assignAgentRun(db: DatabaseSync, id: string, launcherId: string, tokenHash: string): void {
-  db.prepare('UPDATE agent_runs SET launcher_id = ?, token_hash = ? WHERE id = ?').run(launcherId, tokenHash, id);
+export function listSilentStartedRunIds(db: DatabaseSync, launcherId: string): string[] {
+  return db
+    .prepare('SELECT id FROM agent_runs WHERE launcher_id = ? AND token_hash IS NOT NULL AND acked_through = 0 AND lost_reason IS NULL')
+    .all(launcherId)
+    .map((row) => String(row['id']));
+}
+
+export function assignAgentRun(db: DatabaseSync, id: string, launcherId: string, containerTokenHash: string): void {
+  db.prepare('UPDATE agent_runs SET launcher_id = ?, container_token_hash = ? WHERE id = ?').run(launcherId, containerTokenHash, id);
+}
+
+export function startAgentRun(db: DatabaseSync, id: string, tokenHash: string): void {
+  db.prepare('UPDATE agent_runs SET token_hash = ? WHERE id = ?').run(tokenHash, id);
+}
+
+export function recordUnstartedAgentRunsLost(db: DatabaseSync, reason: string): void {
+  db.prepare('UPDATE agent_runs SET lost_reason = ? WHERE token_hash IS NULL AND lost_reason IS NULL').run(reason);
 }
 
 export function requestAgentRunStop(db: DatabaseSync, id: string): void {

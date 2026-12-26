@@ -29,6 +29,32 @@ export const ackSchema = z.object({
   ackedThrough: z.number().int().nonnegative(),
 });
 
+const MIN_JOB_SECRET_CHARS = 8;
+
+const spawnable = z.string().refine((value) => !value.includes('\0'), 'holds a null byte');
+
+export const jobSchema = z.object({
+  command: spawnable.min(1),
+  args: z.array(spawnable),
+  prompt: z.string(),
+  env: z.record(z.string(), spawnable),
+  secretEnv: z.record(z.string(), spawnable.min(MIN_JOB_SECRET_CHARS)),
+});
+
+export const startSchema = z.object({
+  contractVersion: z.number().int(),
+  runToken: z.string().min(1),
+  job: jobSchema,
+});
+
+export type Job = z.infer<typeof jobSchema>;
+export type Start = z.infer<typeof startSchema>;
+export type SendStart = () => Promise<Start>;
+
+export function jobSecretForms(job: Job): string[] {
+  return Object.values(job.secretEnv).flatMap((value) => [value, ...value.split(/\r?\n/)]);
+}
+
 export type AgentRecord = z.infer<typeof agentRecordSchema>;
 export type AgentRecordBody = AgentRecord extends infer R ? (R extends AgentRecord ? Omit<R, 'seq'> : never) : never;
 export type Batch = z.infer<typeof batchSchema>;
