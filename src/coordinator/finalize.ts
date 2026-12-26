@@ -5,6 +5,7 @@ import { outageReason } from '../outage-retry.js';
 import type { OutageService } from '../outage-retry.js';
 import type { BlockerCause, CoordinatorResult, Retro } from './result.js';
 import { sleep } from '../async.js';
+import { redactDeep } from '../store/redact.js';
 import { configChangeEventFields, configChangePatch } from './config-change.js';
 import type { KevinQuestion } from '../blockers/format.js';
 import type { WorkbenchQuestionClient } from '../clients/workbench.js';
@@ -178,15 +179,6 @@ function ticketPatchFor(decision: Decision): Record<string, unknown> | undefined
   if (decision.kind === 'timed_out') return blockedPatch('resource', decision.reason);
   if (decision.kind === 'healing_blocked') return blockedPatch('resource', healingBlockReason(decision.reason));
   return undefined;
-}
-
-export function redactDeep(value: unknown, redact: (text: string) => string): unknown {
-  if (typeof value === 'string') return redact(value);
-  if (Array.isArray(value)) return value.map((item) => redactDeep(item, redact));
-  if (typeof value !== 'object' || value === null) return value;
-  const out: Record<string, unknown> = {};
-  for (const [key, item] of Object.entries(value)) out[key] = redactDeep(item, redact);
-  return out;
 }
 
 function isRetryable(error: unknown): boolean {

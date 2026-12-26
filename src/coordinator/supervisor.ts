@@ -1,3 +1,7 @@
+import { attemptsFailedDecision, budgetSpentDecision, creditDecision, judgeAttempt, limitDecision, MAX_ATTEMPTS, needsModelRetry, passFromRead, snapshotFields, visualDecision } from './attempt-verdict.js';
+import type { AttemptVerdict, ModelPass } from './attempt-verdict.js';
+import { saveRunFact } from './run-facts.js';
+import type { RunFactName } from './run-facts.js';
 import { randomUUID } from 'node:crypto';
 import { reworkPromptNote } from './rework-note.js';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
@@ -77,7 +81,7 @@ import { lessonsFor } from '../lessons/store.js';
 import { githubAuthReason, GithubCredentialError, isGithubAuthFailure, prototypeRepoCredential, recordGithubAuthFailure } from './credential-pause.js';
 import { outageOf, recordOutageFailure } from '../outage-retry.js';
 import { fileCheckTicketIfRecurring, isCheckFix, missingCheckNote, ticketWasBlockedBefore } from './check-loop.js';
-import { applyDecisionToWorkbench, decisionFromResult, FINAL_STATUS, noResultReason, outcomeEventFor } from './finalize.js';
+import { applyDecisionToWorkbench, FINAL_STATUS, outcomeEventFor } from './finalize.js';
 import type { Decision, Termination } from './finalize.js';
 import { RunCommands } from './run-commands.js';
 import type { UnsureCommand } from './run-commands.js';
@@ -102,7 +106,7 @@ import {
 } from './paths.js';
 import type { RunPaths } from './paths.js';
 import { buildCoordinatorPrompt, limitsSection } from './prompt.js';
-import { configChangeResumeNote, configChangeWaitOf, waitersOf } from './config-change.js';
+import { configChangeResumeNote, waitersOf } from './config-change.js';
 import { DispatchEligibility } from './dispatch-eligibility.js';
 import type { BillingAdmission, BillingConfirmation } from './dispatch-eligibility.js';
 import { deadlockPromptNote } from './reviewer-deadlock.js';
@@ -132,7 +136,8 @@ import { LiveDelivery } from './live-delivery.js';
 import type { LiveRun } from './live-delivery.js';
 import { SuiteRuns } from './suite-runs.js';
 import { exitOutcome, foldAttemptEnd, foldLine } from './line-fold.js';
-import { saveAttempt, saveDeadline, saveMessage, saveRestartReason, saveTermination } from '../store/run-state.js';
+import { saveAttempt, saveAttemptRestarted, saveAttemptResult, saveDeadline, saveMessage, saveRestartReason, saveTermination } from '../store/run-state.js';
+import type { NewAttempt } from '../store/run-state.js';
 import type { LineSink } from './line-fold.js';
 import { OutcomeTracker } from './stream.js';
 import type { ParsedEvent, RunOutcome } from './stream.js';
@@ -294,7 +299,6 @@ const DOCS_CHECK_DIR_PREFIX = 'bullpen-docs-check-';
 const PRIOR_EFFECTS_DIR_PREFIX = 'bullpen-prior-effects-';
 const PRIOR_EFFECTS_TIMEOUT_MS = 60_000;
 const MAX_PRIOR_COMMITS = 20;
-const MAX_ATTEMPTS = 2;
 const SUPERVISOR_ACTOR = 'bullpen';
 const CHECK_LOOP_AGENT = 'bullpen-check-loop';
 const PAUSED_PROJECT_OUTCOME = 'project_paused';
@@ -393,16 +397,12 @@ interface ActiveRun {
   commands: RunCommands;
   suiteRuns: SuiteRuns;
   coordinatorEnded: boolean;
+  attemptsSaved: number;
   outputCutShort: boolean;
   stage: string;
   lastMilestone: string | undefined;
   lastCommand: string | undefined;
   resultFailure: ResultFailure | undefined;
-}
-
-interface ModelPass {
-  decision: Decision;
-  modelFixable: boolean;
 }
 
 interface RunKegCredential {
@@ -831,15 +831,12 @@ export class Supervisor {
       markCreditExhausted(this.deps.db, provider, now);
       this.runEvent(run, 'error', { runId: run.runId, stage: 'credit_exhausted', provider, message });
     }
-    return { kind: 'requeued', reason: `the ${provider === 'anthropic' ? 'API credit' : 'OpenRouter credit'} is used up for this month` };
+    return creditDecision(provider);
   }
 
   private limitHit(run: ActiveRun, resetsAt: number | undefined): Decision {
-    if (run.overflow === undefined) {
-      this.deps.pacer?.onLimitHit(resetsAt);
-      return { kind: 'limit_hit', resetsAt };
-    }
-    return { kind: 'requeued', reason: `rate limited on the ${run.overflow.provider === 'anthropic' ? 'API credit' : 'OpenRouter'} key` };
+    if (run.overflow === undefined) this.deps.pacer?.onLimitHit(resetsAt);
+    return limitDecision(run.overflow?.provider, resetsAt);
   }
 
   private logOverflowCapOnce(input: DispatchRequest, info: OverflowCapInfo): void {
@@ -952,6 +949,7 @@ export class Supervisor {
     this.runEvent(run, 'warn', { runId, stage: 'healing_restart', reason });
     this.endAttempt(run, child);
     this.keepRunState(run, () => saveRestartReason(this.deps.db, this.deps.redactor, runId, reason));
+    this.keepRunState(run, () => saveAttemptRestarted(this.deps.db, runId, run.attemptsSaved));
     return true;
   }
 
@@ -1166,6 +1164,7 @@ export class Supervisor {
       commands: new RunCommands(),
       suiteRuns: new SuiteRuns(),
       coordinatorEnded: false,
+      attemptsSaved: 0,
       outputCutShort: false,
       stage: 'setup',
       lastMilestone: undefined,
@@ -1173,6 +1172,9 @@ export class Supervisor {
       resultFailure: undefined,
     };
     this.active.set(runId, run);
+    this.saveFact(run, 'approvedFingerprint', run.approvedFingerprint ?? null);
+    this.saveFact(run, 'selfStart', run.selfStart);
+    this.saveFact(run, 'overflow', overflow === undefined ? null : { provider: overflow.provider, budgetUsd: overflow.budgetUsd });
     const ownLast = ownVersion(this.deps.db, ticketId);
     const reset = ticketVersion !== undefined && ownLast !== undefined && ticketVersion > ownLast;
     const version = ticketVersion === undefined ? {} : { version: ticketVersion, reset };
@@ -1465,12 +1467,14 @@ export class Supervisor {
   private async askChoice(run: ActiveRun, decision: Decision): Promise<void> {
     const choice = run.choice;
     run.choice = undefined;
+    if (choice !== undefined) this.saveFact(run, 'choiceTaken', true);
     await this.presentation.askChoice(this.presentedRun(run), choice, decision);
   }
 
   private async showResultPictures(run: ActiveRun, decision: Decision): Promise<Decision> {
     const pictures = run.pictures;
     run.pictures = undefined;
+    if (pictures !== undefined) this.saveFact(run, 'picturesTaken', true);
     if (pictures !== undefined && (await run.lease.confirm()) === 'lost') return { kind: 'lost_claim' };
     return this.presentation.showPictures(this.presentedRun(run), pictures, decision);
   }
@@ -1479,6 +1483,7 @@ export class Supervisor {
     const request = run.proposal;
     if (request === undefined || (decision.kind !== 'done' && decision.kind !== 'blocked')) return decision;
     run.proposal = undefined;
+    this.saveFact(run, 'proposalTaken', true);
     if ((await run.lease.confirm()) === 'lost') return { kind: 'lost_claim' };
     let note: string;
     try {
@@ -1529,6 +1534,7 @@ export class Supervisor {
     }
     try {
       run.liveBase = await this.mainHead(run.project);
+      this.saveFact(run, 'liveBase', run.liveBase);
     } catch (error) {
       this.runEvent(run, 'warn', { runId: run.runId, stage: 'live_check_base', message: errorMessage(error) });
     }
@@ -1544,6 +1550,7 @@ export class Supervisor {
     if (run.liveBase !== undefined || !this.isCheckFixRun(run)) return;
     try {
       run.liveBase = await this.mainHead(run.project);
+      this.saveFact(run, 'liveBase', run.liveBase);
     } catch (error) {
       this.runEvent(run, 'warn', { runId: run.runId, stage: 'check_loop_base', message: errorMessage(error) });
     }
@@ -1724,6 +1731,7 @@ export class Supervisor {
 
   private async runPrModeCoordinator(run: ActiveRun): Promise<Decision> {
     const before = await this.mainHead(run.project);
+    this.saveFact(run, 'prBefore', before);
     let decision: Decision;
     try {
       decision = await this.runCoordinatorAttempts(run);
@@ -1746,7 +1754,9 @@ export class Supervisor {
 
   private async runCoordinatorAttempts(run: ActiveRun): Promise<Decision> {
     try {
-      return await this.runCoordinatorPasses(run);
+      const decision = await this.runCoordinatorPasses(run);
+      this.saveFact(run, 'coordinatorDecision', decision);
+      return decision;
     } finally {
       run.coordinatorEnded = true;
     }
@@ -1756,17 +1766,18 @@ export class Supervisor {
     const workbenchReads = run.ticket === undefined ? undefined : readWorkbenchFacts(run.wb, run.ticket, this.deps.config.projects.map(ticketPrefixOf));
     const env = await this.timedSetup(run);
     const hold = workbenchReads === undefined ? undefined : await this.checkAssumptions(run, await workbenchReads);
+    this.saveFact(run, 'assumptionNote', run.assumptionNote);
     if (hold !== undefined) return hold;
     await this.recordLiveBaseline(run);
     await this.recordCheckBaseline(run);
-    const first = await this.runModelPass(run, env);
+    const first = await this.runModelPass(run, env, 1);
     const from = run.model;
-    if (!first.modelFixable || first.decision.kind !== 'blocked' || from === undefined || isOpusModel(from)) return first.decision;
+    if (!needsModelRetry(first, from) || first.decision.kind !== 'blocked' || from === undefined) return first.decision;
     run.model = OPUS_MODEL;
     run.modelRetryNote = first.decision.reason;
     this.deps.db.prepare('UPDATE runs SET retry_model = ? WHERE id = ?').run(OPUS_MODEL, run.runId);
     this.runEvent(run, 'model_retry', { runId: run.runId, from, to: OPUS_MODEL, reason: first.decision.reason });
-    return (await this.runModelPass(run, env)).decision;
+    return (await this.runModelPass(run, env, 2)).decision;
   }
 
   private async checkAssumptions(run: ActiveRun, workbench: WorkbenchReads): Promise<Decision | undefined> {
@@ -1801,59 +1812,75 @@ export class Supervisor {
   private async readyDependencies(run: ActiveRun): Promise<{ outcome: DepsOutcome | 'off'; reason?: string }> {
     const result = await this.workspace.readyDependencies(run.project, run.paths);
     run.depsReady = result.outcome === 'hit' || result.outcome === 'built';
+    this.saveFact(run, 'depsReady', run.depsReady);
     return result;
   }
 
-  private async runModelPass(run: ActiveRun, env: Record<string, string>): Promise<ModelPass> {
+  private async runModelPass(run: ActiveRun, env: Record<string, string>, pass: 1 | 2): Promise<ModelPass> {
     const fixed = (decision: Decision): ModelPass => ({ decision, modelFixable: false });
     let lastError = '';
     run.resultFailure = undefined;
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
       if (run.termination !== undefined) return fixed(run.termination);
-      if (run.usage.isBudgetSpent()) {
-        return fixed({ kind: 'blocked', reason: `overflow run budget of $${run.overflow?.budgetUsd ?? 0} spent: ${lastError}` });
-      }
+      if (run.usage.isBudgetSpent()) return fixed(budgetSpentDecision(run.overflow?.budgetUsd ?? 0, lastError));
       this.workspace.unlinkIfPresent(run.paths.resultFile, this.contextOf(run));
       const earlierResultLeft = existsSync(run.paths.resultFile);
-      const outcome = await this.runAttempt(run, env);
-      if (run.termination !== undefined) return fixed(run.termination);
-      const visual = run.visualSwitch;
-      run.visualSwitch = undefined;
-      if (visual !== undefined) return { decision: { kind: 'blocked', reason: `This needs a visual change (${visual}), which runs on the frontier model` }, modelFixable: true };
-      const finished = outcome.kind === 'ok' || this.keepsResultDespiteError(run, outcome, earlierResultLeft);
-      if (run.restartReason !== undefined && !(finished && existsSync(run.paths.resultFile))) {
+      const outcome = await this.runAttempt(run, env, { pass, passAttempt: attempt, earlierResultLeft });
+      this.keepRunState(run, () => this.saveResultLeft(run));
+      const verdict = this.judgeEndedAttempt(run, outcome, earlierResultLeft);
+      if (verdict.kind === 'terminated') return fixed(verdict.termination);
+      if (verdict.kind === 'visual') return visualDecision(verdict.path);
+      if (verdict.kind === 'restart') {
         run.restartReason = undefined;
         attempt -= 1;
         continue;
       }
-      if (outcome.kind === 'limit_hit') return fixed(this.limitHit(run, outcome.resetsAt));
-      if (outcome.kind === 'billing_exhausted' && run.overflow !== undefined) return fixed(this.creditExhausted(run, run.overflow.provider, outcome.message));
-      if (finished) return this.passFromResult(run);
-      lastError = outcome.message;
-      this.runEvent(run, 'error', { runId: run.runId, attempt, message: outcome.message });
+      if (verdict.kind === 'limit_hit') return fixed(this.limitHit(run, verdict.resetsAt));
+      if (verdict.kind === 'credit_exhausted') return fixed(this.creditExhausted(run, verdict.provider, verdict.message));
+      if (verdict.kind === 'finished') return this.passFromResult(run);
+      lastError = verdict.message;
+      this.runEvent(run, 'error', { runId: run.runId, attempt, message: verdict.message });
     }
     run.resultFailure = { kind: 'crash' };
-    return fixed({ kind: 'blocked', reason: `coordinator failed after ${MAX_ATTEMPTS} attempts: ${lastError}` });
+    return fixed(attemptsFailedDecision(lastError));
   }
 
-  private keepsResultDespiteError(run: ActiveRun, outcome: RunOutcome, earlierResultLeft: boolean): boolean {
-    if (outcome.kind !== 'error' || !run.usage.attemptResultSeen || earlierResultLeft) return false;
-    if (readResult(run.paths.resultFile) === undefined) return false;
-    this.runEvent(run, 'warn', { runId: run.runId, stage: 'attempt_after_result', message: `result kept after: ${outcome.message}` });
-    return true;
+  private saveResultLeft(run: ActiveRun): void {
+    const { resultFile } = run.paths;
+    const snapshot = { exists: existsSync(resultFile), read: readResultFile(resultFile) };
+    saveAttemptResult(this.deps.db, this.deps.redactor, run.runId, run.attemptsSaved, snapshotFields(snapshot));
+  }
+
+  private judgeEndedAttempt(run: ActiveRun, outcome: RunOutcome, earlierResultLeft: boolean): AttemptVerdict {
+    const visualSwitch = run.visualSwitch;
+    if (run.termination === undefined) run.visualSwitch = undefined;
+    const verdict = judgeAttempt({
+      outcome,
+      earlierResultLeft,
+      visualSwitch,
+      termination: run.termination,
+      resultLineSeen: run.usage.attemptResultSeen,
+      restarted: run.restartReason !== undefined,
+      offSubscription: run.overflow?.provider,
+      resultExists: () => existsSync(run.paths.resultFile),
+      resultReadable: () => readResult(run.paths.resultFile) !== undefined,
+    });
+    if (verdict.kind === 'finished' && verdict.keptDespite !== undefined) {
+      this.runEvent(run, 'warn', { runId: run.runId, stage: 'attempt_after_result', message: `result kept after: ${verdict.keptDespite}` });
+    }
+    return verdict;
   }
 
   private passFromResult(run: ActiveRun): ModelPass {
-    const { result, problem } = readResultFile(run.paths.resultFile);
+    const read = readResultFile(run.paths.resultFile);
+    const { result } = read;
     run.resultFailure = result !== undefined ? undefined : { kind: existsSync(run.paths.resultFile) ? 'malformed_result' : 'no_result' };
     run.proposal = result?.proposal;
     run.choice = result?.status === 'blocked' && result.choice !== undefined ? this.presentation.readChoice(this.presentedRun(run), result.choice) : undefined;
     run.pictures = result?.status === 'done' && result.pictures !== undefined ? this.presentation.readPictures(run.paths.worktreeDir, result.pictures) : undefined;
     this.recordPlainSummary(run, result?.plain);
     if (result?.status === 'done') this.recordRunWriteup(run, result);
-    const configChange = result?.status === 'blocked' ? configChangeWaitOf(result.deploy_failure, run.ticketId, (request) => waitersOf(this.deps.db, request)) : undefined;
-    const decision: Decision = problem !== undefined ? { kind: 'blocked', reason: noResultReason(problem) } : decisionFromResult(result, this.isSelfDeployProject(run.project.name), configChange);
-    return { decision, modelFixable: result?.blocker_cause !== 'user_input' && configChange === undefined };
+    return passFromRead(read, { ticketId: run.ticketId, acceptsCause: this.isSelfDeployProject(run.project.name), waitersOn: (request) => waitersOf(this.deps.db, request) });
   }
 
   private recordPlainSummary(run: ActiveRun, plain: CoordinatorResult['plain']): void {
@@ -2034,8 +2061,10 @@ export class Supervisor {
   private async recordDocsBase(run: ActiveRun): Promise<void> {
     if (run.project.kind !== 'docs') return;
     run.docsRefsBefore = await this.listRemoteRefs(run.project);
+    this.saveFact(run, 'docsRefsBefore', [...run.docsRefsBefore]);
     const last = readDocsCheckBase(this.deps.db, run.project.name);
     if (last !== undefined) run.docsGap = (await this.describeDocsGap(run.project, last, run.docsRefsBefore))?.note;
+    this.saveFact(run, 'docsGap', run.docsGap ?? null);
   }
 
   private async prototypeRepoToken(name: string, mintedToken: string): Promise<string> {
@@ -2136,7 +2165,7 @@ export class Supervisor {
     return { kind: 'oauth', token: await this.secret('claude-oauth-token') };
   }
 
-  private async runAttempt(run: ActiveRun, env: Record<string, string>): Promise<RunOutcome> {
+  private async runAttempt(run: ActiveRun, env: Record<string, string>, slot: Pick<NewAttempt, 'pass' | 'passAttempt' | 'earlierResultLeft'>): Promise<RunOutcome> {
     const ticket = run.ticket ?? (await run.wb.getTicket(run.ticketId));
     const grantedUsd = run.usage.remainingBudgetUsd();
     run.usage.beginAttempt();
@@ -2157,7 +2186,8 @@ export class Supervisor {
     if (started) run.usage.countStart();
     run.stage = `coordinator attempt ${run.usage.attemptsStarted} on ${model ?? 'the default model'}`;
     const startWriteError = this.recordAttemptStart(run, child, started);
-    this.keepRunState(run, () => saveAttempt(this.deps.db, run.runId, { model, grantedUsd, startedAt: this.deps.now().toISOString() }));
+    run.attemptsSaved += 1;
+    this.keepRunState(run, () => saveAttempt(this.deps.db, run.runId, { ...slot, attempt: run.attemptsSaved, model, grantedUsd, startedAt: this.deps.now().toISOString() }));
     const tracker = new OutcomeTracker();
     const redact = (text: string): string => this.deps.redactor.redact(text);
     const exit = await streamChild(child, (line) => this.recordLineSafely(run, tracker, line), redact);
@@ -2417,6 +2447,10 @@ export class Supervisor {
     if (child !== undefined) this.endAttempt(run, child);
     if (termination.kind === 'shutdown') return;
     this.keepRunState(run, () => saveTermination(this.deps.db, this.deps.redactor, run.runId, termination));
+  }
+
+  private saveFact(run: ActiveRun, name: RunFactName, value: unknown): void {
+    this.keepRunState(run, () => saveRunFact(this.deps.db, this.deps.redactor, run.runId, name, value));
   }
 
   private keepRunState(run: ActiveRun, write: () => void): void {

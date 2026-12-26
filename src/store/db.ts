@@ -633,6 +633,12 @@ CREATE TABLE IF NOT EXISTS run_messages (
   text TEXT NOT NULL,
   queued_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS run_facts (
+  run_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  value TEXT NOT NULL,
+  PRIMARY KEY (run_id, name)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS run_attempts (
   run_id TEXT NOT NULL,
   attempt INTEGER NOT NULL,
@@ -765,6 +771,11 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: 'agent_runs', column: 'container_token_hash', definition: 'TEXT' },
   { table: 'agent_runs', column: 'read_through', definition: 'INTEGER NOT NULL DEFAULT 0' },
   { table: 'agent_run_records', column: 'received_at', definition: 'TEXT' },
+  { table: 'run_attempts', column: 'pass', definition: 'INTEGER' },
+  { table: 'run_attempts', column: 'pass_attempt', definition: 'INTEGER' },
+  { table: 'run_attempts', column: 'earlier_result_left', definition: 'INTEGER' },
+  { table: 'run_attempts', column: 'restarted', definition: 'INTEGER' },
+  { table: 'run_attempts', column: 'result', definition: 'TEXT' },
 ];
 
 function hasColumn(db: DatabaseSync, table: string, column: string): boolean {
