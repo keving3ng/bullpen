@@ -612,13 +612,13 @@ test('BULLPEN-419: every sensitive ticket Keg approved by its rule reaches Kevin
   for (const id of ['BULLPEN-1', 'BULLPEN-2', 'BULLPEN-3']) w.add(id, 'bullpen', TRUSTED);
   w.add('BULLPEN-4', 'bullpen', { ...TRUSTED, createdByAuthenticated: false });
   for (let i = 0; i < 6; i += 1) await w.beat();
-  const told = (): (string | undefined)[] => w.notices.map((notice) => notice.tickets?.[0]?.id);
-  assert.deepEqual([told(), w.asked()], [['BULLPEN-1', 'BULLPEN-2', 'BULLPEN-3'], ['BULLPEN-1', 'BULLPEN-2', 'BULLPEN-3', 'BULLPEN-4']]);
+  const listed = (): string[] => w.notices.at(-1)?.text.match(/(?<=start )BULLPEN-\d+/g) ?? [];
+  assert.deepEqual([listed(), w.asked(), w.notices.length], [['BULLPEN-1', 'BULLPEN-2', 'BULLPEN-3'], ['BULLPEN-1', 'BULLPEN-2', 'BULLPEN-3', 'BULLPEN-4'], 3]);
   const later = new Date(Date.now() + 60_000).toISOString();
   w.db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at, ended_at, outcome) VALUES ('r', 'bullpen', 'BULLPEN-2', 0, 'ended', ?, ?, 'interrupted')").run(later, later);
   w.deps.now = () => new Date(Date.now() + 48 * 60 * 60_000);
   await w.beat();
-  assert.deepEqual(told(), ['BULLPEN-1', 'BULLPEN-2', 'BULLPEN-3', 'BULLPEN-2']);
+  assert.deepEqual([listed(), w.notices.length], [['BULLPEN-1', 'BULLPEN-2', 'BULLPEN-3'], 4]);
   assert.deepEqual(tickets(w), []);
 });
 

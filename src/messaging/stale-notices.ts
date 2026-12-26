@@ -8,20 +8,13 @@ import { openNoticeRefs } from './decision-queue.js';
 import type { StaleAskDeps } from './stale-asks.js';
 import { recordWithdrawnButton } from './withdrawn-buttons.js';
 
-const START_REF = /^start-(.+)-([0-9a-f]{64})$/;
+const SINGLE_START_REF = /^start-(?!list:).+-[0-9a-f]{64}$/;
 const TRIAGE_REF = /^triage:(\d+)$/;
 const DEPLOY_REF = /^selfdeploy:(.+)$/;
-const START_DEAD_STATUSES: readonly string[] = ['done', 'cancelled'];
 const ENDED_DEPLOY_STATES: readonly string[] = [SUCCEEDED, ...FAILED_STATES];
 
 function statusLabel(status: string): string {
   return `Withdrawn: ticket ${/^[a-z_]{1,32}$/.test(status) ? status.replace(/_/g, ' ') : 'changed'}`;
-}
-
-async function startLabel(deps: StaleAskDeps, ticket: string, fingerprint: string): Promise<string | undefined> {
-  const state = await deps.ticketState(ticket);
-  if (START_DEAD_STATUSES.includes(state.ticket.status)) return statusLabel(state.ticket.status);
-  return deps.askMatches(state.ticket, fingerprint) ? undefined : 'Withdrawn: the ticket changed';
 }
 
 async function triageLabel(deps: StaleAskDeps, question: BlockedQuestion): Promise<string | undefined> {
@@ -36,8 +29,7 @@ function deployLabel(deps: StaleAskDeps, id: string): string | undefined {
 }
 
 async function noticeLabel(deps: StaleAskDeps, ref: string): Promise<string | undefined> {
-  const start = START_REF.exec(ref);
-  if (start !== null) return startLabel(deps, String(start[1]), String(start[2]));
+  if (SINGLE_START_REF.test(ref)) return 'Withdrawn: tickets waiting for a typed start now come as one list';
   const deploy = DEPLOY_REF.exec(ref);
   if (deploy !== null) return deployLabel(deps, String(deploy[1]));
   const triage = TRIAGE_REF.exec(ref);

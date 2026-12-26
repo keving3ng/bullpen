@@ -16,6 +16,7 @@ import type { TicketHold } from '../store/holds.js';
 import type { JobRunStatus } from '../store/jobs.js';
 import type { Redactor } from '../store/redact.js';
 import { START_TEXT_CHANGED_OUTCOME } from '../ticket-starts.js';
+import type { StartQuestion } from '../ticket-starts.js';
 import { fenceUntrusted } from '../untrusted.js';
 import type { UntrustedSource } from '../untrusted.js';
 import { EXTERNAL_UNAPPROVED_REASON } from '../triage/approval.js';
@@ -745,9 +746,13 @@ function pickStartQuestion(deps: HeartbeatDeps, state: StoredHeartbeat, project:
 async function askForStart(deps: HeartbeatDeps, state: StoredHeartbeat, project: ProjectConfig): Promise<void> {
   const next = pickStartQuestion(deps, state, project.name, deps.now());
   if (next?.start !== undefined) await deps.ticketStarts.ask(next.ticket, next.start.fingerprint);
-  for (const { project: name, ticket, title, start } of state.snapshot.ready.filter((candidate) => lateRefusal(deps, candidate, deps.now()) === undefined)) {
-    if (name === project.name && start?.status === 'auto_approved') await deps.ticketStarts.askForTypedStart({ id: ticket, title, fingerprint: start.fingerprint });
-  }
+  await deps.ticketStarts.askForTypedStarts(project.name, typedStartsOf(deps, state, project.name));
+}
+
+function typedStartsOf(deps: HeartbeatDeps, state: StoredHeartbeat, project: string): StartQuestion[] {
+  return state.snapshot.ready
+    .filter((candidate) => candidate.project === project && lateRefusal(deps, candidate, deps.now()) === undefined)
+    .flatMap(({ ticket, title, start }) => (start?.status === 'auto_approved' ? [{ id: ticket, title, fingerprint: start.fingerprint }] : []));
 }
 
 async function askForStarts(deps: HeartbeatDeps, collected: StoredHeartbeat, projects: ProjectConfig[], started: AutoStart[]): Promise<void> {

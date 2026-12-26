@@ -19,7 +19,6 @@ export interface StaleAskDeps {
   notifier: Pick<Notifier, 'editByRef'>;
   ticketState: (id: string) => Promise<TicketState>;
   now: () => Date;
-  askMatches: (ticket: TicketState['ticket'], fingerprint: string) => boolean;
 }
 
 export function staleAskLabel(db: DatabaseSync, redactor: Redactor, ask: TicketAsk, state: TicketState): string | undefined {

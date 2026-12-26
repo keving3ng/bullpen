@@ -18,20 +18,27 @@ export const START_TEXT_CHANGED_OUTCOME = 'start_text_changed';
 export const START_DENIED_REASON = 'Denied by Kevin in keg-stamper';
 
 const KEG_RULE_DECIDER = 'auto';
-const TOLD_KEVIN_STATE = 'told_kevin';
+const TOLD_KEVIN_STATE = 'listed_for_kevin';
 
 function mayBeKegsOwnRule(ticket: WorkbenchTicket, start: TicketStart): boolean {
   if (ticket.projectId !== SELF_START_PROJECT) return false;
   return start.decidedBy === undefined ? hasTrustedCreator(ticket) : start.decidedBy === KEG_RULE_DECIDER;
 }
 
-function typedStartNotice(ticket: StartQuestion): Notice {
-  return {
-    kind: 'approval_request',
-    text: `This may touch something you keep for yourself, so it did not start.\nTo start it, type: start ${ticket.id}`,
-    ref: `start-${ticket.id}-${ticket.fingerprint}`,
-    tickets: [{ id: ticket.id, title: ticket.title }],
-  };
+const ONE_HELD = 'This may touch something you keep for yourself, so it did not start.\nTo start it, type: ';
+const MANY_HELD = 'These may touch something you keep for yourself, so they did not start.\nTo start one, type its line:';
+
+function typedStartNotice(project: string, tickets: readonly StartQuestion[]): Notice {
+  const base = { kind: 'approval_request' as const, ref: typedStartRef(project) };
+  const [only] = tickets;
+  if (only !== undefined && tickets.length === 1) {
+    return { ...base, text: `${ONE_HELD}start ${only.id}`, tickets: [{ id: only.id, title: only.title }] };
+  }
+  return { ...base, text: [MANY_HELD, ...tickets.map((ticket) => `start ${ticket.id} (${ticket.title})`)].join('\n') };
+}
+
+export function typedStartRef(project: string): string {
+  return `start-list:${project}`;
 }
 
 const DENIED_BLOCKER = {
@@ -57,13 +64,18 @@ export interface TicketStartGateDeps {
   now: () => Date;
 }
 
+function wasTold(db: DatabaseSync, ticket: StartQuestion): boolean {
+  return db
+    .prepare("SELECT 1 AS hit FROM events WHERE kind = 'ticket_start' AND ticket = ? AND json_extract(payload, '$.state') = ? AND json_extract(payload, '$.request') = ? AND ts >= COALESCE((SELECT MAX(started_at) FROM runs WHERE runs.ticket = events.ticket), '') LIMIT 1")
+    .get(ticket.id, TOLD_KEVIN_STATE, ticket.fingerprint) !== undefined;
+}
+
 export interface TicketStartGate {
   status(ticket: WorkbenchTicket): Promise<StartStatus>;
   ask(ticket: string, fingerprint: string): Promise<void>;
   applyAnswers(): Promise<void>;
   deniedOrWaitingAtKeg(ticket: string): Promise<boolean>;
-  askForTypedStart(ticket: StartQuestion): Promise<void>;
-  askMatches(ticket: Parameters<typeof ticketFingerprint>[0], fingerprint: string): boolean;
+  askForTypedStarts(project: string, tickets: readonly StartQuestion[]): Promise<void>;
 }
 
 export function createTicketStartGate(deps: TicketStartGateDeps): TicketStartGate {
@@ -116,7 +128,6 @@ export function createTicketStartGate(deps: TicketStartGateDeps): TicketStartGat
   }
 
   return {
-    askMatches: (ticket, fingerprint) => ticketFingerprint(ticket) === fingerprint,
     async status(ticket) {
       const row = findOpenTicketStart(db, ticket.id, ticketFingerprint(ticket));
       if (row === undefined) return 'unasked';
@@ -158,16 +169,14 @@ export function createTicketStartGate(deps: TicketStartGateDeps): TicketStartGat
         return true;
       }
     },
-    async askForTypedStart(ticket) {
-      const told = db
-        .prepare("SELECT 1 AS hit FROM events WHERE kind = 'ticket_start' AND ticket = ? AND json_extract(payload, '$.state') = ? AND json_extract(payload, '$.request') = ? AND ts >= COALESCE((SELECT MAX(started_at) FROM runs WHERE runs.ticket = events.ticket), '') LIMIT 1")
-        .get(ticket.id, TOLD_KEVIN_STATE, ticket.fingerprint);
-      if (told !== undefined) return;
+    async askForTypedStarts(project, tickets) {
+      const untold = tickets.filter((ticket) => !wasTold(db, ticket));
+      if (untold.length === 0) return;
       try {
-        await deps.notify(typedStartNotice(ticket));
-        logStart(ticket.id, ticket.fingerprint, TOLD_KEVIN_STATE);
+        if (await deps.notify(typedStartNotice(project, tickets)) === 'deduped') return;
+        for (const ticket of untold) logStart(ticket.id, ticket.fingerprint, TOLD_KEVIN_STATE);
       } catch (error) {
-        logError('ticket_start_telegram', ticket.id, error);
+        logError('ticket_start_telegram', project, error);
       }
     },
   };
