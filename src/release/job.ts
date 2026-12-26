@@ -194,7 +194,7 @@ export interface ReleaseJobDeps {
   usageRows?: UsageRowSink;
   isTrustedAnchor: (ticket: WorkbenchTicket) => Promise<boolean>;
   commitsSince: (bundle: SeedBundle, base: string | undefined) => Promise<MainCommit[]>;
-  run: (input: Omit<ReleaseRunInput, 'dataDir' | 'user' | 'signal'>, signal: AbortSignal) => Promise<ReleaseRunOutcome>;
+  run: (input: Omit<ReleaseRunInput, 'dataDir' | 'user' | 'signal' | 'fetch'>, signal: AbortSignal) => Promise<ReleaseRunOutcome>;
   readRecord: (path: string, ticket: string) => SelfDeployRecord | undefined;
   workspaceIds: () => string[];
   removeWorkspace: (releaseId: string) => Promise<void>;

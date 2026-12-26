@@ -146,6 +146,7 @@ async function release(t: TestContext, scenario: Scenario = {}): Promise<Result>
     selfDeployEnv: { WORKBENCH_TASK_ID: 'BULLPEN-2', KEG_URL: await fakeKeg(t, base, submissions), KEG_AGENT: 'bullpen-release' },
     announceLoosening: async (notice) => { notices.push(notice); },
     pollIntervalMs: 10,
+    fetch,
     signal: stop.signal,
   });
   assert.equal(existsSync(releasePaths(root, RELEASE_ID).live), true, outcome.output);

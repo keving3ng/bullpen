@@ -30,6 +30,7 @@ export interface LiveDeployInput {
   attempt: string;
   reviewerCredential: { key: string; value: string };
   runTests: (signal: AbortSignal) => Promise<CandidateTests>;
+  fetch: typeof fetch;
   pollIntervalMs?: number;
   announceLoosening: (notice: LooseningNotice) => Promise<void>;
   signal: AbortSignal;
@@ -74,7 +75,7 @@ export async function runLiveDeploy(input: LiveDeployInput): Promise<{ code: num
       return tests.passed;
     },
     claude: reviewer.run,
-    fetch: (url, init) => fetch(url, { ...init, signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal }),
+    fetch: (url, init) => input.fetch(url, { ...init, signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal }),
     env: { ...input.selfDeployEnv, KEG_TOKEN_FILE: files.tokenFile, BULLPEN_SELF_DEPLOY_FILE: input.recordFile },
     readTextFile: files.read,
     writeTextFile: (path, content) => writeFile(path, content, { encoding: 'utf8', signal }),

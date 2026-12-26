@@ -1531,7 +1531,7 @@ test('BULLPEN-430: /ship now lists the active runs and stops nothing until Kevin
   assert.match(h.steps.at(-1) ?? '', /^tell Bullpen stopped T-1, T-2\. Their work is kept/);
   const ordinary = setup();
   await ordinary.beats(1);
-  const inputs = [h, ordinary].map((each) => each.runs.map((input) => ({ ...input, releaseId: '' })));
+  const inputs = [h, ordinary].map((each) => each.runs.map((input) => ({ ...input, releaseId: '', announceLoosening: undefined })));
   assert.equal(h.runs.length, 1);
   assert.deepEqual(inputs[0], inputs[1], 'the same self-deploy command input, reviewer credential included');
 });

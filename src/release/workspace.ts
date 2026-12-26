@@ -65,6 +65,7 @@ export interface ReleaseRunInput {
   selfDeployEnv: Record<string, string>;
   announceLoosening: (notice: LooseningNotice) => Promise<void>;
   pollIntervalMs?: number;
+  fetch: typeof fetch;
   signal: AbortSignal;
 }
 
@@ -184,6 +185,7 @@ export async function runReleaseSelfDeploy(fs: FsOps, input: ReleaseRunInput): P
     reviewerCredential: input.reviewerCredential,
     runTests: (signal) => testCandidate(paths, base, input.user, signal),
     announceLoosening: input.announceLoosening,
+    fetch: input.fetch,
     ...(input.pollIntervalMs === undefined ? {} : { pollIntervalMs: input.pollIntervalMs }),
     signal: AbortSignal.any([input.signal, AbortSignal.timeout(SELF_DEPLOY_TIMEOUT_MS)]),
   });
