@@ -17,6 +17,7 @@ import type { WorkbenchQuestionClient } from '../clients/workbench.js';
 import { parsePullUrl, pullUrlOf, repoSlugOf } from '../clients/github-pulls.js';
 import type { GitHubPullOpener, GitHubPullReader } from '../clients/github-pulls.js';
 import type { KegSelfDeployRow } from '../clients/keg-self-deploys.js';
+import { ClaimLease, renewStoredClaim } from './claim-lease.js';
 import { guardedPush, seedMainBundle } from './guarded-push.js';
 import type { GuardedPushInput, GuardedPushOutcome, SeedBundle, SeedInput } from './guarded-push.js';
 import { createGitRunner } from './git.js';
@@ -140,7 +141,7 @@ import type { GuardRoot } from './resource-guard.js';
 import { savedBranchFor } from './worktree.js';
 import type { GitRunner, SaveUnpushedOutcome } from './worktree.js';
 import { errorMessage } from '../errors.js';
-import { SerialQueue, sleep } from '../async.js';
+import { SerialQueue } from '../async.js';
 
 export type { ChildProcessLike } from './attempt.js';
 
@@ -294,15 +295,6 @@ const DOCS_CHECK_DIR_PREFIX = 'bullpen-docs-check-';
 const PRIOR_EFFECTS_DIR_PREFIX = 'bullpen-prior-effects-';
 const PRIOR_EFFECTS_TIMEOUT_MS = 60_000;
 const MAX_PRIOR_COMMITS = 20;
-const FIRST_LEASE_SECONDS = 120;
-const FIRST_RENEW_TRIES = 3;
-const FIRST_RENEW_RETRY_MS = 20_000;
-const CLAIM_RECOVERY_WAIT_MS = (FIRST_LEASE_SECONDS + 5) * 1000;
-function lostClaimError(state: 'ours' | 'other' | 'none', error: unknown, ticketId: string): unknown {
-  return state === 'other' ? new WorkbenchError(`ticket ${ticketId} is claimed by another agent after a lost claim answer`, HTTP_CONFLICT) : error;
-}
-const CLAIM_RECOVERY_REASON =
-  "Bullpen's claim reached Workbench but its answer was lost (a timeout), so Bullpen had no token for its own claim; taking it back now that the first lease has ended";
 const MAX_ATTEMPTS = 2;
 const MILESTONE_KINDS: ReadonlySet<string> = new Set(['commit', 'push', 'test', 'deploy']);
 const SUPERVISOR_ACTOR = 'bullpen';
@@ -338,7 +330,6 @@ interface AutomaticHold {
 }
 
 const INTERRUPTED_RELEASE_REASON = 'Bullpen restarted; coordinator run interrupted';
-const HTTP_CONFLICT = 409;
 const TICKET_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -386,15 +377,13 @@ interface ActiveRun {
   startedAt: string;
   wb: WorkbenchClient;
   paths: RunPaths;
-  claimToken: string;
+  lease: ClaimLease;
   trigger: 'auto' | 'tap';
   dispatchRecorded: boolean;
   ticket: WorkbenchTicket | undefined;
   child: ChildProcessLike | undefined;
   killTimer: NodeJS.Timeout | undefined;
-  heartbeatInFlight: Promise<void> | undefined;
   termination: Termination | undefined;
-  leaseLost: boolean;
   messages: string[];
   finished: Promise<void>;
   overflow: OverflowBilling | undefined;
@@ -543,9 +532,7 @@ export class Supervisor {
   private readonly maxRunMs: number;
   private readonly kegCredentialTtl: number;
   private readonly killGraceMs: number;
-  private readonly claimRecoveryWaitMs: number;
   private readonly finalizeBackoffMs: number;
-  private readonly firstRenewRetryMs: number;
   private readonly fs: FsOps;
   private readonly exec: CoordExec;
   private readonly workspace: RunWorkspace;
@@ -563,8 +550,6 @@ export class Supervisor {
     }
     this.kegCredentialTtl = kegCredentialTtlSeconds(this.maxRunMs);
     this.killGraceMs = deps.killGraceMs ?? KILL_GRACE_MS;
-    this.claimRecoveryWaitMs = deps.claimRecoveryWaitMs ?? CLAIM_RECOVERY_WAIT_MS;
-    this.firstRenewRetryMs = deps.firstRenewRetryMs ?? FIRST_RENEW_RETRY_MS;
     this.finalizeBackoffMs = deps.finalizeBackoffMs ?? FINALIZE_BACKOFF_MS;
     this.fs = deps.fsOps ?? realFsOps;
     this.exec = deps.coordExec ?? createCoordExec(deps.config.coordUser);
@@ -1269,6 +1254,7 @@ export class Supervisor {
       .prepare("INSERT INTO runs (id, project, ticket, directive, status, worktree, started_at, keg_credential_id, cost_complete, started_by) VALUES (?, ?, ?, ?, 'running', ?, ?, ?, 1, ?)")
       .run(runId, project.name, ticketId, directive.id, paths.workDir, startedAt, credential.mintedId ?? null, request.autonomous ? 'auto' : 'tap');
     const agent = coordinatorAgent(project.name, ticketId);
+    const wb = this.deps.workbench(agent);
     const run: ActiveRun = {
       runId,
       project,
@@ -1277,16 +1263,25 @@ export class Supervisor {
       agent,
       startedAt,
       paths,
-      wb: this.deps.workbench(agent),
-      claimToken: '',
+      wb,
+      lease: new ClaimLease({
+        db: this.deps.db,
+        wb,
+        runId,
+        ticketId,
+        agent,
+        recoveryWaitMs: this.deps.claimRecoveryWaitMs,
+        renewRetryMs: this.deps.firstRenewRetryMs,
+        isEnding: () => run.termination !== undefined,
+        onLost: () => this.terminate(run, { kind: 'lost_claim' }),
+        record: (kind, message) => this.runEvent(run, kind, { runId, message }),
+      }),
       trigger: request.autonomous ? 'auto' : 'tap',
       dispatchRecorded: false,
       ticket: undefined,
       child: undefined,
       killTimer: undefined,
-      heartbeatInFlight: undefined,
       termination: undefined,
-      leaseLost: false,
       messages: [],
       finished: Promise.resolve(),
       overflow,
@@ -1419,11 +1414,9 @@ export class Supervisor {
 
   private async claim(run: ActiveRun): Promise<boolean> {
     try {
-      const claimed = await this.claimOrRecover(run);
-      run.claimToken = claimed.claimToken;
-      run.ticket = claimed.ticket;
-      this.deps.db.prepare('UPDATE runs SET claim_token = ? WHERE id = ?').run(claimed.claimToken, run.runId);
-      this.renewFirstLease(run);
+      run.ticket = await run.lease.acquire();
+      this.deps.db.prepare('UPDATE runs SET claim_token = ? WHERE id = ?').run(run.lease.token, run.runId);
+      run.lease.renewFirst();
       return true;
     } catch (error) {
       if (isProjectPausedError(error)) return this.skipPausedProject(run);
@@ -1435,31 +1428,6 @@ export class Supervisor {
       this.runEvent(run, 'run_end', { runId: run.runId, status: 'ended', outcome });
       return false;
     }
-  }
-
-  private async claimOrRecover(run: ActiveRun): Promise<{ claimToken: string; ticket: WorkbenchTicket }> {
-    try {
-      return await run.wb.claim(run.ticketId, FIRST_LEASE_SECONDS);
-    } catch (error) {
-      if (!isWorkbenchUnreachable(error)) throw error;
-      const first = await this.lostClaimState(run);
-      if (first !== 'ours') throw lostClaimError(first, error, run.ticketId);
-      this.runEvent(run, 'warn', { runId: run.runId, message: `claim answer lost but the claim is ours: taking it back in ${Math.round(this.claimRecoveryWaitMs / 1000)} s` });
-      await sleep(this.claimRecoveryWaitMs);
-      const second = await this.lostClaimState(run);
-      if (second !== 'ours') throw lostClaimError(second, error, run.ticketId);
-      return run.wb.claim(run.ticketId, FIRST_LEASE_SECONDS, CLAIM_RECOVERY_REASON);
-    }
-  }
-
-  private async lostClaimState(run: ActiveRun): Promise<'ours' | 'other' | 'none'> {
-    const state = await run.wb.getTicketState(run.ticketId).catch(() => undefined);
-    if (state?.ticket.status !== 'in_progress') return 'none';
-    if (state.claimOwner !== run.agent) return state.claimActive === true ? 'other' : 'none';
-    const held = this.deps.db
-      .prepare("SELECT 1 FROM runs WHERE ticket = ? AND id != ? AND status != 'ended' AND claim_token IS NOT NULL AND claim_token != ''")
-      .get(run.ticketId, run.runId);
-    return held === undefined ? 'ours' : 'none';
   }
 
   private async noteUnreachableClaim(run: ActiveRun, error: unknown): Promise<void> {
@@ -1499,7 +1467,7 @@ export class Supervisor {
   private async refuseWrongProject(run: ActiveRun): Promise<void> {
     this.runEvent(run, 'refused', { runId: run.runId, reason: WRONG_PROJECT_REASON, ticketProject: run.ticket?.projectId ?? null });
     try {
-      await run.wb.release(run.ticketId, run.claimToken, WRONG_PROJECT_REASON);
+      await run.wb.release(run.ticketId, run.lease.token, WRONG_PROJECT_REASON);
     } catch (error) {
       this.runEvent(run, 'error', { runId: run.runId, message: `release after wrong project failed: ${errorMessage(error)}` });
     }
@@ -1510,7 +1478,7 @@ export class Supervisor {
   private async refuseHumanOnlyClaim(run: ActiveRun, reason: string, outcome: string): Promise<void> {
     this.runEvent(run, 'refused', { runId: run.runId, reason });
     try {
-      await run.wb.release(run.ticketId, run.claimToken, reason);
+      await run.wb.release(run.ticketId, run.lease.token, reason);
     } catch (error) {
       this.runEvent(run, 'error', { runId: run.runId, message: `release after human-only label failed: ${errorMessage(error)}` });
     }
@@ -1531,7 +1499,7 @@ export class Supervisor {
   private async refuseChangedText(run: ActiveRun): Promise<void> {
     this.runEvent(run, 'refused', { runId: run.runId, reason: START_TEXT_CHANGED_OUTCOME });
     try {
-      await run.wb.release(run.ticketId, run.claimToken, run.selfStart ? RULE_RECHECK_REASON : START_TEXT_CHANGED_REASON);
+      await run.wb.release(run.ticketId, run.lease.token, run.selfStart ? RULE_RECHECK_REASON : START_TEXT_CHANGED_REASON);
     } catch (error) {
       this.runEvent(run, 'error', { runId: run.runId, message: `release after changed text failed: ${errorMessage(error)}` });
     }
@@ -1543,14 +1511,14 @@ export class Supervisor {
     this.deps.runReports?.open({ runId: run.runId, agent: run.agent, ticketId: run.ticketId, startedAtMs: run.startedAtMs });
     const heartbeat = setInterval(() => {
       this.checkpointReport(run);
-      this.beat(run);
+      run.lease.renew();
     }, this.deps.heartbeatMs);
     heartbeat.unref();
     try {
       const decision = await this.coordinateUntilDeadline(run);
       await this.deliverRun(run, decision, async () => {
         clearInterval(heartbeat);
-        return this.claimLost(run);
+        return run.lease.settledLost();
       });
     } finally {
       clearInterval(heartbeat);
@@ -1570,12 +1538,7 @@ export class Supervisor {
     } finally {
       clearTimeout(deadline);
     }
-    return (await this.claimLost(run)) ? { kind: 'lost_claim' } : decision;
-  }
-
-  private async claimLost(run: ActiveRun): Promise<boolean> {
-    await run.heartbeatInFlight;
-    return run.leaseLost;
+    return (await run.lease.settledLost()) ? { kind: 'lost_claim' } : decision;
   }
 
   private async deliverRun(run: ActiveRun, coordinated: Decision, endHeartbeat: () => Promise<boolean>): Promise<void> {
@@ -1642,7 +1605,7 @@ export class Supervisor {
         projectId: run.project.workbenchProject,
         ticketId: run.ticketId,
         ticket: run.ticket,
-        claimToken: run.claimToken,
+        claimToken: run.lease.token,
         workbench: this.deps.workbench(PROPOSAL_AGENT),
         digest: this.deps.documentDigest,
         attach: this.presentation.uploader(PROPOSAL_AGENT),
@@ -2002,7 +1965,7 @@ export class Supervisor {
   private async blockOnOpenPull(run: ActiveRun, url: string, summary: string): Promise<string | undefined> {
     try {
       const version = (await run.wb.getTicket(run.ticketId)).version;
-      await run.wb.updateTicket(run.ticketId, version, prOpenPatch(url), run.claimToken);
+      await run.wb.updateTicket(run.ticketId, version, prOpenPatch(url), run.lease.token);
     } catch (error) {
       return this.deps.redactor.redact(errorMessage(error));
     }
@@ -2655,7 +2618,7 @@ export class Supervisor {
     const receipt = deliveryReceiptOf(decision.result);
     if (receipt === undefined) return;
     try {
-      await audit.recordDelivery(run.ticketId, run.claimToken, receipt);
+      await audit.recordDelivery(run.ticketId, run.lease.token, receipt);
     } catch (error) {
       this.runEvent(run, 'warn', { runId: run.runId, stage: 'workbench_audit', message: `record_delivery failed: ${errorMessage(error)}` });
     }
@@ -2897,40 +2860,6 @@ export class Supervisor {
     this.deps.pacer?.observe(readings);
   }
 
-  private beat(run: ActiveRun): void {
-    if (run.heartbeatInFlight !== undefined || run.termination !== undefined) return;
-    run.heartbeatInFlight = this.sendHeartbeat(run).then(() => undefined).finally(() => {
-      run.heartbeatInFlight = undefined;
-    });
-  }
-
-  private renewFirstLease(run: ActiveRun): void {
-    const renew = async (): Promise<void> => {
-      for (let attempt = 1; attempt <= FIRST_RENEW_TRIES; attempt += 1) {
-        if ((await this.sendHeartbeat(run)) || run.termination !== undefined) return;
-        if (attempt < FIRST_RENEW_TRIES) await sleep(this.firstRenewRetryMs);
-      }
-    };
-    run.heartbeatInFlight = renew().finally(() => {
-      run.heartbeatInFlight = undefined;
-    });
-  }
-
-  private async sendHeartbeat(run: ActiveRun): Promise<boolean> {
-    try {
-      await run.wb.heartbeat(run.ticketId, run.claimToken);
-      return true;
-    } catch (error) {
-      if (error instanceof WorkbenchError && error.status === HTTP_CONFLICT) {
-        run.leaseLost = true;
-        this.terminate(run, { kind: 'lost_claim' });
-        return false;
-      }
-      this.runEvent(run, 'error', { runId: run.runId, message: `heartbeat failed: ${errorMessage(error)}` });
-      return false;
-    }
-  }
-
   private terminate(run: ActiveRun, termination: Termination): void {
     if (run.termination !== undefined) return;
     run.termination = termination;
@@ -2965,7 +2894,7 @@ export class Supervisor {
     const target = {
       wb: run.wb,
       ticketId: run.ticketId,
-      claimToken: run.claimToken,
+      claimToken: run.lease.token,
       redact: (text: string): string => this.deps.redactor.redact(text),
       retryDelayMs: this.finalizeBackoffMs,
       questions: this.deps.questions,
@@ -3145,15 +3074,12 @@ export class Supervisor {
   }
 
   private async renewAwaitingClaim(row: AwaitingRow): Promise<'ok' | 'lost'> {
-    if (row.claim_token === null) return 'ok';
-    try {
-      await this.deps.workbench(coordinatorAgent(row.project, row.ticket)).heartbeat(row.ticket, row.claim_token);
-      return 'ok';
-    } catch (error) {
-      if (error instanceof WorkbenchError && error.status === HTTP_CONFLICT) return 'lost';
-      this.event('error', { project: row.project, ticket: row.ticket, payload: { runId: row.id, message: `heartbeat failed: ${errorMessage(error)}` } });
-      return 'ok';
-    }
+    const claimToken = row.claim_token;
+    if (claimToken === null) return 'ok';
+    return renewStoredClaim(
+      () => this.deps.workbench(coordinatorAgent(row.project, row.ticket)).heartbeat(row.ticket, claimToken),
+      (message) => this.event('error', { project: row.project, ticket: row.ticket, payload: { runId: row.id, message } }),
+    );
   }
 
   private async writeAwaitingDecision(row: AwaitingRow, decision: Decision): Promise<string | undefined> {
