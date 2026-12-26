@@ -54,7 +54,7 @@ function childEnv(): NodeJS.ProcessEnv {
 }
 
 function killGroup(child: ChildProcess): void {
-  if (child.pid === undefined || child.exitCode !== null) return;
+  if (child.pid === undefined) return;
   try {
     process.kill(-child.pid, 'SIGKILL');
   } catch (error) {
@@ -90,13 +90,14 @@ export function runLiveDeploy({ announceLoosening, signal, tests, user, ...job }
     let failure = '';
     child.on('message', (message: ReviewMessage) => {
       if (message.kind === 'test') pending.push(testCandidate(child, tests, user, testSignal));
-      else if (message.kind === 'announce') pending.push(announceLoosening(message.notice));
+      else if (message.kind === 'announce') pending.push(announceLoosening(message.notice).catch((error: unknown) => console.error(`loosening notice not sent: ${errorMessage(error)}`)));
       else result = { code: message.code, output: message.output };
     });
     child.on('error', (error) => {
       failure = errorMessage(error);
     });
     child.on('close', (code) => {
+      killGroup(child);
       ended.abort();
       const lost = { code: 1, output: `self-deploy failed: the review process ended without a result (${signal.aborted ? 'stopped' : `exit ${String(code)}`}) ${failure}`.trim() };
       void Promise.allSettled(pending).then(() => resolve(result ?? lost));

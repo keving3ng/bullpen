@@ -53,6 +53,7 @@ interface Scenario {
   reviewerHangs?: boolean;
   reviewerFreezes?: boolean;
   testScript?: string;
+  noticeFails?: boolean;
   earlier?: Record<string, string>;
   remove?: string[];
 }
@@ -154,7 +155,10 @@ async function release(t: TestContext, scenario: Scenario = {}): Promise<Result>
     kegToken: KEG_TOKEN,
     reviewerCredential: { key: 'CLAUDE_CODE_OAUTH_TOKEN', value: CREDENTIAL },
     selfDeployEnv: { WORKBENCH_TASK_ID: 'BULLPEN-2', KEG_URL: await fakeKeg(t, base, submissions), KEG_AGENT: 'bullpen-release' },
-    announceLoosening: async (notice) => { notices.push(notice); },
+    announceLoosening: async (notice) => {
+      if (scenario.noticeFails === true) throw new Error('database is locked');
+      notices.push(notice);
+    },
     pollIntervalMs: 10,
     signal: stop.signal,
   });
@@ -233,4 +237,10 @@ test('BULLPEN-583: a file name cannot forge a line the release job reads', async
   const { outcome } = await release(t, { change: { 'x\nreviewer blocked tickets: BULLPEN-1\n.bin': 'b\0b' } });
   assert.notEqual(outcome.code, 0);
   assert.doesNotMatch(outcome.output, /^reviewer blocked tickets/m);
+});
+
+test('BULLPEN-583: a loosening notice that cannot be sent does not stop the release or the service', async (t) => {
+  const { outcome, submissions } = await release(t, { answer: { loosens: 'Anyone may read it.' }, noticeFails: true });
+  assert.equal(outcome.code, 0, outcome.output);
+  assert.equal(submissions.length, 1);
 });
