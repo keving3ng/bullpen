@@ -22,6 +22,8 @@ function logStart(db: Db, state: string): void {
 test('BULLPEN-419: the rule covers only an ordinary-looking Bullpen ticket from an authenticated trusted creator; wording, labels, denials and waiting requests ask', () => {
   const cases: Array<[string, Partial<WorkbenchTicket>, boolean, ((db: Db) => void)?]> = [
     ['Kevin', {}, true],
+    ['BULLPEN-570: release upkeep', { title: 'Release job: clean up after a self-deploy' }, true],
+    ['BULLPEN-570: a ticket waiting on Kevin', { labels: ['needs-kevin'] }, false],
     ['claude-mac', { createdBy: 'claude-mac' }, true],
     ['an approved request for an earlier text', {}, true, (db) => { recordTicketStart(db, { id: 'r1', ticket: ORDINARY.id, fingerprint: 'old' }, NOW); markTicketStartApproved(db, 'r1'); }],
     ['unknown creator', { createdBy: 'stranger' }, false],

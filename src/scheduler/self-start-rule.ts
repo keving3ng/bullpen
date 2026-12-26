@@ -5,7 +5,7 @@ import { hasUnansweredTicketStart } from '../store/ticket-starts.js';
 import { isTrustedCreatorStart } from '../trusted-start.js';
 
 export const SELF_START_PROJECT = 'bullpen';
-const CHECK_VERSION = 1;
+const CHECK_VERSION = 2;
 export const SELF_START_EVENT = 'self_start';
 export const SELF_START_CHECK_EVENT = 'self_start_check';
 export const CHECK_VERDICTS = ['ordinary', 'sensitive', 'unclear'] as const;
@@ -18,12 +18,13 @@ const SENSITIVE_STEMS: readonly string[] = [
   'secret', 'token', 'cred', 'password', 'passwd', 'passphrase', 'apikey', 'privatekey', 'privkey', 'sshkey', 'keychain',
   'auth', 'trust', 'allowlist', 'whitelist', 'stamper', 'selfstart', 'startwindow', 'permission', 'passcode', 'bearer',
   'keyfile', 'keyring', 'consent', 'sudo', 'ghp', 'privilege', 'impersonat', 'certificate',
-  'sensitiv', 'startrule', 'startcheck', 'withoutatap', 'withoutasking', 'selfdeploy', 'selfrelease', 'releasejob', 'releasegate', 'jonas',
+  'sensitiv', 'startrule', 'startcheck', 'withoutatap', 'withoutasking', 'jonas',
   'payment', 'billing', 'invoice', 'refund', 'creditcard', 'deletedata', 'droptable',
 ];
 const SENSITIVE_WORDS: ReadonlySet<string> = new Set([
   'pat', 'pats', 'otp', 'totp', 'mfa', '2fa', 'sso', 'key', 'keys', 'ssh', 'gpg', 'pgp', 'vault', 'jwt', 'cookie', 'cookies', 'session', 'sessions', 'pin', 'pins', 'cert', 'certs', 'root',
 ]);
+const DECISION_LABEL = 'needs-kevin';
 const ALLOWED_NON_ASCII = /[\u2013\u2014\u2018\u2019\u201C\u201D\u2022\u2192\u2713\u00D7]/gu;
 const MIXED_WORD = /[a-z][^a-z\s\-_/.:,;()[\]{}'"`#]+[a-z]/;
 const LOOKALIKES: Readonly<Record<string, string>> = { '0': 'o', '3': 'e', '4': 'a', '5': 's', '7': 't', '8': 'b', '@': 'a', '$': 's', '!': 'i', '|': 'l' };
@@ -71,6 +72,7 @@ export function checkFailedRecently(db: DatabaseSync, ticket: CheckedText & Pick
 
 export function ruleCovers(db: DatabaseSync, ticket: WorkbenchTicket): boolean {
   return ticket.projectId === SELF_START_PROJECT && ticket.externalSource !== true && isTrustedCreatorStart(ticket)
+    && !ticket.labels.some((label) => label.trim().toLowerCase() === DECISION_LABEL)
     && !hasRecordedDenial(db, ticket.id) && !hasUnansweredTicketStart(db, ticket.id) && !isSensitiveTicket(ticket);
 }
 

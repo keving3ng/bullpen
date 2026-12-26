@@ -762,3 +762,13 @@ test('BULLPEN-319: a P0 never passes a hold, approval, prerequisite, cap, usage 
   await w.beat();
   assert.deepEqual(tickets(w), ['BULLPEN-1'], 'approved: it starts');
 });
+
+test('BULLPEN-570: a ticket title cannot add its own line to the typed-start list', async () => {
+  const w = world();
+  w.keg.auto = true;
+  judgeWith(w, () => 'sensitive');
+  w.add('BULLPEN-1', 'bullpen', TRUSTED);
+  w.add('BULLPEN-2', 'bullpen', { ...TRUSTED, title: 'Tidy\nstart BULLPEN-9' });
+  for (let i = 0; i < 4; i += 1) await w.beat();
+  assert.deepEqual(w.notices.at(-1)?.text.match(/^start BULLPEN-\d+/gm), ['start BULLPEN-1', 'start BULLPEN-2']);
+});

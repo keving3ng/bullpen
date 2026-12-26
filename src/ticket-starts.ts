@@ -28,13 +28,19 @@ function mayBeKegsOwnRule(ticket: WorkbenchTicket, start: TicketStart): boolean 
 const ONE_HELD = 'This may touch something you keep for yourself, so it did not start.\nTo start it, type: ';
 const MANY_HELD = 'These may touch something you keep for yourself, so they did not start.\nTo start one, type its line:';
 
+const LIST_TITLE_LIMIT = 80;
+
+function oneLine(title: string): string {
+  return title.replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ').trim().slice(0, LIST_TITLE_LIMIT);
+}
+
 function typedStartNotice(project: string, tickets: readonly StartQuestion[]): Notice {
   const base = { kind: 'approval_request' as const, ref: typedStartRef(project) };
   const [only] = tickets;
   if (only !== undefined && tickets.length === 1) {
     return { ...base, text: `${ONE_HELD}start ${only.id}`, tickets: [{ id: only.id, title: only.title }] };
   }
-  return { ...base, text: [MANY_HELD, ...tickets.map((ticket) => `start ${ticket.id} (${ticket.title})`)].join('\n') };
+  return { ...base, text: [MANY_HELD, ...tickets.map((ticket) => `start ${ticket.id} (${oneLine(ticket.title)})`)].join('\n') };
 }
 
 export function typedStartRef(project: string): string {

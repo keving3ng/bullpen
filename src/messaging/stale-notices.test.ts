@@ -34,6 +34,15 @@ test('BULLPEN-570: single start asks and ended self-deploys leave the queue; the
   assert.equal(waiting(), 2);
 });
 
+test('BULLPEN-570: a start list leaves the queue once every ticket on it is finished', async () => {
+  for (const [status, left] of [['ready', 1], ['done', 0]] as const) {
+    const { notifier, run, waiting } = harness();
+    await notifier.notify({ kind: 'approval_request', text: 'Held:\nstart APP-1 (Fix it)', ref: 'start-list:app' });
+    await run(status);
+    assert.equal(waiting(), left, status);
+  }
+});
+
 test('BULLPEN-570: a triage question leaves the queue once its ticket is no longer blocked, even after it was skipped, and a late tap finds it closed', async () => {
   for (const state of ['waiting', 'skipped']) {
     const { db, redactor, notifier, run } = harness();

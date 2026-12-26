@@ -1828,12 +1828,14 @@ A ticket starts by the rule only when all of this holds; anything else asks Kevi
 
 - **Creator.** Workbench authenticated the creator as `human` or `claude-mac` (`created_by_authenticated`); the name alone
   never counts, and neither does `BULLPEN_SELF_TRUSTED_CREATORS`. The ticket is not marked as from outside.
-- **No reason to ask.** No human-held or unreadable label, no earlier denial, no start request still waiting for an answer.
+- **No reason to ask.** No human-held, `needs-kevin` or unreadable label, no earlier denial, no start request still waiting for an answer.
 - **Word list.** Title, description, acceptance and labels hold no sensitive word, look-alike spelling or unusual character.
   It is coarse on purpose: a mere mention of a token or an approval asks.
 - **The check.** A separate Opus query with no tools but its verdict reads the current text as untrusted data and answers
   `ordinary`, `sensitive` or `unclear`. Sensitive is anything that touches approvals, logins, secrets, money, deleting
-  data, Jonas, how Bullpen starts and releases itself, or this rule, check and list. Only `ordinary` starts.
+  data, Jonas, the tests, review and guarded push a change must pass, the instructions agents follow, or this rule, check
+  and list. Only `ordinary` starts. Since 26 Dec 2026 (Kevin) Bullpen's own picking, scheduling, pacing and release code is
+  ordinary unless it also touches one of those.
 
 A verdict is kept for exactly the text and labels it read (`self_start_check` event), so an edit is checked again. After
 the claim the supervisor tests the creator, labels, words, denials and the verdict once more on the claimed text, and
@@ -1843,8 +1845,9 @@ start; a ticket not checked yet neither starts nor asks. Every other brake (hold
 applies, and a sensitive ticket is asked about even when an ordinary one starts on the same beat.
 
 Keg has its own rule that approves trusted-creator tickets without a tap (BULLPEN-126). In `bullpen` that approval no longer
-starts a ticket the rule above refuses: Keg cannot be asked for a tap any more, so Bullpen sends Kevin one message per ticket
-text (another after a run that did not finish it), and he starts it by typing `start BULLPEN-n`. Bullpen reads Keg's `decided_by`: `auto` is Keg's rule. When the field is
+starts a ticket the rule above refuses: Keg cannot be asked for a tap any more, so Bullpen puts one list per project in
+Kevin's queue, sent again only when a ticket or text he has not been told about joins it (or a run did not finish one), and
+he starts each by typing `start BULLPEN-n`. Bullpen reads Keg's `decided_by`: `auto` is Keg's rule. When the field is
 missing and the creator is one Keg's rule trusts, Bullpen treats it as Keg's rule, whatever the labels say now.
 
 Record: a `self_start` event per start, and `basis: self_start_rule` on its `dispatch` event. To stop the rule at once,

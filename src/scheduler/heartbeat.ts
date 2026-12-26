@@ -752,7 +752,7 @@ async function askForStart(deps: HeartbeatDeps, state: StoredHeartbeat, project:
 function typedStartsOf(deps: HeartbeatDeps, state: StoredHeartbeat, project: string): StartQuestion[] {
   return state.snapshot.ready
     .filter((candidate) => candidate.project === project && lateRefusal(deps, candidate, deps.now()) === undefined)
-    .flatMap(({ ticket, title, start }) => (start?.status === 'auto_approved' ? [{ id: ticket, title, fingerprint: start.fingerprint }] : []));
+    .flatMap(({ ticket, title, start }) => (start?.status === 'auto_approved' && start.selfStart !== true ? [{ id: ticket, title, fingerprint: start.fingerprint }] : []));
 }
 
 async function askForStarts(deps: HeartbeatDeps, collected: StoredHeartbeat, projects: ProjectConfig[], started: AutoStart[]): Promise<void> {
