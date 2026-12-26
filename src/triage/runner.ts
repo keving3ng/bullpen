@@ -28,7 +28,7 @@ import type { ProjectListingFailure, ProjectTickets, TriageCandidate, TriageList
 import { errorMessage } from '../errors.js';
 import { hasExternalProvenance } from './provenance.js';
 import type { QuestionCheck } from '../question-check.js';
-import { isHoldOption } from '../leon/ticket-decisions.js';
+import { closingStatus, isHoldOption } from '../leon/ticket-decisions.js';
 
 const NOT_BUILDING = /\b(?:no|not|never|none|nothing|don'?t|won'?t|close|cancel|drop|delete|remove|discard|abandon|skip|wait|hold|defer|later|keep|leave)\b/i;
 export const TRIAGE_PRIORITY = 3;
@@ -162,7 +162,7 @@ async function settledByTess(deps: TriageRunDeps, state: RunState, candidate: Tr
   if (isProtectedCandidate(deps, candidate) || hasExternalProvenance(candidate.ticket, state.cutover)) return decision;
   const { question, options, recommended } = decision;
   const worded = recommended.option.replaceAll('\u2019', "'");
-  if (isHoldOption(worded) || NOT_BUILDING.test(worded)) return decision;
+  if (isHoldOption(worded) || NOT_BUILDING.test(worded) || closingStatus(worded, candidate.ticket.id) !== undefined) return decision;
   const sendBack = await deps.questionCheck({ asker: 'tess', questions: [{ question, options, recommended: recommended.option }], tickets: [candidate.ticket] });
   if (!sendBack) return decision;
   return { action: 'ready', fields: decision.fields, agentDecision: { question, option: recommended.option, reason: recommended.reason } };

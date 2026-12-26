@@ -650,7 +650,7 @@ test('BULLPEN-578: a Tess question sent back takes her recommendation, never pas
 });
 
 test('BULLPEN-578: a recommendation that does not build the ticket is never applied by sending the question back', async () => {
-  for (const option of ['Wait', 'Cancel it', 'Close as done', 'Do not build it', 'Don\u2019t build it', 'Just close it', 'Delete the old export']) {
+  for (const option of ['Wait', 'Cancel it', 'Close as done', 'Do not build it', 'Don\u2019t build it', 'Just close it', 'Delete the old export', 'Mark done', 'Wontfix']) {
     const submitted = { action: 'blocked', question: 'What now?', options: [option, 'Build it'], recommended: 0, recommended_reason: 'Reason.' };
     const h = harness({ projects: { pour: [task('POUR-1', 1)] }, sendBack: true, decide: () => ({ submitted, failure: undefined }) });
     await runTriage(h.deps);
