@@ -954,8 +954,9 @@ token file, and a fresh `HOME=/data/run/<run-id>/home` with `CLAUDE_CONFIG_DIR` 
 so no Claude settings or hooks carry over between runs),
 and an env allowlist (Claude OAuth token, GitHub token via credential helper, git identity,
 `KEG_URL`/`KEG_TOKEN_FILE`/`KEG_AGENT`, `WORKBENCH_TASK_ID`, `BULLPEN_RESULT_FILE`,
-`BULLPEN_MEMORY_PROJECT`/`BULLPEN_MEMORY_SHARED` (see Memory areas), `PATH`).
-Nothing `BAO_*`, `TELEGRAM_*`, `WORKBENCH_URL` or a raw `KEG_TOKEN`.
+`BULLPEN_MEMORY_PROJECT`/`BULLPEN_MEMORY_SHARED` (see Memory areas), `BULLPEN_WORKBENCH_READ_URL`
+(BULLPEN-576: GET reads of Workbench pages, with no Workbench token), `PATH`).
+Nothing `BAO_*`, `TELEGRAM_*`, a Workbench token or a raw `KEG_TOKEN`.
 
 Lifetime: nothing a coordinator starts outlives its run. Bullpen SIGKILLs every uid-1001 process
 (a shell `kill -KILL -1` run as coord). It does this at boot, both before and after the

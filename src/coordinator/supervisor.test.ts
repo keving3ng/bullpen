@@ -1767,6 +1767,7 @@ test('run env contains no keys beyond the allowlist and keg token file is delete
   assert.equal(spawned.env['GIT_AUTHOR_NAME'], 'Test Committer');
   assert.equal(spawned.env['GIT_COMMITTER_EMAIL'], 'committer@example.invalid');
   assert.equal(spawned.env['KEG_TOKEN_FILE'], join(h.dataDir, 'run', runId, 'keg-token'));
+  assert.equal(spawned.env['BULLPEN_WORKBENCH_READ_URL'], 'http://workbench.test');
   assert.equal(spawned.env['BULLPEN_RESULT_FILE'], join(h.dataDir, 'run', runId, 'result.json'));
   assert.equal(spawned.kegTokenMode, 0o600);
   assert.equal(spawned.kegTokenValue, SECRETS['keg-token-overpour']);
