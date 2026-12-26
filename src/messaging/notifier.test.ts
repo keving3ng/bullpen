@@ -9,7 +9,7 @@ import { MESSAGE_IDS, MESSAGES } from './message-catalog.js';
 import { createNotifier, deliverTurnReply, MAX_ALERTS_PER_LOCAL_DAY, withTicketHeading } from './notifier.js';
 import { SendFailure } from './send-failure.js';
 import type { Notice, NotifierDeps, SendOptions } from './notifier.js';
-import type { CreateTicketInput, WorkbenchTicket } from '../clients/workbench.js';
+import type { CreateTicketInput, WorkbenchTicket, TicketState } from '../clients/workbench.js';
 import type { TurnOrigin } from '../leon/turn-context.js';
 import { openDatabase } from '../store/db.js';
 import { listEvents } from '../store/events.js';
@@ -768,6 +768,7 @@ test('LEON-LOG-7: an approval request sent again with the same ref replaces the 
 function fakeLogWorkbench() {
   const created: CreateTicketInput[] = [];
   const comments: { id: string; body: string }[] = [];
+  const closed = new Set<string>();
   const workbench = {
     createTicket: async (input: CreateTicketInput): Promise<WorkbenchTicket> => {
       created.push(input);
@@ -776,8 +777,12 @@ function fakeLogWorkbench() {
     comment: async (id: string, body: string): Promise<void> => {
       comments.push({ id, body });
     },
+    getTicketState: async (id: string): Promise<TicketState> => ({
+      ticket: { id, projectId: 'bullpen', title: '', description: '', acceptance: '', status: closed.has(id) ? 'done' : 'needs_spec', version: 1, labels: [], priority: 2, createdBy: 'bullpen-leon' },
+      blocker: undefined,
+    }),
   };
-  return { created, comments, workbench };
+  return { created, comments, closed, workbench };
 }
 
 test('LEON-LOG-8: an exception with no ticket opens one in its project, or bullpen when unknown; a repeat adds to that ticket; no log entry reads "no owner"', async () => {
@@ -798,6 +803,26 @@ test('LEON-LOG-8: an exception with no ticket opens one in its project, or bullp
   assert.match(log, /agent owns VBALL-1: Partiful sync failed\./);
   assert.match(log, /agent owns BULLPEN-2: Disk is filling up\./);
   assert.doesNotMatch(log, /no owner/);
+});
+
+test('BULLPEN-485: the same self-check give-up after a restart reuses its open ticket, and opens a new one once that is closed', async () => {
+  const fake = fakeLogWorkbench();
+  const logOwner = { workbench: fake.workbench, projects: [], fallbackProject: 'bullpen' };
+  const t = queueSetup(DAYTIME, ':memory:', { logOwner });
+  await t.ask('Waiting?');
+  const giveUp = async (startedAt: number, dir: string): Promise<void> => {
+    t.setNow(new Date(DAYTIME.getTime() + startedAt * HOUR_MS));
+    await t.notifier.notify({ kind: 'exception', ref: `healing:gave_up:leftovers:leftovers:${startedAt}`, text: `Self-check gave up on ${dir}.` });
+  };
+  await giveUp(1, 'POUR-1');
+  await giveUp(2, 'POUR-1');
+  assert.equal(fake.created.length, 1);
+  assert.deepEqual(fake.comments.map((comment) => comment.id), ['BULLPEN-1']);
+  await giveUp(3, 'POUR-2');
+  assert.equal(fake.created.length, 2, 'another leftover has its own ticket');
+  fake.closed.add('BULLPEN-1');
+  await giveUp(4, 'POUR-1');
+  assert.equal(fake.created.length, 3);
 });
 
 test('LEON-LOG-9: every message that asks Kevin to act is a question, never a log entry', async () => {

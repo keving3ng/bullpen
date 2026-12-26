@@ -8,7 +8,7 @@ export interface LogOwnerProject {
 }
 
 export interface LogOwnerDeps {
-  workbench: Pick<WorkbenchClient, 'createTicket' | 'comment'>;
+  workbench: Pick<WorkbenchClient, 'createTicket' | 'comment' | 'getTicketState'>;
   projects: readonly LogOwnerProject[];
   fallbackProject: string;
 }
@@ -23,18 +23,34 @@ export interface LogProblem {
 const LOG_OWNER_LABEL = 'leon-log';
 const TITLE_CHARS = 90;
 const KEY_HEX_CHARS = 24;
+const GIVE_UP_REF = /^(healing:gave_up:.+):\d+$/;
+const CLOSED_STATUSES = new Set(['done', 'cancelled']);
 
 function projectFor(deps: LogOwnerDeps, topic: string | undefined): string {
   if (topic === undefined) return deps.fallbackProject;
   return deps.projects.find((project) => project.name === topic)?.workbenchProject ?? deps.fallbackProject;
 }
 
-function earlierTicket(db: DatabaseSync, ref: string): string | undefined {
-  const row = db
-    .prepare("SELECT tickets FROM decision_queue WHERE kind = 'exception' AND ref = ? AND tickets != '' ORDER BY id DESC LIMIT 1")
-    .get(ref);
+function firstTicket(row: Record<string, unknown> | undefined): string | undefined {
   const first = String(row?.['tickets'] ?? '').split(',')[0] ?? '';
   return first === '' ? undefined : first;
+}
+
+function earlierTicket(db: DatabaseSync, ref: string): string | undefined {
+  return firstTicket(db.prepare("SELECT tickets FROM decision_queue WHERE kind = 'exception' AND ref = ? AND tickets != '' ORDER BY id DESC LIMIT 1").get(ref));
+}
+
+async function openTicketForSameGiveUp(deps: LogOwnerDeps, db: DatabaseSync, problem: LogProblem): Promise<string | undefined> {
+  const condition = GIVE_UP_REF.exec(problem.ref)?.[1];
+  if (condition === undefined) return undefined;
+  const ticket = firstTicket(
+    db
+      .prepare("SELECT tickets FROM decision_queue WHERE kind = 'exception' AND ref LIKE ? AND text = ? AND tickets != '' ORDER BY id DESC LIMIT 1")
+      .get(`${condition}:%`, problem.text),
+  );
+  if (ticket === undefined) return undefined;
+  const state = await deps.workbench.getTicketState(ticket);
+  return CLOSED_STATUSES.has(state.ticket.status) ? undefined : ticket;
 }
 
 function titleOf(text: string): string {
@@ -47,7 +63,7 @@ function keyOf(project: string, ref: string): string {
 }
 
 export async function ownerTicketFor(deps: LogOwnerDeps, db: DatabaseSync, problem: LogProblem): Promise<string> {
-  const earlier = earlierTicket(db, problem.ref);
+  const earlier = earlierTicket(db, problem.ref) ?? (await openTicketForSameGiveUp(deps, db, problem));
   if (earlier !== undefined) {
     await deps.workbench.comment(earlier, `Happened again at ${problem.at}: ${problem.text}`);
     return earlier;
