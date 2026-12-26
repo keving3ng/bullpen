@@ -1317,6 +1317,23 @@ test('other heartbeat errors are logged and the run continues', async () => {
   assert.equal(h.runRow(runId)?.['status'], 'done');
 });
 
+test('BULLPEN-276: a run that is ending starts no further renewal, after a first renewal or a later beat', async () => {
+  for (const [name, options, spawned] of [
+    ['a failed first renewal is not retried', { heartbeatError: 503, heartbeatDelayMs: 100 }, 0],
+    ['the interval stops renewing while the coordinator is being killed', { heartbeatMs: 10, ignoreSigterm: true, killGraceMs: 300 }, 1],
+  ] as const) {
+    const h = makeHarness({ fixture: 'stream-ok.jsonl', delayMs: 10_000, ...options });
+    const beats = (): number => h.wbCalls.filter((call) => call.method === 'heartbeat').length;
+    const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
+    await waitFor(() => beats() > 0 && h.spawns.length >= spawned);
+    if (spawned > 0) await new Promise((resolve) => setTimeout(resolve, 200));
+    const stopped = h.sup.stop(guard.runId ?? '', 'Kevin asked to stop');
+    const atStop = beats();
+    await stopped;
+    assert.equal(beats(), atStop, name);
+  }
+});
+
 const STOPPED_BLOCKER = { cause: 'user_input', reason: 'Run stopped: Kevin asked to stop', resolution: { owner: 'user', action: 'Move the ticket back to Ready to resume it' } };
 
 test('stop blocks the ticket with the reason (not Ready, not needs_spec) and marks the run stopped', async () => {
@@ -1496,6 +1513,7 @@ test('stop with reason shutdown leaves the row running and does not touch Workbe
   await h.sup.stop(runId, 'shutdown');
   assert.deepEqual(writes(h.wbCalls), []);
   assert.equal(h.runRow(runId)?.['status'], 'running');
+  assert.equal(h.runRow(runId)?.['claim_token'], CLAIM_TOKEN, 'BULLPEN-276: the row keeps the token a restart releases');
   assert.equal(existsSync(join(h.dataDir, 'run', runId, 'keg-token')), false);
 });
 
@@ -1543,6 +1561,16 @@ test('BULLPEN-242, BULLPEN-188: a run or another agent that takes the ticket dur
     const seen = [h.wbCalls.filter((call) => call.method === 'claim').length, h.wbCalls.filter((call) => call.method === 'getTicketState').length, h.spawns.length, h.runRow(runId)?.['outcome']];
     assert.deepEqual(seen, [1, 2, 0, outcome], name);
   }
+});
+
+test('BULLPEN-276: a run stopped during the claim recovery wait starts no coordinator and leaves no claim held', async () => {
+  const stopRun = (): void => void h.sup.stop(String(h.db.prepare("SELECT id FROM runs WHERE status = 'running'").get()?.['id']), 'Kevin asked to stop');
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, claimLandsUnanswered: 'self', onClaimLanded: stopRun });
+  const runId = await dispatchAndWait(h);
+  const retaken = h.wbCalls.filter((call) => call.method === 'claim').length > 1;
+  assert.equal(h.spawns.length, 0);
+  assert.equal(writes(h.wbCalls).length > 0, retaken, 'a claim taken back is written off, and an untaken one is left alone');
+  assert.notEqual(h.runRow(runId)?.['status'], 'running');
 });
 
 test('BULLPEN-140: a run records one started dispatch with its run id, directive, model and trigger, and a done run its delivery before closing', async () => {
@@ -3283,6 +3311,18 @@ test('after a restart: pending_approval blocks user_input; watching is kept with
   assert.equal(watching.runRow('old-run')?.['status'], 'awaiting_deploy');
   assert.equal(patchOf(watching), undefined);
   assert.ok(watching.wbCalls.some((c) => c.method === 'heartbeat'), 'claim renewed');
+});
+
+test('BULLPEN-276: renewing a waiting self-deploy claim ends the run only when the lease is lost', async () => {
+  for (const [heartbeatError, status] of [[409, 'lost_claim'], [503, 'awaiting_deploy']] as const) {
+    const h = selfHarness({ selfDeployViews: [selfDeployView('watching')], heartbeatError });
+    insertSelfDeployRun(h, true);
+    await h.sup.reconcileOnStartup();
+    await h.sup.recheckSelfDeploys();
+    assert.equal(h.runRow('old-run')?.['status'], status, String(heartbeatError));
+    assert.equal(h.events().some((e) => String(e.payload['message']).startsWith('heartbeat failed')), heartbeatError === 503, String(heartbeatError));
+    assert.equal(patchOf(h), undefined, String(heartbeatError));
+  }
 });
 
 test('I5: Keg unreachable counts from its first failure, then blocks after an hour', async () => {
