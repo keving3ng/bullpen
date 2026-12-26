@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { DatabaseSync } from 'node:sqlite';
+import { linuxOnly } from '../../linux-only.js';
 import { openDatabase } from '../../store/db.js';
 import { Redactor } from '../../store/redact.js';
 import { CONTRACT_VERSION } from './contract.js';
@@ -134,7 +135,7 @@ test('BULLPEN-537: a claim is handed out again only while the run is silent and 
   for (const token of [first, second, ONE, TWO]) assert.ok(!stored.includes(token));
 });
 
-test('BULLPEN-537: stopped and lost runs report stop, are not handed out, and still take their exit', async (t) => {
+test('BULLPEN-537: stopped runs say stop, lost runs say confirmed, neither is handed out again', async (t) => {
   const h = await start(t);
   for (const id of ['unclaimed', 'stopped', 'lost']) h.intake.queueRun(id, IMAGE);
   h.intake.stopRun('unclaimed');
@@ -146,7 +147,7 @@ test('BULLPEN-537: stopped and lost runs report stop, are not handed out, and st
 
   assert.equal(await claim(h), null);
   assert.equal(await state(h, 'stopped'), 'stop');
-  assert.equal(await state(h, 'lost'), 'stop');
+  assert.equal(await state(h, 'lost'), 'confirmed');
   assert.equal(h.intake.readRun('lost')?.lostReason, 'died near [redacted]');
   assert.ok(lostToken);
   assert.equal((await report(h, 'stopped', stopped, [{ seq: 1, kind: 'exit', code: 1, stderrTail: '' }])).body.ackedThrough, 1);
@@ -226,4 +227,68 @@ test('BULLPEN-537: a token replaced while its records are still uploading saves 
 
   assert.equal(response.statusCode, 401);
   assert.deepEqual(h.intake.readRun('run-1')?.records, []);
+});
+
+async function restart(t: TestContext, h: Harness): Promise<Harness> {
+  const redactor = new Redactor();
+  const intake = createAgentIntake({ db: h.db, redactor, launcherTokens: new Map([['one', ONE]]), now: () => new Date(0) });
+  const server = createServer((request, response) => intake.handle(request, response));
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const address = server.address();
+  assert.ok(address !== null && typeof address === 'object');
+  return { db: h.db, intake, server, url: `http://127.0.0.1:${address.port}` };
+}
+
+test('BULLPEN-537: a run token printed or reported after a restart is still redacted', async (t) => {
+  const h = await start(t);
+  h.intake.queueRun('run-1', IMAGE);
+  const token = await claimToken(h);
+
+  await report(await restart(t, h), 'run-1', token, [line(1, `token ${token}`)]);
+  await call(await restart(t, h), '/agent/runs/run-1/lost', ONE, { reason: `env had TOKEN=x${token}.` });
+
+  const run = h.intake.readRun('run-1');
+  assert.equal(run?.lostReason, 'env had TOKEN=x[redacted].');
+  assert.deepEqual(run?.records, [line(1, 'token [redacted]')]);
+});
+
+test('BULLPEN-537: a secret cut by the stderr tail limit leaves no fragment', async (t) => {
+  const h = await start(t);
+  h.intake.queueRun('run-1', IMAGE);
+  const token = await claimToken(h);
+  const tail = `${token.slice(5)}|${'.'.repeat(2_000)}`.slice(0, 1_900) + SECRET;
+  const padded = tail.padEnd(2_000, '!');
+
+  await report(h, 'run-1', token, [{ seq: 1, kind: 'exit', code: 1, stderrTail: padded }]);
+
+  const [saved] = h.intake.readRun('run-1')?.records ?? [];
+  assert.ok(saved?.kind === 'exit');
+  assert.ok(!saved.stderrTail.includes(token.slice(-8)));
+  assert.ok(saved.stderrTail.endsWith(`[redacted]${'!'.repeat(padded.length - tail.length)}`));
+});
+
+test('BULLPEN-537: the command cannot read the run token from the reporter process', linuxOnly('needs /proc'), async (t) => {
+  const h = await start(t);
+  const dir = mkdtempSync(join(tmpdir(), 'intake-proc-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const seen = join(dir, 'environ');
+  h.intake.queueRun('run-1', IMAGE);
+  const token = await claimToken(h);
+  const script = `const fs = require('node:fs');
+    fs.writeFileSync(${JSON.stringify(seen)}, fs.readFileSync('/proc/' + process.ppid + '/environ'));`;
+  const args = [CLI, '--url', `${h.url}/agent/runs/run-1/records`, '--run-id', 'run-1', '--spool', join(dir, 'spool'), '--', process.execPath, '-e', script];
+  const child = spawn(process.execPath, args, { stdio: 'ignore', env: { ...process.env, BULLPEN_RUN_TOKEN: token, COPIED: `x${token}`, KEPT: 'yes' } });
+  t.after(() => void child.kill('SIGKILL'));
+  const [code] = await once(child, 'close');
+
+  assert.equal(code, 0);
+  const environ = readFileSync(seen, 'utf8');
+  assert.ok(environ.includes('KEPT=yes'));
+  assert.ok(!environ.includes(token));
+  assert.equal(await state(h, 'run-1'), 'confirmed');
 });

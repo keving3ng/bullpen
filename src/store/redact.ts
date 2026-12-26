@@ -22,4 +22,17 @@ export class Redactor {
     }
     return result;
   }
+
+  redactTruncatedTail(text: string): string {
+    const longest = Math.max(0, ...[...this.forms].map((form) => form.length));
+    return this.redact(text.slice(this.endOfSecretAt(text, longest)));
+  }
+
+  private endOfSecretAt(text: string, cut: number): number {
+    for (const form of this.forms) {
+      const start = text.indexOf(form, Math.max(0, cut - form.length + 1));
+      if (start !== -1 && start < cut) return this.endOfSecretAt(text, start + form.length);
+    }
+    return cut;
+  }
 }

@@ -23,7 +23,7 @@ export interface ChildExit {
 
 export const SIGNAL_EXIT_CODE = -1;
 const CLAUDE_BINARY = 'claude';
-const MAX_STDERR_CHARS = 2_000;
+export const MAX_STDERR_CHARS = 2_000;
 
 export function buildClaudeArgs(prompt: string, model: string, opts?: { maxBudgetUsd?: number; extraArgs?: readonly string[] }): string[] {
   const setting = { model, effort: coordinatorEffort(model) };

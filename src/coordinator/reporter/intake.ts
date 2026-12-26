@@ -16,12 +16,15 @@ import type { AgentRunRow } from '../../store/agent-runs.js';
 import { appendEvent } from '../../store/events.js';
 import type { Redactor } from '../../store/redact.js';
 import { errorMessage } from '../../errors.js';
+import { MAX_STDERR_CHARS } from '../attempt.js';
 import { acceptRecords, agentRecordSchema, batchSchema, CONTRACT_VERSION } from './contract.js';
 import type { AgentRecord } from './contract.js';
 
 const MAX_CONTROL_BYTES = 64 * 1024;
 const MAX_RECORDS_BYTES = 32 * 1024 * 1024;
 const RUN_TOKEN_BYTES = 32;
+const RUN_TOKEN_CHARS = Math.ceil((RUN_TOKEN_BYTES * 4) / 3);
+const RUN_TOKEN_ALPHABET_RUNS = /[A-Za-z0-9_-]+/g;
 const BEARER_PREFIX = 'Bearer ';
 const HTTP_OK = 200;
 const HTTP_BAD_REQUEST = 400;
@@ -87,21 +90,21 @@ function sameHash(left: string, right: string): boolean {
   return timingSafeEqual(Buffer.from(left, 'hex'), Buffer.from(right, 'hex'));
 }
 
-function bearerHash(request: IncomingMessage): string {
+function bearerToken(request: IncomingMessage): string {
   const header = request.headers.authorization;
   if (header === undefined || !header.startsWith(BEARER_PREFIX)) throw new Refusal(HTTP_UNAUTHORIZED);
-  return hashToken(header.slice(BEARER_PREFIX.length));
+  return header.slice(BEARER_PREFIX.length);
 }
 
 function authenticateLauncher(context: Context, request: IncomingMessage): string {
-  const presented = bearerHash(request);
+  const presented = hashToken(bearerToken(request));
   const match = context.launcherHashes.find(([, hash]) => sameHash(hash, presented));
   if (match === undefined) throw new Refusal(HTTP_UNAUTHORIZED);
   return match[0];
 }
 
 function authenticateRun(context: Context, request: IncomingMessage, runId: string): AgentRunRow {
-  const presented = bearerHash(request);
+  const presented = hashToken(bearerToken(request));
   const run = findAgentRun(context.db, runId);
   if (run === undefined) throw new Refusal(HTTP_NOT_FOUND);
   if (run.tokenHash === undefined || !sameHash(run.tokenHash, presented)) throw new Refusal(HTTP_UNAUTHORIZED);
@@ -154,14 +157,22 @@ function inTransaction<T>(db: DatabaseSync, work: () => T): T {
     db.exec('COMMIT');
     return result;
   } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
+    rollbackAndRethrow(db, error);
   }
 }
 
+function rollbackAndRethrow(db: DatabaseSync, cause: unknown): never {
+  try {
+    db.exec('ROLLBACK');
+  } catch (rollbackError) {
+    throw new AggregateError([cause, rollbackError], `${errorMessage(cause)}; its rollback failed`, { cause });
+  }
+  throw cause;
+}
+
 function stateOf(run: AgentRunRow): AgentRunState {
-  if (run.exited) return 'confirmed';
-  if (run.stopRequested || run.lostReason !== undefined) return 'stop';
+  if (run.exited || run.lostReason !== undefined) return 'confirmed';
+  if (run.stopRequested) return 'stop';
   return 'running';
 }
 
@@ -180,10 +191,20 @@ async function claim(context: Context, request: IncomingMessage): Promise<object
   return { run: { runId: run.id, runToken, imageDigest: run.imageDigest } };
 }
 
+function registerRunToken(redactor: Redactor, text: string, tokenHash: string): void {
+  for (const [word] of text.matchAll(RUN_TOKEN_ALPHABET_RUNS)) {
+    for (let start = 0; start + RUN_TOKEN_CHARS <= word.length; start += 1) {
+      const candidate = word.slice(start, start + RUN_TOKEN_CHARS);
+      if (sameHash(hashToken(candidate), tokenHash)) redactor.register(candidate);
+    }
+  }
+}
+
 async function lost(context: Context, request: IncomingMessage, runId: string): Promise<object> {
   const launcherId = authenticateLauncher(context, request);
-  ownedRun(context, launcherId, runId);
+  const { tokenHash } = ownedRun(context, launcherId, runId);
   const body = parseBody(lostSchema, await readContractBody(request, MAX_CONTROL_BYTES));
+  if (tokenHash !== undefined) registerRunToken(context.redactor, body.reason, tokenHash);
   recordAgentRunLost(context.db, runId, context.redactor.redact(body.reason));
   return {};
 }
@@ -191,7 +212,9 @@ async function lost(context: Context, request: IncomingMessage, runId: string): 
 function redactRecord(redactor: Redactor, record: AgentRecord): AgentRecord {
   const clean = (text: string): string => redactor.redact(text);
   if (record.kind === 'line') return { ...record, text: clean(record.text) };
-  const redacted = { ...record, stderrTail: clean(record.stderrTail) };
+  const truncated = record.stderrTail.length >= MAX_STDERR_CHARS;
+  const stderrTail = truncated ? redactor.redactTruncatedTail(record.stderrTail) : clean(record.stderrTail);
+  const redacted = { ...record, stderrTail };
   for (const field of ['spawnError', 'stdoutError', 'stderrError'] as const) {
     const value = record[field];
     if (value !== undefined) redacted[field] = clean(value);
@@ -201,6 +224,7 @@ function redactRecord(redactor: Redactor, record: AgentRecord): AgentRecord {
 
 async function records(context: Context, request: IncomingMessage, runId: string): Promise<object> {
   authenticateRun(context, request, runId);
+  context.redactor.register(bearerToken(request));
   const batch = parseBody(batchSchema, await readContractBody(request, MAX_RECORDS_BYTES));
   if (batch.runId !== runId) throw new Refusal(HTTP_BAD_REQUEST);
   const ackedThrough = inTransaction(context.db, () => {
