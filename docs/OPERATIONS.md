@@ -321,6 +321,18 @@ the runner reads up to 20 titles from Workbench. A ticket with no readable title
 Triage totals, routine self-deploy counts, the Ready count (except on a day nothing ran) and usage
 below the thresholds are left out.
 
+## Deploy-only reruns for merged work
+
+BULLPEN-321: a coordinator whose commit is on main but whose Keg deploy never released (busy, refused, build or job
+failed) reports `deploy_failure` with code `deploy_pending` and the full commit. For an unprotected `keg` project (not
+a prototype), with the commit confirmed on main and no held or ask-first label, the ticket is blocked with the action
+"Bullpen reruns only the deploy, once". After 15 minutes the sweep (src/coordinator/deploy-retry.ts, every 5 minutes)
+moves it to Ready, and the next run is told to deploy only. The run starts under the usual gates with its own minted
+Keg credential. Its `done` goes through the live check where the project is enrolled (`live_check_proofs`), and the
+checker compares the acceptance even when nothing changed during the run. A project that is not enrolled closes on the
+run's own evidence, as its other tickets do. One rerun per ticket per 24 hours and per commit; after that the ticket
+stays blocked for review. No notice is sent to Kevin. A held ticket waits for the hold to end.
+
 ## Keg configuration-change waits and the deploy pause
 
 BULLPEN-216: a coordinator whose Keg deploy fails with `configuration_change_required` reports it with

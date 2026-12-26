@@ -6,11 +6,13 @@ import type { OutageService } from '../outage-retry.js';
 import type { BlockerCause, CoordinatorResult, Retro } from './result.js';
 import { sleep } from '../async.js';
 import { redactDeep } from '../store/redact.js';
-import { configChangeEventFields, configChangePatch } from './config-change.js';
+import { configChangeEventFields, configChangePatch, EXTERNAL_SYSTEM_CAUSE } from './config-change.js';
 import type { KevinQuestion } from '../blockers/format.js';
 import type { WorkbenchQuestionClient } from '../clients/workbench.js';
 import type { ConfigChangeWait } from './config-change.js';
 import { RELEASE_STOP_OUTCOME } from '../run-outcomes.js';
+import { DEPLOY_RETRY_ACTION, deployPendingOf } from './deploy-retry.js';
+import type { DeployPending } from './deploy-retry.js';
 
 export type Termination =
   | { kind: 'lost_claim' }
@@ -23,7 +25,7 @@ export type Termination =
 
 export type Decision =
   | { kind: 'done'; result: CoordinatorResult }
-  | { kind: 'blocked'; reason: string; cause?: BlockerCause; releaseCommit?: string; releaseProof?: string; mergedCommit?: string; releaseWait?: string; fromCoordinator?: true; retro?: Retro; userAction?: string; configChange?: ConfigChangeWait; waitsOn?: readonly string[] }
+  | { kind: 'blocked'; reason: string; cause?: BlockerCause; releaseCommit?: string; releaseProof?: string; mergedCommit?: string; releaseWait?: string; fromCoordinator?: true; retro?: Retro; userAction?: string; configChange?: ConfigChangeWait; waitsOn?: readonly string[]; deployPending?: DeployPending; deployRetry?: DeployPending }
   | { kind: 'limit_hit'; resetsAt: number | undefined }
   | { kind: 'setup_failed'; message: string; outage?: OutageService }
   | Termination;
@@ -80,20 +82,30 @@ export function decisionFromResult(result: CoordinatorResult | undefined, accept
   const retro = result.retro === undefined ? {} : { retro: result.retro };
   if (configChange !== undefined) return { kind: 'blocked', reason, configChange, fromCoordinator: true, ...retro };
   const userAction = result.user_action;
+  const pending = userAction === undefined ? deployPendingFrom(result) : undefined;
+  const deploy = pending === undefined ? {} : { deployPending: pending };
   if (!acceptsCause) {
     const withSteps = userAction === undefined ? reason : `${reason}\n\nSteps for Kevin:\n${userAction}`;
-    return { kind: 'blocked', reason: withSteps, fromCoordinator: true, ...retro };
+    return { kind: 'blocked', reason: withSteps, fromCoordinator: true, ...deploy, ...retro };
   }
   if (userAction !== undefined) return { kind: 'blocked', reason, cause: 'user_input', userAction, fromCoordinator: true, ...retro };
-  if (result.blocker_cause === undefined) return { kind: 'blocked', reason, fromCoordinator: true, ...retro };
+  if (result.blocker_cause === undefined) return { kind: 'blocked', reason, fromCoordinator: true, ...deploy, ...retro };
   const mergedCommit = result.blocker_cause === AWAITING_RELEASE_CAUSE ? mergedCommitOf(result) : undefined;
-  return { kind: 'blocked', reason, cause: result.blocker_cause, ...(mergedCommit === undefined ? {} : { mergedCommit }), fromCoordinator: true, ...retro };
+  return { kind: 'blocked', reason, cause: result.blocker_cause, ...(mergedCommit === undefined ? {} : { mergedCommit }), fromCoordinator: true, ...deploy, ...retro };
 }
 
 const COMMIT_ID = /^[0-9a-f]{7,40}$/;
 
+function hasOtherWorkLeft(result: CoordinatorResult): boolean {
+  return [result.proposal, result.choice, result.partly_unread].some((left) => left !== undefined);
+}
+
+function deployPendingFrom(result: CoordinatorResult): DeployPending | undefined {
+  return result.blocker_cause === 'user_input' || hasOtherWorkLeft(result) ? undefined : deployPendingOf(result.deploy_failure);
+}
+
 function mergedCommitOf(result: CoordinatorResult): string | undefined {
-  if ([result.proposal, result.choice, result.partly_unread].some((left) => left !== undefined)) return undefined;
+  if (hasOtherWorkLeft(result)) return undefined;
   const commit = result.evidence.commit?.trim().toLowerCase();
   return commit !== undefined && COMMIT_ID.test(commit) ? commit : undefined;
 }
@@ -174,6 +186,7 @@ function blockedPatch(cause: string, reason: string, resolution: Record<string, 
 
 function ticketPatchFor(decision: Decision): Record<string, unknown> | undefined {
   if (decision.kind === 'done') return { status: 'done', blocker: null, result: formatDoneResult(decision.result) };
+  if (decision.kind === 'blocked' && decision.deployRetry !== undefined) return blockedPatch(EXTERNAL_SYSTEM_CAUSE, decision.reason, { owner: 'agent', action: DEPLOY_RETRY_ACTION });
   if (decision.kind === 'blocked') return blockedPatch(decision.cause ?? DEFAULT_BLOCKED_CAUSE, decision.reason, blockedResolution(decision));
   if (decision.kind === 'setup_failed') return blockedPatch('access_environment', setupFailureReason(decision.message, decision.outage));
   if (decision.kind === 'timed_out') return blockedPatch('resource', decision.reason);
@@ -328,12 +341,17 @@ async function requestReadOnce(wb: WorkbenchClient, request: string): Promise<{ 
   }
 }
 
+function deployRetryFields(retry: DeployPending | undefined): Record<string, unknown> {
+  if (retry === undefined) return {};
+  return { deployRetryCommit: retry.commit, ...(retry.jobId === undefined ? {} : { deployRetryJob: retry.jobId }) };
+}
+
 export function outcomeEventFor(decision: Decision): { kind: EventKind; payload: Record<string, unknown> } | undefined {
   if (decision.kind === 'done') return { kind: 'done', payload: { summary: decision.result.summary, evidence: decision.result.evidence } };
   if (decision.kind === 'blocked' && decision.configChange !== undefined) return { kind: 'blocked', payload: { reason: decision.reason, ...configChangeEventFields(decision.configChange) } };
   if (decision.kind === 'blocked') {
-    const waits = decision.releaseWait !== undefined || (decision.waitsOn?.length ?? 0) > 0 ? { waitsOnCode: true } : {};
-    return { kind: 'blocked', payload: { reason: decision.reason, ...(decision.cause === undefined ? {} : { cause: decision.cause }), ...waits } };
+    const waits = decision.releaseWait !== undefined || decision.deployRetry !== undefined || (decision.waitsOn?.length ?? 0) > 0 ? { waitsOnCode: true } : {};
+    return { kind: 'blocked', payload: { reason: decision.reason, ...(decision.cause === undefined ? {} : { cause: decision.cause }), ...waits, ...deployRetryFields(decision.deployRetry) } };
   }
   if (decision.kind === 'setup_failed') return { kind: 'blocked', payload: { reason: setupFailureReason(decision.message, decision.outage) } };
   if (decision.kind === 'timed_out') return { kind: 'blocked', payload: { reason: decision.reason } };

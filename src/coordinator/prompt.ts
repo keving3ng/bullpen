@@ -11,6 +11,7 @@ import { CONFIG_CHANGE_CODE } from './config-change.js';
 import { READING_LIST_MARKER } from '../triage/apply.js';
 import { neutraliseTag } from '../untrusted.js';
 import { localClock } from '../clock.js';
+import { DEPLOY_PENDING_RULE } from './deploy-retry.js';
 
 const FULL_COMMIT_FIELD = '"commit": "<full 40-character sha pushed to main>",';
 const SHORT_COMMIT_FIELD = '"commit": "<sha pushed to main>",';
@@ -79,7 +80,7 @@ function deployAndVerifySteps(project: ProjectConfig): string {
   if (project.deploy.kind === 'keg') {
     const deployCommand = project.deploy.deployCommand.join(' ');
     const verify = project.healthUrl === undefined ? 'Verify the live service is healthy.' : `Verify the live service is healthy: ${project.healthUrl}`;
-    return `5. Deploy with: \`${deployCommand}\` (WORKBENCH_TASK_ID and KEG_AGENT are already set in your environment; do not change them).\n${CONFIG_CHANGE_RULE}\n6. ${verify}`;
+    return `5. Deploy with: \`${deployCommand}\` (WORKBENCH_TASK_ID and KEG_AGENT are already set in your environment; do not change them).\n${CONFIG_CHANGE_RULE}\n${DEPLOY_PENDING_RULE}\n6. ${verify}`;
   }
   if (project.deploy.kind === 'push') {
     const verify = project.healthUrl === undefined ? 'There is no health URL to verify.' : `Once CI finishes, you may check: ${project.healthUrl}`;

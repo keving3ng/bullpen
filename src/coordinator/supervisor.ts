@@ -39,7 +39,7 @@ import type {
 } from '../clients/workbench.js';
 import type { UsageRowSink } from '../usage/usage-rows.js';
 import { ensureTranscriptsDir, transcriptPathFor, TranscriptWriter } from '../audit/transcripts.js';
-import { CLAIM_UNREACHABLE_OUTCOME, refuseSupervisedStart, refuseHumanOnlyTicket, refuseLabelledTicket, refuseWorkbenchHold } from '../dispatch-authority.js';
+import { CLAIM_UNREACHABLE_OUTCOME, refuseSupervisedStart, refuseHumanOnlyTicket, refuseLabelledTicket, refuseWorkbenchHold, isBarredFromRedeploy } from '../dispatch-authority.js';
 import { refuseHeldTicket } from '../holds.js';
 import type { Directive, GuardResult, KegProvenanceRefusal } from '../directives.js';
 import { createKegTokenResolver } from '../keg-token-presence.js';
@@ -107,6 +107,7 @@ import {
 import type { RunPaths } from './paths.js';
 import { buildCoordinatorPrompt, limitsSection } from './prompt.js';
 import { configChangeResumeNote, waitersOf } from './config-change.js';
+import { deployRetryResumeNote } from './deploy-retry.js';
 import { DispatchEligibility } from './dispatch-eligibility.js';
 import type { BillingAdmission, BillingConfirmation } from './dispatch-eligibility.js';
 import { deadlockPromptNote } from './reviewer-deadlock.js';
@@ -1433,6 +1434,7 @@ export class Supervisor {
       workbench: this.deps.workbench,
       minterTokenIfAny: () => this.minterTokenIfAny(),
       isHeldInWorkbench: (ticket) => refuseWorkbenchHold(ticket) !== undefined,
+      isBarredFromRedeploy: (project, ticket) => isBarredFromRedeploy(project, ticket, this.deps.config.projects),
       isSelfDeployProject: (name) => this.isSelfDeployProject(name),
       mainHead: (project) => this.mainHead(project),
       changesOnMain: (project, base, head) => this.changesOnMain(project, base, head),
@@ -2345,7 +2347,7 @@ export class Supervisor {
     const deadlockNote = this.deps.config.actThenTell ? deadlockPromptNote(this.deps.db, ticket.id) : '';
     const depsNote = run.depsReady ? DEPS_READY_NOTE : '';
     const visualNote = run.model !== undefined && !isOpusModel(run.model) ? CHEAPER_MODEL_VISUAL_NOTE : '';
-    const resumeNote = configChangeResumeNote(this.deps.db, ticket.id);
+    const resumeNote = configChangeResumeNote(this.deps.db, ticket.id) + deployRetryResumeNote(this.deps.db, ticket.id);
     const base = buildCoordinatorPrompt(ticket, run.project, run.directive, this.deps.config.liveCheck) + this.lessonNote(run) + run.assumptionNote + this.limitsNote(run, budgetUsd) + visualNote + depsNote + deadlockNote + resumeNote + reworkPromptNote(this.deps.db, ticket.id) + priorNote;
     const restarted = run.restartNote === undefined ? base : `${base}\n${RESTART_HEADING}\n${RESTART_PREAMBLE} Why: ${run.restartNote}\n`;
     const prompt = run.modelRetryNote === undefined ? restarted : `${restarted}\n${MODEL_RETRY_HEADING}\n${MODEL_RETRY_PREAMBLE} ${fenceUntrusted('coordinator', run.modelRetryNote)}\n`;
@@ -2480,7 +2482,7 @@ export class Supervisor {
       const title = run.ticket?.title;
       const named = title === undefined || title.trim() === '' ? {} : { title };
       if (outcome !== undefined) this.runEvent(run, outcome.kind, { runId: run.runId, ...named, ...outcome.payload });
-      if (decision.kind === 'blocked' && decision.fromCoordinator === true && decision.cause !== 'user_input' && decision.configChange === undefined) await this.fileCheckForRecurringBlocker(run, decision.reason);
+      if (decision.kind === 'blocked' && decision.fromCoordinator === true && decision.cause !== 'user_input' && decision.configChange === undefined && decision.deployRetry === undefined) await this.fileCheckForRecurringBlocker(run, decision.reason);
       if (decision.kind === 'blocked' && decision.configChange !== undefined) await this.eligibility.deployPause(run.project.name, run.ticketId).catch((error: unknown) => {
         this.runEvent(run, 'error', { runId: run.runId, message: `deploy pause: ${errorMessage(error)}` });
       });

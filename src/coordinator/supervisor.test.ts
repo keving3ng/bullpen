@@ -71,6 +71,9 @@ import { GITHUB_CREDENTIAL_HELPER } from './env.js';
 import { HUMAN_ONLY_REASON, WORKBENCH_HOLD_REASON, refuseRepeatClaimFailure } from '../dispatch-authority.js';
 import { placeHold } from '../holds.js';
 import { upsertHold } from '../store/holds.js';
+import { DEPLOY_RETRY_ACTION, retryPendingDeploys } from './deploy-retry.js';
+import type { DeployRetryDeps } from './deploy-retry.js';
+import { isBarredFromRedeploy } from '../dispatch-authority.js';
 import { endRelease, insertRelease, markSubmitted } from '../release/store.js';
 import { createUsageRowSink } from '../usage/usage-rows.js';
 import { createRunReports } from './run-report.js';
@@ -6012,4 +6015,110 @@ test('BULLPEN-525: saved results are redacted, a stopped run rebuilds as stopped
   const failingRun = await dispatchAndWait(failing);
   assert.equal(failing.runRow(failingRun)?.['status'], 'done');
   assert.ok(failing.events().some((event) => event.kind === 'warn' && event.payload['stage'] === 'run_state'));
+});
+
+const UNDEPLOYED = 'c'.repeat(40);
+const DEPLOY_PENDING_RESULT = {
+  status: 'blocked', summary: 'Added the pour timer', evidence: { commit: UNDEPLOYED },
+  blocker_reason: 'Keg was busy, so the pour timer is not live yet', blocker_cause: 'dependency',
+  deploy_failure: { code: 'deploy_pending', commit: UNDEPLOYED, job_id: 'job-7' },
+};
+
+const onMainAt = (head: string): FakeOptions['gitResult'] => (args) => {
+  if (args[0] === 'ls-remote') return { code: 0, stdout: `${head}\trefs/heads/main\n` };
+  return args.includes('log') ? { code: 128, stdout: '' } : undefined;
+};
+
+function deploySweep(h: Harness, ticket: { labels?: string[]; status?: string; action?: string; projectId?: string } = {}): { patches: Record<string, unknown>[]; comments: string[]; run: (minutesLater: number) => Promise<string[]> } {
+  const patches: Record<string, unknown>[] = [];
+  const comments: string[] = [];
+  const workbench: DeployRetryDeps['workbench'] = {
+    getTicketState: async (id) => ({
+      ticket: { id, projectId: ticket.projectId ?? 'pour', title: 'Add pour timer', description: 'Timer', acceptance: 'Counts', status: ticket.status ?? 'blocked', priority: 2, version: 4, createdBy: 'bullpen-leon', labels: ticket.labels ?? [] },
+      blocker: { cause: 'external_system', reason: 'r', resolutionOwner: 'agent', resolutionAction: ticket.action ?? DEPLOY_RETRY_ACTION },
+    }) as unknown as Awaited<ReturnType<DeployRetryDeps['workbench']['getTicketState']>>,
+    updateTicket: async (_id, _version, patch) => { patches.push(patch as Record<string, unknown>); return {} as Awaited<ReturnType<DeployRetryDeps['workbench']['updateTicket']>>; },
+    comment: async (_id, body) => { comments.push(body); },
+  };
+  const projects = [{ name: 'overpour', workbenchProject: ticket.projectId ?? 'pour', deploy: { kind: 'keg' as const, kegService: 'overpour', deployCommand: ['keg', 'deploy'] } }] as unknown as DeployRetryDeps['projects'];
+  const run = (minutesLater: number): Promise<string[]> => retryPendingDeploys({ db: h.db, redactor: new Redactor(), now: () => new Date(Date.now() + minutesLater * 60_000), projects, isBarred: (project, state) => isBarredFromRedeploy(project, state, projects), workbench });
+  return { patches, comments, run };
+}
+
+const lastPatch = (h: Harness): Record<string, unknown> => h.wbCalls.filter((c) => c.method === 'updateTicket').at(-1)?.args[2] as Record<string, unknown>;
+
+test('BULLPEN-321: merged work whose deploy did not go out gets one deploy-only run, which the live check closes or blocks by name without paging', async () => {
+  const notMet: LiveCheckOutcome = { kind: 'blocked', reason: 'Independent live check: the checker found the live release does not meet the ticket: not_met: Counts', cause: 'verification' };
+  const cases: Array<[string, LiveCheckOutcome | undefined, string, RegExp]> = [
+    ['live check passes', undefined, 'done', /Independent live check: passed\./],
+    ['live check fails', notMet, 'blocked', /not_met: Counts/],
+  ];
+  for (const [label, liveCheck, status, evidence] of cases) {
+    const notices: Notice[] = [];
+    const h = makeHarness({ fixture: 'stream-ok.jsonl', gitResult: onMainAt(UNDEPLOYED), results: [DEPLOY_PENDING_RESULT, { ...DONE_RESULT, evidence: { ...DONE_RESULT.evidence, commit: UNDEPLOYED } }], notify: async (notice) => { notices.push(notice); return 'sent'; }, ...(liveCheck === undefined ? {} : { liveCheck }) });
+    await dispatchAndWait(h);
+    assert.deepEqual(lastPatch(h)['blocker'], { cause: 'external_system', reason: DEPLOY_PENDING_RESULT.blocker_reason, resolution: { owner: 'agent', action: DEPLOY_RETRY_ACTION } }, label);
+    const sweep = deploySweep(h);
+    assert.deepEqual(await sweep.run(1), [], `${label}: waits before retrying`);
+    assert.deepEqual(await sweep.run(16), [TICKET_ID], label);
+    assert.deepEqual(sweep.patches, [{ status: 'ready', blocker: null }], label);
+    assert.deepEqual(await sweep.run(32), [], `${label}: moved once`);
+    await dispatchAndWait(h);
+    assert.match(h.spawns[0]?.args[1] ?? '', /"code": "deploy_pending"/, label);
+    assert.ok(!(h.spawns[0]?.args[1] ?? '').includes('## Resume: only the deploy is left'), label);
+    assert.match(h.spawns[1]?.args[1] ?? '', new RegExp(`## Resume: only the deploy is left[^]*job job-7[^]*${UNDEPLOYED}`), label);
+    assert.equal(h.liveChecks.length, 1, label);
+    assert.equal(h.liveChecks[0]?.changedPaths, undefined, `${label}: the checker compares the acceptance, never skips as docs only`);
+    const patch = lastPatch(h);
+    assert.equal(patch['status'], status, label);
+    assert.match(String(status === 'done' ? patch['result'] : (patch['blocker'] as Record<string, unknown>)['reason']), evidence, label);
+    assert.deepEqual(await sweep.run(64), [], label);
+    assert.deepEqual(notices, [], label);
+  }
+});
+
+test('BULLPEN-321: a deploy that fails again the same day stays blocked for review', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', gitResult: onMainAt(UNDEPLOYED), result: DEPLOY_PENDING_RESULT, ticketFields: { implementationModel: 'haiku' } });
+  await dispatchAndWait(h);
+  assert.equal(h.spawns.length, 1, 'finished code is not retried on a stronger model');
+  const sweep = deploySweep(h);
+  assert.deepEqual(await sweep.run(16), [TICKET_ID]);
+  await dispatchAndWait(h);
+  const blocker = lastPatch(h)['blocker'] as { resolution: Record<string, unknown> };
+  assert.equal(blocker.resolution['action'], 'Leon reviews');
+  assert.deepEqual(await sweep.run(32), []);
+});
+
+test('BULLPEN-321: no deploy-only run is scheduled for work that is not ready to deploy by itself', async () => {
+  const cases: Array<[string, FakeOptions]> = [
+    ['a step for Kevin', { result: { ...DEPLOY_PENDING_RESULT, user_action: '1. Sign in' } }],
+    ['a release that went live and failed', { result: { ...DEPLOY_PENDING_RESULT, deploy_failure: { code: 'health_failed', commit: UNDEPLOYED } } }],
+    ['commit not on main', { result: DEPLOY_PENDING_RESULT, gitResult: onMainAt('d'.repeat(40)) }],
+    ['no full commit', { result: { ...DEPLOY_PENDING_RESULT, deploy_failure: { code: 'deploy_pending', commit: 'abc1234' } } }],
+    ['held by label', { result: DEPLOY_PENDING_RESULT, ticketLabels: ['security'] }],
+  ];
+  for (const [label, options] of cases) {
+    const h = makeHarness({ fixture: 'stream-ok.jsonl', gitResult: onMainAt(UNDEPLOYED), ...options });
+    await dispatchAndWait(h);
+    assert.doesNotMatch(JSON.stringify(h.wbCalls.filter((c) => c.method === 'updateTicket')), new RegExp(DEPLOY_RETRY_ACTION), label);
+  }
+});
+
+test('BULLPEN-321: a waiting deploy is not rerun on a held or labelled ticket, or one that moved on', async () => {
+  const cases: Array<[string, Parameters<typeof deploySweep>[1], boolean]> = [
+    ['held', {}, true],
+    ['labelled', { labels: ['hold'] }, false],
+    ['moved on', { status: 'ready' }, false],
+    ['blocked for another reason', { action: 'Leon reviews' }, false],
+    ['protected project', { projectId: 'infra' }, false],
+  ];
+  for (const [label, ticket, held] of cases) {
+    const h = makeHarness({ fixture: 'stream-ok.jsonl', gitResult: onMainAt(UNDEPLOYED), result: DEPLOY_PENDING_RESULT });
+    await dispatchAndWait(h);
+    assert.equal((lastPatch(h)['blocker'] as { resolution: Record<string, unknown> }).resolution['action'], DEPLOY_RETRY_ACTION, `${label} ${JSON.stringify(h.events().filter((e) => e.kind === 'warn' || e.kind === 'error'))}`);
+    if (held) upsertHold(h.db, { ticket: TICKET_ID, reason: 'wait', setBy: 'kevin', setAt: new Date().toISOString(), untilIso: undefined });
+    const sweep = deploySweep(h, ticket);
+    assert.deepEqual(await sweep.run(16), [], label);
+    assert.deepEqual(sweep.patches, [], label);
+  }
 });

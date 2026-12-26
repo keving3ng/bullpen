@@ -232,3 +232,7 @@ export function stoppingBlocker(label: string, reason: string): Record<string, u
 export function refuseSupervisedStart(project: ProjectConfig, ticket: WorkbenchTicket): string | undefined {
   return isWorkbenchProject(project) && hasHumanHold(ticket) ? 'Workbench ticket has a human-held label' : undefined;
 }
+
+export function isBarredFromRedeploy(project: ProjectConfig, ticket: WorkbenchTicket, projects: readonly ProjectConfig[]): boolean {
+  return isProtectedProject(project) || protectedProjectOfTicket(ticket, projects) !== undefined || refuseLabelledTicket(ticket) !== undefined;
+}

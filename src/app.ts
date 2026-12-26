@@ -39,7 +39,7 @@ import { HistorySource } from './history/source.js';
 import { logWebError } from './web/log-error.js';
 import type { WorkbenchClient } from './clients/workbench.js';
 import { githubTokenSecretOf, hasGuardedPush, healthServiceKey, kegServicesOf, PUSH_HEALTH_KEY_PREFIX } from './config.js';
-import { isHumanOnlyTicket, isProtectedProject, protectedProjectOfTicket, refuseUntrustedSelfTicket, SELF_PROJECT } from './dispatch-authority.js';
+import { isBarredFromRedeploy, isHumanOnlyTicket, isProtectedProject, protectedProjectOfTicket, refuseUntrustedSelfTicket, SELF_PROJECT } from './dispatch-authority.js';
 import type { AppConfig, CoordUser, ProjectConfig } from './config.js';
 import { spawnClaudeFromPath } from './coordinator/attempt.js';
 import { createCoordExec } from './coordinator/coord-exec.js';
@@ -85,6 +85,7 @@ import { runStaleAskSweep } from './messaging/stale-asks.js';
 import { dependencyHealth } from './dependencies/health.js';
 import { dependencyProbes, runDependencyMonitor } from './dependencies/monitor.js';
 import { runOutageRetrySweep } from './outage-retry.js';
+import { runDeployRetrySweep } from './coordinator/deploy-retry.js';
 import type { OutageService } from './outage-retry.js';
 import type { Notifier } from './messaging/notifier.js';
 import { overflowCapHandler } from './messaging/notice-text.js';
@@ -1262,6 +1263,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   let resending: Promise<void> = Promise.resolve();
   let staleAsks: Promise<void> = Promise.resolve();
   let outageRetries: Promise<void> = Promise.resolve();
+  let deployRetries: Promise<void> = Promise.resolve();
   let dependencyChecks: Promise<void> = Promise.resolve();
   let shuttingDown: Promise<void> | undefined;
   const healer = buildHealer({
@@ -1321,6 +1323,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       staleAsks = runStaleAskSweep({ db, redactor, notifier, ticketState: (id) => leonWorkbench.getTicketState(id), now: () => new Date() }, abort.signal, loopCrash('stale_ask'));
       const healthUrl = (service: OutageService): string => (service === 'GitHub' ? 'https://github.com/' : new URL('/v1/sys/health', config.baoAddr).href);
       outageRetries = runOutageRetrySweep({ db, redactor, now: () => new Date(), healthy: (service) => httpReachable(healthUrl(service), deps.fetch), workbench: leonWorkbench, isProtectedTicket: (ticket) => protectedProjectOfTicket(ticket, config.projects) !== undefined }, abort.signal, loopCrash('outage_retry'));
+      deployRetries = runDeployRetrySweep({ db, redactor, now: () => new Date(), projects: config.projects, isBarred: (project, ticket) => isBarredFromRedeploy(project, ticket, config.projects), workbench: leonWorkbench }, abort.signal, loopCrash('deploy_retry'));
       const probes = dependencyProbes({
         workbenchUrl: config.workbenchUrl, kegUrl: config.kegUrl, reachable: (url) => httpReachable(url, deps.fetch), secretStore: () => secrets.checkHealth(),
         memoryUsage: () => cgroupMemoryUsage(), diskUsage: () => diskUsage(config.dataDir), now: () => Date.now(),
@@ -1344,7 +1347,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     abort.abort();
     await waitAtMost(healer?.stop() ?? Promise.resolve(), SHUTDOWN_WAIT_MS);
     await Promise.all(supervisor.activeRuns().map((run) => supervisor.stop(run.runId, SHUTDOWN_REASON)));
-    await waitAtMost(Promise.all([polling.settled(), turns, scheduling.settled(), resending, staleAsks, outageRetries, dependencyChecks, apiSpendCheck, housekeepingTap]), SHUTDOWN_WAIT_MS);
+    await waitAtMost(Promise.all([polling.settled(), turns, scheduling.settled(), resending, staleAsks, outageRetries, deployRetries, dependencyChecks, apiSpendCheck, housekeepingTap]), SHUTDOWN_WAIT_MS);
     eventStream.close();
     await closeServer(server);
     await waitAtMost(supervisor.stopBackgroundChecks(), SHUTDOWN_WAIT_MS);

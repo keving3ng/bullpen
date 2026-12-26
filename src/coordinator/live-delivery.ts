@@ -9,6 +9,8 @@ import type { Redactor } from '../store/redact.js';
 import { ticketSummary } from '../store/ticket-summaries.js';
 import { hasHumanHold } from '../trusted-start.js';
 import { errorMessage } from '../errors.js';
+import { activeDeployRetry, mayRedeploy, redeployedRecently } from './deploy-retry.js';
+import type { RedeployBar } from './deploy-retry.js';
 import { finishedProof } from './finalize.js';
 import type { Decision } from './finalize.js';
 import { isEnrolled } from './live-check-proofs.js';
@@ -40,6 +42,7 @@ export interface LiveDeliveryHost {
   workbench: (agent: string) => Pick<WorkbenchClient, 'getTicketState'>;
   minterTokenIfAny: () => Promise<string[]>;
   isHeldInWorkbench: (ticket: WorkbenchTicket) => boolean;
+  isBarredFromRedeploy: RedeployBar;
   isSelfDeployProject: (name: string) => boolean;
   mainHead: (project: ProjectConfig) => Promise<string>;
   changesOnMain: (project: ProjectConfig, base: string | undefined, head: string | undefined) => Promise<ReadonlyArray<{ path: string }>>;
@@ -103,7 +106,12 @@ export class LiveDelivery {
   }
 
   async settleMergedWork(run: LiveRun, decision: Decision): Promise<Decision> {
-    if (decision.kind !== 'blocked' || decision.mergedCommit === undefined) return decision;
+    if (decision.kind !== 'blocked') return decision;
+    if (decision.deployPending !== undefined && await this.mayRerunDeploy(run, decision.deployPending.commit)) {
+      const { mergedCommit: _merged, deployPending, ...rest } = decision;
+      return { ...rest, deployRetry: deployPending };
+    }
+    if (decision.mergedCommit === undefined) return decision;
     try {
       const commit = await this.host.fullCommitOnMain(run.project, decision.mergedCommit);
       const ticket = await run.wb.getTicket(run.ticketId);
@@ -120,7 +128,8 @@ export class LiveDelivery {
   }
 
   async checkRun(run: LiveRun, decision: DoneDecision): Promise<Decision> {
-    const changedPaths = await this.changedPaths(run.project, run.liveBase, decision.result.evidence.commit);
+    const deployOnly = activeDeployRetry(this.host.db, run.ticketId) !== undefined;
+    const changedPaths = deployOnly ? undefined : await this.changedPaths(run.project, run.liveBase, decision.result.evidence.commit);
     const tokens = async (): Promise<string[]> => [run.kegToken, ...(await this.host.minterTokenIfAny())].filter((token) => token !== '');
     return this.apply({ project: run.project.name, ticket: run.ticketId, runId: run.runId }, decision, async (gate) => gate.verify({
       runId: run.runId,
@@ -155,6 +164,17 @@ export class LiveDelivery {
         plainLine: this.plainLineFor(ticketId, runId, ticket.title),
       });
     });
+  }
+
+  private async mayRerunDeploy(run: LiveRun, commit: string): Promise<boolean> {
+    try {
+      const ticket = await run.wb.getTicket(run.ticketId);
+      if (!mayRedeploy(run.project, ticket, this.host.isBarredFromRedeploy) || redeployedRecently(this.host.db, run.ticketId, commit, this.host.now())) return false;
+      return await this.commitOnMain(run.project, commit);
+    } catch (error) {
+      run.record('warn', { runId: run.runId, stage: 'deploy_retry', message: this.host.redactor.redact(errorMessage(error)) });
+      return false;
+    }
   }
 
   private async commitOnMain(project: ProjectConfig, commit: string | undefined): Promise<boolean> {
