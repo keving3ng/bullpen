@@ -839,7 +839,8 @@ test('BULLPEN-533: an idle ticket start may pass the weekly pace by 5 points onc
     ['hours old, just over the line', true, readings(0.69, ago(4)), {}],
     ['not a ticket start', false, readings(0.69, ago(4)), { staleSlack: false }],
     ['reading 20 minutes old', false, readings(0.69, ago(0.34)), {}],
-    ['a run started an hour ago', false, readings(0.69, ago(4)), { recentRuns: run(ago(1)) }],
+    ['a run already used the slack on this reading', false, readings(0.69, ago(8)), { recentRuns: run(ago(5)) }],
+    ['a run older than the reading', true, readings(0.69, ago(4)), { recentRuns: run(ago(5)) }],
     ['a run is active', false, readings(0.69, ago(4)), { activeRuns: 1 }],
     ['more than 5 points over', false, readings(0.75, ago(4)), {}],
   ];

@@ -254,8 +254,9 @@ const STALE_PACE_IDLE_MS = 3 * MS_PER_HOUR;
 function hasStalePaceSlack(input: PacerInput, readings: WindowReading[]): boolean {
   if (input.staleSlack !== true || input.activeRuns > 0) return false;
   const paced = pacedWindows(readings);
-  const lastSeen = [...paced.map((reading) => reading.observedAt), ...(input.recentRuns ?? []).map((run) => run.startedAt)];
-  if (input.now.getTime() - Date.parse(latestIso(lastSeen)) < STALE_PACE_IDLE_MS) return false;
+  const lastRead = latestIso(paced.map((reading) => reading.observedAt));
+  if (input.now.getTime() - Date.parse(lastRead) < STALE_PACE_IDLE_MS) return false;
+  if ((input.recentRuns ?? []).some((run) => run.startedAt > lastRead)) return false;
   const cost = input.predictedCost * WEEK_PER_FIVE_HOUR;
   return paced.every((reading) => reading.utilization + cost <= paceCeiling(reading, input.now, input.priority, inSprint(input)) + STALE_PACE_SLACK);
 }
