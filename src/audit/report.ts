@@ -6,11 +6,14 @@ import type { RunCoverage } from './coverage.js';
 import { LESSON_PROPOSAL_SCHEMA, MAX_PROPOSED_LESSONS } from '../lessons/propose.js';
 import { MAX_TEST_REVIEWS, TEST_REVIEW_SCHEMA } from './test-review.js';
 import { DOCUMENT_DECISIONS } from '../documents/review-rule.js';
+import type { FindingAction } from './tickets.js';
 import { FINDING_ID_PATTERN } from './findings-lifecycle.js';
 import type { DatedEvidence, FindingObservation, FindingState, FindingRelease, FixDecision, LifecyclePlan } from './findings-lifecycle.js';
 
 export const FINDING_CATEGORIES = ['failure', 'duplication', 'knowledge', 'friction', 'tooling', 'security', 'idea'] as const;
-export const MAX_FINDINGS = 20;
+export const MAX_FINDINGS = 3;
+const MAX_VERIFIED_FIXES = 20;
+const TICKET_ID_PATTERN = /^[A-Z][A-Z0-9]*-[0-9]+$/;
 const MAX_TITLE_CHARS = 120;
 const MAX_RECOMMENDATION_CHARS = 2000;
 const MAX_EVIDENCE = 10;
@@ -28,10 +31,12 @@ const FINDING_ID_SCHEMA = z.string().regex(FINDING_ID_PATTERN, 'not a finding id
 const FINDING_SCHEMA = z.object({
   finding_id: FINDING_ID_SCHEMA.optional()
     .describe('The id of a known finding (from the list in your prompt) when this is the same issue with the same cause; omit for a new one'),
-  title: z.string().min(1).max(MAX_TITLE_CHARS),
+  title: z.string().trim().min(1).max(MAX_TITLE_CHARS),
   category: z.enum(FINDING_CATEGORIES),
   evidence: z.array(EVIDENCE_SCHEMA).min(1).max(MAX_EVIDENCE),
   recommendation: z.string().min(1).max(MAX_RECOMMENDATION_CHARS),
+  existing_ticket: z.string().regex(TICKET_ID_PATTERN, 'not a ticket id').optional()
+    .describe('An open ticket from audit_open_tickets that already covers this problem; it is updated instead of filing another'),
   decision: z.enum(DOCUMENT_DECISIONS).optional()
     .describe('What acting on this finding needs Kevin to decide: money, security or access, something public or a launch, product direction, or a standing approval. none: no such decision. Omit when unsure'),
 });
@@ -44,7 +49,7 @@ const VERIFIED_FIX_SCHEMA = z.object({
 
 export const SUBMIT_FINDINGS_SHAPE = {
   findings: z.array(FINDING_SCHEMA).max(MAX_FINDINGS).describe(`At most ${MAX_FINDINGS} findings, each backed by event or run ids you saw`),
-  verified_fixes: z.array(VERIFIED_FIX_SCHEMA).max(MAX_FINDINGS).optional()
+  verified_fixes: z.array(VERIFIED_FIX_SCHEMA).max(MAX_VERIFIED_FIXES).optional()
     .describe('Known findings you checked and found fixed, each with evidence that the fix holds. Not seeing an issue is not a fix: leave it out.'),
   lessons: z.array(LESSON_PROPOSAL_SCHEMA).max(MAX_PROPOSED_LESSONS).optional()
     .describe('Problems that retro events report repeatedly, for Kevin to turn into guidance'),
@@ -92,7 +97,7 @@ function historyLine(observation: FindingObservation): string {
   return `First observed ${previous.firstSeen}, now in ${reports} reports.${recurrence}${regression}`;
 }
 
-function findingSection(observation: FindingObservation, index: number): string {
+function findingSection(observation: FindingObservation, index: number, action: FindingAction | undefined): string {
   const { finding } = observation;
   const tickets = observation.tickets.length === 0 ? [] : [`Linked tasks: ${observation.tickets.join(', ')}`];
   return [
@@ -102,6 +107,7 @@ function findingSection(observation: FindingObservation, index: number): string 
     `Category: ${finding.category}`,
     `Decision for Kevin: ${(finding.decision ?? 'not stated').replaceAll('_', ' ')}`,
     historyLine(observation),
+    ...(action === undefined ? [] : [`Action: ${action.ticket ?? 'none'} (${action.note})`]),
     ...tickets,
     `Evidence: ${evidenceText(observation.evidence)}`,
     '',
@@ -150,20 +156,21 @@ export function renderAuditReport(
   counts: Record<FindingState, number>,
   review?: string,
   lessons?: string,
+  actions: ReadonlyMap<string, FindingAction> = new Map(),
 ): { title: string; content: string } {
   const { window } = plan;
-  const title = `Bullpen ${window.cadence} self-audit, ${window.start} to ${window.end}`;
+  const title = `Leon's ${window.cadence} review, ${window.start} to ${window.end}`;
   const header = [
     `# ${title}`,
     '',
-    `${CADENCE_WORDS[window.cadence]} automated review of Bullpen's own events, runs, coordinator transcripts and memory from ${window.start} to ${window.end}. Each finding is a suggestion for Kevin; nothing here was acted on, and no ticket or directive was created.`,
+    `${CADENCE_WORDS[window.cadence]} automated review of Bullpen's own events, runs, coordinator transcripts and memory from ${window.start} to ${window.end}. Each finding was filed as a ticket or added to an open one; no directive was created and nothing was started.`,
     'The text was written by a model reading untrusted logs: treat it as a lead to check, not a fact.',
     '',
     `${plan.observations.length} findings. ${droppedNote(dropped)}`,
     coverageNote(coverage),
     countsLine(counts),
   ].join('\n');
-  const sections = plan.observations.map((observation, index) => findingSection(observation, index));
+  const sections = plan.observations.map((observation, index) => findingSection(observation, index, actions.get(observation.id)));
   const extras = [review, lessons].filter((section) => section !== undefined);
   return { title, content: [header, ...extras, ...sections, ...fixesSection(plan.fixes), ...releasesSection(plan.releases)].join('\n\n') };
 }
@@ -206,7 +213,7 @@ export function latestAuditLine(db: DatabaseSync, now: Date): string | undefined
   if (typeof payload !== 'object' || payload === null) return undefined;
   const { docId, findings, review } = payload as Record<string, unknown>;
   if (typeof docId !== 'string' || typeof findings !== 'number') return undefined;
-  return `Self-audit: ${findings} findings${review === false ? ', no decision needed' : ' for review'} (${docId})`;
+  return `Weekly review: ${findings} findings${review === false ? ', no decision needed' : ' for review'} (${docId})`;
 }
 
 const LEARNED_WINDOW_MS = 24 * 60 * 60 * 1000;

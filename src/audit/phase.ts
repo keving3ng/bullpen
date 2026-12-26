@@ -1,6 +1,6 @@
 export const FACTORY_PHASES = ['early', 'mature'] as const;
 export type FactoryPhase = typeof FACTORY_PHASES[number];
-export const DEFAULT_FACTORY_PHASE: FactoryPhase = 'early';
+export const DEFAULT_FACTORY_PHASE: FactoryPhase = 'mature';
 
 export const SELF_AUDIT_JOB = 'self-audit';
 export const SELF_AUDIT_WEEKLY_JOB = 'self-audit-weekly';

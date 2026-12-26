@@ -614,10 +614,10 @@ test('BULLPEN-118: the file read is what loadConfig gets, and config/projects.ex
   assert.doesNotMatch(EXAMPLE_JSON, /keglab|keving3ng/);
 });
 
-test('BULLPEN-130: FACTORY_PHASE defaults to early, accepts mature and rejects anything else', () => {
-  assert.equal(loadConfig({ ...FULL_ENV }, PROJECTS_JSON).factoryPhase, 'early');
-  assert.equal(loadConfig({ ...FULL_ENV, FACTORY_PHASE: '' }, PROJECTS_JSON).factoryPhase, 'early');
-  assert.equal(loadConfig({ ...FULL_ENV, FACTORY_PHASE: 'mature' }, PROJECTS_JSON).factoryPhase, 'mature');
+test('BULLPEN-130: FACTORY_PHASE defaults to mature, accepts early and rejects anything else', () => {
+  assert.equal(loadConfig({ ...FULL_ENV }, PROJECTS_JSON).factoryPhase, 'mature');
+  assert.equal(loadConfig({ ...FULL_ENV, FACTORY_PHASE: '' }, PROJECTS_JSON).factoryPhase, 'mature');
+  assert.equal(loadConfig({ ...FULL_ENV, FACTORY_PHASE: 'early' }, PROJECTS_JSON).factoryPhase, 'early');
   assert.throws(() => loadConfig({ ...FULL_ENV, FACTORY_PHASE: 'weekly' }, PROJECTS_JSON), (error: unknown) =>
     error instanceof ConfigError && /FACTORY_PHASE/.test(error.message));
 });

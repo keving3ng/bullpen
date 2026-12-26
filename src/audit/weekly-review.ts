@@ -11,7 +11,6 @@ export interface BoardroomMetric {
 
 export type MetricsRead = { kind: 'ok'; metrics: BoardroomMetric[] } | { kind: 'missing' } | { kind: 'failed' };
 
-export const MAX_RECOMMENDATIONS = 3;
 const MAX_RANKED = 5;
 const MAX_INTERVENTIONS = 5;
 const MAX_CHANGES = 10;
@@ -34,8 +33,6 @@ interface FindingWeek {
   costUsd: number;
   recurring: boolean;
   tickets: string[];
-  recommendation: string | undefined;
-  lastDocId: string | undefined;
 }
 
 interface Intervention {
@@ -51,7 +48,6 @@ export interface WeeklyReview {
   changes: FindingWeek[];
   ranked: FindingWeek[];
   interventions: Intervention[];
-  recommendations: FindingWeek[];
   incomplete: string[];
   metrics: MetricsRead;
 }
@@ -76,11 +72,6 @@ function statesSince(db: DatabaseSync, id: string, from: string): { before: stri
   const before = db.prepare('SELECT state FROM audit_finding_observations WHERE finding_id = ? AND observed_at <= ? ORDER BY id DESC LIMIT 1').get(id, from);
   const after = db.prepare('SELECT state FROM audit_finding_observations WHERE finding_id = ? AND observed_at > ? ORDER BY id ASC').all(id, from);
   return { before: before === undefined ? undefined : String(before['state']), after: after.map((row) => String(row['state'])) };
-}
-
-function lastDocOf(db: DatabaseSync, id: string): string | undefined {
-  const row = db.prepare('SELECT doc_id FROM audit_finding_observations WHERE finding_id = ? ORDER BY id DESC LIMIT 1').get(id);
-  return row === undefined ? undefined : text(row['doc_id']);
 }
 
 interface Occurrence { kind: string; ref: string }
@@ -148,8 +139,6 @@ function findingWeek(db: DatabaseSync, plan: LifecyclePlan, id: string, from: st
     id, title, state, label: labelOf(before, states, isNew, occurrences.length), occurrences: occurrences.length, ...cost,
     recurring: !isNew || occurrences.length > 1,
     tickets: [...new Set([...(record?.tickets ?? []), ...(observation?.tickets ?? [])])].sort(),
-    recommendation: observation === undefined ? undefined : oneLine(observation.finding.recommendation, MAX_RECOMMENDATION_CHARS),
-    lastDocId: lastDocOf(db, id),
   };
 }
 
@@ -233,7 +222,6 @@ export function buildWeeklyReview(db: DatabaseSync, input: ReviewInput): WeeklyR
   return {
     since, from, changes, ranked,
     interventions: interventions(db, plan, weeks, from),
-    recommendations: ranked.slice(0, MAX_RECOMMENDATIONS),
     incomplete: incompleteReasons(db, window, since, input.coverage),
     metrics: input.metrics,
   };
@@ -260,12 +248,6 @@ function interventionLine(item: Intervention, incomplete: boolean): string {
   return `- ${item.id} ${oneLine(item.title, MAX_RECOMMENDATION_CHARS)}: ${outcome}`;
 }
 
-function recommendationLine(week: FindingWeek, index: number): string {
-  const advice = week.recommendation ?? `see report ${week.lastDocId ?? 'of its last observation'}`;
-  const linked = week.tickets.length === 0 ? 'no linked task; Kevin decides whether to file one' : `linked tasks ${week.tickets.join(', ')}`;
-  return `${index + 1}. ${week.id} ${oneLine(week.title, MAX_RECOMMENDATION_CHARS)} (${impact(week)}; ${linked}): ${advice}`;
-}
-
 function metricsLines(metrics: MetricsRead): string[] {
   if (metrics.kind === 'missing') return ['Boardroom metrics: not available, so impact is measured from Bullpen\'s own runs only.'];
   if (metrics.kind === 'failed') return ['Boardroom metrics: the read failed this week, so impact is measured from Bullpen\'s own runs only.'];
@@ -290,7 +272,6 @@ export function renderWeeklyReview(review: WeeklyReview, tests: readonly string[
     : bounded(review.ranked, MAX_RANKED, (week, index) => `${index + 1}. ${week.id} ${oneLine(week.title, MAX_RECOMMENDATION_CHARS)}: ${impact(week)}`);
   const fixes = review.interventions.length === 0 ? ['No verified fixes yet.']
     : review.interventions.map((item) => interventionLine(item, review.incomplete.length > 0));
-  const recommendations = review.recommendations.length === 0 ? ['None this week.'] : review.recommendations.map(recommendationLine);
   return [
     '## Week in review',
     '',
@@ -307,9 +288,5 @@ export function renderWeeklyReview(review: WeeklyReview, tests: readonly string[
     ...metricsLines(review.metrics),
     '',
     ...tests,
-    '',
-    `### Recommendations (at most ${MAX_RECOMMENDATIONS})`,
-    'Suggestions only: nothing was filed, started or approved.',
-    ...recommendations,
   ].join('\n');
 }

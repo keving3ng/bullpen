@@ -1969,11 +1969,19 @@ event (stage `document digest`) and the next published document writes the full 
 
 ## Self-audit
 
-A weekly read-only review of Bullpen itself. It files a Workbench **proposal document** in project
-`bullpen` (agent `bullpen-audit`). It is published without review and listed in the digest when every finding says
-`decision: none`; a finding with a decision or none stated, a finding in category `security`, or a newly proven lesson
-sends the whole report to Kevin's review (BULLPEN-299; daily and weekly alike). It never creates tickets,
-directives, jobs or messages.
+Leon's weekly review of Bullpen: one read-only model run with a fresh context. It takes what Leon and the
+coordinators noticed (retro, error and blocked events, Leon's memory, open tickets) and the run record, and submits
+at most 3 findings. Code, not the model, then acts on each (BULLPEN-545): a finding that names an open ticket in
+`existing_ticket` (one it listed from the bullpen project), or whose ticket from an earlier review is still open, comments on that ticket (a
+finding that needs Kevin only on a ticket already held for him); otherwise a Ready ticket labelled `weekly-review`
+is filed in project `bullpen` as `bullpen-audit`. A security finding or one with a stated decision is also labelled
+`decision`. A cancelled ticket stays dropped; a done one is filed again only on new evidence. A Workbench failure is logged
+and named in the report, and the other findings still go through. The model's text on a ticket is fenced.
+It never creates directives, jobs or messages.
+
+It then files a Workbench **proposal document** naming each finding's ticket. The document is published without
+review and listed in the digest when every finding says `decision: none`; a finding with a decision or none stated,
+a finding in category `security`, or a newly proven lesson sends it to Kevin's review (BULLPEN-299).
 
 - Transcripts: every coordinator stream line is redacted and appended to `/data/transcripts/<run-id>.jsonl`
   (dir root 0700, files root 0600, opened with `O_NOFOLLOW`). A run's transcript stops at 5 MiB with a
@@ -1983,9 +1991,9 @@ directives, jobs or messages.
 - The audit is its own SDK query (`claude-opus-5-6`, at most 40 turns, 20 min), never Leon's conversation:
   no resume, no saved session, no built-in tools, on a freshly read `claude-oauth-token` (never the
   overflow key). Its MCP server `bullpen-audit` has exactly `audit_events`, `audit_runs` (last 7 days;
-  no claim tokens), `audit_transcript` (64 KiB per call), `audit_memory_list`, `audit_memory_read` and
-  `submit_findings`. All read output is fenced (`events`, `transcript`, `memory`) and redacted.
-- `submit_findings`: at most 20 findings `{ title, category, evidence: [{ kind: event|run, ref }], recommendation }`.
+  no claim tokens), `audit_transcript` (64 KiB per call), `audit_memory_list`, `audit_memory_read`,
+  `audit_open_tickets` and `submit_findings`. All read output is fenced (`events`, `transcript`, `memory`) and redacted.
+- `submit_findings`: at most 3 findings `{ title, category, evidence: [{ kind: event|run, ref }], recommendation }`.
   Code drops a finding if any evidence id does not exist. No valid finding (and no verified fix or newly proven lesson, see "Lessons"): no document.
 - Findings lifecycle (BULLPEN-262): each finding has a stable id `AF-<10 hex>` (category plus normalised title,
   or a known id the auditor names with `finding_id`; the prompt lists open findings, fenced). Every report that
@@ -1996,15 +2004,14 @@ directives, jobs or messages.
   recurrence. Only `verified_fixes` resolves: evidence dated after the finding's last evidence, from an audit that
   read every run in its window. Silence, a skipped audit or partial coverage never resolves. Evidence dated after the
   evidence that verified the fix reopens it, even when the audit that accepted the fix ran later.
-- Report title and header name the cadence and exact window (`Bullpen daily self-audit, <start> to <end>`), the
+- Report title and header name the cadence and exact window (`Leon's weekly review, <start> to <end>`), the
   coverage (`read <n> of <m> runs and ... events`; `audit_runs` pages with `offset`, 100 per page, and a report
   that read fewer runs says "Partial coverage"), and the counts by state.
 - Weekly outcome review (BULLPEN-264): the weekly report (the `self-audit-weekly` roll-up, or the mature
   phase's weekly `self-audit`) opens with `## Week in review`, built in code from the recorded findings: no extra
   model call, schedule or budget. It lists what changed since the last `ok` weekly audit (new, recurred, came back
   after a fix, fixed, state changed; at most 10), how earlier verified fixes did (holding or came back), recurring
-  findings ranked by the run minutes and cost of their runs this week (at most 5), and at most 3 recommendations,
-  each naming an existing finding and its linked tasks. It only writes text: no ticket, directive or job is
+  findings ranked by the run minutes and cost of their runs this week (at most 5). No directive or job is
   created or approved. It names an incomplete week (no earlier weekly review, a missed week, a record that starts
   inside the window, failed or skipped audits, partial coverage). Boardroom metrics are shown when a source is
   wired (`boardroomMetrics`; none is yet); otherwise it says they are missing and a failed read is logged as an
@@ -2034,7 +2041,7 @@ directives, jobs or messages.
   logs an `audit` event (`status: deferred`) and `self-audit-retry` tries again Sunday and Monday 01:00.
   A denial on Monday gives up for the week: an `audit` event (`status: gave_up`) and `job_skipped`
   (`job: self-audit`, `reason: pacer_denied`). Once a week's audit is `ok` or `failed`, the retries do nothing.
-- The weekly digest shows `Self-audit: <n> findings for review (<doc id>)` (or `<n> findings, no decision needed`) for a document filed in the last 7 days.
+- The weekly digest shows `Weekly review: <n> findings for review (<doc id>)` (or `<n> findings, no decision needed`) for a document filed in the last 7 days.
 
 ## Lessons (BULLPEN-265)
 
@@ -2878,10 +2885,10 @@ run is refused.
 
 ## Factory phase (BULLPEN-130)
 
-`FACTORY_PHASE` is the one setting for how often the self-audit runs. Set it in the Keg catalog env; unset means `early`.
+`FACTORY_PHASE` is the one setting for how often the self-audit runs. Set it in the Keg catalog env; unset means `mature`.
 
-- `early` (default): `self-audit` runs daily at 03:00 (BULLPEN_TZ) over the last 24 hours with twice the weekly run's cost cap, and `self-audit-weekly` (Saturday 01:00, with the Sunday and Monday retries) rolls up the last 7 days. A denied daily audit gives up; tomorrow's is the next one.
-- `mature`: `self-audit` is the single weekly audit (Saturday 01:00); the `self-audit-weekly` row is removed.
+- `early`: `self-audit` runs daily at 03:00 (BULLPEN_TZ) over the last 24 hours with twice the weekly run's cost cap, and `self-audit-weekly` (Saturday 01:00, with the Sunday and Monday retries) rolls up the last 7 days. A denied daily audit gives up; tomorrow's is the next one.
+- `mature` (default): `self-audit` is the single weekly audit (Saturday 01:00); the `self-audit-weekly` row is removed.
 
 Bullpen rewrites those two job rows from this setting on every start, so changing it is one env change and a redeploy. Each audit event records its cadence and token use, and the morning brief shows a "Learned / changed" line.
 

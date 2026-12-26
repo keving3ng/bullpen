@@ -1,3 +1,4 @@
+import { REVIEW_COMMENT_PREFIX } from '../audit/tickets.js';
 import type { WorkbenchComment, WorkbenchTaskDetail } from '../clients/workbench.js';
 
 const TRIAGE_COMMENT_PREFIX = 'Triage (Tess):';
@@ -28,7 +29,7 @@ function sentenceAsksToCancel(sentence: string): boolean {
 }
 
 function asksToCancel(body: string): boolean {
-  if (body.trimStart().startsWith(TRIAGE_COMMENT_PREFIX)) return false;
+  if ([TRIAGE_COMMENT_PREFIX, REVIEW_COMMENT_PREFIX].some((prefix) => body.trimStart().startsWith(prefix))) return false;
   return body.split(/(?<=[.!?\n;])\s*/).some(sentenceAsksToCancel);
 }
 

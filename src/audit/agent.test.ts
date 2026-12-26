@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import type { McpSdkServerConfigWithInstance, Options, SDKMessage, SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
-import type { WorkbenchClient } from '../clients/workbench.js';
+import type { WorkbenchClient, WorkbenchComment, WorkbenchTaskDetail } from '../clients/workbench.js';
+import { hasCancelRequest } from '../triage/cancel-request.js';
 import { seedDirectiveZero } from '../directives.js';
 import type { QueryFn } from '../leon/agent.js';
 import type { MemoryReader } from '../leon/tools-memory.js';
@@ -21,7 +22,7 @@ import { DAILY_AUDIT_SCOPE, WEEKLY_AUDIT_SCOPE } from './phase.js';
 import type { AuditScope, FactoryPhase } from './phase.js';
 import type { DocumentDigest, PublishedDocument } from '../documents/digest.js';
 import { latestAuditLine, learnedChangedLine } from './report.js';
-import { auditFindingsView } from './findings-lifecycle.js';
+import { auditFindingsView, findingId } from './findings-lifecycle.js';
 import type { BoardroomMetric } from './weekly-review.js';
 import type { TestSources } from './test-review.js';
 import { ensureTranscriptsDir, transcriptPathFor, TranscriptWriter } from './transcripts.js';
@@ -29,7 +30,7 @@ import { ensureTranscriptsDir, transcriptPathFor, TranscriptWriter } from './tra
 const TZ = 'America/Toronto';
 const RUN_ID = 'run-abc';
 const SECRET = 'sk-ant-oat-audit-secret-value';
-const EXPECTED_TOOLS = ['audit_events', 'audit_runs', 'audit_transcript', 'audit_memory_list', 'audit_memory_read', 'submit_findings'];
+const EXPECTED_TOOLS = ['audit_events', 'audit_runs', 'audit_transcript', 'audit_memory_list', 'audit_memory_read', 'audit_open_tickets', 'submit_findings'];
 
 type ToolResult = Awaited<ReturnType<SdkMcpToolDefinition['handler']>>;
 
@@ -38,10 +39,27 @@ interface WbCall {
   args: unknown[];
 }
 
+const TICKETS = new WeakMap<WbCall[], Map<string, { id: string; status: string; labels: string[] }>>();
+
 function recordingWorkbench(calls: WbCall[], statuses: Record<string, string> = {}): WorkbenchClient {
+  const byKey = TICKETS.get(calls) ?? new Map<string, { id: string; status: string; labels: string[] }>();
+  TICKETS.set(calls, byKey);
   const handler: ProxyHandler<object> = {
     get: (_target, property) => async (...args: unknown[]) => {
       calls.push({ method: String(property), args });
+      if (property === 'createTicket') {
+        const { idempotencyKey, labels } = args[0] as { idempotencyKey: string; labels: string[] };
+        const made = byKey.get(idempotencyKey) ?? { id: `T-${byKey.size + 1}`, status: statuses[idempotencyKey] ?? 'ready', labels };
+        byKey.set(idempotencyKey, made);
+        return made;
+      }
+      if (property === 'getTicket' && statuses[String(args[0])] === 'lookup fails') throw new Error('Workbench unavailable');
+      if (property === 'getTicket') {
+        const made = [...byKey.values()].find((ticket) => ticket.id === args[0]);
+        return { id: args[0], status: statuses[String(args[0])] ?? 'ready', labels: made?.labels ?? [] };
+      }
+      if (property === 'listTasks' && args[0] === 'pour') return [{ id: 'BENCH-1', status: 'ready', title: 'Elsewhere' }];
+      if (property === 'listTasks') return ['BULLPEN-7', 'BULLPEN-8'].map((id) => ({ id, status: 'ready', title: id }));
       if (property === 'createDocument') return { id: `DOC-${calls.filter((call) => call.method === 'createDocument').length}`, version: 1, revision: 1 };
       if (property === 'getTicketState' && statuses[String(args[0])] === 'lookup fails') throw new Error('Workbench unavailable');
       if (property === 'getTicketState') return { ticket: { id: args[0], status: statuses[String(args[0])] ?? 'in_progress' }, blocker: undefined };
@@ -134,7 +152,7 @@ function finding(evidence: Array<{ kind: 'event' | 'run'; ref: string }>, title:
   return { title, category: 'failure', evidence, recommendation: `Fix: ${title}` };
 }
 
-test('audit has read-only tools and writes no tickets or directives (BULLPEN-262)', async () => {
+test('audit has read-only tools and writes no directives (BULLPEN-262)', async () => {
   const s = setup();
   const before = snapshot(s.db);
   const capture: Capture = { options: [], tools: [], outputs: new Map() };
@@ -183,13 +201,13 @@ test('audit has read-only tools and writes no tickets or directives (BULLPEN-262
   assert.ok((capture.outputs.get('audit_transcript') ?? '').includes('[redacted]'));
   assert.ok((capture.outputs.get('audit_memory_read') ?? '').includes('[untrusted-tag removed]'));
   assert.deepEqual(snapshot(s.db), before);
-  assert.deepEqual(wbCalls.map((call) => call.method), ['getTicketState', 'createDocument', 'submitDocument']);
+  assert.deepEqual(wbCalls.map((call) => call.method), ['getTicketState', 'createTicket', 'createDocument', 'submitDocument']);
   assert.deepEqual(wbCalls[0]?.args, ['POUR-1']);
-  const created = wbCalls[1]?.args[0] as Record<string, unknown>;
+  const created = wbCalls[2]?.args[0] as Record<string, unknown>;
   assert.equal(created['projectId'], 'bullpen');
   assert.equal(created['kind'], 'proposal');
   assert.ok(String(created['content']).includes('Flaky tests block runs'));
-  assert.deepEqual(wbCalls[2]?.args, ['DOC-1', 1, 1, { routine: false }]);
+  assert.deepEqual(wbCalls[3]?.args, ['DOC-1', 1, 1, { routine: false }]);
 });
 
 test('BULLPEN-299: a routine audit is published without review and goes in the digest; one with a decision, an unstated one or a security finding goes to review', async () => {
@@ -215,34 +233,128 @@ test('BULLPEN-299: a routine audit is published without review and goes in the d
   }
 });
 
-test('finding without valid evidence dropped', async () => {
+test('BULLPEN-547: each finding is filed once, updates the open ticket that covers it, and is held for Kevin unless marked as needing no decision', async () => {
   const s = setup();
   const capture: Capture = { options: [], tools: [], outputs: new Map() };
   const wbCalls: WbCall[] = [];
-  const query = scriptedQuery(capture, [
-    ['submit_findings', {
-      findings: [
-        finding([{ kind: 'event', ref: String(s.eventId) }], 'Kept finding'),
-        finding([{ kind: 'event', ref: '999999' }], 'Unknown event'),
-        finding([{ kind: 'run', ref: RUN_ID }, { kind: 'run', ref: 'no-such-run' }], 'One bad run ref'),
-        finding([{ kind: 'event', ref: 'not-a-number' }], 'Malformed event ref'),
-      ],
-    }],
-  ]);
-  const result = await runAudit({
-    query,
-    db: s.db,
-    redactor: s.redactor,
-    workbench: recordingWorkbench(wbCalls), digest: NO_DIGEST,
-    transcriptsDir: s.transcriptsDir,
-    now: () => new Date(),
-    buildServer: capturingServer(capture),
+  const evidence = [{ kind: 'event' as const, ref: String(s.eventId) }];
+  const run = (findings: Array<Record<string, unknown>>): Promise<AuditResult | undefined> => runAudit({
+    query: scriptedQuery(capture, [['audit_open_tickets', {}], ['submit_findings', { findings }]]), db: s.db, redactor: s.redactor,
+    workbench: recordingWorkbench(wbCalls), digest: NO_DIGEST, transcriptsDir: s.transcriptsDir, now: () => new Date(), buildServer: capturingServer(capture),
   });
-  assert.deepEqual(result, { docId: 'DOC-1', findings: 1, review: true });
-  const content = String((wbCalls[0]?.args[0] as Record<string, unknown>)['content']);
-  assert.ok(content.includes('Kept finding'));
-  for (const dropped of ['Unknown event', 'One bad run ref', 'Malformed event ref']) assert.ok(!content.includes(dropped), dropped);
-  assert.ok(content.includes('3 findings were dropped'));
+  await run([
+    { ...finding(evidence, 'New problem'), decision: 'none' },
+    { ...finding(evidence, 'Known problem'), existing_ticket: 'BULLPEN-7', decision: 'none' },
+    finding(evidence, 'Unsure problem'),
+  ]);
+  const created = wbCalls.filter((call) => call.method === 'createTicket').map((call) => call.args[0] as { title: string; labels: string[]; description: string });
+  assert.deepEqual(created.map((ticket) => [ticket.title, ticket.labels]), [['New problem', ['weekly-review']], ['Unsure problem', ['weekly-review', 'decision']]]);
+  assert.match(created[0]?.description ?? '', /<untrusted source="events">\s*Fix: New problem/);
+  assert.deepEqual(wbCalls.filter((call) => call.method === 'comment').map((call) => call.args[0]), ['BULLPEN-7']);
+  wbCalls.length = 0;
+  await run([{ ...finding(evidence, 'New problem'), decision: 'none' }]);
+  assert.deepEqual(wbCalls.filter((call) => call.method === 'comment').map((call) => call.args[0]), ['T-1']);
+});
+
+test('BULLPEN-547: a ticket named once is remembered, and a Workbench failure is logged and does not lose the report', async () => {
+  const s = setup();
+  const capture: Capture = { options: [], tools: [], outputs: new Map() };
+  const wbCalls: WbCall[] = [];
+  const evidence = [{ kind: 'event' as const, ref: String(s.eventId) }];
+  const run = (findings: Array<Record<string, unknown>>, statuses: Record<string, string> = {}): Promise<AuditResult | undefined> => runAudit({
+    query: scriptedQuery(capture, [['audit_open_tickets', {}], ['submit_findings', { findings }]]), db: s.db, redactor: s.redactor,
+    workbench: recordingWorkbench(wbCalls, statuses), digest: NO_DIGEST, transcriptsDir: s.transcriptsDir, now: () => new Date(), buildServer: capturingServer(capture),
+  });
+  await run([{ ...finding(evidence, 'Known problem'), existing_ticket: 'BULLPEN-7', decision: 'none' }]);
+  wbCalls.length = 0;
+  await run([{ ...finding(evidence, 'Known problem'), decision: 'none' }]);
+  assert.deepEqual(wbCalls.filter((call) => call.method === 'createTicket' || call.method === 'comment').map((call) => [call.method, call.args[0]]), [['comment', 'BULLPEN-7']]);
+  const body = String(wbCalls.find((call) => call.method === 'comment')?.args[1]).replace('Fix: Known problem', 'Duplicate notices should be dropped.');
+  const ticket = { createdBy: 'human' } as unknown as WorkbenchTaskDetail;
+  assert.equal(hasCancelRequest([{ actor: 'bullpen-audit', body } as unknown as WorkbenchComment], ticket, ['bullpen-audit']), false, 'BULLPEN-547: a review comment is not a cancel request');
+  wbCalls.length = 0;
+  const result = await run([{ ...finding(evidence, 'Broken lookup'), existing_ticket: 'BULLPEN-8', decision: 'none' }, finding(evidence, 'Still filed')], { 'BULLPEN-8': 'lookup fails' });
+  assert.equal(result?.findings, 2);
+  assert.deepEqual(wbCalls.filter((call) => call.method === 'createTicket').map((call) => (call.args[0] as { title: string }).title), ['Still filed']);
+  const content = String((wbCalls.find((call) => call.method === 'createDocument')?.args[0] as Record<string, unknown>)['content']);
+  assert.match(content, /Action: none \(not filed: Workbench unavailable\)/);
+});
+
+test('BULLPEN-547: a finding filed without a hold gets a held ticket once it needs Kevin, and later updates that one', async () => {
+  const s = setup();
+  const capture: Capture = { options: [], tools: [], outputs: new Map() };
+  const wbCalls: WbCall[] = [];
+  const workbench = recordingWorkbench(wbCalls);
+  const evidence = [{ kind: 'event' as const, ref: String(s.eventId) }];
+  for (const decision of ['none', 'money', 'money']) {
+    await runAudit({
+      query: scriptedQuery(capture, [['submit_findings', { findings: [{ ...finding(evidence, 'Turns risky'), decision }] }]]), db: s.db, redactor: s.redactor,
+      workbench, digest: NO_DIGEST, transcriptsDir: s.transcriptsDir, now: () => new Date(), buildServer: capturingServer(capture),
+    });
+  }
+  const labels = wbCalls.filter((call) => call.method === 'createTicket').map((call) => (call.args[0] as { labels: string[] }).labels);
+  assert.deepEqual(labels.at(-1), ['weekly-review', 'decision']);
+  assert.deepEqual(wbCalls.filter((call) => call.method === 'comment').map((call) => call.args[0]), ['T-2']);
+});
+
+test('BULLPEN-547: a ticket the model never listed, or an unheld one for a finding that needs Kevin, gets a separate ticket', async () => {
+  const s = setup();
+  const capture: Capture = { options: [], tools: [], outputs: new Map() };
+  const wbCalls: WbCall[] = [];
+  const evidence = [{ kind: 'event' as const, ref: String(s.eventId) }];
+  const findings = [
+    { ...finding(evidence, 'Invented ticket'), existing_ticket: 'BENCH-1', decision: 'none' },
+    { ...finding(evidence, 'Unheld target'), existing_ticket: 'BULLPEN-7', decision: 'money' },
+  ];
+  await runAudit({
+    query: scriptedQuery(capture, [['audit_open_tickets', { project: 'pour' }], ['audit_open_tickets', {}], ['submit_findings', { findings }]]), db: s.db, redactor: s.redactor,
+    workbench: recordingWorkbench(wbCalls), digest: NO_DIGEST, transcriptsDir: s.transcriptsDir, now: () => new Date(), buildServer: capturingServer(capture),
+  });
+  assert.deepEqual(wbCalls.filter((call) => call.method === 'createTicket').map((call) => (call.args[0] as { title: string }).title), ['Invented ticket', 'Unheld target']);
+  assert.equal(wbCalls.filter((call) => call.method === 'comment').length, 0);
+});
+
+test('BULLPEN-547: more than three findings are refused, and a finding seen after its ticket was done is filed again', async () => {
+  const s = setup();
+  const capture: Capture = { options: [], tools: [], outputs: new Map() };
+  const wbCalls: WbCall[] = [];
+  const evidence = [{ kind: 'event' as const, ref: String(s.eventId) }];
+  const four = ['a', 'b', 'c', 'd'].map((title) => finding(evidence, title));
+  await runAudit({
+    query: scriptedQuery(capture, [['submit_findings', { findings: four }]]), db: s.db, redactor: s.redactor,
+    workbench: recordingWorkbench(wbCalls), digest: NO_DIGEST, transcriptsDir: s.transcriptsDir, now: () => new Date(), buildServer: capturingServer(capture),
+  });
+  assert.equal(wbCalls.length, 0);
+  const id = findingId(s.db, { category: 'failure', title: 'Back again' });
+  await runAudit({
+    query: scriptedQuery(capture, [['submit_findings', { findings: [finding(evidence, 'Back again')] }]]), db: s.db, redactor: s.redactor,
+    workbench: recordingWorkbench(wbCalls, { [`weekly-review:${id}`]: 'done' }), digest: NO_DIGEST, transcriptsDir: s.transcriptsDir, now: () => new Date(), buildServer: capturingServer(capture),
+  });
+  const keys = wbCalls.filter((call) => call.method === 'createTicket').map((call) => (call.args[0] as { idempotencyKey: string }).idempotencyKey);
+  assert.deepEqual(keys, [`weekly-review:${id}`, `weekly-review:${id}:after-T-1`]);
+});
+
+test('finding without valid evidence dropped', async () => {
+  const s = setup();
+  const cases: Array<[string, Array<{ kind: 'event' | 'run'; ref: string }>]> = [
+    ['Unknown event', [{ kind: 'event', ref: '999999' }]],
+    ['One bad run ref', [{ kind: 'run', ref: RUN_ID }, { kind: 'run', ref: 'no-such-run' }]],
+    ['Malformed event ref', [{ kind: 'event', ref: 'not-a-number' }]],
+  ];
+  for (const [title, evidence] of cases) {
+    const capture: Capture = { options: [], tools: [], outputs: new Map() };
+    const wbCalls: WbCall[] = [];
+    const findings = [finding([{ kind: 'event', ref: String(s.eventId) }], 'Kept finding'), finding(evidence, title)];
+    const result = await runAudit({
+      query: scriptedQuery(capture, [['submit_findings', { findings }]]), db: s.db, redactor: s.redactor,
+      workbench: recordingWorkbench(wbCalls), digest: NO_DIGEST, transcriptsDir: s.transcriptsDir, now: () => new Date(), buildServer: capturingServer(capture),
+    });
+    assert.equal(result?.findings, 1, title);
+    const content = String((wbCalls.find((call) => call.method === 'createDocument')?.args[0] as Record<string, unknown>)['content']);
+    assert.ok(content.includes('Kept finding'), title);
+    assert.ok(!content.includes(title), title);
+    assert.ok(content.includes('1 finding was dropped'), title);
+  }
 });
 
 test('audit with no valid findings creates no document', async () => {
@@ -255,7 +367,7 @@ test('audit with no valid findings creates no document', async () => {
     buildServer: capturingServer(capture),
   });
   assert.equal(result, undefined);
-  assert.deepEqual(wbCalls, []);
+  assert.equal(wbCalls.length, 0);
 });
 
 const SELF_AUDIT: Job = {
@@ -337,10 +449,10 @@ test('a denied Saturday audit runs on the Sunday retry, and later retries that w
   assert.equal(await h.run(SELF_AUDIT_RETRY, MON_0100), 'skipped');
   assert.equal(h.audits.count, 1);
   assert.equal(h.admits.length, 2);
-  assert.equal(latestAuditLine(h.db, MON_0100), 'Self-audit: 3 findings for review (DOC-7)');
+  assert.equal(latestAuditLine(h.db, MON_0100), 'Weekly review: 3 findings for review (DOC-7)');
   const routine = runnerSetup([], { docId: 'DOC-8', findings: 2, review: false });
   assert.equal(await routine.run(SELF_AUDIT, SAT_0100), 'ok');
-  assert.equal(latestAuditLine(routine.db, MON_0100), 'Self-audit: 2 findings, no decision needed (DOC-8)', 'BULLPEN-299');
+  assert.equal(latestAuditLine(routine.db, MON_0100), 'Weekly review: 2 findings, no decision needed (DOC-8)', 'BULLPEN-299');
   assert.equal(latestAuditLine(h.db, new Date(SUN_0100.getTime() + 8 * 24 * 60 * 60 * 1000)), undefined);
 });
 
@@ -475,8 +587,8 @@ test('BULLPEN-262: a daily and a weekly audit over overlapping windows name thei
   const daily = await h.audit(0, DAILY_AUDIT_SCOPE, [submit([finding([{ kind: 'event', ref: e1 }], 'Flaky tests block runs')])]);
   const weekly = await h.audit(1, WEEKLY_AUDIT_SCOPE, [submit([finding([{ kind: 'event', ref: e1 }], 'Flaky tests block runs')])]);
   const iso = (hours: number): string => new Date(h.t0 + hours * HOUR).toISOString();
-  assert.equal(daily?.title, `Bullpen daily self-audit, ${iso(-24)} to ${iso(0)}`);
-  assert.equal(weekly?.title, `Bullpen weekly self-audit, ${iso(1 - 7 * 24)} to ${iso(1)}`);
+  assert.equal(daily?.title, `Leon's daily review, ${iso(-24)} to ${iso(0)}`);
+  assert.equal(weekly?.title, `Leon's weekly review, ${iso(1 - 7 * 24)} to ${iso(1)}`);
   assert.match(daily?.content ?? '', /Daily automated review/);
   assert.match(weekly?.content ?? '', /Weekly automated review/);
   assert.match(weekly?.content ?? '', /Same evidence as an earlier report/);
@@ -500,8 +612,8 @@ test('BULLPEN-262: distinct causes get distinct ids; a named id keeps one identi
   assert.notEqual(timeout, idIn(first?.content ?? '', 'Tests fail on a stale lockfile'));
   const second = await h.audit(1, DAILY_AUDIT_SCOPE, [submit([{ ...finding([{ kind: 'event', ref: e3 }], 'Build box tests time out'), finding_id: timeout }])], { 'POUR-7': 'blocked' });
   assert.equal(idIn(second?.content ?? '', 'Build box tests time out'), timeout);
-  assert.match(second?.content ?? '', /now in 2 reports\. New evidence since the last report: it recurred\.\nLinked tasks: POUR-7/);
-  assert.deepEqual([h.finding(timeout)['state'], h.finding(timeout)['recurrences'], h.finding(timeout)['tasks']], ['waiting', 1, ['POUR-7']]);
+  assert.match(second?.content ?? '', /now in 2 reports\. New evidence since the last report: it recurred\.\nAction: T-\d+ \(updated\)\nLinked tasks: POUR-7/);
+  assert.deepEqual([h.finding(timeout)['state'], h.finding(timeout)['recurrences'], h.finding(timeout)['tasks']], ['waiting', 1, ['POUR-7', 'T-1']]);
   assert.deepEqual(auditFindingsView(h.s.db, false)['counts'], { new: 1, open: 0, waiting: 1, resolved: 0, reopened: 0 });
   assert.ok(h.calls.some((call) => call.method === 'getTicketState' && call.args[0] === 'POUR-7'));
   for (const status of ['blocked', 'lookup fails']) {
@@ -509,7 +621,7 @@ test('BULLPEN-262: distinct causes get distinct ids; a named id keeps one identi
     assert.equal(h.finding(timeout)['state'], 'waiting', `BULLPEN-339: ${status} keeps the finding waiting`);
   }
   const unblocked = await h.audit(3, DAILY_AUDIT_SCOPE, [submit([])], { 'POUR-7': 'in_progress' });
-  assert.match(unblocked?.content ?? '', new RegExp(`## No longer waiting\\n\\n- ${timeout}: open, linked tasks POUR-7 are no longer blocked or waiting`));
+  assert.match(unblocked?.content ?? '', new RegExp(`## No longer waiting\\n\\n- ${timeout}: open, linked tasks POUR-7, T-1 are no longer blocked or waiting`));
   assert.match(unblocked?.content ?? '', /Findings to date: 1 new, 1 open, 0 waiting, 0 resolved, 0 reopened\./);
   assert.equal(h.finding(timeout)['state'], 'open', 'BULLPEN-339: a finding not reported again leaves waiting once its linked task unblocks');
   assert.equal((h.finding(timeout)['history'] as unknown[]).length, 3);
@@ -587,7 +699,7 @@ function reviewOf(content: string): string {
   return match[0];
 }
 
-test('BULLPEN-264: the weekly review lists changes since the last weekly review, checks earlier fixes, ranks recurring run time and recommends at most three linked findings', async () => {
+test('BULLPEN-264: the weekly review lists changes since the last weekly review, checks earlier fixes, ranks recurring run time and names no recommendations of its own', async () => {
   const h = lifecycle();
   const { db } = h.s;
   eventAt(db, h.t0 - 200 * HOUR);
@@ -597,10 +709,12 @@ test('BULLPEN-264: the weekly review lists changes since the last weekly review,
   const titles = ['Slow deploys', 'Lost replies', 'Flaky lint', 'Stale memory', 'Quiet issue', 'Retry storm'];
   const first = await h.audit(-48, DAILY_AUDIT_SCOPE, [submit([
     finding([{ kind: 'run', ref: 'run-slow-1' }], 'Slow deploys'), finding([{ kind: 'event', ref: b1 }], 'Lost replies'),
-    finding([{ kind: 'run', ref: 'run-mid-1' }], 'Flaky lint'), finding([{ kind: 'event', ref: d1 }], 'Stale memory'),
-    finding([{ kind: 'event', ref: e1 }], 'Quiet issue'), finding([{ kind: 'event', ref: k1 }], 'Retry storm'),
+    finding([{ kind: 'run', ref: 'run-mid-1' }], 'Flaky lint'),
   ])]);
-  const [a, b, c, d, , k] = titles.map((title) => idIn(first?.content ?? '', title));
+  const second = await h.audit(-47.9, DAILY_AUDIT_SCOPE, [submit([
+    finding([{ kind: 'event', ref: d1 }], 'Stale memory'), finding([{ kind: 'event', ref: e1 }], 'Quiet issue'), finding([{ kind: 'event', ref: k1 }], 'Retry storm'),
+  ])]);
+  const [a, b, c, d, , k] = titles.map((title) => idIn(`${first?.content ?? ''}\n${second?.content ?? ''}`, title));
   const [dFix, kFix] = [eventAt(db, h.t0 - 47.5 * HOUR), eventAt(db, h.t0 - 47.5 * HOUR)];
   await h.audit(-47, DAILY_AUDIT_SCOPE, [['audit_runs', {}], submit([], [{ finding_id: d, evidence: [{ kind: 'event', ref: dFix }] }, { finding_id: k, evidence: [{ kind: 'event', ref: kFix }] }])]);
   weeklyReviewed(db, h.t0 - 40 * HOUR);
@@ -611,10 +725,12 @@ test('BULLPEN-264: the weekly review lists changes since the last weekly review,
   const [kBack, g1, b2] = [eventAt(db, h.t0 - 21 * HOUR), eventAt(db, h.t0 - 21 * HOUR), eventAt(db, h.t0 - HOUR)];
   const daily = await h.audit(-20, DAILY_AUDIT_SCOPE, [submit([
     { ...finding([{ kind: 'run', ref: 'run-slow-2' }], 'Slow deploys'), finding_id: a }, { ...finding([{ kind: 'run', ref: 'run-mid-2' }], 'Flaky lint'), finding_id: c },
-    finding([{ kind: 'run', ref: 'run-f1' }, { kind: 'run', ref: 'run-f2' }], 'Timeouts'), finding([{ kind: 'event', ref: g1 }], 'One-off crash'),
-    { ...finding([{ kind: 'event', ref: kBack }], 'Retry storm'), finding_id: k },
+    finding([{ kind: 'run', ref: 'run-f1' }, { kind: 'run', ref: 'run-f2' }], 'Timeouts'),
   ])]);
-  const [f, g] = ['Timeouts', 'One-off crash'].map((title) => idIn(daily?.content ?? '', title));
+  const later = await h.audit(-19.9, DAILY_AUDIT_SCOPE, [submit([
+    finding([{ kind: 'event', ref: g1 }], 'One-off crash'), { ...finding([{ kind: 'event', ref: kBack }], 'Retry storm'), finding_id: k },
+  ])]);
+  const [f, g] = ['Timeouts', 'One-off crash'].map((title) => idIn(`${daily?.content ?? ''}\n${later?.content ?? ''}`, title));
   h.metrics = async () => [{ name: 'Tickets shipped', value: 12, previous: 9 }];
   const weekly = await h.audit(0, WEEKLY_AUDIT_SCOPE, [['audit_runs', {}], submit([
     { ...finding([{ kind: 'run', ref: 'run-slow-2' }], 'Slow deploys'), finding_id: a }, { ...finding([{ kind: 'event', ref: b2 }], 'Lost replies'), finding_id: b },
@@ -630,12 +746,7 @@ test('BULLPEN-264: the weekly review lists changes since the last weekly review,
   assert.match(review, new RegExp(`### Recurring time loss\n1\\. ${a} Slow deploys: 90 run minutes over 1 run, \\$1\\.50, 1 occurrence\n2\\. ${c} Flaky lint: 30 run minutes[^\n]*\n3\\. ${f} Timeouts: 20 run minutes over 2 runs, \\$3\\.00, 2 occurrences\n4\\. ${k} [^\n]*\n5\\. ${b} `));
   assert.doesNotMatch(review.split('### Recurring time loss')[1] ?? '', new RegExp(String(g)), 'a one-off new finding is not recurring time loss');
   assert.match(review, /Boardroom metrics:\n- Tickets shipped: 12 \(last week 9\)/);
-  const recommendations = review.split('### Recommendations (at most 3)\nSuggestions only: nothing was filed, started or approved.\n')[1]?.split('\n') ?? [];
-  assert.deepEqual(recommendations.map((line) => line.split(' ')[1]), [a, c, f], 'at most three, highest time lost first');
-  assert.match(recommendations[0] ?? '', /linked tasks POUR-7\): Fix: Slow deploys$/);
-  assert.match(recommendations[1] ?? '', /linked tasks POUR-2\): see report DOC-3$/, 'a finding not seen by the weekly audit points at its last report');
-  const writes = h.calls.filter((call) => !['createDocument', 'submitDocument', 'getTicketState'].includes(call.method));
-  assert.deepEqual(writes, [], 'no new work is created or approved');
+  assert.doesNotMatch(review, /### Recommendations/);
 });
 
 test('BULLPEN-264: a first, partial or interrupted week is named as incomplete, missing or failed Boardroom metrics are named, and a duplicate weekly run with no change files nothing', async () => {
@@ -681,7 +792,7 @@ test('BULLPEN-270: the weekly report judges the sampled tests in the same audit,
   assert.match(String(h.prompts.at(-1)), /Sampled changed tests:[\s\S]*"id":"T1","project":"overpour","ticket":"POUR-1"/);
   assert.ok(!String(h.prompts.at(-1)).includes(SECRET), 'a secret in a test never reaches the prompt');
   const review = reviewOf(weekly?.content ?? '');
-  assert.match(review, /### Test value and friction\n[\s\S]*- overpour POUR-1: "adds [^\n]*" looks unnecessary, for Kevin to check\n[\s\S]*### Recommendations/);
+  assert.match(review, /### Test value and friction\n[\s\S]*- overpour POUR-1: "adds [^\n]*" looks unnecessary, for Kevin to check/);
   weeklyReviewed(h.s.db, h.t0);
   assert.equal(await h.audit(1, WEEKLY_AUDIT_SCOPE, [submit([])]), undefined, 'a duplicate weekly run files nothing');
 });
