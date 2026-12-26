@@ -190,9 +190,9 @@ export function createSecretReader(options: SecretReaderOptions): SecretReader {
     const first = await send(name, path, { ...init, token: await currentToken(name) });
     if (first.status !== HTTP_FORBIDDEN) return first;
     const tokenIsFresh = now() - tokenIssuedAt < STALE_TOKEN_MS;
-    if (relogin === 'when_stale' && tokenIsFresh) throw new SecretError('vault_auth_failed', name);
+    if (relogin === 'when_stale' && tokenIsFresh) throw new SecretError('vault_auth_failed', name, `http_${first.status}`);
     const second = await send(name, path, { ...init, token: await login(name) });
-    if (second.status === HTTP_FORBIDDEN) throw new SecretError('vault_auth_failed', name);
+    if (second.status === HTTP_FORBIDDEN) throw new SecretError('vault_auth_failed', name, `http_${second.status}`);
     return second;
   }
 

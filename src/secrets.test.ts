@@ -350,15 +350,18 @@ test('BULLPEN-206: a metadata body that does not parse is vault_bad_response, no
 });
 
 test('BULLPEN-577: a failed read keeps what caused it as a short kind, never the response body', async () => {
-  const cases: [string, Responder, string][] = [
+  const read = (status: number): Responder => (request) => (request.url.endsWith('/v1/auth/approle/login') ? loginOk() : json(status, { errors: ['body-text'] }));
+  const cases: [string, Responder, string, string?][] = [
+    ['read refused twice', read(403), 'http_403', 'vault_auth_failed'],
+    ['read answered 503', read(503), 'http_503'],
     ['timed out', () => { throw new DOMException('slow', 'TimeoutError'); }, 'timeout'],
     ['connection refused', () => { throw new TypeError('fetch failed'); }, 'network'],
     ['login answered 502', () => json(502, { errors: ['body-text'] }), 'http_502'],
-    ['read answered 429', (request) => (request.url.endsWith('/v1/auth/approle/login') ? loginOk() : json(429, { errors: ['body-text'] })), 'http_429'],
+    ['read answered 429', read(429), 'http_429'],
   ];
-  for (const [name, responder, kind] of cases) {
+  for (const [name, responder, kind, code = 'vault_unavailable'] of cases) {
     const error = await rejection(makeReader(makeFetch(responder).fetch).getSecret('github-token'));
-    assert.deepEqual([error.code, error.failureKind], ['vault_unavailable', kind], name);
+    assert.deepEqual([error.code, error.failureKind], [code, kind], name);
     assert.doesNotMatch(error.message, /body-text/, name);
   }
 });
