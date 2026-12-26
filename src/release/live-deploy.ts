@@ -60,7 +60,7 @@ export async function runLiveDeploy(input: LiveDeployInput): Promise<{ code: num
   const print = (line: string): void => void lines.push(redactor.redact(line));
   const register = (value: string): void => void redactor.register(value);
   const source = { PATH: process.env['PATH'], [input.reviewerCredential.key]: input.reviewerCredential.value };
-  const reviewer = createReviewer({ source, register, signal });
+  const reviewer = createReviewer({ source, register, signal, workRoot: dirname(input.recordFile) });
   const files = virtualFiles(input);
   const deps: SelfDeployDeps = {
     git: gitRunner({ cwd: input.liveDir, env: input.gitEnv, globalArgs: ['--no-replace-objects'], signal }),

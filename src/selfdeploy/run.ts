@@ -48,7 +48,6 @@ const REMOTE = 'origin';
 const MAIN_REF = 'origin/main';
 const MAX_TITLE_CHARS = 120;
 const MAX_LOOSENS_CHARS = 300;
-const BINARY_EXTENSIONS = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'ico', 'pdf', 'woff', 'woff2', 'mp3', 'mp4'];
 const PLAIN_DIFF_FLAGS = ['--no-renames', '--no-ext-diff', '--no-textconv'];
 
 interface RunSettings {
@@ -324,14 +323,6 @@ async function testAndReview(deps: SelfDeployDeps, diff: string, base: string, t
   return review;
 }
 
-async function changeText(git: GitRunner, base: string): Promise<string> {
-  const range = `${base}..HEAD`;
-  const binaries = BINARY_EXTENSIONS.map((extension) => `**/*.${extension}`);
-  const text = await git(['diff', range, ...PLAIN_DIFF_FLAGS, '--text', '--', '.', ...binaries.map((pattern) => `:(exclude,glob)${pattern}`)]);
-  const binary = await git(['diff', range, ...PLAIN_DIFF_FLAGS, '--', ...binaries.map((pattern) => `:(glob)${pattern}`)]);
-  return [text, binary].filter((part) => part !== '').join('\n');
-}
-
 async function announceLoosening(deps: SelfDeployDeps, loosens: string | undefined, commitSha: string, tickets: readonly string[], held: boolean): Promise<void> {
   if (loosens === undefined) return;
   const rule = loosens.replace(/\s+/g, ' ').slice(0, MAX_LOOSENS_CHARS);
@@ -423,7 +414,7 @@ async function deploy(deps: SelfDeployDeps): Promise<void> {
   const base = await chooseDiffBaseFrom(deps, live, settings.ticket.id);
   const range = releaseCommits(settings.ticket.id, await requireScopedRelease(deps, settings, live, base));
   deps.print(`self-deploy: reviewing ${base}..${commitSha} and running tests`);
-  const diff = await changeText(deps.git, base);
+  const diff = await deps.git(['diff', `${base}..HEAD`, ...PLAIN_DIFF_FLAGS]);
   const verdict = await testAndReview(deps, diff, base, { ...settings.ticket, commits: range.lines }, range.tickets);
   const needsKevin = needsKevinReasons(verdict);
   if (needsKevin.length > 0) deps.print(`self-deploy: needs Kevin's approval (${needsKevin.join('; ')}); Keg holds it for his tap`);

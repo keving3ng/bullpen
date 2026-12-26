@@ -46,7 +46,7 @@ export interface KegReview {
 }
 
 export const REVIEWER_MODEL: ModelSetting = OPUS_MEDIUM;
-const REVIEWER_BASE_ARGS = ['-p', '--output-format', 'json', '--tools', '', '--strict-mcp-config', '--no-session-persistence', '--model', REVIEWER_MODEL.model, '--effort', REVIEWER_MODEL.effort, ...fallbackArgs(REVIEWER_MODEL.model)];
+const REVIEWER_BASE_ARGS = ['-p', '--output-format', 'json', '--tools', '', '--strict-mcp-config', '--setting-sources', '', '--no-session-persistence', '--model', REVIEWER_MODEL.model, '--effort', REVIEWER_MODEL.effort, ...fallbackArgs(REVIEWER_MODEL.model)];
 
 export function reviewerArgs(extra: readonly string[]): string[] {
   return [...REVIEWER_BASE_ARGS, ...extra];
@@ -124,7 +124,7 @@ const FILE_HEADER = /^diff --git (?:"?a\/.*?"? )"?b\/(.*?)"?$/;
 export function fileDiffs(diff: string): FileDiff[] {
   const files: FileDiff[] = [];
   let preamble = '';
-  for (const section of diff.split(/(?=^diff --git )/m)) {
+  for (const section of diff.split(/(?<=\n)(?=diff --git )/)) {
     const header = FILE_HEADER.exec(section.split('\n', 1)[0] ?? '');
     if (header === null) {
       preamble += section;

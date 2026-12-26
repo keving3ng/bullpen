@@ -366,10 +366,10 @@ Flow for a bullpen ticket:
    Presence and dispatch count `bullpen` as mintable only when its catalog entry (in `/api/context`)
    lists `deployers: ["bullpen"]` and has `self_deploy.mode: "gated"`.
 2. The coordinator implements the ticket, merges and pushes to main, and ends `blocked` (`dependency`) on the release
-   job (below); it never deploys (BULLPEN-381). The release job runs `npm run self-deploy`
-   (`tsc && node dist/selfdeploy/cli.js`). Before anything else the script refuses a coordinator run
-   (`BULLPEN_RESULT_FILE` set) and any call without the release job's `self-deploy-attempt` file beside
-   `$KEG_TOKEN_FILE`. Both are early errors, not a security boundary: a run controls its env and its run dir. A run holds
+   job (below); it never deploys (BULLPEN-381). The release job runs the running
+   version's own self-deploy (`src/release/live-deploy.ts`), never the candidate's (BULLPEN-583). Before anything else it refuses a coordinator run
+   (`BULLPEN_RESULT_FILE` set) and any call without the release job's `self-deploy-attempt` value beside
+   the Keg token, both held in memory. Both are early errors, not a security boundary: a run controls its env and its run dir. A run holds
    no Keg token (BULLPEN-391); the release job's own token is the one that deploys. Otherwise it:
    - refuses a dirty tree, and a HEAD that is not `origin/main` after `git fetch` (Keg deploys only
      commits on main);
@@ -589,8 +589,8 @@ When they differ (or Keg records none) it:
    and backs off an hour with no notice: fetching main, Workbench reads, the clone, `npm ci`, minting, Keg unreachable
    or busy, a reviewer outage (exit 1), or Keg ending it `failed`. A commit that defers 3 times for a reason other than Keg being rate limited or busy with another self-deploy is
    recorded final with one notice naming the last error. The tries of a candidate (below) count against main's commit, however many times it is rebuilt (BULLPEN-347). Keg's freeze cannot be read, so a freeze refusal waits 6 h and
-   counts toward those 3. Each attempt writes its release id to `self-deploy-attempt` beside the Keg token file in its
-   own workspace; `npm run self-deploy` reads it only from there (never from env) and adds it to Keg's idempotency
+   counts toward those 3. Each attempt's release id is served to self-deploy as `self-deploy-attempt`
+   (never from env) and added to Keg's idempotency
    key, so a retry is a new request rather than a replay or an `idempotency_conflict`;
 2. reads the ticket ids (`BULLPEN-<n>`) named by commit subjects since that release (or the last 50 commits when
    there is none), with Bullpen's own git in a fresh bundle of main. A ticket named only by `Revert "..."` commits
@@ -603,10 +603,15 @@ When they differ (or Keg records none) it:
    The reviewer's ticket text lists every ticket, but only a trusted ticket's title, description and acceptance (redacted,
    control characters removed; 6,000 characters a ticket and 30,000 together, BULLPEN-483), so it sees the decisions they record. Comments are not included; an
    untrusted ticket is named by id only, so its text never reaches the reviewer;
-4. checks autonomy again, mints a Keg credential with `workbench_task_id` = the anchor, then as the coord user clones
-   the bundle into `${data}/release/<id>/repo`, runs `npm ci` and `npm run self-deploy` with `WORKBENCH_TASK_ID` = the
-   anchor, `BULLPEN_SELF_DEPLOY_ALSO` = the other tickets, `BULLPEN_TICKET_TITLE` = `Ship BULLPEN-a/b/c`, and the
-   reviewer credential from step 1. Autonomy and the active runs are re-checked every 30 s while it runs; once
+4. checks autonomy again and mints a Keg credential with `workbench_task_id` = the anchor. In
+   `${data}/release/<id>` (root-owned) the coord user clones the bundle into `candidate/repo` and runs `npm ci` and
+   `npm test` there; candidate code gets no token and no reviewer credential. Root clones its own copy into `live`
+   (in-tree attributes cannot hide a file's contents from the diff), and the running Bullpen reviews that copy with its
+   own reviewer and submits to Keg. `claude` runs as root with no tools and no settings files, in a folder under the
+   release folder. `BULLPEN_SELF_DEPLOY_ALSO` = the other tickets and `BULLPEN_TICKET_TITLE` = `Ship BULLPEN-a/b/c`.
+   When the reviewer says the change loosens an approval, login, access or secret rule, Kevin gets one notice after
+   Keg accepts it; nothing is held.
+   Autonomy and the active runs are re-checked every 30 s while it runs; once
    paused, or once a run started, the child is aborted and the release abandoned (tried again on a later beat). The credential is revoked when the child exits.
    The workspace is removed when the release ends. On the first look after each start, Bullpen also removes any
    `${data}/release/<id>` folder whose row is succeeded, failed or abandoned (BULLPEN-349); other folders stay;
@@ -659,7 +664,7 @@ git in a fresh Bullpen-owned repository, hooks off, no force push):
    `bullpen-release/<id>` (never main) so Keg can build it.
 2. **Release of the exact candidate.** The main head's release ends `abandoned` with event `release_held` (blamed and
    held tickets, the candidate, its branch, the findings), and the candidate is released at once as its own release
-   row: the workspace's `main` is the candidate, so `npm run self-deploy` retests and reviews exactly that commit
+   row: the workspace's `main` is the candidate, so the release job retests and reviews exactly that commit
    against Keg's base with every gate (tests, reviewer, its `needs_kevin` mark, Keg's own classification and tap). Its row
    names and may close only the tickets it carries; a further block on one of them builds a smaller candidate.
 3. **Rework.** Each blamed ticket that is trusted and waits on a release goes back to `ready`, and its next run is given
@@ -712,7 +717,7 @@ minute instead of every beat, and:
 - every gate still applies: the retry window, autonomy, Keg's readiness, the pacer, and the wait for
   running tickets. `/ship` never stops a running ticket; the release starts at the first look after the last one ends;
 - while it waits for running tickets, new automatic starts are held (`holdReason`). Kevin's own starts still go;
-- the release itself is unchanged: `npm run self-deploy` with its tests, reviewer and Keg's gated self-deploy and
+- the release itself is unchanged: self-deploy with its tests, reviewer and Keg's gated self-deploy and
   backup. Keg's protected-release tap is asked for as before, in its own message;
 - one status message (ref `release:now:<ms>`) is edited in place as the state changes: what it waits for, that it is
   releasing, that Keg has it, and that it is live (or why it is not). The request ends then, or once it is
@@ -774,7 +779,7 @@ safe to stop once it returned:
 ### What a release tells Kevin (BULLPEN-208)
 
 A release tells Keg, and so Kevin, only plain sentences: never ticket codes, paths, file names, commit hashes, code
-identifiers or the reviewer's findings. The release job hands `npm run self-deploy` each ticket's title (trusted
+identifiers or the reviewer's findings. The release job hands self-deploy each ticket's title (trusted
 tickets only), its plain summary (the coordinator's `plain`, BULLPEN-80, table `ticket_summaries`) and its commit
 subjects in `BULLPEN_RELEASE_PLAIN` (JSON). After the tests and the reviewer pass, `src/selfdeploy/plain-notes.ts`
 keeps each summary that is plain already and has a fresh Claude pass (the reviewer's runner: no tools, input fenced)
@@ -817,7 +822,7 @@ blocked twice on BULLPEN-x", event `release_blocker_filed`), instead of waiting 
 
 Bullpen asks for Kevin's approval in one case: the reviewer marks the release `needs_kevin` with a reason, because the
 change clearly contradicts a documented design or a decision in its ticket, or removes a safeguard or destroys stored
-data in a way no ticket asked for. `npm run self-deploy` then submits it as `reviewer_verdict: "objected"`, so Keg holds
+data in a way no ticket asked for. Self-deploy then submits it as `reviewer_verdict: "objected"`, so Keg holds
 it for his keg-stamper tap. Everything else ships once the tests and the reviewer pass and Keg's health watch passes,
 with Keg's automatic rollback on a failed watch.
 

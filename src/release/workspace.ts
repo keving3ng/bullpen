@@ -18,6 +18,8 @@ const LIVE_DIR_NAME = 'live';
 const LIVE_HOME_DIR_NAME = 'live-home';
 const RECORD_FILE_NAME = 'self-deploy.json';
 const MINUTE_MS = 60_000;
+const PIPE_GRACE_MS = 2000;
+const BINARY_BY_CONTENT_ONLY = '* !diff\n';
 const CLONE_TIMEOUT_MS = 5 * MINUTE_MS;
 const INSTALL_TIMEOUT_MS = 20 * MINUTE_MS;
 const SELF_DEPLOY_TIMEOUT_MS = 45 * MINUTE_MS;
@@ -100,6 +102,8 @@ function runAsCoord(command: CoordCommand, user: CoordUser | undefined, signal: 
       env: command.env,
       stdio: ['ignore', 'pipe', 'pipe'],
       timeout: command.timeoutMs,
+      killSignal: 'SIGKILL',
+      detached: true,
       signal,
       ...ids,
     });
@@ -115,8 +119,25 @@ function runAsCoord(command: CoordCommand, user: CoordUser | undefined, signal: 
         output: keepTail(`${output}\n${error.message}`),
       }),
     );
+    child.on('exit', () => {
+      killGroup(child.pid);
+      const abandon = setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+      }, PIPE_GRACE_MS);
+      child.on('close', () => clearTimeout(abandon));
+    });
     child.on('close', (code) => resolve({ code: code ?? SPAWN_FAILED_CODE, output }));
   });
+}
+
+function killGroup(pid: number | undefined): void {
+  if (pid === undefined) return;
+  try {
+    process.kill(-pid, 'SIGKILL');
+  } catch (error) {
+    if (!(error instanceof Error && 'code' in error && error.code === 'ESRCH')) throw error;
+  }
 }
 
 function inheritedEnv(home: string): Record<string, string> {
@@ -170,6 +191,8 @@ export async function runReleaseSelfDeploy(fs: FsOps, input: ReleaseRunInput): P
     input.signal,
   );
   if (liveClone.code !== 0) return { step: 'clone', ...liveClone };
+  fs.mkdir(join(paths.live, '.git', 'info'), COORD_DIR_MODE);
+  fs.writeNewFile(join(paths.live, '.git', 'info', 'attributes'), BINARY_BY_CONTENT_ONLY, COORD_DIR_MODE);
   const install = await runAsCoord(
     { args: ['npm', 'ci', '--no-audit', '--no-fund'], cwd: paths.repo, env: base, timeoutMs: INSTALL_TIMEOUT_MS },
     input.user,

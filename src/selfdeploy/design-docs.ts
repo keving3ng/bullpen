@@ -75,7 +75,10 @@ export async function readDesignDocs(git: GitRunner, commit: string): Promise<Do
   return sections;
 }
 
-function addTerms(text: string, weights: Map<string, number>): void {
+const MAX_TERM_LINE_CHARS = 2000;
+
+function addTerms(source: string, weights: Map<string, number>): void {
+  const text = source.split('\n').map((line) => line.slice(0, MAX_TERM_LINE_CHARS)).join('\n');
   const add = (term: string, weight: number): void => {
     if ((weights.get(term) ?? 0) < weight) weights.set(term, weight);
   };

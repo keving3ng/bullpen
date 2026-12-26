@@ -39,6 +39,7 @@ export interface ReviewerSettings {
   source: NodeJS.ProcessEnv;
   register: (value: string) => void;
   signal?: AbortSignal;
+  workRoot?: string;
 }
 
 export interface Reviewer {
@@ -72,7 +73,7 @@ function spawnReviewer(prompt: string, dir: string, settings: ReviewerSettings):
 export function createReviewer(settings: ReviewerSettings): Reviewer {
   const usageLines: string[] = [];
   const run: ClaudeRunner = async (prompt) => {
-    const dir = await mkdtemp(join(tmpdir(), REVIEWER_DIR_PREFIX));
+    const dir = await mkdtemp(join(settings.workRoot ?? tmpdir(), REVIEWER_DIR_PREFIX));
     try {
       const stdout = await spawnReviewer(prompt, dir, settings);
       console.error(`reviewer answered on: ${reviewerModels(stdout).join(', ') || 'unknown'}`);

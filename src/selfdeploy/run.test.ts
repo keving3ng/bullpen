@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { ATTEMPT_FILE_NAME, BLOCKED_TICKETS_PREFIX, EXIT_AWAITING_APPROVAL, EXIT_CHANGE_REFUSED, EXIT_FAIL, EXIT_KEG_BUSY, EXIT_OK, FALLBACK_DIFF_BASE, parseShortstat, runSelfDeploy } from './run.js';
 import type { SelfDeployDeps } from './run.js';
 import { ticketsNamedBy } from './scope-check.js';
+import { diffParts } from './reviewer.js';
 import { MAX_REWRITES, plainProblem, RELEASE_PLAIN_ENV, UNWRITTEN_SENTENCE, writeReleaseNotes } from './plain-notes.js';
 
 const TOKEN = 'minted-keg-token-value';
@@ -82,7 +83,7 @@ function makeFake(options: FakeOptions = {}): Fake {
     if (args[0] === 'rev-parse') return args[1] === 'HEAD' ? HEAD : options.mainSha ?? HEAD;
     if (args[0] === 'merge-base' && options.liveIsAncestor === false) throw new Error('not an ancestor');
     if (args[0] === 'diff' && args.includes('--name-only')) return [...(options.diff ?? DEFAULT_DIFF).matchAll(/^diff --git a\/\S+ b\/(\S+)$/gm)].map((match) => match[1]).join('\n');
-    if (args[0] === 'diff') return args.includes('--shortstat') || args.includes('--text') ? options.diff ?? DEFAULT_DIFF : '';
+    if (args[0] === 'diff') return options.diff ?? DEFAULT_DIFF;
     if (args[0] === 'log') return options.log ?? '';
     if (args[0] === 'ls-tree') return ['src/x.ts', ...Object.keys(options.docs ?? {})].join('\n');
     if (args[0] === 'show') return options.docs?.[(args[1] ?? '').replace(`${LIVE}:`, '')] ?? '';
@@ -627,4 +628,9 @@ test('BULLPEN-208: a sentence the writer cannot make plain is replaced by a fixe
   const notes = await writeReleaseNotes([{ id: 'BULLPEN-1', title: 'Parse fix', commits: [] }], claude);
   assert.deepEqual(notes, { changes: [UNWRITTEN_SENTENCE] });
   assert.equal(calls, MAX_REWRITES + 1);
+});
+
+test('BULLPEN-583: a carriage return in a changed line cannot forge a file header or stall the review', () => {
+  const forged = `diff --git a/x b/x\n+\rdiff --git a/${' b/'.repeat(100_000)}\r\n+end`;
+  assert.deepEqual(diffParts(forged).flatMap((part) => part.files).filter((file) => file !== 'x'), []);
 });

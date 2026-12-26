@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -51,6 +51,7 @@ interface Scenario {
   answer?: Record<string, unknown>;
   change?: Record<string, string>;
   reviewerHangs?: boolean;
+  testScript?: string;
 }
 
 interface Result {
@@ -59,6 +60,9 @@ interface Result {
   submissions: { authorization: string; body: string }[];
   notices: LooseningNotice[];
   marker: string;
+  dirs: string;
+  args: string;
+  releaseDir: string;
 }
 
 function writeFiles(root: string, files: Record<string, string>): void {
@@ -68,14 +72,14 @@ function writeFiles(root: string, files: Record<string, string>): void {
   }
 }
 
-function fixture(root: string, change: Record<string, string>): { bundlePath: string; base: string; marker: string } {
+function fixture(root: string, change: Record<string, string>, testScript: string): { bundlePath: string; base: string; marker: string } {
   const source = join(root, 'source');
   const marker = join(root, 'candidate-reviewer-ran');
   const identity = { name: 'release-fixture', version: '1.0.0' };
   mkdirSync(source);
   const git = (...args: string[]): string => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: source }).toString().trim();
   writeFiles(source, {
-    'package.json': JSON.stringify({ ...identity, scripts: { test: 'node probe.cjs', 'self-deploy': `touch ${marker}` } }),
+    'package.json': JSON.stringify({ ...identity, scripts: { test: testScript, 'self-deploy': `touch ${marker}` } }),
     'package-lock.json': JSON.stringify({ ...identity, lockfileVersion: 3, packages: { '': identity } }),
     'probe.cjs': COORD === undefined ? PROBE : `process.env.PROBE_ISOLATED = '1';\n${PROBE}`,
   });
@@ -115,7 +119,7 @@ function fakeClaude(t: TestContext, root: string, scenario: Scenario): string {
   const bin = join(root, 'bin');
   const answer = JSON.stringify({ result: JSON.stringify({ findings: [], ...scenario.answer }) });
   const reply = scenario.reviewerHangs === true ? 'exec sleep 60' : 'cat "$(dirname "$0")/answer"';
-  writeFiles(bin, { answer, claude: `#!/bin/sh\ncat >> "$(dirname "$0")/prompts"\n${reply}\n` });
+  writeFiles(bin, { answer, claude: `#!/bin/sh\ncat >> "$(dirname "$0")/prompts"\npwd -P >> "$(dirname "$0")/dirs"\nprintf "[%s]" "$@" >> "$(dirname "$0")/args"\n${reply}\n` });
   chmodSync(join(bin, 'claude'), 0o755);
   const before = process.env['PATH'];
   process.env['PATH'] = `${bin}${delimiter}${before ?? ''}`;
@@ -126,7 +130,7 @@ function fakeClaude(t: TestContext, root: string, scenario: Scenario): string {
 async function release(t: TestContext, scenario: Scenario = {}): Promise<Result> {
   const root = mkdtempSync(join(tmpdir(), 'bullpen-live-'));
   chmodSync(root, TRAVERSE_ONLY);
-  const { bundlePath, base, marker } = fixture(root, scenario.change ?? { 'src/x.ts': 'export const x = 1;\n' });
+  const { bundlePath, base, marker } = fixture(root, scenario.change ?? { 'src/x.ts': 'export const x = 1;\n' }, scenario.testScript ?? 'node probe.cjs');
   const promptFile = fakeClaude(t, root, scenario);
   const submissions: Result['submissions'] = [];
   const notices: LooseningNotice[] = [];
@@ -150,7 +154,9 @@ async function release(t: TestContext, scenario: Scenario = {}): Promise<Result>
     signal: stop.signal,
   });
   assert.equal(existsSync(releasePaths(root, RELEASE_ID).live), true, outcome.output);
-  return { outcome, prompts: prompts(), submissions, notices, marker };
+  const logged = (name: string): string => readFileSync(join(dirname(promptFile), name), 'utf8');
+  const releaseDir = realpathSync(releasePaths(root, RELEASE_ID).dir);
+  return { outcome, prompts: prompts(), submissions, notices, marker, dirs: logged('dirs'), args: logged('args'), releaseDir };
 }
 
 test('BULLPEN-583: the running version reviews the candidate, which never sees the token or forges the output', async (t) => {
@@ -183,4 +189,16 @@ test('BULLPEN-583: stopping a release during review submits nothing', async (t) 
   const { outcome, submissions } = await release(t, { reviewerHangs: true });
   assert.notEqual(outcome.code, 0);
   assert.deepEqual(submissions, []);
+});
+
+test('BULLPEN-583: the reviewer runs where no candidate can plant instructions, and reads no settings files', async (t) => {
+  const { dirs, args, releaseDir } = await release(t);
+  assert.ok(dirs.startsWith(`${releaseDir}/`), dirs);
+  assert.match(args, /\[--setting-sources\]\[\]/);
+});
+
+test('BULLPEN-583: a process the tests leave running does not hold up the release', { timeout: 30_000 }, async (t) => {
+  const { outcome, submissions } = await release(t, { testScript: 'sleep 120 & echo passed' });
+  assert.equal(outcome.code, 0, outcome.output);
+  assert.equal(submissions.length, 1);
 });
