@@ -141,7 +141,7 @@ function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string
       updated.push([id, version, patch]);
       if (typeof patch['status'] === 'string') ticketStatus = patch['status'];
       if (typeof patch['acceptance'] === 'string') ticketAcceptance = patch['acceptance'];
-      return ticket({ id, version: version + 1 });
+      return ticket({ id });
     },
     claim: notUsed,
     heartbeat: notUsed,

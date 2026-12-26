@@ -524,10 +524,10 @@ cleared, a code-written `result`, Workbench's `retroactive_reason` route since a
 human-only, blocker owner agent or user, same blocker as asked, Workbench and kegclaude tickets refused).
 Closing is the exception (BULLPEN-574): a closing option also closes `human-step`/`human-only` and protected-project
 tickets, and only `security`/`security-core` tickets are refused. The answer is recorded in Workbench as Kevin's
-decision first (approve token and his Telegram id), which Workbench requires to complete a held ticket (BENCH-338).
+decision to close (approve token and his Telegram id), which Workbench requires to complete a held ticket (BENCH-338).
 Leon may also close any managed ticket with `update_ticket` (status `done` or `cancelled` plus a reason), never a
 security one; editing protected tickets stays refused. Every close is a `ticket_closed` event and a ticket comment,
-and `reopen_ticket` (Kevin's typed message) puts the previous status and blocker back. Reopening does not re-block
+and `reopen_ticket` (Kevin's typed message naming the ticket) puts the previous status, blocker and result back; only blocked, ready and needs_spec tickets can be closed, so every close can be undone. Reopening does not re-block
 tickets that the close had released.
 A bare "Cancel" stays a hold answer: it may mean "don't do the proposed thing", not "cancel the ticket".
 Leon's `release_blocked_ticket` (Kevin's plain-chat "accept it as is") moves a blocked ticket to Ready only when the
