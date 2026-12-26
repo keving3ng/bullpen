@@ -10,6 +10,7 @@ import type { Notice } from '../messaging/notifier.js';
 import { getSelfDeploy, lastSucceededCommit, liveReleaseCommit, SELF_DEPLOY_SERVICE } from '../selfdeploy/submit.js';
 import type { KegConnection } from '../selfdeploy/submit.js';
 import type { Redactor } from '../store/redact.js';
+import type { UsageRowSink } from '../usage/usage-rows.js';
 import { mainCommitsSince } from './history.js';
 import { ReleaseJob } from './job.js';
 import type { ReleaseJobDeps, ReleaseKeg } from './job.js';
@@ -25,6 +26,7 @@ export interface ReleaseJobOptions {
   supervisor: ReleaseJobDeps['supervisor'];
   kegMinter: Pick<KegMinterClient, 'mintCredential' | 'revokeCredential' | 'listSelfDeploys'>;
   minterAgent: string;
+  usageRows?: UsageRowSink;
   readMinterToken: () => Promise<string | undefined>;
   fetch: typeof fetch;
   trustedGit: GitRunner;
@@ -98,6 +100,7 @@ export function createReleaseJob(options: ReleaseJobOptions): ReleaseJob | undef
     recordLiveRelease: options.recordLiveRelease,
     workbenchProject: project.workbenchProject,
     autonomyAllowed: options.autonomyAllowed,
+    ...(options.usageRows === undefined ? {} : { usageRows: options.usageRows }),
     isTrustedAnchor: async (ticket) => ticket.projectId === project.workbenchProject && (await options.isTrustedAnchor(ticket)),
     commitsSince: (bundle, base) => mainCommitsSince(options.trustedGit, bundle.dir, base),
     run: (input, signal) =>

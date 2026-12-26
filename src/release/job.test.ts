@@ -21,6 +21,7 @@ import { openDatabase } from '../store/db.js';
 import { upsertHold } from '../store/holds.js';
 import { listEvents } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
+import type { UsageRow } from '../usage/usage-rows.js';
 import { FOLLOW_ERROR_LIMIT_MS, FROZEN_RETRY_MS, MAX_CLOSE_ATTEMPTS, MAX_DEFERRED_TRIES, RELEASE_WAIT_LIMIT_MS, ReleaseJob, SWAP_HOLD_CAP_MS } from './job.js';
 import { readReleaseNow } from './now-store.js';
 import type { ReleaseJobDeps } from './job.js';
@@ -142,6 +143,7 @@ function setup(options: Setup = {}) {
   const updates: Array<{ id: string; patch: Record<string, unknown> }> = [];
   const records: Array<Parameters<ReleaseJobDeps['recordLiveRelease']>[0]> = [];
   const filed: Array<Parameters<ReleaseJobDeps['workbench']['createTicket']>[0]> = [];
+  const usage: UsageRow[] = [];
   const failures = { ...options.updateFailures };
   const pacerAsks: Array<{ skipWeeklyPace?: boolean; skipConcurrency?: boolean }> = [];
   const minted: string[] = [];
@@ -154,6 +156,7 @@ function setup(options: Setup = {}) {
   const deps: ReleaseJobDeps = {
     ...(options.followPollMs === undefined ? {} : { followPollMs: options.followPollMs }),
     onHoldLifted: () => { lifted.push(clock.now.toISOString()); },
+    usageRows: { record: (row) => { usage.push(row); }, flush: async () => undefined },
     db, redactor: new Redactor(), now: () => clock.now, kegUrl: 'https://keg.test', tz: 'America/Toronto', projectName: 'bullpen', dataDir: '/data', stopPollMs: 5, requestPollMs: 5,
     ...(options.retryInFlight === undefined ? {} : { retryInFlight: options.retryInFlight }),
     supervisor: {
@@ -280,7 +283,7 @@ function setup(options: Setup = {}) {
     }
   };
   const stages = (): unknown[] => listEvents(db, 0, 500).map((event) => event.payload['stage']);
-  return { db, deps, job, clock, runs, candidates, joins, updates, records, filed, pacerAsks, minted, revoked, sent, notices, steps, edits, comments, lifted, beats, stages, setAccepted: (value: boolean) => { accepted = value; } };
+  return { db, deps, job, clock, runs, candidates, joins, updates, records, filed, usage, pacerAsks, minted, revoked, sent, notices, steps, edits, comments, lifted, beats, stages, setAccepted: (value: boolean) => { accepted = value; } };
 }
 
 
@@ -1086,6 +1089,13 @@ test('BULLPEN-208: a refusal Kevin must hear about counts the reviewer\'s proble
     assert.match(h.sent[0] ?? '', expected);
     assert.doesNotMatch(h.sent[0] ?? '', /helper|token|loop|unused import/);
   }
+});
+
+test('BULLPEN-543: the release records what its reviewer used', async () => {
+  const line = 'reviewer usage: {"session_id":"s-9","total_cost_usd":2,"modelUsage":{}}';
+  const h = setup({ outcome: { step: 'self-deploy', code: 0, output: [line, '{"state":"succeeded"}'].join('\n') } });
+  await h.beats(1);
+  assert.deepEqual(h.usage.map((row) => [row.source, row.estimatedCostUsd]), [['release_reviewer', 2]]);
 });
 
 test('BULLPEN-535: every minor finding of a big release is recorded as an event and none is filed', async () => {

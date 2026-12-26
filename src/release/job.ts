@@ -55,6 +55,8 @@ import { releaseNowStatus, usageWaitOf } from './now-status.js';
 import type { NothingToShip, ReleaseNowStatus, UsageDenial, UsageWait } from './now-status.js';
 import { releaseApproval, untrustedRecommendation } from '../messaging/kevin-format.js';
 import { MAX_REASON_CHARS } from '../selfdeploy/review-record.js';
+import { reviewerUsageRows } from '../selfdeploy/reviewer-usage.js';
+import type { UsageRowSink } from '../usage/usage-rows.js';
 import type { ReleaseReview } from '../selfdeploy/review-record.js';
 
 function adviceOf(row: ReleaseRow): { recommendation?: string } {
@@ -185,6 +187,7 @@ export interface ReleaseJobDeps {
   workbenchProject: string;
   recordLiveRelease: LiveReleaseRecorder;
   autonomyAllowed: () => Promise<boolean>;
+  usageRows?: UsageRowSink;
   isTrustedAnchor: (ticket: WorkbenchTicket) => Promise<boolean>;
   commitsSince: (bundle: SeedBundle, base: string | undefined) => Promise<MainCommit[]>;
   run: (input: Omit<ReleaseRunInput, 'dataDir' | 'user' | 'signal'>, signal: AbortSignal) => Promise<ReleaseRunOutcome>;
@@ -1014,6 +1017,7 @@ export class ReleaseJob {
     const watching = this.watchStopReason(AbortSignal.any([controller.signal, finished.signal]), stop);
     try {
       const outcome = await this.deps.run(input, controller.signal);
+      for (const row of reviewerUsageRows(outcome.output, this.deps.now().toISOString())) this.deps.usageRows?.record(row);
       return { outcome, stopped };
     } finally {
       finished.abort();

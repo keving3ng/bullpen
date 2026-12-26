@@ -8,6 +8,7 @@ import { Redactor } from '../store/redact.js';
 import { buildReviewerEnv, registerReviewerCredentials } from './reviewer-env.js';
 import { EXIT_FAIL, runSelfDeploy } from './run.js';
 import { reviewerArgs, reviewerModels } from './reviewer.js';
+import { reviewerUsageLine } from './reviewer-usage.js';
 import { fastModeOffArgs } from '../runtime-settings.js';
 import { errorMessage } from '../errors.js';
 
@@ -71,6 +72,8 @@ async function runClaude(prompt: string): Promise<string> {
   try {
     const stdout = await spawnReviewer(prompt, dir);
     console.error(`reviewer answered on: ${reviewerModels(stdout).join(', ') || 'unknown'}`);
+    const usage = reviewerUsageLine(stdout);
+    if (usage !== undefined) console.error(usage);
     return stdout;
   } finally {
     await rm(dir, { recursive: true, force: true });

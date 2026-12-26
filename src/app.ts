@@ -738,7 +738,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   const policies = secretPolicies(config.canaryMaxAgeDays);
   const secretsDue = createSecretsDue({ db, redactor, tz: config.tz, now, secrets, writes: config.rotationWrites, policies });
   const releaseJob = createReleaseJob({
-    db, redactor, config, supervisor, kegMinter, minterAgent: KEG_MINTER_AGENT,
+    db, redactor, config, supervisor, kegMinter, minterAgent: KEG_MINTER_AGENT, usageRows,
     autonomyAllowed: async () => getDirective(db, DIRECTIVE_ZERO)?.active === true && (await releaseProjectActive(leonWorkbench, config.projects)),
     isTrustedAnchor: async (ticket) => refuseUntrustedSelfTicket(ticket, SELF_PROJECT, config.projects, config.selfTrustedCreators, await authCutover()) === undefined, readMinterToken, fetch: deps.fetch,
     trustedGit: createGitRunner(), workbench: workbenchFor(RELEASE_AGENT), onHoldLifted: () => void late.heartbeat?.catchUp(), recordLiveRelease: async (release) => {
