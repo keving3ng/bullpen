@@ -30,7 +30,7 @@ import { readReleaseNow } from './now-store.js';
 import type { ReleaseJobDeps } from './job.js';
 import { REVIEWER_BLOCKED_STAGE } from './block-event.js';
 import { releaseTitle } from './plan.js';
-import { endRelease, insertRelease, markSubmitted } from './store.js';
+import { deferredTriesOf, endRelease, insertRelease, markSubmitted } from './store.js';
 import { RELEASE_PLAIN_ENV, UNWRITTEN_SENTENCE } from '../selfdeploy/plain-notes.js';
 import { recordTicketSummary } from '../store/ticket-summaries.js';
 import { releasePaths, removeWorkspace, workspaceIds } from './workspace.js';
@@ -1931,4 +1931,50 @@ test('BULLPEN-349: leftovers that cannot be listed do not stop a release', async
   await h.beats(1);
   assert.equal(h.runs.length, 1);
   assert.ok(h.stages().includes('release_sweep'));
+});
+
+function kegRefused(code: string): ReleaseRunOutcome {
+  return { step: 'self-deploy', code: 4, output: `self-deploy failed: keg refused: ${code}` };
+}
+
+test('BULLPEN-364: a new head ends an in-flight hold only when Keg shows none in flight; no other busy hold ends early', async () => {
+  const cases: Array<[string, string, KegSelfDeployRow[], number]> = [
+    ['Keg is clear again', 'self_deploy_in_flight', [], 2],
+    ['Keg still has one in flight', 'self_deploy_in_flight', [row('building', START.getTime())], 1],
+    ['rate limited, which the list cannot show', 'self_deploy_rate_limited', [], 1],
+    ['a restart lease, which the list cannot show', 'container_restart_in_progress', [], 1],
+  ];
+  for (const [name, code, kegRowsAfterRun, expected] of cases) {
+    const h = setup({ outcomes: [kegRefused(code)], kegRowsAfterRun });
+    await h.beats(2);
+    assert.equal(h.runs.length, 1, `${name}: the same head waits out its time`);
+    h.clock.head = NEXT_HEAD;
+    await h.beats(1);
+    assert.equal(h.runs.length, expected, name);
+  }
+});
+
+test('BULLPEN-364: a candidate that met a self-deploy in flight holds its own main head, not a newer one', async () => {
+  const h = setup({ outcomes: [blockedOn(['BULLPEN-95']), kegRefused('self_deploy_in_flight')] });
+  await h.beats(3);
+  assert.equal(h.runs.length, 2, 'main as it was waits');
+  h.clock.head = NEXT_HEAD;
+  await h.beats(1);
+  assert.equal(h.runs.length, 3, 'a newer main goes ahead');
+});
+
+test('BULLPEN-364: ending an in-flight hold keeps the wait and the counted try of a lost self-deploy (BULLPEN-347)', async () => {
+  const h = submittedRelease({ selfDeployGone: true });
+  await h.beats(1);
+  insertRelease(h.db, { id: 'rel-busy', startedAt: START.toISOString(), head: CANDIDATE, tickets: [], anchor: '', closable: [], untrusted: [] });
+  endRelease(h.db, 'rel-busy', { state: 'deferred', reason: 'in flight', at: START.toISOString(), retryAfter: new Date(START.getTime() + 3 * HOUR_MS).toISOString(), inFlightHold: true });
+  h.clock.head = NEXT_HEAD;
+  moveClock(h, HOUR_MS / 2);
+  await h.beats(1);
+  assert.equal(h.runs.length, 0, 'the lost self-deploy still holds every head');
+  moveClock(h, HOUR_MS + 1);
+  await h.beats(1);
+  assert.equal(h.runs.length, 1, 'then only the in-flight hold was left, and it ends');
+  assert.equal(h.db.prepare("SELECT retry_after FROM self_releases WHERE id = 'rel-open'").get()?.['retry_after'], new Date(START.getTime() + HOUR_MS).toISOString());
+  assert.equal(deferredTriesOf(h.db, HEAD), 1);
 });

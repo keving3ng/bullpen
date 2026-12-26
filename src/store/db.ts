@@ -454,6 +454,7 @@ CREATE TABLE IF NOT EXISTS self_releases (
   untrusted TEXT NOT NULL DEFAULT '[]',
   close_attempts INTEGER NOT NULL DEFAULT 0,
   counts_toward_cap INTEGER NOT NULL DEFAULT 0,
+  in_flight_hold INTEGER NOT NULL DEFAULT 0,
   state TEXT NOT NULL,
   self_deploy_id TEXT,
   credential_id TEXT,
@@ -718,6 +719,7 @@ function allowStartsPausedOverride(db: DatabaseSync): void {
 }
 
 const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
+  { table: 'self_releases', column: 'in_flight_hold', definition: 'INTEGER NOT NULL DEFAULT 0' },
   { table: 'prototype_messages', column: 'buttons', definition: 'TEXT' },
   { table: 'pr_watches', column: 'verified', definition: 'INTEGER NOT NULL DEFAULT 0' },
   { table: 'directives', column: 'source_message_id', definition: 'INTEGER' },

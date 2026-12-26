@@ -142,14 +142,16 @@ export function endRelease(
     at: string;
     retryAfter?: string;
     countsTowardCap?: boolean;
+    inFlightHold?: boolean;
   },
 ): void {
-  db.prepare('UPDATE self_releases SET state = ?, reason = ?, ended_at = ?, retry_after = ?, counts_toward_cap = ? WHERE id = ?').run(
+  db.prepare('UPDATE self_releases SET state = ?, reason = ?, ended_at = ?, retry_after = ?, counts_toward_cap = ?, in_flight_hold = ? WHERE id = ?').run(
     end.state,
     end.reason,
     end.at,
     end.retryAfter ?? null,
     end.countsTowardCap === true ? 1 : 0,
+    end.inFlightHold === true ? 1 : 0,
     id,
   );
 }
@@ -160,9 +162,17 @@ export function deferredTriesOf(db: DatabaseSync, head: string): number {
 }
 
 export function retryAfter(db: DatabaseSync, nowIso: string): string | undefined {
-  const raw = db.prepare('SELECT MAX(retry_after) AS until FROM self_releases WHERE retry_after IS NOT NULL').get();
+  const raw = db.prepare('SELECT MAX(retry_after) AS until FROM self_releases WHERE retry_after IS NOT NULL AND in_flight_hold = 0').get();
   const until = optionalText(raw?.['until']);
   return until !== undefined && until > nowIso ? until : undefined;
+}
+
+export function waitsOnInFlight(db: DatabaseSync, head: string, nowIso: string): boolean {
+  return db.prepare('SELECT 1 FROM self_releases WHERE in_flight_hold = 1 AND retry_after > ? AND (head = ? OR candidate_of = ?) LIMIT 1').get(nowIso, head, head) !== undefined;
+}
+
+export function liftInFlightHolds(db: DatabaseSync, nowIso: string): boolean {
+  return db.prepare('UPDATE self_releases SET retry_after = NULL WHERE in_flight_hold = 1 AND retry_after > ?').run(nowIso).changes > 0;
 }
 
 export interface StoredFinding {

@@ -37,7 +37,7 @@ import { chooseAnchor, decidedByKeg, KEG_VERDICT_STATES, kegReadiness, releaseTi
 import { unknownTicketNotice } from './unknown-notice.js';
 import { recordLive } from './live-record.js';
 import { activeHold } from '../store/holds.js';
-import { countCloseAttempt, deferredTriesOf, endRelease, finalReleaseOf, latestReleaseOfHead, latestReleaseSince, insertRelease, markSubmitted, newestRefusedId, openRelease, finishedReleaseIds, blamedFor, liveCandidateOf, recordCandidate, recordHeld, recordFinal, recordFindings, refusedReleases, retryAfter, setCredentialId } from './store.js';
+import { countCloseAttempt, deferredTriesOf, endRelease, finalReleaseOf, latestReleaseOfHead, latestReleaseSince, insertRelease, markSubmitted, newestRefusedId, liftInFlightHolds, openRelease, waitsOnInFlight, finishedReleaseIds, blamedFor, liveCandidateOf, recordCandidate, recordHeld, recordFinal, recordFindings, refusedReleases, retryAfter, setCredentialId } from './store.js';
 import type { CandidateRecord, EndedReleaseState, ReleaseRow, StoredFinding } from './store.js';
 import { releasePaths } from './workspace.js';
 import type { ReleaseRunInput, ReleaseRunOutcome } from './workspace.js';
@@ -97,12 +97,14 @@ export const RELEASE_PRIORITY = 1;
 export const BUSY_RETRY_MS = 60 * 60 * 1000;
 export const FROZEN_RETRY_MS = 6 * 60 * 60 * 1000;
 const FROZEN_CODE = 'self_deploy_frozen';
+const IN_FLIGHT_CODE = 'self_deploy_in_flight';
 
-type DeferralKind = 'keg_busy' | 'frozen' | 'trouble';
+type DeferralKind = 'keg_busy' | 'keg_in_flight' | 'frozen' | 'trouble';
 
 function deferralKind(kegBusy: boolean, said: string): DeferralKind {
   if (said.includes(FROZEN_CODE)) return 'frozen';
-  return kegBusy ? 'keg_busy' : 'trouble';
+  if (!kegBusy) return 'trouble';
+  return said.includes(IN_FLIGHT_CODE) ? 'keg_in_flight' : 'keg_busy';
 }
 
 export const RELEASE_WAIT_LIMIT_MS = MAX_RUN_MS + 60 * 60 * 1000;
@@ -649,6 +651,7 @@ export class ReleaseJob {
     if (retryAfter(deps.db, deps.now().toISOString()) !== undefined) return this.gate('retry_window');
     if (!(await deps.autonomyAllowed())) return this.gate('autonomy');
     const head = await deps.supervisor.remoteMain(deps.projectName);
+    if (waitsOnInFlight(deps.db, head, deps.now().toISOString())) return this.gate('retry_window');
     const base = await deps.keg.liveCommit();
     if (base !== head && (await this.joinedLiveCandidate(head, base))) return this.gate('joined_candidate', head);
     if (base === head) return this.gate('already_live', head);
@@ -657,6 +660,7 @@ export class ReleaseJob {
     recordSelfDeploys(deps.db, kegRows);
     const readiness = kegReadiness(kegRows);
     if (readiness.kind !== 'ok') return this.gate(`keg_${readiness.kind}`, head);
+    if (liftInFlightHolds(deps.db, deps.now().toISOString())) this.event('deploy', { stage: 'release_in_flight_hold_lifted', head });
     this.lastGate = undefined;
     return { head, base, kegRows };
   }
@@ -1578,21 +1582,21 @@ export class ReleaseJob {
   }
 
   private async defer(row: ReleaseRow, reason: string, kind: DeferralKind = 'trouble'): Promise<void> {
-    const counts = kind !== 'keg_busy';
+    const counts = kind !== 'keg_busy' && kind !== 'keg_in_flight';
     if (counts && deferredTriesOf(this.deps.db, row.head) + 1 >= MAX_DEFERRED_TRIES) {
       await this.end(row, 'failed', `gave up after ${MAX_DEFERRED_TRIES} tries; the last error: ${reason}`);
       return;
     }
     const nowMs = this.deps.now().getTime();
     const retryAtMs = nowMs + (kind === 'frozen' ? FROZEN_RETRY_MS : BUSY_RETRY_MS);
-    await this.end(row, 'deferred', reason, { retryAfter: new Date(retryAtMs).toISOString(), countsTowardCap: counts });
+    await this.end(row, 'deferred', reason, { retryAfter: new Date(retryAtMs).toISOString(), countsTowardCap: counts, inFlightHold: kind === 'keg_in_flight' });
   }
 
   private async end(
     row: ReleaseRow,
     state: EndedReleaseState,
     reason: string,
-    deferral?: { retryAfter: string; countsTowardCap: boolean },
+    deferral?: { retryAfter: string; countsTowardCap: boolean; inFlightHold: boolean },
     detail: { findings?: string } = {},
     blocking: readonly StoredFinding[] = [],
     options: { tellKevin: boolean } = { tellKevin: true },
