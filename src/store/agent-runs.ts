@@ -1,0 +1,81 @@
+import type { DatabaseSync } from 'node:sqlite';
+
+export interface AgentRunRow {
+  id: string;
+  imageDigest: string;
+  launcherId: string | undefined;
+  tokenHash: string | undefined;
+  ackedThrough: number;
+  exited: boolean;
+  stopRequested: boolean;
+  lostReason: string | undefined;
+}
+
+export interface StoredAgentRecord {
+  seq: number;
+  json: string;
+}
+
+const COLUMNS = 'id, image_digest, launcher_id, token_hash, acked_through, exited, stop_requested, lost_reason';
+
+function optionalText(value: unknown): string | undefined {
+  return value === null ? undefined : String(value);
+}
+
+function rowOf(row: Record<string, unknown>): AgentRunRow {
+  return {
+    id: String(row['id']),
+    imageDigest: String(row['image_digest']),
+    launcherId: optionalText(row['launcher_id']),
+    tokenHash: optionalText(row['token_hash']),
+    ackedThrough: Number(row['acked_through']),
+    exited: Number(row['exited']) === 1,
+    stopRequested: Number(row['stop_requested']) === 1,
+    lostReason: optionalText(row['lost_reason']),
+  };
+}
+
+export function insertAgentRun(db: DatabaseSync, id: string, imageDigest: string, now: Date): void {
+  db.prepare('INSERT INTO agent_runs (id, image_digest, queued_at) VALUES (?, ?, ?)').run(id, imageDigest, now.toISOString());
+}
+
+export function findAgentRun(db: DatabaseSync, id: string): AgentRunRow | undefined {
+  const row = db.prepare(`SELECT ${COLUMNS} FROM agent_runs WHERE id = ?`).get(id);
+  return row === undefined ? undefined : rowOf(row);
+}
+
+export function findClaimableAgentRun(db: DatabaseSync, launcherId: string, activeRunIds: readonly string[]): AgentRunRow | undefined {
+  const unanswered = db
+    .prepare(`SELECT ${COLUMNS} FROM agent_runs WHERE launcher_id = ? AND acked_through = 0 AND stop_requested = 0 AND lost_reason IS NULL ORDER BY rowid`)
+    .all(launcherId)
+    .map(rowOf)
+    .find((run) => !activeRunIds.includes(run.id));
+  if (unanswered !== undefined) return unanswered;
+  const queued = db.prepare(`SELECT ${COLUMNS} FROM agent_runs WHERE launcher_id IS NULL AND stop_requested = 0 ORDER BY rowid LIMIT 1`).get();
+  return queued === undefined ? undefined : rowOf(queued);
+}
+
+export function assignAgentRun(db: DatabaseSync, id: string, launcherId: string, tokenHash: string): void {
+  db.prepare('UPDATE agent_runs SET launcher_id = ?, token_hash = ? WHERE id = ?').run(launcherId, tokenHash, id);
+}
+
+export function requestAgentRunStop(db: DatabaseSync, id: string): void {
+  db.prepare('UPDATE agent_runs SET stop_requested = 1 WHERE id = ?').run(id);
+}
+
+export function recordAgentRunLost(db: DatabaseSync, id: string, reason: string): void {
+  db.prepare('UPDATE agent_runs SET lost_reason = ? WHERE id = ? AND lost_reason IS NULL AND exited = 0').run(reason, id);
+}
+
+export function saveAgentRecords(db: DatabaseSync, id: string, records: readonly StoredAgentRecord[], ackedThrough: number, exited: boolean): void {
+  const insert = db.prepare('INSERT INTO agent_run_records (run_id, seq, record) VALUES (?, ?, ?)');
+  for (const record of records) insert.run(id, record.seq, record.json);
+  db.prepare('UPDATE agent_runs SET acked_through = ?, exited = MAX(exited, ?) WHERE id = ?').run(ackedThrough, exited ? 1 : 0, id);
+}
+
+export function listAgentRecordJson(db: DatabaseSync, id: string): string[] {
+  return db
+    .prepare('SELECT record FROM agent_run_records WHERE run_id = ? ORDER BY seq')
+    .all(id)
+    .map((row) => String(row['record']));
+}

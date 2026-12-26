@@ -7,6 +7,7 @@ import type { ChildProcessLike } from '../attempt.js';
 import { Delivery } from './delivery.js';
 import { Spool } from './spool.js';
 
+const TOKEN_VARIABLE = 'BULLPEN_RUN_TOKEN';
 const USAGE = 'usage: cli.js --url <receiver> --run-id <id> --spool <new file> -- <command> [args]';
 
 interface ReporterArgs {
@@ -32,6 +33,13 @@ function log(message: string): void {
   process.stderr.write(`reporter: ${message}\n`);
 }
 
+function childEnv(token: string | undefined): NodeJS.ProcessEnv {
+  const entries = Object.entries(process.env).filter(
+    ([name, value]) => name !== TOKEN_VARIABLE && !(token && value?.includes(token)),
+  );
+  return Object.fromEntries(entries);
+}
+
 async function record(child: ChildProcessLike, spool: Spool, delivery: Delivery): Promise<void> {
   let failure: unknown;
   const exit = await streamChild(
@@ -55,8 +63,9 @@ async function record(child: ChildProcessLike, spool: Spool, delivery: Delivery)
 async function main(): Promise<void> {
   const args = readArgs();
   const spool = new Spool(args.spoolPath);
-  const delivery = new Delivery({ spool, runId: args.runId, send: createAgentReceiverSend(args.url, fetch), log });
-  const child = spawn(args.command, args.commandArgs, { stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+  const token = process.env[TOKEN_VARIABLE];
+  const delivery = new Delivery({ spool, runId: args.runId, send: createAgentReceiverSend(args.url, fetch, token), log });
+  const child = spawn(args.command, args.commandArgs, { stdio: ['ignore', 'pipe', 'pipe'], detached: true, env: childEnv(token) });
   for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => killProcessGroup(child, signal));
   const refused = delivery.run().then(
     () => undefined,

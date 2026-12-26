@@ -19,6 +19,7 @@ interface Receiver {
   records: AgentRecord[];
   url: string;
   requests: number;
+  logins: Array<string | undefined>;
   dropReplies: number;
   status: number;
   stop(): Promise<void>;
@@ -38,6 +39,7 @@ async function startReceiver(t: TestContext): Promise<Receiver> {
   async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const batch = batchSchema.parse(JSON.parse(await readBody(request)));
     receiver.requests += 1;
+    receiver.logins.push(request.headers.authorization);
     assert.equal(batch.contractVersion, CONTRACT_VERSION);
     if (receiver.status !== 200) return void response.writeHead(receiver.status).end();
     const result = acceptRecords(through, batch.records);
@@ -53,6 +55,7 @@ async function startReceiver(t: TestContext): Promise<Receiver> {
     records: [],
     url: '',
     requests: 0,
+    logins: [],
     dropReplies: 0,
     status: 200,
     async start() {
@@ -120,6 +123,7 @@ test('BULLPEN-524: output and exit produced while the receiver is down arrive ex
 
   assert.equal(await exited, 0);
   assert.deepEqual(summary(receiver.records), ['1 before', '2 during one', '3 during two', '4 exit 3 boom']);
+  assert.deepEqual([...new Set(receiver.logins)], [undefined]);
 });
 
 test('BULLPEN-524: a lost acknowledgement does not duplicate records, and a used spool never reruns the command', async (t) => {
@@ -137,10 +141,13 @@ test('BULLPEN-524: a lost acknowledgement does not duplicate records, and a used
   assert.equal(existsSync(marker), false);
 });
 
-test('BULLPEN-524: a receiver that refuses the contract stops the command instead of being retried', async (t) => {
+test('BULLPEN-524: a receiver that refuses the contract or the login stops the command instead of being retried', async (t) => {
   const receiver = await startReceiver(t);
-  receiver.status = 426;
+  for (const status of [426, 401]) {
+    receiver.status = status;
+    receiver.requests = 0;
 
-  assert.equal(await startReporter(t, receiver.url, join(tempDir(t), 'spool'), `console.log('one'); setInterval(() => {}, 1000)`), 1);
-  assert.equal(receiver.requests, 1);
+    assert.equal(await startReporter(t, receiver.url, join(tempDir(t), 'spool'), `console.log('one'); setInterval(() => {}, 1000)`), 1, String(status));
+    assert.equal(receiver.requests, 1, String(status));
+  }
 });
