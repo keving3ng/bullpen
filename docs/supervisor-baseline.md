@@ -330,3 +330,31 @@ To revert, find the two commits with `git log --oneline --grep 'BULLPEN-278: dis
 `git revert <sha>` for each, newest first, then `npm test`. Both reverted give the code the pinning commit tested. The
 `final authorization` commit also reverts alone. The `before a credential is minted` commit conflicts unless the newer one
 is reverted first. The pinning commit passes with or without them. No schema or stored data changed.
+
+### Saved run state and replay (BULLPEN-525)
+
+Stage 1 of BULLPEN-M2. Live restart behaviour is unchanged: `reconcileOnStartup` still interrupts every running row.
+
+| Module | What it does | Who calls it |
+| --- | --- | --- |
+| `line-fold.ts` | parses one coordinator line into the run's trackers and hands its effects to a `LineSink`; ends an attempt and reads its exit | `Supervisor`, `run-replay.ts` |
+| `store/run-state.ts` | saves each run's deadline, attempts, queued messages, restart reason and termination, redacted | `Supervisor` writes; only tests read so far |
+| `run-replay.ts` | rebuilds an attempt's trackers from `agent_run_records` and applies each record's effects once, in one transaction with `agent_runs.read_through` | only tests so far |
+
+A replayed line at or before `read_through` changes memory only. Usage rows and run cost are written again, which changes
+nothing because they are keyed or absolute. A replay that throws leaves its trackers half updated: build new ones.
+
+Not yet covered, so reattaching a run must handle these first:
+
+- Nothing links a run's attempt to an agent run, and nothing calls `replayAttempt` in production.
+- A live run's lines come from the child's stdout and have no saved copy or read position. Its transcript is capped and
+  is not a replay source.
+- After the last line: the result file, the attempt loop and model retry, Workbench writes, pushes, `run_end`.
+- Delivery baselines held only in memory: `liveBase`, `docsRefsBefore`, `docsGap`, PR mode's `before` head.
+- `received_at` is when Bullpen got a record, so suite durations are wrong for records sent after an outage.
+- `SuiteRuns.shared` uses the number of active runs, which no record holds.
+- Replayed commands never count as known safe to stop, because the checkout's `package.json` may have changed.
+- A replay does not write the transcript.
+
+The schema changes only add tables and columns, so reverting needs no data step: find the commits with
+`git log --oneline --grep BULLPEN-525`, run `git revert <sha>` for each, newest first, then `npm test`.
