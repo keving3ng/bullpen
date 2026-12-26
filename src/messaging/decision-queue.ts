@@ -545,10 +545,12 @@ export function waitingAskRefs(db: DatabaseSync): string[] {
   return db.prepare("SELECT DISTINCT ref FROM decision_queue WHERE state IN ('waiting', 'skipped') AND ref LIKE 'ask:%'").all().map((row) => String(row['ref']));
 }
 
-const LISTED_TICKET = /(?:^|type: )start (\S+)/gm;
+const LISTED_TICKET = /^(?:To start it, type: )?start (\S+)/gm;
+export const UNANSWERED_STATES = ['waiting', 'shown'] as const;
+export const OPEN_STATES = [...UNANSWERED_STATES, 'skipped'] as const;
 
-export function openListedTickets(db: DatabaseSync, ref: string): string[] {
-  const row = db.prepare(`SELECT text FROM decision_queue WHERE ref = ? AND state IN ('waiting', 'shown', 'skipped') ORDER BY id DESC LIMIT 1`).get(ref);
+export function openListedTickets(db: DatabaseSync, ref: string, states: readonly string[]): string[] {
+  const row = db.prepare(`SELECT text FROM decision_queue WHERE ref = ? AND state IN (${states.map(() => '?').join(', ')}) ORDER BY id DESC LIMIT 1`).get(ref, ...states);
   return [...String(row?.['text'] ?? '').matchAll(LISTED_TICKET)].map((match) => String(match[1]));
 }
 

@@ -4,7 +4,7 @@ import { appendEvent } from '../store/events.js';
 import { storedBlockedQuestion } from '../triage/events.js';
 import type { BlockedQuestion } from '../triage/events.js';
 import { isOpenTriageQuestion } from '../triage/tap.js';
-import { openListedTickets, openNoticeRefs } from './decision-queue.js';
+import { OPEN_STATES, openListedTickets, openNoticeRefs } from './decision-queue.js';
 import type { StaleAskDeps } from './stale-asks.js';
 import { recordWithdrawnButton } from './withdrawn-buttons.js';
 
@@ -31,7 +31,7 @@ function deployLabel(deps: StaleAskDeps, id: string): string | undefined {
 }
 
 async function listLabel(deps: StaleAskDeps, ref: string): Promise<string | undefined> {
-  const listed = openListedTickets(deps.db, ref);
+  const listed = openListedTickets(deps.db, ref, OPEN_STATES);
   if (listed.length === 0) return undefined;
   const states = await Promise.all(listed.map((ticket) => deps.ticketState(ticket)));
   return states.every((state) => DEAD_STATUSES.includes(state.ticket.status)) ? 'Withdrawn: no ticket on this list still waits for a start' : undefined;

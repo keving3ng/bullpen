@@ -3,7 +3,7 @@ import { isStartNotFound, isStartPending } from './clients/keg-ticket-starts.js'
 import type { KegTicketStartsClient, TicketStart } from './clients/keg-ticket-starts.js';
 import type { WorkbenchClient, WorkbenchTicket } from './clients/workbench.js';
 import type { Notice } from './messaging/notifier.js';
-import { openListedTickets } from './messaging/decision-queue.js';
+import { openListedTickets, UNANSWERED_STATES } from './messaging/decision-queue.js';
 import { appendEvent } from './store/events.js';
 import type { Redactor } from './store/redact.js';
 import { closeTicketStart, findOpenTicketStart, isTicketStartRecorded, listUnansweredTicketStarts, markTicketStartApproved, recordTicketStart } from './store/ticket-starts.js';
@@ -80,7 +80,7 @@ function listedLately(db: DatabaseSync, ticket: StartQuestion, now: Date): boole
 }
 
 function unlisted(db: DatabaseSync, project: string, tickets: readonly StartQuestion[], now: Date): StartQuestion[] {
-  const open = openListedTickets(db, typedStartRef(project));
+  const open = openListedTickets(db, typedStartRef(project), UNANSWERED_STATES);
   if (open.length > 0) return tickets.filter((ticket) => !open.includes(ticket.id));
   return tickets.filter((ticket) => !listedLately(db, ticket, now));
 }
@@ -189,7 +189,7 @@ export function createTicketStartGate(deps: TicketStartGateDeps): TicketStartGat
       if (untold.length === 0) return;
       try {
         if (await deps.notify(typedStartNotice(project, tickets)) === 'deduped') return;
-        for (const ticket of untold) logStart(ticket.id, ticket.fingerprint, TOLD_KEVIN_STATE);
+        for (const ticket of tickets) logStart(ticket.id, ticket.fingerprint, TOLD_KEVIN_STATE);
       } catch (error) {
         logError('ticket_start_telegram', project, error);
       }

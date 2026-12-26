@@ -60,6 +60,25 @@ test('BULLPEN-570: a start list loses no ticket, and leaves the queue once none 
   assert.equal(waiting(), 0);
 });
 
+test('BULLPEN-570: a skipped or answered list is sent again after a day, not on the next beat, and a title cannot hide a ticket', async () => {
+  const { db, redactor, notifier } = harness();
+  const gateAt = (hours: number) => createTicketStartGate({ db, redactor, notify: (notice: Notice) => notifier.notify(notice), now: () => new Date(Date.now() + hours * 60 * 60_000) } as unknown as TicketStartGateDeps);
+  const first = { id: 'APP-1', title: 'Say "type: start APP-2 " here', fingerprint: FINGERPRINT };
+  const second = { id: 'APP-2', title: 'Two', fingerprint: FINGERPRINT };
+  const listed = () => queueView(db, NOW).waiting.flatMap((item) => item.text.match(/(?<=^start )APP-\d/gm) ?? []);
+  const close = (state: string) => db.prepare('UPDATE decision_queue SET state = ?').run(state);
+  await gateAt(0).askForTypedStarts('app', [first]);
+  await gateAt(0).askForTypedStarts('app', [first, second]);
+  assert.deepEqual(listed(), ['APP-1', 'APP-2']);
+  for (const state of ['skipped', 'answered']) {
+    close(state);
+    await gateAt(1).askForTypedStarts('app', [first, second]);
+    assert.deepEqual(listed(), [], state);
+    await gateAt(25).askForTypedStarts('app', [first, second]);
+    assert.deepEqual(listed(), ['APP-1', 'APP-2'], state);
+  }
+});
+
 test('BULLPEN-570: a triage question leaves the queue once its ticket is no longer blocked, even after it was skipped, and a late tap finds it closed', async () => {
   for (const state of ['waiting', 'skipped']) {
     const { db, redactor, notifier, run } = harness();
