@@ -80,7 +80,7 @@ function harness(options: HarnessOptions): Harness {
     redactor: new Redactor(),
     workbench,
     questionCheck: async (asked) => {
-      h.checked.push(asked.ticket?.id ?? '');
+      h.checked.push(asked.tickets?.[0]?.id ?? '');
       return options.sendBack === true;
     },
     authCutover: async () => options.cutover ?? {},

@@ -159,7 +159,7 @@ async function settledByTess(deps: TriageRunDeps, state: RunState, candidate: Tr
   if (decision.action !== 'blocked' || decision.toKevin !== true || decision.recommended === undefined) return decision;
   if (hasExternalProvenance(candidate.ticket, state.cutover)) return decision;
   const { question, options, recommended } = decision;
-  const sendBack = await deps.questionCheck({ asker: 'tess', questions: [{ question, options }], ticket: candidate.ticket });
+  const sendBack = await deps.questionCheck({ asker: 'tess', questions: [{ question, options }], tickets: [candidate.ticket] });
   if (!sendBack) return decision;
   return { action: 'ready', fields: decision.fields, agentDecision: { question, option: recommended.option, reason: recommended.reason } };
 }

@@ -10,6 +10,7 @@ import { OPUS_MEDIUM } from './models.js';
 import { consumeQuery, isolatedOptions } from './sdk-query.js';
 import { appendEvent } from './store/events.js';
 import type { Redactor } from './store/redact.js';
+import { hasHumanHold } from './trusted-start.js';
 import { fenceUntrusted } from './untrusted.js';
 
 export const QUESTION_CHECK_MCP_SERVER = 'bullpen-question-check';
@@ -20,7 +21,7 @@ const MAX_QUESTION_CHARS = 20_000;
 const TIMEOUT_ERROR = 'question check timed out';
 const ACTOR = 'question-check';
 const EVENT_KIND = 'question_check';
-const ALWAYS_ASK_LABELS = ['security', 'security-core', 'decision', 'design-choice'];
+const REUSE_MS = 86_400_000;
 
 const TOPICS = ['none', 'money_or_player_data', 'access_or_approval', 'deleting_data', 'public', 'product_direction', 'hands_on', 'risk'] as const;
 const VERDICT_SHAPE = {
@@ -51,8 +52,9 @@ Call ${CHECK_TOOL} exactly once, then stop.`;
 export interface QuestionToCheck {
   asker: 'leon' | 'tess';
   category?: string;
+  title?: string;
   questions: readonly { question: string; options: readonly string[] }[];
-  ticket?: WorkbenchTicket;
+  tickets?: readonly WorkbenchTicket[];
 }
 
 export type QuestionCheck = (asked: QuestionToCheck) => Promise<boolean>;
@@ -115,36 +117,34 @@ async function askModel(deps: QuestionCheckDeps, text: string): Promise<Outcome>
   }
 }
 
+function ticketText(ticket: WorkbenchTicket): string {
+  return `Ticket ${ticket.id}: ${ticket.title}\nLabels: ${ticket.labels.join(', ')}\nDescription:\n${ticket.description}\nAcceptance:\n${ticket.acceptance}`;
+}
+
 function questionText(asked: QuestionToCheck): string {
+  const title = asked.title === undefined ? [] : [`Title: ${asked.title}`];
   const questions = asked.questions.map((entry) => `Question: ${entry.question}\nOptions: ${entry.options.join(' | ')}`);
-  const { ticket } = asked;
-  const about = ticket === undefined ? [] : [`Ticket title: ${ticket.title}\nLabels: ${ticket.labels.join(', ')}\nDescription:\n${ticket.description}\nAcceptance:\n${ticket.acceptance}`];
-  return [`Asked by: ${asked.asker}`, `Agent's own category: ${asked.category ?? 'none'}`, ...questions, ...about].join('\n\n');
-}
-
-function mustReachKevin(ticket: WorkbenchTicket | undefined): boolean {
-  if (ticket === undefined) return false;
-  return ticket.labelsUnreadable === true || ticket.labels.some((label) => ALWAYS_ASK_LABELS.includes(label.toLowerCase()));
-}
-
-function digestOf(asked: QuestionToCheck): string {
-  return createHash('sha256').update(JSON.stringify([asked.ticket?.id ?? '', asked.questions])).digest('hex');
+  const header = [`Asked by: ${asked.asker}`, `Agent's own category: ${asked.category ?? 'none'}`];
+  return [...header, ...title, ...questions, ...(asked.tickets ?? []).map(ticketText)].join('\n\n');
 }
 
 function sentBackBefore(db: DatabaseSync, digest: string): boolean {
-  return db.prepare("SELECT 1 FROM events WHERE kind = ? AND json_extract(payload, '$.digest') = ? AND json_extract(payload, '$.sendBack') = 1 LIMIT 1").get(EVENT_KIND, digest) !== undefined;
+  const since = new Date(Date.now() - REUSE_MS).toISOString();
+  return db.prepare("SELECT 1 FROM events WHERE kind = ? AND ts >= ? AND json_extract(payload, '$.digest') = ? AND json_extract(payload, '$.sendBack') = 1 LIMIT 1").get(EVENT_KIND, since, digest) !== undefined;
 }
 
 export function createQuestionCheck(deps: QuestionCheckDeps): QuestionCheck {
   return async (asked) => {
-    if (mustReachKevin(asked.ticket)) return false;
-    const digest = digestOf(asked);
-    if (sentBackBefore(deps.db, digest)) return true;
+    const tickets = asked.tickets ?? [];
+    if (tickets.some(hasHumanHold)) return false;
     const text = questionText(asked);
     if (text.length > MAX_QUESTION_CHARS) return false;
+    const digest = createHash('sha256').update(text).digest('hex');
+    if (sentBackBefore(deps.db, digest)) return true;
     const outcome = await askModel(deps, text);
     const event = { actor: ACTOR, kind: EVENT_KIND, payload: { digest, asker: asked.asker, ...outcome } } as const;
-    appendEvent(deps.db, deps.redactor, asked.ticket === undefined ? event : { ...event, ticket: asked.ticket.id });
+    const [first] = tickets;
+    appendEvent(deps.db, deps.redactor, first === undefined ? event : { ...event, ticket: first.id });
     return outcome.sendBack;
   };
 }

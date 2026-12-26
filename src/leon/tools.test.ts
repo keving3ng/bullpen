@@ -787,7 +787,9 @@ test('BULLPEN-578: a question the second agent sends back records and sends noth
   const series = { questions: [{ question: 'Did the figures match?', options: ['Yes', 'No'] }, { question: 'Close it?', options: ['Yes', 'No'] }] };
   assert.equal((await call(h, 'ask_kevin', { question: 'Do 5 tickets match?', options: ['All match', 'Accept as is'], ticket: 'POUR-1' })).text, SENT_BACK);
   assert.equal((await call(h, 'ask_kevin_series', series)).text, SENT_BACK);
-  assert.deepEqual(h.checked.map((asked) => [asked.asker, asked.category, asked.ticket?.id, asked.questions.length]), [['leon', 'product_direction', 'POUR-1', 1], ['leon', 'product_direction', undefined, 2]]);
+  assert.deepEqual(h.checked.map((asked) => [asked.asker, asked.category, asked.tickets?.map((entry) => entry.id), asked.questions.length]), [['leon', 'product_direction', ['POUR-1'], 1], ['leon', 'product_direction', [], 2]]);
+  await call(h, 'ask_kevin', { question: 'Is pour-7 still wanted?', options: ['Yes', 'No'] });
+  assert.deepEqual(h.checked.at(-1)?.tickets?.map((entry) => entry.id), ['POUR-7'], 'a ticket named only in the words is read too');
   assert.deepEqual([events(h.db).filter((event) => event.kind === 'ask'), h.notices, h.comments], [[], [], []]);
 });
 

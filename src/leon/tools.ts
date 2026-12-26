@@ -284,7 +284,7 @@ function buildAskKevinSeriesTool(deps: LeonToolDeps): SdkMcpToolDefinition {
       const question = [input.title, ...questions.map((entry) => entry.question)].filter((line) => line !== undefined).join(' / ');
       const prefixes = deps.projects.map(ticketPrefixOf);
       const ticketsOf = (text: string): string[] => [...new Set(findTicketCodes(text, prefixes))].sort();
-      if (await sentBackToLeon(deps, { category: input.category, questions })) return SENT_BACK;
+      if (await sentBackToLeon(deps, { category: input.category, title: input.title, questions })) return SENT_BACK;
       const repeated = repeatedAsk(deps.db, (deps.now ?? (() => new Date()))(), question, undefined, ticketsOf);
       if (repeated !== undefined) return `not sent: Kevin already has these questions open (ask ${repeated}) and has not replied since; wait for his answers`;
       const payload = { question, options: [], series: questions, deliver: input.deliver ?? 'end', ...(input.title === undefined ? {} : { title: input.title }) };
