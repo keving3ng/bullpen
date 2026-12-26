@@ -87,6 +87,8 @@ const SECRET_NAME_PATTERNS = [
   /^\.(netrc|npmrc|pypirc|git-credentials)$/i, /^credentials(\.[a-z]+)?$/i, /^secrets?(\.[a-z]+)?$/i, /\.(token|secret)$/i, /^token(\.[a-z]+)?$/i,
 ];
 
+const SOURCE_CODE_NAME = /\.(ts|tsx|js|jsx|mjs|cjs|py|go|rs|swift|kt|java|rb)$/i;
+
 export function looksLikeSecret(path: string): boolean {
   const name = path.split('/').at(-1) ?? path;
   return SECRET_NAME_PATTERNS.some((pattern) => pattern.test(name));
@@ -124,6 +126,9 @@ async function snapshotUncommitted(git: GitRunner, worktreeDir: string): Promise
   if (status.stdout.trim() === '') return { commit: undefined };
   const tracked = await git(['diff', '--name-only', '-z', '--no-renames', 'HEAD'], worktreeDir);
   if (tracked.code !== 0) return gitFailure('diff', tracked);
+  const committed = await git(['diff', '--name-only', '-z', '--no-renames', '--diff-filter=a', 'HEAD'], worktreeDir);
+  if (committed.code !== 0) return gitFailure('diff', committed);
+  const committedSources = new Set(committed.stdout.split('\0').filter((path) => SOURCE_CODE_NAME.test(path)));
   const untracked = await git(['ls-files', '-z', '--others', '--exclude-standard'], worktreeDir);
   if (untracked.code !== 0) return gitFailure('ls-files', untracked);
   const paths = [...new Set(`${tracked.stdout}\0${untracked.stdout}`.split('\0').filter((path) => path !== ''))];
@@ -136,7 +141,7 @@ async function snapshotUncommitted(git: GitRunner, worktreeDir: string): Promise
     } catch {
       continue;
     }
-    if (looksLikeSecret(path)) return { kind: 'failed', message: `uncommitted file ${path} looks like a secret: not copied into the clone` };
+    if (looksLikeSecret(path) && !committedSources.has(path)) return { kind: 'failed', message: `uncommitted file ${path} looks like a secret: not copied into the clone` };
     if (bytes > SNAPSHOT_MAX_FILE_BYTES) return { kind: 'failed', message: `uncommitted file ${path} is ${bytes} bytes, over the snapshot limit of ${SNAPSHOT_MAX_FILE_BYTES}` };
     total += bytes;
   }

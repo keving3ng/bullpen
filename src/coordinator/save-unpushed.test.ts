@@ -130,6 +130,23 @@ test('an uncommitted file that looks like a credential is never copied into the 
   assert.equal(looksLikeSecret('keys/id_ed25519'), true);
 });
 
+test('BULLPEN-485: a committed source file with a credential-like name is saved; the same name uncommitted or as data is not', async () => {
+  const cases: [string, boolean, 'saved' | 'failed'][] = [
+    ['secrets.ts', true, 'saved'],
+    ['token.py', true, 'saved'],
+    ['secrets.ts', false, 'failed'],
+    ['secrets.json', true, 'failed'],
+    ['.env', true, 'failed'],
+  ];
+  for (const [name, committed, expected] of cases) {
+    const f = await fixture();
+    if (committed) await f.commit(name);
+    writeFileSync(join(f.worktree, name), 'edited\n');
+    const outcome = await saveUnpushedBranch(git, f.clone, 'VIVI-9', 'run485', f.worktree);
+    assert.equal(outcome.kind, expected, `BULLPEN-485: ${name}, committed ${String(committed)}`);
+  }
+});
+
 test('a worktree switched off the ticket branch: both its HEAD and the ticket branch are kept', async () => {
   const f = await fixture();
   const onTicket = await f.commit('ticket.txt');

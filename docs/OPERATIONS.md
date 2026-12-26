@@ -2821,7 +2821,8 @@ hard limits (2 h per run, BULLPEN-70's 45 min per command and memory cap, startu
   The snapshot covers tracked changes (staged or not) and untracked files (`.gitignore` respected), made through a
   temporary index so the worktree is untouched. It is bounded: at most 500 files, 2 MiB per file and 10 MiB in total,
   and no present file whose name looks like a credential (`.env*`, `*.pem`, `*.key`, `id_rsa`, `.netrc`, `.npmrc`,
-  `credentials*`, `secret(s)*`, `token*`, `*.token`). Otherwise, or if anything cannot be counted or saved, the work
+  `credentials*`, `secret(s)*`, `token*`, `*.token`), except that a source-code file already committed, such as
+  `src/secrets.ts`, is saved like any other (BULLPEN-485). Otherwise, or if anything cannot be counted or saved, the work
   dir is kept (`error` event, stage `unpushed_save`).
   A work dir still there is handled at the next run of its ticket, with healing on or off: the save is tried again
   and the dir removed only if it succeeds (the run then goes on normally). Otherwise the run fails setup before
