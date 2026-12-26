@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { TicketState, WorkbenchTicket } from '../clients/workbench.js';
+import { createTicketStartGate } from '../ticket-starts.js';
+import type { TicketStartGateDeps } from '../ticket-starts.js';
 import { openDatabase } from '../store/db.js';
 import { appendEvent } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
@@ -34,13 +36,27 @@ test('BULLPEN-570: single start asks and ended self-deploys leave the queue; the
   assert.equal(waiting(), 2);
 });
 
-test('BULLPEN-570: a start list leaves the queue once every ticket on it is finished', async () => {
-  for (const [status, left] of [['ready', 1], ['done', 0]] as const) {
-    const { notifier, run, waiting } = harness();
-    await notifier.notify({ kind: 'approval_request', text: 'Held:\nstart APP-1 (Fix it)', ref: 'start-list:app' });
-    await run(status);
-    assert.equal(waiting(), left, status);
-  }
+test('BULLPEN-570: a start list loses no ticket, and leaves the queue once none still waits', async () => {
+  const { db, redactor, notifier, run, waiting } = harness();
+  const gate = createTicketStartGate({ db, redactor, notify: (notice) => notifier.notify(notice), now: () => NOW } as unknown as TicketStartGateDeps);
+  const ticket = (id: string) => ({ id, title: `T ${id}`, fingerprint: FINGERPRINT });
+  const [first, second] = [ticket('APP-1'), ticket('APP-2')];
+  const ask = (...tickets: (typeof first)[]) => gate.askForTypedStarts('app', tickets);
+  const listed = () => queueView(db, NOW).waiting.flatMap((item) => item.text.match(/APP-\d/g) ?? []);
+  await ask(first);
+  await run('ready');
+  assert.equal(waiting(), 1);
+  await ask(second);
+  await ask(first, second);
+  assert.deepEqual(listed(), ['APP-1', 'APP-2']);
+  await run('in_progress');
+  assert.equal(waiting(), 0);
+  await ask(first);
+  assert.equal(waiting(), 0);
+  await createTicketStartGate({ db, redactor, notify: (notice) => notifier.notify(notice), now: () => new Date(Date.now() + 25 * 60 * 60_000) } as unknown as TicketStartGateDeps).askForTypedStarts('app', [first]);
+  assert.deepEqual(listed(), ['APP-1']);
+  await run('done');
+  assert.equal(waiting(), 0);
 });
 
 test('BULLPEN-570: a triage question leaves the queue once its ticket is no longer blocked, even after it was skipped, and a late tap finds it closed', async () => {

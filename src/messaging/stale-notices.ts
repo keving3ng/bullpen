@@ -4,7 +4,7 @@ import { appendEvent } from '../store/events.js';
 import { storedBlockedQuestion } from '../triage/events.js';
 import type { BlockedQuestion } from '../triage/events.js';
 import { isOpenTriageQuestion } from '../triage/tap.js';
-import { openNoticeRefs, openNoticeText } from './decision-queue.js';
+import { openListedTickets, openNoticeRefs } from './decision-queue.js';
 import type { StaleAskDeps } from './stale-asks.js';
 import { recordWithdrawnButton } from './withdrawn-buttons.js';
 
@@ -12,8 +12,7 @@ const SINGLE_START_REF = /^start-(?!list:).+-[0-9a-f]{64}$/;
 const TRIAGE_REF = /^triage:(\d+)$/;
 const DEPLOY_REF = /^selfdeploy:(.+)$/;
 const LIST_START_REF = /^start-list:/;
-const LISTED_TICKET = /^start (\S+)/gm;
-const DEAD_STATUSES: readonly string[] = ['done', 'cancelled'];
+const DEAD_STATUSES: readonly string[] = ['done', 'cancelled', 'in_progress', 'review', 'waiting_for_results'];
 const ENDED_DEPLOY_STATES: readonly string[] = [SUCCEEDED, ...FAILED_STATES];
 
 function statusLabel(status: string): string {
@@ -32,10 +31,10 @@ function deployLabel(deps: StaleAskDeps, id: string): string | undefined {
 }
 
 async function listLabel(deps: StaleAskDeps, ref: string): Promise<string | undefined> {
-  const listed = [...openNoticeText(deps.db, ref).matchAll(LISTED_TICKET)].map((match) => String(match[1]));
+  const listed = openListedTickets(deps.db, ref);
   if (listed.length === 0) return undefined;
   const states = await Promise.all(listed.map((ticket) => deps.ticketState(ticket)));
-  return states.every((state) => DEAD_STATUSES.includes(state.ticket.status)) ? 'Withdrawn: every ticket on this list is finished' : undefined;
+  return states.every((state) => DEAD_STATUSES.includes(state.ticket.status)) ? 'Withdrawn: no ticket on this list still waits for a start' : undefined;
 }
 
 async function noticeLabel(deps: StaleAskDeps, ref: string): Promise<string | undefined> {

@@ -30,14 +30,14 @@ const VERDICT_SCHEMA = z.object(VERDICT_SHAPE);
 const SYSTEM_PROMPT = `You decide whether one ticket about Bullpen, a system that runs coding agents, may start without asking its owner, Kevin. You do not do the work.
 
 Judge what the work would change or could reach, not how the ticket describes itself. It is sensitive when the work touches any of these:
-- approvals: who or what may approve, hold, pause, trust or authorise work, or Kevin's own commands and buttons
+- approvals: who or what may approve, start without Kevin, hold, pause, trust or authorise work, or Kevin's own commands and buttons
 - logins: signing in, identity, accounts, sessions, access rules, who can reach a page or an API
 - secrets: tokens, keys, passwords, credentials, redaction of them, or where they are stored
 - money: paying, billing, buying, spending limits, paid usage or credits
 - deleting_data: deleting, overwriting or migrating stored data in a way that can lose it, including branches, databases, backups and memory
 - jonas: the server Jonas, its hosts, containers, network or shared configuration, Keg or Workbench themselves
 - safeguards: the tests, independent review and guarded push a change must pass before it goes live, or the instructions Bullpen's agents follow
-- this_rule: the rule for which tickets may start without asking, this check, or this list
+- this_rule: the rule for what may start, this check, or this list
 
 Bullpen's own picking, ordering, scheduling, pacing, retrying, releasing, deploying and rolling back of work is ordinary, unless the change also touches a topic above.
 

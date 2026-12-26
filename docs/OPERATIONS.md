@@ -1846,8 +1846,8 @@ applies, and a sensitive ticket is asked about even when an ordinary one starts 
 
 Keg has its own rule that approves trusted-creator tickets without a tap (BULLPEN-126). In `bullpen` that approval no longer
 starts a ticket the rule above refuses: Keg cannot be asked for a tap any more, so Bullpen puts one list per project in
-Kevin's queue, sent again only when a ticket or text he has not been told about joins it (or a run did not finish one), and
-he starts each by typing `start BULLPEN-n`. Bullpen reads Keg's `decided_by`: `auto` is Keg's rule. When the field is
+Kevin's queue, replaced while it waits when a ticket joins it and sent again a day after he has seen it for any still
+waiting, and he starts each by typing `start BULLPEN-n`. Bullpen reads Keg's `decided_by`: `auto` is Keg's rule. When the field is
 missing and the creator is one Keg's rule trusts, Bullpen treats it as Keg's rule, whatever the labels say now.
 
 Record: a `self_start` event per start, and `basis: self_start_rule` on its `dispatch` event. To stop the rule at once,
