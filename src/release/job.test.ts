@@ -1937,7 +1937,7 @@ function kegRefused(code: string): ReleaseRunOutcome {
   return { step: 'self-deploy', code: 4, output: `self-deploy failed: keg refused: ${code}` };
 }
 
-test('BULLPEN-364: a new head ends an in-flight hold only when Keg shows none in flight; no other busy hold ends early', async () => {
+test('BULLPEN-364: a new head passes an in-flight hold only when Keg shows none in flight; no other busy hold lets it through', async () => {
   const cases: Array<[string, string, KegSelfDeployRow[], number]> = [
     ['Keg is clear again', 'self_deploy_in_flight', [], 2],
     ['Keg still has one in flight', 'self_deploy_in_flight', [row('building', START.getTime())], 1],
@@ -1963,7 +1963,7 @@ test('BULLPEN-364: a candidate that met a self-deploy in flight holds its own ma
   assert.equal(h.runs.length, 3, 'a newer main goes ahead');
 });
 
-test('BULLPEN-364: ending an in-flight hold keeps the wait and the counted try of a lost self-deploy (BULLPEN-347)', async () => {
+test('BULLPEN-364: passing an in-flight hold keeps the wait and the counted try of a lost self-deploy (BULLPEN-347)', async () => {
   const h = submittedRelease({ selfDeployGone: true });
   await h.beats(1);
   insertRelease(h.db, { id: 'rel-busy', startedAt: START.toISOString(), head: CANDIDATE, tickets: [], anchor: '', closable: [], untrusted: [] });
@@ -1974,7 +1974,7 @@ test('BULLPEN-364: ending an in-flight hold keeps the wait and the counted try o
   assert.equal(h.runs.length, 0, 'the lost self-deploy still holds every head');
   moveClock(h, HOUR_MS + 1);
   await h.beats(1);
-  assert.equal(h.runs.length, 1, 'then only the in-flight hold was left, and it ends');
+  assert.equal(h.runs.length, 1, 'then only the in-flight hold is left, and a newer main passes it');
   assert.equal(h.db.prepare("SELECT retry_after FROM self_releases WHERE id = 'rel-open'").get()?.['retry_after'], new Date(START.getTime() + HOUR_MS).toISOString());
   assert.equal(deferredTriesOf(h.db, HEAD), 1);
 });

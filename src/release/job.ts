@@ -37,7 +37,7 @@ import { chooseAnchor, decidedByKeg, KEG_VERDICT_STATES, kegReadiness, releaseTi
 import { unknownTicketNotice } from './unknown-notice.js';
 import { recordLive } from './live-record.js';
 import { activeHold } from '../store/holds.js';
-import { countCloseAttempt, deferredTriesOf, endRelease, finalReleaseOf, latestReleaseOfHead, latestReleaseSince, insertRelease, markSubmitted, newestRefusedId, liftInFlightHolds, openRelease, waitsOnInFlight, finishedReleaseIds, blamedFor, liveCandidateOf, recordCandidate, recordHeld, recordFinal, recordFindings, refusedReleases, retryAfter, setCredentialId } from './store.js';
+import { countCloseAttempt, deferredTriesOf, endRelease, finalReleaseOf, latestReleaseOfHead, latestReleaseSince, insertRelease, markSubmitted, newestRefusedId, openRelease, waitsOnInFlight, finishedReleaseIds, blamedFor, liveCandidateOf, recordCandidate, recordHeld, recordFinal, recordFindings, refusedReleases, retryAfter, setCredentialId } from './store.js';
 import type { CandidateRecord, EndedReleaseState, ReleaseRow, StoredFinding } from './store.js';
 import { releasePaths } from './workspace.js';
 import type { ReleaseRunInput, ReleaseRunOutcome } from './workspace.js';
@@ -673,7 +673,6 @@ export class ReleaseJob {
     recordSelfDeploys(deps.db, kegRows);
     const readiness = kegReadiness(kegRows);
     if (readiness.kind !== 'ok') return this.gate(`keg_${readiness.kind}`, head);
-    if (liftInFlightHolds(deps.db, deps.now().toISOString())) this.event('deploy', { stage: 'release_in_flight_hold_lifted', head });
     this.lastGate = undefined;
     return { head, base, kegRows };
   }

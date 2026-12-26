@@ -173,10 +173,6 @@ export function waitsOnInFlight(db: DatabaseSync, head: string, nowIso: string):
   return db.prepare('SELECT 1 FROM self_releases WHERE in_flight_hold = 1 AND retry_after > ? AND (head = ? OR candidate_of = ?) LIMIT 1').get(nowIso, head, head) !== undefined;
 }
 
-export function liftInFlightHolds(db: DatabaseSync, nowIso: string): boolean {
-  return db.prepare('UPDATE self_releases SET retry_after = NULL WHERE in_flight_hold = 1 AND retry_after > ?').run(nowIso).changes > 0;
-}
-
 export interface StoredFinding {
   severity: string;
   ticket?: string;
