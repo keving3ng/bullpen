@@ -424,7 +424,7 @@ Other projects get neither the file nor the variable.
    release still ends; record the commits by hand until the token is fixed.
 
    Only a `critical` finding, an `important` one about security, data loss or a safety check (BULLPEN-210), a review that
-   is `not_run` or failing tests stop a change from shipping. Other `important` findings and `minor` ones ship and each is filed as a follow-up ticket. Releases ship without asking Kevin; the one exception
+   is `not_run` or failing tests stop a change from shipping. Other `important` findings ship and each is filed as a follow-up ticket; `minor` ones ship and are only recorded as `release_minor_note` events (BULLPEN-535). Releases ship without asking Kevin; the one exception
    is a change the reviewer marks `needs_kevin` (it clearly contradicts a design doc or decision it was shown, or removes a
    safeguard or destroys data that no ticket asked for), submitted as `reviewer_verdict: "objected"`.
 

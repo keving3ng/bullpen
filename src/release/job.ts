@@ -154,7 +154,6 @@ const MAX_PLAIN_COMMITS = 5;
 const MAX_PLAIN_TEXT_CHARS = 300;
 const FINDING_TITLE_CHARS = 90;
 const FINDING_LABEL = 'release-finding';
-const FINDING_PRIORITY = 3;
 const IMPORTANT_FINDING_PRIORITY = 2;
 
 export interface ReleaseKeg {
@@ -1058,7 +1057,7 @@ export class ReleaseJob {
   private async afterRun(row: ReleaseRow, result: RunResult, plan: Plan): Promise<void> {
     const { outcome, stopped } = result;
     if (this.adoptRecord(row) !== undefined) {
-      await this.fileMinorFindings(row, plan, this.deps.redactor.redact(outcome.output));
+      await this.fileAdvisoryFindings(row, plan, this.deps.redactor.redact(outcome.output));
       return;
     }
     if (stopped !== undefined) {
@@ -1336,9 +1335,13 @@ export class ReleaseJob {
     }
   }
 
-  private async fileMinorFindings(row: ReleaseRow, plan: Plan, output: string): Promise<void> {
+  private async fileAdvisoryFindings(row: ReleaseRow, plan: Plan, output: string): Promise<void> {
     for (const finding of parsedFindings(output).filter((found) => !found.blocking)) {
       const cause = finding.ticket !== undefined && plan.tickets.includes(finding.ticket) ? finding.ticket : plan.anchor;
+      if (finding.severity === 'minor') {
+        this.event('deploy', { stage: 'release_minor_note', release: row.id, cause, finding: finding.text });
+        continue;
+      }
       const digest = createHash('sha256').update(`${row.head}\n${finding.text}`).digest('hex').slice(0, 24);
       try {
         const filed = await this.deps.workbench.createTicket({
@@ -1354,7 +1357,7 @@ export class ReleaseJob {
           acceptance: `- The finding is fixed in the code, or this ticket is closed with the reason it does not apply.\n- Related: ${cause}.`,
           labels: [FINDING_LABEL],
           status: 'needs_spec',
-          priority: finding.severity === 'important' ? IMPORTANT_FINDING_PRIORITY : FINDING_PRIORITY,
+          priority: IMPORTANT_FINDING_PRIORITY,
           idempotencyKey: `release-finding-${digest}`,
         });
         this.event('deploy', { stage: 'release_finding_filed', release: row.id, cause, filed: filed.id });

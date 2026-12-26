@@ -917,7 +917,7 @@ test('BULLPEN-163: the release title names every ticket within Keg\'s 120 charac
   assert.match(releaseTitle(many), /\+more$/);
 });
 
-test('BULLPEN-208: minor findings become tickets linked to their cause and never reach Kevin, who reads the same plain sentences before and after', async () => {
+test('BULLPEN-208: important findings become tickets linked to their cause, and no finding reaches Kevin, who reads the same plain sentences before and after', async () => {
   const notes = { changes: ['The brief lists releases, so Kevin sees what shipped', 'Renamed releaseTitle', 'Behind the scenes: tidier logs'], together: 'All three make releases easier to follow' };
   const output = 'reviewer minor [BULLPEN-95]: the helper name is vague in src/x.ts\nreviewer minor: an unused import\nreviewer important [BULLPEN-127] (unverified, other, not blocking): src/y.ts:2: retries forever Reproduce: `cat src/y.ts` Expected: no limit\n{"state":"succeeded"}';
   const plainLines = ['All three make releases easier to follow.', '• The brief lists releases, so Kevin sees what shipped.', `• ${UNWRITTEN_SENTENCE}.`, '• Behind the scenes: tidier logs.'];
@@ -932,10 +932,9 @@ test('BULLPEN-208: minor findings become tickets linked to their cause and never
     assert.match(text, state === 'succeeded' ? /update is live and healthy/ : /Bullpen update ready: All three make releases easier to follow\n(?:I recommend|No verified review).+Full list and approve in/, state);
     for (const line of state === 'succeeded' ? plainLines : []) assert.ok(text.includes(line), `${state}: ${line} in ${text}`);
     assert.doesNotMatch(text, /helper name|unused import|releaseTitle|retries forever/, state);
-    assert.deepEqual(h.filed.map((ticket) => [ticket.projectId, ticket.status, ticket.description.split(':')[0]]), [['bullpen', 'needs_spec', 'Linked to BULLPEN-95'], ['bullpen', 'needs_spec', 'Linked to BULLPEN-94'], ['bullpen', 'needs_spec', 'Linked to BULLPEN-127']], state);
-    assert.equal(h.filed[2]?.title, 'Release reviewer note on BULLPEN-127: src/y.ts:2: retries forever', state);
-    assert.match(h.filed[2]?.description ?? '', /never ran it: read it before you run it/, 'BULLPEN-210: an agent is told not to trust the command');
-    assert.match(h.filed[0]?.description ?? '', /Finding: the helper name is vague in src\/x\.ts$/);
+    assert.deepEqual(h.filed.map((ticket) => [ticket.projectId, ticket.status, ticket.description.split(':')[0]]), [['bullpen', 'needs_spec', 'Linked to BULLPEN-127']], state);
+    assert.equal(h.filed[0]?.title, 'Release reviewer note on BULLPEN-127: src/y.ts:2: retries forever', state);
+    assert.match(h.filed[0]?.description ?? '', /never ran it: read it before you run it/, 'BULLPEN-210: an agent is told not to trust the command');
   }
 });
 
@@ -1089,11 +1088,13 @@ test('BULLPEN-208: a refusal Kevin must hear about counts the reviewer\'s proble
   }
 });
 
-test('BULLPEN-208: every minor finding of a big release is filed, not only the first ten', async () => {
+test('BULLPEN-535: every minor finding of a big release is recorded as an event and none is filed', async () => {
   const lines = Array.from({ length: 14 }, (_, index) => `reviewer minor [BULLPEN-95]: note number ${index + 1}`);
   const h = setup({ outcome: { step: 'self-deploy', code: 0, output: [...lines, '{"state":"succeeded"}'].join('\n') } });
   await h.beats(1);
-  assert.deepEqual(h.filed.map((ticket) => ticket.description.split('Finding: ')[1]), lines.map((line) => line.split(': ')[1]));
+  const noted = listEvents(h.db, 0, 500).filter((event) => event.payload['stage'] === 'release_minor_note').map((event) => event.payload['finding']);
+  assert.deepEqual(noted, lines.map((line) => line.split(': ')[1]));
+  assert.deepEqual(h.filed, []);
 });
 
 test('BULLPEN-304 (review 2): a one-off Workbench error on hand-back is retried, so Kevin is not told', async () => {
