@@ -69,10 +69,26 @@ function apply(replay: Replay, stored: StoredRecord, sink: LineSink): RunOutcome
   return undefined;
 }
 
-function skipRecord(replay: Replay, seq: number, error: unknown, sink: LineSink): void {
+function warnNotReplayed(replay: Replay, seq: number, error: unknown, sink: LineSink): void {
   const message = replay.deps.redactor.redact(`saved coordinator record ${seq} not replayed: ${errorMessage(error)}`);
+  sink.notice('warn', { runId: replay.context.runId, stage: 'record_line', message });
+}
+
+function keepingOtherEvents(replay: Replay, seq: number, sink: LineSink): LineSink {
+  const event: LineSink['event'] = (parsed) => {
+    try {
+      sink.event(parsed);
+    } catch (error) {
+      if (isTransient(error)) throw error;
+      warnNotReplayed(replay, seq, error, sink);
+    }
+  };
+  return { ...sink, event };
+}
+
+function skipRecord(replay: Replay, seq: number, error: unknown, sink: LineSink): void {
   inTransaction(replay.deps.db, () => {
-    sink.notice('warn', { runId: replay.context.runId, stage: 'record_line', message });
+    warnNotReplayed(replay, seq, error, sink);
     saveReadThrough(replay.deps.db, replay.attempt.agentRunId, seq);
   });
 }
@@ -82,7 +98,7 @@ function applyOnce(replay: Replay, stored: StoredRecord, sink: LineSink): RunOut
   try {
     if (applied) return apply(replay, stored, ALREADY_APPLIED);
     return inTransaction(replay.deps.db, () => {
-      const outcome = apply(replay, stored, sink);
+      const outcome = apply(replay, stored, keepingOtherEvents(replay, stored.seq, sink));
       saveReadThrough(replay.deps.db, replay.attempt.agentRunId, stored.seq);
       return outcome;
     });

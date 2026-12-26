@@ -1755,7 +1755,7 @@ export class Supervisor {
   private async runCoordinatorAttempts(run: ActiveRun): Promise<Decision> {
     try {
       const decision = await this.runCoordinatorPasses(run);
-      this.saveFact(run, 'coordinatorDecision', decision);
+      if (decision.kind !== 'shutdown') this.saveFact(run, 'coordinatorDecision', decision);
       return decision;
     } finally {
       run.coordinatorEnded = true;
@@ -1846,6 +1846,7 @@ export class Supervisor {
   }
 
   private saveResultLeft(run: ActiveRun): void {
+    if (run.termination?.kind === 'shutdown') return;
     const { resultFile } = run.paths;
     const snapshot = { exists: existsSync(resultFile), read: readResultFile(resultFile) };
     saveAttemptResult(this.deps.db, this.deps.redactor, run.runId, run.attemptsSaved, snapshotFields(snapshot));
@@ -1878,6 +1879,7 @@ export class Supervisor {
     run.proposal = result?.proposal;
     run.choice = result?.status === 'blocked' && result.choice !== undefined ? this.presentation.readChoice(this.presentedRun(run), result.choice) : undefined;
     run.pictures = result?.status === 'done' && result.pictures !== undefined ? this.presentation.readPictures(run.paths.worktreeDir, result.pictures) : undefined;
+    for (const taken of ['proposalTaken', 'choiceTaken', 'picturesTaken'] as const) this.saveFact(run, taken, false);
     this.recordPlainSummary(run, result?.plain);
     if (result?.status === 'done') this.recordRunWriteup(run, result);
     return passFromRead(read, { ticketId: run.ticketId, acceptsCause: this.isSelfDeployProject(run.project.name), waitersOn: (request) => waitersOf(this.deps.db, request) });

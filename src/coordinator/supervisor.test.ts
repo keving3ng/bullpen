@@ -5688,6 +5688,7 @@ interface RecordedRun {
   h: Harness;
   runId: string;
   records: string[][];
+  project?: Partial<ProjectConfig>;
 }
 
 const STUCK_RESULT = { status: 'blocked', summary: 'Stuck', evidence: {}, blocker_reason: 'tests fail and I cannot see why' };
@@ -5709,7 +5710,7 @@ function fixtureRecords(fixture: string, code: number): string[] {
   return bodies.map((body, index) => JSON.stringify({ ...body, seq: index + 1 }));
 }
 
-function savedUpTo(run: RecordedRun, attempt: number, records: number): DatabaseSync {
+function savedUpTo(run: RecordedRun, attempt: number, records: number, keepDecision = false): DatabaseSync {
   const db = openDatabase(':memory:');
   for (const table of SAVED_TABLES) {
     for (const row of run.h.db.prepare(`SELECT * FROM ${table} WHERE run_id = ?`).all(run.runId)) {
@@ -5717,7 +5718,7 @@ function savedUpTo(run: RecordedRun, attempt: number, records: number): Database
       db.prepare(`INSERT INTO ${table} (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`).run(...columns.map((column) => row[column] ?? null));
     }
   }
-  db.prepare("DELETE FROM run_facts WHERE name = 'coordinatorDecision'").run();
+  if (!keepDecision) db.prepare("DELETE FROM run_facts WHERE name = 'coordinatorDecision'").run();
   db.prepare('DELETE FROM run_attempts WHERE attempt > ?').run(attempt);
   if (records < (run.records[attempt - 1]?.length ?? 0)) db.prepare('UPDATE run_attempts SET result = NULL WHERE attempt = ?').run(attempt);
   db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at) VALUES (?, 'overpour', ?, 0, 'running', ?)").run(run.runId, TICKET_ID, '2026-12-01T12:00:00.000Z');
@@ -5739,7 +5740,7 @@ function saveRecords(db: DatabaseSync, run: RecordedRun, attempt: number, throug
 function rebuildSaved(db: DatabaseSync, run: RecordedRun): Rebuilt {
   const redactor = new Redactor();
   const now = (): Date => new Date('2026-12-01T12:00:00Z');
-  const project: ProjectConfig = { name: 'overpour', kind: 'code', workbenchProject: 'pour', repo: PROJECT_REPO, testCommand: ['npm', 'run', 'build'], deploy: { kind: 'keg', kegService: 'overpour', deployCommand: ['npm', 'run', 'homelab:deploy'] } };
+  const project: ProjectConfig = { name: 'overpour', kind: 'code', workbenchProject: 'pour', repo: PROJECT_REPO, testCommand: ['npm', 'run', 'build'], deploy: { kind: 'keg', kegService: 'overpour', deployCommand: ['npm', 'run', 'homelab:deploy'] }, ...run.project };
   const usageRows = createUsageRowSink({ db, poster: undefined, now });
   const sink: LineSink = {
     event: (event) => { appendEvent(db, redactor, { actor: 'rebuild', kind: event.kind, payload: event.payload }); },
@@ -5755,7 +5756,7 @@ function rebuildSaved(db: DatabaseSync, run: RecordedRun): Rebuilt {
       lastOutputAtMs: 0, lastMilestone: undefined, lastCommand: undefined, deployCommandsSeen: 0, visualSwitch: undefined, outputCutShort: false,
       commands: new RunCommands(), suiteRuns: new SuiteRuns(), usage: new RunUsage({ db, usageRows, now }, { runId: run.runId, ticketId: TICKET_ID, budgetUsd }),
     }),
-    agentRunOf: (attempt: number) => `agent-${attempt}`,
+    agentRunOf: (attempt: number) => findAgentRun(db, `agent-${attempt}`)?.id,
     resultLeftOnDisk: () => undefined,
   };
   return rebuildRun({ db, redactor, now }, input, sink);
@@ -5779,9 +5780,24 @@ function assertRebuildsFrom(run: RecordedRun, [attempt, stoppedAfter, ended]: [n
   const db = savedUpTo(run, attempt, stoppedAfter);
   const early = rebuildSaved(db, run);
   if (!ended) assert.equal(early.kind, 'unresolved', at);
+  assert.ok(early.kind !== 'coordinator_decided' || early.decision.kind === (whole.kind === 'coordinator_decided' && whole.decision.kind), at);
   finishSaving(db, run);
   assert.deepEqual(rebuildSaved(db, run), whole, at);
   assert.deepEqual(writtenBy(db), events, at);
+}
+
+function spoilingFact(name: string): string[] {
+  return [`DELETE FROM run_facts WHERE name = '${name}'`, `UPDATE run_facts SET value = '{' WHERE name = '${name}'`];
+}
+
+function rebuildSpoiled(run: RecordedRun, sql: string): Rebuilt {
+  const db = savedUpTo(run, 1, run.records[0]?.length ?? 0, true);
+  db.exec(sql);
+  return rebuildSaved(db, run);
+}
+
+function decisionOf(rebuilt: Rebuilt): unknown {
+  return rebuilt.kind === 'coordinator_decided' ? rebuilt.decision : rebuilt;
 }
 
 function writtenBy(db: DatabaseSync): unknown {
@@ -5800,6 +5816,7 @@ test('BULLPEN-525: a run of several attempts, saved by the supervisor, rebuilds 
     ['a result kept although the attempt ended in an error', { fixture: 'stream-ok.jsonl', result: DONE_RESULT, exit: 1 }, [['stream-ok.jsonl', 1]], ['finished']],
     ['a usage limit', { fixture: 'stream-limit.jsonl', exit: 1 }, [['stream-limit.jsonl', 1]], ['limit_hit']],
     ['a visual edit moves the run to Opus', { fixture: 'stream-visual-edit.jsonl', ...CHEAPER, results: [DONE_RESULT, DONE_RESULT], delayMs: [10_000, 0] }, [['stream-visual-edit.jsonl', 143], ['stream-visual-edit.jsonl', 0]], ['visual', 'finished']],
+    ['an API credit key that is used up', { fixture: 'stream-billing-error.jsonl', exit: 1, pacer: () => recordingPacer(PAUSED).pacer, failoverCaps: API_CREDIT_ONLY }, [['stream-billing-error.jsonl', 1]], ['credit_exhausted']],
     [RESTARTED_CASE, { fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: [5_000, 0] }, [['stream-ok.jsonl', 143], ['stream-ok.jsonl', 0]], ['restart', 'finished']],
   ];
   for (const [label, options, attempts, verdicts] of cases) {
@@ -5812,7 +5829,11 @@ test('BULLPEN-525: a run of several attempts, saved by the supervisor, rebuilds 
     const lastLength = run.records.at(-1)?.length ?? 0;
     const uninterrupted = savedUpTo(run, lastAttempt, lastLength);
     const whole = rebuildSaved(uninterrupted, run);
-    assert.deepEqual(whole.kind === 'decided' ? [asSaved(whole.decision), whole.attempts] : whole, [asSaved(live.value), verdicts], label);
+    assert.deepEqual(whole.kind === 'coordinator_decided' ? [asSaved(whole.decision), whole.attempts] : whole, [asSaved(live.value), verdicts], label);
+    const decided = savedUpTo(run, lastAttempt, lastLength, true);
+    assert.deepEqual(decisionOf(rebuildSaved(decided, run)), decisionOf(whole), `${label}: with the decision saved`);
+    decided.prepare('DELETE FROM run_attempts WHERE attempt = ?').run(lastAttempt);
+    assert.equal(rebuildSaved(decided, run).kind, 'unresolved', `${label}: the last attempt was never saved`);
     for (const point of stopPoints(run)) assertRebuildsFrom(run, point, whole, writtenBy(uninterrupted), label);
   }
 });
@@ -5829,6 +5850,7 @@ test('BULLPEN-525: a missing or unreadable saved value is never read as no chang
     ['the attempt result has the wrong shape', `UPDATE run_attempts SET result = '{"exists":true}'`],
     ['an attempt row is missing', 'UPDATE run_attempts SET attempt = 2'],
     ['a row saved before this release', 'UPDATE run_attempts SET pass = NULL, pass_attempt = NULL, earlier_result_left = NULL'],
+    ['the restart was saved for the run but for no attempt', "INSERT INTO run_state (run_id, restart_reason) SELECT run_id, 'quiet' FROM run_attempts WHERE true ON CONFLICT(run_id) DO UPDATE SET restart_reason = 'quiet'"],
     ['the saved termination is not readable', "INSERT INTO run_state (run_id, termination) SELECT run_id, 'half' FROM run_attempts WHERE true ON CONFLICT(run_id) DO UPDATE SET termination = 'half'"],
   ];
   for (const [label, sql] of spoiled) {
@@ -5841,7 +5863,49 @@ test('BULLPEN-525: a missing or unreadable saved value is never read as no chang
   assert.equal(readRunFact(db, runId, 'docsGap').known, false, 'not a docs run, so nothing was saved');
 });
 
+test('BULLPEN-525: a stopped run rebuilds as stopped with its saved decision, and a shutdown saves no decision', async () => {
+  const cases: [string, FakeOptions, number][] = [
+    ['stopped in the first attempt', { fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: 5_000 }, 1],
+    ['stopped in the second attempt', { fixtures: ['stream-error.jsonl', 'stream-ok.jsonl'], results: [undefined, DONE_RESULT], delayMs: [0, 5_000] }, 2],
+  ];
+  for (const [label, options, attempts] of cases) {
+    const h = makeHarness(options);
+    const runId = (await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH })).runId ?? '';
+    await waitFor(() => h.spawns.length === attempts && h.sup.runActivity()[0]?.ending === false);
+    await h.sup.stop(runId, 'Kevin said so');
+    const first = attempts === 2 ? [fixtureRecords('stream-error.jsonl', 0)] : [];
+    const run: RecordedRun = { h, runId, records: [...first, fixtureRecords('stream-ok.jsonl', 143)] };
+    for (const keepDecision of [true, false]) {
+      const rebuilt = rebuildSaved(savedUpTo(run, attempts, run.records.at(-1)?.length ?? 0, keepDecision), run);
+      assert.deepEqual(rebuilt.kind === 'coordinator_decided' && asSaved(rebuilt.decision), { kind: 'stopped', reason: 'Kevin said so' }, `${label}, decision saved: ${keepDecision}`);
+    }
+  }
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: 5_000 });
+  const runId = await dispatchRunning(h);
+  await h.sup.stop(runId, 'shutdown');
+  assert.equal(readRunFact(h.db, runId, 'coordinatorDecision').known, false);
+  assert.equal(readRunState(h.db, runId).attempts[0]?.result, undefined);
+});
+
+test('BULLPEN-525: a rebuild stays unresolved when a saved value the delivery needs, or a saved attempt, is missing or damaged', async () => {
+  const pr = prHarness();
+  const docs = makeHarness({ overpourKind: 'docs', overpourDeploy: { kind: 'none' }, fixture: 'stream-ok.jsonl', result: DONE_RESULT, gitResult: mainListing([MAIN_BEFORE]) });
+  const cases: [Harness, Partial<ProjectConfig>, string[]][] = [
+    [pr, { deliveryMode: 'pr' }, ['prBefore']],
+    [docs, { kind: 'docs' }, ['docsRefsBefore', 'docsGap']],
+  ];
+  for (const [h, project, names] of cases) {
+    const run: RecordedRun = { h, runId: await dispatchAndWait(h), records: [fixtureRecords('stream-ok.jsonl', 0)], project };
+    const length = run.records[0]?.length ?? 0;
+    assert.equal(rebuildSaved(savedUpTo(run, 1, length, true), run).kind, 'coordinator_decided');
+    for (const sql of names.flatMap(spoilingFact)) assert.equal(rebuildSpoiled(run, sql).kind, 'unresolved', sql);
+  }
+});
+
 test('BULLPEN-525: a run saves the refs it started from, and a damaged one reads as unknown', async () => {
+  const live = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, gitResult: mainListing([MAIN_BEFORE]) });
+  const liveRun = await dispatchAndWait(live);
+  assert.deepEqual(readRunFact(live.db, liveRun, 'liveBase'), { known: true, value: MAIN_BEFORE });
   const pr = prHarness();
   const prRun = await dispatchAndWait(pr);
   assert.deepEqual(readRunFact(pr.db, prRun, 'prBefore'), { known: true, value: MAIN_BEFORE });
@@ -5861,13 +5925,6 @@ test('BULLPEN-525: saved results are redacted, a stopped run rebuilds as stopped
   const stored = JSON.stringify([redacted.db.prepare('SELECT * FROM run_attempts').all(), redacted.db.prepare('SELECT * FROM run_facts').all()]);
   assert.equal(stored.includes(secret), false);
   assert.equal(readRunState(redacted.db, redactedRun).attempts.length > 0, true);
-
-  const stopped = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: 5_000 });
-  const stoppedRun = await dispatchRunning(stopped);
-  await stopped.sup.stop(stoppedRun, 'Kevin said so');
-  const run: RecordedRun = { h: stopped, runId: stoppedRun, records: [fixtureRecords('stream-ok.jsonl', 143)] };
-  const rebuilt = rebuildSaved(savedUpTo(run, 1, run.records[0]?.length ?? 0), run);
-  assert.deepEqual(rebuilt.kind === 'decided' && rebuilt.decision, { kind: 'stopped', reason: 'Kevin said so' });
 
   const failing = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
   failing.db.exec("CREATE TRIGGER no_facts BEFORE INSERT ON run_facts BEGIN SELECT RAISE(ABORT, 'disk full'); END");

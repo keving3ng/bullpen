@@ -7,7 +7,7 @@ import { CoordinatorResult } from './result.js';
 
 const COMMIT = z.string().regex(/^[0-9a-f]{40}$/);
 const UNRESULTED_KINDS = ['blocked', 'limit_hit', 'setup_failed', 'lost_claim', 'stopped', 'shutdown', 'timed_out', 'requeued', 'release_stop', 'healing_blocked'] as const;
-const TAKEN = z.literal(true);
+const TAKEN = z.boolean();
 
 const FACTS = {
   docsRefsBefore: z.array(z.tuple([z.string(), COMMIT])),
