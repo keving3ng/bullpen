@@ -12,9 +12,9 @@ import { realFsOps } from '../fs-ops.js';
 import type { FsOps } from '../fs-ops.js';
 import { classifyMintFailure, isAlreadyRevoked, mintProvenanceCode } from '../clients/keg.js';
 import type { KegMinterClient } from '../clients/keg.js';
-import { isProjectPausedError, isWorkbenchUnreachable, WorkbenchError } from '../clients/workbench.js';
+import { isProjectPausedError, isWorkbenchUnreachable } from '../clients/workbench.js';
 import type { WorkbenchQuestionClient } from '../clients/workbench.js';
-import { parsePullUrl, pullUrlOf, repoSlugOf } from '../clients/github-pulls.js';
+import { repoSlugOf } from '../clients/github-pulls.js';
 import type { GitHubPullOpener, GitHubPullReader } from '../clients/github-pulls.js';
 import type { KegSelfDeployRow } from '../clients/keg-self-deploys.js';
 import { ClaimLease, renewStoredClaim } from './claim-lease.js';
@@ -23,8 +23,9 @@ import type { GuardedPushInput, GuardedPushOutcome, SeedBundle, SeedInput } from
 import { pushGuarded } from './guarded-delivery.js';
 import type { GuardedDeliveryHost, GuardedRun } from './guarded-delivery.js';
 import { createGitRunner } from './git.js';
-import { evaluatePull, insertPrWatch, prOpenPatch, PR_REVIEW_OUTCOME, PR_REVIEW_STATUS, PrWatches, waitsOnPull } from './pr-watch.js';
-import type { PrStep, PrWatchRow } from './pr-watch.js';
+import { PR_REVIEW_OUTCOME, PR_REVIEW_STATUS, PrWatches } from './pr-watch.js';
+import { PrDelivery } from './pr-delivery.js';
+import type { PrRun } from './pr-delivery.js';
 import { plainTitle, recordTicketSummary } from '../store/ticket-summaries.js';
 import { recordWriteup } from '../store/writeups.js';
 import { noteOwnVersion, ownVersion } from '../store/ticket-versions.js';
@@ -478,12 +479,6 @@ type SelfDeployRunEnd =
 const BLOCKED_STATUS = 'blocked';
 const USER_INPUT_CAUSE = 'user_input';
 const TICKET_CHANGED_STATUS = 'ticket_changed';
-const REVIEW_REFUSED_STATUS = 'review_refused';
-const HTTP_FORBIDDEN = 403;
-
-function isForbidden(error: unknown): boolean {
-  return error instanceof WorkbenchError && error.status === HTTP_FORBIDDEN;
-}
 
 function finishStatus(decision: AwaitingDecision, written: string | undefined | 'skipped'): string {
   if (written === 'skipped') return TICKET_CHANGED_STATUS;
@@ -513,6 +508,7 @@ export class Supervisor {
   private readonly active = new Map<string, ActiveRun>();
   private readonly presentation: Presentation;
   private readonly live: LiveDelivery;
+  private readonly pulls: PrDelivery;
   private readonly awaiting: AwaitingDeploys;
   private readonly prWatches: PrWatches;
   private readonly nextRunId: () => string;
@@ -556,6 +552,7 @@ export class Supervisor {
     this.presentation = createPresentation({ redactor: deps.redactor, artifacts: deps.artifacts, askWithImages: deps.askWithImages, notify: deps.notify });
     this.workspace = this.createWorkspace();
     this.live = this.createLiveDelivery();
+    this.pulls = this.createPrDelivery();
     this.awaiting = this.createAwaitingDeploys();
     this.prWatches = this.createPrWatches();
   }
@@ -1766,71 +1763,45 @@ export class Supervisor {
   }
 
   private async deliverPullRequest(run: ActiveRun, decision: Extract<Decision, { kind: 'done' }>): Promise<void> {
-    const ref = parsePullUrl(decision.result.evidence.url ?? '', run.project.repo);
-    if (ref === undefined) {
-      await this.finish(run, { kind: 'blocked', reason: `PR mode: the result names no pull request of ${run.project.repo} in evidence.url` });
+    const handoff = await this.pulls.handOff(this.prRunOf(run), decision);
+    if (handoff.kind === 'finish') {
+      await this.finish(run, handoff.decision);
       return;
     }
-    const url = pullUrlOf(ref);
-    if (this.deps.githubPulls === undefined) {
-      await this.finish(run, { kind: 'blocked', reason: `PR mode: Bullpen has no GitHub reader to watch pull request ${url}` });
-      return;
-    }
-    let step: PrStep | undefined;
-    try {
-      step = await this.checkPull(run.project, run.ticketId, url, true);
-    } catch (error) {
-      this.runEvent(run, 'error', { runId: run.runId, stage: 'pr_check', message: errorMessage(error) });
-    }
-    if (step !== undefined && step.kind !== 'wait') {
-      await this.finish(run, step.decision);
-      return;
-    }
-    const failure = await this.blockOnOpenPull(run, url, decision.result.summary);
-    if (failure !== undefined) {
-      await this.finish(run, { kind: 'blocked', reason: `PR mode: could not block the ticket on its pull request (${failure}); pull request ${url}` });
-      return;
-    }
-    insertPrWatch(this.deps.db, {
-      run_id: run.runId, project: run.project.name, ticket: run.ticketId, pr_url: url, since: this.deps.now().toISOString(), verified: step === undefined ? 0 : 1,
-    });
-    this.runEvent(run, 'deploy', { runId: run.runId, stage: 'pr_open', url });
     await this.cleanup(run, decision, false, { status: PR_REVIEW_STATUS, outcome: PR_REVIEW_OUTCOME });
     this.prWatches.start();
   }
 
-  private async blockOnOpenPull(run: ActiveRun, url: string, summary: string): Promise<string | undefined> {
-    try {
-      const version = (await run.wb.getTicket(run.ticketId)).version;
-      await run.wb.updateTicket(run.ticketId, version, prOpenPatch(url), run.lease.token);
-    } catch (error) {
-      return this.deps.redactor.redact(errorMessage(error));
-    }
-    try {
-      await run.wb.comment(run.ticketId, this.deps.redactor.redact(`Pull request: ${url}\nBlocked on it until GitHub merges it (auto-merge on).\n\n${summary}`));
-    } catch (error) {
-      this.runEvent(run, 'error', { runId: run.runId, stage: 'pr_comment', message: errorMessage(error) });
-    }
-    return undefined;
+  private createPrDelivery(): PrDelivery {
+    return new PrDelivery({
+      db: this.deps.db,
+      now: this.deps.now,
+      config: this.deps.config,
+      redactor: this.deps.redactor,
+      reader: this.deps.githubPulls,
+      githubToken: (project) => this.secret(githubTokenSecretOf(project)),
+      workbench: this.deps.workbench,
+      questions: this.deps.questions,
+      finalizeBackoffMs: this.finalizeBackoffMs,
+      mainHead: (project) => this.mainHead(project),
+      checkLive: (row, decision) => this.live.checkLater(row.project, row.ticket, row.run_id, decision, false),
+      notifyRefusedReview: (input) => this.presentation.notifyRefusedReview(input),
+      endRow: (runId, status, outcome, reason) => this.endRow(runId, status, outcome, reason),
+      ticketChangedStatus: TICKET_CHANGED_STATUS,
+      event: (kind, fields) => this.event(kind, fields),
+      onPushDeployDone: this.deps.onPushDeployDone,
+    });
   }
 
-  private async checkPull(project: ProjectConfig, ticketId: string, url: string, requireAutoMerge: boolean): Promise<PrStep> {
-    const reader = this.deps.githubPulls;
-    if (reader === undefined) throw new Error('no GitHub pull request reader is configured');
-    const ref = parsePullUrl(url, project.repo);
-    if (ref === undefined) throw new Error(`${url} is not a pull request of ${project.repo}`);
-    const token = await this.secret(githubTokenSecretOf(project));
-    const pull = await reader.readPull(ref, token);
-    const checks = pull.merged || pull.state === 'closed' ? undefined : await reader.readChecks(ref.slug, pull.headSha, token);
-    return evaluatePull(pull, checks, { ticketId, ref, requireAutoMerge });
-  }
-
-  private async checkWatchedPull(row: PrWatchRow): Promise<PrStep> {
-    const project = this.deps.config.projects.find((candidate) => candidate.name === row.project);
-    if (project === undefined || deliveryModeOf(project) !== 'pr') {
-      return { kind: 'failed', decision: { kind: 'blocked', reason: `pull request ${row.pr_url}: project ${row.project} is no longer a PR-mode project in projects.json, so Bullpen stopped watching it` } };
-    }
-    return this.checkPull(project, row.ticket, row.pr_url, row.verified === 0);
+  private prRunOf(run: ActiveRun): PrRun {
+    return {
+      runId: run.runId,
+      ticketId: run.ticketId,
+      project: run.project,
+      claimToken: run.lease.token,
+      wb: run.wb,
+      record: (kind, payload) => this.runEvent(run, kind, payload),
+    };
   }
 
   private createPrWatches(): PrWatches {
@@ -1838,80 +1809,13 @@ export class Supervisor {
       db: this.deps.db,
       now: this.deps.now,
       intervalMs: this.deps.heartbeatMs,
-      check: (row) => this.checkWatchedPull(row),
-      finish: (row, decision) => this.finishPrWatch(row, decision),
+      check: (row) => this.pulls.checkWatched(row),
+      finish: (row, decision) => this.pulls.finishWatch(row, decision),
       logError: (row, message) => {
         const context = row === undefined ? {} : { project: row.project, ticket: row.ticket };
         this.event('error', { ...context, payload: { runId: row?.run_id ?? null, stage: 'pr_check', message } });
       },
     });
-  }
-
-  private async finishPrWatch(row: PrWatchRow, merged: Extract<Decision, { kind: 'done' | 'blocked' }>): Promise<boolean> {
-    const context = { project: row.project, ticket: row.ticket };
-    const wb = this.deps.workbench(coordinatorAgent(row.project, row.ticket));
-    let state: TicketState;
-    try {
-      state = await wb.getTicketState(row.ticket);
-    } catch (error) {
-      this.event('error', { ...context, payload: { runId: row.run_id, stage: 'pr_check', message: `could not re-read the ticket: ${errorMessage(error)}` } });
-      return false;
-    }
-    if (!waitsOnPull({ status: state.ticket.status, blocker: state.blocker }, row.pr_url)) {
-      this.event('error', { ...context, payload: { runId: row.run_id, stage: 'pr_check', message: `ticket no longer waits on ${row.pr_url} (now ${state.ticket.status}) before it was decided; not overwritten` } });
-      this.endRow(row.run_id, TICKET_CHANGED_STATUS, TICKET_CHANGED_STATUS);
-      return true;
-    }
-    const decision = merged.kind === 'done' ? await this.live.checkLater(row.project, row.ticket, row.run_id, merged, false) : merged;
-    if (decision.kind !== 'done' && decision.kind !== 'blocked') return false;
-    const target = {
-      wb,
-      ticketId: row.ticket,
-      claimToken: undefined,
-      redact: (text: string): string => this.deps.redactor.redact(text),
-      retryDelayMs: this.finalizeBackoffMs,
-      questions: this.deps.questions,
-      retroactiveReason: `pull request ${row.pr_url} was merged by GitHub; the ticket waited on it, so it holds no claim`,
-      withdrawReason: `pull request ${row.pr_url} was not merged`,
-    };
-    try {
-      await applyDecisionToWorkbench(target, decision);
-    } catch (error) {
-      if (state.ticket.status === PR_REVIEW_STATUS && isForbidden(error)) {
-        await this.endRefusedReviewWatch(row, errorMessage(error));
-        return true;
-      }
-      this.event('error', { ...context, payload: { runId: row.run_id, stage: 'pr_check', message: `workbench finalize failed, retrying at the next check: ${errorMessage(error)}` } });
-      return false;
-    }
-    const outcome = outcomeEventFor(decision);
-    if (outcome !== undefined) this.event(outcome.kind, { ...context, payload: { runId: row.run_id, ...outcome.payload } });
-    this.endRow(row.run_id, FINAL_STATUS[decision.kind], decision.kind);
-    if (decision.kind === 'done') this.afterPrMerged(row, decision);
-    return true;
-  }
-
-  private async endRefusedReviewWatch(row: PrWatchRow, message: string): Promise<void> {
-    this.event('error', { project: row.project, ticket: row.ticket, payload: { runId: row.run_id, stage: 'pr_check', message: `Workbench refused to move the ticket out of review; watch ended: ${message}` } });
-    this.endRow(row.run_id, REVIEW_REFUSED_STATUS, REVIEW_REFUSED_STATUS, message);
-    await this.presentation.notifyRefusedReview({
-      runId: row.run_id,
-      ticketId: row.ticket,
-      prUrl: row.pr_url,
-      message,
-      onError: (failure) => this.event('error', { project: row.project, ticket: row.ticket, payload: { runId: row.run_id, stage: 'pr_review_notice', message: failure } }),
-    });
-  }
-
-  private afterPrMerged(row: PrWatchRow, decision: Extract<Decision, { kind: 'done' }>): void {
-    const hook = this.deps.onPushDeployDone;
-    const project = this.deps.config.projects.find((candidate) => candidate.name === row.project);
-    if (hook === undefined || project === undefined || project.deploy.kind !== 'push' || project.healthUrl === undefined) return;
-    try {
-      hook({ project, ticket: row.ticket, commit: decision.result.evidence.commit });
-    } catch (error) {
-      this.event('error', { project: row.project, ticket: row.ticket, payload: { runId: row.run_id, message: `onPushDeployDone failed: ${errorMessage(error)}` } });
-    }
   }
 
   private afterPushDeploy(run: ActiveRun, decision: Decision): void {
@@ -1953,44 +1857,18 @@ export class Supervisor {
     } catch (error) {
       await this.killCoordProcessesIfOnlyRun(run.runId);
       const failed: Decision = { kind: 'blocked', reason: errorMessage(error) };
-      const checked = await this.checkMainUntouched(run, before, failed);
+      const checked = await this.pulls.checkMainUntouched(this.prRunOf(run), before, failed);
       if (checked !== failed) return checked;
       throw error;
     }
     await this.killCoordProcessesIfOnlyRun(run.runId);
-    return this.checkMainUntouched(run, before, decision);
+    return this.pulls.checkMainUntouched(this.prRunOf(run), before, decision);
   }
 
   private async mainHead(project: ProjectConfig): Promise<string> {
     const head = (await this.listRemoteRefs(project)).get(DOCS_MAIN_REF);
     if (head === undefined) throw new Error(`${project.repo} lists no ${DOCS_MAIN_REF}`);
     return head;
-  }
-
-  private async checkMainUntouched(run: ActiveRun, before: string, decision: Decision): Promise<Decision> {
-    if (decision.kind === 'lost_claim' || decision.kind === 'shutdown') return decision;
-    const blocked = (why: string): Decision => {
-      this.runEvent(run, 'warn', { runId: run.runId, stage: 'pr_main_pushed', message: why });
-      return { kind: 'blocked', reason: `PR mode: ${why}; Kevin must check main` };
-    };
-    let after: string;
-    try {
-      after = await this.mainHead(run.project);
-    } catch (error) {
-      return blocked(`could not list main after the run (${errorMessage(error)}), so a push to main cannot be ruled out`);
-    }
-    if (after === before) return decision;
-    const reader = this.deps.githubPulls;
-    const slug = repoSlugOf(run.project.repo);
-    if (reader === undefined || slug === undefined) return blocked(`main moved during the run (${before}..${after}) and Bullpen cannot read GitHub to check how`);
-    let direct: string[];
-    try {
-      direct = await reader.directMainCommits(slug, before, after, await this.secret(githubTokenSecretOf(run.project)));
-    } catch (error) {
-      return blocked(`main moved during the run (${before}..${after}) and Bullpen could not check that each commit came from a merged pull request (${errorMessage(error)})`);
-    }
-    if (direct.length === 0) return decision;
-    return blocked(`main moved during the run through ${direct.length} commit(s) not merged from a pull request: ${direct.slice(0, 5).join(', ')}`);
   }
 
   private async runCoordinatorAttempts(run: ActiveRun): Promise<Decision> {

@@ -1,0 +1,214 @@
+import type { DatabaseSync } from 'node:sqlite';
+import { deliveryModeOf } from '../config.js';
+import type { AppConfig, ProjectConfig } from '../config.js';
+import { parsePullUrl, pullUrlOf, repoSlugOf } from '../clients/github-pulls.js';
+import type { GitHubPullReader } from '../clients/github-pulls.js';
+import { WorkbenchError } from '../clients/workbench.js';
+import type { TicketState, WorkbenchClient, WorkbenchQuestionClient } from '../clients/workbench.js';
+import type { EventKind } from '../store/events.js';
+import type { Redactor } from '../store/redact.js';
+import { errorMessage } from '../errors.js';
+import { applyDecisionToWorkbench, FINAL_STATUS, outcomeEventFor } from './finalize.js';
+import type { Decision } from './finalize.js';
+import { coordinatorAgent } from './paths.js';
+import { evaluatePull, insertPrWatch, prOpenPatch, PR_REVIEW_STATUS, waitsOnPull } from './pr-watch.js';
+import type { PrStep, PrWatchRow } from './pr-watch.js';
+import type { Presentation } from './presentation.js';
+
+const REVIEW_REFUSED_STATUS = 'review_refused';
+const HTTP_FORBIDDEN = 403;
+
+type DoneDecision = Extract<Decision, { kind: 'done' }>;
+type DecidedPull = Extract<Decision, { kind: 'done' | 'blocked' }>;
+
+export interface PrRun {
+  runId: string;
+  ticketId: string;
+  project: ProjectConfig;
+  claimToken: string;
+  wb: Pick<WorkbenchClient, 'getTicket' | 'updateTicket' | 'comment'>;
+  record: (kind: EventKind, payload: Record<string, unknown>) => void;
+}
+
+export type PullHandoff = { kind: 'finish'; decision: Decision } | { kind: 'watching' };
+
+export interface PrDeliveryHost {
+  db: DatabaseSync;
+  now: () => Date;
+  config: AppConfig;
+  redactor: Redactor;
+  reader: GitHubPullReader | undefined;
+  githubToken: (project: ProjectConfig) => Promise<string>;
+  workbench: (agent: string) => WorkbenchClient;
+  questions: WorkbenchQuestionClient | undefined;
+  finalizeBackoffMs: number;
+  mainHead: (project: ProjectConfig) => Promise<string>;
+  checkLive: (row: PrWatchRow, decision: DoneDecision) => Promise<Decision>;
+  notifyRefusedReview: Presentation['notifyRefusedReview'];
+  endRow: (runId: string, status: string, outcome: string, reason?: string) => void;
+  ticketChangedStatus: string;
+  event: (kind: EventKind, fields: { project: string; ticket: string; payload: Record<string, unknown> }) => void;
+  onPushDeployDone: ((deploy: { project: ProjectConfig; ticket: string; commit: string | undefined }) => void) | undefined;
+}
+
+function isForbidden(error: unknown): boolean {
+  return error instanceof WorkbenchError && error.status === HTTP_FORBIDDEN;
+}
+
+export class PrDelivery {
+  constructor(private readonly host: PrDeliveryHost) {}
+
+  async handOff(run: PrRun, decision: DoneDecision): Promise<PullHandoff> {
+    const ref = parsePullUrl(decision.result.evidence.url ?? '', run.project.repo);
+    if (ref === undefined) {
+      return { kind: 'finish', decision: { kind: 'blocked', reason: `PR mode: the result names no pull request of ${run.project.repo} in evidence.url` } };
+    }
+    const url = pullUrlOf(ref);
+    if (this.host.reader === undefined) {
+      return { kind: 'finish', decision: { kind: 'blocked', reason: `PR mode: Bullpen has no GitHub reader to watch pull request ${url}` } };
+    }
+    let step: PrStep | undefined;
+    try {
+      step = await this.checkPull(run.project, run.ticketId, url, true);
+    } catch (error) {
+      run.record('error', { runId: run.runId, stage: 'pr_check', message: errorMessage(error) });
+    }
+    if (step !== undefined && step.kind !== 'wait') return { kind: 'finish', decision: step.decision };
+    const failure = await this.blockOnOpenPull(run, url, decision.result.summary);
+    if (failure !== undefined) {
+      return { kind: 'finish', decision: { kind: 'blocked', reason: `PR mode: could not block the ticket on its pull request (${failure}); pull request ${url}` } };
+    }
+    insertPrWatch(this.host.db, {
+      run_id: run.runId, project: run.project.name, ticket: run.ticketId, pr_url: url, since: this.host.now().toISOString(), verified: step === undefined ? 0 : 1,
+    });
+    run.record('deploy', { runId: run.runId, stage: 'pr_open', url });
+    return { kind: 'watching' };
+  }
+
+  async checkWatched(row: PrWatchRow): Promise<PrStep> {
+    const project = this.host.config.projects.find((candidate) => candidate.name === row.project);
+    if (project === undefined || deliveryModeOf(project) !== 'pr') {
+      return { kind: 'failed', decision: { kind: 'blocked', reason: `pull request ${row.pr_url}: project ${row.project} is no longer a PR-mode project in projects.json, so Bullpen stopped watching it` } };
+    }
+    return this.checkPull(project, row.ticket, row.pr_url, row.verified === 0);
+  }
+
+  async finishWatch(row: PrWatchRow, merged: DecidedPull): Promise<boolean> {
+    const context = { project: row.project, ticket: row.ticket };
+    const wb = this.host.workbench(coordinatorAgent(row.project, row.ticket));
+    let state: TicketState;
+    try {
+      state = await wb.getTicketState(row.ticket);
+    } catch (error) {
+      this.host.event('error', { ...context, payload: { runId: row.run_id, stage: 'pr_check', message: `could not re-read the ticket: ${errorMessage(error)}` } });
+      return false;
+    }
+    if (!waitsOnPull({ status: state.ticket.status, blocker: state.blocker }, row.pr_url)) {
+      this.host.event('error', { ...context, payload: { runId: row.run_id, stage: 'pr_check', message: `ticket no longer waits on ${row.pr_url} (now ${state.ticket.status}) before it was decided; not overwritten` } });
+      this.host.endRow(row.run_id, this.host.ticketChangedStatus, this.host.ticketChangedStatus);
+      return true;
+    }
+    const decision = merged.kind === 'done' ? await this.host.checkLive(row, merged) : merged;
+    if (decision.kind !== 'done' && decision.kind !== 'blocked') return false;
+    const target = {
+      wb,
+      ticketId: row.ticket,
+      claimToken: undefined,
+      redact: (text: string): string => this.host.redactor.redact(text),
+      retryDelayMs: this.host.finalizeBackoffMs,
+      questions: this.host.questions,
+      retroactiveReason: `pull request ${row.pr_url} was merged by GitHub; the ticket waited on it, so it holds no claim`,
+      withdrawReason: `pull request ${row.pr_url} was not merged`,
+    };
+    try {
+      await applyDecisionToWorkbench(target, decision);
+    } catch (error) {
+      if (state.ticket.status === PR_REVIEW_STATUS && isForbidden(error)) {
+        await this.endRefusedReviewWatch(row, errorMessage(error));
+        return true;
+      }
+      this.host.event('error', { ...context, payload: { runId: row.run_id, stage: 'pr_check', message: `workbench finalize failed, retrying at the next check: ${errorMessage(error)}` } });
+      return false;
+    }
+    const outcome = outcomeEventFor(decision);
+    if (outcome !== undefined) this.host.event(outcome.kind, { ...context, payload: { runId: row.run_id, ...outcome.payload } });
+    this.host.endRow(row.run_id, FINAL_STATUS[decision.kind], decision.kind);
+    if (decision.kind === 'done') this.afterMerged(row, decision);
+    return true;
+  }
+
+  async checkMainUntouched(run: Pick<PrRun, 'runId' | 'project' | 'record'>, before: string, decision: Decision): Promise<Decision> {
+    if (decision.kind === 'lost_claim' || decision.kind === 'shutdown') return decision;
+    const blocked = (why: string): Decision => {
+      run.record('warn', { runId: run.runId, stage: 'pr_main_pushed', message: why });
+      return { kind: 'blocked', reason: `PR mode: ${why}; Kevin must check main` };
+    };
+    let after: string;
+    try {
+      after = await this.host.mainHead(run.project);
+    } catch (error) {
+      return blocked(`could not list main after the run (${errorMessage(error)}), so a push to main cannot be ruled out`);
+    }
+    if (after === before) return decision;
+    const reader = this.host.reader;
+    const slug = repoSlugOf(run.project.repo);
+    if (reader === undefined || slug === undefined) return blocked(`main moved during the run (${before}..${after}) and Bullpen cannot read GitHub to check how`);
+    let direct: string[];
+    try {
+      direct = await reader.directMainCommits(slug, before, after, await this.host.githubToken(run.project));
+    } catch (error) {
+      return blocked(`main moved during the run (${before}..${after}) and Bullpen could not check that each commit came from a merged pull request (${errorMessage(error)})`);
+    }
+    if (direct.length === 0) return decision;
+    return blocked(`main moved during the run through ${direct.length} commit(s) not merged from a pull request: ${direct.slice(0, 5).join(', ')}`);
+  }
+
+  private async blockOnOpenPull(run: PrRun, url: string, summary: string): Promise<string | undefined> {
+    try {
+      const version = (await run.wb.getTicket(run.ticketId)).version;
+      await run.wb.updateTicket(run.ticketId, version, prOpenPatch(url), run.claimToken);
+    } catch (error) {
+      return this.host.redactor.redact(errorMessage(error));
+    }
+    try {
+      await run.wb.comment(run.ticketId, this.host.redactor.redact(`Pull request: ${url}\nBlocked on it until GitHub merges it (auto-merge on).\n\n${summary}`));
+    } catch (error) {
+      run.record('error', { runId: run.runId, stage: 'pr_comment', message: errorMessage(error) });
+    }
+    return undefined;
+  }
+
+  private async checkPull(project: ProjectConfig, ticketId: string, url: string, requireAutoMerge: boolean): Promise<PrStep> {
+    const reader = this.host.reader;
+    if (reader === undefined) throw new Error('no GitHub pull request reader is configured');
+    const ref = parsePullUrl(url, project.repo);
+    if (ref === undefined) throw new Error(`${url} is not a pull request of ${project.repo}`);
+    const token = await this.host.githubToken(project);
+    const pull = await reader.readPull(ref, token);
+    const checks = pull.merged || pull.state === 'closed' ? undefined : await reader.readChecks(ref.slug, pull.headSha, token);
+    return evaluatePull(pull, checks, { ticketId, ref, requireAutoMerge });
+  }
+
+  private async endRefusedReviewWatch(row: PrWatchRow, message: string): Promise<void> {
+    this.host.event('error', { project: row.project, ticket: row.ticket, payload: { runId: row.run_id, stage: 'pr_check', message: `Workbench refused to move the ticket out of review; watch ended: ${message}` } });
+    this.host.endRow(row.run_id, REVIEW_REFUSED_STATUS, REVIEW_REFUSED_STATUS, message);
+    await this.host.notifyRefusedReview({
+      runId: row.run_id,
+      ticketId: row.ticket,
+      prUrl: row.pr_url,
+      message,
+      onError: (failure) => this.host.event('error', { project: row.project, ticket: row.ticket, payload: { runId: row.run_id, stage: 'pr_review_notice', message: failure } }),
+    });
+  }
+
+  private afterMerged(row: PrWatchRow, decision: DoneDecision): void {
+    const hook = this.host.onPushDeployDone;
+    const project = this.host.config.projects.find((candidate) => candidate.name === row.project);
+    if (hook === undefined || project === undefined || project.deploy.kind !== 'push' || project.healthUrl === undefined) return;
+    try {
+      hook({ project, ticket: row.ticket, commit: decision.result.evidence.commit });
+    } catch (error) {
+      this.host.event('error', { project: row.project, ticket: row.ticket, payload: { runId: row.run_id, message: `onPushDeployDone failed: ${errorMessage(error)}` } });
+    }
+  }
+}
