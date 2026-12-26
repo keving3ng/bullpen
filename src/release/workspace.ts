@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { abortAfter } from '../async.js';
 import type { CoordUser } from '../config.js';
 import { copyCoordFile } from '../coordinator/guarded-push.js';
 import { COORD_DIR_MODE, RUNS_DIR_MODE } from '../coordinator/paths.js';
@@ -121,11 +122,12 @@ function runAsCoord(command: CoordCommand, user: CoordUser | undefined, signal: 
     );
     child.on('exit', () => {
       killGroup(child.pid);
-      const abandon = setTimeout(() => {
+      const grace = abortAfter(PIPE_GRACE_MS);
+      grace.abort.signal.addEventListener('abort', () => {
         child.stdout.destroy();
         child.stderr.destroy();
-      }, PIPE_GRACE_MS);
-      child.on('close', () => clearTimeout(abandon));
+      });
+      child.on('close', grace.cancel);
     });
     child.on('close', (code) => resolve({ code: code ?? SPAWN_FAILED_CODE, output }));
   });
