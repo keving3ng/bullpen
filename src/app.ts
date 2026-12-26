@@ -10,6 +10,7 @@ import { createWorkbenchArtifactUploader } from './clients/workbench-artifacts.j
 import { currentWaitRows, groupStaleWaits } from './stale-waits.js';
 import type { StaleWaitGroup } from './stale-waits.js';
 import { createKegPrototypesClient } from './clients/keg-prototypes.js';
+import { createTicketEventReader } from './clients/workbench-events.js';
 import { createWorkbenchProjectSaver } from './clients/workbench-projects.js';
 import { runPrototypeSync, syncPrototypes } from './prototypes/sync.js';
 import { readBotkitToken } from './web/botkit-token.js';
@@ -825,7 +826,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     missingKegTokens: () => missingKegServices(kegServicesOf(config.projects), hasDispatchKegToken),
     auditLine: () => latestAuditLine(db, now()),
     learnedLine: () => learnedChangedLine(db, now()),
-    staleWaits: () => staleWaitsOrReport(db, redactor, () => currentWaitRows({ db, projects: config.projects, inactiveProjects: async () => inactiveWorkbenchProjects(leonWorkbench), listTasks: (projectId, status) => leonWorkbench.listTasks(projectId, status), onError: (message) => appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage: 'stale_waits', message } }) }).then((rows) => groupStaleWaits(rows, now()))),
+    staleWaits: () => staleWaitsOrReport(db, redactor, () => currentWaitRows({ listEvents: createTicketEventReader({ baseUrl: config.workbenchUrl, agent: LEON_AGENT, fetch: deps.fetch, token: workbenchToken }), projects: config.projects, inactiveProjects: async () => inactiveWorkbenchProjects(leonWorkbench), listTasks: (projectId, status) => leonWorkbench.listTasks(projectId, status), onError: (message) => appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage: 'stale_waits', message } }) }).then((rows) => groupStaleWaits(rows, now()))),
     failoverLine: () => failoverStatusLine(db, config.failoverCaps, now(), config.tz),
     runtimeLine: () => (config.runtimeSettings ? runtimeDigestLine() : undefined),
     capabilityLine: () => {

@@ -1,21 +1,50 @@
-import type { DatabaseSync } from 'node:sqlite';
 import type { ProjectConfig } from './config.js';
 import type { TaskListStatus, TicketBlocker, WorkbenchTaskDetail } from './clients/workbench.js';
-import { errorMessage } from './errors.js';
+import type { TicketEvent, TicketEventReader } from './clients/workbench-events.js';
+import { errorMessage, isRecord } from './errors.js';
 
 export const STALE_WAIT_DAYS = 3;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const UNKNOWN_OWNER = 'none recorded';
 const BLOCKED = 'blocked';
 
-export function blockedSince(db: DatabaseSync, ticket: string): Date | undefined {
-  const row = db.prepare("SELECT MAX(ts) AS ts FROM events WHERE kind = 'blocked' AND ticket = ?").get(ticket.toUpperCase());
-  const ts = row?.['ts'];
-  return typeof ts === 'string' ? new Date(ts) : undefined;
+const CLAIM_KINDS: ReadonlySet<string> = new Set(['claim', 'claim_recovered', 'claim_resumed', 'claim_transferred', 'claim_expired_requeued']);
+const STATUS_KINDS: ReadonlySet<string> = new Set(['created', 'updated', 'release', 'block_expired', 'dependencies_released', 'review_decided', 'review_withdrawn', 'results_due']);
+const MS_PER_SECOND = 1000;
+const EVENT_READS_AT_ONCE = 5;
+
+function bodyOf(event: TicketEvent): Record<string, unknown> {
+  try {
+    const parsed: unknown = JSON.parse(event.body);
+    return isRecord(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function statusAfter(event: TicketEvent, status: string): string {
+  if (CLAIM_KINDS.has(event.kind)) return 'in_progress';
+  if (!STATUS_KINDS.has(event.kind)) return status;
+  const body = bodyOf(event);
+  const next = body['status'] ?? body['to'];
+  if (typeof next === 'string') return next;
+  return event.kind === 'release' ? 'ready' : status;
+}
+
+export function blockedSince(events: readonly TicketEvent[]): Date | undefined {
+  let status = 'ready';
+  let since: number | undefined;
+  for (const event of events) {
+    const next = statusAfter(event, status);
+    if (next !== BLOCKED) since = undefined;
+    else if (status !== BLOCKED) since = event.createdAt;
+    status = next;
+  }
+  return since === undefined ? undefined : new Date(since * MS_PER_SECOND);
 }
 
 export interface WaitSource {
-  db: DatabaseSync;
+  listEvents: TicketEventReader;
   projects: readonly Pick<ProjectConfig, 'workbenchProject'>[];
   inactiveProjects?: () => Promise<ReadonlySet<string>>;
   listTasks: (projectId: string, status: TaskListStatus) => Promise<WorkbenchTaskDetail[]>;
@@ -38,9 +67,25 @@ export async function currentWaitRows(source: WaitSource): Promise<WaitRow[]> {
       return [];
     }
   }));
-  return perProject.flat()
-    .filter((task) => task.status === BLOCKED)
-    .map((task) => ({ ticket: task.id, blocker: task.listedBlocker ?? undefined, blockedSince: blockedSince(source.db, task.id) }));
+  return datedRows(source, perProject.flat().filter((task) => task.status === BLOCKED));
+}
+
+async function datedRow(source: WaitSource, task: WorkbenchTaskDetail): Promise<WaitRow> {
+  const row = { ticket: task.id, blocker: task.listedBlocker ?? undefined };
+  try {
+    return { ...row, blockedSince: blockedSince(await source.listEvents(task.id)) };
+  } catch (error) {
+    source.onError(`stale waits: ${task.id} could not be dated: ${errorMessage(error)}`);
+    return { ...row, blockedSince: undefined };
+  }
+}
+
+async function datedRows(source: WaitSource, tasks: readonly WorkbenchTaskDetail[]): Promise<WaitRow[]> {
+  const rows: WaitRow[] = [];
+  for (let start = 0; start < tasks.length; start += EVENT_READS_AT_ONCE) {
+    rows.push(...await Promise.all(tasks.slice(start, start + EVENT_READS_AT_ONCE).map((task) => datedRow(source, task))));
+  }
+  return rows;
 }
 
 export interface WaitRow {
