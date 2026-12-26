@@ -1037,7 +1037,7 @@ export class ReleaseJob {
   }
 
   private async announceLoosening({ commitSha, text }: LooseningNotice): Promise<void> {
-    await this.noticeOnce({ kind: 'job_report', message: 'release.loosens', ref: `release:loosens:${commitSha}`, text: this.deps.redactor.redact(text) });
+    await this.noticeOnce({ kind: 'command_reply', message: 'release.loosens', ref: `release:loosens:${commitSha}`, text: this.deps.redactor.redact(text) });
   }
 
   private async runChild(input: Parameters<ReleaseJobDeps['run']>[0]): Promise<RunResult> {

@@ -99,6 +99,7 @@ interface Setup {
   joinFails?: boolean;
   candidateFails?: boolean;
   dependents?: string[];
+  loosens?: string;
   outcomes?: ReleaseRunOutcome[];
   blame?: Array<string | undefined>;
   notes?: { changes: string[]; together?: string };
@@ -260,6 +261,7 @@ function setup(options: Setup = {}) {
     commitsSince: async () => (options.subjects ?? SUBJECTS).map((subject, index) => ({ sha: shaOf(index), subject })),
     run: async (input, signal) => {
       runs.push(input);
+      if (options.loosens !== undefined) await input.announceLoosening({ commitSha: clock.head, text: options.loosens });
       lastCommit = input.bundlePath === CANDIDATE_BUNDLE ? CANDIDATE : clock.head;
       options.during?.('run');
       if (options.runUntilAborted === true) {
@@ -2012,4 +2014,13 @@ test('BULLPEN-349: a folder that cannot be removed is logged and the rest are st
   assert.deepEqual(removed, ['next']);
   const logged = listEvents(h.db, 0, 50).filter((entry) => entry.payload['stage'] === 'release_sweep');
   assert.deepEqual(logged.map((entry) => entry.payload['release']), ['stuck']);
+});
+
+test('BULLPEN-583: a loosened rule is sent to Kevin at once, once per commit, even with the decision queue on', async () => {
+  const h = setup({ decisionQueue: true, loosens: 'This release loosens a rule: anyone may read it.' });
+  await h.beats(1);
+  const input = h.runs[0];
+  assert.ok(input !== undefined);
+  await input.announceLoosening({ commitSha: HEAD, text: 'This release loosens a rule: anyone may read it.' });
+  assert.equal(h.sent.filter((text) => text.includes('loosens a rule')).length, 1, h.sent.join('\n'));
 });

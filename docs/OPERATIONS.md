@@ -610,8 +610,8 @@ When they differ (or Keg records none) it:
    own reviewer and submits to Keg. `claude` runs as root with no tools and no settings files, in a folder under the
    release folder. The review runs in its own process, killed if it has not stopped 10 s after the release is stopped or
    its 45 minutes end, so nothing in a change can stall the service. `BULLPEN_SELF_DEPLOY_ALSO` = the other tickets and `BULLPEN_TICKET_TITLE` = `Ship BULLPEN-a/b/c`.
-   When the reviewer says the change loosens an approval, login, access or secret rule, Kevin gets one notice after
-   Keg accepts it; nothing is held.
+   When the reviewer says the change loosens an approval, login, access or secret rule, Kevin gets one Telegram message
+   (sent at once, not put in the log) after Keg accepts it; the message holds nothing.
    Autonomy and the active runs are re-checked every 30 s while it runs; once
    paused, or once a run started, the child is aborted and the release abandoned (tried again on a later beat). The credential is revoked when the child exits.
    The workspace is removed when the release ends. On the first look after each start, Bullpen also removes any

@@ -1,7 +1,7 @@
 import { dirname, join } from 'node:path';
 import { blockedTickets, runReviewer, toKegReview } from './reviewer.js';
 import type { ClaudeRunner, DiffPart, ReviewFinding, ReviewTicket, ReviewVerdict } from './reviewer.js';
-import { awaitSelfDeployOutcome, DEFAULT_POLL_INTERVAL_MS, DEFAULT_POLL_TIMEOUT_MS, failureReason, PENDING_APPROVAL } from './await-outcome.js';
+import { awaitSelfDeployOutcome, DEFAULT_POLL_INTERVAL_MS, DEFAULT_POLL_TIMEOUT_MS, failureReason } from './await-outcome.js';
 import type { PollSettings, SelfDeployOutcome } from './await-outcome.js';
 import { COMMIT_SHA_PATTERN, lastSucceededCommit, listRecentSelfDeploys, liveReleaseCommit, refusalReason, submitSelfDeploy } from './submit.js';
 import type { KegConnection, SelfDeployAccepted, SelfDeploySubmission } from './submit.js';
@@ -337,11 +337,10 @@ async function testAndReview(deps: SelfDeployDeps, diff: string, base: string, t
   return review;
 }
 
-async function announceLoosening(deps: SelfDeployDeps, loosens: string | undefined, commitSha: string, tickets: readonly string[], held: boolean): Promise<void> {
+async function announceLoosening(deps: SelfDeployDeps, loosens: string | undefined, commitSha: string, tickets: readonly string[]): Promise<void> {
   if (loosens === undefined) return;
   const rule = loosens.replace(/\s+/g, ' ').slice(0, MAX_LOOSENS_CHARS);
-  const next = held ? 'It is waiting for your tap.' : 'Nothing to tap. Use Roll back if you did not want this.';
-  const text = `This release loosens a rule: ${rule} (${tickets.join(', ')}). ${next}`;
+  const text = `This release loosens a rule: ${rule} (${tickets.join(', ')}). This message needs nothing from you. If you do not want the change, use Roll back once it is live.`;
   deps.print(`self-deploy: ${text}`);
   try {
     await deps.announceLoosening?.({ commitSha, text });
@@ -443,8 +442,7 @@ async function deploy(deps: SelfDeployDeps): Promise<void> {
   deps.print(JSON.stringify(accepted));
   const summary = releaseReviewOf(verdict, riskCategories(diff).map(({ category }) => category));
   await recordSelfDeploy(deps, settings, accepted, commitSha, { diff: diffStat, reviewedFiles: verdict.reviewedFiles ?? [], summary }, notes);
-  const held = needsKevin.length > 0 || accepted.state === PENDING_APPROVAL;
-  await announceLoosening(deps, verdict.loosens, commitSha, range.tickets, held);
+  await announceLoosening(deps, verdict.loosens, commitSha, range.tickets);
   const poll = pollSettingsFrom(deps);
   const outcome = await awaitSelfDeployOutcome(connection, accepted.self_deploy_id, accepted.state, deps.fetch, poll);
   reportOutcome(deps, accepted.self_deploy_id, outcome, poll.timeoutMs);
