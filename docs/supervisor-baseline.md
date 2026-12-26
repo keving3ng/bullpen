@@ -225,3 +225,26 @@ API-credit notices already had their own modules, so they did not move.
 To revert, find the commit `presentation.ts sends notices, result pictures and design choices` with
 `git log --oneline --grep BULLPEN-273`, run `git revert <sha>`, then `npm test`. It reverts alone: the commit that pins
 today's behaviour comes before it and passes with or without it. No schema or stored data changed.
+
+### Environment and worktree preparation (BULLPEN-275)
+
+`run-workspace.ts` builds a run's directories, seed bundles, worktrees, dependencies and environment, and removes them.
+It is the setup and removal half of area G. The supervisor keeps what decides and owns:
+
+- Credentials. The supervisor reads every secret (coordinator auth, repo token, tool repo token) and passes the values
+  in, in the same order as before. The module cannot read the vault and imports no protected module.
+- Repository locks. The supervisor owns the one `KeyedLock` and passes it in, so a held-commit branch and a worktree
+  change on the same repo still queue behind each other.
+- Which users and runners exist, the kill-all calls before and after a run, leftover discovery, memory pruning and
+  restart reconciliation.
+
+| `run-workspace.ts` | What it does | Supervisor calls it |
+| --- | --- | --- |
+| `clearEarlierWorkDir` | saves unpushed work of an earlier run and removes its work dir, or fails setup | first thing in setup |
+| `prepare`, `prepareGuarded` | seed bundles, run dir, repos dir, worktrees, coordinator env | after the credentials are read |
+| `readyDependencies` | puts the cached `node_modules` in a coord run's worktree | after setup |
+| `removeWorktreeLogged`, `removeRunDir`, `unlinkIfPresent`, `isRunWorkDir` | cleanup inside the repos and run dirs | at run end, restart, self-deploy hand-off, leftover cleanup |
+
+To revert, find the commit `run-workspace.ts prepares and removes each run's environment and worktrees` with
+`git log --oneline --grep BULLPEN-275`, run `git revert <sha>`, then `npm test`. It reverts alone: the commit that pins
+today's behaviour comes before it and passes with or without it. No schema or stored data changed.
