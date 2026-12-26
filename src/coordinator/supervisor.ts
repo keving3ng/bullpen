@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { DEFAULT_GITHUB_TOKEN_SECRET, KEG_CLI_TOKEN_SECRET, deliveryModeOf, deniedPathsOf, dispatchPriorityOf, githubTokenSecretOf, guardedRunRefusal, hasGuardedPush, prBranchFor, prototypeRunRefusal, sandboxOf, ticketPrefixOf } from '../config.js';
+import { DEFAULT_GITHUB_TOKEN_SECRET, KEG_CLI_TOKEN_SECRET, deliveryModeOf, dispatchPriorityOf, githubTokenSecretOf, guardedRunRefusal, hasGuardedPush, prBranchFor, prototypeRunRefusal, sandboxOf, ticketPrefixOf } from '../config.js';
 import type { AppConfig, CoordUser, ProjectConfig, Sandbox } from '../config.js';
 import { refuseEditedPrototypeTicket } from '../prototypes/approval.js';
 import { refusePrototypeStart } from '../prototypes/budget.js';
@@ -20,6 +20,8 @@ import type { KegSelfDeployRow } from '../clients/keg-self-deploys.js';
 import { ClaimLease, renewStoredClaim } from './claim-lease.js';
 import { guardedPush, seedMainBundle } from './guarded-push.js';
 import type { GuardedPushInput, GuardedPushOutcome, SeedBundle, SeedInput } from './guarded-push.js';
+import { pushGuarded } from './guarded-delivery.js';
+import type { GuardedDeliveryHost, GuardedRun } from './guarded-delivery.js';
 import { createGitRunner } from './git.js';
 import { evaluatePull, insertPrWatch, prOpenPatch, PR_REVIEW_OUTCOME, PR_REVIEW_STATUS, PrWatches, waitsOnPull } from './pr-watch.js';
 import type { PrStep, PrWatchRow } from './pr-watch.js';
@@ -246,10 +248,8 @@ export function heldBranchFor(ticketId: string): string {
 
 const CLAIM_FAILED_MODEL = 'none';
 const AUDIT_REASON_MAX_CHARS = 500;
-const GUARDED_BUNDLE_NAME = 'guarded-push.bundle';
 const GUARDED_CHECK_DIR_NAME = 'guarded-push';
 const GUARDED_CHECK_DIR_MODE = 0o700;
-const MAIN_HEAD_REF = 'refs/heads/main';
 
 export interface PushDeployDone {
   project: ProjectConfig;
@@ -1728,62 +1728,34 @@ export class Supervisor {
 
   private async pushGuarded(run: ActiveRun, decision: Extract<Decision, { kind: 'done' }>): Promise<Decision> {
     await this.killCoordProcessesIfOnlyRun(run.runId);
-    const pr = deliveryModeOf(run.project) === 'pr';
-    const slug = repoSlugOf(run.project.repo);
-    if (pr && (this.deps.githubPullOpener === undefined || slug === undefined)) {
-      return { kind: 'blocked', reason: `denied paths: Bullpen cannot open a pull request for ${run.project.repo}, so it pushed nothing; the run's work is in its worktree only` };
-    }
-    let token: string;
-    let checkParentDir: string;
-    try {
-      token = await this.secret(githubTokenSecretOf(run.project));
-      checkParentDir = this.guardedCheckParentDir();
-    } catch (error) {
-      return { kind: 'blocked', reason: `denied paths: Bullpen could not set up its check (GitHub token or check dir), so it pushed nothing (${errorMessage(error)})` };
-    }
-    const branch = prBranchFor(run.ticketId);
-    const outcome = await (this.deps.guardedPush ?? guardedPush)({
-      coordGit: this.gitFor(run),
+    return pushGuarded(this.guardedDeliveryHost(), this.guardedRunOf(run), decision);
+  }
+
+  private guardedDeliveryHost(): GuardedDeliveryHost {
+    return {
+      redactor: this.deps.redactor,
+      push: this.deps.guardedPush ?? guardedPush,
       trustedGit: this.trustedGit,
+      opener: this.deps.githubPullOpener,
+      githubToken: (project) => this.secret(githubTokenSecretOf(project)),
+      checkParentDir: () => this.guardedCheckParentDir(),
+      withRepoLock: (repoDir, operation) => this.withRepoLock(repoDir, operation),
+    };
+  }
+
+  private guardedRunOf(run: ActiveRun): GuardedRun {
+    return {
+      runId: run.runId,
+      ticketId: run.ticketId,
+      project: run.project,
+      ticket: run.ticket,
       worktreeDir: run.paths.worktreeDir,
-      bundlePath: join(run.paths.runDir, GUARDED_BUNDLE_NAME),
-      checkParentDir,
-      repoUrl: run.project.repo,
-      authEnv: buildHardenedGitAuthEnv(token, checkParentDir),
-      targetRef: pr ? `refs/heads/${branch}` : MAIN_HEAD_REF,
-      deniedPatterns: deniedPathsOf(run.project),
-      heldBundlePath: this.heldBundlePath(run),
-    });
-    if (outcome.kind === 'denied') {
-      const held = await this.holdCommit(run, outcome.commit);
-      const named = outcome.matches.slice(0, MAX_NAMED_PATHS).join(', ');
-      const more = outcome.matches.length > MAX_NAMED_PATHS ? ` and ${outcome.matches.length - MAX_NAMED_PATHS} more` : '';
-      this.runEvent(run, 'warn', { runId: run.runId, stage: 'denied_paths', commit: outcome.commit, paths: outcome.matches.slice(0, MAX_NAMED_PATHS), count: outcome.matches.length });
-      return {
-        kind: 'blocked',
-        cause: 'user_input',
-        reason: `denied paths: commit ${outcome.commit} changes ${outcome.matches.length} path(s) no agent may change: ${named}${more}. Bullpen did not push it; ${held}. Kevin must review`,
-      };
-    }
-    if (outcome.kind === 'failed') {
-      const held = outcome.commit === undefined ? 'the run\'s work is in its worktree only' : await this.holdCommit(run, outcome.commit);
-      this.runEvent(run, 'error', { runId: run.runId, stage: 'guarded_push', message: outcome.message });
-      return { kind: 'blocked', reason: `denied paths check: Bullpen did not push the run's work (${outcome.message}); ${held}` };
-    }
-    this.runEvent(run, 'deploy', { runId: run.runId, stage: 'guarded_push', commit: outcome.commit, target: pr ? branch : 'main', count: outcome.paths.length });
-    const evidence = { ...decision.result.evidence, commit: outcome.commit, release_id: outcome.commit };
-    if (!pr || slug === undefined || this.deps.githubPullOpener === undefined) {
-      return { kind: 'done', result: { ...decision.result, evidence: { ...evidence, health: 'pushed to main by Bullpen after the denied-paths check' } } };
-    }
-    try {
-      const title = `${run.ticketId}: ${run.ticket?.title ?? 'Bullpen change'}`;
-      const body = this.deps.redactor.redact(`${decision.result.summary}\n\nPushed by Bullpen after its denied-paths check (${outcome.paths.length} changed path(s), none denied).`);
-      const opened = await this.deps.githubPullOpener.open(slug, branch, this.deps.redactor.redact(title), body, token);
-      if (opened.autoMergeError !== undefined) this.runEvent(run, 'warn', { runId: run.runId, stage: 'pr_auto_merge', message: opened.autoMergeError });
-      return { kind: 'done', result: { ...decision.result, evidence: { ...evidence, url: opened.url, health: 'pr opened by Bullpen after the denied-paths check' } } };
-    } catch (error) {
-      return { kind: 'blocked', reason: `denied paths check passed and Bullpen pushed ${branch} (${outcome.commit}), but could not open its pull request: ${errorMessage(error)}; Kevin can open it` };
-    }
+      runDir: run.paths.runDir,
+      repoDir: run.paths.repoDir,
+      heldBranch: heldBranchFor(run.ticketId),
+      coordGit: this.gitFor(run),
+      record: (kind, payload) => this.runEvent(run, kind, payload),
+    };
   }
 
   private guardedCheckParentDir(): string {
@@ -1791,23 +1763,6 @@ export class Supervisor {
     this.fs.mkdir(dir, GUARDED_CHECK_DIR_MODE);
     this.fs.chmod(dir, GUARDED_CHECK_DIR_MODE);
     return dir;
-  }
-
-  private heldBundlePath(run: ActiveRun): string {
-    return join(this.guardedCheckParentDir(), `held-${run.ticketId}-${run.runId}.bundle`);
-  }
-
-  private async holdCommit(run: ActiveRun, commit: string): Promise<string> {
-    const branch = heldBranchFor(run.ticketId);
-    const git = this.gitFor(run);
-    const result = await this.withRepoLock(run.paths.repoDir, () => git(['branch', '--force', branch, commit], run.paths.repoDir));
-    if (result.code === 0) {
-      const bundle = this.heldBundlePath(run);
-      const where = hasGuardedPush(run.project) && existsSync(bundle) ? ` and as Bullpen's own bundle ${bundle}` : '';
-      return `the commit is kept only in Bullpen's local clone of ${run.project.name} as branch ${branch}${where}`;
-    }
-    this.runEvent(run, 'error', { runId: run.runId, stage: 'guarded_push', message: `could not keep ${commit} as ${branch} (exit ${result.code})` });
-    return `Bullpen could not keep it as a local branch (git exit ${result.code})`;
   }
 
   private async deliverPullRequest(run: ActiveRun, decision: Extract<Decision, { kind: 'done' }>): Promise<void> {
