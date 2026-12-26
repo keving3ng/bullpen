@@ -628,7 +628,7 @@ function nextAutoStart(deps: HeartbeatDeps, state: StoredHeartbeat, remaining: S
   for (const project of remaining) {
     if (repoFull(project.name, running, runCeiling)) continue;
     const top = pickAutoStart(deps, state, project, now, started);
-    if (top && (!best || top.priority < best.top.priority)) best = { project, top };
+    if (top && (!best || byPriorityThenScore(top, best.top) < 0)) best = { project, top };
   }
   return best;
 }

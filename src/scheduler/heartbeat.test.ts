@@ -972,3 +972,11 @@ test('BULLPEN-70: a command the resource guard stopped wakes Leon once, fenced a
   const fifth = await runHeartbeat(h.deps);
   assert.match(fifth.changes.find((change) => change.kind === 'resource_limit')?.ref ?? '', /the resource guard failed a pass .*list timed out/);
 });
+
+test('BULLPEN-532: across repos the higher score auto-starts first', async () => {
+  const h = harness({ world: emptyWorld(DAYTIME_NOW) });
+  const spy = withDispatcher(h);
+  h.world.ready = { pour: [{ ...ticket('P-LOW', 'pour'), score: 0.2 }], vivi: [{ ...ticket('V-HIGH', 'vivi'), score: 1.5 }] };
+  await runHeartbeat(h.deps);
+  assert.deepEqual(spy.calls.map((call) => call.ticket), ['V-HIGH', 'P-LOW']);
+});
