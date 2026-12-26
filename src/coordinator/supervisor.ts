@@ -1596,7 +1596,7 @@ export class Supervisor {
   private async showResultPictures(run: ActiveRun, decision: Decision): Promise<Decision> {
     const pictures = run.pictures;
     run.pictures = undefined;
-    if (pictures !== undefined && (await run.lease.confirmLost())) return { kind: 'lost_claim' };
+    if (pictures !== undefined && (await run.lease.confirm()) === 'lost') return { kind: 'lost_claim' };
     return this.presentation.showPictures(this.presentedRun(run), pictures, decision);
   }
 
@@ -1604,7 +1604,7 @@ export class Supervisor {
     const request = run.proposal;
     if (request === undefined || (decision.kind !== 'done' && decision.kind !== 'blocked')) return decision;
     run.proposal = undefined;
-    if (await run.lease.confirmLost()) return { kind: 'lost_claim' };
+    if ((await run.lease.confirm()) === 'lost') return { kind: 'lost_claim' };
     let note: string;
     try {
       if (run.project.prototype !== undefined) throw new Error('a prototype repo is never read with Bullpen\'s GitHub token');
@@ -1749,7 +1749,7 @@ export class Supervisor {
       heldBranch: heldBranchFor(run.ticketId),
       coordGit: this.gitFor(run),
       record: (kind, payload) => this.runEvent(run, kind, payload),
-      claimLost: () => run.lease.confirmLost(),
+      confirmClaim: () => run.lease.confirm(),
     };
   }
 

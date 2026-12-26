@@ -13,6 +13,7 @@ const CLAIM_RECOVERY_REASON =
 const HTTP_CONFLICT = 409;
 
 type LostClaimState = 'ours' | 'other' | 'none';
+export type ClaimConfirmation = 'held' | 'lost' | 'unconfirmed';
 
 export interface ClaimLeaseOptions {
   db: DatabaseSync;
@@ -77,14 +78,17 @@ export class ClaimLease {
 
   renew(): void {
     if (this.renewal !== undefined || this.options.isEnding()) return;
-    this.startRenewal();
+    void this.startRenewal();
   }
 
-  async confirmLost(): Promise<boolean> {
-    await this.renewal;
-    if (this.lost) return true;
-    this.startRenewal();
-    return this.settledLost();
+  async confirm(): Promise<ClaimConfirmation> {
+    for (let attempt = 1; attempt <= FIRST_RENEW_TRIES; attempt += 1) {
+      await this.renewal;
+      if (this.lost) return 'lost';
+      if (await this.startRenewal()) return 'held';
+      if (attempt < FIRST_RENEW_TRIES && !this.lost) await sleep(this.options.renewRetryMs ?? FIRST_RENEW_RETRY_MS);
+    }
+    return this.lost ? 'lost' : 'unconfirmed';
   }
 
   async settledLost(): Promise<boolean> {
@@ -92,10 +96,12 @@ export class ClaimLease {
     return this.lost;
   }
 
-  private startRenewal(): void {
-    this.renewal = this.sendHeartbeat().then(() => undefined).finally(() => {
+  private startRenewal(): Promise<boolean> {
+    const beat = this.sendHeartbeat();
+    this.renewal = beat.then(() => undefined).finally(() => {
       this.renewal = undefined;
     });
+    return beat;
   }
 
   private async sendHeartbeat(): Promise<boolean> {

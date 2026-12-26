@@ -9,8 +9,10 @@ import type { EventKind } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { errorMessage } from '../errors.js';
 import { MAX_NAMED_PATHS } from './docs-guard.js';
+import type { ClaimConfirmation } from './claim-lease.js';
 import { buildHardenedGitAuthEnv } from './env.js';
 import type { Decision } from './finalize.js';
+import { UNCONFIRMED_CLAIM } from './guarded-push.js';
 import type { GuardedPushInput, GuardedPushOutcome } from './guarded-push.js';
 import type { GitRunner } from './worktree.js';
 
@@ -30,7 +32,7 @@ export interface GuardedRun {
   heldBranch: string;
   coordGit: GitRunner;
   record: (kind: EventKind, payload: Record<string, unknown>) => void;
-  claimLost: () => Promise<boolean>;
+  confirmClaim: () => Promise<ClaimConfirmation>;
 }
 
 export interface GuardedDeliveryHost {
@@ -75,7 +77,11 @@ export async function pushGuarded(host: GuardedDeliveryHost, run: GuardedRun, de
     return { kind: 'blocked', reason: `denied paths: Bullpen could not set up its check (GitHub token or check dir), so it pushed nothing (${errorMessage(error)})` };
   }
   const branch = prBranchFor(run.ticketId);
-  if (await run.claimLost()) return { kind: 'lost_claim' };
+  const claim = await run.confirmClaim();
+  if (claim === 'lost') return { kind: 'lost_claim' };
+  if (claim === 'unconfirmed') {
+    return { kind: 'blocked', reason: `denied paths: ${UNCONFIRMED_CLAIM}, so it pushed nothing; the run's work is in its worktree only` };
+  }
   const outcome = await host.push({
     coordGit: run.coordGit,
     trustedGit: host.trustedGit,
@@ -87,7 +93,7 @@ export async function pushGuarded(host: GuardedDeliveryHost, run: GuardedRun, de
     targetRef: pr ? `refs/heads/${branch}` : MAIN_HEAD_REF,
     deniedPatterns: deniedPathsOf(run.project),
     heldBundlePath: heldBundlePath(host, run),
-    claimLost: run.claimLost,
+    confirmClaim: run.confirmClaim,
   });
   if (outcome.kind === 'lost_claim') return { kind: 'lost_claim' };
   if (outcome.kind === 'denied') {
@@ -111,8 +117,10 @@ export async function pushGuarded(host: GuardedDeliveryHost, run: GuardedRun, de
   if (!pr || slug === undefined || host.opener === undefined) {
     return { kind: 'done', result: { ...decision.result, evidence: { ...evidence, health: 'pushed to main by Bullpen after the denied-paths check' } } };
   }
-  if (await run.claimLost()) return { kind: 'lost_claim' };
   try {
+    const claimBeforePull = await run.confirmClaim();
+    if (claimBeforePull === 'lost') return { kind: 'lost_claim' };
+    if (claimBeforePull === 'unconfirmed') throw new Error(UNCONFIRMED_CLAIM);
     const title = `${run.ticketId}: ${run.ticket?.title ?? 'Bullpen change'}`;
     const body = host.redactor.redact(`${decision.result.summary}\n\nPushed by Bullpen after its denied-paths check (${outcome.paths.length} changed path(s), none denied).`);
     const opened = await host.opener.open(slug, branch, host.redactor.redact(title), body, token);

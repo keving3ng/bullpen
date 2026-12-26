@@ -4471,14 +4471,28 @@ test('BULLPEN-555: a lease lost after the coordinator ends stops the next push o
   }
 });
 
-test('BULLPEN-555: a lease lost during the guarded push opens no pull request', async () => {
-  const options = deniedOptions({ overpourDelivery: 'pr', overpourDeploy: { kind: 'none' }, gitResult: mainListing([MAIN_BEFORE]) });
-  options.onGuardedPush = () => { options.heartbeatError = 409; };
+test('BULLPEN-555: a claim Workbench cannot confirm is not pushed; the ticket is blocked and not treated as lost', async () => {
+  const options = deniedOptions({ delayMs: 100 });
   const h = makeHarness(options);
-  const runId = await dispatchAndWait(h);
-  assert.equal(h.runRow(runId)?.['status'], 'lost_claim');
-  assert.equal(h.openCalls.length, 0);
-  assert.deepEqual(writes(h.wbCalls), []);
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
+  await waitFor(() => h.spawns.length === 1);
+  options.heartbeatError = 503;
+  await h.sup.whenIdle(guard.runId ?? '');
+  assert.equal(h.guardedInputs.length, 0);
+  assert.equal(h.runRow(guard.runId ?? '')?.['status'], 'blocked');
+  assert.match(String(lastBlocker(h)['reason']), /did not confirm .* pushed nothing; the run's work is in its worktree/);
+});
+
+test('BULLPEN-555: a claim not confirmed after the guarded push opens no pull request', async () => {
+  for (const [heartbeatError, status] of [[409, 'lost_claim'], [503, 'blocked']] as const) {
+    const options = deniedOptions({ overpourDelivery: 'pr', overpourDeploy: { kind: 'none' }, gitResult: mainListing([MAIN_BEFORE]) });
+    options.onGuardedPush = () => { options.heartbeatError = heartbeatError; };
+    const h = makeHarness(options);
+    const runId = await dispatchAndWait(h);
+    assert.equal(h.runRow(runId)?.['status'], status, status);
+    assert.equal(h.openCalls.length, 0, status);
+    assert.equal(writes(h.wbCalls).length > 0, status === 'blocked', status);
+  }
 });
 
 test('denied paths: no other run starts beside a denied_paths run (exclusive, defence in depth beside its own Unix user)', async () => {

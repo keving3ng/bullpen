@@ -1,5 +1,6 @@
 import { closeSync, constants, fstatSync, mkdtempSync, openSync, readSync, renameSync, rmSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
+import type { ClaimConfirmation } from './claim-lease.js';
 import { deniedMatches } from './denied-paths.js';
 import { parseRawDiff } from './docs-guard.js';
 import type { GitRunner } from './worktree.js';
@@ -27,7 +28,7 @@ export interface GuardedPushInput {
   targetRef: string;
   deniedPatterns: readonly string[];
   heldBundlePath?: string;
-  claimLost: () => Promise<boolean>;
+  confirmClaim: () => Promise<ClaimConfirmation>;
 }
 
 export type GuardedPushOutcome =
@@ -35,6 +36,8 @@ export type GuardedPushOutcome =
   | { kind: 'denied'; commit: string; base: string; paths: string[]; matches: string[] }
   | { kind: 'failed'; message: string; commit?: string }
   | { kind: 'lost_claim' };
+
+export const UNCONFIRMED_CLAIM = 'Workbench did not confirm that Bullpen still holds the ticket claim';
 
 class StepError extends Error {}
 
@@ -146,7 +149,9 @@ export async function guardedPush(input: GuardedPushInput): Promise<GuardedPushO
       return { kind: 'denied', commit, base, paths, matches };
     }
     const force = input.targetRef !== MAIN_REF ? '+' : '';
-    if (await input.claimLost()) return { kind: 'lost_claim' };
+    const claim = await input.confirmClaim();
+    if (claim === 'lost') return { kind: 'lost_claim' };
+    if (claim === 'unconfirmed') throw new StepError(UNCONFIRMED_CLAIM);
     await git(['push', '--quiet', '--no-verify', input.repoUrl, `${force}${commit}:${input.targetRef}`], `git push to ${input.targetRef}`, input.authEnv);
     return { kind: 'pushed', commit, base, paths };
   } catch (error) {

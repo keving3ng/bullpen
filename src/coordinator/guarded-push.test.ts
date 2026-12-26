@@ -67,7 +67,7 @@ async function fixture(): Promise<Fixture> {
       authEnv: {},
       targetRef: 'refs/heads/main',
       deniedPatterns: DENIED,
-      claimLost: async () => false,
+      confirmClaim: async () => 'held',
       ...overrides,
     }),
     remoteHead: async (ref = 'refs/heads/main') => {
@@ -132,14 +132,21 @@ test('a denied path changed by one commit and restored by a later one is still n
   assert.equal(await f.remoteHead(), before);
 });
 
-test('BULLPEN-555: a claim lost while the commit is checked is not pushed', async () => {
-  const f = await fixture();
-  const before = await f.remoteHead();
-  write(f.work, 'services/app/config.yaml', 'a: 2\n');
-  await f.commitAll('ok');
-  const outcome = await guardedPush(f.input({ claimLost: async () => true }));
-  assert.equal(outcome.kind, 'lost_claim');
-  assert.equal(await f.remoteHead(), before);
+test('BULLPEN-555: a claim not confirmed after the commit is checked is not pushed', async () => {
+  const cases = [['lost', 'lost_claim'], ['unconfirmed', 'failed']] as const;
+  for (const [claim, kind] of cases) {
+    const f = await fixture();
+    const before = await f.remoteHead();
+    write(f.work, 'services/app/config.yaml', 'a: 2\n');
+    const commit = await f.commitAll('ok');
+    const held = join(f.root, 'held.bundle');
+    const outcome = await guardedPush(f.input({ heldBundlePath: held, confirmClaim: async () => claim }));
+    assert.equal(outcome.kind, kind, claim);
+    assert.equal(await f.remoteHead(), before, claim);
+    if (outcome.kind !== 'failed') continue;
+    assert.equal(outcome.commit, commit);
+    assert.ok(existsSync(held), 'the commit is kept as a bundle');
+  }
 });
 
 test('a diff without denied paths is pushed to main as the checked commit', async () => {
