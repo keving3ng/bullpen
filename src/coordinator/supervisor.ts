@@ -17,7 +17,7 @@ import type { WorkbenchQuestionClient } from '../clients/workbench.js';
 import { repoSlugOf } from '../clients/github-pulls.js';
 import type { GitHubPullOpener, GitHubPullReader } from '../clients/github-pulls.js';
 import type { KegSelfDeployRow } from '../clients/keg-self-deploys.js';
-import { ClaimLease, renewStoredClaim } from './claim-lease.js';
+import { ClaimLease } from './claim-lease.js';
 import { guardedPush, seedMainBundle } from './guarded-push.js';
 import type { GuardedPushInput, GuardedPushOutcome, SeedBundle, SeedInput } from './guarded-push.js';
 import { pushGuarded } from './guarded-delivery.js';
@@ -31,7 +31,6 @@ import { recordWriteup } from '../store/writeups.js';
 import { noteOwnVersion, ownVersion } from '../store/ticket-versions.js';
 import type {
   CreateTicketInput,
-  TicketState,
   WorkbenchAudit,
   WorkbenchClient,
   WorkbenchTicket,
@@ -102,7 +101,7 @@ import { ticketFingerprint } from '../triage/approval.js';
 import { readDocsCheckBase, writeDocsCheckBase } from '../store/docs-check.js';
 import type { RawChange } from './docs-guard.js';
 import {
-  coordinatorAgent, guardedReposDirFor, prototypeReposDirFor, reposDirOf, kegTokenFileFor, reposDirFor, runDirFor, runPaths, selfDeployFileFor,
+  coordinatorAgent, guardedReposDirFor, prototypeReposDirFor, reposDirOf, kegTokenFileFor, reposDirFor, runDirFor, runPaths,
 } from './paths.js';
 import type { RunPaths } from './paths.js';
 import { buildCoordinatorPrompt, limitsSection } from './prompt.js';
@@ -113,7 +112,8 @@ import type { EditResult, Notice } from '../messaging/notifier.js';
 import { AwaitingDeploys } from './awaiting-deploy.js';
 import { AWAITING_DEPLOY_STATUS } from '../store/runs.js';
 import type { AwaitingDecision, AwaitingRow } from './awaiting-deploy.js';
-import { approvalWaitReason, evaluateSelfDeploy, readSelfDeployRecord } from './self-deploy-record.js';
+import { SelfDeployHandoff } from './self-deploy-handoff.js';
+import type { SelfDeployRun } from './self-deploy-handoff.js';
 import type { SelfDeployRecord, SelfDeployStep } from './self-deploy-record.js';
 import { SELF_DEPLOY_SERVICE } from '../selfdeploy/submit.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
@@ -472,12 +472,6 @@ interface RunningRow {
 
 const RUNNING_ROW_COLUMNS = 'id, project, ticket, claim_token, worktree, self_deploy_id, self_deploy_commit';
 
-type SelfDeployRunEnd =
-  | { kind: 'decision'; decision: Decision }
-  | { kind: 'await'; record: SelfDeployRecord; step: SelfDeployStep | undefined };
-
-const BLOCKED_STATUS = 'blocked';
-const USER_INPUT_CAUSE = 'user_input';
 const TICKET_CHANGED_STATUS = 'ticket_changed';
 
 function finishStatus(decision: AwaitingDecision, written: string | undefined | 'skipped'): string {
@@ -486,7 +480,6 @@ function finishStatus(decision: AwaitingDecision, written: string | undefined | 
   return FINAL_STATUS[decision.kind];
 }
 
-const NO_SELF_DEPLOY_REASON = 'no self-deploy recorded: a bullpen ticket is done only through Keg\'s self-deploy';
 
 function releaseStopNote(ticketId: string, runId: string): string {
   return `Kevin asked for an urgent Bullpen release (/ship now), so Bullpen stopped this run and returned the ticket to Ready. The run did not fail. Any work it had not pushed is kept in Bullpen's clone on the branch ${savedBranchFor(ticketId, runId)}, or in the run's work folder if it could not be saved there.`;
@@ -509,6 +502,7 @@ export class Supervisor {
   private readonly presentation: Presentation;
   private readonly live: LiveDelivery;
   private readonly pulls: PrDelivery;
+  private readonly selfDeploys: SelfDeployHandoff;
   private readonly awaiting: AwaitingDeploys;
   private readonly prWatches: PrWatches;
   private readonly nextRunId: () => string;
@@ -553,6 +547,7 @@ export class Supervisor {
     this.workspace = this.createWorkspace();
     this.live = this.createLiveDelivery();
     this.pulls = this.createPrDelivery();
+    this.selfDeploys = this.createSelfDeployHandoff();
     this.awaiting = this.createAwaitingDeploys();
     this.prWatches = this.createPrWatches();
   }
@@ -1528,7 +1523,7 @@ export class Supervisor {
 
   private async deliverRun(run: ActiveRun, coordinated: Decision, endHeartbeat: () => Promise<boolean>): Promise<void> {
     const decision = hasGuardedPush(run.project) ? coordinated : await this.fileRequestedProposal(run, coordinated);
-    const end = await this.selfDeployRunEnd(run, decision);
+    const end = await this.selfDeploys.runEnd(this.selfDeployRunOf(run), decision);
     if (end.kind === 'await') {
       if (await endHeartbeat()) await this.finish(run, { kind: 'lost_claim' });
       else await this.handToAwaiting(run, end.record, end.step);
@@ -2628,7 +2623,7 @@ export class Supervisor {
     this.workspace.unlinkIfPresent(run.paths.kegTokenFile, context);
     this.deps.liveCheck?.discard(run.runId);
     await this.killCoordProcessesIfOnlyRun(run.runId);
-    if (decision.kind === 'shutdown') this.captureSelfDeployRecord(run);
+    if (decision.kind === 'shutdown') this.selfDeploys.captureRecord(this.selfDeployRunOf(run));
     await this.workspace.removeRunDir(run.paths.runDir, context, [this.execFor(run)]);
     if (decision.kind === 'shutdown') {
       this.checkpointReport(run);
@@ -2706,8 +2701,8 @@ export class Supervisor {
       intervalMs: this.deps.heartbeatMs,
       readSelfDeploy: (id) => this.readSelfDeployStatus(id),
       finish: (row, decision) => this.finishAwaiting(row, decision),
-      park: (row, decision) => this.parkAwaiting(row, decision),
-      renewClaim: (row) => this.renewAwaitingClaim(row),
+      park: (row, decision) => this.selfDeploys.park(row, decision),
+      renewClaim: (row) => this.selfDeploys.renewClaim(row),
       ...(this.deps.notify === undefined ? {} : { notify: this.deps.notify }),
       ...(this.deps.editNotice === undefined ? {} : { editNotice: this.deps.editNotice }),
       ticketTitle: async (row) => (await this.deps.workbench(coordinatorAgent(row.project, row.ticket)).getTicketState(row.ticket)).ticket.title,
@@ -2727,26 +2722,6 @@ export class Supervisor {
     return reader.getSelfDeploy(id, minterToken);
   }
 
-  private async selfDeployRunEnd(run: ActiveRun, decision: Decision): Promise<SelfDeployRunEnd> {
-    if (!this.isSelfDeployProject(run.project.name)) return { kind: 'decision', decision };
-    if (decision.kind !== 'done' && decision.kind !== 'blocked') return { kind: 'decision', decision };
-    const record = readSelfDeployRecord(run.paths.selfDeployFile, run.ticketId);
-    if (record === undefined) {
-      return { kind: 'decision', decision: decision.kind === 'done' ? { kind: 'blocked', reason: NO_SELF_DEPLOY_REASON } : decision };
-    }
-    let view: SelfDeployStatus;
-    try {
-      view = await this.readSelfDeployStatus(record.selfDeployId);
-    } catch (error) {
-      this.runEvent(run, 'error', { runId: run.runId, stage: 'self_deploy_check', message: errorMessage(error) });
-      return { kind: 'await', record, step: undefined };
-    }
-    const facts = { ticket: run.ticketId, startedAtMs: Date.parse(run.startedAt), commitSha: record.commitSha, sinceMs: this.deps.now().getTime(), parkedAtMs: undefined };
-    const step = evaluateSelfDeploy(view, facts, this.deps.now().getTime());
-    if (step.kind !== 'finish') return { kind: 'await', record, step };
-    return { kind: 'decision', decision: decision.kind === 'done' ? step.decision : decision };
-  }
-
   private async handToAwaiting(run: ActiveRun, record: SelfDeployRecord, step: SelfDeployStep | undefined): Promise<void> {
     const context = this.contextOf(run);
     this.awaiting.adopt(run.runId, record);
@@ -2763,22 +2738,35 @@ export class Supervisor {
     this.awaiting.start();
   }
 
-  private captureSelfDeployRecord(run: ActiveRun): void {
-    if (!this.isSelfDeployProject(run.project.name)) return;
-    const record = readSelfDeployRecord(run.paths.selfDeployFile, run.ticketId);
-    if (record === undefined) return;
-    const diff = record.diff === undefined ? null : JSON.stringify(record.diff);
-    this.deps.db.prepare('UPDATE runs SET self_deploy_id = ?, self_deploy_commit = ?, self_deploy_diff = ? WHERE id = ?').run(record.selfDeployId, record.commitSha, diff, run.runId);
+  private createSelfDeployHandoff(): SelfDeployHandoff {
+    return new SelfDeployHandoff({
+      db: this.deps.db,
+      config: this.deps.config,
+      redactor: this.deps.redactor,
+      now: this.deps.now,
+      canReadSelfDeploys: this.deps.kegSelfDeploys !== undefined,
+      readSelfDeploy: (id) => this.readSelfDeployStatus(id),
+      isSelfDeployProject: (name) => this.isSelfDeployProject(name),
+      workbench: this.deps.workbench,
+      questions: this.deps.questions,
+      finalizeBackoffMs: this.finalizeBackoffMs,
+      event: (kind, fields) => this.event(kind, fields),
+    });
   }
 
-  private selfDeployRecordFor(row: RunningRow): SelfDeployRecord | undefined {
-    if (this.deps.kegSelfDeploys === undefined || !this.isSelfDeployProject(row.project)) return undefined;
-    if (row.self_deploy_id !== null && row.self_deploy_commit !== null) return { selfDeployId: row.self_deploy_id, commitSha: row.self_deploy_commit };
-    return readSelfDeployRecord(selfDeployFileFor(this.deps.config.dataDir, row.id), row.ticket);
+  private selfDeployRunOf(run: ActiveRun): SelfDeployRun {
+    return {
+      runId: run.runId,
+      ticketId: run.ticketId,
+      projectName: run.project.name,
+      startedAt: run.startedAt,
+      selfDeployFile: run.paths.selfDeployFile,
+      record: (kind, payload) => this.runEvent(run, kind, payload),
+    };
   }
 
   private async adoptSelfDeploy(row: RunningRow): Promise<boolean> {
-    const record = this.selfDeployRecordFor(row);
+    const record = this.selfDeploys.recordFor(row);
     if (record === undefined) return false;
     const context = { project: row.project, ticket: row.ticket, runId: row.id };
     this.awaiting.adopt(row.id, record);
@@ -2788,73 +2776,13 @@ export class Supervisor {
     return true;
   }
 
-  private async renewAwaitingClaim(row: AwaitingRow): Promise<'ok' | 'lost'> {
-    const claimToken = row.claim_token;
-    if (claimToken === null) return 'ok';
-    return renewStoredClaim(
-      () => this.deps.workbench(coordinatorAgent(row.project, row.ticket)).heartbeat(row.ticket, claimToken),
-      (message) => this.event('error', { project: row.project, ticket: row.ticket, payload: { runId: row.id, message } }),
-    );
-  }
-
-  private async writeAwaitingDecision(row: AwaitingRow, decision: Decision): Promise<string | undefined> {
-    const target = {
-      wb: this.deps.workbench(coordinatorAgent(row.project, row.ticket)),
-      ticketId: row.ticket,
-      claimToken: row.claim_token ?? undefined,
-      redact: (text: string): string => this.deps.redactor.redact(text),
-      retryDelayMs: this.finalizeBackoffMs,
-      questions: this.deps.questions,
-      retroactiveReason: `Keg self-deploy ${row.self_deploy_id} finished after Kevin's keg-stamper approval; the ticket was blocked for it, so it holds no claim`,
-    };
-    try {
-      await applyDecisionToWorkbench(target, decision);
-      return undefined;
-    } catch (error) {
-      return errorMessage(error);
-    }
-  }
-
-  private async parkAwaiting(row: AwaitingRow, decision: Extract<Decision, { kind: 'blocked' }>): Promise<boolean> {
-    const failure = await this.writeAwaitingDecision(row, decision);
-    if (failure !== undefined) {
-      this.event('error', { project: row.project, ticket: row.ticket, payload: { runId: row.id, message: `workbench block for approval failed: ${failure}` } });
-      return false;
-    }
-    this.event('blocked', { project: row.project, ticket: row.ticket, payload: { runId: row.id, reason: decision.reason, awaitingSelfDeploy: row.self_deploy_id } });
-    return true;
-  }
-
-  private async isStillParked(row: AwaitingRow): Promise<boolean> {
-    let state: TicketState;
-    try {
-      state = await this.deps.workbench(coordinatorAgent(row.project, row.ticket)).getTicketState(row.ticket);
-    } catch (error) {
-      this.event('error', { project: row.project, ticket: row.ticket, payload: { runId: row.id, message: `could not re-read the parked ticket: ${errorMessage(error)}` } });
-      return false;
-    }
-    const blocker = state.blocker;
-    const parked = state.ticket.status === BLOCKED_STATUS && blocker?.cause === USER_INPUT_CAUSE && blocker.reason === approvalWaitReason(row.self_deploy_id);
-    if (!parked) {
-      const payload = { runId: row.id, message: `ticket changed while its self-deploy awaited Kevin's approval (now ${state.ticket.status}); not overwritten` };
-      this.event('error', { project: row.project, ticket: row.ticket, payload });
-    }
-    return parked;
-  }
-
-  private async writeFinish(row: AwaitingRow, decision: AwaitingDecision): Promise<string | undefined | 'skipped'> {
-    if (decision.kind === 'lost_claim') return undefined;
-    if (row.self_deploy_parked_at !== null && !(await this.isStillParked(row))) return 'skipped';
-    return this.writeAwaitingDecision(row, decision);
-  }
-
   private async finishAwaiting(row: AwaitingRow, keg: AwaitingDecision): Promise<void> {
     const context = { project: row.project, ticket: row.ticket };
     const checked = keg.kind === 'done' ? await this.live.checkLater(row.project, row.ticket, row.id, keg, this.isSelfDeployProject(row.project)) : keg;
     const decision: AwaitingDecision = checked.kind === 'done' || checked.kind === 'blocked' || checked.kind === 'lost_claim' ? checked : keg;
     this.deps.liveCheck?.discard(row.id);
     const runContext = { ...context, runId: row.id };
-    const written = await this.writeFinish(row, decision);
+    const written = await this.selfDeploys.writeFinish(row, decision);
     const failure = written === 'skipped' ? undefined : written;
     const outcomeEvent = written === 'skipped' ? undefined : outcomeEventFor(decision);
     if (outcomeEvent !== undefined) this.event(outcomeEvent.kind, { ...context, payload: { runId: row.id, ...outcomeEvent.payload } });
