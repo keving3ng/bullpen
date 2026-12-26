@@ -400,7 +400,8 @@ export class Pacer {
 
   onLimitHit(resetsAt: number | undefined): void {
     const now = this.deps.now();
-    this.extendPause(pauseEnd(resetsAt ?? this.nextFiveHourReset(now), now), LIMIT_HIT_REASON);
+    const upcoming = resetsAt !== undefined && resetsAt > nowSeconds(now) ? resetsAt : this.nextFiveHourReset(now);
+    this.extendPause(pauseEnd(upcoming, now), LIMIT_HIT_REASON);
   }
 
   private nextFiveHourReset(now: Date): number | undefined {

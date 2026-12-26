@@ -849,19 +849,22 @@ test('BULLPEN-533: an idle ticket start may pass the weekly pace by 5 points onc
   }
 });
 
-test('BULLPEN-351: a limit hit with no reset of its own waits for the recorded five-hour reset, or 30 minutes when that is unknown', () => {
+test('BULLPEN-351: a limit hit with no upcoming reset of its own waits for the recorded five-hour reset, or 30 minutes when that is unknown', () => {
   const now = nowSeconds(DAYTIME);
   const weekly = reading('seven_day', 0.8, DAYTIME, { status: 'allowed_warning', resetsAt: now + 100 * HOUR_S });
-  const cases: [string, WindowReading[], number][] = [
-    ['five-hour reset recorded', [reading('five_hour', 0.6, DAYTIME, { resetsAt: now + 2 * HOUR_S }), weekly], now + 2 * HOUR_S + 120],
+  const recorded = reading('five_hour', 0.6, DAYTIME, { resetsAt: now + 2 * HOUR_S });
+  const cases: [string, WindowReading[], number, number?][] = [
+    ['five-hour reset recorded', [recorded, weekly], now + 2 * HOUR_S + 120],
     ['no five-hour reading', [weekly], now + 30 * 60],
     ['five-hour reset already passed', [reading('five_hour', 0.6, DAYTIME, { resetsAt: now - HOUR_S }), weekly], now + 30 * 60],
+    ['the run reports a passed reset and a later one is recorded', [recorded, weekly], now + 2 * HOUR_S + 120, now - HOUR_S],
+    ['the run reports a passed reset and none is recorded', [weekly], now + 30 * 60, now - HOUR_S],
   ];
-  for (const [name, readings, end] of cases) {
+  for (const [name, readings, end, reported] of cases) {
     const db = openDatabase(':memory:');
     const pacer = pacerAt(db, DAYTIME);
     pacer.observe(readings);
-    pacer.onLimitHit(undefined);
+    pacer.onLimitHit(reported);
     assert.equal(pacerPause(db), end, name);
   }
 });
