@@ -13,6 +13,7 @@ export const MESSAGES = {
   'release.stuck': { asksKevin: false },
   'release.unrecorded': { asksKevin: false },
   'release.live': { asksKevin: false },
+  'release.loosens': { asksKevin: false },
   'release.untrusted_left_open': { asksKevin: true },
   'release.close_failed': { asksKevin: true },
   'release.failed': { asksKevin: false },

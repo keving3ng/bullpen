@@ -81,8 +81,8 @@ function makeFake(options: FakeOptions = {}): Fake {
     if (args[0] === 'status') return options.status ?? '';
     if (args[0] === 'rev-parse') return args[1] === 'HEAD' ? HEAD : options.mainSha ?? HEAD;
     if (args[0] === 'merge-base' && options.liveIsAncestor === false) throw new Error('not an ancestor');
-    if (args[0] === 'diff' && args[1] === '--name-only') return [...(options.diff ?? DEFAULT_DIFF).matchAll(/^diff --git a\/\S+ b\/(\S+)$/gm)].map((match) => match[1]).join('\n');
-    if (args[0] === 'diff') return options.diff ?? DEFAULT_DIFF;
+    if (args[0] === 'diff' && args.includes('--name-only')) return [...(options.diff ?? DEFAULT_DIFF).matchAll(/^diff --git a\/\S+ b\/(\S+)$/gm)].map((match) => match[1]).join('\n');
+    if (args[0] === 'diff') return args.includes('--shortstat') || args.includes('--text') ? options.diff ?? DEFAULT_DIFF : '';
     if (args[0] === 'log') return options.log ?? '';
     if (args[0] === 'ls-tree') return ['src/x.ts', ...Object.keys(options.docs ?? {})].join('\n');
     if (args[0] === 'show') return options.docs?.[(args[1] ?? '').replace(`${LIVE}:`, '')] ?? '';
@@ -243,7 +243,7 @@ test('a test failure or a reviewer block exits non-zero without submitting; BULL
   assert.match(outage.printed.join('\n'), /\(not_run\): part 1 of 1: reviewer could not run: API 529/);
   const missed = makeFake();
   const missedGit = missed.deps.git;
-  missed.deps.git = async (args) => (args[1] === '--name-only' ? 'src/x.ts\nweb/index.html' : missedGit(args));
+  missed.deps.git = async (args) => (args.includes('--name-only') ? 'src/x.ts\nweb/index.html' : missedGit(args));
   assert.deepEqual([await runSelfDeploy(missed.deps), missed.posts.length], [EXIT_FAIL, 0]);
   assert.match(missed.printed.join('\n'), /not_run\): 1 of 2 files reviewed/);
 });

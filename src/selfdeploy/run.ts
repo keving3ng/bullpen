@@ -1,7 +1,7 @@
 import { dirname, join } from 'node:path';
 import { blockedTickets, runReviewer, toKegReview } from './reviewer.js';
 import type { ClaudeRunner, DiffPart, ReviewFinding, ReviewTicket, ReviewVerdict } from './reviewer.js';
-import { awaitSelfDeployOutcome, DEFAULT_POLL_INTERVAL_MS, DEFAULT_POLL_TIMEOUT_MS, failureReason } from './await-outcome.js';
+import { awaitSelfDeployOutcome, DEFAULT_POLL_INTERVAL_MS, DEFAULT_POLL_TIMEOUT_MS, failureReason, PENDING_APPROVAL } from './await-outcome.js';
 import type { PollSettings, SelfDeployOutcome } from './await-outcome.js';
 import { COMMIT_SHA_PATTERN, lastSucceededCommit, listRecentSelfDeploys, liveReleaseCommit, refusalReason, submitSelfDeploy } from './submit.js';
 import type { KegConnection, SelfDeployAccepted, SelfDeploySubmission } from './submit.js';
@@ -29,6 +29,7 @@ export interface SelfDeployDeps {
   registerSecret: (value: string) => void;
   print: (line: string) => void;
   reportUsage: () => void;
+  announceLoosening?: (notice: { commitSha: string; text: string }) => Promise<void>;
   poll?: Partial<PollSettings>;
 }
 
@@ -46,6 +47,9 @@ export const FALLBACK_DIFF_BASE = 'HEAD~1';
 const REMOTE = 'origin';
 const MAIN_REF = 'origin/main';
 const MAX_TITLE_CHARS = 120;
+const MAX_LOOSENS_CHARS = 300;
+const BINARY_EXTENSIONS = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'ico', 'pdf', 'woff', 'woff2', 'mp3', 'mp4'];
+const PLAIN_DIFF_FLAGS = ['--no-renames', '--no-ext-diff', '--no-textconv'];
 
 interface RunSettings {
   ticket: ReviewTicket;
@@ -297,7 +301,7 @@ async function fileTicketsOf(deps: SelfDeployDeps, base: string, ticketId: strin
 
 async function requireWholeReview(deps: SelfDeployDeps, base: string, review: ReviewVerdict): Promise<void> {
   if (review.verdict === 'not_run') throw new Refusal(`the reviewer did not review the whole change (not_run): ${review.notRun ?? ''}`);
-  const changed = (await deps.git(['diff', '--name-only', `${base}..HEAD`])).split('\n').filter((line) => line.trim() !== '').length;
+  const changed = (await deps.git(['diff', `${base}..HEAD`, ...PLAIN_DIFF_FLAGS, '--name-only'])).split('\n').filter((line) => line.trim() !== '').length;
   const reviewed = review.reviewedFiles?.length ?? 0;
   if (reviewed !== changed) throw new Refusal(`the reviewer did not review the whole change (not_run): ${reviewed} of ${changed} files reviewed`);
   deps.print(`self-deploy: the reviewer read all ${changed} changed files`);
@@ -318,6 +322,27 @@ async function testAndReview(deps: SelfDeployDeps, diff: string, base: string, t
     throw new Refusal('the reviewer blocked the change', EXIT_CHANGE_REFUSED);
   }
   return review;
+}
+
+async function changeText(git: GitRunner, base: string): Promise<string> {
+  const range = `${base}..HEAD`;
+  const binaries = BINARY_EXTENSIONS.map((extension) => `**/*.${extension}`);
+  const text = await git(['diff', range, ...PLAIN_DIFF_FLAGS, '--text', '--', '.', ...binaries.map((pattern) => `:(exclude,glob)${pattern}`)]);
+  const binary = await git(['diff', range, ...PLAIN_DIFF_FLAGS, '--', ...binaries.map((pattern) => `:(glob)${pattern}`)]);
+  return [text, binary].filter((part) => part !== '').join('\n');
+}
+
+async function announceLoosening(deps: SelfDeployDeps, loosens: string | undefined, commitSha: string, tickets: readonly string[], held: boolean): Promise<void> {
+  if (loosens === undefined) return;
+  const rule = loosens.replace(/\s+/g, ' ').slice(0, MAX_LOOSENS_CHARS);
+  const next = held ? 'It is waiting for your tap.' : 'Nothing to tap. Use Roll back if you did not want this.';
+  const text = `This release loosens a rule: ${rule} (${tickets.join(', ')}). ${next}`;
+  deps.print(`self-deploy: ${text}`);
+  try {
+    await deps.announceLoosening?.({ commitSha, text });
+  } catch (error) {
+    deps.print(`self-deploy: could not send the loosening notice: ${error instanceof Error ? error.message : String(error)}`);
+  }
 }
 
 export interface DiffStat {
@@ -398,7 +423,7 @@ async function deploy(deps: SelfDeployDeps): Promise<void> {
   const base = await chooseDiffBaseFrom(deps, live, settings.ticket.id);
   const range = releaseCommits(settings.ticket.id, await requireScopedRelease(deps, settings, live, base));
   deps.print(`self-deploy: reviewing ${base}..${commitSha} and running tests`);
-  const diff = await deps.git(['diff', `${base}..HEAD`]);
+  const diff = await changeText(deps.git, base);
   const verdict = await testAndReview(deps, diff, base, { ...settings.ticket, commits: range.lines }, range.tickets);
   const needsKevin = needsKevinReasons(verdict);
   if (needsKevin.length > 0) deps.print(`self-deploy: needs Kevin's approval (${needsKevin.join('; ')}); Keg holds it for his tap`);
@@ -411,6 +436,8 @@ async function deploy(deps: SelfDeployDeps): Promise<void> {
   deps.reportUsage();
   const accepted = await submitOrRefuse(connection, submission, deps.fetch);
   deps.print(JSON.stringify(accepted));
+  const held = needsKevin.length > 0 || accepted.state === PENDING_APPROVAL;
+  await announceLoosening(deps, verdict.loosens, commitSha, range.tickets, held);
   const summary = releaseReviewOf(verdict, riskCategories(diff).map(({ category }) => category));
   await recordSelfDeploy(deps, settings, accepted, commitSha, { diff: diffStat, reviewedFiles: verdict.reviewedFiles ?? [], summary }, notes);
   const poll = pollSettingsFrom(deps);

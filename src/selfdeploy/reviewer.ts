@@ -30,6 +30,7 @@ export interface ReviewVerdict {
   notRun?: string;
   reviewedFiles?: string[];
   needsKevin?: string;
+  loosens?: string;
 }
 
 export interface ReviewTicket {
@@ -97,6 +98,7 @@ const WellFormedFinding = z.object({
 const ReviewerFindings = z.object({
   findings: z.array(z.unknown()),
   needs_kevin: z.string().nullish(),
+  loosens: z.string().nullish().catch(undefined),
 });
 const TICKET_ID = /^[A-Z][A-Z0-9_]*-\d+$/;
 
@@ -211,6 +213,7 @@ Severity:
 
 For each finding, set "ticket" to the ticket id whose commit caused it, when the commits tell you; leave it out when you cannot tell. A blocking finding on one ticket holds only that ticket's change and the rest ship.
 Set "needs_kevin" to one short reason only when Kevin really must decide before this ships: the change clearly contradicts a design doc or a decision shown above (name the doc and section or the ticket, and what it says), or it deliberately removes a safeguard or destroys stored data in a way no ticket asked for. A change a ticket above asks for does not contradict the older doc it replaces; editing the doc in the diff without such a ticket does not excuse the change. An ordinary change to login, secret or approval code that does what its ticket says does not need him. Releases ship without asking him, so leave it out unless something is seriously wrong.
+Set "loosens" to one plain sentence, for a reader who does not code, only when the change makes an approval, login, access or secret rule less strict: something now allowed, shipped, closed or readable that before was refused, asked about or hidden. Say what may now happen. It is reported to Kevin and does not hold the release, so set it even when a ticket asked for the change.
 
 Each finding follows the shared review-finding format:
 - "title": one line, what is wrong. "file" and "line": where it is.
@@ -221,7 +224,7 @@ Each finding follows the shared review-finding format:
 - "kind": the harm the problem does, not the topic of the code it is in. "security": a secret leaks, or a check on authority or untrusted content is weakened. "data_loss": stored data is destroyed or corrupted. "safety": a guard, gate, hold, approval or limit is weakened or can be skipped, or the service, releases, ticket starts or Kevin's commands stop. Anything else is "other".
 
 Answer with only this JSON object and nothing else:
-{"findings": [{"severity": "critical" | "important" | "minor", "kind": "security" | "data_loss" | "safety" | "other", "title": "<one line: what is wrong>", "file": "<path>", "line": <number or null>, "reproduce": "<command or empty>", "expected": "<what it shows, or empty>", "status": "unverified", "blocking": false, "ticket": "<ticket id, optional>"}], "needs_kevin": "<reason, optional>"}
+{"findings": [{"severity": "critical" | "important" | "minor", "kind": "security" | "data_loss" | "safety" | "other", "title": "<one line: what is wrong>", "file": "<path>", "line": <number or null>, "reproduce": "<command or empty>", "expected": "<what it shows, or empty>", "status": "unverified", "blocking": false, "ticket": "<ticket id, optional>"}], "needs_kevin": "<reason, optional>", "loosens": "<sentence, optional>"}
 An empty findings array means the change is fine.`;
 }
 
@@ -301,7 +304,8 @@ export function parseReviewerOutput(stdout: string): ReviewVerdict {
   const findings = parsed.data.findings.map(findingOf);
   const blocks = findings.some((finding) => finding.blocking);
   const needsKevin = parsed.data.needs_kevin?.trim() ?? '';
-  return { verdict: blocks ? 'block' : 'pass', findings, ...(needsKevin === '' ? {} : { needsKevin }) };
+  const loosens = parsed.data.loosens?.trim() ?? '';
+  return { verdict: blocks ? 'block' : 'pass', findings, ...(needsKevin === '' ? {} : { needsKevin }), ...(loosens === '' ? {} : { loosens }) };
 }
 
 async function reviewPart(part: DiffPart, ticket: ReviewTicket, run: ClaudeRunner, design: string): Promise<ReviewVerdict> {
@@ -331,7 +335,8 @@ function joined(parts: readonly DiffPart[], verdicts: readonly ReviewVerdict[]):
   }
   const needsKevin = verdicts.flatMap((verdict) => (verdict.needsKevin === undefined ? [] : [verdict.needsKevin])).join('; ');
   const verdict = verdicts.some((part) => part.verdict === 'block') ? 'block' : 'pass';
-  return { verdict, findings, reviewedFiles, ...(needsKevin === '' ? {} : { needsKevin }) };
+  const loosens = verdicts.flatMap((part) => (part.loosens === undefined ? [] : [part.loosens])).join(' ');
+  return { verdict, findings, reviewedFiles, ...(needsKevin === '' ? {} : { needsKevin }), ...(loosens === '' ? {} : { loosens }) };
 }
 
 export async function runReviewer(diff: string, ticket: ReviewTicket, run: ClaudeRunner, fileTickets?: ReadonlyMap<string, string>, designFor: (part: DiffPart) => string = () => ''): Promise<ReviewVerdict> {

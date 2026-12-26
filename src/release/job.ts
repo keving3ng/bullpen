@@ -55,6 +55,7 @@ import { releaseNowStatus, usageWaitOf } from './now-status.js';
 import type { NothingToShip, ReleaseNowStatus, UsageDenial, UsageWait } from './now-status.js';
 import { releaseApproval, untrustedRecommendation } from '../messaging/kevin-format.js';
 import { MAX_REASON_CHARS } from '../selfdeploy/review-record.js';
+import type { LooseningNotice } from './live-deploy.js';
 import { reviewerUsageRows, withoutReviewerUsage } from '../selfdeploy/reviewer-usage.js';
 import type { UsageRowSink } from '../usage/usage-rows.js';
 import type { ReleaseReview } from '../selfdeploy/review-record.js';
@@ -1027,11 +1028,16 @@ export class ReleaseJob {
         kegToken: credential.token,
         reviewerCredential: reviewerCredentialOf(auth),
         selfDeployEnv: this.selfDeployEnv(plan),
+        announceLoosening: (notice: LooseningNotice) => this.announceLoosening(notice),
       };
       return await this.runChild(input);
     } finally {
       await this.revoke(id, credential.id);
     }
+  }
+
+  private async announceLoosening({ commitSha, text }: LooseningNotice): Promise<void> {
+    await this.noticeOnce({ kind: 'job_report', message: 'release.loosens', ref: `release:loosens:${commitSha}`, text });
   }
 
   private async runChild(input: Parameters<ReleaseJobDeps['run']>[0]): Promise<RunResult> {
