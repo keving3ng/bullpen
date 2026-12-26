@@ -3109,7 +3109,8 @@ through the queue (src/messaging/decision-queue.ts, tables `decision_queue` and 
   brings the next item by itself. After a typed answer, Leon's reply carries the Next button (for 12 hours). Next past an
   unanswered question leaves its answer buttons working.
 - The walk ends with the last decision. Log entries are never sent after it (BULLPEN-575): they stay in the log, which
-  the Log button opens (the last 7 days). The summary's count is edited in place all along.
+  the Log button opens (the last 7 days). That button is on the summary, including once the queue is clear, and on the
+  morning brief. The summary's count is edited in place all along.
 - Questions about the same ticket, with the same `decision` name (ask_kevin), or with nearly the same content words
   collapse into one item, the newest kept. A waiting ticket question whose ticket moved on is dropped unseen.
 - Past the queue: `urgent` (ask_kevin or notify_kevin, or a P0 ticket; rings even overnight), questions asked in

@@ -314,7 +314,7 @@ export async function refreshSummary(host: QueueHost, options: { editOnly?: bool
     if (row === undefined) return;
     host.db.prepare('DELETE FROM decision_summary WHERE id = 1').run();
     if (row.messageId === null) return;
-    if (await tryEdit(host, row, 'Decision queue clear.', [])) log(host, { action: 'summary_cleared' });
+    if (await tryEdit(host, row, 'Decision queue clear.', [{ label: 'Log', data: QUEUE_LOG_DATA }])) log(host, { action: 'summary_cleared' });
     else await removeSummary(host, row.messageId);
     return;
   }

@@ -487,6 +487,7 @@ test('BULLPEN-235: after Ready, questions and action notices arrive one by one a
   await t.notifier.queueTap(t.nextOf(notice), notice.id);
   const last = t.newest();
   assert.equal(last.text, 'Rename the map?');
+  assert.deepEqual(last.buttons, ['ask:101:0'], 'BULLPEN-575: log entries do not earn the last item a Next button');
   assert.deepEqual(t.chat.get(notice.id)?.buttons, [], 'the passed notice loses its Next button');
   assert.equal(t.summary(), 'Decision queue clear.');
 
