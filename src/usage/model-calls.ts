@@ -167,3 +167,55 @@ export function modelCallReport(db: DatabaseSync, now: Date, days: number): Work
     };
   }).sort((a, b) => b.monthlyUsd - a.monthlyUsd);
 }
+
+export interface LeonCauseUsage {
+  cause: string;
+  turns: number;
+  estimatedCostUsd: number;
+}
+
+const TURN_SOURCES: ReadonlySet<string> = new Set(['kevin_telegram', 'system', 'heartbeat', 'job']);
+const CHANGES_HEADING = 'Changes since the last heartbeat:\n';
+const CHANGE_KIND = /^- ([a-z_]+):/gm;
+const PROMPT_TAG = /^\[([A-Za-z -]{1,40})\]/;
+const UNKNOWN_CAUSE = 'unknown';
+
+function heartbeatCause(text: string): string {
+  const tag = PROMPT_TAG.exec(text)?.[1];
+  if (tag !== undefined && tag !== 'Heartbeat') return `heartbeat: ${tag}`;
+  const listed = text.split(CHANGES_HEADING)[1]?.split('\n\n')[0] ?? '';
+  const kinds = [...new Set([...listed.matchAll(CHANGE_KIND)].map((match) => match[1] ?? ''))].sort();
+  return `heartbeat: ${kinds.length === 0 ? 'nothing new' : kinds.join(' + ')}`;
+}
+
+function turnCause(source: string, text: string): string {
+  if (source === 'kevin_telegram') return 'Kevin chat';
+  if (source === 'heartbeat') return heartbeatCause(text);
+  const tag = PROMPT_TAG.exec(text)?.[1];
+  return tag === undefined ? source : `${source}: ${tag}`;
+}
+
+function causeAfter(cause: string, payload: Record<string, unknown>): string {
+  const source = String(payload['source']);
+  return TURN_SOURCES.has(source) ? turnCause(source, String(payload['text'])) : cause;
+}
+
+export function leonUsageByCause(db: DatabaseSync, now: Date, days: number): LeonCauseUsage[] {
+  const since = new Date(now.getTime() - days * DAY_MS).toISOString();
+  const rows = db.prepare("SELECT kind, payload FROM events WHERE kind IN ('message', 'model_call') AND ts >= ? ORDER BY id").all(since);
+  const totals = new Map<string, { turns: number; cost: number }>();
+  let cause = UNKNOWN_CAUSE;
+  for (const row of rows) {
+    const payload = JSON.parse(String(row['payload'])) as Record<string, unknown>;
+    if (row['kind'] === 'message') {
+      cause = causeAfter(cause, payload);
+      continue;
+    }
+    if (payload['workload'] !== 'leon_chat') continue;
+    const total = totals.get(cause) ?? { turns: 0, cost: 0 };
+    totals.set(cause, { turns: total.turns + 1, cost: total.cost + finite(payload['cost_usd']) });
+  }
+  return [...totals.entries()]
+    .map(([name, total]) => ({ cause: name, turns: total.turns, estimatedCostUsd: round2(total.cost) }))
+    .sort((a, b) => b.estimatedCostUsd - a.estimatedCostUsd);
+}
