@@ -72,6 +72,12 @@ test('BULLPEN-578: the question is judged as fenced text, and the same one is no
   assert.equal(prompts[0]?.match(/<\/untrusted>/g)?.length, 1);
 });
 
+test('BULLPEN-578: the check reads the recommended option and why the ticket is blocked', async () => {
+  const { run, prompts } = checker([SEND_BACK], SUCCESS);
+  await run({ ...ASKED, questions: [{ question: 'OK?', options: ['Yes', 'No'], recommended: 'No' }], blockedBecause: ['It drops a table.'] });
+  for (const part of ['Recommended: No', 'Ticket is blocked because: It drops a table.']) assert.ok(prompts[0]?.includes(part), part);
+});
+
 test('BULLPEN-578: a send_back is reused for one day only', async () => {
   const db = openDatabase(':memory:');
   const { run, prompts } = checker([SEND_BACK], SUCCESS, db);

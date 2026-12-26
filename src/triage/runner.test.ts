@@ -35,6 +35,7 @@ interface Harness {
   comments: Array<{ id: string; body: string }>;
   docsAsked: string[];
   checked: string[];
+  recommended: string[];
 }
 
 interface HarnessOptions {
@@ -54,7 +55,7 @@ function ticketIdIn(prompt: string): string {
 
 function harness(options: HarnessOptions): Harness {
   const db = openDatabase(':memory:');
-  const h: Harness = { db, checked: [], prompts: [], updates: [], comments: [], docsAsked: [], deps: undefined as unknown as TriageRunDeps };
+  const h: Harness = { db, checked: [], recommended: [], prompts: [], updates: [], comments: [], docsAsked: [], deps: undefined as unknown as TriageRunDeps };
   const workbench: TriageRunDeps['workbench'] = {
     async listProjects(): Promise<WorkbenchProject[]> {
       return Object.keys(options.projects).map((id) => ({ id, name: id, status: 'active' as const }));
@@ -81,6 +82,7 @@ function harness(options: HarnessOptions): Harness {
     workbench,
     questionCheck: async (asked) => {
       h.checked.push(asked.tickets?.[0]?.id ?? '');
+      h.recommended.push(asked.questions[0]?.recommended ?? '');
       return options.sendBack === true;
     },
     authCutover: async () => options.cutover ?? {},
@@ -640,10 +642,20 @@ test('BULLPEN-578: a Tess question sent back takes her recommendation, never pas
   await runTriage(h.deps);
   const patchOf = (id: string): Record<string, unknown> => h.updates.find((entry) => entry.id === id)?.patch ?? {};
   assert.deepEqual(h.checked, ['POUR-1'], 'outside and protected tickets keep their own question, unchecked');
+  assert.deepEqual(h.recommended, ['Yes'], 'the check is told which option sending back would apply');
   assert.equal(patchOf('POUR-1')['status'], 'ready');
   assert.match(String(patchOf('POUR-1')['description']), /Tess decided an open point \(Use CSV\?\): Yes\. Reason: Existing exports are CSV\./);
   assert.equal(events(h.db, 'triage').find((event) => event.ticket === 'WB2-1')?.payload['toKevin'] === false, false, 'a protected ticket still reaches Kevin');
   assert.equal(events(h.db, 'triage').find((event) => event.ticket === 'VIVI-1')?.payload['provenance'], true);
+});
+
+test('BULLPEN-578: a recommendation to wait or cancel is never applied by sending the question back', async () => {
+  for (const option of ['Wait', 'Cancel it']) {
+    const submitted = { action: 'blocked', question: 'What now?', options: [option, 'Build it'], recommended: 0, recommended_reason: 'Reason.' };
+    const h = harness({ projects: { pour: [task('POUR-1', 1)] }, sendBack: true, decide: () => ({ submitted, failure: undefined }) });
+    await runTriage(h.deps);
+    assert.deepEqual([h.checked, h.updates[0]?.patch['status']], [[], 'blocked'], option);
+  }
 });
 
 test('a ticket Tess decides comes off the undecided label', async () => {
