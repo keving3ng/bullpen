@@ -348,6 +348,9 @@ Stage 1 of BULLPEN-M2. Live restart behaviour is unchanged: `reconcileOnStartup`
 "no change" or "check passed". `rebuildRun` returns `unresolved` when it lacks a value it needs, including `prBefore` for a
 PR run and `docsRefsBefore` and `docsGap` for a docs run. `coordinator_decided` is the decision before delivery: the docs,
 pushed-main, proposal and live checks are still owed. `liveBase` can be unknown on a run that goes on, so it is returned as is.
+It also returns `unresolved` when a saved decision cannot be read, and instead of `pending` when `approvedFingerprint` or
+`selfStart` is unknown. Every result carries `savedStop`, the stop saved for the run, so a stop that does not change the
+outcome, or that an `unresolved` run could not replay, is still visible.
 
 A saved decision that is a stop, timeout, requeue, lost claim or healing block is returned as saved. For any other saved
 decision the attempts must lead to the same kind and reason. A shutdown saves no decision and no result.

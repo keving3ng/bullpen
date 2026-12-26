@@ -5902,6 +5902,56 @@ test('BULLPEN-525: a rebuild stays unresolved when a saved value the delivery ne
   }
 });
 
+function savedAfterFirstAttempt(run: RecordedRun): Rebuilt {
+  return rebuildSaved(savedUpTo(run, 1, run.records[0]?.length ?? 0), run);
+}
+
+test('BULLPEN-525: an unfinished run rebuilds with what its next attempt needs, and a damaged decision or approval leaves it unresolved', async () => {
+  const failed = makeHarness({ fixtures: ['stream-error.jsonl', 'stream-ok.jsonl'], results: [undefined, DONE_RESULT] });
+  const failedRun: RecordedRun = { h: failed, runId: await dispatchAndWait(failed), records: [fixtureRecords('stream-error.jsonl', 0)] };
+  const afterError = savedAfterFirstAttempt(failedRun);
+  assert.ok(afterError.kind === 'pending');
+  assert.deepEqual([afterError.pass, afterError.passAttempt, afterError.modelRetryNote], [1, 2, undefined]);
+  assert.match(afterError.lastError, /Reached max turns/);
+  assert.deepEqual(afterError.approvedFingerprint, { known: true, value: null });
+
+  const blocked = makeHarness({ fixture: 'stream-ok.jsonl', ...CHEAPER, results: [STUCK_RESULT, DONE_RESULT] });
+  const blockedRun: RecordedRun = { h: blocked, runId: await dispatchAndWait(blocked), records: [fixtureRecords('stream-ok.jsonl', 0)] };
+  const beforeOpus = savedAfterFirstAttempt(blockedRun);
+  assert.ok(beforeOpus.kind === 'pending');
+  assert.deepEqual([beforeOpus.pass, beforeOpus.passAttempt, beforeOpus.modelRetryNote], [2, 1, STUCK_RESULT.blocker_reason]);
+
+  const held = `INSERT INTO run_facts (run_id, name, value) SELECT run_id, 'coordinatorDecision', '{"kind":"blocked","reason":"held"}' FROM run_facts WHERE name = 'selfStart'`;
+  const cases: [string, string, string][] = [
+    ['a run held before any attempt', held, 'coordinator_decided'],
+    ['its decision cannot be read', `${held}; UPDATE run_facts SET value = '{' WHERE name = 'coordinatorDecision'`, 'unresolved'],
+    ['no decision yet', 'SELECT 1', 'pending'],
+    ['the approval was never saved', "DELETE FROM run_facts WHERE name = 'approvedFingerprint'", 'unresolved'],
+    ['the self start cannot be read', "UPDATE run_facts SET value = '{' WHERE name = 'selfStart'", 'unresolved'],
+  ];
+  for (const [label, sql, kind] of cases) {
+    const db = savedUpTo(failedRun, 0, 0);
+    db.exec(sql);
+    assert.equal(rebuildSaved(db, failedRun).kind, kind, label);
+  }
+});
+
+test('BULLPEN-525: a rebuild reports why the attempts failed, a saved stop, and a proposal already filed', async () => {
+  const crashed = makeHarness({ fixture: 'stream-error.jsonl', exit: 1 });
+  const crashedRun: RecordedRun = { h: crashed, runId: await dispatchAndWait(crashed), records: [fixtureRecords('stream-error.jsonl', 1), fixtureRecords('stream-error.jsonl', 1)] };
+  const db = savedUpTo(crashedRun, 2, crashedRun.records[1]?.length ?? 0);
+  const rebuilt = rebuildSaved(db, crashedRun);
+  assert.deepEqual(rebuilt.kind === 'coordinator_decided' && rebuilt.resultFailure, { kind: 'crash' });
+  db.prepare("INSERT INTO run_state (run_id, termination) VALUES (?, ?) ON CONFLICT(run_id) DO UPDATE SET termination = excluded.termination").run(crashedRun.runId, '{"kind":"stopped","reason":"late"}');
+  db.exec("DELETE FROM agent_run_records WHERE run_id = 'agent-2'");
+  const unresolved = rebuildSaved(db, crashedRun);
+  assert.deepEqual([unresolved.kind, unresolved.savedStop], ['unresolved', { kind: 'stopped', reason: 'late' }]);
+
+  const filed = makeHarness({ fixture: 'stream-ok.jsonl', result: { ...BLOCKED_RESULT, proposal: PROPOSAL } });
+  const filedRun = await dispatchAndWait(filed);
+  assert.deepEqual(readRunFact(filed.db, filedRun, 'proposalTaken'), { known: true, value: true });
+});
+
 test('BULLPEN-525: a run saves the refs it started from, and a damaged one reads as unknown', async () => {
   const live = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, gitResult: mainListing([MAIN_BEFORE]) });
   const liveRun = await dispatchAndWait(live);

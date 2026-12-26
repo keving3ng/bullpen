@@ -33,10 +33,19 @@ export interface Leftovers {
   picturesTaken: RunFact<'picturesTaken'>;
 }
 
-export type Rebuilt =
+export interface NextAttemptNeeds {
+  approvedFingerprint: RunFact<'approvedFingerprint'>;
+  selfStart: RunFact<'selfStart'>;
+  depsReady: RunFact<'depsReady'>;
+  assumptionNote: RunFact<'assumptionNote'>;
+  liveBase: RunFact<'liveBase'>;
+}
+
+type Reached =
   | ({ kind: 'coordinator_decided'; decision: Decision; attempts: AttemptVerdict['kind'][] } & Leftovers)
-  | { kind: 'pending'; pass: number; passAttempt: number; lastError: string; modelRetryNote: string | undefined; attempts: AttemptVerdict['kind'][] }
-  | { kind: 'unresolved'; why: string };
+  | ({ kind: 'pending'; pass: number; passAttempt: number; lastError: string; modelRetryNote: string | undefined; attempts: AttemptVerdict['kind'][] } & NextAttemptNeeds);
+
+export type Rebuilt = (Reached | { kind: 'unresolved'; why: string }) & { savedStop: unknown };
 
 interface Progress {
   pass: number;
@@ -160,7 +169,23 @@ function leftovers(rebuild: Rebuild, progress: Progress | undefined): Leftovers 
   };
 }
 
-function terminated(rebuild: Rebuild, attempts: SavedAttempt[], decision: Decision): Rebuilt {
+function nextAttemptNeeds(rebuild: Rebuild): NextAttemptNeeds {
+  const { db } = rebuild.deps;
+  const { runId } = rebuild.input.context;
+  const approvedFingerprint = readRunFact(db, runId, 'approvedFingerprint');
+  const selfStart = readRunFact(db, runId, 'selfStart');
+  if (!approvedFingerprint.known) throw new Unresolved(approvedFingerprint.why);
+  if (!selfStart.known) throw new Unresolved(selfStart.why);
+  return {
+    approvedFingerprint,
+    selfStart,
+    depsReady: readRunFact(db, runId, 'depsReady'),
+    assumptionNote: readRunFact(db, runId, 'assumptionNote'),
+    liveBase: readRunFact(db, runId, 'liveBase'),
+  };
+}
+
+function terminated(rebuild: Rebuild, attempts: SavedAttempt[], decision: Decision): Reached {
   for (const saved of attempts) replayed(rebuild, saved);
   return { kind: 'coordinator_decided', decision, attempts: [], ...leftovers(rebuild, undefined) };
 }
@@ -173,6 +198,7 @@ function savedTermination(saved: unknown): Termination {
 
 function savedDecision(rebuild: Rebuild): Decision | undefined {
   const ended = readRunFact(rebuild.deps.db, rebuild.input.context.runId, 'coordinatorDecision');
+  if (!ended.known && ended.saved) throw new Unresolved(ended.why);
   if (!ended.known || ended.value.kind === 'shutdown') return undefined;
   return ended.value as Decision;
 }
@@ -181,7 +207,7 @@ function asComparable(decision: Decision): unknown {
   return [decision.kind, 'reason' in decision ? decision.reason : undefined];
 }
 
-function judged(rebuild: Rebuild, attempts: SavedAttempt[], ended: Decision | undefined): Rebuilt {
+function judged(rebuild: Rebuild, attempts: SavedAttempt[], ended: Decision | undefined): Reached {
   const progress: Progress = { pass: 1, passAttempt: 1, lastError: '', restartPending: false, decision: undefined, result: undefined, resultFailure: undefined, modelRetryNote: undefined, attempts: [] };
   for (const [index, saved] of attempts.entries()) judge(rebuild, progress, saved, index === attempts.length - 1);
   const { decision, pass, passAttempt, lastError } = progress;
@@ -190,7 +216,7 @@ function judged(rebuild: Rebuild, attempts: SavedAttempt[], ended: Decision | un
   }
   if (decision !== undefined) return { kind: 'coordinator_decided', decision, attempts: progress.attempts, ...leftovers(rebuild, progress) };
   const modelRetryNote = passAttempt === 1 ? progress.modelRetryNote : undefined;
-  return { kind: 'pending', pass, passAttempt, lastError, modelRetryNote, attempts: progress.attempts };
+  return { kind: 'pending', pass, passAttempt, lastError, modelRetryNote, attempts: progress.attempts, ...nextAttemptNeeds(rebuild) };
 }
 
 function requireEveryAttempt(rebuild: Rebuild, attempts: SavedAttempt[], restartReason: string | undefined): void {
@@ -212,7 +238,7 @@ function requireBaselines(rebuild: Rebuild): void {
   }
 }
 
-function rebuildFrom(rebuild: Rebuild, runId: string): Rebuilt {
+function rebuildFrom(rebuild: Rebuild, runId: string): Reached {
   const { attempts, termination, restartReason } = readRunState(rebuild.deps.db, runId);
   requireBaselines(rebuild);
   requireEveryAttempt(rebuild, attempts, restartReason);
@@ -222,15 +248,20 @@ function rebuildFrom(rebuild: Rebuild, runId: string): Rebuilt {
   return judged(rebuild, attempts, ended);
 }
 
-export function rebuildRun(deps: ReplayDeps, input: RebuildInput, sink: LineSink): Rebuilt {
+function reach(deps: ReplayDeps, input: RebuildInput, sink: LineSink): Reached {
   const { runId } = input.context;
   const overflow = readRunFact(deps.db, runId, 'overflow');
-  if (!overflow.known) return { kind: 'unresolved', why: overflow.why };
+  if (!overflow.known) throw new Unresolved(overflow.why);
   const target = input.targetFor(overflow.value?.budgetUsd);
+  return rebuildFrom({ deps, input, sink, target, overflow: overflow.value }, runId);
+}
+
+export function rebuildRun(deps: ReplayDeps, input: RebuildInput, sink: LineSink): Rebuilt {
+  const savedStop = readRunState(deps.db, input.context.runId).termination;
   try {
-    return rebuildFrom({ deps, input, sink, target, overflow: overflow.value }, runId);
+    return { ...reach(deps, input, sink), savedStop };
   } catch (error) {
-    if (error instanceof Unresolved) return { kind: 'unresolved', why: error.message };
+    if (error instanceof Unresolved) return { kind: 'unresolved', why: error.message, savedStop };
     throw error;
   }
 }

@@ -32,7 +32,7 @@ export type RunFactName = keyof typeof FACTS;
 
 export type RunFactValue<Name extends RunFactName> = z.infer<(typeof FACTS)[Name]>;
 
-export type RunFact<Name extends RunFactName> = { known: true; value: RunFactValue<Name> } | { known: false; why: string };
+export type RunFact<Name extends RunFactName> = { known: true; value: RunFactValue<Name> } | { known: false; saved: boolean; why: string };
 
 export function saveRunFact(db: DatabaseSync, redactor: Redactor, runId: string, name: RunFactName, value: unknown): void {
   const safe = redactDeep(value, (text) => redactor.redact(text));
@@ -42,8 +42,8 @@ export function saveRunFact(db: DatabaseSync, redactor: Redactor, runId: string,
 
 export function readRunFact<Name extends RunFactName>(db: DatabaseSync, runId: string, name: Name): RunFact<Name> {
   const row = db.prepare('SELECT value FROM run_facts WHERE run_id = ? AND name = ?').get(runId, name);
-  if (row === undefined) return { known: false, why: `${name} was not saved` };
+  if (row === undefined) return { known: false, saved: false, why: `${name} was not saved` };
   const parsed = FACTS[name].safeParse(parsedJson(row['value']));
-  if (!parsed.success) return { known: false, why: `the saved ${name} cannot be read` };
+  if (!parsed.success) return { known: false, saved: true, why: `the saved ${name} cannot be read` };
   return { known: true, value: parsed.data as RunFactValue<Name> };
 }
