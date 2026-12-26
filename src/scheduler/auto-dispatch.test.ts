@@ -11,7 +11,7 @@ import { appendEvent } from '../store/events.js';
 import { placeHold } from '../holds.js';
 import { Redactor } from '../store/redact.js';
 import type { PacerDecision, PacerDenial } from '../usage/pacer.js';
-import { HUMAN_ONLY_REASON, WORKBENCH_HOLD_REASON } from '../dispatch-authority.js';
+import { HUMAN_ONLY_REASON, NO_BULLPEN_REASON, WORKBENCH_HOLD_REASON } from '../dispatch-authority.js';
 import { EXTERNAL_UNAPPROVED_REASON, ticketFingerprint } from '../triage/approval.js';
 import { TRIAGE_EVERY_TICKET_SINCE } from '../triage/select.js';
 import { writeLiveOverride } from '../store/live-overrides.js';
@@ -368,6 +368,14 @@ test('BULLPEN-156: after a failed claim the ticket is not offered again until it
   const old = setup();
   failedAt(old, 'run-1', new Date(NOW.getTime() - 6 * 60 * 60 * 1000 - 1000), 4, 'claim_failed');
   assert.deepEqual(await verdictAt(old, 4), ['admissible', undefined], 'a failure older than 6 h no longer holds the ticket');
+});
+
+test('BULLPEN-544: a Ready no-bullpen ticket is refused and never written as blocked', async () => {
+  const patches: unknown[] = [];
+  const candidates = await setup(patches as Parameters<typeof setup>[0]).run({ writeBlocks: true, ready: { pour: [{ ...ticket('P-1', 'pour', 0), labels: ['No-Bullpen'] }] } });
+  assert.equal(candidates[0]?.verdict, 'refused');
+  assert.equal(candidates[0]?.reason, NO_BULLPEN_REASON);
+  assert.deepEqual(patches, []);
 });
 
 test('BULLPEN-60: a Ready ticket labelled human-step or human-only, in any project, is refused before the pacer and never admissible', async () => {

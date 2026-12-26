@@ -3393,7 +3393,7 @@ test('BENCH-85: the Workbench token is never read for a run and reaches no coord
   }
 });
 
-for (const label of ['human-step', 'human-only', ' Human-Only ']) {
+for (const label of ['human-step', 'human-only', ' Human-Only ', 'no-bullpen']) {
   test(`a ticket labelled ${JSON.stringify(label)} is refused before any mint or claim, Kevin's dispatch included`, async () => {
     const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, ticketLabels: ['infra', label] });
     const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, priority: 2, autonomous: false });
