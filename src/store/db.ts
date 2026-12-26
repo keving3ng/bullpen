@@ -621,6 +621,26 @@ CREATE TABLE IF NOT EXISTS agent_run_records (
   record TEXT NOT NULL,
   PRIMARY KEY (run_id, seq)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS run_state (
+  run_id TEXT PRIMARY KEY,
+  deadline_at TEXT,
+  restart_reason TEXT,
+  termination TEXT
+);
+CREATE TABLE IF NOT EXISTS run_messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id TEXT NOT NULL,
+  text TEXT NOT NULL,
+  queued_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS run_attempts (
+  run_id TEXT NOT NULL,
+  attempt INTEGER NOT NULL,
+  model TEXT NOT NULL,
+  granted_usd REAL,
+  started_at TEXT NOT NULL,
+  PRIMARY KEY (run_id, attempt)
+) WITHOUT ROWID;
 `;
 
 function usageRowsTable(name: string): string {

@@ -132,6 +132,7 @@ import { LiveDelivery } from './live-delivery.js';
 import type { LiveRun } from './live-delivery.js';
 import { SuiteRuns } from './suite-runs.js';
 import { exitOutcome, foldAttemptEnd, foldLine } from './line-fold.js';
+import { saveAttempt, saveDeadline, saveMessage, saveRestartReason, saveTermination } from '../store/run-state.js';
 import type { LineSink } from './line-fold.js';
 import { OutcomeTracker } from './stream.js';
 import type { ParsedEvent, RunOutcome } from './stream.js';
@@ -871,6 +872,7 @@ export class Supervisor {
     const fields = { actor: LEON_ACTOR, project: run.project.name, ticket: run.ticketId, directive: run.directive.id };
     this.event('answer', { ...fields, payload: { runId, text: `${FROM_LEON_LABEL} ${text}` } });
     run.messages.push(text);
+    this.keepRunState(run, () => saveMessage(this.deps.db, this.deps.redactor, runId, text, this.deps.now()));
   }
 
   async reconcileOnStartup(): Promise<void> {
@@ -949,6 +951,7 @@ export class Supervisor {
     run.lastOutputAtMs = this.deps.now().getTime();
     this.runEvent(run, 'warn', { runId, stage: 'healing_restart', reason });
     this.endAttempt(run, child);
+    this.keepRunState(run, () => saveRestartReason(this.deps.db, this.deps.redactor, runId, reason));
     return true;
   }
 
@@ -1378,8 +1381,10 @@ export class Supervisor {
   private async coordinateUntilDeadline(run: ActiveRun): Promise<Decision> {
     const reason = `timed out after ${formatDuration(this.maxRunMs)}`;
     const deadline = setTimeout(() => this.terminate(run, { kind: 'timed_out', reason }), this.maxRunMs);
-    run.deadlineAtMs = this.deps.now().getTime() + this.maxRunMs;
+    const deadlineAtMs = this.deps.now().getTime() + this.maxRunMs;
+    run.deadlineAtMs = deadlineAtMs;
     deadline.unref();
+    this.keepRunState(run, () => saveDeadline(this.deps.db, run.runId, new Date(deadlineAtMs)));
     let decision: Decision;
     try {
       decision = await this.runCoordinator(run);
@@ -2152,6 +2157,7 @@ export class Supervisor {
     if (started) run.usage.countStart();
     run.stage = `coordinator attempt ${run.usage.attemptsStarted} on ${model ?? 'the default model'}`;
     const startWriteError = this.recordAttemptStart(run, child, started);
+    this.keepRunState(run, () => saveAttempt(this.deps.db, run.runId, { model, grantedUsd, startedAt: this.deps.now().toISOString() }));
     const tracker = new OutcomeTracker();
     const redact = (text: string): string => this.deps.redactor.redact(text);
     const exit = await streamChild(child, (line) => this.recordLineSafely(run, tracker, line), redact);
@@ -2408,8 +2414,26 @@ export class Supervisor {
     if (run.termination !== undefined) return;
     run.termination = termination;
     const child = run.child;
-    if (child === undefined) return;
-    this.endAttempt(run, child);
+    if (child !== undefined) this.endAttempt(run, child);
+    if (termination.kind === 'shutdown') return;
+    this.keepRunState(run, () => saveTermination(this.deps.db, this.deps.redactor, run.runId, termination));
+  }
+
+  private keepRunState(run: ActiveRun, write: () => void): void {
+    try {
+      write();
+    } catch (error) {
+      this.reportUnsavedState(run, error);
+    }
+  }
+
+  private reportUnsavedState(run: ActiveRun, error: unknown): void {
+    const message = `run state not saved: ${errorMessage(error)}`;
+    try {
+      this.runEvent(run, 'warn', { runId: run.runId, stage: 'run_state', message });
+    } catch (logError) {
+      process.stderr.write(`bullpen: run ${run.runId}: ${this.deps.redactor.redact(message)}; logging it failed too: ${this.deps.redactor.redact(errorMessage(logError))}\n`);
+    }
   }
 
   private async finish(run: ActiveRun, decision: Decision): Promise<void> {

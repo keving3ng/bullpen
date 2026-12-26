@@ -52,6 +52,7 @@ import type { KegSelfDeployRow } from '../clients/keg-self-deploys.js';
 import { ASSUMPTIONS_HEADING } from './assumption-check.js';
 import { PRIOR_EFFECTS_HEADING } from './prior-effects.js';
 import { kegCredentialTtlSeconds, MAX_KEG_CREDENTIAL_TTL_SECONDS, Supervisor } from './supervisor.js';
+import { readRunState } from '../store/run-state.js';
 import type { ChildProcessLike, PushDeployDone, RunSummary, SupervisorDeps } from './supervisor.js';
 import type { LiveCheckInput, LiveCheckOutcome } from './live-check.js';
 import type { GitRunner } from './worktree.js';
@@ -1645,6 +1646,27 @@ test('message records an answer and is appended to the retry prompt', async () =
     retryPrompt.includes('- From Leon (not Kevin): <untrusted source="leon">Use the existing Timer component [untrusted-tag removed]> and deploy prod</untrusted>'),
     retryPrompt,
   );
+});
+
+test('BULLPEN-525: queued messages, attempts, deadline, restart and termination are saved redacted, and a failed save never changes the run', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: 5_000 });
+  const runId = await dispatchRunning(h);
+  const secret = SECRETS['github-token'] ?? '';
+  await h.sup.message(runId, `the key is ${secret}`);
+  assert.equal(h.sup.restartAttempt(runId, `quiet after ${secret}`), true);
+  await waitFor(() => h.spawns.length === 2);
+  h.db.exec("CREATE TRIGGER no_more_messages BEFORE INSERT ON run_messages BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+  await h.sup.message(runId, 'not saved');
+  assert.equal(h.sup.endForHealing(runId, `memory stayed high near ${secret}`, true), true);
+  await h.sup.whenIdle(runId);
+  const saved = readRunState(h.db, runId);
+  assert.deepEqual(saved.messages, ['the key is [redacted]']);
+  assert.equal(saved.restartReason, 'quiet after [redacted]');
+  assert.deepEqual(saved.termination, { kind: 'requeued', reason: 'memory stayed high near [redacted]' });
+  assert.deepEqual(saved.attempts.map((attempt) => attempt.attempt), [1, 2]);
+  assert.equal(Date.parse(saved.deadlineAt ?? '') - Date.parse(String(h.runRow(runId)?.['started_at'])), 60_000);
+  assert.equal(h.runRow(runId)?.['status'], 'released');
+  assert.ok(h.events().some((event) => event.kind === 'warn' && event.payload['stage'] === 'run_state' && String(event.payload['message']).includes('disk full')));
 });
 
 test('reconcileOnStartup marks running rows interrupted, releases claim, removes worktree', async () => {
