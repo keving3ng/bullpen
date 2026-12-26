@@ -2,13 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { reworkPromptNote } from './rework-note.js';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { DEFAULT_GITHUB_TOKEN_SECRET, KEG_CLI_TOKEN_SECRET, deliveryModeOf, deniedPathsOf, dispatchPriorityOf, gitIdentityOf, githubTokenSecretOf, guardedRunRefusal, hasGuardedPush, prBranchFor, prototypeRunRefusal, sandboxOf, ticketPrefixOf } from '../config.js';
+import { DEFAULT_GITHUB_TOKEN_SECRET, KEG_CLI_TOKEN_SECRET, deliveryModeOf, deniedPathsOf, dispatchPriorityOf, githubTokenSecretOf, guardedRunRefusal, hasGuardedPush, prBranchFor, prototypeRunRefusal, sandboxOf, ticketPrefixOf } from '../config.js';
 import type { AppConfig, CoordUser, ProjectConfig, Sandbox } from '../config.js';
 import { refuseEditedPrototypeTicket } from '../prototypes/approval.js';
 import { refusePrototypeStart } from '../prototypes/budget.js';
-import { prototypeCredentialHelper } from '../prototypes/git-env.js';
 import { realFsOps } from '../fs-ops.js';
 import type { FsOps } from '../fs-ops.js';
 import { classifyMintFailure, isAlreadyRevoked, mintProvenanceCode } from '../clients/keg.js';
@@ -18,7 +17,7 @@ import type { WorkbenchQuestionClient } from '../clients/workbench.js';
 import { parsePullUrl, pullUrlOf, repoSlugOf } from '../clients/github-pulls.js';
 import type { GitHubPullOpener, GitHubPullReader } from '../clients/github-pulls.js';
 import type { KegSelfDeployRow } from '../clients/keg-self-deploys.js';
-import { copyCoordFile, guardedPush, seedMainBundle } from './guarded-push.js';
+import { guardedPush, seedMainBundle } from './guarded-push.js';
 import type { GuardedPushInput, GuardedPushOutcome, SeedBundle, SeedInput } from './guarded-push.js';
 import { createGitRunner } from './git.js';
 import { evaluatePull, insertPrWatch, prOpenPatch, PR_REVIEW_OUTCOME, PR_REVIEW_STATUS, PrWatches, waitsOnPull } from './pr-watch.js';
@@ -64,12 +63,13 @@ import type { Pacer, PacerDecision } from '../usage/pacer.js';
 import { isSonnetNearLimit, latestReadings, readingsFromRateLimitInfo } from '../usage/readings.js';
 import { fastModeOffArgs } from '../runtime-settings.js';
 import { buildClaudeArgs, killProcessGroup, SIGNAL_EXIT_CODE, streamChild } from './attempt.js';
-import { createCoordExec, KILL_ALL_COORD_PROCESSES, removeTreeCommand } from './coord-exec.js';
-import { createDepsExec, createDepsReadier } from './dep-cache.js';
+import { createCoordExec, KILL_ALL_COORD_PROCESSES } from './coord-exec.js';
 import type { DepsOutcome, DepsReadier } from './dep-cache.js';
+import { createRunWorkspace } from './run-workspace.js';
+import type { RepoCredential, RunWorkspace, WorkspaceRun } from './run-workspace.js';
 import type { CoordExec, CoordExecResult } from './coord-exec.js';
 import type { ChildProcessLike, SpawnClaude } from './attempt.js';
-import { buildGitIdentityEnv, buildHardenedGitAuthEnv, buildRunEnv, buildTicketEnv } from './env.js';
+import { buildGitIdentityEnv, buildHardenedGitAuthEnv, buildTicketEnv } from './env.js';
 import { blameLines, buildCandidate, joinLiveCandidate } from '../release/candidate.js';
 import type { Candidate } from '../release/candidate.js';
 import { releaseProof } from '../release/close.js';
@@ -102,8 +102,7 @@ import { ticketFingerprint } from '../triage/approval.js';
 import { readDocsCheckBase, writeDocsCheckBase } from '../store/docs-check.js';
 import type { RawChange } from './docs-guard.js';
 import {
-  COORD_DIR_MODE, coordinatorAgent, GUARDED_REPOS_DIR_MODE, guardedReposDirFor, prototypeReposDirFor, reposDirOf, seedBundleFor, toolSeedBundleFor, KEG_TOKEN_FILE_MODE, kegTokenFileFor, reposDirFor,
-  REVIEWER_AUTH_FILE_MODE, RUN_DIR_MODE, runDirFor, runPaths, selfDeployFileFor, projectWorktreeDirIn, RUNS_DIR_MODE, toolRepoDirFor, toolWorktreeDirIn,
+  coordinatorAgent, guardedReposDirFor, prototypeReposDirFor, reposDirOf, kegTokenFileFor, reposDirFor, runDirFor, runPaths, selfDeployFileFor,
 } from './paths.js';
 import type { RunPaths } from './paths.js';
 import { buildCoordinatorPrompt, limitsSection } from './prompt.js';
@@ -116,7 +115,6 @@ import { AWAITING_DEPLOY_STATUS } from '../store/runs.js';
 import type { AwaitingDecision, AwaitingRow } from './awaiting-deploy.js';
 import { approvalWaitReason, evaluateSelfDeploy, readSelfDeployRecord } from './self-deploy-record.js';
 import type { SelfDeployRecord, SelfDeployStep } from './self-deploy-record.js';
-import { reviewerAuthFileContent } from '../selfdeploy/reviewer-env.js';
 import { SELF_DEPLOY_SERVICE } from '../selfdeploy/submit.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import { readResult, readResultFile } from './result.js';
@@ -139,7 +137,7 @@ import type { ParsedEvent, ParsedLine, RunOutcome } from './stream.js';
 import { KeyedLock } from './keyed-lock.js';
 import { deleteRemoteBranch } from './delete-branch.js';
 import type { GuardRoot } from './resource-guard.js';
-import { addToolWorktree, prepareWorktreeFromBundle, pruneAndDeleteBranch, removeToolWorktree, removeWorktree, savedBranchFor, saveUnpushedBranch, seedRepoFromBundle } from './worktree.js';
+import { savedBranchFor } from './worktree.js';
 import type { GitRunner, SaveUnpushedOutcome } from './worktree.js';
 import { errorMessage } from '../errors.js';
 import { SerialQueue, sleep } from '../async.js';
@@ -238,11 +236,6 @@ export interface ReleaseStopCandidate {
   notKnownSafe: readonly UnsureCommand[];
 }
 
-interface RunSeed {
-  source: string;
-  target: string;
-}
-
 interface GuardedRunners {
   user: CoordUser;
   git: GitRunner;
@@ -276,12 +269,6 @@ interface OverflowBilling {
   provider: OverflowProvider;
   key: string;
   budgetUsd: number;
-}
-
-function reviewerCredentialOf(auth: ClaudeAuth): { key: string; value: string } {
-  if (auth.kind === 'oauth') return { key: 'CLAUDE_CODE_OAUTH_TOKEN', value: auth.token };
-  if (auth.kind === 'api_key') return { key: 'ANTHROPIC_API_KEY', value: auth.key };
-  return { key: 'ANTHROPIC_AUTH_TOKEN', value: auth.token };
 }
 
 const OVERFLOW_KEY_SECRET: Record<OverflowProvider, SecretName> = { anthropic: 'anthropic-overflow-key', openrouter: 'openrouter-overflow-key' };
@@ -527,10 +514,6 @@ function finishStatus(decision: AwaitingDecision, written: string | undefined | 
 
 const NO_SELF_DEPLOY_REASON = 'no self-deploy recorded: a bullpen ticket is done only through Keg\'s self-deploy';
 
-function isMissing(error: unknown): boolean {
-  return typeof error === 'object' && error !== null && (error as NodeJS.ErrnoException).code === 'ENOENT';
-}
-
 function releaseStopNote(ticketId: string, runId: string): string {
   return `Kevin asked for an urgent Bullpen release (/ship now), so Bullpen stopped this run and returned the ticket to Ready. The run did not fail. Any work it had not pushed is kept in Bullpen's clone on the branch ${savedBranchFor(ticketId, runId)}, or in the run's work folder if it could not be saved there.`;
 }
@@ -565,7 +548,7 @@ export class Supervisor {
   private readonly firstRenewRetryMs: number;
   private readonly fs: FsOps;
   private readonly exec: CoordExec;
-  private readonly depsReadier: DepsReadier | undefined;
+  private readonly workspace: RunWorkspace;
   private readonly dispatching = new SerialQueue();
   private readonly kegTokens: KegTokenResolver;
   private readonly repoLocks = new KeyedLock();
@@ -597,18 +580,9 @@ export class Supervisor {
       git: deps.prototypeGit ?? createGitRunner({ user: prototypeUser }),
       exec: deps.prototypeExec ?? createCoordExec(prototypeUser),
     };
-    const { coordUser, depsUser } = deps.config;
-    this.depsReadier = deps.depsReadier ?? (coordUser === undefined || depsUser === undefined ? undefined : createDepsReadier({
-      dataDir: deps.config.dataDir,
-      fs: this.fs,
-      depsUser,
-      owner: { uid: process.getuid?.() ?? 0, gid: process.getgid?.() ?? 0 },
-      depsExec: createDepsExec(depsUser),
-      bullpenExec: createCoordExec(undefined),
-      runExec: this.exec,
-    }));
     this.kegTokens = createKegTokenResolver((name) => this.secret(name));
     this.presentation = createPresentation({ redactor: deps.redactor, artifacts: deps.artifacts, askWithImages: deps.askWithImages, notify: deps.notify });
+    this.workspace = this.createWorkspace();
     this.awaiting = this.createAwaitingDeploys();
     this.prWatches = this.createPrWatches();
   }
@@ -1232,7 +1206,7 @@ export class Supervisor {
       const prefix = `${project.name}--`;
       const ticket = name.slice(prefix.length);
       if (!name.startsWith(prefix) || !TICKET_ID_PATTERN.test(ticket)) continue;
-      if (!this.isRunWorkDir(project.name, workDir)) continue;
+      if (!this.workspace.isRunWorkDir(project.name, workDir)) continue;
       return { project: project.name, ticket, workDir };
     }
     return undefined;
@@ -1252,7 +1226,7 @@ export class Supervisor {
   private async cleanLeftover(leftover: { project: string; ticket: string; workDir: string }): Promise<boolean> {
     this.cleaningWorkDirs.add(leftover.workDir);
     try {
-      return await this.removeWorktreeLogged(leftover.project, leftover.ticket, leftover.workDir, `leftover-${randomUUID()}`, true);
+      return await this.workspace.removeWorktreeLogged(leftover.project, leftover.ticket, leftover.workDir, `leftover-${randomUUID()}`, true);
     } finally {
       this.cleaningWorkDirs.delete(leftover.workDir);
     }
@@ -1262,6 +1236,22 @@ export class Supervisor {
 
   async whenIdle(runId: string): Promise<void> {
     await this.active.get(runId)?.finished;
+  }
+
+  private createWorkspace(): RunWorkspace {
+    return createRunWorkspace({
+      config: this.deps.config,
+      fs: this.fs,
+      repoLocks: this.repoLocks,
+      trustedGit: this.trustedGit,
+      seedMain: this.deps.guardedSeed ?? seedMainBundle,
+      checkParentDir: () => this.guardedCheckParentDir(),
+      runnersFor: (sandbox) => this.runnersFor(sandbox),
+      isConfigured: (sandbox) => ({ coord: true, guarded: this.guarded !== undefined, prototype: this.prototypeRunnersConfigured !== undefined })[sandbox],
+      coordExec: this.exec,
+      depsReadier: this.deps.depsReadier,
+      event: (kind, fields) => this.event(kind, fields),
+    });
   }
 
   private startRun(
@@ -2258,8 +2248,7 @@ export class Supervisor {
   }
 
   private async readyDependencies(run: ActiveRun): Promise<{ outcome: DepsOutcome | 'off'; reason?: string }> {
-    if (!this.deps.config.depCache || this.depsReadier === undefined || sandboxOf(run.project) !== 'coord') return { outcome: 'off' };
-    const result = await this.depsReadier({ project: run.project.name, worktreeDir: run.paths.worktreeDir, homeDir: run.paths.homeDir });
+    const result = await this.workspace.readyDependencies(run.project, run.paths);
     run.depsReady = result.outcome === 'hit' || result.outcome === 'built';
     return result;
   }
@@ -2273,7 +2262,7 @@ export class Supervisor {
       if (run.usage.isBudgetSpent()) {
         return fixed({ kind: 'blocked', reason: `overflow run budget of $${run.overflow?.budgetUsd ?? 0} spent: ${lastError}` });
       }
-      this.unlinkIfPresent(run.paths.resultFile, this.contextOf(run));
+      this.workspace.unlinkIfPresent(run.paths.resultFile, this.contextOf(run));
       const earlierResultLeft = existsSync(run.paths.resultFile);
       const outcome = await this.runAttempt(run, env);
       if (run.termination !== undefined) return fixed(run.termination);
@@ -2504,54 +2493,15 @@ export class Supervisor {
   }
 
   private async prepareRun(run: ActiveRun): Promise<Record<string, string>> {
-    if (this.fs.kind(run.paths.workDir) !== 'missing') {
-      await this.removeWorktreeLogged(run.project.name, run.ticketId, run.paths.workDir, run.runId, true);
-      if (this.fs.kind(run.paths.workDir) !== 'missing') {
-        throw new Error(`the work dir ${run.paths.workDir} of an earlier run is still there (its unpushed work could not be saved, or its removal failed); save or remove it, then move the ticket back to Ready`);
-      }
-    }
+    await this.workspace.clearEarlierWorkDir(this.contextOf(run), run.paths.workDir);
     if (hasGuardedPush(run.project)) return this.prepareGuardedRun(run);
     const sandbox = sandboxOf(run.project);
     if (sandbox === 'prototype') await this.killCoordProcessesOrThrow(run.runId);
-    const { git, user } = this.runnersFor(sandbox);
+    const runners = this.runnersFor(sandbox);
     const claudeAuth = await this.claudeAuthFor(run);
-    const githubToken = run.project.prototype === undefined
-      ? await this.secret(githubTokenSecretOf(run.project))
-      : await this.prototypeRepoToken(run.project.prototype, run.kegToken);
-    const reviewerAuth = this.isSelfDeployProject(run.project.name) ? claudeAuth : undefined;
-    const projectSecret = run.project.prototype === undefined ? githubTokenSecretOf(run.project) : prototypeRepoCredential(run.project.prototype);
-    const storedKegCliToken = await this.kegCliToken();
-    const kegCli = storedKegCliToken !== undefined
-      ? { token: storedKegCliToken, secret: KEG_CLI_TOKEN_SECRET }
-      : run.project.prototype === undefined
-        ? { token: githubToken, secret: githubTokenSecretOf(run.project) }
-        : { token: await this.secret(DEFAULT_GITHUB_TOKEN_SECRET), secret: DEFAULT_GITHUB_TOKEN_SECRET };
-    const { runDir, repoDir, worktreeDir, toolWorktreeDir } = run.paths;
-    await this.withSeeds([
-      { repoUrl: run.project.repo, token: githubToken, secret: projectSecret, target: seedBundleFor(runDir) },
-      { repoUrl: this.deps.config.kegCliRepo, token: kegCli.token, secret: kegCli.secret, target: toolSeedBundleFor(runDir) },
-    ], (seeds) => this.prepareRunDir(run.paths, run.kegToken, reviewerAuth, user, seeds));
-    this.ensureReposDir(sandbox, user);
-    const projectIdentity = gitIdentityOf(run.project, this.deps.config.gitIdentity);
-    await this.prepareToolWorktree(sandbox, toolWorktreeDir, toolSeedBundleFor(runDir), buildGitIdentityEnv(this.deps.config.gitIdentity));
-    await this.withRepoLock(repoDir, () => prepareWorktreeFromBundle(git, repoDir, worktreeDir, run.ticketId, seedBundleFor(runDir), run.project.repo, buildGitIdentityEnv(projectIdentity)));
-    return buildRunEnv({
-      claudeAuth,
-      ...(run.project.prototype === undefined ? { githubToken } : { githubToken: undefined, gitCredentialHelper: prototypeCredentialHelper(run.project.prototype) }),
-      kegUrl: this.deps.config.kegUrl,
-      kegTokenFile: run.paths.kegTokenFile,
-      selfDeployFile: run.paths.selfDeployFile,
-      reviewerAuthFile: reviewerAuth === undefined ? undefined : run.paths.reviewerAuthFile,
-      agent: run.agent,
-      ticketId: run.ticketId,
-      resultFile: run.paths.resultFile,
-      gitIdentity: projectIdentity,
-      coordHome: run.paths.homeDir,
-      worktreeDir: run.paths.worktreeDir,
-      memoryProjectDir: projectAreaOf(this.deps.config.dataDir, run.project.name, sandboxOf(run.project)),
-      memorySharedDir: sharedAreaOf(this.deps.config.dataDir, sandboxOf(run.project)),
-      processEnv: process.env,
-    });
+    const repoCredential = await this.repoCredentialFor(run);
+    const toolCredential = await this.toolCredentialFor(run, repoCredential);
+    return this.workspace.prepare({ ...this.workspaceRunOf(run, claudeAuth), runners, repoCredential, toolCredential });
   }
 
   private async prepareGuardedRun(run: ActiveRun): Promise<Record<string, string>> {
@@ -2560,56 +2510,31 @@ export class Supervisor {
     if (refusal !== undefined || guarded === undefined) throw new Error(refusal ?? 'the guarded coordinator user is not configured');
     await this.killCoordProcessesOrThrow(run.runId);
     const claudeAuth = await this.claudeAuthFor(run);
-    const githubToken = await this.secret(githubTokenSecretOf(run.project));
-    const reviewerAuth = this.isSelfDeployProject(run.project.name) ? claudeAuth : undefined;
-    const { repoDir, worktreeDir, runDir } = run.paths;
-    await this.withSeeds([{ repoUrl: run.project.repo, token: githubToken, secret: githubTokenSecretOf(run.project), target: seedBundleFor(runDir) }],
-      (seeds) => this.prepareRunDir(run.paths, run.kegToken, reviewerAuth, guarded.user, seeds));
-    this.ensureGuardedReposDir(guarded.user);
-    const projectIdentity = gitIdentityOf(run.project, this.deps.config.gitIdentity);
-    await this.withRepoLock(repoDir, () => prepareWorktreeFromBundle(guarded.git, repoDir, worktreeDir, run.ticketId, seedBundleFor(runDir), run.project.repo, buildGitIdentityEnv(projectIdentity)));
-    const dataDir = this.deps.config.dataDir;
-    return buildRunEnv({
-      claudeAuth,
-      githubToken: undefined,
-      kegUrl: this.deps.config.kegUrl,
-      kegTokenFile: run.paths.kegTokenFile,
-      selfDeployFile: run.paths.selfDeployFile,
-      reviewerAuthFile: reviewerAuth === undefined ? undefined : run.paths.reviewerAuthFile,
-      agent: run.agent,
-      ticketId: run.ticketId,
-      resultFile: run.paths.resultFile,
-      gitIdentity: projectIdentity,
-      coordHome: run.paths.homeDir,
-      worktreeDir: run.paths.worktreeDir,
-      memoryProjectDir: projectAreaOf(dataDir, run.project.name, 'guarded'),
-      memorySharedDir: sharedAreaOf(dataDir, 'guarded'),
-      processEnv: process.env,
-    });
+    const secret = githubTokenSecretOf(run.project);
+    const repoCredential = { token: await this.secret(secret), secret };
+    return this.workspace.prepareGuarded({ ...this.workspaceRunOf(run, claudeAuth), runners: guarded, repoCredential });
   }
 
-  private async withSeeds(requests: Array<{ repoUrl: string; token: string; secret: string; target: string }>, use: (seeds: RunSeed[]) => void): Promise<void> {
-    const checkParentDir = this.guardedCheckParentDir();
-    const made: SeedBundle[] = [];
-    try {
-      for (const request of requests) made.push(await this.seedOne(request, checkParentDir));
-      use(made.map((seed, index) => ({ source: seed.bundlePath, target: requests[index]?.target ?? '' })));
-    } finally {
-      for (const seed of made) rmSync(seed.dir, { recursive: true, force: true });
-    }
+  private workspaceRunOf(run: ActiveRun, claudeAuth: ClaudeAuth): WorkspaceRun {
+    const { project, ticketId, agent, paths, kegToken } = run;
+    const reviewerAuth = this.isSelfDeployProject(project.name) ? claudeAuth : undefined;
+    return { project, ticketId, agent, paths, kegToken, claudeAuth, reviewerAuth };
   }
 
-  private async seedOne(request: { repoUrl: string; token: string; secret: string }, checkParentDir: string): Promise<SeedBundle> {
-    try {
-      return await (this.deps.guardedSeed ?? seedMainBundle)({
-        trustedGit: this.trustedGit,
-        checkParentDir,
-        repoUrl: request.repoUrl,
-        authEnv: buildHardenedGitAuthEnv(request.token, checkParentDir),
-      });
-    } catch (error) {
-      throw new GithubCredentialError(request.secret, errorMessage(error), { cause: error });
+  private async repoCredentialFor(run: ActiveRun): Promise<RepoCredential> {
+    const { prototype } = run.project;
+    if (prototype === undefined) {
+      const secret = githubTokenSecretOf(run.project);
+      return { token: await this.secret(secret), secret };
     }
+    return { token: await this.prototypeRepoToken(prototype, run.kegToken), secret: prototypeRepoCredential(prototype) };
+  }
+
+  private async toolCredentialFor(run: ActiveRun, repoCredential: RepoCredential): Promise<RepoCredential> {
+    const stored = await this.kegCliToken();
+    if (stored !== undefined) return { token: stored, secret: KEG_CLI_TOKEN_SECRET };
+    if (run.project.prototype === undefined) return repoCredential;
+    return { token: await this.secret(DEFAULT_GITHUB_TOKEN_SECRET), secret: DEFAULT_GITHUB_TOKEN_SECRET };
   }
 
   private guardedRunners(): GuardedRunners {
@@ -2650,16 +2575,6 @@ export class Supervisor {
     }
   }
 
-  private async prepareToolWorktree(sandbox: Sandbox, toolWorktreeDir: string, bundlePath: string, env: Record<string, string>): Promise<void> {
-    const { config } = this.deps;
-    const { git } = this.runnersFor(sandbox);
-    const cacheDir = toolRepoDirFor(config.dataDir, sandbox);
-    await this.withRepoLock(cacheDir, async () => {
-      await seedRepoFromBundle(git, cacheDir, bundlePath, config.kegCliRepo, env);
-      await addToolWorktree(git, cacheDir, toolWorktreeDir, env);
-    });
-  }
-
   private withRepoLock<T>(repoDir: string, operation: () => Promise<T>): Promise<T> {
     return this.repoLocks.run(repoDir, operation);
   }
@@ -2668,42 +2583,6 @@ export class Supervisor {
     if (run.overflow?.provider === 'anthropic') return { kind: 'api_key', key: run.overflow.key };
     if (run.overflow?.provider === 'openrouter') return { kind: 'openrouter', token: run.overflow.key };
     return { kind: 'oauth', token: await this.secret('claude-oauth-token') };
-  }
-
-  private prepareRunDir(paths: RunPaths, kegToken: string, reviewerAuth: ClaudeAuth | undefined, user: CoordUser | undefined, seeds: readonly RunSeed[] = []): void {
-    this.fs.mkdir(dirname(paths.runDir), RUNS_DIR_MODE);
-    this.fs.mkdirNew(paths.runDir, RUN_DIR_MODE);
-    this.fs.chmod(paths.runDir, RUN_DIR_MODE);
-    this.fs.writeNewFile(paths.kegTokenFile, kegToken, KEG_TOKEN_FILE_MODE);
-    this.fs.chmod(paths.kegTokenFile, KEG_TOKEN_FILE_MODE);
-    if (reviewerAuth !== undefined) this.writeReviewerAuthFile(paths.reviewerAuthFile, reviewerAuth);
-    for (const seed of seeds) copyCoordFile(seed.source, seed.target);
-    this.fs.mkdirNew(paths.homeDir, COORD_DIR_MODE);
-    this.fs.chmod(paths.homeDir, COORD_DIR_MODE);
-    if (user === undefined) return;
-    for (const seed of seeds) this.fs.chown(seed.target, user.uid, user.gid);
-    this.fs.chown(paths.kegTokenFile, user.uid, user.gid);
-    if (reviewerAuth !== undefined) this.fs.chown(paths.reviewerAuthFile, user.uid, user.gid);
-    this.fs.chown(paths.homeDir, user.uid, user.gid);
-    this.fs.chown(paths.runDir, user.uid, user.gid);
-  }
-
-  private writeReviewerAuthFile(path: string, auth: ClaudeAuth): void {
-    this.fs.writeNewFile(path, reviewerAuthFileContent(reviewerCredentialOf(auth)), REVIEWER_AUTH_FILE_MODE);
-    this.fs.chmod(path, REVIEWER_AUTH_FILE_MODE);
-  }
-
-  private ensureReposDir(sandbox: Sandbox, user: CoordUser | undefined): void {
-    const reposDir = reposDirOf(this.deps.config.dataDir, sandbox);
-    this.fs.mkdir(reposDir, COORD_DIR_MODE);
-    if (user !== undefined) this.fs.chown(reposDir, user.uid, user.gid);
-  }
-
-  private ensureGuardedReposDir(user: CoordUser): void {
-    const dir = guardedReposDirFor(this.deps.config.dataDir);
-    this.fs.mkdir(dir, GUARDED_REPOS_DIR_MODE);
-    this.fs.chmod(dir, GUARDED_REPOS_DIR_MODE);
-    this.fs.chown(dir, user.uid, user.gid);
   }
 
   private async runAttempt(run: ActiveRun, env: Record<string, string>): Promise<RunOutcome> {
@@ -3102,11 +2981,11 @@ export class Supervisor {
 
   private async cleanup(run: ActiveRun, decision: Decision, finalizeFailed: boolean, end?: { status: string; outcome: string }): Promise<void> {
     const context = this.contextOf(run);
-    this.unlinkIfPresent(run.paths.kegTokenFile, context);
+    this.workspace.unlinkIfPresent(run.paths.kegTokenFile, context);
     this.deps.liveCheck?.discard(run.runId);
     await this.killCoordProcessesIfOnlyRun(run.runId);
     if (decision.kind === 'shutdown') this.captureSelfDeployRecord(run);
-    await this.removeRunDir(run.paths.runDir, context, [this.execFor(run)]);
+    await this.workspace.removeRunDir(run.paths.runDir, context, [this.execFor(run)]);
     if (decision.kind === 'shutdown') {
       this.checkpointReport(run);
       return;
@@ -3116,7 +2995,7 @@ export class Supervisor {
     const endReason = 'reason' in decision ? this.deps.redactor.redact(decision.reason) : undefined;
     this.runEvent(run, 'run_end', endReason === undefined ? { runId: run.runId, status, outcome } : { runId: run.runId, status, outcome, reason: endReason });
     let saved: SaveUnpushedOutcome | undefined;
-    await this.removeWorktreeLogged(run.project.name, run.ticketId, run.paths.workDir, run.runId, decision.kind !== 'done', (outcome) => { saved = outcome; });
+    await this.workspace.removeWorktreeLogged(run.project.name, run.ticketId, run.paths.workDir, run.runId, decision.kind !== 'done', (outcome) => { saved = outcome; });
     await this.killCoordProcessesIfOnlyRun(run.runId);
     await this.pruneMemory(run);
     run.usage.recordDelta();
@@ -3229,9 +3108,9 @@ export class Supervisor {
     this.awaiting.adopt(run.runId, record);
     if (step === undefined) this.awaiting.markUnreachable(run.runId);
     this.runEvent(run, 'deploy', { runId: run.runId, selfDeployId: record.selfDeployId, stage: 'awaiting_self_deploy' });
-    this.unlinkIfPresent(run.paths.kegTokenFile, context);
+    this.workspace.unlinkIfPresent(run.paths.kegTokenFile, context);
     await this.killCoordProcessesIfOnlyRun(run.runId);
-    await this.removeRunDir(run.paths.runDir, context, [this.execFor(run)]);
+    await this.workspace.removeRunDir(run.paths.runDir, context, [this.execFor(run)]);
     await this.pruneMemory(run);
     run.usage.recordDelta();
     this.checkpointReport(run);
@@ -3260,8 +3139,8 @@ export class Supervisor {
     const context = { project: row.project, ticket: row.ticket, runId: row.id };
     this.awaiting.adopt(row.id, record);
     this.event('deploy', { project: row.project, ticket: row.ticket, payload: { runId: row.id, selfDeployId: record.selfDeployId, stage: 'awaiting_self_deploy' } });
-    this.unlinkIfPresent(kegTokenFileFor(this.deps.config.dataDir, row.id), context);
-    await this.removeRunDir(runDirFor(this.deps.config.dataDir, row.id), context, this.allExecs());
+    this.workspace.unlinkIfPresent(kegTokenFileFor(this.deps.config.dataDir, row.id), context);
+    await this.workspace.removeRunDir(runDirFor(this.deps.config.dataDir, row.id), context, this.allExecs());
     return true;
   }
 
@@ -3341,9 +3220,9 @@ export class Supervisor {
     if (failure !== undefined) this.event('error', { ...context, payload: { runId: row.id, message: `workbench finalize failed: ${failure}` } });
     const status = finishStatus(decision, written);
     const outcome = written === undefined ? decision.kind : status;
-    this.unlinkIfPresent(kegTokenFileFor(this.deps.config.dataDir, row.id), runContext);
-    await this.removeRunDir(runDirFor(this.deps.config.dataDir, row.id), runContext, this.allExecs());
-    if (row.worktree !== null) await this.removeWorktreeLogged(row.project, row.ticket, row.worktree, row.id, decision.kind !== 'done');
+    this.workspace.unlinkIfPresent(kegTokenFileFor(this.deps.config.dataDir, row.id), runContext);
+    await this.workspace.removeRunDir(runDirFor(this.deps.config.dataDir, row.id), runContext, this.allExecs());
+    if (row.worktree !== null) await this.workspace.removeWorktreeLogged(row.project, row.ticket, row.worktree, row.id, decision.kind !== 'done');
     endRunReport(this.deps.runReports, row.id, decision);
     this.endRow(row.id, status, outcome);
     this.event('run_end', { ...context, payload: { runId: row.id, status, outcome } });
@@ -3368,62 +3247,11 @@ export class Supervisor {
       }
     }
     const runContext = { ...context, runId };
-    this.unlinkIfPresent(kegTokenFileFor(this.deps.config.dataDir, runId), runContext);
-    await this.removeRunDir(runDirFor(this.deps.config.dataDir, runId), runContext, this.allExecs());
-    if (row.worktree !== null) await this.removeWorktreeLogged(row.project, row.ticket, row.worktree, runId, true);
+    this.workspace.unlinkIfPresent(kegTokenFileFor(this.deps.config.dataDir, runId), runContext);
+    await this.workspace.removeRunDir(runDirFor(this.deps.config.dataDir, runId), runContext, this.allExecs());
+    if (row.worktree !== null) await this.workspace.removeWorktreeLogged(row.project, row.ticket, row.worktree, runId, true);
     this.event('run_end', { ...context, payload: { runId, status: 'interrupted', outcome: 'interrupted' } });
     await this.noteEndVersion(row.project, row.ticket);
-  }
-
-  private isRunWorkDir(project: string, workDir: string): boolean {
-    const parent = dirname(workDir);
-    const dataDir = this.deps.config.dataDir;
-    return (parent === reposDirFor(dataDir) || parent === guardedReposDirFor(dataDir) || parent === prototypeReposDirFor(dataDir)) && basename(workDir).startsWith(`${project}--`);
-  }
-
-  private async removeWorktreeLogged(project: string, ticketId: string, workDir: string, runId: string, saveUnpushed: boolean, onSaved?: (outcome: SaveUnpushedOutcome) => void): Promise<boolean> {
-    const context = { project, ticket: ticketId };
-    if (!this.isRunWorkDir(project, workDir)) {
-      this.event('warn', { ...context, payload: { runId, message: `refusing to clean up work dir outside repos: ${JSON.stringify(workDir)}` } });
-      return true;
-    }
-    const dataDir = this.deps.config.dataDir;
-    const sandbox: Sandbox = dirname(workDir) === guardedReposDirFor(dataDir) ? 'guarded' : dirname(workDir) === prototypeReposDirFor(dataDir) ? 'prototype' : 'coord';
-    const configured = { coord: true, guarded: this.guarded !== undefined, prototype: this.prototypeRunnersConfigured !== undefined }[sandbox];
-    if (!configured) {
-      this.event('warn', { ...context, payload: { runId, message: `cannot clean up ${sandbox} work dir ${JSON.stringify(workDir)}: the ${sandbox} user is not configured` } });
-      return true;
-    }
-    const { git, exec } = this.runnersFor(sandbox);
-    const repoDir = join(dirname(workDir), project);
-    const cacheDir = toolRepoDirFor(dataDir, sandbox);
-    const removeTree = async (path: string): Promise<void> => {
-      await exec(removeTreeCommand(path), ROOT_DIR);
-    };
-    const step = async (name: string, action: () => Promise<void>): Promise<void> => {
-      try {
-        await action();
-      } catch (error) {
-        this.event('warn', { ...context, payload: { runId, message: `${name} failed: ${errorMessage(error)}` } });
-      }
-    };
-    if (saveUnpushed) {
-      const saved = await this.withRepoLock(repoDir, () => saveUnpushedBranch(git, repoDir, ticketId, runId, projectWorktreeDirIn(workDir, project)));
-      onSaved?.(saved);
-      if (saved.kind === 'failed') {
-        this.event('warn', { ...context, payload: { runId, stage: 'unpushed_save', message: `kept work dir ${JSON.stringify(workDir)}: could not save its unpushed commits (${saved.message})` } });
-        return true;
-      }
-      if (saved.kind === 'saved') this.event('warn', { ...context, payload: { runId, stage: 'unpushed_saved', branches: saved.branches, commits: saved.commits, uncommitted: saved.uncommitted } });
-    }
-    await step('worktree removal', () => this.withRepoLock(repoDir, () => removeWorktree(git, repoDir, projectWorktreeDirIn(workDir, project), ticketId, removeTree)));
-    if (sandbox !== 'guarded') await step('jonas-config worktree removal', async () => {
-      const failures = await this.withRepoLock(cacheDir, () => removeToolWorktree(git, cacheDir, toolWorktreeDirIn(workDir)));
-      for (const failure of failures) this.event('warn', { ...context, payload: { runId, message: `jonas-config worktree removal: ${failure}` } });
-    });
-    await step('work dir removal', () => removeTree(workDir));
-    await step('worktree prune', () => this.withRepoLock(repoDir, () => pruneAndDeleteBranch(git, repoDir, ticketId)));
-    return false;
   }
 
   private async killCoordProcesses(): Promise<void> {
@@ -3459,25 +3287,6 @@ export class Supervisor {
 
   private isOnlyActiveRun(runId: string): boolean {
     return [...this.active.keys()].every((id) => id === runId);
-  }
-
-  private async removeRunDir(runDir: string, context: RunContext, execs: readonly CoordExec[]): Promise<void> {
-    for (const exec of execs) await exec(removeTreeCommand(runDir), ROOT_DIR);
-    try {
-      this.fs.rmdir(runDir);
-    } catch (error) {
-      if (isMissing(error)) return;
-      this.contextEvent(context, `could not remove run dir ${runDir}: ${errorMessage(error)}`);
-    }
-  }
-
-  private unlinkIfPresent(path: string, context: RunContext): void {
-    try {
-      this.fs.unlink(path);
-    } catch (error) {
-      if (isMissing(error)) return;
-      this.contextEvent(context, `could not unlink ${path}: ${errorMessage(error)}`);
-    }
   }
 
   private contextOf(run: ActiveRun): RunContext {
