@@ -1441,7 +1441,7 @@ export class ReleaseJob {
       return await this.deps.keg.selfDeploy(selfDeployId);
     } catch (error) {
       if (!(error instanceof KegError) || !GONE_STATUSES.includes(error.status)) throw error;
-      await this.end(row, 'abandoned', `self-deploy ${selfDeployId} is gone from Keg (not found); the commit is tried again`);
+      await this.defer(row, `self-deploy ${selfDeployId} is gone from Keg (not found)`);
       return undefined;
     }
   }

@@ -602,8 +602,8 @@ When they differ (or Keg records none) it:
    on the next beats (the release stays open, at most 5 tries), then the stranded tickets are listed in one
    `job_report`; shipped untrusted tickets are listed in another. A failure leaves the tickets and sends one
    `job_report` per main commit. Exit 4 (Keg frozen, rate limited or busy) defers the next try by an hour, or until
-   Keg's rate window frees up if that is later. A release Keg never accepted before a restart is abandoned silently, and so is one whose self-deploy
-   Keg no longer has (404 or 410). Any other error while following a release that lasts 2 hours without a good answer
+   Keg's rate window frees up if that is later. A release Keg never accepted before a restart is abandoned silently. One whose self-deploy
+   Keg no longer has (404 or 410) is deferred an hour and counts as one of the 3 tries (BULLPEN-347). Any other error while following a release that lasts 2 hours without a good answer
    ends it as failed with one notice saying the outcome is unknown; while Keg itself is down it stays open. A commit naming a ticket Workbench does not have (404) counts as untrusted (id only, never closed) but never names
    the release, since Keg cannot mint for it: the oldest untrusted ticket that exists does (Kevin taps). When every
    ticket that is not trusted is unknown, nothing ships for that commit and Kevin gets one notice with the two ways

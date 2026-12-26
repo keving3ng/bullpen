@@ -955,25 +955,19 @@ test('BULLPEN-208: important findings become tickets linked to their cause, and 
   }
 });
 
-test('BULLPEN-236: a submitted release whose self-deploy Keg no longer has ends abandoned, and the next beat tries the commit again', async () => {
-  const h = setup({ selfDeployGone: true });
-  insertRelease(h.db, { id: 'rel-lost', startedAt: START.toISOString(), head: HEAD, tickets: ['T-1'], anchor: 'T-1', closable: ['T-1'], untrusted: [] });
-  markSubmitted(h.db, 'rel-lost', 'sd-lost');
-  await h.beats(1);
-  assert.equal(h.db.prepare("SELECT state FROM self_releases WHERE id = 'rel-lost'").get()?.['state'], 'abandoned', 'the lost row is no longer open');
-  assert.equal(h.minted.length, 0, 'the beat that ends it starts nothing');
-  await h.beats(1);
-  assert.ok(h.minted.length > 0, 'the next beat tries the commit again');
-});
-
-test('BULLPEN-317: a self-deploy that Keg answers with 410 ends abandoned, not stuck as submitted', async () => {
-  const h = setup({ selfDeployGone: true, goneStatus: 410 });
-  insertRelease(h.db, { id: 'rel-410', startedAt: START.toISOString(), head: HEAD, tickets: ['T-1'], anchor: 'T-1', closable: ['T-1'], untrusted: [] });
-  markSubmitted(h.db, 'rel-410', 'sd-410');
-  await h.beats(1);
-  assert.equal(h.db.prepare("SELECT state FROM self_releases WHERE id = 'rel-410'").get()?.['state'], 'abandoned', 'a gone self-deploy is no longer open');
-  await h.beats(1);
-  assert.ok(h.minted.length > 0, 'a later beat can start a release again');
+test('BULLPEN-347: a self-deploy Keg no longer has (404 or 410) waits an hour and counts as a try, so it is given up and not resubmitted forever', async () => {
+  for (const goneStatus of [404, 410]) {
+    const h = submittedRelease({ selfDeployGone: true, goneStatus });
+    await h.beats(2);
+    assert.equal(openRowState(h), 'deferred', `${goneStatus}: the lost row is no longer open`);
+    assert.equal(h.minted.length, 0, `${goneStatus}: nothing starts inside the hour`);
+    for (let beat = 1; beat <= 12; beat += 1) {
+      moveClock(h, beat * 2 * HOUR_MS);
+      await h.beats(1);
+    }
+    assert.equal(h.minted.length, MAX_DEFERRED_TRIES - 1, `${goneStatus}: tried again after the wait, then given up`);
+    assert.equal(told(h.sent).length, 1, `${goneStatus}: one notice`);
+  }
 });
 
 function submittedRelease(options: Setup): ReturnType<typeof setup> {
