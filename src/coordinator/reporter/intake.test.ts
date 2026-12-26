@@ -592,3 +592,31 @@ test('BULLPEN-558: the command cannot read a token or a secret from the agent en
   assert.ok(!environ.includes(containerToken));
   assert.ok(!environ.includes(API_KEY));
 });
+
+test('BULLPEN-558: a start in another contract version or with the wrong login uses nothing up', async (t) => {
+  const h = await start(t);
+  h.intake.queueRun('run-1', IMAGE, JOB);
+  const containerToken = await claimToken(h);
+  const path = '/agent/runs/run-1/start';
+
+  assert.equal((await call(h, path, containerToken, JSON.stringify({ contractVersion: CONTRACT_VERSION + 1 }))).status, 426);
+  for (const login of [undefined, ONE, 'wrong']) assert.equal((await call(h, path, login, {})).status, 401, String(login));
+  assert.equal((await startCall(h, 'run-1', containerToken)).status, 200);
+});
+
+test('BULLPEN-558: the agent refuses a start answer in another contract version without running or quoting it', async (t) => {
+  const h = await start(t);
+  const home = tempHome(t);
+  const marker = join(home, 'ran');
+  const job = nodeJob(`require('node:fs').writeFileSync(${JSON.stringify(marker)}, '')`, { secretEnv: { API_KEY } });
+  intercept(h, (_request, response) => {
+    response.end(JSON.stringify({ contractVersion: CONTRACT_VERSION + 1, runToken: 'x'.repeat(43), job }));
+  });
+
+  const { code, stderr } = await startAgent(t, h, home, 'c'.repeat(43)).done;
+
+  assert.equal(code, 1, stderr);
+  assert.match(stderr, /start answer is not usable/);
+  assert.equal(existsSync(marker), false);
+  assertHoldsNone(stderr, [API_KEY], 'the agent log');
+});
