@@ -53,6 +53,15 @@ import { ASSUMPTIONS_HEADING } from './assumption-check.js';
 import { PRIOR_EFFECTS_HEADING } from './prior-effects.js';
 import { kegCredentialTtlSeconds, MAX_KEG_CREDENTIAL_TTL_SECONDS, Supervisor } from './supervisor.js';
 import { readRunState } from '../store/run-state.js';
+import { findAgentRun, insertAgentRun, listStoredAgentRecords, saveAgentRecords } from '../store/agent-runs.js';
+import type { ProjectConfig } from '../config.js';
+import type { LineSink } from './line-fold.js';
+import { RunCommands } from './run-commands.js';
+import { readRunFact } from './run-facts.js';
+import { rebuildRun } from './run-rebuild.js';
+import type { Rebuilt } from './run-rebuild.js';
+import { RunUsage } from './run-usage.js';
+import { SuiteRuns } from './suite-runs.js';
 import type { ChildProcessLike, PushDeployDone, RunSummary, SupervisorDeps } from './supervisor.js';
 import type { LiveCheckInput, LiveCheckOutcome } from './live-check.js';
 import type { GitRunner } from './worktree.js';
@@ -5673,4 +5682,197 @@ test('BULLPEN-278: a prototype with its automatic runs used up is refused before
   for (let i = 0; i < 6; i += 1) h.db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at) VALUES (?, 'overpour', ?, 0, 'done', ?)").run(`earlier-${i}`, `POUR-${20 + i}`, new Date().toISOString());
   assert.deepEqual(await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH }), { ok: false, reason: 'prototype_limit' });
   assert.deepEqual([h.mints.length, h.wbCalls.length], [0, 0]);
+});
+
+interface RecordedRun {
+  h: Harness;
+  runId: string;
+  records: string[][];
+}
+
+const STUCK_RESULT = { status: 'blocked', summary: 'Stuck', evidence: {}, blocker_reason: 'tests fail and I cannot see why' };
+const CHEAPER = { ticketFields: { implementationModel: 'haiku' } };
+const SAVED_TABLES = ['run_state', 'run_attempts', 'run_facts'] as const;
+
+const RESTARTED_CASE = 'a restarted attempt does not use up an attempt';
+
+async function dispatchRestarted(h: Harness): Promise<string> {
+  const runId = await dispatchRunning(h);
+  assert.equal(h.sup.restartAttempt(runId, 'no output'), true);
+  await h.sup.whenIdle(runId);
+  return runId;
+}
+
+function fixtureRecords(fixture: string, code: number): string[] {
+  const lines = readFileSync(join(FIXTURE_DIR, fixture), 'utf8').split('\n').filter((line) => line.length > 0);
+  const bodies = [...lines.map((text) => ({ kind: 'line', text })), { kind: 'exit', code, stderrTail: '' }];
+  return bodies.map((body, index) => JSON.stringify({ ...body, seq: index + 1 }));
+}
+
+function savedUpTo(run: RecordedRun, attempt: number, records: number): DatabaseSync {
+  const db = openDatabase(':memory:');
+  for (const table of SAVED_TABLES) {
+    for (const row of run.h.db.prepare(`SELECT * FROM ${table} WHERE run_id = ?`).all(run.runId)) {
+      const columns = Object.keys(row);
+      db.prepare(`INSERT INTO ${table} (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`).run(...columns.map((column) => row[column] ?? null));
+    }
+  }
+  db.prepare("DELETE FROM run_facts WHERE name = 'coordinatorDecision'").run();
+  db.prepare('DELETE FROM run_attempts WHERE attempt > ?').run(attempt);
+  if (records < (run.records[attempt - 1]?.length ?? 0)) db.prepare('UPDATE run_attempts SET result = NULL WHERE attempt = ?').run(attempt);
+  db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at) VALUES (?, 'overpour', ?, 0, 'running', ?)").run(run.runId, TICKET_ID, '2026-12-01T12:00:00.000Z');
+  saveRecords(db, run, attempt, records);
+  return db;
+}
+
+function saveRecords(db: DatabaseSync, run: RecordedRun, attempt: number, through: number): void {
+  for (const [index, lines] of run.records.slice(0, attempt).entries()) {
+    const agentRunId = `agent-${index + 1}`;
+    if (findAgentRun(db, agentRunId) === undefined) insertAgentRun(db, agentRunId, 'sha256:image', new Date(0));
+    const saved = listStoredAgentRecords(db, agentRunId).length;
+    const upTo = index + 1 === attempt ? through : lines.length;
+    const records = lines.slice(saved, upTo).map((json, offset) => ({ seq: saved + offset + 1, json }));
+    saveAgentRecords(db, agentRunId, { records, ackedThrough: upTo, exited: upTo === lines.length, receivedAt: new Date(0) });
+  }
+}
+
+function rebuildSaved(db: DatabaseSync, run: RecordedRun): Rebuilt {
+  const redactor = new Redactor();
+  const now = (): Date => new Date('2026-12-01T12:00:00Z');
+  const project: ProjectConfig = { name: 'overpour', kind: 'code', workbenchProject: 'pour', repo: PROJECT_REPO, testCommand: ['npm', 'run', 'build'], deploy: { kind: 'keg', kegService: 'overpour', deployCommand: ['npm', 'run', 'homelab:deploy'] } };
+  const usageRows = createUsageRowSink({ db, poster: undefined, now });
+  const sink: LineSink = {
+    event: (event) => { appendEvent(db, redactor, { actor: 'rebuild', kind: event.kind, payload: event.payload }); },
+    notice: (kind, payload) => { appendEvent(db, redactor, { actor: 'rebuild', kind, payload }); },
+    visualEdit: () => {},
+    readings: () => {},
+    checkpoint: () => {},
+  };
+  const input = {
+    context: { runId: run.runId, project, activeRuns: 1 },
+    rules: { ticketId: TICKET_ID, acceptsCause: false, waitersOn: () => [] },
+    targetFor: (budgetUsd: number | undefined) => ({
+      lastOutputAtMs: 0, lastMilestone: undefined, lastCommand: undefined, deployCommandsSeen: 0, visualSwitch: undefined, outputCutShort: false,
+      commands: new RunCommands(), suiteRuns: new SuiteRuns(), usage: new RunUsage({ db, usageRows, now }, { runId: run.runId, ticketId: TICKET_ID, budgetUsd }),
+    }),
+    agentRunOf: (attempt: number) => `agent-${attempt}`,
+    resultLeftOnDisk: () => undefined,
+  };
+  return rebuildRun({ db, redactor, now }, input, sink);
+}
+
+function stopPoints({ records }: RecordedRun): [number, number, boolean][] {
+  return records.flatMap((lines, index) => Array.from({ length: lines.length + 1 }, (_, stoppedAfter): [number, number, boolean] => [index + 1, stoppedAfter, stoppedAfter === lines.length]));
+}
+
+function finishSaving(db: DatabaseSync, run: RecordedRun): void {
+  const last = run.records.length;
+  const length = run.records[last - 1]?.length ?? 0;
+  const columns = ['run_id', 'attempt', 'model', 'granted_usd', 'started_at', 'pass', 'pass_attempt', 'earlier_result_left', 'restarted', 'result'];
+  const insert = db.prepare(`INSERT OR REPLACE INTO run_attempts (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`);
+  for (const row of run.h.db.prepare('SELECT * FROM run_attempts').all()) insert.run(...columns.map((column) => row[column] ?? null));
+  saveRecords(db, run, last, length);
+}
+
+function assertRebuildsFrom(run: RecordedRun, [attempt, stoppedAfter, ended]: [number, number, boolean], whole: Rebuilt, events: unknown, label: string): void {
+  const at = `${label}: attempt ${attempt} stopped after record ${stoppedAfter}`;
+  const db = savedUpTo(run, attempt, stoppedAfter);
+  const early = rebuildSaved(db, run);
+  if (!ended) assert.equal(early.kind, 'unresolved', at);
+  finishSaving(db, run);
+  assert.deepEqual(rebuildSaved(db, run), whole, at);
+  assert.deepEqual(writtenBy(db), events, at);
+}
+
+function writtenBy(db: DatabaseSync): unknown {
+  return db.prepare('SELECT kind, payload FROM events ORDER BY id').all();
+}
+
+function asSaved(value: unknown): unknown {
+  return JSON.parse(JSON.stringify(value)) as unknown;
+}
+
+test('BULLPEN-525: a run of several attempts, saved by the supervisor, rebuilds from any point to the decision the run reached', async () => {
+  const cases: [string, FakeOptions, [string, number][], string[]][] = [
+    ['an error, then a done result', { fixtures: ['stream-error.jsonl', 'stream-ok.jsonl'], results: [undefined, DONE_RESULT] }, [['stream-error.jsonl', 0], ['stream-ok.jsonl', 0]], ['failed', 'finished']],
+    ['both attempts fail', { fixture: 'stream-error.jsonl', exit: 1 }, [['stream-error.jsonl', 1], ['stream-error.jsonl', 1]], ['failed', 'failed']],
+    ['blocked on a cheaper model, then done on Opus', { fixture: 'stream-ok.jsonl', ...CHEAPER, results: [STUCK_RESULT, DONE_RESULT] }, [['stream-ok.jsonl', 0], ['stream-ok.jsonl', 0]], ['finished', 'finished']],
+    ['a result kept although the attempt ended in an error', { fixture: 'stream-ok.jsonl', result: DONE_RESULT, exit: 1 }, [['stream-ok.jsonl', 1]], ['finished']],
+    ['a usage limit', { fixture: 'stream-limit.jsonl', exit: 1 }, [['stream-limit.jsonl', 1]], ['limit_hit']],
+    ['a visual edit moves the run to Opus', { fixture: 'stream-visual-edit.jsonl', ...CHEAPER, results: [DONE_RESULT, DONE_RESULT], delayMs: [10_000, 0] }, [['stream-visual-edit.jsonl', 143], ['stream-visual-edit.jsonl', 0]], ['visual', 'finished']],
+    [RESTARTED_CASE, { fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: [5_000, 0] }, [['stream-ok.jsonl', 143], ['stream-ok.jsonl', 0]], ['restart', 'finished']],
+  ];
+  for (const [label, options, attempts, verdicts] of cases) {
+    const h = makeHarness(options);
+    const runId = label === RESTARTED_CASE ? await dispatchRestarted(h) : await dispatchAndWait(h);
+    const live = readRunFact(h.db, runId, 'coordinatorDecision');
+    assert.ok(live.known, label);
+    const run: RecordedRun = { h, runId, records: attempts.map(([fixture, code]) => fixtureRecords(fixture, code)) };
+    const lastAttempt = attempts.length;
+    const lastLength = run.records.at(-1)?.length ?? 0;
+    const uninterrupted = savedUpTo(run, lastAttempt, lastLength);
+    const whole = rebuildSaved(uninterrupted, run);
+    assert.deepEqual(whole.kind === 'decided' ? [asSaved(whole.decision), whole.attempts] : whole, [asSaved(live.value), verdicts], label);
+    for (const point of stopPoints(run)) assertRebuildsFrom(run, point, whole, writtenBy(uninterrupted), label);
+  }
+});
+
+test('BULLPEN-525: a missing or unreadable saved value is never read as no change or a passed check', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
+  const runId = await dispatchAndWait(h);
+  const run: RecordedRun = { h, runId, records: [fixtureRecords('stream-ok.jsonl', 0)] };
+  const length = run.records[0]?.length ?? 0;
+  const spoiled: [string, string][] = [
+    ['the overflow key was never saved', "DELETE FROM run_facts WHERE name = 'overflow'"],
+    ['the overflow is not readable', "UPDATE run_facts SET value = 'half a val' WHERE name = 'overflow'"],
+    ['the attempt result was never saved', 'UPDATE run_attempts SET result = NULL'],
+    ['the attempt result has the wrong shape', `UPDATE run_attempts SET result = '{"exists":true}'`],
+    ['an attempt row is missing', 'UPDATE run_attempts SET attempt = 2'],
+    ['a row saved before this release', 'UPDATE run_attempts SET pass = NULL, pass_attempt = NULL, earlier_result_left = NULL'],
+    ['the saved termination is not readable', "INSERT INTO run_state (run_id, termination) SELECT run_id, 'half' FROM run_attempts WHERE true ON CONFLICT(run_id) DO UPDATE SET termination = 'half'"],
+  ];
+  for (const [label, sql] of spoiled) {
+    const db = savedUpTo(run, 1, length);
+    db.exec(sql);
+    assert.equal(rebuildSaved(db, run).kind, 'unresolved', label);
+  }
+  const db = savedUpTo(run, 1, length);
+  assert.deepEqual(readRunFact(db, runId, 'approvedFingerprint'), { known: true, value: null }, 'saved as none');
+  assert.equal(readRunFact(db, runId, 'docsGap').known, false, 'not a docs run, so nothing was saved');
+});
+
+test('BULLPEN-525: a run saves the refs it started from, and a damaged one reads as unknown', async () => {
+  const pr = prHarness();
+  const prRun = await dispatchAndWait(pr);
+  assert.deepEqual(readRunFact(pr.db, prRun, 'prBefore'), { known: true, value: MAIN_BEFORE });
+  pr.db.exec(`UPDATE run_facts SET value = '"[redacted]"' WHERE name = 'prBefore'`);
+  assert.equal(readRunFact(pr.db, prRun, 'prBefore').known, false);
+
+  const docs = makeHarness({ overpourKind: 'docs', overpourDeploy: { kind: 'none' }, fixture: 'stream-ok.jsonl', result: DONE_RESULT, gitResult: mainListing([MAIN_BEFORE]) });
+  const docsRun = await dispatchAndWait(docs);
+  assert.deepEqual(readRunFact(docs.db, docsRun, 'docsRefsBefore'), { known: true, value: [['HEAD', MAIN_BEFORE], ['refs/heads/main', MAIN_BEFORE]] });
+  assert.deepEqual(readRunFact(docs.db, docsRun, 'docsGap'), { known: true, value: null }, 'saved as none');
+});
+
+test('BULLPEN-525: saved results are redacted, a stopped run rebuilds as stopped, and failing to save them never changes the run', async () => {
+  const secret = SECRETS['github-token'] ?? '';
+  const redacted = makeHarness({ fixture: 'stream-ok.jsonl', result: { ...STUCK_RESULT, blocker_reason: `token ${secret} refused` } });
+  const redactedRun = await dispatchAndWait(redacted);
+  const stored = JSON.stringify([redacted.db.prepare('SELECT * FROM run_attempts').all(), redacted.db.prepare('SELECT * FROM run_facts').all()]);
+  assert.equal(stored.includes(secret), false);
+  assert.equal(readRunState(redacted.db, redactedRun).attempts.length > 0, true);
+
+  const stopped = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: 5_000 });
+  const stoppedRun = await dispatchRunning(stopped);
+  await stopped.sup.stop(stoppedRun, 'Kevin said so');
+  const run: RecordedRun = { h: stopped, runId: stoppedRun, records: [fixtureRecords('stream-ok.jsonl', 143)] };
+  const rebuilt = rebuildSaved(savedUpTo(run, 1, run.records[0]?.length ?? 0), run);
+  assert.deepEqual(rebuilt.kind === 'decided' && rebuilt.decision, { kind: 'stopped', reason: 'Kevin said so' });
+
+  const failing = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
+  failing.db.exec("CREATE TRIGGER no_facts BEFORE INSERT ON run_facts BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+  failing.db.exec("CREATE TRIGGER no_results BEFORE UPDATE OF result ON run_attempts BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+  const failingRun = await dispatchAndWait(failing);
+  assert.equal(failing.runRow(failingRun)?.['status'], 'done');
+  assert.ok(failing.events().some((event) => event.kind === 'warn' && event.payload['stage'] === 'run_state'));
 });
