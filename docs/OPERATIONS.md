@@ -333,7 +333,9 @@ commit is not live yet. The run starts under the usual gates with its own minted
 Keg credential. Its `done` goes through the live check where the project is enrolled (`live_check_proofs`), and the
 checker compares the acceptance even when nothing changed during the run. A project that is not enrolled closes on the
 run's own evidence, as its other tickets do. One rerun per ticket per 24 hours and per commit; after that the ticket
-stays blocked for review. No notice is sent to Kevin. A held ticket waits for the hold to end.
+stays blocked for review. No notice is sent to Kevin. A held ticket (a Bullpen hold or a `hold`/`on-hold` label) waits
+for the hold to end. The deploy-only note stays until a run reports a result, and the once-only limit is recorded before
+the ticket is moved. Protected, held and prototype runs are not offered this and keep their usual model retry.
 
 ## Keg configuration-change waits and the deploy pause
 

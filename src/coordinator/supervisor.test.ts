@@ -5758,7 +5758,7 @@ function rebuildSaved(db: DatabaseSync, run: RecordedRun): Rebuilt {
   };
   const input = {
     context: { runId: run.runId, project, activeRuns: 1 },
-    rules: { ticketId: TICKET_ID, acceptsCause: false, waitersOn: () => [] },
+    rules: { ticketId: TICKET_ID, acceptsCause: false, redeploys: false, waitersOn: () => [] },
     targetFor: (budgetUsd: number | undefined) => ({
       lastOutputAtMs: 0, lastMilestone: undefined, lastCommand: undefined, deployCommandsSeen: 0, visualSwitch: undefined, outputCutShort: false,
       commands: new RunCommands(), suiteRuns: new SuiteRuns(), usage: new RunUsage({ db, usageRows, now }, { runId: run.runId, ticketId: TICKET_ID, budgetUsd }),
@@ -6029,7 +6029,7 @@ const onMainAt = (head: string): FakeOptions['gitResult'] => (args) => {
   return args.includes('log') ? { code: 128, stdout: '' } : undefined;
 };
 
-function deploySweep(h: Harness, ticket: { labels?: string[]; status?: string; action?: string; projectId?: string } = {}): { patches: Record<string, unknown>[]; comments: string[]; run: (minutesLater: number) => Promise<string[]> } {
+function deploySweep(h: Harness, ticket: { labels?: string[]; status?: string; action?: string; projectId?: string; fails?: 'refused' | 'lost response' } = {}): { patches: Record<string, unknown>[]; comments: string[]; run: (minutesLater: number) => Promise<string[]> } {
   const patches: Record<string, unknown>[] = [];
   const comments: string[] = [];
   const workbench: DeployRetryDeps['workbench'] = {
@@ -6037,7 +6037,16 @@ function deploySweep(h: Harness, ticket: { labels?: string[]; status?: string; a
       ticket: { id, projectId: ticket.projectId ?? 'pour', title: 'Add pour timer', description: 'Timer', acceptance: 'Counts', status: ticket.status ?? 'blocked', priority: 2, version: 4, createdBy: 'bullpen-leon', labels: ticket.labels ?? [] },
       blocker: { cause: 'external_system', reason: 'r', resolutionOwner: 'agent', resolutionAction: ticket.action ?? DEPLOY_RETRY_ACTION },
     }) as unknown as Awaited<ReturnType<DeployRetryDeps['workbench']['getTicketState']>>,
-    updateTicket: async (_id, _version, patch) => { patches.push(patch as Record<string, unknown>); return {} as Awaited<ReturnType<DeployRetryDeps['workbench']['updateTicket']>>; },
+    updateTicket: async (_id, _version, patch) => {
+      const fails = ticket.fails;
+      delete ticket.fails;
+      if (fails === 'refused') throw new WorkbenchError('version conflict', 409);
+      if (fails === 'lost response') {
+        ticket.status = 'ready';
+        throw new WorkbenchError('workbench unreachable', 0);
+      }
+      patches.push(patch as Record<string, unknown>); return {} as Awaited<ReturnType<DeployRetryDeps['workbench']['updateTicket']>>;
+    },
     comment: async (_id, body) => { comments.push(body); },
   };
   const projects = [{ name: 'overpour', workbenchProject: ticket.projectId ?? 'pour', deploy: { kind: 'keg' as const, kegService: 'overpour', deployCommand: ['keg', 'deploy'] } }] as unknown as DeployRetryDeps['projects'];
@@ -6121,5 +6130,70 @@ test('BULLPEN-321: a waiting deploy is not rerun on a held or labelled ticket, o
     const sweep = deploySweep(h, ticket);
     assert.deepEqual(await sweep.run(16), [], label);
     assert.deepEqual(sweep.patches, [], label);
+  }
+});
+
+const RESUME_HEADING = '## Resume: only the deploy is left';
+const promptOf = (h: Harness, spawn: number): string => h.spawns[spawn]?.args[1] ?? '';
+
+test('BULLPEN-321: the deploy-only note stays until a run reports, so a run that never reached the coordinator cannot lead to a second deploy', async () => {
+  const stuck = { status: 'blocked', summary: 'Stuck', evidence: {}, blocker_reason: 'the release is broken' };
+  const options: FakeOptions = { fixture: 'stream-ok.jsonl', gitResult: onMainAt(UNDEPLOYED), results: [DEPLOY_PENDING_RESULT, DONE_RESULT, stuck, stuck], failSecret: 'github-token', failSecretAfterReads: Number.MAX_SAFE_INTEGER };
+  const h = makeHarness(options);
+  await dispatchAndWait(h);
+  await deploySweep(h).run(16);
+  options.failSecretAfterReads = 0;
+  const failed = await dispatchAndWait(h);
+  assert.equal(h.runRow(failed)?.['outcome'], 'setup_failed');
+  delete options.failSecret;
+  await dispatchAndWait(h);
+  assert.ok(promptOf(h, 1).includes(RESUME_HEADING), 'the run after the failed start is still told');
+  await dispatchAndWait(h);
+  assert.ok(!promptOf(h, 2).includes(RESUME_HEADING), 'a reported result ends the note');
+});
+
+test('BULLPEN-321: a failed or unanswered ticket update keeps both the deploy-only note and the once limit', async () => {
+  const cases: Array<['refused' | 'lost response', number]> = [['refused', 1], ['lost response', 0]];
+  for (const [fails, movedLater] of cases) {
+    const h = makeHarness({ fixture: 'stream-ok.jsonl', gitResult: onMainAt(UNDEPLOYED), result: DEPLOY_PENDING_RESULT });
+    await dispatchAndWait(h);
+    const sweep = deploySweep(h, { fails });
+    assert.deepEqual(await sweep.run(16), [], fails);
+    assert.equal((await sweep.run(32)).length, movedLater, fails);
+    await dispatchAndWait(h);
+    assert.ok(promptOf(h, 1).includes(RESUME_HEADING), fails);
+    assert.equal((lastPatch(h)['blocker'] as { resolution: Record<string, unknown> }).resolution['action'], 'Leon reviews', fails);
+  }
+});
+
+test('BULLPEN-321: a ticket that gets a hold label while its deploy waits is rerun once the label is gone', async () => {
+  for (const label of ['hold', 'on-hold']) {
+    const h = makeHarness({ fixture: 'stream-ok.jsonl', gitResult: onMainAt(UNDEPLOYED), result: DEPLOY_PENDING_RESULT });
+    await dispatchAndWait(h);
+    const ticket = { labels: [label] };
+    const sweep = deploySweep(h, ticket);
+    assert.deepEqual(await sweep.run(16), [], label);
+    ticket.labels = [];
+    assert.deepEqual(await sweep.run(32), [TICKET_ID], label);
+  }
+});
+
+test('BULLPEN-321: a protected, held or prototype project keeps the stronger-model retry and is not told Bullpen reruns the deploy', async () => {
+  const cases: Array<[string, FakeOptions, boolean, number]> = [
+    ['protected project, already on the strongest model', { overpourWorkbenchProject: 'bench', claimProjectId: 'bench' }, false, 1],
+    ['held by a label', { ticketLabels: ['security'], claimLabels: ['security'] }, false, 2],
+    ['held in Bullpen', {}, true, 2],
+    ['prototype', { overpourPrototype: 'films', coordUser: COORD_USER, prototypeCoordUser: PROTOTYPE_USER }, false, 2],
+  ];
+  for (const [label, options, held, attempts] of cases) {
+    const h: Harness = makeHarness({
+      fixture: 'stream-ok.jsonl', gitResult: onMainAt(UNDEPLOYED), result: DEPLOY_PENDING_RESULT, ticketFields: { implementationModel: 'haiku' }, ...options,
+      onGit: async (args) => {
+        if (held && args[0] === 'worktree' && args[1] === 'add') upsertHold(h.db, { ticket: TICKET_ID, reason: 'wait', setBy: 'kevin', setAt: new Date().toISOString(), untilIso: undefined });
+      },
+    });
+    await dispatchAndWait(h, false);
+    assert.equal(h.spawns.length, attempts, label);
+    assert.doesNotMatch(promptOf(h, 0), /deploy_pending/, label);
   }
 });

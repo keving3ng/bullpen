@@ -70,7 +70,7 @@ const SELF_PROJECT_RELEASE_STEPS = `5. Do not deploy: once your commit is pushed
 
 const CONFIG_CHANGE_RULE = `   If Keg fails the deploy with code ${CONFIG_CHANGE_CODE}, do not retry it: Keg's own configuration must change first. Use the change request Keg names for it, or file one with Keg's request_change and use the id it returns (never an example id). Write a "blocked" result with "deploy_failure": {"code": "${CONFIG_CHANGE_CODE}", "request": "<that request's ticket id>", "job_id": "<the failed job>", "commit": "<the main commit>"}. Bullpen links the request and reruns only the deploy once it is done.`;
 
-function deployAndVerifySteps(project: ProjectConfig): string {
+function deployAndVerifySteps(project: ProjectConfig, redeploys: boolean): string {
   if (project.deploy.kind === 'keg' && project.deploy.kegService === SELF_DEPLOY_SERVICE) {
     return SELF_PROJECT_RELEASE_STEPS;
   }
@@ -80,7 +80,7 @@ function deployAndVerifySteps(project: ProjectConfig): string {
   if (project.deploy.kind === 'keg') {
     const deployCommand = project.deploy.deployCommand.join(' ');
     const verify = project.healthUrl === undefined ? 'Verify the live service is healthy.' : `Verify the live service is healthy: ${project.healthUrl}`;
-    return `5. Deploy with: \`${deployCommand}\` (WORKBENCH_TASK_ID and KEG_AGENT are already set in your environment; do not change them).\n${CONFIG_CHANGE_RULE}\n${DEPLOY_PENDING_RULE}\n6. ${verify}`;
+    return `5. Deploy with: \`${deployCommand}\` (WORKBENCH_TASK_ID and KEG_AGENT are already set in your environment; do not change them).\n${CONFIG_CHANGE_RULE}\n${redeploys ? `${DEPLOY_PENDING_RULE}\n` : ''}6. ${verify}`;
   }
   if (project.deploy.kind === 'push') {
     const verify = project.healthUrl === undefined ? 'There is no health URL to verify.' : `Once CI finishes, you may check: ${project.healthUrl}`;
@@ -138,13 +138,13 @@ function codeTestStep(project: ProjectConfig): string {
   return "3. This project configures no test command. Run the repository's own tests if it has any (see its README, package.json, Makefile or pyproject) and make them pass, and add tests for the code you change. Tests must never reach a real device or live service (no adb to a real device, no real endpoints): use fakes. Name the commands you ran in your summary.";
 }
 
-function codeLifecycle(project: ProjectConfig): string {
+function codeLifecycle(project: ProjectConfig, redeploys: boolean): string {
   return `## Lifecycle (follow in order)
 1. Work only in this worktree (your current directory). Do not touch other directories or repositories.
 2. Implement the ticket and commit your changes.
 ${codeTestStep(project)}
 4. Rebase onto origin/main (\`git fetch origin && git rebase origin/main\`), re-run the tests, then push directly to main: \`git push origin HEAD:main\` Rebase, never merge: do not merge origin/main into your branch, and never push a merge commit to main (a release refuses one).
-${deployAndVerifySteps(project)}
+${deployAndVerifySteps(project, redeploys)}
 7. Write the result JSON to the file named by $BULLPEN_RESULT_FILE, then stop.`;
 }
 
@@ -237,11 +237,11 @@ export function limitsSection(limits: RunLimits): string {
 `;
 }
 
-export function buildCoordinatorPrompt(ticket: WorkbenchTicket, project: ProjectConfig, directive: Directive, liveCheck = false): string {
+export function buildCoordinatorPrompt(ticket: WorkbenchTicket, project: ProjectConfig, directive: Directive, liveCheck = false, redeploys = false): string {
   const lifecycle = project.kind === 'docs'
     ? docsLifecycle(project)
     : hasGuardedPush(project) ? guardedLifecycle(project, ticket.id)
-      : deliveryModeOf(project) === 'pr' ? prLifecycle(project, ticket.id) : codeLifecycle(project);
+      : deliveryModeOf(project) === 'pr' ? prLifecycle(project, ticket.id) : codeLifecycle(project, redeploys);
   const deliveryRule = hasGuardedPush(project)
     ? '- Never push and never open pull requests: Bullpen does both after checking your changed paths, as described above.'
     : deliveryModeOf(project) === 'pr'

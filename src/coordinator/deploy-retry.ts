@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { hasWorkbenchHoldLabel } from '../ask-first-labels.js';
 import type { TicketState, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import type { ProjectConfig } from '../config.js';
 import { reportSafely, sleepUnlessAborted } from '../async.js';
@@ -17,6 +18,9 @@ export const DEPLOY_RETRY_DELAY_MS = 15 * 60_000;
 const DEPLOY_RETRY_WINDOW_MS = 24 * 60 * 60_000;
 const DEPLOY_RETRY_SWEEP_MS = 5 * 60_000;
 const SOURCE = 'deploy_retry';
+const INTENT = 'intent';
+const REPORTED = 'reported';
+const SKIPPED = 'skipped';
 const ACTOR = 'bullpen';
 const BLOCKED_STATUS = 'blocked';
 const READY_STATUS = 'ready';
@@ -48,18 +52,24 @@ export function mayRedeploy(project: ProjectConfig, ticket: WorkbenchTicket, isB
 export function redeployedRecently(db: DatabaseSync, ticketId: string, commit: string, now: Date): boolean {
   const since = new Date(now.getTime() - DEPLOY_RETRY_WINDOW_MS).toISOString();
   return db.prepare(`SELECT 1 AS hit FROM events WHERE kind = 'ticket_decision' AND ticket = ?
-    AND json_extract(payload, '$.source') = '${SOURCE}' AND json_extract(payload, '$.result') = '${READY_STATUS}'
+    AND json_extract(payload, '$.source') = '${SOURCE}' AND json_extract(payload, '$.result') = '${INTENT}'
     AND (ts >= ? OR json_extract(payload, '$.commit') = ?) LIMIT 1`).get(ticketId, since, commit) !== undefined;
 }
 
 export function activeDeployRetry(db: DatabaseSync, ticketId: string): DeployPending | undefined {
-  const resume = db.prepare(`SELECT id, payload FROM events WHERE kind = 'ticket_decision' AND ticket = ?
-    AND json_extract(payload, '$.source') = '${SOURCE}' AND json_extract(payload, '$.result') = '${READY_STATUS}' ORDER BY id DESC LIMIT 1`).get(ticketId) as { id: number; payload: string } | undefined;
-  if (resume === undefined) return undefined;
-  const runs = db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'run_start' AND ticket = ? AND id > ?").get(ticketId, resume.id) as { n: number };
-  if (runs.n > 1) return undefined;
-  const { commit, jobId } = JSON.parse(resume.payload) as Record<string, unknown>;
+  const intent = db.prepare(`SELECT id, payload FROM events WHERE kind = 'ticket_decision' AND ticket = ?
+    AND json_extract(payload, '$.source') = '${SOURCE}' AND json_extract(payload, '$.result') = '${INTENT}' ORDER BY id DESC LIMIT 1`).get(ticketId) as { id: number; payload: string } | undefined;
+  if (intent === undefined) return undefined;
+  const reported = db.prepare(`SELECT 1 AS hit FROM events WHERE kind = 'ticket_decision' AND ticket = ? AND id > ?
+    AND json_extract(payload, '$.source') = '${SOURCE}' AND json_extract(payload, '$.result') = '${REPORTED}' LIMIT 1`).get(ticketId, intent.id);
+  if (reported !== undefined) return undefined;
+  const { commit, jobId } = JSON.parse(intent.payload) as Record<string, unknown>;
   return deployPendingOf({ code: DEPLOY_PENDING_CODE, commit: String(commit), ...(typeof jobId === 'string' ? { job_id: jobId } : {}) });
+}
+
+export function recordDeployReport(db: DatabaseSync, redactor: Redactor, run: { project: string; ticket: string }): void {
+  const retry = activeDeployRetry(db, run.ticket);
+  if (retry !== undefined) settle({ db, redactor }, { ...run, ...retry }, REPORTED);
 }
 
 export function deployRetryResumeNote(db: DatabaseSync, ticketId: string): string {
@@ -92,7 +102,8 @@ function dueRetries(db: DatabaseSync, now: Date): ScheduledRetry[] {
   const rows = db.prepare(`SELECT ticket, project, payload FROM events e WHERE kind = 'blocked' AND ts <= ?
     AND json_extract(payload, '$.deployRetryCommit') IS NOT NULL
     AND NOT EXISTS (SELECT 1 FROM events l WHERE l.ticket = e.ticket AND l.id > e.id
-      AND (l.kind = 'run_start' OR (l.kind = 'ticket_decision' AND json_extract(l.payload, '$.source') = '${SOURCE}')))`).all(due);
+      AND (l.kind = 'run_start' OR (l.kind = 'ticket_decision' AND json_extract(l.payload, '$.source') = '${SOURCE}'
+        AND json_extract(l.payload, '$.result') IN ('${READY_STATUS}', '${SKIPPED}'))))`).all(due);
   return rows.map((row) => {
     const payload = JSON.parse(String(row['payload'])) as Record<string, unknown>;
     const jobId = payload['deployRetryJob'];
@@ -100,7 +111,7 @@ function dueRetries(db: DatabaseSync, now: Date): ScheduledRetry[] {
   });
 }
 
-function settle(deps: DeployRetryDeps, retry: ScheduledRetry, result: 'ready' | 'skipped'): void {
+function settle(deps: Pick<DeployRetryDeps, 'db' | 'redactor'>, retry: ScheduledRetry, result: string): void {
   const { ticket, project, commit, jobId } = retry;
   appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: 'ticket_decision', project, ticket, payload: { ticket, source: SOURCE, result, commit, ...(jobId === undefined ? {} : { jobId }) } });
 }
@@ -114,12 +125,14 @@ function stillWaiting(deps: DeployRetryDeps, retry: ScheduledRetry, state: Ticke
 async function retryOne(deps: DeployRetryDeps, retry: ScheduledRetry): Promise<boolean> {
   if (activeHold(deps.db, retry.ticket, deps.now()) !== undefined) return false;
   const state = await deps.workbench.getTicketState(retry.ticket);
+  if (hasWorkbenchHoldLabel(state.ticket.labels)) return false;
   if (!stillWaiting(deps, retry, state)) {
-    settle(deps, retry, 'skipped');
+    settle(deps, retry, SKIPPED);
     return false;
   }
+  settle(deps, retry, INTENT);
   await deps.workbench.updateTicket(retry.ticket, state.ticket.version, { status: READY_STATUS, blocker: null });
-  settle(deps, retry, 'ready');
+  settle(deps, retry, READY_STATUS);
   await deps.workbench.comment(retry.ticket, `Bullpen: commit ${retry.commit} is on main but its deploy did not go out, so the ticket moved to Ready for one deploy-only run.`);
   return true;
 }

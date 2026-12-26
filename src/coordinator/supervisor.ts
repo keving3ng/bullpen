@@ -107,7 +107,8 @@ import {
 import type { RunPaths } from './paths.js';
 import { buildCoordinatorPrompt, limitsSection } from './prompt.js';
 import { configChangeResumeNote, waitersOf } from './config-change.js';
-import { deployRetryResumeNote } from './deploy-retry.js';
+import { deployRetryResumeNote, mayRedeploy, recordDeployReport } from './deploy-retry.js';
+import { activeHold } from '../store/holds.js';
 import { DispatchEligibility } from './dispatch-eligibility.js';
 import type { BillingAdmission, BillingConfirmation } from './dispatch-eligibility.js';
 import { deadlockPromptNote } from './reviewer-deadlock.js';
@@ -349,6 +350,10 @@ interface DocsGap {
   note: string;
   paths: string[];
   failed: boolean;
+}
+
+function reachedCoordinator(decision: Decision): boolean {
+  return decision.kind === 'done' || (decision.kind === 'blocked' && decision.fromCoordinator === true);
 }
 
 interface ActiveRun {
@@ -1419,6 +1424,7 @@ export class Supervisor {
       : delivered.kind === 'done' && this.live.applies(run.project) ? await this.live.checkRun(this.liveRunOf(run), delivered) : await this.live.settleMergedWork(this.liveRunOf(run), delivered);
     const checked = live.kind === 'done' ? await this.showResultPictures(run, await this.flagMissingCheck(run, live)) : live;
     const final: Decision = (await endHeartbeat()) ? { kind: 'lost_claim' } : checked;
+    if (final.kind !== 'lost_claim' && reachedCoordinator(coordinated)) recordDeployReport(this.deps.db, this.deps.redactor, { project: run.project.name, ticket: run.ticketId });
     await this.finish(run, final);
     this.afterPushDeploy(run, final);
     await this.askChoice(run, final);
@@ -1884,7 +1890,12 @@ export class Supervisor {
     for (const taken of ['proposalTaken', 'choiceTaken', 'picturesTaken'] as const) this.saveFact(run, taken, false);
     this.recordPlainSummary(run, result?.plain);
     if (result?.status === 'done') this.recordRunWriteup(run, result);
-    return passFromRead(read, { ticketId: run.ticketId, acceptsCause: this.isSelfDeployProject(run.project.name), waitersOn: (request) => waitersOf(this.deps.db, request) });
+    return passFromRead(read, { ticketId: run.ticketId, acceptsCause: this.isSelfDeployProject(run.project.name), redeploys: this.mayRedeployRun(run), waitersOn: (request) => waitersOf(this.deps.db, request) });
+  }
+
+  private mayRedeployRun(run: ActiveRun): boolean {
+    const isBarred = (project: ProjectConfig, ticket: WorkbenchTicket): boolean => isBarredFromRedeploy(project, ticket, this.deps.config.projects);
+    return run.ticket !== undefined && mayRedeploy(run.project, run.ticket, isBarred) && activeHold(this.deps.db, run.ticketId, this.deps.now()) === undefined;
   }
 
   private recordPlainSummary(run: ActiveRun, plain: CoordinatorResult['plain']): void {
@@ -2348,7 +2359,7 @@ export class Supervisor {
     const depsNote = run.depsReady ? DEPS_READY_NOTE : '';
     const visualNote = run.model !== undefined && !isOpusModel(run.model) ? CHEAPER_MODEL_VISUAL_NOTE : '';
     const resumeNote = configChangeResumeNote(this.deps.db, ticket.id) + deployRetryResumeNote(this.deps.db, ticket.id);
-    const base = buildCoordinatorPrompt(ticket, run.project, run.directive, this.deps.config.liveCheck) + this.lessonNote(run) + run.assumptionNote + this.limitsNote(run, budgetUsd) + visualNote + depsNote + deadlockNote + resumeNote + reworkPromptNote(this.deps.db, ticket.id) + priorNote;
+    const base = buildCoordinatorPrompt(ticket, run.project, run.directive, this.deps.config.liveCheck, this.mayRedeployRun(run)) + this.lessonNote(run) + run.assumptionNote + this.limitsNote(run, budgetUsd) + visualNote + depsNote + deadlockNote + resumeNote + reworkPromptNote(this.deps.db, ticket.id) + priorNote;
     const restarted = run.restartNote === undefined ? base : `${base}\n${RESTART_HEADING}\n${RESTART_PREAMBLE} Why: ${run.restartNote}\n`;
     const prompt = run.modelRetryNote === undefined ? restarted : `${restarted}\n${MODEL_RETRY_HEADING}\n${MODEL_RETRY_PREAMBLE} ${fenceUntrusted('coordinator', run.modelRetryNote)}\n`;
     run.restartNote = undefined;
