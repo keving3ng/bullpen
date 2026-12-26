@@ -338,29 +338,47 @@ Stage 1 of BULLPEN-M2. Live restart behaviour is unchanged: `reconcileOnStartup`
 | Module | What it does | Who calls it |
 | --- | --- | --- |
 | `line-fold.ts` | parses one coordinator line into the run's trackers and hands its effects to a `LineSink`; ends an attempt and reads its exit | `Supervisor`, `run-replay.ts` |
-| `store/run-state.ts` | saves each run's deadline, attempts, queued messages, restart reason and termination, redacted | `Supervisor` writes; only tests read so far |
-| `run-replay.ts` | rebuilds an attempt's trackers from `agent_run_records` and applies each record's effects once, in one transaction with `agent_runs.read_through` | only tests so far |
+| `attempt-verdict.ts` | decides what an ended attempt means and whether the run moves to Opus | `Supervisor`, `run-rebuild.ts` |
+| `store/run-state.ts` | saves each run's deadline, queued messages, restart reason, termination and, per attempt, its model, budget, pass, counter, restart mark and redacted result | `Supervisor` writes; `run-rebuild.ts` reads |
+| `run-facts.ts` | saves the delivery baselines (`docsRefsBefore`, `docsGap`, `liveBase`, `prBefore`), `depsReady`, `assumptionNote`, `approvedFingerprint`, `selfStart`, the overflow tier and budget (never its key), the coordinator's decision and whether the proposal, choice and pictures were taken | `Supervisor` writes; `run-rebuild.ts` reads |
+| `run-replay.ts` | rebuilds an attempt's trackers from `agent_run_records` and applies each record's effects once, in one transaction with `agent_runs.read_through` | `run-rebuild.ts` |
+| `run-rebuild.ts` | replays a run's attempts in order and reaches the coordinator's decision again | only tests so far |
+
+`readRunFact` returns `known: false` for a value that was never saved or cannot be read. A reader must not treat that as
+"no change" or "check passed". `rebuildRun` returns `unresolved` when it lacks a value it needs, including `prBefore` for a
+PR run and `docsRefsBefore` and `docsGap` for a docs run. `coordinator_decided` is the decision before delivery: the docs,
+pushed-main, proposal and live checks are still owed. `liveBase` can be unknown on a run that goes on, so it is returned as is.
+
+A saved decision that is a stop, timeout, requeue, lost claim or healing block is returned as saved. For any other saved
+decision the attempts must lead to the same kind and reason. A shutdown saves no decision and no result.
 
 `replayAttempt` reads an attempt from its first record. A record at or before `read_through` emits no event, notice,
 reading, checkpoint or signal. Usage rows and run cost are written again: rows are stored by key, and cost is right only
 when every attempt of the run is replayed in order on one fresh target. There is no incremental read, and replaying twice
-on one target counts twice. A replay that throws leaves its trackers half updated: build new ones.
+on one target counts twice. A record or one of its events that cannot be applied is warned about once and passed over; a
+busy, locked, full or failing database still stops the replay.
 
 A visual edit is signalled before its record commits, so a death can repeat the signal but not skip it. The later
 `SIGKILL` timer is lost with the process.
 
 Not yet covered, so reattaching a run must handle these first:
 
-- Nothing links a run's attempt to an agent run, and nothing calls `replayAttempt` in production.
+- Nothing links a run's attempt to an agent run (the caller of `rebuildRun` supplies it), and nothing calls it in production.
 - A live run's lines come from the child's stdout and have no saved copy or read position. Its transcript is capped and
   is not a replay source.
-- After the last line: the result file, the attempt loop and model retry, Workbench writes, pushes, `run_end`.
-- Delivery baselines held only in memory: `liveBase`, `docsRefsBefore`, `docsGap`, PR mode's `before` head.
+- After the coordinator's decision: delivery, Workbench writes, pushes, `run_end`.
+- A rebuild writes no attempt-level events (`error`, `model_retry`, `attempt_after_result`), so one that was not written
+  before a death stays unwritten.
+- A passed-over line could have been the result or limit line, which would change the outcome.
+- A death between an attempt's exit and the save of its result resolves only if the result file is still on disk.
+- A save that fails only warns. If an overwrite of a taken mark fails, the old `false` stays, so filing must still check
+  what was filed.
+- Picture and choice image bytes are not saved, only the paths in the result.
+- Config-change waiters are read from the database at rebuild time.
 - `received_at` is when Bullpen got a record, so suite durations are wrong for records sent after an outage.
 - `SuiteRuns.shared` uses the number of active runs, which no record holds.
 - Replayed npm checks do not count as known safe to stop, because the checkout's `package.json` may have changed. Plain
   reads still do.
-- A record that throws every time stops the replay there on every try. A live run logs a warning and goes on.
 - An agent run that is marked lost and has no exit record replays to no outcome, so nothing ends the run.
 - The restart reason has no time, so it does not say whether the restarted attempt had begun.
 - A queued message's `answer` event and its `run_messages` row are separate writes.
