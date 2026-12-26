@@ -591,7 +591,9 @@ When they differ (or Keg records none) it:
    the bundle into `${data}/release/<id>/repo`, runs `npm ci` and `npm run self-deploy` with `WORKBENCH_TASK_ID` = the
    anchor, `BULLPEN_SELF_DEPLOY_ALSO` = the other tickets, `BULLPEN_TICKET_TITLE` = `Ship BULLPEN-a/b/c`, and the
    reviewer credential from step 1. Autonomy and the active runs are re-checked every 30 s while it runs; once
-   paused, or once a run started, the child is aborted and the release abandoned (tried again on a later beat). The credential is revoked when the child exits;
+   paused, or once a run started, the child is aborted and the release abandoned (tried again on a later beat). The credential is revoked when the child exits.
+   The workspace is removed when the release ends. On the first look after each start, Bullpen also removes any
+   `${data}/release/<id>` folder whose row is succeeded, failed or abandoned (BULLPEN-349); other folders stay;
 5. follows Keg every minute for up to an hour after Keg accepts it, then on heartbeats (the deploy restarts Bullpen;
    the release's state is in SQLite). A close that is being retried stays on heartbeats. Once the release ends, ready
    work starts without waiting for a heartbeat (BULLPEN-497). On each look: `pending_approval`

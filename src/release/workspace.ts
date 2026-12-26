@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { rmSync } from 'node:fs';
+import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { CoordUser } from '../config.js';
 import { copyCoordFile } from '../coordinator/guarded-push.js';
@@ -46,6 +46,11 @@ export function releasePaths(dataDir: string, releaseId: string): ReleasePaths {
     reviewerAuthFile: join(dir, REVIEWER_AUTH_FILE_NAME),
     recordFile: join(dir, RECORD_FILE_NAME),
   };
+}
+
+export function workspaceIds(dataDir: string): string[] {
+  const releasesDir = join(dataDir, RELEASES_DIR_NAME);
+  return existsSync(releasesDir) ? readdirSync(releasesDir) : [];
 }
 
 export interface ReleaseRunInput {

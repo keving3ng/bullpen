@@ -1,5 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { latestReworkFindings, recordRework } from './rework.js';
 import { KegError } from '../clients/keg.js';
 import type { KegSelfDeployRow } from '../clients/keg-self-deploys.js';
@@ -27,9 +30,10 @@ import { readReleaseNow } from './now-store.js';
 import type { ReleaseJobDeps } from './job.js';
 import { REVIEWER_BLOCKED_STAGE } from './block-event.js';
 import { releaseTitle } from './plan.js';
-import { insertRelease, markSubmitted } from './store.js';
+import { endRelease, insertRelease, markSubmitted } from './store.js';
 import { RELEASE_PLAIN_ENV, UNWRITTEN_SENTENCE } from '../selfdeploy/plain-notes.js';
 import { recordTicketSummary } from '../store/ticket-summaries.js';
+import { releasePaths, removeWorkspace, workspaceIds } from './workspace.js';
 import type { ReleaseRunOutcome } from './workspace.js';
 import type { PacerDenial } from '../usage/pacer.js';
 
@@ -268,6 +272,7 @@ function setup(options: Setup = {}) {
       return outcome;
     },
     readRecord: () => (accepted && lastOk ? { selfDeployId: SD_ID, commitSha: lastCommit, ...(options.notes === undefined ? {} : { notes: options.notes }), ...(options.review === undefined ? {} : { review: options.review }) } : undefined),
+    workspaceIds: () => [],
     removeWorkspace: async () => undefined,
     removeBundle: () => undefined,
     notify: async (notice) => {
@@ -1890,4 +1895,40 @@ test('BULLPEN-424: a finding that names no ticket is placed by the commit that l
   await h.beats(1);
   assert.deepEqual(h.candidates.map((built) => built.held), [['BULLPEN-95']]);
   assert.deepEqual(h.updates.map((update) => [update.id, update.patch['status']]), [['BULLPEN-95', 'ready']]);
+});
+
+test('BULLPEN-349: the first look after a start removes only the folders of ended releases', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-sweep-'));
+  assert.deepEqual(workspaceIds(dataDir), [], 'no releases folder yet');
+  const h = setup({ base: HEAD });
+  h.deps.workspaceIds = () => workspaceIds(dataDir);
+  h.deps.removeWorkspace = (id) => removeWorkspace(dataDir, id, undefined);
+  const folder = (id: string): string => releasePaths(dataDir, id).dir;
+  const add = (id: string, minute: number): void => insertRelease(h.db, { id, startedAt: new Date(START.getTime() + minute * 60_000).toISOString(), head: HEAD, tickets: [], anchor: '', closable: [], untrusted: [] });
+  for (const state of ['succeeded', 'failed', 'abandoned', 'deferred'] as const) {
+    add(state, 0);
+    endRelease(h.db, state, { state, reason: '', at: START.toISOString() });
+  }
+  add('preparing', 1);
+  add('submitted', 2);
+  markSubmitted(h.db, 'submitted', 'sd-older');
+  add('followed', 3);
+  for (const id of ['succeeded', 'failed', 'abandoned', 'deferred', 'preparing', 'submitted', 'unknown']) mkdirSync(folder(id), { recursive: true });
+  await h.beats(1);
+  const left = readdirSync(dirname(folder('unknown'))).sort();
+  assert.deepEqual(left, ['deferred', 'preparing', 'submitted', 'unknown']);
+  mkdirSync(folder('failed'));
+  await h.beats(1);
+  assert.ok(readdirSync(dirname(folder('failed'))).includes('failed'), 'it sweeps once for each start');
+  rmSync(dataDir, { recursive: true, force: true });
+});
+
+test('BULLPEN-349: leftovers that cannot be listed do not stop a release', async () => {
+  const h = setup();
+  h.deps.workspaceIds = () => {
+    throw new Error('no permission');
+  };
+  await h.beats(1);
+  assert.equal(h.runs.length, 1);
+  assert.ok(h.stages().includes('release_sweep'));
 });

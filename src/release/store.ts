@@ -85,6 +85,11 @@ export function openRelease(db: DatabaseSync): ReleaseRow | undefined {
   return raw === undefined ? undefined : rowOf(raw);
 }
 
+export function finishedReleaseIds(db: DatabaseSync): Set<string> {
+  const rows = db.prepare("SELECT id FROM self_releases WHERE state IN ('succeeded', 'failed', 'abandoned')").all();
+  return new Set(rows.map((raw) => String(raw['id'])));
+}
+
 export function insertRelease(db: DatabaseSync, release: NewRelease): void {
   db.prepare(
     "INSERT INTO self_releases (id, started_at, head, tickets, anchor, closable, untrusted, shipped_commits, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'preparing')",

@@ -14,7 +14,7 @@ import type { UsageRowSink } from '../usage/usage-rows.js';
 import { mainCommitsSince } from './history.js';
 import { ReleaseJob } from './job.js';
 import type { ReleaseJobDeps, ReleaseKeg } from './job.js';
-import { removeWorkspace, runReleaseSelfDeploy } from './workspace.js';
+import { removeWorkspace, runReleaseSelfDeploy, workspaceIds } from './workspace.js';
 
 const CREDENTIAL_TTL_SECONDS = 7200;
 const EVERY_SELF_DEPLOY_SINCE = new Date(0).toISOString();
@@ -111,6 +111,7 @@ export function createReleaseJob(options: ReleaseJobOptions): ReleaseJob | undef
         signal,
       }),
     readRecord: readSelfDeployRecord,
+    workspaceIds: () => workspaceIds(config.dataDir),
     removeWorkspace: (releaseId) => removeWorkspace(config.dataDir, releaseId, config.coordUser),
     removeBundle: (bundle) => rmSync(bundle.dir, { recursive: true, force: true }),
     dataDir: config.dataDir,

@@ -37,7 +37,7 @@ import { chooseAnchor, decidedByKeg, KEG_VERDICT_STATES, kegReadiness, releaseTi
 import { unknownTicketNotice } from './unknown-notice.js';
 import { recordLive } from './live-record.js';
 import { activeHold } from '../store/holds.js';
-import { countCloseAttempt, deferredTriesOf, endRelease, finalReleaseOf, latestReleaseOfHead, latestReleaseSince, insertRelease, markSubmitted, newestRefusedId, openRelease, blamedFor, liveCandidateOf, recordCandidate, recordHeld, recordFinal, recordFindings, refusedReleases, retryAfter, setCredentialId } from './store.js';
+import { countCloseAttempt, deferredTriesOf, endRelease, finalReleaseOf, latestReleaseOfHead, latestReleaseSince, insertRelease, markSubmitted, newestRefusedId, openRelease, finishedReleaseIds, blamedFor, liveCandidateOf, recordCandidate, recordHeld, recordFinal, recordFindings, refusedReleases, retryAfter, setCredentialId } from './store.js';
 import type { CandidateRecord, EndedReleaseState, ReleaseRow, StoredFinding } from './store.js';
 import { releasePaths } from './workspace.js';
 import type { ReleaseRunInput, ReleaseRunOutcome } from './workspace.js';
@@ -193,6 +193,7 @@ export interface ReleaseJobDeps {
   commitsSince: (bundle: SeedBundle, base: string | undefined) => Promise<MainCommit[]>;
   run: (input: Omit<ReleaseRunInput, 'dataDir' | 'user' | 'signal'>, signal: AbortSignal) => Promise<ReleaseRunOutcome>;
   readRecord: (path: string, ticket: string) => SelfDeployRecord | undefined;
+  workspaceIds: () => string[];
   removeWorkspace: (releaseId: string) => Promise<void>;
   removeBundle: (bundle: SeedBundle) => void;
   dataDir: string;
@@ -378,6 +379,7 @@ export class ReleaseJob {
   private swapWatch: Promise<void> | undefined;
   private closeRetryId: string | undefined;
   private urgentStop: UrgentStop | undefined;
+  private sweptLeftovers = false;
 
   constructor(private readonly deps: ReleaseJobDeps) {}
 
@@ -481,7 +483,19 @@ export class ReleaseJob {
     if (lookNumber > this.requestOpenedAfterLook) await this.reportRequest();
   }
 
+  private async sweepLeftovers(): Promise<void> {
+    if (this.sweptLeftovers) return;
+    this.sweptLeftovers = true;
+    try {
+      const finished = finishedReleaseIds(this.deps.db);
+      for (const id of this.deps.workspaceIds().filter((name) => finished.has(name))) await this.deps.removeWorkspace(id);
+    } catch (error) {
+      this.event('error', { stage: 'release_sweep', message: errorMessage(error) });
+    }
+  }
+
   private async lookOnce(): Promise<void> {
+    await this.sweepLeftovers();
     try {
       const open = openRelease(this.deps.db);
       if (open === undefined) await this.maybeStart();
