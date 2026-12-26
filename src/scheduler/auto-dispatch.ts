@@ -36,6 +36,7 @@ export interface ReadyCandidate {
   ticket: string;
   title: string;
   priority: number;
+  score?: number;
   directiveId: number | undefined;
   verdict: CandidateVerdict;
   reason?: string;
@@ -72,8 +73,8 @@ export function mayInferOrdering(ticket: WorkbenchTicket, projects: readonly Pro
   return isOrderable(ticket) && protectedUnblockRefusal(ticket, projects) === undefined;
 }
 
-function byPriority(a: WorkbenchTicket, b: WorkbenchTicket): number {
-  return a.priority - b.priority;
+export function byPriorityThenScore(a: Pick<WorkbenchTicket, 'priority' | 'score'>, b: Pick<WorkbenchTicket, 'priority' | 'score'>): number {
+  return a.priority - b.priority || (b.score ?? 0) - (a.score ?? 0);
 }
 
 function withDispatchPriority(project: ProjectConfig, ticket: WorkbenchTicket): WorkbenchTicket {
@@ -130,7 +131,7 @@ async function admitWithFailover(deps: ReadyCandidateDeps, priority: number): Pr
   return (await deps.supervisor.apiCreditReady(priority)) ? { allow: true, band: decision.band } : decision;
 }
 
-type CandidateBase = Pick<ReadyCandidate, 'project' | 'ticket' | 'title' | 'priority' | 'version'>;
+type CandidateBase = Pick<ReadyCandidate, 'project' | 'ticket' | 'title' | 'priority' | 'score' | 'version'>;
 type CutoverOnce = () => Promise<AuthCutover>;
 type AdmitOnce = (priority: number) => Promise<PacerDecision>;
 
@@ -204,7 +205,7 @@ async function candidateFor(
   admitOnce: AdmitOnce,
   round: CheckRound,
 ): Promise<ReadyCandidate> {
-  const base = { project: project.name, ticket: ticket.id, title: ticket.title, priority: ticket.priority, version: ticket.version };
+  const base = { project: project.name, ticket: ticket.id, title: ticket.title, priority: ticket.priority, version: ticket.version, ...(ticket.score === undefined ? {} : { score: ticket.score }) };
   const earlyRefusal = await refusalBeforeDirective(deps, project, ticket, openSubtickets, cutoverOnce);
   if (earlyRefusal !== undefined) return refused(base, undefined, earlyRefusal);
   const directive = resolveDispatchDirective(deps.db, ticket, undefined);
@@ -274,9 +275,9 @@ export async function readyCandidates(deps: ReadyCandidateDeps, only?: string[],
       onSkipped(project, skipped);
       continue;
     }
-    const tickets = (await deps.workbench.listReady(project.workbenchProject)).map((ticket) => withDispatchPriority(project, ticket)).sort(byPriority);
+    const tickets = (await deps.workbench.listReady(project.workbenchProject)).map((ticket) => withDispatchPriority(project, ticket)).sort(byPriorityThenScore);
     const children = await openSubticketsOf(deps.workbench, project.workbenchProject, tickets);
     for (const ticket of tickets) candidates.push(await candidateFor(deps, project, ticket, busy, children.get(ticket.id.toUpperCase()) ?? [], cutoverOnce, admitOnce, round));
   }
-  return candidates.sort((a, b) => a.priority - b.priority);
+  return candidates.sort(byPriorityThenScore);
 }

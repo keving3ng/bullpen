@@ -19,7 +19,7 @@ import { START_TEXT_CHANGED_OUTCOME } from '../ticket-starts.js';
 import { fenceUntrusted } from '../untrusted.js';
 import type { UntrustedSource } from '../untrusted.js';
 import { EXTERNAL_UNAPPROVED_REASON } from '../triage/approval.js';
-import { REPO_BUSY_REASON, START_UNCHECKED_REASON, runCeilingNow, readyCandidates, readyP0Tickets } from './auto-dispatch.js';
+import { byPriorityThenScore, REPO_BUSY_REASON, START_UNCHECKED_REASON, runCeilingNow, readyCandidates, readyP0Tickets } from './auto-dispatch.js';
 import type { CandidateVerdict, ReadyCandidate, ReadyCandidateDeps } from './auto-dispatch.js';
 import { areStartsPaused } from '../usage/live-limits.js';
 import { PACER_DENIALS } from '../usage/pacer.js';
@@ -174,7 +174,7 @@ async function collectReady(
     const last = previous.ready.filter((candidate) => candidate.project === project.name);
     ready.push(...(await runCheck(deps, failures, `workbench:${project.name}`, () => readyCandidates({ ...deps, writeBlocks: true }, [project.name], (each, reason) => skipped.set(each, reason)), last)));
   }
-  return ready.sort((a, b) => a.priority - b.priority);
+  return ready.sort(byPriorityThenScore);
 }
 
 async function isServiceHealthy(deps: HeartbeatDeps, service: string): Promise<boolean> {

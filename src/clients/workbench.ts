@@ -25,6 +25,7 @@ export interface WorkbenchTicket {
   externalSource?: boolean;
   complexity?: number;
   implementationModel?: string;
+  score?: number;
 }
 
 export interface WorkbenchTaskDetail extends WorkbenchTicket {
@@ -199,7 +200,12 @@ function ticketFromJson(raw: unknown): WorkbenchTicket {
     ...claimabilityFields(raw),
     externalSource: isExternalSource(raw['source']),
     ...modelFields(raw),
+    ...scoreField(raw['score']),
   };
+}
+
+function scoreField(value: unknown): Pick<WorkbenchTicket, 'score'> {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? { score: value } : {};
 }
 
 function claimabilityFields(raw: JsonRecord): Pick<WorkbenchTicket, 'parentId' | 'claimActive'> {

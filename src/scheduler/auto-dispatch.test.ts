@@ -264,6 +264,16 @@ test('P0 listed before older P2, and the pacer is asked once per priority', asyn
   assert.deepEqual(s.admitted, [0, 2]);
 });
 
+test('BULLPEN-532: a higher score goes first within a priority level, across projects, and unscored tickets keep their order after it', async () => {
+  const s = setup();
+  const ready = {
+    pour: [ticket('P-PLAIN', 'pour', 2), { ...ticket('P-LOW', 'pour', 2), score: 0.2 }, ticket('P-URGENT', 'pour', 1)],
+    vivi: [ticket('V-PLAIN', 'vivi', 2), { ...ticket('V-HIGH', 'vivi', 2), score: 1.5 }],
+  };
+  const candidates = await s.run({ ready });
+  assert.deepEqual(candidates.map((c) => c.ticket), ['P-URGENT', 'V-HIGH', 'P-LOW', 'P-PLAIN', 'V-PLAIN']);
+});
+
 test('only limits the projects listed', async () => {
   const s = setup();
   const ready = { pour: [ticket('P-1', 'pour', 2)], vivi: [ticket('V-1', 'vivi', 2)] };
