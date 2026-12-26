@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { errorMessage } from '../errors.js';
 
-export type UsageSource = 'coordinator' | 'leon_chat' | 'triage' | 'audit' | 'blog' | 'live_check' | 'router' | 'shadow_judge' | 'start_check' | 'release_reviewer';
+export type UsageSource = 'coordinator' | 'leon_chat' | 'triage' | 'audit' | 'blog' | 'live_check' | 'router' | 'shadow_judge' | 'start_check' | 'question_check' | 'release_reviewer';
 
 export const UNATTRIBUTED = 'unattributed';
 

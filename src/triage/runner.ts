@@ -27,6 +27,7 @@ import { gatherOpenTickets, oldestBatch, ticketTextFingerprint, TRIAGE_BATCH_SIZ
 import type { ProjectListingFailure, ProjectTickets, TriageCandidate, TriageListing } from './select.js';
 import { errorMessage } from '../errors.js';
 import { hasExternalProvenance } from './provenance.js';
+import type { QuestionCheck } from '../question-check.js';
 
 export const TRIAGE_PRIORITY = 3;
 export const MAX_CONSECUTIVE_QUERY_FAILURES = 3;
@@ -37,6 +38,7 @@ export interface TriageRunDeps {
   redactor: Redactor;
   workbench: TriageListing & TriageWorkbench & Pick<WorkbenchClient, 'listComments'>;
   decide: DecideTicket;
+  questionCheck: QuestionCheck;
   repoDocs: RepoDocsReader;
   mayContinue?: () => Promise<boolean>;
   batchSize?: number;
@@ -153,6 +155,15 @@ async function holdUndecided(deps: TriageRunDeps, candidate: TriageCandidate): P
   }
 }
 
+async function settledByTess(deps: TriageRunDeps, state: RunState, candidate: TriageCandidate, decision: TriageDecision): Promise<TriageDecision> {
+  if (decision.action !== 'blocked' || decision.toKevin !== true || decision.recommended === undefined) return decision;
+  if (hasExternalProvenance(candidate.ticket, state.cutover)) return decision;
+  const { question, options, recommended } = decision;
+  const sendBack = await deps.questionCheck({ asker: 'tess', questions: [{ question, options }], ticket: candidate.ticket });
+  if (!sendBack) return decision;
+  return { action: 'ready', fields: decision.fields, agentDecision: { question, option: recommended.option, reason: recommended.reason } };
+}
+
 async function triageOne(deps: TriageRunDeps, state: RunState, candidate: TriageCandidate): Promise<TicketResult> {
   const comments = await commentsFor(deps, candidate.ticket.id);
   if (comments === undefined) {
@@ -174,7 +185,8 @@ async function triageOne(deps: TriageRunDeps, state: RunState, candidate: Triage
     return 'skipped';
   }
   const redact = (text: string): string => deps.redactor.redact(text);
-  const provenanced = enforceProvenance(candidate.ticket, validation.decision, state.cutover);
+  const settled = await settledByTess(deps, state, candidate, validation.decision);
+  const provenanced = enforceProvenance(candidate.ticket, settled, state.cutover);
   const decision = cleanDecision(isProtectedCandidate(deps, candidate) ? withoutTriageText(provenanced) : provenanced, redact);
   const outcome = await applyDecision(deps.workbench, candidate.ticket, decision, redact);
   if (outcome.kind === 'conflict') {

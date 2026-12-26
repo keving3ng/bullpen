@@ -1,4 +1,5 @@
 import { buildBotTools } from './tools-bots.js';
+import { SENT_BACK, sentBackToLeon } from './question-gate.js';
 import type { TurnOrigin } from './turn-context.js';
 import { answeredOf } from './kevin-words.js';
 import { buildPrototypeTools } from './tools-prototypes.js';
@@ -224,6 +225,7 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
       if (!ordered.ok) return ordered.reason;
       const deadlock = deps.actThenTell === true && input.ticket !== undefined ? deadlockAskRefusal(deps.db, input.ticket.toUpperCase()) : undefined;
       if (deadlock !== undefined) return deadlock;
+      if (await sentBackToLeon(deps, { category: input.category, questions: [{ question: input.question, options: ordered.options }], ticket: input.ticket })) return SENT_BACK;
       const now = (deps.now ?? (() => new Date()))();
       const outage = input.ticket === undefined ? undefined : outageRetryRefusal(deps.db, input.ticket, now);
       if (outage !== undefined) return outage;
@@ -282,6 +284,7 @@ function buildAskKevinSeriesTool(deps: LeonToolDeps): SdkMcpToolDefinition {
       const question = [input.title, ...questions.map((entry) => entry.question)].filter((line) => line !== undefined).join(' / ');
       const prefixes = deps.projects.map(ticketPrefixOf);
       const ticketsOf = (text: string): string[] => [...new Set(findTicketCodes(text, prefixes))].sort();
+      if (await sentBackToLeon(deps, { category: input.category, questions })) return SENT_BACK;
       const repeated = repeatedAsk(deps.db, (deps.now ?? (() => new Date()))(), question, undefined, ticketsOf);
       if (repeated !== undefined) return `not sent: Kevin already has these questions open (ask ${repeated}) and has not replied since; wait for his answers`;
       const payload = { question, options: [], series: questions, deliver: input.deliver ?? 'end', ...(input.title === undefined ? {} : { title: input.title }) };

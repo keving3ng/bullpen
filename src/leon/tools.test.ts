@@ -36,6 +36,8 @@ import { realFsOps } from '../fs-ops.js';
 import { Redactor } from '../store/redact.js';
 import { leonAllowedTools } from './agent.js';
 import { buildLeonTools, CREATE_DIRECTIVE_SHAPE } from './tools.js';
+import { SENT_BACK } from './question-gate.js';
+import type { QuestionToCheck } from '../question-check.js';
 import type { LeonToolDeps } from './tools.js';
 import { CREATE_TICKET_SHAPE, ticketIdempotencyKey } from './tools-tickets.js';
 import type { TurnOrigin } from './turn-context.js';
@@ -70,6 +72,8 @@ interface Harness {
   sent: string[];
   notices: Notice[];
   turn: TurnContext;
+  checked: QuestionToCheck[];
+  setSendBack(value: boolean): void;
   setSendFails(fails: boolean): void;
   setGuard(result: GuardResult & { runId?: string }): void;
   setTicketStatus(status: string): void;
@@ -157,9 +161,15 @@ function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string
     getTicketState: async (id) => ({ ticket: await workbench.getTicket(id), blocker }),
   };
   const keg: KegClient = { serviceStatus: async (service) => ({ service, healthy: true, detail: {} }) };
+  const checked: QuestionToCheck[] = [];
+  let sendBack = false;
   const deps: LeonToolDeps = {
     db,
     redactor,
+    questionCheck: async (asked) => {
+      checked.push(asked);
+      return sendBack;
+    },
     projects,
     workbench,
     keg,
@@ -193,6 +203,10 @@ function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string
     usageOverride: usageOverrideEnabled,
   };
   return {
+    checked,
+    setSendBack: (value) => {
+      sendBack = value;
+    },
     deps, db, tools: buildLeonTools(deps), created, targets, dispatched, sent, notices, updated, comments, turn,
     setTicketLabels: (labels) => {
       ticketLabels = labels;
@@ -763,6 +777,28 @@ test('BULLPEN-183: ask_kevin_series sends one message with the first question an
   ]);
   assert.match((await call(h, 'ask_kevin_series', input)).text, /^not sent: Kevin already has these questions open/);
   assert.equal(h.notices.length, 1);
+});
+
+test('BULLPEN-578: a question the second agent sends back records and sends nothing, deferred and series ones too', async () => {
+  const h = harness();
+  h.setSendBack(true);
+  h.setTicketStatus('blocked');
+  h.setBlocker({ cause: 'user_input', reason: 'Close it?', resolutionOwner: 'user' });
+  const series = { questions: [{ question: 'Did the figures match?', options: ['Yes', 'No'] }, { question: 'Close it?', options: ['Yes', 'No'] }] };
+  assert.equal((await call(h, 'ask_kevin', { question: 'Do 5 tickets match?', options: ['All match', 'Accept as is'], ticket: 'POUR-1' })).text, SENT_BACK);
+  assert.equal((await call(h, 'ask_kevin_series', series)).text, SENT_BACK);
+  assert.deepEqual(h.checked.map((asked) => [asked.asker, asked.category, asked.ticket?.id, asked.questions.length]), [['leon', 'product_direction', 'POUR-1', 1], ['leon', 'product_direction', undefined, 2]]);
+  assert.deepEqual([events(h.db).filter((event) => event.kind === 'ask'), h.notices, h.comments], [[], [], []]);
+});
+
+test('BULLPEN-578: start questions and questions while Kevin is in the conversation are never checked', async () => {
+  const h = harness();
+  h.setSendBack(true);
+  await call(h, 'ask_kevin', { question: 'A new ticket came from outside. What now?', options: ['Add to the queue', 'Start now', 'Not now'] });
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 1, text: 'ask me' });
+  await call(h, 'ask_kevin', { question: 'Which colour?', options: ['Green', 'Blue'] });
+  h.turn.end();
+  assert.deepEqual(h.checked, []);
 });
 
 test('BULLPEN-53: ask_kevin refuses a question about the same tickets (or in the same words) while one is open', async () => {

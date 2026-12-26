@@ -143,6 +143,7 @@ import { createDependencySweeper } from './leon/dependency-unblock.js';
 import { createTicketAnswerHandler } from './leon/ticket-decisions.js';
 import { createTelegram } from './telegram.js';
 import { createSelfStartCheck } from './scheduler/sensitivity-check.js';
+import { createQuestionCheck } from './question-check.js';
 import { createTicketStartGate } from './ticket-starts.js';
 import { parseTriageTap } from './messaging/triage-buttons.js';
 import type { TriageTap } from './messaging/triage-buttons.js';
@@ -702,6 +703,10 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     db, redactor,
     query: auditQuery({ getSecret, buildEnv: buildLeonEnv, cwd: config.dataDir, pacer, meter: { db, redactor, usageRows, workload: 'start_check' } }),
   });
+  const questionCheck = createQuestionCheck({
+    db, redactor,
+    query: auditQuery({ getSecret, buildEnv: buildLeonEnv, cwd: config.dataDir, pacer, meter: { db, redactor, usageRows, workload: 'question_check' } }),
+  });
   const leonMemory = {
     dataDir: config.dataDir,
     fs: realFsOps,
@@ -710,7 +715,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     ...(config.prototypeCoordUser === undefined ? {} : { prototypeExec: createCoordExec(config.prototypeCoordUser) }),
   };
   const leonNotify = createLeonNotify(turn, (notice) => notifier.notify(notice));
-  const leonTools = buildLeonTools({ db, redactor, projects: config.projects, workbench: leonWorkbench, keg, selfDeploys: listOwnSelfDeploys, secretStoreHealth: () => secrets.checkHealth(), supervisor, notify: leonNotify.notify, turn, pacer, tz: config.tz, selfTrustedCreators: config.selfTrustedCreators, authCutover, memory: leonMemory, ticketStarts, prototypes: prototypeKeg, actThenTell: config.actThenTell, ticketPriority: config.ticketPriority, usageTarget: config.usageTarget, usageOverride: config.usageOverride, runtimeSettings: config.runtimeSettings, failoverLine: () => failoverStatusLine(db, config.failoverCaps, new Date(), config.tz) });
+  const leonTools = buildLeonTools({ questionCheck, db, redactor, projects: config.projects, workbench: leonWorkbench, keg, selfDeploys: listOwnSelfDeploys, secretStoreHealth: () => secrets.checkHealth(), supervisor, notify: leonNotify.notify, turn, pacer, tz: config.tz, selfTrustedCreators: config.selfTrustedCreators, authCutover, memory: leonMemory, ticketStarts, prototypes: prototypeKeg, actThenTell: config.actThenTell, ticketPriority: config.ticketPriority, usageTarget: config.usageTarget, usageOverride: config.usageOverride, runtimeSettings: config.runtimeSettings, failoverLine: () => failoverStatusLine(db, config.failoverCaps, new Date(), config.tz) });
   const leon = createLeon({
     ...(config.leonAdvisor ? LEON_ADVISOR_TRIAL : {}),
     systemPrompt: leonSystemPrompt({ actThenTell: config.actThenTell, trustedStarts: config.trustedStarts }),
@@ -926,6 +931,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       protectedProjects: config.projects.filter(isProtectedProject).map((project) => project.workbenchProject),
       readingListProjects: config.projects.filter((project) => project.readingList === true).map((project) => project.workbenchProject),
       mayContinue: async () => (await pacer.admit({ priority: TRIAGE_PRIORITY, activeRuns: supervisor.activeRuns().length })).allow,
+      questionCheck,
       decide: (prompt) => runTriageQuery({ query: auditQuery({ getSecret, buildEnv: buildLeonEnv, cwd: config.dataDir, pacer, meter: { db, redactor, usageRows, workload: 'triage' } }) }, prompt),
       repoDocs: createRepoDocsReader({
         exec: createCoordExec(config.coordUser),

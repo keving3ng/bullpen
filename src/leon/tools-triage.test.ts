@@ -27,6 +27,7 @@ function harness(): Harness {
   const deps: LeonToolDeps = {
     db,
     redactor: new Redactor(),
+    questionCheck: async () => false,
     projects: [],
     workbench: { listReady: unused, getTicket: unused, createTicket: unused, updateTicket: unused, claim: unused, heartbeat: unused, release: unused, comment: unused, createDocument: unused, submitDocument: unused, listProjects: unused, listTasks: unused, listComments: unused, getTicketState: unused },
     keg: { serviceStatus: unused },

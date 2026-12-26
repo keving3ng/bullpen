@@ -19,6 +19,7 @@ export type EventKind =
   | 'outage_retry'
   | 'self_start'
   | 'self_start_check'
+  | 'question_check'
   | 'run_diagnostic'
   | 'deploy_pause'
   | 'inferred_order'

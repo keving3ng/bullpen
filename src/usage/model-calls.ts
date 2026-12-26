@@ -7,7 +7,7 @@ import type { Redactor } from '../store/redact.js';
 import { unknownUsage, usageRowKey } from './usage-rows.js';
 import type { ModelTokens, UsageRowSink } from './usage-rows.js';
 
-export type ModelWorkload = 'triage' | 'audit' | 'blog' | 'live_check' | 'router' | 'shadow_judge' | 'leon_chat' | 'start_check';
+export type ModelWorkload = 'triage' | 'audit' | 'blog' | 'live_check' | 'router' | 'shadow_judge' | 'leon_chat' | 'start_check' | 'question_check';
 
 const ACTOR = 'bullpen';
 const DAY_MS = 86_400_000;

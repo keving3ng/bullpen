@@ -1,3 +1,4 @@
+import type { QuestionCheck } from '../question-check.js';
 import type { DatabaseSync } from 'node:sqlite';
 import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
@@ -36,6 +37,7 @@ export interface LeonToolDeps {
   supervisor: Pick<Supervisor, 'dispatch' | 'stop' | 'message' | 'activeRuns'>;
   notify: (notice: Notice) => Promise<NotifyResult>;
   turn: Pick<TurnContext, 'current' | 'startedAt'>;
+  questionCheck: QuestionCheck;
   pacer: Pick<Pacer, 'status'> & Partial<Pick<Pacer, 'setFiveHourTarget'>>;
   tz: string;
   selfTrustedCreators: string[];

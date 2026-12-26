@@ -34,6 +34,7 @@ interface Harness {
   updates: Array<{ id: string; version: number; patch: Record<string, unknown> }>;
   comments: Array<{ id: string; body: string }>;
   docsAsked: string[];
+  checked: string[];
 }
 
 interface HarnessOptions {
@@ -44,6 +45,7 @@ interface HarnessOptions {
   comments?: Record<string, WorkbenchComment[] | Error>;
   mayContinue?: () => Promise<boolean>;
   cutover?: AuthCutover;
+  sendBack?: boolean;
 }
 
 function ticketIdIn(prompt: string): string {
@@ -52,7 +54,7 @@ function ticketIdIn(prompt: string): string {
 
 function harness(options: HarnessOptions): Harness {
   const db = openDatabase(':memory:');
-  const h: Harness = { db, prompts: [], updates: [], comments: [], docsAsked: [], deps: undefined as unknown as TriageRunDeps };
+  const h: Harness = { db, checked: [], prompts: [], updates: [], comments: [], docsAsked: [], deps: undefined as unknown as TriageRunDeps };
   const workbench: TriageRunDeps['workbench'] = {
     async listProjects(): Promise<WorkbenchProject[]> {
       return Object.keys(options.projects).map((id) => ({ id, name: id, status: 'active' as const }));
@@ -77,6 +79,10 @@ function harness(options: HarnessOptions): Harness {
     db,
     redactor: new Redactor(),
     workbench,
+    questionCheck: async (asked) => {
+      h.checked.push(asked.ticket?.id ?? '');
+      return options.sendBack === true;
+    },
     authCutover: async () => options.cutover ?? {},
     decide: async (prompt) => {
       h.prompts.push(prompt);
@@ -622,6 +628,22 @@ test('an open point Tess cannot decide blocks the ticket on the agent, labelled,
   assert.equal(update?.patch['status'], 'blocked');
   assert.deepEqual(update?.patch['labels'], ['triage-undecided']);
   assert.equal((update?.patch['blocker'] as { resolution: { owner: string } }).resolution.owner, 'agent');
+});
+
+test('BULLPEN-578: a Tess question sent back takes her recommendation, never past the outside or protected rules', async () => {
+  const submitted = { action: 'blocked', question: 'Use CSV?', options: ['No', 'Yes'], recommended: 1, recommended_reason: 'Existing exports are CSV.' };
+  const h = harness({
+    projects: { pour: [task('POUR-1', 1)], wb2: [task('WB2-1', 2)], vivi: [task('VIVI-1', CUTOVER + 1, { createdBy: 'github-sync', createdByAuthenticated: true })] },
+    cutover: { since: CUTOVER }, sendBack: true, decide: () => ({ submitted, failure: undefined }),
+  });
+  h.deps.protectedProjects = ['wb2'];
+  await runTriage(h.deps);
+  const patchOf = (id: string): Record<string, unknown> => h.updates.find((entry) => entry.id === id)?.patch ?? {};
+  assert.deepEqual(h.checked, ['POUR-1', 'WB2-1'], 'an outside ticket keeps its own question, unchecked');
+  assert.equal(patchOf('POUR-1')['status'], 'ready');
+  assert.match(String(patchOf('POUR-1')['description']), /Tess decided an open point \(Use CSV\?\): Yes\. Reason: Existing exports are CSV\./);
+  assert.deepEqual([patchOf('WB2-1')['status'], patchOf('WB2-1')['labels'], 'description' in patchOf('WB2-1')], ['blocked', ['triage-undecided'], false]);
+  assert.equal(events(h.db, 'triage').find((event) => event.ticket === 'VIVI-1')?.payload['provenance'], true);
 });
 
 test('a ticket Tess decides comes off the undecided label', async () => {
