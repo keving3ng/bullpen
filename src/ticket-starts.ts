@@ -69,7 +69,10 @@ export interface TicketStartGateDeps {
   keg: KegTicketStartsClient;
   workbench: Pick<WorkbenchClient, 'getTicket' | 'updateTicket'>;
   now: () => Date;
+  recordBuildApproval?: (ticket: string) => Promise<void>;
 }
+
+const BUILD_UNLOCKED_LABELS: readonly string[] = ['needs-kevin', 'design-choice', 'decision'];
 
 const RELIST_AFTER_MS = 24 * 60 * 60_000;
 
@@ -90,6 +93,7 @@ export interface TicketStartGate {
   status(ticket: WorkbenchTicket): Promise<StartStatus>;
   ask(ticket: string, fingerprint: string): Promise<void>;
   applyAnswers(): Promise<void>;
+  approvedByKevin(ticket: WorkbenchTicket): Promise<void>;
   deniedOrWaitingAtKeg(ticket: string): Promise<boolean>;
   askForTypedStarts(project: string, tickets: readonly StartQuestion[]): Promise<void>;
 }
@@ -135,6 +139,21 @@ export function createTicketStartGate(deps: TicketStartGateDeps): TicketStartGat
     if (start?.state !== 'approved') return;
     markTicketStartApproved(db, row.id);
     logStart(row.ticket, row.id, 'approved');
+    if (start.decidedBy !== undefined && start.decidedBy !== KEG_RULE_DECIDER) await recordStamped(row);
+  }
+
+  async function recordStamped(row: TicketStartRow): Promise<void> {
+    const ticket = await workbench.getTicket(row.ticket);
+    if (ticketFingerprint(ticket) === row.fingerprint) await approvedByKevin(ticket);
+  }
+
+  async function approvedByKevin(ticket: WorkbenchTicket): Promise<void> {
+    if (!ticket.labels.some((label) => BUILD_UNLOCKED_LABELS.includes(label.trim().toLowerCase()))) return;
+    try {
+      await deps.recordBuildApproval?.(ticket.id);
+    } catch (error) {
+      logError('build_approval_record', ticket.id, error);
+    }
   }
 
   async function findUnrecorded(ticket: string, fingerprint: string): Promise<TicketStart | undefined> {
@@ -144,6 +163,7 @@ export function createTicketStartGate(deps: TicketStartGateDeps): TicketStartGat
   }
 
   return {
+    approvedByKevin,
     async status(ticket) {
       const row = findOpenTicketStart(db, ticket.id, ticketFingerprint(ticket));
       if (row === undefined) return 'unasked';

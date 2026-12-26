@@ -41,7 +41,7 @@ function harness(): Harness {
     memory: { dataDir: '/nonexistent-bullpen-data', fs: realFsOps, exec: unused },
     selfTrustedCreators: [],
     authCutover: async () => ({}),
-    ticketStarts: { status: async () => 'approved' },
+    ticketStarts: { approvedByKevin: async () => {}, status: async () => 'approved' },
   };
   return { db, tools: buildLeonTools(deps) };
 }

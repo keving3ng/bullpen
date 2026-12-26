@@ -698,6 +698,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     }),
     workbench: leonWorkbench,
     notify: (notice) => notifier.notify(notice),
+    ...(approveAsks === undefined ? {} : { recordBuildApproval: (ticket: string) => approveAsks.recordBuildApproval(ticket, String(config.telegramOwnerId)) }),
     now: () => new Date(),
   });
   const selfStartCheck = createSelfStartCheck({

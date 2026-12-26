@@ -208,6 +208,7 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       const holdNote = priorHoldNote(deps, ticket.id);
       const result = await deps.supervisor.dispatch({ project: project.name, ticket: ticket.id, directiveId, priority: ticket.priority, autonomous, ...approved, ...usageOverride });
       if (!result.ok) return `refused: ${result.reason}`;
+      if (kevinStartsProtected(origin, ticket.id)) await deps.ticketStarts.approvedByKevin(ticket);
       await announceRuleFired(deps, project.name, ticket, result.directiveId);
       return `dispatched: run ${result.runId ?? '(unknown)'} on ${ticket.id} under directive ${result.directiveId}${holdNote}`;
     },

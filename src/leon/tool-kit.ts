@@ -43,7 +43,7 @@ export interface LeonToolDeps {
   selfTrustedCreators: string[];
   authCutover: () => Promise<AuthCutover>;
   memory: MemoryAccess;
-  ticketStarts: Pick<TicketStartGate, 'status'>;
+  ticketStarts: Pick<TicketStartGate, 'status' | 'approvedByKevin'>;
   actThenTell?: boolean;
   ticketPriority?: boolean;
   usageTarget?: boolean;

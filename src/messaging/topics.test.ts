@@ -109,7 +109,7 @@ async function setup(captureOn = true, failures: { createTopic?: boolean; topicG
   const asks = {
     listOpenAsks: async () => [ASK],
     answerQuestion: async () => 'approved' as const,
-    reportQuestionShown: async () => {}, recordDecision: async () => {},
+    reportQuestionShown: async () => {}, recordDecision: async () => {}, recordBuildApproval: async () => {},
     approveAsk: async (id: string, version: number, telegramId: string) => { approvals.push([id, version, telegramId]); return 'approved' as const; },
   };
   const postAsks = (hoursLater = 0): Promise<void> => {

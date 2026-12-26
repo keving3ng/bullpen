@@ -195,7 +195,7 @@ function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string
     tz: 'America/Toronto',
     selfTrustedCreators: extraSelfCreators,
     authCutover: async () => ({}),
-    ticketStarts: { status: async () => 'approved' },
+    ticketStarts: { approvedByKevin: async () => {}, status: async () => 'approved' },
     memory: { dataDir: '/nonexistent-bullpen-data', fs: realFsOps, exec: notUsed },
     actThenTell,
     ticketPriority: priorityEnabled,
@@ -1499,7 +1499,7 @@ async function dispatchBenchInTurn(h: Harness, origin: Parameters<Harness['turn'
 test('BULLPEN-74: Leon starts a protected ticket only with a current keg-stamper approval or in Kevin\'s own turn', async () => {
   for (const status of ['unasked', 'waiting', 'unavailable'] as const) {
     const h = harness(PROTECTED_MANAGED);
-    h.deps.ticketStarts = { status: async () => status };
+    h.deps.ticketStarts = { approvedByKevin: async () => {}, status: async () => status };
     h.setTicketProject('bench');
     const fromHeartbeat = await dispatchBenchInTurn(h, { kind: 'heartbeat' });
     assert.equal(fromHeartbeat.text, `refused: ${START_UNAPPROVED_REASON}`, status);
@@ -1512,7 +1512,7 @@ test('BULLPEN-74: Leon starts a protected ticket only with a current keg-stamper
   assert.match((await call(approved, 'dispatch', { project: 'workbench', ticket: 'BENCH-1', directive_id: 0 })).text, /^dispatched/);
   assert.equal(approved.dispatched[0]?.approvedFingerprint, ticketFingerprint(ticket({})));
   const other = harness(PROTECTED_MANAGED);
-  other.deps.ticketStarts = { status: notUsed };
+  other.deps.ticketStarts = { approvedByKevin: async () => {}, status: notUsed };
   assert.match((await call(other, 'dispatch', { project: 'overpour', ticket: 'POUR-1', directive_id: 0 })).text, /^dispatched/);
 });
 
@@ -1543,7 +1543,7 @@ test('BULLPEN-422: in Kevin\'s turn an unapproved protected ticket starts only o
   ];
   for (const [name, origin, starts] of cases) {
     const h = harness(PROTECTED_MANAGED);
-    h.deps.ticketStarts = { status: async () => 'waiting' };
+    h.deps.ticketStarts = { approvedByKevin: async () => {}, status: async () => 'waiting' };
     h.setTicketProject('bench');
     const result = await dispatchBenchInTurn(h, origin);
     if (starts) assert.match(result.text, /^dispatched/, name);
@@ -1559,7 +1559,7 @@ test('BULLPEN-422: in Kevin\'s turn an unapproved protected ticket starts only o
 test('BULLPEN-456: a Start now tap on one ticket never starts or queues another ticket in the same turn', async () => {
   const origin = { kind: 'kevin_telegram', messageId: 1, tapped: true, outsideAnswer: 'Start now', answered: { tickets: ['BENCH-2'] }, text: 'Kevin tapped option 2 of a question you asked him.' } as const;
   const h = harness(PROTECTED_MANAGED);
-  h.deps.ticketStarts = { status: async () => 'waiting' };
+  h.deps.ticketStarts = { approvedByKevin: async () => {}, status: async () => 'waiting' };
   h.setTicketProject('bench');
   assert.equal((await dispatchBenchInTurn(h, origin)).text, `refused: ${START_UNAPPROVED_REASON}`, 'another protected ticket');
   assert.equal(h.dispatched.length, 0);
@@ -1588,7 +1588,7 @@ test('BULLPEN-456: a Start now tap on one ticket never starts or queues another 
   queued.turn.end();
 
   const both = harness(PROTECTED_MANAGED);
-  both.deps.ticketStarts = { status: async () => 'waiting' };
+  both.deps.ticketStarts = { approvedByKevin: async () => {}, status: async () => 'waiting' };
   both.setTicketProject('bench');
   assert.equal((await dispatchBenchInTurn(both, { ...origin, answered: { tickets: ['BENCH-1', 'BENCH-2'] } })).text, `refused: ${KEVIN_START_REASON}`, 'a two-ticket question');
 });
@@ -1790,7 +1790,7 @@ test('BULLPEN-88: in a voice turn a hold can be placed but not changed or releas
 
 test('BULLPEN-88: a voice turn cannot start protected work unapproved or close a ticket', async () => {
   const h = harness(PROTECTED_MANAGED);
-  h.deps.ticketStarts = { status: async () => 'waiting' };
+  h.deps.ticketStarts = { approvedByKevin: async () => {}, status: async () => 'waiting' };
   h.setTicketProject('bench');
   h.turn.begin({ kind: 'kevin_telegram', messageId: 1, text: 'start BENCH-1', voice: true });
   assert.equal((await call(h, 'dispatch', { project: 'workbench', ticket: 'BENCH-1', directive_id: 0 })).text, `refused: ${START_UNAPPROVED_REASON}`);

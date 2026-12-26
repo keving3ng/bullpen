@@ -56,6 +56,7 @@ interface World {
   dispatched: DispatchRequest[];
   prompts: string[];
   notices: Notice[];
+  approvals: string[];
   add(id: string, projectId: string, overrides?: Partial<WorkbenchTicket>): void;
   edit(id: string, overrides: Partial<WorkbenchTicket>): void;
   tap(id: string, state: 'approved' | 'denied'): void;
@@ -120,6 +121,7 @@ function world(): World {
   const dispatched: DispatchRequest[] = [];
   const prompts: string[] = [];
   const notices: Notice[] = [];
+  const approvals: string[] = [];
   const read = (id: string): WorkbenchTicket => {
     const ticket = tickets.get(id);
     if (ticket === undefined) throw new Error(`no ticket ${id}`);
@@ -153,7 +155,7 @@ function world(): World {
     keg: { serviceStatus: notUsed },
     leon: { handle: async (text) => { prompts.push(text); return ''; } },
     now: () => NOW,
-    ticketStarts: createTicketStartGate({ notify: async (notice) => { notices.push(notice); }, db, redactor, keg: client, workbench, now: () => NOW }),
+    ticketStarts: createTicketStartGate({ notify: async (notice) => { notices.push(notice); }, db, redactor, keg: client, workbench, now: () => NOW, recordBuildApproval: async (id) => { approvals.push(id); } }),
     dispatcher: {
       dispatch: async (request) => {
         dispatched.push(request);
@@ -164,7 +166,7 @@ function world(): World {
     },
   };
   return {
-    db, redactor, deps, tickets, starts, keg, blocks, active, dispatched, prompts, notices, edit,
+    db, redactor, deps, tickets, starts, keg, blocks, active, dispatched, prompts, notices, approvals, edit,
     add: (id, projectId, overrides = {}) => {
       tickets.set(id, { id, projectId, title: `title ${id}`, description: 'd', acceptance: 'a', status: 'ready', version: 1, labels: [], priority: 2, createdBy: 'human', ...overrides });
     },
@@ -217,6 +219,20 @@ test('an approved ticket is started with the approved fingerprint', async () => 
   const result = await w.beat();
   assert.deepEqual(w.dispatched, [{ project: 'bullpen', ticket: 'BULLPEN-1', directiveId: 0, priority: 2, autonomous: true, approvedFingerprint: fingerprint }]);
   assert.equal(result.started?.[0]?.ticket, 'BULLPEN-1');
+});
+
+test('BULLPEN-583: a build approval is recorded for Kevin\'s own tap on a ticket kept for him, never for Keg\'s rule or other tickets', async () => {
+  for (const [labels, decidedBy, recorded] of [[['needs-kevin'], 'kevin', ['BULLPEN-1']], [['needs-kevin'], 'auto', []], [[], 'kevin', []]] as const) {
+    const w = world();
+    w.add('BULLPEN-1', 'bullpen', { labels: [...labels] });
+    await w.beat();
+    w.tap('BULLPEN-1', 'approved');
+    const start = w.starts[0];
+    assert.ok(start);
+    start.decided_by = decidedBy;
+    await w.beat();
+    assert.deepEqual(w.approvals, recorded, `${labels.join()} ${decidedBy}`);
+  }
 });
 
 test('one open question per project, and an approved ticket goes ahead of asking about a more urgent one', async () => {

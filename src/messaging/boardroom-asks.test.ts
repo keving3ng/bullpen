@@ -19,7 +19,7 @@ function fakeAsks(asks: OpenBoardroomAsk[], refuse = false): { client: Workbench
   const shown: string[][] = [];
   const client: WorkbenchAskClient = {
     listOpenAsks: async () => asks,
-    recordDecision: async () => {},
+    recordDecision: async () => {}, recordBuildApproval: async () => {},
     approveAsk: async (askId, version, telegramUserId) => {
       approvals.push([askId, String(version), telegramUserId]);
       return refuse ? 'refused' : 'approved';
