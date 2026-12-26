@@ -5585,7 +5585,6 @@ test('BULLPEN-278: with every early gate shut they answer in order, P0 lifts non
     ...MINT_PATH,
     overpourWorkbenchProject: 'bench',
     ticketLabels: ['human-only'],
-    noMinter: true,
     dispatchHold: () => healing,
     releaseHold: () => release,
     pacer: () => ({ admit: async () => pacing, observe: () => undefined, onLimitHit: () => undefined }),
