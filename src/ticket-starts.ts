@@ -63,6 +63,7 @@ export interface TicketStartGate {
   applyAnswers(): Promise<void>;
   deniedOrWaitingAtKeg(ticket: string): Promise<boolean>;
   askForTypedStart(ticket: StartQuestion): Promise<void>;
+  askMatches(ticket: Parameters<typeof ticketFingerprint>[0], fingerprint: string): boolean;
 }
 
 export function createTicketStartGate(deps: TicketStartGateDeps): TicketStartGate {
@@ -115,6 +116,7 @@ export function createTicketStartGate(deps: TicketStartGateDeps): TicketStartGat
   }
 
   return {
+    askMatches: (ticket, fingerprint) => ticketFingerprint(ticket) === fingerprint,
     async status(ticket) {
       const row = findOpenTicketStart(db, ticket.id, ticketFingerprint(ticket));
       if (row === undefined) return 'unasked';

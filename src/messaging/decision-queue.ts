@@ -537,12 +537,17 @@ export function settleOpen(db: DatabaseSync, answer: { messageId: number } | { t
 
 export function withdrawQuestion(db: DatabaseSync, ref: string): boolean {
   const dropped = Number(db.prepare(`UPDATE decision_queue SET state = 'dropped' WHERE ref = ? AND state = 'waiting' AND ${DECISION_SQL}`).run(ref).changes);
-  const withdrawn = Number(db.prepare(`UPDATE decision_queue SET state = 'withdrawn' WHERE ref = ? AND state = 'shown' AND ${DECISION_SQL}`).run(ref).changes);
+  const withdrawn = Number(db.prepare(`UPDATE decision_queue SET state = 'withdrawn' WHERE ref = ? AND state IN ('shown', 'skipped') AND ${DECISION_SQL}`).run(ref).changes);
   return dropped + withdrawn > 0;
 }
 
 export function waitingAskRefs(db: DatabaseSync): string[] {
-  return db.prepare("SELECT DISTINCT ref FROM decision_queue WHERE state = 'waiting' AND ref LIKE 'ask:%'").all().map((row) => String(row['ref']));
+  return db.prepare("SELECT DISTINCT ref FROM decision_queue WHERE state IN ('waiting', 'skipped') AND ref LIKE 'ask:%'").all().map((row) => String(row['ref']));
+}
+
+export function openNoticeRefs(db: DatabaseSync): string[] {
+  return db.prepare(`SELECT DISTINCT ref FROM decision_queue WHERE state IN ('waiting', 'shown', 'skipped') AND ref IS NOT NULL AND ref NOT LIKE 'ask:%' AND ${DECISION_SQL}`)
+    .all().map((row) => String(row['ref']));
 }
 
 export interface QueueView {

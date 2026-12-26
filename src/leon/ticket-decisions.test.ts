@@ -504,7 +504,7 @@ test('BULLPEN-100: an unanswered ticket question is edited in place once its tic
     await notifier.notify({ kind: 'question', text: QUESTION, ref: askNoticeRef(askId), buttons: [{ label: 'Container', data: `ask:${askId}:1` }], ...(before === 'topic' ? { topic: 'bullpen' } : {}) });
     if (before === 'supersede') storeAsk(db, { question: 'BULLPEN-62: Newer question?' });
     if (before === 'answer') appendEvent(db, deps.redactor, { actor: 'kevin', kind: 'ticket_decision', ticket: 'BULLPEN-62', payload: { askEventId: askId } });
-    await refreshStaleAsks({ db, redactor: deps.redactor, notifier, ticketState: (id) => deps.workbench.getTicketState(id), now: () => NOW });
+    await refreshStaleAsks({ db, redactor: deps.redactor, notifier, ticketState: (id) => deps.workbench.getTicketState(id), askMatches: () => true, now: () => NOW });
     assert.deepEqual(edits, label === undefined ? [] : [[90, `${QUESTION}\n${label}`, ...(before === 'topic' ? ['bullpen'] : [])]], name);
     if (before === 'answer') assert.deepEqual(calls.reads, [], 'an answered question never reads its ticket');
     if (label !== undefined && before !== 'topic') assert.equal(queueView(db, NOW).open.length, 0, `${name}: the withdrawn question no longer holds the queue`);

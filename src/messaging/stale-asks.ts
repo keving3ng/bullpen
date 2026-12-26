@@ -7,6 +7,7 @@ import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { EDIT_WINDOW_MS } from './notifier.js';
 import { waitingAskRefs } from './decision-queue.js';
+import { refreshStaleNotices } from './stale-notices.js';
 import type { EditResult, Notifier } from './notifier.js';
 
 export const STALE_ASK_SWEEP_MS = 5 * 60 * 1000;
@@ -18,6 +19,7 @@ export interface StaleAskDeps {
   notifier: Pick<Notifier, 'editByRef'>;
   ticketState: (id: string) => Promise<TicketState>;
   now: () => Date;
+  askMatches: (ticket: TicketState['ticket'], fingerprint: string) => boolean;
 }
 
 export function staleAskLabel(db: DatabaseSync, redactor: Redactor, ask: TicketAsk, state: TicketState): string | undefined {
@@ -74,6 +76,7 @@ export async function runStaleAskSweep(deps: StaleAskDeps, signal: AbortSignal, 
     if (signal.aborted) return;
     try {
       await refreshStaleAsks(deps);
+      await refreshStaleNotices(deps);
     } catch (error) {
       reportSafely(onError, error);
     }
