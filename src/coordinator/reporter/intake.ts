@@ -191,13 +191,15 @@ async function claim(context: Context, request: IncomingMessage): Promise<object
   return { run: { runId: run.id, runToken, imageDigest: run.imageDigest } };
 }
 
+function tokenSizedSlices(text: string): string[] {
+  return [...text.matchAll(RUN_TOKEN_ALPHABET_RUNS)].flatMap(([word]) =>
+    Array.from({ length: Math.max(0, word.length - RUN_TOKEN_CHARS + 1) }, (_, start) => word.slice(start, start + RUN_TOKEN_CHARS)),
+  );
+}
+
 function registerRunToken(redactor: Redactor, text: string, tokenHash: string): void {
-  for (const [word] of text.matchAll(RUN_TOKEN_ALPHABET_RUNS)) {
-    for (let start = 0; start + RUN_TOKEN_CHARS <= word.length; start += 1) {
-      const candidate = word.slice(start, start + RUN_TOKEN_CHARS);
-      if (sameHash(hashToken(candidate), tokenHash)) redactor.register(candidate);
-    }
-  }
+  const token = tokenSizedSlices(text).find((slice) => sameHash(hashToken(slice), tokenHash));
+  if (token !== undefined) redactor.register(token);
 }
 
 async function lost(context: Context, request: IncomingMessage, runId: string): Promise<object> {
