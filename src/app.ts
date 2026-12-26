@@ -988,6 +988,9 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   });
   const ticketAnswers = createTicketAnswerHandler({
     db, redactor, projects: config.projects, workbench: leonWorkbench, now,
+    ...(approveAsks === undefined ? {} : {
+      recordKevinDecision: (ticket: string, what: string, outcome: string) => approveAsks.recordDecision(ticket, what, outcome, String(config.telegramOwnerId)),
+    }),
   });
   const handleTriageTap = createTriageTapHandler({
     db, redactor, workbench: triageWorkbench, notifier,

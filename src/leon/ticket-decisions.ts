@@ -12,6 +12,8 @@ import type { Redactor } from '../store/redact.js';
 import type { Recommendation } from './recommended-option.js';
 import { isTypedByKevin } from './turn-context.js';
 import type { TurnOrigin } from './turn-context.js';
+import { closeWithRecord, securityCloseRefusal } from './ticket-close.js';
+import type { ClosingStatus } from './ticket-close.js';
 import { isWithdrawnButton } from '../messaging/withdrawn-buttons.js';
 
 const KEVIN_ACTOR = 'kevin';
@@ -37,7 +39,7 @@ export function isHoldOption(label: string): boolean {
   return HOLD_FIRST_WORDS.includes(firstWord(label)) || HOLD_PHRASE_PATTERN.test(label);
 }
 
-export type ClosingStatus = 'done' | 'cancelled';
+export type { ClosingStatus };
 const CLOSE_TARGET = String.raw`(?:it|this|this\s+ticket|the\s+ticket|TICKET_ID)`;
 const CLOSE_CANCELLED_CLAUSE = new RegExp(String.raw`^(?:cancel\s+(?:it|the\s+ticket|this\s+ticket|TICKET_ID)|drop\s+(?:the|this)\s+ticket|won'?t\s*(?:do|fix)|wontfix|close\s+(?:${CLOSE_TARGET}\s+)?as\s+(?:cancell?ed|duplicate|obsolete|won'?t\s*do))$`, 'i');
 const CLOSE_DONE_CLAUSE = new RegExp(String.raw`^(?:close(?:\s+${CLOSE_TARGET})?(?:\s+as\s+done)?|done|mark\s+(?:${CLOSE_TARGET}\s+)?(?:as\s+)?(?:done|complete|completed|finished))$`, 'i');
@@ -96,6 +98,7 @@ export interface TicketDecisionDeps {
   projects: readonly ProjectConfig[];
   workbench: DecisionWorkbench;
   now: () => Date;
+  recordKevinDecision?: (ticket: string, what: string, outcome: string) => Promise<void>;
 }
 
 export interface TicketAsk {
@@ -219,6 +222,15 @@ export function unblockRefusal(state: TicketState, projects: readonly ProjectCon
   return undefined;
 }
 
+export function closeRefusal(state: TicketState, projects: readonly ProjectConfig[]): string | undefined {
+  const { ticket, blocker } = state;
+  if (!projects.some((project) => project.workbenchProject === ticket.projectId)) return 'the ticket is not in a managed project';
+  if (ticket.status !== BLOCKED_STATUS) return 'the ticket is not blocked';
+  const owner = blocker?.resolutionOwner?.trim().toLowerCase();
+  if (owner === undefined || !UNBLOCKABLE_OWNERS.includes(owner)) return 'its blocker is not for the agent or Kevin to resolve';
+  return securityCloseRefusal(ticket);
+}
+
 export function releaseRefusal(state: TicketState, projects: readonly ProjectConfig[]): string | undefined {
   return unblockRefusal(state, projects) ?? protectedUnblockRefusal(state.ticket, projects);
 }
@@ -267,7 +279,7 @@ export function sameBlocker(state: TicketState, storedReason: string | undefined
 }
 
 function answerRefusal(state: TicketState, answer: TicketAnswer, deps: TicketDecisionDeps): string | undefined {
-  const refused = releaseRefusal(state, deps.projects);
+  const refused = answer.closes === undefined ? releaseRefusal(state, deps.projects) : closeRefusal(state, deps.projects);
   if (refused !== undefined) return refused;
   if (!sameBlocker(state, answer.ask.blockerReason, deps.redactor)) {
     return 'its blocker changed since the question was asked';
@@ -291,7 +303,7 @@ async function writeAnswer(deps: TicketDecisionDeps, answer: TicketAnswer): Prom
     await deps.workbench.comment(state.ticket.id, `${line} Recorded by Bullpen; ${not}: ${refusal}.`);
     return { result: 'refused', reason: refusal };
   }
-  if (answer.closes !== undefined) return closeTicket(deps, state, answer.closes, line);
+  if (answer.closes !== undefined) return closeTicket(deps, state, answer, answer.closes);
   const isPrototypeFiled = findPrototypeTicket(deps.db, state.ticket.id) !== undefined;
   const fold = !isPrototypeFiled && mayFoldIntoSpec(state, deps.projects);
   const foldedText = fold ? foldedAcceptance(state.ticket.acceptance, foldedDecision(answer.answer, deps.now())) : undefined;
@@ -316,21 +328,19 @@ async function writeAnswer(deps: TicketDecisionDeps, answer: TicketAnswer): Prom
   return { result: 'ready', folded: fold, foldedFingerprint };
 }
 
-async function closeTicket(deps: TicketDecisionDeps, state: TicketState, status: ClosingStatus, line: string): Promise<Applied> {
-  const day = deps.now().toISOString().slice(0, 10);
-  const patch: Record<string, unknown> = { status, blocker: null };
-  if (status === 'cancelled') patch['cancellation'] = { resolution: 'cancelled', reason: `Kevin cancelled the ticket by his Telegram answer (${day})` };
-  if (status === 'done') {
-    patch['result'] = `Closed as done by Bullpen on Kevin's answer (Telegram, ${day}); no coordinator run or release.`;
-    patch['retroactive_reason'] = `Kevin closed the ticket as done by his Telegram answer (${day})`;
-  }
-  await deps.workbench.updateTicket(state.ticket.id, state.ticket.version, patch);
+async function recordInWorkbench(deps: TicketDecisionDeps, ticket: string, answer: TicketAnswer): Promise<void> {
   try {
-    await deps.workbench.comment(state.ticket.id, `${line} Bullpen cleared the blocker and closed the ticket as ${status} on Kevin's answer.`);
+    await deps.recordKevinDecision?.(ticket, answer.ask.question, answer.answer);
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    appendEvent(deps.db, deps.redactor, { actor: BULLPEN_ACTOR, kind: 'error', ticket: state.ticket.id, payload: { stage: 'ticket_answer_comment', message } });
+    if (!(error instanceof WorkbenchError)) throw error;
+    appendEvent(deps.db, deps.redactor, { actor: BULLPEN_ACTOR, kind: 'error', ticket, payload: { stage: 'ticket_decision_record', message: error.message } });
   }
+}
+
+async function closeTicket(deps: TicketDecisionDeps, state: TicketState, answer: TicketAnswer, status: ClosingStatus): Promise<Applied> {
+  await recordInWorkbench(deps, state.ticket.id, answer);
+  const line = decisionLine(answer.ask, answer.answer, deps.now());
+  await closeWithRecord(deps, state, { status, actor: 'kevin', reason: clip(answer.answer) }, line);
   return { result: status };
 }
 
@@ -587,6 +597,9 @@ export async function planTicketAsk(
   const named = new RegExp(`^${escapeRegExp(ticket)}[\\s:]`, 'i').test(question) ? question : `${ticket}: ${question}`;
   const closing = markedClosing(options, closingMarks, keepBlocked ?? [], ticket);
   if (typeof closing === 'string') return { ok: false, reason: `not sent: ${closing}` };
+  const promisesClose = closing.length > 0 || options.some((option) => closingStatus(option, ticket) !== undefined);
+  const uncloseable = promisesClose ? securityCloseRefusal(state.ticket) : undefined;
+  if (uncloseable !== undefined) return { ok: false, reason: `not sent: offer no closing option, ${uncloseable}` };
   const outcomes = closing.map((mark) => `"${options[mark.index] ?? ''}" closes ${ticket} as ${mark.outcome}.`);
   const asked = outcomes.length === 0 ? named : `${named}\n${outcomes.join(' ')}`;
   const fingerprint = askedTicketText(state.ticket);
