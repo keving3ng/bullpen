@@ -155,6 +155,7 @@ const REPEAT_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
 const MAX_PLAIN_COMMITS = 5;
 const MAX_PLAIN_TEXT_CHARS = 300;
 const FINDING_TITLE_CHARS = 90;
+const NOTICE_DIGEST_CHARS = 24;
 const FINDING_LABEL = 'release-finding';
 const IMPORTANT_FINDING_PRIORITY = 2;
 
@@ -882,7 +883,7 @@ export class ReleaseJob {
     const release = { ...this.newRelease(plan), startedAt: this.deps.now().toISOString() };
     recordFinal(this.deps.db, release, reason);
     this.event('deploy', { stage: 'release_already_decided', release: release.id, selfDeployId: decided.id, state: decided.state });
-    if (decided.state !== SUCCEEDED) await this.noticeFailed(plan.tickets, reason);
+    if (decided.state !== SUCCEEDED) await this.noticeFailed(plan, reason);
     return true;
   }
 
@@ -1102,7 +1103,7 @@ export class ReleaseJob {
     await this.end(row, 'failed', reason, undefined, findings === undefined ? {} : { findings }, blocking, { tellKevin: false });
     const said = [...new Set([findings, ...search.named.values()])].filter((text) => text !== undefined && text !== '').join('\n');
     const unhandled = await this.returnToAgent(row, reason, said === '' ? undefined : said, [...new Set([...named, ...search.named.keys()])]);
-    if (unhandled.length > 0) await this.noticeFailed(unhandled, reason, blocking);
+    if (unhandled.length > 0) await this.noticeFailed({ head: row.head, tickets: unhandled }, reason, blocking);
   }
 
   private async refuseTry(row: ReleaseRow, plan: Plan, search: FallbackSearch, named: readonly string[], reason: string, findings: string | undefined): Promise<void> {
@@ -1589,7 +1590,7 @@ export class ReleaseJob {
       ...deferral,
     });
     this.event(state === 'failed' ? 'error' : 'deploy', { stage: `release_${state}`, release: row.id, reason, tickets: row.tickets, ...detail });
-    if (state === 'failed' && options.tellKevin) await this.noticeFailed(row.tickets, reason, blocking);
+    if (state === 'failed' && options.tellKevin) await this.noticeFailed(row, reason, blocking);
   }
 
   private async returnToAgent(row: ReleaseRow, reason: string, findings: string | undefined, blamed: readonly string[]): Promise<string[]> {
@@ -1637,12 +1638,12 @@ export class ReleaseJob {
     return false;
   }
 
-  private async noticeFailed(tickets: readonly string[], reason: string, blocking: readonly StoredFinding[] = []): Promise<void> {
-    const ticketKey = [...tickets].sort().join(',');
+  private async noticeFailed({ head, tickets }: { head: string; tickets: readonly string[] }, reason: string, blocking: readonly StoredFinding[] = []): Promise<void> {
+    const reasonDigest = createHash('sha256').update(this.deps.redactor.redact(reason)).digest('hex').slice(0, NOTICE_DIGEST_CHARS);
     await this.noticeOnce({
       kind: 'job_report',
       message: 'release.failed',
-      ref: `release:failed:${reason}:${ticketKey}`,
+      ref: `release:failed:${head}:${reasonDigest}`,
       tickets: tickets.map((id) => ({ id })),
       text: `The release of ${tickets.join(', ')} did not go live, so those tickets stay open: ${reason}.${findingsSentence(blocking)} Bullpen will not retry this commit; it releases again once main moves.`,
     });

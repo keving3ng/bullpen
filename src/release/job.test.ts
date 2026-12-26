@@ -71,6 +71,7 @@ interface Setup {
   finishesFirst?: Record<string, string>;
   notKnownSafe?: Record<string, UnsureCommand[]>;
   telegramDown?: boolean;
+  decisionQueue?: boolean;
   auth?: ClaudeAuth | undefined;
   tickets?: Record<string, FakeTicket>;
   subjects?: string[];
@@ -137,7 +138,7 @@ function setup(options: Setup = {}) {
   const edits: string[] = [];
   const lifted: string[] = [];
   const comments: Array<{ id: string; body: string }> = [];
-  const notifier = createNotifier({ db, redactor: new Redactor(), tz: 'America/Toronto', now: () => clock.now, send: async (text) => { if (options.telegramDown === true) throw new SendFailure('Telegram is down', true, 0); sent.push(text); return [sent.length]; }, edit: async (_id, text) => { edits.push(text); } });
+  const notifier = createNotifier({ ...(options.decisionQueue === undefined ? {} : { decisionQueue: options.decisionQueue }), db, redactor: new Redactor(), tz: 'America/Toronto', now: () => clock.now, send: async (text) => { if (options.telegramDown === true) throw new SendFailure('Telegram is down', true, 0); sent.push(text); return [sent.length]; }, edit: async (_id, text) => { edits.push(text); } });
   const tickets: Record<string, FakeTicket> = { ...(options.tickets ?? ALL_WAITING) };
   const runs: Array<Parameters<ReleaseJobDeps['run']>[0]> = [];
   const updates: Array<{ id: string; patch: Record<string, unknown> }> = [];
@@ -810,6 +811,19 @@ test('BULLPEN-236: a refused release stores its blocking findings for Leon, keep
   assert.deepEqual(h.filed.map((ticket) => [ticket.status, ticket.priority, ticket.labels.join(), ticket.title]), [['ready', 1, 'release-finding', 'Release blocked twice on BULLPEN-94: src/coordinator/dep-cache.ts: cold builds stall other runs']]);
   assert.match(h.filed[0]?.description ?? '', /read it before you run it\.\n\nFinding: src\/coordinator\/dep-cache\.ts: cold builds stall other runs Reproduce: `cat src\/q\.ts` Expected: a stall$/);
   assert.ok(h.stages().includes('release_blocker_filed'));
+});
+
+test('BULLPEN-237: the same failure on a new head is noted again in the log, not sent, under a short key without the error text', async () => {
+  const watch_reason = `minted-secret was refused ${'x'.repeat(2000)}`;
+  const h = setup({ decisionQueue: true, status: { state: 'rolled_back', release_id: null, watch_result: 'failed', watch_reason } });
+  await h.beats(2);
+  h.clock.head = NEXT_HEAD;
+  await h.beats(2);
+  const failed = h.db.prepare("SELECT ref, sent FROM notices WHERE ref LIKE 'release:failed:%'").all();
+  assert.equal(failed.length, 2, 'one note for each head');
+  for (const note of failed) assert.match(String(note['ref']), /^release:failed:[a-f0-9]{40}:[a-f0-9]{24}$/);
+  assert.deepEqual(failed.map((note) => note['sent']), [0, 0], 'neither is a new message');
+  assert.deepEqual(h.sent, []);
 });
 
 test('BULLPEN-163: a non-self-deploy step that quotes the frozen code is a trouble: it does not wait out a freeze', async () => {
