@@ -51,6 +51,8 @@ const MAIN_REF = 'origin/main';
 const MAX_TITLE_CHARS = 120;
 const MAX_LOOSENS_CHARS = 300;
 const UNWRITTEN_RULE = 'What may now happen could not be put in plain words.';
+const CUT_RULE = 'There is more than fits here.';
+const MAX_LOGGED_LOOSENS_CHARS = 2000;
 const MAX_TICKET_IDS = 40;
 const KEG_TASK_ID = /^[A-Z][A-Z0-9]{0,15}-[0-9]{1,7}$/;
 const PLAIN_DIFF_FLAGS = ['--no-renames', '--no-ext-diff', '--no-textconv'];
@@ -343,8 +345,19 @@ async function testAndReview(deps: SelfDeployDeps, diff: string, base: string, t
   return review;
 }
 
+function oneLine(words: string): string {
+  return words.replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ').trim();
+}
+
+function fittingSentences(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  const room = text.slice(0, limit - CUT_RULE.length - 1);
+  const whole = room.slice(0, room.lastIndexOf('. ') + 1);
+  return `${whole === '' ? '' : `${whole} `}${CUT_RULE}`;
+}
+
 function looserRuleOf(loosens: string | undefined): string | undefined {
-  return loosens === undefined ? undefined : plainSentences(loosens.replace(/\s+/g, ' ').trim(), UNWRITTEN_RULE).slice(0, MAX_LOOSENS_CHARS).trim();
+  return loosens === undefined ? undefined : fittingSentences(plainSentences(oneLine(loosens), UNWRITTEN_RULE), MAX_LOOSENS_CHARS);
 }
 
 async function kegReportsLooserRule(deps: SelfDeployDeps, connection: KegConnection, id: string, rule: string): Promise<boolean> {
@@ -360,7 +373,8 @@ async function kegReportsLooserRule(deps: SelfDeployDeps, connection: KegConnect
 async function announceLoosening(deps: SelfDeployDeps, connection: KegConnection, id: string, loosens: string | undefined, commitSha: string): Promise<void> {
   const rule = looserRuleOf(loosens);
   if (rule === undefined) return;
-  if (rule.includes(UNWRITTEN_RULE)) deps.print(`self-deploy: the reviewer's words on the loosened rule were not plain: ${loosens ?? ''}`);
+  const words = oneLine(loosens ?? '');
+  if (rule !== words) deps.print(`self-deploy: the reviewer's full words on the loosened rule: ${words.slice(0, MAX_LOGGED_LOOSENS_CHARS)}`);
   const text = `This release loosens a rule: ${rule} This message needs nothing from you. If you do not want the change, use Roll back once it is live.`;
   deps.print(`self-deploy: ${text}`);
   if (await kegReportsLooserRule(deps, connection, id, rule)) return;

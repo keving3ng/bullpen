@@ -708,6 +708,21 @@ test('BULLPEN-592: the looser-rule notice and field carry no ticket codes, and a
     assert.equal((JSON.parse(fake.posts[0] ?? '') as Record<string, unknown>)['looser_rule'], rule, loosens);
   }
 });
+test('BULLPEN-592: a long or multi-line loosening says it was cut and is logged in full on one line', async () => {
+  const sentence = 'Anyone may now read the log without asking first.';
+  const loosens = `${Array.from({ length: 12 }, (_, index) => sentence.replace('the log', `log number ${'one '.repeat(index)}`)).join('\n')}\u0007 Anyone may delete the log.`;
+  const fake = makeFake({ review: JSON.stringify({ result: JSON.stringify({ findings: [], loosens }) }) });
+  const printed: string[] = [];
+  const print = fake.deps.print;
+  fake.deps.print = (line) => { printed.push(line); print(line); };
+  assert.equal(await runSelfDeploy(fake.deps), EXIT_OK);
+  const rule = String((JSON.parse(fake.posts[0] ?? '') as Record<string, unknown>)['looser_rule']);
+  assert.ok(rule.length <= 300 && rule.endsWith('There is more than fits here.'), rule);
+  const logged = printed.find((line) => line.startsWith("self-deploy: the reviewer's full words")) ?? '';
+  assert.match(logged, /Anyone may delete the log\.$/);
+  assert.doesNotMatch(logged, /[\n\u0007]/);
+});
+
 
 test('BULLPEN-600: the description is one to three sentences, else every change in full, and is left out rather than cut', async () => {
   const sentence = (index: number): string => `Change number ${'x'.repeat(index % 3 + 1)} is visible`;
