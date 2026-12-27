@@ -2129,8 +2129,9 @@ Leon can propose cron jobs with `create_job` (`name` 3-40 chars of `a-z0-9-`, `s
   `monthly <1-28> HH:MM` (local `BULLPEN_TZ`); a bad schedule is refused.
 - A job run is a Leon turn with origin `job`: it cannot record a direct directive, never touches the
   `main` conversation, and its prompt is preceded by a header naming the job and its schedule and saying
-  the job's directive is the only authority. With delivery `telegram` the reply is sent as a `command_reply`
-  notice (when it has text); with `none` nothing is sent.
+  the job's directive is the only authority. With delivery `telegram` the reply is a `command_reply`
+  notice (when it has text); with `none` nothing is sent. With the daily newsletter it is not sent on its own: it is kept
+  in the Log and quoted on the "Scheduled jobs" line of the next morning brief (BULLPEN-502).
 - `update_job { job_id, active: false }` only pauses a job Leon created; Leon cannot turn a job on or
   edit one (he proposes a new job). `list_jobs` fences the prompt of any job whose directive is not active.
 
@@ -3345,8 +3346,9 @@ through the queue (src/messaging/decision-queue.ts, tables `decision_queue` and 
   he taps one of its buttons (or types, for a question without buttons). What comes after waits.
 - Overnight (the 23:00-07:00 band) everything waits, even a single item.
 - BULLPEN (Kevin, 24 Dec 2026): exception notices go to the log, except a stop that holds all dispatch until it recovers
-  (memory, Workbench, GitHub, Keg, the data disk), which rings once per outage (BULLPEN-420: a second outage after its recovery rings again). The `/ship` status and scheduled-job replies are
-  plain messages (`command_reply`): they are never queued and never hold a question back.
+  (memory, Workbench, GitHub, Keg, the data disk), which rings once per outage (BULLPEN-420: a second outage after its recovery rings again). The `/ship` status is a
+  plain message (`command_reply`): it is never queued and never holds a question back. So are scheduled-job replies
+  without the daily newsletter; with it they wait for the morning brief (BULLPEN-502).
 - With the daily newsletter (BULLPEN-491, how Bullpen runs) no question is sent on its own, by day or night: each waits, and the 08:00 morning brief is the one daily message that shows them, with the summary line and buttons (below) on it. A brief Telegram refused is kept and retried every minute. Only the named emergencies and replies to something Kevin typed or tapped send at once. Kevin is asked only about money or player data; logins, access and approval rules; deleting data; publishing something public for the first time; hands-on steps only he can do; product direction. A ticket he has answered twice is not put to him again, except a new question about money, deleting data or first-time publishing (BULLPEN-492). Picture questions in a project topic and Boardroom Asks still send at once.
 - Waiting items are shown by one summary message in his private chat: "5 decisions waiting." with a Ready button and a Log button. It is edited in place as the queue changes; when the edit fails or the
   message is past Telegram's 48 h edit window, it is deleted and sent again. Never two. With the newsletter the

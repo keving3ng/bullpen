@@ -12,7 +12,7 @@ import { recommendedLabels } from '../leon/recommended-option.js';
 import { dailyBrief, singleQuestion } from './kevin-format.js';
 import type { TicketState } from '../clients/workbench.js';
 import { askButtons } from './ask-buttons.js';
-import { logCounts, LOG_VIEW_MS, QUEUE_LOG_DATA, queueView, dailyUpdatePostedAt } from './decision-queue.js';
+import { logCounts, LOG_VIEW_MS, QUEUE_LOG_DATA, queueView, dailyUpdatePostedAt, SCHEDULED_JOB_REF } from './decision-queue.js';
 import { localParts } from '../scheduler/schedule.js';
 import type { JobRunner } from '../scheduler/scheduler.js';
 import type { Job } from '../store/jobs.js';
@@ -556,12 +556,23 @@ function exceptionsPart(input: BriefInput): string | undefined {
   return `${rows.length}.${owned}${orphaned}`;
 }
 
+const MAX_JOB_REPLY_LENGTH = 150;
+
+function scheduledJobsPart(input: BriefInput): string | undefined {
+  const replies = input.db.prepare('SELECT text FROM decision_queue WHERE ref LIKE ? AND ts > ? AND ts <= ? ORDER BY id')
+    .all(`${SCHEDULED_JOB_REF}%`, input.since.toISOString(), input.now.toISOString())
+    .map((row) => flatten(String(row['text']), MAX_JOB_REPLY_LENGTH));
+  return replies.length === 0 ? undefined : `${namedList(replies, 0, MAX_NAMED_DOCUMENTS)} (full text in Log)`;
+}
+
 function newsLines(input: BriefInput): string[] {
+  const jobs = scheduledJobsPart(input);
   const published = publishedPart(input);
   const exceptions = exceptionsPart(input);
   return compact([
     published === undefined ? undefined : `Published: ${published}`,
     exceptions === undefined ? undefined : `Exceptions: ${exceptions}`,
+    jobs === undefined ? undefined : `Scheduled jobs: ${jobs}`,
   ]);
 }
 
@@ -783,9 +794,11 @@ export function buildBrief(input: BriefInput): string {
   const asked = triageCountOf(input) + decisionCountsOf(input).places.filter((place) => place === 'sent').length;
   const published = publishedPart(input);
   const exceptions = exceptionsPart(input);
+  const jobs = scheduledJobsPart(input);
   return dailyBrief({
     ...(published === undefined ? {} : { published }),
     ...(exceptions === undefined ? {} : { exceptions }),
+    ...(jobs === undefined ? {} : { jobs }),
     finished: count === 0 ? 'nothing finished' : `${tickets(count)} finished, mostly in ${namedList(projects, 0, MAX_SUMMARY_PROJECTS)}`,
     ...(trouble.length === 0 ? {} : { problem: `${namedList(trouble, 0, trouble.length)}.` }),
     ...(actions[0]?.name === undefined ? {} : { firstAction: actions[0].name }),
