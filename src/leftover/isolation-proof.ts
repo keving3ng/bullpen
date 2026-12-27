@@ -2,6 +2,8 @@ import { codexEnv, runAs, type Box } from './users.js';
 
 const PROOF = `ls "$1" >/dev/null 2>&1 || echo blocked:own-home
 shift
+links=/proc/sys/fs/protected_hardlinks
+if [ -e "$links" ] && [ "$(cat "$links")" != 1 ]; then echo hardlinks-unprotected; fi
 for path in "$@"; do
   if [ -d "$path" ]; then ls "$path" >/dev/null 2>&1 && echo "reachable:$path"; else head -c 1 "$path" >/dev/null 2>&1 && echo "reachable:$path"; fi
 done

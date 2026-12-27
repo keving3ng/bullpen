@@ -1,11 +1,12 @@
 import type { DatabaseSync } from 'node:sqlite';
 
-const ATTEMPT_LIMIT = 2;
+const ATTEMPT_LIMIT = 3;
 
 export interface Attempts {
   spent(ticketId: string): boolean;
   start(ticketId: string): void;
   finish(ticketId: string): void;
+  forgive(ticketId: string): void;
 }
 
 export function sqliteAttempts(db: DatabaseSync): Attempts {
@@ -16,6 +17,9 @@ export function sqliteAttempts(db: DatabaseSync): Attempts {
     },
     start: (ticketId) => {
       db.prepare('INSERT INTO chatgpt_attempts (ticket, attempts) VALUES (?, 1) ON CONFLICT(ticket) DO UPDATE SET attempts = attempts + 1').run(ticketId);
+    },
+    forgive: (ticketId) => {
+      db.prepare('UPDATE chatgpt_attempts SET attempts = attempts - 1 WHERE ticket = ?').run(ticketId);
     },
     finish: (ticketId) => {
       db.prepare('UPDATE chatgpt_attempts SET finished = 1 WHERE ticket = ?').run(ticketId);

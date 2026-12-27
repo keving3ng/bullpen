@@ -1,15 +1,14 @@
 import { execFile, type SpawnOptions } from 'node:child_process';
-import { rm, writeFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { sleepUnlessAborted } from '../async.js';
 import type { CoordUser } from '../config.js';
-import { createCoordExec, KILL_ALL_COORD_PROCESSES } from '../coordinator/coord-exec.js';
 
 const run = promisify(execFile);
 const STEP_LIMIT_MS = 900_000;
 const OUTPUT_LIMIT = 64 * 1024 * 1024;
-const PRIVATE_FILE_MODE = 0o600;
-const NO_PROCESSES_LEFT = 137;
+const PID_NAME = /^\d+$/;
 
 const CONFIG = `model = "gpt-6.3-astra"
 model_reasoning_effort = "medium"
@@ -58,16 +57,52 @@ export async function runAs(user: CoordUser, command: readonly [string, ...strin
   return stdout;
 }
 
+const KILL_ROUNDS = 50;
+const KILL_PAUSE_MS = 100;
+
+export async function processesOf(uid: number, procDir: string): Promise<number[]> {
+  const pids = (await readdir(procDir)).filter((name) => PID_NAME.test(name));
+  const owned = await Promise.all(pids.map(async (pid) => {
+    const status = await readOrGone(join(procDir, pid, 'status'));
+    const ids = /^Uid:(.*)$/m.exec(status)?.[1]?.trim().split(/\s+/) ?? [];
+    return ids.includes(String(uid)) && !/^State:\s+Z/m.test(status) ? Number(pid) : undefined;
+  }));
+  return owned.filter((pid) => pid !== undefined);
+}
+
+async function readOrGone(path: string): Promise<string> {
+  try {
+    return await readFile(path, 'utf8');
+  } catch (error) {
+    if (isGone(error)) return '';
+    throw error;
+  }
+}
+
+function isGone(error: unknown): boolean {
+  return error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ESRCH');
+}
+
+function kill(pid: number): void {
+  try {
+    process.kill(pid, 'SIGKILL');
+  } catch (error) {
+    if (!isGone(error)) throw error;
+  }
+}
+
 export async function stopCodexProcesses(box: Box): Promise<void> {
-  const result = await createCoordExec(box.codexUser)([...KILL_ALL_COORD_PROCESSES], '/');
-  if (result.spawnError !== undefined && result.code !== NO_PROCESSES_LEFT) throw new Error(`could not stop Codex processes: ${result.spawnError}`);
+  for (let round = 0; round < KILL_ROUNDS; round += 1) {
+    const pids = await processesOf(box.codexUser.uid, '/proc');
+    if (pids.length === 0) return;
+    pids.forEach(kill);
+    await sleepUnlessAborted(KILL_PAUSE_MS, new AbortController().signal);
+  }
+  throw new Error('Codex processes survived being killed');
 }
 
 export async function resetCodexHome(box: Box): Promise<void> {
-  const keep = 'auth.json';
-  await runAs(box.codexUser, ['find', box.home, '-mindepth', '1', '-maxdepth', '1', '!', '-name', keep, '-exec', 'rm', '-rf', '--', '{}', '+'], '/', codexEnv(box));
-  const config = join(box.home, 'config.toml');
-  await rm(config, { force: true });
-  await writeFile(config, CONFIG, { flag: 'wx', mode: PRIVATE_FILE_MODE });
-  await run('chown', ['-h', `${box.codexUser.uid}:${box.codexUser.gid}`, config]);
+  const env = codexEnv(box);
+  await runAs(box.codexUser, ['find', box.home, '-mindepth', '1', '-maxdepth', '1', '!', '-name', 'auth.json', '-exec', 'rm', '-rf', '--', '{}', '+'], '/', env);
+  await runAs(box.codexUser, ['/bin/sh', '-c', 'umask 077; printf "%s" "$1" > "$0"', join(box.home, 'config.toml'), CONFIG], '/', env);
 }

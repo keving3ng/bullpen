@@ -5,6 +5,7 @@ import type { WorkbenchClient } from '../clients/workbench.js';
 import { githubTokenSecretOf, type CoordUser, type ProjectConfig } from '../config.js';
 import { buildHardenedGitAuthEnv } from '../coordinator/env.js';
 import { errorMessage } from '../errors.js';
+import type { GuardRoot } from '../coordinator/resource-guard.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import type { GithubTokenSecretName } from '../config.js';
@@ -31,6 +32,8 @@ export interface ChatgptRunnerDeps {
   workbench: WorkbenchClient;
   forbidden: readonly string[];
   halted(): string | undefined;
+  shutdown: AbortSignal;
+  guardRoots: Map<number, GuardRoot>;
 }
 
 function boxFor(deps: ChatgptRunnerDeps): Box {
@@ -77,10 +80,15 @@ function queueFor(deps: ChatgptRunnerDeps, box: Box): QueueDeps {
     attempts: sqliteAttempts(deps.db),
     branchExists: async (projectId, branch) => {
       const { url, token } = await remoteOf(projectId);
-      const env = { ...buildHardenedGitAuthEnv(token, box.folder), PATH: process.env['PATH'] ?? '', HOME: box.home };
+      const env = { ...buildHardenedGitAuthEnv(token, '*'), PATH: process.env['PATH'] ?? '', HOME: '/nonexistent', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
       return (await runAs(box.gitUser, ['git', 'ls-remote', '--heads', url, branch], '/', env)).trim() !== '';
     },
   };
+}
+
+function guard(deps: ChatgptRunnerDeps, pid: number, ticket: string): () => void {
+  deps.guardRoots.set(pid, { pid, runId: `chatgpt-${ticket}`, project: SHARED_PROJECTS[0] ?? '', ticket, agent: ACTOR, directive: 0 });
+  return () => void deps.guardRoots.delete(pid);
 }
 
 export function createChatgptRunner(deps: ChatgptRunnerDeps): () => Promise<'ok' | 'skipped'> {
@@ -100,13 +108,14 @@ export function createChatgptRunner(deps: ChatgptRunnerDeps): () => Promise<'ok'
     if (stopped !== undefined) return idle(stopped);
     await prepareHome(box);
     try {
-      await stopCodexProcesses(box);
+      if (await signedIn(box)) await stopCodexProcesses(box);
       await proveIsolation(box, privatePaths(deps));
     } catch (error) {
       log({ event: 'failed', why: errorMessage(error) });
       return 'skipped';
     }
     if (!(await signedIn(box))) return idle('isolation proven; waiting for the ChatGPT sign-in');
+    await resetCodexHome(box);
     const queue = queueFor(deps, box);
     const remoteFor = async (projectId: string): Promise<{ url: string; token: string }> => {
       const project = deps.projects.find((candidate) => candidate.workbenchProject === projectId);
@@ -116,12 +125,9 @@ export function createChatgptRunner(deps: ChatgptRunnerDeps): () => Promise<'ok'
     await tick({
       now: deps.now,
       halted,
-      meter: async () => {
-        await resetCodexHome(box);
-        return readMeter(box.codex, asCodex(box));
-      },
+      meter: () => readMeter(box.codex, asCodex(box)),
       nextClaim: (done) => nextClaim(queue, done),
-      work: (job, stop) => work({ box, remoteFor }, job, stop),
+      work: (job, stop) => work({ box, remoteFor, shutdown: deps.shutdown, started: (pid, running) => guard(deps, pid, running.ticketId) }, job, stop),
       log,
     });
     return 'ok';

@@ -13,6 +13,7 @@ export interface Decision {
 
 const PERCENT = 100;
 const WEEK_HELD_BACK = 10;
+const RESET_JITTER_SECONDS = 300;
 const WINDOW_SHARE = 12;
 const WINDOW_HOURS = 5;
 const MARGIN_HOURS = 5;
@@ -22,7 +23,7 @@ const SECONDS_PER_HOUR = 3600;
 const MS_PER_SECOND = 1000;
 
 export function stopReason(reading: Reading, startedResetsAt?: number): string | undefined {
-  if (startedResetsAt !== undefined && reading.weekResetsAt !== startedResetsAt) return 'the weekly allowance reset';
+  if (startedResetsAt !== undefined && Math.abs(reading.weekResetsAt - startedResetsAt) > RESET_JITTER_SECONDS) return 'the weekly allowance reset';
   if (!reading.usageAllowed) return 'ChatGPT says usage is not allowed';
   if (reading.hasCredits) return 'the account has purchased credits, which a run could spend';
   if (reading.weekUsed >= WEEK_STOP) return `week ${reading.weekUsed}% used, stop is ${WEEK_STOP}%`;
