@@ -23,7 +23,9 @@ import type { AuthCutover } from '../creator-auth.js';
 import { HUMAN_ONLY_REASON, isHumanOnlyTicket, isProtectedTicket, isSelfTicket, protectedUnauthenticatedReason, protectedUntrustedReason, refuseUntrustedSelfTicket, SELF_UNAUTHENTICATED_REASON, SELF_UNTRUSTED_REASON } from '../dispatch-authority.js';
 import { checkDispatch, createDirective, getDirective, getDirectiveSource, getTicketDirective, linkTicket, seedDirectiveZero } from '../directives.js';
 import { recordTicketSummary } from '../store/ticket-summaries.js';
-import { askTapText, recordAskTap } from '../messaging/ask-buttons.js';
+import { askOutsideAnswer, askTapText, parseAskTap, recordAskTap } from '../messaging/ask-buttons.js';
+import { kevinAnswer } from './kevin-answer.js';
+import { createTicketStartGate } from '../ticket-starts.js';
 import { answerFromTap, applyTicketAnswer } from './ticket-decisions.js';
 import { openDatabase } from '../store/db.js';
 import { grantOverrideOnTap } from '../usage/override-offers.js';
@@ -600,11 +602,12 @@ test('BULLPEN-211: only Kevin\'s typed message or tap adds tickets from outside 
     h.turn.end();
     return result;
   };
+  const offer = { ticket: 'POUR-21', fingerprint: ticketFingerprint(await harness().deps.workbench.getTicket('POUR-21')) };
   const cases: ReadonlyArray<readonly [TurnOrigin, string]> = [
     [{ kind: 'heartbeat' }, `refused: ${ADD_TO_QUEUE_TURN_REFUSAL}`],
     [{ kind: 'kevin_telegram', messageId: 1, text: 'add POUR-21 to the queue', voice: true }, `refused: ${ADD_TO_QUEUE_TURN_REFUSAL}`],
     [{ kind: 'kevin_telegram', messageId: 2, text: 'add the audit fixes to the queue' }, 'POUR-21: added'],
-    [{ kind: 'kevin_telegram', messageId: 3, text: 'Add to the queue', tapped: true, answered: { tickets: ['POUR-21'] }, outsideAnswer: 'Add to the queue' }, 'POUR-21: added'],
+    [{ kind: 'kevin_telegram', messageId: 3, text: 'Add to the queue', tapped: true, answered: { tickets: ['POUR-21'], offer }, outsideAnswer: 'Add to the queue' }, 'POUR-21: added'],
   ];
   for (const [origin, reply] of cases) {
     const h = harness();
@@ -628,19 +631,22 @@ test('BULLPEN-198: after Kevin\'s tap, only "Start now" lets Leon dispatch by ha
   const cases = [
     ['github-sync', 'Add to the queue', 'POUR-21: added', 'refused: Kevin tapped "Add to the queue", not "Start now"'],
     ['github-sync', 'Start now', 'POUR-21: added', 'dispatched'],
+    ['github-sync', 'Start now', 'POUR-21: not added (Kevin\'s answer was on a question that stored no ticket text', 'refused: ', 'unbound'],
+    ['github-sync', 'Add to the queue', 'POUR-21: not added (Kevin\'s answer was on a question that stored no ticket text', 'refused: ', 'unbound'],
     ['github-sync', 'Not now', 'refused: Kevin tapped "Not now"', 'refused: Kevin tapped "Not now"'],
     ['human', 'Add to the queue', 'POUR-21: already in the queue', 'refused: Kevin answered "Add to the queue"'],
   ] as const;
-  for (const [creator, outsideAnswer, queued, dispatched] of cases) {
+  for (const [creator, outsideAnswer, queued, dispatched, unbound] of cases) {
     const h = harness();
     h.setTicketCreator(creator);
-    h.turn.begin({ kind: 'kevin_telegram', messageId: 6, text: 'Kevin tapped option 1 of a question you asked him.', tapped: true, outsideAnswer, answered: { tickets: ['POUR-21'] } });
+    const offer = unbound === undefined && outsideAnswer !== 'Not now' ? { offer: { ticket: 'POUR-21', fingerprint: ticketFingerprint(await h.deps.workbench.getTicket('POUR-21')) } } : {};
+    h.turn.begin({ kind: 'kevin_telegram', messageId: 6, text: 'Kevin tapped option 1 of a question you asked him.', tapped: true, outsideAnswer, answered: { tickets: ['POUR-21'], ...offer } });
     assert.ok((await call(h, 'add_to_queue', { tickets: ['POUR-21'] })).text.startsWith(queued), outsideAnswer);
     assert.ok((await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-21' })).text.startsWith(dispatched), outsideAnswer);
     h.turn.end();
     assert.equal(h.dispatched.length, dispatched === 'dispatched' ? 1 : 0, outsideAnswer);
     const refusals = listEvents(h.db, 0, 50).filter((event) => event.kind === 'refused' && /^Kevin (tapped|answered)/.test(String(event.payload['reason'])));
-    assert.equal(refusals.length, dispatched === 'dispatched' ? 0 : queued.startsWith('refused') ? 2 : 1, `${outsideAnswer}: every refusal is logged`);
+    if (unbound === undefined) assert.equal(refusals.length, dispatched === 'dispatched' ? 0 : queued.startsWith('refused') ? 2 : 1, `${outsideAnswer}: every refusal is logged`);
   }
 });
 
@@ -1545,8 +1551,8 @@ test('BULLPEN-74: Leon starts a protected ticket only with a current keg-stamper
 
 test('BULLPEN-422: in Kevin\'s turn an unapproved protected ticket starts only on a plain start of exactly it or a real "Start now" tap', async () => {
   const typed = (text: string): TurnOrigin => ({ kind: 'kevin_telegram', messageId: 1, text });
-  const tap = (option: string | undefined): TurnOrigin => ({
-    kind: 'kevin_telegram', messageId: 1, tapped: true, answered: { tickets: ['BENCH-1'] }, ...(option === undefined ? {} : { outsideAnswer: option }),
+  const tap = (option: string | undefined, offered = true): TurnOrigin => ({
+    kind: 'kevin_telegram', messageId: 1, tapped: true, answered: { tickets: ['BENCH-1'], ...(offered ? { offer: { ticket: 'BENCH-1', fingerprint: ticketFingerprint(ticket({ id: 'BENCH-1', projectId: 'bench' })) } } : {}) }, ...(option === undefined ? {} : { outsideAnswer: option }),
     text: `Kevin tapped option 2 of a question you asked him.\n${JSON.stringify({ question: 'Start BENCH-1?', option: 'Start now' })}`,
   });
   const cases: [string, TurnOrigin, boolean][] = [
@@ -1556,6 +1562,7 @@ test('BULLPEN-422: in Kevin\'s turn an unapproved protected ticket starts only o
     ['start BENCH-1 regardless of usage', typed('start BENCH-1 regardless of usage'), true],
     ['start BENCH-1, ignore the usage warning', typed('start BENCH-1, ignore the usage warning'), true],
     ['tap on Start now', tap('Start now'), true],
+    ['BULLPEN-496: tap on a Start now that stored no ticket text', tap('Start now', false), false],
     ['start explaining BENCH-1', typed('start explaining BENCH-1'), false],
     ["start BENCH-1 won't work", typed("start BENCH-1 won't work"), false],
     ['start BENCH-1 after the release is live', typed('start BENCH-1 after the release is live'), false],
@@ -1581,6 +1588,150 @@ test('BULLPEN-422: in Kevin\'s turn an unapproved protected ticket starts only o
   approved.setTicketProject('bench');
   assert.match((await dispatchBenchInTurn(approved, typed('what about BENCH-1'))).text, /^dispatched/);
   assert.equal(approved.dispatched[0]?.approvedFingerprint, ticketFingerprint(ticket({})));
+});
+
+test('BULLPEN-496: a typed start takes the project name with a space, a hyphen or nothing, in any case, and keeps every other rule', async () => {
+  const cases: [string, boolean, boolean?][] = [
+    ['start bench 1', true],
+    ['Start Bench-1', true],
+    ['start BENCH1 now', true],
+    ['bench 1: go', true],
+    ["don't start bench 1", false],
+    ['start bench 1 later', false],
+    ['start bench 1 and bench 2', false],
+    ['start bench 1 and bullpen 2', false],
+    ['start 1', false],
+    ['start bentch 1', false],
+    ['start workbench 1', false],
+    ['"start bench 1"', false],
+    ['> start bench 1', false],
+    ['he said start bench 1', false],
+    ['start bench 1', false, true],
+  ];
+  for (const [text, starts, forwarded] of cases) {
+    const h = harness(PROTECTED_MANAGED);
+    h.deps.ticketStarts = { status: async () => 'waiting' };
+    h.setTicketProject('bench');
+    await dispatchBenchInTurn(h, { kind: 'kevin_telegram', messageId: 1, text, ...(forwarded === true ? { voice: true } : {}) });
+    assert.equal(h.dispatched.length, starts ? 1 : 0, `${text}${forwarded === true ? ' (forwarded)' : ''}`);
+  }
+});
+
+function editedTicketWorkbench(workbench: LeonToolDeps['workbench']): LeonToolDeps['workbench'] {
+  const edited = (ticket: WorkbenchTicket): WorkbenchTicket => ({ ...ticket, description: 'rewritten after the offer' });
+  return {
+    ...workbench,
+    getTicket: async (id) => edited(await workbench.getTicket(id)),
+    getTicketState: async (id) => { const state = await workbench.getTicketState(id); return { ...state, ticket: edited(state.ticket) }; },
+  };
+}
+
+function tappedOrigin(db: Harness['db'], data: string): TurnOrigin {
+  const askTap = parseAskTap(data);
+  assert.ok(askTap, data);
+  const text = askTapText(db, data) ?? '';
+  const outsideAnswer = askOutsideAnswer(db, askTap);
+  const answered = kevinAnswer(db, { text, askTap }, new Date());
+  return { kind: 'kevin_telegram', messageId: 1, text, tapped: true, ...(outsideAnswer === undefined ? {} : { outsideAnswer }), ...(answered === undefined ? {} : { answered }) };
+}
+
+test('BULLPEN-496: a Start now button on a Ready ticket\'s question or did-not-start notice starts exactly that protected ticket', async () => {
+  const notices: Notice[] = [];
+  const offers: Array<[string, (h: Harness) => Promise<void>, number, boolean]> = [
+    ['Leon asks with the Ready ticket', async (h) => { await call(h, 'ask_kevin', { question: 'Start it now?', options: ['Start now', 'Not now'], ticket: 'BENCH-1' }); }, 0, true],
+    ['Kevin taps Not now', async (h) => { await call(h, 'ask_kevin', { question: 'Start it now?', options: ['Start now', 'Not now'], ticket: 'BENCH-1' }); }, 1, false],
+    ['a question without the ticket field', async (h) => { await call(h, 'ask_kevin', { question: 'Start BENCH-1 now?', options: ['Start now', 'Not now'] }); }, 0, false],
+    ['the did-not-start notice', async (h) => {
+      const gate = createTicketStartGate({ db: h.db, redactor: new Redactor(), now: () => new Date(), notify: async (notice: Notice) => { notices.push(notice); } } as unknown as Parameters<typeof createTicketStartGate>[0]);
+      await gate.askForTypedStarts('workbench', [{ id: 'BENCH-1', title: 'One', fingerprint: ticketFingerprint(await h.deps.workbench.getTicket('BENCH-1')) }]);
+    }, 0, true],
+  ];
+  for (const [name, offer, button, starts] of offers) {
+    const h = harness(PROTECTED_MANAGED);
+    h.deps.ticketStarts = { status: async () => 'waiting' };
+    h.setTicketProject('bench');
+    notices.length = 0;
+    await offer(h);
+    const data = (notices.at(-1) ?? h.notices.at(-1))?.buttons?.[button]?.data;
+    assert.ok(data, name);
+    await dispatchBenchInTurn(h, tappedOrigin(h.db, data));
+    assert.equal(h.dispatched.length, starts ? 1 : 0, name);
+  }
+});
+
+test('BULLPEN-496: a Start now tap starts only the ticket text that was offered, and an offer without that fingerprint starts nothing', async () => {
+  const h = harness(PROTECTED_MANAGED);
+  h.deps.ticketStarts = { status: async () => 'waiting' };
+  h.setTicketProject('bench');
+  await call(h, 'ask_kevin', { question: 'Start it now?', options: ['Start now', 'Not now'], ticket: 'BENCH-1' });
+  const data = h.notices.at(-1)?.buttons?.[0]?.data ?? '';
+  const origin = tappedOrigin(h.db, data);
+  await dispatchBenchInTurn(h, origin);
+  assert.match(String(h.dispatched[0]?.approvedFingerprint), /^[0-9a-f]{64}$/, 'the claim rechecks the offered text');
+
+  h.deps.workbench = editedTicketWorkbench(h.deps.workbench);
+  const changed = await dispatchBenchInTurn(h, origin);
+  assert.match(changed.text, /text changed after Kevin was offered/);
+  assert.equal(h.dispatched.length, 1);
+  const again = h.notices.at(-1)?.buttons?.[0]?.data ?? '';
+  assert.notEqual(again, data, 'he is asked again');
+  await dispatchBenchInTurn(h, tappedOrigin(h.db, again));
+  assert.equal(h.dispatched.length, 2, 'the new offer starts the current text');
+
+  for (const options of [['Start now', 'Not now'], ['Add to the queue', 'Start now', 'Not now']]) {
+    const bare = appendEvent(h.db, new Redactor(), { actor: 'leon', kind: 'ask', payload: { question: 'BENCH-1: Start it now?', options, tickets: ['BENCH-1'], startTicket: 'BENCH-1' } });
+    await dispatchBenchInTurn(h, tappedOrigin(h.db, `ask:${bare}:${options.indexOf('Start now')}`));
+    assert.equal(h.dispatched.length, 2, 'no fingerprint, no protected start');
+  }
+});
+
+test('BULLPEN-496: a typed "Start now" reply starts an outside ticket only when the question stored the text it still has', async () => {
+  const cases: Array<[string, boolean, boolean, number]> = [
+    ['asked with the ticket', true, false, 1],
+    ['asked with the ticket, then the text changed', true, true, 0],
+    ['asked without the ticket', false, false, 0],
+  ];
+  for (const [name, withTicket, edited, starts] of cases) {
+    const h = harness();
+    h.setTicketCreator('github-sync');
+    await call(h, 'ask_kevin', { question: 'POUR-21 came from outside. Start it?', options: ['Add to the queue', 'Start now', 'Not now'], ...(withTicket ? { ticket: 'POUR-21' } : {}) });
+    if (edited) h.deps.workbench = editedTicketWorkbench(h.deps.workbench);
+    const answered = kevinAnswer(h.db, { text: 'Start now' }, new Date());
+    h.turn.begin({ kind: 'kevin_telegram', messageId: 6, text: 'Start now', ...(answered === undefined ? {} : { answered }) });
+    await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-21' });
+    h.turn.end();
+    assert.equal(h.dispatched.length, starts, name);
+  }
+});
+
+test('BULLPEN-496: "Add to the queue" records approval only for the ticket text the question stored, and asks again otherwise', async () => {
+  const cases: Array<[string, boolean, boolean, 'tap' | 'typed', boolean]> = [
+    ['tap', true, false, 'tap', true],
+    ['typed', true, false, 'typed', true],
+    ['tap after an edit', true, true, 'tap', false],
+    ['typed after an edit', true, true, 'typed', false],
+    ['asked without the ticket', false, false, 'tap', false],
+  ];
+  for (const [name, withTicket, edited, via, added] of cases) {
+    const h = harness();
+    h.setTicketCreator('github-sync');
+    await call(h, 'ask_kevin', { question: 'POUR-21 came from outside. Queue it?', options: ['Add to the queue', 'Not now'], ...(withTicket ? { ticket: 'POUR-21' } : {}) });
+    const data = h.notices.at(-1)?.buttons?.[0]?.data ?? '';
+    if (edited) h.deps.workbench = editedTicketWorkbench(h.deps.workbench);
+    const answered = kevinAnswer(h.db, { text: 'Add to the queue' }, new Date());
+    const origin: TurnOrigin = via === 'tap' ? tappedOrigin(h.db, data) : { kind: 'kevin_telegram', messageId: 6, text: 'Add to the queue', ...(answered === undefined ? {} : { answered }) };
+    const queue = async (from: TurnOrigin): Promise<string> => {
+      h.turn.begin(from);
+      const { text } = await call(h, 'add_to_queue', { tickets: ['POUR-21'] });
+      h.turn.end();
+      return text;
+    };
+    assert.equal((await queue(origin)).startsWith('POUR-21: added'), added, name);
+    if (added) continue;
+    const again = h.notices.at(-1)?.buttons?.[0];
+    assert.equal(again?.label, 'Add to the queue', name);
+    assert.match(await queue(tappedOrigin(h.db, again?.data ?? '')), /^POUR-21: added/, name);
+  }
 });
 
 test('BULLPEN-456: a Start now tap on one ticket never starts or queues another ticket in the same turn', async () => {
@@ -1623,9 +1774,12 @@ test('BULLPEN-456: a Start now tap on one ticket never starts or queues another 
 test('BULLPEN-456: an answered question allows only what the chosen answer says, on its own ticket', async () => {
   type Answered = NonNullable<Extract<TurnOrigin, { kind: 'kevin_telegram' }>['answered']>;
   const tools = ['dispatch', 'add_to_queue', 'release_hold', 'cancel', 'directive'] as const;
+  const offer = { ticket: 'POUR-21', fingerprint: ticketFingerprint(await harness().deps.workbench.getTicket('POUR-21')) };
   const cases: ReadonlyArray<readonly [string, boolean, Answered, ReadonlyArray<(typeof tools)[number]>]> = [
-    ['tap Start now', true, { tickets: ['POUR-21'], option: 'Start now' }, ['dispatch', 'add_to_queue', 'release_hold', 'directive']],
-    ['tap Add to the queue', true, { tickets: ['POUR-21'], option: 'Add to the queue' }, ['add_to_queue', 'directive']],
+    ['tap Start now', true, { tickets: ['POUR-21'], option: 'Start now', offer }, ['dispatch', 'add_to_queue', 'release_hold', 'directive']],
+    ['BULLPEN-496: tap Start now that stored no ticket text', true, { tickets: ['POUR-21'], option: 'Start now' }, ['release_hold', 'directive']],
+    ['tap Add to the queue', true, { tickets: ['POUR-21'], option: 'Add to the queue', offer }, ['add_to_queue', 'directive']],
+    ['BULLPEN-496: tap Add to the queue that stored no ticket text', true, { tickets: ['POUR-21'], option: 'Add to the queue' }, ['directive']],
     ['tap Not now', true, { tickets: ['POUR-21'], option: 'Not now', declined: true }, []],
     ['tap another option', true, { tickets: ['POUR-21'], option: 'Use CSV' }, ['directive']],
     ['tap Release the hold', true, { tickets: ['POUR-21'], option: 'Release the hold' }, ['release_hold', 'directive']],

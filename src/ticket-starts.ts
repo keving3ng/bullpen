@@ -2,7 +2,9 @@ import type { DatabaseSync } from 'node:sqlite';
 import { isStartNotFound, isStartPending } from './clients/keg-ticket-starts.js';
 import type { KegTicketStartsClient, TicketStart } from './clients/keg-ticket-starts.js';
 import type { WorkbenchClient, WorkbenchTicket } from './clients/workbench.js';
-import type { Notice } from './messaging/notifier.js';
+import type { Notice, NoticeButton } from './messaging/notifier.js';
+import { offerStartButtons } from './messaging/ask-buttons.js';
+import { START_NOW_OPTION } from './outside-answers.js';
 import { openListedTickets, UNANSWERED_STATES } from './messaging/decision-queue.js';
 import { appendEvent } from './store/events.js';
 import type { Redactor } from './store/redact.js';
@@ -24,6 +26,16 @@ const TOLD_KEVIN_STATE = 'listed_for_kevin';
 function mayBeKegsOwnRule(ticket: WorkbenchTicket, start: TicketStart): boolean {
   if (selfStartProjectOf(ticket) === undefined) return false;
   return start.decidedBy === undefined ? hasTrustedCreator(ticket) : start.decidedBy === KEG_RULE_DECIDER;
+}
+
+export async function reofferStart(deps: { db: DatabaseSync; redactor: Redactor; notify: (notice: Notice) => Promise<unknown> }, project: string, ticket: WorkbenchTicket, option: string = START_NOW_OPTION): Promise<void> {
+  const fingerprint = ticketFingerprint(ticket);
+  const buttons = offerStartButtons(deps.db, deps.redactor, STARTS_ACTOR, { ticket: ticket.id.toUpperCase(), fingerprint }, option, option);
+  await deps.notify({
+    kind: 'approval_request', ref: `start-reoffer:${ticket.id}:${option}:${fingerprint}`, topic: project,
+    text: 'Your answer was not tied to the text this ticket has now, so nothing was started or queued.\nRead it again, then tap.',
+    tickets: [{ id: ticket.id, title: ticket.title }], buttons,
+  });
 }
 
 const ONE_HELD = 'This may touch something you keep for yourself, so it did not start.\nTo start it, type: ';
@@ -100,6 +112,10 @@ export function createTicketStartGate(deps: TicketStartGateDeps): TicketStartGat
   function logError(stage: string, ticket: string, error: unknown): void {
     const message = error instanceof Error ? error.message : String(error);
     appendEvent(db, redactor, { actor: STARTS_ACTOR, kind: 'error', ticket, payload: { stage, message } });
+  }
+
+  function startButtons(tickets: readonly StartQuestion[]): NoticeButton[] {
+    return tickets.flatMap(({ id, fingerprint }) => offerStartButtons(db, redactor, STARTS_ACTOR, { ticket: id, fingerprint }, tickets.length === 1 ? START_NOW_OPTION : `${START_NOW_OPTION}: ${id}`));
   }
 
   function logStart(ticket: string, id: string, state: string, decidedBy?: string): void {
@@ -190,7 +206,7 @@ export function createTicketStartGate(deps: TicketStartGateDeps): TicketStartGat
       const untold = unlisted(db, project, tickets, now());
       if (untold.length === 0) return;
       try {
-        if (await deps.notify(typedStartNotice(project, tickets)) === 'deduped') return;
+        if (await deps.notify({ ...typedStartNotice(project, tickets), buttons: startButtons(tickets) }) === 'deduped') return;
         for (const ticket of tickets) logStart(ticket.id, ticket.fingerprint, TOLD_KEVIN_STATE);
       } catch (error) {
         logError('ticket_start_telegram', project, error);

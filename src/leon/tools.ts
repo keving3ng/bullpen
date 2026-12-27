@@ -27,7 +27,7 @@ import type { WindowReading } from '../usage/readings.js';
 import { defineTool, LEON_ACTOR, resolveProject } from './tool-kit.js';
 import { lastReading, type LimitsSeen } from '../leftover/store.js';
 import type { LeonToolDeps } from './tool-kit.js';
-import { buildRunTools } from './tools-runs.js';
+import { buildRunTools, planStartAsk } from './tools-runs.js';
 import { proposeStanding } from './standing-proposal.js';
 import { buildJobTools } from './tools-jobs.js';
 import { buildActTools } from './tools-act.js';
@@ -221,7 +221,7 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
   return defineTool(
     deps,
     'ask_kevin',
-    'Ask Kevin a question on Telegram. The question is one short line in plain words, with no file names, paths or commit hashes. When the answer is a choice, pass the choices in `options` (they become buttons he taps) and do not list them in the question. Does not wait: his answer arrives later as a message in this conversation; hold that line of work until then.',
+    'Ask Kevin a question on Telegram. The question is one short line in plain words, with no file names, paths or commit hashes. When the answer is a choice, pass the choices in `options` (they become buttons he taps) and do not list them in the question. Does not wait: his answer arrives later as a message in this conversation; hold that line of work until then. To offer a start of a Ready ticket, pass it in `ticket` with the options "Start now" and "Not now" (or "Add to the queue"): his answer covers exactly that ticket as it reads now. A "Start now" or "Add to the queue" answer to any question without `ticket` starts and queues no protected or outside ticket.',
     ASK_KEVIN_SHAPE,
     async (input) => {
       const resolved = resolveAskOptions(input.question, input.options);
@@ -246,7 +246,12 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
       const settled = input.ticket === undefined ? undefined : settledTicketRefusal(deps.db, now, input.ticket.toUpperCase(), input.new_since_his_answer, input.category);
       if (settled !== undefined) return settled;
       let deferred = false;
-      if (input.ticket !== undefined) {
+      const start = input.ticket === undefined ? undefined : await planStartAsk(deps, input.ticket, input.question, options);
+      if (start !== undefined) {
+        if (!start.ok) return start.reason;
+        ({ question, project } = start);
+        extra = { tickets: [start.ticket], startTicket: start.ticket, startFingerprint: start.fingerprint };
+      } else if (input.ticket !== undefined) {
         const planned = await planTicketAsk({ db: deps.db, projects: deps.projects, workbench: deps.workbench, now: deps.now ?? (() => new Date()) }, input.ticket, input.question, options, input.keep_blocked, deps.turn.current(), input.closing, replacing);
         if (!planned.ok) return planned.reason;
         const earlier = earlierTicketAnswer(deps, now, planned.plan, decisionKey);

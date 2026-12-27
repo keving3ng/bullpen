@@ -32,6 +32,7 @@ export type EventKind =
   | 'test_catalog'
   | 'report'
   | 'reroute'
+  | 'start_offer'
   | 'command_memory';
 
 export interface NewEvent {

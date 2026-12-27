@@ -5,6 +5,7 @@ const NEGATION = /\b(?:not|no|nope|never|cannot|nothing|nah|dont|wont|cant|isnt|
 const DEFERRAL = /\b(?:after|afterwards|later|once|when|whenever|until|till|tomorrow|tonight|before|wait|waiting|eventually|soon|next)\b/i;
 const TICKET_ID = /\b[A-Z][A-Z0-9]*-\d+\b/gi;
 const ID_TOKEN = '#ticket';
+const OPENS_AS_QUOTE = /^\s*["'“‘«>`]/;
 
 export function negatesOrDefers(text: string): boolean {
   return NEGATION.test(text) || DEFERRAL.test(text);
@@ -26,8 +27,13 @@ const START_INSTRUCTION = new RegExp(
   `^(?:${LEAD}${START_VERB} ${ID_TOKEN}${NOW}${USAGE}${NOW}|${ID_TOKEN}:? (?:start|run|go)(?: it)?${NOW}${USAGE})$`,
 );
 
-export function isStartInstruction(text: string, ticket: string): boolean {
-  if (text.includes('?') || negatesOrDefers(text)) return false;
+function withHyphens(text: string, prefixes: readonly string[]): string {
+  return prefixes.reduce((words, prefix) => words.replace(new RegExp(String.raw`(?<![A-Za-z0-9-])${prefix}[ -]?(?=\d+(?![A-Za-z0-9-]))`, 'gi'), `${prefix}-`), text);
+}
+
+export function isStartInstruction(said: string, ticket: string, prefixes: readonly string[] = []): boolean {
+  const text = withHyphens(said, prefixes);
+  if (OPENS_AS_QUOTE.test(text) || text.includes('?') || negatesOrDefers(text)) return false;
   const ids = ticketIds(text);
   if (ids.size !== 1 || !ids.has(ticket.toUpperCase())) return false;
   return START_INSTRUCTION.test(plain(text.replace(TICKET_ID, ID_TOKEN)));
@@ -101,10 +107,10 @@ export function isReleaseWording(message: string): boolean {
   return /\b(?:accept|release|unblock)\b/i.test(message) && ids.length === 1 && isReleaseYes(message, message, ids[0] ?? '');
 }
 
-export function kevinStartsProtected(origin: TurnOrigin, ticket: string): boolean {
+export function kevinStartsProtected(origin: TurnOrigin, ticket: string, prefixes: readonly string[]): boolean {
   if (origin.kind !== 'kevin_telegram' || origin.voice === true) return false;
-  if (origin.tapped === true) return tapStarts(origin, ticket) && origin.outsideAnswer === START_NOW_OPTION;
-  return isStartInstruction(origin.text, ticket);
+  if (origin.tapped === true) return tapStarts(origin, ticket) && origin.outsideAnswer === START_NOW_OPTION && origin.answered?.offer?.ticket === ticket.toUpperCase();
+  return isStartInstruction(origin.text, ticket, prefixes);
 }
 
 const RELEASE_YES = new RegExp(

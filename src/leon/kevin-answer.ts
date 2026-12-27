@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { askOptions, askOptionText, askRecommendedOption, askTappedTickets } from '../messaging/ask-buttons.js';
+import { askOptions, askOptionText, askRecommendedOption, askStartOffer, askTappedTickets } from '../messaging/ask-buttons.js';
 import { ADD_TO_QUEUE_OPTION, NOT_NOW_OPTION, OUTSIDE_START_OPTIONS } from '../outside-answers.js';
 import { offerTapTickets } from '../usage/override-offers.js';
 import { isBareAnswer, isBareYes, isReleaseWording, isStartInstruction, negatesOrDefers } from './kevin-words.js';
@@ -34,6 +34,11 @@ function fromAnswer(answer: TicketAnswer): AnsweredQuestion {
   return answer.closes === undefined ? { tickets, ...chosen(answer.answer) } : { tickets, option: answer.answer, closes: answer.closes };
 }
 
+function offerOf(db: DatabaseSync, eventId: number, option: string | undefined): Pick<AnsweredQuestion, 'offer'> {
+  const offer = option === undefined ? undefined : askStartOffer(db, { eventId, optionIndex: askOptions(db, eventId).indexOf(option) });
+  return offer === undefined ? {} : { offer };
+}
+
 function fromOption(db: DatabaseSync, eventId: number, option: string | undefined, stored: TicketAnswer | undefined, typedIds: string[] = []): AnsweredQuestion {
   const tickets = typedIds.length > 0 ? typedIds : askTappedTickets(db, { eventId });
   const [named, more] = option === undefined ? [] : ticketIds(option);
@@ -41,7 +46,8 @@ function fromOption(db: DatabaseSync, eventId: number, option: string | undefine
   const about = named !== undefined && more === undefined && tickets.includes(named) ? named : sole;
   const only = storedTicketAsk(db, eventId) === undefined ? about : undefined;
   const closes = stored?.closes ?? (only === undefined || option === undefined ? undefined : closingStatus(option.replace(LEADING_YES, ''), only));
-  return closes === undefined || option === undefined ? { tickets, ...chosen(option) } : { tickets, option, closes };
+  if (closes !== undefined && option !== undefined) return { tickets, option, closes };
+  return { tickets, ...chosen(option), ...offerOf(db, eventId, option) };
 }
 
 function fromTap(db: DatabaseSync, tap: { eventId: number; optionIndex: number }, now: Date): AnsweredQuestion {
@@ -76,7 +82,7 @@ function yesToRecommendation(db: DatabaseSync, named: string[]): AnsweredQuestio
   const tickets = askTappedTickets(db, { eventId });
   const recommended = askRecommendedOption(db, eventId);
   if (recommended !== ADD_TO_QUEUE_OPTION || tickets.length === 0 || !named.every((id) => tickets.includes(id))) return undefined;
-  return { tickets: named.length > 0 ? named : tickets, option: recommended };
+  return { tickets: named.length > 0 ? named : tickets, option: recommended, ...offerOf(db, eventId, recommended) };
 }
 
 function askedTickets(db: DatabaseSync, named: string[], now: Date): string[] {

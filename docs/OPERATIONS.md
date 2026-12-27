@@ -1358,6 +1358,11 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
   in that turn dispatch refuses a ticket from outside after `Add to the queue` or `Not now` (other tickets are
   unaffected), and add_to_queue refuses after `Not now`; each refusal is logged.
   Only `Start now` lets Leon dispatch by hand.
+  Since BULLPEN-496 a `Start now` answer, tapped or typed, approves a protected or outside start (by dispatch or
+  `add_to_queue`) only when its question stored the ticket's text: Leon passes one Ready ticket in `ask_kevin`'s `ticket`
+  field. `Add to the queue` answers are bound the same way (`add_to_queue`): without the stored text, or after an edit,
+  nothing is recorded and Bullpen asks him again per ticket with the current text. Kevin's own typed `start <ticket>` and
+  queue instructions work as before.
   BULLPEN-456: an answer (a tapped button, a typed yes or no, or an option typed exactly) counts only for the tickets
   its question was about, and allows only what was chosen. `Start now` starts and queues, `Add to the queue` only
   queues, a "no" or an option that waits starts nothing on that ticket for the rest of the turn, a release option releases a hold, and only an option that closes a ticket
@@ -2163,6 +2168,13 @@ only after Kevin taps Approve in keg-stamper, or when he asks Leon for it in his
   "regardless of usage"). Another ticket id, a question, a negation ("won't", "isn't", "can't", "not") or a deferral
   ("after the release is live", "later") starts nothing, nor does "start explaining BULLPEN-62". Other taps and voice
   never do.
+  Since BULLPEN-496 a typed id may join a known project prefix and number with a space, a hyphen or nothing, in any case
+  ("start bullpen 62"); a bare number or an unknown prefix names nothing, and a message that opens with a quote mark or
+  `>` starts nothing. Two taps count besides the outside-ticket question: `Start now` on a start question
+  (`ask_kevin` with a Ready ticket id and options `Start now` / `Not now`), and on the "did not start" notice. Each starts
+  only the ticket stored with that button, and only the title, description and acceptance it had when offered: the offer
+  stores that fingerprint, the claim rechecks it, a changed ticket is refused and offered again, and an offer without a
+  fingerprint starts nothing.
 - **Keg unreachable, or without this API:** nothing protected starts, an `error` event is logged (`ticket_start_read`,
   `ticket_start_ask` or `ticket_start_answer`), and other projects go on.
 - **Record:** `ticket_start` events with the request id and `asked`, `approved`, `denied` or `denied_ticket_changed`.

@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { isAnswered } from '../leon/ticket-decisions.js';
-import { OUTSIDE_START_OPTIONS, outsideAnswerNote } from '../outside-answers.js';
+import { ADD_TO_QUEUE_OPTION, OUTSIDE_START_OPTIONS, outsideAnswerNote, START_NOW_OPTION } from '../outside-answers.js';
 import { isWithdrawnButton } from './withdrawn-buttons.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
@@ -31,10 +31,28 @@ export function askButtons(askEventId: number, options: readonly string[]): Noti
   return options.map((label, index) => ({ label, data: `${ASK_PREFIX}:${askEventId}:${index}` }));
 }
 
+export function offerStartButtons(db: DatabaseSync, redactor: Redactor, actor: string, offer: StartOffer, label: string, option: string = START_NOW_OPTION): NoticeButton[] {
+  const payload = { question: `${option === START_NOW_OPTION ? `Start ${offer.ticket} now` : `Add ${offer.ticket} to the queue`}?`, options: [option], tickets: [offer.ticket], startTicket: offer.ticket, startFingerprint: offer.fingerprint };
+  return askButtons(appendEvent(db, redactor, { actor, kind: 'start_offer', payload }), [label]);
+}
+
 export function askOutsideAnswer(db: DatabaseSync, tap: { eventId: number; optionIndex: number }): string | undefined {
   const ask = storedAsk(db, tap.eventId);
-  if (ask === undefined || !OUTSIDE_START_OPTIONS.every((option) => ask.options.includes(option))) return undefined;
-  return ask.options[tap.optionIndex];
+  if (ask === undefined) return undefined;
+  const offered = ask.startTicket === undefined ? OUTSIDE_START_OPTIONS.every((option) => ask.options.includes(option)) : ask.startFingerprint !== undefined;
+  return offered ? ask.options[tap.optionIndex] : undefined;
+}
+
+export interface StartOffer {
+  ticket: string;
+  fingerprint: string;
+}
+
+export function askStartOffer(db: DatabaseSync, tap: { eventId: number; optionIndex: number }): StartOffer | undefined {
+  const ask = storedAsk(db, tap.eventId);
+  const option = ask?.options[tap.optionIndex];
+  if (ask?.startTicket === undefined || ask.startFingerprint === undefined || (option !== START_NOW_OPTION && option !== ADD_TO_QUEUE_OPTION)) return undefined;
+  return { ticket: ask.startTicket.toUpperCase(), fingerprint: ask.startFingerprint };
 }
 
 export function askOptions(db: DatabaseSync, eventId: number): string[] {
@@ -51,7 +69,7 @@ export function askRecommendedOption(db: DatabaseSync, eventId: number): string 
 }
 
 export function askTappedTickets(db: DatabaseSync, tap: { eventId: number }): string[] {
-  const row = db.prepare("SELECT ticket, json_extract(payload, '$.ticket') AS payload_ticket FROM events WHERE id = ? AND kind = 'ask'").get(tap.eventId);
+  const row = db.prepare("SELECT ticket, json_extract(payload, '$.ticket') AS payload_ticket FROM events WHERE id = ? AND kind IN ('ask', 'start_offer')").get(tap.eventId);
   if (row === undefined) return [];
   const stored = row['ticket'] ?? row['payload_ticket'];
   if (typeof stored === 'string' && stored !== '') return [stored.toUpperCase()];
@@ -60,8 +78,21 @@ export function askTappedTickets(db: DatabaseSync, tap: { eventId: number }): st
   return [...new Set(named.map((id) => id.toUpperCase()))];
 }
 
-function storedAsk(db: DatabaseSync, eventId: number): { question: string; options: string[]; tickets: string[] } | undefined {
-  const row = db.prepare("SELECT payload FROM events WHERE id = ? AND kind = 'ask'").get(eventId);
+interface StoredAsk {
+  question: string;
+  options: string[];
+  tickets: string[];
+  startTicket?: string;
+  startFingerprint?: string;
+}
+
+function textField(payload: object, name: string): string | undefined {
+  const value = (payload as Record<string, unknown>)[name];
+  return typeof value === 'string' && value !== '' ? value : undefined;
+}
+
+function storedAsk(db: DatabaseSync, eventId: number): StoredAsk | undefined {
+  const row = db.prepare("SELECT payload FROM events WHERE id = ? AND kind IN ('ask', 'start_offer')").get(eventId);
   if (row === undefined) return undefined;
   const payload: unknown = JSON.parse(String(row['payload']));
   if (typeof payload !== 'object' || payload === null) return undefined;
@@ -69,7 +100,12 @@ function storedAsk(db: DatabaseSync, eventId: number): { question: string; optio
   const options = (payload as Record<string, unknown>)['options'];
   if (typeof question !== 'string' || !Array.isArray(options)) return undefined;
   const tickets = (payload as Record<string, unknown>)['tickets'];
-  return { question, options: options.map(String), tickets: Array.isArray(tickets) ? tickets.map(String) : [] };
+  const startTicket = textField(payload, 'startTicket');
+  const startFingerprint = textField(payload, 'startFingerprint');
+  return {
+    question, options: options.map(String), tickets: Array.isArray(tickets) ? tickets.map(String) : [],
+    ...(startTicket === undefined ? {} : { startTicket }), ...(startFingerprint === undefined ? {} : { startFingerprint }),
+  };
 }
 
 export function askTapText(db: DatabaseSync, data: string): string | undefined {
