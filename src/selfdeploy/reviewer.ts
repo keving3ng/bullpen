@@ -210,6 +210,9 @@ ${commits}${designNote(design)}${partNote(part)}
 ${fenced(DIFF_TAG, diff)}
 
 Look for correctness bugs, security problems (secrets printed or logged, weakened checks, authority moved into prompts), and changes that do not meet the ticket's acceptance.
+Tests, judged from the diff alone:
+- A new test guards a behaviour that no other test in the diff asserts. A repeated test should be merged or cut: that is advice, at most a "minor" finding.
+- No security, contract or regression assertion is dropped or weakened, unless the code it tests is removed or the assertion moves whole to another test. One that is dropped or weakened is a finding, not advice; set its severity and kind as below.
 Severity:
 - critical: only something seriously wrong: it would stop the service, releases, ticket starts or Kevin's commands; lose stored data; leak a secret; or open a security hole or remove a safeguard the ticket did not ask to remove. A critical finding stops the change from shipping.
 - important: a real bug or a missed acceptance criterion. The change still ships and a follow-up ticket is filed, unless the finding's kind is security, data_loss or safety: then it stops the change too.

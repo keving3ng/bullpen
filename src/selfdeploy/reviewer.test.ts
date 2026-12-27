@@ -114,6 +114,15 @@ test('the prompt fences the ticket and diff as untrusted and they cannot close t
   assert.equal(prompt.split('</ticket>').length, 2, 'only the real ticket closer remains');
 });
 
+test('BULLPEN-365: the prompt states the test rules and puts a removed security assertion in front of the reviewer', () => {
+  const removed = "-  assert.ok(!notice.includes(token), 'the token never reaches the notice');";
+  const prompt = buildReviewerPrompt(`diff --git a/src/x.test.ts b/src/x.test.ts\n@@ -1 +0,0 @@\n${removed}\n`, TICKET);
+  assert.match(prompt, /A repeated test should be merged or cut: that is advice, at most a "minor" finding\./);
+  assert.match(prompt, /No security, contract or regression assertion is dropped or weakened/);
+  assert.match(prompt, /One that is dropped or weakened is a finding, not advice/);
+  assert.ok(fencedDiff(prompt).includes(removed), prompt);
+});
+
 const bigDiff = (count: number, size: number, from = 0): string => Array.from({ length: count }, (_, at) => from + at).map((file) =>
   `diff --git a/src/f${file}.ts b/src/f${file}.ts\n@@ -0,0 +1 @@\n${Array.from({ length: Math.ceil(size / 40) }, (_, line) => `+// file ${file} line ${line} ${'x'.repeat(12)}\n`).join('')}`).join('');
 const fencedDiff = (prompt: string): string => /<diff>\n([\s\S]*)\n<\/diff>/.exec(prompt)?.[1] ?? '';
