@@ -544,7 +544,7 @@ test('BULLPEN-419: an ordinary Bullpen ticket from a trusted creator starts with
     ['check failed', (w) => { w.add('BULLPEN-1', 'bullpen', TRUSTED); judgeWith(w, () => 'failed'); }, []],
     ['check threw', (w) => { w.add('BULLPEN-1', 'bullpen', TRUSTED); w.deps.selfStartCheck = async () => { throw new Error('broken'); }; }, []],
     ['no check wired', (w) => { w.add('BULLPEN-1', 'bullpen', TRUSTED); delete w.deps.selfStartCheck; }, []],
-    ['the check says ordinary, the words do not', (w) => w.add('BULLPEN-1', 'bullpen', { ...TRUSTED, description: 'Count each t0ken twice' }), []],
+    ['BULLPEN-583: the check says ordinary, a fixed rule does not', (w) => w.add('BULLPEN-1', 'bullpen', { ...TRUSTED, description: 'Run DROP TABLE runs' }), []],
     ['creator not authenticated', (w) => w.add('BULLPEN-1', 'bullpen', { createdBy: 'human', createdByAuthenticated: false }), []],
     ['the self-audit, trusted to file but not to start', (w) => w.add('BULLPEN-1', 'bullpen', { ...TRUSTED, createdBy: 'bullpen-audit' }), []],
     ['another protected project', (w) => w.add('BENCH-1', 'bench', TRUSTED), []],
