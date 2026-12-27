@@ -9,7 +9,6 @@ import type { Redactor } from '../store/redact.js';
 import { ticketSummary } from '../store/ticket-summaries.js';
 import { hasHumanHold } from '../trusted-start.js';
 import { errorMessage } from '../errors.js';
-import { isWorkbenchProject } from '../dispatch-authority.js';
 import { activeDeployRetry, mayRedeploy, redeployedRecently } from './deploy-retry.js';
 import type { RedeployBar } from './deploy-retry.js';
 import { finishedProof } from './finalize.js';
@@ -45,6 +44,7 @@ export interface LiveDeliveryHost {
   isHeldInWorkbench: (ticket: WorkbenchTicket) => boolean;
   isBarredFromRedeploy: RedeployBar;
   isSelfDeployProject: (name: string) => boolean;
+  isWorkbenchProject: (project: ProjectConfig) => boolean;
   mainHead: (project: ProjectConfig) => Promise<string>;
   changesOnMain: (project: ProjectConfig, base: string | undefined, head: string | undefined) => Promise<ReadonlyArray<{ path: string }>>;
   fullCommitOnMain: (project: ProjectConfig, commit: string) => Promise<string>;
@@ -130,7 +130,7 @@ export class LiveDelivery {
 
   async settle(run: LiveRun, decision: Decision): Promise<Decision> {
     if (decision.kind !== 'done') return this.settleMergedWork(run, decision);
-    if (isWorkbenchProject(run.project)) return this.workbenchHandoff(run, decision);
+    if (this.host.isWorkbenchProject(run.project)) return this.workbenchHandoff(run, decision);
     return this.applies(run.project) ? this.checkRun(run, decision) : this.settleMergedWork(run, decision);
   }
 

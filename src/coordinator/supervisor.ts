@@ -1449,6 +1449,7 @@ export class Supervisor {
       isHeldInWorkbench: (ticket) => refuseWorkbenchHold(ticket) !== undefined,
       isBarredFromRedeploy: (project, ticket) => isBarredFromRedeploy(project, ticket, this.deps.config.projects),
       isSelfDeployProject: (name) => this.isSelfDeployProject(name),
+      isWorkbenchProject,
       mainHead: (project) => this.mainHead(project),
       changesOnMain: (project, base, head) => this.changesOnMain(project, base, head),
       fullCommitOnMain: (project, commit) => this.fullCommitOnMain(project, commit),
