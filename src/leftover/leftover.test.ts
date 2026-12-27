@@ -102,6 +102,24 @@ function ticket(id: string, over: Partial<WorkbenchTicket> = {}): WorkbenchTicke
   };
 }
 
+test('BULLPEN-531: before the week ends only a chatgpt-now ticket runs, and the limits still hold', async () => {
+  const early = { weekUsed: 0, weekResetsAt: RESET + 604_800 };
+  const { deps: queue } = fakeQueue([ticket('X-1'), ticket('X-2', { labels: ['chatgpt-read', 'chatgpt-now'] })]);
+  const cases: [string, Partial<Reading>, string[]][] = [
+    ['inside the limits', {}, ['X-2']],
+    ['window at 80%', { windowUsed: 80 }, []],
+  ];
+  for (const [name, over, expected] of cases) {
+    const ran: string[] = [];
+    const { deps } = fakeTick([reading({ ...early, ...over }), reading({ ...early, ...over })], async (job) => {
+      ran.push(job.ticketId);
+      return { kind: 'nothing' };
+    });
+    await tick({ ...deps, nextClaim: (done, onlyNow) => nextClaim(queue, done, onlyNow) });
+    assert.deepEqual(ran, expected, name);
+  }
+});
+
 function fakeQueue(tickets: WorkbenchTicket[], pushed: string[] = []): { deps: QueueDeps; calls: unknown[][] } {
   const calls: unknown[][] = [];
   const workbench = {

@@ -6,6 +6,7 @@ import type { Claim, Job, Outcome } from './tick.js';
 
 export const WRITE_LABEL = 'chatgpt-ok';
 export const READ_LABEL = 'chatgpt-read';
+export const NOW_LABEL = 'chatgpt-now';
 const LEASE_SECONDS = 7200;
 const RECHECK_SECONDS = 86_400;
 const NOTE_LIMIT = 8000;
@@ -56,9 +57,9 @@ async function handBack(deps: QueueDeps, ticketId: string, token: string, outcom
   });
 }
 
-async function candidates(deps: QueueDeps, done: ReadonlySet<string>): Promise<WorkbenchTicket[]> {
+async function candidates(deps: QueueDeps, done: ReadonlySet<string>, early: boolean): Promise<WorkbenchTicket[]> {
   const lists = await Promise.all(deps.projects.map((project) => deps.workbench.listReady(project)));
-  return lists.flat().filter((ticket) => eligible(ticket) && !done.has(ticket.id) && !deps.attempts.spent(ticket.id));
+  return lists.flat().filter((ticket) => eligible(ticket) && (!early || ticket.labels.includes(NOW_LABEL)) && !done.has(ticket.id) && !deps.attempts.spent(ticket.id));
 }
 
 async function claimUnlessRefused(deps: QueueDeps, ticketId: string): Promise<string | undefined> {
@@ -70,8 +71,8 @@ async function claimUnlessRefused(deps: QueueDeps, ticketId: string): Promise<st
   }
 }
 
-export async function nextClaim(deps: QueueDeps, done: ReadonlySet<string>): Promise<Claim | undefined> {
-  for (const ticket of await candidates(deps, done)) {
+export async function nextClaim(deps: QueueDeps, done: ReadonlySet<string>, early = false): Promise<Claim | undefined> {
+  for (const ticket of await candidates(deps, done, early)) {
     if (await deps.branchExists(ticket.projectId, branchFor(ticket.id))) continue;
     const writes = ticket.labels.includes(WRITE_LABEL);
     const prompt = promptFor(ticket, writes);

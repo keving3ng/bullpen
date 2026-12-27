@@ -135,7 +135,7 @@ export function createChatgptRunner(deps: ChatgptRunnerDeps): () => Promise<'ok'
         await restoreCodexConfig(box);
         return readMeter(box.codex, asCodex(box));
       },
-      nextClaim: (done) => nextClaim(queue, done),
+      nextClaim: (done, early) => nextClaim(queue, done, early),
       work: (job, stop) => work({ box, remoteFor, shutdown: deps.shutdown, started: (pid, running) => guard(deps, pid, running.ticketId) }, job, stop),
       log,
     });

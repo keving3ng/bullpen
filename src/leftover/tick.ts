@@ -24,7 +24,7 @@ export interface TickDeps {
   now(): Date;
   halted(): string | undefined;
   meter(): Promise<Reading>;
-  nextClaim(done: ReadonlySet<string>): Promise<Claim | undefined>;
+  nextClaim(done: ReadonlySet<string>, early: boolean): Promise<Claim | undefined>;
   work(job: Job, stop: () => Promise<string | undefined>): Promise<Outcome>;
   log(event: Record<string, unknown>): void;
 }
@@ -58,13 +58,11 @@ export async function tick(deps: TickDeps): Promise<void> {
     if (deps.halted() !== undefined) return;
     const reading = await deps.meter();
     const decision = decide(reading, deps.now());
-    if (!decision.run) {
-      deps.log({ event: 'idle', reason: decision.reason, ...usage(reading) });
-      return;
-    }
-    const claim = await deps.nextClaim(done);
+    const early = !decision.run;
+    const stopped = stopReason(reading) !== undefined;
+    const claim = stopped ? undefined : await deps.nextClaim(done, early);
     if (claim === undefined) {
-      deps.log({ event: 'empty', reason: decision.reason, ...usage(reading) });
+      deps.log({ event: early ? 'idle' : 'empty', reason: decision.reason, ...usage(reading) });
       return;
     }
     done.add(claim.job.ticketId);

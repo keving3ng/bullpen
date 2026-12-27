@@ -25,6 +25,7 @@ const PUBLIC_FIELDS: ReadonlyMap<string, readonly string[]> = new Map<string, re
   ['heartbeat', ['reason', 'only', 'ready', 'admissible', 'capped', 'stuck', 'endedBad', 'unhealthy', 'failingChecks', 'secretsDue', 'docsGaps', 'resourceBreaches', 'changes', 'started', 'wokeLeon']],
   ['job_run', ['job', 'status']],
   ['job_skipped', ['job', 'fireAt', 'reason']],
+  ['chatgpt', ['event', 'reason', 'ticketId', 'outcome', 'week', 'window']],
   ['notice', ['kind', 'ref', 'result', 'silent']],
   ['overflow_run', ['runId', 'provider', 'costUsd', 'reserved']],
   ['rotation', ['secret', 'stage', 'writes', 'outcomes', 'day', 'code']],
