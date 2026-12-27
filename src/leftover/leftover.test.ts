@@ -3,11 +3,15 @@ import { execFileSync } from 'node:child_process';
 import { chmod, chown, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { WorkbenchError, type WorkbenchClient, type WorkbenchTicket } from '../clients/workbench.js';
 import { parseReading } from './meter.js';
 import { nextClaim, type QueueDeps } from './queue.js';
 import { openDatabase } from '../store/db.js';
+import { upsertHold } from '../store/holds.js';
+import { appendEvent } from '../store/events.js';
+import { checkDigest, SELF_START_CHECK_EVENT, type CheckVerdict } from '../scheduler/self-start-rule.js';
 import { publicEvent } from '../web/chat-privacy.js';
 import { Redactor } from '../store/redact.js';
 import { handleChatgptCommand } from './command.js';
@@ -121,7 +125,8 @@ test('BULLPEN-531: the off switch stops a running job and takes no new one', asy
 function ticket(id: string, over: Partial<WorkbenchTicket> = {}): WorkbenchTicket {
   return {
     id, projectId: 'bullpen', title: 't', description: 'd', acceptance: 'a', status: 'ready', version: 1,
-    labels: ['chatgpt-ok'], priority: 2, createdBy: 'claude-mac', createdByAuthenticated: true, ...over,
+    labels: ['chatgpt-ok'], priority: 2, createdBy: 'claude-mac', createdByAuthenticated: true,
+    textEditedBy: 'claude-mac', textEditedByAuthenticated: true, ...over,
   };
 }
 
@@ -150,16 +155,22 @@ test('BULLPEN-598: the public feed shows a job event without its failure text', 
   assert.deepEqual(shown?.payload, { event: 'failed', ticketId: 'X-1' });
 });
 
+function recordVerdict(db: DatabaseSync, checked: WorkbenchTicket, verdict: CheckVerdict): void {
+  appendEvent(db, new Redactor(), { actor: 'check', kind: SELF_START_CHECK_EVENT, ticket: checked.id, payload: { digest: checkDigest(checked), verdict } });
+}
+
 function fakeQueue(tickets: WorkbenchTicket[], pushed: string[] = []): { deps: QueueDeps; calls: unknown[][] } {
   const calls: unknown[][] = [];
   const workbench = {
     listReady: async () => tickets,
-    claim: async (id: string) => ({ claimToken: 'token', ticket: ticket(id) }),
+    claim: async (id: string) => ({ claimToken: 'token', ticket: { ...(tickets.find((listed) => listed.id === id) ?? ticket(id)), claimActive: true } }),
     release: async (...args: unknown[]) => void calls.push(['release', ...args]),
     comment: async (...args: unknown[]) => void calls.push(['comment', ...args]),
   } as Partial<WorkbenchClient> as WorkbenchClient;
-  const attempts = sqliteAttempts(openDatabase(':memory:'));
-  const deps = { workbench, attempts, projects: ['bullpen'], now: () => FRIDAY_NOON, branchExists: async (_p: string, b: string) => pushed.includes(b) };
+  const db = openDatabase(':memory:');
+  for (const listed of tickets) recordVerdict(db, listed, 'ordinary');
+  const attempts = sqliteAttempts(db);
+  const deps = { db, workbench, attempts, projects: ['bullpen'], now: () => FRIDAY_NOON, branchExists: async (_p: string, b: string) => pushed.includes(b) };
   return { deps, calls };
 }
 
@@ -176,6 +187,63 @@ test('BULLPEN-531: only labelled, trusted, secret-free tickets without a branch 
   const { deps } = fakeQueue([...refused, ticket('X-7')], ['chatgpt/x-6']);
   const claim = await nextClaim(deps, new Set());
   assert.equal(claim?.job.ticketId, 'X-7');
+});
+
+test('BULLPEN-630: a ticket the start rule does not allow is not claimed', async () => {
+  const cases: [string, Partial<WorkbenchTicket>, CheckVerdict | undefined][] = [
+    ['never checked', {}, undefined],
+    ['checked as sensitive', {}, 'sensitive'],
+    ['checked as unclear', {}, 'unclear'],
+    ['edited by someone untrusted', { textEditedBy: 'bullpen-triage' }, 'ordinary'],
+    ['still-ask label', { labels: ['chatgpt-ok', 'money'] }, 'ordinary'],
+    ['destructive command', { description: 'run rm -rf /data' }, 'ordinary'],
+  ];
+  for (const [name, over, verdict] of cases) {
+    const { deps } = fakeQueue([]);
+    const listed = ticket('X-1', over);
+    deps.workbench.listReady = async () => [listed];
+    if (verdict !== undefined) recordVerdict(deps.db, listed, verdict);
+    assert.equal(await nextClaim(deps, new Set()), undefined, name);
+  }
+});
+
+test('BULLPEN-630: a ticket Bullpen holds is not claimed until the hold ends', async () => {
+  const { deps } = fakeQueue([ticket('X-1')]);
+  const until = new Date(FRIDAY_NOON.getTime() + 60_000);
+  upsertHold(deps.db, { ticket: 'X-1', reason: 'wait', setBy: 'kevin', setAt: FRIDAY_NOON.toISOString(), untilIso: until.toISOString() });
+  assert.equal(await nextClaim(deps, new Set()), undefined);
+  assert.equal((await nextClaim({ ...deps, now: () => until }, new Set()))?.job.ticketId, 'X-1');
+});
+
+test('BULLPEN-630: the claimed ticket is checked again and is what the prompt is built from', async () => {
+  const cases: [string, Partial<WorkbenchTicket>][] = [
+    ['text changed since the check', { description: 'changed' }],
+    ['held in Workbench', { dispatchHold: 'wait' }],
+    ['ask label added', { labels: ['chatgpt-ok', 'money'] }],
+    ['moved to another project', { projectId: 'bench' }],
+  ];
+  for (const [name, over] of cases) {
+    const { deps, calls } = fakeQueue([ticket('X-1'), ticket('X-2')]);
+    const claim = deps.workbench.claim.bind(deps.workbench);
+    deps.workbench.claim = async (id, lease) => {
+      const claimed = await claim(id, lease);
+      return id === 'X-1' ? { ...claimed, ticket: { ...claimed.ticket, ...over } } : claimed;
+    };
+    assert.equal((await nextClaim(deps, new Set()))?.job.ticketId, 'X-2', name);
+    assert.deepEqual(calls.map((call) => call.slice(0, 2)), [['release', 'X-1']], name);
+  }
+  const { deps } = fakeQueue([ticket('X-1')]);
+  const edited = ticket('X-1', { description: 'newer text', labels: ['chatgpt-read'] });
+  recordVerdict(deps.db, edited, 'ordinary');
+  deps.workbench.claim = async () => ({ claimToken: 'token', ticket: edited });
+  const job = (await nextClaim(deps, new Set()))?.job;
+  assert.match(job?.prompt ?? '', /newer text/);
+  assert.equal(job?.writes, false);
+  const leaked = fakeQueue([ticket('X-1')]).deps;
+  const secret = ticket('X-1', { description: `token ghp_${'a'.repeat(36)}` });
+  recordVerdict(leaked.db, secret, 'ordinary');
+  leaked.workbench.claim = async () => ({ claimToken: 'token', ticket: secret });
+  assert.equal(await nextClaim(leaked, new Set()), undefined, 'secret added before the claim');
 });
 
 test('BULLPEN-531: a refused claim is skipped, and finished or twice-stopped tickets are not rerun', async () => {

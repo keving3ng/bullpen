@@ -1,5 +1,8 @@
+import type { DatabaseSync } from 'node:sqlite';
 import { WorkbenchError, type WorkbenchClient, type WorkbenchTicket } from '../clients/workbench.js';
 import type { Attempts } from './store.js';
+import { refuseHeldTicket } from '../holds.js';
+import { ruleAllowsClaim } from '../scheduler/self-start-rule.js';
 import { isTrustedCreatorStart } from '../trusted-start.js';
 import { hasSecretShape } from './scan.js';
 import type { Claim, Job, Outcome } from './tick.js';
@@ -13,6 +16,7 @@ const NOTE_LIMIT = 8000;
 const CONFLICT = 409;
 
 export interface QueueDeps {
+  db: DatabaseSync;
   workbench: WorkbenchClient;
   projects: readonly string[];
   now(): Date;
@@ -57,14 +61,29 @@ async function handBack(deps: QueueDeps, ticketId: string, token: string, outcom
   });
 }
 
-async function candidates(deps: QueueDeps, done: ReadonlySet<string>, early: boolean): Promise<WorkbenchTicket[]> {
-  const lists = await Promise.all(deps.projects.map((project) => deps.workbench.listReady(project)));
-  return lists.flat().filter((ticket) => eligible(ticket) && (!early || ticket.labels.includes(NOW_LABEL)) && !done.has(ticket.id) && !deps.attempts.spent(ticket.id));
+function mayStart(deps: QueueDeps, ticket: WorkbenchTicket, early: boolean): boolean {
+  return eligible(ticket) && ruleAllowsClaim(deps.db, ticket) && refuseHeldTicket(deps.db, ticket.id, deps.now()) === undefined && (!early || ticket.labels.includes(NOW_LABEL));
 }
 
-async function claimUnlessRefused(deps: QueueDeps, ticketId: string): Promise<string | undefined> {
+async function candidates(deps: QueueDeps, done: ReadonlySet<string>, early: boolean): Promise<WorkbenchTicket[]> {
+  const lists = await Promise.all(deps.projects.map((project) => deps.workbench.listReady(project)));
+  return lists.flat().filter((ticket) => mayStart(deps, ticket, early) && !done.has(ticket.id) && !deps.attempts.spent(ticket.id));
+}
+
+function jobFor(ticket: WorkbenchTicket): Job | undefined {
+  const writes = ticket.labels.includes(WRITE_LABEL);
+  const prompt = promptFor(ticket, writes);
+  return hasSecretShape(prompt) ? undefined : { ticketId: ticket.id, projectId: ticket.projectId, prompt, writes };
+}
+
+function jobForClaimed(deps: QueueDeps, listed: WorkbenchTicket, claimed: WorkbenchTicket, early: boolean): Job | undefined {
+  if (claimed.id !== listed.id || claimed.projectId !== listed.projectId) return undefined;
+  return mayStart(deps, { ...claimed, claimActive: false }, early) ? jobFor(claimed) : undefined;
+}
+
+async function claimUnlessRefused(deps: QueueDeps, ticketId: string): Promise<Awaited<ReturnType<WorkbenchClient['claim']>> | undefined> {
   try {
-    return (await deps.workbench.claim(ticketId, LEASE_SECONDS)).claimToken;
+    return await deps.workbench.claim(ticketId, LEASE_SECONDS);
   } catch (error) {
     if (error instanceof WorkbenchError && error.status === CONFLICT) return undefined;
     throw error;
@@ -73,15 +92,16 @@ async function claimUnlessRefused(deps: QueueDeps, ticketId: string): Promise<st
 
 export async function nextClaim(deps: QueueDeps, done: ReadonlySet<string>, early = false): Promise<Claim | undefined> {
   for (const ticket of await candidates(deps, done, early)) {
-    if (await deps.branchExists(ticket.projectId, branchFor(ticket.id))) continue;
-    const writes = ticket.labels.includes(WRITE_LABEL);
-    const prompt = promptFor(ticket, writes);
-    if (hasSecretShape(prompt)) continue;
-    const claimToken = await claimUnlessRefused(deps, ticket.id);
-    if (claimToken === undefined) continue;
+    if (jobFor(ticket) === undefined || (await deps.branchExists(ticket.projectId, branchFor(ticket.id)))) continue;
+    const claimed = await claimUnlessRefused(deps, ticket.id);
+    if (claimed === undefined) continue;
+    const job = jobForClaimed(deps, ticket, claimed.ticket, early);
+    if (job === undefined) {
+      await deps.workbench.release(ticket.id, claimed.claimToken, 'ChatGPT leftover job did not start: the ticket no longer passes the start checks after the claim.');
+      continue;
+    }
     deps.attempts.start(ticket.id);
-    const job: Job = { ticketId: ticket.id, projectId: ticket.projectId, prompt, writes };
-    return { job, handBack: (outcome) => handBack(deps, ticket.id, claimToken, outcome) };
+    return { job, handBack: (outcome) => handBack(deps, ticket.id, claimed.claimToken, outcome) };
   }
   return undefined;
 }

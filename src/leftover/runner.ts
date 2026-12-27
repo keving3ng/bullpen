@@ -77,6 +77,7 @@ function queueFor(deps: ChatgptRunnerDeps, box: Box): QueueDeps {
     return { url: project.repo, token: await deps.secret(githubTokenSecretOf(project)) };
   };
   return {
+    db: deps.db,
     workbench: deps.workbench,
     projects: shared.map((project) => project.workbenchProject),
     now: deps.now,

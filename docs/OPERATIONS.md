@@ -1132,6 +1132,10 @@ self-deploy reviewer (and the Gauntlet, when it lands) reviews the code before i
 `chatgpt-leftover` runs every 30 minutes inside Bullpen and spends ChatGPT Plus allowance that would otherwise expire at
 the weekly reset. It works only on `bullpen` tickets labelled `chatgpt-ok` (code, pushed to `chatgpt/<ticket>`, never
 merged) or `chatgpt-read` (an answer posted as a comment), created by `human` or `claude-mac`, with no human-held label.
+It also takes a ticket only when the start rule of "Ordinary Bullpen and Workbench tickets" allows it, including a
+recorded `ordinary` verdict for its current text and labels. It does not run that check itself, so a ticket the scheduler
+has not checked waits. It also skips a ticket Bullpen holds. All of this is checked again on the claimed ticket, whose text is
+what ChatGPT receives; a ticket that no longer passes is released.
 A ticket that also has `chatgpt-now` runs at the next 30-minute check without waiting for the end of the week; the usage
 stop limits still apply. The public event feed shows each run's `chatgpt` event, without failure text or output.
 
