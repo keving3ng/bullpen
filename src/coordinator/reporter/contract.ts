@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { filesSchema, workspaceSchema } from './files.js';
+import { filesSchema, urlCredentials, workspaceSchema } from './files.js';
 
 export const CONTRACT_VERSION = 1;
 
@@ -55,7 +55,8 @@ export type Start = z.infer<typeof startSchema>;
 export type SendStart = () => Promise<Start>;
 
 export function jobSecretForms(job: Job): string[] {
-  return Object.values(job.secretEnv).flatMap((value) => [value, ...value.split(/\r?\n/)]);
+  const secrets = Object.values(job.secretEnv).flatMap((value) => [value, ...value.split(/\r?\n/)]);
+  return [...secrets, ...urlCredentials(job.workspace?.repo ?? '')];
 }
 
 export type AgentRecord = z.infer<typeof agentRecordSchema>;

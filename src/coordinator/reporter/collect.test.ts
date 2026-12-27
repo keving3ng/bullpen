@@ -9,7 +9,7 @@ import { Redactor } from '../../store/redact.js';
 import { checkoutEnv, createCheckout, fillCheckout } from './checkout.js';
 import type { Checkout } from './checkout.js';
 import { collectFiles } from './collect.js';
-import { redactFiles, workspaceSchema } from './files.js';
+import { filesSchema, redactFiles, workspaceSchema } from './files.js';
 
 const SECRET = 'sk-secret-value-123';
 const IDENTITY = { GIT_AUTHOR_NAME: 'a', GIT_AUTHOR_EMAIL: 'a@example.test', GIT_COMMITTER_NAME: 'a', GIT_COMMITTER_EMAIL: 'a@example.test' };
@@ -26,7 +26,7 @@ function originRepo(t: TestContext): string {
 }
 
 async function checkoutOf(t: TestContext, repo: string, bundle?: string): Promise<Checkout> {
-  const checkout = createCheckout({ PATH: process.env['PATH'] ?? '', ...IDENTITY }, undefined);
+  const checkout = createCheckout({ PATH: process.env['PATH'] ?? '', ...IDENTITY }, undefined, tmpdir());
   t.after(() => rmSync(join(checkout.repoDir, '..'), { recursive: true, force: true }));
   await fillCheckout(checkout, { repo, baseRef: 'main', bundle, notes: [{ area: 'project', name: 'seen.md', text: 'seen' }] });
   return checkout;
@@ -68,6 +68,7 @@ test('refuses note names that leave their folder and repo addresses that run pro
   const workspace = { repo: 'https://example.test/r.git', baseRef: 'main' };
   assert.equal(workspaceSchema.safeParse(workspace).success, true);
   assert.equal(workspaceSchema.safeParse({ ...workspace, notes: [{ area: 'shared', name: '../x.md', text: '' }] }).success, false);
+  assert.equal(workspaceSchema.safeParse({ ...workspace, repo: 'https://x:token-value@example.test/r.git' }).success, false);
   assert.equal(workspaceSchema.safeParse({ ...workspace, repo: 'ext::sh -c id' }).success, false);
   assert.equal(workspaceSchema.safeParse({ ...workspace, baseRef: '--upload-pack=id' }).success, false);
 });
@@ -75,6 +76,18 @@ test('refuses note names that leave their folder and repo addresses that run pro
 test('redacts the text of returned files', () => {
   const redactor = new Redactor();
   redactor.register(SECRET);
-  const files = redactFiles(redactor, { result: SECRET, notes: [{ area: 'shared', name: 'a.md', text: SECRET }] });
+  const files = redactFiles((text) => redactor.redact(text), { result: SECRET, notes: [{ area: 'shared', name: 'a.md', text: SECRET }] });
   assert.equal(JSON.stringify(files).includes(SECRET), false);
+});
+
+test('drops text that no longer fits once decoded or redacted', async (t) => {
+  const checkout = await checkoutOf(t, originRepo(t));
+  writeFileSync(join(checkout.noteDirs.shared, 'binary.md'), Buffer.from([0xff, 0xfe]));
+  writeFileSync(join(checkout.noteDirs.shared, 'grows.md'), 'x'.repeat(60 * 1024));
+  writeFileSync(join(checkout.outDir, 'result.json'), 'x'.repeat(60 * 1024));
+  const files = await collectFiles(checkout, (text) => text.replaceAll('x', 'xx'));
+  assert.deepEqual(files.notes?.map((note) => note.name), ['seen.md']);
+  assert.equal(files.result, undefined);
+  assert.equal(files.problems?.length, 3);
+  assert.equal(filesSchema.safeParse(files).success, true);
 });

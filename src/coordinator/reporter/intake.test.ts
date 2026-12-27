@@ -362,6 +362,7 @@ function startAgent(t: TestContext, h: Harness, home: string, containerToken: st
   const env = {
     PATH: process.env['PATH'],
     HOME: home,
+    BULLPEN_SPOOL_DIR: home,
     BULLPEN_AGENT_URL: `${h.url}/`,
     BULLPEN_RUN_ID: 'run-1',
     BULLPEN_RUN_TOKEN: containerToken,

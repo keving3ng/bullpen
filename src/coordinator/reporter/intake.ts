@@ -245,7 +245,7 @@ function redactRecord(redactor: Redactor, record: AgentRecord): AgentRecord {
     const value = record[field];
     if (value !== undefined) redacted[field] = clean(value);
   }
-  if (record.files !== undefined) redacted.files = redactFiles(redactor, record.files);
+  if (record.files !== undefined) redacted.files = redactFiles(clean, record.files);
   return redacted;
 }
 

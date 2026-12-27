@@ -1,6 +1,5 @@
 import { execFile } from 'node:child_process';
 import { chownSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { CoordUser } from '../../config.js';
@@ -47,8 +46,8 @@ function makeDir(path: string, user: CoordUser | undefined): string {
   return path;
 }
 
-export function createCheckout(env: Record<string, string>, user: CoordUser | undefined): Checkout {
-  const root = mkdtempSync(join(tmpdir(), 'job-'));
+export function createCheckout(env: Record<string, string>, user: CoordUser | undefined, parent: string): Checkout {
+  const root = mkdtempSync(join(parent, 'job-'));
   own(root, user);
   const memory = makeDir(join(root, 'memory'), user);
   return {

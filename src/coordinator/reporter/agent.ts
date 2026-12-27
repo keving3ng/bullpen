@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { CoordUser } from '../../config.js';
 import { createAgentReceiverSend, createAgentStartSend } from '../../clients/agent-receiver.js';
@@ -21,6 +21,7 @@ import { Spool } from './spool.js';
 const START_DEADLINE_MS = 120_000;
 const FIRST_RETRY_MS = 200;
 const MAX_RETRY_MS = 5_000;
+const DEFAULT_SPOOL_ROOT = '/var/tmp';
 
 const redactor = new Redactor();
 const redact = (text: string): string => redactor.redact(text);
@@ -75,7 +76,7 @@ async function prepare(job: Job, user: CoordUser | undefined): Promise<Prepared>
   if (job.workspace === undefined && user === undefined) return {};
   try {
     const path = process.env['PATH'] ?? '';
-    const checkout = createCheckout({ PATH: path, ...job.env, ...job.secretEnv }, user);
+    const checkout = createCheckout({ PATH: path, ...job.env, ...job.secretEnv }, user, user === undefined ? homedir() : tmpdir());
     if (job.workspace !== undefined) await fillCheckout(checkout, job.workspace);
     return { checkout };
   } catch (error) {
@@ -98,7 +99,7 @@ async function main(): Promise<void> {
   const { runToken, job } = await requestStart(createAgentStartSend(`${runUrl}/start`, fetch, containerToken), stop.signal);
   for (const secret of [runToken, ...jobSecretForms(job)]) redactor.register(secret);
 
-  const spoolPath = join(mkdtempSync(join(homedir(), '.reporter-')), 'spool');
+  const spoolPath = join(mkdtempSync(join(process.env['BULLPEN_SPOOL_DIR'] ?? DEFAULT_SPOOL_ROOT, '.reporter-')), 'spool');
   const spool = new Spool(spoolPath);
   const send = createAgentReceiverSend(`${runUrl}/records`, fetch, runToken);
   const { checkout, startFailure } = await prepare(job, user);
