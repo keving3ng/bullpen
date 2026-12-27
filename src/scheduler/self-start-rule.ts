@@ -4,10 +4,13 @@ import { ASK_FIRST_LABELS, WORKBENCH_HOLD_LABELS } from '../ask-first-labels.js'
 import type { WorkbenchTicket } from '../clients/workbench.js';
 import { DESTRUCTIVE_SQL } from '../selfdeploy/risk.js';
 import { hasUnansweredTicketStart } from '../store/ticket-starts.js';
-import { TRUSTED_START_CREATORS, isTrustedCreatorStart } from '../trusted-start.js';
+import { TRUSTED_START_CREATORS, hasHumanHold, isTrustedCreatorStart } from '../trusted-start.js';
 
 const SELF_START_PROJECT_NAMES: Readonly<Record<string, string>> = { bullpen: 'bullpen', bench: 'workbench' };
 const CHECK_VERSION = 4;
+const RELEASE_REVIEWER = 'bullpen-release';
+export const RELEASE_ACTOR = 'release';
+export const REVIEWER_FILED_STAGES = { finding: 'release_finding_filed', blocker: 'release_blocker_filed' } as const;
 export const SELF_START_EVENT = 'self_start';
 export const SELF_START_CHECK_EVENT = 'self_start_check';
 export const CHECK_VERDICTS = ['ordinary', 'sensitive', 'unclear'] as const;
@@ -69,9 +72,9 @@ function hasTrustedEditor(ticket: WorkbenchTicket): boolean {
   return ticket.textEditedByAuthenticated === true && TRUSTED_START_CREATORS.includes(ticket.textEditedBy ?? '');
 }
 
-function fixedRuleAsks(ticket: WorkbenchTicket): boolean {
+function fixedRuleAsks(ticket: WorkbenchTicket, reviewerFiled: boolean): boolean {
   const text = ticketText(ticket);
-  return !hasTrustedEditor(ticket) || hasAskLabel(ticket.labels)
+  return !(reviewerFiled || hasTrustedEditor(ticket)) || hasAskLabel(ticket.labels)
     || !isReadable(text) || namesDestructiveCommand(text);
 }
 
@@ -79,6 +82,21 @@ type CheckedText = Pick<WorkbenchTicket, 'title' | 'description' | 'acceptance' 
 
 export function checkDigest(ticket: CheckedText): string {
   return createHash('sha256').update(JSON.stringify([CHECK_VERSION, ticket.title, ticket.description, ticket.acceptance, [...ticket.labels].sort()])).digest('hex');
+}
+
+function isUntouchedByOthersThanReviewer(ticket: WorkbenchTicket): boolean {
+  return ticket.createdBy === RELEASE_REVIEWER && ticket.createdByAuthenticated === true
+    && ticket.textEditedBy === RELEASE_REVIEWER && ticket.textEditedByAuthenticated === true;
+}
+
+export function isReviewerFiled(db: DatabaseSync, ticket: WorkbenchTicket): boolean {
+  if (selfStartProjectOf(ticket) === undefined || !isUntouchedByOthersThanReviewer(ticket)) return false;
+  const filings = db
+    .prepare(`SELECT json_extract(payload, '$.digest') AS digest FROM events WHERE kind = 'deploy' AND actor = ?
+      AND json_extract(payload, '$.stage') IN (?, ?) AND json_extract(payload, '$.filed') = ? ORDER BY id`)
+    .all(RELEASE_ACTOR, REVIEWER_FILED_STAGES.finding, REVIEWER_FILED_STAGES.blocker, ticket.id);
+  const filedDigest = filings.map((row) => row['digest']).find((digest) => typeof digest === 'string');
+  return filings.length > 0 && (filedDigest === undefined || filedDigest === checkDigest(ticket));
 }
 
 export function recordedVerdict(db: DatabaseSync, ticket: CheckedText & Pick<WorkbenchTicket, 'id'>): CheckVerdict | undefined {
@@ -100,8 +118,10 @@ export function checkFailedRecently(db: DatabaseSync, ticket: CheckedText & Pick
 }
 
 export function ruleCovers(db: DatabaseSync, ticket: WorkbenchTicket): boolean {
-  return selfStartProjectOf(ticket) !== undefined && ticket.externalSource !== true && isTrustedCreatorStart(ticket)
-    && !hasRecordedDenial(db, ticket.id) && !hasUnansweredTicketStart(db, ticket.id) && !fixedRuleAsks(ticket);
+  if (selfStartProjectOf(ticket) === undefined || ticket.externalSource === true) return false;
+  const reviewerFiled = isReviewerFiled(db, ticket);
+  const trustedCreator = isTrustedCreatorStart(ticket) || (reviewerFiled && !hasHumanHold(ticket));
+  return trustedCreator && !hasRecordedDenial(db, ticket.id) && !hasUnansweredTicketStart(db, ticket.id) && !fixedRuleAsks(ticket, reviewerFiled);
 }
 
 export function ruleAllowsClaim(db: DatabaseSync, ticket: WorkbenchTicket): boolean {

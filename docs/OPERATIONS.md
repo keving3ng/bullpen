@@ -2055,7 +2055,8 @@ only after Kevin taps Approve in keg-stamper, or when he asks Leon for it in his
 ### Ordinary Bullpen and Workbench tickets (BULLPEN-419)
 
 Kevin allowed this permanently on 24 Dec 2026: an ordinary ticket in the `bullpen` project starts without a tap when
-someone he trusts filed it. On 27 Dec 2026 he extended this to Workbench (`bench`); it covers no other project. Code: `src/scheduler/self-start-rule.ts` (the fixed rules),
+someone he trusts filed it. On 27 Dec 2026 he extended this to Workbench (`bench`); it covers no other project. He also
+allowed tickets filed by Bullpen's own release reviewer (BULLPEN-633, see "Release reviewer tickets" below). Code: `src/scheduler/self-start-rule.ts` (the fixed rules),
 `src/scheduler/sensitivity-check.ts` (the model check), `src/scheduler/auto-dispatch.ts`. It replaced the one-off start
 window of 23 to 25 December (BULLPEN-326). On 27 Dec 2026 Kevin let a second agent decide which tickets need his OK, so
 the word list is gone (BULLPEN-583).
@@ -2063,9 +2064,18 @@ the word list is gone (BULLPEN-583).
 A ticket starts by the rule only when all of this holds; anything else asks Kevin:
 
 - **Creator.** Workbench authenticated the creator as `human` or `claude-mac` (`created_by_authenticated`); the name alone
-  never counts, and neither does `BULLPEN_SELF_TRUSTED_CREATORS`. The ticket is not marked as from outside.
+  never counts, and neither does `BULLPEN_SELF_TRUSTED_CREATORS`. The ticket is not marked as from outside. The one
+  other creator is the release reviewer, below.
 - **Editor.** Workbench vouches for the last edit of the text and labels (`text_edited_by_authenticated`) and names
   `human` or `claude-mac` (`text_edited_by`). No recorded editor asks.
+- **Release reviewer tickets.** A ticket counts as the reviewer's only when all of this holds: Workbench authenticated
+  both the creator and the last editor as `bullpen-release`; the release job's own event log says it filed that ticket
+  (`release_finding_filed` or `release_blocker_filed`, actor `release`); and the text and labels still match the digest
+  recorded at filing (events from before digests were recorded pass without one). Such a ticket passes the creator and
+  editor rules here and the self-improvement gate at candidate, hand-off, Leon's dispatch and claim time; a hand-off
+  also needs an `ordinary` verdict. Every other rule below applies to it. It gets no other trust: it is not a release
+  anchor, joins no leftover queue and Keg's rule does not approve it. Left-over items (`unreachable-item`) are not
+  covered and stay held.
 - **No reason to ask.** No unreadable label, no earlier denial, no start request still waiting for an answer.
 - **Labels.** None of `security`, `security-core`, `money`, `public`, `player-data`, `secrets`, `needs-kevin` (or anything
   starting with it), `design-choice`, `decision`, `human`, `human-only`, `human-step`, `hold`, `on-hold`. Case, spaces,
@@ -2444,7 +2454,8 @@ to Ready, or blocks it with a question for Kevin when that would mean guessing. 
   without the outside-ticket question. Those findings are model-written from diff and commit text, so this trust
   stops there: `bullpen-release` is **not** a self-ticket creator (`SELF_TRUSTED_CREATORS`), and dispatch
   refuses its Bullpen-project tickets (`self-improvement tickets need a ticket created by Kevin or the
-  self-audit`) unless Kevin adds it to `BULLPEN_SELF_TRUSTED_CREATORS`.
+  self-audit`) unless the release job's record shows it filed that ticket (see "Release reviewer tickets",
+  BULLPEN-633) or Kevin adds it to `BULLPEN_SELF_TRUSTED_CREATORS`.
   Bullpen's coordinators (`bullpen-coord-*`) are **not** trusted: they pick their
   own X-Agent and could be prompt-injected. Such a ticket is blocked (`cause: user_input`) with the
   question `This ticket came from outside (creator <x> / external source). Add it to the queue, or start it now?`

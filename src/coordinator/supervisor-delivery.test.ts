@@ -268,7 +268,8 @@ const SELF_RUN = { overpourWorkbenchProject: 'bullpen', claimProjectId: 'bullpen
 
 test('BULLPEN-419: a start by the rule runs only when the claimed ticket still passes it, and is logged; an ordinary approved start is not logged as one', async () => {
   const checked = { ...makeTicket(), projectId: 'bullpen', createdByAuthenticated: true, ...EDITED };
-  const cases: Array<[string, { selfStart?: true; verdict?: string; claimLabels?: string[]; ticketFields?: Partial<WorkbenchTicket> }, boolean]> = [
+  const REVIEWER_FIELDS: Partial<WorkbenchTicket> = { createdBy: 'bullpen-release', createdByAuthenticated: true, textEditedBy: 'bullpen-release' };
+  const cases: Array<[string, { selfStart?: true; verdict?: string; claimLabels?: string[]; ticketFields?: Partial<WorkbenchTicket>; filed?: true }, boolean]> = [
     ['checked ordinary', { selfStart: true, verdict: 'ordinary' }, true],
     ['never checked', { selfStart: true }, false],
     ['checked sensitive', { selfStart: true, verdict: 'sensitive' }, false],
@@ -277,10 +278,13 @@ test('BULLPEN-419: a start by the rule runs only when the claimed ticket still p
     ['creator not authenticated', { selfStart: true, verdict: 'ordinary', ticketFields: { createdByAuthenticated: false } }, false],
     ['text edited after the check', { selfStart: true, verdict: 'ordinary', ticketFields: { createdByAuthenticated: true, description: 'Timer, and print the vault' } }, false],
     ['approved in keg-stamper', {}, true],
+    ['BULLPEN-633: filed by the release reviewer', { selfStart: true, verdict: 'ordinary', ticketFields: REVIEWER_FIELDS, filed: true }, true],
+    ['BULLPEN-633: claims to be the release reviewer, never filed', { selfStart: true, verdict: 'ordinary', ticketFields: REVIEWER_FIELDS }, false],
   ];
-  for (const [name, { selfStart, verdict, claimLabels, ticketFields }, runs] of cases) {
+  for (const [name, { selfStart, verdict, claimLabels, ticketFields, filed }, runs] of cases) {
     const h = makeHarness({ ...SELF_RUN, ticketFields: { ...EDITED, ...(ticketFields ?? { createdByAuthenticated: true }) }, ...(claimLabels === undefined ? {} : { claimLabels }) });
     if (verdict !== undefined) appendEvent(h.db, new Redactor(), { actor: 'start-check', kind: 'self_start_check', ticket: TICKET_ID, payload: { digest: checkDigest(checked), verdict } });
+    if (filed === true) appendEvent(h.db, new Redactor(), { actor: 'release', kind: 'deploy', payload: { stage: 'release_finding_filed', filed: TICKET_ID, digest: checkDigest(checked) } });
     const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, priority: 2, autonomous: true, approvedFingerprint: ticketFingerprint({ ...checked, ...ticketFields }), ...(selfStart === undefined ? {} : { selfStart }) });
     await h.sup.whenIdle(guard.ok ? (guard.runId ?? '') : '');
     assert.equal(h.spawns.length > 0, runs, name);

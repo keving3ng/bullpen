@@ -666,10 +666,14 @@ function lateRefusal(deps: HeartbeatDeps, candidate: ReadyCandidate, now: Date):
   return undefined;
 }
 
+function startsUnattendedInWorkbench(candidate: ReadyCandidate): boolean {
+  return candidate.start?.trusted === true || candidate.start?.reviewerFiled === true;
+}
+
 function pickAutoStart(deps: HeartbeatDeps, state: StoredHeartbeat, project: ProjectConfig, now: Date, started: ReadonlySet<string>): ReadyCandidate | undefined {
   for (const candidate of state.snapshot.ready) {
     if (candidate.project !== project.name || candidate.verdict !== 'admissible' || started.has(candidate.ticket)) continue;
-    if (isWorkbenchProject(project) && candidate.start?.trusted !== true) continue;
+    if (isWorkbenchProject(project) && !startsUnattendedInWorkbench(candidate)) continue;
     if (candidate.directiveId !== READY_QUEUE_DIRECTIVE_ID) return undefined;
     if (lateRefusal(deps, candidate, now) === undefined) return candidate;
   }
@@ -729,7 +733,7 @@ function p0WaitReason(deps: HeartbeatDeps, state: StoredHeartbeat, project: Proj
   const refusal = refusals.get(candidate.ticket) ?? lateRefusal(deps, candidate, deps.now());
   if (refusal !== undefined) return refusal;
   if (overallFull(deps.supervisor.activeRuns().length, runCeilingNow(deps))) return REPO_BUSY_REASON;
-  if (isWorkbenchProject(project) && candidate.start?.trusted !== true) return 'creator_not_trusted_for_automatic_start';
+  if (isWorkbenchProject(project) && !startsUnattendedInWorkbench(candidate)) return 'creator_not_trusted_for_automatic_start';
   if (candidate.directiveId !== READY_QUEUE_DIRECTIVE_ID) return `left_to_leon: linked to directive #${candidate.directiveId}`;
   return 'behind_another_ticket_in_this_repo';
 }

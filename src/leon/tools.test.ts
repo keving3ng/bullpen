@@ -83,7 +83,7 @@ interface Harness {
   setTicketPriority(priority: number): void;
   setTicketCreator(creator: string): void;
   setTicketDescription(description: string): void;
-  setTicketAuth(fields: Pick<WorkbenchTicket, 'createdByAuthenticated' | 'createdAt'>): void;
+  setTicketAuth(fields: Pick<WorkbenchTicket, 'createdByAuthenticated' | 'createdAt' | 'textEditedBy' | 'textEditedByAuthenticated'>): void;
   updated: unknown[][];
   comments: string[][];
   shapes: unknown[];
@@ -127,7 +127,7 @@ function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string
   let ticketCreator = 'human';
   let ticketDescription = '';
   let ticketAcceptance = '';
-  let ticketAuth: Pick<WorkbenchTicket, 'createdByAuthenticated' | 'createdAt'> = {};
+  let ticketAuth: Pick<WorkbenchTicket, 'createdByAuthenticated' | 'createdAt' | 'textEditedBy' | 'textEditedByAuthenticated'> = {};
   let ticketLabels: string[] = [];
   let blocker: TicketBlocker | undefined;
   const comments: string[][] = [];
@@ -1392,6 +1392,19 @@ test('dispatch of a Bullpen ticket created by bullpen-audit, human or claude-mac
   }
 });
 
+test('BULLPEN-633: dispatch takes a Bullpen ticket the release reviewer filed, and no other ticket under that name', async () => {
+  for (const filed of [true, false]) {
+    const h = harness(SELF_PROJECTS);
+    h.setTicketProject('bullpen');
+    h.setTicketCreator('bullpen-release');
+    h.setTicketAuth({ createdByAuthenticated: true, textEditedBy: 'bullpen-release', textEditedByAuthenticated: true });
+    if (filed) appendEvent(h.db, new Redactor(), { actor: 'release', kind: 'deploy', payload: { stage: 'release_finding_filed', filed: 'BULLPEN-1' } });
+    const answer = await call(h, 'dispatch', { project: 'bullpen', ticket: 'BULLPEN-1', directive_id: 0 });
+    assert.match(answer.text, filed ? /^dispatched/ : /self-improvement tickets need/);
+    assert.equal(h.dispatched.length, filed ? 1 : 0);
+  }
+});
+
 test('BULLPEN_SELF_TRUSTED_CREATORS adds creators trusted for Bullpen tickets', async () => {
   const h = harness(SELF_PROJECTS, ['nightly-bot']);
   h.setTicketProject('bullpen');
@@ -1402,7 +1415,7 @@ test('BULLPEN_SELF_TRUSTED_CREATORS adds creators trusted for Bullpen tickets', 
 
 const SELF_UNAUTH_REFUSAL = `refused: ${SELF_UNAUTHENTICATED_REASON}`;
 
-async function dispatchSelfUnderCutover(creator: string, auth: Pick<WorkbenchTicket, 'createdByAuthenticated' | 'createdAt'>, cutover: AuthCutover): Promise<{ text: string; dispatched: number }> {
+async function dispatchSelfUnderCutover(creator: string, auth: Pick<WorkbenchTicket, 'createdByAuthenticated' | 'createdAt' | 'textEditedBy' | 'textEditedByAuthenticated'>, cutover: AuthCutover): Promise<{ text: string; dispatched: number }> {
   const h = harness(SELF_PROJECTS);
   h.deps.authCutover = async () => cutover;
   h.setTicketProject('bullpen');

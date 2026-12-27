@@ -32,6 +32,8 @@ import { readReleaseNow } from './now-store.js';
 import type { ReleaseJobDeps } from './job.js';
 import type { CloseJudge } from './judge.js';
 import { appendEvent } from '../store/events.js';
+import { isReviewerFiled } from '../scheduler/self-start-rule.js';
+import type { DatabaseSync } from 'node:sqlite';
 import type { ConfirmedTickets } from '../clients/workbench.js';
 import { REVIEWER_BLOCKED_STAGE } from './block-event.js';
 import { releaseTitle } from './plan.js';
@@ -123,6 +125,16 @@ const ALL_WAITING = { 'BULLPEN-94': WAITING, 'BULLPEN-95': WAITING, 'BULLPEN-127
 
 function ticket(id: string, fake: FakeTicket | undefined): WorkbenchTicket {
   return { id, projectId: 'bullpen', title: fake?.title ?? `title of ${id}`, description: fake?.description ?? '', acceptance: '', status: fake?.status ?? 'done', version: 3, labels: fake?.labels ?? [], priority: 1, createdBy: fake?.createdBy ?? 'human', createdByAuthenticated: true, textEditedBy: fake?.createdBy ?? 'human', textEditedByAuthenticated: true, workType: 'planned' };
+}
+
+function reviewerStarts(h: { db: DatabaseSync }, changed: Partial<WorkbenchTicket> = {}): boolean {
+  const filed: WorkbenchTicket = { ...ticket('BULLPEN-901', { status: 'ready' }), createdBy: 'bullpen-release', textEditedBy: 'bullpen-release' };
+  return isReviewerFiled(h.db, { ...filed, ...changed });
+}
+
+function assertFiledForReviewer(h: { db: DatabaseSync }, path: string): void {
+  assert.equal(reviewerStarts(h), true, `BULLPEN-633: ${path} is on record as filed by the release job`);
+  assert.equal(reviewerStarts(h, { description: 'changed' }), false, `BULLPEN-633: ${path} is recorded with its text`);
 }
 
 function shaOf(index: number): string {
@@ -920,6 +932,7 @@ test('BULLPEN-236: a refused release stores its blocking findings for Leon, keep
   assert.deepEqual(h.filed.map((ticket) => [ticket.status, ticket.priority, ticket.labels.join(), ticket.title]), [['ready', 1, 'release-finding', 'Release blocked twice on BULLPEN-94: src/coordinator/dep-cache.ts: cold builds stall other runs']]);
   assert.match(h.filed[0]?.description ?? '', /read it before you run it\.\n\nFinding: src\/coordinator\/dep-cache\.ts: cold builds stall other runs Reproduce: `cat src\/q\.ts` Expected: a stall$/);
   assert.ok(h.stages().includes('release_blocker_filed'));
+  assertFiledForReviewer(h, 'a finding that blocked twice');
 });
 
 test('BULLPEN-237: the same failure on a new head is noted again in the log, not sent, under a short key without the error text', async () => {
@@ -1085,6 +1098,7 @@ test('BULLPEN-208: important findings become tickets linked to their cause, and 
     assert.deepEqual(h.filed.map((ticket) => [ticket.projectId, ticket.status, ticket.description.split(':')[0]]), [['bullpen', 'needs_spec', 'Linked to BULLPEN-127']], state);
     assert.equal(h.filed[0]?.title, 'Release reviewer note on BULLPEN-127: src/y.ts:2: retries forever', state);
     assert.match(h.filed[0]?.description ?? '', /never ran it: read it before you run it/, 'BULLPEN-210: an agent is told not to trust the command');
+    assertFiledForReviewer(h, 'an important finding');
   }
 });
 
@@ -2022,6 +2036,7 @@ test('BULLPEN-424: a refusal with a finding nobody can place files it when a sma
   await h.beats(1);
   assert.deepEqual([h.filed.length, commentedOn(h, /released without this change/)], [1, ['BULLPEN-127']]);
   assert.match(h.filed[0]?.description ?? '', /something is off/);
+  assertFiledForReviewer(h, 'an unplaced finding');
 });
 
 test('BULLPEN-424: main moving during a search stops it without failing anything', async () => {

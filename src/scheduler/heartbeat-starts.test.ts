@@ -787,3 +787,48 @@ test('SITE-94: the heartbeat does not count or start a ticket Workbench holds fr
   const row = w.db.prepare("SELECT payload FROM events WHERE kind = 'heartbeat' AND actor = 'heartbeat' ORDER BY id DESC").get();
   assert.deepEqual([(JSON.parse(String(row?.['payload'])) as Record<string, unknown>)['ready'], w.dispatched, w.asked()], [0, [], []]);
 });
+
+const REVIEWER: Partial<WorkbenchTicket> = { createdBy: 'bullpen-release', createdByAuthenticated: true, textEditedBy: 'bullpen-release' };
+
+function releaseFiles(w: World, id: string, projectId: string, overrides: Partial<WorkbenchTicket> = {}): void {
+  w.add(id, projectId, REVIEWER);
+  const ticket = w.tickets.get(id);
+  assert.ok(ticket);
+  appendEvent(w.db, w.redactor, { actor: 'release', kind: 'deploy', payload: { stage: 'release_blocker_filed', filed: id, digest: checkDigest(ticket) } });
+  w.tickets.set(id, { ...ticket, ...overrides });
+}
+
+test('BULLPEN-633: a ticket the release reviewer filed starts without a tap; an unfiled, edited or Leon ticket stays held', async () => {
+  const cases: Array<[string, (w: World) => void, string[]]> = [
+    ['filed, Bullpen', (w) => releaseFiles(w, 'BULLPEN-1', 'bullpen'), ['BULLPEN-1']],
+    ['filed, Workbench', (w) => releaseFiles(w, 'BENCH-1', 'bench'), ['BENCH-1']],
+    ['claims the identity, never filed by the release job', (w) => w.add('BULLPEN-1', 'bullpen', REVIEWER), []],
+    ['filed, then edited by Leon', (w) => releaseFiles(w, 'BULLPEN-1', 'bullpen', { textEditedBy: 'bullpen-leon' }), []],
+    ['filed, then edited under the reviewer name', (w) => releaseFiles(w, 'BULLPEN-1', 'bullpen', { description: 'something else' }), []],
+    ['Leon', (w) => w.add('BULLPEN-1', 'bullpen', { createdBy: 'bullpen-leon', createdByAuthenticated: true, textEditedBy: 'bullpen-leon' }), []],
+    ['filed, in a project the rule does not cover', (w) => releaseFiles(w, 'INFRA-1', 'infra'), []],
+  ];
+  for (const [name, arrange, started] of cases) {
+    const w = world();
+    judgeWith(w, () => 'ordinary');
+    arrange(w);
+    await w.beat();
+    assert.deepEqual(tickets(w), started, name);
+    assert.deepEqual(w.asked(), [], `${name}: asked`);
+    assert.ok(w.dispatched.every((request) => request.selfStart === true && request.autonomous), name);
+  }
+});
+
+test('BULLPEN-633: a sensitive release reviewer ticket asks Kevin and starts only on his tap, in Workbench too', async () => {
+  for (const [id, projectId] of [['BULLPEN-1', 'bullpen'], ['BENCH-1', 'bench']] as const) {
+    const w = world();
+    judgeWith(w, () => 'sensitive');
+    releaseFiles(w, id, projectId);
+    await w.beat();
+    assert.deepEqual([tickets(w), w.asked()], [[], [id]], id);
+    w.tap(id, 'approved');
+    await w.beat();
+    assert.deepEqual(tickets(w), [id], id);
+    assert.equal(w.dispatched[0]?.selfStart, undefined, id);
+  }
+});

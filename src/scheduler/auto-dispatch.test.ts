@@ -17,6 +17,7 @@ import { EXTERNAL_UNAPPROVED_REASON, ticketFingerprint } from '../triage/approva
 import { TRIAGE_EVERY_TICKET_SINCE } from '../triage/select.js';
 import { writeLiveOverride } from '../store/live-overrides.js';
 import { readyCandidates, refuseHandoff } from './auto-dispatch.js';
+import { checkDigest } from './self-start-rule.js';
 import type { HandoffCheckDeps } from './auto-dispatch.js';
 import type { ReadyCandidate } from './auto-dispatch.js';
 
@@ -519,6 +520,13 @@ test('a preview listing refuses a labelled Ready ticket and writes nothing to Wo
   assert.deepEqual(patches, []);
 });
 
+const REVIEWER: Partial<WorkbenchTicket> = { projectId: 'bench', createdBy: 'bullpen-release', createdByAuthenticated: true, textEditedBy: 'bullpen-release', textEditedByAuthenticated: true };
+
+function fileAndCheck(s: Setup, filed: WorkbenchTicket, verdict: string): void {
+  appendEvent(s.db, s.redactor, { actor: 'release', kind: 'deploy', payload: { stage: 'release_finding_filed', filed: filed.id } });
+  appendEvent(s.db, s.redactor, { actor: 'start-check', kind: 'self_start_check', ticket: filed.id, payload: { digest: checkDigest(filed), verdict } });
+}
+
 test('BULLPEN-288: a hand-off keeps every hold, approval, dependency and pause, and a handed-off ticket is never started', async () => {
   const base = { ...ticket('P-1', 'pour', 2), createdAt: 1 };
   const cases: Array<[string, Partial<WorkbenchTicket>, (s: Setup, deps: HandoffCheckDeps) => void, RegExp | undefined]> = [
@@ -532,6 +540,9 @@ test('BULLPEN-288: a hand-off keeps every hold, approval, dependency and pause, 
     ['open subticket', {}, (_s, deps) => { deps.workbench.listTasks = async () => [{ ...base, id: 'P-2', parentId: 'P-1', createdAt: 1, claimActive: false, workType: '', dependsOn: [], externalSource: false }]; }, /waiting_on_subtickets: P-2/],
     ['from outside, unapproved', { externalSource: true }, () => undefined, /has not approved/],
     ['protected project, unknown creator', { projectId: 'bench', createdBy: 'stranger' }, () => undefined, /protected project/],
+    ['BULLPEN-633: release reviewer, filed and checked ordinary', REVIEWER, (s) => fileAndCheck(s, { ...base, ...REVIEWER }, 'ordinary'), undefined],
+    ['BULLPEN-633: release reviewer, filed and checked sensitive', REVIEWER, (s) => fileAndCheck(s, { ...base, ...REVIEWER }, 'sensitive'), /protected project/],
+    ['BULLPEN-633: release reviewer, never filed', REVIEWER, () => undefined, /protected project/],
     ['Kevin\'s hold', {}, (s) => { placeHold(s.db, s.redactor, { ticket: 'P-1', reason: 'wait', actor: 'kevin', until: undefined, now: NOW }); }, /held by Kevin/],
     ['starts paused', {}, (s) => writeLiveOverride(s.db, 'starts_paused', { value: 1, setBy: 'kevin', setAt: NOW }), /paused/],
     ['paused Workbench project', {}, (_s, deps) => { deps.workbench.listProjects = async () => [{ id: 'pour', name: 'pour', status: 'paused' }]; }, /paused or archived/],

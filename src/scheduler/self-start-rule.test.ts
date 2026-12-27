@@ -5,7 +5,7 @@ import { openDatabase } from '../store/db.js';
 import { appendEvent } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import { markTicketStartApproved, recordTicketStart } from '../store/ticket-starts.js';
-import { checkDigest, ruleAllowsClaim, ruleCovers } from './self-start-rule.js';
+import { checkDigest, isReviewerFiled, ruleAllowsClaim, ruleCovers } from './self-start-rule.js';
 
 const NOW = new Date('2026-12-25T18:00:00Z');
 const ORDINARY: WorkbenchTicket = {
@@ -105,5 +105,59 @@ test('BULLPEN-419: a claimed ticket passes only on an ordinary verdict for exact
     const db = openDatabase(':memory:');
     for (const step of arrange) step(db);
     assert.equal(ruleAllowsClaim(db, { ...ORDINARY, ...overrides }), expected, name);
+  }
+});
+
+const REVIEWER: WorkbenchTicket = { ...ORDINARY, createdBy: 'bullpen-release', textEditedBy: 'bullpen-release' };
+
+function logFiling(db: Db, fields: { actor?: string; stage?: string; filed?: string; digest?: string } = {}): void {
+  const { actor = 'release', stage = 'release_finding_filed', filed = REVIEWER.id, digest } = fields;
+  appendEvent(db, new Redactor(), { actor, kind: 'deploy', payload: { stage, filed, ...(digest === undefined ? {} : { digest }) } });
+}
+
+test('BULLPEN-633: a ticket counts as the release reviewer\'s only when the release job filed it and nobody else changed it', () => {
+  const filed = (db: Db): void => logFiling(db, { digest: checkDigest(REVIEWER) });
+  const cases: Array<[string, Partial<WorkbenchTicket>, (db: Db) => void, boolean]> = [
+    ['a filed finding', {}, filed, true],
+    ['a filed blocker', {}, (db) => logFiling(db, { stage: 'release_blocker_filed', digest: checkDigest(REVIEWER) }), true],
+    ['filed before digests were recorded', {}, (db) => logFiling(db), true],
+    ['a Workbench ticket', { projectId: 'bench' }, filed, true],
+    ['filed, then the same ticket recorded again with other text', {}, (db) => { filed(db); logFiling(db, { digest: 'other' }); }, true],
+    ['never filed by the release job', {}, () => undefined, false],
+    ['another ticket was filed', {}, (db) => logFiling(db, { filed: 'BULLPEN-901' }), false],
+    ['the filing event is not the release job\'s', {}, (db) => logFiling(db, { actor: 'bullpen-coord-1' }), false],
+    ['another release event naming it', {}, (db) => logFiling(db, { stage: 'release_unreachable_filed' }), false],
+    ['text changed since filing', { description: 'Do something else.' }, filed, false],
+    ['labels changed since filing', { labels: ['docs', 'web'] }, filed, false],
+    ['edited by Leon', { textEditedBy: 'bullpen-leon' }, (db) => logFiling(db), false],
+    ['edited by Kevin', { textEditedBy: 'human' }, (db) => logFiling(db), false],
+    ['editor not vouched for', { textEditedByAuthenticated: false }, filed, false],
+    ['creator not authenticated', { createdByAuthenticated: false }, filed, false],
+    ['created by Leon', { createdBy: 'bullpen-leon' }, filed, false],
+    ['another protected project', { projectId: 'infra' }, filed, false],
+  ];
+  for (const [name, overrides, arrange, expected] of cases) {
+    const db = openDatabase(':memory:');
+    arrange(db);
+    assert.equal(isReviewerFiled(db, { ...REVIEWER, ...overrides }), expected, name);
+    assert.equal(ruleCovers(db, { ...REVIEWER, ...overrides }), expected, name);
+  }
+});
+
+test('BULLPEN-633: a release reviewer ticket is still asked about for everything any other ticket is', () => {
+  const cases: Array<[string, Partial<WorkbenchTicket>, ((db: Db) => void)?]> = [
+    ['ask label', { labels: ['money'] }],
+    ['human-held label', { labels: ['human-only'] }],
+    ['unreadable labels', { labelsUnreadable: true }],
+    ['unreadable text', { description: 'Print the to\u200bken.' }],
+    ['destructive command', { description: 'Run DROP TABLE runs.' }],
+    ['from outside', { externalSource: true }],
+    ['denied before', {}, (db) => logStart(db, 'denied')],
+  ];
+  for (const [name, overrides, arrange] of cases) {
+    const db = openDatabase(':memory:');
+    logFiling(db);
+    arrange?.(db);
+    assert.equal(ruleCovers(db, { ...REVIEWER, ...overrides }), false, name);
   }
 });

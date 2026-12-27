@@ -28,6 +28,7 @@ import type { PacerDecision } from '../usage/pacer.js';
 import { notesLines, plainProblem, RELEASE_PLAIN_ENV, UNWRITTEN_SENTENCE, UNWRITTEN_TOGETHER } from '../selfdeploy/plain-notes.js';
 import type { ReleaseNotes, ReleaseTicketInput } from '../selfdeploy/plain-notes.js';
 import { ticketSummary } from '../store/ticket-summaries.js';
+import { checkDigest, RELEASE_ACTOR, REVIEWER_FILED_STAGES } from '../scheduler/self-start-rule.js';
 import { appendEvent } from '../store/events.js';
 import type { EventKind } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
@@ -101,7 +102,6 @@ async function sendBackHeldOrNull(deps: Parameters<typeof sendBackHeld>[0], id: 
   }
 }
 
-const ACTOR = 'release';
 const LEFT_OPEN_OPTIONS = ['Close them', 'Leave them open'] as const;
 const UNKNOWN_TICKET_OPTIONS = ['Leon files the missing ticket', 'I ship main myself', 'Not now'] as const;
 const NO_TRUSTED_TICKET_OPTIONS = ['Leon files a ticket for this work', 'Not now'] as const;
@@ -1297,7 +1297,7 @@ export class ReleaseJob {
     if (findings.length === 0) return;
     const digest = createHash('sha256').update(findings.map(findingKey).join('\n')).digest('hex').slice(0, 24);
     try {
-      await this.deps.workbench.createTicket({
+      const filed = await this.deps.workbench.createTicket({
         projectId: this.deps.workbenchProject,
         title: `Check a release finding: ${oneLine(headline(findings[0] ?? { severity: '', text: '' }), FINDING_TITLE_CHARS)}`,
         description: [`The release reviewer refused main with findings that name no ticket or line. A smaller release then passed review, so check they are not real.`, UNRUN_COMMAND_NOTE, '', ...findings.map((finding) => `Finding: ${finding.text}`)].join('\n'),
@@ -1307,6 +1307,7 @@ export class ReleaseJob {
         priority: BLOCKER_FIX_PRIORITY,
         idempotencyKey: `release-unplaced-${digest}`,
       });
+      this.event('deploy', { stage: REVIEWER_FILED_STAGES.blocker, release: row.id, cause: row.anchor, filed: filed.id, digest: checkDigest(filed) });
     } catch (error) {
       this.event('error', { stage: 'release_blocker_file', release: row.id, message: errorMessage(error) });
     }
@@ -1415,7 +1416,7 @@ export class ReleaseJob {
           priority: BLOCKER_FIX_PRIORITY,
           idempotencyKey: `release-blocker-${digest}`,
         });
-        this.event('deploy', { stage: 'release_blocker_filed', release: row.id, cause, filed: filed.id });
+        this.event('deploy', { stage: REVIEWER_FILED_STAGES.blocker, release: row.id, cause, filed: filed.id, digest: checkDigest(filed) });
       } catch (error) {
         this.event('error', { stage: 'release_blocker_file', release: row.id, cause, message: errorMessage(error) });
       }
@@ -1447,7 +1448,7 @@ export class ReleaseJob {
           priority: IMPORTANT_FINDING_PRIORITY,
           idempotencyKey: `release-finding-${digest}`,
         });
-        this.event('deploy', { stage: 'release_finding_filed', release: row.id, cause, filed: filed.id });
+        this.event('deploy', { stage: REVIEWER_FILED_STAGES.finding, release: row.id, cause, filed: filed.id, digest: checkDigest(filed) });
       } catch (error) {
         this.event('error', { stage: 'release_finding_file', release: row.id, cause, message: errorMessage(error) });
       }
@@ -1798,7 +1799,7 @@ export class ReleaseJob {
 
   private async askOnce(ask: Omit<Notice, 'kind' | 'buttons'> & { ref: string; message: MessageId }, options: readonly string[], named: readonly string[] = (ask.tickets ?? []).map((heading) => heading.id)): Promise<void> {
     if (this.deps.notify === undefined || noticeRecorded(this.deps.db, 'question', ask.ref)) return;
-    const askId = appendEvent(this.deps.db, this.deps.redactor, { actor: ACTOR, kind: 'ask', payload: { question: ask.text, options, ...(named.length === 0 ? {} : { tickets: named }) } });
+    const askId = appendEvent(this.deps.db, this.deps.redactor, { actor: RELEASE_ACTOR, kind: 'ask', payload: { question: ask.text, options, ...(named.length === 0 ? {} : { tickets: named }) } });
     const tickets = (ask.tickets ?? []).map((heading) => heading.id);
     await this.noticeOnce({ ...ask, kind: 'question', buttons: askButtons(askId, options), decision: { tickets, key: ask.ref } });
   }
@@ -1818,7 +1819,7 @@ export class ReleaseJob {
 
   private event(kind: EventKind, payload: Record<string, unknown>): void {
     appendEvent(this.deps.db, this.deps.redactor, {
-      actor: ACTOR,
+      actor: RELEASE_ACTOR,
       kind,
       project: this.deps.projectName,
       payload,
