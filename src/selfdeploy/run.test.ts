@@ -7,6 +7,8 @@ import { diffParts } from './reviewer.js';
 import { unreachableItems } from './unreachable.js';
 import { MAX_REWRITES, plainProblem, RELEASE_PLAIN_ENV, releaseDescription, UNWRITTEN_SENTENCE, writeReleaseNotes } from './plain-notes.js';
 import type { ReleaseNotes } from './plain-notes.js';
+import { MAX_RECORDED_REASON_CHARS } from './review-record.js';
+import { MAX_RESULT_BYTES } from '../coordinator/result.js';
 
 const TOKEN = 'minted-keg-token-value';
 const HEAD = 'a'.repeat(40);
@@ -353,6 +355,23 @@ test('the self_deploy_id is recorded for the supervisor right after the 202, bef
   failing.deps.writeTextFile = async () => { throw new Error('EACCES'); };
   assert.equal(await runSelfDeploy(failing.deps), EXIT_OK, 'a failed record does not stop the wait');
   assert.ok(failing.printed.some((line) => line.includes('could not record the self_deploy_id: EACCES')));
+});
+
+test('BULLPEN-455: a very long reviewer reason never makes the self-deploy record too big to read', async () => {
+  const review = JSON.stringify({ result: JSON.stringify({ findings: [], needs_kevin: 'word '.repeat(20_000) }) });
+  const manyFiles = Array.from({ length: 105 }, (_, at) => `diff --git a/src/${at}${'f'.repeat(600)}.ts b/src/${at}${'f'.repeat(600)}.ts\n+x\n`).join('');
+  const cases = [['a short diff', undefined, MAX_RECORDED_REASON_CHARS], ['a file list near the record cap', manyFiles, undefined]] as const;
+  for (const [name, diff, reasonLength] of cases) {
+    const fake = makeFake({ review, ...(diff === undefined ? {} : { diff }) });
+    assert.equal(await runSelfDeploy(fake.deps), EXIT_OK, name);
+    const written = fake.writes[0]?.content ?? '';
+    assert.ok(Buffer.byteLength(written) <= MAX_RESULT_BYTES, name);
+    const record = JSON.parse(written) as { self_deploy_id: string; review: { clean: boolean; reason?: string } };
+    assert.equal(record.self_deploy_id, DEPLOY_ID, name);
+    assert.equal(record.review.clean, true, name);
+    assert.equal(record.review.reason?.length, reasonLength, name);
+    assert.doesNotMatch(record.review.reason ?? '', /wor?$/, name);
+  }
 });
 
 const RELEASE_COMMIT = 'e'.repeat(40);

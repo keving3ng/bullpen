@@ -8,6 +8,7 @@ import { COMMIT_SHA_PATTERN, getSelfDeploy, lastSucceededCommit, listRecentSelfD
 import type { KegConnection, SelfDeployAccepted, SelfDeploySubmission } from './submit.js';
 import type { KegReview } from './reviewer.js';
 import { releaseReviewOf } from './review-record.js';
+import { MAX_RESULT_BYTES } from '../coordinator/result.js';
 import type { ReleaseReview } from './review-record.js';
 import { riskCategories } from './risk.js';
 import { readDesignDocs, relevantDesign } from './design-docs.js';
@@ -398,15 +399,20 @@ async function diffStatOrUndefined(git: GitRunner, base: string): Promise<DiffSt
   }
 }
 
+function recordText(record: Record<string, unknown>, review: ReleaseReview): string {
+  const texts = [review, { clean: review.clean }, undefined].map((kept) => `${JSON.stringify({ ...record, review: kept })}\n`);
+  return texts.find((text) => Buffer.byteLength(text) <= MAX_RESULT_BYTES) ?? `${JSON.stringify(record)}\n`;
+}
+
 async function recordSelfDeploy(deps: SelfDeployDeps, settings: RunSettings, accepted: SelfDeployAccepted, commitSha: string, review: { diff: DiffStat | undefined; reviewedFiles: string[]; summary: ReleaseReview }, notes: ReleaseNotes | undefined): Promise<void> {
   if (settings.recordFile === undefined) {
     deps.print('self-deploy: BULLPEN_SELF_DEPLOY_FILE is not set; not recording the self_deploy_id');
     return;
   }
   const { diff, reviewedFiles, summary } = review;
-  const record = { self_deploy_id: accepted.self_deploy_id, ticket: settings.ticket.id, commit_sha: commitSha, ...(diff === undefined ? {} : { diff }), reviewed_files: reviewedFiles, review: summary, ...(notes === undefined ? {} : { notes }) };
+  const record = { self_deploy_id: accepted.self_deploy_id, ticket: settings.ticket.id, commit_sha: commitSha, ...(diff === undefined ? {} : { diff }), reviewed_files: reviewedFiles, ...(notes === undefined ? {} : { notes }) };
   try {
-    await deps.writeTextFile(settings.recordFile, `${JSON.stringify(record)}\n`);
+    await deps.writeTextFile(settings.recordFile, recordText(record, summary));
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     deps.print(`self-deploy: could not record the self_deploy_id: ${reason}`);
