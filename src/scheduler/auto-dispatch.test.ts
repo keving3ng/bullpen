@@ -591,4 +591,7 @@ test('BULLPEN infra path: Kevin\'s own infra ticket is offered with no start app
   assert.equal(byId.get('INFRA-1')?.verdict, 'admissible', byId.get('INFRA-1')?.reason);
   assert.equal(byId.get('INFRA-1')?.start, undefined);
   assert.equal(byId.get('INFRA-2')?.start?.status, 'approved', 'its start is read from Kevin\'s approval');
+  const { sideBranch: _sideBranch, ...plain } = infra;
+  const [withoutPath] = await setup().run({ projects: [plain], ready: { infra: [own] } });
+  assert.equal(withoutPath?.start?.status, 'approved', 'without the side-branch path the same ticket goes by the approval');
 });

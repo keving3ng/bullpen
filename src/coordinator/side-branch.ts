@@ -1,4 +1,5 @@
 import { isDeniedPath } from './denied-paths.js';
+import { isInstructionFileName } from './docs-guard.js';
 import type { RawChange } from './docs-guard.js';
 import { isInstructionPath } from './instruction-paths.js';
 import { mayRunOnSideBranch } from './workflow-triggers.js';
@@ -6,8 +7,8 @@ import { mayRunOnSideBranch } from './workflow-triggers.js';
 const SIDE_BRANCH_REF = /^refs\/heads\/bullpen\/[A-Z][A-Z0-9_]*-[1-9][0-9]*$/;
 const PLAIN_FILE_MODES: readonly string[] = ['100644', '100755'];
 const CHANGE_MODES: readonly string[] = [...PLAIN_FILE_MODES, '000000'];
-const AGENT_FOLDERS: readonly string[] = ['.github', '.git', '.claude', '.cursor'];
-const AGENT_FILES: readonly string[] = ['claude.md', 'claude.local.md', 'agents.md', 'gemini.md', '.mcp.json'];
+const PRINTABLE_ASCII = /^[ -~]+$/;
+const ALLOWED_DOT_FILES: readonly string[] = ['.gitignore', '.dockerignore', '.env.example'];
 const WORKFLOWS_DIR = '.github/workflows';
 const WORKFLOW_FILE = /\.ya?ml$/i;
 const TREE_ENTRY = /^([0-7]{6}) [a-z]+ ([0-9a-f]{40})\t([\s\S]+)$/;
@@ -20,8 +21,10 @@ export function isSideBranchRef(ref: string): boolean {
 
 function runsOrInstructs(path: string): boolean {
   const segments = path.split('/');
-  return isInstructionPath(path) || segments.some((segment) => AGENT_FOLDERS.includes(segment))
-    || AGENT_FILES.includes(segments.at(-1) ?? '');
+  const fileName = segments.at(-1) ?? '';
+  const hidden = segments.slice(0, -1).some((segment) => segment.startsWith('.'))
+    || (fileName.startsWith('.') && !ALLOWED_DOT_FILES.includes(fileName));
+  return !PRINTABLE_ASCII.test(path) || hidden || isInstructionPath(path) || isInstructionFileName(fileName);
 }
 
 function isRefusedChange(change: RawChange, patterns: readonly string[]): boolean {

@@ -119,6 +119,8 @@ async function stage(work: string, path: string): Promise<void> {
 const AGENT_PATHS = [
   '.claude/settings.json', 'services/app/.claude/hooks/start.sh', '.Claude/settings.json', '.cursor/rules/a.mdc', 'services/.CURSOR/mcp.json',
   'GEMINI.md', 'services/app/gemini.md', 'services/app/claude.md', 'services/app/Agents.md', 'CLAUDE.local.md', '.mcp.json', 'services/app/.MCP.json',
+  '.codex/config.toml', 'services/.gemini/settings.json', 'AGENTS.override.md', '.cursorrules', 'services/app/.windsurfrules',
+  'services/app/copilot-instructions.md', '.vscode/tasks.json', '.gitattributes', 'services/app/AGENT\u017f.md', 'services/app/caf\u00e9.yaml',
 ];
 
 test('BULLPEN infra path: agent instruction and hook files are refused at any depth and in any case', async () => {
@@ -130,6 +132,13 @@ test('BULLPEN infra path: agent instruction and hook files are refused at any de
   assert.ok(outcome.kind === 'denied', JSON.stringify(outcome));
   assert.deepEqual([...outcome.matches].sort(), [...AGENT_PATHS].sort());
   assert.equal(await f.remoteRefs(), before);
+});
+
+test('BULLPEN infra path: the ordinary dot files jonas-config uses can still change', async () => {
+  const f = await fixture();
+  for (const path of ['.gitignore', '.env.example', 'services/app/.dockerignore']) write(f.work, path, 'x\n');
+  await commitAll(f.work, 'ordinary');
+  assert.equal((await f.push()).kind, 'pushed');
 });
 
 test('BULLPEN infra path: the denied list matches in any case on a side branch', async () => {
@@ -174,6 +183,19 @@ test('BULLPEN infra path: a commit based on an old main whose workflow runs on e
   const outcome = await f.push();
   assert.ok(outcome.kind === 'failed' && outcome.message.includes('.github/workflows/test.yml'), JSON.stringify(outcome));
   assert.equal(await f.remoteRefs(), before);
+});
+
+test('BULLPEN infra path: a live workflow added to main after the run started stops the push', async () => {
+  const f = await fixture();
+  const old = await run(['rev-parse', 'HEAD'], f.work);
+  write(f.work, '.github/workflows/test.yml', PULL_REQUEST_WORKFLOW);
+  await commitAll(f.work, 'add a pull request workflow');
+  await run(['push', '--quiet', 'origin', 'HEAD:main'], f.work);
+  await run(['checkout', '--quiet', old], f.work);
+  write(f.work, 'services/app/config.yaml', 'a: 2\n');
+  await commitAll(f.work, 'harmless change on old main');
+  const outcome = await f.push();
+  assert.ok(outcome.kind === 'failed' && outcome.message.includes('.github/workflows/test.yml'), JSON.stringify(outcome));
 });
 
 test('BULLPEN infra path: a main workflow that runs on pull requests stops every side push, and so does an empty run', async () => {

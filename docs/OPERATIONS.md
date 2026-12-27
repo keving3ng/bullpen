@@ -258,8 +258,9 @@ On:
   only) with the write token, which is read for that push alone. It opens no pull request and blocks the ticket for Kevin
   with the compare link. Merging is his.
 - It pushes nothing, and keeps the commit locally, when the commits change a path in the list in `src/infra-branches.ts`
-  or anything under `.github/`, or an agent instruction or hook file (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.mcp.json`,
-  `.claude/`, `.cursor/`) at any depth, all matched whatever the letter case, add, change or remove a symlink or submodule, change nothing, or when a workflow in main
+  or a path with anything but printable ASCII, a dot file or dot directory other than `.gitignore`, `.dockerignore` and
+  `.env.example`, or an agent instruction file (names starting `claude`, `agents`, `gemini`, `copilot`, `cursor` and the
+  others the docs check knows) at any depth, all matched whatever the letter case, add, change or remove a symlink or submodule, change nothing, or when a workflow in main
   or in the commit could run on a side branch push or pull request. Only `workflow_dispatch`, `schedule` and a `push`
   whose `branches` is exactly `main` count as safe.
 
