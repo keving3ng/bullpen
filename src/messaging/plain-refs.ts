@@ -89,9 +89,9 @@ function tidy(line: string): string {
 }
 
 const NOTHING_LEFT = 'Bullpen has an update with only technical details; they are in Workbench.';
-const DETAILS_START = /^[ \t]*Details:/;
+const DETAILS_START = /^[ \t]*Details:(?!.*[ \t](?:Decision|Action):)/;
 const DETAILS_END = /^[ \t]*(?:$|Decision:|Action:)/;
-const INLINE_DETAILS = /(?<=[.!?])[ \t]+Details:.*$/;
+const INLINE_DETAILS = /(?<=[.!?])[ \t]+Details:.*?(?=[ \t](?:Decision|Action):|$)|^[ \t]*Details:.*?[ \t](?=(?:Decision|Action):)/;
 
 export function plainRefs(text: string): string {
   const out: string[] = [];
