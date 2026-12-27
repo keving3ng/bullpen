@@ -99,6 +99,8 @@ async function fakeServiceStatus(world: World, service: string): Promise<KegServ
   return { service, healthy: !world.unhealthy.has(service), detail: {} };
 }
 
+const TWO_RUNS_OVERALL = { daytime: 2, sprint: 2 };
+
 function harness(options: { db?: DatabaseSync; world?: World } = {}): Harness {
   const db = options.db ?? openDatabase(':memory:');
   seedDirectiveZero(db);
@@ -574,7 +576,6 @@ function withDispatcher(h: Harness): DispatchSpy {
 test('BULLPEN-536: a run end starts the idle repo\'s ticket under #0 without waking Leon, who reads of it on the next wake', async () => {
   const h = harness({ world: emptyWorld(DAYTIME_NOW) });
   const spy = withDispatcher(h);
-  h.world.active = [activeRun('run-1', 'vivisualizer', 'V-0', DAYTIME_NOW)];
   h.world.ready = { pour: [ticket('P-2', 'pour', 2), ticket('P-1', 'pour', 1)], vivi: [ticket('V-1', 'vivi')] };
   await heartbeatAfterRunEnd(h.deps, activeRun('run-0', 'overpour', 'P-0', DAYTIME_NOW));
   assert.deepEqual(spy.calls, [{ project: 'overpour', ticket: 'P-1', directiveId: 0, priority: 1, autonomous: true }]);
@@ -653,6 +654,7 @@ test('BULLPEN-290: the top runnable tickets across idle repos start in priority 
   for (const now of [DAYTIME_NOW, OVERNIGHT_NOW]) {
     const h = harness({ world: emptyWorld(now) });
     const spy = withDispatcher(h);
+    h.deps.runLimits = TWO_RUNS_OVERALL;
     h.world.ready = { pour: [ticket('P-1', 'pour')], vivi: [ticket('V-1', 'vivi', now === DAYTIME_NOW ? 1 : 2), ticket('V-2', 'vivi')] };
     const order = now === DAYTIME_NOW ? ['V-1', 'P-1'] : ['P-1', 'V-1'];
     const result = await runHeartbeat(h.deps);
@@ -661,6 +663,24 @@ test('BULLPEN-290: the top runnable tickets across idle repos start in priority 
     const quiet = await runHeartbeat(h.deps);
     assert.equal(quiet.wokeLeon, false);
     assert.equal(spy.calls.length, 2);
+  }
+});
+
+test('BULLPEN-398: once runs across repos fill the overall ceiling, no further start is attempted and a P0 wait reads as busy', async () => {
+  const cases: Array<[name: string, alreadyRunning: number, attempted: string[]]> = [
+    ['full before the beat', 3, []],
+    ['filled by the first start of the beat', 2, ['P-0']],
+  ];
+  for (const [name, alreadyRunning, attempted] of cases) {
+    const h = harness({ world: emptyWorld(DAYTIME_NOW) });
+    const spy = withDispatcher(h);
+    h.deps.runLimits = { daytime: 3, sprint: 3 };
+    h.world.active = Array.from({ length: alreadyRunning }, (_, i) => activeRun(`run-${i}`, `elsewhere-${i}`, `E-${i}`, DAYTIME_NOW));
+    h.world.ready = { pour: [ticket('P-0', 'pour', 0)], vivi: [ticket('V-0', 'vivi', 0)] };
+    await runHeartbeat(h.deps);
+    assert.deepEqual(spy.calls.map((call) => call.ticket), attempted, name);
+    const waits = h.db.prepare("SELECT ticket, json_extract(payload, '$.reason') AS reason FROM events WHERE kind = 'p0_wait' ORDER BY ticket").all();
+    assert.deepEqual(waits.map((row) => [row['ticket'], row['reason']]), ['P-0', 'V-0'].filter((id) => !attempted.includes(id)).map((id) => [id, 'repo_busy']), name);
   }
 });
 
@@ -1045,6 +1065,7 @@ test('BULLPEN-70: a command the resource guard stopped wakes Leon once, fenced a
 test('BULLPEN-532: across repos the higher score auto-starts first', async () => {
   const h = harness({ world: emptyWorld(DAYTIME_NOW) });
   const spy = withDispatcher(h);
+  h.deps.runLimits = TWO_RUNS_OVERALL;
   h.world.ready = { pour: [{ ...ticket('P-LOW', 'pour'), score: 0.2 }], vivi: [{ ...ticket('V-HIGH', 'vivi'), score: 1.5 }] };
   await runHeartbeat(h.deps);
   assert.deepEqual(spy.calls.map((call) => call.ticket), ['V-HIGH', 'P-LOW']);

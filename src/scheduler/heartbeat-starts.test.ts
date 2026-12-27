@@ -341,6 +341,7 @@ test('a run handed back because the text changed at the claim is asked about at 
 test('Keg down or without the API: nothing protected starts, even once approved, it is logged, and other projects go on', async () => {
   for (const mode of ['down', 'without_api'] as const) {
     const w = world();
+    w.deps.runLimits = { daytime: 2, sprint: 2 };
     w.add('BULLPEN-1', 'bullpen');
     w.add('BENCH-1', 'bench');
     await w.beat();

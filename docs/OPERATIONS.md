@@ -1342,7 +1342,8 @@ otherwise the reason is `daytime_reserve`.
   `BULLPEN_DAYTIME_MAX_RUNS` (default 3). In a sprint, and near a weekly reset with usage left (BULLPEN-305), the
   ceiling is `BULLPEN_SPRINT_MAX_RUNS` (default 3, so a sprint does not raise it). With stale usage it drops lower
   (see below). The ceiling is about ticket runs: the release job may start beside three running tickets, so an
-  update never waits on them.
+  update never waits on them. The heartbeat counts the same total and attempts no automatic start at the ceiling; a
+  P0 left waiting logs `repo_busy`.
 
 - **Live overrides (BULLPEN-428):** Kevin's `/sprint on|off|auto` and `/runlimit <N>|auto` (N: a whole number from 1 to 16) apply from
   the next dispatch or pacer decision, with no release. They are stored in `live_overrides`, so they survive a restart,

@@ -29,7 +29,7 @@ import { canJoinNextWake, withPendingChanges } from './wake-batching.js';
 import type { JobRunner } from './scheduler.js';
 import { errorMessage, isRecord } from '../errors.js';
 import { SerialQueue } from '../async.js';
-import { repoFull } from '../repo-limit.js';
+import { overallFull, repoFull } from '../repo-limit.js';
 import { RELEASE_STOP_OUTCOME } from '../run-outcomes.js';
 
 export interface HeartbeatSnapshot {
@@ -693,12 +693,10 @@ async function dispatchAutoStart(deps: HeartbeatDeps, dispatcher: Pick<Superviso
 }
 
 function nextAutoStart(deps: HeartbeatDeps, state: StoredHeartbeat, remaining: Set<ProjectConfig>, started: ReadonlySet<string>): { project: ProjectConfig; top: ReadyCandidate } | undefined {
-  const running = deps.supervisor.activeRuns().map((run) => run.project);
-  const runCeiling = runCeilingNow(deps);
+  if (overallFull(deps.supervisor.activeRuns().length, runCeilingNow(deps))) return undefined;
   const now = deps.now();
   let best: { project: ProjectConfig; top: ReadyCandidate } | undefined;
   for (const project of remaining) {
-    if (repoFull(project.name, running, runCeiling)) continue;
     const top = pickAutoStart(deps, state, project, now, started);
     if (top && (!best || byPriorityThenScore(top, best.top) < 0)) best = { project, top };
   }
@@ -730,7 +728,7 @@ function p0WaitReason(deps: HeartbeatDeps, state: StoredHeartbeat, project: Proj
   if (candidate.verdict !== 'admissible') return candidate.reason ?? candidate.verdict;
   const refusal = refusals.get(candidate.ticket) ?? lateRefusal(deps, candidate, deps.now());
   if (refusal !== undefined) return refusal;
-  if (repoFull(project.name, deps.supervisor.activeRuns().map((run) => run.project), runCeilingNow(deps))) return REPO_BUSY_REASON;
+  if (overallFull(deps.supervisor.activeRuns().length, runCeilingNow(deps))) return REPO_BUSY_REASON;
   if (isWorkbenchProject(project) && candidate.start?.trusted !== true) return 'creator_not_trusted_for_automatic_start';
   if (candidate.directiveId !== READY_QUEUE_DIRECTIVE_ID) return `left_to_leon: linked to directive #${candidate.directiveId}`;
   return 'behind_another_ticket_in_this_repo';
