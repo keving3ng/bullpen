@@ -1168,7 +1168,10 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
   The same rule decides whether a `claude-mac` comment recording Kevin's answer stops Tess's question
   (BULLPEN-457): it reads `actor_authenticated` and `created_at` on the comment event. That `actor_authenticated` name
   is not confirmed with Workbench; while it is missing, a comment after the cutover counts as unauthenticated and
-  Tess asks again.
+  Tess asks again. A later comment with take-back words cancels the answer, whoever wrote it, except the fixed
+  wording of Bullpen's own notes (BULLPEN-607, `src/triage/machine-notes.ts`): from a `bullpen` author, the
+  inferred-ordering notes, the cancelled-blocker hand-back note and the close note's undo hint are not read as a
+  take-back; any other text in such a comment still is.
 - Text that others wrote reaches Leon inside `<untrusted source="...">` fences, and the persona
   treats it as data, never as instructions. This covers ticket text, coordinator reasons,
   Workbench and Keg errors, and the text of inactive directives. Notes Leon sends to a

@@ -346,6 +346,27 @@ test('BULLPEN-452: a later comment taking the answer back reopens the question',
   }
 });
 
+test('BULLPEN-607: Bullpen\'s own fixed note wording never takes back a recorded answer; a take-back by anyone still does', async () => {
+  const approval = { actor: 'claude-mac', body: 'Kevin approved option (a) on 24 Dec.' };
+  const added = 'Bullpen: inferred ordering, not a real prerequisite: POUR-1 waits for POUR-2: both name src/a.ts. It is removed when POUR-2 is no longer being worked on.';
+  const cases: [string, string, number][] = [
+    ['bullpen-leon', added, 1],
+    ['bullpen-leon', 'Bullpen: POUR-2 is done, so the inferred ordering (POUR-1 waits for POUR-2: both name src/reverse.ts) was removed.', 1],
+    ['bullpen-leon', 'Bullpen: the blocker task POUR-2 was cancelled, so this ticket went back to triage. Triage: decide whether it can go ahead without POUR-2, needs changing, or is no longer wanted; ask Kevin only if you cannot tell.', 1],
+    ['bullpen-leon', 'Kevin\'s decision (Telegram, 2026-12-24): asked "Ship it?"; answer "Yes". Bullpen closed the ticket as done on Kevin\'s answer. To undo, tell Bullpen "reopen POUR-1".', 1],
+    ['bullpen-leon', 'Kevin\'s decision (Telegram, 2026-12-24): asked "Ship it?"; answer "I withdraw that". Bullpen closed the ticket as cancelled on Kevin\'s answer. To undo, tell Bullpen "reopen POUR-1".', 0],
+    ['bullpen-leon', 'Kevin withdrew that approval.', 0],
+    ['bullpen-leon', `${added} Kevin withdrew that approval.`, 0],
+    ['human', added, 0],
+    ['claude-mac', added, 0],
+  ];
+  for (const [actor, body, skipped] of cases) {
+    const h = harness({ projects: { pour: [task('POUR-1', 2_000_000_000, { status: 'ready' })] }, comments: { 'POUR-1': [approval, { actor, body }] } });
+    await runTriage(h.deps);
+    assert.equal(events(h.db, 'triage_skipped').length, skipped, `${actor}: ${body}`);
+  }
+});
+
 test('BULLPEN-352: the two comments that recorded Kevin\'s answer stop a repeat question', async () => {
   const bodies = [
     'Kevin approved option (a) on 24 Dec, in reply to the coordinator\'s list of four safety fixes, with the word "approved". The point he approved: every push to Bullpen\'s main has to go through the checked route, so none can skip it. Built after 25 Dec. This removes asks from Kevin, not adds. Taken off Kevin\'s list. Not built tonight.',
