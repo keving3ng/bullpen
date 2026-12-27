@@ -36,8 +36,8 @@ test('prepareWorktreeFromBundle inits a missing clone, names origin, fetches mai
     calls.map((c) => c.args),
     [
       ['init', '--quiet', repoDir],
-      ['config', 'remote.origin.url', URL],
-      ['config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*'],
+      ['config', '--replace-all', 'remote.origin.url', URL],
+      ['config', '--replace-all', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*'],
       ['fetch', '--quiet', '--no-tags', BUNDLE, '+refs/heads/main:refs/remotes/origin/main'],
       ['worktree', 'prune'],
       ['worktree', 'add', '-B', 'bullpen/POUR-7', worktreeDir, 'origin/main'],

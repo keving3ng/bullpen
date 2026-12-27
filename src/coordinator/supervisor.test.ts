@@ -1927,7 +1927,7 @@ test('jonas-config: the tool cache is created from Bullpen\'s bundle before the 
   await dispatchAndWait(h);
   const toolDir = join(h.dataDir, 'repos', 'jonas-config');
   assert.deepEqual(h.gitCalls[0]?.args, ['init', '--quiet', toolDir]);
-  assert.deepEqual(h.gitCalls[1]?.args, ['config', 'remote.origin.url', KEG_CLI_REPO]);
+  assert.deepEqual(h.gitCalls[1]?.args, ['config', '--replace-all', 'remote.origin.url', KEG_CLI_REPO]);
   assert.equal(h.gitCalls[3]?.args[0], 'fetch');
   assert.ok(h.gitCalls[3]?.args[3]?.endsWith('jonas-config-main.bundle'));
   assert.equal(h.gitCalls[0]?.env?.['GITHUB_TOKEN'], undefined);
@@ -4670,7 +4670,7 @@ test('guarded run: spawns as the guarded uid/gid; its clone, run dir and memory 
   assert.equal(spawn?.env['BULLPEN_MEMORY_SHARED'], join(h.dataDir, 'memory', 'guarded-shared'));
   const clone = join(guardedRepos, 'overpour');
   assert.deepEqual(h.guardedGitCalls.slice(0, 6).map((c) => c.args.slice(0, 2)), [
-    ['init', '--quiet'], ['config', 'remote.origin.url'], ['config', 'remote.origin.fetch'], ['fetch', '--quiet'], ['worktree', 'prune'], ['worktree', 'add'],
+    ['init', '--quiet'], ['config', '--replace-all', 'remote.origin.url'], ['config', '--replace-all', 'remote.origin.fetch'], ['fetch', '--quiet'], ['worktree', 'prune'], ['worktree', 'add'],
   ]);
   assert.ok(h.guardedGitCalls.slice(1).every((c) => c.cwd === clone));
   assert.ok(h.guardedGitCalls[3]?.args.includes(join(runDir, 'main.bundle')));
