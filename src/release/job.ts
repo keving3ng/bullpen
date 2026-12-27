@@ -844,7 +844,7 @@ export class ReleaseJob {
       joined = await this.deps.supervisor.joinCandidate(this.deps.projectName, { expectedHead: head, candidate: base, branch: live.branch });
     } catch (error) {
       this.event('error', { stage: 'release_join_failed', candidate: base, message: errorMessage(error) });
-      await this.noticeOnce({ kind: 'job_report', message: 'release.join_failed', ref: `release:join:${base}`, text: "⚠ Bullpen could not tidy up after its last partial update\nThe next update still goes ahead, but Keg will ask for your tap on it." });
+      await this.noticeOnce({ kind: 'job_report', message: 'release.join_failed', ref: `release:join:${base}`, text: "⚠ Bullpen could not tidy up after its last partial update\nThe next update still goes ahead. Keg asks for your tap only if its review objects or cannot run, or it cannot compare the update with what is live." });
       return false;
     }
     this.joined.add(base);
