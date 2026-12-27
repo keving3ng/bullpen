@@ -353,7 +353,8 @@ to) and `jonas_config_reach` (it can push to jonas-config: take that access away
 **Held projects.** open-volleyball-analysis is reserved for its own agents. Nothing in it starts by any path (heartbeat,
 Leon, typed start, usage override, P0, hand-off), matched by Workbench id `openvball` or a repository named
 `open-volleyball-analysis`, also when the file lists it. No label releases a ticket; releasing single tickets is a later
-ticket. Claims are not touched.
+ticket. Claims are not touched. While the repository of a held, excluded or protected Workbench project cannot be
+checked, no new project is added.
 
 ## Deploy-only reruns for merged work
 

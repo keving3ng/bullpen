@@ -209,6 +209,17 @@ function addUnlessLeftOut(deps: WorkbenchProjectSyncDeps, entry: Listed, listed:
   addListed(deps, entry, listed, reach);
 }
 
+function isGuarded(deps: WorkbenchProjectSyncDeps, entry: Listed): boolean {
+  const { project, slug } = entry;
+  const owners = [...GUARDED_REPO_OWNERS.values()];
+  const listedProject: ProjectConfig = { name: projectName(project), kind: 'code', workbenchProject: project.id, repo: project.repoUrl ?? '', testCommand: [], deploy: { kind: 'none' } };
+  return isExcluded(deps, entry) || owners.includes(project.id) || GUARDED_REPO_OWNERS.has(slug?.repo.toLowerCase() ?? '') || deps.isProtected(listedProject);
+}
+
+function uncheckedGuarded(deps: WorkbenchProjectSyncDeps, listed: readonly Listed[], reach: ReadonlyMap<string, RepoReach>): string[] {
+  return listed.filter((entry) => entry.slug !== undefined && !reach.has(slugKey(entry.slug)) && isGuarded(deps, entry)).map((entry) => entry.project.id);
+}
+
 export async function syncWorkbenchProjects(deps: WorkbenchProjectSyncDeps): Promise<void> {
   try {
     const listed = [...(await deps.workbench.listProjects())]
@@ -216,6 +227,11 @@ export async function syncWorkbenchProjects(deps: WorkbenchProjectSyncDeps): Pro
       .map((project) => ({ project, slug: githubSlug(project.repoUrl) }));
     const reach = await readAllReach(deps, listed);
     reportReach(deps, listed, reach);
+    const unchecked = uncheckedGuarded(deps, listed, reach);
+    if (unchecked.length > 0) {
+      note(deps, SYNC_STAGE, 'guarded', `no project is added until the repository of ${unchecked.join(', ')} can be checked`);
+      return;
+    }
     for (const entry of listed) addUnlessLeftOut(deps, entry, listed, reach);
   } catch (error) {
     note(deps, SYNC_STAGE, 'sync', `the Workbench projects could not be synced, so the current list stays: ${errorMessage(error)}`);

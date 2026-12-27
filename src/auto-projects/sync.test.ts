@@ -221,3 +221,23 @@ test('a renamed repository cannot be taken by another project under its new name
     assert.ok(s.notes('workbench_project').some((text) => text.includes(`other is not run by Bullpen: kev/renamed is also claimed by ${id}`)), id);
   }
 });
+
+test('nothing is added while the repository of a held, excluded or protected project cannot be checked', async () => {
+  const guarded = [['openvball', 'open-volleyball'], ['jem', 'jem'], ['agentconfig', 'agents']] as const;
+  for (const [id, name] of guarded) {
+    const s = setup([listed(id, name, 'git@github.com:kev/old-slug.git'), listed('other', 'other', 'git@github.com:kev/renamed.git')]);
+    s.repos.set('kev/old-slug', { status: 502 });
+    await s.sync();
+    assert.deepEqual(s.names(), ['overpour'], id);
+    s.repos.set('kev/old-slug', { fullName: 'kev/renamed' });
+    await s.sync();
+    assert.deepEqual(s.names(), ['overpour'], id);
+  }
+});
+
+test('an outage on an ordinary project\'s repository does not hold up the others', async () => {
+  const s = setup([listed('coffer', 'coffer', 'git@github.com:kev/coffer.git'), listed('map', 'matchamap', 'git@github.com:kev/matchamap.git')]);
+  s.repos.set('kev/coffer', { status: 502 });
+  await s.sync();
+  assert.deepEqual(s.names(), ['overpour', 'matchamap']);
+});
