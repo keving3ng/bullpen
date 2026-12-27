@@ -218,6 +218,7 @@ export interface ReleaseJobDeps {
     autonomousClaudeAuth(priority: number, options: { skipWeeklyPace?: boolean; skipConcurrency?: boolean; onDenied?: (decision: PacerDecision) => void }): Promise<ClaudeAuth | undefined>;
   };
   keg: ReleaseKeg;
+  mantaTakesSideBranches?: boolean;
   workbench: Pick<WorkbenchClient, 'getTicket' | 'getTicketState' | 'updateTicket' | 'createTicket' | 'comment'>;
   workbenchProject: string;
   recordLiveRelease: LiveReleaseRecorder;
@@ -1223,7 +1224,7 @@ export class ReleaseJob {
 
   private async shipPassing(row: ReleaseRow, plan: Plan, search: FallbackSearch, findings: string | undefined): Promise<FallbackResult> {
     const holds = fallbackHolds(plan.tickets.filter((id) => !plan.reverted.includes(id)));
-    if (plan.base === undefined || holds.length === 0) return 'refused';
+    if (!this.deps.mantaTakesSideBranches || plan.base === undefined || holds.length === 0) return 'refused';
     await this.end(row, 'abandoned', 'the change was refused and names no ticket; smaller releases are tried', undefined, findings === undefined ? {} : { findings });
     this.search = search;
     try {
@@ -1310,7 +1311,7 @@ export class ReleaseJob {
 
   private async holdBlamed(row: ReleaseRow, plan: Plan, blamed: readonly string[], findings: string | undefined, retry = false): Promise<boolean> {
     const delivered = plan.tickets.filter((id) => !plan.reverted.includes(id));
-    if (plan.base === undefined || blamed.length === 0 || !blamed.every((id) => delivered.includes(id)) || blamed.length >= delivered.length) return false;
+    if (!this.deps.mantaTakesSideBranches || plan.base === undefined || blamed.length === 0 || !blamed.every((id) => delivered.includes(id)) || blamed.length >= delivered.length) return false;
     let candidate: Candidate;
     try {
       candidate = await this.deps.supervisor.buildCandidate(this.deps.projectName, { releaseId: randomBytes(RELEASE_ID_BYTES).toString('hex'), expectedHead: plan.mainHead, base: plan.base, held: [...plan.held, ...blamed], alreadyLive: plan.alreadyLive });

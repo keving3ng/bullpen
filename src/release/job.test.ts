@@ -105,6 +105,7 @@ interface Setup {
   pacerRetryAt?: number;
   joinFails?: boolean;
   candidateFails?: boolean;
+  mantaTakesSideBranches?: boolean;
   dependents?: string[];
   loosens?: string;
   outcomes?: ReleaseRunOutcome[];
@@ -181,6 +182,7 @@ function setup(options: Setup = {}) {
   let accepted = options.accepted ?? true;
   let mintFailures = options.mintFailures ?? 0;
   const deps: ReleaseJobDeps = {
+    mantaTakesSideBranches: options.mantaTakesSideBranches ?? true,
     ...(options.followPollMs === undefined ? {} : { followPollMs: options.followPollMs }),
     onHoldLifted: () => { lifted.push(clock.now.toISOString()); },
     usageRows: { record: (row) => { usage.push(row); }, flush: async () => undefined },
@@ -766,6 +768,14 @@ test('BULLPEN-626: a refusal naming no ticket or line leaves its redacted cause 
     assert.equal((h.comments[0]?.body ?? '').includes('login?t='), false, name);
     const block = listEvents(h.db, 0, 500).map((event) => event.payload).find((payload) => payload['stage'] === REVIEWER_BLOCKED_STAGE);
     if (name === 'a failed test run') assert.match(String(block?.['blockReason']), expected, name);
+  }
+});
+
+test('BULLPEN-627: while Manta rejects commits that are not on main, a refusal submits no partial release and main fails whole', async () => {
+  for (const [name, refusal] of [['a blamed ticket', blockedOn(['BULLPEN-95'])], ['no ticket named', UNNAMED_REFUSAL]] as const) {
+    const h = setup({ accepted: false, outcomes: [refusal], subjects: [...SUBJECTS], mantaTakesSideBranches: false });
+    await h.beats(2);
+    assert.deepEqual([h.candidates.length, h.runs.length, releaseStates(h)], [0, 1, ['failed']], name);
   }
 });
 
