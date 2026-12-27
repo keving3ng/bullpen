@@ -8,7 +8,9 @@ import type { WindowReading } from './readings.js';
 import { errorMessage } from '../errors.js';
 import { TimeoutError, withTimeout } from '../async.js';
 import { probeByTurn } from './turn-probe.js';
-import type { TurnQueryFn } from './turn-probe.js';
+import { meteredQuery } from './model-calls.js';
+import type { UsageRowSink } from './usage-rows.js';
+import type { QueryFn } from '../leon/agent.js';
 
 const PROBE_TIMEOUT_MS = 20_000;
 const PROBE_ACTOR = 'usage-probe';
@@ -38,7 +40,7 @@ export interface UsageProbeDeps {
   redactor: Redactor;
   now: () => Date;
   timeoutMs?: number;
-  turn?: TurnQueryFn;
+  turn?: { query: QueryFn; usageRows: UsageRowSink };
 }
 
 export type UsageProbe = (() => Promise<WindowReading[] | undefined>) & { available: () => boolean; lastMiss: () => string | undefined };
@@ -87,10 +89,11 @@ export function createUsageProbe(deps: UsageProbeDeps): UsageProbe {
     } catch {}
   }
 
-  async function readByTurn(turn: TurnQueryFn, env: Record<string, string>): Promise<WindowReading[] | undefined> {
+  async function readByTurn(turn: NonNullable<UsageProbeDeps['turn']>, env: Record<string, string>): Promise<WindowReading[] | undefined> {
     const abortController = new AbortController();
+    const metered = meteredQuery(turn.query, deps.db, deps.redactor, 'usage_probe', turn.usageRows);
     try {
-      const result = await probeByTurn({ query: turn, options: buildOptions(deps, env, abortController), timeoutMs, now: deps.now });
+      const result = await probeByTurn({ query: metered, options: buildOptions(deps, env, abortController), timeoutMs, now: deps.now });
       lastMiss = result.miss === undefined ? undefined : deps.redactor.redact(result.miss);
       return result.readings;
     } finally {

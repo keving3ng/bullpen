@@ -1580,8 +1580,8 @@ keeps it unknown and its report counts the unknown rows), never as a stand-in 0.
   An attempt that ended before its result line is flagged `interrupted`: its streamed input and cache tokens and
   their priced estimate stand in, its output count (a streamed placeholder) is unknown and flagged
   `output_placeholder`; with nothing streamed, everything is unknown.
-- One row per SDK query of Leon's chat, triage, the audit, the blog drafter, the live check, the message router
-  and the shadow judge, with no ticket (Workbench's unattributed bucket), keyed
+- One row per SDK query of Leon's chat, triage, the audit, the blog drafter, the live check, the message router,
+  the shadow judge and the usage probe's fallback turn, with no ticket (Workbench's unattributed bucket), keyed
   `<session_id>:unattributed:<result uuid>`: Leon's session is resumed across turns, so each turn is its own row.
   A turn whose own totals cannot be known is a row of unknowns flagged `usage_unknown`; a query that ended
   without a result line (it threw, or its caller stopped reading) is a row of unknowns flagged `interrupted`,
@@ -1590,8 +1590,8 @@ keeps it unknown and its report counts the unknown rows), never as a stand-in 0.
   `idempotency_key`, `session_id`, `task_id` (null when unattributed), `source` (`coordinator` or the SDK
   workload), `machine` (`jonas`), `model`, the raw `input_tokens`, `output_tokens`, `cache_read_input_tokens`,
   `cache_creation_input_tokens`, `estimated_cost_usd`, `quality_flags` (null when there are none, so a later
-  post can still add them) and `recorded_at`. The run, attempt and per-model detail stay in Bullpen: the receiver
-  has no field for them.
+  post can still add them), `recorded_at`, `run_id`, `attempt` and `model_usage` (each model's four token counts,
+  null when unknown or when there are more than 20 models).
 - The key is the idempotency key on both sides. Storing a key again only fills what is still unknown, never a
   measured value or `recorded_at`. The exception (BULLPEN-387) is a row flagged `interrupted`: a later fully
   measured report of its key replaces the streamed counts, estimate, model and flags (Workbench does the same,
@@ -3464,7 +3464,7 @@ it never edits the ledger or the cap.
 ## Model-call meter (BULLPEN-161)
 
 Every finished SDK query of Tess's triage, the self-audit, the blog drafter, the live check, the message router, the
-shadow judge and Leon's own turns logs one `model_call` event (`src/usage/model-calls.ts`): `workload`, `models`,
+shadow judge, the usage probe's fallback turn and Leon's own turns logs one `model_call` event (`src/usage/model-calls.ts`): `workload`, `models`,
 `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `cost_usd` (the result line's
 `total_cost_usd`, list price, also on the subscription), `ms` and `ok`. Numbers only: no prompt or reply text. A
 failure to write the event never fails the query. Ask Leon for the model calls report (`report_details` kind

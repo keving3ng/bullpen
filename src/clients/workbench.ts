@@ -1,4 +1,4 @@
-import type { UsageRowPoster } from '../usage/usage-rows.js';
+import type { ModelTokens, UsageRow, UsageRowPoster } from '../usage/usage-rows.js';
 import { kevinQuestionBody } from '../blockers/format.js';
 import type { KevinQuestion } from '../blockers/format.js';
 import { isRecord } from '../errors.js';
@@ -571,6 +571,23 @@ export function createWorkbenchRunReporter(opts: WorkbenchClientOptions): Workbe
 
 const USAGE_ROW_REFUSALS = new Set([400, 413, 422]);
 
+const USAGE_ROW_MODEL_LIMIT = 20;
+
+function modelUsageWire(modelUsage: Record<string, ModelTokens> | null): JsonRecord | null {
+  const models = Object.entries(modelUsage ?? {});
+  if (models.length === 0 || models.length > USAGE_ROW_MODEL_LIMIT) return null;
+  return Object.fromEntries(models.map(([model, tokens]) => [model, tokensWire(tokens)]));
+}
+
+function tokensWire(tokens: ModelTokens | UsageRow): JsonRecord {
+  return {
+    input_tokens: tokens.inputTokens,
+    output_tokens: tokens.outputTokens,
+    cache_read_input_tokens: tokens.cacheReadTokens,
+    cache_creation_input_tokens: tokens.cacheWriteTokens,
+  };
+}
+
 export function createWorkbenchUsageRowPoster(opts: WorkbenchClientOptions): UsageRowPoster {
   return {
     async post(row) {
@@ -581,10 +598,10 @@ export function createWorkbenchUsageRowPoster(opts: WorkbenchClientOptions): Usa
         source: row.source,
         machine: AUDIT_MACHINE,
         model: row.model,
-        input_tokens: row.inputTokens,
-        output_tokens: row.outputTokens,
-        cache_read_input_tokens: row.cacheReadTokens,
-        cache_creation_input_tokens: row.cacheWriteTokens,
+        ...tokensWire(row),
+        run_id: row.runId,
+        attempt: row.attempt,
+        model_usage: modelUsageWire(row.modelUsage),
         estimated_cost_usd: row.estimatedCostUsd,
         quality_flags: row.flags.length === 0 ? null : row.flags,
         recorded_at: row.recordedAt,

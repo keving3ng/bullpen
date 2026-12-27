@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { errorMessage } from '../errors.js';
 import type { OutboxAnswer, WorkbenchOutbox } from '../workbench-outbox.js';
 
-export type UsageSource = 'coordinator' | 'leon_chat' | 'triage' | 'audit' | 'blog' | 'live_check' | 'router' | 'shadow_judge' | 'start_check' | 'question_check' | 'release_reviewer' | 'close_judge';
+export type UsageSource = 'coordinator' | 'leon_chat' | 'triage' | 'audit' | 'blog' | 'live_check' | 'router' | 'shadow_judge' | 'start_check' | 'question_check' | 'release_reviewer' | 'close_judge' | 'usage_probe';
 
 export const UNATTRIBUTED = 'unattributed';
 

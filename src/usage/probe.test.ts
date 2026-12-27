@@ -5,6 +5,9 @@ import { Redactor } from '../store/redact.js';
 import { createUsageProbe } from './probe.js';
 import type { UsageQueryFn } from './probe.js';
 import { TimeoutError } from '../async.js';
+import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
+import type { QueryFn } from '../leon/agent.js';
+import type { UsageRow } from './usage-rows.js';
 
 const NOW = new Date('2026-12-01T17:00:00.000Z');
 const SHORT_TIMEOUT_MS = 20;
@@ -44,16 +47,22 @@ function makeProbe(fn: UsageQueryFn, timeoutMs?: number, env: () => Promise<Reco
   return { probe, unavailableEvents };
 }
 
-test('BULLPEN-603: a usage call with no rate limits falls back to one minimal turn', async () => {
+test('BULLPEN-603: a usage call with no rate limits falls back to one minimal turn, recorded with no ticket (BULLPEN-219)', async () => {
   const { fn } = fakeQuery(async () => ({ rate_limits: null, rate_limits_available: false }));
   const asked: unknown[] = [];
   const info = { status: 'allowed', rateLimitType: 'five_hour', unifiedWindows: { five_hour: { utilization: 0.01 }, seven_day: { utilization: 0.02 } } };
+  const recorded: UsageRow[] = [];
+  const turn = async function* (params: Parameters<QueryFn>[0]): AsyncGenerator<SDKMessage, void> {
+    asked.push(params.options);
+    yield { type: 'rate_limit_event', rate_limit_info: info, session_id: 's-probe', uuid: 'u-1' } as unknown as SDKMessage;
+    yield {
+      type: 'result', subtype: 'success', is_error: false, session_id: 's-probe', uuid: 'u-2', total_cost_usd: 0.001,
+      modelUsage: { 'claude-haiku-5-5': { inputTokens: 10, outputTokens: 2, cacheReadInputTokens: 0, cacheCreationInputTokens: 5 } },
+    } as unknown as SDKMessage;
+  };
   const probe = createUsageProbe({
     query: fn,
-    turn: async function* (params) {
-      asked.push(params.options);
-      yield { type: 'rate_limit_event', rate_limit_info: info };
-    },
+    turn: { query: turn, usageRows: { record: (row) => recorded.push(row) } },
     env: () => ({}),
     cwd: '/tmp',
     db: openDatabase(':memory:'),
@@ -63,6 +72,7 @@ test('BULLPEN-603: a usage call with no rate limits falls back to one minimal tu
   const readings = await probe();
   assert.deepEqual(readings?.map((reading) => [reading.window, reading.utilization, reading.source]), [['five_hour', 0.01, 'probe'], ['seven_day', 0.02, 'probe']]);
   assert.equal(probe.lastMiss(), undefined);
+  assert.deepEqual(recorded.map((row) => [row.key, row.source, row.ticketId, row.inputTokens, row.outputTokens, row.cacheWriteTokens]), [['s-probe:unattributed:u-2', 'usage_probe', null, 10, 2, 5]]);
   const options = asked[0] as Record<string, unknown>;
   assert.deepEqual([options['maxTurns'], options['tools'], options['mcpServers'], options['settingSources']], [1, [], {}, []]);
 });
