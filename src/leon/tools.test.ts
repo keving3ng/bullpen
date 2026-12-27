@@ -899,6 +899,7 @@ test('BULLPEN-492: a ticket Kevin answered twice is never put to him again', asy
   }
   const result = await call(h, 'ask_kevin', { question: 'Allow the browser?', options: ['Allow', 'No'], ticket: 'POUR-1', new_since_his_answer: 'a different browser' });
   assert.match(result.text, /^not sent: .*He is not asked about POUR-1 again/);
+  assert.doesNotMatch(result.text, /hold it/, 'BULLPEN-504: hold_ticket is refused in the turns where this usually happens');
   assert.equal(h.sent.length, 0);
 });
 
