@@ -13,7 +13,7 @@ export type Outcome =
   | { kind: 'branch'; branch: string }
   | { kind: 'note'; text: string }
   | { kind: 'nothing' }
-  | { kind: 'stopped'; why: string };
+  | { kind: 'stopped'; why: string; spared?: boolean };
 
 export interface Claim {
   job: Job;
@@ -40,6 +40,7 @@ async function runClaim(claim: Claim, before: Reading, deps: TickDeps): Promise<
   let outcome: Outcome;
   try {
     outcome = await deps.work(claim.job, stop);
+    if (outcome.kind === 'stopped' && deps.halted() !== undefined) outcome = { ...outcome, spared: true };
   } catch (error) {
     const why = cutCredentialShapes(errorMessage(error));
     deps.log({ event: 'failed', ticketId, why });

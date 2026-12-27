@@ -39,6 +39,7 @@ function promptFor(ticket: WorkbenchTicket, writes: boolean): string {
 async function handBack(deps: QueueDeps, ticketId: string, token: string, outcome: Outcome): Promise<void> {
   const { workbench } = deps;
   if (outcome.kind !== 'stopped') deps.attempts.finish(ticketId);
+  else if (outcome.spared === true) deps.attempts.forgive(ticketId);
   if (outcome.kind === 'stopped') {
     await workbench.release(ticketId, token, `ChatGPT leftover job stopped, nothing handed over: ${outcome.why}`);
     return;

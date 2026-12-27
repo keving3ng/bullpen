@@ -13,7 +13,7 @@ import { handleChatgptCommand } from './command.js';
 import { proveIsolation } from './isolation-proof.js';
 import { decide, stopReason, type Reading } from './rule.js';
 import { isSwitchedOff, sqliteAttempts } from './store.js';
-import type { Box } from './users.js';
+import { processesOf, type Box } from './users.js';
 import { publish, type Repo } from './work.js';
 import { tick, type Claim, type Outcome, type TickDeps } from './tick.js';
 
@@ -36,7 +36,7 @@ test('BULLPEN-531: the rule starts and stops at the plan thresholds', () => {
     ['reset time passed', {}, '2027-01-04T00:00:00-05:00', false],
   ];
   for (const [name, over, at, run] of cases) assert.equal(decide(reading(over), new Date(at)).run, run, name);
-  assert.match(stopReason(reading({ weekResetsAt: RESET + 1 }), RESET) ?? '', /reset/, 'a run never spends the new week');
+  assert.match(stopReason(reading({ weekResetsAt: RESET + 604_800 }), RESET) ?? '', /reset/, 'a run never spends the new week');
   assert.throws(() => parseReading({ rateLimits: { primary: {} } }), /window/, 'unreadable meter');
 });
 
@@ -89,7 +89,7 @@ test('BULLPEN-531: the off switch stops a running job and takes no new one', asy
   });
   await tick({ ...deps, halted });
   await tick({ ...deps, halted });
-  assert.deepEqual(handed, [{ kind: 'stopped', why: 'switched off' }]);
+  assert.deepEqual(handed, [{ kind: 'stopped', why: 'switched off', spared: true }]);
   handleChatgptCommand(db, redactor, '/chatgpt on', FRIDAY_NOON);
   assert.equal(halted(), undefined);
 });
@@ -141,7 +141,14 @@ test('BULLPEN-531: a refused claim is skipped, and finished or twice-stopped tic
     assert.equal(next?.job.ticketId, 'X-2', `attempt ${attempt}`);
     await next?.handBack({ kind: 'stopped', why: 'limit' });
   }
+  await (await nextClaim(deps, new Set()))?.handBack({ kind: 'stopped', why: 'limit' });
   assert.equal(await nextClaim(deps, new Set()), undefined);
+  const spared = fakeQueue([ticket('X-4')]);
+  for (const attempt of [1, 2, 3, 4]) {
+    const next = await nextClaim(spared.deps, new Set());
+    assert.ok(next, `a switched-off run is not an attempt ${attempt}`);
+    await next.handBack({ kind: 'stopped', why: 'switched off', spared: true });
+  }
   const fresh = fakeQueue([ticket('X-3')]);
   await (await nextClaim(fresh.deps, new Set()))?.handBack({ kind: 'nothing' });
   assert.equal(await nextClaim(fresh.deps, new Set()), undefined, 'finished');
@@ -162,7 +169,7 @@ async function pushCase(name: string, path: string, content: string, refusal: Re
   const folder = await mkdtemp(join(tmpdir(), 'leftover-push-'));
   const [remote, tree, gitDir] = [join(folder, 'remote.git'), join(folder, 'tree'), join(folder, 'git', 'trusted.git')];
   const env = { PATH: process.env['PATH'] ?? '', HOME: folder, GIT_CONFIG_GLOBAL: '/dev/null' };
-  const repo: Repo = { tree, gitDir, user: ownUser, env };
+  const repo: Repo = { tree, gitDir, user: ownUser, env, remoteEnv: env };
   const git = (...args: string[]): string => execFileSync('git', args, { encoding: 'utf8' });
   try {
     git('init', '--quiet', '--bare', remote);
@@ -207,5 +214,20 @@ test('BULLPEN-531: the job does not start when its user can read a private file'
     await assert.rejects(proveIsolation(box, [secret]), /reachable:.*bullpen\.db/);
   } finally {
     await rm(folder, { recursive: true, force: true });
+  }
+});
+
+test('BULLPEN-531: every live process of the Codex user is found, whatever it calls itself', async () => {
+  const proc = await mkdtemp(join(tmpdir(), 'leftover-proc-'));
+  const cases: [string, string][] = [['11', 'State:\tS\nUid:\t1006\t1006\t1006\t1006'], ['12', 'State:\tZ\nUid:\t1006\t1006'], ['13', 'State:\tR\nUid:\t0\t0\t0\t0'], ['14', 'State:\tR\nUid:\t0\t1006\t0\t0'], ['self', 'Uid:\t1006']];
+  try {
+    for (const [pid, status] of cases) {
+      await mkdir(join(proc, pid));
+      await writeFile(join(proc, pid, 'status'), status);
+    }
+    await mkdir(join(proc, '15'));
+    assert.deepEqual((await processesOf(1006, proc)).sort(), [11, 14]);
+  } finally {
+    await rm(proc, { recursive: true, force: true });
   }
 });

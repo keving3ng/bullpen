@@ -48,7 +48,7 @@ import { createChromiumScreenshot, screenshotDepsWhen } from './coordinator/live
 import { createGitRunner } from './coordinator/git.js';
 import type { GitRunnerOptions } from './coordinator/git.js';
 import { Supervisor } from './coordinator/supervisor.js';
-import { containerMemoryLimit, memoryCapBytes, notifyCommand, realProcSource, ResourceGuard } from './coordinator/resource-guard.js';
+import { containerMemoryLimit, memoryCapBytes, notifyCommand, realProcSource, ResourceGuard, type GuardRoot } from './coordinator/resource-guard.js';
 import { getDirective, seedDirectiveZero } from './directives.js';
 import { buildHealer } from './healing/build.js';
 import type { Healer } from './healing/healer.js';
@@ -968,6 +968,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     notifier,
     autonomyAllowed: () => getDirective(db, DIRECTIVE_ZERO)?.active === true,
   });
+  const chatgptRoots = new Map<number, GuardRoot>();
   const chatgptRunners: Partial<Record<JobKind, JobRunner>> = config.chatgptUsers === undefined ? {} : {
     chatgpt: createChatgptRunner({
       db,
@@ -979,6 +980,10 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       secret: getSecret,
       workbench: workbenchFor(CHATGPT_AGENT),
       forbidden: [config.baoSecretIdFile],
+      get shutdown() {
+        return abort.signal;
+      },
+      guardRoots: chatgptRoots,
       halted: () => {
         if (abort.signal.aborted) return 'Bullpen is stopping';
         return areStartsPaused(db) ? 'starts are paused' : undefined;
@@ -1282,7 +1287,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     allowConnection: createConnectionGuard(config.trustedProxies, networkInterfaces),
     web: { publicOrigin: config.publicUrl, allowClient: createClientGate(config.webClientNets, config.trustedProxies), proxyWatch: createProxyWatch({ trustedProxies: config.trustedProxies, interfaces: networkInterfaces, now: () => new Date(), record: (event) => appendEvent(db, redactor, event) }), auth: { db, now: () => new Date() }, api: webApi, stream: eventStream, site: webSite },
   });
-  const resourceGuard = buildResourceGuard(config, supervisor, (event) => appendEvent(db, redactor, event));
+  const resourceGuard = buildResourceGuard(config, supervisor, chatgptRoots, (event) => appendEvent(db, redactor, event));
   const abort = new AbortController();
   const loopCrash = (stage: string) => (error: unknown): void => {
     appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage, message: error instanceof Error ? error.message : String(error) } });
@@ -1436,8 +1441,8 @@ export class RestartableLoop {
   }
 }
 
-function buildResourceGuard(config: AppConfig, supervisor: Supervisor, record: (event: NewEvent) => void): ResourceGuard {
-  const users = [config.coordUser, config.guardedCoordUser, config.prototypeCoordUser].filter((user): user is CoordUser => user !== undefined);
+function buildResourceGuard(config: AppConfig, supervisor: Supervisor, extraRoots: ReadonlyMap<number, GuardRoot>, record: (event: NewEvent) => void): ResourceGuard {
+  const users = [config.coordUser, config.guardedCoordUser, config.prototypeCoordUser, config.chatgptUsers?.codex].filter((user): user is CoordUser => user !== undefined);
   const execs = new Map(users.map((user) => [user.uid, createCoordExec(user)]));
   const ownExec = config.coordUser === undefined && process.getuid?.() !== 0 ? createCoordExec(undefined) : undefined;
   return new ResourceGuard({
@@ -1448,7 +1453,7 @@ function buildResourceGuard(config: AppConfig, supervisor: Supervisor, record: (
       const explicit = config.coordMemoryCapMiB !== undefined && cap === config.coordMemoryCapMiB * 1024 * 1024;
       return { memoryCapBytes: cap, commandMaxMs: config.commandMaxMinutes * 60_000, memorySource: explicit ? 'explicit' : limit.source };
     },
-    roots: () => supervisor.commandRoots(),
+    roots: () => [...supervisor.commandRoots(), ...extraRoots.values()],
     coordUids: users.map((user) => user.uid),
     selfPid: process.pid,
     notify: async (pid, uid, message) => {

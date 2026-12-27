@@ -3,7 +3,7 @@ import { chmod, lstat, mkdir, readFile, rm } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { sleepUnlessAborted } from '../async.js';
 import type { CoordUser } from '../config.js';
-import { buildHardenedGitAuthEnv } from '../coordinator/env.js';
+import { buildHardenedGitAuthEnv, hardenedGitConfigEnv } from '../coordinator/env.js';
 import { branchFor } from './queue.js';
 import { hasSecretShape } from './scan.js';
 import type { Job, Outcome } from './tick.js';
@@ -21,6 +21,8 @@ const EXEC_ARGS = ['exec', '--ephemeral', '--ignore-rules', '--skip-git-repo-che
 export interface WorkDeps {
   box: Box;
   remoteFor(projectId: string): Promise<{ url: string; token: string }>;
+  shutdown?: AbortSignal;
+  started?(pid: number, job: Job): () => void;
 }
 
 export interface Repo {
@@ -28,20 +30,27 @@ export interface Repo {
   gitDir: string;
   user: CoordUser;
   env: Record<string, string>;
+  remoteEnv: Record<string, string>;
 }
 
 function repoFor(box: Box, token: string): Repo {
   const home = join(box.folder, 'git');
-  const env = { ...buildHardenedGitAuthEnv(token, '*'), PATH: process.env['PATH'] ?? '', HOME: home, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
-  return { tree: join(box.folder, 'job', 'tree'), gitDir: join(home, 'trusted.git'), user: box.gitUser, env };
+  const base = { PATH: process.env['PATH'] ?? '', HOME: home, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  const env = { ...base, ...hardenedGitConfigEnv('', '*') };
+  const remoteEnv = { ...base, ...buildHardenedGitAuthEnv(token, '*') };
+  return { tree: join(box.folder, 'job', 'tree'), gitDir: join(home, 'trusted.git'), user: box.gitUser, env, remoteEnv };
 }
 
-async function git(repo: Repo, args: string[]): Promise<string> {
-  return runAs(repo.user, ['git', ...args], dirname(repo.gitDir), repo.env);
+async function git(repo: Repo, args: string[], env: Record<string, string> = repo.env): Promise<string> {
+  return runAs(repo.user, ['git', ...args], dirname(repo.gitDir), env);
 }
 
 async function trustedGit(repo: Repo, args: string[]): Promise<string> {
-  return git(repo, [`--git-dir=${repo.gitDir}`, `--work-tree=${repo.tree}`, ...AUTHOR, ...args]);
+  return git(repo, [...trustedArgs(repo), ...args]);
+}
+
+function trustedArgs(repo: Repo): string[] {
+  return [`--git-dir=${repo.gitDir}`, `--work-tree=${repo.tree}`, ...AUTHOR];
 }
 
 async function own(user: CoordUser, path: string): Promise<void> {
@@ -72,7 +81,7 @@ async function secretFile(repo: Repo): Promise<string | undefined> {
 }
 
 async function prepare(box: Box, repo: Repo, url: string, job: Job): Promise<void> {
-  await git(repo, ['clone', '--quiet', '--depth', '1', url, repo.tree]);
+  await git(repo, ['clone', '--quiet', '--depth', '1', url, repo.tree], repo.remoteEnv);
   await runAs(repo.user, ['cp', '-a', join(repo.tree, '.git'), repo.gitDir], '/', repo.env);
   const found = await secretFile(repo);
   if (found !== undefined) throw new Error(`secret-shaped text in tracked file ${found}; nothing was sent`);
@@ -82,20 +91,27 @@ async function prepare(box: Box, repo: Repo, url: string, job: Job): Promise<voi
   await own(box.codexUser, join(box.folder, 'job'));
 }
 
-async function runCodex(box: Box, tree: string, prompt: string, stop: () => Promise<string | undefined>): Promise<string | undefined> {
+function ignoreBrokenPipe(error: Error): string {
+  return error.message;
+}
+
+async function runCodex(deps: WorkDeps, tree: string, job: Job, stop: () => Promise<string | undefined>): Promise<string | undefined> {
+  const { box, shutdown } = deps;
   const args = [...EXEC_ARGS, '-C', tree, '-o', join(box.folder, 'job', 'final.md'), '-'];
   const child = spawn(box.codex, args, { ...asCodex(box), cwd: tree, stdio: ['pipe', 'ignore', 'ignore'], detached: true });
+  const finished = child.pid === undefined ? undefined : deps.started?.(child.pid, job);
   const over = new AbortController();
+  const wake = shutdown === undefined ? over.signal : AbortSignal.any([over.signal, shutdown]);
   const exit = new Promise<number | null>((resolve, reject) => {
     child.once('error', reject);
     child.once('exit', resolve);
   }).finally(() => over.abort());
-  child.stdin?.once('error', () => over.abort());
-  child.stdin?.end(prompt);
+  child.stdin?.once('error', ignoreBrokenPipe);
+  child.stdin?.end(job.prompt);
   const deadline = Date.now() + RUN_LIMIT_MS;
   const watch = async (): Promise<string | undefined> => {
     while (!over.signal.aborted) {
-      await sleepUnlessAborted(POLL_MS, over.signal);
+      await sleepUnlessAborted(POLL_MS, wake);
       if (over.signal.aborted) return undefined;
       const why = Date.now() > deadline ? 'the job ran for an hour' : await stop();
       if (why !== undefined) return why;
@@ -109,6 +125,7 @@ async function runCodex(box: Box, tree: string, prompt: string, stop: () => Prom
     return code === 0 ? undefined : `codex exited with ${code}`;
   } finally {
     over.abort();
+    finished?.();
     await stopCodexProcesses(box);
   }
 }
@@ -141,7 +158,7 @@ export async function publish(repo: Repo, job: Job): Promise<Outcome> {
   if (hasSecretShape(addedLines(diff))) throw new Error('secret-shaped text in the change; nothing was pushed');
   await trustedGit(repo, ['commit', '--quiet', '--no-verify', '-m', `${job.ticketId}: ChatGPT leftover job, unreviewed`]);
   const branch = branchFor(job.ticketId);
-  await trustedGit(repo, ['push', '--quiet', 'origin', `HEAD:refs/heads/${branch}`]);
+  await git(repo, [...trustedArgs(repo), 'push', '--quiet', 'origin', `HEAD:refs/heads/${branch}`], repo.remoteEnv);
   return { kind: 'branch', branch };
 }
 
@@ -155,15 +172,17 @@ export async function work(deps: WorkDeps, job: Job, stop: () => Promise<string 
   const { box } = deps;
   const { url, token } = await deps.remoteFor(job.projectId);
   const repo = repoFor(box, token);
+  await stopCodexProcesses(box);
   try {
     await freshFolders(box);
     await prepare(box, repo, url, job);
     await resetCodexHome(box);
-    const why = await runCodex(box, repo.tree, job.prompt, stop);
+    const why = await runCodex(deps, repo.tree, job, stop);
     if (why !== undefined) return { kind: 'stopped', why };
     await own(box.gitUser, join(box.folder, 'job'));
     return job.writes ? await publish(repo, job) : await noteFrom(box, repo);
   } finally {
+    await stopCodexProcesses(box);
     await rm(box.folder, { recursive: true, force: true });
   }
 }
