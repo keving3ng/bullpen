@@ -3,7 +3,7 @@ import { kegTellsItself } from '../selfdeploy/submit.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import type { Decision } from './finalize.js';
 import type { EditResult, Notice } from '../messaging/notifier.js';
-import { parkNotice, parkNoticeRef, resolutionNotice, resolvedParkText } from '../messaging/self-deploy-notices.js';
+import { offersRetry, parkNotice, parkNoticeRef, resolutionNotice, resolvedParkText } from '../messaging/self-deploy-notices.js';
 import type { TicketAbout } from '../messaging/self-deploy-notices.js';
 import { AWAITING_DEPLOY_STATUS } from '../store/runs.js';
 import { ticketSummary } from '../store/ticket-summaries.js';
@@ -187,7 +187,8 @@ export class AwaitingDeploys {
     await this.host.finish(row, decision);
     if (row.self_deploy_parked_at === null) return;
     const resolution = resolutionOf(decision);
-    if (await this.editParkNotice(row, resolution) || kegTells) return;
+    const edited = await this.editParkNotice(row, resolution);
+    if (kegTells || (edited && !offersRetry(resolution))) return;
     await this.noticeOnce(row, async () => resolutionNotice(await this.aboutTicket(row, false), row.self_deploy_id, resolution));
   }
 

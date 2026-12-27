@@ -546,8 +546,9 @@ Other projects get neither the file nor the variable.
      The morning brief lists each parked self-deploy. Right after the park Bullpen also sends one
      `approval_request` notice (ref `selfdeploy:<id>`): the Workbench title (which the run cannot edit), a
      line saying no verified review result is attached and a link to @KegStampBot. The run's own words are not repeated. When
-     that parked self-deploy resolves (succeeded, rejected, rolled back, superseded, given up or failed) one short
-     `job_report` note follows (ref `selfdeploy:<id>:resolved`). Each ref is sent once ever
+     that parked self-deploy resolves (succeeded, rejected, rolled back, superseded, given up or failed) the approval
+     notice is edited to say so. One short `job_report` note (ref `selfdeploy:<id>:resolved`) also follows when the
+     ending asks Kevin to act (BULLPEN-436; an edit does not ring), or when the notice could not be edited. Each ref is sent once ever
      (BULLPEN-56; checked against the `notices` table by kind and ref). After Kevin's tap the ticket is finished when
      Keg decides. Before any write, Bullpen re-reads the ticket and writes only if it is still blocked
      with that exact `user_input` reason; otherwise it logs, writes nothing and ends the row
@@ -1700,7 +1701,7 @@ the Telegram client.
   question): once its ticket is no longer blocked, is blocked on something else, or was asked again, a status line
   (`Status: done`, `Status: replaced by a newer question`, ...) is added under the question and its buttons are
   removed (`editMessageText`). A self-deploy approval notice gets `Bullpen update: <how it ended>.` in place of its
-  "update ready" lead and recommendation when the self-deploy resolves (the resolution line is still sent).
+  "update ready" lead and recommendation when the self-deploy resolves.
   Never edited: a message Kevin tapped a button on (`notices.settled = 'answered'`), an answered ticket question, a
   message sent 48 h ago or earlier (Telegram refuses; nothing is sent), and a notice sent in several bubbles. Each
   message is edited at most once (`settled = 'edited'`); a failed edit is logged (`error`, stage `notice_edit`) and

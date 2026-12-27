@@ -138,18 +138,20 @@ for (const [name, resolved, expected, label] of [
   ['rolled back', view('rolled_back', { code: 'health_failed' }), `Rolled back: ${PHRASE}. It failed its health check after going live, so Keg put the previous version back. Nothing for you to do.`, 'rolled back'],
   ['failed', view('failed', { error: 'the image build failed' }), `Didn't go live: ${PHRASE}. What went wrong: build failing. Details are in Workbench; ask Leon to retry if you still want it.`, 'did not go live'],
 ] as const) {
-  test(`LEON-NOTICE-3: a parked self-deploy that ${name} edits its approval notice to say how it ended, and sends no separate resolution line`, async () => {
+  test(`LEON-NOTICE-3, BULLPEN-436: a parked self-deploy that ${name} edits its approval notice to say how it ended, and sends a separate line only when it asks Kevin to act`, async () => {
     const s = setup({ views: [view('pending_approval'), resolved] });
     await s.awaiting.recheck();
     await s.awaiting.recheck();
     assert.equal(s.finished.length, 1);
-    assert.equal(s.sent.length, 1);
-    assert.deepEqual(refsOf(s.db), [parkNoticeRef(SD_ID)]);
+    const asks = expected.includes('ask Leon');
+    assert.equal(s.sent.length, asks ? 2 : 1, 'BULLPEN-436: an edit does not ring, so a request to act is also sent');
+    assert.deepEqual(refsOf(s.db), asks ? [parkNoticeRef(SD_ID), resolutionNoticeRef(SD_ID)] : [parkNoticeRef(SD_ID)]);
+    if (asks) assert.equal(bodyOf(s.sent[1]?.text ?? ''), expected);
     const parkLines = (s.sent[0]?.text ?? '').split('\n');
     assert.deepEqual(s.edits, [{ messageId: 501, text: [...parkLines.slice(0, 2), `Bullpen update: ${label}.`, expected].join('\n') }]);
     assertNoIds(s.edits[0]?.text ?? '');
     await s.awaiting.recheck();
-    assert.equal(s.sent.length, 1, 'nothing more once the row ended');
+    assert.equal(s.sent.length, asks ? 2 : 1, 'nothing more once the row ended');
     assert.equal(s.edits.length, 1, 'edited once');
   });
 }
