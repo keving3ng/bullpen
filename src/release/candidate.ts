@@ -38,8 +38,6 @@ export interface Candidate {
   branch: string;
 }
 
-export class CandidateRefused extends Error {}
-
 class Step {
   constructor(
     private readonly input: CandidateGit,
@@ -82,7 +80,7 @@ interface MainCommitInfo {
 }
 
 async function commitsOf(git: Step, base: string): Promise<MainCommitInfo[]> {
-  if (!(await git.tryRun(['merge-base', '--is-ancestor', base, MAIN_REF]))) throw new CandidateRefused('the live release is not an ancestor of main');
+  if (!(await git.tryRun(['merge-base', '--is-ancestor', base, MAIN_REF]))) throw new Error('the live release is not an ancestor of main');
   const log = await git.run(['log', '--reverse', '--no-renames', '--name-only', '--format=%x1e%H %P%x00%s', `${base}..${MAIN_REF}`], 'git log of main');
   return log.split('\x1e').flatMap((record) => {
     const [first = '', ...paths] = record.split('\n');
@@ -104,7 +102,7 @@ async function pickOne(tree: Step, input: CandidateInput, commit: MainCommitInfo
   if (commit.files.some((path) => heldFiles.has(path))) return dependentTickets(commit, tickets, 'changes a file the held work changes');
   if (commit.parents > 1) {
     if (await remergesCleanly(tree, commit)) return 'skipped';
-    throw new CandidateRefused(`main carries a merge commit (${commit.sha.slice(0, 12)}) a candidate cannot pick`);
+    throw new Error(`main carries a merge commit (${commit.sha.slice(0, 12)}) a candidate cannot pick`);
   }
   if (await tree.tryRun(['cherry-pick', '-x', '--allow-empty', '--keep-redundant-commits', commit.sha], input.identityEnv)) return 'picked';
   await tree.tryRun(['cherry-pick', '--abort']);
@@ -119,7 +117,7 @@ async function remergesCleanly(tree: Step, commit: MainCommitInfo): Promise<bool
 }
 
 function dependentTickets(commit: MainCommitInfo, tickets: string[], why: string): string[] {
-  if (tickets.length === 0) throw new CandidateRefused(`${commit.sha.slice(0, 12)} names no ticket and ${why}`);
+  if (tickets.length === 0) throw new Error(`${commit.sha.slice(0, 12)} names no ticket and ${why}`);
   return tickets;
 }
 
@@ -144,7 +142,7 @@ async function pickUntilClean(tree: Step, input: CandidateInput, commits: readon
 }
 
 export async function buildCandidate(input: CandidateInput): Promise<Candidate> {
-  if (!SHA_PATTERN.test(input.base) || !ID_PATTERN.test(input.releaseId) || input.held.length === 0) throw new CandidateRefused('nothing to hold');
+  if (!SHA_PATTERN.test(input.base) || !ID_PATTERN.test(input.releaseId) || input.held.length === 0) throw new Error('nothing to hold');
   const dir = mkdtempSync(join(input.checkParentDir, DIR_PREFIX));
   try {
     const git = await freshRepo(input, dir, input.expectedHead);
@@ -154,7 +152,7 @@ export async function buildCandidate(input: CandidateInput): Promise<Candidate> 
     const tree = new Step(input, treeDir);
     const held = new Set(input.held);
     const picked = await pickUntilClean(tree, input, commits, held);
-    if (!commits.some((commit) => picked.includes(commit.sha) && releaseTickets([commit.subject]).length > 0)) throw new CandidateRefused('every ticket on main is held: nothing to release');
+    if (!commits.some((commit) => picked.includes(commit.sha) && releaseTickets([commit.subject]).length > 0)) throw new Error('every ticket on main is held: nothing to release');
     const candidate = await tree.run(['rev-parse', '--verify', 'HEAD^{commit}'], 'git rev-parse of the candidate');
     const branch = `${CANDIDATE_BRANCH_PREFIX}${input.releaseId}`;
     await git.run(['push', '--quiet', '--no-verify', input.repoUrl, `${candidate}:refs/heads/${branch}`], 'git push of the candidate branch', input.authEnv);

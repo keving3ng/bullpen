@@ -54,7 +54,7 @@ import { cutCredentialShapes } from '../web/client-json.js';
 import { MAX_REWORK_RUNS, recordRework, reworkRuns } from './rework.js';
 import { unreachableItems, withoutUnreachableItems } from '../selfdeploy/unreachable.js';
 import { unreachableNote, unreachableTicket } from './unreachable-ticket.js';
-import { CandidateRefused, JOIN_SUBJECT } from './candidate.js';
+import { JOIN_SUBJECT } from './candidate.js';
 import { fallbackHolds, findingLocations } from './fallback.js';
 import type { Candidate } from './candidate.js';
 import { endReleaseNow, readReleaseNow, setReleaseNowStatus, startReleaseNow } from './now-store.js';
@@ -1258,9 +1258,7 @@ export class ReleaseJob {
       candidate = await this.deps.supervisor.buildCandidate(this.deps.projectName, { releaseId: randomBytes(RELEASE_ID_BYTES).toString('hex'), expectedHead: plan.mainHead, base: plan.base, held, alreadyLive: plan.alreadyLive });
     } catch (error) {
       this.event('error', { stage: 'release_fallback_failed', release: row.id, held, message: errorMessage(error) });
-      if (error instanceof CandidateRefused) return 'refused';
-      await this.deferUnbuilt(row, error);
-      return 'retry_later';
+      return 'refused';
     }
     try {
       const next = await this.candidatePlan(plan, candidate, named);
@@ -1322,9 +1320,7 @@ export class ReleaseJob {
       candidate = await this.deps.supervisor.buildCandidate(this.deps.projectName, { releaseId: randomBytes(RELEASE_ID_BYTES).toString('hex'), expectedHead: plan.mainHead, base: plan.base, held: [...plan.held, ...blamed], alreadyLive: plan.alreadyLive });
     } catch (error) {
       this.event('error', { stage: 'release_hold_failed', release: row.id, held: blamed, message: errorMessage(error) });
-      if (error instanceof CandidateRefused) return false;
-      await this.deferUnbuilt(row, error);
-      return true;
+      return false;
     }
     try {
       const next = await this.candidatePlan(plan, candidate, blamed);
@@ -1349,10 +1345,6 @@ export class ReleaseJob {
     } finally {
       this.deps.removeBundle(candidate.bundle);
     }
-  }
-
-  private async deferUnbuilt(row: ReleaseRow, error: unknown): Promise<void> {
-    await this.defer(row, `the held-out candidate could not be built: ${errorMessage(error)}`);
   }
 
   private async rebuildHeld(id: string, plan: Plan, held: readonly string[]): Promise<void> {
