@@ -112,10 +112,15 @@ async function ensurePosted(deps: AskPostDeps, ask: OpenBoardroomAsk): Promise<b
 }
 
 export async function postOpenAsks(deps: AskPostDeps): Promise<void> {
+  const unreported: string[] = [];
   for (const ask of await deps.asks.listOpenAsks()) {
     if (!(await ensurePosted(deps, ask))) return remindNoTopic(deps);
-    if (ask.question !== undefined) await deps.asks.reportQuestionShown(ask.id, String(deps.ownerTelegramId));
+    if (ask.question === undefined) continue;
+    await deps.asks.reportQuestionShown(ask.id, String(deps.ownerTelegramId)).catch((error: unknown) => {
+      unreported.push(`${ask.id}: ${error instanceof Error ? error.message : String(error)}`);
+    });
   }
+  if (unreported.length > 0) throw new Error(`question shown receipts failed: ${unreported.join('; ')}`);
 }
 
 export async function loadApproveToken(

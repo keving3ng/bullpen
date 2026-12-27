@@ -172,6 +172,18 @@ test('BULLPEN-494: a question is posted once with its options, and reported show
   assert.deepEqual(shown, [['BR-Q1', '42'], ['BR-Q1', '42']]);
 });
 
+test('BULLPEN-499: a refused shown receipt does not stop later Asks from being posted, and the run still reports it', async () => {
+  const posted: string[] = [];
+  const notifier: Pick<Notifier, 'notify' | 'editByRef'> = {
+    notify: async (notice) => { posted.push(notice.ref ?? ''); return 'sent'; },
+    editByRef: async () => [],
+  };
+  const client = { ...fakeAsks([QUESTION, ASK]).client, reportQuestionShown: async () => Promise.reject(new Error('409')) };
+  const deps = { ...tapStore(), ownerTelegramId: 42, asks: client, notifier, now: (): Date => new Date('2026-12-22T15:00:00Z') };
+  await assert.rejects(postOpenAsks(deps), /BR-Q1.*409/);
+  assert.equal(posted.length, 2);
+});
+
 test('BULLPEN-494: a tap records the option that was shown, even behind another question, and a failed one is sent again', async () => {
   const chat = telegramChat(false);
   await chat.post(QUESTION);
