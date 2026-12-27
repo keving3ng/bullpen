@@ -95,6 +95,10 @@ export function listRecentAgentRunStarts(db: DatabaseSync, limit: number): Agent
     .map((row) => ({ started: row['token_hash'] !== null, lostReason: optionalText(row['lost_reason']), queuedAt: String(row['queued_at']) }));
 }
 
+export function deleteAgentRecordsBefore(db: DatabaseSync, before: Date): void {
+  db.prepare('DELETE FROM agent_run_records WHERE received_at < ? AND run_id IN (SELECT id FROM agent_runs WHERE exited = 1 OR lost_reason IS NOT NULL)').run(before.toISOString());
+}
+
 export function assignAgentRun(db: DatabaseSync, id: string, launcherId: string, containerTokenHash: string): void {
   db.prepare('UPDATE agent_runs SET launcher_id = ?, container_token_hash = ? WHERE id = ?').run(launcherId, containerTokenHash, id);
 }

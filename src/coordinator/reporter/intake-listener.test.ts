@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { loadConfig } from '../../config.js';
 import { openDatabase } from '../../store/db.js';
-import { findAgentRun, insertAgentRun, startAgentRun } from '../../store/agent-runs.js';
+import { findAgentRun, insertAgentRun, listAgentRecordJson, saveAgentRecords, startAgentRun } from '../../store/agent-runs.js';
 import { Redactor } from '../../store/redact.js';
 import { createContainerHost } from './intake-listener.js';
 import type { ContainerHostDeps } from './intake-listener.js';
@@ -65,4 +65,14 @@ test('BULLPEN-527: a started run with no exit is told to stop at startup even wi
   await host.start();
   assert.equal(findAgentRun(db, 'run-1')?.stopRequested, true);
   assert.equal(host.address(), null);
+});
+
+test('BULLPEN-527: old output of finished runs is dropped at startup, and output of unfinished runs is kept', async () => {
+  const db = openDatabase(':memory:');
+  for (const [id, exited] of [['done', true], ['open', false]] as const) {
+    insertAgentRun(db, id, '', new Date(0));
+    saveAgentRecords(db, id, { records: [{ seq: 1, json: '{}' }], ackedThrough: 1, exited, receivedAt: new Date(0) });
+  }
+  await createContainerHost(deps({ db, wanted: false, port: undefined })).start();
+  assert.deepEqual([listAgentRecordJson(db, 'done'), listAgentRecordJson(db, 'open')], [[], ['{}']]);
 });

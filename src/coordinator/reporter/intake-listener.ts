@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import type { Server } from 'node:http';
 import type { Socket } from 'node:net';
 import type { DatabaseSync } from 'node:sqlite';
-import { listUnconfirmedAgentRunIds, requestAgentRunStop } from '../../store/agent-runs.js';
+import { deleteAgentRecordsBefore, listUnconfirmedAgentRunIds, requestAgentRunStop } from '../../store/agent-runs.js';
 import type { Redactor } from '../../store/redact.js';
 import { createAgentIntake } from './intake.js';
 import type { AgentIntake } from './intake.js';
@@ -14,6 +14,7 @@ export const DEFAULT_AGENT_PORT = 8443;
 const POLL_MS = 1_000;
 const QUEUE_WAIT_MS = 300_000;
 export const STOP_CONFIRM_MS = 300_000;
+const RECORDS_KEPT_MS = 14 * 24 * 60 * 60_000;
 
 export interface ContainerHostDeps {
   db: DatabaseSync;
@@ -65,6 +66,7 @@ export function createContainerHost(deps: ContainerHostDeps): ContainerHost {
       stopConfirmMs: STOP_CONFIRM_MS,
     },
     start: async () => {
+      deleteAgentRecordsBefore(deps.db, new Date(Date.now() - RECORDS_KEPT_MS));
       const unconfirmed = listUnconfirmedAgentRunIds(deps.db);
       for (const runId of unconfirmed) requestAgentRunStop(deps.db, runId);
       const needed = deps.wanted || deps.port !== undefined;
