@@ -15,7 +15,7 @@ import { isSwitchedOff, saveReading, sqliteAttempts } from './store.js';
 import { proveIsolation } from './isolation-proof.js';
 import { readMeter } from './meter.js';
 import { nextClaim, type QueueDeps } from './queue.js';
-import { tick } from './tick.js';
+import { tick, type TickDeps } from './tick.js';
 import { asCodex, resetCodexHome, restoreCodexConfig, runAs, stopCodexProcesses, type Box } from './users.js';
 import { work } from './work.js';
 
@@ -94,6 +94,14 @@ function guard(deps: ChatgptRunnerDeps, pid: number, ticket: string): () => void
   return () => void deps.guardRoots.delete(pid);
 }
 
+export function recordingMeter(deps: Pick<ChatgptRunnerDeps, 'db' | 'now'>, read: TickDeps['meter']): TickDeps['meter'] {
+  return async () => {
+    const reading = await read();
+    saveReading(deps.db, reading, deps.now());
+    return reading;
+  };
+}
+
 export function createChatgptRunner(deps: ChatgptRunnerDeps): JobRunner {
   const box = boxFor(deps);
   let lastIdle = '';
@@ -132,12 +140,10 @@ export function createChatgptRunner(deps: ChatgptRunnerDeps): JobRunner {
     await tick({
       now: deps.now,
       halted,
-      meter: async () => {
+      meter: recordingMeter(deps, async () => {
         await restoreCodexConfig(box);
-        const reading = await readMeter(box.codex, asCodex(box));
-        saveReading(deps.db, reading, deps.now());
-        return reading;
-      },
+        return readMeter(box.codex, asCodex(box));
+      }),
       nextClaim: (done, early) => nextClaim(queue, done, early),
       work: (job, stop) => work({ box, remoteFor, shutdown: deps.shutdown, started: (pid, running) => guard(deps, pid, running.ticketId) }, job, stop),
       log,

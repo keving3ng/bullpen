@@ -13,7 +13,8 @@ import { Redactor } from '../store/redact.js';
 import { handleChatgptCommand } from './command.js';
 import { proveIsolation } from './isolation-proof.js';
 import { decide, stopReason, type Reading } from './rule.js';
-import { isSwitchedOff, sqliteAttempts } from './store.js';
+import { recordingMeter } from './runner.js';
+import { isSwitchedOff, lastReading, sqliteAttempts } from './store.js';
 import { processesOf, type Box } from './users.js';
 import { hasSecretShape, signInValues } from './scan.js';
 import { publish, type Repo } from './work.js';
@@ -43,6 +44,24 @@ test('BULLPEN-531: the rule starts and stops at the plan thresholds', () => {
   const rateLimits = { primary: { windowDurationMins: 300, usedPercent: 1, resetsAt: 100 }, secondary: { windowDurationMins: 10_080, usedPercent: 2, resetsAt: 200 } };
   const read = parseReading({ rateLimits });
   assert.deepEqual([read.windowUsed, read.windowResetsAt, read.weekUsed, read.weekResetsAt], [1, 100, 2, 200], 'BULLPEN-598: each window keeps its own reset');
+});
+
+test('BULLPEN-641: the ChatGPT job saves each meter reading for usage_status', async (t) => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  let current = reading();
+  let now = FRIDAY_NOON;
+  const meter = recordingMeter({ db, now: () => now }, async () => current);
+  for (const [at, windowUsed, weekUsed] of [['2027-01-01T17:00:00Z', 4, 35], ['2027-01-01T17:05:00Z', 12, 37]] as const) {
+    now = new Date(at);
+    current = reading({ windowUsed, weekUsed, windowResetsAt: RESET - 86_400 });
+    assert.deepEqual(await meter(), current);
+    assert.deepEqual(lastReading(db), {
+      fiveHour: { usedPercent: windowUsed, resetsAt: '2027-01-02T05:27:00.000Z' },
+      week: { usedPercent: weekUsed, resetsAt: '2027-01-03T05:27:00.000Z' },
+      readAt: now.toISOString(),
+    }, at);
+  }
 });
 
 function claimFor(ticketId: string, handed: Outcome[]): Claim {
