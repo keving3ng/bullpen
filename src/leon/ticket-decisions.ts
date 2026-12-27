@@ -447,7 +447,7 @@ export function answerFromTyped(db: DatabaseSync, text: string, now: Date): Tick
   const index = matchingOption(ask.options, withoutTicket(text, ask.ticket));
   if (APPROVAL_PATTERN.test(reply) && !yesAgrees(ask, index)) return undefined;
   if (index >= 0) return optionAnswer(ask, 'typed', ask.options[index] ?? reply, index, ask.resolving.includes(index));
-  if (PLAIN_NO_PATTERN.test(reply)) return { ask, source: 'typed', answer: text.trim(), resolves: false };
+  if (PLAIN_NO_PATTERN.test(reply) && !text.includes('?')) return { ask, source: 'typed', answer: text.trim(), resolves: false };
   if (!generic || text.includes('?')) return undefined;
   if (ask.options.length === 0) return { ask, source: 'typed', answer: text.trim(), resolves: true };
   const only = ask.resolving.length === 1 ? ask.resolving[0] : undefined;
@@ -476,12 +476,25 @@ export function answerFromReply(db: DatabaseSync, eventId: number, text: string,
   const words = text.trim();
   if (ask === undefined || words === '' || !isOpen(db, ask, now) || isWithdrawn(db, ask)) return undefined;
   const index = matchingOption(ask.options, words);
+  if (index < 0 && words.includes('?') && approvingOptions(ask).length === 0) return undefined;
   const against = APPROVAL_PATTERN.test(normalize(withoutTicket(words, ask.ticket))) && !yesAgrees(ask, index);
   if (against) return optionAnswer(ask, 'typed', words, undefined, false);
   if (index >= 0) return optionAnswer(ask, 'typed', ask.options[index] ?? words, index, ask.resolving.includes(index));
   const clearYes = !words.includes('?') && APPROVAL_PATTERN.test(normalize(withoutTicket(words, ask.ticket)));
   const closes = !words.includes('?') && (closingStatus(words, ask.ticket) !== undefined || clearYes);
   return optionAnswer(ask, 'typed', words, undefined, closes);
+}
+
+function approvingOptions(ask: TicketAsk): number[] {
+  return ask.resolving.filter((index) => {
+    const option = ask.options[index];
+    return option !== undefined && ask.closing[index] === undefined && closingStatus(option, ask.ticket) === undefined;
+  });
+}
+
+export function isStillOpen(db: DatabaseSync, askEventId: number, now: Date): boolean {
+  const ask = storedTicketAsk(db, askEventId);
+  return ask !== undefined && isOpen(db, ask, now) && !isWithdrawn(db, ask);
 }
 
 function matchingOption(options: readonly string[], text: string): number {
@@ -521,10 +534,7 @@ export function reaskAfterComment(db: DatabaseSync, redactor: Redactor, askEvent
   const ask = stored === undefined ? undefined : askFromRow(stored);
   if (stored === undefined || ask === undefined) return undefined;
   if (isSuperseded(db, ask) || now.getTime() - Date.parse(ask.askedAt) > TICKET_ASK_OPEN_MS) return undefined;
-  const approving = ask.resolving.filter((index) => {
-    const option = ask.options[index];
-    return option !== undefined && ask.closing[index] === undefined && closingStatus(option, ask.ticket) === undefined;
-  });
+  const approving = approvingOptions(ask);
   if (approving.length === 0) return undefined;
   const project = typeof stored['project'] === 'string' ? stored['project'] : undefined;
   const payload = JSON.parse(String(stored['payload'])) as Record<string, unknown>;

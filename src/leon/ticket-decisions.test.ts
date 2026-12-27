@@ -262,6 +262,13 @@ test('BULLPEN (Kevin, 24 Dec 2026): a question is not an approval, typed or in a
   assert.equal(answerFromTyped(db, 'Close BULLPEN-64?', NOW)?.closes, undefined, 'a typed question to close does not close');
 });
 
+test('BULLPEN-416: a typed "no?" is a question, so it records nothing and a later yes still answers', () => {
+  const db = openDatabase(':memory:');
+  storeAsk(db, { question: 'BULLPEN-62: Ship the isolation change?', options: ['Yes', 'Later'], resolving: [0] });
+  assert.equal(answerFromTyped(db, 'BULLPEN-62 no?', NOW), undefined);
+  assert.equal(answerFromTyped(db, 'BULLPEN-62 yes', NOW)?.answer, 'Yes');
+});
+
 test('a plain approval maps to the single resolving option; ambiguous or chatty text maps to nothing', () => {
   const db = openDatabase(':memory:');
   storeAsk(db, { question: 'BULLPEN-62: Ship the isolation change?', options: ['Yes', 'No'], resolving: [0] });

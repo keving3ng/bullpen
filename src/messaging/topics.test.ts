@@ -181,6 +181,17 @@ test('BULLPEN-359: a forwarded reply to a ticket question in a topic never answe
   assert.equal(t.comments.some(([, text]) => /answer "Design 1"/.test(text)), false);
 });
 
+test('BULLPEN-416: a question to close, when every resolving option closes, leaves the question open for the real answer', async () => {
+  const t = await setup();
+  await t.ask(undefined, ['Close it', 'Cancel it']);
+  const reply = (text: string, messageId: number) => t.routeGroup({ text, messageId, group: { chatId: GROUP, threadId: THREAD, replyTo: 902 } });
+  await reply('Close it?', 80);
+  assert.deepEqual([t.updates, t.comments], [[], []]);
+  assert.match(t.sent.at(-1)?.text ?? '', /reads as a question, so nothing changed\. The question is still open/);
+  await reply('Close it', 81);
+  assert.equal(t.updates[0]?.[1]['status'], 'done');
+});
+
 test('BULLPEN-361: in a topic, only a clear yes in reply to a ticket question moves the ticket to Ready', async () => {
   for (const [text, expected] of [['why?', undefined], ['Can it be darker?', undefined], ['yes?', undefined], ['ok?', undefined], ['yes?!', undefined], ['ok? OVERPOUR-3', undefined], ['yes', 'ready'], ['Design 2', 'ready']] as const) {
     const t = await setup();

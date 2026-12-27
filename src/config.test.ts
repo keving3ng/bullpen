@@ -40,7 +40,7 @@ test('overall ceiling: the daytime and sprint run ceilings both default to three
 });
 
 test('overall ceiling: in a sprint, with the default config, three runs refuse a fourth start', () => {
-  const sprintDay = new Date('2026-12-23T17:00:00Z');
+  const sprintDay = new Date('2026-12-09T17:00:00Z');
   const limits = loadConfig(FULL_ENV, PROJECTS_JSON).runLimits;
   const readings: WindowReading[] = [{ window: 'five_hour', utilization: 0.1, resetsAt: undefined, status: 'allowed', observedAt: sprintDay.toISOString(), source: 'coordinator' }];
   const base = { now: sprintDay, tz: 'America/Toronto', readings, pausedUntil: undefined, predictedCost: 0.1, priority: 2, recentPause: false, limits };
