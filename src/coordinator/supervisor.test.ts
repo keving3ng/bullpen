@@ -6565,6 +6565,21 @@ test('BULLPEN-527: a saved delivery is finished once the old container is confir
   assert.match(blockerWrites(h), /saved outcome/);
 });
 
+for (const [heartbeatError, status, message] of [[0, 'blocked', /^heartbeat failed/], [409, 'lost_claim', /^Workbench lease lost while waiting/]] as const) {
+  test(`BULLPEN-622: a restart whose heartbeat fails with ${heartbeatError} still settles once the container is confirmed gone`, async (t) => {
+    const h = makeHarness({ heartbeatError });
+    t.after(() => h.sup.stopBackgroundChecks());
+    insertRestartedDelivery(h);
+    await h.sup.reconcileOnStartup();
+    await waitFor(() => h.events().some((event) => event.kind === 'error' && message.test(String(event.payload['message']))));
+    assert.equal(h.runRow('old-run')?.['status'], 'running');
+    recordAgentRunLost(h.db, 'agent-old', 'gone');
+    await waitFor(() => h.runRow('old-run')?.['status'] !== 'running');
+    assert.equal(h.runRow('old-run')?.['status'], status);
+    assert.equal(writes(h.wbCalls).length, status === 'blocked' ? 1 : 0);
+  });
+}
+
 test('BULLPEN-527: a run whose commits were refused is blocked, never closed as done', async (t) => {
   const agents = containers();
   t.after(() => agents.close());

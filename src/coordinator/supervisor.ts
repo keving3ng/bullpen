@@ -19,7 +19,7 @@ import type { WorkbenchQuestionClient } from '../clients/workbench.js';
 import { repoSlugOf } from '../clients/github-pulls.js';
 import type { GitHubPullOpener, GitHubPullReader } from '../clients/github-pulls.js';
 import type { KegSelfDeployRow } from '../clients/keg-self-deploys.js';
-import { ClaimLease } from './claim-lease.js';
+import { ClaimLease, renewStoredClaim } from './claim-lease.js';
 import { guardedPush, seedMainBundle } from './guarded-push.js';
 import type { GuardedPushInput, GuardedPushOutcome, SeedBundle, SeedInput } from './guarded-push.js';
 import { pushGuarded } from './guarded-delivery.js';
@@ -2896,11 +2896,18 @@ export class Supervisor {
     this.containerWaiting.push(waiting);
   }
 
+  private async renewWaitingClaim(row: RunningRow, claimToken: string): Promise<void> {
+    const failed = (message: string): void => this.event('error', { project: row.project, ticket: row.ticket, payload: { runId: row.id, message } });
+    const wb = this.deps.workbench(coordinatorAgent(row.project, row.ticket));
+    const claim = await renewStoredClaim(() => wb.heartbeat(row.ticket, claimToken), failed);
+    if (claim === 'lost') failed('Workbench lease lost while waiting for the agent container to end');
+  }
+
   private async settleAfterContainer(row: RunningRow): Promise<void> {
     const runtime = this.deps.containerRuns;
     const now = runtime?.now ?? Date.now;
     const deadline = now() + (runtime?.stopConfirmMs ?? STOP_CONFIRM_MS);
-    if (row.claim_token !== null) await this.deps.workbench(coordinatorAgent(row.project, row.ticket)).heartbeat(row.ticket, row.claim_token);
+    if (row.claim_token !== null) await this.renewWaitingClaim(row, row.claim_token);
     const signal = this.containerWaits.signal;
     while (!signal.aborted) {
       const agentRunId = findUnconfirmedAgentRunOfRun(this.deps.db, row.id);
