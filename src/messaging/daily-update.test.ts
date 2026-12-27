@@ -8,7 +8,7 @@ import { Redactor } from '../store/redact.js';
 import { appendEvent } from '../store/events.js';
 import { latestReport } from '../store/report-details.js';
 import type { Job } from '../store/jobs.js';
-import { createBriefRunner } from './brief.js';
+import { createBriefRunner, createDigestRunner } from './brief.js';
 import { createNotifier } from './notifier.js';
 import { SendFailure } from './send-failure.js';
 
@@ -51,10 +51,12 @@ function chatHarness(t: { after: (fn: () => void) => void }) {
         if (message !== undefined) message.buttons = buttons.map((button) => button.data);
       },
     });
-    const run = createBriefRunner({ db, redactor, notifier, newsletter: true, tz: TZ, now: () => now, readyCount: async () => 0, missingKegTokens: async () => [] });
+    const deps = { db, redactor, notifier, newsletter: true, tz: TZ, now: () => now, readyCount: async () => 0, missingKegTokens: async () => [] };
+    const run = createBriefRunner(deps);
+    const digest = (fireAt: Date): Promise<string> => createDigestRunner(deps)({ ...job(undefined), name: 'weekly-digest', kind: 'digest' }, fireAt);
     const brief = (fireAt: Date): Promise<string> => run(job(undefined), fireAt);
     const ask = (text: string): Promise<string> => notifier.notify({ kind: 'question', text, buttons: [{ label: 'Yes', data: `ask:${nextId}:0` }] });
-    return { db, notifier, brief, ask };
+    return { db, notifier, brief, digest, ask };
   };
   const texts = (): string[] => [...chat.values()].map((message) => message.text);
   return { chat, texts, redactor, start, setNow: (at: Date) => { now = at; }, setDown: (value: boolean) => { down = value; } };
@@ -151,6 +153,44 @@ test('BULLPEN-502: a scheduled job reply waits for the morning brief instead of 
   await app.brief(TUESDAY);
   assert.match(h.texts()[0] ?? '', /^Scheduled jobs: Water the plants today\..*\(full text in Log\)$/m);
   assert.deepEqual(h.chat.get(100)?.buttons, ['dq:notices']);
+});
+
+test('BULLPEN-582: on Sunday the weekly digest is the one message and carries the waiting decisions', async (t) => {
+  const h = chatHarness(t);
+  const app = h.start();
+  app.db.prepare("INSERT INTO jobs (name, schedule, prompt, delivery, active, kind) VALUES ('weekly-digest', 'days sun 08:00', '', 'telegram', 1, 'digest')").run();
+  const sunday = new Date('2026-12-06T13:00:00Z');
+  h.setNow(new Date('2026-12-06T11:00:00Z'));
+  await app.ask('Buy the second disk?');
+  h.setNow(new Date('2026-12-06T13:06:00Z'));
+  await app.notifier.resendPending();
+  assert.equal(h.chat.size, 0);
+  assert.equal(await app.digest(sunday), 'ok');
+  app.db.prepare("UPDATE jobs SET last_fire_at = ?").run(sunday.toISOString());
+  await app.notifier.resendPending();
+  assert.equal(h.chat.size, 1, h.texts().join('\n---\n'));
+  assert.match(h.texts()[0] ?? '', /^Weekly digest\.[^]*\n1 decision waiting\.$/);
+  assert.doesNotMatch(h.texts()[0] ?? '', /Nothing needs you/);
+  assert.deepEqual(h.chat.get(100)?.buttons, BRIEF_BUTTONS);
+});
+
+test('BULLPEN-582: the news of a brief Telegram never accepted is in the next brief, once', async (t) => {
+  const h = chatHarness(t);
+  const app = h.start();
+  h.setNow(new Date('2026-12-01T12:00:00Z'));
+  app.db.prepare("INSERT INTO published_documents (doc_id, project, title, published_at) VALUES ('DOC-1', 'pour', 'Map plan', ?)").run('2026-12-01T12:00:00.000Z');
+  await app.notifier.notify({ kind: 'exception', ref: 'run:POUR-3', tickets: [{ id: 'POUR-3' }], text: 'The run failed.' });
+  h.setDown(true);
+  h.setNow(TUESDAY);
+  await app.brief(TUESDAY);
+  h.setDown(false);
+  h.setNow(WEDNESDAY);
+  await app.brief(WEDNESDAY);
+  h.setNow(new Date('2026-12-03T13:00:00Z'));
+  await app.brief(new Date('2026-12-03T13:00:00Z'));
+  const [wednesday, thursday] = h.texts();
+  assert.match(wednesday ?? '', /Map plan[^]*POUR-3/);
+  assert.doesNotMatch(thursday ?? '', /Published|Exceptions/);
 });
 
 test('BULLPEN-491: no separate Ready message while the brief is still due; it posts once if the brief failed', async (t) => {

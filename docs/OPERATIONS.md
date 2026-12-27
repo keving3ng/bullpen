@@ -315,7 +315,9 @@ to read on a phone:
 The brief also says what was published since the last brief (only the documents Bullpen published without review)
 and how many exceptions were logged, with the tickets that own them. With the daily newsletter the sent brief is
 the one daily message: it gains the "N decisions waiting." line and the Ready button, and is edited in place as the
-queue changes (see "Decision queue").
+queue changes (see "Decision queue"). On Sunday the weekly digest is that one message (BULLPEN-582). A brief that
+Telegram had not accepted when the next one is built is replaced by it, and the next brief's published, exception,
+scheduled-job, rework and restart news reaches back to the last brief that was delivered.
 
 A stale wait is dated from the Workbench ticket's own events (BULLPEN-353). A ticket whose events cannot be read is
 counted as having no recorded block time.
@@ -3353,8 +3355,8 @@ through the queue (src/messaging/decision-queue.ts, tables `decision_queue` and 
 - Waiting items are shown by one summary message in his private chat: "5 decisions waiting." with a Ready button and a Log button. It is edited in place as the queue changes; when the edit fails or the
   message is past Telegram's 48 h edit window, it is deleted and sent again. Never two. With the newsletter the
   summary is that line under the morning brief: the brief's text is never deleted, the next brief only takes the old
-  one's buttons away, and a separate summary message is posted only on a day with no brief (Sunday, which has the
-  weekly digest, or a brief job that failed).
+  one's buttons away. On Sunday the weekly digest carries the line, and a separate summary message is posted only when
+  that day's brief or digest job failed.
 - Ready starts a walk through everything waiting, questions and notices he must act on alike (BULLPEN-235). Each item is
   its own message at the bottom of the chat with its own buttons plus "Next →" ("Done" on a last notice). A tapped answer
   brings the next item by itself. After a typed answer, Leon's reply carries the Next button (for 12 hours). Next past an

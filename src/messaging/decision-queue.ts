@@ -93,6 +93,7 @@ interface SummaryRow {
   lead: string | null;
   leadRef: string | null;
   unsent: boolean;
+  newsThrough: string | null;
 }
 
 const STOP_WORDS = new Set([
@@ -174,10 +175,11 @@ function setState(db: DatabaseSync, id: number, state: string, messageId?: numbe
 }
 
 function summaryRow(db: DatabaseSync): SummaryRow | undefined {
-  const row = db.prepare('SELECT message_id, ts, text, buttons, answered, lead, lead_ref, unsent FROM decision_summary WHERE id = 1').get();
+  const row = db.prepare('SELECT message_id, ts, text, buttons, answered, lead, lead_ref, unsent, news_through FROM decision_summary WHERE id = 1').get();
   if (row === undefined) return undefined;
   return { messageId: row['message_id'] === null ? null : Number(row['message_id']), ts: String(row['ts']), text: String(row['text']), buttons: String(row['buttons']), answered: Number(row['answered']),
-    lead: row['lead'] === null ? null : String(row['lead']), leadRef: row['lead_ref'] === null ? null : String(row['lead_ref']), unsent: Number(row['unsent']) === 1 };
+    lead: row['lead'] === null ? null : String(row['lead']), leadRef: row['lead_ref'] === null ? null : String(row['lead_ref']), unsent: Number(row['unsent']) === 1,
+    newsThrough: row['news_through'] === null ? null : String(row['news_through']) };
 }
 
 function log(host: QueueHost, payload: Record<string, unknown>, kind: 'decision_queue' | 'error' = 'decision_queue'): void {
@@ -346,6 +348,7 @@ async function sendDailyUpdate(host: QueueHost, row: SummaryRow, lead: string): 
   const messageId = ids !== undefined && ids.length === 1 ? ids[0] ?? null : null;
   host.db.prepare('UPDATE decision_summary SET message_id = ?, ts = ?, text = ?, buttons = ?, unsent = 0 WHERE id = 1').run(messageId, host.now().toISOString(), text, JSON.stringify(buttons));
   host.recordSent('brief', row.leadRef ?? undefined, text, messageId);
+  if (row.newsThrough !== null) host.db.prepare('UPDATE brief_news SET through = ? WHERE id = 1').run(row.newsThrough);
   log(host, { action: 'daily_update_sent' });
   return 'sent';
 }
@@ -369,13 +372,24 @@ export function dailyUpdatePostedAt(db: DatabaseSync, ref: string): Date | undef
   return row?.leadRef === ref ? new Date(row.ts) : undefined;
 }
 
-export async function postDailyUpdate(host: QueueHost, update: { ref: string; lead: string }): Promise<'sent' | 'queued' | 'deduped'> {
+export interface NewsWindow {
+  from: string;
+  through: string;
+}
+
+export function deliveredNewsThrough(db: DatabaseSync): Date | undefined {
+  const row = db.prepare('SELECT through FROM brief_news WHERE id = 1').get();
+  return row === undefined ? undefined : new Date(String(row['through']));
+}
+
+export async function postDailyUpdate(host: QueueHost, update: { ref: string; lead: string; news?: NewsWindow | undefined }): Promise<'sent' | 'queued' | 'deduped'> {
   const previous = summaryRow(host.db);
   if (previous?.leadRef === update.ref) return 'deduped';
   if (previous !== undefined) await retireSummary(host, previous);
+  if (update.news !== undefined) host.db.prepare('INSERT OR IGNORE INTO brief_news (id, through) VALUES (1, ?)').run(update.news.from);
   host.db
-    .prepare("INSERT INTO decision_summary (id, message_id, ts, text, buttons, answered, lead, lead_ref, unsent) VALUES (1, NULL, ?, ?, '[]', 0, ?, ?, 1)")
-    .run(host.now().toISOString(), update.lead, update.lead, update.ref);
+    .prepare("INSERT INTO decision_summary (id, message_id, ts, text, buttons, answered, lead, lead_ref, unsent, news_through) VALUES (1, NULL, ?, ?, '[]', 0, ?, ?, 1, ?)")
+    .run(host.now().toISOString(), update.lead, update.lead, update.ref, update.news?.through ?? null);
   const row = summaryRow(host.db);
   return row === undefined ? 'queued' : sendDailyUpdate(host, row, update.lead);
 }
@@ -429,7 +443,7 @@ function isDueToday(queuedAt: Date, now: Date, tz: string): boolean {
 function briefStillDue(host: QueueHost, now: Date): boolean {
   const today = localDay(now, host.tz);
   return listJobs(host.db, true).some((job) => {
-    if (job.kind !== 'brief') return false;
+    if (job.kind !== 'brief' && job.kind !== 'digest') return false;
     try {
       const fireAt = latestFireAtOrBefore(parseSchedule(job.schedule), now, host.tz);
       if (fireAt === undefined || localDay(fireAt, host.tz) !== today) return false;

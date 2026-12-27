@@ -7,7 +7,7 @@ import { plainMessage, plainRefs } from './plain-refs.js';
 import { isSendFailure } from './send-failure.js';
 import { reportSafely, SerialQueue } from '../async.js';
 import { withdrawQuestion, enqueue, handleQueueTap, isDecisionKind, isLogKind, logEntry, markShown, mustQueue, pausedWalkButtons, postDailyUpdate, postSummaryIfDue, refreshSummary, SCHEDULED_JOB_REF, settleOpen, walkButtonsOn, walkOnFrom } from './decision-queue.js';
-import type { QueueHost, QueueItemInput } from './decision-queue.js';
+import type { NewsWindow, QueueHost, QueueItemInput } from './decision-queue.js';
 import { isEmergency } from './emergencies.js';
 import { ownerTicketFor } from './log-owner.js';
 import type { LogOwnerDeps } from './log-owner.js';
@@ -50,6 +50,7 @@ export interface Notice {
   decision?: { tickets?: readonly string[]; key?: string };
   bypassQueue?: 'urgent' | 'conversation' | 'with_pictures';
   message?: MessageId;
+  news?: NewsWindow;
 }
 
 export const GENERAL_TOPIC = '#general';
@@ -240,8 +241,8 @@ async function notifyNow(deps: NotifierDeps, incoming: Notice): Promise<NotifyRe
   const emergency = isEmergency(notice.ref);
   const logged = deps.decisionQueue === true && isLogKind(notice.kind) && !emergency;
   const silent = overnight && !emergency;
-  if (deps.decisionQueue === true && deps.newsletter === true && notice.kind === 'brief' && notice.ref !== undefined) {
-    const result = await postDailyUpdate(queueHost(deps), { ref: notice.ref, lead: text });
+  if (deps.decisionQueue === true && deps.newsletter === true && (notice.kind === 'brief' || notice.kind === 'digest') && notice.ref !== undefined) {
+    const result = await postDailyUpdate(queueHost(deps), { ref: notice.ref, lead: text, news: original.news });
     logNotice(deps, notice, result, silent);
     return result;
   }

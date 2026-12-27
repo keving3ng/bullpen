@@ -12,7 +12,7 @@ import { recommendedLabels } from '../leon/recommended-option.js';
 import { dailyBrief, singleQuestion } from './kevin-format.js';
 import type { TicketState } from '../clients/workbench.js';
 import { askButtons } from './ask-buttons.js';
-import { logCounts, LOG_VIEW_MS, QUEUE_LOG_DATA, queueView, dailyUpdatePostedAt, SCHEDULED_JOB_REF } from './decision-queue.js';
+import { logCounts, LOG_VIEW_MS, QUEUE_LOG_DATA, queueView, dailyUpdatePostedAt, deliveredNewsThrough, SCHEDULED_JOB_REF } from './decision-queue.js';
 import { localParts } from '../scheduler/schedule.js';
 import type { JobRunner } from '../scheduler/scheduler.js';
 import type { Job } from '../store/jobs.js';
@@ -70,6 +70,7 @@ export interface BriefInput {
   newsletter?: boolean;
   db: DatabaseSync;
   since: Date;
+  newsSince?: Date;
   now: Date;
   tz: string;
   readings: WindowReading[];
@@ -106,6 +107,7 @@ export interface DigestInput {
   resolved?: ReadonlySet<string>;
   flow?: Flow;
   dependencies?: DependencyHealth;
+  decisionsFollow?: boolean;
 }
 
 interface BlockedItem {
@@ -534,9 +536,13 @@ function triageCountOf(input: BriefInput): number {
 
 const MAX_NAMED_DOCUMENTS = 3;
 
+function newsFrom(input: BriefInput): string {
+  return (input.newsSince ?? input.since).toISOString();
+}
+
 function publishedTitles(input: BriefInput): string[] {
   return input.db.prepare('SELECT title FROM published_documents WHERE published_at > ? AND published_at <= ? ORDER BY published_at, rowid')
-    .all(input.since.toISOString(), input.now.toISOString())
+    .all(newsFrom(input), input.now.toISOString())
     .map((row) => workName(flatten(String(row['title']), MAX_REASON_LENGTH)));
 }
 
@@ -547,7 +553,7 @@ function publishedPart(input: BriefInput): string | undefined {
 
 function exceptionsPart(input: BriefInput): string | undefined {
   const rows = input.db.prepare("SELECT tickets FROM decision_queue WHERE kind = 'exception' AND ts > ? AND ts <= ? ORDER BY id")
-    .all(input.since.toISOString(), input.now.toISOString());
+    .all(newsFrom(input), input.now.toISOString());
   if (rows.length === 0) return undefined;
   const owners = [...new Set(rows.flatMap((row) => String(row['tickets']).split(',').filter((ticket) => ticket !== '')))];
   const unowned = rows.filter((row) => String(row['tickets']) === '').length;
@@ -560,7 +566,7 @@ const MAX_JOB_REPLY_LENGTH = 150;
 
 function scheduledJobsPart(input: BriefInput): string | undefined {
   const replies = input.db.prepare('SELECT text FROM decision_queue WHERE ref LIKE ? AND ts > ? AND ts <= ? ORDER BY id')
-    .all(`${SCHEDULED_JOB_REF}%`, input.since.toISOString(), input.now.toISOString())
+    .all(`${SCHEDULED_JOB_REF}%`, newsFrom(input), input.now.toISOString())
     .map((row) => flatten(String(row['text']), MAX_JOB_REPLY_LENGTH));
   return replies.length === 0 ? undefined : `${namedList(replies, 0, MAX_NAMED_DOCUMENTS)} (full text in Log)`;
 }
@@ -600,7 +606,7 @@ const HeldPayload = z.object({ held: z.array(z.string()), heldTitles: z.array(z.
 
 function reworkLines(input: BriefInput): string[] {
   const rows = input.db.prepare("SELECT payload FROM events WHERE kind = 'deploy' AND json_extract(payload, '$.stage') = ? AND ts > ? AND ts <= ? ORDER BY id")
-    .all(HELD_STAGE, input.since.toISOString(), input.now.toISOString());
+    .all(HELD_STAGE, newsFrom(input), input.now.toISOString());
   const held = new Map<string, string | undefined>();
   let nothingShips = false;
   for (const row of rows) {
@@ -734,6 +740,7 @@ interface Picture {
   base: ReportBase;
   trouble: Array<string | undefined>;
   extra?: Array<string | undefined>;
+  decisionsFollow?: boolean;
 }
 
 function bigPicture(picture: Picture): string {
@@ -746,7 +753,7 @@ function bigPicture(picture: Picture): string {
     : `${picture.name}: ${tickets(count)} finished ${picture.when}, in ${namedList(projects, 0, MAX_SUMMARY_PROJECTS)}.`;
   const wanted = picture.base.wanted;
   const items = wanted.reduce((sum, item) => sum + item.items, 0);
-  const needsLine = items === 0 ? (quiet ? undefined : 'Nothing needs you.') : `${items} ${plural(items, 'thing needs', 'things need')} you:`;
+  const needsLine = items === 0 ? (quiet || picture.decisionsFollow === true ? undefined : 'Nothing needs you.') : `${items} ${plural(items, 'thing needs', 'things need')} you:`;
   return compact([
     quiet ? `${picture.name}. Quiet ${picture.period}: nothing shipped, nothing broke.` : finished,
     trouble.length === 0 ? undefined : `Trouble: ${namedList(trouble, 0, trouble.length)}.`,
@@ -822,6 +829,7 @@ export function buildDigest(input: DigestInput): string {
     base,
     trouble: [stuckPart(base.stats, base.parked), highPeakLine([...base.stats.usageReadings, ...input.readings]) === undefined ? undefined : 'usage peaked near its limit'],
     extra: [input.overflowUsd > 0 ? `Backup billing (API credit and OpenRouter) cost $${input.overflowUsd.toFixed(2)}.` : undefined, input.approvalLine],
+    ...(input.decisionsFollow === true ? { decisionsFollow: true } : {}),
   });
 }
 
@@ -951,11 +959,11 @@ async function selfDeploysOrUndefined(deps: BriefRunnerDeps, now: Date, windowMs
   }
 }
 
-async function unshownQuietRestarts(deps: BriefRunnerDeps): Promise<QuietRestart[]> {
+async function unshownQuietRestarts(deps: BriefRunnerDeps, undeliveredSince: Date | undefined): Promise<QuietRestart[]> {
   try {
     const listed = (await deps.quietRestarts?.()) ?? [];
     const lastShown = Number(deps.db.prepare('SELECT last_shown FROM brief_quiet_restarts WHERE id = 1').get()?.['last_shown'] ?? 0);
-    return listed.filter((restart) => restart.id > lastShown);
+    return listed.filter((restart) => restart.id > lastShown || (undeliveredSince !== undefined && restart.atMs > undeliveredSince.getTime()));
   } catch (error) {
     logSendFailure(deps, 'brief_quiet_restarts', error);
     return [];
@@ -1095,18 +1103,20 @@ async function sendSummary(deps: BriefRunnerDeps, notice: Notice & { kind: Repor
   return true;
 }
 
-function briefRef(fireAt: Date): string {
-  return `brief:${fireAt.toISOString()}`;
+function reportRef(kind: ReportKind, fireAt: Date): string {
+  return `${kind}:${fireAt.toISOString()}`;
 }
 
 export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
   return async (job, fireAt) => {
     if (alreadyReported(deps, 'brief', fireAt)) return 'ok';
-    const ref = briefRef(fireAt);
+    const ref = reportRef('brief', fireAt);
     const now = dailyUpdatePostedAt(deps.db, ref) ?? deps.now();
     const since = reportWindowStart(deps, 'brief', job, now, FIRST_BRIEF_LOOKBACK_MS);
+    const delivered = deliveredNewsThrough(deps.db);
+    const undeliveredSince = delivered !== undefined && delivered < since ? delivered : undefined;
     const selfDeploys = await selfDeploysOrUndefined(deps, now);
-    const quietRestarts = await unshownQuietRestarts(deps);
+    const quietRestarts = await unshownQuietRestarts(deps, undeliveredSince);
     const decisions = await openDecisions(deps, now);
     const { titles, resolved } = await readTickets(deps, since, now);
     const readyCount = await readyCountOrUndefined(deps);
@@ -1118,6 +1128,7 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
     const input: BriefInput = {
       db: deps.db,
       since,
+      ...(undeliveredSince === undefined ? {} : { newsSince: undeliveredSince }),
       now,
       tz: deps.tz,
       readings: withDailyPace(deps.db, latestReadings(deps.db, now), now, deps.tz),
@@ -1141,7 +1152,7 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
     };
     input.triageQuestions = triageCountOf(input);
     const predicted = buildBrief(input);
-    if (!(await sendSummary(deps, { kind: 'brief', text: predicted, ref, ...(buttons.length === 0 ? {} : { buttons }) }))) return 'error';
+    if (!(await sendSummary(deps, { kind: 'brief', text: predicted, ref, news: { from: (undeliveredSince ?? since).toISOString(), through: now.toISOString() }, ...(buttons.length === 0 ? {} : { buttons }) }))) return 'error';
     held.clear();
     markQuietRestartsShown(deps.db, quietRestarts);
     await sendTriageQuestions(deps, since, now);
@@ -1169,7 +1180,8 @@ function capabilityLineOf(deps: BriefRunnerDeps): { capabilityLine?: string } {
 export function createDigestRunner(deps: BriefRunnerDeps): JobRunner {
   return async (job, fireAt) => {
     if (alreadyReported(deps, 'digest', fireAt)) return 'ok';
-    const now = deps.now();
+    const ref = reportRef('digest', fireAt);
+    const now = dailyUpdatePostedAt(deps.db, ref) ?? deps.now();
     const since = reportWindowStart(deps, 'digest', job, now, FIRST_DIGEST_LOOKBACK_MS);
     const { titles, resolved } = await readTickets(deps, since, now);
     await selfDeploysOrUndefined(deps, now, APPROVAL_WINDOW_MS);
@@ -1182,6 +1194,7 @@ export function createDigestRunner(deps: BriefRunnerDeps): JobRunner {
       overflowUsd: overflowSpentSince(deps.db, since, now),
       titles,
       resolved,
+      ...(deps.newsletter === true && queueView(deps.db, now).waiting.length > 0 ? { decisionsFollow: true } : {}),
       ...(deps.auditLine === undefined ? {} : { auditLine: deps.auditLine() }),
       ...runtimeLineOf(deps),
       ...capabilityLineOf(deps),
@@ -1190,7 +1203,7 @@ export function createDigestRunner(deps: BriefRunnerDeps): JobRunner {
       ...(deps.selfDeploys === undefined ? {} : { approvalLine: approvalRateLine(approvalRate(deps.db, now)) }),
     };
     const summary = buildDigest(input);
-    if (!(await sendSummary(deps, { kind: 'digest', text: summary }))) return 'error';
+    if (!(await sendSummary(deps, { kind: 'digest', text: summary, ref }))) return 'error';
     recordReport(deps.db, deps.redactor, { kind: 'digest', at: now.toISOString(), summary, detail: digestDetail(input) });
     return 'ok';
   };
