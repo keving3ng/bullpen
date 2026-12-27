@@ -1,3 +1,4 @@
+import type { DatabaseSync } from 'node:sqlite';
 import { isDeniedPath } from './denied-paths.js';
 import { isInstructionFileName } from './docs-guard.js';
 import type { RawChange } from './docs-guard.js';
@@ -13,10 +14,18 @@ const WORKFLOWS_DIR = '.github/workflows';
 const WORKFLOW_FILE = /\.ya?ml$/i;
 const TREE_ENTRY = /^([0-7]{6}) [a-z]+ ([0-9a-f]{40})\t([\s\S]+)$/;
 
-export type ReadGit = (args: string[], what: string) => Promise<string>;
+export type ReadGit = (args: string[], what: string, env?: Record<string, string>) => Promise<string>;
 
 export function isSideBranchRef(ref: string): boolean {
   return SIDE_BRANCH_REF.test(ref);
+}
+
+export function lastSidePush(db: DatabaseSync, ticketId: string, branch: string): string | undefined {
+  const row = db.prepare(
+    "SELECT json_extract(payload, '$.commit') AS sha FROM events WHERE kind = 'deploy' AND ticket = ? "
+    + "AND json_extract(payload, '$.stage') = 'guarded_push' AND json_extract(payload, '$.target') = ? ORDER BY id DESC LIMIT 1",
+  ).get(ticketId, branch) as { sha: string | null } | undefined;
+  return row?.sha ?? undefined;
 }
 
 function runsOrInstructs(path: string): boolean {

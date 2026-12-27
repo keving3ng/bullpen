@@ -23,6 +23,7 @@ import { ClaimLease, renewStoredClaim } from './claim-lease.js';
 import { guardedPush, seedMainBundle } from './guarded-push.js';
 import type { GuardedPushInput, GuardedPushOutcome, SeedBundle, SeedInput } from './guarded-push.js';
 import { pushGuarded } from './guarded-delivery.js';
+import { lastSidePush } from './side-branch.js';
 import type { GuardedDeliveryHost, GuardedRun } from './guarded-delivery.js';
 import { createGitRunner } from './git.js';
 import { PR_REVIEW_OUTCOME, PR_REVIEW_STATUS, PrWatches } from './pr-watch.js';
@@ -1784,6 +1785,7 @@ export class Supervisor {
       opener: this.deps.githubPullOpener,
       githubToken: (project) => this.secret(githubTokenSecretOf(project)),
       branchToken: () => this.secret(INFRA_BRANCH_TOKEN_SECRET),
+      lastSidePush: (ticketId, branch) => lastSidePush(this.deps.db, ticketId, branch),
       checkParentDir: () => this.guardedCheckParentDir(),
       withRepoLock: (repoDir, operation) => this.withRepoLock(repoDir, operation),
     };

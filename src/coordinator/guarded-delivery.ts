@@ -43,6 +43,7 @@ export interface GuardedDeliveryHost {
   opener: GitHubPullOpener | undefined;
   githubToken: (project: ProjectConfig) => Promise<string>;
   branchToken: () => Promise<string>;
+  lastSidePush: (ticketId: string, branch: string) => string | undefined;
   checkParentDir: () => string;
   withRepoLock: <T>(repoDir: string, operation: () => Promise<T>) => Promise<T>;
 }
@@ -94,7 +95,7 @@ export async function pushGuarded(host: GuardedDeliveryHost, run: GuardedRun, de
     repoUrl: run.project.repo,
     authEnv: buildHardenedGitAuthEnv(token, checkParentDir),
     targetRef: pr || side ? `refs/heads/${branch}` : MAIN_HEAD_REF,
-    ...(side ? { sideBranch: { pushAuthEnv: async () => buildHardenedGitAuthEnv(await host.branchToken(), checkParentDir) } } : {}),
+    ...(side ? { sideBranch: { pushAuthEnv: async () => buildHardenedGitAuthEnv(await host.branchToken(), checkParentDir), lastPushed: host.lastSidePush(run.ticketId, branch) } } : {}),
     deniedPatterns: deniedPathsOf(run.project),
     heldBundlePath: heldBundlePath(host, run),
     beforePush: run.beforePush,

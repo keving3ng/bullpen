@@ -13,6 +13,8 @@ const CANDIDATE_REF = 'refs/heads/candidate';
 const CHECK_DIR_PREFIX = 'bullpen-guarded-push-';
 const BUNDLE_COPY_NAME = 'candidate.bundle';
 const SHA_PATTERN = /^[0-9a-f]{40}$/;
+const BUNDLE_HEADER = /^# v[23] git bundle\n/;
+const BUNDLE_HEADER_BYTES = 16;
 const MAX_STDERR_CHARS = 300;
 export const MAX_BUNDLE_BYTES = 512 * 1024 * 1024;
 const COPY_CHUNK_BYTES = 1024 * 1024;
@@ -30,7 +32,7 @@ export interface GuardedPushInput {
   targetRef: string;
   deniedPatterns: readonly string[];
   heldBundlePath?: string;
-  sideBranch?: { pushAuthEnv: () => Promise<Record<string, string>> };
+  sideBranch?: { pushAuthEnv: () => Promise<Record<string, string>>; lastPushed: string | undefined };
   beforePush?: (push: PushIntent) => void;
   confirmClaim: () => Promise<ClaimConfirmation>;
 }
@@ -84,6 +86,17 @@ export function copyCoordFile(source: string, target: string, maxBytes: number =
   }
 }
 
+function refuseNonBundle(path: string): void {
+  const header = Buffer.alloc(BUNDLE_HEADER_BYTES);
+  const input = openSync(path, READ_SAFELY);
+  try {
+    readSync(input, header, 0, header.length, null);
+  } finally {
+    closeSync(input);
+  }
+  if (!BUNDLE_HEADER.test(header.toString('latin1'))) throw new StepError('the commit bundle is not a git bundle');
+}
+
 export function parseChangedPaths(stdout: string): string[] {
   return [...new Set(parseRawDiff(stdout).map((change) => change.path))];
 }
@@ -124,6 +137,16 @@ export async function seedMainBundle(input: SeedInput): Promise<SeedBundle> {
   }
 }
 
+async function sideBranchLease(git: ReadGit, input: GuardedPushInput, commit: string, lastPushed: string | undefined, env: Record<string, string>): Promise<string> {
+  const listed = await git(['ls-remote', input.repoUrl, input.targetRef], `git ls-remote of ${input.targetRef}`, env);
+  const found = listed.split('\n').map((line) => line.split('\t')).find(([, ref]) => ref === input.targetRef);
+  const current = found?.[0] ?? '';
+  if (current !== '' && current !== commit && current !== lastPushed) {
+    throw new StepError(`${input.targetRef} is at ${current}, which Bullpen did not push last, so it was left alone; delete or rename that branch to let Bullpen push again`);
+  }
+  return `--force-with-lease=${input.targetRef}:${current}`;
+}
+
 async function refuseUnsafeSidePush(git: ReadGit, paths: readonly string[], revisions: readonly string[]): Promise<void> {
   if (paths.length === 0) throw new StepError('the run committed no change to push');
   const running = await workflowsRunningOnSideBranch(git, revisions);
@@ -148,6 +171,7 @@ export async function guardedPush(input: GuardedPushInput): Promise<GuardedPushO
     const bundle = join(checkDir, BUNDLE_COPY_NAME);
     const repo = join(checkDir, 'repo.git');
     copyCoordFile(input.bundlePath, bundle);
+    refuseNonBundle(bundle);
     bundleCopy = bundle;
     const git = (args: string[], what: string, env: Record<string, string> = {}): Promise<string> =>
       step(input.trustedGit, ['-C', repo, '--no-replace-objects', ...args], input.checkParentDir, { ...NO_REPLACE_ENV, ...env }, what);
@@ -168,13 +192,14 @@ export async function guardedPush(input: GuardedPushInput): Promise<GuardedPushO
       return { kind: 'denied', commit, base, paths, matches };
     }
     if (side !== undefined) await refuseUnsafeSidePush((args, what) => git(args, what), paths, [FRESH_MAIN_REF, CANDIDATE_REF]);
+    const lease = side === undefined ? [] : [await sideBranchLease(git, input, commit, side.lastPushed, input.authEnv)];
     const pushAuthEnv = side === undefined ? input.authEnv : await side.pushAuthEnv();
-    const force = input.targetRef !== MAIN_REF ? '+' : '';
+    const force = side === undefined && input.targetRef !== MAIN_REF ? '+' : '';
     const claim = await input.confirmClaim();
     if (claim === 'lost') return { kind: 'lost_claim' };
     if (claim === 'unconfirmed') throw new StepError(UNCONFIRMED_CLAIM);
     input.beforePush?.({ commit, base, count: paths.length });
-    await git(['push', '--quiet', '--no-verify', '--no-follow-tags', input.repoUrl, `${force}${commit}:${input.targetRef}`], `git push to ${input.targetRef}`, pushAuthEnv);
+    await git(['push', '--quiet', '--no-verify', '--no-follow-tags', ...lease, input.repoUrl, `${force}${commit}:${input.targetRef}`], `git push to ${input.targetRef}`, pushAuthEnv);
     return { kind: 'pushed', commit, base, paths };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

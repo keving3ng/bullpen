@@ -706,6 +706,10 @@ test('BULLPEN infra path: the run holds no GitHub token, Bullpen pushes the side
   assert.equal(patches(h).at(-1)?.['status'], 'blocked');
   assert.equal(lastBlocker(h)['cause'], 'user_input');
   assert.match(String(lastBlocker(h)['reason']), /side branch bullpen\/POUR-7, not on main and not deployed.*compare\/main\.\.\.bullpen\/POUR-7/s);
+  assert.equal(input?.sideBranch?.lastPushed, undefined);
+  await waitFor(() => h.sup.activeRuns().length === 0);
+  await dispatchAndWait(h);
+  assert.equal(h.guardedInputs[1]?.sideBranch?.lastPushed, CHECKED, 'M2: a rerun may replace only what Bullpen pushed last');
 });
 
 test('BULLPEN infra path: without the write token nothing starts', async () => {

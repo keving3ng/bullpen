@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { INFRA_DENIED_PATHS } from '../infra-branches.js';
 import { createGitRunner } from './git.js';
 import { guardedPush } from './guarded-push.js';
 import type { GuardedPushInput, GuardedPushOutcome } from './guarded-push.js';
@@ -76,12 +77,13 @@ async function fixture(extra: Record<string, string> = {}) {
     authEnv: { BULLPEN_TEST_TOKEN: 'read' },
     targetRef: SIDE_REF,
     deniedPatterns: ['.github/**'],
-    sideBranch: { pushAuthEnv: async () => { tokenReads.push(1); return { BULLPEN_TEST_TOKEN: 'write' }; } },
+    sideBranch: { pushAuthEnv: async () => { tokenReads.push(1); return { BULLPEN_TEST_TOKEN: 'write' }; }, lastPushed: undefined },
     confirmClaim: async () => 'held',
     ...overrides,
   });
   const remoteRefs = async (): Promise<string> => run(['for-each-ref', '--format=%(refname) %(objectname)'], remote);
-  return { work, push, remoteRefs, calls, tokenReads };
+  const sideBranch = (lastPushed: string | undefined): GuardedPushInput['sideBranch'] => ({ pushAuthEnv: async () => ({ BULLPEN_TEST_TOKEN: 'write' }), lastPushed });
+  return { root, work, push, remoteRefs, calls, tokenReads, sideBranch };
 }
 
 test('BULLPEN infra path: only the ticket\'s side branch is pushed, with the push token used for the push alone; main stays', async () => {
@@ -93,7 +95,7 @@ test('BULLPEN infra path: only the ticket\'s side branch is pushed, with the pus
   assert.equal(await f.remoteRefs(), `${SIDE_REF} ${commit}\nrefs/heads/main ${main}`);
   const writers = f.calls.filter((call) => call.env?.['BULLPEN_TEST_TOKEN'] === 'write');
   assert.equal(writers.length, 1);
-  assert.ok(writers[0]?.args.includes(`+${commit}:${SIDE_REF}`), 'the refspec is built by Bullpen');
+  assert.ok(writers[0]?.args.includes(`${commit}:${SIDE_REF}`), 'the refspec is built by Bullpen');
 });
 
 test('BULLPEN infra path: a target that is not a bullpen/<ticket> branch is never pushed, main included', async () => {
@@ -106,6 +108,67 @@ test('BULLPEN infra path: a target that is not a bullpen/<ticket> branch is neve
   }
   assert.equal(await f.remoteRefs(), before);
   assert.equal(f.tokenReads.length, 0);
+});
+
+async function theirCommit(work: string): Promise<string> {
+  await run(['checkout', '--quiet', '-b', 'theirs'], work);
+  write(work, 'services/app/theirs.yaml', 'b: 1\n');
+  const theirs = await commitAll(work, 'their own commit');
+  await run(['push', '--quiet', 'origin', `HEAD:${SIDE_REF}`], work);
+  await run(['checkout', '--quiet', 'main'], work);
+  return theirs;
+}
+
+test('BULLPEN infra path M2: a side branch holding a commit Bullpen did not push is never overwritten', async () => {
+  const f = await fixture();
+  write(f.work, 'services/app/config.yaml', 'a: 2\n');
+  const ours = await commitAll(f.work, 'change');
+  assert.equal((await f.push()).kind, 'pushed');
+  const theirs = await theirCommit(f.work);
+  write(f.work, 'services/app/config.yaml', 'a: 3\n');
+  await commitAll(f.work, 'next run');
+  for (const lastPushed of [undefined, ours]) {
+    const outcome = await f.push({ sideBranch: f.sideBranch(lastPushed) });
+    assert.ok(outcome.kind === 'failed' && outcome.message.includes(theirs), JSON.stringify(outcome));
+  }
+  assert.ok((await f.remoteRefs()).includes(`${SIDE_REF} ${theirs}`));
+});
+
+test('BULLPEN infra path M2: Bullpen replaces its own last push, repeats a push, and recreates a deleted branch', async () => {
+  const f = await fixture();
+  write(f.work, 'services/app/config.yaml', 'a: 2\n');
+  const first = await commitAll(f.work, 'change');
+  assert.equal((await f.push()).kind, 'pushed');
+  assert.equal((await f.push()).kind, 'pushed');
+  await run(['commit', '--quiet', '--amend', '-m', 'rewritten'], f.work);
+  const second = await run(['rev-parse', 'HEAD'], f.work);
+  assert.equal((await f.push({ sideBranch: f.sideBranch(first) })).kind, 'pushed');
+  assert.ok((await f.remoteRefs()).includes(`${SIDE_REF} ${second}`));
+  await run(['push', '--quiet', 'origin', `:${SIDE_REF}`], f.work);
+  assert.equal((await f.push({ sideBranch: f.sideBranch(first) })).kind, 'pushed');
+});
+
+test('BULLPEN infra path M2: a branch that moves between the look and the push is left alone by the lease', async () => {
+  const f = await fixture();
+  write(f.work, 'services/app/config.yaml', 'a: 2\n');
+  await commitAll(f.work, 'change');
+  let theirs = '';
+  const outcome = await f.push({ confirmClaim: async () => { theirs = await theirCommit(f.work); return 'held'; } });
+  assert.equal(outcome.kind, 'failed', JSON.stringify(outcome));
+  assert.ok((await f.remoteRefs()).includes(`${SIDE_REF} ${theirs}`));
+});
+
+test('BULLPEN L1: a bundle path holding a gitfile is refused, not followed', async () => {
+  const f = await fixture();
+  write(f.work, 'services/app/config.yaml', 'a: 2\n');
+  await commitAll(f.work, 'change');
+  const bundlePath = join(f.root, 'gitfile');
+  const swapped: GitRunner = async (args) => {
+    writeFileSync(bundlePath, `gitdir: ${join(f.work, '.git')}\n`);
+    return { code: 0, stdout: '', stderr: args.join(' ') };
+  };
+  const outcome = await f.push({ coordGit: swapped, bundlePath });
+  assert.ok(outcome.kind === 'failed' && outcome.message.includes('not a git bundle'), JSON.stringify(outcome));
 });
 
 async function stage(work: string, path: string): Promise<void> {
@@ -238,4 +301,19 @@ test('BULLPEN infra path: only workflows that cannot start on a side branch push
   ];
   for (const source of inert) assert.equal(mayRunOnSideBranch(source), false, source);
   for (const source of live) assert.equal(mayRunOnSideBranch(source), true, source);
+});
+
+test('BULLPEN L2: host scripts, setup and keg-config code are refused on a jonas-config side branch', async () => {
+  const f = await fixture();
+  const denied = [
+    'setup/install.txt', 'scripts/backup', 'Scripts/nightly/run.yaml', 'services/keg-config/keg_config/core.py', 'services/keg-config/keg_config/policy.json',
+    'services/keg-config/github-token-setup.py', 'services/keg-config/tests/test_core.py', 'services/keg-config/install-watcher.sh',
+    'services/keg-config/Dockerfile', 'services/keg-config/compose.yaml', 'services/keg-config/bullpen-protected.txt',
+  ];
+  for (const path of denied) await stage(f.work, path);
+  await stage(f.work, 'services/keg-config/README.md');
+  await run(['commit', '--quiet', '-m', 'hostile'], f.work);
+  const outcome = await f.push({ deniedPatterns: INFRA_DENIED_PATHS });
+  assert.ok(outcome.kind === 'denied', JSON.stringify(outcome));
+  assert.deepEqual([...outcome.matches].sort(), [...denied].sort());
 });

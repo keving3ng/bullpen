@@ -7,10 +7,15 @@ const INFRA_TICKET_PREFIX = 'INFRA';
 
 export const INFRA_DENIED_PATHS: readonly string[] = [
   'services/vaultctl/**',
-  'scripts/vaultctl-*',
+  'setup/**',
+  'scripts/**',
+  'services/keg-config/keg_config/**',
+  'services/keg-config/**/*.py',
+  'services/keg-config/**/*.sh',
+  'services/keg-config/Dockerfile',
   'services/keg-config/compose.yaml',
+  'services/keg-config/bullpen-protected.txt',
   '**/*setup*.sh',
-  'services/keg-config/upgrade-control-plane.sh',
   '.github/**',
   '**/CLAUDE.md',
   '**/CLAUDE.local.md',

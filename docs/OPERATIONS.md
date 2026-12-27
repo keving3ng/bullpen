@@ -254,10 +254,14 @@ On:
   `claude-mac`, the ticket is not from outside and no label keeps it for Kevin. Every other infra ticket waits for Kevin's
   approval as before. Holds, pauses, caps and the other brakes apply.
 - Without the write token nothing starts (`infra_branch_token_missing`).
-- Bullpen reads main with `github-keg-cli-token`. After a done run it pushes `bullpen/<ticket id>` (forced, its own branch
-  only) with the write token, which is read for that push alone. It opens no pull request and blocks the ticket for Kevin
-  with the compare link. Merging is his.
+- Bullpen reads main with `github-keg-cli-token`. After a done run it pushes `bullpen/<ticket id>` with the write token,
+  which is read for that push alone. It opens no pull request and blocks the ticket for Kevin with the compare link.
+  Merging is his.
+- It replaces that branch only when it is absent or still at the commit Bullpen last recorded pushing
+  (`--force-with-lease`). A branch holding anyone else's commit is left alone; delete or rename it to let Bullpen push
+  again. The same applies if Bullpen stopped between a push and its record.
 - It pushes nothing, and keeps the commit locally, when the commits change a path in the list in `src/infra-branches.ts`
+  (vaultctl, `setup/`, `scripts/`, keg-config's code, scripts, Dockerfile, compose file and protected list, among others)
   or a path with anything but printable ASCII, a dot file or dot directory other than `.gitignore`, `.dockerignore` and
   `.env.example`, or an agent instruction file (names starting `claude`, `agents`, `gemini`, `copilot`, `cursor` and the
   others the docs check knows) at any depth, all matched whatever the letter case, add, change or remove a symlink or submodule, change nothing, or when a workflow in main
