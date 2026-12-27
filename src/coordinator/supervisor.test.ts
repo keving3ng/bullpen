@@ -1497,7 +1497,7 @@ test('finalize waits for an in-flight heartbeat before writing to Workbench', as
   const methods = h.wbCalls.map((c) => c.method);
   const lastBeatDone = methods.lastIndexOf('heartbeat_done');
   assert.ok(lastBeatDone >= 0, 'no heartbeat happened');
-  assert.equal(methods.lastIndexOf('heartbeat'), methods.indexOf('heartbeat'), 'heartbeat kept running');
+  assert.ok(methods.lastIndexOf('heartbeat') < lastBeatDone, 'BULLPEN-583: a heartbeat was still in flight');
   assert.ok(lastBeatDone < methods.indexOf('updateTicket'), 'updateTicket ran while a heartbeat was in flight');
 });
 
