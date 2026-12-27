@@ -103,7 +103,7 @@ interface Setup {
   loosens?: string;
   outcomes?: ReleaseRunOutcome[];
   blame?: Array<string | undefined>;
-  notes?: { changes: string[]; together?: string };
+  notes?: { changes: string[]; together?: string; looserRule?: string };
   during?: ((step: 'auth' | 'bundle' | 'run') => void) | undefined;
 }
 
@@ -2038,6 +2038,12 @@ test('BULLPEN-583: a loosened rule is sent to Kevin at once, once per commit, ev
 });
 
 const HEALTH_ROLLBACK = { state: 'rolled_back', release_id: null, watch_result: 'failed', watch_reason: 'readyz failed' } as const;
+
+test('BULLPEN-600: the fallback live message keeps the loosened rule', async () => {
+  const h = setup({ notes: { changes: ['The brief lists releases'], looserRule: 'Anyone may now read the log.' } });
+  await h.beats(3);
+  assert.match(told(h.sent)[0] ?? '', /update is live and healthy[^]*\n⚠ Looser rule: Anyone may now read the log\./);
+});
 
 test('BULLPEN-600: Bullpen sends its own live or did-not-go-live message only when Keg does not report it itself', async () => {
   const notes = { changes: ['The brief lists releases'] };

@@ -49,9 +49,9 @@ function notesOf(raw: unknown): ReleaseNotes | undefined {
   if (typeof raw !== 'string' || raw === '') return undefined;
   const parsed: unknown = JSON.parse(raw);
   if (typeof parsed !== 'object' || parsed === null) return undefined;
-  const { changes, together } = parsed as Record<string, unknown>;
+  const { changes, together, looserRule } = parsed as Record<string, unknown>;
   if (!Array.isArray(changes)) return undefined;
-  return { changes: changes.map(String), ...(typeof together === 'string' ? { together } : {}) };
+  return { changes: changes.map(String), ...(typeof together === 'string' ? { together } : {}), ...(typeof looserRule === 'string' ? { looserRule } : {}) };
 }
 
 function reviewOf(raw: unknown): ReleaseReview | undefined {

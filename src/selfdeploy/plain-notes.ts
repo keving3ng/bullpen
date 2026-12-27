@@ -30,6 +30,7 @@ export interface ReleaseNotes {
   changes: string[];
   together?: string;
   summary?: string;
+  looserRule?: string;
 }
 
 export function parseReleasePlain(raw: string | undefined): ReleaseTicketInput[] | undefined {

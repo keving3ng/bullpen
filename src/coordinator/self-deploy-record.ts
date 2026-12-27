@@ -49,7 +49,7 @@ const RecordFile = z.object({
 });
 const ReviewedFilesSchema = z.array(z.string().max(4096)).max(100_000);
 
-const NotesSchema = z.object({ changes: z.array(z.string().max(400)).min(1).max(60), together: z.string().max(400).optional() });
+const NotesSchema = z.object({ changes: z.array(z.string().max(400)).min(1).max(60), together: z.string().max(400).optional(), looserRule: z.string().max(400).optional() });
 
 export function parseDiffStat(raw: unknown): SelfDeployDiffStat | undefined {
   const parsed = DiffStatSchema.safeParse(raw);
@@ -65,7 +65,10 @@ export function readSelfDeployRecord(path: string, ticket: string): SelfDeployRe
   const notes = NotesSchema.safeParse(parsed.data.notes);
   const reviewedFiles = ReviewedFilesSchema.safeParse(parsed.data.reviewed_files);
   if (reviewedFiles.success) record.reviewedFiles = reviewedFiles.data;
-  if (notes.success) record.notes = notes.data.together === undefined ? { changes: notes.data.changes } : { changes: notes.data.changes, together: notes.data.together };
+  if (notes.success) {
+    const { changes, together, looserRule } = notes.data;
+    record.notes = { changes, ...(together === undefined ? {} : { together }), ...(looserRule === undefined ? {} : { looserRule }) };
+  }
   const review = ReleaseReviewSchema.safeParse(parsed.data.review);
   if (review.success) record.review = review.data.reason === undefined ? { clean: review.data.clean } : { clean: review.data.clean, reason: review.data.reason };
   return record;
