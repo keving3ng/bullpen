@@ -40,6 +40,9 @@ test('BULLPEN-531: the rule starts and stops at the plan thresholds', () => {
   for (const [name, over, at, run] of cases) assert.equal(decide(reading(over), new Date(at)).run, run, name);
   assert.match(stopReason(reading({ weekResetsAt: RESET + 604_800 }), RESET) ?? '', /reset/, 'a run never spends the new week');
   assert.throws(() => parseReading({ rateLimits: { primary: {} } }), /window/, 'unreadable meter');
+  const rateLimits = { primary: { windowDurationMins: 300, usedPercent: 1, resetsAt: 100 }, secondary: { windowDurationMins: 10_080, usedPercent: 2, resetsAt: 200 } };
+  const read = parseReading({ rateLimits });
+  assert.deepEqual([read.windowUsed, read.windowResetsAt, read.weekUsed, read.weekResetsAt], [1, 100, 2, 200], 'BULLPEN-598: each window keeps its own reset');
 });
 
 function claimFor(ticketId: string, handed: Outcome[]): Claim {
