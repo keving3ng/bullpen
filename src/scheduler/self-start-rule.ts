@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
+import { ASK_FIRST_LABELS, WORKBENCH_HOLD_LABELS } from '../ask-first-labels.js';
 import type { WorkbenchTicket } from '../clients/workbench.js';
 import { hasUnansweredTicketStart } from '../store/ticket-starts.js';
-import { isTrustedCreatorStart } from '../trusted-start.js';
+import { TRUSTED_START_CREATORS, isTrustedCreatorStart } from '../trusted-start.js';
 
 export const SELF_START_PROJECT = 'bullpen';
-const CHECK_VERSION = 3;
+const CHECK_VERSION = 4;
 export const SELF_START_EVENT = 'self_start';
 export const SELF_START_CHECK_EVENT = 'self_start_check';
 export const CHECK_VERDICTS = ['ordinary', 'sensitive', 'unclear'] as const;
@@ -13,37 +14,40 @@ export const CHECK_VERDICTS = ['ordinary', 'sensitive', 'unclear'] as const;
 export type CheckVerdict = (typeof CHECK_VERDICTS)[number];
 export type SelfStartCheck = (ticket: WorkbenchTicket) => Promise<CheckVerdict | 'failed'>;
 
-const SENSITIVE_STEMS: readonly string[] = [
-  'approv', 'login', 'logon', 'loggedin', 'loggingin', 'logsin', 'signin', 'signedin', 'signingin', 'signon', 'signoff',
-  'secret', 'token', 'cred', 'password', 'passwd', 'passphrase', 'apikey', 'privatekey', 'privkey', 'sshkey', 'keychain',
-  'auth', 'trust', 'allowlist', 'whitelist', 'stamper', 'selfstart', 'startwindow', 'permission', 'passcode', 'bearer',
-  'keyfile', 'keyring', 'consent', 'sudo', 'ghp', 'privilege', 'impersonat', 'certificate',
-  'sensitiv', 'startrule', 'startcheck', 'withoutatap', 'withoutasking', 'jonas', 'guardedpush', 'independentreview', 'releasereview', 'skiptests',
-  'payment', 'billing', 'invoice', 'refund', 'creditcard', 'deletedata', 'droptable',
-];
-const SENSITIVE_WORDS: ReadonlySet<string> = new Set([
-  'pat', 'pats', 'otp', 'totp', 'mfa', '2fa', 'sso', 'key', 'keys', 'ssh', 'gpg', 'pgp', 'vault', 'jwt', 'cookie', 'cookies', 'session', 'sessions', 'pin', 'pins', 'cert', 'certs', 'root',
-]);
-const DECISION_LABEL = 'needs-kevin';
-const ALLOWED_NON_ASCII = /[\u2013\u2014\u2018\u2019\u201C\u201D\u2022\u2192\u2713\u00D7]/gu;
-const MIXED_WORD = /[a-z][^a-z\s\-_/.:,;()[\]{}'"`#]+[a-z]/;
-const LOOKALIKES: Readonly<Record<string, string>> = { '0': 'o', '3': 'e', '4': 'a', '5': 's', '7': 't', '8': 'b', '@': 'a', '$': 's', '!': 'i', '|': 'l' };
+const MAX_TICKET_CHARS = 30_000;
+const UNREADABLE = /(?![\t\n\r])[\p{Cc}\p{Cf}\p{Co}\p{Cn}\p{Cs}\uFFFD]/u;
+const DISGUISED = /[\uFF01-\uFFEE\u{1D400}-\u{1D7FF}]/u;
+const FOREIGN_LETTER = /(?!\p{Script=Latin})\p{L}/u;
+const APPROVAL_RULE_CODE = /self[-_ ]?start[-_ ]?(rule|check)|sensitivity[-_ ]?check|trusted[-_ ]?start|ask[-_ ]?first[-_ ]?labels/i;
+const DECISION_LABEL_KEY = 'needskevin';
 
-function spellings(text: string): string[] {
-  const mapped = text.replace(/[034578@$!|]/g, (char) => LOOKALIKES[char] ?? char);
-  return [text, mapped.replace(/1/g, 'i'), mapped.replace(/1/g, 'l')];
+function labelKey(label: string): string {
+  return label.normalize('NFKD').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 }
 
-export function isSensitiveTicket(ticket: Pick<WorkbenchTicket, 'title' | 'description' | 'acceptance' | 'labels'>): boolean {
-  const parts = [ticket.title, ticket.description, ticket.acceptance, ...(Array.isArray(ticket.labels) ? ticket.labels : [])];
-  const text = parts.map((part) => (typeof part === 'string' ? part : String(part))).join('\n')
-    .normalize('NFKD').replace(/[\p{M}\p{Cf}]/gu, '').toLowerCase();
-  const plain = text.replace(ALLOWED_NON_ASCII, ' ');
-  if (/[^\x00-\x7F]/.test(plain) || MIXED_WORD.test(plain)) return true;
-  return spellings(text).some((spelling) => {
-    const letters = spelling.replace(/[^a-z]/g, '');
-    return SENSITIVE_STEMS.some((stem) => letters.includes(stem)) || spelling.split(/[^a-z0-9]+/).some((word) => SENSITIVE_WORDS.has(word));
-  });
+const ASK_LABEL_KEYS: ReadonlySet<string> = new Set(
+  [...ASK_FIRST_LABELS, ...WORKBENCH_HOLD_LABELS, 'money', 'public', 'player-data', 'secrets'].map(labelKey),
+);
+
+function hasAskLabel(labels: readonly string[]): boolean {
+  return labels.map(labelKey).some((key) => ASK_LABEL_KEYS.has(key) || key.startsWith(DECISION_LABEL_KEY));
+}
+
+export function ticketText(ticket: Pick<WorkbenchTicket, 'title' | 'description' | 'acceptance' | 'labels'>): string {
+  return `Title: ${ticket.title}\nLabels: ${ticket.labels.join(', ')}\nDescription:\n${ticket.description}\nAcceptance:\n${ticket.acceptance}`;
+}
+
+export function isReadable(text: string): boolean {
+  return text.length <= MAX_TICKET_CHARS && !UNREADABLE.test(text) && !DISGUISED.test(text) && !FOREIGN_LETTER.test(text.normalize('NFKD'));
+}
+
+function hasTrustedEditor(ticket: WorkbenchTicket): boolean {
+  return ticket.textEditedByAuthenticated === true && TRUSTED_START_CREATORS.includes(ticket.textEditedBy ?? '');
+}
+
+function fixedRuleAsks(ticket: WorkbenchTicket): boolean {
+  const text = ticketText(ticket);
+  return !hasTrustedEditor(ticket) || hasAskLabel(ticket.labels) || !isReadable(text) || APPROVAL_RULE_CODE.test(text);
 }
 
 type CheckedText = Pick<WorkbenchTicket, 'title' | 'description' | 'acceptance' | 'labels'>;
@@ -72,8 +76,7 @@ export function checkFailedRecently(db: DatabaseSync, ticket: CheckedText & Pick
 
 export function ruleCovers(db: DatabaseSync, ticket: WorkbenchTicket): boolean {
   return ticket.projectId === SELF_START_PROJECT && ticket.externalSource !== true && isTrustedCreatorStart(ticket)
-    && !ticket.labels.some((label) => label.trim().toLowerCase() === DECISION_LABEL)
-    && !hasRecordedDenial(db, ticket.id) && !hasUnansweredTicketStart(db, ticket.id) && !isSensitiveTicket(ticket);
+    && !hasRecordedDenial(db, ticket.id) && !hasUnansweredTicketStart(db, ticket.id) && !fixedRuleAsks(ticket);
 }
 
 export function ruleAllowsClaim(db: DatabaseSync, ticket: WorkbenchTicket): boolean {
