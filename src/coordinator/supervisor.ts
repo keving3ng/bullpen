@@ -66,7 +66,15 @@ import { isSonnetNearLimit, latestReadings } from '../usage/readings.js';
 import { fastModeOffArgs } from '../runtime-settings.js';
 import { buildClaudeArgs, killProcessGroup, streamChild } from './attempt.js';
 import { spawnRemoteClaude } from './reporter/remote-attempt.js';
-import type { RemoteRuntime } from './reporter/remote-attempt.js';
+import type { RemoteAttemptInput, RemoteRuntime } from './reporter/remote-attempt.js';
+import { applyFiles, buildWorkspace } from './reporter/container-files.js';
+import type { ContainerCheckout } from './reporter/container-files.js';
+import type { ContainerRefusal } from './reporter/container-hold.js';
+import { sleepUnlessAborted } from '../async.js';
+import { containerRefusal, ContainerUnconfirmedError, unconfirmedDecision } from './reporter/container-hold.js';
+import { STOP_CONFIRM_MS } from './reporter/intake-listener.js';
+import type { Files } from './reporter/files.js';
+import { findUnconfirmedAgentRunOfRun } from '../store/agent-runs.js';
 import { createCoordExec, KILL_ALL_COORD_PROCESSES } from './coord-exec.js';
 import type { DepsOutcome, DepsReadier } from './dep-cache.js';
 import { createRunWorkspace } from './run-workspace.js';
@@ -359,6 +367,21 @@ function reachedCoordinator(decision: Decision): boolean {
   return decision.kind === 'done' || (decision.kind === 'blocked' && decision.fromCoordinator === true);
 }
 
+const CONTAINER_POLL_MS = 1_000;
+
+type ContainerAttempt = RemoteAttemptInput & { onStarted: () => void; onFiles: (files: Files) => void };
+
+interface SpawnedAttempt {
+  child: ChildProcessLike;
+  agentRunId: string | undefined;
+  started: () => boolean;
+  finish: () => Promise<void>;
+}
+
+function heldDecision(termination: Termination | undefined, error: ContainerUnconfirmedError): Decision {
+  return termination?.kind === 'shutdown' || termination?.kind === 'lost_claim' ? termination : error.decision;
+}
+
 interface ActiveRun {
   runId: string;
   project: ProjectConfig;
@@ -389,6 +412,7 @@ interface ActiveRun {
   lastOutputAtMs: number;
   deadlineAtMs: number | undefined;
   deadlineTimer?: NodeJS.Timeout;
+  unconfirmedContainer?: string;
   restartReason: string | undefined;
   restartNote: string | undefined;
   restarted: boolean;
@@ -559,6 +583,11 @@ export class Supervisor {
 
   private async dispatchNow(input: DispatchRequest): Promise<GuardResult & { runId?: string }> {
     const request = { priority: input.priority, auto: input.autonomous };
+    const held = this.containerHold(input);
+    if (held !== undefined) {
+      this.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: held, ...request } });
+      return { ok: false, reason: held };
+    }
     const admission = await this.eligibility.admit(input);
     if (admission.refused !== undefined) return admission.refused;
     const runId = this.nextRunId();
@@ -577,6 +606,11 @@ export class Supervisor {
       this.event(SELF_START_EVENT, { project: input.project, ticket: input.ticket, payload: { runId: run.runId, fingerprint: input.approvedFingerprint, autonomous: input.autonomous } });
     }
     return { ...authorization.guard, runId: run.runId };
+  }
+
+  private containerHold(input: DispatchRequest): ContainerRefusal | undefined {
+    const usesContainers = this.deps.config.containerProjects?.includes(input.project) === true;
+    return containerRefusal(this.deps.db, { ticket: input.ticket, autonomous: input.autonomous, usesContainers, now: this.deps.now() });
   }
 
   private async kegCredentialFor(input: DispatchRequest, runId: string): Promise<KegCredentialStep> {
@@ -889,7 +923,8 @@ export class Supervisor {
     await this.killCoordProcesses();
     for (const row of rows) {
       if (await this.adoptSelfDeploy(row)) continue;
-      await this.reconcileRow(row);
+      if (findUnconfirmedAgentRunOfRun(this.deps.db, row.id) === undefined) await this.reconcileRow(row);
+      else this.waitForContainer(row);
     }
     await this.killCoordProcesses();
     await this.revokeLeftoverCredentials();
@@ -901,6 +936,8 @@ export class Supervisor {
   }
 
   async stopBackgroundChecks(): Promise<void> {
+    this.containerWaits.abort();
+    await Promise.all(this.containerWaiting);
     await this.awaiting.stop();
     await this.prWatches.stop();
   }
@@ -1397,7 +1434,7 @@ export class Supervisor {
     try {
       decision = await this.runCoordinator(run);
     } catch (error) {
-      decision = run.termination ?? this.setupFailure(run, error);
+      decision = error instanceof ContainerUnconfirmedError ? heldDecision(run.termination, error) : run.termination ?? this.setupFailure(run, error);
     } finally {
       clearTimeout(run.deadlineTimer);
     }
@@ -1414,7 +1451,7 @@ export class Supervisor {
     this.keepRunState(run, () => saveDeadline(this.deps.db, run.runId, new Date(deadlineAtMs)));
   }
 
-  private spawnInContainer(run: ActiveRun, runtime: RemoteRuntime, agentRunId: string, attempt: { args: string[]; opts: SpawnClaudeOptions; onStarted: () => void }): ChildProcessLike {
+  private spawnInContainer(run: ActiveRun, runtime: RemoteRuntime, agentRunId: string, attempt: ContainerAttempt): ChildProcessLike {
     const remainingMs = (run.deadlineAtMs ?? this.deps.now().getTime() + this.maxRunMs) - this.deps.now().getTime();
     clearTimeout(run.deadlineTimer);
     const hooks = {
@@ -1427,11 +1464,67 @@ export class Supervisor {
         this.armDeadline(run, remainingMs);
         this.terminate(run, { kind: 'requeued', reason: `the container run never started: ${why}` });
       },
+      onFiles: attempt.onFiles,
+      onUnconfirmed: (why: string): void => {
+        run.unconfirmedContainer = agentRunId;
+        this.runEvent(run, 'error', { runId: run.runId, stage: 'container_unconfirmed', agentRunId, message: why });
+      },
+      confirmWaitMs: (): number => (run.termination?.kind === 'shutdown' ? 0 : runtime.stopConfirmMs),
     };
-    return spawnRemoteClaude(runtime, agentRunId, hooks, attempt.args, attempt.opts);
+    return spawnRemoteClaude(runtime, agentRunId, hooks, attempt);
+  }
+
+  private containerCheckoutOf(run: ActiveRun): ContainerCheckout {
+    const sandbox = sandboxOf(run.project);
+    const dataDir = this.deps.config.dataDir;
+    return {
+      repo: run.project.repo,
+      worktreeDir: run.paths.worktreeDir,
+      resultFile: run.paths.resultFile,
+      noteDirs: { project: projectAreaOf(dataDir, run.project.name, sandbox), shared: sharedAreaOf(dataDir, sandbox) },
+      git: this.gitFor(run),
+      exec: this.execFor(run),
+      user: this.userFor(run),
+      withRepoLock: (operation) => this.withRepoLock(run.paths.repoDir, operation),
+    };
+  }
+
+  private async spawnAttempt(run: ActiveRun, args: string[], opts: SpawnClaudeOptions): Promise<SpawnedAttempt> {
+    const runtime = this.deps.config.containerProjects?.includes(run.project.name) === true ? this.deps.containerRuns : undefined;
+    if (runtime === undefined) {
+      const child = this.deps.spawnClaude(args, opts);
+      return { child, agentRunId: undefined, started: () => child.pid !== undefined, finish: async () => undefined };
+    }
+    const agentRunId = randomUUID();
+    const checkout = this.containerCheckoutOf(run);
+    const workspace = await buildWorkspace(checkout);
+    const attempt: { started: boolean; files?: Files } = { started: false };
+    const child = this.spawnInContainer(run, runtime, agentRunId, {
+      args,
+      opts,
+      workspace,
+      onStarted: () => {
+        attempt.started = true;
+        run.usage.countStart();
+        this.keepRunState(run, () => run.usage.markCostOpen());
+      },
+      onFiles: (files) => {
+        attempt.files = files;
+      },
+    });
+    const finish = async (): Promise<void> => {
+      if (run.unconfirmedContainer !== undefined) throw new ContainerUnconfirmedError(unconfirmedDecision(run.unconfirmedContainer));
+      if (attempt.files === undefined) return;
+      for (const message of await applyFiles(checkout, workspace, attempt.files)) this.runEvent(run, 'warn', { runId: run.runId, stage: 'container_files', message });
+    };
+    return { child, agentRunId, started: () => attempt.started, finish };
   }
 
   private async deliverRun(run: ActiveRun, coordinated: Decision, endHeartbeat: () => Promise<boolean>): Promise<void> {
+    if (run.unconfirmedContainer !== undefined) {
+      await this.finish(run, (await endHeartbeat()) ? { kind: 'lost_claim' } : coordinated);
+      return;
+    }
     const decision = hasGuardedPush(run.project) ? coordinated : await this.fileRequestedProposal(run, coordinated);
     const end = await this.selfDeploys.runEnd(this.selfDeployRunOf(run), decision);
     if (end.kind === 'await') {
@@ -1754,6 +1847,7 @@ export class Supervisor {
       decision = await this.runCoordinatorAttempts(run);
     } catch (error) {
       await this.killCoordProcessesIfOnlyRun(run.runId);
+      if (error instanceof ContainerUnconfirmedError) throw error;
       const failed: Decision = { kind: 'blocked', reason: errorMessage(error) };
       const checked = await this.checkDocsOnly(run, failed);
       if (checked !== failed) return this.withDocsGap(run, checked);
@@ -1772,6 +1866,7 @@ export class Supervisor {
       decision = await this.runCoordinatorAttempts(run);
     } catch (error) {
       await this.killCoordProcessesIfOnlyRun(run.runId);
+      if (error instanceof ContainerUnconfirmedError) throw error;
       const failed: Decision = { kind: 'blocked', reason: errorMessage(error) };
       const checked = await this.pulls.checkMainUntouched(this.prRunOf(run), before, failed);
       if (checked !== failed) return checked;
@@ -2222,17 +2317,8 @@ export class Supervisor {
       env: { ...env, ...buildTicketEnv(ticket), ...subagentModelEnv(model) },
       user: this.userFor(run),
     };
-    const runtime = this.deps.config.containerProjects?.includes(run.project.name) === true ? this.deps.containerRuns : undefined;
-    const agentRunId = runtime === undefined ? undefined : randomUUID();
-    const attemptStart = { seen: false };
-    const onStarted = (): void => {
-      attemptStart.seen = true;
-      run.usage.countStart();
-      this.keepRunState(run, () => run.usage.markCostOpen());
-    };
-    const child = runtime === undefined || agentRunId === undefined
-      ? this.deps.spawnClaude(args, spawnOptions)
-      : this.spawnInContainer(run, runtime, agentRunId, { args, opts: spawnOptions, onStarted });
+    const spawned = await this.spawnAttempt(run, args, spawnOptions);
+    const { child, agentRunId } = spawned;
     run.child = child;
     if (run.termination !== undefined) this.endAttempt(run, child);
     const localStart = child.pid !== undefined;
@@ -2248,8 +2334,9 @@ export class Supervisor {
     run.child = undefined;
     clearTimeout(run.killTimer);
     run.killTimer = undefined;
-    foldAttemptEnd(run, grantedUsd, localStart || attemptStart.seen);
+    foldAttemptEnd(run, grantedUsd, localStart || spawned.started());
     if (startWriteError !== undefined) throw startWriteError;
+    await spawned.finish();
     return exitOutcome(exit, tracker, { runId: run.runId, offSubscription: run.overflow !== undefined }, this.lineSink(run));
   }
 
@@ -2748,25 +2835,53 @@ export class Supervisor {
     await this.noteEndVersion(row.project, row.ticket);
   }
 
-  private async reconcileRow(row: RunningRow): Promise<void> {
+  private async reconcileRow(row: RunningRow, held?: Decision): Promise<void> {
     const runId = row.id;
     const context = { project: row.project, ticket: row.ticket };
     this.deps.runReports?.close(runId, 'failed');
     this.endRow(runId, 'interrupted', 'interrupted');
     this.deps.liveCheck?.discard(runId);
-    if (row.claim_token !== null) {
-      try {
-        await this.deps.workbench(coordinatorAgent(row.project, row.ticket)).release(row.ticket, row.claim_token, INTERRUPTED_RELEASE_REASON);
-      } catch (error) {
-        this.event('error', { ...context, payload: { runId, message: `release after restart failed: ${errorMessage(error)}` } });
-      }
-    }
+    if (row.claim_token !== null) await this.giveUpClaim(row, row.claim_token, held);
     const runContext = { ...context, runId };
     this.workspace.unlinkIfPresent(kegTokenFileFor(this.deps.config.dataDir, runId), runContext);
     await this.workspace.removeRunDir(runDirFor(this.deps.config.dataDir, runId), runContext, this.allExecs());
     if (row.worktree !== null) await this.workspace.removeWorktreeLogged(row.project, row.ticket, row.worktree, runId, true);
     this.event('run_end', { ...context, payload: { runId, status: 'interrupted', outcome: 'interrupted' } });
     await this.noteEndVersion(row.project, row.ticket);
+  }
+
+  private async giveUpClaim(row: RunningRow, claimToken: string, held: Decision | undefined): Promise<void> {
+    const wb = this.deps.workbench(coordinatorAgent(row.project, row.ticket));
+    try {
+      if (held === undefined) await wb.release(row.ticket, claimToken, INTERRUPTED_RELEASE_REASON);
+      else await applyDecisionToWorkbench({ wb, ticketId: row.ticket, claimToken, redact: (text) => this.deps.redactor.redact(text), retryDelayMs: this.finalizeBackoffMs, questions: this.deps.questions }, held);
+    } catch (error) {
+      this.event('error', { project: row.project, ticket: row.ticket, payload: { runId: row.id, message: `release after restart failed: ${errorMessage(error)}` } });
+    }
+  }
+
+  private readonly containerWaits = new AbortController();
+  private readonly containerWaiting: Promise<void>[] = [];
+
+  private waitForContainer(row: RunningRow): void {
+    const waiting = this.settleAfterContainer(row).catch((error: unknown) => {
+      this.event('error', { project: row.project, ticket: row.ticket, payload: { runId: row.id, stage: 'container_unconfirmed', message: errorMessage(error) } });
+    });
+    this.containerWaiting.push(waiting);
+  }
+
+  private async settleAfterContainer(row: RunningRow): Promise<void> {
+    const runtime = this.deps.containerRuns;
+    const now = runtime?.now ?? Date.now;
+    const deadline = now() + (runtime?.stopConfirmMs ?? STOP_CONFIRM_MS);
+    if (row.claim_token !== null) await this.deps.workbench(coordinatorAgent(row.project, row.ticket)).heartbeat(row.ticket, row.claim_token);
+    const signal = this.containerWaits.signal;
+    while (!signal.aborted) {
+      const agentRunId = findUnconfirmedAgentRunOfRun(this.deps.db, row.id);
+      if (agentRunId === undefined) return this.reconcileRow(row);
+      if (now() >= deadline) return this.reconcileRow(row, unconfirmedDecision(agentRunId));
+      await sleepUnlessAborted(runtime?.pollMs ?? CONTAINER_POLL_MS, signal);
+    }
   }
 
   private async killCoordProcesses(): Promise<void> {

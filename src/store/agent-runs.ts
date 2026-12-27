@@ -71,6 +71,30 @@ export function listUnconfirmedAgentRunIds(db: DatabaseSync): string[] {
     .map((row) => String(row['id']));
 }
 
+const UNCONFIRMED = 'g.token_hash IS NOT NULL AND g.exited = 0 AND g.lost_reason IS NULL';
+const ATTEMPT_AGENT_RUNS = 'FROM run_attempts a JOIN runs r ON r.id = a.run_id JOIN agent_runs g ON g.id = a.agent_run_id';
+
+export function findUnconfirmedAgentRunOfTicket(db: DatabaseSync, ticket: string): string | undefined {
+  return optionalText(db.prepare(`SELECT g.id AS id ${ATTEMPT_AGENT_RUNS} WHERE r.ticket = ? AND ${UNCONFIRMED}`).get(ticket)?.['id'] ?? null);
+}
+
+export function findUnconfirmedAgentRunOfRun(db: DatabaseSync, runId: string): string | undefined {
+  return optionalText(db.prepare(`SELECT g.id AS id ${ATTEMPT_AGENT_RUNS} WHERE r.id = ? AND ${UNCONFIRMED}`).get(runId)?.['id'] ?? null);
+}
+
+export interface AgentRunStart {
+  started: boolean;
+  lostReason: string | undefined;
+  queuedAt: string;
+}
+
+export function listRecentAgentRunStarts(db: DatabaseSync, limit: number): AgentRunStart[] {
+  return db
+    .prepare('SELECT token_hash, lost_reason, queued_at FROM agent_runs ORDER BY rowid DESC LIMIT ?')
+    .all(limit)
+    .map((row) => ({ started: row['token_hash'] !== null, lostReason: optionalText(row['lost_reason']), queuedAt: String(row['queued_at']) }));
+}
+
 export function assignAgentRun(db: DatabaseSync, id: string, launcherId: string, containerTokenHash: string): void {
   db.prepare('UPDATE agent_runs SET launcher_id = ?, container_token_hash = ? WHERE id = ?').run(launcherId, containerTokenHash, id);
 }

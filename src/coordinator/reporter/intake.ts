@@ -42,7 +42,7 @@ const HTTP_UNAVAILABLE = 503;
 const CLAIM_PATH = '/agent/claim';
 const RUN_ID = '[A-Za-z0-9][A-Za-z0-9_-]{0,63}';
 const RUN_PATH = new RegExp(`^/agent/runs/(?<runId>${RUN_ID})(?<action>/lost|/records|/start)?$`);
-const LOST_IN_RESTART = 'Bullpen restarted before the run started, and the job was held only in memory';
+export const LOST_IN_RESTART = 'Bullpen restarted before the run started, and the job was held only in memory';
 const STOPPED_BEFORE_START = 'stopped before the run started';
 const GONE_BEFORE_EXIT = 'the container is gone and it never reported its exit';
 

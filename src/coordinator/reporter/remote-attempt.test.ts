@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { sleep } from '../../async.js';
 import { openDatabase } from '../../store/db.js';
 import { Redactor } from '../../store/redact.js';
 import { streamChild } from '../attempt.js';
@@ -23,7 +24,13 @@ async function host(): Promise<{ runtime: RemoteRuntime; base: string; stop: () 
   return { runtime: { ...created.runtime, pollMs: 5 }, base: `http://127.0.0.1:${address.port}`, stop: () => created.stop() };
 }
 
-const noHooks = { onStarted: (): void => undefined, onNeverStarted: (): void => undefined };
+const noHooks = {
+  onStarted: (): void => undefined,
+  onNeverStarted: (): void => undefined,
+  onFiles: (): void => undefined,
+  onUnconfirmed: (): void => undefined,
+  confirmWaitMs: (): number => 60_000,
+};
 const options = { cwd: '/nowhere', env: { HOME: '/host/home', GITHUB_TOKEN: 'ghp_0123456789', ANTHROPIC_API_KEY: '' }, user: undefined };
 
 test('the prompt leaves the arguments, secrets are kept apart and host paths are dropped', () => {
@@ -34,7 +41,7 @@ test('the prompt leaves the arguments, secrets are kept apart and host paths are
 test('a container run is followed through claim, start, lines and exit', async () => {
   const { runtime, base, stop } = await host();
   let started = 0;
-  const child = spawnRemoteClaude(runtime, 'run-1', { ...noHooks, onStarted: () => { started += 1; } }, ['-p', 'do it'], options);
+  const child = spawnRemoteClaude(runtime, 'run-1', { ...noHooks, onStarted: () => { started += 1; } }, { args: ['-p', 'do it'], opts: options });
   const lines: string[] = [];
   const done = streamChild(child, (line) => lines.push(line), (text) => text);
   const claimed = await answer(`${base}/agent/claim`, TOKEN, { launcherId: 'jonas', activeRunIds: [], releasedImage: IMAGE });
@@ -50,7 +57,7 @@ test('a container run is followed through claim, start, lines and exit', async (
 test('a killed run that no launcher ever took ends and is reported as never started', async () => {
   const { runtime, stop } = await host();
   const reasons: string[] = [];
-  const child = spawnRemoteClaude(runtime, 'run-2', { ...noHooks, onNeverStarted: (why) => reasons.push(why) }, ['-p', 'do it'], options);
+  const child = spawnRemoteClaude(runtime, 'run-2', { ...noHooks, onNeverStarted: (why) => reasons.push(why) }, { args: ['-p', 'do it'], opts: options });
   const done = streamChild(child, () => undefined, (text) => text);
   child.kill('SIGKILL');
   assert.equal((await done).code, -1);
@@ -58,9 +65,32 @@ test('a killed run that no launcher ever took ends and is reported as never star
   await stop();
 });
 
+test('BULLPEN-527: a killed run stays open until the container confirms, and is reported when it never does', async () => {
+  const { runtime, base, stop } = await host();
+  const unconfirmed: string[] = [];
+  let wait = 60_000;
+  const hooks = { ...noHooks, onUnconfirmed: (why: string) => unconfirmed.push(why), confirmWaitMs: () => wait };
+  const child = spawnRemoteClaude(runtime, 'run-4', hooks, { args: ['-p', 'do it'], opts: options });
+  let closed = false;
+  const done = streamChild(child, () => undefined, (text) => text).then((exit) => {
+    closed = true;
+    return exit;
+  });
+  const grant = (await answer(`${base}/agent/claim`, TOKEN, { launcherId: 'jonas', activeRunIds: [], releasedImage: IMAGE }))['run'] as { runToken: string };
+  await answer(`${base}/agent/runs/run-4/start`, grant.runToken, {});
+  child.kill('SIGKILL');
+  await sleep(30);
+  assert.deepEqual([closed, unconfirmed.length], [false, 0]);
+  wait = 0;
+  child.kill('SIGKILL');
+  assert.equal((await done).code, -1);
+  assert.equal(unconfirmed.length, 1);
+  await stop();
+});
+
 test('a started run whose container disappears after its first line ends at the next claim', async () => {
   const { runtime, base, stop } = await host();
-  const child = spawnRemoteClaude(runtime, 'run-3', noHooks, ['-p', 'do it'], options);
+  const child = spawnRemoteClaude(runtime, 'run-3', noHooks, { args: ['-p', 'do it'], opts: options });
   const done = streamChild(child, () => undefined, (text) => text);
   const claim = { launcherId: 'jonas', activeRunIds: [], releasedImage: IMAGE };
   const grant = (await answer(`${base}/agent/claim`, TOKEN, claim))['run'] as { runToken: string };

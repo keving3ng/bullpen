@@ -4,6 +4,7 @@ import { sleep } from '../../async.js';
 import { SIGNAL_EXIT_CODE } from '../attempt.js';
 import type { ChildProcessLike, SpawnClaudeOptions } from '../attempt.js';
 import type { Job } from './contract.js';
+import type { Files, Workspace } from './files.js';
 import type { AgentIntake, AgentRun } from './intake.js';
 
 const PROMPT_FLAG = '-p';
@@ -31,6 +32,9 @@ export interface RemoteRuntime {
 export interface RemoteHooks {
   onStarted: () => void;
   onNeverStarted: (reason: string) => void;
+  onFiles: (files: Files) => void;
+  onUnconfirmed: (reason: string) => void;
+  confirmWaitMs: () => number;
 }
 
 function isPlain(name: string): boolean {
@@ -58,6 +62,8 @@ class RemoteAttempt {
   private readThrough = 0;
   private started = false;
   private settled = false;
+  private confirmBy = Number.POSITIVE_INFINITY;
+  private neverStartedReason: string | undefined;
 
   constructor(private readonly runtime: RemoteRuntime, private readonly runId: string, private readonly hooks: RemoteHooks) {
     this.queuedAt = runtime.now();
@@ -71,16 +77,16 @@ class RemoteAttempt {
     }
   }
 
-  kill(signal: NodeJS.Signals | number | undefined): boolean {
+  kill(): boolean {
     if (this.settled) return false;
-    this.runtime.intake.stopRun(this.runId);
-    if (signal === 'SIGKILL') setImmediate(() => this.abandon());
+    this.requestStop();
+    setImmediate(() => this.poll());
     return true;
   }
 
-  private abandon(): void {
-    this.poll();
-    this.finish(SIGNAL_EXIT_CODE);
+  private requestStop(): void {
+    this.runtime.intake.stopRun(this.runId);
+    this.confirmBy = Math.min(this.confirmBy, this.runtime.now() + this.hooks.confirmWaitMs());
   }
 
   private poll(): void {
@@ -88,7 +94,9 @@ class RemoteAttempt {
     try {
       this.follow();
     } catch (error) {
-      this.fail(error instanceof Error ? error : new Error(String(error)));
+      const failure = error instanceof Error ? error : new Error(String(error));
+      this.hooks.onUnconfirmed(`Bullpen could not follow the run: ${failure.message}`);
+      this.fail(failure);
     }
   }
 
@@ -98,11 +106,20 @@ class RemoteAttempt {
     this.noticeStart(run);
     this.forward(run);
     if (this.settled) return;
-    if (run.lostReason !== undefined) return this.lose(run.lostReason);
-    if (!this.started && this.runtime.now() - this.queuedAt >= this.runtime.queueWaitMs) {
-      this.runtime.intake.stopRun(this.runId);
-      this.lose(`no container started within ${this.runtime.queueWaitMs} ms`);
+    if (run.lostReason !== undefined) return this.lose(this.neverStartedReason ?? run.lostReason);
+    if (this.runtime.now() >= this.confirmBy) return this.giveUp();
+    const waited = this.runtime.now() - this.queuedAt;
+    if (!this.started && this.neverStartedReason === undefined && waited >= this.runtime.queueWaitMs) {
+      this.neverStartedReason = `no container started within ${this.runtime.queueWaitMs} ms`;
+      this.requestStop();
     }
+  }
+
+  private giveUp(): void {
+    const reason = 'the container did not confirm in time that it had ended';
+    this.hooks.onUnconfirmed(reason);
+    this.stderr.write(reason);
+    this.finish(SIGNAL_EXIT_CODE);
   }
 
   private noticeStart(run: AgentRun): void {
@@ -119,6 +136,7 @@ class RemoteAttempt {
         continue;
       }
       this.stderr.write(record.stderrTail);
+      if (record.files !== undefined) this.hooks.onFiles(record.files);
       if (record.spawnError !== undefined) return this.fail(new Error(record.spawnError));
       if (record.stderrError !== undefined) this.stderr.emit('error', new Error(record.stderrError));
       if (record.stdoutError !== undefined) this.stdout.destroy(new Error(record.stdoutError));
@@ -148,10 +166,16 @@ class RemoteAttempt {
 
 export function followRemoteRun(runtime: RemoteRuntime, runId: string, hooks: RemoteHooks): ChildProcessLike {
   const attempt = new RemoteAttempt(runtime, runId, hooks);
-  return Object.assign(attempt.events, { stdout: attempt.stdout, stderr: attempt.stderr, kill: (signal?: NodeJS.Signals | number) => attempt.kill(signal) });
+  return Object.assign(attempt.events, { stdout: attempt.stdout, stderr: attempt.stderr, kill: () => attempt.kill() });
 }
 
-export function spawnRemoteClaude(runtime: RemoteRuntime, runId: string, hooks: RemoteHooks, args: string[], opts: SpawnClaudeOptions): ChildProcessLike {
-  runtime.intake.queueRun(runId, undefined, containerJob(args, opts.env));
+export interface RemoteAttemptInput {
+  args: string[];
+  opts: SpawnClaudeOptions;
+  workspace?: Workspace;
+}
+
+export function spawnRemoteClaude(runtime: RemoteRuntime, runId: string, hooks: RemoteHooks, { args, opts, workspace }: RemoteAttemptInput): ChildProcessLike {
+  runtime.intake.queueRun(runId, undefined, { ...containerJob(args, opts.env), ...(workspace === undefined ? {} : { workspace }) });
   return followRemoteRun(runtime, runId, hooks);
 }
