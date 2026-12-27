@@ -55,11 +55,12 @@ export function askTappedTickets(db: DatabaseSync, tap: { eventId: number }): st
   if (row === undefined) return [];
   const stored = row['ticket'] ?? row['payload_ticket'];
   if (typeof stored === 'string' && stored !== '') return [stored.toUpperCase()];
-  const named = storedAsk(db, tap.eventId)?.question.match(/\b[A-Z][A-Z0-9]*-\d+\b/gi) ?? [];
+  const ask = storedAsk(db, tap.eventId);
+  const named = [...(ask?.tickets ?? []), ...(ask?.question.match(/\b[A-Z][A-Z0-9]*-\d+\b/gi) ?? [])];
   return [...new Set(named.map((id) => id.toUpperCase()))];
 }
 
-function storedAsk(db: DatabaseSync, eventId: number): { question: string; options: string[] } | undefined {
+function storedAsk(db: DatabaseSync, eventId: number): { question: string; options: string[]; tickets: string[] } | undefined {
   const row = db.prepare("SELECT payload FROM events WHERE id = ? AND kind = 'ask'").get(eventId);
   if (row === undefined) return undefined;
   const payload: unknown = JSON.parse(String(row['payload']));
@@ -67,7 +68,8 @@ function storedAsk(db: DatabaseSync, eventId: number): { question: string; optio
   const question = (payload as Record<string, unknown>)['question'];
   const options = (payload as Record<string, unknown>)['options'];
   if (typeof question !== 'string' || !Array.isArray(options)) return undefined;
-  return { question, options: options.map(String) };
+  const tickets = (payload as Record<string, unknown>)['tickets'];
+  return { question, options: options.map(String), tickets: Array.isArray(tickets) ? tickets.map(String) : [] };
 }
 
 export function askTapText(db: DatabaseSync, data: string): string | undefined {
@@ -76,7 +78,7 @@ export function askTapText(db: DatabaseSync, data: string): string | undefined {
   const ask = storedAsk(db, Number(match[1]));
   const option = ask?.options[Number(match[2])];
   if (ask === undefined || option === undefined) return undefined;
-  const detail = JSON.stringify({ question: ask.question, option });
+  const detail = JSON.stringify({ question: ask.question, option, ...(ask.tickets.length === 0 ? {} : { tickets: ask.tickets }) });
   const note = askOutsideAnswer(db, { eventId: Number(match[1]), optionIndex: Number(match[2]) }) === undefined ? undefined : outsideAnswerNote(option);
   return `Kevin tapped option ${Number(match[2]) + 1} of a question you asked him.\n${fenceUntrusted('leon', detail)}${note === undefined ? '' : `\n${note}`}`;
 }

@@ -15,6 +15,12 @@ export interface KegSelfDeployRow {
   approved: boolean;
   files: number | null;
   lines: number | null;
+  description?: string | null;
+}
+
+export interface QuietRestart {
+  service: string;
+  atMs: number;
 }
 
 type JsonRecord = Record<string, unknown>;
@@ -102,6 +108,7 @@ function rowOf(entry: unknown): KegSelfDeployRow | undefined {
     approved: approvedOf(entry),
     files: firstCount(stats, FILES_KEYS),
     lines: firstCount(stats, LINES_KEYS),
+    ...('description' in entry ? { description: stringOrNull(entry['description']) } : {}),
   };
 }
 
@@ -114,4 +121,17 @@ export function parseSelfDeployList(payload: unknown, sinceMs: number): KegSelfD
     if (row !== undefined && row.createdAtMs >= sinceMs) rows.push(row);
   }
   return rows;
+}
+
+function quietRestartOf(entry: unknown): QuietRestart | undefined {
+  if (!isRecord(entry)) return undefined;
+  const service = stringOrNull(entry['service']);
+  const atMs = timeMs(entry['at']);
+  return service === null || atMs === null ? undefined : { service, atMs };
+}
+
+export function parseQuietRestarts(payload: unknown): QuietRestart[] {
+  const restarts = isRecord(payload) ? payload['quiet_restarts'] : undefined;
+  if (!Array.isArray(restarts)) return [];
+  return restarts.map(quietRestartOf).filter((restart) => restart !== undefined);
 }

@@ -610,8 +610,14 @@ When they differ (or Keg records none) it:
    own reviewer and submits to Keg. `claude` runs as root with no tools and no settings files, in a folder under the
    release folder. The review runs in its own process, killed if it has not stopped 10 s after the release is stopped or
    its 45 minutes end, so nothing in a change can stall the service. `BULLPEN_SELF_DEPLOY_ALSO` = the other tickets and `BULLPEN_TICKET_TITLE` = `Ship BULLPEN-a/b/c`.
+   Each request also carries `description` (1 to 3 plain sentences from the checked release notes, or every change
+   sentence in full; never cut, left out past 3000 characters), `looser_rule` and `ticket_ids` (BULLPEN-600).
    When the reviewer says the change loosens an approval, login, access or secret rule, Kevin gets one Telegram message
-   (sent at once, not put in the log) after Keg accepts it; the message holds nothing.
+   (sent at once, not put in the log) after Keg accepts it; the message holds nothing. A Keg whose self-deploy views
+   have a `description` key reports the release, the looser rule and a health-watch rollback itself, so Bullpen then
+   sends none of those (nor anything for a superseded deploy); a failure Keg does not report still reaches Kevin. A
+   change held back for rework is a line in the morning brief, not a message. The brief also lists services Keg
+   restarted that recovered on their own (`quiet_restarts` in the self-deploy list).
    Autonomy and the active runs are re-checked every 30 s while it runs; once
    paused, or once a run started, the child is aborted and the release abandoned (tried again on a later beat). The credential is revoked when the child exits.
    The workspace is removed when the release ends. On the first look after each start, Bullpen also removes any

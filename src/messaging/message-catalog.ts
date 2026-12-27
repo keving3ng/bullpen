@@ -9,7 +9,6 @@ export const MESSAGES = {
   'release.unknown_blocked': { asksKevin: true },
   'release.unknown_untrusted': { asksKevin: false },
   'release.no_trusted_ticket': { asksKevin: true },
-  'release.held': { asksKevin: false },
   'release.stuck': { asksKevin: false },
   'release.unrecorded': { asksKevin: false },
   'release.live': { asksKevin: false },

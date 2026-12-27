@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { kegTellsItself } from '../selfdeploy/submit.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import type { Decision } from './finalize.js';
 import type { EditResult, Notice } from '../messaging/notifier.js';
@@ -104,9 +105,9 @@ export class AwaitingDeploys {
     return this.inFlight;
   }
 
-  async apply(row: AwaitingRow, step: SelfDeployStep): Promise<void> {
+  async apply(row: AwaitingRow, step: SelfDeployStep, kegTells = false): Promise<void> {
     if (step.kind === 'finish') {
-      await this.finishRow(row, step.decision);
+      await this.finishRow(row, step.decision, kegTells);
       return;
     }
     if (step.kind === 'park') {
@@ -150,7 +151,8 @@ export class AwaitingDeploys {
       return;
     }
     if (row.self_deploy_unreachable_since !== null) this.update(row.id, 'self_deploy_unreachable_since', null);
-    await this.apply(row, evaluateSelfDeploy(view, factsOf(row), this.host.now().getTime()));
+    const kegTells = kegTellsItself({ state: view.state, watchResult: view.watch_result, description: view.description });
+    await this.apply(row, evaluateSelfDeploy(view, factsOf(row), this.host.now().getTime()), kegTells);
   }
 
   private async unreachable(row: AwaitingRow, error: unknown): Promise<void> {
@@ -181,11 +183,11 @@ export class AwaitingDeploys {
     if ((await this.host.renewClaim(row)) === 'lost') await this.finishRow(row, { kind: 'lost_claim' });
   }
 
-  private async finishRow(row: AwaitingRow, decision: AwaitingDecision): Promise<void> {
+  private async finishRow(row: AwaitingRow, decision: AwaitingDecision, kegTells = false): Promise<void> {
     await this.host.finish(row, decision);
     if (row.self_deploy_parked_at === null) return;
     const resolution = resolutionOf(decision);
-    if (await this.editParkNotice(row, resolution)) return;
+    if (await this.editParkNotice(row, resolution) || kegTells) return;
     await this.noticeOnce(row, async () => resolutionNotice(await this.aboutTicket(row, false), row.self_deploy_id, resolution));
   }
 
