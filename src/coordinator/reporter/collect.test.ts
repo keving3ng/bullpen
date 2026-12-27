@@ -29,6 +29,7 @@ async function checkoutOf(t: TestContext, repo: string, bundle?: string): Promis
   const checkout = createCheckout({ PATH: process.env['PATH'] ?? '', ...IDENTITY }, undefined, tmpdir());
   t.after(() => rmSync(join(checkout.repoDir, '..'), { recursive: true, force: true }));
   await fillCheckout(checkout, { repo, baseRef: 'main', bundle, notes: [{ area: 'project', name: 'seen.md', text: 'seen' }] });
+  t.after(() => rmSync(join(checkout.baseObjects ?? '', '..'), { recursive: true, force: true }));
   return checkout;
 }
 
@@ -108,7 +109,7 @@ test('BULLPEN-527: collecting never runs a transport named in the job git settin
   inRepo('config', 'protocol.ext.allow', 'always');
   const files = await collectFiles(checkout, redact);
   assert.equal(files.bundle, undefined);
-  assert.equal(files.problems?.length, 1);
+  assert.deepEqual(files.problems, ['git bundle failed while collecting the commits']);
   assert.equal(existsSync(marker), false);
 });
 

@@ -3,6 +3,7 @@ import { chmodSync, chownSync, mkdirSync, mkdtempSync, writeFileSync } from 'nod
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { CoordUser } from '../../config.js';
+import { keepBaseObjects } from './bundle.js';
 import { NOTE_AREAS, RESULT_FILE, WORK_BRANCH, WORK_REF } from './files.js';
 import type { Workspace } from './files.js';
 
@@ -24,6 +25,7 @@ export interface Checkout {
   env: Record<string, string>;
   user: CoordUser | undefined;
   base: string | undefined;
+  baseObjects: string | undefined;
 }
 
 export async function git(checkout: Checkout, args: readonly string[]): Promise<string> {
@@ -60,6 +62,7 @@ export function createCheckout(env: Record<string, string>, user: CoordUser | un
     env,
     user,
     base: undefined,
+    baseObjects: undefined,
   };
   const dirs = [checkout.repoDir, checkout.outDir, checkout.homeDir, ...Object.values(checkout.noteDirs), memory, root];
   for (const dir of dirs) handOver(dir, SHARED_DIR_MODE, user);
@@ -91,6 +94,7 @@ export async function fillCheckout(checkout: Checkout, workspace: Workspace): Pr
   await git(checkout, ['clone', '--quiet', '--no-checkout', '--', workspace.repo, '.']);
   checkout.base = await resolveBase(checkout, workspace.baseRef);
   await git(checkout, ['checkout', '--quiet', '-B', WORK_BRANCH, checkout.base]);
+  checkout.baseObjects = keepBaseObjects(checkout.repoDir);
   if (workspace.bundle === undefined) return;
   const earlier = join(checkout.outDir, 'earlier.bundle');
   writeInput(checkout, earlier, Buffer.from(workspace.bundle, 'base64'));

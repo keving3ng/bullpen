@@ -1,35 +1,46 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { linuxOnly } from '../../linux-only.js';
-import { killUserProcesses, procTable } from './job-user.js';
-import type { ProcessTable } from './job-user.js';
+import { isLiveProcessOf, killUserProcesses, procTable } from './job-user.js';
+import type { ProcessTable, Scan } from './job-user.js';
 
 const USER = { uid: 1006, gid: 1006 };
+const CLEAN = { live: 0, vanished: false };
 
-function table(live: number[], survives: boolean): ProcessTable & { sent: string[] } {
-  const sent: string[] = [];
+function table(scans: Scan[], helperFails = false): ProcessTable & { calls: string[] } {
+  const calls: string[] = [];
   let clock = 0;
   return {
-    sent,
-    listLive: () => [...live],
-    signal: (pid, signal) => {
-      sent.push(`${signal} ${pid}`);
-      if (signal === 'SIGKILL' && !survives) live.splice(live.indexOf(pid), 1);
+    calls,
+    killAll: async () => {
+      calls.push('kill');
+      if (helperFails) throw new Error('helper stopped by the job');
     },
-    now: () => (clock += 3_000),
+    scan: () => {
+      calls.push('scan');
+      return scans.shift() ?? scans.at(-1) ?? CLEAN;
+    },
+    now: () => (clock += 1_000),
   };
 }
 
-test('BULLPEN-527: the job processes are stopped, then killed, until none is left', async () => {
-  const processes = table([7, 8], false);
+test('BULLPEN-527: the job is killed again until several scans in a row find nothing', async () => {
+  const processes = table([{ live: 2, vanished: false }, CLEAN, { live: 0, vanished: true }, CLEAN, CLEAN, CLEAN]);
   await killUserProcesses(USER, processes);
-  assert.deepEqual(processes.sent, ['SIGSTOP 7', 'SIGSTOP 8', 'SIGKILL 7', 'SIGKILL 8']);
+  assert.deepEqual(processes.calls, ['kill', 'scan', 'kill', 'scan', 'scan', 'kill', 'scan', 'scan', 'scan']);
 });
 
-test('BULLPEN-527: killing the job gives up after a deadline', async () => {
-  await assert.rejects(killUserProcesses(USER, table([7], true)), /still running/);
+test('BULLPEN-527: killing the job fails when its processes stay', async () => {
+  const stuck: ProcessTable = { ...table([], true), scan: () => ({ live: 1, vanished: false }) };
+  await assert.rejects(killUserProcesses(USER, stuck), /not confirmed killed/);
 });
 
-test('BULLPEN-527: the process table lists this user running processes', linuxOnly('reads /proc'), () => {
-  assert.ok(procTable.listLive(process.getuid?.() ?? 0).includes(process.pid));
+test('BULLPEN-527: a zombie whose threads still run counts as live', () => {
+  const status = (state: string, threads: number): string => `State:\t${state} (x)\nUid:\t1006\t1006\t1006\t1006\nThreads:\t${threads}\n`;
+  const cases: [string, number, boolean][] = [['Z', 1, false], ['Z', 3, true], ['X', 1, false], ['T', 1, true], ['S', 1, true]];
+  for (const [state, threads, live] of cases) assert.equal(isLiveProcessOf(status(state, threads), USER.uid), live, `${state} ${threads}`);
+});
+
+test('BULLPEN-527: the process table sees this user running processes', linuxOnly('reads /proc'), () => {
+  assert.ok(procTable.scan(process.getuid?.() ?? 0).live > 0);
 });
