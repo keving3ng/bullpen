@@ -439,6 +439,7 @@ const deploySchema = z.discriminatedUnion('kind', [
 ]);
 
 const DOCS_KIND = 'docs';
+const NO_MERGE_DEPLOY_SERVICES: readonly string[] = ['bullpen', 'workbench', 'keg-config'];
 
 const deliverySchema = z.object({ mode: z.enum(DELIVERY_MODES as [DeliveryMode, ...DeliveryMode[]]) }).strict();
 
@@ -491,8 +492,8 @@ const projectSchema = z
         message: 'PR mode needs the project\'s own GitHub token: the shared default token is not held to the PR rules, so GitHub could not stop a push to main',
       });
     }
-    if (project.delivery?.mode === 'pr' && project.deploy.kind === 'keg') {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['delivery', 'mode'], message: 'a Keg-deployed project deploys its pushed main commit: PR mode needs deploy "push" or "none"' });
+    if (project.delivery?.mode === 'pr' && project.deploy.kind === 'keg' && NO_MERGE_DEPLOY_SERVICES.includes(project.deploy.keg_service)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['delivery', 'mode'], message: `PR mode is not supported for the Keg services ${NO_MERGE_DEPLOY_SERVICES.join(', ')}: Bullpen may not deploy them from a ticket run` });
     }
     if (project.kind === DOCS_KIND && project.deploy.kind !== 'none') {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['deploy', 'kind'], message: 'a docs project never deploys: use {"kind": "none"}' });

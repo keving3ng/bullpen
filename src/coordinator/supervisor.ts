@@ -126,6 +126,7 @@ import {
 import type { RunPaths } from './paths.js';
 import { buildCoordinatorPrompt, limitsSection } from './prompt.js';
 import { configChangeResumeNote, waitersOf } from './config-change.js';
+import { awaitsPullRequest, deploysOnMerge, isDeployOnlyRun } from './merge-deploy.js';
 import { deployRetryResumeNote, mayRedeploy, recordDeployReport } from './deploy-retry.js';
 import { activeHold } from '../store/holds.js';
 import { DispatchEligibility } from './dispatch-eligibility.js';
@@ -637,6 +638,7 @@ export class Supervisor {
     if (project.deploy.kind !== 'keg') return { credential: NO_KEG_CREDENTIAL };
     const kegService = project.deploy.kegService;
     if (kegService === SELF_DEPLOY_SERVICE) return { credential: NO_KEG_CREDENTIAL };
+    if (deploysOnMerge(project) && !isDeployOnlyRun(this.deps.db, project, input.ticket)) return { credential: NO_KEG_CREDENTIAL };
     let perService: string | undefined;
     try {
       perService = await this.kegTokens.readServiceKegToken(kegService);
@@ -1579,7 +1581,7 @@ export class Supervisor {
     const pushed = hasGuardedPush(run.project) && end.decision.kind === 'done' ? await this.pushGuarded(run, end.decision) : end.decision;
     const delivered = hasGuardedPush(run.project) ? await this.fileRequestedProposal(run, pushed) : pushed;
     this.saveFact(run, 'deliveredDecision', delivered);
-    if (deliveryModeOf(run.project) === 'pr' && delivered.kind === 'done') {
+    if (delivered.kind === 'done' && awaitsPullRequest(this.deps.db, run.project, run.ticketId)) {
       if (await endHeartbeat()) await this.finish(run, { kind: 'lost_claim' });
       else await this.deliverPullRequest(run, delivered);
       return;
@@ -1841,6 +1843,7 @@ export class Supervisor {
       finalizeBackoffMs: this.finalizeBackoffMs,
       mainHead: (project) => this.mainHead(project),
       checkLive: (row, decision) => this.live.checkLater(row.project, row.ticket, row.run_id, decision, false),
+      isBarredFromRedeploy: (project, ticket) => isBarredFromRedeploy(project, ticket, this.deps.config.projects),
       notifyRefusedReview: (input) => this.presentation.notifyRefusedReview(input),
       endRow: (runId, status, outcome, reason) => this.endRow(runId, status, outcome, reason),
       ticketChangedStatus: TICKET_CHANGED_STATUS,
@@ -2549,7 +2552,7 @@ export class Supervisor {
     const depsNote = run.depsReady ? DEPS_READY_NOTE : '';
     const visualNote = !run.visualAllowed && run.model !== undefined && !isOpusModel(run.model) ? CHEAPER_MODEL_VISUAL_NOTE : '';
     const resumeNote = configChangeResumeNote(this.deps.db, ticket.id) + deployRetryResumeNote(this.deps.db, ticket.id);
-    const base = buildCoordinatorPrompt(ticket, run.project, run.directive, this.deps.config.liveCheck, this.mayRedeployRun(run)) + this.lessonNote(run) + run.assumptionNote + this.limitsNote(run, budgetUsd) + visualNote + depsNote + deadlockNote + resumeNote + reworkPromptNote(this.deps.db, ticket.id) + priorNote;
+    const base = buildCoordinatorPrompt(ticket, run.project, run.directive, this.deps.config.liveCheck, this.mayRedeployRun(run), isDeployOnlyRun(this.deps.db, run.project, ticket.id)) + this.lessonNote(run) + run.assumptionNote + this.limitsNote(run, budgetUsd) + visualNote + depsNote + deadlockNote + resumeNote + reworkPromptNote(this.deps.db, ticket.id) + priorNote;
     const restarted = run.restartNote === undefined ? base : `${base}\n${RESTART_HEADING}\n${RESTART_PREAMBLE} Why: ${run.restartNote}\n`;
     const prompt = run.modelRetryNote === undefined ? restarted : `${restarted}\n${MODEL_RETRY_HEADING}\n${MODEL_RETRY_PREAMBLE} ${fenceUntrusted('coordinator', run.modelRetryNote)}\n`;
     run.restartNote = undefined;

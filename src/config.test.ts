@@ -388,7 +388,7 @@ test('dispatchPriorityOf: docs tickets are never above P3; code keeps its own', 
   }
 });
 
-test('delivery is optional (push); "pr" is accepted for code projects deployed by push or none; unknown modes are rejected (BULLPEN-61)', () => {
+test('delivery is optional (push); "pr" is accepted for code projects deployed by push, none or keg; unknown modes are rejected (BULLPEN-61)', () => {
   const plain = loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy: { kind: 'push' } }])).projects[0];
   assert.equal(plain?.deliveryMode, undefined);
   assert.equal(plain === undefined ? '' : deliveryModeOf(plain), 'push');
@@ -402,7 +402,10 @@ test('delivery is optional (push); "pr" is accepted for code projects deployed b
     assert.throws(() => loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy: { kind: 'none' }, delivery }])), ConfigError, JSON.stringify(delivery));
   }
   const keg = { kind: 'keg', keg_service: 'p', command: ['npm', 'run', 'deploy'] };
-  assert.throws(() => loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy: keg, delivery: { mode: 'pr' }, github_token_secret: 'github-token-infra' }])), /PR mode needs deploy/);
+  assert.equal(loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy: keg, delivery: { mode: 'pr' }, github_token_secret: 'github-token-infra' }])).projects[0]?.deliveryMode, 'pr', 'BULLPEN-620: a merge is deployed by Bullpen');
+  for (const service of ['bullpen', 'workbench', 'keg-config']) {
+    assert.throws(() => loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy: { ...keg, keg_service: service }, delivery: { mode: 'pr' }, github_token_secret: 'github-token-infra' }])), /PR mode is not supported for the Keg services/, service);
+  }
   assert.throws(() => loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy: { kind: 'none' }, delivery: { mode: 'pr' } }])), /PR mode needs the project's own GitHub token/);
   const { test_command: _unused, ...docs } = BASE_PROJECT;
   assert.throws(() => loadConfig(FULL_ENV, projectsFor([{ ...docs, kind: 'docs', deploy: { kind: 'none' }, delivery: { mode: 'pr' } }])), /docs project pushes main only/);

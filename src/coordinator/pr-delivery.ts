@@ -8,8 +8,10 @@ import type { TicketState, WorkbenchClient, WorkbenchQuestionClient } from '../c
 import type { EventKind } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { errorMessage } from '../errors.js';
-import { applyDecisionToWorkbench, FINAL_STATUS, outcomeEventFor } from './finalize.js';
+import { applyDecisionToWorkbench, FINAL_STATUS, outcomeEventFor, ticketHolds } from './finalize.js';
 import type { Decision } from './finalize.js';
+import { deployAlreadyScheduled, deploysOnMerge, mergeDeployDecision } from './merge-deploy.js';
+import type { RedeployBar } from './deploy-retry.js';
 import { coordinatorAgent } from './paths.js';
 import { evaluatePull, insertPrWatch, prOpenPatch, PR_REVIEW_STATUS, waitsOnPull } from './pr-watch.js';
 import type { PrStep, PrWatchRow } from './pr-watch.js';
@@ -44,6 +46,7 @@ export interface PrDeliveryHost {
   finalizeBackoffMs: number;
   mainHead: (project: ProjectConfig) => Promise<string>;
   checkLive: (row: PrWatchRow, decision: DoneDecision) => Promise<Decision>;
+  isBarredFromRedeploy: RedeployBar;
   notifyRefusedReview: Presentation['notifyRefusedReview'];
   endRow: (runId: string, status: string, outcome: string, reason?: string) => void;
   ticketChangedStatus: string;
@@ -103,25 +106,27 @@ export class PrDelivery {
       this.host.event('error', { ...context, payload: { runId: row.run_id, stage: 'pr_check', message: `could not re-read the ticket: ${errorMessage(error)}` } });
       return false;
     }
-    if (!waitsOnPull({ status: state.ticket.status, blocker: state.blocker }, row.pr_url)) {
+    const redact = (text: string): string => this.host.redactor.redact(text);
+    const next = merged.kind === 'done' ? await this.afterMergeDecision(row, merged, state) : merged;
+    const resumed = next.kind === 'blocked' && next.deployRetry !== undefined && ticketHolds(state, next, redact);
+    if (!resumed && !waitsOnPull({ status: state.ticket.status, blocker: state.blocker }, row.pr_url)) {
       this.host.event('error', { ...context, payload: { runId: row.run_id, stage: 'pr_check', message: `ticket no longer waits on ${row.pr_url} (now ${state.ticket.status}) before it was decided; not overwritten` } });
       this.host.endRow(row.run_id, this.host.ticketChangedStatus, this.host.ticketChangedStatus);
       return true;
     }
-    const decision = merged.kind === 'done' ? await this.host.checkLive(row, merged) : merged;
-    if (decision.kind !== 'done' && decision.kind !== 'blocked') return false;
+    if (next.kind !== 'done' && next.kind !== 'blocked') return false;
     const target = {
       wb,
       ticketId: row.ticket,
       claimToken: undefined,
-      redact: (text: string): string => this.host.redactor.redact(text),
+      redact,
       retryDelayMs: this.host.finalizeBackoffMs,
       questions: this.host.questions,
       retroactiveReason: `pull request ${row.pr_url} was merged; the ticket waited on it, so it holds no claim`,
-      withdrawReason: `pull request ${row.pr_url} was not merged`,
+      withdrawReason: merged.kind === 'done' ? `pull request ${row.pr_url} merged; its deploy is still to run` : `pull request ${row.pr_url} was not merged`,
     };
     try {
-      await applyDecisionToWorkbench(target, decision);
+      if (!resumed) await applyDecisionToWorkbench(target, next);
     } catch (error) {
       if (state.ticket.status === PR_REVIEW_STATUS && isForbidden(error)) {
         await this.endRefusedReviewWatch(row, errorMessage(error));
@@ -130,11 +135,22 @@ export class PrDelivery {
       this.host.event('error', { ...context, payload: { runId: row.run_id, stage: 'pr_check', message: `workbench finalize failed, retrying at the next check: ${errorMessage(error)}` } });
       return false;
     }
-    const outcome = outcomeEventFor(decision);
-    if (outcome !== undefined) this.host.event(outcome.kind, { ...context, payload: { runId: row.run_id, ...outcome.payload } });
-    this.host.endRow(row.run_id, FINAL_STATUS[decision.kind], decision.kind);
-    if (decision.kind === 'done') this.afterMerged(row, decision);
+    this.recordOutcome(row, next);
+    this.host.endRow(row.run_id, FINAL_STATUS[next.kind], next.kind);
+    if (next.kind === 'done') this.afterMerged(row, next);
     return true;
+  }
+
+  private async afterMergeDecision(row: PrWatchRow, merged: DoneDecision, state: TicketState): Promise<Decision> {
+    const project = this.host.config.projects.find((candidate) => candidate.name === row.project);
+    if (project === undefined || !deploysOnMerge(project)) return this.host.checkLive(row, merged);
+    return mergeDeployDecision({ project, ticket: state.ticket, url: row.pr_url, commit: merged.result.evidence.commit }, this.host.isBarredFromRedeploy);
+  }
+
+  private recordOutcome(row: PrWatchRow, decision: DecidedPull): void {
+    if (decision.kind === 'blocked' && decision.deployRetry !== undefined && deployAlreadyScheduled(this.host.db, row.ticket, decision.deployRetry.commit)) return;
+    const outcome = outcomeEventFor(decision);
+    if (outcome !== undefined) this.host.event(outcome.kind, { project: row.project, ticket: row.ticket, payload: { runId: row.run_id, ...outcome.payload } });
   }
 
   async checkMainUntouched(run: Pick<PrRun, 'runId' | 'project' | 'record'>, before: string, decision: Decision): Promise<Decision> {

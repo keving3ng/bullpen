@@ -14,6 +14,7 @@ import { publishEarlierPush, pushGuarded } from './guarded-delivery.js';
 import type { GuardedDeliveryHost, GuardedRun } from './guarded-delivery.js';
 import type { PushIntent } from './guarded-push.js';
 import type { LiveDelivery, LiveRun } from './live-delivery.js';
+import { awaitsPullRequest } from './merge-deploy.js';
 import { coordinatorAgent, runPaths } from './paths.js';
 import type { PrDelivery, PrRun } from './pr-delivery.js';
 import { insertPrWatch, listPrWatches, waitsOnPull } from './pr-watch.js';
@@ -186,7 +187,7 @@ export async function continueDelivery(host: ResumeDeliveryHost, run: ResumedRun
   try {
     const unfiled = unfiledProposal(host, run, delivered);
     if (unfiled !== undefined) return { kind: 'decision', decision: unfiled };
-    if (deliveryModeOf(run.project) === 'pr' && delivered.kind === 'done') return await handOffPull(host, run, delivered);
+    if (delivered.kind === 'done' && awaitsPullRequest(host.db, run.project, run.ticketId)) return await handOffPull(host, run, delivered);
     const checked = await host.live.settle(await liveRunOf(host, run), delivered);
     save(host, run, 'checkedDecision', checked);
     return { kind: 'decision', decision: checked };

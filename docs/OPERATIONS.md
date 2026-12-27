@@ -95,8 +95,8 @@ release candidates and the jonas-config tool worktree always use the global iden
 The old flat form (top-level `keg_service` and `deploy_command`) is refused at startup.
 
 `delivery` (BULLPEN-61) is `{"mode": "push"}` (the default when left out: coordinators push main) or `{"mode": "pr"}`.
-Any other mode is refused at startup, as is PR mode on a `docs` project, on a `keg` deploy, or without
-`github_token_secret`. In PR mode the coordinator
+Any other mode is refused at startup, as is PR mode on a `docs` project, on a `keg` deploy of `bullpen`,
+`workbench` or `keg-config`, or without `github_token_secret`. In PR mode the coordinator
 pushes only `bullpen/<ticket id>` and opens a pull request to main with `gh pr create`; it never pushes main. A revert
 (BULLPEN-619) goes the same way, on the branch `revert/<ticket id>`: the coordinator is told to use it, and when Bullpen
 pushes for a `denied_paths` project it uses it if every commit's subject starts `Revert "`. Bullpen itself reverts
@@ -116,6 +116,14 @@ from there; its block sends Workbench's withdrawal `reason`. GitHub not answerin
 succeeds, every check still requires the branch and base. A failed Workbench write keeps the watch and is
 retried at the next check. A watched PR whose project is no longer a PR-mode project is ended blocked. When a `push`
 project's PR merges, its `health_url` gets the same deploy watch as a push-mode done.
+
+When a `keg` project's PR merges (BULLPEN-620), the ticket is not done yet: it is blocked with the action of a
+deploy-only rerun (see "Deploy-only reruns for merged work") and `deployRetryCommit` set to the merge commit, so the
+same sweep moves it to Ready about 15 minutes later and one run deploys `origin/main`, then goes through the live
+check where the project is enrolled. Each merge commit is scheduled once, also across restarts. A held, ask-first or
+protected ticket is not scheduled: it stays blocked saying the merge is not deployed. A failed deploy-only run leaves
+the ticket blocked and is not rerun. Only the deploy-only run of a PR-mode `keg` project gets a Keg credential. A merge
+that no watched Bullpen pull request made (another author, Dependabot) is not deployed.
 
 "Never pushes main" is checked in code, not only by the ruleset: Bullpen lists main's head (`git ls-remote`, as itself,
 with the project's token) before the worktree is prepared and again after the run, on every exit but a lost claim or

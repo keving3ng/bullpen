@@ -115,6 +115,15 @@ This project works through pull requests: Gauntlet decides what merges, not you 
 7. Write the result JSON to the file named by $BULLPEN_RESULT_FILE, then stop.`;
 }
 
+function mergedDeployLifecycle(project: ProjectConfig, redeploys: boolean): string {
+  return `## Lifecycle (follow in order)
+The change for this ticket already merged to main through its pull request. Only the deploy and the check are left.
+1. Do not change code, commit, push or open a pull request.
+2. Run \`git fetch origin && git checkout --detach origin/main\`, and confirm the commit named under "Resume" is in it (\`git merge-base --is-ancestor <commit> HEAD\`). If it is not, report "blocked".
+${deployAndVerifySteps(project, redeploys)}
+7. In the result, set evidence.commit to the full commit you deployed, then write the result JSON to the file named by $BULLPEN_RESULT_FILE and stop.`;
+}
+
 function guardedLifecycle(project: ProjectConfig, ticketId: string): string {
   const pr = deliveryModeOf(project) === 'pr';
   const side = project.sideBranch === true;
@@ -242,12 +251,16 @@ export function limitsSection(limits: RunLimits): string {
 `;
 }
 
-export function buildCoordinatorPrompt(ticket: WorkbenchTicket, project: ProjectConfig, directive: Directive, liveCheck = false, redeploys = false): string {
-  const lifecycle = project.kind === 'docs'
+export function buildCoordinatorPrompt(ticket: WorkbenchTicket, project: ProjectConfig, directive: Directive, liveCheck = false, redeploys = false, deployOnly = false): string {
+  const lifecycle = deployOnly
+    ? mergedDeployLifecycle(project, redeploys)
+    : project.kind === 'docs'
     ? docsLifecycle(project)
     : hasGuardedPush(project) ? guardedLifecycle(project, ticket.id)
       : deliveryModeOf(project) === 'pr' ? prLifecycle(project, ticket.id) : codeLifecycle(project, redeploys);
-  const deliveryRule = hasGuardedPush(project)
+  const deliveryRule = deployOnly
+    ? '- Never push and never open pull requests: the change is already on main.'
+    : hasGuardedPush(project)
     ? '- Never push and never open pull requests: Bullpen does both after checking your changed paths, as described above.'
     : deliveryModeOf(project) === 'pr'
       ? `- Never push main: push only \`${prBranchFor(ticket.id)}\`, or \`${revertBranchFor(ticket.id)}\` for a revert, and open one pull request for it, as described above.`

@@ -12,7 +12,7 @@ import { hasHumanHold } from '../trusted-start.js';
 import { CONFIG_CHANGE_CODE } from './config-change.js';
 import type { DeployFailure } from './config-change.js';
 
-const DEPLOY_PENDING_CODE = 'deploy_pending';
+export const DEPLOY_PENDING_CODE = 'deploy_pending';
 export const DEPLOY_RETRY_ACTION = 'Bullpen reruns only the deploy, once';
 export const DEPLOY_RETRY_DELAY_MS = 15 * 60_000;
 const DEPLOY_RETRY_WINDOW_MS = 24 * 60 * 60_000;

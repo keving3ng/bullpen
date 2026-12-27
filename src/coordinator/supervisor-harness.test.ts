@@ -390,7 +390,8 @@ function fakeWorkbench(calls: WbCall[], options: FakeOptions, states: FakeTicket
         claimHolder = options.onTicketStateRead?.(ticketStateReads) ?? claimHolder;
         const state = states.get(id) ?? { status: 'in_progress', blocker: undefined };
         const claim = claimHolder === undefined ? {} : { claimActive: claimHolder !== agent || ticketStateReads === 1, claimOwner: claimHolder };
-        return { ticket: { ...makeTicket(), id, status: state.status, version: 5 }, blocker: state.blocker, ...claim, ...(state.result === undefined ? {} : { result: state.result }) };
+        const labels = options.ticketLabels === undefined ? {} : { labels: options.ticketLabels };
+        return { ticket: { ...makeTicket(), id, status: state.status, version: 5, ...labels }, blocker: state.blocker, ...claim, ...(state.result === undefined ? {} : { result: state.result }) };
       },
     };
   };
