@@ -2112,7 +2112,8 @@ a finding in category `security`, or a newly proven lesson sends it to Kevin's r
   Kevin's session.
 - Pacing: `self-audit` fires Saturday 01:00 and asks the pacer as a P2 autonomous job. On a denial it
   logs an `audit` event (`status: deferred`) and `self-audit-retry` tries again Sunday and Monday 01:00.
-  A denial on Monday gives up for the week: an `audit` event (`status: gave_up`) and `job_skipped`
+  The Monday try skips the weekly pace line (BULLPEN-589), so a week that runs ahead of pace does not drop the
+  review; the pause, the hard ceiling and the five-hour limits still apply. A denial on Monday gives up for the week: an `audit` event (`status: gave_up`) and `job_skipped`
   (`job: self-audit`, `reason: pacer_denied`). Once a week's audit is `ok` or `failed`, the retries do nothing.
 - The weekly digest shows `Weekly review: <n> findings for review (<doc id>)` (or `<n> findings, no decision needed`) for a document filed in the last 7 days.
 
