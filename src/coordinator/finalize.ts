@@ -1,5 +1,5 @@
 import { WorkbenchError } from '../clients/workbench.js';
-import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
+import type { TicketState, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import type { EventKind } from '../store/events.js';
 import { outageReason } from '../outage-retry.js';
 import type { OutageService } from '../outage-retry.js';
@@ -178,6 +178,11 @@ function liveWaitPatchOf(decision: Decision): PatchOf | undefined {
 
 function formatDoneResult(result: CoordinatorResult): string {
   return `${result.summary}\n\nEvidence: ${JSON.stringify(result.evidence)}`;
+}
+
+export function ticketHolds(state: TicketState, decision: Decision, redact: (text: string) => string): boolean {
+  if (decision.kind === 'done') return state.ticket.status === 'done' && state.result === redact(formatDoneResult(decision.result));
+  return decision.kind === 'blocked' && state.ticket.status === 'blocked' && state.blocker?.reason === redact(decision.reason);
 }
 
 function blockedPatch(cause: string, reason: string, resolution: Record<string, unknown> = REVIEW_RESOLUTION): Record<string, unknown> {
