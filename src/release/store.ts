@@ -3,6 +3,8 @@ import type { ReleaseNotes } from '../selfdeploy/plain-notes.js';
 import { ReleaseReviewSchema } from '../selfdeploy/review-record.js';
 import type { ReleaseReview } from '../selfdeploy/review-record.js';
 
+export const CREDENTIAL_TTL_SECONDS = 7200;
+
 export type OpenReleaseState = 'preparing' | 'submitted';
 export type EndedReleaseState = 'succeeded' | 'failed' | 'deferred' | 'abandoned';
 
@@ -123,6 +125,12 @@ export function recordFinal(db: DatabaseSync, release: NewRelease, reason: strin
 
 export function setCredentialId(db: DatabaseSync, id: string, credentialId: string | null): void {
   db.prepare('UPDATE self_releases SET credential_id = ? WHERE id = ?').run(credentialId, id);
+}
+
+export function unrevokedCredentials(db: DatabaseSync, endedAfterIso: string): Array<{ id: string; credentialId: string }> {
+  return db.prepare("SELECT id, credential_id FROM self_releases WHERE credential_id IS NOT NULL AND state NOT IN ('preparing', 'submitted') AND ended_at > ?")
+    .all(endedAfterIso)
+    .map((raw) => ({ id: String(raw['id']), credentialId: String(raw['credential_id']) }));
 }
 
 export function markSubmitted(db: DatabaseSync, id: string, selfDeployId: string, notes?: ReleaseNotes, reviewedFiles?: readonly string[], review?: ReleaseReview): void {

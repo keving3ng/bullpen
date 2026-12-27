@@ -44,7 +44,7 @@ import { unknownTicketNotice } from './unknown-notice.js';
 import { recordLive } from './live-record.js';
 import type { LiveRecordOutcome } from './live-record.js';
 import { activeHold } from '../store/holds.js';
-import { countCloseAttempt, deferredTriesOf, endRelease, finalReleaseOf, latestReleaseOfHead, latestReleaseSince, insertRelease, markSubmitted, newestRefusedId, openRelease, waitsOnInFlight, finishedReleaseIds, blamedFor, liveCandidateOf, recordCandidate, recordHeld, recordFinal, recordFindings, refusedReleases, retryAfter, setCredentialId } from './store.js';
+import { countCloseAttempt, deferredTriesOf, endRelease, finalReleaseOf, latestReleaseOfHead, latestReleaseSince, insertRelease, markSubmitted, newestRefusedId, openRelease, waitsOnInFlight, finishedReleaseIds, blamedFor, liveCandidateOf, recordCandidate, recordHeld, recordFinal, recordFindings, refusedReleases, retryAfter, setCredentialId, unrevokedCredentials, CREDENTIAL_TTL_SECONDS } from './store.js';
 import type { CandidateRecord, EndedReleaseState, ReleaseRow, StoredFinding } from './store.js';
 import { releasePaths } from './workspace.js';
 import type { ReleaseRunInput, ReleaseRunOutcome } from './workspace.js';
@@ -549,6 +549,7 @@ export class ReleaseJob {
   private async lookOnce(): Promise<void> {
     await this.sweepLeftovers();
     try {
+      await this.retryRevokes();
       const open = openRelease(this.deps.db);
       if (open === undefined) await this.maybeStart();
       else await this.followOrGiveUp(open);
@@ -1786,6 +1787,14 @@ export class ReleaseJob {
         release: id,
         message: errorMessage(error),
       });
+    }
+  }
+
+  private async retryRevokes(): Promise<void> {
+    const unexpiredSince = new Date(this.deps.now().getTime() - CREDENTIAL_TTL_SECONDS * 1000).toISOString();
+    for (const { id, credentialId } of unrevokedCredentials(this.deps.db, unexpiredSince)) {
+      this.event('deploy', { stage: 'release_revoke_retry', release: id });
+      await this.revoke(id, credentialId);
     }
   }
 

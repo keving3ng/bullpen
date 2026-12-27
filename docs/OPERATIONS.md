@@ -667,6 +667,8 @@ When they differ (or Keg records none) it:
    which Keg counts as shown to Kevin; no other read sends it). Each is named once, by the last `id` shown.
    Autonomy and the active runs are re-checked every 30 s while it runs; once
    paused, or once a run started, the child is aborted and the release abandoned (tried again on a later beat). The credential is revoked when the child exits.
+   A revoke Keg did not confirm is tried again on each later beat (event `release_revoke_retry`) until it succeeds or
+   the token has expired, 2 hours after the release ended (BULLPEN-367).
    The workspace is removed when the release ends. On the first look after each start, Bullpen also removes any
    `${data}/release/<id>` folder whose row is succeeded, failed or abandoned (BULLPEN-349); other folders stay;
 5. follows Keg every minute for up to an hour after Keg accepts it, then on heartbeats (the deploy restarts Bullpen;

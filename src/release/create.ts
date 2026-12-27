@@ -15,10 +15,10 @@ import type { UsageRowSink } from '../usage/usage-rows.js';
 import { mainCommitsSince } from './history.js';
 import { ReleaseJob } from './job.js';
 import { createCloseJudge } from './judge.js';
+import { CREDENTIAL_TTL_SECONDS } from './store.js';
 import type { ReleaseJobDeps, ReleaseKeg } from './job.js';
 import { removeWorkspace, runReleaseSelfDeploy, workspaceIds } from './workspace.js';
 
-const CREDENTIAL_TTL_SECONDS = 7200;
 const EVERY_SELF_DEPLOY_SINCE = new Date(0).toISOString();
 
 export interface ReleaseJobOptions {

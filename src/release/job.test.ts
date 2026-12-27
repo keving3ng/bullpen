@@ -1060,6 +1060,30 @@ test('BULLPEN-163: after a restart an accepted release is followed from its reco
   assert.equal(dropped.sent.length, 0);
 });
 
+test('BULLPEN-367: an ended release keeps retrying an unconfirmed revoke, logged each time, until Keg confirms or the token expires', async () => {
+  const h = setup({ accepted: false });
+  let down = true;
+  const tried: string[] = [];
+  h.deps.keg.revoke = async (id) => {
+    tried.push(id);
+    if (down) throw new KegError('keg is restarting', 503);
+  };
+  const credential = (): unknown => h.db.prepare("SELECT credential_id FROM self_releases WHERE id = 'r1'").get()?.['credential_id'];
+  insertRelease(h.db, { id: 'r1', startedAt: START.toISOString(), head: HEAD, tickets: [], anchor: '', closable: [], untrusted: [] });
+  h.db.prepare("UPDATE self_releases SET credential_id = 'cred-1' WHERE id = 'r1'").run();
+  endRelease(h.db, 'r1', { state: 'failed', reason: '', at: START.toISOString() });
+  await h.beats(2);
+  assert.deepEqual([tried, credential()], [['cred-1', 'cred-1'], 'cred-1']);
+  assert.equal(h.stages().filter((stage) => stage === 'release_revoke').length, 2);
+  down = false;
+  await h.beats(2);
+  assert.deepEqual([tried.length, credential()], [3, null]);
+  h.db.prepare("UPDATE self_releases SET credential_id = 'cred-1' WHERE id = 'r1'").run();
+  moveClock(h, 2 * HOUR_MS + 1);
+  await h.beats(1);
+  assert.equal(tried.length, 3, 'an expired token needs no revoke');
+});
+
 test('BULLPEN-163: the release title names every ticket within Keg\'s 120 characters', () => {
   const fourteen = Array.from({ length: 14 }, (_, index) => `BULLPEN-${140 + index}`);
   assert.equal(releaseTitle(fourteen), `Ship BULLPEN-${fourteen.map((id) => id.slice(8)).join('/')}`);
