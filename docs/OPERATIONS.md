@@ -775,7 +775,9 @@ everything behind it:
 
 A block with any unattributed blocking finding, one that names every ticket, failing tests, no base recorded by Keg
 (the commits read may be live already), or a candidate that cannot be built (a conflict on a commit that names no
-ticket, a merge commit, everything would be held, main moved) fails the release whole, as before. The candidate asks
+ticket, a merge commit, everything would be held) fails the release whole, as before. A candidate that could not be
+built for any other reason (a git fetch or push that failed, main moved) sends nothing back: main's head is deferred an
+hour and counts as one of the 3 tries (BULLPEN-515). The candidate asks
 the pacer for its own Claude credential, like any release. Main's head ends `abandoned`, so a candidate that cannot go
 out now (a pacer denial, Keg busy) leaves main's head to be released again later, as the same candidate (the held
 tickets are kept on its row, `held_tickets`, and the retry skips the whole-main review so held work never ships); a candidate refused for good (its

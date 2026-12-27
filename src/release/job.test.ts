@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { CandidateRefused } from './candidate.js';
 import { latestReworkFindings, recordRework } from './rework.js';
 import { askTapText } from '../messaging/ask-buttons.js';
 import { KegError } from '../clients/keg.js';
@@ -216,7 +217,7 @@ function setup(options: Setup = {}) {
       },
       buildCandidate: async (_project, input) => {
         candidates.push(input);
-        if (options.candidateFails === true) throw new Error('a commit names no ticket and does not apply without the held work');
+        if (options.candidateFails === true) throw new CandidateRefused('a commit names no ticket and does not apply without the held work');
         const held = [...new Set([...input.held, ...(options.dependents ?? [])])];
         const picked = (options.subjects ?? SUBJECTS).flatMap((subject, index) => (held.some((id) => subject.includes(id)) || input.alreadyLive.includes(shaOf(index)) ? [] : [shaOf(index)]));
         return { bundle: { dir: '/cand', bundlePath: CANDIDATE_BUNDLE, commit: CANDIDATE }, held, picked, branch: 'bullpen-release/x' };
@@ -828,6 +829,18 @@ test('BULLPEN-627: with side branches off, a held ticket left from a live candid
   options.subjects?.push('BULLPEN-96: next');
   await h.beats(1);
   assert.deepEqual([h.candidates.length, h.runs.length, h.runs.at(-1)?.bundlePath], [1, 3, '/seed/main.bundle']);
+});
+
+test('BULLPEN-515: a candidate that cannot be built for a passing reason leaves main to be retried and sends nothing back', async () => {
+  for (const [name, refusal] of [['a blamed ticket', blockedOn(['BULLPEN-95'])], ['no ticket named', UNNAMED_REFUSAL]] as const) {
+    const h = setup({ accepted: false, outcomes: [refusal], subjects: [...SUBJECTS] });
+    h.deps.supervisor.buildCandidate = async () => { throw new Error('git fetch of main failed: could not resolve github.com'); };
+    await h.beats(1);
+    assert.deepEqual([releaseStates(h), h.updates], [['deferred'], []], name);
+    h.clock.now = new Date(h.clock.now.getTime() + HOUR_MS + 1);
+    await h.beats(1);
+    assert.equal(h.runs.length, 2, name);
+  }
 });
 
 test('BULLPEN-201 (decision 6): a reviewer block on one ticket holds only its change: a candidate without it ships at once and closes the rest, main is joined unchanged, and the held work ships next', async () => {
