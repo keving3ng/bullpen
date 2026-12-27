@@ -35,11 +35,15 @@ type Git = (args: readonly string[], limits?: Omit<GitCall, 'options'>) => Promi
 function gitBytes(args: readonly string[], { options, input, maxBytes = MAX_TEXT_BYTES }: GitCall): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const settings = { ...options, encoding: 'buffer' as const, timeout: GIT_TIMEOUT_MS, maxBuffer: maxBytes };
+    const failed = (cause: Error): void => reject(new Error(`git ${args.find((arg) => !arg.startsWith('-')) ?? ''} failed while collecting the commits`, { cause }));
     const child = execFile('git', [...args], settings, (error, stdout) => {
       if (error === null) resolve(stdout);
-      else reject(new Error(`git ${args.find((arg) => !arg.startsWith('-')) ?? ''} failed while collecting the commits`, { cause: error }));
+      else failed(error);
     });
-    child.stdin?.end(input ?? '');
+    child.stdin?.on('error', (error) => {
+      if (input !== undefined) failed(error);
+    });
+    child.stdin?.end(input);
   });
 }
 
