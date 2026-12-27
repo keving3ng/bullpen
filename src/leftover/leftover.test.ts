@@ -14,6 +14,7 @@ import { proveIsolation } from './isolation-proof.js';
 import { decide, stopReason, type Reading } from './rule.js';
 import { isSwitchedOff, sqliteAttempts } from './store.js';
 import { processesOf, type Box } from './users.js';
+import { hasSecretShape, signInValues } from './scan.js';
 import { publish, type Repo } from './work.js';
 import { tick, type Claim, type Outcome, type TickDeps } from './tick.js';
 
@@ -230,4 +231,11 @@ test('BULLPEN-531: every live process of the Codex user is found, whatever it ca
   } finally {
     await rm(proc, { recursive: true, force: true });
   }
+});
+
+test('BULLPEN-531: the sign-in itself never leaves in a change or a note', () => {
+  const known = signInValues(JSON.stringify({ tokens: { refresh: 'opaque-value-with-no-shape-12345', id: 'short' } }));
+  assert.deepEqual(known, ['opaque-value-with-no-shape-12345']);
+  assert.equal(hasSecretShape('see opaque-value-with-no-shape-12345', known), true);
+  assert.equal(hasSecretShape('see short', known), false);
 });
