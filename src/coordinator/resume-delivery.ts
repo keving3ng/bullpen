@@ -145,7 +145,7 @@ function prRunOf(host: ResumeDeliveryHost, run: ResumedRun): PrRun {
 
 function watchExisting(host: ResumeDeliveryHost, run: ResumedRun, state: TicketState, url: string): boolean {
   if (!waitsOnPull({ status: state.ticket.status, blocker: state.blocker }, url)) return false;
-  insertPrWatch(host.db, { run_id: run.runId, project: run.project.name, ticket: run.ticketId, pr_url: url, since: host.now().toISOString(), verified: 0 });
+  insertPrWatch(host.db, { run_id: run.runId, project: run.project.name, ticket: run.ticketId, pr_url: url, since: host.now().toISOString() });
   return true;
 }
 

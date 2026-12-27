@@ -12,7 +12,7 @@ const PR_BLOCKER_CAUSE = 'dependency';
 const PR_RESOLUTION = { owner: 'agent', action: 'Bullpen finishes the ticket when the PR merges, or reopens it if the PR closes unmerged or fails checks' };
 
 function prOpenReason(url: string): string {
-  return `PR ${url} is open; GitHub merges it`;
+  return `PR ${url} is open and not merged yet`;
 }
 
 export function prOpenPatch(url: string): Record<string, unknown> {
@@ -30,7 +30,6 @@ export const PR_BASE_BRANCH = 'main';
 export interface PrExpectation {
   ticketId: string;
   ref: PullRef;
-  requireAutoMerge: boolean;
 }
 
 export type PrStep =
@@ -58,7 +57,7 @@ export function evaluatePull(pull: PullView, checks: ChecksView | undefined, exp
         kind: 'done',
         result: {
           status: 'done',
-          summary: `Pull request ${url} was merged to ${PR_BASE_BRANCH} by GitHub.`,
+          summary: `Pull request ${url} was merged to ${PR_BASE_BRANCH}.`,
           evidence: { commit, release_id: commit, url, health: 'pr merged' },
         },
       },
@@ -66,7 +65,6 @@ export function evaluatePull(pull: PullView, checks: ChecksView | undefined, exp
   }
   if (pull.state === 'closed') return failed(url, 'was closed without being merged');
   if (checks !== undefined && checks.failed.length > 0) return failed(url, `failed its checks: ${checks.failed.slice(0, 10).join(', ')}`);
-  if (expected.requireAutoMerge && !pull.autoMerge) return failed(url, 'does not have auto-merge turned on (`gh pr merge --auto --squash`)');
   return { kind: 'wait' };
 }
 
@@ -77,20 +75,15 @@ export interface PrWatchRow {
   pr_url: string;
   since: string;
   unreachable_since: string | null;
-  verified: number;
 }
 
 export function insertPrWatch(db: DatabaseSync, row: Omit<PrWatchRow, 'unreachable_since'>): void {
-  db.prepare('INSERT OR REPLACE INTO pr_watches (run_id, project, ticket, pr_url, since, unreachable_since, verified) VALUES (?, ?, ?, ?, ?, NULL, ?)')
-    .run(row.run_id, row.project, row.ticket, row.pr_url, row.since, row.verified);
-}
-
-function markVerified(db: DatabaseSync, runId: string): void {
-  db.prepare('UPDATE pr_watches SET verified = 1 WHERE run_id = ?').run(runId);
+  db.prepare('INSERT OR REPLACE INTO pr_watches (run_id, project, ticket, pr_url, since, unreachable_since) VALUES (?, ?, ?, ?, ?, NULL)')
+    .run(row.run_id, row.project, row.ticket, row.pr_url, row.since);
 }
 
 export function listPrWatches(db: DatabaseSync): PrWatchRow[] {
-  return db.prepare('SELECT run_id, project, ticket, pr_url, since, unreachable_since, verified FROM pr_watches ORDER BY since').all() as unknown as PrWatchRow[];
+  return db.prepare('SELECT run_id, project, ticket, pr_url, since, unreachable_since FROM pr_watches ORDER BY since').all() as unknown as PrWatchRow[];
 }
 
 export function deletePrWatch(db: DatabaseSync, runId: string): void {
@@ -162,10 +155,7 @@ export class PrWatches {
       return;
     }
     if (row.unreachable_since !== null) setUnreachable(this.host.db, row.run_id, null);
-    if (step.kind === 'wait') {
-      if (row.verified === 0) markVerified(this.host.db, row.run_id);
-      return;
-    }
+    if (step.kind === 'wait') return;
     if (await this.host.finish(row, step.decision)) deletePrWatch(this.host.db, row.run_id);
   }
 }

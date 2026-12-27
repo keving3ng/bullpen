@@ -731,18 +731,18 @@ test('docs project: the check also runs when the run ends without a result (fail
   assert.match(JSON.stringify(finalTicketWrite(h)), /not documentation during the run \(src\/app\.py\)/);
 });
 
-test('PR mode: an open PR with auto-merge blocks the ticket on the PR (BULLPEN-163: never review); merge later finishes it done', async () => {
+test('PR mode: an open PR blocks the ticket on the PR (BULLPEN-163: never review); merge later finishes it done', async () => {
   const h = prHarness({ pullViews: [pullView(), pullView({ state: 'closed', merged: true, mergeCommitSha: 'a'.repeat(40) })] });
   const runId = await dispatchAndWait(h);
   assert.deepEqual(patches(h).map((p) => p['status']), ['blocked']);
   const open = patches(h)[0] ?? {};
-  assert.equal(open['reason'], `PR ${PR_URL} is open; GitHub merges it`);
-  assert.deepEqual(open['blocker'], { cause: 'dependency', reason: `PR ${PR_URL} is open; GitHub merges it`, resolution: { owner: 'agent', action: 'Bullpen finishes the ticket when the PR merges, or reopens it if the PR closes unmerged or fails checks' } });
+  assert.equal(open['reason'], `PR ${PR_URL} is open and not merged yet`);
+  assert.deepEqual(open['blocker'], { cause: 'dependency', reason: `PR ${PR_URL} is open and not merged yet`, resolution: { owner: 'agent', action: 'Bullpen finishes the ticket when the PR merges, or reopens it if the PR closes unmerged or fails checks' } });
   const comment = h.wbCalls.find((c) => c.method === 'comment');
   assert.ok(String(comment?.args[1]).includes(PR_URL));
   assert.equal(h.runRow(runId)?.['status'], 'review');
   assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM pr_watches').get()?.['n'], 1);
-  assert.ok(!h.events().some((e) => e.kind === 'done'), 'not done before GitHub merges');
+  assert.ok(!h.events().some((e) => e.kind === 'done'), 'not done before the PR merges');
 
   await h.sup.recheckPullRequests();
   const last = patches(h).at(-1);
@@ -773,10 +773,9 @@ test('PR mode: failing checks block the ticket', async () => {
   assert.match(String((last?.['blocker'] as Record<string, unknown>)['reason']), /failed its checks: keg-config Test/);
 });
 
-test('PR mode: a PR from another branch, auto-merge off, or a URL of another repo is blocked', async () => {
+test('PR mode: a PR from another branch, or a URL of another repo is blocked', async () => {
   const cases: [Partial<FakeOptions>, RegExp][] = [
     [{ pullViews: [pullView({ headRef: 'main' })] }, /not bullpen\/POUR-7/],
-    [{ pullViews: [pullView({ autoMerge: false })] }, /auto-merge/],
     [{ result: { ...PR_DONE_RESULT, evidence: { ...PR_DONE_RESULT.evidence, url: 'https://github.com/evil/overpour/pull/1' } } }, /names no pull request/],
   ];
   for (const [options, reason] of cases) {

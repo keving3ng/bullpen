@@ -16,13 +16,14 @@ import type { FakeOptions, Harness } from './supervisor-harness.test.js';
 
 const MAIN_AFTER = '2'.repeat(40);
 
-test('PR mode: the coordinator prompt pushes only bullpen/<id>, opens a PR with auto-merge and never pushes main', async () => {
+test('PR mode: the coordinator prompt pushes only bullpen/<id>, opens a PR and never pushes main', async () => {
   const h = prHarness();
   await dispatchAndWait(h);
   const prompt = h.spawns[0]?.args[1] ?? '';
   assert.match(prompt, /git push --force-with-lease origin HEAD:refs\/heads\/bullpen\/POUR-7/);
   assert.match(prompt, /gh pr create --repo keving3ng\/overpour --base main --head bullpen\/POUR-7/);
-  assert.match(prompt, /gh pr merge <PR URL> --auto --squash/);
+  assert.match(prompt, /Never run `gh pr merge` and never turn on auto-merge/);
+  assert.ok(!prompt.includes('--auto'), 'BULLPEN-618: PR mode must not ask for auto-merge');
   assert.ok(!prompt.includes('HEAD:main'), 'PR-mode prompt must never push main');
   assert.ok(!prompt.includes('Do not open pull requests'));
 });
@@ -88,21 +89,14 @@ test('PR mode: a blocked coordinator result is still checked for a push to main'
   assert.match(String((patches(h)[0]?.['blocker'] as Record<string, unknown>)['reason']), /not merged from a pull request/);
 });
 
-test('PR mode: auto-merge is still required after an unreachable first check', async () => {
-  const h = prHarness({ pullViews: [new Error('GitHub HTTP 502'), pullView({ autoMerge: false })] });
-  await dispatchAndWait(h);
-  assert.deepEqual(patches(h).map((p) => p['status']), ['blocked']);
-  await h.sup.recheckPullRequests();
-  const last = patches(h).at(-1);
-  assert.equal(last?.['status'], 'blocked');
-  assert.match(String((last?.['blocker'] as Record<string, unknown>)['reason']), /auto-merge/);
-});
-
-test('PR mode: once verified, a later check does not require auto-merge (GitHub may clear it while merging)', async () => {
-  const h = prHarness({ pullViews: [pullView(), pullView({ autoMerge: false })] });
+test('BULLPEN-618: an open PR without auto-merge is waited on, never blocked for it, and finishes once someone merges it', async () => {
+  const h = prHarness({ pullViews: [new Error('GitHub HTTP 502'), pullView(), pullView({ state: 'closed', merged: true, mergeCommitSha: 'a'.repeat(40) })] });
   await dispatchAndWait(h);
   await h.sup.recheckPullRequests();
   assert.deepEqual(patches(h).map((p) => p['status']), ['blocked']);
+  assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM pr_watches').get()?.['n'], 1);
+  await h.sup.recheckPullRequests();
+  assert.equal(patches(h).at(-1)?.['status'], 'done');
 });
 
 test('PR mode: a Workbench failure when the PR is decided keeps the watch and retries', async () => {

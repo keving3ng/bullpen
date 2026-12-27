@@ -102,7 +102,7 @@ export interface FakeOptions {
   afterUpdate?: () => Promise<void>;
   onComment?: () => Promise<void>;
   writesHeldBundle?: boolean;
-  openedPull?: { url: string; autoMergeError?: string } | Error;
+  openedPull?: { url: string } | Error;
   overpourDelivery?: DeliveryMode;
   prototypeCoordUser?: CoordUser;
   overpourSideBranch?: boolean;
@@ -980,7 +980,7 @@ export const PR_URL = 'https://github.com/keving3ng/overpour/pull/12';
 export const PR_DONE_RESULT = {
   status: 'done',
   summary: 'Opened the pour timer PR',
-  evidence: { commit: 'f'.repeat(40), release_id: 'f'.repeat(40), url: PR_URL, health: 'pr opened, auto-merge on' },
+  evidence: { commit: 'f'.repeat(40), release_id: 'f'.repeat(40), url: PR_URL, health: 'pr opened' },
 };
 
 export function pullView(overrides: Partial<PullView> = {}): PullView {
@@ -993,7 +993,6 @@ export function pullView(overrides: Partial<PullView> = {}): PullView {
     headRepo: 'keving3ng/overpour',
     baseRef: 'main',
     baseRepo: 'keving3ng/overpour',
-    autoMerge: true,
     ...overrides,
   };
 }

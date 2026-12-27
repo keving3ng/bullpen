@@ -209,15 +209,14 @@ CREATE TABLE IF NOT EXISTS docs_check_base (
   refs TEXT NOT NULL,
   at TEXT NOT NULL
 );
--- BULLPEN-61: open pull requests of PR-mode projects, watched until GitHub merges or closes them (src/coordinator/pr-watch.ts).
+-- BULLPEN-61: open pull requests of PR-mode projects, watched until they are merged or closed (src/coordinator/pr-watch.ts).
 CREATE TABLE IF NOT EXISTS pr_watches (
   run_id TEXT PRIMARY KEY,
   project TEXT NOT NULL,
   ticket TEXT NOT NULL,
   pr_url TEXT NOT NULL,
   since TEXT NOT NULL,
-  unreachable_since TEXT,
-  verified INTEGER NOT NULL DEFAULT 0
+  unreachable_since TEXT
 );
 -- BULLPEN-74: start requests for protected projects' tickets that Kevin answers in keg-stamper (src/store/ticket-starts.ts).
 CREATE TABLE IF NOT EXISTS ticket_starts (
@@ -772,7 +771,6 @@ function allowStartsPausedOverride(db: DatabaseSync): void {
 const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: 'self_releases', column: 'in_flight_hold', definition: 'INTEGER NOT NULL DEFAULT 0' },
   { table: 'prototype_messages', column: 'buttons', definition: 'TEXT' },
-  { table: 'pr_watches', column: 'verified', definition: 'INTEGER NOT NULL DEFAULT 0' },
   { table: 'directives', column: 'source_message_id', definition: 'INTEGER' },
   { table: 'directives', column: 'source_text', definition: 'TEXT' },
   { table: 'jobs', column: 'kind', definition: "TEXT NOT NULL DEFAULT 'prompt'" },

@@ -158,7 +158,6 @@ async function publishPushed(host: GuardedDeliveryHost, run: GuardedRun, decisio
     const title = `${run.ticketId}: ${run.ticket?.title ?? 'Bullpen change'}`;
     const body = host.redactor.redact(`${decision.result.summary}\n\nPushed by Bullpen after its denied-paths check (${pushed.count} changed path(s), none denied).`);
     const opened = await host.opener.open(slug, branch, host.redactor.redact(title), body, token);
-    if (opened.autoMergeError !== undefined) run.record('warn', { runId: run.runId, stage: 'pr_auto_merge', message: opened.autoMergeError });
     return { kind: 'done', result: { ...decision.result, evidence: { ...evidence, url: opened.url, health: 'pr opened by Bullpen after the denied-paths check' } } };
   } catch (error) {
     return { kind: 'blocked', reason: `denied paths check passed and Bullpen pushed ${branch} (${pushed.commit}), but could not open its pull request: ${errorMessage(error)}; Kevin can open it` };

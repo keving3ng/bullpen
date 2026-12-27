@@ -28,7 +28,6 @@ export interface PullView {
   headRepo: string | undefined;
   baseRef: string;
   baseRepo: string | undefined;
-  autoMerge: boolean;
 }
 
 export interface ChecksView {
@@ -139,7 +138,6 @@ export function pullViewFromJson(raw: unknown): PullView {
     headRepo: repoFullName(head),
     baseRef,
     baseRepo: repoFullName(base),
-    autoMerge: raw['auto_merge'] !== null && raw['auto_merge'] !== undefined,
   };
 }
 
@@ -208,29 +206,25 @@ export function createGitHubPullReader(options: GitHubPullReaderOptions): GitHub
     async openPullUrls(slug, head, token) {
       const listed = await get(`/repos/${slugText(slug)}/pulls?state=open&head=${encodeURIComponent(`${slug.owner}:${head}`)}`, token);
       if (!Array.isArray(listed)) throw new Error('GitHub pull list is not a list');
-      return listed.map((pull) => pullUrlOf({ slug, number: openedPullFromJson(pull).number }));
+      return listed.map((pull) => pullUrlOf({ slug, number: openedPullNumber(pull) }));
     },
   };
 }
 
 export interface GitHubPullOpener {
-  open(slug: RepoSlug, head: string, title: string, body: string, token: string): Promise<{ url: string; autoMergeError?: string }>;
+  open(slug: RepoSlug, head: string, title: string, body: string, token: string): Promise<{ url: string }>;
 }
 
 const PR_BASE = 'main';
 const MAX_PR_TITLE_CHARS = 256;
 const MAX_PR_BODY_CHARS = 60_000;
 const UNPROCESSABLE = 422;
-const ENABLE_AUTO_MERGE = 'mutation($id: ID!) { enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: SQUASH}) { clientMutationId } }';
 
-export function openedPullFromJson(raw: unknown): { number: number; nodeId: string } {
+export function openedPullNumber(raw: unknown): number {
   if (!isRecord(raw)) throw new Error('GitHub pull response is not an object');
   const number = raw['number'];
-  const nodeId = stringAt(raw, 'node_id');
-  if (typeof number !== 'number' || !Number.isSafeInteger(number) || number <= 0 || nodeId === undefined || nodeId === '') {
-    throw new Error('GitHub pull response is missing number or node_id');
-  }
-  return { number, nodeId };
+  if (typeof number !== 'number' || !Number.isSafeInteger(number) || number <= 0) throw new Error('GitHub pull response is missing number');
+  return number;
 }
 
 export function createGitHubPullOpener(options: GitHubPullReaderOptions): GitHubPullOpener {
@@ -245,13 +239,13 @@ export function createGitHubPullOpener(options: GitHubPullReaderOptions): GitHub
     const response = await options.fetch(`${api}${path}`, init);
     return { status: response.status, json: response.ok ? await response.json() : undefined };
   }
-  async function findOpen(slug: RepoSlug, head: string, token: string): Promise<{ number: number; nodeId: string }> {
+  async function findOpen(slug: RepoSlug, head: string, token: string): Promise<number> {
     const query = `?state=open&base=${PR_BASE}&head=${encodeURIComponent(`${slug.owner}:${head}`)}`;
     const found = await call('GET', `/repos/${slugText(slug)}/pulls${query}`, token);
     if (found.status !== 200 || !Array.isArray(found.json) || found.json.length === 0) {
       throw new Error(`GitHub could not open a pull request for ${head} and lists no open one (HTTP ${found.status})`);
     }
-    return openedPullFromJson(found.json[0]);
+    return openedPullNumber(found.json[0]);
   }
   return {
     async open(slug, head, title, body, token) {
@@ -259,19 +253,11 @@ export function createGitHubPullOpener(options: GitHubPullReaderOptions): GitHub
       const created = await call('POST', `/repos/${slugText(slug)}/pulls`, token, {
         title: title.slice(0, MAX_PR_TITLE_CHARS), head, base: PR_BASE, body: body.slice(0, MAX_PR_BODY_CHARS),
       });
-      let pull: { number: number; nodeId: string };
-      if (created.status === 201) pull = openedPullFromJson(created.json);
-      else if (created.status === UNPROCESSABLE) pull = await findOpen(slug, head, token);
+      let number: number;
+      if (created.status === 201) number = openedPullNumber(created.json);
+      else if (created.status === UNPROCESSABLE) number = await findOpen(slug, head, token);
       else throw new Error(`GitHub HTTP ${created.status} opening a pull request for ${head}`);
-      const url = pullUrlOf({ slug, number: pull.number });
-      const merge = await call('POST', '/graphql', token, { query: ENABLE_AUTO_MERGE, variables: { id: pull.nodeId } });
-      if (merge.status !== 200) return { url, autoMergeError: `GitHub HTTP ${merge.status} turning on auto-merge` };
-      const errors = isRecord(merge.json) ? merge.json['errors'] : undefined;
-      if (Array.isArray(errors) && errors.length > 0) {
-        const first = isRecord(errors[0]) ? stringAt(errors[0], 'message') : undefined;
-        return { url, autoMergeError: `GitHub refused auto-merge: ${(first ?? 'unknown error').slice(0, 200)}` };
-      }
-      return { url };
+      return { url: pullUrlOf({ slug, number }) };
     },
   };
 }

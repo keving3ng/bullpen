@@ -102,15 +102,15 @@ function prLifecycle(project: ProjectConfig, ticketId: string): string {
   const slug = repoSlugOf(project.repo);
   const repo = slug === undefined ? project.repo : slugText(slug);
   return `## Lifecycle (follow in order)
-This project works through pull requests: GitHub decides what merges (required checks and Code Owner review), not you and not Bullpen.
+This project works through pull requests: Gauntlet decides what merges, not you and not Bullpen.
 1. Work only in this worktree (your current directory). Do not touch other directories or repositories.
 2. Implement the ticket and commit your changes.
 3. Run the test command and make it pass: \`${testCommand}\`
 4. Rebase onto origin/main (\`git fetch origin && git rebase origin/main\`), re-run the tests, then push only your branch: \`git push --force-with-lease origin HEAD:refs/heads/${branch}\`
    Never push main or any branch other than \`${branch}\`, and never merge, approve or bypass anything yourself.
 5. Open a pull request to main: \`gh pr create --repo ${repo} --base main --head ${branch} --title "<ticket id and title>" --body "<what changed and why>"\` (if one is already open for \`${branch}\`, reuse it).
-   Then turn on auto-merge: \`gh pr merge <PR URL> --auto --squash\`. Do not run any deploy command.
-6. In the result, set evidence.url to the pull request URL, evidence.commit to the pushed branch commit, evidence.release_id to that same commit SHA and evidence.health to "pr opened, auto-merge on". Report "done" once the PR is open with auto-merge on: Bullpen moves the ticket to review and finishes it when GitHub merges the PR, or blocks it if the PR is closed unmerged or fails its checks.
+   Never run \`gh pr merge\` and never turn on auto-merge. Do not run any deploy command.
+6. In the result, set evidence.url to the pull request URL, evidence.commit to the pushed branch commit, evidence.release_id to that same commit SHA and evidence.health to "pr opened". Report "done" once the PR is open: Bullpen blocks the ticket on it, finishes it when the PR merges, or blocks it if the PR is closed unmerged or fails its checks.
 7. Write the result JSON to the file named by $BULLPEN_RESULT_FILE, then stop.`;
 }
 
@@ -119,7 +119,7 @@ function guardedLifecycle(project: ProjectConfig, ticketId: string): string {
   const side = project.sideBranch === true;
   const sideDelivery = `pushes your checked commit to the side branch \`${prBranchFor(ticketId)}\` for Kevin to review; nothing is merged or deployed. Symlinks, submodules and anything under .github are refused too`;
   const delivery = side ? sideDelivery : pr
-    ? `pushes your commit to \`${prBranchFor(ticketId)}\`, opens the pull request to main and turns on auto-merge; GitHub then decides the merge`
+    ? `pushes your commit to \`${prBranchFor(ticketId)}\`, opens the pull request to main; Gauntlet decides the merge`
     : 'pushes your commit to main';
   const testStep = project.testCommand.length > 0 ? `3. Run the test command and make it pass: \`${project.testCommand.join(' ')}\`` : codeTestStep(project);
   const ship = project.deploy.kind === 'push' ? 'Merging to main is the deploy; do not run a deploy command.' : 'This project has no deploy; do not run a deploy command.';

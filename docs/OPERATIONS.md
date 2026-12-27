@@ -97,18 +97,20 @@ The old flat form (top-level `keg_service` and `deploy_command`) is refused at s
 `delivery` (BULLPEN-61) is `{"mode": "push"}` (the default when left out: coordinators push main) or `{"mode": "pr"}`.
 Any other mode is refused at startup, as is PR mode on a `docs` project, on a `keg` deploy, or without
 `github_token_secret`. In PR mode the coordinator
-pushes only `bullpen/<ticket id>`, opens a pull request to main with `gh pr create` and turns on auto-merge with
-`gh pr merge --auto --squash`; it never pushes main. GitHub decides the merge (the repo's rulesets: required checks,
-Code Owner review). At the run's end Bullpen reads the PR with the project's GitHub token: it must be this repo's
-`bullpen/<ticket id>` into main with auto-merge on. An open PR blocks the ticket on it (BULLPEN-163; before, it went to
+pushes only `bullpen/<ticket id>` and opens a pull request to main with `gh pr create`; it never pushes main. Since
+BULLPEN-618 neither Bullpen nor a coordinator runs `gh pr merge` or turns on auto-merge: every PR-mode repository is
+one Gauntlet gates, and only Gauntlet merges. This also changes what BULLPEN-61 built for jonas-config, which turned on
+auto-merge behind its ruleset: a jonas-config PR now stays open until someone merges it. It is not a PR-mode project
+today, and GitHub offers no ruleset on that private repository. At the run's end Bullpen reads the PR with the project's GitHub token: it must be this repo's
+`bullpen/<ticket id>` into main. An open PR blocks the ticket on it (BULLPEN-163; before, it went to
 `review`, which Workbench now keeps for Kevin's decisions, BENCH-145): `blocked` with blocker cause `dependency`, reason
-`PR <url> is open; GitHub merges it`, owner `agent`, plus the PR URL as a comment (run row status `review`, a
+`PR <url> is open and not merged yet`, owner `agent`, plus the PR URL as a comment (run row status `review`, a
 `pr_watches` row); every heartbeat interval (10 min) Bullpen reads it again. Merged is done (a retroactive completion:
 the ticket waiting on its PR holds no claim; evidence is the merge commit and the PR URL); closed unmerged or a failed
 check run or commit status is blocked, as a failed run is. A ticket that no longer waits on its PR (any other status,
 or blocked for another reason) is not overwritten. A ticket left in `review` by an older Bullpen is still finished
 from there; its block sends Workbench's withdrawal `reason`. GitHub not answering is logged once per outage and the PR stays watched; until one check
-succeeds, every check still requires the branch, base and auto-merge. A failed Workbench write keeps the watch and is
+succeeds, every check still requires the branch and base. A failed Workbench write keeps the watch and is
 retried at the next check. A watched PR whose project is no longer a PR-mode project is ended blocked. When a `push`
 project's PR merges, its `health_url` gets the same deploy watch as a push-mode done.
 
@@ -152,7 +154,7 @@ directories (a trailing `dir/**` matches any name below, newlines included, and 
   (`user_input`) naming the matching paths (at most 10, then a count);
 - otherwise Bullpen pushes that same checked commit from the fresh repository: to main (push mode; a main that moved
   during the run rejects it and the ticket is blocked, commit kept), or force-pushed to `bullpen/<ticket id>` (PR mode),
-  after which Bullpen opens the pull request to main and asks for squash auto-merge with the project's token; the PR
+  after which Bullpen opens the pull request to main with the project's token; the PR
   is then watched as above;
 - blocked or failed runs are never pushed.
 Token-bearing git never runs in a directory any coordinator can write (BULLPEN-62). Before every run Bullpen fetches

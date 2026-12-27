@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createGitHubPullOpener, createGitHubPullReader, openedPullFromJson, isPullMergeCommit, failedCheckRuns, failedStatuses, githubDeploymentProblem, githubUiSmokeProof, parsePullUrl, pullViewFromJson, repoSlugOf } from './github-pulls.js';
+import { createGitHubPullOpener, createGitHubPullReader, openedPullNumber, isPullMergeCommit, failedCheckRuns, failedStatuses, githubDeploymentProblem, githubUiSmokeProof, parsePullUrl, pullViewFromJson, repoSlugOf } from './github-pulls.js';
 
 const REPO = 'https://github.com/keving3ng/jonas-config.git';
 
@@ -30,16 +30,14 @@ test('parsePullUrl accepts only a pull request of the project repository', () =>
   }
 });
 
-test('pullViewFromJson reads state, merge, refs and auto-merge', () => {
+test('pullViewFromJson reads state, merge and refs', () => {
   const view = pullViewFromJson({
     state: 'open', merged: false, merge_commit_sha: null, auto_merge: { merge_method: 'squash' },
     head: { ref: 'bullpen/INFRA-1', sha: 'a'.repeat(40), repo: { full_name: 'keving3ng/jonas-config' } },
     base: { ref: 'main', repo: { full_name: 'keving3ng/jonas-config' } },
   });
-  assert.equal(view.autoMerge, true);
   assert.equal(view.headRef, 'bullpen/INFRA-1');
   assert.equal(view.headRepo, 'keving3ng/jonas-config');
-  assert.equal(pullViewFromJson({ state: 'closed', merged: true, auto_merge: null, head: { ref: 'x', sha: 'y' }, base: { ref: 'main' } }).autoMerge, false);
   assert.throws(() => pullViewFromJson({ state: 'weird', head: {}, base: {} }));
 });
 
@@ -106,34 +104,26 @@ function openerWith(responses: Array<{ status: number; json?: unknown }>): { ope
 
 const SLUG = { owner: 'keving3ng', repo: 'jonas-config' };
 
-test('BULLPEN-62 opener: opens the PR to main, then asks for squash auto-merge with the node id', async () => {
-  const { opener, sent } = openerWith([{ status: 201, json: { number: 7, node_id: 'PR_n7' } }, { status: 200, json: { data: {} } }]);
+test('BULLPEN-618: opening a jonas-config PR to main never asks GitHub to auto-merge it', async () => {
+  const { opener, sent } = openerWith([{ status: 201, json: { number: 7 } }]);
   const opened = await opener.open(SLUG, 'bullpen/INFRA-9', 'INFRA-9: t', 'body', 'tok');
   assert.deepEqual(opened, { url: 'https://github.com/keving3ng/jonas-config/pull/7' });
-  assert.equal(sent[0]?.url, 'https://api.test/repos/keving3ng/jonas-config/pulls');
+  assert.deepEqual(sent.map((request) => [request.method, request.url, request.auth]), [['POST', 'https://api.test/repos/keving3ng/jonas-config/pulls', 'Bearer tok']]);
   assert.deepEqual(sent[0]?.body, { title: 'INFRA-9: t', head: 'bullpen/INFRA-9', base: 'main', body: 'body' });
-  assert.equal(sent[1]?.url, 'https://api.test/graphql');
-  assert.deepEqual((sent[1]?.body as { variables: unknown }).variables, { id: 'PR_n7' });
-  assert.match(String((sent[1]?.body as { query: string }).query), /enablePullRequestAutoMerge.*SQUASH/);
-  assert.ok(sent.every((request) => request.auth === 'Bearer tok'));
 });
 
-test('BULLPEN-62 opener: an existing open PR (422) is reused; a refused auto-merge is reported, not thrown', async () => {
-  const { opener, sent } = openerWith([
-    { status: 422 },
-    { status: 200, json: [{ number: 3, node_id: 'PR_n3' }] },
-    { status: 200, json: { errors: [{ message: 'Pull request is in clean status' }] } },
-  ]);
+test('BULLPEN-62 opener: an existing open PR (422) is reused', async () => {
+  const { opener, sent } = openerWith([{ status: 422 }, { status: 200, json: [{ number: 3 }] }]);
   const opened = await opener.open(SLUG, 'bullpen/INFRA-9', 't', 'b', 'tok');
   assert.equal(opened.url, 'https://github.com/keving3ng/jonas-config/pull/3');
-  assert.match(opened.autoMergeError ?? '', /clean status/);
+  assert.deepEqual(sent.map((request) => request.method), ['POST', 'GET']);
   assert.equal(sent[1]?.url, 'https://api.test/repos/keving3ng/jonas-config/pulls?state=open&base=main&head=keving3ng%3Abullpen%2FINFRA-9');
 });
 
 test('BULLPEN-62 opener: no PR opened and none open rejects; other statuses reject', async () => {
   await assert.rejects(openerWith([{ status: 422 }, { status: 200, json: [] }]).opener.open(SLUG, 'b', 't', 'b', 'tok'), /lists no open one/);
   await assert.rejects(openerWith([{ status: 403 }]).opener.open(SLUG, 'b', 't', 'b', 'tok'), /HTTP 403/);
-  assert.throws(() => openedPullFromJson({ number: 1 }));
+  assert.throws(() => openedPullNumber({ number: 0 }));
 });
 
 test('BULLPEN-90: a push commit counts as deployed only when one of its GitHub deployments succeeded', async () => {

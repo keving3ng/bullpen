@@ -648,7 +648,7 @@ test('BULLPEN-277: a lease lost during the first Keg read hands no run to the se
 test('BULLPEN-277: a stored pull request watch is picked up after a restart and closed', async () => {
   const h = prHarness({ heartbeatMs: 10, pullViews: [pullView({ state: 'closed', merged: true, mergeCommitSha: 'a'.repeat(40) })] });
   h.db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at) VALUES ('old-run', 'overpour', ?, 0, 'review', '2026-11-30T00:00:00Z')").run(TICKET_ID);
-  h.db.prepare("INSERT INTO pr_watches (run_id, project, ticket, pr_url, since, unreachable_since, verified) VALUES ('old-run', 'overpour', ?, ?, '2026-11-30T00:00:00Z', NULL, 1)").run(TICKET_ID, PR_URL);
+  h.db.prepare("INSERT INTO pr_watches (run_id, project, ticket, pr_url, since, unreachable_since) VALUES ('old-run', 'overpour', ?, ?, '2026-11-30T00:00:00Z', NULL)").run(TICKET_ID, PR_URL);
   h.ticketStates.set(TICKET_ID, { status: 'review', blocker: undefined });
   await h.sup.reconcileOnStartup();
   h.sup.startBackgroundChecks();

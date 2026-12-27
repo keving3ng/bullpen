@@ -69,7 +69,7 @@ export class PrDelivery {
     }
     let step: PrStep | undefined;
     try {
-      step = await this.checkPull(run.project, run.ticketId, url, true);
+      step = await this.checkPull(run.project, run.ticketId, url);
     } catch (error) {
       run.record('error', { runId: run.runId, stage: 'pr_check', message: errorMessage(error) });
     }
@@ -79,7 +79,7 @@ export class PrDelivery {
       return { kind: 'finish', decision: { kind: 'blocked', reason: `PR mode: could not block the ticket on its pull request (${failure}); pull request ${url}` } };
     }
     insertPrWatch(this.host.db, {
-      run_id: run.runId, project: run.project.name, ticket: run.ticketId, pr_url: url, since: this.host.now().toISOString(), verified: step === undefined ? 0 : 1,
+      run_id: run.runId, project: run.project.name, ticket: run.ticketId, pr_url: url, since: this.host.now().toISOString(),
     });
     run.record('deploy', { runId: run.runId, stage: 'pr_open', url });
     return { kind: 'watching' };
@@ -90,7 +90,7 @@ export class PrDelivery {
     if (project === undefined || deliveryModeOf(project) !== 'pr') {
       return { kind: 'failed', decision: { kind: 'blocked', reason: `pull request ${row.pr_url}: project ${row.project} is no longer a PR-mode project in projects.json, so Bullpen stopped watching it` } };
     }
-    return this.checkPull(project, row.ticket, row.pr_url, row.verified === 0);
+    return this.checkPull(project, row.ticket, row.pr_url);
   }
 
   async finishWatch(row: PrWatchRow, merged: DecidedPull): Promise<boolean> {
@@ -117,7 +117,7 @@ export class PrDelivery {
       redact: (text: string): string => this.host.redactor.redact(text),
       retryDelayMs: this.host.finalizeBackoffMs,
       questions: this.host.questions,
-      retroactiveReason: `pull request ${row.pr_url} was merged by GitHub; the ticket waited on it, so it holds no claim`,
+      retroactiveReason: `pull request ${row.pr_url} was merged; the ticket waited on it, so it holds no claim`,
       withdrawReason: `pull request ${row.pr_url} was not merged`,
     };
     try {
@@ -171,14 +171,14 @@ export class PrDelivery {
       return this.host.redactor.redact(errorMessage(error));
     }
     try {
-      await run.wb.comment(run.ticketId, this.host.redactor.redact(`Pull request: ${url}\nBlocked on it until GitHub merges it (auto-merge on).\n\n${summary}`));
+      await run.wb.comment(run.ticketId, this.host.redactor.redact(`Pull request: ${url}\nBlocked on it until it is merged.\n\n${summary}`));
     } catch (error) {
       run.record('error', { runId: run.runId, stage: 'pr_comment', message: errorMessage(error) });
     }
     return undefined;
   }
 
-  private async checkPull(project: ProjectConfig, ticketId: string, url: string, requireAutoMerge: boolean): Promise<PrStep> {
+  private async checkPull(project: ProjectConfig, ticketId: string, url: string): Promise<PrStep> {
     const reader = this.host.reader;
     if (reader === undefined) throw new Error('no GitHub pull request reader is configured');
     const ref = parsePullUrl(url, project.repo);
@@ -186,7 +186,7 @@ export class PrDelivery {
     const token = await this.host.githubToken(project);
     const pull = await reader.readPull(ref, token);
     const checks = pull.merged || pull.state === 'closed' ? undefined : await reader.readChecks(ref.slug, pull.headSha, token);
-    return evaluatePull(pull, checks, { ticketId, ref, requireAutoMerge });
+    return evaluatePull(pull, checks, { ticketId, ref });
   }
 
   private async endRefusedReviewWatch(row: PrWatchRow, message: string): Promise<void> {
