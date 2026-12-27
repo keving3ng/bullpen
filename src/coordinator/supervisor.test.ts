@@ -5872,7 +5872,7 @@ test('BULLPEN-525: a run of several attempts, saved by the supervisor, rebuilds 
     ['a usage limit', { fixture: 'stream-limit.jsonl', exit: 1 }, [['stream-limit.jsonl', 1]], ['limit_hit']],
     ['a visual edit moves the run to Opus', { fixture: 'stream-visual-edit.jsonl', ...CHEAPER, results: [DONE_RESULT, DONE_RESULT], delayMs: [10_000, 0] }, [['stream-visual-edit.jsonl', 143], ['stream-visual-edit.jsonl', 0]], ['visual', 'finished']],
     ['an API credit key that is used up', { fixture: 'stream-billing-error.jsonl', exit: 1, pacer: () => recordingPacer(PAUSED).pacer, failoverCaps: API_CREDIT_ONLY }, [['stream-billing-error.jsonl', 1]], ['credit_exhausted']],
-    [RESTARTED_CASE, { fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: [5_000, 0] }, [['stream-ok.jsonl', 143], ['stream-ok.jsonl', 0]], ['restart', 'finished']],
+    [RESTARTED_CASE, { fixture: 'stream-ok.jsonl', results: [undefined, DONE_RESULT], delayMs: [5_000, 0] }, [['stream-ok.jsonl', 143], ['stream-ok.jsonl', 0]], ['restart', 'finished']],
   ];
   for (const [label, options, attempts, verdicts] of cases) {
     const h = makeHarness(options);
