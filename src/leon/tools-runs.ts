@@ -4,7 +4,7 @@ import type { WorkbenchTicket } from '../clients/workbench.js';
 import { ticketPrefixOf } from '../config.js';
 import type { ProjectConfig } from '../config.js';
 import { isReviewerFiled } from '../scheduler/self-start-rule.js';
-import { AUTO_CAP_REASON, isAutoDispatchCapped, isProtectedProject, NO_DIRECTIVE_REASON, READY_QUEUE_DIRECTIVE_ID, openSubticketsOf, refuseSupervisedStart, refuseLabelledTicket, refuseRepeatClaimFailure, refuseUnclaimableTicket, refuseUntrustedSelfTicket, resolveDispatchDirective, refuseHeldProject } from '../dispatch-authority.js';
+import { AUTO_CAP_REASON, isAutoDispatchCapped, isProtectedProject, NO_DIRECTIVE_REASON, READY_QUEUE_DIRECTIVE_ID, openSubticketsOf, refuseSupervisedStart, refuseLabelledTicket, refuseRepeatClaimFailure, refuseUnclaimableTicket, refuseUntrustedSelfTicket, resolveDispatchDirective, refuseHeldProject, needsStartApproval } from '../dispatch-authority.js';
 import { getDirective } from '../directives.js';
 import { holdReasonSinceLastDispatch, refuseHeldTicket } from '../holds.js';
 import { capabilityRefusal, preflightTicket } from '../triage/preflight.js';
@@ -198,7 +198,7 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       if (!resolution.ok && resolution.reason !== NO_DIRECTIVE_REASON) return refuseDispatch(deps, project.name, ticket.id, resolution.reason);
       const directiveId = resolution.ok ? resolution.directiveId : undefined;
       if (autonomous && isAutoDispatchCapped(deps.db, ticket.id, new Date(), ticket.version)) return refuseDispatch(deps, project.name, ticket.id, AUTO_CAP_REASON);
-      const needsApproval = isProtectedProject(project) && (autonomous || !kevinStartsProtected(origin, ticket.id));
+      const needsApproval = needsStartApproval(project, ticket) && (autonomous || !kevinStartsProtected(origin, ticket.id));
       if (needsApproval && (await deps.ticketStarts.status(ticket)) !== 'approved') {
         const hisOwn = origin.kind === 'kevin_telegram' && covered && origin.voice !== true;
         return refuseDispatch(deps, project.name, ticket.id, hisOwn ? KEVIN_START_REASON : START_UNAPPROVED_REASON);

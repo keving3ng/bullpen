@@ -39,6 +39,7 @@
 | `BULLPEN_SCREENSHOTS` | no | `on` lets the live check photograph live pages and send Kevin before and after screenshots. Anything else, or unset (the default): no browser is ever started. The browser runs as its own user and its requests reach only the page's own site; code that escapes it is not network-isolated: see "Independent live check" |
 | `BULLPEN_LIVE_CHECK` | no | `on` enables the independent check of a finished change (BULLPEN-90). Anything else, or unset (the default): finished tickets complete without it. See "Independent live check" for what to fix first |
 | `BULLPEN_ACT_THEN_TELL` | no | On by default since BULLPEN-163: act-then-tell (BULLPEN-127), see "Act, then tell". `off` (exactly) turns it off: Leon's prompt, tools and questions are unchanged |
+| `BULLPEN_INFRA_BRANCHES` | no | exactly `on` adds the `infra` project (jonas-config, side branches only): see "Infra tickets on side branches". Anything else, or unset (the default): unchanged |
 | `BULLPEN_TRUSTED_STARTS` | no | `on` turns on Bullpen's half of tap-free starts for trusted-creator tickets (BULLPEN-126): see "Trusted-creator starts". Anything else, or unset (the default): unchanged. Stays off by default (BULLPEN-163): it removes Kevin's start tap |
 | `BULLPEN_SCREENSHOT_DIFF_ROUTES` | no | `on` (BULLPEN-148), with screenshots on: the live check also photographs the pages a change's files map to (kgeng.dev `src/pages/*`, vivisualizer `web/src/pages/*`; detail and CMS pages excluded), after the pages the ticket names, at most two in all, under the same guards. Before the run (BULLPEN-154), the pages of any page files the ticket text names (e.g. `web/src/pages/settings.tsx`) are photographed too, within the same cap of two, so those get a before and after pair. A diff page the ticket did not name has no before screenshot and is skipped with a log line. On by default since BULLPEN-163; `off` (exactly): only pages the ticket names |
 | `BULLPEN_LIVE_CHECK_PROJECTS` | no | `on` (BULLPEN-147), with `BULLPEN_LIVE_CHECK=on`: the live check applies only to enrolled projects and counts only the proof sources each names in `live_check_proofs` (`release`, `health`, `screenshots`, `health_reasons`, `ui_smoke`; the project's `live_check_proofs` in projects.json wins, else the built-in enrolment, which is vivisualizer with all five). On by default since BULLPEN-163; `off` (exactly): every Keg or push project is checked with `release`, `health` and `screenshots`, as before, plus `health_reasons` and `ui_smoke` only where its enrolment names them (see "Independent live check", step 2). No effect while `BULLPEN_LIVE_CHECK` is off |
@@ -224,6 +225,42 @@ A protected project (`kegclaude`, see BULLPEN-175) never changes. A switched pro
 its runs to use the repo's own tests, add tests for what they change, and never reach a real device or live service.
 `tv-but-better` was switched this way (Kevin's answer on TV-16, 2026-12-15); it had been docs-only since BULLPEN-58
 only because it had no real test gate (its old gate was a Python compile check), not for a device-safety reason.
+
+### Infra tickets on side branches (off by default)
+
+Kevin allowed this on 27 Dec 2026: Bullpen may build jonas-config tickets and push them to side branches. Nothing on this
+path merges, pushes main, deploys or runs on Jonas. Code: `src/infra-branches.ts`, `src/coordinator/side-branch.ts`,
+`src/coordinator/workflow-triggers.ts`, `src/coordinator/guarded-push.ts`.
+
+**This code is the only guard.** GitHub's free plan cannot hold a token to side branches, so the write token can push
+main, and a push to main of `services/caddy/`, `services/manifest.yml`, `services/keg-config/catalog.json` or
+`services/verdaccio/` deploys on Jonas.
+
+To turn it on:
+
+1. Make a fine-grained GitHub token for `keving3ng/jonas-config` only, with Contents read and write (Metadata read comes
+   with it). Do not grant Workflows, so GitHub itself refuses a pushed workflow change.
+2. Store it in OpenBao at `kv/projects/bullpen/github-token-infra-branches`, key `value`.
+3. Set `BULLPEN_INFRA_BRANCHES=on` in bullpen's `environment` in `services/keg-config/catalog.json`.
+
+`github-keg-cli-token` (read only) must exist. `projects.json` must hold no other entry for infra or jonas-config, or
+Bullpen refuses to start. To turn it off, remove the variable.
+
+On:
+
+- The `infra` project is a `denied_paths` project (guarded user, no GitHub credential, exclusive: it starts only when no
+  other run is active) with no deploy. It is left out of `BULLPEN_PUBLIC_PROJECTS=all` and of the branch sweep.
+- An unattended start needs no tap when Workbench authenticated both the creator and the last text editor as `human` or
+  `claude-mac`, the ticket is not from outside and no label keeps it for Kevin. Every other infra ticket waits for Kevin's
+  approval as before. Holds, pauses, caps and the other brakes apply.
+- Without the write token nothing starts (`infra_branch_token_missing`).
+- Bullpen reads main with `github-keg-cli-token`. After a done run it pushes `bullpen/<ticket id>` (forced, its own branch
+  only) with the write token, which is read for that push alone. It opens no pull request and blocks the ticket for Kevin
+  with the compare link. Merging is his.
+- It pushes nothing, and keeps the commit locally, when the commits change a path in the list in `src/infra-branches.ts`
+  or anything under `.github/`, add, change or remove a symlink or submodule, change nothing, or when a workflow in main
+  or in the commit could run on a side branch push or pull request. Only `workflow_dispatch`, `schedule` and a `push`
+  whose `branches` is exactly `main` count as safe.
 
 Protected projects (BULLPEN-58; `PROTECTED_PROJECTS` in src/dispatch-authority.ts): `bullpen`, `workbench`,
 `kegclaude` and `infra`, matched by Bullpen name or by Workbench id (`bullpen`, `bench`, `agentconfig`, `infra`), so

@@ -1,0 +1,55 @@
+import { repoSlugOf } from './clients/github-pulls.js';
+import type { GithubTokenSecretName, ProjectConfig } from './config.js';
+
+export const INFRA_PROJECT_ID = 'infra';
+const INFRA_TOOL_NAME = 'jonas-config';
+const INFRA_TICKET_PREFIX = 'INFRA';
+
+export const INFRA_DENIED_PATHS: readonly string[] = [
+  'services/vaultctl/**',
+  'scripts/vaultctl-*',
+  'services/keg-config/compose.yaml',
+  '**/*setup*.sh',
+  'services/keg-config/upgrade-control-plane.sh',
+  '.github/**',
+  'CLAUDE.md',
+  'AGENTS.md',
+  '**/CLAUDE.md',
+  '**/AGENTS.md',
+  '**/.gitattributes',
+  '**/.gitmodules',
+];
+
+export function infraBranchProject(repo: string, readTokenSecret: GithubTokenSecretName): ProjectConfig {
+  return {
+    name: INFRA_PROJECT_ID,
+    kind: 'code',
+    workbenchProject: INFRA_PROJECT_ID,
+    repo,
+    testCommand: [],
+    deploy: { kind: 'none' },
+    githubTokenSecret: readTokenSecret,
+    deniedPaths: [...INFRA_DENIED_PATHS],
+    sideBranch: true,
+  };
+}
+
+function repoKey(repo: string): string | undefined {
+  const slug = repoSlugOf(repo);
+  return slug === undefined ? undefined : `${slug.owner}/${slug.repo}`.toLowerCase();
+}
+
+function isSecondRoute(project: ProjectConfig, infraRepo: string | undefined): boolean {
+  const name = project.name.toLowerCase();
+  return name === INFRA_PROJECT_ID || name === INFRA_TOOL_NAME
+    || project.workbenchProject.toLowerCase() === INFRA_PROJECT_ID
+    || project.ticketPrefix?.toUpperCase() === INFRA_TICKET_PREFIX
+    || repoKey(project.repo) === infraRepo;
+}
+
+export function infraBranchProblems(projects: readonly ProjectConfig[], repo: string): string[] {
+  const infraRepo = repoKey(repo);
+  if (infraRepo === undefined) return ['BULLPEN_INFRA_BRANCHES needs BULLPEN_KEG_CLI_REPO to be a github.com repository'];
+  const taken = projects.filter((project) => isSecondRoute(project, infraRepo)).map((project) => project.name);
+  return taken.length === 0 ? [] : [`BULLPEN_INFRA_BRANCHES adds the infra project itself: remove ${taken.join(', ')} from projects.json`];
+}

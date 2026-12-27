@@ -90,7 +90,7 @@ async function lastActivity(item: BranchItem): Promise<number> {
 function projectsByRepo(projects: readonly ProjectConfig[]): Array<{ slug: RepoSlug; projects: [ProjectConfig, ...ProjectConfig[]] }> {
   const repos = new Map<string, { slug: RepoSlug; projects: [ProjectConfig, ...ProjectConfig[]] }>();
   for (const project of projects) {
-    const slug = project.prototype === undefined ? repoSlugOf(project.repo) : undefined;
+    const slug = project.prototype === undefined && project.sideBranch !== true ? repoSlugOf(project.repo) : undefined;
     if (slug === undefined) continue;
     const key = slugText(slug).toLowerCase();
     const known = repos.get(key);

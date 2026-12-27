@@ -8,7 +8,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { DEFAULT_GITHUB_TOKEN_SECRET, KEG_CLI_TOKEN_SECRET, deliveryModeOf, dispatchPriorityOf, githubTokenSecretOf, guardedRunRefusal, hasGuardedPush, prBranchFor, sandboxOf, ticketPrefixOf } from '../config.js';
+import { DEFAULT_GITHUB_TOKEN_SECRET, INFRA_BRANCH_TOKEN_SECRET, KEG_CLI_TOKEN_SECRET, deliveryModeOf, dispatchPriorityOf, githubTokenSecretOf, guardedRunRefusal, hasGuardedPush, prBranchFor, sandboxOf, ticketPrefixOf } from '../config.js';
 import type { AppConfig, CoordUser, ProjectConfig, Sandbox } from '../config.js';
 import { realFsOps } from '../fs-ops.js';
 import type { FsOps } from '../fs-ops.js';
@@ -106,7 +106,7 @@ import { RELEASE_STOP_OUTCOME } from '../run-outcomes.js';
 import { endRunReport } from './run-report.js';
 import type { RunReports } from './run-report.js';
 import { changedOtherRefs, docsOtherRefsReason, docsUncheckedReason, docsViolationReason, MAX_NAMED_PATHS, nonDocChanges, parseLsRemote, parseRawDiff, protectedDocsReviewReason, docsGapNote } from './docs-guard.js';
-import { isWorkbenchProject, isProtectedProject, isProtectedTicket } from '../dispatch-authority.js';
+import { isWorkbenchProject, isProtectedProject, isProtectedTicket, needsStartApproval } from '../dispatch-authority.js';
 import { deliveryReceiptOf } from './delivery-receipt.js';
 import { touchesInstructionPath } from './instruction-paths.js';
 import { isPushMuted, MUTED_PUSH_STAGE } from '../store/push-mutes.js';
@@ -459,7 +459,7 @@ interface RunKegCredential {
 
 const NO_KEG_CREDENTIAL: Readonly<RunKegCredential> = Object.freeze({ token: '', mintedId: undefined });
 
-type KegTokenRefusal = 'keg_token_missing' | 'keg_token_unavailable' | KegProvenanceRefusal;
+type KegTokenRefusal = 'keg_token_missing' | 'keg_token_unavailable' | 'infra_branch_token_missing' | KegProvenanceRefusal;
 
 type KegCredentialStep = { refusal: KegTokenRefusal } | { credential: RunKegCredential | undefined };
 
@@ -630,6 +630,7 @@ export class Supervisor {
   private async kegCredentialFor(input: DispatchRequest, runId: string): Promise<KegCredentialStep> {
     const project = this.deps.config.projects.find((candidate) => candidate.name === input.project);
     if (project === undefined) return { credential: undefined };
+    if (project.sideBranch === true && !(await this.hasBranchToken(input))) return { refusal: 'infra_branch_token_missing' };
     if (project.deploy.kind !== 'keg') return { credential: NO_KEG_CREDENTIAL };
     const kegService = project.deploy.kegService;
     if (kegService === SELF_DEPLOY_SERVICE) return { credential: NO_KEG_CREDENTIAL };
@@ -642,6 +643,16 @@ export class Supervisor {
     }
     if (perService !== undefined) return { credential: { token: perService, mintedId: undefined } };
     return this.mintFor(input, kegService, runId);
+  }
+
+  private async hasBranchToken(input: DispatchRequest): Promise<boolean> {
+    try {
+      await this.secret(INFRA_BRANCH_TOKEN_SECRET);
+      return true;
+    } catch (error) {
+      this.event('error', { project: input.project, ticket: input.ticket, payload: { stage: 'infra_branch_token', message: errorMessage(error) } });
+      return false;
+    }
   }
 
   private async mintFor(input: DispatchRequest, service: string, runId: string): Promise<KegCredentialStep> {
@@ -1129,6 +1140,7 @@ export class Supervisor {
       isCleaningWorkDir: (workDir) => this.cleaningWorkDirs.has(workDir),
       admitBilling: (input, request) => this.admitBilling(input, request),
       isProtectedProject,
+      needsStartApproval,
       refuseHumanOnlyTicket,
       refuseWorkbenchHold,
       refuseDispatchHold,
@@ -1270,7 +1282,7 @@ export class Supervisor {
         await this.refuseChangedText(run);
         return;
       }
-      if (run.selfStart && !this.ruleAllows(run)) {
+      if ((run.selfStart && !this.ruleAllows(run)) || this.lostTapFreeStart(run)) {
         await this.refuseChangedText(run);
         return;
       }
@@ -1289,6 +1301,11 @@ export class Supervisor {
       this.notifyRunEnd(run);
       if (this.runEnded(run.runId)) await this.noteEndVersion(run.project.name, run.ticketId);
     }
+  }
+
+  private lostTapFreeStart(run: ActiveRun): boolean {
+    if (run.project.sideBranch !== true || run.trigger !== 'auto' || run.approvedFingerprint !== undefined) return false;
+    return run.ticket === undefined || needsStartApproval(run.project, run.ticket);
   }
 
   private async noteEndVersion(project: string, ticketId: string): Promise<void> {
@@ -1766,6 +1783,7 @@ export class Supervisor {
       trustedGit: this.trustedGit,
       opener: this.deps.githubPullOpener,
       githubToken: (project) => this.secret(githubTokenSecretOf(project)),
+      branchToken: () => this.secret(INFRA_BRANCH_TOKEN_SECRET),
       checkParentDir: () => this.guardedCheckParentDir(),
       withRepoLock: (repoDir, operation) => this.withRepoLock(repoDir, operation),
     };

@@ -201,3 +201,9 @@ test('no branch or work copy of a held project is listed, also when another proj
     assert.deepEqual([plan.removable, plan.kept, plan.problems, s.tokens], [[], [], [], []]);
   }
 });
+
+test('BULLPEN infra path: branches of a side-branch project, which Bullpen only reads and pushes, are never swept', async () => {
+  const { context, deleted } = setup({}, [{ ...SITE, name: 'infra', sideBranch: true }]);
+  const plan = await task.plan(context);
+  assert.deepEqual([plan.removable, deleted], [[], []]);
+});

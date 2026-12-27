@@ -3,6 +3,8 @@ import { join } from 'node:path';
 import type { ClaimConfirmation } from './claim-lease.js';
 import { deniedMatches } from './denied-paths.js';
 import { parseRawDiff } from './docs-guard.js';
+import { isSideBranchRef, sideBranchRefusals, workflowsRunningOnSideBranch } from './side-branch.js';
+import type { ReadGit } from './side-branch.js';
 import type { GitRunner } from './worktree.js';
 
 const MAIN_REF = 'refs/heads/main';
@@ -28,6 +30,7 @@ export interface GuardedPushInput {
   targetRef: string;
   deniedPatterns: readonly string[];
   heldBundlePath?: string;
+  sideBranch?: { pushAuthEnv: () => Promise<Record<string, string>> };
   beforePush?: (push: PushIntent) => void;
   confirmClaim: () => Promise<ClaimConfirmation>;
 }
@@ -121,6 +124,12 @@ export async function seedMainBundle(input: SeedInput): Promise<SeedBundle> {
   }
 }
 
+async function refuseUnsafeSidePush(git: ReadGit, paths: readonly string[], revisions: readonly string[]): Promise<void> {
+  if (paths.length === 0) throw new StepError('the run committed no change to push');
+  const running = await workflowsRunningOnSideBranch(git, revisions);
+  if (running.length > 0) throw new StepError(`a workflow could run on a side branch push or pull request: ${running.join(', ')}`);
+}
+
 export async function guardedPush(input: GuardedPushInput): Promise<GuardedPushOutcome> {
   let checkDir: string | undefined;
   let commit: string | undefined;
@@ -131,6 +140,8 @@ export async function guardedPush(input: GuardedPushInput): Promise<GuardedPushO
       renameSync(bundleCopy, input.heldBundlePath);
     } catch {}
   };
+  const side = input.sideBranch;
+  if (side !== undefined && !isSideBranchRef(input.targetRef)) return { kind: 'failed', message: `${input.targetRef} is not a side branch Bullpen may push` };
   try {
     await step(input.coordGit, ['bundle', 'create', input.bundlePath, 'HEAD'], input.worktreeDir, NO_REPLACE_ENV, 'git bundle of the run\'s commit');
     checkDir = mkdtempSync(join(input.checkParentDir, CHECK_DIR_PREFIX));
@@ -147,20 +158,23 @@ export async function guardedPush(input: GuardedPushInput): Promise<GuardedPushO
     if (!SHA_PATTERN.test(commit)) throw new StepError('the run\'s commit is not a commit id');
     const base = (await git(['merge-base', FRESH_MAIN_REF, CANDIDATE_REF], 'git merge-base (the run\'s commit shares no history with main)')).trim();
     if (!SHA_PATTERN.test(base)) throw new StepError('the merge base is not a commit id');
-    const walked = await git(['log', '--raw', '-z', '--format=', '--no-renames', '--no-abbrev', '-m', `${base}..${commit}`], 'git log of the run\'s commits');
-    const net = await git(['diff', '--raw', '-z', '--no-renames', '--no-abbrev', base, commit], 'git diff of the run\'s commits');
+    const walked = await git(['log', '--raw', '-z', '--format=', '--no-renames', '--no-abbrev', '--root', '--ignore-submodules=none', '-m', `${base}..${commit}`], 'git log of the run\'s commits');
+    const net = await git(['diff', '--raw', '-z', '--no-renames', '--no-abbrev', '--ignore-submodules=none', base, commit], 'git diff of the run\'s commits');
     const paths = [...new Set([...parseChangedPaths(walked), ...parseChangedPaths(net)])];
-    const matches = deniedMatches(paths, input.deniedPatterns);
+    const refused = side === undefined ? [] : sideBranchRefusals([...parseRawDiff(walked), ...parseRawDiff(net)]);
+    const matches = [...new Set([...deniedMatches(paths, input.deniedPatterns), ...refused])];
     if (matches.length > 0) {
       keep();
       return { kind: 'denied', commit, base, paths, matches };
     }
+    if (side !== undefined) await refuseUnsafeSidePush((args, what) => git(args, what), paths, [FRESH_MAIN_REF, CANDIDATE_REF]);
+    const pushAuthEnv = side === undefined ? input.authEnv : await side.pushAuthEnv();
     const force = input.targetRef !== MAIN_REF ? '+' : '';
     const claim = await input.confirmClaim();
     if (claim === 'lost') return { kind: 'lost_claim' };
     if (claim === 'unconfirmed') throw new StepError(UNCONFIRMED_CLAIM);
     input.beforePush?.({ commit, base, count: paths.length });
-    await git(['push', '--quiet', '--no-verify', input.repoUrl, `${force}${commit}:${input.targetRef}`], `git push to ${input.targetRef}`, input.authEnv);
+    await git(['push', '--quiet', '--no-verify', '--no-follow-tags', input.repoUrl, `${force}${commit}:${input.targetRef}`], `git push to ${input.targetRef}`, pushAuthEnv);
     return { kind: 'pushed', commit, base, paths };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

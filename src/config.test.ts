@@ -672,3 +672,29 @@ test('BULLPEN-288: hand-offs default to suggestions with no agents, and only a c
   for (const [label, agents] of refused) assert.throws(() => load(agents), ConfigError, label);
   assert.throws(() => load([agent], 'live'), ConfigError);
 });
+
+test('BULLPEN infra path: off by default; BULLPEN_INFRA_BRANCHES=on alone adds the infra project, side-branch only and never public', () => {
+  const env = { ...FULL_ENV, BULLPEN_PUBLIC_PROJECTS: 'all' };
+  for (const flag of [undefined, '', 'off', 'true', '1']) {
+    const off = loadConfig(flag === undefined ? env : { ...env, BULLPEN_INFRA_BRANCHES: flag }, PROJECTS_JSON);
+    assert.deepEqual(off.projects, loadConfig(env, PROJECTS_JSON).projects, String(flag));
+    assert.ok(!off.projects.some((project) => project.sideBranch === true));
+  }
+  const listed = JSON.stringify([{ name: 'p', workbench_project: 'p', repo: 'https://github.com/o/p.git', test_command: ['t'], deploy: { kind: 'push' } }]);
+  const on = loadConfig({ ...env, BULLPEN_INFRA_BRANCHES: 'on' }, listed);
+  const infra = on.projects.find((project) => project.name === 'infra');
+  assert.equal(infra?.sideBranch, true);
+  assert.equal(infra?.repo, on.kegCliRepo);
+  assert.deepEqual(infra?.deploy, { kind: 'none' });
+  assert.equal(infra?.githubTokenSecret, 'github-keg-cli-token');
+  assert.ok(infra?.deniedPaths?.includes('.github/**'));
+  assert.deepEqual(on.publicProjects, ['p']);
+});
+
+test('BULLPEN infra path: a second route to infra in projects.json, or naming the write token anywhere, refuses to start', () => {
+  const entry = { name: 'x', workbench_project: 'x', repo: 'https://github.com/o/x.git', test_command: ['t'], deploy: { kind: 'none' } };
+  for (const second of [{ name: 'infra' }, { name: 'jonas-config' }, { workbench_project: 'infra' }, { ticket_prefix: 'infra' }, { repo: 'https://github.com/keving3ng/jonas-config' }]) {
+    assert.throws(() => loadConfig({ ...FULL_ENV, BULLPEN_INFRA_BRANCHES: 'on' }, JSON.stringify([{ ...entry, ...second }])), /remove .* from projects.json/, JSON.stringify(second));
+  }
+  assert.throws(() => loadConfig(FULL_ENV, JSON.stringify([{ ...entry, github_token_secret: 'github-token-infra-branches' }])), /reserved for Bullpen's own side-branch push/);
+});

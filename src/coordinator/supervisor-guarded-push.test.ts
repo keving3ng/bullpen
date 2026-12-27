@@ -11,7 +11,7 @@ import { Supervisor } from './supervisor.js';
 import type { SupervisorDeps } from './supervisor.js';
 import type { CoordExec } from './coord-exec.js';
 import { GITHUB_CREDENTIAL_HELPER } from './env.js';
-import { TICKET_ID, QUEUE_DISPATCH, CEILING_OF_THREE, CLAIM_TOKEN, SECRETS, DONE_RESULT, KILL_COMMAND, asCommand, kills, removedAsCoord, makeHarness, dispatchAndWait, writes, COORD_USER, waitFor, MINT_PATH, PROTECTED_RUN, PR_URL, pullView, MAIN_BEFORE, mainListing, prHarness, patches, DENIED, GUARDED_USER, CHECKED, deniedOptions, deniedHarness, lastBlocker, dispatchRunning, PROPOSAL } from './supervisor-harness.test.js';
+import { TICKET_ID, QUEUE_DISPATCH, CEILING_OF_THREE, CLAIM_TOKEN, SECRETS, DONE_RESULT, KILL_COMMAND, asCommand, kills, removedAsCoord, makeHarness, KEG_CLI_TOKEN, BRANCH_TOKEN, dispatchAndWait, writes, COORD_USER, waitFor, MINT_PATH, PROTECTED_RUN, PR_URL, pullView, MAIN_BEFORE, mainListing, prHarness, patches, DENIED, GUARDED_USER, CHECKED, deniedOptions, deniedHarness, lastBlocker, dispatchRunning, PROPOSAL } from './supervisor-harness.test.js';
 import type { FakeOptions, Harness } from './supervisor-harness.test.js';
 
 const MAIN_AFTER = '2'.repeat(40);
@@ -685,5 +685,50 @@ test('BULLPEN-430: a run in a deploy, a push or a database change, or with its w
     assert.equal(h.sup.stopForRelease(runId, []), reason === undefined, name);
     await h.sup.whenIdle(runId);
     assert.equal(h.runRow(runId)?.['outcome'] === 'stopped_for_release', reason === undefined, name);
+  }
+});
+
+const SIDE_OPTIONS: Partial<FakeOptions> = {
+  overpourSideBranch: true, overpourDeploy: { kind: 'none' }, overpourGithubTokenSecret: 'github-keg-cli-token', kegCliToken: true,
+};
+
+test('BULLPEN infra path: the run holds no GitHub token, Bullpen pushes the side branch with the write token and the ticket waits for Kevin', async () => {
+  const h = deniedHarness(SIDE_OPTIONS);
+  await dispatchAndWait(h);
+  const spawned = JSON.stringify([h.spawns[0]?.env, h.spawns[0]?.args]);
+  assert.ok(!spawned.includes(BRANCH_TOKEN) && !spawned.includes(KEG_CLI_TOKEN), 'no token reaches the run');
+  assert.match(h.spawns[0]?.args[1] ?? '', /side branch `bullpen\/POUR-7`/);
+  const input = h.guardedInputs[0];
+  assert.equal(input?.targetRef, `refs/heads/bullpen/${TICKET_ID}`);
+  assert.equal(input?.authEnv['GITHUB_TOKEN'], KEG_CLI_TOKEN, 'main is read with the read-only token');
+  assert.equal((await input?.sideBranch?.pushAuthEnv())?.['GITHUB_TOKEN'], BRANCH_TOKEN);
+  assert.equal(h.openCalls.length, 0, 'no pull request');
+  assert.equal(patches(h).at(-1)?.['status'], 'blocked');
+  assert.equal(lastBlocker(h)['cause'], 'user_input');
+  assert.match(String(lastBlocker(h)['reason']), /side branch bullpen\/POUR-7, not on main and not deployed.*compare\/main\.\.\.bullpen\/POUR-7/s);
+});
+
+test('BULLPEN infra path: without the write token nothing starts', async () => {
+  const h = deniedHarness({ ...SIDE_OPTIONS, missingSecrets: ['github-token-infra-branches'] });
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
+  assert.deepEqual(guard, { ok: false, reason: 'infra_branch_token_missing' });
+  assert.equal(h.spawns.length, 0);
+});
+
+test('BULLPEN infra path: an unattended start needs no tap only for Kevin\'s own authenticated, unedited ticket', async () => {
+  const own = { projectId: 'infra', createdBy: 'claude-mac', createdByAuthenticated: true, textEditedBy: 'human', textEditedByAuthenticated: true };
+  const cases: Array<[string, Partial<FakeOptions>, boolean]> = [
+    ['own ticket', { ticketFields: own }, true],
+    ['edited by Leon', { ticketFields: { ...own, textEditedBy: 'bullpen-leon' } }, false],
+    ['editor not authenticated', { ticketFields: { ...own, textEditedByAuthenticated: false } }, false],
+    ['filed by Leon', { ticketFields: { ...own, createdBy: 'bullpen-leon' } }, false],
+    ['security label', { ticketFields: own, ticketLabels: ['security'] }, false],
+    ['a protected project without the side-branch path', { ticketFields: own, overpourSideBranch: false }, false],
+  ];
+  for (const [name, options, starts] of cases) {
+    const h = deniedHarness({ ...SIDE_OPTIONS, overpourWorkbenchProject: 'infra', ...options });
+    const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
+    assert.equal(guard.ok, starts, `${name}: ${JSON.stringify(guard)}`);
+    await waitFor(() => h.sup.activeRuns().length === 0);
   }
 });

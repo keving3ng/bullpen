@@ -42,6 +42,7 @@ export interface GuardedDeliveryHost {
   trustedGit: GitRunner;
   opener: GitHubPullOpener | undefined;
   githubToken: (project: ProjectConfig) => Promise<string>;
+  branchToken: () => Promise<string>;
   checkParentDir: () => string;
   withRepoLock: <T>(repoDir: string, operation: () => Promise<T>) => Promise<T>;
 }
@@ -78,6 +79,7 @@ export async function pushGuarded(host: GuardedDeliveryHost, run: GuardedRun, de
     return { kind: 'blocked', reason: `denied paths: Bullpen could not set up its check (GitHub token or check dir), so it pushed nothing (${errorMessage(error)})` };
   }
   const branch = prBranchFor(run.ticketId);
+  const side = run.project.sideBranch === true;
   const claim = await run.confirmClaim();
   if (claim === 'lost') return { kind: 'lost_claim' };
   if (claim === 'unconfirmed') {
@@ -91,7 +93,8 @@ export async function pushGuarded(host: GuardedDeliveryHost, run: GuardedRun, de
     checkParentDir,
     repoUrl: run.project.repo,
     authEnv: buildHardenedGitAuthEnv(token, checkParentDir),
-    targetRef: pr ? `refs/heads/${branch}` : MAIN_HEAD_REF,
+    targetRef: pr || side ? `refs/heads/${branch}` : MAIN_HEAD_REF,
+    ...(side ? { sideBranch: { pushAuthEnv: async () => buildHardenedGitAuthEnv(await host.branchToken(), checkParentDir) } } : {}),
     deniedPatterns: deniedPathsOf(run.project),
     heldBundlePath: heldBundlePath(host, run),
     beforePush: run.beforePush,
@@ -125,11 +128,24 @@ export async function publishEarlierPush(host: GuardedDeliveryHost, run: Guarded
   }
 }
 
+function reviewOnSideBranch(run: GuardedRun, decision: DoneDecision, commit: string): Decision {
+  const branch = prBranchFor(run.ticketId);
+  const slug = repoSlugOf(run.project.repo);
+  const compare = slug === undefined ? run.project.repo : `https://github.com/${slug.owner}/${slug.repo}/compare/main...${branch}`;
+  return {
+    kind: 'blocked',
+    cause: 'user_input',
+    reason: `The change is on the side branch ${branch}, not on main and not deployed. Merging it is yours.\nDetails: commit ${commit}, ${compare}\n\n${decision.result.summary}`,
+  };
+}
+
 async function publishPushed(host: GuardedDeliveryHost, run: GuardedRun, decision: DoneDecision, pushed: PushIntent, token: string): Promise<Decision> {
   const pr = deliveryModeOf(run.project) === 'pr';
   const slug = repoSlugOf(run.project.repo);
   const branch = prBranchFor(run.ticketId);
-  run.record('deploy', { runId: run.runId, stage: 'guarded_push', commit: pushed.commit, target: pr ? branch : 'main', count: pushed.count });
+  const side = run.project.sideBranch === true;
+  run.record('deploy', { runId: run.runId, stage: 'guarded_push', commit: pushed.commit, target: pr || side ? branch : 'main', count: pushed.count });
+  if (side) return reviewOnSideBranch(run, decision, pushed.commit);
   const evidence = { ...decision.result.evidence, commit: pushed.commit, release_id: pushed.commit };
   if (!pr || slug === undefined || host.opener === undefined) {
     return { kind: 'done', result: { ...decision.result, evidence: { ...evidence, health: 'pushed to main by Bullpen after the denied-paths check' } } };

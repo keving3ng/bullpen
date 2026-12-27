@@ -581,3 +581,14 @@ test('SITE-94: a ticket Workbench holds from dispatch is refused with its reason
   const candidates = await s.run({ ready: { pour: [held, ticket('P-2', 'pour', 2)] } });
   assert.deepEqual(candidates.map((c) => [c.ticket, c.verdict, c.reason, c.held]), [['P-1', 'refused', `<untrusted source="workbench">${reason}</untrusted>`, true], ['P-2', 'admissible', undefined, undefined]]);
 });
+
+test('BULLPEN infra path: Kevin\'s own infra ticket is offered with no start approval, one he did not write still goes by it', async () => {
+  const infra: ProjectConfig = { name: 'infra', kind: 'code', workbenchProject: 'infra', repo: 'r', testCommand: [], deploy: { kind: 'none' }, deniedPaths: ['.github/**'], sideBranch: true };
+  const own = { ...ticket('INFRA-1', 'infra', 2), createdByAuthenticated: true, textEditedBy: 'human', textEditedByAuthenticated: true };
+  const other = { ...own, id: 'INFRA-2', createdBy: 'claude-mac', textEditedBy: 'codex-mac' };
+  const found = await setup().run({ projects: [infra], ready: { infra: [own, other] } });
+  const byId = new Map(found.map((candidate) => [candidate.ticket, candidate]));
+  assert.equal(byId.get('INFRA-1')?.verdict, 'admissible', byId.get('INFRA-1')?.reason);
+  assert.equal(byId.get('INFRA-1')?.start, undefined);
+  assert.equal(byId.get('INFRA-2')?.start?.status, 'approved', 'its start is read from Kevin\'s approval');
+});

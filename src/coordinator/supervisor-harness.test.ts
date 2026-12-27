@@ -71,6 +71,8 @@ export const SECRETS: Record<string, string> = {
 
 export const KEG_CLI_TOKEN = 'github-keg-cli-readonly-token-value-supervisor-only';
 
+export const BRANCH_TOKEN = 'github-side-branch-write-token-value-bullpen-only';
+
 export const MINTED_TOKEN = 'minted-keg-token-value-for-one-run';
 
 export const MINTED_ID = 'c'.repeat(64);
@@ -103,6 +105,7 @@ export interface FakeOptions {
   openedPull?: { url: string; autoMergeError?: string } | Error;
   overpourDelivery?: DeliveryMode;
   prototypeCoordUser?: CoordUser;
+  overpourSideBranch?: boolean;
   overpourPrototype?: string;
   overpourGithubTokenSecret?: GithubTokenSecretName;
   pullViews?: (PullView | Error)[];
@@ -559,6 +562,7 @@ export function makeHarness(options: FakeOptions): Harness {
         ...(options.overpourDeniedPaths === undefined ? {} : { deniedPaths: options.overpourDeniedPaths }),
         ...(options.overpourAuthor === undefined ? {} : { author: options.overpourAuthor }),
         ...(options.overpourPrototype === undefined ? {} : { prototype: options.overpourPrototype }),
+        ...(options.overpourSideBranch === true ? { sideBranch: true as const } : {}),
       },
       {
         name: 'second',
@@ -767,6 +771,7 @@ export function makeHarness(options: FakeOptions): Harness {
       if (name === 'github-keg-cli-token' && options.kegCliToken !== true && options.failSecret !== name) throw new SecretError('vault_secret_missing', name);
       if (name === 'github-keg-cli-token' && options.failSecret !== name) return KEG_CLI_TOKEN;
       if (name === options.failSecret && reads > (options.failSecretAfterReads ?? 0)) throw new Error(`secret ${name}: vault_unavailable`);
+      if (name === 'github-token-infra-branches') return BRANCH_TOKEN;
       return SECRETS[name] ?? 'unknown-secret-value';
     },
     git: makeFakeGit(gitCalls, options.failToolClone === true, options.onGit, options.gitResult),

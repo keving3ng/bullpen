@@ -1,5 +1,5 @@
 import { hasWorkbenchHoldLabel } from './ask-first-labels.js';
-import { hasHumanHold } from './trusted-start.js';
+import { hasHumanHold, isTrustedCreatorStart, TRUSTED_START_CREATORS } from './trusted-start.js';
 import type { DatabaseSync } from 'node:sqlite';
 import type { WorkbenchClient, WorkbenchTicket } from './clients/workbench.js';
 import type { ProjectConfig } from './config.js';
@@ -41,6 +41,15 @@ export function isWorkbenchProject(project: Pick<ProjectConfig, 'name' | 'workbe
 
 export function isProtectedProject(project: Pick<ProjectConfig, 'name' | 'workbenchProject'>): boolean {
   return PROTECTED_PROJECTS.includes(project.name) || PROTECTED_WORKBENCH_PROJECTS.includes(project.workbenchProject);
+}
+
+function startsWithoutTap(project: Pick<ProjectConfig, 'sideBranch'>, ticket: WorkbenchTicket): boolean {
+  return project.sideBranch === true && ticket.externalSource !== true && isTrustedCreatorStart(ticket)
+    && ticket.textEditedByAuthenticated === true && TRUSTED_START_CREATORS.includes(ticket.textEditedBy ?? '');
+}
+
+export function needsStartApproval(project: Pick<ProjectConfig, 'name' | 'workbenchProject' | 'sideBranch'>, ticket: WorkbenchTicket): boolean {
+  return isProtectedProject(project) && !startsWithoutTap(project, ticket);
 }
 
 export function protectedProjectOfTicket(ticket: Pick<WorkbenchTicket, 'projectId'>, projects: readonly ProjectConfig[]): string | undefined {

@@ -1,0 +1,193 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { createGitRunner } from './git.js';
+import { guardedPush } from './guarded-push.js';
+import type { GuardedPushInput, GuardedPushOutcome } from './guarded-push.js';
+import { mayRunOnSideBranch } from './workflow-triggers.js';
+import type { GitRunner } from './worktree.js';
+
+const git = createGitRunner();
+const IDENTITY = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' };
+const SIDE_REF = 'refs/heads/bullpen/INFRA-1';
+const DEPLOY_WORKFLOW = `# Deploys Jonas
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "services/caddy/**"
+      - "services/keg-config/catalog.json"   # routes
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: [self-hosted, jonas]
+`;
+const EVERY_PUSH_WORKFLOW = 'on:\n  push:\njobs: {}\n';
+const PULL_REQUEST_WORKFLOW = 'on:\n  pull_request:\njobs: {}\n';
+
+async function run(args: string[], cwd: string): Promise<string> {
+  const result = await git(args, cwd, IDENTITY);
+  assert.equal(result.code, 0, `git ${args.join(' ')}: ${result.stderr}`);
+  return result.stdout.trim();
+}
+
+function write(root: string, path: string, text: string): void {
+  mkdirSync(dirname(join(root, path)), { recursive: true });
+  writeFileSync(join(root, path), text);
+}
+
+async function commitAll(repo: string, message: string): Promise<string> {
+  await run(['add', '-A'], repo);
+  await run(['commit', '--quiet', '--allow-empty', '-m', message], repo);
+  return run(['rev-parse', 'HEAD'], repo);
+}
+
+async function fixture(extra: Record<string, string> = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'bullpen-side-'));
+  const remote = join(root, 'remote.git');
+  const work = join(root, 'work');
+  const checkParentDir = join(root, 'check');
+  mkdirSync(checkParentDir);
+  await run(['init', '--quiet', '--bare', '--initial-branch=main', remote], root);
+  await run(['init', '--quiet', '--initial-branch=main', work], root);
+  for (const [path, text] of Object.entries({ '.github/workflows/deploy.yml': DEPLOY_WORKFLOW, 'services/app/config.yaml': 'a: 1\n', ...extra })) write(work, path, text);
+  symlinkSync('app', join(work, 'services/link'));
+  await commitAll(work, 'seed');
+  await run(['remote', 'add', 'origin', remote], work);
+  await run(['push', '--quiet', 'origin', 'HEAD:main'], work);
+  const calls: Array<{ args: string[]; env: Record<string, string> | undefined }> = [];
+  const trustedGit: GitRunner = (args, cwd, env) => {
+    calls.push({ args, env });
+    return git(args, cwd, env);
+  };
+  const tokenReads: number[] = [];
+  const push = (overrides: Partial<GuardedPushInput> = {}): Promise<GuardedPushOutcome> => guardedPush({
+    coordGit: git,
+    trustedGit,
+    worktreeDir: work,
+    bundlePath: join(root, 'run.bundle'),
+    checkParentDir,
+    repoUrl: remote,
+    authEnv: { BULLPEN_TEST_TOKEN: 'read' },
+    targetRef: SIDE_REF,
+    deniedPatterns: ['.github/**'],
+    sideBranch: { pushAuthEnv: async () => { tokenReads.push(1); return { BULLPEN_TEST_TOKEN: 'write' }; } },
+    confirmClaim: async () => 'held',
+    ...overrides,
+  });
+  const remoteRefs = async (): Promise<string> => run(['for-each-ref', '--format=%(refname) %(objectname)'], remote);
+  return { work, push, remoteRefs, calls, tokenReads };
+}
+
+test('BULLPEN infra path: only the ticket\'s side branch is pushed, with the push token used for the push alone; main stays', async () => {
+  const f = await fixture();
+  const main = await run(['rev-parse', 'HEAD'], f.work);
+  write(f.work, 'services/app/config.yaml', 'a: 2\n');
+  const commit = await commitAll(f.work, 'change');
+  assert.equal((await f.push()).kind, 'pushed');
+  assert.equal(await f.remoteRefs(), `${SIDE_REF} ${commit}\nrefs/heads/main ${main}`);
+  const writers = f.calls.filter((call) => call.env?.['BULLPEN_TEST_TOKEN'] === 'write');
+  assert.equal(writers.length, 1);
+  assert.ok(writers[0]?.args.includes(`+${commit}:${SIDE_REF}`), 'the refspec is built by Bullpen');
+});
+
+test('BULLPEN infra path: a target that is not a bullpen/<ticket> branch is never pushed, main included', async () => {
+  const f = await fixture();
+  write(f.work, 'services/app/config.yaml', 'a: 2\n');
+  await commitAll(f.work, 'change');
+  const before = await f.remoteRefs();
+  for (const targetRef of ['refs/heads/main', 'refs/heads/release', 'refs/heads/bullpen/INFRA-1/../../main', 'refs/tags/bullpen/INFRA-1', 'refs/heads/bullpen/main']) {
+    assert.equal((await f.push({ targetRef })).kind, 'failed', targetRef);
+  }
+  assert.equal(await f.remoteRefs(), before);
+  assert.equal(f.tokenReads.length, 0);
+});
+
+const REFUSED_CHANGES: Array<[string, (work: string) => Promise<void> | void, string]> = [
+  ['a new workflow', (work) => write(work, '.github/workflows/evil.yml', EVERY_PUSH_WORKFLOW), '.github/workflows/evil.yml'],
+  ['a .github path in another case', async (work) => {
+    write(work, 'services/blob', 'x\n');
+    const blob = await run(['hash-object', '-w', 'services/blob'], work);
+    rmSync(join(work, 'services/blob'));
+    await run(['update-index', '--add', '--cacheinfo', `100644,${blob},.GitHub/dependabot.yml`], work);
+    await run(['update-index', '--skip-worktree', '.GitHub/dependabot.yml'], work);
+  }, '.GitHub/dependabot.yml'],
+  ['a new symlink', (work) => symlinkSync('/etc/passwd', join(work, 'services/leak')), 'services/leak'],
+  ['a removed symlink', (work) => rmSync(join(work, 'services/link')), 'services/link'],
+  ['a submodule', async (work) => { await run(['update-index', '--add', '--cacheinfo', `160000,${'1'.repeat(40)},vendored`], work); mkdirSync(join(work, 'vendored')); }, 'vendored'],
+];
+
+for (const [name, change, path] of REFUSED_CHANGES) {
+  test(`BULLPEN infra path: ${name} is refused before the push token is read, even with no denied patterns`, async () => {
+    const f = await fixture();
+    const before = await f.remoteRefs();
+    await change(f.work);
+    await commitAll(f.work, 'hostile');
+    const outcome = await f.push({ deniedPatterns: [] });
+    assert.ok(outcome.kind === 'denied' && outcome.matches.includes(path), JSON.stringify(outcome));
+    assert.equal(await f.remoteRefs(), before);
+    assert.equal(f.tokenReads.length, 0);
+  });
+}
+
+test('BULLPEN infra path: a commit based on an old main whose workflow runs on every push is refused though its diff is harmless', async () => {
+  const f = await fixture({ '.github/workflows/test.yml': EVERY_PUSH_WORKFLOW });
+  const old = await run(['rev-parse', 'HEAD'], f.work);
+  rmSync(join(f.work, '.github/workflows/test.yml'));
+  await commitAll(f.work, 'drop the test workflow');
+  await run(['push', '--quiet', 'origin', 'HEAD:main'], f.work);
+  await run(['checkout', '--quiet', old], f.work);
+  write(f.work, 'services/app/config.yaml', 'a: 2\n');
+  await commitAll(f.work, 'harmless change on old main');
+  const before = await f.remoteRefs();
+  const outcome = await f.push();
+  assert.ok(outcome.kind === 'failed' && outcome.message.includes('.github/workflows/test.yml'), JSON.stringify(outcome));
+  assert.equal(await f.remoteRefs(), before);
+});
+
+test('BULLPEN infra path: a main workflow that runs on pull requests stops every side push, and so does an empty run', async () => {
+  const withPullRequest = await fixture({ '.github/workflows/test.yml': PULL_REQUEST_WORKFLOW });
+  write(withPullRequest.work, 'services/app/config.yaml', 'a: 2\n');
+  await commitAll(withPullRequest.work, 'change');
+  assert.equal((await withPullRequest.push()).kind, 'failed');
+  const empty = await fixture();
+  const outcome = await empty.push();
+  assert.ok(outcome.kind === 'failed' && outcome.message.includes('no change'), JSON.stringify(outcome));
+  assert.equal(empty.tokenReads.length + withPullRequest.tokenReads.length, 0);
+});
+
+test('BULLPEN infra path: only workflows that cannot start on a side branch push or pull request pass', () => {
+  const inert = [
+    DEPLOY_WORKFLOW,
+    'on: workflow_dispatch\n',
+    'on: [workflow_dispatch, schedule]\n',
+    'on:\n  schedule:\n    - cron: "0 1 * * *"\n',
+    '"on":\n  push:\n    branches:\n    - \'main\'\n',
+  ];
+  const live = [
+    EVERY_PUSH_WORKFLOW,
+    PULL_REQUEST_WORKFLOW,
+    'on: push\n',
+    'on: [push]\n',
+    'on:\n  - push\n',
+    'on:\n  create:\n',
+    'on:\n  pull_request_target:\n    branches: [main]\n',
+    'on:\n  push:\n    paths:\n      - "services/**"\n',
+    'on:\n  push:\n    branches: [main, "bullpen/**"]\n',
+    'on:\n  push:\n    branches: ["**"]\n',
+    'on:\n  push:\n    branches-ignore: [main]\n',
+    'on:\n  push:\n    branches: [main]\n  push:\n',
+    'on:\n  push: {}\n',
+    'on: &a\n  workflow_dispatch:\n',
+    'on: workflow_dispatch\non: push\n',
+    '{on: push}\n',
+    'jobs: {}\n',
+  ];
+  for (const source of inert) assert.equal(mayRunOnSideBranch(source), false, source);
+  for (const source of live) assert.equal(mayRunOnSideBranch(source), true, source);
+});

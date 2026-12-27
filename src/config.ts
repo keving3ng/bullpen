@@ -10,6 +10,7 @@ import { z } from 'zod';
 import { parsePrivateTerms } from './blog/check.js';
 import { parseSchedule } from './scheduler/schedule.js';
 import { deniedPatternProblem } from './coordinator/denied-paths.js';
+import { infraBranchProblems, infraBranchProject } from './infra-branches.js';
 import { CONDITION_IDS } from './healing/healer.js';
 import type { ConditionId } from './healing/healer.js';
 import { REROUTE_MODES, ROUTABLE_REASONS } from './reroute/policy.js';
@@ -26,6 +27,7 @@ const DEFAULT_API_CREDIT_MONTHLY_USD = 100;
 const DEFAULT_OPENROUTER_MONTHLY_USD = 25;
 export const DEFAULT_FAILOVER_CAPS: FailoverCaps = { apiCreditMonthlyUsd: DEFAULT_API_CREDIT_MONTHLY_USD, openrouterMonthlyUsd: DEFAULT_OPENROUTER_MONTHLY_USD };
 const TRUSTED_STARTS_ON_VALUE = 'on';
+const INFRA_BRANCHES_ON_VALUE = 'on';
 export const LIVE_PROOFS = ['release', 'health', 'screenshots', 'health_reasons', 'ui_smoke'] as const;
 export type LiveProof = (typeof LIVE_PROOFS)[number];
 const ALLOW_UNISOLATED_VALUE = '1';
@@ -54,8 +56,9 @@ export const DELIVERY_MODES: readonly DeliveryMode[] = ['push', 'pr'];
 
 export const DEFAULT_GITHUB_TOKEN_SECRET = 'github-token';
 export const KEG_CLI_TOKEN_SECRET = 'github-keg-cli-token';
+export const INFRA_BRANCH_TOKEN_SECRET = 'github-token-infra-branches';
 export const PROJECT_GITHUB_TOKEN_SECRET_PATTERN = /^github-token-[a-z0-9]+(-[a-z0-9]+)*$/;
-export type GithubTokenSecretName = typeof DEFAULT_GITHUB_TOKEN_SECRET | `github-token-${string}`;
+export type GithubTokenSecretName = typeof DEFAULT_GITHUB_TOKEN_SECRET | typeof KEG_CLI_TOKEN_SECRET | `github-token-${string}`;
 
 export interface ProjectConfig {
   name: string;
@@ -73,6 +76,7 @@ export interface ProjectConfig {
   liveCheckProofs?: LiveProof[];
   prototype?: string;
   author?: GitIdentity;
+  sideBranch?: true;
 }
 
 export function deniedPathsOf(project: Pick<ProjectConfig, 'deniedPaths'>): readonly string[] {
@@ -331,6 +335,7 @@ const envSchema = z.object({
   BULLPEN_COORD_UID: optionalIdSchema,
   BULLPEN_COORD_GID: optionalIdSchema,
   BULLPEN_GUARDED_COORD_UID: optionalIdSchema,
+  BULLPEN_INFRA_BRANCHES: z.string().optional(),
   BULLPEN_GUARDED_COORD_GID: optionalIdSchema,
   BULLPEN_PROTOTYPE_COORD_UID: optionalIdSchema,
   BULLPEN_PROTOTYPE_COORD_GID: optionalIdSchema,
@@ -446,7 +451,7 @@ const projectSchema = z
     health_url: requiredString.optional(),
     ticket_prefix: z.string().regex(/^[A-Za-z][A-Za-z0-9_]*$/, 'letters, digits and _ only, starting with a letter').optional(),
     delivery: deliverySchema.optional(),
-    github_token_secret: z.string().regex(PROJECT_GITHUB_TOKEN_SECRET_PATTERN, 'must name a vault secret like "github-token-infra"').optional(),
+    github_token_secret: z.string().regex(PROJECT_GITHUB_TOKEN_SECRET_PATTERN, 'must name a vault secret like "github-token-infra"').refine((name) => name !== INFRA_BRANCH_TOKEN_SECRET, `${INFRA_BRANCH_TOKEN_SECRET} is reserved for Bullpen's own side-branch push`).optional(),
     denied_paths: z.array(z.string().superRefine((pattern, ctx) => {
       const problem = deniedPatternProblem(pattern);
       if (problem !== undefined) ctx.addIssue({ code: z.ZodIssueCode.custom, message: problem });
@@ -666,7 +671,7 @@ function parseCommaList(raw: string | undefined): string[] {
 export const ALL_PUBLIC_PROJECTS = 'all';
 
 function resolvePublicProjects(raw: string | undefined, projects: readonly ProjectConfig[]): string[] {
-  if (raw !== undefined && raw.trim().toLowerCase() === ALL_PUBLIC_PROJECTS) return projects.map((project) => project.name);
+  if (raw !== undefined && raw.trim().toLowerCase() === ALL_PUBLIC_PROJECTS) return projects.filter((project) => project.sideBranch !== true).map((project) => project.name);
   return parseCommaList(raw);
 }
 
@@ -709,11 +714,19 @@ function containerSettings(values: ContainerValues, projects: readonly ProjectCo
   return { containerProjects, ...listener };
 }
 
+function withInfraBranches(listed: ProjectConfig[], repo: string, problems: string[]): ProjectConfig[] {
+  problems.push(...infraBranchProblems(listed, repo));
+  return [...listed, infraBranchProject(repo, KEG_CLI_TOKEN_SECRET)];
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppConfig {
   const problems: string[] = [];
   const envResult = envSchema.safeParse(env);
   if (!envResult.success) problems.push(...formatIssues('', envResult.error));
-  const projects = parseProjectsJson(projectsJson, problems);
+  const listed = parseProjectsJson(projectsJson, problems);
+  const projects = envResult.success && envResult.data.BULLPEN_INFRA_BRANCHES === INFRA_BRANCHES_ON_VALUE
+    ? withInfraBranches(listed, envResult.data.BULLPEN_KEG_CLI_REPO, problems)
+    : listed;
   const coordUser = envResult.success
     ? parseCoordUser(envResult.data.BULLPEN_COORD_UID, envResult.data.BULLPEN_COORD_GID, problems)
     : undefined;

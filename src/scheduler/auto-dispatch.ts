@@ -6,7 +6,7 @@ import { githubSecretsUsedBy, pauseCovers, pausedGithubSecrets } from '../coordi
 import type { Supervisor } from '../coordinator/supervisor.js';
 import type { AuthCutover } from '../creator-auth.js';
 import { getDirective } from '../directives.js';
-import { AUTO_CAP_REASON, isAutoDispatchCapped, isHumanOnlyTicket, protectedUnblockRefusal, isProtectedProject, openSubticketsOf, refuseSupervisedStart, refuseLabelledTicket, stoppingBlocker, stoppingLabel, refuseRepeatClaimFailure, refuseUnclaimableTicket, refuseUntrustedSelfTicket, resolveDispatchDirective, refuseHeldProject } from '../dispatch-authority.js';
+import { AUTO_CAP_REASON, isAutoDispatchCapped, isHumanOnlyTicket, protectedUnblockRefusal, isProtectedProject, openSubticketsOf, refuseSupervisedStart, refuseLabelledTicket, stoppingBlocker, stoppingLabel, refuseRepeatClaimFailure, refuseUnclaimableTicket, refuseUntrustedSelfTicket, resolveDispatchDirective, refuseHeldProject, needsStartApproval } from '../dispatch-authority.js';
 import { inferredWaitsOf } from '../store/inferred-edges.js';
 import { refuseEditedPrototypeTicket } from '../prototypes/approval.js';
 import { refusePrototypeStart } from '../prototypes/budget.js';
@@ -220,7 +220,7 @@ async function candidateFor(
   const prototypeRefusal = refuseEditedPrototypeTicket(deps.db, ticket) ?? refusePrototypeStart(deps.db, project, ticket.id, [...busy], deps.projects);
   if (prototypeRefusal !== undefined) return refused(base, directive.directiveId, prototypeRefusal);
   const trusted = (deps.trustedStarts === true || project.workbenchProject === 'bench') && isTrustedCreatorStart(ticket);
-  const realStatus = isProtectedProject(project) ? await deps.ticketStarts.status(ticket) : undefined;
+  const realStatus = needsStartApproval(project, ticket) ? await deps.ticketStarts.status(ticket) : undefined;
   const ruled = selfStartProjectOf(ticket) !== undefined && (realStatus === 'unasked' || realStatus === 'auto_approved')
     ? await answerOfRule(deps, ticket, round, async () => (await admitOnce(ticket.priority)).allow) : 'ask';
   if (ruled === 'later') return refused(base, directive.directiveId, START_UNCHECKED_REASON);

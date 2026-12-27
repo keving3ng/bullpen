@@ -67,6 +67,7 @@ export interface DispatchEligibilityDeps<Billing> {
   isCleaningWorkDir: (workDir: string) => boolean;
   admitBilling: (input: EligibilityRequest, request: { priority: number; auto: boolean }) => Promise<BillingAdmission<Billing>>;
   isProtectedProject: (project: ProjectConfig) => boolean;
+  needsStartApproval: (project: ProjectConfig, ticket: WorkbenchTicket) => boolean;
   refuseHumanOnlyTicket: (ticket: WorkbenchTicket) => string | undefined;
   refuseWorkbenchHold: (ticket: WorkbenchTicket) => string | undefined;
   refuseDispatchHold: (ticket: WorkbenchTicket) => string | undefined;
@@ -111,7 +112,7 @@ export class DispatchEligibility<Billing> {
       return { refused: { ok: false, reason: GITHUB_AUTH_PAUSED } };
     }
     const requested = this.deps.config.projects.find((candidate) => candidate.name === input.project);
-    if (input.autonomous && input.approvedFingerprint === undefined && requested !== undefined && this.deps.isProtectedProject(requested)) {
+    if (input.autonomous && input.approvedFingerprint === undefined && requested !== undefined && requested.sideBranch !== true && this.deps.isProtectedProject(requested)) {
       this.deps.recordRefusal({ project: input.project, ticket: input.ticket, payload: { reason: 'start_unapproved', ...request } });
       return { refused: { ok: false, reason: 'start_unapproved' } };
     }
@@ -146,6 +147,10 @@ export class DispatchEligibility<Billing> {
     if ('reason' in labelRead) {
       this.deps.recordRefusal({ project: input.project, ticket: input.ticket, payload: { reason: labelRead.reason, detail: labelRead.detail, ...request } });
       return { refused: { ok: false, reason: labelRead.reason } };
+    }
+    if (input.autonomous && input.approvedFingerprint === undefined && requested?.sideBranch === true && this.deps.needsStartApproval(requested, labelRead.ticket)) {
+      this.deps.recordRefusal({ project: input.project, ticket: input.ticket, payload: { reason: 'start_unapproved', ...request } });
+      return { refused: { ok: false, reason: 'start_unapproved' } };
     }
     return { ticket: labelRead.ticket, confirmBilling: billing.confirm };
   }
