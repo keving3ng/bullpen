@@ -355,6 +355,7 @@ test('BULLPEN-607: Bullpen\'s own fixed note wording never takes back a recorded
     ['bullpen-leon', 'Bullpen: the blocker task POUR-2 was cancelled, so this ticket went back to triage. Triage: decide whether it can go ahead without POUR-2, needs changing, or is no longer wanted; ask Kevin only if you cannot tell.', 1],
     ['bullpen-leon', 'Kevin\'s decision (Telegram, 2026-12-24): asked "Ship it?"; answer "Yes". Bullpen closed the ticket as done on Kevin\'s answer. To undo, tell Bullpen "reopen POUR-1".', 1],
     ['bullpen-leon', 'Kevin\'s decision (Telegram, 2026-12-24): asked "Ship it?"; answer "I withdraw that". Bullpen closed the ticket as cancelled on Kevin\'s answer. To undo, tell Bullpen "reopen POUR-1".', 0],
+    ['bullpen-leon', 'Kevin\'s decision (Telegram, 2026-12-26): asked "Still want it?"; answer "Drop it". Bullpen closed the ticket as cancelled on Kevin\'s answer. To undo, tell Bullpen "reopen POUR-1".', 0],
     ['bullpen-leon', 'Kevin withdrew that approval.', 0],
     ['bullpen-leon', `${added} Kevin withdrew that approval.`, 0],
     ['human', added, 0],
