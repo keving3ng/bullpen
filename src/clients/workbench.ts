@@ -3,6 +3,8 @@ import { kevinQuestionBody } from '../blockers/format.js';
 import type { KevinQuestion } from '../blockers/format.js';
 import { isRecord } from '../errors.js';
 import { sleep } from '../async.js';
+import { commentParts, commentPayload, rejoinParts, spokenWords } from './comment-parts.js';
+import type { CommentShape } from './comment-parts.js';
 
 export interface WorkbenchTicket {
   id: string;
@@ -153,7 +155,7 @@ export interface WorkbenchClient {
   claim(id: string, leaseSeconds: number, reason?: string): Promise<{ claimToken: string; ticket: WorkbenchTicket }>;
   heartbeat(id: string, claimToken: string): Promise<void>;
   release(id: string, claimToken: string, reason: string, blocker?: Record<string, unknown>): Promise<void>;
-  comment(id: string, body: string): Promise<void>;
+  comment(id: string, text: string, shape?: CommentShape): Promise<void>;
   createDocument(input: CreateDocumentInput): Promise<WorkbenchDocumentRef>;
   submitDocument(id: string, version: number, revision: number, options?: { routine?: boolean; claimToken?: string }): Promise<void>;
 }
@@ -309,7 +311,8 @@ function isExternalSource(source: unknown): boolean {
   return source['external'] === true || isUntrustedGithubSource(source);
 }
 
-const COMMENT_EVENT_KIND = 'comment';
+const COMMENT_EVENT_KINDS: ReadonlySet<unknown> = new Set(['comment', 'activity']);
+const REFUSED_WRITE_PREFIX = 'Refused write: ';
 
 function blockerFromJson(raw: unknown): TicketBlocker | undefined {
   if (!isRecord(raw)) return undefined;
@@ -361,12 +364,14 @@ function ticketStateFromJson(raw: unknown): TicketState {
 function commentsFromTaskJson(raw: unknown): WorkbenchComment[] {
   const events = isRecord(raw) ? raw['events'] : undefined;
   if (!Array.isArray(events)) throw new WorkbenchError('workbench task detail missing events', STATUS_BAD_RESPONSE);
-  return events
-    .filter((event): event is JsonRecord => isRecord(event) && event['kind'] === COMMENT_EVENT_KIND)
+  const comments = events
+    .filter((event): event is JsonRecord => isRecord(event) && COMMENT_EVENT_KINDS.has(event['kind']))
+    .filter((event) => event['kind'] === 'comment' || !stringField(event, 'body').startsWith(REFUSED_WRITE_PREFIX))
     .map((event) => ({
-      actor: stringField(event, 'actor'), body: stringField(event, 'body'),
+      actor: stringField(event, 'actor'), body: spokenWords(stringField(event, 'body')),
       actorAuthenticated: event['actor_authenticated'] === true, createdAt: epochSecondsField(event['created_at']),
     }));
+  return rejoinParts(comments);
 }
 
 function projectFromJson(raw: unknown): WorkbenchProject {
@@ -704,7 +709,7 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
       return ticketStateFromJson(await retried('GET', taskPath(id)));
     },
     async listComments(id, limit) {
-      const comments = commentsFromTaskJson(await retried('GET', taskPath(id)));
+      const comments = commentsFromTaskJson(await retried('GET', `${taskPath(id)}?events=full`));
       return limit <= 0 ? [] : comments.slice(-limit);
     },
     async getTicket(id) {
@@ -732,8 +737,8 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
       const body = blocker === undefined ? { reason } : { reason, to_status: 'blocked', blocker };
       await request('POST', `${taskPath(id)}/release`, body, claimToken);
     },
-    async comment(id, body) {
-      await request('POST', `${taskPath(id)}/comments`, { body });
+    async comment(id, text, shape) {
+      for (const part of commentParts(text)) await request('POST', `${taskPath(id)}/comments`, commentPayload(part, shape));
     },
     async createDocument(input) {
       const task = input.task === undefined ? {} : { task_id: input.task.id };

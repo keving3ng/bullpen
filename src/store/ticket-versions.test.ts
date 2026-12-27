@@ -10,9 +10,9 @@ function ticketAt(version: number): WorkbenchTicket {
   return { id: 'POUR-1', projectId: 'pour', title: 't', description: '', acceptance: '', status: 'ready', version, labels: [], priority: 2, createdBy: 'human' };
 }
 
-function fakeWorkbench(): { client: WorkbenchClient; bump: () => void; failReads: boolean } {
+function fakeWorkbench(): { client: WorkbenchClient; bump: () => void; failReads: boolean; shapes: unknown[] } {
   let version = 1;
-  const state = { failReads: false, bump: () => { version += 1; }, client: undefined as unknown as WorkbenchClient };
+  const state = { shapes: [] as unknown[], failReads: false, bump: () => { version += 1; }, client: undefined as unknown as WorkbenchClient };
   const unused = async (): Promise<never> => { throw new Error('not used'); };
   state.client = {
     listReady: unused, listProjects: unused, listTasks: unused, getTicketState: unused, listComments: unused, createDocument: unused, submitDocument: unused,
@@ -22,7 +22,7 @@ function fakeWorkbench(): { client: WorkbenchClient; bump: () => void; failReads
     claim: async () => { version += 1; return { claimToken: 'c', ticket: ticketAt(version) }; },
     heartbeat: async () => { version += 1; },
     release: async () => { version += 1; },
-    comment: async () => { version += 1; },
+    comment: async (_id, _text, shape) => { version += 1; state.shapes.push(shape); },
   };
   return state;
 }
@@ -49,8 +49,9 @@ test('claims, updates, heartbeats, releases and comments note the version they l
   assert.equal(ownVersion(db, 'POUR-1'), 4);
   await wb.release('POUR-1', 'c', 'why');
   assert.equal(ownVersion(db, 'POUR-1'), 5);
-  await wb.comment('POUR-1', 'note');
+  await wb.comment('POUR-1', 'note', { type: 'note', to: 'Kevin' });
   assert.equal(ownVersion(db, 'POUR-1'), 6);
+  assert.deepEqual(fake.shapes, [{ type: 'note', to: 'Kevin' }], 'BULLPEN-621: the type passes through');
   fake.bump();
   assert.equal(ownVersion(db, 'POUR-1'), 6);
 });

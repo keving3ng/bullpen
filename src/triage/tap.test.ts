@@ -18,6 +18,7 @@ type Started = GuardResult & { runId?: string };
 import type { TapWorkbench } from './tap.js';
 
 interface Calls {
+  shapes: unknown[];
   updates: Array<[string, number, Record<string, unknown>]>;
   comments: Array<[string, string]>;
 }
@@ -48,8 +49,9 @@ function fakeWorkbench(calls: Calls, db: DatabaseSync, options: FakeOptions = {}
       calls.updates.push([id, version, patch]);
       return ticketOf(id, String(patch['status']), version + 1);
     },
-    async comment(id, body): Promise<void> {
+    async comment(id, body, shape): Promise<void> {
       calls.comments.push([id, body]);
+      if (shape !== undefined) calls.shapes.push(shape);
     },
   };
 }
@@ -62,7 +64,7 @@ function blockedEvent(db: DatabaseSync, ticket: string, question: string, option
 }
 
 function setup(): { db: DatabaseSync; calls: Calls } {
-  return { db: openDatabase(':memory:'), calls: { updates: [], comments: [] } };
+  return { db: openDatabase(':memory:'), calls: { updates: [], comments: [], shapes: [] } };
 }
 
 const PROVENANCE_QUESTION = 'This ticket came from outside (creator github-sync). Add it to the queue, or start it now?';
@@ -107,6 +109,7 @@ test('any other question: the ticket goes back to needs_spec for Tess, then the 
   const reply = await handleTriageTap({ db, redactor: new Redactor(), workbench: fakeWorkbench(calls, db) }, { eventId: id, optionIndex: 1 });
   assert.equal(reply, 'POUR-5: SQLite. Answer recorded; Tess will triage it again.');
   assert.deepEqual(calls.comments, [['POUR-5', "Kevin chose: SQLite (via Telegram, on Kevin's tap). Question: Postgres or SQLite?"]]);
+  assert.deepEqual(calls.shapes, [{ type: 'note', to: 'the next agent' }], 'BULLPEN-621: Kevin\'s choice is a note, which a default ticket read shows');
   assert.deepEqual(calls.updates, [['POUR-5', 9, { status: 'needs_spec', blocker: null }]]);
 });
 
@@ -138,7 +141,7 @@ test('a ticket that is no longer blocked is left alone', async () => {
   const id = blockedEvent(db, 'POUR-5', 'Postgres or SQLite?', ['Postgres', 'SQLite'], false);
   const reply = await handleTriageTap({ db, redactor: new Redactor(), workbench: fakeWorkbench(calls, db, { status: 'ready' }) }, { eventId: id, optionIndex: 0 });
   assert.equal(reply, 'POUR-5 is no longer blocked, so your answer changed nothing.');
-  assert.deepEqual(calls, { updates: [], comments: [] });
+  assert.deepEqual(calls, { updates: [], comments: [], shapes: [] });
 });
 
 test('the handler replies to Kevin, logs an ignored tap and reports a Workbench refusal', async () => {

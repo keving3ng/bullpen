@@ -14,6 +14,7 @@ const ACTOR = 'bullpen';
 const EVENT = 'inferred_order';
 export const MAX_SCOPE_FILES = 8;
 const MAX_PATH_CHARS = 120;
+const MAX_REASON_CHARS = 200;
 const FINISHED_STATUSES: readonly string[] = ['done', 'cancelled'];
 const READY_STATUS = 'ready';
 const EXPEDITED_PRIORITY = 0;
@@ -101,7 +102,7 @@ export function planOrdering(tasks: readonly WorkbenchTaskDetail[], suppressed: 
   return plan;
 }
 
-export type OrderingWorkbench = Pick<WorkbenchClient, 'listTasks' | 'getTicket' | 'updateTicket' | 'comment'>;
+export type OrderingWorkbench = Pick<WorkbenchClient, 'listTasks' | 'getTicket' | 'updateTicket'>;
 
 export interface InferredOrderDeps {
   db: DatabaseSync;
@@ -117,14 +118,6 @@ function log(deps: InferredOrderDeps, project: string, ticket: string, payload: 
 
 function logError(deps: InferredOrderDeps, project: string, ticket: string, error: unknown): void {
   appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: 'error', project, ticket, payload: { stage: 'inferred_order', ticket, message: errorMessage(error) } });
-}
-
-async function note(deps: InferredOrderDeps, project: string, ticket: string, body: string): Promise<void> {
-  try {
-    await deps.workbench.comment(ticket, body);
-  } catch (error) {
-    logError(deps, project, ticket, error);
-  }
 }
 
 async function removeEdge(deps: InferredOrderDeps, waiting: WorkbenchTaskDetail, edge: InferredEdgeRow): Promise<WorkbenchTaskDetail> {
@@ -175,10 +168,12 @@ async function clearFinished(deps: InferredOrderDeps, project: ProjectConfig, ta
 }
 
 async function addEdge(deps: InferredOrderDeps, project: ProjectConfig, task: WorkbenchTaskDetail, edge: InferredEdge): Promise<number> {
-  const updated = await deps.workbench.updateTicket(task.id, task.version, { depends_on: [...task.dependsOn, edge.waitsOn] });
+  const updated = await deps.workbench.updateTicket(task.id, task.version, {
+    depends_on: [...task.dependsOn, edge.waitsOn],
+    inferred_dependencies: [{ id: edge.waitsOn, reason: Array.from(edge.reason).slice(0, MAX_REASON_CHARS).join('') }],
+  });
   recordInferredEdge(deps.db, project.name, edge, deps.now());
   log(deps, project.name, edge.ticket, { result: 'added', waitsOn: edge.waitsOn, reason: edge.reason });
-  await note(deps, project.name, task.id, `Bullpen: inferred ordering, not a real prerequisite: ${edge.reason}. It is removed when ${edge.waitsOn} is no longer being worked on.`);
   return updated.version;
 }
 

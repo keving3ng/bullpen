@@ -167,7 +167,7 @@ function setup(options: Setup = {}) {
   const steps: string[] = [];
   const edits: string[] = [];
   const lifted: string[] = [];
-  const comments: Array<{ id: string; body: string }> = [];
+  const comments: Array<{ id: string; body: string; to?: string }> = [];
   const notifier = createNotifier({ ...(options.decisionQueue === undefined ? {} : { decisionQueue: options.decisionQueue }), db, redactor: new Redactor(), tz: 'America/Toronto', now: () => clock.now, send: async (text) => { if (options.telegramDown === true) throw new SendFailure('Telegram is down', true, 0); sent.push(text); return [sent.length]; }, edit: async (_id, text) => { edits.push(text); } });
   const tickets: Record<string, FakeTicket> = { ...(options.tickets ?? ALL_WAITING) };
   const runs: Array<Parameters<ReleaseJobDeps['run']>[0]> = [];
@@ -270,7 +270,7 @@ function setup(options: Setup = {}) {
         tickets[id] = { status: String(patch['status']) };
         return ticket(id, tickets[id]);
       },
-      comment: async (id, body) => { comments.push({ id, body }); },
+      comment: async (id, body, shape) => { comments.push({ id, body, to: shape?.to }); },
       createTicket: async (input) => {
         filed.push(input);
         return ticket(`BULLPEN-${900 + filed.length}`, { status: input.status });
@@ -1139,6 +1139,7 @@ test('BULLPEN-304 (review): a refused change returns only the blamed tickets to 
   assert.deepEqual(h.updates[0]?.patch, { status: 'ready', blocker: null }, 'BULLPEN-433: it re-runs without a Kevin step');
   assert.match(latestReworkFindings(h.db, 'BULLPEN-95') ?? '', /reviewer critical \[BULLPEN-95\]: misses acceptance/, 'BULLPEN-258: the finding travels with the ticket');
   assert.deepEqual(h.comments.map((comment) => comment.id), ['BULLPEN-95'], 'BULLPEN-433: an agent working by hand sees the finding too');
+  assert.equal(h.comments[0]?.to, 'the next agent', 'BULLPEN-621: the finding is a note, which a default ticket read shows');
   assert.equal(h.sent.length, 0, 'a refused change is the agent\'s to fix: Kevin is not told');
 });
 

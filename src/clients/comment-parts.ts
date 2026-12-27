@@ -1,0 +1,112 @@
+import type { WorkbenchComment } from './workbench.js';
+
+export const COMMENT_FIELD_CHARS = 600;
+const MARKER_ROOM_CHARS = 15;
+const PART_CHARS = COMMENT_FIELD_CHARS - MARKER_ROOM_CHARS;
+const PART_MARKER = /^\(part (\d+)\/(\d+)\) /;
+const WHITESPACE = /\s/;
+
+export interface CommentShape {
+  type: 'note';
+  to: string;
+}
+
+export const NEXT_AGENT_NOTE: CommentShape = { type: 'note', to: 'the next agent' };
+
+export function commentPayload(text: string, shape: CommentShape | undefined): Record<string, string> {
+  if (shape === undefined) return { type: 'activity', kind: 'automatic', text };
+  return { type: shape.type, to: shape.to, do: text };
+}
+
+function isBreak(chars: readonly string[], at: number): boolean {
+  return WHITESPACE.test(chars[at] ?? '') && !WHITESPACE.test(chars[at - 1] ?? '');
+}
+
+function cutLength(chars: readonly string[], from: number): number {
+  if (chars.length - from <= PART_CHARS) return chars.length - from;
+  for (let length = PART_CHARS; length > PART_CHARS / 2; length -= 1) {
+    if (isBreak(chars, from + length)) return length;
+  }
+  return PART_CHARS;
+}
+
+export function commentParts(text: string): string[] {
+  const chars = Array.from(text.replaceAll('\0', '').trim());
+  if (chars.length <= COMMENT_FIELD_CHARS) return [chars.join('')];
+  const chunks: string[] = [];
+  let from = 0;
+  while (from < chars.length) {
+    const length = cutLength(chars, from);
+    chunks.push(chars.slice(from, from + length).join(''));
+    from += length;
+  }
+  return chunks.map((chunk, index) => `(part ${index + 1}/${chunks.length}) ${chunk}`);
+}
+
+interface RenderedShape {
+  labels: readonly string[];
+  unspoken: readonly string[];
+}
+
+const RENDERED_SHAPES: Readonly<Record<string, RenderedShape>> = {
+  Decision: { labels: ['What', 'By', 'Proof'], unspoken: ['By'] },
+  Finding: { labels: ['Learned', 'Evidence', 'Changes'], unspoken: [] },
+  Handoff: { labels: ['Done', 'Left', 'Saved at'], unspoken: [] },
+  Review: { labels: ['Verdict', 'Fix'], unspoken: ['Verdict'] },
+  Note: { labels: ['To', 'Do'], unspoken: ['To'] },
+};
+const REPORTED_DECISION = /^Reported by \S+$/;
+
+function spokenLines(shape: RenderedShape, lines: readonly string[]): string[] {
+  const pending = [...shape.labels];
+  let silent = false;
+  return lines.flatMap((line) => {
+    const label = pending.find((each) => line.startsWith(`${each}: `));
+    if (label !== undefined) {
+      pending.splice(0, pending.indexOf(label) + 1);
+      silent = shape.unspoken.includes(label);
+    }
+    if (silent) return [];
+    return [label === undefined ? line : line.slice(label.length + 2)];
+  });
+}
+
+export function spokenWords(body: string): string {
+  const [heading = '', ...lines] = body.split('\n');
+  const shape = RENDERED_SHAPES[REPORTED_DECISION.test(heading) ? 'Decision' : heading];
+  if (shape === undefined || !lines[0]?.startsWith(`${shape.labels[0]}: `)) return body;
+  return spokenLines(shape, lines).join('\n');
+}
+
+interface OpenComment {
+  comment: WorkbenchComment;
+  part: number;
+  parts: number;
+}
+
+function appended(open: Map<string, OpenComment>, actor: string, part: number, parts: number, body: string): boolean {
+  const earlier = open.get(actor);
+  if (earlier === undefined || earlier.parts !== parts || earlier.part + 1 !== part) return false;
+  earlier.comment.body += body;
+  earlier.part = part;
+  return true;
+}
+
+export function rejoinParts(comments: readonly WorkbenchComment[]): WorkbenchComment[] {
+  const joined: WorkbenchComment[] = [];
+  const open = new Map<string, OpenComment>();
+  for (const comment of comments) {
+    const marker = PART_MARKER.exec(comment.body);
+    if (marker === null) {
+      joined.push(comment);
+      continue;
+    }
+    const [part, parts] = [Number(marker[1]), Number(marker[2])];
+    const body = comment.body.slice(marker[0].length);
+    if (appended(open, comment.actor, part, parts, body)) continue;
+    const first = { ...comment, body };
+    joined.push(first);
+    open.set(comment.actor, { comment: first, part, parts });
+  }
+  return joined;
+}

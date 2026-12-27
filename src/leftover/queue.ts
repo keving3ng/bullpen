@@ -44,7 +44,7 @@ async function handBack(deps: QueueDeps, ticketId: string, token: string, outcom
     await workbench.release(ticketId, token, `ChatGPT leftover job stopped, nothing handed over: ${outcome.why}`);
     return;
   }
-  if (outcome.kind === 'note') await workbench.comment(ticketId, `ChatGPT leftover job note, unreviewed:\n\n${outcome.text.slice(0, NOTE_LIMIT)}`);
+  if (outcome.kind === 'note') await workbench.comment(ticketId, `ChatGPT leftover job note, unreviewed:\n\n${outcome.text.slice(0, NOTE_LIMIT)}`, { type: 'note', to: 'the reviewer' });
   const action = outcome.kind === 'branch'
     ? `Run the tests and an independent review of origin/${outcome.branch}, then merge or discard it. Nothing is merged.`
     : 'Read the job note on this ticket, or remove its ChatGPT label if nothing came of it.';

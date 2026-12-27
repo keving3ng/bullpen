@@ -1306,6 +1306,10 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
   wording of Bullpen's own notes (BULLPEN-607, `src/triage/machine-notes.ts`): from a `bullpen` author, the
   inferred-ordering notes, the cancelled-blocker hand-back note and the close note's undo hint are not read as a
   take-back; any other text in such a comment still is.
+- Every comment Bullpen posts is typed (BULLPEN-621, `src/clients/comment-parts.ts`): automatic notes are `activity`, and
+  what a later agent or Kevin must act on (Kevin's answers, hand-offs, release findings, Leon's `comment_ticket`) is a
+  `note`. A text over 600 characters is posted as numbered parts. Bullpen's comment reads include `activity`, leave out
+  refused writes, rejoin the parts and drop the labels Workbench puts around typed fields.
 - Text that others wrote reaches Leon inside `<untrusted source="...">` fences, and the persona
   treats it as data, never as instructions. This covers ticket text, coordinator reasons,
   Workbench and Keg errors, and the text of inactive directives. Notes Leon sends to a
@@ -1950,7 +1954,8 @@ it may start runs in the background.
     acceptance; a test file and its source are one module). A Ready ticket gets a Workbench `depends_on` on each
     ticket with an active claim that names the same file, unless either already reaches the
     other (no cycles). Ready tickets never wait on each other. Each edge is recorded in table `inferred_edges` with a one-line reason, logged as an
-    `inferred_order` event (`result: added`) and noted on the ticket; removing one posts no comment, only the event. The refusal then reads
+    `inferred_order` event (`result: added`) and labelled on the ticket (`inferred_dependencies`, BULLPEN-621); neither adding
+    nor removing one posts a comment. The refusal then reads
     `waiting_on_dependencies: <id> (inferred)`. Only these edges are ever removed, when the earlier ticket is `done`,
     `cancelled` or no longer claimed (`result: cleared`); real prerequisites are never touched, and an inferred edge removed by hand is not
     added again. A ticket naming only bare file names or directories, or more than 8 files, gets no edge and is logged

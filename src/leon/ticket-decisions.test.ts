@@ -37,6 +37,7 @@ const BLOCKER_REASON = 'Which isolation for guarded runs?';
 const OPTIONS = ['Dedicated Unix user', 'Container', 'Not yet'];
 
 interface Calls {
+  shapes: unknown[];
   updates: Array<[string, number, Record<string, unknown>]>;
   comments: Array<[string, string]>;
   reads: string[];
@@ -70,15 +71,16 @@ function fakeWorkbench(calls: Calls, options: FakeOptions = {}): DecisionWorkben
       calls.updates.push([id, version, patch]);
       return { ...ticketOf(id, options), status: String(patch['status']), version: version + 1 };
     },
-    async comment(id, body): Promise<void> {
+    async comment(id, body, shape): Promise<void> {
       calls.comments.push([id, body]);
+      if (shape !== undefined) calls.shapes.push(shape);
     },
   };
 }
 
 function setup(options: FakeOptions = {}): { db: DatabaseSync; calls: Calls; deps: TicketDecisionDeps } {
   const db = openDatabase(':memory:');
-  const calls: Calls = { updates: [], comments: [], reads: [] };
+  const calls: Calls = { updates: [], comments: [], reads: [], shapes: [] };
   return { db, calls, deps: { db, redactor: new Redactor(), projects: PROJECTS, workbench: fakeWorkbench(calls, options), now: () => NOW } };
 }
 
@@ -119,6 +121,7 @@ test('Kevin\'s tap on a ticket question moves the blocked ticket to Ready, folds
   assert.match(calls.comments[0]?.[1] ?? '', /answer "Dedicated Unix user"/);
   assert.match(calls.comments[0]?.[1] ?? '', /asked "BULLPEN-62: How should guarded runs be isolated\?"/);
   assert.match(calls.comments[0]?.[1] ?? '', /moved the ticket to Ready on Kevin's answer/);
+  assert.deepEqual(calls.shapes, [{ type: 'note', to: 'the next agent' }], 'BULLPEN-621: Kevin\'s answer is a note');
   assert.equal(decisions(db)[0]?.payload['result'], 'ready');
   assert.equal(decisions(db)[0]?.actor, 'kevin');
 });
@@ -131,7 +134,7 @@ test('a non-Kevin answer changes nothing: no Workbench call, no record', async (
     assert.ok(answer !== undefined);
     assert.equal(await applyTicketAnswer(deps, origin, answer), undefined);
     assert.equal(await createTicketAnswerHandler(deps)({ text: 'Dedicated Unix user' }, origin), undefined);
-    assert.deepEqual(calls, { updates: [], comments: [], reads: [] });
+    assert.deepEqual(calls, { updates: [], comments: [], reads: [], shapes: [] });
     assert.equal(decisions(db).length, 0);
   }
 });
@@ -373,7 +376,7 @@ test('a blocker reason the redactor alters still matches its stored (redacted) c
   const db = openDatabase(':memory:');
   const redactor = new Redactor();
   redactor.register(secret);
-  const calls: Calls = { updates: [], comments: [], reads: [] };
+  const calls: Calls = { updates: [], comments: [], reads: [], shapes: [] };
   const reason = `Token ${secret} rotated?`;
   const deps: TicketDecisionDeps = { db, redactor, projects: PROJECTS, now: () => NOW, workbench: fakeWorkbench(calls, { blocker: { cause: 'user_input', reason, resolutionOwner: 'user' } }) };
   const askId = appendEvent(db, redactor, { actor: 'leon', kind: 'ask', ticket: 'BULLPEN-62', payload: { question: 'BULLPEN-62: Rotate?', options: ['Yes', 'No'], ticket: 'BULLPEN-62', blockerReason: reason, resolving: [0] } });

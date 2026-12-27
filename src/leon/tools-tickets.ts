@@ -68,6 +68,7 @@ export const MAX_DEPENDENCIES_READ = 10;
 export const COMMENT_TICKET_SHAPE = {
   id: z.string().min(1).describe('Workbench ticket id in a managed project'),
   body: z.string().min(1).max(8000).describe('The comment, e.g. the exact steps or script Kevin should run'),
+  to: z.string().trim().min(1).max(100).optional().describe('Who must act on it; Kevin when left out'),
 };
 
 export const LIST_QUEUE_SHAPE = {
@@ -281,7 +282,7 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     COMMENT_TICKET_SHAPE,
     async (input) => {
       const ticket = await requireManagedTicket(deps, input.id);
-      await deps.workbench.comment(ticket.id, input.body);
+      await deps.workbench.comment(ticket.id, input.body, { type: 'note', to: input.to ?? 'Kevin' });
       return `commented on ${ticket.id}`;
     },
   );

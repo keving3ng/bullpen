@@ -42,6 +42,7 @@ function detail(id: string, spec: Spec): WorkbenchTaskDetail {
 function harness(tickets: Record<string, Spec>, failComment = false, projects: ProjectConfig[] = PROJECTS, listFails: readonly string[] = []) {
   const updates: Array<[string, Record<string, unknown>]> = [];
   const comments: string[] = [];
+  const shapes: unknown[] = [];
   const workbench: DependencyWorkbench = {
     async listTasks(projectId) {
       if (listFails.includes(projectId)) throw new WorkbenchError(`workbench unreachable: GET /api/tasks?project_id=${projectId}&status=active: The operation was aborted due to timeout`, 0, 'unavailable');
@@ -64,15 +65,16 @@ function harness(tickets: Record<string, Spec>, failComment = false, projects: P
       tickets[id] = { ...spec, status: String(patch['status']), version: version + 1, ...(patch['blocker'] === null ? { blocker: undefined } : {}) };
       return detail(id, specOf(tickets, id));
     },
-    async comment(id, body) {
+    async comment(id, body, shape) {
       if (failComment) throw new Error('comment failed');
       comments.push(`${id}: ${body}`);
+      if (shape !== undefined) shapes.push(shape);
     },
   };
   const db = openDatabase(':memory:');
   const deps = { db, redactor: new Redactor(), projects, workbench };
   const poll = createDependencySweeper(deps, () => new Date(0));
-  return { db, updates, comments, poll, run: () => unblockDoneDependencies(deps) };
+  return { db, updates, comments, shapes, poll, run: () => unblockDoneDependencies(deps) };
 }
 
 const waitsOn = (task: string, owner = 'agent'): TicketBlocker => ({ cause: 'dependency', reason: `waits on ${task}`, resolutionOwner: owner, resolutionTaskId: task });
@@ -222,6 +224,7 @@ test('BULLPEN-PICK-2b: a ticket whose own blocker task was cancelled goes back t
   assert.deepEqual(h.updates, [['BULLPEN-63', { status: 'needs_spec', blocker: null }]]);
   assert.equal(h.comments.length, 1);
   assert.match(h.comments[0] ?? '', /^BULLPEN-63: .*BULLPEN-61 was cancelled/);
+  assert.deepEqual(h.shapes, [{ type: 'note', to: 'Triage' }], 'BULLPEN-621');
   assert.deepEqual(await h.run(), []);
   assert.deepEqual(await h.poll(['bullpen']), []);
   assert.equal(h.updates.length, 1);

@@ -1,5 +1,6 @@
 import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
+import { NEXT_AGENT_NOTE } from '../clients/comment-parts.js';
 import { appendEvent } from '../store/events.js';
 import { answerAllows, isReleaseYes } from './kevin-words.js';
 import { releaseRefusal } from './ticket-decisions.js';
@@ -44,7 +45,7 @@ export function buildReleaseBlockedTool(deps: LeonToolDeps): SdkMcpToolDefinitio
       const day = (deps.now?.() ?? new Date()).toISOString().slice(0, 10);
       let commented = true;
       try {
-        await deps.workbench.comment(id, `Kevin's words (Telegram, ${day}): "${words}". Bullpen cleared the blocker and moved the ticket to Ready on them.`);
+        await deps.workbench.comment(id, `Kevin's words (Telegram, ${day}): "${words}". Bullpen cleared the blocker and moved the ticket to Ready on them.`, NEXT_AGENT_NOTE);
       } catch (error) {
         commented = false;
         appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'error', ticket: id, payload: { stage: 'release_comment', message: error instanceof Error ? error.message : String(error) } });

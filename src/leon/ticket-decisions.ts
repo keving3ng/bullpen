@@ -1,3 +1,4 @@
+import { NEXT_AGENT_NOTE } from '../clients/comment-parts.js';
 import { findPrototypeTicket } from '../store/prototypes.js';
 import { letsRunsChangeCode, recordCodeLifecycle } from '../project-lifecycle.js';
 import { createHash } from 'node:crypto';
@@ -294,13 +295,13 @@ async function writeAnswer(deps: TicketDecisionDeps, answer: TicketAnswer): Prom
   }
   const line = decisionLine(answer.ask, answer.answer, deps.now());
   if (!answer.resolves) {
-    await deps.workbench.comment(state.ticket.id, `${line} Recorded by Bullpen; this answer does not resolve the blocker, so the ticket stays as it is.`);
+    await deps.workbench.comment(state.ticket.id, `${line} Recorded by Bullpen; this answer does not resolve the blocker, so the ticket stays as it is.`, NEXT_AGENT_NOTE);
     return { result: 'recorded' };
   }
   const refusal = answerRefusal(state, answer, deps);
   if (refusal !== undefined) {
     const not = answer.closes === undefined ? 'not moved to Ready' : `not closed as ${answer.closes}`;
-    await deps.workbench.comment(state.ticket.id, `${line} Recorded by Bullpen; ${not}: ${refusal}.`);
+    await deps.workbench.comment(state.ticket.id, `${line} Recorded by Bullpen; ${not}: ${refusal}.`, NEXT_AGENT_NOTE);
     return { result: 'refused', reason: refusal };
   }
   if (answer.closes !== undefined) return closeTicket(deps, state, answer, answer.closes);
@@ -317,7 +318,7 @@ async function writeAnswer(deps: TicketDecisionDeps, answer: TicketAnswer): Prom
   try {
     const where = fold ? '' : (isPrototypeFiled ? ' Its acceptance was left as the approved brief wrote it.' : ' The ticket is in a protected project, so its acceptance was left as written.');
     const lifecycle = switched ? ` ${project.name} runs now follow the normal code lifecycle and may change code and tests.` : '';
-    await deps.workbench.comment(state.ticket.id, `${line} Bullpen cleared the blocker and moved the ticket to Ready on Kevin's answer.${where}${lifecycle}`);
+    await deps.workbench.comment(state.ticket.id, `${line} Bullpen cleared the blocker and moved the ticket to Ready on Kevin's answer.${where}${lifecycle}`, NEXT_AGENT_NOTE);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     appendEvent(deps.db, deps.redactor, { actor: BULLPEN_ACTOR, kind: 'error', ticket: state.ticket.id, payload: { stage: 'ticket_answer_comment', message } });

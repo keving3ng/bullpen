@@ -36,6 +36,7 @@ interface World {
   owners: Map<string, string>;
   writes: string[];
   comments: string[];
+  shapes: unknown[];
   fail: Map<string, () => Error | undefined>;
   tick(): Promise<void>;
   claimAs(agent: string, id: string): void;
@@ -52,6 +53,7 @@ function world(options: { mode?: RerouteMode; tickets?: WorkbenchTaskDetail[]; a
   const owners = new Map<string, string>();
   const writes: string[] = [];
   const comments: string[] = [];
+  const shapes: unknown[] = [];
   const fail = new Map<string, () => Error | undefined>();
   const settings = { mode: options.mode ?? 'on', agents: options.agents ?? [CODEX] };
   const find = (id: string): WorkbenchTaskDetail => {
@@ -101,16 +103,17 @@ function world(options: { mode?: RerouteMode; tickets?: WorkbenchTaskDetail[]; a
         owners.delete(id);
         change(id, { status: 'ready', claimActive: false });
       },
-      async comment(id, body) {
+      async comment(id, body, shape) {
         called('comment', id);
         comments.push(body);
+        if (shape !== undefined) shapes.push(shape);
       },
     },
   };
   const reroute = createRerouter(deps);
   if (options.proven !== false) prove(db);
   return {
-    deps, tickets, owners, writes, comments, fail,
+    deps, tickets, owners, writes, comments, shapes, fail,
     async tick() {
       const open = [...tickets.values()].filter((ticket) => ticket.status !== 'done' && ticket.status !== 'cancelled');
       const listed = [...new Set([...open.map((ticket) => ticket.projectId), 'site'])].map((projectId) => ({ projectId, open: open.filter((ticket) => ticket.projectId === projectId) }));
@@ -226,6 +229,7 @@ test('BULLPEN-288: a transfer keeps status, priority, labels and dependencies, h
   assert.deepEqual(after, before);
   assert.deepEqual(w.writes, ['claim SITE-9', 'patch SITE-9', 'comment SITE-9', 'release SITE-9'], 'changed only under Bullpen\'s claim');
   assert.match(w.comments[0] ?? '', /claim this ticket before you start[\s\S]*gives no approval/);
+  assert.deepEqual(w.shapes, [{ type: 'note', to: 'codex-mac' }], 'BULLPEN-621: the offer is a note to the agent it names');
   await w.tick();
   assert.equal(w.writes.length, 4, 'a repeated event does nothing');
   w.claimAs('codex-mac', 'SITE-9');

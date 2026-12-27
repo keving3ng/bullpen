@@ -314,7 +314,7 @@ test('listComments reads the task detail and keeps the latest comments, oldest f
   ];
   const fake = makeFake(200, { ...TASK_JSON, events });
   const comments = await clientWith(fake).listComments('T-1', 2);
-  assert.equal(fake.calls[0]?.url, 'http://wb.test/api/tasks/T-1');
+  assert.equal(fake.calls[0]?.url, 'http://wb.test/api/tasks/T-1?events=full');
   assert.deepEqual(comments, [{ actor: 'bullpen-triage', body: 'two', actorAuthenticated: false, createdAt: undefined }, { actor: 'human', body: 'three', actorAuthenticated: true, createdAt: 1700000000 }]);
   await assert.rejects(clientWith(makeFake(200, TASK_JSON)).listComments('T-1', 2), WorkbenchError);
 });

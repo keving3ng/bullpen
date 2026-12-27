@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
+import { NEXT_AGENT_NOTE } from '../clients/comment-parts.js';
 import { sleepUnlessAborted } from '../async.js';
 import type { KegSelfDeployRow } from '../clients/keg-self-deploys.js';
 import { WorkbenchError } from '../clients/workbench.js';
@@ -1745,7 +1746,7 @@ export class ReleaseJob {
 
   private async commentFinding(row: ReleaseRow, id: string, findings: string): Promise<void> {
     try {
-      await this.deps.workbench.comment(id, this.deps.redactor.redact(`The release reviewer refused this change, so it is Ready to be fixed again.\n\n${UNRUN_COMMAND_NOTE}\n${findings}`));
+      await this.deps.workbench.comment(id, this.deps.redactor.redact(`The release reviewer refused this change, so it is Ready to be fixed again.\n\n${UNRUN_COMMAND_NOTE}\n${findings}`), NEXT_AGENT_NOTE);
     } catch (error) {
       this.event('error', { stage: 'release_finding_comment', release: row.id, ticket: id, message: errorMessage(error) });
     }

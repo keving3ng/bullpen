@@ -92,7 +92,7 @@ async function handBackToTriage(deps: DependencyUnblockDeps, ticket: WorkbenchTi
   if (wasHandedBack(deps.db, ticket.id, dependency)) return undefined;
   await deps.workbench.updateTicket(ticket.id, ticket.version, { status: NEEDS_SPEC_STATUS, blocker: null });
   try {
-    await deps.workbench.comment(ticket.id, `Bullpen: the blocker task ${dependency} was cancelled, so this ticket went back to triage. Triage: decide whether it can go ahead without ${dependency}, needs changing, or is no longer wanted; ask Kevin only if you cannot tell.`);
+    await deps.workbench.comment(ticket.id, `Bullpen: the blocker task ${dependency} was cancelled, so this ticket went back to triage. Triage: decide whether it can go ahead without ${dependency}, needs changing, or is no longer wanted; ask Kevin only if you cannot tell.`, { type: 'note', to: 'Triage' });
   } catch (error) {
     logError(deps, ticket.id, error);
   }

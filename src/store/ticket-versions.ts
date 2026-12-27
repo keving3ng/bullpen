@@ -45,8 +45,8 @@ export function recordingOwnVersions(client: WorkbenchClient, db: DatabaseSync, 
       await client.heartbeat(id, claimToken);
       await reread(id);
     },
-    async comment(id, body) {
-      await client.comment(id, body);
+    async comment(id, text, shape) {
+      await client.comment(id, text, shape);
       await reread(id);
     },
   };

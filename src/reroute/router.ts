@@ -272,7 +272,7 @@ async function offerUnderClaim(deps: RerouterDeps, transfer: Transfer, recommend
   const problem = await handoffProblem(deps, recommendation, { ...ticket, status: READY, claimActive: false });
   if (problem !== undefined) return problem;
   await deps.workbench.updateTicket(transfer.ticket, ticket.version, { labels: [...ticket.labels, rerouteLabel(transfer.agent)] }, claimToken);
-  await deps.workbench.comment(transfer.ticket, offerText(transfer.agent, recommendation.reasons));
+  await deps.workbench.comment(transfer.ticket, offerText(transfer.agent, recommendation.reasons), { type: 'note', to: transfer.agent });
   return undefined;
 }
 

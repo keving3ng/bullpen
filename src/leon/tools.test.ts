@@ -86,6 +86,7 @@ interface Harness {
   setTicketAuth(fields: Pick<WorkbenchTicket, 'createdByAuthenticated' | 'createdAt'>): void;
   updated: unknown[][];
   comments: string[][];
+  shapes: unknown[];
   setTicketLabels(labels: string[]): void;
   setBlocker(blocker: TicketBlocker | undefined): void;
 }
@@ -130,6 +131,7 @@ function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string
   let ticketLabels: string[] = [];
   let blocker: TicketBlocker | undefined;
   const comments: string[][] = [];
+  const shapes: unknown[] = [];
   let updateFails = false;
   let sendFails = false;
   const updated: unknown[][] = [];
@@ -151,8 +153,9 @@ function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string
     claim: notUsed,
     heartbeat: notUsed,
     release: notUsed,
-    comment: async (id, body) => {
+    comment: async (id, body, shape) => {
       comments.push([id, body]);
+      if (shape !== undefined) shapes.push(shape);
     },
     createDocument: notUsed,
     submitDocument: notUsed,
@@ -204,6 +207,7 @@ function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string
     usageOverride: usageOverrideEnabled,
   };
   return {
+    shapes,
     checked,
     setSendBack: (value) => {
       sendBack = value;
@@ -1894,6 +1898,7 @@ test('comment_ticket lets Leon comment on a human-step or human-only ticket, wit
     assert.equal(result.isError, false, result.text);
     assert.equal(result.text, 'commented on POUR-1');
     assert.deepEqual(h.comments, [['POUR-1', 'Steps for Kevin: 1. rotate the token']]);
+    assert.deepEqual(h.shapes, [{ type: 'note', to: 'Kevin' }], 'BULLPEN-621');
     assert.deepEqual(h.dispatched, []);
     assert.deepEqual(h.updated, []);
   }
@@ -1915,6 +1920,7 @@ test('BULLPEN-143: release_blocked_ticket moves a blocked ticket to Ready on Kev
     assert.match(result.text, /^Bullpen \(code\): POUR-1 moved to Ready with the blocker cleared/, owner);
     assert.deepEqual(ok.updated, [['POUR-1', 1, { status: 'ready', blocker: null }]], owner);
     assert.match(ok.comments[0]?.[1] ?? '', /^Kevin's words \(Telegram, [0-9-]+\): "accept it as is"\./, owner);
+    assert.deepEqual(ok.shapes, [{ type: 'note', to: 'the next agent' }], `BULLPEN-621: ${owner}`);
     assert.equal(events(ok.db).find((event) => event.kind === 'ticket_decision')?.ticket, 'POUR-1', owner);
   }
   const cases: [string, Harness, string, RegExp][] = [

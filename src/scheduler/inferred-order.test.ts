@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import type { WorkbenchTaskDetail } from '../clients/workbench.js';
+import type { WorkbenchClient, WorkbenchTaskDetail } from '../clients/workbench.js';
 import type { ProjectConfig } from '../config.js';
 import { openDatabase } from '../store/db.js';
 import { listEvents } from '../store/events.js';
@@ -30,12 +30,13 @@ function harness(specs: Record<string, Spec>) {
   }]));
   const patches: Array<[string, unknown]> = [];
   const comments: string[] = [];
+  const labels: unknown[] = [];
   const get = (id: string): WorkbenchTaskDetail => {
     const task = tasks.get(id);
     if (task === undefined) throw new Error(`no task ${id}`);
     return task;
   };
-  const workbench: OrderingWorkbench = {
+  const workbench: OrderingWorkbench & Pick<WorkbenchClient, 'comment'> = {
     async listTasks(projectId) {
       return [...tasks.values()].filter((task) => task.projectId === projectId && !['done', 'cancelled'].includes(task.status));
     },
@@ -46,6 +47,7 @@ function harness(specs: Record<string, Spec>) {
       const task = get(id);
       assert.equal(version, task.version, `${id}: PATCH names the current version`);
       patches.push([id, patch['depends_on']]);
+      if ('inferred_dependencies' in patch) labels.push([id, patch['inferred_dependencies']]);
       const next = { ...task, version: task.version + 1, dependsOn: patch['depends_on'] as string[] };
       tasks.set(id, next);
       return next;
@@ -57,7 +59,7 @@ function harness(specs: Record<string, Spec>) {
   const db = openDatabase(':memory:');
   const sweep = createOrderingSweeper({ db, redactor: new Redactor(), projects: PROJECTS, workbench, now: () => new Date('2026-12-22T21:00:00Z') });
   const events = () => listEvents(db, 0, 1000).filter((event) => event.kind === 'inferred_order').map((event) => [event.ticket, event.payload['result']]);
-  return { db, tasks, patches, comments, sweep, events, set: (id: string, change: Partial<WorkbenchTaskDetail>) => tasks.set(id, { ...get(id), ...change }) };
+  return { db, tasks, patches, comments, labels, sweep, events, set: (id: string, change: Partial<WorkbenchTaskDetail>) => tasks.set(id, { ...get(id), ...change }) };
 }
 
 test('BULLPEN-318: a ticket\'s scope is the files it names; a test file and its source are one module; vague or sweeping text is ambiguous', () => {
@@ -89,7 +91,8 @@ test('BULLPEN-318: a Ready ticket overlapping a claimed one gets one inferred ed
   await h.sweep();
   assert.deepEqual(h.patches, [['P-2', ['P-50', 'P-1']]]);
   assert.deepEqual([...inferredWaitsOf(h.db, 'P-2')], ['P-1']);
-  assert.deepEqual(h.comments, ['P-2: Bullpen: inferred ordering, not a real prerequisite: P-2 waits for P-1: both name src/scheduler/heartbeat.test.ts. It is removed when P-1 is no longer being worked on.']);
+  assert.deepEqual(h.labels, [['P-2', [{ id: 'P-1', reason: 'P-2 waits for P-1: both name src/scheduler/heartbeat.test.ts' }]]], 'BULLPEN-621: the edge is labelled on the ticket');
+  assert.deepEqual(h.comments, [], 'BULLPEN-621: and no note is posted');
   assert.deepEqual(h.events(), [['P-5', 'ambiguous'], ['P-2', 'added']]);
 });
 
@@ -129,7 +132,7 @@ test('BULLPEN-318: an inferred edge clears when the earlier ticket is done or ca
     await h.sweep();
     assert.deepEqual(h.patches.at(-1), ['P-2', ['P-50']], status);
     assert.equal(inferredWaitsOf(h.db, 'P-2').size, 0, status);
-    assert.equal(h.comments.length, 1, `BENCH-344: ${status}: the removal posts no comment`);
+    assert.equal(h.comments.length, 0, `BENCH-344: ${status}: neither the edge nor its removal posts a comment`);
     assert.deepEqual(h.events().at(-1), ['P-2', 'cleared'], status);
   }
   const h = harness({ 'P-1': { priority: 1, status: 'in_progress', claimActive: true, description: 'src/a.ts' }, 'P-2': { priority: 2, description: 'src/a.ts' } });

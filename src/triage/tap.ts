@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { NEXT_AGENT_NOTE } from '../clients/comment-parts.js';
 import { WorkbenchError } from '../clients/workbench.js';
 import { isWithdrawnButton } from '../messaging/withdrawn-buttons.js';
 import type { TicketState, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
@@ -77,7 +78,7 @@ interface TapOutcome {
 
 async function patchThenComment(deps: TriageTapDeps, state: TicketState, answer: Answer, write: AnswerWrite): Promise<TapOutcome> {
   const updated = write.patch === undefined ? undefined : await deps.workbench.updateTicket(state.ticket.id, write.boundVersion, write.patch);
-  await deps.workbench.comment(state.ticket.id, choiceComment(answer));
+  await deps.workbench.comment(state.ticket.id, choiceComment(answer), NEXT_AGENT_NOTE);
   return { result: write.result, updated };
 }
 
