@@ -48,6 +48,9 @@ RUN groupadd -g 1004 coordshot \
 RUN groupadd -g 1005 coorddeps \
  && useradd -u 1005 -g 1005 -M -d /nonexistent -s /usr/sbin/nologin coorddeps
 
+RUN groupadd -g 1006 coordjob \
+ && useradd -u 1006 -g 1006 -M -d /nonexistent -s /usr/sbin/nologin coordjob
+
 WORKDIR /app
 COPY --from=test /tmp/tests-passed /tmp/tests-passed
 COPY --from=build /src/package.json /src/package-lock.json ./
@@ -62,6 +65,7 @@ ENV BULLPEN_GUARDED_COORD_UID=1002 BULLPEN_GUARDED_COORD_GID=1002
 ENV BULLPEN_PROTOTYPE_COORD_UID=1003 BULLPEN_PROTOTYPE_COORD_GID=1003
 ENV BULLPEN_SCREENSHOT_UID=1004 BULLPEN_SCREENSHOT_GID=1004
 ENV BULLPEN_DEPS_UID=1005 BULLPEN_DEPS_GID=1005
+ENV BULLPEN_JOB_UID=1006 BULLPEN_JOB_GID=1006
 VOLUME /data
 EXPOSE 8410
 ENTRYPOINT ["/usr/bin/tini", "--"]

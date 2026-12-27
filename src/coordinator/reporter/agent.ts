@@ -3,12 +3,17 @@ import type { ChildProcess } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import type { CoordUser } from '../../config.js';
 import { createAgentReceiverSend, createAgentStartSend } from '../../clients/agent-receiver.js';
 import { sleep } from '../../async.js';
 import { errorMessage } from '../../errors.js';
 import { Redactor } from '../../store/redact.js';
+import { checkoutEnv, createCheckout, fillCheckout } from './checkout.js';
+import type { Checkout } from './checkout.js';
+import { collectFiles } from './collect.js';
 import { jobSecretForms, RefusedError } from './contract.js';
 import type { Job, SendStart, Start } from './contract.js';
+import { takeJobUser } from './job-user.js';
 import { report } from './report.js';
 import { takeRunToken } from './run-token.js';
 import { Spool } from './spool.js';
@@ -51,12 +56,33 @@ async function requestStart(send: SendStart, stop: AbortSignal): Promise<Start> 
   }
 }
 
-function spawnJob(job: Job): ChildProcess {
-  const env = { PATH: process.env['PATH'], HOME: homedir(), ...job.env, ...job.secretEnv };
-  const child = spawn(job.command, job.args, { cwd: homedir(), env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
+function spawnJob(job: Job, user: CoordUser | undefined, checkout: Checkout | undefined): ChildProcess {
+  const own = checkout === undefined ? {} : checkoutEnv(checkout);
+  const env = { PATH: process.env['PATH'], HOME: homedir(), ...job.env, ...job.secretEnv, ...own };
+  const cwd = checkout?.repoDir ?? homedir();
+  const child = spawn(job.command, job.args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: true, ...user });
   child.stdin.on('error', (error) => log(`the command did not read its whole prompt: ${errorMessage(error)}`));
   child.stdin.end(job.prompt);
   return child;
+}
+
+interface Prepared {
+  checkout?: Checkout;
+  startFailure?: string;
+}
+
+async function prepare(job: Job, user: CoordUser | undefined): Promise<Prepared> {
+  if (job.workspace === undefined && user === undefined) return {};
+  try {
+    const path = process.env['PATH'] ?? '';
+    const checkout = createCheckout({ PATH: path, ...job.env, ...job.secretEnv }, user);
+    if (job.workspace !== undefined) await fillCheckout(checkout, job.workspace);
+    return { checkout };
+  } catch (error) {
+    const startFailure = redact(`could not prepare the checkout: ${errorMessage(error)}`);
+    log(startFailure);
+    return { startFailure };
+  }
 }
 
 async function main(): Promise<void> {
@@ -65,6 +91,7 @@ async function main(): Promise<void> {
   const base = required('BULLPEN_AGENT_URL', process.env['BULLPEN_AGENT_URL']).replace(/\/+$/, '');
   const runUrl = `${base}/agent/runs/${runId}`;
   redactor.register(containerToken);
+  const user = takeJobUser(process.env, log);
   const stop = new AbortController();
   for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => stop.abort());
 
@@ -74,8 +101,10 @@ async function main(): Promise<void> {
   const spoolPath = join(mkdtempSync(join(homedir(), '.reporter-')), 'spool');
   const spool = new Spool(spoolPath);
   const send = createAgentReceiverSend(`${runUrl}/records`, fetch, runToken);
-  const child = stop.signal.aborted ? undefined : spawnJob(job);
-  await report({ child, spool, spoolPath, runId, send, log, redact });
+  const { checkout, startFailure } = await prepare(job, user);
+  const child = stop.signal.aborted || startFailure !== undefined ? undefined : spawnJob(job, user, checkout);
+  const collect = checkout === undefined ? undefined : () => collectFiles(checkout, redact);
+  await report({ child, spool, spoolPath, runId, send, log, redact, collect, startFailure });
 }
 
 main().catch((error: unknown) => {
