@@ -183,10 +183,11 @@ async function noteFrom(box: Box, repo: Repo, known: readonly string[]): Promise
   return { kind: 'note', text };
 }
 
-async function takePlan(box: Box, repo: Repo): Promise<string> {
+async function takePlan(box: Box, repo: Repo, seen: string[]): Promise<string> {
   const folder = join(box.folder, 'job');
+  const plan = await runAs(box.codexUser, ['cat', join(folder, 'plan.md')], '/', codexEnv(box));
+  seen.push(...await signInSecrets(box));
   await own(box.gitUser, folder);
-  const plan = await runAs(repo.user, ['cat', join(folder, 'plan.md')], '/', repo.env);
   await trustedGit(repo, ['checkout', '--quiet', '--force', 'HEAD', '--', '.']);
   await trustedGit(repo, ['clean', '-ffdxq']);
   await rm(join(folder, 'plan.md'), { force: true });
@@ -208,7 +209,7 @@ export async function work(deps: WorkDeps, job: Job, stop: () => Promise<string 
     const watch = { stop, deadline: Date.now() + RUN_LIMIT_MS };
     const why = await advisedRun(job, {
       run: (turn) => runCodex(deps, repo.tree, job, turn, watch),
-      takePlan: () => takePlan(box, repo),
+      takePlan: () => takePlan(box, repo, before),
       stop,
     });
     if (why !== undefined) return { kind: 'stopped', why };
