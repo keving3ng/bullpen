@@ -268,7 +268,16 @@ function errorName(cause: unknown): string {
 
 function describeFailure(method: string, cause: unknown): string {
   if (cause instanceof TelegramApiError) return cause.message;
-  return `${method} failed: ${errorName(cause)}`;
+  const code = networkCode(cause);
+  return `${method} failed: ${errorName(cause)}${code === undefined ? '' : ` (${code})`}`;
+}
+
+const NETWORK_CODE_PATTERN = /^[A-Z][A-Z0-9_]*$/;
+
+function networkCode(cause: unknown): string | undefined {
+  const inner = cause instanceof Error ? cause.cause : undefined;
+  const code = isRecord(inner) ? inner['code'] : undefined;
+  return typeof code === 'string' && NETWORK_CODE_PATTERN.test(code) ? code : undefined;
 }
 
 function appendAlbum(form: FormData, caption: string, photos: readonly Uint8Array[]): void {
@@ -280,6 +289,7 @@ function appendAlbum(form: FormData, caption: string, photos: readonly Uint8Arra
 
 const TOPIC_GONE = 'topic gone';
 const TOPIC_GONE_PATTERN = /thread not found|TOPIC_(?:DELETED|CLOSED|ID_INVALID)/i;
+const NOT_MODIFIED_PATTERN = /message is not modified/i;
 
 export function isTopicGone(error: unknown): boolean {
   return error instanceof Error && error.message.includes(`(${TOPIC_GONE})`);
@@ -291,6 +301,7 @@ class TelegramApiError extends Error {
     readonly status: number,
     readonly retryAfterS?: number,
     topicGone = false,
+    readonly notModified = false,
   ) {
     super(`${method} failed: HTTP ${status}${topicGone ? ` (${TOPIC_GONE})` : ''}`);
     this.name = 'TelegramApiError';
@@ -394,8 +405,8 @@ export function createTelegram(opts: TelegramOptions): Telegram {
     const response = await opts.fetch(`${API_BASE}/bot${opts.token}/${method}${query}`, init);
     if (!response.ok) {
       const retryAfterS = response.status === HTTP_TOO_MANY_REQUESTS ? await retryAfterOf(response) : undefined;
-      const topicGone = response.status === HTTP_BAD_REQUEST && TOPIC_GONE_PATTERN.test(await descriptionOf(response));
-      throw new TelegramApiError(method, response.status, retryAfterS, topicGone);
+      const refusal = response.status === HTTP_BAD_REQUEST ? await descriptionOf(response) : '';
+      throw new TelegramApiError(method, response.status, retryAfterS, TOPIC_GONE_PATTERN.test(refusal), NOT_MODIFIED_PATTERN.test(refusal));
     }
     return response.json();
   }
@@ -421,6 +432,7 @@ export function createTelegram(opts: TelegramOptions): Telegram {
     try {
       await postWithRetry('editMessageReplyMarkup', { chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: [] } });
     } catch (cause) {
+      if (cause instanceof TelegramApiError && cause.notModified) return;
       logError(describeFailure('acknowledgeTap', cause));
     }
   }

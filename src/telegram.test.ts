@@ -323,3 +323,30 @@ test('LEON-REPLY-7: a long reply with one part Telegram refuses still sends the 
     assert.ok(t.events.some((event) => event.kind === 'error' && /HTTP 400/.test(String(event.payload['message']))), label);
   }
 });
+
+test('BULLPEN-196: clearing buttons a second tap already cleared is not an error; any other 400 still is', async () => {
+  const tap = { update_id: 1, callback_query: { id: 'c1', data: 'ask:1:0', from: { id: OWNER }, message: { message_id: 7, chat: { id: OWNER, type: 'private' } } } };
+  const cases: [string, string[]][] = [
+    ['Bad Request: message is not modified: specified new message content and reply markup are exactly the same', []],
+    ['Bad Request: message to edit not found', ['acknowledgeTap']],
+  ];
+  for (const [description, errors] of cases) {
+    const t = setup((call) => {
+      if (call.url.includes('getUpdates')) return updatesResponse([tap]);
+      if (call.url.includes('editMessageReplyMarkup')) return new Response(JSON.stringify({ ok: false, description }), { status: 400 });
+      return updatesResponse([]);
+    });
+    await t.telegram.pollOnce();
+    assert.ok(t.calls.some((call) => call.url.includes('editMessageReplyMarkup')), description);
+    assert.deepEqual(t.events.filter((event) => event.kind === 'error').map((event) => event.payload['message']), errors.map(() => 'editMessageReplyMarkup failed: HTTP 400'), description);
+  }
+});
+
+test('BULLPEN-196: a dropped getUpdates connection logs one short line with the network code and never the URL', async () => {
+  const dropped = new TypeError('fetch failed', { cause: Object.assign(new Error(`read ECONNRESET https://api.telegram.org/bot${TOKEN}/getUpdates`), { code: 'ECONNRESET' }) });
+  const t = setup((_call, index) => (index === 0 ? dropped : updatesResponse([msg(4, OWNER, 'still here')])));
+  await t.telegram.pollOnce();
+  await t.telegram.pollOnce();
+  assert.deepEqual(t.events.map((event) => [event.kind, event.payload['message']]), [['warn', 'getUpdates failed: TypeError (ECONNRESET)']]);
+  assert.deepEqual(t.received, ['still here']);
+});
