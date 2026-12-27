@@ -909,3 +909,19 @@ test('BULLPEN-491: with the newsletter on, questions never send on their own; on
   assert.equal(sends(), 2, 'the next morning, even if Bullpen was down at 08:00');
   assert.equal(t.chat.has(first), false, 'yesterday\'s Ready message is replaced, not stacked');
 });
+
+test('BULLPEN-399: an emergency is sent at once while an older notice still waits for Telegram', async () => {
+  const db = openDatabase(':memory:');
+  const sent: string[] = [];
+  const notifier = createNotifier({
+    db, redactor: new Redactor(), tz: TZ, now: () => DAYTIME,
+    send: async (text) => {
+      if (text === 'older notice') throw new SendFailure('Telegram HTTP 502', true, 0);
+      sent.push(text);
+    },
+  });
+  assert.equal(await notifier.notify({ kind: 'command_reply', text: 'older notice' }), 'queued');
+  assert.equal(await notifier.notify({ kind: 'exception', ref: DATA_DISK_FULL, text: 'The data disk is full.' }), 'sent');
+  assert.deepEqual(sent, ['The data disk is full.']);
+  db.close();
+});
