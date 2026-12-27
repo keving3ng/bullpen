@@ -23,6 +23,7 @@ import type { LiveCheckOutcome } from './live-check.js';
 import { placeHold } from '../holds.js';
 import { TICKET_ID, QUEUE_DISPATCH, CLAIM_TOKEN, SECRETS, DONE_RESULT, blockerIn, kills, PROTOTYPE_USER, makeHarness, dispatchAndWait, writes, COORD_USER, waitFor, recordingPacer, PAUSED, API_CREDIT_ONLY, insertOverflowCost, MINT_PATH, DEACTIVATE_DURING_MINT, selfDeployView, succeededView, recordFor, SELF_DEPLOY_OPTIONS, selfHarness, PROTECTED_RUN, rawDiff, finalTicketWrite, PR_URL, PR_DONE_RESULT, pullView, MAIN_BEFORE, mainListing, prHarness, patches, COMMITTED_RESULT, deniedHarness, lastBlocker, dispatchRunning, HAIKU_BLOCKED, PROPOSAL, BLOCKED_RESULT, STUCK_RESULT, CHEAPER, fixtureRecords, savedUpTo, saveRecords, rebuildSaved, asSaved } from './supervisor-harness.test.js';
 import type { FakeOptions, SpawnRecord, Harness, RecordedRun } from './supervisor-harness.test.js';
+import { applyModelSettings } from '../model-roles.js';
 
 test('BULLPEN-430: a run whose command is not known to be safe is stopped only for that very command', async () => {
   const command = { text: './ship.sh npm run build', tooLong: false };
@@ -180,6 +181,16 @@ for (const cheaper of ['haiku', 'sonnet']) test(`BULLPEN-307, BULLPEN-450: a ${c
     { runId, model: OPUS, reason: 'visual_midrun', from: cheaper, path: 'web/app.css' },
   ]);
   assert.deepEqual([h.runRow(runId)?.['status'], h.runRow(runId)?.['retry_model']], ['done', OPUS]);
+});
+
+test('BULLPEN-639: a visual ticket set to Sonnet runs and edits visual files on Sonnet, and model_choice carries the settings revision', async (t) => {
+  applyModelSettings({ revision: 6, models: { ticket_visual: 'sonnet' } });
+  t.after(() => applyModelSettings({ revision: 0, models: {} }));
+  const h = makeHarness({ fixture: 'stream-visual-edit.jsonl', ticketFields: { complexity: 2 }, ticketLabels: ['ui'], claimLabels: ['ui'], result: DONE_RESULT });
+  const runId = await dispatchAndWait(h);
+  assert.deepEqual(h.spawns.map(modelArg), ['claude-sonnet-5-6']);
+  assert.equal((h.spawns[0]?.args[1] ?? '').includes('## Visual changes need the frontier model'), false);
+  assert.deepEqual(h.events().filter((e) => e.kind === 'model_choice').map((e) => e.payload), [{ runId, model: 'claude-sonnet-5-6', reason: 'visual', complexity: 2, settingsRevision: 6 }]);
 });
 
 test('BULLPEN-450: a small ticket runs on Sonnet, and on Opus while the Sonnet usage window is near its limit', async () => {

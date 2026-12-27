@@ -1,3 +1,4 @@
+import { applyModelSettings } from '../model-roles.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DatabaseSync } from 'node:sqlite';
@@ -11,7 +12,7 @@ import { buildLeonTools } from './tools.js';
 import { seedDirectiveZero } from '../directives.js';
 import { realFsOps } from '../fs-ops.js';
 import { Redactor } from '../store/redact.js';
-import { bindToolsToTurn, createLeon, KEVIN_REPLY_FORMAT_REMINDER, LEON_ADVISOR_TRIAL, LeonTurnError, pendingAsksPreface, LEON_APOLOGY, LEON_AUTH_REPLY, LEON_MODEL, LEON_TIMEOUT_REPLY, MAIN_CONVERSATION } from './agent.js';
+import { bindToolsToTurn, createLeon, KEVIN_REPLY_FORMAT_REMINDER, LEON_ADVISOR_TRIAL, LeonTurnError, pendingAsksPreface, LEON_APOLOGY, LEON_AUTH_REPLY, LEON_TIMEOUT_REPLY, MAIN_CONVERSATION } from './agent.js';
 import type { LeonDeps, QueryFn } from './agent.js';
 import { TurnContext } from './turn-context.js';
 import type { TurnOrigin } from './turn-context.js';
@@ -155,6 +156,14 @@ test('reply text returned and both messages logged', async () => {
   ]);
 });
 
+test('BULLPEN-639: Leon runs on the model set for Leon', async (t) => {
+  applyModelSettings({ revision: 1, models: { leon: 'sonnet' } });
+  t.after(() => applyModelSettings({ revision: 0, models: {} }));
+  const { fake, leon } = setup([[successResult('ok', 's-1')]]);
+  await leon.handle('hi', kevin('hi'));
+  assert.deepEqual([fake.calls[0]?.model, fake.calls[0]?.fallbackModel], ['claude-sonnet-5-6', 'claude-sonnet-5-5']);
+});
+
 test('options pass tools: [] and allowedTools = mcp__bullpen__<each>', async () => {
   const { fake, leon } = setup([[successResult('ok', 's-1')]]);
   await leon.handle('hi', kevin('hi'));
@@ -164,7 +173,7 @@ test('options pass tools: [] and allowedTools = mcp__bullpen__<each>', async () 
   assert.deepEqual(options.allowedTools, ['mcp__bullpen__list_queue']);
   assert.equal(options.permissionMode, 'dontAsk');
   assert.deepEqual(options.settingSources, []);
-  assert.deepEqual([options.model, options.effort], [LEON_MODEL.model, LEON_MODEL.effort]);
+  assert.deepEqual([options.model, options.effort], ['claude-opus-5-6', 'medium']);
   assert.equal(options.fallbackModel, 'claude-opus-5-5');
   assert.equal(options.systemPrompt, LEON_SYSTEM_PROMPT);
   assert.equal(options.cwd, '/data');

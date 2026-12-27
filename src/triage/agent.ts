@@ -5,10 +5,8 @@ import { SUBMIT_DECISION_SHAPE } from './decision.js';
 import { TRIAGE_SYSTEM_PROMPT } from './prompt.js';
 import { consumeQuery, isolatedOptions } from '../sdk-query.js';
 import { abortAfter } from '../async.js';
-import { HAIKU } from '../models.js';
-import type { ModelSetting } from '../models.js';
+import { roleModel } from '../model-roles.js';
 
-export const TRIAGE_MODEL: ModelSetting = { model: HAIKU, effort: 'medium' };
 export const TRIAGE_MAX_TURNS = 4;
 export const TRIAGE_TIMEOUT_MS = 2 * 60_000;
 export const TRIAGE_MCP_SERVER = 'bullpen-triage';
@@ -64,7 +62,7 @@ export function buildTriageTools(session: QuerySession): SdkMcpToolDefinition[] 
 
 function triageOptions(deps: TriageQueryDeps, tools: SdkMcpToolDefinition[], abort: AbortController): Options {
   return isolatedOptions({
-    abort, systemPrompt: TRIAGE_SYSTEM_PROMPT, model: TRIAGE_MODEL, maxTurns: TRIAGE_MAX_TURNS, serverName: TRIAGE_MCP_SERVER,
+    abort, systemPrompt: TRIAGE_SYSTEM_PROMPT, model: roleModel('triage'), maxTurns: TRIAGE_MAX_TURNS, serverName: TRIAGE_MCP_SERVER,
     tools, toolNames: TRIAGE_TOOL_NAMES, buildServer: deps.buildServer,
   });
 }

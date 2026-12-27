@@ -4,6 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
+import type { ModelSetting } from '../models.js';
 import { fastModeOffArgs } from '../runtime-settings.js';
 import { buildReviewerEnv, registerReviewerCredentials } from './reviewer-env.js';
 import { reviewerArgs, reviewerModels } from './reviewer.js';
@@ -40,6 +41,7 @@ export interface ReviewerSettings {
   register: (value: string) => void;
   signal?: AbortSignal;
   workRoot?: string;
+  model?: ModelSetting;
 }
 
 export interface Reviewer {
@@ -64,7 +66,7 @@ function spawnReviewer(prompt: string, dir: string, settings: ReviewerSettings):
   registerReviewerCredentials(env, settings.register);
   env['CLAUDE_CODE_TMPDIR'] = dir;
   const { signal } = settings;
-  const child = spawn('claude', reviewerArgs(fastModeOffArgs(process.env)), { cwd: dir, env, stdio: ['pipe', 'pipe', 'inherit'], timeout: REVIEWER_TIMEOUT_MS, ...(signal === undefined ? {} : { signal }) });
+  const child = spawn('claude', reviewerArgs(fastModeOffArgs(process.env), settings.model), { cwd: dir, env, stdio: ['pipe', 'pipe', 'inherit'], timeout: REVIEWER_TIMEOUT_MS, ...(signal === undefined ? {} : { signal }) });
   const stdout = collectStdout(child);
   child.stdin.on('error', () => undefined);
   child.stdin.end(prompt);

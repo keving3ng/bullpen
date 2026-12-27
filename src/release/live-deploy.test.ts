@@ -1,3 +1,4 @@
+import { applyModelSettings } from '../model-roles.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -182,6 +183,14 @@ test('BULLPEN-583: the running version reviews the candidate, which never sees t
   assert.match(outcome.output, /^test\| probe wrote: \[\]$/m);
   assert.doesNotMatch(outcome.output, /(^|[\r\n])reviewer (usage|blocked tickets|critical):/);
   assert.deepEqual(notices, []);
+});
+
+test('BULLPEN-639: the release review runs on the model set for the reviewer', async (t) => {
+  applyModelSettings({ revision: 1, models: { release_reviewer: 'sonnet' } });
+  t.after(() => applyModelSettings({ revision: 0, models: {} }));
+  const { outcome, args } = await release(t);
+  assert.equal(outcome.code, 0, outcome.output);
+  assert.match(args, /\[--model\]\[claude-sonnet-5-6\]\[--effort\]\[medium\]\[--fallback-model\]\[claude-sonnet-5-5\]/);
 });
 
 test('BULLPEN-583: a .gitattributes change cannot hide contents from the reviewer', async (t) => {

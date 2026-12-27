@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { abortAfter } from '../async.js';
 import { errorMessage } from '../errors.js';
 import type { QueryFn } from '../leon/agent.js';
-import { SONNET_MEDIUM } from '../models.js';
+import { roleModel } from '../model-roles.js';
 import { consumeQuery, isolatedOptions } from '../sdk-query.js';
 import type { BuildServer } from '../sdk-query.js';
 import { TOKEN_REPORT_JOB_NAME } from '../store/jobs.js';
@@ -70,7 +70,7 @@ function ideaTool(session: IdeaSession): SdkMcpToolDefinition {
 
 function ideaOptions(deps: TokenReportDeps, session: IdeaSession, abort: AbortController): Options {
   return isolatedOptions({
-    abort, systemPrompt: SYSTEM_PROMPT, model: SONNET_MEDIUM, maxTurns: IDEA_MAX_TURNS, serverName: IDEA_SERVER,
+    abort, systemPrompt: SYSTEM_PROMPT, model: roleModel('reports'), maxTurns: IDEA_MAX_TURNS, serverName: IDEA_SERVER,
     tools: [ideaTool(session)], toolNames: [IDEA_TOOL], buildServer: deps.buildServer, extra: { maxBudgetUsd: IDEA_BUDGET_USD },
   });
 }

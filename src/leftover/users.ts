@@ -5,14 +5,17 @@ import { promisify } from 'node:util';
 import { sleepUnlessAborted } from '../async.js';
 import type { CoordUser } from '../config.js';
 import { createCoordExec, KILL_ALL_COORD_PROCESSES } from '../coordinator/coord-exec.js';
+import { roleModel } from '../model-roles.js';
 
 const run = promisify(execFile);
 const STEP_LIMIT_MS = 900_000;
 const OUTPUT_LIMIT = 64 * 1024 * 1024;
 const PID_NAME = /^\d+$/;
 
-const CONFIG = `model = "gpt-6.3-astra"
-model_reasoning_effort = "medium"
+function codexConfig(): string {
+  const { model, effort } = roleModel('chatgpt_implementer');
+  return `model = "${model}"
+model_reasoning_effort = "${effort}"
 approval_policy = "never"
 web_search = "disabled"
 cli_auth_credentials_store = "file"
@@ -29,6 +32,7 @@ hooks = false
 goals = false
 multi_agent = false
 `;
+}
 
 export interface Box {
   codex: string;
@@ -110,7 +114,7 @@ export async function stopCodexProcesses(box: Box): Promise<void> {
 
 export async function restoreCodexConfig(box: Box): Promise<void> {
   const script = 'umask 077; rm -f -- "$0" "$2"; printf "%s" "$1" > "$0"';
-  await runAs(box.codexUser, ['/bin/sh', '-c', script, join(box.home, 'config.toml'), CONFIG, join(box.home, '.env')], '/', codexEnv(box), RESTORE_LIMIT_MS);
+  await runAs(box.codexUser, ['/bin/sh', '-c', script, join(box.home, 'config.toml'), codexConfig(), join(box.home, '.env')], '/', codexEnv(box), RESTORE_LIMIT_MS);
 }
 
 export async function resetCodexHome(box: Box): Promise<void> {

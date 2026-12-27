@@ -23,6 +23,7 @@
 | `BULLPEN_CANARY_MAX_AGE_DAYS` | no | The rotation canary's max and act-at age in days, default `7`. A positive number (e.g. `14`, `0.5`); anything else is a config error |
 | `BULLPEN_BLOG_SCHEDULE` | no | Schedule of the opt-in `blog-draft` job (schedule grammar, `BULLPEN_TZ`), e.g. `days sun 10:00`. Unset or empty: no blog job at all (an existing row is deleted at start). An invalid schedule refuses to start. See "Leon's blog" |
 | `BULLPEN_BLOG_PUBLISH_URL` | no | https origin of kgeng.dev (no path), e.g. `https://kgeng.dev`. Unset or empty: `/publish <id>` only records Kevin's approval and nothing is sent Anything but an https origin refuses to start |
+| `BULLPEN_BOARDROOM_URL` | no | http(s) base URL of Boardroom. Set: Bullpen reads `GET /model-settings` there at start and every minute with the vault secret `boardroom-settings-token`, and uses those models per role. The last good copy is kept across restarts. Unset or empty: off, every role keeps its built-in model. Boardroom down never delays a run |
 | `BULLPEN_TRUSTED_PROXY` | for the web page | Comma-separated addresses of the reverse proxy in front of the web UI. Unset: the web page is refused to everyone |
 | `BULLPEN_WEB_CLIENT_NETS` | no | Comma-separated `address/prefix` networks the web UI may be read from. A built-in default applies. Anything invalid refuses to start |
 | `BULLPEN_PROJECTS_FILE` | no | Path of the real projects list; default `$BULLPEN_DATA_DIR/projects.json`. Missing or empty refuses to start |

@@ -113,6 +113,7 @@ import { touchesInstructionPath } from './instruction-paths.js';
 import { isPushMuted, MUTED_PUSH_STAGE } from '../store/push-mutes.js';
 import { CHEAPER_MODEL_VISUAL_NOTE, chooseModel, OPUS_MODEL } from './model.js';
 import type { ModelChoice } from './model.js';
+import { revisionField } from '../model-roles.js';
 import { isOpusModel, subagentModelEnv } from '../models.js';
 import { START_TEXT_CHANGED_OUTCOME } from '../ticket-starts.js';
 import { SELF_START_EVENT, ruleAllowsClaim } from '../scheduler/self-start-rule.js';
@@ -436,6 +437,7 @@ interface ActiveRun {
   model: string | undefined;
   modelRetryNote: string | undefined;
   visualSwitch: string | undefined;
+  visualAllowed: boolean;
   liveBase: string | undefined;
   proposal: ProposalRequest | undefined;
   choice: ChoiceQuestion | undefined;
@@ -1232,6 +1234,7 @@ export class Supervisor {
       model: undefined,
       modelRetryNote: undefined,
       visualSwitch: undefined,
+      visualAllowed: false,
       liveBase: undefined,
       proposal: undefined,
       choice: undefined,
@@ -2434,8 +2437,9 @@ export class Supervisor {
     const chosen = chooseModel(ticket, protectedProject, sonnetNearLimit);
     const choice: ModelChoice = !isOpusModel(chosen.model) && this.neededOpusBefore(run.ticketId) ? { model: OPUS_MODEL, reason: 'earlier_retry' } : chosen;
     run.model = choice.model;
+    run.visualAllowed = choice.reason === 'visual';
     this.deps.db.prepare('UPDATE runs SET model = ?, plain_title = ? WHERE id = ?').run(choice.model, plainTitle(ticket.title, run.ticketId, this.deps.config.projects.map(ticketPrefixOf)), run.runId);
-    this.runEvent(run, 'model_choice', { runId: run.runId, model: choice.model, reason: choice.reason, ...(ticket.complexity === undefined ? {} : { complexity: ticket.complexity }) });
+    this.runEvent(run, 'model_choice', { runId: run.runId, model: choice.model, reason: choice.reason, ...(ticket.complexity === undefined ? {} : { complexity: ticket.complexity }), ...revisionField() });
     return choice.model;
   }
 
@@ -2536,7 +2540,7 @@ export class Supervisor {
   private promptFor(run: ActiveRun, ticket: WorkbenchTicket, priorNote: string, budgetUsd: number | undefined): string {
     const deadlockNote = this.deps.config.actThenTell ? deadlockPromptNote(this.deps.db, ticket.id) : '';
     const depsNote = run.depsReady ? DEPS_READY_NOTE : '';
-    const visualNote = run.model !== undefined && !isOpusModel(run.model) ? CHEAPER_MODEL_VISUAL_NOTE : '';
+    const visualNote = !run.visualAllowed && run.model !== undefined && !isOpusModel(run.model) ? CHEAPER_MODEL_VISUAL_NOTE : '';
     const resumeNote = configChangeResumeNote(this.deps.db, ticket.id) + deployRetryResumeNote(this.deps.db, ticket.id);
     const base = buildCoordinatorPrompt(ticket, run.project, run.directive, this.deps.config.liveCheck, this.mayRedeployRun(run)) + this.lessonNote(run) + run.assumptionNote + this.limitsNote(run, budgetUsd) + visualNote + depsNote + deadlockNote + resumeNote + reworkPromptNote(this.deps.db, ticket.id) + priorNote;
     const restarted = run.restartNote === undefined ? base : `${base}\n${RESTART_HEADING}\n${RESTART_PREAMBLE} Why: ${run.restartNote}\n`;
@@ -2573,7 +2577,7 @@ export class Supervisor {
     const safeLine = redact(line);
     this.teeTranscript(run, safeLine);
     const context = {
-      runId: run.runId, project: run.project, atMs, activeRuns: this.active.size, model: run.model,
+      runId: run.runId, project: run.project, atMs, activeRuns: this.active.size, model: run.model, visualAllowed: run.visualAllowed,
       ending: run.termination !== undefined, checkoutDir: run.paths.worktreeDir, redact,
     };
     foldLine(run, tracker, context, safeLine, this.lineSink(run));
@@ -2590,7 +2594,7 @@ export class Supervisor {
   }
 
   private switchForVisualEdit(run: ActiveRun, path: string): void {
-    this.runEvent(run, 'model_choice', { runId: run.runId, model: OPUS_MODEL, reason: 'visual_midrun', from: run.model, path });
+    this.runEvent(run, 'model_choice', { runId: run.runId, model: OPUS_MODEL, reason: 'visual_midrun', from: run.model, path, ...revisionField() });
     if (run.child !== undefined) this.endAttempt(run, run.child);
   }
 

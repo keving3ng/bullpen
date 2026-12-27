@@ -252,6 +252,10 @@ CREATE TABLE IF NOT EXISTS web_sessions (
   expires_at TEXT NOT NULL,
   used INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS model_settings (
+  id INTEGER PRIMARY KEY CHECK(id = 1),
+  payload TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS ticket_own_versions (
   ticket TEXT PRIMARY KEY,
   version INTEGER NOT NULL,

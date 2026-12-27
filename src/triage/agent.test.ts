@@ -1,3 +1,7 @@
+import { createMessageRouter } from '../message-router.js';
+import { applyModelSettings } from '../model-roles.js';
+import { openDatabase } from '../store/db.js';
+import { Redactor } from '../store/redact.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
@@ -54,6 +58,16 @@ test('the query is text-only: cheap model, only submit_decision, no built-in too
   assert.equal(options?.persistSession, false);
   assert.deepEqual(capture.tools.map((tool) => tool.name), ['submit_decision']);
   assert.equal(capture.prompts[0], 'triage POUR-5');
+});
+
+test('BULLPEN-639: triage and the message router run on the models set for them', async (t) => {
+  applyModelSettings({ revision: 1, models: { triage: 'sonnet', router: 'opus' } });
+  t.after(() => applyModelSettings({ revision: 0, models: {} }));
+  const capture = newCapture();
+  await runTriageQuery({ query: scriptedQuery(capture, [], SUCCESS), buildServer: capturingServer(capture) }, 'triage POUR-5');
+  const route = createMessageRouter({ db: openDatabase(':memory:'), redactor: new Redactor(), query: scriptedQuery(capture, [], SUCCESS), admit: async () => true, now: () => new Date(), buildServer: capturingServer(capture) });
+  await route({ place: 'p', project: 'pour', facts: [], text: 'is it live?' });
+  assert.deepEqual(capture.options.map((options) => [options.model, options.effort]), [['claude-sonnet-5-6', 'medium'], ['claude-opus-5-6', 'low']]);
 });
 
 test('the first well-formed submission is kept; a malformed one gets an error the model can correct; a second is refused', async () => {

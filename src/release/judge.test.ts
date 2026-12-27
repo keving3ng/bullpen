@@ -1,3 +1,4 @@
+import { applyModelSettings } from '../model-roles.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -66,6 +67,16 @@ test('BULLPEN-583: only an exact yes on a readable diff confirms; a no, an uncle
     assert.deepEqual([sent?.options.tools, sent?.options.allowedTools, sent?.options.mcpServers], [[], [], {}], 'the judge holds no tool');
     assert.equal(sent?.prompt.split('</untrusted>').length, 3, 'the ticket and the diff cannot close their fences');
   }
+});
+
+test('BULLPEN-639: the close judge runs on the model set for it', async (t) => {
+  applyModelSettings({ revision: 1, models: { close_judge: 'sonnet' } });
+  t.after(() => applyModelSettings({ revision: 0, models: {} }));
+  const { dir, repo } = seed();
+  const sha = commit(repo, 'BULLPEN-1: total row', 'a.txt', 'total\n');
+  const run = judged(YES);
+  await run.judge({ seedDir: dir, shipped: new Set([sha]), released: new Set<string>() });
+  assert.equal(run.prompts[0]?.options.model, 'claude-sonnet-5-6');
 });
 
 test('BULLPEN-583: unshipped, partly live, over-long and unreadable work is never confirmed, and earlier released commits are judged with it', async () => {

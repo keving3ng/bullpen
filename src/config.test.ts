@@ -128,7 +128,7 @@ test('rejects duplicate project names', () => {
 });
 
 const CONFIG_KEYS = [
-  'actThenTell', 'allowUnisolated', 'apiCreditKeyId', 'baoAddr', 'baoRoleId', 'baoSecretIdFile', 'blogPrivateTerms', 'blogPublishUrl', 'blogSchedule', 'canaryMaxAgeDays', 'capture', 'commandMaxMinutes', 'coordMemoryCapMiB', 'coordUser',
+  'actThenTell', 'allowUnisolated', 'apiCreditKeyId', 'baoAddr', 'baoRoleId', 'baoSecretIdFile', 'blogPrivateTerms', 'blogPublishUrl', 'blogSchedule', 'boardroomUrl', 'canaryMaxAgeDays', 'capture', 'commandMaxMinutes', 'coordMemoryCapMiB', 'coordUser',
   'credentialProbe', 'dataDir', 'decisionQueue', 'depCache', 'depsUser', 'excludedProjects', 'factoryPhase', 'failoverCaps', 'gitIdentity', 'guardedCoordUser', 'healing', 'heartbeatMinutes', 'kegCliRepo', 'kegUrl', 'leonAdvisor', 'liveCheck', 'liveCheckProjects', 'projects', 'prototypeCoordUser', 'publicProjects', 'publicUrl', 'reroute', 'rotationWrites', 'runLimits', 'runtimeSettings', 'screenshotDiffRoutes', 'screenshotUser', 'screenshots', 'selfTrustedCreators', 'setupTiming', 'shadow', 'sttUrl', 'telegramOwnerId', 'ticketPriority', 'trustedProxies', 'trustedStarts', 'tz', 'usageOverride', 'usageTarget',
   'webClientNets', 'workbenchUrl',
 ];
@@ -274,6 +274,12 @@ test('BULLPEN_BLOG_SCHEDULE is validated with the schedule grammar', () => {
   assert.equal(loadConfig({ ...FULL_ENV, BULLPEN_BLOG_SCHEDULE: 'days sun 10:00' }, PROJECTS_JSON).blogSchedule, 'days sun 10:00');
   assert.throws(() => loadConfig({ ...FULL_ENV, BULLPEN_BLOG_SCHEDULE: 'weekly sunday' }, PROJECTS_JSON), (error: unknown) =>
     error instanceof ConfigError && /BULLPEN_BLOG_SCHEDULE/.test(error.message));
+});
+
+test('BULLPEN-639: BULLPEN_BOARDROOM_URL is optional and must be an http or https URL', () => {
+  assert.equal(loadConfig(FULL_ENV, PROJECTS_JSON).boardroomUrl, undefined);
+  assert.equal(loadConfig({ ...FULL_ENV, BULLPEN_BOARDROOM_URL: 'http://boardroom:8000' }, PROJECTS_JSON).boardroomUrl, 'http://boardroom:8000');
+  for (const bad of ['boardroom', 'file:///etc/passwd']) assert.throws(() => loadConfig({ ...FULL_ENV, BULLPEN_BOARDROOM_URL: bad }, PROJECTS_JSON), ConfigError, bad);
 });
 
 test('BULLPEN_BLOG_PUBLISH_URL must be an https origin', () => {

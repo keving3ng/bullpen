@@ -3,14 +3,12 @@ import type { McpSdkServerConfigWithInstance, SdkMcpToolDefinition } from '@anth
 import { z } from 'zod';
 import { abortAfter } from './async.js';
 import type { QueryFn } from './leon/agent.js';
-import { HAIKU } from './models.js';
-import type { ModelSetting } from './models.js';
+import { roleModel } from './model-roles.js';
 import { consumeQuery, isolatedOptions } from './sdk-query.js';
 import { appendEvent } from './store/events.js';
 import type { Redactor } from './store/redact.js';
 import { fenceUntrusted } from './untrusted.js';
 
-export const ROUTER_MODEL: ModelSetting = { model: HAIKU, effort: 'low' };
 export const ROUTER_PRIORITY = 1;
 const ROUTER_MAX_TURNS = 3;
 const ROUTER_TIMEOUT_MS = 60_000;
@@ -145,7 +143,7 @@ async function ask(deps: RouterDeps, input: RouteInput, turns: readonly { who: s
   let failure: string | undefined;
   try {
     const options = isolatedOptions({
-      abort, systemPrompt: ROUTER_SYSTEM_PROMPT, model: ROUTER_MODEL, maxTurns: ROUTER_MAX_TURNS, serverName: ROUTER_SERVER,
+      abort, systemPrompt: ROUTER_SYSTEM_PROMPT, model: roleModel('router'), maxTurns: ROUTER_MAX_TURNS, serverName: ROUTER_SERVER,
       tools: [decideTool(session)], toolNames: TOOL_NAMES, buildServer: deps.buildServer,
     });
     failure = await consumeQuery(deps.query, { prompt: routerPrompt(input, turns), options }, TIMEOUT_ERROR);

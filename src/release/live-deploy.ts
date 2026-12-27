@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url';
 import { abortAfter } from '../async.js';
 import { errorMessage } from '../errors.js';
 import type { CoordUser } from '../config.js';
+import { roleModel } from '../model-roles.js';
+import type { ModelSetting } from '../models.js';
 import { runAsCoord } from './run-as.js';
 import type { CoordCommand } from './run-as.js';
 
@@ -25,6 +27,7 @@ export interface LiveDeployJob {
   kegToken: string;
   attempt: string;
   reviewerCredential: { key: string; value: string };
+  reviewerModel?: ModelSetting;
   pollIntervalMs?: number;
 }
 
@@ -102,7 +105,7 @@ export function runLiveDeploy({ announceLoosening, signal, tests, user, ...job }
       const lost = { code: 1, output: `self-deploy failed: the review process ended without a result (${signal.aborted ? 'stopped' : `exit ${String(code)}`}) ${failure}`.trim() };
       void Promise.allSettled(pending).then(() => resolve(result ?? lost));
     });
-    child.send({ kind: 'job', job } satisfies ParentMessage);
+    child.send({ kind: 'job', job: { ...job, reviewerModel: roleModel('release_reviewer') } } satisfies ParentMessage);
     stopOnAbort(child, signal);
   });
 }

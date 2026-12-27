@@ -540,6 +540,7 @@ export function makeHarness(options: FakeOptions): Harness {
     leonAdvisor: false,
     shadow: { functions: [], dailyTokenCap: 300_000 },
     blogPublishUrl: undefined,
+    boardroomUrl: undefined,
     publicUrl: 'https://bullpen.example.test',
     sttUrl: 'http://stt',
     webClientNets: [],

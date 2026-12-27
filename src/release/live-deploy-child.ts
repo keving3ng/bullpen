@@ -36,7 +36,7 @@ async function runLiveDeploy(input: LiveDeployJob, runTests: () => Promise<Candi
   const print = (line: string): void => void lines.push(redactor.redact(line));
   const register = (value: string): void => void redactor.register(value);
   const source = { PATH: process.env['PATH'], [input.reviewerCredential.key]: input.reviewerCredential.value };
-  const reviewer = createReviewer({ source, register, signal, workRoot: dirname(input.recordFile) });
+  const reviewer = createReviewer({ source, register, signal, workRoot: dirname(input.recordFile), ...(input.reviewerModel === undefined ? {} : { model: input.reviewerModel }) });
   const files = virtualFiles(input);
   const deps: SelfDeployDeps = {
     git: gitRunner({ cwd: input.liveDir, env: input.gitEnv, globalArgs: ['--no-replace-objects'], signal }),

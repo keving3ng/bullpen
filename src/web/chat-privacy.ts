@@ -45,7 +45,7 @@ const PUBLIC_FIELDS: ReadonlyMap<string, readonly string[]> = new Map<string, re
   ['resource_limit', ['runId', 'orphan', 'reason', 'action', 'pid', 'processes', 'runs', 'command', 'commandRssMiB', 'biggestCommandMiB', 'totalRssMiB', 'capMiB', 'ageMin', 'limitMin', 'memorySource', 'note']],
   ['healing', ['condition', 'key', 'action', 'attempts', 'gaveUp', 'minutes', 'summary']],
   ['ticket_start', ['request', 'state']],
-  ['model_choice', ['runId', 'model', 'reason', 'complexity', 'from', 'path']],
+  ['model_choice', ['runId', 'model', 'reason', 'complexity', 'from', 'path', 'settingsRevision']],
   ['model_retry', ['runId', 'from', 'to', 'reason']],
 ]);
 const KEVIN_ACTOR = 'kevin';

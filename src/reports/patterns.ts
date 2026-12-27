@@ -16,15 +16,13 @@ import type { FindingAction } from '../audit/tickets.js';
 import { pruneTranscripts } from '../audit/transcripts.js';
 import { abortAfter } from '../async.js';
 import { knownLessonsNote, LESSON_AUDIT_RULE, LESSON_PROPOSAL_SCHEMA, lessonReport, markLessonsReported, MAX_PROPOSED_LESSONS, recordLessons } from '../lessons/propose.js';
-import { SONNET_MEDIUM } from '../models.js';
-import type { ModelSetting } from '../models.js';
+import { roleModel } from '../model-roles.js';
 import { consumeQuery, isolatedOptions } from '../sdk-query.js';
 import { PATTERNS_REPORT_JOB_NAME, retireSelfAuditOnceReplaced } from '../store/jobs.js';
 import type { Redactor } from '../store/redact.js';
 import { fenceUntrusted } from '../untrusted.js';
 import type { ReportDraft, ReportUsage, WeeklyReport } from './weekly.js';
 
-export const REPORT_MODEL: ModelSetting = SONNET_MEDIUM;
 const REPORT_BUDGET_USD = 5;
 const REPORT_MAX_TURNS = 40;
 const REPORT_TIMEOUT_MS = 20 * 60_000;
@@ -148,7 +146,7 @@ function reportTools(deps: PatternsDeps, session: PatternSession, window: Report
 
 function reportOptions(deps: PatternsDeps, tools: SdkMcpToolDefinition[], abort: AbortController): Options {
   return isolatedOptions({
-    abort, systemPrompt: SYSTEM_PROMPT, model: REPORT_MODEL, maxTurns: REPORT_MAX_TURNS, serverName: REPORT_MCP_SERVER,
+    abort, systemPrompt: SYSTEM_PROMPT, model: roleModel('reports'), maxTurns: REPORT_MAX_TURNS, serverName: REPORT_MCP_SERVER,
     tools, toolNames: REPORT_TOOL_NAMES, buildServer: deps.buildServer, extra: { maxBudgetUsd: REPORT_BUDGET_USD },
   });
 }

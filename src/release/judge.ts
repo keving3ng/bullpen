@@ -4,7 +4,7 @@ import type { AskedTicket } from '../clients/workbench.js';
 import type { GitRunner } from '../coordinator/worktree.js';
 import { errorMessage } from '../errors.js';
 import type { QueryFn } from '../leon/agent.js';
-import { OPUS_MEDIUM } from '../models.js';
+import { roleModel } from '../model-roles.js';
 import { consumeQuery, isolatedOptions } from '../sdk-query.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
@@ -55,7 +55,7 @@ async function isConfirmedByModel(deps: JudgeDeps, text: string, diff: string): 
   const { abort, cancel } = abortAfter(JUDGE_TIMEOUT_MS);
   try {
     const options = isolatedOptions({
-      abort, systemPrompt: SYSTEM_PROMPT, model: OPUS_MEDIUM, maxTurns: 1, serverName: JUDGE_SERVER, tools: [], toolNames: [], extra: { mcpServers: {} },
+      abort, systemPrompt: SYSTEM_PROMPT, model: roleModel('close_judge'), maxTurns: 1, serverName: JUDGE_SERVER, tools: [], toolNames: [], extra: { mcpServers: {} },
     });
     const prompt = `The ticket:\n${fenceUntrusted('workbench', text)}\n\nThe diff:\n${fenceUntrusted('repo', deps.redactor.redact(diff))}`;
     const reading = consumeQuery(deps.query, { prompt, options }, TIMEOUT_ERROR, (message) => {
