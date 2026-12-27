@@ -4,8 +4,8 @@ import type { ProjectConfig } from '../config.js';
 import { isProtectedProject } from '../dispatch-authority.js';
 import { briefHash } from './brief.js';
 
-const PROTOTYPE_PREFIX = 'proto-';
-const REPO_ORG = 'keg-protos';
+export const PROTOTYPE_PREFIX = 'proto-';
+export const REPO_ORG = 'keg-protos';
 const WORKBENCH_NAME_CHARS = 11;
 const WORKBENCH_HASH_CHARS = 4;
 const KEG_DEPLOY_COMMAND = ['../jonas-config/scripts/manta', 'deploy'];

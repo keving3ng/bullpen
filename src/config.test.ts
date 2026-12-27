@@ -129,7 +129,7 @@ test('rejects duplicate project names', () => {
 
 const CONFIG_KEYS = [
   'actThenTell', 'allowUnisolated', 'apiCreditKeyId', 'baoAddr', 'baoRoleId', 'baoSecretIdFile', 'blogPrivateTerms', 'blogPublishUrl', 'blogSchedule', 'canaryMaxAgeDays', 'capture', 'commandMaxMinutes', 'coordMemoryCapMiB', 'coordUser',
-  'credentialProbe', 'dataDir', 'decisionQueue', 'depCache', 'depsUser', 'factoryPhase', 'failoverCaps', 'gitIdentity', 'guardedCoordUser', 'healing', 'heartbeatMinutes', 'kegCliRepo', 'kegUrl', 'leonAdvisor', 'liveCheck', 'liveCheckProjects', 'projects', 'prototypeCoordUser', 'publicProjects', 'publicUrl', 'reroute', 'rotationWrites', 'runLimits', 'runtimeSettings', 'screenshotDiffRoutes', 'screenshotUser', 'screenshots', 'selfTrustedCreators', 'setupTiming', 'shadow', 'sttUrl', 'telegramOwnerId', 'ticketPriority', 'trustedProxies', 'trustedStarts', 'tz', 'usageOverride', 'usageTarget',
+  'credentialProbe', 'dataDir', 'decisionQueue', 'depCache', 'depsUser', 'excludedProjects', 'factoryPhase', 'failoverCaps', 'gitIdentity', 'guardedCoordUser', 'healing', 'heartbeatMinutes', 'kegCliRepo', 'kegUrl', 'leonAdvisor', 'liveCheck', 'liveCheckProjects', 'projects', 'prototypeCoordUser', 'publicProjects', 'publicUrl', 'reroute', 'rotationWrites', 'runLimits', 'runtimeSettings', 'screenshotDiffRoutes', 'screenshotUser', 'screenshots', 'selfTrustedCreators', 'setupTiming', 'shadow', 'sttUrl', 'telegramOwnerId', 'ticketPriority', 'trustedProxies', 'trustedStarts', 'tz', 'usageOverride', 'usageTarget',
   'webClientNets', 'workbenchUrl',
 ];
 
@@ -285,7 +285,7 @@ test('BULLPEN_BLOG_PUBLISH_URL must be an https origin', () => {
 });
 
 test('comma-separated lists are trimmed, empty entries ignored, and empty when unset', () => {
-  const lists = { BULLPEN_BLOG_PRIVATE_TERMS: 'blogPrivateTerms', BULLPEN_SELF_TRUSTED_CREATORS: 'selfTrustedCreators', BULLPEN_PUBLIC_PROJECTS: 'publicProjects' } as const;
+  const lists = { BULLPEN_BLOG_PRIVATE_TERMS: 'blogPrivateTerms', BULLPEN_SELF_TRUSTED_CREATORS: 'selfTrustedCreators', BULLPEN_PUBLIC_PROJECTS: 'publicProjects', BULLPEN_EXCLUDED_PROJECTS: 'excludedProjects' } as const;
   for (const [key, field] of Object.entries(lists)) {
     assert.deepEqual(loadConfig(FULL_ENV, PROJECTS_JSON)[field], [], key);
     assert.deepEqual(loadConfig({ ...FULL_ENV, [key]: ' Acme Corp , ,sample-app,, ' }, PROJECTS_JSON)[field], ['Acme Corp', 'sample-app'], key);

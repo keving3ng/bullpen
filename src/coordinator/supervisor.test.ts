@@ -1,3 +1,4 @@
+import { HELD_PROJECT_REASON } from '../dispatch-authority.js';
 import { checkDigest } from '../scheduler/self-start-rule.js';
 import { NO_USAGE_FLOOR_USD } from '../usage/token-cost.js';
 import { test } from 'node:test';
@@ -66,7 +67,7 @@ import { rebuildRun } from './run-rebuild.js';
 import type { Rebuilt } from './run-rebuild.js';
 import { RunUsage } from './run-usage.js';
 import { SuiteRuns } from './suite-runs.js';
-import type { ChildProcessLike, PushDeployDone, RunSummary, SupervisorDeps } from './supervisor.js';
+import type { ChildProcessLike, PushDeployDone, RunSummary, SupervisorDeps, DispatchRequest } from './supervisor.js';
 import type { LiveCheckInput, LiveCheckOutcome } from './live-check.js';
 import type { GitRunner } from './worktree.js';
 import { createCoordExec, KILL_ALL_COORD_PROCESSES, removeTreeCommand } from './coord-exec.js';
@@ -216,6 +217,7 @@ interface FakeOptions {
   claimProjectId?: string;
   ticketLabels?: string[];
   claimLabels?: string[];
+  overpourRepo?: string;
   onClaim?: () => unknown;
   getTicketFails?: boolean;
   updateErrors?: number[];
@@ -631,7 +633,7 @@ function makeHarness(options: FakeOptions): Harness {
       {
         name: 'overpour',
         kind: options.overpourKind ?? 'code', workbenchProject: options.overpourWorkbenchProject ?? 'pour',
-        repo: PROJECT_REPO,
+        repo: options.overpourRepo ?? PROJECT_REPO,
         testCommand: ['npm', 'run', 'build'],
         deploy: options.overpourDeploy ?? { kind: 'keg', kegService: 'overpour', deployCommand: ['npm', 'run', 'homelab:deploy'] },
         healthUrl: 'https://overpour.example.test/',
@@ -6603,5 +6605,22 @@ test('BULLPEN-527: a held container run is still checked for pushes to main and 
     assert.equal(h.runRow(runId)?.['outcome'], 'blocked', name);
     assert.match(blockerWrites(h), expected, name);
     assert.match(blockerWrites(h), /commits could not be saved/, name);
+  }
+});
+
+test('nothing in open volleyball starts on any dispatch path, found by Workbench id or by repository, labels or not', async () => {
+  const byId: Partial<FakeOptions> = { overpourWorkbenchProject: 'openvball', ticketFields: { projectId: 'openvball', createdBy: 'human', createdByAuthenticated: true } };
+  const cases: Array<[string, Partial<FakeOptions>, Partial<DispatchRequest>]> = [
+    ['automatic', byId, {}],
+    ['Kevin typed start at P0 with a usage override', byId, { autonomous: false, priority: 0, usageOverride: true }],
+    ['a release-looking label', { ...byId, ticketLabels: ['bullpen-ok'] }, { autonomous: false }],
+    ['the repository under another Workbench id', { overpourRepo: 'git@github.com:kev/Open-Volleyball-Analysis.git' }, { autonomous: false }],
+  ];
+  for (const [name, options, request] of cases) {
+    const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, ...options });
+    const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH, ...request });
+    assert.deepEqual(guard, { ok: false, reason: 'held_project' }, name);
+    assert.deepEqual(h.wbCalls.map((c) => c.method), ['getTicket'], name);
+    assert.equal(h.events().find((e) => e.kind === 'refused')?.payload['detail'], HELD_PROJECT_REASON, name);
   }
 });

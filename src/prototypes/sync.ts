@@ -205,7 +205,7 @@ export async function syncPrototypes(deps: PrototypeSyncDeps): Promise<void> {
 
 const SYNC_INTERVAL_MS = 60_000;
 
-export function runPrototypeSync(sync: () => Promise<void>, signal: AbortSignal, onError: (error: unknown) => void): void {
+export function runPrototypeSync(sync: () => Promise<void>, signal: AbortSignal, onError: (error: unknown) => void, intervalMs: number = SYNC_INTERVAL_MS): void {
   let running = false;
   const pass = (): void => {
     if (running || signal.aborted) return;
@@ -215,7 +215,7 @@ export function runPrototypeSync(sync: () => Promise<void>, signal: AbortSignal,
     });
   };
   pass();
-  const timer = setInterval(pass, SYNC_INTERVAL_MS);
+  const timer = setInterval(pass, intervalMs);
   timer.unref();
   signal.addEventListener('abort', () => clearInterval(timer), { once: true });
 }

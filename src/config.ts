@@ -195,6 +195,7 @@ export interface AppConfig {
   blogPrivateTerms: string[];
   publicProjects: string[];
   selfTrustedCreators: string[];
+  excludedProjects?: string[];
   coordMemoryCapMiB: number | undefined;
   commandMaxMinutes: number;
   healing?: HealingSettings;
@@ -390,6 +391,7 @@ const envSchema = z.object({
   BULLPEN_STT_URL: z.preprocess(emptyToUndefined, z.string().url().default('http://stt:8000')),
   BULLPEN_BLOG_PRIVATE_TERMS: z.string().optional(),
   BULLPEN_SELF_TRUSTED_CREATORS: z.string().optional(),
+  BULLPEN_EXCLUDED_PROJECTS: z.string().optional(),
   BULLPEN_PUBLIC_PROJECTS: z.string().optional(),
   BULLPEN_COORD_MEMORY_MB: z.preprocess(
     emptyToUndefined,
@@ -792,6 +794,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     blogPrivateTerms: parsePrivateTerms(values.BULLPEN_BLOG_PRIVATE_TERMS),
     publicProjects: resolvePublicProjects(values.BULLPEN_PUBLIC_PROJECTS, projects),
     selfTrustedCreators: parseCommaList(values.BULLPEN_SELF_TRUSTED_CREATORS),
+    excludedProjects: parseCommaList(values.BULLPEN_EXCLUDED_PROJECTS),
     coordMemoryCapMiB: values.BULLPEN_COORD_MEMORY_MB === undefined ? undefined : Number(values.BULLPEN_COORD_MEMORY_MB),
     commandMaxMinutes: Number(values.BULLPEN_COMMAND_MAX_MINUTES),
     healing: {

@@ -69,6 +69,7 @@ export interface WorkbenchProject {
   id: string;
   name: string;
   status: WorkbenchProjectStatus;
+  repoUrl?: string;
 }
 
 export const PROJECT_PAUSED_CODE = 'project_paused';
@@ -328,7 +329,8 @@ function projectFromJson(raw: unknown): WorkbenchProject {
   const id = stringField(raw, 'id');
   if (id === '') throw new WorkbenchError('workbench project had no id', STATUS_BAD_RESPONSE);
   const status = raw['status'];
-  return { id, name: stringField(raw, 'name'), status: status === 'paused' || status === 'archived' ? status : 'active' };
+  const repoUrl = stringField(raw, 'repo_url').trim();
+  return { id, name: stringField(raw, 'name'), status: status === 'paused' || status === 'archived' ? status : 'active', ...(repoUrl === '' ? {} : { repoUrl }) };
 }
 
 function itemsOf(payload: unknown, what: string): unknown[] {

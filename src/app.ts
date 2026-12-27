@@ -13,6 +13,7 @@ import { createKegPrototypesClient } from './clients/keg-prototypes.js';
 import { createTicketEventReader } from './clients/workbench-events.js';
 import { createWorkbenchProjectSaver } from './clients/workbench-projects.js';
 import { runPrototypeSync, syncPrototypes } from './prototypes/sync.js';
+import { syncWorkbenchProjects } from './auto-projects/sync.js';
 import { createBotkitTokenReader } from './web/botkit-token.js';
 import { Housekeeper, isHousekeepingTap } from './housekeeping/housekeeper.js';
 import { loadTasks } from './housekeeping/load.js';
@@ -41,7 +42,7 @@ import { loadWorkbenchToken, readReleaseToken } from './workbench-token.js';
 import { HistorySource } from './history/source.js';
 import { logWebError } from './web/log-error.js';
 import type { WorkbenchClient } from './clients/workbench.js';
-import { githubTokenSecretOf, hasGuardedPush, healthServiceKey, kegServicesOf, PUSH_HEALTH_KEY_PREFIX } from './config.js';
+import { githubTokenSecretOf, hasGuardedPush, healthServiceKey, kegServicesOf, PUSH_HEALTH_KEY_PREFIX, DEFAULT_GITHUB_TOKEN_SECRET } from './config.js';
 import { isBarredFromRedeploy, isHumanOnlyTicket, isProtectedProject, protectedProjectOfTicket, refuseUntrustedSelfTicket, SELF_PROJECT } from './dispatch-authority.js';
 import type { AppConfig, CoordUser, ProjectConfig } from './config.js';
 import { spawnClaudeFromPath } from './coordinator/attempt.js';
@@ -267,6 +268,9 @@ async function staleWaitsOrReport(db: DatabaseSync, redactor: Redactor, read: ()
     return [];
   }
 }
+
+const PROJECT_SYNC_INTERVAL_MS = 5 * 60_000;
+const FIRST_PROJECT_SYNC_MAX_WAIT_MS = 20_000;
 
 async function warnIfGithubTokenMalformed(getSecret: (name: SecretName) => Promise<string>, db: DatabaseSync, redactor: Redactor, projects: readonly ProjectConfig[]): Promise<void> {
   for (const name of githubSecretNames(projects)) {
@@ -697,6 +701,26 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   const turn = new TurnContext();
   const leonWorkbench = workbenchFor(LEON_AGENT);
   const saveProject = createWorkbenchProjectSaver({ baseUrl: config.workbenchUrl, agent: LEON_AGENT, fetch: deps.fetch, token: workbenchToken });
+  const prepareProject = (project: ProjectConfig): void => {
+    logLayoutProblems(db, redactor, prepareDataDirs(config.dataDir, config.coordUser, realFsOps, [...config.projects, project].map((each) => each.name), {
+      user: config.guardedCoordUser,
+      projectNames: guardedProjects,
+    }, {
+      user: config.prototypeCoordUser,
+      projectNames: [...config.projects, project].filter((each) => each.prototype !== undefined).map((each) => each.name),
+    }));
+  };
+  const projectSync = (): Promise<void> => syncWorkbenchProjects({
+    db,
+    redactor,
+    workbench: leonWorkbench,
+    token: () => getSecret(DEFAULT_GITHUB_TOKEN_SECRET),
+    fetch: deps.fetch,
+    projects: config.projects,
+    excluded: config.excludedProjects ?? [],
+    isProtected: isProtectedProject,
+    prepareProject,
+  });
   const prototypeSync = (): Promise<void> => syncPrototypes({
     db,
     redactor,
@@ -706,15 +730,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     workbench: leonWorkbench,
     saveProject,
     projects: config.projects,
-    prepareProject: (project) => {
-      logLayoutProblems(db, redactor, prepareDataDirs(config.dataDir, config.coordUser, realFsOps, [...config.projects, project].map((each) => each.name), {
-        user: config.guardedCoordUser,
-        projectNames: guardedProjects,
-      }, {
-        user: config.prototypeCoordUser,
-        projectNames: [...config.projects, project].filter((each) => each.prototype !== undefined).map((each) => each.name),
-      }));
-    },
+    prepareProject,
   });
   const ticketStarts = createTicketStartGate({
     db,
@@ -1392,6 +1408,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   const app: App = {
     async start() {
       await containers.start();
+      await Promise.race([projectSync(), sleepUnref(FIRST_PROJECT_SYNC_MAX_WAIT_MS, abort.signal)]);
       await supervisor.reconcileOnStartup();
       await requeueCodeLifecycleTickets({ db, redactor, projects: config.projects, isProtected: isProtectedProject, isHumanOnly: isHumanOnlyTicket, workbench: leonWorkbench, now: () => new Date() });
       scheduling.start();
@@ -1413,6 +1430,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       await listen(server, deps.port);
       supervisor.startBackgroundChecks();
       runPrototypeSync(prototypeSync, abort.signal, loopCrash('prototype_sync'));
+      runPrototypeSync(projectSync, abort.signal, loopCrash('project_sync'), PROJECT_SYNC_INTERVAL_MS);
       if (config.credentialProbe) void runCredentialProbe(credentialProbe, abort.signal, loopCrash('credential_probe'));
       apiSpendCheck = runApiSpendCheck(spendCheckDeps, sleepUnref, abort.signal, loopCrash('api_spend_check'));
       resourceGuard.start();

@@ -6,7 +6,7 @@ import { githubSecretsUsedBy, pauseCovers, pausedGithubSecrets } from '../coordi
 import type { Supervisor } from '../coordinator/supervisor.js';
 import type { AuthCutover } from '../creator-auth.js';
 import { getDirective } from '../directives.js';
-import { AUTO_CAP_REASON, isAutoDispatchCapped, isHumanOnlyTicket, protectedUnblockRefusal, isProtectedProject, openSubticketsOf, refuseSupervisedStart, refuseLabelledTicket, stoppingBlocker, stoppingLabel, refuseRepeatClaimFailure, refuseUnclaimableTicket, refuseUntrustedSelfTicket, resolveDispatchDirective } from '../dispatch-authority.js';
+import { AUTO_CAP_REASON, isAutoDispatchCapped, isHumanOnlyTicket, protectedUnblockRefusal, isProtectedProject, openSubticketsOf, refuseSupervisedStart, refuseLabelledTicket, stoppingBlocker, stoppingLabel, refuseRepeatClaimFailure, refuseUnclaimableTicket, refuseUntrustedSelfTicket, resolveDispatchDirective, refuseHeldProject } from '../dispatch-authority.js';
 import { inferredWaitsOf } from '../store/inferred-edges.js';
 import { refuseEditedPrototypeTicket } from '../prototypes/approval.js';
 import { refusePrototypeStart } from '../prototypes/budget.js';
@@ -158,7 +158,7 @@ async function refusalBeforeDirective(
     if (deps.writeBlocks === true) await blockForStoppingLabel(deps, ticket, labelRefusal);
     return labelRefusal;
   }
-  const humanRefusal = refuseSupervisedStart(project, ticket);
+  const humanRefusal = refuseSupervisedStart(project, ticket) ?? refuseHeldProject(ticket, project);
   if (humanRefusal !== undefined) return humanRefusal;
   return (await policyRefusal(deps, project.name, ticket, openSubtickets, cutoverOnce))
     ?? capabilityRefusal(preflightTicket(ticket, project, deps.projects, isProtectedProject(project)));
@@ -184,6 +184,8 @@ export async function refuseHandoff(deps: HandoffCheckDeps, ticket: WorkbenchTic
   if (labelRefusal !== undefined) return labelRefusal;
   if (hasHumanHold(ticket)) return 'ticket has a label that keeps it for Kevin, or its labels cannot be read';
   if (areStartsPaused(deps.db)) return 'automatic starts are paused';
+  const heldProject = refuseHeldProject(ticket, deps.projects.find((candidate) => candidate.workbenchProject === ticket.projectId));
+  if (heldProject !== undefined) return heldProject;
   const inactive = (await deps.workbench.listProjects()).some((project) => project.id === ticket.projectId && project.status !== 'active');
   if (inactive) return `Workbench project ${ticket.projectId} is paused or archived`;
   const subtickets = (await openSubticketsOf(deps.workbench, ticket.projectId, [ticket])).get(ticket.id.toUpperCase()) ?? [];

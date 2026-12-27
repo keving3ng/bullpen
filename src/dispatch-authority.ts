@@ -236,3 +236,17 @@ export function refuseSupervisedStart(project: ProjectConfig, ticket: WorkbenchT
 export function isBarredFromRedeploy(project: ProjectConfig, ticket: WorkbenchTicket, projects: readonly ProjectConfig[]): boolean {
   return isProtectedProject(project) || protectedProjectOfTicket(ticket, projects) !== undefined || refuseLabelledTicket(ticket) !== undefined;
 }
+
+export const HELD_WORKBENCH_PROJECTS: readonly string[] = ['openvball'];
+export const HELD_REPOSITORIES: readonly string[] = ['open-volleyball-analysis'];
+export const HELD_PROJECT_REASON = 'open-volleyball-analysis is reserved for its own agents: Bullpen starts nothing in it';
+
+function repositoryNameOf(repo: string): string {
+  return repo.trim().replace(/\/+$/, '').replace(/\.git$/i, '').split(/[/:]/).at(-1)?.toLowerCase() ?? '';
+}
+
+export function refuseHeldProject(ticket: Pick<WorkbenchTicket, 'projectId'>, project: Pick<ProjectConfig, 'workbenchProject' | 'repo'> | undefined): string | undefined {
+  const ids = [ticket.projectId, project?.workbenchProject ?? ''];
+  const held = ids.some((id) => HELD_WORKBENCH_PROJECTS.includes(id)) || (project !== undefined && HELD_REPOSITORIES.includes(repositoryNameOf(project.repo)));
+  return held ? HELD_PROJECT_REASON : undefined;
+}

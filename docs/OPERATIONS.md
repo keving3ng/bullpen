@@ -30,6 +30,7 @@
 | `BULLPEN_BLOG_PRIVATE_TERMS` | no | Comma-separated extra terms blog drafts must not contain (case-insensitive; entries trimmed, empty entries ignored) |
 | `BULLPEN_PUBLIC_PROJECTS` | no | `all` (every project in `config/projects.json`, including ones added later) or comma-separated Bullpen project names the public office snapshot may name (entries trimmed, empty entries ignored). Default empty: no project is listed and every coordinator shows project `null`. See "Public office snapshot" |
 | `BULLPEN_SELF_TRUSTED_CREATORS` | no | Comma-separated extra Workbench `created_by` values trusted for Bullpen self-improvement tickets (and so never "from outside" when dispatching any ticket), beyond the built-in `human`, `claude-mac`, `bullpen-audit` (entries trimmed, empty entries ignored). See "Directives and approvals" |
+| `BULLPEN_EXCLUDED_PROJECTS` | no | Comma-separated Workbench project ids, names, repository names or `owner/repo` Bullpen never adds by itself, beyond the built-in `intake`, `workbench-intake`, `jem`, `stuj` and jonas-config. See "Projects added from Workbench" |
 | `BULLPEN_COORD_MEMORY_MB` | no | BULLPEN-70: lowers the cap, in MiB (at least 512, the derived cap's floor; one coordinator alone takes about 250 MB), on the resident memory of all coordinator process trees together. The cap is otherwise the container's memory limit (cgroup `memory.max`, else the host's memory) minus 512 MiB of headroom for Bullpen, never below 512 MiB; a larger value is clamped to that, so it can never switch the cap off. See "Command limits" |
 | `BULLPEN_COMMAND_MAX_MINUTES` | no | BULLPEN-70: longest one coordinator command may run, whole minutes `1..120`, default `45` (a self-deploy fits: its tests, the reviewer (at most 15 min) and Keg (at most 15 min)). See "Command limits" |
 | `BULLPEN_HEALING` | no | BULLPEN-73: `off` (or `0`) turns the self-check off entirely; `on` (or `1`), empty or unset leaves it on; any other value is a config error. See "Self-healing" |
@@ -325,6 +326,34 @@ Titles come from the `title` field of `done`/`blocked` events (written since BUL
 the runner reads up to 20 titles from Workbench. A ticket with no readable title is counted, not named.
 Triage totals, routine self-deploy counts, the Ready count (except on a day nothing ran) and usage
 below the thresholds are left out.
+
+### Projects added from Workbench
+
+The file is no longer the whole list. At startup (waiting at most 20 s) and every 5 minutes, every `active` Workbench
+project that no file entry names becomes a code project (`src/auto-projects/sync.ts`): `repo` is its `repo_url` as
+`https://github.com/<owner>/<repo>.git`, `test_command` is empty (the coordinator runs the repository's own tests),
+`deploy` is `{"kind": "none"}` (Bullpen merges to main and never deploys; a repository whose own CI deploys main still
+does), and the ticket prefix is the upper-cased Workbench id. File entries always win.
+
+It is added only when the default `github-token` has `permissions.push` on the repository (`GET /repos/<owner>/<repo>`)
+and its default branch is `main`. GitHub reports that permission for the token's user, so a fine-grained token may list a
+repository it cannot write; the run then fails at its push. Never added: paused or archived projects, `intake`, `jem` and `stuj` (both deploy on push),
+prototypes, jonas-config (Workbench id `infra` or any `jonas-config` repository, always), ids or names in
+`BULLPEN_EXCLUDED_PROJECTS` (exclusions ignore case and stray punctuation, and match the id, name, repository name, `owner/repo` and the
+`full_name` GitHub returns), a project whose name, ticket prefix or repository a listed project already has, any repository two Workbench projects
+claim, a `bullpen`, `workbench`, `kegclaude` or `open-volleyball-analysis` repository under any other Workbench id, protected
+projects (they must be in the file), and a
+`repo_url` GitHub answers with another `full_name` (a renamed repository).
+A Workbench or GitHub outage keeps the current list; nothing is removed until a restart.
+
+Events at `/api/events` (`warn`, actor `project_sync`, text in `note`), each written again only when it changes:
+`workbench_project` (added, or why not), `github_reach` (which project repositories the default token can and cannot push
+to) and `jonas_config_reach` (it can push to jonas-config: take that access away).
+
+**Held projects.** open-volleyball-analysis is reserved for its own agents. Nothing in it starts by any path (heartbeat,
+Leon, typed start, usage override, P0, hand-off), matched by Workbench id `openvball` or a repository named
+`open-volleyball-analysis`, also when the file lists it. No label releases a ticket; releasing single tickets is a later
+ticket. Claims are not touched.
 
 ## Deploy-only reruns for merged work
 

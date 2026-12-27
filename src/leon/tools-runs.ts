@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { WorkbenchTicket } from '../clients/workbench.js';
 import { ticketPrefixOf } from '../config.js';
 import type { ProjectConfig } from '../config.js';
-import { AUTO_CAP_REASON, isAutoDispatchCapped, isProtectedProject, NO_DIRECTIVE_REASON, READY_QUEUE_DIRECTIVE_ID, openSubticketsOf, refuseSupervisedStart, refuseLabelledTicket, refuseRepeatClaimFailure, refuseUnclaimableTicket, refuseUntrustedSelfTicket, resolveDispatchDirective } from '../dispatch-authority.js';
+import { AUTO_CAP_REASON, isAutoDispatchCapped, isProtectedProject, NO_DIRECTIVE_REASON, READY_QUEUE_DIRECTIVE_ID, openSubticketsOf, refuseSupervisedStart, refuseLabelledTicket, refuseRepeatClaimFailure, refuseUnclaimableTicket, refuseUntrustedSelfTicket, resolveDispatchDirective, refuseHeldProject } from '../dispatch-authority.js';
 import { getDirective } from '../directives.js';
 import { holdReasonSinceLastDispatch, refuseHeldTicket } from '../holds.js';
 import { capabilityRefusal, preflightTicket } from '../triage/preflight.js';
@@ -166,6 +166,8 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       }
       const humanRefusal = refuseLabelledTicket(ticket);
       if (humanRefusal !== undefined) return refuseDispatch(deps, project.name, ticket.id, humanRefusal);
+      const heldProject = refuseHeldProject(ticket, project);
+      if (heldProject !== undefined) return refuseDispatch(deps, project.name, ticket.id, heldProject);
       const cutover = await deps.authCutover();
       const selfRefusal = refuseUntrustedSelfTicket(ticket, project.name, deps.projects, deps.selfTrustedCreators, cutover);
       if (selfRefusal !== undefined) return refuseDispatch(deps, project.name, ticket.id, selfRefusal);

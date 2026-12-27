@@ -1,3 +1,4 @@
+import { HELD_PROJECT_REASON } from '../dispatch-authority.js';
 import { test } from 'node:test';
 import { runtimePartsTable } from '../runtime-parts.js';
 import { START_UNAPPROVED_REASON } from '../ticket-starts.js';
@@ -2101,4 +2102,12 @@ test('LEON-LOG-13: a decision name Leon gives that starts with release or rotati
     assert.equal(/^(release|rotation)/i.test(key), false, decision);
     assert.ok(key.endsWith(decision), decision);
   }
+});
+
+test('Leon\'s dispatch gives the plain reason for an open-volleyball ticket and starts nothing', async () => {
+  const h = harness([{ name: 'open-volleyball-analysis', kind: 'code', workbenchProject: 'openvball', repo: 'r', testCommand: [], deploy: { kind: 'none' } }]);
+  h.setTicketProject('openvball');
+  const result = await call(h, 'dispatch', { project: 'open-volleyball-analysis', ticket: 'OPENVBALL-4' });
+  assert.equal(result.text, `refused: ${HELD_PROJECT_REASON}`);
+  assert.equal(h.dispatched.length, 0);
 });

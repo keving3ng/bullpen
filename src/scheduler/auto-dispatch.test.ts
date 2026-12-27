@@ -1,3 +1,4 @@
+import { HELD_PROJECT_REASON } from '../dispatch-authority.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DatabaseSync } from 'node:sqlite';
@@ -530,4 +531,13 @@ test('BULLPEN-288: a hand-off keeps every hold, approval, dependency and pause, 
   assert.equal(candidate?.verdict, 'refused');
   assert.match(candidate?.reason ?? '', /handoff:codex-mac/);
   assert.deepEqual(patches, [], 'and it stays Ready for the other agent');
+});
+
+test('the queue shows that open volleyball is reserved, tickets filed later included, and it is never handed off', async () => {
+  const project: ProjectConfig = { name: 'open-volleyball-analysis', kind: 'code', workbenchProject: 'openvball', repo: 'r', testCommand: [], deploy: { kind: 'none' } };
+  const s = setup();
+  const candidates = await s.run({ projects: [project], ready: { openvball: [ticket('OPENVBALL-900', 'openvball', 0)] } });
+  assert.deepEqual(candidates.map((c) => [c.ticket, c.verdict, c.reason]), [['OPENVBALL-900', 'refused', HELD_PROJECT_REASON]]);
+  const handoff = await refuseHandoff({ db: s.db, projects: [project], workbench: { listProjects: async () => [] } as unknown as HandoffCheckDeps['workbench'], selfTrustedCreators: [], authCutover: async () => ({}), now: () => NOW }, ticket('OPENVBALL-900', 'openvball', 2));
+  assert.equal(handoff, HELD_PROJECT_REASON);
 });

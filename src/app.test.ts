@@ -152,3 +152,29 @@ test('BULLPEN-428: in the built app, Kevin\'s typed /runlimit sets the override 
     rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test('the built app runs a Workbench project the projects file does not list once it starts', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-app-'));
+  const outside = fakeOutside();
+  const fetchFn: typeof fetch = async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    if (url.hostname === 'api.github.com') return json({ permissions: { push: true }, default_branch: 'main', full_name: 'owner/coffer' });
+    if (url.hostname === 'bao.test' && url.pathname.endsWith('/github-token')) return json({ data: { data: { value: 'made-up-value-for-tests' } } });
+    if (url.hostname === 'workbench.test' && url.pathname === '/api/projects') return json({ items: [{ id: 'coffer', name: 'coffer', status: 'active', repo_url: 'git@github.com:owner/coffer.git' }] });
+    return outside.fetch(input, init);
+  };
+  const config = loadConfig({
+    WORKBENCH_URL: 'http://workbench.test', KEG_URL: 'http://keg.test', BAO_ADDR: 'http://bao.test', BAO_ROLE_ID: 'role-id',
+    BAO_SECRET_ID_FILE: '/unused', TELEGRAM_OWNER_ID: String(OWNER), BULLPEN_GIT_NAME: 'Test Committer', BULLPEN_GIT_EMAIL: 'committer@example.invalid',
+    BULLPEN_PUBLIC_URL: 'https://bullpen.example.test', BULLPEN_DATA_DIR: dataDir, BULLPEN_HEALING: 'off', BULLPEN_CREDENTIAL_PROBE: 'off',
+  }, PROJECTS);
+  let app: App | undefined;
+  try {
+    app = await buildApp(config, { fetch: fetchFn, readSecretId: async () => 'secret-id', processEnv: { PATH: '/nonexistent', HOME: dataDir }, port: 0 });
+    await app.start();
+    assert.deepEqual(config.projects.map((project) => project.name), ['sample-lib', 'coffer']);
+  } finally {
+    await app?.shutdown();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
