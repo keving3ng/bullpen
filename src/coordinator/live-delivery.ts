@@ -9,6 +9,7 @@ import type { Redactor } from '../store/redact.js';
 import { ticketSummary } from '../store/ticket-summaries.js';
 import { hasHumanHold } from '../trusted-start.js';
 import { errorMessage } from '../errors.js';
+import { isWorkbenchProject } from '../dispatch-authority.js';
 import { activeDeployRetry, mayRedeploy, redeployedRecently } from './deploy-retry.js';
 import type { RedeployBar } from './deploy-retry.js';
 import { finishedProof } from './finalize.js';
@@ -125,6 +126,12 @@ export class LiveDelivery {
       run.record('warn', { runId: run.runId, stage: 'release_wait', message: this.host.redactor.redact(errorMessage(error)) });
       return decision;
     }
+  }
+
+  async settle(run: LiveRun, decision: Decision): Promise<Decision> {
+    if (decision.kind !== 'done') return this.settleMergedWork(run, decision);
+    if (isWorkbenchProject(run.project)) return this.workbenchHandoff(run, decision);
+    return this.applies(run.project) ? this.checkRun(run, decision) : this.settleMergedWork(run, decision);
   }
 
   async checkRun(run: LiveRun, decision: DoneDecision): Promise<Decision> {

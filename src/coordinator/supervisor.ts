@@ -82,8 +82,10 @@ import { githubAuthReason, GithubCredentialError, isGithubAuthFailure, prototype
 import { outageOf, recordOutageFailure } from '../outage-retry.js';
 import { fileCheckTicketIfRecurring, isCheckFix, missingCheckNote, ticketWasBlockedBefore } from './check-loop.js';
 import { applyDecisionToWorkbench, FINAL_STATUS, outcomeEventFor } from './finalize.js';
-import { beginFinishing, resumeFinish, savedFinish } from './finish-journal.js';
+import { beginFinishing, resumeFinish, savedFinish, UNFINISHED_REASON } from './finish-journal.js';
 import type { SavedFinish } from './finish-journal.js';
+import { continueDelivery, recoverPush } from './resume-delivery.js';
+import type { Continuation, ResumedRun, ResumeDeliveryHost } from './resume-delivery.js';
 import type { Decision, Termination } from './finalize.js';
 import { RunCommands } from './run-commands.js';
 import type { UnsureCommand } from './run-commands.js';
@@ -469,10 +471,6 @@ const RUNNING_ROW_COLUMNS = 'id, project, ticket, claim_token, worktree, self_de
 
 const TICKET_CHANGED_STATUS = 'ticket_changed';
 
-function hasRunEnded(db: DatabaseSync, runId: string): boolean {
-  return db.prepare("SELECT 1 FROM events WHERE kind = 'run_end' AND json_extract(payload, '$.runId') = ?").get(runId) !== undefined;
-}
-
 function finishStatus(decision: AwaitingDecision, written: string | undefined | 'skipped'): string {
   if (written === 'skipped') return TICKET_CHANGED_STATUS;
   if (written !== undefined) return FINALIZE_FAILED_STATUS;
@@ -504,6 +502,7 @@ export class Supervisor {
   private readonly selfDeploys: SelfDeployHandoff;
   private readonly awaiting: AwaitingDeploys;
   private readonly prWatches: PrWatches;
+  private readonly resumes = new Set<Promise<void>>();
   private readonly nextRunId: () => string;
   private readonly maxRunMs: number;
   private readonly kegCredentialTtl: number;
@@ -903,6 +902,7 @@ export class Supervisor {
   }
 
   async stopBackgroundChecks(): Promise<void> {
+    await Promise.all(this.resumes);
     await this.awaiting.stop();
     await this.prWatches.stop();
   }
@@ -1421,19 +1421,19 @@ export class Supervisor {
     }
     const pushed = hasGuardedPush(run.project) && end.decision.kind === 'done' ? await this.pushGuarded(run, end.decision) : end.decision;
     const delivered = hasGuardedPush(run.project) ? await this.fileRequestedProposal(run, pushed) : pushed;
+    this.saveFact(run, 'deliveredDecision', delivered);
     if (deliveryModeOf(run.project) === 'pr' && delivered.kind === 'done') {
       if (await endHeartbeat()) await this.finish(run, { kind: 'lost_claim' });
       else await this.deliverPullRequest(run, delivered);
       return;
     }
-    const live = delivered.kind === 'done' && isWorkbenchProject(run.project)
-      ? await this.live.workbenchHandoff(this.liveRunOf(run), delivered)
-      : delivered.kind === 'done' && this.live.applies(run.project) ? await this.live.checkRun(this.liveRunOf(run), delivered) : await this.live.settleMergedWork(this.liveRunOf(run), delivered);
+    const live = await this.live.settle(this.liveRunOf(run), delivered);
+    this.saveFact(run, 'checkedDecision', live);
     const checked = live.kind === 'done' ? await this.showResultPictures(run, await this.flagMissingCheck(run, live)) : live;
     const final: Decision = (await endHeartbeat()) ? { kind: 'lost_claim' } : checked;
     if (final.kind !== 'lost_claim' && reachedCoordinator(coordinated)) recordDeployReport(this.deps.db, this.deps.redactor, { project: run.project.name, ticket: run.ticketId });
     await this.finish(run, final);
-    this.afterPushDeploy(run, final);
+    this.notifyPushDeploy(run.project, this.contextOf(run), final);
     await this.askChoice(run, final);
   }
 
@@ -1647,6 +1647,7 @@ export class Supervisor {
       coordGit: this.gitFor(run),
       record: (kind, payload) => this.runEvent(run, kind, payload),
       confirmClaim: () => run.lease.confirm(),
+      beforePush: (push) => saveRunFact(this.deps.db, this.deps.redactor, run.runId, 'pushIntent', push),
     };
   }
 
@@ -1713,15 +1714,15 @@ export class Supervisor {
     });
   }
 
-  private afterPushDeploy(run: ActiveRun, decision: Decision): void {
+  private notifyPushDeploy(project: ProjectConfig, context: RunContext, decision: Decision): void {
     const hook = this.deps.onPushDeployDone;
     if (hook === undefined || decision.kind !== 'done') return;
-    if (run.project.deploy.kind !== 'push' || run.project.healthUrl === undefined) return;
+    if (project.deploy.kind !== 'push' || project.healthUrl === undefined) return;
     const commit = decision.result.evidence.commit;
     try {
-      hook({ project: run.project, ticket: run.ticketId, commit: commit === undefined || commit.trim() === '' ? undefined : commit.trim() });
+      hook({ project, ticket: context.ticket, commit: commit === undefined || commit.trim() === '' ? undefined : commit.trim() });
     } catch (error) {
-      this.contextEvent(this.contextOf(run), `onPushDeployDone failed: ${errorMessage(error)}`);
+      this.contextEvent(context, `onPushDeployDone failed: ${errorMessage(error)}`);
     }
   }
 
@@ -2741,29 +2742,89 @@ export class Supervisor {
     await this.noteEndVersion(row.project, row.ticket);
   }
 
+  private resumeDeliveryHost(): ResumeDeliveryHost {
+    return {
+      db: this.deps.db,
+      config: this.deps.config,
+      redactor: this.deps.redactor,
+      now: this.deps.now,
+      workbench: this.deps.workbench,
+      isSelfDeployProject: (name) => this.isSelfDeployProject(name),
+      listRemoteRefs: (project) => this.listRemoteRefs(project),
+      changesOnMain: (project, base, head) => this.changesOnMain(project, base, head),
+      guardedDelivery: () => this.guardedDeliveryHost(),
+      guardedGit: (project) => this.runnersFor(sandboxOf(project)).git,
+      heldBranch: heldBranchFor,
+      live: this.live,
+      pulls: this.pulls,
+      event: (kind, fields) => this.event(kind, fields),
+    };
+  }
+
   private async resumeRow(row: RunningRow, saved: SavedFinish): Promise<void> {
+    const project = this.deps.config.projects.find((candidate) => candidate.name === row.project);
+    if (!saved.continues || project === undefined || row.claim_token === null) return this.endResumed(row, saved.continues ? { kind: 'blocked', reason: UNFINISHED_REASON } : saved.decision, saved.written);
+    const run: ResumedRun = { runId: row.id, ticketId: row.ticket, project, claimToken: row.claim_token, worktree: row.worktree };
+    const host = this.resumeDeliveryHost();
+    const delivered = await recoverPush(host, run, saved.decision);
+    const resume = continueDelivery(host, run, delivered)
+      .then((next) => this.endContinued(row, next))
+      .catch((error: unknown) => this.contextStageEvent({ project: row.project, ticket: row.ticket, runId: row.id }, 'resume', errorMessage(error)))
+      .finally(() => this.resumes.delete(resume));
+    this.resumes.add(resume);
+  }
+
+  private async endContinued(row: RunningRow, next: Continuation): Promise<void> {
+    if (next.kind === 'decision') {
+      saveRunFact(this.deps.db, this.deps.redactor, row.id, 'finalDecision', next.decision);
+      return this.endResumed(row, next.decision, undefined);
+    }
+    await this.clearResumedRun(row, false);
+    this.closeResumed(row, PR_REVIEW_STATUS, PR_REVIEW_OUTCOME);
+    this.prWatches.start();
+  }
+
+  private async endResumed(row: RunningRow, decided: Decision, written: boolean | undefined): Promise<void> {
     const runId = row.id;
     const context = { project: row.project, ticket: row.ticket };
-    const runContext = { ...context, runId };
-    const resumed = await resumeFinish({
+    const { status, decision, wroteNow } = await resumeFinish({
       wb: this.deps.workbench(coordinatorAgent(row.project, row.ticket)),
       ticketId: row.ticket,
       claimToken: row.claim_token ?? undefined,
       redact: (text) => this.deps.redactor.redact(text),
       retryDelayMs: this.finalizeBackoffMs,
-      outcome: (event) => this.event(event.kind, { ...context, payload: { runId, ...event.payload } }),
+      outcome: (event) => this.eventOnce(event.kind, context, runId, event.payload),
       wrote: (ok) => saveRunFact(this.deps.db, this.deps.redactor, runId, 'resultWritten', ok),
       failed: (message) => this.event('error', { ...context, payload: { runId, message } }),
-    }, saved);
-    const { status, decision } = resumed;
-    this.deps.liveCheck?.discard(runId);
-    this.workspace.unlinkIfPresent(kegTokenFileFor(this.deps.config.dataDir, runId), runContext);
-    await this.workspace.removeRunDir(runDirFor(this.deps.config.dataDir, runId), runContext, this.allExecs());
-    if (row.worktree !== null) await this.workspace.removeWorktreeLogged(row.project, row.ticket, row.worktree, runId, decision.kind !== 'done');
+    }, decided, written);
+    await this.clearResumedRun(row, decision.kind !== 'done');
     endRunReport(this.deps.runReports, runId, decision);
-    if (!hasRunEnded(this.deps.db, runId)) this.event('run_end', { ...context, payload: { runId, status, outcome: status } });
-    this.endRow(runId, status, status);
+    this.closeResumed(row, status, status);
+    if (wroteNow) this.afterResumedPushDeploy(row, decision);
     await this.noteEndVersion(row.project, row.ticket);
+  }
+
+  private async clearResumedRun(row: RunningRow, keepBranch: boolean): Promise<void> {
+    const runContext = { project: row.project, ticket: row.ticket, runId: row.id };
+    this.deps.liveCheck?.discard(row.id);
+    this.workspace.unlinkIfPresent(kegTokenFileFor(this.deps.config.dataDir, row.id), runContext);
+    await this.workspace.removeRunDir(runDirFor(this.deps.config.dataDir, row.id), runContext, this.allExecs());
+    if (row.worktree !== null) await this.workspace.removeWorktreeLogged(row.project, row.ticket, row.worktree, row.id, keepBranch);
+  }
+
+  private closeResumed(row: RunningRow, status: string, outcome: string): void {
+    this.eventOnce('run_end', { project: row.project, ticket: row.ticket }, row.id, { status, outcome });
+    this.endRow(row.id, status, outcome);
+  }
+
+  private eventOnce(kind: EventKind, context: { project: string; ticket: string }, runId: string, payload: Record<string, unknown>): void {
+    const seen = this.deps.db.prepare("SELECT 1 FROM events WHERE kind = ? AND json_extract(payload, '$.runId') = ?").get(kind, runId);
+    if (seen === undefined) this.event(kind, { ...context, payload: { runId, ...payload } });
+  }
+
+  private afterResumedPushDeploy(row: RunningRow, decision: Decision): void {
+    const project = this.deps.config.projects.find((candidate) => candidate.name === row.project);
+    if (project !== undefined) this.notifyPushDeploy(project, { project: row.project, ticket: row.ticket, runId: row.id }, decision);
   }
 
   private async killCoordProcesses(): Promise<void> {
