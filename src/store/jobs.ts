@@ -5,7 +5,7 @@ import { SHADOW_JUDGE_JOB, SHADOW_JUDGE_SCHEDULE } from '../shadow/settings.js';
 
 export type JobKind =
   | 'heartbeat' | 'brief' | 'digest' | 'overnight_kickoff' | 'rotation' | 'prompt' | 'audit' | 'blog' | 'triage' | 'shadow_judge'
-  | 'boardroom_asks' | 'housekeeping' | 'chatgpt';
+  | 'boardroom_asks' | 'housekeeping' | 'chatgpt' | 'report';
 export type JobDelivery = 'telegram' | 'none';
 export type JobRunStatus = 'ok' | 'skipped' | 'error';
 
@@ -34,6 +34,9 @@ export const ROTATION_JOB_NAME = 'secret-rotation';
 export const TRIAGE_JOB_NAME = 'backlog-triage';
 export const BOARDROOM_ASKS_JOB_NAME = 'boardroom-asks';
 const BOARDROOM_ASKS_SCHEDULE = 'every 5m';
+export const PATTERNS_REPORT_JOB_NAME = 'weekly-patterns-report';
+const PATTERNS_REPORT_SCHEDULE = 'every 60m';
+const SELF_AUDIT_RETRY_JOB = 'self-audit-retry';
 const SEED_JOBS: SeedJob[] = [
   { name: HEARTBEAT_JOB_NAME, kind: 'heartbeat', schedule: '', delivery: 'none' },
   { name: 'morning-brief', kind: 'brief', schedule: 'days mon,tue,wed,thu,fri,sat 08:00', delivery: 'telegram' },
@@ -41,9 +44,10 @@ const SEED_JOBS: SeedJob[] = [
   { name: 'overnight-kickoff', kind: 'overnight_kickoff', schedule: 'daily 23:00', delivery: 'none' },
   { name: ROTATION_JOB_NAME, kind: 'rotation', schedule: 'daily 03:30', delivery: 'none' },
   { name: SELF_AUDIT_JOB, kind: 'audit', schedule: WEEKLY_AUDIT_SCHEDULE, delivery: 'none' },
-  { name: 'self-audit-retry', kind: 'audit', schedule: 'days sun,mon 01:00', delivery: 'none' },
+  { name: SELF_AUDIT_RETRY_JOB, kind: 'audit', schedule: 'days sun,mon 01:00', delivery: 'none' },
   { name: TRIAGE_JOB_NAME, kind: 'triage', schedule: 'every 30m', delivery: 'none' },
   { name: BOARDROOM_ASKS_JOB_NAME, kind: 'boardroom_asks', schedule: BOARDROOM_ASKS_SCHEDULE, delivery: 'none' },
+  { name: PATTERNS_REPORT_JOB_NAME, kind: 'report', schedule: PATTERNS_REPORT_SCHEDULE, delivery: 'none' },
 ];
 const SEED_PROMPT = '';
 
@@ -91,6 +95,14 @@ export function syncAuditJobs(db: DatabaseSync, phase: FactoryPhase): void {
   db.prepare("INSERT OR IGNORE INTO jobs (name, kind, schedule, prompt, delivery, active) VALUES (?, 'audit', ?, ?, 'none', 1)")
     .run(SELF_AUDIT_WEEKLY_JOB, WEEKLY_AUDIT_SCHEDULE, SEED_PROMPT);
   db.prepare("UPDATE jobs SET schedule = ? WHERE name = ? AND kind = 'audit'").run(WEEKLY_AUDIT_SCHEDULE, SELF_AUDIT_WEEKLY_JOB);
+}
+
+export function retireSelfAuditOnceReplaced(db: DatabaseSync): void {
+  const replaced = db
+    .prepare("SELECT 1 FROM events WHERE kind = 'report' AND json_extract(payload, '$.report') = ? AND json_extract(payload, '$.status') = 'ok' LIMIT 1")
+    .get(PATTERNS_REPORT_JOB_NAME);
+  if (replaced === undefined) return;
+  db.prepare("UPDATE jobs SET active = 0 WHERE kind = 'audit' AND name IN (?, ?, ?)").run(SELF_AUDIT_JOB, SELF_AUDIT_RETRY_JOB, SELF_AUDIT_WEEKLY_JOB);
 }
 
 export function syncShadowJudgeJob(db: DatabaseSync, shadowOn: boolean): void {

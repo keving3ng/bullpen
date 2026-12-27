@@ -30,6 +30,7 @@ export type EventKind =
   | 'assumption_check'
   | 'suite_run'
   | 'test_catalog'
+  | 'report'
   | 'reroute';
 
 export interface NewEvent {

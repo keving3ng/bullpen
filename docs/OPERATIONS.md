@@ -1662,6 +1662,7 @@ Seeded at every start (`INSERT OR IGNORE`; only the heartbeat schedule is refres
 | `secret-rotation` | `rotation` | `daily 03:30` | See "Secret age and rotation" |
 | `self-audit` | `audit` | `days sat 01:00` | See "Self-audit" |
 | `self-audit-retry` | `audit` | `days sun,mon 01:00` | Retries a self-audit the pacer deferred (see "Self-audit") |
+| `weekly-patterns-report` | `report` | `every 60m` | See "Weekly reports" |
 | `backlog-triage` | `triage` | `every 30m` | Tess triages every new ticket (`needs_spec` and new Ready ones; see "Triage (Tess)") |
 | `blog-draft` (opt-in) | `blog` | `BULLPEN_BLOG_SCHEDULE` | Only while that variable is set; see "Leon's blog" |
 | `housekeeping-<task>` | `housekeeping` | the task's own | One per housekeeping task; see "Housekeeping" |
@@ -2088,6 +2089,27 @@ event (stage `document digest`) and the next published document writes the full 
   result's `pictures` (worktree paths, PNG or JPEG, at most 5 MB each, up to 8). On a done run Bullpen uploads them
   the same way and appends them to the ticket's result (a `result_pictures` event; a picture it cannot read or
   upload is named there). The live check's before/after screenshots still go to Telegram only.
+
+## Weekly reports (BULLPEN-594)
+
+Job kind `report`. The job ticks every hour; the report week is the latest Tuesday 02:00 America/Toronto, whatever
+`BULLPEN_TZ` says. The first week is 2027-01-05. A report is one definition in `src/reports/` (name, heading, first day,
+how to build it) passed to `createReportRunner`; a second report adds a definition and a seed job.
+
+- A week ends with an `events` row of kind `report` and status `ok` or `gave_up`. A denied pacer (priority 2) or a
+  failed run is recorded and tried again next tick, at most 3 model runs a week. From 09:00 on Tuesday the pacer's
+  weekly pace line is skipped.
+- With no report by 09:00, or after 3 failed runs, one document with the report's title says it is late or failed and
+  why. A later success saves the real report under the same title.
+- `weekly-patterns-report`: one run on Sonnet (at most $5, 40 turns, 20 min) with the audit's read tools, plus
+  `code_changes` (commits on `origin/main` of active projects, run as the coordinator user with no token, fenced and
+  redacted). At most 3 findings; one with no real evidence id is dropped. Saved in project `bullpen`, not submitted
+  for review. Findings use the self-audit's catalogue (places and suspected cause in `audit_finding_details`),
+  including verified fixes and lessons. No ticket is filed, except at once for a security hole, data loss or broken
+  production.
+- After the first successful patterns report the jobs `self-audit`, `self-audit-retry` and `self-audit-weekly` are
+  switched off and stay off (also after a restart). Their week-in-review and test value sections and their per-finding
+  tickets end with them. Until then they run as described below.
 
 ## Self-audit
 
