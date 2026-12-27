@@ -7,6 +7,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { WorkbenchError, type WorkbenchClient, type WorkbenchTicket } from '../clients/workbench.js';
 import { parseReading } from './meter.js';
+import { advisedRun } from './advisor.js';
 import { nextClaim, type QueueDeps } from './queue.js';
 import { openDatabase } from '../store/db.js';
 import { upsertHold } from '../store/holds.js';
@@ -153,6 +154,31 @@ test('BULLPEN-598: the public feed shows a job event without its failure text', 
   const payload = { event: 'failed', ticketId: 'X-1', why: 'private' };
   const shown = publicEvent({ id: 1, ts: '', actor: 'bullpen-chatgpt', kind: 'chatgpt', payload });
   assert.deepEqual(shown?.payload, { event: 'failed', ticketId: 'X-1' });
+});
+
+test('BULLPEN-598: the advisor plans first on its own model, and a stopped advisor runs no implementer', async () => {
+  const job = { ticketId: 'X-1', projectId: 'bullpen', prompt: 'the ticket', writes: true };
+  const cases: [string, string | undefined, string | undefined, string[]][] = [
+    ['both run', undefined, undefined, ['chatgpt_advisor', 'plan', 'chatgpt_implementer']],
+    ['advisor failed', 'codex exited with 1', undefined, ['chatgpt_advisor']],
+    ['limit reached after the advisor', undefined, 'week 90% used', ['chatgpt_advisor']],
+  ];
+  for (const [name, advisor, limit, expected] of cases) {
+    const calls: string[] = [];
+    const prompts: string[] = [];
+    const why = await advisedRun(job, {
+      run: async (turn) => {
+        calls.push(turn.role);
+        prompts.push(turn.prompt);
+        return turn.role === 'chatgpt_advisor' ? advisor : undefined;
+      },
+      takePlan: async () => (calls.push('plan'), 'do it this way'),
+      stop: async () => limit,
+    });
+    assert.equal(why, advisor ?? limit, name);
+    assert.deepEqual(calls, expected, name);
+    if (why === undefined) assert.match(prompts[1] ?? '', /the ticket[\s\S]*Advisor plan[\s\S]*do it this way/, name);
+  }
 });
 
 function recordVerdict(db: DatabaseSync, checked: WorkbenchTicket, verdict: CheckVerdict): void {

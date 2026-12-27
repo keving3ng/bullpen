@@ -4,6 +4,8 @@ import { basename, dirname, join } from 'node:path';
 import { sleepUnlessAborted } from '../async.js';
 import type { CoordUser } from '../config.js';
 import { buildHardenedGitAuthEnv, hardenedGitConfigEnv } from '../coordinator/env.js';
+import { roleModel } from '../model-roles.js';
+import { advisedRun, type Turn } from './advisor.js';
 import { branchFor } from './queue.js';
 import { hasSecretShape, signInValues } from './scan.js';
 import type { Job, Outcome } from './tick.js';
@@ -95,9 +97,19 @@ function ignoreBrokenPipe(error: Error): string {
   return error.message;
 }
 
-async function runCodex(deps: WorkDeps, tree: string, job: Job, stop: () => Promise<string | undefined>): Promise<string | undefined> {
+interface Watch {
+  stop(): Promise<string | undefined>;
+  deadline: number;
+}
+
+function codexArgs(box: Box, tree: string, turn: Turn): string[] {
+  const { model, effort } = roleModel(turn.role);
+  return [...EXEC_ARGS, '-m', model, '-c', `model_reasoning_effort="${effort}"`, '-C', tree, '-o', join(box.folder, 'job', turn.output), '-'];
+}
+
+async function runCodex(deps: WorkDeps, tree: string, job: Job, turn: Turn, { stop, deadline }: Watch): Promise<string | undefined> {
   const { box, shutdown } = deps;
-  const args = [...EXEC_ARGS, '-C', tree, '-o', join(box.folder, 'job', 'final.md'), '-'];
+  const args = codexArgs(box, tree, turn);
   const child = spawn(box.codex, args, { ...asCodex(box), cwd: tree, stdio: ['pipe', 'ignore', 'ignore'], detached: true });
   const finished = child.pid === undefined ? undefined : deps.started?.(child.pid, job);
   const over = new AbortController();
@@ -107,8 +119,7 @@ async function runCodex(deps: WorkDeps, tree: string, job: Job, stop: () => Prom
     child.once('exit', resolve);
   }).finally(() => over.abort());
   child.stdin?.once('error', ignoreBrokenPipe);
-  child.stdin?.end(job.prompt);
-  const deadline = Date.now() + RUN_LIMIT_MS;
+  child.stdin?.end(turn.prompt);
   const watch = async (): Promise<string | undefined> => {
     while (!over.signal.aborted) {
       await sleepUnlessAborted(POLL_MS, wake);
@@ -172,6 +183,18 @@ async function noteFrom(box: Box, repo: Repo, known: readonly string[]): Promise
   return { kind: 'note', text };
 }
 
+async function takePlan(box: Box, repo: Repo): Promise<string> {
+  const folder = join(box.folder, 'job');
+  await own(box.gitUser, folder);
+  const plan = await runAs(repo.user, ['cat', join(folder, 'plan.md')], '/', repo.env);
+  await trustedGit(repo, ['checkout', '--quiet', '--force', 'HEAD', '--', '.']);
+  await trustedGit(repo, ['clean', '-ffdxq']);
+  await rm(join(folder, 'plan.md'), { force: true });
+  await own(box.codexUser, folder);
+  await resetCodexHome(box);
+  return plan;
+}
+
 export async function work(deps: WorkDeps, job: Job, stop: () => Promise<string | undefined>): Promise<Outcome> {
   const { box } = deps;
   const { url, token } = await deps.remoteFor(job.projectId);
@@ -182,7 +205,12 @@ export async function work(deps: WorkDeps, job: Job, stop: () => Promise<string 
     await prepare(box, repo, url, job);
     await resetCodexHome(box);
     const before = await signInSecrets(box);
-    const why = await runCodex(deps, repo.tree, job, stop);
+    const watch = { stop, deadline: Date.now() + RUN_LIMIT_MS };
+    const why = await advisedRun(job, {
+      run: (turn) => runCodex(deps, repo.tree, job, turn, watch),
+      takePlan: () => takePlan(box, repo),
+      stop,
+    });
     if (why !== undefined) return { kind: 'stopped', why };
     const known = [...before, ...(await signInSecrets(box))];
     await own(box.gitUser, join(box.folder, 'job'));
