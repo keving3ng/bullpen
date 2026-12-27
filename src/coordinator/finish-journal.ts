@@ -52,12 +52,13 @@ function savedDecision(db: DatabaseSync, runId: string, name: RunFactName): Deci
 }
 
 export function savedFinish(db: DatabaseSync, runId: string): SavedFinish | undefined {
-  const begun = savedDecision(db, runId, 'finishingBegun');
-  if (begun === undefined) return undefined;
+  const first = readRunFact(db, runId, 'finishingBegun');
+  if (!first.known && !first.saved) return undefined;
+  const begun: Decision = first.known ? first.value as Decision : { kind: 'blocked', reason: UNFINISHED_REASON };
   const settled = savedDecision(db, runId, 'finalDecision') ?? savedDecision(db, runId, 'checkedDecision');
   const fact = readRunFact(db, runId, 'resultWritten');
   const written = fact.known ? fact.value : undefined;
-  const continues = settled === undefined && written === undefined && (begun.kind === 'done' || begun.kind === 'blocked');
+  const continues = first.known && settled === undefined && written === undefined && (begun.kind === 'done' || begun.kind === 'blocked');
   return { decision: settled ?? begun, continues, written };
 }
 
@@ -89,9 +90,10 @@ async function writeOnce(host: ResumeHost, decision: Decision): Promise<ResumedF
     return writtenAs(decision, true);
   }
   const held = status === 'in_progress';
-  if (!held && !(status === 'ready' && decision.kind === 'done')) return { status: TICKET_CHANGED, decision, wroteNow: false };
+  const redeliverable = status === 'ready' && (decision.kind === 'done' || decision.kind === 'blocked');
+  if (!held && !redeliverable) return { status: TICKET_CHANGED, decision, wroteNow: false };
   if (held && await claimLost(host)) return writtenAs({ kind: 'lost_claim' }, false);
-  const safe: Decision = held ? decision : { kind: 'blocked', reason: UNFINISHED_REASON };
+  const safe: Decision = !held && decision.kind === 'done' ? { kind: 'blocked', reason: UNFINISHED_REASON } : decision;
   await applyDecisionToWorkbench(targetOf(host, held ? host.claimToken : undefined), safe);
   host.wrote(true);
   reportWritten(host, safe);

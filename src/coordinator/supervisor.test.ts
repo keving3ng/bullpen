@@ -6321,3 +6321,52 @@ for (const point of PULL_CRASHES) {
     assert.equal(eventCount(h, 'run_end'), 1);
   });
 }
+
+const landed = (args: string[]): { code: number; stdout: string } | undefined => args[0] === 'ls-remote' ? { code: 0, stdout: `${CHECKED}\trefs/heads/main\n` } : undefined;
+async function crashThen(h: Harness, reached: Promise<void>, between: () => void): Promise<string> {
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH, autonomous: true });
+  await reached;
+  between();
+  const next = h.restart();
+  await next.reconcileOnStartup();
+  await next.stopBackgroundChecks();
+  return guard.runId ?? '';
+}
+test('BULLPEN-526: a ticket requeued to Ready after a push is blocked, not redelivered', async () => {
+  const crash = crashPoint();
+  const h = deniedHarness({ onPushStarted: crash.halt, gitResult: landed });
+  await crashThen(h, crash.reached, () => h.ticketStates.set(TICKET_ID, { status: 'ready', blocker: undefined }));
+  assert.equal(h.ticketStates.get(TICKET_ID)?.status, 'blocked');
+});
+test('BULLPEN-526: a restarted guarded run does not close done with its proposal unfiled', async () => {
+  const crash = crashPoint();
+  const h = deniedHarness({ result: { ...COMMITTED_RESULT, proposal: { path: 'docs/x.md', title: 'X' } }, onPushStarted: crash.halt, gitResult: landed });
+  await crashThen(h, crash.reached, () => undefined);
+  assert.ok(h.ticketStates.get(TICKET_ID)?.status !== 'done' || h.wbCalls.some((c) => c.method === 'createDocument'));
+});
+test('BULLPEN-526: a restarted run does not close done with its proposal unfiled', async () => {
+  const crash = crashPoint();
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: { ...DONE_RESULT, proposal: { path: 'docs/x.md', title: 'X' } }, duringProposal: crash.halt });
+  await crashThen(h, crash.reached, () => undefined);
+  assert.ok(h.ticketStates.get(TICKET_ID)?.status !== 'done' || h.wbCalls.some((c) => c.method === 'createDocument'));
+});
+test('BULLPEN-526: a restart keeps the watch of a pull request URL with a trailing slash', async () => {
+  const crash = crashPoint();
+  const h = prHarness({ result: { ...PR_DONE_RESULT, evidence: { ...PR_DONE_RESULT.evidence, url: `${PR_URL}/` } }, onComment: crash.halt });
+  await crashThen(h, crash.reached, () => undefined);
+  assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM pr_watches').get()?.['n'], 1);
+});
+test('BULLPEN-526: a done write is recognised when Bullpen added the commit to the evidence', async () => {
+  const crash = crashPoint();
+  const h = deniedHarness({ result: { ...COMMITTED_RESULT, evidence: { release_id: CHECKED, health: 'x' } }, afterUpdate: crash.halt, gitResult: landed });
+  const id = await crashThen(h, crash.reached, () => undefined);
+  assert.equal(h.runRow(id)?.['status'], 'done');
+});
+
+test('BULLPEN-526: a restart with an unreadable delivery record blocks instead of releasing the run', async () => {
+  const h = makeHarness({});
+  h.db.prepare("INSERT INTO runs (id, project, ticket, directive, status, claim_token, started_at) VALUES ('old-run', 'overpour', 'POUR-3', 0, 'running', ?, '2026-11-30T00:00:00Z')").run(CLAIM_TOKEN);
+  h.db.prepare("INSERT INTO run_facts (run_id, name, value) VALUES ('old-run', 'finishingBegun', '{')").run();
+  await h.sup.reconcileOnStartup();
+  assert.deepEqual(writes(h.wbCalls).map((call) => (call.args[2] as Record<string, unknown> | undefined)?.['status']), ['blocked']);
+});

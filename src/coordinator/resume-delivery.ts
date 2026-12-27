@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { deliveryModeOf, hasGuardedPush, prBranchFor, sandboxOf } from '../config.js';
 import type { AppConfig, ProjectConfig } from '../config.js';
+import { parsePullUrl, pullUrlOf } from '../clients/github-pulls.js';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { TicketState, WorkbenchClient } from '../clients/workbench.js';
 import { errorMessage } from '../errors.js';
@@ -151,7 +152,8 @@ function watchExisting(host: ResumeDeliveryHost, run: ResumedRun, state: TicketS
 async function handOffPull(host: ResumeDeliveryHost, run: ResumedRun, delivered: DoneDecision): Promise<Continuation> {
   if (listPrWatches(host.db).some((watch) => watch.run_id === run.runId)) return { kind: 'watching' };
   const state = await workbenchOf(host, run).getTicketState(run.ticketId);
-  if (watchExisting(host, run, state, delivered.result.evidence.url ?? '')) return { kind: 'watching' };
+  const ref = parsePullUrl(delivered.result.evidence.url ?? '', run.project.repo);
+  if (ref !== undefined && watchExisting(host, run, state, pullUrlOf(ref))) return { kind: 'watching' };
   if (state.ticket.status !== HELD_STATUS) return { kind: 'decision', decision: unfinished() };
   const handoff = await host.pulls.handOff(prRunOf(host, run), delivered);
   return handoff.kind === 'watching' ? handoff : { kind: 'decision', decision: handoff.decision };
@@ -172,8 +174,18 @@ async function liveRunOf(host: ResumeDeliveryHost, run: ResumedRun): Promise<Liv
   };
 }
 
+function unfiledProposal(host: ResumeDeliveryHost, run: ResumedRun, delivered: Decision): Decision | undefined {
+  if (delivered.kind !== 'done' || delivered.result.proposal === undefined) return undefined;
+  const seen = host.db.prepare("SELECT 1 FROM events WHERE kind = 'proposal' AND json_extract(payload, '$.runId') = ?").get(run.runId);
+  if (seen !== undefined) return undefined;
+  const commit = delivered.result.evidence.commit ?? 'unknown';
+  return { kind: 'blocked', reason: `Bullpen restarted before it filed ${delivered.result.proposal.path} in Workbench. The work (commit ${commit}) was delivered and was not run again; file that document by hand, then close this ticket` };
+}
+
 export async function continueDelivery(host: ResumeDeliveryHost, run: ResumedRun, delivered: Decision): Promise<Continuation> {
   try {
+    const unfiled = unfiledProposal(host, run, delivered);
+    if (unfiled !== undefined) return { kind: 'decision', decision: unfiled };
     if (deliveryModeOf(run.project) === 'pr' && delivered.kind === 'done') return await handOffPull(host, run, delivered);
     const checked = await host.live.settle(await liveRunOf(host, run), delivered);
     save(host, run, 'checkedDecision', checked);
