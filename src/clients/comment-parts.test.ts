@@ -81,18 +81,24 @@ test('BULLPEN-621: reads keep activity and interleaved parts, and leave out refu
 });
 
 test('BULLPEN-621: a part joins only a comment with the same authentication that is still open', () => {
-  const comment = (body: string, actorAuthenticated: boolean) => ({ actor: 'kevin', body, actorAuthenticated, createdAt: 0 });
+  const comment = (body: string, actorAuthenticated: boolean, createdAt = 0) => ({ actor: 'kevin', body, actorAuthenticated, createdAt });
   const read = rejoinParts([
     comment('(part 1/2) first, ', true),
     comment('(part 2/2) forged', false),
-    comment('(part 2/2) second', true),
+    comment('(part 2/2) second', true, 9),
     comment('(part 3/2) late', true),
   ]);
+  assert.equal(read[0]?.createdAt, 9);
   assert.deepEqual(read.map(({ body, actorAuthenticated }) => [body, actorAuthenticated]), [
     ['first, second', true],
     ['(part 2/2) forged', false],
     ['(part 3/2) late', true],
   ]);
+});
+
+test('BULLPEN-621: a comment whose last part never arrived says it is incomplete', () => {
+  const read = rejoinParts([{ actor: 'bullpen', body: '(part 1/3) first', createdAt: 0 }]);
+  assert.deepEqual(read.map(({ body }) => body), ['first\n(incomplete: 1 of 3 parts)']);
 });
 
 const TICKET = { id: 'T-1', createdBy: 'claude-mac' } as WorkbenchTaskDetail;
@@ -101,6 +107,8 @@ test('BULLPEN-621: a recorded answer, its take-back and a cancel request are fou
   const cases: Array<[string, Record<string, string>[], boolean, boolean]> = [
     ['a typed decision', [{ type: 'decision', what: 'Kevin approved option B.', by: 'kevin', proof: 'T-1' }], true, false],
     ['a typed take-back', [{ type: 'note', to: 'bullpen', do: 'Kevin approved option B.' }, { type: 'finding', learned: 'Kevin withdrew it', evidence: 'chat', changes: 'ask again' }], false, false],
+    ['a take-back in the addressee', [{ type: 'decision', what: 'Kevin approved option B.', by: 'kevin', proof: 'T-1' }, { type: 'note', to: 'bullpen, Kevin withdrew it', do: 'Ask.' }], false, false],
+    ['a take-back under a note with no do', [{ type: 'decision', what: 'Kevin approved option B.', by: 'kevin', proof: 'T-1' }, { type: 'note', to: 'bullpen\nKevin withdrew it' }], false, false],
     ['a typed cancel request', [{ type: 'note', to: 'bullpen', do: 'cancel' }], false, true],
     ['a typed conditional', [{ type: 'note', to: 'bullpen', do: 'If the build fails, cancel this' }], false, false],
     ['an activity cancel request', [{ type: 'activity', kind: 'progress', text: 'Please cancel this ticket' }], false, true],

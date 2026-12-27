@@ -13,7 +13,7 @@ const TAKEN_BACK = /\b(withdr(?:aw|ew)(?:s|n|ing|al)?|retract(?:s|ed|ing|ion)?|r
 const TICKET_ID = /\b[A-Z][A-Z0-9]*-\d+\b/gi;
 const NOT_AN_ANSWER = /\b(not|no|never|until|unless|if|whether|maybe|pending|waiting|wait|park|parked|parking|cancel|hold|against)\b|n['’]t\b|\?/i;
 const SENTENCE_BREAK = /(?<=[.?!])\s+|\n+/;
-const COMMENT_LIMIT = 50;
+const EVERY_COMMENT = Number.MAX_SAFE_INTEGER;
 
 function isAnswerSentence(sentence: string, ticketId: string): boolean {
   const namesAnother = (sentence.match(TICKET_ID) ?? []).some((id) => id.toUpperCase() !== ticketId.toUpperCase());
@@ -23,7 +23,7 @@ function isAnswerSentence(sentence: string, ticketId: string): boolean {
 type AuthorBelievable = (comment: WorkbenchComment) => boolean;
 
 export function hasRecordedAnswer(comments: readonly WorkbenchComment[], ticketId: string, authorBelievable: AuthorBelievable): boolean {
-  if (comments.some((comment) => TAKEN_BACK.test(withoutMachineWording(comment)))) return false;
+  if (comments.some((comment) => TAKEN_BACK.test(`${withoutMachineWording(comment)}\n${comment.aside ?? ''}`))) return false;
   const trusted = comments.filter((comment) => RECORDED_ANSWER_AUTHORS.has(comment.actor) && !comment.body.startsWith(REFUSAL_COMMENT_PREFIX) && authorBelievable(comment));
   return trusted.some((comment) => comment.body.split(SENTENCE_BREAK).some((sentence) => isAnswerSentence(sentence, ticketId)));
 }
@@ -68,7 +68,7 @@ function recordSkip(deps: { db: DatabaseSync; redactor: Redactor }, ticketId: st
 
 async function readsAsAnswered(deps: { db: DatabaseSync; redactor: Redactor; workbench: Pick<WorkbenchClient, 'listComments'> }, ticketId: string, authorBelievable: AuthorBelievable): Promise<boolean> {
   try {
-    return hasRecordedAnswer(await deps.workbench.listComments(ticketId, COMMENT_LIMIT), ticketId, authorBelievable);
+    return hasRecordedAnswer(await deps.workbench.listComments(ticketId, EVERY_COMMENT), ticketId, authorBelievable);
   } catch (error) {
     appendEvent(deps.db, deps.redactor, { actor: 'triage', kind: 'error', payload: { stage: 'recorded_answers', ticket: ticketId, message: error instanceof Error ? error.message : String(error) } });
     return false;

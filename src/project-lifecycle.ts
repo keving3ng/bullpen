@@ -1,3 +1,4 @@
+import { NEXT_AGENT_NOTE } from './clients/comment-parts.js';
 import type { DatabaseSync } from 'node:sqlite';
 import type { WorkbenchClient, WorkbenchTicket } from './clients/workbench.js';
 import type { ProjectConfig } from './config.js';
@@ -99,7 +100,7 @@ async function requeueTicket(deps: RequeueDeps, project: ProjectConfig, row: Lif
   const acceptance = ticket.acceptance.trim() === '' ? line : `${ticket.acceptance.trimEnd()}\n\n${line}`;
   await deps.workbench.updateTicket(ticket.id, ticket.version, { status: READY_STATUS, blocker: null, acceptance });
   try {
-    await deps.workbench.comment(ticket.id, `${line} Bullpen cleared the blocker and moved the ticket to Ready.`);
+    await deps.workbench.comment(ticket.id, `${line} Bullpen cleared the blocker and moved the ticket to Ready.`, NEXT_AGENT_NOTE);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     appendEvent(deps.db, deps.redactor, { actor: 'bullpen', kind: 'error', ticket: ticket.id, payload: { stage: 'code_lifecycle_requeue_comment', message } });

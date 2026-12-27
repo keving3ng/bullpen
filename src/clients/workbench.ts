@@ -75,6 +75,7 @@ export interface WorkbenchComment {
   actor: string;
   body: string;
   actorAuthenticated?: boolean;
+  aside?: string;
   createdAt?: number;
 }
 
@@ -368,7 +369,7 @@ function commentsFromTaskJson(raw: unknown): WorkbenchComment[] {
     .filter((event): event is JsonRecord => isRecord(event) && COMMENT_EVENT_KINDS.has(event['kind']))
     .filter((event) => event['kind'] === 'comment' || !stringField(event, 'body').startsWith(REFUSED_WRITE_PREFIX))
     .map((event) => ({
-      actor: stringField(event, 'actor'), body: spokenWords(stringField(event, 'body')),
+      actor: stringField(event, 'actor'), ...spokenWords(stringField(event, 'body')),
       actorAuthenticated: event['actor_authenticated'] === true, createdAt: epochSecondsField(event['created_at']),
     }));
   return rejoinParts(comments);

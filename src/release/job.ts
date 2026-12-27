@@ -1461,7 +1461,7 @@ export class ReleaseJob {
       try {
         const filed = await this.deps.workbench.createTicket(unreachableTicket(item, cause, this.deps.workbenchProject));
         this.event('deploy', { stage: 'release_unreachable_filed', release: row.id, cause, filed: filed.id, needs: item.needs });
-        await this.deps.workbench.comment(cause, unreachableNote(item, filed.id));
+        await this.deps.workbench.comment(cause, unreachableNote(item, filed.id), NEXT_AGENT_NOTE);
       } catch (error) {
         this.event('error', { stage: 'release_unreachable_file', release: row.id, cause, item: item.item, message: errorMessage(error) });
       }

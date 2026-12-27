@@ -57,25 +57,32 @@ const RENDERED_SHAPES: Readonly<Record<string, RenderedShape>> = {
 };
 const REPORTED_DECISION = /^Reported by \S+$/;
 
-function spokenLines(shape: RenderedShape, lines: readonly string[]): string[] {
-  const pending = [...shape.labels];
-  let silent = false;
-  return lines.flatMap((line) => {
-    const label = pending.find((each) => line.startsWith(`${each}: `));
-    if (label !== undefined) {
-      pending.splice(0, pending.indexOf(label) + 1);
-      silent = shape.unspoken.includes(label);
-    }
-    if (silent) return [];
-    return [label === undefined ? line : line.slice(label.length + 2)];
-  });
+export interface SpokenWords {
+  body: string;
+  aside?: string;
 }
 
-export function spokenWords(body: string): string {
+function spokenLines(shape: RenderedShape, lines: readonly string[]): SpokenWords {
+  const pending = [...shape.labels];
+  const spoken: string[] = [];
+  const aside: string[] = [];
+  for (const line of lines) {
+    const label = pending.find((each) => line.startsWith(`${each}: `));
+    if (label === undefined) {
+      spoken.push(line);
+      continue;
+    }
+    pending.splice(0, pending.indexOf(label) + 1);
+    (shape.unspoken.includes(label) ? aside : spoken).push(line.slice(label.length + 2));
+  }
+  return { body: spoken.join('\n'), ...(aside.length > 0 ? { aside: aside.join('\n') } : {}) };
+}
+
+export function spokenWords(body: string): SpokenWords {
   const [heading = '', ...lines] = body.split('\n');
   const shape = RENDERED_SHAPES[REPORTED_DECISION.test(heading) ? 'Decision' : heading];
-  if (shape === undefined || !lines[0]?.startsWith(`${shape.labels[0]}: `)) return body;
-  return spokenLines(shape, lines).join('\n');
+  if (shape === undefined || !lines[0]?.startsWith(`${shape.labels[0]}: `)) return { body };
+  return spokenLines(shape, lines);
 }
 
 interface OpenComment {
@@ -84,13 +91,21 @@ interface OpenComment {
   parts: number;
 }
 
-function appended(open: Map<string, OpenComment>, author: string, part: number, parts: number, body: string): boolean {
+function appended(open: Map<string, OpenComment>, author: string, part: number, parts: number, said: WorkbenchComment): boolean {
   const earlier = open.get(author);
   if (earlier === undefined || earlier.parts !== parts || earlier.part + 1 !== part) return false;
-  earlier.comment.body += body;
+  earlier.comment.body += said.body;
+  earlier.comment.createdAt = said.createdAt;
+  if (said.aside !== undefined) earlier.comment.aside = [earlier.comment.aside, said.aside].filter(Boolean).join('\n');
   earlier.part = part;
   if (part === parts) open.delete(author);
   return true;
+}
+
+function markAbandoned(unfinished: OpenComment | undefined): void {
+  if (unfinished === undefined) return;
+  const { comment, part, parts } = unfinished;
+  comment.body = `${comment.body}\n(incomplete: ${part} of ${parts} parts)`;
 }
 
 export function rejoinParts(comments: readonly WorkbenchComment[]): WorkbenchComment[] {
@@ -101,14 +116,16 @@ export function rejoinParts(comments: readonly WorkbenchComment[]): WorkbenchCom
     const [part, parts] = [Number(marker?.[1]), Number(marker?.[2])];
     const body = comment.body.slice(marker?.[0].length ?? 0);
     const author = `${comment.actorAuthenticated === true}:${comment.actor}`;
-    if (part > 1 && appended(open, author, part, parts, body)) continue;
+    if (part > 1 && appended(open, author, part, parts, { ...comment, body })) continue;
     if (part !== 1 || parts < 2) {
       joined.push(comment);
       continue;
     }
+    markAbandoned(open.get(author));
     const first = { ...comment, body };
     joined.push(first);
     open.set(author, { comment: first, part, parts });
   }
+  for (const unfinished of open.values()) markAbandoned(unfinished);
   return joined;
 }

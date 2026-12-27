@@ -106,7 +106,7 @@ async function refuseStale(deps: TriageTapDeps, state: TicketState, answer: Answ
   const asked = answer.question.version === undefined ? 'unknown' : String(answer.question.version);
   const body = `Triage (Tess): Kevin's tap "${answer.option}" was not applied: the ticket changed after triage asked `
     + `(version ${asked}, now ${state.ticket.version}) or is blocked on something else now. The ticket was left as it is.`;
-  await deps.workbench.comment(state.ticket.id, body);
+  await deps.workbench.comment(state.ticket.id, body, NEXT_AGENT_NOTE);
   return { result: 'refused', updated: undefined };
 }
 
