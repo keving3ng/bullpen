@@ -801,8 +801,10 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       const token = await readReleaseToken(getSecret, workbenchToken, (payload) => {
         appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'warn', payload: { ...payload } });
       });
-      await createWorkbenchLiveRecorder({ baseUrl: config.workbenchUrl, agent: RELEASE_AGENT, fetch: deps.fetch, token })(release);
-    }, notify: (notice) => notifier.notify(notice),
+      return createWorkbenchLiveRecorder({ baseUrl: config.workbenchUrl, agent: RELEASE_AGENT, fetch: deps.fetch, token })(release);
+    },
+    judgeQuery: auditQuery({ getSecret, buildEnv: buildLeonEnv, cwd: config.dataDir, pacer, meter: { db, redactor, usageRows, workload: 'close_judge' } }),
+    notify: (notice) => notifier.notify(notice),
   });
   late.releaseJob = releaseJob;
   const heartbeat = createHeartbeatRunners({

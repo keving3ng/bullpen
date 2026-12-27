@@ -1,13 +1,11 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { AppConfig, ProjectConfig } from '../config.js';
 import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
-import { releaseProof } from '../release/close.js';
-import { latestLiveRelease, liveReleaseOf } from '../release/store.js';
+import { isShipped, latestLiveRelease } from '../release/store.js';
 import type { EventKind } from '../store/events.js';
 import { activeHold } from '../store/holds.js';
 import type { Redactor } from '../store/redact.js';
 import { ticketSummary } from '../store/ticket-summaries.js';
-import { hasHumanHold } from '../trusted-start.js';
 import { errorMessage } from '../errors.js';
 import { activeDeployRetry, mayRedeploy, redeployedRecently } from './deploy-retry.js';
 import type { RedeployBar } from './deploy-retry.js';
@@ -20,7 +18,6 @@ import { coordinatorAgent } from './paths.js';
 
 type DoneDecision = Extract<Decision, { kind: 'done' }>;
 type BlockedDecision = Extract<Decision, { kind: 'blocked' }>;
-type ShippedRelease = NonNullable<ReturnType<typeof liveReleaseOf>>;
 
 export interface LiveRun {
   runId: string;
@@ -55,11 +52,13 @@ function needsWorkbenchRelease(paths: readonly string[]): boolean {
   return needsChecker(paths) || paths.some((path) => path === 'docs/agent-loop.md' || path.startsWith('workbench/'));
 }
 
-function closedByRelease(decision: BlockedDecision, shipped: ShippedRelease): Decision {
-  const { release, releaseId } = shipped;
-  const summary = releaseProof({ selfDeployId: release.selfDeployId ?? 'unknown', releaseId, commit: release.head, watch: 'passed', tickets: release.tickets, closable: release.closable });
-  const evidence = { commit: release.head, release_id: releaseId, health: 'watch passed' };
-  return { kind: 'done', result: { status: 'done', summary, evidence, ...(decision.retro === undefined ? {} : { retro: decision.retro }) } };
+function reviewOfLiveWork(decision: BlockedDecision, commit: string): Decision {
+  return {
+    kind: 'blocked',
+    cause: 'verification',
+    reason: `${commit} was already live when the run ended, so the release job never had a second agent confirm it. Check the ticket is finished before closing it.`,
+    ...(decision.retro === undefined ? {} : { retro: decision.retro }),
+  };
 }
 
 function checkTicketOf(ticketId: string, ticket: WorkbenchTicket | undefined): { id: string; title: string; description: string; acceptance: string } {
@@ -117,11 +116,10 @@ export class LiveDelivery {
       const commit = await this.host.fullCommitOnMain(run.project, decision.mergedCommit);
       const ticket = await run.wb.getTicket(run.ticketId);
       if (this.host.isHeldInWorkbench(ticket) || activeHold(this.host.db, run.ticketId, this.host.now()) !== undefined) return decision;
-      const shipped = liveReleaseOf(this.host.db, run.ticketId, commit);
-      if (shipped !== undefined) return hasHumanHold(ticket) ? decision : closedByRelease(decision, shipped);
+      if (isShipped(this.host.db, run.ticketId, commit)) return reviewOfLiveWork(decision, commit);
       const live = latestLiveRelease(this.host.db)?.head;
       const unreleased = await this.host.changesOnMain(run.project, live, commit);
-      return unreleased.length === 0 ? decision : { ...decision, mergedCommit: commit, releaseWait: commit };
+      return unreleased.length === 0 ? reviewOfLiveWork(decision, commit) : { ...decision, mergedCommit: commit, releaseWait: commit };
     } catch (error) {
       run.record('warn', { runId: run.runId, stage: 'release_wait', message: this.host.redactor.redact(errorMessage(error)) });
       return decision;

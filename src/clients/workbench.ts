@@ -28,7 +28,18 @@ export interface WorkbenchTicket {
   complexity?: number;
   implementationModel?: string;
   score?: number;
+  workType?: string;
 }
+
+export interface AskedTicket {
+  title: string;
+  description: string;
+  acceptance: string;
+  work_type: string;
+  labels: string[];
+}
+
+export type ConfirmedTickets = Record<string, { commits: string[]; asked: AskedTicket }>;
 
 export interface WorkbenchTaskDetail extends WorkbenchTicket {
   createdAt: number;
@@ -207,6 +218,7 @@ function ticketFromJson(raw: unknown): WorkbenchTicket {
     externalSource: isExternalSource(raw['source']),
     ...modelFields(raw),
     ...scoreField(raw['score']),
+    ...(typeof raw['work_type'] === 'string' ? { workType: raw['work_type'] } : {}),
   };
 }
 
@@ -455,8 +467,11 @@ export function createWorkbenchAuditWriter(opts: WorkbenchClientOptions): Workbe
 }
 
 export function createWorkbenchLiveRecorder(opts: WorkbenchClientOptions): LiveReleaseRecorder {
-  return async ({ projectId, commitSha, releaseId, covers }) => {
-    await workbenchRequest(opts, 'POST', '/api/live-releases', { project_id: projectId, commit_sha: commitSha, release_id: releaseId, covers });
+  return async ({ projectId, commitSha, releaseId, covers, confirmed }) => {
+    const reply = await workbenchRequest(opts, 'POST', '/api/live-releases', {
+      project_id: projectId, commit_sha: commitSha, release_id: releaseId, covers, ...(confirmed === undefined ? {} : { confirmed }),
+    });
+    return isRecord(reply) ? stringList(reply['closed']) : [];
   };
 }
 
@@ -470,7 +485,7 @@ export function createWorkbenchDocumentUpdater(opts: WorkbenchClientOptions): Wo
     documentRefFromJson(await workbenchRequest(opts, 'PATCH', `/api/documents/${encodeURIComponent(id)}`, { version, kind, title, content }));
 }
 
-export type LiveReleaseRecorder = (record: { projectId: string; commitSha: string; releaseId: string; covers: readonly string[] }) => Promise<void>;
+export type LiveReleaseRecorder = (record: { projectId: string; commitSha: string; releaseId: string; covers: readonly string[]; confirmed?: ConfirmedTickets }) => Promise<readonly string[]>;
 
 export function createWorkbenchOkrPoster(opts: WorkbenchClientOptions): (rows: readonly object[]) => Promise<void> {
   return async (rows) => {

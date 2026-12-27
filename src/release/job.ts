@@ -3,7 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { sleepUnlessAborted } from '../async.js';
 import type { KegSelfDeployRow } from '../clients/keg-self-deploys.js';
 import { WorkbenchError } from '../clients/workbench.js';
-import type { LiveReleaseRecorder, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
+import type { ConfirmedTickets, LiveReleaseRecorder, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import { noticeRecorded } from '../coordinator/awaiting-deploy.js';
 import { envSafe, MAX_TICKET_TITLE_ENV_CHARS } from '../coordinator/env.js';
 import type { ClaudeAuth } from '../coordinator/env.js';
@@ -29,14 +29,17 @@ import { ticketSummary } from '../store/ticket-summaries.js';
 import { appendEvent } from '../store/events.js';
 import type { EventKind } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
-import { closeShippedTickets, sendBackHeld, UNTRUSTED_SKIP } from './close.js';
-import type { HeldResult } from './close.js';
+import { handUnconfirmedToReview, sendBackHeld, UNTRUSTED_SKIP } from './close.js';
+import type { HeldResult, SettleDeps } from './close.js';
+import { confirmTickets } from './confirm.js';
+import type { CloseJudge } from './judge.js';
 import type { CloseOutcome } from './close.js';
 import { recordSelfDeploys } from './approval-rate.js';
 import type { MainCommit } from './history.js';
 import { chooseAnchor, decidedByKeg, KEG_VERDICT_STATES, kegReadiness, releaseTickets, releaseTitle, revertedTickets } from './plan.js';
 import { unknownTicketNotice } from './unknown-notice.js';
 import { recordLive } from './live-record.js';
+import type { LiveRecordOutcome } from './live-record.js';
 import { activeHold } from '../store/holds.js';
 import { countCloseAttempt, deferredTriesOf, endRelease, finalReleaseOf, latestReleaseOfHead, latestReleaseSince, insertRelease, markSubmitted, newestRefusedId, openRelease, waitsOnInFlight, finishedReleaseIds, blamedFor, liveCandidateOf, recordCandidate, recordHeld, recordFinal, recordFindings, refusedReleases, retryAfter, setCredentialId } from './store.js';
 import type { CandidateRecord, EndedReleaseState, ReleaseRow, StoredFinding } from './store.js';
@@ -213,6 +216,7 @@ export interface ReleaseJobDeps {
   workbench: Pick<WorkbenchClient, 'getTicket' | 'getTicketState' | 'updateTicket' | 'createTicket' | 'comment'>;
   workbenchProject: string;
   recordLiveRelease: LiveReleaseRecorder;
+  judge?: CloseJudge;
   autonomyAllowed: () => Promise<boolean>;
   usageRows?: UsageRowSink;
   isTrustedAnchor: (ticket: WorkbenchTicket) => Promise<boolean>;
@@ -1530,30 +1534,51 @@ export class ReleaseJob {
 
   private async shipped(row: ReleaseRow, selfDeployId: string, releaseId: string, status: SelfDeployStatus): Promise<void> {
     const { deps } = this;
-    const release = { selfDeployId, releaseId, commit: row.head, watch: WATCH_PASSED, tickets: row.tickets, closable: row.closable };
-    const outcome = await closeShippedTickets(
-      { workbench: deps.workbench, isTrusted: deps.isTrustedAnchor, redact: (text) => deps.redactor.redact(text), isHeld: (id) => activeHold(deps.db, id, deps.now()) !== undefined },
-      release,
-    );
+    const outcome: CloseOutcome = { closed: [], skipped: [], failed: [] };
+    const confirmed = await this.confirmedTickets(row);
+    const live = `Bullpen's release ${releaseId} (self-deploy ${selfDeployId}) is live at ${row.head}, but`;
+    await handUnconfirmedToReview(this.settleDeps(), row.closable.filter((id) => !Object.hasOwn(confirmed, id)), `${live} no second agent confirmed this ticket is finished, so it was not closed.`, outcome);
     const triesLeft = row.closeAttempts + 1 < MAX_CLOSE_ATTEMPTS;
     if (outcome.failed.length > 0 && triesLeft) {
-      countCloseAttempt(deps.db, row.id);
-      this.closeRetryId = row.id;
-      this.event('error', { stage: 'release_close_retry', release: row.id, failed: outcome.failed });
+      this.retryClose(row, outcome);
       return;
     }
-    const recorded = await recordLive(deps.recordLiveRelease, { projectId: deps.workbenchProject, releaseId, commit: row.head, shipped: row.commits });
-    countCloseAttempt(deps.db, row.id);
+    const recorded = await recordLive(deps.recordLiveRelease, { projectId: deps.workbenchProject, releaseId, commit: row.head, shipped: row.commits, confirmed });
     if (recorded.state === 'retry' && triesLeft) {
-      this.closeRetryId = row.id;
-      this.event('error', { stage: 'release_close_retry', release: row.id, failed: outcome.failed, record: recorded });
+      this.retryClose(row, outcome, recorded);
       return;
     }
+    outcome.closed = recorded.state === 'recorded' ? [...recorded.closed] : [];
+    await handUnconfirmedToReview(this.settleDeps(), Object.keys(confirmed).filter((id) => !outcome.closed.includes(id)), `${live} Workbench did not close this ticket.`, outcome);
+    if (outcome.failed.length > 0 && triesLeft) {
+      this.retryClose(row, outcome, recorded);
+      return;
+    }
+    countCloseAttempt(deps.db, row.id);
     await this.reportLeftOpen(row, selfDeployId, outcome);
     if (recorded.state !== 'recorded') await this.reportUnrecorded(row, recorded.message);
     if (!status.description) await this.reportLive(row, selfDeployId);
     endRelease(deps.db, row.id, { state: 'succeeded', reason: `release ${releaseId}`, at: deps.now().toISOString() });
     this.event('deploy', { stage: 'release_live', release: row.id, selfDeployId, releaseId, ...outcome });
+  }
+
+  private retryClose(row: ReleaseRow, outcome: CloseOutcome, record?: LiveRecordOutcome): void {
+    countCloseAttempt(this.deps.db, row.id);
+    this.closeRetryId = row.id;
+    this.event('error', { stage: 'release_close_retry', release: row.id, failed: outcome.failed, ...(record === undefined ? {} : { record }) });
+  }
+
+  private settleDeps(): SettleDeps {
+    return { ...this.closeDeps(), isHeld: (id) => activeHold(this.deps.db, id, this.deps.now()) !== undefined };
+  }
+
+  private confirmedTickets(row: ReleaseRow): Promise<ConfirmedTickets> {
+    const { deps } = this;
+    return confirmTickets({
+      db: deps.db, now: deps.now, judge: deps.judge, workbench: deps.workbench, isTrusted: deps.isTrustedAnchor,
+      mainBundle: () => deps.supervisor.mainBundle(deps.projectName), removeBundle: deps.removeBundle,
+      warn: (ticket, message) => this.event('error', { stage: 'release_confirm', release: row.id, ...(ticket === undefined ? {} : { ticket }), message }),
+    }, row);
   }
 
   private async reportUnrecorded(row: ReleaseRow, message: string): Promise<void> {

@@ -4,6 +4,7 @@ import type { KegMinterClient } from '../clients/keg.js';
 import type { WorkbenchClient } from '../clients/workbench.js';
 import type { AppConfig, ProjectConfig } from '../config.js';
 import type { GitRunner } from '../coordinator/worktree.js';
+import type { QueryFn } from '../leon/agent.js';
 import { readSelfDeployRecord } from '../coordinator/self-deploy-record.js';
 import { realFsOps } from '../fs-ops.js';
 import type { Notice } from '../messaging/notifier.js';
@@ -13,6 +14,7 @@ import type { Redactor } from '../store/redact.js';
 import type { UsageRowSink } from '../usage/usage-rows.js';
 import { mainCommitsSince } from './history.js';
 import { ReleaseJob } from './job.js';
+import { createCloseJudge } from './judge.js';
 import type { ReleaseJobDeps, ReleaseKeg } from './job.js';
 import { removeWorkspace, runReleaseSelfDeploy, workspaceIds } from './workspace.js';
 
@@ -35,6 +37,7 @@ export interface ReleaseJobOptions {
   autonomyAllowed: ReleaseJobDeps['autonomyAllowed'];
   notify: (notice: Notice) => Promise<unknown>;
   recordLiveRelease: ReleaseJobDeps['recordLiveRelease'];
+  judgeQuery: QueryFn;
   onHoldLifted: () => void;
 }
 
@@ -98,6 +101,7 @@ export function createReleaseJob(options: ReleaseJobOptions): ReleaseJob | undef
     keg: createReleaseKeg(options),
     workbench: options.workbench,
     recordLiveRelease: options.recordLiveRelease,
+    judge: createCloseJudge({ db: options.db, redactor: options.redactor, git: options.trustedGit, query: options.judgeQuery }),
     workbenchProject: project.workbenchProject,
     autonomyAllowed: options.autonomyAllowed,
     ...(options.usageRows === undefined ? {} : { usageRows: options.usageRows }),

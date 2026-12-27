@@ -29,6 +29,7 @@ import type { UsageRow } from '../usage/usage-rows.js';
 import { FOLLOW_ERROR_LIMIT_MS, FROZEN_RETRY_MS, MAX_CLOSE_ATTEMPTS, MAX_DEFERRED_TRIES, RELEASE_WAIT_LIMIT_MS, ReleaseJob, SWAP_HOLD_CAP_MS } from './job.js';
 import { readReleaseNow } from './now-store.js';
 import type { ReleaseJobDeps } from './job.js';
+import type { CloseJudge } from './judge.js';
 import { REVIEWER_BLOCKED_STAGE } from './block-event.js';
 import { releaseTitle } from './plan.js';
 import { deferredTriesOf, endRelease, insertRelease, markSubmitted } from './store.js';
@@ -65,6 +66,7 @@ interface FakeTicket {
 }
 
 interface Setup {
+  judge?: CloseJudge;
   followPollMs?: number;
   recordFailures?: number[];
   review?: { clean: boolean; reason?: string };
@@ -112,7 +114,7 @@ const WAITING: FakeTicket = { status: 'blocked', blocker: RELEASE_WAIT };
 const ALL_WAITING = { 'BULLPEN-94': WAITING, 'BULLPEN-95': WAITING, 'BULLPEN-127': WAITING };
 
 function ticket(id: string, fake: FakeTicket | undefined): WorkbenchTicket {
-  return { id, projectId: 'bullpen', title: fake?.title ?? `title of ${id}`, description: fake?.description ?? '', acceptance: '', status: fake?.status ?? 'done', version: 3, labels: fake?.labels ?? [], priority: 1, createdBy: fake?.createdBy ?? 'human', createdByAuthenticated: true };
+  return { id, projectId: 'bullpen', title: fake?.title ?? `title of ${id}`, description: fake?.description ?? '', acceptance: '', status: fake?.status ?? 'done', version: 3, labels: fake?.labels ?? [], priority: 1, createdBy: fake?.createdBy ?? 'human', createdByAuthenticated: true, workType: 'planned' };
 }
 
 function shaOf(index: number): string {
@@ -135,6 +137,14 @@ function askButtonData(db: ReturnType<typeof openDatabase>): string {
 
 function told(sent: readonly string[]): string[] {
   return sent.filter((text) => !text.includes('update is stuck'));
+}
+
+function unsureOf(ticket: string): CloseJudge {
+  return async (request) => (request.ticket === ticket ? undefined : [...request.shipped]);
+}
+
+function confirmedIn(records: ReadonlyArray<Parameters<ReleaseJobDeps['recordLiveRelease']>[0]>): string[] {
+  return records.flatMap((record) => Object.keys(record.confirmed ?? {})).sort((one, other) => one.localeCompare(other));
 }
 
 function setup(options: Setup = {}) {
@@ -260,7 +270,11 @@ function setup(options: Setup = {}) {
       records.push(record);
       const failure = options.recordFailures?.shift();
       if (failure !== undefined) throw new WorkbenchError('no', failure);
+      const closed = Object.keys(record.confirmed ?? {});
+      for (const id of closed) tickets[id] = { status: 'done' };
+      return closed;
     },
+    judge: options.judge ?? (async ({ shipped }) => [...shipped]),
     autonomyAllowed: async () => (autonomy.length > 1 ? autonomy.shift() : autonomy[0]) ?? true,
     isTrustedAnchor: async (candidate) => candidate.createdBy === 'human',
     commitsSince: async () => (options.subjects ?? SUBJECTS).map((subject, index) => ({ sha: shaOf(index), subject })),
@@ -537,7 +551,7 @@ test('BULLPEN-163: a ticket Workbench lacks never names the release; alone, noth
   await withUntrusted.beats(4);
   assert.deepEqual(withUntrusted.minted, ['BULLPEN-300'], 'the oldest untrusted ticket that exists names it');
   assert.match(withUntrusted.runs[0]?.selfDeployEnv['BULLPEN_TICKET_ACCEPTANCE'] ?? '', /- BULLPEN-9999 \(not a trusted ticket: its text is not shown\)/);
-  assert.deepEqual(withUntrusted.updates.map((update) => update.id), SHIPPED, 'neither is ever closed');
+  assert.deepEqual(confirmedIn(withUntrusted.records), ['BULLPEN-127', 'BULLPEN-94', 'BULLPEN-95'], 'neither is ever closed');
   const alone = setup({ subjects: [...SUBJECTS, 'BULLPEN-9999: typo'], unknown: ['BULLPEN-9999'] });
   for (let hour = 0; hour < 3; hour += 1) {
     await alone.beats(2);
@@ -603,7 +617,7 @@ test('BULLPEN-163: with no trusted ticket nothing ships and Kevin is told once f
   assert.match(askTapText(h.db, askButtonData(h.db)) ?? '', /"tickets":\["BULLPEN-94","BULLPEN-95","BULLPEN-127"\]/, 'BULLPEN-600: Leon still learns which tickets a tap is about');
 });
 
-test('BULLPEN-163: a live release closes only trusted tickets blocked on the release, with the release id and health', async () => {
+test('BULLPEN-583: a live release offers only trusted tickets blocked on the release for closing, and closes none itself', async () => {
   const left = (fake: FakeTicket): Setup => ({ tickets: { ...ALL_WAITING, 'BULLPEN-127': fake } });
   const cases: Array<[string, Setup]> = [
     ['a ticket in ready', left({ status: 'ready' })],
@@ -617,14 +631,7 @@ test('BULLPEN-163: a live release closes only trusted tickets blocked on the rel
   for (const [name, options] of cases) {
     const h = setup(options);
     await h.beats(2);
-    assert.deepEqual(h.updates.map((update) => update.id), ['BULLPEN-94', 'BULLPEN-95'], name);
-    const patch = h.updates[0]?.patch ?? {};
-    assert.equal(patch['status'], 'done');
-    assert.equal(patch['blocker'], null);
-    assert.match(String(patch['result']), new RegExp(`live: Keg release ${RELEASE_ID}, self-deploy ${SD_ID} succeeded, commit ${HEAD}, health watch passed`));
-    assert.match(String(patch['retroactive_reason']), new RegExp(SD_ID));
-    await h.beats(2);
-    assert.equal(h.updates.length, 2, name);
+    assert.deepEqual([confirmedIn(h.records), h.updates], [['BULLPEN-94', 'BULLPEN-95'], []], name);
     const untrusted = name.includes('untrusted');
     assert.equal(h.sent.length, untrusted ? 1 : 0, name);
     if (untrusted) assert.match(h.sent[0] ?? '', /^BULLPEN-127\n\n⚠ Bullpen's update is live, with some work left open\nIt carries a change a trusted creator did not file/);
@@ -636,26 +643,30 @@ test('BULLPEN-201: a live release tells Workbench the commits it carries; a pass
     ['recorded', [], 1, 0],
     ['Workbench down once', [503], 2, 0],
     ['Workbench rate limit once', [429], 2, 0],
-    ['Workbench refuses this token', [403], 1, 1],
+    ['Workbench refuses this token', [403, 403], 2, 1],
+    ['BULLPEN-583: a Workbench that refuses the confirmed list still records the release', [400], 2, 0],
   ];
   for (const [name, recordFailures, tries, told] of cases) {
     const h = setup({ recordFailures });
     await h.beats(6);
     assert.equal(h.records.length, tries, name);
-    assert.deepEqual(h.records[0], { projectId: 'bullpen', commitSha: HEAD, releaseId: RELEASE_ID, covers: [HEAD, ...SUBJECTS.map((_, index) => shaOf(index))] }, name);
+    const { confirmed, ...record } = h.records[0] ?? {};
+    assert.deepEqual(record, { projectId: 'bullpen', commitSha: HEAD, releaseId: RELEASE_ID, covers: [HEAD, ...SUBJECTS.map((_, index) => shaOf(index))] }, name);
+    assert.deepEqual(Object.keys(confirmed ?? {}), SHIPPED, name);
+    if (name.startsWith('BULLPEN-583')) assert.deepEqual([h.records[1]?.confirmed, h.updates.map((update) => [update.id, update.patch['status']])], [undefined, SHIPPED.map((id) => [id, 'blocked'])], name);
     assert.equal(h.sent.length, told, name);
     assert.equal(h.stages().filter((stage) => stage === 'release_live').length, 1, name);
   }
 });
 
 test('BULLPEN-163 (review 3): a failed close is retried on later beats; one that keeps failing is reported once', async () => {
-  const flaky = setup({ updateFailures: { 'BULLPEN-95': 2 } });
+  const flaky = setup({ judge: unsureOf('BULLPEN-95'), updateFailures: { 'BULLPEN-95': 2 } });
   await flaky.beats(6);
   assert.deepEqual(flaky.updates.filter((update) => update.id === 'BULLPEN-95').length, 3);
   assert.equal(flaky.sent.length, 0);
   assert.equal(flaky.stages().filter((stage) => stage === 'release_live').length, 1);
   assert.equal(flaky.records.length, 1, 'BULLPEN-427: Workbench hears the commit is live only once the closes settled, or it sends the ticket to review');
-  const stuck = setup({ updateFailures: { 'BULLPEN-95': Number.POSITIVE_INFINITY } });
+  const stuck = setup({ judge: unsureOf('BULLPEN-95'), updateFailures: { 'BULLPEN-95': Number.POSITIVE_INFINITY } });
   await stuck.beats(MAX_CLOSE_ATTEMPTS + 4);
   assert.equal(stuck.updates.filter((update) => update.id === 'BULLPEN-95').length, MAX_CLOSE_ATTEMPTS);
   assert.equal(stuck.sent.length, 1);
@@ -667,7 +678,7 @@ test('BULLPEN-427: a shipped ticket on hold, by label or by /hold, stays blocked
   const h = setup({ tickets: { ...ALL_WAITING, 'BULLPEN-94': { ...WAITING, labels: ['On-Hold'] } } });
   upsertHold(h.db, { ticket: 'BULLPEN-95', reason: 'wait', setBy: 'kevin', setAt: START.toISOString(), untilIso: undefined });
   await h.beats(3);
-  assert.deepEqual(h.updates.map((update) => update.id), ['BULLPEN-127']);
+  assert.deepEqual([confirmedIn(h.records), h.updates], [['BULLPEN-127'], []]);
 });
 
 test('BULLPEN-163 (review 1): a failed release is never retried for the same main commit and Kevin hears once; a new commit ships', async () => {
@@ -746,7 +757,7 @@ test('BULLPEN-201 (decision 6): a reviewer block on one ticket holds only its ch
   const candidateRow = h.db.prepare('SELECT tickets, closable, candidate_branch FROM self_releases WHERE head = ?').get(CANDIDATE);
   assert.deepEqual([candidateRow?.['tickets'], candidateRow?.['closable']], ['["BULLPEN-94","BULLPEN-127"]', '["BULLPEN-94","BULLPEN-127"]'], 'a held ticket is never closed by the candidate');
   await h.beats(1);
-  assert.deepEqual(h.updates.slice(1).map((update) => [update.id, update.patch['status']]), [['BULLPEN-94', 'done'], ['BULLPEN-127', 'done']]);
+  assert.deepEqual([confirmedIn(h.records), h.updates.length], [['BULLPEN-127', 'BULLPEN-94'], 1]);
   h.clock.base = CANDIDATE;
   await h.beats(1);
   assert.deepEqual([h.joins, h.clock.head, h.runs.length], [[CANDIDATE], JOINED, 2]);
@@ -795,7 +806,7 @@ test('BULLPEN-201 (decision 6): a reviewer block on one ticket holds only its ch
   assert.deepEqual([again.candidates.length, again.runs.at(-1)?.selfDeployEnv['BULLPEN_TICKET_TITLE']], [1, releaseTitle(['BULLPEN-95', 'BULLPEN-127'])]);
 });
 
-test('BULLPEN-201: tickets stuck on the old per-ticket release questions close with the first whole-main release', async () => {
+test('BULLPEN-201: tickets stuck on the old per-ticket release questions leave the wait with the first whole-main release', async () => {
   const stuck = (cause: string, reason: string, owner: string): FakeTicket => ({ status: 'blocked', blocker: { cause, reason, resolutionOwner: owner } });
   const h = setup({
     tickets: {
@@ -805,7 +816,8 @@ test('BULLPEN-201: tickets stuck on the old per-ticket release questions close w
     },
   });
   await h.beats(2);
-  assert.deepEqual(h.updates.map((update) => [update.id, update.patch['status']]), [['BULLPEN-94', 'done'], ['BULLPEN-95', 'done'], ['BULLPEN-127', 'done']]);
+  assert.deepEqual(confirmedIn(h.records), ['BULLPEN-127']);
+  assert.deepEqual(h.updates.map((update) => [update.id, update.patch['status']]), [['BULLPEN-94', 'blocked'], ['BULLPEN-95', 'blocked']], 'BULLPEN-583: a release question Kevin was asked is not closed for him');
 });
 
 test('BULLPEN-236: a refused release stores its blocking findings for Leon, keeps them from Kevin, and a finding that blocks twice files a fix ticket', async () => {
@@ -935,7 +947,7 @@ test('BULLPEN-163: after a restart an accepted release is followed from its reco
   h.db.prepare(insert).run('r1', START.toISOString(), HEAD, JSON.stringify(SHIPPED), JSON.stringify(SHIPPED), 'cred-0');
   await h.job.tick();
   assert.deepEqual(h.revoked, ['cred-0']);
-  assert.equal(h.updates.length, 3, 'followed from the record to Keg: live, so all three closed');
+  assert.deepEqual(confirmedIn(h.records), ['BULLPEN-127', 'BULLPEN-94', 'BULLPEN-95'], 'followed from the record to Keg: live, so all three are offered');
   const dropped = setup({ accepted: false });
   dropped.db.prepare(insert).run('r2', START.toISOString(), HEAD, JSON.stringify(SHIPPED), JSON.stringify(SHIPPED), null);
   await dropped.job.tick();
@@ -1077,7 +1089,7 @@ test('BULLPEN-433: a fix that passes review after the last re-run releases and c
   const h = setup();
   for (let run = 0; run < 3; run += 1) recordRework(h.db, new Redactor(), { ticket: 'BULLPEN-95', release: `rel-${run}`, project: 'bullpen', rerun: true, findings: 'earlier' });
   await h.beats(2);
-  assert.equal(h.updates.find((update) => update.id === 'BULLPEN-95')?.patch['status'], 'done');
+  assert.ok(confirmedIn(h.records).includes('BULLPEN-95'));
 });
 
 test('BULLPEN-304 (review 3): a refused change does not tell Kevin about a ticket that is already done', async () => {
@@ -1496,7 +1508,7 @@ test('LEON-LOG-9: every release message that asks Kevin to act is a question wit
   const untrusted = { ...WAITING, createdBy: UNTRUSTED_CREATOR };
   const cases: Array<[MessageId, Setup, number]> = [
     ['release.untrusted_left_open', { tickets: { ...ALL_WAITING, 'BULLPEN-127': untrusted }, status: { workbench_task_id: 'BULLPEN-127' } }, 2],
-    ['release.close_failed', { updateFailures: { 'BULLPEN-95': Number.POSITIVE_INFINITY } }, MAX_CLOSE_ATTEMPTS + 4],
+    ['release.close_failed', { judge: unsureOf('BULLPEN-95'), updateFailures: { 'BULLPEN-95': Number.POSITIVE_INFINITY } }, MAX_CLOSE_ATTEMPTS + 4],
     ['release.no_trusted_ticket', { tickets: { 'BULLPEN-94': untrusted, 'BULLPEN-95': untrusted, 'BULLPEN-127': untrusted } }, 3],
     ['release.unknown_blocked', { subjects: [...SUBJECTS, 'BULLPEN-9999: typo'], unknown: ['BULLPEN-9999'] }, 2],
   ];
