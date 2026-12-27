@@ -14,7 +14,7 @@ import { proveIsolation } from './isolation-proof.js';
 import { readMeter } from './meter.js';
 import { nextClaim, type QueueDeps } from './queue.js';
 import { tick } from './tick.js';
-import { asCodex, resetCodexHome, runAs, stopCodexProcesses, type Box } from './users.js';
+import { asCodex, resetCodexHome, restoreCodexConfig, runAs, stopCodexProcesses, type Box } from './users.js';
 import { work } from './work.js';
 
 const ACTOR = 'bullpen-chatgpt';
@@ -125,7 +125,10 @@ export function createChatgptRunner(deps: ChatgptRunnerDeps): () => Promise<'ok'
     await tick({
       now: deps.now,
       halted,
-      meter: () => readMeter(box.codex, asCodex(box)),
+      meter: async () => {
+        await restoreCodexConfig(box);
+        return readMeter(box.codex, asCodex(box));
+      },
       nextClaim: (done) => nextClaim(queue, done),
       work: (job, stop) => work({ box, remoteFor, shutdown: deps.shutdown, started: (pid, running) => guard(deps, pid, running.ticketId) }, job, stop),
       log,

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { sleepUnlessAborted } from '../async.js';
 import type { CoordUser } from '../config.js';
+import { createCoordExec, KILL_ALL_COORD_PROCESSES } from '../coordinator/coord-exec.js';
 
 const run = promisify(execFile);
 const STEP_LIMIT_MS = 900_000;
@@ -58,6 +59,7 @@ export async function runAs(user: CoordUser, command: readonly [string, ...strin
 }
 
 const KILL_ROUNDS = 50;
+const CLEAN_SCANS = 3;
 const KILL_PAUSE_MS = 100;
 
 export async function processesOf(uid: number, procDir: string): Promise<number[]> {
@@ -92,17 +94,26 @@ function kill(pid: number): void {
 }
 
 export async function stopCodexProcesses(box: Box): Promise<void> {
+  const sweep = createCoordExec(box.codexUser);
+  let clean = 0;
   for (let round = 0; round < KILL_ROUNDS; round += 1) {
     const pids = await processesOf(box.codexUser.uid, '/proc');
-    if (pids.length === 0) return;
+    clean = pids.length === 0 ? clean + 1 : 0;
+    if (clean === CLEAN_SCANS) return;
+    if (pids.length > 0) await sweep([...KILL_ALL_COORD_PROCESSES], '/');
     pids.forEach(kill);
     await sleepUnlessAborted(KILL_PAUSE_MS, new AbortController().signal);
   }
   throw new Error('Codex processes survived being killed');
 }
 
+export async function restoreCodexConfig(box: Box): Promise<void> {
+  const script = 'umask 077; rm -f -- "$0" "$2"; printf "%s" "$1" > "$0"';
+  await runAs(box.codexUser, ['/bin/sh', '-c', script, join(box.home, 'config.toml'), CONFIG, join(box.home, '.env')], '/', codexEnv(box));
+}
+
 export async function resetCodexHome(box: Box): Promise<void> {
   const env = codexEnv(box);
   await runAs(box.codexUser, ['find', box.home, '-mindepth', '1', '-maxdepth', '1', '!', '-name', 'auth.json', '-exec', 'rm', '-rf', '--', '{}', '+'], '/', env);
-  await runAs(box.codexUser, ['/bin/sh', '-c', 'umask 077; printf "%s" "$1" > "$0"', join(box.home, 'config.toml'), CONFIG], '/', env);
+  await restoreCodexConfig(box);
 }
