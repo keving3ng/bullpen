@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { pruneTranscripts } from '../audit/transcripts.js';
+import { errorMessage } from '../errors.js';
 import type { TicketState, WorkbenchClient } from '../clients/workbench.js';
 import type { AppConfig } from '../config.js';
 import type { NewEvent } from '../store/events.js';
@@ -8,7 +9,7 @@ import {
 } from './conditions.js';
 import { capReleaseCondition } from './conditions.js';
 import type { CappedTicket, HealingGuard, HealingSupervisor, MemoryUsage, DiskUsage, ServiceProbe, WatchedLoop } from './conditions.js';
-import { capFingerprint, CAP_CONDITION, CAP_LABEL, CAP_CHECK_SECONDS } from './cap.js';
+import { capFingerprint, capReleasedSince, lastCap, CAP_CONDITION, CAP_LABEL, CAP_CHECK_SECONDS } from './cap.js';
 import { Healer, HEALING_KIND } from './healer.js';
 import type { Condition, ConditionId } from './healer.js';
 
@@ -111,7 +112,7 @@ export function buildHealer(deps: HealingBuildDeps): Healer | undefined {
     }),
     capReleaseCondition({
       db: deps.db,
-      cappedTickets: () => cappedTickets(deps.db, deps.workbench),
+      cappedTickets: cappedTicketReader(deps.db, deps.workbench, deps.record),
       release: (ticket) => releaseCap(deps.workbench, ticket),
     }),
     repeatFailureCondition({
@@ -128,17 +129,37 @@ export function buildHealer(deps: HealingBuildDeps): Healer | undefined {
   return new Healer({ conditions: all.filter((condition) => !disabled.has(condition.id)), record: deps.record, notify: deps.notify, now: deps.now });
 }
 
-async function cappedTickets(db: DatabaseSync, workbench: Pick<WorkbenchClient, 'getTicketState'>): Promise<CappedTicket[]> {
-  const rows = db.prepare(
-    `SELECT DISTINCT ticket FROM events WHERE kind = ? AND json_extract(payload, '$.condition') = ? AND ticket IS NOT NULL`,
-  ).all(HEALING_KIND, CAP_CONDITION) as Array<{ ticket: string }>;
-  const capped: CappedTicket[] = [];
-  for (const row of rows) {
-    const state = await workbench.getTicketState(row.ticket);
-    if (state.ticket.status !== 'blocked' || !state.ticket.labels.includes(CAP_LABEL)) continue;
-    capped.push({ project: state.ticket.projectId, ticket: row.ticket, fingerprint: capFingerprint(state.ticket) });
-  }
-  return capped;
+export function cappedTicketReader(db: DatabaseSync, workbench: Pick<WorkbenchClient, 'getTicketState'>, record: (event: NewEvent) => void): () => Promise<CappedTicket[]> {
+  const closedCaps = new Set<string>();
+  const unreadable = new Set<string>();
+  const readOne = async (ticket: string, capKey: string): Promise<CappedTicket | undefined> => {
+    try {
+      const state = await workbench.getTicketState(ticket);
+      unreadable.delete(ticket);
+      if (CLOSED_STATUSES.has(state.ticket.status)) closedCaps.add(capKey);
+      if (state.ticket.status !== 'blocked' || !state.ticket.labels.includes(CAP_LABEL)) return undefined;
+      return { project: state.ticket.projectId, ticket, fingerprint: capFingerprint(state.ticket) };
+    } catch (error) {
+      if (!unreadable.has(ticket)) record({ actor: 'bullpen', kind: 'error', ticket, payload: { stage: 'cap_release_read', message: errorMessage(error) } });
+      unreadable.add(ticket);
+      return undefined;
+    }
+  };
+  return async () => {
+    const rows = db.prepare(
+      `SELECT DISTINCT ticket FROM events WHERE kind = ? AND json_extract(payload, '$.condition') = ? AND ticket IS NOT NULL`,
+    ).all(HEALING_KIND, CAP_CONDITION) as Array<{ ticket: string }>;
+    const capped: CappedTicket[] = [];
+    for (const { ticket } of rows) {
+      const last = lastCap(db, ticket);
+      if (last === undefined || capReleasedSince(db, ticket, last.ts)) continue;
+      const capKey = `${ticket}:${last.ts}`;
+      if (closedCaps.has(capKey)) continue;
+      const found = await readOne(ticket, capKey);
+      if (found !== undefined) capped.push(found);
+    }
+    return capped;
+  };
 }
 
 async function releaseCap(workbench: Pick<WorkbenchClient, 'getTicketState' | 'updateTicket'>, ticket: string): Promise<string> {

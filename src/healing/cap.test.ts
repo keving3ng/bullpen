@@ -6,7 +6,7 @@ import { Redactor } from '../store/redact.js';
 import { CAP_CONDITION, CAP_LABEL, capFingerprint } from './cap.js';
 import { capReleaseCondition, repeatFailureCondition, type CappedTicket } from './conditions.js';
 import { Healer } from './healer.js';
-import { blockRepeatedTicket } from './build.js';
+import { blockRepeatedTicket, cappedTicketReader } from './build.js';
 
 const TEXT = { description: 'Fix the parser', acceptance: 'Tests pass' };
 
@@ -77,4 +77,26 @@ test('after a cap is released, one failed attempt blocks the ticket again', asyn
   const healer = new Healer({ conditions: [condition], record: (event) => appendEvent(db, redactor, event), notify: async () => undefined, now: () => now });
   await healer.check();
   assert.deepEqual(blocks, ['VIVI-9'], 'one failure after the release is enough');
+});
+
+test('BULLPEN-461: one unreadable capped ticket stops no other, is reported once, and closed or released tickets are not read again', async () => {
+  const db = openDatabase(':memory:');
+  const redactor = new Redactor();
+  for (const ticket of ['VIVI-1', 'VIVI-2', 'VIVI-3', 'VIVI-4']) {
+    appendEvent(db, redactor, { actor: 'bullpen', kind: 'healing', ticket, payload: { condition: CAP_CONDITION, action: 'cap', ok: 1, fingerprint: capFingerprint(TEXT) } });
+  }
+  appendEvent(db, redactor, { actor: 'bullpen', kind: 'healing', ticket: 'VIVI-4', payload: { condition: 'cap_release', action: 'fix', ok: 1, fix: 'release_cap' } });
+  const reads: string[] = [];
+  const workbench = {
+    getTicketState: async (id: string) => {
+      reads.push(id);
+      if (id === 'VIVI-1') throw new Error('not found');
+      return { ticket: { id, projectId: 'vivi', status: id === 'VIVI-2' ? 'done' : 'blocked', labels: [CAP_LABEL], ...TEXT } };
+    },
+  };
+  const events: unknown[] = [];
+  const read = cappedTicketReader(db, workbench as never, (event) => events.push(event));
+  for (const pass of [1, 2]) assert.deepEqual((await read()).map((capped) => capped.ticket), ['VIVI-3'], `pass ${pass}`);
+  assert.deepEqual(reads, ['VIVI-1', 'VIVI-2', 'VIVI-3', 'VIVI-1', 'VIVI-3']);
+  assert.equal(events.length, 1);
 });
