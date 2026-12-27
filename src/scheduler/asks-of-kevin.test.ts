@@ -62,11 +62,23 @@ test('BULLPEN-584: Keg Stamper counts release approvals and the starts Kevin tap
   deploy.run('a', '2026-03-01T09:00:00.000Z', 'succeeded', 0);
   deploy.run('b', '2026-03-04T09:00:00.000Z', 'succeeded', 1);
   const start = db.prepare('INSERT INTO ticket_starts (id, ticket, fingerprint, requested_at) VALUES (?, ?, ?, ?)');
-  for (const [id, ticket, decidedBy] of [['s1', 'APP-1', 'kevin:keg-stamper'], ['s2', 'APP-2', 'auto'], ['s3', 'APP-3', undefined]] as const) {
-    start.run(id, ticket, 'f', '2026-03-04T10:00:00.000Z');
-    appendEvent(db, new Redactor(), { actor: 'ticket-starts', kind: 'ticket_start', ticket, payload: { request: id, state: 'approved', decidedBy } });
+  for (const [id, ticket, day, state, decidedBy] of [
+    ['s1', 'APP-1', '2026-03-04', 'approved', 'kevin:keg-stamper'],
+    ['s2', 'APP-2', '2026-03-04', 'approved', 'auto'],
+    ['s3', 'APP-3', '2026-03-05', 'approved', undefined],
+    ['s4', 'APP-4', '2026-03-06', 'denied', undefined],
+    ['s5', 'APP-5', '2026-03-06', 'approved', 'kevin:keg-stamper'],
+    ['s6', 'APP-6', '2026-03-07', 'asked', undefined],
+  ] as const) {
+    start.run(id, ticket, 'f', `${day}T10:00:00.000Z`);
+    appendEvent(db, new Redactor(), { actor: 'ticket-starts', kind: 'ticket_start', ticket, payload: { request: id, state: 'asked' } });
+    if (state !== 'asked') appendEvent(db, new Redactor(), { actor: 'ticket-starts', kind: 'ticket_start', ticket, payload: { request: id, state, decidedBy } });
   }
-  assert.deepEqual(reported(asksRows(db, NOW, PREFIXES), 'keg_stamper', '2026-03-04'), [2, ['approval', 'approval APP-1']]);
+  const rows = asksRows(db, NOW, PREFIXES);
+  assert.deepEqual(reported(rows, 'keg_stamper', '2026-03-04'), [2, ['approval', 'approval APP-1']]);
+  assert.deepEqual(reported(rows, 'keg_stamper', '2026-03-05'), [null, []], 'BULLPEN-585: a start with no record of who approved it makes the day unknown, not zero');
+  assert.deepEqual(reported(rows, 'keg_stamper', '2026-03-06'), [null, ['approval APP-5']], 'BULLPEN-585: a denial with no record of who denied it makes the day unknown, not partial');
+  assert.deepEqual(reported(rows, 'keg_stamper', '2026-03-07'), [0, []], 'a start nobody answered yet hides no tap');
 });
 
 test('BULLPEN-584: an ask repeated every day stays one ask, whichever day the report is made', () => {

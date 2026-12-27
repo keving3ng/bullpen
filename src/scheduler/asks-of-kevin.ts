@@ -60,10 +60,11 @@ const SENT = `SELECT ts, kind, COALESCE(ref, '') AS ref, text FROM notices
   WHERE sent = 1 AND kind IN ('question', 'approval_request') AND ts >= ? ORDER BY id`;
 const ASK_EVENTS = "SELECT id, ts, actor, ticket, payload FROM events WHERE kind = 'ask' AND json_valid(payload) ORDER BY id DESC";
 const RELEASES = 'SELECT created_at FROM self_deploy_outcomes WHERE asked_kevin = 1 AND created_at >= ? ORDER BY created_at';
-const TAPPED_STARTS = `SELECT DISTINCT s.ticket, s.requested_at
-  FROM events e JOIN ticket_starts s ON s.id = CASE WHEN json_valid(e.payload) THEN json_extract(e.payload, '$.request') END
-  WHERE e.kind = 'ticket_start' AND s.requested_at >= ? AND CASE WHEN json_valid(e.payload) THEN json_extract(e.payload, '$.decidedBy') END <> '${KEG_RULE}'
-  ORDER BY s.requested_at`;
+const DECIDED_STARTS = `SELECT s.ticket, s.requested_at, MAX(json_extract(e.payload, '$.decidedBy')) AS decided_by
+  FROM (SELECT payload FROM events WHERE kind = 'ticket_start' AND json_valid(payload)) e
+  JOIN ticket_starts s ON s.id = json_extract(e.payload, '$.request')
+  WHERE s.requested_at >= ? AND json_extract(e.payload, '$.state') IN ('approved', 'denied', 'denied_ticket_changed')
+  GROUP BY s.id ORDER BY s.requested_at`;
 const FIRST_NOTICE = 'SELECT MIN(ts) AS first FROM notices';
 const FIRST_RELEASE = 'SELECT MIN(created_at) AS first FROM self_deploy_outcomes';
 
@@ -141,12 +142,22 @@ function withoutRepeats(asks: readonly FoundAsk[]): FoundAsk[] {
   return asks.filter((ask, index) => !asks.slice(0, index).some((earlier) => isRepeat(ask, earlier)));
 }
 
-function stamperAsks(db: DatabaseSync, since: string): FoundAsk[] {
+interface DecidedStart {
+  at: number;
+  ticket: string;
+  decidedBy: string | undefined;
+}
+
+function decidedStarts(db: DatabaseSync, since: string): DecidedStart[] {
+  return db.prepare(DECIDED_STARTS).all(since)
+    .map((row) => ({ at: Date.parse(String(row['requested_at'])), ticket: String(row['ticket']), decidedBy: textOf(row['decided_by']) }));
+}
+
+function stamperAsks(db: DatabaseSync, since: string, starts: readonly DecidedStart[]): FoundAsk[] {
   const approval = { source: STAMPER, category: 'approval', text: '', decisionKey: undefined } as const;
   const releases = db.prepare(RELEASES).all(since).map((row) => ({ ...approval, at: Date.parse(String(row['created_at'])), tickets: [] }));
-  const starts = db.prepare(TAPPED_STARTS).all(since)
-    .map((row) => startAsk(STAMPER, Date.parse(String(row['requested_at'])), String(row['ticket'])));
-  return [...releases, ...starts];
+  const tapped = starts.filter((start) => start.decidedBy !== undefined && start.decidedBy !== KEG_RULE);
+  return [...releases, ...tapped.map((start) => startAsk(STAMPER, start.at, start.ticket))];
 }
 
 function firstFullDay(db: DatabaseSync, query: string): string | undefined {
@@ -163,7 +174,9 @@ export function asksRows(db: DatabaseSync, now: Date, prefixes: readonly string[
   const since = new Date(today - REPORT_DAYS * MS_PER_DAY - REPEAT_MS).toISOString();
   const events = db.prepare(ASK_EVENTS).all().map(toAskEvent);
   const sent = db.prepare(SENT).all(since).map(toNotice).flatMap((notice) => asksIn(notice, events, prefixes));
-  const asks = withoutRepeats([...sent, ...stamperAsks(db, since)]);
+  const starts = decidedStarts(db, since);
+  const asks = withoutRepeats([...sent, ...stamperAsks(db, since, starts)]);
+  const daysWithUnknownDecider = new Set(starts.filter((start) => start.decidedBy === undefined).map((start) => dayOf(start.at)));
   const noticesFrom = firstFullDay(db, FIRST_NOTICE);
   const measuredFrom: Record<AskSource, string | undefined> = {
     [LEON]: noticesFrom, [BULLPEN]: noticesFrom, [STAMPER]: firstFullDay(db, FIRST_RELEASE),
@@ -171,8 +184,9 @@ export function asksRows(db: DatabaseSync, now: Date, prefixes: readonly string[
   const days = Array.from({ length: REPORT_DAYS }, (_, back) => dayOf(today - (REPORT_DAYS - back) * MS_PER_DAY));
   return days.flatMap((day) => ([LEON, BULLPEN, STAMPER] as const).map((source) => {
     const from = measuredFrom[source];
+    const isMeasured = from !== undefined && day >= from && !(source === STAMPER && daysWithUnknownDecider.has(day));
     const mine = asks.filter((ask) => ask.source === source && dayOf(ask.at) === day).map(({ category, tickets }) => ({ category, tickets }));
-    return { metric: `asks_raw_${source}` as const, day, value: from !== undefined && day >= from ? mine.length : null, detail: { asks: mine } };
+    return { metric: `asks_raw_${source}` as const, day, value: isMeasured ? mine.length : null, detail: { asks: mine } };
   }));
 }
 
