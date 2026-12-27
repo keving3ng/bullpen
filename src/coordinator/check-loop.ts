@@ -13,7 +13,7 @@ const MS_PER_DAY = 86_400_000;
 const MAX_NORMALIZED_CHARS = 160;
 const KEY_HASH_CHARS = 16;
 const BULLPEN_OWN_REASON_PREFIX = 'bullpen ';
-const USER_INPUT_CAUSE = 'user_input';
+const EXPECTED_WAIT_CAUSES: readonly unknown[] = ['user_input', 'dependency'];
 const TICKET_ID = /\b[a-z][a-z0-9_]*-\d+\b/g;
 const COMMIT_SHA = /\b[0-9a-f]{7,40}\b/g;
 const PATH_LIKE = /(?:\.{0,2}\/)?[\w.-]+(?:\/[\w.-]+)+/g;
@@ -51,7 +51,7 @@ export function blockerOccurrences(db: DatabaseSync, project: string, normalized
     if (typeof payload !== 'object' || payload === null) continue;
     const reason: unknown = Reflect.get(payload, 'reason');
     const cause: unknown = Reflect.get(payload, 'cause');
-    if (typeof reason !== 'string' || cause === USER_INPUT_CAUSE) continue;
+    if (typeof reason !== 'string' || EXPECTED_WAIT_CAUSES.includes(cause)) continue;
     const text = normalizeReason(reason);
     if (text === '' || text.startsWith(BULLPEN_OWN_REASON_PREFIX) || text !== normalized) continue;
     found.push({ ticket: String(row['ticket'] ?? ''), reason });

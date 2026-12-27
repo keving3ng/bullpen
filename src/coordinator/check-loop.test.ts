@@ -61,6 +61,16 @@ test('BULLPEN-115: only the same project\'s coordinator blockers inside the wind
   db.close();
 });
 
+test('BULLPEN-218: a run that waits for the release job or other work files no check ticket, however often it comes back', async () => {
+  const db = openDatabase(':memory:');
+  const bench = fakeWorkbench();
+  const reason = 'The fix is merged but not live yet: it ships with the next release of everything waiting on main.';
+  for (const ticket of ['BULLPEN-214', 'BULLPEN-178']) blockedEvent(db, ticket, reason, { cause: 'dependency' });
+  assert.equal(await fileCheckTicketIfRecurring(loop(db, bench.createTicket), { ...BLOCKER, reason }), false);
+  assert.equal(bench.filed.size, 0);
+  db.close();
+});
+
 test('BULLPEN-115: the reason is reduced to its cause, so ids, hashes, paths and numbers do not split a recurrence', () => {
   const cases: [string, string][] = [
     ['The reviewer blocked BULLPEN-54: diff base 94419ca3 is wrong', 'the reviewer blocked #: diff base # is wrong'],
