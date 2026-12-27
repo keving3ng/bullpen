@@ -1,4 +1,4 @@
-import { nowSeconds } from "./readings.js";
+import { nowSeconds, withoutUnreadModelWeeks } from "./readings.js";
 import type { DayStart, UsageWindow, WindowReading } from "./readings.js";
 
 export const PACE_TARGET = 0.98;
@@ -27,8 +27,11 @@ export function isSprint(now: Date): boolean {
 	return SPRINTS.some(([start, end]) => now >= start && now < end);
 }
 
-export function pacedWindows(readings: WindowReading[]): WindowReading[] {
-	return readings.filter(
+export function pacedWindows(
+	readings: WindowReading[],
+	now: Date,
+): WindowReading[] {
+	return withoutUnreadModelWeeks(readings, now).filter(
 		(reading) =>
 			reading.window !== "five_hour" &&
 			(WEEKLY_WINDOWS.includes(reading.window) ||
@@ -126,7 +129,7 @@ function tightest(
 ): WindowReading | undefined {
 	const over = (reading: WindowReading): number =>
 		reading.utilization - paceCeiling(reading, now, HIGH_PRIORITY + 1, sprint);
-	return [...pacedWindows(readings)].sort((a, b) => over(b) - over(a))[0];
+	return [...pacedWindows(readings, now)].sort((a, b) => over(b) - over(a))[0];
 }
 
 export function weeklyPaceLine(

@@ -233,6 +233,19 @@ export function latestReadings(db: DatabaseSync, now: Date): WindowReading[] {
   return withoutSupersededFiveHour(db, readings);
 }
 
+const STALE_AFTER_MS = 15 * 60_000;
+
+export function isFresh(reading: WindowReading, now: Date): boolean {
+  return now.getTime() - Date.parse(reading.observedAt) <= STALE_AFTER_MS;
+}
+
+const MODEL_WEEKS: UsageWindow[] = ['seven_day_opus', 'seven_day_sonnet'];
+
+export function withoutUnreadModelWeeks(readings: WindowReading[], now: Date): WindowReading[] {
+  if (!readings.some((reading) => reading.window === 'seven_day' && isFresh(reading, now))) return readings;
+  return readings.filter((reading) => !MODEL_WEEKS.includes(reading.window) || reading.status === 'rejected' || isFresh(reading, now));
+}
+
 const SONNET_NEAR_LIMIT = 0.8;
 
 export function isSonnetNearLimit(readings: WindowReading[]): boolean {

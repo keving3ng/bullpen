@@ -1436,6 +1436,9 @@ otherwise the reason is `daytime_reserve`.
   five-hour cost × 0.1 (a full five-hour window is about a tenth of a week).
   `used` is the last weekly reading plus one run cost for each run started since it (BULLPEN-435), so several starts on
   one reading cannot pass the ceiling together.
+  A `seven_day_opus` or `seven_day_sonnet` reading more than 15 minutes old does not count while `seven_day` is fresh
+  (BULLPEN-634), for the pace, the hard ceiling and the status line; a refusal from Claude still counts until its reset.
+  `seven_day` itself always counts, however old, so the weekly cap never drops out.
   The ceiling is the lower of two limits:
   - **Daily cap** (`seven_day` only; `seven_day_opus` has just the reserve line): the day's level plus an even share of what is left up to 0.98, spread over the days until the reset.
     The day's level is the first weekly reading of the local day, or the reading that confirms a refill. P1 may use one

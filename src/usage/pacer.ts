@@ -6,7 +6,7 @@ import type { EventKind } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { isSprintNow, liveRunLimits } from './live-limits.js';
 import { readPlanSettings } from './plan-settings.js';
-import { effectiveReading, latestReadings, nowSeconds, readingResetAt, recordReadings } from './readings.js';
+import { effectiveReading, isFresh, latestReadings, nowSeconds, readingResetAt, recordReadings, withoutUnreadModelWeeks } from './readings.js';
 import { updateDailyPace, withDailyPace } from './daily-pace.js';
 import type { WindowReading } from './readings.js';
 import { HARD_CEILING, isSprint, PACE_TARGET, paceCeiling, pacedWindows, paceRetryAt, WEEK_PER_FIVE_HOUR, weeklyPaceLine } from './weekly-pace.js';
@@ -83,7 +83,6 @@ export const DEFAULT_RUN_LIMITS: RunLimits = { daytime: 3, sprint: 3 };
 const P0_PRIORITY = 0;
 const PAUSE_MARGIN_S = 120;
 const DEFAULT_PAUSE_S = 30 * 60;
-const STALE_AFTER_MS = 15 * 60_000;
 const PROBE_INTERVAL_MS = 5 * 60_000;
 const WEEKLY_ONLY_TRUST_MS = 3 * 60 * 60_000;
 const WEEKLY_ONLY_TRUST_BELOW = 0.9;
@@ -138,10 +137,6 @@ function pauseDecision(input: PacerInput, band: Band, readings: WindowReading[])
   const rejected = liveRejection(readings);
   if (rejected === undefined) return undefined;
   return deny(band, 'usage_paused', readingPauseEnd(rejected));
-}
-
-function isFresh(reading: WindowReading, now: Date): boolean {
-  return now.getTime() - Date.parse(reading.observedAt) <= STALE_AFTER_MS;
 }
 
 function hasFreshUsage(readings: WindowReading[], now: Date, fiveHour: WindowReading | undefined): boolean {
@@ -275,7 +270,7 @@ function releaseHeadroomDecision(input: PacerInput, band: Band, fiveHour: Window
 
 function weeklyDecision(input: PacerInput, band: Band, readings: WindowReading[]): PacerDecision | undefined {
   const cost = weeklyRunCost(input);
-  const over = pacedWindows(readings).find((reading) => reading.utilization + cost > paceCeiling(reading, input.now, input.priority, inSprint(input)));
+  const over = pacedWindows(readings, input.now).find((reading) => reading.utilization + cost > paceCeiling(reading, input.now, input.priority, inSprint(input)));
   if (over === undefined) return undefined;
   return deny(band, 'weekly_reserve', paceRetryAt(over, over.utilization + cost, input.priority, input.now, inSprint(input)) ?? over.resetsAt);
 }
@@ -285,7 +280,7 @@ const STALE_PACE_IDLE_MS = 3 * MS_PER_HOUR;
 
 function hasStalePaceSlack(input: PacerInput, readings: WindowReading[]): boolean {
   if (input.staleSlack !== true || input.activeRuns > 0) return false;
-  const paced = pacedWindows(readings);
+  const paced = pacedWindows(readings, input.now);
   const lastRead = latestIso(paced.map((reading) => reading.observedAt));
   if (input.now.getTime() - Date.parse(lastRead) < STALE_PACE_IDLE_MS) return false;
   if ((input.recentRuns ?? []).some((run) => run.startedAt > lastRead)) return false;
@@ -295,7 +290,7 @@ function hasStalePaceSlack(input: PacerInput, readings: WindowReading[]): boolea
 
 function hardCeilingDecision(input: PacerInput, band: Band, readings: WindowReading[]): PacerDecision | undefined {
   const weeklyCost = weeklyRunCost(input);
-  const week = pacedWindows(readings).find((reading) => reading.utilization + weeklyCost > HARD_CEILING);
+  const week = pacedWindows(readings, input.now).find((reading) => reading.utilization + weeklyCost > HARD_CEILING);
   if (week !== undefined) return deny(band, 'weekly_reserve', week.resetsAt);
   const fiveHour = readings.find((reading) => reading.window === 'five_hour');
   if (fiveHour === undefined || fiveHour.utilization + input.predictedCost <= HARD_CEILING) return undefined;
@@ -497,7 +492,7 @@ export class Pacer {
     const { weekShare } = readPlanSettings(this.deps.db);
     const estimated = estimatedReadings({ now, predictedCost, weekShare, recentRuns: this.recentRuns(now) }, readings, readings.find((reading) => reading.window === 'five_hour'));
     const nextRun = (reading: WindowReading) => reading.utilization + (reading.window === 'five_hour' ? predictedCost : weeklyRunCost({ predictedCost, weekShare }));
-    const atCeiling = estimated.find((reading) => reading.status === 'rejected' || nextRun(reading) > HARD_CEILING);
+    const atCeiling = withoutUnreadModelWeeks(estimated, now).find((reading) => reading.status === 'rejected' || nextRun(reading) > HARD_CEILING);
     if ((pause.pausedUntil !== undefined && pause.pausedUntil > nowSeconds(now)) || atCeiling !== undefined) {
       const why = atCeiling === undefined ? (pause.reason ?? 'usage pause') : `${atCeiling.window} at ${Math.round(atCeiling.utilization * 100)}%`;
       return { state: 'exhausted', detail: `Usage limit reached (${why}): new subscription runs wait for the reset.`, ...at };

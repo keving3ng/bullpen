@@ -885,3 +885,42 @@ test('BULLPEN-435: runs started since a fresh reading are charged against the we
     assert.equal(decision.allow || decision.reason, expected, name);
   }
 });
+
+test('BULLPEN-634: a model week left unread while the whole week is fresh cannot refuse a start; the whole week and a rejection still can', () => {
+  const ago = (minutes: number) => new Date(DAYTIME.getTime() - minutes * MINUTE_MS);
+  const resetsAt = nowSeconds(DAYTIME) + 72 * HOUR_S;
+  const old = ago(48 * 60);
+  const recentRuns = Array.from({ length: 40 }, () => ({ startedAt: ago(24 * 60).toISOString(), endedAt: ago(23 * 60).toISOString() }));
+  const block = reading('five_hour', 0.1, DAYTIME);
+  const freshWeek = reading('seven_day', 0.3, DAYTIME, { resetsAt });
+  const oldWeek = reading('seven_day', 0.3, old, { resetsAt });
+  const opus = (utilization: number, at: Date, extra: Partial<WindowReading> = {}) => reading('seven_day_opus', utilization, at, { resetsAt, ...extra });
+  const cases: [string, WindowReading[], number, true | string][] = [
+    ['old Opus week, P1', [block, freshWeek, opus(0.5, old)], 1, true],
+    ['old Opus week, P2', [block, freshWeek, opus(0.3, old)], 2, true],
+    ['old Opus week, P3', [block, freshWeek, opus(0.3, old)], 3, true],
+    ['old Opus week, five-hour block unread', [{ ...block, observedAt: ago(16).toISOString() }, freshWeek, opus(0.7, old)], 0, true],
+    ['old Opus week at the hard ceiling, P0', [block, freshWeek, opus(0.98, old)], 0, true],
+    ['old Sonnet week with a warning', [block, freshWeek, reading('seven_day_sonnet', 0.9, old, { resetsAt, status: 'allowed_warning' })], 2, true],
+    ['Opus week read with the whole week', [block, freshWeek, opus(0.9, DAYTIME)], 2, 'weekly_reserve'],
+    ['old Opus week that Claude refused', [block, freshWeek, opus(1, old, { status: 'rejected' })], 0, 'usage_paused'],
+    ['old whole week beside a fresh block', [block, oldWeek], 2, 'weekly_reserve'],
+    ['old whole week beside a fresh Opus week', [block, oldWeek, opus(0.3, DAYTIME)], 2, 'weekly_reserve'],
+    ['both weeks old', [block, oldWeek, opus(0.3, old)], 2, 'weekly_reserve'],
+  ];
+  for (const [name, readings, priority, expected] of cases) {
+    const decision = decide(input(DAYTIME, { readings, recentRuns, priority }));
+    assert.equal(decision.allow || decision.reason, expected, name);
+  }
+});
+
+test('BULLPEN-634: the status does not call usage exhausted or tight for a model week left unread', () => {
+  const db = openDatabase(':memory:');
+  const pacer = pacerAt(db, DAYTIME);
+  const resetsAt = nowSeconds(DAYTIME) + 72 * HOUR_S;
+  pacer.observe([reading('seven_day_opus', 0.98, new Date(DAYTIME.getTime() - 48 * 60 * MINUTE_MS), { resetsAt })]);
+  pacer.observe([reading('five_hour', 0.1, DAYTIME), reading('seven_day', 0.3, DAYTIME, { resetsAt })]);
+  const status = pacer.status();
+  assert.equal(status.telemetry.state, 'normal');
+  assert.match(status.weekly ?? '', /^Week 30% used.*All priorities can start\.$/);
+});
