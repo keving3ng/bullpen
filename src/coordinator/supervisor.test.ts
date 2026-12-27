@@ -326,6 +326,8 @@ interface Harness {
   runRow: (runId: string) => Record<string, unknown> | undefined;
 }
 
+const EDITED = { textEditedBy: 'human', textEditedByAuthenticated: true };
+
 function makeTicket(): WorkbenchTicket {
   return {
     id: TICKET_ID,
@@ -3636,7 +3638,7 @@ test('a claimed ticket that still reads as approved runs', async () => {
 const SELF_RUN = { overpourWorkbenchProject: 'bullpen', claimProjectId: 'bullpen', fixture: 'stream-ok.jsonl', result: DONE_RESULT };
 
 test('BULLPEN-419: a start by the rule runs only when the claimed ticket still passes it, and is logged; an ordinary approved start is not logged as one', async () => {
-  const checked = { ...makeTicket(), projectId: 'bullpen', createdByAuthenticated: true };
+  const checked = { ...makeTicket(), projectId: 'bullpen', createdByAuthenticated: true, ...EDITED };
   const cases: Array<[string, { selfStart?: true; verdict?: string; claimLabels?: string[]; ticketFields?: Partial<WorkbenchTicket> }, boolean]> = [
     ['checked ordinary', { selfStart: true, verdict: 'ordinary' }, true],
     ['never checked', { selfStart: true }, false],
@@ -3648,7 +3650,7 @@ test('BULLPEN-419: a start by the rule runs only when the claimed ticket still p
     ['approved in keg-stamper', {}, true],
   ];
   for (const [name, { selfStart, verdict, claimLabels, ticketFields }, runs] of cases) {
-    const h = makeHarness({ ...SELF_RUN, ticketFields: ticketFields ?? { createdByAuthenticated: true }, ...(claimLabels === undefined ? {} : { claimLabels }) });
+    const h = makeHarness({ ...SELF_RUN, ticketFields: { ...EDITED, ...(ticketFields ?? { createdByAuthenticated: true }) }, ...(claimLabels === undefined ? {} : { claimLabels }) });
     if (verdict !== undefined) appendEvent(h.db, new Redactor(), { actor: 'start-check', kind: 'self_start_check', ticket: TICKET_ID, payload: { digest: checkDigest(checked), verdict } });
     const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, priority: 2, autonomous: true, approvedFingerprint: ticketFingerprint({ ...checked, ...ticketFields }), ...(selfStart === undefined ? {} : { selfStart }) });
     await h.sup.whenIdle(guard.ok ? (guard.runId ?? '') : '');

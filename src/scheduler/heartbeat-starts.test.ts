@@ -166,7 +166,7 @@ function world(): World {
   return {
     db, redactor, deps, tickets, starts, keg, blocks, active, dispatched, prompts, notices, edit,
     add: (id, projectId, overrides = {}) => {
-      tickets.set(id, { id, projectId, title: `title ${id}`, description: 'd', acceptance: 'a', status: 'ready', version: 1, labels: [], priority: 2, createdBy: 'human', ...overrides });
+      tickets.set(id, { id, projectId, title: `title ${id}`, description: 'd', acceptance: 'a', status: 'ready', version: 1, labels: [], priority: 2, createdBy: 'human', textEditedBy: 'human', textEditedByAuthenticated: true, ...overrides });
     },
     tap: (id, state) => {
       const pending = starts.find((start) => start.task_id === id && start.state === 'pending');
