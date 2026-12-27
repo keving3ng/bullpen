@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { errorMessage } from '../errors.js';
+import type { OutboxAnswer, WorkbenchOutbox } from '../workbench-outbox.js';
 
 export type UsageSource = 'coordinator' | 'leon_chat' | 'triage' | 'audit' | 'blog' | 'live_check' | 'router' | 'shadow_judge' | 'start_check' | 'question_check' | 'release_reviewer' | 'close_judge';
 
@@ -47,7 +48,6 @@ export function usageRowKey(sessionId: string, ticketId: string | null, turn?: s
 
 const RETENTION_DAYS = 30;
 const DAY_MS = 86_400_000;
-const POST_BATCH = 50;
 
 const numberOrNull = (value: unknown): number | null => (value === null || value === undefined ? null : Number(value));
 const textOrNull = (value: unknown): string | null => (value === null || value === undefined ? null : String(value));
@@ -118,11 +118,11 @@ function markPosted(db: DatabaseSync, row: UsageRow, at: string): void {
 
 export interface UsageRowSink {
   record(row: UsageRow): void;
-  flush(): Promise<void>;
 }
 
 export interface UsageRowSinkDeps {
   db: DatabaseSync;
+  outbox: WorkbenchOutbox;
   poster: UsageRowPoster | undefined;
   onError?: (message: string) => void;
   now?: () => Date;
@@ -130,8 +130,6 @@ export interface UsageRowSinkDeps {
 
 export function createUsageRowSink(deps: UsageRowSinkDeps): UsageRowSink {
   const now = deps.now ?? (() => new Date());
-  let round: Promise<void> | undefined;
-  let again = false;
   let lastError: string | undefined;
 
   const tell = (message: string): void => {
@@ -142,51 +140,30 @@ export function createUsageRowSink(deps: UsageRowSinkDeps): UsageRowSink {
     } catch {}
   };
 
-  const pending = (): UsageRow[] =>
-    deps.db.prepare('SELECT * FROM usage_rows WHERE posted_at IS NULL AND refused_at IS NULL ORDER BY recorded_at LIMIT ?').all(POST_BATCH).map(rowOf);
+  const pending = (limit: number): UsageRow[] =>
+    deps.db.prepare('SELECT * FROM usage_rows WHERE posted_at IS NULL AND refused_at IS NULL ORDER BY recorded_at LIMIT ?').all(limit).map(rowOf);
 
-  const postBatch = async (poster: UsageRowPoster): Promise<'more' | 'done' | 'failed'> => {
-    const rows = pending();
-    for (const row of rows) {
-      let answer: 'taken' | 'refused';
-      try {
-        answer = await poster.post(row);
-      } catch (error) {
-        tell(`usage row not posted: ${errorMessage(error)}`);
-        return 'failed';
-      }
-      const at = now().toISOString();
-      if (answer === 'refused') {
-        deps.db.prepare('UPDATE usage_rows SET refused_at = ? WHERE key = ?').run(at, row.key);
-        tell(`usage row refused by Workbench: ${row.key}`);
-        continue;
-      }
-      markPosted(deps.db, row, at);
-      lastError = undefined;
+  const post = async (poster: UsageRowPoster, row: UsageRow): Promise<OutboxAnswer> => {
+    let answer: 'taken' | 'refused';
+    try {
+      answer = await poster.post(row);
+    } catch (error) {
+      tell(`usage row not posted: ${errorMessage(error)}`);
+      return 'unanswered';
     }
-    return rows.length === POST_BATCH ? 'more' : 'done';
-  };
-
-  const postAll = async (poster: UsageRowPoster): Promise<void> => {
-    let state: 'more' | 'done' | 'failed';
-    do {
-      again = false;
-      state = await postBatch(poster);
-    } while (state === 'more' || (state === 'done' && again));
-  };
-
-  const flush = (): Promise<void> => {
-    const poster = deps.poster;
-    if (poster === undefined) return Promise.resolve();
-    if (round !== undefined) {
-      again = true;
-      return round;
+    const at = now().toISOString();
+    if (answer === 'refused') {
+      deps.db.prepare('UPDATE usage_rows SET refused_at = ? WHERE key = ?').run(at, row.key);
+      tell(`usage row refused by Workbench: ${row.key}`);
+      return 'settled';
     }
-    round = postAll(poster)
-      .catch((error: unknown) => { tell(`usage rows not read: ${errorMessage(error)}`); })
-      .finally(() => { round = undefined; });
-    return round;
+    markPosted(deps.db, row, at);
+    lastError = undefined;
+    return 'settled';
   };
+
+  const { poster } = deps;
+  if (poster !== undefined) deps.outbox.add({ pending: (limit) => pending(limit).map((row) => () => post(poster, row)), tell });
 
   return {
     record(row) {
@@ -200,9 +177,8 @@ export function createUsageRowSink(deps: UsageRowSinkDeps): UsageRowSink {
         tell(`usage row not stored: ${errorMessage(error)}`);
         return;
       }
-      void flush();
+      void deps.outbox.flush();
     },
-    flush,
   };
 }
 

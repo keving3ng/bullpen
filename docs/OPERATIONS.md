@@ -1532,7 +1532,7 @@ keeps it unknown and its report counts the unknown rows), never as a stand-in 0.
   Workbench answers 200 (filled) or 409 (nothing new), both counted as posted. So a retried post or a claim moved
   to another run never counts a session twice, and a replay is safe.
   A failed post (Workbench down, or a 404 while the endpoint is not live) ends the round and leaves the row
-  pending for the next one (each new row starts one; startup starts one too). A 400, 413 or 422 marks the row
+  pending for the next one (see "One outbox" below). A 400, 413 or 422 marks the row
   `refused_at` so it never holds up the rows behind it. A round drains the whole backlog, 50 rows per read. Each
   failure is logged once as a `warn` event with stage `usage_rows` (again after a post goes through), and a
   failure to log it never fails the run or Leon's reply. Rows older than 30 days are deleted; pending ones
@@ -1544,6 +1544,13 @@ keeps it unknown and its report counts the unknown rows), never as a stand-in 0.
   amount marked "(est.)". Unknown counts are left out of its sums, and a line under the table says how many
   sessions stopped before Claude reported all their usage.
 
+### One outbox (BULLPEN-382)
+
+Usage rows and agent run reports are sent by one outbox (`src/workbench-outbox.ts`), each from its own table. A new usage
+row, the end of a run and startup each start a round, and every round sends what is pending of both. So a report an outage
+held back goes out with the next usage row, without waiting for another run to end. When one endpoint does not answer,
+the round goes on with the other.
+
 ## Agent run reports for Workbench (BULLPEN-222)
 
 Each coordinator run posts one report to Workbench's `POST /api/agent-runs` when it ends
@@ -1554,7 +1561,7 @@ Each coordinator run posts one report to Workbench's `POST /api/agent-runs` when
   Workbench keys a run by agent and `run_key`, and every post goes out as the run's own agent.
 - **Stored first.** The `run_reports` row opens once the ticket is claimed and is checkpointed at each line the
   coordinator says and each heartbeat. The end closes it once and freezes it, so a replay carries the same numbers.
-  A post Workbench did not take goes with the next run's end or startup; 409 counts as posted; a 400, 413 or 422 sets
+  A post Workbench did not take goes with the outbox's next round (see "One outbox" above); 409 counts as posted; a 400, 413 or 422 sets
   `refused_at`. Each failure is a `warn` event with stage `run_report`. Posting never holds a run slot.
 - **Outcome.** `succeeded` is a done, an open pull request in PR mode, or work Bullpen saw on main that waits only for
   its release (the ticket is blocked, the run is over). Everything else is `failed`: blocked, timed out, stopped, a lost

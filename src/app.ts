@@ -138,6 +138,7 @@ import type { JobKind } from './store/jobs.js';
 import { Redactor } from './store/redact.js';
 import { meteredQuery } from './usage/model-calls.js';
 import { createRunReports } from './coordinator/run-report.js';
+import { createWorkbenchOutbox } from './workbench-outbox.js';
 import { createUsageRowSink } from './usage/usage-rows.js';
 import type { UsageRowSink } from './usage/usage-rows.js';
 import type { ModelWorkload } from './usage/model-calls.js';
@@ -390,19 +391,21 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'warn', payload: { stage: 'approve_token', message } });
   });
   const approveAsks = approveToken === undefined ? undefined : createWorkbenchAskClient({ baseUrl: config.workbenchUrl, agent: 'bullpen', fetch: deps.fetch, token: approveToken });
+  const outbox = createWorkbenchOutbox();
   const usageRows = createUsageRowSink({
     db,
+    outbox,
     poster: createWorkbenchUsageRowPoster({ baseUrl: config.workbenchUrl, agent: 'bullpen', fetch: deps.fetch, token: workbenchToken }),
     onError: (message) => appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'warn', payload: { stage: 'usage_rows', message } }),
   });
-  void usageRows.flush();
   const runReports = createRunReports({
     db,
+    outbox,
     reporter: (agent) => createWorkbenchRunReporter({ baseUrl: config.workbenchUrl, agent, fetch: deps.fetch, token: workbenchToken }),
     onError: (message) => appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'warn', payload: { stage: 'run_report', message } }),
     now: () => new Date(),
   });
-  void runReports.flush();
+  void outbox.flush();
   const workbenchFor = (agent: string): ReturnType<typeof createWorkbenchClient> =>
     recordingOwnVersions(createWorkbenchClient({ baseUrl: config.workbenchUrl, agent, fetch: deps.fetch, token: workbenchToken }), db, () => new Date());
   const authCutover = createAuthCutoverSource({

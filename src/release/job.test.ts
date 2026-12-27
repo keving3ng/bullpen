@@ -200,7 +200,7 @@ function setup(options: Setup = {}) {
     mantaTakesSideBranches: options.mantaTakesSideBranches ?? true,
     ...(options.followPollMs === undefined ? {} : { followPollMs: options.followPollMs }),
     onHoldLifted: () => { lifted.push(clock.now.toISOString()); },
-    usageRows: { record: (row) => { usage.push(row); }, flush: async () => undefined },
+    usageRows: { record: (row) => { usage.push(row); } },
     db, redactor: new Redactor(), now: () => clock.now, kegUrl: 'https://keg.test', tz: 'America/Toronto', projectName: 'bullpen', dataDir: '/data', stopPollMs: 5, requestPollMs: 5,
     ...(options.retryInFlight === undefined ? {} : { retryInFlight: options.retryInFlight }),
     supervisor: {

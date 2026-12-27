@@ -3,6 +3,7 @@ import { WorkbenchError } from '../clients/workbench.js';
 import type { AgentRunReport, WorkbenchRunReporter } from '../clients/workbench.js';
 import { errorMessage } from '../errors.js';
 import { RELEASE_STOP_OUTCOME } from '../run-outcomes.js';
+import type { OutboxAnswer, WorkbenchOutbox } from '../workbench-outbox.js';
 import type { Decision } from './finalize.js';
 
 export interface RunTally {
@@ -23,7 +24,6 @@ export interface RunReports {
   checkpoint(runId: string, tally: RunTally): void;
   close(runId: string, outcome: RunReportOutcome): void;
   discard(runId: string): void;
-  flush(): Promise<void>;
 }
 
 export function endRunReport(reports: Pick<RunReports, 'close' | 'discard'> | undefined, runId: string, decision: Decision): void {
@@ -33,6 +33,7 @@ export function endRunReport(reports: Pick<RunReports, 'close' | 'discard'> | un
 
 export interface RunReportsDeps {
   db: DatabaseSync;
+  outbox: WorkbenchOutbox;
   reporter: (agent: string) => WorkbenchRunReporter;
   onError: (message: string) => void;
   now: () => Date;
@@ -64,9 +65,7 @@ function pendingOf(row: Record<string, unknown>): PendingReport {
 }
 
 export function createRunReports(deps: RunReportsDeps): RunReports {
-  const { db } = deps;
-  let round: Promise<void> | undefined;
-  let again = false;
+  const { db, outbox } = deps;
 
   const tell = (message: string): void => {
     try {
@@ -80,45 +79,25 @@ export function createRunReports(deps: RunReportsDeps): RunReports {
     db.prepare(`UPDATE run_reports SET ${column} = ? WHERE run_id = ?`).run(deps.now().toISOString(), runId);
   };
 
-  const post = async ({ agent, report }: PendingReport): Promise<boolean> => {
+  const post = async ({ agent, report }: PendingReport): Promise<OutboxAnswer> => {
     try {
       await deps.reporter(agent).report(report);
     } catch (error) {
       tell(`run ${report.runKey} not reported: ${errorMessage(error)}`);
-      if (!(error instanceof WorkbenchError) || error.status === STATUS_UNREACHABLE) return false;
-      if (REFUSALS.has(error.status)) settle(report.runKey, 'refused_at');
-      return true;
+      if (!(error instanceof WorkbenchError) || error.status === STATUS_UNREACHABLE) return 'unanswered';
+      if (!REFUSALS.has(error.status)) return 'kept';
+      settle(report.runKey, 'refused_at');
+      return 'settled';
     }
     settle(report.runKey, 'posted_at');
-    return true;
+    return 'settled';
   };
 
-  const postPending = async (): Promise<boolean> => {
-    const rows = db.prepare('SELECT * FROM run_reports WHERE outcome IS NOT NULL AND posted_at IS NULL AND refused_at IS NULL ORDER BY started_at_ms').all();
-    for (const row of rows) {
-      if (!(await post(pendingOf(row)))) return false;
-    }
-    return true;
-  };
-
-  const postAll = async (): Promise<void> => {
-    let answering: boolean;
-    do {
-      again = false;
-      answering = await postPending();
-    } while (answering && again);
-  };
-
-  const flush = (): Promise<void> => {
-    if (round !== undefined) {
-      again = true;
-      return round;
-    }
-    round = postAll()
-      .catch((error: unknown) => { tell(`run reports not posted: ${errorMessage(error)}`); })
-      .finally(() => { round = undefined; });
-    return round;
-  };
+  outbox.add({
+    pending: () => db.prepare('SELECT * FROM run_reports WHERE outcome IS NOT NULL AND posted_at IS NULL AND refused_at IS NULL ORDER BY started_at_ms').all()
+      .map(pendingOf).map((pending) => () => post(pending)),
+    tell,
+  });
 
   const stored = (runId: string, write: () => void): void => {
     try {
@@ -139,9 +118,8 @@ export function createRunReports(deps: RunReportsDeps): RunReports {
     }),
     close: (runId, outcome) => {
       stored(runId, () => { db.prepare('UPDATE run_reports SET outcome = ? WHERE run_id = ? AND outcome IS NULL').run(outcome, runId); });
-      void flush();
+      void outbox.flush();
     },
     discard: (runId) => stored(runId, () => { db.prepare('DELETE FROM run_reports WHERE run_id = ? AND outcome IS NULL').run(runId); }),
-    flush,
   };
 }

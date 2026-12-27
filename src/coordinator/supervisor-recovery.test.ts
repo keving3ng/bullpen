@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { Redactor } from '../store/redact.js';
 import { WorkbenchError } from '../clients/workbench.js';
+import type { AgentRunReport } from '../clients/workbench.js';
 import type { Notice } from '../messaging/notifier.js';
 import { readRunState } from '../store/run-state.js';
 import { insertAgentRun, recordAgentRunLost, startAgentRun } from '../store/agent-runs.js';
@@ -610,12 +611,14 @@ const PULL_CRASHES = [
 for (const point of PULL_CRASHES) {
   test(`BULLPEN-526: a restart ${point.step} keeps exactly one watch`, async () => {
     const crash = crashPoint();
-    const h = prHarness({ [point.hook]: crash.halt });
+    const runReports: AgentRunReport[] = [];
+    const h = prHarness({ [point.hook]: crash.halt, runReports });
     const runId = await crashAndRestart(h, crash.reached);
     assert.deepEqual(ticketStatuses(h), Array(point.writes).fill('blocked'));
     assert.equal(h.db.prepare('SELECT COUNT(*) AS watches FROM pr_watches WHERE run_id = ?').get(runId)?.['watches'], 1);
     assert.equal(h.runRow(runId)?.['status'], 'review');
     assert.equal(eventCount(h, 'run_end'), 1);
+    assert.deepEqual(runReports.map((report) => [report.runKey, report.outcome]), [[runId, 'succeeded']], 'BULLPEN-382: reported once');
   });
 }
 

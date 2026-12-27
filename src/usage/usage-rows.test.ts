@@ -11,6 +11,7 @@ import { Redactor } from '../store/redact.js';
 import { meteredQuery } from './model-calls.js';
 import { createUsageRowSink, unknownUsage, usageBySource, usageByTicket, usageRowKey } from './usage-rows.js';
 import type { UsageRow, UsageRowPoster } from './usage-rows.js';
+import { createWorkbenchOutbox } from '../workbench-outbox.js';
 
 const NOW = new Date('2026-12-18T09:30:00Z');
 
@@ -41,23 +42,24 @@ test('BULLPEN-219: a retried post and a claim transfer that reports the same ses
   const db = openDatabase(':memory:');
   const bench = fakeWorkbench();
   const errors: string[] = [];
-  const sink = createUsageRowSink({ db, poster: bench, onError: (message) => errors.push(message), now: () => NOW });
+  const outbox = createWorkbenchOutbox();
+  const sink = createUsageRowSink({ db, outbox, poster: bench, onError: (message) => errors.push(message), now: () => NOW });
   bench.down = true;
   sink.record(coordinatorRow('sess-1', 'BULLPEN-7', 100));
-  await sink.flush();
+  await outbox.flush();
   assert.equal(bench.rows.size, 0);
   assert.deepEqual(errors, ['usage row not posted: Workbench 503'], 'a failed post is reported and the row kept for the next round');
   bench.down = false;
   sink.record(coordinatorRow('sess-1', 'BULLPEN-7', 999));
   sink.record(coordinatorRow('sess-2', 'BULLPEN-7', 300));
-  await sink.flush();
-  await sink.flush();
+  await outbox.flush();
+  await outbox.flush();
   assert.deepEqual([...bench.rows.values()].map((row) => [row.key, row.inputTokens]), [['sess-1:BULLPEN-7', 100], ['sess-2:BULLPEN-7', 300]]);
   assert.equal(bench.posts, 3, 'one failed post, then each row once: a posted row is never sent again');
   assert.deepEqual(usageByTicket(db, NOW, 7).map((row) => [row.ticket, row.sessions, row.inputTokens]), [['BULLPEN-7', 2, 400]]);
   bench.down = true;
   sink.record(coordinatorRow('sess-3', 'BULLPEN-7', 1));
-  await sink.flush();
+  await outbox.flush();
   assert.equal(errors.length, 2, 'the same outage after a recovery is told again');
 });
 
@@ -65,16 +67,17 @@ test('BULLPEN-219: an attempt stored unknown at its start is filled once by its 
   const db = openDatabase(':memory:');
   const bench = fakeWorkbench();
   let now = NOW;
-  const sink = createUsageRowSink({ db, poster: bench, now: () => now });
+  const outbox = createWorkbenchOutbox();
+  const sink = createUsageRowSink({ db, outbox, poster: bench, now: () => now });
   const started = { ...coordinatorRow('sess-5', 'BULLPEN-7', 0), ...unknownUsage() };
   sink.record(started);
-  await sink.flush();
+  await outbox.flush();
   assert.equal(bench.rows.get('sess-5:BULLPEN-7')?.inputTokens, null, 'a crash here still leaves the attempt, unknown, on Workbench');
   now = new Date(NOW.getTime() + 60_000);
   const ended = { ...coordinatorRow('sess-5', 'BULLPEN-7', 100), recordedAt: now.toISOString() };
   sink.record(ended);
   sink.record({ ...ended, inputTokens: 999 });
-  await sink.flush();
+  await outbox.flush();
   assert.deepEqual(bench.rows.get('sess-5:BULLPEN-7'), { ...ended, recordedAt: NOW.toISOString() }, 'filled, never changed, first time kept (BENCH-237 refuses another)');
   assert.equal(bench.posts, 2, 'the start, then the fill once; a repeat that fills nothing is not sent');
 });
@@ -90,25 +93,27 @@ test('BULLPEN-219: a fill that arrives while the row is being sent is sent too',
       return bench.post(row);
     },
   };
-  const sink = createUsageRowSink({ db, poster, now: () => NOW });
+  const outbox = createWorkbenchOutbox();
+  const sink = createUsageRowSink({ db, outbox, poster, now: () => NOW });
   sink.record({ ...ended, ...unknownUsage() });
-  await sink.flush();
+  await outbox.flush();
   assert.equal(bench.rows.get(ended.key)?.inputTokens, 100);
 });
 
 test('BULLPEN-387: an interrupted row reported again with a real result line takes the measured counts and drops its flags', async () => {
   const db = openDatabase(':memory:');
   const posted = new Map<string, UsageRow>();
-  const sink = createUsageRowSink({ db, poster: { async post(row) { posted.set(row.key, row); return 'taken'; } }, now: () => NOW });
+  const outbox = createWorkbenchOutbox();
+  const sink = createUsageRowSink({ db, outbox, poster: { async post(row) { posted.set(row.key, row); return 'taken'; } }, now: () => NOW });
   const interrupted: UsageRow = { ...coordinatorRow('sess-9', 'BULLPEN-7', 7), outputTokens: null, flags: ['interrupted', 'output_placeholder'] };
   sink.record(interrupted);
-  await sink.flush();
+  await outbox.flush();
   sink.record({ ...interrupted, inputTokens: 9 });
-  await sink.flush();
+  await outbox.flush();
   assert.equal(posted.get(interrupted.key)?.inputTokens, 7, 'another interrupted report replaces nothing');
   const measured = coordinatorRow('sess-9', 'BULLPEN-7', 100);
   sink.record({ ...measured, runId: 'run-2', attempt: 2 });
-  await sink.flush();
+  await outbox.flush();
   assert.deepEqual(posted.get(measured.key), measured, 'measured counts and no flags; the first run and attempt are kept');
 });
 
@@ -138,13 +143,14 @@ test('BULLPEN-219: a volume from before unknown counts keeps its rows; a pending
 test('BULLPEN-219: a refused row does not hold up the rest, a backlog drains in one flush, and a failing reporter never fails the caller', async () => {
   const db = openDatabase(':memory:');
   const bench = fakeWorkbench();
-  const sink = createUsageRowSink({ db, poster: bench, now: () => NOW, onError: () => { throw new Error('event log locked'); } });
+  const outbox = createWorkbenchOutbox();
+  const sink = createUsageRowSink({ db, outbox, poster: bench, now: () => NOW, onError: () => { throw new Error('event log locked'); } });
   bench.down = true;
   bench.refuse.add('sess-0:BULLPEN-7');
   for (let i = 0; i < 120; i += 1) sink.record(coordinatorRow(`sess-${i}`, 'BULLPEN-7', i));
-  await sink.flush();
+  await outbox.flush();
   bench.down = false;
-  await sink.flush();
+  await outbox.flush();
   assert.equal(bench.rows.size, 119, 'every row but the refused one, past the first 50-row batch');
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM usage_rows WHERE posted_at IS NULL AND refused_at IS NULL').get()?.['n'], 0);
 });
@@ -152,7 +158,8 @@ test('BULLPEN-219: a refused row does not hold up the rest, a backlog drains in 
 test('BULLPEN-219: work with no ticket is one unattributed row per turn, also on a resumed session', async () => {
   const db = openDatabase(':memory:');
   const bench = fakeWorkbench();
-  const sink = createUsageRowSink({ db, poster: bench, now: () => NOW });
+  const outbox = createWorkbenchOutbox();
+  const sink = createUsageRowSink({ db, outbox, poster: bench, now: () => NOW });
   const modelUsage = { 'claude-opus-5-6': { inputTokens: 10, outputTokens: 20, cacheReadInputTokens: 30, cacheCreationInputTokens: 40, webSearchRequests: 0, costUSD: 0.25 } };
   let turn = 0;
   const query: QueryFn = () => (async function* (): AsyncGenerator<SDKMessage> {
@@ -161,7 +168,7 @@ test('BULLPEN-219: work with no ticket is one unattributed row per turn, also on
   })();
   const leon = meteredQuery(query, db, new Redactor(), 'leon_chat', sink);
   for (let i = 0; i < 2; i += 1) for await (const message of leon({ prompt: 'hi' })) void message;
-  await sink.flush();
+  await outbox.flush();
   assert.deepEqual([...bench.rows.values()].map((row) => [row.key, row.ticketId, row.source, row.outputTokens]),
     [['leon-1:unattributed:turn-1', null, 'leon_chat', 20], ['leon-1:unattributed:turn-2', null, 'leon_chat', 20]]);
   assert.deepEqual(usageByTicket(db, NOW, 7), [{
@@ -179,7 +186,8 @@ test('BULLPEN-386: an unticketed result stores model_usage as null without model
   ];
   for (const [name, modelUsage, stored] of cases) {
     const db = openDatabase(':memory:');
-    const sink = createUsageRowSink({ db, poster: fakeWorkbench(), now: () => NOW });
+    const outbox = createWorkbenchOutbox();
+    const sink = createUsageRowSink({ db, outbox, poster: fakeWorkbench(), now: () => NOW });
     const result = { type: 'result', subtype: 'success', is_error: false, session_id: 'tess-9', uuid: 'turn-1', total_cost_usd: 0.25, modelUsage } as unknown as SDKMessage;
     const metered = meteredQuery(() => (async function* (): AsyncGenerator<SDKMessage> { yield result; })(), db, new Redactor(), 'triage', sink);
     for await (const message of metered({ prompt: 'go' })) void message;
@@ -190,7 +198,8 @@ test('BULLPEN-386: an unticketed result stores model_usage as null without model
 test('BULLPEN-219: an unticketed SDK call stays visible as unknown, never zero, when its totals are unknown or it ends without a result', async () => {
   const db = openDatabase(':memory:');
   const bench = fakeWorkbench();
-  const sink = createUsageRowSink({ db, poster: bench, now: () => NOW });
+  const outbox = createWorkbenchOutbox();
+  const sink = createUsageRowSink({ db, outbox, poster: bench, now: () => NOW });
   const init = { type: 'system', subtype: 'init', session_id: 'tess-1', uuid: 'init-1' } as unknown as SDKMessage;
   const unknownTurn = { type: 'result', subtype: 'success', is_error: false, session_id: 'leon-2', uuid: 'turn-9', total_cost_usd: undefined, modelUsage: undefined } as unknown as SDKMessage;
   const cases: Array<[string, () => AsyncGenerator<SDKMessage>]> = [
@@ -200,7 +209,7 @@ test('BULLPEN-219: an unticketed SDK call stays visible as unknown, never zero, 
   for (const [key, messages] of cases) {
     const metered = meteredQuery(() => messages(), db, new Redactor(), 'triage', sink);
     await assert.rejects(async () => { for await (const message of metered({ prompt: 'go' })) void message; throw new Error('done'); });
-    await sink.flush();
+    await outbox.flush();
     const row = bench.rows.get(key);
     assert.deepEqual([row?.inputTokens, row?.outputTokens, row?.estimatedCostUsd], [null, null, null], key);
   }

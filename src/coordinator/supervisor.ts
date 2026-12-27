@@ -2965,6 +2965,7 @@ export class Supervisor {
       return this.endResumed(row, next.decision, undefined);
     }
     await this.clearResumedRun(row, false);
+    this.deps.runReports?.close(row.id, 'succeeded');
     this.closeResumed(row, PR_REVIEW_STATUS, PR_REVIEW_OUTCOME);
     this.prWatches.start();
   }

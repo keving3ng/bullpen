@@ -29,7 +29,7 @@ function harness(reply: string, allow = true) {
     redactor: new Redactor(),
     now: () => new Date(),
     query,
-    usageRows: { record: (row) => { meteredAs.push(row.source); }, flush: async () => undefined },
+    usageRows: { record: (row) => { meteredAs.push(row.source); } },
     cwd: '.',
     env: () => ({}),
     pacer: { admit: async () => (allow ? { allow: true } : { allow: false, reason: 'paused' }) as Awaited<ReturnType<QuestionCheckDeps['pacer']['admit']>> },

@@ -6,6 +6,9 @@ import type { RunReports, RunReportsDeps } from './run-report.js';
 import { createWorkbenchRunReporter, WorkbenchError } from '../clients/workbench.js';
 import type { AgentRunReport, CreateTicketInput } from '../clients/workbench.js';
 import { openDatabase } from '../store/db.js';
+import { createUsageRowSink, unknownUsage } from '../usage/usage-rows.js';
+import { createWorkbenchOutbox } from '../workbench-outbox.js';
+import type { WorkbenchOutbox } from '../workbench-outbox.js';
 import { listEvents } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import { DIAGNOSTIC_RECURRENCE_THRESHOLD, escalateIfRecurring, recordRunDiagnostic, recoverableWorkOf, safeCommandSummary } from './run-diagnostic.js';
@@ -32,8 +35,9 @@ function workbenchRuns(answers: Array<Error | undefined> = []): { held: Map<stri
   return { held, posts, reporter: (agent) => createWorkbenchRunReporter({ baseUrl: 'https://wb.test', agent, fetch: fetchAs(agent) }) };
 }
 
-function reportsOn(db: DatabaseSync, reporter: RunReportsDeps['reporter'], errors: string[] = []): RunReports {
-  return createRunReports({ db, reporter, onError: (message) => { errors.push(message); }, now: () => new Date(STARTED_MS) });
+function reportsOn(db: DatabaseSync, reporter: RunReportsDeps['reporter'], errors: string[] = [], outbox = createWorkbenchOutbox()): RunReports & Pick<WorkbenchOutbox, 'flush'> {
+  const reports = createRunReports({ db, outbox, reporter, onError: (message) => { errors.push(message); }, now: () => new Date(STARTED_MS) });
+  return { ...reports, flush: () => outbox.flush() };
 }
 
 function finishRun(reports: RunReports, runId = 'run-9', agent = 'coord-a'): void {
@@ -84,6 +88,43 @@ test('BULLPEN-222: a clock that runs backwards reports no duration, never a nega
   reports.close('run-9', 'failed');
   await reports.flush();
   assert.equal(workbench.posts[0]?.durationSeconds, 0);
+});
+
+test('BULLPEN-382: a report and a usage row share one outbox: either one sends what an outage held back of the other, once, and neither blocks the other', async () => {
+  const db = openDatabase(':memory:');
+  const outbox = createWorkbenchOutbox();
+  const lost = new TypeError('fetch failed');
+  const workbench = workbenchRuns([lost]);
+  const reports = reportsOn(db, workbench.reporter, [], outbox);
+  let usageDown = false;
+  const usagePosts: string[] = [];
+  const usageRows = createUsageRowSink({
+    db, outbox, now: () => new Date(STARTED_MS),
+    poster: { async post(row) { if (usageDown) throw lost; usagePosts.push(row.key); return 'taken'; } },
+  });
+  const record = (key: string): void => usageRows.record({
+    key, sessionId: key, ticketId: 'BENCH-1', source: 'coordinator', runId: 'run-9', attempt: 1, ...unknownUsage(), flags: [], recordedAt: new Date(STARTED_MS).toISOString(),
+  });
+  const settle = async (): Promise<void> => { await new Promise((resolve) => { setImmediate(resolve); }); };
+  finishRun(reports);
+  await settle();
+  assert.equal(workbench.posts.length, 1, 'the outage held the report back');
+  record('usage-1');
+  await settle();
+  assert.deepEqual([workbench.posts.length, usagePosts], [2, ['usage-1']], 'the next usage row sends the report too');
+  usageDown = true;
+  record('usage-2');
+  await settle();
+  usageDown = false;
+  finishRun(reports, 'run-10');
+  await settle();
+  assert.deepEqual(usagePosts, ['usage-1', 'usage-2'], 'the next report sends the usage row too');
+  usageDown = true;
+  record('usage-3');
+  finishRun(reports, 'run-11');
+  await settle();
+  assert.deepEqual([...workbench.held.keys()], ['coord-a/run-9', 'coord-a/run-10', 'coord-a/run-11'], 'a usage outage holds up no report');
+  assert.equal(workbench.posts.length, 4, 'each report once after the outage');
 });
 
 const NOW = new Date('2026-12-20T12:00:00Z');
