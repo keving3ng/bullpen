@@ -39,7 +39,7 @@ function answerFrom(line: string): { result: unknown } | undefined {
 }
 
 export async function readMeter(codex: string, options: SpawnOptions): Promise<Reading> {
-  const server = spawn(codex, ['app-server'], { ...options, stdio: ['pipe', 'pipe', 'ignore'], signal: AbortSignal.timeout(METER_TIMEOUT_MS) });
+  const server = spawn(codex, ['app-server'], { ...options, stdio: ['pipe', 'pipe', 'ignore'], signal: AbortSignal.timeout(METER_TIMEOUT_MS), killSignal: 'SIGKILL' });
   const failed = new Promise<never>((_resolve, reject) => server.once('error', reject));
   const { stdin, stdout } = server;
   if (stdin === null || stdout === null) throw new Error('usage meter has no pipes');

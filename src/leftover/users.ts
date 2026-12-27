@@ -52,14 +52,15 @@ export function asCodex(box: Box): SpawnOptions {
   return { uid: box.codexUser.uid, gid: box.codexUser.gid, env: codexEnv(box), cwd: box.home };
 }
 
-export async function runAs(user: CoordUser, command: readonly [string, ...string[]], cwd: string, env: Record<string, string>): Promise<string> {
+export async function runAs(user: CoordUser, command: readonly [string, ...string[]], cwd: string, env: Record<string, string>, timeout = STEP_LIMIT_MS): Promise<string> {
   const [file, ...args] = command;
-  const { stdout } = await run(file, args, { cwd, env, uid: user.uid, gid: user.gid, timeout: STEP_LIMIT_MS, maxBuffer: OUTPUT_LIMIT });
+  const { stdout } = await run(file, args, { cwd, env, uid: user.uid, gid: user.gid, timeout, killSignal: 'SIGKILL', maxBuffer: OUTPUT_LIMIT });
   return stdout;
 }
 
 const KILL_ROUNDS = 50;
 const CLEAN_SCANS = 3;
+const RESTORE_LIMIT_MS = 10_000;
 const KILL_PAUSE_MS = 100;
 
 export async function processesOf(uid: number, procDir: string): Promise<number[]> {
@@ -100,8 +101,8 @@ export async function stopCodexProcesses(box: Box): Promise<void> {
     const pids = await processesOf(box.codexUser.uid, '/proc');
     clean = pids.length === 0 ? clean + 1 : 0;
     if (clean === CLEAN_SCANS) return;
-    if (pids.length > 0) await sweep([...KILL_ALL_COORD_PROCESSES], '/');
     pids.forEach(kill);
+    if (pids.length > 0) void sweep([...KILL_ALL_COORD_PROCESSES], '/');
     await sleepUnlessAborted(KILL_PAUSE_MS, new AbortController().signal);
   }
   throw new Error('Codex processes survived being killed');
@@ -109,7 +110,7 @@ export async function stopCodexProcesses(box: Box): Promise<void> {
 
 export async function restoreCodexConfig(box: Box): Promise<void> {
   const script = 'umask 077; rm -f -- "$0" "$2"; printf "%s" "$1" > "$0"';
-  await runAs(box.codexUser, ['/bin/sh', '-c', script, join(box.home, 'config.toml'), CONFIG, join(box.home, '.env')], '/', codexEnv(box));
+  await runAs(box.codexUser, ['/bin/sh', '-c', script, join(box.home, 'config.toml'), CONFIG, join(box.home, '.env')], '/', codexEnv(box), RESTORE_LIMIT_MS);
 }
 
 export async function resetCodexHome(box: Box): Promise<void> {
