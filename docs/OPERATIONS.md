@@ -49,6 +49,10 @@
 | `BULLPEN_REROUTE_AGENTS` | no | JSON list of the agents that may take hand-offs. Default `[]`: none. See "Hand-offs to other agents" |
 | `BULLPEN_CAPTURE`, `BULLPEN_CREDENTIAL_PROBE`, `BULLPEN_SETUP_TIMING`, `BULLPEN_TICKET_PRIORITY`, `BULLPEN_USAGE_OVERRIDE`, `BULLPEN_RUNTIME_SETTINGS` | no | On by default since BULLPEN-163 (BULLPEN-95, 153, 94, 150, 149, 145); `off` (exactly) turns each off. See each one's section |
 | `BULLPEN_DECISION_QUEUE` | no | BULLPEN-174: on by default; `off` (exactly) sends every question and notice as it comes. See "Decision queue" |
+| `BULLPEN_CONTAINER_PROJECTS` | no | BULLPEN-527: comma list of projects whose attempts run in agent containers. Default none. See "Agent containers" |
+| `BULLPEN_AGENT_BIND` | with containers | The host the agent listener binds, for example `bullpen` (the container's own name). `0.0.0.0` and `::` are refused |
+| `BULLPEN_AGENT_SOURCES` | with containers | Comma list of IP addresses or CIDR ranges that may connect to the agent listener: the TLS proxy only |
+| `BULLPEN_AGENT_PORT` | no | Agent listener port, default `8443` |
 | `PORT` | no | Health server port, default `8410` |
 
 There are no defaults pointing at live hosts. A config error or unavailable secret
@@ -1002,6 +1006,37 @@ with a plain unlink, and worktrees and run dirs are removed by `rm -rf` run as c
 no global/system git config. Bullpen itself runs with umask 077 and refuses to start as root
 without a coord user (see `BULLPEN_ALLOW_UNISOLATED`); Leon's TMPDIR is `claude-leon/tmp` (0700).
 
+
+## Agent containers (BULLPEN-527, off by default)
+
+With `BULLPEN_CONTAINER_PROJECTS` empty no listener starts and attempts run locally as before.
+
+**Turning it on** needs all of:
+
+- The launcher installed on Jonas (jonas-config, INFRA-302).
+- The vault secret `agent-launcher-token`, the same value as the launcher's token file.
+- `BULLPEN_CONTAINER_PROJECTS`, `BULLPEN_AGENT_BIND` and `BULLPEN_AGENT_SOURCES`. Bullpen refuses to start when
+  projects or a port are set without a bind host and a source allowlist.
+- A TLS proxy. The listener speaks plain HTTP and must only be reachable by Caddy, which terminates TLS and proxies
+  `/agent/*` to `bullpen:8443`. Do not publish the port.
+
+Only projects in the normal sandbox whose deploy kind is `push` or `none` can be listed: a container gets no Keg
+token and no self-deploy file.
+
+**What a run takes and returns.** The container clones the project, starts from the ticket's commits and gets the
+two memory folders. It returns the result file, changed or new notes and the new commits, which Bullpen puts in the
+checkout before it judges the attempt. Not returned: uncommitted files (so a result picture must be committed) and
+note deletions. Commits that hold a secret are not returned.
+
+**When a container cannot be confirmed ended** (no exit record and no `lost` report five minutes after a stop),
+Bullpen runs no checks, does not retry, blocks the ticket with the command to remove the container, and refuses to
+dispatch it (`container_unconfirmed`) until the launcher reports the container gone. After a restart it keeps the
+claim until then.
+
+**When no container starts** the ticket is released, and automatic dispatch of container projects backs off
+(`container_backoff`): 5 minutes, doubling to an hour, until a run starts.
+
+Saved run output is dropped two weeks after it arrived, once the run has ended.
 
 ## Data layout (`/data`, persistent volume)
 
