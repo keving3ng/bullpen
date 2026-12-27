@@ -6576,3 +6576,31 @@ test('BULLPEN-527: a run whose commits were refused is blocked, never closed as 
   assert.equal(h.liveChecks.length, 0);
   assert.match(blockerWrites(h), /commits could not be saved.*hold a secret/);
 });
+
+test('BULLPEN-527: a held container run is still checked for pushes to main and non-doc changes', async (t) => {
+  const moved = (args: string[], listings: { count: number }): { code: number; stdout: string } | undefined => {
+    if (args.includes('merge-base')) return { code: 0, stdout: WORK_BASE };
+    if (args.includes('rev-list')) return { code: 0, stdout: '0' };
+    if (args.includes('log')) return { code: 0, stdout: rawDiff(['src/app.ts']) };
+    if (args[0] !== 'ls-remote') return undefined;
+    listings.count += 1;
+    return { code: 0, stdout: `${listings.count === 1 ? DOCS_BASE : DOCS_HEAD}\trefs/heads/main\n` };
+  };
+  const cases = [
+    ['docs', { overpourKind: 'docs' }, /src\/app\.ts/],
+    ['pull request', { overpourDelivery: 'pr' }, /PR mode: main moved/],
+  ] as const;
+  for (const [name, options, expected] of cases) {
+    const agents = containers();
+    t.after(() => agents.close());
+    const listings = { count: 0 };
+    const h = containerHarness(agents, { ...options, gitResult: (args) => moved(args, listings) });
+    const runId = await dispatchInContainer(h);
+    const agent = await agents.take();
+    const files = { result: JSON.stringify(DONE_RESULT), unsavedCommits: 'the new commits hold a secret, so they were not saved' };
+    await agent.send([{ seq: 1, kind: 'exit', code: 0, stderrTail: '', files }]);
+    await h.sup.whenIdle(runId);
+    assert.equal(h.runRow(runId)?.['outcome'], 'blocked', name);
+    assert.match(blockerWrites(h), expected, name);
+  }
+});

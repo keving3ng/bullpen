@@ -1857,8 +1857,7 @@ export class Supervisor {
       decision = await this.runCoordinatorAttempts(run);
     } catch (error) {
       await this.killCoordProcessesIfOnlyRun(run.runId);
-      if (error instanceof ContainerHeldError) throw error;
-      const failed: Decision = { kind: 'blocked', reason: errorMessage(error) };
+      const failed = this.failedCoordinator(run, error);
       const checked = await this.checkDocsOnly(run, failed);
       if (checked !== failed) return this.withDocsGap(run, checked);
       this.withDocsGap(run, failed);
@@ -1866,6 +1865,11 @@ export class Supervisor {
     }
     await this.killCoordProcessesIfOnlyRun(run.runId);
     return this.withDocsGap(run, await this.checkDocsOnly(run, decision));
+  }
+
+  private failedCoordinator(run: ActiveRun, error: unknown): Decision {
+    if (error instanceof ContainerHeldError) return heldDecision(run.termination, error);
+    return { kind: 'blocked', reason: errorMessage(error) };
   }
 
   private async runPrModeCoordinator(run: ActiveRun): Promise<Decision> {
@@ -1876,8 +1880,7 @@ export class Supervisor {
       decision = await this.runCoordinatorAttempts(run);
     } catch (error) {
       await this.killCoordProcessesIfOnlyRun(run.runId);
-      if (error instanceof ContainerHeldError) throw error;
-      const failed: Decision = { kind: 'blocked', reason: errorMessage(error) };
+      const failed = this.failedCoordinator(run, error);
       const checked = await this.pulls.checkMainUntouched(this.prRunOf(run), before, failed);
       if (checked !== failed) return checked;
       throw error;
