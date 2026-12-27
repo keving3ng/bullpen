@@ -7,6 +7,8 @@ import { readingsFromUsageResponse } from './readings.js';
 import type { WindowReading } from './readings.js';
 import { errorMessage } from '../errors.js';
 import { TimeoutError, withTimeout } from '../async.js';
+import { probeByTurn } from './turn-probe.js';
+import type { TurnQueryFn } from './turn-probe.js';
 
 const PROBE_TIMEOUT_MS = 20_000;
 const PROBE_ACTOR = 'usage-probe';
@@ -36,6 +38,7 @@ export interface UsageProbeDeps {
   redactor: Redactor;
   now: () => Date;
   timeoutMs?: number;
+  turn?: TurnQueryFn;
 }
 
 export type UsageProbe = (() => Promise<WindowReading[] | undefined>) & { available: () => boolean; lastMiss: () => string | undefined };
@@ -84,9 +87,26 @@ export function createUsageProbe(deps: UsageProbeDeps): UsageProbe {
     } catch {}
   }
 
+  async function readByTurn(turn: TurnQueryFn, env: Record<string, string>): Promise<WindowReading[] | undefined> {
+    const abortController = new AbortController();
+    try {
+      const result = await probeByTurn({ query: turn, options: buildOptions(deps, env, abortController), timeoutMs, now: deps.now });
+      lastMiss = result.miss === undefined ? undefined : deps.redactor.redact(result.miss);
+      return result.readings;
+    } finally {
+      abortController.abort();
+    }
+  }
+
   async function probe(): Promise<WindowReading[] | undefined> {
-    if (disabled) return undefined;
+    if (disabled && deps.turn === undefined) return undefined;
     const env = await withTimeout(Promise.resolve(deps.env()), timeoutMs, 'usage probe token read');
+    const readings = disabled ? undefined : await readByUsageCall(env);
+    if (readings !== undefined || deps.turn === undefined) return readings;
+    return readByTurn(deps.turn, env);
+  }
+
+  async function readByUsageCall(env: Record<string, string>): Promise<WindowReading[] | undefined> {
     const abortController = new AbortController();
     let handle: Pick<Query, 'interrupt'> | undefined;
     try {
@@ -111,5 +131,5 @@ export function createUsageProbe(deps: UsageProbeDeps): UsageProbe {
     }
   }
 
-  return Object.assign(probe, { available: () => !disabled, lastMiss: () => lastMiss });
+  return Object.assign(probe, { available: () => !disabled || deps.turn !== undefined, lastMiss: () => lastMiss });
 }

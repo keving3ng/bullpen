@@ -415,6 +415,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   };
   const usageProbe = createUsageProbe({
     query,
+    turn: query,
     env: async () => prepareLeonEnv({ oauthToken: await getSecret('claude-oauth-token'), processEnv: deps.processEnv, dataDir: config.dataDir }),
     cwd: config.dataDir,
     db,

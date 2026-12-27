@@ -1279,6 +1279,9 @@ otherwise the reason is `daytime_reserve`.
   learns usage only from coordinator and Leon `rate_limit_event`s. The share of start refusals that
   were `stale_usage` over the last day (target under 10%):
   `SELECT COUNT(*) AS refusals, ROUND(100.0 * SUM(json_extract(payload, '$.reason') = 'stale_usage') / COUNT(*), 1) AS stale_pct FROM events WHERE kind = 'refused' AND ts >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 day');`
+- **Usage turn (BULLPEN-603):** when the usage call gives no rate limits, the probe takes one Haiku turn with no
+  tools, settings or MCP servers and reads its `rate_limit_event`. This works with the inference-only setup token,
+  so it costs a few hundred tokens at most once every 5 min, only when a stale reading is about to be decided on.
 - **Usage telemetry state (BULLPEN-259):** `usage_status`, `/api/usage` and the overview line carry
   `telemetry`: `normal` (fresh readings), `degraded` (readings missing or stale; its detail names the
   probe's last miss) or `exhausted` (a pause, a rejected window, or a window at the hard ceiling,

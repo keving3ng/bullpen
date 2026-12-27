@@ -44,6 +44,29 @@ function makeProbe(fn: UsageQueryFn, timeoutMs?: number, env: () => Promise<Reco
   return { probe, unavailableEvents };
 }
 
+test('BULLPEN-603: a usage call with no rate limits falls back to one minimal turn', async () => {
+  const { fn } = fakeQuery(async () => ({ rate_limits: null, rate_limits_available: false }));
+  const asked: unknown[] = [];
+  const info = { status: 'allowed', rateLimitType: 'five_hour', unifiedWindows: { five_hour: { utilization: 0.01 }, seven_day: { utilization: 0.02 } } };
+  const probe = createUsageProbe({
+    query: fn,
+    turn: async function* (params) {
+      asked.push(params.options);
+      yield { type: 'rate_limit_event', rate_limit_info: info };
+    },
+    env: () => ({}),
+    cwd: '/tmp',
+    db: openDatabase(':memory:'),
+    redactor: new Redactor(),
+    now: () => NOW,
+  });
+  const readings = await probe();
+  assert.deepEqual(readings?.map((reading) => [reading.window, reading.utilization, reading.source]), [['five_hour', 0.01, 'probe'], ['seven_day', 0.02, 'probe']]);
+  assert.equal(probe.lastMiss(), undefined);
+  const options = asked[0] as Record<string, unknown>;
+  assert.deepEqual([options['maxTurns'], options['tools'], options['mcpServers'], options['settingSources']], [1, [], {}, []]);
+});
+
 test('returns percent-normalised readings', async () => {
   const response = { rate_limits: { five_hour: { utilization: 21, resets_at: '2026-12-01T20:00:00Z' } } };
   const { fn, state } = fakeQuery(async () => response);
