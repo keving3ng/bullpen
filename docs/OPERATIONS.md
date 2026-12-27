@@ -2627,7 +2627,8 @@ to Ready, or blocks it with a question for Kevin when that would mean guessing. 
   older-version updates change nothing; a ticket that leaves the listing is closed and reopens when it
   comes back. `GET /api/capability` (optionally `?project=<workbench id>` or `?ticket=<id>`) is the
   read-only result for Workbench's milestone list and detail: revision, freshness, verdict, stable reason,
-  remedy and owner; the ticket words behind a gap only with a session. It covers capability only, not
+  remedy and owner, plus the ticket words behind a gap. It needs a sign-in (BULLPEN-377): without a
+  session it is a JSON `401 {"error":"login_required"}`. It covers capability only, not
   dependencies, approvals, release gates or capacity, and never starts a run, changes a permission or
   asks for an approval. The weekly digest's detail carries a "Capability check" line: open tickets by
   verdict, coverage, runs blocked on a capability this week, the ones the check missed and flagged
@@ -2754,7 +2755,8 @@ Bullpen's HTTP server (port `8410`) serves a read-only web UI beside `/healthz` 
 BULLPEN-89 (Kevin's decision, 2026-12-07) the page, its assets, every `GET /api/*` read and the
 `/api/stream` WebSocket are open with no login: `https://bullpen.example.test` opens straight to the live page.
 Kevin's chat with Leon is the exception (Kevin's directive #23, 2026-12-08): it stays behind a login even on
-the home network and Tailscale. The UI is read-only (Plan C): nothing in it changes state or sends to Telegram.
+the home network and Tailscale. So do `/api/release-blocks`, `/api/history` and `/api/capability` (BULLPEN-377).
+The UI is read-only (Plan C): nothing in it changes state or sends to Telegram.
 
 - **Read-only:** only `GET` is served (any other method is a JSON 404), apart from `POST /login`, which only
   turns a login link into a chat session. No open web route writes anything else. (botkit's internal routes,

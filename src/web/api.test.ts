@@ -24,7 +24,7 @@ import type { ApiDeps } from './api.js';
 const NOW = new Date('2026-12-03T19:00:00Z');
 const NOW_MS = NOW.getTime();
 const SECRET = 'sk-web-api-secret-value';
-const OPEN_ROUTES = ['/api/events', '/api/runs', '/api/queue', '/api/directives', '/api/jobs', '/api/usage', '/api/services', '/api/holds', '/api/overview', '/api/audit-findings', '/api/capability'];
+const OPEN_ROUTES = ['/api/events', '/api/runs', '/api/queue', '/api/directives', '/api/jobs', '/api/usage', '/api/services', '/api/holds', '/api/overview', '/api/audit-findings'];
 const USAGE: UsageStatus = { band: 'daytime', windows: [], pausedUntil: undefined, pauseReason: undefined, lastDecision: undefined, telemetry: { state: 'normal' as const, detail: '' } };
 const CAPABILITY_FINGERPRINT = 'fp-1';
 const API_CREDIT = { window: { key: '2026-12', from: '2026-12-18', to: '2027-01-17' }, spentUsd: 12.5, capUsd: 100 };
@@ -197,17 +197,20 @@ function seedCapability(db: DatabaseSync, ticket: string, evidence: string): voi
     .run(ticket, CAPABILITY_FINGERPRINT, gaps, NOW.toISOString(), NOW.toISOString());
 }
 
-test('BULLPEN-203: /api/capability lists and details stored verdicts, read-only, with ticket text only behind a session', async () => {
+test('BULLPEN-203: /api/capability lists and details stored verdicts, read-only; BULLPEN-377: only with a session', async () => {
   await withApi(async (h) => {
-    const list = (await getJson(h, '/api/capability?project=alpha')).body as { scope: string; excludes: string[]; tickets: Array<Record<string, unknown>> };
+    for (const query of ['', '?project=alpha', '?ticket=ALPHA-3', '?ticket=../x']) {
+      const refused = await getJson(h, `/api/capability${query}`);
+      assert.deepEqual([refused.status, refused.body], [401, { error: 'login_required' }], `BULLPEN-377: ${query}`);
+    }
+    const list = (await getJson(h, '/api/capability?project=alpha', true)).body as { scope: string; excludes: string[]; tickets: Array<Record<string, unknown>> };
     assert.equal(list.scope, 'capability');
     assert.deepEqual(list.excludes, ['dependencies', 'human_approvals', 'release_gates', 'temporary_capacity']);
     assert.deepEqual(list.tickets.map((row) => [row['ticket'], row['revision'], row['freshness'], row['verdict'], row['reason'], row['owner']]), [['ALPHA-3', 4, 'fresh', 'unavailable', 'needs_kevins_mac', 'foreground_agent']]);
-    assert.equal(JSON.stringify(list).includes('on the Mac'), false, 'no ticket text without a session');
     assert.match(JSON.stringify((await getJson(h, '/api/capability?ticket=alpha-3', true)).body), /on the Mac/);
-    assert.deepEqual((await getJson(h, '/api/capability?ticket=ALPHA-9')).body, { scope: 'capability', excludes: list.excludes, fingerprint: CAPABILITY_FINGERPRINT, ticket: { ticket: 'ALPHA-9', verdict: 'unknown', reason: 'not_assessed' } });
-    assert.equal((await getJson(h, '/api/capability?project=other')).body !== undefined, true);
-    for (const bad of ['ticket=../x', 'project=a%20b']) assert.equal((await getJson(h, `/api/capability?${bad}`)).status, 400, bad);
+    assert.deepEqual((await getJson(h, '/api/capability?ticket=ALPHA-9', true)).body, { scope: 'capability', excludes: list.excludes, fingerprint: CAPABILITY_FINGERPRINT, ticket: { ticket: 'ALPHA-9', verdict: 'unknown', reason: 'not_assessed' } });
+    assert.equal((await getJson(h, '/api/capability?project=other', true)).body !== undefined, true);
+    for (const bad of ['ticket=../x', 'project=a%20b']) assert.equal((await getJson(h, `/api/capability?${bad}`, true)).status, 400, bad);
   }, (db) => seedCapability(db, 'ALPHA-3', 'on the Mac'));
 });
 

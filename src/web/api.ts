@@ -219,12 +219,13 @@ const TICKET_ID = /^[A-Za-z][A-Za-z0-9]{0,31}-\d{1,9}$/;
 const PROJECT_ID = /^[A-Za-z0-9][\w.-]{0,63}$/;
 
 function capabilityRoute(query: URLSearchParams, deps: ApiDeps, viewer: Viewer): ApiResult {
+  if (!viewer.chat) return { status: HTTP_UNAUTHORIZED, body: { error: 'login_required' } };
   if (deps.capabilityFingerprint === undefined) return { status: HTTP_NOT_FOUND, body: { error: 'not_found' } };
   const ticket = query.get(TICKET_PARAM);
   const project = query.get(PROJECT_PARAM);
   if (ticket !== null && !TICKET_ID.test(ticket)) return badRequest(TICKET_PARAM);
   if (project !== null && !PROJECT_ID.test(project)) return badRequest(PROJECT_PARAM);
-  const read = { fingerprint: deps.capabilityFingerprint(), now: deps.now(), withEvidence: viewer.chat, ...(project === null ? {} : { workbenchProject: project }) };
+  const read = { fingerprint: deps.capabilityFingerprint(), now: deps.now(), withEvidence: true, ...(project === null ? {} : { workbenchProject: project }) };
   const scope = { scope: 'capability', excludes: CAPABILITY_EXCLUDES, fingerprint: read.fingerprint };
   if (ticket !== null) return ok({ ...scope, ticket: capabilityOf(deps.db, ticket, read) });
   const capped = capBySize(listCapabilities(deps.db, read), 'first');
