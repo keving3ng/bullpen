@@ -483,7 +483,7 @@ Other projects get neither the file nor the variable.
    change" below). The reviewer may also mark a correct change `needs_kevin` with a reason (see "Kevin's approval").
 
    Once a release is live the job records its commits in Workbench (`POST /api/live-releases`, as `bullpen-release`),
-   which releases `commit_live` waits and closes `finished_live` ones (BULLPEN-201). Workbench accepts that only from a
+   which releases `commit_live` waits, closes `finished_live` ones (BULLPEN-201) and closes the confirmed tickets below. Workbench accepts that only from a
    token issued for exactly `bullpen-release`. If it refuses, Bullpen says so once (`release.unrecorded`) and the
    release still ends; record the commits by hand until the token is fixed.
 
@@ -519,7 +519,7 @@ Other projects get neither the file nor the variable.
    BULLPEN-163, `dependency`); other projects' causes are ignored (verification), and an unknown value never
    invalidates a result. BULLPEN-163: a bullpen run whose commit is on main but did not ship (exit 4: Keg busy, or
    since BULLPEN-201 handed to the release job because main carries other tickets) reports `dependency`: the ticket is blocked with resolution owner
-   `agent`, action `ships with next self-deploy`, and the release job below closes it once it is live. A result's
+   `agent`, action `ships with next self-deploy`, until the release job below closes it or hands it to Leon. A result's
    `user_action` (numbered steps only Kevin can do) blocks a bullpen ticket with cause `user_input`, owner `user`
    and those steps in the blocker's `user_action`; for other projects the steps are appended to the reason.
    Every coordinator prompt says a release wait or a step for Kevin is never a reason for review: Kevin's review
@@ -681,16 +681,24 @@ When they differ (or Keg records none) it:
 The tickets' coordinators leave them `blocked` (cause `dependency`, action `ships with next self-deploy`) until then.
 BULLPEN-427: that block also carries Workbench's `finished_live` condition on the commit, once Bullpen saw it on main and
 not in the last live release, because Workbench returns an agent-owned block with no condition to Ready after 24 hours
-and the finished ticket ran again. The release job still closes the ticket itself, before it records the commits as live;
-the condition is always sent with an open check, so a ticket the job may not close goes to review and is never closed by
-the wait. A run that reports a commit a live release already carries closes its ticket at once with that release's proof,
-when that release may close it. A ticket on hold (a `hold` or `on-hold` label, or `/hold`) is closed by neither, and a
-ticket whose label keeps it with Kevin is not closed by a run. If main went live outside the release job, record its
-commits by hand (`POST /api/live-releases`), or the tickets parked on them stay blocked.
-BULLPEN-201: a live release also closes a shipped trusted ticket that is blocked (owner agent or Kevin) for one of the
+and the finished ticket ran again.
+
+BULLPEN-583: nothing closes a released ticket except the live release record. Once a release is live, a judge with no
+tools (`src/release/judge.ts`) reads each trusted waiting ticket and the diff of every commit on main that names it,
+both fenced as untrusted. It confirms only an exact yes. All of those commits must be live and at least one must be in
+this release. Over-long, binary, dotfile, unreadable, failed or timed-out work is not confirmed, and at most 12 tickets
+are judged per release. Never confirmed: a security or held ticket, a wait Kevin owns, and a ticket Kevin has acted on
+or been asked about in Bullpen (a tap that only approves starting it does not count). Just before the record is sent
+those checks run again on fresh ticket state. The confirmed tickets go in the record's `confirmed` field, and Workbench
+applies its own gates and reports what closed; it refuses the field from any identity but `bullpen-release`, and the
+record is then sent without it. Every ticket still waiting and not closed goes to Leon (cause `verification`). A run
+that reports a commit already live goes straight to Leon, because no judge saw it at release time. A ticket on hold (a
+`hold` or `on-hold` label, or `/hold`) stays where it is. If main went live outside the release job, record its commits
+by hand (`POST /api/live-releases`), or the tickets parked on them stay blocked.
+BULLPEN-201: a live release also takes up a shipped trusted ticket that is blocked (owner agent or Kevin) for one of the
 old per-ticket release reasons: the scope refusal (`This release bundles`, `BULLPEN_SELF_DEPLOY_ALSO`), a self-deploy
 that waited for Kevin's approval or was superseded, a Keg-busy refusal, or `stale_base`. So the tickets stuck before
-whole-main releases close with the first release that carries their commits.
+whole-main releases leave that block with the first release that carries their commits.
 
 **Holding one change (BULLPEN-201, decision 6).** When the release's reviewer pins its block on some of the release's
 tickets (every blocking finding names one; `reviewer blocked tickets:` in the output) and they are not all of its
