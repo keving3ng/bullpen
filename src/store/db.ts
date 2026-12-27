@@ -193,7 +193,8 @@ CREATE TABLE IF NOT EXISTS project_lifecycles (
   ticket TEXT,
   decision TEXT NOT NULL,
   decided_at TEXT NOT NULL,
-  requeued_at TEXT
+  requeued_at TEXT,
+  blocker TEXT
 );
 CREATE TABLE IF NOT EXISTS project_lifecycle_seeded (id INTEGER PRIMARY KEY CHECK(id = 1));
 -- Kevin answered "Let runs there change code" on TV-16 on 2026-12-15, before Bullpen could act on it: seeded once.
@@ -836,6 +837,7 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: 'run_attempts', column: 'restarted', definition: 'INTEGER' },
   { table: 'run_attempts', column: 'result', definition: 'TEXT' },
   { table: 'run_attempts', column: 'visual_allowed', definition: 'INTEGER' },
+  { table: 'project_lifecycles', column: 'blocker', definition: 'TEXT' },
 ];
 
 function hasColumn(db: DatabaseSync, table: string, column: string): boolean {

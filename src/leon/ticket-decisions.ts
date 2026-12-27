@@ -314,7 +314,7 @@ async function writeAnswer(deps: TicketDecisionDeps, answer: TicketAnswer): Prom
   await deps.workbench.updateTicket(state.ticket.id, state.ticket.version, patch);
   const project = deps.projects.find((each) => each.workbenchProject === state.ticket.projectId);
   const switched = project !== undefined && letsRunsChangeCode(answer.answer)
-    && recordCodeLifecycle(deps.db, deps.projects, isProtectedProject, project.name, state.ticket.id, answer.answer, deps.now());
+    && recordCodeLifecycle(deps.db, deps.projects, isProtectedProject, project.name, state.ticket.id, answer.answer, answer.ask.blockerReason, deps.now());
   try {
     const where = fold ? '' : (isPrototypeFiled ? ' Its acceptance was left as the approved brief wrote it.' : ' The ticket is in a protected project, so its acceptance was left as written.');
     const lifecycle = switched ? ` ${project.name} runs now follow the normal code lifecycle and may change code and tests.` : '';

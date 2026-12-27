@@ -8,7 +8,7 @@ import { openDatabase } from '../store/db.js';
 import { appendEvent, listEvents } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import {
-  answerFromReply, answerFromTap, answerFromTyped, applyTicketAnswer, askNoticeRef, createTicketAnswerHandler, openTicketAsks, planTicketAsk, reaskAfterComment, resolvingOptions, TICKET_ASK_OPEN_MS, unblockRefusal,
+  answerFromReply, answerFromTap, answerFromTyped, applyTicketAnswer, askNoticeRef, createTicketAnswerHandler, openTicketAsks, planTicketAsk, reaskAfterComment, resolvingOptions, storedTicketAsk, TICKET_ASK_OPEN_MS, unblockRefusal,
 } from './ticket-decisions.js';
 import { ticketFingerprint } from '../triage/approval.js';
 import { createNotifier } from '../messaging/notifier.js';
@@ -553,6 +553,11 @@ test('BULLPEN-199: "Let runs there change code" switches an unprotected docs pro
     const row = db.prepare('SELECT project FROM project_lifecycles WHERE project != ?').all('tv-but-better');
     assert.equal(row.length, expected === 'code' ? 1 : 0, label);
     if (projectId === 'notes') assert.equal(calls.updates[0]?.[2]['status'], 'ready', label);
+    if (expected === 'code') {
+      const recorded = db.prepare('SELECT blocker FROM project_lifecycles WHERE project = ?').get('sample-notes');
+      assert.equal(recorded?.['blocker'], storedTicketAsk(db, askId)?.blockerReason, `BULLPEN-374: ${label} records the answered blocker`);
+      assert.equal(typeof recorded?.['blocker'], 'string', label);
+    }
     assert.equal(/may change code and tests/.test(calls.comments[0]?.[1] ?? ''), expected === 'code', label);
   }
 });

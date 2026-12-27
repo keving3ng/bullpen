@@ -1,6 +1,6 @@
 import { NEXT_AGENT_NOTE } from './clients/comment-parts.js';
 import type { DatabaseSync } from 'node:sqlite';
-import type { WorkbenchClient, WorkbenchTicket } from './clients/workbench.js';
+import type { TicketState, WorkbenchClient, WorkbenchTicket } from './clients/workbench.js';
 import type { ProjectConfig } from './config.js';
 import { appendEvent } from './store/events.js';
 import type { Redactor } from './store/redact.js';
@@ -21,15 +21,17 @@ interface LifecycleRow {
   ticket: string | undefined;
   decision: string;
   decidedAt: string;
+  blocker: string | undefined;
 }
 
 function rows(db: DatabaseSync, where = ''): LifecycleRow[] {
-  return (db.prepare(`SELECT project, ticket, decision, decided_at FROM project_lifecycles ${where} ORDER BY project`).all() as Array<Record<string, unknown>>)
+  return (db.prepare(`SELECT project, ticket, decision, decided_at, blocker FROM project_lifecycles ${where} ORDER BY project`).all() as Array<Record<string, unknown>>)
     .map((row) => ({
       project: String(row['project']),
       ticket: typeof row['ticket'] === 'string' && row['ticket'] !== '' ? row['ticket'] : undefined,
       decision: String(row['decision']),
       decidedAt: String(row['decided_at']),
+      blocker: typeof row['blocker'] === 'string' ? row['blocker'] : undefined,
     }));
 }
 
@@ -47,14 +49,19 @@ export function applyCodeLifecycles(db: DatabaseSync, projects: readonly Project
   });
 }
 
-export function recordCodeLifecycle(db: DatabaseSync, projects: readonly ProjectConfig[], isProtected: IsProtected, name: string, ticket: string, decision: string, now: Date): boolean {
+export function recordCodeLifecycle(db: DatabaseSync, projects: readonly ProjectConfig[], isProtected: IsProtected, name: string, ticket: string, decision: string, blocker: string | undefined, now: Date): boolean {
   const project = switchable(projects, name, isProtected);
   if (project?.kind !== 'docs') return false;
-  db.prepare(`INSERT INTO project_lifecycles (project, kind, ticket, decision, decided_at, requeued_at) VALUES (?, 'code', ?, ?, ?, ?)
-    ON CONFLICT(project) DO UPDATE SET ticket = excluded.ticket, decision = excluded.decision, decided_at = excluded.decided_at, requeued_at = excluded.requeued_at`)
-    .run(project.name, ticket, decision, now.toISOString(), now.toISOString());
+  db.prepare(`INSERT INTO project_lifecycles (project, kind, ticket, decision, decided_at, requeued_at, blocker) VALUES (?, 'code', ?, ?, ?, ?, ?)
+    ON CONFLICT(project) DO UPDATE SET ticket = excluded.ticket, decision = excluded.decision, decided_at = excluded.decided_at, requeued_at = excluded.requeued_at, blocker = excluded.blocker`)
+    .run(project.name, ticket, decision, now.toISOString(), now.toISOString(), blocker ?? null);
   project.kind = 'code';
   return true;
+}
+
+function isAnsweredBlocker(state: TicketState, row: LifecycleRow, redactor: Redactor): boolean {
+  const live = state.blocker?.reason;
+  return row.blocker !== undefined && live !== undefined && redactor.redact(live) === row.blocker;
 }
 
 export interface RequeueDeps {
@@ -95,7 +102,7 @@ async function requeueRow(deps: RequeueDeps, project: ProjectConfig, row: Lifecy
 async function requeueTicket(deps: RequeueDeps, project: ProjectConfig, row: LifecycleRow, id: string): Promise<boolean> {
   const state = await deps.workbench.getTicketState(id);
   const { ticket } = state;
-  if (ticket.projectId !== project.workbenchProject || ticket.status !== BLOCKED_STATUS || deps.isHumanOnly(ticket) || state.claimActive === true) return false;
+  if (ticket.projectId !== project.workbenchProject || ticket.status !== BLOCKED_STATUS || deps.isHumanOnly(ticket) || state.claimActive === true || !isAnsweredBlocker(state, row, deps.redactor)) return false;
   const line = `Kevin's decision (${row.decidedAt.slice(0, 10)}): "${row.decision}". ${project.name} runs now follow the normal code lifecycle and may change code and tests.`;
   const acceptance = ticket.acceptance.trim() === '' ? line : `${ticket.acceptance.trimEnd()}\n\n${line}`;
   await deps.workbench.updateTicket(ticket.id, ticket.version, { status: READY_STATUS, blocker: null, acceptance });

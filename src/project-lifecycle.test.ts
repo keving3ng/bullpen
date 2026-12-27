@@ -36,16 +36,17 @@ function ticket(status: string, projectId = 'tv'): WorkbenchTicket {
   return { id: 'TV-16', projectId, title: 't', description: 'd', acceptance: 'Files are private.', status, version: 3, labels: [], priority: 1, createdBy: 'human' };
 }
 
-function deps(status: string, options: { fail?: boolean; projectId?: string } = {}): { deps: RequeueDeps; updates: Array<Record<string, unknown>>; comments: string[]; list: ProjectConfig[] } {
+function deps(status: string, options: { fail?: boolean; projectId?: string; reason?: string; recorded?: string | null } = {}): { deps: RequeueDeps; updates: Array<Record<string, unknown>>; comments: string[]; list: ProjectConfig[] } {
   const db = openDatabase(':memory:');
   const list = projects();
   applyCodeLifecycles(db, list, isProtectedProject);
+  db.prepare("UPDATE project_lifecycles SET blocker = ? WHERE project = 'tv-but-better'").run(options.recorded === undefined ? 'docs only' : options.recorded);
   const updates: Array<Record<string, unknown>> = [];
   const comments: string[] = [];
   const workbench: RequeueDeps['workbench'] = {
     async getTicketState(): Promise<TicketState> {
       if (options.fail === true) throw new WorkbenchError('down', 503);
-      return { ticket: ticket(status, options.projectId), blocker: { cause: 'user_input', reason: 'docs only', resolutionOwner: 'user' } as never };
+      return { ticket: ticket(status, options.projectId), blocker: { cause: 'user_input', reason: options.reason ?? 'docs only', resolutionOwner: 'user' } as never };
     },
     async updateTicket(_id, _version, patch) {
       updates.push(patch);
@@ -75,6 +76,18 @@ test('BULLPEN-199: TV-16 goes back to Ready once with Kevin\'s decision; anythin
   assert.deepEqual(await requeueCodeLifecycleTickets(down.deps), []);
   const pending = down.deps.db.prepare("SELECT requeued_at FROM project_lifecycles WHERE project = 'tv-but-better'").get() as { requeued_at: unknown };
   assert.equal(pending.requeued_at, null, 'retried on the next start');
+});
+
+test('BULLPEN-374: a ticket blocked for another reason than the one Kevin answered stays Blocked on startup', async () => {
+  const cases: Array<[string, Parameters<typeof deps>[1]]> = [
+    ['a later, different blocker', { reason: 'waiting for a password' }],
+    ['no blocker recorded with the decision', { recorded: null }],
+  ];
+  for (const [name, options] of cases) {
+    const left = deps('blocked', options);
+    assert.deepEqual(await requeueCodeLifecycleTickets(left.deps), [], name);
+    assert.deepEqual([left.updates, left.comments], [[], []], name);
+  }
 });
 
 test('BULLPEN-199: which answers let a docs project change code', () => {
