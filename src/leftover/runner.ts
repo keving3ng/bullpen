@@ -4,6 +4,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { WorkbenchClient } from '../clients/workbench.js';
 import { githubTokenSecretOf, type CoordUser, type ProjectConfig } from '../config.js';
 import { buildHardenedGitAuthEnv } from '../coordinator/env.js';
+import { getDirective } from '../directives.js';
 import { errorMessage } from '../errors.js';
 import type { GuardRoot } from '../coordinator/resource-guard.js';
 import { appendEvent } from '../store/events.js';
@@ -18,6 +19,7 @@ import { asCodex, resetCodexHome, restoreCodexConfig, runAs, stopCodexProcesses,
 import { work } from './work.js';
 
 const ACTOR = 'bullpen-chatgpt';
+const DIRECTIVE_ZERO = 0;
 const SHARED_PROJECTS = ['bullpen'];
 const PRIVATE_MODE = 0o700;
 
@@ -102,7 +104,11 @@ export function createChatgptRunner(deps: ChatgptRunnerDeps): () => Promise<'ok'
     lastIdle = reason;
     return 'skipped';
   };
-  const halted = (): string | undefined => (isSwitchedOff(deps.db) ? 'switched off' : deps.halted());
+  const halted = (): string | undefined => {
+    if (isSwitchedOff(deps.db)) return 'switched off';
+    if (getDirective(deps.db, DIRECTIVE_ZERO)?.active !== true) return 'autonomy is paused';
+    return deps.halted();
+  };
   return async () => {
     const stopped = halted();
     if (stopped !== undefined) return idle(stopped);

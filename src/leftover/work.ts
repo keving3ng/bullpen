@@ -5,9 +5,9 @@ import { sleepUnlessAborted } from '../async.js';
 import type { CoordUser } from '../config.js';
 import { buildHardenedGitAuthEnv, hardenedGitConfigEnv } from '../coordinator/env.js';
 import { branchFor } from './queue.js';
-import { hasSecretShape } from './scan.js';
+import { hasSecretShape, signInValues } from './scan.js';
 import type { Job, Outcome } from './tick.js';
-import { asCodex, resetCodexHome, runAs, stopCodexProcesses, type Box } from './users.js';
+import { asCodex, codexEnv, resetCodexHome, runAs, stopCodexProcesses, type Box } from './users.js';
 
 const RUN_LIMIT_MS = 3_600_000;
 const POLL_MS = 60_000;
@@ -147,7 +147,7 @@ function addedLines(diff: string): string {
   return diff.split('\n').filter((line) => line.startsWith('+')).map((line) => line.slice(1)).join('\n');
 }
 
-export async function publish(repo: Repo, job: Job): Promise<Outcome> {
+export async function publish(repo: Repo, job: Job, known: readonly string[] = []): Promise<Outcome> {
   await excludeNestedRepositories(repo);
   await trustedGit(repo, ['add', '-A']);
   const staged = (await trustedGit(repo, ['diff', '--cached', '--name-only', '--no-renames', '-z'])).split('\0').filter(Boolean);
@@ -155,16 +155,20 @@ export async function publish(repo: Repo, job: Job): Promise<Outcome> {
   const pipeline = staged.find((path) => CI_PATHS.test(path));
   if (pipeline !== undefined) throw new Error(`the change edits CI (${pipeline}); nothing was pushed`);
   const diff = await trustedGit(repo, ['diff', '--cached', '--unified=0', '--text', '--no-ext-diff', '--no-textconv']);
-  if (hasSecretShape(addedLines(diff))) throw new Error('secret-shaped text in the change; nothing was pushed');
+  if (hasSecretShape(addedLines(diff), known)) throw new Error('secret-shaped text in the change; nothing was pushed');
   await trustedGit(repo, ['commit', '--quiet', '--no-verify', '-m', `${job.ticketId}: ChatGPT leftover job, unreviewed`]);
   const branch = branchFor(job.ticketId);
   await git(repo, [...trustedArgs(repo), 'push', '--quiet', 'origin', `HEAD:refs/heads/${branch}`], repo.remoteEnv);
   return { kind: 'branch', branch };
 }
 
-async function noteFrom(box: Box, repo: Repo): Promise<Outcome> {
+async function signInSecrets(box: Box): Promise<string[]> {
+  return signInValues(await runAs(box.codexUser, ['cat', join(box.home, 'auth.json')], '/', codexEnv(box)));
+}
+
+async function noteFrom(box: Box, repo: Repo, known: readonly string[]): Promise<Outcome> {
   const text = await runAs(repo.user, ['cat', join(box.folder, 'job', 'final.md')], '/', repo.env);
-  if (hasSecretShape(text)) throw new Error('secret-shaped text in the answer; it was withheld');
+  if (hasSecretShape(text, known)) throw new Error('secret-shaped text in the answer; it was withheld');
   return { kind: 'note', text };
 }
 
@@ -177,10 +181,12 @@ export async function work(deps: WorkDeps, job: Job, stop: () => Promise<string 
     await freshFolders(box);
     await prepare(box, repo, url, job);
     await resetCodexHome(box);
+    const before = await signInSecrets(box);
     const why = await runCodex(deps, repo.tree, job, stop);
     if (why !== undefined) return { kind: 'stopped', why };
+    const known = [...before, ...(await signInSecrets(box))];
     await own(box.gitUser, join(box.folder, 'job'));
-    return job.writes ? await publish(repo, job) : await noteFrom(box, repo);
+    return job.writes ? await publish(repo, job, known) : await noteFrom(box, repo, known);
   } finally {
     await stopCodexProcesses(box);
     await rm(box.folder, { recursive: true, force: true });
