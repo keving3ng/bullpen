@@ -704,7 +704,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     prototypeCoordUser,
     screenshotUser,
     depsUser,
-    chatgptUsers: chatgptUser === undefined || chatgptGitUser === undefined ? undefined : { codex: chatgptUser, git: chatgptGitUser },
+    ...(chatgptUser === undefined || chatgptGitUser === undefined ? {} : { chatgptUsers: { codex: chatgptUser, git: chatgptGitUser } }),
     depCache: defaultOn(values.BULLPEN_DEP_CACHE),
     screenshots: values.BULLPEN_SCREENSHOTS === SCREENSHOTS_ON_VALUE,
     screenshotDiffRoutes: defaultOn(values.BULLPEN_SCREENSHOT_DIFF_ROUTES),
