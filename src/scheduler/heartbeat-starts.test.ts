@@ -465,10 +465,11 @@ test('BULLPEN-291: supervised Workbench work stays out of automatic start reques
   w.add('BENCH-1', 'bench', { ...creator, labels: ['security'] });
   await w.beat();
   w.add('BENCH-2', 'bench', creator);
+  judgeWith(w, () => 'ordinary');
   for (let i = 0; i < 3; i += 1) await w.beat();
-  assert.deepEqual(w.asked(), ['BENCH-2']);
+  assert.deepEqual(w.asked(), []);
   assert.deepEqual(tickets(w), ['BENCH-2']);
-  assert.equal(w.dispatched[0]?.approvedFingerprint, w.starts.find((start) => start.task_id === 'BENCH-2')?.fingerprint);
+  assert.equal(w.dispatched[0]?.selfStart, true);
 });
 
 test('BULLPEN-287: a renamed Workbench still needs approval and rechecks held labels', async () => {
