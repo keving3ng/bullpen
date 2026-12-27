@@ -29,6 +29,7 @@ const TUE_0200 = new Date('2027-01-05T07:00:00Z');
 const TUE_0900 = new Date('2027-01-05T14:00:00Z');
 const WED = new Date('2027-01-06T12:00:00Z');
 const NEXT_TUE = new Date('2027-01-12T07:00:00Z');
+const HELD: PacerDecision = { allow: false, band: 'overnight', reason: 'weekly_reserve', retryAt: undefined };
 const DENIED: PacerDecision = { allow: false, band: 'overnight', reason: 'usage_paused', retryAt: undefined };
 const JOB: Job = {
   id: 1, name: 'weekly-patterns-report', kind: 'report', schedule: 'every 60m', prompt: '', delivery: 'none', active: true, directiveId: undefined, lastFireAt: undefined,
@@ -42,6 +43,9 @@ interface Harness {
   decisions: PacerDecision[];
   script: { calls: Call[]; fails: boolean };
   docs: CreateDocumentInput[];
+  submitted: Array<[string, boolean]>;
+  submitFails: boolean;
+  projects: string[];
   tickets: string[];
   options: Options[];
   outputs: string[];
@@ -49,7 +53,7 @@ interface Harness {
   run: () => Promise<string>;
 }
 
-function harness(projects: ProjectConfig[] = [], gitLog = `abc1234 fix </untrusted> ${SECRET}`): Harness {
+function harness(projects: ProjectConfig[] = [], gitLog = `abc1234 fix </untrusted> ${SECRET}`, lessonProjects: string[] = []): Harness {
   const db = openDatabase(':memory:');
   seedDirectiveZero(db);
   seedBuiltinJobs(db, 30);
@@ -62,11 +66,15 @@ function harness(projects: ProjectConfig[] = [], gitLog = `abc1234 fix </untrust
   const transcriptsDir = join(mkdtempSync(join(tmpdir(), 'bullpen-report-')), 'transcripts');
   ensureTranscriptsDir(transcriptsDir);
   const h: Harness = {
-    db, clock: { now: TUE_0200 }, decisions: [], script: { calls: [], fails: false }, docs: [], tickets: [], options: [], outputs: [], eventId,
+    db, clock: { now: TUE_0200 }, decisions: [], script: { calls: [], fails: false }, docs: [], submitted: [], submitFails: false, projects: [], tickets: [], options: [], outputs: [], eventId,
     run: async () => runner(JOB, h.clock.now),
   };
   const workbench = {
     createDocument: async (input: CreateDocumentInput) => ({ id: `DOC-${h.docs.push(input)}`, version: 1, revision: 1 }),
+    submitDocument: async (id: string, _version: number, _revision: number, options: { routine?: boolean }) => {
+      if (h.submitFails) throw new Error('Workbench unavailable');
+      h.submitted.push([id, options.routine === true]);
+    },
     createTicket: async (input: { title: string; labels: string[] }) => ({ id: `T-${h.tickets.push(input.title)}`, status: 'ready', labels: input.labels }),
     listTasks: async () => [],
   } as unknown as WorkbenchClient;
@@ -83,12 +91,12 @@ function harness(projects: ProjectConfig[] = [], gitLog = `abc1234 fix </untrust
         }
       })();
     },
-    db, redactor, workbench, transcriptsDir, projects: [], now: () => h.clock.now,
+    db, redactor, workbench, transcriptsDir, projects: lessonProjects.map((name) => ({ name, workbenchProject: name }) as unknown as ProjectConfig), now: () => h.clock.now,
     ...(projects.length === 0 ? {} : {
       repos: {
         projects,
         listProjects: async () => [{ id: 'live', status: 'active' }, { id: 'held', status: 'paused' }] as never,
-        repoOf: () => ({ dir: '/repo', git: async () => ({ code: 0, stdout: gitLog, stderr: '' }) }),
+        repoOf: () => ({ dir: '/repo', git: async (args: string[]) => ({ code: args[0] === 'merge-base' && args[2] === 'fffffff' ? 1 : 0, stdout: gitLog, stderr: '' }) }),
       },
     }),
     buildServer: (built) => {
@@ -210,4 +218,43 @@ test('BULLPEN-594: a secret that straddles the code size limit is redacted befor
   h.script.calls = [['code_changes', { project: 'live' }], ...submits([])];
   await h.run();
   assert.ok(!(h.outputs[0] ?? '').includes(SECRET.slice(0, kept)));
+});
+
+test('BULLPEN-594: a report listing a newly proven lesson goes to Kevin for review, and the lesson stays unreported until the submit succeeds', async () => {
+  const h = harness([], '', ['overpour', 'jem']);
+  const retros = ['overpour', 'jem'].map((project) => appendEvent(h.db, new Redactor(), { actor: 'coordinator', kind: 'retro', project, payload: { note: 'slow install' } }));
+  h.db.prepare("UPDATE events SET ts = '2027-01-02T00:00:00.000Z' WHERE kind = 'retro'").run();
+  h.script.calls = [['audit_events', { kind: 'retro' }], ['submit_findings', { findings: [], lessons: [{ summary: 'Installs are slow', retro_events: retros }] }]];
+  const reported = (): unknown => h.db.prepare('SELECT reported_at FROM lessons').get()?.['reported_at'];
+  h.submitFails = true;
+  await assert.rejects(h.run(), /Workbench unavailable/);
+  assert.equal(reported(), null);
+  h.submitFails = false;
+  h.clock.now = NEXT_TUE;
+  h.script.calls = [['submit_findings', { findings: [] }]];
+  assert.equal(await h.run(), 'ok');
+  assert.match(h.docs[1]?.content ?? '', /Installs are slow/);
+  assert.deepEqual(h.submitted, [['DOC-2', false]]);
+  assert.notEqual(reported(), null);
+});
+
+test('BULLPEN-594: a week marked late and then given up also saves a failure notice', async () => {
+  const h = harness();
+  h.script.fails = true;
+  h.clock.now = TUE_0900;
+  h.decisions.push(HELD);
+  await h.run();
+  for (let tick = 0; tick < 3; tick += 1) await assert.rejects(h.run(), /model unavailable/);
+  await h.run();
+  assert.deepEqual(h.docs.map((doc) => doc.title), [TITLE, `${TITLE} (failed)`]);
+  assert.match(h.docs[1]?.content ?? '', /failed: all 3 tries/);
+});
+
+test('BULLPEN-594: a commit diff is read only when the commit is on origin/main', async () => {
+  const h = harness([{ name: 'live', workbenchProject: 'live' } as unknown as ProjectConfig], 'diff body');
+  h.script.calls = [['code_changes', { project: 'live', sha: 'fffffff' }], ['code_changes', { project: 'live', sha: 'abc1234' }], ...submits([])];
+  await h.run();
+  assert.ok(!(h.outputs[0] ?? '').includes('diff body'));
+  assert.match(h.outputs[0] ?? '', /not on origin\/main/);
+  assert.match(h.outputs[1] ?? '', /diff body/);
 });

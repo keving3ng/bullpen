@@ -2100,11 +2100,12 @@ how to build it) passed to `createReportRunner`; a second report adds a definiti
   failed run is recorded and tried again next tick, at most 3 model runs a week. From 09:00 on Tuesday the pacer's
   weekly pace line is skipped.
 - With no report by 09:00, or after 3 failed runs, one document with the report's title says it is late or failed and
-  why. A later success saves the real report under the same title.
+  why. A week given up after a late notice adds a second one titled `... (failed)`. A later success saves the real
+  report under the same title.
 - `weekly-patterns-report`: one run on Sonnet (at most $5, 40 turns, 20 min) with the audit's read tools, plus
   `code_changes` (commits on `origin/main` of active projects, run as the coordinator user with no token, fenced and
-  redacted). At most 3 findings; one with no real evidence id is dropped. Saved in project `bullpen`, not submitted
-  for review. Findings use the self-audit's catalogue (places and suspected cause in `audit_finding_details`),
+  redacted; a commit's diff only if it is on `origin/main`). At most 3 findings; one with no real evidence id is
+  dropped. Saved in project `bullpen`, submitted for Kevin's review only when it lists a newly proven lesson. Findings use the self-audit's catalogue (places and suspected cause in `audit_finding_details`),
   including verified fixes and lessons. No ticket is filed, except at once for a security hole, data loss or broken
   production.
 - After the first successful patterns report the jobs `self-audit`, `self-audit-retry` and `self-audit-weekly` are
@@ -2193,13 +2194,14 @@ a finding in category `security`, or a newly proven lesson sends it to Kevin's r
 A lesson is a problem coordinators of at least two projects reported. It becomes advice in coordinator prompts only in
 words Kevin types. The model's text is evidence for Kevin and never reaches a coordinator's prompt.
 
-1. **Proposed.** The self-audit names a repeated problem in `submit_findings.lessons` with the `retro` event ids it read
+1. **Proposed.** The weekly patterns report (and the self-audit until it is switched off) names a repeated problem in `submit_findings.lessons` with the `retro` event ids it read
    and any memory file that mentions it. Code refuses it (a `lesson` event, `change: refused`) if an id was not read, is
    not a retro, belongs to no configured project, crosses sandboxes, or the text looks like a secret. The same lesson
    (known id, same wording or same evidence) is kept once and gains the evidence.
 2. **Proven.** Retros from two projects in the last 90 days. Memory notes are listed as support but never count: any
-   coordinator of the same user can write them. A newly proven lesson is listed once in the audit report under
-   `## Repeated lessons` (that alone is reason to file a report).
+   coordinator of the same user can write them. A newly proven lesson is listed once in the report under
+   `## Repeated lessons` (that alone is reason to file a self-audit report), and that report is submitted for Kevin's
+   review. The patterns report marks it listed only after the submit succeeds; else the next report lists it again.
 3. **In use.** `/lesson <n>` shows the evidence, then `/lesson <n> use <your words>` puts those words in the prompts
    under `## Lessons from earlier runs`. At most 300 characters; refused if they repeat the model's text or look like a
    secret. Two matching reports show that a problem repeats, not that the advice is right: that judgement is Kevin's.
@@ -2214,12 +2216,12 @@ words Kevin types. The model's text is evidence for Kevin and never reaches a co
 | `/lesson 3 drop` | Revokes it |
 
 **Revoking outdated advice.** Coordinators are asked to report `lesson 3 is outdated` in their retro. The next filed
-audit report, `/lessons` and `/lesson 3` then show it. Send `/lesson 3 drop` (or `use` with corrected words). It takes
+weekly report, `/lessons` and `/lesson 3` then show it. Send `/lesson 3 drop` (or `use` with corrected words). It takes
 effect with the next prompt Bullpen builds; a run already going keeps what it was told. A dropped lesson is not
 proposed again; `/lesson 3 use <words>` brings it back while it is still proven.
 
 **Boundaries.** A lesson belongs to one sandbox (normal, guarded or prototype), taken from its evidence, and reaches only
-projects of that sandbox, `for all` included. The text of a guarded or prototype lesson stays out of the audit report.
+projects of that sandbox, `for all` included. The text of a guarded or prototype lesson stays out of the report.
 A project gets at most 8 lessons.
 
 **Provenance.** Tables `lessons`, `lesson_evidence` and `lesson_notes`; every change is a `lesson` event with the words

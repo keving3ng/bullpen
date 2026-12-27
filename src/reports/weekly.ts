@@ -26,6 +26,7 @@ export interface ReportDraft {
   content: string;
   findings: number;
   commit(docId: string): void;
+  followUp(doc: WorkbenchDocumentRef): Promise<void>;
 }
 
 export interface WeeklyReport {
@@ -44,7 +45,7 @@ export interface ReportRunnerDeps {
   createDocument: (input: CreateDocumentInput) => Promise<WorkbenchDocumentRef>;
 }
 
-type ReportStatus = 'started' | 'deferred' | 'failed' | 'ok' | 'late' | 'gave_up';
+type ReportStatus = 'started' | 'deferred' | 'failed' | 'ok' | 'late' | 'failed_notice' | 'gave_up';
 
 interface ReportWeek {
   deps: ReportRunnerDeps;
@@ -94,13 +95,16 @@ function record({ deps, report, week }: ReportWeek, status: ReportStatus, extra:
 }
 
 async function saveNotice(run: ReportWeek, problem: 'late' | 'failed', reason: string): Promise<void> {
-  if (recordsOf(run).some((entry) => entry.status === 'late')) return;
+  const status = problem === 'late' ? 'late' : 'failed_notice';
+  const saved = new Set(recordsOf(run).map((entry) => entry.status));
+  if (saved.has(status)) return;
+  const title = problem === 'failed' && saved.has('late') ? `${run.title} (failed)` : run.title;
   const outcome = problem === 'late'
     ? 'is late: it was not ready by 09:00 on Tuesday. Bullpen keeps trying.'
     : `failed: all ${MAX_ATTEMPTS} tries were used up, so there is no report this week.`;
-  const content = run.deps.redactor.redact(`# ${run.title}\n\nThe report for Tuesday ${run.day} ${outcome}\n\nWhy: ${reason}\n`);
-  const doc = await run.deps.createDocument({ projectId: REPORT_PROJECT, kind: 'proposal', title: run.title, content });
-  record(run, 'late', { docId: doc.id });
+  const content = run.deps.redactor.redact(`# ${title}\n\nThe report for Tuesday ${run.day} ${outcome}\n\nWhy: ${reason}\n`);
+  const doc = await run.deps.createDocument({ projectId: REPORT_PROJECT, kind: 'proposal', title, content });
+  record(run, status, { docId: doc.id });
 }
 
 async function giveUp(run: ReportWeek, reason: string): Promise<void> {
@@ -113,7 +117,7 @@ async function afterFailure(run: ReportWeek, attempts: number, reason: string): 
   else if (run.pastDeadline) await saveNotice(run, 'late', reason);
 }
 
-async function publish(run: ReportWeek): Promise<void> {
+async function publish(run: ReportWeek): Promise<() => Promise<void>> {
   const usage: ReportUsage = { tokens: 0 };
   const draft = await run.report.build(usage);
   const content = run.deps.redactor.redact(`# ${run.title}\n\n${draft.content}`);
@@ -122,18 +126,21 @@ async function publish(run: ReportWeek): Promise<void> {
     record(run, 'ok', { docId: doc.id, findings: draft.findings, tokens: usage.tokens });
     draft.commit(doc.id);
   });
+  return () => draft.followUp(doc);
 }
 
 async function attempt(run: ReportWeek, attempts: number): Promise<JobRunStatus> {
   record(run, 'started');
+  let followUp: () => Promise<void>;
   try {
-    await publish(run);
-    return 'ok';
+    followUp = await publish(run);
   } catch (error) {
     record(run, 'failed', { reason: errorMessage(error) });
     await afterFailure(run, attempts + 1, errorMessage(error));
     throw error;
   }
+  await followUp();
+  return 'ok';
 }
 
 async function runReportWeek(run: ReportWeek): Promise<JobRunStatus> {
