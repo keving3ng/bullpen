@@ -126,3 +126,52 @@ test('BULLPEN-621: a recorded answer, its take-back and a cancel request are fou
     assert.equal(hasCancelRequest(comments, TICKET, []), cancel, name);
   }
 });
+
+test('BULLPEN-632: a half-posted, conditional or withdrawn answer is not read as Kevin\'s recorded answer', async () => {
+  const approved = { kind: 'comment', actor: 'claude-mac', body: 'Note\nTo: bullpen\nDo: Kevin approved option B.' };
+  const cases: Array<[string, StoredEvent[], boolean]> = [
+    ['a whole answer', [approved], true],
+    ['only the first of two parts', [{ kind: 'activity', actor: 'claude-mac', body: '(part 1/2) Kevin approved option B.' }], false],
+    ['only the second of two parts', [{ kind: 'activity', actor: 'claude-mac', body: '(part 2/2) Kevin approved option B.' }], false],
+    ['a take-back inside a refused write', [approved, { kind: 'activity', actor: 'claude-mac', body: 'Refused write: {"text": "Kevin withdrew it"}' }], false],
+    ['a refused write holding an answer', [{ kind: 'activity', actor: 'claude-mac', body: 'Refused write: x\nKevin approved option B.' }], false],
+    ['a condition in a decision\'s By field', [{ kind: 'comment', actor: 'claude-mac', body: 'Reported by claude-mac\nWhat: Kevin approved option B.\nBy: kevin, if the build passes\nProof: T-1' }], false],
+  ];
+  for (const [name, events, answered] of cases) {
+    const comments = await workbench([...events])('bullpen').listComments('T-1', 50, { refusedWrites: true });
+    assert.equal(hasRecordedAnswer(comments, 'T-1', () => true), answered, name);
+  }
+});
+
+test('BULLPEN-632: two long comments posted at once with equal part counts do not cross-join', async () => {
+  const events: StoredEvent[] = [];
+  const client = workbench(events)('bullpen');
+  const [first, second] = ['a'.repeat(900), 'b'.repeat(900)];
+  await client.comment('T-1', first);
+  await client.comment('T-1', second);
+  const [a1, a2, b1, b2] = events.splice(0, events.length);
+  events.push(...[a1, b1, a2, b2, b2].filter((event) => event !== undefined));
+  assert.deepEqual((await client.listComments('T-1', 50)).map((comment) => comment.body), [first, second]);
+});
+
+test('BULLPEN-632: a note with a Do line and no To line is unwrapped, so its cancel request is read', async () => {
+  const comments = await workbench([{ kind: 'comment', actor: 'claude-mac', body: 'Note\nDo: cancel' }])('bullpen').listComments('T-1', 50);
+  assert.deepEqual(comments.map((comment) => comment.body), ['cancel']);
+  assert.equal(hasCancelRequest(comments, TICKET, []), true);
+});
+
+test('BULLPEN-632: a later part that meets a gateway error is sent again, so the comment is not left half posted', async () => {
+  let posts = 0;
+  const sent: string[] = [];
+  const client = createWorkbenchClient({
+    baseUrl: 'http://wb.test', agent: 'bullpen', retryDelaysMs: [0],
+    fetch: (async (_input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      posts += 1;
+      if (posts === 2) return new Response('{}', { status: 502 });
+      sent.push(String(init?.body));
+      return new Response('{}', { status: 200 });
+    }) as typeof fetch,
+  });
+  await client.comment('T-1', 'x'.repeat(900));
+  assert.equal(sent.length, 2);
+});

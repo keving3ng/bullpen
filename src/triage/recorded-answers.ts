@@ -22,9 +22,14 @@ function isAnswerSentence(sentence: string, ticketId: string): boolean {
 
 type AuthorBelievable = (comment: WorkbenchComment) => boolean;
 
+function isWholeAndUnconditional(comment: WorkbenchComment): boolean {
+  if (comment.incomplete === true || comment.takeBackOnly === true) return false;
+  return !comment.body.startsWith(REFUSAL_COMMENT_PREFIX) && !NOT_AN_ANSWER.test(comment.aside ?? '');
+}
+
 export function hasRecordedAnswer(comments: readonly WorkbenchComment[], ticketId: string, authorBelievable: AuthorBelievable): boolean {
   if (comments.some((comment) => TAKEN_BACK.test(`${withoutMachineWording(comment)}\n${comment.aside ?? ''}`))) return false;
-  const trusted = comments.filter((comment) => RECORDED_ANSWER_AUTHORS.has(comment.actor) && !comment.body.startsWith(REFUSAL_COMMENT_PREFIX) && authorBelievable(comment));
+  const trusted = comments.filter((comment) => RECORDED_ANSWER_AUTHORS.has(comment.actor) && isWholeAndUnconditional(comment) && authorBelievable(comment));
   return trusted.some((comment) => comment.body.split(SENTENCE_BREAK).some((sentence) => isAnswerSentence(sentence, ticketId)));
 }
 
@@ -68,7 +73,7 @@ function recordSkip(deps: { db: DatabaseSync; redactor: Redactor }, ticketId: st
 
 async function readsAsAnswered(deps: { db: DatabaseSync; redactor: Redactor; workbench: Pick<WorkbenchClient, 'listComments'> }, ticketId: string, authorBelievable: AuthorBelievable): Promise<boolean> {
   try {
-    return hasRecordedAnswer(await deps.workbench.listComments(ticketId, EVERY_COMMENT), ticketId, authorBelievable);
+    return hasRecordedAnswer(await deps.workbench.listComments(ticketId, EVERY_COMMENT, { refusedWrites: true }), ticketId, authorBelievable);
   } catch (error) {
     appendEvent(deps.db, deps.redactor, { actor: 'triage', kind: 'error', payload: { stage: 'recorded_answers', ticket: ticketId, message: error instanceof Error ? error.message : String(error) } });
     return false;

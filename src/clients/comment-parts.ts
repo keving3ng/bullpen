@@ -1,9 +1,11 @@
+import { randomBytes } from 'node:crypto';
 import type { WorkbenchComment } from './workbench.js';
 
 export const COMMENT_FIELD_CHARS = 600;
-const MARKER_ROOM_CHARS = 15;
+const MARKER_ROOM_CHARS = 22;
+const PART_ID_BYTES = 3;
 const PART_CHARS = COMMENT_FIELD_CHARS - MARKER_ROOM_CHARS;
-const PART_MARKER = /^\(part (\d+)\/(\d+)\) /;
+const PART_MARKER = /^\(part (\d+)\/(\d+)(?: ([0-9a-f]{6}))?\) /;
 const WHITESPACE = /\s/;
 
 export interface CommentShape {
@@ -40,7 +42,8 @@ export function commentParts(text: string): string[] {
     chunks.push(chars.slice(from, from + length).join(''));
     from += length;
   }
-  return chunks.map((chunk, index) => `(part ${index + 1}/${chunks.length}) ${chunk}`);
+  const id = randomBytes(PART_ID_BYTES).toString('hex');
+  return chunks.map((chunk, index) => `(part ${index + 1}/${chunks.length} ${id}) ${chunk}`);
 }
 
 interface RenderedShape {
@@ -81,7 +84,8 @@ function spokenLines(shape: RenderedShape, lines: readonly string[]): SpokenWord
 export function spokenWords(body: string): SpokenWords {
   const [heading = '', ...lines] = body.split('\n');
   const shape = RENDERED_SHAPES.get(REPORTED_DECISION.test(heading) ? 'Decision' : heading);
-  if (shape === undefined || !lines[0]?.startsWith(`${shape.labels[0]}: `)) return { body };
+  const openers = heading === 'Note' ? shape?.labels : shape?.labels.slice(0, 1);
+  if (shape === undefined || !openers?.some((label) => lines[0]?.startsWith(`${label}: `))) return { body };
   return spokenLines(shape, lines);
 }
 
@@ -106,19 +110,24 @@ function markAbandoned(unfinished: OpenComment | undefined): void {
   if (unfinished === undefined) return;
   const { comment, part, parts } = unfinished;
   comment.body = `${comment.body}\n(incomplete: ${part} of ${parts} parts)`;
+  comment.incomplete = true;
 }
 
 export function rejoinParts(comments: readonly WorkbenchComment[]): WorkbenchComment[] {
   const joined: WorkbenchComment[] = [];
   const open = new Map<string, OpenComment>();
+  const seen = new Set<string>();
   for (const comment of comments) {
     const marker = PART_MARKER.exec(comment.body);
     const [part, parts] = [Number(marker?.[1]), Number(marker?.[2])];
     const body = comment.body.slice(marker?.[0].length ?? 0);
-    const author = `${comment.actorAuthenticated === true}:${comment.actor}`;
+    const id = marker?.[3];
+    const author = `${comment.actorAuthenticated === true}:${comment.actor}:${id ?? ''}`;
+    if (id !== undefined && seen.has(`${author}:${part}`)) continue;
+    if (id !== undefined) seen.add(`${author}:${part}`);
     if (part > 1 && appended(open, author, part, parts, { ...comment, body })) continue;
     if (part !== 1 || parts < 2) {
-      joined.push(comment);
+      joined.push(part > 1 ? { ...comment, incomplete: true } : comment);
       continue;
     }
     markAbandoned(open.get(author));
