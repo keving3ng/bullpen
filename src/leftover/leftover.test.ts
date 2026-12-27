@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync, realpathSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -9,6 +10,7 @@ import { parseReading } from './meter.js';
 import { nextClaim, type QueueDeps } from './queue.js';
 import { decide, type Reading } from './rule.js';
 import { proveIsolation, writeHome, type Box } from './sandbox.js';
+import { publish } from './work.js';
 import { tick, type Claim, type Outcome, type TickDeps } from './tick.js';
 
 const RESET = Date.parse('2027-01-03T00:27:00-05:00') / 1000;
@@ -112,6 +114,35 @@ test('BULLPEN-531: a branch is handed to tests and review, never merged or compl
   assert.match(JSON.stringify(calls[0]), /independent review of origin\/chatgpt\/x-1.*"owner":"agent"/);
 });
 
+async function pushCase(name: string, path: string, content: string, refusal: RegExp | undefined): Promise<void> {
+  const job = { ticketId: 'X-1', projectId: 'bullpen', prompt: 'p', writes: true };
+  const folder = await mkdtemp(join(tmpdir(), 'leftover-push-'));
+  const [remote, tree, gitDir] = [join(folder, 'remote.git'), join(folder, 'tree'), join(folder, 'trusted.git')];
+  const git = (...args: string[]): string => execFileSync('git', args, { encoding: 'utf8' });
+  try {
+    git('init', '--quiet', '--bare', remote);
+    git('clone', '--quiet', remote, tree);
+    await cp(join(tree, '.git'), gitDir, { recursive: true });
+    await mkdir(dirname(join(tree, path)), { recursive: true });
+    await writeFile(join(tree, path), content);
+    if (refusal === undefined) await publish(tree, gitDir, job);
+    else await assert.rejects(publish(tree, gitDir, job), refusal, name);
+    assert.equal(git('--git-dir', remote, 'branch', '--list').includes('chatgpt/x-1'), refusal === undefined, name);
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+}
+
+test('BULLPEN-531: only a clean change is pushed, to its own branch', async () => {
+  const cases: [string, string, string, RegExp | undefined][] = [
+    ['clean', 'src.txt', 'hello', undefined],
+    ['CI edit', '.github/workflows/x.yml', 'on: push', /edits CI/],
+    ['nested repository', 'sub/.git/config', '[core]', /nested repository/],
+    ['secret hidden as binary', 'a.bin', `\0ghp_${'b'.repeat(36)}`, /secret-shaped/],
+  ];
+  for (const [name, path, content, refusal] of cases) await pushCase(name, path, content, refusal);
+});
+
 const CODEX = join(homedir(), '.codex/packages/standalone/current/bin/codex');
 const hasMacCodex = process.platform === 'darwin' && existsSync(CODEX);
 
@@ -124,7 +155,7 @@ async function sandboxHoldsAndALooseProfileIsCaught(): Promise<void> {
   };
   const tree = join(folder, 'tree');
   try {
-    await mkdir(tree);
+    await mkdir(join(tree, '.git'), { recursive: true });
     await writeHome(box);
     await proveIsolation(box, tree);
     const config = await readFile(join(box.home, 'config.toml'), 'utf8');

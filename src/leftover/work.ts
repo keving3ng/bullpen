@@ -1,9 +1,8 @@
 import { execFile, spawn } from 'node:child_process';
-import { mkdir, readFile, rm, stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { cp, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises';
+import { basename, join } from 'node:path';
 import { promisify } from 'node:util';
 import { sleepUnlessAborted } from '../async.js';
-import { cutCredentialShapes } from '../web/client-json.js';
 import { branchFor } from './queue.js';
 import { boxEnv, proveIsolation, signInStillLinked, writeHome, type Box } from './sandbox.js';
 import { hasSecretShape } from './scan.js';
@@ -14,6 +13,8 @@ const RUN_LIMIT_MS = 3_600_000;
 const POLL_MS = 180_000;
 const STEP_LIMIT_MS = 900_000;
 const OUTPUT_LIMIT = 64 * 1024 * 1024;
+const AUTHOR = ['-c', 'user.name=ChatGPT leftover job', '-c', 'user.email=leftover-job@localhost'];
+const CI_PATHS = /^\.github\//i;
 const SCANNED_AS_FIXTURES = /(\.test\.ts|^test\/|\.md)$/;
 const QUIET_GIT = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'];
 
@@ -79,16 +80,42 @@ async function runCodex(box: Box, tree: string, out: string, prompt: string, sto
   }
 }
 
-async function publish(tree: string, job: Job): Promise<Outcome> {
-  if ((await git(tree, ['status', '--porcelain'])).trim() === '') return { kind: 'nothing' };
-  await git(tree, ['add', '-A']);
-  if (hasSecretShape(await git(tree, ['diff', '--cached', '--unified=0', '--', '.', ':(exclude)*.test.ts']))) {
-    throw new Error('secret-shaped text in the change; nothing was pushed');
-  }
-  await git(tree, ['commit', '--quiet', '--no-verify', '-m', `${job.ticketId}: ChatGPT leftover job, unreviewed`]);
+async function refuseNestedRepositories(tree: string): Promise<void> {
+  const entries = await readdir(tree, { recursive: true });
+  const nested = entries.find((path) => path !== '.git' && !path.startsWith('.git/') && basename(path).toLowerCase() === '.git');
+  if (nested !== undefined) throw new Error(`the change holds a nested repository at ${nested}; nothing was pushed`);
+}
+
+async function trustedGit(tree: string, gitDir: string, args: string[]): Promise<string> {
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  const all = [`--git-dir=${gitDir}`, `--work-tree=${tree}`, ...QUIET_GIT, ...AUTHOR, ...args];
+  const { stdout } = await run('git', all, { cwd: tree, env, timeout: STEP_LIMIT_MS, maxBuffer: OUTPUT_LIMIT });
+  return stdout;
+}
+
+function addedLines(diff: string): string {
+  return diff.split('\n').filter((line) => line.startsWith('+')).map((line) => line.slice(1)).join('\n');
+}
+
+export async function publish(tree: string, gitDir: string, job: Job): Promise<Outcome> {
+  await refuseNestedRepositories(tree);
+  await trustedGit(tree, gitDir, ['add', '-A']);
+  const staged = (await trustedGit(tree, gitDir, ['diff', '--cached', '--name-only', '--no-renames', '-z'])).split('\0').filter(Boolean);
+  if (staged.length === 0) return { kind: 'nothing' };
+  const pipeline = staged.find((path) => CI_PATHS.test(path));
+  if (pipeline !== undefined) throw new Error(`the change edits CI (${pipeline}); nothing was pushed`);
+  const diff = await trustedGit(tree, gitDir, ['diff', '--cached', '--unified=0', '--text', '--no-ext-diff', '--no-textconv']);
+  if (hasSecretShape(addedLines(diff))) throw new Error('secret-shaped text in the change; nothing was pushed');
+  await trustedGit(tree, gitDir, ['commit', '--quiet', '--no-verify', '-m', `${job.ticketId}: ChatGPT leftover job, unreviewed`]);
   const branch = branchFor(job.ticketId);
-  await git(tree, ['push', '--quiet', 'origin', `HEAD:refs/heads/${branch}`]);
+  const remote = (await trustedGit(tree, gitDir, ['remote', 'get-url', 'origin'])).trim();
+  await run('git', [`--git-dir=${gitDir}`, ...QUIET_GIT, 'push', '--quiet', remote, `HEAD:refs/heads/${branch}`], { timeout: STEP_LIMIT_MS });
   return { kind: 'branch', branch };
+}
+
+function noteFrom(text: string): Outcome {
+  if (hasSecretShape(text)) throw new Error('secret-shaped text in the answer; it was withheld');
+  return { kind: 'note', text };
 }
 
 export async function work(deps: WorkDeps, job: Job, stop: () => Promise<string | undefined>): Promise<Outcome> {
@@ -102,11 +129,13 @@ export async function work(deps: WorkDeps, job: Job, stop: () => Promise<string 
     await prepare(deps, job, tree);
     await writeHome(box);
     await proveIsolation(box, tree);
+    const gitDir = join(folder, 'trusted.git');
+    await cp(join(tree, '.git'), gitDir, { recursive: true });
     const why = await runCodex(box, tree, out, job.prompt, stop);
     if (!(await signInStillLinked(box))) throw new Error('Codex replaced the sign-in link; check `codex login status` before the next run');
     if (why !== undefined) return { kind: 'stopped', why };
-    if (job.writes) return await publish(tree, job);
-    return { kind: 'note', text: cutCredentialShapes(await readFile(out, 'utf8')) };
+    if (job.writes) return await publish(tree, gitDir, job);
+    return noteFrom(await readFile(out, 'utf8'));
   } finally {
     await rm(tree, { recursive: true, force: true });
     await rm(box.tmp, { recursive: true, force: true });
