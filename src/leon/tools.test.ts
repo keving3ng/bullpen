@@ -2022,6 +2022,25 @@ test('BULLPEN-127: a reversible hold is done and announced with Undo, not asked;
   assert.match(handleUndoTap(h.db, new Redactor(), undo?.data ?? '', new Date()) ?? '', /Already undone/);
 });
 
+test('BULLPEN-423: asking what Bullpen did sends the last 24 hours of steps in one message, each still open one with its own Undo', async () => {
+  const h = harness(PROJECTS, [], true);
+  const stale = appendEvent(h.db, new Redactor(), { actor: 'leon', kind: 'warn', payload: { stage: 'act_and_tell', action: 'hold', target: 'POUR-9', reason: 'old', line: 'An old step.' } });
+  h.db.prepare('UPDATE events SET ts = ? WHERE id = ?').run(new Date(Date.now() - UNDO_WINDOW_MS - 60_000).toISOString(), stale);
+  assert.match((await call(h, 'recent_steps', {})).text, /nothing was sent/);
+  assert.equal(h.notices.length, 0);
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 3, text: 'hold them' });
+  await call(h, 'act_and_tell', { action: 'hold', ticket: 'POUR-1', reason: 'the deploy is flaky' });
+  await call(h, 'act_and_tell', { action: 'hold', ticket: 'POUR-2', reason: 'waits on the deploy' });
+  handleUndoTap(h.db, new Redactor(), h.notices[0]?.buttons?.[0]?.data ?? '', new Date());
+  await call(h, 'recent_steps', {});
+  assert.equal(h.notices.length, 3);
+  const list = h.notices[2];
+  assert.equal(list?.text, `What I did in the last 24 hours:\n1. ${h.notices[0]?.text} (already undone)\n2. ${h.notices[1]?.text}`);
+  assert.deepEqual(list?.buttons?.map((button) => button.label), ['Undo 2']);
+  assert.match(handleUndoTap(h.db, new Redactor(), list?.buttons?.[0]?.data ?? '', new Date()) ?? '', /is released/);
+  assert.equal(listActiveHolds(h.db, new Date()).length, 0);
+});
+
 test('BULLPEN-127: act_and_tell cannot mute push alerts (security detection stays Kevin\'s /mute-pushes)', async () => {
   const h = harness(PROJECTS, [], true);
   const result = await call(h, 'act_and_tell', { action: 'mute_pushes', project: 'overpour', reason: 'noise' });

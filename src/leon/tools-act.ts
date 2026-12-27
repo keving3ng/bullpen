@@ -1,6 +1,6 @@
 import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
-import { ACT_STAGE, undoButton } from '../act-undo.js';
+import { ACT_STAGE, listedUndoButton, recentActs, undoButton } from '../act-undo.js';
 import type { ActAction } from '../act-undo.js';
 import { HOLD_TICKET_PATTERN, holdUntilText, placeHold, resolveHoldUntil } from '../holds.js';
 import { ASK_FIRST_LABELS } from '../ask-first-labels.js';
@@ -11,6 +11,8 @@ import { defineTool, LEON_ACTOR, requireManagedTicket } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
 
 const MAX_REASON_LENGTH = 300;
+const MAX_LISTED_STEPS = 10;
+const MAX_LISTED_LINE_CHARS = 300;
 
 export const ACT_AND_TELL_SHAPE = {
   action: z.enum(['hold']).describe('hold: stop a ticket being dispatched'),
@@ -40,6 +42,19 @@ async function holdStep(deps: LeonToolDeps, input: ActInput): Promise<{ target: 
   return { target: ticket.id, line: `I put ${ticket.title} on hold ${holdUntilText(placed, deps.tz)}: ${input.reason}.` };
 }
 
+async function sendRecentSteps(deps: LeonToolDeps): Promise<string> {
+  const now = (deps.now ?? (() => new Date()))();
+  const acts = recentActs(deps.db, now);
+  if (acts.length === 0) return 'no act-and-tell step in the last 24 hours; nothing was sent';
+  const shown = acts.slice(-MAX_LISTED_STEPS);
+  const lines = shown.map((act, index) => `${index + 1}. ${act.line.slice(0, MAX_LISTED_LINE_CHARS)}${act.undone ? ' (already undone)' : ''}`);
+  const older = acts.length - shown.length;
+  const text = ['What I did in the last 24 hours:', ...lines, ...(older === 0 ? [] : [`Plus ${older} older, not listed.`])].join('\n');
+  const buttons = shown.flatMap((act, index) => (act.undone ? [] : [listedUndoButton(act.eventId, index + 1)]));
+  await deps.notify({ kind: 'command_reply', message: 'leon.act_list', text, buttons });
+  return `sent Kevin one message listing ${shown.length} steps with their Undo buttons; do not repeat the list`;
+}
+
 export function buildActTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const act = defineTool(
     deps,
@@ -49,10 +64,17 @@ export function buildActTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     async (input) => {
       const done = await holdStep(deps, input);
       if (typeof done === 'string') return done;
-      const eventId = appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'warn', payload: { stage: ACT_STAGE, action: input.action, target: done.target, reason: input.reason } });
+      const eventId = appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'warn', payload: { stage: ACT_STAGE, action: input.action, target: done.target, reason: input.reason, line: done.line } });
       await deps.notify({ kind: 'command_reply', message: 'leon.act_done', text: done.line, buttons: [undoButton(eventId)] });
       return `done and Kevin told, with an Undo button for 24 hours: ${done.target}`;
     },
   );
-  return [act];
+  const recent = defineTool(
+    deps,
+    'recent_steps',
+    'Send Kevin one message with every act_and_tell step of the last 24 hours, each with its Undo button. Use it when Kevin asks what Bullpen did.',
+    {},
+    async () => sendRecentSteps(deps),
+  );
+  return [act, recent];
 }

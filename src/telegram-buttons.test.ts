@@ -57,8 +57,8 @@ test("Kevin's tap is acknowledged, its buttons removed, and routed to onButton; 
   }
 });
 
-test('BULLPEN-183, BULLPEN-235: a question-series tap and a queue Next tap keep the buttons (code edits the message itself)', async () => {
-  for (const data of ['aqs:7:0:1', 'dq:next:7']) {
+test('BULLPEN-183, BULLPEN-235: a question-series tap and a queue Next tap keep the buttons (code edits the message itself); BULLPEN-423: so does an Undo on the list of steps', async () => {
+  for (const data of ['aqs:7:0:1', 'dq:next:7', 'undo:7:list']) {
     const t = setup([tap(1, OWNER, data)]);
     await t.telegram.pollOnce();
     assert.deepEqual(t.calls.slice(1).map((call) => call.url.split('/').at(-1)), ['answerCallbackQuery'], data);

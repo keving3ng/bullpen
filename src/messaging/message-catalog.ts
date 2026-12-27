@@ -26,6 +26,7 @@ export const MESSAGES = {
   'rotation.kevin_fix': { asksKevin: true },
   'prompt_job.reply': { asksKevin: false },
   'leon.act_done': { asksKevin: false },
+  'leon.act_list': { asksKevin: false },
   'leon.notice': { asksKevin: false },
   'leon.rule_fired': { asksKevin: false },
   'prototype.news': { asksKevin: false },

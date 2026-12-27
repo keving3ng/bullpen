@@ -1,5 +1,6 @@
 import { layoutForPhone, phoneBubbles } from './messaging/phone-format.js';
 import { SendFailure } from './messaging/send-failure.js';
+import { isListedUndoTap } from './act-undo.js';
 import { isSeriesTap } from './messaging/ask-series.js';
 import { isQueueNextTap } from './messaging/decision-queue.js';
 import type { NewEvent } from './store/events.js';
@@ -428,7 +429,7 @@ export function createTelegram(opts: TelegramOptions): Telegram {
     } catch (cause) {
       logError(describeFailure('acknowledgeTap', cause));
     }
-    if (messageId === undefined || (data !== undefined && (isSeriesTap(data) || isQueueNextTap(data)))) return;
+    if (messageId === undefined || (data !== undefined && (isSeriesTap(data) || isQueueNextTap(data) || isListedUndoTap(data)))) return;
     try {
       await postWithRetry('editMessageReplyMarkup', { chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: [] } });
     } catch (cause) {
