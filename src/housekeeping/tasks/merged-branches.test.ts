@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ProjectConfig } from '../../config.js';
+import { refuseHeldProject } from '../../dispatch-authority.js';
 import { openDatabase } from '../../store/db.js';
 import { appendEvent } from '../../store/events.js';
 import { Redactor } from '../../store/redact.js';
@@ -78,6 +79,7 @@ function setup(changes: Partial<World> = {}, projects: ProjectConfig[] = [SITE])
   const context: HousekeepingContext = {
     db: openDatabase(':memory:'), redactor: new Redactor(), now: () => NOW, fetch: fakeFetch, projects: () => projects, host,
     githubToken: async (project) => { tokens.push(project.name); return 'token'; },
+    isHeld: (project) => refuseHeldProject({ projectId: project.workbenchProject }, project) !== undefined,
   };
   return { world, context, deleted, pruned, tokens };
 }
@@ -188,5 +190,14 @@ test('BULLPEN-212: a local work copy goes when its merged branch is already gone
     for (const item of plan.removable) await item.remove();
     assert.deepEqual(pruned, expected.length === 0 ? [] : [COPY.workDir], name);
     assert.deepEqual(deleted, [], name);
+  }
+});
+
+test('no branch or work copy of a held project is listed, also when another project shares its repository', async () => {
+  const held: ProjectConfig = { ...SITE, name: 'volley', workbenchProject: 'openvball' };
+  for (const projects of [[held], [SITE, held]]) {
+    const s = setup({ leftovers: [COPY] }, projects);
+    const plan = await task.plan(s.context);
+    assert.deepEqual([plan.removable, plan.kept, plan.problems, s.tokens], [[], [], [], []]);
   }
 });

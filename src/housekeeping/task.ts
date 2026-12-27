@@ -23,6 +23,7 @@ export interface HousekeepingContext {
   fetch: typeof fetch;
   projects: () => readonly ProjectConfig[];
   githubToken: (project: ProjectConfig) => Promise<string>;
+  isHeld: (project: ProjectConfig) => boolean;
   host: HousekeepingHost;
 }
 

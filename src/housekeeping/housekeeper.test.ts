@@ -50,7 +50,7 @@ function setup(): Harness {
     },
   });
   const context: HousekeepingContext = {
-    db: openDatabase(':memory:'), redactor: new Redactor(), now: () => new Date('2026-12-28T15:00:00Z'), fetch, projects: () => [], githubToken: async () => 'token',
+    db: openDatabase(':memory:'), redactor: new Redactor(), now: () => new Date('2026-12-28T15:00:00Z'), fetch, projects: () => [], githubToken: async () => 'token', isHeld: () => false,
     host: { branchesInUse: async () => [], leftoverWorkDirs: () => [], cleanupLeftoverWorkDirs: async () => [], deleteRemoteBranch: async () => undefined },
   };
   const notifier = {

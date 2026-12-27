@@ -207,3 +207,17 @@ test('one project whose folders cannot be prepared does not stop the others', as
   assert.deepEqual(s.names(), ['overpour', 'matchamap']);
   assert.ok(s.notes('workbench_project').some((text) => /coffer is not run by Bullpen: its folders could not be prepared: disk full/.test(text)));
 });
+
+test('a renamed repository cannot be taken by another project under its new name', async () => {
+  const cases = [
+    ['openvball', 'open-volleyball', 'kev/open-volleyball-analysis'],
+    ['jem', 'jem', 'kev/jem'],
+  ] as const;
+  for (const [id, name, old] of cases) {
+    const s = setup([listed(id, name, `git@github.com:${old}.git`), listed('other', 'other', 'git@github.com:kev/renamed.git')]);
+    s.repos.set(old, { fullName: 'kev/renamed' });
+    await s.sync();
+    assert.deepEqual(s.names(), ['overpour'], id);
+    assert.ok(s.notes('workbench_project').some((text) => text.includes(`other is not run by Bullpen: kev/renamed is also claimed by ${id}`)), id);
+  }
+});

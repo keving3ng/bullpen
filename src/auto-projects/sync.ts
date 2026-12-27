@@ -141,23 +141,32 @@ function collision(deps: WorkbenchProjectSyncDeps, candidate: ProjectConfig, slu
   return undefined;
 }
 
-function repoClaimRefusal({ project, slug }: Listed, listed: readonly Listed[]): string | undefined {
+function reposOf({ slug }: Listed, reach: ReadonlyMap<string, RepoReach>): string[] {
+  if (slug === undefined) return [];
+  const answered = reach.get(slugKey(slug))?.fullName;
+  return answered === undefined ? [slugKey(slug)] : [slugKey(slug), answered];
+}
+
+function repoClaimRefusal(entry: Listed, listed: readonly Listed[], reach: ReadonlyMap<string, RepoReach>): string | undefined {
+  const { project, slug } = entry;
   if (slug === undefined) return undefined;
-  const owner = GUARDED_REPO_OWNERS.get(slug.repo.toLowerCase());
-  if (owner !== undefined && owner !== project.id) return `${slugKey(slug)} is the repository of the guarded project ${owner}`;
-  const others = listed.filter((other) => other.project.id !== project.id && other.slug !== undefined && slugKey(other.slug) === slugKey(slug));
+  const mine = reposOf(entry, reach);
+  const owner = mine.map((repo) => GUARDED_REPO_OWNERS.get(repo.split('/')[1] ?? '')).find((id) => id !== undefined && id !== project.id);
+  if (owner !== undefined) return `${slugKey(slug)} is the repository of the guarded project ${owner}`;
+  const others = listed.filter((other) => other.project.id !== project.id && reposOf(other, reach).some((repo) => mine.includes(repo)));
   return others.length === 0 ? undefined : `${slugKey(slug)} is also claimed by ${others.map((other) => other.project.id).join(', ')}`;
 }
 
 type Decision = { project: ProjectConfig } | { skip: string };
 
-function decide(deps: WorkbenchProjectSyncDeps, entry: Listed, listed: readonly Listed[], reach: RepoReach | undefined): Decision | undefined {
+function decide(deps: WorkbenchProjectSyncDeps, entry: Listed, listed: readonly Listed[], reaches: ReadonlyMap<string, RepoReach>): Decision | undefined {
   const { project, slug } = entry;
   if (!PROJECT_ID_PATTERN.test(project.id)) return { skip: 'its Workbench id cannot be a ticket prefix' };
   if (project.repoUrl === undefined) return { skip: 'it has no repo_url' };
   if (slug === undefined) return { skip: 'its repo_url is not a github.com repository' };
-  const claimed = repoClaimRefusal(entry, listed);
+  const claimed = repoClaimRefusal(entry, listed, reaches);
   if (claimed !== undefined) return { skip: claimed };
+  const reach = reaches.get(slugKey(slug));
   if (reach === undefined) return undefined;
   const [owner = '', repo = ''] = reach.fullName?.split('/') ?? [];
   if (reach.fullName !== undefined && isListedOut(deps, repoNames({ owner, repo }))) return { skip: `GitHub answers for ${slugKey(slug)} with the excluded repository ${reach.fullName}` };
@@ -178,7 +187,7 @@ function decide(deps: WorkbenchProjectSyncDeps, entry: Listed, listed: readonly 
 }
 
 function addListed(deps: WorkbenchProjectSyncDeps, entry: Listed, listed: readonly Listed[], reach: ReadonlyMap<string, RepoReach>): void {
-  const decision = decide(deps, entry, listed, entry.slug === undefined ? undefined : reach.get(slugKey(entry.slug)));
+  const decision = decide(deps, entry, listed, reach);
   if (decision === undefined) return;
   const { id } = entry.project;
   if ('skip' in decision) {

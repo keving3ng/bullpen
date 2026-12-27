@@ -43,7 +43,7 @@ import { HistorySource } from './history/source.js';
 import { logWebError } from './web/log-error.js';
 import type { WorkbenchClient } from './clients/workbench.js';
 import { githubTokenSecretOf, hasGuardedPush, healthServiceKey, kegServicesOf, PUSH_HEALTH_KEY_PREFIX, DEFAULT_GITHUB_TOKEN_SECRET } from './config.js';
-import { isBarredFromRedeploy, isHumanOnlyTicket, isProtectedProject, protectedProjectOfTicket, refuseUntrustedSelfTicket, SELF_PROJECT } from './dispatch-authority.js';
+import { isBarredFromRedeploy, isHumanOnlyTicket, isProtectedProject, protectedProjectOfTicket, refuseUntrustedSelfTicket, SELF_PROJECT, refuseHeldProject } from './dispatch-authority.js';
 import type { AppConfig, CoordUser, ProjectConfig } from './config.js';
 import { spawnClaudeFromPath } from './coordinator/attempt.js';
 import { createContainerHost } from './coordinator/reporter/intake-listener.js';
@@ -1024,6 +1024,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     tasks: housekeepingTasks,
     context: {
       db, redactor, now, fetch: deps.fetch, projects: () => config.projects, host: supervisor,
+      isHeld: (project) => refuseHeldProject({ projectId: project.workbenchProject }, project) !== undefined,
       githubToken: (project) => getSecret(githubTokenSecretOf(project)),
     },
     notifier,

@@ -133,6 +133,7 @@ async function itemsOf(slug: RepoSlug, projects: [ProjectConfig, ...ProjectConfi
 async function find(context: HousekeepingContext): Promise<Found<Item>> {
   const found: Found<Item> = { items: [], problems: [] };
   for (const { slug, projects } of projectsByRepo(context.projects())) {
+    if (projects.some((project) => context.isHeld(project))) continue;
     try {
       found.items.push(...(await itemsOf(slug, projects, context)));
     } catch (error) {
