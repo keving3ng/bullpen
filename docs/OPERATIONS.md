@@ -827,8 +827,10 @@ everything behind it:
 
 The release fails whole when the reviewer names every ticket, a blocking finding cannot be attributed, tests fail,
 Keg recorded no base (the commits read may be live already), Keg cannot take side branches, no candidate can be built
-(a conflict on a commit that names no ticket, a merge commit, everything would be held, main moved), or every smaller
-release is refused. A candidate asks
+(a conflict on a commit that names no ticket, a merge commit, everything would be held), or every smaller
+release is refused. A candidate that could not be built for a passing reason (a failed git fetch or push) does not fail
+main (BULLPEN-515): main is deferred an hour, at most 3 tries, tickets the reviewer named go back at once and stay held
+in the retry. If main moved meanwhile, the new main is released without that wait. A candidate asks
 the pacer for its own Claude credential, like any release. Main's head ends `abandoned`, so a candidate that cannot go
 out now (a pacer denial, Keg busy) leaves main's head to be released again later, as the same candidate (the held
 tickets are kept on its row, `held_tickets`, and the retry skips the whole-main review so held work never ships); a candidate refused for good (its

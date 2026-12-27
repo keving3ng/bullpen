@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { CandidateRefused, MainMoved } from './candidate.js';
 import { latestReworkFindings, recordRework } from './rework.js';
 import { askTapText } from '../messaging/ask-buttons.js';
 import { KegError } from '../clients/keg.js';
@@ -110,6 +111,7 @@ interface Setup {
   pacerRetryAt?: number;
   joinFails?: boolean;
   candidateFails?: boolean;
+  candidateError?: Error | undefined;
   mantaTakesSideBranches?: boolean;
   dependents?: string[];
   loosens?: string;
@@ -228,7 +230,8 @@ function setup(options: Setup = {}) {
       },
       buildCandidate: async (_project, input) => {
         candidates.push(input);
-        if (options.candidateFails === true) throw new Error('a commit names no ticket and does not apply without the held work');
+        if (options.candidateError !== undefined) throw options.candidateError;
+        if (options.candidateFails === true) throw new CandidateRefused('a commit names no ticket and does not apply without the held work');
         const held = [...new Set([...input.held, ...(options.dependents ?? [])])];
         const picked = (options.subjects ?? SUBJECTS).flatMap((subject, index) => (held.some((id) => subject.includes(id)) || input.alreadyLive.includes(shaOf(index)) ? [] : [shaOf(index)]));
         return { bundle: { dir: '/cand', bundlePath: CANDIDATE_BUNDLE, commit: CANDIDATE }, held, picked, branch: 'bullpen-release/x' };
@@ -2061,6 +2064,46 @@ test('BULLPEN-424: a finding that names no ticket is placed by the commit that l
   await h.beats(1);
   assert.deepEqual(h.candidates.map((built) => built.held), [['BULLPEN-95']]);
   assert.deepEqual(h.updates.map((update) => [update.id, update.patch['status']]), [['BULLPEN-95', 'ready']]);
+});
+
+test('BULLPEN-515: a candidate that git could not fetch or push leaves main to be retried, and a named ticket stays held', async () => {
+  const cases = [
+    ['a blamed ticket', blockedOn(['BULLPEN-95']), ['BULLPEN-95'], 2, ['BULLPEN-95']],
+    ['no ticket named', UNNAMED_REFUSAL, [], 3, ['BULLPEN-127']],
+  ] as const;
+  for (const [name, refusal, sentBack, runs, held] of cases) {
+    const options: Setup = { outcomes: [refusal, ...(sentBack.length > 0 ? [] : [refusal])], subjects: [...SUBJECTS], candidateError: new Error('git fetch of main failed: could not resolve github.com') };
+    const h = setup(options);
+    await h.beats(1);
+    assert.deepEqual([releaseStates(h), h.updates.map((update) => update.id), h.candidates.length], [['deferred'], sentBack, 1], name);
+    await h.beats(1);
+    assert.equal(h.runs.length, 1, `${name}: not retried before the hour is up`);
+    options.candidateError = undefined;
+    h.clock.now = new Date(h.clock.now.getTime() + 2 * HOUR_MS);
+    await h.beats(1);
+    assert.deepEqual([h.runs.length, h.runs.at(-1)?.bundlePath, h.candidates.at(-1)?.held], [runs, CANDIDATE_BUNDLE, held], `${name}: the retry ships the rest`);
+    assert.deepEqual(h.updates.map((update) => update.id), sentBack, `${name}: nothing is sent back twice`);
+  }
+});
+
+test('BULLPEN-515: a candidate that git never manages to build stops after three tries', async () => {
+  const h = setup({ outcomes: [blockedOn(['BULLPEN-95'])], subjects: [...SUBJECTS], candidateError: new Error('git push of the candidate branch failed') });
+  for (let hour = 0; hour < 5; hour += 1) {
+    await h.beats(1);
+    h.clock.now = new Date(h.clock.now.getTime() + 2 * HOUR_MS);
+  }
+  assert.deepEqual([releaseStates(h), h.candidates.length], [['deferred', 'deferred', 'failed'], 3]);
+});
+
+test('BULLPEN-515: when main moved before the candidate was built, the new main is released without a wait', async () => {
+  for (const [name, refusal, sentBack] of [['a blamed ticket', blockedOn(['BULLPEN-95']), ['BULLPEN-95']], ['no ticket named', UNNAMED_REFUSAL, []]] as const) {
+    const h = setup({ outcomes: [refusal], subjects: [...SUBJECTS], candidateError: new MainMoved('main moved') });
+    await h.beats(1);
+    assert.deepEqual([releaseStates(h), h.updates.map((update) => update.id)], [['abandoned'], sentBack], name);
+    h.clock.head = NEXT_HEAD;
+    await h.beats(1);
+    assert.deepEqual([h.runs.length, h.runs.at(-1)?.bundlePath], [2, '/seed/main.bundle'], name);
+  }
 });
 
 test('BULLPEN-349: the first look after a start removes only the folders of ended releases', async () => {

@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createGitRunner } from '../coordinator/git.js';
-import { blameLines, buildCandidate } from './candidate.js';
+import { blameLines, buildCandidate, CandidateRefused, MainMoved } from './candidate.js';
 
 const git = createGitRunner();
 const IDENTITY = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' };
@@ -79,7 +79,31 @@ test('BULLPEN-325: a merge commit on main is skipped only when re-merging its pa
   assert.deepEqual(clean.picked.slice(0, 2).sort(), [clean.side, clean.ours].sort());
   assert.equal(clean.files, 'after.txt\nours.txt\nshared.txt\nside.txt', 'the candidate carries both sides, not the held change');
   for (const kind of ['hand edit', 'hand-resolved conflict', 'octopus'] as const) {
-    await assert.rejects(candidateOverMerge(kind), /merge commit .* a candidate cannot pick/, kind);
+    await assert.rejects(candidateOverMerge(kind), (error: Error) => error instanceof CandidateRefused && /merge commit .* a candidate cannot pick/.test(error.message), kind);
+  }
+});
+
+test('BULLPEN-515: an unreachable remote and a moved main are told apart from a candidate that cannot be built', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'bullpen-unbuilt-'));
+  try {
+    const remote = join(root, 'remote.git');
+    const work = join(root, 'work');
+    await run(['init', '--quiet', '--bare', '--initial-branch=main', remote], root);
+    await run(['init', '--quiet', '--initial-branch=main', work], root);
+    const base = await commit(work, 'a.txt', 'one\n', 'seed');
+    const main = await commit(work, 'b.txt', 'two\n', 'BULLPEN-1: only change');
+    await run(['push', '--quiet', remote, 'HEAD:refs/heads/main'], work);
+    const cases = [
+      ['unreachable', join(root, 'missing.git'), main, Error],
+      ['moved', remote, base, MainMoved],
+      ['everything held', remote, main, CandidateRefused],
+    ] as const;
+    for (const [name, repoUrl, expectedHead, expected] of cases) {
+      const input = { trustedGit: git, checkParentDir: root, repoUrl, authEnv: {}, identityEnv: IDENTITY, releaseId: 'abcdef0123456789', expectedHead, base, held: ['BULLPEN-1'], alreadyLive: [] };
+      await assert.rejects(buildCandidate(input), (error: Error) => error.constructor === expected, name);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
 

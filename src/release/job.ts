@@ -55,7 +55,7 @@ import { cutCredentialShapes } from '../web/client-json.js';
 import { MAX_REWORK_RUNS, recordRework, reworkRuns } from './rework.js';
 import { unreachableItems, withoutUnreachableItems } from '../selfdeploy/unreachable.js';
 import { unreachableNote, unreachableTicket } from './unreachable-ticket.js';
-import { JOIN_SUBJECT } from './candidate.js';
+import { CandidateRefused, JOIN_SUBJECT, MainMoved } from './candidate.js';
 import { fallbackHolds, findingLocations } from './fallback.js';
 import type { Candidate } from './candidate.js';
 import { endReleaseNow, readReleaseNow, setReleaseNowStatus, startReleaseNow } from './now-store.js';
@@ -1258,7 +1258,9 @@ export class ReleaseJob {
       candidate = await this.deps.supervisor.buildCandidate(this.deps.projectName, { releaseId: randomBytes(RELEASE_ID_BYTES).toString('hex'), expectedHead: plan.mainHead, base: plan.base, held, alreadyLive: plan.alreadyLive });
     } catch (error) {
       this.event('error', { stage: 'release_fallback_failed', release: row.id, held, message: errorMessage(error) });
-      return 'refused';
+      if (error instanceof CandidateRefused) return 'refused';
+      await this.retryUnbuilt(row, error);
+      return 'retry_later';
     }
     try {
       const next = await this.candidatePlan(plan, candidate, named);
@@ -1321,7 +1323,11 @@ export class ReleaseJob {
       candidate = await this.deps.supervisor.buildCandidate(this.deps.projectName, { releaseId: randomBytes(RELEASE_ID_BYTES).toString('hex'), expectedHead: plan.mainHead, base: plan.base, held: [...plan.held, ...blamed], alreadyLive: plan.alreadyLive });
     } catch (error) {
       this.event('error', { stage: 'release_hold_failed', release: row.id, held: blamed, message: errorMessage(error) });
-      return false;
+      if (error instanceof CandidateRefused) return false;
+      recordHeld(this.deps.db, plan.mainRowId ?? row.id, [...plan.held, ...blamed], [...new Set([...plan.blamed, ...blamed])]);
+      await this.retryUnbuilt(row, error);
+      if (!retry) await this.sendBack(row, blamed, blamed, findings);
+      return true;
     }
     try {
       const next = await this.candidatePlan(plan, candidate, blamed);
@@ -1346,6 +1352,12 @@ export class ReleaseJob {
     } finally {
       this.deps.removeBundle(candidate.bundle);
     }
+  }
+
+  private async retryUnbuilt(row: ReleaseRow, error: unknown): Promise<void> {
+    const reason = `the smaller release could not be built: ${errorMessage(error)}`;
+    if (error instanceof MainMoved) await this.end(row, 'abandoned', reason);
+    else await this.defer(row, reason);
   }
 
   private async rebuildHeld(id: string, plan: Plan, held: readonly string[]): Promise<void> {
@@ -1379,7 +1391,7 @@ export class ReleaseJob {
   private async sendBack(row: ReleaseRow, held: readonly string[], blamed: readonly string[], findings: string | undefined): Promise<void> {
     for (const id of held) {
       const why = blamed.includes(id) ? 'The release reviewer held this change' : `This change builds on ${blamed.join(', ')}, which the release reviewer held, so it is held with it`;
-      const rework = `${why}: Bullpen released everything else from a candidate without it, and main is unchanged. Fix what the reviewer found and merge the fix to main; the next whole-main release reviews it again.${findings === undefined ? '' : `\n\n${UNRUN_COMMAND_NOTE}\n${findings}`}`;
+      const rework = `${why}: Bullpen releases everything else from a candidate without it, and main is unchanged. Fix what the reviewer found and merge the fix to main; the next whole-main release reviews it again.${findings === undefined ? '' : `\n\n${UNRUN_COMMAND_NOTE}\n${findings}`}`;
       const isBlamed = blamed.includes(id);
       const rerun = isBlamed && reworkRuns(this.deps.db, id) < MAX_REWORK_RUNS;
       try {
