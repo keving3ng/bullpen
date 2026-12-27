@@ -20,6 +20,7 @@ import { SONNET_MEDIUM } from '../models.js';
 import type { ModelSetting } from '../models.js';
 import { consumeQuery, isolatedOptions } from '../sdk-query.js';
 import { PATTERNS_REPORT_JOB_NAME, retireSelfAuditOnceReplaced } from '../store/jobs.js';
+import type { Redactor } from '../store/redact.js';
 import { fenceUntrusted } from '../untrusted.js';
 import type { ReportDraft, ReportUsage, WeeklyReport } from './weekly.js';
 
@@ -108,7 +109,7 @@ function windowStart(db: DatabaseSync, end: Date): Date {
   return new Date(Math.max(since, end.getTime() - MAX_WINDOW_MS));
 }
 
-async function codeChanges(sources: TestSources, window: ReportWindow, input: CodeInput): Promise<string> {
+async function codeChanges(redactor: Redactor, sources: TestSources, window: ReportWindow, input: CodeInput): Promise<string> {
   const project = sources.projects.find((candidate) => candidate.name === input.project);
   if (project === undefined) throw new Error(`no project ${input.project}`);
   const active = (await sources.listProjects()).some((listed) => listed.id === project.workbenchProject && listed.status === 'active');
@@ -120,7 +121,7 @@ async function codeChanges(sources: TestSources, window: ReportWindow, input: Co
     : [...safe, '-1', '-p', input.sha];
   const result = await git(args, dir);
   if (result.code !== 0) throw new Error(`git log failed (exit ${result.code})`);
-  return fenceUntrusted('repo', result.stdout.slice(0, MAX_CODE_CHARS));
+  return fenceUntrusted('repo', redactor.redact(result.stdout).slice(0, MAX_CODE_CHARS));
 }
 
 function reportTools(deps: PatternsDeps, session: PatternSession, window: ReportWindow): SdkMcpToolDefinition[] {
@@ -128,7 +129,7 @@ function reportTools(deps: PatternsDeps, session: PatternSession, window: Report
   const { repos } = deps;
   const code = repos === undefined ? [] : [
     defineAuditTool(read, session, 'code_changes', 'Commits on a project\'s main branch since the last report, or one commit\'s diff.', CODE_SHAPE,
-      (input) => codeChanges(repos, window, input)),
+      (input) => codeChanges(deps.redactor, repos, window, input)),
   ];
   return [
     ...buildAuditReadTools(read, session),
