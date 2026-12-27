@@ -237,6 +237,7 @@ interface FakeOptions {
   setupTiming?: boolean;
   depsReadier?: SupervisorDeps['depsReadier'];
   pacer?: (db: DatabaseSync) => NonNullable<SupervisorDeps['pacer']>;
+  commandGate?: SupervisorDeps['commandGate'];
   onRunEnd?: (run: RunSummary) => void;
   onPushDeployDone?: (deploy: PushDeployDone) => void;
   now?: Date;
@@ -865,6 +866,7 @@ function makeHarness(options: FakeOptions): Harness {
     coordExec: options.liveCoordExec === true ? createCoordExec(undefined) : recordingCoordExec(execCalls, options.killResult),
     ...(options.runId === undefined ? {} : { runId: () => options.runId ?? '' }),
     ...(options.pacer === undefined ? {} : { pacer: options.pacer(db) }),
+    ...(options.commandGate === undefined ? {} : { commandGate: options.commandGate }),
     ...(options.onRunEnd === undefined ? {} : { onRunEnd: options.onRunEnd }),
     ...(options.onPushDeployDone === undefined ? {} : { onPushDeployDone: options.onPushDeployDone }),
     ...(options.onOverflowCap === undefined ? {} : { onOverflowCap: options.onOverflowCap }),
@@ -2394,6 +2396,15 @@ test('secrets are read per run, not cached: a rotated claude-oauth-token reaches
 });
 
 const DAYTIME = new Date('2026-12-01T17:00:00Z');
+
+test('BULLPEN command gate: a local coordinator gets the queue hook and its own queue address', async () => {
+  const gate = { urlFor: (runId: string) => `http://127.0.0.1:1/${runId}`, hook: { command: 'wait-my-turn', timeoutSeconds: 960 }, close: async () => undefined };
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, commandGate: () => gate });
+  const runId = await dispatchAndWait(h);
+  const settings = h.spawns[0]?.args[(h.spawns[0]?.args.indexOf('--settings') ?? -1) + 1] ?? '{}';
+  assert.deepEqual(JSON.parse(settings), { fastMode: false, hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'wait-my-turn', timeout: 960 }] }] } });
+  assert.equal(h.spawns[0]?.env['BULLPEN_COMMAND_GATE_URL'], `http://127.0.0.1:1/${runId}`);
+});
 
 interface RecordingPacer {
   pacer: NonNullable<SupervisorDeps['pacer']>;

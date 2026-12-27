@@ -54,6 +54,9 @@ import { createGitRunner } from './coordinator/git.js';
 import type { GitRunnerOptions } from './coordinator/git.js';
 import { Supervisor } from './coordinator/supervisor.js';
 import { containerMemoryLimit, memoryCapBytes, notifyCommand, realProcSource, ResourceGuard, type GuardRoot } from './coordinator/resource-guard.js';
+import { CommandGate } from './coordinator/command-gate.js';
+import { startCommandGateServer } from './coordinator/command-gate-server.js';
+import type { CommandGateServer } from './coordinator/command-gate-server.js';
 import { getDirective, seedDirectiveZero } from './directives.js';
 import { buildHealer } from './healing/build.js';
 import type { Healer } from './healing/healer.js';
@@ -191,6 +194,7 @@ const TRIAGE_AGENT = 'bullpen-triage';
 const CHATGPT_AGENT = 'bullpen-chatgpt';
 const HEARTBEAT_MS = 600_000;
 const SHUTDOWN_REASON = 'shutdown';
+const COMMAND_GATE_WAIT_DIVISOR = 3;
 const SHUTDOWN_WAIT_MS = 5_000;
 const APP_ACTOR = 'bullpen';
 const PUSH_HEALTH_LABEL = 'push-health';
@@ -535,7 +539,11 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       }
     },
   });
+  const gateMaxWaitMs = (config.commandMaxMinutes * 60_000) / COMMAND_GATE_WAIT_DIVISOR;
+  const commandGate = new CommandGate({ db, record: (event) => appendEvent(db, redactor, event), maxWaitMs: gateMaxWaitMs });
+  let commandGateServer: CommandGateServer | undefined;
   const supervisor = new Supervisor({
+    commandGate: () => commandGateServer,
     containerRuns: containers.runtime,
     documentDigest,
     liveCheck,
@@ -1343,7 +1351,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     allowConnection: createConnectionGuard(config.trustedProxies, networkInterfaces),
     web: { publicOrigin: config.publicUrl, allowClient: createClientGate(config.webClientNets, config.trustedProxies), proxyWatch: createProxyWatch({ trustedProxies: config.trustedProxies, interfaces: networkInterfaces, now: () => new Date(), record: (event) => appendEvent(db, redactor, event) }), auth: { db, now: () => new Date() }, api: webApi, stream: eventStream, site: webSite },
   });
-  const resourceGuard = buildResourceGuard(config, supervisor, chatgptRoots, (event) => appendEvent(db, redactor, event));
+  const resourceGuard = buildResourceGuard(config, supervisor, chatgptRoots, commandGate, (event) => appendEvent(db, redactor, event));
   const abort = new AbortController();
   const loopCrash = (stage: string) => (error: unknown): void => {
     appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage, message: error instanceof Error ? error.message : String(error) } });
@@ -1366,6 +1374,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     },
     supervisor,
     guard: resourceGuard,
+    awaitingTurn: (runId) => commandGate.isWaiting(runId),
     workbench: leonWorkbench,
     memoryUsage: () => cgroupMemoryUsage(),
     diskUsage: () => diskUsage(config.dataDir),
@@ -1403,6 +1412,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   const app: App = {
     async start() {
       await containers.start();
+      commandGateServer = await startCommandGateServer(commandGate, gateMaxWaitMs);
       await Promise.race([projectSync(), sleepUnref(FIRST_PROJECT_SYNC_MAX_WAIT_MS, abort.signal)]);
       await supervisor.reconcileOnStartup();
       await requeueCodeLifecycleTickets({ db, redactor, projects: config.projects, isProtected: isProtectedProject, isHumanOnly: isHumanOnlyTicket, workbench: leonWorkbench, now: () => new Date() });
@@ -1448,6 +1458,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     await waitAtMost(containers.stop(), SHUTDOWN_WAIT_MS);
     await waitAtMost(supervisor.stopBackgroundChecks(), SHUTDOWN_WAIT_MS);
     await waitAtMost(resourceGuard.stop(), SHUTDOWN_WAIT_MS);
+    await waitAtMost(commandGateServer?.close() ?? Promise.resolve(), SHUTDOWN_WAIT_MS);
     pushWatchAbort.abort();
     await waitAtMost(Promise.all([...pushWatches]), SHUTDOWN_WAIT_MS);
     if (releaseJob !== undefined) await waitAtMost(releaseJob.stop(), SHUTDOWN_WAIT_MS);
@@ -1503,7 +1514,7 @@ export class RestartableLoop {
   }
 }
 
-function buildResourceGuard(config: AppConfig, supervisor: Supervisor, extraRoots: ReadonlyMap<number, GuardRoot>, record: (event: NewEvent) => void): ResourceGuard {
+function buildResourceGuard(config: AppConfig, supervisor: Supervisor, extraRoots: ReadonlyMap<number, GuardRoot>, commandGate: CommandGate, record: (event: NewEvent) => void): ResourceGuard {
   const users = [config.coordUser, config.guardedCoordUser, config.prototypeCoordUser, config.chatgptUsers?.codex].filter((user): user is CoordUser => user !== undefined);
   const execs = new Map(users.map((user) => [user.uid, createCoordExec(user)]));
   const ownExec = config.coordUser === undefined && process.getuid?.() !== 0 ? createCoordExec(undefined) : undefined;
@@ -1525,5 +1536,6 @@ function buildResourceGuard(config: AppConfig, supervisor: Supervisor, extraRoot
       if (result.code !== 0) throw new Error(result.stderr || result.spawnError || 'notify failed');
     },
     record,
+    observed: (sample) => commandGate.observe(sample),
   });
 }

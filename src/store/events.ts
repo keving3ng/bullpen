@@ -31,7 +31,8 @@ export type EventKind =
   | 'suite_run'
   | 'test_catalog'
   | 'report'
-  | 'reroute';
+  | 'reroute'
+  | 'command_memory';
 
 export interface NewEvent {
   actor: string;

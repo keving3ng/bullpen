@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { Worker } from 'node:worker_threads';
 import { totalmem } from 'node:os';
 import type { NewEvent } from '../store/events.js';
+import type { MemorySample } from './command-gate.js';
 import { sleep, withTimeoutFallback } from '../async.js';
 
 export interface ProcEntry {
@@ -47,6 +48,7 @@ export interface ResourceGuardDeps {
   minMemoryStopBytes?: number;
   notify: (pid: number, uid: number, message: string) => Promise<void>;
   record: (event: NewEvent) => void;
+  observed?: (sample: MemorySample) => void;
   pollMs?: number;
   killGraceMs?: number;
   notifyWaitMs?: number;
@@ -182,6 +184,8 @@ export class ResourceGuard {
     await this.adjustOomScores(treeRoots.map((root) => root.entry), commands);
     const limits = await this.deps.limits();
     this.recordLimitsIfChanged(limits);
+    const owned = commands.flatMap((command) => (command.owner === undefined ? [] : [{ key: keyOf(command.root), runId: command.owner.runId, rssBytes: command.rssBytes }]));
+    this.deps.observed?.({ capBytes: limits.memoryCapBytes, totalBytes: totalRss, commands: owned });
     this.forgetGone(entries);
     const handled = (command: Command): boolean => this.stopping.has(keyOf(command.root));
     const live = commands.filter((command) => !handled(command));

@@ -63,7 +63,9 @@ import { isSprintNow, liveRunLimits } from '../usage/live-limits.js';
 import { decideOffSubscription } from '../usage/pacer.js';
 import type { Pacer, PacerDecision } from '../usage/pacer.js';
 import { isSonnetNearLimit, latestReadings } from '../usage/readings.js';
-import { fastModeOffArgs } from '../runtime-settings.js';
+import { coordinatorSettingsArgs } from '../runtime-settings.js';
+import { COMMAND_GATE_URL_ENV } from './command-gate-server.js';
+import type { CommandGateServer } from './command-gate-server.js';
 import { buildClaudeArgs, killProcessGroup, streamChild } from './attempt.js';
 import { spawnRemoteClaude } from './reporter/remote-attempt.js';
 import type { RemoteAttemptInput, RemoteRuntime } from './reporter/remote-attempt.js';
@@ -240,6 +242,7 @@ export interface SupervisorDeps {
   depsReadier?: DepsReadier;
   dispatchHold?: () => string | undefined;
   releaseHold?: () => string | undefined;
+  commandGate?: () => CommandGateServer | undefined;
   recheckGithubCredentials?: () => Promise<void>;
 }
 
@@ -1501,8 +1504,12 @@ export class Supervisor {
     };
   }
 
+  private runsInContainer(run: ActiveRun): boolean {
+    return this.deps.config.containerProjects?.includes(run.project.name) === true && this.deps.containerRuns !== undefined;
+  }
+
   private async spawnAttempt(run: ActiveRun, args: string[], opts: SpawnClaudeOptions): Promise<SpawnedAttempt> {
-    const runtime = this.deps.config.containerProjects?.includes(run.project.name) === true ? this.deps.containerRuns : undefined;
+    const runtime = this.runsInContainer(run) ? this.deps.containerRuns : undefined;
     if (runtime === undefined) {
       const child = this.deps.spawnClaude(args, opts);
       return { child, agentRunId: undefined, started: () => child.pid !== undefined, finish: async () => undefined };
@@ -2329,11 +2336,13 @@ export class Supervisor {
     if (!run.dispatchRecorded) await this.auditDispatch(run, { model, outcome: 'started' });
     const priorNote = run.usage.attemptsStarted > 0 ? await this.priorEffectsNoteFor(run) : '';
     const prompt = this.promptFor(run, ticket, priorNote, grantedUsd);
-    const extraArgs = fastModeOffArgs();
+    const gate = this.runsInContainer(run) ? undefined : this.deps.commandGate?.();
+    const extraArgs = coordinatorSettingsArgs(gate?.hook);
+    const gateEnv: Record<string, string> = gate === undefined ? {} : { [COMMAND_GATE_URL_ENV]: gate.urlFor(run.runId) };
     const args = grantedUsd === undefined ? buildClaudeArgs(prompt, model, { extraArgs }) : buildClaudeArgs(prompt, model, { maxBudgetUsd: grantedUsd, extraArgs });
     const spawnOptions: SpawnClaudeOptions = {
       cwd: run.paths.worktreeDir,
-      env: { ...env, ...buildTicketEnv(ticket), ...subagentModelEnv(model) },
+      env: { ...env, ...buildTicketEnv(ticket), ...subagentModelEnv(model), ...gateEnv },
       user: this.userFor(run),
     };
     const spawned = await this.spawnAttempt(run, args, spawnOptions);

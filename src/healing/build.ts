@@ -46,6 +46,7 @@ export interface HealingBuildDeps {
   notify: (text: string, ref: string) => Promise<void>;
   supervisor: HealingSupervisor;
   guard: HealingGuard;
+  awaitingTurn?: (runId: string) => boolean;
   workbench: Pick<WorkbenchClient, 'getTicketState' | 'updateTicket'>;
   memoryUsage: () => Promise<MemoryUsage | undefined>;
   diskUsage: () => Promise<DiskUsage | undefined>;
@@ -81,6 +82,7 @@ export function buildHealer(deps: HealingBuildDeps): Healer | undefined {
     stalledRunCondition({
       supervisor: deps.supervisor,
       guard: deps.guard,
+      awaitingTurn: deps.awaitingTurn,
       now: deps.now,
       quietMs: t.stallQuietMs,
       minCpuTicks: t.stallMinCpuTicks,

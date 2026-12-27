@@ -132,6 +132,7 @@ export interface StalledRunConditionDeps {
   guard: Pick<HealingGuard, 'runProgress' | 'stopRunCommands'>;
   now: () => number;
   quietMs: number;
+  awaitingTurn?: (runId: string) => boolean;
   minCpuTicks: number;
   cooldownMs: number;
 }
@@ -184,7 +185,7 @@ export function stalledRunCondition(deps: StalledRunConditionDeps): Condition {
       const findings: Finding[] = [];
       for (const run of runs) {
         const current = progress.get(run.runId);
-        if (current === undefined) {
+        if (current === undefined || deps.awaitingTurn?.(run.runId) === true) {
           samples.delete(run.runId);
           continue;
         }

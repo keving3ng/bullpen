@@ -284,6 +284,17 @@ test('stall: a run without a live coordinator process (setup) is not judged', as
   assert.deepEqual(actions(w), []);
 });
 
+test('BULLPEN command gate: a run whose command is waiting for its turn is not judged as stalled', async () => {
+  const w = world();
+  const supervisor = new FakeSupervisor(w);
+  supervisor.runs = [activity('run-1', { lastOutputAtMs: w.now })];
+  const guard = new FakeGuard();
+  guard.progress.set('run-1', { commands: 1, cpuTicks: 0, rssBytes: 0 });
+  const healer = healerFor(w, stalledRunCondition({ supervisor, guard, awaitingTurn: (runId) => runId === 'run-1', now: () => w.now, quietMs: 30 * MINUTE, minCpuTicks: 100, cooldownMs: 5 * MINUTE }));
+  await minutes(w, healer, 60);
+  assert.deepEqual(actions(w), []);
+});
+
 test('leftovers: leftover processes and work dirs from ended runs are cleaned up after two checks', async () => {
   const w = world();
   const supervisor = new FakeSupervisor(w);

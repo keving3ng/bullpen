@@ -3010,6 +3010,16 @@ so one command cannot starve the container.
   uses the same sum. Each concurrent coordinator takes about 250 MB, and Bullpen's own `npm test` peaks
   at about 1.05 GiB for its whole tree (measured 2026-12-07, this guard's own real-process tests included), so a 2 GiB container fits one coordinator running Bullpen's suite. Run more at
   once only with a bigger container (it was 6 GiB on 2026-12-07, a cap of 5.5 GiB).
+- **Heavy commands take turns.** Every run still starts; test, build, lint and install commands wait until there is
+  memory for them. A `PreToolUse` hook on `Bash` (`command-gate-hook.js`, given to local Claude coordinators through
+  `--settings`) asks Bullpen over loopback, with a per-run token, before the command starts, so the wait counts neither
+  against the Bash timeout nor `BULLPEN_COMMAND_MAX_MINUTES`; it does count against the run's own time limit. A command
+  goes at once when no other run has a heavy one going. Otherwise it needs room under the cap for the median peak of
+  the last 20 heavy commands (`command_memory` events, with `waitedMs`), counting what the running ones may still grow;
+  until one is recorded, one run's heavy commands go at a time. A slot ends when the command's processes are gone (or 30 s
+  after the grant if none holding 128 MiB appeared), so a crash frees it. No command waits more than a third of
+  `BULLPEN_COMMAND_MAX_MINUTES`, then it runs anyway. If Bullpen does not answer, the command runs. Container runs,
+  ChatGPT coordinators and `BULLPEN_RUNTIME_SETTINGS=off` are not gated.
 - **Stopping.** First a line `[bullpen] Bullpen stopped this command (SIGTERM, then SIGKILL): <why>. Run tests from the
   worktree; ...` is appended to the command's stderr through `/proc/<pid>/fd/2`, falling back to fd 1. The line is
   written as the command's own user, never as root, so Bullpen never opens a path a coordinator chose. Claude Code
