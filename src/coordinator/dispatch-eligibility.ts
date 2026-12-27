@@ -179,13 +179,15 @@ export class DispatchEligibility<Billing> {
       this.deps.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: 'repo_busy', detail: 'the self-check is removing a leftover work dir of this ticket', ...request } });
       return { refused: () => ({ ok: false, reason: 'repo_busy' }) };
     }
-    const editedPrototype = input.autonomous ? refuseEditedPrototypeTicket(this.deps.db, admission.ticket) : undefined;
-    if (editedPrototype !== undefined) {
-      this.deps.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: 'prototype_limit', detail: editedPrototype, ...request } });
+    const latePrototype = input.autonomous
+      ? refuseEditedPrototypeTicket(this.deps.db, admission.ticket)
+        ?? refusePrototypeStart(this.deps.db, target.project, input.ticket, this.activeProjectNames(), this.deps.config.projects)
+      : undefined;
+    if (latePrototype !== undefined) {
+      this.deps.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: 'prototype_limit', detail: latePrototype, ...request } });
       return { refused: () => ({ ok: false, reason: 'prototype_limit' }) };
     }
-    const lateRefusal = input.autonomous ? refusePrototypeStart(this.deps.db, target.project, input.ticket, this.activeProjectNames(), this.deps.config.projects) : undefined;
-    if (lateRefusal !== undefined || this.guardedRunConflict(input.project)) return { refused: () => this.refuseGuardedConflict(input, request) };
+    if (this.guardedRunConflict(input.project)) return { refused: () => this.refuseGuardedConflict(input, request) };
     const lateHold = this.automaticHold(input);
     if (lateHold !== undefined) {
       this.logHoldRefusal(input, lateHold.detail, request, lateHold.reason);

@@ -1,4 +1,5 @@
 import { HELD_PROJECT_REASON } from '../dispatch-authority.js';
+import { PROTOTYPE_BUDGET_REASON } from '../prototypes/budget.js';
 import { checkDigest } from '../scheduler/self-start-rule.js';
 import { NO_USAGE_FLOOR_USD } from '../usage/token-cost.js';
 import { test } from 'node:test';
@@ -5752,7 +5753,7 @@ test('BULLPEN-278: a gate that shuts while the credential is minted revokes it o
     ['overflow cap spent', { pacer: () => recordingPacer(PAUSED).pacer, now, failoverCaps: { apiCreditMonthlyUsd: 90, openrouterMonthlyUsd: 0 } }, (h) => insertOverflowCost(h.db, now, 90), 'usage_paused', 'usage_paused', revokeFirst],
     ['prototype runs used up', { overpourPrototype: 'films', coordUser: COORD_USER, prototypeCoordUser: PROTOTYPE_USER }, (h) => {
       for (let i = 0; i < 6; i += 1) h.db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at) VALUES (?, 'overpour', ?, 0, 'done', ?)").run(`earlier-${i}`, `POUR-${20 + i}`, now.toISOString());
-    }, 'guarded_run_exclusive', 'guarded_run_exclusive', revokeFirst],
+    }, 'prototype_limit', 'prototype_limit', eventFirst],
   ];
   for (const [name, options, during, reason, logged, order] of cases) {
     const h: Harness = makeHarness({ ...MINT_PATH, ...options, revokeError: new KegError('keg unreachable', 0), duringMint: () => during(h) });
@@ -5764,6 +5765,7 @@ test('BULLPEN-278: a gate that shuts while the credential is minted revokes it o
     const trail = h.events().filter((e) => e.kind === 'refused' || e.payload['stage'] === 'keg_revoke');
     assert.deepEqual(trail.map((e) => e.kind), order, name);
     assert.equal(trail.find((e) => e.kind === 'refused')?.payload['reason'], logged, name);
+    if (name === 'prototype runs used up') assert.equal(trail.find((e) => e.kind === 'refused')?.payload['detail'], PROTOTYPE_BUDGET_REASON, 'BULLPEN-566: a late refusal for used-up runs keeps its detail');
   }
 });
 
