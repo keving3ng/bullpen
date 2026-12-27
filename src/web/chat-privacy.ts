@@ -30,6 +30,7 @@ const PUBLIC_FIELDS: ReadonlyMap<string, readonly string[]> = new Map<string, re
   ['rotation', ['secret', 'stage', 'writes', 'outcomes', 'day', 'code']],
   ['memory_pruned', ['runId', 'area', 'removed']],
   ['audit', ['status', 'week', 'at', 'reason']],
+  ['report', ['report', 'status', 'week', 'at', 'reason']],
   ['blog_draft', ['blogPostId', 'slug']],
   ['blog_rejected', []],
   ['blog_published', ['blogPostId', 'slug']],

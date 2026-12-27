@@ -55,7 +55,7 @@ test('BULLPEN-145, BULLPEN-173: the runtime table is built from the constants th
   const settings = Object.fromEntries(table.map((row) => [row.part, `${row.model}@${row.effort}`]));
   const opus = 'claude-opus-5-6@medium';
   const coordinators = 'claude-opus-5-6 (Sonnet for well-scoped tickets; Haiku at high effort when the ticket asks)@medium';
-  assert.deepEqual(settings, { 'Leon': opus, 'coordinators': coordinators, 'self-deploy reviewer': opus, 'Tess (triage)': 'claude-haiku-5-5@medium', 'audit': opus, 'blog drafts': 'claude-sonnet-5-6@medium', 'live check': opus });
+  assert.deepEqual(settings, { 'Leon': opus, 'coordinators': coordinators, 'self-deploy reviewer': opus, 'Tess (triage)': 'claude-haiku-5-5@medium', 'audit': opus, 'weekly report': 'claude-sonnet-5-6@medium', 'blog drafts': 'claude-sonnet-5-6@medium', 'live check': opus });
   assert.deepEqual([...new Set(table.map((row) => row.fastMode))], ['off (pinned)']);
   assert.ok(reviewerArgs([]).join(' ').includes('--model claude-opus-5-6 --effort medium --fallback-model claude-opus-5-5'));
   assert.equal(isolatedOptions({ abort: new AbortController(), systemPrompt: 's', model: { model: 'claude-opus-5-6', effort: 'medium' }, maxTurns: 1, serverName: 'x', tools: [], toolNames: [] }).fallbackModel, 'claude-opus-5-5');

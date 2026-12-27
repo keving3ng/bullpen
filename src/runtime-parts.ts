@@ -1,4 +1,5 @@
 import { AUDIT_MODEL } from './audit/agent.js';
+import { REPORT_MODEL } from './reports/patterns.js';
 import { BLOG_MODEL } from './blog/draft.js';
 import { LIVE_CHECK_MODEL } from './coordinator/live-check.js';
 import { coordinatorEffort, OPUS_MODEL } from './coordinator/model.js';
@@ -25,6 +26,7 @@ export function runtimePartsTable(): RuntimePart[] {
     ['self-deploy reviewer', REVIEWER_MODEL],
     ['Tess (triage)', TRIAGE_MODEL],
     ['audit', AUDIT_MODEL],
+    ['weekly report', REPORT_MODEL],
     ['blog drafts', BLOG_MODEL],
     ['live check', LIVE_CHECK_MODEL],
   ];

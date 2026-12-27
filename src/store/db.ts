@@ -423,6 +423,11 @@ CREATE TABLE IF NOT EXISTS audit_findings (
   resolved_at TEXT,
   tickets TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS audit_finding_details (
+  finding_id TEXT PRIMARY KEY,
+  places TEXT NOT NULL,
+  suspected_cause TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS audit_finding_observations (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   finding_id TEXT NOT NULL,
