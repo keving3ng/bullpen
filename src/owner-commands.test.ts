@@ -234,6 +234,16 @@ test('BULLPEN-159: /openrouter on 6h reads as off after 6 h; the switches surviv
   }
 });
 
+test('BULLPEN-410: the /openrouter on 72h reply and backup billing line name the end day when it is another day', async () => {
+  const { db, redactor } = setup();
+  const now = new Date('2026-12-14T17:00:00Z');
+  const reply = await failoverCommand(db, redactor, '/openrouter on 72h', { ...FAILOVER_DEPS, now: () => now });
+  assert.equal(
+    reply,
+    'OpenRouter is on for 72 h, until Thu 12:00, then off: a ticket you name yourself may run on it when the subscription and the API credit both have no room. Backup billing: API credit on, $0.00 of $100.00 this month; OpenRouter on until Thu 12:00, $0.00 of $25.00 this month.',
+  );
+});
+
 test('BULLPEN-159: near-miss /apicredit and /openrouter get the exact usage and change nothing', async () => {
   const { db, redactor } = setup();
   const apiCredit = 'Use exactly /apicredit on or /apicredit off.';

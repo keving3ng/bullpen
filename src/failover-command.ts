@@ -40,9 +40,9 @@ function apiCreditReply(on: boolean, caps: FailoverCaps): string {
   return 'API credit is on: when the subscription has no room for a start, it runs on the plan\'s API credit instead.';
 }
 
-function openrouterReply(change: Change, untilMs: number | undefined, tz: string): string {
+function openrouterReply(change: Change, untilMs: number | undefined, now: Date, tz: string): string {
   if (!change.on) return 'OpenRouter is off: no run uses it. Reply /openrouter on to allow it again.';
-  const when = untilMs === undefined ? 'OpenRouter is on' : `OpenRouter is on for ${change.hours ?? 0} h, until ${clockTime(new Date(untilMs), tz)}, then off`;
+  const when = untilMs === undefined ? 'OpenRouter is on' : `OpenRouter is on for ${change.hours ?? 0} h, until ${clockTime(new Date(untilMs), tz, now)}, then off`;
   return `${when}: a ticket you name yourself may run on it when the subscription and the API credit both have no room.`;
 }
 
@@ -54,6 +54,6 @@ export function handleFailoverCommand(db: DatabaseSync, redactor: Redactor, text
   writeProviderSwitch(db, change.provider, change.on, untilMs, now);
   const command = `${change.provider === 'anthropic' ? 'apicredit' : 'openrouter'}_${change.on ? 'on' : 'off'}`;
   appendEvent(db, redactor, { actor: KEVIN_ACTOR, kind: 'answer', payload: { command, ...(change.hours === undefined ? {} : { hours: change.hours }) } });
-  const reply = change.provider === 'anthropic' ? apiCreditReply(change.on, deps.caps) : openrouterReply(change, untilMs, deps.tz);
+  const reply = change.provider === 'anthropic' ? apiCreditReply(change.on, deps.caps) : openrouterReply(change, untilMs, now, deps.tz);
   return `${reply} ${failoverStatusLine(db, deps.caps, now, deps.tz)}`;
 }
