@@ -47,6 +47,8 @@ import type { CandidateRecord, EndedReleaseState, ReleaseRow, StoredFinding } fr
 import { releasePaths } from './workspace.js';
 import type { ReleaseRunInput, ReleaseRunOutcome } from './workspace.js';
 import { recordReviewerBlock } from './block-event.js';
+import { refusalCause } from './refusal-report.js';
+import { cutCredentialShapes } from '../web/client-json.js';
 import { MAX_REWORK_RUNS, recordRework, reworkRuns } from './rework.js';
 import { unreachableItems, withoutUnreachableItems } from '../selfdeploy/unreachable.js';
 import { unreachableNote, unreachableTicket } from './unreachable-ticket.js';
@@ -1163,8 +1165,9 @@ export class ReleaseJob {
       recordFindings(this.deps.db, row.id, blocking);
       await this.fileRepeatedFindings(row, plan, blocking, attributed.blamed);
     }
-    const blockReason = blocking.length > 0 ? untruncatedBlockingText(output) : `refused, the reviewer gave no readable reason (release ${row.id})`;
+    const blockReason = blocking.length > 0 ? untruncatedBlockingText(output) : `refused, the reviewer gave no readable reason (release ${row.id}): ${refusalCause(output)}`;
     recordReviewerBlock(this.deps.db, this.deps.redactor, this.deps.projectName, { release: row.id, blocked: named.length > 0 ? named : row.tickets, reason: blockReason, planHead: plan.mainHead });
+    if (named.length === 0) await this.commentRefusal(row, output);
     if (await this.holdBlamed(row, plan, attributed.blamed, findings)) return;
     const search: FallbackSearch = { named: new Map(), refused: false, unplaced: attributed.blamed.length > 0 ? [] : blocking };
     namedByTry(search, attributed.blamed.length > 0 ? attributed.blamed : attributed.known, findings);
@@ -1173,6 +1176,20 @@ export class ReleaseJob {
     const said = [...new Set([findings, ...search.named.values()])].filter((text) => text !== undefined && text !== '').join('\n');
     const unhandled = await this.returnToAgent(row, reason, said === '' ? undefined : said, [...new Set([...named, ...search.named.keys()])]);
     if (unhandled.length > 0) await this.noticeFailed({ head: row.head, tickets: unhandled }, reason, blocking);
+  }
+
+  private async commentRefusal(row: ReleaseRow, output: string): Promise<void> {
+    const safe = cutCredentialShapes(this.deps.redactor.redact(output));
+    const findings = reviewerFindings(safe);
+    const detail = findings === undefined ? '' : `\n\n${UNRUN_COMMAND_NOTE}\n${findings}`;
+    const body = `Bullpen's release of ${row.head} was refused (release ${row.id}).\n\n${refusalCause(safe)}${detail}`;
+    for (const id of row.tickets) {
+      try {
+        await this.deps.workbench.comment(id, body);
+      } catch (error) {
+        this.event('error', { stage: 'release_refusal_comment', release: row.id, ticket: id, message: errorMessage(error) });
+      }
+    }
   }
 
   private async refuseTry(row: ReleaseRow, plan: Plan, search: FallbackSearch, named: readonly string[], reason: string, findings: string | undefined): Promise<void> {

@@ -717,6 +717,10 @@ test('BULLPEN-163 (review 1): a failed release is never retried for the same mai
   }
 });
 
+function commentedOn(h: ReturnType<typeof setup>, about: RegExp): string[] {
+  return h.comments.filter((comment) => about.test(comment.body)).map((comment) => comment.id).sort((one, other) => one.localeCompare(other));
+}
+
 function blockedOn(tickets: readonly string[]): ReleaseRunOutcome {
   const output = [`reviewer critical [${tickets[0] ?? ''}]: misses acceptance`, `reviewer blocked tickets: ${tickets.join(', ')}`, 'self-deploy failed: the reviewer blocked the change'].join('\n');
   return { step: 'self-deploy', code: 5, output };
@@ -746,6 +750,23 @@ test('BULLPEN-331: a refusal with no readable finding says so, with the release 
   const blocks = listEvents(h.db, 0, 500).map((event) => event.payload).filter((payload) => payload['stage'] === REVIEWER_BLOCKED_STAGE);
   assert.equal(blocks.length, 1, 'exactly one reviewer-blocked event');
   assert.match(String(blocks[0]?.['blockReason']), /refused, the reviewer gave no readable reason \(release \S+\)/);
+});
+
+test('BULLPEN-626: a refusal naming no ticket or line leaves its redacted cause and findings on the tickets, where agents can read them', async () => {
+  const token = `/login?t=${'a'.repeat(64)}`;
+  const cases: Array<[string, string[], RegExp]> = [
+    ['a failed test run', ['test| \u2716 failing tests:', 'test| \u2716 heartbeat is flaky (12.5ms)', 'self-deploy failed: tests failed'], /self-deploy failed: tests failed; failing tests: heartbeat is flaky/],
+    ['an unplaced finding', [`reviewer critical (verified, bug, blocking): leaks ${token}`, 'self-deploy failed: the reviewer blocked the change'], /reviewer critical \(verified, bug, blocking\): leaks/],
+  ];
+  for (const [name, lines, expected] of cases) {
+    const h = setup({ accepted: false, outcome: { step: 'self-deploy', code: 5, output: lines.join('\n') }, subjects: ['BULLPEN-94: setup timing'] });
+    await h.beats(1);
+    assert.deepEqual(h.comments.map((comment) => comment.id), ['BULLPEN-94'], name);
+    assert.match(h.comments[0]?.body ?? '', expected, name);
+    assert.equal((h.comments[0]?.body ?? '').includes('login?t='), false, name);
+    const block = listEvents(h.db, 0, 500).map((event) => event.payload).find((payload) => payload['stage'] === REVIEWER_BLOCKED_STAGE);
+    if (name === 'a failed test run') assert.match(String(block?.['blockReason']), expected, name);
+  }
 });
 
 test('BULLPEN-201 (decision 6): a reviewer block on one ticket holds only its change: a candidate without it ships at once and closes the rest, main is joined unchanged, and the held work ships next', async () => {
@@ -1918,14 +1939,14 @@ test('BULLPEN-424: a ticket the reviewer labels is held even when another findin
   await h.beats(1);
   assert.deepEqual(h.candidates.map((built) => built.held), [['BULLPEN-94', 'BULLPEN-127']]);
   assert.deepEqual(h.updates.map((update) => update.id), ['BULLPEN-94']);
-  assert.deepEqual(h.comments.map((comment) => comment.id).sort(), ['BULLPEN-127', 'BULLPEN-94']);
+  assert.deepEqual(commentedOn(h, /released without|held this change|Ready to be fixed/), ['BULLPEN-127', 'BULLPEN-94']);
 });
 
 test('BULLPEN-424: a refusal with a finding nobody can place files it when a smaller release passes, and tells the held ticket', async () => {
   const output = ['reviewer critical (verified, bug, blocking): something is off', 'self-deploy failed: the reviewer blocked the change'].join('\n');
   const h = setup({ outcomes: [{ step: 'self-deploy', code: 5, output }], subjects: [...SUBJECTS] });
   await h.beats(1);
-  assert.deepEqual([h.filed.length, h.comments.map((comment) => comment.id)], [1, ['BULLPEN-127']]);
+  assert.deepEqual([h.filed.length, commentedOn(h, /released without this change/)], [1, ['BULLPEN-127']]);
   assert.match(h.filed[0]?.description ?? '', /something is off/);
 });
 
