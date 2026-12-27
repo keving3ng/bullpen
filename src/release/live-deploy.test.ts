@@ -10,6 +10,7 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import type { CoordUser } from '../config.js';
 import { realFsOps } from '../fs-ops.js';
+import { linuxOnly } from '../linux-only.js';
 import type { LooseningNotice } from './live-deploy.js';
 import { releasePaths, runReleaseSelfDeploy } from './workspace.js';
 import type { ReleaseRunOutcome } from './workspace.js';
@@ -35,6 +36,12 @@ function walk(dir) {
   }));
 }
 holds(JSON.stringify(process.env), 'own env');
+const owners = [];
+attempt(() => readdirSync('/proc').filter((name) => /^[0-9]+$/.test(name)).forEach((pid) => attempt(() => {
+  if (!readFileSync('/proc/' + pid + '/cmdline', 'latin1').includes('live-deploy-' + 'child.js')) return;
+  owners.push(Number(readFileSync('/proc/' + pid + '/status', 'latin1').split('Uid:')[1].trim().split(/[^0-9]/)[0]));
+})));
+console.log('probe review owners: ' + JSON.stringify([...new Set(owners)]));
 attempt(() => readdirSync('/proc').filter((name) => /^[0-9]+$/.test(name) && Number(name) !== process.pid)
   .forEach((pid) => attempt(() => holds(readFileSync('/proc/' + pid + '/environ', 'latin1'), 'env of ' + pid))));
 walk(join(process.cwd(), '..', '..'));
@@ -184,6 +191,11 @@ test('BULLPEN-583: the running version reviews the candidate, which never sees t
   assert.match(outcome.output, /^test\| probe wrote: \[\]$/m);
   assert.doesNotMatch(outcome.output, /(^|[\r\n])reviewer (usage|blocked tickets|critical):/);
   assert.deepEqual(notices, []);
+});
+
+test('BULLPEN-392: the process holding the release credential is owned by Bullpen, not by the user candidate code runs as', linuxOnly('reads process owners from /proc'), async (t) => {
+  const { outcome } = await release(t);
+  assert.match(outcome.output, new RegExp(`^test\\| probe review owners: \\[${String(process.getuid?.())}\\]$`, 'm'));
 });
 
 test('BULLPEN-583: a .gitattributes change cannot hide contents from the reviewer', async (t) => {
