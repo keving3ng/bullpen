@@ -2,6 +2,9 @@
 
 For Kevin, to file in the Keg project (keg-infra). Bullpen cannot change Keg, so this is a spec, not a change.
 
+**Superseded (25 Dec 2026).** Keg's classification no longer holds a release, so the holds described below are
+history. For what holds a release now, see docs/OPERATIONS.md, "Kevin's approval: the high-risk list".
+
 ## Why
 
 Kevin (2026-12-15): "smooth out this process of releasing changes together and require my approval no more than 1%

@@ -553,7 +553,9 @@ Other projects get neither the file nor the variable.
    keeps Bullpen from starting it. Findings beside it block exactly as above.
 
 3. Keg builds the commit from a GitHub tarball (the Dockerfile runs the tests), classifies the diff,
-   and either deploys it (routine) or holds it as `pending_approval` for Kevin's tap on keg-stamper.
+   and deploys it, unless it must hold it as `pending_approval` for Kevin's tap on keg-stamper: the reviewer verdict is
+   `objected`, `not_run` or missing, Keg has no live release commit to compare with, or the commit is not ahead of it.
+   The classification is recorded and does not hold a release.
    States: `queued`, `fetching`, `building`, `classified`, `pending_approval`, `deploying`,
    `watching`, then one terminal state: `succeeded`, `rejected`, `rolled_back`, `failed` or
    `superseded`. Keg watches health for 5 minutes (including `/readyz?deep=1`) and rolls back on
@@ -693,7 +695,7 @@ When they differ (or Keg records none) it:
    ships but is never closed;
 3. picks the anchor. With no trusted ticket (a bullpen ticket from a trusted creator, dispatch's own rule) nothing
    ships and Leon gets one `job_report` per main commit. Otherwise the anchor is the oldest untrusted ticket when the
-   release carries one, so Keg classifies the release protected and Kevin's tap is needed (his notice says why), else
+   release carries one, so Keg records the release as protected (this does not by itself hold it), else
    the oldest trusted ticket. When Keg's list (its newest 50) already has a self-deploy of this commit that Kevin
    rejected or Keg rolled back, superseded or shipped, under any ticket, it is never resubmitted: the head is recorded as failed and Kevin hears once.
    The reviewer's ticket text lists every ticket, but only a trusted ticket's title, description and acceptance (redacted,
@@ -789,7 +791,7 @@ git in a fresh Bullpen-owned repository, hooks off, no force push):
 2. **Release of the exact candidate.** The main head's release ends `abandoned` with event `release_held` (blamed and
    held tickets, the candidate, its branch, the findings), and the candidate is released at once as its own release
    row: the workspace's `main` is the candidate, so the release job retests and reviews exactly that commit
-   against Keg's base with every gate (tests, reviewer, its `needs_kevin` mark, Keg's own classification and tap). Its row
+   against Keg's base with every gate (tests, reviewer, its `needs_kevin` mark, Keg's own hold rules). Its row
    names and may close only the tickets it carries; a further block on one of them builds a smaller candidate.
 3. **Rework.** Each blamed ticket that is trusted and waits on a release goes back to `ready`, and its next run is given
    the findings in its prompt (BULLPEN-433). After 3 such re-runs it is `blocked` (cause `verification`, owner agent)
@@ -850,7 +852,7 @@ minute instead of every beat, and:
   running tickets. `/ship` never stops a running ticket; the release starts at the first look after the last one ends;
 - while it waits for running tickets, new automatic starts are held (`holdReason`). Kevin's own starts still go;
 - the release itself is unchanged: self-deploy with its tests, reviewer and Keg's gated self-deploy and
-  backup. Keg's protected-release tap is asked for as before, in its own message;
+  backup. Keg's tap, when it holds a release, is asked for as before, in its own message;
 - one status message (ref `release:now:<ms>`) is edited in place as the state changes: what it waits for, that it is
   releasing, that Keg has it, and that it is live (or why it is not). The request ends then, or once it is
   `RELEASE_WAIT_LIMIT_MS` old and the release's own wait has ended too (the hold lifts and the message names the runs
@@ -965,17 +967,16 @@ and in his approval message when the reviewer or Keg asks for his tap:
 
 | Category | What counts |
 | --- | --- |
-| security core | `Dockerfile`, `keg.json`, `.github/`, `src/isolation.ts`, `src/coordinator/env.ts`, `src/coordinator/git.ts`, `src/coordinator/guarded-push.ts`, `src/coordinator/denied-paths.ts`, `src/web/client-gate.ts`, `src/web/host-check.ts`, `src/selfdeploy/`, `src/release/` |
+| security core | `Dockerfile`, `keg.json`, `.github/`, `src/isolation.ts`, `src/coordinator/env.ts`, `src/coordinator/git.ts`, `src/coordinator/guarded-push.ts`, `src/coordinator/denied-paths.ts`, `src/coordinator/guarded-delivery.ts`, `src/coordinator/side-branch.ts`, `src/coordinator/workflow-triggers.ts`, `src/infra-branches.ts`, `src/web/client-gate.ts`, `src/web/host-check.ts`, `src/selfdeploy/`, `src/release/` |
 | credential handling | `src/secrets.ts`, `src/secret-shape.ts`, `src/store/redact.ts`, `src/rotation/`, `src/keg-token-presence.ts`, `src/workbench-token.ts`, `src/clients/keg.ts` |
-| authority and untrusted content | `src/untrusted.ts`, `src/dispatch-authority.ts`, `src/creator-auth.ts`, `src/trusted-start.ts`, `src/ticket-starts.ts`, `src/scheduler/auto-dispatch.ts`, `src/scheduler/self-start-rule.ts`, `src/scheduler/sensitivity-check.ts`, `src/directives.ts`, `src/owner-router.ts`, `src/telegram.ts`, `src/leon/persona.ts`, `src/coordinator/prompt.ts`, `config/projects.json` |
+| authority and untrusted content | `src/untrusted.ts`, `src/dispatch-authority.ts`, `src/creator-auth.ts`, `src/trusted-start.ts`, `src/ticket-starts.ts`, `src/scheduler/auto-dispatch.ts`, `src/scheduler/self-start-rule.ts`, `src/scheduler/sensitivity-check.ts`, `src/directives.ts`, `src/owner-router.ts`, `src/telegram.ts`, `src/leon/persona.ts`, `src/coordinator/prompt.ts`, `src/coordinator/supervisor.ts`, `src/config.ts`, `config/projects.json` |
 | destructive data migration | an added line in `src/store/db.ts` with `DROP TABLE/COLUMN/INDEX/VIEW/DATABASE/SCHEMA`, `TRUNCATE` or `DELETE FROM` |
 
-Unchanged gates outside the list: a ticket from an untrusted creator (Keg's provenance rule, and the release job's
-untrusted anchor), and Keg's own rules. Bullpen cannot change Keg: its protected list, its "large" rule (over 400 lines
-or 15 files) and its "dependency" rule (`package.json`, lockfile, `Dockerfile`, `keg.json`) still hold a release for
-Kevin's tap. A whole-main release is often "large", so the 1% target needs the Keg change specified in
-`docs/keg-tap-free-releases.md`. Nothing in Bullpen asks Kevin "release together?" any more: the coordinator prompt
-and Leon's persona say so.
+Keg's own rules, outside this list (Bullpen cannot change them). Keg holds a release for Kevin's tap only when the
+reviewer verdict is `objected`, `not_run` or missing, it has no live release commit to compare with, or the commit is
+not ahead of that one. Its classification (protected, dependency, large, opaque; an untrusted ticket creator counts as
+protected) is recorded and shown and does not hold a release (Kevin, 25 Dec 2026). Nothing in Bullpen asks Kevin
+"release together?" any more: the coordinator prompt and Leon's persona say so.
 
 **Approval rate (BULLPEN-201).** Target: Kevin's approval on 1% or fewer of releases over a rolling 30 days. Every read
 of Keg's self-deploy list (the release job's look, the morning brief, the weekly digest) is kept in
