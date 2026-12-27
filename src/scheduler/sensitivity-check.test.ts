@@ -67,3 +67,13 @@ test('BULLPEN-419: the check sees the whole ticket only as fenced untrusted text
   assert.deepEqual([options[0]?.tools, options[0]?.settingSources, options[0]?.permissionMode], [[], [], 'dontAsk']);
   assert.deepEqual(options[0]?.allowedTools, [`mcp__${CHECK_MCP_SERVER}__submit_verdict`]);
 });
+
+test('BULLPEN-583: every topic on Kevin\'s list reaches the check, and naming one never counts as ordinary', async () => {
+  for (const topic of ['money', 'player_data', 'logins', 'secrets', 'approvals', 'this_rule', 'deleting_data', 'jonas', 'first_public', 'product_direction']) {
+    const outcome = await check(TICKET, [{ verdict: 'ordinary', topic }], SUCCESS);
+    assert.equal(outcome.verdict, 'unclear', topic);
+    assert.ok(String(outcome.options[0]?.systemPrompt).includes(`- ${topic}: `), topic);
+  }
+  const { options } = await check({ ...TICKET, projectId: 'bench' }, [], SUCCESS);
+  assert.match(String(options[0]?.systemPrompt), /Workbench[\s\S]*code that decides approval, release review or access is changing approval rules/);
+});

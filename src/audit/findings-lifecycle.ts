@@ -299,6 +299,25 @@ export function findingCounts(db: DatabaseSync): FindingCounts {
   return counts;
 }
 
+export interface FindingDetails {
+  places: string[];
+  suspectedCause: string;
+}
+
+export function recordFindingDetails(db: DatabaseSync, id: string, details: FindingDetails): void {
+  const places = [...new Set([...(readFindingDetails(db, id)?.places ?? []), ...details.places])];
+  db.prepare(
+    'INSERT INTO audit_finding_details (finding_id, places, suspected_cause) VALUES (?, ?, ?) '
+      + 'ON CONFLICT (finding_id) DO UPDATE SET places = excluded.places, suspected_cause = excluded.suspected_cause',
+  ).run(id, JSON.stringify(places), details.suspectedCause);
+}
+
+function readFindingDetails(db: DatabaseSync, id: string): FindingDetails | undefined {
+  const row = db.prepare('SELECT places, suspected_cause FROM audit_finding_details WHERE finding_id = ?').get(id);
+  if (row === undefined) return undefined;
+  return { places: JSON.parse(String(row['places'])) as string[], suspectedCause: String(row['suspected_cause']) };
+}
+
 export interface FindingEvidenceLink {
   docId: string;
   role: 'observed' | 'verified';
@@ -375,7 +394,7 @@ export function auditFindingsView(db: DatabaseSync, withTitles: boolean): Record
       history: history.reports,
       evidence: history.evidence,
     };
-    if (withTitles) view['title'] = finding.title;
+    if (withTitles) Object.assign(view, { title: finding.title }, readFindingDetails(db, finding.id));
     return view;
   });
   return { counts: findingCounts(db), findings };

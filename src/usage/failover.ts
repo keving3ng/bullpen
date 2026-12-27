@@ -64,9 +64,14 @@ export function tierVerdict(query: TierQuery): TierVerdict {
   return { open: true, budgetUsd };
 }
 
-export function clockTime(at: Date, tz: string): string {
+export function clockTime(at: Date, tz: string, now?: Date): string {
   const parts = localParts(at, tz);
-  return `${String(parts.hour).padStart(2, '0')}:${String(parts.minute).padStart(2, '0')}`;
+  const time = `${String(parts.hour).padStart(2, '0')}:${String(parts.minute).padStart(2, '0')}`;
+  if (now === undefined) return time;
+  const today = localParts(now, tz);
+  if (parts.year === today.year && parts.month === today.month && parts.day === today.day) return time;
+  const weekday = `${parts.weekday.charAt(0).toUpperCase()}${parts.weekday.slice(1)}`;
+  return `${weekday} ${time}`;
 }
 
 function money(usd: number): string {
@@ -77,7 +82,7 @@ function switchWords(query: TierQuery): string {
   const state = readProviderSwitch(query.db, query.provider, query.now);
   if (!state.on) return 'off';
   if (isCreditExhausted(query.db, query.provider, query.now, query.tz, resetDayOf(query.caps, query.provider))) return `on but its credit ran out ${periodWords(query)}`;
-  return state.untilMs === undefined ? 'on' : `on until ${clockTime(new Date(state.untilMs), query.tz)}`;
+  return state.untilMs === undefined ? 'on' : `on until ${clockTime(new Date(state.untilMs), query.tz, query.now)}`;
 }
 
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];

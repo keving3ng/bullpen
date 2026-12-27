@@ -52,6 +52,10 @@ function clockTime(at: Date, tz: string): string {
   return new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: 'numeric', minute: '2-digit' }).format(at);
 }
 
+function weekdayClockTime(at: Date, tz: string): string {
+  return new Intl.DateTimeFormat('en-US', { timeZone: tz, weekday: 'short', hour: 'numeric', minute: '2-digit' }).format(at);
+}
+
 function startedAgo(startedAt: string, now: Date): string {
   const minutes = Math.max(0, Math.floor((now.getTime() - Date.parse(startedAt)) / MS_PER_MINUTE));
   if (Number.isNaN(minutes) || minutes < 1) return 'started just now';
@@ -125,13 +129,14 @@ function noteFor(run: RecentRun, deps: OverviewDeps): NoteItem {
   return { project: run.project, line: titleOf(deps.db, run.runId, run.ticket), note };
 }
 
-function pacerLine(usage: UsageStatus, tz: string): string {
+function pacerLine(usage: UsageStatus, tz: string, now: Date): string {
   if (usage.pausedUntil === undefined && usage.telemetry.state === 'exhausted') return firstPlainLine(usage.telemetry.detail);
   if (usage.pausedUntil === undefined) {
     const state = usage.telemetry.state === 'degraded' ? 'Usage readings missing: running carefully, fewer at once, important work first.' : 'Working normally.';
     return usage.weekly === undefined ? state : `${state} ${firstPlainLine(usage.weekly)}`;
   }
-  const until = clockTime(new Date(usage.pausedUntil * MS_PER_SECOND), tz);
+  const pausedAt = new Date(usage.pausedUntil * MS_PER_SECOND);
+  const until = dayKey(pausedAt, tz) === dayKey(now, tz) ? clockTime(pausedAt, tz) : weekdayClockTime(pausedAt, tz);
   const why = usage.pauseReason === undefined || usage.pauseReason === '' ? '' : `: ${firstPlainLine(usage.pauseReason)}`;
   return `Paused until ${until} (Toronto time)${why}.`;
 }
@@ -140,5 +145,5 @@ export function overviewView(deps: OverviewDeps, viewer: Viewer): OverviewView {
   const problems = openProblems(deps, viewer);
   const waiting = problems.filter((run) => needsKevin(deps.db, run.runId)).map((run) => noteFor(run, deps));
   const stuck = problems.filter((run) => !needsKevin(deps.db, run.runId)).map((run) => noteFor(run, deps));
-  return { now: running(deps, viewer), done: doneToday(deps, viewer), waiting, stuck, pacer: pacerLine(deps.usage(), deps.tz), signed_in: viewer.chat };
+  return { now: running(deps, viewer), done: doneToday(deps, viewer), waiting, stuck, pacer: pacerLine(deps.usage(), deps.tz, deps.now()), signed_in: viewer.chat };
 }

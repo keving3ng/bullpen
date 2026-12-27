@@ -57,7 +57,7 @@ const PATH_RULES: readonly PathRule[] = [
 ];
 
 const SCHEMA_FILE = 'src/store/db.ts';
-const DESTRUCTIVE_SQL = /\b(DROP\s+(TABLE|COLUMN|INDEX|VIEW)|TRUNCATE|DELETE\s+FROM)\b/i;
+export const DESTRUCTIVE_SQL = /\b(DROP\s+(TABLE|COLUMN|INDEX|VIEW|DATABASE|SCHEMA)|TRUNCATE|DELETE\s+FROM)\b/i;
 const FILE_HEADER = /^\+\+\+ b\/(.+)$/;
 const OLD_FILE_HEADER = /^--- a\/(.+)$/;
 const DIFF_START = 'diff --git ';

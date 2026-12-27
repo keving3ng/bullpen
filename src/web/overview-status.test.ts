@@ -56,3 +56,15 @@ test('BULLPEN-259: the overview pacer line shows the normal, degraded and exhaus
     assert.equal(overviewView({ db: openDatabase(':memory:'), now: () => NOW, tz: 'America/Toronto', activeRuns: () => [], usage: () => usage, ticketStatus: () => undefined }, { chat: false }).pacer, expected, state);
   }
 });
+
+test('BULLPEN-411: the overview pacer line names the weekday when the pause ends on a later local day', () => {
+  const cases: [string, string, string, string][] = [
+    ['a pause ending days later names its weekday', '2026-12-10T15:00:00Z', '2026-12-14T15:00:00Z', 'Paused until Mon 10:00 AM (Toronto time): seven_day rejected.'],
+    ['the configured time zone decides whether the pause crosses midnight', '2026-12-11T04:00:00Z', '2026-12-11T05:01:00Z', 'Paused until Fri 12:01 AM (Toronto time): seven_day rejected.'],
+  ];
+  for (const [name, now, pausedUntil, expected] of cases) {
+    const usage = { ...USAGE, pausedUntil: Date.parse(pausedUntil) / 1000, pauseReason: 'seven_day rejected' };
+    const view = overviewView({ db: openDatabase(':memory:'), now: () => new Date(now), tz: 'America/Toronto', activeRuns: () => [], usage: () => usage, ticketStatus: () => undefined }, { chat: false });
+    assert.equal(view.pacer, expected, name);
+  }
+});

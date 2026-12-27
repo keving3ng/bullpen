@@ -166,7 +166,7 @@ function world(): World {
   return {
     db, redactor, deps, tickets, starts, keg, blocks, active, dispatched, prompts, notices, edit,
     add: (id, projectId, overrides = {}) => {
-      tickets.set(id, { id, projectId, title: `title ${id}`, description: 'd', acceptance: 'a', status: 'ready', version: 1, labels: [], priority: 2, createdBy: 'human', ...overrides });
+      tickets.set(id, { id, projectId, title: `title ${id}`, description: 'd', acceptance: 'a', status: 'ready', version: 1, labels: [], priority: 2, createdBy: 'human', textEditedBy: 'human', textEditedByAuthenticated: true, ...overrides });
     },
     tap: (id, state) => {
       const pending = starts.find((start) => start.task_id === id && start.state === 'pending');
@@ -465,10 +465,11 @@ test('BULLPEN-291: supervised Workbench work stays out of automatic start reques
   w.add('BENCH-1', 'bench', { ...creator, labels: ['security'] });
   await w.beat();
   w.add('BENCH-2', 'bench', creator);
+  judgeWith(w, () => 'ordinary');
   for (let i = 0; i < 3; i += 1) await w.beat();
-  assert.deepEqual(w.asked(), ['BENCH-2']);
+  assert.deepEqual(w.asked(), []);
   assert.deepEqual(tickets(w), ['BENCH-2']);
-  assert.equal(w.dispatched[0]?.approvedFingerprint, w.starts.find((start) => start.task_id === 'BENCH-2')?.fingerprint);
+  assert.equal(w.dispatched[0]?.selfStart, true);
 });
 
 test('BULLPEN-287: a renamed Workbench still needs approval and rechecks held labels', async () => {
@@ -544,10 +545,13 @@ test('BULLPEN-419: an ordinary Bullpen ticket from a trusted creator starts with
     ['check failed', (w) => { w.add('BULLPEN-1', 'bullpen', TRUSTED); judgeWith(w, () => 'failed'); }, []],
     ['check threw', (w) => { w.add('BULLPEN-1', 'bullpen', TRUSTED); w.deps.selfStartCheck = async () => { throw new Error('broken'); }; }, []],
     ['no check wired', (w) => { w.add('BULLPEN-1', 'bullpen', TRUSTED); delete w.deps.selfStartCheck; }, []],
-    ['the check says ordinary, the words do not', (w) => w.add('BULLPEN-1', 'bullpen', { ...TRUSTED, description: 'Count each t0ken twice' }), []],
+    ['BULLPEN-583: the check says ordinary, a fixed rule does not', (w) => w.add('BULLPEN-1', 'bullpen', { ...TRUSTED, description: 'Run DROP TABLE runs' }), []],
     ['creator not authenticated', (w) => w.add('BULLPEN-1', 'bullpen', { createdBy: 'human', createdByAuthenticated: false }), []],
     ['the self-audit, trusted to file but not to start', (w) => w.add('BULLPEN-1', 'bullpen', { ...TRUSTED, createdBy: 'bullpen-audit' }), []],
-    ['another protected project', (w) => w.add('BENCH-1', 'bench', TRUSTED), []],
+    ['BULLPEN-583: an ordinary Workbench ticket', (w) => w.add('BENCH-1', 'bench', TRUSTED), ['BENCH-1']],
+    ['BULLPEN-583: a sensitive Workbench ticket', (w) => { w.add('BENCH-1', 'bench', TRUSTED); judgeWith(w, () => 'sensitive'); }, []],
+    ['BULLPEN-583: a sensitive Workbench ticket Keg would approve by rule', (w) => { w.add('BENCH-1', 'bench', TRUSTED); w.keg.auto = true; judgeWith(w, () => 'sensitive'); }, []],
+    ['another protected project', (w) => w.add('INFRA-1', 'infra', TRUSTED), []],
   ];
   for (const [name, arrange, started] of cases) {
     const w = world();

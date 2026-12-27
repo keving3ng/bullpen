@@ -235,7 +235,7 @@ Name the infra entry `infra`, not `jonas-config`: `jonas-config` is the coordina
   questions");
 - a ticket starts only once Kevin approved it in keg-stamper, or when he asks for it in his own Telegram turn (see
   "Starting protected tickets"); in `bullpen` only, an ordinary ticket from a trusted creator also starts by rule (see
-  "Ordinary Bullpen tickets");
+  "Ordinary Bullpen and Workbench tickets");
 - Tess's triage may still move their tickets, but never writes acceptance criteria or dependencies into them, because model text
   would reach a coordinator under the creator's trust. It may still set `work_type` and `complexity` (BULLPEN-244):
   both are bounded values (a fixed list, an integer 1-10), set only when the ticket has none (a work type also over
@@ -849,7 +849,7 @@ and in his approval message when the reviewer or Keg asks for his tap:
 | security core | `Dockerfile`, `keg.json`, `.github/`, `src/isolation.ts`, `src/coordinator/env.ts`, `src/coordinator/git.ts`, `src/coordinator/guarded-push.ts`, `src/coordinator/denied-paths.ts`, `src/web/client-gate.ts`, `src/web/host-check.ts`, `src/selfdeploy/`, `src/release/` |
 | credential handling | `src/secrets.ts`, `src/secret-shape.ts`, `src/store/redact.ts`, `src/rotation/`, `src/keg-token-presence.ts`, `src/workbench-token.ts`, `src/clients/keg.ts` |
 | authority and untrusted content | `src/untrusted.ts`, `src/dispatch-authority.ts`, `src/creator-auth.ts`, `src/trusted-start.ts`, `src/ticket-starts.ts`, `src/scheduler/auto-dispatch.ts`, `src/scheduler/self-start-rule.ts`, `src/scheduler/sensitivity-check.ts`, `src/directives.ts`, `src/owner-router.ts`, `src/telegram.ts`, `src/leon/persona.ts`, `src/coordinator/prompt.ts`, `config/projects.json` |
-| destructive data migration | an added line in `src/store/db.ts` with `DROP TABLE/COLUMN/INDEX/VIEW`, `TRUNCATE` or `DELETE FROM` |
+| destructive data migration | an added line in `src/store/db.ts` with `DROP TABLE/COLUMN/INDEX/VIEW/DATABASE/SCHEMA`, `TRUNCATE` or `DELETE FROM` |
 
 Unchanged gates outside the list: a ticket from an untrusted creator (Keg's provenance rule, and the release job's
 untrusted anchor), and Keg's own rules. Bullpen cannot change Keg: its protected list, its "large" rule (over 400 lines
@@ -1707,6 +1707,7 @@ Seeded at every start (`INSERT OR IGNORE`; only the heartbeat schedule is refres
 | `secret-rotation` | `rotation` | `daily 03:30` | See "Secret age and rotation" |
 | `self-audit` | `audit` | `days sat 01:00` | See "Self-audit" |
 | `self-audit-retry` | `audit` | `days sun,mon 01:00` | Retries a self-audit the pacer deferred (see "Self-audit") |
+| `weekly-patterns-report` | `report` | `every 60m` | See "Weekly reports" |
 | `backlog-triage` | `triage` | `every 30m` | Tess triages every new ticket (`needs_spec` and new Ready ones; see "Triage (Tess)") |
 | `blog-draft` (opt-in) | `blog` | `BULLPEN_BLOG_SCHEDULE` | Only while that variable is set; see "Leon's blog" |
 | `housekeeping-<task>` | `housekeeping` | the task's own | One per housekeeping task; see "Housekeeping" |
@@ -1823,7 +1824,7 @@ Holds live in Bullpen's database (`ticket_holds`), not in Leon's memory notes.
   at once if the label is on the claimed ticket, and never moved back to Ready by the outage retry. A keg-stamper
   approval does not lift it. Removing the label lifts it.
 - **Attribution (BULLPEN-282):** each `dispatch` event records `basis`, what the start rests on as of that moment:
-  `kevin` (his own start), `keg_approval` (a keg-stamper approval of the ticket text), `self_start_rule` (see "Ordinary Bullpen tickets") or
+  `kevin` (his own start), `keg_approval` (a keg-stamper approval of the ticket text), `self_start_rule` (see "Ordinary Bullpen and Workbench tickets") or
   `queue` (the Ready queue; the event's directive names the rule), so a later edit or approval cannot change it.
 - **Visibility:** active holds are listed in the Kevin-turn status snapshot, the heartbeat wake prompt
   and the morning brief (counted under "Also:"). When Leon dispatches a ticket that was held since its last dispatch
@@ -1927,7 +1928,7 @@ it may start runs in the background.
 
 ## Starting protected tickets
 
-Apart from "Ordinary Bullpen tickets" below, a ticket of a protected project (`bullpen`, `workbench`, `kegclaude`) starts
+Apart from "Ordinary Bullpen and Workbench tickets" below, a ticket of a protected project (`bullpen`, `workbench`, `kegclaude`) starts
 only after Kevin taps Approve in keg-stamper, or when he asks Leon for it in his own Telegram turn (BULLPEN-74; Keg's side is INFRA-91). Code:
 `src/ticket-starts.ts`, `src/clients/keg-ticket-starts.ts`, table `ticket_starts`.
 - **Asking.** On each beat, for each idle protected project, Bullpen takes the top Ready ticket that could start but
@@ -1956,37 +1957,46 @@ only after Kevin taps Approve in keg-stamper, or when he asks Leon for it in his
   `ticket_start_ask` or `ticket_start_answer`), and other projects go on.
 - **Record:** `ticket_start` events with the request id and `asked`, `approved`, `denied` or `denied_ticket_changed`.
 
-### Ordinary Bullpen tickets (BULLPEN-419)
+### Ordinary Bullpen and Workbench tickets (BULLPEN-419)
 
 Kevin allowed this permanently on 24 Dec 2026: an ordinary ticket in the `bullpen` project starts without a tap when
-someone he trusts filed it. It covers no other project. Code: `src/scheduler/self-start-rule.ts` (the rule and the word
-list), `src/scheduler/sensitivity-check.ts` (the check), `src/scheduler/auto-dispatch.ts`. It replaced the one-off start
-window of 23 to 25 December (BULLPEN-326).
+someone he trusts filed it. On 27 Dec 2026 he extended this to Workbench (`bench`); it covers no other project. Code: `src/scheduler/self-start-rule.ts` (the fixed rules),
+`src/scheduler/sensitivity-check.ts` (the model check), `src/scheduler/auto-dispatch.ts`. It replaced the one-off start
+window of 23 to 25 December (BULLPEN-326). On 27 Dec 2026 Kevin let a second agent decide which tickets need his OK, so
+the word list is gone (BULLPEN-583).
 
 A ticket starts by the rule only when all of this holds; anything else asks Kevin:
 
 - **Creator.** Workbench authenticated the creator as `human` or `claude-mac` (`created_by_authenticated`); the name alone
   never counts, and neither does `BULLPEN_SELF_TRUSTED_CREATORS`. The ticket is not marked as from outside.
-- **No reason to ask.** No human-held, `needs-kevin` or unreadable label, no earlier denial, no start request still waiting for an answer.
-- **Word list.** Title, description, acceptance and labels hold no sensitive word, look-alike spelling or unusual character.
-  It is coarse on purpose: a mere mention of a token or an approval asks.
+- **Editor.** Workbench vouches for the last edit of the text and labels (`text_edited_by_authenticated`) and names
+  `human` or `claude-mac` (`text_edited_by`). No recorded editor asks.
+- **No reason to ask.** No unreadable label, no earlier denial, no start request still waiting for an answer.
+- **Labels.** None of `security`, `security-core`, `money`, `public`, `player-data`, `secrets`, `needs-kevin` (or anything
+  starting with it), `design-choice`, `decision`, `human`, `human-only`, `human-step`, `hold`, `on-hold`. Case, spaces,
+  underscores, hyphens of any kind and invisible characters make no difference.
+- **Readable.** At most 30,000 characters, no control or invisible characters, no compatibility forms that turn into
+  plain letters (full-width, circled, ligatures), and no letter other than A to Z once accents are removed, apart from
+  `ß`, `æ`, `Æ`, `œ` and `Œ`.
+- **Destructive commands.** The ticket holds no `DROP TABLE`/`COLUMN`/`INDEX`/`VIEW`/`DATABASE`/`SCHEMA`, `TRUNCATE`,
+  `DELETE FROM`, or `rm` with a recursive or force flag. Naming a module that decides approval is left to the check.
 - **The check.** A separate Opus query with no tools but its verdict reads the current text as untrusted data and answers
-  `ordinary`, `sensitive` or `unclear`. Sensitive is anything that touches approvals, logins, secrets, money, deleting
-  data, Jonas, the tests, review and guarded push a change must pass, the instructions agents follow, or this rule, check
-  and list. Only `ordinary` starts. Since 26 Dec 2026 (Kevin) Bullpen's own picking, scheduling, pacing and release code is
-  ordinary unless it also touches one of those.
+  `ordinary`, `sensitive` or `unclear`. Sensitive is anything that touches Kevin's list: money, player data, logins,
+  secrets, approval and access rules (the tests, review and guarded push, agents' instructions, and any code that decides
+  approval, release review or access), deleting data, installs on Jonas or Manta, anything public for the first time, or product direction.
+  Only `ordinary` starts.
 
 A verdict is kept for exactly the text and labels it read (`self_start_check` event), so an edit is checked again. After
-the claim the supervisor tests the creator, labels, words, denials and the verdict once more on the claimed text, and
+the claim the supervisor tests the creator, editor, fixed rules, denials and the verdict once more on the claimed text, and
 releases the ticket if any fails (`start_text_changed`). A failed check (error, 60 s timeout, no verdict) asks Kevin, is
 tried again after an hour, and ends the checks of that beat. At most 5 new texts are checked per beat, and none while usage limits refuse the
 start; a ticket not checked yet neither starts nor asks. Every other brake (holds, pauses, caps, a waiting release) still
 applies, and a sensitive ticket is asked about even when an ordinary one starts on the same beat.
 
-Keg has its own rule that approves trusted-creator tickets without a tap (BULLPEN-126). In `bullpen` that approval no longer
+Keg has its own rule that approves trusted-creator tickets without a tap (BULLPEN-126). In `bullpen` and `bench` that approval no longer
 starts a ticket the rule above refuses: Keg cannot be asked for a tap any more, so Bullpen puts one list per project in
 Kevin's queue, replaced while it waits when a ticket joins it and sent again a day after he has seen it for any still
-waiting, and he starts each by typing `start BULLPEN-n`. Bullpen reads Keg's `decided_by`: `auto` is Keg's rule. When the field is
+waiting, and he starts each by typing `start BULLPEN-n` or `start BENCH-n`. Bullpen reads Keg's `decided_by`: `auto` is Keg's rule. When the field is
 missing and the creator is one Keg's rule trusts, Bullpen treats it as Keg's rule, whatever the labels say now.
 
 Record: a `self_start` event per start, and `basis: self_start_rule` on its `dispatch` event. To stop the rule at once,
@@ -2125,6 +2135,28 @@ event (stage `document digest`) and the next published document writes the full 
   the same way and appends them to the ticket's result (a `result_pictures` event; a picture it cannot read or
   upload is named there). The live check's before/after screenshots still go to Telegram only.
 
+## Weekly reports (BULLPEN-594)
+
+Job kind `report`. The job ticks every hour; the report week is the latest Tuesday 02:00 America/Toronto, whatever
+`BULLPEN_TZ` says. The first week is 2027-01-05. A report is one definition in `src/reports/` (name, heading, first day,
+how to build it) passed to `createReportRunner`; a second report adds a definition and a seed job.
+
+- A week ends with an `events` row of kind `report` and status `ok` or `gave_up`. A denied pacer (priority 2) or a
+  failed run is recorded and tried again next tick, at most 3 model runs a week. From 09:00 on Tuesday the pacer's
+  weekly pace line is skipped.
+- With no report by 09:00, or after 3 failed runs, one document with the report's title says it is late or failed and
+  why. A week given up after a late notice adds a second one titled `... (failed)`. A later success saves the real
+  report under the same title.
+- `weekly-patterns-report`: one run on Sonnet (at most $5, 40 turns, 20 min) with the audit's read tools, plus
+  `code_changes` (commits on `origin/main` of active projects, run as the coordinator user with no token, fenced and
+  redacted; a commit's diff only if it is on `origin/main`). At most 3 findings; one with no real evidence id is
+  dropped. Saved in project `bullpen`, submitted for Kevin's review only when it lists a newly proven lesson. Findings use the self-audit's catalogue (places and suspected cause in `audit_finding_details`),
+  including verified fixes and lessons. No ticket is filed, except at once for a security hole, data loss or broken
+  production.
+- After the first successful patterns report the jobs `self-audit`, `self-audit-retry` and `self-audit-weekly` are
+  switched off and stay off (also after a restart). Their week-in-review and test value sections and their per-finding
+  tickets end with them. Until then they run as described below.
+
 ## Self-audit
 
 Leon's weekly review of Bullpen: one read-only model run with a fresh context. It takes what Leon and the
@@ -2207,13 +2239,14 @@ a finding in category `security`, or a newly proven lesson sends it to Kevin's r
 A lesson is a problem coordinators of at least two projects reported. It becomes advice in coordinator prompts only in
 words Kevin types. The model's text is evidence for Kevin and never reaches a coordinator's prompt.
 
-1. **Proposed.** The self-audit names a repeated problem in `submit_findings.lessons` with the `retro` event ids it read
+1. **Proposed.** The weekly patterns report (and the self-audit until it is switched off) names a repeated problem in `submit_findings.lessons` with the `retro` event ids it read
    and any memory file that mentions it. Code refuses it (a `lesson` event, `change: refused`) if an id was not read, is
    not a retro, belongs to no configured project, crosses sandboxes, or the text looks like a secret. The same lesson
    (known id, same wording or same evidence) is kept once and gains the evidence.
 2. **Proven.** Retros from two projects in the last 90 days. Memory notes are listed as support but never count: any
-   coordinator of the same user can write them. A newly proven lesson is listed once in the audit report under
-   `## Repeated lessons` (that alone is reason to file a report).
+   coordinator of the same user can write them. A newly proven lesson is listed once in the report under
+   `## Repeated lessons` (that alone is reason to file a self-audit report), and that report is submitted for Kevin's
+   review. The patterns report marks it listed only after the submit succeeds; else the next report lists it again.
 3. **In use.** `/lesson <n>` shows the evidence, then `/lesson <n> use <your words>` puts those words in the prompts
    under `## Lessons from earlier runs`. At most 300 characters; refused if they repeat the model's text or look like a
    secret. Two matching reports show that a problem repeats, not that the advice is right: that judgement is Kevin's.
@@ -2228,12 +2261,12 @@ words Kevin types. The model's text is evidence for Kevin and never reaches a co
 | `/lesson 3 drop` | Revokes it |
 
 **Revoking outdated advice.** Coordinators are asked to report `lesson 3 is outdated` in their retro. The next filed
-audit report, `/lessons` and `/lesson 3` then show it. Send `/lesson 3 drop` (or `use` with corrected words). It takes
+weekly report, `/lessons` and `/lesson 3` then show it. Send `/lesson 3 drop` (or `use` with corrected words). It takes
 effect with the next prompt Bullpen builds; a run already going keeps what it was told. A dropped lesson is not
 proposed again; `/lesson 3 use <words>` brings it back while it is still proven.
 
 **Boundaries.** A lesson belongs to one sandbox (normal, guarded or prototype), taken from its evidence, and reaches only
-projects of that sandbox, `for all` included. The text of a guarded or prototype lesson stays out of the audit report.
+projects of that sandbox, `for all` included. The text of a guarded or prototype lesson stays out of the report.
 A project gets at most 8 lessons.
 
 **Provenance.** Tables `lessons`, `lesson_evidence` and `lesson_notes`; every change is a `lesson` event with the words
@@ -3094,7 +3127,7 @@ With it on:
 
 ## Trusted-creator starts (BULLPEN-126)
 
-Keg decides every start approval. Since INFRA-123 (live) Keg approves a protected project's ticket by rule, with no tap, when Workbench shows an authenticated creator `human` or `claude-mac` and no label that keeps it with a human, and records it with `decided_by=auto` and the rule. Bullpen already reads that approval like a tap (`ticketStarts.status`), except in `bullpen` (see "Ordinary Bullpen tickets"), so the start itself needed no change. What this flag changes is Bullpen's queue and voice.
+Keg decides every start approval. Since INFRA-123 (live) Keg approves a protected project's ticket by rule, with no tap, when Workbench shows an authenticated creator `human` or `claude-mac` and no label that keeps it with a human, and records it with `decided_by=auto` and the rule. Bullpen already reads that approval like a tap (`ticketStarts.status`), except in `bullpen` and `bench` (see "Ordinary Bullpen and Workbench tickets"), so the start itself needed no change. What this flag changes is Bullpen's queue and voice.
 
 **Outside Workbench, off by default (`BULLPEN_TRUSTED_STARTS`, exactly `on` enables).** It stays off after BULLPEN-163 turned the other new flags on: it starts trusted-creator tickets without Kevin's tap, loosening an approval gate, so only Kevin turns it on. Off: the heartbeat asks about one start at a time per project, and Leon's prompt is the unchanged base prompt. To turn it on, add `"BULLPEN_TRUSTED_STARTS": "on"` to bullpen's `env` in `services/keg-config/catalog.json` (jonas-config) and let Keg apply the config; remove the line to turn it off.
 

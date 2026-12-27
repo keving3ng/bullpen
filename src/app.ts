@@ -24,6 +24,8 @@ import { query } from '@anthropic-ai/claude-agent-sdk';
 import { createDocumentDigest } from './documents/digest.js';
 import { PROPOSAL_AGENT } from './coordinator/repo-proposal.js';
 import { createAuditRunner, runAudit } from './audit/agent.js';
+import { patternsReport } from './reports/patterns.js';
+import { createReportRunner } from './reports/weekly.js';
 import { latestAuditLine, learnedChangedLine } from './audit/report.js';
 import { ensureTranscriptsDir, pruneTranscripts, transcriptsDirFor } from './audit/transcripts.js';
 import { createBlogRunner, runBlogDraft } from './blog/draft.js';
@@ -126,7 +128,7 @@ import { DB_FILE_NAME, openDatabase } from './store/db.js';
 import { applyCodeLifecycles, requeueCodeLifecycleTickets } from './project-lifecycle.js';
 import { appendEvent } from './store/events.js';
 import type { NewEvent } from './store/events.js';
-import { jobReports, ROTATION_JOB_NAME, seedBuiltinJobs, syncAuditJobs, syncBlogJob, syncChatgptJob, syncHousekeepingJobs, syncShadowJudgeJob } from './store/jobs.js';
+import { jobReports, retireSelfAuditOnceReplaced, ROTATION_JOB_NAME, seedBuiltinJobs, syncAuditJobs, syncBlogJob, syncChatgptJob, syncHousekeepingJobs, syncShadowJudgeJob } from './store/jobs.js';
 import type { JobKind } from './store/jobs.js';
 import { Redactor } from './store/redact.js';
 import { meteredQuery } from './usage/model-calls.js';
@@ -335,6 +337,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   seedDirectiveZero(db);
   seedBuiltinJobs(db, config.heartbeatMinutes);
   syncAuditJobs(db, config.factoryPhase);
+  retireSelfAuditOnceReplaced(db);
   syncBlogJob(db, config.blogSchedule);
   syncShadowJudgeJob(db, isShadowOn(config.shadow));
   syncChatgptJob(db, config.chatgptUsers !== undefined);
@@ -897,6 +900,24 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       now,
     }, scope, usage),
   });
+  const report = createReportRunner({
+    db,
+    redactor,
+    now,
+    pacer,
+    activeRuns: () => supervisor.activeRuns().length,
+    createDocument: (input) => workbenchFor(AUDIT_AGENT).createDocument(input),
+  }, [patternsReport({
+    query: auditQuery({ getSecret, buildEnv: buildLeonEnv, cwd: config.dataDir, pacer, meter: { db, redactor, usageRows, workload: 'audit' } }),
+    db,
+    redactor,
+    workbench: workbenchFor(AUDIT_AGENT),
+    transcriptsDir,
+    memory: createMemoryReader({ memory: leonMemory, projects: config.projects }),
+    projects: config.projects,
+    repos: { projects: config.projects, listProjects: () => workbenchFor(AUDIT_AGENT).listProjects(), repoOf: (project) => supervisor.repoOf(project) },
+    now,
+  })]);
   const questionCheckClient = async (): Promise<WorkbenchQuestionCheckClient | undefined> => {
     const token = await getSecret('workbench-question-token').catch(() => '');
     return token === '' ? undefined : createWorkbenchQuestionCheckClient({ baseUrl: config.workbenchUrl, agent: GATEKEEPER_AGENT, fetch: deps.fetch, token });
@@ -1022,6 +1043,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       rotation,
       prompt: createPromptRunner({ leon, notifier, db }),
       audit,
+      report,
       shadow_judge: shadowJudge,
       triage,
       boardroom_asks: checkThenPost,

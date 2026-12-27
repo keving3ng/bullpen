@@ -1,7 +1,8 @@
 export const PHONE_LINE_LIMIT = 160;
 export const PHONE_BUBBLE_LIMIT = 1200;
 
-const CODE_FENCE = '```';
+const FENCE_LINE = /(?:^|\n)[^\S\n]*```[^\n]*?(?=\r?\n|$)/g;
+const EXCESS_BLANK_LINES = /\n{3,}/g;
 const BOLD_PATTERN = /\*\*(.+?)\*\*/g;
 const INLINE_CODE_PATTERN = /(`[^`]*`)/;
 const HEADING_PATTERN = /^#{1,6}\s+/;
@@ -43,30 +44,49 @@ function breakLongLine(line: string): string[] {
   return [first, ...rest].flatMap(wrapAtClauses);
 }
 
-function isFence(line: string): boolean {
-  return line.trimStart().startsWith(CODE_FENCE);
+function splitFencedCode(text: string): string[] {
+  const parts: string[] = [];
+  let start = 0;
+  for (const match of text.matchAll(FENCE_LINE)) {
+    const fence = match[0];
+    const boundary = parts.length % 2 === 0
+      ? match.index + (fence.startsWith('\n') ? 1 : 0)
+      : match.index + fence.length;
+    parts.push(text.slice(start, boundary));
+    start = boundary;
+  }
+  parts.push(text.slice(start));
+  return parts;
+}
+
+export function collapseBlankLines(text: string): string {
+  return splitFencedCode(text).map((part, index) => (index % 2 === 0 ? part.replace(EXCESS_BLANK_LINES, '\n\n') : part)).join('');
 }
 
 export function layoutForPhone(text: string): string {
-  const out: string[] = [];
-  let inCode = false;
-  for (const raw of text.replace(/\r\n/g, '\n').split('\n')) {
-    if (isFence(raw)) {
-      inCode = !inCode;
-      out.push(raw.trimEnd());
-      continue;
-    }
-    if (inCode) {
-      out.push(raw);
-      continue;
-    }
-    out.push(...breakLongLine(stripMarkdown(raw.trimEnd())));
+  const parts = splitFencedCode(text);
+  return parts.map((part, index) => {
+    if (index % 2 === 1) return part;
+    const prose = part.replace(/\r\n/g, '\n').split('\n')
+      .flatMap((line) => breakLongLine(stripMarkdown(line.trimEnd())))
+      .join('\n').replace(EXCESS_BLANK_LINES, '\n\n');
+    const trimmedStart = index === 0 ? prose.trimStart() : prose;
+    return index === parts.length - 1 ? trimmedStart.trimEnd() : trimmedStart;
+  }).join('');
+}
+
+function splitParagraphs(text: string): string[] {
+  const sections = [''];
+  for (const [index, part] of splitFencedCode(text).entries()) {
+    const [first = '', ...rest] = index % 2 === 0 ? part.split('\n\n') : [part];
+    sections[sections.length - 1] += first;
+    for (const section of rest) sections.push(section);
   }
-  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  return sections.filter((section) => section.trim().length > 0);
 }
 
 export function phoneBubbles(text: string): string[] {
-  const sections = text.split('\n\n').filter((section) => section.trim().length > 0);
+  const sections = splitParagraphs(text);
   const bubbles: string[] = [];
   let current = '';
   for (const section of sections) {
@@ -88,17 +108,12 @@ function withoutInlineCode(line: string): string {
 
 export function phoneFormatProblems(text: string): string[] {
   const problems: string[] = [];
-  let inCode = false;
-  for (const line of text.split('\n')) {
-    if (isFence(line)) {
-      inCode = !inCode;
-      continue;
-    }
-    if (inCode) continue;
+  const prose = splitFencedCode(text).filter((_part, index) => index % 2 === 0);
+  for (const line of prose.flatMap((part) => part.split('\n'))) {
     if (line.length > PHONE_LINE_LIMIT) problems.push(`line over ${PHONE_LINE_LIMIT} chars: ${line.slice(0, 40)}…`);
     if (HEADING_PATTERN.test(line)) problems.push(`markdown heading: ${line.slice(0, 40)}`);
     if (/\*\*.+?\*\*/.test(withoutInlineCode(line))) problems.push(`markdown bold: ${line.slice(0, 40)}`);
   }
-  if (/\n{3,}/.test(text)) problems.push('more than one blank line in a row');
+  if (prose.some((part) => part.search(EXCESS_BLANK_LINES) >= 0)) problems.push('more than one blank line in a row');
   return problems;
 }

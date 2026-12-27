@@ -12,7 +12,7 @@ import type { DatedEvidence, FindingObservation, FindingState, FindingRelease, F
 
 export const FINDING_CATEGORIES = ['failure', 'duplication', 'knowledge', 'friction', 'tooling', 'security', 'idea'] as const;
 export const MAX_FINDINGS = 3;
-const MAX_VERIFIED_FIXES = 20;
+export const MAX_VERIFIED_FIXES = 20;
 const TICKET_ID_PATTERN = /^[A-Z][A-Z0-9]*-[0-9]+$/;
 const MAX_TITLE_CHARS = 120;
 const MAX_RECOMMENDATION_CHARS = 2000;
@@ -21,14 +21,14 @@ const MAX_REF_CHARS = 64;
 const AUDIT_LINE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const EVENT_ID_PATTERN = /^[1-9][0-9]{0,15}$/;
 
-const EVIDENCE_SCHEMA = z.object({
+export const EVIDENCE_SCHEMA = z.object({
   kind: z.enum(['event', 'run']).describe('event: an id from audit_events; run: a run id from audit_runs'),
   ref: z.string().min(1).max(MAX_REF_CHARS),
 });
 
 const FINDING_ID_SCHEMA = z.string().regex(FINDING_ID_PATTERN, 'not a finding id (AF- and 10 hex)');
 
-const FINDING_SCHEMA = z.object({
+export const FINDING_SCHEMA = z.object({
   finding_id: FINDING_ID_SCHEMA.optional()
     .describe('The id of a known finding (from the list in your prompt) when this is the same issue with the same cause; omit for a new one'),
   title: z.string().trim().min(1).max(MAX_TITLE_CHARS),
@@ -41,7 +41,7 @@ const FINDING_SCHEMA = z.object({
     .describe('What acting on this finding needs Kevin to decide: money, security or access, something public or a launch, product direction, or a standing approval. none: no such decision. Omit when unsure'),
 });
 
-const VERIFIED_FIX_SCHEMA = z.object({
+export const VERIFIED_FIX_SCHEMA = z.object({
   finding_id: FINDING_ID_SCHEMA,
   evidence: z.array(EVIDENCE_SCHEMA).min(1).max(MAX_EVIDENCE)
     .describe('Event or run ids dated after the finding\'s last evidence that show the issue no longer happens'),
@@ -61,7 +61,7 @@ export type Finding = z.output<typeof FINDING_SCHEMA>;
 export type VerifiedFix = z.output<typeof VERIFIED_FIX_SCHEMA>;
 export type Evidence = z.output<typeof EVIDENCE_SCHEMA>;
 
-function evidenceExists(db: DatabaseSync, evidence: Evidence): boolean {
+export function evidenceExists(db: DatabaseSync, evidence: Evidence): boolean {
   if (evidence.kind === 'run') return db.prepare('SELECT 1 FROM runs WHERE id = ?').get(evidence.ref) !== undefined;
   if (!EVENT_ID_PATTERN.test(evidence.ref)) return false;
   return db.prepare('SELECT 1 FROM events WHERE id = ?').get(Number(evidence.ref)) !== undefined;
@@ -199,11 +199,14 @@ export function isAuditWeekSettled(db: DatabaseSync, week: string): boolean {
   return row !== undefined;
 }
 
+const SUCCESSFUL_REVIEW = "(kind = 'audit' OR (kind = 'report' AND json_extract(payload, '$.report') = 'weekly-patterns-report')) "
+  + "AND json_extract(payload, '$.status') = 'ok'";
+
 export function latestAuditLine(db: DatabaseSync, now: Date): string | undefined {
   const since = new Date(now.getTime() - AUDIT_LINE_MAX_AGE_MS).toISOString();
   const row = db
     .prepare(
-      "SELECT payload FROM events WHERE kind = 'audit' AND json_extract(payload, '$.status') = 'ok' "
+      `SELECT kind, payload FROM events WHERE ${SUCCESSFUL_REVIEW} `
         + "AND json_extract(payload, '$.docId') IS NOT NULL AND json_extract(payload, '$.at') >= ? "
         + "AND json_extract(payload, '$.at') <= ? ORDER BY id DESC LIMIT 1",
     )
@@ -213,6 +216,7 @@ export function latestAuditLine(db: DatabaseSync, now: Date): string | undefined
   if (typeof payload !== 'object' || payload === null) return undefined;
   const { docId, findings, review } = payload as Record<string, unknown>;
   if (typeof docId !== 'string' || typeof findings !== 'number') return undefined;
+  if (row['kind'] === 'report') return `Weekly patterns report: ${findings} findings (${docId})`;
   return `Weekly review: ${findings} findings${review === false ? ', no decision needed' : ' for review'} (${docId})`;
 }
 
@@ -220,6 +224,7 @@ const LEARNED_WINDOW_MS = 24 * 60 * 60 * 1000;
 const TOKENS_PER_K = 1000;
 
 interface RecentAudit {
+  source: 'audit' | 'report';
   findings: number;
   docId: string | undefined;
   tokens: number | undefined;
@@ -228,7 +233,7 @@ interface RecentAudit {
 function recentAudit(db: DatabaseSync, since: string, now: Date): RecentAudit | undefined {
   const row = db
     .prepare(
-      "SELECT payload FROM events WHERE kind = 'audit' AND json_extract(payload, '$.status') = 'ok' "
+      `SELECT kind, payload FROM events WHERE ${SUCCESSFUL_REVIEW} `
         + "AND json_extract(payload, '$.at') >= ? AND json_extract(payload, '$.at') <= ? ORDER BY id DESC LIMIT 1",
     )
     .get(since, now.toISOString());
@@ -237,6 +242,7 @@ function recentAudit(db: DatabaseSync, since: string, now: Date): RecentAudit | 
   if (typeof payload !== 'object' || payload === null) return undefined;
   const { docId, findings, tokens } = payload as Record<string, unknown>;
   return {
+    source: row['kind'] === 'report' ? 'report' : 'audit',
     findings: typeof findings === 'number' ? findings : 0,
     docId: typeof docId === 'string' ? docId : undefined,
     tokens: typeof tokens === 'number' ? tokens : undefined,
@@ -257,8 +263,8 @@ export function learnedChangedLine(db: DatabaseSync, now: Date): string | undefi
   const parts: string[] = [];
   if (audit !== undefined) {
     const doc = audit.docId === undefined ? '' : ` (${audit.docId})`;
-    parts.push(`${audit.findings} audit findings${doc}`);
-    if (audit.tokens !== undefined && audit.tokens > 0) parts.push(`audit used ${Math.round(audit.tokens / TOKENS_PER_K)}k tokens`);
+    parts.push(`${audit.findings} ${audit.source} findings${doc}`);
+    if (audit.tokens !== undefined && audit.tokens > 0) parts.push(`${audit.source} used ${Math.round(audit.tokens / TOKENS_PER_K)}k tokens`);
   }
   if (retros > 0) parts.push(`${retros} ticket ${retros === 1 ? 'retro' : 'retros'}`);
   if (shadow.turns > 0) parts.push(shadowPart(shadow));

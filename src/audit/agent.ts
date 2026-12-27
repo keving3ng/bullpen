@@ -81,7 +81,7 @@ function auditPrompt(scope: AuditScope, known: string): string {
   return `Audit the ${windowWords(scope)} of Bullpen now. Use the audit tools, then call submit_findings once.\n\n${known}`;
 }
 
-function knownFindingsNote(db: DatabaseSync): string {
+export function knownFindingsNote(db: DatabaseSync): string {
   const known = knownOpenFindings(db, KNOWN_FINDINGS_IN_PROMPT).map((finding) => ({
     finding_id: finding.id, category: finding.category, state: finding.state, title: finding.title,
     first_seen: finding.firstSeen, last_evidence_at: finding.lastEvidenceAt ?? null,
@@ -161,10 +161,10 @@ export interface AuditSession {
   listed?: Set<string>;
 }
 
-function defineAuditTool<S extends z.ZodRawShape>(
+export function defineAuditTool<S extends z.ZodRawShape>(
   deps: AuditReadDeps,
   session: ReadToolSession,
-  name: (typeof AUDIT_TOOL_NAMES)[number],
+  name: string,
   description: string,
   shape: S,
   body: ToolBody<S>,
@@ -292,7 +292,10 @@ const OPEN_TICKETS_SHAPE = {
   project: z.string().min(1).max(64).optional().describe('Workbench project id; default bullpen'),
 };
 
-async function readOpenTickets(deps: AuditDeps, session: AuditSession, project: string): Promise<string> {
+type TicketListDeps = AuditReadDeps & Pick<AuditDeps, 'workbench'>;
+type TicketListSession = ReadToolSession & Pick<AuditSession, 'listed'>;
+
+async function readOpenTickets(deps: TicketListDeps, session: TicketListSession, project: string): Promise<string> {
   const tickets = (await deps.workbench.listTasks(project, 'active')).map((ticket) => ({ id: ticket.id, status: ticket.status, title: ticket.title }));
   if (project === AUDIT_WORKBENCH_PROJECT) {
     for (const ticket of tickets) session.listed?.add(ticket.id);
@@ -300,11 +303,15 @@ async function readOpenTickets(deps: AuditDeps, session: AuditSession, project: 
   return fenceUntrusted('events', JSON.stringify(tickets));
 }
 
+export function openTicketsTool(deps: TicketListDeps, session: TicketListSession): SdkMcpToolDefinition {
+  return defineAuditTool(deps, session, 'audit_open_tickets', 'Open tickets of one Workbench project: id, status and title.', OPEN_TICKETS_SHAPE,
+    (input) => readOpenTickets(deps, session, input.project ?? AUDIT_WORKBENCH_PROJECT));
+}
+
 export function buildAuditTools(deps: AuditDeps, session: AuditSession): SdkMcpToolDefinition[] {
   return [
     ...buildAuditReadTools(deps, session),
-    defineAuditTool(deps, session, 'audit_open_tickets', 'Open tickets of one Workbench project: id, status and title.', OPEN_TICKETS_SHAPE,
-      (input) => readOpenTickets(deps, session, input.project ?? AUDIT_WORKBENCH_PROJECT)),
+    openTicketsTool(deps, session),
     defineAuditTool(deps, session, 'submit_findings', 'Submit your findings once (at most 3), each with event or run ids as evidence.', SUBMIT_FINDINGS_SHAPE,
       async (input) => submitFindings(session, input.findings, input.verified_fixes, input.lessons, input.test_reviews)),
   ];
@@ -321,7 +328,7 @@ function tokensOf(message: SDKMessage): number | undefined {
   return message.type === 'result' ? message.usage.input_tokens + message.usage.output_tokens : undefined;
 }
 
-async function linkedTicketStates(deps: AuditDeps, findings: readonly Finding[]): Promise<{ waiting: Set<string>; unblocked: Set<string> }> {
+export async function linkedTicketStates(deps: Pick<AuditDeps, 'db' | 'redactor' | 'workbench'>, findings: readonly Finding[]): Promise<{ waiting: Set<string>; unblocked: Set<string> }> {
   const linked = [...findings.flatMap((finding) => evidenceTickets(deps.db, finding.evidence)), ...waitingFindings(deps.db).flatMap((record) => record.tickets)];
   const tickets = [...new Set(linked)];
   const states = await Promise.allSettled(tickets.map((ticket) => deps.workbench.getTicketState(ticket)));

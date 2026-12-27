@@ -17,6 +17,8 @@ export interface WorkbenchTicket {
   priority: number;
   createdBy: string;
   createdByAuthenticated?: boolean;
+  textEditedBy?: string;
+  textEditedByAuthenticated?: boolean;
   createdAt?: number;
   blockedBy?: string[];
   dependsOn?: string[];
@@ -196,6 +198,7 @@ function ticketFromJson(raw: unknown): WorkbenchTicket {
     priority: priorityField(raw['priority']),
     createdBy: stringField(raw, 'created_by'),
     createdByAuthenticated: raw['created_by_authenticated'] === true,
+    ...editorFields(raw),
     createdAt: epochSecondsField(raw['created_at']),
     blockedBy: stringList(raw['blocked_by']).map((id) => id.toUpperCase()),
     dependsOn: stringList(raw['depends_on']).map((id) => id.toUpperCase()),
@@ -203,6 +206,14 @@ function ticketFromJson(raw: unknown): WorkbenchTicket {
     externalSource: isExternalSource(raw['source']),
     ...modelFields(raw),
     ...scoreField(raw['score']),
+  };
+}
+
+function editorFields(raw: JsonRecord): Pick<WorkbenchTicket, 'textEditedBy' | 'textEditedByAuthenticated'> {
+  const editor = raw['text_edited_by'];
+  return {
+    ...(typeof editor === 'string' ? { textEditedBy: editor } : {}),
+    ...(raw['text_edited_by_authenticated'] === true ? { textEditedByAuthenticated: true } : {}),
   };
 }
 
