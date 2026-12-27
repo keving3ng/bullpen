@@ -1100,8 +1100,19 @@ pull request of a PR-mode project. Docs projects and `none` projects are never c
    proxy, host names the browser would resolve itself resolve to nothing, background networking is off, and the
    proxy closes when the shot ends. 
    Shots run one at a time, each fails after 45 s,
-   and every process of that user is killed before and after each one. Prototype sites are never opened in a browser (they are built by
-   web-reading prototype coordinators).
+   and every process of that user is killed before and after each one.
+
+   **Prototype sites.** Kevin's own prototypes may be opened in this sandboxed browser to take screenshots
+   (BULLPEN-493), although web-reading prototype coordinators build them, so their pages are untrusted. The limits:
+   only when Kevin asks in the prototype's project topic (the live check itself still takes none); only the address
+   in Keg's record (`GET /api/prototypes`, `url`) of that prototype while its state is `active`, and only when it is
+   `https` on a `<name>.protos.` host; every redirect and subresource is held by the same per-shot proxy to that one
+   origin, so no other prototype or service is reachable; a page that answers the anonymous read with a redirect is
+   not opened at all; the screenshot user, the guards and the switch above are unchanged.
+   **Network step, outside this repo.** Keg's prototype site (jonas-config
+   `services/keg-config/keg_config/prototype_routes.py`, `render`) answers 403 to every container, Bullpen included.
+   Until it admits GET and HEAD from the `bullpen` container's own addresses, ahead of its `@refused` rule, no
+   prototype picture can be taken.
    A skipped or failed screenshot is a `warn` event (stage `live_check_screenshot`) and never changes the outcome.
 
 Every outcome is a `health` event with `stage: live_check` and `result` `passed` or `blocked`. A pass adds its
@@ -2716,8 +2727,9 @@ the project's open tickets, its last five runs, and the start of the README for 
 project topic, asked to see the app, it answers with a fresh screenshot of the live home page: only with
 `BULLPEN_SCREENSHOTS=on`, only for Keg and push projects with a `health_url`, at the address in the project's
 config, under the page guards and sandbox of the live check ("Independent live check", step 4; `live_check_proofs`
-does not limit it, since Kevin asked). When none can be taken it says so. It cannot
-take screenshots of prototypes: their sites are never opened in a browser, and it says so. Its only tool is `decide`; the
+does not limit it, since Kevin asked). A prototype project's topic gets a picture of its registered address the same
+way ("Independent live check", step 4). A prototype's own bot cannot send pictures, and its facts say so. When none
+can be taken it says so. Its only tool is `decide`; the
 project comes from the bot or topic, never from the text; the facts, the last eight turns of the conversation (six
 hours, table `router_turns`) and the message are fenced as untrusted data. Each call asks the usage pacer first at
 priority 1 (not the overall run ceiling, since no run starts); a refusal, a failure or a timeout (60 s)

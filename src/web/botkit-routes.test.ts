@@ -176,8 +176,9 @@ test('BULLPEN-179: only an answer can ask for a screenshot, and the facts offer 
   const project = { name: 'overpour', workbenchProject: 'overpour', healthUrl: 'https://overpour.example.test/healthz' } as ProjectConfig;
   const cases: [ProjectConfig, boolean, RegExp][] = [
     [project, true, /can send a fresh screenshot of the home page/],
-    [project, false, /cannot take screenshots of this project/],
-    [{ ...project, prototype: 'gut-check' }, true, /cannot take screenshots of prototypes/],
+    [project, false, /cannot send a screenshot of this project here/],
+    [{ ...project, prototype: 'gut-check' }, true, /can send a fresh screenshot of the home page/],
+    [{ ...project, prototype: 'gut-check' }, false, /cannot send a screenshot of this project here/],
   ];
   for (const [target, canScreenshot, expected] of cases) {
     const facts = await routerFacts({ db, workbench: { listTasks: async () => [] }, prototype: async () => undefined, repoDocs: async () => [], canScreenshot: () => canScreenshot }, target);

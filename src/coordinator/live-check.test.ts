@@ -258,7 +258,7 @@ test('BULLPEN-90: no screenshot of a sign-in page or a secret, whether the raw p
   }
 });
 
-test('BULLPEN-179: a picture Kevin asks for keeps the page guards, and no browser opens a prototype or runs while screenshots are off (security)', async () => {
+test('BULLPEN-179: a picture Kevin asks for keeps the page guards, and no browser opens an unregistered prototype or runs while screenshots are off (security)', async () => {
   const cases: Array<[string, Parameters<typeof fixture>[1], Partial<ProjectConfig>, boolean, boolean]> = [
     ['own project', {}, {}, true, true],
     ['sign-in page', { home: '<title>Log in</title><input type="password">' }, {}, true, false],
@@ -359,6 +359,60 @@ test('BULLPEN-90 (directive #27): the browser\'s network reaches only the photog
   });
   assert.equal(await viaProxy(proxyPort, 'GET', `http://127.0.0.1:${site}/`), 'ECONNREFUSED', 'the proxy closes with the shot');
   for (const server of servers) server.close();
+});
+
+test('BULLPEN-493: a prototype is photographed only at its registered address (security)', async () => {
+  const address = 'https://gut.protos.keg.example.test';
+  const prototype: ProjectConfig = { ...KEG_PROJECT, name: 'proto-gut', prototype: 'gut', healthUrl: undefined } as ProjectConfig;
+  const cases: Array<[string, string | undefined, boolean]> = [
+    ['registered', `${address}/`, true],
+    ['no record', undefined, false],
+    ['plain http', 'http://gut.protos.keg.example.test/', false],
+    ['another prototype', 'https://other.protos.keg.example.test/', false],
+    ['not a prototype host', 'https://workbench.keg.example.test/', false],
+    ['not an address', 'gut', false],
+  ];
+  for (const [label, registered, taken] of cases) {
+    const f = fixture({ calls: [] });
+    const { screenshot, ...off } = f.deps;
+    const opened: string[] = [];
+    const camera: LiveCheckDeps['screenshot'] = async (url) => { opened.push(url); assert.ok(screenshot); return screenshot(url); };
+    const gate = new LiveCheckGate({ ...off, screenshot: camera, prototypeAddress: async (name) => (name === 'gut' ? registered : undefined) });
+    assert.equal((await gate.photographOnRequest(prototype)) !== undefined, taken, label);
+    assert.deepEqual(opened, taken ? [`${address}/`] : [], label);
+    assert.deepEqual(f.fetched, taken ? [`${address}/`] : [], label);
+  }
+});
+
+test('BULLPEN-493: a prototype page\'s redirects and subresources cannot leave its registered address (security)', async () => {
+  const address = 'https://gut.protos.keg.example.test';
+  const elsewhere = ['other.protos.keg.example.test:443', 'gut.protos.keg.example.test:8410', 'workbench:80', '127.0.0.1:8410'];
+  const answers: Array<number | undefined> = [];
+  const tunnel = (port: number, target: string): Promise<number | undefined> => new Promise((resolve) => {
+    const req = httpRequest({ host: '127.0.0.1', port, method: 'CONNECT', path: target });
+    req.on('connect', (res: IncomingMessage, socket: Socket) => { socket.destroy(); resolve(res.statusCode); });
+    req.on('error', () => resolve(undefined));
+    req.end();
+  });
+  const exec: CoordExec = async (args) => {
+    const shot = args.find((arg) => arg.startsWith('--screenshot='));
+    if (shot === undefined) return { code: 0, stdout: '', stderr: '' };
+    const port = Number(args.find((arg) => arg.startsWith('--proxy-server='))?.split(':').at(-1));
+    answers.push(...await Promise.all(elsewhere.map((target) => tunnel(port, target))));
+    writeFileSync(shot.slice('--screenshot='.length), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    return { code: 0, stdout: '<p></p>', stderr: '' };
+  };
+  const user = { uid: process.getuid?.() ?? 0, gid: process.getgid?.() ?? 0 };
+  const f = fixture({ calls: [] });
+  const camera = createChromiumScreenshot({ dataDir: f.deps.dataDir, user, exec });
+  const gate = new LiveCheckGate({ ...f.deps, screenshot: camera, prototypeAddress: async () => address });
+  const prototype: ProjectConfig = { ...KEG_PROJECT, name: 'proto-gut', prototype: 'gut', healthUrl: undefined } as ProjectConfig;
+  assert.notEqual(await gate.photographOnRequest(prototype), undefined);
+  assert.deepEqual(answers, [403, 403, 403, 403]);
+
+  const redirected = new LiveCheckGate({ ...f.deps, screenshot: camera, prototypeAddress: async () => address, fetch: (async () => new Response('', { status: 302, headers: { location: 'http://workbench/' } })) as typeof fetch });
+  assert.equal(await redirected.photographOnRequest(prototype), undefined);
+  assert.equal(answers.length, elsewhere.length, 'a redirecting page is never opened');
 });
 
 test('release fix: a prototype with no health URL passes on Keg\'s own release health; other projects without one still block', async () => {

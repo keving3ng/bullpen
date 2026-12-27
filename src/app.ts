@@ -482,6 +482,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     releases: (service, token) => kegReleases({ method: 'GET', path: `/api/services/${encodeURIComponent(service)}/releases`, token }),
     deployJob: (jobId, token) => kegReleases({ method: 'GET', path: `/api/jobs/${encodeURIComponent(jobId)}`, token }),
     prototypeHealth: async (name) => (await prototypeKeg.list()).items.find((item) => item.name === name)?.health ?? undefined,
+    prototypeAddress: async (name) => (await prototypeKeg.list()).items.find((item) => item.name === name && item.state === 'active')?.url,
     pushDeployment: async (project, commit) => {
       const slug = repoSlugOf(project.repo);
       if (slug === undefined) return `${project.repo} is not a GitHub repository Bullpen can read deployments of`;
@@ -1163,10 +1164,11 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     await sendToTopic(topicDeps, name, (target) => telegram.sendPhotos(caption, [photo], target));
     return true;
   };
-  const factsFor = async (match: (project: ProjectConfig) => boolean): Promise<string[]> => {
+  const factsFor = async (match: (project: ProjectConfig) => boolean, deps = factsDeps): Promise<string[]> => {
     const project = config.projects.find(match);
-    return project === undefined ? [] : routerFacts(factsDeps, project);
+    return project === undefined ? [] : routerFacts(deps, project);
   };
+  const textOnlyFactsDeps = { ...factsDeps, canScreenshot: () => false };
   const routeGroup = createGroupRouter({
     db,
     redactor,
@@ -1333,7 +1335,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     now: () => new Date(),
     ownerId: config.telegramOwnerId,
     route: routeToAction,
-    facts: (prototype: { name: string }) => factsFor((project) => project.prototype === prototype.name),
+    facts: (prototype: { name: string }) => factsFor((project) => project.prototype === prototype.name, textOnlyFactsDeps),
   };
   const server = createHealthServer({
     botkit: {

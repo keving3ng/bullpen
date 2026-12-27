@@ -67,6 +67,12 @@ export function mayPhotograph(project: ProjectConfig): boolean {
   return needsLiveCheck(project) && project.prototype === undefined;
 }
 
+export function registeredPrototypeOrigin(name: string, address: string): string | undefined {
+  if (!URL.canParse(address)) return undefined;
+  const url = new URL(address);
+  return url.protocol === 'https:' && url.hostname.startsWith(`${name}.protos.`) ? url.origin : undefined;
+}
+
 export function pagesNamedBy(...texts: readonly string[]): string[] {
   const routes = texts.flatMap((text) => [...text.matchAll(ROUTE_PATTERN)].filter((match) => isPageRoute(text, match)).map((match) => match[0]));
   return [...new Set(routes)].slice(0, MAX_EXTRA_PAGES);
@@ -395,6 +401,7 @@ export interface LiveCheckDeps extends CheckerDeps {
   releases: (service: string, token: string) => Promise<unknown>;
   deployJob?: (jobId: string, token: string) => Promise<unknown>;
   prototypeHealth?: (name: string) => Promise<PrototypeHealth | undefined>;
+  prototypeAddress?: (name: string) => Promise<string | undefined>;
   screenshot?: (url: string) => Promise<{ png: Uint8Array; dom: string }>;
   sendScreenshots?: (pair: ScreenshotPair) => Promise<void>;
   uiSmoke?: (project: ProjectConfig, commit: string) => Promise<UiSmokeProof>;
@@ -476,13 +483,23 @@ export class LiveCheckGate {
   }
 
   canPhotographOnRequest(project: ProjectConfig): boolean {
-    return this.deps.screenshot !== undefined && mayPhotograph(project) && liveOriginOf(project) !== undefined;
+    if (this.deps.screenshot === undefined) return false;
+    if (project.prototype !== undefined) return this.deps.prototypeAddress !== undefined;
+    return mayPhotograph(project) && liveOriginOf(project) !== undefined;
   }
 
   async photographOnRequest(project: ProjectConfig): Promise<Uint8Array | undefined> {
-    const origin = liveOriginOf(project);
-    if (origin === undefined || !this.canPhotographOnRequest(project)) return undefined;
-    return this.safeScreenshot(`request-${project.name}`, `${origin}/`);
+    if (!this.canPhotographOnRequest(project)) return undefined;
+    const runId = `request-${project.name}`;
+    const origin = project.prototype === undefined ? liveOriginOf(project) : await this.prototypeOrigin(runId, project.prototype);
+    return origin === undefined ? undefined : this.safeScreenshot(runId, `${origin}/`);
+  }
+
+  private async prototypeOrigin(runId: string, name: string): Promise<string | undefined> {
+    const address = await this.deps.prototypeAddress?.(name);
+    const origin = address === undefined ? undefined : registeredPrototypeOrigin(name, address);
+    if (origin === undefined) this.deps.log(runId, 'live_check_screenshot', `no screenshot: Keg has no registered address for prototype ${name}`);
+    return origin;
   }
 
   private async keepHealthReasons(runId: string, dir: string, healthUrl: string): Promise<void> {

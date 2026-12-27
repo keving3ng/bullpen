@@ -56,8 +56,7 @@ function runFacts(deps: RouterFactsDeps, project: ProjectConfig): string[] {
 }
 
 function screenshotFact(deps: RouterFactsDeps, project: ProjectConfig): string {
-  if (project.prototype !== undefined) return 'Bullpen cannot take screenshots of prototypes: their sites are never opened in its browser.';
-  return deps.canScreenshot(project) ? 'Bullpen can send a fresh screenshot of the home page.' : 'Bullpen cannot take screenshots of this project.';
+  return deps.canScreenshot(project) ? 'Bullpen can send a fresh screenshot of the home page.' : 'Bullpen cannot send a screenshot of this project here.';
 }
 
 async function guard(label: string, read: () => Promise<string[]> | string[]): Promise<string[]> {
