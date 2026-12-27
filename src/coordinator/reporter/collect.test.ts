@@ -1,0 +1,80 @@
+import { test } from 'node:test';
+import type { TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Redactor } from '../../store/redact.js';
+import { checkoutEnv, createCheckout, fillCheckout } from './checkout.js';
+import type { Checkout } from './checkout.js';
+import { collectFiles } from './collect.js';
+import { redactFiles, workspaceSchema } from './files.js';
+
+const SECRET = 'sk-secret-value-123';
+const IDENTITY = { GIT_AUTHOR_NAME: 'a', GIT_AUTHOR_EMAIL: 'a@example.test', GIT_COMMITTER_NAME: 'a', GIT_COMMITTER_EMAIL: 'a@example.test' };
+
+const redact = (text: string): string => text.split(SECRET).join('[redacted]');
+
+function originRepo(t: TestContext): string {
+  const dir = mkdtempSync(join(tmpdir(), 'origin-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const env = { ...process.env, ...IDENTITY };
+  execFileSync('git', ['init', '--quiet', '--initial-branch=main'], { cwd: dir, env });
+  execFileSync('git', ['commit', '--quiet', '--allow-empty', '-m', 'base'], { cwd: dir, env });
+  return dir;
+}
+
+async function checkoutOf(t: TestContext, repo: string, bundle?: string): Promise<Checkout> {
+  const checkout = createCheckout({ PATH: process.env['PATH'] ?? '', ...IDENTITY }, undefined);
+  t.after(() => rmSync(join(checkout.repoDir, '..'), { recursive: true, force: true }));
+  await fillCheckout(checkout, { repo, baseRef: 'main', bundle, notes: [{ area: 'project', name: 'seen.md', text: 'seen' }] });
+  return checkout;
+}
+
+function commitFile(checkout: Checkout, name: string, text: string): void {
+  writeFileSync(join(checkout.repoDir, name), text);
+  const env = { ...process.env, ...IDENTITY };
+  execFileSync('git', ['add', name], { cwd: checkout.repoDir, env });
+  execFileSync('git', ['commit', '--quiet', '-m', name], { cwd: checkout.repoDir, env });
+}
+
+test('returns the result, notes and commits, and a later attempt starts from those commits', async (t) => {
+  const repo = originRepo(t);
+  const first = await checkoutOf(t, repo);
+  const env = checkoutEnv(first);
+  writeFileSync(env['BULLPEN_RESULT_FILE'] ?? '', `{"summary":"${SECRET}"}`);
+  writeFileSync(join(env['BULLPEN_MEMORY_SHARED'] ?? '', 'new.md'), 'learned');
+  commitFile(first, 'work.txt', 'work');
+  const files = await collectFiles(first, redact);
+  assert.equal(files.result, '{"summary":"[redacted]"}');
+  assert.deepEqual(files.notes, [{ area: 'project', name: 'seen.md', text: 'seen' }, { area: 'shared', name: 'new.md', text: 'learned' }]);
+  assert.equal(files.problems, undefined);
+  const second = await checkoutOf(t, repo, files.bundle);
+  assert.equal(execFileSync('git', ['log', '-1', '--format=%s'], { cwd: second.repoDir, encoding: 'utf8' }), 'work.txt\n');
+});
+
+test('leaves out commits that hold a secret and notes that are links', async (t) => {
+  const checkout = await checkoutOf(t, originRepo(t));
+  commitFile(checkout, 'key.txt', SECRET);
+  symlinkSync('/etc/hosts', join(checkout.noteDirs.shared, 'link.md'));
+  const files = await collectFiles(checkout, redact);
+  assert.equal(files.bundle, undefined);
+  assert.deepEqual(files.notes?.map((note) => note.name), ['seen.md']);
+  assert.equal(files.problems?.length, 2);
+});
+
+test('refuses note names that leave their folder and repo addresses that run programs', () => {
+  const workspace = { repo: 'https://example.test/r.git', baseRef: 'main' };
+  assert.equal(workspaceSchema.safeParse(workspace).success, true);
+  assert.equal(workspaceSchema.safeParse({ ...workspace, notes: [{ area: 'shared', name: '../x.md', text: '' }] }).success, false);
+  assert.equal(workspaceSchema.safeParse({ ...workspace, repo: 'ext::sh -c id' }).success, false);
+  assert.equal(workspaceSchema.safeParse({ ...workspace, baseRef: '--upload-pack=id' }).success, false);
+});
+
+test('redacts the text of returned files', () => {
+  const redactor = new Redactor();
+  redactor.register(SECRET);
+  const files = redactFiles(redactor, { result: SECRET, notes: [{ area: 'shared', name: 'a.md', text: SECRET }] });
+  assert.equal(JSON.stringify(files).includes(SECRET), false);
+});

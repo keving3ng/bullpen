@@ -39,19 +39,19 @@ function readResult(checkout: Checkout): string | undefined {
 function readArea(checkout: Checkout, area: Note['area'], problems: string[]): Note[] {
   const dir = checkout.noteDirs[area];
   if (!lstatSync(dir).isDirectory()) throw new Error(`${dir} is no longer a folder`);
-  const notes: Note[] = [];
   let total = 0;
-  for (const name of readdirSync(dir).filter(isMemoryName).slice(0, MAX_FILES)) {
+  const readNote = (name: string): Note[] => {
     try {
       const bytes = readBounded(join(dir, name), MAX_FILE_BYTES, checkout.user);
       total += bytes.length;
       if (total > MAX_AREA_BYTES) throw new Error(`the ${area} notes are larger than ${MAX_AREA_BYTES} bytes`);
-      notes.push({ area, name, text: bytes.toString('utf8') });
+      return [{ area, name, text: bytes.toString('utf8') }];
     } catch (error) {
       problems.push(problemText(errorMessage(error)));
+      return [];
     }
-  }
-  return notes;
+  };
+  return readdirSync(dir).filter(isMemoryName).slice(0, MAX_FILES).flatMap(readNote);
 }
 
 async function bundleCommits(checkout: Checkout, redact: (text: string) => string): Promise<string | undefined> {
