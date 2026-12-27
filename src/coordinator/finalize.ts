@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { TicketState, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import type { EventKind } from '../store/events.js';
@@ -6,6 +7,7 @@ import type { OutageService } from '../outage-retry.js';
 import type { BlockerCause, CoordinatorResult, Retro } from './result.js';
 import { sleep } from '../async.js';
 import { redactDeep } from '../store/redact.js';
+import { parsedJson } from '../store/run-state.js';
 import { configChangeEventFields, configChangePatch, EXTERNAL_SYSTEM_CAUSE } from './config-change.js';
 import type { KevinQuestion } from '../blockers/format.js';
 import type { WorkbenchQuestionClient } from '../clients/workbench.js';
@@ -48,6 +50,7 @@ export function noResultReason(problem: string): string {
 export const FINALIZE_ATTEMPTS = 3;
 const LIMIT_RELEASE_REASON = 'Claude usage limit reached; returning to Ready';
 const MAX_REFUSAL_CHARS = 300;
+const EVIDENCE_MARK = '\n\nEvidence: ';
 const REVIEW_RESOLUTION = { owner: 'agent', action: 'Leon reviews' };
 export const AWAITING_RELEASE_ACTION = 'ships with next self-deploy';
 const AWAITING_RELEASE_RESOLUTION = { owner: 'agent', action: AWAITING_RELEASE_ACTION };
@@ -177,11 +180,20 @@ function liveWaitPatchOf(decision: Decision): PatchOf | undefined {
 }
 
 function formatDoneResult(result: CoordinatorResult): string {
-  return `${result.summary}\n\nEvidence: ${JSON.stringify(result.evidence)}`;
+  return `${result.summary}${EVIDENCE_MARK}${JSON.stringify(result.evidence)}`;
+}
+
+function doneResultParts(text: string): unknown[] {
+  const at = text.lastIndexOf(EVIDENCE_MARK);
+  if (at < 0) return [text];
+  const evidence = text.slice(at + EVIDENCE_MARK.length);
+  return [text.slice(0, at), parsedJson(evidence) ?? evidence];
 }
 
 export function ticketHolds(state: TicketState, decision: Decision, redact: (text: string) => string): boolean {
-  if (decision.kind === 'done') return state.ticket.status === 'done' && state.result === redact(formatDoneResult(decision.result));
+  if (decision.kind === 'done') {
+    return state.ticket.status === 'done' && state.result !== undefined && isDeepStrictEqual(doneResultParts(state.result), doneResultParts(redact(formatDoneResult(decision.result))));
+  }
   return decision.kind === 'blocked' && state.ticket.status === 'blocked' && state.blocker?.reason === redact(decision.reason);
 }
 
