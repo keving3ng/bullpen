@@ -317,7 +317,7 @@ and how many exceptions were logged, with the tickets that own them. With the da
 the one daily message: it gains the "N decisions waiting." line and the Ready button, and is edited in place as the
 queue changes (see "Decision queue"). On Sunday the weekly digest is that one message (BULLPEN-582). A brief that
 Telegram had not accepted when the next one is built is replaced by it, and the next brief's published, exception,
-scheduled-job, rework and restart news reaches back to the last brief that was delivered.
+rework and restart news reaches back to the last brief that was delivered.
 
 A stale wait is dated from the Workbench ticket's own events (BULLPEN-353). A ticket whose events cannot be read is
 counted as having no recorded block time.
