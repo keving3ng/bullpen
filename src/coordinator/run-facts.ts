@@ -9,6 +9,11 @@ const COMMIT = z.string().regex(/^[0-9a-f]{40}$/);
 const UNRESULTED_KINDS = ['blocked', 'limit_hit', 'setup_failed', 'lost_claim', 'stopped', 'shutdown', 'timed_out', 'requeued', 'release_stop', 'healing_blocked'] as const;
 const TAKEN = z.boolean();
 
+const DECISION = z.union([
+  z.looseObject({ kind: z.literal('done'), result: CoordinatorResult }),
+  z.looseObject({ kind: z.enum(UNRESULTED_KINDS) }),
+]);
+
 const FACTS = {
   docsRefsBefore: z.array(z.tuple([z.string(), COMMIT])),
   docsGap: z.string().nullable(),
@@ -19,10 +24,10 @@ const FACTS = {
   approvedFingerprint: z.string().nullable(),
   selfStart: z.boolean(),
   overflow: z.strictObject({ provider: z.enum(['anthropic', 'openrouter']), budgetUsd: z.number() }).nullable(),
-  coordinatorDecision: z.union([
-    z.looseObject({ kind: z.literal('done'), result: CoordinatorResult }),
-    z.looseObject({ kind: z.enum(UNRESULTED_KINDS) }),
-  ]),
+  coordinatorDecision: DECISION,
+  finishingBegun: DECISION,
+  finalDecision: DECISION,
+  resultWritten: z.boolean(),
   proposalTaken: TAKEN,
   choiceTaken: TAKEN,
   picturesTaken: TAKEN,

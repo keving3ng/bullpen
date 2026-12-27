@@ -365,7 +365,7 @@ function fakeWorkbench(calls: WbCall[], options: FakeOptions, states: FakeTicket
       async getTicket(id) {
         record('getTicket', id);
         if (options.getTicketFails === true) throw new WorkbenchError('unreachable', 0);
-        return { ...makeTicket(), ...options.ticketFields, status: 'in_progress', version: 5, labels: options.ticketLabels ?? [] };
+        return { ...makeTicket(), ...options.ticketFields, status: states.get(id)?.status ?? 'in_progress', version: 5, labels: options.ticketLabels ?? [] };
       },
       async createTicket(input) {
         record('createTicket', input);
@@ -1681,6 +1681,29 @@ test('BULLPEN-525: queued messages, attempts, deadline, restart and termination 
   assert.equal(h.runRow(runId)?.['status'], 'released');
   assert.ok(h.events().some((event) => event.kind === 'warn' && event.payload['stage'] === 'run_state' && String(event.payload['message']).includes('disk full')));
 });
+
+const FINISHED = { kind: 'done', result: { status: 'done', summary: 'shipped', evidence: {} } };
+
+const RESTART_POINTS = [
+  { step: 'guarded push or live check', facts: { finishingBegun: FINISHED }, ticket: 'in_progress', writes: ['blocked'], status: 'blocked' },
+  { step: 'result delivery', facts: { finishingBegun: FINISHED, finalDecision: FINISHED }, ticket: 'in_progress', writes: ['done'], status: 'done' },
+  { step: 'after the ticket write, before it was recorded', facts: { finishingBegun: FINISHED, finalDecision: FINISHED }, ticket: 'done', writes: [], status: 'ticket_changed' },
+  { step: 'report and cleanup', facts: { finishingBegun: FINISHED, finalDecision: FINISHED, resultWritten: true }, ticket: 'done', writes: [], status: 'done' },
+];
+
+for (const point of RESTART_POINTS) {
+  test(`a restart during ${point.step} delivers at most once (BULLPEN-526)`, async () => {
+    const h = makeHarness({});
+    h.db.prepare("INSERT INTO runs (id, project, ticket, directive, status, claim_token, started_at) VALUES ('old-run', 'overpour', 'POUR-3', 0, 'running', ?, '2026-11-30T00:00:00Z')").run(CLAIM_TOKEN);
+    for (const [name, value] of Object.entries(point.facts)) h.db.prepare("INSERT INTO run_facts (run_id, name, value) VALUES ('old-run', ?, ?)").run(name, JSON.stringify(value));
+    h.ticketStates.set('POUR-3', { status: point.ticket, blocker: undefined });
+    await h.sup.reconcileOnStartup();
+    await h.sup.reconcileOnStartup();
+    assert.deepEqual(writes(h.wbCalls).map((call) => (call.args[2] as Record<string, unknown> | undefined)?.['status']), point.writes);
+    assert.equal(h.runRow('old-run')?.['status'], point.status);
+    assert.equal(h.events().filter((event) => event.kind === 'run_end').length, 1);
+  });
+}
 
 test('reconcileOnStartup marks running rows interrupted, releases claim, removes worktree', async () => {
   const h = makeHarness({});
