@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { sleepUnlessAborted } from './async.js';
 import { readModelSettings } from './clients/boardroom.js';
+import { isHttpUrl } from './config.js';
 import { errorMessage } from './errors.js';
 import { applyModelSettings } from './model-roles.js';
 import { appendEvent } from './store/events.js';
@@ -13,7 +14,7 @@ export interface ModelSettingsSyncDeps {
   db: DatabaseSync;
   redactor: Redactor;
   fetch: typeof fetch;
-  baseUrl: string;
+  baseUrl: () => Promise<string | undefined>;
   token: () => Promise<string>;
 }
 
@@ -31,8 +32,35 @@ export function restoreModelSettings(deps: Pick<ModelSettingsSyncDeps, 'db' | 'r
   }
 }
 
+function isMissingSecret(error: unknown): boolean {
+  return error instanceof Error && 'code' in error && error.code === 'vault_secret_missing';
+}
+
+export function boardroomUrlSource(configured: string | undefined, saved: () => Promise<string>): ModelSettingsSyncDeps['baseUrl'] {
+  return async () => {
+    if (configured !== undefined) return configured;
+    let value: string;
+    try {
+      value = (await saved()).trim();
+    } catch (error) {
+      if (isMissingSecret(error)) return undefined;
+      throw error;
+    }
+    if (value === '') return undefined;
+    if (!isHttpUrl(value)) throw new Error('the vault secret boardroom-settings-url is not an http or https URL');
+    return value;
+  };
+}
+
+function turnOff(db: DatabaseSync): void {
+  applyModelSettings({ revision: 0, models: {} });
+  db.prepare('DELETE FROM model_settings').run();
+}
+
 export async function refreshModelSettings(deps: ModelSettingsSyncDeps, signal: AbortSignal): Promise<void> {
-  const settings = applyModelSettings(await readModelSettings(deps, signal));
+  const baseUrl = await deps.baseUrl();
+  if (baseUrl === undefined) return turnOff(deps.db);
+  const settings = applyModelSettings(await readModelSettings({ fetch: deps.fetch, token: deps.token, baseUrl }, signal));
   deps.db.prepare('INSERT INTO model_settings (id, payload) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET payload = excluded.payload').run(JSON.stringify(settings));
 }
 

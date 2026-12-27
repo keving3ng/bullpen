@@ -17,7 +17,7 @@ import type { ReplayContext, ReplayDeps } from './run-replay.js';
 import type { RunOutcome } from './stream.js';
 
 export interface RebuildInput {
-  context: Omit<ReplayContext, 'model' | 'ending'>;
+  context: Omit<ReplayContext, 'model' | 'visualAllowed' | 'ending'>;
   rules: ResultRules;
   targetFor: (budgetUsd: number | undefined) => FoldTarget;
   agentRunOf: (attempt: number) => string | undefined;
@@ -78,7 +78,7 @@ function replayed(rebuild: Rebuild, saved: SavedAttempt): RunOutcome {
   const agentRunId = rebuild.input.agentRunOf(saved.attempt);
   if (agentRunId === undefined) throw new Unresolved(`attempt ${saved.attempt} has no saved records`);
   rebuild.target.visualSwitch = undefined;
-  const context = { ...rebuild.input.context, model: saved.model, ending: false };
+  const context = { ...rebuild.input.context, model: saved.model, visualAllowed: saved.visualAllowed, ending: false };
   const attempt = { agentRunId, grantedUsd: saved.grantedUsd, offSubscription: rebuild.overflow !== null };
   const outcome = replayAttempt(rebuild.deps, rebuild.target, context, attempt, rebuild.sink);
   if (outcome === undefined) throw new Unresolved(`attempt ${saved.attempt} has no readable exit record`);

@@ -268,6 +268,10 @@ function isValidTimeZone(value: string): boolean {
   }
 }
 
+export function isHttpUrl(value: string): boolean {
+  return URL.canParse(value) && ['http:', 'https:'].includes(new URL(value).protocol);
+}
+
 function isHttpsUrl(value: string): boolean {
   try {
     return new URL(value).protocol === 'https:';
@@ -391,7 +395,7 @@ const envSchema = z.object({
   BULLPEN_SHADOW_DAILY_TOKENS: z.preprocess(emptyToUndefined, z.coerce.number().int().min(1).default(DEFAULT_SHADOW_DAILY_TOKENS)),
   BULLPEN_BLOG_SCHEDULE: z.preprocess(emptyToUndefined, z.string().refine(isValidSchedule, 'must be a valid schedule').optional()),
   BULLPEN_BLOG_PUBLISH_URL: z.preprocess(emptyToUndefined, z.string().refine(isHttpsOrigin, 'must be an https origin with no path').optional()),
-  BULLPEN_BOARDROOM_URL: z.preprocess(emptyToUndefined, z.string().url().regex(/^https?:/, 'must be an http or https URL').optional()),
+  BULLPEN_BOARDROOM_URL: z.preprocess(emptyToUndefined, z.string().refine(isHttpUrl, 'must be an http or https URL').optional()),
   BULLPEN_PUBLIC_URL: z.string().min(1).refine(isHttpsOrigin, 'must be an https origin with no path'),
   BULLPEN_WEB_CLIENT_NETS: z.preprocess(emptyToUndefined, z.string().refine(isNetList, 'must be a comma-separated list of address/prefix networks').optional()),
   BULLPEN_TRUSTED_PROXY: z.preprocess(emptyToUndefined, z.string().refine(isIpList, 'must be a comma-separated list of IP addresses').optional()),

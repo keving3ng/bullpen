@@ -831,6 +831,7 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: 'run_attempts', column: 'agent_run_id', definition: 'TEXT' },
   { table: 'run_attempts', column: 'restarted', definition: 'INTEGER' },
   { table: 'run_attempts', column: 'result', definition: 'TEXT' },
+  { table: 'run_attempts', column: 'visual_allowed', definition: 'INTEGER' },
 ];
 
 function hasColumn(db: DatabaseSync, table: string, column: string): boolean {

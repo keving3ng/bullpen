@@ -19,6 +19,7 @@ export type SecretName =
   | 'chief-of-staff-workbench-token'
   | 'botkit-api-token'
   | 'boardroom-settings-token'
+  | 'boardroom-settings-url'
   | `github-token-${string}`
   | 'github-keg-cli-token'
   | `keg-token-${string}`;

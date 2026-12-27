@@ -11,10 +11,11 @@ export interface SavedAttempt {
   passAttempt: number | undefined;
   earlierResultLeft: boolean | undefined;
   restarted: boolean;
+  visualAllowed: boolean;
   result: unknown;
 }
 
-export type NewAttempt = Pick<SavedAttempt, 'attempt' | 'model' | 'grantedUsd' | 'startedAt'> & { pass: number; passAttempt: number; earlierResultLeft: boolean };
+export type NewAttempt = Pick<SavedAttempt, 'attempt' | 'model' | 'grantedUsd' | 'startedAt' | 'visualAllowed'> & { pass: number; passAttempt: number; earlierResultLeft: boolean };
 
 export interface SavedRunState {
   deadlineAt: string | undefined;
@@ -44,8 +45,8 @@ export function saveMessage(db: DatabaseSync, redactor: Redactor, runId: string,
 }
 
 export function saveAttempt(db: DatabaseSync, runId: string, attempt: NewAttempt): void {
-  db.prepare('INSERT INTO run_attempts (run_id, attempt, model, granted_usd, started_at, pass, pass_attempt, earlier_result_left) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(runId, attempt.attempt, attempt.model, attempt.grantedUsd ?? null, attempt.startedAt, attempt.pass, attempt.passAttempt, attempt.earlierResultLeft ? 1 : 0);
+  db.prepare('INSERT INTO run_attempts (run_id, attempt, model, granted_usd, started_at, pass, pass_attempt, earlier_result_left, visual_allowed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(runId, attempt.attempt, attempt.model, attempt.grantedUsd ?? null, attempt.startedAt, attempt.pass, attempt.passAttempt, attempt.earlierResultLeft ? 1 : 0, attempt.visualAllowed ? 1 : 0);
 }
 
 export function saveAttemptAgentRun(db: DatabaseSync, runId: string, attempt: number, agentRunId: string): void {
@@ -90,6 +91,7 @@ function attemptOf(saved: Record<string, unknown>): SavedAttempt {
     passAttempt: optionalNumber(saved['pass_attempt']),
     earlierResultLeft: earlierResultLeft === undefined ? undefined : earlierResultLeft === 1,
     restarted: saved['restarted'] === 1,
+    visualAllowed: saved['visual_allowed'] === 1,
     result: parsedJson(saved['result']),
   };
 }
