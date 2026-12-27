@@ -2360,9 +2360,11 @@ how to build it) passed to `createReportRunner`; a second report adds a definiti
 - `weekly-patterns-report`: one run on Sonnet (at most $5, 40 turns, 20 min) with the audit's read tools, plus
   `code_changes` (commits on `origin/main` of active projects, run as the coordinator user with no token, fenced and
   redacted; a commit's diff only if it is on `origin/main`). At most 3 findings; one with no real evidence id is
-  dropped. Saved in project `bullpen`, submitted for Kevin's review only when it lists a newly proven lesson. Findings use the self-audit's catalogue (places and suspected cause in `audit_finding_details`),
-  including verified fixes and lessons. No ticket is filed, except at once for a security hole, data loss or broken
-  production.
+  dropped. Saved in project `bullpen`. It ends with `## Your choices`: one line per finding with no agreed fix, per
+  urgent ticket held for him and per newly proven lesson. It is submitted for Kevin's review when one of those findings has a
+  decision or none stated, is about security, or a lesson is newly proven (the BULLPEN-299 rule). Findings use the
+  self-audit's catalogue (places and suspected cause in `audit_finding_details`), including verified fixes and lessons.
+  No ticket is filed, except at once for a security hole, data loss or broken production.
 - `weekly-token-report`: code reads `GET /api/okr/spend` from Workbench (as agent `bullpen`) and writes every number:
   Monday to Sunday before the report's Tuesday against the seven days before (the Mac reports once a day, in the
   evening), list price against what was paid, missing data, and the 27 December savings against the week of 22 Dec.

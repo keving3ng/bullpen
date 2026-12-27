@@ -169,6 +169,27 @@ test('BULLPEN-594: only a security hole, data loss or broken production files a 
   assert.match(h.docs[0]?.content ?? '', /\*\*Ticket:\*\* T-1 \(filed\), because this is a security hole/);
 });
 
+test('BULLPEN-624: the report ends with Kevin\'s choices and goes to review only when one of them needs a decision', async () => {
+  const cases: Array<[string, Record<string, unknown> | undefined, RegExp, boolean]> = [
+    ['no findings', undefined, /Nothing to decide this week\.$/, false],
+    ['a fix with no other decision', { decision: 'none' }, /- \*\*Finding 1, Slow tests:\*\* fix it or leave it\? It needs no other decision from you\.$/, false],
+    ['a money decision', { decision: 'money' }, /fix it or leave it\? This is a decision about money\.$/, true],
+    ['an unstated decision', { decision: undefined }, /fix it or leave it\? The report could not tell what else you would need to decide\.$/, true],
+    ['a security finding declared routine', { category: 'security' }, /fix it or leave it\? This is a decision about security or access\.$/, true],
+    ['an urgent ticket held for him', { urgent: 'security_hole' }, /start ticket T-1 or drop it\? This is a decision about security or access\.$/, true],
+    ['an urgent ticket already started', { urgent: 'broken_production' }, /Nothing to decide this week\.$/, false],
+  ];
+  for (const [name, fields, ending, reviewed] of cases) {
+    const h = harness();
+    h.script.calls = submits(fields === undefined ? [] : [pattern(h, 'Slow tests', fields)]);
+    assert.equal(await h.run(), 'ok', name);
+    const choices = (h.docs[0]?.content ?? '').split('## Your choices\n\n')[1] ?? '';
+    assert.match(choices, ending, name);
+    assert.equal(choices.split('\n').length, 1, name);
+    assert.deepEqual(h.submitted, reviewed ? [['DOC-1', false]] : [], name);
+  }
+});
+
 test('BULLPEN-594: there is no report for a week before 2027-01-05', async () => {
   const h = harness();
   h.clock.now = BEFORE_FIRST;
@@ -243,7 +264,7 @@ test('BULLPEN-594: a report listing a newly proven lesson goes to Kevin for revi
   h.clock.now = NEXT_TUE;
   h.script.calls = [['submit_findings', { findings: [] }]];
   assert.equal(await h.run(), 'ok');
-  assert.match(h.docs[1]?.content ?? '', /Installs are slow/);
+  assert.match(h.docs[1]?.content ?? '', /Installs are slow[\s\S]*## Your choices\n\n- \*\*Lesson 1:\*\* use it in your own words or drop it\?$/, 'BULLPEN-624');
   assert.deepEqual(h.submitted, [['DOC-2', false]]);
   assert.notEqual(reported(), null);
 });
@@ -304,10 +325,12 @@ test('BULLPEN-595: a pattern-fix ticket marks its entries handled, and evidence 
   h.fixTickets = [fixTicket(`Fix both: ${id}, AF-0000000000`)];
   h.clock.now = NEXT_TUE;
   const before = blockedAt(h, '2027-01-07T00:00:00.000Z');
-  h.script.calls = submits([pattern(h, 'Slow tests again', { finding_id: id, evidence: [{ kind: 'event', ref: before }] })]);
+  h.script.calls = submits([pattern(h, 'Slow tests again', { finding_id: id, decision: 'money', evidence: [{ kind: 'event', ref: before }] })]);
   await h.run();
   assert.deepEqual(states(h), ['handled']);
   assert.match(h.docs[1]?.content ?? '', /A fix for it is already agreed/);
+  assert.match(h.docs[1]?.content ?? '', /Nothing to decide this week\.$/, 'BULLPEN-624: an agreed fix is not asked about again');
+  assert.deepEqual(h.submitted, [], 'BULLPEN-624');
   assert.match(h.docs[1]?.content ?? '', /agreed fix so far: 1\. Patterns that came back after a fix: 0\./);
 
   h.fixTickets = [fixTicket(id, { status: 'done', completedAt: DONE_AT })];
@@ -318,6 +341,7 @@ test('BULLPEN-595: a pattern-fix ticket marks its entries handled, and evidence 
   assert.deepEqual(states(h), ['reopened']);
   const report = h.docs[2]?.content ?? '';
   assert.match(report, /It came back after a fix/);
+  assert.match(report, /Slow tests are back:\*\* fix it or leave it\?[^\n]*$/, 'BULLPEN-624: a fix that did not hold is asked about again');
   assert.match(report, /Patterns that came back after a fix: 1\./);
   assert.match(report, /got stuck in the last 7 days: 2, of which 1 were repeats/);
   assert.ok(!report.includes('AF-') && !report.includes('POUR-9'));

@@ -356,7 +356,7 @@ async function readMetrics(deps: AuditDeps): Promise<MetricsRead> {
   }
 }
 
-function declaredDecision(finding: Finding): DocumentDecision | undefined {
+export function declaredDecision(finding: Pick<Finding, 'category' | 'decision'>): DocumentDecision | undefined {
   return finding.category === 'security' ? 'security_or_access' : finding.decision;
 }
 

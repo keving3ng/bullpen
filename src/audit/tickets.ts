@@ -27,6 +27,7 @@ export interface TicketDeps {
 export interface FindingAction {
   ticket: string | undefined;
   note: string;
+  closed?: boolean;
 }
 
 function needsKevin({ finding }: FindingObservation): boolean {
@@ -85,8 +86,8 @@ async function fileNew(deps: TicketDeps, observation: FindingObservation): Promi
   for (let refile = 0; needsAnother(observation, ticket) && refile < MAX_REFILES; refile += 1) {
     ticket = await create(deps, observation, `${baseKey}:after-${ticket.id}`);
   }
-  if (ticket.status === 'cancelled') return { ticket: ticket.id, note: 'dropped earlier: the ticket was cancelled' };
-  if (ticket.status === 'done') return { ticket: ticket.id, note: 'done: no new evidence since' };
+  if (ticket.status === 'cancelled') return { ticket: ticket.id, note: 'dropped earlier: the ticket was cancelled', closed: true };
+  if (ticket.status === 'done') return { ticket: ticket.id, note: 'done: no new evidence since', closed: true };
   return { ticket: ticket.id, note: 'filed' };
 }
 

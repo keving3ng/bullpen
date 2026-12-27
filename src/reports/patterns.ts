@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { Options, SDKMessage, SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import {
-  AUDIT_WORKBENCH_PROJECT, buildAuditReadTools, defineAuditTool, knownFindingsNote, linkedTicketStates, openTicketsTool,
+  AUDIT_WORKBENCH_PROJECT, buildAuditReadTools, declaredDecision, defineAuditTool, knownFindingsNote, linkedTicketStates, openTicketsTool,
 } from '../audit/agent.js';
 import type { AuditDeps, AuditSession } from '../audit/agent.js';
 import { emptyLedger, runCoverage } from '../audit/coverage.js';
@@ -19,7 +19,10 @@ import { abortAfter } from '../async.js';
 import { errorMessage } from '../errors.js';
 import { appendEvent } from '../store/events.js';
 import type { LabelledTicket } from '../clients/workbench.js';
+import { needsKevinsReview } from '../documents/review-rule.js';
+import type { DocumentDecision } from '../documents/review-rule.js';
 import { knownLessonsNote, LESSON_AUDIT_RULE, LESSON_PROPOSAL_SCHEMA, lessonReport, markLessonsReported, MAX_PROPOSED_LESSONS, recordLessons } from '../lessons/propose.js';
+import type { LessonReport } from '../lessons/propose.js';
 import { roleModel } from '../model-roles.js';
 import { consumeQuery, isolatedOptions } from '../sdk-query.js';
 import { PATTERNS_REPORT_JOB_NAME, retireSelfAuditOnceReplaced } from '../store/jobs.js';
@@ -47,6 +50,16 @@ const BLOCKS_BASELINE = 'The week to 27 December 2026 had 347.';
 const STALE_LINKS = 'The list of agreed fixes could not be read this week, so which patterns have a fix may be out of date.';
 
 const URGENT_WORDS = { security_hole: 'a security hole', data_loss: 'data loss', broken_production: 'broken production' } as const;
+
+const DECISION_WORDS: Record<DocumentDecision, string> = {
+  money: 'This is a decision about money.',
+  security_or_access: 'This is a decision about security or access.',
+  public_or_launch: 'This is a decision about something public or a launch.',
+  product_direction: 'This is a decision about where the product goes.',
+  standing_approval: 'This is a decision about a standing approval.',
+  none: 'It needs no other decision from you.',
+};
+const UNSTATED_DECISION = 'The report could not tell what else you would need to decide.';
 
 const PLAIN_TEXT = z.string().trim().min(1).max(MAX_TEXT_CHARS);
 
@@ -103,6 +116,7 @@ Rules:
 - Known findings are listed in your prompt with ids. For the same issue with the same cause give its finding_id.
 - A known finding that is handled or resolved has a fix: report it again, with its finding_id, if it happened after that fix or if it is urgent or about security and you saw new evidence.
 - Put a known finding in verified_fixes only when you read evidence dated after its last evidence that shows it no longer happens, and you read every run in the window.
+- Give each finding a decision: what acting on it needs Kevin to decide, or none. The report ends with these choices. When unsure, leave decision out.
 - Mark urgent only for a real security hole, data loss or broken production.
 - You only read and submit. You cannot file tickets or start work.
 - Never write finding ids (AF-...), ticket codes or code names in the text of a finding; they go only in finding_id and evidence.
@@ -233,6 +247,35 @@ function successMeasure(db: DatabaseSync, plan: LifecyclePlan, end: Date): strin
     + `Times work got stuck in the last 7 days: ${blocks}, of which ${repeats} were repeats on the same piece of work. ${BLOCKS_BASELINE}`;
 }
 
+interface Choice {
+  number: number;
+  title: string;
+  decision: DocumentDecision | undefined;
+  ticket: string | undefined;
+}
+
+function choicesOf(plan: LifecyclePlan, patterns: Rendering['patterns'], actions: Rendering['actions']): Choice[] {
+  return plan.observations.flatMap((observation, index) => {
+    const pattern = patterns.get(observation.finding);
+    const action = actions.get(observation.id);
+    const fixAgreed = observation.next === 'handled' && action === undefined;
+    if (pattern === undefined || observation.next === 'resolved' || fixAgreed) return [];
+    const decision = declaredDecision(pattern);
+    const alreadyMoving = action?.ticket !== undefined && (action.closed === true || decision === 'none');
+    return alreadyMoving ? [] : [{ number: index + 1, title: pattern.title.replace(/\s+/g, ' '), decision, ticket: action?.ticket }];
+  });
+}
+
+function choiceLine({ number, title, decision, ticket }: Choice): string {
+  const question = ticket === undefined ? 'fix it or leave it?' : `start ticket ${ticket} or drop it?`;
+  return `- **Finding ${number}, ${title}:** ${question} ${decision === undefined ? UNSTATED_DECISION : DECISION_WORDS[decision]}`;
+}
+
+function choicesSection(choices: readonly Choice[], freshLessons: readonly number[]): string {
+  const lines = [...choices.map(choiceLine), ...freshLessons.map((id) => `- **Lesson ${id}:** use it in your own words or drop it?`)];
+  return `## Your choices\n\n${lines.length === 0 ? 'Nothing to decide this week.' : lines.join('\n')}`;
+}
+
 interface Rendering {
   window: ReportWindow;
   plan: LifecyclePlan;
@@ -240,11 +283,12 @@ interface Rendering {
   actions: ReadonlyMap<string, FindingAction>;
   dropped: number;
   coverage: RunCoverage;
-  lessons: string | undefined;
+  lessons: LessonReport;
   staleLinks: boolean;
+  choices: readonly Choice[];
 }
 
-function render(db: DatabaseSync, { window, plan, patterns, actions, dropped, coverage, lessons, staleLinks }: Rendering): string {
+function render(db: DatabaseSync, { window, plan, patterns, actions, dropped, coverage, lessons, staleLinks, choices }: Rendering): string {
   const sections = plan.observations.flatMap((observation, index) => {
     const pattern = patterns.get(observation.finding);
     return pattern === undefined ? [] : [section(observation, pattern, index, actions.get(observation.id))];
@@ -254,10 +298,11 @@ function render(db: DatabaseSync, { window, plan, patterns, actions, dropped, co
     `Covers ${window.start.toISOString().slice(0, DATE_CHARS)} to ${window.end.toISOString().slice(0, DATE_CHARS)}. Written by a model reading Bullpen's records, so check before acting.`,
     ...(sections.length === 0 ? ['Nothing worth reporting this week.'] : sections),
     ...(fixed.length === 0 ? [] : [`## Confirmed fixed\n\n${fixed.join('\n')}`]),
-    ...(lessons === undefined ? [] : [lessons]),
+    ...(lessons.text === undefined ? [] : [lessons.text]),
     successMeasure(db, plan, window.end),
     ...(staleLinks ? [STALE_LINKS] : []),
     `Read ${coverage.runsRead} of ${coverage.runsInWindow} agent runs. ${dropped} findings left out for lack of a real example.`,
+    choicesSection(choices, lessons.fresh),
   ].join('\n\n');
 }
 
@@ -281,8 +326,9 @@ async function draftReport(deps: PatternsDeps, session: PatternSession, window: 
     const ticket = actions.get(observation.id)?.ticket;
     if (ticket !== undefined) observation.tickets = [...new Set([...observation.tickets, ticket])].sort();
   }
+  const choices = choicesOf(plan, patterns, actions);
   return {
-    content: render(db, { window, plan, patterns, actions, dropped: submission.findings.length - kept.length, coverage, lessons: lessons.text, staleLinks: session.staleLinks === true }),
+    content: render(db, { window, plan, patterns, actions, dropped: submission.findings.length - kept.length, coverage, lessons, staleLinks: session.staleLinks === true, choices }),
     findings: plan.observations.length,
     commit: (docId) => {
       applyLifecycle(db, plan, docId);
@@ -293,7 +339,7 @@ async function draftReport(deps: PatternsDeps, session: PatternSession, window: 
       retireSelfAuditOnceReplaced(db);
     },
     followUp: async (doc) => {
-      if (lessons.fresh.length === 0) return;
+      if (lessons.fresh.length === 0 && !needsKevinsReview(choices.map((choice) => choice.decision))) return;
       await workbench.submitDocument(doc.id, doc.version, doc.revision, { routine: false });
       markLessonsReported(db, lessons.fresh, deps.now());
     },
