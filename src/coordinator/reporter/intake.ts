@@ -24,6 +24,7 @@ import { inTransaction } from '../../store/transaction.js';
 import { MAX_STDERR_CHARS } from '../attempt.js';
 import { acceptRecords, agentRecordSchema, batchSchema, CONTRACT_VERSION, jobSchema, jobSecretForms } from './contract.js';
 import type { AgentRecord, Job } from './contract.js';
+import { redactFiles } from './files.js';
 
 const MAX_CONTROL_BYTES = 64 * 1024;
 const MAX_RECORDS_BYTES = 32 * 1024 * 1024;
@@ -249,6 +250,7 @@ function redactRecord(redactor: Redactor, record: AgentRecord): AgentRecord {
     const value = record[field];
     if (value !== undefined) redacted[field] = clean(value);
   }
+  if (record.files !== undefined) redacted.files = redactFiles(clean, record.files);
   return redacted;
 }
 

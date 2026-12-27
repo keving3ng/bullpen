@@ -2,6 +2,7 @@ import { errorMessage } from '../../errors.js';
 import { killProcessGroup, SIGNAL_EXIT_CODE, streamChild } from '../attempt.js';
 import type { ChildProcessLike } from '../attempt.js';
 import type { SendBatch } from './contract.js';
+import type { Files } from './files.js';
 import { Delivery } from './delivery.js';
 import type { Spool } from './spool.js';
 
@@ -15,9 +16,11 @@ export interface Report {
   send: SendBatch;
   log: (message: string) => void;
   redact: (text: string) => string;
+  collect?: () => Promise<Files>;
+  startFailure?: string;
 }
 
-async function record(child: ChildProcessLike, { spool, redact }: Report, delivery: Delivery): Promise<void> {
+async function record(child: ChildProcessLike, { spool, redact, collect }: Report, delivery: Delivery): Promise<void> {
   let failure: unknown;
   const exit = await streamChild(
     child,
@@ -38,7 +41,8 @@ async function record(child: ChildProcessLike, { spool, redact }: Report, delive
     const value = exit[field];
     if (value !== undefined) redacted[field] = redact(value);
   }
-  spool.append({ kind: 'exit', ...redacted });
+  if (collect !== undefined) killProcessGroup(child, 'SIGKILL');
+  spool.append({ kind: 'exit', ...redacted, files: await collect?.() });
 }
 
 export async function report(run: Report): Promise<void> {
@@ -54,7 +58,7 @@ export async function report(run: Report): Promise<void> {
       return new Error(`delivery stopped, output kept in ${spoolPath}: ${errorMessage(error)}`, { cause: error });
     },
   );
-  if (child === undefined) spool.append({ kind: 'exit', code: SIGNAL_EXIT_CODE, spawnError: undefined, stderrTail: NEVER_STARTED });
+  if (child === undefined) spool.append({ kind: 'exit', code: SIGNAL_EXIT_CODE, spawnError: run.startFailure, stderrTail: NEVER_STARTED });
   else await record(child, run, delivery);
   delivery.finish();
   const failure = await refused;

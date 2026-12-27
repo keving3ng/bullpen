@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { filesSchema, urlCredentials, workspaceSchema } from './files.js';
 
 export const CONTRACT_VERSION = 1;
 
@@ -14,6 +15,7 @@ const exitRecord = z.object({
   stdoutError: z.string().optional(),
   stderrError: z.string().optional(),
   stderrTail: z.string(),
+  files: filesSchema.optional(),
 });
 
 export const agentRecordSchema = z.discriminatedUnion('kind', [lineRecord, exitRecord]);
@@ -39,6 +41,7 @@ export const jobSchema = z.object({
   prompt: z.string(),
   env: z.record(z.string(), spawnable),
   secretEnv: z.record(z.string(), spawnable.min(MIN_JOB_SECRET_CHARS)),
+  workspace: workspaceSchema.optional(),
 });
 
 export const startSchema = z.object({
@@ -52,7 +55,8 @@ export type Start = z.infer<typeof startSchema>;
 export type SendStart = () => Promise<Start>;
 
 export function jobSecretForms(job: Job): string[] {
-  return Object.values(job.secretEnv).flatMap((value) => [value, ...value.split(/\r?\n/)]);
+  const secrets = Object.values(job.secretEnv).flatMap((value) => [value, ...value.split(/\r?\n/)]);
+  return [...secrets, ...urlCredentials(job.workspace?.repo ?? '')];
 }
 
 export type AgentRecord = z.infer<typeof agentRecordSchema>;
