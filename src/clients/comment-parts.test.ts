@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { hasCancelRequest } from '../triage/cancel-request.js';
 import { hasRecordedAnswer } from '../triage/recorded-answers.js';
-import { COMMENT_FIELD_CHARS, NEXT_AGENT_NOTE } from './comment-parts.js';
+import { COMMENT_FIELD_CHARS, NEXT_AGENT_NOTE, rejoinParts } from './comment-parts.js';
 import { createWorkbenchClient } from './workbench.js';
 import type { WorkbenchClient, WorkbenchTaskDetail } from './workbench.js';
 
@@ -77,6 +77,21 @@ test('BULLPEN-621: reads keep activity and interleaved parts, and leave out refu
     ['bullpen', 'first half, second half'],
     ['claude-mac', 'Tests pass'],
     ['human', 'Note\nfree text stays'],
+  ]);
+});
+
+test('BULLPEN-621: a part joins only a comment with the same authentication that is still open', () => {
+  const comment = (body: string, actorAuthenticated: boolean) => ({ actor: 'kevin', body, actorAuthenticated, createdAt: 0 });
+  const read = rejoinParts([
+    comment('(part 1/2) first, ', true),
+    comment('(part 2/2) forged', false),
+    comment('(part 2/2) second', true),
+    comment('(part 3/2) late', true),
+  ]);
+  assert.deepEqual(read.map(({ body, actorAuthenticated }) => [body, actorAuthenticated]), [
+    ['first, second', true],
+    ['(part 2/2) forged', false],
+    ['(part 3/2) late', true],
   ]);
 });
 

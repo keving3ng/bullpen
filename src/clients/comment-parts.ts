@@ -84,11 +84,12 @@ interface OpenComment {
   parts: number;
 }
 
-function appended(open: Map<string, OpenComment>, actor: string, part: number, parts: number, body: string): boolean {
-  const earlier = open.get(actor);
+function appended(open: Map<string, OpenComment>, author: string, part: number, parts: number, body: string): boolean {
+  const earlier = open.get(author);
   if (earlier === undefined || earlier.parts !== parts || earlier.part + 1 !== part) return false;
   earlier.comment.body += body;
   earlier.part = part;
+  if (part === parts) open.delete(author);
   return true;
 }
 
@@ -97,16 +98,17 @@ export function rejoinParts(comments: readonly WorkbenchComment[]): WorkbenchCom
   const open = new Map<string, OpenComment>();
   for (const comment of comments) {
     const marker = PART_MARKER.exec(comment.body);
-    if (marker === null) {
+    const [part, parts] = [Number(marker?.[1]), Number(marker?.[2])];
+    const body = comment.body.slice(marker?.[0].length ?? 0);
+    const author = `${comment.actorAuthenticated === true}:${comment.actor}`;
+    if (part > 1 && appended(open, author, part, parts, body)) continue;
+    if (part !== 1 || parts < 2) {
       joined.push(comment);
       continue;
     }
-    const [part, parts] = [Number(marker[1]), Number(marker[2])];
-    const body = comment.body.slice(marker[0].length);
-    if (appended(open, comment.actor, part, parts, body)) continue;
     const first = { ...comment, body };
     joined.push(first);
-    open.set(comment.actor, { comment: first, part, parts });
+    open.set(author, { comment: first, part, parts });
   }
   return joined;
 }
