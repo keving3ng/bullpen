@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
+import { readdirSync } from 'node:fs';
+import { basename } from 'node:path';
 import { test } from 'node:test';
 import type { WorkbenchTicket } from '../clients/workbench.js';
+import { deniedPatternRegExp } from '../coordinator/denied-paths.js';
+import { DECIDING_GROUP_LABELS, NEVER_GROUPS } from '../factory/allowlist.js';
 import { openDatabase } from '../store/db.js';
 import { appendEvent } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
@@ -59,6 +63,18 @@ test('BULLPEN-419: the rule covers only an ordinary-looking Bullpen ticket from 
     ['BULLPEN-583: a ligature', { description: 'Edit the \ufb01le.' }, false],
     ['BULLPEN-583: a destructive command', { description: 'Run DROP TABLE runs.' }, false],
     ['BULLPEN-583: a recursive delete', { acceptance: 'rm -rf on the data folder.' }, false],
+    ...['rm -r data', 'rm -f data', 'rm -R data', 'rm -Rf data', 'rm -rfv data', 'rm -vfr data', 'rm -v -r data', 'rm --recursive data', 'rm --force data',
+      'rm --recurs data', 'rm data -rf', 'rm "-rf" data', '/bin/rm -i -r data', '`rm` -fr data', 'rm \\\n -rf data', 'r\u034fm -rf data', 'rm -\ufe0frf data',
+      'r\u0301m -rf data', 'DR\u034fOP TABLE runs', 'DROP\u00a0VIEW v', 'drop index i', 'DROP SCHEMA s', 'TRUNCATE runs', 'DELETE\nFROM runs']
+      .map((command): [string, Partial<WorkbenchTicket>, boolean] => [`BULLPEN-583: command ${JSON.stringify(command)}`, { description: command }, false]),
+    ...['rm notes.txt', 'rm -i notes.txt', 'The alarm -f sound', 'Read the form - for example.']
+      .map((text): [string, Partial<WorkbenchTicket>, boolean] => [`BULLPEN-583: ordinary ${text}`, { description: text }, true]),
+    ...['Print the t\u0251ken.', 'Ed\u0131t the file.', 'Lo\u0261 the value.', 'The \u0269nput.', 'A \u00f8 sign.']
+      .map((text): [string, Partial<WorkbenchTicket>, boolean] => [`BULLPEN-583: look-alike ${text}`, { description: text }, false]),
+    ['BULLPEN-583: the few allowed letters', { description: 'Stra\u00dfe, \u00c6ther and a man\u0153uvre.' }, true],
+    ...['owner command', 'owner-commands.ts', 'hold command', 'src/holds.ts', 'holds.ts', 'outside answers', 'the plan command', 'src/usage/pacer.ts', 'pacer.ts',
+      'src/factory/allowlist.ts', 'ask-first-labels']
+      .map((name): [string, Partial<WorkbenchTicket>, boolean] => [`BULLPEN-583: module ${name}`, { description: `Edit ${name}.` }, false]),
     ['denied before', {}, false, (db) => logStart(db, 'denied')],
     ['denied at an earlier text', {}, false, (db) => logStart(db, 'denied_ticket_changed')],
     ['a request for an earlier text still waits', {}, false, (db) => recordTicketStart(db, { id: 'r1', ticket: ORDINARY.id, fingerprint: 'old' }, NOW)],
@@ -97,5 +113,18 @@ test('BULLPEN-419: a claimed ticket passes only on an ordinary verdict for exact
     const db = openDatabase(':memory:');
     for (const step of arrange) step(db);
     assert.equal(ruleAllowsClaim(db, { ...ORDINARY, ...overrides }), expected, name);
+  }
+});
+
+test('BULLPEN-583: a ticket that names any module in the approval, start or tap-free groups asks', () => {
+  const expressions = NEVER_GROUPS.filter((group) => DECIDING_GROUP_LABELS.includes(group.label)).flatMap((group) => group.patterns).map((pattern) => deniedPatternRegExp(pattern));
+  const modules = readdirSync('src', { recursive: true, encoding: 'utf8' })
+    .filter((name) => name.endsWith('.ts') && !name.endsWith('.test.ts'))
+    .map((name) => `src/${name}`)
+    .filter((path) => expressions.some((expression) => expression.test(path)));
+  assert.ok(modules.includes('src/owner-commands.ts') && modules.includes('src/leon/persona.ts'), 'the protected modules were not found');
+  const db = openDatabase(':memory:');
+  for (const name of modules.flatMap((path) => [path, basename(path)])) {
+    assert.equal(ruleCovers(db, { ...ORDINARY, description: `Edit ${name}.` }), false, name);
   }
 });

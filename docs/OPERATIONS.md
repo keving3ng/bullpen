@@ -843,8 +843,8 @@ and in his approval message when the reviewer or Keg asks for his tap:
 | --- | --- |
 | security core | `Dockerfile`, `keg.json`, `.github/`, `src/isolation.ts`, `src/coordinator/env.ts`, `src/coordinator/git.ts`, `src/coordinator/guarded-push.ts`, `src/coordinator/denied-paths.ts`, `src/web/client-gate.ts`, `src/web/host-check.ts`, `src/selfdeploy/`, `src/release/` |
 | credential handling | `src/secrets.ts`, `src/secret-shape.ts`, `src/store/redact.ts`, `src/rotation/`, `src/keg-token-presence.ts`, `src/workbench-token.ts`, `src/clients/keg.ts` |
-| authority and untrusted content | `src/untrusted.ts`, `src/dispatch-authority.ts`, `src/creator-auth.ts`, `src/trusted-start.ts`, `src/ticket-starts.ts`, `src/scheduler/auto-dispatch.ts`, `src/scheduler/self-start-rule.ts`, `src/scheduler/sensitivity-check.ts`, `src/directives.ts`, `src/owner-router.ts`, `src/telegram.ts`, `src/leon/persona.ts`, `src/coordinator/prompt.ts`, `config/projects.json` |
-| destructive data migration | an added line in `src/store/db.ts` with `DROP TABLE/COLUMN/INDEX/VIEW`, `TRUNCATE` or `DELETE FROM` |
+| authority and untrusted content | `src/untrusted.ts`, `src/dispatch-authority.ts`, `src/creator-auth.ts`, `src/trusted-start.ts`, `src/ticket-starts.ts`, `src/scheduler/auto-dispatch.ts`, `src/scheduler/self-start-rule.ts`, `src/scheduler/sensitivity-check.ts`, `src/factory/allowlist.ts`, `src/ask-first-labels.ts`, `src/directives.ts`, `src/owner-router.ts`, `src/telegram.ts`, `src/leon/persona.ts`, `src/coordinator/prompt.ts`, `config/projects.json` |
+| destructive data migration | an added line in `src/store/db.ts` with `DROP TABLE/COLUMN/INDEX/VIEW/DATABASE/SCHEMA`, `TRUNCATE` or `DELETE FROM` |
 
 Unchanged gates outside the list: a ticket from an untrusted creator (Keg's provenance rule, and the release job's
 untrusted anchor), and Keg's own rules. Bullpen cannot change Keg: its protected list, its "large" rule (over 400 lines
@@ -1929,11 +1929,13 @@ A ticket starts by the rule only when all of this holds; anything else asks Kevi
 - **Labels.** None of `security`, `security-core`, `money`, `public`, `player-data`, `secrets`, `needs-kevin` (or anything
   starting with it), `design-choice`, `decision`, `human`, `human-only`, `human-step`, `hold`, `on-hold`. Case, spaces,
   underscores, hyphens of any kind and invisible characters make no difference.
-- **Readable.** At most 30,000 characters, no control or invisible characters, no letters of a non-Latin script, and no
-  compatibility forms that turn into plain letters (full-width, circled, ligatures).
-- **Named code and commands.** The ticket names no module that decides approval or dispatch (the list is
-  `APPROVAL_MODULE_KEYS`, matched with separators ignored) and holds no `DROP TABLE`/`COLUMN`/`DATABASE`,
-  `TRUNCATE TABLE` or `rm -rf`.
+- **Readable.** At most 30,000 characters, no control or invisible characters, no compatibility forms that turn into
+  plain letters (full-width, circled, ligatures), and no letter other than A to Z once accents are removed, apart from
+  `ß`, `æ`, `Æ`, `œ` and `Œ`.
+- **Named code and commands.** The ticket names no module that decides approval or dispatch: every module in the
+  approval, start and tap-free groups of `src/factory/allowlist.ts`, plus a few named in the rule, matched with
+  separators ignored. It holds no `DROP TABLE`/`COLUMN`/`INDEX`/`VIEW`/`DATABASE`/`SCHEMA`, `TRUNCATE`, `DELETE FROM`,
+  or `rm` with a recursive or force flag.
 - **The check.** A separate Opus query with no tools but its verdict reads the current text as untrusted data and answers
   `ordinary`, `sensitive` or `unclear`. Sensitive is anything that touches Kevin's list: money, player data, logins,
   secrets, approval and access rules (the tests, review and guarded push, agents' instructions, and any code that decides
