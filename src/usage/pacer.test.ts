@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { openDatabase } from '../store/db.js';
-import { appendEvent, listEvents } from '../store/events.js';
+import { listEvents } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import { decide, deadlineRunLimit, decideOffSubscription, Pacer, predictedRunCost } from './pacer.js';
 import type { PacerDecision, PacerInput, RunLimits } from './pacer.js';
