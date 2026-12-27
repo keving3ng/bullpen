@@ -22,7 +22,7 @@ export type TriageWorkbench = Pick<WorkbenchClient, 'updateTicket' | 'comment'>;
 export type ChangedField = 'status' | 'description' | 'acceptance' | 'work_type' | 'complexity' | 'depends_on' | 'blocker' | 'cancellation' | 'labels';
 
 export type ApplyOutcome =
-  | { kind: 'applied'; fields: ChangedField[]; commented: boolean; held?: true; version: number }
+  | { kind: 'applied'; fields: ChangedField[]; commented: boolean; silent?: true; held?: true; version: number }
   | { kind: 'conflict' }
   | { kind: 'failed'; status: number; code: string | undefined };
 
@@ -263,6 +263,6 @@ export async function applyDecision(
   }
   const wasReady = ticket.status === 'ready';
   const labelsUnreadable = ticket.labelsUnreadable === true;
-  const commented = await commentOrFalse(workbench, ticket.id, triageComment(decision, redact, wasReady, labelsUnreadable));
-  return { kind: 'applied', fields: unchanged ? [] : changedFields(patch), commented, ...(isHeldForLabels(decision, wasReady, labelsUnreadable) ? { held: true } : {}), version };
+  const commented = !unchanged && await commentOrFalse(workbench, ticket.id, triageComment(decision, redact, wasReady, labelsUnreadable));
+  return { kind: 'applied', fields: unchanged ? [] : changedFields(patch), commented, ...(unchanged ? { silent: true } : {}), ...(isHeldForLabels(decision, wasReady, labelsUnreadable) ? { held: true } : {}), version };
 }
