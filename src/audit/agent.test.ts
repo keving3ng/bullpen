@@ -386,7 +386,7 @@ const ALLOWED: PacerDecision = { allow: true, band: 'overnight' };
 
 interface RunnerSetup {
   db: DatabaseSync;
-  admits: Array<{ priority: number; activeRuns: number }>;
+  admits: Array<{ priority: number; activeRuns: number; skipWeeklyPace?: boolean }>;
   audits: { count: number; scopes: AuditScope[] };
   run: ReturnType<typeof createAuditRunner>;
   clock: { now: Date };
@@ -394,7 +394,7 @@ interface RunnerSetup {
 
 function runnerSetup(decisions: PacerDecision[], result: AuditResult | undefined, phase: FactoryPhase = 'mature'): RunnerSetup {
   const db = openDatabase(':memory:');
-  const admits: Array<{ priority: number; activeRuns: number }> = [];
+  const admits: RunnerSetup['admits'] = [];
   const audits: { count: number; scopes: AuditScope[] } = { count: 0, scopes: [] };
   const clock = { now: SAT_0100 };
   const run = createAuditRunner({
@@ -423,10 +423,10 @@ function runnerSetup(decisions: PacerDecision[], result: AuditResult | undefined
 const skippedEvents = (db: DatabaseSync): unknown[] =>
   listEvents(db, 0, 100).filter((event) => event.kind === 'job_skipped').map((event) => event.payload);
 
-test('pacer denial → skipped', async () => {
+test('pacer denial → skipped; only the last weekly try skips the weekly pace (BULLPEN-589)', async () => {
   const h = runnerSetup([DENIED, DENIED, DENIED], { docId: 'DOC-7', findings: 3, review: true });
   assert.equal(await h.run(SELF_AUDIT, SAT_0100), 'skipped');
-  assert.deepEqual(h.admits[0], { priority: 2, activeRuns: 1 });
+  assert.deepEqual(h.admits[0], { priority: 2, activeRuns: 1, skipWeeklyPace: false });
   assert.equal(h.audits.count, 0);
   assert.deepEqual(skippedEvents(h.db), []);
   h.clock.now = SUN_0100;
@@ -434,6 +434,7 @@ test('pacer denial → skipped', async () => {
   assert.deepEqual(skippedEvents(h.db), []);
   h.clock.now = MON_0100;
   assert.equal(await h.run(SELF_AUDIT_RETRY, MON_0100), 'skipped');
+  assert.deepEqual(h.admits.map((admit) => admit.skipWeeklyPace), [false, false, true]);
   assert.equal(h.audits.count, 0);
   assert.deepEqual(skippedEvents(h.db), [{ job: 'self-audit', fireAt: SAT_0100.toISOString(), reason: 'pacer_denied' }]);
   assert.equal(latestAuditLine(h.db, MON_0100), undefined);
@@ -494,6 +495,7 @@ test('BULLPEN-130: a denied daily audit gives up at once, since tomorrow is the 
   assert.equal(await h.run(SELF_AUDIT, SAT_0300), 'skipped');
   assert.deepEqual(skippedEvents(h.db), [{ job: 'self-audit', fireAt: SAT_0300.toISOString(), reason: 'pacer_denied' }]);
   assert.equal(auditPayloads(h.db)[0]?.['status'], 'gave_up');
+  assert.equal(h.admits[0]?.skipWeeklyPace, false, 'BULLPEN-589: a daily audit is always paced');
 });
 
 test('BULLPEN-130: runAudit gives a daily audit the 24h window, a doubled budget and the retro hint', async () => {

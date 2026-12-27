@@ -1205,6 +1205,10 @@ otherwise the reason is `daytime_reserve`.
   With the daily cap (BULLPEN-432, see "Weekly pace"): sprint mode on lifts the cap and the reserve line, up to 0.98, and
   `/sprint off` brings both back at once, also on a coded sprint day. `/runlimit` and `/resume` never pass them. The
   reply says when the cap is lifted, and when the weekly pace holds back P2 and P3 starts.
+- **Plan settings (BULLPEN-587):** `/plan` shows them. `/plan fivehour auto|on|off`: `auto` (default) follows what
+  Claude reports, `on` always keeps the five-hour rules, `off` ignores the five-hour reading (an actual five-hour refusal from Claude still pauses until it resets). `/plan weekshare <1-100>|auto`
+  sets how much of the week a full five-hour block counts as (default 10%); lower it on a plan with a bigger weekly
+  allowance. Both apply from the next pacer decision, with no release. Only Kevin's typed messages change them.
 - **Pause automatic starts (BULLPEN-429):** `/pause` holds every new automatic start from the next dispatch (refused with
   `starts_paused`, at the same check as a waiting release's hold); `/resume` lifts it. Kevin's own starts, running tickets
   and releases still go, unlike `/revoke 0`, which stops releases too. It is stored and logged like the live overrides,
@@ -1251,6 +1255,12 @@ otherwise the reason is `daytime_reserve`.
   taps, heartbeats and system turns never qualify. Pauses, stale usage, concurrency and the hard
   ceiling still apply. The `dispatch` event carries `usageOverride: true`.
 - `usage_status` has a `weekly` line in plain words; the morning brief shows it while P2/P3 are held.
+- **No five-hour window (BULLPEN-587, Claude Ultra):** a usage report that has a weekly reading and no
+  `five_hour` entry means the plan has no five-hour limit. The old five-hour row is ignored, no five-hour
+  ceiling or estimate applies. A weekly reading up to 3 hours old keeps normal run limits (BULLPEN-588): after
+  15 min the predicted cost of every run since it was read is added to it. An older one, or one at 90% of the week or more, is stale usage after 15 min.
+  A later `five_hour` reading restores the five-hour rules. Run costs are not measured without that window,
+  so predictions keep using the last recorded runs.
 - **Stale usage (degraded, BULLPEN-259):** the five-hour reading is unknown when there is none from the last 15 min.
   Concurrency then drops to one run in morning and daytime and two overnight, P0 and sprints included.
   Discretionary work (P3, docs tickets) starts only on an idle Bullpen with no `usage_pause` event in the
@@ -2103,7 +2113,8 @@ a finding in category `security`, or a newly proven lesson sends it to Kevin's r
   Kevin's session.
 - Pacing: `self-audit` fires Saturday 01:00 and asks the pacer as a P2 autonomous job. On a denial it
   logs an `audit` event (`status: deferred`) and `self-audit-retry` tries again Sunday and Monday 01:00.
-  A denial on Monday gives up for the week: an `audit` event (`status: gave_up`) and `job_skipped`
+  The Monday try skips the weekly pace line (BULLPEN-589), so a week that runs ahead of pace does not drop the
+  review; the pause, the hard ceiling and the five-hour limits still apply. A denial on Monday gives up for the week: an `audit` event (`status: gave_up`) and `job_skipped`
   (`job: self-audit`, `reason: pacer_denied`). Once a week's audit is `ok` or `failed`, the retries do nothing.
 - The weekly digest shows `Weekly review: <n> findings for review (<doc id>)` (or `<n> findings, no decision needed`) for a document filed in the last 7 days.
 

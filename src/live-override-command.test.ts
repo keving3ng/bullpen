@@ -378,3 +378,23 @@ test('BULLPEN-429: a failed upgrade of the live overrides table stops the start 
     assert.deepEqual(contents(), before);
   });
 });
+
+test('BULLPEN-587: /plan turns the five-hour rules off and on for the next pacer decision', async () => {
+  const bot = startBot();
+  useFiveHour(bot, 0.6);
+  bot.pacer.observe([{ window: 'seven_day', utilization: 0.1, resetsAt: DAYTIME.getTime() / 1000 + 24 * 3600, status: 'allowed', observedAt: DAYTIME.toISOString(), source: 'coordinator' }]);
+  await bot.type('/plan fivehour off');
+  assert.equal(await verdict(bot, 0), 'allowed');
+  await bot.type('/plan fivehour auto');
+  assert.equal(await verdict(bot, 0), 'daytime_reserve');
+});
+
+test('BULLPEN-587: /plan weekshare changes what a run costs against the week', async () => {
+  const bot = startBot();
+  useFiveHour(bot, 0.1);
+  bot.pacer.observe([{ window: 'seven_day', utilization: 0.97, resetsAt: DAYTIME.getTime() / 1000 + 600, status: 'allowed', observedAt: DAYTIME.toISOString(), source: 'coordinator' }]);
+  await bot.type('/plan weekshare 50');
+  assert.equal(await verdict(bot, 0), 'weekly_reserve');
+  await bot.type('/plan weekshare 1');
+  assert.equal(await verdict(bot, 0), 'allowed');
+});

@@ -12,7 +12,8 @@ import { areStartsPaused, isSprintNow } from './usage/live-limits.js';
 import { currentRunCeiling, DEFAULT_RUN_LIMITS, predictedRunCost } from './usage/pacer.js';
 import type { RunLimits } from './usage/pacer.js';
 import { latestReadings } from './usage/readings.js';
-import { isWeeklyPaceTight, WEEK_PER_FIVE_HOUR } from './usage/weekly-pace.js';
+import { readPlanSettings } from './usage/plan-settings.js';
+import { isWeeklyPaceTight } from './usage/weekly-pace.js';
 
 const AUTO = 'auto';
 const SPRINT_PATTERN = /^\/sprint(?: (on|off|auto))?$/;
@@ -58,7 +59,7 @@ function startsStatus(db: DatabaseSync, tz: string): string {
 function weeklyPaceStatus(db: DatabaseSync, now: Date, tz: string): string {
   if (isSprintNow(db, now)) return ' The daily usage cap is lifted while sprint mode is on; nothing passes 98% of the week.';
   const readings = withDailyPace(db, latestReadings(db, now), now, tz);
-  const weeklyRunCost = predictedRunCost(db) * WEEK_PER_FIVE_HOUR;
+  const weeklyRunCost = predictedRunCost(db) * readPlanSettings(db).weekShare;
   return isWeeklyPaceTight(readings, now, false, weeklyRunCost) ? ' The weekly pace holds back P2 and P3 starts now, whatever the run limit.' : '';
 }
 

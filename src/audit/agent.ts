@@ -456,8 +456,12 @@ function giveUp(deps: AuditRunnerDeps, period: Date, reason: string): 'skipped' 
   return 'skipped';
 }
 
+function retriesLater(deps: AuditRunnerDeps, scope: AuditScope): boolean {
+  return scope.cadence === 'weekly' && RETRY_AHEAD_DAYS.includes(localParts(deps.now(), deps.tz).weekday);
+}
+
 function deferOrGiveUp(deps: AuditRunnerDeps, scope: AuditScope, period: Date, reason: string): 'skipped' {
-  if (scope.cadence === 'weekly' && RETRY_AHEAD_DAYS.includes(localParts(deps.now(), deps.tz).weekday)) {
+  if (retriesLater(deps, scope)) {
     recordAudit(deps, period, 'deferred', { reason, cadence: scope.cadence });
     return 'skipped';
   }
@@ -473,7 +477,8 @@ export function createAuditRunner(deps: AuditRunnerDeps): JobRunner {
     const scope = auditScopeFor(deps.phase, job.name);
     const period = periodOf(scope, fireAt, deps.tz);
     if (isAuditWeekSettled(deps.db, period.toISOString())) return 'skipped';
-    const decision = await deps.pacer.admit({ priority: AUDIT_PRIORITY, activeRuns: deps.activeRuns() });
+    const lastWeeklyTry = scope.cadence === 'weekly' && !retriesLater(deps, scope);
+    const decision = await deps.pacer.admit({ priority: AUDIT_PRIORITY, activeRuns: deps.activeRuns(), skipWeeklyPace: lastWeeklyTry });
     if (!decision.allow) return deferOrGiveUp(deps, scope, period, decision.reason);
     const usage: AuditUsage = { tokens: 0 };
     let result: AuditResult | undefined;
