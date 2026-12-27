@@ -725,8 +725,7 @@ whole-main releases leave that block with the first release that carries their c
 
 **Partial releases are off (BULLPEN-627).** Manta rejects a commit that is not on main (`commit_not_on_branch`,
 INFRA-294), so the job builds and submits no candidate: a refusal fails main's whole release and sends its tickets
-back, and nothing ships until a fix lands on main. A held ticket left by a candidate that already went live is not
-rebuilt either: main is reviewed whole. The two sections below on holding changes and smaller releases
+back, and nothing ships until a fix lands on main. The two sections below on holding changes and smaller releases
 apply only once `mantaTakesSideBranches` is set in `ReleaseJobDeps`.
 
 **Holding one change (BULLPEN-201, decision 6).** When the release's reviewer pins its block on some of the release's

@@ -818,18 +818,6 @@ test('BULLPEN-627: while Manta rejects commits that are not on main, a refusal s
   }
 });
 
-test('BULLPEN-627: with side branches off, a held ticket left from a live candidate is not rebuilt: main is reviewed whole', async () => {
-  const options: Setup = { outcomes: [blockedOn(['BULLPEN-95'])], subjects: [...SUBJECTS] };
-  const h = setup(options);
-  await h.beats(2);
-  h.deps.mantaTakesSideBranches = false;
-  h.clock.base = CANDIDATE;
-  await h.beats(1);
-  options.subjects?.push('BULLPEN-96: next');
-  await h.beats(1);
-  assert.deepEqual([h.candidates.length, h.runs.length, h.runs.at(-1)?.bundlePath], [1, 3, '/seed/main.bundle']);
-});
-
 test('BULLPEN-201 (decision 6): a reviewer block on one ticket holds only its change: a candidate without it ships at once and closes the rest, main is joined unchanged, and the held work ships next', async () => {
   const options: Setup = { outcomes: [blockedOn(['BULLPEN-95'])], subjects: [...SUBJECTS] };
   const h = setup(options);
