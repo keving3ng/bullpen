@@ -82,6 +82,8 @@ import { githubAuthReason, GithubCredentialError, isGithubAuthFailure, prototype
 import { outageOf, recordOutageFailure } from '../outage-retry.js';
 import { fileCheckTicketIfRecurring, isCheckFix, missingCheckNote, ticketWasBlockedBefore } from './check-loop.js';
 import { applyDecisionToWorkbench, FINAL_STATUS, outcomeEventFor } from './finalize.js';
+import { beginFinishing, resumeFinish, savedFinish } from './finish-journal.js';
+import type { SavedFinish } from './finish-journal.js';
 import type { Decision, Termination } from './finalize.js';
 import { RunCommands } from './run-commands.js';
 import type { UnsureCommand } from './run-commands.js';
@@ -466,6 +468,10 @@ interface RunningRow {
 const RUNNING_ROW_COLUMNS = 'id, project, ticket, claim_token, worktree, self_deploy_id, self_deploy_commit';
 
 const TICKET_CHANGED_STATUS = 'ticket_changed';
+
+function hasRunEnded(db: DatabaseSync, runId: string): boolean {
+  return db.prepare("SELECT 1 FROM events WHERE kind = 'run_end' AND json_extract(payload, '$.runId') = ?").get(runId) !== undefined;
+}
 
 function finishStatus(decision: AwaitingDecision, written: string | undefined | 'skipped'): string {
   if (written === 'skipped') return TICKET_CHANGED_STATUS;
@@ -1404,7 +1410,8 @@ export class Supervisor {
     return (await run.lease.settledLost()) ? { kind: 'lost_claim' } : decision;
   }
 
-  private async deliverRun(run: ActiveRun, coordinated: Decision, endHeartbeat: () => Promise<boolean>): Promise<void> {
+  private async deliverRun(run: ActiveRun, ended: Decision, endHeartbeat: () => Promise<boolean>): Promise<void> {
+    const coordinated = beginFinishing(this.deps.db, this.deps.redactor, run.runId, ended, hasGuardedPush(run.project));
     const decision = hasGuardedPush(run.project) ? coordinated : await this.fileRequestedProposal(run, coordinated);
     const end = await this.selfDeploys.runEnd(this.selfDeployRunOf(run), decision);
     if (end.kind === 'await') {
@@ -2487,8 +2494,10 @@ export class Supervisor {
 
   private async finish(run: ActiveRun, decision: Decision): Promise<void> {
     let finalizeFailed = false;
+    if (decision.kind !== 'shutdown') this.saveFact(run, 'finalDecision', decision);
     try {
       const failure = await this.writeWorkbench(run, decision);
+      if (decision.kind !== 'shutdown') this.saveFact(run, 'resultWritten', failure === undefined);
       const outcome = outcomeEventFor(decision);
       const title = run.ticket?.title;
       const named = title === undefined || title.trim() === '' ? {} : { title };
@@ -2712,6 +2721,8 @@ export class Supervisor {
   private async reconcileRow(row: RunningRow): Promise<void> {
     const runId = row.id;
     const context = { project: row.project, ticket: row.ticket };
+    const saved = savedFinish(this.deps.db, runId);
+    if (saved !== undefined) return this.resumeRow(row, saved);
     this.deps.runReports?.close(runId, 'failed');
     this.endRow(runId, 'interrupted', 'interrupted');
     this.deps.liveCheck?.discard(runId);
@@ -2727,6 +2738,31 @@ export class Supervisor {
     await this.workspace.removeRunDir(runDirFor(this.deps.config.dataDir, runId), runContext, this.allExecs());
     if (row.worktree !== null) await this.workspace.removeWorktreeLogged(row.project, row.ticket, row.worktree, runId, true);
     this.event('run_end', { ...context, payload: { runId, status: 'interrupted', outcome: 'interrupted' } });
+    await this.noteEndVersion(row.project, row.ticket);
+  }
+
+  private async resumeRow(row: RunningRow, saved: SavedFinish): Promise<void> {
+    const runId = row.id;
+    const context = { project: row.project, ticket: row.ticket };
+    const runContext = { ...context, runId };
+    const resumed = await resumeFinish({
+      wb: this.deps.workbench(coordinatorAgent(row.project, row.ticket)),
+      ticketId: row.ticket,
+      claimToken: row.claim_token ?? undefined,
+      redact: (text) => this.deps.redactor.redact(text),
+      retryDelayMs: this.finalizeBackoffMs,
+      outcome: (event) => this.event(event.kind, { ...context, payload: { runId, ...event.payload } }),
+      wrote: (ok) => saveRunFact(this.deps.db, this.deps.redactor, runId, 'resultWritten', ok),
+      failed: (message) => this.event('error', { ...context, payload: { runId, message } }),
+    }, saved);
+    const { status, decision } = resumed;
+    this.deps.liveCheck?.discard(runId);
+    this.workspace.unlinkIfPresent(kegTokenFileFor(this.deps.config.dataDir, runId), runContext);
+    await this.workspace.removeRunDir(runDirFor(this.deps.config.dataDir, runId), runContext, this.allExecs());
+    if (row.worktree !== null) await this.workspace.removeWorktreeLogged(row.project, row.ticket, row.worktree, runId, decision.kind !== 'done');
+    endRunReport(this.deps.runReports, runId, decision);
+    if (!hasRunEnded(this.deps.db, runId)) this.event('run_end', { ...context, payload: { runId, status, outcome: status } });
+    this.endRow(runId, status, status);
     await this.noteEndVersion(row.project, row.ticket);
   }
 
