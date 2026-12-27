@@ -53,7 +53,11 @@ import { ASSUMPTIONS_HEADING } from './assumption-check.js';
 import { PRIOR_EFFECTS_HEADING } from './prior-effects.js';
 import { kegCredentialTtlSeconds, MAX_KEG_CREDENTIAL_TTL_SECONDS, Supervisor } from './supervisor.js';
 import { readRunState } from '../store/run-state.js';
-import { findAgentRun, insertAgentRun, listStoredAgentRecords, saveAgentRecords } from '../store/agent-runs.js';
+import { findAgentRun, insertAgentRun, listStoredAgentRecords, recordAgentRunLost, saveAgentRecords, startAgentRun } from '../store/agent-runs.js';
+import { createServer } from 'node:http';
+import { createAgentIntake } from './reporter/intake.js';
+import type { RemoteRuntime } from './reporter/remote-attempt.js';
+import type { Job } from './reporter/contract.js';
 import type { ProjectConfig } from '../config.js';
 import type { LineSink } from './line-fold.js';
 import { RunCommands } from './run-commands.js';
@@ -173,6 +177,9 @@ interface FakeOptions {
   failToolClone?: boolean;
   seedAuthFailFor?: string;
   onGit?: (args: string[], cwd: string) => Promise<void>;
+  containerProjects?: string[];
+  containerRuns?: (db: DatabaseSync, redactor: Redactor) => RemoteRuntime;
+  liveCoordExec?: boolean;
   transcripts?: boolean;
   fixture?: string;
   fixtures?: string[];
@@ -609,6 +616,7 @@ function makeHarness(options: FakeOptions): Harness {
     publicProjects: [],
     selfTrustedCreators: [],
     reroute: { mode: 'off', agents: [] },
+    ...(options.containerProjects === undefined ? {} : { containerProjects: options.containerProjects }),
     projects: [
       {
         name: 'overpour',
@@ -796,7 +804,9 @@ function makeHarness(options: FakeOptions): Harness {
     onError: (message) => { throw new Error(message); },
     reporter: () => ({ report: async (report) => { options.runReports?.push(report); } }),
   });
+  const redactor = new Redactor();
   const sup = new Supervisor({
+    ...(options.containerRuns === undefined ? {} : { containerRuns: options.containerRuns(db, redactor) }),
     ...(options.liveCheck === null ? {} : { liveCheck }),
     guardedPush,
     guardedSeed,
@@ -811,7 +821,7 @@ function makeHarness(options: FakeOptions): Harness {
     prototypeRepoToken: async () => 'repo-token',
     githubPullOpener,
     db,
-    redactor: new Redactor(),
+    redactor,
     config,
     workbench: options.recordVersions === true ? (agent: string) => recordingOwnVersions(fakeWb(agent), db, () => new Date()) : fakeWb,
     audit: () => audit,
@@ -837,7 +847,7 @@ function makeHarness(options: FakeOptions): Harness {
     claimRecoveryWaitMs: 0,
     firstRenewRetryMs: 1,
     fsOps: recordingFsOps(fsCalls, options.failKindFor, options.failUnlinkFor),
-    coordExec: recordingCoordExec(execCalls, options.killResult),
+    coordExec: options.liveCoordExec === true ? createCoordExec(undefined) : recordingCoordExec(execCalls, options.killResult),
     ...(options.runId === undefined ? {} : { runId: () => options.runId ?? '' }),
     ...(options.pacer === undefined ? {} : { pacer: options.pacer(db) }),
     ...(options.onRunEnd === undefined ? {} : { onRunEnd: options.onRunEnd }),
@@ -6196,4 +6206,140 @@ test('BULLPEN-321: a protected, held or prototype project keeps the stronger-mod
     assert.equal(h.spawns.length, attempts, label);
     assert.doesNotMatch(promptOf(h, 0), /deploy_pending/, label);
   }
+});
+
+const LAUNCHER_TOKEN = 'launcher-token-for-supervisor';
+const IMAGE_ID = `sha256:${'a'.repeat(64)}`;
+const WORK_BASE = 'd'.repeat(40);
+
+interface Grant {
+  runId: string;
+  runToken: string;
+}
+
+interface Containers {
+  runtime: (db: DatabaseSync, redactor: Redactor) => RemoteRuntime;
+  take(): Promise<{ runId: string; job: Job; send: (records: object[]) => Promise<void> }>;
+  close(): void;
+}
+
+function containers(timing: { queueWaitMs?: number; stopConfirmMs?: number } = {}): Containers {
+  let handle: Parameters<typeof createServer>[1];
+  const server = createServer((request, response) => handle?.(request, response));
+  const listening = new Promise<number>((resolve) => server.listen(0, '127.0.0.1', () => resolve((server.address() as { port: number }).port)));
+  const post = async (path: string, token: string, body: object): Promise<Record<string, unknown>> => {
+    const url = `http://127.0.0.1:${await listening}/agent${path}`;
+    const response = await fetch(url, { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ contractVersion: 1, ...body }) });
+    assert.equal(response.status, 200, path);
+    return (await response.json()) as Record<string, unknown>;
+  };
+  return {
+    runtime: (db, redactor) => {
+      const intake = createAgentIntake({ db, redactor, launcherTokens: new Map([['jonas', LAUNCHER_TOKEN]]), now: () => new Date('2026-12-01T12:00:00Z') });
+      handle = (request, response) => intake.handle(request, response);
+      return { intake, now: () => Date.now(), pollMs: 5, queueWaitMs: timing.queueWaitMs ?? 60_000, stopConfirmMs: timing.stopConfirmMs ?? 60_000 };
+    },
+    take: async () => {
+      let grant: Grant | null = null;
+      while (grant === null) {
+        grant = (await post('/claim', LAUNCHER_TOKEN, { launcherId: 'jonas', activeRunIds: [], releasedImage: IMAGE_ID }))['run'] as Grant | null;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      const { runId } = grant;
+      const started = await post(`/runs/${runId}/start`, grant.runToken, {});
+      const send = async (records: object[]): Promise<void> => void (await post(`/runs/${runId}/records`, String(started['runToken']), { runId, records }));
+      return { runId, job: started['job'] as Job, send };
+    },
+    close: () => server.close(),
+  };
+}
+
+function containerHarness(agents: Containers, options: FakeOptions = {}): Harness {
+  const gitResult = (args: string[]): { code: number; stdout: string } | undefined => {
+    if (args.includes('merge-base')) return { code: 0, stdout: WORK_BASE };
+    return args.includes('rev-list') ? { code: 0, stdout: '0' } : undefined;
+  };
+  return makeHarness({ containerProjects: ['overpour'], containerRuns: agents.runtime, overpourDeploy: { kind: 'none' }, liveCoordExec: true, gitResult, ...options });
+}
+
+async function dispatchInContainer(h: Harness, autonomous = true): Promise<string> {
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH, autonomous });
+  assert.equal(guard.ok, true);
+  return guard.runId ?? '';
+}
+
+const refusals = (h: Harness): unknown[] => h.events().filter((event) => event.kind === 'refused').map((event) => (event.payload as { reason?: unknown }).reason);
+
+test('BULLPEN-527: a container run takes the notes and checkout, and its result, notes and commits are read back', async (t) => {
+  const agents = containers();
+  t.after(() => agents.close());
+  const h = containerHarness(agents);
+  const shared = join(h.dataDir, 'memory', 'shared');
+  mkdirSync(shared, { recursive: true });
+  writeFileSync(join(shared, 'kept.md'), 'kept');
+  writeFileSync(join(shared, 'edited.md'), 'old');
+  const runId = await dispatchInContainer(h);
+  const agent = await agents.take();
+  assert.equal(agent.job.workspace?.baseRef, WORK_BASE);
+  assert.deepEqual(agent.job.workspace.notes?.map((note) => note.name).sort(), ['edited.md', 'kept.md']);
+  writeFileSync(join(shared, 'kept.md'), 'changed by another run');
+  const notes = [{ area: 'shared', name: 'kept.md', text: 'kept' }, { area: 'shared', name: 'edited.md', text: 'new' }];
+  const files = { result: JSON.stringify(DONE_RESULT), notes, bundle: Buffer.from('commits').toString('base64') };
+  await agent.send([{ seq: 1, kind: 'exit', code: 0, stderrTail: '', files }]);
+  await h.sup.whenIdle(runId);
+  assert.equal(h.runRow(runId)?.['outcome'], 'done');
+  assert.equal(h.spawns.length, 0);
+  assert.equal(readFileSync(join(shared, 'edited.md'), 'utf8'), 'new');
+  assert.equal(readFileSync(join(shared, 'kept.md'), 'utf8'), 'changed by another run');
+  assert.ok(h.gitCalls.some((call) => call.args.includes('fetch') && call.args.at(-1) === 'refs/heads/bullpen/work'));
+  assert.ok(h.gitCalls.some((call) => call.args.includes('reset') && call.args.at(-1) === 'FETCH_HEAD'));
+});
+
+test('BULLPEN-527: a stopped container that never confirms blocks the ticket with no check, release or retry', async (t) => {
+  const agents = containers({ stopConfirmMs: 30 });
+  t.after(() => agents.close());
+  const h = containerHarness(agents);
+  const runId = await dispatchInContainer(h);
+  await agents.take();
+  await h.sup.stop(runId, 'no longer wanted');
+  const blocker = h.wbCalls.filter((call) => call.method === 'updateTicket').at(-1);
+  assert.match(JSON.stringify(blocker), /docker rm --force bullpen-agent-/);
+  assert.equal(h.wbCalls.some((call) => call.method === 'release'), false);
+  assert.equal(h.liveChecks.length, 0);
+  const again = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH, autonomous: false });
+  assert.deepEqual([again.ok, refusals(h).at(-1)], [false, 'container_unconfirmed']);
+});
+
+test('BULLPEN-527: a run no container started is requeued and automatic redispatch backs off', async (t) => {
+  const agents = containers({ queueWaitMs: 20 });
+  t.after(() => agents.close());
+  const h = containerHarness(agents);
+  const runId = await dispatchInContainer(h);
+  await h.sup.whenIdle(runId);
+  assert.equal(h.runRow(runId)?.['outcome'], 'requeued');
+  const again = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
+  assert.deepEqual([again.ok, refusals(h).at(-1)], [false, 'container_backoff']);
+});
+
+test('BULLPEN-527: a project that is not set to use containers still runs locally', async (t) => {
+  const agents = containers();
+  t.after(() => agents.close());
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, containerRuns: agents.runtime });
+  const runId = await dispatchAndWait(h);
+  assert.equal(h.runRow(runId)?.['outcome'], 'done');
+  assert.equal(h.spawns.length, 1);
+  assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM agent_runs').get()?.['n'], 0);
+});
+
+test('BULLPEN-527: after a restart the ticket is released only once the old container has ended', async (t) => {
+  const h = makeHarness({});
+  t.after(() => h.sup.stopBackgroundChecks());
+  h.db.prepare("INSERT INTO runs (id, project, ticket, directive, status, claim_token, started_at) VALUES ('old-run', 'overpour', 'POUR-3', 0, 'running', ?, '2026-11-30T00:00:00Z')").run(CLAIM_TOKEN);
+  insertAgentRun(h.db, 'agent-old', '', new Date(0));
+  startAgentRun(h.db, 'agent-old', 'hash');
+  h.db.prepare("INSERT INTO run_attempts (run_id, attempt, model, started_at, agent_run_id) VALUES ('old-run', 1, 'm', '2026-11-30T00:00:00Z', 'agent-old')").run();
+  await h.sup.reconcileOnStartup();
+  assert.equal(h.wbCalls.some((call) => call.method === 'release'), false);
+  recordAgentRunLost(h.db, 'agent-old', 'gone');
+  await waitFor(() => h.wbCalls.some((call) => call.method === 'release'));
 });

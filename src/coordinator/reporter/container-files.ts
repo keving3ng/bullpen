@@ -1,4 +1,4 @@
-import { chmodSync, chownSync, closeSync, constants, existsSync, fstatSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chownSync, closeSync, constants, existsSync, fstatSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { CoordUser } from '../../config.js';
@@ -10,14 +10,13 @@ import type { Files, Note, Workspace } from './files.js';
 
 const MAIN_REF = 'origin/main';
 const BUNDLE_NAME = 'work.bundle';
-const BUNDLE_DIR_MODE = 0o755;
-const BUNDLE_FILE_MODE = 0o644;
+const BUNDLE_FILE_MODE = 0o600;
 const SAFE_GIT = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'];
 const WRITE_SCRIPT = [
-  "const { renameSync, writeFileSync } = require('node:fs');",
-  'const [path, body] = process.argv.slice(1);',
+  "const { readFileSync, renameSync, writeFileSync } = require('node:fs');",
+  'const [path] = process.argv.slice(1);',
   "const temporary = `${path}.${process.pid}`;",
-  "writeFileSync(temporary, Buffer.from(body, 'base64'), { flag: 'wx', mode: 0o600 });",
+  "writeFileSync(temporary, readFileSync(0), { flag: 'wx', mode: 0o600 });",
   'renameSync(temporary, path);',
 ].join('\n');
 
@@ -62,6 +61,10 @@ async function inBundleDir<T>(use: (dir: string) => Promise<T>): Promise<T> {
   }
 }
 
+function handToCoord(checkout: ContainerCheckout, path: string): void {
+  if (checkout.user !== undefined) chownSync(path, checkout.user.uid, checkout.user.gid);
+}
+
 function readBundle(path: string): string {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
@@ -75,7 +78,7 @@ function readBundle(path: string): string {
 
 async function bundleSince(checkout: ContainerCheckout, base: string): Promise<string> {
   return inBundleDir(async (dir) => {
-    if (checkout.user !== undefined) chownSync(dir, checkout.user.uid, checkout.user.gid);
+    handToCoord(checkout, dir);
     const path = join(dir, BUNDLE_NAME);
     return checkout.withRepoLock(async () => {
       await gitIn(checkout, ['update-ref', WORK_REF, 'HEAD']);
@@ -99,16 +102,16 @@ export async function buildWorkspace(checkout: ContainerCheckout): Promise<Works
 }
 
 async function writeAsCoord(checkout: ContainerCheckout, path: string, text: string): Promise<void> {
-  const { code, stderr } = await checkout.exec([process.execPath, '-e', WRITE_SCRIPT, path, Buffer.from(text).toString('base64')], '/');
+  const { code, stderr } = await checkout.exec([process.execPath, '-e', WRITE_SCRIPT, path], '/', text);
   if (code !== 0) throw new Error(`writing ${path} failed (exit ${code}): ${stderr.trim()}`);
 }
 
 async function applyBundle(checkout: ContainerCheckout, bundle: string): Promise<void> {
   await inBundleDir(async (dir) => {
-    chmodSync(dir, BUNDLE_DIR_MODE);
     const path = join(dir, BUNDLE_NAME);
-    writeFileSync(path, Buffer.from(bundle, 'base64'));
-    chmodSync(path, BUNDLE_FILE_MODE);
+    writeFileSync(path, Buffer.from(bundle, 'base64'), { flag: 'wx', mode: BUNDLE_FILE_MODE });
+    handToCoord(checkout, path);
+    handToCoord(checkout, dir);
     await checkout.withRepoLock(async () => {
       await gitIn(checkout, ['fetch', '--quiet', '--no-tags', path, WORK_REF]);
       await gitIn(checkout, ['reset', '--quiet', '--hard', 'FETCH_HEAD']);

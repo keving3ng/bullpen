@@ -9,7 +9,7 @@ export interface CoordExecResult {
 	spawnError?: string;
 }
 
-export type CoordExec = (args: string[], cwd: string) => Promise<CoordExecResult>;
+export type CoordExec = (args: string[], cwd: string, input?: string) => Promise<CoordExecResult>;
 
 export const KILL_ALL_COORD_PROCESSES: readonly string[] = [
 	"sh",
@@ -58,7 +58,7 @@ function resultOf(
 }
 
 export function createCoordExec(user: CoordUser | undefined): CoordExec {
-	return (args, cwd) =>
+	return (args, cwd, input) =>
 		new Promise((resolve) => {
 			const [command, ...rest] = args;
 			if (command === undefined) {
@@ -70,7 +70,7 @@ export function createCoordExec(user: CoordUser | undefined): CoordExec {
 				});
 				return;
 			}
-			execFile(
+			const child = execFile(
 				command,
 				rest,
 				coordExecOptions(cwd, user),
@@ -78,5 +78,8 @@ export function createCoordExec(user: CoordUser | undefined): CoordExec {
 					resolve(resultOf(error, String(stdout), String(stderr)));
 				},
 			);
+			if (input === undefined) return;
+			child.stdin?.on("error", (error) => resolve(resultOf(error, "", "the command did not read its input")));
+			child.stdin?.end(input);
 		});
 }
