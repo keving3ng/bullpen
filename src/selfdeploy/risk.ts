@@ -46,8 +46,6 @@ const PATH_RULES: readonly PathRule[] = [
       'src/scheduler/auto-dispatch.ts',
       'src/scheduler/self-start-rule.ts',
       'src/scheduler/sensitivity-check.ts',
-      'src/factory/allowlist.ts',
-      'src/ask-first-labels.ts',
       'src/directives.ts',
       'src/owner-router.ts',
       'src/telegram.ts',

@@ -547,7 +547,10 @@ test('BULLPEN-419: an ordinary Bullpen ticket from a trusted creator starts with
     ['BULLPEN-583: the check says ordinary, a fixed rule does not', (w) => w.add('BULLPEN-1', 'bullpen', { ...TRUSTED, description: 'Run DROP TABLE runs' }), []],
     ['creator not authenticated', (w) => w.add('BULLPEN-1', 'bullpen', { createdBy: 'human', createdByAuthenticated: false }), []],
     ['the self-audit, trusted to file but not to start', (w) => w.add('BULLPEN-1', 'bullpen', { ...TRUSTED, createdBy: 'bullpen-audit' }), []],
-    ['another protected project', (w) => w.add('BENCH-1', 'bench', TRUSTED), []],
+    ['BULLPEN-583: an ordinary Workbench ticket', (w) => w.add('BENCH-1', 'bench', TRUSTED), ['BENCH-1']],
+    ['BULLPEN-583: a sensitive Workbench ticket', (w) => { w.add('BENCH-1', 'bench', TRUSTED); judgeWith(w, () => 'sensitive'); }, []],
+    ['BULLPEN-583: a sensitive Workbench ticket Keg would approve by rule', (w) => { w.add('BENCH-1', 'bench', TRUSTED); w.keg.auto = true; judgeWith(w, () => 'sensitive'); }, []],
+    ['another protected project', (w) => w.add('INFRA-1', 'infra', TRUSTED), []],
   ];
   for (const [name, arrange, started] of cases) {
     const w = world();
