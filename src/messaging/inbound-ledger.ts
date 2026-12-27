@@ -51,10 +51,11 @@ export function createInboundLedger(deps: InboundLedgerDeps): InboundLedger {
       deps.db.prepare('UPDATE inbound_messages SET settled = 1 WHERE chat = ? AND message_id = ?').run(chatOf(message), message.messageId);
     },
     async reportInterrupted(notify) {
-      const rows = deps.db.prepare('SELECT text FROM inbound_messages WHERE settled = 0 ORDER BY received_at, message_id').all();
+      const rows = deps.db.prepare('SELECT chat, message_id, text FROM inbound_messages WHERE settled = 0 ORDER BY received_at, message_id').all();
       if (rows.length === 0) return;
-      deps.db.prepare('UPDATE inbound_messages SET settled = 1 WHERE settled = 0').run();
       await notify({ kind: 'command_reply', text: interruptedText(rows.map((row) => String(row['text']))) });
+      const markTold = deps.db.prepare('UPDATE inbound_messages SET settled = 1 WHERE chat = ? AND message_id = ?');
+      for (const row of rows) markTold.run(String(row['chat']), Number(row['message_id']));
     },
   };
 }

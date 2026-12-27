@@ -87,6 +87,18 @@ test("LEON-REPLY-4: a message cut off by a restart before its reply is named to 
 	assert.doesNotMatch(told[0]?.text ?? "", /thanks/);
 });
 
+test("BULLPEN-405: a restart notice that could not be sent is sent after the next restart", async () => {
+	const db = openDatabase(":memory:");
+	const boot = (): ReturnType<typeof createInboundLedger> => createInboundLedger({ db, redactor: new Redactor(), now: () => NOW });
+	boot().admit({ text: "deploy the fix to vball", messageId: 11 });
+	await assert.rejects(boot().reportInterrupted(async () => Promise.reject(new Error("Telegram is down"))));
+	const told: Notice[] = [];
+	await boot().reportInterrupted(async (notice) => {
+		told.push(notice);
+	});
+	assert.match(told[0]?.text ?? "", /deploy the fix to vball/);
+});
+
 test("LEON-REPLY-5: a text, voice message or picture (BULLPEN-628) Telegram delivers again after a restart is answered once", async () => {
 	const cases: [string, Record<string, unknown>][] = [
 		["text", { text: "ship it" }],
