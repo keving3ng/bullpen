@@ -219,7 +219,7 @@ export function createKegMinterClient(opts: KegMinterClientOptions): KegMinterCl
       return rows;
     },
     async listQuietRestarts(minterToken) {
-      return parseQuietRestarts(await send({ method: 'GET', path: `${SELF_DEPLOYS_LIST_PATH}?limit=${SELF_DEPLOYS_LIST_LIMIT}`, token: minterToken }));
+      return parseQuietRestarts(await send({ method: 'GET', path: `${SELF_DEPLOYS_LIST_PATH}?limit=${SELF_DEPLOYS_LIST_LIMIT}&quiet_restarts=shown`, token: minterToken }));
     },
   };
 }

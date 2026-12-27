@@ -169,7 +169,8 @@ test('BULLPEN-600: a Keg that reports health rollbacks and superseded deploys it
   const cases: Array<[string, SelfDeployStatus, number]> = [
     ['health rollback, old Keg', view('rolled_back', health), 2],
     ['health rollback, new Keg', view('rolled_back', { ...health, description: null }), 1],
-    ['superseded, new Keg', view('superseded', { description: null }), 1],
+    ['replaced during the watch, new Keg', view('superseded', { watch_result: 'superseded', description: null }), 1],
+    ['superseded before the watch, new Keg', view('superseded', { description: null }), 2],
     ['build failed, new Keg', view('failed', { error: 'the image build failed', description: null }), 2],
   ];
   for (const [name, ended, sent] of cases) {

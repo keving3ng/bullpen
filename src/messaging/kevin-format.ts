@@ -1,7 +1,7 @@
 import { flattenDirectiveText } from '../directive-notice.js';
 
 export const MAX_RELEASE_LINES = 3;
-export const MAX_BRIEF_LINES = 7;
+export const MAX_BRIEF_LINES = 8;
 const MAX_LINE_CHARS = 200;
 const MAX_QUESTION_LINE_CHARS = 2000;
 const MAX_REASON_CHARS = 160;

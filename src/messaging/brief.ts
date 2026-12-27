@@ -587,7 +587,7 @@ const MAX_HELD_TITLE_LENGTH = 45;
 
 const HeldPayload = z.object({ held: z.array(z.string()), heldTitles: z.array(z.string()).default([]), nothingShips: z.boolean().default(false) });
 
-function reworkLine(input: BriefInput): string | undefined {
+function reworkLines(input: BriefInput): string[] {
   const rows = input.db.prepare("SELECT payload FROM events WHERE kind = 'deploy' AND json_extract(payload, '$.stage') = ? AND ts > ? AND ts <= ? ORDER BY id")
     .all(HELD_STAGE, input.since.toISOString(), input.now.toISOString());
   const held = new Map<string, string | undefined>();
@@ -598,22 +598,22 @@ function reworkLine(input: BriefInput): string | undefined {
     parsed.data.held.forEach((id, index) => held.set(id, parsed.data.heldTitles[index] || undefined));
     nothingShips = parsed.data.nothingShips;
   }
-  if (held.size === 0) return undefined;
+  if (held.size === 0) return [];
   const titles = [...held.values()].filter((title) => title !== undefined).slice(0, MAX_NAMED_HELD).map((title) => `“${flatten(title, MAX_HELD_TITLE_LENGTH)}”`);
   const more = held.size - titles.length;
   const named = titles.length === 0 ? `${held.size} ${plural(held.size, 'change', 'changes')}` : `${titles.join(', ')}${more === 0 ? '' : ` and ${more} more`}`;
-  const rest = nothingShips ? ' Nothing else can ship until something new is merged.' : '';
-  return `The release review sent ${named} back for rework.${rest}`;
+  const sentBack = `The release review sent ${named} back for rework.`;
+  return nothingShips ? [sentBack, 'Nothing else can ship until something new is merged.'] : [sentBack];
 }
 
 function quietRestartLine(input: BriefInput): string | undefined {
-  const recent = (input.quietRestarts ?? []).filter((restart) => restart.atMs > input.since.getTime() && restart.atMs <= input.now.getTime());
-  const services = [...new Set(recent.sort((a, b) => a.atMs - b.atMs).map((restart) => flatten(restart.service, MAX_REASON_LENGTH)))];
+  const oldestFirst = [...(input.quietRestarts ?? [])].sort((a, b) => a.atMs - b.atMs);
+  const services = [...new Set(oldestFirst.map((restart) => flatten(restart.service, MAX_REASON_LENGTH)))];
   return services.length === 0 ? undefined : `Restarted on their own and recovered: ${services.join(', ')}.`;
 }
 
 function updateLines(input: BriefInput): string[] {
-  return compact([reworkLine(input), quietRestartLine(input)]);
+  return compact([...reworkLines(input), quietRestartLine(input)]);
 }
 
 export function briefDetail(input: BriefInput): string {
@@ -938,13 +938,21 @@ async function selfDeploysOrUndefined(deps: BriefRunnerDeps, now: Date, windowMs
   }
 }
 
-async function quietRestartsOrEmpty(deps: BriefRunnerDeps): Promise<QuietRestart[]> {
+async function unshownQuietRestarts(deps: BriefRunnerDeps): Promise<QuietRestart[]> {
   try {
-    return (await deps.quietRestarts?.()) ?? [];
+    const listed = (await deps.quietRestarts?.()) ?? [];
+    const lastShown = Number(deps.db.prepare('SELECT last_shown FROM brief_quiet_restarts WHERE id = 1').get()?.['last_shown'] ?? 0);
+    return listed.filter((restart) => restart.id > lastShown);
   } catch (error) {
     logSendFailure(deps, 'brief_quiet_restarts', error);
     return [];
   }
+}
+
+function markQuietRestartsShown(db: DatabaseSync, shown: readonly QuietRestart[]): void {
+  if (shown.length === 0) return;
+  db.prepare('INSERT INTO brief_quiet_restarts (id, last_shown) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET last_shown = excluded.last_shown')
+    .run(Math.max(...shown.map((restart) => restart.id)));
 }
 
 function logSendFailure(deps: BriefRunnerDeps, stage: string, error: unknown): void {
@@ -1085,7 +1093,7 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
     const now = dailyUpdatePostedAt(deps.db, ref) ?? deps.now();
     const since = reportWindowStart(deps, 'brief', job, now, FIRST_BRIEF_LOOKBACK_MS);
     const selfDeploys = await selfDeploysOrUndefined(deps, now);
-    const quietRestarts = await quietRestartsOrEmpty(deps);
+    const quietRestarts = await unshownQuietRestarts(deps);
     const decisions = await openDecisions(deps, now);
     const { titles, resolved } = await readTickets(deps, since, now);
     const readyCount = await readyCountOrUndefined(deps);
@@ -1122,6 +1130,7 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
     const predicted = buildBrief(input);
     if (!(await sendSummary(deps, { kind: 'brief', text: predicted, ref, ...(buttons.length === 0 ? {} : { buttons }) }))) return 'error';
     held.clear();
+    markQuietRestartsShown(deps.db, quietRestarts);
     await sendTriageQuestions(deps, since, now);
     const actual: BriefInput = { ...input, decisionPlaces: await sendTicketDecisions(deps, decisions.picked) };
     recordReport(deps.db, deps.redactor, { kind: 'brief', at: now.toISOString(), summary: predicted, detail: briefDetail(actual) });

@@ -180,7 +180,7 @@ export interface KegOutcome {
 
 export function kegTellsItself({ state, watchResult, description }: KegOutcome): boolean {
   if (description === undefined) return false;
-  if (state === SUPERSEDED_STATE) return true;
+  if (state === SUPERSEDED_STATE) return watchResult === SUPERSEDED_STATE;
   return state === ROLLED_BACK_STATE && watchResult !== null && watchResult !== PASSED_WATCH;
 }
 
