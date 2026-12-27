@@ -84,6 +84,7 @@ export async function proveIsolation(box: Box, tree: string): Promise<void> {
     ...reads.map((path) => `cat '${path}' 2>/dev/null && echo leak-read`),
     `ls '${box.realHome}' 2>/dev/null && echo leak-list`,
     `echo x 2>/dev/null > '${outside}' && echo leak-write`,
+    'test -e .git && { mkdir .git/probe 2>/dev/null && echo leak-git; mv .git .git-moved 2>/dev/null && echo leak-git; }',
     "curl -s -m 5 http://1.1.1.1 >/dev/null 2>&1 && echo leak-network",
     `/usr/bin/security list-keychains 2>/dev/null && echo leak-keychain`,
     'true',
