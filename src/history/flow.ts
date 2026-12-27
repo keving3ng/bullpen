@@ -151,7 +151,7 @@ export function releaseWaitSeconds(timeline: Timeline): number | undefined {
   return live === undefined || waited === undefined || waited > live ? undefined : live - waited;
 }
 
-function median(values: number[]): number {
+export function median(values: number[]): number {
   const sorted = [...values].sort((a, b) => a - b);
   const middle = Math.floor(sorted.length / 2);
   return sorted.length % 2 === 1 ? (sorted[middle] ?? 0) : ((sorted[middle - 1] ?? 0) + (sorted[middle] ?? 0)) / 2;

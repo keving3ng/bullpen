@@ -4,6 +4,10 @@ Tess (triage) scores each ticket's complexity from 1 to 10 with this rubric and 
 Workbench only when the ticket has none. The prompt text is `COMPLEXITY_RUBRIC` in `src/triage/complexity.ts`;
 change it and this page together.
 
+**Kevin approves every change to the rubric or to Tess's prompt first.** The weekly complexity report (BULLPEN-234, see
+"Weekly reports" in `docs/OPERATIONS.md`) shows how scores compare with outcomes and whether they drift. It never
+edits the prompt: write a proposal that cites the report, and change the text only once Kevin has approved it.
+
 A score describes the work the change needs (what the factory touches to ship it), not how long the ticket text
 is. Estimate what the change touches, pick the lowest level whose definition fits, then apply the bumps.
 

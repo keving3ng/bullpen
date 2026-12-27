@@ -8,6 +8,7 @@ export interface DoneTask {
   labels: string[];
   workType: string;
   parentId: string | undefined;
+  complexity: number | undefined;
   createdAt: number | undefined;
   completedAt: number | undefined;
 }
@@ -35,6 +36,7 @@ export function doneTaskFromJson(raw: unknown): DoneTask | undefined {
     labels: labels.filter((label): label is string => typeof label === 'string'),
     workType: text(raw['work_type']),
     parentId: text(raw['parent_id']) || undefined,
+    complexity: typeof raw['complexity'] === 'number' ? raw['complexity'] : undefined,
     createdAt: epochSecondsField(raw['created_at']),
     completedAt: epochSecondsField(raw['completed_at']),
   };

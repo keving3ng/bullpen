@@ -114,7 +114,7 @@ export function notChanges(tasks: DoneTask[]): Set<string> {
   return new Set(tasks.filter((task) => notAChange(task, umbrellas)).map((task) => task.id));
 }
 
-function byTask(events: TaskEvent[]): Map<string, TaskEvent[]> {
+export function byTask(events: TaskEvent[]): Map<string, TaskEvent[]> {
   const grouped = new Map<string, TaskEvent[]>();
   for (const event of [...events].sort((a, b) => a.id - b.id)) {
     const list = grouped.get(event.taskId);

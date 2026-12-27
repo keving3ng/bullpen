@@ -25,6 +25,7 @@ import { query } from '@anthropic-ai/claude-agent-sdk';
 import { createDocumentDigest } from './documents/digest.js';
 import { PROPOSAL_AGENT } from './coordinator/repo-proposal.js';
 import { createAuditRunner, runAudit } from './audit/agent.js';
+import { complexityReport } from './reports/complexity.js';
 import { patternsReport } from './reports/patterns.js';
 import { tokenReport } from './reports/tokens.js';
 import { createReportRunner } from './reports/weekly.js';
@@ -956,6 +957,14 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     fixProjects: config.projects.map((project) => project.workbenchProject),
     repos: { projects: config.projects, listProjects: () => workbenchFor(AUDIT_AGENT).listProjects(), repoOf: (project) => supervisor.repoOf(project) },
     labelledTickets: createWorkbenchLabelReader({ baseUrl: config.workbenchUrl, agent: 'bullpen', fetch: deps.fetch, token: workbenchToken }),
+    now,
+  }), complexityReport({
+    query: reportQuery,
+    db,
+    redactor,
+    history: createWorkbenchHistoryReader({ baseUrl: config.workbenchUrl, agent: AUDIT_AGENT, fetch: deps.fetch, token: workbenchToken }),
+    getTicket: (id) => workbenchFor(AUDIT_AGENT).getTicket(id),
+    authCutover,
     now,
   })]);
   const questionCheckClient = async (): Promise<WorkbenchQuestionCheckClient | undefined> => {

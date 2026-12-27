@@ -36,6 +36,7 @@ export const BOARDROOM_ASKS_JOB_NAME = 'boardroom-asks';
 const BOARDROOM_ASKS_SCHEDULE = 'every 5m';
 export const PATTERNS_REPORT_JOB_NAME = 'weekly-patterns-report';
 export const TOKEN_REPORT_JOB_NAME = 'weekly-token-report';
+export const COMPLEXITY_REPORT_JOB_NAME = 'weekly-complexity-report';
 const REPORT_SCHEDULE = 'every 60m';
 const SELF_AUDIT_RETRY_JOB = 'self-audit-retry';
 const SEED_JOBS: SeedJob[] = [
@@ -50,6 +51,7 @@ const SEED_JOBS: SeedJob[] = [
   { name: BOARDROOM_ASKS_JOB_NAME, kind: 'boardroom_asks', schedule: BOARDROOM_ASKS_SCHEDULE, delivery: 'none' },
   { name: PATTERNS_REPORT_JOB_NAME, kind: 'report', schedule: REPORT_SCHEDULE, delivery: 'none' },
   { name: TOKEN_REPORT_JOB_NAME, kind: 'report', schedule: REPORT_SCHEDULE, delivery: 'none' },
+  { name: COMPLEXITY_REPORT_JOB_NAME, kind: 'report', schedule: REPORT_SCHEDULE, delivery: 'none' },
 ];
 const SEED_PROMPT = '';
 

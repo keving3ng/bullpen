@@ -1902,6 +1902,7 @@ Seeded at every start (`INSERT OR IGNORE`; only the heartbeat schedule is refres
 | `self-audit-retry` | `audit` | `days sun,mon 01:00` | Retries a self-audit the pacer deferred (see "Self-audit") |
 | `weekly-patterns-report` | `report` | `every 60m` | See "Weekly reports" |
 | `weekly-token-report` | `report` | `every 60m` | See "Weekly reports" |
+| `weekly-complexity-report` | `report` | `every 60m` | See "Weekly reports" |
 | `backlog-triage` | `triage` | `every 30m` | Tess triages every new ticket (`needs_spec` and new Ready ones; see "Triage (Tess)") |
 | `blog-draft` (opt-in) | `blog` | `BULLPEN_BLOG_SCHEDULE` | Only while that variable is set; see "Leon's blog" |
 | `housekeeping-<task>` | `housekeeping` | the task's own | One per housekeeping task; see "Housekeeping" |
@@ -2378,6 +2379,15 @@ how to build it) passed to `createReportRunner`; a second report adds a definiti
   be read, the report still runs, keeps the existing links, records an `error` event and says they may be out of date. The report
   ends with "Is this working": entries with an agreed fix, entries that came back, and blocked events (and repeats on
   one ticket) in the last 7 days.
+- `weekly-complexity-report` (BULLPEN-234): code compares each finished ticket's Workbench complexity score with what
+  happened, per level, for the last 7 days and the 28 days before: hours from first claim to finished, share sent
+  back, and Bullpen run cost and time. Run cost and time come from Bullpen's own `runs` and `run_reports` tables; the
+  report names this gap every week until it reads Manta's run stats (INFRA-196). It then asks Tess's own prompt and
+  model to score the 16 held-out tickets in `HELD_OUT` (`src/reports/held-out.ts`) again, without repo docs or
+  comments, and compares the scores with the rubric's reference, the previous check and the first check with the same
+  prompt and model. An average move of half a level or more is called drift. Scores are kept in a `complexity_check`
+  event. If a ticket cannot be scored it is named and the rest is still saved. The report changes nothing: Tess's
+  prompt and rubric change only through a proposal Kevin approves (see `docs/complexity-rubric.md`).
 - After the first successful patterns report the jobs `self-audit`, `self-audit-retry` and `self-audit-weekly` are
   switched off and stay off (also after a restart). Their week-in-review and test value sections and their per-finding
   tickets end with them. Until then they run as described below.

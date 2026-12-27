@@ -18,7 +18,7 @@ export interface HistorySourceDeps {
   onError(error: unknown): void;
 }
 
-function bullpenRecords(db: DatabaseSync): BullpenRecords {
+export function bullpenRecords(db: DatabaseSync): BullpenRecords {
   const runCosts = new Map<string, (number | null)[]>();
   for (const row of db.prepare('SELECT ticket, cost_usd, cost_complete FROM runs').all()) {
     const ticket = String(row['ticket']);
