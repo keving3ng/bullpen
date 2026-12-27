@@ -17,6 +17,8 @@ export interface WorkbenchTicket {
   priority: number;
   createdBy: string;
   createdByAuthenticated?: boolean;
+  textEditedBy?: string;
+  textEditedByAuthenticated?: boolean;
   createdAt?: number;
   blockedBy?: string[];
   dependsOn?: string[];
@@ -196,6 +198,8 @@ function ticketFromJson(raw: unknown): WorkbenchTicket {
     priority: priorityField(raw['priority']),
     createdBy: stringField(raw, 'created_by'),
     createdByAuthenticated: raw['created_by_authenticated'] === true,
+    textEditedBy: stringField(raw, 'text_edited_by'),
+    textEditedByAuthenticated: raw['text_edited_by_authenticated'] === true,
     createdAt: epochSecondsField(raw['created_at']),
     blockedBy: stringList(raw['blocked_by']).map((id) => id.toUpperCase()),
     dependsOn: stringList(raw['depends_on']).map((id) => id.toUpperCase()),
