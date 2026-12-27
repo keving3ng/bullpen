@@ -804,18 +804,19 @@ function writtenBy(db: DatabaseSync): unknown {
   return db.prepare('SELECT kind, payload FROM events ORDER BY id').all();
 }
 
-test('BULLPEN-525: a run of several attempts, saved by the supervisor, rebuilds from any point to the decision the run reached', async () => {
-  const cases: [string, FakeOptions, [string, number][], string[]][] = [
-    ['an error, then a done result', { fixtures: ['stream-error.jsonl', 'stream-ok.jsonl'], results: [undefined, DONE_RESULT] }, [['stream-error.jsonl', 0], ['stream-ok.jsonl', 0]], ['failed', 'finished']],
-    ['both attempts fail', { fixture: 'stream-error.jsonl', exit: 1 }, [['stream-error.jsonl', 1], ['stream-error.jsonl', 1]], ['failed', 'failed']],
-    ['blocked on a cheaper model, then done on Opus', { fixture: 'stream-ok.jsonl', ...CHEAPER, results: [STUCK_RESULT, DONE_RESULT] }, [['stream-ok.jsonl', 0], ['stream-ok.jsonl', 0]], ['finished', 'finished']],
-    ['a result kept although the attempt ended in an error', { fixture: 'stream-ok.jsonl', result: DONE_RESULT, exit: 1 }, [['stream-ok.jsonl', 1]], ['finished']],
-    ['a usage limit', { fixture: 'stream-limit.jsonl', exit: 1 }, [['stream-limit.jsonl', 1]], ['limit_hit']],
-    ['a visual edit moves the run to Opus', { fixture: 'stream-visual-edit.jsonl', ...CHEAPER, results: [DONE_RESULT, DONE_RESULT], delayMs: [10_000, 0] }, [['stream-visual-edit.jsonl', 143], ['stream-visual-edit.jsonl', 0]], ['visual', 'finished']],
-    ['an API credit key that is used up', { fixture: 'stream-billing-error.jsonl', exit: 1, pacer: () => recordingPacer(PAUSED).pacer, failoverCaps: API_CREDIT_ONLY }, [['stream-billing-error.jsonl', 1]], ['credit_exhausted']],
-    [RESTARTED_CASE, { fixture: 'stream-ok.jsonl', results: [undefined, DONE_RESULT], delayMs: [5_000, 0] }, [['stream-ok.jsonl', 143], ['stream-ok.jsonl', 0]], ['restart', 'finished']],
-  ];
-  for (const [label, options, attempts, verdicts] of cases) {
+const REBUILD_CASES: [string, FakeOptions, [string, number][], string[]][] = [
+  ['an error, then a done result', { fixtures: ['stream-error.jsonl', 'stream-ok.jsonl'], results: [undefined, DONE_RESULT] }, [['stream-error.jsonl', 0], ['stream-ok.jsonl', 0]], ['failed', 'finished']],
+  ['both attempts fail', { fixture: 'stream-error.jsonl', exit: 1 }, [['stream-error.jsonl', 1], ['stream-error.jsonl', 1]], ['failed', 'failed']],
+  ['blocked on a cheaper model, then done on Opus', { fixture: 'stream-ok.jsonl', ...CHEAPER, results: [STUCK_RESULT, DONE_RESULT] }, [['stream-ok.jsonl', 0], ['stream-ok.jsonl', 0]], ['finished', 'finished']],
+  ['a result kept although the attempt ended in an error', { fixture: 'stream-ok.jsonl', result: DONE_RESULT, exit: 1 }, [['stream-ok.jsonl', 1]], ['finished']],
+  ['a usage limit', { fixture: 'stream-limit.jsonl', exit: 1 }, [['stream-limit.jsonl', 1]], ['limit_hit']],
+  ['a visual edit moves the run to Opus', { fixture: 'stream-visual-edit.jsonl', ...CHEAPER, results: [DONE_RESULT, DONE_RESULT], delayMs: [10_000, 0] }, [['stream-visual-edit.jsonl', 143], ['stream-visual-edit.jsonl', 0]], ['visual', 'finished']],
+  ['an API credit key that is used up', { fixture: 'stream-billing-error.jsonl', exit: 1, pacer: () => recordingPacer(PAUSED).pacer, failoverCaps: API_CREDIT_ONLY }, [['stream-billing-error.jsonl', 1]], ['credit_exhausted']],
+  [RESTARTED_CASE, { fixture: 'stream-ok.jsonl', results: [undefined, DONE_RESULT], delayMs: [5_000, 0] }, [['stream-ok.jsonl', 143], ['stream-ok.jsonl', 0]], ['restart', 'finished']],
+];
+
+for (const [label, options, attempts, verdicts] of REBUILD_CASES) {
+  test(`BULLPEN-525: a run of several attempts, saved by the supervisor, rebuilds from any point to the decision the run reached: ${label}`, async () => {
     const h = makeHarness(options);
     const runId = label === RESTARTED_CASE ? await dispatchRestarted(h) : await dispatchAndWait(h);
     const live = readRunFact(h.db, runId, 'coordinatorDecision');
@@ -831,5 +832,5 @@ test('BULLPEN-525: a run of several attempts, saved by the supervisor, rebuilds 
     decided.prepare('DELETE FROM run_attempts WHERE attempt = ?').run(lastAttempt);
     assert.equal(rebuildSaved(decided, run).kind, 'unresolved', `${label}: the last attempt was never saved`);
     for (const point of stopPoints(run)) assertRebuildsFrom(run, point, whole, writtenBy(uninterrupted), label);
-  }
-});
+  });
+}
