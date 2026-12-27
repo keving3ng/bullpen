@@ -48,13 +48,13 @@ interface RenderedShape {
   unspoken: readonly string[];
 }
 
-const RENDERED_SHAPES: Readonly<Record<string, RenderedShape>> = {
+const RENDERED_SHAPES: ReadonlyMap<string, RenderedShape> = new Map(Object.entries({
   Decision: { labels: ['What', 'By', 'Proof'], unspoken: ['By'] },
   Finding: { labels: ['Learned', 'Evidence', 'Changes'], unspoken: [] },
   Handoff: { labels: ['Done', 'Left', 'Saved at'], unspoken: [] },
   Review: { labels: ['Verdict', 'Fix'], unspoken: ['Verdict'] },
   Note: { labels: ['To', 'Do'], unspoken: ['To'] },
-};
+}));
 const REPORTED_DECISION = /^Reported by \S+$/;
 
 export interface SpokenWords {
@@ -80,7 +80,7 @@ function spokenLines(shape: RenderedShape, lines: readonly string[]): SpokenWord
 
 export function spokenWords(body: string): SpokenWords {
   const [heading = '', ...lines] = body.split('\n');
-  const shape = RENDERED_SHAPES[REPORTED_DECISION.test(heading) ? 'Decision' : heading];
+  const shape = RENDERED_SHAPES.get(REPORTED_DECISION.test(heading) ? 'Decision' : heading);
   if (shape === undefined || !lines[0]?.startsWith(`${shape.labels[0]}: `)) return { body };
   return spokenLines(shape, lines);
 }

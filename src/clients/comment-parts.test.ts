@@ -101,6 +101,12 @@ test('BULLPEN-621: a comment whose last part never arrived says it is incomplete
   assert.deepEqual(read.map(({ body }) => body), ['first\n(incomplete: 1 of 3 parts)']);
 });
 
+test('BULLPEN-621: a comment headed like an object property is read as plain text', async () => {
+  const events: StoredEvent[] = ['constructor\nx', '__proto__\nx', 'toString\nx'].map((body) => ({ kind: 'comment', actor: 'claude-mac', body }));
+  const read = await workbench(events)('bullpen').listComments('T-1', 50);
+  assert.deepEqual(read.map(({ body }) => body), events.map(({ body }) => body));
+});
+
 const TICKET = { id: 'T-1', createdBy: 'claude-mac' } as WorkbenchTaskDetail;
 
 test('BULLPEN-621: a recorded answer, its take-back and a cancel request are found in typed comments', async () => {
