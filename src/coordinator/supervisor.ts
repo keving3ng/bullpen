@@ -2344,8 +2344,11 @@ export class Supervisor {
     run.child = undefined;
     clearTimeout(run.killTimer);
     run.killTimer = undefined;
+    if (startWriteError !== undefined) {
+      this.keepRunState(run, () => foldAttemptEnd(run, grantedUsd, localStart || spawned.started()));
+      throw startWriteError;
+    }
     foldAttemptEnd(run, grantedUsd, localStart || spawned.started());
-    if (startWriteError !== undefined) throw startWriteError;
     await spawned.finish();
     return exitOutcome(exit, tracker, { runId: run.runId, offSubscription: run.overflow !== undefined }, this.lineSink(run));
   }

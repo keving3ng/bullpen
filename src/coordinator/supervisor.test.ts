@@ -2581,6 +2581,15 @@ async function waitUntilDead(pid: number, timeoutMs: number): Promise<boolean> {
   return !isAlive(pid);
 }
 
+test('BULLPEN-344: a cost write that also fails does not replace the start write error', async () => {
+  const h = makeHarness({ fixture: 'stream-overflow-ok.jsonl', pacer: () => recordingPacer(PAUSED).pacer, failoverCaps: API_CREDIT_ONLY, delayMs: 20_000, killGraceMs: 200 });
+  h.db.exec("CREATE TRIGGER fail_pid BEFORE UPDATE OF pid ON runs WHEN NEW.pid IS NOT NULL BEGIN SELECT RAISE(ABORT, 'start write locked'); END");
+  h.db.exec("CREATE TRIGGER fail_cost BEFORE UPDATE OF cost_complete ON runs BEGIN SELECT RAISE(ABORT, 'cost write locked'); END");
+  const guard = await h.sup.dispatch(AUTONOMOUS);
+  await h.sup.whenIdle(guard.runId ?? '');
+  assert.match(String(h.events().find((event) => event.kind === 'blocked')?.payload['reason']), /start write locked/);
+});
+
 test('BULLPEN-337: a db write that fails after the coordinator starts still charges the attempt and ends the child', async () => {
   const cases: [string, string][] = [
     ['the pid write', 'UPDATE OF pid ON runs WHEN NEW.pid IS NOT NULL'],
