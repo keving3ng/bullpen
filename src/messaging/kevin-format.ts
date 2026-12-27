@@ -33,11 +33,12 @@ export function releaseApproval(approval: ReleaseApproval): string {
 
 const NAMED_UNTRUSTED = 5;
 
-export function untrustedRecommendation(ids: readonly string[], where: string): string {
+export function untrustedRecommendation(ids: readonly string[], where: string, reviewWarning?: string): string {
   const named = ids.slice(0, NAMED_UNTRUSTED).join(', ');
   const rest = ids.length > NAMED_UNTRUSTED ? ` and ${ids.length - NAMED_UNTRUSTED} more` : '';
   const count = `${ids.length} ticket${ids.length === 1 ? '' : 's'}`;
-  return `checking ${count} not filed by a trusted creator in ${where} first: ${named}${rest}.`;
+  const warning = reviewWarning === undefined ? '' : ` (${reviewWarning})`;
+  return `checking ${count} not filed by a trusted creator in ${where} first${warning}: ${named}${rest}.`;
 }
 
 export interface SingleQuestion {

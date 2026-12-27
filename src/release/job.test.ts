@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { CandidateRefused, MainMoved } from './candidate.js';
@@ -22,6 +22,8 @@ import { SendFailure } from '../messaging/send-failure.js';
 import type { Notice } from '../messaging/notifier.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import { unreachableLine } from '../selfdeploy/unreachable.js';
+import { MAX_REASON_CHARS, releaseReviewOf } from '../selfdeploy/review-record.js';
+import { readSelfDeployRecord } from '../coordinator/self-deploy-record.js';
 import { writeLiveOverride } from '../store/live-overrides.js';
 import { openDatabase } from '../store/db.js';
 import { upsertHold } from '../store/holds.js';
@@ -567,7 +569,39 @@ test('BULLPEN-163 (review 4): an untrusted ticket in the release names it to Keg
   assert.ok(!(env[RELEASE_PLAIN_ENV] ?? '').includes(injected), 'BULLPEN-208: nor to the plain-notes writer');
   assert.match(acceptance, /- BULLPEN-95 \(not a trusted ticket: its text is not shown\)/);
   assert.equal(h.sent.length, 1);
-  assert.match(h.sent[0] ?? '', /I recommend checking 1 ticket not filed by a trusted creator in @KegStampBot first: BULLPEN-95\./);
+  assert.match(h.sent[0] ?? '', /I recommend checking 1 ticket not filed by a trusted creator in @KegStampBot first \(no review verdict is recorded\): BULLPEN-95\./);
+});
+
+for (const [name, review, expected] of [
+  ['a clean review', { clean: true }, 'first: BULLPEN-95.'],
+  ['an objection', { clean: false, reason: 'The push gate can be skipped.' }, 'first (the review objected): BULLPEN-95.'],
+] as const) {
+  test(`BULLPEN-455: an untrusted-ticket release warning after ${name} says what the review found`, async () => {
+    const h = setup({
+      tickets: { ...ALL_WAITING, 'BULLPEN-95': { ...WAITING, createdBy: UNTRUSTED_CREATOR } },
+      status: { state: 'pending_approval', release_id: null, watch_result: null },
+      review,
+    });
+    await h.beats(3);
+    assert.ok(h.sent[0]?.includes(`I recommend checking 1 ticket not filed by a trusted creator in @KegStampBot ${expected}`), h.sent[0]);
+  });
+}
+
+test('BULLPEN-455: a secret across the reason limit is redacted before the reviewer reason is cut', async (t) => {
+  const lead = 'x'.repeat(MAX_REASON_CHARS - 4);
+  const dir = mkdtempSync(join(tmpdir(), 'review-record-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'self-deploy.json');
+  const review = releaseReviewOf({ verdict: 'pass', findings: [], needsKevin: `${lead}minted-secret` }, []);
+  writeFileSync(path, JSON.stringify({ self_deploy_id: SD_ID, ticket: 'BULLPEN-94', commit_sha: 'a'.repeat(40), review }));
+  const recorded = readSelfDeployRecord(path, 'BULLPEN-94')?.review;
+  assert.ok(recorded, 'a long reason is still read');
+  const h = setup({ status: { state: 'pending_approval', release_id: null, watch_result: null }, review: recorded });
+  await h.beats(3);
+  const stored = h.db.prepare('SELECT review FROM self_releases WHERE review IS NOT NULL').get();
+  const { reason } = JSON.parse(String(stored?.['review'])) as { reason: string };
+  assert.equal(reason.length, MAX_REASON_CHARS);
+  assert.doesNotMatch(reason, /mint/);
 });
 
 test('BULLPEN-163: a ticket Workbench lacks never names the release; alone, nothing ships and Kevin gets the steps once', async () => {

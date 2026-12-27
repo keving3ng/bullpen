@@ -77,8 +77,13 @@ function adviceOf(row: ReleaseRow): { recommendation?: string } {
   return recommendation === undefined ? {} : { recommendation };
 }
 
+function untrustedReviewWarning(review: ReleaseReview | undefined): string | undefined {
+  if (review === undefined) return 'no review verdict is recorded';
+  return review.clean ? undefined : 'the review objected';
+}
+
 function releaseRecommendation(row: ReleaseRow): string | undefined {
-  if (row.untrusted.length > 0) return untrustedRecommendation(row.untrusted, KEG_STAMP_BOT);
+  if (row.untrusted.length > 0) return untrustedRecommendation(row.untrusted, KEG_STAMP_BOT, untrustedReviewWarning(row.review));
   return row.review?.clean === false ? 'waiting: the review objected.' : undefined;
 }
 
