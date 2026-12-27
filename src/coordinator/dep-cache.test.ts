@@ -168,3 +168,44 @@ test('BULLPEN-94 (INFRA-78): each project keeps only its two most recently used 
   assert.equal(snapshots().length, 2);
   assert.ok(!snapshots().includes(oldest ?? ''), 'the least recently used one is removed');
 });
+
+test('BULLPEN-549: under Bullpen\'s 077 umask the build user can reach and read what npm ci needs, and runs can read the snapshot', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'bullpen-deps-'));
+  const dataDir = join(root, 'data');
+  const worktreeDir = join(root, 'worktree');
+  for (const dir of [dataDir, worktreeDir]) mkdirSync(dir);
+  writeFileSync(join(worktreeDir, 'package.json'), '{"name":"app"}');
+  writeFileSync(join(worktreeDir, 'package-lock.json'), lockfile({ 'node_modules/pkg': PKG }));
+  const modeOf = (path: string): number => statSync(path).mode & 0o777;
+  const seen: number[] = [];
+  const depsExec: DepsExec = async (args, cwd) => {
+    if (args[0] !== 'npm') return OK;
+    mkdirSync(join(cwd, 'node_modules'));
+    seen.push(modeOf(depCacheDirFor(dataDir)), modeOf(join(cwd, 'package.json')), modeOf(join(cwd, 'package-lock.json')));
+    return OK;
+  };
+  const exec: CoordExec = async () => OK;
+  const ready = createDepsReadier({ dataDir, fs: realFsOps, depsUser: SELF, owner: SELF, depsExec, bullpenExec: exec, runExec: exec });
+  const previousMask = process.umask(0o077);
+  try {
+    assert.deepEqual(await ready({ project: 'app', worktreeDir, homeDir: root }), { outcome: 'built' });
+  } finally {
+    process.umask(previousMask);
+  }
+  assert.deepEqual(seen, [0o755, 0o644, 0o644]);
+  const projectDir = join(depCacheDirFor(dataDir), 'app');
+  assert.deepEqual([projectDir, join(projectDir, readdirSync(projectDir)[0] ?? '')].map(modeOf), [0o755, 0o755]);
+});
+
+test('BULLPEN-549: a failed npm ci records npm\'s error lines, not its closing log hint', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'bullpen-deps-'));
+  const worktreeDir = join(root, 'worktree');
+  for (const dir of [join(root, 'data'), worktreeDir]) mkdirSync(dir);
+  writeFileSync(join(worktreeDir, 'package.json'), '{"name":"app"}');
+  writeFileSync(join(worktreeDir, 'package-lock.json'), lockfile({ 'node_modules/pkg': PKG }));
+  const stderr = 'npm error code EACCES\nnpm error syscall open\nnpm error A complete log of this run can be found in: /x/debug.log\n';
+  const exec: CoordExec = async () => OK;
+  const depsExec: DepsExec = async (args) => (args[0] === 'npm' ? { code: 243, stdout: '', stderr } : OK);
+  const ready = createDepsReadier({ dataDir: join(root, 'data'), fs: realFsOps, depsUser: SELF, owner: SELF, depsExec, bullpenExec: exec, runExec: exec });
+  assert.deepEqual(await ready({ project: 'app', worktreeDir, homeDir: root }), { outcome: 'failed', reason: 'npm ci exited 243: npm error code EACCES | npm error syscall open' });
+});

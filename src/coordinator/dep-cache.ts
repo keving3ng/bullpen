@@ -28,7 +28,10 @@ const REGISTRY = 'https://registry.npmjs.org/';
 const INTEGRITY_PREFIX = 'sha512-';
 const SAFE_NAME = /^[a-z0-9][a-z0-9._-]*$/i;
 const LOCKFILE_VERSIONS: readonly unknown[] = [2, 3];
-const REASON_MAX_CHARS = 200;
+const REASON_MAX_CHARS = 500;
+const REASON_MAX_LINES = 5;
+const NPM_ERROR_LINE = /^npm (error|ERR!)/;
+const NPM_LOG_HINT = /A complete log of this run can be found/;
 const ROOT_INSTALL_SCRIPTS: readonly string[] = ['preinstall', 'install', 'postinstall', 'prepublish', 'preprepare', 'prepare', 'postprepare'];
 export const DEPS_QUEUE_WAIT_MS = 2 * 60_000;
 const QUEUE_BUSY: DepsResult = { outcome: 'refused', reason: 'the dependency cache was busy with other runs' };
@@ -102,9 +105,16 @@ export function lockfileRefusal(text: string): { refusal: string } | { scripts: 
   return { scripts };
 }
 
+function errorLines(stderr: string): string {
+  const lines = stderr.split('\n').map((line) => line.trim()).filter((line) => line !== '' && !NPM_LOG_HINT.test(line));
+  const fromNpm = lines.filter((line) => NPM_ERROR_LINE.test(line));
+  const chosen = fromNpm.length > 0 ? fromNpm.slice(0, REASON_MAX_LINES) : lines.slice(-REASON_MAX_LINES);
+  return chosen.join(' | ');
+}
+
 function failedStep(step: string, result: CoordExecResult): string | undefined {
   if (result.code === 0) return undefined;
-  const why = (result.spawnError ?? result.stderr.trim().split('\n').pop() ?? '').slice(0, REASON_MAX_CHARS);
+  const why = (result.spawnError ?? errorLines(result.stderr)).slice(0, REASON_MAX_CHARS);
   return `${step} exited ${result.code}${why === '' ? '' : `: ${why}`}`;
 }
 
@@ -112,6 +122,11 @@ export function createDepsReadier(deps: DepCacheDeps): DepsReadier {
   const { fs, dataDir } = deps;
   const root = depCacheDirFor(dataDir);
   let tail: Promise<unknown> = Promise.resolve();
+
+  function publicDir(path: string): void {
+    fs.mkdir(path, PUBLIC_DIR_MODE);
+    fs.chmod(path, PUBLIC_DIR_MODE);
+  }
 
   async function asBullpen(step: string, args: string[]): Promise<void> {
     const failure = failedStep(step, await deps.bullpenExec(args, root));
@@ -124,8 +139,8 @@ export function createDepsReadier(deps: DepCacheDeps): DepsReadier {
     try {
       const home = join(buildDir, 'home');
       fs.mkdirNew(home, PRIVATE_DIR_MODE);
-      fs.writeNewFile(join(buildDir, MANIFEST), manifest, PUBLIC_FILE_MODE);
-      fs.writeNewFile(join(buildDir, LOCKFILE), lockfile, PUBLIC_FILE_MODE);
+      fs.writeFile(join(buildDir, MANIFEST), manifest, PUBLIC_FILE_MODE);
+      fs.writeFile(join(buildDir, LOCKFILE), lockfile, PUBLIC_FILE_MODE);
       for (const dir of [buildDir, home]) fs.chown(dir, deps.depsUser.uid, deps.depsUser.gid);
       const env: Record<string, string> = {
         HOME: home,
@@ -144,7 +159,7 @@ export function createDepsReadier(deps: DepCacheDeps): DepsReadier {
       if (fs.kind(modules) !== 'directory') throw new Error('npm ci made no node_modules');
       await asBullpen('chown', ['chown', '-R', '-P', `${deps.owner.uid}:${deps.owner.gid}`, '--', modules]);
       await asBullpen('chmod', ['chmod', '-R', 'u+rwX,go+rX,go-w', '--', modules]);
-      fs.mkdir(snapDir, PUBLIC_DIR_MODE);
+      publicDir(snapDir);
       await asBullpen('mv', ['mv', '-T', '--', modules, join(snapDir, MODULES)]);
     } finally {
       await deps.bullpenExec(removeTreeCommand(buildDir), root);
@@ -173,9 +188,9 @@ export function createDepsReadier(deps: DepCacheDeps): DepsReadier {
     if ('refusal' in checked) return { outcome: 'refused', reason: checked.refusal };
     const rootScripts = rootInstallScripts(manifest);
     if (rootScripts.length > 0) return { outcome: 'refused', reason: `package.json has its own install scripts (${rootScripts.join(', ')})` };
-    fs.mkdir(root, PUBLIC_DIR_MODE);
+    publicDir(root);
     const projectDir = join(root, input.project);
-    fs.mkdir(projectDir, PUBLIC_DIR_MODE);
+    publicDir(projectDir);
     const snapDir = join(projectDir, createHash('sha256').update(lockfile).digest('hex'));
     const snapshot = join(snapDir, MODULES);
     const built = fs.kind(snapshot) !== 'directory';
