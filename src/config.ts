@@ -152,6 +152,7 @@ export interface AppConfig {
   prototypeCoordUser: CoordUser | undefined;
   screenshotUser: CoordUser | undefined;
   depsUser: CoordUser | undefined;
+  chatgptUsers?: { codex: CoordUser; git: CoordUser } | undefined;
   depCache: boolean;
   screenshots: boolean;
   screenshotDiffRoutes: boolean;
@@ -331,6 +332,10 @@ const envSchema = z.object({
   BULLPEN_SCREENSHOT_UID: optionalIdSchema,
   BULLPEN_SCREENSHOT_GID: optionalIdSchema,
   BULLPEN_DEPS_UID: optionalIdSchema,
+  BULLPEN_CHATGPT_UID: optionalIdSchema,
+  BULLPEN_CHATGPT_GID: optionalIdSchema,
+  BULLPEN_CHATGPT_GIT_UID: optionalIdSchema,
+  BULLPEN_CHATGPT_GIT_GID: optionalIdSchema,
   BULLPEN_DEPS_GID: optionalIdSchema,
   BULLPEN_DEP_CACHE: z.string().optional(),
   BULLPEN_ALLOW_UNISOLATED: z.string().optional(),
@@ -609,7 +614,7 @@ function parsePrototypeCoordUser(
 }
 
 function parseSeparateUser(
-  prefix: 'BULLPEN_SCREENSHOT' | 'BULLPEN_DEPS',
+  prefix: 'BULLPEN_SCREENSHOT' | 'BULLPEN_DEPS' | 'BULLPEN_CHATGPT' | 'BULLPEN_CHATGPT_GIT',
   uid: string | undefined,
   gid: string | undefined,
   others: ReadonlyArray<CoordUser | undefined>,
@@ -618,7 +623,7 @@ function parseSeparateUser(
   const user = parseCoordUser(uid, gid, problems, prefix);
   if (user === undefined) return undefined;
   if (others.some((other) => other !== undefined && (other.uid === user.uid || other.gid === user.gid))) {
-    problems.push(`${prefix}_UID/GID must differ from every coordinator uid and gid (coord, guarded and prototype)${prefix === 'BULLPEN_DEPS' ? ' and the screenshot user' : ''}`);
+    problems.push(`${prefix}_UID/GID must differ from every coordinator uid and gid (coord, guarded and prototype)${prefix === 'BULLPEN_SCREENSHOT' ? '' : ' and the screenshot user'}`);
     return undefined;
   }
   return user;
@@ -672,6 +677,14 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     ? parseSeparateUser('BULLPEN_DEPS', envResult.data.BULLPEN_DEPS_UID, envResult.data.BULLPEN_DEPS_GID, [coordUser, guardedCoordUser, prototypeCoordUser, screenshotUser], problems)
     : undefined;
 
+  const others = [coordUser, guardedCoordUser, prototypeCoordUser, screenshotUser, depsUser];
+  const chatgptUser = envResult.success
+    ? parseSeparateUser('BULLPEN_CHATGPT', envResult.data.BULLPEN_CHATGPT_UID, envResult.data.BULLPEN_CHATGPT_GID, others, problems)
+    : undefined;
+  const chatgptGitUser = envResult.success
+    ? parseSeparateUser('BULLPEN_CHATGPT_GIT', envResult.data.BULLPEN_CHATGPT_GIT_UID, envResult.data.BULLPEN_CHATGPT_GIT_GID, [...others, chatgptUser], problems)
+    : undefined;
+
   if (!envResult.success || problems.length > 0) {
     throw new ConfigError(`Invalid configuration:\n${problems.join('\n')}`);
   }
@@ -691,6 +704,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     prototypeCoordUser,
     screenshotUser,
     depsUser,
+    chatgptUsers: chatgptUser === undefined || chatgptGitUser === undefined ? undefined : { codex: chatgptUser, git: chatgptGitUser },
     depCache: defaultOn(values.BULLPEN_DEP_CACHE),
     screenshots: values.BULLPEN_SCREENSHOTS === SCREENSHOTS_ON_VALUE,
     screenshotDiffRoutes: defaultOn(values.BULLPEN_SCREENSHOT_DIFF_ROUTES),

@@ -21,7 +21,8 @@ const WEEK_STOP = PERCENT - WEEK_HELD_BACK;
 const SECONDS_PER_HOUR = 3600;
 const MS_PER_SECOND = 1000;
 
-export function stopReason(reading: Reading): string | undefined {
+export function stopReason(reading: Reading, startedResetsAt?: number): string | undefined {
+  if (startedResetsAt !== undefined && reading.weekResetsAt !== startedResetsAt) return 'the weekly allowance reset';
   if (!reading.usageAllowed) return 'ChatGPT says usage is not allowed';
   if (reading.hasCredits) return 'the account has purchased credits, which a run could spend';
   if (reading.weekUsed >= WEEK_STOP) return `week ${reading.weekUsed}% used, stop is ${WEEK_STOP}%`;

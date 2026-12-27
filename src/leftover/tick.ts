@@ -22,6 +22,7 @@ export interface Claim {
 
 export interface TickDeps {
   now(): Date;
+  halted(): string | undefined;
   meter(): Promise<Reading>;
   nextClaim(done: ReadonlySet<string>): Promise<Claim | undefined>;
   work(job: Job, stop: () => Promise<string | undefined>): Promise<Outcome>;
@@ -35,35 +36,37 @@ function usage(reading: Reading): Record<string, number> {
 async function runClaim(claim: Claim, before: Reading, deps: TickDeps): Promise<boolean> {
   const { ticketId } = claim.job;
   deps.log({ event: 'start', ticketId, ...usage(before) });
-  const stop = async (): Promise<string | undefined> => stopReason(await deps.meter());
+  const stop = async (): Promise<string | undefined> => deps.halted() ?? stopReason(await deps.meter(), before.weekResetsAt);
+  let outcome: Outcome;
   try {
-    const outcome = await deps.work(claim.job, stop);
-    await claim.handBack(outcome);
-    deps.log({ event: 'end', ticketId, outcome: outcome.kind, ...usage(await deps.meter()) });
-    return outcome.kind !== 'stopped';
+    outcome = await deps.work(claim.job, stop);
   } catch (error) {
     const why = cutCredentialShapes(errorMessage(error));
     deps.log({ event: 'failed', ticketId, why });
     await claim.handBack({ kind: 'stopped', why });
     return false;
   }
+  await claim.handBack(outcome);
+  deps.log({ event: 'end', ticketId, outcome: outcome.kind, ...usage(await deps.meter()) });
+  return outcome.kind !== 'stopped';
 }
 
-export async function tick(deps: TickDeps): Promise<{ wanted: boolean }> {
+export async function tick(deps: TickDeps): Promise<void> {
   const done = new Set<string>();
   for (;;) {
+    if (deps.halted() !== undefined) return;
     const reading = await deps.meter();
     const decision = decide(reading, deps.now());
     if (!decision.run) {
       deps.log({ event: 'idle', reason: decision.reason, ...usage(reading) });
-      return { wanted: false };
+      return;
     }
     const claim = await deps.nextClaim(done);
     if (claim === undefined) {
       deps.log({ event: 'empty', reason: decision.reason, ...usage(reading) });
-      return { wanted: true };
+      return;
     }
     done.add(claim.job.ticketId);
-    if (!(await runClaim(claim, reading, deps))) return { wanted: true };
+    if (!(await runClaim(claim, reading, deps))) return;
   }
 }

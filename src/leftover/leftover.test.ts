@@ -1,16 +1,20 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { existsSync, realpathSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { chmod, chown, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
+import { WorkbenchError, type WorkbenchClient, type WorkbenchTicket } from '../clients/workbench.js';
 import { parseReading } from './meter.js';
 import { nextClaim, type QueueDeps } from './queue.js';
-import { decide, type Reading } from './rule.js';
-import { proveIsolation, writeHome, type Box } from './sandbox.js';
-import { publish } from './work.js';
+import { openDatabase } from '../store/db.js';
+import { Redactor } from '../store/redact.js';
+import { handleChatgptCommand } from './command.js';
+import { proveIsolation } from './isolation-proof.js';
+import { decide, stopReason, type Reading } from './rule.js';
+import { isSwitchedOff, sqliteAttempts } from './store.js';
+import type { Box } from './users.js';
+import { publish, type Repo } from './work.js';
 import { tick, type Claim, type Outcome, type TickDeps } from './tick.js';
 
 const RESET = Date.parse('2027-01-03T00:27:00-05:00') / 1000;
@@ -32,6 +36,7 @@ test('BULLPEN-531: the rule starts and stops at the plan thresholds', () => {
     ['reset time passed', {}, '2027-01-04T00:00:00-05:00', false],
   ];
   for (const [name, over, at, run] of cases) assert.equal(decide(reading(over), new Date(at)).run, run, name);
+  assert.match(stopReason(reading({ weekResetsAt: RESET + 1 }), RESET) ?? '', /reset/, 'a run never spends the new week');
   assert.throws(() => parseReading({ rateLimits: { primary: {} } }), /window/, 'unreadable meter');
 });
 
@@ -46,6 +51,7 @@ function fakeTick(readings: Reading[], work: TickDeps['work']): { deps: TickDeps
   const waiting = ['A-1', 'A-2'];
   const deps: TickDeps = {
     now: () => new Date('2027-01-02T12:00:00-05:00'),
+    halted: () => undefined,
     meter: async () => readings.shift() ?? reading({ weekUsed: 90 }),
     nextClaim: async () => {
       const id = waiting.shift();
@@ -73,6 +79,21 @@ test('BULLPEN-531: a limit or login failure records one line, hands the ticket b
   assert.deepEqual(events, ['start', 'failed']);
 });
 
+test('BULLPEN-531: the off switch stops a running job and takes no new one', async () => {
+  const db = openDatabase(':memory:');
+  const redactor = new Redactor();
+  const halted = (): string | undefined => (isSwitchedOff(db) ? 'switched off' : undefined);
+  const { deps, handed } = fakeTick([reading(), reading()], async (_job, stop) => {
+    handleChatgptCommand(db, redactor, '/chatgpt off', FRIDAY_NOON);
+    return { kind: 'stopped', why: (await stop()) ?? 'kept running' };
+  });
+  await tick({ ...deps, halted });
+  await tick({ ...deps, halted });
+  assert.deepEqual(handed, [{ kind: 'stopped', why: 'switched off' }]);
+  handleChatgptCommand(db, redactor, '/chatgpt on', FRIDAY_NOON);
+  assert.equal(halted(), undefined);
+});
+
 function ticket(id: string, over: Partial<WorkbenchTicket> = {}): WorkbenchTicket {
   return {
     id, projectId: 'bullpen', title: 't', description: 'd', acceptance: 'a', status: 'ready', version: 1,
@@ -88,7 +109,8 @@ function fakeQueue(tickets: WorkbenchTicket[], pushed: string[] = []): { deps: Q
     release: async (...args: unknown[]) => void calls.push(['release', ...args]),
     comment: async (...args: unknown[]) => void calls.push(['comment', ...args]),
   } as Partial<WorkbenchClient> as WorkbenchClient;
-  const deps = { workbench, projects: ['bullpen'], now: () => FRIDAY_NOON, branchExists: async (_p: string, b: string) => pushed.includes(b) };
+  const attempts = sqliteAttempts(openDatabase(':memory:'));
+  const deps = { workbench, attempts, projects: ['bullpen'], now: () => FRIDAY_NOON, branchExists: async (_p: string, b: string) => pushed.includes(b) };
   return { deps, calls };
 }
 
@@ -100,10 +122,29 @@ test('BULLPEN-531: only labelled, trusted, secret-free tickets without a branch 
     ticket('X-4', { externalSource: true }),
     ticket('X-5', { description: `token ghp_${'a'.repeat(36)}` }),
     ticket('X-6'),
+    ticket('X-8', { createdBy: 'bullpen-triage' }),
   ];
   const { deps } = fakeQueue([...refused, ticket('X-7')], ['chatgpt/x-6']);
   const claim = await nextClaim(deps, new Set());
   assert.equal(claim?.job.ticketId, 'X-7');
+});
+
+test('BULLPEN-531: a refused claim is skipped, and finished or twice-stopped tickets are not rerun', async () => {
+  const { deps } = fakeQueue([ticket('X-1'), ticket('X-2')]);
+  const claim = deps.workbench.claim.bind(deps.workbench);
+  deps.workbench.claim = async (id, lease) => {
+    if (id === 'X-1') throw new WorkbenchError('blocked by another ticket', 409);
+    return claim(id, lease);
+  };
+  for (const attempt of [1, 2]) {
+    const next = await nextClaim(deps, new Set());
+    assert.equal(next?.job.ticketId, 'X-2', `attempt ${attempt}`);
+    await next?.handBack({ kind: 'stopped', why: 'limit' });
+  }
+  assert.equal(await nextClaim(deps, new Set()), undefined);
+  const fresh = fakeQueue([ticket('X-3')]);
+  await (await nextClaim(fresh.deps, new Set()))?.handBack({ kind: 'nothing' });
+  assert.equal(await nextClaim(fresh.deps, new Set()), undefined, 'finished');
 });
 
 test('BULLPEN-531: a branch is handed to tests and review, never merged or completed', async () => {
@@ -114,19 +155,25 @@ test('BULLPEN-531: a branch is handed to tests and review, never merged or compl
   assert.match(JSON.stringify(calls[0]), /independent review of origin\/chatgpt\/x-1.*"owner":"agent"/);
 });
 
+const ownUser = { uid: process.getuid?.() ?? 0, gid: process.getgid?.() ?? 0 };
+
 async function pushCase(name: string, path: string, content: string, refusal: RegExp | undefined): Promise<void> {
   const job = { ticketId: 'X-1', projectId: 'bullpen', prompt: 'p', writes: true };
   const folder = await mkdtemp(join(tmpdir(), 'leftover-push-'));
-  const [remote, tree, gitDir] = [join(folder, 'remote.git'), join(folder, 'tree'), join(folder, 'trusted.git')];
+  const [remote, tree, gitDir] = [join(folder, 'remote.git'), join(folder, 'tree'), join(folder, 'git', 'trusted.git')];
+  const env = { PATH: process.env['PATH'] ?? '', HOME: folder, GIT_CONFIG_GLOBAL: '/dev/null' };
+  const repo: Repo = { tree, gitDir, user: ownUser, env };
   const git = (...args: string[]): string => execFileSync('git', args, { encoding: 'utf8' });
   try {
     git('init', '--quiet', '--bare', remote);
     git('clone', '--quiet', remote, tree);
-    await cp(join(tree, '.git'), gitDir, { recursive: true });
+    await mkdir(dirname(gitDir));
+    execFileSync('cp', ['-R', join(tree, '.git'), gitDir]);
     await mkdir(dirname(join(tree, path)), { recursive: true });
     await writeFile(join(tree, path), content);
-    if (refusal === undefined) await publish(tree, gitDir, job);
-    else await assert.rejects(publish(tree, gitDir, job), refusal, name);
+    await writeFile(join(tree, 'kept.txt'), 'kept');
+    if (refusal === undefined) await publish(repo, job);
+    else await assert.rejects(publish(repo, job), refusal, name);
     assert.equal(git('--git-dir', remote, 'branch', '--list').includes('chatgpt/x-1'), refusal === undefined, name);
   } finally {
     await rm(folder, { recursive: true, force: true });
@@ -137,33 +184,28 @@ test('BULLPEN-531: only a clean change is pushed, to its own branch', async () =
   const cases: [string, string, string, RegExp | undefined][] = [
     ['clean', 'src.txt', 'hello', undefined],
     ['CI edit', '.github/workflows/x.yml', 'on: push', /edits CI/],
-    ['nested repository', 'sub/.git/config', '[core]', /nested repository/],
+    ['nested repository left by a test run is left out', 'sub/.git/config', '[core]', undefined],
     ['secret hidden as binary', 'a.bin', `\0ghp_${'b'.repeat(36)}`, /secret-shaped/],
   ];
   for (const [name, path, content, refusal] of cases) await pushCase(name, path, content, refusal);
 });
 
-const CODEX = join(homedir(), '.codex/packages/standalone/current/bin/codex');
-const hasMacCodex = process.platform === 'darwin' && existsSync(CODEX);
+const NOBODY = 65_534;
 
-async function sandboxHoldsAndALooseProfileIsCaught(): Promise<void> {
-  const folder = realpathSync(await mkdtemp(join(tmpdir(), 'leftover-')));
-  const codexRelease = dirname(dirname(realpathSync(CODEX)));
-  const box: Box = {
-    codex: join(codexRelease, 'bin', 'codex'), codexRelease, node: process.execPath, realHome: homedir(),
-    home: join(folder, 'home'), tmp: join(folder, 'tmp'),
-  };
-  const tree = join(folder, 'tree');
+test('BULLPEN-531: the job does not start when its user can read a private file', async () => {
+  const folder = await mkdtemp(join(tmpdir(), 'leftover-proof-'));
+  const user = ownUser.uid === 0 ? { uid: NOBODY, gid: NOBODY } : ownUser;
+  const box: Box = { codex: 'codex', home: join(folder, 'home'), folder, codexUser: user, gitUser: user };
+  const secret = join(folder, 'bullpen.db');
   try {
-    await mkdir(join(tree, '.git'), { recursive: true });
-    await writeHome(box);
-    await proveIsolation(box, tree);
-    const config = await readFile(join(box.home, 'config.toml'), 'utf8');
-    await writeFile(join(box.home, 'config.toml'), config.replace('":root" = "deny"', '":root" = "read"'));
-    await assert.rejects(proveIsolation(box, tree), /reachable/);
+    await chmod(folder, 0o711);
+    await mkdir(box.home);
+    await chown(box.home, user.uid, user.gid);
+    await writeFile(secret, 'x', { mode: 0o000 });
+    await proveIsolation(box, [secret]);
+    await chmod(secret, 0o644);
+    await assert.rejects(proveIsolation(box, [secret]), /reachable:.*bullpen\.db/);
   } finally {
     await rm(folder, { recursive: true, force: true });
   }
-}
-
-if (hasMacCodex) test('BULLPEN-531: the real sandbox reaches nothing outside the job folder', sandboxHoldsAndALooseProfileIsCaught);
+});
