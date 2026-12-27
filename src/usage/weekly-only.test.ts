@@ -55,6 +55,11 @@ test('BULLPEN-588: with no five-hour window an hour-old weekly reading does not 
   assert.equal(pacer.status().telemetry.state, 'normal');
 }));
 
+test('BULLPEN-588: near the weekly ceiling an hour-old reading is not trusted', withPacer(async (pacer) => {
+  pacer.observe(report(EARLIER, { seven_day: week(0.92) }));
+  assert.equal(pacer.status().telemetry.state, 'degraded');
+}));
+
 test('BULLPEN-587: with no five-hour window an hours-old weekly reading is still careful', withPacer(async (pacer) => {
   pacer.observe(report(new Date(DAYTIME.getTime() - 4 * HOUR_MS), { seven_day: week(0.3) }));
   const decision = await pacer.admit(RUN);

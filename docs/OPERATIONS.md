@@ -1258,7 +1258,7 @@ otherwise the reason is `daytime_reserve`.
 - **No five-hour window (BULLPEN-587, Claude Ultra):** a usage report that has a weekly reading and no
   `five_hour` entry means the plan has no five-hour limit. The old five-hour row is ignored, no five-hour
   ceiling or estimate applies. A weekly reading up to 3 hours old keeps normal run limits (BULLPEN-588): after
-  15 min the predicted cost of every run since it was read is added to it. An older one is stale usage.
+  15 min the predicted cost of every run since it was read is added to it. An older one, or one at 90% of the week or more, is stale usage after 15 min.
   A later `five_hour` reading restores the five-hour rules. Run costs are not measured without that window,
   so predictions keep using the last recorded runs.
 - **Stale usage (degraded, BULLPEN-259):** the five-hour reading is unknown when there is none from the last 15 min.

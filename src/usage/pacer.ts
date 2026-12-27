@@ -86,6 +86,7 @@ const DEFAULT_PAUSE_S = 30 * 60;
 const STALE_AFTER_MS = 15 * 60_000;
 const PROBE_INTERVAL_MS = 5 * 60_000;
 const WEEKLY_ONLY_TRUST_MS = 3 * 60 * 60_000;
+const WEEKLY_ONLY_TRUST_BELOW = 0.9;
 const RECENT_PAUSE_MS = 5 * 60 * 60_000;
 
 const NO_RESET_PAUSE_S = DEFAULT_PAUSE_S;
@@ -156,7 +157,11 @@ function hasNoFiveHourWindow(readings: WindowReading[]): boolean {
 function hasUsableUsage(readings: WindowReading[], now: Date, fiveHour: WindowReading | undefined): boolean {
   if (hasFreshUsage(readings, now, fiveHour)) return true;
   if (fiveHour !== undefined || !hasNoFiveHourWindow(readings)) return false;
-  return readings.some((reading) => reading.window === 'seven_day' && now.getTime() - Date.parse(reading.observedAt) <= WEEKLY_ONLY_TRUST_MS);
+  return readings.some((reading) => reading.window === 'seven_day' && isTrustedWeek(reading, now));
+}
+
+function isTrustedWeek(week: WindowReading, now: Date): boolean {
+  return week.utilization < WEEKLY_ONLY_TRUST_BELOW && now.getTime() - Date.parse(week.observedAt) <= WEEKLY_ONLY_TRUST_MS;
 }
 
 export const DEGRADED_RUN_LIMITS: Record<Band, number> = { overnight: 2, morning: 1, daytime: 1 };
@@ -489,9 +494,9 @@ export class Pacer {
     }
     const fiveHour = readings.find((reading) => reading.window === 'five_hour');
     if (hasFreshUsage(readings, now, fiveHour)) return { state: 'normal', detail: 'Usage readings are fresh.', ...at };
-    if (hasUsableUsage(readings, now, fiveHour)) return { state: 'normal', detail: 'Pacing on the last weekly reading plus recorded runs.', ...at };
     const miss = this.deps.probe?.lastMiss?.();
     const cause = miss === undefined ? '' : ` Probe: ${miss}.`;
+    if (hasUsableUsage(readings, now, fiveHour)) return { state: 'normal', detail: `Pacing on the last weekly reading plus recorded runs.${cause}`, ...at };
     return { state: 'degraded', detail: `No fresh usage reading: pacing on recorded runs, fewer runs at once, important work first.${cause}`, ...at };
   }
 
