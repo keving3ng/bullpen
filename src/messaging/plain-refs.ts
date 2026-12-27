@@ -1,3 +1,5 @@
+import { collapseBlankLines } from './phone-format.js';
+
 const LINK = /(\bhttps?:\/\/\S+)/;
 const FILE_MARK = '\u0001';
 const FOLDER_MARK = '\u0002';
@@ -102,7 +104,7 @@ export function plainRefs(text: string): string {
     const stripped = summary.split(LINK).map((part, index) => (index % 2 === 1 ? part : stripPart(part))).join('');
     out.push(stripped === line ? line : tidy(stripped));
   }
-  return out.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd();
+  return collapseBlankLines(out.join('\n')).trimEnd();
 }
 
 export function plainMessage(text: string): string {

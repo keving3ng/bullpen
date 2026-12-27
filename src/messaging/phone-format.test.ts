@@ -34,6 +34,12 @@ test('identifiers, inline code and abbreviations survive layout', () => {
   assert.deepEqual(phoneFormatProblems(laid), []);
 });
 
+test('BULLPEN-409: phoneFormatProblems reports repeated blank lines only outside fenced code', () => {
+  const text = 'Run this:\n\n```\nfirst\n\n\nsecond\n```';
+  assert.deepEqual(phoneFormatProblems(text), []);
+  assert.deepEqual(phoneFormatProblems(`${text}\n\n\nDone.`), ['more than one blank line in a row']);
+});
+
 test('bubbles split at blank lines and stay within the limit when sections allow', () => {
   const section = 'a'.repeat(500);
   const bubbles = phoneBubbles([section, section, section].join('\n\n'));

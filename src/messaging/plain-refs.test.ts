@@ -37,3 +37,12 @@ const CASES: readonly [string, string][] = [
 test('BULLPEN-79: plainMessage rewrites file names, paths and hashes and keeps the rest', () => {
   for (const [input, expected] of CASES) assert.equal(plainMessage(input), expected, input);
 });
+
+test('BULLPEN-409: plainMessage preserves blank lines in fenced code and collapses them in prose', () => {
+  const text = 'Run this:\n\n```\nfirst\n\n\nsecond\n```';
+  assert.equal(plainMessage(text), text);
+  assert.equal(
+    plainMessage('Log:\n\n\n```\nopen README.md\n\n\nread src/app.ts\n```\n\n\nDone.'),
+    'Log:\n\n```\nopen a file\n\n\nread a file\n```\n\nDone.',
+  );
+});

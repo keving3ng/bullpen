@@ -116,6 +116,13 @@ test('phoneChunks lays out and splits a wall of text', () => {
   assert.ok((chunks[0] ?? '').split('\n').every((line) => line.length <= 160));
 });
 
+test('BULLPEN-409: phoneChunks preserves blank lines inside fenced code', () => {
+  const text = 'Run this:\n\n```\nfirst\n\n\nsecond\n```';
+  assert.deepEqual(phoneChunks(text), [text]);
+  const block = `\`\`\`\n${'a'.repeat(700)}\n\n\n\n${'b'.repeat(700)}\n\`\`\``;
+  assert.deepEqual(phoneChunks(`Run this:\n\n${block}`), ['Run this:', block]);
+});
+
 test('a triage button tapped by anyone but Kevin is never routed', async () => {
   const t = setup([tap(1, 99, 'triage:7:0'), tap(2, OWNER, 'triage:7:0', 'group')]);
   await t.telegram.pollOnce();
