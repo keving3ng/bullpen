@@ -64,6 +64,13 @@ export function listUnexitedStartedRunIds(db: DatabaseSync, launcherId: string):
     .map((row) => String(row['id']));
 }
 
+export function listUnconfirmedAgentRunIds(db: DatabaseSync): string[] {
+  return db
+    .prepare('SELECT id FROM agent_runs WHERE token_hash IS NOT NULL AND exited = 0 AND lost_reason IS NULL')
+    .all()
+    .map((row) => String(row['id']));
+}
+
 export function assignAgentRun(db: DatabaseSync, id: string, launcherId: string, containerTokenHash: string): void {
   db.prepare('UPDATE agent_runs SET launcher_id = ?, container_token_hash = ? WHERE id = ?').run(launcherId, containerTokenHash, id);
 }

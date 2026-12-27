@@ -1,0 +1,68 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { loadConfig } from '../../config.js';
+import { openDatabase } from '../../store/db.js';
+import { findAgentRun, insertAgentRun, startAgentRun } from '../../store/agent-runs.js';
+import { Redactor } from '../../store/redact.js';
+import { createContainerHost } from './intake-listener.js';
+import type { ContainerHostDeps } from './intake-listener.js';
+
+const PROJECTS = readFileSync(new URL('../../../test/fixtures/projects.json', import.meta.url), 'utf8');
+const ENV = {
+  WORKBENCH_URL: 'http://workbench.test', KEG_URL: 'http://keg.test', BAO_ADDR: 'http://bao.test', BAO_ROLE_ID: 'role-id',
+  BAO_SECRET_ID_FILE: '/run/secrets/bao-secret-id', TELEGRAM_OWNER_ID: '123', BULLPEN_GIT_NAME: 'Test Committer',
+  BULLPEN_GIT_EMAIL: 'committer@example.invalid', BULLPEN_PUBLIC_URL: 'https://bullpen.example.test', BULLPEN_CONTAINER_PROJECTS: 'sample-notes',
+};
+
+function deps(patch: Partial<ContainerHostDeps>): ContainerHostDeps {
+  return { db: openDatabase(':memory:'), redactor: new Redactor(), port: 0, wanted: true, bind: '127.0.0.1', sources: ['127.0.0.1'], readLauncherToken: async () => 'launcher-token-for-tests', ...patch };
+}
+
+async function reachable(patch: Partial<ContainerHostDeps>): Promise<boolean> {
+  const host = createContainerHost(deps(patch));
+  await host.start();
+  const address = host.address();
+  assert.ok(address !== null && typeof address === 'object');
+  try {
+    await fetch(`http://127.0.0.1:${address.port}/agent/claim`, { method: 'POST' });
+    return true;
+  } catch (error) {
+    assert.ok(error instanceof TypeError);
+    return false;
+  } finally {
+    await host.stop();
+  }
+}
+
+test('BULLPEN-527: the agent listener refuses to start without one bind host and a source allowlist', () => {
+  const bind = { BULLPEN_AGENT_BIND: 'bullpen' };
+  const sources = { BULLPEN_AGENT_SOURCES: '172.18.0.2,10.1.0.0/24' };
+  assert.doesNotThrow(() => loadConfig({ ...ENV, ...bind, ...sources }, PROJECTS));
+  const refused = [
+    {},
+    bind,
+    sources,
+    { ...sources, BULLPEN_AGENT_BIND: '0.0.0.0' },
+    { ...sources, BULLPEN_AGENT_BIND: '::' },
+    { ...bind, BULLPEN_AGENT_SOURCES: '0.0.0.0/0' },
+    { ...bind, BULLPEN_AGENT_SOURCES: 'caddy' },
+    { ...bind, ...sources, BULLPEN_CONTAINER_PROJECTS: 'sample-app' },
+  ];
+  for (const env of refused) assert.throws(() => loadConfig({ ...ENV, ...env }, PROJECTS), /BULLPEN_(AGENT|CONTAINER)/, JSON.stringify(env));
+});
+
+test('BULLPEN-527: only an allowlisted address can talk to the agent listener', async () => {
+  assert.equal(await reachable({}), true);
+  assert.equal(await reachable({ sources: ['192.0.2.1'] }), false);
+});
+
+test('BULLPEN-527: a started run with no exit is told to stop at startup even with containers off', async () => {
+  const db = openDatabase(':memory:');
+  insertAgentRun(db, 'run-1', '', new Date(0));
+  startAgentRun(db, 'run-1', 'hash');
+  const host = createContainerHost(deps({ db, wanted: false, port: undefined, bind: undefined, sources: undefined }));
+  await host.start();
+  assert.equal(findAgentRun(db, 'run-1')?.stopRequested, true);
+  assert.equal(host.address(), null);
+});

@@ -1,22 +1,27 @@
 import { createServer } from 'node:http';
 import type { Server } from 'node:http';
+import type { Socket } from 'node:net';
 import type { DatabaseSync } from 'node:sqlite';
-import { listUnexitedStartedRunIds } from '../../store/agent-runs.js';
+import { listUnconfirmedAgentRunIds, requestAgentRunStop } from '../../store/agent-runs.js';
 import type { Redactor } from '../../store/redact.js';
 import { createAgentIntake } from './intake.js';
 import type { AgentIntake } from './intake.js';
 import type { RemoteRuntime } from './remote-attempt.js';
+import { isAllowedSource, sourceAllowlist } from './source-allowlist.js';
 
 const LAUNCHER_ID = 'jonas';
 export const DEFAULT_AGENT_PORT = 8443;
 const POLL_MS = 1_000;
 const QUEUE_WAIT_MS = 300_000;
+export const STOP_CONFIRM_MS = 300_000;
 
 export interface ContainerHostDeps {
   db: DatabaseSync;
   redactor: Redactor;
   port: number | undefined;
   wanted: boolean;
+  bind: string | undefined;
+  sources: readonly string[] | undefined;
   readLauncherToken: () => Promise<string | undefined>;
 }
 
@@ -25,6 +30,19 @@ export interface ContainerHost {
   start(): Promise<void>;
   stop(): Promise<void>;
   address(): ReturnType<Server['address']>;
+}
+
+async function listen(intake: AgentIntake, bind: string, port: number, sources: readonly string[]): Promise<Server> {
+  const allowed = sourceAllowlist(sources);
+  const listener = createServer((request, response) => intake.handle(request, response));
+  listener.prependListener('connection', (socket: Socket) => {
+    if (!isAllowedSource(allowed, socket.remoteAddress)) socket.destroy();
+  });
+  await new Promise<void>((resolve, reject) => {
+    listener.once('error', reject);
+    listener.listen(port, bind, resolve);
+  });
+  return listener;
 }
 
 export function createContainerHost(deps: ContainerHostDeps): ContainerHost {
@@ -44,20 +62,23 @@ export function createContainerHost(deps: ContainerHostDeps): ContainerHost {
       now: () => Date.now(),
       pollMs: POLL_MS,
       queueWaitMs: QUEUE_WAIT_MS,
+      stopConfirmMs: STOP_CONFIRM_MS,
     },
     start: async () => {
-      if (!deps.wanted && deps.port === undefined) return;
+      const unconfirmed = listUnconfirmedAgentRunIds(deps.db);
+      for (const runId of unconfirmed) requestAgentRunStop(deps.db, runId);
+      const needed = deps.wanted || deps.port !== undefined;
+      if (!needed && unconfirmed.length === 0) return;
+      const { bind, sources } = deps;
+      if (bind === undefined || sources === undefined) {
+        if (needed) throw new Error('the agent listener needs a bind host and a source allowlist');
+        return;
+      }
       const token = await deps.readLauncherToken();
       if (token === undefined) return;
       const created = createAgentIntake({ db: deps.db, redactor: deps.redactor, launcherTokens: new Map([[LAUNCHER_ID, token]]), now: () => new Date() });
-      for (const runId of listUnexitedStartedRunIds(deps.db, LAUNCHER_ID)) created.stopRun(runId);
       intake = created;
-      const listener = createServer((request, response) => created.handle(request, response));
-      await new Promise<void>((resolve, reject) => {
-        listener.once('error', reject);
-        listener.listen(deps.port ?? DEFAULT_AGENT_PORT, resolve);
-      });
-      server = listener;
+      server = await listen(created, bind, deps.port ?? DEFAULT_AGENT_PORT, sources);
     },
     stop: async () => {
       const listener = server;

@@ -504,6 +504,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     redactor,
     port: config.agentPort,
     wanted: (config.containerProjects?.length ?? 0) > 0,
+    bind: config.agentBind,
+    sources: config.agentSources,
     readLauncherToken: async () => {
       try {
         return await getSecret('agent-launcher-token');

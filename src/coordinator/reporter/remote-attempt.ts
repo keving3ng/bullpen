@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
+import { sleep } from '../../async.js';
 import { SIGNAL_EXIT_CODE } from '../attempt.js';
 import type { ChildProcessLike, SpawnClaudeOptions } from '../attempt.js';
 import type { Job } from './contract.js';
@@ -24,6 +25,7 @@ export interface RemoteRuntime {
   now: () => number;
   pollMs: number;
   queueWaitMs: number;
+  stopConfirmMs: number;
 }
 
 export interface RemoteHooks {
@@ -53,14 +55,20 @@ class RemoteAttempt {
   readonly stderr = new PassThrough();
   readonly events = new EventEmitter();
   private readonly queuedAt: number;
-  private readonly timer: NodeJS.Timeout;
   private readThrough = 0;
   private started = false;
   private settled = false;
 
   constructor(private readonly runtime: RemoteRuntime, private readonly runId: string, private readonly hooks: RemoteHooks) {
     this.queuedAt = runtime.now();
-    this.timer = setInterval(() => this.poll(), runtime.pollMs);
+    void this.watch();
+  }
+
+  private async watch(): Promise<void> {
+    while (!this.settled) {
+      await sleep(this.runtime.pollMs);
+      this.poll();
+    }
   }
 
   kill(signal: NodeJS.Signals | number | undefined): boolean {
@@ -132,7 +140,6 @@ class RemoteAttempt {
   private finish(code: number): void {
     if (this.settled) return;
     this.settled = true;
-    clearInterval(this.timer);
     this.stdout.end();
     this.stderr.end();
     setImmediate(() => this.events.emit('close', code));

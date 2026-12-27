@@ -4,6 +4,8 @@ import { DEFAULT_FACTORY_PHASE, FACTORY_PHASES } from './audit/phase.js';
 import type { FactoryPhase } from './audit/phase.js';
 import type { FailoverCaps } from './usage/failover.js';
 import { isIP } from 'node:net';
+import { isWildcardHost, sourceAllowlist } from './coordinator/reporter/source-allowlist.js';
+import { errorMessage } from './errors.js';
 import { z } from 'zod';
 import { parsePrivateTerms } from './blog/check.js';
 import { parseSchedule } from './scheduler/schedule.js';
@@ -155,6 +157,8 @@ export interface AppConfig {
   depCache: boolean;
   containerProjects?: string[];
   agentPort?: number;
+  agentBind?: string;
+  agentSources?: string[];
   screenshots: boolean;
   screenshotDiffRoutes: boolean;
   liveCheck: boolean;
@@ -203,8 +207,8 @@ export interface HealingSettings {
 }
 
 export class ConfigError extends Error {
-  constructor(message: string) {
-    super(message);
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = 'ConfigError';
   }
 }
@@ -337,6 +341,8 @@ const envSchema = z.object({
   BULLPEN_DEP_CACHE: z.string().optional(),
   BULLPEN_CONTAINER_PROJECTS: z.string().optional(),
   BULLPEN_AGENT_PORT: z.preprocess(emptyToUndefined, z.coerce.number().int().positive().optional()),
+  BULLPEN_AGENT_BIND: z.preprocess(emptyToUndefined, z.string().optional()),
+  BULLPEN_AGENT_SOURCES: z.string().optional(),
   BULLPEN_ALLOW_UNISOLATED: z.string().optional(),
   BULLPEN_TZ: z.preprocess(emptyToUndefined, z.string().refine(isValidTimeZone, 'must be a valid IANA time zone').default(DEFAULT_TZ)),
   BULLPEN_HEARTBEAT_MINUTES: z.preprocess(
@@ -655,13 +661,38 @@ function resolvePublicProjects(raw: string | undefined, projects: readonly Proje
   return parseCommaList(raw);
 }
 
-function containerSettings(raw: string | undefined, agentPort: number | undefined, projects: readonly ProjectConfig[]): Pick<AppConfig, 'containerProjects' | 'agentPort'> {
-  const containerProjects = parseCommaList(raw);
-  const port = agentPort === undefined ? {} : { agentPort };
-  if (containerProjects.length === 0) return port;
-  const unusable = containerProjects.filter((name) => !projects.some((project) => project.name === name && sandboxOf(project) === 'coord'));
-  if (unusable.length > 0) throw new ConfigError(`BULLPEN_CONTAINER_PROJECTS names unknown, guarded or prototype projects: ${unusable.join(', ')}`);
-  return { containerProjects, ...port };
+interface ContainerValues {
+  BULLPEN_CONTAINER_PROJECTS?: string | undefined;
+  BULLPEN_AGENT_PORT?: number | undefined;
+  BULLPEN_AGENT_BIND?: string | undefined;
+  BULLPEN_AGENT_SOURCES?: string | undefined;
+}
+
+function listenerSettings(values: ContainerValues, required: boolean): Pick<AppConfig, 'agentPort' | 'agentBind' | 'agentSources'> {
+  const port = values.BULLPEN_AGENT_PORT === undefined ? {} : { agentPort: values.BULLPEN_AGENT_PORT };
+  const bind = values.BULLPEN_AGENT_BIND;
+  const sources = parseCommaList(values.BULLPEN_AGENT_SOURCES);
+  if (bind === undefined || sources.length === 0) {
+    if (required) throw new ConfigError('the agent listener needs BULLPEN_AGENT_BIND (the host to listen on) and BULLPEN_AGENT_SOURCES (the addresses of the TLS proxy)');
+    return port;
+  }
+  if (isWildcardHost(bind)) throw new ConfigError('BULLPEN_AGENT_BIND must name one host or address, not every interface');
+  try {
+    sourceAllowlist(sources);
+  } catch (error) {
+    throw new ConfigError(`BULLPEN_AGENT_SOURCES: ${errorMessage(error)}`, { cause: error });
+  }
+  return { ...port, agentBind: bind, agentSources: sources };
+}
+
+function containerSettings(values: ContainerValues, projects: readonly ProjectConfig[]): Pick<AppConfig, 'containerProjects' | 'agentPort' | 'agentBind' | 'agentSources'> {
+  const containerProjects = parseCommaList(values.BULLPEN_CONTAINER_PROJECTS);
+  const listener = listenerSettings(values, containerProjects.length > 0 || values.BULLPEN_AGENT_PORT !== undefined);
+  if (containerProjects.length === 0) return listener;
+  const usable = (name: string): boolean => projects.some((project) => project.name === name && sandboxOf(project) === 'coord' && project.deploy.kind !== 'keg');
+  const unusable = containerProjects.filter((name) => !usable(name));
+  if (unusable.length > 0) throw new ConfigError(`BULLPEN_CONTAINER_PROJECTS names unknown, guarded, prototype or Keg-deployed projects: ${unusable.join(', ')}`);
+  return { containerProjects, ...listener };
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppConfig {
@@ -705,7 +736,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     screenshotUser,
     depsUser,
     depCache: defaultOn(values.BULLPEN_DEP_CACHE),
-    ...containerSettings(values.BULLPEN_CONTAINER_PROJECTS, values.BULLPEN_AGENT_PORT, projects),
+    ...containerSettings(values, projects),
     screenshots: values.BULLPEN_SCREENSHOTS === SCREENSHOTS_ON_VALUE,
     screenshotDiffRoutes: defaultOn(values.BULLPEN_SCREENSHOT_DIFF_ROUTES),
     liveCheck: values.BULLPEN_LIVE_CHECK === LIVE_CHECK_ON_VALUE,

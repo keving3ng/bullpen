@@ -16,7 +16,7 @@ async function answer(url: string, token: string, body: object): Promise<Record<
 }
 
 async function host(): Promise<{ runtime: RemoteRuntime; base: string; stop: () => Promise<void> }> {
-  const created = createContainerHost({ db: openDatabase(':memory:'), redactor: new Redactor(), port: 0, wanted: true, readLauncherToken: async () => TOKEN });
+  const created = createContainerHost({ db: openDatabase(':memory:'), redactor: new Redactor(), port: 0, wanted: true, bind: '127.0.0.1', sources: ['127.0.0.1'], readLauncherToken: async () => TOKEN });
   await created.start();
   const address = created.address();
   assert.ok(address !== null && typeof address === 'object');
