@@ -1039,7 +1039,7 @@ export class ReleaseJob {
         await this.end(this.rowOf(id), 'abandoned', stopped);
         return;
       }
-      const heldBefore = plan.candidate === undefined ? [...new Set([...blamedFor(deps.db, plan.head, id), ...plan.stillHeld])] : [];
+      const heldBefore = plan.candidate === undefined && deps.mantaTakesSideBranches ? [...new Set([...blamedFor(deps.db, plan.head, id), ...plan.stillHeld])] : [];
       if (heldBefore.length > 0) {
         await this.rebuildHeld(id, plan, heldBefore);
         return;
