@@ -7,6 +7,7 @@
     "web/app.ts",
     "src/blog/publish-check-cli.ts",
     "src/usage/probe-check.ts",
+    "src/leftover/cli.ts",
     "src/coordinator/reporter/agent.ts",
     "src/coordinator/reporter/cli.ts",
     "src/housekeeping/tasks/*.ts",
@@ -19,5 +20,8 @@
     "web/**/*.ts",
     "scripts/*.mjs"
   ],
-  "ignoreExportsUsedInFile": true
+  "ignoreExportsUsedInFile": true,
+  "ignoreBinaries": [
+    "caffeinate"
+  ]
 }
