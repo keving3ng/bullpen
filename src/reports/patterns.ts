@@ -116,6 +116,9 @@ async function codeChanges(redactor: Redactor, sources: TestSources, window: Rep
   if (!active) throw new Error(`${input.project} is not an active project; its code is not read`);
   const { git, dir } = sources.repoOf(project);
   const safe = ['log', '--no-ext-diff', '--no-textconv', '--no-color', '--no-show-signature', '--format=%h %cI %s'];
+  if (input.sha !== undefined && (await git(['merge-base', '--is-ancestor', input.sha, 'origin/main'], dir)).code !== 0) {
+    throw new Error(`${input.sha} is not on origin/main`);
+  }
   const args = input.sha === undefined
     ? [...safe, '--no-merges', '--stat', `--since=${window.start.toISOString()}`, 'origin/main']
     : [...safe, '-1', '-p', input.sha];
@@ -256,8 +259,12 @@ async function draftReport(deps: PatternsDeps, session: PatternSession, window: 
         const pattern = patterns.get(observation.finding);
         if (pattern !== undefined) recordFindingDetails(db, observation.id, { places: pattern.places.map((place) => redactor.redact(place)), suspectedCause: redactor.redact(pattern.suspected_cause) });
       }
-      markLessonsReported(db, lessons.fresh, deps.now());
       retireSelfAuditOnceReplaced(db);
+    },
+    followUp: async (doc) => {
+      if (lessons.fresh.length === 0) return;
+      await workbench.submitDocument(doc.id, doc.version, doc.revision, { routine: false });
+      markLessonsReported(db, lessons.fresh, deps.now());
     },
   };
 }
