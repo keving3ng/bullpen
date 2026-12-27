@@ -100,3 +100,13 @@ test('BULLPEN-461: one unreadable capped ticket stops no other, is reported once
   assert.deepEqual(reads, ['VIVI-1', 'VIVI-2', 'VIVI-3', 'VIVI-1', 'VIVI-3']);
   assert.equal(events.length, 1);
 });
+
+test('BULLPEN-464: the capped blocker names only the edits that release the cap', async () => {
+  const actions: string[] = [];
+  const workbench = {
+    getTicketState: async () => ({ ticket: { id: 'VIVI-9', status: 'ready', version: 3, labels: [], ...TEXT } }),
+    updateTicket: async (_id: string, _version: number, patch: { blocker: { resolution: { action: string } } }) => { actions.push(patch.blocker.resolution.action); return {} as never; },
+  };
+  await blockRepeatedTicket(workbench as never, 'VIVI-9', 'failed 3 times', 1_000_000_000, () => undefined);
+  assert.deepEqual(actions, ["Waits until the ticket's description or acceptance is edited, which removes the cap label"]);
+});

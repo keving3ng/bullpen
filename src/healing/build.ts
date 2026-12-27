@@ -202,7 +202,7 @@ export async function blockRepeatedTicket(workbench: Pick<WorkbenchClient, 'getT
     check_after: Math.floor(nowMs / 1000) + CAP_CHECK_SECONDS,
     resolution: {
       owner: 'agent',
-      action: 'Waits until the failure changes: a new commit or an edit to the ticket removes the cap label',
+      action: "Waits until the ticket's description or acceptance is edited, which removes the cap label",
       condition: { kind: 'hold_cleared', label: CAP_LABEL },
     },
   };
