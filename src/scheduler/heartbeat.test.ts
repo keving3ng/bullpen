@@ -588,6 +588,29 @@ test('BULLPEN-536: a run end starts the idle repo\'s ticket under #0 without wak
   assert.doesNotMatch(admissible, /P-2/);
 });
 
+test('BULLPEN-550: with the automatic queue on, a dispatch cap or an unblocked dependency alone does not wake Leon', async () => {
+  const cases: Array<[string, boolean, (h: Harness, spy: DispatchSpy) => void]> = [
+    ['unblocked dependency', false, (h) => { h.deps.unblockDependencies = async () => ['P-9']; }],
+    ['ticket at the dispatch cap', false, (h) => {
+      for (let i = 0; i < 3; i += 1) appendEvent(h.db, h.redactor, { actor: 'bullpen', kind: 'dispatch', project: 'overpour', ticket: 'P-1', directive: 0, payload: { auto: true } });
+      h.world.ready = { pour: [ticket('P-1', 'pour')] };
+    }],
+    ['new ticket Bullpen was refused', true, (h, spy) => { spy.refuse = { ok: false, reason: 'concurrency' }; h.world.ready = { pour: [ticket('P-1', 'pour')] }; }],
+    ['outside ticket to ask Kevin about', true, (h) => { h.world.ready = { pour: [{ ...ticket('P-1', 'pour'), externalSource: true }] }; }],
+  ];
+  for (const [name, wakes, happen] of cases) {
+    const h = harness({ world: emptyWorld(DAYTIME_NOW) });
+    const spy = withDispatcher(h);
+    await runHeartbeat(h.deps);
+    pastWakeBatch(h);
+    h.prompts.length = 0;
+    happen(h, spy);
+    const result = await runHeartbeat(h.deps);
+    assert.notDeepEqual(result.changes, [], name);
+    assert.equal(result.wokeLeon, wakes, name);
+  }
+});
+
 test('BULLPEN-156: a heartbeat passes over tickets Workbench would refuse to claim and counts them by reason', async () => {
   const h = harness();
   const spy = withDispatcher(h);

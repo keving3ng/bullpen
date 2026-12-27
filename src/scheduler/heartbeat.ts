@@ -822,6 +822,12 @@ async function runUnblockDependencies(deps: HeartbeatDeps, only: readonly string
   }
 }
 
+function hasNewsForLeon(deps: HeartbeatDeps, changes: readonly HeartbeatChange[]): boolean {
+  const automatic = deps.dispatcher !== undefined && getDirective(deps.db, READY_QUEUE_DIRECTIVE_ID)?.active === true;
+  const handled: ReadonlyArray<HeartbeatChange['kind']> = automatic ? ['auto_started', 'capped', 'dependency_ready'] : ['auto_started'];
+  return changes.some((change) => !handled.includes(change.kind));
+}
+
 async function beat(deps: HeartbeatDeps, options: HeartbeatOptions): Promise<BeatOutcome> {
   const unblocked = await runUnblockDependencies(deps, options.only);
   await deps.inferOrdering?.(options.only);
@@ -843,8 +849,7 @@ async function beat(deps: HeartbeatDeps, options: HeartbeatOptions): Promise<Bea
     ...changesOf('dependency_ready', unblocked),
   ];
   const { changes, snapshot } = withPendingChanges(fresh, previous?.pendingChanges ?? [], next.snapshot);
-  const newForLeon = changes.some((change) => change.kind !== 'auto_started');
-  const wanted = newForLeon || previous?.wakeOwed === true || options.alwaysWake === true || hasAdmissibleIn(snapshot, options);
+  const wanted = hasNewsForLeon(deps, changes) || previous?.wakeOwed === true || options.alwaysWake === true || hasAdmissibleIn(snapshot, options);
   const deferred = wanted && options.alwaysWake !== true && canJoinNextWake(changes, snapshot, previous, now);
   const shouldWake = wanted && !deferred;
   const holds = { holds: listActiveHolds(deps.db, now), tz: deps.tz };
