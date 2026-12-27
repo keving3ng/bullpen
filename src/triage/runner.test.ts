@@ -17,6 +17,7 @@ import type { RepoDoc } from './repo-docs.js';
 import { hasCancelRequest } from './cancel-request.js';
 import { createTriageRunner, MAX_CONSECUTIVE_QUERY_FAILURES, runTriage } from './runner.js';
 import { UNDECIDED_ACTION } from './decision.js';
+import { COMMENT_FOLLOW_UP_TITLE } from './apply.js';
 import { TRIAGE_EVERY_TICKET_SINCE } from './select.js';
 import type { TriageRunDeps } from './runner.js';
 
@@ -641,6 +642,35 @@ test('triage never writes acceptance into a protected project\'s ticket (built-i
   }
   assert.match(String(h.updates.find((entry) => entry.id === 'POUR-1')?.patch['acceptance']), /Grant the agent more/);
   assert.match(String(h.updates.find((entry) => entry.id === 'POUR-1')?.patch['description']), /Start here:\n- src\//);
+});
+
+test('BULLPEN-581: on a protected project the items an agent cannot verify are listed in the triage comment and no ticket text changes', async () => {
+  const item = "Count interruptions from Bullpen's database";
+  const listed = `\n\n${COMMENT_FOLLOW_UP_TITLE}\n- ${item} (needs Kevin's data)`;
+  const followUp = { unverifiable_acceptance: [{ item, needs: 'kevin_data' }] };
+  const openPoint = { action: 'blocked', question: 'Use CSV?', options: ['Yes', 'No'], to_kevin: false, ...followUp };
+  const written = { acceptance: `- ${item}` };
+  const readyNow = { ...written, status: 'ready', createdAt: TRIAGE_EVERY_TICKET_SINCE + 60 };
+  const cases: [string, Partial<WorkbenchTaskDetail>, object, number, string | undefined][] = [
+    ['already Ready, nothing else to change', readyNow, { action: 'ready', ...followUp }, 0, listed],
+    ['already Ready, no such item', readyNow, { action: 'ready' }, 0, undefined],
+    ['moved to Ready', written, { action: 'ready', ...followUp }, 1, listed],
+    ['labels unreadable', { ...written, labelsUnreadable: true }, { action: 'ready', ...followUp }, 1, listed],
+    ['question for Kevin', written, { ...openPoint, to_kevin: true, recommended: 0, recommended_reason: 'Reason.' }, 1, listed],
+    ['open point not decided', written, openPoint, 1, listed],
+    ['open point decided but held back', written, { ...openPoint, choice: 0, choice_reason: 'Reason.' }, 1, listed],
+    ['the item quotes acceptance that is not written in', {}, { action: 'ready', acceptance: `- ${item}`, ...followUp }, 1, ''],
+  ];
+  for (const [name, overrides, submitted, updates, ending] of cases) {
+    const h = harness({ projects: { bullpen: [task('BULLPEN-1', 1, overrides)] }, decide: () => ({ submitted, failure: undefined }) });
+    await runTriage(h.deps);
+    assert.equal(h.updates.length, updates, name);
+    assert.ok(h.updates.every(({ patch }) => !('description' in patch) && !('acceptance' in patch)), name);
+    assert.equal(h.comments.length, ending === undefined ? 0 : 1, name);
+    assert.ok((h.comments[0]?.body ?? '').endsWith(ending ?? ''), name);
+    assert.equal((h.comments[0]?.body ?? '').includes(COMMENT_FOLLOW_UP_TITLE), ending === listed, name);
+    assert.deepEqual(events(h.db, 'error'), [], name);
+  }
 });
 
 test('an open point Tess cannot decide blocks the ticket on the agent, labelled, with no question to Kevin (BULLPEN-58)', async () => {

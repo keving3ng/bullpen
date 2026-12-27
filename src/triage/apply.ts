@@ -6,6 +6,7 @@ import type { AgentDecision, DecisionFields, FollowUp, ReadingList, TriageDecisi
 
 export const TRIAGE_ACCEPTANCE_MARKER = 'Added by triage (Tess):';
 export const READING_LIST_MARKER = 'Reading list (added by triage (Tess); hints only):';
+export const COMMENT_FOLLOW_UP_TITLE = 'Acceptance items an agent cannot verify (they are not waived; the ticket text is unchanged):';
 export const FOLLOW_UP_MARKER = 'Follow-up acceptance items (added by triage (Tess); an agent cannot verify these; they are not waived):';
 const FOLLOW_UP_NEEDS_TEXT: Record<FollowUp['needs'], string> = {
   kevin_data: "Kevin's data", kevin_device: "Kevin's device", keys: 'keys', other_repo: 'another repo',
@@ -80,8 +81,12 @@ function cleanFollowUps(followUps: readonly FollowUp[], redact: (text: string) =
   return followUps.map(({ item, needs }) => ({ item: cleanModelText(item, redact, MAX_FOLLOW_UP_CHARS), needs }));
 }
 
+function followUpLines(followUps: readonly FollowUp[]): string[] {
+  return followUps.map(({ item, needs }) => `- ${item} (needs ${FOLLOW_UP_NEEDS_TEXT[needs]})`);
+}
+
 function withFollowUps(description: string, followUps: readonly FollowUp[]): string {
-  return withSection(description, FOLLOW_UP_MARKER, followUps.map(({ item, needs }) => `- ${item} (needs ${FOLLOW_UP_NEEDS_TEXT[needs]})`), isFollowUpLine);
+  return withSection(description, FOLLOW_UP_MARKER, followUpLines(followUps), isFollowUpLine);
 }
 
 export function cleanDecision(decision: TriageDecision, redact: (text: string) => string): TriageDecision {
@@ -89,7 +94,8 @@ export function cleanDecision(decision: TriageDecision, redact: (text: string) =
   const acceptance = decision.fields.acceptance === undefined ? undefined : cleanAcceptance(decision.fields.acceptance, redact);
   const readingList = cleanReadingList(decision.fields.readingList, redact);
   const followUps = decision.fields.followUps === undefined ? {} : { followUps: cleanFollowUps(decision.fields.followUps, redact) };
-  const fields = { ...decision.fields, acceptance, ...(readingList === undefined ? {} : { readingList }), ...followUps };
+  const commentFollowUps = decision.fields.commentFollowUps === undefined ? {} : { commentFollowUps: cleanFollowUps(decision.fields.commentFollowUps, redact) };
+  const fields = { ...decision.fields, acceptance, ...(readingList === undefined ? {} : { readingList }), ...followUps, ...commentFollowUps };
   if (decision.action === 'ready') return { ...decision, fields };
   return {
     ...decision,
@@ -202,7 +208,17 @@ function agentComment(decided: AgentDecision | undefined, redact: (text: string)
   return `Decided the open point as ${cleanModelText(decided.option, redact)}: ${cleanModelText(decided.reason, redact)} `;
 }
 
+function commentFollowUpsOf(decision: TriageDecision): readonly FollowUp[] {
+  return decision.action === 'duplicate' ? [] : decision.fields.commentFollowUps ?? [];
+}
+
 export function triageComment(decision: TriageDecision, redact: (text: string) => string, wasReady = false, labelsUnreadable = false): string {
+  const outcome = outcomeComment(decision, redact, wasReady, labelsUnreadable);
+  const followUps = cleanFollowUps(commentFollowUpsOf(decision), redact);
+  return followUps.length === 0 ? outcome : `${outcome}\n\n${[COMMENT_FOLLOW_UP_TITLE, ...followUpLines(followUps)].join('\n')}`;
+}
+
+function outcomeComment(decision: TriageDecision, redact: (text: string) => string, wasReady: boolean, labelsUnreadable: boolean): string {
   if (decision.action === 'duplicate') return `${COMMENT_PREFIX} cancelled as a duplicate of ${decision.duplicateOf}. The original is ${decision.duplicateOf}.`;
   if (isHeldForLabels(decision, wasReady, labelsUnreadable)) return `${COMMENT_PREFIX} first pass done, but the ticket's labels could not be read, so it stays in needs-spec until its text changes or they can be read. ${notesSentence(withoutTextNotes(decision.fields))}`;
   if (decision.action === 'ready') return `${COMMENT_PREFIX} first pass done, ${wasReady ? 'left in' : 'moved to'} Ready. ${agentComment(decision.agentDecision, redact)}${notesSentence(decision.fields)}`;
@@ -263,6 +279,7 @@ export async function applyDecision(
   }
   const wasReady = ticket.status === 'ready';
   const labelsUnreadable = ticket.labelsUnreadable === true;
-  const commented = !unchanged && await commentOrFalse(workbench, ticket.id, triageComment(decision, redact, wasReady, labelsUnreadable));
-  return { kind: 'applied', fields: unchanged ? [] : changedFields(patch), commented, ...(unchanged ? { silent: true } : {}), ...(isHeldForLabels(decision, wasReady, labelsUnreadable) ? { held: true } : {}), version };
+  const silent = unchanged && commentFollowUpsOf(decision).length === 0;
+  const commented = !silent && await commentOrFalse(workbench, ticket.id, triageComment(decision, redact, wasReady, labelsUnreadable));
+  return { kind: 'applied', fields: unchanged ? [] : changedFields(patch), commented, ...(silent ? { silent: true } : {}), ...(isHeldForLabels(decision, wasReady, labelsUnreadable) ? { held: true } : {}), version };
 }

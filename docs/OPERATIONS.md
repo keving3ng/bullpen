@@ -239,7 +239,8 @@ Name the infra entry `infra`, not `jonas-config`: `jonas-config` is the coordina
   "Starting protected tickets"); in `bullpen` only, an ordinary ticket from a trusted creator also starts by rule (see
   "Ordinary Bullpen and Workbench tickets");
 - Tess's triage may still move their tickets, but never writes acceptance criteria or dependencies into them, because model text
-  would reach a coordinator under the creator's trust. It may still set `work_type` and `complexity` (BULLPEN-244):
+  would reach a coordinator under the creator's trust. Acceptance items an agent cannot verify are listed in her triage
+  comment instead of the description (BULLPEN-581), also on a ticket she otherwise leaves as it is. It may still set `work_type` and `complexity` (BULLPEN-244):
   both are bounded values (a fixed list, an integer 1-10), set only when the ticket has none (a work type also over
   Workbench's default `planned`, BULLPEN-282), and nothing on the trusted path reads them. The coordinator prompt never carries either, the model is Opus on a protected project
   whatever the ticket says (decided before complexity is read), and there complexity reaches only the `model_choice` event as a number and the triage wait (a

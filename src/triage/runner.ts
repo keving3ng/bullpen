@@ -142,8 +142,9 @@ function isProtectedCandidate(deps: TriageRunDeps, candidate: TriageCandidate): 
 
 function withoutTriageText(decision: TriageDecision): TriageDecision {
   if (decision.action === 'duplicate') return decision;
-  const { readingList: _dropped, followUps: _followUps, ...fields } = decision.fields;
-  const cleaned: TriageDecision = { ...decision, fields: { ...fields, acceptance: undefined, addDependsOn: [] } };
+  const { readingList: _dropped, followUps, ...fields } = decision.fields;
+  const quotesTicket = followUps !== undefined && fields.acceptance === undefined;
+  const cleaned: TriageDecision = { ...decision, fields: { ...fields, acceptance: undefined, addDependsOn: [], ...(quotesTicket ? { commentFollowUps: followUps } : {}) } };
   if (cleaned.action !== 'ready') return cleaned;
   if (cleaned.agentDecision === undefined) return { action: 'ready', fields: cleaned.fields };
   return { action: 'blocked', fields: cleaned.fields, question: cleaned.agentDecision.question, options: [cleaned.agentDecision.option], provenance: false, toKevin: false, heldBack: cleaned.agentDecision };

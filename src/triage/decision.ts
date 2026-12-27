@@ -58,6 +58,7 @@ export interface DecisionFields {
   complexity?: number;
   readingList?: ReadingList | undefined;
   followUps?: FollowUp[];
+  commentFollowUps?: FollowUp[];
 }
 
 export interface FollowUp {
