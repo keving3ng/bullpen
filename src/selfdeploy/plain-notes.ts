@@ -195,6 +195,10 @@ function sentencesOf(text: string): string[] {
   return text.split(/(?<=[.!?])\s+/);
 }
 
+export function plainSentences(text: string, otherwise: string): string {
+  return [...new Set(sentencesOf(text).map((sentence) => (plainProblem(sentence) === undefined ? sentence : otherwise)))].join(' ');
+}
+
 function isShortSummary(text: string): boolean {
   const sentences = sentencesOf(text);
   return sentences.length <= MAX_DESCRIPTION_SENTENCES && sentences.every((sentence) => plainProblem(sentence) === undefined);

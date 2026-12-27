@@ -692,6 +692,23 @@ test('BULLPEN-600: the request carries the whole description, the looser rule an
   }
 });
 
+test('BULLPEN-592: the looser-rule notice and field carry no ticket codes, and a reviewer sentence that is not plain is never passed on', async () => {
+  const unwritten = 'What may now happen could not be put in plain words.';
+  const cases: Array<[string, string]> = [
+    ['Anyone may now read the log.', 'Anyone may now read the log.'],
+    ['readLog() in src/app.ts no longer checks BULLPEN-7.', unwritten],
+    ['Anyone may now read the log. The run_token check is gone.', `Anyone may now read the log. ${unwritten}`],
+  ];
+  for (const [loosens, rule] of cases) {
+    const fake = makeFake({ review: JSON.stringify({ result: JSON.stringify({ findings: [], loosens }) }) });
+    const notices: string[] = [];
+    fake.deps.announceLoosening = async ({ text }) => { notices.push(text); };
+    assert.equal(await runSelfDeploy(fake.deps), EXIT_OK, loosens);
+    assert.deepEqual(notices, [`This release loosens a rule: ${rule} This message needs nothing from you. If you do not want the change, use Roll back once it is live.`], loosens);
+    assert.equal((JSON.parse(fake.posts[0] ?? '') as Record<string, unknown>)['looser_rule'], rule, loosens);
+  }
+});
+
 test('BULLPEN-600: the description is one to three sentences, else every change in full, and is left out rather than cut', async () => {
   const sentence = (index: number): string => `Change number ${'x'.repeat(index % 3 + 1)} is visible`;
   const notes = (changes: string[], extra: Record<string, unknown> = {}): ReleaseNotes => ({ changes, ...extra });

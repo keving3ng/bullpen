@@ -194,7 +194,7 @@ test('BULLPEN-583: a .gitattributes change cannot hide contents from the reviewe
 test('BULLPEN-583: a loosened rule sends one plain notice and does not hold the release', async (t) => {
   const { outcome, submissions, notices } = await release(t, { answer: { loosens: 'Ticket runs may now read Workbench pages without asking.' } });
   assert.equal(outcome.code, 0, outcome.output);
-  assert.deepEqual(notices.map((notice) => notice.text), ['This release loosens a rule: Ticket runs may now read Workbench pages without asking. (BULLPEN-2). This message needs nothing from you. If you do not want the change, use Roll back once it is live.']);
+  assert.deepEqual(notices.map((notice) => notice.text), ['This release loosens a rule: Ticket runs may now read Workbench pages without asking. This message needs nothing from you. If you do not want the change, use Roll back once it is live.']);
   assert.match(submissions[0]?.body ?? '', /"reviewer_verdict":"pass"/);
 });
 

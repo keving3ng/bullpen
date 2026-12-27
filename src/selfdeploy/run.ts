@@ -12,7 +12,7 @@ import { MAX_RESULT_BYTES } from '../coordinator/result.js';
 import type { ReleaseReview } from './review-record.js';
 import { riskCategories } from './risk.js';
 import { readDesignDocs, relevantDesign } from './design-docs.js';
-import { notesSummary, notesTitle, parseReleasePlain, releaseDescription, RELEASE_PLAIN_ENV, writeReleaseNotes } from './plain-notes.js';
+import { notesSummary, notesTitle, parseReleasePlain, plainSentences, releaseDescription, RELEASE_PLAIN_ENV, writeReleaseNotes } from './plain-notes.js';
 import type { ReleaseNotes, ReleaseTicketInput } from './plain-notes.js';
 import { baseProblem, handOffNote, parseAlsoTickets, ticketsNamedBy } from './scope-check.js';
 import type { RangeCommit } from './scope-check.js';
@@ -50,6 +50,7 @@ const REMOTE = 'origin';
 const MAIN_REF = 'origin/main';
 const MAX_TITLE_CHARS = 120;
 const MAX_LOOSENS_CHARS = 300;
+const UNWRITTEN_RULE = 'What may now happen could not be put in plain words.';
 const MAX_TICKET_IDS = 40;
 const KEG_TASK_ID = /^[A-Z][A-Z0-9]{0,15}-[0-9]{1,7}$/;
 const PLAIN_DIFF_FLAGS = ['--no-renames', '--no-ext-diff', '--no-textconv'];
@@ -343,7 +344,7 @@ async function testAndReview(deps: SelfDeployDeps, diff: string, base: string, t
 }
 
 function looserRuleOf(loosens: string | undefined): string | undefined {
-  return loosens?.replace(/\s+/g, ' ').slice(0, MAX_LOOSENS_CHARS).trim();
+  return loosens === undefined ? undefined : plainSentences(loosens.replace(/\s+/g, ' ').trim(), UNWRITTEN_RULE).slice(0, MAX_LOOSENS_CHARS).trim();
 }
 
 async function kegReportsLooserRule(deps: SelfDeployDeps, connection: KegConnection, id: string, rule: string): Promise<boolean> {
@@ -356,10 +357,11 @@ async function kegReportsLooserRule(deps: SelfDeployDeps, connection: KegConnect
   }
 }
 
-async function announceLoosening(deps: SelfDeployDeps, connection: KegConnection, id: string, loosens: string | undefined, commitSha: string, tickets: readonly string[]): Promise<void> {
+async function announceLoosening(deps: SelfDeployDeps, connection: KegConnection, id: string, loosens: string | undefined, commitSha: string): Promise<void> {
   const rule = looserRuleOf(loosens);
   if (rule === undefined) return;
-  const text = `This release loosens a rule: ${rule} (${tickets.join(', ')}). This message needs nothing from you. If you do not want the change, use Roll back once it is live.`;
+  if (rule.includes(UNWRITTEN_RULE)) deps.print(`self-deploy: the reviewer's words on the loosened rule were not plain: ${loosens ?? ''}`);
+  const text = `This release loosens a rule: ${rule} This message needs nothing from you. If you do not want the change, use Roll back once it is live.`;
   deps.print(`self-deploy: ${text}`);
   if (await kegReportsLooserRule(deps, connection, id, rule)) return;
   try {
@@ -470,7 +472,7 @@ async function deploy(deps: SelfDeployDeps): Promise<void> {
   deps.print(JSON.stringify(accepted));
   const summary = releaseReviewOf(verdict, riskCategories(diff).map(({ category }) => category));
   await recordSelfDeploy(deps, settings, accepted, commitSha, { diff: diffStat, reviewedFiles: verdict.reviewedFiles ?? [], summary }, notes === undefined || looserRule === undefined ? notes : { ...notes, looserRule });
-  await announceLoosening(deps, connection, accepted.self_deploy_id, verdict.loosens, commitSha, range.tickets);
+  await announceLoosening(deps, connection, accepted.self_deploy_id, verdict.loosens, commitSha);
   const poll = pollSettingsFrom(deps);
   const outcome = await awaitSelfDeployOutcome(connection, accepted.self_deploy_id, accepted.state, deps.fetch, poll);
   reportOutcome(deps, accepted.self_deploy_id, outcome, poll.timeoutMs);
