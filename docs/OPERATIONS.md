@@ -2342,8 +2342,11 @@ how to build it) passed to `createReportRunner`; a second report adds a definiti
 - Kevin's decisions on the pattern report become Workbench tickets. To link one to the catalogue, give it the label
   `pattern-fix` and name each entry's id (`AF-` and 10 hex) in its description. Find the ids without a login:
   `curl -s <bullpen>/api/audit-findings | jq -r '.findings[] | .id as $id | .history[] | select(.docId=="DOC-...") | "\(.number) \($id)"'`
-  (`number` is the pattern's number in that report). The next pattern report reads these tickets first: a named entry
-  becomes `handled`; evidence dated after the ticket was done reopens it; a cancelled ticket unlinks it. The report
+  (`number` is the pattern's number in that report). The next pattern report reads these tickets first. Only a ticket in
+  `bullpen` or a configured project counts, created (and last edited, if edited) by an authenticated trusted creator. A
+  named entry becomes `handled`; evidence dated after the ticket was done reopens it. A link no longer named by such a
+  ticket (cancelled, unlabelled, id removed) is dropped unless the ticket had completed. `handled` never stops an urgent
+  pattern from filing its ticket. The report
   ends with "Is this working": entries with an agreed fix, entries that came back, and blocked events (and repeats on
   one ticket) in the last 7 days.
 - After the first successful patterns report the jobs `self-audit`, `self-audit-retry` and `self-audit-weekly` are

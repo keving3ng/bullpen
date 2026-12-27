@@ -75,6 +75,7 @@ type CodeInput = z.output<z.ZodObject<typeof CODE_SHAPE>>;
 export type PatternsDeps = Pick<AuditDeps, 'query' | 'db' | 'redactor' | 'workbench' | 'transcriptsDir' | 'memory' | 'projects' | 'now' | 'buildServer'> & {
   repos?: TestSources;
   labelledTickets: (label: string) => Promise<LabelledTicket[]>;
+  fixProjects: readonly string[];
 };
 
 interface ReportWindow {
@@ -96,7 +97,7 @@ Rules:
 - The reader does not read code. Use plain, short words: no file paths or jargon outside "places".
 - Every finding needs evidence: event ids or run ids you actually saw. Findings without a real one are discarded.
 - Known findings are listed in your prompt with ids. For the same issue with the same cause give its finding_id.
-- A known finding that is handled or resolved has a fix: report it again only if it happened after that fix, with its finding_id.
+- A known finding that is handled or resolved has a fix: report it again, with its finding_id, if it happened after that fix or if it is urgent or about security and you saw new evidence.
 - Put a known finding in verified_fixes only when you read evidence dated after its last evidence that shows it no longer happens, and you read every run in the window.
 - Mark urgent only for a real security hole, data loss or broken production.
 - You only read and submit. You cannot file tickets or start work.
@@ -300,7 +301,8 @@ export function patternsReport(deps: PatternsDeps): WeeklyReport {
     build: async (usage) => {
       const end = deps.now();
       pruneTranscripts(deps.transcriptsDir, end);
-      linkFixTickets(deps.db, await deps.labelledTickets(FIX_TICKET_LABEL));
+      const fixProjects = new Set([AUDIT_WORKBENCH_PROJECT, ...deps.fixProjects]);
+      linkFixTickets(deps.db, await deps.labelledTickets(FIX_TICKET_LABEL), fixProjects);
       const window = { start: windowStart(deps.db, end), end };
       const session: PatternSession = { open: true, ledger: emptyLedger(), listed: new Set() };
       const submission = await askModel(deps, session, window, usage);

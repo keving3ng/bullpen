@@ -1,21 +1,52 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { LabelledTicket } from '../clients/workbench.js';
 import { inTransaction } from '../store/transaction.js';
+import { hasTrustedCreator } from '../trusted-start.js';
 import { readFinding } from './findings-lifecycle.js';
 
 export const FIX_TICKET_LABEL = 'pattern-fix';
 const NAMED_FINDING = /AF-[0-9a-f]{10}/g;
 
-function unlink(db: DatabaseSync, ticket: string): void {
-  const linked = db.prepare('DELETE FROM audit_finding_fixes WHERE ticket = ? RETURNING finding_id').all(ticket);
-  const reopenOrphan = db.prepare(
-    "UPDATE audit_findings SET state = CASE WHEN reopens > 0 THEN 'reopened' ELSE 'open' END "
-      + "WHERE id = ? AND state = 'handled' AND NOT EXISTS (SELECT 1 FROM audit_finding_fixes WHERE finding_id = audit_findings.id)",
-  );
-  for (const row of linked) reopenOrphan.run(String(row['finding_id']));
+interface FixLink {
+  findingId: string;
+  ticket: string;
+  fixedAt: string | null;
 }
 
-function link(db: DatabaseSync, findingId: string, ticket: string, fixedAt: string | null): void {
+function isTrusted(ticket: LabelledTicket): boolean {
+  if (!hasTrustedCreator(ticket)) return false;
+  const { textEditedBy, textEditedByAuthenticated, projectId } = ticket;
+  return textEditedBy === undefined
+    || hasTrustedCreator({ createdBy: textEditedBy, createdByAuthenticated: textEditedByAuthenticated === true, projectId });
+}
+
+function linksOf(db: DatabaseSync, ticket: LabelledTicket, projects: ReadonlySet<string>): FixLink[] {
+  if (ticket.status === 'cancelled' || !projects.has(ticket.projectId) || !isTrusted(ticket)) return [];
+  if (ticket.status === 'done' && ticket.completedAt === undefined) return [];
+  const fixedAt = ticket.status === 'done' && ticket.completedAt !== undefined ? new Date(ticket.completedAt).toISOString() : null;
+  return [...new Set(ticket.description.match(NAMED_FINDING))]
+    .filter((findingId) => readFinding(db, findingId) !== undefined)
+    .map((findingId) => ({ findingId, ticket: ticket.id, fixedAt }));
+}
+
+function keyOf(findingId: string, ticket: string): string {
+  return `${findingId} ${ticket}`;
+}
+
+function removeUnnamed(db: DatabaseSync, named: ReadonlySet<string>): void {
+  const remove = db.prepare('DELETE FROM audit_finding_fixes WHERE finding_id = ? AND ticket = ?');
+  for (const row of db.prepare('SELECT finding_id, ticket FROM audit_finding_fixes WHERE fixed_at IS NULL').all()) {
+    const findingId = String(row['finding_id']);
+    const ticket = String(row['ticket']);
+    if (!named.has(keyOf(findingId, ticket))) remove.run(findingId, ticket);
+  }
+  db.prepare(
+    "UPDATE audit_findings SET state = CASE WHEN reopens > 0 THEN 'reopened' ELSE 'open' END "
+      + "WHERE state = 'handled' AND NOT EXISTS (SELECT 1 FROM audit_finding_fixes WHERE finding_id = audit_findings.id)",
+  ).run();
+}
+
+function save(db: DatabaseSync, { findingId, ticket, fixedAt }: FixLink): void {
   const known = db.prepare('SELECT 1 FROM audit_finding_fixes WHERE finding_id = ? AND ticket = ?').get(findingId, ticket) !== undefined;
   db.prepare(
     'INSERT INTO audit_finding_fixes (finding_id, ticket, fixed_at) VALUES (?, ?, ?) '
@@ -24,19 +55,10 @@ function link(db: DatabaseSync, findingId: string, ticket: string, fixedAt: stri
   if (!known) db.prepare("UPDATE audit_findings SET state = 'handled' WHERE id = ?").run(findingId);
 }
 
-function linkTicket(db: DatabaseSync, ticket: LabelledTicket): void {
-  if (ticket.status === 'cancelled') {
-    unlink(db, ticket.id);
-    return;
-  }
-  const fixedAt = ticket.status === 'done' && ticket.completedAt !== undefined ? new Date(ticket.completedAt).toISOString() : null;
-  for (const findingId of new Set(ticket.description.match(NAMED_FINDING))) {
-    if (readFinding(db, findingId) !== undefined) link(db, findingId, ticket.id, fixedAt);
-  }
-}
-
-export function linkFixTickets(db: DatabaseSync, tickets: readonly LabelledTicket[]): void {
+export function linkFixTickets(db: DatabaseSync, tickets: readonly LabelledTicket[], projects: ReadonlySet<string>): void {
   inTransaction(db, () => {
-    for (const ticket of tickets) linkTicket(db, ticket);
+    const links = tickets.flatMap((ticket) => linksOf(db, ticket, projects));
+    removeUnnamed(db, new Set(links.map((link) => keyOf(link.findingId, link.ticket))));
+    for (const link of links) save(db, link);
   });
 }

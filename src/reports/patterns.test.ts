@@ -97,7 +97,7 @@ function harness(projects: ProjectConfig[] = [], gitLog = `abc1234 fix </untrust
         }
       })();
     },
-    db, redactor, workbench, transcriptsDir, labelledTickets: async (label) => (label === 'pattern-fix' ? h.fixTickets : []), projects: lessonProjects.map((name) => ({ name, workbenchProject: name }) as unknown as ProjectConfig), now: () => h.clock.now,
+    db, redactor, workbench, transcriptsDir, labelledTickets: async (label) => (label === 'pattern-fix' ? h.fixTickets : []), fixProjects: [], projects: lessonProjects.map((name) => ({ name, workbenchProject: name }) as unknown as ProjectConfig), now: () => h.clock.now,
     ...(projects.length === 0 ? {} : {
       repos: {
         projects,
@@ -266,7 +266,14 @@ test('BULLPEN-594: a commit diff is read only when the commit is on origin/main'
 });
 
 const THIRD_TUE = new Date('2027-01-19T07:00:00Z');
+const WEEK_MS = 7 * 24 * 60 * 60_000;
 const DONE_AT = Date.parse('2027-01-08T00:00:00Z');
+
+function fixTicket(description: string, fields: Partial<LabelledTicket> = {}): LabelledTicket {
+  return {
+    id: 'POUR-9', projectId: 'bullpen', status: 'ready', description, createdBy: 'claude-mac', createdByAuthenticated: true, completedAt: undefined, ...fields,
+  } as LabelledTicket;
+}
 
 function blockedAt(h: Harness, ts: string): string {
   const id = appendEvent(h.db, new Redactor(), { actor: 'bullpen', kind: 'blocked', ticket: 'POUR-1', payload: { reason: 'tests failed' } });
@@ -290,7 +297,7 @@ test('BULLPEN-595: a pattern-fix ticket marks its entries handled, and evidence 
   const [entry] = auditFindingsView(h.db, false)['findings'] as Array<{ history: Array<{ docId: string; number: number }> }>;
   assert.deepEqual([entry?.history[0]?.docId, entry?.history[0]?.number], ['DOC-1', 1]);
 
-  h.fixTickets = [{ id: 'POUR-9', status: 'ready', description: `Fix both: ${id}, AF-0000000000`, completedAt: undefined }];
+  h.fixTickets = [fixTicket(`Fix both: ${id}, AF-0000000000`)];
   h.clock.now = NEXT_TUE;
   const before = blockedAt(h, '2027-01-07T00:00:00.000Z');
   h.script.calls = submits([pattern(h, 'Slow tests again', { finding_id: id, evidence: [{ kind: 'event', ref: before }] })]);
@@ -299,7 +306,7 @@ test('BULLPEN-595: a pattern-fix ticket marks its entries handled, and evidence 
   assert.match(h.docs[1]?.content ?? '', /A fix for it is already agreed/);
   assert.match(h.docs[1]?.content ?? '', /agreed fix so far: 1\. Patterns that came back after a fix: 0\./);
 
-  h.fixTickets = [{ id: 'POUR-9', status: 'done', description: id, completedAt: DONE_AT }];
+  h.fixTickets = [fixTicket(id, { status: 'done', completedAt: DONE_AT })];
   h.clock.now = THIRD_TUE;
   const after = [blockedAt(h, '2027-01-14T00:00:00.000Z'), blockedAt(h, '2027-01-15T00:00:00.000Z')];
   h.script.calls = submits([pattern(h, 'Slow tests are back', { finding_id: id, evidence: after.map((ref) => ({ kind: 'event', ref })) })]);
@@ -316,7 +323,7 @@ test('BULLPEN-595: cancelling the only fix ticket puts the entry back to open', 
   const h = harness();
   h.script.calls = submits([pattern(h, 'Slow tests')]);
   await h.run();
-  const ticket = { id: 'POUR-9', status: 'ready', description: onlyId(h), completedAt: undefined };
+  const ticket = fixTicket(onlyId(h));
   h.fixTickets = [ticket];
   h.clock.now = NEXT_TUE;
   h.script.calls = submits([]);
@@ -357,4 +364,54 @@ test('BULLPEN-595: fix tickets are read by label across projects and states, wit
   const [ticket] = await read('pattern-fix');
   assert.deepEqual([ticket?.id, ticket?.status, ticket?.completedAt], ['POUR-9', 'done', DONE_AT]);
   assert.deepEqual(urls, ['http://wb/api/tasks?label=pattern-fix&status=all&limit=500&offset=0']);
+});
+
+test('BULLPEN-595: only a trusted ticket in an expected project links an entry, and a done ticket needs a done time', async () => {
+  const h = harness();
+  h.script.calls = submits([pattern(h, 'Slow tests')]);
+  await h.run();
+  const id = onlyId(h);
+  const refused: Array<[string, Partial<LabelledTicket>]> = [
+    ['untrusted creator', { createdBy: 'intake' }],
+    ['unauthenticated creator', { createdByAuthenticated: false }],
+    ['untrusted editor', { textEditedBy: 'intake', textEditedByAuthenticated: true }],
+    ['unauthenticated editor', { textEditedBy: 'human' }],
+    ['unknown project', { projectId: 'elsewhere' }],
+    ['done without a done time', { status: 'done' }],
+  ];
+  h.script.calls = submits([]);
+  for (const [week, [name, fields]] of refused.entries()) {
+    h.fixTickets = [fixTicket(id, fields)];
+    h.clock.now = new Date(NEXT_TUE.getTime() + week * WEEK_MS);
+    await h.run();
+    assert.deepEqual(states(h), ['new'], name);
+  }
+});
+
+test('BULLPEN-595: a link whose id is removed from the ticket is dropped, a completed one is kept', async () => {
+  const h = harness();
+  h.script.calls = submits([pattern(h, 'Slow tests'), pattern(h, 'Lost logs')]);
+  await h.run();
+  const [first, second] = listFindings(h.db, 10).map((finding) => finding.id).sort();
+  h.script.calls = submits([]);
+  h.fixTickets = [fixTicket(`${first}`, { status: 'done', completedAt: DONE_AT }), fixTicket(`${second}`, { id: 'POUR-10' })];
+  h.clock.now = NEXT_TUE;
+  await h.run();
+  assert.deepEqual(states(h), ['handled', 'handled']);
+  h.fixTickets = [fixTicket('nothing named now', { id: 'POUR-10' })];
+  h.clock.now = THIRD_TUE;
+  await h.run();
+  assert.deepEqual([first, second].map((id) => listFindings(h.db, 10).find((finding) => finding.id === id)?.state), ['handled', 'open']);
+});
+
+test('BULLPEN-595: an agreed fix never stops an urgent pattern from filing its ticket', async () => {
+  const h = harness();
+  h.script.calls = submits([pattern(h, 'Token in logs')]);
+  await h.run();
+  const id = onlyId(h);
+  h.fixTickets = [fixTicket(id)];
+  h.clock.now = NEXT_TUE;
+  h.script.calls = submits([pattern(h, 'Token in logs', { finding_id: id, urgent: 'data_loss' })]);
+  await h.run();
+  assert.deepEqual([states(h), h.tickets], [['handled'], ['Token in logs']]);
 });

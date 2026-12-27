@@ -659,12 +659,7 @@ export function createWorkbenchHistoryReader(opts: WorkbenchClientOptions): Work
   };
 }
 
-export interface LabelledTicket {
-  id: string;
-  status: string;
-  description: string;
-  completedAt: number | undefined;
-}
+export type LabelledTicket = WorkbenchTicket & { completedAt: number | undefined };
 
 export function createWorkbenchLabelReader(opts: WorkbenchClientOptions): (label: string) => Promise<LabelledTicket[]> {
   return async (label) => {
@@ -682,7 +677,7 @@ export function createWorkbenchLabelReader(opts: WorkbenchClientOptions): (label
 function labelledTicketFromJson(raw: unknown): LabelledTicket {
   const ticket = ticketFromJson(raw);
   const completed = isRecord(raw) ? epochSecondsField(raw['completed_at']) : undefined;
-  return { id: ticket.id, status: ticket.status, description: ticket.description, completedAt: completed === undefined ? undefined : completed * MS_PER_SECOND };
+  return { ...ticket, completedAt: completed === undefined ? undefined : completed * MS_PER_SECOND };
 }
 
 export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchClient {

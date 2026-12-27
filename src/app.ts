@@ -953,6 +953,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     transcriptsDir,
     memory: createMemoryReader({ memory: leonMemory, projects: config.projects }),
     projects: config.projects,
+    fixProjects: config.projects.map((project) => project.workbenchProject),
     repos: { projects: config.projects, listProjects: () => workbenchFor(AUDIT_AGENT).listProjects(), repoOf: (project) => supervisor.repoOf(project) },
     labelledTickets: createWorkbenchLabelReader({ baseUrl: config.workbenchUrl, agent: 'bullpen', fetch: deps.fetch, token: workbenchToken }),
     now,
