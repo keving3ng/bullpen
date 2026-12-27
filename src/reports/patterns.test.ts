@@ -9,7 +9,8 @@ import type { Options, SDKMessage, SdkMcpToolDefinition } from '@anthropic-ai/cl
 import { auditFindingsView, listFindings } from '../audit/findings-lifecycle.js';
 import { latestAuditLine } from '../audit/report.js';
 import { ensureTranscriptsDir } from '../audit/transcripts.js';
-import type { CreateDocumentInput, WorkbenchClient } from '../clients/workbench.js';
+import { createWorkbenchLabelReader } from '../clients/workbench.js';
+import type { CreateDocumentInput, LabelledTicket, WorkbenchClient } from '../clients/workbench.js';
 import type { ProjectConfig } from '../config.js';
 import { seedDirectiveZero } from '../directives.js';
 import { openDatabase } from '../store/db.js';
@@ -49,6 +50,8 @@ interface Harness {
   projects: string[];
   tickets: string[];
   options: Options[];
+  prompts: string[];
+  fixTickets: LabelledTicket[];
   outputs: string[];
   eventId: number;
   run: () => Promise<JobRunResult>;
@@ -67,7 +70,7 @@ function harness(projects: ProjectConfig[] = [], gitLog = `abc1234 fix </untrust
   const transcriptsDir = join(mkdtempSync(join(tmpdir(), 'bullpen-report-')), 'transcripts');
   ensureTranscriptsDir(transcriptsDir);
   const h: Harness = {
-    db, clock: { now: TUE_0200 }, decisions: [], script: { calls: [], fails: false }, docs: [], submitted: [], submitFails: false, projects: [], tickets: [], options: [], outputs: [], eventId,
+    db, clock: { now: TUE_0200 }, decisions: [], script: { calls: [], fails: false }, docs: [], submitted: [], submitFails: false, projects: [], tickets: [], options: [], prompts: [], fixTickets: [], outputs: [], eventId,
     run: async () => runner(JOB, h.clock.now),
   };
   const workbench = {
@@ -78,11 +81,13 @@ function harness(projects: ProjectConfig[] = [], gitLog = `abc1234 fix </untrust
     },
     createTicket: async (input: { title: string; labels: string[] }) => ({ id: `T-${h.tickets.push(input.title)}`, status: 'ready', labels: input.labels }),
     listTasks: async () => [],
+    getTicketState: async () => ({ ticket: { status: 'ready' } }),
   } as unknown as WorkbenchClient;
   let tools: SdkMcpToolDefinition[] = [];
   const report = patternsReport({
     query: (params) => {
       h.options.push(params.options ?? {});
+      h.prompts.push(String(params.prompt));
       return (async function* (): AsyncGenerator<SDKMessage> {
         if (h.script.fails) throw new Error('model unavailable');
         for (const [name, input] of h.script.calls) {
@@ -92,7 +97,7 @@ function harness(projects: ProjectConfig[] = [], gitLog = `abc1234 fix </untrust
         }
       })();
     },
-    db, redactor, workbench, transcriptsDir, projects: lessonProjects.map((name) => ({ name, workbenchProject: name }) as unknown as ProjectConfig), now: () => h.clock.now,
+    db, redactor, workbench, transcriptsDir, labelledTickets: async (label) => (label === 'pattern-fix' ? h.fixTickets : []), projects: lessonProjects.map((name) => ({ name, workbenchProject: name }) as unknown as ProjectConfig), now: () => h.clock.now,
     ...(projects.length === 0 ? {} : {
       repos: {
         projects,
@@ -258,4 +263,98 @@ test('BULLPEN-594: a commit diff is read only when the commit is on origin/main'
   assert.ok(!(h.outputs[0] ?? '').includes('diff body'));
   assert.match(h.outputs[0] ?? '', /not on origin\/main/);
   assert.match(h.outputs[1] ?? '', /diff body/);
+});
+
+const THIRD_TUE = new Date('2027-01-19T07:00:00Z');
+const DONE_AT = Date.parse('2027-01-08T00:00:00Z');
+
+function blockedAt(h: Harness, ts: string): string {
+  const id = appendEvent(h.db, new Redactor(), { actor: 'bullpen', kind: 'blocked', ticket: 'POUR-1', payload: { reason: 'tests failed' } });
+  h.db.prepare('UPDATE events SET ts = ? WHERE id = ?').run(ts, id);
+  return String(id);
+}
+
+function states(h: Harness): string[] {
+  return listFindings(h.db, 10).map((finding) => finding.state);
+}
+
+function onlyId(h: Harness): string {
+  return listFindings(h.db, 10)[0]?.id ?? '';
+}
+
+test('BULLPEN-595: a pattern-fix ticket marks its entries handled, and evidence after the fix reopens it and counts in the measure', async () => {
+  const h = harness();
+  h.script.calls = submits([pattern(h, 'Slow tests')]);
+  await h.run();
+  const id = onlyId(h);
+  const [entry] = auditFindingsView(h.db, false)['findings'] as Array<{ history: Array<{ docId: string; number: number }> }>;
+  assert.deepEqual([entry?.history[0]?.docId, entry?.history[0]?.number], ['DOC-1', 1]);
+
+  h.fixTickets = [{ id: 'POUR-9', status: 'ready', description: `Fix both: ${id}, AF-0000000000`, completedAt: undefined }];
+  h.clock.now = NEXT_TUE;
+  const before = blockedAt(h, '2027-01-07T00:00:00.000Z');
+  h.script.calls = submits([pattern(h, 'Slow tests again', { finding_id: id, evidence: [{ kind: 'event', ref: before }] })]);
+  await h.run();
+  assert.deepEqual(states(h), ['handled']);
+  assert.match(h.docs[1]?.content ?? '', /A fix for it is already agreed/);
+  assert.match(h.docs[1]?.content ?? '', /agreed fix so far: 1\. Patterns that came back after a fix: 0\./);
+
+  h.fixTickets = [{ id: 'POUR-9', status: 'done', description: id, completedAt: DONE_AT }];
+  h.clock.now = THIRD_TUE;
+  const after = [blockedAt(h, '2027-01-14T00:00:00.000Z'), blockedAt(h, '2027-01-15T00:00:00.000Z')];
+  h.script.calls = submits([pattern(h, 'Slow tests are back', { finding_id: id, evidence: after.map((ref) => ({ kind: 'event', ref })) })]);
+  await h.run();
+  assert.deepEqual(states(h), ['reopened']);
+  const report = h.docs[2]?.content ?? '';
+  assert.match(report, /It came back after a fix/);
+  assert.match(report, /Patterns that came back after a fix: 1\./);
+  assert.match(report, /got stuck in the last 7 days: 2, of which 1 were repeats/);
+  assert.ok(!report.includes('AF-') && !report.includes('POUR-9'));
+});
+
+test('BULLPEN-595: cancelling the only fix ticket puts the entry back to open', async () => {
+  const h = harness();
+  h.script.calls = submits([pattern(h, 'Slow tests')]);
+  await h.run();
+  const ticket = { id: 'POUR-9', status: 'ready', description: onlyId(h), completedAt: undefined };
+  h.fixTickets = [ticket];
+  h.clock.now = NEXT_TUE;
+  h.script.calls = submits([]);
+  await h.run();
+  assert.deepEqual(states(h), ['handled']);
+  h.fixTickets = [{ ...ticket, status: 'cancelled' }];
+  h.clock.now = THIRD_TUE;
+  await h.run();
+  assert.deepEqual(states(h), ['open']);
+});
+
+test('BULLPEN-595: a resolved pattern is still shown to the model, so a reworded repeat reopens it', async () => {
+  const h = harness();
+  h.script.calls = submits([pattern(h, 'Slow tests')]);
+  await h.run();
+  const id = onlyId(h);
+  h.db.prepare("UPDATE runs SET started_at = '2027-01-10T00:00:00.000Z'").run();
+  h.clock.now = NEXT_TUE;
+  h.script.calls = [['audit_runs', {}], ['submit_findings', { findings: [], verified_fixes: [{ finding_id: id, evidence: [{ kind: 'run', ref: RUN_ID }] }] }]];
+  await h.run();
+  assert.deepEqual(states(h), ['resolved']);
+  h.clock.now = THIRD_TUE;
+  h.script.calls = submits([pattern(h, 'Suite drags', { finding_id: id, evidence: [{ kind: 'event', ref: blockedAt(h, '2027-01-15T00:00:00.000Z') }] })]);
+  await h.run();
+  assert.ok(h.prompts[2]?.includes(id));
+  assert.deepEqual(states(h), ['reopened']);
+});
+
+test('BULLPEN-595: fix tickets are read by label across projects and states, with the done time', async () => {
+  const urls: string[] = [];
+  const read = createWorkbenchLabelReader({
+    baseUrl: 'http://wb', agent: 'bullpen', token: undefined,
+    fetch: (url) => {
+      urls.push(String(url));
+      return Promise.resolve(new Response(JSON.stringify({ items: [{ id: 'POUR-9', status: 'done', description: 'x', completed_at: DONE_AT / 1000 }] })));
+    },
+  });
+  const [ticket] = await read('pattern-fix');
+  assert.deepEqual([ticket?.id, ticket?.status, ticket?.completedAt], ['POUR-9', 'done', DONE_AT]);
+  assert.deepEqual(urls, ['http://wb/api/tasks?label=pattern-fix&status=all&limit=500&offset=0']);
 });

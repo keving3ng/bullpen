@@ -2339,6 +2339,13 @@ how to build it) passed to `createReportRunner`; a second report adds a definiti
   Monday to Sunday before the report's Tuesday against the seven days before (the Mac reports once a day, in the
   evening), list price against what was paid, missing data, and the 27 December savings against the week of 22 Dec.
   One Sonnet run (at most $2, only a submit tool) adds at most 3 ideas; if it fails the numbers are still saved.
+- Kevin's decisions on the pattern report become Workbench tickets. To link one to the catalogue, give it the label
+  `pattern-fix` and name each entry's id (`AF-` and 10 hex) in its description. Find the ids without a login:
+  `curl -s <bullpen>/api/audit-findings | jq -r '.findings[] | .id as $id | .history[] | select(.docId=="DOC-...") | "\(.number) \($id)"'`
+  (`number` is the pattern's number in that report). The next pattern report reads these tickets first: a named entry
+  becomes `handled`; evidence dated after the ticket was done reopens it; a cancelled ticket unlinks it. The report
+  ends with "Is this working": entries with an agreed fix, entries that came back, and blocked events (and repeats on
+  one ticket) in the last 7 days.
 - After the first successful patterns report the jobs `self-audit`, `self-audit-retry` and `self-audit-weekly` are
   switched off and stay off (also after a restart). Their week-in-review and test value sections and their per-finding
   tickets end with them. Until then they run as described below.

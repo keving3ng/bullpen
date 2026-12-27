@@ -36,7 +36,7 @@ import { createKegClient, createKegMinterClient, createKegRequester } from './cl
 import { createKegTicketStartsClient } from './clients/keg-ticket-starts.js';
 import { createGitHubPullOpener, createGitHubPullReader, githubDeploymentProblem, githubUiSmokeProof, repoSlugOf } from './clients/github-pulls.js';
 import { recordingOwnVersions } from './store/ticket-versions.js';
-import { createWorkbenchAskClient, createWorkbenchQuestionCheckClient, createWorkbenchQuestionClient, createWorkbenchAuditWriter, createWorkbenchDocumentUpdater, createWorkbenchLiveRecorder, createWorkbenchOkrPoster, createWorkbenchAuthInfoReader, createWorkbenchClient, createWorkbenchSpendReader, createWorkbenchHistoryReader, createWorkbenchRunReporter, createWorkbenchUsageRowPoster, WorkbenchError } from './clients/workbench.js';
+import { createWorkbenchAskClient, createWorkbenchQuestionCheckClient, createWorkbenchQuestionClient, createWorkbenchAuditWriter, createWorkbenchDocumentUpdater, createWorkbenchLiveRecorder, createWorkbenchOkrPoster, createWorkbenchAuthInfoReader, createWorkbenchClient, createWorkbenchSpendReader, createWorkbenchLabelReader, createWorkbenchHistoryReader, createWorkbenchRunReporter, createWorkbenchUsageRowPoster, WorkbenchError } from './clients/workbench.js';
 import { createAuthCutoverSource, sqliteAuthCutoverStore } from './creator-auth.js';
 import { loadWorkbenchToken, readReleaseToken } from './workbench-token.js';
 import { HistorySource } from './history/source.js';
@@ -954,6 +954,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     memory: createMemoryReader({ memory: leonMemory, projects: config.projects }),
     projects: config.projects,
     repos: { projects: config.projects, listProjects: () => workbenchFor(AUDIT_AGENT).listProjects(), repoOf: (project) => supervisor.repoOf(project) },
+    labelledTickets: createWorkbenchLabelReader({ baseUrl: config.workbenchUrl, agent: 'bullpen', fetch: deps.fetch, token: workbenchToken }),
     now,
   })]);
   const questionCheckClient = async (): Promise<WorkbenchQuestionCheckClient | undefined> => {

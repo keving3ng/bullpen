@@ -11,10 +11,12 @@ import { applyLifecycle, planLifecycle, readFinding, recordFindingDetails } from
 import type { FindingObservation, LifecyclePlan } from '../audit/findings-lifecycle.js';
 import { evidenceExists, FINDING_SCHEMA, MAX_FINDINGS, MAX_VERIFIED_FIXES, VERIFIED_FIX_SCHEMA } from '../audit/report.js';
 import type { TestSources } from '../audit/test-review.js';
+import { FIX_TICKET_LABEL, linkFixTickets } from '../audit/fix-tickets.js';
 import { actOnFindings } from '../audit/tickets.js';
 import type { FindingAction } from '../audit/tickets.js';
 import { pruneTranscripts } from '../audit/transcripts.js';
 import { abortAfter } from '../async.js';
+import type { LabelledTicket } from '../clients/workbench.js';
 import { knownLessonsNote, LESSON_AUDIT_RULE, LESSON_PROPOSAL_SCHEMA, lessonReport, markLessonsReported, MAX_PROPOSED_LESSONS, recordLessons } from '../lessons/propose.js';
 import { roleModel } from '../model-roles.js';
 import { consumeQuery, isolatedOptions } from '../sdk-query.js';
@@ -39,6 +41,7 @@ const MAX_TEXT_CHARS = 600;
 const MAX_PLACES = 5;
 const MAX_PLACE_CHARS = 120;
 const DATE_CHARS = 10;
+const BLOCKS_BASELINE = 'The week to 27 December 2026 had 347.';
 
 const URGENT_WORDS = { security_hole: 'a security hole', data_loss: 'data loss', broken_production: 'broken production' } as const;
 
@@ -71,6 +74,7 @@ type CodeInput = z.output<z.ZodObject<typeof CODE_SHAPE>>;
 
 export type PatternsDeps = Pick<AuditDeps, 'query' | 'db' | 'redactor' | 'workbench' | 'transcriptsDir' | 'memory' | 'projects' | 'now' | 'buildServer'> & {
   repos?: TestSources;
+  labelledTickets: (label: string) => Promise<LabelledTicket[]>;
 };
 
 interface ReportWindow {
@@ -92,6 +96,7 @@ Rules:
 - The reader does not read code. Use plain, short words: no file paths or jargon outside "places".
 - Every finding needs evidence: event ids or run ids you actually saw. Findings without a real one are discarded.
 - Known findings are listed in your prompt with ids. For the same issue with the same cause give its finding_id.
+- A known finding that is handled or resolved has a fix: report it again only if it happened after that fix, with its finding_id.
 - Put a known finding in verified_fixes only when you read evidence dated after its last evidence that shows it no longer happens, and you read every run in the window.
 - Mark urgent only for a real security hole, data loss or broken production.
 - You only read and submit. You cannot file tickets or start work.
@@ -177,9 +182,10 @@ function evidenced(db: DatabaseSync, findings: readonly Pattern[]): Pattern[] {
   });
 }
 
-function historyLine({ previous, regression }: FindingObservation): string {
+function historyLine({ previous, regression, next }: FindingObservation): string {
   if (previous === undefined) return 'New in this report.';
-  const back = regression ? ' It came back after a fix.' : '';
+  const agreed = next === 'handled' ? ' A fix for it is already agreed.' : '';
+  const back = regression ? ' It came back after a fix.' : agreed;
   return `First seen ${previous.firstSeen.slice(0, DATE_CHARS)}; this is report number ${previous.reports + 1} to mention it.${back}`;
 }
 
@@ -203,6 +209,24 @@ function section(observation: FindingObservation, pattern: Pattern, index: numbe
   ].join('\n\n');
 }
 
+function count(db: DatabaseSync, sql: string, ...values: string[]): number {
+  return Number(db.prepare(sql).get(...values)?.['n'] ?? 0);
+}
+
+function successMeasure(db: DatabaseSync, plan: LifecyclePlan, end: Date): string {
+  const agreed = count(db, 'SELECT COUNT(DISTINCT finding_id) AS n FROM audit_finding_fixes');
+  const returned = new Set(db.prepare('SELECT id FROM audit_findings WHERE reopens > 0').all().map((row) => String(row['id'])));
+  for (const observation of plan.observations) {
+    if (observation.regression) returned.add(observation.id);
+  }
+  const range = [new Date(end.getTime() - DEFAULT_WINDOW_MS).toISOString(), end.toISOString()];
+  const inWeek = "FROM events WHERE kind = 'blocked' AND ts >= ? AND ts <= ?";
+  const blocks = count(db, `SELECT COUNT(*) AS n ${inWeek}`, ...range);
+  const repeats = count(db, `SELECT COUNT(ticket) - COUNT(DISTINCT ticket) AS n ${inWeek}`, ...range);
+  return `## Is this working\n\nPatterns with an agreed fix so far: ${agreed}. Patterns that came back after a fix: ${returned.size}.\n\n`
+    + `Times work got stuck in the last 7 days: ${blocks}, of which ${repeats} were repeats on the same piece of work. ${BLOCKS_BASELINE}`;
+}
+
 interface Rendering {
   window: ReportWindow;
   plan: LifecyclePlan;
@@ -224,6 +248,7 @@ function render(db: DatabaseSync, { window, plan, patterns, actions, dropped, co
     ...(sections.length === 0 ? ['Nothing worth reporting this week.'] : sections),
     ...(fixed.length === 0 ? [] : [`## Confirmed fixed\n\n${fixed.join('\n')}`]),
     ...(lessons === undefined ? [] : [lessons]),
+    successMeasure(db, plan, window.end),
     `Read ${coverage.runsRead} of ${coverage.runsInWindow} agent runs. ${dropped} findings left out for lack of a real example.`,
   ].join('\n\n');
 }
@@ -275,6 +300,7 @@ export function patternsReport(deps: PatternsDeps): WeeklyReport {
     build: async (usage) => {
       const end = deps.now();
       pruneTranscripts(deps.transcriptsDir, end);
+      linkFixTickets(deps.db, await deps.labelledTickets(FIX_TICKET_LABEL));
       const window = { start: windowStart(deps.db, end), end };
       const session: PatternSession = { open: true, ledger: emptyLedger(), listed: new Set() };
       const submission = await askModel(deps, session, window, usage);

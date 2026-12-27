@@ -609,7 +609,7 @@ test('BULLPEN-262: distinct causes get distinct ids; a named id keeps one identi
   assert.equal(idIn(second?.content ?? '', 'Build box tests time out'), timeout);
   assert.match(second?.content ?? '', /now in 2 reports\. New evidence since the last report: it recurred\.\nAction: T-\d+ \(updated\)\nLinked tasks: POUR-7/);
   assert.deepEqual([h.finding(timeout)['state'], h.finding(timeout)['recurrences'], h.finding(timeout)['tasks']], ['waiting', 1, ['POUR-7', 'T-1']]);
-  assert.deepEqual(auditFindingsView(h.s.db, false)['counts'], { new: 1, open: 0, waiting: 1, resolved: 0, reopened: 0 });
+  assert.deepEqual(auditFindingsView(h.s.db, false)['counts'], { new: 1, open: 0, waiting: 1, handled: 0, resolved: 0, reopened: 0 });
   assert.ok(h.calls.some((call) => call.method === 'getTicketState' && call.args[0] === 'POUR-7'));
   for (const status of ['blocked', 'lookup fails']) {
     assert.equal(await h.audit(2, DAILY_AUDIT_SCOPE, [submit([])], { 'POUR-7': status }), undefined, status);

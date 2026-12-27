@@ -268,6 +268,7 @@ function modelFields(raw: JsonRecord): Pick<WorkbenchTicket, 'complexity' | 'imp
 }
 
 const MAX_EPOCH_SECONDS = 1e11;
+const MS_PER_SECOND = 1000;
 const ISO_WITH_ZONE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/i;
 
 export function epochSecondsField(value: unknown): number | undefined {
@@ -656,6 +657,32 @@ export function createWorkbenchHistoryReader(opts: WorkbenchClientOptions): Work
       throw new WorkbenchError(`workbench event log exceeded ${MAX_EVENT_PAGES} pages`, STATUS_BAD_RESPONSE);
     },
   };
+}
+
+export interface LabelledTicket {
+  id: string;
+  status: string;
+  description: string;
+  completedAt: number | undefined;
+}
+
+export function createWorkbenchLabelReader(opts: WorkbenchClientOptions): (label: string) => Promise<LabelledTicket[]> {
+  return async (label) => {
+    const tickets: LabelledTicket[] = [];
+    for (let page = 0; page < MAX_TASK_PAGES; page += 1) {
+      const query = new URLSearchParams({ label, status: 'all', limit: String(TASK_PAGE_SIZE), offset: String(page * TASK_PAGE_SIZE) });
+      const items = itemsOf(await workbenchRequest(opts, 'GET', `/api/tasks?${query.toString()}`), 'task');
+      tickets.push(...items.map(labelledTicketFromJson));
+      if (items.length < TASK_PAGE_SIZE) return tickets;
+    }
+    throw new WorkbenchError(`workbench task list for label ${label} exceeded ${MAX_TASK_PAGES} pages`, STATUS_BAD_RESPONSE);
+  };
+}
+
+function labelledTicketFromJson(raw: unknown): LabelledTicket {
+  const ticket = ticketFromJson(raw);
+  const completed = isRecord(raw) ? epochSecondsField(raw['completed_at']) : undefined;
+  return { id: ticket.id, status: ticket.status, description: ticket.description, completedAt: completed === undefined ? undefined : completed * MS_PER_SECOND };
 }
 
 export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchClient {

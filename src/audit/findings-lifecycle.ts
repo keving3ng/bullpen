@@ -3,7 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { AuditCadence } from './phase.js';
 import type { Evidence, Finding, VerifiedFix } from './report.js';
 
-export const FINDING_STATES = ['new', 'open', 'waiting', 'resolved', 'reopened'] as const;
+export const FINDING_STATES = ['new', 'open', 'waiting', 'handled', 'resolved', 'reopened'] as const;
 export type FindingState = typeof FINDING_STATES[number];
 export type FindingCounts = Record<FindingState, number>;
 
@@ -116,10 +116,6 @@ export function listFindings(db: DatabaseSync, limit: number): FindingRecord[] {
   return db.prepare('SELECT * FROM audit_findings ORDER BY last_seen DESC, id ASC LIMIT ?').all(limit).map(recordOf);
 }
 
-export function knownOpenFindings(db: DatabaseSync, limit: number): FindingRecord[] {
-  return db.prepare("SELECT * FROM audit_findings WHERE state != 'resolved' ORDER BY last_seen DESC LIMIT ?").all(limit).map(recordOf);
-}
-
 export function waitingFindings(db: DatabaseSync): FindingRecord[] {
   return db.prepare("SELECT * FROM audit_findings WHERE state = 'waiting' ORDER BY id ASC").all().map(recordOf);
 }
@@ -162,7 +158,7 @@ function seenEvidence(db: DatabaseSync, id: string): Set<string> {
 
 function nextState(previous: FindingRecord | undefined, regression: boolean, waiting: boolean): FindingState {
   if (previous === undefined) return waiting ? 'waiting' : 'new';
-  if (previous.state === 'resolved') return regression ? 'reopened' : 'resolved';
+  if (previous.state === 'resolved' || previous.state === 'handled') return regression ? 'reopened' : previous.state;
   if (waiting) return 'waiting';
   return previous.reopens > 0 ? 'reopened' : 'open';
 }
@@ -172,13 +168,23 @@ function verifiedThrough(db: DatabaseSync, id: string): string | undefined {
   return row === undefined ? undefined : optionalText(row['at']);
 }
 
+function ticketsFixedAt(db: DatabaseSync, id: string): string | undefined {
+  const row = db.prepare('SELECT CASE WHEN COUNT(*) = COUNT(fixed_at) THEN MAX(fixed_at) END AS at FROM audit_finding_fixes WHERE finding_id = ?').get(id);
+  return row === undefined ? undefined : optionalText(row['at']);
+}
+
+export function fixedThrough(db: DatabaseSync, record: FindingRecord): string | undefined {
+  if (record.state === 'resolved') return verifiedThrough(db, record.id);
+  return record.state === 'handled' ? ticketsFixedAt(db, record.id) : undefined;
+}
+
 function observe(db: DatabaseSync, id: string, finding: Finding, waitingTickets: ReadonlySet<string>): FindingObservation {
   const previous = readFinding(db, id);
   const evidence = datedEvidence(db, finding.evidence);
   const seen = previous === undefined ? new Set<string>() : seenEvidence(db, id);
   const recurrence = previous !== undefined && evidence.some((item) => !seen.has(`${item.kind}:${item.ref}`));
-  const fixedThrough = previous?.state === 'resolved' ? verifiedThrough(db, id) : undefined;
-  const regression = fixedThrough !== undefined && evidence.some((item) => item.at !== undefined && item.at > fixedThrough);
+  const fixedAt = previous === undefined ? undefined : fixedThrough(db, previous);
+  const regression = fixedAt !== undefined && evidence.some((item) => item.at !== undefined && item.at > fixedAt);
   const tickets = evidenceTickets(db, finding.evidence);
   const waiting = tickets.some((ticket) => waitingTickets.has(ticket));
   return { id, finding, previous, next: nextState(previous, regression, waiting), evidence, recurrence, regression, tickets };
@@ -291,7 +297,7 @@ export function applyLifecycle(db: DatabaseSync, plan: LifecyclePlan, docId: str
 }
 
 export function findingCounts(db: DatabaseSync): FindingCounts {
-  const counts: FindingCounts = { new: 0, open: 0, waiting: 0, resolved: 0, reopened: 0 };
+  const counts: FindingCounts = { new: 0, open: 0, waiting: 0, handled: 0, resolved: 0, reopened: 0 };
   for (const row of db.prepare('SELECT state, COUNT(*) AS n FROM audit_findings GROUP BY state').all()) {
     const state = String(row['state']);
     if ((FINDING_STATES as readonly string[]).includes(state)) counts[state as FindingState] = Number(row['n']);
@@ -333,11 +339,16 @@ export interface FindingHistoryEntry {
   windowEnd: string;
   observedAt: string;
   state: string;
+  number: number;
 }
 
 export function findingHistory(db: DatabaseSync, id: string): { reports: FindingHistoryEntry[]; evidence: FindingEvidenceLink[] } {
   const reports = db
-    .prepare('SELECT doc_id, cadence, window_start, window_end, observed_at, state FROM audit_finding_observations WHERE finding_id = ? ORDER BY id ASC')
+    .prepare(
+      'SELECT doc_id, cadence, window_start, window_end, observed_at, state, '
+        + '(SELECT COUNT(*) FROM audit_finding_observations AS earlier WHERE earlier.doc_id = o.doc_id AND earlier.id <= o.id) AS number '
+        + 'FROM audit_finding_observations AS o WHERE finding_id = ? ORDER BY id ASC',
+    )
     .all(id)
     .map((row) => ({
       docId: String(row['doc_id']),
@@ -346,6 +357,7 @@ export function findingHistory(db: DatabaseSync, id: string): { reports: Finding
       windowEnd: String(row['window_end']),
       observedAt: String(row['observed_at']),
       state: String(row['state']),
+      number: Number(row['number']),
     }));
   const evidence = db
     .prepare('SELECT doc_id, role, kind, ref, at FROM audit_finding_evidence WHERE finding_id = ? ORDER BY id ASC')

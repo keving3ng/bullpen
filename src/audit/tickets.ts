@@ -92,6 +92,7 @@ async function fileNew(deps: TicketDeps, observation: FindingObservation): Promi
 
 async function actOn(deps: TicketDeps, observation: FindingObservation): Promise<FindingAction> {
   if (observation.next === 'resolved') return { ticket: undefined, note: 'not filed: the evidence predates the fix' };
+  if (observation.next === 'handled') return { ticket: undefined, note: 'not filed: a fix is already agreed' };
   const named = observation.finding.existing_ticket;
   const listed = named !== undefined && deps.listed.has(named) ? named : undefined;
   const found = await openTicket(deps, listed) ?? await openTicket(deps, rememberedTicket(deps, observation.id));

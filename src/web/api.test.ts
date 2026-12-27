@@ -269,7 +269,7 @@ function seedAuditFinding(db: DatabaseSync, title: string): void {
 test('BULLPEN-262: /api/audit-findings gives counts and evidence links to all, and the model-written title only with a session', async () => {
   await withApi(async (h) => {
     const open = (await getJson(h, '/api/audit-findings')).body as { counts: Record<string, number>; findings: Array<Record<string, unknown>> };
-    assert.deepEqual(open.counts, { new: 1, open: 0, waiting: 0, resolved: 0, reopened: 0 });
+    assert.deepEqual(open.counts, { new: 1, open: 0, waiting: 0, handled: 0, resolved: 0, reopened: 0 });
     const [found] = open.findings;
     assert.equal(found?.['title'], undefined);
     assert.deepEqual((found?.['evidence'] as Array<Record<string, unknown>>).map((item) => [item['docId'], item['role'], item['kind']]), [['DOC-7', 'observed', 'event']]);

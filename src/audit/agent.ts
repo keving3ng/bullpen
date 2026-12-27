@@ -16,7 +16,7 @@ import { isAuditWeekSettled, keepEvidencedFindings, MAX_FINDINGS, renderAuditRep
 import type { AuditRecord, AuditStatus, Finding, VerifiedFix } from './report.js';
 import { emptyLedger, runCoverage } from './coverage.js';
 import type { ReadLedger } from './coverage.js';
-import { applyLifecycle, evidenceTickets, isWaitingStatus, knownOpenFindings, planLifecycle, projectedCounts, waitingFindings } from './findings-lifecycle.js';
+import { applyLifecycle, evidenceTickets, fixedThrough, isWaitingStatus, listFindings, planLifecycle, projectedCounts, waitingFindings } from './findings-lifecycle.js';
 import type { AuditWindow } from './findings-lifecycle.js';
 import { collectTestReview, recordCatalog, renderTestReview, sampledTestsNote, testReviewHasNews } from './test-review.js';
 import type { TestReview, TestSources, TestVerdict } from './test-review.js';
@@ -82,9 +82,9 @@ function auditPrompt(scope: AuditScope, known: string): string {
 }
 
 export function knownFindingsNote(db: DatabaseSync): string {
-  const known = knownOpenFindings(db, KNOWN_FINDINGS_IN_PROMPT).map((finding) => ({
+  const known = listFindings(db, KNOWN_FINDINGS_IN_PROMPT).map((finding) => ({
     finding_id: finding.id, category: finding.category, state: finding.state, title: finding.title,
-    first_seen: finding.firstSeen, last_evidence_at: finding.lastEvidenceAt ?? null,
+    first_seen: finding.firstSeen, last_evidence_at: finding.lastEvidenceAt ?? null, fixed_at: fixedThrough(db, finding) ?? null,
   }));
   if (known.length === 0) return 'No known findings yet.';
   return `Known findings (newest first):\n${fenceUntrusted('events', JSON.stringify(known))}`;

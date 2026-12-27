@@ -435,6 +435,12 @@ CREATE TABLE IF NOT EXISTS audit_findings (
   resolved_at TEXT,
   tickets TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS audit_finding_fixes (
+  finding_id TEXT NOT NULL,
+  ticket TEXT NOT NULL,
+  fixed_at TEXT,
+  PRIMARY KEY (finding_id, ticket)
+);
 CREATE TABLE IF NOT EXISTS audit_finding_details (
   finding_id TEXT PRIMARY KEY,
   places TEXT NOT NULL,

@@ -84,6 +84,7 @@ const STATE_WORDS: Record<FindingState, string> = {
   new: 'new',
   open: 'open, seen before',
   waiting: 'waiting on a linked task',
+  handled: 'a fix is agreed',
   resolved: 'resolved earlier; this evidence predates the fix',
   reopened: 'reopened after a fix',
 };
@@ -144,7 +145,8 @@ function coverageNote(coverage: RunCoverage): string {
 }
 
 function countsLine(counts: Record<FindingState, number>): string {
-  return `Findings to date: ${counts.new} new, ${counts.open} open, ${counts.waiting} waiting, ${counts.resolved} resolved, ${counts.reopened} reopened.`;
+  const agreed = counts.handled === 0 ? '' : ` ${counts.handled} have an agreed fix.`;
+  return `Findings to date: ${counts.new} new, ${counts.open} open, ${counts.waiting} waiting, ${counts.resolved} resolved, ${counts.reopened} reopened.${agreed}`;
 }
 
 const CADENCE_WORDS = { daily: 'Daily', weekly: 'Weekly' } as const;
