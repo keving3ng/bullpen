@@ -1372,6 +1372,8 @@ otherwise the reason is `daytime_reserve`.
 - **Weekly pace** (`src/usage/weekly-pace.ts`, `src/usage/daily-pace.ts`): for `seven_day` and `seven_day_opus`, a run starts
   only while `used + run cost` is at or below the run's ceiling (reason `weekly_reserve`). Run cost is the predicted
   five-hour cost × 0.1 (a full five-hour window is about a tenth of a week).
+  `used` is the last weekly reading plus one run cost for each run started since it (BULLPEN-435), so several starts on
+  one reading cannot pass the ceiling together.
   The ceiling is the lower of two limits:
   - **Daily cap** (`seven_day` only; `seven_day_opus` has just the reserve line): the day's level plus an even share of what is left up to 0.98, spread over the days until the reset.
     The day's level is the first weekly reading of the local day, or the reading that confirms a refill. P1 may use one

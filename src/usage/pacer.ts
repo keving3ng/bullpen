@@ -202,6 +202,15 @@ function estimatedReadings(input: Pick<PacerInput, 'now' | 'predictedCost' | 're
 const MS_PER_HOUR = 3_600_000;
 const MS_PER_SECOND = 1_000;
 
+function withStartsSinceReading(input: PacerInput, readings: WindowReading[]): WindowReading[] {
+  const runs = input.recentRuns ?? [];
+  return readings.map((reading) => {
+    const since = latestIso([reading.observedAt, passedResetIso(reading, input.now)]);
+    const started = runs.filter((run) => run.startedAt > since).length;
+    return { ...reading, utilization: reading.utilization + started * weeklyRunCost(input) };
+  });
+}
+
 function passedResetIso(reading: WindowReading, now: Date): string | undefined {
   const resetAt = reading.resetsAt;
   if (resetAt === undefined || resetAt > nowSeconds(now)) return undefined;
@@ -324,7 +333,8 @@ export function decide(input: PacerInput): PacerDecision {
   if (input.priority === P0_PRIORITY) return { allow: true, band };
   if (input.override === true) return { allow: true, band };
   const unpaced = input.skipWeeklyPace === true || hasStalePaceSlack(input, readings);
-  const weekly = unpaced ? undefined : weeklyDecision(input, band, estimated);
+  const charged = hasFreshUsage(readings, input.now, read) ? withStartsSinceReading(input, readings) : estimated;
+  const weekly = unpaced ? undefined : weeklyDecision(input, band, charged);
   const fiveHourRefusal = hasNoFiveHourWindow(readings) ? undefined : fiveHourDecision(input, band, fiveHour);
   const refusal = warningDecision(band, fiveHour, inSprint(input)) ?? weekly ?? fiveHourRefusal;
   return refusal ?? { allow: true, band };

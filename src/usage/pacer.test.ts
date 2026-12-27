@@ -868,3 +868,20 @@ test('BULLPEN-351: a limit hit with no upcoming reset of its own waits for the r
     assert.equal(pacerPause(db), end, name);
   }
 });
+
+test('BULLPEN-435: runs started since a fresh reading are charged against the weekly cap before the next start', () => {
+  const resetsAt = nowSeconds(DAYTIME) + 5.43 * 24 * HOUR_S;
+  const readings = [reading('five_hour', 0.1, DAYTIME), reading('seven_day', 0.425, DAYTIME, { resetsAt })];
+  const startedAfter = { startedAt: new Date(DAYTIME.getTime() + MINUTE_MS).toISOString(), endedAt: undefined };
+  const startedBefore = { startedAt: new Date(DAYTIME.getTime() - MINUTE_MS).toISOString(), endedAt: undefined };
+  const later = new Date(DAYTIME.getTime() + 2 * MINUTE_MS);
+  const cases: Array<[string, PacerInput['recentRuns'], true | 'weekly_reserve']> = [
+    ['first start on this reading', [], true],
+    ['a run the reading already counts', [startedBefore], true],
+    ['second start on the same reading', [startedAfter], 'weekly_reserve'],
+  ];
+  for (const [name, recentRuns, expected] of cases) {
+    const decision = decide(input(later, { readings, recentRuns, activeRuns: recentRuns?.length ?? 0 }));
+    assert.equal(decision.allow || decision.reason, expected, name);
+  }
+});
