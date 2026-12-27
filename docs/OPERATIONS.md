@@ -687,7 +687,8 @@ BULLPEN-583: nothing closes a released ticket except the live release record, wi
 verified-done path accepts a proof the worker wrote itself. Once a release is live, a judge with no
 tools (`src/release/judge.ts`) reads each trusted waiting ticket and the diff of every commit on main that names it,
 both fenced as untrusted. It confirms only an exact yes. All of those commits must be live and at least one must be in
-this release. Over-long, binary, dotfile, unreadable, failed or timed-out work is not confirmed, and at most 12 tickets
+this release. What those commits added must still be in the same file at the release head, and what they removed
+must still be gone, line for line; if not, or if there is no line or file to check, it is not confirmed. Over-long, binary, dotfile, unreadable, failed or timed-out work is not confirmed, and at most 12 tickets
 are judged per release, within 5 minutes in all; what is left then goes to Leon. Never confirmed: a security or held
 ticket, a wait Kevin owns, a ticket whose text or labels someone other than its authenticated creator edited last, one
 whose work_type an agent changed, and a ticket Kevin has acted on, named in a message or been asked about in Bullpen (a

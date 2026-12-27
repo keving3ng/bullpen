@@ -9,6 +9,7 @@ import { consumeQuery, isolatedOptions } from '../sdk-query.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { fenceUntrusted } from '../untrusted.js';
+import { isStillPresent } from './still-present.js';
 import { commitsNaming, ticketDiff } from './ticket-diff.js';
 
 export const JUDGE_SERVER = 'bullpen-close-judge';
@@ -37,6 +38,7 @@ export interface JudgeRequest {
   seedDir: string;
   ticket: string;
   asked: AskedTicket;
+  head: string;
   shipped: ReadonlySet<string>;
   released: ReadonlySet<string>;
 }
@@ -44,7 +46,7 @@ export interface JudgeRequest {
 export type CloseJudge = (request: JudgeRequest) => Promise<string[] | undefined>;
 
 interface Ruling {
-  outcome: 'delivered' | 'not_delivered' | 'no_shipped_commit' | 'work_not_live' | 'unreadable' | 'over_length';
+  outcome: 'delivered' | 'not_delivered' | 'no_shipped_commit' | 'work_not_live' | 'not_at_head' | 'unreadable' | 'over_length';
   commits?: string[];
 }
 
@@ -76,6 +78,7 @@ async function rule(deps: JudgeDeps, request: JudgeRequest): Promise<Ruling> {
   const commits = naming.filter((sha) => request.shipped.has(sha));
   if (commits.length === 0) return { outcome: 'no_shipped_commit' };
   if (naming.some((sha) => !request.shipped.has(sha) && !request.released.has(sha))) return { outcome: 'work_not_live' };
+  if (!(await isStillPresent(deps.git, request.seedDir, request.head, naming))) return { outcome: 'not_at_head' };
   const text = ticketText(request.asked);
   if (text.length > MAX_TICKET_CHARS) return { outcome: 'over_length' };
   const diff = await ticketDiff(deps.git, request.seedDir, naming);

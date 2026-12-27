@@ -12,7 +12,7 @@ const BINARY = '-';
 const DOTFILE = /(^|\/)\./;
 const PLAIN_DIFF = ['--format=', '--no-renames', '--no-ext-diff', '--no-textconv'];
 
-async function run(git: GitRunner, repo: string, args: readonly string[]): Promise<string> {
+export async function runInSeed(git: GitRunner, repo: string, args: readonly string[]): Promise<string> {
   const result = await git(['-C', repo, '--no-replace-objects', ...args], repo, NO_REPLACE_ENV);
   if (result.code !== 0) throw new Error(`git ${args[0] ?? ''} failed (exit ${result.code})`);
   return result.stdout;
@@ -20,7 +20,7 @@ async function run(git: GitRunner, repo: string, args: readonly string[]): Promi
 
 export async function commitsNaming(git: GitRunner, seedDir: string, ticket: string): Promise<string[]> {
   const repo = join(seedDir, SEED_REPO_NAME);
-  const log = await run(git, repo, ['log', '--reverse', '--format=%H%x00%s', MAIN_REF]);
+  const log = await runInSeed(git, repo, ['log', '--reverse', '--format=%H%x00%s', MAIN_REF]);
   return log.split('\n').flatMap((line) => {
     const [sha = '', subject = ''] = line.split(FIELD_SEPARATOR);
     return releaseTickets([subject]).includes(ticket) ? [sha] : [];
@@ -28,7 +28,7 @@ export async function commitsNaming(git: GitRunner, seedDir: string, ticket: str
 }
 
 async function mergeFlags(git: GitRunner, repo: string, sha: string): Promise<string[] | undefined> {
-  const parents = (await run(git, repo, ['rev-list', '--parents', '-n', '1', sha])).trim().split(' ').length - 1;
+  const parents = (await runInSeed(git, repo, ['rev-list', '--parents', '-n', '1', sha])).trim().split(' ').length - 1;
   if (parents > 2) return undefined;
   return parents > 1 ? ['--remerge-diff'] : [];
 }
@@ -43,8 +43,8 @@ function isReadable(numstat: string): boolean {
 async function commitDiff(git: GitRunner, repo: string, sha: string): Promise<string | undefined> {
   const merge = await mergeFlags(git, repo, sha);
   if (merge === undefined) return undefined;
-  if (!isReadable(await run(git, repo, ['show', ...PLAIN_DIFF, ...merge, '--numstat', '-z', sha]))) return undefined;
-  return run(git, repo, ['show', ...PLAIN_DIFF, ...merge, '--text', sha]);
+  if (!isReadable(await runInSeed(git, repo, ['show', ...PLAIN_DIFF, ...merge, '--numstat', '-z', sha]))) return undefined;
+  return runInSeed(git, repo, ['show', ...PLAIN_DIFF, ...merge, '--text', sha]);
 }
 
 export async function ticketDiff(git: GitRunner, seedDir: string, commits: readonly string[]): Promise<string | undefined> {

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Options, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
@@ -24,6 +24,10 @@ function commit(repo: string, subject: string, file: string, text: string | Buff
   return git('rev-parse', 'HEAD');
 }
 
+function headOf(repo: string): string {
+  return execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+}
+
 function seed(): { dir: string; repo: string } {
   const dir = mkdtempSync(join(tmpdir(), 'close-judge-'));
   const repo = join(dir, 'repo.git');
@@ -32,7 +36,7 @@ function seed(): { dir: string; repo: string } {
   return { dir, repo };
 }
 
-function judged(reply: string | Error, asked = ASKED): { prompts: Array<{ prompt: string; options: Options }>; judge: (request: Omit<JudgeRequest, 'asked' | 'ticket'>) => Promise<string[] | undefined>; outcomes: () => unknown[] } {
+function judged(reply: string | Error, asked = ASKED): { prompts: Array<{ prompt: string; options: Options }>; judge: (request: Omit<JudgeRequest, 'asked' | 'ticket' | 'head'>) => Promise<string[] | undefined>; outcomes: () => unknown[] } {
   const db = openDatabase(':memory:');
   const prompts: Array<{ prompt: string; options: Options }> = [];
   const query: QueryFn = (params) => (async function* () {
@@ -43,7 +47,7 @@ function judged(reply: string | Error, asked = ASKED): { prompts: Array<{ prompt
   const judge = createCloseJudge({ db, redactor: new Redactor(), git: createGitRunner(), query });
   return {
     prompts,
-    judge: (request) => judge({ ...request, ticket: 'BULLPEN-1', asked }),
+    judge: (request) => judge({ ...request, head: headOf(join(request.seedDir, 'repo.git')), ticket: 'BULLPEN-1', asked }),
     outcomes: () => listEvents(db, 0, 50).map((event) => event.payload['outcome'] ?? event.payload['message']),
   };
 }
@@ -87,6 +91,27 @@ test('BULLPEN-583: unshipped, partly live, over-long and unreadable work is neve
   assert.deepEqual(unreadable.outcomes(), ['unreadable']);
 });
 
+test('BULLPEN-583: work a later commit took back out is never confirmed', async () => {
+  const cases: Array<[string, string | undefined, string | undefined, boolean]> = [
+    ['later work beside it', 'keep\nfixed line\nmore\n', undefined, true],
+    ['an added line removed again', 'keep\n', undefined, false],
+    ['a removed line brought back', 'keep\nfixed line\nbroken line\n', undefined, false],
+    ['a deleted file brought back', undefined, 'back\n', false],
+  ];
+  for (const [name, fixed, gone, confirmed] of cases) {
+    const { dir, repo } = seed();
+    commit(repo, 'before', 'gone.txt', 'old helper\n');
+    commit(repo, 'before', 'a.txt', 'keep\nbroken line\n');
+    rmSync(join(repo, 'gone.txt'));
+    const sha = commit(repo, 'BULLPEN-1: fix', 'a.txt', 'keep\nfixed line\n');
+    if (fixed !== undefined) commit(repo, 'later', 'a.txt', fixed);
+    if (gone !== undefined) commit(repo, 'later', 'gone.txt', gone);
+    const run = judged(YES);
+    assert.deepEqual(await run.judge({ seedDir: dir, shipped: new Set([sha]), released: new Set() }), confirmed ? [sha] : undefined, name);
+    assert.deepEqual(run.outcomes(), [confirmed ? 'delivered' : 'not_at_head'], name);
+  }
+});
+
 test('BULLPEN-583: a judge call that ignores its abort still ends unconfirmed', async (t) => {
   const { dir, repo } = seed();
   const sha = commit(repo, 'BULLPEN-1: total row', 'a.txt', 'total\n');
@@ -98,7 +123,7 @@ test('BULLPEN-583: a judge call that ignores its abort still ends unconfirmed', 
     yield await new Promise<never>(() => undefined);
   })();
   const judge = createCloseJudge({ db: openDatabase(':memory:'), redactor: new Redactor(), git: createGitRunner(), query: stalled });
-  const ruling = judge({ seedDir: dir, ticket: 'BULLPEN-1', asked: ASKED, shipped: new Set([sha]), released: new Set() });
+  const ruling = judge({ seedDir: dir, ticket: 'BULLPEN-1', asked: ASKED, head: sha, shipped: new Set([sha]), released: new Set() });
   await reached;
   t.mock.timers.tick(120_000);
   assert.equal(await ruling, undefined);

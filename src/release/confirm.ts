@@ -83,7 +83,7 @@ async function eligibleTickets(deps: ConfirmDeps, tickets: readonly string[]): P
   return eligible;
 }
 
-async function confirmedIn(deps: ConfirmDeps, judge: CloseJudge, common: Pick<JudgeRequest, 'seedDir' | 'shipped' | 'released'>, eligible: ReadonlyArray<[string, AskedTicket]>): Promise<ConfirmedTickets> {
+async function confirmedIn(deps: ConfirmDeps, judge: CloseJudge, common: Pick<JudgeRequest, 'seedDir' | 'head' | 'shipped' | 'released'>, eligible: ReadonlyArray<[string, AskedTicket]>): Promise<ConfirmedTickets> {
   const confirmed: ConfirmedTickets = {};
   const deadline = deps.now().getTime() + JUDGING_LIMIT_MS;
   for (const [ticket, asked] of eligible) {
@@ -101,7 +101,7 @@ async function confirmedIn(deps: ConfirmDeps, judge: CloseJudge, common: Pick<Ju
 async function judgeAll(deps: ConfirmDeps, judge: CloseJudge, row: ReleaseRow, eligible: ReadonlyArray<[string, AskedTicket]>): Promise<ConfirmedTickets> {
   const bundle = await deps.mainBundle();
   try {
-    return await confirmedIn(deps, judge, { seedDir: bundle.dir, shipped: new Set([row.head, ...row.commits]), released: releasedCommits(deps.db) }, eligible);
+    return await confirmedIn(deps, judge, { seedDir: bundle.dir, head: row.head, shipped: new Set([row.head, ...row.commits]), released: releasedCommits(deps.db) }, eligible);
   } finally {
     deps.removeBundle(bundle);
   }
