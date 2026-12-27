@@ -1251,6 +1251,11 @@ otherwise the reason is `daytime_reserve`.
   taps, heartbeats and system turns never qualify. Pauses, stale usage, concurrency and the hard
   ceiling still apply. The `dispatch` event carries `usageOverride: true`.
 - `usage_status` has a `weekly` line in plain words; the morning brief shows it while P2/P3 are held.
+- **No five-hour window (BULLPEN-587, Claude Ultra):** a usage report that has a weekly reading and no
+  `five_hour` entry means the plan has no five-hour limit. The old five-hour row is ignored, no five-hour
+  ceiling or estimate applies, and usage counts as fresh only while the weekly reading is under 15 min old.
+  A later `five_hour` reading restores the five-hour rules. Run costs are not measured without that window,
+  so predictions keep using the last recorded runs.
 - **Stale usage (degraded, BULLPEN-259):** the five-hour reading is unknown when there is none from the last 15 min.
   Concurrency then drops to one run in morning and daytime and two overnight, P0 and sprints included.
   Discretionary work (P3, docs tickets) starts only on an idle Bullpen with no `usage_pause` event in the

@@ -142,7 +142,12 @@ function isFresh(reading: WindowReading, now: Date): boolean {
 
 function hasFreshUsage(readings: WindowReading[], now: Date, fiveHour: WindowReading | undefined): boolean {
   if (fiveHour !== undefined) return isFresh(fiveHour, now);
+  if (hasNoFiveHourWindow(readings)) return readings.some((reading) => reading.window === 'seven_day' && isFresh(reading, now));
   return readings.some((reading) => isFresh(reading, now));
+}
+
+function hasNoFiveHourWindow(readings: WindowReading[]): boolean {
+  return readings.some((reading) => reading.noFiveHour === true);
 }
 
 export const DEGRADED_RUN_LIMITS: Record<Band, number> = { overnight: 2, morning: 1, daytime: 1 };
@@ -171,7 +176,7 @@ function estimatedReadings(input: Pick<PacerInput, 'now' | 'predictedCost' | 're
     const cost = runsSince(since) * input.predictedCost * (fiveHourWindow ? 1 : WEEK_PER_FIVE_HOUR);
     return { ...reading, utilization: reading.utilization + cost };
   });
-  if (fiveHour !== undefined) return estimated;
+  if (fiveHour !== undefined || hasNoFiveHourWindow(readings)) return estimated;
   const utilization = runsSince(windowStart) * input.predictedCost;
   return [...estimated, { window: 'five_hour', utilization, resetsAt: undefined, status: 'allowed', observedAt: windowStart, source: 'coordinator' }];
 }
@@ -302,7 +307,8 @@ export function decide(input: PacerInput): PacerDecision {
   if (input.override === true) return { allow: true, band };
   const unpaced = input.skipWeeklyPace === true || hasStalePaceSlack(input, readings);
   const weekly = unpaced ? undefined : weeklyDecision(input, band, estimated);
-  const refusal = warningDecision(band, fiveHour, inSprint(input)) ?? weekly ?? fiveHourDecision(input, band, fiveHour);
+  const fiveHourRefusal = hasNoFiveHourWindow(readings) ? undefined : fiveHourDecision(input, band, fiveHour);
+  const refusal = warningDecision(band, fiveHour, inSprint(input)) ?? weekly ?? fiveHourRefusal;
   return refusal ?? { allow: true, band };
 }
 
@@ -383,7 +389,8 @@ export class Pacer {
 
   private clearPauseIfLifted(reading: WindowReading): void {
     const pause = this.pauseState();
-    if (pause.pausedUntil === undefined || pause.reason !== `${reading.window} rejected`) return;
+    const gone = reading.noFiveHour === true && pause.reason === 'five_hour rejected';
+    if (pause.pausedUntil === undefined || (!gone && pause.reason !== `${reading.window} rejected`)) return;
     const others = latestReadings(this.deps.db, this.deps.now()).filter((other) => other.window !== reading.window);
     if (others.some((other) => other.status === 'rejected')) return;
     if (!this.readingPostdatesPause(reading)) return;

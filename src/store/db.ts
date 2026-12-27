@@ -749,6 +749,7 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: 'runs', column: 'plain_title', definition: 'TEXT' },
   { table: 'pacer_state', column: 'five_hour_target', definition: 'REAL' },
   { table: 'pacer_state', column: 'five_hour_target_until', definition: 'INTEGER' },
+  { table: 'pacer_state', column: 'five_hour_absent_at', definition: 'TEXT' },
   { table: 'notices', column: 'topic', definition: 'TEXT' },
   { table: 'shadow_turns', column: 'advisor_tokens', definition: 'INTEGER NOT NULL DEFAULT 0' },
   { table: 'shadow_turns', column: 'advisor_cost_usd', definition: 'REAL NOT NULL DEFAULT 0' },

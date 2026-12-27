@@ -11,6 +11,7 @@ export interface WindowReading {
   observedAt: string;
   source: 'coordinator' | 'leon' | 'probe';
   dayStart?: DayStart;
+  noFiveHour?: boolean;
 }
 
 export interface DayStart {
@@ -109,7 +110,14 @@ export function readingsFromRateLimitInfo(info: unknown, source: WindowReading['
   const window = asWindow(info['rateLimitType']);
   const top = topLevelReading(info, window === undefined ? undefined : readings.get(window), base);
   if (top !== undefined) readings.set(top.window, top);
-  return [...readings.values()];
+  const unified = info['unifiedWindows'];
+  const complete = isObject(unified) && isObject(unified['seven_day']) && window !== 'five_hour';
+  return markNoFiveHour([...readings.values()], complete ? unified : undefined);
+}
+
+function markNoFiveHour(readings: WindowReading[], report: JsonObject | undefined): WindowReading[] {
+  if (report === undefined || (report['five_hour'] ?? undefined) !== undefined) return readings;
+  return readings.map((reading) => (reading.window === 'seven_day' ? { ...reading, noFiveHour: true } : reading));
 }
 
 function isoToSeconds(value: unknown): number | undefined {
@@ -142,7 +150,7 @@ export function readingsFromUsageResponse(resp: unknown, observedAt: string): Wi
     const reading = readingFromUsageEntry(window, limits[window], observedAt);
     if (reading !== undefined) readings.push(reading);
   }
-  return readings;
+  return markNoFiveHour(readings, limits);
 }
 
 export function recordReadings(db: DatabaseSync, readings: WindowReading[]): void {
@@ -153,7 +161,25 @@ export function recordReadings(db: DatabaseSync, readings: WindowReading[]): voi
   );
   for (const reading of readings) {
     upsert.run(reading.window, reading.utilization, reading.resetsAt ?? null, reading.status, reading.observedAt, reading.source);
+    if (reading.noFiveHour === true) recordNoFiveHour(db, reading.observedAt);
   }
+}
+
+function recordNoFiveHour(db: DatabaseSync, observedAt: string): void {
+  db.prepare(
+    `INSERT INTO pacer_state (id, five_hour_absent_at) VALUES (1, ?)
+     ON CONFLICT(id) DO UPDATE SET five_hour_absent_at = MAX(COALESCE(five_hour_absent_at, ''), excluded.five_hour_absent_at)`,
+  ).run(observedAt);
+}
+
+function withoutSupersededFiveHour(db: DatabaseSync, readings: WindowReading[]): WindowReading[] {
+  const absentAt = db.prepare('SELECT five_hour_absent_at FROM pacer_state WHERE id = 1').get()?.['five_hour_absent_at'];
+  if (typeof absentAt !== 'string') return readings;
+  const fiveHour = readings.find((reading) => reading.window === 'five_hour');
+  if (fiveHour !== undefined && fiveHour.observedAt >= absentAt) return readings;
+  return readings
+    .filter((reading) => reading.window !== 'five_hour')
+    .map((reading) => (reading.window === 'seven_day' ? { ...reading, noFiveHour: true } : reading));
 }
 
 export function readingResetAt(reading: WindowReading): number | undefined {
@@ -197,7 +223,7 @@ export function latestReadings(db: DatabaseSync, now: Date): WindowReading[] {
     const reading = toReading(row);
     if (reading !== undefined) readings.push(effectiveReading(reading, now));
   }
-  return readings;
+  return withoutSupersededFiveHour(db, readings);
 }
 
 const SONNET_NEAR_LIMIT = 0.8;
