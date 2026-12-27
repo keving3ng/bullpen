@@ -2690,6 +2690,9 @@ is the base URL); unset, nothing is built or sent.
 - Everything: send SIGTERM to the container (or SIGINT). Bullpen stops Telegram polling and the
   scheduler (no new job starts), stops each active coordinator with reason `shutdown`, closes the server and DB, exits 0.
   Run rows stay `running` so the next start reconciles them (claims released, runs marked interrupted).
+- A run whose delivery had already begun is not released: the next start finishes it. A guarded push is repeated only if
+  it never began or main has not moved; otherwise the ticket is blocked. The live check runs again (in the background)
+  if it had not finished, and an open pull request is watched again.
 - One run: ask Leon on Telegram to stop it (the `stop_coordinator` tool). The coordinator's
   process group gets SIGTERM, then SIGKILL after 10 s; the ticket is blocked with
   `Run stopped: <reason>` and stays there until someone moves it back to Ready.
