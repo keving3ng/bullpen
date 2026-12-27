@@ -152,10 +152,10 @@ export async function publish(repo: Repo, job: Job, known: readonly string[] = [
   await trustedGit(repo, ['add', '-A']);
   const staged = (await trustedGit(repo, ['diff', '--cached', '--name-only', '--no-renames', '-z'])).split('\0').filter(Boolean);
   if (staged.length === 0) return { kind: 'nothing' };
+  const diff = await trustedGit(repo, ['diff', '--cached', '--unified=0', '--text', '--no-ext-diff', '--no-textconv']);
+  if (hasSecretShape([...staged, addedLines(diff)].join('\n'), known)) throw new Error('secret-shaped text in the change; nothing was pushed');
   const pipeline = staged.find((path) => CI_PATHS.test(path));
   if (pipeline !== undefined) throw new Error(`the change edits CI (${pipeline}); nothing was pushed`);
-  const diff = await trustedGit(repo, ['diff', '--cached', '--unified=0', '--text', '--no-ext-diff', '--no-textconv']);
-  if (hasSecretShape(addedLines(diff), known)) throw new Error('secret-shaped text in the change; nothing was pushed');
   await trustedGit(repo, ['commit', '--quiet', '--no-verify', '-m', `${job.ticketId}: ChatGPT leftover job, unreviewed`]);
   const branch = branchFor(job.ticketId);
   await git(repo, [...trustedArgs(repo), 'push', '--quiet', 'origin', `HEAD:refs/heads/${branch}`], repo.remoteEnv);

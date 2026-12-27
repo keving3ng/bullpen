@@ -193,6 +193,7 @@ test('BULLPEN-531: only a clean change is pushed, to its own branch', async () =
     ['clean', 'src.txt', 'hello', undefined],
     ['CI edit', '.github/workflows/x.yml', 'on: push', /edits CI/],
     ['nested repository left by a test run is left out', 'sub/.git/config', '[core]', undefined],
+    ['secret as a file name', `ghp_${'c'.repeat(36)}`, '', /secret-shaped/],
     ['secret hidden as binary', 'a.bin', `\0ghp_${'b'.repeat(36)}`, /secret-shaped/],
   ];
   for (const [name, path, content, refusal] of cases) await pushCase(name, path, content, refusal);
@@ -238,4 +239,5 @@ test('BULLPEN-531: the sign-in itself never leaves in a change or a note', () =>
   assert.deepEqual(known, ['opaque-value-with-no-shape-12345']);
   assert.equal(hasSecretShape('see opaque-value-with-no-shape-12345', known), true);
   assert.equal(hasSecretShape('see short', known), false);
+  assert.throws(() => signInValues('{"refresh": private-token'), (error: Error) => !error.message.includes('private'));
 });

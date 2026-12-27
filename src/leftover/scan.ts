@@ -17,9 +17,13 @@ export function hasSecretShape(text: string, known: readonly string[] = []): boo
 
 export function signInValues(authFile: string): string[] {
   const values: string[] = [];
-  JSON.parse(authFile, (_key, value: unknown) => {
-    if (typeof value === 'string' && value.length >= SECRET_LENGTH) values.push(value);
-    return value;
-  });
+  try {
+    JSON.parse(authFile, (_key, value: unknown) => {
+      if (typeof value === 'string' && value.length >= SECRET_LENGTH) values.push(value);
+      return value;
+    });
+  } catch {
+    throw new Error('the sign-in file is not valid JSON');
+  }
   return values;
 }
