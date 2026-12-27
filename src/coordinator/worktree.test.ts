@@ -160,4 +160,6 @@ test('BULLPEN-548: a plain git fetch in a run\'s worktree updates origin/main', 
   await run(['commit', '--quiet', '--allow-empty', '-m', 'two'], origin);
   await run(['fetch', '--quiet'], worktreeDir);
   assert.equal(await run(['rev-parse', 'origin/main'], worktreeDir), await run(['rev-parse', 'main'], origin));
+  await run(['remote', 'set-branches', '--add', 'origin', 'release'], join(root, 'overpour'));
+  await prepareWorktreeFromBundle(git, join(root, 'overpour'), join(root, 'overpour--POUR-8'), 'POUR-8', bundle, origin);
 });

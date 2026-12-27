@@ -29,8 +29,8 @@ export async function seedRepoFromBundle(
     mkdirSync(dirname(repoDir), { recursive: true });
     await runGit(git, ['init', '--quiet', repoDir], dirname(repoDir), env);
   }
-  await runGit(git, ['config', 'remote.origin.url', repoUrl], repoDir, env);
-  await runGit(git, ['config', 'remote.origin.fetch', ORIGIN_FETCH_SPEC], repoDir, env);
+  await runGit(git, ['config', '--replace-all', 'remote.origin.url', repoUrl], repoDir, env);
+  await runGit(git, ['config', '--replace-all', 'remote.origin.fetch', ORIGIN_FETCH_SPEC], repoDir, env);
   await runGit(git, ['fetch', '--quiet', '--no-tags', bundlePath, `+refs/heads/main:refs/remotes/${BASE_REF}`], repoDir, env);
 }
 
