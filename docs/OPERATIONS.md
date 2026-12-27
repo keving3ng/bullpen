@@ -993,6 +993,8 @@ merged) or `chatgpt-read` (an answer posted as a comment), created by `human` or
   within a minute. Pausing starts stops it too.
 - **Limits:** starts only when the spare weekly allowance needs the remaining time, stops at 80% of the five-hour window
   and 90% of the week, and never runs with purchased credits.
+- **Retries:** a finished ticket is never rerun. A ticket is retired after 3 stopped runs; stops caused by switching off,
+  pausing or a shutdown do not count.
 - **Protection:** the same as Claude coordinators. Codex runs as `codexer` (1006) with full access inside that user, so
   its commands can read its own ChatGPT sign-in and use the network. Git runs as `codexgit` (1007), which the model
   cannot write to. Before every run Bullpen checks that `codexer` cannot read the database, the OpenBao secret file,
@@ -1003,6 +1005,7 @@ merged) or `chatgpt-read` (an answer posted as a comment), created by `human` or
   docker exec -it -u 1006:1006 -e HOME=/data/codex -e CODEX_HOME=/data/codex bullpen codex login --device-auth -c cli_auth_credentials_store=file
   ```
 
+  Finish within 10 minutes: the memory guard may stop a longer-running process of this user.
 - **Sign out:** the same command with `codex logout` in place of `codex login --device-auth`.
 
 ## Coordinator isolation (Ruling R16)
