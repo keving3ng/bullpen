@@ -31,4 +31,4 @@ echoCommand(process.env.FAKE_CLAUDE_ECHO);
 writeResult(process.env.FAKE_CLAUDE_RESULT, process.env.BULLPEN_RESULT_FILE);
 const exitCode = Number(process.env.FAKE_CLAUDE_EXIT ?? '0');
 const delayMs = Number(process.env.FAKE_CLAUDE_DELAY_MS ?? '0');
-setTimeout(() => process.exit(exitCode), delayMs);
+setTimeout(() => process.stdout.write('', () => process.exit(exitCode)), delayMs);
