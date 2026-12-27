@@ -1623,11 +1623,11 @@ export class ReleaseJob {
   }
 
   private async reportUnrecorded(row: ReleaseRow, message: string): Promise<void> {
-    this.event('error', { stage: 'release_record_failed', release: row.id, message });
+    this.event('error', { stage: 'release_record_failed', release: row.id, commit: row.head, message });
     await this.noticeOnce({
       kind: 'job_report',
       message: 'release.unrecorded',
-      ref: 'release:live-record',
+      ref: `release:live-record:${row.id}`,
       text: "⚠ Bullpen's update is live, but Workbench did not record it\nWork waiting on this update stays blocked until the release is recorded there.",
     });
   }

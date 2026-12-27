@@ -673,6 +673,17 @@ test('BULLPEN-201: a live release tells Workbench the commits it carries; a pass
   }
 });
 
+test('BULLPEN-470: each release Workbench does not record is told, and its commit is logged', async () => {
+  const h = setup({ recordFailures: [403, 403, 403, 403] });
+  await h.beats(4);
+  h.clock.head = NEXT_HEAD;
+  await h.beats(4);
+  const unrecorded = h.sent.filter((text) => /Workbench did not record it/.test(text));
+  assert.equal(unrecorded.length, 2);
+  const logged = listEvents(h.db, 0, 500).filter((entry) => entry.payload['stage'] === 'release_record_failed');
+  assert.deepEqual(logged.map((entry) => entry.payload['commit']), [HEAD, NEXT_HEAD]);
+});
+
 test('BULLPEN-163 (review 3): a failed close is retried on later beats; one that keeps failing is reported once', async () => {
   const flaky = setup({ judge: unsureOf('BULLPEN-95'), updateFailures: { 'BULLPEN-95': 2 } });
   await flaky.beats(6);
