@@ -24,6 +24,8 @@ import type { FakeOptions, AuditCall, Harness } from './supervisor-harness.test.
 const ALLOWED_ENV = new Set([
   'CLAUDE_CODE_OAUTH_TOKEN',
   'ANTHROPIC_DEFAULT_SONNET_MODEL',
+  'CLAUDE_CODE_SUBAGENT_MODEL',
+  'CLAUDE_CODE_SUBAGENT_MODEL_FORCE',
   'ANTHROPIC_API_KEY',
   'ANTHROPIC_AUTH_TOKEN',
   'ANTHROPIC_BASE_URL',

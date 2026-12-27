@@ -19,7 +19,8 @@ export function isKnownModel(model: string): boolean {
 }
 
 export function subagentModelEnv(model: string): Record<string, string> {
-  return isOpusModel(model) ? { ANTHROPIC_DEFAULT_SONNET_MODEL: OPUS } : {};
+  if (!isOpusModel(model)) return {};
+  return { ANTHROPIC_DEFAULT_SONNET_MODEL: OPUS, CLAUDE_CODE_SUBAGENT_MODEL: OPUS, CLAUDE_CODE_SUBAGENT_MODEL_FORCE: '1' };
 }
 
 export const SONNET_MEDIUM: ModelSetting = { model: SONNET, effort: 'medium' };

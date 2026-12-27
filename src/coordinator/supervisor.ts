@@ -117,7 +117,7 @@ import { revisionField } from '../model-roles.js';
 import { isOpusModel, subagentModelEnv } from '../models.js';
 import { START_TEXT_CHANGED_OUTCOME } from '../ticket-starts.js';
 import { SELF_START_EVENT, ruleAllowsClaim } from '../scheduler/self-start-rule.js';
-import { ticketFingerprint } from '../triage/approval.js';
+import { isModelChangedSinceApproval, ticketFingerprint } from '../triage/approval.js';
 import { readDocsCheckBase, writeDocsCheckBase } from '../store/docs-check.js';
 import type { RawChange } from './docs-guard.js';
 import {
@@ -2430,12 +2430,19 @@ export class Supervisor {
     }
   }
 
+  private raisedChoice(ticketId: string, chosen: ModelChoice): ModelChoice {
+    if (isOpusModel(chosen.model)) return chosen;
+    if (this.neededOpusBefore(ticketId)) return { model: OPUS_MODEL, reason: 'earlier_retry' };
+    if (isModelChangedSinceApproval(this.deps.db, ticketId, chosen.model)) return { model: OPUS_MODEL, reason: 'changed_since_approval' };
+    return chosen;
+  }
+
   private modelFor(run: ActiveRun, ticket: WorkbenchTicket): string {
     if (run.model !== undefined) return run.model;
     const protectedProject = isProtectedProject(run.project) || isProtectedTicket(ticket, this.deps.config.projects);
     const sonnetNearLimit = run.overflow === undefined && isSonnetNearLimit(latestReadings(this.deps.db, this.deps.now()));
     const chosen = chooseModel(ticket, protectedProject, sonnetNearLimit);
-    const choice: ModelChoice = !isOpusModel(chosen.model) && this.neededOpusBefore(run.ticketId) ? { model: OPUS_MODEL, reason: 'earlier_retry' } : chosen;
+    const choice = this.raisedChoice(run.ticketId, chosen);
     run.model = choice.model;
     run.visualAllowed = choice.reason === 'visual';
     this.deps.db.prepare('UPDATE runs SET model = ?, plain_title = ? WHERE id = ?').run(choice.model, plainTitle(ticket.title, run.ticketId, this.deps.config.projects.map(ticketPrefixOf)), run.runId);

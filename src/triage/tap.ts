@@ -7,7 +7,7 @@ import type { Notifier } from '../messaging/notifier.js';
 import type { TriageTap } from '../messaging/triage-buttons.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
-import { ticketFingerprint } from './approval.js';
+import { modelAtApproval, ticketFingerprint } from './approval.js';
 import { storedBlockedQuestion } from './events.js';
 import type { BlockedQuestion } from './events.js';
 import { ADD_TO_QUEUE_OPTION, NOT_NOW_OPTION, START_NOW_OPTION } from '../outside-answers.js';
@@ -138,6 +138,7 @@ function recordAnswer(deps: TriageTapDeps, ticketId: string, answer: Answer, out
       triageEventId: answer.eventId, ticket: ticketId, question: answer.question.question, option: answer.option,
       optionIndex: answer.optionIndex, result: outcome.result, version: outcome.updated?.version ?? null,
       fingerprint: outcome.updated === undefined ? null : ticketFingerprint(outcome.updated),
+      model: outcome.updated === undefined ? null : modelAtApproval(outcome.updated),
     },
   });
 }

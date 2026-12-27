@@ -3068,8 +3068,19 @@ and `--effort` to `claude`:
    description and no acceptance, or unreadable labels) runs on Opus, reason `unclear`.
 4. Otherwise Sonnet for a ticket of complexity 1-3 that has a description or acceptance (reason `well_scoped`), else Opus.
 
-A ticket whose earlier run had to move to Opus starts on Opus (reason `earlier_retry`). On an Opus run a subagent
-that asks for `sonnet` gets Opus (`ANTHROPIC_DEFAULT_SONNET_MODEL`).
+A ticket whose earlier run had to move to Opus starts on Opus (reason `earlier_retry`). On an Opus run every subagent
+runs on Opus, whatever model it or its definition asks for (`CLAUDE_CODE_SUBAGENT_MODEL` with
+`CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1`), and the `sonnet` alias means Opus (`ANTHROPIC_DEFAULT_SONNET_MODEL`).
+
+Kevin's approval of a ticket (see "Directives and approvals") also records the model the ticket led to then. If its
+complexity, labels, `model_selection` or text later lead to a cheaper model than Opus that differs from the recorded
+one, the run uses Opus (reason `changed_since_approval`); the approval stays valid. Approvals recorded before
+BULLPEN-454 have no model, so such a ticket runs on Opus.
+
+Accepted (BULLPEN-454): these fields are not part of the approval fingerprint, because Bullpen writes complexity and
+labels itself (triage, rerouting, healing), which would void Kevin's approvals, and Keg computes the same fingerprint.
+Changes to them that do not move the model keep the approval. First-version prototype tickets rest on an approved brief, not on an
+approval of the ticket, so this rule does not reach them.
 
 While the `seven_day_sonnet` usage window is warned, rejected or at 80%, a run that would use Sonnet uses Opus (reason
 `sonnet_limit`; not for runs on the API credit or OpenRouter). A warned or rejected window still holds back all

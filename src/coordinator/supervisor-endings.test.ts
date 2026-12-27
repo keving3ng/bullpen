@@ -10,7 +10,8 @@ import { Redactor } from '../store/redact.js';
 import { recordGithubAuthAccepted, recordGithubAuthFailure } from './credential-pause.js';
 import { MISSING_CHECK_NOTE } from './check-loop.js';
 import { createDirective } from '../directives.js';
-import type { AgentRunReport } from '../clients/workbench.js';
+import type { AgentRunReport, WorkbenchTicket } from '../clients/workbench.js';
+import { recordOutsideApproval } from '../triage/approval.js';
 import { linuxOnly } from '../linux-only.js';
 import type { PacerDecision } from '../usage/pacer.js';
 import { recordReadings } from '../usage/readings.js';
@@ -21,7 +22,7 @@ import type { Rebuilt } from './run-rebuild.js';
 import type { PushDeployDone, SupervisorDeps } from './supervisor.js';
 import type { LiveCheckOutcome } from './live-check.js';
 import { placeHold } from '../holds.js';
-import { TICKET_ID, QUEUE_DISPATCH, CLAIM_TOKEN, SECRETS, DONE_RESULT, blockerIn, kills, PROTOTYPE_USER, makeHarness, dispatchAndWait, writes, COORD_USER, waitFor, recordingPacer, PAUSED, API_CREDIT_ONLY, insertOverflowCost, MINT_PATH, DEACTIVATE_DURING_MINT, selfDeployView, succeededView, recordFor, SELF_DEPLOY_OPTIONS, selfHarness, PROTECTED_RUN, rawDiff, finalTicketWrite, PR_URL, PR_DONE_RESULT, pullView, MAIN_BEFORE, mainListing, prHarness, patches, COMMITTED_RESULT, deniedHarness, lastBlocker, dispatchRunning, HAIKU_BLOCKED, PROPOSAL, BLOCKED_RESULT, STUCK_RESULT, CHEAPER, fixtureRecords, savedUpTo, saveRecords, rebuildSaved, asSaved } from './supervisor-harness.test.js';
+import { makeTicket, TICKET_ID, QUEUE_DISPATCH, CLAIM_TOKEN, SECRETS, DONE_RESULT, blockerIn, kills, PROTOTYPE_USER, makeHarness, dispatchAndWait, writes, COORD_USER, waitFor, recordingPacer, PAUSED, API_CREDIT_ONLY, insertOverflowCost, MINT_PATH, DEACTIVATE_DURING_MINT, selfDeployView, succeededView, recordFor, SELF_DEPLOY_OPTIONS, selfHarness, PROTECTED_RUN, rawDiff, finalTicketWrite, PR_URL, PR_DONE_RESULT, pullView, MAIN_BEFORE, mainListing, prHarness, patches, COMMITTED_RESULT, deniedHarness, lastBlocker, dispatchRunning, HAIKU_BLOCKED, PROPOSAL, BLOCKED_RESULT, STUCK_RESULT, CHEAPER, fixtureRecords, savedUpTo, saveRecords, rebuildSaved, asSaved } from './supervisor-harness.test.js';
 import type { FakeOptions, SpawnRecord, Harness, RecordedRun } from './supervisor-harness.test.js';
 import { applyModelSettings } from '../model-roles.js';
 
@@ -211,10 +212,37 @@ test('BULLPEN-450: subagents on an Opus run cannot drop to Sonnet, and a ticket 
   const h = makeHarness({ ...options, ticketFields: fields });
   await dispatchAndWait(h);
   assert.equal(h.spawns[0]?.env['ANTHROPIC_DEFAULT_SONNET_MODEL'], OPUS);
+  assert.deepEqual(
+    ['CLAUDE_CODE_SUBAGENT_MODEL', 'CLAUDE_CODE_SUBAGENT_MODEL_FORCE'].map((name) => [small.spawns[0]?.env[name], h.spawns[0]?.env[name]]),
+    [[undefined, OPUS], [undefined, '1']],
+    'BULLPEN-454: a Haiku or full-id Sonnet subagent on an Opus run is forced to Opus',
+  );
   h.db.prepare('UPDATE runs SET retry_model = ?').run(OPUS);
   Object.assign(fields, { complexity: 2 });
   const runId = await dispatchAndWait(h);
   assert.deepEqual([h.spawns.map(modelArg), h.runRow(runId)?.['model']], [[OPUS, OPUS], OPUS]);
+});
+
+test('BULLPEN-454: after Kevin approves a ticket, a changed complexity or model field cannot move it to a cheaper model', async () => {
+  const acceptance = 'The log line has the count';
+  const approved = (ticketFields: Partial<WorkbenchTicket>) => (h: Harness): void => {
+    recordOutsideApproval(h.db, new Redactor(), { ...makeTicket(), ...ticketFields }, { via: 'tap', messageId: 1 });
+  };
+  const approvedWithoutModel = (h: Harness): void => {
+    appendEvent(h.db, new Redactor(), { actor: 'kevin', kind: 'outside_approval', ticket: TICKET_ID, payload: {} });
+  };
+  const cases: [string, (h: Harness) => void, Partial<WorkbenchTicket>, string, string][] = [
+    ['complexity lowered after approval', approved({ acceptance, complexity: 8 }), { acceptance, complexity: 2 }, OPUS, 'changed_since_approval'],
+    ['Haiku asked for after approval', approved({ acceptance }), { acceptance, implementationModel: 'haiku' }, OPUS, 'changed_since_approval'],
+    ['approval from before the model was recorded', approvedWithoutModel, { acceptance, complexity: 2 }, OPUS, 'changed_since_approval'],
+    ['same small ticket as approved', approved({ acceptance, complexity: 2 }), { acceptance, complexity: 3 }, 'claude-sonnet-5-6', 'well_scoped'],
+  ];
+  for (const [name, approve, ticketFields, model, reason] of cases) {
+    const h = makeHarness({ fixture: 'stream-ok.jsonl', ticketFields, result: DONE_RESULT });
+    approve(h);
+    await dispatchAndWait(h);
+    assert.deepEqual([h.spawns.map(modelArg), h.events().find((e) => e.kind === 'model_choice')?.payload['reason']], [[model], reason], name);
+  }
 });
 
 test('BULLPEN-71: no Opus retry for a run that started on Opus, a protected project, or a block that asks Kevin for input', async () => {

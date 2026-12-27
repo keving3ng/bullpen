@@ -8,6 +8,7 @@ import { openDatabase } from '../store/db.js';
 import { appendEvent, listEvents } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import { EXTERNAL_UNAPPROVED_REASON, ticketFingerprint } from './approval.js';
+import { OPUS } from '../models.js';
 import { createTriageTapHandler, handleTriageTap } from './tap.js';
 import { startApprovedTicket } from './start-now.js';
 import type { ReadyCandidate } from '../scheduler/auto-dispatch.js';
@@ -97,7 +98,8 @@ test('BULLPEN-198: each answer to the provenance question has its own effect, an
     assert.equal(answer?.actor, 'kevin');
     const version = patch === undefined ? null : 10;
     const fingerprint = patch === undefined ? null : ticketFingerprint(ticketOf('POUR-4', String(patch.status), 10));
-    assert.deepEqual(answer?.payload, { triageEventId: id, ticket: 'POUR-4', question: PROVENANCE_QUESTION, option, optionIndex, result, version, fingerprint }, option);
+    const model = patch === undefined ? null : OPUS;
+    assert.deepEqual(answer?.payload, { triageEventId: id, ticket: 'POUR-4', question: PROVENANCE_QUESTION, option, optionIndex, result, version, fingerprint, model }, option);
     const again = async (index: number): Promise<boolean> => (await handleTriageTap({ db, redactor: new Redactor(), workbench: fakeWorkbench(calls, db) }, { eventId: id, optionIndex: index })) !== undefined;
     assert.deepEqual([await again(2), await again(0)], [false, result === 'not_now'], option);
   }

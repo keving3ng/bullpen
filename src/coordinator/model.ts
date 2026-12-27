@@ -7,7 +7,7 @@ import type { Effort } from '../models.js';
 export const OPUS_MODEL = OPUS_MEDIUM.model;
 const HAIKU_CODING_EFFORT: Effort = 'high';
 
-export type ModelReason = 'protected_project' | 'visual' | 'unclear' | 'ticket_model' | 'well_scoped' | 'sonnet_limit' | 'earlier_retry' | 'default';
+export type ModelReason = 'protected_project' | 'visual' | 'unclear' | 'ticket_model' | 'well_scoped' | 'sonnet_limit' | 'earlier_retry' | 'changed_since_approval' | 'default';
 const WELL_SCOPED_MAX_COMPLEXITY = 3;
 
 const VISUAL_LABELS: ReadonlySet<string> = new Set(['visual', 'ui', 'ux', 'design', 'frontend', 'css', 'styling', 'style', 'layout', 'user-interface']);
