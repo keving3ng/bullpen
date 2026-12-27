@@ -1914,25 +1914,34 @@ only after Kevin taps Approve in keg-stamper, or when he asks Leon for it in his
 ### Ordinary Bullpen tickets (BULLPEN-419)
 
 Kevin allowed this permanently on 24 Dec 2026: an ordinary ticket in the `bullpen` project starts without a tap when
-someone he trusts filed it. It covers no other project. Code: `src/scheduler/self-start-rule.ts` (the rule and the word
-list), `src/scheduler/sensitivity-check.ts` (the check), `src/scheduler/auto-dispatch.ts`. It replaced the one-off start
-window of 23 to 25 December (BULLPEN-326).
+someone he trusts filed it. It covers no other project. Code: `src/scheduler/self-start-rule.ts` (the fixed rules),
+`src/scheduler/sensitivity-check.ts` (the model check), `src/scheduler/auto-dispatch.ts`. It replaced the one-off start
+window of 23 to 25 December (BULLPEN-326). On 27 Dec 2026 Kevin let a second agent decide which tickets need his OK, so
+the word list is gone (BULLPEN-583).
 
 A ticket starts by the rule only when all of this holds; anything else asks Kevin:
 
 - **Creator.** Workbench authenticated the creator as `human` or `claude-mac` (`created_by_authenticated`); the name alone
   never counts, and neither does `BULLPEN_SELF_TRUSTED_CREATORS`. The ticket is not marked as from outside.
-- **No reason to ask.** No human-held, `needs-kevin` or unreadable label, no earlier denial, no start request still waiting for an answer.
-- **Word list.** Title, description, acceptance and labels hold no sensitive word, look-alike spelling or unusual character.
-  It is coarse on purpose: a mere mention of a token or an approval asks.
+- **Editor.** Workbench vouches for the last edit of the text and labels (`text_edited_by_authenticated`) and names
+  `human` or `claude-mac` (`text_edited_by`). No recorded editor asks.
+- **No reason to ask.** No unreadable label, no earlier denial, no start request still waiting for an answer.
+- **Labels.** None of `security`, `security-core`, `money`, `public`, `player-data`, `secrets`, `needs-kevin` (or anything
+  starting with it), `design-choice`, `decision`, `human`, `human-only`, `human-step`, `hold`, `on-hold`. Case, spaces,
+  underscores, hyphens of any kind and invisible characters make no difference.
+- **Readable.** At most 30,000 characters, no control or invisible characters, no letters of a non-Latin script, and no
+  compatibility forms that turn into plain letters (full-width, circled, ligatures).
+- **Named code and commands.** The ticket names no module that decides approval or dispatch (the list is
+  `APPROVAL_MODULE_KEYS`, matched with separators ignored) and holds no `DROP TABLE`/`COLUMN`/`DATABASE`,
+  `TRUNCATE TABLE` or `rm -rf`.
 - **The check.** A separate Opus query with no tools but its verdict reads the current text as untrusted data and answers
-  `ordinary`, `sensitive` or `unclear`. Sensitive is anything that touches approvals, logins, secrets, money, deleting
-  data, Jonas, the tests, review and guarded push a change must pass, the instructions agents follow, or this rule, check
-  and list. Only `ordinary` starts. Since 26 Dec 2026 (Kevin) Bullpen's own picking, scheduling, pacing and release code is
-  ordinary unless it also touches one of those.
+  `ordinary`, `sensitive` or `unclear`. Sensitive is anything that touches Kevin's list: money, player data, logins,
+  secrets, approval and access rules (the tests, review and guarded push, agents' instructions, and any code that decides
+  what needs him), deleting data, installs on Jonas or Manta, anything public for the first time, or product direction.
+  Only `ordinary` starts.
 
 A verdict is kept for exactly the text and labels it read (`self_start_check` event), so an edit is checked again. After
-the claim the supervisor tests the creator, labels, words, denials and the verdict once more on the claimed text, and
+the claim the supervisor tests the creator, editor, fixed rules, denials and the verdict once more on the claimed text, and
 releases the ticket if any fails (`start_text_changed`). A failed check (error, 60 s timeout, no verdict) asks Kevin, is
 tried again after an hour, and ends the checks of that beat. At most 5 new texts are checked per beat, and none while usage limits refuse the
 start; a ticket not checked yet neither starts nor asks. Every other brake (holds, pauses, caps, a waiting release) still
