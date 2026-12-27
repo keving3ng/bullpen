@@ -3,6 +3,7 @@ import { sleep } from '../async.js';
 import { isWorkbenchUnreachable, WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import { errorMessage } from '../errors.js';
+import { AWAITING_DEPLOY_STATUS } from '../store/runs.js';
 
 const FIRST_LEASE_SECONDS = 120;
 const FIRST_RENEW_TRIES = 3;
@@ -141,8 +142,8 @@ export class ClaimLease {
     if (state?.ticket.status !== 'in_progress') return 'none';
     if (state.claimOwner !== this.options.agent) return state.claimActive === true ? 'other' : 'none';
     const held = this.options.db
-      .prepare("SELECT 1 FROM runs WHERE ticket = ? AND id != ? AND status != 'ended' AND claim_token IS NOT NULL AND claim_token != ''")
-      .get(this.options.ticketId, this.options.runId);
+      .prepare("SELECT 1 FROM runs WHERE ticket = ? AND id != ? AND status IN ('running', ?) AND claim_token IS NOT NULL AND claim_token != ''")
+      .get(this.options.ticketId, this.options.runId, AWAITING_DEPLOY_STATUS);
     return held === undefined ? 'ours' : 'none';
   }
 }

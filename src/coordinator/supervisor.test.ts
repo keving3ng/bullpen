@@ -1572,9 +1572,13 @@ test('BULLPEN-214: a claim that never reaches Workbench leaves the ticket Ready,
 });
 
 test('BULLPEN-188: a claim that timed out but landed is taken back with a reason and worked; one held by anyone else is never touched', async () => {
-  for (const [name, holder, tokenHeld, recovered] of [['ours', 'self', false, true], ['another agent', 'someone-else', false, false], ['ours, Bullpen holds a token', 'self', true, false]] as const) {
-    const holdToken = (): unknown => h.db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at, claim_token, cost_complete) VALUES ('old', 'overpour', ?, 0, 'awaiting_deploy', '', 'held', 1)").run(TICKET_ID);
-    const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, claimLandsUnanswered: holder, ...(tokenHeld ? { onClaimLanded: holdToken } : {}) });
+  const cases = [
+    ['ours', 'self', undefined, true], ['another agent', 'someone-else', undefined, false], ['ours, Bullpen holds a token', 'self', 'awaiting_deploy', false],
+    ['BULLPEN-556: ours, an ended blocked run kept its token', 'self', 'blocked', true],
+  ] as const;
+  for (const [name, holder, earlier, recovered] of cases) {
+    const holdToken = (): unknown => h.db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at, claim_token, cost_complete) VALUES ('old', 'overpour', ?, 0, ?, '', 'held', 1)").run(TICKET_ID, earlier ?? '');
+    const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, claimLandsUnanswered: holder, ...(earlier === undefined ? {} : { onClaimLanded: holdToken }) });
     const runId = await dispatchAndWait(h);
     const claims = h.wbCalls.filter((call) => call.method === 'claim').map((call) => String(call.args[2]));
     const touched = h.wbCalls.some((call) => ['release', 'heartbeat', 'updateTicket'].includes(call.method));
