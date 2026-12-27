@@ -57,15 +57,19 @@ export function findClaimableAgentRun(db: DatabaseSync, launcherId: string, acti
   return queued === undefined ? undefined : rowOf(queued);
 }
 
-export function listSilentStartedRunIds(db: DatabaseSync, launcherId: string): string[] {
+export function listUnexitedStartedRunIds(db: DatabaseSync, launcherId: string): string[] {
   return db
-    .prepare('SELECT id FROM agent_runs WHERE launcher_id = ? AND token_hash IS NOT NULL AND acked_through = 0 AND lost_reason IS NULL')
+    .prepare('SELECT id FROM agent_runs WHERE launcher_id = ? AND token_hash IS NOT NULL AND exited = 0 AND lost_reason IS NULL')
     .all(launcherId)
     .map((row) => String(row['id']));
 }
 
 export function assignAgentRun(db: DatabaseSync, id: string, launcherId: string, containerTokenHash: string): void {
   db.prepare('UPDATE agent_runs SET launcher_id = ?, container_token_hash = ? WHERE id = ?').run(launcherId, containerTokenHash, id);
+}
+
+export function saveAgentRunImage(db: DatabaseSync, id: string, imageDigest: string): void {
+  db.prepare('UPDATE agent_runs SET image_digest = ? WHERE id = ?').run(imageDigest, id);
 }
 
 export function startAgentRun(db: DatabaseSync, id: string, tokenHash: string): void {
@@ -97,10 +101,10 @@ export function saveAgentRecords(db: DatabaseSync, id: string, { records, ackedT
   db.prepare('UPDATE agent_runs SET acked_through = ?, exited = MAX(exited, ?) WHERE id = ?').run(ackedThrough, exited ? 1 : 0, id);
 }
 
-export function listAgentRecordJson(db: DatabaseSync, id: string): string[] {
+export function listAgentRecordJson(db: DatabaseSync, id: string, afterSeq = 0): string[] {
   return db
-    .prepare('SELECT record FROM agent_run_records WHERE run_id = ? ORDER BY seq')
-    .all(id)
+    .prepare('SELECT record FROM agent_run_records WHERE run_id = ? AND seq > ? ORDER BY seq')
+    .all(id, afterSeq)
     .map((row) => String(row['record']));
 }
 

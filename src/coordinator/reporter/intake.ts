@@ -8,11 +8,12 @@ import {
   findClaimableAgentRun,
   insertAgentRun,
   listAgentRecordJson,
-  listSilentStartedRunIds,
+  listUnexitedStartedRunIds,
   recordAgentRunLost,
   recordUnstartedAgentRunsLost,
   requestAgentRunStop,
   saveAgentRecords,
+  saveAgentRunImage,
   startAgentRun,
 } from '../../store/agent-runs.js';
 import type { AgentRunRow } from '../../store/agent-runs.js';
@@ -42,12 +43,12 @@ const RUN_ID = '[A-Za-z0-9][A-Za-z0-9_-]{0,63}';
 const RUN_PATH = new RegExp(`^/agent/runs/(?<runId>${RUN_ID})(?<action>/lost|/records|/start)?$`);
 const LOST_IN_RESTART = 'Bullpen restarted before the run started, and the job was held only in memory';
 const STOPPED_BEFORE_START = 'stopped before the run started';
-const GONE_BEFORE_REPORTING = 'the container is gone and it never reported';
+const GONE_BEFORE_EXIT = 'the container is gone and it never reported its exit';
 
 const runIdSchema = z.string().regex(new RegExp(`^${RUN_ID}$`));
 const imageDigestSchema = z.string().regex(/^sha256:[0-9a-f]{64}$/);
 const versionSchema = z.object({ contractVersion: z.number().int() });
-const claimSchema = z.object({ launcherId: z.string().min(1), activeRunIds: z.array(z.string()) });
+const claimSchema = z.object({ launcherId: z.string().min(1), activeRunIds: z.array(z.string()), releasedImage: imageDigestSchema.optional() });
 const lostSchema = z.object({ reason: z.string() });
 
 export type AgentRunState = 'running' | 'confirmed' | 'stop';
@@ -57,6 +58,7 @@ export interface AgentRun {
   imageDigest: string;
   launcherId: string | undefined;
   state: AgentRunState;
+  started: boolean;
   ackedThrough: number;
   lostReason: string | undefined;
   records: AgentRecord[];
@@ -71,9 +73,9 @@ export interface AgentIntakeDeps {
 
 export interface AgentIntake {
   handle(request: IncomingMessage, response: ServerResponse): void;
-  queueRun(runId: string, imageDigest: string, job: Job): void;
+  queueRun(runId: string, imageDigest: string | undefined, job: Job): void;
   stopRun(runId: string): void;
-  readRun(runId: string): AgentRun | undefined;
+  readRun(runId: string, afterSeq?: number): AgentRun | undefined;
 }
 
 class Refusal extends Error {
@@ -177,8 +179,11 @@ async function claim(context: Context, request: IncomingMessage): Promise<object
   const run = inTransaction(context.db, () => {
     loseVanishedRuns(context.db, launcherId, body.activeRunIds);
     const found = findClaimableAgentRun(context.db, launcherId, body.activeRunIds);
-    if (found !== undefined) assignAgentRun(context.db, found.id, launcherId, hashToken(containerToken));
-    return found;
+    const imageDigest = body.releasedImage ?? found?.imageDigest;
+    if (found === undefined || !imageDigest) return undefined;
+    assignAgentRun(context.db, found.id, launcherId, hashToken(containerToken));
+    saveAgentRunImage(context.db, found.id, imageDigest);
+    return { id: found.id, imageDigest };
   });
   if (run === undefined) return { run: null };
   context.redactor.register(containerToken);
@@ -190,8 +195,8 @@ function newToken(): string {
 }
 
 function loseVanishedRuns(db: DatabaseSync, launcherId: string, activeRunIds: readonly string[]): void {
-  for (const runId of listSilentStartedRunIds(db, launcherId)) {
-    if (!activeRunIds.includes(runId)) recordAgentRunLost(db, runId, GONE_BEFORE_REPORTING);
+  for (const runId of listUnexitedStartedRunIds(db, launcherId)) {
+    if (!activeRunIds.includes(runId)) recordAgentRunLost(db, runId, GONE_BEFORE_EXIT);
   }
 }
 
@@ -302,18 +307,18 @@ async function serve(context: Context, request: IncomingMessage, response: Serve
   }
 }
 
-function readRun(context: Context, runId: string): AgentRun | undefined {
+function readRun(context: Context, runId: string, afterSeq: number): AgentRun | undefined {
   const run = findAgentRun(context.db, runId);
   if (run === undefined) return undefined;
   const { imageDigest, launcherId, ackedThrough, lostReason } = run;
-  const saved = listAgentRecordJson(context.db, runId).map((json) => agentRecordSchema.parse(JSON.parse(json)));
-  return { runId, imageDigest, launcherId, state: stateOf(run), ackedThrough, lostReason, records: saved };
+  const saved = listAgentRecordJson(context.db, runId, afterSeq).map((json) => agentRecordSchema.parse(JSON.parse(json)));
+  return { runId, imageDigest, launcherId, state: stateOf(run), started: run.tokenHash !== undefined, ackedThrough, lostReason, records: saved };
 }
 
-function queueRun(context: Context, runId: string, imageDigest: string, job: Job): void {
+function queueRun(context: Context, runId: string, imageDigest: string | undefined, job: Job): void {
   const held = jobSchema.parse(job);
   for (const secret of jobSecretForms(held)) context.redactor.register(secret);
-  insertAgentRun(context.db, runIdSchema.parse(runId), imageDigestSchema.parse(imageDigest), context.now());
+  insertAgentRun(context.db, runIdSchema.parse(runId), imageDigest === undefined ? '' : imageDigestSchema.parse(imageDigest), context.now());
   context.jobs.set(runId, held);
 }
 
@@ -338,6 +343,6 @@ export function createAgentIntake(deps: AgentIntakeDeps): AgentIntake {
     handle: (request, response) => void serve(context, request, response),
     queueRun: (runId, imageDigest, job) => queueRun(context, runId, imageDigest, job),
     stopRun: (runId) => stopRun(context, runId),
-    readRun: (runId) => readRun(context, runId),
+    readRun: (runId, afterSeq = 0) => readRun(context, runId, afterSeq),
   };
 }
