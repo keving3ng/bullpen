@@ -156,3 +156,15 @@ test('BULLPEN-620: a PR already merged when the run hands it off is deployed, no
   await dispatchAndWait(h);
   assert.equal(patches(h).at(-1)?.['status'], 'done');
 });
+
+test('BULLPEN-620: a rerun that hands off an already deployed merge gets no second deploy', async () => {
+  const { h } = await mergeThePull({ results: [PR_DONE_RESULT, DEPLOYED, PR_DONE_RESULT] });
+  await sweep(h);
+  await dispatchAndWait(h);
+  await dispatchAndWait(h);
+  const blocker = patches(h).at(-1)?.['blocker'] as { reason: string; resolution: { action: string } };
+  assert.match(blocker.reason, /already scheduled[^]*by hand/);
+  assert.notEqual(blocker.resolution.action, DEPLOY_RETRY_ACTION);
+  assert.equal(scheduled(h), 1);
+  assert.deepEqual(await sweep(h), []);
+});

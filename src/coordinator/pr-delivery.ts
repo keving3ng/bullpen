@@ -10,7 +10,8 @@ import type { Redactor } from '../store/redact.js';
 import { errorMessage } from '../errors.js';
 import { applyDecisionToWorkbench, FINAL_STATUS, outcomeEventFor, ticketHolds } from './finalize.js';
 import type { Decision } from './finalize.js';
-import { deployAlreadyScheduled, deploysOnMerge, mergeDeployDecision } from './merge-deploy.js';
+import { deploysOnMerge, mergeDeployDecision } from './merge-deploy.js';
+import type { DeployHistory } from './merge-deploy.js';
 import type { RedeployBar } from './deploy-retry.js';
 import { coordinatorAgent } from './paths.js';
 import { evaluatePull, insertPrWatch, prOpenPatch, PR_REVIEW_STATUS, waitsOnPull } from './pr-watch.js';
@@ -98,7 +99,7 @@ export class PrDelivery {
       run.record('error', { runId: run.runId, stage: 'pr_check', message: errorMessage(error) });
       return { kind: 'blocked', reason: `The change merged but is not deployed: Bullpen could not read the ticket. Deploy it by hand (pull request ${url})` };
     }
-    return mergeDeployDecision({ project: run.project, ticket, url, commit: merged.result.evidence.commit }, this.host.isBarredFromRedeploy);
+    return mergeDeployDecision({ project: run.project, ticket, url, commit: merged.result.evidence.commit }, this.host.isBarredFromRedeploy, this.deployHistory());
   }
 
   async checkWatched(row: PrWatchRow): Promise<PrStep> {
@@ -148,7 +149,8 @@ export class PrDelivery {
       this.host.event('error', { ...context, payload: { runId: row.run_id, stage: 'pr_check', message: `workbench finalize failed, retrying at the next check: ${errorMessage(error)}` } });
       return false;
     }
-    this.recordOutcome(row, next);
+    const outcome = outcomeEventFor(next);
+    if (outcome !== undefined) this.host.event(outcome.kind, { ...context, payload: { runId: row.run_id, ...outcome.payload } });
     this.host.endRow(row.run_id, FINAL_STATUS[next.kind], next.kind);
     if (next.kind === 'done') this.afterMerged(row, next);
     return true;
@@ -157,13 +159,11 @@ export class PrDelivery {
   private async afterMergeDecision(row: PrWatchRow, merged: DoneDecision, state: TicketState): Promise<Decision> {
     const project = this.host.config.projects.find((candidate) => candidate.name === row.project);
     if (project === undefined || !deploysOnMerge(project)) return this.host.checkLive(row, merged);
-    return mergeDeployDecision({ project, ticket: state.ticket, url: row.pr_url, commit: merged.result.evidence.commit }, this.host.isBarredFromRedeploy);
+    return mergeDeployDecision({ project, ticket: state.ticket, url: row.pr_url, commit: merged.result.evidence.commit }, this.host.isBarredFromRedeploy, this.deployHistory());
   }
 
-  private recordOutcome(row: PrWatchRow, decision: DecidedPull): void {
-    if (decision.kind === 'blocked' && decision.deployRetry !== undefined && deployAlreadyScheduled(this.host.db, row.ticket, decision.deployRetry.commit)) return;
-    const outcome = outcomeEventFor(decision);
-    if (outcome !== undefined) this.host.event(outcome.kind, { project: row.project, ticket: row.ticket, payload: { runId: row.run_id, ...outcome.payload } });
+  private deployHistory(): DeployHistory {
+    return { db: this.host.db, now: this.host.now() };
   }
 
   async checkMainUntouched(run: Pick<PrRun, 'runId' | 'project' | 'record'>, before: string, decision: Decision): Promise<Decision> {

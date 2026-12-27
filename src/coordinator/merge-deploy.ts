@@ -3,7 +3,7 @@ import { deliveryModeOf } from '../config.js';
 import type { ProjectConfig } from '../config.js';
 import type { WorkbenchTicket } from '../clients/workbench.js';
 import { activeHold } from '../store/holds.js';
-import { DEPLOY_PENDING_CODE, DEPLOY_RETRY_WINDOW_MS, deployPendingOf, mayRedeploy, openDeployIntent } from './deploy-retry.js';
+import { DEPLOY_PENDING_CODE, DEPLOY_RETRY_WINDOW_MS, deployPendingOf, mayRedeploy, openDeployIntent, redeployedRecently } from './deploy-retry.js';
 import type { DeployPending, RedeployBar } from './deploy-retry.js';
 import { readRunFact } from './run-facts.js';
 import type { Decision } from './finalize.js';
@@ -44,7 +44,12 @@ export function awaitsPullRequest(db: DatabaseSync, project: ProjectConfig, runI
   return deliveryModeOf(project) === 'pr' && deployOnlyOfRun(db, runId) === undefined;
 }
 
-export function mergeDeployDecision(merged: MergedPull, isBarred: RedeployBar): Extract<Decision, { kind: 'blocked' }> {
+export interface DeployHistory {
+  db: DatabaseSync;
+  now: Date;
+}
+
+export function mergeDeployDecision(merged: MergedPull, isBarred: RedeployBar, history: DeployHistory): Extract<Decision, { kind: 'blocked' }> {
   const pending = deployPendingOf({ code: DEPLOY_PENDING_CODE, ...(merged.commit === undefined ? {} : { commit: merged.commit }) });
   if (pending === undefined) {
     return { kind: 'blocked', reason: `The change merged but is not deployed: GitHub named no merge commit for pull request ${merged.url}. Deploy it by hand` };
@@ -52,9 +57,13 @@ export function mergeDeployDecision(merged: MergedPull, isBarred: RedeployBar): 
   if (!mayRedeploy(merged.project, merged.ticket, isBarred)) {
     return { kind: 'blocked', reason: `The change merged but is not deployed: Bullpen may not deploy this ticket on its own. Deploy ${pending.commit} by hand (pull request ${merged.url})` };
   }
+  if (deployScheduledBefore(history, merged.ticket.id, pending.commit)) {
+    return { kind: 'blocked', reason: `The change merged and a deploy was already scheduled for this ticket or commit, so Bullpen will not deploy it again. Check ${pending.commit} is live, else deploy it by hand (pull request ${merged.url})` };
+  }
   return { kind: 'blocked', deployRetry: pending, reason: `The change merged and Bullpen deploys it once, then checks it live. Commit ${pending.commit}, pull request ${merged.url}` };
 }
 
-export function deployAlreadyScheduled(db: DatabaseSync, ticketId: string, commit: string): boolean {
-  return db.prepare("SELECT 1 AS hit FROM events WHERE kind = 'blocked' AND ticket = ? AND json_extract(payload, '$.deployRetryCommit') = ? LIMIT 1").get(ticketId, commit) !== undefined;
+function deployScheduledBefore({ db, now }: DeployHistory, ticketId: string, commit: string): boolean {
+  const scheduled = db.prepare("SELECT 1 AS hit FROM events WHERE kind = 'blocked' AND ticket = ? AND json_extract(payload, '$.deployRetryCommit') = ? LIMIT 1").get(ticketId, commit) !== undefined;
+  return scheduled || redeployedRecently(db, ticketId, commit, now);
 }

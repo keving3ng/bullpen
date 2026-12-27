@@ -122,7 +122,8 @@ deploy-only rerun (see "Deploy-only reruns for merged work") and `deployRetryCom
 same sweep moves it to Ready about 15 minutes later and one run deploys `origin/main`, then goes through the live
 check where the project is enrolled. Each merge commit is scheduled once, also across restarts. A held, ask-first or
 protected ticket is not scheduled: it stays blocked saying the merge is not deployed. A pull request already merged
-when the run hands it off is treated the same way. The scheduled deploy grants one run: dispatch consumes it, after
+when the run hands it off is treated the same way. A commit already scheduled, or a ticket granted a deploy in
+the last 24 hours, is not scheduled again: it is blocked asking for a check or a manual deploy. The scheduled deploy grants one run: dispatch consumes it, after
 checking the ticket's labels and holds again. A grant that is over 24 hours old, held or barred is dropped with a
 `warn` event (`stage: deploy_only`) and the run is a normal PR run with no Keg credential. A deploy-only run that ends
 without deploying (usage limit, requeue, shutdown) is not granted again; deploy that commit by hand. A failed deploy-only run leaves
