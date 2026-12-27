@@ -1806,7 +1806,7 @@ it may start runs in the background.
     acceptance; a test file and its source are one module). A Ready ticket gets a Workbench `depends_on` on each
     ticket with an active claim that names the same file, unless either already reaches the
     other (no cycles). Ready tickets never wait on each other. Each edge is recorded in table `inferred_edges` with a one-line reason, logged as an
-    `inferred_order` event (`result: added`) and noted on the ticket; the refusal then reads
+    `inferred_order` event (`result: added`) and noted on the ticket; removing one posts no comment, only the event. The refusal then reads
     `waiting_on_dependencies: <id> (inferred)`. Only these edges are ever removed, when the earlier ticket is `done`,
     `cancelled` or no longer claimed (`result: cleared`); real prerequisites are never touched, and an inferred edge removed by hand is not
     added again. A ticket naming only bare file names or directories, or more than 8 files, gets no edge and is logged
@@ -2179,7 +2179,7 @@ to Ready, or blocks it with a question for Kevin when that would mean guessing. 
   is a candidate: a `needs_spec` ticket every time it is in `needs_spec`, as before, and a Ready ticket once (a
   `triage` event marks it done). Tickets in any other status (in progress, blocked, review) or under a live claim
   are being handled by someone and are left alone. A Ready ticket she keeps as it is gets no PATCH (no new
-  version), only her comment `first pass done, left in Ready`.
+  version) and no comment (BENCH-344); the `triage` event is the record.
 - **Dispatch waits for her:** auto-dispatch does not start a new Ready ticket (refusal `awaiting_triage`) until
   Tess has triaged it, for at most an hour after it was created (`TRIAGE_WAIT_SECONDS` in `src/triage/events.ts`),
   so a paused or failing triage never stalls the queue. After that hour it is offered as usual and Tess still
@@ -2277,7 +2277,8 @@ to Ready, or blocks it with a question for Kevin when that would mean guessing. 
     authority: provenance, duplicate and dependency rules are code. Their only real effect is on the
     acceptance text Tess writes into empty criteria.
 - **Writes:** Workbench agent `bullpen-triage`. One PATCH under the listed ticket version, then exactly
-  one comment saying what triage did (the ticket's audit trail). A version conflict or any other
+  one comment saying what triage did (the ticket's audit trail); a Ready ticket left unchanged gets neither
+  (BENCH-344). A version conflict or any other
   Workbench refusal skips the ticket this run, with no comment. A failed model query skips that
   ticket; 3 failed queries in a row end the run.
 - **Stuck tickets:** a ticket skipped 3 times at the same Workbench version for a reason of its own

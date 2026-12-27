@@ -120,7 +120,7 @@ test('BULLPEN-318: an edge is never added when it would close a cycle, directly 
 });
 
 test('BULLPEN-318: an inferred edge clears when the earlier ticket is done or cancelled; real prerequisites stay, and an edge removed by hand is not re-added', async () => {
-  for (const [status, why] of [['done', 'done'], ['cancelled', 'cancelled'], ['ready', 'not being worked on'], ['blocked', 'not being worked on']] as const) {
+  for (const status of ['done', 'cancelled', 'ready', 'blocked']) {
     const h = harness({ 'P-1': { priority: 1, status: 'in_progress', claimActive: true, description: 'src/a.ts' }, 'P-2': { priority: 2, description: 'src/a.ts', dependsOn: ['P-50'] }, 'P-50': { status: 'blocked' } });
     await h.sweep();
     await h.sweep();
@@ -129,7 +129,8 @@ test('BULLPEN-318: an inferred edge clears when the earlier ticket is done or ca
     await h.sweep();
     assert.deepEqual(h.patches.at(-1), ['P-2', ['P-50']], status);
     assert.equal(inferredWaitsOf(h.db, 'P-2').size, 0, status);
-    assert.match(h.comments.at(-1) ?? '', new RegExp(`P-1 is ${why}, so the inferred ordering`), status);
+    assert.equal(h.comments.length, 1, `BENCH-344: ${status}: the removal posts no comment`);
+    assert.deepEqual(h.events().at(-1), ['P-2', 'cleared'], status);
   }
   const h = harness({ 'P-1': { priority: 1, status: 'in_progress', claimActive: true, description: 'src/a.ts' }, 'P-2': { priority: 2, description: 'src/a.ts' } });
   await h.sweep();
@@ -160,8 +161,10 @@ test('BULLPEN-319: promoting a ticket to P0 clears its inferred edges while the 
     await h.sweep();
     assert.deepEqual(h.tasks.get('POUR-2')?.dependsOn, ['POUR-50', 'POUR-1'], name);
     h.set('POUR-2', { priority: 0 });
+    const posted = h.comments.length;
     await h.sweep();
     await h.sweep();
+    assert.equal(h.comments.length, posted, `BENCH-344: ${name}: the removal posts no comment`);
     assert.deepEqual(h.tasks.get('POUR-2')?.dependsOn, dependsOn, name);
     assert.equal(inferredWaitsOf(h.db, 'POUR-2').size, 0, name);
     assert.deepEqual(h.events().filter(([ticket]) => ticket === 'POUR-2'), [['POUR-2', 'added'], ['POUR-2', result]], name);
