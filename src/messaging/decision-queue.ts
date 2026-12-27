@@ -9,7 +9,6 @@ import { recordWithdrawnButton } from './withdrawn-buttons.js';
 
 export const QUEUE_READY_DATA = 'dq:ready';
 export const QUEUE_LOG_DATA = 'dq:notices';
-export const SCHEDULED_JOB_REF = 'scheduled-job:';
 const QUEUE_NEXT_DATA = 'dq:next';
 const NEXT_TAP_PATTERN = /^dq:next(?::(\d+))?$/;
 const NEXT_LABEL = 'Next →';

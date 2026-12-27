@@ -143,16 +143,12 @@ test('BULLPEN-491: a published document and an exception with its ticket each ap
   assert.doesNotMatch(wednesday ?? '', /Published|Exceptions/);
 });
 
-test('BULLPEN-502: a scheduled job reply waits for the morning brief instead of sending on its own', async (t) => {
+test('BULLPEN-502: a scheduled job reply is sent at its set time, weekends included, and does not wait for the brief', async (t) => {
   const h = chatHarness(t);
   const app = h.start();
-  h.setNow(new Date('2026-12-01T12:00:00Z'));
-  assert.equal(await app.notifier.notify({ kind: 'command_reply', message: 'prompt_job.reply', text: 'Water the plants today.' }), 'logged');
-  assert.equal(h.chat.size, 0);
-  h.setNow(TUESDAY);
-  await app.brief(TUESDAY);
-  assert.match(h.texts()[0] ?? '', /^Scheduled jobs: Water the plants today\..*\(full text in Log\)$/m);
-  assert.deepEqual(h.chat.get(100)?.buttons, ['dq:notices']);
+  h.setNow(new Date('2026-12-05T12:00:00Z'));
+  assert.equal(await app.notifier.notify({ kind: 'command_reply', message: 'prompt_job.reply', text: 'Water the plants today.' }), 'sent');
+  assert.match(h.texts()[0] ?? '', /Water the plants today\./);
 });
 
 test('BULLPEN-582: on Sunday the weekly digest is the one message and carries the waiting decisions', async (t) => {

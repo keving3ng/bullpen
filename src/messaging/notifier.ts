@@ -6,7 +6,7 @@ import type { Redactor } from '../store/redact.js';
 import { plainMessage, plainRefs } from './plain-refs.js';
 import { isSendFailure } from './send-failure.js';
 import { reportSafely, SerialQueue } from '../async.js';
-import { withdrawQuestion, enqueue, handleQueueTap, isDecisionKind, isLogKind, logEntry, markShown, mustQueue, pausedWalkButtons, postDailyUpdate, postSummaryIfDue, refreshSummary, SCHEDULED_JOB_REF, settleOpen, walkButtonsOn, walkOnFrom } from './decision-queue.js';
+import { withdrawQuestion, enqueue, handleQueueTap, isDecisionKind, isLogKind, logEntry, markShown, mustQueue, pausedWalkButtons, postDailyUpdate, postSummaryIfDue, refreshSummary, settleOpen, walkButtonsOn, walkOnFrom } from './decision-queue.js';
 import type { NewsWindow, QueueHost, QueueItemInput } from './decision-queue.js';
 import { isEmergency } from './emergencies.js';
 import { ownerTicketFor } from './log-owner.js';
@@ -225,13 +225,7 @@ function replyWithNext(deps: NotifierDeps, notice: Notice): Notice {
   return buttons.length === 0 ? notice : { ...notice, buttons };
 }
 
-function holdForNewsletter(deps: NotifierDeps, notice: Notice): Notice {
-  if (deps.decisionQueue !== true || deps.newsletter !== true || notice.message !== 'prompt_job.reply') return notice;
-  return { ...notice, kind: 'job_report', ref: `${SCHEDULED_JOB_REF}${deps.now().toISOString()}` };
-}
-
-async function notifyNow(deps: NotifierDeps, incoming: Notice): Promise<NotifyResult> {
-  const sent = holdForNewsletter(deps, incoming);
+async function notifyNow(deps: NotifierDeps, sent: Notice): Promise<NotifyResult> {
   const original = replyWithNext(deps, asksKevin(sent.message) && isLogKind(sent.kind) ? { ...sent, kind: 'question' } : sent);
   const redacted = deps.redactor.redact(withTicketHeading(original.text, original.tickets));
   const text = original.verbatim === true ? redacted : plainMessage(redacted);

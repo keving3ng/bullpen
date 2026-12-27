@@ -1,9 +1,8 @@
 import { flattenDirectiveText } from '../directive-notice.js';
 
 export const MAX_RELEASE_LINES = 3;
-export const MAX_BRIEF_LINES = 9;
+export const MAX_BRIEF_LINES = 8;
 const MAX_LINE_CHARS = 200;
-const MAX_JOBS_LINE_CHARS = 600;
 const MAX_QUESTION_LINE_CHARS = 2000;
 const MAX_REASON_CHARS = 160;
 const MAX_WHY_CHARS = 300;
@@ -56,7 +55,6 @@ export interface DailyBrief {
   problem?: string;
   published?: string;
   exceptions?: string;
-  jobs?: string;
   firstAction?: string;
   otherActions: number;
   questions: number;
@@ -84,7 +82,6 @@ export function dailyBrief(brief: DailyBrief): string {
   if (brief.problem !== undefined && brief.problem.trim() !== '') lines.push(`Problem: ${oneLine(brief.problem)}`);
   if (brief.published !== undefined) lines.push(`Published since yesterday: ${oneLine(brief.published)}`);
   if (brief.exceptions !== undefined) lines.push(`Exceptions: ${oneLine(brief.exceptions)}`);
-  if (brief.jobs !== undefined) lines.push(`Scheduled jobs: ${oneLine(brief.jobs, MAX_JOBS_LINE_CHARS)}`);
   const waiting = waitingLine(brief);
   if (waiting !== undefined) lines.push(waiting);
   lines.push(...(brief.updates ?? []).map((update) => `• ${oneLine(update)}`));
