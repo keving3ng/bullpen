@@ -3359,6 +3359,8 @@ through the queue (src/messaging/decision-queue.ts, tables `decision_queue` and 
 - Past the queue: `urgent` (ask_kevin or notify_kevin, or a P0 ticket; rings even overnight), questions asked in
   Kevin's conversation, and image questions (their pictures are already out). Conversation replies never queue.
 - Leon sees the queue in his status preface and with the `decision_queue` tool. Events: kind `decision_queue`.
+- BULLPEN-615: the container log has `bullpen: decisions waiting on Kevin: N` (waiting plus open, the number only) at
+  startup, within a minute of a change and at least hourly.
 
 ## Protected docs-only tickets (BULLPEN-175, reverted)
 

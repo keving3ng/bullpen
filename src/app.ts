@@ -141,6 +141,7 @@ import type { ModelWorkload } from './usage/model-calls.js';
 import { perTurnTotals } from './usage/turn-cost.js';
 import { buttonTapText, parseAskTap, recordAskTap } from './messaging/ask-buttons.js';
 import { clearQueueOnce } from './messaging/decision-queue.js';
+import { runDecisionCountLog } from './messaging/decision-count-log.js';
 import { SETTLED_QUEUE_TICKETS } from './messaging/queue-settled.js';
 import type { WorkbenchQuestionCheckClient } from './clients/workbench.js';
 import { createQuestionCheckedRunner, GATEKEEPER_AGENT, GATEKEEPER_READER_AGENT } from './messaging/question-check.js';
@@ -1354,6 +1355,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   let outageRetries: Promise<void> = Promise.resolve();
   let deployRetries: Promise<void> = Promise.resolve();
   let dependencyChecks: Promise<void> = Promise.resolve();
+  let decisionCountLog: Promise<void> = Promise.resolve();
   let shuttingDown: Promise<void> | undefined;
   const healer = buildHealer({
     config,
@@ -1420,6 +1422,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
         memoryUsage: () => cgroupMemoryUsage(), diskUsage: () => diskUsage(config.dataDir), now: () => Date.now(),
       });
       dependencyChecks = runDependencyMonitor({ db, probes, now: () => Date.now(), onError: loopCrash('dependency_check') }, abort.signal);
+      decisionCountLog = runDecisionCountLog({ db, now: () => new Date(), sleep: sleepUnref }, abort.signal, loopCrash('decision_count_log'));
       await listen(server, deps.port);
       supervisor.startBackgroundChecks();
       runPrototypeSync(prototypeSync, abort.signal, loopCrash('prototype_sync'));
@@ -1439,7 +1442,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     abort.abort();
     await waitAtMost(healer?.stop() ?? Promise.resolve(), SHUTDOWN_WAIT_MS);
     await Promise.all(supervisor.activeRuns().map((run) => supervisor.stop(run.runId, SHUTDOWN_REASON)));
-    await waitAtMost(Promise.all([polling.settled(), turns, scheduling.settled(), resending, staleAsks, outageRetries, deployRetries, dependencyChecks, apiSpendCheck, housekeepingTap]), SHUTDOWN_WAIT_MS);
+    await waitAtMost(Promise.all([polling.settled(), turns, scheduling.settled(), resending, staleAsks, outageRetries, deployRetries, dependencyChecks, decisionCountLog, apiSpendCheck, housekeepingTap]), SHUTDOWN_WAIT_MS);
     eventStream.close();
     await closeServer(server);
     await waitAtMost(containers.stop(), SHUTDOWN_WAIT_MS);
