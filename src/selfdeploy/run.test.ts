@@ -640,9 +640,14 @@ test('BULLPEN-583: a carriage return in a changed line cannot forge a file heade
 const LOOSENING_REVIEW = JSON.stringify({ result: JSON.stringify({ findings: [], loosens: 'Anyone may now read the log.' }) });
 
 test('BULLPEN-600: the request carries the whole description, the looser rule and the ticket ids; the separate looser-rule notice goes only to a Keg that does not report it', async () => {
+  const rule = 'Anyone may now read the log.';
   const cases: Array<[string, Record<string, unknown>, number]> = [
     ['old Keg', {}, 1],
-    ['new Keg', { description: null }, 0],
+    ['new Keg echoing this rule with a description', { description: 'x', looser_rule: rule }, 0],
+    ['BULLPEN-600 security: a description alone is no proof the rule is told', { description: 'x' }, 1],
+    ['BULLPEN-600 security: Keg holds no rule', { description: 'x', looser_rule: null }, 1],
+    ['BULLPEN-600 security: Keg holds another rule', { description: 'x', looser_rule: 'Anyone may now read.' }, 1],
+    ['BULLPEN-600 security: Keg has no description to tell it with', { description: null, looser_rule: rule }, 1],
   ];
   for (const [name, extra, announced] of cases) {
     const fake = makeFake({ review: LOOSENING_REVIEW, polls: [{ ...SUCCEEDED_VIEW, ...extra }] });
@@ -653,6 +658,8 @@ test('BULLPEN-600: the request carries the whole description, the looser rule an
     const body = JSON.parse(fake.posts[0] ?? '') as Record<string, unknown>;
     assert.deepEqual([body['description'], body['looser_rule'], body['ticket_ids']], ['The brief now lists releases, so you see what shipped.', 'Anyone may now read the log.', ['BULLPEN-31']], name);
     assert.equal(notices.length, announced, name);
+    assert.ok(fake.printed.some((line) => line.includes(`loosens a rule: ${rule}`)), `${name}: printed either way`);
+    assert.match(fake.writes[0]?.content ?? '', /"looserRule":"Anyone may now read the log\."/, name);
   }
 });
 

@@ -614,8 +614,9 @@ When they differ (or Keg records none) it:
    sentence in full; never cut, left out past 3000 characters), `looser_rule` and `ticket_ids` (BULLPEN-600).
    When the reviewer says the change loosens an approval, login, access or secret rule, Kevin gets one Telegram message
    (sent at once, not put in the log) after Keg accepts it; the message holds nothing. A Keg whose self-deploy views
-   have a `description` key reports the release, the looser rule and a health-watch rollback itself, so Bullpen then
-   sends none of those (nor anything for a superseded deploy); a failure Keg does not report still reaches Kevin. A
+   have a `description` key reports the release and a health-watch rollback itself, so Bullpen then sends neither (nor
+   anything for a superseded deploy). The looser-rule message is skipped only when that self-deploy's view echoes the
+   same `looser_rule` with a non-empty `description`; the fallback live message also names the rule; a failure Keg does not report still reaches Kevin. A
    change held back for rework is a line in the morning brief, not a message. The brief also lists services Keg
    restarted that recovered on their own (`quiet_restarts` in the self-deploy list).
    Autonomy and the active runs are re-checked every 30 s while it runs; once

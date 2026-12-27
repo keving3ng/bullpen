@@ -339,12 +339,13 @@ async function testAndReview(deps: SelfDeployDeps, diff: string, base: string, t
 }
 
 function looserRuleOf(loosens: string | undefined): string | undefined {
-  return loosens?.replace(/\s+/g, ' ').slice(0, MAX_LOOSENS_CHARS);
+  return loosens?.replace(/\s+/g, ' ').slice(0, MAX_LOOSENS_CHARS).trim();
 }
 
-async function kegReportsLooserRule(deps: SelfDeployDeps, connection: KegConnection, id: string): Promise<boolean> {
+async function kegReportsLooserRule(deps: SelfDeployDeps, connection: KegConnection, id: string, rule: string): Promise<boolean> {
   try {
-    return (await getSelfDeploy(connection, id, deps.fetch)).description !== undefined;
+    const view = await getSelfDeploy(connection, id, deps.fetch);
+    return view.looser_rule === rule && Boolean(view.description);
   } catch (error) {
     deps.print(`self-deploy: could not ask Keg whether it reports the loosened rule: ${error instanceof Error ? error.message : String(error)}`);
     return false;
@@ -353,9 +354,10 @@ async function kegReportsLooserRule(deps: SelfDeployDeps, connection: KegConnect
 
 async function announceLoosening(deps: SelfDeployDeps, connection: KegConnection, id: string, loosens: string | undefined, commitSha: string, tickets: readonly string[]): Promise<void> {
   const rule = looserRuleOf(loosens);
-  if (rule === undefined || (await kegReportsLooserRule(deps, connection, id))) return;
+  if (rule === undefined) return;
   const text = `This release loosens a rule: ${rule} (${tickets.join(', ')}). This message needs nothing from you. If you do not want the change, use Roll back once it is live.`;
   deps.print(`self-deploy: ${text}`);
+  if (await kegReportsLooserRule(deps, connection, id, rule)) return;
   try {
     await deps.announceLoosening?.({ commitSha, text });
   } catch (error) {
@@ -458,7 +460,7 @@ async function deploy(deps: SelfDeployDeps): Promise<void> {
   const accepted = await submitOrRefuse(connection, submission, deps.fetch);
   deps.print(JSON.stringify(accepted));
   const summary = releaseReviewOf(verdict, riskCategories(diff).map(({ category }) => category));
-  await recordSelfDeploy(deps, settings, accepted, commitSha, { diff: diffStat, reviewedFiles: verdict.reviewedFiles ?? [], summary }, notes);
+  await recordSelfDeploy(deps, settings, accepted, commitSha, { diff: diffStat, reviewedFiles: verdict.reviewedFiles ?? [], summary }, notes === undefined || looserRule === undefined ? notes : { ...notes, looserRule });
   await announceLoosening(deps, connection, accepted.self_deploy_id, verdict.loosens, commitSha, range.tickets);
   const poll = pollSettingsFrom(deps);
   const outcome = await awaitSelfDeployOutcome(connection, accepted.self_deploy_id, accepted.state, deps.fetch, poll);

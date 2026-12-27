@@ -138,6 +138,7 @@ export interface SelfDeployStatus {
   error: string | null;
   code: string | null;
   description?: string | null;
+  looser_rule?: string | null;
 }
 
 function stringOrNull(value: unknown): string | null {
@@ -163,6 +164,7 @@ function parseStatus(payload: unknown): SelfDeployStatus {
     error: stringOrNull(error),
     code: stringOrNull(code),
     ...('description' in payload ? { description: stringOrNull(payload['description']) } : {}),
+    ...('looser_rule' in payload ? { looser_rule: stringOrNull(payload['looser_rule']) } : {}),
   };
 }
 

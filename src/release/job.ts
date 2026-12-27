@@ -358,7 +358,8 @@ function checkedNotes(notes: ReleaseNotes | undefined): ReleaseNotes | undefined
   if (notes === undefined) return undefined;
   const changes = notes.changes.map((sentence) => (plainProblem(sentence) === undefined ? sentence : UNWRITTEN_SENTENCE));
   const together = notes.together === undefined || plainProblem(notes.together) !== undefined ? undefined : notes.together;
-  return together === undefined ? { changes } : { changes, together };
+  const { looserRule } = notes;
+  return { changes, ...(together === undefined ? {} : { together }), ...(looserRule === undefined ? {} : { looserRule }) };
 }
 
 function blamedTickets(output: string): string[] {
@@ -1571,7 +1572,7 @@ export class ReleaseJob {
       kind: 'job_report',
       message: 'release.live',
       ref: `release:${selfDeployId}:live`,
-      text: [`Bullpen's update is live and healthy. ${row.notes.changes.length === 1 ? 'It brings one change' : `It brings ${row.notes.changes.length} changes`}:`, ...notesLines(row.notes)].join('\n'),
+      text: [`Bullpen's update is live and healthy. ${row.notes.changes.length === 1 ? 'It brings one change' : `It brings ${row.notes.changes.length} changes`}:`, ...notesLines(row.notes), ...(row.notes.looserRule === undefined ? [] : [`⚠ Looser rule: ${row.notes.looserRule}`])].join('\n'),
     });
   }
 
