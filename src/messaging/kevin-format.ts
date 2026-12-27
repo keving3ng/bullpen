@@ -1,7 +1,7 @@
 import { flattenDirectiveText } from '../directive-notice.js';
 
 export const MAX_RELEASE_LINES = 3;
-export const MAX_BRIEF_LINES = 5;
+export const MAX_BRIEF_LINES = 8;
 const MAX_LINE_CHARS = 200;
 const MAX_QUESTION_LINE_CHARS = 2000;
 const MAX_REASON_CHARS = 160;
@@ -59,6 +59,7 @@ export interface DailyBrief {
   otherActions: number;
   questions: number;
   questionsFollow: boolean;
+  updates?: readonly string[];
 }
 
 function counted(count: number, noun: string): string {
@@ -83,5 +84,6 @@ export function dailyBrief(brief: DailyBrief): string {
   if (brief.exceptions !== undefined) lines.push(`Exceptions: ${oneLine(brief.exceptions)}`);
   const waiting = waitingLine(brief);
   if (waiting !== undefined) lines.push(waiting);
+  lines.push(...(brief.updates ?? []).map((update) => `• ${oneLine(update)}`));
   return lines.slice(0, MAX_BRIEF_LINES).join('\n');
 }

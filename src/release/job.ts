@@ -19,6 +19,7 @@ import type { Notice } from '../messaging/notifier.js';
 import { KEG_STAMP_BOT, KEG_STAMP_BOT_URL, parkNoticeRef } from '../messaging/self-deploy-notices.js';
 import { FAILED_STATES, failureReason, PENDING_APPROVAL, SUCCEEDED } from '../selfdeploy/await-outcome.js';
 import { BLOCKED_TICKETS_PREFIX, EXIT_CHANGE_REFUSED, EXIT_KEG_BUSY, KEG_BUSY_CODES, REPRODUCE_LABEL } from '../selfdeploy/run.js';
+import { kegTellsItself } from '../selfdeploy/submit.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import { KegError } from '../clients/keg.js';
 import type { PacerDecision } from '../usage/pacer.js';
@@ -127,6 +128,13 @@ const GATE_WORDS: Record<string, string> = {
   autonomy: 'Bullpen is paused',
   keg_in_flight: 'Keg is still busy with an earlier self-deploy',
 };
+const STILL_OLD = 'so the old version is still running.';
+const STUCK_WORDS: Record<string, string> = {
+  retry_window: `An earlier try did not finish and another is scheduled, ${STILL_OLD} Nothing needed from you.`,
+  autonomy: `Bullpen is paused, ${STILL_OLD} The newer changes ship once it is unpaused.`,
+  keg_in_flight: `Keg is still busy with an earlier update, ${STILL_OLD} Nothing needed from you.`,
+};
+const STUCK_UNKNOWN = `The newer changes have not gone live, ${STILL_OLD}`;
 const HAND_BACK_ATTEMPTS = 2;
 const AUTONOMY_PAUSED = 'autonomy was paused before Keg accepted the release';
 const HTTP_NOT_FOUND = 404;
@@ -161,6 +169,21 @@ const FINDING_TITLE_CHARS = 90;
 const NOTICE_DIGEST_CHARS = 24;
 const FINDING_LABEL = 'release-finding';
 const IMPORTANT_FINDING_PRIORITY = 2;
+
+const FAILURE_WORDS: ReadonlyArray<[RegExp, string]> = [
+  [/succeeded without a passed health watch/, 'It went out, but its health check did not pass.'],
+  [/ rolled_back\b/, 'It failed after going live, so the previous version was put back.'],
+  [/ rejected\b|\(rejected\)/, 'It was rejected, so nothing changed.'],
+  [/ superseded\b|\(superseded\)/, 'A newer update replaced it.'],
+  [/\(rolled_back\)/, 'Keg had already put it back once, so it was not sent again.'],
+  [/tests failed/, 'The tests failed, so the old version is still running.'],
+  [/^the change was refused/, 'The release review turned it down, so the old version is still running.'],
+  [/^gave up after/, `It failed ${MAX_DEFERRED_TRIES} times in a row, so Bullpen stopped trying.`],
+];
+
+function plainFailure(reason: string): string {
+  return FAILURE_WORDS.find(([test]) => test.test(reason))?.[1] ?? 'Bullpen could not confirm that it went live.';
+}
 
 export interface ReleaseKeg {
   liveCommit(): Promise<string | undefined>;
@@ -335,7 +358,8 @@ function checkedNotes(notes: ReleaseNotes | undefined): ReleaseNotes | undefined
   if (notes === undefined) return undefined;
   const changes = notes.changes.map((sentence) => (plainProblem(sentence) === undefined ? sentence : UNWRITTEN_SENTENCE));
   const together = notes.together === undefined || plainProblem(notes.together) !== undefined ? undefined : notes.together;
-  return together === undefined ? { changes } : { changes, together };
+  const { looserRule } = notes;
+  return { changes, ...(together === undefined ? {} : { together }), ...(looserRule === undefined ? {} : { looserRule }) };
 }
 
 function blamedTickets(output: string): string[] {
@@ -717,12 +741,11 @@ export class ReleaseJob {
     const nowMs = this.deps.now().getTime();
     this.behindSinceMs ??= nowMs;
     if (nowMs - this.behindSinceMs < STUCK_NOTICE_AFTER_MS) return;
-    const why = this.lookGate === undefined ? '' : ` Last reason: ${GATE_WORDS[this.lookGate] ?? this.lookGate}.`;
     await this.noticeOnce({
       kind: 'job_report',
       message: 'release.stuck',
       ref: stuckRef(this.behindSinceMs),
-      text: `Bullpen has had changes on main for over 2 hours that are not live (${head.slice(0, 12)}).${why}`,
+      text: `⚠ Bullpen's update is stuck\n${STUCK_WORDS[this.lookGate ?? ''] ?? STUCK_UNKNOWN}`,
     });
   }
 
@@ -803,7 +826,7 @@ export class ReleaseJob {
       joined = await this.deps.supervisor.joinCandidate(this.deps.projectName, { expectedHead: head, candidate: base, branch: live.branch });
     } catch (error) {
       this.event('error', { stage: 'release_join_failed', candidate: base, message: errorMessage(error) });
-      await this.noticeOnce({ kind: 'job_report', message: 'release.join_failed', ref: `release:join:${base}`, text: `Bullpen could not join the live release into main (${oneLine(errorMessage(error), FINDING_LINE_CHARS)}). Main's next release goes ahead, and Keg will ask your tap for it because its base is not on main.` });
+      await this.noticeOnce({ kind: 'job_report', message: 'release.join_failed', ref: `release:join:${base}`, text: "⚠ Bullpen could not tidy up after its last partial update\nThe next update still goes ahead, but Keg will ask for your tap on it." });
       return false;
     }
     this.joined.add(base);
@@ -863,7 +886,7 @@ export class ReleaseJob {
       message: 'release.unknown_blocked',
       ref: `release:unknown:blocked:${[...unknown].sort().join(',')}`,
       text: unknownTicketNotice({ head: plan.head, unknown, commits: plan.commits }),
-    }, UNKNOWN_TICKET_OPTIONS);
+    }, UNKNOWN_TICKET_OPTIONS, unknown);
   }
 
   private async trustedTicketsOf(tickets: readonly string[]): Promise<Pick<Plan, 'trustedTitles' | 'trustedText'> & { unknown: string[] }> {
@@ -896,7 +919,7 @@ export class ReleaseJob {
       kind: 'job_report',
       message: 'release.unknown_untrusted',
       ref: `release:unknown:untrusted:${[...unknown].sort().join(',')}`,
-      text: `Main's unreleased commits name ${unknown.join(', ')}, which Workbench does not have (a typo or a deleted ticket). Bullpen treats them as untrusted and never closes them.`,
+      text: "⚠ Bullpen's next update names work that does not exist\nSome merged changes point to a missing ticket (a typo or a deleted one). Bullpen treats them as untrusted and will not close anything for them.",
     });
   }
 
@@ -914,7 +937,7 @@ export class ReleaseJob {
     const release = { ...this.newRelease(plan), startedAt: this.deps.now().toISOString() };
     recordFinal(this.deps.db, release, reason);
     this.event('deploy', { stage: 'release_already_decided', release: release.id, selfDeployId: decided.id, state: decided.state });
-    if (decided.state !== SUCCEEDED) await this.noticeFailed(plan, reason);
+    if (decided.state !== SUCCEEDED && !kegTellsItself(decided)) await this.noticeFailed(plan, reason);
     return true;
   }
 
@@ -935,11 +958,12 @@ export class ReleaseJob {
     await this.askOnce({
       message: 'release.no_trusted_ticket',
       ref: `release:no-anchor:${head}`,
-      text:
+      text: `⚠ Bullpen cannot ship its newer changes\n${
         tickets.length === 0
-          ? 'Main has Bullpen commits that are not live, but none names a Bullpen ticket, so the release job cannot ship them. Ship them with a ticket.'
-          : `Main has Bullpen work that is not live (${tickets.join(', ')}), but none of those tickets was filed by a trusted creator, so the release job cannot name one for Keg. Ship it from a trusted ticket.`,
-    }, NO_TRUSTED_TICKET_OPTIONS);
+          ? 'None of them names a ticket.'
+          : `None of the ${tickets.length === 1 ? 'work behind them' : `${tickets.length} pieces of work behind them`} was filed by a trusted creator.`
+      } Nothing goes live until it is filed under a trusted ticket.`,
+    }, NO_TRUSTED_TICKET_OPTIONS, tickets);
   }
 
   private selfDeployEnv(plan: Plan): Record<string, string> {
@@ -1273,18 +1297,10 @@ export class ReleaseJob {
       const newlyHeld = candidate.held.filter((id) => !plan.held.includes(id));
       const reason = `the reviewer held ${blamed.join(', ')}; candidate ${candidate.bundle.commit.slice(0, 12)} releases the rest without ${newlyHeld.join(', ')}`;
       endRelease(this.deps.db, row.id, { state: next === undefined ? 'failed' : 'abandoned', reason, at: this.deps.now().toISOString() });
-      this.event('deploy', { stage: 'release_held', release: row.id, held: newlyHeld, blamed, candidate: candidate.bundle.commit, branch: candidate.branch, tickets: next?.tickets ?? [], ...(findings === undefined ? {} : { findings }) });
+      const heldTitles = newlyHeld.map((id) => plan.trustedTitles.get(id) ?? '');
+      this.event('deploy', { stage: 'release_held', release: row.id, held: newlyHeld, heldTitles, nothingShips: next === undefined, blamed, candidate: candidate.bundle.commit, branch: candidate.branch, tickets: next?.tickets ?? [], ...(findings === undefined ? {} : { findings }) });
       recordHeld(this.deps.db, plan.mainRowId ?? row.id, candidate.held, [...new Set([...plan.blamed, ...blamed])]);
       if (!retry) await this.sendBack(row, newlyHeld, blamed, findings);
-      const rest = next?.tickets ?? [];
-      const dependents = newlyHeld.filter((id) => !blamed.includes(id));
-      await this.noticeOnce({
-        kind: 'job_report',
-        message: 'release.held',
-        ref: `release:${row.head}:held`,
-        tickets: newlyHeld.map((id) => ({ id })),
-        text: `The release reviewer found a problem in ${blamed.join(', ')}, so Bullpen holds that change back${dependents.length === 0 ? '' : ` (with ${dependents.join(', ')}, which build on it)`}${next === undefined ? '. What is left names only tickets Workbench does not have, so nothing ships until main moves' : ` and releases the rest (${rest.join(', ')}) without it`}. Main is unchanged; the held work goes back for rework. Nothing for you to do.`,
-      });
       if (next === undefined) {
         this.event('deploy', { stage: 'release_candidate_unnamed', release: row.id, candidate: candidate.bundle.commit });
         return true;
@@ -1445,7 +1461,7 @@ export class ReleaseJob {
       message: 'release.failed',
       ref: `release:unknown:${row.id}`,
       tickets: row.tickets.map((id) => ({ id })),
-      text: `Bullpen could not find out whether its release of ${row.tickets.join(', ')} went live, so those tickets stay open. Asking Keg failed for over 2 hours; the last error: ${last}. Bullpen will not retry this commit; it releases again once main moves.`,
+      text: "⚠ Bullpen cannot tell whether its update went live\nKeg has not answered properly for over 2 hours, so the work stays open. Bullpen will not retry this version; it tries again once something new is merged.",
     });
   }
 
@@ -1498,7 +1514,7 @@ export class ReleaseJob {
       return;
     }
     if (status.state === SUCCEEDED && status.release_id !== null && status.watch_result === WATCH_PASSED) {
-      await this.shipped(row, selfDeployId, status.release_id);
+      await this.shipped(row, selfDeployId, status.release_id, status);
       return;
     }
     if (status.state === SUCCEEDED) {
@@ -1507,11 +1523,12 @@ export class ReleaseJob {
     }
     if (!FAILED_STATES.includes(status.state)) return;
     const reason = `self-deploy ${selfDeployId} ${status.state}: ${failureReason(status)}`;
-    if (KEG_VERDICT_STATES.includes(status.state)) await this.end(row, 'failed', reason);
+    const tellKevin = !kegTellsItself({ state: status.state, watchResult: status.watch_result, description: status.description });
+    if (KEG_VERDICT_STATES.includes(status.state)) await this.end(row, 'failed', reason, undefined, {}, [], { tellKevin });
     else await this.defer(row, reason, deferralKind(status.code !== null && KEG_BUSY_CODES.includes(status.code), status.code ?? ''));
   }
 
-  private async shipped(row: ReleaseRow, selfDeployId: string, releaseId: string): Promise<void> {
+  private async shipped(row: ReleaseRow, selfDeployId: string, releaseId: string, status: SelfDeployStatus): Promise<void> {
     const { deps } = this;
     const release = { selfDeployId, releaseId, commit: row.head, watch: WATCH_PASSED, tickets: row.tickets, closable: row.closable };
     const outcome = await closeShippedTickets(
@@ -1534,7 +1551,7 @@ export class ReleaseJob {
     }
     await this.reportLeftOpen(row, selfDeployId, outcome);
     if (recorded.state !== 'recorded') await this.reportUnrecorded(row, recorded.message);
-    await this.reportLive(row, selfDeployId);
+    if (!status.description) await this.reportLive(row, selfDeployId);
     endRelease(deps.db, row.id, { state: 'succeeded', reason: `release ${releaseId}`, at: deps.now().toISOString() });
     this.event('deploy', { stage: 'release_live', release: row.id, selfDeployId, releaseId, ...outcome });
   }
@@ -1545,7 +1562,7 @@ export class ReleaseJob {
       kind: 'job_report',
       message: 'release.unrecorded',
       ref: 'release:live-record',
-      text: `Bullpen's update is live, but Workbench would not record it (${oneLine(message, FINDING_LINE_CHARS)}), so tickets waiting on it stay blocked until someone records commit ${row.head.slice(0, 12)}.`,
+      text: "⚠ Bullpen's update is live, but Workbench did not record it\nWork waiting on this update stays blocked until the release is recorded there.",
     });
   }
 
@@ -1555,7 +1572,7 @@ export class ReleaseJob {
       kind: 'job_report',
       message: 'release.live',
       ref: `release:${selfDeployId}:live`,
-      text: [`Bullpen's update is live and healthy. ${row.notes.changes.length === 1 ? 'It brings one change' : `It brings ${row.notes.changes.length} changes`}:`, ...notesLines(row.notes)].join('\n'),
+      text: [`Bullpen's update is live and healthy. ${row.notes.changes.length === 1 ? 'It brings one change' : `It brings ${row.notes.changes.length} changes`}:`, ...notesLines(row.notes), ...(row.notes.looserRule === undefined ? [] : [`⚠ Looser rule: ${row.notes.looserRule}`])].join('\n'),
     });
   }
 
@@ -1566,7 +1583,7 @@ export class ReleaseJob {
         message: 'release.untrusted_left_open',
         ref: `release:${selfDeployId}:untrusted`,
         tickets: untrusted.map((id) => ({ id })),
-        text: `Self-deploy ${selfDeployId} is live and carries ${untrusted.join(', ')}, which a trusted creator did not file, so Bullpen left them open. Close them if the work is right?`,
+        text: `⚠ Bullpen's update is live, with some work left open\nIt carries ${untrusted.length === 1 ? 'a change' : `${untrusted.length} changes`} a trusted creator did not file, so Bullpen did not close ${untrusted.length === 1 ? 'it' : 'them'}. Close ${untrusted.length === 1 ? 'it' : 'them'} if the work is right?`,
       }, LEFT_OPEN_OPTIONS);
     }
     if (outcome.failed.length === 0) return;
@@ -1575,7 +1592,7 @@ export class ReleaseJob {
       message: 'release.close_failed',
       ref: `release:${selfDeployId}:stranded`,
       tickets: stranded.map((id) => ({ id })),
-      text: `Self-deploy ${selfDeployId} is live, but Bullpen could not close ${stranded.join(', ')} after ${MAX_CLOSE_ATTEMPTS} tries (${outcome.failed[0]?.message ?? ''}). Close them now?`,
+      text: `⚠ Bullpen's update is live, but some work would not close\nBullpen tried ${MAX_CLOSE_ATTEMPTS} times to close ${stranded.length === 1 ? 'one finished item' : `${stranded.length} finished items`}. Close ${stranded.length === 1 ? 'it' : 'them'} now?`,
     }, LEFT_OPEN_OPTIONS);
   }
 
@@ -1681,7 +1698,7 @@ export class ReleaseJob {
       message: 'release.failed',
       ref: `release:failed:${head}:${reasonDigest}`,
       tickets: tickets.map((id) => ({ id })),
-      text: `The release of ${tickets.join(', ')} did not go live, so those tickets stay open: ${reason}.${findingsSentence(blocking)} Bullpen will not retry this commit; it releases again once main moves.`,
+      text: `⚠ Bullpen's update did not go live\n${plainFailure(reason)}${findingsSentence(blocking)} The work stays open. Bullpen tries again once something new is merged.`,
     });
   }
 
@@ -1704,9 +1721,9 @@ export class ReleaseJob {
     return row;
   }
 
-  private async askOnce(ask: Omit<Notice, 'kind' | 'buttons'> & { ref: string; message: MessageId }, options: readonly string[]): Promise<void> {
+  private async askOnce(ask: Omit<Notice, 'kind' | 'buttons'> & { ref: string; message: MessageId }, options: readonly string[], named: readonly string[] = (ask.tickets ?? []).map((heading) => heading.id)): Promise<void> {
     if (this.deps.notify === undefined || noticeRecorded(this.deps.db, 'question', ask.ref)) return;
-    const askId = appendEvent(this.deps.db, this.deps.redactor, { actor: ACTOR, kind: 'ask', payload: { question: ask.text, options } });
+    const askId = appendEvent(this.deps.db, this.deps.redactor, { actor: ACTOR, kind: 'ask', payload: { question: ask.text, options, ...(named.length === 0 ? {} : { tickets: named }) } });
     const tickets = (ask.tickets ?? []).map((heading) => heading.id);
     await this.noticeOnce({ ...ask, kind: 'question', buttons: askButtons(askId, options), decision: { tickets, key: ask.ref } });
   }

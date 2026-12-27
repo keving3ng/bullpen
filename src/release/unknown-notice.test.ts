@@ -13,9 +13,10 @@ test('BULLPEN-302: the refusal names the missing ticket and only the commits tha
       { sha: 'e78a775ffff00000111122223333444455556666', subject: 'BULLPEN-290: unrelated change' },
     ],
   });
-  assert.match(text, /BULLPEN-297, which Workbench does not have/);
-  assert.match(text, /^  BULLPEN-297: add the relay$/m);
+  assert.match(text, /name a ticket that does not exist/);
+  assert.match(text, /^• add the relay$/m);
   assert.doesNotMatch(text, /63a673e0/);
-  assert.doesNotMatch(text, /BULLPEN-290/);
-  assert.match(text, /Create or fix BULLPEN-297 in Workbench/);
+  assert.doesNotMatch(text, /unrelated change/);
+  assert.doesNotMatch(text, /BULLPEN-\d/, 'BULLPEN-600: no ticket numbers in the text');
+  assert.match(text, /Leon files the missing ticket.*run `keg deploy bullpen`/);
 });

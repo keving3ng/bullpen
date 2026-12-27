@@ -1,5 +1,5 @@
-import { parseSelfDeployList, SELF_DEPLOYS_LIST_LIMIT, SELF_DEPLOYS_LIST_PATH } from './keg-self-deploys.js';
-import type { KegSelfDeployRow } from './keg-self-deploys.js';
+import { parseQuietRestarts, parseSelfDeployList, SELF_DEPLOYS_LIST_LIMIT, SELF_DEPLOYS_LIST_PATH } from './keg-self-deploys.js';
+import type { KegSelfDeployRow, QuietRestart } from './keg-self-deploys.js';
 import { isRecord } from '../errors.js';
 
 export interface KegServiceStatus {
@@ -45,6 +45,7 @@ export interface KegMinterClient {
   revokeCredential(id: string, minterToken: string): Promise<void>;
   serviceCatalog(minterToken: string): Promise<KegServiceCatalog>;
   listSelfDeploys(sinceIso: string, minterToken: string): Promise<KegSelfDeployRow[]>;
+  listQuietRestarts(minterToken: string): Promise<QuietRestart[]>;
 }
 
 export class KegError extends Error {
@@ -216,6 +217,9 @@ export function createKegMinterClient(opts: KegMinterClientOptions): KegMinterCl
       const rows = parseSelfDeployList(payload, sinceMs);
       if (rows === undefined) throw new KegError('keg self-deploy list has no items', STATUS_BAD_RESPONSE);
       return rows;
+    },
+    async listQuietRestarts(minterToken) {
+      return parseQuietRestarts(await send({ method: 'GET', path: `${SELF_DEPLOYS_LIST_PATH}?limit=${SELF_DEPLOYS_LIST_LIMIT}&quiet_restarts=shown`, token: minterToken }));
     },
   };
 }

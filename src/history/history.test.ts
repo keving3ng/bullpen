@@ -182,6 +182,7 @@ test('BULLPEN-267: ticket timelines give stage counts and median waits, each tic
     'Operator: prepare Manta plan for Workbench abc and request Kevin\'s release approval',
     'Operator: release Workbench abc through Manta once its tests and an independent review pass',
     'Operator: release Workbench abc through Manta once its tests and an independent review pass; ask Kevin first if it changes logins, secrets, access or approval rules, or deletes data',
+    'Operator: release Workbench abc through Manta once its tests and an independent review pass, then record the live release with record_live_release, covering every commit in this release that a blocked ticket waits on; ask Kevin first if it changes logins, secrets, access or approval rules, or deletes data',
   ];
   for (const action of operatorActions) {
     const blocker = { cause: 'verification', reason: 'PRIVATE', resolution: { owner: 'external_party', action } };

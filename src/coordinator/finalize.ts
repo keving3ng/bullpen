@@ -111,7 +111,7 @@ function mergedCommitOf(result: CoordinatorResult): string | undefined {
 }
 
 function operatorReleaseAction(commit: string): string {
-  return `Operator: release Workbench ${commit} through Manta once its tests and an independent review pass; ask Kevin first if it changes logins, secrets, access or approval rules, or deletes data`;
+  return `Operator: release Workbench ${commit} through Manta once its tests and an independent review pass, then record the live release with record_live_release, covering every commit in this release that a blocked ticket waits on; ask Kevin first if it changes logins, secrets, access or approval rules, or deletes data`;
 }
 
 function blockedResolution(decision: Extract<Decision, { kind: 'blocked' }>): Record<string, unknown> {

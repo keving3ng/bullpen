@@ -622,6 +622,10 @@ CREATE TABLE IF NOT EXISTS agent_run_records (
   record TEXT NOT NULL,
   PRIMARY KEY (run_id, seq)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS brief_quiet_restarts (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  last_shown INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS run_state (
   run_id TEXT PRIMARY KEY,
   deadline_at TEXT,

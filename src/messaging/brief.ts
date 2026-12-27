@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { z } from 'zod';
 import { KEG_MINTER_NAME } from '../clients/keg.js';
-import type { KegSelfDeployRow } from '../clients/keg-self-deploys.js';
+import type { KegSelfDeployRow, QuietRestart } from '../clients/keg-self-deploys.js';
 import { parkedSelfDeploys } from '../coordinator/awaiting-deploy.js';
 import type { ParkedSelfDeploy } from '../coordinator/awaiting-deploy.js';
 import { flattenDirectiveText } from '../directive-notice.js';
@@ -77,6 +78,7 @@ export interface BriefInput {
   openQuestions: number;
   missingKegTokens: string[];
   selfDeploys?: KegSelfDeployRow[];
+  quietRestarts?: readonly QuietRestart[];
   learnedLine?: string;
   staleWaits?: StaleWaitGroup[];
   failoverLine?: string;
@@ -579,6 +581,41 @@ function briefBase(input: BriefInput): ReportBase {
   return { stats, titleOf, parked, wanted };
 }
 
+const HELD_STAGE = 'release_held';
+const MAX_NAMED_HELD = 3;
+const MAX_HELD_TITLE_LENGTH = 45;
+
+const HeldPayload = z.object({ held: z.array(z.string()), heldTitles: z.array(z.string()).default([]), nothingShips: z.boolean().default(false) });
+
+function reworkLines(input: BriefInput): string[] {
+  const rows = input.db.prepare("SELECT payload FROM events WHERE kind = 'deploy' AND json_extract(payload, '$.stage') = ? AND ts > ? AND ts <= ? ORDER BY id")
+    .all(HELD_STAGE, input.since.toISOString(), input.now.toISOString());
+  const held = new Map<string, string | undefined>();
+  let nothingShips = false;
+  for (const row of rows) {
+    const parsed = HeldPayload.safeParse(JSON.parse(String(row['payload'])));
+    if (!parsed.success) continue;
+    parsed.data.held.forEach((id, index) => held.set(id, parsed.data.heldTitles[index] || undefined));
+    nothingShips = parsed.data.nothingShips;
+  }
+  if (held.size === 0) return [];
+  const titles = [...held.values()].filter((title) => title !== undefined).slice(0, MAX_NAMED_HELD).map((title) => `“${flatten(title, MAX_HELD_TITLE_LENGTH)}”`);
+  const more = held.size - titles.length;
+  const named = titles.length === 0 ? `${held.size} ${plural(held.size, 'change', 'changes')}` : `${titles.join(', ')}${more === 0 ? '' : ` and ${more} more`}`;
+  const sentBack = `The release review sent ${named} back for rework.`;
+  return nothingShips ? [sentBack, 'Nothing else can ship until something new is merged.'] : [sentBack];
+}
+
+function quietRestartLine(input: BriefInput): string | undefined {
+  const oldestFirst = [...(input.quietRestarts ?? [])].sort((a, b) => a.atMs - b.atMs);
+  const services = [...new Set(oldestFirst.map((restart) => flatten(restart.service, MAX_REASON_LENGTH)))];
+  return services.length === 0 ? undefined : `Restarted on their own and recovered: ${services.join(', ')}.`;
+}
+
+function updateLines(input: BriefInput): string[] {
+  return compact([...reworkLines(input), quietRestartLine(input)]);
+}
+
 export function briefDetail(input: BriefInput): string {
   const { stats, titleOf, parked, wanted } = briefBase(input);
   const since = dayTime(input.since, input.tz);
@@ -593,6 +630,7 @@ export function briefDetail(input: BriefInput): string {
     ...done,
     ...stuck,
     ...newsLines(input),
+    ...updateLines(input).map(bullet),
     ...(input.flow === undefined ? [] : flowLines(input.flow)),
     ...(input.dependencies === undefined ? [] : dependencyLines(input.dependencies, input.tz)),
     ...fyiSection([
@@ -754,6 +792,7 @@ export function buildBrief(input: BriefInput): string {
     otherActions: actions.reduce((sum, item) => sum + item.items, 0) - (actions[0]?.items ?? 0),
     questions,
     questionsFollow: input.newsletter !== true && questions > 0 && asked >= questions,
+    updates: updateLines(input),
   });
 }
 
@@ -799,6 +838,7 @@ export interface BriefRunnerDeps {
   staleWaits?: () => Promise<StaleWaitGroup[]>;
   failoverLine?: () => string;
   selfDeploys?: (sinceIso: string) => Promise<KegSelfDeployRow[]>;
+  quietRestarts?: () => Promise<QuietRestart[]>;
   ticketState?: (id: string) => Promise<TicketState>;
   flow?: () => Promise<Flow | undefined>;
   dependencies?: (now: Date, windowMs: number) => DependencyHealth;
@@ -896,6 +936,23 @@ async function selfDeploysOrUndefined(deps: BriefRunnerDeps, now: Date, windowMs
     appendEvent(deps.db, deps.redactor, { actor: BRIEF_ACTOR, kind: 'error', payload: { stage: 'brief_self_deploys', message } });
     return undefined;
   }
+}
+
+async function unshownQuietRestarts(deps: BriefRunnerDeps): Promise<QuietRestart[]> {
+  try {
+    const listed = (await deps.quietRestarts?.()) ?? [];
+    const lastShown = Number(deps.db.prepare('SELECT last_shown FROM brief_quiet_restarts WHERE id = 1').get()?.['last_shown'] ?? 0);
+    return listed.filter((restart) => restart.id > lastShown);
+  } catch (error) {
+    logSendFailure(deps, 'brief_quiet_restarts', error);
+    return [];
+  }
+}
+
+function markQuietRestartsShown(db: DatabaseSync, shown: readonly QuietRestart[]): void {
+  if (shown.length === 0) return;
+  db.prepare('INSERT INTO brief_quiet_restarts (id, last_shown) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET last_shown = excluded.last_shown')
+    .run(Math.max(...shown.map((restart) => restart.id)));
 }
 
 function logSendFailure(deps: BriefRunnerDeps, stage: string, error: unknown): void {
@@ -1036,6 +1093,7 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
     const now = dailyUpdatePostedAt(deps.db, ref) ?? deps.now();
     const since = reportWindowStart(deps, 'brief', job, now, FIRST_BRIEF_LOOKBACK_MS);
     const selfDeploys = await selfDeploysOrUndefined(deps, now);
+    const quietRestarts = await unshownQuietRestarts(deps);
     const decisions = await openDecisions(deps, now);
     const { titles, resolved } = await readTickets(deps, since, now);
     const readyCount = await readyCountOrUndefined(deps);
@@ -1061,6 +1119,7 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
       resolved,
       titles,
       ...(selfDeploys === undefined ? {} : { selfDeploys }),
+      quietRestarts,
       ...(deps.learnedLine === undefined ? {} : { learnedLine: deps.learnedLine() }),
       ...(staleWaits === undefined ? {} : { staleWaits }),
       ...(deps.failoverLine === undefined ? {} : { failoverLine: deps.failoverLine() }),
@@ -1071,6 +1130,7 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
     const predicted = buildBrief(input);
     if (!(await sendSummary(deps, { kind: 'brief', text: predicted, ref, ...(buttons.length === 0 ? {} : { buttons }) }))) return 'error';
     held.clear();
+    markQuietRestartsShown(deps.db, quietRestarts);
     await sendTriageQuestions(deps, since, now);
     const actual: BriefInput = { ...input, decisionPlaces: await sendTicketDecisions(deps, decisions.picked) };
     recordReport(deps.db, deps.redactor, { kind: 'brief', at: now.toISOString(), summary: predicted, detail: briefDetail(actual) });

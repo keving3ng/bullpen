@@ -10,6 +10,8 @@ export const UNWRITTEN_SENTENCE = 'One more change to Bullpen that could not be 
 export const UNWRITTEN_TOGETHER = 'They are the changes merged since the last update';
 const MAX_TITLE_CHARS = 120;
 const MAX_SUMMARY_CHARS = 500;
+const MAX_DESCRIPTION_CHARS = 3000;
+const MAX_DESCRIPTION_SENTENCES = 3;
 const ELLIPSIS = '…';
 const INPUT_TAG = 'release';
 
@@ -27,6 +29,8 @@ export type ReleaseTicketInput = z.infer<typeof ReleaseTicketSchema>;
 export interface ReleaseNotes {
   changes: string[];
   together?: string;
+  summary?: string;
+  looserRule?: string;
 }
 
 export function parseReleasePlain(raw: string | undefined): ReleaseTicketInput[] | undefined {
@@ -75,6 +79,7 @@ function oneLine(text: string): string {
 const WriterAnswer = z.object({
   changes: z.array(z.object({ ticket: z.string(), sentence: z.string() })).default([]),
   together: z.string().nullish(),
+  summary: z.string().nullish(),
 });
 const WriterEnvelope = z.object({ is_error: z.boolean().optional(), result: z.string() });
 const CODE_FENCE = /^```(?:json)?\s*([\s\S]*?)\s*```$/;
@@ -87,8 +92,18 @@ function parseJson(text: string): unknown {
   }
 }
 
-function parseWriter(stdout: string): { sentences: Map<string, string>; together: string | undefined } {
-  const empty = { sentences: new Map<string, string>(), together: undefined };
+interface WriterReply {
+  sentences: Map<string, string>;
+  together: string | undefined;
+  summary: string | undefined;
+}
+
+function noReply(): WriterReply {
+  return { sentences: new Map(), together: undefined, summary: undefined };
+}
+
+function parseWriter(stdout: string): WriterReply {
+  const empty = noReply();
   const envelope = WriterEnvelope.safeParse(parseJson(stdout));
   if (!envelope.success || envelope.data.is_error === true) return empty;
   const trimmed = envelope.data.result.trim();
@@ -96,7 +111,8 @@ function parseWriter(stdout: string): { sentences: Map<string, string>; together
   if (!answer.success) return empty;
   const sentences = new Map(answer.data.changes.map(({ ticket, sentence }) => [ticket.trim().toUpperCase(), oneLine(sentence)]));
   const together = oneLine(answer.data.together ?? '');
-  return { sentences, together: together === '' ? undefined : together };
+  const summary = oneLine(answer.data.summary ?? '');
+  return { sentences, together: together === '' ? undefined : together, summary: summary === '' ? undefined : summary };
 }
 
 function ticketBlock(ticket: ReleaseTicketInput, index: number, rejected: string | undefined): string {
@@ -109,6 +125,7 @@ function ticketBlock(ticket: ReleaseTicketInput, index: number, rejected: string
 }
 
 export function buildWriterPrompt(tickets: readonly ReleaseTicketInput[], wanted: ReadonlyMap<string, string | undefined>, needTogether: boolean): string {
+  const needSummary = tickets.length > MAX_DESCRIPTION_SENTENCES;
   const blocks = tickets.map((ticket, index) => ticketBlock(ticket, index, wanted.get(ticket.id)));
   const ids = tickets.filter((ticket) => wanted.has(ticket.id)).map((ticket) => ticket.id);
   return `You write release notes for Kevin, who owns Bullpen (his team of coding agents) and reads them on his phone.
@@ -122,11 +139,11 @@ ${neutraliseTag(blocks.join('\n\n'), INPUT_TAG)}
 Write one sentence for each of these ids: ${ids.length === 0 ? '(none)' : ids.join(', ')}.
 - Say what Kevin would notice, then why it was done ("Bullpen now waits for running work before it restarts, so a release no longer cuts runs off").
 - When Kevin would notice nothing, start with "${BEHIND_THE_SCENES}" and give the purpose.
-${needTogether ? '- Also write "together": one sentence on why these changes go together in one update.\n' : ''}Rules for every sentence: everyday words, at most ${MAX_SENTENCE_CHARS} characters, and never a ticket code or id, file name, path, commit hash,
+${needTogether ? '- Also write "together": one sentence on why these changes go together in one update.\n' : ''}${needSummary ? `- Also write "summary": 1 to ${MAX_DESCRIPTION_SENTENCES} sentences saying what is different for Kevin across all the changes, and why.\n` : ''}Rules for every sentence: everyday words, at most ${MAX_SENTENCE_CHARS} characters, and never a ticket code or id, file name, path, commit hash,
 code identifier (camelCase, snake_case, function names), backticks or a reviewer's note.
 
 Answer with only this JSON object:
-{"changes": [{"ticket": "<id>", "sentence": "<sentence>"}]${needTogether ? ', "together": "<sentence>"' : ''}}`;
+{"changes": [{"ticket": "<id>", "sentence": "<sentence>"}]${needTogether ? ', "together": "<sentence>"' : ''}${needSummary ? ', "summary": "<sentences>"' : ''}}`;
 }
 
 function clip(text: string, max: number): string {
@@ -143,22 +160,24 @@ export async function writeReleaseNotes(tickets: readonly ReleaseTicketInput[], 
     else wanted.set(ticket.id, problem === undefined ? undefined : `its summary: ${problem}`);
   }
   let together: string | undefined;
+  let summary: string | undefined;
   const needTogether = (): boolean => tickets.length > 1 && together === undefined;
   for (let pass = 0; pass <= MAX_REWRITES && (wanted.size > 0 || needTogether()); pass += 1) {
     const answer = await writerPass(claude, buildWriterPrompt(tickets, wanted, needTogether()));
     for (const id of [...wanted.keys()]) acceptWritten(id, answer.sentences.get(id.toUpperCase()), sentences, wanted);
     if (needTogether() && answer.together !== undefined && plainProblem(answer.together) === undefined) together = answer.together;
+    if (answer.summary !== undefined && isShortSummary(answer.summary)) summary = answer.summary;
   }
   const changes = tickets.map((ticket) => sentences.get(ticket.id) ?? UNWRITTEN_SENTENCE);
   if (tickets.length <= 1) return { changes };
-  return { changes, together: together ?? UNWRITTEN_TOGETHER };
+  return { changes, together: together ?? UNWRITTEN_TOGETHER, ...(summary === undefined ? {} : { summary }) };
 }
 
 async function writerPass(claude: ClaudeRunner, prompt: string): Promise<ReturnType<typeof parseWriter>> {
   try {
     return parseWriter(await claude(prompt));
   } catch {
-    return { sentences: new Map(), together: undefined };
+    return noReply();
   }
 }
 
@@ -170,6 +189,31 @@ function acceptWritten(id: string, written: string | undefined, sentences: Map<s
   }
   sentences.set(id, written);
   wanted.delete(id);
+}
+
+function sentencesOf(text: string): string[] {
+  return text.split(/(?<=[.!?])\s+/);
+}
+
+function isShortSummary(text: string): boolean {
+  const sentences = sentencesOf(text);
+  return sentences.length <= MAX_DESCRIPTION_SENTENCES && sentences.every((sentence) => plainProblem(sentence) === undefined);
+}
+
+function ended(sentence: string): string {
+  return /[.!?]$/.test(sentence) ? sentence : `${sentence}.`;
+}
+
+function descriptionSentences({ changes, together, summary }: ReleaseNotes): string[] {
+  if (changes.includes(UNWRITTEN_SENTENCE)) return changes;
+  if (changes.length > MAX_DESCRIPTION_SENTENCES) return summary === undefined ? changes : [summary];
+  const lead = together === undefined || together === UNWRITTEN_TOGETHER || changes.length >= MAX_DESCRIPTION_SENTENCES ? [] : [together];
+  return [...lead, ...changes];
+}
+
+export function releaseDescription(notes: ReleaseNotes): string | undefined {
+  const description = descriptionSentences(notes).map(ended).join(' ');
+  return description.length > MAX_DESCRIPTION_CHARS ? undefined : description;
 }
 
 export function notesTitle(notes: ReleaseNotes): string {

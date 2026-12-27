@@ -27,6 +27,9 @@ export interface SelfDeploySubmission {
   title: string;
   review: KegReview;
   notes?: ReleaseNotes;
+  description?: string;
+  looserRule?: string;
+  ticketIds?: readonly string[];
 }
 
 export interface SelfDeployAccepted {
@@ -46,10 +49,16 @@ export function selfDeployIdempotencyKey(ticket: string, commitSha: string, atte
 }
 
 export function selfDeployBody(submission: SelfDeploySubmission): JsonRecord {
-  const { notes } = submission;
+  const { notes, description, looserRule, ticketIds } = submission;
+  const told = {
+    ...(description === undefined ? {} : { description }),
+    ...(looserRule === undefined ? {} : { looser_rule: looserRule }),
+    ...(ticketIds === undefined ? {} : { ticket_ids: ticketIds }),
+  };
   const plain = notes === undefined ? {} : { changes: notes.changes, ...(notes.together === undefined ? {} : { why_together: notes.together }) };
   return {
     ...plain,
+    ...told,
     commit_sha: submission.commitSha,
     workbench_task_id: submission.workbenchTaskId,
     idempotency_key: selfDeployIdempotencyKey(submission.workbenchTaskId, submission.commitSha, submission.attempt),
@@ -128,6 +137,8 @@ export interface SelfDeployStatus {
   watch_reason: string | null;
   error: string | null;
   code: string | null;
+  description?: string | null;
+  looser_rule?: string | null;
 }
 
 function stringOrNull(value: unknown): string | null {
@@ -152,7 +163,25 @@ function parseStatus(payload: unknown): SelfDeployStatus {
     watch_reason: stringOrNull(watchRecord['reason']),
     error: stringOrNull(error),
     code: stringOrNull(code),
+    ...('description' in payload ? { description: stringOrNull(payload['description']) } : {}),
+    ...('looser_rule' in payload ? { looser_rule: stringOrNull(payload['looser_rule']) } : {}),
   };
+}
+
+const ROLLED_BACK_STATE = 'rolled_back';
+const PASSED_WATCH = 'passed';
+const SUPERSEDED_STATE = 'superseded';
+
+export interface KegOutcome {
+  state: string;
+  watchResult: string | null;
+  description?: string | null | undefined;
+}
+
+export function kegTellsItself({ state, watchResult, description }: KegOutcome): boolean {
+  if (description === undefined) return false;
+  if (state === SUPERSEDED_STATE) return watchResult === SUPERSEDED_STATE;
+  return state === ROLLED_BACK_STATE && watchResult !== null && watchResult !== PASSED_WATCH;
 }
 
 export async function getSelfDeploy(connection: KegConnection, id: string, fetchFn: typeof fetch): Promise<SelfDeployStatus> {

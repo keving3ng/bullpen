@@ -164,6 +164,23 @@ test('LEON-NOTICE-4: when the approval notice cannot be edited, one plain resolu
   assert.deepEqual(refsOf(s.db), [parkNoticeRef(SD_ID), resolutionNoticeRef(SD_ID)]);
 });
 
+test('BULLPEN-600: a Keg that reports health rollbacks and superseded deploys itself is not repeated; other endings still reach Kevin', async () => {
+  const health = { code: 'health_failed', watch_result: 'failed' };
+  const cases: Array<[string, SelfDeployStatus, number]> = [
+    ['health rollback, old Keg', view('rolled_back', health), 2],
+    ['health rollback, new Keg', view('rolled_back', { ...health, description: null }), 1],
+    ['replaced during the watch, new Keg', view('superseded', { watch_result: 'superseded', description: null }), 1],
+    ['superseded before the watch, new Keg', view('superseded', { description: null }), 2],
+    ['build failed, new Keg', view('failed', { error: 'the image build failed', description: null }), 2],
+  ];
+  for (const [name, ended, sent] of cases) {
+    const s = setup({ views: [view('pending_approval'), ended], editFails: true });
+    await s.awaiting.recheck();
+    await s.awaiting.recheck();
+    assert.equal(s.sent.length, sent, name);
+  }
+});
+
 test('the resolution line is deduped by self-deploy id too, also when it was asked as a question (LEON-LOG-9)', async () => {
   for (const kind of ['job_report', 'question']) {
     const s = setup({ views: [view('pending_approval'), view('failed', { error: 'the image build failed' })], editFails: true });

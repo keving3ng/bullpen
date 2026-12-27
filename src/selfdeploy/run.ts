@@ -3,14 +3,14 @@ import { blockedTickets, runReviewer, toKegReview } from './reviewer.js';
 import type { ClaudeRunner, DiffPart, ReviewFinding, ReviewTicket, ReviewVerdict } from './reviewer.js';
 import { awaitSelfDeployOutcome, DEFAULT_POLL_INTERVAL_MS, DEFAULT_POLL_TIMEOUT_MS, failureReason } from './await-outcome.js';
 import type { PollSettings, SelfDeployOutcome } from './await-outcome.js';
-import { COMMIT_SHA_PATTERN, lastSucceededCommit, listRecentSelfDeploys, liveReleaseCommit, refusalReason, submitSelfDeploy } from './submit.js';
+import { COMMIT_SHA_PATTERN, getSelfDeploy, lastSucceededCommit, listRecentSelfDeploys, liveReleaseCommit, refusalReason, submitSelfDeploy } from './submit.js';
 import type { KegConnection, SelfDeployAccepted, SelfDeploySubmission } from './submit.js';
 import type { KegReview } from './reviewer.js';
 import { releaseReviewOf } from './review-record.js';
 import type { ReleaseReview } from './review-record.js';
 import { riskCategories } from './risk.js';
 import { readDesignDocs, relevantDesign } from './design-docs.js';
-import { notesSummary, notesTitle, parseReleasePlain, RELEASE_PLAIN_ENV, writeReleaseNotes } from './plain-notes.js';
+import { notesSummary, notesTitle, parseReleasePlain, releaseDescription, RELEASE_PLAIN_ENV, writeReleaseNotes } from './plain-notes.js';
 import type { ReleaseNotes, ReleaseTicketInput } from './plain-notes.js';
 import { baseProblem, handOffNote, parseAlsoTickets, ticketsNamedBy } from './scope-check.js';
 import type { RangeCommit } from './scope-check.js';
@@ -48,6 +48,8 @@ const REMOTE = 'origin';
 const MAIN_REF = 'origin/main';
 const MAX_TITLE_CHARS = 120;
 const MAX_LOOSENS_CHARS = 300;
+const MAX_TICKET_IDS = 40;
+const KEG_TASK_ID = /^[A-Z][A-Z0-9]{0,15}-[0-9]{1,7}$/;
 const PLAIN_DIFF_FLAGS = ['--no-renames', '--no-ext-diff', '--no-textconv'];
 
 interface RunSettings {
@@ -337,11 +339,26 @@ async function testAndReview(deps: SelfDeployDeps, diff: string, base: string, t
   return review;
 }
 
-async function announceLoosening(deps: SelfDeployDeps, loosens: string | undefined, commitSha: string, tickets: readonly string[]): Promise<void> {
-  if (loosens === undefined) return;
-  const rule = loosens.replace(/\s+/g, ' ').slice(0, MAX_LOOSENS_CHARS);
+function looserRuleOf(loosens: string | undefined): string | undefined {
+  return loosens?.replace(/\s+/g, ' ').slice(0, MAX_LOOSENS_CHARS).trim();
+}
+
+async function kegReportsLooserRule(deps: SelfDeployDeps, connection: KegConnection, id: string, rule: string): Promise<boolean> {
+  try {
+    const view = await getSelfDeploy(connection, id, deps.fetch);
+    return view.looser_rule === rule && Boolean(view.description);
+  } catch (error) {
+    deps.print(`self-deploy: could not ask Keg whether it reports the loosened rule: ${error instanceof Error ? error.message : String(error)}`);
+    return false;
+  }
+}
+
+async function announceLoosening(deps: SelfDeployDeps, connection: KegConnection, id: string, loosens: string | undefined, commitSha: string, tickets: readonly string[]): Promise<void> {
+  const rule = looserRuleOf(loosens);
+  if (rule === undefined) return;
   const text = `This release loosens a rule: ${rule} (${tickets.join(', ')}). This message needs nothing from you. If you do not want the change, use Roll back once it is live.`;
   deps.print(`self-deploy: ${text}`);
+  if (await kegReportsLooserRule(deps, connection, id, rule)) return;
   try {
     await deps.announceLoosening?.({ commitSha, text });
   } catch (error) {
@@ -436,13 +453,16 @@ async function deploy(deps: SelfDeployDeps): Promise<void> {
   if (kegReview === undefined) throw new Refusal('the reviewer blocked the change');
   const notes = settings.releasePlain === undefined ? undefined : await writeReleaseNotes(settings.releasePlain, deps.claude);
   const { title, review } = plainRequest(settings.ticket.title, kegReview, verdict, diff, notes);
-  const submission = { commitSha, workbenchTaskId: settings.ticket.id, title, review, ...(notes === undefined ? {} : { notes }), attempt };
+  const description = notes === undefined ? undefined : releaseDescription(notes);
+  const looserRule = looserRuleOf(verdict.loosens);
+  const told = { ticketIds: range.tickets.filter((id) => KEG_TASK_ID.test(id)).slice(0, MAX_TICKET_IDS), ...(description === undefined ? {} : { description }), ...(looserRule === undefined ? {} : { looserRule }) };
+  const submission = { commitSha, workbenchTaskId: settings.ticket.id, title, review, ...(notes === undefined ? {} : { notes }), ...told, attempt };
   deps.reportUsage();
   const accepted = await submitOrRefuse(connection, submission, deps.fetch);
   deps.print(JSON.stringify(accepted));
   const summary = releaseReviewOf(verdict, riskCategories(diff).map(({ category }) => category));
-  await recordSelfDeploy(deps, settings, accepted, commitSha, { diff: diffStat, reviewedFiles: verdict.reviewedFiles ?? [], summary }, notes);
-  await announceLoosening(deps, verdict.loosens, commitSha, range.tickets);
+  await recordSelfDeploy(deps, settings, accepted, commitSha, { diff: diffStat, reviewedFiles: verdict.reviewedFiles ?? [], summary }, notes === undefined || looserRule === undefined ? notes : { ...notes, looserRule });
+  await announceLoosening(deps, connection, accepted.self_deploy_id, verdict.loosens, commitSha, range.tickets);
   const poll = pollSettingsFrom(deps);
   const outcome = await awaitSelfDeployOutcome(connection, accepted.self_deploy_id, accepted.state, deps.fetch, poll);
   reportOutcome(deps, accepted.self_deploy_id, outcome, poll.timeoutMs);

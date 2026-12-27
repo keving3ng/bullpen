@@ -962,3 +962,41 @@ test('LEON-LOG-5: the morning brief carries no log counter', async () => {
   assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
   assert.doesNotMatch(h.sent[0] ?? '', /Log:|since you last opened/);
 });
+
+test('BULLPEN-600: the brief names each quiet restart once, also one Keg lists late or one a failed read or send missed', async () => {
+  const h = runnerHarness();
+  const restart = (id: number, service: string) => ({ id, service, atMs: BRIEF_SINCE.getTime() - 60_000 + id });
+  let listed = [restart(2, 'plex'), restart(1, 'seerr')];
+  let readFails = false;
+  const quietRestarts = async () => {
+    if (readFails) throw new Error('keg down');
+    return listed;
+  };
+  const briefAfter = async (hours: number): Promise<string> => {
+    const now = new Date(BRIEF_NOW.getTime() + hours * 60 * 60 * 1000);
+    await createBriefRunner({ ...h.deps, quietRestarts, now: () => now })(briefJob(undefined), now);
+    return h.sent.at(-1) ?? '';
+  };
+  h.setSendFails(true);
+  await briefAfter(0);
+  h.setSendFails(false);
+  assert.match(await briefAfter(24), /^• Restarted on their own and recovered: seerr, plex\.$/m);
+  listed = [restart(3, 'sonarr'), ...listed];
+  readFails = true;
+  assert.doesNotMatch(await briefAfter(48), /Restarted/);
+  readFails = false;
+  assert.match(await briefAfter(72), /^• Restarted on their own and recovered: sonarr\.$/m);
+  assert.doesNotMatch(await briefAfter(96), /Restarted/);
+});
+
+test('BULLPEN-600: work sent back for rework is one line since the last brief, and the warning that nothing else can ship is never cut off', async () => {
+  const h = runnerHarness();
+  const held = h.db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, 'release', 'deploy', ?)");
+  const titles = ['a', 'b', 'c'].map((letter) => letter.repeat(80));
+  held.run(new Date(BRIEF_SINCE.getTime() + 1000).toISOString(), JSON.stringify({ stage: 'release_held', held: ['BULLPEN-95', 'BULLPEN-96', 'BULLPEN-97', 'BULLPEN-98'], heldTitles: titles, nothingShips: true }));
+  held.run(new Date(BRIEF_SINCE.getTime() - 1000).toISOString(), JSON.stringify({ stage: 'release_held', held: ['BULLPEN-1'], heldTitles: ['Old work'] }));
+  assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
+  assert.match(h.sent[0] ?? '', /^• The release review sent .* back for rework\.$/m);
+  assert.match(h.sent[0] ?? '', /^• Nothing else can ship until something new is merged\.$/m);
+  assert.doesNotMatch(h.sent[0] ?? '', /Old work/);
+});

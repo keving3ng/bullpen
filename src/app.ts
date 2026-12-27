@@ -360,6 +360,11 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     if (minterToken === undefined) throw new SecretError('vault_secret_missing', 'keg-minter-token');
     return kegMinter.listSelfDeploys(sinceIso, minterToken);
   };
+  const listOwnQuietRestarts = async () => {
+    const minterToken = await readMinterToken();
+    if (minterToken === undefined) throw new SecretError('vault_secret_missing', 'keg-minter-token');
+    return kegMinter.listQuietRestarts(minterToken);
+  };
 
   const workbenchToken = await loadWorkbenchToken(getSecret, (payload) => {
     appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'warn', payload: { ...payload } });
@@ -416,6 +421,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   };
   const usageProbe = createUsageProbe({
     query,
+    turn: query,
     env: async () => prepareLeonEnv({ oauthToken: await getSecret('claude-oauth-token'), processEnv: deps.processEnv, dataDir: config.dataDir }),
     cwd: config.dataDir,
     db,
@@ -860,6 +866,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       return lines.length === 0 ? undefined : lines.join(' ');
     },
     selfDeploys: listOwnSelfDeploys,
+    quietRestarts: listOwnQuietRestarts,
     ticketState: (id: string) => leonWorkbench.getTicketState(id),
     flow: async () => (await history.current())?.flow,
     dependencies: (at: Date, windowMs: number) => dependencyHealth(db, at, windowMs),

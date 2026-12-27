@@ -4,7 +4,8 @@ import { ATTEMPT_FILE_NAME, BLOCKED_TICKETS_PREFIX, EXIT_AWAITING_APPROVAL, EXIT
 import type { SelfDeployDeps } from './run.js';
 import { ticketsNamedBy } from './scope-check.js';
 import { diffParts } from './reviewer.js';
-import { MAX_REWRITES, plainProblem, RELEASE_PLAIN_ENV, UNWRITTEN_SENTENCE, writeReleaseNotes } from './plain-notes.js';
+import { MAX_REWRITES, plainProblem, RELEASE_PLAIN_ENV, releaseDescription, UNWRITTEN_SENTENCE, writeReleaseNotes } from './plain-notes.js';
+import type { ReleaseNotes } from './plain-notes.js';
 
 const TOKEN = 'minted-keg-token-value';
 const HEAD = 'a'.repeat(40);
@@ -186,6 +187,7 @@ test('a passing run tests and reviews, then submits and prints the self_deploy i
     title: 'Fix the brief',
     reviewer_verdict: 'pass',
     reviewer_summary: 'reviewer: no findings',
+    ticket_ids: ['BULLPEN-31'],
   });
   assert.ok(fake.printed.includes(JSON.stringify({ self_deploy_id: DEPLOY_ID, state: 'queued' })), 'prints the 202');
   assert.deepEqual(JSON.parse(fake.printed.at(-1) ?? ''), { self_deploy_id: DEPLOY_ID, state: 'succeeded', release_id: 'rel-42', watch: 'passed' });
@@ -633,4 +635,57 @@ test('BULLPEN-208: a sentence the writer cannot make plain is replaced by a fixe
 test('BULLPEN-583: a carriage return in a changed line cannot forge a file header or stall the review', () => {
   const forged = `diff --git a/x b/x\n+\rdiff --git a/${' b/'.repeat(100_000)}\r\n+end`;
   assert.deepEqual(diffParts(forged).flatMap((part) => part.files).filter((file) => file !== 'x'), []);
+});
+
+const LOOSENING_REVIEW = JSON.stringify({ result: JSON.stringify({ findings: [], loosens: 'Anyone may now read the log.' }) });
+
+test('BULLPEN-600: the request carries the whole description, the looser rule and the ticket ids; the separate looser-rule notice goes only to a Keg that does not report it', async () => {
+  const rule = 'Anyone may now read the log.';
+  const cases: Array<[string, Record<string, unknown>, number]> = [
+    ['old Keg', {}, 1],
+    ['new Keg echoing this rule with a description', { description: 'x', looser_rule: rule }, 0],
+    ['BULLPEN-600 security: a description alone is no proof the rule is told', { description: 'x' }, 1],
+    ['BULLPEN-600 security: Keg holds no rule', { description: 'x', looser_rule: null }, 1],
+    ['BULLPEN-600 security: Keg holds another rule', { description: 'x', looser_rule: 'Anyone may now read.' }, 1],
+    ['BULLPEN-600 security: Keg has no description to tell it with', { description: null, looser_rule: rule }, 1],
+  ];
+  for (const [name, extra, announced] of cases) {
+    const fake = makeFake({ review: LOOSENING_REVIEW, polls: [{ ...SUCCEEDED_VIEW, ...extra }] });
+    fake.deps.env = { ...ENV, [RELEASE_PLAIN_ENV]: JSON.stringify({ tickets: [{ id: 'BULLPEN-31', what: 'The brief now lists releases', why: 'so you see what shipped', commits: [] }] }) };
+    const notices: string[] = [];
+    fake.deps.announceLoosening = async ({ text }) => { notices.push(text); };
+    assert.equal(await runSelfDeploy(fake.deps), EXIT_OK, name);
+    const body = JSON.parse(fake.posts[0] ?? '') as Record<string, unknown>;
+    assert.deepEqual([body['description'], body['looser_rule'], body['ticket_ids']], ['The brief now lists releases, so you see what shipped.', 'Anyone may now read the log.', ['BULLPEN-31']], name);
+    assert.equal(notices.length, announced, name);
+    assert.ok(fake.printed.some((line) => line.includes(`loosens a rule: ${rule}`)), `${name}: printed either way`);
+    assert.match(fake.writes[0]?.content ?? '', /"looserRule":"Anyone may now read the log\."/, name);
+  }
+});
+
+test('BULLPEN-600: the description is one to three sentences, else every change in full, and is left out rather than cut', async () => {
+  const sentence = (index: number): string => `Change number ${'x'.repeat(index % 3 + 1)} is visible`;
+  const notes = (changes: string[], extra: Record<string, unknown> = {}): ReleaseNotes => ({ changes, ...extra });
+  const four = [sentence(0), sentence(1), sentence(2), sentence(3)];
+  const many = Array.from({ length: 20 }, () => 'y'.repeat(190));
+  const cases: Array<[string, ReleaseNotes, string | undefined]> = [
+    ['two changes with why they go together', notes(['One thing', 'Another'], { together: 'Both help' }), 'Both help. One thing. Another.'],
+    ['three changes leave no room for it', notes(['One', 'Two', 'Three'], { together: 'All help' }), 'One. Two. Three.'],
+    ['many changes with a short form', notes(four, { summary: 'Releases are easier to follow.' }), 'Releases are easier to follow.'],
+    ['many changes with no short form', notes(four), four.map((change) => `${change}.`).join(' ')],
+    ['a change that could not be written is never hidden by the short form', notes([...four, UNWRITTEN_SENTENCE], { summary: 'All fine.' }), [...four, UNWRITTEN_SENTENCE].map((change) => `${change}.`).join(' ')],
+    ['too long for Keg', notes(many), undefined],
+  ];
+  for (const [name, given, expected] of cases) assert.equal(releaseDescription(given), expected, name);
+  const tickets = four.map((what, index) => ({ id: `BULLPEN-${index + 1}`, what, commits: [] }));
+  const written = async (summary: string): Promise<string | undefined> => releaseDescription(await writeReleaseNotes(tickets, async () => JSON.stringify({ result: JSON.stringify({ together: 'They all help', summary }) })));
+  assert.equal(await written('You see releases sooner.'), 'You see releases sooner.');
+  assert.match(await written('It edits run.ts now.') ?? '', /^Change number x is visible\./, 'a short form that fails the check is not used');
+});
+
+test('BULLPEN-600: only ticket ids Keg accepts are sent', async () => {
+  const fake = makeFake({ log: `${'d'.repeat(40)}\x00BULLPEN-12345678: typo\x1e` });
+  fake.deps.env = { ...ENV, BULLPEN_SELF_DEPLOY_ALSO: 'BULLPEN-12345678' };
+  assert.equal(await runSelfDeploy(fake.deps), EXIT_OK);
+  assert.deepEqual((JSON.parse(fake.posts[0] ?? '') as Record<string, unknown>)['ticket_ids'], ['BULLPEN-31']);
 });

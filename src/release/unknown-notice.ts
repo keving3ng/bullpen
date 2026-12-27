@@ -11,16 +11,20 @@ export interface UnknownNoticeInput {
   commits: readonly UnknownNoticeCommit[];
 }
 
+const TICKET_CODE = /\b[A-Z][A-Z0-9]*-\d+\b/gi;
+
+function withoutTicketCodes(subject: string): string {
+  return subject.replace(TICKET_CODE, '').replace(/\(\s*[,\s]*\)|\[\s*[,\s]*\]/g, '').replace(/^[\s:,&-]+/, '').trim();
+}
+
 export function unknownTicketNotice(input: UnknownNoticeInput): string {
   const unknown = new Set(input.unknown);
-  const ids = input.unknown.join(', ');
   const named = input.commits.filter((commit) => releaseTickets([commit.subject]).some((id) => unknown.has(id)));
-  const commitLines = named.map((commit) => `  ${commit.subject}`);
+  const lines = named.map((commit) => `• ${withoutTicketCodes(commit.subject) || 'a change with no description'}`);
   return [
-    `Bullpen cannot release main. These commits name ${ids}, which Workbench does not have:`,
-    ...commitLines,
-    'Keg will not take a self-deploy for a ticket it cannot find (a typo or a deleted ticket). To release, either:',
-    `1. Create or fix ${ids} in Workbench. The named commits ship with the next push once the ticket exists.`,
-    '2. Or ship main yourself as admin: run `keg deploy bullpen` with the Keg CLI in jonas-config\'s scripts.',
+    '⚠ Bullpen cannot release its newer changes',
+    'These name a ticket that does not exist (a typo or a deleted one):',
+    ...lines,
+    'Either Leon files the missing ticket and they ship with the next push, or you ship them yourself: run `keg deploy bullpen` with the Keg CLI in jonas-config\'s scripts.',
   ].join('\n');
 }

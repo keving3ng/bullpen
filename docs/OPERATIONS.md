@@ -614,8 +614,16 @@ When they differ (or Keg records none) it:
    own reviewer and submits to Keg. `claude` runs as root with no tools and no settings files, in a folder under the
    release folder. The review runs in its own process, killed if it has not stopped 10 s after the release is stopped or
    its 45 minutes end, so nothing in a change can stall the service. `BULLPEN_SELF_DEPLOY_ALSO` = the other tickets and `BULLPEN_TICKET_TITLE` = `Ship BULLPEN-a/b/c`.
+   Each request also carries `description` (1 to 3 plain sentences from the checked release notes, or every change
+   sentence in full; never cut, left out past 3000 characters), `looser_rule` and `ticket_ids` (BULLPEN-600).
    When the reviewer says the change loosens an approval, login, access or secret rule, Kevin gets one Telegram message
-   (sent at once, not put in the log) after Keg accepts it; the message holds nothing.
+   (sent at once, not put in the log) after Keg accepts it; the message holds nothing. A Keg whose self-deploy views
+   have a `description` key reports the release and a health-watch rollback itself, so Bullpen then sends neither (nor
+   anything for a superseded deploy). The looser-rule message is skipped only when that self-deploy's view echoes the
+   same `looser_rule` with a non-empty `description`; the fallback live message also names the rule; a failure Keg does not report still reaches Kevin. A
+   change held back for rework is a line in the morning brief, not a message. The brief also lists services Keg
+   restarted that recovered on their own (`quiet_restarts` in the self-deploy list, read with `quiet_restarts=shown`,
+   which Keg counts as shown to Kevin; no other read sends it). Each is named once, by the last `id` shown.
    Autonomy and the active runs are re-checked every 30 s while it runs; once
    paused, or once a run started, the child is aborted and the release abandoned (tried again on a later beat). The credential is revoked when the child exits.
    The workspace is removed when the release ends. On the first look after each start, Bullpen also removes any
@@ -1314,6 +1322,9 @@ otherwise the reason is `daytime_reserve`.
   learns usage only from coordinator and Leon `rate_limit_event`s. The share of start refusals that
   were `stale_usage` over the last day (target under 10%):
   `SELECT COUNT(*) AS refusals, ROUND(100.0 * SUM(json_extract(payload, '$.reason') = 'stale_usage') / COUNT(*), 1) AS stale_pct FROM events WHERE kind = 'refused' AND ts >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 day');`
+- **Usage turn (BULLPEN-603):** when the usage call gives no rate limits, the probe takes one Haiku turn with no
+  tools, settings or MCP servers and reads its `rate_limit_event`. This works with the inference-only setup token,
+  so it costs a few hundred tokens at most once every 5 min, only when a stale reading is about to be decided on.
 - **Usage telemetry state (BULLPEN-259):** `usage_status`, `/api/usage` and the overview line carry
   `telemetry`: `normal` (fresh readings), `degraded` (readings missing or stale; its detail names the
   probe's last miss) or `exhausted` (a pause, a rejected window, or a window at the hard ceiling,
