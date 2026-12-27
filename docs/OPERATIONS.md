@@ -687,8 +687,10 @@ BULLPEN-583: nothing closes a released ticket except the live release record. On
 tools (`src/release/judge.ts`) reads each trusted waiting ticket and the diff of every commit on main that names it,
 both fenced as untrusted. It confirms only an exact yes. All of those commits must be live and at least one must be in
 this release. Over-long, binary, dotfile, unreadable, failed or timed-out work is not confirmed, and at most 12 tickets
-are judged per release. Never confirmed: a security or held ticket, a wait Kevin owns, and a ticket Kevin has acted on
-or been asked about in Bullpen (a tap that only approves starting it does not count). Just before the record is sent
+are judged per release, within 5 minutes in all; what is left then goes to Leon. Never confirmed: a security or held
+ticket, a wait Kevin owns, a ticket whose text or labels someone other than its authenticated creator edited last, one
+whose work_type an agent changed, and a ticket Kevin has acted on, named in a message or been asked about in Bullpen (a
+tap that only approves starting it does not count). Just before the record is sent
 those checks run again on fresh ticket state. The confirmed tickets go in the record's `confirmed` field, and Workbench
 applies its own gates and reports what closed; it refuses the field from any identity but `bullpen-release`, and the
 record is then sent without it. Every ticket still waiting and not closed goes to Leon (cause `verification`). A run

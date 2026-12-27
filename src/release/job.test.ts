@@ -117,7 +117,7 @@ const WAITING: FakeTicket = { status: 'blocked', blocker: RELEASE_WAIT };
 const ALL_WAITING = { 'BULLPEN-94': WAITING, 'BULLPEN-95': WAITING, 'BULLPEN-127': WAITING };
 
 function ticket(id: string, fake: FakeTicket | undefined): WorkbenchTicket {
-  return { id, projectId: 'bullpen', title: fake?.title ?? `title of ${id}`, description: fake?.description ?? '', acceptance: '', status: fake?.status ?? 'done', version: 3, labels: fake?.labels ?? [], priority: 1, createdBy: fake?.createdBy ?? 'human', createdByAuthenticated: true, workType: 'planned' };
+  return { id, projectId: 'bullpen', title: fake?.title ?? `title of ${id}`, description: fake?.description ?? '', acceptance: '', status: fake?.status ?? 'done', version: 3, labels: fake?.labels ?? [], priority: 1, createdBy: fake?.createdBy ?? 'human', createdByAuthenticated: true, textEditedBy: fake?.createdBy ?? 'human', textEditedByAuthenticated: true, workType: 'planned' };
 }
 
 function shaOf(index: number): string {
@@ -254,7 +254,7 @@ function setup(options: Setup = {}) {
         if (options.unknown?.includes(id) === true) throw new WorkbenchError('not found', 404);
         return ticket(id, tickets[id]);
       },
-      getTicketState: async (id) => ({ ticket: ticket(id, tickets[id]), blocker: tickets[id]?.blocker }),
+      getTicketState: async (id) => ({ ticket: ticket(id, tickets[id]), blocker: tickets[id]?.blocker, retypedByAgent: false }),
       updateTicket: async (id, _version, patch) => {
         updates.push({ id, patch });
         if ((failures[id] ?? 0) > 0) {

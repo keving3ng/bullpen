@@ -86,3 +86,20 @@ test('BULLPEN-583: unshipped, partly live, over-long and unreadable work is neve
   assert.equal(await unreadable.judge({ seedDir: dir, shipped: new Set([old, next, binary]), released: new Set() }), undefined);
   assert.deepEqual(unreadable.outcomes(), ['unreadable']);
 });
+
+test('BULLPEN-583: a judge call that ignores its abort still ends unconfirmed', async (t) => {
+  const { dir, repo } = seed();
+  const sha = commit(repo, 'BULLPEN-1: total row', 'a.txt', 'total\n');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let called = (): void => undefined;
+  const reached = new Promise<void>((resolve) => { called = resolve; });
+  const stalled = (): AsyncGenerator<SDKMessage> => (async function* () {
+    called();
+    yield await new Promise<never>(() => undefined);
+  })();
+  const judge = createCloseJudge({ db: openDatabase(':memory:'), redactor: new Redactor(), git: createGitRunner(), query: stalled });
+  const ruling = judge({ seedDir: dir, ticket: 'BULLPEN-1', asked: ASKED, shipped: new Set([sha]), released: new Set() });
+  await reached;
+  t.mock.timers.tick(120_000);
+  assert.equal(await ruling, undefined);
+});

@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { withTimeoutFallback } from '../async.js';
 import { hasWorkbenchHoldLabel } from '../ask-first-labels.js';
 import type { AskedTicket, ConfirmedTickets, TicketState, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import type { SeedBundle } from '../coordinator/guarded-push.js';
@@ -10,6 +11,8 @@ import { releasedCommits } from './store.js';
 import type { ReleaseRow } from './store.js';
 
 const MAX_JUDGED_TICKETS = 12;
+const JUDGING_LIMIT_MS = 5 * 60_000;
+const JUDGING_OVER = 'the time allowed for judging this release ran out before this ticket';
 const USER_OWNER = 'user';
 const SECURITY_WORD = 'security';
 
@@ -24,10 +27,10 @@ export interface ConfirmDeps {
   warn: (ticket: string | undefined, message: string) => void;
 }
 
-function isNamedInAnAsk(db: DatabaseSync, ticket: string): boolean {
+function isNamedByAnAskOrKevin(db: DatabaseSync, ticket: string): boolean {
   const exact = new RegExp(`(?<![A-Za-z0-9])${ticket}(?!\\d)`, 'i');
   const rows = db
-    .prepare("SELECT field.value AS text FROM events, json_tree(events.payload) AS field WHERE events.kind = 'ask' AND field.type = 'text' AND instr(upper(field.value), ?) > 0")
+    .prepare("SELECT field.value AS text FROM events, json_tree(events.payload) AS field WHERE (events.kind = 'ask' OR (events.kind = 'message' AND events.actor = 'kevin')) AND field.type = 'text' AND instr(upper(field.value), ?) > 0")
     .all(ticket);
   return rows.some((row) => exact.test(String(row['text'])));
 }
@@ -37,7 +40,7 @@ export function kevinHasSay(db: DatabaseSync, ticket: string): boolean {
   const row = db
     .prepare("SELECT 1 AS hit FROM events WHERE upper(ticket) = ? AND (kind = 'ask' OR (actor = 'kevin' AND kind != 'outside_approval')) LIMIT 1")
     .get(id);
-  return row !== undefined || isNamedInAnAsk(db, id);
+  return row !== undefined || isNamedByAnAskOrKevin(db, id);
 }
 
 function askedOf(ticket: WorkbenchTicket): AskedTicket | undefined {
@@ -46,8 +49,13 @@ function askedOf(ticket: WorkbenchTicket): AskedTicket | undefined {
   return { title, description, acceptance, work_type: workType, labels };
 }
 
+function isTextTheCreators({ createdBy, textEditedBy, textEditedByAuthenticated }: WorkbenchTicket): boolean {
+  return textEditedByAuthenticated === true && textEditedBy === createdBy;
+}
+
 function staysKevins(deps: ConfirmDeps, state: TicketState): boolean {
   const { id, labels } = state.ticket;
+  if (!isTextTheCreators(state.ticket) || state.retypedByAgent !== false) return true;
   if (state.blocker?.resolutionOwner === USER_OWNER) return true;
   if (labels.some((label) => label.normalize('NFKC').toLowerCase().includes(SECURITY_WORD))) return true;
   return hasWorkbenchHoldLabel(labels) || activeHold(deps.db, id, deps.now()) !== undefined || kevinHasSay(deps.db, id);
@@ -75,10 +83,16 @@ async function eligibleTickets(deps: ConfirmDeps, tickets: readonly string[]): P
   return eligible;
 }
 
-async function confirmedIn(judge: CloseJudge, common: Pick<JudgeRequest, 'seedDir' | 'shipped' | 'released'>, eligible: ReadonlyArray<[string, AskedTicket]>): Promise<ConfirmedTickets> {
+async function confirmedIn(deps: ConfirmDeps, judge: CloseJudge, common: Pick<JudgeRequest, 'seedDir' | 'shipped' | 'released'>, eligible: ReadonlyArray<[string, AskedTicket]>): Promise<ConfirmedTickets> {
   const confirmed: ConfirmedTickets = {};
+  const deadline = deps.now().getTime() + JUDGING_LIMIT_MS;
   for (const [ticket, asked] of eligible) {
-    const commits = await judge({ ...common, ticket, asked });
+    const left = deadline - deps.now().getTime();
+    if (left <= 0) {
+      deps.warn(ticket, JUDGING_OVER);
+      continue;
+    }
+    const commits = await withTimeoutFallback(judge({ ...common, ticket, asked }), left, undefined);
     if (commits !== undefined) confirmed[ticket] = { commits, asked };
   }
   return confirmed;
@@ -87,7 +101,7 @@ async function confirmedIn(judge: CloseJudge, common: Pick<JudgeRequest, 'seedDi
 async function judgeAll(deps: ConfirmDeps, judge: CloseJudge, row: ReleaseRow, eligible: ReadonlyArray<[string, AskedTicket]>): Promise<ConfirmedTickets> {
   const bundle = await deps.mainBundle();
   try {
-    return await confirmedIn(judge, { seedDir: bundle.dir, shipped: new Set([row.head, ...row.commits]), released: releasedCommits(deps.db) }, eligible);
+    return await confirmedIn(deps, judge, { seedDir: bundle.dir, shipped: new Set([row.head, ...row.commits]), released: releasedCommits(deps.db) }, eligible);
   } finally {
     deps.removeBundle(bundle);
   }

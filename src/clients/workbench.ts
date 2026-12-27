@@ -65,6 +65,7 @@ export interface TicketState {
   claimOwner?: string;
   rawBlocker?: Record<string, unknown>;
   result?: string;
+  retypedByAgent?: boolean;
 }
 
 export interface WorkbenchComment {
@@ -314,11 +315,31 @@ function blockerFromJson(raw: unknown): TicketBlocker | undefined {
   return blocker;
 }
 
+const UPDATED_EVENT_KIND = 'updated';
+const HUMAN_ACTOR = 'human';
+
+function changesWorkType(event: unknown): boolean {
+  if (!isRecord(event)) return true;
+  if (event['kind'] !== UPDATED_EVENT_KIND || event['actor'] === HUMAN_ACTOR) return false;
+  try {
+    const changes: unknown = JSON.parse(stringField(event, 'body'));
+    return !isRecord(changes) || Object.hasOwn(changes, 'work_type');
+  } catch {
+    return true;
+  }
+}
+
+function isRetypedByAgent(raw: unknown): boolean {
+  const events = isRecord(raw) ? raw['events'] : undefined;
+  return !Array.isArray(events) || events.some(changesWorkType);
+}
+
 function ticketStateFromJson(raw: unknown): TicketState {
   const claimActive = isRecord(raw) && raw['claim_active'] === true;
   const owner = isRecord(raw) ? stringField(raw, 'claim_owner') : '';
   return {
     ticket: ticketFromJson(raw), blocker: blockerFromJson(isRecord(raw) ? raw['blocker'] : undefined), claimActive,
+    retypedByAgent: isRetypedByAgent(raw),
     ...(owner === '' ? {} : { claimOwner: owner }),
     ...(isRecord(raw) && isRecord(raw['blocker']) ? { rawBlocker: raw['blocker'] } : {}),
     ...(isRecord(raw) ? { result: stringField(raw, 'result') } : {}),

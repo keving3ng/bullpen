@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { abortAfter } from '../async.js';
+import { abortAfter, withTimeout } from '../async.js';
 import type { AskedTicket } from '../clients/workbench.js';
 import type { GitRunner } from '../coordinator/worktree.js';
 import { errorMessage } from '../errors.js';
@@ -56,9 +56,10 @@ async function isConfirmedByModel(deps: JudgeDeps, text: string, diff: string): 
       abort, systemPrompt: SYSTEM_PROMPT, model: OPUS_MEDIUM, maxTurns: 1, serverName: JUDGE_SERVER, tools: [], toolNames: [], extra: { mcpServers: {} },
     });
     const prompt = `The ticket:\n${fenceUntrusted('workbench', text)}\n\nThe diff:\n${fenceUntrusted('repo', deps.redactor.redact(diff))}`;
-    const failure = await consumeQuery(deps.query, { prompt, options }, TIMEOUT_ERROR, (message) => {
+    const reading = consumeQuery(deps.query, { prompt, options }, TIMEOUT_ERROR, (message) => {
       if (message.type === 'result' && message.subtype === 'success') replies.push(message.result);
     });
+    const failure = await withTimeout(reading, JUDGE_TIMEOUT_MS, ACTOR);
     if (failure !== undefined) throw new Error(failure);
     return replies.length === 1 && DELIVERED_REPLY.test((replies[0] ?? '').trim());
   } finally {
