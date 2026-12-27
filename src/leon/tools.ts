@@ -25,6 +25,7 @@ import { fenceUntrusted } from '../untrusted.js';
 import type { PacerDecision, UsageStatus } from '../usage/pacer.js';
 import type { WindowReading } from '../usage/readings.js';
 import { defineTool, LEON_ACTOR, resolveProject } from './tool-kit.js';
+import { lastReading, type LimitsSeen } from '../leftover/store.js';
 import type { LeonToolDeps } from './tool-kit.js';
 import { buildRunTools } from './tools-runs.js';
 import { proposeStanding } from './standing-proposal.js';
@@ -370,7 +371,7 @@ function decisionJson(decision: PacerDecision | undefined): Record<string, unkno
   return { ...decision, retryAt: decision.retryAt ?? null };
 }
 
-function usageStatusJson(status: UsageStatus, backupBilling: string | undefined): string {
+function usageStatusJson(status: UsageStatus, backupBilling: string | undefined, chatgpt: LimitsSeen | undefined): string {
   return JSON.stringify({
     band: status.band,
     windows: status.windows.map(readingJson),
@@ -381,6 +382,7 @@ function usageStatusJson(status: UsageStatus, backupBilling: string | undefined)
     fiveHourTarget: status.fiveHourTarget === undefined ? null : { percent: Math.round(status.fiveHourTarget.target * 100), until: status.fiveHourTarget.until },
     backupBilling: backupBilling ?? null,
     telemetry: status.telemetry,
+    chatgpt: chatgpt ?? null,
   });
 }
 
@@ -388,9 +390,9 @@ function buildUsageStatusTool(deps: LeonToolDeps): SdkMcpToolDefinition {
   return defineTool(
     deps,
     'usage_status',
-    'Claude subscription usage as the pacer sees it: time band, latest window readings (utilization 0-1, resetsAt in Unix seconds), any pause, its last dispatch decision, the weekly pace in plain words (weekly), and the active five-hour target Kevin set with its end time (fiveHourTarget, null when none), the usage telemetry state (telemetry: normal with fresh readings; degraded when readings are missing or stale, so the pacer uses recorded-run estimates, fewer runs and important work first; exhausted when a limit is reached), and the backup billing used when the subscription has no room (backupBilling: the API credit and OpenRouter switches and this month\'s spend; only Kevin\'s /apicredit and /openrouter change them).',
+    'Claude subscription usage as the pacer sees it: time band, latest window readings (utilization 0-1, resetsAt in Unix seconds), any pause, its last dispatch decision, the weekly pace in plain words (weekly), and the active five-hour target Kevin set with its end time (fiveHourTarget, null when none), the usage telemetry state (telemetry: normal with fresh readings; degraded when readings are missing or stale, so the pacer uses recorded-run estimates, fewer runs and important work first; exhausted when a limit is reached), and the backup billing used when the subscription has no room (backupBilling: the API credit and OpenRouter switches and this month\'s spend; only Kevin\'s /apicredit and /openrouter change them), and ChatGPT\'s five-hour and weekly limits as last read by the leftover job (chatgpt: usedPercent 0-100, resetsAt and readAt in UTC, null before the first reading).',
     USAGE_STATUS_SHAPE,
-    async () => usageStatusJson(deps.pacer.status(), deps.failoverLine?.()),
+    async () => usageStatusJson(deps.pacer.status(), deps.failoverLine?.(), lastReading(deps.db)),
   );
 }
 

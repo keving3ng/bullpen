@@ -24,6 +24,7 @@ export function parseReading(result: unknown): Reading {
   const credits = limits['credits'];
   return {
     windowUsed: fiveHour.used,
+    windowResetsAt: fiveHour.resetsAt,
     weekUsed: week.used,
     weekResetsAt: week.resetsAt,
     usageAllowed: result['ordinaryUsageAllowed'] === true,

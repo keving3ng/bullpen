@@ -11,7 +11,7 @@ import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import type { JobRunner, JobSkip } from '../scheduler/scheduler.js';
 import type { GithubTokenSecretName } from '../config.js';
-import { isSwitchedOff, sqliteAttempts } from './store.js';
+import { isSwitchedOff, saveReading, sqliteAttempts } from './store.js';
 import { proveIsolation } from './isolation-proof.js';
 import { readMeter } from './meter.js';
 import { nextClaim, type QueueDeps } from './queue.js';
@@ -134,7 +134,9 @@ export function createChatgptRunner(deps: ChatgptRunnerDeps): JobRunner {
       halted,
       meter: async () => {
         await restoreCodexConfig(box);
-        return readMeter(box.codex, asCodex(box));
+        const reading = await readMeter(box.codex, asCodex(box));
+        saveReading(deps.db, reading, deps.now());
+        return reading;
       },
       nextClaim: (done, early) => nextClaim(queue, done, early),
       work: (job, stop) => work({ box, remoteFor, shutdown: deps.shutdown, started: (pid, running) => guard(deps, pid, running.ticketId) }, job, stop),

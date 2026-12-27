@@ -22,7 +22,7 @@ import { tick, type Claim, type Outcome, type TickDeps } from './tick.js';
 const RESET = Date.parse('2027-01-03T00:27:00-05:00') / 1000;
 const FRIDAY_NOON = new Date('2027-01-01T12:00:00-05:00');
 const reading = (over: Partial<Reading> = {}): Reading => ({
-  weekUsed: 35, windowUsed: 0, weekResetsAt: RESET, usageAllowed: true, hasCredits: false, ...over,
+  weekUsed: 35, windowUsed: 0, windowResetsAt: RESET, weekResetsAt: RESET, usageAllowed: true, hasCredits: false, ...over,
 });
 
 test('BULLPEN-531: the rule starts and stops at the plan thresholds', () => {

@@ -1,6 +1,7 @@
 export interface Reading {
   weekUsed: number;
   windowUsed: number;
+  windowResetsAt: number;
   weekResetsAt: number;
   usageAllowed: boolean;
   hasCredits: boolean;

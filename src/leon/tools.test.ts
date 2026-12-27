@@ -1,4 +1,5 @@
 import { HELD_PROJECT_REASON } from '../dispatch-authority.js';
+import { saveReading } from '../leftover/store.js';
 import { test } from 'node:test';
 import { runtimePartsTable } from '../runtime-parts.js';
 import { START_UNAPPROVED_REASON } from '../ticket-starts.js';
@@ -417,7 +418,14 @@ test('usage_status returns band, windows, pause and the last decision', async ()
     fiveHourTarget: null,
     backupBilling: null,
     telemetry: { state: 'degraded', detail: 'No fresh usage reading.', lastReadingAt: '2026-12-01T17:00:00.000Z' },
+    chatgpt: null,
   });
+  saveReading(h.db, { windowUsed: 1, windowResetsAt: 1796183400, weekUsed: 2, weekResetsAt: 1796619600, usageAllowed: true, hasCredits: false }, new Date('2026-12-01T17:00:00.000Z'));
+  assert.deepEqual(JSON.parse((await call(h, 'usage_status', {})).text).chatgpt, {
+    fiveHour: { usedPercent: 1, resetsAt: '2026-12-02T03:50:00.000Z' },
+    week: { usedPercent: 2, resetsAt: '2026-12-07T05:00:00.000Z' },
+    readAt: '2026-12-01T17:00:00.000Z',
+  }, 'BULLPEN-598: ChatGPT limits are shown beside Claude\'s');
   assert.ok(leonAllowedTools(h.tools).includes('mcp__bullpen__usage_status'));
 });
 
