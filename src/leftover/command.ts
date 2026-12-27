@@ -10,7 +10,7 @@ const SYNTAX_REPLY = 'Type exactly /chatgpt, /chatgpt on or /chatgpt off.';
 function status(db: DatabaseSync): string {
   return isSwitchedOff(db)
     ? 'The leftover ChatGPT job is off. Nothing is sent to ChatGPT.'
-    : 'The leftover ChatGPT job is on. It works on labelled tickets when weekly allowance would otherwise go unused.';
+    : 'The leftover ChatGPT job is on. It works on labelled tickets when weekly allowance would otherwise go unused, or at once on tickets also labelled chatgpt-now.';
 }
 
 export function handleChatgptCommand(db: DatabaseSync, redactor: Redactor, text: string, now: Date): string | undefined {

@@ -58,11 +58,10 @@ export async function tick(deps: TickDeps): Promise<void> {
     if (deps.halted() !== undefined) return;
     const reading = await deps.meter();
     const decision = decide(reading, deps.now());
-    const early = !decision.run;
-    const stopped = stopReason(reading) !== undefined;
-    const claim = stopped ? undefined : await deps.nextClaim(done, early);
+    const early = decision.early === true;
+    const claim = decision.run || early ? await deps.nextClaim(done, early) : undefined;
     if (claim === undefined) {
-      deps.log({ event: early ? 'idle' : 'empty', reason: decision.reason, ...usage(reading) });
+      deps.log({ event: decision.run ? 'empty' : 'idle', reason: decision.reason, ...usage(reading) });
       return;
     }
     done.add(claim.job.ticketId);

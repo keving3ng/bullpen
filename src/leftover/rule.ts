@@ -9,6 +9,7 @@ export interface Reading {
 export interface Decision {
   run: boolean;
   reason: string;
+  early?: boolean;
 }
 
 const PERCENT = 100;
@@ -39,5 +40,5 @@ export function decide(reading: Reading, now: Date): Decision {
   const hoursLeft = (reading.weekResetsAt - now.getTime() / MS_PER_SECOND) / SECONDS_PER_HOUR;
   if (hoursLeft <= 0) return { run: false, reason: 'the weekly reset time has passed' };
   const reason = `${spare}% spare, ${hoursLeft.toFixed(1)} h to reset, starts at ${startHours} h`;
-  return { run: hoursLeft <= startHours, reason };
+  return { run: hoursLeft <= startHours, reason, early: hoursLeft > startHours };
 }

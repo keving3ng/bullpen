@@ -8,6 +8,7 @@ import { WorkbenchError, type WorkbenchClient, type WorkbenchTicket } from '../c
 import { parseReading } from './meter.js';
 import { nextClaim, type QueueDeps } from './queue.js';
 import { openDatabase } from '../store/db.js';
+import { publicEvent } from '../web/chat-privacy.js';
 import { Redactor } from '../store/redact.js';
 import { handleChatgptCommand } from './command.js';
 import { proveIsolation } from './isolation-proof.js';
@@ -104,12 +105,13 @@ function ticket(id: string, over: Partial<WorkbenchTicket> = {}): WorkbenchTicke
 
 test('BULLPEN-531: before the week ends only a chatgpt-now ticket runs, and the limits still hold', async () => {
   const early = { weekUsed: 0, weekResetsAt: RESET + 604_800 };
-  const { deps: queue } = fakeQueue([ticket('X-1'), ticket('X-2', { labels: ['chatgpt-read', 'chatgpt-now'] })]);
   const cases: [string, Partial<Reading>, string[]][] = [
     ['inside the limits', {}, ['X-2']],
     ['window at 80%', { windowUsed: 80 }, []],
+    ['reset time passed', { weekResetsAt: RESET - 604_800 }, []],
   ];
   for (const [name, over, expected] of cases) {
+    const { deps: queue } = fakeQueue([ticket('X-1'), ticket('X-2', { labels: ['chatgpt-read', 'chatgpt-now'] })]);
     const ran: string[] = [];
     const { deps } = fakeTick([reading({ ...early, ...over }), reading({ ...early, ...over })], async (job) => {
       ran.push(job.ticketId);
@@ -118,6 +120,12 @@ test('BULLPEN-531: before the week ends only a chatgpt-now ticket runs, and the 
     await tick({ ...deps, nextClaim: (done, onlyNow) => nextClaim(queue, done, onlyNow) });
     assert.deepEqual(ran, expected, name);
   }
+});
+
+test('BULLPEN-598: the public feed shows a job event without its failure text', () => {
+  const payload = { event: 'failed', ticketId: 'X-1', why: 'private' };
+  const shown = publicEvent({ id: 1, ts: '', actor: 'bullpen-chatgpt', kind: 'chatgpt', payload });
+  assert.deepEqual(shown?.payload, { event: 'failed', ticketId: 'X-1' });
 });
 
 function fakeQueue(tickets: WorkbenchTicket[], pushed: string[] = []): { deps: QueueDeps; calls: unknown[][] } {
