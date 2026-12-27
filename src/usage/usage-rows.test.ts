@@ -96,6 +96,22 @@ test('BULLPEN-219: a fill that arrives while the row is being sent is sent too',
   assert.equal(bench.rows.get(ended.key)?.inputTokens, 100);
 });
 
+test('BULLPEN-387: an interrupted row reported again with a real result line takes the measured counts and drops its flags', async () => {
+  const db = openDatabase(':memory:');
+  const posted = new Map<string, UsageRow>();
+  const sink = createUsageRowSink({ db, poster: { async post(row) { posted.set(row.key, row); return 'taken'; } }, now: () => NOW });
+  const interrupted: UsageRow = { ...coordinatorRow('sess-9', 'BULLPEN-7', 7), outputTokens: null, flags: ['interrupted', 'output_placeholder'] };
+  sink.record(interrupted);
+  await sink.flush();
+  sink.record({ ...interrupted, inputTokens: 9 });
+  await sink.flush();
+  assert.equal(posted.get(interrupted.key)?.inputTokens, 7, 'another interrupted report replaces nothing');
+  const measured = coordinatorRow('sess-9', 'BULLPEN-7', 100);
+  sink.record({ ...measured, runId: 'run-2', attempt: 2 });
+  await sink.flush();
+  assert.deepEqual(posted.get(measured.key), measured, 'measured counts and no flags; the first run and attempt are kept');
+});
+
 test('BULLPEN-219: a volume from before unknown counts keeps its rows; a pending row that measured nothing goes out as unknown', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'usage-rows-'));
   const path = join(dir, 'bullpen.db');

@@ -1501,7 +1501,9 @@ keeps it unknown and its report counts the unknown rows), never as a stand-in 0.
   post can still add them) and `recorded_at`. The run, attempt and per-model detail stay in Bullpen: the receiver
   has no field for them.
 - The key is the idempotency key on both sides. Storing a key again only fills what is still unknown, never a
-  measured value or `recorded_at` (as Workbench's reconcile does), and a row that was filled is posted again:
+  measured value or `recorded_at`. The exception (BULLPEN-387) is a row flagged `interrupted`: a later fully
+  measured report of its key replaces the streamed counts, estimate, model and flags (Workbench does the same,
+  BENCH-279). A row that was filled or replaced is posted again, also when that happens while it is being sent:
   Workbench answers 200 (filled) or 409 (nothing new), both counted as posted. So a retried post or a claim moved
   to another run never counts a session twice, and a replay is safe.
   A failed post (Workbench down, or a 404 while the endpoint is not live) ends the round and leaves the row

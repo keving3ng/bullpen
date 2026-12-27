@@ -87,6 +87,17 @@ const FILLABLE: ReadonlyArray<[column: string, value: (row: UsageRow) => string 
   ['quality_flags', (row) => (row.flags.length === 0 ? null : JSON.stringify([...new Set(row.flags)].sort()))],
 ];
 
+const isMeasured = (row: UsageRow): boolean =>
+  row.flags.length === 0 && [row.inputTokens, row.outputTokens, row.cacheReadTokens, row.cacheWriteTokens].every((count) => count !== null);
+
+const FIRST_REPORT_COLUMNS: ReadonlySet<string> = new Set(['run_id', 'attempt']);
+
+function clearInterrupted(db: DatabaseSync, key: string, reported: readonly string[]): void {
+  const cleared = [...reported.filter((column) => !FIRST_REPORT_COLUMNS.has(column)), 'quality_flags'];
+  db.prepare(`UPDATE usage_rows SET ${cleared.map((column) => `${column} = NULL`).join(', ')}
+    WHERE key = ? AND EXISTS (SELECT 1 FROM json_each(quality_flags) WHERE value = 'interrupted')`).run(key);
+}
+
 function storeRow(db: DatabaseSync, row: UsageRow): void {
   const values = FILLABLE.map(([, value]) => value(row));
   const inserted = db.prepare(`INSERT OR IGNORE INTO usage_rows (key, session_id, ticket_id, source, recorded_at, ${FILLABLE.map(([column]) => column).join(', ')})
@@ -94,6 +105,7 @@ function storeRow(db: DatabaseSync, row: UsageRow): void {
   if (Number(inserted) > 0) return;
   const filled = FILLABLE.filter(([, value]) => value(row) !== null);
   if (filled.length === 0) return;
+  if (isMeasured(row)) clearInterrupted(db, row.key, filled.map(([column]) => column));
   const changed = filled.map(([column]) => `${column} IS NULL`).join(' OR ');
   db.prepare(`UPDATE usage_rows SET ${filled.map(([column]) => `${column} = COALESCE(${column}, ?)`).join(', ')}, posted_at = NULL
     WHERE key = ? AND (${changed})`).run(...filled.map(([, value]) => value(row)), row.key);
