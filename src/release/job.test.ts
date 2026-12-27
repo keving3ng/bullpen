@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { latestReworkFindings, recordRework } from './rework.js';
+import { askTapText } from '../messaging/ask-buttons.js';
 import { KegError } from '../clients/keg.js';
 import type { KegSelfDeployRow } from '../clients/keg-self-deploys.js';
 import type { TicketBlocker, WorkbenchTicket } from '../clients/workbench.js';
@@ -128,8 +129,12 @@ function run(ticketId: string, project: string): RunSummary {
 
 const DEPLOYING: Record<string, string> = new Proxy({}, { get: () => 'it has started a deploy' });
 
+function askButtonData(db: ReturnType<typeof openDatabase>): string {
+  return `ask:${String(db.prepare("SELECT MAX(id) AS id FROM events WHERE kind = 'ask'").get()?.['id'])}:0`;
+}
+
 function told(sent: readonly string[]): string[] {
-  return sent.filter((text) => !text.includes('that are not live'));
+  return sent.filter((text) => !text.includes('update is stuck'));
 }
 
 function setup(options: Setup = {}) {
@@ -541,7 +546,8 @@ test('BULLPEN-163: a ticket Workbench lacks never names the release; alone, noth
   assert.equal(alone.runs.length, 0);
   assert.deepEqual(alone.minted, []);
   assert.equal(told(alone.sent).length, 1);
-  assert.match(alone.sent[0] ?? '', /1\. Create or fix BULLPEN-9999 in Workbench[^\n]*\n2\. Or ship main yourself as admin: run `keg deploy bullpen`/);
+  assert.match(alone.sent[0] ?? '', /• typo\nEither Leon files the missing ticket.*run `keg deploy bullpen`/);
+  assert.doesNotMatch(alone.sent[0] ?? '', /BULLPEN-9999/, 'BULLPEN-600: no ticket numbers in the text');
   alone.clock.head = NEXT_HEAD;
   await alone.beats(1);
   assert.equal(told(alone.sent).length, 1, 'a new commit with the same unknown ticket is still blocked, and Kevin is not told again (BULLPEN-304 noise)');
@@ -592,7 +598,9 @@ test('BULLPEN-163: with no trusted ticket nothing ships and Kevin is told once f
   await h.beats(3);
   assert.equal(h.runs.length, 0);
   assert.equal(h.sent.length, 1);
-  assert.match(h.sent[0] ?? '', /none of those tickets was filed by a trusted creator/);
+  assert.match(h.sent[0] ?? '', /None of the 3 pieces of work behind them was filed by a trusted creator/);
+  assert.doesNotMatch(h.sent[0] ?? '', /BULLPEN-\d/, 'BULLPEN-600: no ticket numbers in the text');
+  assert.match(askTapText(h.db, askButtonData(h.db)) ?? '', /"tickets":\["BULLPEN-94","BULLPEN-95","BULLPEN-127"\]/, 'BULLPEN-600: Leon still learns which tickets a tap is about');
 });
 
 test('BULLPEN-163: a live release closes only trusted tickets blocked on the release, with the release id and health', async () => {
@@ -619,7 +627,7 @@ test('BULLPEN-163: a live release closes only trusted tickets blocked on the rel
     assert.equal(h.updates.length, 2, name);
     const untrusted = name.includes('untrusted');
     assert.equal(h.sent.length, untrusted ? 1 : 0, name);
-    if (untrusted) assert.match(h.sent[0] ?? '', /carries BULLPEN-127, which a trusted creator did not file/);
+    if (untrusted) assert.match(h.sent[0] ?? '', /^BULLPEN-127\n\n⚠ Bullpen's update is live, with some work left open\nIt carries a change a trusted creator did not file/);
   }
 });
 
@@ -651,7 +659,7 @@ test('BULLPEN-163 (review 3): a failed close is retried on later beats; one that
   await stuck.beats(MAX_CLOSE_ATTEMPTS + 4);
   assert.equal(stuck.updates.filter((update) => update.id === 'BULLPEN-95').length, MAX_CLOSE_ATTEMPTS);
   assert.equal(stuck.sent.length, 1);
-  assert.match(stuck.sent[0] ?? '', /could not close BULLPEN-95 after 5 tries/);
+  assert.match(stuck.sent[0] ?? '', /Bullpen tried 5 times to close one finished item\. Close it now\?/);
   assert.equal(stuck.records.length, 1, 'BULLPEN-427: a close that keeps failing does not keep the live commit from Workbench');
 });
 
@@ -680,8 +688,9 @@ test('BULLPEN-163 (review 1): a failed release is never retried for the same mai
     assert.equal(h.runs.length, 1, name);
     const refused = options.outcome !== undefined;
     assert.equal(told(h.sent).length, refused ? 0 : 1, name);
-    if (!refused) assert.match(told(h.sent)[0] ?? '', /did not go live, so those tickets stay open/, name);
-    if (name === 'Keg rolled it back') assert.match(told(h.sent)[0] ?? '', /readyz failed/, name);
+    if (!refused) assert.match(told(h.sent)[0] ?? '', /Bullpen's update did not go live/, name);
+    if (name === 'Keg rolled it back') assert.match(told(h.sent)[0] ?? '', /previous version was put back/, name);
+    assert.doesNotMatch(told(h.sent)[0] ?? '', /readyz|[0-9a-f]{12}|self-deploy/, `BULLPEN-600: ${name}`);
     h.clock.head = NEXT_HEAD;
     await h.beats(1);
     assert.equal(h.runs.length, 2, `${name}: main moved`);
@@ -730,7 +739,9 @@ test('BULLPEN-201 (decision 6): a reviewer block on one ticket holds only its ch
   assert.equal(h.runs[1]?.selfDeployEnv['BULLPEN_TICKET_TITLE'], releaseTitle(['BULLPEN-94', 'BULLPEN-127']), 'the shipped scope names only what the candidate carries');
   assert.deepEqual(h.updates.map((update) => [update.id, update.patch]), [['BULLPEN-95', { status: 'ready', blocker: null }]]);
   assert.match(latestReworkFindings(h.db, 'BULLPEN-95') ?? '', /reviewer critical \[BULLPEN-95\]: misses acceptance/);
-  assert.match(h.sent[0] ?? '', /holds that change back and releases the rest \(BULLPEN-94, BULLPEN-127\) without it\. Main is unchanged.*Nothing for you to do/);
+  assert.deepEqual(h.sent, [], 'BULLPEN-600: a change held for rework is a morning brief line, not a message');
+  const held = listEvents(h.db, 0, 500).find((event) => event.payload['stage'] === 'release_held');
+  assert.deepEqual([held?.payload['held'], held?.payload['heldTitles'], held?.payload['nothingShips']], [['BULLPEN-95'], ['title of BULLPEN-95'], false]);
   assert.equal(h.stages().filter((stage) => stage === 'release_failed').length, 0, 'not reported as a failed release');
   const candidateRow = h.db.prepare('SELECT tickets, closable, candidate_branch FROM self_releases WHERE head = ?').get(CANDIDATE);
   assert.deepEqual([candidateRow?.['tickets'], candidateRow?.['closable']], ['["BULLPEN-94","BULLPEN-127"]', '["BULLPEN-94","BULLPEN-127"]'], 'a held ticket is never closed by the candidate');
@@ -760,7 +771,7 @@ test('BULLPEN-201 (decision 6): a reviewer block on one ticket holds only its ch
   const unjoined = setup({ joinFails: true });
   unjoined.db.prepare("INSERT INTO self_releases (id, started_at, head, tickets, anchor, state, candidate_branch, candidate_picked) VALUES ('c', '', ?, '[]', '', 'succeeded', 'bullpen-release/c', '[]')").run(BASE);
   await unjoined.beats(2);
-  assert.deepEqual([unjoined.joins.length > 0, unjoined.runs.length, unjoined.sent.filter((text) => /could not join the live release/.test(text)).length], [true, 1, 1]);
+  assert.deepEqual([unjoined.joins.length > 0, unjoined.runs.length, unjoined.sent.filter((text) => /could not tidy up after its last partial update/.test(text)).length], [true, 1, 1]);
   const broken: Setup = { outcomes: [blockedOn(['BULLPEN-95']), { step: 'self-deploy', code: 4, output: 'keg busy' }] };
   const fails = setup(broken);
   await fails.beats(1);
@@ -856,7 +867,7 @@ test('BULLPEN-163: a commit that keeps failing for a passing reason is given up 
     }
     assert.equal(h.runs.length, runs, name);
     assert.equal(told(h.sent).length, notices, name);
-    if (notices > 0) assert.match(told(h.sent)[0] ?? '', /gave up after 3 tries; the last error: self-deploy did not finish/, name);
+    if (notices > 0) assert.match(told(h.sent)[0] ?? '', /It failed 3 times in a row, so Bullpen stopped trying/, name);
   }
 });
 
@@ -866,7 +877,7 @@ test('BULLPEN-163 (review 1): a commit Keg already decided under any ticket is n
   await h.beats(4);
   assert.equal(h.runs.length, 0);
   assert.equal(h.sent.length, 1);
-  assert.match(h.sent[0] ?? '', /Keg already ended self-deploy d+ of this commit \(rejected\)/);
+  assert.match(h.sent[0] ?? '', /It was rejected, so nothing changed/);
 });
 
 test('BULLPEN-163 (review 1): Keg busy (exit 4) waits an hour', async () => {
@@ -1017,7 +1028,7 @@ test('BULLPEN-317: a self-deploy whose status keeps failing ends failed after th
     assert.equal(h.runs.length, 1, `${name}: a new main commit releases`);
     const failed = h.notices.filter((notice) => notice.message === 'release.failed');
     assert.equal(failed.length, 1, `${name}: one notice`);
-    assert.match(failed[0]?.text ?? '', /could not find out whether its release of BULLPEN-94 went live/, name);
+    assert.match(failed[0]?.text ?? '', /cannot tell whether its update went live/, name);
     assert.doesNotMatch(failed[0]?.text ?? '', /did not go live/, `${name}: the outcome is unknown, so the notice does not claim it`);
   }
 });
@@ -1087,7 +1098,7 @@ test('BULLPEN-304 (review): a refusal that cannot reach an untrusted ticket tell
   await h.beats(1);
   assert.deepEqual(h.updates.map((update) => update.id), ['BULLPEN-95', 'BULLPEN-127'], 'the trusted tickets go back to the agent');
   assert.equal(h.sent.length, 1, 'the untrusted one is not reachable by the agent: Kevin is told');
-  assert.match(told(h.sent)[0] ?? '', /did not go live, so those tickets stay open: the change was refused/);
+  assert.match(told(h.sent)[0] ?? '', /update did not go live\nThe tests failed, so the old version is still running\./);
   assert.match(h.sent[0] ?? '', /BULLPEN-94/);
 });
 
@@ -1766,6 +1777,7 @@ test('BULLPEN-201: changes not live for over 2 hours are reported once', async (
   h.clock.now = new Date(START.getTime() + AFTER_STUCK_MS);
   await h.beats(2);
   assert.equal(h.notices.filter((notice) => notice.message === 'release.stuck').length, 1);
+  assert.equal(h.notices.find((notice) => notice.message === 'release.stuck')?.text, "⚠ Bullpen's update is stuck\nBullpen is paused, so the old version is still running. The newer changes ship once it is unpaused.", 'BULLPEN-600: plain words, no commit hash, and nothing claims Kevin has nothing to do');
 });
 
 test('BULLPEN-497: the last run ending starts a waiting release, without another heartbeat', async () => {
@@ -2023,4 +2035,51 @@ test('BULLPEN-583: a loosened rule is sent to Kevin at once, once per commit, ev
   assert.ok(input !== undefined);
   await input.announceLoosening({ commitSha: HEAD, text: 'This release loosens a rule: anyone may read it.' });
   assert.equal(h.sent.filter((text) => text.includes('loosens a rule')).length, 1, h.sent.join('\n'));
+});
+
+const HEALTH_ROLLBACK = { state: 'rolled_back', release_id: null, watch_result: 'failed', watch_reason: 'readyz failed' } as const;
+
+test('BULLPEN-600: Bullpen sends its own live or did-not-go-live message only when Keg does not report it itself', async () => {
+  const notes = { changes: ['The brief lists releases'] };
+  const cases: Array<[string, Partial<SelfDeployStatus>, number]> = [
+    ['old Keg, live', {}, 1],
+    ['new Keg with the description, live', { description: 'The brief lists releases.' }, 0],
+    ['new Keg without a description, live', { description: null }, 1],
+    ['old Keg, health rollback', HEALTH_ROLLBACK, 1],
+    ['new Keg, health rollback', { ...HEALTH_ROLLBACK, description: null }, 0],
+    ['new Keg, superseded', { state: 'superseded', release_id: null, watch_result: null, description: null }, 0],
+    ['new Keg, rejected, which it does not report', { state: 'rejected', release_id: null, watch_result: null, description: null }, 1],
+  ];
+  for (const [name, status, sent] of cases) {
+    const h = setup({ notes, status });
+    await h.beats(3);
+    assert.equal(told(h.sent).length, sent, name);
+  }
+});
+
+test('BULLPEN-600: a commit Keg already rolled back or replaced is not announced again when Keg reports it itself', async () => {
+  const cases: Array<[string, Partial<KegSelfDeployRow>, number]> = [
+    ['old Keg', { watchResult: 'failed' }, 1],
+    ['new Keg', { watchResult: 'failed', description: null }, 0],
+  ];
+  for (const [name, fields, sent] of cases) {
+    const h = setup({ kegRows: [row('rolled_back', START.getTime() - HOUR_MS, { commitSha: HEAD, ...fields })] });
+    await h.beats(2);
+    assert.equal(told(h.sent).length, sent, name);
+  }
+});
+
+test('BULLPEN-600: release problem messages are plain words with no hashes, self-deploy ids or ticket numbers', async () => {
+  const cases: Array<[string, Setup, RegExp]> = [
+    ['Keg never records it', { recordFailures: [403] }, /Workbench did not record it/],
+    ['rolled back', { status: HEALTH_ROLLBACK }, /previous version was put back/],
+    ['passed without a health watch', { status: { watch_result: 'failed' } }, /its health check did not pass/],
+  ];
+  for (const [name, options, expected] of cases) {
+    const h = setup(options);
+    await h.beats(3);
+    const text = told(h.sent).join('\n').replace(/^BULLPEN[^\n]*\n\n/, '');
+    assert.match(text, expected, name);
+    assert.doesNotMatch(text, /BULLPEN-\d|[0-9a-f]{12}|self-deploy/, name);
+  }
 });

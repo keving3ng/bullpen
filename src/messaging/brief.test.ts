@@ -962,3 +962,28 @@ test('LEON-LOG-5: the morning brief carries no log counter', async () => {
   assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
   assert.doesNotMatch(h.sent[0] ?? '', /Log:|since you last opened/);
 });
+
+test('BULLPEN-600: the brief says once what restarted on its own and what was sent back for rework since the last brief', async () => {
+  const h = runnerHarness();
+  const inWindow = BRIEF_SINCE.getTime() + 1000;
+  const held = h.db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, 'release', 'deploy', ?)");
+  held.run(new Date(inWindow).toISOString(), JSON.stringify({ stage: 'release_held', held: ['BULLPEN-95'], heldTitles: ['Faster brief'], nothingShips: false }));
+  held.run(new Date(BRIEF_SINCE.getTime() - 1000).toISOString(), JSON.stringify({ stage: 'release_held', held: ['BULLPEN-1'], heldTitles: ['Old work'] }));
+  const quietRestarts = async () => [{ service: 'seerr', atMs: inWindow }, { service: 'plex', atMs: inWindow + 1 }, { service: 'seerr', atMs: inWindow + 2 }, { service: 'old', atMs: BRIEF_SINCE.getTime() - 1 }];
+  assert.equal(await createBriefRunner({ ...h.deps, quietRestarts })(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
+  assert.match(h.sent[0] ?? '', /^• The release review sent 'Faster brief' back for rework\.$/m);
+  assert.match(h.sent[0] ?? '', /^• Restarted on their own and recovered: seerr, plex\.$/m);
+  assert.doesNotMatch(h.sent[0] ?? '', /Old work|old/);
+});
+
+test('BULLPEN-600: no restarts, or a restart read that fails, leaves the brief whole with no restart line', async () => {
+  const cases: Array<[string, () => Promise<never[]>]> = [
+    ['none', async () => []],
+    ['read fails', async () => { throw new Error('keg down'); }],
+  ];
+  for (const [name, quietRestarts] of cases) {
+    const h = runnerHarness();
+    assert.equal(await createBriefRunner({ ...h.deps, quietRestarts })(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok', name);
+    assert.doesNotMatch(h.sent[0] ?? '', /Restarted|rework/, name);
+  }
+});

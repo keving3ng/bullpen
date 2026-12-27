@@ -217,3 +217,16 @@ test('listSelfDeploys reads bullpen\'s self-deploys with the minter bearer and k
     },
   ]);
 });
+
+test('BULLPEN-600: listQuietRestarts reads the restarts Keg reports, and none from a Keg without the field', async () => {
+  const at = Date.parse('2026-12-03T13:00:00.000Z');
+  const cases: Array<[string, unknown, unknown]> = [
+    ['new Keg', { items: [], quiet_restarts: [{ id: 'q1', service: 'seerr', at, reason: 'unhealthy' }, { id: 'q2' }] }, [{ service: 'seerr', atMs: at }]],
+    ['old Keg', { items: [] }, []],
+  ];
+  for (const [name, payload, expected] of cases) {
+    const fake = makeBodyFake(200, payload);
+    assert.deepEqual(await minterClient(fake.fetch).listQuietRestarts(MINTER_TOKEN), expected, name);
+    assert.equal(fake.calls[0]?.url, 'http://keg.test/api/services/bullpen/self-deploys?limit=50', name);
+  }
+});
