@@ -1708,6 +1708,7 @@ Seeded at every start (`INSERT OR IGNORE`; only the heartbeat schedule is refres
 | `self-audit` | `audit` | `days sat 01:00` | See "Self-audit" |
 | `self-audit-retry` | `audit` | `days sun,mon 01:00` | Retries a self-audit the pacer deferred (see "Self-audit") |
 | `weekly-patterns-report` | `report` | `every 60m` | See "Weekly reports" |
+| `weekly-token-report` | `report` | `every 60m` | See "Weekly reports" |
 | `backlog-triage` | `triage` | `every 30m` | Tess triages every new ticket (`needs_spec` and new Ready ones; see "Triage (Tess)") |
 | `blog-draft` (opt-in) | `blog` | `BULLPEN_BLOG_SCHEDULE` | Only while that variable is set; see "Leon's blog" |
 | `housekeeping-<task>` | `housekeeping` | the task's own | One per housekeeping task; see "Housekeeping" |
@@ -2153,6 +2154,10 @@ how to build it) passed to `createReportRunner`; a second report adds a definiti
   dropped. Saved in project `bullpen`, submitted for Kevin's review only when it lists a newly proven lesson. Findings use the self-audit's catalogue (places and suspected cause in `audit_finding_details`),
   including verified fixes and lessons. No ticket is filed, except at once for a security hole, data loss or broken
   production.
+- `weekly-token-report`: code reads `GET /api/okr/spend` from Workbench (as agent `bullpen`) and writes every number:
+  Monday to Sunday before the report's Tuesday against the seven days before (the Mac reports once a day, in the
+  evening), list price against what was paid, missing data, and the 27 December savings against the week of 22 Dec.
+  One Sonnet run (at most $2, only a submit tool) adds at most 3 ideas; if it fails the numbers are still saved.
 - After the first successful patterns report the jobs `self-audit`, `self-audit-retry` and `self-audit-weekly` are
   switched off and stay off (also after a restart). Their week-in-review and test value sections and their per-finding
   tickets end with them. Until then they run as described below.

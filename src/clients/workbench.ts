@@ -397,6 +397,10 @@ export function createWorkbenchAuthInfoReader(opts: WorkbenchClientOptions): () 
   return () => workbenchRequest(opts, 'GET', AUTH_INFO_PATH);
 }
 
+export function createWorkbenchSpendReader(opts: WorkbenchClientOptions): () => Promise<unknown> {
+  return () => workbenchRequest(opts, 'GET', '/api/okr/spend');
+}
+
 export interface DispatchRecord {
   runId: string;
   directiveId: number;

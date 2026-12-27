@@ -35,7 +35,8 @@ export const TRIAGE_JOB_NAME = 'backlog-triage';
 export const BOARDROOM_ASKS_JOB_NAME = 'boardroom-asks';
 const BOARDROOM_ASKS_SCHEDULE = 'every 5m';
 export const PATTERNS_REPORT_JOB_NAME = 'weekly-patterns-report';
-const PATTERNS_REPORT_SCHEDULE = 'every 60m';
+export const TOKEN_REPORT_JOB_NAME = 'weekly-token-report';
+const REPORT_SCHEDULE = 'every 60m';
 const SELF_AUDIT_RETRY_JOB = 'self-audit-retry';
 const SEED_JOBS: SeedJob[] = [
   { name: HEARTBEAT_JOB_NAME, kind: 'heartbeat', schedule: '', delivery: 'none' },
@@ -47,7 +48,8 @@ const SEED_JOBS: SeedJob[] = [
   { name: SELF_AUDIT_RETRY_JOB, kind: 'audit', schedule: 'days sun,mon 01:00', delivery: 'none' },
   { name: TRIAGE_JOB_NAME, kind: 'triage', schedule: 'every 30m', delivery: 'none' },
   { name: BOARDROOM_ASKS_JOB_NAME, kind: 'boardroom_asks', schedule: BOARDROOM_ASKS_SCHEDULE, delivery: 'none' },
-  { name: PATTERNS_REPORT_JOB_NAME, kind: 'report', schedule: PATTERNS_REPORT_SCHEDULE, delivery: 'none' },
+  { name: PATTERNS_REPORT_JOB_NAME, kind: 'report', schedule: REPORT_SCHEDULE, delivery: 'none' },
+  { name: TOKEN_REPORT_JOB_NAME, kind: 'report', schedule: REPORT_SCHEDULE, delivery: 'none' },
 ];
 const SEED_PROMPT = '';
 

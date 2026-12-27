@@ -33,7 +33,7 @@ export interface WeeklyReport {
   name: string;
   heading: string;
   firstDay: string;
-  build(usage: ReportUsage): Promise<ReportDraft>;
+  build(usage: ReportUsage, day: string): Promise<ReportDraft>;
 }
 
 export interface ReportRunnerDeps {
@@ -119,7 +119,7 @@ async function afterFailure(run: ReportWeek, attempts: number, reason: string): 
 
 async function publish(run: ReportWeek): Promise<() => Promise<void>> {
   const usage: ReportUsage = { tokens: 0 };
-  const draft = await run.report.build(usage);
+  const draft = await run.report.build(usage, run.day);
   const content = run.deps.redactor.redact(`# ${run.title}\n\n${draft.content}`);
   const doc = await run.deps.createDocument({ projectId: REPORT_PROJECT, kind: 'proposal', title: run.title, content });
   inTransaction(run.deps.db, () => {

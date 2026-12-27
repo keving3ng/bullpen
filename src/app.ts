@@ -25,6 +25,7 @@ import { createDocumentDigest } from './documents/digest.js';
 import { PROPOSAL_AGENT } from './coordinator/repo-proposal.js';
 import { createAuditRunner, runAudit } from './audit/agent.js';
 import { patternsReport } from './reports/patterns.js';
+import { tokenReport } from './reports/tokens.js';
 import { createReportRunner } from './reports/weekly.js';
 import { latestAuditLine, learnedChangedLine } from './audit/report.js';
 import { ensureTranscriptsDir, pruneTranscripts, transcriptsDirFor } from './audit/transcripts.js';
@@ -34,7 +35,7 @@ import { createKegClient, createKegMinterClient, createKegRequester } from './cl
 import { createKegTicketStartsClient } from './clients/keg-ticket-starts.js';
 import { createGitHubPullOpener, createGitHubPullReader, githubDeploymentProblem, githubUiSmokeProof, repoSlugOf } from './clients/github-pulls.js';
 import { recordingOwnVersions } from './store/ticket-versions.js';
-import { createWorkbenchAskClient, createWorkbenchQuestionCheckClient, createWorkbenchQuestionClient, createWorkbenchAuditWriter, createWorkbenchDocumentUpdater, createWorkbenchLiveRecorder, createWorkbenchOkrPoster, createWorkbenchAuthInfoReader, createWorkbenchClient, createWorkbenchHistoryReader, createWorkbenchRunReporter, createWorkbenchUsageRowPoster, WorkbenchError } from './clients/workbench.js';
+import { createWorkbenchAskClient, createWorkbenchQuestionCheckClient, createWorkbenchQuestionClient, createWorkbenchAuditWriter, createWorkbenchDocumentUpdater, createWorkbenchLiveRecorder, createWorkbenchOkrPoster, createWorkbenchAuthInfoReader, createWorkbenchClient, createWorkbenchSpendReader, createWorkbenchHistoryReader, createWorkbenchRunReporter, createWorkbenchUsageRowPoster, WorkbenchError } from './clients/workbench.js';
 import { createAuthCutoverSource, sqliteAuthCutoverStore } from './creator-auth.js';
 import { loadWorkbenchToken, readReleaseToken } from './workbench-token.js';
 import { HistorySource } from './history/source.js';
@@ -900,6 +901,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       now,
     }, scope, usage),
   });
+  const reportQuery = auditQuery({ getSecret, buildEnv: buildLeonEnv, cwd: config.dataDir, pacer, meter: { db, redactor, usageRows, workload: 'audit' } });
   const report = createReportRunner({
     db,
     redactor,
@@ -907,8 +909,11 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     pacer,
     activeRuns: () => supervisor.activeRuns().length,
     createDocument: (input) => workbenchFor(AUDIT_AGENT).createDocument(input),
-  }, [patternsReport({
-    query: auditQuery({ getSecret, buildEnv: buildLeonEnv, cwd: config.dataDir, pacer, meter: { db, redactor, usageRows, workload: 'audit' } }),
+  }, [tokenReport({
+    query: reportQuery,
+    readSpend: createWorkbenchSpendReader({ baseUrl: config.workbenchUrl, agent: 'bullpen', fetch: deps.fetch, token: workbenchToken }),
+  }), patternsReport({
+    query: reportQuery,
     db,
     redactor,
     workbench: workbenchFor(AUDIT_AGENT),
