@@ -28,7 +28,14 @@ export interface GuardedPushInput {
   targetRef: string;
   deniedPatterns: readonly string[];
   heldBundlePath?: string;
+  beforePush?: (push: PushIntent) => void;
   confirmClaim: () => Promise<ClaimConfirmation>;
+}
+
+export interface PushIntent {
+  commit: string;
+  base: string;
+  count: number;
 }
 
 export type GuardedPushOutcome =
@@ -152,6 +159,7 @@ export async function guardedPush(input: GuardedPushInput): Promise<GuardedPushO
     const claim = await input.confirmClaim();
     if (claim === 'lost') return { kind: 'lost_claim' };
     if (claim === 'unconfirmed') throw new StepError(UNCONFIRMED_CLAIM);
+    input.beforePush?.({ commit, base, count: paths.length });
     await git(['push', '--quiet', '--no-verify', input.repoUrl, `${force}${commit}:${input.targetRef}`], `git push to ${input.targetRef}`, input.authEnv);
     return { kind: 'pushed', commit, base, paths };
   } catch (error) {

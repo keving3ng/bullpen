@@ -153,7 +153,11 @@ interface FakeOptions {
   overpourDeniedPaths?: string[];
   overpourAuthor?: GitIdentity;
   guardedOutcome?: GuardedPushOutcome;
-  onGuardedPush?: () => void;
+  onGuardedPush?: () => void | Promise<void>;
+  onPushStarted?: () => Promise<void>;
+  beforeUpdate?: () => Promise<void>;
+  afterUpdate?: () => Promise<void>;
+  onComment?: () => Promise<void>;
   writesHeldBundle?: boolean;
   openedPull?: { url: string; autoMergeError?: string } | Error;
   overpourDelivery?: DeliveryMode;
@@ -192,7 +196,7 @@ interface FakeOptions {
   onTicketStateRead?: (read: number) => string | undefined;
   auditFails?: boolean;
   onDispatchAudit?: () => void;
-  onLiveCheck?: () => void;
+  onLiveCheck?: () => void | Promise<void>;
   createTicketFails?: boolean;
   runReports?: AgentRunReport[];
   claimPaused?: boolean;
@@ -308,6 +312,7 @@ interface Harness {
   ticketStates: FakeTicketStates;
   selfDeployReads: string[];
   sup: Supervisor;
+  restart: () => Supervisor;
   db: DatabaseSync;
   dataDir: string;
   wbCalls: WbCall[];
@@ -336,7 +341,7 @@ function makeTicket(): WorkbenchTicket {
   };
 }
 
-type FakeTicketStates = Map<string, { status: string; blocker: TicketBlocker | undefined }>;
+type FakeTicketStates = Map<string, { status: string; blocker: TicketBlocker | undefined; result?: string }>;
 
 function blockerIn(patch: Record<string, unknown>): TicketBlocker | undefined {
   const blocker = patch['blocker'];
@@ -377,7 +382,9 @@ function fakeWorkbench(calls: WbCall[], options: FakeOptions, states: FakeTicket
         const status = options.updateErrors?.shift();
         if (status !== undefined) throw new WorkbenchError(`update failed ${status}`, status);
         requireCompletionAuthority(patch, claimToken);
-        if (typeof patch['status'] === 'string') states.set(id, { status: patch['status'], blocker: blockerIn(patch) });
+        await options.beforeUpdate?.();
+        if (typeof patch['status'] === 'string') states.set(id, { status: patch['status'], blocker: blockerIn(patch), ...(typeof patch['result'] === 'string' ? { result: patch['result'] } : {}) });
+        await options.afterUpdate?.();
         return makeTicket();
       },
       async claim(id, leaseSeconds, reason) {
@@ -406,6 +413,7 @@ function fakeWorkbench(calls: WbCall[], options: FakeOptions, states: FakeTicket
       },
       async comment(id, body) {
         record('comment', id, body);
+        await options.onComment?.();
       },
       async createDocument(input) {
         record('createDocument', input);
@@ -433,7 +441,7 @@ function fakeWorkbench(calls: WbCall[], options: FakeOptions, states: FakeTicket
         claimHolder = options.onTicketStateRead?.(ticketStateReads) ?? claimHolder;
         const state = states.get(id) ?? { status: 'in_progress', blocker: undefined };
         const claim = claimHolder === undefined ? {} : { claimActive: claimHolder !== agent || ticketStateReads === 1, claimOwner: claimHolder };
-        return { ticket: { ...makeTicket(), id, status: state.status, version: 5 }, blocker: state.blocker, ...claim };
+        return { ticket: { ...makeTicket(), id, status: state.status, version: 5 }, blocker: state.blocker, ...claim, ...(state.result === undefined ? {} : { result: state.result }) };
       },
     };
   };
@@ -723,7 +731,9 @@ function makeHarness(options: FakeOptions): Harness {
   const guardedInputs: GuardedPushInput[] = [];
   const guardedPush = async (input: GuardedPushInput): Promise<GuardedPushOutcome> => {
     guardedInputs.push(input);
-    options.onGuardedPush?.();
+    await options.onGuardedPush?.();
+    input.beforePush?.({ commit: 'e'.repeat(40), base: MAIN_BEFORE, count: 1 });
+    await options.onPushStarted?.();
     if (options.writesHeldBundle === true && input.heldBundlePath !== undefined) {
       mkdirSync(dirname(input.heldBundlePath), { recursive: true });
       writeFileSync(input.heldBundlePath, 'bundle');
@@ -786,7 +796,7 @@ function makeHarness(options: FakeOptions): Harness {
     captureBefore: async () => undefined,
     verify: async (input) => {
       liveChecks.push(input);
-      options.onLiveCheck?.();
+      await options.onLiveCheck?.();
       return options.liveCheck ?? { kind: 'pass', note: 'Independent live check: passed.' };
     },
     discard: () => undefined,
@@ -796,7 +806,7 @@ function makeHarness(options: FakeOptions): Harness {
     onError: (message) => { throw new Error(message); },
     reporter: () => ({ report: async (report) => { options.runReports?.push(report); } }),
   });
-  const sup = new Supervisor({
+  const startSupervisor = (): Supervisor => new Supervisor({
     ...(options.liveCheck === null ? {} : { liveCheck }),
     guardedPush,
     guardedSeed,
@@ -867,7 +877,8 @@ function makeHarness(options: FakeOptions): Harness {
     openCalls,
     pullReads,
     secretReads,
-    sup,
+    sup: startSupervisor(),
+    restart: startSupervisor,
     db,
     dataDir,
     wbCalls,
@@ -1685,7 +1696,7 @@ test('BULLPEN-525: queued messages, attempts, deadline, restart and termination 
 const FINISHED = { kind: 'done', result: { status: 'done', summary: 'shipped', evidence: {} } };
 
 const RESTART_POINTS = [
-  { step: 'guarded push or live check', facts: { finishingBegun: FINISHED }, ticket: 'in_progress', writes: ['blocked'], status: 'blocked' },
+  { step: 'live check', facts: { finishingBegun: FINISHED }, ticket: 'in_progress', writes: ['done'], status: 'done' },
   { step: 'result delivery', facts: { finishingBegun: FINISHED, finalDecision: FINISHED }, ticket: 'in_progress', writes: ['done'], status: 'done' },
   { step: 'after the ticket write, before it was recorded', facts: { finishingBegun: FINISHED, finalDecision: FINISHED }, ticket: 'done', writes: [], status: 'ticket_changed' },
   { step: 'report and cleanup', facts: { finishingBegun: FINISHED, finalDecision: FINISHED, resultWritten: true }, ticket: 'done', writes: [], status: 'done' },
@@ -1699,6 +1710,7 @@ for (const point of RESTART_POINTS) {
     h.ticketStates.set('POUR-3', { status: point.ticket, blocker: undefined });
     await h.sup.reconcileOnStartup();
     await h.sup.reconcileOnStartup();
+    await h.sup.stopBackgroundChecks();
     assert.deepEqual(writes(h.wbCalls).map((call) => (call.args[2] as Record<string, unknown> | undefined)?.['status']), point.writes);
     assert.equal(h.runRow('old-run')?.['status'], point.status);
     assert.equal(h.events().filter((event) => event.kind === 'run_end').length, 1);
@@ -5616,7 +5628,7 @@ test('BULLPEN-277: every coordinator process is stopped again after the run, bef
   const seen: number[] = [];
   const holder: { h?: Harness } = {};
   const count = (): number => kills(holder.h?.guardedExecCalls ?? []);
-  const h = deniedHarness({ onDispatchAudit: () => seen.push(count()), onGuardedPush: () => seen.push(count()) });
+  const h = deniedHarness({ onDispatchAudit: () => seen.push(count()), onGuardedPush: () => { seen.push(count()); } });
   holder.h = h;
   await dispatchAndWait(h);
   assert.equal(seen.length, 2);
@@ -6220,3 +6232,92 @@ test('BULLPEN-321: a protected, held or prototype project keeps the stronger-mod
     assert.doesNotMatch(promptOf(h, 0), /deploy_pending/, label);
   }
 });
+
+function crashPoint(): { reached: Promise<void>; halt: () => Promise<void> } {
+  let arrive = (): void => undefined;
+  let crashed = false;
+  const reached = new Promise<void>((resolve) => { arrive = resolve; });
+  const halt = async (): Promise<void> => {
+    if (crashed) return;
+    crashed = true;
+    arrive();
+    await new Promise<void>(() => undefined);
+  };
+  return { reached, halt };
+}
+
+async function crashAndRestart(h: Harness, reached: Promise<void>): Promise<string> {
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH, autonomous: true });
+  await reached;
+  for (let restarts = 0; restarts < 2; restarts += 1) {
+    const next = h.restart();
+    await next.reconcileOnStartup();
+    await next.stopBackgroundChecks();
+  }
+  return guard.runId ?? '';
+}
+
+const ticketStatuses = (h: Harness): unknown[] => patches(h).map((patch) => patch['status']);
+const eventCount = (h: Harness, kind: string): number => h.events().filter((event) => event.kind === kind).length;
+
+const PUSH_CRASHES = [
+  { step: 'before the push began', hook: 'onGuardedPush', main: MAIN_BEFORE, pushes: 2, ticket: 'done' },
+  { step: 'with the push not landed', hook: 'onPushStarted', main: MAIN_BEFORE, pushes: 2, ticket: 'done' },
+  { step: 'after the push landed', hook: 'onPushStarted', main: CHECKED, pushes: 1, ticket: 'done' },
+  { step: 'with main moved and the push unconfirmed', hook: 'onPushStarted', main: '9'.repeat(40), pushes: 1, ticket: 'blocked' },
+] as const;
+
+for (const point of PUSH_CRASHES) {
+  test(`BULLPEN-526: a restart ${point.step} ${point.ticket === 'done' ? 'delivers exactly once' : 'never pushes again'}`, async () => {
+    const crash = crashPoint();
+    const h = deniedHarness({
+      [point.hook]: crash.halt,
+      gitResult: (args) => {
+        if (args[0] === 'ls-remote') return { code: 0, stdout: `${point.main}\trefs/heads/main\n` };
+        return args.includes(`${CHECKED}..${point.main}`) ? { code: 128, stdout: '' } : undefined;
+      },
+    });
+    const runId = await crashAndRestart(h, crash.reached);
+    assert.equal(h.guardedInputs.length, point.pushes);
+    assert.deepEqual(ticketStatuses(h), [point.ticket]);
+    assert.equal(h.runRow(runId)?.['status'], point.ticket);
+    assert.equal(eventCount(h, 'run_end'), 1);
+  });
+}
+
+const FINISH_CRASHES = [
+  { step: 'during the live check', hook: 'onLiveCheck', checks: 2 },
+  { step: 'before the ticket write', hook: 'beforeUpdate', checks: 1 },
+  { step: 'after the ticket write', hook: 'afterUpdate', checks: 1 },
+] as const;
+
+for (const point of FINISH_CRASHES) {
+  test(`BULLPEN-526: a restart ${point.step} delivers exactly once`, async () => {
+    const crash = crashPoint();
+    const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, [point.hook]: crash.halt });
+    const runId = await crashAndRestart(h, crash.reached);
+    const landed = point.hook === 'beforeUpdate' ? 2 : 1;
+    assert.deepEqual(ticketStatuses(h), Array(landed).fill('done'));
+    assert.equal(h.liveChecks.length, point.checks);
+    assert.equal(h.runRow(runId)?.['status'], 'done');
+    assert.equal(eventCount(h, 'done'), 1);
+    assert.equal(eventCount(h, 'run_end'), 1);
+  });
+}
+
+const PULL_CRASHES = [
+  { step: 'before the ticket waits on the pull request', hook: 'beforeUpdate', writes: 2 },
+  { step: 'before the pull request watch is saved', hook: 'onComment', writes: 1 },
+] as const;
+
+for (const point of PULL_CRASHES) {
+  test(`BULLPEN-526: a restart ${point.step} keeps exactly one watch`, async () => {
+    const crash = crashPoint();
+    const h = prHarness({ [point.hook]: crash.halt });
+    const runId = await crashAndRestart(h, crash.reached);
+    assert.deepEqual(ticketStatuses(h), Array(point.writes).fill('blocked'));
+    assert.equal(h.db.prepare('SELECT COUNT(*) AS watches FROM pr_watches WHERE run_id = ?').get(runId)?.['watches'], 1);
+    assert.equal(h.runRow(runId)?.['status'], 'review');
+    assert.equal(eventCount(h, 'run_end'), 1);
+  });
+}

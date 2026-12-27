@@ -13,7 +13,7 @@ import type { ClaimConfirmation } from './claim-lease.js';
 import { buildHardenedGitAuthEnv } from './env.js';
 import type { Decision } from './finalize.js';
 import { UNCONFIRMED_CLAIM } from './guarded-push.js';
-import type { GuardedPushInput, GuardedPushOutcome } from './guarded-push.js';
+import type { GuardedPushInput, GuardedPushOutcome, PushIntent } from './guarded-push.js';
 import type { GitRunner } from './worktree.js';
 
 const MAIN_HEAD_REF = 'refs/heads/main';
@@ -33,6 +33,7 @@ export interface GuardedRun {
   coordGit: GitRunner;
   record: (kind: EventKind, payload: Record<string, unknown>) => void;
   confirmClaim: () => Promise<ClaimConfirmation>;
+  beforePush: (push: PushIntent) => void;
 }
 
 export interface GuardedDeliveryHost {
@@ -93,6 +94,7 @@ export async function pushGuarded(host: GuardedDeliveryHost, run: GuardedRun, de
     targetRef: pr ? `refs/heads/${branch}` : MAIN_HEAD_REF,
     deniedPatterns: deniedPathsOf(run.project),
     heldBundlePath: heldBundlePath(host, run),
+    beforePush: run.beforePush,
     confirmClaim: run.confirmClaim,
   });
   if (outcome.kind === 'lost_claim') return { kind: 'lost_claim' };
@@ -112,8 +114,23 @@ export async function pushGuarded(host: GuardedDeliveryHost, run: GuardedRun, de
     run.record('error', { runId: run.runId, stage: 'guarded_push', message: outcome.message });
     return { kind: 'blocked', reason: `denied paths check: Bullpen did not push the run's work (${outcome.message}); ${held}` };
   }
-  run.record('deploy', { runId: run.runId, stage: 'guarded_push', commit: outcome.commit, target: pr ? branch : 'main', count: outcome.paths.length });
-  const evidence = { ...decision.result.evidence, commit: outcome.commit, release_id: outcome.commit };
+  return publishPushed(host, run, decision, { commit: outcome.commit, base: outcome.base, count: outcome.paths.length }, token);
+}
+
+export async function publishEarlierPush(host: GuardedDeliveryHost, run: GuardedRun, decision: DoneDecision, pushed: PushIntent): Promise<Decision> {
+  try {
+    return await publishPushed(host, run, decision, pushed, await host.githubToken(run.project));
+  } catch (error) {
+    return { kind: 'blocked', reason: `denied paths check passed and Bullpen pushed ${pushed.commit}, but could not finish delivering it: ${errorMessage(error)}` };
+  }
+}
+
+async function publishPushed(host: GuardedDeliveryHost, run: GuardedRun, decision: DoneDecision, pushed: PushIntent, token: string): Promise<Decision> {
+  const pr = deliveryModeOf(run.project) === 'pr';
+  const slug = repoSlugOf(run.project.repo);
+  const branch = prBranchFor(run.ticketId);
+  run.record('deploy', { runId: run.runId, stage: 'guarded_push', commit: pushed.commit, target: pr ? branch : 'main', count: pushed.count });
+  const evidence = { ...decision.result.evidence, commit: pushed.commit, release_id: pushed.commit };
   if (!pr || slug === undefined || host.opener === undefined) {
     return { kind: 'done', result: { ...decision.result, evidence: { ...evidence, health: 'pushed to main by Bullpen after the denied-paths check' } } };
   }
@@ -122,11 +139,11 @@ export async function pushGuarded(host: GuardedDeliveryHost, run: GuardedRun, de
     if (claimBeforePull === 'lost') return { kind: 'lost_claim' };
     if (claimBeforePull === 'unconfirmed') throw new Error(UNCONFIRMED_CLAIM);
     const title = `${run.ticketId}: ${run.ticket?.title ?? 'Bullpen change'}`;
-    const body = host.redactor.redact(`${decision.result.summary}\n\nPushed by Bullpen after its denied-paths check (${outcome.paths.length} changed path(s), none denied).`);
+    const body = host.redactor.redact(`${decision.result.summary}\n\nPushed by Bullpen after its denied-paths check (${pushed.count} changed path(s), none denied).`);
     const opened = await host.opener.open(slug, branch, host.redactor.redact(title), body, token);
     if (opened.autoMergeError !== undefined) run.record('warn', { runId: run.runId, stage: 'pr_auto_merge', message: opened.autoMergeError });
     return { kind: 'done', result: { ...decision.result, evidence: { ...evidence, url: opened.url, health: 'pr opened by Bullpen after the denied-paths check' } } };
   } catch (error) {
-    return { kind: 'blocked', reason: `denied paths check passed and Bullpen pushed ${branch} (${outcome.commit}), but could not open its pull request: ${errorMessage(error)}; Kevin can open it` };
+    return { kind: 'blocked', reason: `denied paths check passed and Bullpen pushed ${branch} (${pushed.commit}), but could not open its pull request: ${errorMessage(error)}; Kevin can open it` };
   }
 }
