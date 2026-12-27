@@ -161,7 +161,7 @@ export async function guardedPush(input: GuardedPushInput): Promise<GuardedPushO
     const walked = await git(['log', '--raw', '-z', '--format=', '--no-renames', '--no-abbrev', '--root', '--ignore-submodules=none', '-m', `${base}..${commit}`], 'git log of the run\'s commits');
     const net = await git(['diff', '--raw', '-z', '--no-renames', '--no-abbrev', '--ignore-submodules=none', base, commit], 'git diff of the run\'s commits');
     const paths = [...new Set([...parseChangedPaths(walked), ...parseChangedPaths(net)])];
-    const refused = side === undefined ? [] : sideBranchRefusals([...parseRawDiff(walked), ...parseRawDiff(net)]);
+    const refused = side === undefined ? [] : sideBranchRefusals([...parseRawDiff(walked), ...parseRawDiff(net)], input.deniedPatterns);
     const matches = [...new Set([...deniedMatches(paths, input.deniedPatterns), ...refused])];
     if (matches.length > 0) {
       keep();

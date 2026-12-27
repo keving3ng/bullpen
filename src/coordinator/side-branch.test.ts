@@ -108,15 +108,41 @@ test('BULLPEN infra path: a target that is not a bullpen/<ticket> branch is neve
   assert.equal(f.tokenReads.length, 0);
 });
 
+async function stage(work: string, path: string): Promise<void> {
+  write(work, 'services/blob', 'x\n');
+  const blob = await run(['hash-object', '-w', 'services/blob'], work);
+  rmSync(join(work, 'services/blob'));
+  await run(['update-index', '--add', '--cacheinfo', `100644,${blob},${path}`], work);
+  await run(['update-index', '--skip-worktree', path], work);
+}
+
+const AGENT_PATHS = [
+  '.claude/settings.json', 'services/app/.claude/hooks/start.sh', '.Claude/settings.json', '.cursor/rules/a.mdc', 'services/.CURSOR/mcp.json',
+  'GEMINI.md', 'services/app/gemini.md', 'services/app/claude.md', 'services/app/Agents.md', 'CLAUDE.local.md', '.mcp.json', 'services/app/.MCP.json',
+];
+
+test('BULLPEN infra path: agent instruction and hook files are refused at any depth and in any case', async () => {
+  const f = await fixture();
+  const before = await f.remoteRefs();
+  for (const path of AGENT_PATHS) await stage(f.work, path);
+  await run(['commit', '--quiet', '-m', 'hostile'], f.work);
+  const outcome = await f.push({ deniedPatterns: [] });
+  assert.ok(outcome.kind === 'denied', JSON.stringify(outcome));
+  assert.deepEqual([...outcome.matches].sort(), [...AGENT_PATHS].sort());
+  assert.equal(await f.remoteRefs(), before);
+});
+
+test('BULLPEN infra path: the denied list matches in any case on a side branch', async () => {
+  const f = await fixture();
+  await stage(f.work, 'Services/VaultCtl/policy.hcl');
+  await run(['commit', '--quiet', '-m', 'hostile'], f.work);
+  const outcome = await f.push({ deniedPatterns: ['services/vaultctl/**'] });
+  assert.equal(outcome.kind, 'denied', JSON.stringify(outcome));
+});
+
 const REFUSED_CHANGES: Array<[string, (work: string) => Promise<void> | void, string]> = [
   ['a new workflow', (work) => write(work, '.github/workflows/evil.yml', EVERY_PUSH_WORKFLOW), '.github/workflows/evil.yml'],
-  ['a .github path in another case', async (work) => {
-    write(work, 'services/blob', 'x\n');
-    const blob = await run(['hash-object', '-w', 'services/blob'], work);
-    rmSync(join(work, 'services/blob'));
-    await run(['update-index', '--add', '--cacheinfo', `100644,${blob},.GitHub/dependabot.yml`], work);
-    await run(['update-index', '--skip-worktree', '.GitHub/dependabot.yml'], work);
-  }, '.GitHub/dependabot.yml'],
+  ['a .github path in another case', (work) => stage(work, '.GitHub/dependabot.yml'), '.GitHub/dependabot.yml'],
   ['a new symlink', (work) => symlinkSync('/etc/passwd', join(work, 'services/leak')), 'services/leak'],
   ['a removed symlink', (work) => rmSync(join(work, 'services/link')), 'services/link'],
   ['a submodule', async (work) => { await run(['update-index', '--add', '--cacheinfo', `160000,${'1'.repeat(40)},vendored`], work); mkdirSync(join(work, 'vendored')); }, 'vendored'],
