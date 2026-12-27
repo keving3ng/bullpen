@@ -11,6 +11,7 @@ export type SecretName =
   | 'rotation-canary'
   | 'kgeng-cms-admin-secret'
   | 'keg-minter-token'
+  | 'agent-launcher-token'
   | 'workbench-token'
   | 'workbench-approve-token'
   | 'workbench-question-token'

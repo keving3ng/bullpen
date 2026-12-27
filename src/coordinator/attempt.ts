@@ -5,7 +5,10 @@ import type { CoordUser } from '../config.js';
 import { fallbackArgs } from '../models.js';
 import { coordinatorEffort } from './model.js';
 
-export type ChildProcessLike = Pick<ChildProcess, 'stdout' | 'stderr' | 'kill' | 'on' | 'pid'>;
+export interface ChildProcessLike extends Pick<ChildProcess, 'stdout' | 'stderr' | 'kill' | 'pid'> {
+  on(event: 'error', listener: (error: Error) => void): unknown;
+  on(event: 'close', listener: (code: number | null) => void): unknown;
+}
 export interface SpawnClaudeOptions {
   cwd: string;
   env: Record<string, string>;

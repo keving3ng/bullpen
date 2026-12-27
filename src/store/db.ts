@@ -779,6 +779,7 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: 'run_attempts', column: 'pass', definition: 'INTEGER' },
   { table: 'run_attempts', column: 'pass_attempt', definition: 'INTEGER' },
   { table: 'run_attempts', column: 'earlier_result_left', definition: 'INTEGER' },
+  { table: 'run_attempts', column: 'agent_run_id', definition: 'TEXT' },
   { table: 'run_attempts', column: 'restarted', definition: 'INTEGER' },
   { table: 'run_attempts', column: 'result', definition: 'TEXT' },
 ];

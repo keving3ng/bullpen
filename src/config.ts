@@ -153,6 +153,8 @@ export interface AppConfig {
   screenshotUser: CoordUser | undefined;
   depsUser: CoordUser | undefined;
   depCache: boolean;
+  containerProjects?: string[];
+  agentPort?: number;
   screenshots: boolean;
   screenshotDiffRoutes: boolean;
   liveCheck: boolean;
@@ -333,6 +335,8 @@ const envSchema = z.object({
   BULLPEN_DEPS_UID: optionalIdSchema,
   BULLPEN_DEPS_GID: optionalIdSchema,
   BULLPEN_DEP_CACHE: z.string().optional(),
+  BULLPEN_CONTAINER_PROJECTS: z.string().optional(),
+  BULLPEN_AGENT_PORT: z.preprocess(emptyToUndefined, z.coerce.number().int().positive().optional()),
   BULLPEN_ALLOW_UNISOLATED: z.string().optional(),
   BULLPEN_TZ: z.preprocess(emptyToUndefined, z.string().refine(isValidTimeZone, 'must be a valid IANA time zone').default(DEFAULT_TZ)),
   BULLPEN_HEARTBEAT_MINUTES: z.preprocess(
@@ -651,6 +655,15 @@ function resolvePublicProjects(raw: string | undefined, projects: readonly Proje
   return parseCommaList(raw);
 }
 
+function containerSettings(raw: string | undefined, agentPort: number | undefined, projects: readonly ProjectConfig[]): Pick<AppConfig, 'containerProjects' | 'agentPort'> {
+  const containerProjects = parseCommaList(raw);
+  const port = agentPort === undefined ? {} : { agentPort };
+  if (containerProjects.length === 0) return port;
+  const unusable = containerProjects.filter((name) => !projects.some((project) => project.name === name && sandboxOf(project) === 'coord'));
+  if (unusable.length > 0) throw new ConfigError(`BULLPEN_CONTAINER_PROJECTS names unknown, guarded or prototype projects: ${unusable.join(', ')}`);
+  return { containerProjects, ...port };
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppConfig {
   const problems: string[] = [];
   const envResult = envSchema.safeParse(env);
@@ -692,6 +705,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     screenshotUser,
     depsUser,
     depCache: defaultOn(values.BULLPEN_DEP_CACHE),
+    ...containerSettings(values.BULLPEN_CONTAINER_PROJECTS, values.BULLPEN_AGENT_PORT, projects),
     screenshots: values.BULLPEN_SCREENSHOTS === SCREENSHOTS_ON_VALUE,
     screenshotDiffRoutes: defaultOn(values.BULLPEN_SCREENSHOT_DIFF_ROUTES),
     liveCheck: values.BULLPEN_LIVE_CHECK === LIVE_CHECK_ON_VALUE,

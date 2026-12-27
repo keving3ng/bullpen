@@ -65,12 +65,14 @@ import type { Pacer, PacerDecision } from '../usage/pacer.js';
 import { isSonnetNearLimit, latestReadings } from '../usage/readings.js';
 import { fastModeOffArgs } from '../runtime-settings.js';
 import { buildClaudeArgs, killProcessGroup, streamChild } from './attempt.js';
+import { spawnRemoteClaude } from './reporter/remote-attempt.js';
+import type { RemoteRuntime } from './reporter/remote-attempt.js';
 import { createCoordExec, KILL_ALL_COORD_PROCESSES } from './coord-exec.js';
 import type { DepsOutcome, DepsReadier } from './dep-cache.js';
 import { createRunWorkspace } from './run-workspace.js';
 import type { RepoCredential, RunWorkspace, WorkspaceRun } from './run-workspace.js';
 import type { CoordExec, CoordExecResult } from './coord-exec.js';
-import type { ChildProcessLike, SpawnClaude } from './attempt.js';
+import type { ChildProcessLike, SpawnClaude, SpawnClaudeOptions } from './attempt.js';
 import { buildGitIdentityEnv, buildHardenedGitAuthEnv, buildTicketEnv } from './env.js';
 import { blameLines, buildCandidate, joinLiveCandidate } from '../release/candidate.js';
 import type { Candidate } from '../release/candidate.js';
@@ -138,7 +140,7 @@ import { LiveDelivery } from './live-delivery.js';
 import type { LiveRun } from './live-delivery.js';
 import { SuiteRuns } from './suite-runs.js';
 import { exitOutcome, foldAttemptEnd, foldLine } from './line-fold.js';
-import { saveAttempt, saveAttemptRestarted, saveAttemptResult, saveDeadline, saveMessage, saveRestartReason, saveTermination } from '../store/run-state.js';
+import { saveAttempt, saveAttemptAgentRun, saveAttemptRestarted, saveAttemptResult, saveDeadline, saveMessage, saveRestartReason, saveTermination } from '../store/run-state.js';
 import type { NewAttempt } from '../store/run-state.js';
 import type { LineSink } from './line-fold.js';
 import { OutcomeTracker } from './stream.js';
@@ -187,6 +189,7 @@ export interface SupervisorDeps {
   git: GitRunner;
   trustedGit?: GitRunner;
   spawnClaude: SpawnClaude;
+  containerRuns?: RemoteRuntime;
   now: () => Date;
   heartbeatMs: number;
   runId?: () => string;
@@ -385,6 +388,7 @@ interface ActiveRun {
   docsGap: string | undefined;
   lastOutputAtMs: number;
   deadlineAtMs: number | undefined;
+  deadlineTimer?: NodeJS.Timeout;
   restartReason: string | undefined;
   restartNote: string | undefined;
   restarted: boolean;
@@ -1388,20 +1392,43 @@ export class Supervisor {
 
   private async coordinateUntilDeadline(run: ActiveRun): Promise<Decision> {
     const reason = `timed out after ${formatDuration(this.maxRunMs)}`;
-    const deadline = setTimeout(() => this.terminate(run, { kind: 'timed_out', reason }), this.maxRunMs);
-    const deadlineAtMs = this.deps.now().getTime() + this.maxRunMs;
-    run.deadlineAtMs = deadlineAtMs;
-    deadline.unref();
-    this.keepRunState(run, () => saveDeadline(this.deps.db, run.runId, new Date(deadlineAtMs)));
+    this.armDeadline(run, this.maxRunMs);
     let decision: Decision;
     try {
       decision = await this.runCoordinator(run);
     } catch (error) {
       decision = run.termination ?? this.setupFailure(run, error);
     } finally {
-      clearTimeout(deadline);
+      clearTimeout(run.deadlineTimer);
     }
     return (await run.lease.settledLost()) ? { kind: 'lost_claim' } : decision;
+  }
+
+  private armDeadline(run: ActiveRun, remainingMs: number): void {
+    const reason = `timed out after ${formatDuration(this.maxRunMs)}`;
+    clearTimeout(run.deadlineTimer);
+    run.deadlineTimer = setTimeout(() => this.terminate(run, { kind: 'timed_out', reason }), remainingMs);
+    run.deadlineTimer.unref();
+    const deadlineAtMs = this.deps.now().getTime() + remainingMs;
+    run.deadlineAtMs = deadlineAtMs;
+    this.keepRunState(run, () => saveDeadline(this.deps.db, run.runId, new Date(deadlineAtMs)));
+  }
+
+  private spawnInContainer(run: ActiveRun, runtime: RemoteRuntime, agentRunId: string, attempt: { args: string[]; opts: SpawnClaudeOptions; onStarted: () => void }): ChildProcessLike {
+    const remainingMs = (run.deadlineAtMs ?? this.deps.now().getTime() + this.maxRunMs) - this.deps.now().getTime();
+    clearTimeout(run.deadlineTimer);
+    const hooks = {
+      onStarted: (): void => {
+        this.armDeadline(run, remainingMs);
+        run.lastOutputAtMs = this.deps.now().getTime();
+        attempt.onStarted();
+      },
+      onNeverStarted: (why: string): void => {
+        this.armDeadline(run, remainingMs);
+        this.terminate(run, { kind: 'requeued', reason: `the container run never started: ${why}` });
+      },
+    };
+    return spawnRemoteClaude(runtime, agentRunId, hooks, attempt.args, attempt.opts);
   }
 
   private async deliverRun(run: ActiveRun, coordinated: Decision, endHeartbeat: () => Promise<boolean>): Promise<void> {
@@ -2190,26 +2217,38 @@ export class Supervisor {
     const prompt = this.promptFor(run, ticket, priorNote, grantedUsd);
     const extraArgs = fastModeOffArgs();
     const args = grantedUsd === undefined ? buildClaudeArgs(prompt, model, { extraArgs }) : buildClaudeArgs(prompt, model, { maxBudgetUsd: grantedUsd, extraArgs });
-    const child = this.deps.spawnClaude(args, {
+    const spawnOptions: SpawnClaudeOptions = {
       cwd: run.paths.worktreeDir,
       env: { ...env, ...buildTicketEnv(ticket), ...subagentModelEnv(model) },
       user: this.userFor(run),
-    });
+    };
+    const runtime = this.deps.config.containerProjects?.includes(run.project.name) === true ? this.deps.containerRuns : undefined;
+    const agentRunId = runtime === undefined ? undefined : randomUUID();
+    const attemptStart = { seen: false };
+    const onStarted = (): void => {
+      attemptStart.seen = true;
+      run.usage.countStart();
+      this.keepRunState(run, () => run.usage.markCostOpen());
+    };
+    const child = runtime === undefined || agentRunId === undefined
+      ? this.deps.spawnClaude(args, spawnOptions)
+      : this.spawnInContainer(run, runtime, agentRunId, { args, opts: spawnOptions, onStarted });
     run.child = child;
     if (run.termination !== undefined) this.endAttempt(run, child);
-    const started = child.pid !== undefined;
-    if (started) run.usage.countStart();
+    const localStart = child.pid !== undefined;
+    if (localStart) run.usage.countStart();
     run.stage = `coordinator attempt ${run.usage.attemptsStarted} on ${model ?? 'the default model'}`;
-    const startWriteError = this.recordAttemptStart(run, child, started);
+    const startWriteError = this.recordAttemptStart(run, child, localStart);
     run.attemptsSaved += 1;
     this.keepRunState(run, () => saveAttempt(this.deps.db, run.runId, { ...slot, attempt: run.attemptsSaved, model, grantedUsd, startedAt: this.deps.now().toISOString() }));
+    if (agentRunId !== undefined) this.keepRunState(run, () => saveAttemptAgentRun(this.deps.db, run.runId, run.attemptsSaved, agentRunId));
     const tracker = new OutcomeTracker();
     const redact = (text: string): string => this.deps.redactor.redact(text);
     const exit = await streamChild(child, (line) => this.recordLineSafely(run, tracker, line), redact);
     run.child = undefined;
     clearTimeout(run.killTimer);
     run.killTimer = undefined;
-    foldAttemptEnd(run, grantedUsd, started);
+    foldAttemptEnd(run, grantedUsd, localStart || attemptStart.seen);
     if (startWriteError !== undefined) throw startWriteError;
     return exitOutcome(exit, tracker, { runId: run.runId, offSubscription: run.overflow !== undefined }, this.lineSink(run));
   }

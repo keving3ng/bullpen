@@ -42,6 +42,7 @@ import { githubTokenSecretOf, hasGuardedPush, healthServiceKey, kegServicesOf, P
 import { isBarredFromRedeploy, isHumanOnlyTicket, isProtectedProject, protectedProjectOfTicket, refuseUntrustedSelfTicket, SELF_PROJECT } from './dispatch-authority.js';
 import type { AppConfig, CoordUser, ProjectConfig } from './config.js';
 import { spawnClaudeFromPath } from './coordinator/attempt.js';
+import { createContainerHost } from './coordinator/reporter/intake-listener.js';
 import { createCoordExec } from './coordinator/coord-exec.js';
 import { LiveCheckGate } from './coordinator/live-check.js';
 import { createChromiumScreenshot, screenshotDepsWhen } from './coordinator/live-screenshot.js';
@@ -498,7 +499,22 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     update: createWorkbenchDocumentUpdater({ baseUrl: config.workbenchUrl, agent: PROPOSAL_AGENT, fetch: deps.fetch, token: workbenchToken }),
     now: () => new Date(),
   });
+  const containers = createContainerHost({
+    db,
+    redactor,
+    port: config.agentPort,
+    wanted: (config.containerProjects?.length ?? 0) > 0,
+    readLauncherToken: async () => {
+      try {
+        return await getSecret('agent-launcher-token');
+      } catch (error) {
+        if (error instanceof SecretError && error.code === 'vault_secret_missing') return undefined;
+        throw error;
+      }
+    },
+  });
   const supervisor = new Supervisor({
+    containerRuns: containers.runtime,
     documentDigest,
     liveCheck,
     questions: createWorkbenchQuestionClient({ baseUrl: config.workbenchUrl, agent: 'bullpen', fetch: deps.fetch, token: workbenchToken }),
@@ -1311,6 +1327,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   };
   const app: App = {
     async start() {
+      await containers.start();
       await supervisor.reconcileOnStartup();
       await requeueCodeLifecycleTickets({ db, redactor, projects: config.projects, isProtected: isProtectedProject, isHumanOnly: isHumanOnlyTicket, workbench: leonWorkbench, now: () => new Date() });
       scheduling.start();
@@ -1350,6 +1367,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     await waitAtMost(Promise.all([polling.settled(), turns, scheduling.settled(), resending, staleAsks, outageRetries, deployRetries, dependencyChecks, apiSpendCheck, housekeepingTap]), SHUTDOWN_WAIT_MS);
     eventStream.close();
     await closeServer(server);
+    await waitAtMost(containers.stop(), SHUTDOWN_WAIT_MS);
     await waitAtMost(supervisor.stopBackgroundChecks(), SHUTDOWN_WAIT_MS);
     await waitAtMost(resourceGuard.stop(), SHUTDOWN_WAIT_MS);
     pushWatchAbort.abort();

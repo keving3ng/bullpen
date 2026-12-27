@@ -48,6 +48,10 @@ export function saveAttempt(db: DatabaseSync, runId: string, attempt: NewAttempt
     .run(runId, attempt.attempt, attempt.model, attempt.grantedUsd ?? null, attempt.startedAt, attempt.pass, attempt.passAttempt, attempt.earlierResultLeft ? 1 : 0);
 }
 
+export function saveAttemptAgentRun(db: DatabaseSync, runId: string, attempt: number, agentRunId: string): void {
+  db.prepare('UPDATE run_attempts SET agent_run_id = ? WHERE run_id = ? AND attempt = ?').run(agentRunId, runId, attempt);
+}
+
 export function saveAttemptRestarted(db: DatabaseSync, runId: string, attempt: number): void {
   db.prepare('UPDATE run_attempts SET restarted = 1 WHERE run_id = ? AND attempt = ?').run(runId, attempt);
 }
