@@ -749,7 +749,8 @@ git in a fresh Bullpen-owned repository, hooks off, no force push):
 
 **Reading why it refused (BULLPEN-626).** When the output names no blamed ticket, the job comments on every ticket of
 the refused release: the release id, the last output line, any failing test names and the reviewer's findings, all
-redacted. Agents read them there; the short reason at `GET /api/release-blocks` needs a login.
+redacted. The comment starts `Bullpen release refusal (machine note):`, quotes that output as untrusted, and counts as
+neither a cancel request nor a recorded answer. Agents read it there; `GET /api/release-blocks` needs a login.
 
 **A refusal that names no ticket (BULLPEN-424).** A failed test run, or a finding with no ticket, does not stop
 everything behind it:

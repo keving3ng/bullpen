@@ -1,5 +1,6 @@
 import { REVIEW_COMMENT_PREFIX } from '../audit/tickets.js';
 import type { WorkbenchComment, WorkbenchTaskDetail } from '../clients/workbench.js';
+import { REFUSAL_COMMENT_PREFIX } from '../release/refusal-report.js';
 
 const TRIAGE_COMMENT_PREFIX = 'Triage (Tess):';
 const VERB = String.raw`(?:cancel|stop|withdraw|close|drop|abandon|kill|scrap)`;
@@ -29,7 +30,7 @@ function sentenceAsksToCancel(sentence: string): boolean {
 }
 
 function asksToCancel(body: string): boolean {
-  if ([TRIAGE_COMMENT_PREFIX, REVIEW_COMMENT_PREFIX].some((prefix) => body.trimStart().startsWith(prefix))) return false;
+  if ([TRIAGE_COMMENT_PREFIX, REVIEW_COMMENT_PREFIX, REFUSAL_COMMENT_PREFIX].some((prefix) => body.trimStart().startsWith(prefix))) return false;
   return body.split(/(?<=[.!?\n;])\s*/).some(sentenceAsksToCancel);
 }
 

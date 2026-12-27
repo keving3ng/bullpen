@@ -1,4 +1,5 @@
 import type { WorkbenchComment } from '../clients/workbench.js';
+import { REFUSAL_COMMENT_PREFIX } from '../release/refusal-report.js';
 
 const OWN_AGENT_PREFIX = 'bullpen';
 const ID = String.raw`[A-Z][A-Z0-9]*-\d+`;
@@ -13,5 +14,6 @@ const FIXED_WORDING: readonly RegExp[] = [
 
 export function withoutMachineWording({ actor, body }: WorkbenchComment): string {
   if (!actor.startsWith(OWN_AGENT_PREFIX)) return body;
+  if (body.startsWith(REFUSAL_COMMENT_PREFIX)) return '';
   return FIXED_WORDING.reduce((rest, wording) => rest.replace(wording, ''), body);
 }

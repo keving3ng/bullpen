@@ -3,6 +3,7 @@ import type { WorkbenchClient, WorkbenchComment } from '../clients/workbench.js'
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { withoutMachineWording } from './machine-notes.js';
+import { REFUSAL_COMMENT_PREFIX } from '../release/refusal-report.js';
 import { ticketTextFingerprint } from './select.js';
 import type { TriageCandidate } from './select.js';
 
@@ -23,7 +24,7 @@ type AuthorBelievable = (comment: WorkbenchComment) => boolean;
 
 export function hasRecordedAnswer(comments: readonly WorkbenchComment[], ticketId: string, authorBelievable: AuthorBelievable): boolean {
   if (comments.some((comment) => TAKEN_BACK.test(withoutMachineWording(comment)))) return false;
-  const trusted = comments.filter((comment) => RECORDED_ANSWER_AUTHORS.has(comment.actor) && authorBelievable(comment));
+  const trusted = comments.filter((comment) => RECORDED_ANSWER_AUTHORS.has(comment.actor) && !comment.body.startsWith(REFUSAL_COMMENT_PREFIX) && authorBelievable(comment));
   return trusted.some((comment) => comment.body.split(SENTENCE_BREAK).some((sentence) => isAnswerSentence(sentence, ticketId)));
 }
 
