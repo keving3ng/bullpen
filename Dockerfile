@@ -30,7 +30,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends git python3 ca-certificates tini gh chromium fonts-dejavu-core \
  && apt-get clean
 
-RUN npm i -g @anthropic-ai/claude-code@2.1.358
+RUN npm i -g @anthropic-ai/claude-code@2.1.358 @openai/codex@0.177.1
 
 COPY --from=ghcr.io/astral-sh/uv:0.11.2 /uv /uvx /usr/local/bin/
 
@@ -48,8 +48,12 @@ RUN groupadd -g 1004 coordshot \
 RUN groupadd -g 1005 coorddeps \
  && useradd -u 1005 -g 1005 -M -d /nonexistent -s /usr/sbin/nologin coorddeps
 
-RUN groupadd -g 1006 coordjob \
- && useradd -u 1006 -g 1006 -M -d /nonexistent -s /usr/sbin/nologin coordjob
+RUN groupadd -g 1006 codexer \
+ && useradd -u 1006 -g 1006 -M -d /data/codex -s /usr/sbin/nologin codexer
+RUN groupadd -g 1007 codexgit \
+ && useradd -u 1007 -g 1007 -M -d /nonexistent -s /usr/sbin/nologin codexgit
+RUN groupadd -g 1008 coordjob \
+ && useradd -u 1008 -g 1008 -M -d /nonexistent -s /usr/sbin/nologin coordjob
 
 WORKDIR /app
 COPY --from=test /tmp/tests-passed /tmp/tests-passed
@@ -65,7 +69,9 @@ ENV BULLPEN_GUARDED_COORD_UID=1002 BULLPEN_GUARDED_COORD_GID=1002
 ENV BULLPEN_PROTOTYPE_COORD_UID=1003 BULLPEN_PROTOTYPE_COORD_GID=1003
 ENV BULLPEN_SCREENSHOT_UID=1004 BULLPEN_SCREENSHOT_GID=1004
 ENV BULLPEN_DEPS_UID=1005 BULLPEN_DEPS_GID=1005
-ENV BULLPEN_JOB_UID=1006 BULLPEN_JOB_GID=1006
+ENV BULLPEN_CHATGPT_UID=1006 BULLPEN_CHATGPT_GID=1006
+ENV BULLPEN_CHATGPT_GIT_UID=1007 BULLPEN_CHATGPT_GIT_GID=1007
+ENV BULLPEN_JOB_UID=1008 BULLPEN_JOB_GID=1008
 VOLUME /data
 EXPOSE 8410
 ENTRYPOINT ["/usr/bin/tini", "--"]

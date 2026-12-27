@@ -1,6 +1,6 @@
 import { BlockList, isIP } from 'node:net';
 
-const WILDCARD_HOSTS: ReadonlySet<string> = new Set(['0.0.0.0', '::', '0:0:0:0:0:0:0:0', '*']);
+const WILDCARD_HOSTS: ReadonlySet<string> = new Set(['0.0.0.0', '::', '0:0:0:0:0:0:0:0', '::ffff:0.0.0.0', '*']);
 const IPV4 = 4;
 
 export function isWildcardHost(host: string): boolean {

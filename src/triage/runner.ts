@@ -203,7 +203,7 @@ async function triageOne(deps: TriageRunDeps, state: RunState, candidate: Triage
     return 'skipped';
   }
   if (decision.action === 'duplicate') openTickets.delete(candidate.ticket.id.toUpperCase());
-  if (!outcome.commented) logError(deps, 'triage_comment', 'the triage comment could not be posted', { ticket: candidate.ticket.id });
+  if (!outcome.commented && outcome.silent !== true) logError(deps, 'triage_comment', 'the triage comment could not be posted', { ticket: candidate.ticket.id });
   recordTriaged(deps.db, deps.redactor, ref(candidate), decision, { fields: outcome.fields, commented: outcome.commented, ...(outcome.held === true ? { held: true } : {}), version: outcome.version, textFingerprint: ticketTextFingerprint(candidate.ticket) });
   return 'triaged';
 }

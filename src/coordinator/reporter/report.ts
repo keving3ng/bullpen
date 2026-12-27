@@ -50,7 +50,8 @@ async function collectOrReport(collect: Report['collect'], redact: Report['redac
   try {
     return await collect?.();
   } catch (error) {
-    return redactFiles(redact, { problems: [`the job's files could not be collected: ${errorMessage(error)}`] });
+    const problem = `the job's files could not be collected: ${errorMessage(error)}`;
+    return redactFiles(redact, { problems: [problem], unsavedCommits: problem });
   }
 }
 

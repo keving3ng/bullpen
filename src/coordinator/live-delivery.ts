@@ -44,6 +44,7 @@ export interface LiveDeliveryHost {
   isHeldInWorkbench: (ticket: WorkbenchTicket) => boolean;
   isBarredFromRedeploy: RedeployBar;
   isSelfDeployProject: (name: string) => boolean;
+  isWorkbenchProject: (project: ProjectConfig) => boolean;
   mainHead: (project: ProjectConfig) => Promise<string>;
   changesOnMain: (project: ProjectConfig, base: string | undefined, head: string | undefined) => Promise<ReadonlyArray<{ path: string }>>;
   fullCommitOnMain: (project: ProjectConfig, commit: string) => Promise<string>;
@@ -125,6 +126,12 @@ export class LiveDelivery {
       run.record('warn', { runId: run.runId, stage: 'release_wait', message: this.host.redactor.redact(errorMessage(error)) });
       return decision;
     }
+  }
+
+  async settle(run: LiveRun, decision: Decision): Promise<Decision> {
+    if (decision.kind !== 'done') return this.settleMergedWork(run, decision);
+    if (this.host.isWorkbenchProject(run.project)) return this.workbenchHandoff(run, decision);
+    return this.applies(run.project) ? this.checkRun(run, decision) : this.settleMergedWork(run, decision);
   }
 
   async checkRun(run: LiveRun, decision: DoneDecision): Promise<Decision> {

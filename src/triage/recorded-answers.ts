@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { WorkbenchClient, WorkbenchComment } from '../clients/workbench.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
+import { withoutMachineWording } from './machine-notes.js';
 import { ticketTextFingerprint } from './select.js';
 import type { TriageCandidate } from './select.js';
 
@@ -21,7 +22,7 @@ function isAnswerSentence(sentence: string, ticketId: string): boolean {
 type AuthorBelievable = (comment: WorkbenchComment) => boolean;
 
 export function hasRecordedAnswer(comments: readonly WorkbenchComment[], ticketId: string, authorBelievable: AuthorBelievable): boolean {
-  if (comments.some((comment) => TAKEN_BACK.test(comment.body))) return false;
+  if (comments.some((comment) => TAKEN_BACK.test(withoutMachineWording(comment)))) return false;
   const trusted = comments.filter((comment) => RECORDED_ANSWER_AUTHORS.has(comment.actor) && authorBelievable(comment));
   return trusted.some((comment) => comment.body.split(SENTENCE_BREAK).some((sentence) => isAnswerSentence(sentence, ticketId)));
 }

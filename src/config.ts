@@ -154,11 +154,13 @@ export interface AppConfig {
   prototypeCoordUser: CoordUser | undefined;
   screenshotUser: CoordUser | undefined;
   depsUser: CoordUser | undefined;
+  chatgptUsers?: { codex: CoordUser; git: CoordUser } | undefined;
   depCache: boolean;
   containerProjects?: string[];
   agentPort?: number;
   agentBind?: string;
   agentSources?: string[];
+  agentEndedRuns?: string[];
   screenshots: boolean;
   screenshotDiffRoutes: boolean;
   liveCheck: boolean;
@@ -337,12 +339,17 @@ const envSchema = z.object({
   BULLPEN_SCREENSHOT_UID: optionalIdSchema,
   BULLPEN_SCREENSHOT_GID: optionalIdSchema,
   BULLPEN_DEPS_UID: optionalIdSchema,
+  BULLPEN_CHATGPT_UID: optionalIdSchema,
+  BULLPEN_CHATGPT_GID: optionalIdSchema,
+  BULLPEN_CHATGPT_GIT_UID: optionalIdSchema,
+  BULLPEN_CHATGPT_GIT_GID: optionalIdSchema,
   BULLPEN_DEPS_GID: optionalIdSchema,
   BULLPEN_DEP_CACHE: z.string().optional(),
   BULLPEN_CONTAINER_PROJECTS: z.string().optional(),
   BULLPEN_AGENT_PORT: z.preprocess(emptyToUndefined, z.coerce.number().int().positive().optional()),
   BULLPEN_AGENT_BIND: z.preprocess(emptyToUndefined, z.string().optional()),
   BULLPEN_AGENT_SOURCES: z.string().optional(),
+  BULLPEN_AGENT_ENDED_RUNS: z.string().optional(),
   BULLPEN_ALLOW_UNISOLATED: z.string().optional(),
   BULLPEN_TZ: z.preprocess(emptyToUndefined, z.string().refine(isValidTimeZone, 'must be a valid IANA time zone').default(DEFAULT_TZ)),
   BULLPEN_HEARTBEAT_MINUTES: z.preprocess(
@@ -619,7 +626,7 @@ function parsePrototypeCoordUser(
 }
 
 function parseSeparateUser(
-  prefix: 'BULLPEN_SCREENSHOT' | 'BULLPEN_DEPS',
+  prefix: 'BULLPEN_SCREENSHOT' | 'BULLPEN_DEPS' | 'BULLPEN_CHATGPT' | 'BULLPEN_CHATGPT_GIT',
   uid: string | undefined,
   gid: string | undefined,
   others: ReadonlyArray<CoordUser | undefined>,
@@ -628,7 +635,7 @@ function parseSeparateUser(
   const user = parseCoordUser(uid, gid, problems, prefix);
   if (user === undefined) return undefined;
   if (others.some((other) => other !== undefined && (other.uid === user.uid || other.gid === user.gid))) {
-    problems.push(`${prefix}_UID/GID must differ from every coordinator uid and gid (coord, guarded and prototype)${prefix === 'BULLPEN_DEPS' ? ' and the screenshot user' : ''}`);
+    problems.push(`${prefix}_UID/GID must differ from every coordinator uid and gid (coord, guarded and prototype)${prefix === 'BULLPEN_SCREENSHOT' ? '' : ' and the screenshot user'}`);
     return undefined;
   }
   return user;
@@ -666,6 +673,7 @@ interface ContainerValues {
   BULLPEN_AGENT_PORT?: number | undefined;
   BULLPEN_AGENT_BIND?: string | undefined;
   BULLPEN_AGENT_SOURCES?: string | undefined;
+  BULLPEN_AGENT_ENDED_RUNS?: string | undefined;
 }
 
 function listenerSettings(values: ContainerValues, required: boolean): Pick<AppConfig, 'agentPort' | 'agentBind' | 'agentSources'> {
@@ -685,9 +693,13 @@ function listenerSettings(values: ContainerValues, required: boolean): Pick<AppC
   return { ...port, agentBind: bind, agentSources: sources };
 }
 
-function containerSettings(values: ContainerValues, projects: readonly ProjectConfig[]): Pick<AppConfig, 'containerProjects' | 'agentPort' | 'agentBind' | 'agentSources'> {
+function containerSettings(values: ContainerValues, projects: readonly ProjectConfig[]): Pick<AppConfig, 'containerProjects' | 'agentPort' | 'agentBind' | 'agentSources' | 'agentEndedRuns'> {
   const containerProjects = parseCommaList(values.BULLPEN_CONTAINER_PROJECTS);
-  const listener = listenerSettings(values, containerProjects.length > 0 || values.BULLPEN_AGENT_PORT !== undefined);
+  const ended = parseCommaList(values.BULLPEN_AGENT_ENDED_RUNS);
+  const listener = {
+    ...listenerSettings(values, containerProjects.length > 0 || values.BULLPEN_AGENT_PORT !== undefined),
+    ...(ended.length === 0 ? {} : { agentEndedRuns: ended }),
+  };
   if (containerProjects.length === 0) return listener;
   const usable = (name: string): boolean => projects.some((project) => project.name === name && sandboxOf(project) === 'coord' && project.deploy.kind !== 'keg');
   const unusable = containerProjects.filter((name) => !usable(name));
@@ -716,6 +728,14 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     ? parseSeparateUser('BULLPEN_DEPS', envResult.data.BULLPEN_DEPS_UID, envResult.data.BULLPEN_DEPS_GID, [coordUser, guardedCoordUser, prototypeCoordUser, screenshotUser], problems)
     : undefined;
 
+  const others = [coordUser, guardedCoordUser, prototypeCoordUser, screenshotUser, depsUser];
+  const chatgptUser = envResult.success
+    ? parseSeparateUser('BULLPEN_CHATGPT', envResult.data.BULLPEN_CHATGPT_UID, envResult.data.BULLPEN_CHATGPT_GID, others, problems)
+    : undefined;
+  const chatgptGitUser = envResult.success
+    ? parseSeparateUser('BULLPEN_CHATGPT_GIT', envResult.data.BULLPEN_CHATGPT_GIT_UID, envResult.data.BULLPEN_CHATGPT_GIT_GID, [...others, chatgptUser], problems)
+    : undefined;
+
   if (!envResult.success || problems.length > 0) {
     throw new ConfigError(`Invalid configuration:\n${problems.join('\n')}`);
   }
@@ -735,6 +755,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     prototypeCoordUser,
     screenshotUser,
     depsUser,
+    ...(chatgptUser === undefined || chatgptGitUser === undefined ? {} : { chatgptUsers: { codex: chatgptUser, git: chatgptGitUser } }),
     depCache: defaultOn(values.BULLPEN_DEP_CACHE),
     ...containerSettings(values, projects),
     screenshots: values.BULLPEN_SCREENSHOTS === SCREENSHOTS_ON_VALUE,

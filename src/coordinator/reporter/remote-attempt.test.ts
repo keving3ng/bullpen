@@ -5,7 +5,7 @@ import { openDatabase } from '../../store/db.js';
 import { Redactor } from '../../store/redact.js';
 import { streamChild } from '../attempt.js';
 import { createContainerHost } from './intake-listener.js';
-import { containerJob, spawnRemoteClaude } from './remote-attempt.js';
+import { containerJob, followRemoteRun, spawnRemoteClaude } from './remote-attempt.js';
 import type { RemoteRuntime } from './remote-attempt.js';
 
 const TOKEN = 'launcher-token-for-tests';
@@ -101,4 +101,19 @@ test('a started run whose container disappears after its first line ends at the 
   assert.equal(exit.code, -1);
   assert.match(exit.stderrTail, /never reported its exit/);
   await stop();
+});
+
+test('BULLPEN-527: read errors are retried, and giving up stops the run without crashing on a failing hook', async () => {
+  let reads = 0;
+  let stops = 0;
+  const unconfirmed: string[] = [];
+  const child = followRemoteRun(
+    { intake: { queueRun: () => undefined, stopRun: () => { stops += 1; }, readRun: () => { reads += 1; throw new Error('database is locked'); } }, now: Date.now, pollMs: 1, queueWaitMs: 60_000, stopConfirmMs: 60_000 },
+    'locked',
+    { onStarted: () => undefined, onNeverStarted: () => undefined, onFiles: () => undefined, onUnconfirmed: (why) => { unconfirmed.push(why); throw new Error('also locked'); }, confirmWaitMs: () => 60_000 },
+  );
+  const failures: string[] = [];
+  child.on('error', (error) => failures.push(error.message));
+  await new Promise((resolve) => child.on('close', resolve));
+  assert.deepEqual([reads > 1, stops, unconfirmed.length, failures], [true, 1, 1, ['database is locked']]);
 });

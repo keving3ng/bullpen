@@ -17,11 +17,15 @@ export interface ContainerDispatch {
   now: Date;
 }
 
-export class ContainerUnconfirmedError extends Error {
+export class ContainerHeldError extends Error {
   constructor(readonly decision: Decision) {
-    super('the agent container was not confirmed ended');
-    this.name = 'ContainerUnconfirmedError';
+    super('the work of the agent container cannot be delivered');
+    this.name = 'ContainerHeldError';
   }
+}
+
+export function unsavedCommitsDecision(problem: string): Decision {
+  return { kind: 'blocked', reason: `The agent's commits could not be saved, so nothing was delivered: ${problem}` };
 }
 
 export function unconfirmedDecision(agentRunId: string): Decision {
@@ -29,7 +33,7 @@ export function unconfirmedDecision(agentRunId: string): Decision {
     kind: 'blocked',
     cause: 'user_input',
     reason: `Bullpen could not confirm that the agent container of this work ended (agent run ${agentRunId}), so it ran no checks and did not retry.`,
-    userAction: `On Jonas, run: docker rm --force bullpen-agent-${agentRunId}\nThen move this ticket back to Ready.`,
+    userAction: `On Jonas, run: docker rm --force bullpen-agent-${agentRunId}\nThen move this ticket back to Ready. If Bullpen still refuses it because containers were turned off, add ${agentRunId} to BULLPEN_AGENT_ENDED_RUNS and restart Bullpen.`,
   };
 }
 

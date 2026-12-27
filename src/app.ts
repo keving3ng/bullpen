@@ -49,7 +49,7 @@ import { createChromiumScreenshot, screenshotDepsWhen } from './coordinator/live
 import { createGitRunner } from './coordinator/git.js';
 import type { GitRunnerOptions } from './coordinator/git.js';
 import { Supervisor } from './coordinator/supervisor.js';
-import { containerMemoryLimit, memoryCapBytes, notifyCommand, realProcSource, ResourceGuard } from './coordinator/resource-guard.js';
+import { containerMemoryLimit, memoryCapBytes, notifyCommand, realProcSource, ResourceGuard, type GuardRoot } from './coordinator/resource-guard.js';
 import { getDirective, seedDirectiveZero } from './directives.js';
 import { buildHealer } from './healing/build.js';
 import type { Healer } from './healing/healer.js';
@@ -111,6 +111,8 @@ import { checkPushDeploy } from './scheduler/push-health.js';
 import type { ProbeOutcome } from './scheduler/push-health.js';
 import type { HeartbeatRunners } from './scheduler/heartbeat.js';
 import { createPromptRunner } from './scheduler/prompt-runner.js';
+import { areStartsPaused } from './usage/live-limits.js';
+import { createChatgptRunner } from './leftover/runner.js';
 import { Scheduler } from './scheduler/scheduler.js';
 import type { JobRunner } from './scheduler/scheduler.js';
 import { checkSecretShape, GITHUB_CLASSIC_PREFIX, GITHUB_FINE_GRAINED_PREFIX, OAUTH_TOKEN_PREFIX } from './secret-shape.js';
@@ -124,7 +126,7 @@ import { DB_FILE_NAME, openDatabase } from './store/db.js';
 import { applyCodeLifecycles, requeueCodeLifecycleTickets } from './project-lifecycle.js';
 import { appendEvent } from './store/events.js';
 import type { NewEvent } from './store/events.js';
-import { jobReports, ROTATION_JOB_NAME, seedBuiltinJobs, syncAuditJobs, syncBlogJob, syncHousekeepingJobs, syncShadowJudgeJob } from './store/jobs.js';
+import { jobReports, ROTATION_JOB_NAME, seedBuiltinJobs, syncAuditJobs, syncBlogJob, syncChatgptJob, syncHousekeepingJobs, syncShadowJudgeJob } from './store/jobs.js';
 import type { JobKind } from './store/jobs.js';
 import { Redactor } from './store/redact.js';
 import { meteredQuery } from './usage/model-calls.js';
@@ -181,6 +183,7 @@ const AUDIT_AGENT = 'bullpen-audit';
 const STARTED_AT = Date.now();
 const BLOG_AGENT = 'bullpen-blog';
 const TRIAGE_AGENT = 'bullpen-triage';
+const CHATGPT_AGENT = 'bullpen-chatgpt';
 const HEARTBEAT_MS = 600_000;
 const SHUTDOWN_REASON = 'shutdown';
 const SHUTDOWN_WAIT_MS = 5_000;
@@ -334,6 +337,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   syncAuditJobs(db, config.factoryPhase);
   syncBlogJob(db, config.blogSchedule);
   syncShadowJudgeJob(db, isShadowOn(config.shadow));
+  syncChatgptJob(db, config.chatgptUsers !== undefined);
   const housekeepingTasks = await loadTasks();
   syncHousekeepingJobs(db, housekeepingTasks);
   const redactor = new Redactor();
@@ -512,6 +516,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     wanted: (config.containerProjects?.length ?? 0) > 0,
     bind: config.agentBind,
     sources: config.agentSources,
+    endedRuns: config.agentEndedRuns,
     readLauncherToken: async () => {
       try {
         return await getSecret('agent-launcher-token');
@@ -982,6 +987,28 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     notifier,
     autonomyAllowed: () => getDirective(db, DIRECTIVE_ZERO)?.active === true,
   });
+  const chatgptRoots = new Map<number, GuardRoot>();
+  const chatgptRunners: Partial<Record<JobKind, JobRunner>> = config.chatgptUsers === undefined ? {} : {
+    chatgpt: createChatgptRunner({
+      db,
+      redactor,
+      dataDir: config.dataDir,
+      now,
+      users: config.chatgptUsers,
+      projects: config.projects,
+      secret: getSecret,
+      workbench: workbenchFor(CHATGPT_AGENT),
+      forbidden: [config.baoSecretIdFile],
+      get shutdown() {
+        return abort.signal;
+      },
+      guardRoots: chatgptRoots,
+      halted: () => {
+        if (abort.signal.aborted) return 'Bullpen is stopping';
+        return areStartsPaused(db) ? 'starts are paused' : undefined;
+      },
+    }),
+  };
   const scheduler = new Scheduler({
     db,
     redactor,
@@ -1000,6 +1027,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       boardroom_asks: checkThenPost,
       housekeeping: (job) => housekeeper.runJob(job.name),
       ...blogRunners,
+      ...chatgptRunners,
     },
   });
 
@@ -1278,7 +1306,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     allowConnection: createConnectionGuard(config.trustedProxies, networkInterfaces),
     web: { publicOrigin: config.publicUrl, allowClient: createClientGate(config.webClientNets, config.trustedProxies), proxyWatch: createProxyWatch({ trustedProxies: config.trustedProxies, interfaces: networkInterfaces, now: () => new Date(), record: (event) => appendEvent(db, redactor, event) }), auth: { db, now: () => new Date() }, api: webApi, stream: eventStream, site: webSite },
   });
-  const resourceGuard = buildResourceGuard(config, supervisor, (event) => appendEvent(db, redactor, event));
+  const resourceGuard = buildResourceGuard(config, supervisor, chatgptRoots, (event) => appendEvent(db, redactor, event));
   const abort = new AbortController();
   const loopCrash = (stage: string) => (error: unknown): void => {
     appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage, message: error instanceof Error ? error.message : String(error) } });
@@ -1434,8 +1462,8 @@ export class RestartableLoop {
   }
 }
 
-function buildResourceGuard(config: AppConfig, supervisor: Supervisor, record: (event: NewEvent) => void): ResourceGuard {
-  const users = [config.coordUser, config.guardedCoordUser, config.prototypeCoordUser].filter((user): user is CoordUser => user !== undefined);
+function buildResourceGuard(config: AppConfig, supervisor: Supervisor, extraRoots: ReadonlyMap<number, GuardRoot>, record: (event: NewEvent) => void): ResourceGuard {
+  const users = [config.coordUser, config.guardedCoordUser, config.prototypeCoordUser, config.chatgptUsers?.codex].filter((user): user is CoordUser => user !== undefined);
   const execs = new Map(users.map((user) => [user.uid, createCoordExec(user)]));
   const ownExec = config.coordUser === undefined && process.getuid?.() !== 0 ? createCoordExec(undefined) : undefined;
   return new ResourceGuard({
@@ -1446,7 +1474,7 @@ function buildResourceGuard(config: AppConfig, supervisor: Supervisor, record: (
       const explicit = config.coordMemoryCapMiB !== undefined && cap === config.coordMemoryCapMiB * 1024 * 1024;
       return { memoryCapBytes: cap, commandMaxMs: config.commandMaxMinutes * 60_000, memorySource: explicit ? 'explicit' : limit.source };
     },
-    roots: () => supervisor.commandRoots(),
+    roots: () => [...supervisor.commandRoots(), ...extraRoots.values()],
     coordUids: users.map((user) => user.uid),
     selfPid: process.pid,
     notify: async (pid, uid, message) => {

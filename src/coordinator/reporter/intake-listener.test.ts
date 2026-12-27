@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { loadConfig } from '../../config.js';
 import { openDatabase } from '../../store/db.js';
-import { findAgentRun, insertAgentRun, listAgentRecordJson, saveAgentRecords, startAgentRun } from '../../store/agent-runs.js';
+import { findAgentRun, insertAgentRun, listAgentRecordJson, listUnconfirmedAgentRunIds, saveAgentRecords, startAgentRun } from '../../store/agent-runs.js';
 import { Redactor } from '../../store/redact.js';
 import { createContainerHost } from './intake-listener.js';
 import type { ContainerHostDeps } from './intake-listener.js';
@@ -75,4 +75,17 @@ test('BULLPEN-527: old output of finished runs is dropped at startup, and output
   }
   await createContainerHost(deps({ db, wanted: false, port: undefined })).start();
   assert.deepEqual([listAgentRecordJson(db, 'done'), listAgentRecordJson(db, 'open')], [[], ['{}']]);
+});
+
+test('BULLPEN-527: a bind host that turns out to listen on every address is refused', async () => {
+  const host = createContainerHost(deps({ db: openDatabase(':memory:'), bind: '0', sources: ['127.0.0.1'], port: 0, readLauncherToken: async () => 'x'.repeat(20) }));
+  await assert.rejects(host.start(), /listens on every address/);
+});
+
+test('BULLPEN-527: a run the operator marks ended no longer holds its ticket', async () => {
+  const db = openDatabase(':memory:');
+  insertAgentRun(db, 'stuck', '', new Date(0));
+  startAgentRun(db, 'stuck', 'hash');
+  await createContainerHost(deps({ db, wanted: false, port: undefined, bind: undefined, sources: undefined, endedRuns: ['stuck'] })).start();
+  assert.deepEqual(listUnconfirmedAgentRunIds(db), []);
 });

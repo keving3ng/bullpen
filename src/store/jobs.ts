@@ -5,7 +5,7 @@ import { SHADOW_JUDGE_JOB, SHADOW_JUDGE_SCHEDULE } from '../shadow/settings.js';
 
 export type JobKind =
   | 'heartbeat' | 'brief' | 'digest' | 'overnight_kickoff' | 'rotation' | 'prompt' | 'audit' | 'blog' | 'triage' | 'shadow_judge'
-  | 'boardroom_asks' | 'housekeeping';
+  | 'boardroom_asks' | 'housekeeping' | 'chatgpt';
 export type JobDelivery = 'telegram' | 'none';
 export type JobRunStatus = 'ok' | 'skipped' | 'error';
 
@@ -100,6 +100,18 @@ export function syncShadowJudgeJob(db: DatabaseSync, shadowOn: boolean): void {
   }
   db.prepare("INSERT OR IGNORE INTO jobs (name, kind, schedule, prompt, delivery, active) VALUES (?, 'shadow_judge', ?, ?, 'none', 1)")
     .run(SHADOW_JUDGE_JOB, SHADOW_JUDGE_SCHEDULE, SEED_PROMPT);
+}
+
+const CHATGPT_JOB_NAME = 'chatgpt-leftover';
+const CHATGPT_SCHEDULE = 'every 30m';
+
+export function syncChatgptJob(db: DatabaseSync, configured: boolean): void {
+  if (!configured) {
+    db.prepare("DELETE FROM jobs WHERE name = ? AND kind = 'chatgpt'").run(CHATGPT_JOB_NAME);
+    return;
+  }
+  db.prepare("INSERT OR IGNORE INTO jobs (name, kind, schedule, prompt, delivery, active) VALUES (?, 'chatgpt', ?, ?, 'none', 1)")
+    .run(CHATGPT_JOB_NAME, CHATGPT_SCHEDULE, SEED_PROMPT);
 }
 
 const HOUSEKEEPING_JOB_PREFIX = 'housekeeping-';

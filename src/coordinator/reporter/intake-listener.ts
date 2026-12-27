@@ -2,14 +2,15 @@ import { createServer } from 'node:http';
 import type { Server } from 'node:http';
 import type { Socket } from 'node:net';
 import type { DatabaseSync } from 'node:sqlite';
-import { deleteAgentRecordsBefore, listUnconfirmedAgentRunIds, requestAgentRunStop } from '../../store/agent-runs.js';
+import { deleteAgentRecordsBefore, listUnconfirmedAgentRunIds, recordAgentRunLost, requestAgentRunStop } from '../../store/agent-runs.js';
 import type { Redactor } from '../../store/redact.js';
 import { createAgentIntake } from './intake.js';
 import type { AgentIntake } from './intake.js';
 import type { RemoteRuntime } from './remote-attempt.js';
-import { isAllowedSource, sourceAllowlist } from './source-allowlist.js';
+import { isAllowedSource, isWildcardHost, sourceAllowlist } from './source-allowlist.js';
 
 const LAUNCHER_ID = 'jonas';
+const ENDED_BY_OPERATOR = 'the operator said its container has ended';
 export const DEFAULT_AGENT_PORT = 8443;
 const POLL_MS = 1_000;
 const QUEUE_WAIT_MS = 300_000;
@@ -24,6 +25,7 @@ export interface ContainerHostDeps {
   bind: string | undefined;
   sources: readonly string[] | undefined;
   readLauncherToken: () => Promise<string | undefined>;
+  endedRuns?: readonly string[] | undefined;
 }
 
 export interface ContainerHost {
@@ -43,6 +45,11 @@ async function listen(intake: AgentIntake, bind: string, port: number, sources: 
     listener.once('error', reject);
     listener.listen(port, bind, resolve);
   });
+  const bound = listener.address();
+  if (bound !== null && typeof bound !== 'string' && isWildcardHost(bound.address)) {
+    listener.close();
+    throw new Error(`the agent bind host ${bind} listens on every address`);
+  }
   return listener;
 }
 
@@ -67,6 +74,7 @@ export function createContainerHost(deps: ContainerHostDeps): ContainerHost {
     },
     start: async () => {
       deleteAgentRecordsBefore(deps.db, new Date(Date.now() - RECORDS_KEPT_MS));
+      for (const runId of deps.endedRuns ?? []) recordAgentRunLost(deps.db, runId, ENDED_BY_OPERATOR);
       const unconfirmed = listUnconfirmedAgentRunIds(deps.db);
       for (const runId of unconfirmed) requestAgentRunStop(deps.db, runId);
       const needed = deps.wanted || deps.port !== undefined;

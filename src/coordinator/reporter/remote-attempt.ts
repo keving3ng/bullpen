@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { sleep } from '../../async.js';
+import { errorMessage } from '../../errors.js';
 import { SIGNAL_EXIT_CODE } from '../attempt.js';
 import type { ChildProcessLike, SpawnClaudeOptions } from '../attempt.js';
 import type { Job } from './contract.js';
@@ -8,6 +9,7 @@ import type { Files, Workspace } from './files.js';
 import type { AgentIntake, AgentRun } from './intake.js';
 
 const PROMPT_FLAG = '-p';
+const READ_ATTEMPTS = 30;
 const AGENT_COMMAND = 'claude';
 const SECRET_NAMES: ReadonlySet<string> = new Set(['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'GITHUB_TOKEN']);
 const PLAIN_NAMES: ReadonlySet<string> = new Set([
@@ -64,6 +66,8 @@ class RemoteAttempt {
   private settled = false;
   private confirmBy = Number.POSITIVE_INFINITY;
   private neverStartedReason: string | undefined;
+  private stopWanted = false;
+  private failedReads = 0;
 
   constructor(private readonly runtime: RemoteRuntime, private readonly runId: string, private readonly hooks: RemoteHooks) {
     this.queuedAt = runtime.now();
@@ -85,18 +89,44 @@ class RemoteAttempt {
   }
 
   private requestStop(): void {
-    this.runtime.intake.stopRun(this.runId);
     this.confirmBy = Math.min(this.confirmBy, this.runtime.now() + this.hooks.confirmWaitMs());
+    this.stopWanted = true;
+    this.sendStop();
+  }
+
+  private sendStop(): void {
+    try {
+      this.runtime.intake.stopRun(this.runId);
+      this.stopWanted = false;
+    } catch (error) {
+      this.stderr.write(`could not ask the container to stop: ${errorMessage(error)}\n`);
+    }
   }
 
   private poll(): void {
     if (this.settled) return;
     try {
+      if (this.stopWanted) this.sendStop();
       this.follow();
+      this.failedReads = 0;
     } catch (error) {
-      const failure = error instanceof Error ? error : new Error(String(error));
-      this.hooks.onUnconfirmed(`Bullpen could not follow the run: ${failure.message}`);
-      this.fail(failure);
+      this.failedReads += 1;
+      if (this.failedReads < READ_ATTEMPTS) return;
+      this.abandon(error instanceof Error ? error : new Error(String(error)));
+    }
+  }
+
+  private abandon(failure: Error): void {
+    this.requestStop();
+    this.reportUnconfirmed(`Bullpen could not follow the run: ${failure.message}`);
+    this.fail(failure);
+  }
+
+  private reportUnconfirmed(reason: string): void {
+    try {
+      this.hooks.onUnconfirmed(reason);
+    } catch (error) {
+      this.stderr.write(`could not record that the container is unconfirmed: ${errorMessage(error)}\n`);
     }
   }
 
@@ -117,7 +147,7 @@ class RemoteAttempt {
 
   private giveUp(): void {
     const reason = 'the container did not confirm in time that it had ended';
-    this.hooks.onUnconfirmed(reason);
+    this.reportUnconfirmed(reason);
     this.stderr.write(reason);
     this.finish(SIGNAL_EXIT_CODE);
   }

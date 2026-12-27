@@ -1,0 +1,73 @@
+import { errorMessage } from '../errors.js';
+import { cutCredentialShapes } from '../web/client-json.js';
+import { decide, stopReason, type Reading } from './rule.js';
+
+export interface Job {
+  ticketId: string;
+  projectId: string;
+  prompt: string;
+  writes: boolean;
+}
+
+export type Outcome =
+  | { kind: 'branch'; branch: string }
+  | { kind: 'note'; text: string }
+  | { kind: 'nothing' }
+  | { kind: 'stopped'; why: string; spared?: boolean };
+
+export interface Claim {
+  job: Job;
+  handBack(outcome: Outcome): Promise<void>;
+}
+
+export interface TickDeps {
+  now(): Date;
+  halted(): string | undefined;
+  meter(): Promise<Reading>;
+  nextClaim(done: ReadonlySet<string>): Promise<Claim | undefined>;
+  work(job: Job, stop: () => Promise<string | undefined>): Promise<Outcome>;
+  log(event: Record<string, unknown>): void;
+}
+
+function usage(reading: Reading): Record<string, number> {
+  return { week: reading.weekUsed, window: reading.windowUsed };
+}
+
+async function runClaim(claim: Claim, before: Reading, deps: TickDeps): Promise<boolean> {
+  const { ticketId } = claim.job;
+  deps.log({ event: 'start', ticketId, ...usage(before) });
+  const stop = async (): Promise<string | undefined> => deps.halted() ?? stopReason(await deps.meter(), before.weekResetsAt);
+  let outcome: Outcome;
+  try {
+    outcome = await deps.work(claim.job, stop);
+    if (outcome.kind === 'stopped' && deps.halted() !== undefined) outcome = { ...outcome, spared: true };
+  } catch (error) {
+    const why = cutCredentialShapes(errorMessage(error));
+    deps.log({ event: 'failed', ticketId, why });
+    await claim.handBack({ kind: 'stopped', why });
+    return false;
+  }
+  await claim.handBack(outcome);
+  deps.log({ event: 'end', ticketId, outcome: outcome.kind, ...usage(await deps.meter()) });
+  return outcome.kind !== 'stopped';
+}
+
+export async function tick(deps: TickDeps): Promise<void> {
+  const done = new Set<string>();
+  for (;;) {
+    if (deps.halted() !== undefined) return;
+    const reading = await deps.meter();
+    const decision = decide(reading, deps.now());
+    if (!decision.run) {
+      deps.log({ event: 'idle', reason: decision.reason, ...usage(reading) });
+      return;
+    }
+    const claim = await deps.nextClaim(done);
+    if (claim === undefined) {
+      deps.log({ event: 'empty', reason: decision.reason, ...usage(reading) });
+      return;
+    }
+    done.add(claim.job.ticketId);
+    if (!(await runClaim(claim, reading, deps))) return;
+  }
+}

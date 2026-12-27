@@ -22,6 +22,7 @@ export type EventKind =
   | 'question_check'
   | 'run_diagnostic'
   | 'deploy_pause'
+  | 'chatgpt'
   | 'inferred_order'
   | 'p0_wait'
   | 'housekeeping'

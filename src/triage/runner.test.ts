@@ -128,7 +128,7 @@ test('every Workbench project is triaged, oldest first, and claimed or non-needs
   assert.deepEqual(h.docsAsked, ['pour', 'infra'], 'docs are read once per project per run');
 });
 
-test('BULLPEN-232: a new Ready ticket is triaged once; one left as it is gets only the comment, no PATCH', async () => {
+test('BULLPEN-232: a new Ready ticket is triaged once; one left as it is gets no PATCH and no comment (BENCH-344)', async () => {
   const fresh = TRIAGE_EVERY_TICKET_SINCE + 60;
   const h = harness({
     projects: { pour: [task('POUR-1', fresh, { status: 'ready' }), task('POUR-2', fresh + 1, { status: 'ready' }), task('POUR-3', 1, { status: 'ready' })] },
@@ -136,7 +136,8 @@ test('BULLPEN-232: a new Ready ticket is triaged once; one left as it is gets on
   });
   assert.deepEqual(await runTriage(h.deps), { triaged: 2, skipped: 0, stuck: 0, stopped: false });
   assert.deepEqual(h.updates.map((update) => update.id), ['POUR-2'], 'only the ticket that gained acceptance is PATCHed; the backlog ticket POUR-3 is untouched');
-  assert.deepEqual(h.comments.map((comment) => [comment.id, comment.body.startsWith('Triage (Tess): first pass done, left in Ready.')]), [['POUR-1', true], ['POUR-2', true]]);
+  assert.deepEqual(h.comments.map((comment) => [comment.id, comment.body.startsWith('Triage (Tess): first pass done, left in Ready.')]), [['POUR-2', true]]);
+  assert.deepEqual(events(h.db, 'error'), []);
   assert.deepEqual(events(h.db, 'triage').map((event) => [event.ticket, event.payload['fields'], event.payload['version']]), [['POUR-1', [], 7], ['POUR-2', ['status', 'acceptance'], 7]]);
   await runTriage(h.deps);
   assert.equal(h.prompts.length, 2, 'a Ready ticket triaged once is not queried again');
@@ -342,6 +343,28 @@ test('BULLPEN-452: a later comment taking the answer back reopens the question',
     const h = harness({ projects: { pour: [task('POUR-1', 2_000_000_000, { status: 'ready' })] }, comments: { 'POUR-1': comments } });
     await runTriage(h.deps);
     assert.equal(events(h.db, 'triage_skipped').length, 0, body);
+  }
+});
+
+test('BULLPEN-607: Bullpen\'s own fixed note wording never takes back a recorded answer; a take-back by anyone still does', async () => {
+  const approval = { actor: 'claude-mac', body: 'Kevin approved option (a) on 24 Dec.' };
+  const added = 'Bullpen: inferred ordering, not a real prerequisite: POUR-1 waits for POUR-2: both name src/a.ts. It is removed when POUR-2 is no longer being worked on.';
+  const cases: [string, string, number][] = [
+    ['bullpen-leon', added, 1],
+    ['bullpen-leon', 'Bullpen: POUR-2 is done, so the inferred ordering (POUR-1 waits for POUR-2: both name src/reverse.ts) was removed.', 1],
+    ['bullpen-leon', 'Bullpen: the blocker task POUR-2 was cancelled, so this ticket went back to triage. Triage: decide whether it can go ahead without POUR-2, needs changing, or is no longer wanted; ask Kevin only if you cannot tell.', 1],
+    ['bullpen-leon', 'Kevin\'s decision (Telegram, 2026-12-24): asked "Ship it?"; answer "Yes". Bullpen closed the ticket as done on Kevin\'s answer. To undo, tell Bullpen "reopen POUR-1".', 1],
+    ['bullpen-leon', 'Kevin\'s decision (Telegram, 2026-12-24): asked "Ship it?"; answer "I withdraw that". Bullpen closed the ticket as cancelled on Kevin\'s answer. To undo, tell Bullpen "reopen POUR-1".', 0],
+    ['bullpen-leon', 'Kevin\'s decision (Telegram, 2026-12-26): asked "Still want it?"; answer "Drop it". Bullpen closed the ticket as cancelled on Kevin\'s answer. To undo, tell Bullpen "reopen POUR-1".', 0],
+    ['bullpen-leon', 'Kevin withdrew that approval.', 0],
+    ['bullpen-leon', `${added} Kevin withdrew that approval.`, 0],
+    ['human', added, 0],
+    ['claude-mac', added, 0],
+  ];
+  for (const [actor, body, skipped] of cases) {
+    const h = harness({ projects: { pour: [task('POUR-1', 2_000_000_000, { status: 'ready' })] }, comments: { 'POUR-1': [approval, { actor, body }] } });
+    await runTriage(h.deps);
+    assert.equal(events(h.db, 'triage_skipped').length, skipped, `${actor}: ${body}`);
   }
 });
 

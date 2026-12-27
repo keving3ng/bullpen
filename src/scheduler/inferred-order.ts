@@ -127,17 +127,16 @@ async function note(deps: InferredOrderDeps, project: string, ticket: string, bo
   }
 }
 
-async function removeEdge(deps: InferredOrderDeps, project: ProjectConfig, waiting: WorkbenchTaskDetail, edge: InferredEdgeRow, body: string): Promise<WorkbenchTaskDetail> {
+async function removeEdge(deps: InferredOrderDeps, waiting: WorkbenchTaskDetail, edge: InferredEdgeRow): Promise<WorkbenchTaskDetail> {
   if (!waiting.dependsOn.includes(edge.waitsOn)) return waiting;
   const dependsOn = waiting.dependsOn.filter((id) => id !== edge.waitsOn);
   const updated = await deps.workbench.updateTicket(waiting.id, waiting.version, { depends_on: dependsOn });
-  await note(deps, project.name, waiting.id, body);
   return { ...waiting, version: updated.version, dependsOn };
 }
 
 async function expedite(deps: InferredOrderDeps, project: ProjectConfig, waiting: WorkbenchTaskDetail, edge: InferredEdgeRow): Promise<WorkbenchTaskDetail> {
   const real = plainPrerequisites(waiting, [ticketPrefixOf(project)]).includes(edge.waitsOn);
-  const after = real ? waiting : await removeEdge(deps, project, waiting, edge, `Bullpen: ${waiting.id} is P0, so the inferred ordering (${edge.reason}) was removed.`);
+  const after = real ? waiting : await removeEdge(deps, waiting, edge);
   forgetInferredEdge(deps.db, edge.ticket, edge.waitsOn);
   log(deps, project.name, edge.ticket, { result: real ? 'kept_as_prerequisite' : 'cleared', waitsOn: edge.waitsOn, why: 'p0' });
   return after;
@@ -147,8 +146,7 @@ async function clearIfIdle(deps: InferredOrderDeps, project: ProjectConfig, wait
   const status = listed?.status ?? (await deps.workbench.getTicket(edge.waitsOn)).status;
   const removedByHand = !waiting.dependsOn.includes(edge.waitsOn);
   if (!FINISHED_STATUSES.includes(status) && (listed === undefined || removedByHand)) return undefined;
-  const why = FINISHED_STATUSES.includes(status) ? status : 'not being worked on';
-  const after = await removeEdge(deps, project, waiting, edge, `Bullpen: ${edge.waitsOn} is ${why}, so the inferred ordering (${edge.reason}) was removed.`);
+  const after = await removeEdge(deps, waiting, edge);
   forgetInferredEdge(deps.db, edge.ticket, edge.waitsOn);
   log(deps, project.name, edge.ticket, { result: 'cleared', waitsOn: edge.waitsOn, status });
   return after;

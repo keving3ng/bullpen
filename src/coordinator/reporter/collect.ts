@@ -66,6 +66,8 @@ export async function collectFiles(checkout: Checkout, redact: (text: string) =>
   const result = await attempt(() => readResult(checkout));
   const notes: Note[] = [];
   for (const area of NOTE_AREAS) notes.push(...((await attempt(() => readArea(checkout, area, problems))) ?? []));
+  const before = problems.length;
   const bundle = await attempt(() => bundleCommits(checkout, redact));
-  return redactFiles(redact, { result, notes, bundle, problems });
+  const unsavedCommits = problems[before];
+  return redactFiles(redact, { result, notes, bundle, problems, unsavedCommits });
 }

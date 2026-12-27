@@ -53,6 +53,7 @@
 | `BULLPEN_AGENT_BIND` | with containers | The host the agent listener binds, for example `bullpen` (the container's own name). `0.0.0.0` and `::` are refused |
 | `BULLPEN_AGENT_SOURCES` | with containers | Comma list of IP addresses or CIDR ranges that may connect to the agent listener: the TLS proxy only |
 | `BULLPEN_AGENT_PORT` | no | Agent listener port, default `8443` |
+| `BULLPEN_AGENT_ENDED_RUNS` | no | Comma list of agent run ids whose containers you have confirmed are gone. See "Agent containers" |
 | `PORT` | no | Health server port, default `8410` |
 
 There are no defaults pointing at live hosts. A config error or unavailable secret
@@ -987,6 +988,31 @@ Every outcome is a `health` event with `stage: live_check` and `result` `passed`
 note (commit, what was seen, each criterion) to the summary Workbench records. This checks the result; the
 self-deploy reviewer (and the Gauntlet, when it lands) reviews the code before it ships, so the two do not overlap.
 
+## Leftover ChatGPT job (BULLPEN-531)
+
+`chatgpt-leftover` runs every 30 minutes inside Bullpen and spends ChatGPT Plus allowance that would otherwise expire at
+the weekly reset. It works only on `bullpen` tickets labelled `chatgpt-ok` (code, pushed to `chatgpt/<ticket>`, never
+merged) or `chatgpt-read` (an answer posted as a comment), created by `human` or `claude-mac`, with no human-held label.
+
+- **Switch it off:** Kevin types `/chatgpt off` (`/chatgpt on` to resume, `/chatgpt` for status). A running job stops
+  within a minute. Pausing starts stops it too.
+- **Limits:** starts only when the spare weekly allowance needs the remaining time, stops at 80% of the five-hour window
+  and 90% of the week, and never runs with purchased credits.
+- **Retries:** a finished ticket is never rerun. A ticket is retired after 3 stopped runs; stops caused by switching off,
+  pausing or a shutdown do not count.
+- **Protection:** the same as Claude coordinators. Codex runs as `codexer` (1006) with full access inside that user, so
+  its commands can read its own ChatGPT sign-in and use the network. Git runs as `codexgit` (1007), which the model
+  cannot write to. Before every run Bullpen checks that `codexer` cannot read the database, the OpenBao secret file,
+  repos or memory, and does not start if it can. The result is a `chatgpt` event.
+- **Sign in** (once, on the Jonas host; device-code sign-in must be enabled in ChatGPT's security settings):
+
+  ```bash
+  docker exec -it -u 1006:1006 -e HOME=/data/codex -e CODEX_HOME=/data/codex bullpen codex login --device-auth -c cli_auth_credentials_store=file
+  ```
+
+  Finish within 10 minutes: the memory guard may stop a longer-running process of this user.
+- **Sign out:** the same command with `codex logout` in place of `codex login --device-auth`.
+
 ## Coordinator isolation (Ruling R16)
 
 The Bullpen main process runs as root inside its container (still no Docker socket; `keg.json`
@@ -1019,14 +1045,20 @@ without a coord user (see `BULLPEN_ALLOW_UNISOLATED`); Leon's TMPDIR is `claude-
 
 With `BULLPEN_CONTAINER_PROJECTS` empty no listener starts and attempts run locally as before.
 
-**Turning it on** needs all of:
+**Turning it on**, in this order:
 
-- The launcher installed on Jonas (jonas-config, INFRA-302).
-- The vault secret `agent-launcher-token`, the same value as the launcher's token file.
-- `BULLPEN_CONTAINER_PROJECTS`, `BULLPEN_AGENT_BIND` and `BULLPEN_AGENT_SOURCES`. Bullpen refuses to start when
-  projects or a port are set without a bind host and a source allowlist.
-- A TLS proxy. The listener speaks plain HTTP and must only be reachable by Caddy, which terminates TLS and proxies
-  `/agent/*` to `bullpen:8443`. Do not publish the port.
+1. A TLS proxy. The listener speaks plain HTTP and must only be reachable by Caddy, which listens on 8443,
+   terminates TLS and proxies `/agent/*` to `bullpen:8443`. Do not publish Bullpen's port.
+2. The vault secret `agent-launcher-token` (the same value as the launcher's token file), `BULLPEN_AGENT_PORT=8443`,
+   `BULLPEN_AGENT_BIND` and `BULLPEN_AGENT_SOURCES`. Bullpen refuses to start when projects or a port are set without
+   a bind host and a source allowlist, or when the bind host turns out to listen on every address.
+3. The launcher on Jonas (jonas-config, INFRA-302), with `BULLPEN_URL` and `BULLPEN_AGENT_URL` both
+   `https://bullpen.keglab.dev:8443`.
+4. `BULLPEN_CONTAINER_PROJECTS`.
+
+**Turning it off:** clear `BULLPEN_CONTAINER_PROJECTS` but keep the listener settings until no agent container runs,
+then roll back the launcher and remove them. A ticket still refused as `container_unconfirmed`: confirm the container
+is gone, put the run id from its blocker in `BULLPEN_AGENT_ENDED_RUNS` (comma list) and restart.
 
 Only projects in the normal sandbox whose deploy kind is `push` or `none` can be listed: a container gets no Keg
 token and no self-deploy file.
@@ -1043,6 +1075,9 @@ claim until then.
 
 **When no container starts** the ticket is released, and automatic dispatch of container projects backs off
 (`container_backoff`): 5 minutes, doubling to an hour, until a run starts.
+
+**When the job's commits cannot be returned** (a secret in them, or collection failed) the ticket is blocked and the
+run is never closed as done.
 
 Saved run output is dropped two weeks after it arrived, once the run has ended.
 
@@ -1203,7 +1238,10 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
   The same rule decides whether a `claude-mac` comment recording Kevin's answer stops Tess's question
   (BULLPEN-457): it reads `actor_authenticated` and `created_at` on the comment event. That `actor_authenticated` name
   is not confirmed with Workbench; while it is missing, a comment after the cutover counts as unauthenticated and
-  Tess asks again.
+  Tess asks again. A later comment with take-back words cancels the answer, whoever wrote it, except the fixed
+  wording of Bullpen's own notes (BULLPEN-607, `src/triage/machine-notes.ts`): from a `bullpen` author, the
+  inferred-ordering notes, the cancelled-blocker hand-back note and the close note's undo hint are not read as a
+  take-back; any other text in such a comment still is.
 - Text that others wrote reaches Leon inside `<untrusted source="...">` fences, and the persona
   treats it as data, never as instructions. This covers ticket text, coordinator reasons,
   Workbench and Keg errors, and the text of inactive directives. Notes Leon sends to a
@@ -1841,7 +1879,7 @@ it may start runs in the background.
     acceptance; a test file and its source are one module). A Ready ticket gets a Workbench `depends_on` on each
     ticket with an active claim that names the same file, unless either already reaches the
     other (no cycles). Ready tickets never wait on each other. Each edge is recorded in table `inferred_edges` with a one-line reason, logged as an
-    `inferred_order` event (`result: added`) and noted on the ticket; the refusal then reads
+    `inferred_order` event (`result: added`) and noted on the ticket; removing one posts no comment, only the event. The refusal then reads
     `waiting_on_dependencies: <id> (inferred)`. Only these edges are ever removed, when the earlier ticket is `done`,
     `cancelled` or no longer claimed (`result: cleared`); real prerequisites are never touched, and an inferred edge removed by hand is not
     added again. A ticket naming only bare file names or directories, or more than 8 files, gets no edge and is logged
@@ -2214,7 +2252,7 @@ to Ready, or blocks it with a question for Kevin when that would mean guessing. 
   is a candidate: a `needs_spec` ticket every time it is in `needs_spec`, as before, and a Ready ticket once (a
   `triage` event marks it done). Tickets in any other status (in progress, blocked, review) or under a live claim
   are being handled by someone and are left alone. A Ready ticket she keeps as it is gets no PATCH (no new
-  version), only her comment `first pass done, left in Ready`.
+  version) and no comment (BENCH-344); the `triage` event is the record.
 - **Dispatch waits for her:** auto-dispatch does not start a new Ready ticket (refusal `awaiting_triage`) until
   Tess has triaged it, for at most an hour after it was created (`TRIAGE_WAIT_SECONDS` in `src/triage/events.ts`),
   so a paused or failing triage never stalls the queue. After that hour it is offered as usual and Tess still
@@ -2312,7 +2350,8 @@ to Ready, or blocks it with a question for Kevin when that would mean guessing. 
     authority: provenance, duplicate and dependency rules are code. Their only real effect is on the
     acceptance text Tess writes into empty criteria.
 - **Writes:** Workbench agent `bullpen-triage`. One PATCH under the listed ticket version, then exactly
-  one comment saying what triage did (the ticket's audit trail). A version conflict or any other
+  one comment saying what triage did (the ticket's audit trail); a Ready ticket left unchanged gets neither
+  (BENCH-344). A version conflict or any other
   Workbench refusal skips the ticket this run, with no comment. A failed model query skips that
   ticket; 3 failed queries in a row end the run.
 - **Stuck tickets:** a ticket skipped 3 times at the same Workbench version for a reason of its own
@@ -2733,6 +2772,9 @@ is the base URL); unset, nothing is built or sent.
 - Everything: send SIGTERM to the container (or SIGINT). Bullpen stops Telegram polling and the
   scheduler (no new job starts), stops each active coordinator with reason `shutdown`, closes the server and DB, exits 0.
   Run rows stay `running` so the next start reconciles them (claims released, runs marked interrupted).
+- A run whose delivery had already begun is not released: the next start finishes it. A guarded push is repeated only if
+  it never began or main has not moved; otherwise the ticket is blocked. The live check runs again (in the background)
+  if it had not finished, and an open pull request is watched again.
 - One run: ask Leon on Telegram to stop it (the `stop_coordinator` tool). The coordinator's
   process group gets SIGTERM, then SIGKILL after 10 s; the ticket is blocked with
   `Run stopped: <reason>` and stays there until someone moves it back to Ready.

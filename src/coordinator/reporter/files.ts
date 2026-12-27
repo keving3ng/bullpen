@@ -50,6 +50,7 @@ export const filesSchema = z.object({
   notes: notes.optional(),
   bundle: bundle.optional(),
   problems: z.array(z.string().max(MAX_PROBLEM_CHARS)).optional(),
+  unsavedCommits: z.string().max(MAX_PROBLEM_CHARS).optional(),
 });
 
 export type Workspace = z.infer<typeof workspaceSchema>;
@@ -88,5 +89,6 @@ export function redactFiles(redact: (text: string) => string, files: Files): Fil
     result: files.result === undefined ? undefined : redact(files.result),
     notes: files.notes?.map((entry) => ({ ...entry, text: redact(entry.text) })),
     problems: files.problems?.map((text) => redact(text)),
+    unsavedCommits: files.unsavedCommits === undefined ? undefined : redact(files.unsavedCommits).slice(0, MAX_PROBLEM_CHARS),
   });
 }
