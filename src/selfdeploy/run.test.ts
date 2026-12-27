@@ -682,3 +682,10 @@ test('BULLPEN-600: the description is one to three sentences, else every change 
   assert.equal(await written('You see releases sooner.'), 'You see releases sooner.');
   assert.match(await written('It edits run.ts now.') ?? '', /^Change number x is visible\./, 'a short form that fails the check is not used');
 });
+
+test('BULLPEN-600: only ticket ids Keg accepts are sent', async () => {
+  const fake = makeFake({ log: `${'d'.repeat(40)}\x00BULLPEN-12345678: typo\x1e` });
+  fake.deps.env = { ...ENV, BULLPEN_SELF_DEPLOY_ALSO: 'BULLPEN-12345678' };
+  assert.equal(await runSelfDeploy(fake.deps), EXIT_OK);
+  assert.deepEqual((JSON.parse(fake.posts[0] ?? '') as Record<string, unknown>)['ticket_ids'], ['BULLPEN-31']);
+});

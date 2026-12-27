@@ -2053,7 +2053,8 @@ test('BULLPEN-600: Bullpen sends its own live or did-not-go-live message only wh
     ['new Keg without a description, live', { description: null }, 1],
     ['old Keg, health rollback', HEALTH_ROLLBACK, 1],
     ['new Keg, health rollback', { ...HEALTH_ROLLBACK, description: null }, 0],
-    ['new Keg, superseded', { state: 'superseded', release_id: null, watch_result: null, description: null }, 0],
+    ['new Keg, replaced during the health watch', { state: 'superseded', release_id: null, watch_result: 'superseded', description: null }, 0],
+    ['new Keg, superseded before the watch, which it does not report', { state: 'superseded', release_id: null, watch_result: null, description: null }, 1],
     ['new Keg, rejected, which it does not report', { state: 'rejected', release_id: null, watch_result: null, description: null }, 1],
   ];
   for (const [name, status, sent] of cases) {

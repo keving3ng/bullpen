@@ -49,6 +49,7 @@ const MAIN_REF = 'origin/main';
 const MAX_TITLE_CHARS = 120;
 const MAX_LOOSENS_CHARS = 300;
 const MAX_TICKET_IDS = 40;
+const KEG_TASK_ID = /^[A-Z][A-Z0-9]{0,15}-[0-9]{1,7}$/;
 const PLAIN_DIFF_FLAGS = ['--no-renames', '--no-ext-diff', '--no-textconv'];
 
 interface RunSettings {
@@ -454,7 +455,7 @@ async function deploy(deps: SelfDeployDeps): Promise<void> {
   const { title, review } = plainRequest(settings.ticket.title, kegReview, verdict, diff, notes);
   const description = notes === undefined ? undefined : releaseDescription(notes);
   const looserRule = looserRuleOf(verdict.loosens);
-  const told = { ticketIds: range.tickets.slice(0, MAX_TICKET_IDS), ...(description === undefined ? {} : { description }), ...(looserRule === undefined ? {} : { looserRule }) };
+  const told = { ticketIds: range.tickets.filter((id) => KEG_TASK_ID.test(id)).slice(0, MAX_TICKET_IDS), ...(description === undefined ? {} : { description }), ...(looserRule === undefined ? {} : { looserRule }) };
   const submission = { commitSha, workbenchTaskId: settings.ticket.id, title, review, ...(notes === undefined ? {} : { notes }), ...told, attempt };
   deps.reportUsage();
   const accepted = await submitOrRefuse(connection, submission, deps.fetch);

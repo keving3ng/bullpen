@@ -19,6 +19,7 @@ export interface KegSelfDeployRow {
 }
 
 export interface QuietRestart {
+  id: number;
   service: string;
   atMs: number;
 }
@@ -127,7 +128,8 @@ function quietRestartOf(entry: unknown): QuietRestart | undefined {
   if (!isRecord(entry)) return undefined;
   const service = stringOrNull(entry['service']);
   const atMs = timeMs(entry['at']);
-  return service === null || atMs === null ? undefined : { service, atMs };
+  const id = firstCountIn(entry, ['id']);
+  return id === null || service === null || atMs === null ? undefined : { id, service, atMs };
 }
 
 export function parseQuietRestarts(payload: unknown): QuietRestart[] {

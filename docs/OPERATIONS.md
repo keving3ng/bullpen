@@ -618,7 +618,8 @@ When they differ (or Keg records none) it:
    anything for a superseded deploy). The looser-rule message is skipped only when that self-deploy's view echoes the
    same `looser_rule` with a non-empty `description`; the fallback live message also names the rule; a failure Keg does not report still reaches Kevin. A
    change held back for rework is a line in the morning brief, not a message. The brief also lists services Keg
-   restarted that recovered on their own (`quiet_restarts` in the self-deploy list).
+   restarted that recovered on their own (`quiet_restarts` in the self-deploy list, read with `quiet_restarts=shown`,
+   which Keg counts as shown to Kevin; no other read sends it). Each is named once, by the last `id` shown.
    Autonomy and the active runs are re-checked every 30 s while it runs; once
    paused, or once a run started, the child is aborted and the release abandoned (tried again on a later beat). The credential is revoked when the child exits.
    The workspace is removed when the release ends. On the first look after each start, Bullpen also removes any

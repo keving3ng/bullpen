@@ -963,27 +963,40 @@ test('LEON-LOG-5: the morning brief carries no log counter', async () => {
   assert.doesNotMatch(h.sent[0] ?? '', /Log:|since you last opened/);
 });
 
-test('BULLPEN-600: the brief says once what restarted on its own and what was sent back for rework since the last brief', async () => {
+test('BULLPEN-600: the brief names each quiet restart once, also one Keg lists late or one a failed read or send missed', async () => {
   const h = runnerHarness();
-  const inWindow = BRIEF_SINCE.getTime() + 1000;
-  const held = h.db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, 'release', 'deploy', ?)");
-  held.run(new Date(inWindow).toISOString(), JSON.stringify({ stage: 'release_held', held: ['BULLPEN-95'], heldTitles: ['Faster brief'], nothingShips: false }));
-  held.run(new Date(BRIEF_SINCE.getTime() - 1000).toISOString(), JSON.stringify({ stage: 'release_held', held: ['BULLPEN-1'], heldTitles: ['Old work'] }));
-  const quietRestarts = async () => [{ service: 'seerr', atMs: inWindow }, { service: 'plex', atMs: inWindow + 1 }, { service: 'seerr', atMs: inWindow + 2 }, { service: 'old', atMs: BRIEF_SINCE.getTime() - 1 }];
-  assert.equal(await createBriefRunner({ ...h.deps, quietRestarts })(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
-  assert.match(h.sent[0] ?? '', /^• The release review sent 'Faster brief' back for rework\.$/m);
-  assert.match(h.sent[0] ?? '', /^• Restarted on their own and recovered: seerr, plex\.$/m);
-  assert.doesNotMatch(h.sent[0] ?? '', /Old work|old/);
+  const restart = (id: number, service: string) => ({ id, service, atMs: BRIEF_SINCE.getTime() - 60_000 + id });
+  let listed = [restart(2, 'plex'), restart(1, 'seerr')];
+  let readFails = false;
+  const quietRestarts = async () => {
+    if (readFails) throw new Error('keg down');
+    return listed;
+  };
+  const briefAfter = async (hours: number): Promise<string> => {
+    const now = new Date(BRIEF_NOW.getTime() + hours * 60 * 60 * 1000);
+    await createBriefRunner({ ...h.deps, quietRestarts, now: () => now })(briefJob(undefined), now);
+    return h.sent.at(-1) ?? '';
+  };
+  h.setSendFails(true);
+  await briefAfter(0);
+  h.setSendFails(false);
+  assert.match(await briefAfter(24), /^• Restarted on their own and recovered: seerr, plex\.$/m);
+  listed = [restart(3, 'sonarr'), ...listed];
+  readFails = true;
+  assert.doesNotMatch(await briefAfter(48), /Restarted/);
+  readFails = false;
+  assert.match(await briefAfter(72), /^• Restarted on their own and recovered: sonarr\.$/m);
+  assert.doesNotMatch(await briefAfter(96), /Restarted/);
 });
 
-test('BULLPEN-600: no restarts, or a restart read that fails, leaves the brief whole with no restart line', async () => {
-  const cases: Array<[string, () => Promise<never[]>]> = [
-    ['none', async () => []],
-    ['read fails', async () => { throw new Error('keg down'); }],
-  ];
-  for (const [name, quietRestarts] of cases) {
-    const h = runnerHarness();
-    assert.equal(await createBriefRunner({ ...h.deps, quietRestarts })(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok', name);
-    assert.doesNotMatch(h.sent[0] ?? '', /Restarted|rework/, name);
-  }
+test('BULLPEN-600: work sent back for rework is one line since the last brief, and the warning that nothing else can ship is never cut off', async () => {
+  const h = runnerHarness();
+  const held = h.db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, 'release', 'deploy', ?)");
+  const titles = ['a', 'b', 'c'].map((letter) => letter.repeat(80));
+  held.run(new Date(BRIEF_SINCE.getTime() + 1000).toISOString(), JSON.stringify({ stage: 'release_held', held: ['BULLPEN-95', 'BULLPEN-96', 'BULLPEN-97', 'BULLPEN-98'], heldTitles: titles, nothingShips: true }));
+  held.run(new Date(BRIEF_SINCE.getTime() - 1000).toISOString(), JSON.stringify({ stage: 'release_held', held: ['BULLPEN-1'], heldTitles: ['Old work'] }));
+  assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
+  assert.match(h.sent[0] ?? '', /^• The release review sent .* back for rework\.$/m);
+  assert.match(h.sent[0] ?? '', /^• Nothing else can ship until something new is merged\.$/m);
+  assert.doesNotMatch(h.sent[0] ?? '', /Old work/);
 });
