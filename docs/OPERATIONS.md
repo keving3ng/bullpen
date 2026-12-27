@@ -1268,6 +1268,8 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
   run is in flight stops only new dispatches; the running coordinator is not killed. Leon may read
   such a ticket (`get_ticket`) and comment on it (`comment_ticket`, managed projects), for example
   to draft the steps for Kevin. Tess's triage never claims or dispatches any ticket.
+  BULLPEN-425: when the heartbeat cannot write the blocked status, the ticket stays refused, the write is retried after
+  15 minutes, doubling to 6 hours, and the container log names the error once per ticket version (again after a restart).
 - **Keeping Bullpen off a ticket (BULLPEN-544):** a ticket labelled `no-bullpen` is refused by the same
   checks, with its own reason. It is a Bullpen rule only: Workbench treats it as an ordinary label, so agents
   set and remove it, completing the ticket needs no human, and Bullpen does not mark it blocked. Use it when

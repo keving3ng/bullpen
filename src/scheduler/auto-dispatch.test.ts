@@ -54,8 +54,8 @@ function setup(patches: Array<{ id: string; patch: Record<string, unknown> }> = 
         getTicket: async () => { throw new Error('not used'); },
         createTicket: async () => { throw new Error('not used'); },
         updateTicket: async (id, _version, patch) => {
-          if (failWrites) throw new Error('write refused');
           patches.push({ id, patch });
+          if (failWrites) throw new Error('write refused');
           return ticket(id, 'pour', 2);
         },
         claim: async () => { throw new Error('not used'); },
@@ -80,6 +80,7 @@ function setup(patches: Array<{ id: string; patch: Record<string, unknown> }> = 
       const decision = options.decision ?? (() => ALLOW);
       return readyCandidates({
         db,
+        redactor,
         ...(options.writeBlocks === true ? { writeBlocks: true } : {}),
         projects: options.projects ?? PROJECTS,
         workbench,
@@ -155,6 +156,26 @@ test('a failed block write is logged, the labelled ticket stays refused, and the
   }
   assert.equal(logged.length, 1);
   assert.match(logged[0] ?? '', /could not show P-2 as blocked/);
+});
+
+test('BULLPEN-425: a block write that keeps failing is retried with backoff and logged once per ticket version', async (t) => {
+  const logged: string[] = [];
+  t.mock.method(console, 'error', (message: unknown) => { logged.push(String(message)); });
+  const attempts: Array<{ id: string; patch: Record<string, unknown> }> = [];
+  const s = setup(attempts, true);
+  const beat = async (minutes: number, version = 1): Promise<void> => {
+    const labelled = { ...ticket('P-2', 'pour', 2), labels: ['human-only'], version };
+    const [candidate] = await s.run({ writeBlocks: true, ready: { pour: [labelled] }, now: new Date(NOW.getTime() + minutes * 60_000) });
+    assert.equal(candidate?.verdict, 'refused');
+  };
+  const cases: Array<[minutes: number, version: number, attempts: number, logged: number]> = [
+    [0, 1, 1, 1], [5, 1, 1, 1], [15, 1, 2, 1], [30, 1, 2, 1], [45, 1, 3, 1], [46, 2, 4, 2],
+  ];
+  for (const [minutes, version, attempted, lines] of cases) {
+    await beat(minutes, version);
+    assert.deepEqual([attempts.length, logged.length], [attempted, lines], `after ${minutes} minutes`);
+  }
+  assert.match(logged[0] ?? '', /could not show P-2 as blocked on .*version 1, Error: write refused/);
 });
 
 test('a labelled ticket with an active claim is refused with no block written', async () => {

@@ -26,6 +26,8 @@ import { areStartsPaused } from '../usage/live-limits.js';
 import { currentRunCeiling } from '../usage/pacer.js';
 import type { Pacer, PacerDecision, RunLimits } from '../usage/pacer.js';
 import { repoFull } from '../repo-limit.js';
+import { writeStoppingBlock } from './stopping-block.js';
+import type { Redactor } from '../store/redact.js';
 
 const INACTIVE_DIRECTIVE_REASON = 'inactive_directive';
 
@@ -46,6 +48,7 @@ export interface ReadyCandidate {
 
 export interface ReadyCandidateDeps {
   db: DatabaseSync;
+  redactor: Redactor;
   writeBlocks?: boolean;
   projects: ProjectConfig[];
   workbench: WorkbenchClient;
@@ -142,12 +145,7 @@ function refused(base: CandidateBase, directiveId: number | undefined, reason: s
 async function blockForStoppingLabel(deps: ReadyCandidateDeps, ticket: WorkbenchTicket, reason: string): Promise<void> {
   const label = stoppingLabel(ticket);
   if (label === undefined || ticket.claimActive || protectedUnblockRefusal(ticket, deps.projects) !== undefined) return;
-  try {
-    await deps.workbench.updateTicket(ticket.id, ticket.version, { status: 'blocked', blocker: stoppingBlocker(label, reason) });
-  } catch (error) {
-    const kind = error instanceof Error ? error.name : 'unknown error';
-    console.error(`bullpen: could not show ${ticket.id} as blocked on ${label} (${kind}); it stays refused`);
-  }
+  await writeStoppingBlock(deps, ticket, label, stoppingBlocker(label, reason));
 }
 
 async function refusalBeforeDirective(

@@ -1105,7 +1105,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     db, redactor, workbench: triageWorkbench, notifier,
     startNow: (ticket) => startApprovedTicket({
       projects: config.projects,
-      candidates: (project) => readyCandidates({ db, projects: config.projects, runLimits: config.runLimits, workbench: leonWorkbench, supervisor, pacer, hasKegToken: hasDispatchKegToken, now, selfTrustedCreators: config.selfTrustedCreators, authCutover, ticketStarts, trustedStarts: config.trustedStarts, selfStartCheck }, [project]),
+      candidates: (project) => readyCandidates({ db, redactor, projects: config.projects, runLimits: config.runLimits, workbench: leonWorkbench, supervisor, pacer, hasKegToken: hasDispatchKegToken, now, selfTrustedCreators: config.selfTrustedCreators, authCutover, ticketStarts, trustedStarts: config.trustedStarts, selfStartCheck }, [project]),
       supervisor,
     }, ticket),
   });
