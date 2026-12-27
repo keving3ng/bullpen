@@ -4669,7 +4669,7 @@ test('guarded run: spawns as the guarded uid/gid; its clone, run dir and memory 
   assert.equal(spawn?.env['BULLPEN_MEMORY_PROJECT'], join(h.dataDir, 'memory', 'guarded-projects', 'overpour'));
   assert.equal(spawn?.env['BULLPEN_MEMORY_SHARED'], join(h.dataDir, 'memory', 'guarded-shared'));
   const clone = join(guardedRepos, 'overpour');
-  assert.deepEqual(h.guardedGitCalls.slice(0, 6).map((c) => c.args.slice(0, 2)), [
+  assert.deepEqual(h.guardedGitCalls.slice(0, 6).map((c) => c.args.slice(0, c.args[0] === 'config' ? 3 : 2)), [
     ['init', '--quiet'], ['config', '--replace-all', 'remote.origin.url'], ['config', '--replace-all', 'remote.origin.fetch'], ['fetch', '--quiet'], ['worktree', 'prune'], ['worktree', 'add'],
   ]);
   assert.ok(h.guardedGitCalls.slice(1).every((c) => c.cwd === clone));
