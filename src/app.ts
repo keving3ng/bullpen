@@ -110,6 +110,8 @@ import { checkPushDeploy } from './scheduler/push-health.js';
 import type { ProbeOutcome } from './scheduler/push-health.js';
 import type { HeartbeatRunners } from './scheduler/heartbeat.js';
 import { createPromptRunner } from './scheduler/prompt-runner.js';
+import { areStartsPaused } from './usage/live-limits.js';
+import { createChatgptRunner } from './leftover/runner.js';
 import { Scheduler } from './scheduler/scheduler.js';
 import type { JobRunner } from './scheduler/scheduler.js';
 import { checkSecretShape, GITHUB_CLASSIC_PREFIX, GITHUB_FINE_GRAINED_PREFIX, OAUTH_TOKEN_PREFIX } from './secret-shape.js';
@@ -123,7 +125,7 @@ import { DB_FILE_NAME, openDatabase } from './store/db.js';
 import { applyCodeLifecycles, requeueCodeLifecycleTickets } from './project-lifecycle.js';
 import { appendEvent } from './store/events.js';
 import type { NewEvent } from './store/events.js';
-import { jobReports, ROTATION_JOB_NAME, seedBuiltinJobs, syncAuditJobs, syncBlogJob, syncHousekeepingJobs, syncShadowJudgeJob } from './store/jobs.js';
+import { jobReports, ROTATION_JOB_NAME, seedBuiltinJobs, syncAuditJobs, syncBlogJob, syncChatgptJob, syncHousekeepingJobs, syncShadowJudgeJob } from './store/jobs.js';
 import type { JobKind } from './store/jobs.js';
 import { Redactor } from './store/redact.js';
 import { meteredQuery } from './usage/model-calls.js';
@@ -180,6 +182,7 @@ const AUDIT_AGENT = 'bullpen-audit';
 const STARTED_AT = Date.now();
 const BLOG_AGENT = 'bullpen-blog';
 const TRIAGE_AGENT = 'bullpen-triage';
+const CHATGPT_AGENT = 'bullpen-chatgpt';
 const HEARTBEAT_MS = 600_000;
 const SHUTDOWN_REASON = 'shutdown';
 const SHUTDOWN_WAIT_MS = 5_000;
@@ -333,6 +336,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   syncAuditJobs(db, config.factoryPhase);
   syncBlogJob(db, config.blogSchedule);
   syncShadowJudgeJob(db, isShadowOn(config.shadow));
+  syncChatgptJob(db, config.chatgptUsers !== undefined);
   const housekeepingTasks = await loadTasks();
   syncHousekeepingJobs(db, housekeepingTasks);
   const redactor = new Redactor();
@@ -964,6 +968,23 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     notifier,
     autonomyAllowed: () => getDirective(db, DIRECTIVE_ZERO)?.active === true,
   });
+  const chatgptRunners: Partial<Record<JobKind, JobRunner>> = config.chatgptUsers === undefined ? {} : {
+    chatgpt: createChatgptRunner({
+      db,
+      redactor,
+      dataDir: config.dataDir,
+      now,
+      users: config.chatgptUsers,
+      projects: config.projects,
+      secret: getSecret,
+      workbench: workbenchFor(CHATGPT_AGENT),
+      forbidden: [config.baoSecretIdFile],
+      halted: () => {
+        if (abort.signal.aborted) return 'Bullpen is stopping';
+        return areStartsPaused(db) ? 'starts are paused' : undefined;
+      },
+    }),
+  };
   const scheduler = new Scheduler({
     db,
     redactor,
@@ -982,6 +1003,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       boardroom_asks: checkThenPost,
       housekeeping: (job) => housekeeper.runJob(job.name),
       ...blogRunners,
+      ...chatgptRunners,
     },
   });
 

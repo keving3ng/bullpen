@@ -8,6 +8,7 @@ import type { Notice, Notifier } from './messaging/notifier.js';
 import type { TypingIndicator } from './messaging/typing-indicator.js';
 import { DEFAULT_LIVE_OVERRIDE_DEPS, handleLiveOverrideCommand } from './live-override-command.js';
 import type { LiveOverrideCommandDeps } from './live-override-command.js';
+import { handleChatgptCommand } from './leftover/command.js';
 import { handlePlanCommand } from './plan-command.js';
 import { handleLessonCommand } from './lessons/command.js';
 import type { LessonCommandDeps } from './lessons/command.js';
@@ -72,7 +73,7 @@ export function createOwnerMessageRouter(deps: OwnerMessageRouterDeps): (message
       await ship(deps, shipRequest);
       return;
     }
-    const overrideReply = typedByKevin ? handleLiveOverrideCommand(deps.db, deps.redactor, message.text, deps.liveOverrides ?? DEFAULT_LIVE_OVERRIDE_DEPS) ?? handlePlanCommand(deps.db, deps.redactor, message.text) : undefined;
+    const overrideReply = typedByKevin ? handleLiveOverrideCommand(deps.db, deps.redactor, message.text, deps.liveOverrides ?? DEFAULT_LIVE_OVERRIDE_DEPS) ?? handlePlanCommand(deps.db, deps.redactor, message.text) ?? handleChatgptCommand(deps.db, deps.redactor, message.text, new Date()) : undefined;
     if (overrideReply !== undefined) {
       await deps.notifier.notify(commandNotice(overrideReply));
       return;

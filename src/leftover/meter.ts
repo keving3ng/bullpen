@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, type SpawnOptions } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { isRecord } from '../errors.js';
 import type { Reading } from './rule.js';
@@ -38,15 +38,18 @@ function answerFrom(line: string): { result: unknown } | undefined {
   return { result: message['result'] };
 }
 
-export async function readMeter(codex: string): Promise<Reading> {
-  const server = spawn(codex, ['app-server'], { stdio: ['pipe', 'pipe', 'ignore'], signal: AbortSignal.timeout(METER_TIMEOUT_MS) });
+export async function readMeter(codex: string, options: SpawnOptions): Promise<Reading> {
+  const server = spawn(codex, ['app-server'], { ...options, stdio: ['pipe', 'pipe', 'ignore'], signal: AbortSignal.timeout(METER_TIMEOUT_MS) });
   const failed = new Promise<never>((_resolve, reject) => server.once('error', reject));
-  const send = (message: object): boolean => server.stdin.write(`${JSON.stringify(message)}\n`);
+  const { stdin, stdout } = server;
+  if (stdin === null || stdout === null) throw new Error('usage meter has no pipes');
+  stdin.once('error', () => server.kill());
+  const send = (message: object): boolean => stdin.write(`${JSON.stringify(message)}\n`);
   send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'leftover-burn', version: '1' } } });
   send({ method: 'initialized' });
   send({ id: READ_ID, method: 'account/rateLimits/read' });
   const answered = async (): Promise<Reading> => {
-    for await (const line of createInterface({ input: server.stdout })) {
+    for await (const line of createInterface({ input: stdout })) {
       const answer = answerFrom(line);
       if (answer !== undefined) return parseReading(answer.result);
     }

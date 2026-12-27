@@ -1,19 +1,22 @@
-import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
+import { WorkbenchError, type WorkbenchClient, type WorkbenchTicket } from '../clients/workbench.js';
+import type { Attempts } from './store.js';
+import { isTrustedCreatorStart } from '../trusted-start.js';
 import { hasSecretShape } from './scan.js';
 import type { Claim, Job, Outcome } from './tick.js';
 
 export const WRITE_LABEL = 'chatgpt-ok';
 export const READ_LABEL = 'chatgpt-read';
-const NEVER_LABELS = ['security', 'human-step'];
 const LEASE_SECONDS = 7200;
 const RECHECK_SECONDS = 86_400;
 const NOTE_LIMIT = 8000;
+const CONFLICT = 409;
 
 export interface QueueDeps {
   workbench: WorkbenchClient;
   projects: readonly string[];
   now(): Date;
   branchExists(projectId: string, branch: string): Promise<boolean>;
+  attempts: Attempts;
 }
 
 export function branchFor(ticketId: string): string {
@@ -21,20 +24,21 @@ export function branchFor(ticketId: string): string {
 }
 
 export function eligible(ticket: WorkbenchTicket): boolean {
-  if (ticket.labelsUnreadable === true || ticket.labels.some((label) => NEVER_LABELS.includes(label))) return false;
-  if (ticket.createdByAuthenticated !== true || ticket.externalSource === true || ticket.claimActive === true) return false;
+  if (!isTrustedCreatorStart(ticket)) return false;
+  if (ticket.externalSource === true || ticket.claimActive === true) return false;
   return ticket.labels.includes(WRITE_LABEL) || ticket.labels.includes(READ_LABEL);
 }
 
 function promptFor(ticket: WorkbenchTicket, writes: boolean): string {
   const task = writes
-    ? 'Implement the ticket below in this repository. Follow AGENTS.md. Add tests and run what you can; network is off and tests that need localhost fail here. Do not commit, push or deploy.'
+    ? 'Implement the ticket below in this repository. Follow AGENTS.md. Add tests and run what you can. Do not commit, push or deploy.'
     : 'Answer the research, planning or review ticket below from this repository. Change nothing. Your final message is the deliverable.';
   return [task, '', `# ${ticket.id}: ${ticket.title}`, ticket.description, '', '## Acceptance', ticket.acceptance].join('\n');
 }
 
 async function handBack(deps: QueueDeps, ticketId: string, token: string, outcome: Outcome): Promise<void> {
   const { workbench } = deps;
+  if (outcome.kind !== 'stopped') deps.attempts.finish(ticketId);
   if (outcome.kind === 'stopped') {
     await workbench.release(ticketId, token, `ChatGPT leftover job stopped, nothing handed over: ${outcome.why}`);
     return;
@@ -53,7 +57,16 @@ async function handBack(deps: QueueDeps, ticketId: string, token: string, outcom
 
 async function candidates(deps: QueueDeps, done: ReadonlySet<string>): Promise<WorkbenchTicket[]> {
   const lists = await Promise.all(deps.projects.map((project) => deps.workbench.listReady(project)));
-  return lists.flat().filter((ticket) => eligible(ticket) && !done.has(ticket.id));
+  return lists.flat().filter((ticket) => eligible(ticket) && !done.has(ticket.id) && !deps.attempts.spent(ticket.id));
+}
+
+async function claimUnlessRefused(deps: QueueDeps, ticketId: string): Promise<string | undefined> {
+  try {
+    return (await deps.workbench.claim(ticketId, LEASE_SECONDS)).claimToken;
+  } catch (error) {
+    if (error instanceof WorkbenchError && error.status === CONFLICT) return undefined;
+    throw error;
+  }
 }
 
 export async function nextClaim(deps: QueueDeps, done: ReadonlySet<string>): Promise<Claim | undefined> {
@@ -62,7 +75,9 @@ export async function nextClaim(deps: QueueDeps, done: ReadonlySet<string>): Pro
     const writes = ticket.labels.includes(WRITE_LABEL);
     const prompt = promptFor(ticket, writes);
     if (hasSecretShape(prompt)) continue;
-    const { claimToken } = await deps.workbench.claim(ticket.id, LEASE_SECONDS);
+    const claimToken = await claimUnlessRefused(deps, ticket.id);
+    if (claimToken === undefined) continue;
+    deps.attempts.start(ticket.id);
     const job: Job = { ticketId: ticket.id, projectId: ticket.projectId, prompt, writes };
     return { job, handBack: (outcome) => handBack(deps, ticket.id, claimToken, outcome) };
   }
