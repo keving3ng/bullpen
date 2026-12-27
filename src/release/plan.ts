@@ -16,10 +16,14 @@ export function releaseTickets(subjectsOldestFirst: readonly string[]): string[]
 
 const REVERT_SUBJECT = /^Revert "/;
 
+export function isRevertSubject(subject: string): boolean {
+  return REVERT_SUBJECT.test(subject);
+}
+
 export function revertedTickets(subjectsOldestFirst: readonly string[]): string[] {
   const last = new Map<string, boolean>();
   for (const subject of subjectsOldestFirst) {
-    for (const id of releaseTickets([subject])) last.set(id, REVERT_SUBJECT.test(subject));
+    for (const id of releaseTickets([subject])) last.set(id, isRevertSubject(subject));
   }
   return [...last].filter(([, reverted]) => reverted).map(([id]) => id);
 }

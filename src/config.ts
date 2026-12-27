@@ -106,6 +106,10 @@ export function prBranchFor(ticketId: string): string {
   return `bullpen/${ticketId}`;
 }
 
+export function revertBranchFor(ticketId: string): string {
+  return `revert/${ticketId}`;
+}
+
 export const LOW_URGENCY_PRIORITY = 3;
 
 export function dispatchPriorityOf(project: Pick<ProjectConfig, 'kind' | 'prototype'>, ticketPriority: number): number {

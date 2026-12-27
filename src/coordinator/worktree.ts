@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path';
 
 export type GitRunner = (args: string[], cwd: string, env?: Record<string, string>) => Promise<{ code: number; stdout: string; stderr: string }>;
 
-const BASE_REF = 'origin/main';
+export const BASE_REF = 'origin/main';
 const ORIGIN_FETCH_SPEC = '+refs/heads/*:refs/remotes/origin/*';
 const MAX_STDERR_CHARS = 500;
 

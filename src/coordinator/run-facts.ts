@@ -26,7 +26,7 @@ const FACTS = {
   overflow: z.strictObject({ provider: z.enum(['anthropic', 'openrouter']), budgetUsd: z.number() }).nullable(),
   coordinatorDecision: DECISION,
   finishingBegun: DECISION,
-  pushIntent: z.strictObject({ commit: COMMIT, base: COMMIT, count: z.number() }),
+  pushIntent: z.strictObject({ commit: COMMIT, base: COMMIT, count: z.number(), branch: z.string().optional() }),
   deliveredDecision: DECISION,
   checkedDecision: DECISION,
   finalDecision: DECISION,

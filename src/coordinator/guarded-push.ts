@@ -41,6 +41,7 @@ export interface PushIntent {
   commit: string;
   base: string;
   count: number;
+  branch?: string | undefined;
 }
 
 export type GuardedPushOutcome =

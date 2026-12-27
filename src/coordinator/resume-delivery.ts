@@ -96,7 +96,7 @@ async function guardedRunOf(host: ResumeDeliveryHost, run: ResumedRun): Promise<
 }
 
 async function isOnRemote(host: ResumeDeliveryHost, run: ResumedRun, refs: Map<string, string>, intent: PushIntent): Promise<boolean> {
-  if (deliveryModeOf(run.project) === 'pr' || run.project.sideBranch === true) return refs.get(`refs/heads/${prBranchFor(run.ticketId)}`) === intent.commit;
+  if (deliveryModeOf(run.project) === 'pr' || run.project.sideBranch === true) return refs.get(`refs/heads/${intent.branch ?? prBranchFor(run.ticketId)}`) === intent.commit;
   const head = refs.get(MAIN_REF);
   if (head === undefined) return false;
   try {

@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { deliveryModeOf, deniedPathsOf, hasGuardedPush, prBranchFor } from '../config.js';
+import { deliveryModeOf, deniedPathsOf, hasGuardedPush, prBranchFor, revertBranchFor } from '../config.js';
+import { isRevertSubject } from '../release/plan.js';
 import type { ProjectConfig } from '../config.js';
 import { repoSlugOf } from '../clients/github-pulls.js';
 import type { GitHubPullOpener } from '../clients/github-pulls.js';
@@ -14,6 +15,7 @@ import { buildHardenedGitAuthEnv } from './env.js';
 import type { Decision } from './finalize.js';
 import { UNCONFIRMED_CLAIM } from './guarded-push.js';
 import type { GuardedPushInput, GuardedPushOutcome, PushIntent } from './guarded-push.js';
+import { BASE_REF } from './worktree.js';
 import type { GitRunner } from './worktree.js';
 
 const MAIN_HEAD_REF = 'refs/heads/main';
@@ -65,6 +67,13 @@ async function holdCommit(host: GuardedDeliveryHost, run: GuardedRun, commit: st
   return `Bullpen could not keep it as a local branch (git exit ${result.code})`;
 }
 
+async function prModeBranch(run: GuardedRun): Promise<string> {
+  const log = await run.coordGit(['log', '--format=%s', `${BASE_REF}..HEAD`], run.worktreeDir);
+  if (log.code !== 0) throw new Error(`git log of the run's commits failed (exit ${log.code})`);
+  const subjects = log.stdout.split('\n').filter((subject) => subject !== '');
+  return subjects.length > 0 && subjects.every(isRevertSubject) ? revertBranchFor(run.ticketId) : prBranchFor(run.ticketId);
+}
+
 export async function pushGuarded(host: GuardedDeliveryHost, run: GuardedRun, decision: DoneDecision): Promise<Decision> {
   const pr = deliveryModeOf(run.project) === 'pr';
   const slug = repoSlugOf(run.project.repo);
@@ -73,13 +82,14 @@ export async function pushGuarded(host: GuardedDeliveryHost, run: GuardedRun, de
   }
   let token: string;
   let checkParentDir: string;
+  let branch: string;
   try {
+    branch = pr ? await prModeBranch(run) : prBranchFor(run.ticketId);
     token = await host.githubToken(run.project);
     checkParentDir = host.checkParentDir();
   } catch (error) {
-    return { kind: 'blocked', reason: `denied paths: Bullpen could not set up its check (GitHub token or check dir), so it pushed nothing (${errorMessage(error)})` };
+    return { kind: 'blocked', reason: `denied paths: Bullpen could not set up its check (commit list, GitHub token or check dir), so it pushed nothing (${errorMessage(error)})` };
   }
-  const branch = prBranchFor(run.ticketId);
   const side = run.project.sideBranch === true;
   const claim = await run.confirmClaim();
   if (claim === 'lost') return { kind: 'lost_claim' };
@@ -98,7 +108,7 @@ export async function pushGuarded(host: GuardedDeliveryHost, run: GuardedRun, de
     ...(side ? { sideBranch: { pushAuthEnv: async () => buildHardenedGitAuthEnv(await host.branchToken(), checkParentDir), lastPushed: host.lastSidePush(run.ticketId, branch) } } : {}),
     deniedPatterns: deniedPathsOf(run.project),
     heldBundlePath: heldBundlePath(host, run),
-    beforePush: run.beforePush,
+    beforePush: (push) => run.beforePush(pr ? { ...push, branch } : push),
     confirmClaim: run.confirmClaim,
   });
   if (outcome.kind === 'lost_claim') return { kind: 'lost_claim' };
@@ -118,7 +128,7 @@ export async function pushGuarded(host: GuardedDeliveryHost, run: GuardedRun, de
     run.record('error', { runId: run.runId, stage: 'guarded_push', message: outcome.message });
     return { kind: 'blocked', reason: `denied paths check: Bullpen did not push the run's work (${outcome.message}); ${held}` };
   }
-  return publishPushed(host, run, decision, { commit: outcome.commit, base: outcome.base, count: outcome.paths.length }, token);
+  return publishPushed(host, run, decision, { commit: outcome.commit, base: outcome.base, count: outcome.paths.length, branch }, token);
 }
 
 export async function publishEarlierPush(host: GuardedDeliveryHost, run: GuardedRun, decision: DoneDecision, pushed: PushIntent): Promise<Decision> {
@@ -143,7 +153,7 @@ function reviewOnSideBranch(run: GuardedRun, decision: DoneDecision, commit: str
 async function publishPushed(host: GuardedDeliveryHost, run: GuardedRun, decision: DoneDecision, pushed: PushIntent, token: string): Promise<Decision> {
   const pr = deliveryModeOf(run.project) === 'pr';
   const slug = repoSlugOf(run.project.repo);
-  const branch = prBranchFor(run.ticketId);
+  const branch = pushed.branch ?? prBranchFor(run.ticketId);
   const side = run.project.sideBranch === true;
   run.record('deploy', { runId: run.runId, stage: 'guarded_push', commit: pushed.commit, target: pr || side ? branch : 'main', count: pushed.count });
   if (side) return reviewOnSideBranch(run, decision, pushed.commit);

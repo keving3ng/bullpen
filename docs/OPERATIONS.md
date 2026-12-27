@@ -97,12 +97,15 @@ The old flat form (top-level `keg_service` and `deploy_command`) is refused at s
 `delivery` (BULLPEN-61) is `{"mode": "push"}` (the default when left out: coordinators push main) or `{"mode": "pr"}`.
 Any other mode is refused at startup, as is PR mode on a `docs` project, on a `keg` deploy, or without
 `github_token_secret`. In PR mode the coordinator
-pushes only `bullpen/<ticket id>` and opens a pull request to main with `gh pr create`; it never pushes main. Since
+pushes only `bullpen/<ticket id>` and opens a pull request to main with `gh pr create`; it never pushes main. A revert
+(BULLPEN-619) goes the same way, on the branch `revert/<ticket id>`: the coordinator is told to use it, and when Bullpen
+pushes for a `denied_paths` project it uses it if every commit's subject starts `Revert "`. Bullpen itself reverts
+nothing on main. Since
 BULLPEN-618 neither Bullpen nor a coordinator runs `gh pr merge` or turns on auto-merge: every PR-mode repository is
 one Gauntlet gates, and only Gauntlet merges. This also changes what BULLPEN-61 built for jonas-config, which turned on
 auto-merge behind its ruleset: a jonas-config PR now stays open until someone merges it. It is not a PR-mode project
 today, and GitHub offers no ruleset on that private repository. At the run's end Bullpen reads the PR with the project's GitHub token: it must be this repo's
-`bullpen/<ticket id>` into main. An open PR blocks the ticket on it (BULLPEN-163; before, it went to
+`bullpen/<ticket id>` (or `revert/<ticket id>`) into main. An open PR blocks the ticket on it (BULLPEN-163; before, it went to
 `review`, which Workbench now keeps for Kevin's decisions, BENCH-145): `blocked` with blocker cause `dependency`, reason
 `PR <url> is open and not merged yet`, owner `agent`, plus the PR URL as a comment (run row status `review`, a
 `pr_watches` row); every heartbeat interval (10 min) Bullpen reads it again. Merged is done (a retroactive completion:

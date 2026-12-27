@@ -213,6 +213,37 @@ test('denied paths in PR mode: a PR Bullpen cannot open blocks the ticket naming
   assert.match(String(lastBlocker(h)['reason']), /pushed bullpen\/POUR-7 .*could not open its pull request: GitHub HTTP 403/);
 });
 
+test('BULLPEN-619: PR mode tells the coordinator a revert goes on revert/<id> as a pull request, and that pull request is watched and finishes the ticket', async () => {
+  const head = { headRef: `revert/${TICKET_ID}` };
+  const h = prHarness({ pullViews: [pullView(head), pullView({ ...head, state: 'closed', merged: true, mergeCommitSha: 'a'.repeat(40) })] });
+  await dispatchAndWait(h);
+  const prompt = h.spawns[0]?.args[1] ?? '';
+  assert.match(prompt, /A revert of commits already on main goes through a pull request too, never a push to main: .*revert\/POUR-7/);
+  assert.ok(!prompt.includes('HEAD:main'));
+  assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM pr_watches').get()?.['n'], 1);
+  await h.sup.recheckPullRequests();
+  assert.equal(patches(h).at(-1)?.['status'], 'done');
+});
+
+test('BULLPEN-619: denied paths in PR mode, Bullpen pushes a run of reverts to revert/<id> and opens its pull request, never main', async () => {
+  const cases: [string, string][] = [
+    ['Revert "POUR-3: timer"\nRevert "POUR-4: chime"\n', `revert/${TICKET_ID}`],
+    ['Revert "POUR-3: timer"\nPOUR-7: new timer\n', `bullpen/${TICKET_ID}`],
+  ];
+  for (const [subjects, branch] of cases) {
+    const listing = mainListing([MAIN_BEFORE]);
+    const h = deniedHarness({
+      overpourDelivery: 'pr', overpourDeploy: { kind: 'none' }, overpourGithubTokenSecret: 'github-token-infra',
+      gitResult: (args) => (args.includes('--format=%s') ? { code: 0, stdout: subjects } : listing(args)),
+      pullViews: [pullView({ headRef: branch, headSha: CHECKED })],
+    });
+    await dispatchAndWait(h);
+    assert.equal(h.guardedInputs[0]?.targetRef, `refs/heads/${branch}`, subjects);
+    assert.equal(h.openCalls[0]?.head, branch, subjects);
+    assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM pr_watches').get()?.['n'], 1, subjects);
+  }
+});
+
 test('projects without denied_paths are unchanged: the coordinator pushes with its token and Bullpen never runs the check', async () => {
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
   await dispatchAndWait(h);

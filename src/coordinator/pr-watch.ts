@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { prBranchFor } from '../config.js';
+import { prBranchFor, revertBranchFor } from '../config.js';
 import type { ChecksView, PullRef, PullView } from '../clients/github-pulls.js';
 import { pullUrlOf, slugText } from '../clients/github-pulls.js';
 import type { Decision } from './finalize.js';
@@ -44,9 +44,9 @@ function failed(url: string, why: string): PrStep {
 export function evaluatePull(pull: PullView, checks: ChecksView | undefined, expected: PrExpectation): PrStep {
   const url = pullUrlOf(expected.ref);
   const repo = slugText(expected.ref.slug).toLowerCase();
-  const branch = prBranchFor(expected.ticketId);
-  if (pull.headRef !== branch || pull.headRepo?.toLowerCase() !== repo) {
-    return failed(url, `is from ${pull.headRepo ?? 'an unknown repository'}:${pull.headRef}, not ${branch} of this repository`);
+  const branches = [prBranchFor(expected.ticketId), revertBranchFor(expected.ticketId)];
+  if (!branches.includes(pull.headRef) || pull.headRepo?.toLowerCase() !== repo) {
+    return failed(url, `is from ${pull.headRepo ?? 'an unknown repository'}:${pull.headRef}, not ${branches.join(' or ')} of this repository`);
   }
   if (pull.baseRef !== PR_BASE_BRANCH || pull.baseRepo?.toLowerCase() !== repo) return failed(url, `targets ${pull.baseRef}, not ${PR_BASE_BRANCH}`);
   if (pull.merged) {

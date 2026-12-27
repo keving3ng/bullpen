@@ -1,4 +1,4 @@
-import { deliveryModeOf, deniedPathsOf, hasGuardedPush, prBranchFor } from '../config.js';
+import { deliveryModeOf, deniedPathsOf, hasGuardedPush, prBranchFor, revertBranchFor } from '../config.js';
 import { repoSlugOf, slugText } from '../clients/github-pulls.js';
 import type { ProjectConfig } from '../config.js';
 import type { WorkbenchTicket } from '../clients/workbench.js';
@@ -107,7 +107,8 @@ This project works through pull requests: Gauntlet decides what merges, not you 
 2. Implement the ticket and commit your changes.
 3. Run the test command and make it pass: \`${testCommand}\`
 4. Rebase onto origin/main (\`git fetch origin && git rebase origin/main\`), re-run the tests, then push only your branch: \`git push --force-with-lease origin HEAD:refs/heads/${branch}\`
-   Never push main or any branch other than \`${branch}\`, and never merge, approve or bypass anything yourself.
+   Never push main or any branch other than \`${branch}\` (or, for a revert, \`${revertBranchFor(ticketId)}\`), and never merge, approve or bypass anything yourself.
+   A revert of commits already on main goes through a pull request too, never a push to main: undo them with \`git revert\` and use the branch \`${revertBranchFor(ticketId)}\` in place of \`${branch}\` here and in step 5.
 5. Open a pull request to main: \`gh pr create --repo ${repo} --base main --head ${branch} --title "<ticket id and title>" --body "<what changed and why>"\` (if one is already open for \`${branch}\`, reuse it).
    Never run \`gh pr merge\` and never turn on auto-merge. Do not run any deploy command.
 6. In the result, set evidence.url to the pull request URL, evidence.commit to the pushed branch commit, evidence.release_id to that same commit SHA and evidence.health to "pr opened". Report "done" once the PR is open: Bullpen blocks the ticket on it, finishes it when the PR merges, or blocks it if the PR is closed unmerged or fails its checks.
@@ -119,7 +120,7 @@ function guardedLifecycle(project: ProjectConfig, ticketId: string): string {
   const side = project.sideBranch === true;
   const sideDelivery = `pushes your checked commit to the side branch \`${prBranchFor(ticketId)}\` for Kevin to review; nothing is merged or deployed. Symlinks, submodules and anything under .github are refused too`;
   const delivery = side ? sideDelivery : pr
-    ? `pushes your commit to \`${prBranchFor(ticketId)}\`, opens the pull request to main; Gauntlet decides the merge`
+    ? `pushes your commit to \`${prBranchFor(ticketId)}\` (to \`${revertBranchFor(ticketId)}\` when every commit is a \`git revert\`, so keep its default subject), opens the pull request to main; Gauntlet decides the merge`
     : 'pushes your commit to main';
   const testStep = project.testCommand.length > 0 ? `3. Run the test command and make it pass: \`${project.testCommand.join(' ')}\`` : codeTestStep(project);
   const ship = project.deploy.kind === 'push' ? 'Merging to main is the deploy; do not run a deploy command.' : 'This project has no deploy; do not run a deploy command.';
@@ -249,7 +250,7 @@ export function buildCoordinatorPrompt(ticket: WorkbenchTicket, project: Project
   const deliveryRule = hasGuardedPush(project)
     ? '- Never push and never open pull requests: Bullpen does both after checking your changed paths, as described above.'
     : deliveryModeOf(project) === 'pr'
-      ? `- Never push main: push only \`${prBranchFor(ticket.id)}\` and open one pull request for it, as described above.`
+      ? `- Never push main: push only \`${prBranchFor(ticket.id)}\`, or \`${revertBranchFor(ticket.id)}\` for a revert, and open one pull request for it, as described above.`
       : '- Do not open pull requests; push to main as described above.';
   return `You are a Bullpen coordinator working one ticket for the project "${project.name}".
 

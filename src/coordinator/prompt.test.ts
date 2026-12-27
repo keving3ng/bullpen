@@ -205,7 +205,7 @@ test('a denied_paths project: no push or PR commands, the denied globs listed, B
     assert.match(prompt, /including renames and deletions/);
     assert.match(prompt, /Never push and never open pull requests: Bullpen does both/);
     assert.match(prompt, /npm run build/);
-    assert.match(prompt, project.deliveryMode === 'pr' ? /pushes your commit to `bullpen\/POUR-7`, opens the pull request/ : /it pushes your commit to main/);
+    assert.match(prompt, project.deliveryMode === 'pr' ? /pushes your commit to `bullpen\/POUR-7` \(to `revert\/POUR-7` when every commit is a `git revert`, so keep its default subject\), opens the pull request/ : /it pushes your commit to main/);
   }
 });
 
