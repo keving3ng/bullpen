@@ -4,10 +4,10 @@ import type { CoordUser } from '../../config.js';
 import { errorMessage } from '../../errors.js';
 import { isMemoryName, MAX_FILE_BYTES, MAX_FILES } from '../../memory/areas.js';
 import { MAX_RESULT_BYTES } from '../result.js';
-import { git } from './checkout.js';
+import { bundleCommits } from './bundle.js';
 import { killUserProcesses } from './job-user.js';
 import type { Checkout } from './checkout.js';
-import { MAX_BUNDLE_BYTES, NOTE_AREAS, redactFiles, RESULT_FILE, WORK_REF } from './files.js';
+import { NOTE_AREAS, redactFiles, RESULT_FILE } from './files.js';
 import type { Files, Note } from './files.js';
 
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -50,26 +50,6 @@ function readArea(checkout: Checkout, area: Note['area'], problems: string[]): N
     }
   };
   return readdirSync(dir).filter(isMemoryName).slice(0, MAX_FILES).flatMap(readNote);
-}
-
-function bundleRefs(bytes: Buffer): string[] {
-  const header = bytes.subarray(0, bytes.indexOf('\n\n')).toString('utf8');
-  return header.split('\n').filter((line) => !/^[#@-]/.test(line));
-}
-
-async function bundleCommits(checkout: Checkout, redact: (text: string) => string): Promise<string | undefined> {
-  if (checkout.base === undefined) return undefined;
-  const head = (await git(checkout, ['rev-parse', '--verify', 'HEAD^{commit}'])).trim();
-  const range = `${checkout.base}..${head}`;
-  if ((await git(checkout, ['rev-list', '--count', range])).trim() === '0') return undefined;
-  const scan = ['log', '-m', '-p', '--text', '--no-ext-diff', '--no-textconv', '--no-show-signature', '--format=raw', range];
-  const history = await git(checkout, scan);
-  if (redact(history) !== history) throw new Error('the new commits hold a secret, so they were not saved');
-  await git(checkout, ['update-ref', WORK_REF, head]);
-  await git(checkout, ['bundle', 'create', '--quiet', checkout.bundleFile, `${checkout.base}..${WORK_REF}`]);
-  const bytes = readBounded(checkout.bundleFile, MAX_BUNDLE_BYTES, checkout.user);
-  if (bundleRefs(bytes).join('\n') !== `${head} ${WORK_REF}`) throw new Error('the bundle does not hold the commit that was scanned');
-  return bytes.toString('base64');
 }
 
 export async function collectFiles(checkout: Checkout, redact: (text: string) => string): Promise<Files> {

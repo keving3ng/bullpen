@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { chownSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, chownSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { CoordUser } from '../../config.js';
@@ -10,6 +10,9 @@ const GIT_TIMEOUT_MS = 300_000;
 const GIT_MAX_BYTES = 32 * 1024 * 1024;
 const OWNER_DIR_MODE = 0o700;
 const FILE_MODE = 0o600;
+const SHARED_DIR_MODE = 0o2770;
+const SHARED_FILE_MODE = 0o660;
+const REPORTER_GID = 0;
 
 const run = promisify(execFile);
 
@@ -18,7 +21,6 @@ export interface Checkout {
   outDir: string;
   homeDir: string;
   noteDirs: Record<(typeof NOTE_AREAS)[number], string>;
-  bundleFile: string;
   env: Record<string, string>;
   user: CoordUser | undefined;
   base: string | undefined;
@@ -36,30 +38,32 @@ export async function git(checkout: Checkout, args: readonly string[]): Promise<
   return stdout;
 }
 
-function own(path: string, user: CoordUser | undefined): void {
-  if (user !== undefined) chownSync(path, user.uid, user.gid);
+function handOver(path: string, mode: number, user: CoordUser | undefined): void {
+  if (user === undefined) return;
+  chmodSync(path, mode);
+  chownSync(path, user.uid, REPORTER_GID);
 }
 
-function makeDir(path: string, user: CoordUser | undefined): string {
+function makeDir(path: string): string {
   mkdirSync(path, { mode: OWNER_DIR_MODE });
-  own(path, user);
   return path;
 }
 
 export function createCheckout(env: Record<string, string>, user: CoordUser | undefined, parent: string): Checkout {
   const root = mkdtempSync(join(parent, 'job-'));
-  own(root, user);
-  const memory = makeDir(join(root, 'memory'), user);
-  return {
-    repoDir: makeDir(join(root, 'repo'), user),
-    outDir: makeDir(join(root, 'out'), user),
-    homeDir: makeDir(join(root, 'home'), user),
-    noteDirs: { project: makeDir(join(memory, 'project'), user), shared: makeDir(join(memory, 'shared'), user) },
-    bundleFile: join(root, 'out', 'work.bundle'),
+  const memory = makeDir(join(root, 'memory'));
+  const checkout = {
+    repoDir: makeDir(join(root, 'repo')),
+    outDir: makeDir(join(root, 'out')),
+    homeDir: makeDir(join(root, 'home')),
+    noteDirs: { project: makeDir(join(memory, 'project')), shared: makeDir(join(memory, 'shared')) },
     env,
     user,
     base: undefined,
   };
+  const dirs = [checkout.repoDir, checkout.outDir, checkout.homeDir, ...Object.values(checkout.noteDirs), memory, root];
+  for (const dir of dirs) handOver(dir, SHARED_DIR_MODE, user);
+  return checkout;
 }
 
 export function checkoutEnv(checkout: Checkout): Record<string, string> {
@@ -73,7 +77,7 @@ export function checkoutEnv(checkout: Checkout): Record<string, string> {
 
 function writeInput(checkout: Checkout, path: string, content: string | Buffer): void {
   writeFileSync(path, content, { flag: 'wx', mode: FILE_MODE });
-  own(path, checkout.user);
+  handOver(path, SHARED_FILE_MODE, checkout.user);
 }
 
 async function resolveBase(checkout: Checkout, baseRef: string): Promise<string> {

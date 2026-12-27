@@ -2,6 +2,7 @@ import { errorMessage } from '../../errors.js';
 import { killProcessGroup, SIGNAL_EXIT_CODE, streamChild } from '../attempt.js';
 import type { ChildProcessLike } from '../attempt.js';
 import type { SendBatch } from './contract.js';
+import { redactFiles } from './files.js';
 import type { Files } from './files.js';
 import { Delivery } from './delivery.js';
 import type { Spool } from './spool.js';
@@ -42,7 +43,15 @@ async function record(child: ChildProcessLike, { spool, redact, collect }: Repor
     if (value !== undefined) redacted[field] = redact(value);
   }
   if (collect !== undefined) killProcessGroup(child, 'SIGKILL');
-  spool.append({ kind: 'exit', ...redacted, files: await collect?.() });
+  spool.append({ kind: 'exit', ...redacted, files: await collectOrReport(collect, redact) });
+}
+
+async function collectOrReport(collect: Report['collect'], redact: Report['redact']): Promise<Files | undefined> {
+  try {
+    return await collect?.();
+  } catch (error) {
+    return redactFiles(redact, { problems: [`the job's files could not be collected: ${errorMessage(error)}`] });
+  }
 }
 
 export async function report(run: Report): Promise<void> {
