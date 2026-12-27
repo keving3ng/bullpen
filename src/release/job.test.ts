@@ -2067,6 +2067,27 @@ test('BULLPEN-424: a ticket the reviewer labels is held even when another findin
   assert.deepEqual(commentedOn(h, /released without|held this change|Ready to be fixed/), ['BULLPEN-127', 'BULLPEN-94']);
 });
 
+test('BULLPEN-516: a ticket labelled in the refusal of main stays held when the first smaller release stops', async () => {
+  const output = ['reviewer critical [BULLPEN-94] (verified, bug, blocking): src/a.ts:3: breaks', 'reviewer critical (verified, bug, blocking): something is off', 'self-deploy failed: the reviewer blocked the change'].join('\n');
+  const refusal: ReleaseRunOutcome = { step: 'self-deploy', code: 5, output };
+  const cases: Array<[string, Setup, number]> = [
+    ['Keg is busy', { outcomes: [refusal, { step: 'self-deploy', code: 4, output: 'keg busy' }] }, 2],
+    ['Bullpen is paused', { outcomes: [refusal], autonomy: [true, true, false, true] }, 1],
+    ['git could not build it', { outcomes: [refusal], candidateError: new Error('git fetch of main failed') }, 1],
+  ];
+  for (const [name, stop, runsBefore] of cases) {
+    const options: Setup = { ...stop, subjects: [...SUBJECTS] };
+    const h = setup(options);
+    await h.beats(1);
+    assert.deepEqual([h.runs.length, h.updates.map((update) => update.id)], [runsBefore, ['BULLPEN-94']], `${name}: the labelled ticket is sent back`);
+    options.candidateError = undefined;
+    h.clock.now = new Date(h.clock.now.getTime() + 2 * HOUR_MS);
+    await h.beats(1);
+    assert.deepEqual([h.runs.length, h.runs.at(-1)?.bundlePath, h.candidates.at(-1)?.held], [runsBefore + 1, CANDIDATE_BUNDLE, ['BULLPEN-94']], `${name}: main is not reviewed whole again`);
+    assert.deepEqual(h.updates.map((update) => update.id), ['BULLPEN-94'], `${name}: sent back once`);
+  }
+});
+
 test('BULLPEN-424: a refusal with a finding nobody can place files it when a smaller release passes, and tells the held ticket', async () => {
   const output = ['reviewer critical (verified, bug, blocking): something is off', 'self-deploy failed: the reviewer blocked the change'].join('\n');
   const h = setup({ outcomes: [{ step: 'self-deploy', code: 5, output }], subjects: [...SUBJECTS] });

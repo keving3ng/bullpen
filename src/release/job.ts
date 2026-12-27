@@ -1204,8 +1204,12 @@ export class ReleaseJob {
   private async refuseTry(row: ReleaseRow, plan: Plan, search: FallbackSearch, named: readonly string[], reason: string, findings: string | undefined): Promise<void> {
     search.refused = true;
     namedByTry(search, named, findings);
-    if (named.length > 0) recordHeld(this.deps.db, plan.mainRowId ?? row.id, plan.held, [...new Set([...plan.blamed, ...named])]);
+    this.keepHeld(row, plan, named);
     await this.end(row, 'abandoned', reason, undefined, findings === undefined ? {} : { findings });
+  }
+
+  private keepHeld(row: ReleaseRow, plan: Plan, named: readonly string[]): void {
+    if (named.length > 0) recordHeld(this.deps.db, plan.mainRowId ?? row.id, plan.held, [...new Set([...plan.blamed, ...named])]);
   }
 
   private async attribute(plan: Plan, blocking: readonly StoredFinding[]): Promise<Attribution> {
@@ -1234,6 +1238,7 @@ export class ReleaseJob {
     const holds = fallbackHolds(plan.tickets.filter((id) => !plan.reverted.includes(id)));
     if (!this.deps.mantaTakesSideBranches || plan.base === undefined || holds.length === 0) return 'refused';
     await this.end(row, 'abandoned', 'the change was refused and names no ticket; smaller releases are tried', undefined, findings === undefined ? {} : { findings });
+    this.keepHeld(row, plan, [...search.named.keys()]);
     this.search = search;
     try {
       const result = await this.tryInTurn(row, plan, holds);
