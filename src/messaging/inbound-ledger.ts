@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { Notice } from './notifier.js';
 import type { Redactor } from '../store/redact.js';
-import type { OwnerMessage, OwnerVoice, TelegramOptions } from '../telegram.js';
+import type { OwnerMessage, OwnerPhoto, OwnerVoice, TelegramOptions } from '../telegram.js';
 
 export interface InboundLedgerDeps {
   db: DatabaseSync;
@@ -61,12 +61,18 @@ export function createInboundLedger(deps: InboundLedgerDeps): InboundLedger {
 
 const VOICE_ENTRY_TEXT = '(a voice message)';
 
+function photoEntryText(photo: OwnerPhoto): string {
+  if (photo.forwarded === true) return '(a forwarded picture)';
+  return `(a picture) ${photo.caption}`.trim();
+}
+
 export interface InboundQueue {
   message: (message: OwnerMessage, settle: () => void) => void;
   voice: (voice: OwnerVoice, settle: () => void) => void;
+  photo: (photo: OwnerPhoto, settle: () => void) => void;
 }
 
-export function answerEachOnce(ledger: InboundLedger, queue: InboundQueue): Pick<TelegramOptions, 'onMessage' | 'onVoice'> {
+export function answerEachOnce(ledger: InboundLedger, queue: InboundQueue): Pick<TelegramOptions, 'onMessage' | 'onVoice' | 'onPhoto'> {
   return {
     onMessage: async (message) => {
       if (!ledger.admit(message)) return;
@@ -76,6 +82,11 @@ export function answerEachOnce(ledger: InboundLedger, queue: InboundQueue): Pick
       const entry: OwnerMessage = { text: VOICE_ENTRY_TEXT, messageId: voice.messageId };
       if (!ledger.admit(entry)) return;
       queue.voice(voice, () => ledger.settle(entry));
+    },
+    onPhoto: async (photo) => {
+      const entry: OwnerMessage = { text: photoEntryText(photo), messageId: photo.messageId };
+      if (!ledger.admit(entry)) return;
+      queue.photo(photo, () => ledger.settle(entry));
     },
   };
 }

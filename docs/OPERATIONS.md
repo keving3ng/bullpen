@@ -2545,6 +2545,8 @@ go into a protected project. Links are not opened. Pictures (JPEG, PNG, WebP, up
 attached to the ticket. Albums become one capture per picture; files and videos are ignored.
 Tess's read-only triage does read capture tickets; she can only ask that question, never mark one a duplicate. Undo cancels the ticket but keeps its attached
 picture (marked external) in Workbench.
+A picture accepted from Telegram but not finished when Bullpen restarts is not processed again (BULLPEN-628): like a
+typed or voice message, it is named in the "I restarted before I finished answering" notice, so Kevin can send it again.
 
 ## Leon's project group (BULLPEN-122)
 

@@ -87,10 +87,11 @@ test("LEON-REPLY-4: a message cut off by a restart before its reply is named to 
 	assert.doesNotMatch(told[0]?.text ?? "", /thanks/);
 });
 
-test("LEON-REPLY-5: a text or voice message Telegram delivers again after a restart is answered once", async () => {
+test("LEON-REPLY-5: a text, voice message or picture (BULLPEN-628) Telegram delivers again after a restart is answered once", async () => {
 	const cases: [string, Record<string, unknown>][] = [
 		["text", { text: "ship it" }],
 		["voice", { voice: { file_id: "f7" } }],
+		["photo", { photo: [{ file_id: "p7" }] }],
 	];
 	for (const [label, content] of cases) {
 		const db = openDatabase(":memory:");
@@ -104,6 +105,10 @@ test("LEON-REPLY-5: a text or voice message Telegram delivers again after a rest
 				},
 				voice: (voice, settle) => {
 					answered.push(`voice ${voice.messageId}`);
+					settle();
+				},
+				photo: (photo, settle) => {
+					answered.push(`photo ${photo.messageId}`);
 					settle();
 				},
 			});

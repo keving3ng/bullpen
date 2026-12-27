@@ -1205,16 +1205,6 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   const enqueueTriageTap = (tap: TriageTap): void => {
     turns = turns.then(() => handleTriageTap(tap));
   };
-  const enqueueCapture = (stage: string, work: () => Promise<void>): void => {
-    turns = turns.then(async () => {
-      try {
-        await work();
-      } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error);
-        appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage, message: reason } });
-      }
-    });
-  };
   const handleSeriesTap = createSeriesTapHandler({
     db,
     redactor,
@@ -1239,15 +1229,15 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
         enqueueMessage(message, settle);
       },
       voice: (voice, settle) => enqueueTurn('voice_turn', () => handleVoice(voice), settle),
+      photo: (photo, settle) => {
+        if (isBotPhotoCommand(photo)) enqueueTurn('bot_photo', () => setPhotoFromCommand(botPhotoDeps, photo), settle);
+        else enqueueTurn('capture_photo', () => capture.photo(photo), settle);
+      },
     }),
-    onPhoto: async (photo) => {
-      if (isBotPhotoCommand(photo)) enqueueCapture('bot_photo', () => setPhotoFromCommand(botPhotoDeps, photo));
-      else enqueueCapture('capture_photo', () => capture.photo(photo));
-    },
     onButton: async (tap) => {
       const group = tap.group;
       if (group !== undefined) {
-        enqueueCapture('telegram_group_tap', () => handleGroupTap(tap, group));
+        enqueueTurn('telegram_group_tap', () => handleGroupTap(tap, group));
         return;
       }
       const askReply = await approveTap(tap.data);
@@ -1273,7 +1263,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
         return;
       }
       if (isCaptureTap(tap.data)) {
-        enqueueCapture('capture_tap', () => capture.tap(tap.data));
+        enqueueTurn('capture_tap', () => capture.tap(tap.data));
         return;
       }
       const text = buttonTapText(db, tap.data);

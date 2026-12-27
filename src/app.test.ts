@@ -153,6 +153,47 @@ test('BULLPEN-428: in the built app, Kevin\'s typed /runlimit sets the override 
   }
 });
 
+test('BULLPEN-628: a picture cut off by a restart before it was filed is named to Kevin', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-app-'));
+  const config = loadConfig({
+    WORKBENCH_URL: 'http://workbench.test', KEG_URL: 'http://keg.test', BAO_ADDR: 'http://bao.test', BAO_ROLE_ID: 'role-id',
+    BAO_SECRET_ID_FILE: '/unused', TELEGRAM_OWNER_ID: String(OWNER), BULLPEN_GIT_NAME: 'Test Committer', BULLPEN_GIT_EMAIL: 'committer@example.invalid',
+    BULLPEN_PUBLIC_URL: 'https://bullpen.example.test', BULLPEN_DATA_DIR: dataDir, BULLPEN_HEALING: 'off', BULLPEN_CREDENTIAL_PROBE: 'off',
+  }, PROJECTS);
+  const first = fakeOutside();
+  const second = fakeOutside();
+  let filing = false;
+  let releaseFiling = (): void => undefined;
+  const hung = new Promise<Response>((resolve) => { releaseFiling = () => resolve(json({}, 500)); });
+  const stuck: typeof fetch = async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    if (url.hostname !== 'workbench.test' || url.pathname !== '/api/tasks' || init?.method !== 'POST') return first.fetch(input, init);
+    filing = true;
+    return hung;
+  };
+  const boot = async (fetchFn: typeof fetch): Promise<App> => {
+    const app = await buildApp(config, { fetch: fetchFn, readSecretId: async () => 'secret-id', processEnv: { PATH: '/nonexistent', HOME: dataDir }, port: 0 });
+    await app.start();
+    return app;
+  };
+  const apps: App[] = [];
+  try {
+    apps.push(await boot(stuck));
+    first.deliver({ update_id: 1, message: { message_id: 11, from: { id: OWNER }, chat: { type: 'private' }, caption: 'sample-lib the header overlaps', photo: [{ file_id: 'p1' }] } });
+    const deadline = Date.now() + REPLY_DEADLINE_MS;
+    while (!filing) {
+      assert.ok(Date.now() < deadline, 'the picture was never filed');
+      await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+    }
+    apps.push(await boot(second.fetch));
+    await waitForReply(() => second.sent, /I restarted before I finished answering:\n- "\(a picture\) sample-lib the header overlaps"/);
+  } finally {
+    releaseFiling();
+    for (const app of apps) await app.shutdown();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
 test('the built app runs a Workbench project the projects file does not list once it starts', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-app-'));
   const outside = fakeOutside();
