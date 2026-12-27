@@ -127,6 +127,11 @@ const bigDiff = (count: number, size: number, from = 0): string => Array.from({ 
   `diff --git a/src/f${file}.ts b/src/f${file}.ts\n@@ -0,0 +1 @@\n${Array.from({ length: Math.ceil(size / 40) }, (_, line) => `+// file ${file} line ${line} ${'x'.repeat(12)}\n`).join('')}`).join('');
 const fencedDiff = (prompt: string): string => /<diff>\n([\s\S]*)\n<\/diff>/.exec(prompt)?.[1] ?? '';
 
+test('BULLPEN-592: loosened-rule sentences from separate parts stay separate sentences', async () => {
+  const review = await runReviewer(bigDiff(4, 60_000), TICKET, async () => JSON.stringify({ result: JSON.stringify({ findings: [], loosens: 'Anyone may now read the log' }) }));
+  assert.match(review.loosens ?? '', /^(Anyone may now read the log\. )+Anyone may now read the log\.$/);
+});
+
 test('BULLPEN-209: a diff several times over the limit is reviewed in full, and a block in its last part blocks', async () => {
   const diff = bigDiff(9, 60_000) + bigDiff(1, 400_000, 9);
   const prompts: string[] = [];

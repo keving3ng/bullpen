@@ -222,7 +222,7 @@ Keep "findings" for what is unsafe, wrong or missing in the change. An acceptanc
 
 For each finding, set "ticket" to the ticket id whose commit caused it, when the commits tell you; leave it out when you cannot tell. A blocking finding on one ticket holds only that ticket's change and the rest ship.
 Set "needs_kevin" to one short reason only when Kevin really must decide before this ships: the change clearly contradicts a design doc or a decision shown above (name the doc and section or the ticket, and what it says), or it deliberately removes a safeguard or destroys stored data in a way no ticket asked for. A change a ticket above asks for does not contradict the older doc it replaces; editing the doc in the diff without such a ticket does not excuse the change. An ordinary change to login, secret or approval code that does what its ticket says does not need him. Releases ship without asking him, so leave it out unless something is seriously wrong.
-Set "loosens" to one plain sentence, for a reader who does not code, only when the change makes an approval, login, access or secret rule less strict: something now allowed, shipped, closed or readable that before was refused, asked about or hidden. Say what may now happen. It is reported to Kevin and does not hold the release, so set it even when a ticket asked for the change.
+Set "loosens" to one plain sentence, for a reader who does not code, only when the change makes an approval, login, access or secret rule less strict: something now allowed, shipped, closed or readable that before was refused, asked about or hidden. Say what may now happen. Keep it under 200 characters, end it with a full stop, and use no ticket codes, file or function names, slashes or model names, or he cannot be shown it. It is reported to Kevin and does not hold the release, so set it even when a ticket asked for the change.
 
 Each finding follows the shared review-finding format:
 - "title": one line, what is wrong. "file" and "line": where it is.
@@ -348,6 +348,10 @@ async function inBatches<T, R>(items: readonly T[], size: number, work: (item: T
   return results;
 }
 
+function asSentence(text: string): string {
+  return /[.!?]$/.test(text) ? text : `${text}.`;
+}
+
 function joined(parts: readonly DiffPart[], verdicts: readonly ReviewVerdict[]): ReviewVerdict {
   const findings = verdicts.flatMap((verdict) => verdict.findings);
   const unreviewed = new Set(parts.flatMap((part, at) => (verdicts[at]?.verdict === 'not_run' ? part.files : [])));
@@ -358,7 +362,7 @@ function joined(parts: readonly DiffPart[], verdicts: readonly ReviewVerdict[]):
   }
   const needsKevin = verdicts.flatMap((verdict) => (verdict.needsKevin === undefined ? [] : [verdict.needsKevin])).join('; ');
   const verdict = verdicts.some((part) => part.verdict === 'block') ? 'block' : 'pass';
-  const loosens = verdicts.flatMap((part) => (part.loosens === undefined ? [] : [part.loosens])).join(' ');
+  const loosens = verdicts.flatMap((part) => (part.loosens === undefined ? [] : [asSentence(part.loosens)])).join(' ');
   const unreachable = distinctUnreachable(verdicts.flatMap((part) => part.unreachable ?? []));
   return { verdict, findings, ...(unreachable.length === 0 ? {} : { unreachable }), reviewedFiles, ...(needsKevin === '' ? {} : { needsKevin }), ...(loosens === '' ? {} : { loosens }) };
 }

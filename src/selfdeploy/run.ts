@@ -370,12 +370,13 @@ async function kegReportsLooserRule(deps: SelfDeployDeps, connection: KegConnect
   }
 }
 
-async function announceLoosening(deps: SelfDeployDeps, connection: KegConnection, id: string, loosens: string | undefined, commitSha: string): Promise<void> {
+async function announceLoosening(deps: SelfDeployDeps, connection: KegConnection, id: string, loosens: string | undefined, commitSha: string, shipped: string | undefined): Promise<void> {
   const rule = looserRuleOf(loosens);
   if (rule === undefined) return;
   const words = oneLine(loosens ?? '');
   if (rule !== words) deps.print(`self-deploy: the reviewer's full words on the loosened rule: ${words.slice(0, MAX_LOGGED_LOOSENS_CHARS)}`);
-  const text = `This release loosens a rule: ${rule} This message needs nothing from you. If you do not want the change, use Roll back once it is live.`;
+  const whatShipped = rule.includes(UNWRITTEN_RULE) && shipped !== undefined ? ` What shipped: ${shipped}` : '';
+  const text = `This release loosens a rule: ${rule}${whatShipped} This message needs nothing from you. If you do not want the change, use Roll back once it is live.`;
   deps.print(`self-deploy: ${text}`);
   if (await kegReportsLooserRule(deps, connection, id, rule)) return;
   try {
@@ -486,7 +487,7 @@ async function deploy(deps: SelfDeployDeps): Promise<void> {
   deps.print(JSON.stringify(accepted));
   const summary = releaseReviewOf(verdict, riskCategories(diff).map(({ category }) => category));
   await recordSelfDeploy(deps, settings, accepted, commitSha, { diff: diffStat, reviewedFiles: verdict.reviewedFiles ?? [], summary }, notes === undefined || looserRule === undefined ? notes : { ...notes, looserRule });
-  await announceLoosening(deps, connection, accepted.self_deploy_id, verdict.loosens, commitSha);
+  await announceLoosening(deps, connection, accepted.self_deploy_id, verdict.loosens, commitSha, description);
   const poll = pollSettingsFrom(deps);
   const outcome = await awaitSelfDeployOutcome(connection, accepted.self_deploy_id, accepted.state, deps.fetch, poll);
   reportOutcome(deps, accepted.self_deploy_id, outcome, poll.timeoutMs);

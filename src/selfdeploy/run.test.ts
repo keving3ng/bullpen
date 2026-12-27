@@ -708,6 +708,15 @@ test('BULLPEN-592: the looser-rule notice and field carry no ticket codes, and a
     assert.equal((JSON.parse(fake.posts[0] ?? '') as Record<string, unknown>)['looser_rule'], rule, loosens);
   }
 });
+test('BULLPEN-592: when the loosened rule cannot be shown, the notice still says what shipped', async () => {
+  const fake = makeFake({ review: JSON.stringify({ result: JSON.stringify({ findings: [], loosens: 'readLog() no longer checks BULLPEN-7.' }) }) });
+  fake.deps.env = { ...ENV, [RELEASE_PLAIN_ENV]: JSON.stringify({ tickets: [{ id: 'BULLPEN-31', what: 'The brief now lists releases', why: 'so you see what shipped', commits: [] }] }) };
+  const notices: string[] = [];
+  fake.deps.announceLoosening = async ({ text }) => { notices.push(text); };
+  assert.equal(await runSelfDeploy(fake.deps), EXIT_OK);
+  assert.match(notices[0] ?? '', /could not be put in plain words\. What shipped: The brief now lists releases, so you see what shipped\. This message/);
+});
+
 test('BULLPEN-592: a long or multi-line loosening says it was cut and is logged in full on one line', async () => {
   const sentence = 'Anyone may now read the log without asking first.';
   const loosens = `${Array.from({ length: 12 }, (_, index) => sentence.replace('the log', `log number ${'one '.repeat(index)}`)).join('\n')}\u0007 Anyone may delete the log.`;
