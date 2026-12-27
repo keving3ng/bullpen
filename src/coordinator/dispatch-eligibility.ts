@@ -75,6 +75,7 @@ export interface DispatchEligibilityDeps<Billing> {
   isProtectedProject: (project: ProjectConfig) => boolean;
   refuseHumanOnlyTicket: (ticket: WorkbenchTicket) => string | undefined;
   refuseWorkbenchHold: (ticket: WorkbenchTicket) => string | undefined;
+  refuseDispatchHold: (ticket: WorkbenchTicket) => string | undefined;
   refuseSupervisedStart: (project: ProjectConfig, ticket: WorkbenchTicket) => string | undefined;
   refuseHeldProject: (ticket: WorkbenchTicket, project: ProjectConfig | undefined) => string | undefined;
   event: (kind: EventKind, fields: EventFields) => void;
@@ -259,7 +260,8 @@ export class DispatchEligibility<Billing> {
     if (humanOnly !== undefined) return { reason: 'human_only', detail: humanOnly };
     const hold = this.deps.refuseWorkbenchHold(ticket);
     if (hold !== undefined) return { reason: 'workbench_hold', detail: hold };
-    if (ticket.dispatchHold !== undefined) return { reason: 'initiative_hold', detail: ticket.dispatchHold };
+    const initiativeHold = this.deps.refuseDispatchHold(ticket);
+    if (initiativeHold !== undefined) return { reason: 'initiative_hold', detail: initiativeHold };
     const heldProject = this.deps.refuseHeldProject(ticket, project);
     if (heldProject !== undefined) return { reason: 'held_project', detail: heldProject };
     const supervised = input.autonomous && project ? this.deps.refuseSupervisedStart(project, ticket) : undefined;

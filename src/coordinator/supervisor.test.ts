@@ -40,6 +40,7 @@ import { linuxOnly } from '../linux-only.js';
 import type { FsOps } from '../fs-ops.js';
 import { SecretError } from '../secrets.js';
 import type { SecretName } from '../secrets.js';
+import { fenceUntrusted } from '../untrusted.js';
 import { Pacer } from '../usage/pacer.js';
 import type { PacerDecision, PacerDenial } from '../usage/pacer.js';
 import { recordReadings } from '../usage/readings.js';
@@ -3640,7 +3641,7 @@ test('SITE-94: a ticket Workbench holds from dispatch is refused before any mint
   const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, priority: 2, autonomous: false });
   assert.deepEqual(guard, { ok: false, reason: 'initiative_hold' });
   assert.deepEqual(h.wbCalls.map((c) => c.method), ['getTicket']);
-  assert.equal(h.events().find((e) => e.kind === 'refused')?.payload['detail'], reason);
+  assert.equal(h.events().find((e) => e.kind === 'refused')?.payload['detail'], fenceUntrusted('workbench', reason));
 });
 
 test('BULLPEN-291: an approved Workbench start cannot consume an attempt on a supervised ticket', async () => {

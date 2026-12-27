@@ -566,7 +566,7 @@ function logHeartbeat(
     payload: {
       reason: options.reason ?? 'heartbeat',
       only: options.only ?? null,
-      ready: snapshot.ready.length,
+      ready: snapshot.ready.filter((candidate) => candidate.held !== true).length,
       admissible: candidateKeys(snapshot.ready, 'admissible').length,
       capped: candidateKeys(snapshot.ready, 'capped').length,
       unclaimable: unclaimableCounts(checked),

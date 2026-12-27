@@ -39,7 +39,7 @@ import type {
 } from '../clients/workbench.js';
 import type { UsageRowSink } from '../usage/usage-rows.js';
 import { ensureTranscriptsDir, transcriptPathFor, TranscriptWriter } from '../audit/transcripts.js';
-import { CLAIM_UNREACHABLE_OUTCOME, refuseSupervisedStart, refuseHumanOnlyTicket, refuseLabelledTicket, refuseWorkbenchHold, isBarredFromRedeploy, refuseHeldProject } from '../dispatch-authority.js';
+import { CLAIM_UNREACHABLE_OUTCOME, refuseSupervisedStart, refuseHumanOnlyTicket, refuseLabelledTicket, refuseWorkbenchHold, refuseDispatchHold, isBarredFromRedeploy, refuseHeldProject } from '../dispatch-authority.js';
 import { refuseHeldTicket } from '../holds.js';
 import type { Directive, GuardResult, KegProvenanceRefusal } from '../directives.js';
 import { createKegTokenResolver } from '../keg-token-presence.js';
@@ -1130,6 +1130,7 @@ export class Supervisor {
       isProtectedProject,
       refuseHumanOnlyTicket,
       refuseWorkbenchHold,
+      refuseDispatchHold,
       refuseHeldProject,
       refuseSupervisedStart,
       event: (kind, fields) => this.event(kind, fields),

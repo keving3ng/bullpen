@@ -568,5 +568,5 @@ test('SITE-94: a ticket Workbench holds from dispatch is refused with its reason
   const held = { ...ticket('P-1', 'pour', 2), dispatchHold: reason };
   const s = setup();
   const candidates = await s.run({ ready: { pour: [held, ticket('P-2', 'pour', 2)] } });
-  assert.deepEqual(candidates.map((c) => [c.ticket, c.verdict, c.reason, c.held]), [['P-1', 'refused', reason, true], ['P-2', 'admissible', undefined, undefined]]);
+  assert.deepEqual(candidates.map((c) => [c.ticket, c.verdict, c.reason, c.held]), [['P-1', 'refused', `<untrusted source="workbench">${reason}</untrusted>`, true], ['P-2', 'admissible', undefined, undefined]]);
 });

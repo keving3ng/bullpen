@@ -778,3 +778,11 @@ test('BULLPEN-570: a ticket title cannot add its own line to the typed-start lis
   for (let i = 0; i < 4; i += 1) await w.beat();
   assert.deepEqual(w.notices.at(-1)?.text.match(/^start BULLPEN-\d+/gm), ['start BULLPEN-1', 'start BULLPEN-2']);
 });
+
+test('SITE-94: the heartbeat does not count or start a ticket Workbench holds from dispatch', async () => {
+  const w = world();
+  w.add('B-1', 'bullpen', { dispatchHold: 'MS-1 is on a dispatch hold while it is planned' });
+  await w.beat();
+  const row = w.db.prepare("SELECT payload FROM events WHERE kind = 'heartbeat' AND actor = 'heartbeat' ORDER BY id DESC").get();
+  assert.deepEqual([(JSON.parse(String(row?.['payload'])) as Record<string, unknown>)['ready'], w.dispatched, w.asked()], [0, [], []]);
+});
