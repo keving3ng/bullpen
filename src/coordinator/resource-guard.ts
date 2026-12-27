@@ -133,6 +133,7 @@ export class ResourceGuard {
   private overCapUnstoppable = false;
   private lastLimits: string | undefined;
   private lastError: string | undefined;
+  private lastObserverError: string | undefined;
   private readonly escalations = new Set<Promise<void>>();
   private timer: NodeJS.Timeout | undefined;
   private checking: Promise<void> | undefined;
@@ -184,9 +185,25 @@ export class ResourceGuard {
     await this.adjustOomScores(treeRoots.map((root) => root.entry), commands);
     const limits = await this.deps.limits();
     this.recordLimitsIfChanged(limits);
-    const owned = commands.flatMap((command) => (command.owner === undefined ? [] : [{ key: keyOf(command.root), runId: command.owner.runId, rssBytes: command.rssBytes }]));
-    this.deps.observed?.({ capBytes: limits.memoryCapBytes, totalBytes: totalRss, commands: owned });
     this.forgetGone(entries);
+    await this.enforce(commands, totalRss, limits, roots.length);
+    this.tellObserver(commands, totalRss, limits);
+  }
+
+  private tellObserver(commands: Command[], totalRss: number, limits: ResourceLimits): void {
+    const owned = commands.flatMap((command) => (command.owner === undefined ? [] : [{ key: keyOf(command.root), runId: command.owner.runId, rssBytes: command.rssBytes }]));
+    try {
+      this.deps.observed?.({ capBytes: limits.memoryCapBytes, totalBytes: totalRss, commands: owned });
+      this.lastObserverError = undefined;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (message === this.lastObserverError) return;
+      this.lastObserverError = message;
+      this.safeRecord({ actor: GUARD_ACTOR, kind: 'error', payload: { stage: 'command_gate', message } });
+    }
+  }
+
+  private async enforce(commands: Command[], totalRss: number, limits: ResourceLimits, runs: number): Promise<void> {
     const handled = (command: Command): boolean => this.stopping.has(keyOf(command.root));
     const live = commands.filter((command) => !handled(command));
     for (const command of live) {
@@ -210,7 +227,7 @@ export class ResourceGuard {
       actor: GUARD_ACTOR,
       kind: RESOURCE_LIMIT_KIND,
       payload: {
-        runId: null, orphan: false, reason: 'memory', action: 'none', runs: roots.length,
+        runId: null, orphan: false, reason: 'memory', action: 'none', runs,
         biggestCommandMiB: biggest === undefined ? 0 : mib(biggest.rssBytes), totalRssMiB: mib(totalRss), capMiB: mib(limits.memoryCapBytes),
         note: 'over the cap, but no command is big enough to stop: the coordinators themselves fill it (too many at once for this container, or a cap set too low)',
       },

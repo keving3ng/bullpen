@@ -8,7 +8,7 @@ import type { CommandGate } from './command-gate.js';
 export const COMMAND_GATE_URL_ENV = 'BULLPEN_COMMAND_GATE_URL';
 
 const LOOPBACK = '127.0.0.1';
-const MAX_BODY_BYTES = 1024 * 1024;
+const MAX_BODY_BYTES = 64 * 1024;
 const SECRET_BYTES = 32;
 const HOOK_GRACE_SECONDS = 60;
 const HookInput = z.object({ tool_input: z.object({ command: z.string() }) });

@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { NewEvent } from '../store/events.js';
+import { isHeavyCommand } from './heavy-command.js';
 
 export interface CommandSample {
   key: string;
@@ -41,21 +42,8 @@ const MIB = 1024 * 1024;
 const HEAVY_MIN_BYTES = 128 * MIB;
 const GRANT_START_MS = 30_000;
 const HISTORY_COMMANDS = 20;
+const MAX_OUTSTANDING_PER_RUN = 4;
 const COMMAND_MEMORY_KIND = 'command_memory';
-
-const HEAVY_COMMAND = new RegExp([
-  String.raw`\b(npm|pnpm|yarn|bun)\s+(ci|install|test|t)\b`,
-  String.raw`\b(npm|pnpm|yarn|bun)\s+(run\s+)?[\w:-]*(test|build|lint|typecheck|check|smoke|e2e)\b`,
-  String.raw`\b(vitest|jest|playwright|tsc|eslint|knip|pytest|gradlew?|xcodebuild)\b`,
-  String.raw`\b(cargo|go)\s+(test|build)\b`,
-  String.raw`\b(next|vite|docker)\s+build\b`,
-  String.raw`\bnode\s+(--\S+\s+)*--test\b`,
-  String.raw`\bmake\s+[\w-]*(test|build)\b`,
-].join('|'));
-
-export function isHeavyCommand(command: string): boolean {
-  return HEAVY_COMMAND.test(command);
-}
 
 function median(values: number[]): number | undefined {
   const sorted = [...values].sort((a, b) => a - b);
@@ -75,7 +63,7 @@ export class CommandGate {
   }
 
   acquire(runId: string, command: string, abandoned: AbortSignal): Promise<void> {
-    if (!isHeavyCommand(command) || abandoned.aborted) return Promise.resolve();
+    if (!isHeavyCommand(command) || abandoned.aborted || this.waitingFor(runId) >= MAX_OUTSTANDING_PER_RUN) return Promise.resolve();
     return new Promise((resolve) => {
       const waiter: Waiter = { runId, since: this.now(), deadline: AbortSignal.timeout(this.deps.maxWaitMs), proceed: resolve };
       this.waiters.add(waiter);
@@ -89,29 +77,47 @@ export class CommandGate {
   }
 
   isWaiting(runId: string): boolean {
-    return [...this.waiters].some((waiter) => waiter.runId === runId);
+    return this.waitingFor(runId) > 0;
   }
 
   observe(sample: MemorySample): void {
     this.sample = sample;
-    this.grants = this.grants.filter((grant) => this.follow(grant, sample));
-    this.pump();
+    const bound = new Set(this.grants.flatMap((grant) => (grant.key === undefined ? [] : [grant.key])));
+    const finished: Grant[] = [];
+    this.grants = this.grants.filter((grant) => {
+      const going = this.follow(grant, sample, bound);
+      if (!going && grant.key !== undefined) finished.push(grant);
+      return going;
+    });
+    try {
+      for (const grant of finished) this.recordPeak(grant);
+    } finally {
+      this.pump();
+    }
   }
 
-  private follow(grant: Grant, sample: MemorySample): boolean {
-    const bound = new Set(this.grants.map((each) => each.key));
+  private waitingFor(runId: string): number {
+    return [...this.waiters].filter((waiter) => waiter.runId === runId).length;
+  }
+
+  private heldBy(runId: string): number {
+    return this.grants.filter((grant) => grant.runId === runId).length;
+  }
+
+  private follow(grant: Grant, sample: MemorySample, bound: Set<string>): boolean {
     const command = grant.key === undefined
       ? sample.commands.find((each) => each.runId === grant.runId && each.rssBytes >= HEAVY_MIN_BYTES && !grant.earlier.has(each.key) && !bound.has(each.key))
       : sample.commands.find((each) => each.key === grant.key);
-    if (command !== undefined) {
-      grant.key = command.key;
-      grant.rssBytes = command.rssBytes;
-      grant.peakBytes = Math.max(grant.peakBytes, command.rssBytes);
-      return true;
-    }
-    if (grant.key === undefined) return this.now() - grant.grantedAt < GRANT_START_MS;
+    if (command === undefined) return grant.key === undefined && this.now() - grant.grantedAt < GRANT_START_MS;
+    bound.add(command.key);
+    grant.key = command.key;
+    grant.rssBytes = command.rssBytes;
+    grant.peakBytes = Math.max(grant.peakBytes, command.rssBytes);
+    return true;
+  }
+
+  private recordPeak(grant: Grant): void {
     this.deps.record({ actor: 'bullpen', kind: COMMAND_MEMORY_KIND, payload: { runId: grant.runId, peakMiB: Math.round(grant.peakBytes / MIB), waitedMs: grant.waitedMs } });
-    return false;
   }
 
   private pump(): void {
@@ -121,6 +127,7 @@ export class CommandGate {
   }
 
   private fits(runId: string): boolean {
+    if (this.heldBy(runId) >= MAX_OUTSTANDING_PER_RUN) return false;
     const sample = this.sample;
     if (sample === undefined || this.grants.every((grant) => grant.runId === runId)) return true;
     const perCommand = this.pastPeakBytes();
@@ -136,8 +143,10 @@ export class CommandGate {
 
   private grant(waiter: Waiter): void {
     if (!this.waiters.delete(waiter)) return;
-    const earlier = new Set((this.sample?.commands ?? []).filter((command) => command.runId === waiter.runId).map((command) => command.key));
-    this.grants.push({ runId: waiter.runId, grantedAt: this.now(), waitedMs: this.now() - waiter.since, earlier, rssBytes: 0, peakBytes: 0 });
+    if (this.heldBy(waiter.runId) < MAX_OUTSTANDING_PER_RUN) {
+      const earlier = new Set((this.sample?.commands ?? []).filter((command) => command.runId === waiter.runId).map((command) => command.key));
+      this.grants.push({ runId: waiter.runId, grantedAt: this.now(), waitedMs: this.now() - waiter.since, earlier, rssBytes: 0, peakBytes: 0 });
+    }
     waiter.proceed();
   }
 

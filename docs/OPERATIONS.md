@@ -3019,7 +3019,9 @@ so one command cannot starve the container.
   until one is recorded, one run's heavy commands go at a time. A slot ends when the command's processes are gone (or 30 s
   after the grant if none holding 128 MiB appeared), so a crash frees it. No command waits more than a third of
   `BULLPEN_COMMAND_MAX_MINUTES`, then it runs anyway. If Bullpen does not answer, the command runs. Container runs,
-  ChatGPT coordinators and `BULLPEN_RUNTIME_SETTINGS=off` are not gated.
+  ChatGPT coordinators and `BULLPEN_RUNTIME_SETTINGS=off` are not gated. Commands are recognised by the program at each
+  command position in the first 8 KiB; quoted text and heredoc bodies are not read. A run holds at most 4 slots and queues
+  at most 4 more; anything past that runs untracked.
 - **Stopping.** First a line `[bullpen] Bullpen stopped this command (SIGTERM, then SIGKILL): <why>. Run tests from the
   worktree; ...` is appended to the command's stderr through `/proc/<pid>/fd/2`, falling back to fd 1. The line is
   written as the command's own user, never as root, so Bullpen never opens a path a coordinator chose. Claude Code

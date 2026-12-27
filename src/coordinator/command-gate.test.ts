@@ -6,7 +6,8 @@ import { setImmediate as settle, setTimeout as sleep } from 'node:timers/promise
 import { openDatabase } from '../store/db.js';
 import { appendEvent } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
-import { CommandGate, isHeavyCommand } from './command-gate.js';
+import { CommandGate } from './command-gate.js';
+import { isHeavyCommand } from './heavy-command.js';
 import type { CommandSample } from './command-gate.js';
 import { COMMAND_GATE_URL_ENV, startCommandGateServer } from './command-gate-server.js';
 import { ResourceGuard } from './resource-guard.js';
@@ -104,6 +105,11 @@ test('BULLPEN command gate: which commands take a slot', () => {
   const cases: Array<[string, boolean]> = [
     ['npm test', true], ['cd web && npm run ui:smoke >log 2>&1', true], ['npm ci --ignore-scripts', true], ['npx tsc -p .', true],
     ['node --test dist/a.test.js', true], ['cargo build --release', true], ['git log --oneline', false], ['cat package.json', false], ['npm view zod version', false],
+    ['npm --prefix web test', true], ['npm run --silent test', true], ['npx tsx --test a.ts', true], ['npm i', true], ['make check', true], ['yarn build', true],
+    ['CI=1 timeout 600 npm test', true], ['git fetch; (cd web && ./node_modules/.bin/vitest run)', true], ['for t in a b; do npm run lint; done', true], ['x=$(npx --yes tsc -p .)', true],
+    ['cat <<\'E\' > f\nx\nE\nnpm test', true], ['cat vitest.config.ts', false], ['git add eslint.config.mjs', false], ['grep -rn "npm test" docs', false],
+    ['git commit -m "fix tsc error"', false], ['git commit -m "a; npm test"', false], ['ls node_modules/jest', false], ['npm view x && echo build', false],
+    ['cat <<\'E\' > notes.md\nnpm test\nE\necho done', false], ['echo ok # && npm test', false], ['git checkout -b npm-check', false],
   ];
   for (const [command, heavy] of cases) assert.equal(isHeavyCommand(command), heavy, command);
 });
@@ -140,4 +146,72 @@ test('BULLPEN command gate: the hook waits for its turn over loopback, and lets 
   await server.close();
   assert.equal(await waiting, 0);
   assert.equal(gate.isWaiting('b'), false);
+});
+
+test('BULLPEN command gate: classifying and accepting a command stays cheap however long it is', async () => {
+  const started = performance.now();
+  isHeavyCommand(`node ${'--node '.repeat(20_000)}`);
+  assert.ok(performance.now() - started < 500, 'repeated --node was quadratic');
+  const s = setup();
+  s.see(2900, []);
+  void s.ask('a');
+  const server = await startCommandGateServer(s.gate, HOUR_MS);
+  const response = await fetch(server.urlFor('b'), { method: 'POST', body: JSON.stringify({ tool_input: { command: `npm test ${'x'.repeat(100_000)}` } }), signal: AbortSignal.timeout(5000) });
+  assert.equal(response.status, 400);
+  await server.close();
+});
+
+test('BULLPEN command gate: one run holds and queues a bounded number of commands', async () => {
+  const s = setup();
+  s.see(1000, []);
+  const held = [s.ask('a'), s.ask('a'), s.ask('a'), s.ask('a')];
+  for (const each of held) assert.equal(await each(), true);
+  const queued = [s.ask('a'), s.ask('a'), s.ask('a'), s.ask('a')];
+  for (const each of queued) assert.equal(await each(), false);
+  assert.equal(await s.ask('a')(), true, 'past the ceiling it runs untracked');
+});
+
+test('BULLPEN command gate: a failing event log neither keeps a finished slot nor stops the guard', async () => {
+  const redactor = new Redactor();
+  const db = openDatabase(':memory:');
+  let broken = false;
+  const gate = new CommandGate({
+    db,
+    record: (event) => {
+      if (broken) throw new Error('database or disk is full');
+      appendEvent(db, redactor, event);
+    },
+    maxWaitMs: HOUR_MS,
+  });
+  const see = (commands: CommandSample[]): void => gate.observe({ capBytes: 3000 * MIB, totalBytes: 2900 * MIB, commands });
+  const never = new AbortController().signal;
+  see([]);
+  await gate.acquire('a', 'npm test', never);
+  see([{ runId: 'a', key: 'k', rssBytes: 800 * MIB }]);
+  let started = false;
+  void gate.acquire('b', 'npm test', never).then(() => { started = true; });
+  broken = true;
+  assert.throws(() => see([]), /disk is full/);
+  await settle();
+  assert.equal(started, true);
+
+  const signals: number[] = [];
+  const errors: unknown[] = [];
+  const root: ProcEntry = { pid: 100, ppid: 7, uid: 1001, comm: 'claude', rssBytes: 200 * MIB, startTicks: 1, ageMs: 1 };
+  const guard = new ResourceGuard({
+    proc: { list: async () => [root, { ...root, pid: 101, ppid: 100, comm: 'node', rssBytes: 4000 * MIB }], cmdline: async () => '', signal: (pid) => { signals.push(pid); }, setOomScoreAdj: async () => undefined },
+    limits: async () => ({ memoryCapBytes: 3000 * MIB, commandMaxMs: HOUR_MS }),
+    roots: () => [{ pid: 100, runId: 'a', project: 'p', ticket: 'T-1', agent: 'x', directive: 0 }],
+    coordUids: [1001],
+    selfPid: 7,
+    killGraceMs: 1,
+    notify: async () => undefined,
+    record: (event) => { if (event.kind === 'error') errors.push(event.payload['message']); },
+    observed: () => { throw new Error('database or disk is full'); },
+  });
+  await guard.check();
+  await guard.check();
+  await guard.settled();
+  assert.ok(signals.includes(101));
+  assert.deepEqual(errors, ['database or disk is full']);
 });
