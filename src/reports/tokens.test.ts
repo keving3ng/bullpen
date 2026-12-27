@@ -23,7 +23,7 @@ function dayAfter(offset: number): string {
   return new Date(Date.parse(`${FIRST_SHOWN}T00:00:00Z`) + offset * DAY_MS).toISOString().slice(0, 10);
 }
 
-function spend(macReportedThrough: string): unknown {
+function spend(macReportedThrough: string, extraGaps: string[] = []): unknown {
   const days = Array.from({ length: DAYS_SHOWN }, (_, index) => dayAfter(index));
   const lateMac = (day: string): boolean => macReportedThrough <= day;
   return {
@@ -31,7 +31,7 @@ function spend(macReportedThrough: string): unknown {
     periods: {
       day: days.map((day) => ({
         start: day, equivalent_usd: day < '2026-12-28' ? 200 : 100, paid_usd: 7, by_source: { mac_claude: day < '2026-12-28' ? 200 : 100 },
-        gaps: lateMac(day) ? ['Claude on your Mac: not fully reported for this period yet.'] : ['OpenRouter use is not in the list price total; only what you paid for it is shown.'],
+        gaps: [...(day === LAST_WEEK_DAY ? extraGaps : []), lateMac(day) ? 'Claude on your Mac: not fully reported for this period yet.' : 'OpenRouter use is not in the list price total; only what you paid for it is shown.'],
       })),
     },
     counters: {
@@ -53,7 +53,7 @@ interface Harness {
   run: () => Promise<string>;
 }
 
-function harness(macReportedThrough: string, ideas: Array<Record<string, unknown>> | Error): Harness {
+function harness(macReportedThrough: string, ideas: Array<Record<string, unknown>> | Error, extraGaps: string[] = []): Harness {
   const db = openDatabase(':memory:');
   seedBuiltinJobs(db, 30);
   const docs: CreateDocumentInput[] = [];
@@ -69,7 +69,7 @@ function harness(macReportedThrough: string, ideas: Array<Record<string, unknown
         await tools[0]?.handler({ ideas }, {});
       })();
     },
-    readSpend: async () => spend(macReportedThrough),
+    readSpend: async () => spend(macReportedThrough, extraGaps),
     buildServer: (built) => {
       tools = built;
       return createSdkMcpServer({ name: 'bullpen-ideas', version: '1.0.0', tools: built });
@@ -98,7 +98,7 @@ test('BULLPEN-596: code writes the week\'s numbers against the week before and t
   assertShows(content, [
     `Covers 2026-12-28 to ${LAST_WEEK_DAY}`, '| Claude on your Mac | $700 | $1,400 |', '| **Total at list price** | $700 | $1,400 |',
     '| **What you really paid** | $49 | $49 |', 'down $700 (50%)', '425 ($311) | 14 ($7) | 14 ($7)', 'not recorded | 75% | 75%',
-    'about 6% | 3% | 3%', '41% (217 of 531) | 25% (7 of 28, 14 unclear)', '39 of 146 (27%) | 7 of 35 (20%)', 'about $23 | $40 | $20',
+    'about 4.4% | 3.0% | 3.0%', '41% (217 of 531) | 25% (7 of 28, 14 unclear)', '39 of 146 (27%) | 7 of 35 (20%)', 'about $23 | $40 | $20',
   ]);
   assert.ok(!content.includes('## Missing information'));
   assert.ok(content.indexOf('Bigger idea') < content.indexOf('Smaller idea'));
@@ -117,6 +117,13 @@ test('BULLPEN-596: when the Mac has not reported, totals are marked incomplete, 
     '## Missing information', 'did not send complete helper, review and waiting counts for this week', 'at least $700 (incomplete) | $1,400',
     'No change figure', '425 ($311) | 14 ($7) | not reported', 'did not report these figures',
   ]);
+});
+
+test('BULLPEN-596: a gap that names no source marks every area and the per-ticket figure incomplete', async () => {
+  const h = harness('2027-01-04', [], ['3 records have no price and are left out.']);
+  await h.run();
+  const content = h.docs[0]?.content ?? '';
+  assertShows(content, ['| Claude on your Mac | at least $700 (incomplete) | $1,400 |', 'about $23 | $40 | not reported']);
 });
 
 test('BULLPEN-596: a failed idea step still saves the numbers', async () => {

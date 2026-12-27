@@ -5,9 +5,10 @@ const WEEK_DAYS = 7;
 const LAST_DAY_BEFORE_REPORT = 2;
 const PERCENT = 100;
 const DATE_CHARS = 10;
+const MAC_CLAUDE_LABEL = 'Claude on your Mac';
 const OPENROUTER_NOTE = 'OpenRouter use is not in the list price total';
 const BASELINE = {
-  advisorCalls: 425, advisorUsd: 311, waitShare: 0.06, failed: 217, readable: 531, rereviewed: 39, reviewed: 146, usdPerTicket: 23,
+  advisorCalls: 425, advisorUsd: 311, waitShare: 0.044, failed: 217, readable: 531, rereviewed: 39, reviewed: 146, usdPerTicket: 23,
 } as const;
 
 const COST = z.object({ calls: z.number(), usd: z.number() });
@@ -58,6 +59,7 @@ interface WeekFigures {
   total: number;
   paid: number;
   gaps: string[];
+  labels: string[];
   counters: CounterDay[] | undefined;
 }
 
@@ -84,6 +86,7 @@ function figures(spend: Spend, week: Week): WeekFigures {
   if (rows.length < WEEK_DAYS) gaps.push(`Only ${rows.length} of ${WEEK_DAYS} days of spending records were available.`);
   return {
     week, rows, gaps, complete: gaps.length === 0,
+    labels: spend.sources.map((source) => source.label),
     total: sum(rows.map((row) => row.equivalent_usd ?? 0)),
     paid: sum(rows.map((row) => row.paid_usd)),
     counters: counterDays(spend, week),
@@ -96,6 +99,10 @@ function sum(values: readonly number[]): number {
 
 function money(usd: number): string {
   return `$${Math.round(usd).toLocaleString('en-US')}`;
+}
+
+function finePercent(part: number, whole: number): string {
+  return `${((part / whole) * PERCENT).toFixed(1)}%`;
 }
 
 function percent(part: number, whole: number): string {
@@ -111,7 +118,8 @@ function sourceUsd(week: WeekFigures, id: string): number {
 }
 
 function sourceComplete(week: WeekFigures, label: string): boolean {
-  return week.rows.length === WEEK_DAYS && !week.gaps.some((gap) => gap.startsWith(`${label}:`));
+  const unlabelled = (gap: string): boolean => !week.labels.some((known) => gap.startsWith(`${known}:`));
+  return week.rows.length === WEEK_DAYS && !week.gaps.some((gap) => gap.startsWith(`${label}:`) || unlabelled(gap));
 }
 
 function table(head: readonly string[], rows: ReadonlyArray<readonly string[]>): string {
@@ -176,7 +184,7 @@ function sonnetShare(rows: CounterDay[]): string {
 
 function waitShare(rows: CounterDay[]): string {
   const calls = sum(rows.map((row) => row.claude_calls));
-  return calls === 0 ? 'no calls' : percent(sum(rows.map((row) => row.wait_calls)), calls);
+  return calls === 0 ? 'no calls' : finePercent(sum(rows.map((row) => row.wait_calls)), calls);
 }
 
 function failureShare(rows: CounterDay[]): string {
@@ -195,7 +203,7 @@ function reworkShare(rows: CounterDay[]): string {
 
 function usdPerTicket(rows: CounterDay[], week: WeekFigures): string {
   const reviewed = rows.at(-1)?.tickets_reviewed_7d ?? 0;
-  const mac = week.rows.length === WEEK_DAYS && !week.gaps.some((gap) => gap.startsWith('Claude on your Mac:'));
+  const mac = sourceComplete(week, MAC_CLAUDE_LABEL);
   if (!mac || reviewed === 0) return mac ? 'no tickets reviewed' : NOT_REPORTED;
   return money(sourceUsd(week, 'mac_claude') / reviewed);
 }
@@ -204,7 +212,7 @@ function savingsSection(now: WeekFigures, before: WeekFigures): string {
   const rows: Array<[string, string, (rows: CounterDay[], week: WeekFigures) => string]> = [
     ['Second-opinion calls made by helpers (aim: none)', `${BASELINE.advisorCalls} (${money(BASELINE.advisorUsd)})`, advisorByHelpers],
     ['Share of helper cost on the cheaper Sonnet model (aim: higher)', 'not recorded', sonnetShare],
-    ['Calls spent only waiting or checking (aim: lower)', `about ${percent(BASELINE.waitShare, 1)}`, waitShare],
+    ['Calls spent only waiting or checking (aim: lower)', `about ${finePercent(BASELINE.waitShare, 1)}`, waitShare],
     ['Reviews that sent work back (aim: not higher)', `${percent(BASELINE.failed, BASELINE.readable)} (${BASELINE.failed} of ${BASELINE.readable})`, failureShare],
     ['Tickets reviewed twice or more (aim: not higher)', `${BASELINE.rereviewed} of ${BASELINE.reviewed} (${percent(BASELINE.rereviewed, BASELINE.reviewed)})`, reworkShare],
     ['Mac list price per reviewed ticket (aim: lower)', `about ${money(BASELINE.usdPerTicket)}`, usdPerTicket],
