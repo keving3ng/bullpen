@@ -113,6 +113,8 @@ test('projects that must stay out are not added', async () => {
     ['named by BULLPEN_EXCLUDED_PROJECTS', listed('tv', 'tv', 'git@github.com:kev/tv.git')],
     ['jem, which deploys on push', listed('jem', 'jem', 'git@github.com:kev/jem.git')],
     ['stuj, which deploys on push', listed('stuj', 'stuj', 'git@github.com:kev/stuj.git')],
+    ['jem-site, by name', listed('jsite', 'jem-site', 'git@github.com:kev/other.git')],
+    ['jem-site, by owner and repository', listed('other', 'Something', 'git@github.com:Vivisual-Diary/jem-site.git')],
     ['jem by name in another case', listed('other', 'Jem', 'git@github.com:kev/other.git')],
     ['BULLPEN_EXCLUDED_PROJECTS by id in another case', listed('tvx', 'x', 'git@github.com:kev/tvx.git')],
     ['BULLPEN_EXCLUDED_PROJECTS by name', listed('other', 'TV-But-Better', 'git@github.com:kev/other.git')],
@@ -240,4 +242,26 @@ test('an outage on an ordinary project\'s repository does not hold up the others
   s.repos.set('kev/coffer', { status: 502 });
   await s.sync();
   assert.deepEqual(s.names(), ['overpour', 'matchamap']);
+});
+
+test('a paused or archived project whose repository cannot be checked does not hold up the others', async () => {
+  for (const status of ['paused', 'archived'] as const) {
+    const s = setup([listed('old', 'old', 'git@github.com:kev/old-slug.git', status), listed('other', 'other', 'git@github.com:kev/renamed.git')]);
+    s.repos.set('kev/old-slug', { status: 403 });
+    await s.sync();
+    assert.deepEqual(s.names(), ['overpour', 'other'], status);
+  }
+});
+
+test('a guarded block that clears is noted once, and only after a block', async () => {
+  const s = setup([listed('jem', 'jem', 'git@github.com:kev/jem.git')]);
+  const blocks = (): string[] => s.notes('workbench_project').filter((text) => /can be checked|checked again/.test(text));
+  await s.sync();
+  assert.deepEqual(blocks(), []);
+  s.repos.set('kev/jem', { status: 403 });
+  await s.sync();
+  s.repos.set('kev/jem', {});
+  await s.sync();
+  await s.sync();
+  assert.deepEqual(blocks().map((text) => /checked again/.test(text)), [false, true]);
 });

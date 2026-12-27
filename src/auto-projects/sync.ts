@@ -12,7 +12,8 @@ import { PROTOTYPE_PREFIX, REPO_ORG } from '../prototypes/project.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 
-const BUILTIN_EXCLUDED_PROJECTS: readonly string[] = ['intake', 'workbench-intake', 'jem', 'stuj'];
+const GUARDED_SOURCE = 'guarded';
+const BUILTIN_EXCLUDED_PROJECTS: readonly string[] = ['intake', 'workbench-intake', 'jem', 'jem-site', 'Vivisual-Diary/jem-site', 'stuj'];
 const JONAS_CONFIG_WORKBENCH_ID = 'infra';
 const JONAS_CONFIG_REPO = 'jonas-config';
 const DEFAULT_BRANCH = 'main';
@@ -213,11 +214,18 @@ function isGuarded(deps: WorkbenchProjectSyncDeps, entry: Listed): boolean {
   const { project, slug } = entry;
   const owners = [...GUARDED_REPO_OWNERS.values()];
   const listedProject: ProjectConfig = { name: projectName(project), kind: 'code', workbenchProject: project.id, repo: project.repoUrl ?? '', testCommand: [], deploy: { kind: 'none' } };
-  return isExcluded(deps, entry) || owners.includes(project.id) || GUARDED_REPO_OWNERS.has(slug?.repo.toLowerCase() ?? '') || deps.isProtected(listedProject);
+  return isJonasConfig(entry) || isListedOut(deps, namesOf(entry)) || owners.includes(project.id) || GUARDED_REPO_OWNERS.has(slug?.repo.toLowerCase() ?? '') || deps.isProtected(listedProject);
 }
 
 function uncheckedGuarded(deps: WorkbenchProjectSyncDeps, listed: readonly Listed[], reach: ReadonlyMap<string, RepoReach>): string[] {
   return listed.filter((entry) => entry.slug !== undefined && !reach.has(slugKey(entry.slug)) && isGuarded(deps, entry)).map((entry) => entry.project.id);
+}
+
+function noteCleared(deps: WorkbenchProjectSyncDeps): void {
+  const blockedBefore = deps.db
+    .prepare("SELECT 1 AS hit FROM events WHERE kind = 'warn' AND actor = ? AND json_extract(payload, '$.stage') = ? AND json_extract(payload, '$.source') = ? LIMIT 1")
+    .get(ACTOR, SYNC_STAGE, GUARDED_SOURCE);
+  if (blockedBefore !== undefined) note(deps, SYNC_STAGE, GUARDED_SOURCE, 'the guarded repositories were checked again, so projects are added');
 }
 
 export async function syncWorkbenchProjects(deps: WorkbenchProjectSyncDeps): Promise<void> {
@@ -229,9 +237,10 @@ export async function syncWorkbenchProjects(deps: WorkbenchProjectSyncDeps): Pro
     reportReach(deps, listed, reach);
     const unchecked = uncheckedGuarded(deps, listed, reach);
     if (unchecked.length > 0) {
-      note(deps, SYNC_STAGE, 'guarded', `no project is added until the repository of ${unchecked.join(', ')} can be checked`);
+      note(deps, SYNC_STAGE, GUARDED_SOURCE, `no project is added until the repository of ${unchecked.join(', ')} can be checked`);
       return;
     }
+    noteCleared(deps);
     for (const entry of listed) addUnlessLeftOut(deps, entry, listed, reach);
   } catch (error) {
     note(deps, SYNC_STAGE, 'sync', `the Workbench projects could not be synced, so the current list stays: ${errorMessage(error)}`);

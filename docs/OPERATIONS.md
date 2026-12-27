@@ -30,7 +30,7 @@
 | `BULLPEN_BLOG_PRIVATE_TERMS` | no | Comma-separated extra terms blog drafts must not contain (case-insensitive; entries trimmed, empty entries ignored) |
 | `BULLPEN_PUBLIC_PROJECTS` | no | `all` (every project in `config/projects.json`, including ones added later) or comma-separated Bullpen project names the public office snapshot may name (entries trimmed, empty entries ignored). Default empty: no project is listed and every coordinator shows project `null`. See "Public office snapshot" |
 | `BULLPEN_SELF_TRUSTED_CREATORS` | no | Comma-separated extra Workbench `created_by` values trusted for Bullpen self-improvement tickets (and so never "from outside" when dispatching any ticket), beyond the built-in `human`, `claude-mac`, `bullpen-audit` (entries trimmed, empty entries ignored). See "Directives and approvals" |
-| `BULLPEN_EXCLUDED_PROJECTS` | no | Comma-separated Workbench project ids, names, repository names or `owner/repo` Bullpen never adds by itself, beyond the built-in `intake`, `workbench-intake`, `jem`, `stuj` and jonas-config. See "Projects added from Workbench" |
+| `BULLPEN_EXCLUDED_PROJECTS` | no | Comma-separated Workbench project ids, names, repository names or `owner/repo` Bullpen never adds by itself, beyond the built-in `intake`, `workbench-intake`, `jem`, `jem-site`, `stuj` and jonas-config. See "Projects added from Workbench" |
 | `BULLPEN_COORD_MEMORY_MB` | no | BULLPEN-70: lowers the cap, in MiB (at least 512, the derived cap's floor; one coordinator alone takes about 250 MB), on the resident memory of all coordinator process trees together. The cap is otherwise the container's memory limit (cgroup `memory.max`, else the host's memory) minus 512 MiB of headroom for Bullpen, never below 512 MiB; a larger value is clamped to that, so it can never switch the cap off. See "Command limits" |
 | `BULLPEN_COMMAND_MAX_MINUTES` | no | BULLPEN-70: longest one coordinator command may run, whole minutes `1..120`, default `45` (a self-deploy fits: its tests, the reviewer (at most 15 min) and Keg (at most 15 min)). See "Command limits" |
 | `BULLPEN_HEALING` | no | BULLPEN-73: `off` (or `0`) turns the self-check off entirely; `on` (or `1`), empty or unset leaves it on; any other value is a config error. See "Self-healing" |
@@ -337,7 +337,7 @@ does), and the ticket prefix is the upper-cased Workbench id. File entries alway
 
 It is added only when the default `github-token` has `permissions.push` on the repository (`GET /repos/<owner>/<repo>`)
 and its default branch is `main`. GitHub reports that permission for the token's user, so a fine-grained token may list a
-repository it cannot write; the run then fails at its push. Never added: paused or archived projects, `intake`, `jem` and `stuj` (both deploy on push),
+repository it cannot write; the run then fails at its push. Never added: paused or archived projects, `intake`, `jem`, `jem-site` (`Vivisual-Diary/jem-site`) and `stuj` (they deploy on push),
 prototypes, jonas-config (Workbench id `infra` or any `jonas-config` repository, always), ids or names in
 `BULLPEN_EXCLUDED_PROJECTS` (exclusions ignore case and stray punctuation, and match the id, name, repository name, `owner/repo` and the
 `full_name` GitHub returns), a project whose name, ticket prefix or repository a listed project already has, any repository two Workbench projects
