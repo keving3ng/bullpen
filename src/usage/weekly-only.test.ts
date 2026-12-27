@@ -49,8 +49,14 @@ test('BULLPEN-587: a weekly-only report replaces an old five-hour row', withPace
   assert.deepEqual(pacer.status().windows.map((reading) => reading.window), ['seven_day']);
 }));
 
-test('BULLPEN-587: with no five-hour window a stale weekly reading is still careful', withPacer(async (pacer) => {
+test('BULLPEN-588: with no five-hour window an hour-old weekly reading does not cut the run count', withPacer(async (pacer) => {
   pacer.observe(report(EARLIER, { seven_day: week(0.3) }));
+  assert.equal((await pacer.admit(RUN)).allow, true);
+  assert.equal(pacer.status().telemetry.state, 'normal');
+}));
+
+test('BULLPEN-587: with no five-hour window an hours-old weekly reading is still careful', withPacer(async (pacer) => {
+  pacer.observe(report(new Date(DAYTIME.getTime() - 4 * HOUR_MS), { seven_day: week(0.3) }));
   const decision = await pacer.admit(RUN);
   assert.equal(decision.allow ? 'allowed' : decision.reason, 'stale_usage');
 }));
