@@ -12,7 +12,9 @@ import type { JobRunner } from '../scheduler/scheduler.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { fenceUntrusted } from '../untrusted.js';
+import { meteredQuery } from '../usage/model-calls.js';
 import type { Pacer } from '../usage/pacer.js';
+import type { UsageRowSink } from '../usage/usage-rows.js';
 
 export const GATEKEEPER_AGENT = 'gatekeeper';
 export const GATEKEEPER_READER_AGENT = 'bullpen-gatekeeper';
@@ -47,6 +49,7 @@ export interface QuestionCheckDeps {
   redactor: Redactor;
   now: () => Date;
   query: QueryFn;
+  usageRows: UsageRowSink;
   cwd: string;
   env: () => Record<string, string>;
   pacer: Pick<Pacer, 'admit'>;
@@ -86,7 +89,8 @@ async function askModel(deps: QuestionCheckDeps, prompt: string): Promise<z.infe
   const { abort, cancel } = abortAfter(CHECK_TIMEOUT_MS);
   try {
     let text = '';
-    for await (const message of deps.query({ prompt, options: checkOptions(deps, abort) })) text = answerText(message) ?? text;
+    const metered = meteredQuery(deps.query, deps.db, deps.redactor, 'question_check', deps.usageRows);
+    for await (const message of metered({ prompt, options: checkOptions(deps, abort) })) text = answerText(message) ?? text;
     return CheckAnswer.parse(JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)));
   } finally {
     cancel();

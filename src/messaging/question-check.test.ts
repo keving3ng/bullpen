@@ -14,6 +14,7 @@ const TICKET: WorkbenchTicket = { id: 'APP-1', projectId: 'app', title: 'Key in 
 function harness(reply: string, allow = true) {
   const decisions: string[][] = [];
   const prompts: string[] = [];
+  const meteredAs: string[] = [];
   const client: WorkbenchQuestionCheckClient = {
     listUnchecked: async () => [QUESTION],
     decide: async (id, decision, reason) => { decisions.push([id, decision, reason]); },
@@ -28,6 +29,7 @@ function harness(reply: string, allow = true) {
     redactor: new Redactor(),
     now: () => new Date(),
     query,
+    usageRows: { record: (row) => { meteredAs.push(row.source); }, flush: async () => undefined },
     cwd: '.',
     env: () => ({}),
     pacer: { admit: async () => (allow ? { allow: true } : { allow: false, reason: 'paused' }) as Awaited<ReturnType<QuestionCheckDeps['pacer']['admit']>> },
@@ -35,7 +37,7 @@ function harness(reply: string, allow = true) {
     getTicket: async () => TICKET,
     listComments: async () => [],
   };
-  return { deps, decisions, prompts };
+  return { deps, decisions, prompts, meteredAs };
 }
 
 test('BULLPEN-507: the model\'s confirm or decline is sent with its reason, and agent text stays fenced', async () => {
@@ -45,6 +47,12 @@ test('BULLPEN-507: the model\'s confirm or decline is sent with its reason, and 
     assert.deepEqual(decisions, [['BR-Q1', decision, 'Checked']]);
     assert.equal(prompts[0]?.match(/<\/untrusted>/g)?.length, 2);
   }
+});
+
+test('BULLPEN-510: the check\'s model usage is metered as question_check, not as the self-start check', async () => {
+  const { deps, meteredAs } = harness('{"decision":"confirm","reason":"x"}');
+  await checkQuestions(deps);
+  assert.deepEqual(meteredAs, ['question_check']);
 });
 
 test('BULLPEN-507: an unreadable answer sends nothing and is retried three times an hour at most', async () => {
