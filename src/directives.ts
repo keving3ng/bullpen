@@ -16,7 +16,7 @@ export interface Directive {
 
 export type KegProvenanceRefusal = 'keg_provenance_required' | 'keg_provenance_unavailable' | 'keg_provenance_mismatch';
 
-export type HumanOnlyRefusal = 'human_only' | 'workbench_hold' | 'human_only_unreadable' | 'held_project';
+export type HumanOnlyRefusal = 'human_only' | 'workbench_hold' | 'human_only_unreadable' | 'held_project' | 'initiative_hold';
 
 export type GuardResult =
   | { ok: true; directiveId: number }

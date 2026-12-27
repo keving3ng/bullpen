@@ -562,3 +562,11 @@ test('the queue shows that open volleyball is reserved, tickets filed later incl
   const handoff = await refuseHandoff({ db: s.db, projects: [project], workbench: { listProjects: async () => [] } as unknown as HandoffCheckDeps['workbench'], selfTrustedCreators: [], authCutover: async () => ({}), now: () => NOW }, ticket('OPENVBALL-900', 'openvball', 2));
   assert.equal(handoff, HELD_PROJECT_REASON);
 });
+
+test('SITE-94: a ticket Workbench holds from dispatch is refused with its reason, not offered until claim fails', async () => {
+  const reason = 'MS-1 is on a dispatch hold while it is planned';
+  const held = { ...ticket('P-1', 'pour', 2), dispatchHold: reason };
+  const s = setup();
+  const candidates = await s.run({ ready: { pour: [held, ticket('P-2', 'pour', 2)] } });
+  assert.deepEqual(candidates.map((c) => [c.ticket, c.verdict, c.reason, c.held]), [['P-1', 'refused', reason, true], ['P-2', 'admissible', undefined, undefined]]);
+});

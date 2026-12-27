@@ -24,6 +24,7 @@ export interface WorkbenchTicket {
   dependsOn?: string[];
   parentId?: string;
   claimActive?: boolean;
+  dispatchHold?: string;
   externalSource?: boolean;
   complexity?: number;
   implementationModel?: string;
@@ -192,6 +193,9 @@ function priorityField(value: unknown): number {
   return value >= MIN_PRIORITY && value <= MAX_PRIORITY ? value : DEFAULT_PRIORITY;
 }
 
+const MAX_HOLD_REASON_CHARS = 200;
+const UNEXPLAINED_HOLD_REASON = 'Workbench holds this ticket from dispatch';
+
 function ticketFromJson(raw: unknown): WorkbenchTicket {
   if (!isRecord(raw)) {
     throw new WorkbenchError('workbench returned a non-object ticket', STATUS_BAD_RESPONSE);
@@ -216,6 +220,7 @@ function ticketFromJson(raw: unknown): WorkbenchTicket {
     blockedBy: stringList(raw['blocked_by']).map((id) => id.toUpperCase()),
     dependsOn: stringList(raw['depends_on']).map((id) => id.toUpperCase()),
     ...claimabilityFields(raw),
+    ...dispatchHoldField(raw['dispatch_hold']),
     externalSource: isExternalSource(raw['source']),
     ...modelFields(raw),
     ...scoreField(raw['score']),
@@ -229,6 +234,12 @@ function editorFields(raw: JsonRecord): Pick<WorkbenchTicket, 'textEditedBy' | '
     ...(typeof editor === 'string' ? { textEditedBy: editor } : {}),
     ...(raw['text_edited_by_authenticated'] === true ? { textEditedByAuthenticated: true } : {}),
   };
+}
+
+function dispatchHoldField(hold: unknown): Pick<WorkbenchTicket, 'dispatchHold'> {
+  if (hold === undefined || hold === null) return {};
+  const reason = isRecord(hold) && typeof hold['reason'] === 'string' ? hold['reason'].trim().slice(0, MAX_HOLD_REASON_CHARS) : '';
+  return { dispatchHold: reason === '' ? UNEXPLAINED_HOLD_REASON : reason };
 }
 
 function scoreField(value: unknown): Pick<WorkbenchTicket, 'score'> {

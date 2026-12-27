@@ -167,6 +167,14 @@ test('listReady reads whether a ticket came from outside', async () => {
   assert.deepEqual(tickets.map((ticket) => ticket.externalSource), [true, true, false]);
 });
 
+test('SITE-94: listReady and getTicket carry Workbench\'s dispatch hold', async () => {
+  const hold = { code: 'initiative_hold', initiative_id: 'MS-1', reason: 'MS-1 is on a dispatch hold while it is planned' };
+  const items = [{ ...TASK_JSON, dispatch_hold: hold }, { ...TASK_JSON, dispatch_hold: null }, TASK_JSON];
+  const tickets = await clientWith(makeFake(200, { items })).listReady('pour');
+  assert.deepEqual(tickets.map((ticket) => ticket.dispatchHold), [hold.reason, undefined, undefined]);
+  assert.equal((await clientWith(makeFake(200, { ...TASK_JSON, dispatch_hold: hold })).getTicket('T-1')).dispatchHold, hold.reason);
+});
+
 test('release posts reason with claim token', async () => {
   const fake = makeFake(200, TASK_JSON);
   await clientWith(fake).release('T-1', 'tok', 'done here');

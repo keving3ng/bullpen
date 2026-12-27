@@ -34,7 +34,7 @@ export function lastShippedAt(db: DatabaseSync, project: string): string | undef
 
 function readyProjectsOf(snapshot: unknown): string[] {
   if (!isRecord(snapshot) || !Array.isArray(snapshot['ready'])) return [];
-  return snapshot['ready'].flatMap((candidate: unknown) => (isRecord(candidate) && typeof candidate['project'] === 'string' ? [candidate['project']] : []));
+  return snapshot['ready'].flatMap((candidate: unknown) => (isRecord(candidate) && candidate['held'] !== true && typeof candidate['project'] === 'string' ? [candidate['project']] : []));
 }
 
 export function readyCountsByProject(db: DatabaseSync): Map<string, number> {

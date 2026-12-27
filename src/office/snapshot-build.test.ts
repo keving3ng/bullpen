@@ -67,6 +67,13 @@ test('project key and label derive from the name within the schema charset', () 
   assert.ok((projectLabelOf('a'.repeat(80)) ?? '').length <= 40);
 });
 
+test('SITE-94: a ticket held from dispatch is not counted as ready', () => {
+  const s = setup(['overpour']);
+  const ready = [{ project: 'overpour' }, { project: 'overpour', held: true }];
+  s.db.prepare('INSERT INTO heartbeat_state (id, snapshot, at) VALUES (1, ?, ?)').run(JSON.stringify({ snapshot: { ready } }), NOW.toISOString());
+  assert.equal(buildOfficeSnapshot(s.deps).projects[0]?.ready, 1);
+});
+
 test('an empty allowlist lists no projects and every coordinator has project null', () => {
   const s = setup([]);
   s.state.running = [run('r1', 'overpour', '2026-12-03T11:00:00.000Z')];

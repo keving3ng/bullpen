@@ -262,7 +262,7 @@ function waitAtMost(work: Promise<unknown>, ms: number): Promise<void> {
 
 async function countReadyTickets(workbench: WorkbenchClient, projects: ProjectConfig[]): Promise<number> {
   const perProject = await Promise.all(projects.map((project) => workbench.listReady(project.workbenchProject)));
-  return perProject.reduce((total, tickets) => total + tickets.length, 0);
+  return perProject.reduce((total, tickets) => total + tickets.filter((ticket) => ticket.dispatchHold === undefined).length, 0);
 }
 
 async function staleWaitsOrReport(db: DatabaseSync, redactor: Redactor, read: () => Promise<StaleWaitGroup[]>): Promise<StaleWaitGroup[]> {

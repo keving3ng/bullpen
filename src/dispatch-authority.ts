@@ -142,6 +142,7 @@ export const CLAIM_FAILED_RETRY_MS = 6 * 60 * 60 * 1000;
 export const UNCLAIMABLE_REASONS: readonly string[] = [UNMET_DEPENDENCIES_REASON, OPEN_SUBTICKETS_REASON, CLAIMED_ELSEWHERE_REASON, CLAIM_FAILED_UNCHANGED_REASON];
 
 export function refuseUnclaimableTicket(ticket: WorkbenchTicket, openSubtickets: readonly string[], inferred?: ReadonlySet<string>): string | undefined {
+  if (ticket.dispatchHold !== undefined) return ticket.dispatchHold;
   const dependencyRefusal = refuseUnmetDependencies(ticket, inferred);
   if (dependencyRefusal !== undefined) return dependencyRefusal;
   if (openSubtickets.length > 0) return `${OPEN_SUBTICKETS_REASON}: ${openSubtickets.join(', ')}`;

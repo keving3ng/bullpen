@@ -1890,6 +1890,9 @@ Holds live in Bullpen's database (`ticket_holds`), not in Leon's memory notes.
   every supervisor dispatch (Kevin's own included, refusal `workbench_hold`, before any mint or claim), released
   at once if the label is on the claimed ticket, and never moved back to Ready by the outage retry. A keg-stamper
   approval does not lift it. Removing the label lifts it.
+- **Workbench dispatch holds:** a task Workbench returns with `dispatch_hold` (its milestone is held; Workbench itself
+  exempts P0) is refused in the Ready candidate list with Workbench's reason, left out of the ready counts, and refused
+  by every dispatch before any mint or claim (`initiative_hold`). Running work is not stopped.
 - **Attribution (BULLPEN-282):** each `dispatch` event records `basis`, what the start rests on as of that moment:
   `kevin` (his own start), `keg_approval` (a keg-stamper approval of the ticket text), `self_start_rule` (see "Ordinary Bullpen and Workbench tickets") or
   `queue` (the Ready queue; the event's directive names the rule), so a later edit or approval cannot change it.

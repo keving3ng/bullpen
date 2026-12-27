@@ -25,7 +25,7 @@ export function branchFor(ticketId: string): string {
 
 export function eligible(ticket: WorkbenchTicket): boolean {
   if (!isTrustedCreatorStart(ticket)) return false;
-  if (ticket.externalSource === true || ticket.claimActive === true) return false;
+  if (ticket.externalSource === true || ticket.claimActive === true || ticket.dispatchHold !== undefined) return false;
   return ticket.labels.includes(WRITE_LABEL) || ticket.labels.includes(READ_LABEL);
 }
 

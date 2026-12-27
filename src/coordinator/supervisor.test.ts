@@ -3634,6 +3634,15 @@ test('BULLPEN-282: a hold that lands during the claim releases the ticket at onc
 });
 
 const PROTECTED_RUN = { overpourWorkbenchProject: 'bench', claimProjectId: 'bench', fixture: 'stream-ok.jsonl', result: DONE_RESULT };
+test('SITE-94: a ticket Workbench holds from dispatch is refused before any mint or claim', async () => {
+  const reason = 'MS-1 is on a dispatch hold while it is planned';
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, ticketFields: { dispatchHold: reason } });
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, priority: 2, autonomous: false });
+  assert.deepEqual(guard, { ok: false, reason: 'initiative_hold' });
+  assert.deepEqual(h.wbCalls.map((c) => c.method), ['getTicket']);
+  assert.equal(h.events().find((e) => e.kind === 'refused')?.payload['detail'], reason);
+});
+
 test('BULLPEN-291: an approved Workbench start cannot consume an attempt on a supervised ticket', async () => {
   const h = makeHarness({ ...PROTECTED_RUN, ticketLabels: [' Security '] });
   const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, priority: 1, autonomous: true, approvedFingerprint: 'approved' });

@@ -261,7 +261,7 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     async (input) => {
       const project = resolveProject(deps.projects, input.project);
       const tickets = await deps.workbench.listReady(project.workbenchProject);
-      const compact = tickets.map((ticket) => ({ id: ticket.id, title: ticket.title, version: ticket.version, labels: ticket.labels }));
+      const compact = tickets.map((ticket) => ({ id: ticket.id, title: ticket.title, version: ticket.version, labels: ticket.labels, ...(ticket.dispatchHold === undefined ? {} : { dispatchHold: ticket.dispatchHold }) }));
       return fenceUntrusted('workbench', JSON.stringify(compact));
     },
   );

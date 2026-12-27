@@ -259,6 +259,7 @@ export class DispatchEligibility<Billing> {
     if (humanOnly !== undefined) return { reason: 'human_only', detail: humanOnly };
     const hold = this.deps.refuseWorkbenchHold(ticket);
     if (hold !== undefined) return { reason: 'workbench_hold', detail: hold };
+    if (ticket.dispatchHold !== undefined) return { reason: 'initiative_hold', detail: ticket.dispatchHold };
     const heldProject = this.deps.refuseHeldProject(ticket, project);
     if (heldProject !== undefined) return { reason: 'held_project', detail: heldProject };
     const supervised = input.autonomous && project ? this.deps.refuseSupervisedStart(project, ticket) : undefined;

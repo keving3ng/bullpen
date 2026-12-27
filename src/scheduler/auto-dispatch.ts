@@ -43,6 +43,7 @@ export interface ReadyCandidate {
   verdict: CandidateVerdict;
   reason?: string;
   version?: number;
+  held?: true;
   start?: { fingerprint: string; status: StartStatus; trusted?: true; selfStart?: true };
 }
 
@@ -134,7 +135,7 @@ async function admitWithFailover(deps: ReadyCandidateDeps, priority: number): Pr
   return (await deps.supervisor.apiCreditReady(priority)) ? { allow: true, band: decision.band } : decision;
 }
 
-type CandidateBase = Pick<ReadyCandidate, 'project' | 'ticket' | 'title' | 'priority' | 'score' | 'version'>;
+type CandidateBase = Pick<ReadyCandidate, 'project' | 'ticket' | 'title' | 'priority' | 'score' | 'version' | 'held'>;
 type CutoverOnce = () => Promise<AuthCutover>;
 type AdmitOnce = (priority: number) => Promise<PacerDecision>;
 
@@ -205,7 +206,7 @@ async function candidateFor(
   admitOnce: AdmitOnce,
   round: CheckRound,
 ): Promise<ReadyCandidate> {
-  const base = { project: project.name, ticket: ticket.id, title: ticket.title, priority: ticket.priority, version: ticket.version, ...(ticket.score === undefined ? {} : { score: ticket.score }) };
+  const base = { project: project.name, ticket: ticket.id, title: ticket.title, priority: ticket.priority, version: ticket.version, ...(ticket.score === undefined ? {} : { score: ticket.score }), ...(ticket.dispatchHold === undefined ? {} : { held: true as const }) };
   const earlyRefusal = await refusalBeforeDirective(deps, project, ticket, openSubtickets, cutoverOnce);
   if (earlyRefusal !== undefined) return refused(base, undefined, earlyRefusal);
   const directive = resolveDispatchDirective(deps.db, ticket, undefined);
@@ -234,7 +235,7 @@ async function candidateFor(
 export const REPO_BUSY_REASON = 'repo_busy';
 
 export async function readyP0Tickets(workbench: Pick<WorkbenchClient, 'listReady'>, project: ProjectConfig): Promise<string[]> {
-  return (await workbench.listReady(project.workbenchProject)).filter((ticket) => dispatchPriorityOf(project, ticket.priority) === 0).map((ticket) => ticket.id);
+  return (await workbench.listReady(project.workbenchProject)).filter((ticket) => ticket.dispatchHold === undefined && dispatchPriorityOf(project, ticket.priority) === 0).map((ticket) => ticket.id);
 }
 
 export async function readyCandidates(deps: ReadyCandidateDeps, only?: string[], onSkipped: (project: ProjectConfig, reason: string) => void = () => undefined): Promise<ReadyCandidate[]> {
