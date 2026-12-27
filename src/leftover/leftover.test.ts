@@ -162,6 +162,7 @@ test('BULLPEN-598: the advisor plans first on its own model, and a stopped advis
     ['both run', undefined, undefined, ['chatgpt_advisor', 'plan', 'chatgpt_implementer']],
     ['advisor failed', 'codex exited with 1', undefined, ['chatgpt_advisor']],
     ['limit reached after the advisor', undefined, 'week 90% used', ['chatgpt_advisor']],
+    ['hour gone after the advisor', undefined, 'the job ran for an hour', ['chatgpt_advisor']],
   ];
   for (const [name, advisor, limit, expected] of cases) {
     const calls: string[] = [];
@@ -173,7 +174,8 @@ test('BULLPEN-598: the advisor plans first on its own model, and a stopped advis
         return turn.role === 'chatgpt_advisor' ? advisor : undefined;
       },
       takePlan: async () => (calls.push('plan'), 'do it this way'),
-      stop: async () => limit,
+      overdue: () => name.startsWith('hour'),
+      stop: async () => (name.startsWith('hour') ? undefined : limit),
     });
     assert.equal(why, advisor ?? limit, name);
     assert.deepEqual(calls, expected, name);

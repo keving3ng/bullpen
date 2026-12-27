@@ -1,6 +1,7 @@
 import type { ModelRole } from '../model-roles.js';
 import type { Job } from './tick.js';
 
+export const HOUR_PASSED = 'the job ran for an hour';
 const PLAN_LIMIT = 4000;
 
 export interface Turn {
@@ -12,6 +13,7 @@ export interface Turn {
 export interface Turns {
   run(turn: Turn): Promise<string | undefined>;
   takePlan(): Promise<string>;
+  overdue(): boolean;
   stop(): Promise<string | undefined>;
 }
 
@@ -24,7 +26,8 @@ function plannedPrompt(job: Job, plan: string): string {
 }
 
 export async function advisedRun(job: Job, turns: Turns): Promise<string | undefined> {
-  const why = await turns.run({ role: 'chatgpt_advisor', prompt: advicePrompt(job), output: 'plan.md' }) ?? await turns.stop();
+  const why = await turns.run({ role: 'chatgpt_advisor', prompt: advicePrompt(job), output: 'plan.md' })
+    ?? (turns.overdue() ? HOUR_PASSED : await turns.stop());
   if (why !== undefined) return why;
   const plan = await turns.takePlan();
   return turns.run({ role: 'chatgpt_implementer', prompt: plannedPrompt(job, plan), output: 'final.md' });

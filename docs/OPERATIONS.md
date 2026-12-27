@@ -1149,7 +1149,7 @@ stop limits still apply. The public event feed shows each run's `chatgpt` event,
   its commands can read its own ChatGPT sign-in and use the network. Git runs as `codexgit` (1007), which the model
   cannot write to. Before every run Bullpen checks that `codexer` cannot read the database, the OpenBao secret file,
   repos or memory, and does not start if it can. The result is a `chatgpt` event.
-- **Advisor:** each ticket runs twice. The `chatgpt_advisor` model writes a short plan in a tree that is reset afterwards,
+- **Advisor:** each ticket runs twice. The `chatgpt_advisor` model writes a short plan; the job folder is then deleted and cloned again,
   then the `chatgpt_implementer` model does the ticket with that plan. Both share the one-hour limit and the stop limits.
 - **Sign in** (once, on the Jonas host; device-code sign-in must be enabled in ChatGPT's security settings):
 

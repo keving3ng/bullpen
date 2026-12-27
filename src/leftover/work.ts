@@ -5,7 +5,7 @@ import { sleepUnlessAborted } from '../async.js';
 import type { CoordUser } from '../config.js';
 import { buildHardenedGitAuthEnv, hardenedGitConfigEnv } from '../coordinator/env.js';
 import { roleModel } from '../model-roles.js';
-import { advisedRun, type Turn } from './advisor.js';
+import { advisedRun, HOUR_PASSED, type Turn } from './advisor.js';
 import { branchFor } from './queue.js';
 import { hasSecretShape, signInValues } from './scan.js';
 import type { Job, Outcome } from './tick.js';
@@ -13,6 +13,7 @@ import { asCodex, codexEnv, resetCodexHome, runAs, stopCodexProcesses, type Box 
 
 const RUN_LIMIT_MS = 3_600_000;
 const POLL_MS = 60_000;
+const PLAN_READ_MS = 10_000;
 const PASSABLE_MODE = 0o711;
 const PRIVATE_MODE = 0o700;
 const AUTHOR = ['-c', 'user.name=ChatGPT leftover job', '-c', 'user.email=leftover-job@localhost'];
@@ -124,7 +125,7 @@ async function runCodex(deps: WorkDeps, tree: string, job: Job, turn: Turn, { st
     while (!over.signal.aborted) {
       await sleepUnlessAborted(POLL_MS, wake);
       if (over.signal.aborted) return undefined;
-      const why = Date.now() > deadline ? 'the job ran for an hour' : await stop();
+      const why = Date.now() > deadline ? HOUR_PASSED : await stop();
       if (why !== undefined) return why;
     }
     return undefined;
@@ -183,17 +184,17 @@ async function noteFrom(box: Box, repo: Repo, known: readonly string[]): Promise
   return { kind: 'note', text };
 }
 
-async function takePlan(box: Box, repo: Repo, seen: string[]): Promise<string> {
-  const folder = join(box.folder, 'job');
-  const plan = await runAs(box.codexUser, ['cat', join(folder, 'plan.md')], '/', codexEnv(box));
+async function takePlan(box: Box, seen: string[]): Promise<string> {
+  const read = '[ -f "$0" ] && [ ! -L "$0" ] && head -c 16000 -- "$0"';
+  const plan = await runAs(box.codexUser, ['/bin/sh', '-c', read, join(box.folder, 'job', 'plan.md')], '/', codexEnv(box), PLAN_READ_MS);
   seen.push(...await signInSecrets(box));
-  await own(box.gitUser, folder);
-  await trustedGit(repo, ['checkout', '--quiet', '--force', 'HEAD', '--', '.']);
-  await trustedGit(repo, ['clean', '-ffdxq']);
-  await rm(join(folder, 'plan.md'), { force: true });
-  await own(box.codexUser, folder);
-  await resetCodexHome(box);
   return plan;
+}
+
+async function freshJob(box: Box, repo: Repo, url: string, job: Job): Promise<void> {
+  await freshFolders(box);
+  await prepare(box, repo, url, job);
+  await resetCodexHome(box);
 }
 
 export async function work(deps: WorkDeps, job: Job, stop: () => Promise<string | undefined>): Promise<Outcome> {
@@ -202,14 +203,18 @@ export async function work(deps: WorkDeps, job: Job, stop: () => Promise<string 
   const repo = repoFor(box, token);
   await stopCodexProcesses(box);
   try {
-    await freshFolders(box);
-    await prepare(box, repo, url, job);
-    await resetCodexHome(box);
+    await freshJob(box, repo, url, job);
     const before = await signInSecrets(box);
     const watch = { stop, deadline: Date.now() + RUN_LIMIT_MS };
+    const planned = async (): Promise<string> => {
+      const plan = await takePlan(box, before);
+      await freshJob(box, repo, url, job);
+      return plan;
+    };
     const why = await advisedRun(job, {
       run: (turn) => runCodex(deps, repo.tree, job, turn, watch),
-      takePlan: () => takePlan(box, repo, before),
+      takePlan: planned,
+      overdue: () => Date.now() > watch.deadline,
       stop,
     });
     if (why !== undefined) return { kind: 'stopped', why };

@@ -25,7 +25,7 @@ const ROLE_PARTS: readonly [string, ModelRole][] = [
   ['weekly report', 'reports'],
   ['blog drafts', 'blog'],
   ['ChatGPT implementer', 'chatgpt_implementer'],
-  ['ChatGPT advisor (not used yet)', 'chatgpt_advisor'],
+  ['ChatGPT advisor', 'chatgpt_advisor'],
 ];
 
 export function runtimePartsTable(): RuntimePart[] {
