@@ -5,7 +5,7 @@ import type { SeedBundle } from '../coordinator/guarded-push.js';
 import { errorMessage } from '../errors.js';
 import { activeHold } from '../store/holds.js';
 import { waitsOnRelease } from './close.js';
-import type { CloseJudge } from './judge.js';
+import type { CloseJudge, JudgeRequest } from './judge.js';
 import { releasedCommits } from './store.js';
 import type { ReleaseRow } from './store.js';
 
@@ -24,11 +24,20 @@ export interface ConfirmDeps {
   warn: (ticket: string | undefined, message: string) => void;
 }
 
+function isNamedInAnAsk(db: DatabaseSync, ticket: string): boolean {
+  const exact = new RegExp(`(?<![A-Za-z0-9])${ticket}(?!\\d)`, 'i');
+  const rows = db
+    .prepare("SELECT field.value AS text FROM events, json_tree(events.payload) AS field WHERE events.kind = 'ask' AND field.type = 'text' AND instr(upper(field.value), ?) > 0")
+    .all(ticket);
+  return rows.some((row) => exact.test(String(row['text'])));
+}
+
 export function kevinHasSay(db: DatabaseSync, ticket: string): boolean {
+  const id = ticket.toUpperCase();
   const row = db
     .prepare("SELECT 1 AS hit FROM events WHERE upper(ticket) = ? AND (kind = 'ask' OR (actor = 'kevin' AND kind != 'outside_approval')) LIMIT 1")
-    .get(ticket.toUpperCase());
-  return row !== undefined;
+    .get(id);
+  return row !== undefined || isNamedInAnAsk(db, id);
 }
 
 function askedOf(ticket: WorkbenchTicket): AskedTicket | undefined {
@@ -44,37 +53,41 @@ function staysKevins(deps: ConfirmDeps, state: TicketState): boolean {
   return hasWorkbenchHoldLabel(labels) || activeHold(deps.db, id, deps.now()) !== undefined || kevinHasSay(deps.db, id);
 }
 
-async function askedIfEligible(deps: ConfirmDeps, ticket: string): Promise<AskedTicket | undefined> {
-  const state = await deps.workbench.getTicketState(ticket);
-  if (!waitsOnRelease(state) || staysKevins(deps, state) || !(await deps.isTrusted(state.ticket))) return undefined;
-  return askedOf(state.ticket);
+async function stateIfEligible(deps: ConfirmDeps, ticket: string): Promise<TicketState | undefined> {
+  try {
+    const state = await deps.workbench.getTicketState(ticket);
+    if (!waitsOnRelease(state) || staysKevins(deps, state) || !(await deps.isTrusted(state.ticket))) return undefined;
+    return state;
+  } catch (error) {
+    deps.warn(ticket, errorMessage(error));
+    return undefined;
+  }
 }
 
 async function eligibleTickets(deps: ConfirmDeps, tickets: readonly string[]): Promise<Array<[string, AskedTicket]>> {
   const eligible: Array<[string, AskedTicket]> = [];
   for (const ticket of tickets) {
     if (eligible.length === MAX_JUDGED_TICKETS) break;
-    try {
-      const asked = await askedIfEligible(deps, ticket);
-      if (asked !== undefined) eligible.push([ticket, asked]);
-    } catch (error) {
-      deps.warn(ticket, errorMessage(error));
-    }
+    const state = await stateIfEligible(deps, ticket);
+    const asked = state === undefined ? undefined : askedOf(state.ticket);
+    if (asked !== undefined) eligible.push([ticket, asked]);
   }
   return eligible;
 }
 
-async function judgeAll(deps: ConfirmDeps, judge: CloseJudge, row: ReleaseRow, eligible: ReadonlyArray<[string, AskedTicket]>): Promise<ConfirmedTickets> {
+async function confirmedIn(judge: CloseJudge, common: Pick<JudgeRequest, 'seedDir' | 'shipped' | 'released'>, eligible: ReadonlyArray<[string, AskedTicket]>): Promise<ConfirmedTickets> {
   const confirmed: ConfirmedTickets = {};
+  for (const [ticket, asked] of eligible) {
+    const commits = await judge({ ...common, ticket, asked });
+    if (commits !== undefined) confirmed[ticket] = { commits, asked };
+  }
+  return confirmed;
+}
+
+async function judgeAll(deps: ConfirmDeps, judge: CloseJudge, row: ReleaseRow, eligible: ReadonlyArray<[string, AskedTicket]>): Promise<ConfirmedTickets> {
   const bundle = await deps.mainBundle();
   try {
-    const shipped = new Set([row.head, ...row.commits]);
-    const released = releasedCommits(deps.db);
-    for (const [ticket, asked] of eligible) {
-      const commits = await judge({ seedDir: bundle.dir, ticket, asked, shipped, released });
-      if (commits !== undefined) confirmed[ticket] = { commits, asked };
-    }
-    return confirmed;
+    return await confirmedIn(judge, { seedDir: bundle.dir, shipped: new Set([row.head, ...row.commits]), released: releasedCommits(deps.db) }, eligible);
   } finally {
     deps.removeBundle(bundle);
   }
@@ -90,4 +103,13 @@ export async function confirmTickets(deps: ConfirmDeps, row: ReleaseRow): Promis
     deps.warn(undefined, errorMessage(error));
     return {};
   }
+}
+
+export async function recheckAtSend(deps: ConfirmDeps, confirmed: ConfirmedTickets): Promise<() => ConfirmedTickets> {
+  const fresh: Array<[string, TicketState]> = [];
+  for (const ticket of Object.keys(confirmed)) {
+    const state = await stateIfEligible(deps, ticket);
+    if (state !== undefined) fresh.push([ticket, state]);
+  }
+  return () => Object.fromEntries(fresh.filter(([, state]) => !staysKevins(deps, state)).flatMap(([ticket]) => Object.entries(confirmed).filter(([id]) => id === ticket)));
 }

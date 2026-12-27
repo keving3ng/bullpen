@@ -15,7 +15,7 @@ export type RunReportOutcome = AgentRunReport['outcome'];
 
 function runReportOutcome(decision: Decision): RunReportOutcome {
   if (decision.kind === 'done') return 'succeeded';
-  return decision.kind === 'blocked' && decision.releaseWait !== undefined ? 'succeeded' : 'failed';
+  return decision.kind === 'blocked' && (decision.releaseWait !== undefined || decision.alreadyLive === true) ? 'succeeded' : 'failed';
 }
 
 export interface RunReports {

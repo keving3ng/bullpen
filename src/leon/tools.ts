@@ -203,6 +203,10 @@ function buildServiceStatusTool(deps: LeonToolDeps): SdkMcpToolDefinition {
   );
 }
 
+function namedTickets(tickets: readonly string[]): { tickets?: readonly string[] } {
+  return tickets.length === 0 ? {} : { tickets };
+}
+
 function earlierTicketAnswer(deps: LeonToolDeps, now: Date, plan: TicketAskPlan, decisionKey: string): string | undefined {
   if (decisionKey === '') return undefined;
   const question = deps.redactor.redact(plan.question);
@@ -253,7 +257,7 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
       if (repeated !== undefined) return `not sent: Kevin already has this question open (ask ${repeated}) and has not replied since; its buttons still work, so wait for his answer`;
       const topic = decisionKey;
       const recommendation = input.recommended === undefined ? {} : { recommended: { option: ordered.options[0], reason: input.recommended.reason.trim() } };
-      const askEvent = { actor: LEON_ACTOR, kind: 'ask' as const, payload: { question, options, ...extra, ...recommendation, ...(topic === '' ? {} : { decision: topic }) } };
+      const askEvent = { actor: LEON_ACTOR, kind: 'ask' as const, payload: { question, options, ...namedTickets(ticketsOf(`${input.question} ${question}`, ticket)), ...extra, ...recommendation, ...(topic === '' ? {} : { decision: topic }) } };
       const askId = appendEvent(deps.db, deps.redactor, ticket === undefined ? askEvent : { ...askEvent, ticket });
       if (deferred) return `queued: ${ticket ?? ''} is P2/P3 and Kevin is not in the conversation, so the question goes out with buttons in the morning brief; his answer there unblocks it`;
       const shown = withRecommendationLine(question, input.recommended);
@@ -287,7 +291,7 @@ function buildAskKevinSeriesTool(deps: LeonToolDeps): SdkMcpToolDefinition {
       if (await sentBackToLeon(deps, { category: input.category, title: input.title, questions })) return SENT_BACK;
       const repeated = repeatedAsk(deps.db, (deps.now ?? (() => new Date()))(), question, undefined, ticketsOf);
       if (repeated !== undefined) return `not sent: Kevin already has these questions open (ask ${repeated}) and has not replied since; wait for his answers`;
-      const payload = { question, options: [], series: questions, deliver: input.deliver ?? 'end', ...(input.title === undefined ? {} : { title: input.title }) };
+      const payload = { question, options: [], ...namedTickets(ticketsOf(question)), series: questions, deliver: input.deliver ?? 'end', ...(input.title === undefined ? {} : { title: input.title }) };
       const askId = appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'ask', payload });
       const first = questions[0];
       const notice: Notice = {

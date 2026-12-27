@@ -3813,19 +3813,19 @@ test('BULLPEN-427: a Workbench run with a Proof section waits on its live commit
   assert.match(patch.blocker.resolution.condition?.proof ?? '', /^## Proof\nchange: bbbbbbb/);
 });
 
-test('BULLPEN-427: finished Bullpen work parks on its commit, or closes with proof when a release already carries it', async () => {
+test('BULLPEN-427, BULLPEN-583: finished Bullpen work parks on its commit, and goes to review, never done, when it is already live', async () => {
   const live = 'c'.repeat(40);
   const mine = 'd'.repeat(40);
   const PLAIN = { owner: 'agent', action: 'ships with next self-deploy' };
-  interface Case { closable?: string[]; tickets?: string[]; shipped?: string[]; extra?: Record<string, unknown>; labels?: string[]; held?: true; onMain?: false; short?: true; state?: string; expected: 'parked' | 'done' | 'plain' }
+  interface Case { closable?: string[]; tickets?: string[]; shipped?: string[]; extra?: Record<string, unknown>; labels?: string[]; held?: true; onMain?: false; short?: true; state?: string; expected: 'parked' | 'review' | 'plain' }
   const cases: Array<[string, Case]> = [
     ['merged, not released yet', { expected: 'parked' }],
     ['a security ticket is parked, never closed here', { labels: ['security'], expected: 'parked' }],
-    ['a live release carries it', { tickets: [TICKET_ID], closable: [TICKET_ID], shipped: [mine], expected: 'done' }],
+    ['a live release carries it', { tickets: [TICKET_ID], closable: [TICKET_ID], shipped: [mine], expected: 'review' }],
     ['a release that did not go live proves nothing', { tickets: [TICKET_ID], closable: [TICKET_ID], shipped: [mine], state: 'failed', expected: 'parked' }],
-    ['the live release may not close it (untrusted or reverted)', { tickets: [TICKET_ID], closable: [], shipped: [mine], expected: 'plain' }],
-    ['the live release never named the ticket', { shipped: [mine], expected: 'plain' }],
-    ['live, with a label that keeps it with Kevin', { tickets: [TICKET_ID], closable: [TICKET_ID], shipped: [mine], labels: ['security'], expected: 'plain' }],
+    ['the live release may not close it (untrusted or reverted)', { tickets: [TICKET_ID], closable: [], shipped: [mine], expected: 'review' }],
+    ['the commit is live, and the live release never named the ticket', { shipped: [mine], expected: 'review' }],
+    ['live, with a label that keeps it with Kevin', { tickets: [TICKET_ID], closable: [TICKET_ID], shipped: [mine], labels: ['security'], expected: 'review' }],
     ['live, with a hold label', { tickets: [TICKET_ID], closable: [TICKET_ID], shipped: [mine], labels: ['on-hold'], expected: 'plain' }],
     ['live, on Kevin\'s /hold', { tickets: [TICKET_ID], closable: [TICKET_ID], shipped: [mine], held: true, expected: 'plain' }],
     ['not live, on Kevin\'s /hold', { held: true, expected: 'plain' }],
@@ -3865,9 +3865,8 @@ test('BULLPEN-427: finished Bullpen work parks on its commit, or closes with pro
     await dispatchAndWait(h);
     assert.deepEqual(runReports.map((report) => report.outcome), [options.expected === 'plain' ? 'failed' : 'succeeded'], name);
     const patch = finalTicketWrite(h)?.args[2] as { status: string; result?: string; blocker: { cause: string; resolution: Record<string, unknown> } | null };
-    if (options.expected === 'done') {
-      assert.equal(patch.status, 'done', name);
-      assert.match(patch.result ?? '', /## Proof[^]*live: Keg release rel-1, self-deploy sd-1 succeeded[^]*health watch passed/, name);
+    if (options.expected === 'review') {
+      assert.deepEqual([patch.status, patch.blocker?.cause, patch.blocker?.resolution], ['blocked', 'verification', { owner: 'agent', action: 'Leon reviews' }], name);
       continue;
     }
     assert.equal(patch.status, 'blocked', name);

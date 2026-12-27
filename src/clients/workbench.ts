@@ -467,9 +467,10 @@ export function createWorkbenchAuditWriter(opts: WorkbenchClientOptions): Workbe
 }
 
 export function createWorkbenchLiveRecorder(opts: WorkbenchClientOptions): LiveReleaseRecorder {
-  return async ({ projectId, commitSha, releaseId, covers, confirmed }) => {
+  return async ({ projectId, commitSha, releaseId, covers, confirmed: stillConfirmed }) => {
+    const confirmed = stillConfirmed?.();
     const reply = await workbenchRequest(opts, 'POST', '/api/live-releases', {
-      project_id: projectId, commit_sha: commitSha, release_id: releaseId, covers, ...(confirmed === undefined ? {} : { confirmed }),
+      project_id: projectId, commit_sha: commitSha, release_id: releaseId, covers, ...(confirmed === undefined || Object.keys(confirmed).length === 0 ? {} : { confirmed }),
     });
     return isRecord(reply) ? stringList(reply['closed']) : [];
   };
@@ -485,7 +486,7 @@ export function createWorkbenchDocumentUpdater(opts: WorkbenchClientOptions): Wo
     documentRefFromJson(await workbenchRequest(opts, 'PATCH', `/api/documents/${encodeURIComponent(id)}`, { version, kind, title, content }));
 }
 
-export type LiveReleaseRecorder = (record: { projectId: string; commitSha: string; releaseId: string; covers: readonly string[]; confirmed?: ConfirmedTickets }) => Promise<readonly string[]>;
+export type LiveReleaseRecorder = (record: { projectId: string; commitSha: string; releaseId: string; covers: readonly string[]; confirmed?: () => ConfirmedTickets }) => Promise<readonly string[]>;
 
 export function createWorkbenchOkrPoster(opts: WorkbenchClientOptions): (rows: readonly object[]) => Promise<void> {
   return async (rows) => {

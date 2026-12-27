@@ -31,7 +31,8 @@ import type { EventKind } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { handUnconfirmedToReview, sendBackHeld, UNTRUSTED_SKIP } from './close.js';
 import type { HeldResult, SettleDeps } from './close.js';
-import { confirmTickets } from './confirm.js';
+import { confirmTickets, recheckAtSend } from './confirm.js';
+import type { ConfirmDeps } from './confirm.js';
 import type { CloseJudge } from './judge.js';
 import type { CloseOutcome } from './close.js';
 import { recordSelfDeploys } from './approval-rate.js';
@@ -1535,7 +1536,7 @@ export class ReleaseJob {
   private async shipped(row: ReleaseRow, selfDeployId: string, releaseId: string, status: SelfDeployStatus): Promise<void> {
     const { deps } = this;
     const outcome: CloseOutcome = { closed: [], skipped: [], failed: [] };
-    const confirmed = await this.confirmedTickets(row);
+    const confirmed = await confirmTickets(this.confirmDeps(row), row);
     const live = `Bullpen's release ${releaseId} (self-deploy ${selfDeployId}) is live at ${row.head}, but`;
     await handUnconfirmedToReview(this.settleDeps(), row.closable.filter((id) => !Object.hasOwn(confirmed, id)), `${live} no second agent confirmed this ticket is finished, so it was not closed.`, outcome);
     const triesLeft = row.closeAttempts + 1 < MAX_CLOSE_ATTEMPTS;
@@ -1543,7 +1544,8 @@ export class ReleaseJob {
       this.retryClose(row, outcome);
       return;
     }
-    const recorded = await recordLive(deps.recordLiveRelease, { projectId: deps.workbenchProject, releaseId, commit: row.head, shipped: row.commits, confirmed });
+    const atSend = Object.keys(confirmed).length === 0 ? undefined : await recheckAtSend(this.confirmDeps(row), confirmed);
+    const recorded = await recordLive(deps.recordLiveRelease, { projectId: deps.workbenchProject, releaseId, commit: row.head, shipped: row.commits, confirmed: atSend });
     if (recorded.state === 'retry' && triesLeft) {
       this.retryClose(row, outcome, recorded);
       return;
@@ -1572,13 +1574,13 @@ export class ReleaseJob {
     return { ...this.closeDeps(), isHeld: (id) => activeHold(this.deps.db, id, this.deps.now()) !== undefined };
   }
 
-  private confirmedTickets(row: ReleaseRow): Promise<ConfirmedTickets> {
+  private confirmDeps(row: ReleaseRow): ConfirmDeps {
     const { deps } = this;
-    return confirmTickets({
+    return {
       db: deps.db, now: deps.now, judge: deps.judge, workbench: deps.workbench, isTrusted: deps.isTrustedAnchor,
       mainBundle: () => deps.supervisor.mainBundle(deps.projectName), removeBundle: deps.removeBundle,
       warn: (ticket, message) => this.event('error', { stage: 'release_confirm', release: row.id, ...(ticket === undefined ? {} : { ticket }), message }),
-    }, row);
+    };
   }
 
   private async reportUnrecorded(row: ReleaseRow, message: string): Promise<void> {

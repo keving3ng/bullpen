@@ -30,6 +30,8 @@ import { FOLLOW_ERROR_LIMIT_MS, FROZEN_RETRY_MS, MAX_CLOSE_ATTEMPTS, MAX_DEFERRE
 import { readReleaseNow } from './now-store.js';
 import type { ReleaseJobDeps } from './job.js';
 import type { CloseJudge } from './judge.js';
+import { appendEvent } from '../store/events.js';
+import type { ConfirmedTickets } from '../clients/workbench.js';
 import { REVIEWER_BLOCKED_STAGE } from './block-event.js';
 import { releaseTitle } from './plan.js';
 import { deferredTriesOf, endRelease, insertRelease, markSubmitted } from './store.js';
@@ -67,6 +69,7 @@ interface FakeTicket {
 
 interface Setup {
   judge?: CloseJudge;
+  beforeSend?: () => void;
   followPollMs?: number;
   recordFailures?: number[];
   review?: { clean: boolean; reason?: string };
@@ -143,7 +146,9 @@ function unsureOf(ticket: string): CloseJudge {
   return async (request) => (request.ticket === ticket ? undefined : [...request.shipped]);
 }
 
-function confirmedIn(records: ReadonlyArray<Parameters<ReleaseJobDeps['recordLiveRelease']>[0]>): string[] {
+type RecordedRelease = Omit<Parameters<ReleaseJobDeps['recordLiveRelease']>[0], 'confirmed'> & { confirmed?: ConfirmedTickets };
+
+function confirmedIn(records: readonly RecordedRelease[]): string[] {
   return records.flatMap((record) => Object.keys(record.confirmed ?? {})).sort((one, other) => one.localeCompare(other));
 }
 
@@ -162,7 +167,7 @@ function setup(options: Setup = {}) {
   const tickets: Record<string, FakeTicket> = { ...(options.tickets ?? ALL_WAITING) };
   const runs: Array<Parameters<ReleaseJobDeps['run']>[0]> = [];
   const updates: Array<{ id: string; patch: Record<string, unknown> }> = [];
-  const records: Array<Parameters<ReleaseJobDeps['recordLiveRelease']>[0]> = [];
+  const records: RecordedRelease[] = [];
   const filed: Array<Parameters<ReleaseJobDeps['workbench']['createTicket']>[0]> = [];
   const usage: UsageRow[] = [];
   const failures = { ...options.updateFailures };
@@ -266,11 +271,13 @@ function setup(options: Setup = {}) {
       },
     },
     workbenchProject: 'bullpen',
-    recordLiveRelease: async (record) => {
-      records.push(record);
+    recordLiveRelease: async ({ confirmed: atSend, ...record }) => {
+      options.beforeSend?.();
+      const confirmed = atSend?.();
+      records.push({ ...record, ...(confirmed === undefined ? {} : { confirmed }) });
       const failure = options.recordFailures?.shift();
       if (failure !== undefined) throw new WorkbenchError('no', failure);
-      const closed = Object.keys(record.confirmed ?? {});
+      const closed = Object.keys(confirmed ?? {});
       for (const id of closed) tickets[id] = { status: 'done' };
       return closed;
     },
@@ -310,7 +317,7 @@ function setup(options: Setup = {}) {
     }
   };
   const stages = (): unknown[] => listEvents(db, 0, 500).map((event) => event.payload['stage']);
-  return { db, deps, job, clock, runs, candidates, joins, updates, records, filed, usage, pacerAsks, minted, revoked, sent, notices, steps, edits, comments, lifted, beats, stages, setAccepted: (value: boolean) => { accepted = value; } };
+  return { db, deps, job, tickets, clock, runs, candidates, joins, updates, records, filed, usage, pacerAsks, minted, revoked, sent, notices, steps, edits, comments, lifted, beats, stages, setAccepted: (value: boolean) => { accepted = value; } };
 }
 
 
@@ -644,6 +651,7 @@ test('BULLPEN-201: a live release tells Workbench the commits it carries; a pass
     ['Workbench down once', [503], 2, 0],
     ['Workbench rate limit once', [429], 2, 0],
     ['Workbench refuses this token', [403, 403], 2, 1],
+    ['BULLPEN-583: a token that is not the release job may not send confirmed, so the record goes without it', [403], 2, 0],
     ['BULLPEN-583: a Workbench that refuses the confirmed list still records the release', [400], 2, 0],
   ];
   for (const [name, recordFailures, tries, told] of cases) {
@@ -2090,7 +2098,7 @@ test('BULLPEN-600: a commit Keg already rolled back or replaced is not announced
 
 test('BULLPEN-600: release problem messages are plain words with no hashes, self-deploy ids or ticket numbers', async () => {
   const cases: Array<[string, Setup, RegExp]> = [
-    ['Keg never records it', { recordFailures: [403] }, /Workbench did not record it/],
+    ['Keg never records it', { recordFailures: [403, 403] }, /Workbench did not record it/],
     ['rolled back', { status: HEALTH_ROLLBACK }, /previous version was put back/],
     ['passed without a health watch', { status: { watch_result: 'failed' } }, /its health check did not pass/],
   ];
@@ -2101,4 +2109,31 @@ test('BULLPEN-600: release problem messages are plain words with no hashes, self
     assert.match(text, expected, name);
     assert.doesNotMatch(text, /BULLPEN-\d|[0-9a-f]{12}|self-deploy/, name);
   }
+});
+
+test('BULLPEN-583: a confirmed ticket is dropped when Kevin holds, is asked about or answers it, or it moves, before the record is sent', async () => {
+  const changes: Array<[string, 'judging' | 'sending', (h: ReturnType<typeof setup>, tickets: Record<string, FakeTicket>) => void]> = [
+    ['a hold placed while judging', 'judging', (h) => upsertHold(h.db, { ticket: 'BULLPEN-95', reason: 'wait', setBy: 'kevin', setAt: START.toISOString(), untilIso: undefined })],
+    ['a hold placed as the record goes out', 'sending', (h) => upsertHold(h.db, { ticket: 'BULLPEN-95', reason: 'wait', setBy: 'kevin', setAt: START.toISOString(), untilIso: undefined })],
+    ['an answer as the record goes out', 'sending', (h) => appendEvent(h.db, new Redactor(), { actor: 'kevin', kind: 'ticket_decision', ticket: 'BULLPEN-95', payload: { answer: 'No' } })],
+    ['the ticket moved while judging', 'judging', (_h, tickets) => { tickets['BULLPEN-95'] = { status: 'review' }; }],
+    ['a series ask naming it in its tickets', 'sending', (h) => appendEvent(h.db, new Redactor(), { actor: 'leon', kind: 'ask', payload: { question: 'Drop these?', tickets: ['BULLPEN-95'] } })],
+    ['an older ask naming it only in its text', 'sending', (h) => appendEvent(h.db, new Redactor(), { actor: 'leon', kind: 'ask', payload: { question: 'x', series: [{ question: 'Keep\nBULLPEN-95?' }] } })],
+  ];
+  for (const [name, when, change] of changes) {
+    const tickets: Record<string, FakeTicket> = { ...ALL_WAITING };
+    let apply = (): void => undefined;
+    const h = setup({
+      tickets,
+      judge: async ({ shipped }) => { if (when === 'judging') apply(); return [...shipped]; },
+      beforeSend: () => { if (when === 'sending') apply(); },
+    });
+    apply = () => change(h, h.tickets);
+    await h.beats(3);
+    assert.deepEqual(confirmedIn(h.records), ['BULLPEN-127', 'BULLPEN-94'], name);
+  }
+  const near = setup();
+  appendEvent(near.db, new Redactor(), { actor: 'leon', kind: 'ask', payload: { question: 'What about BULLPEN-950?' } });
+  await near.beats(3);
+  assert.deepEqual(confirmedIn(near.records), ['BULLPEN-127', 'BULLPEN-94', 'BULLPEN-95'], 'BULLPEN-583: a longer ticket code is another ticket');
 });

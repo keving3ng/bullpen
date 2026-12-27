@@ -56,6 +56,7 @@ function reviewOfLiveWork(decision: BlockedDecision, commit: string): Decision {
   return {
     kind: 'blocked',
     cause: 'verification',
+    alreadyLive: true,
     reason: `${commit} was already live when the run ended, so the release job never had a second agent confirm it. Check the ticket is finished before closing it.`,
     ...(decision.retro === undefined ? {} : { retro: decision.retro }),
   };
