@@ -9,6 +9,7 @@ import { errorMessage } from '../errors.js';
 import type { GuardRoot } from '../coordinator/resource-guard.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
+import type { JobRunner, JobSkip } from '../scheduler/scheduler.js';
 import type { GithubTokenSecretName } from '../config.js';
 import { isSwitchedOff, sqliteAttempts } from './store.js';
 import { proveIsolation } from './isolation-proof.js';
@@ -93,16 +94,16 @@ function guard(deps: ChatgptRunnerDeps, pid: number, ticket: string): () => void
   return () => void deps.guardRoots.delete(pid);
 }
 
-export function createChatgptRunner(deps: ChatgptRunnerDeps): () => Promise<'ok' | 'skipped'> {
+export function createChatgptRunner(deps: ChatgptRunnerDeps): JobRunner {
   const box = boxFor(deps);
   let lastIdle = '';
   const log = (event: Record<string, unknown>): void => {
     appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: 'chatgpt', payload: event });
   };
-  const idle = (reason: string): 'skipped' => {
+  const idle = (reason: string): JobSkip => {
     if (reason !== lastIdle) log({ event: 'idle', reason });
     lastIdle = reason;
-    return 'skipped';
+    return { skipped: reason };
   };
   const halted = (): string | undefined => {
     if (isSwitchedOff(deps.db)) return 'switched off';
@@ -118,7 +119,7 @@ export function createChatgptRunner(deps: ChatgptRunnerDeps): () => Promise<'ok'
       await proveIsolation(box, privatePaths(deps));
     } catch (error) {
       log({ event: 'failed', why: errorMessage(error) });
-      return 'skipped';
+      return { skipped: 'isolation_check_failed' };
     }
     if (!(await signedIn(box))) return idle('isolation proven; waiting for the ChatGPT sign-in');
     await resetCodexHome(box);

@@ -271,22 +271,16 @@ const JOB: Job = {
   id: 1, name: 'blog-draft', kind: 'blog', schedule: 'days sun 10:00', prompt: '', delivery: 'none', active: true, directiveId: undefined, lastFireAt: undefined,
 };
 
-test('the blog runner asks the pacer first and skips on a denial', async () => {
-  const db = openDatabase(':memory:');
-  const redactor = new Redactor();
+test('BULLPEN-195: the blog runner asks the pacer first and skips on a denial with its reason', async () => {
   let drafts = 0;
   const runner = (decision: PacerDecision) => createBlogRunner({
-    db,
-    redactor,
     pacer: { admit: async () => decision },
     activeRuns: () => 0,
     draft: async () => { drafts += 1; return undefined; },
   });
   const fireAt = new Date('2026-12-06T15:00:00Z');
-  assert.equal(await runner({ allow: false, band: 'daytime', reason: 'daytime_reserve', retryAt: undefined })(JOB, fireAt), 'skipped');
+  assert.deepEqual(await runner({ allow: false, band: 'daytime', reason: 'daytime_reserve', retryAt: undefined })(JOB, fireAt), { skipped: 'daytime_reserve' });
   assert.equal(drafts, 0);
-  const skipped = listEvents(db, 0, 10).find((event) => event.kind === 'job_skipped');
-  assert.deepEqual(skipped?.payload, { job: 'blog-draft', fireAt: fireAt.toISOString(), reason: 'pacer_denied' });
   assert.equal(await runner({ allow: true, band: 'daytime' })(JOB, fireAt), 'ok');
   assert.equal(drafts, 1);
 });

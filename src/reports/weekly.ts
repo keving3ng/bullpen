@@ -2,9 +2,8 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { CreateDocumentInput, WorkbenchDocumentRef } from '../clients/workbench.js';
 import { errorMessage } from '../errors.js';
 import { latestFireAtOrBefore, localParts, nextLocalTime, parseSchedule } from '../scheduler/schedule.js';
-import type { JobRunner } from '../scheduler/scheduler.js';
+import type { JobRunner, JobRunResult } from '../scheduler/scheduler.js';
 import { appendEvent } from '../store/events.js';
-import type { JobRunStatus } from '../store/jobs.js';
 import type { Redactor } from '../store/redact.js';
 import { inTransaction } from '../store/transaction.js';
 import type { Pacer } from '../usage/pacer.js';
@@ -129,7 +128,7 @@ async function publish(run: ReportWeek): Promise<() => Promise<void>> {
   return () => draft.followUp(doc);
 }
 
-async function attempt(run: ReportWeek, attempts: number): Promise<JobRunStatus> {
+async function attempt(run: ReportWeek, attempts: number): Promise<JobRunResult> {
   record(run, 'started');
   let followUp: () => Promise<void>;
   try {
@@ -143,19 +142,19 @@ async function attempt(run: ReportWeek, attempts: number): Promise<JobRunStatus>
   return 'ok';
 }
 
-async function runReportWeek(run: ReportWeek): Promise<JobRunStatus> {
+async function runReportWeek(run: ReportWeek): Promise<JobRunResult> {
   const records = recordsOf(run);
-  if (records.some((entry) => entry.status === 'ok' || entry.status === 'gave_up')) return 'skipped';
+  if (records.some((entry) => entry.status === 'ok' || entry.status === 'gave_up')) return { skipped: 'already_settled' };
   const attempts = records.filter((entry) => entry.status === 'started').length;
   if (attempts >= MAX_ATTEMPTS) {
     await giveUp(run, records.filter((entry) => entry.status === 'failed').at(-1)?.reason ?? 'a try was cut off before it finished');
-    return 'skipped';
+    return { skipped: 'attempts_used_up' };
   }
   const decision = await run.deps.pacer.admit({ priority: REPORT_PRIORITY, activeRuns: run.deps.activeRuns(), skipWeeklyPace: run.pastDeadline });
   if (decision.allow) return attempt(run, attempts);
   record(run, 'deferred', { reason: decision.reason });
   if (run.pastDeadline) await saveNotice(run, 'late', `usage limits held it back (${decision.reason})`);
-  return 'skipped';
+  return { skipped: decision.reason };
 }
 
 export function createReportRunner(deps: ReportRunnerDeps, reports: readonly WeeklyReport[]): JobRunner {
@@ -163,6 +162,6 @@ export function createReportRunner(deps: ReportRunnerDeps, reports: readonly Wee
     const report = reports.find((candidate) => candidate.name === job.name);
     if (report === undefined) throw new Error(`no report is defined for job ${job.name}`);
     const run = reportWeek(deps, report);
-    return run === undefined ? 'skipped' : runReportWeek(run);
+    return run === undefined ? { skipped: 'not_started_yet' } : runReportWeek(run);
   };
 }

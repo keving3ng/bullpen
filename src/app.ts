@@ -978,8 +978,6 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   });
   const blogRunners: Partial<Record<JobKind, JobRunner>> = config.blogSchedule === undefined ? {} : {
     blog: createBlogRunner({
-      db,
-      redactor,
       pacer,
       activeRuns: () => supervisor.activeRuns().length,
       draft: () => runBlogDraft({

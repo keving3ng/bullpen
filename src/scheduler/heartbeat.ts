@@ -13,7 +13,6 @@ import type { TurnOrigin } from '../leon/turn-context.js';
 import { appendEvent } from '../store/events.js';
 import { listActiveHolds } from '../store/holds.js';
 import type { TicketHold } from '../store/holds.js';
-import type { JobRunStatus } from '../store/jobs.js';
 import type { Redactor } from '../store/redact.js';
 import { START_TEXT_CHANGED_OUTCOME } from '../ticket-starts.js';
 import type { StartQuestion } from '../ticket-starts.js';
@@ -26,7 +25,7 @@ import { areStartsPaused } from '../usage/live-limits.js';
 import { PACER_DENIALS } from '../usage/pacer.js';
 import { recordP0Wait } from './p0-waits.js';
 import { canJoinNextWake, withPendingChanges } from './wake-batching.js';
-import type { JobRunner } from './scheduler.js';
+import type { JobRunner, JobRunResult } from './scheduler.js';
 import { errorMessage, isRecord } from '../errors.js';
 import { SerialQueue } from '../async.js';
 import { overallFull, repoFull } from '../repo-limit.js';
@@ -881,7 +880,7 @@ export function createHeartbeatRunners(deps: HeartbeatDeps): HeartbeatRunners {
   function serial<T>(work: () => Promise<T>): Promise<T> {
     return queue.run(work);
   }
-  const runBeat = async (options: HeartbeatOptions): Promise<JobRunStatus> => {
+  const runBeat = async (options: HeartbeatOptions): Promise<JobRunResult> => {
     const outcome = await serial(() => beat(deps, options));
     return outcome.wakeFailed ? 'error' : 'ok';
   };

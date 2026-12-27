@@ -204,24 +204,15 @@ export async function runBlogDraft(deps: BlogDraftDeps): Promise<number | undefi
 }
 
 export interface BlogRunnerDeps {
-  db: DatabaseSync;
-  redactor: Redactor;
   pacer: Pick<Pacer, 'admit'>;
   activeRuns: () => number;
   draft: () => Promise<number | undefined>;
 }
 
 export function createBlogRunner(deps: BlogRunnerDeps): JobRunner {
-  return async (_job, fireAt) => {
+  return async () => {
     const decision = await deps.pacer.admit({ priority: BLOG_PRIORITY, activeRuns: deps.activeRuns() });
-    if (!decision.allow) {
-      appendEvent(deps.db, deps.redactor, {
-        actor: BLOG_ACTOR,
-        kind: 'job_skipped',
-        payload: { job: BLOG_DRAFT_JOB, fireAt: fireAt.toISOString(), reason: 'pacer_denied' },
-      });
-      return 'skipped';
-    }
+    if (!decision.allow) return { skipped: decision.reason };
     await deps.draft();
     return 'ok';
   };

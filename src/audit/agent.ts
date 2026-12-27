@@ -5,7 +5,7 @@ import type { WorkbenchClient } from '../clients/workbench.js';
 import type { QueryFn } from '../leon/agent.js';
 import { MEMORY_LIST_SHAPE, MEMORY_READ_SHAPE } from '../leon/tools-memory.js';
 import type { MemoryReader } from '../leon/tools-memory.js';
-import type { JobRunner } from '../scheduler/scheduler.js';
+import type { JobRunner, JobSkip } from '../scheduler/scheduler.js';
 import { latestFireAtOrBefore, localParts, parseSchedule } from '../scheduler/schedule.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
@@ -453,24 +453,19 @@ function recordAudit(deps: AuditRunnerDeps, week: Date, status: AuditStatus, ext
   appendEvent(deps.db, deps.redactor, { actor: AUDIT_ACTOR, kind: 'audit', payload: { ...record } });
 }
 
-function giveUp(deps: AuditRunnerDeps, period: Date, reason: string): 'skipped' {
+function giveUp(deps: AuditRunnerDeps, period: Date, reason: string): JobSkip {
   recordAudit(deps, period, 'gave_up', { reason });
-  appendEvent(deps.db, deps.redactor, {
-    actor: AUDIT_ACTOR,
-    kind: 'job_skipped',
-    payload: { job: SELF_AUDIT_JOB, fireAt: period.toISOString(), reason: 'pacer_denied' },
-  });
-  return 'skipped';
+  return { skipped: reason };
 }
 
 function retriesLater(deps: AuditRunnerDeps, scope: AuditScope): boolean {
   return scope.cadence === 'weekly' && RETRY_AHEAD_DAYS.includes(localParts(deps.now(), deps.tz).weekday);
 }
 
-function deferOrGiveUp(deps: AuditRunnerDeps, scope: AuditScope, period: Date, reason: string): 'skipped' {
+function deferOrGiveUp(deps: AuditRunnerDeps, scope: AuditScope, period: Date, reason: string): JobSkip {
   if (retriesLater(deps, scope)) {
     recordAudit(deps, period, 'deferred', { reason, cadence: scope.cadence });
-    return 'skipped';
+    return { skipped: reason };
   }
   return giveUp(deps, period, reason);
 }
@@ -483,7 +478,7 @@ export function createAuditRunner(deps: AuditRunnerDeps): JobRunner {
   return async (job, fireAt) => {
     const scope = auditScopeFor(deps.phase, job.name);
     const period = periodOf(scope, fireAt, deps.tz);
-    if (isAuditWeekSettled(deps.db, period.toISOString())) return 'skipped';
+    if (isAuditWeekSettled(deps.db, period.toISOString())) return { skipped: 'already_settled' };
     const lastWeeklyTry = scope.cadence === 'weekly' && !retriesLater(deps, scope);
     const decision = await deps.pacer.admit({ priority: AUDIT_PRIORITY, activeRuns: deps.activeRuns(), skipWeeklyPace: lastWeeklyTry });
     if (!decision.allow) return deferOrGiveUp(deps, scope, period, decision.reason);

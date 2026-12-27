@@ -9,6 +9,7 @@ import type { Job } from '../store/jobs.js';
 import { Redactor } from '../store/redact.js';
 import { tokenReport } from './tokens.js';
 import { createReportRunner } from './weekly.js';
+import type { JobRunResult } from '../scheduler/scheduler.js';
 
 const TUE_0200 = new Date('2027-01-05T07:00:00Z');
 const JOB: Job = {
@@ -50,7 +51,7 @@ interface Harness {
   docs: CreateDocumentInput[];
   options: Options[];
   prompts: string[];
-  run: () => Promise<string>;
+  run: () => Promise<JobRunResult>;
 }
 
 function harness(macReportedThrough: string, ideas: Array<Record<string, unknown>> | Error, extraGaps: string[] = []): Harness {

@@ -11,6 +11,7 @@ import type { Job } from '../store/jobs.js';
 import { createBriefRunner, createDigestRunner } from './brief.js';
 import { createNotifier } from './notifier.js';
 import { SendFailure } from './send-failure.js';
+import type { JobRunResult } from '../scheduler/scheduler.js';
 
 const TZ = 'America/Toronto';
 const TUESDAY = new Date('2026-12-01T13:00:00Z');
@@ -53,8 +54,8 @@ function chatHarness(t: { after: (fn: () => void) => void }) {
     });
     const deps = { db, redactor, notifier, newsletter: true, tz: TZ, now: () => now, readyCount: async () => 0, missingKegTokens: async () => [] };
     const run = createBriefRunner(deps);
-    const digest = (fireAt: Date): Promise<string> => createDigestRunner(deps)({ ...job(undefined), name: 'weekly-digest', kind: 'digest' }, fireAt);
-    const brief = (fireAt: Date): Promise<string> => run(job(undefined), fireAt);
+    const digest = (fireAt: Date): Promise<JobRunResult> => createDigestRunner(deps)({ ...job(undefined), name: 'weekly-digest', kind: 'digest' }, fireAt);
+    const brief = (fireAt: Date): Promise<JobRunResult> => run(job(undefined), fireAt);
     const ask = (text: string): Promise<string> => notifier.notify({ kind: 'question', text, buttons: [{ label: 'Yes', data: `ask:${nextId}:0` }] });
     return { db, notifier, brief, digest, ask };
   };

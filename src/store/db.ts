@@ -656,6 +656,17 @@ CREATE TABLE IF NOT EXISTS run_messages (
   text TEXT NOT NULL,
   queued_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS refusals (
+  actor TEXT NOT NULL,
+  project TEXT NOT NULL,
+  ticket TEXT NOT NULL,
+  autonomous INTEGER NOT NULL,
+  cause TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  recorded_at INTEGER NOT NULL,
+  repeats INTEGER NOT NULL,
+  PRIMARY KEY (actor, project, ticket, autonomous)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS run_facts (
   run_id TEXT NOT NULL,
   name TEXT NOT NULL,

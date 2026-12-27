@@ -130,9 +130,9 @@ export interface JudgeRunnerDeps {
 
 export function createShadowJudgeRunner(deps: JudgeRunnerDeps): JobRunner {
   return async () => {
-    if (unjudgedTurns(deps.db, 1).length === 0) return 'skipped';
+    if (unjudgedTurns(deps.db, 1).length === 0) return { skipped: 'nothing_to_judge' };
     const decision = await deps.pacer.admit({ priority: JUDGE_PRIORITY, activeRuns: deps.activeRuns() });
-    if (!decision.allow) return 'skipped';
+    if (!decision.allow) return { skipped: decision.reason };
     await deps.judge();
     return 'ok';
   };

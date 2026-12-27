@@ -7,7 +7,13 @@ import type { Job, JobKind, JobRunStatus } from '../store/jobs.js';
 import type { Redactor } from '../store/redact.js';
 import { latestFireAtOrBefore, parseSchedule } from './schedule.js';
 
-export type JobRunner = (job: Job, fireAt: Date) => Promise<JobRunStatus>;
+export interface JobSkip {
+  skipped: string;
+}
+
+export type JobRunResult = Exclude<JobRunStatus, 'skipped'> | JobSkip;
+
+export type JobRunner = (job: Job, fireAt: Date) => Promise<JobRunResult>;
 
 export interface SchedulerDeps {
   db: DatabaseSync;
@@ -119,9 +125,14 @@ export class Scheduler {
 
   private async execute(job: Job, fireAt: Date, recordFire: boolean): Promise<JobRunStatus> {
     this.running.set(job.id, fireAt);
-    const status = await this.runGuarded(job, fireAt);
+    const result = await this.runGuarded(job, fireAt);
     this.running.delete(job.id);
+    const status = typeof result === 'object' ? 'skipped' : result;
     if (recordFire) markFired(this.deps.db, job.id, fireAt, status);
+    if (typeof result === 'object') {
+      this.logSkipped(job, fireAt, result.skipped);
+      return status;
+    }
     appendEvent(this.deps.db, this.deps.redactor, {
       actor: SCHEDULER_ACTOR,
       kind: 'job_run',
@@ -130,9 +141,9 @@ export class Scheduler {
     return status;
   }
 
-  private async runGuarded(job: Job, fireAt: Date): Promise<JobRunStatus> {
+  private async runGuarded(job: Job, fireAt: Date): Promise<JobRunResult> {
     const runner = this.deps.runners[job.kind];
-    if (runner === undefined) return 'skipped';
+    if (runner === undefined) return { skipped: 'no_runner' };
     try {
       return await runner(job, fireAt);
     } catch (error) {
@@ -146,7 +157,7 @@ export class Scheduler {
     }
   }
 
-  private logSkipped(job: Job, fireAt: Date, reason: SkipReason): void {
+  private logSkipped(job: Job, fireAt: Date, reason: string): void {
     appendEvent(this.deps.db, this.deps.redactor, {
       actor: SCHEDULER_ACTOR,
       kind: 'job_skipped',

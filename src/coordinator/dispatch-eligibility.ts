@@ -9,8 +9,8 @@ import { refuseHeldTicket } from '../holds.js';
 import type { Notice } from '../messaging/notifier.js';
 import { refuseEditedPrototypeTicket } from '../prototypes/approval.js';
 import { refusePrototypeStart } from '../prototypes/budget.js';
-import type { EventKind } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
+import type { Refusal } from '../store/refusals.js';
 import { areStartsPaused } from '../usage/live-limits.js';
 import { currentRunCeiling } from '../usage/pacer.js';
 import { githubAuthPauseReason, githubSecretsUsedBy, pauseCovers, pausedGithubSecrets } from './credential-pause.js';
@@ -22,8 +22,6 @@ export const HUMAN_ONLY_UNREADABLE_REASON = 'ticket labels unreadable, so a huma
 const STARTS_PAUSED = 'starts_paused';
 const STARTS_PAUSED_DETAIL = 'Kevin paused automatic starts (/pause); /resume lifts it';
 const GITHUB_AUTH_PAUSED = 'github_auth_paused';
-const HOLD_REFUSAL_LOG_MS = 30 * 60_000;
-const HOLD_REFUSAL_KEYS_MAX = 500;
 
 export interface EligibilityRequest {
   project: string;
@@ -35,11 +33,7 @@ export interface EligibilityRequest {
   usageOverride?: boolean;
 }
 
-export interface EventFields {
-  project: string;
-  ticket: string;
-  payload: Record<string, unknown>;
-}
+export type DispatchRefusal = Pick<Refusal, 'project' | 'ticket'> & { payload: Refusal['payload'] & { auto: boolean } };
 
 export type BillingConfirmation<Billing> = { refuse: () => GuardResult } | { billing: Billing | undefined };
 
@@ -78,7 +72,7 @@ export interface DispatchEligibilityDeps<Billing> {
   refuseDispatchHold: (ticket: WorkbenchTicket) => string | undefined;
   refuseSupervisedStart: (project: ProjectConfig, ticket: WorkbenchTicket) => string | undefined;
   refuseHeldProject: (ticket: WorkbenchTicket, project: ProjectConfig | undefined) => string | undefined;
-  event: (kind: EventKind, fields: EventFields) => void;
+  recordRefusal: (refusal: DispatchRefusal) => void;
 }
 
 interface AutomaticHold {
@@ -87,47 +81,45 @@ interface AutomaticHold {
 }
 
 export class DispatchEligibility<Billing> {
-  private readonly holdRefusalsLogged = new Map<string, number>();
-
   constructor(private readonly deps: DispatchEligibilityDeps<Billing>) {}
 
   async admit(input: EligibilityRequest): Promise<Admission<Billing>> {
     const request = { priority: input.priority, auto: input.autonomous };
     const held = refuseHeldTicket(this.deps.db, input.ticket, this.deps.now());
     if (held !== undefined) {
-      this.deps.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: held, ...request } });
+      this.deps.recordRefusal({ project: input.project, ticket: input.ticket, payload: { reason: held, ...request } });
       return { refused: { ok: false, reason: held } };
     }
     const hold = this.deps.dispatchHold();
     if (hold !== undefined) {
-      this.logHoldRefusal(input, hold, request);
+      this.deps.recordRefusal({ project: input.project, ticket: input.ticket, payload: { reason: 'healing_hold', detail: hold, ...request } });
       return { refused: { ok: false, reason: 'healing_hold' } };
     }
     const automaticHold = this.automaticHold(input);
     if (automaticHold !== undefined) {
-      this.logHoldRefusal(input, automaticHold.detail, request, automaticHold.reason);
+      this.deps.recordRefusal({ project: input.project, ticket: input.ticket, payload: { reason: automaticHold.reason, detail: automaticHold.detail, ...request } });
       return { refused: { ok: false, reason: automaticHold.reason } };
     }
     const deployPause = input.autonomous ? await this.deployPause(input.project, input.ticket) : undefined;
     if (deployPause !== undefined) {
-      this.logHoldRefusal(input, `Keg change request ${deployPause} is open`, request, DEPLOY_PAUSED);
+      this.deps.recordRefusal({ project: input.project, ticket: input.ticket, payload: { reason: DEPLOY_PAUSED, detail: `Keg change request ${deployPause} is open`, ...request } });
       return { refused: { ok: false, reason: DEPLOY_PAUSED } };
     }
     const authPause = this.githubAuthRefusal(input);
     if (authPause !== undefined) {
-      this.deps.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: GITHUB_AUTH_PAUSED, detail: authPause, ...request } });
+      this.deps.recordRefusal({ project: input.project, ticket: input.ticket, payload: { reason: GITHUB_AUTH_PAUSED, detail: authPause, ...request } });
       return { refused: { ok: false, reason: GITHUB_AUTH_PAUSED } };
     }
     const requested = this.deps.config.projects.find((candidate) => candidate.name === input.project);
     if (input.autonomous && input.approvedFingerprint === undefined && requested !== undefined && this.deps.isProtectedProject(requested)) {
-      this.deps.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: 'start_unapproved', ...request } });
+      this.deps.recordRefusal({ project: input.project, ticket: input.ticket, payload: { reason: 'start_unapproved', ...request } });
       return { refused: { ok: false, reason: 'start_unapproved' } };
     }
     const prototypeRefusal = input.autonomous && requested !== undefined
       ? refusePrototypeStart(this.deps.db, requested, input.ticket, this.activeProjectNames(), this.deps.config.projects)
       : undefined;
     if (prototypeRefusal !== undefined) {
-      this.deps.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: 'prototype_limit', detail: prototypeRefusal, ...request } });
+      this.deps.recordRefusal({ project: input.project, ticket: input.ticket, payload: { reason: 'prototype_limit', detail: prototypeRefusal, ...request } });
       return { refused: { ok: false, reason: 'prototype_limit' } };
     }
     const billing = await this.deps.admitBilling(input, request);
@@ -135,24 +127,24 @@ export class DispatchEligibility<Billing> {
     const knownProjects = this.deps.config.projects.map((project) => project.name);
     const preview = previewDispatch(this.deps.db, { ...input, knownProjects, runCeiling: currentRunCeiling(this.deps.db, new Date(), this.deps.config.runLimits) });
     if (!preview.ok) {
-      this.deps.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: preview.reason, ...request } });
+      this.deps.recordRefusal({ project: input.project, ticket: input.ticket, payload: { reason: preview.reason, ...request } });
       return { refused: preview };
     }
     const guardedProject = this.deps.config.projects.find((candidate) => candidate.name === input.project);
     const missingGuardedUser = guardedProject === undefined ? undefined : guardedRunRefusal(this.deps.config, guardedProject);
     if (missingGuardedUser !== undefined) {
-      this.deps.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: 'guarded_user_missing', detail: missingGuardedUser, ...request } });
+      this.deps.recordRefusal({ project: input.project, ticket: input.ticket, payload: { reason: 'guarded_user_missing', detail: missingGuardedUser, ...request } });
       return { refused: { ok: false, reason: 'guarded_user_missing' } };
     }
     const missingPrototypeUser = guardedProject === undefined ? undefined : prototypeRunRefusal(this.deps.config, guardedProject);
     if (missingPrototypeUser !== undefined) {
-      this.deps.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: 'prototype_user_missing', detail: missingPrototypeUser, ...request } });
+      this.deps.recordRefusal({ project: input.project, ticket: input.ticket, payload: { reason: 'prototype_user_missing', detail: missingPrototypeUser, ...request } });
       return { refused: { ok: false, reason: 'prototype_user_missing' } };
     }
     if (this.guardedRunConflict(input.project)) return { refused: this.refuseGuardedConflict(input, request) };
     const labelRead = await this.humanOnlyRefusal(input, requested);
     if ('reason' in labelRead) {
-      this.deps.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: labelRead.reason, detail: labelRead.detail, ...request } });
+      this.deps.recordRefusal({ project: input.project, ticket: input.ticket, payload: { reason: labelRead.reason, detail: labelRead.detail, ...request } });
       return { refused: { ok: false, reason: labelRead.reason } };
     }
     return { ticket: labelRead.ticket, confirmBilling: billing.confirm };
@@ -168,7 +160,7 @@ export class DispatchEligibility<Billing> {
     const knownProjects = this.deps.config.projects.map((project) => project.name);
     const guard = checkDispatch(this.deps.db, { ...input, knownProjects, runCeiling: currentRunCeiling(this.deps.db, new Date(), this.deps.config.runLimits) });
     if (!guard.ok) {
-      this.deps.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: guard.reason, ...request } });
+      this.deps.recordRefusal({ project: input.project, ticket: input.ticket, payload: { reason: guard.reason, ...request } });
       return { refused: () => guard };
     }
     if (this.guardedRunConflict(input.project)) return { refused: () => this.refuseGuardedConflict(input, request) };
@@ -176,7 +168,7 @@ export class DispatchEligibility<Billing> {
     const target = { project: this.deps.projectNamed(input.project), ticketId: input.ticket, directive: this.directiveFor(guard.directiveId) };
     const workDir = runPaths(this.deps.config.dataDir, target.project.name, target.ticketId, runId, sandboxOf(target.project)).workDir;
     if (this.deps.isCleaningWorkDir(workDir)) {
-      this.deps.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: 'repo_busy', detail: 'the self-check is removing a leftover work dir of this ticket', ...request } });
+      this.deps.recordRefusal({ project: input.project, ticket: input.ticket, payload: { reason: 'repo_busy', detail: 'the self-check is removing a leftover work dir of this ticket', ...request } });
       return { refused: () => ({ ok: false, reason: 'repo_busy' }) };
     }
     const latePrototype = input.autonomous
@@ -184,13 +176,13 @@ export class DispatchEligibility<Billing> {
         ?? refusePrototypeStart(this.deps.db, target.project, input.ticket, this.activeProjectNames(), this.deps.config.projects)
       : undefined;
     if (latePrototype !== undefined) {
-      this.deps.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: 'prototype_limit', detail: latePrototype, ...request } });
+      this.deps.recordRefusal({ project: input.project, ticket: input.ticket, payload: { reason: 'prototype_limit', detail: latePrototype, ...request } });
       return { refused: () => ({ ok: false, reason: 'prototype_limit' }) };
     }
     if (this.guardedRunConflict(input.project)) return { refused: () => this.refuseGuardedConflict(input, request) };
     const lateHold = this.automaticHold(input);
     if (lateHold !== undefined) {
-      this.logHoldRefusal(input, lateHold.detail, request, lateHold.reason);
+      this.deps.recordRefusal({ project: input.project, ticket: input.ticket, payload: { reason: lateHold.reason, detail: lateHold.detail, ...request } });
       return { refused: () => ({ ok: false, reason: lateHold.reason }) };
     }
     const billing = admission.confirmBilling();
@@ -213,8 +205,8 @@ export class DispatchEligibility<Billing> {
     return active.some((running) => sandboxOf(running) !== 'coord');
   }
 
-  private refuseGuardedConflict(input: EligibilityRequest, request: Record<string, unknown>): GuardResult {
-    this.deps.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: 'guarded_run_exclusive', ...request } });
+  private refuseGuardedConflict(input: EligibilityRequest, request: { priority: number; auto: boolean }): GuardResult {
+    this.deps.recordRefusal({ project: input.project, ticket: input.ticket, payload: { reason: 'guarded_run_exclusive', ...request } });
     return { ok: false, reason: 'guarded_run_exclusive' };
   }
 
@@ -223,17 +215,6 @@ export class DispatchEligibility<Billing> {
     const release = this.deps.releaseHold();
     if (release !== undefined) return { reason: RELEASE_WAITING, detail: release };
     return areStartsPaused(this.deps.db) ? { reason: STARTS_PAUSED, detail: STARTS_PAUSED_DETAIL } : undefined;
-  }
-
-  private logHoldRefusal(input: EligibilityRequest, hold: string, request: Record<string, unknown>, reason: 'healing_hold' | AutomaticHold['reason'] | typeof DEPLOY_PAUSED = 'healing_hold'): void {
-    const condition = hold.split(':', 1)[0] ?? hold;
-    const key = `${input.project}:${input.ticket}:${reason}:${condition}`;
-    const now = this.deps.now().getTime();
-    const last = this.holdRefusalsLogged.get(key);
-    if (last !== undefined && now - last < HOLD_REFUSAL_LOG_MS) return;
-    if (this.holdRefusalsLogged.size > HOLD_REFUSAL_KEYS_MAX) this.holdRefusalsLogged.clear();
-    this.holdRefusalsLogged.set(key, now);
-    this.deps.event('refused', { project: input.project, ticket: input.ticket, payload: { reason, detail: hold, ...request } });
   }
 
   private activeProjectNames(): string[] {

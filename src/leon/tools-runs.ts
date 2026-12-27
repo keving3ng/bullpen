@@ -11,6 +11,7 @@ import { capabilityRefusal, preflightTicket } from '../triage/preflight.js';
 import { ruleFiredNotice } from '../messaging/notice-text.js';
 import { summaryPhrase, ticketSummary } from '../store/ticket-summaries.js';
 import { appendEvent } from '../store/events.js';
+import { recordRefusal } from '../store/refusals.js';
 import { listRecentRuns } from '../store/runs.js';
 import { START_UNAPPROVED_REASON } from '../ticket-starts.js';
 import { isFromOutside, recordOutsideApproval, refuseUnapprovedExternalTicket, ticketFingerprint } from '../triage/approval.js';
@@ -93,7 +94,7 @@ export function ticketPrefixRefusal(id: string, project: ProjectConfig, projects
 }
 
 function refuseDispatch(deps: LeonToolDeps, project: string, ticket: string, reason: string): string {
-  appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', project, ticket, payload: { reason } });
+  recordRefusal(deps.db, deps.redactor, deps.now?.() ?? new Date(), { actor: LEON_ACTOR, project, ticket, autonomous: deps.turn.current().kind !== 'kevin_telegram', payload: { reason } });
   return `refused: ${reason}`;
 }
 

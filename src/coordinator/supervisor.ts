@@ -48,6 +48,7 @@ import { SecretError } from '../secrets.js';
 import type { SecretName } from '../secrets.js';
 import { appendEvent } from '../store/events.js';
 import type { EventKind } from '../store/events.js';
+import { recordRefusal } from '../store/refusals.js';
 import type { Redactor } from '../store/redact.js';
 import { isMemoryProjectName, projectAreaOf, pruneArea, sharedAreaOf } from '../memory/areas.js';
 import { fenceUntrusted } from '../untrusted.js';
@@ -126,7 +127,7 @@ import { configChangeResumeNote, waitersOf } from './config-change.js';
 import { deployRetryResumeNote, mayRedeploy, recordDeployReport } from './deploy-retry.js';
 import { activeHold } from '../store/holds.js';
 import { DispatchEligibility } from './dispatch-eligibility.js';
-import type { BillingAdmission, BillingConfirmation } from './dispatch-eligibility.js';
+import type { BillingAdmission, BillingConfirmation, DispatchRefusal } from './dispatch-eligibility.js';
 import { deadlockPromptNote } from './reviewer-deadlock.js';
 import type { EditResult, Notice } from '../messaging/notifier.js';
 import { AwaitingDeploys } from './awaiting-deploy.js';
@@ -598,7 +599,7 @@ export class Supervisor {
     const request = { priority: input.priority, auto: input.autonomous };
     const held = this.containerHold(input);
     if (held !== undefined) {
-      this.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: held, ...request } });
+      this.recordRefusal({ project: input.project, ticket: input.ticket, payload: { reason: held, ...request } });
       return { ok: false, reason: held };
     }
     const admission = await this.eligibility.admit(input);
@@ -606,7 +607,7 @@ export class Supervisor {
     const runId = this.nextRunId();
     const step = await this.kegCredentialFor(input, runId);
     if ('refusal' in step) {
-      this.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: step.refusal, ...request } });
+      this.recordRefusal({ project: input.project, ticket: input.ticket, payload: { reason: step.refusal, ...request } });
       return { ok: false, reason: step.refusal };
     }
     const authorization = this.eligibility.authorize(input, admission, runId, step.credential);
@@ -737,7 +738,7 @@ export class Supervisor {
   private refusePacer(input: DispatchRequest, refusal: PacerRefusal, request: { priority: number; auto: boolean }): GuardResult {
     const refresh = refusal.usageRefresh === undefined ? {} : { usageRefresh: refusal.usageRefresh };
     const payload = { reason: refusal.reason, band: refusal.band, retryAt: refusal.retryAt ?? null, ...refresh, ...request };
-    this.event('refused', { project: input.project, ticket: input.ticket, payload });
+    this.recordRefusal({ project: input.project, ticket: input.ticket, payload });
     return { ok: false, reason: refusal.reason };
   }
 
@@ -1133,7 +1134,7 @@ export class Supervisor {
       refuseDispatchHold,
       refuseHeldProject,
       refuseSupervisedStart,
-      event: (kind, fields) => this.event(kind, fields),
+      recordRefusal: (refusal) => this.recordRefusal(refusal),
     });
   }
 
@@ -3074,6 +3075,10 @@ export class Supervisor {
 
   private runEvent(run: ActiveRun, kind: EventKind, payload: Record<string, unknown>): void {
     this.event(kind, { project: run.project.name, ticket: run.ticketId, directive: run.directive.id, payload });
+  }
+
+  private recordRefusal(refusal: DispatchRefusal): void {
+    recordRefusal(this.deps.db, this.deps.redactor, this.deps.now(), { actor: SUPERVISOR_ACTOR, autonomous: refusal.payload.auto, ...refusal });
   }
 
   private event(

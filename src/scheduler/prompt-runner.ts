@@ -1,8 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { Leon } from '../leon/agent.js';
 import type { Notifier } from '../messaging/notifier.js';
-import type { Job, JobRunStatus } from '../store/jobs.js';
-import type { JobRunner } from './scheduler.js';
+import type { Job } from '../store/jobs.js';
+import type { JobRunner, JobRunResult } from './scheduler.js';
 
 export interface PromptRunnerDeps {
   leon: Pick<Leon, 'handle'>;
@@ -21,7 +21,7 @@ export function jobHeader(job: Job): string {
 }
 
 export function createPromptRunner(deps: PromptRunnerDeps): JobRunner {
-  return async (job: Job): Promise<JobRunStatus> => {
+  return async (job: Job): Promise<JobRunResult> => {
     const origin = { kind: 'job' as const, jobId: job.id, directiveId: job.directiveId };
     const reply = await deps.leon.handle(`${jobHeader(job)}\n${job.prompt}`, origin);
     if (job.delivery !== 'telegram') return 'ok';

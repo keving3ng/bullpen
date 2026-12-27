@@ -2,7 +2,7 @@ import type { StoredEvent } from '../store/events.js';
 
 const PUBLIC_FIELDS: ReadonlyMap<string, readonly string[]> = new Map<string, readonly string[]>([
   ['dispatch', ['runId', 'priority', 'auto', 'usageOverride']],
-  ['refused', ['reason', 'detail', 'tool', 'stage', 'priority', 'auto', 'blogPostId']],
+  ['refused', ['reason', 'detail', 'tool', 'stage', 'priority', 'auto', 'blogPostId', 'repeats', 'repeatedReason']],
   ['tool_use', ['name', 'command']],
   ['subagent_start', ['name']],
   ['subagent_stop', []],

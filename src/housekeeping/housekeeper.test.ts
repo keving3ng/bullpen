@@ -139,7 +139,7 @@ test('BULLPEN-212: a paused Bullpen runs nothing, and one failed removal is repo
   await h.housekeeper.tap(button(h.notices[0], 0));
   h.removed.length = 0;
   h.flags.autonomy = false;
-  assert.equal(await h.housekeeper.runJob(JOB), 'skipped');
+  assert.deepEqual(await h.housekeeper.runJob(JOB), { skipped: 'autonomy_paused' });
   assert.deepEqual(h.removed, []);
   h.flags.autonomy = true;
   h.failing.add('a');

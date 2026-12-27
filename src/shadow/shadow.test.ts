@@ -197,7 +197,7 @@ test('BULLPEN-129: the nightly judge stores a verdict and reason per turn, skips
   const stub = { id: 1, name: 'shadow-judge', kind: 'shadow_judge', schedule: 'daily 04:00', prompt: '', delivery: 'none', active: true, directiveId: undefined, lastFireAt: undefined } as const;
   assert.equal(await runner(stub, NOW), 'ok');
   db.prepare('UPDATE shadow_turns SET verdict = ?').run('same');
-  assert.equal(await runner(stub, NOW), 'skipped');
+  assert.deepEqual(await runner(stub, NOW), { skipped: 'nothing_to_judge' });
   assert.equal(judged, 1);
 });
 

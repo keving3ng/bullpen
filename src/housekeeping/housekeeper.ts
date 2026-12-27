@@ -5,7 +5,7 @@ import { plainRefs } from '../messaging/plain-refs.js';
 import { parseSchedule } from '../scheduler/schedule.js';
 import { appendEvent } from '../store/events.js';
 import { housekeepingJobName } from '../store/jobs.js';
-import type { JobRunStatus } from '../store/jobs.js';
+import type { JobRunResult } from '../scheduler/scheduler.js';
 import type { HousekeepingContext, HousekeepingTask, Plan, Removable } from './task.js';
 
 const ACTOR = 'bullpen';
@@ -105,11 +105,11 @@ export class Housekeeper {
 
   constructor(private readonly deps: HousekeeperDeps) {}
 
-  runJob(jobName: string): Promise<JobRunStatus> {
+  runJob(jobName: string): Promise<JobRunResult> {
     return this.queue.run(async () => {
       const task = this.deps.tasks.find((each) => housekeepingJobName(each.name) === jobName);
       if (task === undefined) throw new Error(`no housekeeping task for job ${jobName}`);
-      if (!this.deps.autonomyAllowed()) return 'skipped';
+      if (!this.deps.autonomyAllowed()) return { skipped: 'autonomy_paused' };
       const plan = await task.plan(this.deps.context);
       const problems = isApproved(this.deps.context.db, task.name) ? await this.runApproved(task, plan) : await this.propose(task, plan);
       return problems.length > 0 ? 'error' : 'ok';

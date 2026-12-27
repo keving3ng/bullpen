@@ -290,20 +290,15 @@ export interface TriageRunnerDeps {
 }
 
 export function createTriageRunner(deps: TriageRunnerDeps): JobRunner {
-  return async (_job, fireAt) => {
+  return async () => {
     const decision = await deps.pacer.admit({ priority: TRIAGE_PRIORITY, activeRuns: deps.activeRuns() });
     if (!decision.allow) {
-      appendEvent(deps.db, deps.redactor, {
-        actor: TRIAGE_ACTOR,
-        kind: 'job_skipped',
-        payload: { job: TRIAGE_JOB_NAME, fireAt: fireAt.toISOString(), reason: 'pacer_denied' },
-      });
       try {
         await deps.sweepOnly?.();
       } catch (error) {
         appendEvent(deps.db, deps.redactor, { actor: TRIAGE_ACTOR, kind: 'error', payload: { stage: 'capability_sweep', message: errorMessage(error) } });
       }
-      return 'skipped';
+      return { skipped: decision.reason };
     }
     await deps.triage();
     return 'ok';

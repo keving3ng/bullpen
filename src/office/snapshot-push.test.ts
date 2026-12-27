@@ -257,7 +257,7 @@ test('pushAfterJob returns the runner result and pushes after it; no push when t
   const fireAt = new Date();
   assert.equal(await pushAfterJob(async () => 'ok', push)(job, fireAt), 'ok');
   assert.equal(pushes, 1);
-  assert.equal(await pushAfterJob(async () => 'skipped', push)(job, fireAt), 'skipped');
+  assert.deepEqual(await pushAfterJob(async () => ({ skipped: 'paused' }), push)(job, fireAt), { skipped: 'paused' });
   assert.equal(pushes, 2);
   await assert.rejects(pushAfterJob(async () => { throw new Error('beat failed'); }, push)(job, fireAt));
   assert.equal(pushes, 2);

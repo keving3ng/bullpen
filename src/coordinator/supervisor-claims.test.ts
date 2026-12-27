@@ -11,6 +11,7 @@ import { listRecentRuns } from '../store/runs.js';
 import { recordGithubAuthAccepted, recordGithubAuthFailure } from './credential-pause.js';
 import type { AgentRunReport, DispatchRecord } from '../clients/workbench.js';
 import { Pacer } from '../usage/pacer.js';
+import type { PacerDenial } from '../usage/pacer.js';
 import { recordReadings } from '../usage/readings.js';
 import { readRunState } from '../store/run-state.js';
 import type { RunSummary } from './supervisor.js';
@@ -1128,4 +1129,33 @@ test('concurrent dispatches are admitted one at a time', async () => {
   assert.equal(a.ok, true);
   assert.deepEqual(b, { ok: false, reason: 'concurrency' });
   await h.sup.whenIdle(a.runId ?? '');
+});
+
+test('BULLPEN-195: a repeated refusal of a ticket is logged once, then again with its count when the reason changes or after six hours', async () => {
+  const options: FakeOptions = { now: new Date('2026-12-01T12:00:00Z'), pacer: () => ({ ...recordingPacer({ allow: true, band: 'daytime' }).pacer, admit: async () => ({ allow: false, band: 'daytime', reason, retryAt: undefined }) }) };
+  let reason: PacerDenial = 'stale_usage';
+  const h = makeHarness(options);
+  const refuse = async (at: string, why: PacerDenial, ticket = TICKET_ID, autonomous = true): Promise<void> => {
+    options.now = new Date(at);
+    reason = why;
+    assert.deepEqual(await h.sup.dispatch({ project: 'overpour', ticket, directiveId: 0, ...QUEUE_DISPATCH, autonomous }), { ok: false, reason: why });
+  };
+  const logged = (): unknown[] => h.events().filter((event) => event.kind === 'refused')
+    .map((event) => [event.ticket, event.payload['reason'], event.payload['repeats'], event.payload['repeatedReason']]);
+  await refuse('2026-12-01T12:00:00Z', 'stale_usage');
+  await refuse('2026-12-01T12:30:00Z', 'stale_usage');
+  await refuse('2026-12-01T17:59:59Z', 'stale_usage');
+  const once = [TICKET_ID, 'stale_usage', undefined, undefined];
+  assert.deepEqual(logged(), [once], 'repeats inside six hours are only counted');
+  await refuse('2026-12-01T18:00:00Z', 'stale_usage');
+  const afterSixHours = [TICKET_ID, 'stale_usage', 2, 'stale_usage'];
+  assert.deepEqual(logged(), [once, afterSixHours]);
+  await refuse('2026-12-01T18:10:00Z', 'stale_usage');
+  await refuse('2026-12-01T18:20:00Z', 'concurrency');
+  const changed = [TICKET_ID, 'concurrency', 1, 'stale_usage'];
+  assert.deepEqual(logged(), [once, afterSixHours, changed]);
+  await refuse('2026-12-01T18:20:00Z', 'concurrency', 'OVERPOUR-99');
+  assert.deepEqual(logged().at(-1), ['OVERPOUR-99', 'concurrency', undefined, undefined], 'another ticket has its own record');
+  await refuse('2026-12-01T18:21:00Z', 'concurrency', TICKET_ID, false);
+  assert.deepEqual(logged().at(-1), [TICKET_ID, 'concurrency', undefined, undefined], "an automatic refusal does not hide the refusal of Kevin's own start");
 });

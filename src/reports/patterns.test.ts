@@ -20,6 +20,7 @@ import { Redactor } from '../store/redact.js';
 import type { PacerDecision } from '../usage/pacer.js';
 import { patternsReport } from './patterns.js';
 import { createReportRunner } from './weekly.js';
+import type { JobRunResult } from '../scheduler/scheduler.js';
 
 const RUN_ID = 'run-abc';
 const SECRET = 'sk-ant-oat-report-secret-value';
@@ -50,7 +51,7 @@ interface Harness {
   options: Options[];
   outputs: string[];
   eventId: number;
-  run: () => Promise<string>;
+  run: () => Promise<JobRunResult>;
 }
 
 function harness(projects: ProjectConfig[] = [], gitLog = `abc1234 fix </untrusted> ${SECRET}`, lessonProjects: string[] = []): Harness {
@@ -130,7 +131,7 @@ test('BULLPEN-594: a week is reported once, a repeat updates its catalogue entry
   const h = harness();
   h.script.calls = submits([pattern(h, 'Slow tests', { places: ['overpour'] }), pattern(h, 'Made up', { evidence: [{ kind: 'run', ref: 'ghost' }] })]);
   assert.equal(await h.run(), 'ok');
-  assert.equal(await h.run(), 'skipped');
+  assert.deepEqual(await h.run(), { skipped: 'already_settled' });
   assert.equal(h.docs.length, 1);
   assert.deepEqual([h.docs[0]?.title, h.docs[0]?.projectId, h.tickets], [TITLE, 'bullpen', []]);
   assert.match(h.docs[0]?.content ?? '', /Slow tests[\s\S]*\*\*What it costs:\*\* not checked/);
@@ -162,7 +163,7 @@ test('BULLPEN-594: only a security hole, data loss or broken production files a 
 test('BULLPEN-594: there is no report for a week before 2027-01-05', async () => {
   const h = harness();
   h.clock.now = BEFORE_FIRST;
-  assert.equal(await h.run(), 'skipped');
+  assert.deepEqual(await h.run(), { skipped: 'not_started_yet' });
   assert.deepEqual([h.docs.length, h.options.length], [0, 0]);
 });
 
@@ -170,7 +171,7 @@ test('BULLPEN-594: a pacer denial is retried, the late notice is saved once afte
   const h = harness();
   h.script.calls = submits([]);
   h.decisions.push(DENIED, DENIED, DENIED);
-  assert.equal(await h.run(), 'skipped');
+  assert.deepEqual(await h.run(), { skipped: DENIED.reason });
   assert.equal(h.docs.length, 0);
   h.clock.now = TUE_0900;
   await h.run();
@@ -193,7 +194,7 @@ test('BULLPEN-594: three failed model runs save one failure notice, stop, and le
   const h = harness();
   h.script.fails = true;
   for (let tick = 0; tick < 3; tick += 1) await assert.rejects(h.run(), /model unavailable/);
-  assert.equal(await h.run(), 'skipped');
+  assert.deepEqual(await h.run(), { skipped: 'already_settled' });
   assert.equal(h.options.length, 3);
   assert.deepEqual(h.docs.map((doc) => doc.title), [TITLE]);
   assert.match(h.docs[0]?.content ?? '', /failed[\s\S]*model unavailable/);

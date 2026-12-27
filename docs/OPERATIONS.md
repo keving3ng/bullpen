@@ -1337,7 +1337,10 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
 Coordinators and Leon run on Kevin's Claude subscription. Before every dispatch the supervisor
 asks the pacer, which keeps a daytime reserve, spends overnight, and refuses dispatch while a
 usage window is exhausted. A refusal is a `refused` event whose payload has the reason, the
-band and `retryAt` (Unix seconds, when known). Leon sees `refused: <reason>`, and his
+band and `retryAt` (Unix seconds, when known). The same start refusal of the same ticket (same reason and, before
+any `:`, same detail) is logged once, then again when it changes or after six hours; that next event carries the
+number left out (`repeats`) and their reason (`repeatedReason`). Starts Kevin asks for are counted apart from automatic
+ones, so an automatic refusal never hides his (BULLPEN-195). Leon sees `refused: <reason>`, and his
 `usage_status` tool shows the band, the latest window readings, any pause, and the last
 decision.
 
@@ -1448,7 +1451,8 @@ otherwise the reason is `daytime_reserve`.
   restart: stale refusals then carry `usageRefresh: "unavailable"` and no `retryAt`, and the pacer
   learns usage only from coordinator and Leon `rate_limit_event`s. The share of start refusals that
   were `stale_usage` over the last day (target under 10%):
-  `SELECT COUNT(*) AS refusals, ROUND(100.0 * SUM(json_extract(payload, '$.reason') = 'stale_usage') / COUNT(*), 1) AS stale_pct FROM events WHERE kind = 'refused' AND ts >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 day');`
+  `SELECT SUM(1 + COALESCE(json_extract(payload, '$.repeats'), 0)) AS refusals, ROUND(100.0 * SUM((json_extract(payload, '$.reason') = 'stale_usage') + CASE json_extract(payload, '$.repeatedReason') WHEN 'stale_usage' THEN json_extract(payload, '$.repeats') ELSE 0 END) / SUM(1 + COALESCE(json_extract(payload, '$.repeats'), 0)), 1) AS stale_pct FROM events WHERE kind = 'refused' AND ts >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 day');`
+  Repeats that no later event has counted yet are in the `refusals` table (`repeats`).
 - **Usage turn (BULLPEN-603):** when the usage call gives no rate limits, the probe takes one Haiku turn with no
   tools, settings or MCP servers and reads its `rate_limit_event`. This works with the inference-only setup token,
   so it costs a few hundred tokens at most once every 5 min, only when a stale reading is about to be decided on.
@@ -1790,8 +1794,8 @@ the Telegram client.
 The scheduler checks the `jobs` table every 60 s (local `BULLPEN_TZ` time). It runs a job once
 per fire time. A fire time missed while Bullpen was down runs once on start if it is at most 3 h
 late; older ones are logged `job_skipped` (reason `missed`). A job still running when its next fire
-time comes is skipped (`still_running`). Each run logs `job_run` with its status (`ok`, `skipped`,
-`error`); a job that throws logs an `error` event (`stage: job`) and never stops the loop.
+time comes is skipped (`still_running`). Each run logs `job_run` with its status (`ok` or `error`); a job that
+decides not to run logs one `job_skipped` with its reason instead, for example the pacer's `stale_usage` (BULLPEN-195); a job that throws logs an `error` event (`stage: job`) and never stops the loop.
 
 Seeded at every start (`INSERT OR IGNORE`; only the heartbeat schedule is refreshed from
 `BULLPEN_HEARTBEAT_MINUTES`, and a job's `active` flag is never touched):
@@ -2349,8 +2353,8 @@ a finding in category `security`, or a newly proven lesson sends it to Kevin's r
 - Pacing: `self-audit` fires Saturday 01:00 and asks the pacer as a P2 autonomous job. On a denial it
   logs an `audit` event (`status: deferred`) and `self-audit-retry` tries again Sunday and Monday 01:00.
   The Monday try skips the weekly pace line (BULLPEN-589), so a week that runs ahead of pace does not drop the
-  review; the pause, the hard ceiling and the five-hour limits still apply. A denial on Monday gives up for the week: an `audit` event (`status: gave_up`) and `job_skipped`
-  (`job: self-audit`, `reason: pacer_denied`). Once a week's audit is `ok` or `failed`, the retries do nothing.
+  review; the pause, the hard ceiling and the five-hour limits still apply. A denial on Monday gives up for the week: an `audit` event (`status: gave_up`) and, as
+  on every denied try, `job_skipped` with the pacer's reason. Once a week's audit is `ok` or `failed`, the retries do nothing.
 - The weekly digest shows `Weekly review: <n> findings for review (<doc id>)` (or `<n> findings, no decision needed`) for a document filed in the last 7 days.
 
 ## Lessons (BULLPEN-265)
@@ -2513,7 +2517,7 @@ to Ready, or blocks it with a question for Kevin when that would mean guessing. 
   Failed queries count here per ticket, separately from the run's 3-in-a-row stop. Each run logs a `triage_run` event with the
   number stuck; `triage_status` and the brief report it.
 - **Pacing:** each run asks the pacer as P3, and asks again every 5 tickets; a denial before the run
-  logs `job_skipped` (`job: backlog-triage`, `reason: pacer_denied`), a denial during it ends the run.
+  logs `job_skipped` (`job: backlog-triage`, with the pacer's reason), a denial during it ends the run.
 - **Events:** one `triage` event per triaged ticket (actor `triage`; payload: ticket, project, action,
   names of the fields changed, whether the comment was posted; the question, options and whether it is
   the provenance question for `blocked`; the original's id for `duplicate`; never ticket text). A
@@ -2831,7 +2835,7 @@ Opt-in (`BULLPEN_BLOG_SCHEDULE`). A separate drafting agent writes posts for Leo
 kgeng.dev from Bullpen's records. Nothing is published without Kevin's exact `/publish <id>`, and
 publishing is code, not an agent.
 
-- **Drafting** (`blog-draft`, kind `blog`, a P2 pacer job; a denial logs `job_skipped`, `reason: pacer_denied`):
+- **Drafting** (`blog-draft`, kind `blog`, a P2 pacer job; a denial logs `job_skipped` with the pacer's reason):
   its own SDK query (`claude-sonnet-5-6`, at most 30 turns, 15 min), never Leon's conversation, on a
   freshly read `claude-oauth-token`. Its MCP server `bullpen-blog` has exactly `blog_sources` (recent
   posts and slugs, recent runs), the self-audit's five read tools and `submit_draft { title ≤ 100 one
@@ -3147,8 +3151,8 @@ hard limits (2 h per run, BULLPEN-70's 45 min per command and memory cap, startu
   for a `denied_paths` project), then push or cherry-pick it. Saved branches are not pruned automatically: delete one
   with `git branch -D` once it is recovered.
 - **Dispatch hold.** While memory, disk or an unreachable service holds dispatch, every dispatch (Kevin's, Leon's and
-  the heartbeat's) is refused with reason `healing_hold` (a `refused` event naming the condition, at most once per
-  ticket and holding condition every 30 min). The hold lifts by
+  the heartbeat's) is refused with reason `healing_hold` (a `refused` event naming the condition; repeats are
+  counted, not logged, as "Usage pacer" says). The hold lifts by
   itself when the condition clears.
 
 | Condition (`BULLPEN_HEALING_DISABLE` name) | Detected when | Fixes, in order (attempt limit) | Then |

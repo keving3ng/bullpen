@@ -138,7 +138,7 @@ export async function loadApproveToken(
 
 export function createBoardroomAskRunner(deps: Omit<AskPostDeps, 'asks'> & { asks: WorkbenchAskClient | undefined }): JobRunner {
   return async () => {
-    if (deps.asks === undefined) return 'skipped';
+    if (deps.asks === undefined) return { skipped: 'no_approve_token' };
     try {
       await postOpenAsks({ ...deps, asks: deps.asks });
       return 'ok';

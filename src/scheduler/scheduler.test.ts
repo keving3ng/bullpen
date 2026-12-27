@@ -4,10 +4,10 @@ import { proposeStandingDirective, setDirectiveActive } from '../directives.js';
 import { openDatabase } from '../store/db.js';
 import { listEvents } from '../store/events.js';
 import { insertJob, listJobs } from '../store/jobs.js';
-import type { Job, JobRunStatus } from '../store/jobs.js';
+import type { Job } from '../store/jobs.js';
 import { Redactor } from '../store/redact.js';
 import { Scheduler } from './scheduler.js';
-import type { JobRunner } from './scheduler.js';
+import type { JobRunner, JobRunResult } from './scheduler.js';
 
 const TZ = 'America/Toronto';
 const BRIEF_FIRE = '2026-12-02T13:00:00.000Z';
@@ -98,11 +98,11 @@ test('prompt job with inactive directive is skipped', async () => {
 });
 
 test('overlapping fire skipped', async () => {
-  let release: (status: JobRunStatus) => void = () => undefined;
+  let release: (status: JobRunResult) => void = () => undefined;
   const calls: string[] = [];
   const { db, scheduler, clock } = setup('2026-12-02T13:01:00Z', (job) => {
     calls.push(job.name);
-    return new Promise<JobRunStatus>((resolve) => {
+    return new Promise<JobRunResult>((resolve) => {
       release = resolve;
     });
   });
@@ -141,6 +141,14 @@ test('runner throw → error event, next tick still runs', async () => {
   clock.now = new Date('2026-12-03T13:01:00Z');
   await scheduler.tick();
   assert.equal(attempts, 2);
+});
+
+test('BULLPEN-195: a runner that skips leaves one event, with its reason and no job_run beside it', async () => {
+  const { db, scheduler } = setup('2026-12-02T13:01:00Z', async () => ({ skipped: 'stale_usage' }));
+  addBrief(db);
+  await scheduler.tick();
+  assert.deepEqual(listEvents(db, 0, 100).map((event) => [event.kind, event.payload]), [['job_skipped', { job: 'morning-brief', fireAt: BRIEF_FIRE, reason: 'stale_usage' }]]);
+  assert.deepEqual([listJobs(db, false)[0]?.lastFireAt, listJobs(db, false)[0]?.lastStatus], [BRIEF_FIRE, 'skipped']);
 });
 
 test('runNow runs by name without consuming a fire time; unknown name throws', async () => {
@@ -190,7 +198,7 @@ test('BULLPEN-184: the run loop survives ticks whose failure cannot be written t
 
 test('lastTickAt is undefined before the first tick and set when a tick starts', async () => {
   let release: () => void = () => undefined;
-  const { db, scheduler } = setup('2026-12-02T13:01:00Z', () => new Promise<JobRunStatus>((resolve) => {
+  const { db, scheduler } = setup('2026-12-02T13:01:00Z', () => new Promise<JobRunResult>((resolve) => {
     release = () => resolve('ok');
   }));
   addBrief(db);

@@ -215,7 +215,7 @@ test('a blocked decision records the question and options for the brief', async 
 
 const JOB: Job = { id: 1, name: 'backlog-triage', kind: 'triage', schedule: 'every 30m', prompt: '', delivery: 'none', active: true, directiveId: undefined, lastFireAt: undefined };
 
-test('the runner asks the pacer at P3 and logs a denial as job_skipped pacer_denied; BULLPEN-203: the capability sweep still runs', async () => {
+test('the runner asks the pacer at P3 and skips on a denial with its reason (BULLPEN-195); BULLPEN-203: the capability sweep still runs', async () => {
   const db = openDatabase(':memory:');
   const asked: Array<{ priority: number; activeRuns: number }> = [];
   let ran = 0;
@@ -229,11 +229,10 @@ test('the runner asks the pacer at P3 and logs a denial as job_skipped pacer_den
     triage: async () => { ran += 1; return { triaged: 0, skipped: 0, stuck: 0, stopped: false }; },
     sweepOnly: async () => { swept += 1; },
   });
-  assert.equal(await runner(JOB, new Date('2026-12-03T10:00:00Z')), 'skipped');
+  assert.deepEqual(await runner(JOB, new Date('2026-12-03T10:00:00Z')), { skipped: 'daytime_reserve' });
   assert.deepEqual(asked, [{ priority: 3, activeRuns: 2 }]);
   assert.equal(ran, 0);
   assert.equal(swept, 1);
-  assert.deepEqual(events(db, 'job_skipped')[0]?.payload, { job: 'backlog-triage', fireAt: '2026-12-03T10:00:00.000Z', reason: 'pacer_denied' });
 });
 
 test('the runner triages when the pacer allows', async () => {
