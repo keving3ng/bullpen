@@ -64,8 +64,9 @@ logs one line to stderr (no secret values) and exits 1.
 
 Credentials come from the secret store. Bullpen uses a Telegram bot token, a Claude OAuth token, GitHub tokens
 (a default and optional per-project ones), Keg tokens, optional failover keys (the plan's API credit and OpenRouter), an optional blog publish
-secret, a Workbench token and a rotation canary. Names and locations are deployment configuration and are not
-listed here. No secret value ever reaches a coordinator beyond what its run needs.
+secret, a Workbench token and a rotation canary, plus two optional Workbench tokens: `workbench-question-token`
+(see "Question check") and `bullpen-release-workbench-token` (see "Release sign-in"). Other names and locations are
+deployment configuration and are not listed here. No secret value ever reaches a coordinator beyond what its run needs.
 
 
 ## Managed projects
@@ -489,6 +490,12 @@ Other projects get neither the file nor the variable.
    token issued for exactly `bullpen-release`. If it refuses, Bullpen says so once (`release.unrecorded`) and the
    release still ends; record the commits by hand until the token is fixed.
 
+   **Release sign-in (BULLPEN-506).** Only that recording uses the secret `bullpen-release-workbench-token`. When it
+   is missing or empty, Bullpen records with the shared Workbench token and says nothing; when it cannot be read,
+   it does the same and logs a `warn` event (`stage: workbench_token`). `scripts/release-signin.sh` creates it: run
+   it yourself from a terminal, enter your OpenBao token when it asks, and it mints an exact-scope `bullpen-release`
+   Workbench sign-in with `workbench_write` and stores it. Bullpen uses it from its next release.
+
    Only a `critical` finding, an `important` one about security, data loss or a safety check (BULLPEN-210), a review that
    is `not_run` or failing tests stop a change from shipping. Other `important` findings ship and each is filed as a follow-up ticket; `minor` ones ship and are only recorded as `release_minor_note` events (BULLPEN-535). Releases ship without asking Kevin; the one exception
    is a change the reviewer marks `needs_kevin` (it clearly contradicts a design doc or decision it was shown, or removes a
@@ -775,11 +782,11 @@ everything behind it:
    passes. Each ticket held on a guess gets a comment saying so. Known limit: if the oldest change is the bad one, no
    try can pass, and main fails as before.
 
-A block with any unattributed blocking finding, one that names every ticket, failing tests, no base recorded by Keg
-(the commits read may be live already), or a candidate that cannot be built (a conflict on a commit that names no
-ticket, a merge commit, everything would be held) fails the release whole, as before. A candidate that could not be
-built for any other reason (a git fetch or push that failed, main moved) sends nothing back: main's head is deferred an
-hour and counts as one of the 3 tries (BULLPEN-515). The candidate asks
+The release fails whole when the reviewer names every ticket, a blocking finding cannot be attributed, tests fail,
+Keg recorded no base (the commits read may be live already), Keg cannot take side branches, no candidate can be built
+(a conflict on a commit that names no ticket, a merge commit, everything would be held), or every smaller release is
+refused. A candidate that could not be built for any other reason (a git fetch or push that failed, main moved) sends
+nothing back: main's head is deferred an hour and counts as one of the 3 tries (BULLPEN-515). A candidate asks
 the pacer for its own Claude credential, like any release. Main's head ends `abandoned`, so a candidate that cannot go
 out now (a pacer denial, Keg busy) leaves main's head to be released again later, as the same candidate (the held
 tickets are kept on its row, `held_tickets`, and the retry skips the whole-main review so held work never ships); a candidate refused for good (its
@@ -885,10 +892,11 @@ before those sentences (BULLPEN-483), since `minor_only` alone reads as "only sm
 
 The sentences are written into the self-deploy record (`notes`), checked again and stored on the release
 (`self_releases.notes`). Bullpen's "waits for your tap" notice and its "update is live and healthy" notice show the
-same lines, so Kevin reads the same words before and after. Each minor finding of a release Keg accepted is filed
-as a Workbench ticket in Bullpen's project (`needs_spec`, label `release-finding`, priority 3, "Linked to
-BULLPEN-x": the ticket the reviewer named, else the release's anchor), once per head and finding (event
-`release_finding_filed`); it never goes into a message to Kevin. Blocking findings still go back to the held tickets
+same lines, so Kevin reads the same words before and after. Each non-blocking `important` finding of a release Keg
+accepted is filed as a Workbench ticket in Bullpen's project (`needs_spec`, label `release-finding`, priority 2,
+"Linked to BULLPEN-x": the ticket the reviewer named, else the release's anchor), once per head and finding (event
+`release_finding_filed`). `minor` findings file no ticket and are only recorded as `release_minor_note` events
+(BULLPEN-535). Neither goes into a message to Kevin. Blocking findings still go back to the held tickets
 as before.
 
 **Refused releases (BULLPEN-236).** When the reviewer refuses a whole-main release, its blocking findings (severity,
@@ -1390,7 +1398,11 @@ otherwise the reason is `daytime_reserve`.
   For `seven_day`, `retryAt` is 24 hours after the reading that set the day's level (at least an hour from now), or the
   time the reserve line admits the run if that is later, and never later than the reset. For `seven_day_opus` it is the
   time the reserve line admits the run.
-  Releases skip the weekly pace (`skipWeeklyPace`), so the daily cap does not hold them back.
+  Releases and the question check skip the weekly pace (`skipWeeklyPace`), so the daily cap does not hold them back.
+  Both also skip the run limit. The last weekly tries of the self-audit and the weekly reports skip the pace only.
+- **Stale-reading slack (BULLPEN-533):** a ticket dispatch (Leon's or the automatic queue's) may pass the weekly pace
+  line by up to 5 points when no run is active, the newest weekly reading is at least 3 hours old and no run has
+  started since it. This wait is separate from the 15 min "stale usage" rule below. The hard ceiling still applies.
 
 - **Usage sprint (BULLPEN-81):** from 2026-12-08 01:00 to 2026-12-11 00:00 Toronto sprint mode lifts
   both weekly limits, the daily cap and the reserve line, so P1 to P3 start up to 98% of the week. It ends by itself.
@@ -2727,7 +2739,9 @@ the home network and Tailscale. The UI is read-only (Plan C): nothing in it chan
     Without a session there is no `text`, except built-in rule 0.
   - `/api/jobs`: every job. A prompt job whose directive is not active (unapproved or revoked) has no
     `prompt` field; built-in and approved jobs show theirs. Without a chat session no job has a `prompt`.
-  - `/api/usage`: the pacer status (band, latest window readings, pause).
+  - `/api/usage`: the pacer status (band, latest window readings, pause). `claudeUsageBySource` lists the last 7 days
+    of Claude usage by source, highest cost first: `source`, `sessions`, `estimatedCostUsd` and `unmeasuredRows`
+    (rows with no cost).
   - `/api/holds`: the ticket holds in force (`reason` only with a chat session).
   - `/api/chat?limit=<n>`: the newest `message` events by `kevin` and `leon`, oldest first (default 100,
     clamped to 1..500; at most 1 MB, then `truncated: true`). Needs a chat session (else JSON `401`).
@@ -3408,6 +3422,19 @@ through the queue (src/messaging/decision-queue.ts, tables `decision_queue` and 
 - Leon sees the queue in his status preface and with the `decision_queue` tool. Events: kind `decision_queue`.
 - BULLPEN-615: the container log has `bullpen: decisions waiting on Kevin: N` (waiting plus open, the number only) at
   startup, within a minute of a change and at least hourly.
+
+## Question check (BULLPEN-507)
+
+This is separate from the second-agent check above. It reads the unchecked questions agents raise on Workbench's
+Boardroom and confirms or declines each, as agent `gatekeeper`. It runs after each `boardroom-asks` job (every 5 min).
+
+- It needs the secret `workbench-question-token`. Without it the step is skipped, with no event.
+- At most 3 questions a run. A question whose check failed 3 times in the last hour (`warn` events,
+  `stage: question_check`) waits until one of them is an hour old.
+- The model (Sonnet, medium effort, no tools) reads the question, the ticket and its last 10 comments as untrusted
+  data. A `product_direction` question on a ticket that may hold security work is declined without a model call.
+- Each check is admitted by the pacer as P1 and skips the weekly pace and the run limit. The hard ceiling, the
+  five-hour ceilings and the release headroom rule still apply. A refused check waits for a later run.
 
 ## Protected docs-only tickets (BULLPEN-175, reverted)
 
