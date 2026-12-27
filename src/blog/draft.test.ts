@@ -17,7 +17,7 @@ import { listEvents } from '../store/events.js';
 import type { Job } from '../store/jobs.js';
 import { Redactor } from '../store/redact.js';
 import type { PacerDecision } from '../usage/pacer.js';
-import { BLOG_MCP_SERVER, BLOG_MODEL, BLOG_TOOL_NAMES, createBlogRunner, runBlogDraft } from './draft.js';
+import { BLOG_MCP_SERVER, BLOG_TOOL_NAMES, createBlogRunner, runBlogDraft } from './draft.js';
 import type { BlogDraftDeps } from './draft.js';
 import { getBlogPost, insertDraft } from './posts.js';
 
@@ -148,7 +148,7 @@ test('a clean draft is stored, filed as a proposal and announced with the exact 
   }]);
   assert.equal(listEvents(s.db, 0, 50).filter((event) => event.kind === 'blog_draft').length, 1);
   const options = capture.options[0];
-  assert.deepEqual([options?.model, options?.effort], [BLOG_MODEL.model, BLOG_MODEL.effort]);
+  assert.deepEqual([options?.model, options?.effort], ['claude-sonnet-5-6', 'medium']);
   assert.deepEqual(options?.allowedTools, EXPECTED_TOOLS.map((name) => `mcp__bullpen-blog__${name}`));
   assert.deepEqual(options?.tools, []);
   assert.deepEqual(options?.settingSources, []);

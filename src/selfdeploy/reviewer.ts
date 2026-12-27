@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { neutraliseTag } from '../untrusted.js';
-import { fallbackArgs, OPUS_MEDIUM } from '../models.js';
+import { roleModel } from '../model-roles.js';
+import { fallbackArgs } from '../models.js';
 import type { ModelSetting } from '../models.js';
 import { distinctUnreachable, UnreachableItemSchema } from './unreachable.js';
 import type { UnreachableItem } from './unreachable.js';
@@ -48,11 +49,10 @@ export interface KegReview {
   reviewer_summary: string;
 }
 
-export const REVIEWER_MODEL: ModelSetting = OPUS_MEDIUM;
-const REVIEWER_BASE_ARGS = ['-p', '--output-format', 'json', '--tools', '', '--strict-mcp-config', '--setting-sources', '', '--no-session-persistence', '--model', REVIEWER_MODEL.model, '--effort', REVIEWER_MODEL.effort, ...fallbackArgs(REVIEWER_MODEL.model)];
+const REVIEWER_BASE_ARGS = ['-p', '--output-format', 'json', '--tools', '', '--strict-mcp-config', '--setting-sources', '', '--no-session-persistence'];
 
-export function reviewerArgs(extra: readonly string[]): string[] {
-  return [...REVIEWER_BASE_ARGS, ...extra];
+export function reviewerArgs(extra: readonly string[], setting: ModelSetting = roleModel('release_reviewer')): string[] {
+  return [...REVIEWER_BASE_ARGS, '--model', setting.model, '--effort', setting.effort, ...fallbackArgs(setting.model), ...extra];
 }
 
 export const MAX_REVIEW_DIFF_CHARS = 150_000;

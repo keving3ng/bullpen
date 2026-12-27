@@ -17,12 +17,11 @@ import { localClock } from '../clock.js';
 import type { Shadow } from '../shadow/runner.js';
 import { recordLiveCalls } from '../shadow/tools.js';
 import type { ToolCall } from '../shadow/store.js';
-import { OPUS_MEDIUM } from '../models.js';
+import { roleModel } from '../model-roles.js';
 import type { ModelSetting } from '../models.js';
 import { advisorTally, logAdvisorUse } from '../shadow/advisor.js';
 import { SHADOW_ADVISOR_MODEL, SHADOW_CANDIDATE_MODEL } from '../shadow/settings.js';
 
-export const LEON_MODEL: ModelSetting = OPUS_MEDIUM;
 export const LEON_ADVISOR_TRIAL = { model: SHADOW_CANDIDATE_MODEL, advisorModel: SHADOW_ADVISOR_MODEL } as const;
 export const LEON_MCP_SERVER = 'bullpen';
 export const MAIN_CONVERSATION = 'main';
@@ -116,11 +115,12 @@ function leonSettings(deps: LeonDeps): Pick<Options, 'settings'> {
 
 function buildOptions(deps: LeonDeps, env: Record<string, string>, resume: string | undefined, abortController: AbortController, generation: number, liveCalls: ToolCall[]): Options {
   const tools = recordLiveCalls(bindToolsToTurn(deps.tools, deps.turn, generation), liveCalls);
+  const model = deps.model ?? roleModel('leon');
   const options: Options = {
     abortController,
     systemPrompt: deps.systemPrompt ?? LEON_SYSTEM_PROMPT,
-    ...(deps.model ?? LEON_MODEL),
-    ...fallbackOption((deps.model ?? LEON_MODEL).model),
+    ...model,
+    ...fallbackOption(model.model),
     mcpServers: { [LEON_MCP_SERVER]: createSdkMcpServer({ name: LEON_MCP_SERVER, version: MCP_SERVER_VERSION, tools }) },
     allowedTools: leonAllowedTools(deps.tools),
     tools: [],

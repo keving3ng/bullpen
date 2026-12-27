@@ -18,6 +18,7 @@ export type SecretName =
   | 'bullpen-release-workbench-token'
   | 'chief-of-staff-workbench-token'
   | 'botkit-api-token'
+  | 'boardroom-settings-token'
   | `github-token-${string}`
   | 'github-keg-cli-token'
   | `keg-token-${string}`;

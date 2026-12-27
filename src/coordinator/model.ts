@@ -1,6 +1,7 @@
 import type { WorkbenchTicket } from '../clients/workbench.js';
 import { MIN_COMPLEXITY } from '../triage/complexity.js';
-import { isHaikuModel, isKnownModel, isOpusModel, isSonnetModel, OPUS_MEDIUM, SONNET_MEDIUM } from '../models.js';
+import { isHaikuModel, isKnownModel, isOpusModel, isSonnetModel, OPUS_MEDIUM } from '../models.js';
+import { roleModel, settingsRevision } from '../model-roles.js';
 import type { Effort } from '../models.js';
 
 export const OPUS_MODEL = OPUS_MEDIUM.model;
@@ -44,12 +45,41 @@ export function chooseModel(ticket: ModelTicket, protectedProject: boolean, sonn
   return sonnetNearLimit && isSonnetModel(choice.model) ? { model: OPUS_MODEL, reason: 'sonnet_limit' } : choice;
 }
 
+function classOf(model: string): string {
+  if (isHaikuModel(model)) return 'haiku';
+  return isSonnetModel(model) ? 'sonnet' : 'opus';
+}
+
+function knownModelOf(ticket: ModelTicket): string | undefined {
+  const asked = ticket.implementationModel;
+  return asked !== undefined && isKnownModel(asked) ? asked : undefined;
+}
+
+function visualChoice(ticket: ModelTicket): ModelChoice {
+  const configured = roleModel('ticket_visual').model;
+  if (isUnclearTicket(ticket) && !isOpusModel(configured)) return { model: OPUS_MODEL, reason: 'unclear' };
+  const named = knownModelOf(ticket);
+  return { model: named !== undefined && classOf(named) === classOf(configured) ? named : configured, reason: 'visual' };
+}
+
+function honouredModel(ticket: ModelTicket): string | undefined {
+  const named = knownModelOf(ticket);
+  if (named === undefined || settingsRevision() === 0) return named;
+  const configured = [roleModel('ticket_default').model, roleModel('ticket_small').model].map(classOf);
+  return configured.includes(classOf(named)) ? named : undefined;
+}
+
+function unnamedChoice(ticket: ModelTicket): ModelChoice {
+  if (isWellScoped(ticket)) return { model: roleModel('ticket_small').model, reason: 'well_scoped' };
+  const configured = roleModel('ticket_default').model;
+  return isUnclearTicket(ticket) && !isOpusModel(configured) ? { model: OPUS_MODEL, reason: 'unclear' } : { model: configured, reason: 'default' };
+}
+
 function preferredModel(ticket: ModelTicket, protectedProject: boolean): ModelChoice {
   if (protectedProject) return { model: OPUS_MODEL, reason: 'protected_project' };
-  const asked = ticket.implementationModel;
-  const named = asked !== undefined && isKnownModel(asked) ? asked : undefined;
-  if (isVisualTicket(ticket)) return { model: named !== undefined && isOpusModel(named) ? named : OPUS_MODEL, reason: 'visual' };
-  if (named === undefined) return isWellScoped(ticket) ? { model: SONNET_MEDIUM.model, reason: 'well_scoped' } : { model: OPUS_MODEL, reason: 'default' };
+  if (isVisualTicket(ticket)) return visualChoice(ticket);
+  const named = honouredModel(ticket);
+  if (named === undefined) return unnamedChoice(ticket);
   if (isOpusModel(named)) return { model: named, reason: 'ticket_model' };
   if (isHaikuModel(named) || isSonnetModel(named)) return isUnclearTicket(ticket) ? { model: OPUS_MODEL, reason: 'unclear' } : { model: named, reason: 'ticket_model' };
   return { model: OPUS_MODEL, reason: 'default' };

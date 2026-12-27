@@ -34,6 +34,7 @@ export interface FoldContext {
   atMs: number;
   activeRuns: number;
   model: string | undefined;
+  visualAllowed?: boolean;
   ending: boolean;
   checkoutDir: string | undefined;
   redact: (text: string) => string;
@@ -48,7 +49,7 @@ export interface LineSink {
 }
 
 function noteVisualEdit(target: FoldTarget, context: FoldContext, paths: readonly string[], sink: LineSink): void {
-  if (target.visualSwitch !== undefined || context.model === undefined || isOpusModel(context.model) || context.ending) return;
+  if (target.visualSwitch !== undefined || context.model === undefined || context.visualAllowed === true || isOpusModel(context.model) || context.ending) return;
   const path = paths.find(isVisualPath);
   if (path === undefined) return;
   target.visualSwitch = path;

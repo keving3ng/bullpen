@@ -18,10 +18,8 @@ import { errorMessage } from '../errors.js';
 import { errorResult, textResult } from '../tool-results.js';
 import { abortAfter } from '../async.js';
 import { consumeQuery, isolatedOptions } from '../sdk-query.js';
-import { SONNET_MEDIUM } from '../models.js';
-import type { ModelSetting } from '../models.js';
+import { roleModel } from '../model-roles.js';
 
-export const BLOG_MODEL: ModelSetting = SONNET_MEDIUM;
 export const BLOG_MAX_TURNS = 30;
 export const BLOG_TIMEOUT_MS = 15 * 60_000;
 export const BLOG_MCP_SERVER = 'bullpen-blog';
@@ -131,7 +129,7 @@ export function buildBlogTools(deps: BlogDraftDeps, session: BlogSession): SdkMc
 
 function blogOptions(deps: BlogDraftDeps, tools: SdkMcpToolDefinition[], abort: AbortController): Options {
   return isolatedOptions({
-    abort, systemPrompt: BLOG_SYSTEM_PROMPT, model: BLOG_MODEL, maxTurns: BLOG_MAX_TURNS, serverName: BLOG_MCP_SERVER,
+    abort, systemPrompt: BLOG_SYSTEM_PROMPT, model: roleModel('blog'), maxTurns: BLOG_MAX_TURNS, serverName: BLOG_MCP_SERVER,
     tools, toolNames: BLOG_TOOL_NAMES, buildServer: deps.buildServer,
   });
 }

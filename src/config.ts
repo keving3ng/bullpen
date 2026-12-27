@@ -192,6 +192,7 @@ export interface AppConfig {
   shadow: ShadowSettings;
   blogSchedule: string | undefined;
   blogPublishUrl: string | undefined;
+  boardroomUrl: string | undefined;
   publicUrl: string;
   webClientNets: string[];
   trustedProxies: string[];
@@ -390,6 +391,7 @@ const envSchema = z.object({
   BULLPEN_SHADOW_DAILY_TOKENS: z.preprocess(emptyToUndefined, z.coerce.number().int().min(1).default(DEFAULT_SHADOW_DAILY_TOKENS)),
   BULLPEN_BLOG_SCHEDULE: z.preprocess(emptyToUndefined, z.string().refine(isValidSchedule, 'must be a valid schedule').optional()),
   BULLPEN_BLOG_PUBLISH_URL: z.preprocess(emptyToUndefined, z.string().refine(isHttpsOrigin, 'must be an https origin with no path').optional()),
+  BULLPEN_BOARDROOM_URL: z.preprocess(emptyToUndefined, z.string().url().regex(/^https?:/, 'must be an http or https URL').optional()),
   BULLPEN_PUBLIC_URL: z.string().min(1).refine(isHttpsOrigin, 'must be an https origin with no path'),
   BULLPEN_WEB_CLIENT_NETS: z.preprocess(emptyToUndefined, z.string().refine(isNetList, 'must be a comma-separated list of address/prefix networks').optional()),
   BULLPEN_TRUSTED_PROXY: z.preprocess(emptyToUndefined, z.string().refine(isIpList, 'must be a comma-separated list of IP addresses').optional()),
@@ -800,6 +802,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     shadow: { functions: shadowFunctionsOf(values.BULLPEN_SHADOW), dailyTokenCap: values.BULLPEN_SHADOW_DAILY_TOKENS },
     blogSchedule: values.BULLPEN_BLOG_SCHEDULE,
     blogPublishUrl: values.BULLPEN_BLOG_PUBLISH_URL === undefined ? undefined : new URL(values.BULLPEN_BLOG_PUBLISH_URL).origin,
+    boardroomUrl: values.BULLPEN_BOARDROOM_URL,
     publicUrl: new URL(values.BULLPEN_PUBLIC_URL).origin,
     webClientNets: values.BULLPEN_WEB_CLIENT_NETS === undefined ? [...DEFAULT_WEB_CLIENT_NETS] : parseCommaList(values.BULLPEN_WEB_CLIENT_NETS),
     trustedProxies: values.BULLPEN_TRUSTED_PROXY === undefined ? [] : parseCommaList(values.BULLPEN_TRUSTED_PROXY),

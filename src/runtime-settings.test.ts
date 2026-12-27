@@ -54,8 +54,11 @@ test('BULLPEN-145, BULLPEN-173: the runtime table is built from the constants th
   const table = runtimePartsTable();
   const settings = Object.fromEntries(table.map((row) => [row.part, `${row.model}@${row.effort}`]));
   const opus = 'claude-opus-5-6@medium';
-  const coordinators = 'claude-opus-5-6 (Sonnet for well-scoped tickets; Haiku at high effort when the ticket asks)@medium';
-  assert.deepEqual(settings, { 'Leon': opus, 'coordinators': coordinators, 'self-deploy reviewer': opus, 'Tess (triage)': 'claude-haiku-5-5@medium', 'audit': opus, 'weekly report': 'claude-sonnet-5-6@medium', 'blog drafts': 'claude-sonnet-5-6@medium', 'live check': opus });
+  const [sonnet, haiku, astra] = ['claude-sonnet-5-6@medium', 'claude-haiku-5-5@medium', 'gpt-6.3-astra@medium'];
+  assert.deepEqual(settings, {
+    'Leon': opus, 'coordinators': opus, 'coordinators, well-scoped tickets': sonnet, 'coordinators, visual tickets': opus, 'self-deploy reviewer': opus, 'close judge': opus,
+    'Tess (triage)': haiku, 'message router': 'claude-haiku-5-5@low', 'weekly report': sonnet, 'blog drafts': sonnet, 'ChatGPT implementer': astra, 'ChatGPT advisor (not used yet)': astra, 'audit': opus, 'live check': opus,
+  });
   assert.deepEqual([...new Set(table.map((row) => row.fastMode))], ['off (pinned)']);
   assert.ok(reviewerArgs([]).join(' ').includes('--model claude-opus-5-6 --effort medium --fallback-model claude-opus-5-5'));
   assert.equal(isolatedOptions({ abort: new AbortController(), systemPrompt: 's', model: { model: 'claude-opus-5-6', effort: 'medium' }, maxTurns: 1, serverName: 'x', tools: [], toolNames: [] }).fallbackModel, 'claude-opus-5-5');

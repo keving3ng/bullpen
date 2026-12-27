@@ -219,3 +219,36 @@ test('the built app runs a Workbench project the projects file does not list onc
     rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test('BULLPEN-639: the built app reads Boardroom\'s model settings only when Boardroom is configured', async () => {
+  for (const [url, expected] of [[undefined, 0], ['http://boardroom.test', 1]] as const) {
+    const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-app-'));
+    const outside = fakeOutside();
+    const asked: string[] = [];
+    const fetchFn: typeof fetch = async (input, init) => {
+      const target = new URL(input instanceof Request ? input.url : input);
+      if (target.pathname.endsWith('/boardroom-settings-token')) return json({ data: { data: { value: 'made-up-value-for-tests' } } });
+      if (target.hostname !== 'boardroom.test') return outside.fetch(input, init);
+      asked.push(target.pathname);
+      return json({ revision: 0, models: {} });
+    };
+    const config = loadConfig({
+      WORKBENCH_URL: 'http://workbench.test', KEG_URL: 'http://keg.test', BAO_ADDR: 'http://bao.test', BAO_ROLE_ID: 'role-id',
+      BAO_SECRET_ID_FILE: '/unused', TELEGRAM_OWNER_ID: String(OWNER), BULLPEN_GIT_NAME: 'Test Committer', BULLPEN_GIT_EMAIL: 'committer@example.invalid',
+      BULLPEN_PUBLIC_URL: 'https://bullpen.example.test', BULLPEN_DATA_DIR: dataDir, BULLPEN_HEALING: 'off', BULLPEN_CREDENTIAL_PROBE: 'off',
+      ...(url === undefined ? {} : { BULLPEN_BOARDROOM_URL: url }),
+    }, PROJECTS);
+    const app = await buildApp(config, { fetch: fetchFn, readSecretId: async () => 'secret-id', processEnv: { PATH: '/nonexistent', HOME: dataDir }, port: 0 });
+    try {
+      const db = openDatabase(join(dataDir, 'bullpen.db'));
+      db.exec('UPDATE jobs SET active = 0');
+      db.close();
+      await app.start();
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      assert.equal(asked.length, expected, String(url));
+    } finally {
+      await app.shutdown();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  }
+});

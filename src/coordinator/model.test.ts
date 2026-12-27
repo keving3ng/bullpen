@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chooseModel, isVisualPath, isVisualTicket } from './model.js';
 import type { ModelTicket } from './model.js';
+import { applyModelSettings } from '../model-roles.js';
 
 const OPUS = 'claude-opus-5-6';
 const SONNET = 'claude-sonnet-5-6';
@@ -65,4 +66,24 @@ test('BULLPEN-307: the visual rule: a visual label, or a component, template, st
   for (const [name, fields, expected] of tickets) assert.equal(isVisualTicket({ ...CODE, ...fields }), expected, name);
   for (const path of ['web/src/App.tsx', 'web/style.CSS', 'docs/shot.png', 'src/icon.svg', 'views/a.hbs']) assert.equal(isVisualPath(path), true, path);
   for (const path of ['src/model.ts', 'README.md', 'src/css-vars.ts', 'package.json']) assert.equal(isVisualPath(path), false, path);
+});
+
+test('BULLPEN-639: with settings the configured models run, an unconfigured ticket model is ignored, and protected or unclear tickets stay on Opus', () => {
+  applyModelSettings({ revision: 3, models: { ticket_default: 'sonnet', ticket_small: 'haiku', ticket_visual: 'sonnet' } });
+  const cases: [string, Partial<ModelTicket> & { complexity?: number }, boolean, string][] = [
+    ['default role', { complexity: 8 }, false, `${SONNET}:default`],
+    ['small role', { complexity: 1 }, false, 'claude-haiku-5-5:well_scoped'],
+    ['visual role', { labels: ['ui'] }, false, `${SONNET}:visual`],
+    ['ticket asks for a configured class', { implementationModel: 'haiku' }, false, 'haiku:ticket_model'],
+    ['ticket asks for a class no role has', { complexity: 8, implementationModel: 'opus' }, false, `${SONNET}:default`],
+    ['visual ticket asks for another class', { implementationModel: 'opus', labels: ['ui'] }, false, `${SONNET}:visual`],
+    ['protected', { complexity: 1 }, true, `${OPUS}:protected_project`],
+    ['unclear', { description: '', acceptance: '' }, false, `${OPUS}:unclear`],
+    ['unclear and visual', { description: '', acceptance: '', labels: ['ui'] }, false, `${OPUS}:unclear`],
+  ];
+  for (const [name, fields, protectedProject, expected] of cases) {
+    const choice = chooseModel({ ...CODE, ...fields }, protectedProject);
+    assert.equal(`${choice.model}:${choice.reason}`, expected, name);
+  }
+  applyModelSettings({ revision: 0, models: {} });
 });

@@ -163,6 +163,7 @@ import type { TriageTap } from './messaging/triage-buttons.js';
 import { runTriageQuery } from './triage/agent.js';
 import { createRepoDocsReader } from './triage/repo-docs.js';
 import { createMessageRouter, ROUTER_PRIORITY } from './message-router.js';
+import { restoreModelSettings, runModelSettingsSync } from './model-settings-sync.js';
 import { routerFacts } from './router-facts.js';
 import { createTriageRunner, runTriage, sweepOnly, TRIAGE_PRIORITY } from './triage/runner.js';
 import { capabilityFingerprint, weeklyCapabilityLine, weeklyCapabilityReport } from './triage/capability-ledger.js';
@@ -384,6 +385,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     return kegMinter.listQuietRestarts(minterToken);
   };
 
+  if (config.boardroomUrl !== undefined) restoreModelSettings({ db, redactor });
   const workbenchToken = await loadWorkbenchToken(getSecret, (payload) => {
     appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'warn', payload: { ...payload } });
   });
@@ -1420,6 +1422,9 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       await Promise.race([projectSync(), sleepUnref(FIRST_PROJECT_SYNC_MAX_WAIT_MS, abort.signal)]);
       await supervisor.reconcileOnStartup();
       await requeueCodeLifecycleTickets({ db, redactor, projects: config.projects, isProtected: isProtectedProject, isHumanOnly: isHumanOnlyTicket, workbench: leonWorkbench, now: () => new Date() });
+      if (config.boardroomUrl !== undefined) {
+        void runModelSettingsSync({ db, redactor, fetch: deps.fetch, baseUrl: config.boardroomUrl, token: () => getSecret('boardroom-settings-token') }, abort.signal).catch(loopCrash('model_settings'));
+      }
       scheduling.start();
       releaseJob?.resumeRequest();
       releaseJob?.resumeFollow();

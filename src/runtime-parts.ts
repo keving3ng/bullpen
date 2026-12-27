@@ -1,12 +1,8 @@
 import { AUDIT_MODEL } from './audit/agent.js';
-import { REPORT_MODEL } from './reports/patterns.js';
-import { BLOG_MODEL } from './blog/draft.js';
 import { LIVE_CHECK_MODEL } from './coordinator/live-check.js';
-import { coordinatorEffort, OPUS_MODEL } from './coordinator/model.js';
-import { LEON_MODEL } from './leon/agent.js';
+import { roleModel } from './model-roles.js';
+import type { ModelRole } from './model-roles.js';
 import type { ModelSetting } from './models.js';
-import { REVIEWER_MODEL } from './selfdeploy/reviewer.js';
-import { TRIAGE_MODEL } from './triage/agent.js';
 
 const FAST_MODE = 'off (pinned)';
 
@@ -17,17 +13,25 @@ export interface RuntimePart {
   effort: string;
 }
 
-const COORDINATOR_MODEL: ModelSetting = { model: `${OPUS_MODEL} (Sonnet for well-scoped tickets; Haiku at ${coordinatorEffort('haiku')} effort when the ticket asks)`, effort: coordinatorEffort(OPUS_MODEL) };
+const ROLE_PARTS: readonly [string, ModelRole][] = [
+  ['Leon', 'leon'],
+  ['coordinators', 'ticket_default'],
+  ['coordinators, well-scoped tickets', 'ticket_small'],
+  ['coordinators, visual tickets', 'ticket_visual'],
+  ['self-deploy reviewer', 'release_reviewer'],
+  ['close judge', 'close_judge'],
+  ['Tess (triage)', 'triage'],
+  ['message router', 'router'],
+  ['weekly report', 'reports'],
+  ['blog drafts', 'blog'],
+  ['ChatGPT implementer', 'chatgpt_implementer'],
+  ['ChatGPT advisor (not used yet)', 'chatgpt_advisor'],
+];
 
 export function runtimePartsTable(): RuntimePart[] {
   const parts: [string, ModelSetting][] = [
-    ['Leon', LEON_MODEL],
-    ['coordinators', COORDINATOR_MODEL],
-    ['self-deploy reviewer', REVIEWER_MODEL],
-    ['Tess (triage)', TRIAGE_MODEL],
+    ...ROLE_PARTS.map(([part, role]): [string, ModelSetting] => [part, roleModel(role)]),
     ['audit', AUDIT_MODEL],
-    ['weekly report', REPORT_MODEL],
-    ['blog drafts', BLOG_MODEL],
     ['live check', LIVE_CHECK_MODEL],
   ];
   return parts.map(([part, setting]) => ({ part, model: setting.model, fastMode: FAST_MODE, effort: setting.effort }));
