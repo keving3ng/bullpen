@@ -316,12 +316,12 @@ function blockerFromJson(raw: unknown): TicketBlocker | undefined {
 }
 
 const UPDATED_EVENT_KIND = 'updated';
-const HUMAN_ACTOR = 'human';
 
 function changesWorkType(event: unknown): boolean {
   if (!isRecord(event)) return true;
   if (event['kind'] !== UPDATED_EVENT_KIND) return false;
-  if (event['actor'] === HUMAN_ACTOR && event['actor_authenticated'] === true) return false;
+  const summarised: unknown = event['fields'];
+  if (Array.isArray(summarised)) return summarised.includes('work_type');
   try {
     const changes: unknown = JSON.parse(stringField(event, 'body'));
     return !isRecord(changes) || Object.hasOwn(changes, 'work_type');

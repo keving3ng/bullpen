@@ -4,7 +4,6 @@ import { hasWorkbenchHoldLabel } from '../ask-first-labels.js';
 import type { AskedTicket, ConfirmedTickets, TicketState, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import type { SeedBundle } from '../coordinator/guarded-push.js';
 import { errorMessage } from '../errors.js';
-import { ticketsNamedBy } from '../selfdeploy/scope-check.js';
 import { activeHold } from '../store/holds.js';
 import { hasHumanHold } from '../trusted-start.js';
 import { waitsOnRelease } from './close.js';
@@ -30,12 +29,12 @@ export interface ConfirmDeps {
 }
 
 function isNamedByAnAskOrKevin(db: DatabaseSync, ticket: string): boolean {
-  const exact = new RegExp(`(?<![A-Za-z0-9])${ticket}(?!\\d)`, 'i');
-  const prefix = ticket.slice(0, ticket.lastIndexOf('-'));
+  const cut = ticket.lastIndexOf('-');
+  const number = new RegExp(`(?<!\\d)${ticket.slice(cut + 1)}(?!\\d)`);
   const rows = db
     .prepare("SELECT field.value AS text FROM events, json_tree(events.payload) AS field WHERE (events.kind = 'ask' OR (events.kind = 'message' AND events.actor = 'kevin')) AND field.type = 'text' AND instr(upper(field.value), ?) > 0")
-    .all(`${prefix}-`);
-  return rows.map((row) => String(row['text'])).some((text) => exact.test(text) || ticketsNamedBy(text, prefix).includes(ticket));
+    .all(ticket.slice(0, cut));
+  return rows.some((row) => number.test(String(row['text'])));
 }
 
 export function kevinHasSay(db: DatabaseSync, ticket: string): boolean {
