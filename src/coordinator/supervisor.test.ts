@@ -1924,8 +1924,8 @@ test('jonas-config: the tool cache is created from Bullpen\'s bundle before the 
   const toolDir = join(h.dataDir, 'repos', 'jonas-config');
   assert.deepEqual(h.gitCalls[0]?.args, ['init', '--quiet', toolDir]);
   assert.deepEqual(h.gitCalls[1]?.args, ['config', 'remote.origin.url', KEG_CLI_REPO]);
-  assert.equal(h.gitCalls[2]?.args[0], 'fetch');
-  assert.ok(h.gitCalls[2]?.args[3]?.endsWith('jonas-config-main.bundle'));
+  assert.equal(h.gitCalls[3]?.args[0], 'fetch');
+  assert.ok(h.gitCalls[3]?.args[3]?.endsWith('jonas-config-main.bundle'));
   assert.equal(h.gitCalls[0]?.env?.['GITHUB_TOKEN'], undefined);
   assert.equal(h.spawns.length, 1);
   assert.ok(existsSync(join(toolDir, '.git')));
@@ -1937,10 +1937,10 @@ test('an existing jonas-config clone is only fetched from the bundle (never rese
   const toolWorktree = join(h.dataDir, 'repos', `overpour--${TICKET_ID}`, 'jonas-config');
   mkdirSync(join(cacheDir, '.git'), { recursive: true });
   await dispatchAndWait(h);
-  assert.deepEqual(h.gitCalls.slice(0, 4).map((c) => c.args[0] === 'worktree' ? c.args.join(' ') : c.args[0]), [
-    'config', 'fetch', 'worktree prune', `worktree add --detach ${toolWorktree} origin/main`,
+  assert.deepEqual(h.gitCalls.slice(0, 5).map((c) => c.args[0] === 'worktree' ? c.args.join(' ') : c.args[0]), [
+    'config', 'config', 'fetch', 'worktree prune', `worktree add --detach ${toolWorktree} origin/main`,
   ]);
-  assert.ok(h.gitCalls.slice(0, 4).every((c) => c.cwd === cacheDir));
+  assert.ok(h.gitCalls.slice(0, 5).every((c) => c.cwd === cacheDir));
   assert.equal(h.gitCalls.some((c) => c.args[0] === 'reset' || (c.args[0] === 'init' && c.args[2] === cacheDir)), false);
 });
 
@@ -4665,11 +4665,11 @@ test('guarded run: spawns as the guarded uid/gid; its clone, run dir and memory 
   assert.equal(spawn?.env['BULLPEN_MEMORY_PROJECT'], join(h.dataDir, 'memory', 'guarded-projects', 'overpour'));
   assert.equal(spawn?.env['BULLPEN_MEMORY_SHARED'], join(h.dataDir, 'memory', 'guarded-shared'));
   const clone = join(guardedRepos, 'overpour');
-  assert.deepEqual(h.guardedGitCalls.slice(0, 5).map((c) => c.args.slice(0, 2)), [
-    ['init', '--quiet'], ['config', 'remote.origin.url'], ['fetch', '--quiet'], ['worktree', 'prune'], ['worktree', 'add'],
+  assert.deepEqual(h.guardedGitCalls.slice(0, 6).map((c) => c.args.slice(0, 2)), [
+    ['init', '--quiet'], ['config', 'remote.origin.url'], ['config', 'remote.origin.fetch'], ['fetch', '--quiet'], ['worktree', 'prune'], ['worktree', 'add'],
   ]);
   assert.ok(h.guardedGitCalls.slice(1).every((c) => c.cwd === clone));
-  assert.ok(h.guardedGitCalls[2]?.args.includes(join(runDir, 'main.bundle')));
+  assert.ok(h.guardedGitCalls[3]?.args.includes(join(runDir, 'main.bundle')));
   assert.ok(spawn !== undefined && join(runDir, 'main.bundle') in spawn.runDirFiles, 'the seed bundle is in the run dir');
   assert.deepEqual(ownership(h, join(runDir, 'main.bundle')).owner, GUARDED_USER);
   for (const call of h.guardedGitCalls) {

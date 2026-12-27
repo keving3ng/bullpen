@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 export type GitRunner = (args: string[], cwd: string, env?: Record<string, string>) => Promise<{ code: number; stdout: string; stderr: string }>;
 
 const BASE_REF = 'origin/main';
+const ORIGIN_FETCH_SPEC = '+refs/heads/*:refs/remotes/origin/*';
 const MAX_STDERR_CHARS = 500;
 
 export function branchName(ticketId: string): string {
@@ -29,6 +30,7 @@ export async function seedRepoFromBundle(
     await runGit(git, ['init', '--quiet', repoDir], dirname(repoDir), env);
   }
   await runGit(git, ['config', 'remote.origin.url', repoUrl], repoDir, env);
+  await runGit(git, ['config', 'remote.origin.fetch', ORIGIN_FETCH_SPEC], repoDir, env);
   await runGit(git, ['fetch', '--quiet', '--no-tags', bundlePath, `+refs/heads/main:refs/remotes/${BASE_REF}`], repoDir, env);
 }
 

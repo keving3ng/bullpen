@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -36,6 +37,7 @@ test('prepareWorktreeFromBundle inits a missing clone, names origin, fetches mai
     [
       ['init', '--quiet', repoDir],
       ['config', 'remote.origin.url', URL],
+      ['config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*'],
       ['fetch', '--quiet', '--no-tags', BUNDLE, '+refs/heads/main:refs/remotes/origin/main'],
       ['worktree', 'prune'],
       ['worktree', 'add', '-B', 'bullpen/POUR-7', worktreeDir, 'origin/main'],
@@ -65,8 +67,8 @@ test('seedRepoFromBundle reuses an existing clone (no init) and never fetches fr
   mkdirSync(join(repoDir, '.git'), { recursive: true });
   const calls: GitCall[] = [];
   await seedRepoFromBundle(recordingGit(calls), repoDir, BUNDLE, URL);
-  assert.deepEqual(calls.map((c) => c.args[0]), ['config', 'fetch']);
-  assert.equal(calls[1]?.args[3], BUNDLE);
+  assert.deepEqual(calls.map((c) => c.args[0]), ['config', 'config', 'fetch']);
+  assert.equal(calls[2]?.args[3], BUNDLE);
   assert.ok(!calls.some((c) => c.args.includes('origin') && c.args[0] === 'fetch'), 'never fetches origin');
 });
 
@@ -134,4 +136,28 @@ test('BULLPEN-133: removeToolWorktree does not try to remove a worktree that was
   const failures = await removeToolWorktree(recordingGit(calls), join(root, 'jonas-config'), join(root, 'never-added'));
   assert.deepEqual(calls.map((c) => c.args), [['worktree', 'prune']]);
   assert.deepEqual(failures, []);
+});
+
+test('BULLPEN-548: a plain git fetch in a run\'s worktree updates origin/main', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'bullpen-wt-'));
+  const origin = join(root, 'origin');
+  const bundle = join(root, 'main.bundle');
+  const worktreeDir = join(root, 'overpour--POUR-7');
+  const git: GitRunner = (args, cwd) => new Promise((resolve) => {
+    execFile('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { cwd, encoding: 'utf8' }, (error, stdout, stderr) => {
+      resolve({ code: error === null ? 0 : 1, stdout, stderr });
+    });
+  });
+  const run = async (args: string[], cwd: string): Promise<string> => {
+    const result = await git(args, cwd);
+    assert.equal(result.code, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  await run(['init', '--quiet', '--initial-branch=main', origin], root);
+  await run(['commit', '--quiet', '--allow-empty', '-m', 'one'], origin);
+  await run(['bundle', 'create', bundle, 'main'], origin);
+  await prepareWorktreeFromBundle(git, join(root, 'overpour'), worktreeDir, 'POUR-7', bundle, origin);
+  await run(['commit', '--quiet', '--allow-empty', '-m', 'two'], origin);
+  await run(['fetch', '--quiet'], worktreeDir);
+  assert.equal(await run(['rev-parse', 'origin/main'], worktreeDir), await run(['rev-parse', 'main'], origin));
 });

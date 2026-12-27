@@ -155,7 +155,7 @@ Token-bearing git never runs in a directory any coordinator can write (BULLPEN-6
 main of the project (and, for normal runs, of jonas-config) with the token into a fresh bare repository it owns under
 `${data}/guarded-push`, bundles it, and copies the bundle into the run dir; the clone (`repos/<project>`,
 `guarded-repos/<project>`) and the tool cache (`repos/jonas-config`) are then updated from that bundle by their own
-user with no credential (`git init` when missing, `origin` set to the repo URL, main fetched into `origin/main`). So
+user with no credential (`git init` when missing, `origin` set to the repo URL, main fetched into `origin/main`, and origin's usual fetch refspec, so a plain `git fetch` in a run moves `origin/main`). So
 nothing planted in a clone's config (credential helpers, hooks, fsmonitor, proxies or TLS settings, URL rewrites,
 includes) ever runs with, sees or redirects a token Bullpen holds. Bullpen's own token-bearing git (those fetches, the
 guarded push, `ls-remote`, the docs check) also uses a hardened env as defence in depth: an empty `credential.helper`
