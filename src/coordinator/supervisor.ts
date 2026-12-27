@@ -386,6 +386,11 @@ function heldDecision(termination: Termination | undefined, error: ContainerHeld
   return termination?.kind === 'shutdown' || termination?.kind === 'lost_claim' ? termination : error.decision;
 }
 
+function keepingHold(error: unknown, held: Decision, checked: Decision): Decision {
+  if (!(error instanceof ContainerHeldError) || held.kind !== 'blocked' || checked.kind !== 'blocked') return checked;
+  return { ...held, reason: `${held.reason} ${checked.reason}` };
+}
+
 interface ActiveRun {
   runId: string;
   project: ProjectConfig;
@@ -1859,7 +1864,7 @@ export class Supervisor {
       await this.killCoordProcessesIfOnlyRun(run.runId);
       const failed = this.failedCoordinator(run, error);
       const checked = await this.checkDocsOnly(run, failed);
-      if (checked !== failed) return this.withDocsGap(run, checked);
+      if (checked !== failed) return this.withDocsGap(run, keepingHold(error, failed, checked));
       this.withDocsGap(run, failed);
       throw error;
     }
@@ -1882,7 +1887,7 @@ export class Supervisor {
       await this.killCoordProcessesIfOnlyRun(run.runId);
       const failed = this.failedCoordinator(run, error);
       const checked = await this.pulls.checkMainUntouched(this.prRunOf(run), before, failed);
-      if (checked !== failed) return checked;
+      if (checked !== failed) return keepingHold(error, failed, checked);
       throw error;
     }
     await this.killCoordProcessesIfOnlyRun(run.runId);

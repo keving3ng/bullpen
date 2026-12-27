@@ -6602,5 +6602,6 @@ test('BULLPEN-527: a held container run is still checked for pushes to main and 
     await h.sup.whenIdle(runId);
     assert.equal(h.runRow(runId)?.['outcome'], 'blocked', name);
     assert.match(blockerWrites(h), expected, name);
+    assert.match(blockerWrites(h), /commits could not be saved/, name);
   }
 });

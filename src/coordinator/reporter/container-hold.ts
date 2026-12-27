@@ -32,7 +32,7 @@ export function unconfirmedDecision(agentRunId: string): Decision {
   return {
     kind: 'blocked',
     cause: 'user_input',
-    reason: `Bullpen could not confirm that the agent container of this work ended (agent run ${agentRunId}), so it ran no checks and did not retry.`,
+    reason: `Bullpen could not confirm that the agent container of this work ended (agent run ${agentRunId}), so it did not retry.`,
     userAction: `On Jonas, run: docker rm --force bullpen-agent-${agentRunId}\nThen move this ticket back to Ready. If Bullpen still refuses it because containers were turned off, add ${agentRunId} to BULLPEN_AGENT_ENDED_RUNS and restart Bullpen.`,
   };
 }
