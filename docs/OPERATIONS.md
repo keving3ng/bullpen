@@ -230,7 +230,7 @@ Name the infra entry `infra`, not `jonas-config`: `jonas-config` is the coordina
   questions");
 - a ticket starts only once Kevin approved it in keg-stamper, or when he asks for it in his own Telegram turn (see
   "Starting protected tickets"); in `bullpen` only, an ordinary ticket from a trusted creator also starts by rule (see
-  "Ordinary Bullpen tickets");
+  "Ordinary Bullpen and Workbench tickets");
 - Tess's triage may still move their tickets, but never writes acceptance criteria or dependencies into them, because model text
   would reach a coordinator under the creator's trust. It may still set `work_type` and `complexity` (BULLPEN-244):
   both are bounded values (a fixed list, an integer 1-10), set only when the ticket has none (a work type also over
@@ -1778,7 +1778,7 @@ Holds live in Bullpen's database (`ticket_holds`), not in Leon's memory notes.
   at once if the label is on the claimed ticket, and never moved back to Ready by the outage retry. A keg-stamper
   approval does not lift it. Removing the label lifts it.
 - **Attribution (BULLPEN-282):** each `dispatch` event records `basis`, what the start rests on as of that moment:
-  `kevin` (his own start), `keg_approval` (a keg-stamper approval of the ticket text), `self_start_rule` (see "Ordinary Bullpen tickets") or
+  `kevin` (his own start), `keg_approval` (a keg-stamper approval of the ticket text), `self_start_rule` (see "Ordinary Bullpen and Workbench tickets") or
   `queue` (the Ready queue; the event's directive names the rule), so a later edit or approval cannot change it.
 - **Visibility:** active holds are listed in the Kevin-turn status snapshot, the heartbeat wake prompt
   and the morning brief (counted under "Also:"). When Leon dispatches a ticket that was held since its last dispatch
