@@ -126,8 +126,10 @@ import {
 import type { RunPaths } from './paths.js';
 import { buildCoordinatorPrompt, limitsSection } from './prompt.js';
 import { configChangeResumeNote, waitersOf } from './config-change.js';
-import { awaitsPullRequest, deploysOnMerge, isDeployOnlyRun } from './merge-deploy.js';
-import { deployRetryResumeNote, mayRedeploy, recordDeployReport } from './deploy-retry.js';
+import { awaitsPullRequest, deployIntentFor, deploysOnMerge } from './merge-deploy.js';
+import type { DeployIntent } from './merge-deploy.js';
+import { activeDeployRetry, closeDeployIntent, deployRetryResumeNote, mayRedeploy, recordDeployReport } from './deploy-retry.js';
+import type { DeployPending } from './deploy-retry.js';
 import { activeHold } from '../store/holds.js';
 import { DispatchEligibility } from './dispatch-eligibility.js';
 import type { BillingAdmission, BillingConfirmation, DispatchRefusal } from './dispatch-eligibility.js';
@@ -445,6 +447,7 @@ interface ActiveRun {
   pictures: ResultPictures | undefined;
   assumptionNote: string;
   deployCommandsSeen: number;
+  deployOnly: DeployPending | undefined;
   commands: RunCommands;
   suiteRuns: SuiteRuns;
   coordinatorEnded: boolean;
@@ -609,7 +612,8 @@ export class Supervisor {
     const admission = await this.eligibility.admit(input);
     if (admission.refused !== undefined) return admission.refused;
     const runId = this.nextRunId();
-    const step = await this.kegCredentialFor(input, runId);
+    const intent = this.deployIntent(input, admission.ticket);
+    const step = await this.kegCredentialFor(input, runId, intent);
     if ('refusal' in step) {
       this.recordRefusal({ project: input.project, ticket: input.ticket, payload: { reason: step.refusal, ...request } });
       return { ok: false, reason: step.refusal };
@@ -620,6 +624,7 @@ export class Supervisor {
       return authorization.refused();
     }
     const run = this.startRun(runId, authorization.target, input, authorization.billing, authorization.credential, admission.ticket.version);
+    this.takeDeployIntent(run, intent);
     if (input.selfStart === true) {
       this.event(SELF_START_EVENT, { project: input.project, ticket: input.ticket, payload: { runId: run.runId, fingerprint: input.approvedFingerprint, autonomous: input.autonomous } });
     }
@@ -631,14 +636,30 @@ export class Supervisor {
     return containerRefusal(this.deps.db, { ticket: input.ticket, autonomous: input.autonomous, usesContainers, now: this.deps.now() });
   }
 
-  private async kegCredentialFor(input: DispatchRequest, runId: string): Promise<KegCredentialStep> {
+  private deployIntent(input: DispatchRequest, ticket: WorkbenchTicket): DeployIntent | undefined {
+    const project = this.deps.config.projects.find((candidate) => candidate.name === input.project);
+    if (project === undefined) return undefined;
+    const isBarred = (candidate: ProjectConfig, held: WorkbenchTicket): boolean => isBarredFromRedeploy(candidate, held, this.deps.config.projects);
+    return deployIntentFor(this.deps.db, project, ticket, isBarred, this.deps.now());
+  }
+
+  private takeDeployIntent(run: ActiveRun, intent: DeployIntent | undefined): void {
+    run.deployOnly = intent?.granted === true ? intent.pending : undefined;
+    this.saveFact(run, 'deployOnly', run.deployOnly ?? null);
+    if (intent === undefined) return;
+    closeDeployIntent({ db: this.deps.db, redactor: this.deps.redactor }, { project: run.project.name, ticket: run.ticketId }, intent.pending, intent.granted);
+    if (intent.granted) return;
+    this.runEvent(run, 'warn', { runId: run.runId, stage: 'deploy_only', message: `merged commit ${intent.pending.commit} was not deployed: the deploy is too old, held or barred, so this is a normal run` });
+  }
+
+  private async kegCredentialFor(input: DispatchRequest, runId: string, intent: DeployIntent | undefined): Promise<KegCredentialStep> {
     const project = this.deps.config.projects.find((candidate) => candidate.name === input.project);
     if (project === undefined) return { credential: undefined };
     if (project.sideBranch === true && !(await this.hasBranchToken(input))) return { refusal: 'infra_branch_token_missing' };
     if (project.deploy.kind !== 'keg') return { credential: NO_KEG_CREDENTIAL };
     const kegService = project.deploy.kegService;
     if (kegService === SELF_DEPLOY_SERVICE) return { credential: NO_KEG_CREDENTIAL };
-    if (deploysOnMerge(project) && !isDeployOnlyRun(this.deps.db, project, input.ticket)) return { credential: NO_KEG_CREDENTIAL };
+    if (deploysOnMerge(project) && intent?.granted !== true) return { credential: NO_KEG_CREDENTIAL };
     let perService: string | undefined;
     try {
       perService = await this.kegTokens.readServiceKegToken(kegService);
@@ -1243,6 +1264,7 @@ export class Supervisor {
       pictures: undefined,
       assumptionNote: '',
       deployCommandsSeen: 0,
+      deployOnly: undefined,
       commands: new RunCommands(),
       suiteRuns: new SuiteRuns(),
       coordinatorEnded: false,
@@ -1581,7 +1603,7 @@ export class Supervisor {
     const pushed = hasGuardedPush(run.project) && end.decision.kind === 'done' ? await this.pushGuarded(run, end.decision) : end.decision;
     const delivered = hasGuardedPush(run.project) ? await this.fileRequestedProposal(run, pushed) : pushed;
     this.saveFact(run, 'deliveredDecision', delivered);
-    if (delivered.kind === 'done' && awaitsPullRequest(this.deps.db, run.project, run.ticketId)) {
+    if (delivered.kind === 'done' && awaitsPullRequest(this.deps.db, run.project, run.runId)) {
       if (await endHeartbeat()) await this.finish(run, { kind: 'lost_claim' });
       else await this.deliverPullRequest(run, delivered);
       return;
@@ -2551,8 +2573,8 @@ export class Supervisor {
     const deadlockNote = this.deps.config.actThenTell ? deadlockPromptNote(this.deps.db, ticket.id) : '';
     const depsNote = run.depsReady ? DEPS_READY_NOTE : '';
     const visualNote = !run.visualAllowed && run.model !== undefined && !isOpusModel(run.model) ? CHEAPER_MODEL_VISUAL_NOTE : '';
-    const resumeNote = configChangeResumeNote(this.deps.db, ticket.id) + deployRetryResumeNote(this.deps.db, ticket.id);
-    const base = buildCoordinatorPrompt(ticket, run.project, run.directive, this.deps.config.liveCheck, this.mayRedeployRun(run), isDeployOnlyRun(this.deps.db, run.project, ticket.id)) + this.lessonNote(run) + run.assumptionNote + this.limitsNote(run, budgetUsd) + visualNote + depsNote + deadlockNote + resumeNote + reworkPromptNote(this.deps.db, ticket.id) + priorNote;
+    const resumeNote = configChangeResumeNote(this.deps.db, ticket.id) + deployRetryResumeNote(deploysOnMerge(run.project) ? run.deployOnly : activeDeployRetry(this.deps.db, ticket.id));
+    const base = buildCoordinatorPrompt(ticket, run.project, run.directive, this.deps.config.liveCheck, this.mayRedeployRun(run), run.deployOnly !== undefined) + this.lessonNote(run) + run.assumptionNote + this.limitsNote(run, budgetUsd) + visualNote + depsNote + deadlockNote + resumeNote + reworkPromptNote(this.deps.db, ticket.id) + priorNote;
     const restarted = run.restartNote === undefined ? base : `${base}\n${RESTART_HEADING}\n${RESTART_PREAMBLE} Why: ${run.restartNote}\n`;
     const prompt = run.modelRetryNote === undefined ? restarted : `${restarted}\n${MODEL_RETRY_HEADING}\n${MODEL_RETRY_PREAMBLE} ${fenceUntrusted('coordinator', run.modelRetryNote)}\n`;
     run.restartNote = undefined;

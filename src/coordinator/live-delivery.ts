@@ -10,6 +10,7 @@ import { errorMessage } from '../errors.js';
 import { activeDeployRetry, mayRedeploy, redeployedRecently } from './deploy-retry.js';
 import type { RedeployBar } from './deploy-retry.js';
 import { finishedProof } from './finalize.js';
+import { deployOnlyOfRun } from './merge-deploy.js';
 import type { Decision } from './finalize.js';
 import { isEnrolled } from './live-check-proofs.js';
 import { needsChecker, needsLiveCheck } from './live-check.js';
@@ -134,7 +135,7 @@ export class LiveDelivery {
   }
 
   async checkRun(run: LiveRun, decision: DoneDecision): Promise<Decision> {
-    const deployOnly = activeDeployRetry(this.host.db, run.ticketId) !== undefined;
+    const deployOnly = (deployOnlyOfRun(this.host.db, run.runId) ?? activeDeployRetry(this.host.db, run.ticketId)) !== undefined;
     const changedPaths = deployOnly ? undefined : await this.changedPaths(run.project, run.liveBase, decision.result.evidence.commit);
     const tokens = async (): Promise<string[]> => [run.kegToken, ...(await this.host.minterTokenIfAny())].filter((token) => token !== '');
     return this.apply({ project: run.project.name, ticket: run.ticketId, runId: run.runId }, decision, async (gate) => gate.verify({

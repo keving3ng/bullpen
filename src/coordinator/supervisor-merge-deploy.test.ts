@@ -117,3 +117,42 @@ test('BULLPEN-620: a push-mode Keg service keeps its credential and deploys in i
   assert.equal(patches(h).at(-1)?.['status'], 'done');
   assert.ok(!h.events().some((e) => e.payload['deployRetryCommit'] !== undefined));
 });
+
+test('BULLPEN-620: one deploy intent grants one run a credential, even when that run ends without a result', async () => {
+  const { h } = await mergeThePull({ results: [PR_DONE_RESULT, { unreadable: true }, PR_DONE_RESULT] });
+  await sweep(h);
+  await dispatchAndWait(h);
+  await dispatchAndWait(h);
+  assert.equal(h.spawns[2]?.kegTokenValue, '');
+  assert.match(h.spawns[2]?.args[1] ?? '', /gh pr create/);
+  assert.doesNotMatch(h.spawns[2]?.args[1] ?? '', /only the deploy is left/);
+});
+
+test('BULLPEN-620: an old or barred deploy intent gives a normal PR run with no credential', async () => {
+  const labels: string[] = [];
+  const cases: [string, (h: Harness) => void][] = [
+    ['old', (h) => void h.db.prepare("UPDATE events SET ts = '2000-01-01T00:00:00.000Z' WHERE kind = 'ticket_decision'").run()],
+    ['ask-first label', () => void labels.push('security')],
+  ];
+  for (const [label, block] of cases) {
+    labels.length = 0;
+    const { h } = await mergeThePull({ ticketLabels: labels, results: [PR_DONE_RESULT, PR_DONE_RESULT] });
+    await sweep(h);
+    block(h);
+    await dispatchAndWait(h, false);
+    assert.equal(h.spawns[1]?.kegTokenValue, '', label);
+    assert.match(h.spawns[1]?.args[1] ?? '', /gh pr create/, label);
+    assert.ok(h.events().some((e) => e.kind === 'warn' && e.payload['stage'] === 'deploy_only'), label);
+  }
+});
+
+test('BULLPEN-620: a PR already merged when the run hands it off is deployed, not marked done', async () => {
+  const h = kegPrHarness({ pullViews: [MERGED_PULL], results: [PR_DONE_RESULT, DEPLOYED] });
+  await dispatchAndWait(h);
+  const blocker = patches(h).at(-1)?.['blocker'] as { resolution: { action: string } };
+  assert.equal(blocker.resolution.action, DEPLOY_RETRY_ACTION);
+  assert.ok(!h.events().some((e) => e.kind === 'done'));
+  assert.deepEqual(await sweep(h), [TICKET_ID]);
+  await dispatchAndWait(h);
+  assert.equal(patches(h).at(-1)?.['status'], 'done');
+});

@@ -121,7 +121,11 @@ When a `keg` project's PR merges (BULLPEN-620), the ticket is not done yet: it i
 deploy-only rerun (see "Deploy-only reruns for merged work") and `deployRetryCommit` set to the merge commit, so the
 same sweep moves it to Ready about 15 minutes later and one run deploys `origin/main`, then goes through the live
 check where the project is enrolled. Each merge commit is scheduled once, also across restarts. A held, ask-first or
-protected ticket is not scheduled: it stays blocked saying the merge is not deployed. A failed deploy-only run leaves
+protected ticket is not scheduled: it stays blocked saying the merge is not deployed. A pull request already merged
+when the run hands it off is treated the same way. The scheduled deploy grants one run: dispatch consumes it, after
+checking the ticket's labels and holds again. A grant that is over 24 hours old, held or barred is dropped with a
+`warn` event (`stage: deploy_only`) and the run is a normal PR run with no Keg credential. A deploy-only run that ends
+without deploying (usage limit, requeue, shutdown) is not granted again; deploy that commit by hand. A failed deploy-only run leaves
 the ticket blocked and is not rerun. Only the deploy-only run of a PR-mode `keg` project gets a Keg credential. A merge
 that no watched Bullpen pull request made (another author, Dependabot) is not deployed.
 

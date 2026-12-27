@@ -4,7 +4,7 @@ import type { AppConfig, ProjectConfig } from '../config.js';
 import { parsePullUrl, pullUrlOf, repoSlugOf } from '../clients/github-pulls.js';
 import type { GitHubPullReader } from '../clients/github-pulls.js';
 import { WorkbenchError } from '../clients/workbench.js';
-import type { TicketState, WorkbenchClient, WorkbenchQuestionClient } from '../clients/workbench.js';
+import type { TicketState, WorkbenchClient, WorkbenchQuestionClient, WorkbenchTicket } from '../clients/workbench.js';
 import type { EventKind } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { errorMessage } from '../errors.js';
@@ -76,7 +76,8 @@ export class PrDelivery {
     } catch (error) {
       run.record('error', { runId: run.runId, stage: 'pr_check', message: errorMessage(error) });
     }
-    if (step !== undefined && step.kind !== 'wait') return { kind: 'finish', decision: step.decision };
+    if (step?.kind === 'merged') return { kind: 'finish', decision: await this.mergedAtHandOff(run, url, step.decision) };
+    if (step?.kind === 'failed') return { kind: 'finish', decision: step.decision };
     const failure = await this.blockOnOpenPull(run, url, decision.result.summary);
     if (failure !== undefined) {
       return { kind: 'finish', decision: { kind: 'blocked', reason: `PR mode: could not block the ticket on its pull request (${failure}); pull request ${url}` } };
@@ -86,6 +87,18 @@ export class PrDelivery {
     });
     run.record('deploy', { runId: run.runId, stage: 'pr_open', url });
     return { kind: 'watching' };
+  }
+
+  private async mergedAtHandOff(run: PrRun, url: string, merged: DoneDecision): Promise<Decision> {
+    if (!deploysOnMerge(run.project)) return merged;
+    let ticket: WorkbenchTicket;
+    try {
+      ticket = await run.wb.getTicket(run.ticketId);
+    } catch (error) {
+      run.record('error', { runId: run.runId, stage: 'pr_check', message: errorMessage(error) });
+      return { kind: 'blocked', reason: `The change merged but is not deployed: Bullpen could not read the ticket. Deploy it by hand (pull request ${url})` };
+    }
+    return mergeDeployDecision({ project: run.project, ticket, url, commit: merged.result.evidence.commit }, this.host.isBarredFromRedeploy);
   }
 
   async checkWatched(row: PrWatchRow): Promise<PrStep> {

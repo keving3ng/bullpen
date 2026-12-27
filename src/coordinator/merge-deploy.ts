@@ -2,8 +2,10 @@ import type { DatabaseSync } from 'node:sqlite';
 import { deliveryModeOf } from '../config.js';
 import type { ProjectConfig } from '../config.js';
 import type { WorkbenchTicket } from '../clients/workbench.js';
-import { activeDeployRetry, DEPLOY_PENDING_CODE, deployPendingOf, mayRedeploy } from './deploy-retry.js';
-import type { RedeployBar } from './deploy-retry.js';
+import { activeHold } from '../store/holds.js';
+import { DEPLOY_PENDING_CODE, DEPLOY_RETRY_WINDOW_MS, deployPendingOf, mayRedeploy, openDeployIntent } from './deploy-retry.js';
+import type { DeployPending, RedeployBar } from './deploy-retry.js';
+import { readRunFact } from './run-facts.js';
 import type { Decision } from './finalize.js';
 
 export interface MergedPull {
@@ -17,12 +19,29 @@ export function deploysOnMerge(project: ProjectConfig): boolean {
   return deliveryModeOf(project) === 'pr' && project.deploy.kind === 'keg';
 }
 
-export function isDeployOnlyRun(db: DatabaseSync, project: ProjectConfig, ticketId: string): boolean {
-  return deploysOnMerge(project) && activeDeployRetry(db, ticketId) !== undefined;
+export interface DeployIntent {
+  pending: DeployPending;
+  granted: boolean;
 }
 
-export function awaitsPullRequest(db: DatabaseSync, project: ProjectConfig, ticketId: string): boolean {
-  return deliveryModeOf(project) === 'pr' && !isDeployOnlyRun(db, project, ticketId);
+export function deployIntentFor(db: DatabaseSync, project: ProjectConfig, ticket: WorkbenchTicket, isBarred: RedeployBar, now: Date): DeployIntent | undefined {
+  if (!deploysOnMerge(project)) return undefined;
+  const open = openDeployIntent(db, ticket.id);
+  if (open === undefined) return undefined;
+  const fresh = now.getTime() - open.recordedAtMs <= DEPLOY_RETRY_WINDOW_MS;
+  const granted = fresh && mayRedeploy(project, ticket, isBarred) && activeHold(db, ticket.id, now) === undefined;
+  return { pending: open.pending, granted };
+}
+
+export function deployOnlyOfRun(db: DatabaseSync, runId: string): DeployPending | undefined {
+  const fact = readRunFact(db, runId, 'deployOnly');
+  if (!fact.known || fact.value === null) return undefined;
+  const { commit, jobId } = fact.value;
+  return { commit, ...(jobId === undefined ? {} : { jobId }) };
+}
+
+export function awaitsPullRequest(db: DatabaseSync, project: ProjectConfig, runId: string): boolean {
+  return deliveryModeOf(project) === 'pr' && deployOnlyOfRun(db, runId) === undefined;
 }
 
 export function mergeDeployDecision(merged: MergedPull, isBarred: RedeployBar): Extract<Decision, { kind: 'blocked' }> {

@@ -187,7 +187,7 @@ export async function continueDelivery(host: ResumeDeliveryHost, run: ResumedRun
   try {
     const unfiled = unfiledProposal(host, run, delivered);
     if (unfiled !== undefined) return { kind: 'decision', decision: unfiled };
-    if (delivered.kind === 'done' && awaitsPullRequest(host.db, run.project, run.ticketId)) return await handOffPull(host, run, delivered);
+    if (delivered.kind === 'done' && awaitsPullRequest(host.db, run.project, run.runId)) return await handOffPull(host, run, delivered);
     const checked = await host.live.settle(await liveRunOf(host, run), delivered);
     save(host, run, 'checkedDecision', checked);
     return { kind: 'decision', decision: checked };

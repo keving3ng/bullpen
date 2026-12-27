@@ -15,12 +15,14 @@ import type { DeployFailure } from './config-change.js';
 export const DEPLOY_PENDING_CODE = 'deploy_pending';
 export const DEPLOY_RETRY_ACTION = 'Bullpen reruns only the deploy, once';
 export const DEPLOY_RETRY_DELAY_MS = 15 * 60_000;
-const DEPLOY_RETRY_WINDOW_MS = 24 * 60 * 60_000;
+export const DEPLOY_RETRY_WINDOW_MS = 24 * 60 * 60_000;
 const DEPLOY_RETRY_SWEEP_MS = 5 * 60_000;
 const SOURCE = 'deploy_retry';
 const INTENT = 'intent';
 const REPORTED = 'reported';
 const SKIPPED = 'skipped';
+const CONSUMED = 'consumed';
+const DROPPED = 'dropped';
 const ACTOR = 'bullpen';
 const BLOCKED_STATUS = 'blocked';
 const READY_STATUS = 'ready';
@@ -56,15 +58,29 @@ export function redeployedRecently(db: DatabaseSync, ticketId: string, commit: s
     AND (ts >= ? OR json_extract(payload, '$.commit') = ?) LIMIT 1`).get(ticketId, since, commit) !== undefined;
 }
 
-export function activeDeployRetry(db: DatabaseSync, ticketId: string): DeployPending | undefined {
-  const intent = db.prepare(`SELECT id, payload FROM events WHERE kind = 'ticket_decision' AND ticket = ?
-    AND json_extract(payload, '$.source') = '${SOURCE}' AND json_extract(payload, '$.result') = '${INTENT}' ORDER BY id DESC LIMIT 1`).get(ticketId) as { id: number; payload: string } | undefined;
+export interface OpenDeployIntent {
+  pending: DeployPending;
+  recordedAtMs: number;
+}
+
+export function openDeployIntent(db: DatabaseSync, ticketId: string): OpenDeployIntent | undefined {
+  const intent = db.prepare(`SELECT id, ts, payload FROM events WHERE kind = 'ticket_decision' AND ticket = ?
+    AND json_extract(payload, '$.source') = '${SOURCE}' AND json_extract(payload, '$.result') = '${INTENT}' ORDER BY id DESC LIMIT 1`).get(ticketId) as { id: number; ts: string; payload: string } | undefined;
   if (intent === undefined) return undefined;
-  const reported = db.prepare(`SELECT 1 AS hit FROM events WHERE kind = 'ticket_decision' AND ticket = ? AND id > ?
-    AND json_extract(payload, '$.source') = '${SOURCE}' AND json_extract(payload, '$.result') = '${REPORTED}' LIMIT 1`).get(ticketId, intent.id);
-  if (reported !== undefined) return undefined;
+  const closed = db.prepare(`SELECT 1 AS hit FROM events WHERE kind = 'ticket_decision' AND ticket = ? AND id > ?
+    AND json_extract(payload, '$.source') = '${SOURCE}' AND json_extract(payload, '$.result') IN ('${REPORTED}', '${CONSUMED}', '${DROPPED}') LIMIT 1`).get(ticketId, intent.id);
+  if (closed !== undefined) return undefined;
   const { commit, jobId } = JSON.parse(intent.payload) as Record<string, unknown>;
-  return deployPendingOf({ code: DEPLOY_PENDING_CODE, commit: String(commit), ...(typeof jobId === 'string' ? { job_id: jobId } : {}) });
+  const pending = deployPendingOf({ code: DEPLOY_PENDING_CODE, commit: String(commit), ...(typeof jobId === 'string' ? { job_id: jobId } : {}) });
+  return pending === undefined ? undefined : { pending, recordedAtMs: Date.parse(intent.ts) };
+}
+
+export function activeDeployRetry(db: DatabaseSync, ticketId: string): DeployPending | undefined {
+  return openDeployIntent(db, ticketId)?.pending;
+}
+
+export function closeDeployIntent(deps: Pick<DeployRetryDeps, 'db' | 'redactor'>, run: { project: string; ticket: string }, pending: DeployPending, granted: boolean): void {
+  settle(deps, { ...run, ...pending }, granted ? CONSUMED : DROPPED);
 }
 
 export function recordDeployReport(db: DatabaseSync, redactor: Redactor, run: { project: string; ticket: string }): void {
@@ -72,8 +88,7 @@ export function recordDeployReport(db: DatabaseSync, redactor: Redactor, run: { 
   if (retry !== undefined) settle({ db, redactor }, { ...run, ...retry }, REPORTED);
 }
 
-export function deployRetryResumeNote(db: DatabaseSync, ticketId: string): string {
-  const retry = activeDeployRetry(db, ticketId);
+export function deployRetryResumeNote(retry: DeployPending | undefined): string {
   if (retry === undefined) return '';
   const job = retry.jobId === undefined ? '' : ` (job ${retry.jobId})`;
   const jobCheck = retry.jobId === undefined ? '' : `job ${retry.jobId} and `;
