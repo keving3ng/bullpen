@@ -14,8 +14,8 @@ const TASK = {
   blocker: { cause: 'dependency', reason: '', resolution: { owner: 'agent', action: 'ships with next self-deploy' } },
 };
 
-function retype(actor: string): { kind: string; actor: string; body: string } {
-  return { kind: 'updated', actor, body: '{"work_type":"planned"}' };
+function retype(actor: string, actorAuthenticated = true): { kind: string; actor: string; body: string; actor_authenticated: boolean } {
+  return { kind: 'updated', actor, body: '{"work_type":"planned"}', actor_authenticated: actorAuthenticated };
 }
 
 function setup(tasks: Record<string, Record<string, unknown>>, judge: ConfirmDeps['judge'], now = () => new Date()) {
@@ -40,10 +40,15 @@ test('BULLPEN-583: a rewritten or retyped ticket, or one Kevin named in a messag
     'BULLPEN-4': { events: [retype('bullpen-coord')] },
     'BULLPEN-5': { events: undefined },
     'BULLPEN-6': {},
+    'BULLPEN-7': { events: [retype('human', false)] },
+    'BULLPEN-8': { labels: ['human-only'] },
+    'BULLPEN-9': { labels: ['design-choice'] },
+    'BULLPEN-95': {},
     'BULLPEN-60': { events: [retype('human')] },
   };
   const run = setup(tasks, async () => ['a']);
   appendEvent(run.db, new Redactor(), { actor: 'kevin', kind: 'message', payload: { text: 'No, bullpen-6 is not what I asked for.' } });
+  appendEvent(run.db, new Redactor(), { actor: 'kevin', kind: 'message', payload: { text: 'Hold BULLPEN-94/95 for me.' } });
   assert.deepEqual(await run.confirm(), ['BULLPEN-1', 'BULLPEN-60']);
 });
 

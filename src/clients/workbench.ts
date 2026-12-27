@@ -320,7 +320,8 @@ const HUMAN_ACTOR = 'human';
 
 function changesWorkType(event: unknown): boolean {
   if (!isRecord(event)) return true;
-  if (event['kind'] !== UPDATED_EVENT_KIND || event['actor'] === HUMAN_ACTOR) return false;
+  if (event['kind'] !== UPDATED_EVENT_KIND) return false;
+  if (event['actor'] === HUMAN_ACTOR && event['actor_authenticated'] === true) return false;
   try {
     const changes: unknown = JSON.parse(stringField(event, 'body'));
     return !isRecord(changes) || Object.hasOwn(changes, 'work_type');

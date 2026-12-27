@@ -4,7 +4,9 @@ import { hasWorkbenchHoldLabel } from '../ask-first-labels.js';
 import type { AskedTicket, ConfirmedTickets, TicketState, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import type { SeedBundle } from '../coordinator/guarded-push.js';
 import { errorMessage } from '../errors.js';
+import { ticketsNamedBy } from '../selfdeploy/scope-check.js';
 import { activeHold } from '../store/holds.js';
+import { hasHumanHold } from '../trusted-start.js';
 import { waitsOnRelease } from './close.js';
 import type { CloseJudge, JudgeRequest } from './judge.js';
 import { releasedCommits } from './store.js';
@@ -29,10 +31,11 @@ export interface ConfirmDeps {
 
 function isNamedByAnAskOrKevin(db: DatabaseSync, ticket: string): boolean {
   const exact = new RegExp(`(?<![A-Za-z0-9])${ticket}(?!\\d)`, 'i');
+  const prefix = ticket.slice(0, ticket.lastIndexOf('-'));
   const rows = db
     .prepare("SELECT field.value AS text FROM events, json_tree(events.payload) AS field WHERE (events.kind = 'ask' OR (events.kind = 'message' AND events.actor = 'kevin')) AND field.type = 'text' AND instr(upper(field.value), ?) > 0")
-    .all(ticket);
-  return rows.some((row) => exact.test(String(row['text'])));
+    .all(`${prefix}-`);
+  return rows.map((row) => String(row['text'])).some((text) => exact.test(text) || ticketsNamedBy(text, prefix).includes(ticket));
 }
 
 export function kevinHasSay(db: DatabaseSync, ticket: string): boolean {
@@ -58,7 +61,7 @@ function staysKevins(deps: ConfirmDeps, state: TicketState): boolean {
   if (!isTextTheCreators(state.ticket) || state.retypedByAgent !== false) return true;
   if (state.blocker?.resolutionOwner === USER_OWNER) return true;
   if (labels.some((label) => label.normalize('NFKC').toLowerCase().includes(SECURITY_WORD))) return true;
-  return hasWorkbenchHoldLabel(labels) || activeHold(deps.db, id, deps.now()) !== undefined || kevinHasSay(deps.db, id);
+  return hasHumanHold(state.ticket) || hasWorkbenchHoldLabel(labels) || activeHold(deps.db, id, deps.now()) !== undefined || kevinHasSay(deps.db, id);
 }
 
 async function stateIfEligible(deps: ConfirmDeps, ticket: string): Promise<TicketState | undefined> {
