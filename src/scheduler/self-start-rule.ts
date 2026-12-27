@@ -16,29 +16,46 @@ export type SelfStartCheck = (ticket: WorkbenchTicket) => Promise<CheckVerdict |
 
 const MAX_TICKET_CHARS = 30_000;
 const UNREADABLE = /(?![\t\n\r])[\p{Cc}\p{Cf}\p{Co}\p{Cn}\p{Cs}\uFFFD]/u;
-const DISGUISED = /[\uFF01-\uFFEE\u{1D400}-\u{1D7FF}]/u;
+const ASCII_LETTER = /[a-z]/gi;
 const FOREIGN_LETTER = /(?!\p{Script=Latin})\p{L}/u;
-const APPROVAL_RULE_CODE = /self[-_ ]?start[-_ ]?(rule|check)|sensitivity[-_ ]?check|trusted[-_ ]?start|ask[-_ ]?first[-_ ]?labels/i;
+const APPROVAL_MODULE_KEYS: readonly string[] = [
+  'selfstartrule', 'selfstartcheck', 'sensitivitycheck', 'trustedstart', 'askfirstlabels', 'ticketstarts', 'autodispatch',
+  'dispatchauthority', 'creatorauth', 'ownerrouter', 'triageapproval', 'approvalts', 'triagetap', 'tapts', 'typedstartts',
+  'directivests', 'supervisorts', 'heartbeatts', 'preflightts', 'untrustedts', 'telegramts', 'personats', 'promptts', 'projectsjson',
+  'reviewrule', 'ticketclose', 'releaseclose', 'releasejob', 'selfdeployrisk', 'reviewerts', 'guardedpush', 'deniedpaths',
+];
+const DESTRUCTIVE_COMMAND = /\b(drop\s+(table|column|database)|truncate\s+table|rm\s+-(rf|fr))\b/i;
 const DECISION_LABEL_KEY = 'needskevin';
 
-function labelKey(label: string): string {
-  return label.normalize('NFKD').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+function matchKey(text: string): string {
+  return text.normalize('NFKD').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 }
 
 const ASK_LABEL_KEYS: ReadonlySet<string> = new Set(
-  [...ASK_FIRST_LABELS, ...WORKBENCH_HOLD_LABELS, 'money', 'public', 'player-data', 'secrets'].map(labelKey),
+  [...ASK_FIRST_LABELS, ...WORKBENCH_HOLD_LABELS, 'money', 'public', 'player-data', 'secrets'].map(matchKey),
 );
 
 function hasAskLabel(labels: readonly string[]): boolean {
-  return labels.map(labelKey).some((key) => ASK_LABEL_KEYS.has(key) || key.startsWith(DECISION_LABEL_KEY));
+  return labels.map(matchKey).some((key) => ASK_LABEL_KEYS.has(key) || key.startsWith(DECISION_LABEL_KEY));
 }
 
 export function ticketText(ticket: Pick<WorkbenchTicket, 'title' | 'description' | 'acceptance' | 'labels'>): string {
   return `Title: ${ticket.title}\nLabels: ${ticket.labels.join(', ')}\nDescription:\n${ticket.description}\nAcceptance:\n${ticket.acceptance}`;
 }
 
+function asciiLetters(text: string): number {
+  return text.match(ASCII_LETTER)?.length ?? 0;
+}
+
 export function isReadable(text: string): boolean {
-  return text.length <= MAX_TICKET_CHARS && !UNREADABLE.test(text) && !DISGUISED.test(text) && !FOREIGN_LETTER.test(text.normalize('NFKD'));
+  if (text.length > MAX_TICKET_CHARS || UNREADABLE.test(text)) return false;
+  const folded = text.normalize('NFKD');
+  return !FOREIGN_LETTER.test(folded) && asciiLetters(folded) === asciiLetters(text.normalize('NFD'));
+}
+
+function namesApprovalCode(text: string): boolean {
+  const key = matchKey(text);
+  return APPROVAL_MODULE_KEYS.some((name) => key.includes(name));
 }
 
 function hasTrustedEditor(ticket: WorkbenchTicket): boolean {
@@ -47,7 +64,8 @@ function hasTrustedEditor(ticket: WorkbenchTicket): boolean {
 
 function fixedRuleAsks(ticket: WorkbenchTicket): boolean {
   const text = ticketText(ticket);
-  return !hasTrustedEditor(ticket) || hasAskLabel(ticket.labels) || !isReadable(text) || APPROVAL_RULE_CODE.test(text);
+  return !hasTrustedEditor(ticket) || hasAskLabel(ticket.labels) 
+    || !isReadable(text) || namesApprovalCode(text) || DESTRUCTIVE_COMMAND.test(text);
 }
 
 type CheckedText = Pick<WorkbenchTicket, 'title' | 'description' | 'acceptance' | 'labels'>;
