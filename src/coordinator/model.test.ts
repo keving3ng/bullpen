@@ -37,6 +37,12 @@ test('BULLPEN-71, BULLPEN-307, BULLPEN-450: Sonnet for a well-scoped ticket, the
     ['protected project, ticket asks for haiku', { implementationModel: 'haiku' }, true, `${OPUS}:protected_project`],
     ['BULLPEN-307: visual label, haiku asked', { implementationModel: 'haiku', labels: ['visual'], complexity: 1 }, false, `${OPUS}:visual`],
     ['BULLPEN-307: stylesheet named, haiku asked', { implementationModel: 'claude-haiku-5-5', description: 'Tighten web/app.css spacing' }, false, `${OPUS}:visual`],
+    ['BULLPEN-639: haiku[1m] on a visual ticket', { implementationModel: 'haiku[1m]', labels: ['ui'] }, false, `${OPUS}:visual`],
+    ['BULLPEN-639: opus[1m] on a visual ticket', { implementationModel: 'opus[1m]', labels: ['ui'] }, false, `${OPUS}:visual`],
+    ['BULLPEN-639: sonnet[1m] on a visual ticket', { implementationModel: 'sonnet[1m]', labels: ['ui'] }, false, `${OPUS}:visual`],
+    ['BULLPEN-639: haiku[1m] asked', { complexity: 8, implementationModel: 'haiku[1m]' }, false, `${OPUS}:default`],
+    ['BULLPEN-639: opus[1m] asked', { complexity: 8, implementationModel: 'opus[1m]' }, false, `${OPUS}:default`],
+    ['BULLPEN-639: sonnet[1m] asked', { complexity: 8, implementationModel: 'sonnet[1m]' }, false, 'sonnet[1m]:ticket_model'],
     ['BULLPEN-307: visual, sonnet asked', { implementationModel: 'sonnet', labels: ['UI'] }, false, `${OPUS}:visual`],
     ['BULLPEN-307: visual, an Opus id asked is kept', { implementationModel: 'claude-opus-5-5[1m]', labels: ['layout'] }, false, 'claude-opus-5-5[1m]:visual'],
     ['BULLPEN-307: visual, nothing asked', { acceptance: 'The logo.svg is centred' }, false, `${OPUS}:visual`],
@@ -80,6 +86,12 @@ test('BULLPEN-639: with settings the configured models run, an unconfigured tick
     ['protected', { complexity: 1 }, true, `${OPUS}:protected_project`],
     ['unclear', { description: '', acceptance: '' }, false, `${OPUS}:unclear`],
     ['unclear and visual', { description: '', acceptance: '', labels: ['ui'] }, false, `${OPUS}:unclear`],
+    ['haiku[1m] on a visual ticket is not opus', { implementationModel: 'haiku[1m]', labels: ['ui'] }, false, `${SONNET}:visual`],
+    ['opus[1m] on a visual ticket is not the configured class', { implementationModel: 'opus[1m]', labels: ['ui'] }, false, `${SONNET}:visual`],
+    ['sonnet[1m] on a visual ticket is the configured class', { implementationModel: 'sonnet[1m]', labels: ['ui'] }, false, 'sonnet[1m]:visual'],
+    ['haiku[1m] is a configured class', { complexity: 8, implementationModel: 'haiku[1m]' }, false, `${OPUS}:default`],
+    ['opus[1m] is not a configured class', { complexity: 8, implementationModel: 'opus[1m]' }, false, `${SONNET}:default`],
+    ['sonnet[1m] is a configured class', { complexity: 8, implementationModel: 'sonnet[1m]' }, false, 'sonnet[1m]:ticket_model'],
   ];
   for (const [name, fields, protectedProject, expected] of cases) {
     const choice = chooseModel({ ...CODE, ...fields }, protectedProject);

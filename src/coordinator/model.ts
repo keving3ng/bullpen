@@ -45,9 +45,15 @@ export function chooseModel(ticket: ModelTicket, protectedProject: boolean, sonn
   return sonnetNearLimit && isSonnetModel(choice.model) ? { model: OPUS_MODEL, reason: 'sonnet_limit' } : choice;
 }
 
-function classOf(model: string): string {
-  if (isHaikuModel(model)) return 'haiku';
-  return isSonnetModel(model) ? 'sonnet' : 'opus';
+function classOf(model: string): string | undefined {
+  const base = model.replace(/\[1m\]$/, '');
+  if (isOpusModel(base)) return 'opus';
+  if (isSonnetModel(base)) return 'sonnet';
+  return isHaikuModel(base) ? 'haiku' : undefined;
+}
+
+function isRunnableAs(named: string, configured: string): boolean {
+  return (isOpusModel(named) || isSonnetModel(named) || isHaikuModel(named)) && classOf(named) === classOf(configured);
 }
 
 function knownModelOf(ticket: ModelTicket): string | undefined {
@@ -59,7 +65,7 @@ function visualChoice(ticket: ModelTicket): ModelChoice {
   const configured = roleModel('ticket_visual').model;
   if (isUnclearTicket(ticket) && !isOpusModel(configured)) return { model: OPUS_MODEL, reason: 'unclear' };
   const named = knownModelOf(ticket);
-  return { model: named !== undefined && classOf(named) === classOf(configured) ? named : configured, reason: 'visual' };
+  return { model: named !== undefined && isRunnableAs(named, configured) ? named : configured, reason: 'visual' };
 }
 
 function honouredModel(ticket: ModelTicket): string | undefined {

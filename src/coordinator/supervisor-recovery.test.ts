@@ -1,3 +1,4 @@
+import { applyModelSettings } from '../model-roles.js';
 import { HELD_PROJECT_REASON } from '../dispatch-authority.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -35,6 +36,15 @@ function rebuildSpoiled(run: RecordedRun, sql: string): Rebuilt {
   db.exec(sql);
   return rebuildSaved(db, run);
 }
+
+test('BULLPEN-639: a finished visual run on Sonnet rebuilds as finished, not as needing a visual change', async (t) => {
+  applyModelSettings({ revision: 1, models: { ticket_visual: 'sonnet' } });
+  t.after(() => applyModelSettings({ revision: 0, models: {} }));
+  const h = makeHarness({ fixture: 'stream-visual-edit.jsonl', ticketFields: { complexity: 2 }, ticketLabels: ['ui'], claimLabels: ['ui'], result: DONE_RESULT });
+  const run: RecordedRun = { h, runId: await dispatchAndWait(h), records: [fixtureRecords('stream-visual-edit.jsonl', 0)] };
+  const rebuilt = rebuildSaved(savedUpTo(run, 1, run.records[0]?.length ?? 0), run);
+  assert.deepEqual([rebuilt.kind, rebuilt.kind === 'coordinator_decided' && rebuilt.attempts], ['coordinator_decided', ['finished']]);
+});
 
 test('BULLPEN-525: a missing or unreadable saved value is never read as no change or a passed check', async () => {
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });

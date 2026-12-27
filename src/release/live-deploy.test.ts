@@ -185,14 +185,6 @@ test('BULLPEN-583: the running version reviews the candidate, which never sees t
   assert.deepEqual(notices, []);
 });
 
-test('BULLPEN-639: the release review runs on the model set for the reviewer', async (t) => {
-  applyModelSettings({ revision: 1, models: { release_reviewer: 'sonnet' } });
-  t.after(() => applyModelSettings({ revision: 0, models: {} }));
-  const { outcome, args } = await release(t);
-  assert.equal(outcome.code, 0, outcome.output);
-  assert.match(args, /\[--model\]\[claude-sonnet-5-6\]\[--effort\]\[medium\]\[--fallback-model\]\[claude-sonnet-5-5\]/);
-});
-
 test('BULLPEN-583: a .gitattributes change cannot hide contents from the reviewer', async (t) => {
   const { outcome, prompts } = await release(t, { change: { '.gitattributes': '*.ts -diff\n', 'src/x.ts': 'export const HIDDEN = 1;\n', 'docs/a.png': 'picture' } });
   assert.equal(outcome.code, 0, outcome.output);
@@ -213,8 +205,11 @@ test('BULLPEN-583: stopping a release during review submits nothing', async (t) 
   assert.deepEqual(submissions, []);
 });
 
-test('BULLPEN-583: the reviewer runs where no candidate can plant instructions, and reads no settings files', async (t) => {
+test('BULLPEN-583, BULLPEN-639: the reviewer runs on the model set for it, where no candidate can plant instructions, and reads no settings files', async (t) => {
+  applyModelSettings({ revision: 1, models: { release_reviewer: 'sonnet' } });
+  t.after(() => applyModelSettings({ revision: 0, models: {} }));
   const { dirs, args, releaseDir } = await release(t);
+  assert.match(args, /\[--model\]\[claude-sonnet-5-6\]\[--effort\]\[medium\]\[--fallback-model\]\[claude-sonnet-5-5\]/);
   assert.ok(dirs.startsWith(`${releaseDir}/`), dirs);
   assert.match(args, /\[--setting-sources\]\[\]/);
 });

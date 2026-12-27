@@ -2379,7 +2379,7 @@ export class Supervisor {
     run.stage = `coordinator attempt ${run.usage.attemptsStarted} on ${model ?? 'the default model'}`;
     const startWriteError = this.recordAttemptStart(run, child, localStart);
     run.attemptsSaved += 1;
-    this.keepRunState(run, () => saveAttempt(this.deps.db, run.runId, { ...slot, attempt: run.attemptsSaved, model, grantedUsd, startedAt: this.deps.now().toISOString() }));
+    this.keepRunState(run, () => saveAttempt(this.deps.db, run.runId, { ...slot, attempt: run.attemptsSaved, model, visualAllowed: run.visualAllowed, grantedUsd, startedAt: this.deps.now().toISOString() }));
     if (agentRunId !== undefined) this.keepRunState(run, () => saveAttemptAgentRun(this.deps.db, run.runId, run.attemptsSaved, agentRunId));
     const tracker = new OutcomeTracker();
     const redact = (text: string): string => this.deps.redactor.redact(text);

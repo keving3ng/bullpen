@@ -17,7 +17,7 @@ export interface ReplayDeps {
   now: () => Date;
 }
 
-export type ReplayContext = Pick<FoldContext, 'runId' | 'project' | 'activeRuns' | 'model' | 'ending'>;
+export type ReplayContext = Pick<FoldContext, 'runId' | 'project' | 'activeRuns' | 'model' | 'visualAllowed' | 'ending'>;
 
 export interface SavedAgentAttempt {
   agentRunId: string;

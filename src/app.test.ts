@@ -220,14 +220,15 @@ test('the built app runs a Workbench project the projects file does not list onc
   }
 });
 
-test('BULLPEN-639: the built app reads Boardroom\'s model settings only when Boardroom is configured', async () => {
-  for (const [url, expected] of [[undefined, 0], ['http://boardroom.test', 1]] as const) {
+test('BULLPEN-639: the built app reads Boardroom\'s model settings only when the variable or the vault secret names it', async () => {
+  for (const [url, secretUrl, expected] of [[undefined, undefined, 0], ['http://boardroom.test', undefined, 1], [undefined, 'http://boardroom.test', 1]] as const) {
     const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-app-'));
     const outside = fakeOutside();
     const asked: string[] = [];
     const fetchFn: typeof fetch = async (input, init) => {
       const target = new URL(input instanceof Request ? input.url : input);
       if (target.pathname.endsWith('/boardroom-settings-token')) return json({ data: { data: { value: 'made-up-value-for-tests' } } });
+      if (secretUrl !== undefined && target.pathname.endsWith('/boardroom-settings-url')) return json({ data: { data: { value: secretUrl } } });
       if (target.hostname !== 'boardroom.test') return outside.fetch(input, init);
       asked.push(target.pathname);
       return json({ revision: 0, models: {} });
@@ -245,7 +246,7 @@ test('BULLPEN-639: the built app reads Boardroom\'s model settings only when Boa
       db.close();
       await app.start();
       await new Promise((resolve) => setTimeout(resolve, 200));
-      assert.equal(asked.length, expected, String(url));
+      assert.equal(asked.length, expected, `${String(url)} ${String(secretUrl)}`);
     } finally {
       await app.shutdown();
       rmSync(dataDir, { recursive: true, force: true });
