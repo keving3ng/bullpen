@@ -4,6 +4,7 @@ import { ATTEMPT_FILE_NAME, BLOCKED_TICKETS_PREFIX, EXIT_AWAITING_APPROVAL, EXIT
 import type { SelfDeployDeps } from './run.js';
 import { ticketsNamedBy } from './scope-check.js';
 import { diffParts } from './reviewer.js';
+import { unreachableItems } from './unreachable.js';
 import { MAX_REWRITES, plainProblem, RELEASE_PLAIN_ENV, releaseDescription, UNWRITTEN_SENTENCE, writeReleaseNotes } from './plain-notes.js';
 import type { ReleaseNotes } from './plain-notes.js';
 
@@ -262,6 +263,15 @@ test('an important finding ships, a critical one or failing tests submit nothing
     const fake = makeFake(options);
     assert.deepEqual([await runSelfDeploy(fake.deps), fake.posts.length], [exit, posts], name);
   }
+});
+
+test('BULLPEN-204: an unreachable-only review is submitted as a pass and prints the item for the release job, never a blocking line or a wait for Kevin', async () => {
+  const item = { item: 'Count how many 8-15 Dec interruptions matched a release', needs: 'kevin_data', why: 'Only Kevin can read that data.', ticket: 'BULLPEN-31' };
+  const fake = makeFake({ review: JSON.stringify({ result: JSON.stringify({ findings: [], unreachable: [item] }) }) });
+  assert.equal(await runSelfDeploy(fake.deps), EXIT_OK);
+  assert.equal((JSON.parse(fake.posts[0] ?? '{}') as Record<string, unknown>)['reviewer_verdict'], 'pass');
+  assert.deepEqual(unreachableItems(fake.printed.join('\n')), { items: [item], unreadable: 0 });
+  assert.ok(!fake.printed.some((line) => /needs Kevin|blocked/.test(line)));
 });
 
 test('a Keg refusal exits non-zero with the code as the reason; BULLPEN-163: "not now" codes exit 4', async () => {

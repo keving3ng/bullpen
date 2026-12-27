@@ -32,6 +32,7 @@ test('BULLPEN-232: every new open ticket is triaged, Ready ones included, once; 
     [{ status: 'ready', createdAt: since + 60 }, new Set(['POUR-1']), false, 'already triaged once'],
     [{ status: 'ready', createdAt: since + 60, claimActive: true }, new Set(), false, 'claimed: being worked'],
     [{ status: 'in_progress', createdAt: since + 60 }, new Set(), false, 'another status: someone is handling it'],
+    [{ status: 'ready', createdAt: since + 60, labels: ['unreachable-item', 'human-step'] }, new Set(), false, 'BULLPEN-204: an item no agent can reach is never triaged, so Tess asks Kevin nothing about it'],
     [{ status: 'needs_spec', createdAt: since - 1 }, new Set(['POUR-1']), true, 'needs_spec: always, even old or triaged before'],
   ];
   for (const [overrides, triaged, expected, label] of cases) {

@@ -67,6 +67,29 @@ test('only a needs_kevin reason asks Kevin, and a critical block submits nothing
   assert.equal(toKegReview(critical, ['contradicts the design']), undefined);
 });
 
+test('BULLPEN-204: an unreachable acceptance item (the BULLPEN-191 case) is kept apart from the findings and ships; findings beside it block as before', async () => {
+  const item = 'Count how many 8-15 Dec interruptions matched a release';
+  const unreachable = [{ item, needs: 'kevin_data', why: "It needs Bullpen's live database, which no agent can read.", ticket: 'bullpen-191' }];
+  const answer = (findings: unknown[], items: unknown): string => JSON.stringify({ result: JSON.stringify({ findings, unreachable: items }) });
+  const kept = [{ ...unreachable[0], ticket: 'BULLPEN-191' }];
+  const cases: Array<[string, unknown[], 'pass' | 'block', string | undefined]> = [
+    ['unreachable only', [], 'pass', 'pass'],
+    ['beside an ordinary finding', [said('important', 'off by one')], 'pass', 'minor_only'],
+    ['beside a critical bug', [said('critical', 'the wait never ends')], 'block', undefined],
+    ['beside a security finding', [said('important', 'token logged', 'security')], 'block', undefined],
+  ];
+  for (const [label, findings, verdict, keg] of cases) {
+    const review = await runReviewer(DIFF, TICKET, async () => answer(findings, unreachable));
+    assert.deepEqual([review.verdict, review.findings.length, review.unreachable, toKegReview(review)?.reviewer_verdict], [verdict, findings.length, kept, keg], label);
+  }
+  const twoParts = await runReviewer(bigDiff(4, 60_000), TICKET, async () => answer([], unreachable));
+  assert.deepEqual(twoParts.unreachable, kept, 'an item reported by every part of a large review is kept once');
+  assert.match(toKegReview(twoParts)?.reviewer_summary ?? '', /1 acceptance item no agent can reach, filed as follow-up$/);
+  const unreadable = parseReviewerOutput(answer([], [{ item, needs: 'magic', why: 'x' }]));
+  assert.deepEqual([unreadable.unreachable, unreadable.findings.map(({ severity, blocking }) => [severity, blocking])], [undefined, [['important', false]]], 'an unreadable item is kept as a finding, never dropped');
+  assert.match(buildReviewerPrompt(DIFF, TICKET), /never a reason for "needs_kevin"/);
+});
+
 test('a fenced JSON answer still parses', () => {
   const stdout = JSON.stringify({ result: '```json\n{"findings": []}\n```' });
   assert.equal(parseReviewerOutput(stdout).verdict, 'pass');

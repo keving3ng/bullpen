@@ -1,5 +1,6 @@
 import type { WorkbenchClient, WorkbenchTaskDetail } from '../clients/workbench.js';
 import { createHash } from 'node:crypto';
+import { UNREACHABLE_LABEL } from '../unreachable-label.js';
 import { UNDECIDED_ACTION, UNDECIDED_LABEL } from './decision.js';
 
 export const TRIAGE_BATCH_SIZE = 25;
@@ -53,7 +54,7 @@ export function ticketTextFingerprint(ticket: Pick<WorkbenchTaskDetail, 'title' 
 }
 
 function needsTriage(ticket: WorkbenchTaskDetail, triaged: ReadonlySet<string>, since: number, undecided: ReadonlyMap<string, string>): boolean {
-  if (ticket.claimActive) return false;
+  if (ticket.claimActive || ticket.labels.includes(UNREACHABLE_LABEL)) return false;
   if (ticket.status === NEEDS_SPEC_STATUS && ticket.labelsUnreadable === true) return undecided.get(ticket.id.toUpperCase()) !== ticketTextFingerprint(ticket);
   if (ticket.status === NEEDS_SPEC_STATUS) return true;
   if (isWaitingOnTess(ticket)) return undecided.get(ticket.id.toUpperCase()) !== ticketTextFingerprint(ticket);

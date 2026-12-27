@@ -492,6 +492,13 @@ Other projects get neither the file nor the variable.
    is a change the reviewer marks `needs_kevin` (it clearly contradicts a design doc or decision it was shown, or removes a
    safeguard or destroys data that no ticket asked for), submitted as `reviewer_verdict: "objected"`.
 
+   BULLPEN-204: the reviewer lists an acceptance item whose code is there but that no agent can do or check (it needs
+   Kevin's data, device or keys, or another repository) under `unreachable`, apart from its findings. Such an item never
+   blocks and never asks Kevin. Once Keg accepts the release, the release job files each one as a Ready follow-up linked
+   to its ticket, with the reason, and comments one line on that ticket. Its label `unreachable-item` keeps Tess from
+   triaging it; `human-step` (Kevin's data, device or keys) or `no-bullpen` (another repository, for a foreground agent)
+   keeps Bullpen from starting it. Findings beside it block exactly as above.
+
 3. Keg builds the commit from a GitHub tarball (the Dockerfile runs the tests), classifies the diff,
    and either deploys it (routine) or holds it as `pending_approval` for Kevin's tap on keg-stamper.
    States: `queued`, `fetching`, `building`, `classified`, `pending_approval`, `deploying`,
@@ -2328,7 +2335,7 @@ to Ready, or blocks it with a question for Kevin when that would mean guessing. 
 (The job keeps its stored name `backlog-triage`.)
 
 - **The rule (BULLPEN-232, Kevin's decision, on since 2026-12-20 01:00 Toronto): every new ticket goes through
-  triage.** Every open ticket created from that moment on (`TRIAGE_EVERY_TICKET_SINCE` in `src/triage/select.ts`)
+  triage** (except a release's `unreachable-item` follow-ups, BULLPEN-204)**.** Every open ticket created from that moment on (`TRIAGE_EVERY_TICKET_SINCE` in `src/triage/select.ts`)
   is a candidate: a `needs_spec` ticket every time it is in `needs_spec`, as before, and a Ready ticket once (a
   `triage` event marks it done). Tickets in any other status (in progress, blocked, review) or under a live claim
   are being handled by someone and are left alone. A Ready ticket she keeps as it is gets no PATCH (no new

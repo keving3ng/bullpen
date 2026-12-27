@@ -14,6 +14,10 @@ test('BULLPEN-127: with act-then-tell on every ask-first case and the Kevin-only
   }
 });
 
+test('BULLPEN-204: Leon states an item no agent can reach in one line and never asks about it', () => {
+  assert.match(LEON_SYSTEM_PROMPT, /acceptance item no agent can reach[^\n]*never a question[^\n]*one plain line/);
+});
+
 test('BULLPEN-127: the coordinator is told to split after 2 reviewer blocks on one ticket, and not before or for the security core', () => {
   const db = openDatabase(':memory:');
   const block = (ticket: string, reason: string): void => {

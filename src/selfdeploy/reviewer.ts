@@ -2,6 +2,8 @@ import { z } from 'zod';
 import { neutraliseTag } from '../untrusted.js';
 import { fallbackArgs, OPUS_MEDIUM } from '../models.js';
 import type { ModelSetting } from '../models.js';
+import { distinctUnreachable, UnreachableItemSchema } from './unreachable.js';
+import type { UnreachableItem } from './unreachable.js';
 
 export type ClaudeRunner = (prompt: string) => Promise<string>;
 
@@ -27,6 +29,7 @@ export interface ReviewFinding {
 export interface ReviewVerdict {
   verdict: 'pass' | 'block' | 'not_run';
   findings: ReviewFinding[];
+  unreachable?: UnreachableItem[];
   notRun?: string;
   reviewedFiles?: string[];
   needsKevin?: string;
@@ -97,6 +100,7 @@ const WellFormedFinding = z.object({
 
 const ReviewerFindings = z.object({
   findings: z.array(z.unknown()),
+  unreachable: z.array(z.unknown()).nullish(),
   needs_kevin: z.string().nullish(),
   loosens: z.string().nullish().catch(undefined),
 });
@@ -211,6 +215,8 @@ Severity:
 - important: a real bug or a missed acceptance criterion. The change still ships and a follow-up ticket is filed, unless the finding's kind is security, data_loss or safety: then it stops the change too.
 - minor: style, naming, small cleanups.
 
+Keep "findings" for what is unsafe, wrong or missing in the change. An acceptance item goes in "unreachable" instead, never in "findings", when the code for it is there (or it needs none) and only doing or checking the item is out of an agent's reach: it needs data only Kevin can read such as Bullpen's live database ("kevin_data"), Kevin's own device or a screenshot of his live page ("kevin_device"), keys only he holds ("keys"), or work in another repository ("other_repo"). An unreachable item ships and Bullpen files it as a linked follow-up, so it is never a reason for "needs_kevin". An item an agent could have built or tested here is not unreachable: a missing or broken one is a finding, and so is anything about security, stored data or a safety check, whatever the ticket says about who can reach it.
+
 For each finding, set "ticket" to the ticket id whose commit caused it, when the commits tell you; leave it out when you cannot tell. A blocking finding on one ticket holds only that ticket's change and the rest ship.
 Set "needs_kevin" to one short reason only when Kevin really must decide before this ships: the change clearly contradicts a design doc or a decision shown above (name the doc and section or the ticket, and what it says), or it deliberately removes a safeguard or destroys stored data in a way no ticket asked for. A change a ticket above asks for does not contradict the older doc it replaces; editing the doc in the diff without such a ticket does not excuse the change. An ordinary change to login, secret or approval code that does what its ticket says does not need him. Releases ship without asking him, so leave it out unless something is seriously wrong.
 Set "loosens" to one plain sentence, for a reader who does not code, only when the change makes an approval, login, access or secret rule less strict: something now allowed, shipped, closed or readable that before was refused, asked about or hidden. Say what may now happen. It is reported to Kevin and does not hold the release, so set it even when a ticket asked for the change.
@@ -224,8 +230,8 @@ Each finding follows the shared review-finding format:
 - "kind": the harm the problem does, not the topic of the code it is in. "security": a secret leaks, or a check on authority or untrusted content is weakened. "data_loss": stored data is destroyed or corrupted. "safety": a guard, gate, hold, approval or limit is weakened or can be skipped, or the service, releases, ticket starts or Kevin's commands stop. Anything else is "other".
 
 Answer with only this JSON object and nothing else:
-{"findings": [{"severity": "critical" | "important" | "minor", "kind": "security" | "data_loss" | "safety" | "other", "title": "<one line: what is wrong>", "file": "<path>", "line": <number or null>, "reproduce": "<command or empty>", "expected": "<what it shows, or empty>", "status": "unverified", "blocking": false, "ticket": "<ticket id, optional>"}], "needs_kevin": "<reason, optional>", "loosens": "<sentence, optional>"}
-An empty findings array means the change is fine.`;
+{"findings": [{"severity": "critical" | "important" | "minor", "kind": "security" | "data_loss" | "safety" | "other", "title": "<one line: what is wrong>", "file": "<path>", "line": <number or null>, "reproduce": "<command or empty>", "expected": "<what it shows, or empty>", "status": "unverified", "blocking": false, "ticket": "<ticket id, optional>"}], "needs_kevin": "<reason, optional>", "loosens": "<sentence, optional>", "unreachable": [{"item": "<the acceptance item, copied word for word>", "needs": "kevin_data" | "kevin_device" | "keys" | "other_repo", "why": "<one plain sentence: why no agent can reach it>", "ticket": "<ticket id, optional>"}]}
+An empty findings array means the change is fine. Leave "unreachable" empty when every item is within an agent's reach.`;
 }
 
 function notRun(reason: string): ReviewVerdict {
@@ -295,17 +301,31 @@ function findingOf(raw: unknown): ReviewFinding {
   };
 }
 
+function unreachableOf(raw: readonly unknown[]): { items: UnreachableItem[]; unreadable: ReviewFinding[] } {
+  const read = raw.map((entry) => ({ entry, item: UnreachableItemSchema.safeParse(entry).data }));
+  return {
+    items: distinctUnreachable(read.flatMap(({ item }) => (item === undefined ? [] : [item]))),
+    unreadable: read.flatMap(({ entry, item }) => (item === undefined ? [unreadableItem(entry)] : [])),
+  };
+}
+
+function unreadableItem(entry: unknown): ReviewFinding {
+  const text = `malformed unreachable item: ${JSON.stringify(entry).slice(0, MALFORMED_TEXT_CHARS)}`;
+  return { severity: UNREADABLE_SEVERITY, kind: 'other', text, file: '', reproduce: '', expected: '', status: 'unverified', blocking: false };
+}
+
 export function parseReviewerOutput(stdout: string): ReviewVerdict {
   const envelope = ReviewerEnvelope.safeParse(parseJson(stdout));
   if (!envelope.success) return notRun('reviewer output was not a claude JSON result');
   if (envelope.data.is_error === true) return notRun('reviewer run ended in an error');
   const parsed = ReviewerFindings.safeParse(parseJson(withoutCodeFence(envelope.data.result)));
   if (!parsed.success) return notRun('reviewer answer was not the findings JSON');
-  const findings = parsed.data.findings.map(findingOf);
+  const { items, unreadable } = unreachableOf(parsed.data.unreachable ?? []);
+  const findings = [...parsed.data.findings.map(findingOf), ...unreadable];
   const blocks = findings.some((finding) => finding.blocking);
   const needsKevin = parsed.data.needs_kevin?.trim() ?? '';
   const loosens = parsed.data.loosens?.trim() ?? '';
-  return { verdict: blocks ? 'block' : 'pass', findings, ...(needsKevin === '' ? {} : { needsKevin }), ...(loosens === '' ? {} : { loosens }) };
+  return { verdict: blocks ? 'block' : 'pass', findings, ...(items.length === 0 ? {} : { unreachable: items }), ...(needsKevin === '' ? {} : { needsKevin }), ...(loosens === '' ? {} : { loosens }) };
 }
 
 async function reviewPart(part: DiffPart, ticket: ReviewTicket, run: ClaudeRunner, design: string): Promise<ReviewVerdict> {
@@ -336,7 +356,8 @@ function joined(parts: readonly DiffPart[], verdicts: readonly ReviewVerdict[]):
   const needsKevin = verdicts.flatMap((verdict) => (verdict.needsKevin === undefined ? [] : [verdict.needsKevin])).join('; ');
   const verdict = verdicts.some((part) => part.verdict === 'block') ? 'block' : 'pass';
   const loosens = verdicts.flatMap((part) => (part.loosens === undefined ? [] : [part.loosens])).join(' ');
-  return { verdict, findings, reviewedFiles, ...(needsKevin === '' ? {} : { needsKevin }), ...(loosens === '' ? {} : { loosens }) };
+  const unreachable = distinctUnreachable(verdicts.flatMap((part) => part.unreachable ?? []));
+  return { verdict, findings, ...(unreachable.length === 0 ? {} : { unreachable }), reviewedFiles, ...(needsKevin === '' ? {} : { needsKevin }), ...(loosens === '' ? {} : { loosens }) };
 }
 
 export async function runReviewer(diff: string, ticket: ReviewTicket, run: ClaudeRunner, fileTickets?: ReadonlyMap<string, string>, designFor: (part: DiffPart) => string = () => ''): Promise<ReviewVerdict> {
@@ -358,11 +379,17 @@ function needsKevinSummary(reasons: readonly string[], findings: ReviewFinding[]
   return text.length <= MAX_REVIEWER_SUMMARY_CHARS ? text : `${text.slice(0, MAX_REVIEWER_SUMMARY_CHARS - SUMMARY_ELLIPSIS.length)}${SUMMARY_ELLIPSIS}`;
 }
 
+function withUnreachable(summary: string, count: number): string {
+  if (count === 0) return summary;
+  const note = `; ${count} acceptance ${count === 1 ? 'item' : 'items'} no agent can reach, filed as follow-up`;
+  return `${summary.slice(0, MAX_REVIEWER_SUMMARY_CHARS - note.length)}${note}`;
+}
+
 export function toKegReview(review: ReviewVerdict, needsKevin: readonly string[] = []): KegReview | undefined {
   if (review.verdict !== 'pass') return undefined;
   if (needsKevin.length > 0) return { reviewer_verdict: 'objected', reviewer_summary: needsKevinSummary(needsKevin, review.findings) };
   const verdict = review.findings.length === 0 ? 'pass' : 'minor_only';
-  return { reviewer_verdict: verdict, reviewer_summary: summaryOf(review.findings) };
+  return { reviewer_verdict: verdict, reviewer_summary: withUnreachable(summaryOf(review.findings), review.unreachable?.length ?? 0) };
 }
 
 export function blockedTickets(review: ReviewVerdict, tickets: readonly string[]): string[] | undefined {

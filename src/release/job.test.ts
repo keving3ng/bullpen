@@ -20,6 +20,7 @@ import { createNotifier } from '../messaging/notifier.js';
 import { SendFailure } from '../messaging/send-failure.js';
 import type { Notice } from '../messaging/notifier.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
+import { unreachableLine } from '../selfdeploy/unreachable.js';
 import { writeLiveOverride } from '../store/live-overrides.js';
 import { openDatabase } from '../store/db.js';
 import { upsertHold } from '../store/holds.js';
@@ -1149,6 +1150,27 @@ test('BULLPEN-543: a usage line printed last does not become the reason a releas
   const h = setup({ accepted: false, outcome: { step: 'self-deploy', code: 1, output: `self-deploy failed: tests failed\n${line}` } });
   await h.beats(1);
   assert.ok(!JSON.stringify(listEvents(h.db, 0, 500)).includes('reviewer usage'));
+});
+
+test('BULLPEN-204: an unreachable-only review (the BULLPEN-191 case) ships, files one linked follow-up per item that no run or triage takes, and asks Kevin nothing', async () => {
+  const cases = [
+    ['kevin_data', 'Count how many 8-15 Dec interruptions matched a release', 'human-step', /step for Kevin/],
+    ['other_repo', 'The screenshot shows in the other app', 'no-bullpen', /hand-off to a foreground agent/],
+  ] as const;
+  for (const [needs, item, label, text] of cases) {
+    const line = unreachableLine({ item, needs, why: 'No agent can read it.', ticket: 'BULLPEN-127' });
+    const h = setup({ outcome: { step: 'self-deploy', code: 0, output: `${line}\n{"state":"succeeded"}` } });
+    await h.beats(3);
+    assert.deepEqual(h.filed.map((ticket) => [ticket.status, ticket.labels, ticket.title]), [['ready', ['unreachable-item', label], `Left over from BULLPEN-127: ${item}`]], needs);
+    assert.match(h.filed[0]?.description ?? '', text, needs);
+    assert.match(h.filed[0]?.description ?? '', /^Linked to BULLPEN-127: [\s\S]*No agent can read it\./, needs);
+    assert.ok(h.comments.some((comment) => comment.id === 'BULLPEN-127' && comment.body.includes('It is now BULLPEN-901') && !comment.body.includes('?')), needs);
+    assert.ok(h.stages().includes('release_live'), `${needs}: ${h.stages().join()}`);
+    assert.deepEqual(h.notices.filter((notice) => notice.kind === 'question'), [], needs);
+  }
+  const refused = setup({ accepted: false, outcome: { step: 'self-deploy', code: 5, output: `${unreachableLine({ item: 'x', needs: 'keys', why: 'y', ticket: undefined })}\nself-deploy failed: tests failed` } });
+  await refused.beats(1);
+  assert.deepEqual(refused.filed, [], 'a refused release files no follow-up: nothing shipped');
 });
 
 test('BULLPEN-535: every minor finding of a big release is recorded as an event and none is filed', async () => {

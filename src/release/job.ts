@@ -48,6 +48,8 @@ import { releasePaths } from './workspace.js';
 import type { ReleaseRunInput, ReleaseRunOutcome } from './workspace.js';
 import { recordReviewerBlock } from './block-event.js';
 import { MAX_REWORK_RUNS, recordRework, reworkRuns } from './rework.js';
+import { unreachableItems, withoutUnreachableItems } from '../selfdeploy/unreachable.js';
+import { unreachableNote, unreachableTicket } from './unreachable-ticket.js';
 import { JOIN_SUBJECT } from './candidate.js';
 import { fallbackHolds, findingLocations } from './fallback.js';
 import type { Candidate } from './candidate.js';
@@ -1127,14 +1129,16 @@ export class ReleaseJob {
   private async afterRun(row: ReleaseRow, result: RunResult, plan: Plan): Promise<void> {
     const { outcome, stopped } = result;
     if (this.adoptRecord(row) !== undefined) {
-      await this.fileAdvisoryFindings(row, plan, this.deps.redactor.redact(outcome.output));
+      const reviewed = this.deps.redactor.redact(outcome.output);
+      await this.fileAdvisoryFindings(row, plan, reviewed);
+      await this.fileUnreachableItems(row, plan, reviewed);
       return;
     }
     if (stopped !== undefined) {
       await this.end(row, 'abandoned', stopped);
       return;
     }
-    const output = this.deps.redactor.redact(outcome.output);
+    const output = withoutUnreachableItems(this.deps.redactor.redact(outcome.output));
     const said = lastLine(output);
     if (outcome.step === 'self-deploy' && outcome.code === EXIT_CHANGE_REFUSED) {
       await this.refuse(row, plan, output);
@@ -1425,6 +1429,21 @@ export class ReleaseJob {
         this.event('deploy', { stage: 'release_finding_filed', release: row.id, cause, filed: filed.id });
       } catch (error) {
         this.event('error', { stage: 'release_finding_file', release: row.id, cause, message: errorMessage(error) });
+      }
+    }
+  }
+
+  private async fileUnreachableItems(row: ReleaseRow, plan: Plan, output: string): Promise<void> {
+    const { items, unreadable } = unreachableItems(output);
+    if (unreadable > 0) this.event('error', { stage: 'release_unreachable_unreadable', release: row.id, message: `${unreadable} unreachable item(s) could not be read back` });
+    for (const item of items) {
+      const cause = item.ticket !== undefined && plan.tickets.includes(item.ticket) ? item.ticket : plan.anchor;
+      try {
+        const filed = await this.deps.workbench.createTicket(unreachableTicket(item, cause, this.deps.workbenchProject));
+        this.event('deploy', { stage: 'release_unreachable_filed', release: row.id, cause, filed: filed.id, needs: item.needs });
+        await this.deps.workbench.comment(cause, unreachableNote(item, filed.id));
+      } catch (error) {
+        this.event('error', { stage: 'release_unreachable_file', release: row.id, cause, item: item.item, message: errorMessage(error) });
       }
     }
   }

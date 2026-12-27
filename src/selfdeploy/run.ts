@@ -1,5 +1,6 @@
 import { dirname, join } from 'node:path';
 import { blockedTickets, runReviewer, toKegReview } from './reviewer.js';
+import { unreachableLine } from './unreachable.js';
 import type { ClaudeRunner, DiffPart, ReviewFinding, ReviewTicket, ReviewVerdict } from './reviewer.js';
 import { awaitSelfDeployOutcome, DEFAULT_POLL_INTERVAL_MS, DEFAULT_POLL_TIMEOUT_MS, failureReason } from './await-outcome.js';
 import type { PollSettings, SelfDeployOutcome } from './await-outcome.js';
@@ -279,6 +280,7 @@ function findingLine(finding: ReviewFinding): string {
 }
 
 function printFindings(deps: SelfDeployDeps, review: ReviewVerdict): void {
+  for (const item of review.unreachable ?? []) deps.print(unreachableLine(item));
   for (const finding of review.findings) deps.print(findingLine(finding));
 }
 

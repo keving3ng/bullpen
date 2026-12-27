@@ -135,6 +135,7 @@ test('BULLPEN-163: every coordinator prompt keeps awaiting-release work and manu
     const prompt = buildCoordinatorPrompt(TICKET, project, DIRECTIVE);
     assert.match(prompt, /Never ask for review because the work waits for a release or because a step needs Kevin's hands/, project.name);
     assert.match(prompt, /exact numbered steps in "user_action"/, project.name);
+    assert.match(prompt, /never holds up the rest[^\n]*never claim that item as met[^\n]*one plain line[^\n]*never a question for Kevin/, `BULLPEN-204: ${project.name}`);
     assert.match(prompt, /review queue is only for a decision he must make, a security-labelled close, or a finished document/, project.name);
   }
 });
