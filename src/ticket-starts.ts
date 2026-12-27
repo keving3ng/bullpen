@@ -8,7 +8,7 @@ import { appendEvent } from './store/events.js';
 import type { Redactor } from './store/redact.js';
 import { closeTicketStart, findOpenTicketStart, isTicketStartRecorded, listUnansweredTicketStarts, markTicketStartApproved, recordTicketStart } from './store/ticket-starts.js';
 import type { TicketStartRow } from './store/ticket-starts.js';
-import { SELF_START_PROJECT } from './scheduler/self-start-rule.js';
+import { selfStartProjectOf } from './scheduler/self-start-rule.js';
 import { hasTrustedCreator } from './trusted-start.js';
 import { ticketFingerprint } from './triage/approval.js';
 
@@ -22,7 +22,7 @@ const KEG_RULE_DECIDER = 'auto';
 const TOLD_KEVIN_STATE = 'listed_for_kevin';
 
 function mayBeKegsOwnRule(ticket: WorkbenchTicket, start: TicketStart): boolean {
-  if (ticket.projectId !== SELF_START_PROJECT) return false;
+  if (selfStartProjectOf(ticket) === undefined) return false;
   return start.decidedBy === undefined ? hasTrustedCreator(ticket) : start.decidedBy === KEG_RULE_DECIDER;
 }
 

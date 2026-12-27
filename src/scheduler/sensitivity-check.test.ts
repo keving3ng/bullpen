@@ -74,4 +74,6 @@ test('BULLPEN-583: every topic on Kevin\'s list reaches the check, and naming on
     assert.equal(outcome.verdict, 'unclear', topic);
     assert.ok(String(outcome.options[0]?.systemPrompt).includes(`- ${topic}: `), topic);
   }
+  const { options } = await check({ ...TICKET, projectId: 'bench' }, [], SUCCESS);
+  assert.match(String(options[0]?.systemPrompt), /Workbench[\s\S]*code that decides approval, release review or access is changing approval rules/);
 });

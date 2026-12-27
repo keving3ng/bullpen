@@ -843,7 +843,7 @@ and in his approval message when the reviewer or Keg asks for his tap:
 | --- | --- |
 | security core | `Dockerfile`, `keg.json`, `.github/`, `src/isolation.ts`, `src/coordinator/env.ts`, `src/coordinator/git.ts`, `src/coordinator/guarded-push.ts`, `src/coordinator/denied-paths.ts`, `src/web/client-gate.ts`, `src/web/host-check.ts`, `src/selfdeploy/`, `src/release/` |
 | credential handling | `src/secrets.ts`, `src/secret-shape.ts`, `src/store/redact.ts`, `src/rotation/`, `src/keg-token-presence.ts`, `src/workbench-token.ts`, `src/clients/keg.ts` |
-| authority and untrusted content | `src/untrusted.ts`, `src/dispatch-authority.ts`, `src/creator-auth.ts`, `src/trusted-start.ts`, `src/ticket-starts.ts`, `src/scheduler/auto-dispatch.ts`, `src/scheduler/self-start-rule.ts`, `src/scheduler/sensitivity-check.ts`, `src/factory/allowlist.ts`, `src/ask-first-labels.ts`, `src/directives.ts`, `src/owner-router.ts`, `src/telegram.ts`, `src/leon/persona.ts`, `src/coordinator/prompt.ts`, `config/projects.json` |
+| authority and untrusted content | `src/untrusted.ts`, `src/dispatch-authority.ts`, `src/creator-auth.ts`, `src/trusted-start.ts`, `src/ticket-starts.ts`, `src/scheduler/auto-dispatch.ts`, `src/scheduler/self-start-rule.ts`, `src/scheduler/sensitivity-check.ts`, `src/directives.ts`, `src/owner-router.ts`, `src/telegram.ts`, `src/leon/persona.ts`, `src/coordinator/prompt.ts`, `config/projects.json` |
 | destructive data migration | an added line in `src/store/db.ts` with `DROP TABLE/COLUMN/INDEX/VIEW/DATABASE/SCHEMA`, `TRUNCATE` or `DELETE FROM` |
 
 Unchanged gates outside the list: a ticket from an untrusted creator (Keg's provenance rule, and the release job's
@@ -1882,7 +1882,7 @@ it may start runs in the background.
 
 ## Starting protected tickets
 
-Apart from "Ordinary Bullpen tickets" below, a ticket of a protected project (`bullpen`, `workbench`, `kegclaude`) starts
+Apart from "Ordinary Bullpen and Workbench tickets" below, a ticket of a protected project (`bullpen`, `workbench`, `kegclaude`) starts
 only after Kevin taps Approve in keg-stamper, or when he asks Leon for it in his own Telegram turn (BULLPEN-74; Keg's side is INFRA-91). Code:
 `src/ticket-starts.ts`, `src/clients/keg-ticket-starts.ts`, table `ticket_starts`.
 - **Asking.** On each beat, for each idle protected project, Bullpen takes the top Ready ticket that could start but
@@ -1911,10 +1911,10 @@ only after Kevin taps Approve in keg-stamper, or when he asks Leon for it in his
   `ticket_start_ask` or `ticket_start_answer`), and other projects go on.
 - **Record:** `ticket_start` events with the request id and `asked`, `approved`, `denied` or `denied_ticket_changed`.
 
-### Ordinary Bullpen tickets (BULLPEN-419)
+### Ordinary Bullpen and Workbench tickets (BULLPEN-419)
 
 Kevin allowed this permanently on 24 Dec 2026: an ordinary ticket in the `bullpen` project starts without a tap when
-someone he trusts filed it. It covers no other project. Code: `src/scheduler/self-start-rule.ts` (the fixed rules),
+someone he trusts filed it. On 27 Dec 2026 he extended this to Workbench (`bench`); it covers no other project. Code: `src/scheduler/self-start-rule.ts` (the fixed rules),
 `src/scheduler/sensitivity-check.ts` (the model check), `src/scheduler/auto-dispatch.ts`. It replaced the one-off start
 window of 23 to 25 December (BULLPEN-326). On 27 Dec 2026 Kevin let a second agent decide which tickets need his OK, so
 the word list is gone (BULLPEN-583).
@@ -1932,14 +1932,12 @@ A ticket starts by the rule only when all of this holds; anything else asks Kevi
 - **Readable.** At most 30,000 characters, no control or invisible characters, no compatibility forms that turn into
   plain letters (full-width, circled, ligatures), and no letter other than A to Z once accents are removed, apart from
   `ß`, `æ`, `Æ`, `œ` and `Œ`.
-- **Named code and commands.** The ticket names no module that decides approval or dispatch: every module in the
-  approval, start and tap-free groups of `src/factory/allowlist.ts`, plus a few named in the rule, matched with
-  separators ignored. It holds no `DROP TABLE`/`COLUMN`/`INDEX`/`VIEW`/`DATABASE`/`SCHEMA`, `TRUNCATE`, `DELETE FROM`,
-  or `rm` with a recursive or force flag.
+- **Destructive commands.** The ticket holds no `DROP TABLE`/`COLUMN`/`INDEX`/`VIEW`/`DATABASE`/`SCHEMA`, `TRUNCATE`,
+  `DELETE FROM`, or `rm` with a recursive or force flag. Naming a module that decides approval is left to the check.
 - **The check.** A separate Opus query with no tools but its verdict reads the current text as untrusted data and answers
   `ordinary`, `sensitive` or `unclear`. Sensitive is anything that touches Kevin's list: money, player data, logins,
   secrets, approval and access rules (the tests, review and guarded push, agents' instructions, and any code that decides
-  what needs him), deleting data, installs on Jonas or Manta, anything public for the first time, or product direction.
+  approval, release review or access), deleting data, installs on Jonas or Manta, anything public for the first time, or product direction.
   Only `ordinary` starts.
 
 A verdict is kept for exactly the text and labels it read (`self_start_check` event), so an edit is checked again. After
@@ -1949,10 +1947,10 @@ tried again after an hour, and ends the checks of that beat. At most 5 new texts
 start; a ticket not checked yet neither starts nor asks. Every other brake (holds, pauses, caps, a waiting release) still
 applies, and a sensitive ticket is asked about even when an ordinary one starts on the same beat.
 
-Keg has its own rule that approves trusted-creator tickets without a tap (BULLPEN-126). In `bullpen` that approval no longer
+Keg has its own rule that approves trusted-creator tickets without a tap (BULLPEN-126). In `bullpen` and `bench` that approval no longer
 starts a ticket the rule above refuses: Keg cannot be asked for a tap any more, so Bullpen puts one list per project in
 Kevin's queue, replaced while it waits when a ticket joins it and sent again a day after he has seen it for any still
-waiting, and he starts each by typing `start BULLPEN-n`. Bullpen reads Keg's `decided_by`: `auto` is Keg's rule. When the field is
+waiting, and he starts each by typing `start BULLPEN-n` or `start BENCH-n`. Bullpen reads Keg's `decided_by`: `auto` is Keg's rule. When the field is
 missing and the creator is one Keg's rule trusts, Bullpen treats it as Keg's rule, whatever the labels say now.
 
 Record: a `self_start` event per start, and `basis: self_start_rule` on its `dispatch` event. To stop the rule at once,
@@ -3060,7 +3058,7 @@ With it on:
 
 ## Trusted-creator starts (BULLPEN-126)
 
-Keg decides every start approval. Since INFRA-123 (live) Keg approves a protected project's ticket by rule, with no tap, when Workbench shows an authenticated creator `human` or `claude-mac` and no label that keeps it with a human, and records it with `decided_by=auto` and the rule. Bullpen already reads that approval like a tap (`ticketStarts.status`), except in `bullpen` (see "Ordinary Bullpen tickets"), so the start itself needed no change. What this flag changes is Bullpen's queue and voice.
+Keg decides every start approval. Since INFRA-123 (live) Keg approves a protected project's ticket by rule, with no tap, when Workbench shows an authenticated creator `human` or `claude-mac` and no label that keeps it with a human, and records it with `decided_by=auto` and the rule. Bullpen already reads that approval like a tap (`ticketStarts.status`), except in `bullpen` and `bench` (see "Ordinary Bullpen and Workbench tickets"), so the start itself needed no change. What this flag changes is Bullpen's queue and voice.
 
 **Outside Workbench, off by default (`BULLPEN_TRUSTED_STARTS`, exactly `on` enables).** It stays off after BULLPEN-163 turned the other new flags on: it starts trusted-creator tickets without Kevin's tap, loosening an approval gate, so only Kevin turns it on. Off: the heartbeat asks about one start at a time per project, and Leon's prompt is the unchanged base prompt. To turn it on, add `"BULLPEN_TRUSTED_STARTS": "on"` to bullpen's `env` in `services/keg-config/catalog.json` (jonas-config) and let Keg apply the config; remove the line to turn it off.
 

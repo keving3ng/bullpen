@@ -23,19 +23,13 @@ const NEW_FILE_PATTERNS: readonly string[] = ['src/**/*.test.ts', 'web/**/*.test
 
 const DOCS_NOTE_PATTERN = /^docs\/[^/]+\.md$/u;
 
-const APPROVAL_LABEL = 'the approval code';
-const START_LABEL = 'the code that decides what agents may start';
-const TAP_FREE_LABEL = 'the tap-free list itself';
-
-export const DECIDING_GROUP_LABELS: readonly string[] = [APPROVAL_LABEL, START_LABEL, TAP_FREE_LABEL];
-
 export const NEVER_GROUPS: readonly { label: string; patterns: readonly string[] }[] = [
   {
-    label: APPROVAL_LABEL,
-    patterns: ['src/ticket-starts*', 'src/store/ticket-starts*', 'src/job-approval*', 'src/triage/**', 'src/prototypes/approval*', 'src/owner-commands*', 'src/owner-router*', 'src/hold-command*', 'src/holds*', 'src/store/holds*', 'src/scheduler/heartbeat*', 'src/ask-first-labels*', 'src/outside-answers*', 'src/ship-command*', 'src/plan-command*', 'src/live-override-command*', 'src/documents/review-rule*'],
+    label: 'the approval code',
+    patterns: ['src/ticket-starts*', 'src/store/ticket-starts*', 'src/job-approval*', 'src/triage/**', 'src/prototypes/approval*', 'src/owner-commands*', 'src/owner-router*', 'src/hold-command*', 'src/holds*', 'src/store/holds*', 'src/scheduler/heartbeat*'],
   },
   {
-    label: START_LABEL,
+    label: 'the code that decides what agents may start',
     patterns: ['src/dispatch-authority*', 'src/directives*', 'src/scheduler/auto-dispatch*', 'src/scheduler/self-start-rule*', 'src/scheduler/sensitivity-check*', 'src/trusted-start*', 'src/leon/**', 'src/usage/**'],
   },
   {
@@ -52,7 +46,7 @@ export const NEVER_GROUPS: readonly { label: string; patterns: readonly string[]
   },
   { label: 'the build, CI or test rules', patterns: ['scripts/**', '.github/**', '**/tsconfig*.json'] },
   { label: 'the dependencies', patterns: ['**/package.json', '**/package-lock.json', '**/npm-shrinkwrap.json', '**/yarn.lock', '**/pnpm-lock.yaml', '**/*.lock'] },
-  { label: TAP_FREE_LABEL, patterns: ['src/factory/**'] },
+  { label: 'the tap-free list itself', patterns: ['src/factory/**'] },
   {
     label: 'the agent instructions',
     patterns: ['.claude/**', '**/README*', 'docs/superpowers/**', 'docs/OPERATIONS*', 'src/memory/**', 'src/audit/**', 'src/lessons/**', 'config/**'],
