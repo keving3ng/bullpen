@@ -79,6 +79,23 @@ test('BULLPEN-219: an attempt stored unknown at its start is filled once by its 
   assert.equal(bench.posts, 2, 'the start, then the fill once; a repeat that fills nothing is not sent');
 });
 
+test('BULLPEN-219: a fill that arrives while the row is being sent is sent too', async () => {
+  const db = openDatabase(':memory:');
+  const bench = fakeWorkbench();
+  const ended = coordinatorRow('sess-6', 'BULLPEN-7', 100);
+  const poster: UsageRowPoster = {
+    async post(row) {
+      await Promise.resolve();
+      if (row.inputTokens === null) sink.record(ended);
+      return bench.post(row);
+    },
+  };
+  const sink = createUsageRowSink({ db, poster, now: () => NOW });
+  sink.record({ ...ended, ...unknownUsage() });
+  await sink.flush();
+  assert.equal(bench.rows.get(ended.key)?.inputTokens, 100);
+});
+
 test('BULLPEN-219: a volume from before unknown counts keeps its rows; a pending row that measured nothing goes out as unknown', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'usage-rows-'));
   const path = join(dir, 'bullpen.db');

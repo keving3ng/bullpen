@@ -99,6 +99,11 @@ function storeRow(db: DatabaseSync, row: UsageRow): void {
     WHERE key = ? AND (${changed})`).run(...filled.map(([, value]) => value(row)), row.key);
 }
 
+function markPosted(db: DatabaseSync, row: UsageRow, at: string): void {
+  db.prepare(`UPDATE usage_rows SET posted_at = ? WHERE key = ? AND ${FILLABLE.map(([column]) => `${column} IS ?`).join(' AND ')}`)
+    .run(at, row.key, ...FILLABLE.map(([, value]) => value(row)));
+}
+
 export interface UsageRowSink {
   record(row: UsageRow): void;
   flush(): Promise<void>;
@@ -144,7 +149,7 @@ export function createUsageRowSink(deps: UsageRowSinkDeps): UsageRowSink {
         tell(`usage row refused by Workbench: ${row.key}`);
         continue;
       }
-      deps.db.prepare('UPDATE usage_rows SET posted_at = ? WHERE key = ?').run(at, row.key);
+      markPosted(deps.db, row, at);
       lastError = undefined;
     }
     return rows.length === POST_BATCH ? 'more' : 'done';
