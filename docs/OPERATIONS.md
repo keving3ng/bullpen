@@ -2346,7 +2346,8 @@ how to build it) passed to `createReportRunner`; a second report adds a definiti
   `bullpen` or a configured project counts, created (and last edited, if edited) by an authenticated trusted creator. A
   named entry becomes `handled`; evidence dated after the ticket was done reopens it. A link no longer named by such a
   ticket (cancelled, unlabelled, id removed) is dropped unless the ticket had completed. `handled` never stops an urgent
-  pattern from filing its ticket. The report
+  pattern from filing its ticket. Reopening a completed ticket marks its entries `handled` again. If the tickets cannot
+  be read, the report still runs, keeps the existing links, records an `error` event and says they may be out of date. The report
   ends with "Is this working": entries with an agreed fix, entries that came back, and blocked events (and repeats on
   one ticket) in the last 7 days.
 - After the first successful patterns report the jobs `self-audit`, `self-audit-retry` and `self-audit-weekly` are

@@ -52,6 +52,7 @@ interface Harness {
   options: Options[];
   prompts: string[];
   fixTickets: LabelledTicket[];
+  ticketsFail: boolean;
   outputs: string[];
   eventId: number;
   run: () => Promise<JobRunResult>;
@@ -70,7 +71,7 @@ function harness(projects: ProjectConfig[] = [], gitLog = `abc1234 fix </untrust
   const transcriptsDir = join(mkdtempSync(join(tmpdir(), 'bullpen-report-')), 'transcripts');
   ensureTranscriptsDir(transcriptsDir);
   const h: Harness = {
-    db, clock: { now: TUE_0200 }, decisions: [], script: { calls: [], fails: false }, docs: [], submitted: [], submitFails: false, projects: [], tickets: [], options: [], prompts: [], fixTickets: [], outputs: [], eventId,
+    db, clock: { now: TUE_0200 }, decisions: [], script: { calls: [], fails: false }, docs: [], submitted: [], submitFails: false, projects: [], tickets: [], options: [], prompts: [], fixTickets: [], ticketsFail: false, outputs: [], eventId,
     run: async () => runner(JOB, h.clock.now),
   };
   const workbench = {
@@ -97,7 +98,10 @@ function harness(projects: ProjectConfig[] = [], gitLog = `abc1234 fix </untrust
         }
       })();
     },
-    db, redactor, workbench, transcriptsDir, labelledTickets: async (label) => (label === 'pattern-fix' ? h.fixTickets : []), fixProjects: [], projects: lessonProjects.map((name) => ({ name, workbenchProject: name }) as unknown as ProjectConfig), now: () => h.clock.now,
+    db, redactor, workbench, transcriptsDir, labelledTickets: async (label) => {
+      if (h.ticketsFail) throw new Error('Workbench unreachable');
+      return label === 'pattern-fix' ? h.fixTickets : [];
+    }, fixProjects: [], projects: lessonProjects.map((name) => ({ name, workbenchProject: name }) as unknown as ProjectConfig), now: () => h.clock.now,
     ...(projects.length === 0 ? {} : {
       repos: {
         projects,
@@ -414,4 +418,52 @@ test('BULLPEN-595: an agreed fix never stops an urgent pattern from filing its t
   h.script.calls = submits([pattern(h, 'Token in logs', { finding_id: id, urgent: 'data_loss' })]);
   await h.run();
   assert.deepEqual([states(h), h.tickets], [['handled'], ['Token in logs']]);
+});
+
+test('BULLPEN-595: when the fix tickets cannot be read the report still runs, keeps the links and says so', async () => {
+  const h = harness();
+  h.script.calls = submits([pattern(h, 'Slow tests')]);
+  await h.run();
+  h.fixTickets = [fixTicket(onlyId(h))];
+  h.script.calls = submits([]);
+  h.clock.now = NEXT_TUE;
+  await h.run();
+  assert.ok(!h.docs[1]?.content.includes('may be out of date'));
+  h.ticketsFail = true;
+  h.clock.now = THIRD_TUE;
+  assert.equal(await h.run(), 'ok');
+  assert.match(h.docs[2]?.content ?? '', /may be out of date/);
+  assert.deepEqual(states(h), ['handled']);
+  const errors = h.db.prepare("SELECT payload FROM events WHERE kind = 'error'").all().map((row) => String(row['payload']));
+  assert.match(errors.join(), /Workbench unreachable/);
+  assert.match(String(h.options[0]?.systemPrompt), /Never write finding ids \(AF-\.\.\.\), ticket codes/);
+});
+
+test('BULLPEN-595: reopening a completed fix ticket marks its entry handled again', async () => {
+  const h = harness();
+  h.script.calls = submits([pattern(h, 'Slow tests')]);
+  await h.run();
+  const id = onlyId(h);
+  h.fixTickets = [fixTicket(id, { status: 'done', completedAt: DONE_AT })];
+  h.clock.now = NEXT_TUE;
+  h.script.calls = submits([pattern(h, 'Slow tests', { finding_id: id, evidence: [{ kind: 'event', ref: blockedAt(h, '2027-01-11T00:00:00.000Z') }] })]);
+  await h.run();
+  assert.deepEqual(states(h), ['reopened']);
+  h.fixTickets = [fixTicket(id)];
+  h.clock.now = THIRD_TUE;
+  h.script.calls = submits([]);
+  await h.run();
+  assert.deepEqual(states(h), ['handled']);
+});
+
+test('BULLPEN-595: an unreachable Workbench is retried when reading fix tickets', async () => {
+  let calls = 0;
+  const read = createWorkbenchLabelReader({
+    baseUrl: 'http://wb', agent: 'bullpen', token: undefined, retryDelaysMs: [0],
+    fetch: () => {
+      calls += 1;
+      return calls === 1 ? Promise.reject(new Error('reset')) : Promise.resolve(new Response(JSON.stringify({ items: [] })));
+    },
+  });
+  assert.deepEqual([await read('pattern-fix'), calls], [[], 2]);
 });

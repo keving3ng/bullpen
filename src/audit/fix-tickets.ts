@@ -47,12 +47,13 @@ function removeUnnamed(db: DatabaseSync, named: ReadonlySet<string>): void {
 }
 
 function save(db: DatabaseSync, { findingId, ticket, fixedAt }: FixLink): void {
-  const known = db.prepare('SELECT 1 FROM audit_finding_fixes WHERE finding_id = ? AND ticket = ?').get(findingId, ticket) !== undefined;
+  const known = db.prepare('SELECT fixed_at FROM audit_finding_fixes WHERE finding_id = ? AND ticket = ?').get(findingId, ticket);
+  const changedSinceDone = known !== undefined && known['fixed_at'] !== null && known['fixed_at'] !== fixedAt;
   db.prepare(
     'INSERT INTO audit_finding_fixes (finding_id, ticket, fixed_at) VALUES (?, ?, ?) '
       + 'ON CONFLICT (finding_id, ticket) DO UPDATE SET fixed_at = excluded.fixed_at',
   ).run(findingId, ticket, fixedAt);
-  if (!known) db.prepare("UPDATE audit_findings SET state = 'handled' WHERE id = ?").run(findingId);
+  if (known === undefined || changedSinceDone) db.prepare("UPDATE audit_findings SET state = 'handled' WHERE id = ?").run(findingId);
 }
 
 export function linkFixTickets(db: DatabaseSync, tickets: readonly LabelledTicket[], projects: ReadonlySet<string>): void {

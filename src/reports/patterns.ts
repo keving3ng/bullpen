@@ -16,6 +16,8 @@ import { actOnFindings } from '../audit/tickets.js';
 import type { FindingAction } from '../audit/tickets.js';
 import { pruneTranscripts } from '../audit/transcripts.js';
 import { abortAfter } from '../async.js';
+import { errorMessage } from '../errors.js';
+import { appendEvent } from '../store/events.js';
 import type { LabelledTicket } from '../clients/workbench.js';
 import { knownLessonsNote, LESSON_AUDIT_RULE, LESSON_PROPOSAL_SCHEMA, lessonReport, markLessonsReported, MAX_PROPOSED_LESSONS, recordLessons } from '../lessons/propose.js';
 import { roleModel } from '../model-roles.js';
@@ -42,6 +44,7 @@ const MAX_PLACES = 5;
 const MAX_PLACE_CHARS = 120;
 const DATE_CHARS = 10;
 const BLOCKS_BASELINE = 'The week to 27 December 2026 had 347.';
+const STALE_LINKS = 'The list of agreed fixes could not be read this week, so which patterns have a fix may be out of date.';
 
 const URGENT_WORDS = { security_hole: 'a security hole', data_loss: 'data loss', broken_production: 'broken production' } as const;
 
@@ -85,6 +88,7 @@ interface ReportWindow {
 
 interface PatternSession extends Pick<AuditSession, 'open' | 'ledger' | 'listed'> {
   submission?: Submission;
+  staleLinks?: boolean;
 }
 
 const SYSTEM_PROMPT = `You write the weekly "bad patterns" report about Bullpen, Kevin's orchestrator of coding agents.
@@ -101,6 +105,7 @@ Rules:
 - Put a known finding in verified_fixes only when you read evidence dated after its last evidence that shows it no longer happens, and you read every run in the window.
 - Mark urgent only for a real security hole, data loss or broken production.
 - You only read and submit. You cannot file tickets or start work.
+- Never write finding ids (AF-...), ticket codes or code names in the text of a finding; they go only in finding_id and evidence.
 ${LESSON_AUDIT_RULE}
 - Call submit_findings exactly once, with an empty list if nothing is worth Kevin's time. Then stop.
 - Limits: ${REPORT_TIMEOUT_MS / 60_000} minutes, ${REPORT_MAX_TURNS} turns and $${REPORT_BUDGET_USD}; past any of them nothing is reported.`;
@@ -236,9 +241,10 @@ interface Rendering {
   dropped: number;
   coverage: RunCoverage;
   lessons: string | undefined;
+  staleLinks: boolean;
 }
 
-function render(db: DatabaseSync, { window, plan, patterns, actions, dropped, coverage, lessons }: Rendering): string {
+function render(db: DatabaseSync, { window, plan, patterns, actions, dropped, coverage, lessons, staleLinks }: Rendering): string {
   const sections = plan.observations.flatMap((observation, index) => {
     const pattern = patterns.get(observation.finding);
     return pattern === undefined ? [] : [section(observation, pattern, index, actions.get(observation.id))];
@@ -250,6 +256,7 @@ function render(db: DatabaseSync, { window, plan, patterns, actions, dropped, co
     ...(fixed.length === 0 ? [] : [`## Confirmed fixed\n\n${fixed.join('\n')}`]),
     ...(lessons === undefined ? [] : [lessons]),
     successMeasure(db, plan, window.end),
+    ...(staleLinks ? [STALE_LINKS] : []),
     `Read ${coverage.runsRead} of ${coverage.runsInWindow} agent runs. ${dropped} findings left out for lack of a real example.`,
   ].join('\n\n');
 }
@@ -275,7 +282,7 @@ async function draftReport(deps: PatternsDeps, session: PatternSession, window: 
     if (ticket !== undefined) observation.tickets = [...new Set([...observation.tickets, ticket])].sort();
   }
   return {
-    content: render(db, { window, plan, patterns, actions, dropped: submission.findings.length - kept.length, coverage, lessons: lessons.text }),
+    content: render(db, { window, plan, patterns, actions, dropped: submission.findings.length - kept.length, coverage, lessons: lessons.text, staleLinks: session.staleLinks === true }),
     findings: plan.observations.length,
     commit: (docId) => {
       applyLifecycle(db, plan, docId);
@@ -293,6 +300,18 @@ async function draftReport(deps: PatternsDeps, session: PatternSession, window: 
   };
 }
 
+async function refreshFixLinks(deps: PatternsDeps): Promise<boolean> {
+  let tickets: LabelledTicket[];
+  try {
+    tickets = await deps.labelledTickets(FIX_TICKET_LABEL);
+  } catch (error) {
+    appendEvent(deps.db, deps.redactor, { actor: 'report', kind: 'error', payload: { stage: 'pattern fix tickets', message: errorMessage(error) } });
+    return false;
+  }
+  linkFixTickets(deps.db, tickets, new Set([AUDIT_WORKBENCH_PROJECT, ...deps.fixProjects]));
+  return true;
+}
+
 export function patternsReport(deps: PatternsDeps): WeeklyReport {
   return {
     name: PATTERNS_REPORT_JOB_NAME,
@@ -301,10 +320,9 @@ export function patternsReport(deps: PatternsDeps): WeeklyReport {
     build: async (usage) => {
       const end = deps.now();
       pruneTranscripts(deps.transcriptsDir, end);
-      const fixProjects = new Set([AUDIT_WORKBENCH_PROJECT, ...deps.fixProjects]);
-      linkFixTickets(deps.db, await deps.labelledTickets(FIX_TICKET_LABEL), fixProjects);
+      const staleLinks = !(await refreshFixLinks(deps));
       const window = { start: windowStart(deps.db, end), end };
-      const session: PatternSession = { open: true, ledger: emptyLedger(), listed: new Set() };
+      const session: PatternSession = { open: true, ledger: emptyLedger(), listed: new Set(), staleLinks };
       const submission = await askModel(deps, session, window, usage);
       return draftReport(deps, session, window, submission);
     },

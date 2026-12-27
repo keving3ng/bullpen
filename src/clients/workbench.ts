@@ -425,6 +425,16 @@ function errorFromResponse(status: number, payload: unknown): WorkbenchError {
 export const AUTH_INFO_PATH = '/api/auth/info';
 const DOCUMENT_REVIEW_REASON = 'proposal_review';
 
+async function retriedRequest(opts: WorkbenchClientOptions, send: () => Promise<unknown>, isRetryable: (error: unknown) => boolean): Promise<unknown> {
+  for (const delay of opts.retryDelaysMs ?? WORKBENCH_RETRY_DELAYS_MS) {
+    const outcome = await send().then((payload) => ({ payload }), (error: unknown) => ({ error }));
+    if (!('error' in outcome)) return outcome.payload;
+    if (!isRetryable(outcome.error)) throw outcome.error;
+    await sleep(delay);
+  }
+  return send();
+}
+
 async function workbenchRequest(opts: WorkbenchClientOptions, method: string, path: string, body?: JsonRecord, claimToken?: string): Promise<unknown> {
   const baseUrl = opts.baseUrl.replace(/\/+$/, '');
   const headers: Record<string, string> = { 'X-Agent': opts.agent, 'Content-Type': 'application/json' };
@@ -666,7 +676,8 @@ export function createWorkbenchLabelReader(opts: WorkbenchClientOptions): (label
     const tickets: LabelledTicket[] = [];
     for (let page = 0; page < MAX_TASK_PAGES; page += 1) {
       const query = new URLSearchParams({ label, status: 'all', limit: String(TASK_PAGE_SIZE), offset: String(page * TASK_PAGE_SIZE) });
-      const items = itemsOf(await workbenchRequest(opts, 'GET', `/api/tasks?${query.toString()}`), 'task');
+      const send = (): Promise<unknown> => workbenchRequest(opts, 'GET', `/api/tasks?${query.toString()}`);
+      const items = itemsOf(await retriedRequest(opts, send, isWorkbenchUnreachable), 'task');
       tickets.push(...items.map(labelledTicketFromJson));
       if (items.length < TASK_PAGE_SIZE) return tickets;
     }
@@ -683,15 +694,8 @@ function labelledTicketFromJson(raw: unknown): LabelledTicket {
 export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchClient {
   const request = (method: string, path: string, body?: JsonRecord, claimToken?: string): Promise<unknown> =>
     workbenchRequest(opts, method, path, body, claimToken);
-  const retried = async (method: string, path: string, body?: JsonRecord, isRetryable = isWorkbenchUnreachable): Promise<unknown> => {
-    for (const delay of opts.retryDelaysMs ?? WORKBENCH_RETRY_DELAYS_MS) {
-      const outcome = await request(method, path, body).then((payload) => ({ payload }), (error: unknown) => ({ error }));
-      if (!('error' in outcome)) return outcome.payload;
-      if (!isRetryable(outcome.error)) throw outcome.error;
-      await sleep(delay);
-    }
-    return request(method, path, body);
-  };
+  const retried = (method: string, path: string, body?: JsonRecord, isRetryable = isWorkbenchUnreachable): Promise<unknown> =>
+    retriedRequest(opts, () => request(method, path, body), isRetryable);
   const claimRetried = async (id: string, leaseSeconds: number, reason: string | undefined): Promise<unknown> => {
     const body = reason === undefined ? { lease_seconds: leaseSeconds } : { lease_seconds: leaseSeconds, reason };
     const post = (): Promise<unknown> => request('POST', `${taskPath(id)}/claim`, body);
