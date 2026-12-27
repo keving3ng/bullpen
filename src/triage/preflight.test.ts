@@ -52,3 +52,20 @@ test('BULLPEN-203: supported and unknown tickets are never refused', () => {
     assert.equal(capabilityRefusal(result), undefined, label);
   }
 });
+
+test('BULLPEN-413: a repository link keeps a hyphenated or dotted name whole', () => {
+  const host = 'github.com';
+  const cases: [string, string, string[]][] = [
+    ['my-site', `See https://${host}/acme/my-site/issues/4`, []],
+    ['my.site', `See https://${host}/acme/my.site/issues/4`, []],
+    ['my.site', `Clone https://${host}/acme/my.site.git first.`, []],
+    ['my-site', `The footer lives at https://${host}/acme/my-site.`, []],
+    ['my-site', `Copy it from https://${host}/acme/other-site.js.git.`, ['other-site.js']],
+    ['my-site', `Copy it from https://${host}/acme/other.site.`, ['other.site']],
+  ];
+  for (const [name, description, refused] of cases) {
+    const project: ProjectConfig = { ...SITE, name, repo: `https://${host}/acme/${name}.git` };
+    const result = preflightTicket(ticket('SITE-1', description), project, [project], false);
+    assert.deepEqual(result.gaps.map((gap) => gap.evidence), refused, description);
+  }
+});

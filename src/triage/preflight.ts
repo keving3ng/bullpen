@@ -8,7 +8,7 @@ export type CapabilityRoute = 'config_change' | 'handoff' | 'split_or_link' | 'a
 export type CapabilityReason = 'code_in_docs_project' | 'needs_kevins_mac' | 'needs_bigger_model' | 'no_deploy' | 'bullpen_data' | 'other_repo' | 'no_ticket_text'
   | 'no_bullpen_project' | 'stale_evidence' | 'not_assessed';
 
-export const PREFLIGHT_RULES_VERSION = 1;
+export const PREFLIGHT_RULES_VERSION = 2;
 
 export interface CapabilityGap {
   reason: CapabilityReason;
@@ -35,7 +35,7 @@ const BIG_MODEL = /\b(?:max(?:imum)?\s+effort|effort\s+max|bigger\s+model|ultrat
 const DEPLOY = /\b(?:deploy(?:ed|ing|s)?|go(?:es)?\s+live|live\s+via|ship\s+to\s+production|self-deploy)\b/i;
 const BULLPEN_DATA = /\b(?:read|reads|query|queries|look\s+at|inspect|pull|count|from)\s+(?:the\s+)?(?:bullpen'?s\s+(?:own\s+)?(?:database|db|sqlite)|bullpen\.db|(?:production|live)\s+database)\b/i;
 const NAMED_REPO = /\b(?:the|in|from|to)\s+([a-z][\w.-]{2,})\s+(?:repo|repository)\b/gi;
-const REPO_URL = /github\.com\/[\w.-]+\/([\w.-]+?)(?:\.git)?\b/gi;
+const REPO_URL = /github\.com\/[\w.-]+\/([\w.-]*[\w-])/gi;
 const NOT_A_REPO_NAME = new Set(['this', 'that', 'same', 'other', 'another', 'project', 'project\'s', 'its', 'own', 'main', 'docs', 'code', 'new', 'right', 'wrong', 'shared', 'git', 'github', 'remote', 'local', 'upstream', 'target', 'source', 'whole', 'entire', 'kevin\'s', 'his', 'a', 'an', 'the', 'one', 'each', 'every', 'any']);
 
 function ticketLines(ticket: Pick<WorkbenchTicket, 'id' | 'title' | 'description' | 'acceptance'>): string[] {
@@ -60,7 +60,7 @@ function repoBasename(url: string): string {
 
 function namedRepos(lines: readonly string[]): string[] {
   const text = lines.join('\n');
-  return [...text.matchAll(NAMED_REPO), ...text.matchAll(REPO_URL)].map((match) => (match[1] ?? '').toLowerCase());
+  return [...text.matchAll(NAMED_REPO), ...text.matchAll(REPO_URL)].map((match) => repoBasename(match[1] ?? ''));
 }
 
 function projectNames(project: ProjectConfig): string[] {
