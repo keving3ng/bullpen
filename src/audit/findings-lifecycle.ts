@@ -10,7 +10,7 @@ export type FindingCounts = Record<FindingState, number>;
 const ID_PREFIX = 'AF-';
 const ID_HEX_CHARS = 10;
 export const FINDING_ID_PATTERN = /^AF-[0-9a-f]{10}$/;
-const WAITING_STATUS = /^(blocked|waiting|in_review)/;
+const WAITING_STATUS = /^(blocked|waiting|in_review)/i;
 
 export interface DatedEvidence extends Evidence {
   at: string | undefined;
