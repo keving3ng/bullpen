@@ -1206,7 +1206,7 @@ otherwise the reason is `daytime_reserve`.
   `/sprint off` brings both back at once, also on a coded sprint day. `/runlimit` and `/resume` never pass them. The
   reply says when the cap is lifted, and when the weekly pace holds back P2 and P3 starts.
 - **Plan settings (BULLPEN-587):** `/plan` shows them. `/plan fivehour auto|on|off`: `auto` (default) follows what
-  Claude reports, `on` always keeps the five-hour rules, `off` ignores the five-hour reading. `/plan weekshare <1-100>|auto`
+  Claude reports, `on` always keeps the five-hour rules, `off` ignores the five-hour reading (an actual five-hour refusal from Claude still pauses until it resets). `/plan weekshare <1-100>|auto`
   sets how much of the week a full five-hour block counts as (default 10%); lower it on a plan with a bigger weekly
   allowance. Both apply from the next pacer decision, with no release. Only Kevin's typed messages change them.
 - **Pause automatic starts (BULLPEN-429):** `/pause` holds every new automatic start from the next dispatch (refused with
