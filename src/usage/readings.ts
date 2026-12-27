@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { RateLimitStatus } from '../coordinator/stream.js';
+import { readPlanSettings } from './plan-settings.js';
 
 export type UsageWindow = 'five_hour' | 'seven_day' | 'seven_day_opus' | 'seven_day_sonnet';
 
@@ -172,11 +173,17 @@ function recordNoFiveHour(db: DatabaseSync, observedAt: string): void {
   ).run(observedAt);
 }
 
-function withoutSupersededFiveHour(db: DatabaseSync, readings: WindowReading[]): WindowReading[] {
+function isFiveHourSuperseded(db: DatabaseSync, readings: WindowReading[]): boolean {
+  const mode = readPlanSettings(db).fiveHour;
+  if (mode !== 'auto') return mode === 'off';
   const absentAt = db.prepare('SELECT five_hour_absent_at FROM pacer_state WHERE id = 1').get()?.['five_hour_absent_at'];
-  if (typeof absentAt !== 'string') return readings;
+  if (typeof absentAt !== 'string') return false;
   const fiveHour = readings.find((reading) => reading.window === 'five_hour');
-  if (fiveHour !== undefined && fiveHour.observedAt >= absentAt) return readings;
+  return fiveHour === undefined || fiveHour.observedAt < absentAt;
+}
+
+function withoutSupersededFiveHour(db: DatabaseSync, readings: WindowReading[]): WindowReading[] {
+  if (!isFiveHourSuperseded(db, readings)) return readings;
   return readings
     .filter((reading) => reading.window !== 'five_hour')
     .map((reading) => (reading.window === 'seven_day' ? { ...reading, noFiveHour: true } : reading));
