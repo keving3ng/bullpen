@@ -125,7 +125,7 @@ function fakeClaude(t: TestContext, root: string, scenario: Scenario): string {
   const bin = join(root, 'bin');
   const answer = JSON.stringify({ result: JSON.stringify({ findings: [], ...scenario.answer }) });
   const reply = scenario.reviewerHangs === true ? 'exec sleep 60' : 'cat "$(dirname "$0")/answer"';
-  const freeze = scenario.reviewerFreezes === true ? 'kill -STOP $PPID\nexec sleep 60\n' : '';
+  const freeze = scenario.reviewerFreezes === true ? 'kill -STOP $PPID\ntouch "$(dirname "$0")/frozen"\nexec sleep 60\n' : '';
   writeFiles(bin, { answer, claude: `#!/bin/sh\ncat >> "$(dirname "$0")/prompts"\npwd -P >> "$(dirname "$0")/dirs"\nprintf "[%s]" "$@" >> "$(dirname "$0")/args"\n${freeze}${reply}\n` });
   chmodSync(join(bin, 'claude'), 0o755);
   const before = process.env['PATH'];
@@ -144,7 +144,8 @@ async function release(t: TestContext, scenario: Scenario = {}): Promise<Result>
   const stop = new AbortController();
   const prompts = (): string => (existsSync(promptFile) ? readFileSync(promptFile, 'utf8') : '');
   if (scenario.reviewerHangs === true || scenario.reviewerFreezes === true) {
-    const watch = setInterval(() => { if (prompts() !== '') stop.abort(); }, 20);
+    const reviewing = scenario.reviewerFreezes === true ? (): boolean => existsSync(join(dirname(promptFile), 'frozen')) : (): boolean => prompts() !== '';
+    const watch = setInterval(() => { if (reviewing()) stop.abort(); }, 20);
     t.after(() => { clearInterval(watch); });
   }
   const outcome = await runReleaseSelfDeploy(realFsOps, {
