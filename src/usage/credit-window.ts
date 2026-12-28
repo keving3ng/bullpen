@@ -24,6 +24,53 @@ export function creditWindow(at: Date, tz: string, resetDay: number): CreditWind
   return { key: `${startDay.getUTCFullYear()}-${pad(startDay.getUTCMonth() + 1)}`, from: isoDay(start), to: isoDay(end) };
 }
 
-export function sameCreditWindow(a: Date, b: Date, tz: string, resetDay: number): boolean {
-  return creditWindow(a, tz, resetDay).key === creditWindow(b, tz, resetDay).key;
+export interface GrantPeriod {
+  start: Date;
+  end: Date;
+}
+
+export interface SpendTerms {
+  resetDay: number;
+  grant?: GrantPeriod | undefined;
+}
+
+export interface SpendWindow extends CreditWindow {
+  startsAt: Date;
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function monthsAfter(from: Date, months: number): Date {
+  const year = from.getUTCFullYear();
+  const month = from.getUTCMonth() + months;
+  const lastDay = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+  const moved = new Date(from.getTime());
+  moved.setUTCFullYear(year, month, Math.min(from.getUTCDate(), lastDay));
+  return moved;
+}
+
+function localDay(at: Date, tz: string): number {
+  const parts = localParts(at, tz);
+  return Date.UTC(parts.year, parts.month - 1, parts.day);
+}
+
+function periodBetween(startsAt: Date, endsAt: Date, tz: string): SpendWindow {
+  return { key: `grant:${startsAt.toISOString()}`, startsAt, from: isoDay(localDay(startsAt, tz)), to: isoDay(localDay(endsAt, tz) - DAY_MS) };
+}
+
+function grantWindow(at: Date, tz: string, grant: GrantPeriod): SpendWindow {
+  if (at < grant.end) return periodBetween(grant.start, grant.end, tz);
+  let months = 0;
+  while (monthsAfter(grant.end, months + 1) <= at) months += 1;
+  return periodBetween(monthsAfter(grant.end, months), monthsAfter(grant.end, months + 1), tz);
+}
+
+export function spendWindow(at: Date, tz: string, terms: SpendTerms): SpendWindow {
+  if (terms.grant !== undefined && at >= terms.grant.start) return grantWindow(at, tz, terms.grant);
+  const calendar = creditWindow(at, tz, terms.resetDay);
+  return { ...calendar, startsAt: new Date(Date.parse(`${calendar.from}T00:00:00Z`) - DAY_MS) };
+}
+
+export function sameSpendWindow(a: Date, b: Date, tz: string, terms: SpendTerms): boolean {
+  return spendWindow(a, tz, terms).key === spendWindow(b, tz, terms).key;
 }

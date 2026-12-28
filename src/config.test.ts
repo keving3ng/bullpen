@@ -212,9 +212,9 @@ test('BULLPEN_ROTATION_WRITES is on by default; only 0 turns it off', () => {
 });
 
 test('BULLPEN-159: the failover caps default to $100 (API credit) and $25 (OpenRouter); 0 turns a tier off; negative fails', () => {
-  assert.deepEqual(loadConfig(FULL_ENV, PROJECTS_JSON).failoverCaps, { apiCreditMonthlyUsd: 100, openrouterMonthlyUsd: 25, apiCreditResetDay: 1 });
+  assert.deepEqual(loadConfig(FULL_ENV, PROJECTS_JSON).failoverCaps, { apiCreditMonthlyUsd: 100, openrouterMonthlyUsd: 25, apiCreditResetDay: 1, apiCreditReserveUsd: 40, apiCreditGrant: undefined });
   const set = loadConfig({ ...FULL_ENV, BULLPEN_API_CREDIT_MONTHLY_USD: '0', BULLPEN_OPENROUTER_MONTHLY_USD: '12.5', BULLPEN_API_CREDIT_RESET_DAY: '18' }, PROJECTS_JSON);
-  assert.deepEqual(set.failoverCaps, { apiCreditMonthlyUsd: 0, openrouterMonthlyUsd: 12.5, apiCreditResetDay: 18 });
+  assert.deepEqual(set.failoverCaps, { apiCreditMonthlyUsd: 0, openrouterMonthlyUsd: 12.5, apiCreditResetDay: 18, apiCreditReserveUsd: 40, apiCreditGrant: undefined });
   assert.throws(() => loadConfig({ ...FULL_ENV, BULLPEN_OPENROUTER_MONTHLY_USD: '-1' }, PROJECTS_JSON), /BULLPEN_OPENROUTER_MONTHLY_USD/);
   for (const bad of ['0', '29', '31', '1.5', 'x']) assert.throws(() => loadConfig({ ...FULL_ENV, BULLPEN_API_CREDIT_RESET_DAY: bad }, PROJECTS_JSON), /BULLPEN_API_CREDIT_RESET_DAY/, bad);
 });
@@ -723,4 +723,15 @@ test('BULLPEN-656: BULLPEN_BECKWITH_PROJECTS is unset by default and lists only 
     assert.throws(() => loadConfig({ ...FULL_ENV, ...listener, BULLPEN_BECKWITH_PROJECTS: name }, json), ConfigError, name);
   }
   assert.throws(() => loadConfig({ ...FULL_ENV, BULLPEN_BECKWITH_PROJECTS: 'site' }, json), ConfigError);
+});
+
+test('BULLPEN-697: the API-credit grant needs both instants in order, and the essential reserve defaults to 40', () => {
+  const start = '2026-12-27T00:00:00Z';
+  const end = '2027-01-27T15:55:00Z';
+  const set = loadConfig({ ...FULL_ENV, BULLPEN_API_CREDIT_GRANT_START: start, BULLPEN_API_CREDIT_GRANT_END: end }, PROJECTS_JSON);
+  assert.deepEqual(set.failoverCaps.apiCreditGrant, { start: new Date(start), end: new Date(end) });
+  assert.equal(set.failoverCaps.apiCreditReserveUsd, 40);
+  for (const bad of [{ BULLPEN_API_CREDIT_GRANT_START: start }, { BULLPEN_API_CREDIT_GRANT_START: end, BULLPEN_API_CREDIT_GRANT_END: start }, { BULLPEN_API_CREDIT_GRANT_START: '2026-12-27', BULLPEN_API_CREDIT_GRANT_END: end }]) {
+    assert.throws(() => loadConfig({ ...FULL_ENV, ...bad }, PROJECTS_JSON), /BULLPEN_API_CREDIT_GRANT/, JSON.stringify(bad));
+  }
 });

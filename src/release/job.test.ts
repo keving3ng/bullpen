@@ -209,7 +209,7 @@ function setup(options: Setup = {}) {
     ...(options.followPollMs === undefined ? {} : { followPollMs: options.followPollMs }),
     onHoldLifted: () => { lifted.push(clock.now.toISOString()); },
     usageRows: { record: (row) => { usage.push(row); } },
-    db, redactor: new Redactor(), now: () => clock.now, kegUrl: 'https://keg.test', tz: 'America/Toronto', projectName: 'bullpen', dataDir: '/data', stopPollMs: 5, requestPollMs: 5,
+    db, redactor: new Redactor(), now: () => clock.now, kegUrl: 'https://keg.test', tz: 'America/Toronto', projectName: 'bullpen', failoverCaps: { apiCreditMonthlyUsd: 100, openrouterMonthlyUsd: 25 }, dataDir: '/data', stopPollMs: 5, requestPollMs: 5,
     ...(options.retryInFlight === undefined ? {} : { retryInFlight: options.retryInFlight }),
     supervisor: {
       activeRuns: () => options.activeRuns ?? [],
@@ -1367,18 +1367,46 @@ test('BULLPEN-208: a refusal Kevin must hear about counts the reviewer\'s proble
   }
 });
 
+const REVIEWER_CALL = { session_id: 's-9', total_cost_usd: 2, modelUsage: {} };
+const ON_KEY = { auth: { kind: 'api_key', key: 'sk-test', budgetUsd: 10 } } as const;
+const reviewerCharges = (db: ReturnType<typeof setup>['db']): unknown[] => db.prepare("SELECT payload FROM events WHERE kind = 'overflow_run' ORDER BY id").all()
+  .map((row) => JSON.parse(String(row['payload'])) as Record<string, unknown>).map(({ costUsd, reserved }) => [costUsd, reserved === true]);
+
 test('BULLPEN-543: the release records what its reviewer used', async () => {
-  const line = 'reviewer usage: {"session_id":"s-9","total_cost_usd":2,"modelUsage":{}}';
-  const h = setup({ outcome: { step: 'self-deploy', code: 0, output: [line, '{"state":"succeeded"}'].join('\n') } });
+  const h = setup({ outcome: { step: 'self-deploy', code: 0, output: '{"state":"succeeded"}', reviewer: { calls: [REVIEWER_CALL], costUsd: 2 } } });
   await h.beats(1);
   assert.deepEqual(h.usage.map((row) => [row.source, row.estimatedCostUsd]), [['release_reviewer', 2]]);
 });
 
-test('BULLPEN-543: a usage line printed last does not become the reason a release was put off', async () => {
-  const line = 'reviewer usage: {"session_id":"s-9","total_cost_usd":2,"modelUsage":{}}';
-  const h = setup({ accepted: false, outcome: { step: 'self-deploy', code: 1, output: `self-deploy failed: tests failed\n${line}` } });
+test('BULLPEN-697: the reviewer is reserved on the API credit before it runs, and only a lost result keeps the reservation', async () => {
+  const cases: Array<[string, ReleaseRunOutcome, unknown[]]> = [
+    ['reported', { step: 'self-deploy', code: 1, output: 'x', reviewer: { calls: [REVIEWER_CALL], costUsd: 2 } }, [[10, true], [2, false]]],
+    ['lost', { step: 'self-deploy', code: 1, output: 'self-deploy failed: the review process ended without a result' }, [[10, true]]],
+    ['never ran', { step: 'install', code: 1, output: 'x' }, [[10, true], [0, false]]],
+  ];
+  for (const [name, outcome, charges] of cases) {
+    const h = setup({ ...ON_KEY, outcomes: [outcome] });
+    await h.beats(1);
+    assert.deepEqual(reviewerCharges(h.db), charges, name);
+  }
+});
+
+test('BULLPEN-697: credit used up between granting the key and starting the reviewer keeps the reviewer from starting', async () => {
+  const h = setup({ ...ON_KEY, accepted: false, during: (at) => {
+    if (at === 'bundle') h.db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, 'bullpen', 'overflow_run', ?)").run(START.toISOString(), JSON.stringify({ runId: 'others', costUsd: 100 }));
+  } });
   await h.beats(1);
-  assert.ok(!JSON.stringify(listEvents(h.db, 0, 500)).includes('reviewer usage'));
+  assert.equal(h.runs.length, 0);
+  assert.equal(h.db.prepare('SELECT state FROM self_releases').get()?.['state'], 'deferred');
+});
+
+test('BULLPEN-697: printed text cannot report reviewer spend or a billing refusal', async () => {
+  const output = [`reviewer usage: ${JSON.stringify(REVIEWER_CALL)}`, 'reviewer billing refusal: spend_limit', 'refused'].join('\n');
+  const h = setup({ ...ON_KEY, outcomes: [{ step: 'self-deploy', code: 5, output, reviewer: { calls: [], costUsd: 0 } }] });
+  await h.beats(1);
+  assert.deepEqual(h.usage, []);
+  assert.equal(h.db.prepare("SELECT COUNT(*) AS n FROM failover_switches").get()?.['n'], 0);
+  assert.notEqual(h.db.prepare('SELECT state FROM self_releases').get()?.['state'], 'deferred');
 });
 
 test('BULLPEN-204: an unreachable-only review (the BULLPEN-191 case) ships, files one linked follow-up per item that no run or triage takes, and asks Kevin nothing', async () => {
@@ -1832,7 +1860,7 @@ test('BULLPEN-430: /ship now lists the active runs and stops nothing until Kevin
   assert.match(h.steps.at(-1) ?? '', /^tell Bullpen stopped T-1, T-2\. Their work is kept/);
   const ordinary = setup();
   await ordinary.beats(1);
-  const inputs = [h, ordinary].map((each) => each.runs.map((input) => ({ ...input, releaseId: '', announceLoosening: undefined })));
+  const inputs = [h, ordinary].map((each) => each.runs.map((input) => ({ ...input, releaseId: '', announceLoosening: undefined, onReviewed: undefined })));
   assert.equal(h.runs.length, 1);
   assert.deepEqual(inputs[0], inputs[1], 'the same self-deploy command input, reviewer credential included');
 });
@@ -2491,4 +2519,13 @@ test('BULLPEN-583: a confirmed ticket is dropped when Kevin holds, is asked abou
   appendEvent(near.db, new Redactor(), { actor: 'leon', kind: 'ask', payload: { question: 'What about BULLPEN-950?' } });
   await near.beats(3);
   assert.deepEqual(confirmedIn(near.records), ['BULLPEN-127', 'BULLPEN-94', 'BULLPEN-95'], 'BULLPEN-583: a longer ticket code is another ticket');
+});
+
+test('BULLPEN-697: a reviewer refusal on the API credit records its cost, closes the tier and defers the release instead of refusing it', async () => {
+  const h = setup({ ...ON_KEY, outcomes: [{ step: 'self-deploy', code: 5, output: 'not reviewed', reviewer: { calls: [], costUsd: 1.5, refusal: 'spend_limit' } }] });
+  await h.beats(1);
+  assert.deepEqual(reviewerCharges(h.db), [[10, true], [1.5, false]]);
+  assert.equal(h.db.prepare("SELECT limit_until_ms FROM failover_switches WHERE provider = 'anthropic'").get()?.['limit_until_ms'], Date.UTC(START.getUTCFullYear(), START.getUTCMonth() + 1, 1));
+  assert.equal(h.db.prepare('SELECT state FROM self_releases').get()?.['state'], 'deferred');
+  assert.deepEqual(h.updates, []);
 });

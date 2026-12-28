@@ -16,9 +16,9 @@ const ReviewerCall = z.object({
   })),
 });
 
-type ReviewerCall = z.infer<typeof ReviewerCall>;
+export type ReviewerCall = z.infer<typeof ReviewerCall>;
 
-function reviewerCall(json: string): ReviewerCall | undefined {
+export function reviewerCall(json: string): ReviewerCall | undefined {
   try {
     return ReviewerCall.safeParse(JSON.parse(json)).data;
   } catch {
@@ -31,7 +31,7 @@ export function reviewerUsageLine(stdout: string): string | undefined {
   return call === undefined ? undefined : `${PREFIX}${JSON.stringify(call)}`;
 }
 
-function usageRow(call: ReviewerCall, recordedAt: string): UsageRow {
+export function reviewerUsageRow(call: ReviewerCall, recordedAt: string): UsageRow {
   const modelUsage: Record<string, ModelTokens> = {};
   const totals = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
   for (const [model, used] of Object.entries(call.modelUsage)) {
@@ -46,15 +46,4 @@ function usageRow(call: ReviewerCall, recordedAt: string): UsageRow {
     runId: null, attempt: null, chosenModel: null, model: Object.keys(modelUsage).join(',') || null, ...totals,
     estimatedCostUsd: call.total_cost_usd, modelUsage, flags: [], recordedAt,
   };
-}
-
-export function reviewerUsageRows(output: string, recordedAt: string): UsageRow[] {
-  return output.split('\n').flatMap((line) => {
-    const call = line.startsWith(PREFIX) ? reviewerCall(line.slice(PREFIX.length)) : undefined;
-    return call === undefined ? [] : [usageRow(call, recordedAt)];
-  });
-}
-
-export function withoutReviewerUsage(output: string): string {
-  return output.split('\n').filter((line) => !line.startsWith(PREFIX)).join('\n');
 }

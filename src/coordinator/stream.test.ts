@@ -74,6 +74,25 @@ test('BULLPEN-159: a billing error is billing_exhausted only off the subscriptio
   }
 });
 
+test('BULLPEN-697: a spend limit refusal is its own outcome off the subscription, not a subscription limit hit', () => {
+  const workspace = 'You have reached your specified workspace API usage limits.';
+  const cases: [string, object[], string][] = [
+    ['400 usage limits', [{ type: 'result', is_error: true, result: 'API Error: 400 You have reached your specified API usage limits.' }], 'error'],
+    ['400 workspace limits', [{ type: 'result', is_error: true, subtype: 'error_during_execution', errors: [workspace] }], 'error'],
+    ['400 bundled CLI wording', [{ type: 'result', is_error: true, result: 'API Error: 400 You have reached your specified monthly usage limits.' }], 'error'],
+    ['429 enforced limit', [{ type: 'assistant', message: { content: [{ type: 'text', text: 'API Error: 429 enforced_spend_limit_reached' }] }, error: 'rate_limit' }, { type: 'result', is_error: true, result: 'API Error: 429' }], 'limit_hit'],
+  ];
+  for (const [name, messages, subscription] of cases) {
+    const tracker = new OutcomeTracker();
+    for (const message of messages) {
+      const line = JSON.stringify(message);
+      tracker.observe(parseStreamLine(line), line);
+    }
+    assert.equal(tracker.outcome(1, true).kind, 'spend_limit', name);
+    assert.equal(tracker.outcome(1).kind, subscription, `${name}, subscription`);
+  }
+});
+
 test('error fixture yields error outcome from the result message', () => {
   const { outcome } = replay('stream-error.jsonl', 0);
   assert.deepEqual(outcome, { kind: 'error', message: 'Reached max turns' });

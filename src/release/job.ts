@@ -70,7 +70,10 @@ import type { NothingToShip, ReleaseNowStatus, UsageDenial, UsageWait } from './
 import { releaseApproval, untrustedRecommendation } from '../messaging/kevin-format.js';
 import { MAX_REASON_CHARS } from '../selfdeploy/review-record.js';
 import type { LooseningNotice } from './live-deploy.js';
-import { reviewerUsageRows, withoutReviewerUsage } from '../selfdeploy/reviewer-usage.js';
+import type { ReviewerRefusal } from '../selfdeploy/reviewer-billing.js';
+import type { FailoverCaps } from '../usage/failover.js';
+import { openReviewerSpend } from './reviewer-overflow.js';
+import type { ReviewerSpend } from './reviewer-overflow.js';
 import type { UsageRowSink } from '../usage/usage-rows.js';
 import type { ReleaseReview } from '../selfdeploy/review-record.js';
 
@@ -158,6 +161,7 @@ const HTTP_NOT_FOUND = 404;
 const GONE_STATUSES: readonly number[] = [HTTP_NOT_FOUND, 410];
 
 class WorkbenchUnavailable extends Error {}
+const NO_CREDIT_FOR_REVIEW: ReleaseRunOutcome = { step: 'self-deploy', code: 1, output: 'the API credit has no room left for the release reviewer' };
 
 function isKegRefusal(error: unknown): boolean {
   return error instanceof KegError && error.status >= 400 && error.status < 500;
@@ -216,6 +220,7 @@ export interface ReleaseJobDeps {
   now: () => Date;
   kegUrl: string;
   tz: string;
+  failoverCaps: FailoverCaps;
   projectName: string;
   supervisor: RunStopper & {
     activeRuns(): RunSummary[];
@@ -306,14 +311,16 @@ interface ReleaseWait {
 interface RunResult {
   outcome: ReleaseRunOutcome;
   stopped: string | undefined;
+  billingRefusal?: ReviewerRefusal | undefined;
 }
 
 function reviewerCredentialOf(auth: ClaudeAuth): {
   key: string;
   value: string;
+  budgetUsd?: number | undefined;
 } {
   if (auth.kind === 'oauth') return { key: 'CLAUDE_CODE_OAUTH_TOKEN', value: auth.token };
-  if (auth.kind === 'api_key') return { key: 'ANTHROPIC_API_KEY', value: auth.key };
+  if (auth.kind === 'api_key') return { key: 'ANTHROPIC_API_KEY', value: auth.key, budgetUsd: auth.budgetUsd };
   return { key: 'ANTHROPIC_AUTH_TOKEN', value: auth.token };
 }
 
@@ -1110,14 +1117,20 @@ export class ReleaseJob {
     const finished = new AbortController();
     const watching = this.watchStopReason(AbortSignal.any([controller.signal, finished.signal]), stop);
     try {
-      const outcome = await this.deps.run(input, controller.signal);
-      for (const row of reviewerUsageRows(outcome.output, this.deps.now().toISOString())) this.deps.usageRows?.record(row);
-      return { outcome: { ...outcome, output: withoutReviewerUsage(outcome.output) }, stopped };
+      const review = this.openReview(input);
+      if (review === undefined) return { outcome: NO_CREDIT_FOR_REVIEW, stopped };
+      const outcome = await this.deps.run({ ...input, reviewerCredential: review.credential, onReviewed: review.onReviewed }, controller.signal);
+      return { outcome, stopped, billingRefusal: review.finish(outcome) };
     } finally {
       finished.abort();
       await watching;
       this.abort.signal.removeEventListener('abort', onShutdown);
     }
+  }
+
+  private openReview(input: Parameters<ReleaseJobDeps['run']>[0]): ReviewerSpend | undefined {
+    const { db, redactor, failoverCaps: caps, tz, now, usageRows } = this.deps;
+    return openReviewerSpend({ db, redactor, caps, tz, now, usageRows }, input.releaseId, input.reviewerCredential);
   }
 
   private async watchStopReason(until: AbortSignal, onStop: (why: string) => void): Promise<void> {
@@ -1166,6 +1179,10 @@ export class ReleaseJob {
     }
     const output = withoutUnreachableItems(this.deps.redactor.redact(outcome.output));
     const said = lastLine(output);
+    if (result.billingRefusal !== undefined && outcome.code === EXIT_CHANGE_REFUSED) {
+      await this.defer(row, `the release reviewer could not run on the API credit (${result.billingRefusal})`, deferralKind(false, ''));
+      return;
+    }
     if (outcome.step === 'self-deploy' && outcome.code === EXIT_CHANGE_REFUSED) {
       await this.refuse(row, plan, output);
       return;

@@ -101,6 +101,8 @@ import { runDeployRetrySweep } from './coordinator/deploy-retry.js';
 import type { OutageService } from './outage-retry.js';
 import type { Notifier } from './messaging/notifier.js';
 import { overflowCapHandler } from './messaging/notice-text.js';
+import { createEssentialOverflow } from './usage/essential-overflow.js';
+import type { EssentialOverflow } from './usage/essential-overflow.js';
 import { failoverStatusLine, tierSpend } from './usage/failover.js';
 import { ActivityFlag, whileActive } from './office/activity.js';
 import { buildOfficeSnapshot } from './office/snapshot-build.js';
@@ -332,12 +334,14 @@ interface AuditQueryDeps {
   cwd: string;
   pacer: Pick<Pacer, 'observe'>;
   meter: { db: DatabaseSync; redactor: Redactor; usageRows: UsageRowSink; workload: ModelWorkload };
+  essential?: EssentialOverflow;
 }
 
 function auditQuery(deps: AuditQueryDeps): QueryFn {
+  const billed = deps.essential?.wrap(query, deps.meter.workload) ?? query;
   return meteredQuery((params) => (async function* () {
     const env = deps.buildEnv(await deps.getSecret('claude-oauth-token'));
-    for await (const message of query({ ...params, options: { ...params.options, env, cwd: deps.cwd } })) {
+    for await (const message of billed({ ...params, options: { ...params.options, env, cwd: deps.cwd } })) {
       if (message.type === 'rate_limit_event') deps.pacer.observe(readingsFromRateLimitInfo(message.rate_limit_info, 'leon', new Date().toISOString()));
       yield message;
     }
@@ -490,8 +494,23 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     },
   });
   const kegReleases = createKegRequester(config.kegUrl, KEG_MINTER_AGENT, deps.fetch);
+  const essential = createEssentialOverflow({
+    db,
+    redactor,
+    caps: config.failoverCaps,
+    tz: config.tz,
+    now: () => new Date(),
+    getKey: async () => {
+      try {
+        return await getSecret('anthropic-overflow-key');
+      } catch (error) {
+        if (error instanceof SecretError) return undefined;
+        throw error;
+      }
+    },
+  });
   const liveCheck = new LiveCheckGate({
-    query: auditQuery({ getSecret, buildEnv: (oauthToken) => buildLeonEnv(oauthToken), cwd: config.dataDir, pacer, meter: { db, redactor, usageRows, workload: 'live_check' } }),
+    query: auditQuery({ getSecret, buildEnv: (oauthToken) => buildLeonEnv(oauthToken), cwd: config.dataDir, pacer, meter: { db, redactor, usageRows, workload: 'live_check' }, essential }),
     fetch: deps.fetch,
     redact: (text) => redactor.redact(text),
     dataDir: config.dataDir,
@@ -807,7 +826,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   const leon = createLeon({
     ...(config.leonAdvisor ? LEON_ADVISOR_TRIAL : {}),
     systemPrompt: leonSystemPrompt({ actThenTell: config.actThenTell, trustedStarts: config.trustedStarts }),
-    query: meteredQuery(perTurnTotals(query, db), db, redactor, 'leon_chat', usageRows),
+    query: meteredQuery(essential.wrap(perTurnTotals(query, db), 'leon_chat'), db, redactor, 'leon_chat', usageRows),
     tz: config.tz,
     turn,
     db,
@@ -841,7 +860,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       });
       return createWorkbenchLiveRecorder({ baseUrl: config.workbenchUrl, agent: RELEASE_AGENT, fetch: deps.fetch, token })(release);
     },
-    judgeQuery: auditQuery({ getSecret, buildEnv: buildLeonEnv, cwd: config.dataDir, pacer, meter: { db, redactor, usageRows, workload: 'close_judge' } }),
+    judgeQuery: auditQuery({ getSecret, buildEnv: buildLeonEnv, cwd: config.dataDir, pacer, meter: { db, redactor, usageRows, workload: 'close_judge' }, essential }),
     notify: (notice) => notifier.notify(notice),
   });
   late.releaseJob = releaseJob;
@@ -1189,8 +1208,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     db,
     redactor,
     now,
-    query: auditQuery({ getSecret, buildEnv: buildLeonEnv, cwd: config.dataDir, pacer, meter: { db, redactor, usageRows, workload: 'router' } }),
-    admit: async () => (await pacer.admit({ priority: ROUTER_PRIORITY, activeRuns: supervisor.localRunCount(), skipConcurrency: true })).allow,
+    query: auditQuery({ getSecret, buildEnv: buildLeonEnv, cwd: config.dataDir, pacer, meter: { db, redactor, usageRows, workload: 'router' }, essential }),
+    admit: async () => essential.admits(await pacer.admit({ priority: ROUTER_PRIORITY, activeRuns: supervisor.localRunCount(), skipConcurrency: true }), pacer.limitRejected()),
   });
   const factsDeps = {
     db,

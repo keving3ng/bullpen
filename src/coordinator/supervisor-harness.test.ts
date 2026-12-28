@@ -886,7 +886,7 @@ interface RecordingPacer {
   limitHits: (number | undefined)[];
 }
 
-export function recordingPacer(decision: PacerDecision): RecordingPacer {
+export function recordingPacer(decision: PacerDecision, limitReached = true): RecordingPacer {
   const record: RecordingPacer = {
     admitted: [],
     observed: [],
@@ -902,6 +902,7 @@ export function recordingPacer(decision: PacerDecision): RecordingPacer {
       onLimitHit: (resetsAt) => {
         record.limitHits.push(resetsAt);
       },
+      limitReached: () => limitReached,
     },
   };
   return record;

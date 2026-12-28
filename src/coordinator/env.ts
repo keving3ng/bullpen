@@ -8,7 +8,7 @@ const GITHUB_HELPER_KEY = 'credential.https://github.com.helper';
 const INHERITED_KEYS = ['PATH', 'BULLPEN_RUNTIME_SETTINGS'];
 const CLAUDE_CONFIG_DIR_NAME = '.claude';
 
-export type ClaudeAuth = { kind: 'oauth'; token: string } | { kind: 'api_key'; key: string } | { kind: 'openrouter'; token: string };
+export type ClaudeAuth = { kind: 'oauth'; token: string } | { kind: 'api_key'; key: string; budgetUsd?: number } | { kind: 'openrouter'; token: string };
 
 export interface RunEnvInput {
   claudeAuth: ClaudeAuth;

@@ -322,6 +322,10 @@ function unreadableItem(entry: unknown): ReviewFinding {
   return { severity: UNREADABLE_SEVERITY, kind: 'other', text, file: '', reproduce: '', expected: '', status: 'unverified', blocking: false };
 }
 
+function oneLineReason(text: string): string {
+  return text.replace(/[\p{Cc}\u2028\u2029]+/gu, ' ').trim();
+}
+
 export function parseReviewerOutput(stdout: string): ReviewVerdict {
   const envelope = ReviewerEnvelope.safeParse(parseJson(stdout));
   if (!envelope.success) return notRun('reviewer output was not a claude JSON result');
@@ -331,7 +335,7 @@ export function parseReviewerOutput(stdout: string): ReviewVerdict {
   const { items, unreadable } = unreachableOf(parsed.data.unreachable ?? []);
   const findings = [...parsed.data.findings.map(findingOf), ...unreadable];
   const blocks = findings.some((finding) => finding.blocking);
-  const needsKevin = parsed.data.needs_kevin?.trim() ?? '';
+  const needsKevin = oneLineReason(parsed.data.needs_kevin ?? '');
   const loosens = parsed.data.loosens?.trim() ?? '';
   return { verdict: blocks ? 'block' : 'pass', findings, ...(items.length === 0 ? {} : { unreachable: items }), ...(needsKevin === '' ? {} : { needsKevin }), ...(loosens === '' ? {} : { loosens }) };
 }

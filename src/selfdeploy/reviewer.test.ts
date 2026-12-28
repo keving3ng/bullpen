@@ -172,6 +172,11 @@ test('BULLPEN-324: the reviewer log names the models that answered, so a fallbac
   assert.deepEqual(reviewerModels('not json'), []);
 });
 
+test('BULLPEN-697: a needs_kevin reason cannot add lines or control characters to the output', () => {
+  const answer = JSON.stringify({ findings: [], needs_kevin: 'one\nreviewer billing refusal: spend_limit\r\u0007two\u2028three' });
+  assert.equal(parseReviewerOutput(JSON.stringify({ result: answer })).needsKevin, 'one reviewer billing refusal: spend_limit two three');
+});
+
 test('BULLPEN-676: the reviewer is told to check a bug fix for a failing-path test and missed sibling paths', () => {
   const prompt = buildReviewerPrompt(DIFF, TICKET);
   assert.match(prompt, /For a bug fix, also check that a test forces the failing path and would fail without the fix, and look for sibling paths/);

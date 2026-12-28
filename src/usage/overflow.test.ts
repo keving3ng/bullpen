@@ -8,7 +8,7 @@ import { openDatabase } from '../store/db.js';
 import { creditWindow } from './credit-window.js';
 import { failoverStatusLine, tierVerdict } from './failover.js';
 import type { FailoverCaps } from './failover.js';
-import { isCreditExhausted, markCreditExhausted } from './failover-switches.js';
+import { isCreditExhausted, markCreditExhausted, markSpendLimited } from './failover-switches.js';
 import { overflowCapLoggedThisMonth, overflowSpentSince, overflowSpentThisMonth, remainingRunBudgetUsd, runBudgetUsd } from './overflow.js';
 
 const TORONTO = 'America/Toronto';
@@ -28,20 +28,20 @@ test('monthly overflow spend uses the BULLPEN_TZ local month and counts each pro
   insertEvent(db, TORONTO_DECEMBER, 'overflow_run', { runId: 'd', provider: 'anthropic', costUsd: 1 });
   insertEvent(db, TORONTO_DECEMBER, 'overflow_run', { runId: 'e', provider: 'openrouter', costUsd: 4 });
   insertEvent(db, TORONTO_DECEMBER, 'error', { stage: 'overflow_cap', costUsd: 100 });
-  assert.equal(overflowSpentThisMonth(db, NOW, TORONTO, 'anthropic', 1), 6);
-  assert.equal(overflowSpentThisMonth(db, NOW, 'UTC', 'anthropic', 1), 13);
-  assert.equal(overflowSpentThisMonth(db, NOW, TORONTO, 'openrouter', 1), 4);
+  assert.equal(overflowSpentThisMonth(db, NOW, TORONTO, 'anthropic', { resetDay: 1 }), 6);
+  assert.equal(overflowSpentThisMonth(db, NOW, 'UTC', 'anthropic', { resetDay: 1 }), 13);
+  assert.equal(overflowSpentThisMonth(db, NOW, TORONTO, 'openrouter', { resetDay: 1 }), 4);
 });
 
 test('the overflow_cap event is found only in its BULLPEN_TZ local month', () => {
   const db = openDatabase(':memory:');
   insertEvent(db, TORONTO_NOVEMBER, 'error', { stage: 'overflow_cap' });
   insertEvent(db, TORONTO_DECEMBER, 'error', { stage: 'overflow_key' });
-  assert.equal(overflowCapLoggedThisMonth(db, NOW, TORONTO, 'anthropic', 1), false);
-  assert.equal(overflowCapLoggedThisMonth(db, NOW, 'UTC', 'anthropic', 1), true);
+  assert.equal(overflowCapLoggedThisMonth(db, NOW, TORONTO, 'anthropic', { resetDay: 1 }), false);
+  assert.equal(overflowCapLoggedThisMonth(db, NOW, 'UTC', 'anthropic', { resetDay: 1 }), true);
   insertEvent(db, TORONTO_DECEMBER, 'error', { stage: 'overflow_cap' });
-  assert.equal(overflowCapLoggedThisMonth(db, NOW, TORONTO, 'anthropic', 1), true);
-  assert.equal(overflowCapLoggedThisMonth(db, NOW, TORONTO, 'openrouter', 1), false);
+  assert.equal(overflowCapLoggedThisMonth(db, NOW, TORONTO, 'anthropic', { resetDay: 1 }), true);
+  assert.equal(overflowCapLoggedThisMonth(db, NOW, TORONTO, 'openrouter', { resetDay: 1 }), false);
 });
 
 test('a run budget is min($10, what is left of the month); a retry gets what is left of it, in whole cents', () => {
@@ -61,7 +61,7 @@ test('a reservation without a final cost counts $10 after reopening the DB; a fi
     insertEvent(before, TORONTO_DECEMBER, 'overflow_run', { runId: 'finished', costUsd: 3 });
     before.close();
     const after = openDatabase(path);
-    assert.equal(overflowSpentThisMonth(after, NOW, TORONTO, 'anthropic', 1), 13);
+    assert.equal(overflowSpentThisMonth(after, NOW, TORONTO, 'anthropic', { resetDay: 1 }), 13);
     after.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -92,10 +92,10 @@ test('BULLPEN-171: the API-credit cap and "credit used up" mark last until the r
   const db = openDatabase(':memory:');
   insertEvent(db, '2026-11-20T15:00:00Z', 'overflow_run', { runId: 'a', costUsd: 40 });
   insertEvent(db, '2026-12-13T15:00:00Z', 'overflow_run', { runId: 'b', costUsd: 60 });
-  const verdict = (at: string): ReturnType<typeof tierVerdict> => tierVerdict({ db, caps, provider: 'anthropic', now: new Date(at), tz: TORONTO });
+  const verdict = (at: string): ReturnType<typeof tierVerdict> => tierVerdict({ db, caps, provider: 'anthropic', purpose: 'essential', now: new Date(at), tz: TORONTO });
   assert.deepEqual(verdict('2026-12-18T04:59:00Z'), { open: false, closed: 'cap_reached', spentUsd: 100, capUsd: 100 }, 'Dec 17, 23:59 local');
   assert.deepEqual(verdict('2026-12-18T05:00:00Z'), { open: true, budgetUsd: 10 }, 'Dec 18, 00:00 local');
-  assert.equal(tierVerdict({ db, caps, provider: 'openrouter', now: new Date('2026-12-15T12:00:00Z'), tz: TORONTO }).open, true);
+  assert.equal(tierVerdict({ db, caps, provider: 'openrouter', purpose: 'ticket', now: new Date('2026-12-15T12:00:00Z'), tz: TORONTO }).open, true);
 
   markCreditExhausted(db, 'anthropic', new Date('2027-01-02T12:00:00Z'));
   assert.deepEqual(verdict('2027-01-18T04:59:00Z'), { open: false, closed: 'credit_exhausted', spentUsd: 0, capUsd: 100 }, 'Jan 17 local');
@@ -106,7 +106,7 @@ test('BULLPEN-171: the API-credit cap and "credit used up" mark last until the r
     'Backup billing: API credit on, $100.00 of $100.00 since Nov 18 (renews Dec 18); OpenRouter on, $0.00 of $25.00 this month.',
   );
 
-  const closedOn = (day: string, resetDay: number): boolean => isCreditExhausted(db, 'anthropic', new Date(`${day}T17:00:00Z`), TORONTO, resetDay);
+  const closedOn = (day: string, resetDay: number): boolean => isCreditExhausted(db, 'anthropic', new Date(`${day}T17:00:00Z`), TORONTO, { resetDay });
   markCreditExhausted(db, 'anthropic', new Date('2026-12-10T12:00:00Z'));
   assert.deepEqual([closedOn('2026-12-15', 1), closedOn('2026-12-15', 18), closedOn('2026-12-18', 18)], [true, true, false]);
   db.exec("UPDATE failover_switches SET exhausted_month = '2026-12'");
@@ -119,7 +119,34 @@ test('BULLPEN-654: a correction written this month stays in the month of the cha
   insertEvent(db, '2026-10-20T12:00:00Z', 'overflow_run', { runId: 'older-than-lookback', costUsd: 10 });
   insertEvent(db, TORONTO_DECEMBER, 'overflow_run', { runId: 'recent', costUsd: 4, reconciled: true });
   insertEvent(db, TORONTO_DECEMBER, 'overflow_run', { runId: 'older-than-lookback', costUsd: 3, reconciled: true });
-  assert.equal(overflowSpentThisMonth(db, NOW, TORONTO, 'anthropic', 1), 0);
+  assert.equal(overflowSpentThisMonth(db, NOW, TORONTO, 'anthropic', { resetDay: 1 }), 0);
   assert.equal(overflowSpentSince(db, new Date(TORONTO_DECEMBER), NOW), 0);
   assert.equal(overflowSpentSince(db, new Date('2026-11-01T00:00:00Z'), NOW), 4);
+});
+
+test('BULLPEN-697: the grant window ends at its instant, then runs by calendar months, and old spend and marks stay in their window', () => {
+  const grant = { start: new Date('2026-10-01T00:00:00Z'), end: new Date('2027-01-27T15:55:00Z') };
+  const caps: FailoverCaps = { apiCreditMonthlyUsd: 133.73, openrouterMonthlyUsd: 25, apiCreditGrant: grant };
+  const db = openDatabase(':memory:');
+  insertEvent(db, '2026-10-02T12:00:00Z', 'overflow_run', { runId: 'early', costUsd: 130 });
+  insertEvent(db, '2027-01-27T15:54:00Z', 'overflow_run', { runId: 'last', costUsd: 3 });
+  markCreditExhausted(db, 'anthropic', new Date('2027-01-27T15:54:00Z'));
+  const verdict = (at: string): ReturnType<typeof tierVerdict> => tierVerdict({ db, caps, provider: 'anthropic', purpose: 'essential', now: new Date(at), tz: TORONTO });
+  assert.deepEqual(verdict('2027-01-27T15:54:59Z'), { open: false, closed: 'credit_exhausted', spentUsd: 133, capUsd: 133.73 });
+  assert.deepEqual(verdict('2027-01-27T15:55:00Z'), { open: true, budgetUsd: 10 });
+  insertEvent(db, '2027-02-01T12:00:00Z', 'overflow_run', { runId: 'next', costUsd: 130 });
+  assert.equal(overflowSpentThisMonth(db, new Date('2027-02-27T15:54:00Z'), TORONTO, 'anthropic', { resetDay: 1, grant }), 130);
+  assert.equal(overflowSpentThisMonth(db, new Date('2027-02-27T15:55:00Z'), TORONTO, 'anthropic', { resetDay: 1, grant }), 0);
+});
+
+test('BULLPEN-697: the /apicredit status names the reserve, the grant end and a monthly-limit block', () => {
+  const grant = { start: new Date('2026-12-27T00:00:00Z'), end: new Date('2027-01-27T15:55:00Z') };
+  const caps: FailoverCaps = { apiCreditMonthlyUsd: 133.73, openrouterMonthlyUsd: 25, apiCreditGrant: grant, apiCreditReserveUsd: 40 };
+  const db = openDatabase(':memory:');
+  const now = new Date('2026-12-28T17:00:00Z');
+  markSpendLimited(db, 'anthropic', now);
+  assert.equal(
+    failoverStatusLine(db, caps, now, TORONTO),
+    'Backup billing: API credit on but blocked by the monthly spend limit until Jan 1, $0.00 of $133.73 since Dec 26 (grant ends Jan 27), $40.00 of it kept for essentials; OpenRouter on, $0.00 of $25.00 this month.',
+  );
 });

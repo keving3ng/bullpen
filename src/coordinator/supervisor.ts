@@ -1,4 +1,4 @@
-import { attemptsFailedDecision, budgetSpentDecision, creditDecision, judgeAttempt, limitDecision, MAX_ATTEMPTS, needsModelRetry, passFromRead, snapshotFields, visualDecision } from './attempt-verdict.js';
+import { attemptsFailedDecision, budgetSpentDecision, creditDecision, spendLimitDecision, judgeAttempt, limitDecision, MAX_ATTEMPTS, needsModelRetry, passFromRead, snapshotFields, visualDecision } from './attempt-verdict.js';
 import type { AttemptVerdict, ModelPass } from './attempt-verdict.js';
 import { saveRunFact, readRunFact } from './run-facts.js';
 import type { RunFactName } from './run-facts.js';
@@ -64,8 +64,10 @@ import { landedNote, loggedCommits, namingPattern, unreadableLandedNote, MAX_LAN
 import type { LandedCommit } from './landed-commits.js';
 import { commitStateAt } from '../release/still-present.js';
 import type { EffectFact } from './prior-effects.js';
-import { isSubscriptionUsageRefusal, resetDayOf, tierVerdict } from '../usage/failover.js';
-import { isCreditExhausted, markCreditExhausted } from '../usage/failover-switches.js';
+import { isSubscriptionUsageRefusal, spendTermsOf, tierVerdict } from '../usage/failover.js';
+import type { SpendPurpose } from '../usage/failover.js';
+import { markOverflowRefusal } from '../usage/overflow-refusal.js';
+import type { OverflowRefusal } from '../usage/overflow-refusal.js';
 import { OVERFLOW_CAP_STAGE, overflowCapLoggedThisMonth } from '../usage/overflow.js';
 import type { OverflowProvider } from '../usage/overflow.js';
 import { isSprintNow, liveRunLimits } from '../usage/live-limits.js';
@@ -238,7 +240,7 @@ export interface SupervisorDeps {
   firstRenewRetryMs?: number;
   fsOps?: FsOps;
   coordExec?: CoordExec;
-  pacer?: Pick<Pacer, 'admit' | 'observe' | 'onLimitHit'>;
+  pacer?: Pick<Pacer, 'admit' | 'observe' | 'onLimitHit' | 'limitReached'>;
   onRunEnd?: (run: RunSummary) => void;
   onLateRecovery?: () => void;
   onOverflowCap?: (info: OverflowCapInfo) => void;
@@ -322,6 +324,7 @@ export interface OverflowCapInfo {
   provider: OverflowProvider;
   spentUsd: number;
   capUsd: number;
+  reservedUsd?: number;
 }
 
 interface OverflowBilling {
@@ -879,7 +882,7 @@ export class Supervisor {
     if (!isSubscriptionUsageRefusal(refusal.reason)) return refusal;
     const offSubscription = this.offSubscriptionVerdict(this.pacedPriority(input));
     if (!offSubscription.allow) return offSubscription;
-    const apiCredit = await this.openTier(input, 'anthropic');
+    const apiCredit = this.isLimitReached() ? await this.openTier(input, 'anthropic') : undefined;
     if (apiCredit !== undefined) return apiCredit;
     if (!this.isKevinNamedTicket(input)) return refusal;
     return (await this.openTier(input, 'openrouter')) ?? refusal;
@@ -944,29 +947,39 @@ export class Supervisor {
   }
 
   private async openTier(input: DispatchRequest, provider: OverflowProvider): Promise<OverflowBilling | undefined> {
-    const verdict = this.tierVerdictOf(provider);
+    const verdict = this.tierVerdictOf(provider, 'ticket');
     if (!verdict.open) {
-      if (verdict.closed === 'cap_reached') this.logOverflowCapOnce(input, { provider, spentUsd: verdict.spentUsd, capUsd: verdict.capUsd });
+      if (verdict.closed === 'cap_reached') this.logOverflowCapOnce(input, { provider, spentUsd: verdict.spentUsd, capUsd: verdict.capUsd, ...(verdict.reservedUsd === undefined ? {} : { reservedUsd: verdict.reservedUsd }) });
       return undefined;
     }
     const key = await this.fetchOverflowKey(input, provider);
     return key === undefined ? undefined : { provider, key, budgetUsd: verdict.budgetUsd };
   }
 
-  private tierVerdictOf(provider: OverflowProvider): ReturnType<typeof tierVerdict> {
-    return tierVerdict({ db: this.deps.db, caps: this.deps.config.failoverCaps, provider, now: this.deps.now(), tz: this.deps.config.tz });
+  private tierVerdictOf(provider: OverflowProvider, purpose: SpendPurpose): ReturnType<typeof tierVerdict> {
+    return tierVerdict({ db: this.deps.db, caps: this.deps.config.failoverCaps, provider, purpose, now: this.deps.now(), tz: this.deps.config.tz });
   }
 
   private recheckBilling(billing: OverflowBilling): OverflowBilling | undefined {
-    const verdict = this.tierVerdictOf(billing.provider);
+    const verdict = this.tierVerdictOf(billing.provider, 'ticket');
     if (!verdict.open) return undefined;
     return { ...billing, budgetUsd: Math.min(billing.budgetUsd, verdict.budgetUsd) };
   }
 
+  private isLimitReached(): boolean {
+    return this.deps.pacer?.limitReached() === true;
+  }
+
   async apiCreditReady(priority: number): Promise<boolean> {
-    if (!this.offSubscriptionVerdict(priority).allow) return false;
-    if (!this.tierVerdictOf('anthropic').open) return false;
-    return (await this.readOverflowKey('anthropic')) !== undefined;
+    return (await this.apiCreditAuth(priority, 'ticket')) !== undefined;
+  }
+
+  private async apiCreditAuth(priority: number, purpose: SpendPurpose): Promise<ClaudeAuth | undefined> {
+    if (!this.isLimitReached() || !this.offSubscriptionVerdict(priority).allow) return undefined;
+    const key = await this.readOverflowKey('anthropic');
+    if (key === undefined) return undefined;
+    const verdict = this.tierVerdictOf('anthropic', purpose);
+    return verdict.open ? { kind: 'api_key', key, budgetUsd: verdict.budgetUsd } : undefined;
   }
 
   async autonomousClaudeAuth(priority: number, options: { skipWeeklyPace?: boolean; skipConcurrency?: boolean; onDenied?: (decision: PacerDecision) => void } = {}): Promise<ClaudeAuth | undefined> {
@@ -974,9 +987,7 @@ export class Supervisor {
     if (decision !== undefined && !decision.allow) options.onDenied?.(decision);
     if (decision === undefined || decision.allow) return { kind: 'oauth', token: await this.secret('claude-oauth-token') };
     if (!isSubscriptionUsageRefusal(decision.reason)) return undefined;
-    if (!(await this.apiCreditReady(priority))) return undefined;
-    const key = await this.readOverflowKey('anthropic');
-    return key === undefined ? undefined : { kind: 'api_key', key };
+    return this.apiCreditAuth(priority, 'essential');
   }
 
   async remoteMain(projectName: string): Promise<string> {
@@ -1045,15 +1056,20 @@ export class Supervisor {
     }
   }
 
-  private creditExhausted(run: ActiveRun, provider: OverflowProvider, message: string): Decision {
+  private overflowRefused(run: ActiveRun, provider: OverflowProvider, refusal: OverflowRefusal, message: string): void {
     run.apiCreditUsedUp = provider === 'anthropic';
-    const now = this.deps.now();
-    const resetDay = resetDayOf(this.deps.config.failoverCaps, provider);
-    if (!isCreditExhausted(this.deps.db, provider, now, this.deps.config.tz, resetDay)) {
-      markCreditExhausted(this.deps.db, provider, now);
-      this.runEvent(run, 'error', { runId: run.runId, stage: 'credit_exhausted', provider, message });
-    }
+    const record = { db: this.deps.db, caps: this.deps.config.failoverCaps, tz: this.deps.config.tz, now: this.deps.now(), provider };
+    if (markOverflowRefusal(record, refusal)) this.runEvent(run, 'error', { runId: run.runId, stage: refusal, provider, message });
+  }
+
+  private creditExhausted(run: ActiveRun, provider: OverflowProvider, message: string): Decision {
+    this.overflowRefused(run, provider, 'credit_exhausted', message);
     return creditDecision(provider);
+  }
+
+  private spendLimited(run: ActiveRun, provider: OverflowProvider, message: string): Decision {
+    this.overflowRefused(run, provider, 'spend_limit', message);
+    return spendLimitDecision();
   }
 
   private limitHit(run: ActiveRun, resetsAt: number | undefined): Decision {
@@ -1063,7 +1079,7 @@ export class Supervisor {
 
   private logOverflowCapOnce(input: DispatchRequest, info: OverflowCapInfo): void {
     const now = this.deps.now();
-    if (overflowCapLoggedThisMonth(this.deps.db, now, this.deps.config.tz, info.provider, resetDayOf(this.deps.config.failoverCaps, info.provider))) return;
+    if (overflowCapLoggedThisMonth(this.deps.db, now, this.deps.config.tz, info.provider, spendTermsOf(this.deps.config.failoverCaps, info.provider))) return;
     const payload = { stage: OVERFLOW_CAP_STAGE, message: `monthly ${info.provider} cap reached`, ...info };
     const fields = { project: input.project, ticket: input.ticket, payload };
     this.event('error', input.directiveId === undefined ? fields : { ...fields, directive: input.directiveId });
@@ -2235,6 +2251,7 @@ export class Supervisor {
       }
       if (verdict.kind === 'limit_hit') return fixed(this.limitHit(run, verdict.resetsAt));
       if (verdict.kind === 'credit_exhausted') return fixed(this.creditExhausted(run, verdict.provider, verdict.message));
+      if (verdict.kind === 'spend_limit') return fixed(this.spendLimited(run, verdict.provider, verdict.message));
       if (verdict.kind === 'finished') return this.passFromResult(run);
       lastError = verdict.message;
       this.runEvent(run, 'error', { runId: run.runId, attempt, message: verdict.message });
