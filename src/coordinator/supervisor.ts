@@ -195,6 +195,8 @@ export interface DispatchRequest {
   selfStart?: true;
   kevinStart?: true;
   openRouterOnly?: true;
+  retryFingerprint?: string;
+  retryOf?: string;
 }
 
 export interface SupervisorDeps {
@@ -423,6 +425,7 @@ interface ActiveRun {
   finished: Promise<void>;
   overflow: OverflowBilling | undefined;
   openRouterRetry: DispatchRequest | undefined;
+  retryFingerprint: string | undefined;
   apiCreditUsedUp: boolean;
   usage: RunUsage;
   startedAtMs: number;
@@ -491,6 +494,7 @@ interface RunRequest {
   usageOverride?: boolean;
   selfStart?: true;
   kevinStart?: true;
+  retryFingerprint?: string;
 }
 
 type StartBasis = 'kevin' | 'keg_approval' | 'self_start_rule' | 'queue';
@@ -499,6 +503,10 @@ function startBasisOf(request: RunRequest): StartBasis {
   if (!request.autonomous) return 'kevin';
   if (request.selfStart === true) return 'self_start_rule';
   return request.approvedFingerprint === undefined ? 'queue' : 'keg_approval';
+}
+
+function isTextChanged(ticket: WorkbenchTicket | undefined, pinned: string | undefined): boolean {
+  return pinned !== undefined && (ticket === undefined || ticketFingerprint(ticket) !== pinned);
 }
 
 interface RunTarget {
@@ -602,6 +610,13 @@ export class Supervisor {
     this.prWatches = this.createPrWatches();
   }
 
+  private closing = false;
+  private readonly retrying = new Map<string, ActiveRun>();
+
+  close(): void {
+    this.closing = true;
+  }
+
   async dispatch(input: DispatchRequest): Promise<GuardResult & { runId?: string }> {
     if (!TICKET_ID_PATTERN.test(input.ticket)) throw new Error(`invalid ticket id: ${input.ticket}`);
     await this.recheckGithubAuth(input);
@@ -629,13 +644,25 @@ export class Supervisor {
       await this.revokeUnused(input, runId, step.credential);
       return authorization.refused();
     }
+    const aborted = this.abortedStart(input);
+    if (aborted !== undefined) {
+      await this.revokeUnused(input, runId, step.credential);
+      this.recordRefusal({ project: input.project, ticket: input.ticket, payload: { reason: aborted, ...request } });
+      return { ok: false, reason: aborted };
+    }
     const run = this.startRun(runId, authorization.target, input, authorization.billing, authorization.credential, admission.ticket.version);
+    if (input.retryOf !== undefined) this.retrying.delete(input.retryOf);
     this.takeDeployIntent(run, intent);
     if (this.isKevinNamedTicket(input)) run.openRouterRetry = { ...input, directiveId: run.directive.id, openRouterOnly: true };
     if (input.selfStart === true) {
       this.event(SELF_START_EVENT, { project: input.project, ticket: input.ticket, payload: { runId: run.runId, fingerprint: input.approvedFingerprint, autonomous: input.autonomous } });
     }
     return { ...authorization.guard, runId: run.runId };
+  }
+
+  private abortedStart(input: DispatchRequest): 'shutting_down' | 'retry_stopped' | undefined {
+    if (this.closing) return 'shutting_down';
+    return input.retryOf !== undefined && !this.retrying.has(input.retryOf) ? 'retry_stopped' : undefined;
   }
 
   private containerHold(input: DispatchRequest): ContainerRefusal | undefined {
@@ -812,12 +839,15 @@ export class Supervisor {
 
   private async retryOnOpenRouter(run: ActiveRun): Promise<void> {
     const request = run.openRouterRetry;
-    if (request === undefined || !run.apiCreditUsedUp || run.termination !== undefined) return;
-    if (this.deps.db.prepare('SELECT status FROM runs WHERE id = ?').get(run.runId)?.['status'] !== FINAL_STATUS.requeued) return;
+    if (request === undefined || run.ticket === undefined || !this.retrying.has(run.runId)) return;
     try {
-      await this.dispatch(request);
+      if (this.closing || run.termination !== undefined) return;
+      if (this.deps.db.prepare('SELECT status FROM runs WHERE id = ?').get(run.runId)?.['status'] !== FINAL_STATUS.requeued) return;
+      await this.dispatch({ ...request, retryOf: run.runId, retryFingerprint: ticketFingerprint(run.ticket) });
     } catch (error) {
       this.runEvent(run, 'error', { runId: run.runId, stage: 'openrouter_retry', message: errorMessage(error) });
+    } finally {
+      this.retrying.delete(run.runId);
     }
   }
 
@@ -988,6 +1018,12 @@ export class Supervisor {
   }
 
   async stop(runId: string, reason: string): Promise<void> {
+    const ended = this.retrying.get(runId);
+    if (ended !== undefined) {
+      this.retrying.delete(runId);
+      await ended.finished;
+      return;
+    }
     const run = this.requireRun(runId);
     this.terminate(run, reason === SHUTDOWN_REASON ? { kind: 'shutdown' } : { kind: 'stopped', reason });
     await run.finished;
@@ -1274,6 +1310,7 @@ export class Supervisor {
       finished: Promise.resolve(),
       overflow,
       openRouterRetry: undefined,
+      retryFingerprint: request.retryFingerprint,
       apiCreditUsedUp: false,
       usage: new RunUsage({ db: this.deps.db, usageRows: this.deps.usageRows, now: this.deps.now }, { runId, ticketId, budgetUsd: overflow?.budgetUsd }),
       startedAtMs: this.deps.now().getTime(),
@@ -1343,7 +1380,7 @@ export class Supervisor {
         await this.refuseHumanOnlyClaim(run, holdRefusal, HELD_OUTCOME);
         return;
       }
-      if (run.approvedFingerprint !== undefined && (run.ticket === undefined || ticketFingerprint(run.ticket) !== run.approvedFingerprint)) {
+      if (isTextChanged(run.ticket, run.approvedFingerprint) || isTextChanged(run.ticket, run.retryFingerprint)) {
         await this.refuseChangedText(run);
         return;
       }
@@ -1363,6 +1400,7 @@ export class Supervisor {
       await this.revokeRunCredential(run);
       this.closeTranscript(run);
       this.active.delete(run.runId);
+      if (run.openRouterRetry !== undefined && run.apiCreditUsedUp) this.retrying.set(run.runId, run);
       this.notifyRunEnd(run);
       if (this.runEnded(run.runId)) await this.noteEndVersion(run.project.name, run.ticketId);
       await this.retryOnOpenRouter(run);

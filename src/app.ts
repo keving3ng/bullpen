@@ -1481,6 +1481,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   };
   const shutdownOnce = async (): Promise<void> => {
     abort.abort();
+    supervisor.close();
     await waitAtMost(healer?.stop() ?? Promise.resolve(), SHUTDOWN_WAIT_MS);
     await Promise.all(supervisor.activeRuns().map((run) => supervisor.stop(run.runId, SHUTDOWN_REASON)));
     await waitAtMost(Promise.all([polling.settled(), turns, scheduling.settled(), resending, staleAsks, outageRetries, deployRetries, dependencyChecks, decisionCountLog, apiSpendCheck, housekeepingTap]), SHUTDOWN_WAIT_MS);

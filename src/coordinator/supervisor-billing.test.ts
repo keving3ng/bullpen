@@ -8,6 +8,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { StoredEvent } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import { createDirective } from '../directives.js';
+import { ticketFingerprint } from '../triage/approval.js';
 import type { FailoverCaps } from '../usage/failover.js';
 import { handleOwnerCommand } from '../owner-commands.js';
 import type { AgentRunReport } from '../clients/workbench.js';
@@ -384,6 +385,63 @@ test('BULLPEN-160: with OpenRouter ineligible a Kevin-named ticket is only reque
     assert.equal(h.spawns.length, 1, label);
     assert.equal(h.wbCalls.filter((c) => c.method === 'release').length, 1, label);
     assert.equal(h.events().filter((e) => e.kind === 'dispatch').length, 1, label);
+  }
+});
+
+test('BULLPEN-160: the OpenRouter retry is bound to the ticket text the first run claimed, even for a ticket with a human hold', async () => {
+  const cases: [string, boolean, number, boolean][] = [['text unchanged', false, 2, false], ['text edited before the retry', true, 1, false], ['BULLPEN-496: an explicit start on an approved text keeps passing the label check', false, 2, true]];
+  for (const [label, edited, spawns, explicit] of cases) {
+    const ticketFields = { description: 'as Kevin named it' };
+    let claims = 0;
+    const onClaim = (): void => {
+      claims += 1;
+      if (claims === 2 && edited) ticketFields.description = 'rewritten afterwards';
+    };
+    const h = billingFailure(BOTH_TIERS, { ticketFields, onClaim, ticketLabels: ['decision'], claimLabels: ['decision'], claimProjectId: 'bench', overpourWorkbenchProject: 'bench' });
+    const approved = ticketFingerprint(await h.sup['deps'].workbench('probe').getTicket(TICKET_ID));
+    await settleBillingFailure(h, explicit ? { ...KEVIN_NAMED, kevinStart: true, approvedFingerprint: approved } : KEVIN_NAMED);
+    assert.equal(claims, 2, label);
+    assert.equal(h.spawns.length, spawns, label);
+    const refused = h.events().filter((e) => e.kind === 'refused').map((e) => e.payload['reason']);
+    assert.deepEqual(refused, edited ? ['start_text_changed'] : [], label);
+    assert.equal(h.wbCalls.filter((c) => c.method === 'release').length, 2, label);
+    if (edited) assert.equal(overflowPayloads(h).at(-1)?.['costUsd'], 0, `${label}: a refused retry spends nothing`);
+  }
+});
+
+test('BULLPEN-160: no OpenRouter retry starts once shutdown began or Kevin stopped the run', async () => {
+  const cases: [string, 'run end' | 'retry admission', 'close' | 'stop'][] = [
+    ['shutdown as the run ends', 'run end', 'close'],
+    ['shutdown while the retry is being admitted', 'retry admission', 'close'],
+    ['stop as the run ends', 'run end', 'stop'],
+    ['stop while the retry is being admitted', 'retry admission', 'stop'],
+  ];
+  for (const [label, when, action] of cases) {
+    let firstRunId = '';
+    let stopped: Promise<void> | undefined;
+    let acted = false;
+    const act = (): void => {
+      if (acted) return;
+      acted = true;
+      if (action === 'close') h.sup.close();
+      else stopped = h.sup.stop(firstRunId, 'stop it');
+    };
+    const h: Harness = billingFailure(BOTH_TIERS, when === 'run end' ? { onRunEnd: (run) => { firstRunId = run.runId; act(); } } : {});
+    if (when === 'retry admission') {
+      const deps = h.sup['deps'];
+      const getSecret = deps.getSecret;
+      deps.getSecret = (name) => {
+        if (name === 'openrouter-overflow-key') act();
+        return getSecret(name);
+      };
+    }
+    const guard = await h.sup.dispatch(KEVIN_NAMED);
+    firstRunId = guard.runId ?? '';
+    await h.sup.whenIdle(firstRunId);
+    await stopped;
+    assert.equal(acted, true, label);
+    assert.equal(h.spawns.length, 1, label);
+    assert.equal(h.sup.activeRuns().length, 0, label);
   }
 });
 

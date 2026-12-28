@@ -20,7 +20,7 @@ export type HumanOnlyRefusal = 'human_only' | 'workbench_hold' | 'human_only_unr
 
 export type GuardResult =
   | { ok: true; directiveId: number }
-  | { ok: false; reason: 'no_directive' | 'inactive_directive' | 'unknown_project' | 'repo_busy' | 'ticket_running' | 'guarded_run_exclusive' | 'guarded_user_missing' | 'prototype_user_missing' | 'healing_hold' | 'release_waiting' | 'starts_paused' | 'deploy_paused' | 'github_auth_paused' | 'start_unapproved' | 'prototype_limit' | 'keg_token_missing' | 'keg_token_unavailable' | 'infra_branch_token_missing' | 'container_unconfirmed' | 'container_backoff' | KegProvenanceRefusal | PacerDenial | HeldRefusal | HumanOnlyRefusal };
+  | { ok: false; reason: 'no_directive' | 'inactive_directive' | 'unknown_project' | 'repo_busy' | 'ticket_running' | 'guarded_run_exclusive' | 'guarded_user_missing' | 'prototype_user_missing' | 'healing_hold' | 'release_waiting' | 'starts_paused' | 'deploy_paused' | 'github_auth_paused' | 'start_unapproved' | 'prototype_limit' | 'keg_token_missing' | 'keg_token_unavailable' | 'infra_branch_token_missing' | 'container_unconfirmed' | 'container_backoff' | 'shutting_down' | 'retry_stopped' | KegProvenanceRefusal | PacerDenial | HeldRefusal | HumanOnlyRefusal };
 
 export interface DispatchInput {
   project: string;
