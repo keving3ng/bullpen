@@ -5,9 +5,16 @@ export const BECKWITH_REFUSED_PROJECTS: ReadonlySet<string> = new Set([
 ]);
 export const BECKWITH_REFUSED_WORKBENCH_PROJECTS: ReadonlySet<string> = new Set(['bullpen', 'bench', 'agentconfig', 'infra']);
 
+export const BECKWITH_REVIEWED_PROJECT_NAMES: ReadonlySet<string> = new Set(['bullpen', 'workbench']);
+
+export function beckwithNamesOf(listed: readonly string[]): string[] {
+  return listed.length === 0 ? [] : [...new Set([...listed, ...BECKWITH_REVIEWED_PROJECT_NAMES])];
+}
+
 export const BECKWITH_DENIED_PATHS: readonly string[] = [
   '.github/**', '**/AGENTS.md', '**/CLAUDE.md', '**/CLAUDE.local.md', '**/.claude/**', '**/.mcp.json',
   '**/Dockerfile', '**/Dockerfile.*', '**/*.Dockerfile', '**/docker-compose*', '**/compose.yml', '**/compose.yaml', '**/keg.json', '**/.dockerignore',
+  '**/package.json', '**/package-lock.json', '**/npm-shrinkwrap.json', '**/pnpm-lock.yaml', '**/yarn.lock', '**/requirements*.txt', '**/pyproject.toml', '**/uv.lock',
 ];
 
 export function beckwithProjectOf(project: ProjectConfig): ProjectConfig {

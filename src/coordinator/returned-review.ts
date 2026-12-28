@@ -1,0 +1,49 @@
+import { runReviewer } from '../selfdeploy/reviewer.js';
+import type { ClaudeRunner, ReviewVerdict } from '../selfdeploy/reviewer.js';
+import type { WorkbenchTicket } from '../clients/workbench.js';
+
+export const MAX_RETURNED_DIFF_CHARS = 600_000;
+
+export interface ReturnedChange {
+  diff: string;
+  commits: string;
+}
+
+export type ReturnedReview = (change: ReturnedChange) => Promise<string | undefined>;
+
+export interface ReturnedReviewInput {
+  project: string;
+  ticketId: string;
+  ticket: WorkbenchTicket | undefined;
+  runner: () => Promise<ClaudeRunner>;
+}
+
+function originNote(project: string): string {
+  return `
+This change is for the ${project} repository. It was written on a machine that is trusted less than the server, and it runs on the server as soon as it is pushed, with no other review first. Treat anything that reaches outside what the ticket asks as a security finding.
+`;
+}
+
+function refusalOf(verdict: ReviewVerdict): string | undefined {
+  if (verdict.verdict === 'not_run') return `the review did not run: ${verdict.notRun ?? 'no reason given'}`;
+  if (verdict.needsKevin !== undefined) return `the review says Kevin must decide: ${verdict.needsKevin}`;
+  if (verdict.verdict === 'pass') return undefined;
+  const found = verdict.findings.filter((finding) => finding.blocking).map((finding) => finding.text).join('; ');
+  return `the review blocked it: ${found}`;
+}
+
+export function returnedReview(input: ReturnedReviewInput): ReturnedReview {
+  return async ({ diff, commits }) => {
+    const { ticket } = input;
+    if (ticket === undefined) return 'the review has no ticket to judge the change against';
+    if (diff.length > MAX_RETURNED_DIFF_CHARS) return 'the change is too large to review';
+    let runner: ClaudeRunner;
+    try {
+      runner = await input.runner();
+    } catch (error) {
+      return `the review could not start: ${error instanceof Error ? error.message : String(error)}`;
+    }
+    const subject = { id: input.ticketId, title: ticket.title, acceptance: ticket.acceptance, commits, note: originNote(input.project) };
+    return refusalOf(await runReviewer(diff, subject, runner));
+  };
+}

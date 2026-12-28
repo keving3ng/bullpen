@@ -23,6 +23,9 @@ import { ClaimLease, renewStoredClaim } from './claim-lease.js';
 import { guardedPush, seedMainBundle } from './guarded-push.js';
 import type { GuardedPushInput, GuardedPushOutcome, SeedBundle, SeedInput } from './guarded-push.js';
 import { pushGuarded } from './guarded-delivery.js';
+import { beckwithNamesOf } from './reporter/beckwith-projects.js';
+import { createReviewer } from '../selfdeploy/process.js';
+import type { ClaudeRunner } from '../selfdeploy/reviewer.js';
 import { lastSidePush } from './side-branch.js';
 import type { GuardedDeliveryHost, GuardedRun } from './guarded-delivery.js';
 import { createGitRunner } from './git.js';
@@ -247,6 +250,7 @@ export interface SupervisorDeps {
   githubPullOpener?: GitHubPullOpener;
   liveCheck?: Pick<LiveCheckGate, 'captureBefore' | 'verify' | 'discard'>;
   guardedPush?: (input: GuardedPushInput) => Promise<GuardedPushOutcome>;
+  returnedReviewer?: ClaudeRunner;
   fileProposal?: (input: RepoProposalInput) => Promise<RepoProposalOutcome>;
   documentDigest: DocumentDigest;
   artifacts?: (agent: string) => ArtifactUploader;
@@ -640,7 +644,7 @@ export class Supervisor {
   private createBeckwithPlacement(): BeckwithPlacement {
     const { db, config, containerRuns, now } = this.deps;
     return new BeckwithPlacement({
-      db, now, runtime: containerRuns, projects: config.beckwithProjects ?? [],
+      db, now, runtime: containerRuns, projects: beckwithNamesOf(config.beckwithProjects ?? []),
       guardedReady: config.coordUser !== undefined && config.guardedCoordUser !== undefined, readSecret: (name) => this.savedSecret(name),
     });
   }
@@ -1980,11 +1984,18 @@ export class Supervisor {
       opener: this.deps.githubPullOpener,
       githubToken: (project) => this.secret(githubTokenSecretOf(project)),
       gitIdentity: this.deps.config.gitIdentity,
+      reviewRunner: () => this.returnedReviewRunner(),
       branchToken: () => this.secret(INFRA_BRANCH_TOKEN_SECRET),
       lastSidePush: (ticketId, branch) => lastSidePush(this.deps.db, ticketId, branch),
       checkParentDir: () => this.guardedCheckParentDir(),
       withRepoLock: (repoDir, operation) => this.withRepoLock(repoDir, operation),
     };
+  }
+
+  private async returnedReviewRunner(): Promise<ClaudeRunner> {
+    if (this.deps.returnedReviewer !== undefined) return this.deps.returnedReviewer;
+    const source = { PATH: process.env['PATH'], CLAUDE_CODE_OAUTH_TOKEN: await this.secret('claude-oauth-token') };
+    return createReviewer({ source, register: (value) => void this.deps.redactor.register(value) }).run;
   }
 
   private guardedRunOf(run: ActiveRun): GuardedRun {

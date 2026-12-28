@@ -71,6 +71,7 @@ async function fixture(): Promise<Fixture> {
       targetRef: 'refs/heads/main',
       deniedPatterns: DENIED,
       returnedOwner: OWNER,
+      review: async () => undefined,
       confirmClaim: async () => 'held',
       ...overrides,
     }),
@@ -405,4 +406,62 @@ test('BULLPEN-661: a returned commit for another ticket, or by another author, i
     const outcome = await guardedPush(f.input({ returnedBundlePath, deniedPatterns: BECKWITH_DENIED_PATHS, ...overrides }));
     assert.deepEqual([outcome.kind, await f.remoteHead()], ['failed', before], name);
   }
+});
+
+test('BULLPEN-688: a returned commit that the review refuses, or that has no review, reaches no branch', async () => {
+  const cases: Array<[string, Partial<GuardedPushInput>]> = [
+    ['refused', { review: async () => 'the review blocked it: leaks a token' }],
+    ['no review', { review: undefined }],
+    ['refused for a pull request branch', { review: async () => 'no', targetRef: 'refs/heads/bullpen/INFRA-1' }],
+  ];
+  for (const [name, overrides] of cases) {
+    const f = await fixture();
+    const returnedBundlePath = await returnedBundle(f, async () => write(f.work, 'src/new.ts', 'x\n'));
+    const target = overrides.targetRef ?? 'refs/heads/main';
+    const before = await f.remoteHead(target);
+    const outcome = await guardedPush(f.input({ returnedBundlePath, deniedPatterns: BECKWITH_DENIED_PATHS, ...overrides }));
+    assert.deepEqual([outcome.kind, await f.remoteHead(target)], ['failed', before], name);
+  }
+});
+
+test('BULLPEN-688: a binary file is not pushed, since the review cannot read it', async () => {
+  const f = await fixture();
+  const returnedBundlePath = await returnedBundle(f, async () => write(f.work, 'src/blob.bin', 'a\0b'));
+  const before = await f.remoteHead();
+  const outcome = await guardedPush(f.input({ returnedBundlePath, deniedPatterns: BECKWITH_DENIED_PATHS }));
+  assert.deepEqual([outcome.kind, await f.remoteHead()], ['failed', before]);
+});
+
+async function moveMain(f: Fixture, path: string, text: string): Promise<string> {
+  const other = join(f.root, `other-${path.replaceAll('/', '-')}`);
+  await run(['clone', '--quiet', f.remote, other], f.root);
+  write(other, path, text);
+  await run(['add', '-A'], other);
+  await run(['commit', '--quiet', '-m', 'meanwhile'], other);
+  await run(['push', '--quiet', 'origin', 'HEAD:main'], other);
+  return f.remoteHead();
+}
+
+test('BULLPEN-688: when main moved, the change is replayed onto it and the reviewed commit is the one pushed', async () => {
+  const f = await fixture();
+  const returnedBundlePath = await returnedBundle(f, async () => write(f.work, 'src/new.ts', 'reviewed\n'));
+  const moved = await moveMain(f, 'elsewhere.txt', 'kept\n');
+  const seen: string[] = [];
+  const outcome = await guardedPush(f.input({ returnedBundlePath, deniedPatterns: BECKWITH_DENIED_PATHS, review: async ({ diff }) => { seen.push(diff); return undefined; } }));
+  assert.ok(outcome.kind === 'pushed', JSON.stringify(outcome));
+  assert.equal(await f.remoteHead(), outcome.commit);
+  assert.equal(outcome.base, moved);
+  assert.equal(seen.length, 1);
+  assert.match(seen[0] ?? '', /\+reviewed/);
+  assert.doesNotMatch(seen[0] ?? '', /elsewhere/);
+  assert.equal(await run(['show', `${outcome.commit}:elsewhere.txt`], f.remote), 'kept');
+});
+
+test('BULLPEN-688: a change that conflicts with the moved main is held, unreviewed', async () => {
+  const f = await fixture();
+  const returnedBundlePath = await returnedBundle(f, async () => write(f.work, 'README.md', 'mine\n'));
+  const moved = await moveMain(f, 'README.md', 'theirs\n');
+  let reviews = 0;
+  const outcome = await guardedPush(f.input({ returnedBundlePath, deniedPatterns: BECKWITH_DENIED_PATHS, review: async () => { reviews += 1; return undefined; } }));
+  assert.deepEqual([outcome.kind, await f.remoteHead(), reviews], ['failed', moved, 0]);
 });

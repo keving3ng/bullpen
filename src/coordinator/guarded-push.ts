@@ -4,6 +4,7 @@ import type { GitIdentity } from '../config.js';
 import { RELEASE_TICKET_PREFIX } from '../release/plan.js';
 import { ticketsNamedBy } from '../selfdeploy/scope-check.js';
 import type { ClaimConfirmation } from './claim-lease.js';
+import type { ReturnedReview } from './returned-review.js';
 import { deniedMatches } from './denied-paths.js';
 import { parseRawDiff } from './docs-guard.js';
 import { WORK_REF } from './reporter/files.js';
@@ -38,6 +39,7 @@ export interface GuardedPushInput {
   heldBundlePath?: string;
   returnedBundlePath?: string | undefined;
   returnedOwner?: ReturnedOwner | undefined;
+  review?: ReturnedReview | undefined;
   sideBranch?: { pushAuthEnv: () => Promise<Record<string, string>>; lastPushed: string | undefined };
   beforePush?: (push: PushIntent) => void;
   confirmClaim: () => Promise<ClaimConfirmation>;
@@ -174,6 +176,31 @@ async function refuseForeignCommits(git: ReadGit, range: string, owner: Returned
   }
 }
 
+async function replayedOnMain(git: ReadGit, tip: string, commit: string, owner: ReturnedOwner): Promise<string> {
+  const tree = (await git(['merge-tree', '--write-tree', tip, commit], 'git merge of the run\'s commits onto main, which moved during the run,')).split('\n')[0]?.trim() ?? '';
+  if (!SHA_PATTERN.test(tree)) throw new StepError('the merge onto main is not a tree id');
+  const subject = (await git(['log', '-1', '--format=%s', commit], 'git log of the run\'s last subject')).trim();
+  const { name, email } = owner.identity;
+  const identity = { GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: email, GIT_COMMITTER_NAME: name, GIT_COMMITTER_EMAIL: email };
+  return (await git(['commit-tree', tree, '-p', tip, '-m', subject], 'git commit-tree of the replayed change', identity)).trim();
+}
+
+async function reviewedChange(git: ReadGit, input: GuardedPushInput, base: string, commit: string): Promise<{ base: string; commit: string }> {
+  const { review, returnedOwner: owner } = input;
+  if (review === undefined || owner === undefined) throw new StepError('returned commits reach no branch without a review, and none is set up');
+  const tip = (await git(['rev-parse', '--verify', `${FRESH_MAIN_REF}^{commit}`], 'git rev-parse of main')).trim();
+  const replay = input.targetRef === MAIN_REF && tip !== base;
+  const reviewed = replay ? { base: tip, commit: await replayedOnMain(git, tip, commit, owner) } : { base, commit };
+  const range = [reviewed.base, reviewed.commit];
+  const counts = await git(['diff', '--numstat', '--no-renames', ...range], 'git diff of the change\'s line counts');
+  if (counts.split('\n').some((line) => line.startsWith('-\t-\t'))) throw new StepError('the change holds a binary file, which the review cannot read');
+  const diff = await git(['diff', '--no-ext-diff', '--no-textconv', '--no-renames', ...range], 'git diff of the change');
+  const commits = await git(['log', '--format=%h %s', `${base}..${commit}`], 'git log of the run\'s subjects');
+  const refusal = await review({ diff, commits });
+  if (refusal !== undefined) throw new StepError(refusal);
+  return reviewed;
+}
+
 async function refuseUnsafeSidePush(git: ReadGit, paths: readonly string[], revisions: readonly string[]): Promise<void> {
   if (paths.length === 0) throw new StepError('the run committed no change to push');
   const running = await workflowsRunningOnSideBranch(git, revisions);
@@ -209,7 +236,7 @@ export async function guardedPush(input: GuardedPushInput): Promise<GuardedPushO
     await git(['fetch', '--quiet', '--no-tags', bundle, `+${returned === undefined ? 'HEAD' : WORK_REF}:${CANDIDATE_REF}`], 'git fetch of the run\'s commit');
     commit = (await git(['rev-parse', '--verify', `${CANDIDATE_REF}^{commit}`], 'git rev-parse')).trim();
     if (!SHA_PATTERN.test(commit)) throw new StepError('the run\'s commit is not a commit id');
-    const base = (await git(['merge-base', FRESH_MAIN_REF, CANDIDATE_REF], 'git merge-base (the run\'s commit shares no history with main)')).trim();
+    let base = (await git(['merge-base', FRESH_MAIN_REF, CANDIDATE_REF], 'git merge-base (the run\'s commit shares no history with main)')).trim();
     if (!SHA_PATTERN.test(base)) throw new StepError('the merge base is not a commit id');
     const walked = await git(['log', '--raw', '-z', '--format=', '--no-renames', '--no-abbrev', '--root', '--ignore-submodules=none', '-m', `${base}..${commit}`], 'git log of the run\'s commits');
     const net = await git(['diff', '--raw', '-z', '--no-renames', '--no-abbrev', '--ignore-submodules=none', base, commit], 'git diff of the run\'s commits');
@@ -224,6 +251,7 @@ export async function guardedPush(input: GuardedPushInput): Promise<GuardedPushO
     }
     if (returned !== undefined) await refuseForeignCommits((args, what) => git(args, what), `${base}..${commit}`, input.returnedOwner);
     if (side !== undefined) await refuseUnsafeSidePush((args, what) => git(args, what), paths, [FRESH_MAIN_REF, CANDIDATE_REF]);
+    if (returned !== undefined && side === undefined) ({ base, commit } = await reviewedChange((args, what, env) => git(args, what, env), input, base, commit));
     const lease = side === undefined ? [] : [await sideBranchLease(git, input, commit, side.lastPushed, input.authEnv)];
     const pushAuthEnv = side === undefined ? input.authEnv : await side.pushAuthEnv();
     const force = side === undefined && input.targetRef !== MAIN_REF ? '+' : '';

@@ -2,6 +2,8 @@ import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { deliveryModeOf, deniedPathsOf, gitIdentityOf, hasGuardedPush, prBranchFor, revertBranchFor } from '../config.js';
 import { isRevertSubject } from '../release/plan.js';
+import type { ClaudeRunner } from '../selfdeploy/reviewer.js';
+import { returnedReview } from './returned-review.js';
 import type { GitIdentity, ProjectConfig } from '../config.js';
 import { repoSlugOf } from '../clients/github-pulls.js';
 import type { GitHubPullOpener } from '../clients/github-pulls.js';
@@ -22,6 +24,8 @@ const MAIN_HEAD_REF = 'refs/heads/main';
 const GUARDED_BUNDLE_NAME = 'guarded-push.bundle';
 
 type DoneDecision = Extract<Decision, { kind: 'done' }>;
+
+const PUSH_FAILED = 'git push to ';
 
 export interface GuardedRun {
   runId: string;
@@ -46,6 +50,7 @@ export interface GuardedDeliveryHost {
   opener: GitHubPullOpener | undefined;
   githubToken: (project: ProjectConfig) => Promise<string>;
   gitIdentity: GitIdentity;
+  reviewRunner: () => Promise<ClaudeRunner>;
   branchToken: () => Promise<string>;
   lastSidePush: (ticketId: string, branch: string) => string | undefined;
   checkParentDir: () => string;
@@ -106,7 +111,8 @@ export async function pushGuarded(host: GuardedDeliveryHost, run: GuardedRun, de
   if (claim === 'unconfirmed') {
     return { kind: 'blocked', reason: `denied paths: ${UNCONFIRMED_CLAIM}, so it pushed nothing; the run's work is ${workLocation(run)}` };
   }
-  const outcome = await host.push({
+  const review = run.returnedBundle === undefined ? undefined : returnedReview({ project: run.project.name, ticketId: run.ticketId, ticket: run.ticket, runner: host.reviewRunner });
+  const pushOnce = (): Promise<GuardedPushOutcome> => host.push({
     coordGit: run.coordGit,
     trustedGit: host.trustedGit,
     worktreeDir: run.worktreeDir,
@@ -122,7 +128,10 @@ export async function pushGuarded(host: GuardedDeliveryHost, run: GuardedRun, de
     heldBundlePath: heldBundlePath(host, run),
     beforePush: (push) => run.beforePush(pr ? { ...push, branch } : push),
     confirmClaim: run.confirmClaim,
+    review,
   });
+  let outcome = await pushOnce();
+  if (review !== undefined && outcome.kind === 'failed' && outcome.message.startsWith(PUSH_FAILED)) outcome = await pushOnce();
   if (outcome.kind === 'lost_claim') return { kind: 'lost_claim' };
   if (outcome.kind === 'denied') {
     const held = await holdCommit(host, run, outcome.commit);

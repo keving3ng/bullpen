@@ -1300,8 +1300,13 @@ the project's `denied_paths`, `.github/**`, `AGENTS.md`, `CLAUDE.md`, `CLAUDE.lo
 Dockerfiles, compose files, `keg.json` and `.dockerignore` at any depth, hidden files and folders (except `.gitignore` and `.env.example`), instruction files, non-ASCII paths, symlinks and submodules are refused. A refused or unpushable commit is kept
 only as a bundle under `${data}/guarded-push` (not as a held branch). 
 Every returned commit must be authored and committed with the identity Bullpen gave the run, and its subject must name
-the run's ticket and no other. `bullpen` and `workbench` are never eligible: they wait for a review on Jonas before the
-push. Other listed projects get no review from Bullpen: their eligibility rule is that a push to main deploys nothing.
+the run's ticket and no other. Before any returned commit reaches main or a pull request branch, the release reviewer
+reads the exact change in Bullpen's bare repository; nothing is checked out. A blocking finding, a review that did not
+run, a "Kevin must decide", a binary file, or a change over 600,000 characters holds the commits and blocks the ticket.
+If main moved during the run, Bullpen merges the change onto it as one commit and reviews that; a conflict holds it.
+Dependency manifests and lockfiles are refused.
+
+Whenever `BULLPEN_BECKWITH_PROJECTS` names any project, `bullpen` and `workbench` are eligible too (Kevin, 27 Dec 2026).
 
 The guarded-run exclusivity does not apply between beckwith runs, or between them and normal local runs: no agent of
 theirs runs on Jonas. A local `denied_paths` or prototype run still starts only when nothing at all is active, and no

@@ -1,4 +1,5 @@
 import { createSeriesTapHandler } from './messaging/ask-series.js';
+import { beckwithNamesOf } from './coordinator/reporter/beckwith-projects.js';
 import { leonSystemPrompt } from './leon/persona.js';
 import { handleUndoTap, isUndoTap } from './act-undo.js';
 import { judgePendingTurns, createShadowJudgeRunner } from './shadow/judge.js';
@@ -351,7 +352,7 @@ interface LateBindings {
 }
 
 export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
-  const beckwithNames = new Set(config.beckwithProjects ?? []);
+  const beckwithNames = new Set(beckwithNamesOf(config.beckwithProjects ?? []));
   const guardedProjects = config.projects.filter((project) => hasGuardedPush(project) || beckwithNames.has(project.name)).map((project) => project.name);
   const layoutProblems = prepareDataDirs(config.dataDir, config.coordUser, realFsOps, config.projects.map((project) => project.name), {
     user: config.guardedCoordUser,

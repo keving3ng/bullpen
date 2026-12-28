@@ -4,6 +4,7 @@ import type { GithubTokenSecretName, ProjectConfig } from '../../config.js';
 import { errorMessage } from '../../errors.js';
 import { countActiveAgentRunsOfTarget, countRunningRunsOfTarget } from '../../store/agent-runs.js';
 import { isSprintNow } from '../../usage/live-limits.js';
+import { BECKWITH_REVIEWED_PROJECT_NAMES } from './beckwith-projects.js';
 import { isBackingOff } from './container-hold.js';
 import type { Job } from './contract.js';
 import { BECKWITH } from './launchers.js';
@@ -74,6 +75,7 @@ export class BeckwithPlacement {
 
   private takesCode(project: ProjectConfig): boolean {
     if (!this.deps.guardedReady || project.kind === 'docs' || project.sideBranch === true || project.prototype !== undefined) return false;
+    if (BECKWITH_REVIEWED_PROJECT_NAMES.has(project.name)) return true;
     if (project.deploy.kind === 'keg') return false;
     return project.deploy.kind === 'none' || deliveryModeOf(project) === 'pr';
   }
