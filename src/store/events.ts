@@ -29,6 +29,7 @@ export type EventKind =
   | 'lesson'
   | 'assumption_check'
   | 'suite_run'
+  | 'first_call'
   | 'test_catalog'
   | 'report'
   | 'reroute'

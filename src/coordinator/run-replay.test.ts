@@ -11,6 +11,7 @@ import { createWorkbenchOutbox } from '../workbench-outbox.js';
 import { recordReadings } from '../usage/readings.js';
 import type { LineSink } from './line-fold.js';
 import type { AgentRecordBody } from './reporter/contract.js';
+import { FirstCall } from './first-call.js';
 import { OpenToolCalls } from './open-tool-calls.js';
 import { RunCommands } from './run-commands.js';
 import { replayAttempt } from './run-replay.js';
@@ -103,7 +104,7 @@ function bullpen(): Bullpen {
     const usage = new RunUsage({ db, usageRows: createUsageRowSink({ db, outbox: createWorkbenchOutbox(), poster: undefined, now }), now }, { runId: RUN_ID, ticketId: 'POUR-3', budgetUsd: 5 });
     const target = {
       lastOutputAtMs: 0, lastMilestone: undefined, lastCommand: undefined, deployCommandsSeen: 0, visualSwitch: undefined,
-      outputCutShort: false, commands: new RunCommands(), suiteRuns: new SuiteRuns('test runner'), toolCalls: new OpenToolCalls(), usage,
+      outputCutShort: false, commands: new RunCommands(), suiteRuns: new SuiteRuns('test runner'), toolCalls: new OpenToolCalls(), firstCall: new FirstCall(), usage,
     };
     const context = { runId: RUN_ID, project: PROJECT, activeRuns: 1, model: 'claude-sonnet-5-6', ending: false };
     const started = ATTEMPTS.filter(({ agentRunId }) => listStoredAgentRecords(db, agentRunId).length > 0);

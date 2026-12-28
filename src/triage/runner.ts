@@ -14,6 +14,7 @@ import type { DecideTicket } from './agent.js';
 import { applyDecision, cleanDecision, stopsTheWork } from './apply.js';
 import { sweepCapabilities } from './capability-ledger.js';
 import type { CapabilityConfig } from './capability-ledger.js';
+import type { PreflightPosts } from './preflight-post.js';
 import { hasCancelRequest } from './cancel-request.js';
 import type { ApplyOutcome, TriageWorkbench } from './apply.js';
 import { withoutRecordedAnswers } from './recorded-answers.js';
@@ -53,6 +54,7 @@ export interface TriageRunDeps {
   protectedProjects?: readonly string[];
   readingListProjects?: readonly string[];
   capability?: CapabilityConfig;
+  preflightPosts?: PreflightPosts;
   reroute?: (listed: readonly ProjectTickets[]) => Promise<void>;
 }
 
@@ -273,10 +275,14 @@ async function triageBatch(deps: TriageRunDeps, state: RunState, batch: TriageCa
   return summary;
 }
 
-function sweepGuarded(deps: Pick<TriageRunDeps, 'db' | 'redactor' | 'capability'>, listed: ProjectTickets[], now: Date): void {
+type SweepDeps = Pick<TriageRunDeps, 'db' | 'redactor' | 'capability' | 'preflightPosts' | 'now'>;
+
+async function sweepGuarded(deps: SweepDeps, listed: ProjectTickets[]): Promise<void> {
   if (deps.capability === undefined) return;
   try {
-    sweepCapabilities(deps.db, deps.redactor, listed, deps.capability, now);
+    await deps.preflightPosts?.beforeSweep(listed.flatMap((project) => project.open));
+    sweepCapabilities(deps.db, deps.redactor, listed, deps.capability, deps.now?.() ?? new Date());
+    deps.preflightPosts?.afterSweep();
   } catch (error) {
     appendEvent(deps.db, deps.redactor, { actor: TRIAGE_ACTOR, kind: 'error', payload: { stage: 'capability_sweep', message: errorMessage(error) } });
   }
@@ -290,17 +296,17 @@ async function rerouteGuarded(deps: Pick<TriageRunDeps, 'db' | 'redactor' | 'rer
   }
 }
 
-export async function sweepOnly(deps: Pick<TriageRunDeps, 'db' | 'redactor' | 'workbench' | 'capability' | 'reroute' | 'now'>): Promise<void> {
+export async function sweepOnly(deps: SweepDeps & Required<Pick<TriageRunDeps, 'capability' | 'preflightPosts'>> & Pick<TriageRunDeps, 'reroute'> & { workbench: TriageListing }): Promise<void> {
   const gathered = await gatherOpenTickets(deps.workbench);
-  sweepGuarded(deps, gathered.projects, deps.now?.() ?? new Date());
+  await sweepGuarded(deps, gathered.projects);
   await rerouteGuarded(deps, gathered.projects);
 }
 
 export async function runTriage(deps: TriageRunDeps): Promise<TriageRunSummary> {
   const gathered = await gatherOpenTickets(deps.workbench);
   logListingFailures(deps, gathered.failures);
+  await sweepGuarded(deps, gathered.projects);
   const now = deps.now?.() ?? new Date();
-  sweepGuarded(deps, gathered.projects, now);
   await rerouteGuarded(deps, gathered.projects);
   const listed = triageCandidates(gathered.projects, triagedTicketIds(deps.db), undefined, undecidedFingerprints(deps.db))
     .filter((candidate) => activeHold(deps.db, candidate.ticket.id, now) === undefined && !isForegroundHandoff(candidate.ticket) && !isHalfReopened(deps.db, candidate.ticket.id));

@@ -560,12 +560,16 @@ test('reconcileOnStartup marks running rows interrupted, releases claim, removes
   const recorded = { actor: 'coord', project: 'overpour', ticket: 'POUR-3', directive: 0 };
   for (const [callId, runId] of [['closed', 'old-run'], ['open', 'old-run'], ['elsewhere', 'other-run']]) appendEvent(h.db, redactor, { ...recorded, kind: 'tool_use', payload: { name: 'Bash', command: 'sleep 9', callId, runId } });
   appendEvent(h.db, redactor, { ...recorded, kind: 'tool_end', payload: { callId: 'closed', name: 'Bash', runId: 'old-run', finished: true, durationMs: 5, failed: false } });
+  h.db.prepare("INSERT INTO run_attempts (run_id, attempt, model, started_at) VALUES ('old-run', 1, 'm', '2026-11-30T00:00:00Z')").run();
   await h.sup.reconcileOnStartup();
   await h.sup.reconcileOnStartup();
   const lost = h.events().filter((event) => event.kind === 'tool_end' && event.payload['finished'] === false);
   assert.deepEqual(lost.map(({ actor, project, ticket, directive, payload }) => ({ actor, project, ticket, directive, payload })), [
     { ...recorded, payload: { callId: 'open', name: 'Bash', runId: 'old-run', finished: false, durationMs: null, failed: null } },
   ], 'BULLPEN-684: a call the restart cut off is unfinished');
+  assert.deepEqual(h.events().filter((event) => event.kind === 'first_call').map(({ payload }) => payload), [
+    { runId: 'old-run', tools: null, inputTokens: null, cacheWriteTokens: null, cacheReadTokens: null },
+  ], 'BULLPEN-701: a run the restart cut off before its first call is recorded once, as unknown');
   const row = h.runRow('old-run');
   assert.equal(row?.['status'], 'interrupted');
   const release = h.wbCalls.find((c) => c.method === 'release');

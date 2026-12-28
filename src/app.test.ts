@@ -188,6 +188,40 @@ test('BULLPEN-704: the built app reads Workbench\'s change log once it starts', 
   }
 });
 
+test('BULLPEN-700: the built app sends its preflight results to Workbench when the triage job runs', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-app-'));
+  const outside = fakeOutside();
+  const posted: unknown[] = [];
+  const fetchFn: typeof fetch = async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    if (url.pathname === '/api/tasks') return json({ items: url.searchParams.get('status') === 'active' ? [{ ...TICKET, id: 'LIB-5', status: 'ready', version: 4 }] : [] });
+    if (url.pathname === '/api/preflight') posted.push((JSON.parse(String(init?.body)) as { results: unknown }).results);
+    return url.pathname === '/api/preflight' ? json({}) : outside.fetch(input, init);
+  };
+  const config = loadConfig({
+    WORKBENCH_URL: 'http://workbench.test', KEG_URL: 'http://keg.test', BAO_ADDR: 'http://bao.test', BAO_ROLE_ID: 'role-id',
+    BAO_SECRET_ID_FILE: '/unused', TELEGRAM_OWNER_ID: String(OWNER), BULLPEN_GIT_NAME: 'Test Committer', BULLPEN_GIT_EMAIL: 'committer@example.invalid',
+    BULLPEN_PUBLIC_URL: 'https://bullpen.example.test', BULLPEN_DATA_DIR: dataDir, BULLPEN_HEALING: 'off', BULLPEN_CREDENTIAL_PROBE: 'off',
+  }, PROJECTS);
+  let app: App | undefined;
+  try {
+    app = await buildApp(config, { fetch: fetchFn, readSecretId: async () => 'secret-id', processEnv: { PATH: '/nonexistent', HOME: dataDir }, port: 0 });
+    const db = openDatabase(join(dataDir, 'bullpen.db'));
+    db.exec("UPDATE jobs SET active = 0 WHERE name <> 'backlog-triage'");
+    db.close();
+    await app.start();
+    const deadline = Date.now() + REPLY_DEADLINE_MS;
+    while (posted.length === 0) {
+      assert.ok(Date.now() < deadline, 'no preflight result was sent');
+      await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+    }
+    assert.match(JSON.stringify(posted[0]), /"task_id":"LIB-5","task_version":4/);
+  } finally {
+    await app?.shutdown();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
 test('BULLPEN-628: a picture cut off by a restart before it was filed is named to Kevin', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-app-'));
   const config = loadConfig({
