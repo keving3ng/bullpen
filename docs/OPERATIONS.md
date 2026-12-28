@@ -53,6 +53,7 @@
 | `BULLPEN_CAPTURE`, `BULLPEN_CREDENTIAL_PROBE`, `BULLPEN_SETUP_TIMING`, `BULLPEN_TICKET_PRIORITY`, `BULLPEN_USAGE_OVERRIDE`, `BULLPEN_RUNTIME_SETTINGS` | no | On by default since BULLPEN-163 (BULLPEN-95, 153, 94, 150, 149, 145); `off` (exactly) turns each off. See each one's section |
 | `BULLPEN_DECISION_QUEUE` | no | BULLPEN-174: on by default; `off` (exactly) sends every question and notice as it comes. See "Decision queue" |
 | `BULLPEN_CONTAINER_PROJECTS` | no | BULLPEN-527: comma list of projects whose attempts run in agent containers. Default none. See "Agent containers" |
+| `BULLPEN_BECKWITH_PROJECTS` | no | BULLPEN-656: comma list of projects whose research runs may go to the second machine. Default none. See "The second launcher, beckwith" |
 | `BULLPEN_AGENT_BIND` | with containers | The host the agent listener binds, for example `bullpen` (the container's own name). `0.0.0.0` and `::` are refused |
 | `BULLPEN_AGENT_SOURCES` | with containers | Comma list of IP addresses or CIDR ranges that may connect to the agent listener: the TLS proxy only |
 | `BULLPEN_AGENT_PORT` | no | Agent listener port, default `8443` |
@@ -1265,6 +1266,21 @@ before it releases the ticket, so they are kept on `bullpen-saved/<ticket>-<run 
 be applied the ticket is blocked instead. The result file and notes of that attempt are not applied.
 
 Saved run output is dropped two weeks after it arrived, once the run has ended.
+
+### The second launcher, beckwith (BULLPEN-656, off by default)
+
+beckwith is a second, less trusted machine. With `BULLPEN_BECKWITH_PROJECTS` empty nothing below is read or changes.
+
+| Variable or vault secret | Meaning |
+|---|---|
+| `BULLPEN_BECKWITH_PROJECTS` | Projects that may run there. Same rules as `BULLPEN_CONTAINER_PROJECTS`, and never `bullpen`, `infra`, `workbench`, `kegclaude`, `boardroom`, `coffer`, `jem`, `jem-site`, `vball-tracker`, `keg-discord` or `keg-config`. Needs `BULLPEN_AGENT_BIND` and `BULLPEN_AGENT_SOURCES` |
+| `agent-launcher-token-beckwith` | The launcher's own login. Missing, or equal to `agent-launcher-token`: beckwith cannot log in |
+| `claude-oauth-token-beckwith` | The only Claude credential a beckwith run gets |
+| `github-token-beckwith` | The only GitHub credential a beckwith run gets. Make it read-only |
+
+A queued run names its launcher: jonas claims only runs that name none, beckwith only runs that name beckwith. A
+beckwith run gets the project memory notes only; shared notes it returns are dropped, and so are its commits (a run
+that was sent none and returns some is blocked). Project notes and the result file are still accepted.
 
 ## Data layout (`/data`, persistent volume)
 

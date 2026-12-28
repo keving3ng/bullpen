@@ -4,6 +4,7 @@ export interface AgentRunRow {
   id: string;
   imageDigest: string;
   launcherId: string | undefined;
+  target: string | undefined;
   containerTokenHash: string | undefined;
   tokenHash: string | undefined;
   ackedThrough: number;
@@ -17,7 +18,7 @@ export interface StoredAgentRecord {
   json: string;
 }
 
-const COLUMNS = 'id, image_digest, launcher_id, container_token_hash, token_hash, acked_through, exited, stop_requested, lost_reason';
+const COLUMNS = 'id, image_digest, launcher_id, launcher_target, container_token_hash, token_hash, acked_through, exited, stop_requested, lost_reason';
 
 function optionalText(value: unknown): string | undefined {
   return value === null ? undefined : String(value);
@@ -28,6 +29,7 @@ function rowOf(row: Record<string, unknown>): AgentRunRow {
     id: String(row['id']),
     imageDigest: String(row['image_digest']),
     launcherId: optionalText(row['launcher_id']),
+    target: optionalText(row['launcher_target']),
     containerTokenHash: optionalText(row['container_token_hash']),
     tokenHash: optionalText(row['token_hash']),
     ackedThrough: Number(row['acked_through']),
@@ -41,19 +43,30 @@ export function insertAgentRun(db: DatabaseSync, id: string, imageDigest: string
   db.prepare('INSERT INTO agent_runs (id, image_digest, queued_at) VALUES (?, ?, ?)').run(id, imageDigest, now.toISOString());
 }
 
+export function saveAgentRunTarget(db: DatabaseSync, id: string, target: string): void {
+  db.prepare('UPDATE agent_runs SET launcher_target = ? WHERE id = ?').run(target, id);
+}
+
 export function findAgentRun(db: DatabaseSync, id: string): AgentRunRow | undefined {
   const row = db.prepare(`SELECT ${COLUMNS} FROM agent_runs WHERE id = ?`).get(id);
   return row === undefined ? undefined : rowOf(row);
 }
 
-export function findClaimableAgentRun(db: DatabaseSync, launcherId: string, activeRunIds: readonly string[]): AgentRunRow | undefined {
+export interface Claimant {
+  launcherId: string;
+  target: string | undefined;
+}
+
+export function findClaimableAgentRun(db: DatabaseSync, { launcherId, target }: Claimant, activeRunIds: readonly string[]): AgentRunRow | undefined {
   const unstarted = db
     .prepare(`SELECT ${COLUMNS} FROM agent_runs WHERE launcher_id = ? AND token_hash IS NULL AND lost_reason IS NULL ORDER BY rowid`)
     .all(launcherId)
     .map(rowOf)
     .find((run) => !activeRunIds.includes(run.id));
   if (unstarted !== undefined) return unstarted;
-  const queued = db.prepare(`SELECT ${COLUMNS} FROM agent_runs WHERE launcher_id IS NULL AND lost_reason IS NULL ORDER BY rowid LIMIT 1`).get();
+  const queued = db
+    .prepare(`SELECT ${COLUMNS} FROM agent_runs WHERE launcher_id IS NULL AND launcher_target IS ? AND lost_reason IS NULL ORDER BY rowid LIMIT 1`)
+    .get(target ?? null);
   return queued === undefined ? undefined : rowOf(queued);
 }
 
@@ -99,10 +112,10 @@ export interface AgentRunStart {
   queuedAt: string;
 }
 
-export function listRecentAgentRunStarts(db: DatabaseSync, limit: number): AgentRunStart[] {
+export function listRecentAgentRunStarts(db: DatabaseSync, limit: number, target?: string): AgentRunStart[] {
   return db
-    .prepare('SELECT token_hash, lost_reason, queued_at FROM agent_runs ORDER BY rowid DESC LIMIT ?')
-    .all(limit)
+    .prepare('SELECT token_hash, lost_reason, queued_at FROM agent_runs WHERE launcher_target IS ? ORDER BY rowid DESC LIMIT ?')
+    .all(target ?? null, limit)
     .map((row) => ({ started: row['token_hash'] !== null, lostReason: optionalText(row['lost_reason']), queuedAt: String(row['queued_at']) }));
 }
 

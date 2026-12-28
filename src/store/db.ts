@@ -831,6 +831,7 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: 'decision_summary', column: 'unsent', definition: 'INTEGER NOT NULL DEFAULT 0' },
   { table: 'decision_summary', column: 'news_through', definition: 'TEXT' },
   { table: 'agent_runs', column: 'container_token_hash', definition: 'TEXT' },
+  { table: 'agent_runs', column: 'launcher_target', definition: 'TEXT' },
   { table: 'agent_runs', column: 'read_through', definition: 'INTEGER NOT NULL DEFAULT 0' },
   { table: 'agent_run_records', column: 'received_at', definition: 'TEXT' },
   { table: 'run_attempts', column: 'pass', definition: 'INTEGER' },

@@ -24,7 +24,7 @@ const HOST_PATH_NAMES: ReadonlySet<string> = new Set([
 ]);
 
 export interface RemoteRuntime {
-  intake: Pick<AgentIntake, 'queueRun' | 'stopRun' | 'readRun'>;
+  intake: Pick<AgentIntake, 'queueRun' | 'stopRun' | 'readRun'> & Partial<Pick<AgentIntake, 'readyPollAt'>>;
   now: () => number;
   pollMs: number;
   queueWaitMs: number;

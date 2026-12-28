@@ -46,7 +46,7 @@ async function start(t: TestContext): Promise<Harness> {
   const db = openDatabase(':memory:');
   const redactor = new Redactor();
   redactor.register(SECRET);
-  const launcherTokens = new Map([['one', ONE], ['two', TWO]]);
+  const launcherTokens = new Map([['jonas', ONE], ['two', TWO]]);
   const intake = createAgentIntake({ db, redactor, launcherTokens, now: () => new Date(0) });
   const server = createServer((request, response) => intake.handle(request, response));
   server.listen(0, '127.0.0.1');
@@ -69,7 +69,7 @@ async function call(h: Harness, path: string, token: string | undefined, body?: 
   return { status: response.status, body: (await response.json()) as Reply['body'] };
 }
 
-async function claim(h: Harness, activeRunIds: string[] = [], launcherId = 'one', token = ONE): Promise<Reply['body']['run']> {
+async function claim(h: Harness, activeRunIds: string[] = [], launcherId = 'jonas', token = ONE): Promise<Reply['body']['run']> {
   const reply = await call(h, '/agent/claim', token, { launcherId, activeRunIds });
   assert.equal(reply.status, 200);
   return reply.body.run;
@@ -182,7 +182,7 @@ test('BULLPEN-537: bad logins, strangers, bad versions, bad bodies and big bodie
   h.intake.queueRun('run-1', IMAGE, JOB);
   h.intake.queueRun('run-2', IMAGE, JOB);
   const token = await claimStarted(h);
-  const claimBody = { launcherId: 'one', activeRunIds: [] };
+  const claimBody = { launcherId: 'jonas', activeRunIds: [] };
   const batch = { runId: 'run-1', records: [line(1)] };
   const records = '/agent/runs/run-1/records';
   const cases: ReadonlyArray<readonly [number, string, string | undefined, (object | string)?]> = [
@@ -202,7 +202,7 @@ test('BULLPEN-537: bad logins, strangers, bad versions, bad bodies and big bodie
     [426, records, token, JSON.stringify({ contractVersion: 2 })],
     [400, '/agent/claim', ONE, '{'],
     [400, '/agent/claim', ONE, JSON.stringify(claimBody)],
-    [400, '/agent/claim', ONE, { launcherId: 'one' }],
+    [400, '/agent/claim', ONE, { launcherId: 'jonas' }],
     [400, '/agent/runs/run-1/lost', ONE, {}],
     [400, records, token, { runId: 'run-1', records: [] }],
     [400, records, token, { runId: 'run-2', records: [line(1)] }],
@@ -275,7 +275,7 @@ test('BULLPEN-558: a container token replaced or used while its start is uploadi
 
 async function restart(t: TestContext, h: Harness): Promise<Harness> {
   const redactor = new Redactor();
-  const intake = createAgentIntake({ db: h.db, redactor, launcherTokens: new Map([['one', ONE]]), now: () => new Date(0) });
+  const intake = createAgentIntake({ db: h.db, redactor, launcherTokens: new Map([['jonas', ONE]]), now: () => new Date(0) });
   const server = createServer((request, response) => intake.handle(request, response));
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -345,7 +345,7 @@ function intercept(h: Harness, handler: Handler): void {
 }
 
 function restartedIntake(h: Harness): AgentIntake {
-  return createAgentIntake({ db: h.db, redactor: new Redactor(), launcherTokens: new Map([['one', ONE]]), now: () => new Date(0) });
+  return createAgentIntake({ db: h.db, redactor: new Redactor(), launcherTokens: new Map([['jonas', ONE]]), now: () => new Date(0) });
 }
 
 function tempHome(t: TestContext): string {

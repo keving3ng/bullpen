@@ -6,10 +6,10 @@ import { deleteAgentRecordsBefore, listUnconfirmedAgentRunIds, recordAgentRunLos
 import type { Redactor } from '../../store/redact.js';
 import { createAgentIntake } from './intake.js';
 import type { AgentIntake } from './intake.js';
+import { BECKWITH, JONAS } from './launchers.js';
 import type { RemoteRuntime } from './remote-attempt.js';
 import { isAllowedSource, isWildcardHost, sourceAllowlist } from './source-allowlist.js';
 
-const LAUNCHER_ID = 'jonas';
 const ENDED_BY_OPERATOR = 'the operator said its container has ended';
 export const DEFAULT_AGENT_PORT = 8443;
 const POLL_MS = 1_000;
@@ -25,6 +25,7 @@ export interface ContainerHostDeps {
   bind: string | undefined;
   sources: readonly string[] | undefined;
   readLauncherToken: () => Promise<string | undefined>;
+  readBeckwithToken?: (() => Promise<string | undefined>) | undefined;
   endedRuns?: readonly string[] | undefined;
 }
 
@@ -53,9 +54,19 @@ async function listen(intake: AgentIntake, bind: string, port: number, sources: 
   return listener;
 }
 
+async function launcherTokens(deps: ContainerHostDeps): Promise<Map<string, string>> {
+  const tokens = new Map<string, string>();
+  const jonas = await deps.readLauncherToken();
+  if (jonas !== undefined) tokens.set(JONAS, jonas);
+  const beckwith = await deps.readBeckwithToken?.();
+  if (beckwith !== undefined && beckwith !== jonas) tokens.set(BECKWITH, beckwith);
+  return tokens;
+}
+
 export function createContainerHost(deps: ContainerHostDeps): ContainerHost {
   let intake: AgentIntake | undefined;
   let server: Server | undefined;
+  let servesJonas = false;
   const running = (): AgentIntake => {
     if (intake === undefined) throw new Error('the agent intake is not running: no agent-launcher-token is saved');
     return intake;
@@ -63,7 +74,11 @@ export function createContainerHost(deps: ContainerHostDeps): ContainerHost {
   return {
     runtime: {
       intake: {
-        queueRun: (runId, imageDigest, job) => running().queueRun(runId, imageDigest, job),
+        queueRun: (runId, imageDigest, job, target) => {
+          if (target === undefined && !servesJonas) throw new Error('the agent intake is not running: no agent-launcher-token is saved');
+          running().queueRun(runId, imageDigest, job, target);
+        },
+        readyPollAt: (launcherId) => intake?.readyPollAt(launcherId),
         stopRun: (runId) => running().stopRun(runId),
         readRun: (runId, afterSeq) => running().readRun(runId, afterSeq),
       },
@@ -84,9 +99,10 @@ export function createContainerHost(deps: ContainerHostDeps): ContainerHost {
         if (needed) throw new Error('the agent listener needs a bind host and a source allowlist');
         return;
       }
-      const token = await deps.readLauncherToken();
-      if (token === undefined) return;
-      const created = createAgentIntake({ db: deps.db, redactor: deps.redactor, launcherTokens: new Map([[LAUNCHER_ID, token]]), now: () => new Date() });
+      const tokens = await launcherTokens(deps);
+      if (tokens.size === 0) return;
+      servesJonas = tokens.has(JONAS);
+      const created = createAgentIntake({ db: deps.db, redactor: deps.redactor, launcherTokens: tokens, now: () => new Date() });
       intake = created;
       server = await listen(created, bind, deps.port ?? DEFAULT_AGENT_PORT, sources);
     },

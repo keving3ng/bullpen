@@ -12,6 +12,8 @@ export type SecretName =
   | 'kgeng-cms-admin-secret'
   | 'keg-minter-token'
   | 'agent-launcher-token'
+  | 'agent-launcher-token-beckwith'
+  | 'claude-oauth-token-beckwith'
   | 'workbench-token'
   | 'workbench-approve-token'
   | 'workbench-question-token'

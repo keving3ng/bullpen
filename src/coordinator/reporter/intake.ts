@@ -14,6 +14,7 @@ import {
   requestAgentRunStop,
   saveAgentRecords,
   saveAgentRunImage,
+  saveAgentRunTarget,
   startAgentRun,
 } from '../../store/agent-runs.js';
 import type { AgentRunRow } from '../../store/agent-runs.js';
@@ -25,6 +26,7 @@ import { MAX_STDERR_CHARS } from '../attempt.js';
 import { acceptRecords, agentRecordSchema, batchSchema, CONTRACT_VERSION, jobSchema, jobSecretForms } from './contract.js';
 import type { AgentRecord, Job } from './contract.js';
 import { redactFiles } from './files.js';
+import { BECKWITH, confineFiles, confineJob, targetOfLauncher } from './launchers.js';
 
 const MAX_CONTROL_BYTES = 64 * 1024;
 const MAX_RECORDS_BYTES = 32 * 1024 * 1024;
@@ -74,7 +76,8 @@ export interface AgentIntakeDeps {
 
 export interface AgentIntake {
   handle(request: IncomingMessage, response: ServerResponse): void;
-  queueRun(runId: string, imageDigest: string | undefined, job: Job): void;
+  queueRun(runId: string, imageDigest: string | undefined, job: Job, target?: string): void;
+  readyPollAt(launcherId: string): number | undefined;
   stopRun(runId: string): void;
   readRun(runId: string, afterSeq?: number): AgentRun | undefined;
 }
@@ -92,6 +95,8 @@ interface Context {
   launcherHashes: ReadonlyArray<readonly [string, string]>;
   now: () => Date;
   jobs: Map<string, Job>;
+  readyPolls: Map<string, number>;
+  sentCommits: Set<string>;
 }
 
 function hashToken(token: string): string {
@@ -176,10 +181,11 @@ async function claim(context: Context, request: IncomingMessage): Promise<object
   const launcherId = authenticateLauncher(context, request);
   const body = parseBody(claimSchema, await readContractBody(request, MAX_CONTROL_BYTES));
   if (body.launcherId !== launcherId) throw new Refusal(HTTP_UNAUTHORIZED);
+  if (body.releasedImage !== undefined) context.readyPolls.set(launcherId, context.now().getTime());
   const containerToken = newToken();
   const run = inTransaction(context.db, () => {
     loseVanishedRuns(context.db, launcherId, body.activeRunIds);
-    const found = findClaimableAgentRun(context.db, launcherId, body.activeRunIds);
+    const found = findClaimableAgentRun(context.db, { launcherId, target: targetOfLauncher(launcherId) }, body.activeRunIds);
     const imageDigest = body.releasedImage ?? found?.imageDigest;
     if (found === undefined || !imageDigest) return undefined;
     assignAgentRun(context.db, found.id, launcherId, hashToken(containerToken));
@@ -240,6 +246,11 @@ async function lost(context: Context, request: IncomingMessage, runId: string): 
   return {};
 }
 
+function confineRecord(context: Context, run: AgentRunRow, record: AgentRecord): AgentRecord {
+  if (run.target !== BECKWITH || record.kind !== 'exit' || record.files === undefined) return record;
+  return { ...record, files: confineFiles(record.files, context.sentCommits.has(run.id)) };
+}
+
 function redactRecord(redactor: Redactor, record: AgentRecord): AgentRecord {
   const clean = (text: string): string => redactor.redact(text);
   if (record.kind === 'line') return { ...record, text: clean(record.text) };
@@ -262,7 +273,7 @@ async function records(context: Context, request: IncomingMessage, runId: string
   const ackedThrough = inTransaction(context.db, () => {
     const run = authenticateAgent(context, request, runId, runHash);
     const result = acceptRecords(run.ackedThrough, batch.records);
-    const stored = result.accepted.map((record) => ({ seq: record.seq, json: JSON.stringify(redactRecord(context.redactor, record)) }));
+    const stored = result.accepted.map((record) => ({ seq: record.seq, json: JSON.stringify(redactRecord(context.redactor, confineRecord(context, run, record))) }));
     const exited = result.accepted.some((record) => record.kind === 'exit');
     saveAgentRecords(context.db, runId, { records: stored, ackedThrough: result.ackedThrough, exited, receivedAt: context.now() });
     return result.ackedThrough;
@@ -317,11 +328,21 @@ function readRun(context: Context, runId: string, afterSeq: number): AgentRun | 
   return { runId, imageDigest, launcherId, state: stateOf(run), started: run.tokenHash !== undefined, ackedThrough, lostReason, records: saved };
 }
 
-function queueRun(context: Context, runId: string, imageDigest: string | undefined, job: Job): void {
-  const held = jobSchema.parse(job);
+interface Queued {
+  runId: string;
+  imageDigest: string | undefined;
+  job: Job;
+  target: string | undefined;
+}
+
+function queueRun(context: Context, { runId, imageDigest, job, target }: Queued): void {
+  const parsed = jobSchema.parse(job);
+  const held = target === BECKWITH ? confineJob(parsed) : parsed;
   for (const secret of jobSecretForms(held)) context.redactor.register(secret);
   insertAgentRun(context.db, runIdSchema.parse(runId), imageDigest === undefined ? '' : imageDigestSchema.parse(imageDigest), context.now());
+  if (target !== undefined) saveAgentRunTarget(context.db, runId, target);
   context.jobs.set(runId, held);
+  if (held.workspace?.bundle !== undefined) context.sentCommits.add(runId);
 }
 
 function stopRun(context: Context, runId: string): void {
@@ -339,11 +360,14 @@ export function createAgentIntake(deps: AgentIntakeDeps): AgentIntake {
     launcherHashes: [...deps.launcherTokens].map(([id, token]) => [id, hashToken(token)] as const),
     now: deps.now,
     jobs: new Map(),
+    readyPolls: new Map(),
+    sentCommits: new Set(),
   };
   recordUnstartedAgentRunsLost(context.db, LOST_IN_RESTART);
   return {
     handle: (request, response) => void serve(context, request, response),
-    queueRun: (runId, imageDigest, job) => queueRun(context, runId, imageDigest, job),
+    queueRun: (runId, imageDigest, job, target) => queueRun(context, { runId, imageDigest, job, target }),
+    readyPollAt: (launcherId) => context.readyPolls.get(launcherId),
     stopRun: (runId) => stopRun(context, runId),
     readRun: (runId, afterSeq = 0) => readRun(context, runId, afterSeq),
   };

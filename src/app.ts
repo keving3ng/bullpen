@@ -283,6 +283,15 @@ async function staleWaitsOrReport(db: DatabaseSync, redactor: Redactor, read: ()
 const PROJECT_SYNC_INTERVAL_MS = 5 * 60_000;
 const FIRST_PROJECT_SYNC_MAX_WAIT_MS = 20_000;
 
+async function savedSecret(getSecret: (name: SecretName) => Promise<string>, name: SecretName): Promise<string | undefined> {
+  try {
+    return await getSecret(name);
+  } catch (error) {
+    if (error instanceof SecretError && error.code === 'vault_secret_missing') return undefined;
+    throw error;
+  }
+}
+
 async function warnIfGithubTokenMalformed(getSecret: (name: SecretName) => Promise<string>, db: DatabaseSync, redactor: Redactor, projects: readonly ProjectConfig[]): Promise<void> {
   for (const name of githubSecretNames(projects)) {
     try {
@@ -536,18 +545,12 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     db,
     redactor,
     port: config.agentPort,
-    wanted: (config.containerProjects?.length ?? 0) > 0,
+    wanted: (config.containerProjects?.length ?? 0) > 0 || config.beckwithProjects !== undefined,
     bind: config.agentBind,
     sources: config.agentSources,
     endedRuns: config.agentEndedRuns,
-    readLauncherToken: async () => {
-      try {
-        return await getSecret('agent-launcher-token');
-      } catch (error) {
-        if (error instanceof SecretError && error.code === 'vault_secret_missing') return undefined;
-        throw error;
-      }
-    },
+    readLauncherToken: () => savedSecret(getSecret, 'agent-launcher-token'),
+    readBeckwithToken: config.beckwithProjects === undefined ? undefined : () => savedSecret(getSecret, 'agent-launcher-token-beckwith'),
   });
   const gateMaxWaitMs = (config.commandMaxMinutes * 60_000) / COMMAND_GATE_WAIT_DIVISOR;
   const commandGate = new CommandGate({ db, record: (event) => appendEvent(db, redactor, event), maxWaitMs: gateMaxWaitMs });
