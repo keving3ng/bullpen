@@ -1,10 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { WorkbenchComment } from '../clients/workbench.js';
-import { TICKET_ID, dispatchAndWait, patches, prHarness } from './supervisor-harness.test.js';
+import { TICKET_ID, PR_URL, dispatchAndWait, patches, prHarness, pullView } from './supervisor-harness.test.js';
 import type { Harness } from './supervisor-harness.test.js';
 
 const HEAD = 'f'.repeat(40);
+const OPENED_AT = Date.parse('2026-12-01T12:00:00Z');
+const HOUR = 60 * 60_000;
 
 function findingsComment(overrides: Partial<WorkbenchComment> = {}, header = `Gauntlet round 1 on keving3ng/overpour#12 at ${HEAD}.`): WorkbenchComment {
   return {
@@ -88,6 +90,50 @@ test('BULLPEN-616: findings left after the last Gauntlet round block the ticket'
   assert.match((patches(h).at(-1)?.['blocker'] as { reason: string }).reason, /after its last review round/);
 });
 
+const lastReason = (h: Harness): string => (patches(h).at(-1)?.['blocker'] as { reason: string }).reason;
+
+test('BULLPEN-617: a pull request unfinished for a day blocks the ticket for Kevin', async () => {
+  const clock = new Date(OPENED_AT);
+  const h = prHarness({ now: clock });
+  await dispatchAndWait(h);
+  clock.setTime(OPENED_AT + 23 * HOUR);
+  await h.sup.recheckPullRequests();
+  assert.equal(patches(h).length, 1, 'still waiting within the day');
+
+  clock.setTime(OPENED_AT + 24 * HOUR);
+  await h.restart().recheckPullRequests();
+  const blocker = patches(h).at(-1)?.['blocker'] as { resolution: { owner: string } };
+  assert.equal(blocker.resolution.owner, 'user');
+  assert.ok(lastReason(h).includes(PR_URL));
+  assert.match(lastReason(h), /still not merged one day after/);
+  assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM pr_watches').get()?.['n'], 0);
+  assert.ok(!h.events().some((event) => event.kind === 'done'));
+});
+
+test('BULLPEN-617: comments unreadable at the limit are retried and recorded, and block only after a day of failures', async () => {
+  const clock = new Date(OPENED_AT);
+  const h = prHarness({ now: clock, ticketComments: new Error('workbench down') });
+  await dispatchAndWait(h);
+  clock.setTime(OPENED_AT + 24 * HOUR);
+  await h.sup.recheckPullRequests();
+  assert.equal(patches(h).length, 1, 'one failed read does not block');
+  assert.ok(h.events().some((event) => String(event.payload['message']).includes('workbench down')));
+
+  clock.setTime(OPENED_AT + 48 * HOUR);
+  await h.restart().recheckPullRequests();
+  assert.match(lastReason(h), /could not be checked for one day/);
+});
+
+test('BULLPEN-617: a pull request whose checks finish and merge within the day is not blocked', async () => {
+  const clock = new Date(OPENED_AT);
+  const h = prHarness({ now: clock, pullViews: [pullView(), pullView(), pullView({ state: 'closed', merged: true, mergeCommitSha: 'a'.repeat(40) })] });
+  await dispatchAndWait(h);
+  clock.setTime(OPENED_AT + 23 * HOUR);
+  await h.sup.recheckPullRequests();
+  await h.sup.recheckPullRequests();
+  assert.equal(patches(h).at(-1)?.['status'], 'done');
+});
+
 test('BULLPEN-616: a ticket already moved to Ready by a lost reply ends the watch as requeued', async () => {
   const h = prHarness({ ticketComments: [findingsComment()], lostUpdateReply: true });
   await dispatchAndWait(h);
@@ -95,4 +141,31 @@ test('BULLPEN-616: a ticket already moved to Ready by a lost reply ends the watc
   await h.sup.recheckPullRequests();
   assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM pr_watches').get()?.['n'], 0);
   assert.ok(!h.events().some((event) => /no longer waits on/.test(String(event.payload['message']))));
+});
+
+test('BULLPEN-617: a pull request GitHub cannot show for a day blocks the ticket', async () => {
+  const clock = new Date(OPENED_AT);
+  const h = prHarness({ now: clock, pullViews: [new Error('gone'), new Error('gone')] });
+  await dispatchAndWait(h);
+  clock.setTime(OPENED_AT + 25 * HOUR);
+  await h.sup.recheckPullRequests();
+  assert.equal(patches(h).length, 1, 'one failed read is not a day of them');
+  clock.setTime(OPENED_AT + 49 * HOUR);
+  await h.restart().recheckPullRequests();
+  assert.match((patches(h).at(-1)?.['blocker'] as { reason: string }).reason, /could not be checked for one day/);
+});
+
+test('BULLPEN-617: a refused block at the unreadable limit is retried at the next check, not a day later', async () => {
+  const clock = new Date(OPENED_AT);
+  const updateErrors: number[] = [];
+  const h = prHarness({ now: clock, pullViews: [new Error('gone')], updateErrors });
+  await dispatchAndWait(h);
+  clock.setTime(OPENED_AT + HOUR);
+  await h.sup.recheckPullRequests();
+  updateErrors.push(500, 500, 500);
+  clock.setTime(OPENED_AT + 25 * HOUR);
+  await h.sup.recheckPullRequests();
+  clock.setTime(OPENED_AT + 26 * HOUR);
+  await h.sup.recheckPullRequests();
+  assert.equal(h.events().filter((event) => event.kind === 'blocked').length, 1);
 });

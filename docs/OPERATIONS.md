@@ -130,12 +130,14 @@ A run whose work is waiting on data from a run that is going (a measurement, sha
 `waiting_for_results` with that check date instead of blocking it (BULLPEN-228). A result that needs Kevin, waits for a
 release or carries a failed deploy is blocked as before, and so is one Workbench refuses to park.
 
-Gauntlet on a watched PR (BULLPEN-616). Gauntlet's check run cannot be read with a fine-grained token, so
+Gauntlet on a watched PR (BULLPEN-616, BULLPEN-617). Gauntlet's check run cannot be read with a fine-grained token, so
 the watch reads its comment on the ticket. A comment counts only when Workbench authenticated its author as
 `gauntlet`, it names this repository, PR number and current head commit, and it lists findings. Round 1 findings move
 the ticket to Ready for one fix run, once per PR, also across restarts; the ordinary starter starts it under the usual
 holds, approvals and limits, and its prompt tells it to continue the PR branch, with the findings fenced as untrusted.
-Round 2 findings block the ticket. A project with denied paths gets no fix run, and findings on its PR block the ticket.
+Round 2 findings block the ticket. A PR still open and unmerged 24 hours after its watch began blocks the ticket with
+owner `user`, and the watch ends; Bullpen merges nothing. A PR that cannot be checked for 24 hours (GitHub or the ticket's comments unreadable) is blocked the
+same way. A project with denied paths gets no fix run, and findings on its PR block the ticket.
 
 When a `keg` project's PR merges (BULLPEN-620), the ticket is not done yet: it is blocked with the action of a
 deploy-only rerun (see "Deploy-only reruns for merged work") and `deployRetryCommit` set to the merge commit, so the
