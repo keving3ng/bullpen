@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { WorkbenchClient } from '../clients/workbench.js';
 import { clearPendingChange, confirmAnswer, pendingChange, rememberTurn, savePendingChange, titleFromText } from '../message-router.js';
-import type { Route } from '../message-router.js';
+import type { Route, RouteDecision } from '../message-router.js';
 import { findPrototype, isReplyHandled, newestPrototypeMessage, queuePrototypeMessage, recordPrototypeChange, recordReplyHandled } from '../store/prototypes.js';
 import type { Prototype } from '../store/prototypes.js';
 import { appendEvent } from '../store/events.js';
@@ -44,7 +44,6 @@ function commandOf(text: string, name: string): Command {
   return 'change';
 }
 
-const STALE_CONFIRM_REPLY = 'That yes or no question is no longer open, so nothing was filed.';
 const CONFIRM_BUTTONS = [{ label: 'Yes, file it', reply: 'yes' }, { label: 'No', reply: 'no' }];
 
 function isConfirmStillLast(db: DatabaseSync, name: string): boolean {
@@ -92,20 +91,25 @@ async function runCommand(deps: PrototypeReplyDeps, prototype: Prototype, reply:
   return routeChange(deps, prototype, reply);
 }
 
+async function routeAsNew(deps: PrototypeReplyDeps, prototype: Prototype, reply: PrototypeReply, stale: boolean): Promise<RouteDecision> {
+  const facts = await deps.facts(prototype);
+  const newest = stale ? newestPrototypeMessage(deps.db, prototype.name) : undefined;
+  const latest = newest === undefined ? [] : [`Your latest message to him, sent after your yes or no question closed it: ${newest.text}`];
+  const decision = await deps.route({ place: `proto:${prototype.name}`, project: `${prototype.name} (a prototype)`, facts: [...facts, ...latest], text: reply.text });
+  return stale && decision.action === 'file' ? { ...decision, action: 'confirm' } : decision;
+}
+
 async function routeChange(deps: PrototypeReplyDeps, prototype: Prototype, reply: PrototypeReply): Promise<Answer> {
   const place = `proto:${prototype.name}`;
   const pending = pendingChange(deps.db, place, deps.now());
   const yesNo = pending === undefined ? undefined : confirmAnswer(reply.text);
-  if (pending !== undefined && yesNo !== undefined) {
-    if (!isConfirmStillLast(deps.db, prototype.name)) {
-      clearPendingChange(deps.db, place);
-      return { text: STALE_CONFIRM_REPLY };
-    }
+  const stale = yesNo !== undefined && !isConfirmStillLast(deps.db, prototype.name);
+  if (pending !== undefined && yesNo !== undefined && !stale) {
     if (yesNo === 'yes') await fileChange(deps, prototype, pending);
     clearPendingChange(deps.db, place);
     return { text: yesNo === 'no' ? 'OK, nothing filed.' : 'Filed it. I will message you when that change is live.' };
   }
-  const decision = await deps.route({ place, project: `${prototype.name} (a prototype)`, facts: await deps.facts(prototype), text: reply.text });
+  const decision = await routeAsNew(deps, prototype, reply, stale);
   const change = { title: titleFromText(reply.text), text: changeText(deps, place, reply.text), key: `prototype-reply-${reply.id}` };
   let answer: Answer;
   if (decision.action === 'file') {

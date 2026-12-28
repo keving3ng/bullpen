@@ -275,3 +275,25 @@ test('BULLPEN-75: a bot Leon proposes in Kevin\'s typed turn reaches botkit unti
   assert.deepEqual(await proposals(), []);
   app.close();
 });
+
+test('BULLPEN-407: a reply after a closed confirm question is routed as a new message, and files only on a fresh yes', async () => {
+  const later = 'gut-check: one of its first steps was edited. Tell me to start it if the edit is fine.';
+  const cases = [
+    [{ action: 'answer', reply: 'Starting it.' }, 'Starting it.', []],
+    [{ action: 'file', reply: 'Start the edited step.', title: 'Start it' }, 'Start the edited step. (yes or no)', ['go ahead']],
+  ] as const;
+  for (const [decision, answer, filedAfterYes] of cases) {
+    const app = await setup(TOKEN, [{ action: 'confirm', reply: 'Add a dark mode?', title: 'Add a dark mode' }, decision]);
+    await app.call('bot', { prototype: 'gut-check', status: 'connected' });
+    await app.call('replies', { id: '9:1', prototype: 'gut-check', text: 'dark?' });
+    queuePrototypeMessage(app.db, 'gut-check', later, NOW);
+    await app.call('replies', { id: '9:2', prototype: 'gut-check', text: 'go ahead' });
+    assert.equal(app.seen.length, 2, decision.action);
+    assert.ok(app.seen[1]?.prompt.includes(later), decision.action);
+    assert.equal((await app.outbox()).at(-1)?.text, answer);
+    assert.equal(app.filed.length, 0, decision.action);
+    await app.call('replies', { id: '9:3', prototype: 'gut-check', text: 'yes' });
+    if (filedAfterYes.length > 0) assert.deepEqual(app.filed.map((ticket) => ticket.title), filedAfterYes);
+    app.close();
+  }
+});
