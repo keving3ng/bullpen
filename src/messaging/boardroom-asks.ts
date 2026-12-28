@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { effectPrefix } from '../blockers/format.js';
 import type { BoardroomQuestion, OpenBoardroomAsk, WorkbenchAskClient } from '../clients/workbench.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
@@ -35,7 +36,7 @@ export const CLOSED_QUESTION_TEXT = 'That question is already answered or withdr
 export const UNRECORDED_ANSWER_TEXT = 'That answer was not recorded because Workbench did not accept it. I will send the question again.';
 
 function questionNotice(ask: OpenBoardroomAsk, question: BoardroomQuestion): Notice {
-  const buttons = question.options.map((label, index) => ({ label, data: `${ANSWER_PREFIX}:${ask.id}:${ask.version}:${index}` }));
+  const buttons = question.options.map((option, index) => ({ label: `${effectPrefix(question.effects?.[index])}${option}`, data: `${ANSWER_PREFIX}:${ask.id}:${ask.version}:${index}` }));
   const text = [`Question ${ask.id}`, ask.what, `Why: ${ask.why}`, `Recommended: ${question.recommendation}`].join('\n');
   return { kind: 'command_reply', text, buttons, ref: askRef(ask.id, ask.version), topic: BOARDROOM_TOPIC, topicOnly: true, verbatim: true };
 }

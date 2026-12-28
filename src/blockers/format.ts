@@ -9,6 +9,11 @@ export interface KevinQuestion {
   options: readonly string[];
 }
 
+export function effectPrefix(effect: unknown): string {
+  if (effect === 'proceed') return 'Goes ahead: ';
+  return effect === 'refuse' ? 'Holds the ticket: ' : '';
+}
+
 export function kevinQuestionBody(taskId: string, question: KevinQuestion, claimToken: string): Record<string, unknown> {
   return {
     task_id: taskId,

@@ -1,5 +1,5 @@
 import type { ModelTokens, UsageRow, UsageRowPoster } from '../usage/usage-rows.js';
-import { kevinQuestionBody } from '../blockers/format.js';
+import { effectPrefix, kevinQuestionBody } from '../blockers/format.js';
 import type { KevinQuestion } from '../blockers/format.js';
 import { isRecord } from '../errors.js';
 import { conformingBlocker } from './conforming-blocker.js';
@@ -921,6 +921,7 @@ export interface OpenBoardroomAsk {
 export interface BoardroomQuestion {
   recommendation: string;
   options: string[];
+  effects?: string[];
 }
 
 export type BoardroomApproval = 'approved' | 'refused';
@@ -952,7 +953,9 @@ function questionAsk(shared: Omit<OpenBoardroomAsk, 'deadline'>, body: Record<st
   const listed = Array.isArray(body['options']) ? body['options'] : [];
   const options = listed.map((option) => (isRecord(option) && typeof option['label'] === 'string' ? option['label'] : ''));
   if (options.length === 0 || options.includes('')) return undefined;
-  return { ...shared, deadline: 0, question: { recommendation: String(body['recommendation'] ?? ''), options } };
+  const effects = listed.map((option) => (isRecord(option) ? String(option['effect'] ?? '') : ''));
+  const marked = effects.some((effect) => effect !== '') ? { effects } : {};
+  return { ...shared, deadline: 0, question: { recommendation: String(body['recommendation'] ?? ''), options, ...marked } };
 }
 
 const MAX_DECISION_WHAT = 500;
@@ -1026,7 +1029,7 @@ function uncheckedOfRecord(record: unknown): UncheckedQuestion | undefined {
     what: String(record['what'] ?? ''),
     why: String(record['why'] ?? ''),
     recommendation: String(record['recommendation'] ?? ''),
-    options: listed.map((option) => String(isRecord(option) ? option['label'] : option)),
+    options: listed.map((option) => (isRecord(option) ? `${effectPrefix(option['effect'])}${String(option['label'])}` : String(option))),
   };
 }
 

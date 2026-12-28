@@ -218,3 +218,8 @@ test('BULLPEN-494: question text and options reach Telegram as written', async (
   assert.match(chat.shown.get(101)?.text ?? '', /Details: deletes videos\nRecommended: Ship src\/config\/a\.ts/);
   assert.deepEqual(chat.shown.get(101)?.labels, options);
 });
+
+test('BENCH-309: an answer button shows the effect from its field ahead of the option text', () => {
+  const question = { recommendation: 'Rotate', options: ['Rotate', 'Goes ahead: wait'], effects: ['proceed', 'refuse'] };
+  assert.deepEqual(askNotice({ ...QUESTION, question }).buttons?.map((button) => button.label), ['Goes ahead: Rotate', 'Holds the ticket: Goes ahead: wait']);
+});
