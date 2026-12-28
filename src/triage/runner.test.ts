@@ -813,6 +813,13 @@ test('BULLPEN-254: "I withdraw" is a cancel request only when what is withdrawn 
     ['We withdraw the ticket limit in v2.', false],
     ['I withdraw the request to cancel.', false],
     ['We withdraw the issue tracker integration.', false],
+    ['I withdraw the idea of using Redis.', false],
+    ['I withdraw my idea of a second table.', false],
+    ['I withdraw the proposal to use Redis.', false],
+    ['I withdraw my earlier request for changes.', false],
+    ['I withdraw the request for a second reviewer.', false],
+    ['We withdraw it from the API in v2.', false],
+    ['I withdraw this request if nobody objects.', false],
   ];
   for (const [body, expected] of cases) {
     assert.equal(hasCancelRequest([cancelComment(body)], CANCEL_TICKET, CANCEL_TRUSTED), expected, body);

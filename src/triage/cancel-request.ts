@@ -10,10 +10,10 @@ const END = String.raw`(?:\s+(?:now|please|then|too|thanks))?\s*[.!]?\s*$`;
 const SUBJECT = String.raw`(?:this|it|that|the\s+ticket|ticket|task)`;
 const REQUEST_NOUN = String.raw`(?:ticket|task|work|request|issue|one|idea|proposal|suggestion|feature\s+request|change\s+request|bug\s+report)`;
 const DETERMINED_NOUN = String.raw`(?:this|that|the|my|our)\s+(?:(?:earlier|previous|original)\s+)?${REQUEST_NOUN}`;
-const PREPOSITION = String.raw`in|on|at|by|for|from|with|without|to|of|per|due|given|pending|during|following|until|till|after|before`;
-const CONJUNCTION = String.raw`and|but|or|so|because|since|as|if|unless|while|when|though|although|which|that`;
+const PREPOSITION = String.raw`in|on|at|by|for\s+now|with|without|to\s+avoid|per|due|given|pending|during|following|until|till|after|before`;
+const CONJUNCTION = String.raw`and|but|or|so|because|since|as|while|when|though|although|which|that`;
 const ADVERB = String.raw`now|then|today|yesterday|tonight|again|here|instead|anyway|also|too|please|thanks|altogether|entirely|completely|fully|totally|formally|officially`;
-const AFTER_OBJECT = String.raw`(?:\s*(?:$|[.!;(:—–]|-\s)|\s+(?!to\s+cancel\b)(?:${PREPOSITION}|${CONJUNCTION}|${ADVERB})\b)`;
+const AFTER_OBJECT = String.raw`(?:\s*(?:$|[.!;(:—–]|-\s)|\s+(?:${PREPOSITION}|${CONJUNCTION}|${ADVERB})\b)`;
 const AFTER_NO_OBJECT = String.raw`(?:${END}|\s+(?:because|since)\b|\s*[(:—–])`;
 const CONDITION = /^\s*(?:if|when|whenever|unless|once|after|before|while)\b/i;
 
