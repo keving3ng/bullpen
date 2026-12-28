@@ -86,3 +86,16 @@ test('BULLPEN-656: a beckwith run gets project notes only and returns no shared 
   assert.ok(record?.kind === 'exit');
   assert.deepEqual([record.files?.notes, record.files?.bundle, record.files?.unsavedCommits], [[NOTES[0]], undefined, 'commits from beckwith are never applied on jonas']);
 });
+
+test('BULLPEN-661: a beckwith run Bullpen pushes for keeps the commits it returns', async (t) => {
+  const h = await host(t, BECKWITH_TOKEN);
+  h.runtime.intake.queueRun('run-1', undefined, JOB, 'beckwith', true);
+  const grant = (await h.claim('beckwith', BECKWITH_TOKEN)).run;
+  assert.ok(grant);
+  const { runToken } = await h.post('/agent/runs/run-1/start', grant.runToken, {});
+  const files = { bundle: Buffer.from('commits').toString('base64') };
+  await h.post('/agent/runs/run-1/records', String(runToken), { runId: 'run-1', records: [{ seq: 1, kind: 'exit', code: 0, stderrTail: '', files }] });
+  const [record] = h.runtime.intake.readRun('run-1')?.records ?? [];
+  assert.ok(record?.kind === 'exit');
+  assert.deepEqual([record.files?.bundle, record.files?.unsavedCommits], [files.bundle, undefined]);
+});

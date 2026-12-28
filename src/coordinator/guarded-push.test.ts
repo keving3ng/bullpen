@@ -7,6 +7,7 @@ import { createGitRunner } from './git.js';
 import { copyCoordFile, guardedPush, parseChangedPaths, seedMainBundle } from './guarded-push.js';
 import { prepareWorktreeFromBundle } from './worktree.js';
 import { buildCandidate, joinLiveCandidate } from '../release/candidate.js';
+import { BECKWITH_DENIED_PATHS } from './reporter/beckwith-projects.js';
 import type { GuardedPushInput } from './guarded-push.js';
 
 const git = createGitRunner();
@@ -350,4 +351,38 @@ test('BULLPEN-201 (decision 6): a held ticket, its inseparable and dependent cha
   assert.equal(await f.remoteHead(`refs/heads/${candidate.branch}`), '', 'the temporary branch is deleted once joined');
   assert.equal(await joinLiveCandidate({ ...join_, expectedHead: joined }), joined, 'a second join pushes nothing');
   assert.deepEqual(readdirSync(checkParentDir), [], 'its fresh repositories are removed');
+});
+
+async function returnedBundle(f: Fixture, change: () => Promise<void>): Promise<string> {
+  await change();
+  await f.commitAll('returned');
+  await run(['update-ref', 'refs/heads/bullpen/work', 'HEAD'], f.work);
+  const path = join(f.root, 'returned.bundle');
+  await run(['bundle', 'create', '--quiet', path, 'origin/main..refs/heads/bullpen/work'], f.work);
+  await run(['reset', '--quiet', '--hard', 'origin/main'], f.work);
+  return path;
+}
+
+test('BULLPEN-661: returned commits are refused on denied paths, in any letter case, and as symlinks', async () => {
+  const cases: Array<[string, (f: Fixture) => void, string[]]> = [
+    ['settings', (f) => write(f.work, 'web/.claude/settings.json', '{}\n'), ['web/.claude/settings.json']],
+    ['lower case', (f) => write(f.work, 'claude.md', 'do\n'), ['claude.md']],
+    ['symlink', (f) => symlinkSync('/etc/passwd', join(f.work, 'link')), ['link']],
+  ];
+  for (const [name, change, matches] of cases) {
+    const f = await fixture();
+    const returnedBundlePath = await returnedBundle(f, async () => change(f));
+    const before = await f.remoteHead();
+    const outcome = await guardedPush(f.input({ returnedBundlePath, deniedPatterns: BECKWITH_DENIED_PATHS }));
+    assert.deepEqual([outcome.kind, outcome.kind === 'denied' ? outcome.matches : [], await f.remoteHead()], ['denied', matches, before], name);
+  }
+});
+
+test('BULLPEN-661: clean returned commits are pushed from the bundle while the worktree stays at main', async () => {
+  const f = await fixture();
+  const returnedBundlePath = await returnedBundle(f, async () => write(f.work, 'src/new.ts', 'x\n'));
+  const outcome = await guardedPush(f.input({ returnedBundlePath, deniedPatterns: BECKWITH_DENIED_PATHS }));
+  assert.ok(outcome.kind === 'pushed', JSON.stringify(outcome));
+  assert.equal(await f.remoteHead(), outcome.commit);
+  assert.notEqual(await run(['rev-parse', 'HEAD'], f.work), outcome.commit);
 });

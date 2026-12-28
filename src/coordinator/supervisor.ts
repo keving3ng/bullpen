@@ -4,7 +4,7 @@ import { saveRunFact } from './run-facts.js';
 import type { RunFactName } from './run-facts.js';
 import { randomUUID } from 'node:crypto';
 import { reworkPromptNote } from './rework-note.js';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
@@ -72,7 +72,10 @@ import { buildClaudeArgs, killProcessGroup, streamChild } from './attempt.js';
 import { spawnRemoteClaude } from './reporter/remote-attempt.js';
 import type { RemoteAttemptInput, RemoteRuntime } from './reporter/remote-attempt.js';
 import { BeckwithPlacement } from './reporter/beckwith.js';
-import type { BeckwithSlot } from './reporter/beckwith.js';
+import type { BeckwithTarget } from './reporter/beckwith.js';
+import { beckwithProjectOf } from './reporter/beckwith-projects.js';
+import { BECKWITH } from './reporter/launchers.js';
+import { localRuns } from '../repo-limit.js';
 import { applyFiles, buildWorkspace } from './reporter/container-files.js';
 import type { ContainerCheckout } from './reporter/container-files.js';
 import { applySavedCommits } from './reporter/saved-commits.js';
@@ -179,6 +182,7 @@ import { SerialQueue } from '../async.js';
 export type { ChildProcessLike } from './attempt.js';
 
 export interface RunSummary {
+  onBeckwith?: true;
   runId: string;
   project: string;
   ticket: string;
@@ -282,6 +286,13 @@ interface GuardedRunners {
   exec: CoordExec;
 }
 
+function awaitingRelease(project: ProjectConfig, decision: Decision): Decision {
+  if (decision.kind !== 'done' || project.deploy.kind !== 'keg' || deliveryModeOf(project) === 'pr' || isWorkbenchProject(project)) return decision;
+  const commit = decision.result.evidence.commit;
+  const reason = `Bullpen pushed the change to main and it ships with the next release.\nDetails: commit ${commit ?? 'unknown'}`;
+  return { kind: 'blocked', cause: 'dependency', reason, ...(commit === undefined ? {} : { mergedCommit: commit }) };
+}
+
 export function heldBranchFor(ticketId: string): string {
   return `bullpen-held/${ticketId}`;
 }
@@ -289,6 +300,7 @@ export function heldBranchFor(ticketId: string): string {
 const CLAIM_FAILED_MODEL = 'none';
 const AUDIT_REASON_MAX_CHARS = 500;
 const GUARDED_CHECK_DIR_NAME = 'guarded-push';
+const RETURNED_BUNDLE_MODE = 0o600;
 const GUARDED_CHECK_DIR_MODE = 0o700;
 
 export interface PushDeployDone {
@@ -408,6 +420,7 @@ function keepingHold(error: unknown, held: Decision, checked: Decision): Decisio
 }
 
 interface ActiveRun {
+  beckwith: BeckwithTarget | undefined;
   runId: string;
   project: ProjectConfig;
   ticketId: string;
@@ -491,6 +504,7 @@ interface CredentialRow {
 type PacerRefusal = Extract<PacerDecision, { allow: false }>;
 
 interface RunRequest {
+  beckwith?: BeckwithTarget | undefined;
   priority: number;
   autonomous: boolean;
   approvedFingerprint?: string;
@@ -526,9 +540,10 @@ interface RunningRow {
   worktree: string | null;
   self_deploy_id: string | null;
   self_deploy_commit: string | null;
+  bullpen_pushes: number | null;
 }
 
-const RUNNING_ROW_COLUMNS = 'id, project, ticket, claim_token, worktree, self_deploy_id, self_deploy_commit';
+const RUNNING_ROW_COLUMNS = 'id, project, ticket, claim_token, worktree, self_deploy_id, self_deploy_commit, bullpen_pushes';
 
 const TICKET_CHANGED_STATUS = 'ticket_changed';
 
@@ -606,7 +621,7 @@ export class Supervisor {
     this.kegTokens = createKegTokenResolver((name) => this.secret(name));
     this.presentation = createPresentation({ redactor: deps.redactor, artifacts: deps.artifacts, askWithImages: deps.askWithImages, notify: deps.notify });
     this.eligibility = this.createDispatchEligibility();
-    this.beckwith = new BeckwithPlacement({ db: deps.db, projects: deps.config.beckwithProjects ?? [], runtime: deps.containerRuns, readSecret: (name) => this.savedSecret(name), now: deps.now });
+    this.beckwith = this.createBeckwithPlacement();
     this.workspace = this.createWorkspace();
     this.live = this.createLiveDelivery();
     this.pulls = this.createPrDelivery();
@@ -622,15 +637,48 @@ export class Supervisor {
     this.closing = true;
   }
 
+  private createBeckwithPlacement(): BeckwithPlacement {
+    const { db, config, containerRuns, now } = this.deps;
+    return new BeckwithPlacement({
+      db, now, runtime: containerRuns, projects: config.beckwithProjects ?? [], extraProjects: config.beckwithExtraProjects ?? [],
+      guardedReady: config.coordUser !== undefined && config.guardedCoordUser !== undefined, readSecret: (name) => this.savedSecret(name),
+    });
+  }
+
+  localRunCount(): number {
+    return localRuns(this.activeRuns()).length;
+  }
+
+  beckwithTargetFor(project: ProjectConfig, workType: string | undefined): BeckwithTarget | undefined {
+    return this.beckwith.targetFor(project, workType);
+  }
+
+  private async placeOnBeckwith(input: DispatchRequest): Promise<BeckwithTarget | undefined> {
+    const project = this.deps.config.projects.find((candidate) => candidate.name === input.project);
+    if (input.openRouterOnly === true || project === undefined || !this.beckwith.considers(project.name)) return undefined;
+    const fields = { project: input.project, ticket: input.ticket };
+    const warn = (message: string): void => this.event('warn', { ...fields, payload: { stage: 'beckwith', message } });
+    try {
+      const ticket = await this.deps.workbench(coordinatorAgent(input.project, input.ticket)).getTicket(input.ticket);
+      if (this.deployIntent(input, ticket)?.granted === true) return undefined;
+      if ((await this.pacerRefusal(input, { skipConcurrency: true })) !== undefined) return undefined;
+      return await this.beckwith.place(project, ticket.workType, warn);
+    } catch (error) {
+      warn(`could not decide whether beckwith may take the run: ${errorMessage(error)}`);
+      return undefined;
+    }
+  }
+
   async dispatch(input: DispatchRequest): Promise<GuardResult & { runId?: string }> {
     if (!TICKET_ID_PATTERN.test(input.ticket)) throw new Error(`invalid ticket id: ${input.ticket}`);
     await this.recheckGithubAuth(input);
     return this.dispatching.run(() => this.dispatchNow(input));
   }
 
-  private async dispatchNow(input: DispatchRequest): Promise<GuardResult & { runId?: string }> {
+  private async dispatchNow(dispatched: DispatchRequest): Promise<GuardResult & { runId?: string }> {
+    const input = { ...dispatched, beckwith: await this.placeOnBeckwith(dispatched) };
     const request = { priority: input.priority, auto: input.autonomous };
-    const held = this.containerHold(input);
+    const held = input.beckwith === undefined ? this.containerHold(input) : undefined;
     if (held !== undefined) {
       this.recordRefusal({ project: input.project, ticket: input.ticket, payload: { reason: held, ...request } });
       return { ok: false, reason: held };
@@ -691,11 +739,11 @@ export class Supervisor {
     this.runEvent(run, 'warn', { runId: run.runId, stage: 'deploy_only', message: `merged commit ${intent.pending.commit} was not deployed: the deploy is too old, held or barred, so this is a normal run` });
   }
 
-  private async kegCredentialFor(input: DispatchRequest, runId: string, intent: DeployIntent | undefined): Promise<KegCredentialStep> {
+  private async kegCredentialFor(input: DispatchRequest & RunRequest, runId: string, intent: DeployIntent | undefined): Promise<KegCredentialStep> {
     const project = this.deps.config.projects.find((candidate) => candidate.name === input.project);
     if (project === undefined) return { credential: undefined };
     if (project.sideBranch === true && !(await this.hasBranchToken(input))) return { refusal: 'infra_branch_token_missing' };
-    if (project.deploy.kind !== 'keg') return { credential: NO_KEG_CREDENTIAL };
+    if (input.beckwith !== undefined || project.deploy.kind !== 'keg') return { credential: NO_KEG_CREDENTIAL };
     const kegService = project.deploy.kegService;
     if (kegService === SELF_DEPLOY_SERVICE) return { credential: NO_KEG_CREDENTIAL };
     if (deploysOnMerge(project) && intent?.granted !== true) return { credential: NO_KEG_CREDENTIAL };
@@ -803,11 +851,11 @@ export class Supervisor {
     }
   }
 
-  private async pacerRefusal(input: DispatchRequest): Promise<PacerRefusal | undefined> {
+  private async pacerRefusal(input: DispatchRequest, options: { skipConcurrency?: true } = {}): Promise<PacerRefusal | undefined> {
     if (this.deps.pacer === undefined) return undefined;
     const priority = this.pacedPriority(input);
     const override = input.usageOverride === true && !input.autonomous ? { override: true } : {};
-    const decision = await this.deps.pacer.admit({ priority, activeRuns: this.active.size, staleSlack: true, ...override });
+    const decision = await this.deps.pacer.admit({ priority, activeRuns: this.localRunCount(), staleSlack: true, ...override, ...options });
     return decision.allow ? undefined : decision;
   }
 
@@ -858,6 +906,7 @@ export class Supervisor {
 
   private async admitBilling(input: DispatchRequest, request: { priority: number; auto: boolean }): Promise<BillingAdmission<OverflowBilling>> {
     if (input.openRouterOnly === true) return this.admitOpenRouterRetry(input, request);
+    if ('beckwith' in input && input.beckwith !== undefined) return { confirm: () => ({ billing: undefined }) };
     const refusal = await this.pacerRefusal(input);
     const failover = refusal === undefined ? undefined : await this.failover(input, refusal);
     if (failover !== undefined && 'reason' in failover) return { refuse: () => this.refusePacer(input, failover, request) };
@@ -878,7 +927,7 @@ export class Supervisor {
   private offSubscriptionVerdict(priority: number): PacerDecision {
     const { db, config } = this.deps;
     const now = this.deps.now();
-    return decideOffSubscription({ now, tz: config.tz, activeRuns: this.active.size, priority, limits: liveRunLimits(db, config.runLimits), sprint: isSprintNow(db, now) });
+    return decideOffSubscription({ now, tz: config.tz, activeRuns: this.localRunCount(), priority, limits: liveRunLimits(db, config.runLimits), sprint: isSprintNow(db, now) });
   }
 
   private isKevinNamedTicket(input: DispatchRequest): boolean {
@@ -912,7 +961,7 @@ export class Supervisor {
   }
 
   async autonomousClaudeAuth(priority: number, options: { skipWeeklyPace?: boolean; skipConcurrency?: boolean; onDenied?: (decision: PacerDecision) => void } = {}): Promise<ClaudeAuth | undefined> {
-    const decision = this.deps.pacer === undefined ? undefined : await this.deps.pacer.admit({ priority, activeRuns: this.active.size, skipWeeklyPace: options.skipWeeklyPace === true, skipConcurrency: options.skipConcurrency === true });
+    const decision = this.deps.pacer === undefined ? undefined : await this.deps.pacer.admit({ priority, activeRuns: this.localRunCount(), skipWeeklyPace: options.skipWeeklyPace === true, skipConcurrency: options.skipConcurrency === true });
     if (decision !== undefined && !decision.allow) options.onDenied?.(decision);
     if (decision === undefined || decision.allow) return { kind: 'oauth', token: await this.secret('claude-oauth-token') };
     if (!isSubscriptionUsageRefusal(decision.reason)) return undefined;
@@ -1110,6 +1159,7 @@ export class Supervisor {
       directiveId: run.directive.id,
       status: 'running',
       startedAt: run.startedAt,
+      ...(run.beckwith === undefined ? {} : { onBeckwith: true as const }),
     }));
   }
 
@@ -1250,6 +1300,7 @@ export class Supervisor {
       dispatchHold: () => this.deps.dispatchHold?.(),
       releaseHold: () => this.deps.releaseHold?.(),
       activeProjects: () => [...this.active.values()].map((run) => run.project),
+      localActiveProjects: () => [...this.active.values()].filter((run) => run.beckwith === undefined).map((run) => run.project),
       projectNamed: (name) => this.projectNamed(name),
       isCleaningWorkDir: (workDir) => this.cleaningWorkDirs.has(workDir),
       admitBilling: (input, request) => this.admitBilling(input, request),
@@ -1292,8 +1343,8 @@ export class Supervisor {
     const paths = runPaths(this.deps.config.dataDir, project.name, ticketId, runId, sandboxOf(project));
     const startedAt = this.deps.now().toISOString();
     this.deps.db
-      .prepare("INSERT INTO runs (id, project, ticket, directive, status, worktree, started_at, keg_credential_id, cost_complete, started_by) VALUES (?, ?, ?, ?, 'running', ?, ?, ?, 1, ?)")
-      .run(runId, project.name, ticketId, directive.id, paths.workDir, startedAt, credential.mintedId ?? null, request.autonomous ? 'auto' : 'tap');
+      .prepare("INSERT INTO runs (id, project, ticket, directive, status, worktree, started_at, keg_credential_id, cost_complete, started_by, launcher_target, bullpen_pushes) VALUES (?, ?, ?, ?, 'running', ?, ?, ?, 1, ?, ?, ?)")
+      .run(runId, project.name, ticketId, directive.id, paths.workDir, startedAt, credential.mintedId ?? null, request.autonomous ? 'auto' : 'tap', request.beckwith === undefined ? null : BECKWITH, request.beckwith?.bullpenPushes === true ? 1 : null);
     const agent = coordinatorAgent(project.name, ticketId);
     const wb = this.deps.workbench(agent);
     const run: ActiveRun = {
@@ -1317,6 +1368,7 @@ export class Supervisor {
         onLost: () => this.terminate(run, { kind: 'lost_claim' }),
         record: (kind, message) => this.runEvent(run, kind, { runId, message }),
       }),
+      beckwith: request.beckwith,
       trigger: request.autonomous ? 'auto' : 'tap',
       kevinStart: request.kevinStart,
       dispatchRecorded: false,
@@ -1649,12 +1701,23 @@ export class Supervisor {
     return this.deps.config.containerProjects?.includes(run.project.name) === true && this.deps.containerRuns !== undefined;
   }
 
-  private beckwithSlotFor(run: ActiveRun, ticket: WorkbenchTicket, env: Record<string, string>): Promise<BeckwithSlot | undefined> {
-    const warn = (message: string): void => this.runEvent(run, 'warn', { runId: run.runId, stage: 'beckwith', message });
-    return this.beckwith.slotFor({ project: run.project.name, workType: ticket.workType, offSubscription: run.overflow !== undefined, env, warn });
+  private async beckwithPlacementOf(run: ActiveRun): Promise<RemoteAttemptInput['placement']> {
+    if (run.beckwith === undefined) return undefined;
+    return { target: BECKWITH, takesCommits: run.beckwith.bullpenPushes, job: await this.beckwith.jobFor(run.project) };
   }
 
-  private async spawnAttempt(run: ActiveRun, args: string[], opts: SpawnClaudeOptions, placement: BeckwithSlot | undefined): Promise<SpawnedAttempt> {
+  private returnedBundlePath(runId: string): string {
+    return join(this.guardedCheckParentDir(), `returned-${runId}.bundle`);
+  }
+
+  private keepReturnedBundle(run: ActiveRun, files: Files): Files {
+    if (run.beckwith?.bullpenPushes !== true) return files;
+    const { bundle, ...rest } = files;
+    if (bundle !== undefined) writeFileSync(this.returnedBundlePath(run.runId), Buffer.from(bundle, 'base64'), { flag: 'wx', mode: RETURNED_BUNDLE_MODE });
+    return rest;
+  }
+
+  private async spawnAttempt(run: ActiveRun, args: string[], opts: SpawnClaudeOptions, placement: RemoteAttemptInput['placement']): Promise<SpawnedAttempt> {
     const runtime = placement !== undefined || this.runsInContainer(run) ? this.deps.containerRuns : undefined;
     if (runtime === undefined) {
       const child = this.deps.spawnClaude(args, opts);
@@ -1663,6 +1726,7 @@ export class Supervisor {
     const agentRunId = randomUUID();
     const checkout = this.containerCheckoutOf(run);
     const workspace = await buildWorkspace(checkout);
+    if (run.beckwith?.bullpenPushes === true) rmSync(this.returnedBundlePath(run.runId), { force: true });
     const attempt: { started: boolean; files?: Files } = { started: false };
     const child = this.spawnInContainer(run, runtime, agentRunId, {
       args,
@@ -1681,7 +1745,7 @@ export class Supervisor {
     const finish = async (): Promise<void> => {
       if (run.unconfirmedContainer !== undefined) throw new ContainerHeldError(unconfirmedDecision(run.unconfirmedContainer));
       if (attempt.files === undefined) return;
-      for (const message of await applyFiles(checkout, workspace, attempt.files)) this.runEvent(run, 'warn', { runId: run.runId, stage: 'container_files', message });
+      for (const message of await applyFiles(checkout, workspace, this.keepReturnedBundle(run, attempt.files))) this.runEvent(run, 'warn', { runId: run.runId, stage: 'container_files', message });
       if (attempt.files.unsavedCommits !== undefined) throw new ContainerHeldError(unsavedCommitsDecision(attempt.files.unsavedCommits));
     };
     return { child, agentRunId, started: () => attempt.started, finish };
@@ -1694,14 +1758,16 @@ export class Supervisor {
     }
     const coordinated = beginFinishing(this.deps.db, this.deps.redactor, run.runId, ended, hasGuardedPush(run.project));
     const decision = hasGuardedPush(run.project) ? coordinated : await this.fileRequestedProposal(run, coordinated);
-    const end = await this.selfDeploys.runEnd(this.selfDeployRunOf(run), decision);
+    const bullpenPushes = run.beckwith?.bullpenPushes === true;
+    const end = bullpenPushes ? { kind: 'decision' as const, decision } : await this.selfDeploys.runEnd(this.selfDeployRunOf(run), decision);
     if (end.kind === 'await') {
       if (await endHeartbeat()) await this.finish(run, { kind: 'lost_claim' });
       else await this.handToAwaiting(run, end.record, end.step);
       return;
     }
     const pushed = hasGuardedPush(run.project) && end.decision.kind === 'done' ? await this.pushGuarded(run, end.decision) : end.decision;
-    const delivered = hasGuardedPush(run.project) ? await this.fileRequestedProposal(run, pushed) : pushed;
+    const shipped = bullpenPushes ? awaitingRelease(run.project, pushed) : pushed;
+    const delivered = hasGuardedPush(run.project) ? await this.fileRequestedProposal(run, shipped) : shipped;
     this.saveFact(run, 'deliveredDecision', delivered);
     if (delivered.kind === 'done' && awaitsPullRequest(this.deps.db, run.project, run.runId)) {
       if (await endHeartbeat()) await this.finish(run, { kind: 'lost_claim' });
@@ -1929,6 +1995,7 @@ export class Supervisor {
       repoDir: run.paths.repoDir,
       heldBranch: heldBranchFor(run.ticketId),
       coordGit: this.gitFor(run),
+      returnedBundle: run.beckwith?.bullpenPushes === true ? this.returnedBundlePath(run.runId) : undefined,
       record: (kind, payload) => this.runEvent(run, kind, payload),
       confirmClaim: () => run.lease.confirm(),
       beforePush: (push) => saveRunFact(this.deps.db, this.deps.redactor, run.runId, 'pushIntent', push),
@@ -2423,7 +2490,7 @@ export class Supervisor {
     const refusal = guardedRunRefusal(this.deps.config, run.project);
     const guarded = this.guarded;
     if (refusal !== undefined || guarded === undefined) throw new Error(refusal ?? 'the guarded coordinator user is not configured');
-    await this.killCoordProcessesOrThrow(run.runId);
+    if (run.beckwith === undefined) await this.killCoordProcessesOrThrow(run.runId);
     const claudeAuth = await this.claudeAuthFor(run);
     const secret = githubTokenSecretOf(run.project);
     const repoCredential = { token: await this.secret(secret), secret };
@@ -2432,7 +2499,7 @@ export class Supervisor {
 
   private workspaceRunOf(run: ActiveRun, claudeAuth: ClaudeAuth): WorkspaceRun {
     const { project, ticketId, agent, paths, kegToken } = run;
-    const reviewerAuth = this.isSelfDeployProject(project.name) ? claudeAuth : undefined;
+    const reviewerAuth = run.beckwith === undefined && this.isSelfDeployProject(project.name) ? claudeAuth : undefined;
     return { project, ticketId, agent, paths, kegToken, claudeAuth, reviewerAuth };
   }
 
@@ -2512,7 +2579,7 @@ export class Supervisor {
     if (!run.dispatchRecorded) await this.auditDispatch(run, { model, outcome: 'started' });
     const priorNote = run.usage.attemptsStarted > 0 ? await this.priorEffectsNoteFor(run) : '';
     const prompt = this.promptFor(run, ticket, priorNote, grantedUsd);
-    const placement = await this.beckwithSlotFor(run, ticket, env);
+    const placement = await this.beckwithPlacementOf(run);
     const gate = placement !== undefined || this.runsInContainer(run) ? undefined : this.deps.commandGate?.();
     const extraArgs = coordinatorSettingsArgs(gate?.hook);
     const gateEnv: Record<string, string> = gate === undefined ? {} : { [COMMAND_GATE_URL_ENV]: gate.urlFor(run.runId) };
@@ -2522,7 +2589,7 @@ export class Supervisor {
       env: { ...env, ...buildTicketEnv(ticket), ...subagentModelEnv(model), ...gateEnv },
       user: this.userFor(run),
     };
-    const spawned = await this.spawnAttempt(run, args, spawnOptions, placement).finally(() => placement?.release());
+    const spawned = await this.spawnAttempt(run, args, spawnOptions, placement);
     const { child, agentRunId } = spawned;
     run.child = child;
     if (run.termination !== undefined) this.endAttempt(run, child);
@@ -3140,9 +3207,10 @@ export class Supervisor {
   }
 
   private async resumeRow(row: RunningRow, saved: SavedFinish): Promise<void> {
-    const project = this.deps.config.projects.find((candidate) => candidate.name === row.project);
+    const named = this.deps.config.projects.find((candidate) => candidate.name === row.project);
+    const project = named !== undefined && row.bullpen_pushes === 1 ? beckwithProjectOf(named) : named;
     if (!saved.continues || project === undefined || row.claim_token === null) return this.endResumed(row, saved.continues ? { kind: 'blocked', reason: UNFINISHED_REASON } : saved.decision, saved.written);
-    const run: ResumedRun = { runId: row.id, ticketId: row.ticket, project, claimToken: row.claim_token, worktree: row.worktree };
+    const run: ResumedRun = { runId: row.id, ticketId: row.ticket, project, claimToken: row.claim_token, worktree: row.worktree, returnedBundle: row.bullpen_pushes === 1 ? this.returnedBundlePath(row.id) : undefined };
     const host = this.resumeDeliveryHost();
     const delivered = await recoverPush(host, run, saved.decision);
     const resume = continueDelivery(host, run, delivered)

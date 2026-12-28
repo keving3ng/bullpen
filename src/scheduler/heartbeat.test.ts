@@ -1154,3 +1154,13 @@ test('BULLPEN-565: a run-end wake held back still reaches Leon after its new tic
   assert.equal(h.prompts.length, 2);
 });
 
+
+test('BULLPEN-657: with the local run limit reached, the queue still starts a ticket beckwith can take', async () => {
+  const h = harness({ world: emptyWorld(DAYTIME_NOW) });
+  const spy = withDispatcher(h);
+  h.world.active.push(activeRun('run-0', 'vivisualizer', 'V-0', DAYTIME_NOW));
+  h.deps.supervisor = { ...h.deps.supervisor, beckwithTargetFor: (_project, workType) => (workType === 'research' ? { bullpenPushes: false } : undefined) };
+  h.world.ready = { pour: [{ ...ticket('P-1', 'pour', 1), workType: 'planned' }, { ...ticket('P-2', 'pour', 2), workType: 'research' }] };
+  await runHeartbeat(h.deps);
+  assert.deepEqual(spy.calls.map((call) => call.ticket), ['P-2']);
+});

@@ -28,7 +28,7 @@ import { canJoinNextWake, withPendingChanges } from './wake-batching.js';
 import type { JobRunner, JobRunResult } from './scheduler.js';
 import { errorMessage, isRecord } from '../errors.js';
 import { SerialQueue } from '../async.js';
-import { overallFull, repoFull } from '../repo-limit.js';
+import { localRuns, overallFull, repoFull } from '../repo-limit.js';
 import { RELEASE_STOP_OUTCOME } from '../run-outcomes.js';
 
 export interface HeartbeatSnapshot {
@@ -669,8 +669,14 @@ function startsUnattendedInWorkbench(candidate: ReadyCandidate): boolean {
   return candidate.start?.trusted === true || candidate.start?.reviewerFiled === true;
 }
 
+function isLocalFull(deps: HeartbeatDeps): boolean {
+  return overallFull(localRuns(deps.supervisor.activeRuns()).length, runCeilingNow(deps));
+}
+
 function pickAutoStart(deps: HeartbeatDeps, state: StoredHeartbeat, project: ProjectConfig, now: Date, started: ReadonlySet<string>): ReadyCandidate | undefined {
+  const localFull = isLocalFull(deps);
   for (const candidate of state.snapshot.ready) {
+    if (localFull && candidate.onBeckwith !== true) continue;
     if (candidate.project !== project.name || candidate.verdict !== 'admissible' || started.has(candidate.ticket)) continue;
     if (isWorkbenchProject(project) && !startsUnattendedInWorkbench(candidate)) continue;
     if (candidate.directiveId !== READY_QUEUE_DIRECTIVE_ID) return undefined;
@@ -696,7 +702,6 @@ async function dispatchAutoStart(deps: HeartbeatDeps, dispatcher: Pick<Superviso
 }
 
 function nextAutoStart(deps: HeartbeatDeps, state: StoredHeartbeat, remaining: Set<ProjectConfig>, started: ReadonlySet<string>): { project: ProjectConfig; top: ReadyCandidate } | undefined {
-  if (overallFull(deps.supervisor.activeRuns().length, runCeilingNow(deps))) return undefined;
   const now = deps.now();
   let best: { project: ProjectConfig; top: ReadyCandidate } | undefined;
   for (const project of remaining) {
@@ -731,7 +736,7 @@ function p0WaitReason(deps: HeartbeatDeps, state: StoredHeartbeat, project: Proj
   if (candidate.verdict !== 'admissible') return candidate.reason ?? candidate.verdict;
   const refusal = refusals.get(candidate.ticket) ?? lateRefusal(deps, candidate, deps.now());
   if (refusal !== undefined) return refusal;
-  if (overallFull(deps.supervisor.activeRuns().length, runCeilingNow(deps))) return REPO_BUSY_REASON;
+  if (candidate.onBeckwith !== true && isLocalFull(deps)) return REPO_BUSY_REASON;
   if (isWorkbenchProject(project) && !startsUnattendedInWorkbench(candidate)) return 'creator_not_trusted_for_automatic_start';
   if (candidate.directiveId !== READY_QUEUE_DIRECTIVE_ID) return `left_to_leon: linked to directive #${candidate.directiveId}`;
   return 'behind_another_ticket_in_this_repo';
@@ -797,7 +802,7 @@ async function askForStarts(deps: HeartbeatDeps, collected: StoredHeartbeat, pro
   const byRule = new Set(collected.snapshot.ready.filter((candidate) => candidate.start?.selfStart === true && startedTickets.has(candidate.ticket)).map((candidate) => candidate.ticket));
   const state = { ...collected, snapshot: { ...collected.snapshot, ready: collected.snapshot.ready.filter((candidate) => !startedTickets.has(candidate.ticket)) } };
   for (const project of projects.filter(isProtectedProject)) {
-    const running = deps.supervisor.activeRuns().filter((run) => !byRule.has(run.ticket)).map((run) => run.project);
+    const running = localRuns(deps.supervisor.activeRuns()).filter((run) => !byRule.has(run.ticket)).map((run) => run.project);
     if (repoFull(project.name, running, runCeilingNow(deps)) || (state.failures[`workbench:${project.name}`] ?? 0) > 0) continue;
     await askForStart(deps, state, project);
   }
@@ -806,10 +811,10 @@ async function askForStarts(deps: HeartbeatDeps, collected: StoredHeartbeat, pro
 function withoutStartedRepos(deps: HeartbeatDeps, state: StoredHeartbeat, started: AutoStart[]): StoredHeartbeat {
   if (started.length === 0) return state;
   const startedTickets = new Set(started.map((run) => run.ticket));
-  const running = deps.supervisor.activeRuns().map((run) => run.project);
+  const running = localRuns(deps.supervisor.activeRuns()).map((run) => run.project);
   const runCeiling = runCeilingNow(deps);
   const filled = new Set(started.map((run) => run.project).filter((project) => repoFull(project, running, runCeiling)));
-  const ready = state.snapshot.ready.filter((candidate) => !startedTickets.has(candidate.ticket) && !filled.has(candidate.project));
+  const ready = state.snapshot.ready.filter((candidate) => !startedTickets.has(candidate.ticket) && (candidate.onBeckwith === true || !filled.has(candidate.project)));
   return { ...state, snapshot: { ...state.snapshot, ready } };
 }
 

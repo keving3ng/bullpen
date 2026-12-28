@@ -4,7 +4,7 @@ import { DEFAULT_FACTORY_PHASE, FACTORY_PHASES } from './audit/phase.js';
 import type { FactoryPhase } from './audit/phase.js';
 import type { FailoverCaps } from './usage/failover.js';
 import { isIP } from 'node:net';
-import { BECKWITH_REFUSED_PROJECTS, BECKWITH_REFUSED_WORKBENCH_PROJECTS } from './coordinator/reporter/beckwith-projects.js';
+import { BECKWITH_EXTRA_PROJECT_NAMES, BECKWITH_REFUSED_PROJECTS, BECKWITH_REFUSED_WORKBENCH_PROJECTS } from './coordinator/reporter/beckwith-projects.js';
 import { isWildcardHost, sourceAllowlist } from './coordinator/reporter/source-allowlist.js';
 import { errorMessage } from './errors.js';
 import { z } from 'zod';
@@ -167,6 +167,7 @@ export interface AppConfig {
   depCache: boolean;
   containerProjects?: string[];
   beckwithProjects?: string[];
+  beckwithExtraProjects?: string[];
   agentPort?: number;
   agentBind?: string;
   agentSources?: string[];
@@ -364,6 +365,7 @@ const envSchema = z.object({
   BULLPEN_DEP_CACHE: z.string().optional(),
   BULLPEN_CONTAINER_PROJECTS: z.string().optional(),
   BULLPEN_BECKWITH_PROJECTS: z.string().optional(),
+  BULLPEN_BECKWITH_EXTRA_PROJECTS: z.string().optional(),
   BULLPEN_AGENT_PORT: z.preprocess(emptyToUndefined, z.coerce.number().int().positive().optional()),
   BULLPEN_AGENT_BIND: z.preprocess(emptyToUndefined, z.string().optional()),
   BULLPEN_AGENT_SOURCES: z.string().optional(),
@@ -692,6 +694,7 @@ function resolvePublicProjects(raw: string | undefined, projects: readonly Proje
 interface ContainerValues {
   BULLPEN_CONTAINER_PROJECTS?: string | undefined;
   BULLPEN_BECKWITH_PROJECTS?: string | undefined;
+  BULLPEN_BECKWITH_EXTRA_PROJECTS?: string | undefined;
   BULLPEN_AGENT_PORT?: number | undefined;
   BULLPEN_AGENT_BIND?: string | undefined;
   BULLPEN_AGENT_SOURCES?: string | undefined;
@@ -723,25 +726,32 @@ function mayRunOnBeckwith(project: ProjectConfig): boolean {
   return runsInAnyContainer(project) && !BECKWITH_REFUSED_PROJECTS.has(project.name) && !BECKWITH_REFUSED_WORKBENCH_PROJECTS.has(project.workbenchProject);
 }
 
+function isBeckwithExtra(project: ProjectConfig): boolean {
+  return BECKWITH_EXTRA_PROJECT_NAMES.has(project.name) && project.kind !== 'docs' && project.prototype === undefined && project.sideBranch !== true;
+}
+
 function requireListable(variable: string, names: readonly string[], projects: readonly ProjectConfig[], usable: (project: ProjectConfig) => boolean): void {
   const unusable = names.filter((name) => !projects.some((project) => project.name === name && usable(project)));
   if (unusable.length > 0) throw new ConfigError(`${variable} names unknown, guarded, prototype, Keg-deployed or refused projects: ${unusable.join(', ')}`);
 }
 
-function containerSettings(values: ContainerValues, projects: readonly ProjectConfig[]): Pick<AppConfig, 'containerProjects' | 'beckwithProjects' | 'agentPort' | 'agentBind' | 'agentSources' | 'agentEndedRuns'> {
+function containerSettings(values: ContainerValues, projects: readonly ProjectConfig[]): Pick<AppConfig, 'containerProjects' | 'beckwithProjects' | 'beckwithExtraProjects' | 'agentPort' | 'agentBind' | 'agentSources' | 'agentEndedRuns'> {
   const containerProjects = parseCommaList(values.BULLPEN_CONTAINER_PROJECTS);
   const beckwithProjects = parseCommaList(values.BULLPEN_BECKWITH_PROJECTS);
+  const beckwithExtra = parseCommaList(values.BULLPEN_BECKWITH_EXTRA_PROJECTS);
   const ended = parseCommaList(values.BULLPEN_AGENT_ENDED_RUNS);
-  const required = containerProjects.length > 0 || beckwithProjects.length > 0 || values.BULLPEN_AGENT_PORT !== undefined;
+  const required = containerProjects.length > 0 || beckwithProjects.length > 0 || beckwithExtra.length > 0 || values.BULLPEN_AGENT_PORT !== undefined;
   const listener = {
     ...listenerSettings(values, required),
     ...(ended.length === 0 ? {} : { agentEndedRuns: ended }),
   };
   requireListable('BULLPEN_CONTAINER_PROJECTS', containerProjects, projects, runsInAnyContainer);
   requireListable('BULLPEN_BECKWITH_PROJECTS', beckwithProjects, projects, mayRunOnBeckwith);
+  requireListable('BULLPEN_BECKWITH_EXTRA_PROJECTS', beckwithExtra, projects, isBeckwithExtra);
   return {
     ...(containerProjects.length === 0 ? {} : { containerProjects }),
     ...(beckwithProjects.length === 0 ? {} : { beckwithProjects }),
+    ...(beckwithExtra.length === 0 ? {} : { beckwithExtraProjects: beckwithExtra }),
     ...listener,
   };
 }

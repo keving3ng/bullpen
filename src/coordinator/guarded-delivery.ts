@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { deliveryModeOf, deniedPathsOf, hasGuardedPush, prBranchFor, revertBranchFor } from '../config.js';
 import { isRevertSubject } from '../release/plan.js';
@@ -32,6 +32,7 @@ export interface GuardedRun {
   runDir: string;
   repoDir: string;
   heldBranch: string;
+  returnedBundle?: string | undefined;
   coordGit: GitRunner;
   record: (kind: EventKind, payload: Record<string, unknown>) => void;
   confirmClaim: () => Promise<ClaimConfirmation>;
@@ -54,7 +55,15 @@ function heldBundlePath(host: GuardedDeliveryHost, run: GuardedRun): string {
   return join(host.checkParentDir(), `held-${run.ticketId}-${run.runId}.bundle`);
 }
 
+function workLocation(run: GuardedRun): string {
+  return run.returnedBundle === undefined ? 'in its worktree only' : `only in the bundle it returned, ${run.returnedBundle}`;
+}
+
 async function holdCommit(host: GuardedDeliveryHost, run: GuardedRun, commit: string): Promise<string> {
+  if (run.returnedBundle !== undefined) {
+    const held = heldBundlePath(host, run);
+    return `the commit is kept only as Bullpen's own bundle ${existsSync(held) ? held : run.returnedBundle}`;
+  }
   const branch = run.heldBranch;
   const git = run.coordGit;
   const result = await host.withRepoLock(run.repoDir, () => git(['branch', '--force', branch, commit], run.repoDir));
@@ -78,7 +87,7 @@ export async function pushGuarded(host: GuardedDeliveryHost, run: GuardedRun, de
   const pr = deliveryModeOf(run.project) === 'pr';
   const slug = repoSlugOf(run.project.repo);
   if (pr && (host.opener === undefined || slug === undefined)) {
-    return { kind: 'blocked', reason: `denied paths: Bullpen cannot open a pull request for ${run.project.repo}, so it pushed nothing; the run's work is in its worktree only` };
+    return { kind: 'blocked', reason: `denied paths: Bullpen cannot open a pull request for ${run.project.repo}, so it pushed nothing; the run's work is ${workLocation(run)}` };
   }
   let token: string;
   let checkParentDir: string;
@@ -94,7 +103,7 @@ export async function pushGuarded(host: GuardedDeliveryHost, run: GuardedRun, de
   const claim = await run.confirmClaim();
   if (claim === 'lost') return { kind: 'lost_claim' };
   if (claim === 'unconfirmed') {
-    return { kind: 'blocked', reason: `denied paths: ${UNCONFIRMED_CLAIM}, so it pushed nothing; the run's work is in its worktree only` };
+    return { kind: 'blocked', reason: `denied paths: ${UNCONFIRMED_CLAIM}, so it pushed nothing; the run's work is ${workLocation(run)}` };
   }
   const outcome = await host.push({
     coordGit: run.coordGit,
@@ -107,6 +116,7 @@ export async function pushGuarded(host: GuardedDeliveryHost, run: GuardedRun, de
     targetRef: pr || side ? `refs/heads/${branch}` : MAIN_HEAD_REF,
     ...(side ? { sideBranch: { pushAuthEnv: async () => buildHardenedGitAuthEnv(await host.branchToken(), checkParentDir), lastPushed: host.lastSidePush(run.ticketId, branch) } } : {}),
     deniedPatterns: deniedPathsOf(run.project),
+    returnedBundlePath: run.returnedBundle,
     heldBundlePath: heldBundlePath(host, run),
     beforePush: (push) => run.beforePush(pr ? { ...push, branch } : push),
     confirmClaim: run.confirmClaim,
@@ -124,10 +134,11 @@ export async function pushGuarded(host: GuardedDeliveryHost, run: GuardedRun, de
     };
   }
   if (outcome.kind === 'failed') {
-    const held = outcome.commit === undefined ? 'the run\'s work is in its worktree only' : await holdCommit(host, run, outcome.commit);
+    const held = outcome.commit === undefined ? `the run's work is ${workLocation(run)}` : await holdCommit(host, run, outcome.commit);
     run.record('error', { runId: run.runId, stage: 'guarded_push', message: outcome.message });
     return { kind: 'blocked', reason: `denied paths check: Bullpen did not push the run's work (${outcome.message}); ${held}` };
   }
+  if (run.returnedBundle !== undefined) rmSync(run.returnedBundle, { force: true });
   return publishPushed(host, run, decision, { commit: outcome.commit, base: outcome.base, count: outcome.paths.length, branch }, token);
 }
 

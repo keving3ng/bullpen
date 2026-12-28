@@ -351,7 +351,8 @@ interface LateBindings {
 }
 
 export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
-  const guardedProjects = config.projects.filter(hasGuardedPush).map((project) => project.name);
+  const beckwithNames = new Set([...(config.beckwithProjects ?? []), ...(config.beckwithExtraProjects ?? [])]);
+  const guardedProjects = config.projects.filter((project) => hasGuardedPush(project) || beckwithNames.has(project.name)).map((project) => project.name);
   const layoutProblems = prepareDataDirs(config.dataDir, config.coordUser, realFsOps, config.projects.map((project) => project.name), {
     user: config.guardedCoordUser,
     projectNames: guardedProjects,
@@ -546,12 +547,12 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     db,
     redactor,
     port: config.agentPort,
-    wanted: (config.containerProjects?.length ?? 0) > 0 || config.beckwithProjects !== undefined,
+    wanted: (config.containerProjects?.length ?? 0) > 0 || beckwithNames.size > 0,
     bind: config.agentBind,
     sources: config.agentSources,
     endedRuns: config.agentEndedRuns,
     readLauncherToken: () => savedSecret(getSecret, 'agent-launcher-token'),
-    readBeckwithToken: config.beckwithProjects === undefined ? undefined : () => savedSecret(getSecret, 'agent-launcher-token-beckwith'),
+    readBeckwithToken: beckwithNames.size === 0 ? undefined : () => savedSecret(getSecret, 'agent-launcher-token-beckwith'),
     releasedCommit: createReleasedCommit({
       read: async () => {
         const token = await readMinterToken();
@@ -811,7 +812,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     shadow: createShadow({
       query, db, redactor, settings: config.shadow, tools: leonTools, systemPrompt: leonSystemPrompt({ actThenTell: config.actThenTell, trustedStarts: config.trustedStarts }),
       env: () => startupEnv, cwd: config.dataDir, now: () => new Date(),
-      admit: async () => (await pacer.admit({ priority: SHADOW_PRIORITY, activeRuns: supervisor.activeRuns().length })).allow,
+      admit: async () => (await pacer.admit({ priority: SHADOW_PRIORITY, activeRuns: supervisor.localRunCount() })).allow,
     }),
     env: () => startupEnv,
     getSecret,
@@ -937,7 +938,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     tz: config.tz,
     now,
     pacer,
-    activeRuns: () => supervisor.activeRuns().length,
+    activeRuns: () => supervisor.localRunCount(),
     phase: config.factoryPhase,
     audit: (scope, usage) => runAudit({
       query: auditQuery({ getSecret, buildEnv: buildLeonEnv, cwd: config.dataDir, pacer, meter: { db, redactor, usageRows, workload: 'audit' } }),
@@ -958,7 +959,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     redactor,
     now,
     pacer,
-    activeRuns: () => supervisor.activeRuns().length,
+    activeRuns: () => supervisor.localRunCount(),
     createDocument: (input) => workbenchFor(AUDIT_AGENT).createDocument(input),
     submitDocument: (...submission) => workbenchFor(AUDIT_AGENT).submitDocument(...submission),
     readDocument: createWorkbenchDocumentReader({ baseUrl: config.workbenchUrl, agent: AUDIT_AGENT, fetch: deps.fetch, token: workbenchToken }),
@@ -1006,13 +1007,13 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   const shadowJudge = createShadowJudgeRunner({
     db,
     pacer,
-    activeRuns: () => supervisor.activeRuns().length,
+    activeRuns: () => supervisor.localRunCount(),
     judge: () => judgePendingTurns({ query: meteredQuery(query, db, redactor, 'shadow_judge', usageRows), db, redactor, cwd: config.dataDir, env: () => startupEnv }),
   });
   const blogRunners: Partial<Record<JobKind, JobRunner>> = config.blogSchedule === undefined ? {} : {
     blog: createBlogRunner({
       pacer,
-      activeRuns: () => supervisor.activeRuns().length,
+      activeRuns: () => supervisor.localRunCount(),
       draft: () => runBlogDraft({
         query: auditQuery({ getSecret, buildEnv: buildLeonEnv, cwd: config.dataDir, pacer, meter: { db, redactor, usageRows, workload: 'blog' } }),
         db,
@@ -1037,7 +1038,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     db,
     redactor,
     pacer,
-    activeRuns: () => supervisor.activeRuns().length,
+    activeRuns: () => supervisor.localRunCount(),
     sweepOnly: () => sweepOnly({ db, redactor, workbench: triageWorkbench, capability: capabilityConfig, reroute, now }),
     triage: () => whileActive(triageActivity, () => runTriage({
       db,
@@ -1049,7 +1050,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       lowUrgencyProjects: config.projects.filter((project) => project.kind === 'docs').map((project) => project.workbenchProject),
       protectedProjects: config.projects.filter(isProtectedProject).map((project) => project.workbenchProject),
       readingListProjects: config.projects.filter((project) => project.readingList === true).map((project) => project.workbenchProject),
-      mayContinue: async () => (await pacer.admit({ priority: TRIAGE_PRIORITY, activeRuns: supervisor.activeRuns().length })).allow,
+      mayContinue: async () => (await pacer.admit({ priority: TRIAGE_PRIORITY, activeRuns: supervisor.localRunCount() })).allow,
       questionCheck,
       decide: (prompt) => runTriageQuery({ query: auditQuery({ getSecret, buildEnv: buildLeonEnv, cwd: config.dataDir, pacer, meter: { db, redactor, usageRows, workload: 'triage' } }) }, prompt),
       repoDocs: createRepoDocsReader({
@@ -1181,7 +1182,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     redactor,
     now,
     query: auditQuery({ getSecret, buildEnv: buildLeonEnv, cwd: config.dataDir, pacer, meter: { db, redactor, usageRows, workload: 'router' } }),
-    admit: async () => (await pacer.admit({ priority: ROUTER_PRIORITY, activeRuns: supervisor.activeRuns().length, skipConcurrency: true })).allow,
+    admit: async () => (await pacer.admit({ priority: ROUTER_PRIORITY, activeRuns: supervisor.localRunCount(), skipConcurrency: true })).allow,
   });
   const factsDeps = {
     db,

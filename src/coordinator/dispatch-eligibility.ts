@@ -1,4 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { beckwithProjectOf } from './reporter/beckwith-projects.js';
+import type { BeckwithTarget } from './reporter/beckwith.js';
 import { guardedRunRefusal, prototypeRunRefusal, sandboxOf } from '../config.js';
 import type { AppConfig, ProjectConfig } from '../config.js';
 import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
@@ -31,6 +33,7 @@ export interface EligibilityRequest {
   autonomous: boolean;
   approvedFingerprint?: string;
   usageOverride?: boolean;
+  beckwith?: BeckwithTarget | undefined;
 }
 
 export type DispatchRefusal = Pick<Refusal, 'project' | 'ticket'> & { payload: Refusal['payload'] & { auto: boolean } };
@@ -63,6 +66,7 @@ export interface DispatchEligibilityDeps<Billing> {
   dispatchHold: () => string | undefined;
   releaseHold: () => string | undefined;
   activeProjects: () => readonly ProjectConfig[];
+  localActiveProjects: () => readonly ProjectConfig[];
   projectNamed: (name: string) => ProjectConfig;
   isCleaningWorkDir: (workDir: string) => boolean;
   admitBilling: (input: EligibilityRequest, request: { priority: number; auto: boolean }) => Promise<BillingAdmission<Billing>>;
@@ -126,7 +130,7 @@ export class DispatchEligibility<Billing> {
     const billing = await this.deps.admitBilling(input, request);
     if ('refuse' in billing) return { refused: billing.refuse() };
     const knownProjects = this.deps.config.projects.map((project) => project.name);
-    const preview = previewDispatch(this.deps.db, { ...input, knownProjects, runCeiling: currentRunCeiling(this.deps.db, new Date(), this.deps.config.runLimits) });
+    const preview = previewDispatch(this.deps.db, { ...input, onBeckwith: input.beckwith !== undefined, knownProjects, runCeiling: currentRunCeiling(this.deps.db, new Date(), this.deps.config.runLimits) });
     if (!preview.ok) {
       this.deps.recordRefusal({ project: input.project, ticket: input.ticket, payload: { reason: preview.reason, ...request } });
       return { refused: preview };
@@ -142,7 +146,7 @@ export class DispatchEligibility<Billing> {
       this.deps.recordRefusal({ project: input.project, ticket: input.ticket, payload: { reason: 'prototype_user_missing', detail: missingPrototypeUser, ...request } });
       return { refused: { ok: false, reason: 'prototype_user_missing' } };
     }
-    if (this.guardedRunConflict(input.project)) return { refused: this.refuseGuardedConflict(input, request) };
+    if (this.guardedRunConflict(input)) return { refused: this.refuseGuardedConflict(input, request) };
     const labelRead = await this.humanOnlyRefusal(input, requested);
     if ('reason' in labelRead) {
       this.deps.recordRefusal({ project: input.project, ticket: input.ticket, payload: { reason: labelRead.reason, detail: labelRead.detail, ...request } });
@@ -163,14 +167,15 @@ export class DispatchEligibility<Billing> {
   ): Authorization<Billing, Credential> {
     const request = { priority: input.priority, auto: input.autonomous };
     const knownProjects = this.deps.config.projects.map((project) => project.name);
-    const guard = checkDispatch(this.deps.db, { ...input, knownProjects, runCeiling: currentRunCeiling(this.deps.db, new Date(), this.deps.config.runLimits) });
+    const guard = checkDispatch(this.deps.db, { ...input, onBeckwith: input.beckwith !== undefined, knownProjects, runCeiling: currentRunCeiling(this.deps.db, new Date(), this.deps.config.runLimits) });
     if (!guard.ok) {
       this.deps.recordRefusal({ project: input.project, ticket: input.ticket, payload: { reason: guard.reason, ...request } });
       return { refused: () => guard };
     }
-    if (this.guardedRunConflict(input.project)) return { refused: () => this.refuseGuardedConflict(input, request) };
+    if (this.guardedRunConflict(input)) return { refused: () => this.refuseGuardedConflict(input, request) };
     if (credential === undefined) throw new Error(`project ${input.project} passed the dispatch guard without a Keg credential`);
-    const target = { project: this.deps.projectNamed(input.project), ticketId: input.ticket, directive: this.directiveFor(guard.directiveId) };
+    const named = this.deps.projectNamed(input.project);
+    const target = { project: input.beckwith?.bullpenPushes === true ? beckwithProjectOf(named) : named, ticketId: input.ticket, directive: this.directiveFor(guard.directiveId) };
     const workDir = runPaths(this.deps.config.dataDir, target.project.name, target.ticketId, runId, sandboxOf(target.project)).workDir;
     if (this.deps.isCleaningWorkDir(workDir)) {
       this.deps.recordRefusal({ project: input.project, ticket: input.ticket, payload: { reason: 'repo_busy', detail: 'the self-check is removing a leftover work dir of this ticket', ...request } });
@@ -184,7 +189,7 @@ export class DispatchEligibility<Billing> {
       this.deps.recordRefusal({ project: input.project, ticket: input.ticket, payload: { reason: 'prototype_limit', detail: latePrototype, ...request } });
       return { refused: () => ({ ok: false, reason: 'prototype_limit' }) };
     }
-    if (this.guardedRunConflict(input.project)) return { refused: () => this.refuseGuardedConflict(input, request) };
+    if (this.guardedRunConflict(input)) return { refused: () => this.refuseGuardedConflict(input, request) };
     const lateHold = this.automaticHold(input);
     if (lateHold !== undefined) {
       this.deps.recordRefusal({ project: input.project, ticket: input.ticket, payload: { reason: lateHold.reason, detail: lateHold.detail, ...request } });
@@ -202,12 +207,12 @@ export class DispatchEligibility<Billing> {
     return githubAuthPauseReason(this.deps.db, this.deps.now()) ?? 'GitHub rejected a token this project uses';
   }
 
-  private guardedRunConflict(projectName: string): boolean {
+  private guardedRunConflict(input: EligibilityRequest): boolean {
     const active = this.deps.activeProjects();
     if (active.length === 0) return false;
-    const project = this.deps.config.projects.find((candidate) => candidate.name === projectName);
-    if (project !== undefined && sandboxOf(project) !== 'coord') return true;
-    return active.some((running) => sandboxOf(running) !== 'coord');
+    const project = this.deps.config.projects.find((candidate) => candidate.name === input.project);
+    if (input.beckwith === undefined && project !== undefined && sandboxOf(project) !== 'coord') return true;
+    return this.deps.localActiveProjects().some((running) => sandboxOf(running) !== 'coord');
   }
 
   private refuseGuardedConflict(input: EligibilityRequest, request: { priority: number; auto: boolean }): GuardResult {

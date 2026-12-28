@@ -34,6 +34,7 @@ export interface ResumedRun {
   project: ProjectConfig;
   claimToken: string;
   worktree: string | null;
+  returnedBundle?: string | undefined;
 }
 
 export type Continuation = { kind: 'decision'; decision: Decision } | { kind: 'watching' };
@@ -89,6 +90,7 @@ async function guardedRunOf(host: ResumeDeliveryHost, run: ResumedRun): Promise<
     runDir: paths.runDir,
     repoDir: paths.repoDir,
     heldBranch: host.heldBranch(run.ticketId),
+    returnedBundle: run.returnedBundle,
     coordGit: host.guardedGit(run.project),
     record: recorderOf(host, run),
     confirmClaim: () => confirmClaim(host, run),

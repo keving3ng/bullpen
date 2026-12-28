@@ -1,4 +1,5 @@
 import { BlockList, isIP } from 'node:net';
+import type { NetworkInterfaceInfo } from 'node:os';
 
 const WILDCARD_HOSTS: ReadonlySet<string> = new Set(['0.0.0.0', '::', '0:0:0:0:0:0:0:0', '::ffff:0.0.0.0', '*']);
 const IPV4 = 4;
@@ -32,4 +33,19 @@ export function sourceAllowlist(sources: readonly string[]): BlockList {
 export function isAllowedSource(list: BlockList, address: string | undefined): boolean {
   if (address === undefined || isIP(address) === 0) return false;
   return list.check(address, familyOf(address));
+}
+
+export const AUTO_BIND = 'auto';
+
+export type Interfaces = () => NodeJS.Dict<NetworkInterfaceInfo[]>;
+
+export function autoBindHost(sources: readonly string[], interfaces: Interfaces): string {
+  const list = sourceAllowlist(sources);
+  const listed = Object.values(interfaces()).flatMap((entries) => entries ?? []).filter((entry) => isAllowedSource(list, entry.address));
+  const outward = listed.filter((entry) => !entry.internal);
+  const matches = [...new Set((outward.length > 0 ? outward : listed).map((entry) => entry.address))];
+  const [only] = matches;
+  if (only !== undefined && matches.length === 1) return only;
+  const found = matches.length === 0 ? 'none' : matches.join(', ');
+  throw new Error(`BULLPEN_AGENT_BIND=auto needs exactly one address of this host inside BULLPEN_AGENT_SOURCES, found ${found}`);
 }

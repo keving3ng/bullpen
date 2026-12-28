@@ -78,7 +78,7 @@ export interface AgentIntakeDeps {
 
 export interface AgentIntake {
   handle(request: IncomingMessage, response: ServerResponse): void;
-  queueRun(runId: string, imageDigest: string | undefined, job: Job, target?: string): void;
+  queueRun(runId: string, imageDigest: string | undefined, job: Job, target?: string, takesCommits?: boolean): void;
   readyPollAt(launcherId: string): number | undefined;
   stopRun(runId: string): void;
   readRun(runId: string, afterSeq?: number): AgentRun | undefined;
@@ -100,6 +100,7 @@ interface Context {
   jobs: Map<string, Job>;
   readyPolls: Map<string, number>;
   sentCommits: Set<string>;
+  takesCommits: Set<string>;
 }
 
 function hashToken(token: string): string {
@@ -258,7 +259,7 @@ async function lost(context: Context, request: IncomingMessage, runId: string): 
 
 function confineRecord(context: Context, run: AgentRunRow, record: AgentRecord): AgentRecord {
   if (run.target !== BECKWITH || record.kind !== 'exit' || record.files === undefined) return record;
-  return { ...record, files: confineFiles(record.files, context.sentCommits.has(run.id)) };
+  return { ...record, files: confineFiles(record.files, { sentCommits: context.sentCommits.has(run.id), takesCommits: context.takesCommits.has(run.id) }) };
 }
 
 function redactRecord(redactor: Redactor, record: AgentRecord): AgentRecord {
@@ -344,15 +345,17 @@ interface Queued {
   imageDigest: string | undefined;
   job: Job;
   target: string | undefined;
+  takesCommits: boolean;
 }
 
-function queueRun(context: Context, { runId, imageDigest, job, target }: Queued): void {
+function queueRun(context: Context, { runId, imageDigest, job, target, takesCommits }: Queued): void {
   const parsed = jobSchema.parse(job);
   const held = target === BECKWITH ? confineJob(parsed) : parsed;
   for (const secret of jobSecretForms(held)) context.redactor.register(secret);
   insertAgentRun(context.db, runIdSchema.parse(runId), imageDigest === undefined ? '' : imageDigestSchema.parse(imageDigest), context.now());
   if (target !== undefined) saveAgentRunTarget(context.db, runId, target);
   context.jobs.set(runId, held);
+  if (takesCommits) context.takesCommits.add(runId);
   if (held.workspace?.bundle !== undefined) context.sentCommits.add(runId);
 }
 
@@ -374,11 +377,12 @@ export function createAgentIntake(deps: AgentIntakeDeps): AgentIntake {
     jobs: new Map(),
     readyPolls: new Map(),
     sentCommits: new Set(),
+    takesCommits: new Set(),
   };
   recordUnstartedAgentRunsLost(context.db, LOST_IN_RESTART);
   return {
     handle: (request, response) => void serve(context, request, response),
-    queueRun: (runId, imageDigest, job, target) => queueRun(context, { runId, imageDigest, job, target }),
+    queueRun: (runId, imageDigest, job, target, takesCommits = false) => queueRun(context, { runId, imageDigest, job, target, takesCommits }),
     readyPollAt: (launcherId) => context.readyPolls.get(launcherId),
     stopRun: (runId) => stopRun(context, runId),
     readRun: (runId, afterSeq = 0) => readRun(context, runId, afterSeq),

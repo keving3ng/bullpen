@@ -36,6 +36,16 @@ function runsOrInstructs(path: string): boolean {
   return !PRINTABLE_ASCII.test(path) || hidden || isInstructionPath(path) || isInstructionFileName(fileName);
 }
 
+function isUnsafeReturned(change: RawChange, patterns: readonly string[]): boolean {
+  return isDeniedPath(change.path.toLowerCase(), patterns)
+    || !CHANGE_MODES.includes(change.oldMode) || !CHANGE_MODES.includes(change.newMode);
+}
+
+export function unsafeReturnedChanges(changes: readonly RawChange[], deniedPatterns: readonly string[]): string[] {
+  const patterns = deniedPatterns.map((pattern) => pattern.toLowerCase());
+  return [...new Set(changes.filter((change) => isUnsafeReturned(change, patterns)).map((change) => change.path))];
+}
+
 function isRefusedChange(change: RawChange, patterns: readonly string[]): boolean {
   const path = change.path.toLowerCase();
   return runsOrInstructs(path) || isDeniedPath(path, patterns)

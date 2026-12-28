@@ -28,6 +28,7 @@ export interface DispatchInput {
   directiveId: number | undefined;
   knownProjects: string[];
   runCeiling?: number;
+  onBeckwith?: boolean;
 }
 
 const DIRECTIVE_ZERO_ID = 0;
@@ -139,7 +140,7 @@ export function getTicketDirective(db: DatabaseSync, ticket: string): number | u
 }
 
 function isAtRunCeiling(db: DatabaseSync, runCeiling: number): boolean {
-  const row = db.prepare('SELECT COUNT(*) AS holding FROM runs WHERE status IN (?, ?)').get(RUNNING_STATUS, AWAITING_DEPLOY_STATUS);
+  const row = db.prepare('SELECT COUNT(*) AS holding FROM runs WHERE status IN (?, ?) AND launcher_target IS NULL').get(RUNNING_STATUS, AWAITING_DEPLOY_STATUS);
   return Number(row?.['holding'] ?? 0) >= runCeiling;
 }
 
@@ -165,7 +166,7 @@ export function previewDispatch(db: DatabaseSync, input: DispatchInput): GuardRe
     return { ok: false, reason: 'inactive_directive' };
   }
   if (isTicketHeld(db, input.ticket)) return { ok: false, reason: 'ticket_running' };
-  if (isAtRunCeiling(db, input.runCeiling ?? 1)) return { ok: false, reason: 'repo_busy' };
+  if (input.onBeckwith !== true && isAtRunCeiling(db, input.runCeiling ?? 1)) return { ok: false, reason: 'repo_busy' };
   return { ok: true, directiveId: directive.id };
 }
 

@@ -1,9 +1,10 @@
-import { closeSync, constants, fstatSync, mkdtempSync, openSync, readSync, renameSync, rmSync, writeSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, mkdtempSync, openSync, readSync, renameSync, rmSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ClaimConfirmation } from './claim-lease.js';
 import { deniedMatches } from './denied-paths.js';
 import { parseRawDiff } from './docs-guard.js';
-import { isSideBranchRef, sideBranchRefusals, workflowsRunningOnSideBranch } from './side-branch.js';
+import { WORK_REF } from './reporter/files.js';
+import { isSideBranchRef, sideBranchRefusals, unsafeReturnedChanges, workflowsRunningOnSideBranch } from './side-branch.js';
 import type { ReadGit } from './side-branch.js';
 import type { GitRunner } from './worktree.js';
 
@@ -32,6 +33,7 @@ export interface GuardedPushInput {
   targetRef: string;
   deniedPatterns: readonly string[];
   heldBundlePath?: string;
+  returnedBundlePath?: string | undefined;
   sideBranch?: { pushAuthEnv: () => Promise<Record<string, string>>; lastPushed: string | undefined };
   beforePush?: (push: PushIntent) => void;
   confirmClaim: () => Promise<ClaimConfirmation>;
@@ -167,18 +169,20 @@ export async function guardedPush(input: GuardedPushInput): Promise<GuardedPushO
   const side = input.sideBranch;
   if (side !== undefined && !isSideBranchRef(input.targetRef)) return { kind: 'failed', message: `${input.targetRef} is not a side branch Bullpen may push` };
   try {
-    await step(input.coordGit, ['bundle', 'create', input.bundlePath, 'HEAD'], input.worktreeDir, NO_REPLACE_ENV, 'git bundle of the run\'s commit');
+    const returned = input.returnedBundlePath;
+    if (returned === undefined) await step(input.coordGit, ['bundle', 'create', input.bundlePath, 'HEAD'], input.worktreeDir, NO_REPLACE_ENV, 'git bundle of the run\'s commit');
+    else if (!existsSync(returned)) throw new StepError('the run returned no commits');
     checkDir = mkdtempSync(join(input.checkParentDir, CHECK_DIR_PREFIX));
     const bundle = join(checkDir, BUNDLE_COPY_NAME);
     const repo = join(checkDir, 'repo.git');
-    copyCoordFile(input.bundlePath, bundle);
+    copyCoordFile(returned ?? input.bundlePath, bundle);
     refuseNonBundle(bundle);
     bundleCopy = bundle;
     const git = (args: string[], what: string, env: Record<string, string> = {}): Promise<string> =>
       step(input.trustedGit, ['-C', repo, '--no-replace-objects', ...args], input.checkParentDir, { ...NO_REPLACE_ENV, ...env }, what);
     await step(input.trustedGit, ['init', '--quiet', '--bare', repo], input.checkParentDir, NO_REPLACE_ENV, 'git init');
     await git(['fetch', '--quiet', '--no-tags', input.repoUrl, `+${MAIN_REF}:${FRESH_MAIN_REF}`], 'git fetch of main', input.authEnv);
-    await git(['fetch', '--quiet', '--no-tags', bundle, `+HEAD:${CANDIDATE_REF}`], 'git fetch of the run\'s commit');
+    await git(['fetch', '--quiet', '--no-tags', bundle, `+${returned === undefined ? 'HEAD' : WORK_REF}:${CANDIDATE_REF}`], 'git fetch of the run\'s commit');
     commit = (await git(['rev-parse', '--verify', `${CANDIDATE_REF}^{commit}`], 'git rev-parse')).trim();
     if (!SHA_PATTERN.test(commit)) throw new StepError('the run\'s commit is not a commit id');
     const base = (await git(['merge-base', FRESH_MAIN_REF, CANDIDATE_REF], 'git merge-base (the run\'s commit shares no history with main)')).trim();
@@ -186,7 +190,9 @@ export async function guardedPush(input: GuardedPushInput): Promise<GuardedPushO
     const walked = await git(['log', '--raw', '-z', '--format=', '--no-renames', '--no-abbrev', '--root', '--ignore-submodules=none', '-m', `${base}..${commit}`], 'git log of the run\'s commits');
     const net = await git(['diff', '--raw', '-z', '--no-renames', '--no-abbrev', '--ignore-submodules=none', base, commit], 'git diff of the run\'s commits');
     const paths = [...new Set([...parseChangedPaths(walked), ...parseChangedPaths(net)])];
-    const refused = side === undefined ? [] : sideBranchRefusals([...parseRawDiff(walked), ...parseRawDiff(net)], input.deniedPatterns);
+    const changes = [...parseRawDiff(walked), ...parseRawDiff(net)];
+    const strict = returned === undefined ? [] : unsafeReturnedChanges(changes, input.deniedPatterns);
+    const refused = side === undefined ? strict : sideBranchRefusals(changes, input.deniedPatterns);
     const matches = [...new Set([...deniedMatches(paths, input.deniedPatterns), ...refused])];
     if (matches.length > 0) {
       keep();

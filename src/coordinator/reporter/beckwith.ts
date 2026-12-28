@@ -1,6 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { deliveryModeOf, githubTokenSecretOf } from '../../config.js';
+import type { GithubTokenSecretName, ProjectConfig } from '../../config.js';
 import { errorMessage } from '../../errors.js';
-import { countActiveAgentRunsOfTarget } from '../../store/agent-runs.js';
+import { countActiveAgentRunsOfTarget, countRunningRunsOfTarget } from '../../store/agent-runs.js';
 import { isSprintNow } from '../../usage/live-limits.js';
 import { isBackingOff } from './container-hold.js';
 import type { Job } from './contract.js';
@@ -9,29 +11,13 @@ import type { RemoteRuntime } from './remote-attempt.js';
 
 const POLL_FRESH_MS = 60_000;
 const MAX_ACTIVE_RUNS = 3;
-const ELIGIBLE_WORK_TYPES: ReadonlySet<string> = new Set(['research', 'proposal']);
+const REPORT_WORK_TYPES: ReadonlySet<string> = new Set(['research', 'proposal']);
+const CODE_WORK_TYPES: ReadonlySet<string> = new Set(['planned', 'experimental']);
 const CLAUDE_ENV = 'CLAUDE_CODE_OAUTH_TOKEN';
 const GITHUB_ENV = 'GITHUB_TOKEN';
 const WITHHELD_ENV_PREFIX = 'KEG_';
 
 type BeckwithSecretName = 'claude-oauth-token-beckwith' | 'github-token-beckwith';
-
-interface PlacementFacts {
-  sprint: boolean;
-  listed: boolean;
-  workType: string | undefined;
-  offSubscription: boolean;
-  polledAtMs: number | undefined;
-  nowMs: number;
-  activeRuns: number;
-}
-
-function placesOnBeckwith(facts: PlacementFacts): boolean {
-  if (!facts.sprint || !facts.listed || facts.offSubscription) return false;
-  if (facts.workType === undefined || !ELIGIBLE_WORK_TYPES.has(facts.workType)) return false;
-  if (facts.polledAtMs === undefined || facts.nowMs - facts.polledAtMs > POLL_FRESH_MS) return false;
-  return facts.activeRuns < MAX_ACTIVE_RUNS;
-}
 
 interface BeckwithSecrets {
   claude: string;
@@ -43,75 +29,73 @@ function beckwithJob(job: Job, secrets: BeckwithSecrets): Job {
   return { ...job, env, secretEnv: { [CLAUDE_ENV]: secrets.claude, [GITHUB_ENV]: secrets.github } };
 }
 
-export interface BeckwithSlot {
-  target: string;
-  job: (job: Job) => Job;
-  release: () => void;
-}
-
-interface BeckwithRequest {
-  project: string;
-  workType: string | undefined;
-  offSubscription: boolean;
-  env: Record<string, string>;
-  warn: (message: string) => void;
+export interface BeckwithTarget {
+  bullpenPushes: boolean;
 }
 
 interface BeckwithDeps {
   db: DatabaseSync;
   projects: readonly string[];
+  extraProjects: readonly string[];
+  guardedReady: boolean;
   runtime: RemoteRuntime | undefined;
-  readSecret: (name: BeckwithSecretName) => Promise<string | undefined>;
+  readSecret: (name: BeckwithSecretName | 'claude-oauth-token' | GithubTokenSecretName) => Promise<string | undefined>;
   now: () => Date;
 }
 
 export class BeckwithPlacement {
-  private reserved = 0;
-
   constructor(private readonly deps: BeckwithDeps) {}
 
-  async slotFor(request: BeckwithRequest): Promise<BeckwithSlot | undefined> {
-    if (!this.isEligible(request)) return undefined;
-    const secrets = await this.secretsFor(request);
-    if (secrets === undefined || !this.isEligible(request)) return undefined;
-    this.reserved += 1;
-    let held = true;
-    return {
-      target: BECKWITH,
-      job: (job) => beckwithJob(job, secrets),
-      release: () => {
-        if (held) this.reserved -= 1;
-        held = false;
-      },
-    };
+  considers(projectName: string): boolean {
+    return this.deps.runtime !== undefined && (this.deps.projects.includes(projectName) || this.deps.extraProjects.includes(projectName));
   }
 
-  private isEligible({ project, workType, offSubscription }: BeckwithRequest): boolean {
-    const { db, projects, runtime } = this.deps;
-    if (runtime === undefined || !projects.includes(project)) return false;
-    const now = this.deps.now();
-    if (isBackingOff(db, now, BECKWITH)) return false;
-    return placesOnBeckwith({
-      sprint: isSprintNow(db, now),
-      listed: true,
-      workType,
-      offSubscription,
-      polledAtMs: runtime.intake.readyPollAt?.(BECKWITH),
-      nowMs: now.getTime(),
-      activeRuns: countActiveAgentRunsOfTarget(db, BECKWITH) + this.reserved,
-    });
+  targetFor(project: ProjectConfig, workType: string | undefined): BeckwithTarget | undefined {
+    if (workType === undefined || !this.considers(project.name) || !this.hasRoom()) return undefined;
+    if (REPORT_WORK_TYPES.has(workType)) return { bullpenPushes: false };
+    return CODE_WORK_TYPES.has(workType) && this.takesCode(project) ? { bullpenPushes: true } : undefined;
   }
 
-  private async secretsFor({ env, warn }: BeckwithRequest): Promise<BeckwithSecrets | undefined> {
+  async place(project: ProjectConfig, workType: string | undefined, warn: (message: string) => void): Promise<BeckwithTarget | undefined> {
+    const target = this.targetFor(project, workType);
+    if (target === undefined) return undefined;
     try {
-      const claude = await this.deps.readSecret('claude-oauth-token-beckwith');
-      const github = await this.deps.readSecret('github-token-beckwith');
-      if (claude === undefined || github === undefined) return undefined;
-      if (claude !== env[CLAUDE_ENV] && github !== env[GITHUB_ENV]) return { claude, github };
-      warn('a beckwith secret is a copy of the one this run uses here, so the run stays on jonas');
+      await this.secretsFor(project);
+      return target;
     } catch (error) {
-      warn(`could not read the beckwith secrets, so the run stays on jonas: ${errorMessage(error)}`);
+      warn(`the run stays on jonas: ${errorMessage(error)}`);
+      return undefined;
     }
-    return undefined;
+  }
+
+  async jobFor(project: ProjectConfig): Promise<(job: Job) => Job> {
+    const secrets = await this.secretsFor(project);
+    return (job) => beckwithJob(job, secrets);
+  }
+
+  private takesCode(project: ProjectConfig): boolean {
+    if (!this.deps.guardedReady || project.kind === 'docs' || project.sideBranch === true || project.prototype !== undefined) return false;
+    if (this.deps.extraProjects.includes(project.name)) return true;
+    if (project.deploy.kind === 'keg') return false;
+    return project.deploy.kind === 'none' || deliveryModeOf(project) === 'pr';
+  }
+
+  private hasRoom(): boolean {
+    const { db, runtime } = this.deps;
+    const now = this.deps.now();
+    if (!isSprintNow(db, now) || isBackingOff(db, now, BECKWITH)) return false;
+    const polledAtMs = runtime?.intake.readyPollAt?.(BECKWITH);
+    if (polledAtMs === undefined || now.getTime() - polledAtMs > POLL_FRESH_MS) return false;
+    return Math.max(countRunningRunsOfTarget(db, BECKWITH), countActiveAgentRunsOfTarget(db, BECKWITH)) < MAX_ACTIVE_RUNS;
+  }
+
+  private async secretsFor(project: ProjectConfig): Promise<BeckwithSecrets> {
+    const claude = await this.deps.readSecret('claude-oauth-token-beckwith');
+    const github = await this.deps.readSecret('github-token-beckwith');
+    if (claude === undefined || github === undefined) throw new Error('a beckwith secret is not saved');
+    const ownClaude = await this.deps.readSecret('claude-oauth-token');
+    const ownGithub = await this.deps.readSecret(githubTokenSecretOf(project));
+    if (claude === ownClaude || github === ownGithub) throw new Error('a beckwith secret is a copy of the one this project uses here');
+    return { claude, github };
   }
 }

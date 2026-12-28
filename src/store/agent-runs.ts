@@ -81,6 +81,10 @@ export function countActiveAgentRunsOfTarget(db: DatabaseSync, target: string): 
   return Number(db.prepare('SELECT COUNT(*) AS active FROM agent_runs WHERE launcher_target = ? AND exited = 0 AND lost_reason IS NULL').get(target)?.['active'] ?? 0);
 }
 
+export function countRunningRunsOfTarget(db: DatabaseSync, target: string): number {
+  return Number(db.prepare("SELECT COUNT(*) AS active FROM runs WHERE launcher_target = ? AND status = 'running'").get(target)?.['active'] ?? 0);
+}
+
 export function listUnconfirmedAgentRunIds(db: DatabaseSync): string[] {
   return db
     .prepare('SELECT id FROM agent_runs WHERE token_hash IS NOT NULL AND exited = 0 AND lost_reason IS NULL')

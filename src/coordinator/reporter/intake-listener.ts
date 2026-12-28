@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import type { Server } from 'node:http';
 import type { Socket } from 'node:net';
+import { networkInterfaces } from 'node:os';
 import type { DatabaseSync } from 'node:sqlite';
 import { deleteAgentRecordsBefore, listUnconfirmedAgentRunIds, recordAgentRunLost, requestAgentRunStop } from '../../store/agent-runs.js';
 import type { Redactor } from '../../store/redact.js';
@@ -8,7 +9,8 @@ import { createAgentIntake } from './intake.js';
 import type { AgentIntake } from './intake.js';
 import { BECKWITH, JONAS } from './launchers.js';
 import type { RemoteRuntime } from './remote-attempt.js';
-import { isAllowedSource, isWildcardHost, sourceAllowlist } from './source-allowlist.js';
+import { AUTO_BIND, autoBindHost, isAllowedSource, isWildcardHost, sourceAllowlist } from './source-allowlist.js';
+import type { Interfaces } from './source-allowlist.js';
 
 const ENDED_BY_OPERATOR = 'the operator said its container has ended';
 export const DEFAULT_AGENT_PORT = 8443;
@@ -28,6 +30,7 @@ export interface ContainerHostDeps {
   readBeckwithToken?: (() => Promise<string | undefined>) | undefined;
   endedRuns?: readonly string[] | undefined;
   releasedCommit?: (() => Promise<string | undefined>) | undefined;
+  interfaces?: Interfaces | undefined;
 }
 
 export interface ContainerHost {
@@ -75,9 +78,9 @@ export function createContainerHost(deps: ContainerHostDeps): ContainerHost {
   return {
     runtime: {
       intake: {
-        queueRun: (runId, imageDigest, job, target) => {
+        queueRun: (runId, imageDigest, job, target, takesCommits) => {
           if (target === undefined && !servesJonas) throw new Error('the agent intake is not running: no agent-launcher-token is saved');
-          running().queueRun(runId, imageDigest, job, target);
+          running().queueRun(runId, imageDigest, job, target, takesCommits);
         },
         readyPollAt: (launcherId) => intake?.readyPollAt(launcherId),
         stopRun: (runId) => running().stopRun(runId),
@@ -105,7 +108,8 @@ export function createContainerHost(deps: ContainerHostDeps): ContainerHost {
       servesJonas = tokens.has(JONAS);
       const created = createAgentIntake({ db: deps.db, redactor: deps.redactor, launcherTokens: tokens, now: () => new Date(), releasedCommit: deps.releasedCommit });
       intake = created;
-      server = await listen(created, bind, deps.port ?? DEFAULT_AGENT_PORT, sources);
+      const host = bind === AUTO_BIND ? autoBindHost(sources, deps.interfaces ?? networkInterfaces) : bind;
+      server = await listen(created, host, deps.port ?? DEFAULT_AGENT_PORT, sources);
     },
     stop: async () => {
       const listener = server;

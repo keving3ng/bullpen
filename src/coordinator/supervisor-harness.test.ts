@@ -129,6 +129,8 @@ export interface FakeOptions {
   containerProjects?: string[];
   git?: GitRunner;
   beckwithProjects?: string[] | undefined;
+  beckwithExtraProjects?: string[];
+  guardedExec?: CoordExec;
   containerRuns?: (db: DatabaseSync, redactor: Redactor) => RemoteRuntime;
   liveCoordExec?: boolean;
   transcripts?: boolean;
@@ -483,10 +485,10 @@ export const asCommand = (args: string[]): string => args.join(' ');
 
 function recordingCoordExec(calls: string[][], killResult?: Awaited<ReturnType<CoordExec>>): CoordExec {
   const real = createCoordExec(undefined);
-  return async (args, cwd) => {
+  return async (args, cwd, stdin) => {
     calls.push(args);
     if (asCommand(args) === KILL_COMMAND) return killResult ?? { code: 0, stdout: '', stderr: '' };
-    return real(args, cwd);
+    return real(args, cwd, stdin);
   };
 }
 
@@ -564,6 +566,7 @@ export function makeHarness(options: FakeOptions): Harness {
     reroute: { mode: 'off', agents: [] },
     ...(options.containerProjects === undefined ? {} : { containerProjects: options.containerProjects }),
     ...(options.beckwithProjects === undefined ? {} : { beckwithProjects: options.beckwithProjects }),
+    ...(options.beckwithExtraProjects === undefined ? {} : { beckwithExtraProjects: options.beckwithExtraProjects }),
     projects: [
       {
         name: 'overpour',
@@ -767,7 +770,7 @@ export function makeHarness(options: FakeOptions): Harness {
     artifacts,
     ...(options.askWithImages === undefined ? {} : { askWithImages: (question) => options.askWithImages?.(question, { wbCalls }) ?? Promise.reject(new Error('no answer')) }),
     guardedGit: makeFakeGit(guardedGitCalls, false, options.onGit, options.gitResult),
-    guardedExec: recordingCoordExec(guardedExecCalls, options.killResult),
+    guardedExec: options.guardedExec ?? recordingCoordExec(guardedExecCalls, options.killResult),
     prototypeGit: makeFakeGit(prototypeGitCalls, false, options.onGit, options.gitResult),
     prototypeExec: recordingCoordExec(prototypeExecCalls, options.killResult),
     prototypeRepoToken: async () => 'repo-token',

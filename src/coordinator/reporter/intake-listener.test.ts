@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import type { NetworkInterfaceInfo } from 'node:os';
 import { test } from 'node:test';
 import { loadConfig } from '../../config.js';
 import { openDatabase } from '../../store/db.js';
@@ -88,4 +89,16 @@ test('BULLPEN-527: a run the operator marks ended no longer holds its ticket', a
   startAgentRun(db, 'stuck', 'hash');
   await createContainerHost(deps({ db, wanted: false, port: undefined, bind: undefined, sources: undefined, endedRuns: ['stuck'] })).start();
   assert.deepEqual(listUnconfirmedAgentRunIds(db), []);
+});
+
+function addresses(...entries: Array<[string, boolean]>): () => NodeJS.Dict<NetworkInterfaceInfo[]> {
+  return () => ({ net: entries.map(([address, internal]) => ({ address, internal, netmask: '255.255.255.0', family: 'IPv4', mac: '00:00:00:00:00:00', cidr: null })) });
+}
+
+test('BULLPEN-656: BULLPEN_AGENT_BIND=auto listens on the one own address inside the allowed sources', async () => {
+  const sources = ['127.0.0.0/8', '192.0.2.0/24'];
+  assert.equal(await reachable({ bind: 'auto', sources: ['127.0.0.1'], interfaces: addresses(['127.0.0.1', true], ['192.0.2.7', false]) }), true);
+  for (const [found, entries] of [['none', addresses(['10.0.0.1', false])], ['192.0.2.7, 192.0.2.8', addresses(['127.0.0.1', true], ['192.0.2.7', false], ['192.0.2.8', false])]] as const) {
+    await assert.rejects(createContainerHost(deps({ bind: 'auto', sources, interfaces: entries })).start(), new RegExp(`exactly one address.*found ${found}`), found);
+  }
 });

@@ -6,3 +6,7 @@ export function repoFull(project: string, activeProjects: readonly string[], run
   const running = activeProjects.filter((name) => name === project).length;
   return running >= runCeiling;
 }
+
+export function localRuns<Run extends { onBeckwith?: true }>(runs: readonly Run[]): Run[] {
+  return runs.filter((run) => run.onBeckwith !== true);
+}

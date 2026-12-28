@@ -25,7 +25,7 @@ import { isSubscriptionUsageRefusal } from '../usage/failover.js';
 import { areStartsPaused } from '../usage/live-limits.js';
 import { currentRunCeiling } from '../usage/pacer.js';
 import type { Pacer, PacerDecision, RunLimits } from '../usage/pacer.js';
-import { repoFull } from '../repo-limit.js';
+import { localRuns, repoFull } from '../repo-limit.js';
 import { writeStoppingBlock } from './stopping-block.js';
 import type { Redactor } from '../store/redact.js';
 
@@ -44,6 +44,7 @@ export interface ReadyCandidate {
   reason?: string;
   version?: number;
   held?: true;
+  onBeckwith?: true;
   start?: { fingerprint: string; status: StartStatus; trusted?: true; selfStart?: true; reviewerFiled?: true };
 }
 
@@ -53,7 +54,7 @@ export interface ReadyCandidateDeps {
   writeBlocks?: boolean;
   projects: ProjectConfig[];
   workbench: WorkbenchClient;
-  supervisor: Pick<Supervisor, 'activeRuns' | 'apiCreditReady'>;
+  supervisor: Pick<Supervisor, 'activeRuns' | 'apiCreditReady'> & Partial<Pick<Supervisor, 'beckwithTargetFor'>>;
   pacer: Pick<Pacer, 'admit'>;
   hasKegToken: HasKegToken;
   now: () => Date;
@@ -130,7 +131,7 @@ function pacerReason(decision: PacerDecision): string {
 }
 
 async function admitWithFailover(deps: ReadyCandidateDeps, priority: number): Promise<PacerDecision> {
-  const decision = await deps.pacer.admit({ priority, activeRuns: deps.supervisor.activeRuns().length, staleSlack: true });
+  const decision = await deps.pacer.admit({ priority, activeRuns: localRuns(deps.supervisor.activeRuns()).length, staleSlack: true });
   if (decision.allow || !isSubscriptionUsageRefusal(decision.reason)) return decision;
   return (await deps.supervisor.apiCreditReady(priority)) ? { allow: true, band: decision.band } : decision;
 }
@@ -221,8 +222,10 @@ async function candidateFor(
   if (prototypeRefusal !== undefined) return refused(base, directive.directiveId, prototypeRefusal);
   const trusted = (deps.trustedStarts === true || project.workbenchProject === 'bench') && isTrustedCreatorStart(ticket);
   const realStatus = needsStartApproval(project, ticket) ? await deps.ticketStarts.status(ticket) : undefined;
+  const beckwithAdmits = async (): Promise<boolean> => deps.supervisor.beckwithTargetFor?.(project, ticket.workType) !== undefined
+    && (await deps.pacer.admit({ priority: ticket.priority, activeRuns: localRuns(deps.supervisor.activeRuns()).length, staleSlack: true, skipConcurrency: true })).allow;
   const ruled = selfStartProjectOf(ticket) !== undefined && (realStatus === 'unasked' || realStatus === 'auto_approved')
-    ? await answerOfRule(deps, ticket, round, async () => (await admitOnce(ticket.priority)).allow) : 'ask';
+    ? await answerOfRule(deps, ticket, round, async () => (await beckwithAdmits()) || (await admitOnce(ticket.priority)).allow) : 'ask';
   if (ruled === 'later') return refused(base, directive.directiveId, START_UNCHECKED_REASON);
   const start = realStatus === undefined ? undefined : {
     fingerprint: ticketFingerprint(ticket), status: ruled === 'start' ? 'approved' as const : realStatus,
@@ -231,6 +234,7 @@ async function candidateFor(
   };
   const passed = { ...base, directiveId: directive.directiveId, ...(start === undefined ? {} : { start }) };
   if (start !== undefined && start.status !== 'approved') return { ...passed, verdict: 'refused', reason: START_UNAPPROVED_REASON };
+  if (await beckwithAdmits()) return { ...passed, verdict: 'admissible', onBeckwith: true };
   const decision = await admitOnce(ticket.priority);
   return decision.allow ? { ...passed, verdict: 'admissible' } : { ...passed, verdict: 'refused', reason: pacerReason(decision) };
 }
@@ -242,8 +246,9 @@ export async function readyP0Tickets(workbench: Pick<WorkbenchClient, 'listReady
 }
 
 export async function readyCandidates(deps: ReadyCandidateDeps, only?: string[], onSkipped: (project: ProjectConfig, reason: string) => void = () => undefined): Promise<ReadyCandidate[]> {
-  const running = deps.supervisor.activeRuns().map((run) => run.project);
-  const busy = new Set(running);
+  const active = deps.supervisor.activeRuns();
+  const running = localRuns(active).map((run) => run.project);
+  const busy = new Set(active.map((run) => run.project));
   const runCeiling = runCeilingNow(deps);
   const verdicts = new Map<number, PacerDecision>();
   const admitOnce = async (priority: number): Promise<PacerDecision> => {
@@ -267,8 +272,11 @@ export async function readyCandidates(deps: ReadyCandidateDeps, only?: string[],
   const inactive = await inactiveWorkbenchProjects(deps.workbench);
   const candidates: ReadyCandidate[] = [];
   const round: CheckRound = { left: MAX_START_CHECKS, failed: false };
+  const isFull = (project: ProjectConfig): boolean => repoFull(project.name, running, runCeiling);
+  const fitsBeckwith = (project: ProjectConfig, workType: string | undefined): boolean => deps.supervisor.beckwithTargetFor?.(project, workType) !== undefined;
+  const mayFitBeckwith = (project: ProjectConfig): boolean => fitsBeckwith(project, 'research') || fitsBeckwith(project, 'planned');
   const skipReason = async (project: ProjectConfig): Promise<string | undefined> => {
-    if (repoFull(project.name, running, runCeiling)) return REPO_BUSY_REASON;
+    if (isFull(project) && !mayFitBeckwith(project)) return REPO_BUSY_REASON;
     if (authPaused(project)) return 'github_auth_paused';
     if (inactive.has(project.workbenchProject)) return 'workbench_project_inactive';
     return project.deploy.kind === 'keg' && !(await deps.hasKegToken(project.deploy.kegService)) ? 'no_keg_token' : undefined;
@@ -279,7 +287,9 @@ export async function readyCandidates(deps: ReadyCandidateDeps, only?: string[],
       onSkipped(project, skipped);
       continue;
     }
-    const tickets = (await deps.workbench.listReady(project.workbenchProject)).map((ticket) => withDispatchPriority(project, ticket)).sort(byPriorityThenScore);
+    const listed = (await deps.workbench.listReady(project.workbenchProject)).map((ticket) => withDispatchPriority(project, ticket)).sort(byPriorityThenScore);
+    const tickets = isFull(project) ? listed.filter((ticket) => fitsBeckwith(project, ticket.workType)) : listed;
+    if (isFull(project) && tickets.length === 0) onSkipped(project, REPO_BUSY_REASON);
     const children = await openSubticketsOf(deps.workbench, project.workbenchProject, tickets);
     for (const ticket of tickets) candidates.push(await candidateFor(deps, project, ticket, busy, children.get(ticket.id.toUpperCase()) ?? [], cutoverOnce, admitOnce, round));
   }
