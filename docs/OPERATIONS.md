@@ -816,8 +816,8 @@ that waited for Kevin's approval or was superseded, a Keg-busy refusal, or `stal
 whole-main releases leave that block with the first release that carries their commits.
 
 **Partial releases are off (BULLPEN-627).** Manta rejects a commit that is not on main (`commit_not_on_branch`,
-INFRA-294), so the job builds and submits no candidate: a refusal fails main's whole release and sends its tickets
-back, and nothing ships until a fix lands on main. The two sections below on holding changes and smaller releases
+INFRA-294), so the job builds and submits no candidate: a refusal fails main's whole release, sends back the
+tickets it blames, and nothing ships until a fix lands on main. The two sections below on holding changes and smaller releases
 apply only once `mantaTakesSideBranches` is set in `ReleaseJobDeps`.
 
 **Holding one change (BULLPEN-201, decision 6).** When the release's reviewer pins its block on some of the release's
@@ -841,8 +841,8 @@ git in a fresh Bullpen-owned repository, hooks off, no force push):
    names and may close only the tickets it carries; a further block on one of them builds a smaller candidate.
 3. **Rework.** Each blamed ticket that is trusted and waits on a release goes back to `ready`, and its next run is given
    the findings in its prompt (BULLPEN-433). After 3 such re-runs it is `blocked` (cause `verification`, owner agent)
-   with the findings instead, as is a held ticket that was not blamed. A refusal that fails the whole release and names
-   its tickets is handled the same way. Fix it on main, and the next whole-main release reviews it again. BULLPEN-236's
+   with the findings instead. A held ticket that was not blamed keeps waiting for the release. A refusal that fails the
+   whole release and names its tickets is handled the same way. Fix it on main, and the next whole-main release reviews it again. BULLPEN-236's
    remediation applies unchanged: findings are stored on the row for Leon, and a repeat files a fix ticket. Kevin gets
    one `job_report`, as news ("Nothing for you to do").
 4. **Join.** Once Keg runs the candidate, the next beat pushes one merge commit to main that keeps main's tree
@@ -850,6 +850,10 @@ git in a fresh Bullpen-owned repository, hooks off, no force push):
    main again, and the candidate's branch is deleted. Branches of candidates that never went live are left in place. The next release then reviews main against the candidate and leaves out the main commits the candidate
    already shipped. A held ticket stays held (its candidate is rebuilt, never reviewed whole) until a commit naming it
    lands after the hold: its rework then ships with anything newer, reviewed whole again.
+
+**A refused release that blames no ticket (BULLPEN-691).** No ticket is changed: each keeps waiting for the release,
+so the next good release closes it after the usual second-agent check. The job files one `release-finding` ticket to
+fix main, once per failure until a release ships. If that filing fails, Kevin is told the update did not go live.
 
 **Reading why it refused (BULLPEN-626).** When the output names no blamed ticket, the job comments on every ticket of
 the refused release: the release id, the last output line, any failing test names and the reviewer's findings, all
@@ -867,8 +871,8 @@ everything behind it:
    next release takes it up again, and if it is the one at fault it is then refused on its own. A ticket the reviewer
    names during a try is held in later tries and sent back.
 4. **Ending.** The first candidate that ships ends the search. A busy Keg, a pause or a shutdown stops it and leaves
-   main to be tried again; so does main moving. When every try is refused, main's release fails once and its tickets
-   go back, as before. A ticket a finding is labelled with, or whose line it names, is held in every try.
+   main to be tried again; so does main moving. When every try is refused, main's release fails once and the blamed
+   tickets go back. A ticket a finding is labelled with, or whose line it names, is held in every try.
 5. **Not lost.** Blocking findings that name neither a ticket nor a line are filed as a ticket when a smaller release
    passes. Each ticket held on a guess gets a comment saying so. Known limit: if the oldest change is the bad one, no
    try can pass, and main fails as before.

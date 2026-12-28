@@ -1344,11 +1344,11 @@ test('BULLPEN-304 (review 4): an untrusted ticket that is already done is not re
 });
 
 test('BULLPEN-304 (review): a refusal that cannot reach an untrusted ticket tells Kevin once, and the trusted tickets still go back', async () => {
-  const h = setup({ accepted: false, outcome: { step: 'self-deploy', code: 5, output: 'self-deploy failed: tests failed' }, tickets: { ...ALL_WAITING, 'BULLPEN-94': { ...WAITING, createdBy: UNTRUSTED_CREATOR } } });
+  const h = setup({ accepted: false, outcome: blockedOn(SHIPPED), tickets: { ...ALL_WAITING, 'BULLPEN-94': { ...WAITING, createdBy: UNTRUSTED_CREATOR } } });
   await h.beats(1);
   assert.deepEqual(h.updates.map((update) => update.id), ['BULLPEN-95', 'BULLPEN-127'], 'the trusted tickets go back to the agent');
   assert.equal(h.sent.length, 1, 'the untrusted one is not reachable by the agent: Kevin is told');
-  assert.match(told(h.sent)[0] ?? '', /update did not go live\nThe tests failed, so the old version is still running\./);
+  assert.match(told(h.sent)[0] ?? '', /update did not go live\nThe release review turned it down, so the old version is still running\./);
   assert.match(h.sent[0] ?? '', /BULLPEN-94/);
 });
 
@@ -1399,7 +1399,7 @@ test('BULLPEN-204: an unreachable-only review (the BULLPEN-191 case) ships, file
   }
   const refused = setup({ accepted: false, outcome: { step: 'self-deploy', code: 5, output: `${unreachableLine({ item: 'x', needs: 'keys', why: 'y', ticket: undefined })}\nself-deploy failed: tests failed` } });
   await refused.beats(1);
-  assert.deepEqual(refused.filed, [], 'a refused release files no follow-up: nothing shipped');
+  assert.deepEqual(refused.filed.filter((ticket) => ticket.labels?.includes('unreachable-item')), [], 'a refused release files no follow-up: nothing shipped');
 });
 
 test('BULLPEN-535: every minor finding of a big release is recorded as an event and none is filed', async () => {
@@ -1412,7 +1412,7 @@ test('BULLPEN-535: every minor finding of a big release is recorded as an event 
 });
 
 test('BULLPEN-304 (review 2): a one-off Workbench error on hand-back is retried, so Kevin is not told', async () => {
-  const h = setup({ accepted: false, outcome: { step: 'self-deploy', code: 5, output: 'self-deploy failed: tests failed' }, updateFailures: { 'BULLPEN-127': 1 } });
+  const h = setup({ accepted: false, outcome: blockedOn(SHIPPED), updateFailures: { 'BULLPEN-127': 1 } });
   await h.beats(1);
   assert.deepEqual(h.updates.map((update) => update.id), ['BULLPEN-94', 'BULLPEN-95', 'BULLPEN-127', 'BULLPEN-127'], 'the retry lands');
   assert.equal(h.sent.length, 0, 'a passing glitch does not reach Kevin');
@@ -2151,7 +2151,16 @@ test('BULLPEN-424: a second try holds more; when every try is refused main fails
   await none.beats(2);
   assert.equal(none.runs.length, 3);
   assert.deepEqual(releaseStates(none), ['failed', 'abandoned', 'abandoned']);
-  assert.deepEqual(none.updates.map((update) => update.id), ['BULLPEN-94', 'BULLPEN-95', 'BULLPEN-127']);
+  assert.deepEqual(none.updates, [], 'BULLPEN-691: no ticket is blamed, so none is blocked');
+  assert.deepEqual(none.filed.map((filed) => [filed.status, filed.priority]), [['ready', 1]]);
+});
+
+test('BULLPEN-691: tickets in a refused release that names none are closed by the next good release', async () => {
+  const h = setup({ outcomes: [UNNAMED_REFUSAL], candidateFails: true });
+  await h.beats(1);
+  h.clock.head = NEXT_HEAD;
+  await h.beats(2);
+  assert.deepEqual(confirmedIn(h.records), ['BULLPEN-127', 'BULLPEN-94', 'BULLPEN-95']);
 });
 
 test('BULLPEN-424: a ticket the reviewer names in a try stays held in later tries and is the only one sent back', async () => {
