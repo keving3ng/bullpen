@@ -127,6 +127,7 @@ interface Setup {
   during?: ((step: 'auth' | 'bundle' | 'run' | 'settle') => void) | undefined;
   beside?: boolean;
   childDies?: AbortController;
+  paused?: { now: boolean };
   revokeFailures?: number;
 }
 
@@ -320,7 +321,7 @@ function setup(options: Setup = {}) {
       return closed;
     },
     judge: options.judge ?? (async ({ shipped }) => [...shipped]),
-    autonomyAllowed: async () => (autonomy.length > 1 ? autonomy.shift() : autonomy[0]) ?? true,
+    autonomyAllowed: async () => options.paused?.now === true ? false : (autonomy.length > 1 ? autonomy.shift() : autonomy[0]) ?? true,
     isTrustedAnchor: async (candidate) => candidate.createdBy === 'human',
     commitsSince: async () => (options.subjects ?? SUBJECTS).map((subject, index) => ({ sha: shaOf(index), subject })),
     run: async (input, signal) => {
@@ -2554,25 +2555,24 @@ test('BULLPEN-697: a reviewer refusal on the API credit records its cost, closes
 });
 
 test('BULLPEN-675: with a release test user, starts go on while the release is tested and are held from the pass until it is submitted', async () => {
-  const cases: Array<[string, (h: ReturnType<typeof setup>, autonomy: boolean[]) => void, string | undefined]> = [
+  const cases: Array<[string, (h: ReturnType<typeof setup>, paused: { now: boolean }) => void, string | undefined]> = [
     ['the runs end', () => undefined, undefined],
     ['the live release changes during the wait', (h) => { h.clock.base = 'f'.repeat(40); }, 'the live release changed since the review'],
-    ['automatic work is paused during the wait', (_h, autonomy) => { autonomy[0] = false; }, 'automatic work was paused'],
+    ['automatic work is paused during the wait', (_h, paused) => { paused.now = true; }, 'automatic work was paused'],
   ];
   for (const [name, change, dropped] of cases) {
     const active = [run('T-1', 'overpour')];
-    const autonomy = [true];
+    const paused = { now: false };
     const holds: Array<string | undefined> = [];
-    const options: Setup = { activeRuns: active, beside: true, finishesFirst: DEPLOYING, autonomy };
+    const options: Setup = { activeRuns: active, beside: true, finishesFirst: DEPLOYING, paused };
     const h = setup(options);
     options.during = (step) => { if (step === 'run') holds.push(h.job.holdReason()); };
-    options.autonomy = autonomy;
     await h.job.tick();
     const giveUpAt = Date.now() + 5_000;
     while (!h.stages().includes('release_waiting') && Date.now() < giveUpAt) await new Promise((resolve) => setTimeout(resolve, 2));
     assert.deepEqual(holds, [undefined], `${name}: starts are not held while the candidate is tested`);
     assert.match(h.job.holdReason() ?? '', /waits for the active runs to end/, `${name}: held once it passed`);
-    change(h, autonomy);
+    change(h, paused);
     active.length = 0;
     await h.job.runEnded();
     await h.job.whenIdle();
