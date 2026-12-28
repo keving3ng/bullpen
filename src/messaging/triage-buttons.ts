@@ -10,6 +10,8 @@ const MAX_BUTTON_LABEL_CHARS = 60;
 export interface TriageTap {
   eventId: number;
   optionIndex: number;
+  messageId?: number;
+  typed?: string;
 }
 
 export function triageNoticeRef(eventId: number): string {

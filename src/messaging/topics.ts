@@ -263,7 +263,7 @@ export interface GroupTapDeps {
   redactor: Redactor;
   notify: (notice: Notice) => Promise<NotifyResult>;
   ticketAnswers: (reply: KevinReply, origin: TurnOrigin) => Promise<string | undefined>;
-  captureTap: (data: string) => Promise<boolean>;
+  captureTap: (data: string, messageId: number) => Promise<boolean>;
   approveTap?: (data: string) => Promise<string | undefined>;
 }
 
@@ -276,7 +276,7 @@ export function createGroupTapHandler(deps: GroupTapDeps): (tap: OwnerButtonTap,
       await deps.notify({ kind: 'command_reply', text: approved, topic });
       return;
     }
-    if (await deps.captureTap(tap.data)) return;
+    if (await deps.captureTap(tap.data, tap.messageId)) return;
     const askTap = parseAskTap(tap.data);
     if (askTap === undefined) {
       appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: 'error', payload: { stage: 'telegram_group_button', message: 'unknown button' } });

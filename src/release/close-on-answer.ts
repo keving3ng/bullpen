@@ -7,6 +7,8 @@ import type { TurnOrigin } from '../leon/turn-context.js';
 import type { Notice } from '../messaging/notifier.js';
 import { RELEASE_ACTOR } from '../scheduler/self-start-rule.js';
 import { appendEvent } from '../store/events.js';
+import { kevinSaid } from '../off-kevin-list.js';
+import type { OffKevinList } from '../off-kevin-list.js';
 import { succeededReleasesFrom } from './store.js';
 
 const CLOSE_THEM_OPTION = 'Close them';
@@ -52,7 +54,7 @@ function closeRefusal(deps: CloseDeps, state: TicketState): string | undefined {
   return securityCloseRefusal(state.ticket) ?? refuseHeldTicket(deps.db, state.ticket.id, deps.now());
 }
 
-async function closeShipped(deps: CloseDeps, release: string, id: string): Promise<string | undefined> {
+async function closeShipped(deps: CloseDeps, release: string, id: string, tapped: OffKevinList): Promise<string | undefined> {
   const notLive = liveRefusal(deps, release, id);
   if (notLive !== undefined) return notLive;
   try {
@@ -60,7 +62,7 @@ async function closeShipped(deps: CloseDeps, release: string, id: string): Promi
     if (state.ticket.status === 'done') return undefined;
     const refusal = closeRefusal(deps, state);
     if (refusal !== undefined) return refusal;
-    const closure = { status: 'done', actor: 'kevin', reason: `Kevin tapped "${CLOSE_THEM_OPTION}" and its work is in live release ${release}`, ending: 'Its work shipped in a Bullpen release.' } as const;
+    const closure = { status: 'done', actor: 'kevin', reason: `Kevin tapped "${CLOSE_THEM_OPTION}" and its work is in live release ${release}`, ending: 'Its work shipped in a Bullpen release.', offKevinList: tapped } as const;
     await closeWithRecord(deps, state, closure, `Kevin tapped "${CLOSE_THEM_OPTION}".`);
     return undefined;
   } catch (error) {
@@ -70,11 +72,11 @@ async function closeShipped(deps: CloseDeps, release: string, id: string): Promi
   }
 }
 
-async function closeNamed(deps: ShippedCloseDeps, question: ShippedQuestion): Promise<string> {
+async function closeNamed(deps: ShippedCloseDeps, question: ShippedQuestion, tapped: OffKevinList): Promise<string> {
   const closed: string[] = [];
   const open: string[] = [];
   for (const id of question.tickets) {
-    const why = await closeShipped(deps, question.release, id);
+    const why = await closeShipped(deps, question.release, id, tapped);
     if (why === undefined) closed.push(id);
     else open.push(`${id} (${why})`);
   }
@@ -85,11 +87,11 @@ async function closeNamed(deps: ShippedCloseDeps, question: ShippedQuestion): Pr
 
 export function createShippedCloseHandler<Reply extends { askTap?: Tap }>(deps: ShippedCloseDeps, next: AnswerHandler<Reply>): AnswerHandler<Reply> {
   return async (reply, origin) => {
-    const tapped = origin.kind === 'kevin_telegram' && origin.tapped === true;
-    const question = tapped && reply.askTap !== undefined ? shippedQuestion(deps, reply.askTap) : undefined;
+    if (origin.kind !== 'kevin_telegram' || origin.tapped !== true || reply.askTap === undefined) return next(reply, origin);
+    const question = shippedQuestion(deps, reply.askTap);
     if (question === undefined) return next(reply, origin);
     try {
-      return `Bullpen (code, on Kevin's answer): ${await closeNamed(deps, question)}`;
+      return `Bullpen (code, on Kevin's answer): ${await closeNamed(deps, question, kevinSaid(origin.messageId, CLOSE_THEM_OPTION))}`;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       appendEvent(deps.db, deps.redactor, { actor: RELEASE_ACTOR, kind: 'error', payload: { stage: 'close_on_answer', message } });

@@ -6,7 +6,9 @@ import type { TicketState, WorkbenchClient, WorkbenchTicket } from '../clients/w
 import type { Notifier } from '../messaging/notifier.js';
 import type { TriageTap } from '../messaging/triage-buttons.js';
 import { appendEvent } from '../store/events.js';
+import { kevinSaid, whenOnKevinsList } from '../off-kevin-list.js';
 import type { Redactor } from '../store/redact.js';
+import type { OffKevinList } from '../off-kevin-list.js';
 import { modelAtApproval, ticketFingerprint } from './approval.js';
 import { storedBlockedQuestion } from './events.js';
 import type { BlockedQuestion } from './events.js';
@@ -37,6 +39,7 @@ interface Answer {
   optionIndex: number;
   eventId: number;
   via: string;
+  said: OffKevinList | undefined;
 }
 
 function isAnswered(db: DatabaseSync, eventId: number): boolean {
@@ -58,13 +61,15 @@ export function isOpenTriageQuestion(db: DatabaseSync, question: Pick<BlockedQue
   return !isWithdrawnButton(db, `triage:${question.eventId}:0`) && !isAnswered(db, question.eventId) && !isSuperseded(db, question.eventId, question.ticket);
 }
 
-function answerOf(db: DatabaseSync, tap: TriageTap, via: string): Answer | undefined {
+function answerOf({ db, redactor }: TriageTapDeps, tap: TriageTap, via: string): Answer | undefined {
   const question = storedBlockedQuestion(db, tap.eventId);
   const option = question?.options[tap.optionIndex];
   if (question === undefined || option === undefined) return undefined;
   if (!isOpenTriageQuestion(db, question)) return undefined;
   if (option === NOT_NOW_OPTION && saidNotNow(db, tap.eventId)) return undefined;
-  return { question, option, optionIndex: tap.optionIndex, eventId: tap.eventId, via };
+  const words = tap.typed ?? option;
+  const said = tap.messageId === undefined ? undefined : kevinSaid(tap.messageId, redactor.redact(words));
+  return { question, option, optionIndex: tap.optionIndex, eventId: tap.eventId, via, said };
 }
 
 function choiceComment(answer: Answer): string {
@@ -77,7 +82,7 @@ interface TapOutcome {
 }
 
 async function patchThenComment(deps: TriageTapDeps, state: TicketState, answer: Answer, write: AnswerWrite): Promise<TapOutcome> {
-  const updated = write.patch === undefined ? undefined : await deps.workbench.updateTicket(state.ticket.id, write.boundVersion, write.patch);
+  const updated = write.patch === undefined ? undefined : await deps.workbench.updateTicket(state.ticket.id, write.boundVersion, { ...write.patch, ...whenOnKevinsList(state, answer.said) });
   await deps.workbench.comment(state.ticket.id, choiceComment(answer), NEXT_AGENT_NOTE);
   return { result: write.result, updated };
 }
@@ -161,7 +166,7 @@ async function applyToBlockedTicket(deps: TriageTapDeps, answer: Answer): Promis
 
 async function answerTap(deps: TriageTapDeps, tap: TriageTap, via: string = VIA_TAP): Promise<TapReply | undefined> {
   if (isWithdrawnButton(deps.db, `triage:${tap.eventId}:${tap.optionIndex}`)) return undefined;
-  const answer = answerOf(deps.db, tap, via);
+  const answer = answerOf(deps, tap, via);
   if (answer === undefined) return undefined;
   try {
     return await applyToBlockedTicket(deps, answer);

@@ -4,6 +4,8 @@ import type { TicketState, WorkbenchClient, WorkbenchTicket } from '../clients/w
 import { withProofBlock } from '../coordinator/proof-block.js';
 import type { ProofLines } from '../coordinator/proof-block.js';
 import { appendEvent } from '../store/events.js';
+import { offKevinListField, whenOnKevinsList, withdrawnBecause } from '../off-kevin-list.js';
+import type { OffKevinList } from '../off-kevin-list.js';
 import type { Redactor } from '../store/redact.js';
 
 export type ClosingStatus = 'done' | 'cancelled';
@@ -26,6 +28,7 @@ export interface Closure {
   actor: CloseActor;
   reason: string;
   ending?: string;
+  offKevinList?: OffKevinList | undefined;
 }
 
 export function securityCloseRefusal(ticket: Pick<WorkbenchTicket, 'labels'>): string | undefined {
@@ -33,6 +36,7 @@ export function securityCloseRefusal(ticket: Pick<WorkbenchTicket, 'labels'>): s
   return isSecurity ? SECURITY_CLOSE_REFUSAL : undefined;
 }
 
+const CLOSE_TAKEN_BACK = 'Bullpen could not close the ticket, so it took back the wait it had only set for that close';
 const NO_RUN = 'n/a: closed by Bullpen without a coordinator run or release';
 const NO_CHECK_AT_CLOSE = 'n/a: Bullpen ran no check of its own when it closed this ticket';
 
@@ -75,7 +79,7 @@ async function doneThroughBlocked(deps: CloseDeps, ticket: WorkbenchTicket, patc
   try {
     return await deps.workbench.updateTicket(ticket.id, held.version, patch);
   } catch (error) {
-    await deps.workbench.updateTicket(ticket.id, held.version, { status: 'needs_spec', blocker: null });
+    await deps.workbench.updateTicket(ticket.id, held.version, { status: 'needs_spec', blocker: null, ...offKevinListField(withdrawnBecause(CLOSE_TAKEN_BACK)) });
     throw error;
   }
 }
@@ -84,8 +88,8 @@ export async function closeWithRecord(deps: CloseDeps, state: TicketState, closu
   const { id, version, status: previousStatus } = state.ticket;
   const patch = closingPatch(closure, deps.now().toISOString().slice(0, 10));
   const closed = closure.status === 'done' && previousStatus === 'needs_spec'
-    ? await doneThroughBlocked(deps, state.ticket, patch)
-    : await deps.workbench.updateTicket(id, version, patch);
+    ? await doneThroughBlocked(deps, state.ticket, { ...patch, ...offKevinListField(closure.offKevinList) })
+    : await deps.workbench.updateTicket(id, version, { ...patch, ...whenOnKevinsList(state, closure.offKevinList) });
   appendEvent(deps.db, deps.redactor, {
     actor: closure.actor,
     kind: 'ticket_closed',

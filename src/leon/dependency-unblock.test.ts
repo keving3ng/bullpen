@@ -88,7 +88,7 @@ test('a dependency-blocked ticket goes Ready once its dependency is done (BULLPE
   assert.deepEqual(await h.run(), ['BULLPEN-63 (BULLPEN-62 done)', 'BULLPEN-39 (BULLPEN-62 done)']);
   assert.deepEqual(h.updates.map(([id, patch]) => [id, patch]), [
     ['BULLPEN-63', { status: 'ready', blocker: null }],
-    ['BULLPEN-39', { status: 'ready', blocker: null }],
+    ['BULLPEN-39', { status: 'ready', blocker: null, off_kevin_list: { withdrawn: 'The ticket it waited on, BULLPEN-62, is done, so there is nothing left to answer.' } }],
   ]);
   assert.match(h.comments[0] ?? '', /dependency BULLPEN-62 is done/);
   assert.equal(listEvents(h.db, 0, 1000).filter((event) => event.kind === 'ticket_decision').length, 2);
@@ -238,7 +238,7 @@ test('a user-owned dependency blocker clears when its dependency is done', async
     'BULLPEN-39': { status: 'blocked', blocker: waitsOn('BULLPEN-62', 'user') },
   });
   assert.deepEqual(await h.run(), ['BULLPEN-39 (BULLPEN-62 done)']);
-  assert.deepEqual(h.updates, [['BULLPEN-39', { status: 'ready', blocker: null }]]);
+  assert.deepEqual(h.updates, [['BULLPEN-39', { status: 'ready', blocker: null, off_kevin_list: { withdrawn: 'The ticket it waited on, BULLPEN-62, is done, so there is nothing left to answer.' } }]]);
 });
 
 test('each auto-clear guard refuses: cause, managed project, human-step/human-only, owner, protected project', async () => {
@@ -291,4 +291,13 @@ test('full sweeps are rate-bounded; project-scoped sweeps after a run end always
   clock += FULL_SWEEP_INTERVAL_MS;
   await sweep();
   assert.equal(lists, 3);
+});
+
+test('BULLPEN-711: a wait on Kevin handed back to triage because its task was cancelled says it no longer applies', async () => {
+  const h = harness({
+    'BULLPEN-62': { status: 'cancelled' },
+    'BULLPEN-39': { status: 'blocked', blocker: waitsOn('BULLPEN-62', 'user') },
+  });
+  await h.run();
+  assert.deepEqual(h.updates, [['BULLPEN-39', { status: 'needs_spec', blocker: null, off_kevin_list: { withdrawn: 'The ticket it waited on, BULLPEN-62, was cancelled, so the wait no longer applies; triage asks again if it still needs Kevin.' } }]]);
 });

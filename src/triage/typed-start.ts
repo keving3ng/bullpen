@@ -85,11 +85,11 @@ export interface TypedStartDeps {
   notify: (notice: { kind: 'command_reply'; text: string }) => Promise<unknown>;
 }
 
-export function createTypedStartHandler(deps: TypedStartDeps): (text: string) => Promise<boolean> {
-  return async (text) => {
+export function createTypedStartHandler(deps: TypedStartDeps): (text: string, messageId: number) => Promise<boolean> {
+  return async (text, messageId) => {
     const found = typedStartOf(deps.db, text, deps.now());
     if (found === undefined) return false;
-    if (found.kind === 'start') await deps.tap(found.tap, true);
+    if (found.kind === 'start') await deps.tap({ ...found.tap, messageId, typed: text }, true);
     else await deps.notify({ kind: 'command_reply', text: found.text });
     return true;
   };

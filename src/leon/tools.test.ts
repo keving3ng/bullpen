@@ -2148,7 +2148,8 @@ test('BULLPEN-143: release_blocked_ticket moves a blocked ticket to Ready on Kev
     const ok = setup(typed, 'blocked', owner);
     const result = await call(ok, 'release_blocked_ticket', { id: 'POUR-1', kevins_words: 'accept it as is' });
     assert.match(result.text, /^Bullpen \(code\): POUR-1 moved to Ready with the blocker cleared/, owner);
-    assert.deepEqual(ok.updated, [['POUR-1', 1, { status: 'ready', blocker: null }]], owner);
+    const answered = owner === 'user' ? { off_kevin_list: { answer: { message_id: 1, words: 'POUR-1: accept it as is' } } } : {};
+    assert.deepEqual(ok.updated, [['POUR-1', 1, { status: 'ready', blocker: null, ...answered }]], `BULLPEN-711: ${owner}`);
     assert.match(ok.comments[0]?.[1] ?? '', /^Kevin's words \(Telegram, [0-9-]+\): "accept it as is"\./, owner);
     assert.deepEqual(ok.shapes, [{ type: 'note', to: 'the next agent' }], `BULLPEN-621: ${owner}`);
     assert.equal(events(ok.db).find((event) => event.kind === 'ticket_decision')?.ticket, 'POUR-1', owner);
@@ -2369,4 +2370,20 @@ test('Leon\'s dispatch gives the plain reason for an open-volleyball ticket and 
   const result = await call(h, 'dispatch', { project: 'open-volleyball-analysis', ticket: 'OPENVBALL-4' });
   assert.equal(result.text, `refused: ${HELD_PROJECT_REASON}`);
   assert.equal(h.dispatched.length, 0);
+});
+
+test('BULLPEN-711: a close of a ticket waiting on Kevin sends his order as typed, or Leon\'s reason as a withdrawal', async () => {
+  const cases: Array<[TurnOrigin, Record<string, unknown>]> = [
+    [{ kind: 'kevin_telegram', messageId: 41, text: 'cancel POUR-1' }, { answer: { message_id: 41, words: 'cancel POUR-1' } }],
+    [{ kind: 'kevin_telegram', messageId: 42, text: 'how is the queue?' }, { withdrawn: 'Leon closed it as cancelled: superseded' }],
+    [{ kind: 'system' }, { withdrawn: 'Leon closed it as cancelled: superseded' }],
+  ];
+  for (const [origin, expected] of cases) {
+    const h = harness();
+    h.turn.begin(origin);
+    h.setTicketStatus('blocked');
+    h.setBlocker({ cause: 'user_input', reason: 'Which one?', resolutionOwner: 'user' });
+    await call(h, 'update_ticket', { id: 'POUR-1', version: 1, status: 'cancelled', reason: 'superseded' });
+    assert.deepEqual((h.updated[0]?.[2] as Record<string, unknown> | undefined)?.['off_kevin_list'], expected, origin.kind);
+  }
 });

@@ -2,6 +2,7 @@ import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import { NEXT_AGENT_NOTE } from '../clients/comment-parts.js';
 import { appendEvent } from '../store/events.js';
+import { kevinAnswerOf, whenOnKevinsList } from '../off-kevin-list.js';
 import { answerAllows, isReleaseYes } from './kevin-words.js';
 import { liftElsewhereHold, releaseRefusal } from './ticket-decisions.js';
 import { isTypedByKevin } from './turn-context.js';
@@ -41,7 +42,8 @@ export function buildReleaseBlockedTool(deps: LeonToolDeps): SdkMcpToolDefinitio
       const id = state.ticket.id;
       const refusal = releaseRefusal(state, deps.projects);
       if (refusal !== undefined) return refuse(id, refusal, `refused: ${id} stays as it is: ${refusal}`);
-      await deps.workbench.updateTicket(id, state.ticket.version, { status: 'ready', blocker: null });
+      const said = kevinAnswerOf(origin, words);
+      await deps.workbench.updateTicket(id, state.ticket.version, { status: 'ready', blocker: null, ...whenOnKevinsList(state, said) });
       liftElsewhereHold(deps.db, deps.redactor, id, deps.now?.() ?? new Date());
       const day = (deps.now?.() ?? new Date()).toISOString().slice(0, 10);
       let commented = true;

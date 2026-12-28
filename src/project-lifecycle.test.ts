@@ -64,6 +64,7 @@ test('BULLPEN-199: TV-16 goes back to Ready once with Kevin\'s decision; anythin
   assert.deepEqual(await requeueCodeLifecycleTickets(blocked.deps), ['TV-16']);
   assert.equal(blocked.updates[0]?.['status'], 'ready');
   assert.equal(blocked.updates[0]?.['blocker'], null);
+  assert.deepEqual(blocked.updates[0]?.['off_kevin_list'], { withdrawn: 'Kevin already answered on 2026-12-15: "Let runs there change code". Bullpen is applying that answer.' }, 'BULLPEN-711');
   assert.match(String(blocked.updates[0]?.['acceptance']), /^Files are private\.\n\nKevin's decision \(2026-12-15\): "Let runs there change code"/);
   assert.match(blocked.comments[0] ?? '', /moved the ticket to Ready/);
   assert.deepEqual(await requeueCodeLifecycleTickets(blocked.deps), [], 'only once');
