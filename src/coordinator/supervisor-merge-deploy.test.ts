@@ -39,7 +39,7 @@ async function sweep(h: Harness): Promise<string[]> {
 const scheduled = (h: Harness): number => h.events().filter((e) => e.kind === 'blocked' && e.payload['deployRetryCommit'] === MERGED).length;
 
 function mergeSeenAgain(h: Harness, runId: string): void {
-  h.db.prepare('INSERT INTO pr_watches (run_id, project, ticket, pr_url, since, unreachable_since, verified) VALUES (?, ?, ?, ?, ?, NULL, 1)')
+  h.db.prepare('INSERT INTO pr_watches (run_id, project, ticket, pr_url, since, unreachable_since) VALUES (?, ?, ?, ?, ?, NULL)')
     .run(runId, 'overpour', TICKET_ID, 'https://github.com/keving3ng/overpour/pull/12', new Date().toISOString());
 }
 
@@ -199,4 +199,23 @@ test('BULLPEN-620: a deploy-only run that needs a Keg config change asks for a m
   const patch = patches(h).at(-1) ?? {};
   assert.equal(patch['depends_on'], undefined);
   assert.match(String((patch['blocker'] as Record<string, unknown>)['reason']), /INFRA-9[^]*by hand/);
+});
+
+test('BULLPEN-620: a merged revert pull request is deployed too, and within a day of the first deploy it is blocked for a manual one', async () => {
+  const revert = { headRef: `revert/${TICKET_ID}` };
+  const fresh = kegPrHarness({ pullViews: [pullView(revert), pullView({ ...revert, state: 'closed', merged: true, mergeCommitSha: MERGED })] });
+  await dispatchAndWait(fresh);
+  await fresh.sup.recheckPullRequests();
+  assert.equal(scheduled(fresh), 1);
+  assert.deepEqual(await sweep(fresh), [TICKET_ID]);
+
+  const reverted = pullView({ ...revert, state: 'closed', merged: true, mergeCommitSha: 'b'.repeat(40) });
+  const { h } = await mergeThePull({ pullViews: [pullView(), MERGED_PULL, reverted], results: [PR_DONE_RESULT, DEPLOYED, PR_DONE_RESULT] });
+  await sweep(h);
+  await dispatchAndWait(h);
+  await dispatchAndWait(h);
+  const patch = patches(h).at(-1) ?? {};
+  assert.equal(patch['status'], 'blocked');
+  assert.match(String((patch['blocker'] as Record<string, unknown>)['reason']), new RegExp(`${'b'.repeat(40)}[^]*by hand`));
+  assert.deepEqual(await sweep(h), []);
 });
