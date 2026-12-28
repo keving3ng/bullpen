@@ -811,6 +811,7 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: 'self_releases', column: 'notes', definition: 'TEXT' },
   { table: 'self_releases', column: 'reviewed_files', definition: 'TEXT' },
   { table: 'self_releases', column: 'shipped_commits', definition: 'TEXT' },
+  { table: 'self_releases', column: 'reverted', definition: 'TEXT' },
   { table: 'self_releases', column: 'review', definition: 'TEXT' },
   { table: 'self_releases', column: 'findings', definition: 'TEXT' },
   { table: 'self_releases', column: 'candidate_branch', definition: 'TEXT' },

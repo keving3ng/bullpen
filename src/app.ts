@@ -155,6 +155,7 @@ import { approveTapReply, createBoardroomAskRunner, loadApproveToken } from './m
 import { runtimeDigestLine } from './runtime-parts.js';
 import { grantOverrideOnTap } from './usage/override-offers.js';
 import { createDependencySweeper } from './leon/dependency-unblock.js';
+import { createShippedCloseHandler } from './release/close-on-answer.js';
 import { createTicketAnswerHandler } from './leon/ticket-decisions.js';
 import { createTelegram } from './telegram.js';
 import { createSelfStartCheck } from './scheduler/sensitivity-check.js';
@@ -1127,12 +1128,13 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     },
     onError: (message) => appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'warn', payload: { stage: 'telegram_typing', message } }),
   });
-  const ticketAnswers = createTicketAnswerHandler({
+  const ticketDecisions = createTicketAnswerHandler({
     db, redactor, projects: config.projects, workbench: leonWorkbench, now,
     ...(approveAsks === undefined ? {} : {
       recordKevinDecision: (ticket: string, what: string, outcome: string) => approveAsks.recordDecision(ticket, what, outcome, String(config.telegramOwnerId)),
     }),
   });
+  const ticketAnswers = createShippedCloseHandler({ db, redactor, workbench: leonWorkbench, now, notify: (notice) => notifier.notify(notice) }, ticketDecisions);
   const handleTriageTap = createTriageTapHandler({
     db, redactor, workbench: triageWorkbench, notifier,
     startNow: (ticket) => startApprovedTicket({

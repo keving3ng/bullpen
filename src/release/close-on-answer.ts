@@ -1,0 +1,97 @@
+import { WorkbenchError } from '../clients/workbench.js';
+import type { TicketState } from '../clients/workbench.js';
+import { refuseHeldTicket } from '../holds.js';
+import { closeWithRecord, securityCloseRefusal } from '../leon/ticket-close.js';
+import type { CloseDeps } from '../leon/ticket-close.js';
+import type { TurnOrigin } from '../leon/turn-context.js';
+import type { Notice } from '../messaging/notifier.js';
+import { RELEASE_ACTOR } from '../scheduler/self-start-rule.js';
+import { appendEvent } from '../store/events.js';
+import { succeededReleasesFrom } from './store.js';
+
+const CLOSE_THEM_OPTION = 'Close them';
+export const LEFT_OPEN_OPTIONS: readonly string[] = [CLOSE_THEM_OPTION, 'Leave them open'];
+
+interface ShippedQuestion {
+  release: string;
+  tickets: string[];
+}
+
+export interface ShippedCloseDeps extends CloseDeps {
+  notify: (notice: Notice) => Promise<unknown>;
+}
+
+interface Tap {
+  eventId: number;
+  optionIndex: number;
+}
+
+type AnswerHandler<Reply> = (reply: Reply, origin: TurnOrigin) => Promise<string | undefined>;
+
+function shippedQuestion(deps: CloseDeps, tap: Tap): ShippedQuestion | undefined {
+  const row = deps.db.prepare("SELECT payload FROM events WHERE id = ? AND kind = 'ask' AND actor = ?").get(tap.eventId, RELEASE_ACTOR);
+  if (row === undefined) return undefined;
+  const payload = JSON.parse(String(row['payload'])) as { options?: string[]; tickets?: string[]; shippedIn?: string };
+  if (payload.shippedIn === undefined || payload.options?.[tap.optionIndex] !== CLOSE_THEM_OPTION) return undefined;
+  return { release: payload.shippedIn, tickets: payload.tickets ?? [] };
+}
+
+function isLive(deps: CloseDeps, release: string, ticket: string): boolean {
+  let live = false;
+  for (const each of succeededReleasesFrom(deps.db, release)) {
+    if (each.reverted.includes(ticket)) live = false;
+    else if (each.tickets.includes(ticket)) live = true;
+  }
+  return live;
+}
+
+function closeRefusal(deps: CloseDeps, state: TicketState): string | undefined {
+  if (state.ticket.status === 'cancelled') return 'it was cancelled';
+  if (state.claimActive === true) return 'someone is working on it';
+  return securityCloseRefusal(state.ticket) ?? refuseHeldTicket(deps.db, state.ticket.id, deps.now());
+}
+
+async function closeShipped(deps: CloseDeps, release: string, id: string): Promise<string | undefined> {
+  if (!isLive(deps, release, id)) return 'its work is not in the live release';
+  try {
+    const state = await deps.workbench.getTicketState(id);
+    if (state.ticket.status === 'done') return undefined;
+    const refusal = closeRefusal(deps, state);
+    if (refusal !== undefined) return refusal;
+    const closure = { status: 'done', actor: 'kevin', reason: `Kevin tapped "${CLOSE_THEM_OPTION}" and its work is in live release ${release}`, ending: 'Its work shipped in a Bullpen release.' } as const;
+    await closeWithRecord(deps, state, closure, `Kevin tapped "${CLOSE_THEM_OPTION}".`);
+    return undefined;
+  } catch (error) {
+    if (!(error instanceof WorkbenchError)) throw error;
+    appendEvent(deps.db, deps.redactor, { actor: RELEASE_ACTOR, kind: 'error', ticket: id, payload: { stage: 'close_on_answer', message: error.message } });
+    return `Workbench answered ${error.status}`;
+  }
+}
+
+async function closeNamed(deps: ShippedCloseDeps, question: ShippedQuestion): Promise<string> {
+  const closed: string[] = [];
+  const open: string[] = [];
+  for (const id of question.tickets) {
+    const why = await closeShipped(deps, question.release, id);
+    if (why === undefined) closed.push(id);
+    else open.push(`${id} (${why})`);
+  }
+  const report = [...(closed.length === 0 ? [] : [`Closed as done: ${closed.join(', ')}.`]), ...(open.length === 0 ? [] : [`Not closed: ${open.join('; ')}.`])].join('\n');
+  await deps.notify({ kind: 'command_reply', text: report });
+  return report;
+}
+
+export function createShippedCloseHandler<Reply extends { askTap?: Tap }>(deps: ShippedCloseDeps, next: AnswerHandler<Reply>): AnswerHandler<Reply> {
+  return async (reply, origin) => {
+    const tapped = origin.kind === 'kevin_telegram' && origin.tapped === true;
+    const question = tapped && reply.askTap !== undefined ? shippedQuestion(deps, reply.askTap) : undefined;
+    if (question === undefined) return next(reply, origin);
+    try {
+      return `Bullpen (code, on Kevin's answer): ${await closeNamed(deps, question)}`;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      appendEvent(deps.db, deps.redactor, { actor: RELEASE_ACTOR, kind: 'error', payload: { stage: 'close_on_answer', message } });
+      return `Bullpen (code, on Kevin's answer): closing failed part way: ${message}`;
+    }
+  };
+}

@@ -23,6 +23,7 @@ export interface Closure {
   status: ClosingStatus;
   actor: CloseActor;
   reason: string;
+  ending?: string;
 }
 
 export function securityCloseRefusal(ticket: Pick<WorkbenchTicket, 'labels'>): string | undefined {
@@ -33,7 +34,7 @@ export function securityCloseRefusal(ticket: Pick<WorkbenchTicket, 'labels'>): s
 function closingPatch(closure: Closure, day: string): Record<string, unknown> {
   const why = `Closed by Bullpen (${closure.actor === 'kevin' ? "Kevin's answer" : 'Leon'}, ${day}): ${closure.reason}`;
   if (closure.status === 'cancelled') return { status: closure.status, blocker: null, cancellation: { resolution: 'cancelled', reason: why } };
-  return { status: closure.status, blocker: null, result: `${why}. No coordinator run or release.`, retroactive_reason: why };
+  return { status: closure.status, blocker: null, result: `${why}. ${closure.ending ?? 'No coordinator run or release.'}`, retroactive_reason: why };
 }
 
 async function commentOrLog(deps: CloseDeps, ticket: string, body: string): Promise<void> {

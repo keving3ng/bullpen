@@ -17,6 +17,7 @@ export interface ReleaseRow {
   anchor: string;
   closable: string[];
   untrusted: string[];
+  reverted: string[];
   commits: string[];
   closeAttempts: number;
   state: OpenReleaseState | EndedReleaseState;
@@ -35,6 +36,7 @@ export interface NewRelease {
   anchor: string;
   closable: readonly string[];
   untrusted: readonly string[];
+  reverted?: readonly string[];
   commits?: readonly string[];
 }
 
@@ -73,6 +75,7 @@ function rowOf(raw: Record<string, unknown>): ReleaseRow {
     anchor: String(raw['anchor']),
     closable: idList(raw['closable']),
     untrusted: idList(raw['untrusted']),
+    reverted: idList(raw['reverted'] ?? '[]'),
     commits: idList(raw['shipped_commits'] ?? '[]'),
     closeAttempts: Number(raw['close_attempts'] ?? 0),
     state: String(raw['state']) as ReleaseRow['state'],
@@ -96,7 +99,7 @@ export function finishedReleaseIds(db: DatabaseSync): Set<string> {
 
 export function insertRelease(db: DatabaseSync, release: NewRelease): void {
   db.prepare(
-    "INSERT INTO self_releases (id, started_at, head, tickets, anchor, closable, untrusted, shipped_commits, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'preparing')",
+    "INSERT INTO self_releases (id, started_at, head, tickets, anchor, closable, untrusted, shipped_commits, reverted, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'preparing')",
   ).run(
     release.id,
     release.startedAt,
@@ -106,6 +109,7 @@ export function insertRelease(db: DatabaseSync, release: NewRelease): void {
     JSON.stringify(release.closable),
     JSON.stringify(release.untrusted),
     JSON.stringify(release.commits ?? []),
+    JSON.stringify(release.reverted ?? []),
   );
 }
 
@@ -248,6 +252,12 @@ export function newestRefusedId(db: DatabaseSync): string | undefined {
 export function releasedCommits(db: DatabaseSync): Set<string> {
   const rows = db.prepare("SELECT head, shipped_commits FROM self_releases WHERE state = 'succeeded'").all();
   return new Set(rows.flatMap((raw) => [String(raw['head']), ...idList(raw['shipped_commits'] ?? '[]')]));
+}
+
+export function succeededReleasesFrom(db: DatabaseSync, id: string): ReleaseRow[] {
+  const releases = db.prepare("SELECT * FROM self_releases WHERE state = 'succeeded' ORDER BY started_at, rowid").all().map(rowOf);
+  const first = releases.findIndex((release) => release.id === id);
+  return first < 0 ? [] : releases.slice(first);
 }
 
 export function latestLiveRelease(db: DatabaseSync): ReleaseRow | undefined {

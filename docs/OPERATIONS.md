@@ -871,6 +871,12 @@ whose only untrusted tickets are unknown to Workbench is not released (as for ma
 main's head's `held_tickets` too, and the next main commit starts over. A candidate's record lists
 the main commits every live candidate before it shipped too, so chained candidates never ship or name them twice.
 
+**"Close them" (BULLPEN-488).** When a live release leaves tickets open and asks, Kevin's own tap on `Close them` on
+that question closes each named ticket as done, in code, if its work is in that release or a later one and was not
+reverted. A ticket that is cancelled, claimed, held or labelled security, or that Workbench refuses, stays open and is
+named with the reason. Typed replies close nothing this way, and questions asked before this shipped have no release
+stored, so a tap on them closes nothing.
+
 ### Release now: `/ship` (BULLPEN-376)
 
 Kevin's exact `/ship`, typed in his own Telegram chat (the owner gate; never a voice transcript, a forward or a

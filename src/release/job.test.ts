@@ -49,6 +49,9 @@ import type { PacerDenial } from '../usage/pacer.js';
 import { REFUSAL_COMMENT_PREFIX } from './refusal-report.js';
 import { hasCancelRequest } from '../triage/cancel-request.js';
 import { hasRecordedAnswer } from '../triage/recorded-answers.js';
+import { parseAskTap } from '../messaging/ask-buttons.js';
+import type { TurnOrigin } from '../leon/turn-context.js';
+import { createShippedCloseHandler } from './close-on-answer.js';
 
 const START = new Date('2026-12-12T15:00:00Z');
 const HEAD = 'a'.repeat(40);
@@ -698,6 +701,42 @@ test('BULLPEN-583: a live release offers only trusted tickets blocked on the rel
     assert.equal(h.sent.length, untrusted ? 1 : 0, name);
     if (untrusted) assert.match(h.sent[0] ?? '', /^BULLPEN-127\n\n⚠ Bullpen's update is live, with some work left open\nIt carries a change a trusted creator did not file/);
   }
+});
+
+test('BULLPEN-488: his tap on "Close them" closes each named ticket whose work is live and reports the rest; nothing else closes anything', async () => {
+  const untrusted: FakeTicket = { ...WAITING, createdBy: UNTRUSTED_CREATOR };
+  const tickets: Record<string, FakeTicket> = { 'BULLPEN-94': WAITING, 'BULLPEN-95': untrusted, 'BULLPEN-127': { ...untrusted, labels: ['security'] }, 'BULLPEN-128': untrusted, 'BULLPEN-129': untrusted, 'BULLPEN-130': untrusted };
+  const h = setup({ tickets, subjects: ['BULLPEN-94: a', 'BULLPEN-95: b', 'BULLPEN-127: c', 'BULLPEN-128: d', 'BULLPEN-129: e', 'BULLPEN-130: f', 'Revert "BULLPEN-128: d"'], status: { workbench_task_id: 'BULLPEN-95' } });
+  await h.beats(2);
+  const askTap = parseAskTap(askButtonData(h.db));
+  assert.ok(askTap);
+  const closed: string[] = [];
+  const reports: string[] = [];
+  const handler = createShippedCloseHandler({
+    db: h.db, redactor: new Redactor(), now: () => new Date(START), notify: async (notice) => { reports.push(notice.text); },
+    workbench: {
+      getTicketState: async (id: string) => ({ ticket: ticket(id, tickets[id]), claimActive: id === 'BULLPEN-130', blocker: undefined, retypedByAgent: false }),
+      updateTicket: async (id: string, _version: number, patch: Record<string, unknown>) => {
+        if (id === 'BULLPEN-129') throw new WorkbenchError('conflict', 409);
+        closed.push(`${id} ${String(patch['status'])}`);
+        return ticket(id, tickets[id]);
+      },
+      comment: async () => {},
+    },
+  }, async (_reply: { askTap?: { eventId: number; optionIndex: number } }) => 'passed on');
+  const tap: TurnOrigin = { kind: 'kevin_telegram', messageId: 1, text: 'Close them', tapped: true };
+  const others: Array<[string, { askTap?: { eventId: number; optionIndex: number } }, TurnOrigin]> = [
+    ['typed', {}, { kind: 'kevin_telegram', messageId: 1, text: 'Close them' }],
+    ['the other button', { askTap: { ...askTap, optionIndex: 1 } }, tap],
+    ['another question', { askTap: { eventId: askTap.eventId + 1000, optionIndex: 0 } }, tap],
+    ['the button id without his tap', { askTap }, { kind: 'kevin_telegram', messageId: 1, text: 'Close them' }],
+  ];
+  for (const [name, reply, origin] of others) assert.equal(await handler(reply, origin), 'passed on', name);
+  assert.deepEqual(closed, []);
+
+  await handler({ askTap }, tap);
+  assert.deepEqual(closed, ['BULLPEN-95 done']);
+  assert.match(reports[0] ?? '', /^Closed as done: BULLPEN-95\.\nNot closed: BULLPEN-127 \(.*security.*\); BULLPEN-128 \(its work is not in the live release\); BULLPEN-129 \(Workbench answered 409\); BULLPEN-130 \(someone is working on it\)\.$/);
 });
 
 test('BULLPEN-201: a live release tells Workbench the commits it carries; a passing failure is retried, a refusal is told once', async () => {

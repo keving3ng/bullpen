@@ -40,6 +40,7 @@ import type { CloseJudge } from './judge.js';
 import type { CloseOutcome } from './close.js';
 import { recordSelfDeploys } from './approval-rate.js';
 import type { MainCommit } from './history.js';
+import { LEFT_OPEN_OPTIONS } from './close-on-answer.js';
 import { chooseAnchor, decidedByKeg, KEG_VERDICT_STATES, kegReadiness, releaseTickets, releaseTitle, revertedTickets } from './plan.js';
 import { unknownTicketNotice } from './unknown-notice.js';
 import { recordLive } from './live-record.js';
@@ -107,7 +108,6 @@ async function sendBackHeldOrNull(deps: Parameters<typeof sendBackHeld>[0], id: 
   }
 }
 
-const LEFT_OPEN_OPTIONS = ['Close them', 'Leave them open'] as const;
 const UNKNOWN_TICKET_OPTIONS = ['Leon files the missing ticket', 'I ship main myself', 'Not now'] as const;
 const NO_TRUSTED_TICKET_OPTIONS = ['Leon files a ticket for this work', 'Not now'] as const;
 export const RELEASE_PRIORITY = 1;
@@ -959,7 +959,7 @@ export class ReleaseJob {
     return true;
   }
 
-  private newRelease(plan: Plan): { id: string; startedAt: string; head: string; tickets: string[]; anchor: string; closable: string[]; untrusted: string[]; commits: string[] } {
+  private newRelease(plan: Plan): { id: string; startedAt: string; head: string; tickets: string[]; anchor: string; closable: string[]; untrusted: string[]; reverted: string[]; commits: string[] } {
     return {
       id: randomBytes(RELEASE_ID_BYTES).toString('hex'),
       startedAt: this.deps.now().toISOString(),
@@ -968,6 +968,7 @@ export class ReleaseJob {
       anchor: plan.anchor,
       closable: plan.closable,
       untrusted: plan.untrusted,
+      reverted: plan.reverted,
       commits: plan.commits.map((commit) => commit.sha),
     };
   }
@@ -1674,7 +1675,7 @@ export class ReleaseJob {
         ref: `release:${selfDeployId}:untrusted`,
         tickets: untrusted.map((id) => ({ id })),
         text: `⚠ Bullpen's update is live, with some work left open\nIt carries ${untrusted.length === 1 ? 'a change' : `${untrusted.length} changes`} a trusted creator did not file, so Bullpen did not close ${untrusted.length === 1 ? 'it' : 'them'}. Close ${untrusted.length === 1 ? 'it' : 'them'} if the work is right?`,
-      }, LEFT_OPEN_OPTIONS);
+      }, LEFT_OPEN_OPTIONS, untrusted, row.id);
     }
     if (outcome.failed.length === 0) return;
     const stranded = outcome.failed.map((failure) => failure.ticket);
@@ -1683,7 +1684,7 @@ export class ReleaseJob {
       ref: `release:${selfDeployId}:stranded`,
       tickets: stranded.map((id) => ({ id })),
       text: `⚠ Bullpen's update is live, but some work would not close\nBullpen tried ${MAX_CLOSE_ATTEMPTS} times to close ${stranded.length === 1 ? 'one finished item' : `${stranded.length} finished items`}. Close ${stranded.length === 1 ? 'it' : 'them'} now?`,
-    }, LEFT_OPEN_OPTIONS);
+    }, LEFT_OPEN_OPTIONS, stranded, row.id);
   }
 
   private redactedReview(review: ReleaseReview | undefined): ReleaseReview | undefined {
@@ -1819,9 +1820,9 @@ export class ReleaseJob {
     return row;
   }
 
-  private async askOnce(ask: Omit<Notice, 'kind' | 'buttons'> & { ref: string; message: MessageId }, options: readonly string[], named: readonly string[] = (ask.tickets ?? []).map((heading) => heading.id)): Promise<void> {
+  private async askOnce(ask: Omit<Notice, 'kind' | 'buttons'> & { ref: string; message: MessageId }, options: readonly string[], named: readonly string[] = (ask.tickets ?? []).map((heading) => heading.id), shippedIn?: string): Promise<void> {
     if (this.deps.notify === undefined || noticeRecorded(this.deps.db, 'question', ask.ref)) return;
-    const askId = appendEvent(this.deps.db, this.deps.redactor, { actor: RELEASE_ACTOR, kind: 'ask', payload: { question: ask.text, options, ...(named.length === 0 ? {} : { tickets: named }) } });
+    const askId = appendEvent(this.deps.db, this.deps.redactor, { actor: RELEASE_ACTOR, kind: 'ask', payload: { question: ask.text, options, ...(named.length === 0 ? {} : { tickets: named }), ...(shippedIn === undefined ? {} : { shippedIn }) } });
     const tickets = (ask.tickets ?? []).map((heading) => heading.id);
     await this.noticeOnce({ ...ask, kind: 'question', buttons: askButtons(askId, options), decision: { tickets, key: ask.ref } });
   }
