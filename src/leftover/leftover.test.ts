@@ -12,7 +12,7 @@ import { nextClaim, type QueueDeps } from './queue.js';
 import { openDatabase } from '../store/db.js';
 import { upsertHold } from '../store/holds.js';
 import { appendEvent } from '../store/events.js';
-import { checkDigest, SELF_START_CHECK_EVENT, type CheckVerdict } from '../scheduler/self-start-rule.js';
+import { verdictDigest, SELF_START_CHECK_EVENT, type CheckVerdict } from '../scheduler/self-start-rule.js';
 import { publicEvent } from '../web/chat-privacy.js';
 import { Redactor } from '../store/redact.js';
 import { handleChatgptCommand } from './command.js';
@@ -184,7 +184,7 @@ test('BULLPEN-598: the advisor plans first on its own model, and a stopped advis
 });
 
 function recordVerdict(db: DatabaseSync, checked: WorkbenchTicket, verdict: CheckVerdict): void {
-  appendEvent(db, new Redactor(), { actor: 'check', kind: SELF_START_CHECK_EVENT, ticket: checked.id, payload: { digest: checkDigest(checked), verdict } });
+  appendEvent(db, new Redactor(), { actor: 'check', kind: SELF_START_CHECK_EVENT, ticket: checked.id, payload: { digest: verdictDigest(checked), verdict } });
 }
 
 function fakeQueue(tickets: WorkbenchTicket[], pushed: string[] = []): { deps: QueueDeps; calls: unknown[][] } {

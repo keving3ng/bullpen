@@ -384,20 +384,21 @@ test('BULLPEN-248: a shutdown ends the claim recovery wait at once and never cla
 const MAIN_SHA = 'abc123'.padEnd(40, '0');
 const mainHolds = (args: string[]): { code: number; stdout: string } | undefined => (args.includes('rev-parse') && args.some((arg) => /^abc1234?\^\{commit\}$/.test(arg)) ? { code: 0, stdout: MAIN_SHA } : undefined);
 
-test('BULLPEN-614: a delivery is recorded only for a commit on main, and one with no test run seen is reported', async () => {
+test('BULLPEN-614, BULLPEN-710: a delivery is recorded only for a commit on main with a passing full test run seen', async () => {
   const notOnMain = (args: string[]): { code: number; stdout: string } | undefined => (args.includes('abc123^{commit}') ? { code: 128, stdout: '' } : undefined);
   const waiting = { status: 'blocked', summary: 'merged', evidence: { commit: 'abc1234' }, blocker_reason: 'ships with next release', blocker_cause: 'dependency' };
   for (const [name, options, expected] of [
     ['finished on main', { result: DONE_RESULT, gitResult: mainHolds }, ['healthy']],
     ['merged and waiting for its release', { result: waiting, gitResult: mainHolds, overpourDeploy: SELF_DEPLOY_PROJECT_DEPLOY, overpourWorkbenchProject: 'bullpen', claimProjectId: 'bullpen' }, ['unknown']],
-    ['no test run seen', { result: DONE_RESULT, gitResult: mainHolds, fixture: 'stream-read-done.jsonl' }, ['healthy']],
+    ['no test run seen', { result: DONE_RESULT, gitResult: mainHolds, fixture: 'stream-read-done.jsonl' }, []],
+    ['the last test run failed', { result: DONE_RESULT, gitResult: mainHolds, fixture: 'stream-suite-failed.jsonl' }, []],
     ['commit not on main', { result: DONE_RESULT, gitResult: notOnMain }, []],
     ['full commit id not on main', { result: { ...DONE_RESULT, evidence: { ...DONE_RESULT.evidence, commit: 'e'.repeat(40) } }, gitResult: (args: string[]) => (args.includes(`${'e'.repeat(40)}^{commit}`) ? { code: 128, stdout: '' } : undefined) }, []],
   ] as const) {
     const h = makeHarness({ fixture: 'stream-ok.jsonl', ...options });
     await dispatchAndWait(h, !('claimProjectId' in options));
     assert.deepEqual(h.auditCalls.filter((call) => call.kind === 'delivery').map((call) => (call.record as DeliveryRecord).healthStatus), expected, name);
-    assert.equal(h.events().some((event) => event.payload['stage'] === 'untested_delivery'), name === 'no test run seen', name);
+    assert.equal(h.events().some((event) => event.payload['stage'] === 'untested_delivery'), name === 'no test run seen' || name === 'the last test run failed', name);
   }
 });
 
@@ -501,6 +502,7 @@ const RESTART_POINTS = [
   { step: 'result delivery', facts: { finishingBegun: FINISHED, finalDecision: FINISHED }, ticket: 'in_progress', writes: ['done'], status: 'done' },
   { step: 'after the ticket write, before it was recorded', facts: { finishingBegun: FINISHED, finalDecision: FINISHED }, ticket: 'done', writes: [], status: 'ticket_changed' },
   { step: 'report and cleanup', facts: { finishingBegun: FINISHED, finalDecision: FINISHED, resultWritten: true }, ticket: 'done', writes: [], status: 'done' },
+  { step: 'delivery after a stop before the push (BULLPEN-708)', facts: { finishingBegun: { kind: 'stopped', reason: 'Kevin said so' } }, ticket: 'in_progress', writes: ['blocked'], status: 'stopped' },
 ];
 
 for (const point of RESTART_POINTS) {

@@ -50,6 +50,9 @@ const STATUS_TEXT = new Map<StreamStatus, string>([
   ['reconnecting', 'reconnecting…'],
 ]);
 
+type ProblemSource = 'history' | 'catchUp';
+const PROBLEM_CONTEXT: Record<ProblemSource, string> = { history: 'Could not load history', catchUp: 'Could not catch up' };
+
 interface PageElements {
   banner: HTMLElement;
   status: HTMLElement;
@@ -116,9 +119,11 @@ class BullpenApp {
   private selectedRun: CoordinatorRun | undefined;
   private catchingUp = false;
   private catchUpAgain = false;
+  private missedFrom: number | undefined;
   private historyRetryMs = HISTORY_RETRY_INITIAL_MS;
   private signedIn: boolean | undefined;
   private tabsStarted = false;
+  private readonly problems = new Map<ProblemSource, string>();
 
   constructor(private readonly page: PageElements) {
     this.chat = new ChatPanel(page.chat);
@@ -205,9 +210,11 @@ class BullpenApp {
       else this.chat.setHistory(isRecord(chat) ? toWebEvents(chat['events']) : []);
       this.ingest(isRecord(events) ? toWebEvents(events['events']) : []);
       this.renderRecent();
-      this.hideError();
+      this.problems.clear();
+      this.missedFrom = undefined;
+      this.showProblems();
     } catch (error) {
-      this.handleError(error, 'Could not load history');
+      this.addProblem('history', error);
       this.scheduleHistoryRetry();
     }
   }
@@ -232,10 +239,15 @@ class BullpenApp {
   }
 
   private async catchUpOnce(): Promise<void> {
+    const from = this.missedFrom ?? this.log.maxId();
     try {
-      await this.pageForward(this.log.maxId());
+      await this.pageForward(from);
+      this.missedFrom = undefined;
+      this.problems.delete('catchUp');
+      this.showProblems();
     } catch (error) {
-      this.handleError(error, 'Could not catch up');
+      this.missedFrom = from;
+      this.addProblem('catchUp', error);
     }
   }
 
@@ -287,14 +299,17 @@ class BullpenApp {
     this.page.status.className = `status status--${status}`;
   }
 
-  private handleError(error: unknown, context: string): void {
-    replaceContent(this.page.banner, [el('span', { text: `${context}: ${String(error)}` })]);
-    this.page.banner.className = 'banner banner--error';
-    this.page.banner.hidden = false;
+  private addProblem(source: ProblemSource, error: unknown): void {
+    this.problems.set(source, `${PROBLEM_CONTEXT[source]}: ${String(error)}`);
+    this.showProblems();
   }
 
-  private hideError(): void {
-    this.page.banner.hidden = true;
+  private showProblems(): void {
+    const problem = this.problems.get('history') ?? this.problems.get('catchUp');
+    this.page.banner.hidden = problem === undefined;
+    if (problem === undefined) return;
+    replaceContent(this.page.banner, [el('span', { text: problem })]);
+    this.page.banner.className = 'banner banner--error';
   }
 }
 

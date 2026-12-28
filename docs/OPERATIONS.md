@@ -56,7 +56,7 @@
 | `BULLPEN_DECISION_QUEUE` | no | BULLPEN-174: on by default; `off` (exactly) sends every question and notice as it comes. See "Decision queue" |
 | `BULLPEN_CONTAINER_PROJECTS` | no | BULLPEN-527: comma list of projects whose attempts run in agent containers. Default none. See "Agent containers" |
 | `BULLPEN_BECKWITH_PROJECTS` | no | BULLPEN-656: comma list of projects whose research runs may go to the second machine. Default none. See "The second launcher, beckwith" |
-| `BULLPEN_AGENT_BIND` | with containers | The host the agent listener binds, for example `bullpen` (the container's own name), or `auto`: the one address of this host's interfaces inside `BULLPEN_AGENT_SOURCES` (loopback only when nothing else matches); none or several stops the start with a message. `0.0.0.0` and `::` are refused |
+| `BULLPEN_AGENT_BIND` | with containers | The host the agent listener binds, for example `bullpen` (the container's own name), `auto`: the one address of this host's interfaces inside `BULLPEN_AGENT_SOURCES` (loopback only when nothing else matches), or an address range such as `172.27.0.0/16`: the one address of this host inside that range, for when the sources name a proxy alone; none or several stops the start with a message. `0.0.0.0` and `::` are refused |
 | `BULLPEN_AGENT_SOURCES` | with containers | Comma list of IP addresses or CIDR ranges that may connect to the agent listener: the TLS proxy only |
 | `BULLPEN_AGENT_PORT` | no | Agent listener port, default `8443` |
 | `BULLPEN_AGENT_ENDED_RUNS` | no | Comma list of agent run ids whose containers you have confirmed are gone. See "Agent containers" |
@@ -121,9 +121,9 @@ project's PR merges, its `health_url` gets the same deploy watch as a push-mode 
 
 Before a run's first attempt Bullpen reads main for commits that name the ticket and lists up to 10 in the brief, each
 as in effect, partly removed or removed, so the run checks them and does only what is left (BULLPEN-609). Bullpen
-records a delivery receipt only for a commit it can find on main (BULLPEN-614). Tests are report-only: when Bullpen saw no
-full test run, or the last one it saw did not pass, the delivery is still recorded and an `untested_delivery` warn event
-is logged. No warning does not mean the delivered commit was tested: a run's output does not show which tree a pass
+records a delivery receipt only for a commit it can find on main (BULLPEN-614). When the project has a test command and
+Bullpen saw no full test run, or the last one it saw did not pass, no delivery is recorded and an `untested_delivery` warn
+event is logged (BULLPEN-710). A recorded delivery does not mean the delivered commit was tested: a run's output does not show which tree a pass
 covered, and edits or commits after it are not checked.
 A run whose work is waiting on data from a run that is going (a measurement, shadow trial or experiment) reports
 `blocked` with `waiting` (`check_after`, `metric`, optional `closes_when`), and Bullpen parks the ticket as
@@ -362,7 +362,7 @@ Workbench (BULLPEN-65) is managed with three extra limits, because it is Bullpen
   secrets, access or approval rules, or deletes data. Re-plan and repeat the review if the scope or image changes.
   Leave a denied or expired plan blocked without retries.
   Record release ID, image, commit, /readyz and behavior evidence before closing, and record the commits it covers with
-  `POST /api/live-releases` (a human session, `claude-mac` or `bullpen-release` only), or tickets waiting on them stay
+  `POST /api/live-releases` (a human session, `claude-mac` or `bullpen-release` only; the release job also sends `landed`, the commits on main that name each unfinished ticket and whether that work is still in the released code, which only sets the ticket's progress stage), or tickets waiting on them stay
   blocked. A ticket whose block carries no live condition is not moved by that record: close it by hand. Test and documentation
   changes outside the shipped app can finish after a verified push. The bundled agent loop ships with the app.
 Its gate is `npm test` (stdlib unittest plus node). Coordinators never touch Workbench's data or its auth
@@ -1036,7 +1036,8 @@ blocked twice on BULLPEN-x", event `release_blocker_filed`), instead of waiting 
 
 Bullpen asks for Kevin's approval in two cases. The first: a release changes the code that protects the infra token
 (BULLPEN-649). `src/selfdeploy/infra-guard.ts` lists the guard files; a changed source line that names the infra
-token, `deniedPaths` or `guardedPush` counts too. The live Bullpen checks this as it submits to Keg, so a release cannot
+token, `deniedPaths` or `guardedPush` counts too, and so does a changed source line that names a release sender or the
+self-deploys path, or a changed line under `src/selfdeploy/` or `src/release/` that uses the global `fetch`. The live Bullpen checks this as it submits to Keg, so a release cannot
 remove the rule for itself. It compares with both Keg's newest release and the last update that
 succeeded, and holds if it does not know both or cannot ask. The second: the reviewer marks the release `needs_kevin` with a reason, because the
 change clearly contradicts a documented design or a decision in its ticket, or removes a safeguard or destroys stored
@@ -1080,6 +1081,28 @@ runs still active, and automatic starts go again for one heartbeat before the ne
 ended, a release that gets no Claude credential stops holding. A refused release stops holding at once too, unless
 `retryInFlight` says its retry is in flight (the retry is BULLPEN-424; until it is wired in, nothing is). A run Kevin
 starts after Keg accepted the release is the one case still interrupted: the restart is Keg's from then on.
+
+**Short tickets during the wait (BULLPEN-675).** For the first 15 minutes of a wait, an automatic start of a ticket of
+complexity 2 or less still goes, but only while a run that started before the wait is still active. A ticket with no
+complexity counts as long. `/ship now` closes this window. After it, every automatic start is held, so short tickets
+cannot keep a release waiting for good.
+
+**Testing beside runs (BULLPEN-675).** With `BULLPEN_RELEASE_TEST_UID/GID` set to a user
+that no run uses, the candidate is cloned, installed and tested as that user, and the release does not wait first:
+automatic starts and runs go on while it is tested and reviewed. It does this only when the container's cgroup shows at
+least 3 GiB free; otherwise, and with the setting unset, it waits for runs before testing as described above. The image
+creates that user, `coordrel` (uid 1009), and sets both. The memory of its processes counts toward the command memory
+cap, so run commands are the ones stopped when the total is over it; the guard never stops the release tests.
+
+- When the tests and review pass, automatic starts are held, the runs are waited for as above (`/ship now` included),
+  and then the same process submits the commit it reviewed, with a newly minted Keg credential. The wait does not count
+  toward the 45-minute release limit.
+- If main moved during the test or the wait, the reviewed commit still ships, and the newer commits go in the next
+  release. Manta accepts any commit that is on main.
+- If the live release changed, automatic work was paused, Keg is not ready or the runs do not end within 3 h, nothing is
+  submitted (`release_swap_dropped`, then `release_abandoned`), the hold lifts, and the next look tests and reviews
+  again. No ticket is blamed.
+- Processes the tests leave running are killed before the wait, and the tests get their own `TMPDIR`.
 
 Main left unreleased for 2 hours sends Kevin one `release.stuck` notice with the last reason.
 
@@ -2258,7 +2281,8 @@ it may start runs in the background.
     A Ready P0 a beat did not start logs one `p0_wait` event per reason (`payload.reason`) until its next dispatch,
     also when its whole repo was skipped (`repo_busy`, `github_auth_paused`, `workbench_project_inactive`,
     `no_keg_token`).
-  Protected projects require a current Manta start approval. Workbench also requires the
+  Protected projects require a current Manta start approval, except Bullpen and Workbench tickets that the rule in
+  "Ordinary Bullpen and Workbench tickets" allows. Workbench also requires the
   authenticated, unheld creator check above. Only a ticket whose directive resolves to #0 is started; when the top admissible ticket is linked
   to another directive, that repo is left to Leon. A repo whose Workbench check failed this beat is
   skipped (its candidates are stale). A supervisor refusal is logged (`refused`) and the ticket stays
@@ -2377,9 +2401,13 @@ A ticket starts by the rule only when all of this holds; anything else asks Kevi
 - **Destructive commands.** The ticket holds no `DROP TABLE`/`COLUMN`/`INDEX`/`VIEW`/`DATABASE`/`SCHEMA`, `TRUNCATE`,
   `DELETE FROM`, or `rm` with a recursive or force flag. Naming a module that decides approval is left to the check.
 - **The check.** A separate Opus query with no tools but its verdict reads the current text as untrusted data and answers
-  `ordinary`, `sensitive` or `unclear`. Sensitive is anything that touches Kevin's list: money, player data, logins,
-  secrets, approval and access rules (the tests, review and guarded push, agents' instructions, and any code that decides
-  approval, release review or access), deleting data, installs on Jonas or Manta, anything public for the first time, or product direction.
+  `ordinary`, `sensitive` or `unclear`. Sensitive is anything that touches logins and access to a page, API or
+  credential, secrets, money, deleting data, installs on Jonas or Manta, player data, anything public for the first
+  time, or product direction, including removing Kevin's own approval for logins, access, money or deleting data.
+  Since BULLPEN-715 work on the rules themselves needs no approval to start: approval rules, the release review, tests
+  and guarded push, agents' instructions and limits, and this check are `ordinary` unless they also touch a topic above.
+  Weakening the creator and editor check, the release reviewer ticket limits, hold labels, denials or untrusted-text
+  fencing counts as logins. Independent review before release is unchanged.
   Only `ordinary` starts.
 
 A verdict is kept for exactly the text and labels it read (`self_start_check` event), so an edit is checked again. After
@@ -3326,9 +3354,9 @@ be configured. Code: `src/office/world-details.ts`, `src/office/world-details-pu
   if it had not finished, and an open pull request is watched again.
 - One run: ask Leon on Telegram to stop it (the `stop_coordinator` tool). The coordinator's
   process group gets SIGTERM, then SIGKILL after 10 s; the ticket is blocked with
-  `Run stopped: <reason>` and stays there until someone moves it back to Ready. Once the coordinator has ended and
-  Bullpen is delivering its result (guarded push, live check), the stop is refused as too late and nothing changes
-  (BULLPEN-669). A shutdown still stops delivery, which resumes at the next start.
+  `Run stopped: <reason>` and stays there until someone moves it back to Ready. Once the coordinator has ended, a stop
+  still halts a run whose push Bullpen makes itself until that push starts, also across a restart (BULLPEN-708);
+  otherwise it is refused as too late and nothing changes (BULLPEN-669). A shutdown still stops delivery, which resumes at the next start.
 - A work folder that is kept because its unpushed commits could not be saved loses its installed packages (ignored
   `node_modules`) when the run whose coordinator worked in it ends; everything else stays. Folders kept by earlier
   runs, including ones the startup sweep or a later run's setup finds, are not stripped (BULLPEN-699). A folder that

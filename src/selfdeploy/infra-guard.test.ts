@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, posix } from 'node:path';
 import { holdForInfraGuard, infraGuardChanges } from './infra-guard.js';
 
 const COMMITTER = ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false'];
@@ -36,6 +36,17 @@ test('BULLPEN-649: the guard files and any source line that handles the infra to
     ['the launcher of the rule', 'src/release/live-deploy-child.ts', 'a', ['src/release/live-deploy-child.ts']],
     ['a new reader of the token', 'src/other.ts', "read('github-token-infra-branches')", ['src/other.ts']],
     ['the push guard wiring', 'src/coordinator/supervisor.ts', '      push: this.deps.guardedPush ?? guardedPush,', ['src/coordinator/supervisor.ts']],
+    ['the git credential helper', 'src/coordinator/env.ts', 'a', ['src/coordinator/env.ts']],
+    ['the hook switch-off', 'src/coordinator/git.ts', 'a', ['src/coordinator/git.ts']],
+    ['the Keg sender', 'src/clients/keg.ts', 'a', ['src/clients/keg.ts']],
+    ['the fetch wrapper', 'src/clients/abortable-fetch.ts', 'a', ['src/clients/abortable-fetch.ts']],
+    ['any change to the submitting file', 'src/selfdeploy/run.ts', 'const x = 1;', ['src/selfdeploy/run.ts']],
+    ['BULLPEN-649: a second sender elsewhere', 'src/scheduler/ship.ts', 'await submitSelfDeploy(connection, submission, send);', ['src/scheduler/ship.ts']],
+    ['a second requester', 'src/leon/ship.ts', 'createKegRequester(url, agent, send)', ['src/leon/ship.ts']],
+    ['the submission path spelled out', 'src/web/ship.ts', 'const path = `${base}/self-deploys`;', ['src/web/ship.ts']],
+    ['a raw fetch in the release code', 'src/release/ship.ts', 'await fetch(url, init);', ['src/release/ship.ts']],
+    ['a raw fetch handed on in self-deploy', 'src/selfdeploy/ship.ts', '  fetch: globalThis.fetch,', ['src/selfdeploy/ship.ts']],
+    ['a passed-in fetch and a git fetch', 'src/release/plain.ts', "await deps.fetch(url); await git(['fetch', remote]);", []],
     ['an ordinary change', 'src/plain.ts', 'const x = 1;', []],
     ['a test that names the token', 'src/plain.test.ts', 'branchToken', []],
     ['a document that names the token', 'docs/OPERATIONS.md', 'branchToken', []],
@@ -74,5 +85,24 @@ test('BULLPEN-649: a passed release that changes the guard, or cannot be compare
     assert.equal(got['reviewer_verdict'], verdict, label);
     assert.match(String(got['reviewer_summary']), verdict === 'pass' ? /^reviewer: no findings$/ : /^needs Kevin: it /, label);
   }
-  await assert.rejects(holdForInfraGuard(keg, git, async () => [live])('http://keg.test/x', { method: 'POST', body: new Uint8Array() }), /cannot be read/);
+  const guard = holdForInfraGuard(keg, git, async () => [live]);
+  const unreadable: Array<[string, string | URL | Request, RequestInit?]> = [
+    ['bytes', 'http://keg.test/x', { method: 'POST', body: new Uint8Array() }],
+    ['an unknown shape', 'http://keg.test/api/services/bullpen/self-deploys', { method: 'post', body: '{"commit":"a"}' }],
+    ['a request object', new Request('http://keg.test/api/services/bullpen/self-deploys', { method: 'POST', body: '{}' })],
+  ];
+  const before = sent.length;
+  for (const [label, input, init] of unreadable) await assert.rejects(guard(input, init), /cannot be read/, label);
+  assert.equal(sent.length, before);
+});
+
+test('BULLPEN-649: every module the guard runs is itself a guard file', async (t) => {
+  const { root, git, commit } = repo();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const source = readFileSync(new URL('../../src/selfdeploy/infra-guard.ts', import.meta.url), 'utf8');
+  const imported = [...source.matchAll(/^import (?!type )[^;]*? from '(\.[^']+)\.js';/gm)].map((match) => posix.join('src/selfdeploy', `${match[1]}.ts`));
+  assert.notEqual(imported.length, 0);
+  const live = commit({ 'README.md': 'start' });
+  const next = commit(Object.fromEntries(imported.map((path) => [path, 'changed\n'])));
+  assert.deepEqual((await infraGuardChanges(git, live, next)).sort(), imported.sort());
 });

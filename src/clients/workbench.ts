@@ -6,6 +6,7 @@ import { conformingBlocker } from './conforming-blocker.js';
 import { sleep } from '../async.js';
 import { commentParts, commentPayload, rejoinParts, spokenWords } from './comment-parts.js';
 import type { CommentShape } from './comment-parts.js';
+import type { LandedTickets } from '../release/landed.js';
 
 export interface WorkbenchTicket {
   id: string;
@@ -56,6 +57,8 @@ export type ConfirmedTickets = Record<string, { commits: string[]; asked: AskedT
 export interface WorkbenchTaskDetail extends WorkbenchTicket {
   createdAt: number;
   claimActive: boolean;
+  claimOwner?: string;
+  claimOwnerAuthenticated?: boolean;
   workType: string;
   dependsOn: string[];
   externalSource: boolean;
@@ -385,6 +388,8 @@ function taskDetailFromJson(raw: unknown): WorkbenchTaskDetail {
     ...ticket,
     createdAt: ticket.createdAt ?? 0,
     claimActive: ticket.claimActive === true,
+    ...(stringField(record, 'claim_owner') === '' ? {} : { claimOwner: stringField(record, 'claim_owner') }),
+    ...(record['claim_owner_authenticated'] === true ? { claimOwnerAuthenticated: true } : {}),
     workType: stringField(record, 'work_type'),
     dependsOn: stringList(record['depends_on']).map((id) => id.toUpperCase()),
     externalSource: isExternalSource(record['source']),
@@ -620,10 +625,11 @@ export function createWorkbenchAuditWriter(opts: WorkbenchClientOptions): Workbe
 }
 
 export function createWorkbenchLiveRecorder(opts: WorkbenchClientOptions): LiveReleaseRecorder {
-  return async ({ projectId, commitSha, releaseId, covers, confirmed: stillConfirmed }) => {
+  return async ({ projectId, commitSha, releaseId, covers, confirmed: stillConfirmed, landed }) => {
     const confirmed = stillConfirmed?.();
     const reply = await workbenchRequest(opts, 'POST', '/api/live-releases', {
       project_id: projectId, commit_sha: commitSha, release_id: releaseId, covers, ...(confirmed === undefined || Object.keys(confirmed).length === 0 ? {} : { confirmed }),
+      ...(landed === undefined ? {} : { landed }),
     });
     return isRecord(reply) ? stringList(reply['closed']) : [];
   };
@@ -650,7 +656,7 @@ export function createWorkbenchDocumentUpdater(opts: WorkbenchClientOptions): Wo
     documentRefFromJson(await workbenchRequest(opts, 'PATCH', `/api/documents/${encodeURIComponent(id)}`, { version, kind, title, content }));
 }
 
-export type LiveReleaseRecorder = (record: { projectId: string; commitSha: string; releaseId: string; covers: readonly string[]; confirmed?: () => ConfirmedTickets }) => Promise<readonly string[]>;
+export type LiveReleaseRecorder = (record: { projectId: string; commitSha: string; releaseId: string; covers: readonly string[]; confirmed?: () => ConfirmedTickets; landed?: LandedTickets }) => Promise<readonly string[]>;
 
 export function createWorkbenchOkrPoster(opts: WorkbenchClientOptions): (rows: readonly object[]) => Promise<void> {
   return async (rows) => {

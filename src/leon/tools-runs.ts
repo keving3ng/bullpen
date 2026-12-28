@@ -301,7 +301,7 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const stopCoordinator = defineTool(
     deps,
     'stop_coordinator',
-    'Stop a running coordinator; the ticket is blocked with the reason and stays stopped. While handling a message from Kevin it is Kevin\'s hold, which only he lifts; otherwise it is your own block, and you move it back to Ready. Refused as too late once the coordinator has ended and its result is being delivered.',
+    'Stop a running coordinator; the ticket is blocked with the reason and stays stopped. While handling a message from Kevin it is Kevin\'s hold, which only he lifts; otherwise it is your own block, and you move it back to Ready. Once the coordinator has ended, it still stops a run whose push Bullpen itself makes and has not started; otherwise it is refused as too late.',
     STOP_COORDINATOR_SHAPE,
     async (input) => {
       await deps.supervisor.stop(input.run_id, input.reason, deps.turn.current().kind === 'kevin_telegram');
