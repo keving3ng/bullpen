@@ -114,6 +114,7 @@ async function fakeKeg(t: TestContext, base: string, submissions: Result['submis
         return;
       }
       if (request.url?.endsWith('/releases') === true) reply(200, { items: [{ commit: base }] });
+      else if (request.url?.includes('/self-deploys?') === true) reply(200, { items: [{ state: 'succeeded', commit_sha: base }] });
       else reply(200, { id: DEPLOY_ID, state: 'succeeded', release_id: 'rel-1', watch: { result: 'passed' }, error: null, code: null });
     });
   });
