@@ -1,0 +1,112 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import type { TestContext } from 'node:test';
+import { writeLiveOverride } from '../../store/live-overrides.js';
+import { insertAgentRun, recordAgentRunLost, saveAgentRunTarget } from '../../store/agent-runs.js';
+import { DONE_RESULT, makeHarness, QUEUE_DISPATCH, SECRETS, TICKET_ID } from '../supervisor-harness.test.js';
+import type { FakeOptions, Harness } from '../supervisor-harness.test.js';
+import { containerRefusal } from './container-hold.js';
+import type { Job } from './contract.js';
+import type { RemoteRuntime } from './remote-attempt.js';
+
+const NOW = new Date('2026-12-01T12:00:00Z');
+const WORK_BASE = '3'.repeat(40);
+
+interface Queued {
+  job: Job;
+  target: string | undefined;
+}
+
+function fakeRuntime(queued: Queued[], polledAgoMs: number | undefined): RemoteRuntime {
+  const exit = { seq: 1, kind: 'exit' as const, code: 0, stderrTail: '', files: { result: JSON.stringify(DONE_RESULT) } };
+  return {
+    intake: {
+      queueRun: (_runId, _image, job, target) => { queued.push({ job, target }); },
+      stopRun: () => undefined,
+      readRun: (runId, afterSeq = 0) => ({ runId, imageDigest: '', launcherId: 'beckwith', state: 'confirmed', started: true, ackedThrough: 1, lostReason: undefined, records: afterSeq < 1 ? [exit] : [] }),
+      readyPollAt: () => (polledAgoMs === undefined ? undefined : NOW.getTime() - polledAgoMs),
+    },
+    now: () => Date.now(),
+    pollMs: 5,
+    queueWaitMs: 60_000,
+    stopConfirmMs: 60_000,
+  };
+}
+
+interface Scenario {
+  sprint?: boolean;
+  polledAgoMs?: number | undefined;
+  workType?: string;
+  options?: Partial<FakeOptions>;
+  prepare?: (h: Harness) => void;
+}
+
+async function dispatchResearch(t: TestContext, scenario: Scenario = {}): Promise<{ queued: Queued[]; local: number }> {
+  const queued: Queued[] = [];
+  const polledAgoMs = 'polledAgoMs' in scenario ? scenario.polledAgoMs : 1_000;
+  const gitResult = (args: string[]): { code: number; stdout: string } | undefined => {
+    if (args.includes('merge-base')) return { code: 0, stdout: WORK_BASE };
+    return args.includes('rev-list') ? { code: 0, stdout: '0' } : undefined;
+  };
+  const h = makeHarness({
+    fixture: 'stream-ok.jsonl', result: DONE_RESULT, overpourDeploy: { kind: 'none' }, liveCoordExec: true, gitResult, now: NOW,
+    beckwithProjects: ['overpour'], containerRuns: () => fakeRuntime(queued, polledAgoMs), ticketFields: { workType: scenario.workType ?? 'research' },
+    ...scenario.options,
+  });
+  t.after(() => h.sup.stopBackgroundChecks());
+  writeLiveOverride(h.db, 'sprint', { value: scenario.sprint === false ? 0 : 1, setBy: 'test', setAt: NOW });
+  scenario.prepare?.(h);
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
+  assert.equal(guard.ok, true);
+  await h.sup.whenIdle(guard.runId ?? '');
+  return { queued, local: h.spawns.length };
+}
+
+function busy(count: number): (h: Harness) => void {
+  return (h) => {
+    for (let index = 0; index < count; index += 1) {
+      insertAgentRun(h.db, `busy-${index}`, '', NOW);
+      saveAgentRunTarget(h.db, `busy-${index}`, 'beckwith');
+    }
+  };
+}
+
+test('BULLPEN-657: a research or proposal ticket in sprint goes to beckwith with its two secrets and nothing else', async (t) => {
+  for (const workType of ['research', 'proposal']) {
+    const { queued, local } = await dispatchResearch(t, { workType, prepare: busy(2) });
+    assert.equal(local, 0, workType);
+    assert.deepEqual(queued.map((run) => run.target), ['beckwith'], workType);
+    const [{ job } = { job: undefined }] = queued;
+    assert.deepEqual(job?.secretEnv, { CLAUDE_CODE_OAUTH_TOKEN: SECRETS['claude-oauth-token-beckwith'], GITHUB_TOKEN: SECRETS['github-token-beckwith'] }, workType);
+    assert.deepEqual(Object.keys(job?.env ?? {}).filter((name) => name.startsWith('KEG_')), [], workType);
+    const sent = JSON.stringify(job);
+    for (const [name, value] of Object.entries(SECRETS).filter(([name]) => !name.endsWith('-beckwith'))) assert.ok(!sent.includes(value), name);
+  }
+});
+
+test('BULLPEN-657: a run that does not qualify for beckwith runs where it runs today', async (t) => {
+  const cases: Array<[string, Scenario]> = [
+    ['sprint off', { sprint: false }],
+    ['never polled', { polledAgoMs: undefined }],
+    ['quiet for over a minute', { polledAgoMs: 60_001 }],
+    ['coding ticket', { workType: 'planned' }],
+    ['unlisted project', { options: { beckwithProjects: ['other'] } }],
+    ['nothing listed', { options: { beckwithProjects: undefined } }],
+    ['three already there', { prepare: busy(3) }],
+    ['no beckwith claude secret', { options: { missingSecrets: ['claude-oauth-token-beckwith'] } }],
+    ['no beckwith github secret', { options: { missingSecrets: ['github-token-beckwith'] } }],
+    ['beckwith cannot start containers', { prepare: (h) => { busy(1)(h); recordAgentRunLost(h.db, 'busy-0', 'no container started'); } }],
+  ];
+  for (const [name, scenario] of cases) {
+    const { queued, local } = await dispatchResearch(t, scenario);
+    assert.deepEqual([queued.length, local], [0, 1], name);
+  }
+});
+
+test('BULLPEN-657: a beckwith run that never started does not back off containers on jonas', async (t) => {
+  const h = makeHarness({});
+  t.after(() => h.sup.stopBackgroundChecks());
+  busy(1)(h);
+  recordAgentRunLost(h.db, 'busy-0', 'no container started');
+  assert.equal(containerRefusal(h.db, { ticket: TICKET_ID, autonomous: true, usesContainers: true, now: NOW }), undefined);
+});

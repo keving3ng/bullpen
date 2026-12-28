@@ -62,6 +62,8 @@ export const CLAIM_TOKEN = 'claim-token-abcdef123';
 export const SECRETS: Record<string, string> = {
   'claude-oauth-token': 'claude-oauth-secret-value',
   'github-token': 'github-secret-value-xyz',
+  'claude-oauth-token-beckwith': 'claude-beckwith-secret-value',
+  'github-token-beckwith': 'github-beckwith-read-only-value',
   'keg-token-overpour': 'keg-secret-value-overpour',
   'keg-minter-token': 'keg-minter-secret-value-never-to-coordinators',
   'anthropic-overflow-key': 'overflow-api-key-value-123',
@@ -123,6 +125,7 @@ export interface FakeOptions {
   onGit?: (args: string[], cwd: string) => Promise<void>;
   containerProjects?: string[];
   git?: GitRunner;
+  beckwithProjects?: string[] | undefined;
   containerRuns?: (db: DatabaseSync, redactor: Redactor) => RemoteRuntime;
   liveCoordExec?: boolean;
   transcripts?: boolean;
@@ -557,6 +560,7 @@ export function makeHarness(options: FakeOptions): Harness {
     selfTrustedCreators: [],
     reroute: { mode: 'off', agents: [] },
     ...(options.containerProjects === undefined ? {} : { containerProjects: options.containerProjects }),
+    ...(options.beckwithProjects === undefined ? {} : { beckwithProjects: options.beckwithProjects }),
     projects: [
       {
         name: 'overpour',

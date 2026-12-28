@@ -1278,6 +1278,12 @@ beckwith is a second, less trusted machine. With `BULLPEN_BECKWITH_PROJECTS` emp
 | `claude-oauth-token-beckwith` | The only Claude credential a beckwith run gets |
 | `github-token-beckwith` | The only GitHub credential a beckwith run gets. Make it read-only |
 
+An attempt goes to beckwith only when sprint mode is on, the project is listed, the ticket's work type is research or
+proposal, beckwith asked for work with a built image in the last minute, fewer than 3 runs are active there, it is not
+backing off after runs that never started, the run is on the subscription and both beckwith secrets are saved.
+Otherwise it runs where it did before. Its job carries those two secrets and no `KEG_` variable (BULLPEN-657). A
+beckwith run still counts against the local run limit, and dispatch still waits for a local slot.
+
 A queued run names its launcher: jonas claims only runs that name none, beckwith only runs that name beckwith. A
 beckwith run gets the project memory notes only; shared notes it returns are dropped, and so are its commits (a run
 that was sent none and returns some is blocked). Project notes and the result file are still accepted.

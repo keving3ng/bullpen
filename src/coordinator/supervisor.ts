@@ -71,6 +71,8 @@ import type { CommandGateServer } from './command-gate-server.js';
 import { buildClaudeArgs, killProcessGroup, streamChild } from './attempt.js';
 import { spawnRemoteClaude } from './reporter/remote-attempt.js';
 import type { RemoteAttemptInput, RemoteRuntime } from './reporter/remote-attempt.js';
+import { BeckwithPlacement } from './reporter/beckwith.js';
+import type { BeckwithSlot } from './reporter/beckwith.js';
 import { applyFiles, buildWorkspace } from './reporter/container-files.js';
 import type { ContainerCheckout } from './reporter/container-files.js';
 import { applySavedCommits } from './reporter/saved-commits.js';
@@ -573,6 +575,7 @@ export class Supervisor {
   private readonly dispatching = new SerialQueue();
   private readonly kegTokens: KegTokenResolver;
   private readonly repoLocks = new KeyedLock();
+  private readonly beckwith: BeckwithPlacement;
   private readonly guarded: GuardedRunners | undefined;
   private readonly eligibility: DispatchEligibility<OverflowBilling>;
   private readonly prototypeRunnersConfigured: GuardedRunners | undefined;
@@ -603,6 +606,7 @@ export class Supervisor {
     this.kegTokens = createKegTokenResolver((name) => this.secret(name));
     this.presentation = createPresentation({ redactor: deps.redactor, artifacts: deps.artifacts, askWithImages: deps.askWithImages, notify: deps.notify });
     this.eligibility = this.createDispatchEligibility();
+    this.beckwith = new BeckwithPlacement({ db: deps.db, projects: deps.config.beckwithProjects ?? [], runtime: deps.containerRuns, readSecret: (name) => this.secret(name), now: deps.now });
     this.workspace = this.createWorkspace();
     this.live = this.createLiveDelivery();
     this.pulls = this.createPrDelivery();
@@ -1645,8 +1649,13 @@ export class Supervisor {
     return this.deps.config.containerProjects?.includes(run.project.name) === true && this.deps.containerRuns !== undefined;
   }
 
-  private async spawnAttempt(run: ActiveRun, args: string[], opts: SpawnClaudeOptions): Promise<SpawnedAttempt> {
-    const runtime = this.runsInContainer(run) ? this.deps.containerRuns : undefined;
+  private beckwithSlotFor(run: ActiveRun, ticket: WorkbenchTicket, env: Record<string, string>): Promise<BeckwithSlot | undefined> {
+    const warn = (message: string): void => this.runEvent(run, 'warn', { runId: run.runId, stage: 'beckwith', message });
+    return this.beckwith.slotFor({ project: run.project.name, workType: ticket.workType, offSubscription: run.overflow !== undefined, env, warn });
+  }
+
+  private async spawnAttempt(run: ActiveRun, args: string[], opts: SpawnClaudeOptions, placement: BeckwithSlot | undefined): Promise<SpawnedAttempt> {
+    const runtime = placement !== undefined || this.runsInContainer(run) ? this.deps.containerRuns : undefined;
     if (runtime === undefined) {
       const child = this.deps.spawnClaude(args, opts);
       return { child, agentRunId: undefined, started: () => child.pid !== undefined, finish: async () => undefined };
@@ -1659,6 +1668,7 @@ export class Supervisor {
       args,
       opts,
       workspace,
+      placement,
       onStarted: () => {
         attempt.started = true;
         run.usage.countStart();
@@ -2498,7 +2508,8 @@ export class Supervisor {
     if (!run.dispatchRecorded) await this.auditDispatch(run, { model, outcome: 'started' });
     const priorNote = run.usage.attemptsStarted > 0 ? await this.priorEffectsNoteFor(run) : '';
     const prompt = this.promptFor(run, ticket, priorNote, grantedUsd);
-    const gate = this.runsInContainer(run) ? undefined : this.deps.commandGate?.();
+    const placement = await this.beckwithSlotFor(run, ticket, env);
+    const gate = placement !== undefined || this.runsInContainer(run) ? undefined : this.deps.commandGate?.();
     const extraArgs = coordinatorSettingsArgs(gate?.hook);
     const gateEnv: Record<string, string> = gate === undefined ? {} : { [COMMAND_GATE_URL_ENV]: gate.urlFor(run.runId) };
     const args = grantedUsd === undefined ? buildClaudeArgs(prompt, model, { extraArgs }) : buildClaudeArgs(prompt, model, { maxBudgetUsd: grantedUsd, extraArgs });
@@ -2507,7 +2518,7 @@ export class Supervisor {
       env: { ...env, ...buildTicketEnv(ticket), ...subagentModelEnv(model), ...gateEnv },
       user: this.userFor(run),
     };
-    const spawned = await this.spawnAttempt(run, args, spawnOptions);
+    const spawned = await this.spawnAttempt(run, args, spawnOptions, placement).finally(() => placement?.release());
     const { child, agentRunId } = spawned;
     run.child = child;
     if (run.termination !== undefined) this.endAttempt(run, child);

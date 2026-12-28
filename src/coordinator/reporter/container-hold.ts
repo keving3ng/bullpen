@@ -50,8 +50,12 @@ function backoffUntilMs(runs: readonly AgentRunStart[]): number {
   return Date.parse(latest.queuedAt) + Math.min(FIRST_BACKOFF_MS * 2 ** (failed.length - 1), MAX_BACKOFF_MS);
 }
 
+export function isBackingOff(db: DatabaseSync, now: Date, target?: string): boolean {
+  return now.getTime() < backoffUntilMs(listRecentAgentRunStarts(db, BACKOFF_HISTORY, target));
+}
+
 export function containerRefusal(db: DatabaseSync, { ticket, autonomous, usesContainers, now }: ContainerDispatch): ContainerRefusal | undefined {
   if (findUnconfirmedAgentRunOfTicket(db, ticket) !== undefined) return 'container_unconfirmed';
   if (!autonomous || !usesContainers) return undefined;
-  return now.getTime() < backoffUntilMs(listRecentAgentRunStarts(db, BACKOFF_HISTORY)) ? 'container_backoff' : undefined;
+  return isBackingOff(db, now) ? 'container_backoff' : undefined;
 }

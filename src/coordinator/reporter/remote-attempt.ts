@@ -203,9 +203,11 @@ export interface RemoteAttemptInput {
   args: string[];
   opts: SpawnClaudeOptions;
   workspace?: Workspace;
+  placement?: { target: string; job: (job: Job) => Job } | undefined;
 }
 
-export function spawnRemoteClaude(runtime: RemoteRuntime, runId: string, hooks: RemoteHooks, { args, opts, workspace }: RemoteAttemptInput): ChildProcessLike {
-  runtime.intake.queueRun(runId, undefined, { ...containerJob(args, opts.env), ...(workspace === undefined ? {} : { workspace }) });
+export function spawnRemoteClaude(runtime: RemoteRuntime, runId: string, hooks: RemoteHooks, { args, opts, workspace, placement }: RemoteAttemptInput): ChildProcessLike {
+  const job = { ...containerJob(args, opts.env), ...(workspace === undefined ? {} : { workspace }) };
+  runtime.intake.queueRun(runId, undefined, placement === undefined ? job : placement.job(job), placement?.target);
   return followRemoteRun(runtime, runId, hooks);
 }
