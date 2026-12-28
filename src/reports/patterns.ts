@@ -21,7 +21,7 @@ import { appendEvent } from '../store/events.js';
 import type { LabelledTicket } from '../clients/workbench.js';
 import { needsKevinsReview } from '../documents/review-rule.js';
 import type { DocumentDecision } from '../documents/review-rule.js';
-import { knownLessonsNote, LESSON_AUDIT_RULE, LESSON_PROPOSAL_SCHEMA, lessonReport, markLessonsReported, MAX_PROPOSED_LESSONS, recordLessons } from '../lessons/propose.js';
+import { knownLessonsNote, LESSON_AUDIT_RULE, LESSON_PROPOSAL_SCHEMA, lessonReport, MAX_PROPOSED_LESSONS, recordLessons } from '../lessons/propose.js';
 import type { LessonReport } from '../lessons/propose.js';
 import { roleModel } from '../model-roles.js';
 import { consumeQuery, isolatedOptions } from '../sdk-query.js';
@@ -327,6 +327,7 @@ async function draftReport(deps: PatternsDeps, session: PatternSession, window: 
     if (ticket !== undefined) observation.tickets = [...new Set([...observation.tickets, ticket])].sort();
   }
   const choices = choicesOf(plan, patterns, actions);
+  const needsReview = lessons.fresh.length > 0 || needsKevinsReview(choices.map((choice) => choice.decision));
   return {
     content: render(db, { window, plan, patterns, actions, dropped: submission.findings.length - kept.length, coverage, lessons, staleLinks: session.staleLinks === true, choices }),
     findings: plan.observations.length,
@@ -338,11 +339,7 @@ async function draftReport(deps: PatternsDeps, session: PatternSession, window: 
       }
       retireSelfAuditOnceReplaced(db);
     },
-    followUp: async (doc) => {
-      if (lessons.fresh.length === 0 && !needsKevinsReview(choices.map((choice) => choice.decision))) return;
-      await workbench.submitDocument(doc.id, doc.version, doc.revision, { routine: false });
-      markLessonsReported(db, lessons.fresh, deps.now());
-    },
+    ...(needsReview ? { review: { lessons: lessons.fresh } } : {}),
   };
 }
 

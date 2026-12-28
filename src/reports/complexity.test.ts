@@ -96,6 +96,8 @@ function harness(finished: readonly Finished[] = []): Harness {
   const runner = createReportRunner({
     db, redactor: new Redactor(), now: () => h.clock.now, activeRuns: () => 0, pacer: { admit: async () => ({ allow: true, band: 'overnight' }) },
     createDocument: async (input) => ({ id: `DOC-${h.docs.push(input)}`, version: 1, revision: 1 }),
+    submitDocument: () => Promise.reject(new Error('this report needs no review')),
+    readDocument: () => Promise.reject(new Error('this report needs no review')),
   }, [report]);
   return h;
 }

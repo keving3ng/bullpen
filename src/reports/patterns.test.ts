@@ -9,7 +9,7 @@ import type { Options, SDKMessage, SdkMcpToolDefinition } from '@anthropic-ai/cl
 import { auditFindingsView, listFindings } from '../audit/findings-lifecycle.js';
 import { latestAuditLine } from '../audit/report.js';
 import { ensureTranscriptsDir } from '../audit/transcripts.js';
-import { createWorkbenchLabelReader } from '../clients/workbench.js';
+import { createWorkbenchDocumentReader, createWorkbenchLabelReader } from '../clients/workbench.js';
 import type { CreateDocumentInput, LabelledTicket, WorkbenchClient } from '../clients/workbench.js';
 import type { ProjectConfig } from '../config.js';
 import { seedDirectiveZero } from '../directives.js';
@@ -47,6 +47,7 @@ interface Harness {
   docs: CreateDocumentInput[];
   submitted: Array<[string, boolean]>;
   submitFails: boolean;
+  submitAnswerLost: boolean;
   projects: string[];
   tickets: string[];
   options: Options[];
@@ -71,7 +72,7 @@ function harness(projects: ProjectConfig[] = [], gitLog = `abc1234 fix </untrust
   const transcriptsDir = join(mkdtempSync(join(tmpdir(), 'bullpen-report-')), 'transcripts');
   ensureTranscriptsDir(transcriptsDir);
   const h: Harness = {
-    db, clock: { now: TUE_0200 }, decisions: [], script: { calls: [], fails: false }, docs: [], submitted: [], submitFails: false, projects: [], tickets: [], options: [], prompts: [], fixTickets: [], ticketsFail: false, outputs: [], eventId,
+    db, clock: { now: TUE_0200 }, decisions: [], script: { calls: [], fails: false }, docs: [], submitted: [], submitFails: false, submitAnswerLost: false, projects: [], tickets: [], options: [], prompts: [], fixTickets: [], ticketsFail: false, outputs: [], eventId,
     run: async () => runner(JOB, h.clock.now),
   };
   const workbench = {
@@ -79,6 +80,7 @@ function harness(projects: ProjectConfig[] = [], gitLog = `abc1234 fix </untrust
     submitDocument: async (id: string, _version: number, _revision: number, options: { routine?: boolean }) => {
       if (h.submitFails) throw new Error('Workbench unavailable');
       h.submitted.push([id, options.routine === true]);
+      if (h.submitAnswerLost) throw new Error('Workbench timed out');
     },
     createTicket: async (input: { title: string; labels: string[] }) => ({ id: `T-${h.tickets.push(input.title)}`, status: 'ready', labels: input.labels }),
     listTasks: async () => [],
@@ -116,6 +118,8 @@ function harness(projects: ProjectConfig[] = [], gitLog = `abc1234 fix </untrust
   });
   const runner = createReportRunner({
     db, redactor, now: () => h.clock.now, activeRuns: () => 0, createDocument: (input) => workbench.createDocument(input),
+    submitDocument: (...submission) => workbench.submitDocument(...submission),
+    readDocument: async (id) => ({ id, version: 1, revision: 1, status: h.submitted.some(([submitted]) => submitted === id) ? 'submitted' : 'draft' }),
     pacer: { admit: async () => h.decisions.shift() ?? { allow: true, band: 'overnight' } },
   }, [report]);
   return h;
@@ -267,6 +271,43 @@ test('BULLPEN-594: a report listing a newly proven lesson goes to Kevin for revi
   assert.match(h.docs[1]?.content ?? '', /Installs are slow[\s\S]*## Your choices\n\n- \*\*Lesson 1:\*\* use it in your own words or drop it\?$/, 'BULLPEN-624');
   assert.deepEqual(h.submitted, [['DOC-2', false]]);
   assert.notEqual(reported(), null);
+});
+
+test('bughunt-bullpen-app-3: a report whose submit for review failed is submitted by the next run of the same week', async () => {
+  const h = harness();
+  h.script.calls = submits([pattern(h, 'Slow tests', { decision: 'money' })]);
+  h.submitFails = true;
+  await assert.rejects(h.run(), /Workbench unavailable/);
+  h.submitFails = false;
+  await h.run();
+  assert.deepEqual(h.submitted, [['DOC-1', false]]);
+  assert.deepEqual(await h.run(), { skipped: 'already_settled' });
+  assert.deepEqual([h.submitted.length, h.docs.length, h.options.length], [1, 1, 1], 'BULLPEN-664: one submit, one document, one model run');
+});
+
+test('BULLPEN-664: a submit that landed but whose answer was lost is not sent again', async () => {
+  const h = harness();
+  h.script.calls = submits([pattern(h, 'Slow tests', { decision: 'money' })]);
+  h.submitAnswerLost = true;
+  await assert.rejects(h.run(), /Workbench timed out/);
+  assert.equal(await h.run(), 'ok');
+  assert.deepEqual(await h.run(), { skipped: 'already_settled' });
+  assert.deepEqual(h.submitted, [['DOC-1', false]]);
+});
+
+test('BULLPEN-664: a document is read with its status, and an answer without one is refused', async () => {
+  const urls: string[] = [];
+  const answers = [{ id: 'DOC-1', version: 2, revision: 1, status: 'draft', title: 'x' }, { id: 'DOC-1', version: 2, revision: 1 }];
+  const read = createWorkbenchDocumentReader({
+    baseUrl: 'http://wb', agent: 'bullpen', token: undefined,
+    fetch: (url) => {
+      urls.push(String(url));
+      return Promise.resolve(new Response(JSON.stringify(answers.shift())));
+    },
+  });
+  assert.deepEqual(await read('DOC-1'), { id: 'DOC-1', version: 2, revision: 1, status: 'draft' });
+  await assert.rejects(read('DOC-1'), /no status/);
+  assert.deepEqual(urls, ['http://wb/api/documents/DOC-1', 'http://wb/api/documents/DOC-1']);
 });
 
 test('BULLPEN-594: a week marked late and then given up also saves a failure notice', async () => {

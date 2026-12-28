@@ -128,7 +128,6 @@ export function tokenReport(deps: TokenReportDeps): WeeklyReport {
         content: [content, ...ideas.sections].join('\n\n'),
         findings: ideas.count,
         commit: () => undefined,
-        followUp: async () => undefined,
       };
     },
   };

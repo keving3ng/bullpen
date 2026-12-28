@@ -79,6 +79,8 @@ function harness(macReportedThrough: string, ideas: Array<Record<string, unknown
   const runner = createReportRunner({
     db, redactor: new Redactor(), now: () => TUE_0200, activeRuns: () => 0, pacer: { admit: async () => ({ allow: true, band: 'overnight' }) },
     createDocument: async (input) => ({ id: `DOC-${docs.push(input)}`, version: 1, revision: 1 }),
+    submitDocument: () => Promise.reject(new Error('this report needs no review')),
+    readDocument: () => Promise.reject(new Error('this report needs no review')),
   }, [report]);
   return { docs, options, prompts, run: () => runner(JOB, TUE_0200) };
 }

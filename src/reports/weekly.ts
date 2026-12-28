@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { CreateDocumentInput, WorkbenchDocumentRef } from '../clients/workbench.js';
+import type { CreateDocumentInput, WorkbenchClient, WorkbenchDocumentRef, WorkbenchDocumentState } from '../clients/workbench.js';
 import { errorMessage } from '../errors.js';
+import { markLessonsReported } from '../lessons/propose.js';
 import { latestFireAtOrBefore, localParts, nextLocalTime, parseSchedule } from '../scheduler/schedule.js';
 import type { JobRunner, JobRunResult } from '../scheduler/scheduler.js';
 import { appendEvent } from '../store/events.js';
@@ -16,16 +17,21 @@ const REPORT_PRIORITY = 2;
 const REPORT_ACTOR = 'report';
 const REPORT_PROJECT = 'bullpen';
 const DATE_PART_CHARS = 2;
+const DRAFT_STATUS = 'draft';
 
 export interface ReportUsage {
   tokens: number;
+}
+
+export interface ReportReview {
+  lessons: number[];
 }
 
 export interface ReportDraft {
   content: string;
   findings: number;
   commit(docId: string): void;
-  followUp(doc: WorkbenchDocumentRef): Promise<void>;
+  review?: ReportReview;
 }
 
 export interface WeeklyReport {
@@ -42,9 +48,11 @@ export interface ReportRunnerDeps {
   pacer: Pick<Pacer, 'admit'>;
   activeRuns: () => number;
   createDocument: (input: CreateDocumentInput) => Promise<WorkbenchDocumentRef>;
+  submitDocument: WorkbenchClient['submitDocument'];
+  readDocument: (id: string) => Promise<WorkbenchDocumentState>;
 }
 
-type ReportStatus = 'started' | 'deferred' | 'failed' | 'ok' | 'late' | 'failed_notice' | 'gave_up';
+type ReportStatus = 'started' | 'deferred' | 'failed' | 'ok' | 'submitted' | 'late' | 'failed_notice' | 'gave_up';
 
 interface ReportWeek {
   deps: ReportRunnerDeps;
@@ -58,6 +66,11 @@ interface ReportWeek {
 interface ReportRecord {
   status: ReportStatus;
   reason: string | undefined;
+}
+
+interface OwedReview {
+  docId: string;
+  review: ReportReview;
 }
 
 function dayOf(at: Date): string {
@@ -93,6 +106,35 @@ function record({ deps, report, week }: ReportWeek, status: ReportStatus, extra:
   });
 }
 
+function owedReview({ deps, report, week }: ReportWeek): OwedReview | undefined {
+  const row = deps.db
+    .prepare(
+      "SELECT json_extract(payload, '$.docId') AS docId, json_extract(payload, '$.review') AS review FROM events "
+        + "WHERE kind = 'report' AND json_extract(payload, '$.report') = ? AND json_extract(payload, '$.week') = ? "
+        + "AND json_extract(payload, '$.status') = 'ok' AND json_extract(payload, '$.review') IS NOT NULL ORDER BY id DESC LIMIT 1",
+    )
+    .get(report.name, week);
+  return row === undefined ? undefined : { docId: String(row['docId']), review: JSON.parse(String(row['review'])) as ReportReview };
+}
+
+async function submitForReview(run: ReportWeek, doc: WorkbenchDocumentRef, review: ReportReview): Promise<void> {
+  await run.deps.submitDocument(doc.id, doc.version, doc.revision, { routine: false });
+  settleReview(run, doc.id, review);
+}
+
+function settleReview(run: ReportWeek, docId: string, review: ReportReview): void {
+  inTransaction(run.deps.db, () => {
+    markLessonsReported(run.deps.db, review.lessons, run.deps.now());
+    record(run, 'submitted', { docId });
+  });
+}
+
+async function retryReview(run: ReportWeek, { docId, review }: OwedReview): Promise<void> {
+  const doc = await run.deps.readDocument(docId);
+  if (doc.status === DRAFT_STATUS) await submitForReview(run, doc, review);
+  else settleReview(run, docId, review);
+}
+
 async function saveNotice(run: ReportWeek, problem: 'late' | 'failed', reason: string): Promise<void> {
   const status = problem === 'late' ? 'late' : 'failed_notice';
   const saved = new Set(recordsOf(run).map((entry) => entry.status));
@@ -122,28 +164,35 @@ async function publish(run: ReportWeek): Promise<() => Promise<void>> {
   const content = run.deps.redactor.redact(`# ${run.title}\n\n${draft.content}`);
   const doc = await run.deps.createDocument({ projectId: REPORT_PROJECT, kind: 'proposal', title: run.title, content });
   inTransaction(run.deps.db, () => {
-    record(run, 'ok', { docId: doc.id, findings: draft.findings, tokens: usage.tokens });
+    record(run, 'ok', { docId: doc.id, findings: draft.findings, tokens: usage.tokens, review: draft.review });
     draft.commit(doc.id);
   });
-  return () => draft.followUp(doc);
+  return async () => {
+    if (draft.review !== undefined) await submitForReview(run, doc, draft.review);
+  };
 }
 
 async function attempt(run: ReportWeek, attempts: number): Promise<JobRunResult> {
   record(run, 'started');
-  let followUp: () => Promise<void>;
+  let requestReview: () => Promise<void>;
   try {
-    followUp = await publish(run);
+    requestReview = await publish(run);
   } catch (error) {
     record(run, 'failed', { reason: errorMessage(error) });
     await afterFailure(run, attempts + 1, errorMessage(error));
     throw error;
   }
-  await followUp();
+  await requestReview();
   return 'ok';
 }
 
 async function runReportWeek(run: ReportWeek): Promise<JobRunResult> {
   const records = recordsOf(run);
+  const owed = records.some((entry) => entry.status === 'submitted') ? undefined : owedReview(run);
+  if (owed !== undefined) {
+    await retryReview(run, owed);
+    return 'ok';
+  }
   if (records.some((entry) => entry.status === 'ok' || entry.status === 'gave_up')) return { skipped: 'already_settled' };
   const attempts = records.filter((entry) => entry.status === 'started').length;
   if (attempts >= MAX_ATTEMPTS) {

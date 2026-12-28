@@ -181,7 +181,6 @@ export function complexityReport(deps: ComplexityReportDeps): WeeklyReport {
             payload: { at: now.toISOString(), docId, ...check, runStatsSource: 'bullpen_records', runStatsTicketStatus: runStats },
           });
         },
-        followUp: async () => undefined,
       };
     },
   };

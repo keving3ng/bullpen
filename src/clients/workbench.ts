@@ -533,6 +533,17 @@ export function createWorkbenchLiveRecorder(opts: WorkbenchClientOptions): LiveR
   };
 }
 
+export type WorkbenchDocumentState = WorkbenchDocumentRef & { status: string };
+
+export function createWorkbenchDocumentReader(opts: WorkbenchClientOptions): (id: string) => Promise<WorkbenchDocumentState> {
+  return async (id) => {
+    const raw = await workbenchRequest(opts, 'GET', `/api/documents/${encodeURIComponent(id)}`);
+    const status = isRecord(raw) ? stringField(raw, 'status') : '';
+    if (status === '') throw new WorkbenchError('workbench document response had no status', STATUS_BAD_RESPONSE);
+    return { ...documentRefFromJson(raw), status };
+  };
+}
+
 export type WorkbenchDocumentUpdater = (
   id: string,
   input: { version: number } & Omit<CreateDocumentInput, 'projectId' | 'task'>,

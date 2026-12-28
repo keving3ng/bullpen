@@ -2544,6 +2544,7 @@ words Kevin types. The model's text is evidence for Kevin and never reaches a co
    coordinator of the same user can write them. A newly proven lesson is listed once in the report under
    `## Repeated lessons` (that alone is reason to file a self-audit report), and that report is submitted for Kevin's
    review. The patterns report marks it listed only after the submit succeeds; else the next report lists it again.
+   A failed submit is retried by the hourly job until the week ends: same document, no second model run (BULLPEN-664).
 3. **In use.** `/lesson <n>` shows the evidence, then `/lesson <n> use <your words>` puts those words in the prompts
    under `## Lessons from earlier runs`. At most 300 characters; refused if they repeat the model's text or look like a
    secret. Two matching reports show that a problem repeats, not that the advice is right: that judgement is Kevin's.
