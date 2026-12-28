@@ -21,7 +21,7 @@ const logged = (verdict: string, topic?: string) => (db: Db): void => {
   appendEvent(db, new Redactor(), { actor: 'start-check', kind: 'self_start_check', ticket: TICKET.id, payload: { digest: verdictDigest(TICKET), verdict, ...(topic === undefined ? {} : { topic }) } });
 };
 
-test('BULLPEN-694: a refused start says which of a fixed rule, the check or an unreadable Keg request held the ticket', () => {
+test('BULLPEN-694: a refused start says which of a fixed rule, the check or a waiting Keg request held the ticket', () => {
   const cases: Array<[string, Partial<WorkbenchTicket>, StartStatus, ((db: Db) => void) | undefined, string]> = [
     ['fixed rule', { labels: ['money'] }, 'unasked', undefined, 'a fixed rule, a label asks Kevin first'],
     ['fixed rule over a verdict', { description: 'Run DROP TABLE runs.' }, 'unasked', logged('sensitive', 'money'), 'a fixed rule, the text names a destructive command'],
@@ -31,8 +31,8 @@ test('BULLPEN-694: a refused start says which of a fixed rule, the check or an u
     ['failed check', {}, 'unasked', logged('failed'), 'the start check failed'],
     ['no check yet', {}, 'unasked', undefined, 'the start check has not answered'],
     ['verdict and a waiting request', {}, 'waiting', logged('sensitive', 'jonas'), 'the start check answered sensitive (topic: jonas)'],
-    ['waiting request, never checked', {}, 'waiting', undefined, 'the start check has not answered'],
-    ['request for an earlier text', {}, 'unasked', (db) => { logged('ordinary', 'none')(db); recordTicketStart(db, { id: 'r1', ticket: TICKET.id, fingerprint: 'old' }, NOW); }, 'fallback'],
+    ['waiting request, never checked', {}, 'waiting', undefined, 'a start request is waiting at Keg'],
+    ['request for an earlier text', {}, 'unasked', (db) => { logged('ordinary', 'none')(db); recordTicketStart(db, { id: 'r1', ticket: TICKET.id, fingerprint: 'old' }, NOW); }, 'a start request is waiting at Keg'],
     ['Keg unreadable', {}, 'unavailable', logged('ordinary', 'none'), 'the start request at Keg cannot be read'],
     ['nothing else holds it', {}, 'unasked', logged('ordinary', 'none'), 'fallback'],
   ];

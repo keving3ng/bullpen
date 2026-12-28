@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { ASK_FIRST_LABELS, WORKBENCH_HOLD_LABELS } from '../ask-first-labels.js';
 import type { WorkbenchTicket } from '../clients/workbench.js';
 import { DESTRUCTIVE_SQL } from '../selfdeploy/risk.js';
+import { hasUnansweredTicketStart } from '../store/ticket-starts.js';
 import { TRUSTED_START_CREATORS, hasHumanHold, hasTrustedCreator } from '../trusted-start.js';
 
 const SELF_START_PROJECT_NAMES: Readonly<Record<string, string>> = { bullpen: 'bullpen', bench: 'workbench' };
@@ -148,7 +149,7 @@ export function fixedRuleHolding(db: DatabaseSync, ticket: WorkbenchTicket): str
 }
 
 export function ruleCovers(db: DatabaseSync, ticket: WorkbenchTicket): boolean {
-  return fixedRuleHolding(db, ticket) === undefined;
+  return fixedRuleHolding(db, ticket) === undefined && !hasUnansweredTicketStart(db, ticket.id);
 }
 
 export function ruleAllowsClaim(db: DatabaseSync, ticket: WorkbenchTicket): boolean {

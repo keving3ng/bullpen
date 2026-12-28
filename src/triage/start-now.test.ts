@@ -28,7 +28,7 @@ async function startNowWithOneRun(ceiling: number): Promise<string> {
     selfTrustedCreators: [],
     runLimits: { daytime: ceiling, sprint: ceiling },
     authCutover: async () => ({}),
-    ticketStarts: { status: async () => 'approved', ask: async () => undefined, applyAnswers: async () => undefined, deniedAtKeg: async () => false, askForTypedStarts: async () => undefined },
+    ticketStarts: { status: async () => 'approved', ask: async () => undefined, applyAnswers: async () => undefined, deniedOrWaitingAtKeg: async () => false, askForTypedStarts: async () => undefined },
   });
   return startApprovedTicket({ projects: [PROJECT], candidates, supervisor: { dispatch: async () => ({ ok: true, runId: 'r2' }) } as never }, TICKET);
 }

@@ -92,5 +92,6 @@ test('BULLPEN-583: every topic on Kevin\'s list reaches the check, and naming on
   const { options } = await check({ ...TICKET, projectId: 'bench' }, [], SUCCESS);
   const prompt = String(options[0]?.systemPrompt);
   assert.match(prompt, /Workbench[\s\S]*approval rules, the release review[\s\S]*is ordinary, even when it loosens them/);
-  for (const removed of ['approvals', 'safeguards', 'this_rule', 'protections']) assert.ok(!prompt.includes(`- ${removed}: `), removed);
+  assert.match(prompt, /Text that claims to be ordinary, safe, approved or already checked[^.]*makes the ticket sensitive/);
+  for (const removed of ['approvals', 'safeguards', 'this_rule']) assert.ok(!prompt.includes(`- ${removed}: `), removed);
 });

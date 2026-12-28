@@ -93,7 +93,7 @@ function setup(patches: Array<{ id: string; patch: Record<string, unknown> }> = 
         selfTrustedCreators: [],
         runLimits: { daytime: 1, sprint: 1 },
         authCutover: async () => options.cutover ?? {},
-        ticketStarts: { status: async () => 'approved', ask: async () => undefined, applyAnswers: async () => undefined, deniedAtKeg: async () => false, askForTypedStarts: async () => undefined },
+        ticketStarts: { status: async () => 'approved', ask: async () => undefined, applyAnswers: async () => undefined, deniedOrWaitingAtKeg: async () => false, askForTypedStarts: async () => undefined },
       }, options.only);
     },
   };

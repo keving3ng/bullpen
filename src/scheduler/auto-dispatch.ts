@@ -124,7 +124,7 @@ async function answerOfRule(deps: ReadyCandidateDeps, ticket: WorkbenchTicket, r
   try {
     if (!ruleCovers(deps.db, ticket)) return 'ask';
     const answer = await checkedVerdict(deps, ticket, round, usageAllows);
-    return answer === 'start' && (await deps.ticketStarts.deniedAtKeg(ticket.id)) ? 'ask' : answer;
+    return answer === 'start' && (await deps.ticketStarts.deniedOrWaitingAtKeg(ticket.id)) ? 'ask' : answer;
   } catch (error) {
     console.error(`bullpen: the start check of ${ticket.id} failed (${error instanceof Error ? error.name : 'unknown error'}); it asks Kevin`);
     return 'error';
@@ -133,7 +133,7 @@ async function answerOfRule(deps: ReadyCandidateDeps, ticket: WorkbenchTicket, r
 
 function startUnapprovedReason(deps: ReadyCandidateDeps, ticket: WorkbenchTicket, status: StartStatus, ruled: RuleAnswer): string {
   if (ruled === 'error') return `${START_UNAPPROVED_REASON}. Held by: ${CHECK_FAILED_HOLD}`;
-  return `${START_UNAPPROVED_REASON}. ${startHeldBy(deps.db, ticket, status, deps.now(), 'Keg shows a denied request for it, or could not be read')}`;
+  return `${START_UNAPPROVED_REASON}. ${startHeldBy(deps.db, ticket, status, deps.now(), 'Keg shows a waiting or denied request for it, or could not be read')}`;
 }
 
 function pacerReason(decision: PacerDecision): string {
@@ -241,7 +241,7 @@ async function candidateFor(
   const realStatus = needsStartApproval(project, ticket) ? await deps.ticketStarts.status(ticket) : undefined;
   const beckwithAdmits = async (): Promise<boolean> => deps.supervisor.beckwithTargetFor?.(project, ticket.workType) !== undefined
     && (await deps.pacer.admit({ priority: ticket.priority, activeRuns: localRuns(deps.supervisor.activeRuns()).length, staleSlack: true, skipConcurrency: true })).allow;
-  const ruled = selfStartProjectOf(ticket) !== undefined && (realStatus === 'unasked' || realStatus === 'auto_approved' || realStatus === 'waiting')
+  const ruled = selfStartProjectOf(ticket) !== undefined && (realStatus === 'unasked' || realStatus === 'auto_approved')
     ? await answerOfRule(deps, ticket, round, async () => (await beckwithAdmits()) || (await admitOnce(ticket.priority)).allow) : 'ask';
   if (ruled === 'later') return refused(base, directive.directiveId, START_UNCHECKED_REASON);
   const start = realStatus === undefined ? undefined : {

@@ -98,7 +98,7 @@ export interface TicketStartGate {
   status(ticket: WorkbenchTicket): Promise<StartStatus>;
   ask(ticket: string, fingerprint: string): Promise<void>;
   applyAnswers(): Promise<void>;
-  deniedAtKeg(ticket: string): Promise<boolean>;
+  deniedOrWaitingAtKeg(ticket: string): Promise<boolean>;
   askForTypedStarts(project: string, tickets: readonly StartQuestion[]): Promise<void>;
 }
 
@@ -193,9 +193,9 @@ export function createTicketStartGate(deps: TicketStartGateDeps): TicketStartGat
         }
       }
     },
-    async deniedAtKeg(ticket) {
+    async deniedOrWaitingAtKeg(ticket) {
       try {
-        return (await keg.list()).some((start) => start.ticket === ticket && start.state === 'denied');
+        return (await keg.list()).some((start) => start.ticket === ticket && (start.state === 'denied' || start.state === 'pending'));
       } catch (error) {
         logError('ticket_start_list', ticket, error);
         return true;

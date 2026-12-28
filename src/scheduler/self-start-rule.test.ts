@@ -21,7 +21,7 @@ function logStart(db: Db, state: string): void {
   appendEvent(db, new Redactor(), { actor: 'test', kind: 'ticket_start', ticket: ORDINARY.id, payload: { request: 'r1', state } });
 }
 
-test('BULLPEN-419: the rule covers only an ordinary-looking Bullpen ticket from an authenticated trusted creator; an untrusted editor, unreadable text, labels and denials ask', () => {
+test('BULLPEN-419: the rule covers only an ordinary-looking Bullpen ticket from an authenticated trusted creator; an untrusted editor, unreadable text, labels, denials and waiting requests ask', () => {
   const cases: Array<[string, Partial<WorkbenchTicket>, boolean, ((db: Db) => void)?]> = [
     ['Kevin', {}, true],
     ['BULLPEN-570: a ticket waiting on Kevin', { labels: ['needs-kevin'] }, false],
@@ -70,7 +70,7 @@ test('BULLPEN-419: the rule covers only an ordinary-looking Bullpen ticket from 
     ['BULLPEN-583: the few allowed letters', { description: 'Stra\u00dfe, \u00c6ther and a man\u0153uvre.' }, true],
     ['denied before', {}, false, (db) => logStart(db, 'denied')],
     ['denied at an earlier text', {}, false, (db) => logStart(db, 'denied_ticket_changed')],
-    ['BULLPEN-715: an unanswered request for an earlier text no longer holds', {}, true, (db) => recordTicketStart(db, { id: 'r1', ticket: ORDINARY.id, fingerprint: 'old' }, NOW)],
+    ['a request for an earlier text still waits', {}, false, (db) => recordTicketStart(db, { id: 'r1', ticket: ORDINARY.id, fingerprint: 'old' }, NOW)],
   ];
   for (const [name, overrides, expected, arrange] of cases) {
     const db = openDatabase(':memory:');
