@@ -112,18 +112,39 @@ function shortRefusal(db: DatabaseSync, text: string, now: Date): AnsweredQuesti
   return asked.length === 0 ? undefined : { tickets: asked, ...REFUSAL };
 }
 
-function soleLatestAsk(db: DatabaseSync): { ticket: string; options: string[] } | undefined {
-  const [eventId, other] = latestAskIds(db);
-  if (eventId === undefined || other !== undefined || askRecommendedOption(db, eventId) !== undefined) return undefined;
-  return { ticket: '', options: askOptions(db, eventId) };
+type OpenChoice = Parameters<typeof yesLeavesChoiceOpen>[0];
+
+function latestChoice(db: DatabaseSync, eventId: number): OpenChoice {
+  return { ticket: '', options: askOptions(db, eventId), closing: {}, recommended: undefined };
+}
+
+function looseAsksAbout(db: DatabaseSync, named: string[]): OpenChoice[] {
+  const latest = latestAskIds(db);
+  const about = named.length === 0
+    ? latest.slice(0, latest.length === 1 ? 1 : 0)
+    : latest.filter((eventId) => storedTicketAsk(db, eventId) === undefined && named.every((id) => askTappedTickets(db, { eventId }).includes(id)));
+  return about.filter((eventId) => askRecommendedOption(db, eventId) === undefined).map((eventId) => latestChoice(db, eventId));
+}
+
+function unclearChoice(db: DatabaseSync, text: string, now: Date): readonly string[] | undefined {
+  const named = ticketIds(text);
+  const asked = typedTicketAsk(db, text, now);
+  const stored = asked === undefined ? [] : [asked];
+  const loose = named.length === 0 && asked !== undefined ? [] : looseAsksAbout(db, named);
+  return [...stored, ...loose].find((choice) => yesLeavesChoiceOpen(choice, text))?.options;
 }
 
 export function whichOptionNote(db: DatabaseSync, text: string, now: Date): string | undefined {
-  const asked = typedTicketAsk(db, text, now) ?? (ticketIds(text).length === 0 ? soleLatestAsk(db) : undefined);
-  if (asked === undefined) return undefined;
-  if (!yesLeavesChoiceOpen({ closing: {}, recommended: undefined, ...asked }, text)) return undefined;
-  const choices = asked.options.map((option) => `"${option}"`).join(', ');
+  const options = unclearChoice(db, text, now);
+  if (options === undefined) return undefined;
+  const choices = options.map((option) => `"${option}"`).join(', ');
   return `Bullpen (code, on Kevin's answer): his yes does not say which choice he means (${choices}). Nothing was recorded and the question stays open. Ask him which one.`;
+}
+
+function unpickedChoice(db: DatabaseSync, text: string, now: Date): AnsweredQuestion | undefined {
+  if (unclearChoice(db, text, now) === undefined) return undefined;
+  const named = ticketIds(text);
+  return { tickets: named.length > 0 ? named : askedTickets(db, [], now), declined: true };
 }
 
 export function kevinAnswer(db: DatabaseSync, message: { text: string; askTap?: { eventId: number; optionIndex: number } }, now: Date): AnsweredQuestion | undefined {
@@ -135,6 +156,8 @@ export function kevinAnswer(db: DatabaseSync, message: { text: string; askTap?: 
   if (oneTicket !== undefined && isStartInstruction(message.text, oneTicket)) return undefined;
   const option = fromTypedOption(db, message.text, now);
   if (option !== undefined) return option;
+  const unpicked = unpickedChoice(db, message.text, now);
+  if (unpicked !== undefined) return unpicked;
   if (oneTicket !== undefined && isReleaseWording(message.text)) return { tickets: [oneTicket], unasked: true };
   if (isBareAnswer(message.text)) {
     const ordered = oneTicket !== undefined && ORDERS_WORK.test(message.text.trim()) && !negatesOrDefers(message.text);

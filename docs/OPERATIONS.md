@@ -1479,7 +1479,7 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
   names nothing touches no ticket. A directive is refused only when the answer declines or picks nothing; code does not
   compare a directive's text with the question. Only `Start now` on a question about one ticket approves starting a ticket from outside.
   Instructions in Kevin's own words work as before.
-  BULLPEN-693: a bare yes to a question with no recommendation and more than one choice that goes ahead (or none) is not
+  BULLPEN-693: a bare yes, or release wording such as "accept it", to a question with no recommendation and more than one choice that goes ahead (or none) is not
   an answer. In a topic Bullpen asks which one he means, with the same buttons; in his private chat Leon is told to ask.
   Nothing is recorded and the question stays open. A question with no listed choices still takes a yes.
   `release_blocked_ticket` needs Kevin's whole message to be a yes that names that one ticket. A release approval never

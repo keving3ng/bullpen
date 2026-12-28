@@ -25,7 +25,7 @@ import { HUMAN_ONLY_REASON, isHumanOnlyTicket, isProtectedTicket, isSelfTicket, 
 import { checkDispatch, createDirective, getDirective, getDirectiveSource, getTicketDirective, linkTicket, seedDirectiveZero } from '../directives.js';
 import { recordTicketSummary } from '../store/ticket-summaries.js';
 import { askOutsideAnswer, askTapText, parseAskTap, recordAskTap } from '../messaging/ask-buttons.js';
-import { kevinAnswer } from './kevin-answer.js';
+import { kevinAnswer, whichOptionNote } from './kevin-answer.js';
 import { createTicketStartGate } from '../ticket-starts.js';
 import { answerFromTap, applyTicketAnswer } from './ticket-decisions.js';
 import { openDatabase } from '../store/db.js';
@@ -2232,6 +2232,26 @@ test('BULLPEN-143: release_blocked_ticket moves a blocked ticket to Ready on Kev
   guarded.setBlocker({ cause: 'x', reason: 'y', resolutionOwner: 'user' });
   assert.match((await call(guarded, 'release_blocked_ticket', { id: 'BENCH-1', kevins_words: 'accept it as is' })).text, /protected project workbench/);
   assert.deepEqual(guarded.updated, []);
+});
+
+test('BULLPEN-693: a go-ahead that does not pick among an open question\'s choices moves and records nothing', async () => {
+  const stored = { ticket: 'POUR-1', question: 'POUR-1: Blue or green?', options: ['Blue', 'Green'], resolving: [0, 1], blockerReason: 'which colour', priority: 1 };
+  const loose = { question: 'POUR-1: Blue or green?', options: ['Blue', 'Green'] };
+  const asks: [string, string | undefined, typeof stored | typeof loose][] = [['ticket question', 'POUR-1', stored], ['question without the ticket field', undefined, loose]];
+  const replies = ['POUR-1: accept it', 'yes POUR-1', 'approve POUR-1', 'ok, accept POUR-1', 'POUR-1: release it', 'POUR-1: move it to ready', 'POUR-1: looks good'];
+  for (const [name, ticket, payload] of asks) {
+    for (const text of replies) {
+      const h = harness();
+      h.setTicketStatus('blocked');
+      h.setBlocker({ cause: 'needs_review', reason: 'which colour', resolutionOwner: 'user' });
+      appendEvent(h.db, new Redactor(), { actor: 'leon', kind: 'ask', ticket, payload });
+      const answered = kevinAnswer(h.db, { text }, new Date());
+      h.turn.begin({ kind: 'kevin_telegram', messageId: 1, text, ...(answered === undefined ? {} : { answered }) });
+      assert.match((await call(h, 'release_blocked_ticket', { id: 'POUR-1', kevins_words: text })).text, /^refused: /, `${name}: ${text}`);
+      assert.deepEqual([h.updated, h.comments], [[], []], `${name}: ${text}`);
+      assert.match(whichOptionNote(h.db, text, new Date()) ?? '', /Ask him which one\./, `${name}: ${text}`);
+    }
+  }
 });
 
 test('comment_ticket refuses tickets outside the managed projects', async () => {

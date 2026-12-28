@@ -214,6 +214,7 @@ test('BULLPEN-693: a typed yes to Leon\'s question with several choices and no r
     ['two choices', ['Blue', 'Green'], true],
     ['another bare yes', ['Blue', 'Green'], true, 'yes, go ahead'],
     ['a thumbs-up', ['Blue', 'Green'], true, '👍'],
+    ...['ya', 'yes sir', 'ok then', "yes let's do it", '👌'].map((words): [string, string[], boolean, string] => [words, ['Blue', 'Green'], true, words]),
     ['no listed options', [], false],
     ['one choice goes ahead', ['Paint it', 'Not now'], false],
   ];

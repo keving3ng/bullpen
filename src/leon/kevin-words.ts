@@ -103,11 +103,11 @@ export function tapStarts(origin: TurnOrigin, ticket: string): boolean {
   return answerNames(origin, ticket) && answeredOf(origin)?.tickets.length === 1;
 }
 
-const YES_WORDS = new Set(['yes', 'yep', 'yeah', 'yup', 'ok', 'okay', 'sure', 'fine', 'approve', 'approved', 'lgtm', 'proceed', 'go', 'do', 'ship', 'accept', 'good', '👍']);
-const OTHER_ANSWER_WORDS = new Set(['no', 'nope', 'nah', 'please', 'thanks', 'thank', 'you', 'i', 'it', 'this', 'that', 'is', 'as', 'its', 'thats', 'ahead', 'with', 'for', 'carry', 'on', 'looks', 'sounds', 'to', '👎']);
+const YES_WORDS = new Set(['yes', 'yep', 'yeah', 'yup', 'ok', 'okay', 'sure', 'fine', 'approve', 'approved', 'lgtm', 'proceed', 'go', 'do', 'ship', 'accept', 'good', 'ya', '👍', '👌']);
+const OTHER_ANSWER_WORDS = new Set(['no', 'nope', 'nah', 'please', 'thanks', 'thank', 'you', 'i', 'it', 'this', 'that', 'is', 'as', 'its', 'thats', 'ahead', 'with', 'for', 'carry', 'on', 'looks', 'sounds', 'to', 'sir', 'then', 'lets', '👎']);
 
 function answerWords(message: string): string[] {
-  return message.replace(TICKET_ID, ' ').toLowerCase().replace(/['’]/g, '').match(/\p{L}+|👍|👎/gu) ?? [];
+  return message.replace(TICKET_ID, ' ').toLowerCase().replace(/['’]/g, '').match(/\p{L}+|👍|👌|👎/gu) ?? [];
 }
 
 export function isBareAnswer(message: string): boolean {
@@ -154,9 +154,18 @@ const RELEASE_YES = new RegExp(
     ')(?: please)?$',
 );
 
+function isReleasePhrase(words: string): boolean {
+  return RELEASE_YES.test(plain(words.replace(TICKET_ID, ' ')).replace(/^: ?| ?:$/g, ''));
+}
+
+export function isGoAhead(message: string): boolean {
+  if (message.includes('?') || negatesOrDefers(message) || message.includes('👎')) return false;
+  return isBareYes(message) || isReleasePhrase(message);
+}
+
 export function isReleaseYes(quote: string, message: string, ticket: string): boolean {
   if (message.includes('?') || negatesOrDefers(message)) return false;
   const ids = ticketIds(message);
   if (ids.size !== 1 || !ids.has(ticket.toUpperCase())) return false;
-  return [quote, message].every((words) => RELEASE_YES.test(plain(words.replace(TICKET_ID, ' ')).replace(/^: ?| ?:$/g, '')));
+  return [quote, message].every(isReleasePhrase);
 }
