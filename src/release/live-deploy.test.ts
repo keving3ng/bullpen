@@ -11,7 +11,8 @@ import type { TestContext } from 'node:test';
 import type { CoordUser } from '../config.js';
 import { realFsOps } from '../fs-ops.js';
 import { linuxOnly } from '../linux-only.js';
-import type { LooseningNotice } from './live-deploy.js';
+import type { LooseningNotice, SwapAnswer } from './live-deploy.js';
+import { workTimer } from './live-deploy.js';
 import { releasePaths, runReleaseSelfDeploy } from './workspace.js';
 import type { ReleaseRunOutcome } from './workspace.js';
 
@@ -66,6 +67,7 @@ interface Scenario {
   noticeFails?: boolean;
   earlier?: Record<string, string>;
   remove?: string[];
+  swap?: SwapAnswer;
 }
 
 interface Result {
@@ -171,6 +173,7 @@ async function release(t: TestContext, scenario: Scenario = {}): Promise<Result>
       if (scenario.noticeFails === true) throw new Error('database is locked');
       notices.push(notice);
     },
+    ...(scenario.swap === undefined ? {} : { awaitSwap: async () => scenario.swap ?? { go: false, reason: 'no answer' } }),
     pollIntervalMs: 10,
     signal: stop.signal,
   });
@@ -212,6 +215,26 @@ test('BULLPEN-583: a loosened rule sends one plain notice and does not hold the 
   assert.equal(outcome.code, 0, outcome.output);
   assert.deepEqual(notices.map((notice) => notice.text), ['This release loosens a rule: Ticket runs may now read Workbench pages without asking. This message needs nothing from you. If you do not want the change, use Roll back once it is live.']);
   assert.match(submissions[0]?.body ?? '', /"reviewer_verdict":"pass"/);
+});
+
+test('BULLPEN-675: the reviewed candidate is submitted only when the release job says go, with the credential it sends', async (t) => {
+  const gone = await release(t, { swap: { go: true, kegToken: 'fresh-keg-token-value' } });
+  assert.equal(gone.outcome.code, 0, gone.outcome.output);
+  assert.deepEqual(gone.submissions.map((submission) => submission.authorization), ['Bearer fresh-keg-token-value']);
+  assert.doesNotMatch(gone.outcome.output, /fresh-keg-token-value/);
+  const held = await release(t, { swap: { go: false, reason: 'the live release changed since the review' } });
+  assert.deepEqual([held.outcome.code, held.submissions], [4, []], held.outcome.output);
+  assert.match(held.outcome.output, /not submitted: the live release changed/);
+});
+
+test('BULLPEN-675: time spent waiting to submit does not count toward the release time limit', async () => {
+  const work = workTimer(50);
+  work.pause();
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.equal(work.signal.aborted, false);
+  work.resume();
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.equal(work.signal.aborted, true);
 });
 
 test('BULLPEN-583: stopping a release during review submits nothing', async (t) => {

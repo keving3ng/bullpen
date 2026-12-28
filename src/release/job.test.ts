@@ -31,7 +31,7 @@ import { upsertHold } from '../store/holds.js';
 import { listEvents } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import type { UsageRow } from '../usage/usage-rows.js';
-import { FOLLOW_ERROR_LIMIT_MS, FROZEN_RETRY_MS, MAX_CLOSE_ATTEMPTS, MAX_DEFERRED_TRIES, RELEASE_WAIT_LIMIT_MS, ReleaseJob, SWAP_HOLD_CAP_MS } from './job.js';
+import { FOLLOW_ERROR_LIMIT_MS, FROZEN_RETRY_MS, MAX_CLOSE_ATTEMPTS, MAX_DEFERRED_TRIES, RELEASE_WAIT_LIMIT_MS, SHORT_START_WINDOW_MS, ReleaseJob, SWAP_HOLD_CAP_MS } from './job.js';
 import { readReleaseNow } from './now-store.js';
 import type { ReleaseJobDeps } from './job.js';
 import type { CloseJudge } from './judge.js';
@@ -125,6 +125,7 @@ interface Setup {
   blame?: Array<string | undefined>;
   notes?: { changes: string[]; together?: string; looserRule?: string };
   during?: ((step: 'auth' | 'bundle' | 'run' | 'settle') => void) | undefined;
+  beside?: boolean;
 }
 
 const RELEASE_WAIT: TicketBlocker = { cause: 'dependency', reason: 'merged', resolutionOwner: 'agent', resolutionAction: AWAITING_RELEASE_ACTION };
@@ -207,6 +208,7 @@ function setup(options: Setup = {}) {
   const deps: ReleaseJobDeps = {
     mantaTakesSideBranches: options.mantaTakesSideBranches ?? true,
     ...(options.followPollMs === undefined ? {} : { followPollMs: options.followPollMs }),
+    ...(options.beside === true ? { testsBesideRuns: async () => true } : {}),
     onHoldLifted: () => { lifted.push(clock.now.toISOString()); },
     usageRows: { record: (row) => { usage.push(row); } },
     db, redactor: new Redactor(), now: () => clock.now, kegUrl: 'https://keg.test', tz: 'America/Toronto', projectName: 'bullpen', failoverCaps: { apiCreditMonthlyUsd: 100, openrouterMonthlyUsd: 25 }, dataDir: '/data', stopPollMs: 5, requestPollMs: 5,
@@ -322,6 +324,8 @@ function setup(options: Setup = {}) {
         while (!signal.aborted && Date.now() < giveUpAt) await new Promise((resolve) => setTimeout(resolve, 2));
         return { step: 'self-deploy', code: 143, output: 'killed' };
       }
+      const swap = await input.awaitSwap?.(new AbortController().signal);
+      if (swap?.go === false) return { step: 'self-deploy', code: 4, output: `self-deploy failed: not submitted: ${swap.reason}` };
       const outcome = options.outcomes?.shift() ?? options.outcome ?? OK_RUN;
       lastOk = options.outcomes === undefined || outcome.code === 0;
       return outcome;
@@ -2534,4 +2538,52 @@ test('BULLPEN-697: a reviewer refusal on the API credit records its cost, closes
   assert.equal(h.db.prepare("SELECT limit_until_ms FROM failover_switches WHERE provider = 'anthropic'").get()?.['limit_until_ms'], Date.UTC(START.getUTCFullYear(), START.getUTCMonth() + 1, 1));
   assert.equal(h.db.prepare('SELECT state FROM self_releases').get()?.['state'], 'deferred');
   assert.deepEqual(h.updates, []);
+});
+
+test('BULLPEN-675: with a release test user, starts go on while the release is tested and are held from the pass until it is submitted', async () => {
+  const cases: Array<[string, (h: ReturnType<typeof setup>, autonomy: boolean[]) => void, string | undefined]> = [
+    ['the runs end', () => undefined, undefined],
+    ['the live release changes during the wait', (h) => { h.clock.base = 'f'.repeat(40); }, 'the live release changed since the review'],
+    ['automatic work is paused during the wait', (_h, autonomy) => { autonomy[0] = false; }, 'automatic work was paused'],
+  ];
+  for (const [name, change, dropped] of cases) {
+    const active = [run('T-1', 'overpour')];
+    const autonomy = [true];
+    const holds: Array<string | undefined> = [];
+    const options: Setup = { activeRuns: active, beside: true, finishesFirst: DEPLOYING, autonomy };
+    const h = setup(options);
+    options.during = (step) => { if (step === 'run') holds.push(h.job.holdReason()); };
+    options.autonomy = autonomy;
+    await h.job.tick();
+    const giveUpAt = Date.now() + 5_000;
+    while (!h.stages().includes('release_waiting') && Date.now() < giveUpAt) await new Promise((resolve) => setTimeout(resolve, 2));
+    assert.deepEqual(holds, [undefined], `${name}: starts are not held while the candidate is tested`);
+    assert.match(h.job.holdReason() ?? '', /waits for the active runs to end/, `${name}: held once it passed`);
+    change(h, autonomy);
+    active.length = 0;
+    await h.job.runEnded();
+    await h.job.whenIdle();
+    const reasons = listEvents(h.db, 0, 50).filter((event) => event.payload['stage'] === 'release_swap_dropped').map((event) => String(event.payload['reason']));
+    if (dropped === undefined) {
+      assert.deepEqual([reasons, h.minted.length, h.runs.length], [[], 2, 1], `${name}: submitted with a fresh Keg credential`);
+      continue;
+    }
+    assert.equal(reasons.length, 1, name);
+    assert.equal(h.minted.length, 1, `${name}: nothing is submitted`);
+    assert.ok(h.stages().includes('release_abandoned'), `${name}: the release is abandoned, not refused`);
+    assert.equal(h.job.holdReason(), undefined, `${name}: the hold lifts`);
+  }
+});
+
+test('BULLPEN-675: short starts are admitted only early in a wait, while a run from before it is still going', async () => {
+  const active = [run('T-1', 'overpour')];
+  const h = setup({ finishesFirst: DEPLOYING, activeRuns: active });
+  assert.equal(h.job.admitsShortStarts(), false, 'no release is waiting');
+  await h.beats(1);
+  assert.equal(h.job.admitsShortStarts(), true);
+  active[0] = { ...run('T-2', 'overpour'), startedAt: new Date(START.getTime() + 60_000).toISOString() };
+  assert.equal(h.job.admitsShortStarts(), false, 'only runs started during the wait are left');
+  active[0] = run('T-1', 'overpour');
+  h.clock.now = new Date(START.getTime() + SHORT_START_WINDOW_MS);
+  assert.equal(h.job.admitsShortStarts(), false, 'the window has closed');
 });

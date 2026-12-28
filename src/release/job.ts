@@ -69,7 +69,7 @@ import { releaseNowStatus, usageWaitOf } from './now-status.js';
 import type { NothingToShip, ReleaseNowStatus, UsageDenial, UsageWait } from './now-status.js';
 import { releaseApproval, untrustedRecommendation } from '../messaging/kevin-format.js';
 import { MAX_REASON_CHARS } from '../selfdeploy/review-record.js';
-import type { LooseningNotice } from './live-deploy.js';
+import type { LooseningNotice, SwapAnswer } from './live-deploy.js';
 import type { ReviewerRefusal } from '../selfdeploy/reviewer-billing.js';
 import type { FailoverCaps } from '../usage/failover.js';
 import { openReviewerSpend } from './reviewer-overflow.js';
@@ -132,6 +132,7 @@ export const RELEASE_WAIT_LIMIT_MS = MAX_RUN_MS + 60 * 60 * 1000;
 
 export const SWAP_HOLD_CAP_MS = 60 * 60 * 1000;
 export const SPRINT_RELEASE_GAP_MS = 2 * 60 * 60 * 1000;
+export const SHORT_START_WINDOW_MS = 15 * 60 * 1000;
 const INTERRUPT_RUNS_AFTER_MS = 30 * 60 * 1000;
 export const STUCK_NOTICE_AFTER_MS = 2 * 60 * 60 * 1000;
 
@@ -251,6 +252,7 @@ export interface ReleaseJobDeps {
   requestPollMs?: number;
   followPollMs?: number;
   onHoldLifted?: () => void;
+  testsBesideRuns?: () => Promise<boolean>;
   retryInFlight?: (releaseId: string) => boolean;
   notify?: (notice: Notice) => Promise<unknown>;
 }
@@ -433,6 +435,10 @@ export class ReleaseJob {
   private closeRetryId: string | undefined;
   private urgentStop: UrgentStop | undefined;
   private sweptLeftovers = false;
+  private beside = false;
+  private submitting = false;
+  private swapDropped: string | undefined;
+  private wakeSwapWait = new AbortController();
 
   constructor(private readonly deps: ReleaseJobDeps) {}
 
@@ -449,6 +455,7 @@ export class ReleaseJob {
 
   async runEnded(): Promise<void> {
     if (this.abort.signal.aborted || this.deps.supervisor.activeRuns().length > 0) return;
+    this.wakeSwapWait.abort();
     await this.looking;
     if (this.waiting !== undefined) await this.tick();
   }
@@ -584,13 +591,20 @@ export class ReleaseJob {
   }
 
   holdReason(): string | undefined {
-    if (this.busy !== undefined) return 'a Bullpen release is running and will restart Bullpen';
+    if (this.busy !== undefined && (!this.beside || this.submitting)) return 'a Bullpen release is running and will restart Bullpen';
     const open = openRelease(this.deps.db);
     if (open?.state === 'submitted' && this.awaitingKevin !== open.id && !this.swapHoldCapped(open)) return 'a Bullpen release that Keg accepted is swapping in';
     if (this.waiting !== undefined) return `a Bullpen release of ${this.waiting.head.slice(0, 12)} waits for the active runs to end`;
     const refused = newestRefusedId(this.deps.db);
     if (refused !== undefined && this.deps.retryInFlight?.(refused) === true) return 'a refused Bullpen release is being retried';
     return undefined;
+  }
+
+  admitsShortStarts(): boolean {
+    const { waiting } = this;
+    if (waiting === undefined || this.requested() || this.urgentStop?.hasWork() === true) return false;
+    if (this.deps.now().getTime() - waiting.sinceMs >= SHORT_START_WINDOW_MS) return false;
+    return this.deps.supervisor.activeRuns().some((run) => Date.parse(run.startedAt) <= waiting.sinceMs);
   }
 
   async whenIdle(): Promise<void> {
@@ -670,6 +684,10 @@ export class ReleaseJob {
       this.noCredentialHead = undefined;
       return;
     }
+    if (this.urgentStop?.hasWork() !== true && (await this.testsBesideRuns())) {
+      await this.startBesideRuns(ready);
+      return;
+    }
     const waiting = this.waiting ?? { sinceMs: this.deps.now().getTime(), head: ready.head, announced: false };
     waiting.head = ready.head;
     this.waiting = waiting;
@@ -690,7 +708,16 @@ export class ReleaseJob {
     if (this.waitsForRuns(waiting)) return;
     auth ??= await this.authOrEndWait(ready.head);
     if (auth === undefined || this.waitsForRuns(waiting)) return;
-    this.startRelease(ready, auth);
+    this.startRelease(ready, auth, false);
+  }
+
+  private async testsBesideRuns(): Promise<boolean> {
+    return this.waiting === undefined && (await this.deps.testsBesideRuns?.()) === true;
+  }
+
+  private async startBesideRuns(ready: ReadyRelease): Promise<void> {
+    const auth = await this.authOrEndWait(ready.head);
+    if (auth !== undefined) this.startRelease(ready, auth, true);
   }
 
   private async hasPlan({ base, kegRows }: ReadyRelease): Promise<boolean> {
@@ -829,12 +856,14 @@ export class ReleaseJob {
     });
   }
 
-  private startRelease({ head, base, kegRows }: ReadyRelease, auth: ClaudeAuth): void {
-    this.urgentStop = undefined;
+  private startRelease({ head, base, kegRows }: ReadyRelease, auth: ClaudeAuth, beside: boolean): void {
+    if (!beside) this.urgentStop = undefined;
+    this.beside = beside;
     this.busy = this.prepareAndRun(head, base, auth, kegRows)
       .catch((error: unknown) => this.event('error', { stage: 'release', message: errorMessage(error) }))
       .finally(() => {
         this.busy = undefined;
+        this.beside = false;
         this.afterRelease();
       });
     this.waiting = undefined;
@@ -1065,7 +1094,7 @@ export class ReleaseJob {
       untrusted: plan.untrusted,
     });
     try {
-      const stopped = (await deps.autonomyAllowed()) ? this.startedRuns() : AUTONOMY_PAUSED;
+      const stopped = (await deps.autonomyAllowed()) ? this.barredRuns() : AUTONOMY_PAUSED;
       if (stopped !== undefined) {
         await this.end(this.rowOf(id), 'abandoned', stopped);
         return;
@@ -1080,6 +1109,8 @@ export class ReleaseJob {
     } catch (error) {
       await this.defer(this.rowOf(id), `the release could not run: ${errorMessage(error)}`);
     } finally {
+      this.submitting = false;
+      this.waiting = undefined;
       await deps.removeWorkspace(id);
     }
   }
@@ -1088,6 +1119,16 @@ export class ReleaseJob {
     const credential = await this.deps.keg.mint(plan.anchor, `release-${id}`);
     this.deps.redactor.register(credential.token);
     setCredentialId(this.deps.db, id, credential.id);
+    this.submitting = false;
+    this.swapDropped = undefined;
+    let current = credential.id;
+    const awaitSwap = async (gone: AbortSignal): Promise<SwapAnswer> => {
+      this.swapDropped = await this.awaitSwapSlot(plan, gone);
+      if (this.swapDropped !== undefined) return { go: false, reason: this.swapDropped };
+      const fresh = await this.swapCredential(id, plan, current);
+      current = fresh.id;
+      return { go: true, kegToken: fresh.token };
+    };
     try {
       const input = {
         releaseId: id,
@@ -1097,10 +1138,51 @@ export class ReleaseJob {
         selfDeployEnv: this.selfDeployEnv(plan),
         announceLoosening: (notice: LooseningNotice) => this.announceLoosening(notice),
       };
-      return await this.runChild(input);
+      return await this.runChild(this.beside ? { ...input, awaitSwap } : input);
     } finally {
-      await this.revoke(id, credential.id);
+      await this.revoke(id, current);
     }
+  }
+
+  private async swapCredential(id: string, plan: Plan, old: string): Promise<{ id: string; token: string }> {
+    const fresh = await this.deps.keg.mint(plan.anchor, `release-${id}-swap`);
+    this.deps.redactor.register(fresh.token);
+    await this.revoke(id, old);
+    setCredentialId(this.deps.db, id, fresh.id);
+    return fresh;
+  }
+
+  private async awaitSwapSlot(plan: Plan, gone: AbortSignal): Promise<string | undefined> {
+    const waiting = { sinceMs: this.deps.now().getTime(), head: plan.head, announced: false };
+    this.waiting = waiting;
+    const problem = (await this.waitOutRuns(waiting, gone)) ?? (await this.changedSinceReview(plan)) ?? this.startedRuns();
+    this.waiting = undefined;
+    if (problem === undefined) {
+      this.submitting = true;
+      return undefined;
+    }
+    this.event('deploy', { stage: 'release_swap_dropped', head: plan.head, reason: problem });
+    this.deps.onHoldLifted?.();
+    return problem;
+  }
+
+  private async waitOutRuns(waiting: ReleaseWait, gone: AbortSignal): Promise<string | undefined> {
+    const pollMs = this.deps.stopPollMs ?? STOP_POLL_MS;
+    for (;;) {
+      if (this.abort.signal.aborted || gone.aborted) return 'the release was stopped';
+      if (await this.pausedNow()) return AUTONOMY_PAUSED;
+      if (this.urgentStop?.hasWork() === true) await this.urgentStop.listOrStopRuns();
+      this.wakeSwapWait = new AbortController();
+      if (!this.waitsForRuns(waiting)) return undefined;
+      if (this.deps.now().getTime() - waiting.sinceMs >= RELEASE_WAIT_LIMIT_MS) return 'the runs did not end within the wait limit';
+      await sleepUnlessAborted(pollMs, AbortSignal.any([this.abort.signal, gone, this.wakeSwapWait.signal]));
+    }
+  }
+
+  private async changedSinceReview(plan: Plan): Promise<string | undefined> {
+    if (plan.candidate === undefined && (await this.deps.keg.liveCommit()) !== plan.base) return 'the live release changed since the review';
+    const readiness = kegReadiness(await this.deps.keg.selfDeploys());
+    return readiness.kind === 'ok' ? undefined : `Keg is not ready (${readiness.kind})`;
   }
 
   private async announceLoosening({ commitSha, text }: LooseningNotice): Promise<void> {
@@ -1150,7 +1232,11 @@ export class ReleaseJob {
   }
 
   private async stopReason(): Promise<string | undefined> {
-    return (await this.pausedNow()) ? AUTONOMY_PAUSED : this.startedRuns();
+    return (await this.pausedNow()) ? AUTONOMY_PAUSED : this.barredRuns();
+  }
+
+  private barredRuns(): string | undefined {
+    return this.beside && !this.submitting ? undefined : this.startedRuns();
   }
 
   private startedRuns(): string | undefined {
@@ -1176,8 +1262,9 @@ export class ReleaseJob {
       await this.fileUnreachableItems(row, plan, reviewed);
       return;
     }
-    if (stopped !== undefined) {
-      await this.end(row, 'abandoned', stopped);
+    const dropped = stopped ?? this.swapDropped;
+    if (dropped !== undefined) {
+      await this.end(row, 'abandoned', dropped);
       return;
     }
     const output = withoutUnreachableItems(this.deps.redactor.redact(outcome.output));

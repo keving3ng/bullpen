@@ -1063,6 +1063,27 @@ ended, a release that gets no Claude credential stops holding. A refused release
 `retryInFlight` says its retry is in flight (the retry is BULLPEN-424; until it is wired in, nothing is). A run Kevin
 starts after Keg accepted the release is the one case still interrupted: the restart is Keg's from then on.
 
+**Short tickets during the wait (BULLPEN-675).** For the first 15 minutes of a wait, an automatic start of a ticket of
+complexity 2 or less still goes, but only while a run that started before the wait is still active. A ticket with no
+complexity counts as long. `/ship now` closes this window. After it, every automatic start is held, so short tickets
+cannot keep a release waiting for good.
+
+**Testing beside runs (BULLPEN-675, off until the user exists).** With `BULLPEN_RELEASE_TEST_UID/GID` set to a user
+that no run uses, the candidate is cloned, installed and tested as that user, and the release does not wait first:
+automatic starts and runs go on while it is tested and reviewed. It does this only when the container's cgroup shows at
+least 3 GiB free; otherwise, and with the setting unset, it waits for runs before testing as described above. The image
+does not create that user yet, so nothing sets it.
+
+- When the tests and review pass, automatic starts are held, the runs are waited for as above (`/ship now` included),
+  and then the same process submits the commit it reviewed, with a newly minted Keg credential. The wait does not count
+  toward the 45-minute release limit.
+- If main moved during the test or the wait, the reviewed commit still ships, and the newer commits go in the next
+  release. Manta accepts any commit that is on main.
+- If the live release changed, automatic work was paused, Keg is not ready or the runs do not end within 3 h, nothing is
+  submitted (`release_swap_dropped`, then `release_abandoned`), the hold lifts, and the next look tests and reviews
+  again. No ticket is blamed.
+- Processes the tests leave running are killed before the wait, and the tests get their own `TMPDIR`.
+
 Main left unreleased for 2 hours sends Kevin one `release.stuck` notice with the last reason.
 
 ## Independent live check (BULLPEN-90, Factory 1)

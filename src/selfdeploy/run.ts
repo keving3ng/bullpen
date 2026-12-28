@@ -31,6 +31,7 @@ export interface SelfDeployDeps {
   registerSecret: (value: string) => void;
   print: (line: string) => void;
   reportUsage: () => void;
+  beforeSubmit?: () => Promise<{ go: true; kegToken: string } | { go: false; reason: string }>;
   announceLoosening?: (notice: { commitSha: string; text: string }) => Promise<void>;
   poll?: Partial<PollSettings>;
 }
@@ -483,6 +484,9 @@ async function deploy(deps: SelfDeployDeps): Promise<void> {
   const told = { ticketIds: range.tickets.filter((id) => KEG_TASK_ID.test(id)).slice(0, MAX_TICKET_IDS), ...(description === undefined ? {} : { description }), ...(looserRule === undefined ? {} : { looserRule }) };
   const submission = { commitSha, workbenchTaskId: settings.ticket.id, title, review, ...(notes === undefined ? {} : { notes }), ...told, attempt };
   deps.reportUsage();
+  const swap = await deps.beforeSubmit?.();
+  if (swap?.go === false) throw new Refusal(`not submitted: ${swap.reason}`, EXIT_KEG_BUSY);
+  if (swap !== undefined) connection.token = swap.kegToken;
   const accepted = await submitOrRefuse(connection, submission, deps.fetch);
   deps.print(JSON.stringify(accepted));
   const summary = releaseReviewOf(verdict, riskCategories(diff).map(({ category }) => category));
