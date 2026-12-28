@@ -2547,6 +2547,9 @@ how to build it) passed to `createReportRunner`; a second report adds a definiti
   Monday to Sunday before the report's Tuesday against the seven days before (the Mac reports once a day, in the
   evening), list price against what was paid, missing data, and the 27 December savings against the week of 22 Dec.
   One Sonnet run (at most $2, only a submit tool) adds at most 3 ideas; if it fails the numbers are still saved.
+  It ends the numbers with a table of tool call times (calls, median, p95, p99 and blocked hours by kind of call) for
+  that week against the one before (BULLPEN-685), taken from `tool_weeks` in the same reply. The Mac's daily job sends
+  them; a week it did not send shows as not reported, never as zero.
 - Kevin's decisions on the pattern report become Workbench tickets. To link one to the catalogue, give it the label
   `pattern-fix` and name each entry's id (`AF-` and 10 hex) in its description. Find the ids without a login:
   `curl -s <bullpen>/api/audit-findings | jq -r '.findings[] | .id as $id | .history[] | select(.docId=="DOC-...") | "\(.number) \($id)"'`

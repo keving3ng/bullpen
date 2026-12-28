@@ -24,10 +24,18 @@ function dayAfter(offset: number): string {
   return new Date(Date.parse(`${FIRST_SHOWN}T00:00:00Z`) + offset * DAY_MS).toISOString().slice(0, 10);
 }
 
-function spend(macReportedThrough: string, extraGaps: string[] = []): unknown {
+function toolKind(calls: number, seconds: number, hours: number): Record<string, number> {
+  return { calls, median_s: seconds, p95_s: seconds * 10, p99_s: seconds * 20, blocked_hours: hours };
+}
+
+const EARLIER_TOOL_WEEK = { week: '2026-12-21', calls: 30, sleep_checked: false, kinds: { tests: toolKind(20, 10, 8), docker: toolKind(10, 1, 2) } };
+const TOOL_WEEK = { week: '2026-12-28', calls: 36, sleep_checked: true, kinds: { tests: toolKind(30, 14, 5), git: toolKind(6, 0.5, 1) } };
+
+function spend(macReportedThrough: string, extraGaps: string[] = [], toolWeeks?: unknown): unknown {
   const days = Array.from({ length: DAYS_SHOWN }, (_, index) => dayAfter(index));
   const lateMac = (day: string): boolean => macReportedThrough <= day;
   return {
+    tool_weeks: toolWeeks,
     sources: [{ id: 'mac_claude', label: 'Claude on your Mac', reported_through: macReportedThrough }],
     periods: {
       day: days.map((day) => ({
@@ -54,7 +62,7 @@ interface Harness {
   run: () => Promise<JobRunResult>;
 }
 
-function harness(macReportedThrough: string, ideas: Array<Record<string, unknown>> | Error, extraGaps: string[] = []): Harness {
+function harness(macReportedThrough: string, ideas: Array<Record<string, unknown>> | Error, extraGaps: string[] = [], toolWeeks?: unknown): Harness {
   const db = openDatabase(':memory:');
   seedBuiltinJobs(db, 30);
   const docs: CreateDocumentInput[] = [];
@@ -70,7 +78,7 @@ function harness(macReportedThrough: string, ideas: Array<Record<string, unknown
         await tools[0]?.handler({ ideas }, {});
       })();
     },
-    readSpend: async () => spend(macReportedThrough, extraGaps),
+    readSpend: async () => spend(macReportedThrough, extraGaps, toolWeeks),
     buildServer: (built) => {
       tools = built;
       return createSdkMcpServer({ name: 'bullpen-ideas', version: '1.0.0', tools: built });
@@ -133,4 +141,30 @@ test('BULLPEN-596: a failed idea step still saves the numbers', async () => {
   const h = harness('2027-01-04', new Error('model unavailable'));
   assert.equal(await h.run(), 'ok');
   assertShows(h.docs[0]?.content ?? '', ['| **Total at list price** | $700 | $1,400 |', 'idea step failed (nothing was submitted: model unavailable)', 'Nothing to choose this week.']);
+});
+
+test('BULLPEN-685: tool call times show each kind against the week before, and a missing reading is never zero', async () => {
+  const unsent = 'Not reported: Workbench sent no tool call times. They are missing, not zero.';
+  const cases: Array<[string, unknown, string[]]> = [
+    ['both weeks', [TOOL_WEEK, EARLIER_TOOL_WEEK], [
+      '| Test runs (with anything chained to them) | 30 (+10) | 14 s (+4.00 s) | 2.3 min (+40 s) | 4.7 min (+80 s) | 5.0 h (-3.0 h) |',
+      '| git | 6 (+6) | 0.50 s | 5.00 s | 10 s | 1.0 h (+1.0 h) |',
+      '| Docker | 0 | no calls | no calls | no calls | 0.0 h (-2.0 h) |',
+      'week of 2026-12-21 may include time the Mac was asleep',
+    ]],
+    ['no week before', [TOOL_WEEK], [
+      '| Test runs (with anything chained to them) | 30 | 14 s | 2.3 min | 4.7 min | 5.0 h |', '| Docker | 0 | no calls | no calls | no calls | 0.0 h |',
+      'No change is shown: the Mac sent no reading for the week of 2026-12-21.',
+    ]],
+    ['only the week before', [EARLIER_TOOL_WEEK], ['the Mac sent no reading for the week of 2026-12-28. The times are missing, not zero.']],
+    ['nothing sent', undefined, [unsent]],
+    ['unreadable', [{ week: '2026-12-28' }], ['could not be read. They are missing, not zero.']],
+  ];
+  for (const [name, weeks, expected] of cases) {
+    const h = harness('2027-01-04', [], [], weeks);
+    await h.run();
+    const section = (h.docs[0]?.content ?? '').split('## How long tool calls took')[1]?.split('## New ideas')[0] ?? '';
+    for (const line of expected) assert.ok(section.includes(line), `${name}: ${line}\n---\n${section}`);
+    assert.equal(section.includes('| Kind of call |'), name === 'both weeks' || name === 'no week before', name);
+  }
 });

@@ -8,7 +8,7 @@ import type { TriageQueryDeps } from '../triage/agent.js';
 import { SUBMIT_DECISION_SHAPE } from '../triage/decision.js';
 import { buildTriagePrompt, TRIAGE_SYSTEM_PROMPT } from '../triage/prompt.js';
 import type { TriagePromptInput } from '../triage/prompt.js';
-import { table } from './token-numbers.js';
+import { table } from './table.js';
 
 const DRIFT_LEVELS = 0.5;
 const SETUP_CHARS = 12;
