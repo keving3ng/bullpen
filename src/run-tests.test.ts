@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -35,4 +35,23 @@ test('BULLPEN-207: only a Linux-only test may be skipped, only off Linux, and th
     assert.equal(result.status, status, `${name}: ${result.output}`);
     assert.match(result.output, shown, name);
   }
+});
+
+test('BULLPEN-689: what the tests leave in the temp folder is gone after the run, so it stays out of the image layer', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'run-tests-'));
+  const record = join(dir, 'left-behind');
+  const text = [
+    "import { test } from 'node:test';",
+    "import { mkdtempSync, writeFileSync } from 'node:fs';",
+    "import { tmpdir } from 'node:os';",
+    "test('leaves a folder', () => {",
+    `  writeFileSync(${JSON.stringify(record)}, mkdtempSync(tmpdir() + '/kept-'));`,
+    '});',
+  ].join('\n');
+  for (const name of ['a.test.js', 'b.linux.test.js']) writeFileSync(join(dir, name), text);
+  writeFileSync(join(dir, 'package.json'), '{"type":"module"}');
+  const { NODE_TEST_CONTEXT: _context, ...env } = process.env;
+  const run = spawnSync(process.execPath, [RUNNER, join(dir, '*.test.js')], { encoding: 'utf8', env });
+  assert.equal(run.status, 0, `${run.stdout}${run.stderr}`);
+  assert.equal(existsSync(readFileSync(record, 'utf8')), false);
 });
