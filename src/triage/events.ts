@@ -39,7 +39,7 @@ export interface BlockedQuestion {
 export interface KevinAnswer {
   question: string;
   option: string;
-  optionIndex: number;
+  optionIndex?: number;
 }
 
 export interface RecentTriageDecision {

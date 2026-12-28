@@ -339,7 +339,7 @@ async function blockStopped(target: FinalizeTarget, reason: string, byKevin: boo
       await updateWithRetry(target, { status: 'blocked', blocker });
     } catch (error) {
       if (target.claimToken !== undefined) await target.wb.release(target.ticketId, target.claimToken, target.redact(reason), blocker);
-      else if (error instanceof WorkbenchError && error.status === HTTP_FORBIDDEN) throw error;
+      else throw error;
     }
   });
 }

@@ -104,3 +104,8 @@ test('oldestBatch puts low-urgency (docs) projects after every other project, ol
   assert.deepEqual(oldestBatch(candidates, 3, low).map((candidate) => candidate.ticket.id), ['POUR-1', 'POUR-9', 'TV-1']);
   assert.deepEqual(oldestBatch(candidates, 10).map((candidate) => candidate.ticket.id), ['TV-1', 'TV-2', 'POUR-1', 'POUR-9'], 'no low-urgency set: oldest first');
 });
+
+test('BENCH-309: a Ready ticket left with the question label by a crash is triaged again, even after an earlier triage', () => {
+  const stranded = task('POUR-1', 0, { status: 'ready', labels: ['question-pending'] });
+  assert.equal(triageCandidates([{ projectId: 'pour', open: [stranded] }], new Set(['POUR-1'])).length, 1);
+});

@@ -15,10 +15,11 @@ import { applyDecision, cleanDecision } from './apply.js';
 import { sweepCapabilities } from './capability-ledger.js';
 import type { CapabilityConfig } from './capability-ledger.js';
 import { hasCancelRequest } from './cancel-request.js';
-import type { TriageWorkbench } from './apply.js';
+import type { ApplyOutcome, TriageWorkbench } from './apply.js';
 import { withoutRecordedAnswers } from './recorded-answers.js';
 import type { TriageDecision } from './decision.js';
 import { validateDecision } from './decision.js';
+import type { KevinAnswer } from './events.js';
 import { handledTicketIds, isStuck, kevinAnswersFor, recordRun, recordSkipped, recordTriaged, TRIAGE_ACTOR, triagedTicketIds, undecidedFingerprints } from './events.js';
 import type { TriagedTicket } from './events.js';
 import { buildTriagePrompt, KEVIN_ANSWER_LIMIT, TRIAGE_COMMENT_LIMIT } from './prompt.js';
@@ -41,7 +42,7 @@ export const PACER_RECHECK_EVERY = 5;
 export interface TriageRunDeps {
   db: DatabaseSync;
   redactor: Redactor;
-  workbench: TriageListing & TriageWorkbench & Pick<WorkbenchClient, 'listComments'>;
+  workbench: TriageListing & TriageWorkbench & Pick<WorkbenchClient, 'listComments' | 'listDecisions'>;
   decide: DecideTicket;
   questions?: WorkbenchQuestionClient;
   questionCheck: QuestionCheck;
@@ -92,6 +93,11 @@ function openTicketsOf(state: RunState, projectId: string): Map<string, Workbenc
   return state.openTickets.get(projectId) ?? new Map<string, WorkbenchTaskDetail>();
 }
 
+interface Heard {
+  comments: WorkbenchComment[];
+  decisions: KevinAnswer[];
+}
+
 async function docsFor(deps: TriageRunDeps, state: RunState, projectId: string): Promise<RepoDoc[]> {
   const cached = state.docs.get(projectId);
   if (cached !== undefined) return cached;
@@ -103,6 +109,16 @@ async function docsFor(deps: TriageRunDeps, state: RunState, projectId: string):
   }
   state.docs.set(projectId, docs);
   return docs;
+}
+
+async function decisionsFor(deps: TriageRunDeps, ticketId: string): Promise<KevinAnswer[] | undefined> {
+  try {
+    const decisions = await deps.workbench.listDecisions?.(ticketId) ?? [];
+    return decisions.map((decision) => ({ question: decision.question, option: decision.outcome }));
+  } catch (error) {
+    logError(deps, 'triage_decisions', error, { ticket: ticketId });
+    return undefined;
+  }
 }
 
 async function commentsFor(deps: TriageRunDeps, ticketId: string): Promise<WorkbenchComment[] | undefined> {
@@ -118,10 +134,12 @@ function inReadingListTrial(deps: TriageRunDeps, candidate: TriageCandidate): bo
   return (deps.readingListProjects ?? []).includes(candidate.projectId);
 }
 
-async function promptFor(deps: TriageRunDeps, state: RunState, candidate: TriageCandidate, comments: WorkbenchComment[]): Promise<string> {
+async function promptFor(deps: TriageRunDeps, state: RunState, candidate: TriageCandidate, heard: Heard): Promise<string> {
+  const { comments, decisions } = heard;
   const docs = await docsFor(deps, state, candidate.projectId);
   const openTickets = [...openTicketsOf(state, candidate.projectId).values()];
-  const kevinAnswers = kevinAnswersFor(deps.db, candidate.ticket.id, candidate.ticket.version, KEVIN_ANSWER_LIMIT);
+  const tapped = kevinAnswersFor(deps.db, candidate.ticket.id, candidate.ticket.version, KEVIN_ANSWER_LIMIT);
+  const kevinAnswers = [...decisions.slice(-KEVIN_ANSWER_LIMIT), ...tapped];
   const readingList = inReadingListTrial(deps, candidate);
   return buildTriagePrompt({ ticket: candidate.ticket, openTickets, comments, kevinAnswers, docs, cutover: state.cutover, readingList });
 }
@@ -173,6 +191,12 @@ async function settledByTess(deps: TriageRunDeps, state: RunState, candidate: Tr
   return { action: 'ready', fields: decision.fields, agentDecision: { question, option: recommended.option, reason: recommended.reason } };
 }
 
+function recordedDecision(decision: TriageDecision, asked: Extract<ApplyOutcome, { kind: 'applied' }>['asked']): TriageDecision {
+  if (decision.action !== 'blocked') return decision;
+  if (asked === 'answered') return { action: 'ready', fields: decision.fields };
+  return asked === 'parked' ? { ...decision, toKevin: false } : decision;
+}
+
 async function triageOne(deps: TriageRunDeps, state: RunState, candidate: TriageCandidate): Promise<TicketResult> {
   const comments = await commentsFor(deps, candidate.ticket.id);
   if (comments === undefined) {
@@ -183,7 +207,12 @@ async function triageOne(deps: TriageRunDeps, state: RunState, candidate: Triage
     recordSkipped(deps.db, deps.redactor, ref(candidate), 'cancel_requested');
     return 'skipped';
   }
-  const result = await deps.decide(await promptFor(deps, state, candidate, comments));
+  const decisions = await decisionsFor(deps, candidate.ticket.id);
+  if (decisions === undefined) {
+    recordSkipped(deps.db, deps.redactor, ref(candidate), 'workbench_error', 'decisions unreadable');
+    return 'skipped';
+  }
+  const result = await deps.decide(await promptFor(deps, state, candidate, { comments, decisions }));
   if (result.submitted === undefined) return noDecision(deps, candidate, result.failure);
   const openTickets = openTicketsOf(state, candidate.projectId);
   const context = { ticket: candidate.ticket, openTickets, cutover: state.cutover, readingList: inReadingListTrial(deps, candidate) };
@@ -209,8 +238,8 @@ async function triageOne(deps: TriageRunDeps, state: RunState, candidate: Triage
   }
   if (decision.action === 'duplicate') openTickets.delete(candidate.ticket.id.toUpperCase());
   if (!outcome.commented && outcome.silent !== true) logError(deps, 'triage_comment', 'the triage comment could not be posted', { ticket: candidate.ticket.id });
-  const recorded = outcome.asked === 'parked' && decision.action === 'blocked' ? { ...decision, toKevin: false } : decision;
-  const channel = outcome.asked === undefined || outcome.asked === 'tapped' ? {} : { channel: 'workbench' as const };
+  const recorded = recordedDecision(decision, outcome.asked);
+  const channel = outcome.asked === 'filed' || outcome.asked === 'parked' ? { channel: 'workbench' as const } : {};
   recordTriaged(deps.db, deps.redactor, ref(candidate), recorded, { fields: outcome.fields, commented: outcome.commented, ...(outcome.held === true ? { held: true } : {}), ...channel, version: outcome.version, textFingerprint: outcome.parkedFingerprint ?? ticketTextFingerprint(candidate.ticket) });
   return 'triaged';
 }

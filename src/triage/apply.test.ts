@@ -111,7 +111,7 @@ test('BENCH-309: a question for Kevin is filed as a Workbench question under a c
 });
 
 for (const [name, decision, refusal, claimRefused, asked, labels] of [
-  ['the server refuses the question', BLOCKED, new WorkbenchError('Kevin already decided this', 409), false, 'parked', ['triage-undecided']],
+  ['the server refuses the question', BLOCKED, new WorkbenchError('This question was withdrawn', 409), false, 'parked', ['triage-undecided']],
   ['there is no recommendation', { ...BLOCKED, recommended: undefined }, undefined, false, undefined, undefined],
   ['there is one option only', { ...BLOCKED, options: ['Postgres'] }, undefined, false, undefined, undefined],
   ['the ticket cannot be claimed', BLOCKED, undefined, true, 'tapped', []],
@@ -128,6 +128,16 @@ for (const [name, decision, refusal, claimRefused, asked, labels] of [
     assert.deepEqual(last?.['labels'], labels);
   });
 }
+
+test('BENCH-309: a question Kevin already answered releases the claim and stays in Ready instead of being parked', async () => {
+  const workbench = fakeWorkbench();
+  const released: string[] = [];
+  workbench.release = async (id) => { released.push(id); };
+  const outcome = await applyDecision(workbench, task(), BLOCKED, IDENTITY, fakeQuestions(new WorkbenchError('Kevin already decided this: Postgres', 409)));
+  assert.equal(outcome.kind === 'applied' && outcome.asked, 'answered');
+  assert.deepEqual(released, ['POUR-5']);
+  assert.deepEqual(workbench.updates.map((update) => [update.patch['status'], update.patch['labels']]), [['ready', ['question-pending']], [undefined, []]]);
+});
 
 test('BENCH-309: an already-ready ticket with a question is still filed, held from dispatch until then', async () => {
   const workbench = fakeWorkbench();

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DatabaseSync } from 'node:sqlite';
 import { WorkbenchError } from '../clients/workbench.js';
-import type { WorkbenchComment, WorkbenchProject, WorkbenchTaskDetail, WorkbenchTicket } from '../clients/workbench.js';
+import type { WorkbenchComment, WorkbenchProject, WorkbenchTaskDetail, WorkbenchTicket, RecordedDecision } from '../clients/workbench.js';
 import { UNKNOWN_CUTOVER } from '../creator-auth.js';
 import type { AuthCutover } from '../creator-auth.js';
 import { openDatabase } from '../store/db.js';
@@ -50,6 +50,7 @@ interface HarnessOptions {
   mayContinue?: () => Promise<boolean>;
   cutover?: AuthCutover;
   sendBack?: boolean;
+  decisions?: RecordedDecision[] | Error;
 }
 
 function ticketIdIn(prompt: string): string {
@@ -81,6 +82,10 @@ function harness(options: HarnessOptions): Harness {
     async release(): Promise<void> {},
     async comment(id, body): Promise<void> {
       h.comments.push({ id, body });
+    },
+    async listDecisions(): Promise<RecordedDecision[]> {
+      const decisions = options.decisions ?? [];
+      return decisions instanceof Error ? Promise.reject(decisions) : decisions;
     },
     async listComments(id): Promise<WorkbenchComment[]> {
       const comments = options.comments?.[id] ?? []; return comments instanceof Error ? Promise.reject(comments) : comments;
@@ -873,4 +878,13 @@ test('BULLPEN-254: "I withdraw" is a cancel request only when what is withdrawn 
 test('BULLPEN-231: a cancel request from an untrusted commenter does not keep a ticket out of triage', () => {
   assert.equal(hasCancelRequest([cancelComment('please cancel this', 'outside-user')], CANCEL_TICKET, CANCEL_TRUSTED), false);
   assert.equal(hasCancelRequest([cancelComment('please cancel this', 'pour-agent')], CANCEL_TICKET, CANCEL_TRUSTED), true, 'the ticket author');
+});
+
+test('BENCH-309: decisions recorded in Workbench reach Tess as Kevin\'s answers, and unreadable ones skip the ticket', async () => {
+  const answered = harness({ projects: { pour: [task('POUR-1', 1)] }, decisions: [{ question: 'Which store?', outcome: 'Postgres' }] });
+  await runTriage(answered.deps);
+  assert.match(answered.prompts[0] ?? '', /Kevin's answers \(from Bullpen's record\), oldest first:\n1\. Kevin chose \('Postgres'\)/);
+  const unreadable = harness({ projects: { pour: [task('POUR-1', 1)] }, decisions: new WorkbenchError('down', 0) });
+  assert.deepEqual(await runTriage(unreadable.deps), { triaged: 0, skipped: 1, stuck: 0, stopped: false });
+  assert.deepEqual(unreadable.prompts, []);
 });

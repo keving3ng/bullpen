@@ -16,7 +16,7 @@ function client(status: number, approveToken: string | undefined): { wb: Workben
     return new Response(JSON.stringify(TICKET), { status, headers: { 'content-type': 'application/json' } });
   }) as typeof fetch;
   const approval = approveToken === undefined ? {} : { approveToken };
-  return { wb: createWorkbenchClient({ baseUrl: 'http://wb.test', agent: 'bullpen', fetch: fetchFn, token: 'agent-token', kevinTelegramId: '42', ...approval }), calls };
+  return { wb: createWorkbenchClient({ baseUrl: 'http://wb.test', agent: 'bullpen', fetch: fetchFn, token: 'agent-token', retryDelaysMs: [0, 0], kevinTelegramId: '42', ...approval }), calls };
 }
 
 test('BENCH-309: a hold is placed and lifted with the approve token and Kevin\'s Telegram id', async () => {
@@ -38,10 +38,17 @@ for (const status of [403, 404]) {
   });
 }
 
-test('BENCH-309: without the approve token there is no hold client, and any other failure is not swallowed', async () => {
+test('BENCH-309: without the approve token there is no hold client', () => {
   assert.equal(client(200, undefined).wb.kevinHold, undefined);
-  await assert.rejects(client(500, 'approve-token').wb.kevinHold?.place('T-1', 'x', STOP_ACTION) ?? Promise.resolve(), WorkbenchError);
 });
+
+for (const [name, status, attempts] of [['a server error is retried', 500, 3], ['a conflict is not retried', 409, 1]] as const) {
+  test(`BENCH-309: when ${name} and the hold is still not recorded, the caller keeps its own write`, async () => {
+    const { wb, calls } = client(status, 'approve-token');
+    assert.equal(await wb.kevinHold?.place('T-1', 'x', STOP_ACTION), false);
+    assert.equal(calls.length, attempts);
+  });
+}
 
 function holdClient(placed: boolean): KevinHoldClient {
   return { place: async () => placed, lift: async (_id, version) => version };

@@ -73,6 +73,11 @@ export interface TicketState {
   retypedByAgent?: boolean;
 }
 
+export interface RecordedDecision {
+  question: string;
+  outcome: string;
+}
+
 export interface WorkbenchComment {
   actor: string;
   body: string;
@@ -157,19 +162,22 @@ function isHoldUnavailable(error: unknown): boolean {
   return error instanceof WorkbenchError && HOLD_UNAVAILABLE_STATUSES.includes(error.status);
 }
 
+function isTransientFailure(error: unknown): boolean {
+  return error instanceof WorkbenchError && (error.status === STATUS_UNREACHABLE || error.status >= STATUS_SERVER_ERRORS);
+}
+
 function kevinHoldClient(opts: WorkbenchClientOptions): KevinHoldClient | undefined {
   const { approveToken, kevinTelegramId } = opts;
   if (approveToken === undefined || kevinTelegramId === undefined) return undefined;
   const approved = { ...opts, token: approveToken };
   const post = (path: string, body: JsonRecord): Promise<unknown> =>
-    retriedRequest(approved, () => workbenchRequest(approved, 'POST', path, { ...body, telegram_user_id: kevinTelegramId }), isWorkbenchUnreachable);
+    retriedRequest(approved, () => workbenchRequest(approved, 'POST', path, { ...body, telegram_user_id: kevinTelegramId }), isTransientFailure);
   return {
     async place(id, reason, action) {
       try {
         await post('/api/boardroom/holds', { task_id: id, reason, action });
         return true;
       } catch (error) {
-        if (!isHoldUnavailable(error)) throw error;
         console.warn(`${id}: Workbench did not record Kevin's hold: ${String(error)}`);
         return false;
       }
@@ -207,6 +215,7 @@ export interface WorkbenchClient {
   listBlocked(): Promise<WorkbenchTicket[]>;
   getTicketState(id: string): Promise<TicketState>;
   listComments(id: string, limit: number, options?: { refusedWrites?: boolean }): Promise<WorkbenchComment[]>;
+  listDecisions?(id: string): Promise<RecordedDecision[]>;
   getTicket(id: string): Promise<WorkbenchTicket>;
   createTicket(input: CreateTicketInput): Promise<WorkbenchTicket>;
   updateTicket(id: string, version: number, patch: Record<string, unknown>, claimToken?: string): Promise<WorkbenchTicket>;
@@ -236,6 +245,7 @@ const MIN_PRIORITY = 0;
 const MAX_PRIORITY = 3;
 const DEFAULT_PRIORITY = 2;
 const STATUS_UNREACHABLE = 0;
+const STATUS_SERVER_ERRORS = 500;
 const STATUS_CONFLICT = 409;
 const STATUS_BAD_RESPONSE = 502;
 const TASK_PAGE_SIZE = 500;
@@ -420,6 +430,12 @@ function ticketStateFromJson(raw: unknown): TicketState {
     ...(isRecord(raw) && isRecord(raw['blocker']) ? { rawBlocker: raw['blocker'] } : {}),
     ...(isRecord(raw) ? { result: stringField(raw, 'result') } : {}),
   };
+}
+
+function decisionsFromTaskJson(raw: unknown): RecordedDecision[] {
+  const decisions = isRecord(raw) ? raw['decisions'] : undefined;
+  if (!Array.isArray(decisions)) throw new WorkbenchError('workbench task detail missing decisions', STATUS_BAD_RESPONSE);
+  return decisions.filter(isRecord).map((decision) => ({ question: stringField(decision, 'what'), outcome: stringField(decision, 'outcome') }));
 }
 
 function commentsFromTaskJson(raw: unknown, refusedWrites: boolean): WorkbenchComment[] {
@@ -907,6 +923,9 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
     async listComments(id, limit, options) {
       const comments = commentsFromTaskJson(await retried('GET', `${taskPath(id)}?events=full`), options?.refusedWrites === true);
       return limit <= 0 ? [] : comments.slice(-limit);
+    },
+    async listDecisions(id) {
+      return decisionsFromTaskJson(await retried('GET', taskPath(id)));
     },
     async getTicket(id) {
       return ticketFromJson(await retried('GET', taskPath(id)));

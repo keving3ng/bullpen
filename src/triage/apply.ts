@@ -34,7 +34,7 @@ type Question = Extract<TriageDecision, { action: 'blocked' }>;
 export type ChangedField = 'status' | 'description' | 'acceptance' | 'work_type' | 'complexity' | 'depends_on' | 'blocker' | 'cancellation' | 'labels';
 
 export type ApplyOutcome =
-  | { kind: 'applied'; fields: ChangedField[]; commented: boolean; silent?: true; held?: true; version: number; asked?: 'filed' | 'tapped' | 'parked'; parkedFingerprint?: string }
+  | { kind: 'applied'; fields: ChangedField[]; commented: boolean; silent?: true; held?: true; version: number; asked?: 'filed' | 'answered' | 'tapped' | 'parked'; parkedFingerprint?: string }
   | { kind: 'conflict' }
   | { kind: 'failed'; status: number; code: string | undefined };
 
@@ -306,7 +306,14 @@ function askableQuestion(ticket: WorkbenchTaskDetail, decision: TriageDecision, 
   return kevinQuestionOf(question, redact) === undefined ? undefined : question;
 }
 
-type Asked = { asked: 'filed'; ticket: WorkbenchTicket } | { asked: 'tapped'; ticket: WorkbenchTicket } | { asked: 'parked'; refusal: string; ticket: WorkbenchTicket };
+const ALREADY_DECIDED = 'Kevin already decided this';
+const ANSWERED_RELEASE_REASON = 'Kevin already answered this question';
+
+function isAlreadyDecided(error: unknown): boolean {
+  return error instanceof WorkbenchError && error.status === VERSION_CONFLICT_STATUS && error.message.startsWith(ALREADY_DECIDED);
+}
+
+type Asked = { asked: 'filed'; ticket: WorkbenchTicket } | { asked: 'answered'; ticket: WorkbenchTicket } | { asked: 'tapped'; ticket: WorkbenchTicket } | { asked: 'parked'; refusal: string; ticket: WorkbenchTicket };
 
 async function rewrite(workbench: TriageWorkbench, id: string, patch: Patch, claimToken?: string, extraLabels: readonly string[] = []): Promise<WorkbenchTicket> {
   const ticket = await workbench.getTicket(id);
@@ -328,18 +335,26 @@ async function askKevin(workbench: TriageWorkbench, questions: WorkbenchQuestion
     if (question === undefined) throw new Error('no question could be put together');
     await questions.fileQuestion(id, claimToken, question);
   } catch (error) {
+    if (isAlreadyDecided(error)) {
+      await workbench.release(id, claimToken, ANSWERED_RELEASE_REASON);
+      return { asked: 'answered', ticket: await rewrite(workbench, id, {}) };
+    }
     const refusal = redact(errorMessage(error));
     return { asked: 'parked', refusal, ticket: await rewrite(workbench, id, { status: 'blocked', blocker: undecidedBlocker(text) }, claimToken, [UNDECIDED_LABEL]) };
   }
   return { asked: 'filed', ticket: await rewrite(workbench, id, {}) };
 }
 
+function askedLead(asked: Exclude<Asked, { asked: 'tapped' }>): string {
+  if (asked.asked === 'answered') return 'Kevin already answered this, so it was not asked again and the ticket stays in Ready';
+  if (asked.asked === 'filed') return 'asked Kevin; a second agent checks the question before he sees it';
+  return `could not put an open point to Kevin (${asked.refusal}), so the ticket is blocked until its text changes`;
+}
+
 function askedComment(decision: Question, asked: Exclude<Asked, { asked: 'tapped' }>, redact: (text: string) => string): string {
   const question = cleanModelText(decision.question, redact);
   const options = decision.options.map((option) => cleanModelText(option, redact)).join(OPTION_SEPARATOR);
-  const lead = asked.asked === 'filed'
-    ? 'asked Kevin; a second agent checks the question before he sees it'
-    : `could not put an open point to Kevin (${asked.refusal}), so the ticket is blocked until its text changes`;
+  const lead = askedLead(asked);
   return `${COMMENT_PREFIX} ${lead}: ${question} Options: ${options}. ${notesSentence(decision.fields)}`;
 }
 

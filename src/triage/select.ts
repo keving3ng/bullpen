@@ -1,5 +1,6 @@
 import type { WorkbenchClient, WorkbenchTaskDetail } from '../clients/workbench.js';
 import { createHash } from 'node:crypto';
+import { QUESTION_PENDING_LABEL } from '../ask-first-labels.js';
 import { UNREACHABLE_LABEL } from '../unreachable-label.js';
 import { UNDECIDED_ACTION, UNDECIDED_LABEL } from './decision.js';
 
@@ -60,6 +61,7 @@ function needsTriage(ticket: WorkbenchTaskDetail, triaged: ReadonlySet<string>, 
   if (ticket.status === NEEDS_SPEC_STATUS && KEVIN_OWNERS.includes(ticket.listedBlocker?.resolutionOwner ?? '')) return false;
   if (ticket.status === NEEDS_SPEC_STATUS && ticket.labelsUnreadable === true) return undecided.get(ticket.id.toUpperCase()) !== ticketTextFingerprint(ticket);
   if (ticket.status === NEEDS_SPEC_STATUS) return true;
+  if (ticket.status === READY_STATUS && ticket.labels.includes(QUESTION_PENDING_LABEL)) return true;
   if (isWaitingOnTess(ticket)) return undecided.get(ticket.id.toUpperCase()) !== ticketTextFingerprint(ticket);
   return ticket.status === READY_STATUS && ticket.createdAt >= since && !triaged.has(ticket.id.toUpperCase());
 }

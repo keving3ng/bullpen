@@ -82,7 +82,8 @@ function commentsSection(comments: readonly WorkbenchComment[]): string | undefi
 }
 
 function kevinChoiceLine(answer: KevinAnswer): string {
-  return `Kevin chose option ${answer.optionIndex + 1} ('${flattenDirectiveText(answer.option, MAX_ANSWER_LABEL_CHARS)}')`;
+  const which = answer.optionIndex === undefined ? '' : ` option ${answer.optionIndex + 1}`;
+  return `Kevin chose${which} ('${flattenDirectiveText(answer.option, MAX_ANSWER_LABEL_CHARS)}')`;
 }
 
 function kevinAnswersSection(answers: readonly KevinAnswer[]): string | undefined {
