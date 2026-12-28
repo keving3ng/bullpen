@@ -2378,8 +2378,10 @@ A ticket starts by the rule only when all of this holds; anything else asks Kevi
   `DELETE FROM`, or `rm` with a recursive or force flag. Naming a module that decides approval is left to the check.
 - **The check.** A separate Opus query with no tools but its verdict reads the current text as untrusted data and answers
   `ordinary`, `sensitive` or `unclear`. Sensitive is anything that touches Kevin's list: money, player data, logins,
-  secrets, approval and access rules (the tests, review and guarded push, agents' instructions, and any code that decides
-  approval, release review or access), deleting data, installs on Jonas or Manta, anything public for the first time, or product direction.
+  secrets, access rules, deleting data, installs on Jonas or Manta, anything public for the first time, product direction,
+  or anything that could weaken a protection he keeps (tests, review and guarded push, creator trust, holds and denials,
+  the approvals he still gives, and this check with its fixed rules). Other changes to Bullpen's and Workbench's own code,
+  including other work on what starts or ships, are `ordinary` (BULLPEN-715).
   Only `ordinary` starts.
 
 A verdict is kept for exactly the text and labels it read (`self_start_check` event), so an edit is checked again. After
