@@ -14,7 +14,8 @@ test('BULLPEN-688: bullpen and workbench join beckwith only once beckwith has a 
 });
 
 test('BULLPEN-688: a beckwith run on bullpen may not edit what guards beckwith', () => {
-  const guarded = ['src/coordinator/guarded-push.ts', 'src/coordinator/returned-review.ts', 'src/selfdeploy/reviewer.ts', 'src/release/job.ts'];
+  const guarded = ['src/coordinator/guarded-push.ts', 'src/coordinator/returned-review.ts', 'src/selfdeploy/reviewer.ts', 'src/release/job.ts',
+    'src/app.ts', 'src/config.ts', 'src/models.ts', 'src/model-roles.ts', 'src/untrusted.ts', 'src/coordinator/supervisor.ts', 'scripts/run-tests.mjs'];
   const deniedFor = (name: string): string[] => deniedMatches(guarded, beckwithProjectOf({ name } as ProjectConfig).deniedPaths ?? []);
   assert.deepEqual(deniedFor('bullpen'), guarded);
   assert.deepEqual(deniedFor('workbench'), []);
