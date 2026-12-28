@@ -904,6 +904,20 @@ test('nothing in open volleyball starts on any dispatch path, found by Workbench
   }
 });
 
+test('BULLPEN-708: a stop accepted before the push still prevents it when Bullpen restarts before the run ends', async () => {
+  const crash = crashPoint();
+  const h: Harness = deniedHarness({
+    onGuardedPush: () => {
+      void h.sup.stop(h.sup.activeRuns()[0]?.runId ?? '', 'Kevin said so');
+      return crash.halt();
+    },
+    gitResult: mainListing([MAIN_BEFORE]),
+  });
+  const runId = await crashAndRestart(h, crash.reached);
+  assert.equal(h.guardedInputs.length, 1, 'the restart pushes nothing');
+  assert.deepEqual([ticketStatuses(h), h.runRow(runId)?.['status']], [['blocked'], 'stopped']);
+});
+
 test('BULLPEN-688: startup does not wait for the review of a resumed beckwith push', async () => {
   const crash = crashPoint();
   let calls = 0;
