@@ -7,7 +7,7 @@ import type { OverflowProvider } from './overflow.js';
 export type OverflowRefusal = 'credit_exhausted' | 'spend_limit';
 
 const CREDIT_TOO_LOW = /credit balance is too low/i;
-const SPEND_LIMIT = /reached your specified (?:workspace )?API usage limits|enforced_spend_limit_reached/i;
+const SPEND_LIMIT = /reached your specified[\w\s-]*?usage limits|(?:contract|enforced)_spend_limit_reached/i;
 
 export function isCreditTooLowText(text: string): boolean {
   return CREDIT_TOO_LOW.test(text);

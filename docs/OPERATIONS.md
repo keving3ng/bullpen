@@ -1858,7 +1858,7 @@ When the subscription has no room for a start, Bullpen falls over in this order:
   A subscription run reads a billing error exactly as before (an error, or a usage limit when one was reported).
 - **Monthly spend limit (BULLPEN-697).** The Console's own spend limit follows the UTC calendar month. A run or
   reviewer call on the key refused with "You have reached your specified (workspace) API usage limits" or
-  `enforced_spend_limit_reached` requeues like a used-up credit, logs one `error` event (`stage: 'spend_limit'`) and
+  `enforced_spend_limit_reached` or `contract_spend_limit_reached` requeues like a used-up credit, logs one `error` event (`stage: 'spend_limit'`) and
   closes the API-credit tier until 00:00 UTC on the 1st, or until `/apicredit on`. The subscription is not paused.
 - **The release reviewer on the key (BULLPEN-697)** may use the whole amount. Its budget (at most $10) is one total for
   the whole review: on the key the review parts run one at a time, each with all that is left as `--max-budget-usd`,

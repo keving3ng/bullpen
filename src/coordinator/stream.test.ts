@@ -79,6 +79,7 @@ test('BULLPEN-697: a spend limit refusal is its own outcome off the subscription
   const cases: [string, object[], string][] = [
     ['400 usage limits', [{ type: 'result', is_error: true, result: 'API Error: 400 You have reached your specified API usage limits.' }], 'error'],
     ['400 workspace limits', [{ type: 'result', is_error: true, subtype: 'error_during_execution', errors: [workspace] }], 'error'],
+    ['400 bundled CLI wording', [{ type: 'result', is_error: true, result: 'API Error: 400 You have reached your specified monthly usage limits.' }], 'error'],
     ['429 enforced limit', [{ type: 'assistant', message: { content: [{ type: 'text', text: 'API Error: 429 enforced_spend_limit_reached' }] }, error: 'rate_limit' }, { type: 'result', is_error: true, result: 'API Error: 429' }], 'limit_hit'],
   ];
   for (const [name, messages, subscription] of cases) {
