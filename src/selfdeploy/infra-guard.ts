@@ -11,6 +11,10 @@ const GUARD_FILES: ReadonlySet<string> = new Set([
   'src/coordinator/instruction-paths.ts',
   'src/coordinator/guarded-push.ts',
   'src/coordinator/guarded-delivery.ts',
+  'src/coordinator/env.ts',
+  'src/coordinator/git.ts',
+  'src/clients/keg.ts',
+  'src/clients/abortable-fetch.ts',
   'src/release/live-deploy.ts',
   'src/release/live-deploy-child.ts',
   'src/release/workspace.ts',
@@ -19,6 +23,8 @@ const GUARD_FILES: ReadonlySet<string> = new Set([
   'src/selfdeploy/submit.ts',
 ]);
 const TOKEN_LINE = 'github-token-infra-branches|INFRA_BRANCH_TOKEN_SECRET|branchToken|deniedPaths|guardedPush';
+const SUBMISSION_WIRING_LINE = 'fetch|submitOrRefuse|submitSelfDeploy';
+const SUBMISSION_WIRING_PATHS = ['--', 'src/selfdeploy/run.ts'];
 const CHANGED_NAMES = ['diff', '--name-only', '-z', '--no-renames', '--no-ext-diff', '--no-textconv'];
 const SOURCE_PATHS = ['--', 'src', ':(exclude)*.test.ts'];
 
@@ -29,7 +35,8 @@ async function namesIn(git: GitRunner, args: string[]): Promise<string[]> {
 export async function infraGuardChanges(git: GitRunner, live: string, commit: string): Promise<string[]> {
   const changed = await namesIn(git, [...CHANGED_NAMES, live, commit]);
   const tokenLines = await namesIn(git, [...CHANGED_NAMES, `-G${TOKEN_LINE}`, live, commit, ...SOURCE_PATHS]);
-  return [...new Set([...changed.filter((path) => GUARD_FILES.has(path)), ...tokenLines])];
+  const wiringLines = await namesIn(git, [...CHANGED_NAMES, `-G${SUBMISSION_WIRING_LINE}`, live, commit, ...SUBMISSION_WIRING_PATHS]);
+  return [...new Set([...changed.filter((path) => GUARD_FILES.has(path)), ...tokenLines, ...wiringLines])];
 }
 
 type LiveCommits = () => Promise<ReadonlyArray<string | undefined>>;
