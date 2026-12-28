@@ -87,6 +87,15 @@ test('blocked requires a question and 2-4 options', () => {
   assert.deepEqual(validateDecision({ action: 'blocked', question: 'Which?', options: ['a', 'b', 'c', 'd', 'e'] }, context()), { ok: false, reason: 'schema' });
 });
 
+test('BULLPEN-255: an idea blocked without a usable question goes ready as a proposal, unless the answer changes what gets built', () => {
+  const idea = { title: 'Idea: a weekly digest' };
+  for (const raw of [{ action: 'blocked' }, { action: 'blocked', question: 'Which?' }, { action: 'blocked', options: ['a', 'b'] }, { action: 'blocked', question: '  ', options: ['a', 'b'] }]) {
+    const decision = decisionOf(validateDecision(raw, context(idea)));
+    assert.deepEqual([decision.action, decision.action === 'ready' ? decision.fields.workType : undefined], ['ready', 'proposal'], JSON.stringify(raw));
+    assert.deepEqual(validateDecision({ ...raw, changes_what_gets_built: true }, context(idea)), { ok: false, reason: 'missing_question' }, JSON.stringify(raw));
+  }
+});
+
 test('malformed model output is invalid, never thrown', () => {
   for (const raw of [undefined, null, 'ready', 42, [], {}, { action: 'done' }, { action: 'ready', acceptance: 'x'.repeat(4001) }, { action: 'ready', depends_on: 'POUR-1' }]) {
     assert.deepEqual(validateDecision(raw, context()), { ok: false, reason: 'schema' }, JSON.stringify(raw) ?? 'undefined');

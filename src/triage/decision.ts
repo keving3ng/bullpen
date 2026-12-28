@@ -186,8 +186,8 @@ function cleanedIndex(parsed: ParsedDecision, options: readonly string[], index:
 function blockedDecision(context: DecisionContext, parsed: ParsedDecision): DecisionValidation {
   const question = parsed.question?.trim() ?? '';
   const options = (parsed.options ?? []).map((option) => option.trim()).filter((option) => option !== '');
-  if (question === '' || options.length < MIN_OPTIONS) return { ok: false, reason: 'missing_question' };
   if (isIdeaSignalled(context.ticket) && parsed.changes_what_gets_built !== true) return { ok: true, decision: { action: 'ready', fields: fieldsOf(context, parsed) } };
+  if (question === '' || options.length < MIN_OPTIONS) return { ok: false, reason: 'missing_question' };
   if (parsed.to_kevin === false) return agentOpenPoint(context, { ...parsed, choice: cleanedIndex(parsed, options, parsed.choice) }, question, options);
   return kevinQuestion(context, { ...parsed, recommended: cleanedIndex(parsed, options, parsed.recommended) }, question, options);
 }
