@@ -129,6 +129,7 @@ interface Setup {
   childDies?: AbortController;
   paused?: { now: boolean };
   revokeFailures?: number;
+  revokeGone?: boolean;
 }
 
 const RELEASE_WAIT: TicketBlocker = { cause: 'dependency', reason: 'merged', resolutionOwner: 'agent', resolutionAction: AWAITING_RELEASE_ACTION };
@@ -280,6 +281,7 @@ function setup(options: Setup = {}) {
         return { id: 'cred-1', token: 'minted-secret' };
       },
       revoke: async (id) => {
+        if (options.revokeGone === true) throw new KegError('minted_credential_not_found', 404);
         if (revokeFailures > 0) {
           revokeFailures -= 1;
           throw new KegError('keg is restarting', 503);
@@ -2572,6 +2574,10 @@ test('BULLPEN-675: with a release test user, starts go on while the release is t
     while (!h.stages().includes('release_waiting') && Date.now() < giveUpAt) await new Promise((resolve) => setTimeout(resolve, 2));
     assert.deepEqual(holds, [undefined], `${name}: starts are not held while the candidate is tested`);
     assert.match(h.job.holdReason() ?? '', /waits for the active runs to end/, `${name}: held once it passed`);
+    if (dropped === undefined) {
+      await h.job.requestNow();
+      assert.match([...h.notices].reverse().find((notice) => notice.message === 'release.now_status')?.text ?? '', /as soon as this run finishes: T-1/, `${name}: /ship now during the wait names the run`);
+    }
     change(h, paused);
     active.length = 0;
     await h.job.runEnded();
@@ -2621,4 +2627,10 @@ test('BULLPEN-675: a swap wait that goes wrong is deferred, not retried at once,
     assert.deepEqual([h.runs.length, h.stages().includes('release_deferred'), h.minted.length], [1, true, 1], name);
     assert.ok(h.revoked.length > 0, name);
   }
+});
+
+test('BULLPEN-675: a review credential Keg has already deleted counts as revoked, so the release is still submitted', async () => {
+  const h = setup({ beside: true, revokeGone: true });
+  await h.beats(1);
+  assert.deepEqual([h.minted.length, h.stages().includes('release_submitted'), h.stages().includes('release_deferred')], [2, true, false]);
 });

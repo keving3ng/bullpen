@@ -669,10 +669,11 @@ export class ReleaseJob {
     const ageMs = this.deps.now().getTime() - Date.parse(request.requestedAt);
     const waitExpired = ageMs >= RELEASE_WAIT_LIMIT_MS && this.waiting === undefined;
     const active = this.waiting !== undefined || waitExpired ? this.deps.supervisor.activeRuns() : [];
+    const waitsToSubmit = this.busy !== undefined && this.waiting !== undefined;
     return releaseNowStatus({
-      latest: latestReleaseSince(this.deps.db, request.requestedAt),
+      latest: waitsToSubmit ? undefined : latestReleaseSince(this.deps.db, request.requestedAt),
       releasing: this.busy !== undefined && this.waiting === undefined,
-      earlierOpen: openRelease(this.deps.db) !== undefined,
+      earlierOpen: !waitsToSubmit && openRelease(this.deps.db) !== undefined,
       nothingToShip: this.lookGate === undefined ? undefined : NOTHING_GATES[this.lookGate],
       waitingForRuns: active.map((run) => run.ticket),
       waitWords: this.lookGate === undefined ? undefined : GATE_WORDS[this.lookGate],
@@ -1961,6 +1962,10 @@ export class ReleaseJob {
       setCredentialId(this.deps.db, id, null);
       return true;
     } catch (error) {
+      if (error instanceof KegError && GONE_STATUSES.includes(error.status)) {
+        setCredentialId(this.deps.db, id, null);
+        return true;
+      }
       this.event('error', {
         stage: 'release_revoke',
         release: id,
