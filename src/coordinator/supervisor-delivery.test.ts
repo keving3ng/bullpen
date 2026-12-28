@@ -1,4 +1,4 @@
-import { checkDigest } from '../scheduler/self-start-rule.js';
+import { checkDigest, verdictDigest } from '../scheduler/self-start-rule.js';
 import { test } from 'node:test';
 import { START_TEXT_CHANGED_OUTCOME } from '../ticket-starts.js';
 import { ticketFingerprint } from '../triage/approval.js';
@@ -301,7 +301,7 @@ test('BULLPEN-419: a start by the rule runs only when the claimed ticket still p
   ];
   for (const [name, { selfStart, verdict, claimLabels, ticketFields, filed }, runs] of cases) {
     const h = makeHarness({ ...SELF_RUN, ticketFields: { ...EDITED, ...(ticketFields ?? { createdByAuthenticated: true }) }, ...(claimLabels === undefined ? {} : { claimLabels }) });
-    if (verdict !== undefined) appendEvent(h.db, new Redactor(), { actor: 'start-check', kind: 'self_start_check', ticket: TICKET_ID, payload: { digest: checkDigest(checked), verdict } });
+    if (verdict !== undefined) appendEvent(h.db, new Redactor(), { actor: 'start-check', kind: 'self_start_check', ticket: TICKET_ID, payload: { digest: verdictDigest(checked), verdict } });
     if (filed === true) appendEvent(h.db, new Redactor(), { actor: 'release', kind: 'deploy', payload: { stage: 'release_finding_filed', filed: TICKET_ID, digest: checkDigest(checked) } });
     const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, priority: 2, autonomous: true, approvedFingerprint: ticketFingerprint({ ...checked, ...ticketFields }), ...(selfStart === undefined ? {} : { selfStart }) });
     await h.sup.whenIdle(guard.ok ? (guard.runId ?? '') : '');

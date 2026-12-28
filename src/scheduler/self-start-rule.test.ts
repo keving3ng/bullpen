@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import type { WorkbenchTicket } from '../clients/workbench.js';
 import { openDatabase } from '../store/db.js';
 import { appendEvent } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import { markTicketStartApproved, recordTicketStart } from '../store/ticket-starts.js';
-import { checkDigest, isReviewerFiled, ruleAllowsClaim, ruleCovers } from './self-start-rule.js';
+import { checkDigest, verdictDigest, isReviewerFiled, ruleAllowsClaim, ruleCovers } from './self-start-rule.js';
 
 const NOW = new Date('2026-12-25T18:00:00Z');
 const ORDINARY: WorkbenchTicket = {
@@ -80,7 +81,7 @@ test('BULLPEN-419: the rule covers only an ordinary-looking Bullpen ticket from 
 
 test('BULLPEN-419: a claimed ticket passes only on an ordinary verdict for exactly its text and labels, and only while the rule still covers it', () => {
   const verdictFor = (ticket: WorkbenchTicket, verdict: string, id = ticket.id) => (db: Db): void => {
-    appendEvent(db, new Redactor(), { actor: 'test', kind: 'self_start_check', ticket: id, payload: { digest: checkDigest(ticket), verdict } });
+    appendEvent(db, new Redactor(), { actor: 'test', kind: 'self_start_check', ticket: id, payload: { digest: verdictDigest(ticket), verdict } });
   };
   const ordinary = verdictFor(ORDINARY, 'ordinary');
   const cases: Array<[string, Partial<WorkbenchTicket>, Array<(db: Db) => void>, boolean]> = [
@@ -97,6 +98,7 @@ test('BULLPEN-419: a claimed ticket passes only on an ordinary verdict for exact
     ['description edited', { description: 'Do something else.' }, [ordinary], false],
     ['acceptance edited', { acceptance: 'Something else holds.' }, [ordinary], false],
     ['label added', { labels: ['docs', 'web'] }, [ordinary], false],
+    ['BULLPEN-715: a verdict from before the topics changed', {}, [(db) => appendEvent(db, new Redactor(), { actor: 'test', kind: 'self_start_check', ticket: ORDINARY.id, payload: { digest: checkDigest(ORDINARY), verdict: 'ordinary' } })], false],
     ['verdict of another ticket', {}, [verdictFor(ORDINARY, 'ordinary', 'BULLPEN-901')], false],
     ['creator not authenticated', { createdByAuthenticated: false }, [ordinary], false],
     ['denied since', {}, [ordinary, (db) => logStart(db, 'denied')], false],
@@ -110,6 +112,10 @@ test('BULLPEN-419: a claimed ticket passes only on an ordinary verdict for exact
 
 const REVIEWER: WorkbenchTicket = { ...ORDINARY, createdBy: 'bullpen-release', textEditedBy: 'bullpen-release' };
 
+const FILED_BEFORE_715 = createHash('sha256')
+  .update(JSON.stringify([4, REVIEWER.title, REVIEWER.description, REVIEWER.acceptance, [...REVIEWER.labels].sort()]))
+  .digest('hex');
+
 function logFiling(db: Db, fields: { actor?: string; stage?: string; filed?: string; digest?: string } = {}): void {
   const { actor = 'release', stage = 'release_finding_filed', filed = REVIEWER.id, digest } = fields;
   appendEvent(db, new Redactor(), { actor, kind: 'deploy', payload: { stage, filed, ...(digest === undefined ? {} : { digest }) } });
@@ -119,6 +125,7 @@ test('BULLPEN-633: a ticket counts as the release reviewer\'s only when the rele
   const filed = (db: Db): void => logFiling(db, { digest: checkDigest(REVIEWER) });
   const cases: Array<[string, Partial<WorkbenchTicket>, (db: Db) => void, boolean]> = [
     ['a filed finding', {}, filed, true],
+    ['BULLPEN-715: a filing recorded before the topics changed', {}, (db) => logFiling(db, { digest: FILED_BEFORE_715 }), true],
     ['a filed blocker', {}, (db) => logFiling(db, { stage: 'release_blocker_filed', digest: checkDigest(REVIEWER) }), true],
     ['filed before digests were recorded', {}, (db) => logFiling(db), true],
     ['a Workbench ticket', { projectId: 'bench' }, filed, true],

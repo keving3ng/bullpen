@@ -2281,7 +2281,8 @@ it may start runs in the background.
     A Ready P0 a beat did not start logs one `p0_wait` event per reason (`payload.reason`) until its next dispatch,
     also when its whole repo was skipped (`repo_busy`, `github_auth_paused`, `workbench_project_inactive`,
     `no_keg_token`).
-  Protected projects require a current Manta start approval. Workbench also requires the
+  Protected projects require a current Manta start approval, except Bullpen and Workbench tickets that the rule in
+  "Ordinary Bullpen and Workbench tickets" allows. Workbench also requires the
   authenticated, unheld creator check above. Only a ticket whose directive resolves to #0 is started; when the top admissible ticket is linked
   to another directive, that repo is left to Leon. A repo whose Workbench check failed this beat is
   skipped (its candidates are stale). A supervisor refusal is logged (`refused`) and the ticket stays
@@ -2400,9 +2401,13 @@ A ticket starts by the rule only when all of this holds; anything else asks Kevi
 - **Destructive commands.** The ticket holds no `DROP TABLE`/`COLUMN`/`INDEX`/`VIEW`/`DATABASE`/`SCHEMA`, `TRUNCATE`,
   `DELETE FROM`, or `rm` with a recursive or force flag. Naming a module that decides approval is left to the check.
 - **The check.** A separate Opus query with no tools but its verdict reads the current text as untrusted data and answers
-  `ordinary`, `sensitive` or `unclear`. Sensitive is anything that touches Kevin's list: money, player data, logins,
-  secrets, approval and access rules (the tests, review and guarded push, agents' instructions, and any code that decides
-  approval, release review or access), deleting data, installs on Jonas or Manta, anything public for the first time, or product direction.
+  `ordinary`, `sensitive` or `unclear`. Sensitive is anything that touches logins and access to a page, API or
+  credential, secrets, money, deleting data, installs on Jonas or Manta, player data, anything public for the first
+  time, or product direction, including removing Kevin's own approval for logins, access, money or deleting data.
+  Since BULLPEN-715 work on the rules themselves needs no approval to start: approval rules, the release review, tests
+  and guarded push, agents' instructions and limits, and this check are `ordinary` unless they also touch a topic above.
+  Weakening the creator and editor check, the release reviewer ticket limits, hold labels, denials or untrusted-text
+  fencing counts as logins. Independent review before release is unchanged.
   Only `ordinary` starts.
 
 A verdict is kept for exactly the text and labels it read (`self_start_check` event), so an edit is checked again. After
