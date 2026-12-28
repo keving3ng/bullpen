@@ -4,7 +4,7 @@ import { errorMessage } from '../errors.js';
 import { listStoredAgentRecords, readThroughOf, saveReadThrough } from '../store/agent-runs.js';
 import type { Redactor } from '../store/redact.js';
 import { inTransaction } from '../store/transaction.js';
-import { exitOutcome, foldAttemptEnd, foldLine } from './line-fold.js';
+import { exitOutcome, foldAttemptEnd, foldLine, recordRunContext } from './line-fold.js';
 import type { FoldContext, FoldTarget, LineSink } from './line-fold.js';
 import { agentRecordSchema } from './reporter/contract.js';
 import type { AgentRecord } from './reporter/contract.js';
@@ -60,6 +60,7 @@ function apply(replay: Replay, stored: StoredRecord, sink: LineSink): RunOutcome
   const atMs = stored.receivedAt === undefined ? replay.deps.now().getTime() : Date.parse(stored.receivedAt);
   if (record.kind === 'exit') {
     foldAttemptEnd(target, attempt.grantedUsd, record.spawnError === undefined);
+    if (record.spawnError === undefined) recordRunContext(target.usage.firstCall.close(), context.runId, sink);
     return exitOutcome({ ...record, spawnError: record.spawnError }, tracker, { runId: context.runId, offSubscription: attempt.offSubscription }, sink);
   }
   if (record.text.trim() === '') return undefined;

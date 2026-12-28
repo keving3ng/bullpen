@@ -1,4 +1,5 @@
 import type { ModelTokens } from '../usage/usage-rows.js';
+import type { FirstCallFigures } from './first-call.js';
 import type { NewEvent } from '../store/events.js';
 import type { MessageUsage } from '../usage/token-cost.js';
 
@@ -46,6 +47,8 @@ export interface ParsedLine {
   rateLimitError?: boolean;
   billingError?: boolean;
   assistantUsage?: MessageUsage;
+  startTools?: string[];
+  firstCall?: FirstCallFigures;
   subagentIds: string[];
   toolResultIds: string[];
   toolResults: ToolResult[];
@@ -180,9 +183,29 @@ function parseMessageUsage(line: JsonObject): MessageUsage | undefined {
   };
 }
 
+function parseFirstCall(line: JsonObject): FirstCallFigures | undefined {
+  const message = line['message'];
+  if (typeof line['parent_tool_use_id'] === 'string' || !isObject(message)) return undefined;
+  const usage = message['usage'];
+  if (!isObject(usage)) return undefined;
+  return {
+    inputTokens: asCost(usage['input_tokens']),
+    cacheWriteTokens: asCost(usage['cache_creation_input_tokens']),
+    cacheReadTokens: asCost(usage['cache_read_input_tokens']),
+  };
+}
+
+function parseSystem(line: JsonObject, parsed: ParsedLine): void {
+  const tools = line['tools'];
+  if (line['subtype'] !== 'init' || !Array.isArray(tools)) return;
+  parsed.startTools = tools.filter((tool): tool is string => typeof tool === 'string');
+}
+
 function parseAssistant(line: JsonObject, commands: RunCommands | undefined, parsed: ParsedLine): void {
   const usage = parseMessageUsage(line);
   if (usage !== undefined) parsed.assistantUsage = usage;
+  const firstCall = parseFirstCall(line);
+  if (firstCall !== undefined) parsed.firstCall = firstCall;
   if (line['error'] === RATE_LIMIT_ERROR) parsed.rateLimitError = true;
   if (line['error'] === BILLING_ERROR) parsed.billingError = true;
   for (const block of contentBlocks(line)) {
@@ -315,6 +338,7 @@ export function parseStreamLine(line: string, commands?: RunCommands): ParsedLin
   else if (type === 'user') parseUser(value, parsed);
   else if (type === 'rate_limit_event') parseRateLimit(value, parsed);
   else if (type === 'result') parseResult(value, parsed);
+  else if (type === 'system') parseSystem(value, parsed);
   return parsed;
 }
 

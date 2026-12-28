@@ -33,6 +33,7 @@ export type EventKind =
   | 'report'
   | 'reroute'
   | 'start_offer'
+  | 'run_context'
   | 'command_memory';
 
 export interface NewEvent {

@@ -5,6 +5,7 @@ import { readingsFromRateLimitInfo } from '../usage/readings.js';
 import type { WindowReading } from '../usage/readings.js';
 import { SIGNAL_EXIT_CODE } from './attempt.js';
 import type { ChildExit } from './attempt.js';
+import type { RunContext } from './first-call.js';
 import { isVisualPath } from './model.js';
 import type { RunCommands } from './run-commands.js';
 import { safeCommandSummary } from './run-diagnostic.js';
@@ -85,6 +86,10 @@ function noteUsage(target: FoldTarget, context: FoldContext, payload: Record<str
   sink.readings(readings);
 }
 
+export function recordRunContext(context: RunContext | undefined, runId: string, sink: Pick<LineSink, 'event'>): void {
+  if (context !== undefined) sink.event({ kind: 'run_context', payload: { runId, ...context } });
+}
+
 export function foldLine(target: FoldTarget, tracker: OutcomeTracker, context: FoldContext, safeLine: string, sink: LineSink): void {
   const { testCommand, deploy } = context.project;
   const parsed = parseStreamLine(safeLine, { testCommand, deployCommand: deploy.kind === 'keg' ? deploy.deployCommand : undefined });
@@ -93,6 +98,7 @@ export function foldLine(target: FoldTarget, tracker: OutcomeTracker, context: F
   noteCommands(target, context, parsed);
   noteSuiteRuns(target, context, parsed, sink);
   target.usage.observeLine(parsed);
+  recordRunContext(target.usage.firstCall.observe(parsed), context.runId, sink);
   if (parsed.events.length > 0 || parsed.result !== undefined) sink.checkpoint();
   for (const event of [...parsed.events, ...inferred]) {
     noteProgress(target, context, event);

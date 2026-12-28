@@ -172,7 +172,7 @@ import type { LiveCheckGate } from './live-check.js';
 import { LiveDelivery } from './live-delivery.js';
 import type { LiveRun } from './live-delivery.js';
 import { SuiteRuns } from './suite-runs.js';
-import { exitOutcome, foldAttemptEnd, foldLine } from './line-fold.js';
+import { exitOutcome, foldAttemptEnd, foldLine, recordRunContext } from './line-fold.js';
 import { saveAttempt, saveAttemptAgentRun, saveAttemptRestarted, saveAttemptResult, saveDeadline, saveMessage, saveRestartReason, saveTermination } from '../store/run-state.js';
 import type { NewAttempt } from '../store/run-state.js';
 import type { LineSink } from './line-fold.js';
@@ -2639,6 +2639,7 @@ export class Supervisor {
       throw startWriteError;
     }
     foldAttemptEnd(run, grantedUsd, localStart || spawned.started());
+    if (localStart || spawned.started()) recordRunContext(run.usage.firstCall.close(), run.runId, this.lineSink(run));
     await spawned.finish();
     return exitOutcome(exit, tracker, { runId: run.runId, offSubscription: run.overflow !== undefined }, this.lineSink(run));
   }
