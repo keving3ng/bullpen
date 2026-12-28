@@ -2167,7 +2167,9 @@ it may start runs in the background.
     count starts there; Bullpen's own writes (runs, Leon, Tess) never reset it (BULLPEN-54);
   - a stop sticks: a ticket whose run ended without `done` in the last 24 h (stopped with
     `stop_coordinator`, blocked, failed, timed out) is never auto-started again in that window, so
-    stopping a run, or a failure, does not restart it at the next run end; Leon decides on a retry;
+    stopping a run, or a failure, does not restart it at the next run end; Leon decides on a retry. A ticket handed
+    back by a usage limit, a requeue or `/ship now` waits 10 minutes; one a restart interrupted may start at once
+    (BULLPEN-704), and the autonomous cap above still counts it, so a run that keeps taking Bullpen down stops there;
   - the repo lock: busy repos are skipped and the supervisor's guard refuses a second run;
   - the self-ticket trust rule and unmet dependencies (such tickets are refused, never admissible);
   - claimability (BULLPEN-156): a ticket Workbench would refuse to claim is refused before the pacer, for Leon's
@@ -2225,6 +2227,9 @@ it may start runs in the background.
 - **Run end:** after any run ends (any band), a heartbeat restricted to that repo runs at once. It
   starts the repo's next ticket as above, and wakes Leon while that repo still has an admissible
   ticket (BULLPEN-28), even one he has already seen.
+- **After a restart (BULLPEN-704):** once startup recovery has handed the interrupted runs back, one full beat runs at
+  once, with the release job's look first, as on the timer. A run whose container was still ending gets
+  another beat when it is settled. A failure is logged as an `error` (`stage: heartbeat_after_restart`).
 - **Failing checks:** each Workbench (`workbench:<project>`) and Keg (`keg:<service>`) call is its
   own check. A failure logs an `error` event and keeps the last known result; three failures in a
   row report the check to Leon once; a success resets the count.

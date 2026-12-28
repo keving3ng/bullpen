@@ -240,6 +240,7 @@ export interface SupervisorDeps {
   coordExec?: CoordExec;
   pacer?: Pick<Pacer, 'admit' | 'observe' | 'onLimitHit'>;
   onRunEnd?: (run: RunSummary) => void;
+  onLateRecovery?: () => void;
   onOverflowCap?: (info: OverflowCapInfo) => void;
   notify?: (notice: Notice) => Promise<unknown>;
   editNotice?: (ref: string, update: (sentText: string) => string) => Promise<readonly EditResult[]>;
@@ -3228,10 +3229,15 @@ export class Supervisor {
   private readonly containerWaiting: Promise<void>[] = [];
 
   private waitForContainer(row: RunningRow): void {
-    const waiting = this.settleAfterContainer(row).catch((error: unknown) => {
+    const waiting = this.settleAfterContainer(row).then(() => this.reportLateRecovery(row.id)).catch((error: unknown) => {
       this.event('error', { project: row.project, ticket: row.ticket, payload: { runId: row.id, stage: 'container_unconfirmed', message: errorMessage(error) } });
     });
     this.containerWaiting.push(waiting);
+  }
+
+  private reportLateRecovery(runId: string): void {
+    if (this.closing || !this.runEnded(runId)) return;
+    this.deps.onLateRecovery?.();
   }
 
   private async renewWaitingClaim(row: RunningRow, claimToken: string): Promise<void> {

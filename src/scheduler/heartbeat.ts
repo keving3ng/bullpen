@@ -90,6 +90,7 @@ export interface HeartbeatRunners {
   overnightKickoff: JobRunner;
   afterRunEnd: (run: Pick<RunSummary, 'project'>) => Promise<void>;
   catchUp: () => Promise<void>;
+  afterRestart: () => Promise<void>;
 }
 
 export interface StoredHeartbeat {
@@ -643,17 +644,18 @@ function hasAdmissibleIn(snapshot: HeartbeatSnapshot, options: HeartbeatOptions)
 
 const RECENT_UNDONE_MS = 24 * 60 * MINUTE_MS;
 
-const RETRY_OUTCOMES = ['limit_hit', 'requeued', 'interrupted', RELEASE_STOP_OUTCOME] as const;
+const RETRY_OUTCOMES = ['limit_hit', 'requeued', RELEASE_STOP_OUTCOME] as const;
+const RETRY_AT_ONCE_OUTCOMES = ['done', START_TEXT_CHANGED_OUTCOME, 'interrupted'] as const;
 const RETRY_COOLDOWN_MS = 10 * MINUTE_MS;
 
 function endedUndoneRecently(db: DatabaseSync, ticket: string, now: Date): boolean {
   const since = new Date(now.getTime() - RECENT_UNDONE_MS).toISOString();
   const retrySince = new Date(now.getTime() - RETRY_COOLDOWN_MS).toISOString();
   const row = db
-    .prepare(`SELECT 1 AS hit FROM runs WHERE ticket = ? AND ended_at IS NOT NULL AND ended_at >= ? AND COALESCE(outcome, status) NOT IN ('done', ?)
+    .prepare(`SELECT 1 AS hit FROM runs WHERE ticket = ? AND ended_at IS NOT NULL AND ended_at >= ? AND COALESCE(outcome, status) NOT IN (${RETRY_AT_ONCE_OUTCOMES.map(() => '?').join(', ')})
       AND (COALESCE(outcome, status) NOT IN (${RETRY_OUTCOMES.map(() => '?').join(', ')}) OR ended_at >= ?)
       AND ended_at > COALESCE((SELECT MAX(ts) FROM events WHERE kind = 'deploy' AND ticket = runs.ticket AND json_extract(payload, '$.stage') = ? AND json_extract(payload, '$.rerun') = 1), '') LIMIT 1`)
-    .get(ticket, since, START_TEXT_CHANGED_OUTCOME, ...RETRY_OUTCOMES, retrySince, REWORK_STAGE);
+    .get(ticket, since, ...RETRY_AT_ONCE_OUTCOMES, ...RETRY_OUTCOMES, retrySince, REWORK_STAGE);
   return row !== undefined;
 }
 
@@ -889,19 +891,22 @@ export function createHeartbeatRunners(deps: HeartbeatDeps): HeartbeatRunners {
     const outcome = await serial(() => beat(deps, options));
     return outcome.wakeFailed ? 'error' : 'ok';
   };
+  const lookThenBeat = async (): Promise<JobRunResult> => {
+    await deps.release?.tick();
+    return runBeat({});
+  };
+  const loggingFailure = async (stage: string, work: () => Promise<unknown>): Promise<void> => {
+    try {
+      await work();
+    } catch (error) {
+      logError(deps, stage, error);
+    }
+  };
   return {
-    heartbeat: async () => {
-      await deps.release?.tick();
-      return runBeat({});
-    },
+    heartbeat: lookThenBeat,
     overnightKickoff: () => runBeat({ alwaysWake: true, reason: 'overnight_kickoff' }),
     afterRunEnd: (run) => serial(() => heartbeatAfterRunEnd(deps, run)),
-    catchUp: async () => {
-      try {
-        await runBeat({});
-      } catch (error) {
-        logError(deps, 'heartbeat_catch_up', error);
-      }
-    },
+    catchUp: () => loggingFailure('heartbeat_catch_up', () => runBeat({})),
+    afterRestart: () => loggingFailure('heartbeat_after_restart', lookThenBeat),
   };
 }

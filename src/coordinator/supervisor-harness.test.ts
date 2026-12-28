@@ -187,6 +187,7 @@ export interface FakeOptions {
   pacer?: (db: DatabaseSync) => NonNullable<SupervisorDeps['pacer']>;
   commandGate?: SupervisorDeps['commandGate'];
   onRunEnd?: (run: RunSummary) => void;
+  onLateRecovery?: () => void;
   onPushDeployDone?: (deploy: PushDeployDone) => void;
   now?: Date;
   mintError?: Error;
@@ -807,6 +808,7 @@ export function makeHarness(options: FakeOptions): Harness {
     ...(options.pacer === undefined ? {} : { pacer: options.pacer(db) }),
     ...(options.commandGate === undefined ? {} : { commandGate: options.commandGate }),
     ...(options.onRunEnd === undefined ? {} : { onRunEnd: options.onRunEnd }),
+    ...(options.onLateRecovery === undefined ? {} : { onLateRecovery: options.onLateRecovery }),
     ...(options.onPushDeployDone === undefined ? {} : { onPushDeployDone: options.onPushDeployDone }),
     ...(options.onOverflowCap === undefined ? {} : { onOverflowCap: options.onOverflowCap }),
     ...(options.notify === undefined ? {} : { notify: options.notify }),

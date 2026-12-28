@@ -855,10 +855,10 @@ test('BULLPEN-433: a ticket the release reviewer sent back starts again at once,
   assert.deepEqual(spy.calls.map((call) => call.ticket), ['P-1']);
 });
 
-test('BULLPEN-380, BULLPEN-430: a ticket handed back by a usage limit, a requeue, a restart or /ship now starts again after 10 minutes; a failure waits a day', async () => {
+test('BULLPEN-380, BULLPEN-430, BULLPEN-704: a ticket handed back by a usage limit, a requeue or /ship now starts again after 10 minutes, one a restart interrupted at once; a failure waits a day', async () => {
   const cases: Array<[string, number, boolean]> = [
     ['limit_hit', 15, true], ['requeued', 15, true], ['interrupted', 15, true], ['stopped_for_release', 15, true],
-    ['limit_hit', 1, false], ['requeued', 1, false], ['interrupted', 1, false],
+    ['limit_hit', 1, false], ['requeued', 1, false], ['stopped_for_release', 1, false], ['interrupted', 0, true],
     ['failed', 15, false],
   ];
   for (const [outcome, minutesAgo, starts] of cases) {
@@ -882,21 +882,23 @@ test('a throwing dispatcher is logged and the beat goes on', async () => {
   assert.equal(errorEventCount(h.db), 1);
 });
 
-test('BULLPEN-417: a ready release gets its look before the beat starts a ticket, and its hold keeps the ticket from starting', async () => {
-  const h = harness({ world: emptyWorld(DAYTIME_NOW) });
-  const spy = withDispatcher(h);
-  h.world.ready = { pour: [ticket('P-1', 'pour')] };
-  const looks: string[][] = [];
-  h.deps.release = {
-    tick: async () => {
-      looks.push(h.world.active.map((run) => run.ticket));
-      spy.refuse = { ok: false, reason: 'release_waiting' };
-    },
-  };
-  const runners = createHeartbeatRunners(h.deps);
-  await runners.heartbeat({ id: 1, name: 'heartbeat', kind: 'heartbeat', schedule: 'every 30m', prompt: '', delivery: 'none', active: true, directiveId: undefined, lastFireAt: undefined }, DAYTIME_NOW);
-  assert.deepEqual(looks, [[]], 'the release looked once and saw no active run');
-  assert.deepEqual(h.world.active, [], 'no ticket started ahead of the release');
+test('BULLPEN-417, BULLPEN-704: a ready release gets its look before the timed beat or the one after a restart starts a ticket, and its hold keeps the ticket from starting', async () => {
+  for (const after of ['timer', 'restart'] as const) {
+    const h = harness({ world: emptyWorld(DAYTIME_NOW) });
+    const spy = withDispatcher(h);
+    h.world.ready = { pour: [ticket('P-1', 'pour')] };
+    const looks: string[][] = [];
+    h.deps.release = {
+      tick: async () => {
+        looks.push(h.world.active.map((run) => run.ticket));
+        spy.refuse = { ok: false, reason: 'release_waiting' };
+      },
+    };
+    const runners = createHeartbeatRunners(h.deps);
+    await (after === 'restart' ? runners.afterRestart() : runners.heartbeat({ id: 1, name: 'heartbeat', kind: 'heartbeat', schedule: 'every 30m', prompt: '', delivery: 'none', active: true, directiveId: undefined, lastFireAt: undefined }, DAYTIME_NOW));
+    assert.deepEqual(looks, [[]], `${after}: the release looked once and saw no active run`);
+    assert.deepEqual(h.world.active, [], `${after}: no ticket started ahead of the release`);
+  }
 });
 
 test('BULLPEN-497: catching up after a release starts ready work without looking at the release', async () => {

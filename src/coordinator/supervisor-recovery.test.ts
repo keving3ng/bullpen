@@ -785,6 +785,25 @@ for (const exitArrives of ['before', 'after'] as const) {
   });
 }
 
+test('BULLPEN-704: a run whose container ends after startup recovery asks for ready work once it is handed back, and not when Bullpen stops first', async () => {
+  for (const [containerEnds, expected] of [[true, ['interrupted']], [false, []]] as const) {
+    const holder: { h?: Harness } = {};
+    const seen: unknown[] = [];
+    const h = makeHarness({ onLateRecovery: () => seen.push(holder.h?.runRow('old-run')?.['outcome']) });
+    holder.h = h;
+    insertRestartedDelivery(h);
+    h.db.prepare("DELETE FROM run_facts WHERE run_id = 'old-run'").run();
+    await h.sup.reconcileOnStartup();
+    assert.deepEqual(seen, [], 'nothing is asked while the container may still run');
+    if (containerEnds) {
+      recordAgentRunLost(h.db, 'agent-old', 'gone');
+      await waitFor(() => seen.length > 0);
+    } else h.sup.close();
+    await h.sup.stopBackgroundChecks();
+    assert.deepEqual(seen, expected, `container ends: ${containerEnds}`);
+  }
+});
+
 test('BULLPEN-653: after a restart, container commits that cannot be applied block the ticket instead of releasing it', async (t) => {
   const cases: Array<[string, object, RegExp]> = [
     ['refused commits', { unsavedCommits: 'the new commits hold a secret, so they were not saved' }, /hold a secret/],
