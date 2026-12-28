@@ -942,8 +942,9 @@ export class ReleaseJob {
         approvals.push(unreadableDecisionsLine(id));
         continue;
       }
-      approvals.push(...kevinDecisionLines(id, ticket, (text) => this.deps.redactor.redact(text)));
-      if (!(await this.deps.isTrustedAnchor(ticket))) continue;
+      const anchor = await this.deps.isTrustedAnchor(ticket);
+      approvals.push(...kevinDecisionLines(id, ticket, anchor && hasTrustedText(ticket), (text) => this.deps.redactor.redact(text)));
+      if (!anchor) continue;
       trustedTitles.set(id, ticket.title);
       if (hasTrustedText(ticket)) trustedText.set(id, this.deps.redactor.redact(`Description:\n${ticket.description}\nAcceptance:\n${ticket.acceptance}`));
     }

@@ -42,7 +42,8 @@ function refusalOf(verdict: ReviewVerdict): string | undefined {
 
 async function approvalsOf(input: ReturnedReviewInput): Promise<string> {
   try {
-    return kevinDecisionLines(input.ticketId, await input.recordedTicket()).join('\n');
+    const recorded = await input.recordedTicket();
+    return kevinDecisionLines(input.ticketId, recorded, hasTrustedCreator(recorded) && hasTrustedText(recorded)).join('\n');
   } catch (error) {
     if (!(error instanceof WorkbenchError)) throw error;
     return unreadableDecisionsLine(input.ticketId);

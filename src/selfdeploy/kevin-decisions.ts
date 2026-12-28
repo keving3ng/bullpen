@@ -1,4 +1,4 @@
-import type { WorkbenchTicket } from '../clients/workbench.js';
+import type { KevinDecision, WorkbenchTicket } from '../clients/workbench.js';
 
 const MAX_DECISION_CHARS = 500;
 const LINE_BREAKING_CHARS = /[\u007f-\u009f\u2028\u2029]/g;
@@ -15,8 +15,18 @@ export function unreadableDecisionsLine(ticketId: string): string {
   return `- ${ticketId}: some or all of Kevin's decisions could not be read from Workbench, so it is unknown whether he approved anything here.`;
 }
 
-export function kevinDecisionLines(ticketId: string, ticket: Pick<WorkbenchTicket, 'decisions' | 'decisionsUnreadable'>, redact: (text: string) => string = (text) => text): string[] {
-  const lines = (ticket.decisions ?? []).map(({ what, outcome }) => `- ${ticketId}: Kevin was asked ${quoted(redact(what))} and answered ${quoted(redact(outcome))}`);
+function withheldDecisionLine(ticketId: string): string {
+  return `- ${ticketId}: a decision is recorded on this ticket, but its question is withheld because the ticket's text is not from someone trusted. It approves nothing.`;
+}
+
+function shownDecisionLines(ticketId: string, decisions: readonly KevinDecision[], redact: (text: string) => string): string[] {
+  return decisions.map(({ what, outcome }) => `- ${ticketId}: Kevin was asked ${quoted(redact(what))} and answered ${quoted(redact(outcome))}`);
+}
+
+export function kevinDecisionLines(ticketId: string, ticket: Pick<WorkbenchTicket, 'decisions' | 'decisionsUnreadable'>, textTrusted: boolean, redact: (text: string) => string = (text) => text): string[] {
+  const decisions = ticket.decisions ?? [];
+  const withheld = decisions.length === 0 ? [] : [withheldDecisionLine(ticketId)];
+  const lines = textTrusted ? shownDecisionLines(ticketId, decisions, redact) : withheld;
   return ticket.decisionsUnreadable === true ? [...lines, unreadableDecisionsLine(ticketId)] : lines;
 }
 

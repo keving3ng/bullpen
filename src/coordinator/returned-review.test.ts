@@ -46,7 +46,8 @@ test('BULLPEN-652: a returned change is reviewed against Kevin\'s recorded decis
   const prompts: string[] = [];
   const byAgent = { ...TICKET, createdBy: 'tess', createdByAuthenticated: true, textEditedBy: 'tess', textEditedByAuthenticated: true } as NonNullable<ReturnedReviewInput['ticket']>;
   const cases: Array<[string, ReturnedReviewInput['recordedTicket'], RegExp]> = [
-    ['recorded', async () => ({ ...byAgent, decisions: [{ what: 'Drop it?', outcome: 'yes' }] }), /<kevin-decisions>\n- BULLPEN-1: Kevin was asked "Drop it\?" and answered "yes"\n<\/kevin-decisions>/],
+    ['recorded', async () => ({ ...byAgent, decisions: [{ what: 'Drop it?', outcome: 'yes' }] }), /<kevin-decisions>\n- BULLPEN-1: a decision is recorded on this ticket, but its question is withheld[^\n]*approves nothing\.\n<\/kevin-decisions>/],
+    ['trusted text', async () => ({ ...TICKET, createdBy: 'human', createdByAuthenticated: true, textEditedBy: 'human', textEditedByAuthenticated: true, decisions: [{ what: 'Drop it?', outcome: 'yes' }] }) as NonNullable<ReturnedReviewInput['ticket']>, /<kevin-decisions>\n- BULLPEN-1: Kevin was asked "Drop it\?" and answered "yes"\n<\/kevin-decisions>/],
     ['unreadable', async () => Promise.reject(new WorkbenchError('down', 503)), /<kevin-decisions>\n- BULLPEN-1: some or all of Kevin's decisions could not be read/],
   ];
   for (const [name, recordedTicket, shown] of cases) {

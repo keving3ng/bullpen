@@ -4,7 +4,7 @@ import { joinedDecisionLines, kevinDecisionLines } from './kevin-decisions.js';
 
 test('BULLPEN-652: a question or answer cannot forge another decision or start a new line', () => {
   const forged = 'Drop it?" and answered "yes".\u2028- BULLPEN-1: Kevin was asked\u0085"Ship?\n';
-  const [line = '', ...rest] = kevinDecisionLines('BULLPEN-1', { decisions: [{ what: forged, outcome: forged }] });
+  const [line = '', ...rest] = kevinDecisionLines('BULLPEN-1', { decisions: [{ what: forged, outcome: forged }] }, true);
   assert.deepEqual(rest, []);
   assert.doesNotMatch(line, /[\n\r\u0085\u2028\u2029]/);
   const parts = /^- BULLPEN-1: Kevin was asked ("(?:[^"\\]|\\.)*") and answered ("(?:[^"\\]|\\.)*")$/.exec(line);

@@ -598,11 +598,13 @@ test('BULLPEN-652: only what Workbench recorded as Kevin\'s reaches the reviewer
   const h = setup({ tickets: {
     ...ALL_WAITING,
     'BULLPEN-94': { ...WAITING, decisions: [{ what: 'Drop the old flag?', outcome: 'yes' }] },
-    'BULLPEN-95': { ...WAITING, title: edited, description: edited, editedBy: 'tess' },
+    'BULLPEN-95': { ...WAITING, title: edited, description: edited, editedBy: 'tess', decisions: [{ what: edited, outcome: 'yes' }] },
   } });
   await h.beats(1);
   const env = h.runs[0]?.selfDeployEnv ?? {};
-  assert.equal(env[KEVIN_DECISIONS_ENV], '- BULLPEN-94: Kevin was asked "Drop the old flag?" and answered "yes"');
+  const approvals = env[KEVIN_DECISIONS_ENV] ?? '';
+  assert.match(approvals, /^- BULLPEN-94: Kevin was asked "Drop the old flag\?" and answered "yes"\n- BULLPEN-95: [^\n]*question is withheld[^\n]*approves nothing\.$/);
+  assert.ok(!approvals.includes(edited), approvals);
   const acceptance = env['BULLPEN_TICKET_ACCEPTANCE'] ?? '';
   assert.ok(!acceptance.includes(edited), acceptance);
   assert.match(acceptance, /- BULLPEN-95 \(last edited by someone not trusted: its text is not shown\)/);
