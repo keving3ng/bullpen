@@ -371,9 +371,10 @@ or a network error) make the deploy unhealthy: Bullpen files one P1 Ready ticket
 `exception` notice. It never reverts anything. The result is logged as a `health` event
 (`source: push_deploy`). A watch in progress is lost if Bullpen restarts.
 
-The morning brief reads Bullpen's self-deploys of the last 24 h with the minter token from Keg's
-`GET /api/services/bullpen/self-deploys`. Routine ones are not mentioned (BULLPEN-50); one line under "Also:"
-says how many were rolled back, did not go out, or went out but failed the health watch. Nothing is said when all went fine or Keg could not be asked.
+The morning brief reads Bullpen's self-deploys since the last report with the minter token from Keg's
+`GET /api/services/bullpen/self-deploys`. Routine ones are not mentioned (BULLPEN-50); one line
+says how many were rolled back, did not go out, or went out but failed the health watch. Nothing is said when all went
+fine; when Keg could not be asked the brief says it could not check (BULLPEN-705).
 Revert buttons stay in keg-approver.
 
 ### Morning brief and weekly digest (BULLPEN-50)
@@ -394,21 +395,23 @@ to read on a phone:
 3. **Stuck:** other blocked tickets grouped by project and kind of blocker, in plain
    words ("3 tickets, waiting on Keg (…)"). Raw blocker or coordinator text is never shown: each reason is
    sorted into a fixed phrase. A ticket blocked several times is listed once, by its newest reason.
-4. **Also:** only when something is off. The brief: rolled-back or failed self-deploys, usage at or above
-   90% of the 5-hour or 80% of the weekly limit, triage stuck, holds in force (counted), alerts held
-   overnight (code-composed, quoted once each with ticket codes replaced by the work's title, at most 3).
+4. **Also:** only when something is off. The brief's `Problem:` line, most serious first so a cut loses only the least serious: self-deploys that went wrong, alerts
+   held overnight, usage at or above 90% of the 5-hour or 80% of the weekly limit now or at its peak since the last
+   brief, triage stuck, stuck tickets (not ones merged and waiting for the release job), and tickets blocked over 3 days
+   or past a check. `Broke:` names up to 3 exceptions and failed releases. `Could not check:` names each source that
+   could not be read, so a quiet message never stands for an unread one (BULLPEN-705).
    The digest: peak usage at or above those levels, overflow spend (when above $0) and the self-audit line.
 
-The brief also says what was published since the last brief (only the documents Bullpen published without review)
-and how many exceptions were logged, with the tickets that own them. With the daily newsletter the sent brief is
+The brief also says what was published since the last brief (only the documents Bullpen published without review).
+Tickets the release job closed count as finished. With the daily newsletter the sent brief is
 the one daily message: it gains the "N decisions waiting." line and the Ready button, and is edited in place as the
 queue changes (see "Decision queue"). On Sunday the weekly digest is that one message (BULLPEN-582). A brief that
 Telegram had not accepted when the next one is built is replaced by it, and the next brief's published, exception,
 rework and restart news reaches back to the last brief that was delivered.
 
 A stale wait is dated from the Workbench ticket's own events (BULLPEN-353). A ticket whose events cannot be read is
-counted as having no recorded block time. A wait is listed after 3 days, or at once when its check date has passed. The
-brief's one line counts them; its stored details have a "Long waits" section with the tickets, age, next action and last
+counted as having no recorded block time. A wait is listed after 3 days, or at once when its check date has passed; one
+whose check is planned more than 24 h ahead is left out. The brief's `Problem:` line counts them; its stored details have a "Long waits" section with the tickets, age, next action and last
 reason for each group. The report only reads: it never moves or starts a ticket. Timed retries are Workbench's job (see
 its `docs/agents.md`).
 
@@ -3855,3 +3858,25 @@ each triage sweep (every 30 minutes) whether another agent may take it.
   only with a session), `reroute` events, and the "Hand-offs to other agents" part of the weekly digest's capability line.
   A wasted run counts as avoided when a hand-off completed and no Bullpen run started on the ticket after it.
 - **Not known.** Whether an agent notices a hand-off: Bullpen has no channel to wake one, only the label and the comment.
+
+## Hand-offs to Kevin's laptop agent (BULLPEN-176)
+
+Some work cannot or should not run in Bullpen: code in a docs-only project, or design work Kevin wants to drive himself.
+Such a ticket is marked for his own laptop agent instead of being held or blocked with steps (`src/handoffs.ts`).
+
+- **The mark.** The Workbench label `handoff:foreground` and a comment headed "Foreground hand-off" with the brief. The
+  label is what keeps Bullpen off: no start takes the ticket, Kevin's own included, Tess does not triage it, no answer or
+  finished dependency moves it to Ready, and Leon cannot ask Kevin about it. The ticket's status does not change. The label
+  alone, added by hand in Workbench, also keeps Bullpen off, but the ticket is then not on Kevin's list and has no brief.
+- **Who sets it.** Leon with `hand_off_ticket`, only while handling Kevin's message; this lifts a hold Leon set, never one
+  Kevin set. A coordinator with `handoff` in a blocked result; if Workbench refuses the label, the ticket is blocked as
+  usual, steps included. Kevin with the "Hand off to my laptop agent" button, which code adds to every blocked-ticket
+  question that has options. A ticket another agent holds a claim on is refused.
+- **The brief.** Bullpen's own constraints come first. The ticket's text, the blocker and the setter's notes follow, each in
+  an `<untrusted>` fence, because the brief goes to an agent that can run code. Long text is cut and points to the ticket.
+- **Kevin's list.** `/handoffs` lists the tickets, and `/handoffs SITE-1` sends that brief word for word. Leon has
+  `list_handoffs`. The morning brief has one line with the count. Nothing is sent per ticket.
+- **When it ends.** Each full heartbeat reads every listed ticket. One that is closed, lost the label, or got a comment
+  from anyone but Bullpen after the brief leaves the list, and Leon is woken (`handoff_ended`). After a comment the label
+  stays, so Bullpen still does not start the ticket. Remove the label in Workbench to give it back to Bullpen.
+- `foreground` cannot be used as an agent name in `BULLPEN_REROUTE_AGENTS`.

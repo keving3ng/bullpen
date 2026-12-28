@@ -31,6 +31,14 @@ export const Choice = z.object({
 });
 export type Choice = z.infer<typeof Choice>;
 
+const HandoffItem = z.string().min(1).max(500);
+export const HandoffNote = z.object({
+  why: z.string().min(1).max(500),
+  done: z.array(HandoffItem).max(8).optional(),
+  constraints: z.array(HandoffItem).max(8).optional(),
+});
+export type HandoffNote = z.infer<typeof HandoffNote>;
+
 export const ResultPicture = z.object({ path: z.string().min(1).max(300), caption: z.string().min(1).max(120) });
 export type ResultPicture = z.infer<typeof ResultPicture>;
 const MAX_RESULT_PICTURES = 8;
@@ -56,6 +64,7 @@ export const CoordinatorResult = z.object({
   partly_unread: z.literal(true).optional().catch(undefined),
   waiting: ResultsWait.optional().catch(undefined),
   pictures: z.array(ResultPicture).min(1).max(MAX_RESULT_PICTURES).optional().catch(undefined),
+  handoff: HandoffNote.optional().catch(undefined),
   retro: Retro.optional().catch(undefined),
   deploy_failure: DeployFailure.optional().catch(undefined),
 });

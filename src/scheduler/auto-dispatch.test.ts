@@ -406,7 +406,7 @@ test('BULLPEN-60: a Ready ticket labelled human-step or human-only, in any proje
   const s = setup();
   const candidates = await s.run({
     ready: {
-      pour: [{ ...ticket('P-1', 'pour', 0), labels: ['human-step'] }, { ...ticket('P-2', 'pour', 2), labels: ['infra', 'other'] }],
+      pour: [{ ...ticket('P-1', 'pour', 0), labels: ['human-step'] }, { ...ticket('P-2', 'pour', 2), labels: ['infra', 'other'] }, { ...ticket('P-3', 'pour', 0), labels: [' Handoff:Foreground '] }],
       vivi: [{ ...ticket('V-1', 'vivi', 1), labels: ['Human-Only'] }],
     },
   });
@@ -416,6 +416,8 @@ test('BULLPEN-60: a Ready ticket labelled human-step or human-only, in any proje
     assert.equal(byTicket.get(id)?.reason, HUMAN_ONLY_REASON, id);
     assert.equal(byTicket.get(id)?.directiveId, undefined, id);
   }
+  assert.equal(byTicket.get('P-3')?.verdict, 'refused', 'BULLPEN-176');
+  assert.match(byTicket.get('P-3')?.reason ?? '', /label handoff:foreground/, 'BULLPEN-176');
   assert.equal(byTicket.get('P-2')?.verdict, 'admissible', 'other labels are unaffected');
   assert.deepEqual(s.admitted, [2]);
 });

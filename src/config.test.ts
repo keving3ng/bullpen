@@ -676,7 +676,7 @@ test('BULLPEN-288: hand-offs default to suggestions with no agents, and only a c
   const { workbench_write: _write, ...untrusted } = agent;
   const refused: Array<[string, unknown]> = [
     ['not JSON', '{'], ['no explicit write trust', [untrusted]], ['a policy reason', [{ ...agent, handles: ['code_in_docs_project'] }]], ['a Mac step', [{ ...agent, handles: ['needs_kevins_mac'] }]],
-    ['one of Bullpen\'s own agents', [{ ...agent, name: 'bullpen-leon' }]], ['twice the same agent', [agent, agent]], ['no projects', [{ ...agent, workbench_projects: [] }]],
+    ['one of Bullpen\'s own agents', [{ ...agent, name: 'bullpen-leon' }]], ['BULLPEN-176: Kevin\'s laptop agent', [{ ...agent, name: 'foreground' }]], ['twice the same agent', [agent, agent]], ['no projects', [{ ...agent, workbench_projects: [] }]],
   ];
   for (const [label, agents] of refused) assert.throws(() => load(agents), ConfigError, label);
   assert.throws(() => load([agent], 'live'), ConfigError);

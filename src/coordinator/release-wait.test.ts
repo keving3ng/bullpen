@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchClient } from '../clients/workbench.js';
-import { applyDecisionToWorkbench, finishedProof } from './finalize.js';
+import { applyDecisionToWorkbench, finishedProof, outcomeEventFor } from './finalize.js';
 import type { Decision } from './finalize.js';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -115,4 +115,10 @@ test("BULLPEN-427: when Workbench refuses the wait on Bullpen's own commit, the 
   );
   assert.deepEqual(sent.at(-1), { status: 'blocked', blocker: { cause: 'dependency', reason: 'merged', resolution: { owner: 'agent', action: 'ships with next self-deploy' } } });
   assert.equal(sent.length, 2);
+});
+
+test('BULLPEN-705: a block that waits for the release job says so in its event', () => {
+  const blocked: Decision = { kind: 'blocked', cause: 'dependency', reason: 'merged' };
+  assert.equal(outcomeEventFor({ ...blocked, releaseWait: COMMIT })?.payload['shipsOnRelease'], true);
+  assert.equal(outcomeEventFor(blocked)?.payload['shipsOnRelease'], undefined);
 });

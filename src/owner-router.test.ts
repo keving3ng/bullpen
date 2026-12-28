@@ -12,6 +12,7 @@ import { TurnContext } from './leon/turn-context.js';
 import { createLeonNotify } from './leon/turn-notices.js';
 import { recordLessons } from './lessons/propose.js';
 import { lessonsFor } from './lessons/store.js';
+import { saveHandoff } from './store/handoffs.js';
 import { openDatabase } from './store/db.js';
 import { appendEvent } from './store/events.js';
 import { Redactor } from './store/redact.js';
@@ -104,6 +105,17 @@ test('/hold and its near misses are answered by Bullpen and never reach Leon', a
   assert.equal(s.notices.length, 2);
   assert.match(s.notices[0]?.text ?? '', /^VIVI-73 is on hold until released/);
   assert.match(s.notices[1]?.text ?? '', /^Use exactly \/hold/);
+});
+
+test('BULLPEN-176: a typed /handoffs sends the brief word for word and never reaches Leon; a voice message does', async () => {
+  const s = setup();
+  const brief = 'Read src/app.ts at commit 63867ed.';
+  saveHandoff(s.db, { ticket: 'SITE-1', title: 'Layout', setBy: 'leon', setAt: '2026-12-28T10:00:00Z', why: 'x', brief });
+  await s.route({ text: '/handoffs SITE-1', messageId: 1 });
+  assert.deepEqual(s.calls, []);
+  assert.deepEqual(s.notices, [{ kind: 'command_reply', text: brief, verbatim: true }]);
+  await s.route({ text: '/handoffs SITE-1', messageId: 2, voice: true });
+  assert.equal(s.calls.length, 1);
 });
 
 test('BULLPEN-89: /web sends the chat login link without a preview and never stores the token', async () => {

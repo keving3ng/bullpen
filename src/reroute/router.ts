@@ -136,8 +136,9 @@ async function finishReturn(deps: RerouterDeps, transfer: Transfer): Promise<voi
     return;
   }
   if (state.ticket.labelsUnreadable === true) return;
-  if (reroutedTo(state.ticket.labels) !== undefined) {
-    await deps.workbench.updateTicket(transfer.ticket, state.ticket.version, { labels: withoutRerouteLabels(state.ticket.labels) });
+  const kept = withoutRerouteLabels(state.ticket.labels);
+  if (kept.length !== state.ticket.labels.length) {
+    await deps.workbench.updateTicket(transfer.ticket, state.ticket.version, { labels: kept });
   }
   const endsAs = transfer.endsAs ?? 'failed';
   const detail = transfer.detail ?? 'the hand-off was interrupted';

@@ -3,7 +3,7 @@ import { runtimeDigestLine } from '../runtime-parts.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
-import { briefDetail, buildBrief, buildDigest, digestDetail, createBriefRunner, createDigestRunner } from './brief.js';
+import { briefDetail, buildBrief, buildDigest, digestDetail, createBriefRunner, createDigestRunner, standingKevinBlocks } from './brief.js';
 import type { BriefRunnerDeps } from './brief.js';
 import type { Flow } from '../history/flow.js';
 import type { KegSelfDeployRow } from '../clients/keg-self-deploys.js';
@@ -14,11 +14,12 @@ import { buildReportTools } from '../leon/tools-reports.js';
 import type { LeonToolDeps } from '../leon/tool-kit.js';
 import { recordTicketSummary } from '../store/ticket-summaries.js';
 import type { Job } from '../store/jobs.js';
+import { saveHandoff } from '../store/handoffs.js';
 import { openDatabase } from '../store/db.js';
 import { dependencyHealth } from '../dependencies/health.js';
 import { recordSample } from '../dependencies/samples.js';
 import { writeLiveOverride } from '../store/live-overrides.js';
-import { listEvents } from '../store/events.js';
+import { appendEvent, listEvents } from '../store/events.js';
 import { placeHold } from '../holds.js';
 import { Redactor } from '../store/redact.js';
 import type { WindowReading } from '../usage/readings.js';
@@ -83,13 +84,32 @@ test('golden brief from fixture: needs first, then work done, then what is stuck
 });
 
 test('BULLPEN-258: the morning brief names blocked tickets over the staleness threshold in its trouble line; none when there are none', () => {
-  const groups = [{ cause: 'user_input', owner: 'user', missingOwner: false, tickets: ['BULLPEN-1', 'BULLPEN-2'], oldestDays: 5, inconclusive: false, overdue: ['BULLPEN-2'], oldestTicket: 'BULLPEN-1', nextAction: 'Sign in', lastEvidence: 'no login yet' }];
+  const groups = [{ cause: 'user_input', owner: 'user', missingOwner: false, tickets: ['BULLPEN-1', 'BULLPEN-2'], oldestDays: 5, inconclusive: false, undated: 0, overdue: ['BULLPEN-2'], oldestTicket: 'BULLPEN-1', nextAction: 'Sign in', lastEvidence: 'no login yet' }];
   const withWaits = buildBrief({ ...BASE, db: openDatabase(':memory:'), readings: [], staleWaits: groups });
-  assert.match(withWaits, /2 tickets have been blocked over 3 days or missed a check: 2 on user_input, owner user/);
+  assert.match(withWaits, /^Problem: 2 tickets blocked over 3 days or past a check\.$/m);
   const detail = briefDetail({ ...BASE, db: openDatabase(':memory:'), readings: [], staleWaits: groups });
   assert.match(detail, /Long waits:\n- 2 on user_input, owner user; oldest 5 days; BULLPEN-1, BULLPEN-2; check overdue: BULLPEN-2; BULLPEN-1 next: Sign in; last: no login yet/);
   const without = buildBrief({ ...BASE, db: openDatabase(':memory:'), readings: [], staleWaits: [] });
   assert.doesNotMatch(without, /blocked over 3 days/);
+});
+
+test('BULLPEN-705: a release wait is not stuck, and tickets count as finished once the release closes them', () => {
+  const db = openDatabase(':memory:');
+  const insert = db.prepare('INSERT INTO events (ts, actor, kind, project, ticket, payload) VALUES (?, ?, ?, ?, ?, ?)');
+  const at = new Date(BRIEF_NOW.getTime() - HOUR_MS).toISOString();
+  insert.run(at, 'bullpen', 'blocked', 'bullpen', 'BULLPEN-1', JSON.stringify({ reason: 'merged; the release job ships it', cause: 'dependency', shipsOnRelease: true }));
+  assert.equal(buildBrief({ ...BASE, db, readings: [] }), 'Yesterday: nothing finished.');
+  insert.run(at, 'release', 'deploy', null, null, JSON.stringify({ stage: 'release_live', closed: ['BULLPEN-1', 'BULLPEN-2'] }));
+  assert.equal(buildBrief({ ...BASE, db, readings: [] }), 'Yesterday: 2 tickets finished, mostly in bullpen.');
+});
+
+test('BULLPEN-705: serious items lead the problem line, and a usage peak since the last brief is in it', () => {
+  const db = seededDb();
+  db.prepare("INSERT INTO events (ts, actor, kind, project, ticket, payload) VALUES (?, 'bullpen', 'usage', null, null, ?)")
+    .run(new Date(BRIEF_NOW.getTime() - HOUR_MS).toISOString(), JSON.stringify({ status: 'allowed', rateLimitType: 'five_hour', utilization: 0.97 }));
+  const groups = [{ cause: 'custom', owner: 'agent', missingOwner: false, tickets: Array.from({ length: 180 }, (_, index) => `BULLPEN-${index}`), oldestDays: 9, inconclusive: false, undated: 0, overdue: [], oldestTicket: 'BULLPEN-0', nextAction: '', lastEvidence: '' }];
+  const text = buildBrief({ ...BASE, db, readings: [], staleWaits: groups, selfDeploys: [selfDeployRow({ state: 'rolled_back' })] });
+  assert.match(text, /^Problem: one of Bullpen's own deploys went wrong, usage peaked near its limit, .* and 180 tickets blocked over 3 days or past a check\.$/m);
 });
 
 test('golden empty brief: one line says nothing needs Kevin', () => {
@@ -244,13 +264,13 @@ test('brief runner includes the missing-token line', async () => {
   assert.ok(storedDetail(h).includes(MISSING_LINE), storedDetail(h));
 });
 
-test('brief still sends when the token check fails, without the line, and logs it', async () => {
+test('brief still sends when the token check fails, says it could not check, and logs it', async () => {
   const h = runnerHarness(async () => 9, async () => {
     throw new Error('vault down');
   });
   assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
   assert.equal(h.sent.length, 1);
-  assert.ok(!(h.sent[0] ?? '').includes('Keg token'));
+  assert.match(h.sent[0] ?? '', /^Could not check: Keg access\.$/m);
   assert.ok(listEvents(h.db, 0, 1000).some((event) => event.kind === 'error' && event.payload['stage'] === 'brief_keg_tokens'));
 });
 
@@ -440,7 +460,7 @@ test('LEON-NOTICE-10: after a skipped weekly digest, the next digest covers the 
   assert.doesNotMatch(latestReport(h.db, 'digest')?.detail ?? '', /Missed week work/);
 });
 
-test('BULLPEN-358: a failed stale-waits read costs the brief that section only, and is logged', async () => {
+test('BULLPEN-358: a failed stale-waits read is named in the brief, and is logged', async () => {
   const db = openDatabase(':memory:');
   const redactor = new Redactor();
   const sent: Array<{ text: string }> = [];
@@ -451,6 +471,7 @@ test('BULLPEN-358: a failed stale-waits read costs the brief that section only, 
   };
   assert.equal(await createBriefRunner(deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
   assert.equal(sent.length, 1, 'the brief still goes out');
+  assert.match(sent[0]?.text ?? '', /^Could not check: long-blocked tickets\.$/m);
   assert.equal(listEvents(db, 0, 50).find((entry) => entry.payload['stage'] === 'brief_stale_waits')?.payload['message'], 'workbench read failed');
 });
 
@@ -517,6 +538,17 @@ test('the brief counts active holds without codes or reasons', () => {
   assert.equal(text, 'Morning brief: nothing needs you.\nNothing ran since Mon 08:00. 9 tickets are Ready.\nAlso:\n- 2 tickets on hold.');
 });
 
+test('BULLPEN-176: a ticket with Kevin\'s laptop agent is one line in the brief, not something that needs him', () => {
+  const db = openDatabase(':memory:');
+  appendEvent(db, new Redactor(), { actor: 'x', kind: 'blocked', project: 'site', ticket: 'SITE-1', payload: { reason: 'needs Kevin', cause: 'user_input' } });
+  const input = { ...BASE, db, now: new Date(), since: new Date(Date.now() - 60_000) };
+  assert.match(briefDetail(input), /^Morning brief: 1 thing needs you\./);
+  saveHandoff(db, { ticket: 'SITE-1', title: 'Layout', setBy: 'kevin', setAt: '2026-12-28T10:00:00Z', why: 'x', brief: 'b' });
+  assert.match(briefDetail(input), /^Morning brief: nothing needs you\.\n[\s\S]*1 ticket waits for your laptop agent\. Send \/handoffs for the brief\./);
+  assert.match(buildBrief(input), /waits for your laptop agent/);
+  assert.deepEqual(standingKevinBlocks(db, input.now), []);
+});
+
 function parkRun(db: DatabaseSync, id: string, ticket: string, parkedAt: string | null): void {
   db.prepare(
     "INSERT INTO runs (id, project, ticket, directive, status, started_at, self_deploy_id, self_deploy_commit, self_deploy_parked_at) VALUES (?, 'bullpen', ?, 0, 'awaiting_deploy', '2026-12-01T00:00:00Z', ?, ?, ?)",
@@ -562,28 +594,30 @@ test('routine self-deploys are not news; rolled back or failed ones get one line
   assert.ok(!briefDetail({ ...BASE, db: openDatabase(':memory:'), selfDeploys: fine }).includes('deploys'));
   const selfDeploys = [...fine, selfDeployRow({ ticket: 'BULLPEN-37', state: 'rolled_back', watchResult: 'failed' }), selfDeployRow({ ticket: 'BULLPEN-39', state: 'refused' })];
   const text = briefDetail({ ...BASE, db: openDatabase(':memory:'), selfDeploys });
-  assert.ok(text.endsWith('Also:\n- Bullpen\'s own deploys in the last day: 1 rolled back, 1 did not go out.'), text);
+  assert.ok(text.endsWith('Also:\n- Bullpen\'s own deploys since the last report: 1 rolled back, 1 did not go out.'), text);
   assert.doesNotMatch(text, /BULLPEN-3/);
 });
 
-test('the brief runner asks Keg for the last 24 h and omits the lines when Keg fails', async () => {
+test('BULLPEN-705: the brief runner asks Keg for deploys since the last brief and says when it cannot', async () => {
   const h = runnerHarness();
   const asked: string[] = [];
   h.deps.selfDeploys = async (sinceIso) => {
     asked.push(sinceIso);
     return [selfDeployRow({ state: 'rolled_back' })];
   };
-  assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
-  assert.deepEqual(asked, [new Date(BRIEF_NOW.getTime() - 24 * HOUR_MS).toISOString()]);
+  const twoDaysBack = new Date(BRIEF_NOW.getTime() - 48 * HOUR_MS).toISOString();
+  assert.equal(await createBriefRunner(h.deps)(briefJob(twoDaysBack), BRIEF_NOW), 'ok');
+  assert.deepEqual(asked, [twoDaysBack]);
   assert.match(h.sent[0] ?? '', /^Problem: .*one of Bullpen's own deploys went wrong/m);
-  assert.ok(storedDetail(h).includes("Bullpen's own deploys in the last day: 1 rolled back."), storedDetail(h));
+  assert.ok(storedDetail(h).includes("Bullpen's own deploys since the last report: 1 rolled back."), storedDetail(h));
   h.deps.selfDeploys = async () => {
     throw new Error('keg down');
   };
   h.deps.now = () => AN_HOUR_LATER;
   assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), AN_HOUR_LATER), 'ok');
-  assert.ok(!(h.sent[1] ?? '').includes('own deploys'));
-  assert.ok(!storedDetail(h).includes('own deploys'));
+  assert.match(h.sent[1] ?? '', /^Could not check: Bullpen's own deploys\.$/m);
+  assert.ok(!(h.sent[1] ?? '').includes('went wrong'));
+  assert.ok(!storedDetail(h).includes('rolled back'));
   assert.ok(listEvents(h.db, 0, 1000).some((event) => event.kind === 'error' && event.payload['stage'] === 'brief_self_deploys'));
 });
 
@@ -875,7 +909,7 @@ test('a ticket blocked on Kevin without a run in the window does not read as a q
 
 test('a self-deploy that went out but failed its health watch is mentioned', () => {
   const text = briefDetail({ ...BASE, db: openDatabase(':memory:'), selfDeploys: [selfDeployRow({ state: 'live', watchResult: 'failed' }), selfDeployRow({})] });
-  assert.ok(text.endsWith("- Bullpen's own deploys in the last day: 1 went out but failed the health watch and is still live."), text);
+  assert.ok(text.endsWith("- Bullpen's own deploys since the last report: 1 went out but failed the health watch and is still live."), text);
 });
 
 test('the runner reads each ticket from Workbench once, for both its title and whether it is still blocked', async () => {
@@ -907,7 +941,7 @@ test('BULLPEN-169: from a busy day, the brief and digest are a few sentences plu
   const cases: Array<[string, string, string[], number]> = [
     ['brief', brief, [
       'Yesterday: 7 tickets finished, mostly in bullpen, vivoot and overpour.',
-      "Problem: 5 tickets stuck (mostly: waiting on Keg), 1 alert overnight and one of Bullpen's own deploys went wrong.",
+      "Problem: one of Bullpen's own deploys went wrong, 1 alert overnight and 5 tickets stuck (mostly: waiting on Keg).",
       'Waiting for you: a deploy to approve, 1 other thing, and 1 question.',
     ], 5],
     ['digest', digest, [
@@ -932,7 +966,8 @@ test('BULLPEN-169: from a busy day, the brief and digest are a few sentences plu
 test('BULLPEN-169: a quiet day or week is one line, plus only what Kevin must do', () => {
   const quiet: Array<[string, string]> = [
     [buildBrief({ ...BASE, db: openDatabase(':memory:') }), 'Yesterday: nothing finished.'],
-    [buildDigest({ db: openDatabase(':memory:'), since: DIGEST_SINCE, now: BRIEF_NOW, tz: TZ, readings: [], overflowUsd: 0 }), 'Weekly digest. Quiet week: nothing shipped, nothing broke.'],
+    [buildDigest({ db: openDatabase(':memory:'), since: DIGEST_SINCE, now: BRIEF_NOW, tz: TZ, readings: [], overflowUsd: 0 }), 'Weekly digest. Quiet week: nothing recorded.'],
+    [buildDigest({ db: openDatabase(':memory:'), since: DIGEST_SINCE, now: BRIEF_NOW, tz: TZ, readings: [], overflowUsd: 0, unread: ["Bullpen's own deploys"] }), "Weekly digest: nothing finished this week.\nCould not check: Bullpen's own deploys.\nNothing needs you.\nReply \"details\" (or ask about any part) for more."],
     [buildBrief({ ...BASE, db: openDatabase(':memory:'), openQuestions: 1 }), 'Yesterday: nothing finished.\nWaiting for you: 1 question.'],
   ];
   for (const [text, expected] of quiet) assert.equal(text, expected);
@@ -1007,4 +1042,21 @@ test('with the decision queue on, the brief never says a queued question is next
   const input = { ...BASE, db: seededDb(), triageQuestions: 1 };
   assert.match(buildBrief(input), /1 question\. It's next\./);
   assert.match(buildBrief({ ...input, openQuestions: 1, newsletter: true }), /1 question\.$/m);
+});
+
+test('BULLPEN-705: only failed releases are named as broken, by what broke and not by their tickets', () => {
+  const db = openDatabase(':memory:');
+  const insert = db.prepare("INSERT INTO decision_queue (ts, kind, ref, text, send_state, tickets, decision_key, state, message_id, standalone) VALUES (?, 'job_report', ?, ?, '{}', ?, '', 'logged', null, 0)");
+  const at = new Date(BRIEF_NOW.getTime() - HOUR_MS).toISOString();
+  insert.run(at, 'release:7:live', "Bullpen's update is live and healthy", '');
+  insert.run(at, 'release:7:untrusted', "Bullpen's update is live, with some work left open", '');
+  insert.run(at, 'release:failed:abc:1', "BULLPEN-1; BULLPEN-2\n\n⚠ Bullpen's update did not go live\nThe review refused it.", 'BULLPEN-1 BULLPEN-2');
+  const text = buildBrief({ ...BASE, db, readings: [], selfDeploys: [selfDeployRow({ state: 'rolled_back' })] });
+  assert.match(text, /^Broke: Bullpen's update did not go live\.$/m);
+  assert.match(text, /^Problem: one of Bullpen's own deploys went wrong\.$/m);
+});
+
+test('BULLPEN-705: a ticket with no known block date is not stated as blocked for days', () => {
+  const groups = [{ cause: 'custom', owner: 'agent', missingOwner: false, tickets: ['B-1', 'B-2'], oldestDays: undefined, inconclusive: true, undated: 2, overdue: [], oldestTicket: 'B-1', nextAction: '', lastEvidence: '' }];
+  assert.doesNotMatch(buildBrief({ ...BASE, db: openDatabase(':memory:'), readings: [], staleWaits: groups }), /blocked over/);
 });
