@@ -4,13 +4,14 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { ProjectConfig } from '../config.js';
 import { insertAgentRun, listStoredAgentRecords, readThroughOf, saveAgentRecords } from '../store/agent-runs.js';
 import { openDatabase } from '../store/db.js';
-import { appendEvent } from '../store/events.js';
+import { appendEvent, listEvents } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import { createUsageRowSink } from '../usage/usage-rows.js';
 import { createWorkbenchOutbox } from '../workbench-outbox.js';
 import { recordReadings } from '../usage/readings.js';
 import type { LineSink } from './line-fold.js';
 import type { AgentRecordBody } from './reporter/contract.js';
+import { OpenToolCalls } from './open-tool-calls.js';
 import { RunCommands } from './run-commands.js';
 import { replayAttempt } from './run-replay.js';
 import { RunUsage } from './run-usage.js';
@@ -102,7 +103,7 @@ function bullpen(): Bullpen {
     const usage = new RunUsage({ db, usageRows: createUsageRowSink({ db, outbox: createWorkbenchOutbox(), poster: undefined, now }), now }, { runId: RUN_ID, ticketId: 'POUR-3', budgetUsd: 5 });
     const target = {
       lastOutputAtMs: 0, lastMilestone: undefined, lastCommand: undefined, deployCommandsSeen: 0, visualSwitch: undefined,
-      outputCutShort: false, commands: new RunCommands(), suiteRuns: new SuiteRuns('test runner'), usage,
+      outputCutShort: false, commands: new RunCommands(), suiteRuns: new SuiteRuns('test runner'), toolCalls: new OpenToolCalls(), usage,
     };
     const context = { runId: RUN_ID, project: PROJECT, activeRuns: 1, model: 'claude-sonnet-5-6', ending: false };
     const started = ATTEMPTS.filter(({ agentRunId }) => listStoredAgentRecords(db, agentRunId).length > 0);
@@ -145,6 +146,21 @@ test('BULLPEN-525: a run replayed from any point ends with the same result and w
     assert.deepEqual(restarted.replay(), whole.result, `stopped after record ${stoppedAfter}`);
     assert.deepEqual(written(restarted.db), whole.written, `stopped after record ${stoppedAfter}`);
   }
+});
+
+test('BULLPEN-684: each call ends with its time and failure, matched to its start; one still open at the end of the attempt is unfinished', () => {
+  const run = bullpen();
+  run.save(TOTAL);
+  run.replay();
+  const events = listEvents(run.db, 0, 100);
+  const started = events.filter(({ kind }) => kind === 'tool_use' || kind === 'subagent_start').map(({ payload }) => [payload['callId'], payload['name'], payload['runId']]);
+  const ends = events.filter(({ kind }) => kind === 'tool_end').map(({ payload }) => payload);
+  const end = (callId: string, name: string, durationMs: number | null, failed: boolean | null): unknown => ({ callId, name, runId: RUN_ID, finished: durationMs !== null, durationMs, failed });
+  assert.deepEqual(ends, [
+    end('agent', 'Agent', 1_000, false), end('suite-1', 'Bash', 1_000, true), end('suite-2', 'Bash', 1_000, false),
+    end('edit', 'Edit', null, null), end('ship', 'Bash', null, null), end('suite-3', 'Bash', 1_000, false),
+  ]);
+  assert.deepEqual(new Set(started.map(String)), new Set(ends.map(({ callId, name, runId }) => String([callId, name, runId]))));
 });
 
 test('BULLPEN-525: a replay during a later attempt leaves the run cost marked incomplete', () => {

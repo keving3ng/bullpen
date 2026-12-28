@@ -176,6 +176,8 @@ import type { LiveCheckGate } from './live-check.js';
 import { LiveDelivery } from './live-delivery.js';
 import type { LiveRun } from './live-delivery.js';
 import { SuiteRuns } from './suite-runs.js';
+import { OpenToolCalls } from './open-tool-calls.js';
+import { endLostToolCalls } from '../store/tool-calls.js';
 import { exitOutcome, foldAttemptEnd, foldLine } from './line-fold.js';
 import { saveAttempt, saveAttemptAgentRun, saveAttemptRestarted, saveAttemptResult, saveDeadline, saveMessage, saveRestartReason, saveTermination } from '../store/run-state.js';
 import type { NewAttempt } from '../store/run-state.js';
@@ -489,6 +491,7 @@ interface ActiveRun {
   deployOnly: DeployPending | undefined;
   commands: RunCommands;
   suiteRuns: SuiteRuns;
+  toolCalls: OpenToolCalls;
   coordinatorEnded: boolean;
   attemptsSaved: number;
   outputCutShort: boolean;
@@ -1441,6 +1444,7 @@ export class Supervisor {
       deployOnly: undefined,
       commands: new RunCommands(),
       suiteRuns: new SuiteRuns(),
+      toolCalls: new OpenToolCalls(),
       coordinatorEnded: false,
       attemptsSaved: 0,
       outputCutShort: false,
@@ -2657,10 +2661,10 @@ export class Supervisor {
     clearTimeout(run.killTimer);
     run.killTimer = undefined;
     if (startWriteError !== undefined) {
-      this.keepRunState(run, () => foldAttemptEnd(run, grantedUsd, localStart || spawned.started()));
+      this.keepRunState(run, () => foldAttemptEnd(run, grantedUsd, localStart || spawned.started(), this.lineSink(run)));
       throw startWriteError;
     }
-    foldAttemptEnd(run, grantedUsd, localStart || spawned.started());
+    foldAttemptEnd(run, grantedUsd, localStart || spawned.started(), this.lineSink(run));
     await spawned.finish();
     return exitOutcome(exit, tracker, { runId: run.runId, offSubscription: run.overflow !== undefined }, this.lineSink(run));
   }
@@ -3211,6 +3215,7 @@ export class Supervisor {
   private async adoptSelfDeploy(row: RunningRow): Promise<boolean> {
     const record = this.selfDeploys.recordFor(row);
     if (record === undefined) return false;
+    endLostToolCalls(this.deps.db, this.deps.redactor, { runId: row.id });
     const context = { project: row.project, ticket: row.ticket, runId: row.id };
     this.awaiting.adopt(row.id, record);
     this.event('deploy', { project: row.project, ticket: row.ticket, payload: { runId: row.id, selfDeployId: record.selfDeployId, stage: 'awaiting_self_deploy' } });
@@ -3257,6 +3262,7 @@ export class Supervisor {
 
   private async reconcileRow(row: RunningRow, held?: Decision): Promise<void> {
     const runId = row.id;
+    endLostToolCalls(this.deps.db, this.deps.redactor, { runId });
     const context = { project: row.project, ticket: row.ticket };
     const saved = held === undefined ? savedFinish(this.deps.db, runId) : undefined;
     if (saved !== undefined) return this.resumeRow(row, saved);

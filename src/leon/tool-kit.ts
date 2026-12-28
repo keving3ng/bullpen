@@ -1,11 +1,14 @@
 import type { QuestionCheck } from '../question-check.js';
 import type { DatabaseSync } from 'node:sqlite';
+import { randomUUID } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import { KegError } from '../clients/keg.js';
 import type { KegClient } from '../clients/keg.js';
 import type { KegPrototypesClient } from '../clients/keg-prototypes.js';
 import type { KegSelfDeployRow } from '../clients/keg-self-deploys.js';
+import { errorMessage } from '../errors.js';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import type { ProjectConfig } from '../config.js';
@@ -16,6 +19,7 @@ import type { Notice, NotifyResult } from '../messaging/notifier.js';
 import type { SecretStoreHealth } from '../secret-store-health.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
+import { finishedCall, TOOL_END_EVENT, unfinishedCall } from '../store/tool-calls.js';
 import type { TicketStartGate } from '../ticket-starts.js';
 import type { Pacer } from '../usage/pacer.js';
 import { fenceUntrusted } from '../untrusted.js';
@@ -36,7 +40,7 @@ export interface LeonToolDeps {
   now?: () => Date;
   supervisor: Pick<Supervisor, 'dispatch' | 'stop' | 'message' | 'activeRuns'>;
   notify: (notice: Notice) => Promise<NotifyResult>;
-  turn: Pick<TurnContext, 'current' | 'startedAt'>;
+  turn: Pick<TurnContext, 'current' | 'startedAt' | 'onEnd'>;
   questionCheck: QuestionCheck;
   pacer: Pick<Pacer, 'status'> & Partial<Pick<Pacer, 'setFiveHourTarget'>>;
   tz: string;
@@ -69,6 +73,29 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function startCall(deps: LeonToolDeps, name: string): (failed: boolean) => void {
+  const call = { callId: randomUUID(), name };
+  const startedAtMs = performance.now();
+  appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'tool_use', payload: call });
+  const record = (payload: Record<string, unknown>): void => {
+    try {
+      appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: TOOL_END_EVENT, payload });
+    } catch (error) {
+      process.stderr.write(`bullpen: end of Leon's ${name} call not recorded: ${deps.redactor.redact(errorMessage(error))}\n`);
+    }
+  };
+  let open = true;
+  const forget = deps.turn.onEnd(() => {
+    open = false;
+    record(unfinishedCall(call));
+  });
+  return (failed) => {
+    if (!open) return;
+    forget();
+    record(finishedCall(call, performance.now() - startedAtMs, failed));
+  };
+}
+
 export function defineTool<S extends z.ZodRawShape>(
   deps: LeonToolDeps,
   name: string,
@@ -82,11 +109,14 @@ export function defineTool<S extends z.ZodRawShape>(
     description,
     inputSchema: shape,
     handler: async (args: unknown): Promise<CallToolResult> => {
-      appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'tool_use', payload: { name } });
+      const endCall = startCall(deps, name);
       try {
         const input = schema.parse(args);
-        return textResult(deps.redactor.redact(await body(input)));
+        const result = textResult(deps.redactor.redact(await body(input)));
+        endCall(false);
+        return result;
       } catch (error) {
+        endCall(true);
         const message = deps.redactor.redact(messageOf(error));
         appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'error', payload: { tool: name, message } });
         return errorResult(message);

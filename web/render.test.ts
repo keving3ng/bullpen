@@ -83,6 +83,13 @@ test('an unapproved job prompt is shown as withheld', () => {
   assert.ok(node.textContent.includes('withheld'));
 });
 
+test('BULLPEN-684: a tool call row shows its tool and command without the call and run ids', () => {
+  const row = asFake(renderEventRow(event({ kind: 'tool_use', payload: { name: 'Bash', callId: 'toolu_1', command: 'npm test', runId: 'run-1' } })));
+  const text = allElements(row).map((element) => element.textContent).join(' ');
+  assert.match(text, /npm test/);
+  assert.doesNotMatch(text, /toolu_1|run-1/);
+});
+
 test('clicking a coordinator ticket selects that run', () => {
   const selected: string[] = [];
   const root = asFake(renderCoordinators({ active: [{ runId: 'r9', project: 'p', ticket: 'P-9', directiveId: 0, status: 'running', startedAt: TS }], ended: [] }, (run) => selected.push(run.runId)));

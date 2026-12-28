@@ -3046,6 +3046,11 @@ The UI is read-only (Plan C): nothing in it changes state or sends to Telegram.
     that id (page forward with the returned `lastId` until `events` is empty). A row whose payload does not
     parse is skipped, and `lastId` moves past it. A response carries at most 1 MB of rows; when cut it says
     `truncated: true` (paging forward keeps the oldest rows, the replay the newest).
+    Each tool call is a `tool_use` event (`subagent_start` for a subagent) with a `callId`, then one `tool_end` event with
+    the same `callId`: `finished`, `durationMs` and `failed` (the tool reported an error; a refusal Leon's tool returns as
+    text is not one). A call still open when its attempt, run or Leon turn ended has `finished: false` and `null` for the
+    other two. A command moved to the background ends when it is moved. In a run, times are when Bullpen received the
+    lines. No `tool_end` means the call is still open, or it has no `callId` because it is older than BULLPEN-684.
   - `/api/runs`: `active` (the supervisor's running runs) and `ended` (the latest 50 ended runs, with reasons,
     read in one query). Cached for 5 s.
   - `/api/queue`: the Ready candidates, stuck and ended-badly runs from the last stored heartbeat snapshot,

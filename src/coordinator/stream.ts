@@ -137,9 +137,10 @@ function startedCommandOf(name: string, block: JsonObject): StartedCommand | und
 
 function toolUseEvents(block: JsonObject, commands: RunCommands | undefined, parsed: ParsedLine): void {
   const name = asString(block['name']) ?? 'unknown';
+  const id = asString(block['id']);
+  const call = { name, ...(id === undefined ? {} : { callId: id }) };
   if (SUBAGENT_TOOL_NAMES.includes(name)) {
-    parsed.events.push({ kind: 'subagent_start', payload: { name } });
-    const id = asString(block['id']);
+    parsed.events.push({ kind: 'subagent_start', payload: call });
     if (id !== undefined) parsed.subagentIds.push(id);
     return;
   }
@@ -150,10 +151,10 @@ function toolUseEvents(block: JsonObject, commands: RunCommands | undefined, par
   if (started !== undefined) parsed.startedCommands.push(started);
   const command = name === 'Bash' && isObject(input) ? asString(input['command']) : undefined;
   if (command === undefined) {
-    parsed.events.push({ kind: 'tool_use', payload: { name } });
+    parsed.events.push({ kind: 'tool_use', payload: call });
     return;
   }
-  parsed.events.push({ kind: 'tool_use', payload: { name, command: command.slice(0, MAX_COMMAND_CHARS) } });
+  parsed.events.push({ kind: 'tool_use', payload: { ...call, command: command.slice(0, MAX_COMMAND_CHARS) } });
   parsed.events.push(...bashEvents(command, commands));
 }
 

@@ -59,7 +59,7 @@ function apply(replay: Replay, stored: StoredRecord, sink: LineSink): RunOutcome
   const record = agentRecordSchema.parse(JSON.parse(stored.json));
   const atMs = stored.receivedAt === undefined ? replay.deps.now().getTime() : Date.parse(stored.receivedAt);
   if (record.kind === 'exit') {
-    foldAttemptEnd(target, attempt.grantedUsd, record.spawnError === undefined);
+    foldAttemptEnd(target, attempt.grantedUsd, record.spawnError === undefined, sink);
     return exitOutcome({ ...record, spawnError: record.spawnError }, tracker, { runId: context.runId, offSubscription: attempt.offSubscription }, sink);
   }
   if (record.text.trim() === '') return undefined;

@@ -25,12 +25,17 @@ export function truncate(text: string, maxChars: number = MAX_SUMMARY_CHARS): st
   return `${text.slice(0, maxChars)}${ELLIPSIS}`;
 }
 
+function withoutCallIds(payload: JsonRecord): JsonRecord {
+  if (payload['callId'] === undefined) return payload;
+  return Object.fromEntries(Object.entries(payload).filter(([key]) => key !== 'callId' && key !== 'runId'));
+}
+
 export function summarizePayload(payload: JsonRecord): string {
   for (const key of SUMMARY_KEYS) {
     const value = payload[key];
     if (typeof value === 'string' && value.length > 0) return truncate(value);
   }
-  return truncate(displayText(payload));
+  return truncate(displayText(withoutCallIds(payload)));
 }
 
 export function formatPercent(utilization: number | undefined): string {

@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { Redactor } from './redact.js';
 
 export type EventKind =
-  | 'message' | 'dispatch' | 'refused' | 'tool_use' | 'subagent_start' | 'subagent_stop'
+  | 'message' | 'dispatch' | 'refused' | 'tool_use' | 'tool_end' | 'subagent_start' | 'subagent_stop'
   | 'test' | 'commit' | 'push' | 'deploy' | 'health' | 'stuck' | 'blocked' | 'done'
   | 'usage' | 'usage_pause' | 'ask' | 'answer' | 'run_start' | 'run_end' | 'boardroom_ask_posted' | 'boardroom_question_retry'
   | 'telegram_rejected' | 'isolation_disabled' | 'error' | 'warn'
@@ -58,7 +58,7 @@ function parsePayload(raw: string): Record<string, unknown> {
   return parsed as Record<string, unknown>;
 }
 
-function toStoredEvent(row: Record<string, unknown>): StoredEvent {
+export function toStoredEvent(row: Record<string, unknown>): StoredEvent {
   const event: StoredEvent = {
     id: Number(row['id']),
     ts: String(row['ts']),

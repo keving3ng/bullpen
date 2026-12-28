@@ -1,6 +1,7 @@
 import type { WebEvent } from './events.js';
 
 export const EVENT_LOG_CAPACITY = 1_000;
+const UNLISTED_KINDS: ReadonlySet<string> = new Set(['tool_end']);
 
 export class EventLog {
   private readonly byId = new Map<number, WebEvent>();
@@ -35,7 +36,7 @@ export class EventLog {
   }
 
   private sortedDescending(): WebEvent[] {
-    return [...this.byId.values()].sort((a, b) => b.id - a.id);
+    return [...this.byId.values()].filter((event) => !UNLISTED_KINDS.has(event.kind)).sort((a, b) => b.id - a.id);
   }
 
   private trim(): void {

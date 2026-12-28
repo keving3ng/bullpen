@@ -729,10 +729,34 @@ test('tool errors are returned redacted, never thrown, and logged', async () => 
   assert.ok(result.text.startsWith('error: '));
   assert.ok(!result.text.includes(SECRET));
   const logged = events(h.db);
-  assert.deepEqual(logged.map((event) => event.kind), ['tool_use', 'error']);
-  assert.deepEqual(logged[0]?.payload, { name: 'update_ticket' });
-  assert.equal(logged[1]?.actor, 'leon');
+  assert.deepEqual(logged.map((event) => event.kind), ['tool_use', 'tool_end', 'error']);
+  const callId = logged[0]?.payload['callId'];
+  assert.equal(typeof callId, 'string');
+  assert.deepEqual(logged[0]?.payload, { name: 'update_ticket', callId });
+  const durationMs = logged[1]?.payload['durationMs'];
+  assert.ok(typeof durationMs === 'number' && durationMs >= 0);
+  assert.deepEqual(logged[1]?.payload, { name: 'update_ticket', callId, finished: true, durationMs, failed: true }, 'BULLPEN-684: only the time and the failure are recorded');
+  assert.deepEqual(logged.map((event) => event.actor), ['leon', 'leon', 'leon']);
   assert.ok(!JSON.stringify(logged).includes(SECRET));
+});
+
+test('BULLPEN-684: a Leon call still open when the turn ends is unfinished once, even if its tool returns later', async () => {
+  const h = harness();
+  const ticketRead = h.deps.workbench.getTicket;
+  let answer = (): void => undefined;
+  const turnEnded = new Promise<void>((resolve) => { answer = resolve; });
+  h.deps.workbench.getTicket = async (id) => {
+    await turnEnded;
+    return ticketRead(id);
+  };
+  h.turn.begin({ kind: 'system' });
+  const pending = call(h, 'update_ticket', { id: 'POUR-1', version: 3, title: 'New' });
+  h.turn.end();
+  answer();
+  assert.equal((await pending).isError, false);
+  await call(h, 'update_ticket', { id: 'POUR-1', version: 3, title: 'Newer' });
+  const ends = events(h.db).filter((event) => event.kind === 'tool_end').map(({ payload }) => [payload['finished'], payload['durationMs'] === null, payload['failed']]);
+  assert.deepEqual(ends, [[false, true, null], [true, false, false]]);
 });
 
 test('ask_kevin with options sends one button per option, each naming the stored ask', async () => {
