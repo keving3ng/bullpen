@@ -9,10 +9,10 @@ export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-export function sleepUnlessAborted(ms: number, signal: AbortSignal): Promise<void> {
+export function sleepUnlessAborted(ms: number, signal: AbortSignal, keepsProcessAlive = false): Promise<void> {
   return new Promise((resolve) => {
     const timer = setTimeout(done, ms);
-    timer.unref();
+    if (!keepsProcessAlive) timer.unref();
     function done(): void {
       clearTimeout(timer);
       signal.removeEventListener('abort', done);

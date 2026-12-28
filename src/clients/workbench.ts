@@ -735,6 +735,35 @@ export function createWorkbenchHistoryReader(opts: WorkbenchClientOptions): Work
   };
 }
 
+export interface WorkbenchEvent {
+  kind: string;
+  taskId: string | undefined;
+}
+
+export interface WorkbenchEventPage {
+  events: WorkbenchEvent[];
+  nextCursor: number;
+  more: boolean;
+}
+
+function eventFromJson(raw: unknown): WorkbenchEvent {
+  if (!isRecord(raw) || typeof raw['kind'] !== 'string') throw new WorkbenchError('workbench event had no kind', STATUS_BAD_RESPONSE);
+  return { kind: raw['kind'], taskId: typeof raw['task_id'] === 'string' ? raw['task_id'] : undefined };
+}
+
+export function createWorkbenchEventReader(opts: WorkbenchClientOptions): (after: number) => Promise<WorkbenchEventPage> {
+  return async (after) => {
+    const payload = await workbenchRequest(opts, 'GET', `/api/events?after=${after}&limit=${EVENT_PAGE_SIZE}&compact=true`);
+    const events = itemsOf(payload, 'event').map(eventFromJson);
+    const more = isRecord(payload) ? payload['more'] : undefined;
+    const nextCursor = isRecord(payload) ? payload['next_cursor'] : undefined;
+    if (typeof more !== 'boolean' || typeof nextCursor !== 'number') {
+      throw new WorkbenchError('workbench event page did not say where it ends', STATUS_BAD_RESPONSE);
+    }
+    return { events, nextCursor, more };
+  };
+}
+
 export type LabelledTicket = WorkbenchTicket & { completedAt: number | undefined };
 
 export function createWorkbenchLabelReader(opts: WorkbenchClientOptions): (label: string) => Promise<LabelledTicket[]> {

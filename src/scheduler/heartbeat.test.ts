@@ -899,14 +899,57 @@ test('BULLPEN-417: a ready release gets its look before the beat starts a ticket
   assert.deepEqual(h.world.active, [], 'no ticket started ahead of the release');
 });
 
-test('BULLPEN-497: catching up after a release starts ready work without looking at the release', async () => {
+test('BULLPEN-704: events close together start ready work of every repo once, with no model call and no look at the release (BULLPEN-497)', async () => {
   const h = harness();
-  h.world.ready = { pour: [ticket('P-1', 'pour')] };
+  const spy = withDispatcher(h);
+  h.deps.dispatchDebounceMs = 0;
+  h.deps.runLimits = TWO_RUNS_OVERALL;
+  h.deps.selfStartCheck = async () => { throw new Error('a model was called'); };
   let looks = 0;
   h.deps.release = { tick: async () => { looks += 1; } };
-  await createHeartbeatRunners(h.deps).catchUp();
-  assert.equal(looks, 0);
-  assert.equal(h.prompts.length, 1);
+  let reads = 0;
+  h.deps.ticketStarts.applyAnswers = async () => { reads += 1; };
+  h.world.ready = { pour: [ticket('P-1', 'pour')], vivi: [ticket('V-1', 'vivi')] };
+  const runners = createHeartbeatRunners(h.deps);
+  await Promise.all([runners.dispatchSoon(), runners.dispatchSoon(), runners.dispatchSoon()]);
+  assert.deepEqual(spy.calls.map((call) => call.ticket), ['P-1', 'V-1']);
+  assert.deepEqual([reads, looks, h.prompts.length], [1, 0, 0]);
+  await runHeartbeat(h.deps, { alwaysWake: true });
+  assert.match(h.prompts[0] ?? '', /auto_started: <untrusted source="workbench">overpour:P-1</);
+});
+
+test('BULLPEN-704: a run end fills the free slot from another repo and does not restart the run that just failed', async () => {
+  const h = harness();
+  const spy = withDispatcher(h);
+  h.deps.dispatchDebounceMs = 0;
+  endRun(h.db, 'run-failed', 'setup_failed', 'setup_failed', h.world.now);
+  h.world.ready = { pour: [ticket('P-9', 'pour', 0)], vivi: [ticket('V-1', 'vivi')] };
+  await createHeartbeatRunners(h.deps).afterRunEnd(activeRun('run-failed', 'overpour', 'P-9', h.world.now));
+  assert.deepEqual(spy.calls.map((call) => call.ticket), ['V-1']);
+});
+
+test('BULLPEN-704: after a restart the release gets its look first, its hold keeps the ticket from starting, and stopping starts nothing', async () => {
+  const cases: Array<[name: string, holds: boolean, stops: boolean, started: string[]]> = [
+    ['no release', false, false, ['P-1']],
+    ['release waiting', true, false, []],
+    ['shutting down', false, true, []],
+  ];
+  for (const [name, holds, stops, started] of cases) {
+    const h = harness();
+    const spy = withDispatcher(h);
+    const stopping = new AbortController();
+    h.deps.dispatchDebounceMs = 0;
+    h.deps.stopping = stopping.signal;
+    h.deps.release = {
+      tick: async () => {
+        if (holds) spy.refuse = { ok: false, reason: 'release_waiting' };
+        if (stops) stopping.abort();
+      },
+    };
+    h.world.ready = { pour: [ticket('P-1', 'pour')] };
+    await createHeartbeatRunners(h.deps).afterRestart();
+    assert.deepEqual(h.world.active.map((run) => run.ticket), started, name);
+  }
 });
 
 test('a failed wake is logged and the heartbeat event still written', async () => {

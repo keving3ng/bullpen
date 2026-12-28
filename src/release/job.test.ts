@@ -1774,8 +1774,10 @@ test('BULLPEN-376 (review): /ship says the hold has lifted only once the release
   assert.notEqual(readReleaseNow(h.db), undefined, 'so the request stays open');
   assert.doesNotMatch(releaseNowTexts(h.db)[0] ?? '', /no longer held/);
   h.clock.now = new Date(START.getTime() + HOUR_MS + RELEASE_WAIT_LIMIT_MS);
+  const liftedBefore = h.lifted.length;
   await h.job.tick();
   await h.job.stop();
+  assert.equal(h.lifted.length, liftedBefore + 1, 'BULLPEN-704: a wait that stops holding starts is reported lifted');
   assert.equal(readReleaseNow(h.db), undefined);
   assert.match(releaseNowTexts(h.db)[0] ?? '', /stopped waiting to release: these runs are still going: T-1\. New automatic ticket starts are no longer held/);
 });

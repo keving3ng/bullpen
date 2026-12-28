@@ -27,7 +27,7 @@ import { recordP0Wait } from './p0-waits.js';
 import { canJoinNextWake, withPendingChanges } from './wake-batching.js';
 import type { JobRunner, JobRunResult } from './scheduler.js';
 import { errorMessage, isRecord } from '../errors.js';
-import { SerialQueue } from '../async.js';
+import { SerialQueue, sleep, sleepUnlessAborted } from '../async.js';
 import { localRuns, overallFull, repoFull } from '../repo-limit.js';
 import { RELEASE_STOP_OUTCOME } from '../run-outcomes.js';
 
@@ -60,6 +60,8 @@ export interface HeartbeatDeps extends ReadyCandidateDeps {
   release?: { tick(): Promise<void> };
   outages?: () => string[];
   reportOkrs?: () => Promise<void>;
+  stopping?: AbortSignal;
+  dispatchDebounceMs?: number;
 }
 
 export interface AutoStart {
@@ -89,7 +91,8 @@ export interface HeartbeatRunners {
   heartbeat: JobRunner;
   overnightKickoff: JobRunner;
   afterRunEnd: (run: Pick<RunSummary, 'project'>) => Promise<void>;
-  catchUp: () => Promise<void>;
+  dispatchSoon: () => Promise<void>;
+  afterRestart: () => Promise<void>;
 }
 
 export interface StoredHeartbeat {
@@ -880,6 +883,38 @@ export async function heartbeatAfterRunEnd(deps: HeartbeatDeps, run: Pick<RunSum
   }
 }
 
+const DISPATCH_DEBOUNCE_MS = 5_000;
+
+async function dispatchReady(deps: HeartbeatDeps): Promise<void> {
+  const modelFree = { ...deps, selfStartCheck: undefined };
+  await runUnblockDependencies(deps, undefined);
+  await deps.inferOrdering?.();
+  await deps.ticketStarts.applyAnswers();
+  const now = deps.now();
+  const previous = readStoredState(deps);
+  const failures: Record<string, number> = {};
+  const ready = await collectReady(modelFree, deps.projects, EMPTY_SNAPSHOT, failures, new Map());
+  const collected: StoredHeartbeat = { snapshot: { ...EMPTY_SNAPSHOT, ready }, failures, endedBadSince: endedBadCursor(previous, now), at: previous?.at ?? now.toISOString() };
+  const started = await autoStart(modelFree, collected, deps.projects, new Map());
+  if (started.length === 0) return;
+  const unreported = [...(previous?.unreportedStarts ?? []), ...started];
+  saveStoredState(deps.db, stateKeepingChanges(previous, { ...collected, failures: previous?.failures ?? {} }, now, unreported));
+}
+
+async function dispatchUnlessStopping(deps: HeartbeatDeps): Promise<void> {
+  if (deps.stopping?.aborted === true) return;
+  try {
+    await dispatchReady(deps);
+  } catch (error) {
+    logError(deps, 'dispatch_ready', error);
+  }
+}
+
+function debounce(deps: HeartbeatDeps): Promise<void> {
+  const ms = deps.dispatchDebounceMs ?? DISPATCH_DEBOUNCE_MS;
+  return deps.stopping === undefined ? sleep(ms) : sleepUnlessAborted(ms, deps.stopping, true);
+}
+
 export function createHeartbeatRunners(deps: HeartbeatDeps): HeartbeatRunners {
   const queue = new SerialQueue();
   function serial<T>(work: () => Promise<T>): Promise<T> {
@@ -889,19 +924,33 @@ export function createHeartbeatRunners(deps: HeartbeatDeps): HeartbeatRunners {
     const outcome = await serial(() => beat(deps, options));
     return outcome.wakeFailed ? 'error' : 'ok';
   };
+  let scheduled: Promise<void> | undefined;
+  const dispatchAfterQuiet = async (): Promise<void> => {
+    await debounce(deps);
+    scheduled = undefined;
+    await serial(() => dispatchUnlessStopping(deps));
+  };
+  const dispatchSoon = (): Promise<void> => (scheduled ??= dispatchAfterQuiet());
   return {
     heartbeat: async () => {
       await deps.release?.tick();
       return runBeat({});
     },
     overnightKickoff: () => runBeat({ alwaysWake: true, reason: 'overnight_kickoff' }),
-    afterRunEnd: (run) => serial(() => heartbeatAfterRunEnd(deps, run)),
-    catchUp: async () => {
+    dispatchSoon,
+    afterRunEnd: async (run) => {
+      await dispatchSoon();
+      if (deps.stopping?.aborted === true) return;
+      await serial(() => heartbeatAfterRunEnd(deps, run));
+    },
+    afterRestart: async () => {
       try {
-        await runBeat({});
+        await deps.release?.tick();
       } catch (error) {
-        logError(deps, 'heartbeat_catch_up', error);
+        logError(deps, 'restart_release_look', error);
+        return;
       }
+      await dispatchSoon();
     },
   };
 }
