@@ -342,6 +342,25 @@ async function holdElsewhere(deps: TicketDecisionDeps, ticket: string, answer: T
   return { result: 'recorded', note };
 }
 
+const MAX_RECORDED_QUESTION = 500;
+const MAX_RECORDED_CHOICES = 300;
+
+function isDecision({ ask, answer }: TicketAnswer): boolean {
+  if (ask.options.includes(answer) || matchingOption(ask.options, withoutTicket(answer, ask.ticket)) >= 0) return true;
+  if (answer.includes('?')) return false;
+  if (ask.options.length === 0 || !isGoAhead(answer)) return true;
+  return ask.recommended === undefined ? !yesLeavesChoiceOpen(ask, answer) : yesAgrees(ask, -1);
+}
+
+function recordedQuestion({ question, options, recommended }: TicketAsk): string {
+  const offered = options.length === 0 ? '' : ` Offered: ${options.map((option) => `"${option}"`).join(', ')}.`;
+  const advised = recommended === undefined ? '' : ` Recommended: "${recommended.option}".`;
+  const choices = `${offered}${advised}`;
+  if (choices.length > MAX_RECORDED_CHOICES) return question;
+  const room = MAX_RECORDED_QUESTION - choices.length;
+  return `${question.length > room ? `${question.slice(0, room - 1)}…` : question}${choices}`;
+}
+
 async function writeAnswer(deps: TicketDecisionDeps, answer: TicketAnswer, said: OffKevinList | undefined): Promise<Applied> {
   const state = await deps.workbench.getTicketState(answer.ask.ticket);
   if (!deps.projects.some((project) => project.workbenchProject === state.ticket.projectId)) {
@@ -349,7 +368,7 @@ async function writeAnswer(deps: TicketDecisionDeps, answer: TicketAnswer, said:
   }
   if (!sameBlocker(state, answer.ask.blockerReason, deps.redactor)) return resolveAnswer(deps, state, answer, said);
   const closes = answer.resolves && answer.closes !== undefined && answerRefusal(state, answer, deps) === undefined;
-  const record = async (): Promise<string | undefined> => deps.recordKevinDecision?.(state.ticket.id, answer.ask.question, answer.answer, closes);
+  const record = async (): Promise<string | undefined> => (isDecision(answer) ? deps.recordKevinDecision?.(state.ticket.id, recordedQuestion(answer.ask), answer.answer, closes) : undefined);
   if (closes) {
     const unrecorded = await record();
     return { ...await resolveAnswer(deps, state, answer, said), unrecorded };
