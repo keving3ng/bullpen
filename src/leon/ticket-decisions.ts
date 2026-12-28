@@ -435,10 +435,6 @@ function changedDespiteFailure(deps: TicketDecisionDeps, ticket: string, lifted:
   return lifted ? 'the hold on it was lifted, and nothing else was changed' : 'nothing more was changed';
 }
 
-function redactedAnswer(redactor: Redactor, said: OffKevinList): OffKevinList {
-  return 'answer' in said ? { answer: { ...said.answer, words: redactor.redact(said.answer.words) } } : said;
-}
-
 export async function applyTicketAnswer(deps: TicketDecisionDeps, origin: TurnOrigin, answer: TicketAnswer): Promise<string | undefined> {
   if (!isTypedByKevin(origin)) return undefined;
   if (isAnswered(deps.db, answer.ask.eventId)) return undefined;
@@ -446,8 +442,7 @@ export async function applyTicketAnswer(deps: TicketDecisionDeps, origin: TurnOr
   const lifted = (answer.resolves || WORK_HERE_PATTERN.test(answer.answer.trim())) && liftElsewhereHold(deps.db, deps.redactor, ticket, deps.now());
   let applied: Applied;
   try {
-    const said = kevinAnswerOf(origin, answer.answer);
-    applied = await writeAnswer(deps, answer, said === undefined ? undefined : redactedAnswer(deps.redactor, said));
+    applied = await writeAnswer(deps, answer, kevinAnswerOf(deps.redactor, origin, answer.answer));
   } catch (error) {
     if (!(error instanceof WorkbenchError)) throw error;
     return `${ticket}: Bullpen could not apply Kevin's answer (Workbench ${error.status}); ${changedDespiteFailure(deps, ticket, lifted)}.`;

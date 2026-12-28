@@ -91,7 +91,7 @@ export function createShippedCloseHandler<Reply extends { askTap?: Tap }>(deps: 
     const question = shippedQuestion(deps, reply.askTap);
     if (question === undefined) return next(reply, origin);
     try {
-      return `Bullpen (code, on Kevin's answer): ${await closeNamed(deps, question, kevinSaid(origin.messageId, CLOSE_THEM_OPTION))}`;
+      return `Bullpen (code, on Kevin's answer): ${await closeNamed(deps, question, kevinSaid(deps.redactor, origin.messageId, CLOSE_THEM_OPTION))}`;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       appendEvent(deps.db, deps.redactor, { actor: RELEASE_ACTOR, kind: 'error', payload: { stage: 'close_on_answer', message } });

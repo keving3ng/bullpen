@@ -215,7 +215,7 @@ export function createCaptureHandler(deps: CaptureDeps): CaptureHandler {
   }
 
   function undoTapped(status: string, messageId: number | undefined): OffKevinList | undefined {
-    return status === 'blocked' && messageId !== undefined ? kevinSaid(messageId, 'Undo') : undefined;
+    return status === 'blocked' && messageId !== undefined ? kevinSaid(deps.redactor, messageId, 'Undo') : undefined;
   }
 
   async function undo(id: number, ticketId: string, topic: string | undefined, messageId: number | undefined): Promise<void> {

@@ -79,7 +79,7 @@ async function doneThroughBlocked(deps: CloseDeps, ticket: WorkbenchTicket, patc
   try {
     return await deps.workbench.updateTicket(ticket.id, held.version, patch);
   } catch (error) {
-    await deps.workbench.updateTicket(ticket.id, held.version, { status: 'needs_spec', blocker: null, ...offKevinListField(withdrawnBecause(CLOSE_TAKEN_BACK)) });
+    await deps.workbench.updateTicket(ticket.id, held.version, { status: 'needs_spec', blocker: null, ...offKevinListField(withdrawnBecause(deps.redactor, CLOSE_TAKEN_BACK)) });
     throw error;
   }
 }

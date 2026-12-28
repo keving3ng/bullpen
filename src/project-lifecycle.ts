@@ -106,7 +106,7 @@ async function requeueTicket(deps: RequeueDeps, project: ProjectConfig, row: Lif
   if (ticket.projectId !== project.workbenchProject || ticket.status !== BLOCKED_STATUS || deps.isHumanOnly(ticket) || state.claimActive === true || !isAnsweredBlocker(state, row, deps.redactor)) return false;
   const line = `Kevin's decision (${row.decidedAt.slice(0, 10)}): "${row.decision}". ${project.name} runs now follow the normal code lifecycle and may change code and tests.`;
   const acceptance = ticket.acceptance.trim() === '' ? line : `${ticket.acceptance.trimEnd()}\n\n${line}`;
-  const answered = withdrawnBecause(`Kevin already answered on ${row.decidedAt.slice(0, 10)}: "${row.decision}". Bullpen is applying that answer.`);
+  const answered = withdrawnBecause(deps.redactor, `Kevin already answered on ${row.decidedAt.slice(0, 10)}: "${row.decision}". Bullpen is applying that answer.`);
   await deps.workbench.updateTicket(ticket.id, ticket.version, { status: READY_STATUS, blocker: null, acceptance, ...whenOnKevinsList(state, answered) });
   try {
     await deps.workbench.comment(ticket.id, `${line} Bullpen cleared the blocker and moved the ticket to Ready.`, NEXT_AGENT_NOTE);

@@ -729,3 +729,16 @@ test('BULLPEN-711: an answer on a ticket the agent was to resolve sends no off_k
   assert.equal(calls.updates.length, 1);
   assert.equal('off_kevin_list' in (calls.updates[0]?.[2] ?? {}), false);
 });
+
+test('BULLPEN-711: a typed answer reaches off_kevin_list redacted and within Workbench\'s limit', async () => {
+  const { db, calls, deps } = setup();
+  const secret = 'super-secret-token-value';
+  deps.redactor.register(secret);
+  const askId = storeAsk(db);
+  const answer = answerFromTap(db, askId, 1, NOW);
+  assert.ok(answer !== undefined);
+  await applyTicketAnswer(deps, { kind: 'kevin_telegram', messageId: 34, text: `container ${secret} ${'x'.repeat(5000)}` }, answer);
+  const { words } = (calls.updates[0]?.[2]['off_kevin_list'] as { answer: { words: string } }).answer;
+  assert.match(words, /^container \[redacted\] x+$/);
+  assert.equal(words.length, 4096);
+});

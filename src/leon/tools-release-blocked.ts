@@ -42,7 +42,7 @@ export function buildReleaseBlockedTool(deps: LeonToolDeps): SdkMcpToolDefinitio
       const id = state.ticket.id;
       const refusal = releaseRefusal(state, deps.projects);
       if (refusal !== undefined) return refuse(id, refusal, `refused: ${id} stays as it is: ${refusal}`);
-      const said = kevinAnswerOf(origin, words);
+      const said = kevinAnswerOf(deps.redactor, origin, words);
       await deps.workbench.updateTicket(id, state.ticket.version, { status: 'ready', blocker: null, ...whenOnKevinsList(state, said) });
       liftElsewhereHold(deps.db, deps.redactor, id, deps.now?.() ?? new Date());
       const day = (deps.now?.() ?? new Date()).toISOString().slice(0, 10);
