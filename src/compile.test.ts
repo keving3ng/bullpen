@@ -18,7 +18,7 @@ const url = pathToFileURL(resolve(import.meta.dirname, '../scripts/compile.mjs')
 const PROJECT: Project = {
   config: 'tsconfig.json',
   buildInfo: 'dist/.tsbuildinfo',
-  emits: { sourceDir: 'src', outDir: 'dist', otherOutDirs: ['dist/web'] },
+  emits: { sourceDir: 'src', outDir: 'dist', otherOutDirs: ['dist/web/assets'] },
 };
 const source = (value: number): string => `export const value = ${value};\n`;
 
@@ -27,8 +27,8 @@ function compiledProject(): string {
   const options = { target: 'ES2022', module: 'ES2022', rootDir: 'src', outDir: 'dist', types: [] };
   writeFileSync(join(root, 'tsconfig.json'), JSON.stringify({ compilerOptions: options, include: ['src'] }));
   mkdirSync(join(root, 'src'));
-  mkdirSync(join(root, 'dist', 'web'), { recursive: true });
-  writeFileSync(join(root, 'dist', 'web', 'app.js'), '');
+  mkdirSync(join(root, 'dist', 'web', 'assets'), { recursive: true });
+  writeFileSync(join(root, 'dist', 'web', 'assets', 'app.js'), '');
   writeFileSync(join(root, 'src', 'kept.ts'), source(1));
   writeFileSync(join(root, 'src', 'other.ts'), source(1));
   return root;
@@ -60,7 +60,7 @@ test('BULLPEN-689: an incremental build leaves dist matching the sources, whatev
       const actual = existsSync(output) ? readFileSync(output, 'utf8') : null;
       assert.equal(actual, value === null ? null : source(value), `${name}: ${file}.js`);
     }
-    assert.ok(existsSync(join(root, 'dist', 'web', 'app.js')), `${name}: another build's folder is left alone`);
+    assert.ok(existsSync(join(root, 'dist', 'web', 'assets', 'app.js')), `${name}: another build's folder is left alone`);
   }
 });
 

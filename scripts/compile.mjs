@@ -12,7 +12,7 @@ const tsc = createRequire(import.meta.url).resolve('typescript/bin/tsc');
 const APP = {
   config: 'tsconfig.json',
   buildInfo: 'dist/.tsbuildinfo',
-  emits: { sourceDir: 'src', outDir: 'dist', otherOutDirs: ['dist/web', 'dist/web-test'] },
+  emits: { sourceDir: 'src', outDir: 'dist', otherOutDirs: ['dist/web/assets', 'dist/web-test'] },
 };
 const WEB_TYPES = { config: 'web/tsconfig.json', buildInfo: 'dist/.tsbuildinfo-web' };
 const WEB_TESTS = {
