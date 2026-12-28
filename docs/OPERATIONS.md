@@ -1367,6 +1367,8 @@ run, a "Kevin must decide", a binary file, or a change over 600,000 characters h
 Bullpen pushes the change as one commit, merged onto main if main moved, and reviews exactly that; a conflict holds it.
 A review that says the change loosens a rule also holds it, and a `bullpen` run may not change the files that guard beckwith.
 Dependency manifests and lockfiles are refused.
+Only commits, notes and the result file come back, so the prompt of such a run says to commit no binary file and to
+finish without pictures; a ticket whose work is the pictures is reported blocked, to run on Jonas (BULLPEN-721).
 
 Whenever `BULLPEN_BECKWITH_PROJECTS` names any project, `bullpen` and `workbench` are eligible too (Kevin, 27 Dec 2026).
 

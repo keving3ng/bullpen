@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildCoordinatorPrompt, CHECK_WITH_FIX_RULE } from './prompt.js';
+import { beckwithProjectOf } from './reporter/beckwith-projects.js';
 import type { ProjectConfig } from '../config.js';
 import type { WorkbenchTicket } from '../clients/workbench.js';
 import type { Directive } from '../directives.js';
@@ -208,6 +209,20 @@ test('a denied_paths project: no push or PR commands, the denied globs listed, B
     assert.match(prompt, /npm run build/);
     assert.match(prompt, project.deliveryMode === 'pr' ? /pushes your commit to `bullpen\/POUR-7` \(to `revert\/POUR-7` when every commit is a `git revert`, so keep its default subject\), opens the pull request/ : /it pushes your commit to main/);
   }
+});
+
+test('BULLPEN-721: a run whose commits come back from beckwith is told to commit no binary file and to finish without pictures', () => {
+  const local: ProjectConfig = { ...PROJECT, deploy: { kind: 'none' }, deniedPaths: ['.github/**'] };
+  for (const project of [local, { ...local, name: 'bullpen' }, { ...local, deliveryMode: 'pr' as const }]) {
+    const prompt = buildCoordinatorPrompt(TICKET, beckwithProjectOf(project), DIRECTIVE);
+    assert.match(prompt, /Never commit a binary file \(a screenshot, PNG/, project.name);
+    assert.match(prompt, /leave "pictures" out of your result/, project.name);
+    assert.match(prompt, /asks for before and after pictures, finish the rest and report "done"/, project.name);
+    assert.doesNotMatch(prompt, /Commit the pictures next to the doc|name them in "pictures" in your result/, project.name);
+  }
+  const onJonas = buildCoordinatorPrompt(TICKET, local, DIRECTIVE);
+  assert.match(onJonas, /name them in "pictures" in your result/);
+  assert.doesNotMatch(onJonas, /Never commit a binary file/);
 });
 
 test('BULLPEN-72: only a reading-list project is told to begin with the list, treat it as a hint and keep output small', () => {
