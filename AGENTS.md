@@ -12,6 +12,9 @@ lines, generated files, vendored files and Markdown are exempt. `npm run lint` f
 Tests are `src/**/*.test.ts` and `web/**/*.test.ts` (node:test). `npm test` runs `scripts/check-tests.mjs` first, then
 builds and runs the suite. While working, run `npm run test:affected`; run `npm test` once before pushing.
 
+Before a push, run `npm run test:all` on the Mac: it runs `npm test` and `npm run test:linux` side by side and fails if
+either does. It takes both `/tmp/claude-heavy-*.lock` locks itself, so do not wrap it in `lockf`.
+
 On macOS a few tests (the dependency snapshot, the screenshot reader, the repo doc reader) are skipped because they need
 `/proc` or GNU tools that production Linux has. Each skip prints its reason. Mark such a test with
 `linuxOnly('<reason>')` from `src/linux-only.ts`; any other skip fails the run, and on Linux every skip does. Run
