@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import type { McpSdkServerConfigWithInstance, Options, SDKMessage, SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
-import type { WorkbenchClient, WorkbenchComment, WorkbenchTaskDetail } from '../clients/workbench.js';
+import type { TicketState, WorkbenchClient, WorkbenchComment, WorkbenchTaskDetail } from '../clients/workbench.js';
 import { hasCancelRequest } from '../triage/cancel-request.js';
 import { seedDirectiveZero } from '../directives.js';
 import type { QueryFn } from '../leon/agent.js';
@@ -16,7 +16,7 @@ import { appendEvent, listEvents } from '../store/events.js';
 import type { Job } from '../store/jobs.js';
 import { Redactor } from '../store/redact.js';
 import type { PacerDecision } from '../usage/pacer.js';
-import { AUDIT_MAX_TURNS, AUDIT_MCP_SERVER, AUDIT_MODEL, AUDIT_TOOL_NAMES, createAuditRunner, runAudit } from './agent.js';
+import { AUDIT_MAX_TURNS, AUDIT_MCP_SERVER, AUDIT_MODEL, AUDIT_TOOL_NAMES, createAuditRunner, linkedTicketStates, runAudit } from './agent.js';
 import type { AuditResult } from './agent.js';
 import { DAILY_AUDIT_SCOPE, WEEKLY_AUDIT_SCOPE } from './phase.js';
 import type { AuditScope, FactoryPhase } from './phase.js';
@@ -663,6 +663,26 @@ test('BULLPEN-390: a daily report with a repeat after the accepting audit reopen
   assert.match(reopened?.content ?? '', /reopened after a fix[\s\S]*It came back after a verified fix\./);
   assert.deepEqual([h.finding(id)['state'], h.finding(id)['reopens'], h.finding(id)['resolvedAt']], ['reopened', 1, null]);
   assert.match(reopened?.content ?? '', /Findings to date: 0 new, 0 open, 0 waiting, 0 resolved, 1 reopened\./);
+});
+
+test('BULLPEN-439: linked ticket states are read a few at a time, and every linked ticket is still read', async () => {
+  const s = setup();
+  const evidence = Array.from({ length: 30 }, (_, index) => ({ kind: 'event' as const, ref: eventAt(s.db, Date.now(), `POUR-${100 + index}`) }));
+  let inFlight = 0;
+  let peak = 0;
+  const workbench = {
+    ...recordingWorkbench([]),
+    getTicketState: async (id: string) => {
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      await new Promise((resolve) => setImmediate(resolve));
+      inFlight -= 1;
+      return { ticket: { id, status: id === 'POUR-129' ? 'blocked' : 'in_progress' } } as unknown as TicketState;
+    },
+  };
+  const states = await linkedTicketStates({ db: s.db, redactor: s.redactor, workbench }, [{ title: 'Many', category: 'failure', evidence, recommendation: 'Fix' }]);
+  assert.equal(peak, 8);
+  assert.deepEqual([[...states.waiting], states.unblocked.size], [['POUR-129'], 29]);
 });
 
 test('release review (audit window): a run that starts after the window ends is not read or counted, so it cannot fill a page or mark coverage complete', async () => {

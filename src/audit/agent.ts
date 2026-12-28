@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { McpSdkServerConfigWithInstance, Options, SDKMessage, SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
-import type { WorkbenchClient } from '../clients/workbench.js';
+import type { TicketState, WorkbenchClient } from '../clients/workbench.js';
 import type { QueryFn } from '../leon/agent.js';
 import { MEMORY_LIST_SHAPE, MEMORY_READ_SHAPE } from '../leon/tools-memory.js';
 import type { MemoryReader } from '../leon/tools-memory.js';
@@ -58,6 +58,7 @@ const DEFAULT_RUN_LIMIT = 50;
 const MAX_RUN_LIMIT = 100;
 const KNOWN_FINDINGS_IN_PROMPT = 40;
 const TRANSCRIPT_CHUNK_BYTES = 64 * 1024;
+const TICKET_LOOKUPS_AT_ONCE = 8;
 const STALE_TOOL_CALL_ERROR = 'error: the audit has ended; nothing was done';
 const NO_MEMORY_ERROR = 'memory areas are not available to this audit';
 const TIMEOUT_ERROR = 'audit timed out';
@@ -328,10 +329,18 @@ function tokensOf(message: SDKMessage): number | undefined {
   return message.type === 'result' ? message.usage.input_tokens + message.usage.output_tokens : undefined;
 }
 
+async function settledTicketStates(workbench: AuditWorkbench, tickets: readonly string[]): Promise<Array<PromiseSettledResult<TicketState>>> {
+  const states: Array<PromiseSettledResult<TicketState>> = [];
+  for (let at = 0; at < tickets.length; at += TICKET_LOOKUPS_AT_ONCE) {
+    states.push(...(await Promise.allSettled(tickets.slice(at, at + TICKET_LOOKUPS_AT_ONCE).map((ticket) => workbench.getTicketState(ticket)))));
+  }
+  return states;
+}
+
 export async function linkedTicketStates(deps: Pick<AuditDeps, 'db' | 'redactor' | 'workbench'>, findings: readonly Finding[]): Promise<{ waiting: Set<string>; unblocked: Set<string> }> {
   const linked = [...findings.flatMap((finding) => evidenceTickets(deps.db, finding.evidence)), ...waitingFindings(deps.db).flatMap((record) => record.tickets)];
   const tickets = [...new Set(linked)];
-  const states = await Promise.allSettled(tickets.map((ticket) => deps.workbench.getTicketState(ticket)));
+  const states = await settledTicketStates(deps.workbench, tickets);
   const waiting = new Set<string>();
   const unblocked = new Set<string>();
   states.forEach((state, index) => {
