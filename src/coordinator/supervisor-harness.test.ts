@@ -35,6 +35,7 @@ import type { ProjectConfig } from '../config.js';
 import type { LineSink } from './line-fold.js';
 import { RunCommands } from './run-commands.js';
 import { rebuildRun } from './run-rebuild.js';
+import { FirstCall } from './first-call.js';
 import { OpenToolCalls } from './open-tool-calls.js';
 import type { Rebuilt } from './run-rebuild.js';
 import { RunUsage } from './run-usage.js';
@@ -1158,7 +1159,7 @@ export function rebuildSaved(db: DatabaseSync, run: RecordedRun): Rebuilt {
     rules: { ticketId: TICKET_ID, acceptsCause: false, redeploys: false, waitersOn: () => [] },
     targetFor: (budgetUsd: number | undefined) => ({
       lastOutputAtMs: 0, lastMilestone: undefined, lastCommand: undefined, deployCommandsSeen: 0, visualSwitch: undefined, outputCutShort: false,
-      commands: new RunCommands(), suiteRuns: new SuiteRuns(), toolCalls: new OpenToolCalls(), usage: new RunUsage({ db, usageRows, now }, { runId: run.runId, ticketId: TICKET_ID, budgetUsd }),
+      commands: new RunCommands(), suiteRuns: new SuiteRuns(), toolCalls: new OpenToolCalls(), firstCall: new FirstCall(), usage: new RunUsage({ db, usageRows, now }, { runId: run.runId, ticketId: TICKET_ID, budgetUsd }),
     }),
     agentRunOf: (attempt: number) => findAgentRun(db, `agent-${attempt}`)?.id,
     resultLeftOnDisk: () => undefined,

@@ -6,6 +6,8 @@ import { readingsFromRateLimitInfo } from '../usage/readings.js';
 import type { WindowReading } from '../usage/readings.js';
 import { SIGNAL_EXIT_CODE } from './attempt.js';
 import type { ChildExit } from './attempt.js';
+import { FIRST_CALL_EVENT } from './first-call.js';
+import type { FirstCall } from './first-call.js';
 import { isVisualPath } from './model.js';
 import type { OpenToolCalls } from './open-tool-calls.js';
 import type { RunCommands } from './run-commands.js';
@@ -28,6 +30,7 @@ export interface FoldTarget {
   commands: RunCommands;
   suiteRuns: SuiteRuns;
   toolCalls: OpenToolCalls;
+  firstCall: FirstCall;
   usage: RunUsage;
 }
 
@@ -113,6 +116,8 @@ export function foldLine(target: FoldTarget, tracker: OutcomeTracker, context: F
     if (event.kind === 'deploy') target.deployCommandsSeen += 1;
     sink.event(event);
   }
+  const firstCall = target.firstCall.observe(parsed);
+  if (firstCall !== undefined) sink.event({ kind: FIRST_CALL_EVENT, payload: { runId: context.runId, ...firstCall } });
 }
 
 export function foldAttemptEnd(target: FoldTarget, grantedUsd: number | undefined, started: boolean, sink: Pick<LineSink, 'event'>): void {

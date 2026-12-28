@@ -178,6 +178,7 @@ import type { LiveRun } from './live-delivery.js';
 import { SuiteRuns } from './suite-runs.js';
 import { OpenToolCalls } from './open-tool-calls.js';
 import { endLostToolCalls } from '../store/tool-calls.js';
+import { FIRST_CALL_EVENT, FirstCall, hasLostFirstCall, UNKNOWN_FIRST_CALL } from './first-call.js';
 import { exitOutcome, foldAttemptEnd, foldLine } from './line-fold.js';
 import { saveAttempt, saveAttemptAgentRun, saveAttemptRestarted, saveAttemptResult, saveDeadline, saveMessage, saveRestartReason, saveTermination } from '../store/run-state.js';
 import type { NewAttempt } from '../store/run-state.js';
@@ -492,6 +493,7 @@ interface ActiveRun {
   commands: RunCommands;
   suiteRuns: SuiteRuns;
   toolCalls: OpenToolCalls;
+  firstCall: FirstCall;
   coordinatorEnded: boolean;
   attemptsSaved: number;
   outputCutShort: boolean;
@@ -1445,6 +1447,7 @@ export class Supervisor {
       commands: new RunCommands(),
       suiteRuns: new SuiteRuns(),
       toolCalls: new OpenToolCalls(),
+      firstCall: new FirstCall(),
       coordinatorEnded: false,
       attemptsSaved: 0,
       outputCutShort: false,
@@ -2182,7 +2185,14 @@ export class Supervisor {
       return decision;
     } finally {
       run.coordinatorEnded = true;
+      this.keepRunState(run, () => this.recordMissingFirstCall(run));
     }
+  }
+
+  private recordMissingFirstCall(run: ActiveRun): void {
+    if (run.attemptsSaved === 0 || run.termination?.kind === 'shutdown') return;
+    const firstCall = run.firstCall.runEnded();
+    if (firstCall !== undefined) this.runEvent(run, FIRST_CALL_EVENT, { runId: run.runId, ...firstCall });
   }
 
   private async runCoordinatorPasses(run: ActiveRun): Promise<Decision> {
@@ -3213,10 +3223,16 @@ export class Supervisor {
     };
   }
 
+  private endLostCalls(row: RunningRow): void {
+    endLostToolCalls(this.deps.db, this.deps.redactor, { runId: row.id });
+    if (!hasLostFirstCall(this.deps.db, row.id)) return;
+    this.event(FIRST_CALL_EVENT, { project: row.project, ticket: row.ticket, payload: { runId: row.id, ...UNKNOWN_FIRST_CALL } });
+  }
+
   private async adoptSelfDeploy(row: RunningRow): Promise<boolean> {
     const record = this.selfDeploys.recordFor(row);
     if (record === undefined) return false;
-    endLostToolCalls(this.deps.db, this.deps.redactor, { runId: row.id });
+    this.endLostCalls(row);
     const context = { project: row.project, ticket: row.ticket, runId: row.id };
     this.awaiting.adopt(row.id, record);
     this.event('deploy', { project: row.project, ticket: row.ticket, payload: { runId: row.id, selfDeployId: record.selfDeployId, stage: 'awaiting_self_deploy' } });
@@ -3263,7 +3279,7 @@ export class Supervisor {
 
   private async reconcileRow(row: RunningRow, held?: Decision): Promise<void> {
     const runId = row.id;
-    endLostToolCalls(this.deps.db, this.deps.redactor, { runId });
+    this.endLostCalls(row);
     const context = { project: row.project, ticket: row.ticket };
     const saved = held === undefined ? savedFinish(this.deps.db, runId) : undefined;
     if (saved !== undefined) return this.resumeRow(row, saved);

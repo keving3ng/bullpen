@@ -1737,6 +1737,10 @@ keeps it unknown and its report counts the unknown rows), never as a stand-in 0.
   A turn whose own totals cannot be known is a row of unknowns flagged `usage_unknown`; a query that ended
   without a result line (it threw, or its caller stopped reading) is a row of unknowns flagged `interrupted`,
   keyed by its first message's uuid.
+- **First call of a run (BULLPEN-701):** each run that started a coordinator has one `first_call` event: `runId`, `tools`
+  (the tool names Claude Code reported at start), and `inputTokens`, `cacheWriteTokens` and `cacheReadTokens` of the
+  run's first model call. A figure the output did not give is `null`, which means unknown; `0` is a measured zero. An API
+  error line is not a call. A run that ends, or is cut off by a restart, before its first call gets the event then.
 - Rows are stored in `usage_rows` first, then posted to `POST /api/usage-rows` as agent `bullpen` with
   `idempotency_key`, `session_id`, `task_id` (null when unattributed), `source` (`coordinator` or the SDK
   workload), `machine` (`jonas`), `model`, the raw `input_tokens`, `output_tokens`, `cache_read_input_tokens`,
