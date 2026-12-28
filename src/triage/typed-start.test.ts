@@ -125,16 +125,17 @@ test('BULLPEN-452: a named yes starts nothing once Kevin said Not now, Leon aske
   }
 });
 
-test('BULLPEN-467: a named yes after Leon asked again about the ticket reaches that newer question, whatever the start question said', async () => {
-  const cases: Array<[string, 'none' | 'Not now']> = [['no recommendation', 'none'], ['recommends Not now', 'Not now']];
-  for (const [name, recommend] of cases) {
+test('BULLPEN-467: a named yes reaches Leon\'s newer question about the ticket only once Kevin has been shown it', async () => {
+  const cases: Array<[string, 'none' | 'Not now', boolean]> = [['shown', 'none', true], ['shown, start question recommends Not now', 'Not now', true], ['queued, never shown', 'none', false]];
+  for (const [name, recommend, shown] of cases) {
     const w = world();
     await showQuestion(w, 'POUR-4', recommend);
-    w.db.prepare("INSERT INTO events (ts, actor, kind, ticket, payload) VALUES (?, 'leon', 'ask', 'POUR-4', '{}')").run(new Date().toISOString());
+    const asked = w.db.prepare("INSERT INTO events (ts, actor, kind, ticket, payload) VALUES (?, 'leon', 'ask', 'POUR-4', '{}')").run(NOW.toISOString());
+    if (shown) await w.notifier.notify({ kind: 'question', text: 'Use the paid service?', ref: `ask:${asked.lastInsertRowid}` });
     const sentBefore = w.sent.length;
     await w.route({ text: 'yes POUR-4', messageId: 70 });
-    assert.deepEqual([w.askReplies, w.started], [['yes POUR-4'], []], name);
-    assert.doesNotMatch(w.sent.slice(sentBefore).join(' '), /tap a button/, name);
+    assert.deepEqual([w.askReplies, w.started], [shown ? ['yes POUR-4'] : [], []], name);
+    assert.equal(/tap a button/.test(w.sent.slice(sentBefore).join(' ')), !shown, name);
   }
 });
 

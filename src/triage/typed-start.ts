@@ -48,6 +48,11 @@ function askedSince(db: DatabaseSync, question: BlockedQuestion): boolean {
   return db.prepare("SELECT 1 AS hit FROM events WHERE kind = 'ask' AND actor = 'leon' AND ticket = ? AND id > ? LIMIT 1").get(question.ticket, question.eventId) !== undefined;
 }
 
+function newestAskShown(db: DatabaseSync, question: BlockedQuestion): boolean {
+  const shown = db.prepare("SELECT 1 AS hit FROM notices WHERE sent = 1 AND ref = 'ask:' || (SELECT MAX(id) FROM events WHERE kind = 'ask' AND ticket = ?)");
+  return shown.get(question.ticket) !== undefined;
+}
+
 function pointToButtons(tickets: readonly string[]): TypedStart {
   return { kind: 'point', text: `Your yes did not answer a question: tap a button on the one you mean (${tickets.join(', ')}).` };
 }
@@ -66,7 +71,7 @@ export function typedStartOf(db: DatabaseSync, text: string, now: Date): TypedSt
   if (named.size > 0) {
     const starts = shown.filter((entry) => isStartQuestion(entry.question) && named.has(entry.question.ticket.toUpperCase()));
     const only = starts.length === 1 && named.size === 1 ? starts[0] : undefined;
-    if (only === undefined || askedSince(db, only.question)) return undefined;
+    if (only === undefined || (askedSince(db, only.question) && newestAskShown(db, only.question))) return undefined;
     return yesMeansStart(db, only.question) ? startTap(only.question) : pointToButtons([only.question.ticket]);
   }
   const last = lastShown(db, shown);
