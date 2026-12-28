@@ -210,19 +210,21 @@ test('BULLPEN-456: a tap carries the tickets its own question was about, and no 
 });
 
 test('BULLPEN-693: a typed yes to Leon\'s question with several choices and no recommendation tells Leon to ask which one', async () => {
-  const cases: ReadonlyArray<readonly [string, string[], boolean]> = [
+  const cases: ReadonlyArray<readonly [string, string[], boolean, string?]> = [
     ['two choices', ['Blue', 'Green'], true],
+    ['another bare yes', ['Blue', 'Green'], true, 'yes, go ahead'],
+    ['a thumbs-up', ['Blue', 'Green'], true, '👍'],
     ['no listed options', [], false],
     ['one choice goes ahead', ['Paint it', 'Not now'], false],
   ];
-  for (const [name, options, asksWhich] of cases) {
+  for (const [name, options, asksWhich, text = 'yes'] of cases) {
     const db = openDatabase(':memory:');
     const redactor = new Redactor();
     const heard: string[] = [];
     const leon = { handle: async (text: string): Promise<string> => { heard.push(text); return 'ok'; } };
     const route = createOwnerMessageRouter({ db, redactor, leon, notifier: { notify: async (): Promise<'sent'> => 'sent' }, holds: { tz: 'UTC', now: () => new Date(), lookupTicket: async () => 'exists' } });
     appendEvent(db, redactor, { actor: 'leon', kind: 'ask', payload: { question: 'Paint the shed?', options } });
-    await route({ text: 'yes', messageId: 5 });
+    await route({ text, messageId: 5 });
     assert.equal((heard[0] ?? '').includes('Ask him which one.'), asksWhich, name);
   }
 });

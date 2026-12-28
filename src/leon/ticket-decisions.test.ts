@@ -258,6 +258,13 @@ test('a second answer to the same question is ignored', async () => {
   assert.equal(calls.updates.length, 1);
 });
 
+test('BULLPEN-693: a typed yes naming a question with a kept-blocked choice and no recommendation picks neither', () => {
+  const { db } = setup();
+  storeAsk(db, { options: ['Blue', 'Green'], resolving: [0] });
+  assert.equal(answerFromTyped(db, 'yes BULLPEN-62', NOW), undefined);
+  assert.equal(answerFromTyped(db, 'BULLPEN-62 Blue', NOW)?.answer, 'Blue');
+});
+
 test('a typed reply that is exactly an option answers the only open question', async () => {
   const { db, calls, deps } = setup();
   storeAsk(db);

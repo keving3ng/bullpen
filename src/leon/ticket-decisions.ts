@@ -14,6 +14,7 @@ import type { OffKevinList } from '../off-kevin-list.js';
 import type { Redactor } from '../store/redact.js';
 import type { Recommendation } from './recommended-option.js';
 import { isTypedByKevin } from './turn-context.js';
+import { isBareYes } from './kevin-words.js';
 import type { TurnOrigin } from './turn-context.js';
 import { closeWithRecord, securityCloseRefusal } from './ticket-close.js';
 import type { ClosingStatus } from './ticket-close.js';
@@ -526,6 +527,7 @@ export function answerFromTyped(db: DatabaseSync, text: string, now: Date): Tick
   if (reply === '') return undefined;
   const generic = APPROVAL_PATTERN.test(reply) || PLAIN_NO_PATTERN.test(reply);
   if (generic && !found.named) return undefined;
+  if (yesLeavesChoiceOpen(ask, text)) return undefined;
   const index = matchingOption(ask.options, withoutTicket(text, ask.ticket));
   if (APPROVAL_PATTERN.test(reply) && !yesAgrees(ask, index)) return undefined;
   if (index >= 0) return optionAnswer(ask, 'typed', ask.options[index] ?? reply, index, ask.resolving.includes(index));
@@ -573,7 +575,7 @@ type Choice = Pick<TicketAsk, 'ticket' | 'options' | 'closing' | 'recommended'>;
 export function yesLeavesChoiceOpen({ ticket, options, closing, recommended }: Choice, text: string): boolean {
   if (recommended !== undefined || options.length === 0 || text.includes('?')) return false;
   const reply = normalize(ticket === '' ? text : withoutTicket(text, ticket));
-  if (!APPROVAL_PATTERN.test(reply) || matchingOption(options, reply) >= 0) return false;
+  if (!isBareYes(text) || matchingOption(options, reply) >= 0) return false;
   const goingAhead = options.filter((option, index) => closing[index] === undefined && closingStatus(option, ticket) === undefined && !isHoldOption(option) && !DECLINING_OPTION.test(option) && option !== HANDOFF_OPTION);
   return goingAhead.length !== 1;
 }

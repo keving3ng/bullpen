@@ -202,7 +202,7 @@ test('BULLPEN-361: in a topic, only a clear yes in reply to a ticket question mo
 });
 
 test('BULLPEN-693: a bare yes to a question with several choices and no recommendation asks which one, records nothing and leaves it open', async () => {
-  for (const text of ['yes', 'ok OVERPOUR-3', 'go ahead']) {
+  for (const text of ['yes', 'ok OVERPOUR-3', 'go ahead', 'sure', 'yes, go ahead', '👍', 'yup', 'yes thanks', 'looks good']) {
     const t = await setup();
     await t.ask();
     await t.routeGroup({ text, messageId: 79, group: { chatId: GROUP, threadId: THREAD, replyTo: 902 } });
@@ -224,7 +224,7 @@ test('BULLPEN-693: a yes still answers when only one choice goes ahead', async (
 test('BULLPEN-361: a topic reply saved only as a comment says so in one line, with buttons whose tap approves', async () => {
   const t = await setup();
   await t.ask();
-  await t.routeGroup({ text: 'yes, ship it', messageId: 80, group: { chatId: GROUP, threadId: THREAD, replyTo: 902 } });
+  await t.routeGroup({ text: 'yes, ship the blue one', messageId: 80, group: { chatId: GROUP, threadId: THREAD, replyTo: 902 } });
   assert.deepEqual(t.updates, []);
   const notice = t.sent.at(-1);
   assert.equal(notice?.opts.topic, 'overpour');
@@ -240,7 +240,7 @@ test('BULLPEN-361: when the saved-as-comment notice does not reach Kevin, its qu
   const t = await setup(true, failures);
   await t.ask();
   failures.nextSendFails = true;
-  await assert.rejects(t.routeGroup({ text: 'yes, ship it', messageId: 80, group: { chatId: GROUP, threadId: THREAD, replyTo: 902 } }), /HTTP 400/);
+  await assert.rejects(t.routeGroup({ text: 'yes, ship the blue one', messageId: 80, group: { chatId: GROUP, threadId: THREAD, replyTo: 902 } }), /HTTP 400/);
   assert.deepEqual(openTicketAsks(t.db, NOW), []);
 });
 
