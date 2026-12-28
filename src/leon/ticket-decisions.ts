@@ -574,7 +574,7 @@ export function yesLeavesChoiceOpen({ ticket, options, closing, recommended }: C
   if (recommended !== undefined || options.length === 0 || text.includes('?')) return false;
   const reply = normalize(ticket === '' ? text : withoutTicket(text, ticket));
   if (!APPROVAL_PATTERN.test(reply) || matchingOption(options, reply) >= 0) return false;
-  const goingAhead = options.filter((option, index) => closing[index] === undefined && closingStatus(option, ticket) === undefined && !isHoldOption(option) && !DECLINING_OPTION.test(option));
+  const goingAhead = options.filter((option, index) => closing[index] === undefined && closingStatus(option, ticket) === undefined && !isHoldOption(option) && !DECLINING_OPTION.test(option) && option !== HANDOFF_OPTION);
   return goingAhead.length !== 1;
 }
 

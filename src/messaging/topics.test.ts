@@ -208,7 +208,7 @@ test('BULLPEN-693: a bare yes to a question with several choices and no recommen
     await t.routeGroup({ text, messageId: 79, group: { chatId: GROUP, threadId: THREAD, replyTo: 902 } });
     assert.deepEqual([t.updates, t.comments], [[], []], text);
     assert.match(t.sent.at(-1)?.text ?? '', /^Which one do you mean\?/, text);
-    assert.deepEqual(t.sent.at(-1)?.opts.buttons?.map((button) => button.label), ['Design 1', 'Design 2', 'None of these'], text);
+    assert.deepEqual(t.sent.at(-1)?.opts.buttons?.map((button) => button.label), ['Design 1', 'Design 2', 'None of these', 'Hand off to my laptop agent'], text);
     await t.tapInGroup({ data: t.sent.at(-1)?.opts.buttons?.[1]?.data ?? '', messageId: 903 }, { chatId: GROUP, threadId: THREAD });
     assert.equal(t.updates[0]?.[1]['status'], 'ready', text);
   }
