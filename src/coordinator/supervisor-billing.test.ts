@@ -409,6 +409,15 @@ test('BULLPEN-160: the OpenRouter retry is bound to the ticket text the first ru
   }
 });
 
+function readTicketsAs(h: Harness, status: 'ready' | 'done'): void {
+  const deps = h.sup['deps'];
+  const workbench = deps.workbench;
+  deps.workbench = (agent) => {
+    const wb = workbench(agent);
+    return { ...wb, getTicket: async (id) => ({ ...(await wb.getTicket(id)), status }) };
+  };
+}
+
 test('BULLPEN-160: no OpenRouter retry starts once shutdown began or Kevin stopped the run', async () => {
   const cases: [string, 'run end' | 'retry admission', 'close' | 'stop'][] = [
     ['shutdown as the run ends', 'run end', 'close'],
@@ -427,6 +436,7 @@ test('BULLPEN-160: no OpenRouter retry starts once shutdown began or Kevin stopp
       else stopped = h.sup.stop(firstRunId, 'stop it');
     };
     const h: Harness = billingFailure(BOTH_TIERS, when === 'run end' ? { onRunEnd: (run) => { firstRunId = run.runId; act(); } } : {});
+    readTicketsAs(h, 'ready');
     if (when === 'retry admission') {
       const deps = h.sup['deps'];
       const getSecret = deps.getSecret;
@@ -446,13 +456,14 @@ test('BULLPEN-160: no OpenRouter retry starts once shutdown began or Kevin stopp
 });
 
 test('BULLPEN-160: stopping a run that owes a retry blocks its ticket like any stop, and says so when it cannot', async () => {
-  const cases: [string, 'run still ending' | 'run end', string, number[], boolean, string | undefined][] = [
-    ['stop while the run is still ending', 'run still ending', 'stop it', [], true, undefined],
-    ['stop as the run ends', 'run end', 'stop it', [], true, undefined],
-    ['the block cannot be written', 'run end', 'stop it', [400], false, 'update failed 400'],
-    ['shutdown', 'run end', 'shutdown', [], false, 'no active run'],
+  const cases: [string, 'run still ending' | 'run end', string, number[], boolean, string | undefined, 'ready' | 'done'][] = [
+    ['stop while the run is still ending', 'run still ending', 'stop it', [], true, undefined, 'ready'],
+    ['stop as the run ends', 'run end', 'stop it', [], true, undefined, 'ready'],
+    ['the block cannot be written', 'run end', 'stop it', [400], false, 'update failed 400', 'ready'],
+    ['the ticket was closed in the gap', 'run end', 'stop it', [], false, 'had already moved on to done', 'done'],
+    ['shutdown', 'run end', 'shutdown', [], false, 'no active run', 'ready'],
   ];
-  for (const [label, when, reason, updateErrors, blocks, failure] of cases) {
+  for (const [label, when, reason, updateErrors, blocks, failure, readBack] of cases) {
     let firstRunId = '';
     const writeRefused = updateErrors.length > 0;
     let outcome: Promise<string | undefined> | undefined;
@@ -460,6 +471,7 @@ test('BULLPEN-160: stopping a run that owes a retry blocks its ticket like any s
       outcome ??= h.sup.stop(firstRunId, reason).then(() => undefined, (error: Error) => error.message);
     };
     const h: Harness = billingFailure(BOTH_TIERS, { updateErrors, ...(when === 'run end' ? { onRunEnd: (run) => { firstRunId = run.runId; act(); } } : {}) });
+    readTicketsAs(h, readBack);
     if (when === 'run still ending') {
       const supervisor = h.sup;
       const revoke = supervisor['revokeRunCredential'].bind(supervisor);

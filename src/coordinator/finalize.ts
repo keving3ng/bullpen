@@ -276,7 +276,10 @@ function stoppedBlocker(target: FinalizeTarget, reason: string): Record<string, 
 }
 
 export async function blockUnclaimedStopped(target: FinalizeTarget, reason: string): Promise<void> {
-  await updateWithRetry(target, { status: 'blocked', blocker: stoppedBlocker(target, reason) });
+  await updateWithRetry(target, (ticket) => {
+    if (ticket.status !== 'ready') throw new Error(`ticket ${target.ticketId} had already moved on to ${ticket.status}, so it was not blocked`);
+    return { status: 'blocked', blocker: stoppedBlocker(target, reason) };
+  });
 }
 
 async function blockStopped(target: FinalizeTarget, reason: string): Promise<void> {
