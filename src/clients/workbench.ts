@@ -86,12 +86,6 @@ export interface RecordedDecision {
   outcome: string;
 }
 
-export interface TicketInformation {
-  actor: string;
-  createdAt: number;
-  authenticated: boolean;
-}
-
 export interface WorkbenchComment {
   actor: string;
   body: string;
@@ -230,7 +224,6 @@ export interface WorkbenchClient {
   getTicketState(id: string): Promise<TicketState>;
   listComments(id: string, limit: number, options?: { refusedWrites?: boolean }): Promise<WorkbenchComment[]>;
   listDecisions?(id: string): Promise<RecordedDecision[]>;
-  listInformation?(id: string): Promise<TicketInformation[]>;
   getTicket(id: string): Promise<WorkbenchTicket>;
   createTicket(input: CreateTicketInput): Promise<WorkbenchTicket>;
   updateTicket(id: string, version: number, patch: Record<string, unknown>, claimToken?: string): Promise<WorkbenchTicket>;
@@ -484,38 +477,6 @@ function commentsFromTaskJson(raw: unknown, refusedWrites: boolean): WorkbenchCo
       ...(refused(event) ? { takeBackOnly: true as const } : {}),
     }));
   return rejoinParts(comments);
-}
-
-const WORKBENCH_SIGNED_IN_ACTOR = 'human';
-const TEXT_FIELDS = ['title', 'description', 'acceptance'] as const;
-const INFORMING_FIELDS = [...TEXT_FIELDS, 'context', 'result'] as const;
-
-function setsAny(body: string, fields: readonly string[]): boolean {
-  const patch = parsedOrUndefined(body);
-  return isRecord(patch) && fields.some((field) => stringField(patch, field) !== '');
-}
-
-function parsedOrUndefined(body: string): unknown {
-  try {
-    return JSON.parse(body) as unknown;
-  } catch (error) {
-    if (error instanceof SyntaxError) return undefined;
-    throw error;
-  }
-}
-
-function isSignedEvent(task: JsonRecord, event: JsonRecord): boolean {
-  if (event['actor_authenticated'] === true || event['actor'] === WORKBENCH_SIGNED_IN_ACTOR) return true;
-  return event['kind'] === 'updated' && task['text_edited_by_authenticated'] === true
-    && task['text_edited_by'] === event['actor'] && setsAny(stringField(event, 'body'), TEXT_FIELDS);
-}
-
-function informationFromTaskJson(raw: unknown): TicketInformation[] {
-  if (!isRecord(raw) || !Array.isArray(raw['events'])) throw new WorkbenchError('workbench task detail missing events', STATUS_BAD_RESPONSE);
-  return raw['events'].filter(isRecord)
-    .filter((event) => (event['kind'] === 'comment' && !stringField(event, 'body').startsWith(REFUSED_WRITE_PREFIX))
-      || (event['kind'] === 'updated' && setsAny(stringField(event, 'body'), INFORMING_FIELDS)))
-    .map((event) => ({ actor: stringField(event, 'actor'), createdAt: epochSecondsField(event['created_at']) ?? 0, authenticated: isSignedEvent(raw, event) }));
 }
 
 function projectFromJson(raw: unknown): WorkbenchProject {
@@ -989,9 +950,6 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
       const comments = commentsFromTaskJson(await retried('GET', `${taskPath(id)}?events=full`), options?.refusedWrites === true);
       return limit <= 0 ? [] : comments.slice(-limit);
     },
-    async listInformation(id) {
-      return informationFromTaskJson(await retried('GET', `${taskPath(id)}?events=full`));
-    },
     async listDecisions(id) {
       return decisionsFromTaskJson(await retried('GET', taskPath(id)));
     },
@@ -1047,7 +1005,6 @@ export interface OpenBoardroomAsk {
   why: string;
   defaultAction: string;
   deadline: number;
-  ticket?: string;
   question?: BoardroomQuestion;
 }
 
@@ -1077,7 +1034,6 @@ function askOfRecord(record: unknown): OpenBoardroomAsk | undefined {
     what: String(body['what'] ?? ''),
     why: String(body['why'] ?? ''),
     defaultAction: String(body['default_action'] ?? ''),
-    ...(typeof body['task_id'] === 'string' ? { ticket: body['task_id'] } : {}),
   };
   if (body['question'] === true) return questionAsk(shared, body);
   return typeof body['deadline'] === 'number' ? { ...shared, deadline: body['deadline'] } : undefined;

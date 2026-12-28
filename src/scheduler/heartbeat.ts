@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { REWORK_STAGE } from '../release/rework.js';
 import type { KegClient } from '../clients/keg.js';
 import { healthServiceKey } from '../config.js';
 import type { ProjectConfig } from '../config.js';
@@ -13,8 +14,8 @@ import { appendEvent } from '../store/events.js';
 import { listActiveHolds } from '../store/holds.js';
 import type { TicketHold } from '../store/holds.js';
 import type { Redactor } from '../store/redact.js';
+import { START_TEXT_CHANGED_OUTCOME, START_UNAPPROVED_REASON } from '../ticket-starts.js';
 import type { StartQuestion } from '../ticket-starts.js';
-import { START_UNAPPROVED_REASON } from '../ticket-starts.js';
 import { fenceUntrusted } from '../untrusted.js';
 import type { UntrustedSource } from '../untrusted.js';
 import { EXTERNAL_UNAPPROVED_REASON } from '../triage/approval.js';
@@ -28,7 +29,7 @@ import type { JobRunner, JobRunResult } from './scheduler.js';
 import { errorMessage, isRecord } from '../errors.js';
 import { SerialQueue, sleep, sleepUnlessAborted } from '../async.js';
 import { localRuns, overallFull, repoFull } from '../repo-limit.js';
-import { endedUndoneRecently } from './retry-wait.js';
+import { RELEASE_STOP_OUTCOME } from '../run-outcomes.js';
 
 export interface HeartbeatSnapshot {
   ready: ReadyCandidate[];
@@ -695,11 +696,28 @@ function hasAdmissibleIn(snapshot: HeartbeatSnapshot, options: HeartbeatOptions)
   return snapshot.ready.some((candidate) => candidate.verdict === 'admissible' && projects.includes(candidate.project));
 }
 
+const RECENT_UNDONE_MS = 24 * 60 * MINUTE_MS;
+
+const RETRY_OUTCOMES = ['limit_hit', 'requeued', RELEASE_STOP_OUTCOME] as const;
+const RETRY_AT_ONCE_OUTCOMES = ['done', START_TEXT_CHANGED_OUTCOME, 'interrupted'] as const;
+const RETRY_COOLDOWN_MS = 10 * MINUTE_MS;
+
+function endedUndoneRecently(db: DatabaseSync, ticket: string, now: Date): boolean {
+  const since = new Date(now.getTime() - RECENT_UNDONE_MS).toISOString();
+  const retrySince = new Date(now.getTime() - RETRY_COOLDOWN_MS).toISOString();
+  const row = db
+    .prepare(`SELECT 1 AS hit FROM runs WHERE ticket = ? AND ended_at IS NOT NULL AND ended_at >= ? AND COALESCE(outcome, status) NOT IN (${RETRY_AT_ONCE_OUTCOMES.map(() => '?').join(', ')})
+      AND (COALESCE(outcome, status) NOT IN (${RETRY_OUTCOMES.map(() => '?').join(', ')}) OR ended_at >= ?)
+      AND ended_at > COALESCE((SELECT MAX(ts) FROM events WHERE kind = 'deploy' AND ticket = runs.ticket AND json_extract(payload, '$.stage') = ? AND json_extract(payload, '$.rerun') = 1), '') LIMIT 1`)
+    .get(ticket, since, ...RETRY_AT_ONCE_OUTCOMES, ...RETRY_OUTCOMES, retrySince, REWORK_STAGE);
+  return row !== undefined;
+}
+
 function lateRefusal(deps: HeartbeatDeps, candidate: ReadyCandidate, now: Date): string | undefined {
   const ticket = candidate.ticket;
   if (refuseHeldTicket(deps.db, ticket, now) !== undefined) return 'held';
   if (isAutoDispatchCapped(deps.db, ticket, now, candidate.version)) return 'capped';
-  if (candidate.changedSinceRun !== true && endedUndoneRecently(deps.db, ticket, now)) return 'ended_undone_recently';
+  if (endedUndoneRecently(deps.db, ticket, now)) return 'ended_undone_recently';
   return undefined;
 }
 

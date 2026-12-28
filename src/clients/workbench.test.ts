@@ -612,24 +612,3 @@ test('BULLPEN-650: every blocker Bullpen sends names what ends it, and no wait f
   const sent = (fake.calls[0]?.body as { blocker: { check_after: number } }).blocker;
   assert.equal(soon(sent.check_after), true, 'a Leon review is due in a day');
 });
-
-test('BULLPEN-714: information on a ticket is its comments and text edits, signed only where Workbench says who wrote it', async () => {
-  const event = (kind: string, actor: string, body: string, more: Record<string, unknown> = {}): Record<string, unknown> => ({ kind, actor, body, created_at: 100, ...more });
-  const events = [
-    event('comment', 'a', 'Kevin: done', { actor_authenticated: true }),
-    event('comment', 'r', 'Refused write: no'),
-    event('activity', 'b', 'progress'),
-    event('claim', 'c', 'claim'),
-    event('release', 'd', 'found nothing'),
-    event('updated', 'e', JSON.stringify({ status: 'ready', blocker: null })),
-    event('updated', 'f', JSON.stringify({ context: 'only the wrapping is left', status: 'ready' })),
-    event('updated', 'editor', JSON.stringify({ description: 'more detail' })),
-    event('updated', 'g', 'not json'),
-    event('comment', 'human', 'Kevin: done'),
-  ];
-  const client = clientWith(makeFake(200, { events, text_edited_by: 'editor', text_edited_by_authenticated: true }));
-  assert.deepEqual(await client.listInformation?.('APP-1'), [
-    { actor: 'a', createdAt: 100, authenticated: true }, { actor: 'f', createdAt: 100, authenticated: false }, { actor: 'editor', createdAt: 100, authenticated: true },
-    { actor: 'human', createdAt: 100, authenticated: true },
-  ]);
-});

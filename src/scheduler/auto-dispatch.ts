@@ -1,13 +1,12 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { TicketInformation, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
+import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import { dispatchPriorityOf } from '../config.js';
 import type { ProjectConfig } from '../config.js';
 import { githubSecretsUsedBy, pauseCovers, pausedGithubSecrets } from '../coordinator/credential-pause.js';
 import type { Supervisor } from '../coordinator/supervisor.js';
-import { creatorNameBelievable } from '../creator-auth.js';
 import type { AuthCutover } from '../creator-auth.js';
 import { getDirective } from '../directives.js';
-import { AUTO_CAP_REASON, isAutoDispatchCapped, isHumanOnlyTicket, protectedUnblockRefusal, isProtectedProject, openSubticketsOf, refuseSupervisedStart, refuseLabelledTicket, stoppingBlocker, stoppingLabel, refuseRepeatClaimFailure, refuseUnclaimableTicket, refuseUntrustedSelfTicket, resolveDispatchDirective, refuseHeldProject, needsStartApproval, SELF_TRUSTED_CREATORS } from '../dispatch-authority.js';
+import { AUTO_CAP_REASON, isAutoDispatchCapped, isHumanOnlyTicket, protectedUnblockRefusal, isProtectedProject, openSubticketsOf, refuseSupervisedStart, refuseLabelledTicket, stoppingBlocker, stoppingLabel, refuseRepeatClaimFailure, refuseUnclaimableTicket, refuseUntrustedSelfTicket, resolveDispatchDirective, refuseHeldProject, needsStartApproval } from '../dispatch-authority.js';
 import { inferredWaitsOf } from '../store/inferred-edges.js';
 import { refuseEditedPrototypeTicket } from '../prototypes/approval.js';
 import { refusePrototypeStart } from '../prototypes/budget.js';
@@ -29,7 +28,6 @@ import { currentRunCeiling } from '../usage/pacer.js';
 import type { Pacer, PacerDecision, RunLimits } from '../usage/pacer.js';
 import { localRuns, repoFull } from '../repo-limit.js';
 import { writeStoppingBlock } from './stopping-block.js';
-import { changedSinceUndoneRun } from './retry-wait.js';
 import type { Redactor } from '../store/redact.js';
 
 const INACTIVE_DIRECTIVE_REASON = 'inactive_directive';
@@ -47,7 +45,6 @@ export interface ReadyCandidate {
   reason?: string;
   version?: number;
   held?: true;
-  changedSinceRun?: true;
   notStarted?: string;
   onBeckwith?: true;
   start?: { fingerprint: string; status: StartStatus; trusted?: true; selfStart?: true; reviewerFiled?: true };
@@ -209,13 +206,6 @@ export async function refuseHandoff(deps: HandoffCheckDeps, ticket: WorkbenchTic
   return isAutoDispatchCapped(deps.db, ticket.id, deps.now(), ticket.version) ? AUTO_CAP_REASON : undefined;
 }
 
-async function informingWriteRule(deps: Pick<ReadyCandidateDeps, 'selfTrustedCreators' | 'authCutover'>): Promise<(entry: TicketInformation) => boolean> {
-  const trusted = [...SELF_TRUSTED_CREATORS, ...deps.selfTrustedCreators].filter((actor) => !actor.startsWith('bullpen'));
-  const cutover = await deps.authCutover();
-  return (entry) => trusted.includes(entry.actor)
-    && creatorNameBelievable({ createdByAuthenticated: entry.authenticated, createdAt: entry.createdAt }, cutover);
-}
-
 async function candidateFor(
   deps: ReadyCandidateDeps,
   project: ProjectConfig,
@@ -249,8 +239,7 @@ async function candidateFor(
     ...(trusted ? { trusted: true as const } : {}), ...(ruled === 'start' ? { selfStart: true as const } : {}),
     ...(isReviewerFiled(deps.db, ticket) ? { reviewerFiled: true as const } : {}),
   };
-  const changed = (await changedSinceUndoneRun({ ...deps, informingWriteRule: () => informingWriteRule(deps) }, ticket.id)) ? { changedSinceRun: true as const } : {};
-  const passed = { ...base, ...changed, directiveId: directive.directiveId, ...(start === undefined ? {} : { start }) };
+  const passed = { ...base, directiveId: directive.directiveId, ...(start === undefined ? {} : { start }) };
   if (start !== undefined && start.status !== 'approved') return { ...passed, verdict: 'refused', reason: startUnapprovedReason(deps, ticket, start.status, ruled) };
   if (await beckwithAdmits()) return { ...passed, verdict: 'admissible', onBeckwith: true };
   const decision = await admitOnce(ticket.priority);
