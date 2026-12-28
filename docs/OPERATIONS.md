@@ -119,8 +119,8 @@ project's PR merges, its `health_url` gets the same deploy watch as a push-mode 
 
 Before a run's first attempt Bullpen reads main for commits that name the ticket and lists up to 10 in the brief, each
 as in effect, partly removed or removed, so the run checks them and does only what is left (BULLPEN-609). Bullpen
-records a delivery receipt only for a commit it can find on main (BULLPEN-614). Whether a full test run passed after
-the last file edit is report-only: a delivery without one is recorded and logged as an `untested_delivery` warn event,
+records a delivery receipt only for a commit it can find on main (BULLPEN-614). Whether a full test run passed is
+report-only: a delivery without one is recorded and logged as an `untested_delivery` warn event,
 because a run's output does not show which tree was tested.
 A run whose work is waiting on data from a run that is going (a measurement, shadow trial or experiment) reports
 `blocked` with `waiting` (`check_after`, `metric`, optional `closes_when`), and Bullpen parks the ticket as
@@ -3250,8 +3250,9 @@ be configured. Code: `src/office/world-details.ts`, `src/office/world-details-pu
   Bullpen is delivering its result (guarded push, live check), the stop is refused as too late and nothing changes
   (BULLPEN-669). A shutdown still stops delivery, which resumes at the next start.
 - A work folder that is kept because its unpushed commits could not be saved loses its installed packages (ignored
-  `node_modules`) when the run ends; everything else stays. Folders the startup sweep finds are not stripped
-  (BULLPEN-699). A folder that cannot be deleted is a warn event.
+  `node_modules`) when the run whose coordinator worked in it ends; everything else stays. Folders kept by earlier
+  runs, including ones the startup sweep or a later run's setup finds, are not stripped (BULLPEN-699). A folder that
+  cannot be deleted is a warn event.
 - Runs are cut off after 2 h wall-clock; the ticket is blocked with "timed out after 2h".
 - The self-check (see "Self-healing") may stop a command, restart a run's coordinator once, end a run and return its
   ticket to Ready, or end it blocked with the cause. Every one of those is a `healing` event and one Telegram line.

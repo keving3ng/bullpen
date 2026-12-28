@@ -97,16 +97,13 @@ export class SuiteRuns {
   private readonly open = new Map<string, OpenSuite>();
   private unresolvedFailures: string[] | undefined;
   private change: ChangeSinceFailure = 'none';
-  private passedSinceEdit = false;
+  private lastFullPassed = false;
 
   constructor(private readonly runner: string = runnerName()) {}
 
   observe(parsed: ParsedLine, testCommand: string, nowMs: number, activeRuns: number): SuiteRunRecord[] {
     if (testCommand === '') return [];
-    if (parsed.editedPaths.length > 0) {
-      this.noteChange('edited');
-      this.passedSinceEdit = false;
-    }
+    if (parsed.editedPaths.length > 0) this.noteChange('edited');
     if (parsed.subagentIds.length > 0) this.noteChange('unclear');
     if (activeRuns > 1) for (const suite of this.open.values()) suite.shared = true;
     for (const { id, command } of parsed.startedCommands) this.started(id, command, testCommand, nowMs, activeRuns > 1);
@@ -118,7 +115,7 @@ export class SuiteRuns {
   }
 
   passed(): boolean {
-    return this.passedSinceEdit;
+    return this.lastFullPassed;
   }
 
   attemptEnded(): void {
@@ -148,7 +145,7 @@ export class SuiteRuns {
       tests: passed === undefined ? null : passed + (lastCount(result.text, FAILED_COUNT) ?? 0),
     };
     if (!suite.full) return record;
-    this.passedSinceEdit = outcome === 'passed';
+    this.lastFullPassed = outcome === 'passed';
     if (outcome === 'unknown') {
       this.noteChange(suite.change);
       this.noteChange('unclear');

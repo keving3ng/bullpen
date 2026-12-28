@@ -94,7 +94,7 @@ import type { Files } from './reporter/files.js';
 import { findUnconfirmedAgentRunOfRun } from '../store/agent-runs.js';
 import { createCoordExec, KILL_ALL_COORD_PROCESSES } from './coord-exec.js';
 import type { DepsOutcome, DepsReadier } from './dep-cache.js';
-import { createRunWorkspace, LEFTOVER_RUN_PREFIX } from './run-workspace.js';
+import { createRunWorkspace } from './run-workspace.js';
 import type { RepoCredential, RunWorkspace, WorkspaceRun } from './run-workspace.js';
 import type { CoordExec, CoordExecResult } from './coord-exec.js';
 import type { ChildProcessLike, SpawnClaude, SpawnClaudeOptions } from './attempt.js';
@@ -1287,7 +1287,7 @@ export class Supervisor {
   private async cleanLeftover(leftover: { project: string; ticket: string; workDir: string }): Promise<boolean> {
     this.cleaningWorkDirs.add(leftover.workDir);
     try {
-      return await this.workspace.removeWorktreeLogged(leftover.project, leftover.ticket, leftover.workDir, `${LEFTOVER_RUN_PREFIX}${randomUUID()}`, true);
+      return await this.workspace.removeWorktreeLogged(leftover.project, leftover.ticket, leftover.workDir, `leftover-${randomUUID()}`, true);
     } finally {
       this.cleaningWorkDirs.delete(leftover.workDir);
     }
@@ -3028,6 +3028,7 @@ export class Supervisor {
     this.runEvent(run, 'run_end', endReason === undefined ? { runId: run.runId, status, outcome } : { runId: run.runId, status, outcome, reason: endReason });
     let saved: SaveUnpushedOutcome | undefined;
     await this.workspace.removeWorktreeLogged(run.project.name, run.ticketId, run.paths.workDir, run.runId, decision.kind !== 'done', (outcome) => { saved = outcome; });
+    if (saved?.kind === 'failed' && run.attemptsSaved > 0) await this.workspace.removeKeptPackages(this.contextOf(run), run.paths.workDir);
     await this.killCoordProcessesIfOnlyRun(run.runId);
     await this.pruneMemory(run);
     run.usage.recordDelta();

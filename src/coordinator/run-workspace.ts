@@ -86,6 +86,7 @@ export interface RunWorkspace {
   readyDependencies(project: ProjectConfig, paths: RunPaths): Promise<{ outcome: DepsOutcome | 'off'; reason?: string }>;
   isRunWorkDir(project: string, workDir: string): boolean;
   removeWorktreeLogged(project: string, ticketId: string, workDir: string, runId: string, saveUnpushed: boolean, onSaved?: (outcome: SaveUnpushedOutcome) => void): Promise<boolean>;
+  removeKeptPackages(context: WorkspaceContext, workDir: string): Promise<void>;
   removeRunDir(runDir: string, context: WorkspaceContext, execs: readonly CoordExec[]): Promise<void>;
   unlinkIfPresent(path: string, context: WorkspaceContext): void;
 }
@@ -110,12 +111,14 @@ function isMissing(error: unknown): boolean {
   return typeof error === 'object' && error !== null && (error as NodeJS.ErrnoException).code === 'ENOENT';
 }
 
-export const LEFTOVER_RUN_PREFIX = 'leftover-';
+async function removeTreeOrThrow(exec: CoordExec, path: string): Promise<void> {
+  const removed = await exec(removeTreeCommand(path), ROOT_DIR);
+  if (removed.code !== 0) throw new Error(`could not remove ${JSON.stringify(path)}: ${removed.spawnError ?? removed.stderr.trim()}`);
+}
 
 export function createRunWorkspace(deps: RunWorkspaceDeps): RunWorkspace {
   const { config, fs } = deps;
   const { coordUser, depsUser, dataDir } = config;
-  const earlierWorkDirs = new Set<string>();
   const depsReadier = deps.depsReadier ?? (coordUser === undefined || depsUser === undefined ? undefined : createDepsReadier({
     dataDir,
     fs,
@@ -285,10 +288,7 @@ export function createRunWorkspace(deps: RunWorkspaceDeps): RunWorkspace {
     const { git, exec } = deps.runnersFor(sandbox);
     const repoDir = join(dirname(workDir), project);
     const cacheDir = toolRepoDirFor(dataDir, sandbox);
-    const removeTree = async (path: string): Promise<void> => {
-      const removed = await exec(removeTreeCommand(path), ROOT_DIR);
-      if (removed.code !== 0) throw new Error(`could not remove ${JSON.stringify(path)}: ${removed.spawnError ?? removed.stderr.trim()}`);
-    };
+    const removeTree = (path: string): Promise<void> => removeTreeOrThrow(exec, path);
     const step = async (name: string, action: () => Promise<void>): Promise<void> => {
       try {
         await action();
@@ -296,16 +296,11 @@ export function createRunWorkspace(deps: RunWorkspaceDeps): RunWorkspace {
         warn({ message: `${name} failed: ${errorMessage(error)}` });
       }
     };
-    const stripKeptPackages = async (): Promise<void> => {
-      if (runId.startsWith(LEFTOVER_RUN_PREFIX) || earlierWorkDirs.has(workDir)) return;
-      await step('package removal', () => removeIgnoredPackages(git, projectWorktreeDirIn(workDir, project), removeTree));
-    };
     if (saveUnpushed) {
       const saved = await withRepoLock(repoDir, () => saveUnpushedBranch(git, repoDir, ticketId, runId, projectWorktreeDirIn(workDir, project)));
       onSaved?.(saved);
       if (saved.kind === 'failed') {
         warn({ stage: 'unpushed_save', message: `kept work dir ${JSON.stringify(workDir)}: could not save its unpushed commits (${saved.message})` });
-        await stripKeptPackages();
         return true;
       }
       if (saved.kind === 'saved') warn({ stage: 'unpushed_saved', branches: saved.branches, commits: saved.commits, uncommitted: saved.uncommitted });
@@ -320,14 +315,19 @@ export function createRunWorkspace(deps: RunWorkspaceDeps): RunWorkspace {
     return false;
   }
 
+  async function removeKeptPackages(context: WorkspaceContext, workDir: string): Promise<void> {
+    if (!isRunWorkDir(context.project, workDir)) return;
+    const { git, exec } = deps.runnersFor(sandboxOfWorkDir(workDir));
+    try {
+      await removeIgnoredPackages(git, projectWorktreeDirIn(workDir, context.project), (path) => removeTreeOrThrow(exec, path));
+    } catch (error) {
+      deps.event('warn', { project: context.project, ticket: context.ticket, payload: { runId: context.runId, message: `package removal failed: ${errorMessage(error)}` } });
+    }
+  }
+
   async function clearEarlierWorkDir(context: WorkspaceContext, workDir: string): Promise<void> {
     if (fs.kind(workDir) === 'missing') return;
-    earlierWorkDirs.add(workDir);
-    try {
-      await removeWorktreeLogged(context.project, context.ticket, workDir, context.runId, true);
-    } finally {
-      earlierWorkDirs.delete(workDir);
-    }
+    await removeWorktreeLogged(context.project, context.ticket, workDir, context.runId, true);
     if (fs.kind(workDir) !== 'missing') {
       throw new Error(`the work dir ${workDir} of an earlier run is still there (its unpushed work could not be saved, or its removal failed); save or remove it, then move the ticket back to Ready`);
     }
@@ -356,5 +356,5 @@ export function createRunWorkspace(deps: RunWorkspaceDeps): RunWorkspace {
     }
   }
 
-  return { clearEarlierWorkDir, prepare, prepareGuarded, readyDependencies, isRunWorkDir, removeWorktreeLogged, removeRunDir, unlinkIfPresent };
+  return { clearEarlierWorkDir, removeKeptPackages, prepare, prepareGuarded, readyDependencies, isRunWorkDir, removeWorktreeLogged, removeRunDir, unlinkIfPresent };
 }
