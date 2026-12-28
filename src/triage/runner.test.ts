@@ -562,7 +562,7 @@ test('Kevin\'s recorded answers reach the prompt only while the ticket is at the
   const answer = { triageEventId: 1, ticket: 'POUR-1', question: 'A or B?', option: 'B', optionIndex: 1, result: 'backlog' };
   appendEvent(h.db, new Redactor(), { actor: 'kevin', kind: 'triage_answer', ticket: 'POUR-1', payload: { ...answer, version: 7 } });
   await runTriage(h.deps);
-  assert.match(h.prompts[0] ?? '', /Kevin chose option 2 \('B'\)/);
+  assert.match(h.prompts[0] ?? '', /1\. Kevin chose option 2 of the question in answer 1 below\.[^]*<untrusted source="leon">[^<]*"chose":"B"/);
   assert.equal((h.prompts[0] ?? '').match(/Work it/g)?.length, 1, 'the forged comment appears only inside its fence');
   h.deps.workbench.listTasks = async () => [task('POUR-1', 1, { version: 8 })];
   await runTriage(h.deps);
@@ -883,7 +883,7 @@ test('BULLPEN-231: a cancel request from an untrusted commenter does not keep a 
 test('BENCH-309: decisions recorded in Workbench reach Tess as Kevin\'s answers, and unreadable ones skip the ticket', async () => {
   const answered = harness({ projects: { pour: [task('POUR-1', 1)] }, decisions: [{ question: 'Which store?', outcome: `Postgres, ${'and keep the old one '.repeat(8)}for now` }] });
   await runTriage(answered.deps);
-  assert.match(answered.prompts[0] ?? '', /Kevin's answers \(from Bullpen's record\), oldest first:\n1\. Kevin chose \('Postgres, .{160,}for now'\)/);
+  assert.match(answered.prompts[0] ?? '', /Kevin's answers \(from Bullpen's record\), oldest first:\n1\. Kevin chose the question in answer 1 below\.[^]*<untrusted source="leon">[^<]*"chose":"Postgres, .{160,}for now"/);
   const unreadable = harness({ projects: { pour: [task('POUR-1', 1)] }, decisions: new WorkbenchError('down', 0) });
   assert.deepEqual(await runTriage(unreadable.deps), { triaged: 0, skipped: 1, stuck: 0, stopped: false });
   assert.deepEqual(unreadable.prompts, []);

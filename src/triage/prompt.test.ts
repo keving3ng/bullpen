@@ -76,9 +76,10 @@ test('Kevin\'s answers: code-built choice lines outside the fence, the question 
     kevinAnswers: [{ question, option: `SQLite "now" please ${'x'.repeat(300)}`, optionIndex: 1 }],
   });
   const section = prompt.slice(prompt.indexOf("Kevin's answers"));
-  const choice = section.split('\n')[1] ?? '';
-  assert.match(choice, /^1\. Kevin chose option 2 \('SQLite 'now' please x+…'\)$/);
-  assert.equal(/^1\. Kevin chose option 2 \('(.*)'\)$/.exec(choice)?.[1]?.length, 200);
+  assert.equal(section.split('\n')[1], '1. Kevin chose option 2 of the question in answer 1 below.');
+  assert.equal(prompt.split("SQLite 'now' please").length + prompt.split('SQLite \\"now\\" please').length, 3, 'the option text appears once');
+  const chosen = /"chose":"(SQLite 'now' please x+…)"/.exec(/<untrusted source="leon">([^]*?)<\/untrusted>/.exec(prompt)?.[1] ?? '')?.[1];
+  assert.equal(chosen?.length, 200, 'and only inside the leon fence');
   assert.equal(prompt.split(question).length, 2, 'the question appears once');
   const fenced = /<untrusted source="leon">([^]*?)<\/untrusted>/.exec(prompt)?.[1] ?? '';
   assert.ok(fenced.includes(question), 'and only inside the leon fence');
