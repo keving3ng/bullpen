@@ -10,7 +10,7 @@ lines, generated files, vendored files and Markdown are exempt. `npm run lint` f
 ## Testing
 
 Tests are `src/**/*.test.ts` and `web/**/*.test.ts` (node:test). `npm test` runs `scripts/check-tests.mjs` first, then
-builds and runs the suite.
+builds and runs the suite. While working, run `npm run test:affected`; run `npm test` once before pushing.
 
 On macOS a few tests (the dependency snapshot, the screenshot reader, the repo doc reader) are skipped because they need
 `/proc` or GNU tools that production Linux has. Each skip prints its reason. Mark such a test with

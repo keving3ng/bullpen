@@ -9,6 +9,7 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const BASELINE_PATH = join('scripts', 'lint-baseline.json');
 const LINT_TARGETS = ['src', 'web', 'scripts', 'test', 'eslint.config.mjs'];
 const NO_RULE = '(eslint: parse error or inline directive)';
+const chosenFiles = process.argv.slice(2);
 
 function readBaseline() {
   const raw = JSON.parse(readFileSync(join(root, BASELINE_PATH), 'utf8'));
@@ -39,7 +40,7 @@ function describe(key, message) {
   return `  ${file}:${message.line}:${message.column}  ${rule}  ${message.message}`;
 }
 
-const results = await lintInBatches(root, LINT_TARGETS);
+const results = await lintInBatches(root, chosenFiles.length > 0 ? chosenFiles : LINT_TARGETS);
 const groups = groupMessages(results);
 const baseline = readBaseline();
 const newProblems = [];
@@ -53,6 +54,8 @@ for (const [key, messages] of groups) {
   if (messages.length > allowedCount) newProblems.push(...messages.map((m) => describe(key, m)));
 }
 for (const [key, { count, ticket }] of baseline) {
+  const [, file] = key.split('\t');
+  if (chosenFiles.length > 0 && !chosenFiles.includes(file)) continue;
   const actual = groups.get(key)?.length ?? 0;
   if (actual < count) shrinkable.push(`  ${key.replace('\t', '  ')}: ${count} -> ${actual} (${ticket})`);
 }
