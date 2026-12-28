@@ -6,6 +6,7 @@ const MAX_LINE_CHARS = 200;
 const MAX_QUESTION_LINE_CHARS = 2000;
 const MAX_REASON_CHARS = 160;
 const MAX_WHY_CHARS = 300;
+const NEVER_CUT = Number.POSITIVE_INFINITY;
 
 export function oneLine(text: string, max: number = MAX_LINE_CHARS): string {
   return flattenDirectiveText(text, max);
@@ -81,7 +82,7 @@ function waitingLine(brief: DailyBrief): string | undefined {
 
 export function dailyBrief(brief: DailyBrief): string {
   const lines = [`Yesterday: ${oneLine(brief.finished)}.`];
-  if (brief.problem !== undefined && brief.problem.trim() !== '') lines.push(`Problem: ${oneLine(brief.problem)}`);
+  if (brief.problem !== undefined && brief.problem.trim() !== '') lines.push(`Problem: ${oneLine(brief.problem, NEVER_CUT)}`);
   if (brief.exceptions !== undefined) lines.push(`Broke: ${oneLine(brief.exceptions)}`);
   if (brief.unread !== undefined) lines.push(`Could not check: ${oneLine(brief.unread)}`);
   if (brief.published !== undefined) lines.push(`Published since yesterday: ${oneLine(brief.published)}`);

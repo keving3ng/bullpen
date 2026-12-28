@@ -113,6 +113,17 @@ test('BULLPEN-705: serious items lead the problem line, and a usage peak since t
   assert.match(text, /^Problem: one of Bullpen's own deploys went wrong, usage peaked near its limit, .* and 180 tickets blocked over 3 days or past a check\.$/m);
 });
 
+test('BULLPEN-724: the problem line is never cut, however much went wrong at once', () => {
+  const db = openDatabase(':memory:');
+  const insert = db.prepare('INSERT INTO events (ts, actor, kind, project, ticket, payload) VALUES (?, ?, ?, ?, ?, ?)');
+  const at = new Date(BRIEF_NOW.getTime() - HOUR_MS).toISOString();
+  insert.run(at, 'bullpen', 'blocked', 'bullpen', 'BULLPEN-1', JSON.stringify({ reason: 'the self-check gave up', cause: 'custom' }));
+  const staleWaits = [{ cause: 'custom', owner: 'agent', missingOwner: false, tickets: Array.from({ length: 180 }, (_, index) => `BULLPEN-${index}`), oldestDays: 9, inconclusive: false, undated: 0, overdue: [], oldestTicket: 'BULLPEN-0', nextAction: '', lastEvidence: '' }];
+  const held = ['one', 'two'].map((text) => ({ kind: 'exception' as const, ref: text, text }));
+  const lines = buildBrief({ ...BASE, db, readings: [reading('five_hour', 0.97, RESETS_AT)], held, staleWaits, selfDeploys: [selfDeployRow({ state: 'rolled_back' })] }).split('\n');
+  assert.ok(lines.includes("Problem: one of Bullpen's own deploys went wrong, 2 alerts overnight, usage near its limit, 1 ticket stuck (kept failing, so the self-check stopped retrying) and 180 tickets blocked over 3 days or past a check."), lines.join('\n'));
+});
+
 test('golden empty brief: one line says nothing needs Kevin', () => {
   const text = briefDetail({ ...BASE, db: openDatabase(':memory:'), readings: [] });
   assert.equal(text, 'Morning brief: nothing needs you.\nNothing ran since Mon 08:00. 9 tickets are Ready.');
