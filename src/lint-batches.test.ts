@@ -57,7 +57,7 @@ test('lint runs batches one after another in capped child processes, and a crash
   const heapFlags: Array<string | undefined> = [];
   await lintInBatches(root, ['src'], (_command, args) => {
     heapFlags.push(args[0]);
-    return { status: 0, signal: null, stdout: '[]' };
+    return { status: 0, signal: null, stdout: JSON.stringify(args.slice(2).map((filePath) => ({ filePath, messages: [] }))) };
   });
   assert.ok(heapFlags.length > 1);
   assert.deepEqual(new Set(heapFlags), new Set(['--max-old-space-size=1024']));
@@ -66,4 +66,19 @@ test('lint runs batches one after another in capped child processes, and a crash
     [{ status: 134, signal: null, stdout: '' }, /batch crashed \(exit 134\)/],
   ];
   for (const [outcome, message] of crashes) await assert.rejects(lintInBatches(root, ['src'], () => outcome), message);
+  await assert.rejects(lintInBatches(root, ['src'], () => ({ status: 0, signal: null, stdout: '[]' })), /did not report/);
+});
+
+test('a symbolic link in a lint target fails lint instead of being skipped', async (t) => {
+  const root = project();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'hidden'));
+  writeFileSync(join(root, 'hidden', 'evil.mjs'), 'var a = 1;\n');
+  const { lintInBatches } = await loadLintBatches();
+  for (const target of [join('..', 'hidden', 'evil.mjs'), join('..', 'hidden')]) {
+    const link = join(root, 'src', 'linked.mjs');
+    symlinkSync(target, link);
+    await assert.rejects(lintInBatches(root, ['src']), /symbolic links are not allowed/);
+    rmSync(link);
+  }
 });

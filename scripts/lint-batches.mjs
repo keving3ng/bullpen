@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { readdirSync, statSync } from 'node:fs';
+import { lstatSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ESLint } from 'eslint';
@@ -9,10 +9,16 @@ const HEAP_LIMIT_MIB = 1024;
 const OUTPUT_LIMIT_BYTES = 256 * 1024 * 1024;
 const BATCH_SCRIPT = fileURLToPath(new URL('lint-batch.mjs', import.meta.url));
 
+function refuseSymlink(path) {
+  if (lstatSync(path).isSymbolicLink()) throw new Error(`lint: symbolic links are not allowed in lint targets: ${path}`);
+}
+
 function filesAt(path) {
+  refuseSymlink(path);
   if (!statSync(path).isDirectory()) return [path];
   return readdirSync(path, { withFileTypes: true }).flatMap((entry) => {
     const child = join(path, entry.name);
+    if (entry.isSymbolicLink()) refuseSymlink(child);
     if (entry.isDirectory()) return entry.name === 'node_modules' ? [] : filesAt(child);
     return entry.isFile() ? [child] : [];
   });
@@ -39,7 +45,11 @@ function lintBatch(root, files, spawn) {
     const reason = result.signal ?? `exit ${result.status}`;
     throw new Error(`lint: an ESLint batch crashed (${reason}) on ${files[0]} to ${files.at(-1)}`);
   }
-  return JSON.parse(result.stdout);
+  const results = JSON.parse(result.stdout);
+  const reported = new Set(results.map((each) => each.filePath));
+  const missing = files.find((file) => !reported.has(file));
+  if (missing !== undefined) throw new Error(`lint: an ESLint batch did not report ${missing}`);
+  return results;
 }
 
 export async function lintInBatches(root, targets, spawn = spawnSync) {
