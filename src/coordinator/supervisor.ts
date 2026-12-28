@@ -1524,7 +1524,9 @@ export class Supervisor {
 
   private async claim(run: ActiveRun): Promise<boolean> {
     try {
-      run.ticket = await run.lease.acquire();
+      const ticket = await run.lease.acquire();
+      if (ticket === undefined) return false;
+      run.ticket = ticket;
       this.deps.db.prepare('UPDATE runs SET claim_token = ? WHERE id = ?').run(run.lease.token, run.runId);
       run.lease.renewFirst();
       return true;
@@ -2870,7 +2872,7 @@ export class Supervisor {
     run.termination = termination;
     const child = run.child;
     if (child !== undefined) this.endAttempt(run, child);
-    if (termination.kind === 'shutdown') return;
+    if (termination.kind === 'shutdown') return run.lease.abandonRecovery();
     this.keepRunState(run, () => saveTermination(this.deps.db, this.deps.redactor, run.runId, termination));
   }
 

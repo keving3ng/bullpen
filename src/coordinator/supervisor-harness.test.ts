@@ -146,6 +146,7 @@ export interface FakeOptions {
   heartbeatError?: number;
   claimFails?: boolean | 'unreachable';
   claimLandsUnanswered?: string;
+  claimRecoveryWaitMs?: number;
   onClaimLanded?: () => unknown;
   recordVersions?: boolean;
   onTicketStateRead?: (read: number) => string | undefined;
@@ -798,7 +799,7 @@ export function makeHarness(options: FakeOptions): Harness {
     maxRunMs: options.maxRunMs ?? 60_000,
     killGraceMs: options.killGraceMs ?? 2_000,
     finalizeBackoffMs: 1,
-    claimRecoveryWaitMs: 0,
+    claimRecoveryWaitMs: options.claimRecoveryWaitMs ?? 0,
     firstRenewRetryMs: 1,
     fsOps: recordingFsOps(fsCalls, options.failKindFor, options.failUnlinkFor),
     coordExec: options.liveCoordExec === true ? createCoordExec(undefined) : recordingCoordExec(execCalls, options.killResult),

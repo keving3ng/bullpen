@@ -295,14 +295,24 @@ test('BULLPEN-242, BULLPEN-188: a run or another agent that takes the ticket dur
   }
 });
 
-test('BULLPEN-276: a run stopped during the claim recovery wait starts no coordinator and leaves no claim held', async () => {
+test('BULLPEN-276, BULLPEN-248: a run stopped during the claim recovery wait starts no coordinator and takes the claim back only to block the ticket', async () => {
   const stopRun = (): void => void h.sup.stop(String(h.db.prepare("SELECT id FROM runs WHERE status = 'running'").get()?.['id']), 'Kevin asked to stop');
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, claimLandsUnanswered: 'self', onClaimLanded: stopRun });
   const runId = await dispatchAndWait(h);
-  const retaken = h.wbCalls.filter((call) => call.method === 'claim').length > 1;
   assert.equal(h.spawns.length, 0);
-  assert.equal(writes(h.wbCalls).length > 0, retaken, 'a claim taken back is written off, and an untaken one is left alone');
-  assert.notEqual(h.runRow(runId)?.['status'], 'running');
+  assert.deepEqual(writes(h.wbCalls).map((call) => call.args.slice(1)), [[5, { status: 'blocked', blocker: STOPPED_BLOCKER }, CLAIM_TOKEN]]);
+  assert.equal(h.runRow(runId)?.['status'], 'stopped');
+});
+
+test('BULLPEN-248: a shutdown ends the claim recovery wait at once and never claims the ticket again', { timeout: 10_000 }, async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, claimLandsUnanswered: 'self', claimRecoveryWaitMs: 60_000 });
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
+  const runId = guard.runId ?? '';
+  await waitFor(() => h.events().some((e) => /taking it back in 60 s/.test(String(e.payload['message']))));
+  await h.sup.stop(runId, 'shutdown');
+  assert.equal(h.wbCalls.filter((call) => call.method === 'claim').length, 1);
+  assert.deepEqual([writes(h.wbCalls), h.wbCalls.filter((call) => call.method === 'comment'), h.spawns.length], [[], [], 0]);
+  assert.equal(h.runRow(runId)?.['status'], 'running', 'the row waits for the restart, as in any shutdown');
 });
 
 test('BULLPEN-140: a run records one started dispatch with its run id, directive, model and trigger, and a done run its delivery before closing', async () => {

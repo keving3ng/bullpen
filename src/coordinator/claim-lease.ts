@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { sleep } from '../async.js';
+import { sleep, sleepUnlessAborted } from '../async.js';
 import { isWorkbenchUnreachable, WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import { errorMessage } from '../errors.js';
@@ -52,6 +52,7 @@ export class ClaimLease {
   private claimToken = '';
   private lost = false;
   private renewal: Promise<void> | undefined;
+  private readonly recoveryWait = new AbortController();
 
   constructor(private readonly options: ClaimLeaseOptions) {}
 
@@ -59,8 +60,13 @@ export class ClaimLease {
     return this.claimToken;
   }
 
-  async acquire(): Promise<WorkbenchTicket> {
+  abandonRecovery(): void {
+    this.recoveryWait.abort();
+  }
+
+  async acquire(): Promise<WorkbenchTicket | undefined> {
     const claimed = await this.claimOrRecover();
+    if (claimed === undefined) return undefined;
     this.claimToken = claimed.claimToken;
     return claimed.ticket;
   }
@@ -120,7 +126,7 @@ export class ClaimLease {
     }
   }
 
-  private async claimOrRecover(): Promise<{ claimToken: string; ticket: WorkbenchTicket }> {
+  private async claimOrRecover(): Promise<{ claimToken: string; ticket: WorkbenchTicket } | undefined> {
     const { wb, ticketId } = this.options;
     try {
       return await wb.claim(ticketId, FIRST_LEASE_SECONDS);
@@ -130,7 +136,11 @@ export class ClaimLease {
       if (first !== 'ours') throw lostClaimError(first, error, ticketId);
       const waitMs = this.options.recoveryWaitMs ?? CLAIM_RECOVERY_WAIT_MS;
       this.options.record('warn', `claim answer lost but the claim is ours: taking it back in ${Math.round(waitMs / 1000)} s`);
-      await sleep(waitMs);
+      await sleepUnlessAborted(waitMs, this.recoveryWait.signal);
+      if (this.recoveryWait.signal.aborted) {
+        this.options.record('warn', 'shutting down before the lost claim could be taken back: the ticket keeps a claim Bullpen has no token for');
+        return undefined;
+      }
       const second = await this.lostClaimState();
       if (second !== 'ours') throw lostClaimError(second, error, ticketId);
       return wb.claim(ticketId, FIRST_LEASE_SECONDS, CLAIM_RECOVERY_REASON);
