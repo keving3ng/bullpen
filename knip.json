@@ -19,5 +19,6 @@
     "web/**/*.ts",
     "scripts/*.mjs"
   ],
-  "ignoreExportsUsedInFile": true
+  "ignoreExportsUsedInFile": true,
+  "ignoreBinaries": ["lockf"]
 }
