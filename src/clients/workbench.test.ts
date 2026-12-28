@@ -158,7 +158,8 @@ test('release with a blocker parks the ticket as blocked', async () => {
   const fake = makeFake(200, {});
   const blocker = { cause: 'user_input', reason: 'stopped', resolution: { owner: 'user', action: 'resume' } };
   await clientWith(fake).release('T-1', 'tok', 'stopped', blocker);
-  assert.deepEqual(fake.calls[0]?.body, { reason: 'stopped', to_status: 'blocked', blocker });
+  const sent = { ...blocker, resolution: { ...blocker.resolution, user_action: 'resume' } };
+  assert.deepEqual(fake.calls[0]?.body, { reason: 'stopped', to_status: 'blocked', blocker: sent });
 });
 
 test('listReady reads whether a ticket came from outside', async () => {

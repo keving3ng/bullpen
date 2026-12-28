@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { TicketState, WorkbenchTicket } from '../clients/workbench.js';
 import { openDatabase } from '../store/db.js';
+import { appendEvent } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import { closeWithRecord, isHalfReopened, reopenClosed } from './ticket-close.js';
 import type { CloseDeps } from './ticket-close.js';
@@ -20,7 +21,8 @@ function setup(status: string, refuse: (next: string) => boolean = () => false) 
   const db = openDatabase(':memory:');
   const ticket = { id: 'T-1', status, version: 1, labels: [] as string[] };
   const statuses: unknown[] = [];
-  const state = (): TicketState => ({ ticket: { ...ticket } as WorkbenchTicket, blocker: undefined, ...(status === 'blocked' ? { rawBlocker: BLOCKER } : {}) });
+  let stored: typeof BLOCKER | undefined = status === 'blocked' ? BLOCKER : undefined;
+  const state = (): TicketState => ({ ticket: { ...ticket } as WorkbenchTicket, blocker: stored, ...(stored === undefined ? {} : { rawBlocker: stored }) });
   const deps: CloseDeps = {
     db,
     redactor: new Redactor(),
@@ -35,6 +37,7 @@ function setup(status: string, refuse: (next: string) => boolean = () => false) 
         assert.ok(next === ticket.status || ALLOWED[ticket.status]?.includes(next), `strict refuses ${ticket.status} to ${next}`);
         statuses.push(next);
         ticket.status = next;
+        if ('blocker' in patch) stored = (patch['blocker'] ?? undefined) as typeof BLOCKER | undefined;
         ticket.version += 1;
         return { ...ticket } as WorkbenchTicket;
       },
@@ -59,16 +62,34 @@ test('BULLPEN-650: closing and reopening only use status moves Workbench allows'
 });
 
 test('BULLPEN-650: a half-done reopen is kept from triage and finishes on the next ask', async () => {
-  let down = false;
-  const h = setup('blocked', (next) => down && next === 'blocked');
+  for (const [name, lost, edited] of [['refused second write', 'blocked', false], ['lost reply to the first write', 'needs_spec', false], ['a later edit', 'blocked', true]] as const) {
+    let down = false;
+    const h = setup('blocked');
+    await h.close('done');
+    const write = h.deps.workbench.updateTicket;
+    h.deps.workbench.updateTicket = async (id, version, patch) => {
+      if (down && patch['status'] === lost && lost === 'blocked') throw new WorkbenchError('down', 0);
+      const written = await write(id, version, patch);
+      if (down && patch['status'] === lost) throw new WorkbenchError('reply lost', 0);
+      return written;
+    };
+    down = true;
+    assert.match(await reopenClosed(h.deps, 'T-1'), /not fully reopened/, name);
+    if (edited) h.ticket.version += 1;
+    assert.equal(isHalfReopened(h.db, 'T-1'), true, name);
+    down = false;
+    assert.equal(await reopenClosed(h.deps, 'T-1'), 'T-1 reopened as blocked', name);
+    assert.equal(isHalfReopened(h.db, 'T-1'), false, name);
+    assert.equal(h.ticket.status, 'blocked', name);
+  }
+});
+
+test('BULLPEN-650: Kevin\'s own decision ends the half-reopen exclusion', async () => {
+  const h = setup('blocked', (next) => next === 'blocked');
   await h.close('done');
-  down = true;
-  assert.match(await reopenClosed(h.deps, 'T-1'), /only partly reopened/);
-  assert.equal(isHalfReopened(h.db, 'T-1', h.ticket.version), true);
-  assert.equal(isHalfReopened(h.db, 'T-1', h.ticket.version + 1), false, 'an edit by someone else frees it for triage');
-  down = false;
-  assert.equal(await reopenClosed(h.deps, 'T-1'), 'T-1 reopened as blocked');
-  assert.equal(isHalfReopened(h.db, 'T-1', h.ticket.version), false);
+  await reopenClosed(h.deps, 'T-1');
+  appendEvent(h.db, h.deps.redactor, { actor: 'kevin', kind: 'ticket_decision', ticket: 'T-1', payload: { result: 'ready' } });
+  assert.equal(isHalfReopened(h.db, 'T-1'), false);
 });
 
 test('BULLPEN-650: a refused close from needs_spec puts the ticket back', async () => {

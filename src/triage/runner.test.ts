@@ -336,12 +336,19 @@ test('BULLPEN-452: a comment saying Kevin has not answered keeps the question op
   }
 });
 
-test('BULLPEN-650: triage leaves a half-reopened ticket alone until someone else edits it', async () => {
-  for (const [version, seen] of [[3, 0], [4, 1]] as const) {
-    const h = harness({ projects: { pour: [task('POUR-1', 2_000_000_000, { status: 'needs_spec', version })] } });
-    appendEvent(h.db, h.deps.redactor, { actor: 'leon', kind: 'ticket_reopen_started', ticket: 'POUR-1', payload: { version: 3 } });
+test('BULLPEN-650: triage never takes a half-reopened ticket or a needs_spec ticket still waiting on Kevin', async () => {
+  const waiting = (resolutionOwner: string) => ({ listedBlocker: { cause: 'user_input', reason: '', resolutionOwner } });
+  const cases: [string, Partial<WorkbenchTaskDetail>, boolean, number][] = [
+    ['half reopened, then edited', { version: 9 }, true, 0],
+    ['Kevin owns the stored blocker', waiting('user'), false, 0],
+    ['Kevin shares the stored blocker', waiting('shared'), false, 0],
+    ['an agent blocker does not keep it out', waiting('agent'), false, 1],
+  ];
+  for (const [name, fields, halfReopened, seen] of cases) {
+    const h = harness({ projects: { pour: [task('POUR-1', 2_000_000_000, { status: 'needs_spec', ...fields })] } });
+    if (halfReopened) appendEvent(h.db, h.deps.redactor, { actor: 'leon', kind: 'ticket_reopen_started', ticket: 'POUR-1', payload: {} });
     await runTriage(h.deps);
-    assert.equal(h.prompts.length, seen, `version ${version}`);
+    assert.equal(h.prompts.length, seen, name);
   }
 });
 

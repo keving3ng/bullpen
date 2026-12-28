@@ -43,6 +43,8 @@ export async function gatherOpenTickets(workbench: TriageListing): Promise<Gathe
   return gathered;
 }
 
+const KEVIN_OWNERS: readonly string[] = ['user', 'shared'];
+
 function isWaitingOnTess(ticket: WorkbenchTaskDetail): boolean {
   const blocker = ticket.listedBlocker;
   return ticket.status === BLOCKED_STATUS && ticket.labels.includes(UNDECIDED_LABEL)
@@ -55,6 +57,7 @@ export function ticketTextFingerprint(ticket: Pick<WorkbenchTaskDetail, 'title' 
 
 function needsTriage(ticket: WorkbenchTaskDetail, triaged: ReadonlySet<string>, since: number, undecided: ReadonlyMap<string, string>): boolean {
   if (ticket.claimActive || ticket.labels.includes(UNREACHABLE_LABEL)) return false;
+  if (ticket.status === NEEDS_SPEC_STATUS && KEVIN_OWNERS.includes(ticket.listedBlocker?.resolutionOwner ?? '')) return false;
   if (ticket.status === NEEDS_SPEC_STATUS && ticket.labelsUnreadable === true) return undecided.get(ticket.id.toUpperCase()) !== ticketTextFingerprint(ticket);
   if (ticket.status === NEEDS_SPEC_STATUS) return true;
   if (isWaitingOnTess(ticket)) return undecided.get(ticket.id.toUpperCase()) !== ticketTextFingerprint(ticket);

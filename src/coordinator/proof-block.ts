@@ -5,6 +5,7 @@ export type ProofLines = Record<ProofName, string>;
 
 const EMPTY_VALUES: readonly string[] = ['', 'n/a', 'n/a:'];
 const LIST_MARK = /^- /;
+const INCOMPLETE_LINE = 'tests: not verified, the run wrote only part of the Proof';
 
 function nameOf(line: string): ProofName | undefined {
   const bare = line.trim().replace(LIST_MARK, '');
@@ -26,5 +27,7 @@ export function withProofBlock(text: string, fallback: ProofLines): string {
   });
   const present = new Set(given.map(nameOf));
   const added = PROOF_NAMES.filter((name) => !present.has(name)).map((name) => `${name}: ${fallback[name]}`);
-  return [...before, PROOF_HEADER, ...filled, ...added].join('\n');
+  const gaps = added.length > 0 || filled.some((line, index) => line !== given[index]);
+  const flag = gaps && PROOF_NAMES.some((name) => present.has(name)) ? [INCOMPLETE_LINE] : [];
+  return [...before, PROOF_HEADER, ...filled, ...added, ...flag].join('\n');
 }

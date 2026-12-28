@@ -115,20 +115,21 @@ function reopeningPatch(record: ClosedRecord): Record<string, unknown> {
   };
 }
 
-function unfinishedReopenVersion(db: DatabaseSync, ticket: string): number | undefined {
-  const row = db.prepare(`SELECT kind, payload FROM events WHERE kind IN ('ticket_closed', 'ticket_reopen_started', 'ticket_reopened')
-    AND ticket = ? ORDER BY id DESC LIMIT 1`).get(ticket);
-  if (row?.['kind'] !== 'ticket_reopen_started') return undefined;
-  return (JSON.parse(String(row['payload'])) as { version: number }).version;
+export function isHalfReopened(db: DatabaseSync, ticket: string): boolean {
+  const row = db.prepare(`SELECT kind FROM events WHERE ticket = ? AND (kind IN ('ticket_closed', 'ticket_reopen_started', 'ticket_reopened')
+    OR (kind = 'ticket_decision' AND actor = 'kevin' AND json_extract(payload, '$.result') = 'ready')) ORDER BY id DESC LIMIT 1`).get(ticket);
+  return row?.['kind'] === 'ticket_reopen_started';
 }
 
-export function isHalfReopened(db: DatabaseSync, ticket: string, version: number): boolean {
-  return unfinishedReopenVersion(db, ticket) === version;
+function isParked(state: TicketState, record: ClosedRecord): boolean {
+  const { ticket, blocker } = state;
+  return ticket.status === 'needs_spec' && blocker !== undefined
+    && blocker.cause === record.previousBlocker?.['cause'] && blocker.reason === record.previousBlocker['reason'];
 }
 
 async function parkInNeedsSpec(deps: CloseDeps, ticket: string, version: number, patch: Record<string, unknown>): Promise<number> {
+  appendEvent(deps.db, deps.redactor, { actor: 'leon', kind: 'ticket_reopen_started', ticket, payload: {} });
   const parked = await deps.workbench.updateTicket(ticket, version, { ...patch, status: 'needs_spec' });
-  appendEvent(deps.db, deps.redactor, { actor: 'leon', kind: 'ticket_reopen_started', ticket, payload: { version: parked.version } });
   return parked.version;
 }
 
@@ -136,19 +137,20 @@ export async function reopenClosed(deps: CloseDeps, ticketId: string): Promise<s
   const id = ticketId.toUpperCase();
   const record = lastClosed(deps.db, id);
   if (record === undefined) return `refused: Bullpen did not close ${id}; reopen it in Workbench`;
-  let parked = unfinishedReopenVersion(deps.db, id);
+  const viaNeedsSpec = record.previousStatus === 'blocked';
   try {
     const state = await deps.workbench.getTicketState(id);
-    if (state.ticket.version !== (parked ?? record.closedVersion)) return `refused: ${id} changed since Bullpen closed it`;
+    const parked = isHalfReopened(deps.db, id) && isParked(state, record);
+    if (!parked && state.ticket.version !== record.closedVersion) return `refused: ${id} changed since Bullpen closed it`;
     const patch = reopeningPatch(record);
-    if (record.previousStatus === 'blocked') parked ??= await parkInNeedsSpec(deps, id, state.ticket.version, patch);
-    await deps.workbench.updateTicket(id, parked ?? state.ticket.version, patch);
+    const version = viaNeedsSpec && !parked ? await parkInNeedsSpec(deps, id, state.ticket.version, patch) : state.ticket.version;
+    await deps.workbench.updateTicket(id, version, patch);
     appendEvent(deps.db, deps.redactor, { actor: 'leon', kind: 'ticket_reopened', ticket: id, payload: { status: patch['status'] } });
     await commentOrLog(deps, id, `Bullpen undid its close and reopened the ticket as ${String(patch['status'])}.`);
     return `${id} reopened as ${String(patch['status'])}`;
   } catch (error) {
     if (!(error instanceof WorkbenchError)) throw error;
-    if (parked !== undefined) return `${id} is only partly reopened: it is in needs_spec, not ${record.previousStatus} (Workbench ${error.status}). Ask to reopen it again to finish.`;
+    if (viaNeedsSpec && isHalfReopened(deps.db, id)) return `${id} was not fully reopened (Workbench ${error.status}): it may be in needs_spec. Ask to reopen it again to finish.`;
     return `${id} was not reopened (Workbench ${error.status})`;
   }
 }
