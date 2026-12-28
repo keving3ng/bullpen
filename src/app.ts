@@ -1179,8 +1179,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   });
   const ticketDecisions = createTicketAnswerHandler({
     db, redactor, projects: config.projects, workbench: leonWorkbench, now,
-    handOff: async (ticket: string, why: string) => {
-      const outcome = await markHandoff({ db, redactor, workbench: leonWorkbench, now, isProtected: (each) => protectedProjectOfTicket(each, config.projects) !== undefined }, { ticket, setBy: 'kevin', why });
+    handOff: async (ticket: string, why: string, tapped: boolean) => {
+      const outcome = await markHandoff({ db, redactor, workbench: leonWorkbench, now, isProtected: (each) => protectedProjectOfTicket(each, config.projects) !== undefined }, { ticket, setBy: 'kevin', why, kevinTapped: tapped });
       return outcome.ok ? undefined : outcome.reason;
     },
     ...(approveAsks === undefined ? {} : {

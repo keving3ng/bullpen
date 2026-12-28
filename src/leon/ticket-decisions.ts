@@ -107,7 +107,7 @@ export interface TicketDecisionDeps {
   projects: readonly ProjectConfig[];
   workbench: DecisionWorkbench;
   now: () => Date;
-  handOff?: (ticket: string, why: string) => Promise<string | undefined>;
+  handOff?: (ticket: string, why: string, tapped: boolean) => Promise<string | undefined>;
   recordKevinDecision?: (ticket: string, what: string, outcome: string) => Promise<void>;
 }
 
@@ -384,7 +384,7 @@ async function writeAnswer(deps: TicketDecisionDeps, answer: TicketAnswer, said:
 
 async function handOffOnAnswer(deps: TicketDecisionDeps, state: TicketState, answer: TicketAnswer, line: string): Promise<Applied> {
   const ticket = state.ticket.id;
-  const refusal = handoffRefusal(deps, state, answer) ?? await deps.handOff?.(ticket, `Kevin chose this when asked: ${clip(answer.ask.question)}`);
+  const refusal = handoffRefusal(deps, state, answer) ?? await deps.handOff?.(ticket, `Kevin chose this when asked: ${clip(answer.ask.question)}`, answer.source === 'tap');
   if (refusal !== undefined) {
     await deps.workbench.comment(ticket, `${line} Recorded by Bullpen; not handed off: ${refusal}.`, NEXT_AGENT_NOTE);
     return { result: 'refused', reason: refusal, note: `${ticket}: the answer was recorded, but the ticket was not handed off (${refusal}).` };

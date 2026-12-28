@@ -101,15 +101,21 @@ test('BULLPEN-176: a hand-off never lifts a hold Kevin set', async () => {
   assert.equal(listActiveHolds(deps.db, NOW).length, 1);
 });
 
-for (const [setBy, lifted] of [['leon', true], ['kevin', true], ['coordinator', false]] as const) {
-  test(`BENCH-309: a hand-off set by ${setBy} ${lifted ? 'lifts' : 'leaves'} Kevin's hold on the ticket`, async () => {
+for (const [name, request, lifted] of [
+  ['Kevin\'s own tap', { setBy: 'kevin', kevinTapped: true }, true],
+  ['Kevin\'s typed reply', { setBy: 'kevin', kevinTapped: false }, false],
+  ['Leon', { setBy: 'leon' }, false],
+  ['a run', { setBy: 'coordinator' }, false],
+] as const) {
+  test(`BENCH-309: a hand-off by ${name} of a ticket Kevin holds ${lifted ? 'lifts the hold' : 'is refused and leaves the hold'}`, async () => {
     const { deps, updates } = setup({ ticket: ticket('SITE-9', { status: 'blocked', kevinHeld: true }) });
     const lifts: Array<[string, number]> = [];
     deps.workbench.kevinHold = { place: async () => true, lift: async (id, version) => { lifts.push([id, version]); return version + 1; } };
-    const outcome = await markHandoff(deps, { ticket: 'SITE-9', setBy, why: 'mine' });
-    assert.equal(outcome.ok, true);
+    const outcome = await markHandoff(deps, { ticket: 'SITE-9', why: 'mine', ...request });
+    assert.equal(outcome.ok, lifted);
     assert.deepEqual(lifts, lifted ? [['SITE-9', 3]] : []);
-    assert.equal(updates.length, 1);
+    assert.equal(updates.length, lifted ? 1 : 0);
+    assert.equal(openHandoffs(deps.db).length, lifted ? 1 : 0);
   });
 }
 

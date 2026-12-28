@@ -42,6 +42,7 @@ export interface HandoffRequest extends HandoffNotes {
   ticket: string;
   setBy: HandoffSetter;
   claimToken?: string;
+  kevinTapped?: boolean;
 }
 
 export interface HandoffDeps {
@@ -112,6 +113,7 @@ function stateRefusal(state: TicketState, request: HandoffRequest): string | und
   const { ticket } = state;
   if (CLOSED_STATUSES.includes(ticket.status)) return `${ticket.id} is already ${ticket.status}`;
   if (ticket.labelsUnreadable === true) return `the labels of ${ticket.id} cannot be read`;
+  if (ticket.kevinHeld === true && request.kevinTapped !== true) return `${ticket.id} is held by Kevin, and only his own tap on a hand-off button lifts that`;
   return state.claimActive === true && request.claimToken === undefined ? `${ticket.id} is being worked on right now; stop that run first` : undefined;
 }
 
@@ -121,7 +123,7 @@ async function labelForHandoff(workbench: HandoffDeps['workbench'], state: Ticke
     if (isForegroundHandoff(ticket)) return;
     await workbench.updateTicket(ticket.id, version, { labels: [...withoutRerouteLabels(ticket.labels), FOREGROUND_LABEL] }, request.claimToken);
   };
-  if (request.setBy !== 'coordinator' && ticket.kevinHeld === true) await writeLifted(workbench, state, label);
+  if (ticket.kevinHeld === true) await writeLifted(workbench, state, label);
   else await label(ticket.version);
 }
 
