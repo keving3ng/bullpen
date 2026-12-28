@@ -293,7 +293,7 @@ interface Plan {
   reverted: string[];
   trustedTitles: Map<string, string>;
   trustedText: Map<string, string>;
-  approvals: string[];
+  approvals: Map<string, string[]>;
   anchor: string;
   closable: string[];
   untrusted: string[];
@@ -933,17 +933,17 @@ export class ReleaseJob {
   private async trustedTicketsOf(tickets: readonly string[]): Promise<Pick<Plan, 'trustedTitles' | 'trustedText' | 'approvals'> & { unknown: string[] }> {
     const trustedTitles = new Map<string, string>();
     const trustedText = new Map<string, string>();
-    const approvals: string[] = [];
+    const approvals = new Map<string, string[]>();
     const unknown: string[] = [];
     for (const id of tickets) {
       const ticket = await this.readTicket(id);
       if (ticket === undefined) {
         unknown.push(id);
-        approvals.push(unreadableDecisionsLine(id));
+        approvals.set(id, [unreadableDecisionsLine(id)]);
         continue;
       }
       const anchor = await this.deps.isTrustedAnchor(ticket);
-      approvals.push(...kevinDecisionLines(id, ticket, anchor && hasTrustedText(ticket), (text) => this.deps.redactor.redact(text)));
+      approvals.set(id, kevinDecisionLines(id, ticket, anchor && hasTrustedText(ticket), (text) => this.deps.redactor.redact(text)));
       if (!anchor) continue;
       trustedTitles.set(id, ticket.title);
       if (hasTrustedText(ticket)) trustedText.set(id, this.deps.redactor.redact(`Description:\n${ticket.description}\nAcceptance:\n${ticket.acceptance}`));
@@ -1028,7 +1028,7 @@ export class ReleaseJob {
       KEG_AGENT: RELEASE_AGENT,
       BULLPEN_TICKET_TITLE: releaseTitle(plan.tickets),
       BULLPEN_TICKET_ACCEPTANCE: acceptance.slice(0, MAX_ACCEPTANCE_CHARS),
-      [KEVIN_DECISIONS_ENV]: joinedDecisionLines(plan.approvals, MAX_TICKET_TEXTS_CHARS),
+      [KEVIN_DECISIONS_ENV]: joinedDecisionLines(plan.tickets.flatMap((id) => plan.approvals.get(id) ?? []), MAX_TICKET_TEXTS_CHARS),
       BULLPEN_SELF_DEPLOY_ALSO: plan.tickets.filter((id) => id !== plan.anchor).join(','),
     };
   }

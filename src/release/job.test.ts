@@ -603,7 +603,7 @@ test('BULLPEN-652: only what Workbench recorded as Kevin\'s reaches the reviewer
   await h.beats(1);
   const env = h.runs[0]?.selfDeployEnv ?? {};
   const approvals = env[KEVIN_DECISIONS_ENV] ?? '';
-  assert.match(approvals, /^- BULLPEN-94: Kevin was asked "Drop the old flag\?" and answered "yes"\n- BULLPEN-95: [^\n]*question is withheld[^\n]*approves nothing\.$/);
+  assert.match(approvals, /^- BULLPEN-94: Kevin was asked "Drop the old flag\?" and answered "yes"\n- BULLPEN-95: [^\n]*question is withheld[^\n]*approves nothing and may be a refusal[^\n]*$/);
   assert.ok(!approvals.includes(edited), approvals);
   const acceptance = env['BULLPEN_TICKET_ACCEPTANCE'] ?? '';
   assert.ok(!acceptance.includes(edited), acceptance);
@@ -1001,9 +1001,11 @@ test('BULLPEN-627: while Manta rejects commits that are not on main, a refusal s
 });
 
 test('BULLPEN-201 (decision 6): a reviewer block on one ticket holds only its change: a candidate without it ships at once and closes the rest, main is joined unchanged, and the held work ships next', async () => {
-  const options: Setup = { outcomes: [blockedOn(['BULLPEN-95'])], subjects: [...SUBJECTS] };
+  const tickets = { ...ALL_WAITING, 'BULLPEN-95': { ...WAITING, decisions: [{ what: 'Remove the guard?', outcome: 'yes' }] } };
+  const options: Setup = { outcomes: [blockedOn(['BULLPEN-95'])], subjects: [...SUBJECTS], tickets };
   const h = setup(options);
   await h.beats(1);
+  assert.deepEqual(h.runs.map((run) => run.selfDeployEnv[KEVIN_DECISIONS_ENV]?.includes('BULLPEN-95')), [true, false], 'BULLPEN-652: a held ticket\'s decision leaves with it');
   assert.deepEqual(h.candidates, [{ releaseId: h.candidates[0]?.releaseId, expectedHead: HEAD, base: BASE, held: ['BULLPEN-95'], alreadyLive: [] }]);
   assert.equal(h.runs.length, 2, 'the candidate is retested and reviewed in the same beat');
   assert.equal(h.pacerAsks.length, 2, 'the candidate asks the pacer for its own credential (reviewer finding)');

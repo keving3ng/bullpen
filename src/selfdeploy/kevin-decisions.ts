@@ -15,8 +15,11 @@ export function unreadableDecisionsLine(ticketId: string): string {
   return `- ${ticketId}: some or all of Kevin's decisions could not be read from Workbench, so it is unknown whether he approved anything here.`;
 }
 
-function withheldDecisionLine(ticketId: string): string {
-  return `- ${ticketId}: a decision is recorded on this ticket, but its question is withheld because the ticket's text is not from someone trusted. It approves nothing.`;
+const PLAIN_ANSWER = /^(?:yes|no|nope|approved?|not now|not yet|keep blocked|cancel the ticket)\.?$/i;
+
+function withheldDecisionLine(ticketId: string, { outcome }: KevinDecision): string {
+  const answer = PLAIN_ANSWER.test(outcome.trim()) ? `His answer was ${quoted(outcome.trim())}.` : 'His answer is withheld.';
+  return `- ${ticketId}: a decision is recorded on this ticket, but its question is withheld because the ticket's text is not from someone trusted. ${answer} It approves nothing and may be a refusal: set needs_kevin if this ticket's change could contradict it.`;
 }
 
 function shownDecisionLines(ticketId: string, decisions: readonly KevinDecision[], redact: (text: string) => string): string[] {
@@ -25,8 +28,7 @@ function shownDecisionLines(ticketId: string, decisions: readonly KevinDecision[
 
 export function kevinDecisionLines(ticketId: string, ticket: Pick<WorkbenchTicket, 'decisions' | 'decisionsUnreadable'>, textTrusted: boolean, redact: (text: string) => string = (text) => text): string[] {
   const decisions = ticket.decisions ?? [];
-  const withheld = decisions.length === 0 ? [] : [withheldDecisionLine(ticketId)];
-  const lines = textTrusted ? shownDecisionLines(ticketId, decisions, redact) : withheld;
+  const lines = textTrusted ? shownDecisionLines(ticketId, decisions, redact) : decisions.map((decision) => withheldDecisionLine(ticketId, decision));
   return ticket.decisionsUnreadable === true ? [...lines, unreadableDecisionsLine(ticketId)] : lines;
 }
 
