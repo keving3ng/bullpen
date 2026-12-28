@@ -1,5 +1,5 @@
 import { dirname, join } from 'node:path';
-import { blockedTickets, runReviewer, toKegReview } from './reviewer.js';
+import { blockedTickets, KEVIN_DECISIONS_ENV, runReviewer, toKegReview } from './reviewer.js';
 import { unreachableLine } from './unreachable.js';
 import type { ClaudeRunner, DiffPart, ReviewFinding, ReviewTicket, ReviewVerdict } from './reviewer.js';
 import { awaitSelfDeployOutcome, DEFAULT_POLL_INTERVAL_MS, DEFAULT_POLL_TIMEOUT_MS, failureReason } from './await-outcome.js';
@@ -136,7 +136,7 @@ function settingsFrom(env: Record<string, string | undefined>): RunSettings {
   const id = required(env, 'WORKBENCH_TASK_ID');
   const givenTitle = env['BULLPEN_TICKET_TITLE']?.trim() ?? '';
   const title = givenTitle === '' ? id : givenTitle;
-  const ticket = { id, title: title.slice(0, MAX_TITLE_CHARS), acceptance: env['BULLPEN_TICKET_ACCEPTANCE'] ?? '' };
+  const ticket = { id, title: title.slice(0, MAX_TITLE_CHARS), acceptance: env['BULLPEN_TICKET_ACCEPTANCE'] ?? '', approvals: env[KEVIN_DECISIONS_ENV] ?? '' };
   const recordFile = env['BULLPEN_SELF_DEPLOY_FILE']?.trim();
   let releasePlain: ReleaseTicketInput[] | undefined;
   try {

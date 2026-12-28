@@ -756,7 +756,10 @@ When they differ (or Keg records none) it:
    the oldest trusted ticket. When Keg's list (its newest 50) already has a self-deploy of this commit that Kevin
    rejected or Keg rolled back, superseded or shipped, under any ticket, it is never resubmitted: the head is recorded as failed and Kevin hears once.
    The reviewer's ticket text lists every ticket, but only a trusted ticket's title, description and acceptance (redacted,
-   control characters removed; 6,000 characters a ticket and 30,000 together, BULLPEN-483), so it sees the decisions they record. Comments are not included; an
+   control characters removed; 6,000 characters a ticket and 30,000 together, BULLPEN-483), and only when Workbench
+   authenticated its last text editor as the creator, `human` or `claude-mac`. That text says what the change is meant
+   to do and is never Kevin's approval. His approvals are only the ticket's `decisions` as Workbench recorded them,
+   given to the reviewer in their own fence (BULLPEN-652). Comments and commit messages are never approvals. An
    untrusted ticket is named by id only, so its text never reaches the reviewer;
 4. checks autonomy again and mints a Keg credential with `workbench_task_id` = the anchor. In
    `${data}/release/<id>` (root-owned) the coord user clones the bundle into `candidate/repo` and runs `npm ci` and

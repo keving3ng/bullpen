@@ -557,6 +557,13 @@ test('BULLPEN-483: a diff that contradicts a design doc is marked for Kevin, bec
   assert.deepEqual(unreadable.posts, []);
 });
 
+test('BULLPEN-652: the release job\'s record of Kevin\'s decisions reaches the reviewer', async () => {
+  const fake = makeFake();
+  fake.deps.env = { ...fake.deps.env, BULLPEN_KEVIN_DECISIONS: '- BULLPEN-31: Kevin was asked "Drop it?" and answered "yes"' };
+  assert.equal(await runSelfDeploy(fake.deps), EXIT_OK);
+  assert.match(fake.reviewerPrompts[0] ?? '', /<kevin-decisions>\n- BULLPEN-31: Kevin was asked "Drop it\?"/);
+});
+
 test('BULLPEN-483: an important finding that ships is named in what Keg shows Kevin, never left as only small issues', async () => {
   const plain = { [RELEASE_PLAIN_ENV]: JSON.stringify({ tickets: [{ id: 'BULLPEN-31', title: 'Fix the brief', what: 'The brief now lists releases', commits: [] }] }) };
   const cases: Array<[string, unknown[], RegExp]> = [

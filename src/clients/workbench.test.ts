@@ -176,6 +176,11 @@ test('SITE-94: listReady and getTicket carry Workbench\'s dispatch hold', async 
   assert.equal((await clientWith(makeFake(200, { ...TASK_JSON, dispatch_hold: hold })).getTicket('T-1')).dispatchHold, hold.reason);
 });
 
+test('BULLPEN-652: getTicket carries the decisions Workbench recorded as Kevin\'s', async () => {
+  const decisions = [{ id: 'BR-1', what: 'Drop the flag?', outcome: 'yes' }, { what: 3, outcome: 'yes' }];
+  assert.deepEqual((await clientWith(makeFake(200, { ...TASK_JSON, decisions })).getTicket('T-1')).decisions, [{ what: 'Drop the flag?', outcome: 'yes' }]);
+});
+
 test('release posts reason with claim token', async () => {
   const fake = makeFake(200, TASK_JSON);
   await clientWith(fake).release('T-1', 'tok', 'done here');

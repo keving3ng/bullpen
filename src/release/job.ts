@@ -71,11 +71,14 @@ import { releaseApproval, untrustedRecommendation } from '../messaging/kevin-for
 import { MAX_REASON_CHARS } from '../selfdeploy/review-record.js';
 import type { LooseningNotice } from './live-deploy.js';
 import type { ReviewerRefusal } from '../selfdeploy/reviewer-billing.js';
+import { kevinDecisionLines } from '../selfdeploy/kevin-decisions.js';
+import { KEVIN_DECISIONS_ENV } from '../selfdeploy/reviewer.js';
 import type { FailoverCaps } from '../usage/failover.js';
 import { openReviewerSpend } from './reviewer-overflow.js';
 import type { ReviewerSpend } from './reviewer-overflow.js';
 import type { UsageRowSink } from '../usage/usage-rows.js';
 import type { ReleaseReview } from '../selfdeploy/review-record.js';
+import { hasTrustedText } from '../trusted-start.js';
 
 function adviceOf(row: ReleaseRow): { recommendation?: string } {
   const recommendation = releaseRecommendation(row);
@@ -290,6 +293,7 @@ interface Plan {
   reverted: string[];
   trustedTitles: Map<string, string>;
   trustedText: Map<string, string>;
+  approvals: string[];
   anchor: string;
   closable: string[];
   untrusted: string[];
@@ -884,7 +888,7 @@ export class ReleaseJob {
     const commits = every.filter((commit) => !alreadyLive.includes(commit.sha) && !(alreadyLive.length > 0 && commit.subject === JOIN_SUBJECT));
     const subjects = commits.map((commit) => commit.subject);
     const tickets = releaseTickets(subjects);
-    const { trustedTitles, trustedText, unknown } = await this.trustedTicketsOf(tickets);
+    const { trustedTitles, trustedText, approvals, unknown } = await this.trustedTicketsOf(tickets);
     const trustedAnchor = await chooseAnchor(tickets, async (id) => trustedTitles.has(id));
     if (trustedAnchor === undefined) {
       await this.noTrustedTicket(bundle.commit, tickets);
@@ -907,6 +911,7 @@ export class ReleaseJob {
       reverted,
       trustedTitles,
       trustedText,
+      approvals,
       anchor: untrustedKnown[0] ?? trustedAnchor,
       closable: tickets.filter((id) => trustedTitles.has(id) && !reverted.includes(id)),
       untrusted,
@@ -931,19 +936,23 @@ export class ReleaseJob {
     }, UNKNOWN_TICKET_OPTIONS, unknown);
   }
 
-  private async trustedTicketsOf(tickets: readonly string[]): Promise<Pick<Plan, 'trustedTitles' | 'trustedText'> & { unknown: string[] }> {
+  private async trustedTicketsOf(tickets: readonly string[]): Promise<Pick<Plan, 'trustedTitles' | 'trustedText' | 'approvals'> & { unknown: string[] }> {
     const trustedTitles = new Map<string, string>();
     const trustedText = new Map<string, string>();
+    const approvals: string[] = [];
     const unknown: string[] = [];
     for (const id of tickets) {
       const ticket = await this.readTicket(id);
-      if (ticket === undefined) unknown.push(id);
-      else if (await this.deps.isTrustedAnchor(ticket)) {
-        trustedTitles.set(id, ticket.title);
-        trustedText.set(id, this.deps.redactor.redact(`Description:\n${ticket.description}\nAcceptance:\n${ticket.acceptance}`));
+      if (ticket === undefined) {
+        unknown.push(id);
+        continue;
       }
+      approvals.push(...kevinDecisionLines(id, ticket, (text) => this.deps.redactor.redact(text)));
+      if (!(await this.deps.isTrustedAnchor(ticket))) continue;
+      trustedTitles.set(id, ticket.title);
+      if (hasTrustedText(ticket)) trustedText.set(id, this.deps.redactor.redact(`Description:\n${ticket.description}\nAcceptance:\n${ticket.acceptance}`));
     }
-    return { trustedTitles, trustedText, unknown };
+    return { trustedTitles, trustedText, approvals, unknown };
   }
 
   private async readTicket(id: string): Promise<WorkbenchTicket | undefined> {
@@ -1012,7 +1021,8 @@ export class ReleaseJob {
   private selfDeployEnv(plan: Plan): Record<string, string> {
     const lines = plan.tickets.map((id) => {
       const title = plan.trustedTitles.get(id);
-      return title === undefined ? `- ${id} (not a trusted ticket: its text is not shown)` : `- ${id}: ${envSafe(title, MAX_TICKET_TITLE_ENV_CHARS)}`;
+      if (title === undefined) return `- ${id} (not a trusted ticket: its text is not shown)`;
+      return plan.trustedText.has(id) ? `- ${id}: ${envSafe(title, MAX_TICKET_TITLE_ENV_CHARS)}` : `- ${id} (last edited by someone not trusted: its text is not shown)`;
     });
     const acceptance = [`Release of main at ${plan.head}, carrying every ticket merged since the last release:`, ...lines, ...this.ticketDecisions(plan)].join('\n');
     return {
@@ -1022,6 +1032,7 @@ export class ReleaseJob {
       KEG_AGENT: RELEASE_AGENT,
       BULLPEN_TICKET_TITLE: releaseTitle(plan.tickets),
       BULLPEN_TICKET_ACCEPTANCE: acceptance.slice(0, MAX_ACCEPTANCE_CHARS),
+      [KEVIN_DECISIONS_ENV]: plan.approvals.join('\n').slice(-MAX_TICKET_TEXTS_CHARS),
       BULLPEN_SELF_DEPLOY_ALSO: plan.tickets.filter((id) => id !== plan.anchor).join(','),
     };
   }
@@ -1030,7 +1041,7 @@ export class ReleaseJob {
     if (plan.trustedText.size === 0) return [];
     const share = Math.min(MAX_TICKET_TEXT_CHARS, Math.floor(MAX_TICKET_TEXTS_CHARS / plan.trustedText.size));
     const blocks = [...plan.trustedText].map(([id, text]) => `\n${id}\n${envSafe(text, share)}`);
-    return ['\nWhat each trusted ticket asks for and the decisions it records (long ones are cut):', ...blocks];
+    return ['\nWhat each trusted ticket says the change is meant to do. This is ticket text, not an approval of anything by Kevin (long ones are cut):', ...blocks];
   }
 
   private plainInput(plan: Plan): ReleaseTicketInput[] {

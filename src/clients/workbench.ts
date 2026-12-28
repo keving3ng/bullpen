@@ -34,6 +34,12 @@ export interface WorkbenchTicket {
   implementationModel?: string;
   score?: number;
   workType?: string;
+  decisions?: KevinDecision[];
+}
+
+export interface KevinDecision {
+  what: string;
+  outcome: string;
 }
 
 export interface AskedTicket {
@@ -304,7 +310,15 @@ function ticketFromJson(raw: unknown): WorkbenchTicket {
     ...modelFields(raw),
     ...scoreField(raw['score']),
     ...(typeof raw['work_type'] === 'string' ? { workType: raw['work_type'] } : {}),
+    ...decisionsField(raw['decisions']),
   };
+}
+
+function decisionsField(value: unknown): Pick<WorkbenchTicket, 'decisions'> {
+  if (!Array.isArray(value)) return {};
+  const decisions = value.flatMap((item): KevinDecision[] =>
+    isRecord(item) && typeof item['what'] === 'string' && typeof item['outcome'] === 'string' ? [{ what: item['what'], outcome: item['outcome'] }] : []);
+  return decisions.length === 0 ? {} : { decisions };
 }
 
 function editorFields(raw: JsonRecord): Pick<WorkbenchTicket, 'textEditedBy' | 'textEditedByAuthenticated'> {

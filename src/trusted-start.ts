@@ -12,6 +12,10 @@ export function hasTrustedCreator(ticket: Pick<WorkbenchTicket, 'createdBy' | 'c
   return (scoped || TRUSTED_START_CREATORS.includes(ticket.createdBy)) && ticket.createdByAuthenticated === true;
 }
 
+export function hasTrustedText({ createdBy, textEditedBy, textEditedByAuthenticated }: Pick<WorkbenchTicket, 'createdBy' | 'textEditedBy' | 'textEditedByAuthenticated'>): boolean {
+  return textEditedByAuthenticated === true && textEditedBy !== undefined && (textEditedBy === createdBy || TRUSTED_START_CREATORS.includes(textEditedBy));
+}
+
 export function isTrustedCreatorStart(ticket: Pick<WorkbenchTicket, 'createdBy' | 'createdByAuthenticated' | 'labels' | 'labelsUnreadable' | 'projectId'>): boolean {
   return hasTrustedCreator(ticket) && !hasHumanHold(ticket);
 }

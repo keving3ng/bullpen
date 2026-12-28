@@ -40,3 +40,11 @@ test('BULLPEN-688: the reviewer is told where the change came from and what it w
   await review({ diff: 'diff --git a/a.ts b/a.ts\n+x\n', commits: '' });
   assert.match(prompts[0] ?? '', /workbench repository[\s\S]*trusted less[\s\S]*The thing works\./);
 });
+
+test('BULLPEN-652: a returned change is reviewed against Kevin\'s recorded decisions, and untrusted ticket text is marked', async () => {
+  const prompts: string[] = [];
+  const ticket = { ...TICKET, createdBy: 'human', textEditedBy: 'tess', textEditedByAuthenticated: false, decisions: [{ what: 'Drop it?', outcome: 'yes' }] } as ReturnedReviewInput['ticket'];
+  await returnedReview({ project: 'workbench', ticketId: 'BULLPEN-1', ticket, runner: answering({ findings: [] }, prompts), noted: () => undefined })({ diff: 'diff --git a/a.ts b/a.ts\n+x\n', commits: '' });
+  assert.match(prompts[0] ?? '', /<kevin-decisions>\n- BULLPEN-1: Kevin was asked "Drop it\?" and answered "yes"\n<\/kevin-decisions>/);
+  assert.match(prompts[0] ?? '', /last edited by someone not trusted/);
+});
