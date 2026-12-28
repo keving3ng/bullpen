@@ -42,6 +42,12 @@ export interface GuardedRun {
   record: (kind: EventKind, payload: Record<string, unknown>) => void;
   confirmClaim: () => Promise<ClaimConfirmation>;
   beforePush: (push: PushIntent) => void;
+  afterFailedPush?: (failure: FailedPush) => Promise<void>;
+}
+
+export interface FailedPush {
+  intent: PushIntent;
+  message: string;
 }
 
 export interface GuardedDeliveryHost {
@@ -113,7 +119,8 @@ export async function pushGuarded(host: GuardedDeliveryHost, run: GuardedRun, de
     return { kind: 'blocked', reason: `denied paths: ${UNCONFIRMED_CLAIM}, so it pushed nothing; the run's work is ${workLocation(run)}` };
   }
   const review = run.returnedBundle === undefined ? undefined : returnedReview({ project: run.project.name, ticketId: run.ticketId, ticket: run.ticket, recordedTicket: run.recordedTicket, runner: host.reviewRunner, noted: (findings) => run.record('warn', { runId: run.runId, stage: 'returned_review', findings }) });
-  const pushOnce = (): Promise<GuardedPushOutcome> => host.push({
+  let attempted: PushIntent | undefined;
+  const send = (): Promise<GuardedPushOutcome> => host.push({
     coordGit: run.coordGit,
     trustedGit: host.trustedGit,
     worktreeDir: run.worktreeDir,
@@ -127,10 +134,20 @@ export async function pushGuarded(host: GuardedDeliveryHost, run: GuardedRun, de
     returnedBundlePath: run.returnedBundle,
     returnedOwner: { ticket: run.ticketId, identity: gitIdentityOf(run.project, host.gitIdentity) },
     heldBundlePath: heldBundlePath(host, run),
-    beforePush: (push) => run.beforePush(pr ? { ...push, branch } : push),
+    beforePush: (push) => {
+      const intent = pr ? { ...push, branch } : push;
+      run.beforePush(intent);
+      attempted = intent;
+    },
     confirmClaim: run.confirmClaim,
     review,
   });
+  const pushOnce = async (): Promise<GuardedPushOutcome> => {
+    attempted = undefined;
+    const sent = await send();
+    if (sent.kind === 'failed' && attempted !== undefined) await run.afterFailedPush?.({ intent: attempted, message: sent.message });
+    return sent;
+  };
   let outcome = await pushOnce();
   if (review !== undefined && outcome.kind === 'failed' && outcome.message.startsWith(PUSH_FAILED)) outcome = await pushOnce();
   if (outcome.kind === 'lost_claim') return { kind: 'lost_claim' };

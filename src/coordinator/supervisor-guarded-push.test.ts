@@ -766,17 +766,54 @@ test('BULLPEN infra path: an unattended start needs no tap only for Kevin\'s own
   }
 });
 
-test('BULLPEN-669: a stop during delivery is refused as too late, never reported as stopped', async () => {
+function stopActiveRun(h: Harness, stops: Promise<string>[]): void {
+  const runId = h.sup.activeRuns()[0]?.runId ?? '';
+  stops.push(h.sup.stop(runId, 'Kevin said so').then(() => 'stopped', (error: unknown) => String(error)));
+}
+
+test('BULLPEN-669: a stop after Bullpen\'s push started is refused as too late, never reported as stopped', async () => {
   const stops: Promise<string>[] = [];
-  const h: Harness = deniedHarness({
-    onGuardedPush: () => {
-      const runId = h.sup.activeRuns()[0]?.runId ?? '';
-      stops.push(h.sup.stop(runId, 'Kevin said so').then(() => 'stopped', (error: unknown) => String(error)));
-    },
-  });
+  const h: Harness = deniedHarness({ onPushStarted: async () => stopActiveRun(h, stops) });
   const runId = await dispatchAndWait(h);
   assert.match(await (stops[0] ?? Promise.resolve('never asked')), /too late to stop run/);
   assert.deepEqual([h.runRow(runId)?.['status'], patches(h).at(-1)?.['status']], ['done', 'done']);
+});
+
+test('BULLPEN-708: a stop before Bullpen\'s push is saved at once and prevents the push', async () => {
+  const stops: Promise<string>[] = [];
+  const saved: unknown[] = [];
+  let pushes = 0;
+  const h: Harness = deniedHarness({
+    onGuardedPush: () => {
+      stopActiveRun(h, stops);
+      saved.push(JSON.parse(String(h.db.prepare("SELECT value FROM run_facts WHERE name = 'finishingBegun'").get()?.['value'])).kind);
+    },
+    onPushStarted: async () => { pushes += 1; },
+  });
+  const runId = await dispatchAndWait(h);
+  assert.equal(await stops[0], 'stopped');
+  assert.deepEqual([saved, pushes, h.runRow(runId)?.['status'], patches(h).at(-1)?.['status']], [['stopped'], 0, 'stopped', 'blocked']);
+});
+
+test('BULLPEN-708: after a failed push a stop is honoured only when the push is known not to have landed', async () => {
+  const moved = '3'.repeat(40);
+  for (const [name, message, mainHead, answer, status] of [
+    ['rejected', 'git push to refs/heads/main failed (exit 1): ! [rejected] (fetch first)', moved, /^stopped$/, 'stopped'],
+    ['main unchanged', 'git push to refs/heads/main failed (exit 128): connection reset', MAIN_BEFORE, /^stopped$/, 'stopped'],
+    ['main moved, cause unknown', 'git push to refs/heads/main failed (exit 128): connection reset', moved, /too late/, 'blocked'],
+  ] as const) {
+    const stops: Promise<string>[] = [];
+    const h: Harness = deniedHarness({
+      guardedOutcome: { kind: 'failed', message, commit: CHECKED },
+      gitResult: mainListing([mainHead]),
+      onGit: async (args) => {
+        if (args.includes('--force') && args.includes('branch') && stops.length === 0) stopActiveRun(h, stops);
+      },
+    });
+    const runId = await dispatchAndWait(h);
+    assert.match(await (stops[0] ?? Promise.resolve('never asked')), answer, name);
+    assert.equal(h.runRow(runId)?.['status'], status, name);
+  }
 });
 
 test('BULLPEN-662: a run that reported done but was blocked at delivery is not listed under Done today', async () => {

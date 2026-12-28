@@ -502,6 +502,7 @@ const RESTART_POINTS = [
   { step: 'result delivery', facts: { finishingBegun: FINISHED, finalDecision: FINISHED }, ticket: 'in_progress', writes: ['done'], status: 'done' },
   { step: 'after the ticket write, before it was recorded', facts: { finishingBegun: FINISHED, finalDecision: FINISHED }, ticket: 'done', writes: [], status: 'ticket_changed' },
   { step: 'report and cleanup', facts: { finishingBegun: FINISHED, finalDecision: FINISHED, resultWritten: true }, ticket: 'done', writes: [], status: 'done' },
+  { step: 'delivery after a stop before the push (BULLPEN-708)', facts: { finishingBegun: { kind: 'stopped', reason: 'Kevin said so' } }, ticket: 'in_progress', writes: ['blocked'], status: 'stopped' },
 ];
 
 for (const point of RESTART_POINTS) {
