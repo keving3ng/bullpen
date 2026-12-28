@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { deliveryModeOf } from '../config.js';
+import { deliveryModeOf, hasGuardedPush } from '../config.js';
 import type { AppConfig, ProjectConfig } from '../config.js';
-import { parsePullUrl, pullUrlOf, repoSlugOf } from '../clients/github-pulls.js';
+import { parsePullUrl, pullUrlOf, repoSlugOf, slugText } from '../clients/github-pulls.js';
 import type { GitHubPullReader } from '../clients/github-pulls.js';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { TicketState, WorkbenchClient, WorkbenchQuestionClient, WorkbenchTicket } from '../clients/workbench.js';
@@ -15,14 +15,33 @@ import type { DeployHistory } from './merge-deploy.js';
 import type { RedeployBar } from './deploy-retry.js';
 import { coordinatorAgent } from './paths.js';
 import { evaluatePull, insertPrWatch, prOpenPatch, PR_REVIEW_STATUS, waitsOnPull } from './pr-watch.js';
-import type { PrStep, PrWatchRow } from './pr-watch.js';
+import type { PrBlocked, PrOutcome, PrStep, PrWatchRow } from './pr-watch.js';
+import { fixProgress, fixRequestOf, FIX_SOURCE, openFindings } from './gauntlet.js';
+import type { FixRequest } from './gauntlet.js';
+import type { PullRef, PullView } from '../clients/github-pulls.js';
 import type { Presentation } from './presentation.js';
 
 const REVIEW_REFUSED_STATUS = 'review_refused';
+const READY_STATUS = 'ready';
 const HTTP_FORBIDDEN = 403;
+const EVERY_COMMENT = Number.MAX_SAFE_INTEGER;
+const REQUEUED_STATUS = FINAL_STATUS.requeued;
 
 type DoneDecision = Extract<Decision, { kind: 'done' }>;
-type DecidedPull = Extract<Decision, { kind: 'done' | 'blocked' }>;
+
+interface CheckedPull {
+  ref: PullRef;
+  pull: PullView;
+  step: PrStep;
+}
+
+function guardedDecision(url: string): PrBlocked {
+  return { kind: 'blocked', reason: `pull request ${url} has Gauntlet findings, and this project's guarded runs cannot continue an open branch; see the Gauntlet comment on this ticket` };
+}
+
+function lastRoundDecision(url: string): PrBlocked {
+  return { kind: 'blocked', reason: `pull request ${url} still has Gauntlet findings after its last review round; see the Gauntlet comment on this ticket` };
+}
 
 export interface PrRun {
   runId: string;
@@ -73,7 +92,7 @@ export class PrDelivery {
     }
     let step: PrStep | undefined;
     try {
-      step = await this.checkPull(run.project, run.ticketId, url);
+      step = (await this.checkPull(run.project, run.ticketId, url)).step;
     } catch (error) {
       run.record('error', { runId: run.runId, stage: 'pr_check', message: errorMessage(error) });
     }
@@ -107,10 +126,52 @@ export class PrDelivery {
     if (project === undefined || deliveryModeOf(project) !== 'pr') {
       return { kind: 'failed', decision: { kind: 'blocked', reason: `pull request ${row.pr_url}: project ${row.project} is no longer a PR-mode project in projects.json, so Bullpen stopped watching it` } };
     }
-    return this.checkPull(project, row.ticket, row.pr_url);
+    const checked = await this.checkPull(project, row.ticket, row.pr_url);
+    return checked.step.kind === 'wait' ? this.checkOpenPull(project, row, checked) : checked.step;
   }
 
-  async finishWatch(row: PrWatchRow, merged: DecidedPull): Promise<boolean> {
+  private async checkOpenPull(project: ProjectConfig, row: PrWatchRow, checked: CheckedPull): Promise<PrStep> {
+    const reviewed = await this.reviewStep(row, checked);
+    if (reviewed?.kind === 'fix' && hasGuardedPush(project)) return { kind: 'failed', decision: guardedDecision(pullUrlOf(checked.ref)) };
+    return reviewed ?? { kind: 'wait' };
+  }
+
+  private async reviewStep(row: PrWatchRow, { ref, pull }: CheckedPull): Promise<PrStep | undefined> {
+    const comments = await this.host.workbench(coordinatorAgent(row.project, row.ticket)).listComments(row.ticket, EVERY_COMMENT);
+    const findings = openFindings(comments, { repo: slugText(ref.slug), number: ref.number, headSha: pull.headSha });
+    if (findings === undefined) return undefined;
+    const url = pullUrlOf(ref);
+    if (findings.isLastRound) return { kind: 'failed', decision: lastRoundDecision(url) };
+    if (fixProgress(this.host.db, row.ticket, url) === 'started') return undefined;
+    return { kind: 'fix', decision: { kind: 'fix', request: fixRequestOf(url, pull.headRef, findings) } };
+  }
+
+  private async queueFix(row: PrWatchRow, state: TicketState, request: FixRequest): Promise<boolean> {
+    const context = { project: row.project, ticket: row.ticket };
+    const wb = this.host.workbench(coordinatorAgent(row.project, row.ticket));
+    if (fixProgress(this.host.db, row.ticket, request.url) === 'none') {
+      this.host.event('ticket_decision', { ...context, payload: { ticket: row.ticket, source: FIX_SOURCE, result: 'intent', ...request } });
+    }
+    try {
+      await wb.updateTicket(row.ticket, state.ticket.version, { status: READY_STATUS, blocker: null });
+    } catch (error) {
+      if (state.ticket.status === PR_REVIEW_STATUS && isForbidden(error)) {
+        await this.endRefusedReviewWatch(row, errorMessage(error));
+        return true;
+      }
+      this.host.event('error', { ...context, payload: { runId: row.run_id, stage: 'pr_check', message: `could not queue the Gauntlet fix run, retrying at the next check: ${errorMessage(error)}` } });
+      return false;
+    }
+    this.host.endRow(row.run_id, REQUEUED_STATUS, 'requeued');
+    try {
+      await wb.comment(row.ticket, `Bullpen: Gauntlet asked for changes on ${request.url}, so the ticket moved to Ready for one fix run on the same branch.`);
+    } catch (error) {
+      this.host.event('error', { ...context, payload: { runId: row.run_id, stage: 'pr_comment', message: errorMessage(error) } });
+    }
+    return true;
+  }
+
+  async finishWatch(row: PrWatchRow, merged: PrOutcome): Promise<boolean> {
     const context = { project: row.project, ticket: row.ticket };
     const wb = this.host.workbench(coordinatorAgent(row.project, row.ticket));
     let state: TicketState;
@@ -121,11 +182,21 @@ export class PrDelivery {
       return false;
     }
     const redact = (text: string): string => this.host.redactor.redact(text);
+    if (merged.kind === 'fix' && waitsOnPull({ status: state.ticket.status, blocker: state.blocker }, row.pr_url)) {
+      return this.queueFix(row, state, merged.request);
+    }
+    if (merged.kind === 'fix' && state.ticket.status === READY_STATUS && fixProgress(this.host.db, row.ticket, merged.request.url) === 'requested') {
+      this.host.endRow(row.run_id, REQUEUED_STATUS, 'requeued');
+      return true;
+    }
+    if (merged.kind === 'fix') {
+      this.endChangedTicketWatch(row, state);
+      return true;
+    }
     const next = merged.kind === 'done' ? await this.afterMergeDecision(row, merged, state) : merged;
     const resumed = next.kind === 'blocked' && next.deployRetry !== undefined && ticketHolds(state, next, redact);
     if (!resumed && !waitsOnPull({ status: state.ticket.status, blocker: state.blocker }, row.pr_url)) {
-      this.host.event('error', { ...context, payload: { runId: row.run_id, stage: 'pr_check', message: `ticket no longer waits on ${row.pr_url} (now ${state.ticket.status}) before it was decided; not overwritten` } });
-      this.host.endRow(row.run_id, this.host.ticketChangedStatus, this.host.ticketChangedStatus);
+      this.endChangedTicketWatch(row, state);
       return true;
     }
     if (next.kind !== 'done' && next.kind !== 'blocked') return false;
@@ -154,6 +225,11 @@ export class PrDelivery {
     this.host.endRow(row.run_id, FINAL_STATUS[next.kind], next.kind);
     if (next.kind === 'done') this.afterMerged(row, next);
     return true;
+  }
+
+  private endChangedTicketWatch(row: PrWatchRow, state: TicketState): void {
+    this.host.event('error', { project: row.project, ticket: row.ticket, payload: { runId: row.run_id, stage: 'pr_check', message: `ticket no longer waits on ${row.pr_url} (now ${state.ticket.status}) before it was decided; not overwritten` } });
+    this.host.endRow(row.run_id, this.host.ticketChangedStatus, this.host.ticketChangedStatus);
   }
 
   private async afterMergeDecision(row: PrWatchRow, merged: DoneDecision, state: TicketState): Promise<Decision> {
@@ -207,7 +283,7 @@ export class PrDelivery {
     return undefined;
   }
 
-  private async checkPull(project: ProjectConfig, ticketId: string, url: string): Promise<PrStep> {
+  private async checkPull(project: ProjectConfig, ticketId: string, url: string): Promise<CheckedPull> {
     const reader = this.host.reader;
     if (reader === undefined) throw new Error('no GitHub pull request reader is configured');
     const ref = parsePullUrl(url, project.repo);
@@ -215,7 +291,7 @@ export class PrDelivery {
     const token = await this.host.githubToken(project);
     const pull = await reader.readPull(ref, token);
     const checks = pull.merged || pull.state === 'closed' ? undefined : await reader.readChecks(ref.slug, pull.headSha, token);
-    return evaluatePull(pull, checks, { ticketId, ref });
+    return { ref, pull, step: evaluatePull(pull, checks, { ticketId, ref }) };
   }
 
   private async endRefusedReviewWatch(row: PrWatchRow, message: string): Promise<void> {

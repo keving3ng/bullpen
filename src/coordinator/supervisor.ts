@@ -31,6 +31,7 @@ import type { GuardedDeliveryHost, GuardedRun } from './guarded-delivery.js';
 import { createGitRunner } from './git.js';
 import { PR_REVIEW_OUTCOME, PR_REVIEW_STATUS, PrWatches } from './pr-watch.js';
 import { PrDelivery } from './pr-delivery.js';
+import { gauntletFixNote } from './gauntlet.js';
 import type { PrRun } from './pr-delivery.js';
 import { plainTitle, recordTicketSummary } from '../store/ticket-summaries.js';
 import { recordWriteup } from '../store/writeups.js';
@@ -2865,7 +2866,7 @@ export class Supervisor {
     const deadlockNote = this.deps.config.actThenTell ? deadlockPromptNote(this.deps.db, ticket.id) : '';
     const depsNote = run.depsReady ? DEPS_READY_NOTE : '';
     const visualNote = !run.visualAllowed && run.model !== undefined && !isOpusModel(run.model) ? CHEAPER_MODEL_VISUAL_NOTE : '';
-    const resumeNote = configChangeResumeNote(this.deps.db, ticket.id) + deployRetryResumeNote(deploysOnMerge(run.project) ? run.deployOnly : activeDeployRetry(this.deps.db, ticket.id));
+    const resumeNote = configChangeResumeNote(this.deps.db, ticket.id) + deployRetryResumeNote(deploysOnMerge(run.project) ? run.deployOnly : activeDeployRetry(this.deps.db, ticket.id)) + (run.deployOnly === undefined ? gauntletFixNote(this.deps.db, ticket.id) : '');
     const base = buildCoordinatorPrompt(ticket, run.project, run.directive, this.deps.config.liveCheck, this.mayRedeployRun(run), run.deployOnly !== undefined) + this.lessonNote(run) + run.assumptionNote + this.limitsNote(run, budgetUsd) + visualNote + depsNote + deadlockNote + resumeNote + reworkPromptNote(this.deps.db, ticket.id) + priorNote;
     const restarted = run.restartNote === undefined ? base : `${base}\n${RESTART_HEADING}\n${RESTART_PREAMBLE} Why: ${run.restartNote}\n`;
     const prompt = run.modelRetryNote === undefined ? restarted : `${restarted}\n${MODEL_RETRY_HEADING}\n${MODEL_RETRY_PREAMBLE} ${fenceUntrusted('coordinator', run.modelRetryNote)}\n`;

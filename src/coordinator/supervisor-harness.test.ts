@@ -13,7 +13,7 @@ import { Redactor } from '../store/redact.js';
 import { seedDirectiveZero } from '../directives.js';
 import type { FailoverCaps } from '../usage/failover.js';
 import { WorkbenchError } from '../clients/workbench.js';
-import type { AgentRunReport, DeliveryRecord, DispatchRecord, WorkbenchAudit, WorkbenchClient, WorkbenchTicket, TicketBlocker, WorkbenchTaskDetail } from '../clients/workbench.js';
+import type { AgentRunReport, DeliveryRecord, DispatchRecord, WorkbenchAudit, WorkbenchClient, WorkbenchTicket, TicketBlocker, WorkbenchTaskDetail, WorkbenchComment } from '../clients/workbench.js';
 import type { AppConfig, CoordUser, DeliveryMode, GitIdentity, GithubTokenSecretName, ProjectDeploy } from '../config.js';
 import type { ChecksView, GitHubPullOpener, GitHubPullReader, PullView } from '../clients/github-pulls.js';
 import type { GuardedPushInput, GuardedPushOutcome, SeedBundle, SeedInput } from './guarded-push.js';
@@ -117,6 +117,7 @@ export interface FakeOptions {
   pullViews?: (PullView | Error)[];
   openPulls?: string[] | Error;
   pullChecks?: ChecksView;
+  ticketComments?: WorkbenchComment[] | Error;
   directMainCommits?: string[] | Error;
   overpourWorkbenchProject?: string;
   overpourDeploy?: ProjectDeploy;
@@ -170,6 +171,7 @@ export interface FakeOptions {
   onClaim?: () => unknown;
   getTicketFails?: boolean;
   updateErrors?: number[];
+  lostUpdateReply?: boolean;
   releaseErrors?: number[];
   heartbeatDelayMs?: number;
   maxRunMs?: number;
@@ -350,6 +352,7 @@ function fakeWorkbench(calls: WbCall[], options: FakeOptions, states: FakeTicket
         await options.beforeUpdate?.();
         if (typeof patch['status'] === 'string') states.set(id, { status: patch['status'], blocker: blockerIn(patch), ...(typeof patch['result'] === 'string' ? { result: patch['result'] } : {}) });
         await options.afterUpdate?.();
+        if (options.lostUpdateReply === true && patch['status'] === 'ready') throw new WorkbenchError('reply lost', 0);
         return makeTicket();
       },
       async claim(id, leaseSeconds, reason) {
@@ -397,8 +400,10 @@ function fakeWorkbench(calls: WbCall[], options: FakeOptions, states: FakeTicket
         record('listTasks');
         return options.openTickets ?? [];
       },
-      async listComments() {
-        throw new Error('not used');
+      async listComments(_id: string, limit: number) {
+        const comments = options.ticketComments ?? [];
+        if (comments instanceof Error) throw comments;
+        return limit <= 0 ? [] : comments.slice(-limit);
       },
       async getTicketState(id) {
         record('getTicketState', id);

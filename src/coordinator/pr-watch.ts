@@ -3,6 +3,7 @@ import { prBranchFor, revertBranchFor } from '../config.js';
 import type { ChecksView, PullRef, PullView } from '../clients/github-pulls.js';
 import { pullUrlOf, slugText } from '../clients/github-pulls.js';
 import type { Decision } from './finalize.js';
+import type { FixRequest } from './gauntlet.js';
 import { errorMessage } from '../errors.js';
 
 export const PR_REVIEW_STATUS = 'review';
@@ -32,9 +33,13 @@ export interface PrExpectation {
   ref: PullRef;
 }
 
+export type PrBlocked = Extract<Decision, { kind: 'blocked' }>;
+export type PrOutcome = Extract<Decision, { kind: 'done' }> | PrBlocked | { kind: 'fix'; request: FixRequest };
+
 export type PrStep =
   | { kind: 'merged'; decision: Extract<Decision, { kind: 'done' }> }
-  | { kind: 'failed'; decision: Extract<Decision, { kind: 'blocked' }> }
+  | { kind: 'failed'; decision: PrBlocked }
+  | { kind: 'fix'; decision: Extract<PrOutcome, { kind: 'fix' }> }
   | { kind: 'wait' };
 
 function failed(url: string, why: string): PrStep {
@@ -99,7 +104,7 @@ export interface PrWatchHost {
   now: () => Date;
   intervalMs: number;
   check: (row: PrWatchRow) => Promise<PrStep>;
-  finish: (row: PrWatchRow, decision: Extract<Decision, { kind: 'done' | 'blocked' }>) => Promise<boolean>;
+  finish: (row: PrWatchRow, outcome: PrOutcome) => Promise<boolean>;
   logError: (row: PrWatchRow | undefined, message: string) => void;
 }
 
@@ -150,7 +155,7 @@ export class PrWatches {
     } catch (error) {
       if (row.unreachable_since === null) {
         setUnreachable(this.host.db, row.run_id, this.host.now().toISOString());
-        this.host.logError(row, `GitHub did not answer about ${row.pr_url}: ${errorMessage(error)}`);
+        this.host.logError(row, `could not check ${row.pr_url}: ${errorMessage(error)}`);
       }
       return;
     }
