@@ -385,6 +385,21 @@ test('BULLPEN-493: a prototype is photographed only at its registered address (s
   }
 });
 
+test('BULLPEN-493: a failed prototype address lookup takes no picture and logs why', async () => {
+  const prototype: ProjectConfig = { ...KEG_PROJECT, name: 'proto-gut', prototype: 'gut', healthUrl: undefined } as ProjectConfig;
+  const f = fixture({ calls: [] });
+  const logged: string[] = [];
+  const gate = new LiveCheckGate({
+    ...f.deps,
+    prototypeAddress: async () => { throw new Error('Keg timed out'); },
+    redact: (text) => text.replace('Keg', '[redacted]'),
+    log: (_runId, kind, message) => { logged.push(`${kind}: ${message}`); },
+  });
+  assert.equal(await gate.photographOnRequest(prototype), undefined);
+  assert.deepEqual(logged, ['live_check_screenshot: no screenshot: could not look up prototype gut: [redacted] timed out']);
+  assert.deepEqual(f.fetched, []);
+});
+
 test('BULLPEN-493: a prototype page\'s redirects and subresources cannot leave its registered address (security)', async () => {
   const address = 'https://gut.protos.keg.example.test';
   const elsewhere = ['other.protos.keg.example.test:443', 'gut.protos.keg.example.test:8410', 'workbench:80', '127.0.0.1:8410'];

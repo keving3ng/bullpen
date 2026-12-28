@@ -494,7 +494,13 @@ export class LiveCheckGate {
   }
 
   private async prototypeOrigin(runId: string, name: string): Promise<string | undefined> {
-    const address = await this.deps.prototypeAddress?.(name);
+    let address: string | undefined;
+    try {
+      address = await this.deps.prototypeAddress?.(name);
+    } catch (error) {
+      this.deps.log(runId, 'live_check_screenshot', `no screenshot: could not look up prototype ${name}: ${this.deps.redact(errorMessage(error))}`);
+      return undefined;
+    }
     const origin = address === undefined ? undefined : registeredPrototypeOrigin(name, address);
     if (origin === undefined) this.deps.log(runId, 'live_check_screenshot', `no screenshot: Keg has no registered address for prototype ${name}`);
     return origin;
