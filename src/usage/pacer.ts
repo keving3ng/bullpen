@@ -81,6 +81,7 @@ export interface RunLimits {
 }
 export const DEFAULT_RUN_LIMITS: RunLimits = { daytime: 3, sprint: 3 };
 const P0_PRIORITY = 0;
+const WEEK_USED_UP = 0.98;
 const PAUSE_MARGIN_S = 120;
 const DEFAULT_PAUSE_S = 30 * 60;
 const PROBE_INTERVAL_MS = 5 * 60_000;
@@ -434,6 +435,12 @@ export class Pacer {
     const { pausedUntil, reason } = this.pauseState();
     if (pausedUntil === undefined || pausedUntil <= nowSeconds(this.deps.now())) return false;
     return reason === LIMIT_HIT_REASON || reason?.endsWith(REJECTED_REASON_SUFFIX) === true;
+  }
+
+  limitReached(): boolean {
+    if (this.limitRejected()) return true;
+    const week = latestReadings(this.deps.db, this.deps.now()).find((reading) => reading.window === 'seven_day');
+    return week !== undefined && week.utilization >= WEEK_USED_UP;
   }
 
   onLimitHit(resetsAt: number | undefined): void {

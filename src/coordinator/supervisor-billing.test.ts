@@ -1101,3 +1101,25 @@ test('BULLPEN-697: ticket runs stop at the amount minus the reserve while the re
   assert.deepEqual(await h.sup.dispatch(AUTONOMOUS), { ok: false, reason: 'usage_paused' });
   assert.deepEqual(await h.sup.autonomousClaudeAuth(1), { kind: 'api_key', key: OVERFLOW_KEY, budgetUsd: 10 });
 });
+
+test('BULLPEN-697: ticket runs and the release reviewer use the API credit only once the subscription limit is really reached', async () => {
+  const now = new Date('2026-12-28T17:00:00Z');
+  const resetsAt = now.getTime() / 1000 + 5 * 24 * 60 * 60;
+  const cases: [string, 'five_hour' | 'seven_day', number, 'allowed' | 'allowed_warning' | 'rejected', boolean][] = [
+    ['five-hour warning', 'five_hour', 0.9, 'allowed_warning', false],
+    ['daytime reserve', 'five_hour', 0.6, 'allowed', false],
+    ['week below 98%', 'seven_day', 0.97, 'allowed', false],
+    ['week at 98%', 'seven_day', 0.98, 'allowed', true],
+    ['rejected', 'five_hour', 1, 'rejected', true],
+  ];
+  for (const [name, window, utilization, status, spends] of cases) {
+    const pacerFor = (db: DatabaseSync): Pacer => new Pacer({ db, redactor: new Redactor(), tz: 'America/Toronto', now: () => now, probe: undefined, limits: { daytime: 3, sprint: 3 } });
+    const h = makeHarness({ fixture: 'stream-overflow-ok.jsonl', result: DONE_RESULT, now, pacer: pacerFor, failoverCaps: API_CREDIT_ONLY });
+    new Pacer({ db: h.db, redactor: new Redactor(), tz: 'America/Toronto', now: () => now, probe: undefined }).observe([{ window, utilization, resetsAt, status, observedAt: now.toISOString(), source: 'leon' }]);
+    assert.equal(await h.sup.apiCreditReady(2), spends, name);
+    assert.equal((await h.sup.autonomousClaudeAuth(1, { skipWeeklyPace: true }))?.kind === 'api_key', spends, name);
+    const guard = await h.sup.dispatch(AUTONOMOUS);
+    assert.equal(guard.ok, spends, name);
+    if (guard.runId !== undefined) await h.sup.whenIdle(guard.runId);
+  }
+});

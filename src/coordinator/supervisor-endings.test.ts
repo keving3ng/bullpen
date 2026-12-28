@@ -735,7 +735,7 @@ test('BULLPEN-278: with every early gate shut they answer in order, P0 lifts non
     ticketLabels: ['human-only'],
     dispatchHold: () => healing,
     releaseHold: () => release,
-    pacer: () => ({ admit: async () => pacing, observe: () => undefined, onLimitHit: () => undefined }),
+    pacer: () => ({ admit: async () => pacing, observe: () => undefined, onLimitHit: () => undefined, limitReached: () => false }),
   });
   let pacing: PacerDecision = PAUSED;
   const input: { project: string; ticket: string; directiveId: number | undefined; priority: number; autonomous: boolean; approvedFingerprint?: string } = { project: 'overpour', ticket: TICKET_ID, directiveId: undefined, priority: 0, autonomous: true };

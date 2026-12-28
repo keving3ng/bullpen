@@ -189,7 +189,7 @@ for (const label of ['hold', ' On-Hold ']) {
 test('BULLPEN-282: a held ticket is refused before the pacer is asked and before any Workbench read, on every path', async () => {
   for (const autonomous of [true, false]) {
     const admitted: number[] = [];
-    const pacer = { admit: async (input: { priority: number }): Promise<PacerDecision> => { admitted.push(input.priority); return { allow: true, band: 'overnight' }; }, observe: () => undefined, onLimitHit: () => undefined };
+    const pacer = { admit: async (input: { priority: number }): Promise<PacerDecision> => { admitted.push(input.priority); return { allow: true, band: 'overnight' }; }, observe: () => undefined, onLimitHit: () => undefined, limitReached: () => false };
     const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, pacer: () => pacer });
     placeHold(h.db, new Redactor(), { ticket: TICKET_ID, reason: 'wait for the vendor', actor: 'kevin', until: undefined, now: new Date() });
     const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, priority: 0, autonomous });

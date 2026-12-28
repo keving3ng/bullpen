@@ -56,7 +56,7 @@ export function reviewerArgs(extra: readonly string[], setting: ModelSetting = r
 }
 
 export const MAX_REVIEW_DIFF_CHARS = 150_000;
-export const PARALLEL_PARTS = 3;
+const PARALLEL_PARTS = 3;
 export const MAX_REVIEWER_SUMMARY_CHARS = 500;
 
 const DIFF_TAG = 'diff';

@@ -47,6 +47,7 @@ interface Setup {
   onKey?: object[];
   spentUsd?: number;
   switchedOff?: boolean;
+  aborted?: boolean;
 }
 
 async function call({
@@ -54,7 +55,10 @@ async function call({
   onKey = [ANSWERED],
   spentUsd = 0,
   switchedOff = false,
+  aborted = false,
 }: Setup) {
+  const abortController = new AbortController();
+  if (aborted) abortController.abort();
   const db = openDatabase(':memory:');
   if (spentUsd > 0) {
     db.prepare(
@@ -97,7 +101,7 @@ async function call({
   for await (const message of overflow.wrap(
     query,
     'router',
-  )({ prompt: 'hi', options: { env: OAUTH_ENV } })) {
+  )({ prompt: 'hi', options: { env: OAUTH_ENV, abortController } })) {
     if (message.type === 'result' && message.subtype === 'success')
       results.push(message.result);
   }
@@ -146,6 +150,36 @@ test('BULLPEN-697: an essential call stays on the subscription unless a limit re
     const { results, seen, charges } = await call(setup);
     assert.deepEqual([results, seen.length, charges], [[result], 1, []], name);
   }
+});
+
+test('BULLPEN-697: only a call that the rate limit itself failed moves to the key', async () => {
+  const overloaded = { ...LIMITED, api_error_status: 529, result: 'API Error: 529 Overloaded' };
+  const onOverage = { ...REJECTED, rate_limit_info: { ...REJECTED.rate_limit_info, isUsingOverage: true } };
+  const cases: [string, Setup][] = [
+    ['a 529 after a rejection', { subscription: [REJECTED, overloaded] }],
+    ['an overloaded reply after a rejection', { subscription: [REJECTED, { type: 'assistant', error: 'overloaded', message: { content: [] } }, { ...LIMITED, result: 'API Error' }] }],
+    ['an aborted call', { subscription: [REJECTED, LIMITED], aborted: true }],
+    ['extra usage in use', { subscription: [onOverage, LIMITED] }],
+  ];
+  for (const [name, setup] of cases) {
+    const { seen, charges } = await call(setup);
+    assert.deepEqual([seen.length, charges], [1, []], name);
+  }
+});
+
+test('BULLPEN-697: one turn moves to the key at most once', async () => {
+  const turn = new AbortController();
+  const { overflow } = await call({ subscription: [ANSWERED] });
+  let onKey = 0;
+  const query: QueryFn = (params) => (async function* () {
+    const keyed = params.options?.env?.['ANTHROPIC_API_KEY'] !== undefined;
+    if (keyed) onKey += 1;
+    for (const message of keyed ? [{ ...LIMITED, result: 'API Error: 500' }] : [REJECTED, LIMITED]) yield message as SDKMessage;
+  })();
+  for (const resume of ['chat', undefined]) {
+    for await (const message of overflow.wrap(query, 'leon_chat')({ prompt: 'hi', options: { env: OAUTH_ENV, abortController: turn, ...(resume === undefined ? {} : { resume }) } })) assert.ok(message);
+  }
+  assert.equal(onKey, 1);
 });
 
 test('BULLPEN-697: essential calls use the reserve, and a spend limit refusal on the key closes the tier and keeps the limit answer', async () => {

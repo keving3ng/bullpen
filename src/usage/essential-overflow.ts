@@ -7,6 +7,7 @@ import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { isSubscriptionUsageRefusal, tierVerdict } from './failover.js';
 import type { FailoverCaps } from './failover.js';
+import { failedOnLimit } from './limit-failure.js';
 import type { ModelWorkload } from './model-calls.js';
 import { markOverflowRefusal } from './overflow-refusal.js';
 import type { OverflowRefusal } from './overflow-refusal.js';
@@ -35,6 +36,7 @@ export interface EssentialOverflow {
 
 interface Attempt {
   rejected: boolean;
+  onOverage: boolean;
   calledTools: boolean;
   held: SDKMessage[];
   thrown: { error: unknown } | undefined;
@@ -74,7 +76,9 @@ function callsTool(message: SDKMessage): boolean {
 }
 
 function watch(attempt: Attempt, message: SDKMessage): void {
-  attempt.rejected ||= parseStreamLine(JSON.stringify(message)).rateLimit?.status === 'rejected';
+  const limit = parseStreamLine(JSON.stringify(message)).rateLimit;
+  attempt.rejected ||= limit?.status === 'rejected';
+  attempt.onOverage ||= message.type === 'rate_limit_event' && message.rate_limit_info.isUsingOverage === true;
   attempt.calledTools ||= callsTool(message);
 }
 
@@ -89,9 +93,10 @@ async function* subscriptionAttempt(query: QueryFn, params: QueryParams, attempt
   }
 }
 
-function mayRetry(attempt: Attempt): boolean {
-  const failed = attempt.thrown !== undefined || attempt.held.some(isFailedResult);
-  return attempt.rejected && failed && !attempt.calledTools;
+function mayRetry(attempt: Attempt, params: QueryParams): boolean {
+  if (!attempt.rejected || attempt.onOverage || attempt.calledTools) return false;
+  if (params.options?.abortController?.signal.aborted === true) return false;
+  return failedOnLimit(attempt.held, attempt.thrown);
 }
 
 function* replay(attempt: Attempt): Generator<SDKMessage> {
@@ -118,6 +123,7 @@ function recordMessage(record: KeyCallRecord, message: SDKMessage): void {
 }
 
 export function createEssentialOverflow(deps: EssentialOverflowDeps): EssentialOverflow {
+  const turnsOnKey = new WeakSet<AbortController>();
   const verdict = (): ReturnType<typeof tierVerdict> =>
     tierVerdict({ db: deps.db, caps: deps.caps, provider: 'anthropic', purpose: 'essential', now: deps.now(), tz: deps.tz });
 
@@ -138,7 +144,9 @@ export function createEssentialOverflow(deps: EssentialOverflowDeps): EssentialO
     if (key === undefined) return undefined;
     deps.redactor.register(key);
     const open = verdict();
-    if (!open.open) return undefined;
+    const turn = params.options?.abortController;
+    if (!open.open || (turn !== undefined && turnsOnKey.has(turn))) return undefined;
+    if (turn !== undefined) turnsOnKey.add(turn);
     const call = { params, key, workload, runId: `essential:${randomUUID()}`, budgetUsd: Math.min(ESSENTIAL_CALL_BUDGET_USD, open.budgetUsd) };
     charge(call.runId, workload, call.budgetUsd, true);
     return call;
@@ -164,9 +172,9 @@ export function createEssentialOverflow(deps: EssentialOverflowDeps): EssentialO
 
   return {
     wrap: (query, workload) => (params) => (async function* () {
-      const attempt: Attempt = { rejected: false, calledTools: false, held: [], thrown: undefined };
+      const attempt: Attempt = { rejected: false, onOverage: false, calledTools: false, held: [], thrown: undefined };
       yield* subscriptionAttempt(query, params, attempt);
-      const call = mayRetry(attempt) ? await keyCall(params, workload) : undefined;
+      const call = mayRetry(attempt, params) ? await keyCall(params, workload) : undefined;
       if (call === undefined) yield* replay(attempt);
       else yield* onKey(query, call, attempt);
     })(),

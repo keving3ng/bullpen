@@ -3,7 +3,6 @@ import { reviewerRefusal } from './reviewer-billing.js';
 import type { ReviewerRefusal, ReviewerReport } from './reviewer-billing.js';
 import { reviewerCall } from './reviewer-usage.js';
 import type { ReviewerCall } from './reviewer-usage.js';
-import { PARALLEL_PARTS } from './reviewer.js';
 
 export interface ReviewerSlot {
   shareUsd: number | undefined;
@@ -27,7 +26,7 @@ export function createReviewerTally(budgetUsd: number | undefined): ReviewerTall
   }
 
   function nextShare(totalUsd: number): number {
-    const shareUsd = Math.min(remainingRunBudgetUsd(totalUsd, spentUsd), remainingRunBudgetUsd(totalUsd / PARALLEL_PARTS, 0));
+    const shareUsd = remainingRunBudgetUsd(totalUsd, spentUsd);
     if (shareUsd > 0) return shareUsd;
     note('over_budget');
     throw new Error('the reviewer budget is used up');

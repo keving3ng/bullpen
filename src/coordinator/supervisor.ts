@@ -233,7 +233,7 @@ export interface SupervisorDeps {
   firstRenewRetryMs?: number;
   fsOps?: FsOps;
   coordExec?: CoordExec;
-  pacer?: Pick<Pacer, 'admit' | 'observe' | 'onLimitHit'>;
+  pacer?: Pick<Pacer, 'admit' | 'observe' | 'onLimitHit' | 'limitReached'>;
   onRunEnd?: (run: RunSummary) => void;
   onOverflowCap?: (info: OverflowCapInfo) => void;
   notify?: (notice: Notice) => Promise<unknown>;
@@ -873,7 +873,7 @@ export class Supervisor {
     if (!isSubscriptionUsageRefusal(refusal.reason)) return refusal;
     const offSubscription = this.offSubscriptionVerdict(this.pacedPriority(input));
     if (!offSubscription.allow) return offSubscription;
-    const apiCredit = await this.openTier(input, 'anthropic');
+    const apiCredit = this.isLimitReached() ? await this.openTier(input, 'anthropic') : undefined;
     if (apiCredit !== undefined) return apiCredit;
     if (!this.isKevinNamedTicket(input)) return refusal;
     return (await this.openTier(input, 'openrouter')) ?? refusal;
@@ -957,12 +957,16 @@ export class Supervisor {
     return { ...billing, budgetUsd: Math.min(billing.budgetUsd, verdict.budgetUsd) };
   }
 
+  private isLimitReached(): boolean {
+    return this.deps.pacer?.limitReached() === true;
+  }
+
   async apiCreditReady(priority: number): Promise<boolean> {
     return (await this.apiCreditAuth(priority, 'ticket')) !== undefined;
   }
 
   private async apiCreditAuth(priority: number, purpose: SpendPurpose): Promise<ClaudeAuth | undefined> {
-    if (!this.offSubscriptionVerdict(priority).allow) return undefined;
+    if (!this.isLimitReached() || !this.offSubscriptionVerdict(priority).allow) return undefined;
     const key = await this.readOverflowKey('anthropic');
     if (key === undefined) return undefined;
     const verdict = this.tierVerdictOf('anthropic', purpose);

@@ -1801,7 +1801,11 @@ When the subscription has no room for a start, Bullpen falls over in this order:
   hard ceiling on the weekly window). `concurrency` and `stale_usage` still refuse: with usage unknown the
   subscription may well have room. A run off the subscription is not bound by the five-hour or weekly limits, but the
   overall run ceiling still holds (P0 included, as on the subscription), and so does every other dispatch rule.
-- **Tier 2, the API credit**, is used when all of these hold: a usage refusal; `BULLPEN_API_CREDIT_MONTHLY_USD`
+- **The API credit waits for the real limit (BULLPEN-697).** For ticket runs, the Ready list and the release
+  reviewer, a usage refusal is not enough: the subscription must have a current rejection, or a weekly reading of 98%
+  or more. A refusal from pacing below that (five-hour warning or reserve, weekly pace) waits. OpenRouter for a
+  ticket Kevin names is unchanged.
+- **Tier 2, the API credit**, is used when all of these hold: a usage refusal with the limit really reached; `BULLPEN_API_CREDIT_MONTHLY_USD`
   above 0 (default 100, the plan's monthly credit); Kevin has not sent `/apicredit off`; this month's API-credit
   spend is under that cap (for ticket runs, the cap minus `BULLPEN_API_CREDIT_RESERVE_USD`); the key is in the vault;
   the API has not reported the credit used up in this window; and no monthly spend limit block is set.
@@ -1857,15 +1861,16 @@ When the subscription has no room for a start, Bullpen falls over in this order:
   `enforced_spend_limit_reached` requeues like a used-up credit, logs one `error` event (`stage: 'spend_limit'`) and
   closes the API-credit tier until 00:00 UTC on the 1st, or until `/apicredit on`. The subscription is not paused.
 - **The release reviewer on the key (BULLPEN-697)** may use the whole amount. Its budget (at most $10) is one total for
-  the whole review: each call reserves a third as `--max-budget-usd`, an unreported call keeps its share, and no call
-  starts once nothing is left. An `overflow_run` reservation is written just before the review starts and replaced by
+  the whole review: on the key the review parts run one at a time, each with all that is left as `--max-budget-usd`,
+  an unreported call keeps its share, and no call starts once nothing is left. An `overflow_run` reservation is written just before the review starts and replaced by
   the cost the reviewer process reports; a lost result keeps the reservation. If the key refuses it, or no credit is
   left when it would start, the release is deferred, not refused.
 - **Essential calls on the key (BULLPEN-697).** Leon's chat and wakes, the message router, the close judge and the live
-  check try the subscription first. Only when it rejects the call for a usage limit (not pacing) and no tool has run
+  check try the subscription first. Only when the rate limit itself failed the call (not pacing, an overload or a
+  timeout), extra usage is not in use and no tool has run
   yet, the same call runs once on the API key, with at most $5, logged as `overflow_run` with its `workload`. It may
   use the whole amount, reserve included, and obeys `/apicredit off` and both refusal marks. The next call tries the
-  subscription again.
+  subscription again; one turn uses the key at most once.
 - **Rate limits off the subscription.** A rate limit on an API-credit or OpenRouter run requeues the ticket; it
   never pauses the subscription (`pacer.onLimitHit` and the `usage_pause` event are for subscription runs only).
 - **Records.** The `dispatch` event's `payload.overflow` is `true` for a run off the subscription and

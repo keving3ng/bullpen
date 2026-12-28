@@ -13,17 +13,17 @@ function fakeClaude(script: string): { dir: string; budgets: () => string[] } {
   return { dir, budgets: () => readFileSync(join(dir, 'budgets'), 'utf8').trim().split('\n') };
 }
 
-test('BULLPEN-697: the reviewer budget is one total across calls, and an unpriced call spends its whole share', async () => {
-  const cases: [string, string, number][] = [
-    ['priced', `echo '${PRICED}'`, 9],
-    ['unpriced', 'exit 1', 9],
+test('BULLPEN-697: budgeted calls run one at a time, each with all that is left of one total, and an unpriced call spends it', async () => {
+  const cases: [string, string, string[], number][] = [
+    ['priced', `echo '${PRICED}'`, ['9', '6', '3'], 9],
+    ['unpriced', 'exit 1', ['9'], 9],
   ];
-  for (const [name, script, costUsd] of cases) {
+  for (const [name, script, budgets, costUsd] of cases) {
     const claude = fakeClaude(script);
     const reviewer = createReviewer({ source: { PATH: `${claude.dir}:/bin:/usr/bin`, ANTHROPIC_API_KEY: 'sk-test' }, register: () => undefined, budgetUsd: 9 });
     await Promise.allSettled([reviewer.run('a'), reviewer.run('b'), reviewer.run('c')]);
     await assert.rejects(reviewer.run('d'), /budget/, name);
-    assert.deepEqual(claude.budgets(), ['3', '3', '3'], name);
+    assert.deepEqual(claude.budgets(), budgets, name);
     assert.equal(reviewer.report().costUsd, costUsd, name);
     rmSync(claude.dir, { recursive: true, force: true });
   }

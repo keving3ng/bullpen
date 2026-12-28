@@ -85,6 +85,15 @@ function spawnReviewer(prompt: string, dir: string, settings: ReviewerSettings, 
   return exit;
 }
 
+function oneAtATime(run: ClaudeRunner): ClaudeRunner {
+  let earlier: Promise<unknown> = Promise.resolve();
+  return (prompt) => {
+    const next = Promise.allSettled([earlier]).then(() => run(prompt));
+    earlier = next;
+    return next;
+  };
+}
+
 export function createReviewer(settings: ReviewerSettings): Reviewer {
   const usageLines: string[] = [];
   const tally = createReviewerTally(settings.budgetUsd);
@@ -103,5 +112,5 @@ export function createReviewer(settings: ReviewerSettings): Reviewer {
       await rm(dir, { recursive: true, force: true });
     }
   };
-  return { run, takeUsageLines: () => usageLines.splice(0), report: tally.report };
+  return { run: settings.budgetUsd === undefined ? run : oneAtATime(run), takeUsageLines: () => usageLines.splice(0), report: tally.report };
 }
