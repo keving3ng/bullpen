@@ -2,6 +2,8 @@ import type { ModelTokens } from '../usage/usage-rows.js';
 import type { NewEvent } from '../store/events.js';
 import type { MessageUsage } from '../usage/token-cost.js';
 import { isCreditTooLowText, isSpendLimitText } from '../usage/overflow-refusal.js';
+import { ToolCalls } from './tool-calls.js';
+import type { OpenedToolCall } from './tool-calls.js';
 
 export type RunOutcome =
   | { kind: 'ok' }
@@ -38,6 +40,7 @@ export interface ToolResult {
   id: string;
   isError: boolean;
   text: string;
+  launchOnly: boolean;
 }
 
 export interface ParsedLine {
@@ -50,6 +53,7 @@ export interface ParsedLine {
   spendLimitError?: boolean;
   assistantUsage?: MessageUsage;
   subagentIds: string[];
+  openedCalls: OpenedToolCall[];
   toolResultIds: string[];
   toolResults: ToolResult[];
   backgroundedIds: string[];
@@ -74,6 +78,8 @@ export interface RunCommands {
 const MAX_COMMAND_CHARS = 200;
 const MAX_MESSAGE_CHARS = 500;
 const SUBAGENT_TOOL_NAMES = ['Task', 'Agent'];
+const LAUNCHING_TOOL_NAMES: readonly string[] = ['Monitor'];
+const ASYNC_LAUNCHED_STATUS = 'async_launched';
 const RATE_LIMIT_STATUSES: string[] = ['allowed', 'allowed_warning', 'rejected'];
 const RATE_LIMIT_ERROR = 'rate_limit';
 const BILLING_ERROR = 'billing_error';
@@ -135,11 +141,18 @@ function startedCommandOf(name: string, block: JsonObject): StartedCommand | und
   return { id: asString(block['id']), command: command ?? name, background: runsApart || input['run_in_background'] === true };
 }
 
+function openedCall(id: string, name: string, block: JsonObject): OpenedToolCall {
+  const input = isObject(block['input']) ? block['input'] : {};
+  return { id, name, launchOnly: LAUNCHING_TOOL_NAMES.includes(name) || input['run_in_background'] === true };
+}
+
 function toolUseEvents(block: JsonObject, commands: RunCommands | undefined, parsed: ParsedLine): void {
   const name = asString(block['name']) ?? 'unknown';
+  const id = asString(block['id']);
+  const matched = id === undefined ? {} : { toolId: id };
+  if (id !== undefined) parsed.openedCalls.push(openedCall(id, name, block));
   if (SUBAGENT_TOOL_NAMES.includes(name)) {
-    parsed.events.push({ kind: 'subagent_start', payload: { name } });
-    const id = asString(block['id']);
+    parsed.events.push({ kind: 'subagent_start', payload: { name, ...matched } });
     if (id !== undefined) parsed.subagentIds.push(id);
     return;
   }
@@ -150,10 +163,10 @@ function toolUseEvents(block: JsonObject, commands: RunCommands | undefined, par
   if (started !== undefined) parsed.startedCommands.push(started);
   const command = name === 'Bash' && isObject(input) ? asString(input['command']) : undefined;
   if (command === undefined) {
-    parsed.events.push({ kind: 'tool_use', payload: { name } });
+    parsed.events.push({ kind: 'tool_use', payload: { name, ...matched } });
     return;
   }
-  parsed.events.push({ kind: 'tool_use', payload: { name, command: command.slice(0, MAX_COMMAND_CHARS) } });
+  parsed.events.push({ kind: 'tool_use', payload: { name, ...matched, command: command.slice(0, MAX_COMMAND_CHARS) } });
   parsed.events.push(...bashEvents(command, commands));
 }
 
@@ -207,12 +220,18 @@ function resultText(content: unknown): string {
   return content.filter(isObject).map((part) => asString(part['text']) ?? '').join('\n');
 }
 
+function wasLaunchedOnly(line: JsonObject): boolean {
+  const result = line['tool_use_result'];
+  if (!isObject(result)) return false;
+  return result['status'] === ASYNC_LAUNCHED_STATUS || result['backgroundTaskId'] !== undefined;
+}
+
 function parseUser(line: JsonObject, parsed: ParsedLine): void {
   for (const block of contentBlocks(line)) {
     const id = asString(block['tool_use_id']);
     if (block['type'] !== 'tool_result' || id === undefined) continue;
     parsed.toolResultIds.push(id);
-    parsed.toolResults.push({ id, isError: block['is_error'] === true, text: resultText(block['content']) });
+    parsed.toolResults.push({ id, isError: block['is_error'] === true, text: resultText(block['content']), launchOnly: wasLaunchedOnly(line) });
     if (wasMovedToBackground(line, block)) parsed.backgroundedIds.push(id);
   }
 }
@@ -300,7 +319,7 @@ function parseResult(line: JsonObject, parsed: ParsedLine): void {
 }
 
 export function parseStreamLine(line: string, commands?: RunCommands): ParsedLine {
-  const parsed: ParsedLine = { events: [], subagentIds: [], toolResultIds: [], toolResults: [], backgroundedIds: [], editedPaths: [], startedCommands: [] };
+  const parsed: ParsedLine = { events: [], subagentIds: [], openedCalls: [], toolResultIds: [], toolResults: [], backgroundedIds: [], editedPaths: [], startedCommands: [] };
   let value: unknown;
   try {
     value = JSON.parse(line);
@@ -330,8 +349,9 @@ export class OutcomeTracker {
   private readonly rejected = new Set<string>();
   private resultError: string | undefined;
   private readonly openSubagents = new Set<string>();
+  private readonly toolCalls = new ToolCalls();
 
-  observe(p: ParsedLine, _rawLine: string): ParsedEvent[] {
+  observe(p: ParsedLine, atMs: number): ParsedEvent[] {
     if (p.rateLimit !== undefined) this.observeRateLimit(p.rateLimit);
     if (p.rateLimitError === true) this.limitHit = true;
     if (p.billingError === true) this.billingError = true;
@@ -342,7 +362,7 @@ export class OutcomeTracker {
     for (const id of p.toolResultIds) {
       if (this.openSubagents.delete(id)) stops.push({ kind: 'subagent_stop', payload: {} });
     }
-    return stops;
+    return [...stops, ...this.toolCalls.observe(p, atMs)];
   }
 
   private observeRateLimit(signal: RateLimitSignal): void {

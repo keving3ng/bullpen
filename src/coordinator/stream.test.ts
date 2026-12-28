@@ -15,7 +15,7 @@ function replay(name: string, exitCode: number): { events: ParsedEvent[]; outcom
   const events: ParsedEvent[] = [];
   for (const line of lines) {
     const parsed = parseStreamLine(line, COMMANDS);
-    events.push(...parsed.events, ...tracker.observe(parsed, line));
+    events.push(...parsed.events, ...tracker.observe(parsed, 0));
   }
   return { events, outcome: tracker.outcome(exitCode) };
 }
@@ -52,7 +52,7 @@ test('a rate limit reported alone, without a rate_limit_event, is limit_hit', ()
   for (const [name, message] of Object.entries(lines)) {
     const tracker = new OutcomeTracker();
     const line = JSON.stringify(message);
-    tracker.observe(parseStreamLine(line), line);
+    tracker.observe(parseStreamLine(line), 0);
     assert.deepEqual(tracker.outcome(1), { kind: 'limit_hit', resetsAt: undefined }, name);
   }
 });
@@ -67,7 +67,7 @@ test('BULLPEN-159: a billing error is billing_exhausted only off the subscriptio
     const tracker = new OutcomeTracker();
     for (const message of messages) {
       const line = JSON.stringify(message);
-      tracker.observe(parseStreamLine(line), line);
+      tracker.observe(parseStreamLine(line), 0);
     }
     assert.equal(tracker.outcome(1, true).kind, offSubscription, `${name}, off the subscription`);
     assert.equal(tracker.outcome(1).kind, subscription, `${name}, subscription`);
@@ -180,7 +180,7 @@ test('BULLPEN-351: a bare 429 after a weekly warning waits for the five-hour res
     const tracker = new OutcomeTracker();
     for (const message of messages) {
       const line = JSON.stringify(message);
-      tracker.observe(parseStreamLine(line), line);
+      tracker.observe(parseStreamLine(line), 0);
     }
     assert.deepEqual(tracker.outcome(1), { kind: 'limit_hit', resetsAt }, name);
   }

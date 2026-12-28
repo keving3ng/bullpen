@@ -21,6 +21,12 @@ test('the event log dedupes by id and keeps the newest within capacity', () => {
   assert.equal(log.newest(1)[0]?.id, EVENT_LOG_CAPACITY + 14);
 });
 
+test('BULLPEN-684: the event log leaves tool call timings out of the feed', () => {
+  const log = new EventLog();
+  assert.equal(log.add([event(1), { ...event(2), kind: 'tool_end' }]), 1);
+  assert.deepEqual(log.newest(2).map((item) => item.id), [1]);
+});
+
 test('a coordinator detail reads its ticket\'s newest events', () => {
   const log = new EventLog();
   log.add([event(1, 'A'), event(2, 'B'), event(3, 'A'), event(4, 'A')]);

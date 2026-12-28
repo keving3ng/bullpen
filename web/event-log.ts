@@ -1,6 +1,7 @@
 import type { WebEvent } from './events.js';
 
 export const EVENT_LOG_CAPACITY = 1_000;
+const HIDDEN_KIND = 'tool_end';
 
 export class EventLog {
   private readonly byId = new Map<number, WebEvent>();
@@ -8,7 +9,7 @@ export class EventLog {
   add(events: readonly WebEvent[]): number {
     let added = 0;
     for (const event of events) {
-      if (this.byId.has(event.id)) continue;
+      if (this.byId.has(event.id) || event.kind === HIDDEN_KIND) continue;
       this.byId.set(event.id, event);
       added += 1;
     }

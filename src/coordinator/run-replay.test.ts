@@ -70,7 +70,7 @@ interface Replayed {
 interface Bullpen {
   db: DatabaseSync;
   save: (through: number) => void;
-  replay: () => Replayed;
+  replay: (ending?: boolean) => Replayed;
 }
 
 function bullpen(): Bullpen {
@@ -98,13 +98,13 @@ function bullpen(): Bullpen {
     readings: (readings) => recordReadings(db, readings),
     checkpoint: () => {},
   };
-  const replay = (): Replayed => {
+  const replay = (ending = false): Replayed => {
     const usage = new RunUsage({ db, usageRows: createUsageRowSink({ db, outbox: createWorkbenchOutbox(), poster: undefined, now }), now }, { runId: RUN_ID, ticketId: 'POUR-3', budgetUsd: 5 });
     const target = {
       lastOutputAtMs: 0, lastMilestone: undefined, lastCommand: undefined, deployCommandsSeen: 0, visualSwitch: undefined,
       outputCutShort: false, commands: new RunCommands(), suiteRuns: new SuiteRuns('test runner'), usage,
     };
-    const context = { runId: RUN_ID, project: PROJECT, activeRuns: 1, model: 'claude-sonnet-5-6', ending: false };
+    const context = { runId: RUN_ID, project: PROJECT, activeRuns: 1, model: 'claude-sonnet-5-6', ending };
     const started = ATTEMPTS.filter(({ agentRunId }) => listStoredAgentRecords(db, agentRunId).length > 0);
     const outcomes = started.map(({ agentRunId }) => replayAttempt({ db, redactor, now }, target, context, { agentRunId, grantedUsd: 5, offSubscription: false }, sink));
     const { commands, suiteRuns, usage: spent, ...progress } = target;
@@ -145,6 +145,25 @@ test('BULLPEN-525: a run replayed from any point ends with the same result and w
     assert.deepEqual(restarted.replay(), whole.result, `stopped after record ${stoppedAfter}`);
     assert.deepEqual(written(restarted.db), whole.written, `stopped after record ${stoppedAfter}`);
   }
+});
+
+function toolEnds(db: DatabaseSync): unknown[] {
+  const rows = db.prepare("SELECT payload FROM events WHERE kind = 'tool_end' ORDER BY id").all();
+  return rows.map((row) => JSON.parse(String(row['payload'])) as unknown);
+}
+
+test('BULLPEN-684: saved calls take their durations from when each record arrived, a call with no result has none, and a run being ended records none', () => {
+  const finished = (toolId: string, name: string, failed: boolean): object => ({ name, toolId, durationMs: 1_000, failed });
+  const whole = bullpen();
+  whole.save(TOTAL);
+  whole.replay();
+  assert.deepEqual(toolEnds(whole.db), [
+    finished('agent', 'Agent', false), finished('suite-1', 'Bash', true), finished('suite-2', 'Bash', false), finished('suite-3', 'Bash', false),
+  ]);
+  const ending = bullpen();
+  ending.save(TOTAL);
+  ending.replay(true);
+  assert.deepEqual(toolEnds(ending.db), []);
 });
 
 test('BULLPEN-525: a replay during a later attempt leaves the run cost marked incomplete', () => {

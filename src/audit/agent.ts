@@ -8,6 +8,7 @@ import type { MemoryReader } from '../leon/tools-memory.js';
 import type { JobRunner, JobSkip } from '../scheduler/scheduler.js';
 import { latestFireAtOrBefore, localParts, parseSchedule } from '../scheduler/schedule.js';
 import { appendEvent } from '../store/events.js';
+import { TOOL_END_KIND } from '../store/tool-end.js';
 import type { Redactor } from '../store/redact.js';
 import type { Pacer } from '../usage/pacer.js';
 import { fenceUntrusted } from '../untrusted.js';
@@ -206,9 +207,8 @@ const EVENTS_SHAPE = {
 type EventsInput = z.output<z.ZodObject<typeof EVENTS_SHAPE>>;
 
 async function readEvents(deps: AuditReadDeps, session: ReadToolSession, input: EventsInput): Promise<string> {
-  const kindFilter = input.kind === undefined ? '' : ' AND kind = ?';
-  const params: Array<string | number> = [input.afterId ?? 0, sinceIso(deps), untilIso(deps)];
-  if (input.kind !== undefined) params.push(input.kind);
+  const kindFilter = input.kind === undefined ? ' AND kind <> ?' : ' AND kind = ?';
+  const params: Array<string | number> = [input.afterId ?? 0, sinceIso(deps), untilIso(deps), input.kind ?? TOOL_END_KIND];
   params.push(input.limit ?? DEFAULT_EVENT_LIMIT);
   const rows = deps.db
     .prepare(`SELECT id, ts, actor, kind, project, ticket, directive, payload FROM events WHERE id > ? AND ts >= ? AND ts <= ?${kindFilter} ORDER BY id ASC LIMIT ?`)

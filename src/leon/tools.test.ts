@@ -729,10 +729,27 @@ test('tool errors are returned redacted, never thrown, and logged', async () => 
   assert.ok(result.text.startsWith('error: '));
   assert.ok(!result.text.includes(SECRET));
   const logged = events(h.db);
-  assert.deepEqual(logged.map((event) => event.kind), ['tool_use', 'error']);
-  assert.deepEqual(logged[0]?.payload, { name: 'update_ticket' });
+  assert.deepEqual(logged.map((event) => event.kind), ['tool_use', 'error', 'tool_end']);
+  assert.equal(logged[0]?.payload['name'], 'update_ticket');
   assert.equal(logged[1]?.actor, 'leon');
   assert.ok(!JSON.stringify(logged).includes(SECRET));
+});
+
+test('BULLPEN-684: a Leon tool call records how long it took and whether it failed, matched to its start', async () => {
+  for (const fails of [false, true]) {
+    const h = harness();
+    let atMs = 0;
+    h.deps.now = () => new Date(atMs += 250);
+    h.setUpdateFails(fails);
+    await call(h, 'update_ticket', { id: 'POUR-1', version: 1, title: 'New' });
+    const logged = events(h.db);
+    const [started, ended] = [logged[0], logged.at(-1)];
+    assert.equal(typeof started?.payload['toolId'], 'string');
+    assert.equal(ended?.kind, 'tool_end', `fails: ${fails}`);
+    assert.equal(ended?.payload['toolId'], started?.payload['toolId']);
+    assert.equal(ended?.payload['failed'], fails);
+    assert.ok(Number(ended?.payload['durationMs']) >= 250, `fails: ${fails}`);
+  }
 });
 
 test('ask_kevin with options sends one button per option, each naming the stored ask', async () => {

@@ -11,6 +11,7 @@ import type { HasKegToken } from '../keg-token-presence.js';
 import type { Leon } from '../leon/agent.js';
 import type { TurnOrigin } from '../leon/turn-context.js';
 import { appendEvent } from '../store/events.js';
+import { TOOL_END_KIND } from '../store/tool-end.js';
 import { listActiveHolds } from '../store/holds.js';
 import type { TicketHold } from '../store/holds.js';
 import type { Redactor } from '../store/redact.js';
@@ -214,9 +215,9 @@ async function collectUnhealthy(
 function lastActivityMs(db: DatabaseSync, run: RunSummary): number {
   const row = db
     .prepare(
-      'SELECT MAX(ts) AS ts FROM events WHERE ts >= ? AND ((project = ? AND ticket = ?) OR json_extract(payload, \'$.runId\') = ?)',
+      'SELECT MAX(ts) AS ts FROM events WHERE ts >= ? AND kind <> ? AND ((project = ? AND ticket = ?) OR json_extract(payload, \'$.runId\') = ?)',
     )
-    .get(run.startedAt, run.project, run.ticket, run.runId);
+    .get(run.startedAt, TOOL_END_KIND, run.project, run.ticket, run.runId);
   const startedMs = Date.parse(run.startedAt);
   const latest = row?.['ts'];
   if (typeof latest !== 'string') return startedMs;

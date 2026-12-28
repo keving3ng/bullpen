@@ -699,6 +699,19 @@ test('release review (audit window): a run that starts after the window ends is 
   assert.match(out?.content ?? '', /Coverage: read 2 of 2 runs and/, 'only the two in-window runs are counted');
 });
 
+test('BULLPEN-684: tool call timings reach an audit only when asked for by kind, and do not count as unread events', async () => {
+  const h = lifecycle();
+  h.s.db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, 'coord', 'tool_end', '{}')").run(new Date(h.t0 - HOUR).toISOString());
+  const e1 = eventAt(h.s.db, h.t0 - HOUR);
+  const report = [submit([finding([{ kind: 'event', ref: e1 }], 'Timings')])] as Array<[string, unknown]>;
+  const out = await h.audit(0, DAILY_AUDIT_SCOPE, [['audit_events', {}], ...report]);
+  assert.doesNotMatch(h.outputs.get('audit_events') ?? '', /tool_end/);
+  const counted = Number(h.s.db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind <> 'tool_end' AND ts <= ?").get(new Date(h.t0).toISOString())?.['n']);
+  assert.match(out?.content ?? '', new RegExp(`of ${counted} events in the window`));
+  await h.audit(1, DAILY_AUDIT_SCOPE, [['audit_events', { kind: 'tool_end' }], ...report]);
+  assert.match(h.outputs.get('audit_events') ?? '', /tool_end/);
+});
+
 test('BULLPEN-262: audit_runs pages past 100 runs, and a report that read fewer runs than its window holds flags partial coverage', async () => {
   const h = lifecycle();
   const insert = h.s.db.prepare("INSERT INTO runs (id, project, ticket, directive, status, claim_token, started_at) VALUES (?, 'overpour', 'POUR-2', 5, 'done', 't', ?)");

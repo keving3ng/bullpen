@@ -281,6 +281,14 @@ test('new stuck run wakes Leon once, not again next beat', async () => {
   assert.equal(h.prompts.length, 1);
 });
 
+test('BULLPEN-684: a tool call timing does not count as run activity', async () => {
+  const realNow = new Date();
+  const h = harness({ world: emptyWorld(realNow) });
+  h.world.active = [activeRun('run-stuck', 'overpour', 'P-1', new Date(realNow.getTime() - 40 * MINUTE_MS))];
+  appendEvent(h.db, h.redactor, { actor: 'coord', kind: 'tool_end', project: 'overpour', ticket: 'P-1', payload: { durationMs: 1 } });
+  assert.deepEqual((await runHeartbeat(h.deps)).changes, [{ kind: 'newly_stuck', ref: 'run-stuck' }]);
+});
+
 test('a run with a recent runId event is not stuck', async () => {
   const realNow = new Date();
   const h = harness({ world: emptyWorld(realNow) });

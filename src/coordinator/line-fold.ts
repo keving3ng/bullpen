@@ -1,6 +1,7 @@
 import type { ProjectConfig } from '../config.js';
 import { deliveryModeOf } from '../config.js';
 import { isOpusModel } from '../models.js';
+import { TOOL_END_KIND } from '../store/tool-end.js';
 import { readingsFromRateLimitInfo } from '../usage/readings.js';
 import type { WindowReading } from '../usage/readings.js';
 import { SIGNAL_EXIT_CODE } from './attempt.js';
@@ -89,7 +90,7 @@ export function foldLine(target: FoldTarget, tracker: OutcomeTracker, context: F
   const { testCommand, deploy } = context.project;
   const parsed = parseStreamLine(safeLine, { testCommand, deployCommand: deploy.kind === 'keg' ? deploy.deployCommand : undefined });
   noteVisualEdit(target, context, parsed.editedPaths, sink);
-  const inferred = tracker.observe(parsed, safeLine);
+  const inferred = tracker.observe(parsed, context.atMs).filter((event) => !context.ending || event.kind !== TOOL_END_KIND);
   noteCommands(target, context, parsed);
   noteSuiteRuns(target, context, parsed, sink);
   target.usage.observeLine(parsed);

@@ -3046,6 +3046,12 @@ The UI is read-only (Plan C): nothing in it changes state or sends to Telegram.
     that id (page forward with the returned `lastId` until `events` is empty). A row whose payload does not
     parse is skipped, and `lastId` moves past it. A response carries at most 1 MB of rows; when cut it says
     `truncated: true` (paging forward keeps the oldest rows, the replay the newest).
+    Tool call timings (BULLPEN-684): a `tool_use` or `subagent_start` carries `toolId`, and a finished call adds a
+    `tool_end` with the same `toolId`, `durationMs` and `failed`. `launchOnly: true` (background command, monitor,
+    subagent launched apart) means the time is the launch only. A call with no `tool_end` has not finished, or its
+    run was ended or restarted first. Only paging with `after` and the stream carry `tool_end`; the newest-events
+    replay and `audit_events` without `kind` leave it out. A container run's lines are timed when Bullpen reads
+    them, about once a second, so its short calls read low.
   - `/api/runs`: `active` (the supervisor's running runs) and `ended` (the latest 50 ended runs, with reasons,
     read in one query). Cached for 5 s.
   - `/api/queue`: the Ready candidates, stuck and ended-badly runs from the last stored heartbeat snapshot,

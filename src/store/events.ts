@@ -1,8 +1,9 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { Redactor } from './redact.js';
+import { TOOL_END_KIND } from './tool-end.js';
 
 export type EventKind =
-  | 'message' | 'dispatch' | 'refused' | 'tool_use' | 'subagent_start' | 'subagent_stop'
+  | 'message' | 'dispatch' | 'refused' | 'tool_use' | 'tool_end' | 'subagent_start' | 'subagent_stop'
   | 'test' | 'commit' | 'push' | 'deploy' | 'health' | 'stuck' | 'blocked' | 'done'
   | 'usage' | 'usage_pause' | 'ask' | 'answer' | 'run_start' | 'run_end' | 'boardroom_ask_posted' | 'boardroom_question_retry'
   | 'telegram_rejected' | 'isolation_disabled' | 'error' | 'warn'
@@ -123,7 +124,7 @@ export function readEventsAfter(db: DatabaseSync, afterId: number, limit: number
 }
 
 export function readLatestEvents(db: DatabaseSync, limit: number): EventPage {
-  return toEventPage(db.prepare('SELECT * FROM (SELECT * FROM events ORDER BY id DESC LIMIT ?) ORDER BY id ASC').all(limit));
+  return toEventPage(db.prepare('SELECT * FROM (SELECT * FROM events WHERE kind <> ? ORDER BY id DESC LIMIT ?) ORDER BY id ASC').all(TOOL_END_KIND, limit));
 }
 
 export function readLatestMessages(db: DatabaseSync, actors: readonly string[], limit: number): EventPage {

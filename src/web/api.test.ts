@@ -196,6 +196,20 @@ test('history capped at 500 and paged by id', async () => {
   }, (db, redactor) => appendMany(db, redactor, 600));
 });
 
+test('BULLPEN-684: paging forward with no login reads tool call durations, and the newest page leaves them out', async () => {
+  await withApi(async (h) => {
+    const paged = (await getJson(h, '/api/events?after=0')).body as { events: { kind: string; payload: unknown }[] };
+    assert.deepEqual(paged.events.map((event) => event.payload), [
+      { name: 'Bash', toolId: 'toolu_1' },
+      { name: 'Bash', toolId: 'toolu_1', durationMs: 12, failed: false, launchOnly: true },
+    ]);
+    assert.deepEqual(eventIds((await getJson(h, '/api/events?limit=1')).body), [1]);
+  }, (db, redactor) => {
+    appendEvent(db, redactor, { actor: 'coord', kind: 'tool_use', payload: { name: 'Bash', toolId: 'toolu_1' } });
+    appendEvent(db, redactor, { actor: 'coord', kind: 'tool_end', payload: { name: 'Bash', toolId: 'toolu_1', durationMs: 12, failed: false, launchOnly: true } });
+  });
+});
+
 test('payloads are redacted before sending, even data stored before the secret was known', async () => {
   await withApi(async (h) => {
     h.redactor.register(SECRET);
