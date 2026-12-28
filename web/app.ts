@@ -119,6 +119,7 @@ class BullpenApp {
   private selectedRun: CoordinatorRun | undefined;
   private catchingUp = false;
   private catchUpAgain = false;
+  private missedFrom: number | undefined;
   private historyRetryMs = HISTORY_RETRY_INITIAL_MS;
   private signedIn: boolean | undefined;
   private tabsStarted = false;
@@ -210,6 +211,7 @@ class BullpenApp {
       this.ingest(isRecord(events) ? toWebEvents(events['events']) : []);
       this.renderRecent();
       this.problems.clear();
+      this.missedFrom = undefined;
       this.showProblems();
     } catch (error) {
       this.addProblem('history', error);
@@ -237,11 +239,14 @@ class BullpenApp {
   }
 
   private async catchUpOnce(): Promise<void> {
+    const from = this.missedFrom ?? this.log.maxId();
     try {
-      await this.pageForward(this.log.maxId());
+      await this.pageForward(from);
+      this.missedFrom = undefined;
       this.problems.delete('catchUp');
       this.showProblems();
     } catch (error) {
+      this.missedFrom = from;
       this.addProblem('catchUp', error);
     }
   }

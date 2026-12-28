@@ -18,6 +18,10 @@ class FakeSocket {
     this.listeners.set(type, listener);
   }
 
+  send(event: object): void {
+    this.listeners.get('message')?.({ data: JSON.stringify({ type: 'event', event }) });
+  }
+
   sayHello(): void {
     this.listeners.get('message')?.({ data: JSON.stringify({ type: 'hello', lastId: 1 }) });
   }
@@ -45,11 +49,11 @@ test('BULLPEN-666: the catch-up error goes away once a later catch-up succeeds, 
   const retries: (() => void)[] = [];
   const elements = installPage(retries);
   let online = false;
-  let catchUps = 0;
+  const catchUps: string[] = [];
   t.mock.method(globalThis, 'fetch', async (path: string) => {
     if (path.includes('after=')) {
       if (!online) throw new Error('offline');
-      catchUps += 1;
+      catchUps.push(path);
       return new Response(JSON.stringify({ events: [], lastId: 1 }));
     }
     if (!online && path.includes('/api/events')) throw new Error('offline');
@@ -73,9 +77,10 @@ test('BULLPEN-666: the catch-up error goes away once a later catch-up succeeds, 
   assert.equal(banner?.hidden, false);
   assert.match(banner?.textContent ?? '', /Could not catch up/);
 
+  FakeSocket.opened[0]?.send({ ...EVENT, id: 3 });
   online = true;
   FakeSocket.opened[0]?.sayHello();
   await settle();
-  assert.equal(catchUps, 1, 'the later catch-up succeeded');
+  assert.deepEqual(catchUps, ['/api/events?limit=500&after=1'], 'the later catch-up reads from where the failed one started');
   assert.equal(banner?.hidden, true, 'the error is gone after the later catch-up');
 });
