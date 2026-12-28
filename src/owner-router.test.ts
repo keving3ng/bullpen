@@ -251,6 +251,20 @@ test('BULLPEN-456: a typed yes carries only the question it answers into Leon\'s
   assert.deepEqual(origins.map((origin) => origin.kind === 'kevin_telegram' ? origin.answered : 'none'), cases.map(([, answered]) => answered));
 });
 
+test('BULLPEN-471: "no, go ahead", "no, do it" and "no, ship it" refuse the open question, with or without a word the bare-answer list lacks', async () => {
+  const redactor = new Redactor();
+  for (const text of ['no, go ahead', 'no, do it', 'no, ship it', 'no, go ahead now', 'no, do it now', 'no, ship it today']) {
+    const db = openDatabase(':memory:');
+    const origins: TurnOrigin[] = [];
+    const leon = { handle: async (_text: string, origin: TurnOrigin): Promise<string> => { origins.push(origin); return 'ok'; } };
+    const route = createOwnerMessageRouter({ db, redactor, leon, notifier: { notify: async (): Promise<'sent'> => 'sent' }, holds: { tz: 'UTC', now: () => new Date(), lookupTicket: async () => 'exists' } });
+    appendEvent(db, redactor, { actor: 'leon', kind: 'ask', ticket: 'POUR-1', payload: { question: 'Start POUR-1?', options: ['Start it', 'Wait'] } });
+    await route({ text, messageId: 1 });
+    const [origin] = origins;
+    assert.deepEqual(origin?.kind === 'kevin_telegram' ? origin.answered : 'none', { tickets: ['POUR-1'], declined: true, no: true }, text);
+  }
+});
+
 test('BULLPEN-456: a question with no ticket field still limits the answer to what it offered', async () => {
   const redactor = new Redactor();
   const options = ['Add to the queue', 'Start now', 'Not now'];
