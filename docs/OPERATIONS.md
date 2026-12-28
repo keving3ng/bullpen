@@ -1279,7 +1279,7 @@ Where the container's address changes on each deploy (several Docker networks), 
 
 | Variable or vault secret | Meaning |
 |---|---|
-| `BULLPEN_BECKWITH_PROJECTS` | Projects that may run there. Same rules as `BULLPEN_CONTAINER_PROJECTS`, and never `bullpen`, `infra`, `workbench`, `kegclaude`, `boardroom`, `coffer`, `jem`, `jem-site`, `vball-tracker`, `keg-discord` or `keg-config`. Needs `BULLPEN_AGENT_BIND` and `BULLPEN_AGENT_SOURCES` |
+| `BULLPEN_BECKWITH_PROJECTS` | Projects that may run there. Same rules as `BULLPEN_CONTAINER_PROJECTS`, and never `bullpen`, `infra`, `workbench` (the first and last join by themselves, see below), `kegclaude`, `boardroom`, `coffer`, `jem`, `jem-site`, `vball-tracker`, `keg-discord` or `keg-config`. Needs `BULLPEN_AGENT_BIND` and `BULLPEN_AGENT_SOURCES` |
 | `agent-launcher-token-beckwith` | The launcher's own login. Missing, or equal to `agent-launcher-token`: beckwith cannot log in |
 | `claude-oauth-token-beckwith` | The only Claude credential a beckwith run gets |
 | `github-token-beckwith` | The only GitHub credential a beckwith run gets. Make it read-only |
@@ -1292,18 +1292,19 @@ kept on the run row. Otherwise the run is dispatched as before. Its job carries 
 does not stop its dispatch; the usage limits still apply. It never uses API credit.
 
 Research and proposal tickets may go for any listed project; beckwith's commits are dropped. Planned and experimental
-(coding) tickets go only for a `code` project whose deploy is `none`, or whose `delivery_mode` is `pr` without a Keg
-deploy, and only with `BULLPEN_GUARDED_COORD_UID/GID` set (BULLPEN-661). Such a run is marked
+(coding) tickets go only for `bullpen`, `workbench`, or a `code` project whose deploy is `none` or whose `delivery_mode`
+is `pr` without a Keg deploy, and only with `BULLPEN_GUARDED_COORD_UID/GID` set (BULLPEN-661). Such a run is marked
 "Bullpen pushes": it gets the guarded lifecycle (commit, never push), and Bullpen checks the returned bundle in its own
 fresh repository before pushing with its own token. The bundle is never applied to a worktree or clone on Jonas. Besides
 the project's `denied_paths`, `.github/**`, `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, `.claude/**`, `.mcp.json`,
 Dockerfiles, compose files, `keg.json` and `.dockerignore` at any depth, hidden files and folders (except `.gitignore` and `.env.example`), instruction files, non-ASCII paths, symlinks and submodules are refused. A refused or unpushable commit is kept
-only as a bundle under `${data}/guarded-push` (not as a held branch). 
+only as a bundle under `${data}/guarded-push` (not as a held branch).
 Every returned commit must be authored and committed with the identity Bullpen gave the run, and its subject must name
 the run's ticket and no other. Before any returned commit reaches main or a pull request branch, the release reviewer
 reads the exact change in Bullpen's bare repository; nothing is checked out. A blocking finding, a review that did not
 run, a "Kevin must decide", a binary file, or a change over 600,000 characters holds the commits and blocks the ticket.
-If main moved during the run, Bullpen merges the change onto it as one commit and reviews that; a conflict holds it.
+Bullpen pushes the change as one commit, merged onto main if main moved, and reviews exactly that; a conflict holds it.
+A review that says the change loosens a rule also holds it, and a `bullpen` run may not change the files that guard beckwith.
 Dependency manifests and lockfiles are refused.
 
 Whenever `BULLPEN_BECKWITH_PROJECTS` names any project, `bullpen` and `workbench` are eligible too (Kevin, 27 Dec 2026).

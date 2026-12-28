@@ -1,7 +1,7 @@
 import { closeSync, constants, existsSync, fstatSync, mkdtempSync, openSync, readSync, renameSync, rmSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import type { GitIdentity } from '../config.js';
-import { RELEASE_TICKET_PREFIX } from '../release/plan.js';
+import { RELEASE_TICKET_PREFIX, isRevertSubject } from '../release/plan.js';
 import { ticketsNamedBy } from '../selfdeploy/scope-check.js';
 import type { ClaimConfirmation } from './claim-lease.js';
 import type { ReturnedReview } from './returned-review.js';
@@ -176,21 +176,26 @@ async function refuseForeignCommits(git: ReadGit, range: string, owner: Returned
   }
 }
 
-async function replayedOnMain(git: ReadGit, tip: string, commit: string, owner: ReturnedOwner): Promise<string> {
-  const tree = (await git(['merge-tree', '--write-tree', tip, commit], 'git merge of the run\'s commits onto main, which moved during the run,')).split('\n')[0]?.trim() ?? '';
-  if (!SHA_PATTERN.test(tree)) throw new StepError('the merge onto main is not a tree id');
-  const subject = (await git(['log', '-1', '--format=%s', commit], 'git log of the run\'s last subject')).trim();
+async function squashedOnto(git: ReadGit, tip: string, base: string, commit: string, owner: ReturnedOwner): Promise<string> {
+  const merged = tip === base ? ['rev-parse', '--verify', `${commit}^{tree}`] : ['merge-tree', '--write-tree', tip, commit];
+  const tree = (await git(merged, 'git merge of the run\'s commits onto main, which may have moved during the run,')).split('\n')[0]?.trim() ?? '';
+  if (!SHA_PATTERN.test(tree)) throw new StepError('the squashed change has no tree id');
+  const subjects = (await git(['log', '--format=%s', `${base}..${commit}`], 'git log of the run\'s subjects')).split('\n').filter((line) => line !== '');
+  const subject = subjects.find((line) => !isRevertSubject(line)) ?? subjects[0] ?? '';
   const { name, email } = owner.identity;
   const identity = { GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: email, GIT_COMMITTER_NAME: name, GIT_COMMITTER_EMAIL: email };
-  return (await git(['commit-tree', tree, '-p', tip, '-m', subject], 'git commit-tree of the replayed change', identity)).trim();
+  return (await git(['commit-tree', tree, '-p', tip, '-m', subject], 'git commit-tree of the squashed change', identity)).trim();
 }
 
 async function reviewedChange(git: ReadGit, input: GuardedPushInput, base: string, commit: string): Promise<{ base: string; commit: string }> {
   const { review, returnedOwner: owner } = input;
   if (review === undefined || owner === undefined) throw new StepError('returned commits reach no branch without a review, and none is set up');
   const tip = (await git(['rev-parse', '--verify', `${FRESH_MAIN_REF}^{commit}`], 'git rev-parse of main')).trim();
-  const replay = input.targetRef === MAIN_REF && tip !== base;
-  const reviewed = replay ? { base: tip, commit: await replayedOnMain(git, tip, commit, owner) } : { base, commit };
+  const onto = input.targetRef === MAIN_REF ? tip : base;
+  const reviewed = { base: onto, commit: await squashedOnto(git, onto, base, commit, owner) };
+  const squashed = await git(['diff', '--raw', '-z', '--no-renames', '--no-abbrev', '--ignore-submodules=none', reviewed.base, reviewed.commit], 'git diff of the squashed change');
+  const moved = [...deniedMatches(parseChangedPaths(squashed), input.deniedPatterns), ...unsafeReturnedChanges(parseRawDiff(squashed), input.deniedPatterns)];
+  if (moved.length > 0) throw new StepError(`the squashed change touches a path no agent may change: ${moved.join(', ')}`);
   const range = [reviewed.base, reviewed.commit];
   const counts = await git(['diff', '--numstat', '--no-renames', ...range], 'git diff of the change\'s line counts');
   if (counts.split('\n').some((line) => line.startsWith('-\t-\t'))) throw new StepError('the change holds a binary file, which the review cannot read');

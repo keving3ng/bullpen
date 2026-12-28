@@ -19,13 +19,14 @@ test('BULLPEN-688: only a clean pass lets a returned change through', async () =
     ['pass', { runner: answering({ findings: [] }) }, undefined],
     ['block', { runner: answering({ findings: [BLOCKER] }) }, /leaks a token/],
     ['needs Kevin', { runner: answering({ findings: [], needs_kevin: 'it removes a safeguard' }) }, /removes a safeguard/],
+    ['loosens a rule', { runner: answering({ findings: [], loosens: 'Anyone may now ship.' }) }, /Anyone may now ship/],
     ['unreadable answer', { runner: async () => async () => 'nonsense' }, /did not run/],
     ['reviewer fails', { runner: async () => async () => Promise.reject(new Error('down')) }, /did not run/],
     ['no credential', { runner: async () => Promise.reject(new Error('no token')) }, /could not start/],
     ['no ticket', { ticket: undefined }, /no ticket/],
   ];
   for (const [name, overrides, refusal] of cases) {
-    const review = returnedReview({ project: 'workbench', ticketId: 'BULLPEN-1', ticket: TICKET, runner: answering({ findings: [] }), ...overrides });
+    const review = returnedReview({ project: 'workbench', ticketId: 'BULLPEN-1', ticket: TICKET, runner: answering({ findings: [] }), noted: () => undefined, ...overrides });
     const said = await review({ diff: 'diff --git a/a.ts b/a.ts\n+x\n', commits: 'abc BULLPEN-1: x' });
     if (refusal === undefined) assert.equal(said, undefined, name);
     else assert.match(said ?? '', refusal, name);
@@ -34,7 +35,7 @@ test('BULLPEN-688: only a clean pass lets a returned change through', async () =
 
 test('BULLPEN-688: the reviewer is told where the change came from and what it was asked to do', async () => {
   const prompts: string[] = [];
-  const review = returnedReview({ project: 'workbench', ticketId: 'BULLPEN-1', ticket: TICKET, runner: answering({ findings: [] }, prompts) });
+  const review = returnedReview({ project: 'workbench', ticketId: 'BULLPEN-1', ticket: TICKET, runner: answering({ findings: [] }, prompts), noted: () => undefined });
   await review({ diff: 'diff --git a/a.ts b/a.ts\n+x\n', commits: '' });
   assert.match(prompts[0] ?? '', /workbench repository[\s\S]*trusted less[\s\S]*The thing works\./);
 });

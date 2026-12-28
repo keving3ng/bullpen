@@ -884,3 +884,22 @@ test('nothing in open volleyball starts on any dispatch path, found by Workbench
     assert.equal(h.events().find((e) => e.kind === 'refused')?.payload['detail'], HELD_PROJECT_REASON, name);
   }
 });
+
+test('BULLPEN-688: startup does not wait for the review of a resumed beckwith push', async () => {
+  const crash = crashPoint();
+  let calls = 0;
+  let endReview = (): void => undefined;
+  const review = new Promise<void>((resolve) => { endReview = resolve; });
+  const h = deniedHarness({
+    onGuardedPush: () => { calls += 1; return calls === 1 ? crash.halt() : review; },
+    gitResult: (args) => (args[0] === 'ls-remote' ? { code: 0, stdout: `${MAIN_BEFORE}\trefs/heads/main\n` } : undefined),
+  });
+  await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH, autonomous: true });
+  await crash.reached;
+  h.db.prepare('UPDATE runs SET bullpen_pushes = 1').run();
+  const next = h.restart();
+  await next.reconcileOnStartup();
+  endReview();
+  await next.stopBackgroundChecks();
+  assert.equal(calls, 2);
+});

@@ -111,7 +111,7 @@ export async function pushGuarded(host: GuardedDeliveryHost, run: GuardedRun, de
   if (claim === 'unconfirmed') {
     return { kind: 'blocked', reason: `denied paths: ${UNCONFIRMED_CLAIM}, so it pushed nothing; the run's work is ${workLocation(run)}` };
   }
-  const review = run.returnedBundle === undefined ? undefined : returnedReview({ project: run.project.name, ticketId: run.ticketId, ticket: run.ticket, runner: host.reviewRunner });
+  const review = run.returnedBundle === undefined ? undefined : returnedReview({ project: run.project.name, ticketId: run.ticketId, ticket: run.ticket, runner: host.reviewRunner, noted: (findings) => run.record('warn', { runId: run.runId, stage: 'returned_review', findings }) });
   const pushOnce = (): Promise<GuardedPushOutcome> => host.push({
     coordGit: run.coordGit,
     trustedGit: host.trustedGit,

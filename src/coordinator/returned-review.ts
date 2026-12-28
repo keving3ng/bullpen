@@ -16,6 +16,7 @@ export interface ReturnedReviewInput {
   ticketId: string;
   ticket: WorkbenchTicket | undefined;
   runner: () => Promise<ClaudeRunner>;
+  noted: (findings: string[]) => void;
 }
 
 function originNote(project: string): string {
@@ -27,6 +28,7 @@ This change is for the ${project} repository. It was written on a machine that i
 function refusalOf(verdict: ReviewVerdict): string | undefined {
   if (verdict.verdict === 'not_run') return `the review did not run: ${verdict.notRun ?? 'no reason given'}`;
   if (verdict.needsKevin !== undefined) return `the review says Kevin must decide: ${verdict.needsKevin}`;
+  if (verdict.loosens !== undefined) return `the review says it loosens a rule: ${verdict.loosens}`;
   if (verdict.verdict === 'pass') return undefined;
   const found = verdict.findings.filter((finding) => finding.blocking).map((finding) => finding.text).join('; ');
   return `the review blocked it: ${found}`;
@@ -44,6 +46,8 @@ export function returnedReview(input: ReturnedReviewInput): ReturnedReview {
       return `the review could not start: ${error instanceof Error ? error.message : String(error)}`;
     }
     const subject = { id: input.ticketId, title: ticket.title, acceptance: ticket.acceptance, commits, note: originNote(input.project) };
-    return refusalOf(await runReviewer(diff, subject, runner));
+    const verdict = await runReviewer(diff, subject, runner);
+    if (verdict.findings.length > 0) input.noted(verdict.findings.map((finding) => `${finding.severity}: ${finding.text}`));
+    return refusalOf(verdict);
   };
 }

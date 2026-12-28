@@ -17,6 +17,12 @@ export const BECKWITH_DENIED_PATHS: readonly string[] = [
   '**/package.json', '**/package-lock.json', '**/npm-shrinkwrap.json', '**/pnpm-lock.yaml', '**/yarn.lock', '**/requirements*.txt', '**/pyproject.toml', '**/uv.lock',
 ];
 
+const BULLPEN_GUARD_PATHS: readonly string[] = [
+  'src/coordinator/guarded-*.ts', 'src/coordinator/returned-review.ts', 'src/coordinator/denied-paths.ts', 'src/coordinator/side-branch.ts',
+  'src/coordinator/reporter/beckwith*.ts', 'src/coordinator/reporter/launchers.ts', 'src/dispatch-authority.ts', 'src/selfdeploy/**', 'src/release/**',
+];
+
 export function beckwithProjectOf(project: ProjectConfig): ProjectConfig {
-  return { ...project, deniedPaths: [...new Set([...(project.deniedPaths ?? []), ...BECKWITH_DENIED_PATHS])] };
+  const guards = project.name === 'bullpen' ? BULLPEN_GUARD_PATHS : [];
+  return { ...project, deniedPaths: [...new Set([...(project.deniedPaths ?? []), ...BECKWITH_DENIED_PATHS, ...guards])] };
 }

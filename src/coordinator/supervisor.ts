@@ -2011,7 +2011,7 @@ export class Supervisor {
       coordGit: this.gitFor(run),
       returnedBundle: run.beckwith?.bullpenPushes === true ? this.returnedBundlePath(run.runId) : undefined,
       record: (kind, payload) => this.runEvent(run, kind, payload),
-      confirmClaim: () => run.lease.confirm(),
+      confirmClaim: async () => (run.termination?.kind === 'stopped' ? 'unconfirmed' : run.lease.confirm()),
       beforePush: (push) => saveRunFact(this.deps.db, this.deps.redactor, run.runId, 'pushIntent', push),
     };
   }
@@ -3228,12 +3228,28 @@ export class Supervisor {
     if (!saved.continues || project === undefined || row.claim_token === null) return this.endResumed(row, saved.continues ? { kind: 'blocked', reason: UNFINISHED_REASON } : saved.decision, saved.written);
     const run: ResumedRun = { runId: row.id, ticketId: row.ticket, project, claimToken: row.claim_token, worktree: row.worktree, returnedBundle: row.bullpen_pushes === 1 ? this.returnedBundlePath(row.id) : undefined };
     const host = this.resumeDeliveryHost();
-    const delivered = await recoverPush(host, run, saved.decision);
-    const resume = continueDelivery(host, run, delivered)
+    const recovered = recoverPush(host, run, saved.decision);
+    const waitsForReview = run.returnedBundle !== undefined;
+    if (!waitsForReview) await recovered;
+    const delivery = new AbortController();
+    if (waitsForReview) void this.keepClaimWhileWaiting(row, run.claimToken, delivery.signal);
+    const resume = recovered
+      .then((delivered) => continueDelivery(host, run, delivered))
       .then((next) => this.endContinued(row, next))
       .catch((error: unknown) => this.contextStageEvent({ project: row.project, ticket: row.ticket, runId: row.id }, 'resume', errorMessage(error)))
-      .finally(() => this.resumes.delete(resume));
+      .finally(() => {
+        delivery.abort();
+        this.resumes.delete(resume);
+      });
     this.resumes.add(resume);
+  }
+
+  private async keepClaimWhileWaiting(row: RunningRow, claimToken: string, delivered: AbortSignal): Promise<void> {
+    const signal = AbortSignal.any([delivered, this.containerWaits.signal]);
+    while (!signal.aborted) {
+      await sleepUnlessAborted(this.deps.heartbeatMs, signal);
+      if (!signal.aborted) await this.renewWaitingClaim(row, claimToken);
+    }
   }
 
   private async endContinued(row: RunningRow, next: Continuation): Promise<void> {

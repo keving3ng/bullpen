@@ -465,3 +465,29 @@ test('BULLPEN-688: a change that conflicts with the moved main is held, unreview
   const outcome = await guardedPush(f.input({ returnedBundlePath, deniedPatterns: BECKWITH_DENIED_PATHS, review: async () => { reviews += 1; return undefined; } }));
   assert.deepEqual([outcome.kind, await f.remoteHead(), reviews], ['failed', moved, 0]);
 });
+
+test('BULLPEN-688: only the reviewed tree reaches main, in one commit, so nothing added and removed along the way goes with it', async () => {
+  const f = await fixture();
+  write(f.work, 'src/leak.ts', 'hidden\n');
+  await f.commitAll('INFRA-1: add');
+  const returnedBundlePath = await returnedBundle(f, async () => rmSync(join(f.work, 'src/leak.ts')));
+  const before = await f.remoteHead();
+  const outcome = await guardedPush(f.input({ returnedBundlePath, deniedPatterns: BECKWITH_DENIED_PATHS }));
+  assert.ok(outcome.kind === 'pushed', JSON.stringify(outcome));
+  assert.equal(await run(['rev-list', '--count', `${before}..${outcome.commit}`], f.remote), '1');
+  assert.equal(await run(['log', '-p', '--format=', `${before}..${outcome.commit}`], f.remote), '');
+});
+
+test('BULLPEN-688: a replay that would carry a change into a denied path is not pushed', async () => {
+  const f = await fixture();
+  const returnedBundlePath = await returnedBundle(f, async () => write(f.work, 'services/app/config.yaml', 'a: 2\n'));
+  const other = join(f.root, 'renamer');
+  await run(['clone', '--quiet', f.remote, other], f.root);
+  mkdirSync(join(other, '.github'));
+  await run(['mv', 'services/app/config.yaml', '.github/config.yaml'], other);
+  await run(['commit', '--quiet', '-m', 'moved'], other);
+  await run(['push', '--quiet', 'origin', 'HEAD:main'], other);
+  const moved = await f.remoteHead();
+  const outcome = await guardedPush(f.input({ returnedBundlePath, deniedPatterns: BECKWITH_DENIED_PATHS }));
+  assert.deepEqual([outcome.kind, await f.remoteHead()], ['failed', moved]);
+});
