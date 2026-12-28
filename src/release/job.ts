@@ -762,14 +762,14 @@ export class ReleaseJob {
   private async reportStuck(): Promise<void> {
     const head = await this.deps.supervisor.remoteMain(this.deps.projectName);
     const isBehind = (await this.deps.keg.liveCommit()) !== head;
-    if (!isBehind) {
+    if (!isBehind || this.lookGate === 'sprint_batch') {
       if (this.behindSinceMs !== undefined) withdrawQuestion(this.deps.db, stuckRef(this.behindSinceMs));
       this.behindSinceMs = undefined;
       return;
     }
     const nowMs = this.deps.now().getTime();
     this.behindSinceMs ??= nowMs;
-    if (nowMs - this.behindSinceMs < STUCK_NOTICE_AFTER_MS || this.lookGate === 'sprint_batch') return;
+    if (nowMs - this.behindSinceMs < STUCK_NOTICE_AFTER_MS) return;
     await this.noticeOnce({
       kind: 'job_report',
       message: 'release.stuck',

@@ -436,6 +436,12 @@ test('BULLPEN-667: in a sprint, a release waits two hours after the last one tha
     h.db.prepare("INSERT INTO self_releases (id, started_at, head, tickets, anchor, closable, untrusted, shipped_commits, state) VALUES ('last', ?, ?, '[]', '', '[]', '[]', '[]', 'succeeded')").run(new Date(START.getTime() - ageMs).toISOString(), BASE);
     await h.beats(2);
     assert.equal(h.runs.length > 0, starts, label);
+    if (starts) continue;
+    h.clock.now = new Date(START.getTime() + SPRINT_RELEASE_GAP_MS);
+    await h.beats(1);
+    assert.equal(h.notices.filter((notice) => notice.message === 'release.stuck').length, 0, 'waiting on purpose is not stuck');
+    await h.job.requestNow();
+    assert.equal(h.runs.length, 1, '/ship is not held');
   }
 });
 
