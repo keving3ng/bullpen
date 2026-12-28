@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { WorkbenchClient } from '../clients/workbench.js';
-import { clearPendingChange, confirmAnswer, pendingChange, rememberTurn, savePendingChange, titleFromText } from '../message-router.js';
-import type { Route, RouteDecision } from '../message-router.js';
+import { clearPendingChange, confirmAnswer, forgetTurns, pendingChange, rememberTurn, savePendingChange, titleFromText } from '../message-router.js';
+import type { Route } from '../message-router.js';
 import { findPrototype, isReplyHandled, newestPrototypeMessage, queuePrototypeMessage, recordPrototypeChange, recordReplyHandled } from '../store/prototypes.js';
 import type { Prototype } from '../store/prototypes.js';
 import { appendEvent } from '../store/events.js';
@@ -44,6 +44,7 @@ function commandOf(text: string, name: string): Command {
   return 'change';
 }
 
+const CLOSED_QUESTION_REPLY = 'That yes or no question is closed, so nothing was filed or started. Tell me what to change, or ask Leon to start a step.';
 const CONFIRM_BUTTONS = [{ label: 'Yes, file it', reply: 'yes' }, { label: 'No', reply: 'no' }];
 
 function isConfirmStillLast(db: DatabaseSync, name: string): boolean {
@@ -91,25 +92,32 @@ async function runCommand(deps: PrototypeReplyDeps, prototype: Prototype, reply:
   return routeChange(deps, prototype, reply);
 }
 
-async function routeAsNew(deps: PrototypeReplyDeps, prototype: Prototype, reply: PrototypeReply, stale: boolean): Promise<RouteDecision> {
-  const facts = await deps.facts(prototype);
-  const newest = stale ? newestPrototypeMessage(deps.db, prototype.name) : undefined;
-  const latest = newest === undefined ? [] : [`Your latest message to him, sent after your yes or no question closed it: ${newest.text}`];
-  const decision = await deps.route({ place: `proto:${prototype.name}`, project: `${prototype.name} (a prototype)`, facts: [...facts, ...latest], text: reply.text });
-  return stale && decision.action === 'file' ? { ...decision, action: 'confirm' } : decision;
+async function answerClosedQuestion(deps: PrototypeReplyDeps, prototype: Prototype, reply: PrototypeReply): Promise<Answer> {
+  const place = `proto:${prototype.name}`;
+  const latest = newestPrototypeMessage(deps.db, prototype.name)?.text ?? '';
+  const facts = [...await deps.facts(prototype), `Your latest message to him, sent after your yes or no question closed it: ${latest}`];
+  clearPendingChange(deps.db, place);
+  forgetTurns(deps.db, place);
+  const { action, title } = await deps.route({ place, project: `${prototype.name} (a prototype)`, facts, text: reply.text });
+  const named = (action === 'file' || action === 'confirm') && title !== titleFromText(reply.text);
+  if (named) savePendingChange(deps.db, place, { title, text: `${title}\n\nHis message: ${reply.text}`, key: `prototype-reply-${reply.id}` }, deps.now());
+  const answer = named ? { text: `File this change: ${title}? (yes or no)`, buttons: CONFIRM_BUTTONS } : { text: CLOSED_QUESTION_REPLY };
+  rememberTurn(deps, place, 'kevin', reply.text, deps.now());
+  rememberTurn(deps, place, 'bot', answer.text, deps.now());
+  return answer;
 }
 
 async function routeChange(deps: PrototypeReplyDeps, prototype: Prototype, reply: PrototypeReply): Promise<Answer> {
   const place = `proto:${prototype.name}`;
   const pending = pendingChange(deps.db, place, deps.now());
   const yesNo = pending === undefined ? undefined : confirmAnswer(reply.text);
-  const stale = yesNo !== undefined && !isConfirmStillLast(deps.db, prototype.name);
-  if (pending !== undefined && yesNo !== undefined && !stale) {
+  if (pending !== undefined && yesNo !== undefined) {
+    if (!isConfirmStillLast(deps.db, prototype.name)) return answerClosedQuestion(deps, prototype, reply);
     if (yesNo === 'yes') await fileChange(deps, prototype, pending);
     clearPendingChange(deps.db, place);
     return { text: yesNo === 'no' ? 'OK, nothing filed.' : 'Filed it. I will message you when that change is live.' };
   }
-  const decision = await routeAsNew(deps, prototype, reply, stale);
+  const decision = await deps.route({ place, project: `${prototype.name} (a prototype)`, facts: await deps.facts(prototype), text: reply.text });
   const change = { title: titleFromText(reply.text), text: changeText(deps, place, reply.text), key: `prototype-reply-${reply.id}` };
   let answer: Answer;
   if (decision.action === 'file') {

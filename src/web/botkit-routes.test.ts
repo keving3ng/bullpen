@@ -276,24 +276,27 @@ test('BULLPEN-75: a bot Leon proposes in Kevin\'s typed turn reaches botkit unti
   app.close();
 });
 
-test('BULLPEN-407: a reply after a closed confirm question is routed as a new message, and files only on a fresh yes', async () => {
+test('BULLPEN-407: a reply after a closed confirm question is routed afresh, and files only a named change on a fresh yes', async () => {
   const later = 'gut-check: one of its first steps was edited. Tell me to start it if the edit is fine.';
+  const closed = 'That yes or no question is closed, so nothing was filed or started. Tell me what to change, or ask Leon to start a step.';
   const cases = [
-    [{ action: 'answer', reply: 'Starting it.' }, 'Starting it.', []],
-    [{ action: 'file', reply: 'Start the edited step.', title: 'Start it' }, 'Start the edited step. (yes or no)', ['go ahead']],
+    [{ action: 'answer', reply: 'Starting it.' }, closed, []],
+    [{ action: 'confirm', reply: 'Start it?' }, closed, []],
+    [{ action: 'file', reply: 'On it.', title: 'Start the edited step' }, 'File this change: Start the edited step? (yes or no)', ['Start the edited step']],
   ] as const;
-  for (const [decision, answer, filedAfterYes] of cases) {
-    const app = await setup(TOKEN, [{ action: 'confirm', reply: 'Add a dark mode?', title: 'Add a dark mode' }, decision]);
+  for (const [decision, answer, filed] of cases) {
+    const app = await setup(TOKEN, [{ action: 'confirm', reply: 'Add a dark mode?', title: 'Add a dark mode' }, decision, { action: 'answer', reply: 'Yes to what?' }]);
     await app.call('bot', { prototype: 'gut-check', status: 'connected' });
     await app.call('replies', { id: '9:1', prototype: 'gut-check', text: 'dark?' });
     queuePrototypeMessage(app.db, 'gut-check', later, NOW);
     await app.call('replies', { id: '9:2', prototype: 'gut-check', text: 'go ahead' });
-    assert.equal(app.seen.length, 2, decision.action);
     assert.ok(app.seen[1]?.prompt.includes(later), decision.action);
+    assert.doesNotMatch(app.seen[1]?.prompt ?? '', /dark/, decision.action);
     assert.equal((await app.outbox()).at(-1)?.text, answer);
     assert.equal(app.filed.length, 0, decision.action);
     await app.call('replies', { id: '9:3', prototype: 'gut-check', text: 'yes' });
-    if (filedAfterYes.length > 0) assert.deepEqual(app.filed.map((ticket) => ticket.title), filedAfterYes);
+    assert.deepEqual(app.filed.map((ticket) => ticket.title), filed, decision.action);
+    for (const ticket of app.filed) assert.doesNotMatch(ticket.description, /dark|Earlier:/);
     app.close();
   }
 });

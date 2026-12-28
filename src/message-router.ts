@@ -81,6 +81,10 @@ export function rememberTurn(deps: Pick<RouterDeps, 'db' | 'redactor'>, place: s
   deps.db.prepare('DELETE FROM router_turns WHERE at < ?').run(new Date(now.getTime() - MEMORY_MS).toISOString());
 }
 
+export function forgetTurns(db: DatabaseSync, place: string): void {
+  db.prepare('DELETE FROM router_turns WHERE place = ?').run(place);
+}
+
 export function routerPrompt(input: RouteInput, turns: readonly { who: string; text: string }[]): string {
   const conversation = turns.map((turn) => `${turn.who === 'kevin' ? 'Kevin' : 'You'}: ${turn.text}`).join('\n');
   return [
