@@ -62,13 +62,16 @@ export const CLAIM_TOKEN = 'claim-token-abcdef123';
 export const SECRETS: Record<string, string> = {
   'claude-oauth-token': 'claude-oauth-secret-value',
   'github-token': 'github-secret-value-xyz',
-  'claude-oauth-token-beckwith': 'claude-beckwith-secret-value',
-  'github-token-beckwith': 'github-beckwith-read-only-value',
   'keg-token-overpour': 'keg-secret-value-overpour',
   'keg-minter-token': 'keg-minter-secret-value-never-to-coordinators',
   'anthropic-overflow-key': 'overflow-api-key-value-123',
   'openrouter-overflow-key': 'openrouter-key-value-456',
   'github-token-infra': 'github-infra-machine-token-value-only-for-overpour',
+};
+
+export const BECKWITH_SECRETS: Record<string, string> = {
+  'claude-oauth-token-beckwith': 'claude-beckwith-secret-value',
+  'github-token-beckwith': 'github-beckwith-read-only-value',
 };
 
 export const KEG_CLI_TOKEN = 'github-keg-cli-readonly-token-value-supervisor-only';
@@ -784,7 +787,7 @@ export function makeHarness(options: FakeOptions): Harness {
       if (name === 'github-keg-cli-token' && options.failSecret !== name) return KEG_CLI_TOKEN;
       if (name === options.failSecret && reads > (options.failSecretAfterReads ?? 0)) throw new Error(`secret ${name}: vault_unavailable`);
       if (name === 'github-token-infra-branches') return BRANCH_TOKEN;
-      return SECRETS[name] ?? 'unknown-secret-value';
+      return SECRETS[name] ?? BECKWITH_SECRETS[name] ?? 'unknown-secret-value';
     },
     git: options.git ?? makeFakeGit(gitCalls, options.failToolClone === true, options.onGit, options.gitResult),
     trustedGit: makeFakeGit(gitCalls, false, options.onGit, options.gitResult, true),

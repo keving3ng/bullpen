@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { writeLiveOverride } from '../../store/live-overrides.js';
 import { insertAgentRun, recordAgentRunLost, saveAgentRunTarget } from '../../store/agent-runs.js';
-import { DONE_RESULT, makeHarness, QUEUE_DISPATCH, SECRETS, TICKET_ID } from '../supervisor-harness.test.js';
+import { BECKWITH_SECRETS, DONE_RESULT, makeHarness, QUEUE_DISPATCH, SECRETS, TICKET_ID } from '../supervisor-harness.test.js';
 import type { FakeOptions, Harness } from '../supervisor-harness.test.js';
 import { containerRefusal } from './container-hold.js';
 import type { Job } from './contract.js';
@@ -77,10 +77,10 @@ test('BULLPEN-657: a research or proposal ticket in sprint goes to beckwith with
     assert.equal(local, 0, workType);
     assert.deepEqual(queued.map((run) => run.target), ['beckwith'], workType);
     const [{ job } = { job: undefined }] = queued;
-    assert.deepEqual(job?.secretEnv, { CLAUDE_CODE_OAUTH_TOKEN: SECRETS['claude-oauth-token-beckwith'], GITHUB_TOKEN: SECRETS['github-token-beckwith'] }, workType);
+    assert.deepEqual(job?.secretEnv, { CLAUDE_CODE_OAUTH_TOKEN: BECKWITH_SECRETS['claude-oauth-token-beckwith'], GITHUB_TOKEN: BECKWITH_SECRETS['github-token-beckwith'] }, workType);
     assert.deepEqual(Object.keys(job?.env ?? {}).filter((name) => name.startsWith('KEG_')), [], workType);
     const sent = JSON.stringify(job);
-    for (const [name, value] of Object.entries(SECRETS).filter(([name]) => !name.endsWith('-beckwith'))) assert.ok(!sent.includes(value), name);
+    for (const [name, value] of Object.entries(SECRETS)) assert.ok(!sent.includes(value), name);
   }
 });
 
