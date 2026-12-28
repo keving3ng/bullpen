@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { isSprintNow } from '../usage/live-limits.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { NEXT_AGENT_NOTE } from '../clients/comment-parts.js';
-import { sleepUnlessAborted } from '../async.js';
+import { sleepUnlessAborted, withTimeoutFallback } from '../async.js';
 import type { KegSelfDeployRow } from '../clients/keg-self-deploys.js';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { ConfirmedTickets, LiveReleaseRecorder, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
@@ -140,6 +140,7 @@ export const FOLLOW_ERROR_LIMIT_MS = 2 * 60 * 60 * 1000;
 export const MAX_DEFERRED_TRIES = 3;
 export const MAX_CLOSE_ATTEMPTS = 5;
 const STOP_POLL_MS = 30_000;
+const LANDED_LIMIT_MS = 2 * 60_000;
 const REQUEST_POLL_MS = 60_000;
 const REQUEST_WATCH_MS = 24 * 60 * 60 * 1000;
 const RELEASE_NOW_REF = 'release:now';
@@ -1646,8 +1647,8 @@ export class ReleaseJob {
       this.retryClose(row, outcome);
       return;
     }
-    const atSend = Object.keys(confirmed).length === 0 ? undefined : await recheckAtSend(this.confirmDeps(row), confirmed);
     const landed = await this.landedFor(row);
+    const atSend = Object.keys(confirmed).length === 0 ? undefined : await recheckAtSend(this.confirmDeps(row), confirmed);
     const recorded = await recordLive(deps.recordLiveRelease, { projectId: deps.workbenchProject, releaseId, commit: row.head, shipped: row.commits, confirmed: atSend, landed });
     if (recorded.state === 'retry' && triesLeft) {
       this.retryClose(row, outcome, recorded);
@@ -1671,15 +1672,22 @@ export class ReleaseJob {
     const { deps } = this;
     if (deps.landedAt === undefined) return undefined;
     try {
-      const bundle = await deps.supervisor.mainBundle(deps.projectName);
-      try {
-        return await deps.landedAt(bundle, row.head);
-      } finally {
-        deps.removeBundle(bundle);
-      }
+      const reading = this.readLanded(deps.landedAt, row.head);
+      const landed = await withTimeoutFallback(reading, LANDED_LIMIT_MS, undefined);
+      if (landed === undefined) this.event('error', { stage: 'release_landed', release: row.id, message: 'reading main took too long' });
+      return landed;
     } catch (error) {
       this.event('error', { stage: 'release_landed', release: row.id, message: errorMessage(error) });
       return undefined;
+    }
+  }
+
+  private async readLanded(landedAt: NonNullable<ReleaseJobDeps['landedAt']>, head: string): Promise<LandedTickets> {
+    const bundle = await this.deps.supervisor.mainBundle(this.deps.projectName);
+    try {
+      return await landedAt(bundle, head);
+    } finally {
+      this.deps.removeBundle(bundle);
     }
   }
 
