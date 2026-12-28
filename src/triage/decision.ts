@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { KEVIN_QUESTION_KINDS } from '../blockers/format.js';
 import type { WorkbenchTaskDetail } from '../clients/workbench.js';
 import type { AuthCutover } from '../creator-auth.js';
 import { hasExternalProvenance } from './provenance.js';
@@ -27,6 +28,9 @@ const MAX_PRIORITY = 3;
 export type TriageAction = (typeof TRIAGE_ACTIONS)[number];
 export type TriageWorkType = (typeof TRIAGE_WORK_TYPES)[number];
 
+const TRIAGE_QUESTION_KINDS = [...KEVIN_QUESTION_KINDS, 'product_direction'] as const;
+type TriageQuestionKind = (typeof TRIAGE_QUESTION_KINDS)[number];
+
 export const SUBMIT_DECISION_SHAPE = {
   action: z.enum(TRIAGE_ACTIONS).describe('ready: first pass done; duplicate: an exact duplicate of another open ticket; blocked: only a real question that only Kevin can answer'),
   duplicate_of: z.string().min(1).max(MAX_TICKET_ID_CHARS).optional().describe('Required for duplicate: the id of the older open ticket this one duplicates'),
@@ -43,6 +47,8 @@ export const SUBMIT_DECISION_SHAPE = {
   choice_reason: z.string().max(MAX_QUESTION_CHARS).optional().describe('For blocked with to_kevin false: why you chose it, one or two sentences'),
   recommended: z.number().int().min(0).max(MAX_OPTIONS - 1).optional().describe('For blocked sent to Kevin (to_kevin true or missing): the 0-based index of the option you recommend. Required there: a question without it is not sent.'),
   recommended_reason: z.string().max(MAX_QUESTION_CHARS).optional().describe('For blocked sent to Kevin: one line saying why you recommend that option'),
+  question_kind: z.enum(TRIAGE_QUESTION_KINDS).optional().describe('For blocked sent to Kevin: what the question is about. product_direction only when nothing but taste or direction is at stake, because it alone takes your recommendation if he does not answer in 3 days. Money or player data, access, deletion, publication and hands-on steps each have their own kind. Missing counts as hands_on.'),
+  proceeding_options: z.array(z.number().int().min(0).max(MAX_OPTIONS - 1)).max(MAX_OPTIONS).optional().describe('For blocked sent to Kevin: the 0-based indexes of the options under which the work goes ahead. Choosing any other option puts the ticket on his hold, so leave out every answer that means no, wait or stop.'),
   start_here: z.array(z.string().max(MAX_READING_ENTRY_CHARS)).max(MAX_READING_ENTRIES).optional().describe('Only when asked: files and docs the coordinator should read first'),
   skip: z.array(z.string().max(MAX_READING_ENTRY_CHARS)).max(MAX_READING_ENTRIES).optional().describe('Only when asked: generated files, large fixtures and unrelated areas the coordinator need not read'),
   unverifiable_acceptance: z.array(z.object({ item: z.string().min(1).max(MAX_FOLLOW_UP_CHARS), needs: z.enum(FOLLOW_UP_NEEDS) })).max(MAX_FOLLOW_UPS).optional()
@@ -82,7 +88,7 @@ export const UNDECIDED_ACTION = 'Tess decides when the ticket text changes; the 
 
 export type TriageDecision =
   | { action: 'ready'; fields: DecisionFields; agentDecision?: AgentDecision }
-  | { action: 'blocked'; fields: DecisionFields; question: string; options: string[]; provenance: boolean; toKevin?: boolean; heldBack?: AgentDecision; recommended?: Recommendation }
+  | { action: 'blocked'; fields: DecisionFields; question: string; options: string[]; provenance: boolean; toKevin?: boolean; heldBack?: AgentDecision; recommended?: Recommendation; kind?: TriageQuestionKind; proceeds?: string[] }
   | { action: 'duplicate'; duplicateOf: string };
 
 export type InvalidDecisionReason = 'schema' | 'duplicate_target' | 'missing_question' | 'missing_recommendation';
@@ -195,7 +201,9 @@ function blockedDecision(context: DecisionContext, parsed: ParsedDecision): Deci
 function kevinQuestion(context: DecisionContext, parsed: ParsedDecision, question: string, options: string[]): DecisionValidation {
   const ordered = orderWithRecommendation(options, parsed.recommended, parsed.recommended_reason);
   if (ordered === undefined) return { ok: false, reason: 'missing_recommendation' };
-  return { ok: true, decision: { action: 'blocked', fields: fieldsOf(context, parsed), question, options: ordered.options, provenance: false, toKevin: true, recommended: ordered.recommended } };
+  const proceeds = (parsed.proceeding_options ?? []).map((index) => parsed.options?.[index]?.trim() ?? '').filter((option) => option !== '');
+  const kind = parsed.question_kind ?? 'hands_on';
+  return { ok: true, decision: { action: 'blocked', fields: fieldsOf(context, parsed), question, options: ordered.options, provenance: false, toKevin: true, recommended: ordered.recommended, kind, proceeds } };
 }
 
 function undecided(context: DecisionContext, parsed: ParsedDecision, question: string, options: string[]): DecisionValidation {

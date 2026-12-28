@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import type { WorkbenchTicket } from '../clients/workbench.js';
+import { KEVIN_ACTION } from '../kevin-hold.js';
 
 export const CONFIG_CHANGE_CODE = 'configuration_change_required';
 export const EXTERNAL_SYSTEM_CAUSE = 'external_system';
@@ -9,7 +10,7 @@ const REQUEST_ID = /^[A-Z][A-Z0-9]{0,19}-\d{1,9}$/;
 const JOB_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const COMMIT_ID = /^[0-9a-f]{7,40}$/;
 const DONE = 'done';
-const CANCELLED = 'cancelled';
+export const CANCELLED_REQUEST = 'cancelled';
 const MAX_NAMED_WAITERS = 10;
 
 export const DeployFailure = z.object({
@@ -51,15 +52,17 @@ function waitersLine(wait: ConfigChangeWait): string {
   return ` Also waiting on ${wait.request}: ${named}${more}.`;
 }
 
+export function cancelledConfigPatch(wait: ConfigChangeWait, coordinatorReason: string): Record<string, unknown> {
+  return { status: 'blocked', blocker: {
+    cause: 'user_input',
+    reason: `${waitLine(wait)} Keg's change request ${wait.request} was cancelled, so it will not deploy by itself.\n\nCoordinator: ${coordinatorReason}`,
+    resolution: { owner: 'agent', action: KEVIN_ACTION },
+  } };
+}
+
 export function configChangePatch(ticket: WorkbenchTicket, wait: ConfigChangeWait, requestStatus: string | undefined, coordinatorReason: string): Record<string, unknown> {
   const tail = `\n\nCoordinator: ${coordinatorReason}`;
-  if (requestStatus === CANCELLED) {
-    return { status: 'blocked', blocker: {
-      cause: 'user_input',
-      reason: `${waitLine(wait)} Keg's change request ${wait.request} was cancelled, so it will not deploy by itself.${tail}`,
-      resolution: { owner: 'agent', action: 'Leon reviews' },
-    } };
-  }
+  if (requestStatus === CANCELLED_REQUEST) return cancelledConfigPatch(wait, coordinatorReason);
   if (requestStatus === DONE) {
     return { status: 'blocked', blocker: {
       cause: 'verification',

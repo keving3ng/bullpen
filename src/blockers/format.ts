@@ -7,6 +7,11 @@ export interface KevinQuestion {
   recommendation: string;
   kind: KevinQuestionKind | 'product_direction';
   options: readonly string[];
+  proceeds?: readonly string[];
+}
+
+function optionOf(question: KevinQuestion, label: string): { label: string; effect?: 'proceed' } {
+  return question.proceeds?.includes(label) === true ? { label, effect: 'proceed' } : { label };
 }
 
 export function effectPrefix(effect: unknown): string {
@@ -22,7 +27,7 @@ export function kevinQuestionBody(taskId: string, question: KevinQuestion, claim
     why: question.why,
     recommendation: question.recommendation,
     kind: question.kind,
-    options: question.options.map((label) => ({ label })),
+    options: question.options.map((label) => optionOf(question, label)),
   };
 }
 

@@ -56,7 +56,7 @@ test('BULLPEN-457: a capped ticket with unreadable labels is blocked until Kevin
   assert.equal(JSON.stringify(patch).includes('hold_cleared'), false);
   const { check_after: checkAfter, ...blocker } = patch.blocker as Record<string, unknown>;
   assert.equal(typeof checkAfter, 'number');
-  assert.deepEqual(blocker, { cause: 'resource', reason: "Bullpen's self-check stopped retrying: failed 3 times", resolution: { owner: 'agent', action: 'Leon reviews' } });
+  assert.deepEqual(blocker, { cause: 'resource', reason: "Bullpen's self-check stopped retrying: failed 3 times", resolution: { owner: 'agent', action: 'Waits for Kevin to say what happens next' } });
   assert.deepEqual(fingerprints, [], 'no cap label was set, so no cap is recorded');
   assert.ok(!JSON.stringify(patch).includes(CAP_LABEL));
 });

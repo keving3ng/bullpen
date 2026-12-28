@@ -20,7 +20,7 @@ import type { ClosingStatus } from './ticket-close.js';
 import { isForegroundHandoff } from '../reroute/label.js';
 import { isWithdrawnButton } from '../messaging/withdrawn-buttons.js';
 import { liftHold, placeHold } from '../holds.js';
-import { liftedVersion } from '../kevin-hold.js';
+import { writeLifted } from '../kevin-hold.js';
 import { activeHold } from '../store/holds.js';
 
 const KEVIN_ACTOR = 'kevin';
@@ -364,8 +364,7 @@ async function writeAnswer(deps: TicketDecisionDeps, answer: TicketAnswer, said:
   const patch = foldedText !== undefined
     ? { status: READY_STATUS, blocker: null, acceptance: foldedText }
     : { status: READY_STATUS, blocker: null };
-  const version = await liftedVersion(deps.workbench, state.ticket);
-  await deps.workbench.updateTicket(state.ticket.id, version, { ...patch, ...whenOnKevinsList(state, said) });
+  await writeLifted(deps.workbench, state, (version) => deps.workbench.updateTicket(state.ticket.id, version, { ...patch, ...whenOnKevinsList(state, said) }));
   const project = deps.projects.find((each) => each.workbenchProject === state.ticket.projectId);
   const switched = project !== undefined && letsRunsChangeCode(answer.answer)
     && recordCodeLifecycle(deps.db, deps.projects, isProtectedProject, project.name, state.ticket.id, answer.answer, answer.ask.blockerReason, deps.now());

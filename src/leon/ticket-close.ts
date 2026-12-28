@@ -8,7 +8,7 @@ import { offKevinListField, whenOnKevinsList, withdrawnBecause } from '../off-ke
 import type { OffKevinList } from '../off-kevin-list.js';
 import type { Redactor } from '../store/redact.js';
 import { isRecord } from '../errors.js';
-import { liftedVersion, recordKevinHold, STOP_ACTION } from '../kevin-hold.js';
+import { KEVIN_ACTION, recordKevinHold, staysStoppedBlocker, STOP_ACTION, writeLifted } from '../kevin-hold.js';
 
 export type ClosingStatus = 'done' | 'cancelled';
 export type CloseActor = 'kevin' | 'leon';
@@ -77,7 +77,7 @@ export function undoRefusal(status: string): string | undefined {
 
 async function doneThroughBlocked(deps: CloseDeps, ticket: WorkbenchTicket, patch: Record<string, unknown>): Promise<WorkbenchTicket> {
   const action = 'Bullpen is closing this ticket; if it stays blocked, close it in Workbench';
-  const blocker = { cause: 'user_input', reason: action, resolution: { owner: 'agent', action } };
+  const blocker = staysStoppedBlocker(action, deps.now(), KEVIN_ACTION, 'user_input');
   const held = await deps.workbench.updateTicket(ticket.id, ticket.version, { status: 'blocked', blocker });
   try {
     return await deps.workbench.updateTicket(ticket.id, held.version, patch);
@@ -89,11 +89,11 @@ async function doneThroughBlocked(deps: CloseDeps, ticket: WorkbenchTicket, patc
 
 export async function closeWithRecord(deps: CloseDeps, state: TicketState, closure: Closure, line: string): Promise<void> {
   const { id, status: previousStatus } = state.ticket;
-  const version = closure.actor === 'kevin' || closure.kevinSaid === true ? await liftedVersion(deps.workbench, state.ticket) : state.ticket.version;
   const patch = closingPatch(closure, deps.now().toISOString().slice(0, 10));
-  const closed = closure.status === 'done' && previousStatus === 'needs_spec'
-    ? await doneThroughBlocked(deps, state.ticket, { ...patch, ...offKevinListField(closure.offKevinList) })
-    : await deps.workbench.updateTicket(id, version, { ...patch, ...whenOnKevinsList(state, closure.offKevinList) });
+  const write = (version: number): Promise<WorkbenchTicket> => closure.status === 'done' && previousStatus === 'needs_spec'
+    ? doneThroughBlocked(deps, state.ticket, { ...patch, ...offKevinListField(closure.offKevinList) })
+    : deps.workbench.updateTicket(id, version, { ...patch, ...whenOnKevinsList(state, closure.offKevinList) });
+  const closed = closure.actor === 'kevin' || closure.kevinSaid === true ? await writeLifted(deps.workbench, state, write) : await write(state.ticket.version);
   appendEvent(deps.db, deps.redactor, {
     actor: closure.actor,
     kind: 'ticket_closed',

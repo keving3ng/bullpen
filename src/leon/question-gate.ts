@@ -1,5 +1,6 @@
 import { ticketPrefixOf } from '../config.js';
 import { errorMessage } from '../errors.js';
+import { isKevinsBlocker } from '../kevin-hold.js';
 import { ADD_TO_QUEUE_OPTION, START_NOW_OPTION } from '../outside-answers.js';
 import type { QuestionToCheck } from '../question-check.js';
 import { appendEvent } from '../store/events.js';
@@ -36,7 +37,7 @@ export async function sentBackToLeon(deps: LeonToolDeps, asked: LeonQuestion): P
   const ids = namedTickets(deps, asked);
   try {
     const states = await Promise.all(ids.map((id) => deps.workbench.getTicketState(id)));
-    if (states.some((state) => state.ticket.status === 'blocked' && state.blocker?.resolutionOwner === 'user')) return false;
+    if (states.some((state) => state.ticket.status === 'blocked' && isKevinsBlocker(state.blocker))) return false;
     const tickets = states.map((state) => state.ticket);
     const blockedBecause = states.flatMap((state) => (state.blocker === undefined ? [] : [state.blocker.reason]));
     return await deps.questionCheck({ asker: 'leon', category: asked.category, title: asked.title, questions: asked.questions, tickets, blockedBecause });

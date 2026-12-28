@@ -9,12 +9,12 @@ import { hasHumanHold } from '../trusted-start.js';
 import { waitsOnRelease } from './close.js';
 import type { CloseJudge, JudgeRequest } from './judge.js';
 import { releasedCommits } from './store.js';
+import { isKevinsBlocker } from '../kevin-hold.js';
 import type { ReleaseRow } from './store.js';
 
 const MAX_JUDGED_TICKETS = 12;
 const JUDGING_LIMIT_MS = 5 * 60_000;
 const JUDGING_OVER = 'the time allowed for judging this release ran out before this ticket';
-const USER_OWNER = 'user';
 const SECURITY_WORD = 'security';
 
 export interface ConfirmDeps {
@@ -58,7 +58,7 @@ function isTextTheCreators({ createdBy, textEditedBy, textEditedByAuthenticated 
 function staysKevins(deps: ConfirmDeps, state: TicketState): boolean {
   const { id, labels } = state.ticket;
   if (!isTextTheCreators(state.ticket) || state.retypedByAgent !== false) return true;
-  if (state.blocker?.resolutionOwner === USER_OWNER) return true;
+  if (isKevinsBlocker(state.blocker)) return true;
   if (labels.some((label) => label.normalize('NFKC').toLowerCase().includes(SECURITY_WORD))) return true;
   return hasHumanHold(state.ticket) || hasWorkbenchHoldLabel(labels) || activeHold(deps.db, id, deps.now()) !== undefined || kevinHasSay(deps.db, id);
 }

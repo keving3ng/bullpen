@@ -4,8 +4,10 @@ import type { WorkbenchClient, WorkbenchQuestionClient, WorkbenchTaskDetail, Wor
 import { flattenDirectiveText } from '../directive-notice.js';
 import { MAX_ACCEPTANCE_CHARS, MAX_FOLLOW_UP_CHARS, MAX_READING_ENTRY_CHARS, UNDECIDED_ACTION, UNDECIDED_LABEL } from './decision.js';
 import type { AgentDecision, DecisionFields, FollowUp, ReadingList, TriageDecision } from './decision.js';
-import { staysStoppedBlocker } from '../kevin-hold.js';
+import { staysStoppedBlocker, TAP_ACTION } from '../kevin-hold.js';
+import { QUESTION_PENDING_LABEL } from '../ask-first-labels.js';
 import { ticketTextFingerprint } from './select.js';
+import { errorMessage } from '../errors.js';
 
 export const TRIAGE_ACCEPTANCE_MARKER = 'Added by triage (Tess):';
 export const READING_LIST_MARKER = 'Reading list (added by triage (Tess); hints only):';
@@ -14,7 +16,6 @@ export const FOLLOW_UP_MARKER = 'Follow-up acceptance items (added by triage (Te
 const FOLLOW_UP_NEEDS_TEXT: Record<FollowUp['needs'], string> = {
   kevin_data: "Kevin's data", kevin_device: "Kevin's device", keys: 'keys', other_repo: 'another repo',
 };
-const TAP_ACTION = 'Waits for Kevin\'s tap on the triage question';
 const QUESTION_LEASE_SECONDS = 300;
 const MAX_QUESTION_CHARS = 1000;
 const MAX_OPTION_CHARS = 200;
@@ -112,6 +113,7 @@ export function cleanDecision(decision: TriageDecision, redact: (text: string) =
     fields,
     question: cleanModelText(decision.question, redact),
     options: decision.options.map((option) => cleanModelText(option, redact)),
+    ...(decision.proceeds === undefined ? {} : { proceeds: decision.proceeds.map((option) => cleanModelText(option, redact)) }),
     ...(decision.recommended === undefined ? {} : { recommended: { option: cleanModelText(decision.recommended.option, redact), reason: cleanModelText(decision.recommended.reason, redact) } }),
   };
 }
@@ -147,7 +149,7 @@ function isHeldForLabels(decision: TriageDecision, wasReady: boolean, labelsUnre
   return decision.action === 'ready' && labelsUnreadable && !wasReady;
 }
 
-export function triagePatch(ticket: WorkbenchTaskDetail, decision: TriageDecision, redact: (text: string) => string): Patch {
+export function triagePatch(ticket: WorkbenchTaskDetail, decision: TriageDecision, redact: (text: string) => string, canAsk = true): Patch {
   if (decision.action === 'duplicate') {
     return { status: 'cancelled', cancellation: { resolution: 'duplicate', reason: duplicateReason(decision.duplicateOf) } };
   }
@@ -163,7 +165,7 @@ export function triagePatch(ticket: WorkbenchTaskDetail, decision: TriageDecisio
   if (decision.toKevin === false) {
     return { status: 'blocked', blocker: undecidedBlocker(cleanModelText(decision.question, redact)), labels: labelsWithUndecided(ticket), ...withoutTextFields(fields) };
   }
-  if (kevinsQuestion(decision) !== undefined) return { status: 'ready', blocker: null, ...fields, ...labelsWithoutUndecided(ticket) };
+  if (canAsk && askableQuestion(ticket, decision, redact) !== undefined) return { status: 'ready', blocker: null, ...fields, labels: [...settledLabels(ticket.labels), QUESTION_PENDING_LABEL] };
   return { status: 'blocked', blocker: tapBlocker(cleanModelText(decision.question, redact)), ...fields, ...labelsWithoutUndecided(ticket) };
 }
 
@@ -183,9 +185,14 @@ function labelsWithUndecided(ticket: WorkbenchTaskDetail): string[] {
   return ticket.labels.includes(UNDECIDED_LABEL) ? ticket.labels : [...ticket.labels, UNDECIDED_LABEL];
 }
 
+function settledLabels(labels: readonly string[]): string[] {
+  return labels.filter((label) => label !== UNDECIDED_LABEL && label !== QUESTION_PENDING_LABEL);
+}
+
 function labelsWithoutUndecided(ticket: WorkbenchTaskDetail): Patch {
-  if (ticket.labelsUnreadable === true || !ticket.labels.includes(UNDECIDED_LABEL)) return {};
-  return { labels: ticket.labels.filter((label) => label !== UNDECIDED_LABEL) };
+  const settled = settledLabels(ticket.labels);
+  if (ticket.labelsUnreadable === true || settled.length === ticket.labels.length) return {};
+  return { labels: settled };
 }
 
 function undecidedBlocker(question: string): Record<string, unknown> {
@@ -289,42 +296,42 @@ function kevinQuestionOf(decision: Question, redact: (text: string) => string): 
   const options = [...new Set([recommendation, ...decision.options.map(label)])].filter((option) => option !== '').slice(0, MAX_OPTIONS);
   const why = `Triage could not settle this from the ticket. It recommends ${recommendation}: ${cleanModelText(decision.recommended.reason, redact)}`;
   if (options.length < MIN_OPTIONS || recommendation === '') return undefined;
-  return { what: clip(cleanModelText(decision.question, redact), MAX_QUESTION_CHARS), why: clip(why, MAX_QUESTION_CHARS), recommendation, kind: 'product_direction', options };
+  const proceeds = (decision.proceeds ?? []).map(label);
+  return { what: clip(cleanModelText(decision.question, redact), MAX_QUESTION_CHARS), why: clip(why, MAX_QUESTION_CHARS), recommendation, kind: decision.kind ?? 'hands_on', options, proceeds };
 }
 
-function refusalOf(error: unknown): string {
-  if (!(error instanceof WorkbenchError)) throw error;
-  return error.message;
+function askableQuestion(ticket: WorkbenchTaskDetail, decision: TriageDecision, redact: (text: string) => string): Question | undefined {
+  const question = kevinsQuestion(decision);
+  if (question === undefined || ticket.labelsUnreadable === true) return undefined;
+  return kevinQuestionOf(question, redact) === undefined ? undefined : question;
 }
 
-async function blockUnasked(workbench: TriageWorkbench, id: string, patch: Patch, claimToken: string | undefined): Promise<WorkbenchTicket> {
+type Asked = { asked: 'filed'; ticket: WorkbenchTicket } | { asked: 'tapped'; ticket: WorkbenchTicket } | { asked: 'parked'; refusal: string; ticket: WorkbenchTicket };
+
+async function rewrite(workbench: TriageWorkbench, id: string, patch: Patch, claimToken?: string, extraLabels: readonly string[] = []): Promise<WorkbenchTicket> {
   const ticket = await workbench.getTicket(id);
-  return workbench.updateTicket(id, ticket.version, { status: 'blocked', ...patch }, claimToken);
+  const labels = ticket.labels === undefined ? {} : { labels: [...new Set([...settledLabels(ticket.labels), ...extraLabels])] };
+  return workbench.updateTicket(id, ticket.version, { ...patch, ...labels }, claimToken);
 }
 
-type Asked = { asked: 'filed' } | { asked: 'tapped'; ticket: WorkbenchTicket } | { asked: 'parked'; refusal: string; ticket: WorkbenchTicket };
-
-async function askKevin(workbench: TriageWorkbench, questions: WorkbenchQuestionClient | undefined, id: string, decision: Question, redact: (text: string) => string): Promise<Asked> {
+async function askKevin(workbench: TriageWorkbench, questions: WorkbenchQuestionClient, id: string, decision: Question, redact: (text: string) => string): Promise<Asked> {
   const text = cleanModelText(decision.question, redact);
-  const question = kevinQuestionOf(decision, redact);
-  const tapped = async (): Promise<Asked> => ({ asked: 'tapped', ticket: await blockUnasked(workbench, id, { blocker: tapBlocker(text) }, undefined) });
-  if (questions === undefined || question === undefined) return tapped();
   let claimToken: string;
   try {
     claimToken = (await workbench.claim(id, QUESTION_LEASE_SECONDS)).claimToken;
   } catch (error) {
-    refusalOf(error);
-    return tapped();
+    console.warn(`${id}: could not claim the ticket to ask Kevin, so he is asked by tap: ${redact(errorMessage(error))}`);
+    return { asked: 'tapped', ticket: await rewrite(workbench, id, { status: 'blocked', blocker: tapBlocker(text) }) };
   }
   try {
+    const question = kevinQuestionOf(decision, redact);
+    if (question === undefined) throw new Error('no question could be put together');
     await questions.fileQuestion(id, claimToken, question);
-    return { asked: 'filed' };
   } catch (error) {
-    const refusal = redact(refusalOf(error));
-    const { labels } = await workbench.getTicket(id);
-    const marked = labels === undefined ? {} : { labels: [...new Set([...labels, UNDECIDED_LABEL])] };
-    return { asked: 'parked', refusal, ticket: await blockUnasked(workbench, id, { blocker: undecidedBlocker(text), ...marked }, claimToken) };
+    const refusal = redact(errorMessage(error));
+    return { asked: 'parked', refusal, ticket: await rewrite(workbench, id, { status: 'blocked', blocker: undecidedBlocker(text) }, claimToken, [UNDECIDED_LABEL]) };
   }
+  return { asked: 'filed', ticket: await rewrite(workbench, id, {}) };
 }
 
 function askedComment(decision: Question, asked: Exclude<Asked, { asked: 'tapped' }>, redact: (text: string) => string): string {
@@ -350,14 +357,13 @@ async function writeDecision(
   questions: WorkbenchQuestionClient | undefined,
 ): Promise<Written> {
   const { version } = await workbench.updateTicket(ticket.id, ticket.version, patch);
-  if (forKevin === undefined) return { version };
+  if (forKevin === undefined || questions === undefined) return { version };
   return { version, asked: await askKevin(workbench, questions, ticket.id, forKevin, redact) };
 }
 
 function filingOf(asked: Asked): { asked: Asked['asked']; version?: number; parkedFingerprint?: string } {
-  if (asked.asked === 'filed') return { asked: asked.asked };
   const { version } = asked.ticket;
-  return asked.asked === 'tapped' ? { asked: asked.asked, version } : { asked: asked.asked, version, parkedFingerprint: ticketTextFingerprint(asked.ticket) };
+  return asked.asked === 'parked' ? { asked: asked.asked, version, parkedFingerprint: ticketTextFingerprint(asked.ticket) } : { asked: asked.asked, version };
 }
 
 export async function applyDecision(
@@ -368,12 +374,12 @@ export async function applyDecision(
   questions?: WorkbenchQuestionClient,
 ): Promise<ApplyOutcome> {
   const decision = decisionAsModeled;
-  const patch = triagePatch(ticket, decision, redact);
+  const patch = triagePatch(ticket, decision, redact, questions !== undefined);
   const unchanged = isUnchangedReady(ticket, patch);
   let written: Written = { version: ticket.version };
   if (!unchanged) {
     try {
-      written = await writeDecision(workbench, ticket, patch, kevinsQuestion(decision), redact, questions);
+      written = await writeDecision(workbench, ticket, patch, askableQuestion(ticket, decision, redact), redact, questions);
     } catch (error) {
       return failureOf(error);
     }

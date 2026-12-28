@@ -302,7 +302,7 @@ test('blocker_cause counts only for the self-deploy project; elsewhere the cause
   }
   const selfCases: Array<[Record<string, unknown>, Record<string, unknown>]> = [
     [{ blocker_cause: 'dependency' }, { cause: 'dependency', resolution: { owner: 'agent', action: 'ships with next self-deploy' } }],
-    [{ blocker_cause: 'verification', user_action: '1. Tap Approve\n2. Reply done' }, { cause: 'user_input', resolution: { owner: 'agent', action: 'Leon reviews' } }],
+    [{ blocker_cause: 'verification', user_action: '1. Tap Approve\n2. Reply done' }, { cause: 'user_input', resolution: { owner: 'user', action: 'Waits for Kevin to say what happens next' } }],
   ];
   for (const [extra, expected] of selfCases) {
     const self = makeHarness({ overpourDeploy: SELF_DEPLOY_PROJECT_DEPLOY, missingSecrets: ['keg-token-bullpen'], fixture: 'stream-ok.jsonl', result: { status: 'blocked', summary: 'Waiting', evidence: {}, blocker_reason: 'merged', ...extra } });

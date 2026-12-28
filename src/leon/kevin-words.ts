@@ -39,6 +39,24 @@ export function isStartInstruction(said: string, ticket: string, prefixes: reado
   return START_INSTRUCTION.test(plain(text.replace(TICKET_ID, ID_TOKEN)));
 }
 
+const CLOSE_WORDS: Record<'done' | 'cancelled', string> = {
+  cancelled: String.raw`(?:cancel|drop|close) ${ID_TOKEN}`,
+  done: String.raw`(?:(?:complete|close) ${ID_TOKEN}(?: as done)?|mark ${ID_TOKEN} (?:as )?done)`,
+};
+
+function isCloseInstruction(said: string, status: 'done' | 'cancelled', ticket: string): boolean {
+  if (OPENS_AS_QUOTE.test(said) || said.includes('?') || negatesOrDefers(said)) return false;
+  const ids = ticketIds(said);
+  if (ids.size !== 1 || !ids.has(ticket.toUpperCase())) return false;
+  return new RegExp(`^${LEAD}${CLOSE_WORDS[status]}${NOW}$`).test(plain(said.replace(TICKET_ID, ID_TOKEN)));
+}
+
+export function kevinCloses(origin: TurnOrigin, status: 'done' | 'cancelled', ticket: string): boolean {
+  if (origin.kind !== 'kevin_telegram' || origin.voice === true) return false;
+  if (origin.tapped === true) return answerAllows(origin, status === 'done' ? 'complete' : 'cancel', ticket);
+  return isCloseInstruction(origin.text, status, ticket);
+}
+
 export function answeredOf(origin: TurnOrigin): AnsweredQuestion | undefined {
   if (origin.kind !== 'kevin_telegram') return undefined;
   const answered = origin.answered ?? (origin.tapped === true ? { tickets: [] } : undefined);

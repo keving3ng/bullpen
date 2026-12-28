@@ -25,3 +25,8 @@ test('an agent-owned wait names a check time or a task; a wait with neither is r
   });
   assert.throws(() => agentWaitBlocker(base), /needs a check time or a task/);
 });
+
+test('BENCH-309: only an option named as going ahead is sent as proceeding', () => {
+  const body = kevinQuestionBody('BULLPEN-7', { ...QUESTION, options: ['Steps done', 'Not now'], proceeds: ['Steps done'] }, 'claim-x');
+  assert.deepEqual(body['options'], [{ label: 'Steps done', effect: 'proceed' }, { label: 'Not now' }]);
+});

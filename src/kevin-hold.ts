@@ -1,12 +1,28 @@
 import { WorkbenchError } from './clients/workbench.js';
-import type { WorkbenchClient, WorkbenchTicket } from './clients/workbench.js';
+import type { TicketBlocker, TicketState, WorkbenchClient } from './clients/workbench.js';
 
 export const STOP_ACTION = 'Move the ticket back to Ready to resume it';
 export const AGENT_STOP_ACTION = 'Leon moves the ticket back to Ready to resume it';
+export const DENIED_ACTION = 'Move the ticket back to Ready to be asked again';
+export const KEVIN_ACTION = 'Waits for Kevin to say what happens next';
+export const TAP_ACTION = 'Waits for Kevin\'s tap on the triage question';
 export const STOP_CAUSE = 'user_input';
+const HOLD_ACTIONS: readonly string[] = [STOP_ACTION, DENIED_ACTION, KEVIN_ACTION];
+const KEVIN_MARKERS: readonly string[] = [...HOLD_ACTIONS, TAP_ACTION];
 const STAYS_STOPPED_SECONDS = 365 * 24 * 60 * 60;
 const MS_PER_SECOND = 1000;
 const HTTP_FORBIDDEN = 403;
+const LOST_REASON = 'Kevin\'s hold';
+
+type MarkedBlocker = Pick<TicketBlocker, 'resolutionOwner' | 'resolutionAction'>;
+
+export function isKevinsBlocker(blocker: MarkedBlocker | undefined): boolean {
+  return blocker?.resolutionOwner === 'user' || KEVIN_MARKERS.includes(blocker?.resolutionAction ?? '');
+}
+
+export function isHoldBlocker(blocker: MarkedBlocker | undefined): boolean {
+  return HOLD_ACTIONS.includes(blocker?.resolutionAction ?? '');
+}
 
 export type BlockerWriter = (blocker: Record<string, unknown>) => Promise<unknown>;
 
@@ -33,6 +49,13 @@ export async function recordKevinHold(stop: KevinStop): Promise<void> {
   }
 }
 
-export async function liftedVersion(workbench: Pick<WorkbenchClient, 'kevinHold'>, ticket: Pick<WorkbenchTicket, 'id' | 'version'>): Promise<number> {
-  return await workbench.kevinHold?.lift(ticket.id, ticket.version) ?? ticket.version;
+export async function writeLifted<T>(workbench: Pick<WorkbenchClient, 'kevinHold'>, state: Pick<TicketState, 'ticket' | 'blocker'>, write: (version: number) => Promise<T>): Promise<T> {
+  const { id, version } = state.ticket;
+  const lifted = await workbench.kevinHold?.lift(id, version) ?? version;
+  try {
+    return await write(lifted);
+  } catch (error) {
+    if (lifted !== version) await workbench.kevinHold?.place(id, state.blocker?.reason ?? LOST_REASON, state.blocker?.resolutionAction ?? STOP_ACTION);
+    throw error;
+  }
 }

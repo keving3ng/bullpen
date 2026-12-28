@@ -75,12 +75,22 @@ test('BULLPEN-455: steps too long for a Workbench question stay whole on the tic
   }
 });
 
-test('BENCH-309: when Workbench refuses the question, the steps stay on the ticket under an agent-owned blocker', async () => {
+test('BENCH-309: a refused steps question is Kevin\'s hold, not a wait that expires', async () => {
+  const h = fakes(new Error('409 refused'));
+  const held: Array<[string, string]> = [];
+  const wb = { ...h.wb, kevinHold: { place: async (id: string, reason: string) => { held.push([id, reason]); return true; }, lift: async (_id: string, version: number) => version } };
+  await applyDecisionToWorkbench(target(wb, h.questions, 'claim-1'), STEPS);
+  assert.deepEqual(held.map(([id]) => id), ['VIVI-9']);
+  assert.match(held[0]?.[1] ?? '', /Steps for Kevin:\n1\. Tap Approve/);
+  assert.deepEqual(h.patches, []);
+});
+
+test('BENCH-309: when Workbench refuses the question, the steps stay on the ticket under a hold', async () => {
   const h = fakes(new Error('404 not found'));
   await applyDecisionToWorkbench(target(h.wb, h.questions, 'claim-1'), STEPS);
   assert.equal(h.filed.length, 0);
   assert.equal(h.patches.length, 1);
-  assert.equal((h.patches[0]?.['blocker'] as { resolution: { owner: string } }).resolution.owner, 'agent');
+  assert.equal((h.patches[0]?.['blocker'] as { resolution: { owner: string } }).resolution.owner, 'user');
   assert.match(String((h.patches[0]?.['blocker'] as { reason: string }).reason), /Filing the steps as a question was refused: 404 not found/);
 });
 

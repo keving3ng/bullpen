@@ -30,6 +30,7 @@ function ticket(id: string, row: Row): WorkbenchTicket {
 
 function world(rows: Record<string, Row>) {
   const patches: Array<[string, Record<string, unknown>]> = [];
+  const holds: string[] = [];
   const comments: string[] = [];
   const read = (id: string): Row => {
     const row = rows[id];
@@ -56,8 +57,16 @@ function world(rows: Record<string, Row>) {
       return ticket(id, row);
     },
     comment: async (id: string, body: string) => { comments.push(`${id}: ${body}`); },
+    kevinHold: {
+      place: async (id: string, reason: string, action: string) => {
+        holds.push(id);
+        Object.assign(read(id), { status: 'blocked', blocker: { cause: 'user_input', reason, resolution: { owner: 'user', action } } });
+        return true;
+      },
+      lift: async (_id: string, version: number) => version,
+    },
   };
-  return { wb, patches, comments };
+  return { wb, patches, comments, holds };
 }
 
 async function finalizeBlocked(h: ReturnType<typeof world>, db: ReturnType<typeof openDatabase>, ticketId: string, failure: Record<string, unknown> = FAILURE): Promise<void> {
@@ -121,6 +130,7 @@ test('BULLPEN-216: a cancelled, already done or unreadable request never resumes
     const h = world(rows);
     await finalizeBlocked(h, db, 'VIVI-109');
     assert.equal((rows['VIVI-109']?.blocker as Record<string, unknown>)['cause'], cause, label);
+    assert.deepEqual(h.holds, request?.status === 'cancelled' ? ['VIVI-109'] : [], `BENCH-309: ${label}`);
     assert.equal(rows['VIVI-109']?.dependsOn?.includes('INFRA-221') ?? false, linked, label);
     assert.deepEqual(await sweep(h, db), [], label);
     assert.equal(rows['VIVI-109']?.status, 'blocked', label);
@@ -135,6 +145,7 @@ test('BULLPEN-216: a cancelled, already done or unreadable request never resumes
   const blocker = rows['VIVI-109']?.blocker as Record<string, unknown>;
   assert.equal(blocker['cause'], 'user_input');
   assert.match(String(blocker['reason']), /INFRA-221 was cancelled/);
+  assert.deepEqual(h.holds, ['VIVI-109'], 'BENCH-309: a request Kevin cancelled later is his hold too');
   assert.equal(listEvents(db, 0, 100).filter((event) => event.kind === 'ticket_decision' && event.payload['result'] === 'cancelled').length, 1);
   assert.equal(configChangeResumeNote(db, 'VIVI-109'), '');
 });

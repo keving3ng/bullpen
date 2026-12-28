@@ -2,7 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createWorkbenchClient, WorkbenchError } from './clients/workbench.js';
 import type { KevinHoldClient, WorkbenchClient } from './clients/workbench.js';
-import { liftedVersion, recordKevinHold, STOP_ACTION } from './kevin-hold.js';
+import { AGENT_STOP_ACTION, isKevinsBlocker, KEVIN_ACTION, recordKevinHold, STOP_ACTION, TAP_ACTION, writeLifted } from './kevin-hold.js';
+import { kevinCloses } from './leon/kevin-words.js';
+import type { TurnOrigin } from './leon/turn-context.js';
 
 const TICKET = { id: 'T-1', project_id: 'p', title: 't', description: '', acceptance: '', status: 'blocked', version: 9, labels: [], priority: 2 };
 
@@ -20,7 +22,7 @@ function client(status: number, approveToken: string | undefined): { wb: Workben
 test('BENCH-309: a hold is placed and lifted with the approve token and Kevin\'s Telegram id', async () => {
   const { wb, calls } = client(200, 'approve-token');
   assert.equal(await wb.kevinHold?.place('T-1', 'Run stopped: no', STOP_ACTION), true);
-  assert.equal(await liftedVersion(wb, { id: 'T-1', version: 8 }), 9);
+  assert.equal(await wb.kevinHold?.lift('T-1', 8), 9);
   assert.deepEqual(calls.map(([path, auth]) => [path, auth]), [['/api/boardroom/holds', 'Bearer approve-token'], ['/api/boardroom/holds/lift', 'Bearer approve-token']]);
   assert.deepEqual(calls.map(([, , body]) => body), [
     { task_id: 'T-1', reason: 'Run stopped: no', action: STOP_ACTION, telegram_user_id: '42' },
@@ -32,7 +34,7 @@ for (const status of [403, 404]) {
   test(`BENCH-309: a Workbench that answers ${status} to a hold leaves the caller its own write`, async () => {
     const { wb } = client(status, 'approve-token');
     assert.equal(await wb.kevinHold?.place('T-1', 'x', STOP_ACTION), false);
-    assert.equal(await liftedVersion(wb, { id: 'T-1', version: 8 }), 8);
+    assert.equal(await wb.kevinHold?.lift('T-1', 8), 8);
   });
 }
 
@@ -58,5 +60,39 @@ for (const [name, kevinHold, refuseUser, owners] of [
       if (refuseUser && owner === 'user') throw new WorkbenchError('refused', 403);
     } });
     assert.deepEqual(written, owners);
+  });
+}
+
+test('BENCH-309: a write that fails after the lift puts the hold back with its reason and action', async () => {
+  const placed: unknown[] = [];
+  const kevinHold: KevinHoldClient = { place: async (...args) => { placed.push(args); return true; }, lift: async (_id, version) => version + 1 };
+  const state = { ticket: { ...TICKET, projectId: 'p', createdBy: 'human' }, blocker: { cause: 'user_input', reason: 'Run stopped: no', resolutionAction: STOP_ACTION } };
+  await assert.rejects(writeLifted({ kevinHold }, state, async () => { throw new WorkbenchError('refused', 409); }), /refused/);
+  assert.deepEqual(placed, [['T-1', 'Run stopped: no', STOP_ACTION]]);
+  assert.equal(await writeLifted({ kevinHold }, state, async (version) => version), 10);
+  assert.equal(placed.length, 1);
+});
+
+test('BENCH-309: former Kevin blockers still read as his, and Leon\'s own stop does not', () => {
+  for (const action of [STOP_ACTION, KEVIN_ACTION, TAP_ACTION]) assert.equal(isKevinsBlocker({ resolutionOwner: 'agent', resolutionAction: action }), true, action);
+  assert.equal(isKevinsBlocker({ resolutionOwner: 'agent', resolutionAction: AGENT_STOP_ACTION }), false);
+});
+
+const typed = (text: string): TurnOrigin => ({ kind: 'kevin_telegram', messageId: 1, text });
+
+for (const [origin, said] of [
+  [typed('cancel BENCH-1'), true],
+  [typed('yes please drop BENCH-1 now'), true],
+  [typed('what is BENCH-1?'), false],
+  [typed("don't cancel BENCH-1"), false],
+  [typed('cancel BENCH-1 tomorrow'), false],
+  [typed('cancel BENCH-1 and BENCH-2'), false],
+  [typed('BENCH-1 looks stuck'), false],
+  [{ ...typed('Cancel it'), tapped: true, answered: { tickets: ['BENCH-1'], option: 'Cancel it', closes: 'cancelled' } }, true],
+  [{ ...typed('Cancel it'), tapped: true, answered: { tickets: ['BENCH-2'], option: 'Cancel it', closes: 'cancelled' } }, false],
+  [{ kind: 'heartbeat' }, false],
+] as Array<[TurnOrigin, boolean]>) {
+  test(`BENCH-309: only an explicit close counts as Kevin's: ${JSON.stringify(origin)}`, () => {
+    assert.equal(kevinCloses(origin, 'cancelled', 'BENCH-1'), said);
   });
 }

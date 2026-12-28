@@ -11,6 +11,7 @@ import { unblockRefusal } from './ticket-decisions.js';
 import type { TicketBlocker } from '../clients/workbench.js';
 import { CONFIG_CHANGE_ACTION, configChangeResumeFields, EXTERNAL_SYSTEM_CAUSE } from '../coordinator/config-change.js';
 import { AWAITING_RELEASE_ACTION } from '../coordinator/finalize.js';
+import { KEVIN_ACTION, recordKevinHold } from '../kevin-hold.js';
 
 const ACTOR = 'bullpen';
 const DONE_STATUS = 'done';
@@ -33,7 +34,7 @@ function isSweptBlocker(blocker: Pick<TicketBlocker, 'cause' | 'resolutionAction
 }
 
 
-export type DependencyWorkbench = Pick<WorkbenchClient, 'listTasks' | 'getTicketState' | 'getTicket' | 'updateTicket' | 'comment'>;
+export type DependencyWorkbench = Pick<WorkbenchClient, 'listTasks' | 'getTicketState' | 'getTicket' | 'updateTicket' | 'comment' | 'kevinHold'>;
 
 export interface DependencyUnblockDeps {
   db: DatabaseSync;
@@ -90,8 +91,8 @@ async function unblockOne(deps: DependencyUnblockDeps, candidate: WorkbenchTicke
 
 async function handBackCancelled(deps: DependencyUnblockDeps, ticket: WorkbenchTicket, request: string): Promise<undefined> {
   const reason = `Keg's change request ${request} was cancelled, so this ticket's deploy cannot pass by itself.`;
-  const resolution = { owner: 'agent', action: 'Leon reviews' };
-  await deps.workbench.updateTicket(ticket.id, ticket.version, { status: BLOCKED_STATUS, blocker: { cause: 'user_input', reason, resolution } });
+  const write = (blocker: Record<string, unknown>): Promise<unknown> => deps.workbench.updateTicket(ticket.id, ticket.version, { status: BLOCKED_STATUS, blocker });
+  await recordKevinHold({ kevinHold: deps.workbench.kevinHold, write, ticketId: ticket.id, reason, action: KEVIN_ACTION });
   appendEvent(deps.db, deps.redactor, {
     actor: ACTOR, kind: 'ticket_decision', ticket: ticket.id,
     payload: { ticket: ticket.id, source: 'config_change', dependency: request, result: 'cancelled' },

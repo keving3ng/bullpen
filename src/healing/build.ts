@@ -12,7 +12,7 @@ import type { CappedTicket, HealingGuard, HealingSupervisor, MemoryUsage, DiskUs
 import { capFingerprint, capReleasedSince, lastCap, CAP_CONDITION, CAP_LABEL, CAP_CHECK_SECONDS } from './cap.js';
 import { Healer, HEALING_KIND } from './healer.js';
 import type { Condition, ConditionId } from './healer.js';
-import { staysStoppedBlocker } from '../kevin-hold.js';
+import { KEVIN_ACTION, staysStoppedBlocker } from '../kevin-hold.js';
 
 export const HEALING_THRESHOLDS = {
   memoryPercent: 90,
@@ -200,7 +200,7 @@ export async function blockRepeatedTicket(workbench: Pick<WorkbenchClient, 'getT
   const fingerprint = capFingerprint(state.ticket);
   if (state.ticket.status === 'blocked') return capAlreadyBlocked(workbench, state, fingerprint, onCapped);
   if (state.ticket.labelsUnreadable === true) {
-    const blocker = staysStoppedBlocker(cause, new Date(nowMs), 'Leon reviews', 'resource');
+    const blocker = staysStoppedBlocker(cause, new Date(nowMs), KEVIN_ACTION, 'resource');
     await workbench.updateTicket(ticket, state.ticket.version, { status: 'blocked', blocker });
     return 'marked the ticket blocked with the cause; its labels were unreadable, so it stays blocked for Leon';
   }

@@ -6,11 +6,11 @@ import { outageReason } from '../outage-retry.js';
 import type { OutageService } from '../outage-retry.js';
 import type { BlockerCause, CoordinatorResult, HandoffNote, ResultsWait, Retro } from './result.js';
 import { sleep } from '../async.js';
-import { recordKevinHold, staysStoppedBlocker, STOP_ACTION } from '../kevin-hold.js';
+import { KEVIN_ACTION, recordKevinHold, staysStoppedBlocker, STOP_ACTION } from '../kevin-hold.js';
 import type { BlockerWriter } from '../kevin-hold.js';
 import { redactDeep } from '../store/redact.js';
 import { parsedJson } from '../store/run-state.js';
-import { configChangeEventFields, configChangePatch, EXTERNAL_SYSTEM_CAUSE } from './config-change.js';
+import { cancelledConfigPatch, CANCELLED_REQUEST, configChangeEventFields, configChangePatch, EXTERNAL_SYSTEM_CAUSE } from './config-change.js';
 import { withProofBlock } from './proof-block.js';
 import type { ProofLines } from './proof-block.js';
 import type { KevinQuestion } from '../blockers/format.js';
@@ -344,7 +344,8 @@ async function blockStopped(target: FinalizeTarget, reason: string, byKevin: boo
   });
 }
 
-const STEPS_QUESTION_OPTIONS = ['Steps done: move the ticket back to Ready', 'Not doing these steps'];
+const STEPS_DONE_OPTION = 'Steps done: carry on with the ticket';
+const STEPS_QUESTION_OPTIONS = [STEPS_DONE_OPTION, 'Not doing these steps'];
 const STEPS_QUESTION_CHARS = 1000;
 const STEPS_REASON_HEADING = '\n\nWhy it stopped: ';
 const CUT_MARK = '… (cut)';
@@ -364,6 +365,7 @@ function stepsQuestion(why: string): KevinQuestion {
     recommendation: 'Do the steps, then tap the first option: the ticket cannot finish without them',
     kind: 'hands_on',
     options: STEPS_QUESTION_OPTIONS,
+    proceeds: [STEPS_DONE_OPTION],
   };
 }
 
@@ -418,6 +420,23 @@ async function wroteWait(target: FinalizeTarget, decision: Decision): Promise<bo
   }
 }
 
+function needsKevinsHands(decision: Decision): boolean {
+  return decision.kind === 'blocked' && decision.userAction !== undefined && decision.releaseCommit === undefined && decision.cause !== AWAITING_RELEASE_CAUSE;
+}
+
+async function writeConfigWait(target: FinalizeTarget, wait: ConfigChangeWait, reason: string): Promise<void> {
+  const requestStatus = await requestStatusOf(target, wait.request);
+  const withdraw = target.withdrawReason !== undefined ? { reason: target.withdrawReason } : {};
+  if (requestStatus === CANCELLED_REQUEST) await writeKevinSteps(target, { ...cancelledConfigPatch(wait, reason), ...withdraw });
+  else await updateWithRetry(target, (ticket) => ({ ...configChangePatch(ticket, wait, requestStatus, reason), ...withdraw }));
+}
+
+async function writeKevinSteps(target: FinalizeTarget, patch: Record<string, unknown>): Promise<void> {
+  const { reason } = patch['blocker'] as { reason: string };
+  const write = (blocker: Record<string, unknown>): Promise<unknown> => updateWithRetry(target, { ...patch, blocker });
+  await recordKevinHold({ kevinHold: target.wb.kevinHold, write, ticketId: target.ticketId, reason: target.redact(reason), action: KEVIN_ACTION });
+}
+
 function withoutResultsWait(decision: Decision): Decision {
   if (decision.kind !== 'blocked' || decision.resultsWait === undefined) return decision;
   const { resultsWait: _refused, ...plain } = decision;
@@ -432,10 +451,7 @@ async function applyDecisionToWorkbenchFallback(target: FinalizeTarget, decision
 
 async function writePlainDecision(target: FinalizeTarget, decision: Decision): Promise<void> {
   if (decision.kind === 'blocked' && decision.configChange !== undefined) {
-    const wait = decision.configChange;
-    const requestStatus = await requestStatusOf(target, wait.request);
-    const withdraw = target.withdrawReason !== undefined ? { reason: target.withdrawReason } : {};
-    await updateWithRetry(target, (ticket) => ({ ...configChangePatch(ticket, wait, requestStatus, decision.reason), ...withdraw }));
+    await writeConfigWait(target, decision.configChange, decision.reason);
     return;
   }
   if (decision.kind === 'blocked' && decision.waitsOn !== undefined) {
@@ -447,7 +463,8 @@ async function writePlainDecision(target: FinalizeTarget, decision: Decision): P
   if (patch !== undefined) {
     const retroactive = decision.kind === 'done' && target.claimToken === undefined && target.retroactiveReason !== undefined;
     const withdraw = decision.kind !== 'done' && target.withdrawReason !== undefined ? { reason: target.withdrawReason } : {};
-    await updateWithRetry(target, retroactive ? { ...patch, retroactive_reason: target.retroactiveReason } : { ...patch, ...withdraw });
+    const write = needsKevinsHands(decision) ? writeKevinSteps : updateWithRetry;
+    await write(target, retroactive ? { ...patch, retroactive_reason: target.retroactiveReason } : { ...patch, ...withdraw });
     return;
   }
   if (decision.kind === 'limit_hit' && target.claimToken !== undefined) await releaseWithRetry(target, target.claimToken, LIMIT_RELEASE_REASON);
