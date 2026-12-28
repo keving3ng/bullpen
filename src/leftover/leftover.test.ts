@@ -289,3 +289,8 @@ test('BULLPEN-531: the sign-in itself never leaves in a change or a note', () =>
   assert.equal(hasSecretShape('see short', known), false);
   assert.throws(() => signInValues('{"refresh": private-token'), (error: Error) => !error.message.includes('private'));
 });
+
+test('command memory measurements are public numbers, so the command queue can be checked from outside', () => {
+  const event = { id: 1, ts: '2026-12-27T23:59:00.000Z', actor: 'bullpen', kind: 'command_memory' as const, payload: { runId: 'r1', peakMiB: 900, waitedMs: 1200, command: 'npm test' } };
+  assert.deepEqual(publicEvent(event as never)?.payload, { runId: 'r1', peakMiB: 900, waitedMs: 1200 });
+});

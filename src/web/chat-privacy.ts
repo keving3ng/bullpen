@@ -47,6 +47,7 @@ const PUBLIC_FIELDS: ReadonlyMap<string, readonly string[]> = new Map<string, re
   ['ticket_start', ['request', 'state']],
   ['model_choice', ['runId', 'model', 'reason', 'complexity', 'from', 'path', 'settingsRevision']],
   ['model_retry', ['runId', 'from', 'to', 'reason']],
+  ['command_memory', ['runId', 'peakMiB', 'waitedMs']],
 ]);
 const KEVIN_ACTOR = 'kevin';
 const LEON_ACTOR = 'leon';
