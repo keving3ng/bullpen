@@ -2199,6 +2199,16 @@ it may start runs in the background.
     stopping a run, or a failure, does not restart it at the next run end; Leon decides on a retry. A ticket handed
     back by a usage limit, a requeue or `/ship now` waits 10 minutes; one a restart interrupted may start at once
     (BULLPEN-704), and the autonomous cap above still counts it, so a run that keeps taking Bullpen down stops there;
+    BULLPEN-714 changes the 24 h rule: the ticket starts at the next pass if, after its last run ended, `human`,
+    `claude-mac` or a `BULLPEN_SELF_TRUSTED_CREATORS` agent commented on it or set its title, description,
+    acceptance, context or result (after the Workbench auth cutover only a signed write counts, the same rule as
+    triage; Workbench marks no event today, so in practice Kevin's web writes (`human`, which only a signed-in session
+    can use) and a title, description or acceptance edit by the signed last text editor do), Kevin tapped an option that goes ahead on one of its questions in
+    Telegram (no other Telegram answer counts, including triage and typed ones), or a ticket it waited on finished (counted once per
+    ticket). Writes by the run, any `bullpen*` agent or `gatekeeper`, claims, releases, progress notes and a bare
+    requeue do not count. Holds, approvals and the cap still apply;
+  - the `heartbeat` event names why each Ready ticket of the checked projects was not started
+    (`notStartedTickets`, `skippedProjects`), and `/api/queue` carries the same as `notStarted`;
   - the repo lock: busy repos are skipped and the supervisor's guard refuses a second run;
   - the self-ticket trust rule and unmet dependencies (such tickets are refused, never admissible);
   - claimability (BULLPEN-156): a ticket Workbench would refuse to claim is refused before the pacer, for Leon's

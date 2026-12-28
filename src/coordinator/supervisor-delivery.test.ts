@@ -1,6 +1,6 @@
 import { checkDigest } from '../scheduler/self-start-rule.js';
 import { test } from 'node:test';
-import { START_TEXT_CHANGED_OUTCOME } from '../ticket-starts.js';
+import { START_TEXT_CHANGED_OUTCOME } from '../run-outcomes.js';
 import { ticketFingerprint } from '../triage/approval.js';
 import assert from 'node:assert/strict';
 import { readDocsCheckBase, writeDocsCheckBase } from '../store/docs-check.js';

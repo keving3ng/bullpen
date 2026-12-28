@@ -167,7 +167,7 @@ function runsView(body: RunsBody, viewer: Viewer): RunsBody {
 function queueRoute(_query: URLSearchParams, deps: ApiDeps, viewer: Viewer): ApiResult {
   const view = queueView(deps.db);
   if (viewer.chat) return ok(view);
-  const ready = view.ready.map((item) => (item.project.startsWith(PROTOTYPE_PROJECT_PREFIX) ? { ...item, title: '', reason: undefined } : item));
+  const ready = view.ready.map((item) => (item.project.startsWith(PROTOTYPE_PROJECT_PREFIX) ? { ...item, title: '', reason: undefined, notStarted: undefined } : item));
   return ok({ ...view, ready });
 }
 

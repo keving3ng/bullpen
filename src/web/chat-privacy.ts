@@ -1,3 +1,4 @@
+import { isRecord } from '../errors.js';
 import type { StoredEvent } from '../store/events.js';
 
 const PUBLIC_FIELDS: ReadonlyMap<string, readonly string[]> = new Map<string, readonly string[]>([
@@ -23,7 +24,7 @@ const PUBLIC_FIELDS: ReadonlyMap<string, readonly string[]> = new Map<string, re
   ['isolation_disabled', ['message']],
   ['error', ['runId', 'stage', 'step', 'status', 'code', 'attempt', 'job', 'tool', 'secret', 'condition', 'message']],
   ['warn', ['runId', 'stage', 'source', 'reason', 'note', 'message', 'prototype', 'branches', 'commits', 'uncommitted']],
-  ['heartbeat', ['reason', 'only', 'ready', 'admissible', 'capped', 'stuck', 'endedBad', 'unhealthy', 'failingChecks', 'secretsDue', 'docsGaps', 'resourceBreaches', 'changes', 'started', 'wokeLeon']],
+  ['heartbeat', ['reason', 'only', 'ready', 'admissible', 'capped', 'stuck', 'endedBad', 'unhealthy', 'failingChecks', 'secretsDue', 'docsGaps', 'resourceBreaches', 'changes', 'started', 'wokeLeon', 'notStarted', 'notStartedTickets', 'skippedProjects']],
   ['job_run', ['job', 'status']],
   ['job_skipped', ['job', 'fireAt', 'reason']],
   ['chatgpt', ['event', 'reason', 'ticketId', 'outcome', 'week', 'window']],
@@ -64,9 +65,16 @@ function isHiddenField(event: StoredEvent, field: string): boolean {
   return event.actor === LEON_ACTOR || CHAT_ERROR_STAGES.has(String(event.payload['stage']));
 }
 
+const PROTOTYPE_KEYED_FIELDS: ReadonlySet<string> = new Set(['notStartedTickets', 'skippedProjects']);
+
+function withoutPrototypes(keyed: unknown): unknown {
+  if (!isRecord(keyed)) return undefined;
+  return Object.fromEntries(Object.entries(keyed).filter(([key]) => !key.startsWith(PROTOTYPE_PROJECT_PREFIX)));
+}
+
 export function publicEvent(event: StoredEvent): StoredEvent | undefined {
   const fields = PUBLIC_FIELDS.get(event.kind);
   if (fields === undefined || event.actor === KEVIN_ACTOR) return undefined;
   const shown = Object.entries(event.payload).filter(([field]) => fields.includes(field) && !isHiddenField(event, field));
-  return { ...event, payload: Object.fromEntries(shown) };
+  return { ...event, payload: Object.fromEntries(shown.map(([field, value]) => [field, PROTOTYPE_KEYED_FIELDS.has(field) ? withoutPrototypes(value) : value])) };
 }

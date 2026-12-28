@@ -18,7 +18,7 @@ export function renderQueue(data: unknown): HTMLElement {
     stringField(item, 'title'),
     String(numberField(item, 'priority') ?? ''),
     stringField(item, 'verdict'),
-    stringField(item, 'reason'),
+    stringField(item, 'reason') || stringField(item, 'notStarted'),
   ]);
   const stuck = stringsField(data, 'stuck');
   const endedBad = recordsField(data, 'endedBad').map((item) => [stringField(item, 'runId'), stringField(item, 'status')]);

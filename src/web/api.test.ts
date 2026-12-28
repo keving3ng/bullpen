@@ -387,7 +387,8 @@ test('queue and services come from the stored heartbeat state', async () => {
   await withApi(async (h) => {
     const queue = (await getJson(h, '/api/queue')).body as { at: string; ready: { ticket: string }[]; stuck: string[] };
     assert.equal(queue.at, NOW.toISOString());
-    assert.deepEqual(queue.ready.map((candidate) => candidate.ticket), ['ALPHA-3']);
+    assert.deepEqual(queue.ready.map((candidate) => candidate.ticket), ['ALPHA-3', 'PG-1']);
+    assert.doesNotMatch(JSON.stringify(queue.ready[1]), /private-words/, 'BULLPEN-714: a prototype entry says nothing about why it waits');
     assert.deepEqual(queue.stuck, ['run-stuck']);
     const services = (await getJson(h, '/api/services')).body as { at: string; services: { service: string; status: string; consecutiveFailures: number }[] };
     assert.deepEqual(services.services, [
@@ -397,7 +398,10 @@ test('queue and services come from the stored heartbeat state', async () => {
     ]);
   }, (db) => {
     const snapshot = {
-      ready: [{ project: 'alpha', ticket: 'ALPHA-3', title: 'Do it', priority: 1, directiveId: 0, verdict: 'admissible' }],
+      ready: [
+        { project: 'alpha', ticket: 'ALPHA-3', title: 'Do it', priority: 1, directiveId: 0, verdict: 'admissible' },
+        { project: 'proto-gut', ticket: 'PG-1', title: 'private-words', priority: 1, directiveId: 0, verdict: 'admissible', notStarted: 'private-words' },
+      ],
       stuck: ['run-stuck'],
       endedBad: [],
       unhealthy: ['beta-svc'],

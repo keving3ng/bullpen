@@ -120,7 +120,7 @@ import type { Continuation, ResumedRun, ResumeDeliveryHost } from './resume-deli
 import type { Decision, Termination } from './finalize.js';
 import { RunCommands } from './run-commands.js';
 import type { UnsureCommand } from './run-commands.js';
-import { RELEASE_STOP_OUTCOME } from '../run-outcomes.js';
+import { RELEASE_STOP_OUTCOME, START_TEXT_CHANGED_OUTCOME } from '../run-outcomes.js';
 import { endRunReport } from './run-report.js';
 import type { RunReports } from './run-report.js';
 import { changedOtherRefs, docsOtherRefsReason, docsUncheckedReason, docsViolationReason, MAX_NAMED_PATHS, nonDocChanges, parseLsRemote, parseRawDiff, protectedDocsReviewReason, docsGapNote, docsGapNotice } from './docs-guard.js';
@@ -132,7 +132,6 @@ import { CHEAPER_MODEL_VISUAL_NOTE, chooseModel, OPUS_MODEL } from './model.js';
 import type { ModelChoice } from './model.js';
 import { revisionField } from '../model-roles.js';
 import { isOpusModel, subagentModelEnv } from '../models.js';
-import { START_TEXT_CHANGED_OUTCOME } from '../ticket-starts.js';
 import { SELF_START_EVENT, ruleAllowsClaim } from '../scheduler/self-start-rule.js';
 import { isModelChangedSinceApproval, ticketFingerprint } from '../triage/approval.js';
 import { readDocsCheckBase, writeDocsCheckBase } from '../store/docs-check.js';

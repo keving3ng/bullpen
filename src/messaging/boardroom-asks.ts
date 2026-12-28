@@ -108,7 +108,7 @@ async function postAsk(deps: AskPostDeps, ask: OpenBoardroomAsk): Promise<boolea
 async function ensurePosted(deps: AskPostDeps, ask: OpenBoardroomAsk): Promise<boolean> {
   if (alreadyPosted(deps.db, ask)) return true;
   if (!(await postAsk(deps, ask))) return false;
-  appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: POSTED_KIND, payload: { askId: ask.id, version: ask.version, options: ask.question?.options ?? [] } });
+  appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: POSTED_KIND, payload: { askId: ask.id, version: ask.version, options: ask.question?.options ?? [], effects: ask.question?.effects ?? [], ticket: ask.ticket ?? null } });
   return true;
 }
 
@@ -160,6 +160,16 @@ export interface ApproveTapDeps {
   ownerTelegramId: number;
 }
 
+function recordKevinGoAhead(deps: ApproveTapDeps, askId: string, version: number, optionIndex: number): void {
+  const row = deps.db
+    .prepare(`SELECT json_extract(payload, '$.ticket') AS ticket, json_extract(payload, '$.effects') AS effects FROM events WHERE kind = ? AND json_extract(payload, '$.askId') = ? AND json_extract(payload, '$.version') = ? ORDER BY rowid DESC LIMIT 1`)
+    .get(POSTED_KIND, askId, version);
+  const ticket = row?.['ticket'];
+  const effects: unknown = JSON.parse(String(row?.['effects'] ?? '[]'));
+  if (!Array.isArray(effects) || effects[optionIndex] !== 'proceed' || typeof ticket !== 'string') return;
+  appendEvent(deps.db, deps.redactor, { actor: 'kevin', kind: 'ticket_decision', ticket, payload: { ticket, source: 'boardroom_answer', askId, result: 'go_ahead' } });
+}
+
 async function answerTapReply(deps: ApproveTapDeps, match: RegExpExecArray): Promise<string> {
   const askId = String(match[1]);
   const version = Number(match[2]);
@@ -167,13 +177,15 @@ async function answerTapReply(deps: ApproveTapDeps, match: RegExpExecArray): Pro
   if (answer === undefined) return CLOSED_QUESTION_TEXT;
   try {
     const outcome = await deps.asks.answerQuestion(askId, version, answer, String(deps.ownerTelegramId));
-    return outcome === 'approved' ? `Recorded "${answer}" for ${askId}.` : CLOSED_QUESTION_TEXT;
+    if (outcome !== 'approved') return CLOSED_QUESTION_TEXT;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: 'error', payload: { stage: 'boardroom_answer', message } });
     appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: RETRY_KIND, payload: { askId, version } });
     return UNRECORDED_ANSWER_TEXT;
   }
+  recordKevinGoAhead(deps, askId, version, Number(match[3]));
+  return `Recorded "${answer}" for ${askId}.`;
 }
 
 export async function approveTapReply(deps: ApproveTapDeps, data: string): Promise<string | undefined> {

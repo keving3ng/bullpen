@@ -1,5 +1,4 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { REWORK_STAGE } from '../release/rework.js';
 import type { KegClient } from '../clients/keg.js';
 import { healthServiceKey } from '../config.js';
 import type { ProjectConfig } from '../config.js';
@@ -14,8 +13,8 @@ import { appendEvent } from '../store/events.js';
 import { listActiveHolds } from '../store/holds.js';
 import type { TicketHold } from '../store/holds.js';
 import type { Redactor } from '../store/redact.js';
-import { START_TEXT_CHANGED_OUTCOME } from '../ticket-starts.js';
 import type { StartQuestion } from '../ticket-starts.js';
+import { START_UNAPPROVED_REASON } from '../ticket-starts.js';
 import { fenceUntrusted } from '../untrusted.js';
 import type { UntrustedSource } from '../untrusted.js';
 import { EXTERNAL_UNAPPROVED_REASON } from '../triage/approval.js';
@@ -29,7 +28,7 @@ import type { JobRunner, JobRunResult } from './scheduler.js';
 import { errorMessage, isRecord } from '../errors.js';
 import { SerialQueue, sleep, sleepUnlessAborted } from '../async.js';
 import { localRuns, overallFull, repoFull } from '../repo-limit.js';
-import { RELEASE_STOP_OUTCOME } from '../run-outcomes.js';
+import { endedUndoneRecently } from './retry-wait.js';
 
 export interface HeartbeatSnapshot {
   ready: ReadyCandidate[];
@@ -542,28 +541,75 @@ function notStartedReason(deps: HeartbeatDeps, candidate: ReadyCandidate, only: 
   return reason.split(':')[0];
 }
 
-function notStartedCounts(deps: HeartbeatDeps, only: string[] | undefined, p0Beat: P0Beat): Record<string, number> {
+interface NotStarted {
+  project: string;
+  ticket: string;
+  counted: boolean;
+  checked: boolean;
+  code: string;
+}
+
+function notStartedCandidates(deps: HeartbeatDeps, only: string[] | undefined, p0Beat: P0Beat): NotStarted[] {
   const running = new Set(deps.supervisor.activeRuns().map((run) => run.ticket));
+  const checked = new Set(selectedProjects(deps, only).map((project) => project.name));
+  return p0Beat.state.snapshot.ready
+    .filter((candidate) => !running.has(candidate.ticket) && !p0Beat.startedTickets.has(candidate.ticket))
+    .map((candidate) => ({
+      project: candidate.project,
+      ticket: candidate.ticket,
+      counted: candidate.verdict === 'admissible',
+      checked: checked.has(candidate.project),
+      code: namedReason(deps, candidate, only, p0Beat),
+    }));
+}
+
+function namedReason(deps: HeartbeatDeps, candidate: ReadyCandidate, only: string[] | undefined, p0Beat: P0Beat): string {
+  const refusal = p0Beat.refusals.get(candidate.ticket);
+  if (refusal !== undefined) return `dispatch_refused: ${refusal.split(':')[0]}`;
+  if (candidate.reason?.startsWith(START_UNAPPROVED_REASON) === true) return 'start_not_approved';
+  if (candidate.verdict !== 'admissible') return (candidate.reason ?? candidate.verdict).split(':')[0] ?? candidate.verdict;
+  return notStartedReason(deps, candidate, only, p0Beat) ?? 'unknown';
+}
+
+function countByCode(entries: NotStarted[], refusals: ReadonlyMap<string, string>): Record<string, number> {
   const counts: Record<string, number> = {};
-  for (const candidate of p0Beat.state.snapshot.ready) {
-    if (candidate.verdict !== 'admissible' || running.has(candidate.ticket) || p0Beat.startedTickets.has(candidate.ticket)) continue;
-    const reason = notStartedReason(deps, candidate, only, p0Beat) ?? 'unknown';
+  for (const entry of entries.filter((each) => each.counted)) {
+    const reason = refusals.get(entry.ticket)?.split(':')[0] ?? entry.code;
     counts[reason] = (counts[reason] ?? 0) + 1;
   }
   return counts;
 }
 
-function notStartedMeasure(deps: HeartbeatDeps, only: string[] | undefined, p0Beat: P0Beat): { notStarted?: Record<string, number> } {
+interface NotStartedMeasure {
+  notStarted?: Record<string, number>;
+  notStartedTickets?: Record<string, string>;
+  skippedProjects?: Record<string, string>;
+}
+
+function notStartedMeasure(deps: HeartbeatDeps, only: string[] | undefined, p0Beat: P0Beat): NotStartedMeasure {
   try {
-    return { notStarted: notStartedCounts(deps, only, p0Beat) };
+    const entries = notStartedCandidates(deps, only, p0Beat);
+    return {
+      notStarted: countByCode(entries, p0Beat.refusals),
+      notStartedTickets: Object.fromEntries(entries.filter((entry) => entry.checked).map((entry) => [`${entry.project}:${entry.ticket}`, entry.code])),
+      skippedProjects: Object.fromEntries([...p0Beat.skipped].map(([project, reason]) => [project.name, reason])),
+    };
   } catch (error) {
     logError(deps, 'not_started_reasons', error);
     return {};
   }
 }
 
+function withNotStartedReasons(state: StoredHeartbeat, reasons: Record<string, string>): StoredHeartbeat {
+  const ready = state.snapshot.ready.map((candidate) => {
+    const notStarted = reasons[`${candidate.project}:${candidate.ticket}`];
+    return notStarted === undefined ? candidate : { ...candidate, notStarted };
+  });
+  return { ...state, snapshot: { ...state.snapshot, ready } };
+}
+
 function logHeartbeat(
-  deps: HeartbeatDeps, state: StoredHeartbeat, changes: HeartbeatChange[], wokeLeon: boolean, options: HeartbeatOptions, started: AutoStart[], p0Beat: P0Beat,
+  deps: HeartbeatDeps, state: StoredHeartbeat, changes: HeartbeatChange[], wokeLeon: boolean, options: HeartbeatOptions, started: AutoStart[], measure: NotStartedMeasure, p0Beat: P0Beat,
 ): void {
   const { snapshot } = state;
   const checked = p0Beat.state.snapshot.ready;
@@ -588,7 +634,7 @@ function logHeartbeat(
       started: started.map((run) => `${run.project}:${run.ticket}`),
       wokeLeon,
       ...slotMeasures(deps, checked),
-      ...notStartedMeasure(deps, options.only, p0Beat),
+      ...measure,
     },
   });
 }
@@ -649,28 +695,11 @@ function hasAdmissibleIn(snapshot: HeartbeatSnapshot, options: HeartbeatOptions)
   return snapshot.ready.some((candidate) => candidate.verdict === 'admissible' && projects.includes(candidate.project));
 }
 
-const RECENT_UNDONE_MS = 24 * 60 * MINUTE_MS;
-
-const RETRY_OUTCOMES = ['limit_hit', 'requeued', RELEASE_STOP_OUTCOME] as const;
-const RETRY_AT_ONCE_OUTCOMES = ['done', START_TEXT_CHANGED_OUTCOME, 'interrupted'] as const;
-const RETRY_COOLDOWN_MS = 10 * MINUTE_MS;
-
-function endedUndoneRecently(db: DatabaseSync, ticket: string, now: Date): boolean {
-  const since = new Date(now.getTime() - RECENT_UNDONE_MS).toISOString();
-  const retrySince = new Date(now.getTime() - RETRY_COOLDOWN_MS).toISOString();
-  const row = db
-    .prepare(`SELECT 1 AS hit FROM runs WHERE ticket = ? AND ended_at IS NOT NULL AND ended_at >= ? AND COALESCE(outcome, status) NOT IN (${RETRY_AT_ONCE_OUTCOMES.map(() => '?').join(', ')})
-      AND (COALESCE(outcome, status) NOT IN (${RETRY_OUTCOMES.map(() => '?').join(', ')}) OR ended_at >= ?)
-      AND ended_at > COALESCE((SELECT MAX(ts) FROM events WHERE kind = 'deploy' AND ticket = runs.ticket AND json_extract(payload, '$.stage') = ? AND json_extract(payload, '$.rerun') = 1), '') LIMIT 1`)
-    .get(ticket, since, ...RETRY_AT_ONCE_OUTCOMES, ...RETRY_OUTCOMES, retrySince, REWORK_STAGE);
-  return row !== undefined;
-}
-
 function lateRefusal(deps: HeartbeatDeps, candidate: ReadyCandidate, now: Date): string | undefined {
   const ticket = candidate.ticket;
   if (refuseHeldTicket(deps.db, ticket, now) !== undefined) return 'held';
   if (isAutoDispatchCapped(deps.db, ticket, now, candidate.version)) return 'capped';
-  if (endedUndoneRecently(deps.db, ticket, now)) return 'ended_undone_recently';
+  if (candidate.changedSinceRun !== true && endedUndoneRecently(deps.db, ticket, now)) return 'ended_undone_recently';
   return undefined;
 }
 
@@ -882,8 +911,10 @@ async function beat(deps: HeartbeatDeps, options: HeartbeatOptions): Promise<Bea
   const holds = { holds: listActiveHolds(deps.db, now), tz: deps.tz };
   const wokeLeon = shouldWake ? await wakeLeon(deps, buildWakePrompt(changes, snapshot, options.reason, holds, toReport)) : false;
   const wakeFailed = shouldWake && !wokeLeon;
-  saveStoredState(deps.db, stateAfterBeat({ previous, next, now, toReport, changes, deferred, shouldWake, wokeLeon }));
-  logHeartbeat(deps, next, changes, wokeLeon, options, started, p0Beat);
+  const measure = notStartedMeasure(deps, options.only, p0Beat);
+  const explained = withNotStartedReasons(next, measure.notStartedTickets ?? {});
+  saveStoredState(deps.db, stateAfterBeat({ previous, next: explained, now, toReport, changes, deferred, shouldWake, wokeLeon }));
+  logHeartbeat(deps, next, changes, wokeLeon, options, started, measure, p0Beat);
   await deps.reportOkrs?.();
   const result: HeartbeatResult = started.length === 0 ? { changes, wokeLeon } : { changes, wokeLeon, started };
   return { result, wakeFailed };
