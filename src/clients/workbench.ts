@@ -60,6 +60,7 @@ export interface TicketBlocker {
   resolutionOwner?: string;
   resolutionTaskId?: string;
   resolutionAction?: string;
+  checkAfter?: Date;
 }
 
 export interface TicketState {
@@ -333,6 +334,8 @@ function blockerFromJson(raw: unknown): TicketBlocker | undefined {
     const action = stringField(resolution, 'action');
     if (action !== '') blocker.resolutionAction = action;
   }
+  const checkAfter = raw['check_after'];
+  if (typeof checkAfter === 'number') blocker.checkAfter = new Date(checkAfter * MS_PER_SECOND);
   return blocker;
 }
 

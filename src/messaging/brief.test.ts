@@ -83,9 +83,11 @@ test('golden brief from fixture: needs first, then work done, then what is stuck
 });
 
 test('BULLPEN-258: the morning brief names blocked tickets over the staleness threshold in its trouble line; none when there are none', () => {
-  const groups = [{ cause: 'user_input', owner: 'user', missingOwner: false, tickets: ['BULLPEN-1', 'BULLPEN-2'], oldestDays: 5, inconclusive: false, lastEvidence: '' }];
+  const groups = [{ cause: 'user_input', owner: 'user', missingOwner: false, tickets: ['BULLPEN-1', 'BULLPEN-2'], oldestDays: 5, inconclusive: false, overdue: ['BULLPEN-2'], oldestTicket: 'BULLPEN-1', nextAction: 'Sign in', lastEvidence: 'no login yet' }];
   const withWaits = buildBrief({ ...BASE, db: openDatabase(':memory:'), readings: [], staleWaits: groups });
-  assert.match(withWaits, /2 tickets have been blocked over 3 days: 2 on user_input, owner user/);
+  assert.match(withWaits, /2 tickets have been blocked over 3 days or missed a check: 2 on user_input, owner user/);
+  const detail = briefDetail({ ...BASE, db: openDatabase(':memory:'), readings: [], staleWaits: groups });
+  assert.match(detail, /Long waits:\n- 2 on user_input, owner user; oldest 5 days; BULLPEN-1, BULLPEN-2; check overdue: BULLPEN-2; BULLPEN-1 next: Sign in; last: no login yet/);
   const without = buildBrief({ ...BASE, db: openDatabase(':memory:'), readings: [], staleWaits: [] });
   assert.doesNotMatch(without, /blocked over 3 days/);
 });
