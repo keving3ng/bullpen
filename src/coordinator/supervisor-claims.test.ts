@@ -181,6 +181,24 @@ test('finalize that keeps failing marks the run finalize_failed with an error ev
   assert.equal(k.at(-1), 'run_end');
 });
 
+for (const [name, releaseErrors, expected] of [
+  ['that fails once with a 503 is tried again', [503], ['released', 2]],
+  ['that times out once is tried again', [0], ['released', 2]],
+  ['that Workbench refuses for good is not tried again', [403], ['finalize_failed', 1]],
+] as const) {
+  test(`BULLPEN-671: a release at a usage limit or a requeue ${name}`, async () => {
+    const endingOf = (h: Harness, runId: string): unknown[] => [h.runRow(runId)?.['status'], h.wbCalls.filter((call) => call.method === 'release').length];
+    const limit = makeHarness({ fixture: 'stream-limit.jsonl', exit: 1, releaseErrors: [...releaseErrors] });
+    const limitRun = await dispatchAndWait(limit);
+    assert.deepEqual(endingOf(limit, limitRun), expected, 'usage limit');
+    const requeue = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: 5_000, releaseErrors: [...releaseErrors] });
+    const requeueRun = await dispatchRunning(requeue);
+    assert.equal(requeue.sup.endForHealing(requeueRun, 'stalled', true), true);
+    await requeue.sup.whenIdle(requeueRun);
+    assert.deepEqual(endingOf(requeue, requeueRun), expected, 'requeue');
+  });
+}
+
 test('finalize waits for an in-flight heartbeat before writing to Workbench', async () => {
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: 60, heartbeatMs: 20, heartbeatDelayMs: 300 });
   await dispatchAndWait(h);

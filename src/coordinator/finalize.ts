@@ -434,10 +434,10 @@ async function writePlainDecision(target: FinalizeTarget, decision: Decision): P
     await updateWithRetry(target, retroactive ? { ...patch, retroactive_reason: target.retroactiveReason } : { ...patch, ...withdraw });
     return;
   }
-  if (decision.kind === 'limit_hit' && target.claimToken !== undefined) await target.wb.release(target.ticketId, target.claimToken, LIMIT_RELEASE_REASON);
+  if (decision.kind === 'limit_hit' && target.claimToken !== undefined) await releaseWithRetry(target, target.claimToken, LIMIT_RELEASE_REASON);
   if (decision.kind === 'stopped') await blockStopped(target, decision.reason);
   if (decision.kind === RELEASE_STOP_OUTCOME && target.claimToken !== undefined) await releaseWithRetry(target, target.claimToken, target.redact(decision.reason));
-  if (decision.kind === 'requeued' && target.claimToken !== undefined) await target.wb.release(target.ticketId, target.claimToken, target.redact(requeueReason(decision.reason)));
+  if (decision.kind === 'requeued' && target.claimToken !== undefined) await releaseWithRetry(target, target.claimToken, target.redact(requeueReason(decision.reason)));
 }
 
 async function requestStatusOf(target: FinalizeTarget, request: string): Promise<string | undefined> {

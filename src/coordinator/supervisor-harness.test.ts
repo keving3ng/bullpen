@@ -169,6 +169,7 @@ export interface FakeOptions {
   onClaim?: () => unknown;
   getTicketFails?: boolean;
   updateErrors?: number[];
+  releaseErrors?: number[];
   heartbeatDelayMs?: number;
   maxRunMs?: number;
   killGraceMs?: number;
@@ -373,6 +374,8 @@ function fakeWorkbench(calls: WbCall[], options: FakeOptions, states: FakeTicket
       },
       async release(id, claimToken, reason, blocker) {
         record('release', id, claimToken, reason, ...(blocker === undefined ? [] : [blocker]));
+        const status = options.releaseErrors?.shift();
+        if (status !== undefined) throw new WorkbenchError(`release failed ${status}`, status);
       },
       async comment(id, body) {
         record('comment', id, body);
