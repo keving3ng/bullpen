@@ -24,24 +24,30 @@ function isBreak(chars: readonly string[], at: number): boolean {
   return WHITESPACE.test(chars[at] ?? '') && !WHITESPACE.test(chars[at - 1] ?? '');
 }
 
-function cutLength(chars: readonly string[], from: number): number {
-  if (chars.length - from <= PART_CHARS) return chars.length - from;
-  for (let length = PART_CHARS; length > PART_CHARS / 2; length -= 1) {
+function cutLength(chars: readonly string[], from: number, size: number): number {
+  if (chars.length - from <= size) return chars.length - from;
+  for (let length = size; length > size / 2; length -= 1) {
     if (isBreak(chars, from + length)) return length;
   }
-  return PART_CHARS;
+  return size;
+}
+
+export function splitAtSpaces(text: string, size: number): string[] {
+  const chars = Array.from(text);
+  const chunks: string[] = [];
+  let from = 0;
+  while (from < chars.length) {
+    const length = cutLength(chars, from, size);
+    chunks.push(chars.slice(from, from + length).join(''));
+    from += length;
+  }
+  return chunks;
 }
 
 export function commentParts(text: string): string[] {
   const chars = Array.from(text.replaceAll('\0', '').trim());
   if (chars.length <= COMMENT_FIELD_CHARS) return [chars.join('')];
-  const chunks: string[] = [];
-  let from = 0;
-  while (from < chars.length) {
-    const length = cutLength(chars, from);
-    chunks.push(chars.slice(from, from + length).join(''));
-    from += length;
-  }
+  const chunks = splitAtSpaces(chars.join(''), PART_CHARS);
   const id = randomBytes(PART_ID_BYTES).toString('hex');
   return chunks.map((chunk, index) => `(part ${index + 1}/${chunks.length} ${id}) ${chunk}`);
 }

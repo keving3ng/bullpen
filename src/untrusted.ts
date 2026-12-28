@@ -16,3 +16,7 @@ export function neutraliseTag(text: string, tag: string): string {
 export function fenceUntrusted(source: UntrustedSource, text: string): string {
   return `<${UNTRUSTED_TAG} source="${source}">${neutraliseTag(text, UNTRUSTED_TAG)}</${UNTRUSTED_TAG}>`;
 }
+
+export function withoutUntrusted(text: string): string {
+  return text.replace(new RegExp(`<${UNTRUSTED_TAG}\\b[^>]*>[\\s\\S]*?(?:</${UNTRUSTED_TAG}>|$)`, 'gi'), ' ');
+}

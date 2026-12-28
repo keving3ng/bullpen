@@ -1,6 +1,8 @@
 import { REVIEW_COMMENT_PREFIX } from '../audit/tickets.js';
 import type { WorkbenchComment, WorkbenchTaskDetail } from '../clients/workbench.js';
+import { OWNER_RECORD_PREFIX } from '../owner-record-prefix.js';
 import { REFUSAL_COMMENT_PREFIX } from '../release/refusal-report.js';
+import { withoutUntrusted } from '../untrusted.js';
 
 const TRIAGE_COMMENT_PREFIX = 'Triage (Tess):';
 const VERB = String.raw`(?:cancel|stop|withdraw|close|drop|abandon|kill|scrap)`;
@@ -41,9 +43,9 @@ function sentenceAsksToCancel(sentence: string, patterns: readonly RegExp[]): bo
 }
 
 function asksToCancel(body: string, ticketId: string): boolean {
-  if ([TRIAGE_COMMENT_PREFIX, REVIEW_COMMENT_PREFIX, REFUSAL_COMMENT_PREFIX].some((prefix) => body.trimStart().startsWith(prefix))) return false;
+  if ([TRIAGE_COMMENT_PREFIX, REVIEW_COMMENT_PREFIX, REFUSAL_COMMENT_PREFIX, OWNER_RECORD_PREFIX].some((prefix) => body.trimStart().startsWith(prefix))) return false;
   const patterns = [...REQUEST_PATTERNS, withdrawalOf(ticketId)];
-  return body.split(/(?<=[.!?\n;])\s*/).some((sentence) => sentenceAsksToCancel(sentence, patterns));
+  return withoutUntrusted(body).split(/(?<=[.!?\n;])\s*/).some((sentence) => sentenceAsksToCancel(sentence, patterns));
 }
 
 function isTrustedCommenter(comment: WorkbenchComment, ticket: WorkbenchTaskDetail, trusted: readonly string[]): boolean {
