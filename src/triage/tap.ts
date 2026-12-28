@@ -1,3 +1,4 @@
+import type { KevinDecisionRecorder } from '../kevin-decision-record.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { NEXT_AGENT_NOTE } from '../clients/comment-parts.js';
 import { WorkbenchError } from '../clients/workbench.js';
@@ -29,6 +30,7 @@ export interface TriageTapDeps {
   redactor: Redactor;
   workbench: TapWorkbench;
   startNow?: (ticket: { id: string; projectId: string }) => Promise<string>;
+  recordKevinDecision?: KevinDecisionRecorder;
 }
 
 type TapResult = 'ready' | 'cancelled' | 'needs_spec' | 'not_now' | 'refused';
@@ -36,6 +38,7 @@ type TapResult = 'ready' | 'cancelled' | 'needs_spec' | 'not_now' | 'refused';
 interface Answer {
   question: BlockedQuestion;
   option: string;
+  words: string;
   optionIndex: number;
   eventId: number;
   via: string;
@@ -69,7 +72,7 @@ function answerOf({ db, redactor }: TriageTapDeps, tap: TriageTap, via: string):
   if (option === NOT_NOW_OPTION && saidNotNow(db, tap.eventId)) return undefined;
   const words = tap.typed ?? option;
   const said = tap.messageId === undefined ? undefined : kevinSaid(redactor, tap.messageId, words);
-  return { question, option, optionIndex: tap.optionIndex, eventId: tap.eventId, via, said };
+  return { question, option, words, optionIndex: tap.optionIndex, eventId: tap.eventId, via, said };
 }
 
 function choiceComment(answer: Answer): string {
@@ -79,6 +82,7 @@ function choiceComment(answer: Answer): string {
 interface TapOutcome {
   result: TapResult;
   updated: WorkbenchTicket | undefined;
+  unrecorded?: string | undefined;
 }
 
 async function patchThenComment(deps: TriageTapDeps, state: TicketState, answer: Answer, write: AnswerWrite): Promise<TapOutcome> {
@@ -123,7 +127,13 @@ function isStillTessQuestion(state: TicketState, answer: Answer): boolean {
 function applyAnswer(deps: TriageTapDeps, state: TicketState, answer: Answer): Promise<TapOutcome> {
   const boundVersion = answer.question.version;
   if (boundVersion === undefined || !isStillTessQuestion(state, answer)) return refuseStale(deps, state, answer);
-  return patchThenComment(deps, state, answer, answerWrite(answer, boundVersion));
+  return recordThenWrite(deps, state, answer, answerWrite(answer, boundVersion));
+}
+
+async function recordThenWrite(deps: TriageTapDeps, state: TicketState, answer: Answer, write: AnswerWrite): Promise<TapOutcome> {
+  const outcome = answer.words === answer.option ? answer.option : `${answer.option} (he typed "${answer.words}")`;
+  const unrecorded = await deps.recordKevinDecision?.(state.ticket.id, answer.question.question, outcome, write.result === 'cancelled');
+  return { ...await patchThenComment(deps, state, answer, write), unrecorded };
 }
 
 const RESULT_TEXT: Record<TapResult, string> = {
@@ -160,8 +170,9 @@ async function applyToBlockedTicket(deps: TriageTapDeps, answer: Answer): Promis
   if (state.ticket.status !== BLOCKED_STATUS) return { text: `${state.ticket.id} is no longer blocked, so your answer changed nothing.` };
   const outcome = await applyAnswer(deps, state, answer);
   recordAnswer(deps, state.ticket.id, answer, outcome);
-  if (outcome.result === 'ready' && answer.option === START_NOW_OPTION && deps.startNow !== undefined) return { text: `${state.ticket.id}: ${answer.option}. ${STARTING_TEXT}`, startNow: { id: state.ticket.id, projectId: state.ticket.projectId } };
-  return { text: `${state.ticket.id}: ${answer.option}. ${RESULT_TEXT[outcome.result]}` };
+  const warning = outcome.unrecorded === undefined ? '' : ` ${outcome.unrecorded}`;
+  if (outcome.result === 'ready' && answer.option === START_NOW_OPTION && deps.startNow !== undefined) return { text: `${state.ticket.id}: ${answer.option}. ${STARTING_TEXT}${warning}`, startNow: { id: state.ticket.id, projectId: state.ticket.projectId } };
+  return { text: `${state.ticket.id}: ${answer.option}. ${RESULT_TEXT[outcome.result]}${warning}` };
 }
 
 async function answerTap(deps: TriageTapDeps, tap: TriageTap, via: string = VIA_TAP): Promise<TapReply | undefined> {

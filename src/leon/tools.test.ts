@@ -90,6 +90,7 @@ interface Harness {
   setTicketAuth(fields: Pick<WorkbenchTicket, 'createdByAuthenticated' | 'createdAt' | 'textEditedBy' | 'textEditedByAuthenticated'>): void;
   updated: unknown[][];
   comments: string[][];
+  decided: string[][];
   shapes: unknown[];
   setTicketLabels(labels: string[]): void;
   setBlocker(blocker: TicketBlocker | undefined): void;
@@ -135,6 +136,7 @@ function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string
   let ticketLabels: string[] = [];
   let blocker: TicketBlocker | undefined;
   const comments: string[][] = [];
+  const decided: string[][] = [];
   const shapes: unknown[] = [];
   let updateFails = false;
   let sendFails = false;
@@ -200,6 +202,7 @@ function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string
       return 'sent';
     },
     turn,
+    recordKevinDecision: async (...decision) => { decided.push(decision.map(String)); return undefined; },
     pacer: { status: () => USAGE_STATUS, setFiveHourTarget: (target, until) => { targets.push([target, until]); } },
     tz: 'America/Toronto',
     selfTrustedCreators: extraSelfCreators,
@@ -217,7 +220,7 @@ function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string
     setSendBack: (value) => {
       sendBack = value;
     },
-    deps, db, tools: buildLeonTools(deps), created, targets, dispatched, sent, notices, updated, comments, turn,
+    deps, db, tools: buildLeonTools(deps), created, targets, dispatched, sent, notices, updated, comments, decided, turn,
     setTicketLabels: (labels) => {
       ticketLabels = labels;
     },
@@ -2190,6 +2193,7 @@ test('BULLPEN-143: release_blocked_ticket moves a blocked ticket to Ready on Kev
     assert.match(ok.comments[0]?.[1] ?? '', /^Kevin's words \(Telegram, [0-9-]+\): "accept it as is"\./, owner);
     assert.deepEqual(ok.shapes, [{ type: 'note', to: 'the next agent' }], `BULLPEN-621: ${owner}`);
     assert.equal(events(ok.db).find((event) => event.kind === 'ticket_decision')?.ticket, 'POUR-1', owner);
+    assert.deepEqual(ok.decided, [['POUR-1', 'POUR-1: release it from this blocker? doc ready for review', 'accept it as is', 'false']], `BULLPEN-652: ${owner}`);
   }
   const heldElsewhere = setup(typed);
   placeHold(heldElsewhere.db, new Redactor(), { ticket: 'POUR-1', reason: 'filed elsewhere: Kevin said to file it in botkit', actor: 'leon', until: undefined, now: new Date() });

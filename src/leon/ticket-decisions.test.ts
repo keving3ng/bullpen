@@ -133,6 +133,32 @@ test('Kevin\'s tap on a ticket question moves the blocked ticket to Ready, folds
   assert.equal(decisions(db)[0]?.actor, 'kevin');
 });
 
+test('BULLPEN-652: every answer Kevin gives a ticket question is recorded as his decision, closing only when it closes', async () => {
+  const cases: Array<[string, number, string[][]]> = [
+    ['moved to Ready', 0, [['BULLPEN-62', QUESTION, 'Dedicated Unix user', 'false']]],
+    ['kept blocked', 2, [['BULLPEN-62', QUESTION, 'Not yet', 'false']]],
+  ];
+  for (const [name, index, expected] of cases) {
+    const { db, deps } = setup();
+    const recorded: string[][] = [];
+    deps.recordKevinDecision = async (...decision) => { recorded.push(decision.map(String)); return 'Not recorded.'; };
+    const answer = answerFromTap(db, storeAsk(db), index, NOW);
+    assert.ok(answer !== undefined);
+    assert.match(await applyTicketAnswer(deps, KEVIN, answer) ?? '', /Not recorded\.$/, name);
+    assert.deepEqual(recorded, expected, name);
+  }
+});
+
+test('BULLPEN-652: a yes to a question whose blocker has since changed is not recorded as an approval', async () => {
+  const { db, deps } = setup();
+  const recorded: string[][] = [];
+  deps.recordKevinDecision = async (...decision) => { recorded.push(decision.map(String)); return undefined; };
+  const answer = answerFromTap(db, storeAsk(db, { blockerReason: 'an older blocker' }), 0, NOW);
+  assert.ok(answer !== undefined);
+  assert.match(await applyTicketAnswer(deps, KEVIN, answer) ?? '', /blocker changed/);
+  assert.deepEqual(recorded, []);
+});
+
 test('a non-Kevin answer changes nothing: no Workbench call, no record', async () => {
   for (const origin of [{ kind: 'heartbeat' }, { kind: 'system' }, { kind: 'job', jobId: 1, directiveId: undefined }] as TurnOrigin[]) {
     const { db, calls, deps } = setup();
@@ -431,7 +457,7 @@ test('BULLPEN-574: Kevin\'s closing answer closes a protected ticket, records hi
   for (const [labels, result, updates] of cases) {
     const { db, calls, deps } = setup({ projectId: 'bench', labels });
     const recorded: string[][] = [];
-    deps.recordKevinDecision = async (...decision) => { recorded.push(decision); };
+    deps.recordKevinDecision = async (...decision) => { recorded.push(decision.map(String)); return undefined; };
     const askId = storeAsk(db, { question: 'BENCH-9: Keep it off?', options: ['Cancel the ticket'], resolving: [0], closing: [{ index: 0, outcome: 'cancelled' }] }, 'BENCH-9');
     const answer = answerFromTap(db, askId, 0, NOW);
     assert.ok(answer !== undefined);
@@ -439,7 +465,7 @@ test('BULLPEN-574: Kevin\'s closing answer closes a protected ticket, records hi
     const label = labels.join();
     assert.equal(decisions(db)[0]?.payload['result'], result, label);
     assert.equal(calls.updates.length, updates, label);
-    assert.equal(recorded.length, updates, label);
+    assert.deepEqual(recorded.map((decision) => decision[3]), [String(updates === 1)], `BULLPEN-652: ${label}`);
     assert.equal(listEvents(db, 0, 100).filter((event) => event.kind === 'ticket_closed').length, updates, label);
   }
 });

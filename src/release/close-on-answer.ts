@@ -1,6 +1,7 @@
 import { WorkbenchError } from '../clients/workbench.js';
 import type { TicketState } from '../clients/workbench.js';
 import { refuseHeldTicket } from '../holds.js';
+import type { KevinDecisionRecorder } from '../kevin-decision-record.js';
 import { closeWithRecord, securityCloseRefusal } from '../leon/ticket-close.js';
 import type { CloseDeps } from '../leon/ticket-close.js';
 import type { TurnOrigin } from '../leon/turn-context.js';
@@ -17,9 +18,11 @@ export const LEFT_OPEN_OPTIONS: readonly string[] = [CLOSE_THEM_OPTION, 'Leave t
 interface ShippedQuestion {
   release: string;
   tickets: string[];
+  asked: string;
 }
 
 export interface ShippedCloseDeps extends CloseDeps {
+  recordKevinDecision?: KevinDecisionRecorder;
   notify: (notice: Notice) => Promise<unknown>;
 }
 
@@ -33,9 +36,9 @@ type AnswerHandler<Reply> = (reply: Reply, origin: TurnOrigin) => Promise<string
 function shippedQuestion(deps: CloseDeps, tap: Tap): ShippedQuestion | undefined {
   const row = deps.db.prepare("SELECT payload FROM events WHERE id = ? AND kind = 'ask' AND actor = ?").get(tap.eventId, RELEASE_ACTOR);
   if (row === undefined) return undefined;
-  const payload = JSON.parse(String(row['payload'])) as { options?: string[]; tickets?: string[]; shippedIn?: string };
+  const payload = JSON.parse(String(row['payload'])) as { options?: string[]; tickets?: string[]; shippedIn?: string; question?: string };
   if (payload.shippedIn === undefined || payload.options?.[tap.optionIndex] !== CLOSE_THEM_OPTION) return undefined;
-  return { release: payload.shippedIn, tickets: payload.tickets ?? [] };
+  return { release: payload.shippedIn, tickets: payload.tickets ?? [], asked: payload.question ?? `Close the work shipped in release ${payload.shippedIn}?` };
 }
 
 function liveRefusal(deps: CloseDeps, release: string, ticket: string): string | undefined {
@@ -54,7 +57,8 @@ function closeRefusal(deps: CloseDeps, state: TicketState): string | undefined {
   return securityCloseRefusal(state.ticket) ?? refuseHeldTicket(deps.db, state.ticket.id, deps.now());
 }
 
-async function closeShipped(deps: CloseDeps, release: string, id: string, tapped: OffKevinList): Promise<string | undefined> {
+async function closeShipped(deps: ShippedCloseDeps, question: ShippedQuestion, id: string, tapped: OffKevinList): Promise<string | undefined> {
+  const { release } = question;
   const notLive = liveRefusal(deps, release, id);
   if (notLive !== undefined) return notLive;
   try {
@@ -63,6 +67,7 @@ async function closeShipped(deps: CloseDeps, release: string, id: string, tapped
     const refusal = closeRefusal(deps, state);
     if (refusal !== undefined) return refusal;
     const closure = { status: 'done', actor: 'kevin', reason: `Kevin tapped "${CLOSE_THEM_OPTION}" and its work is in live release ${release}`, ending: 'Its work shipped in a Bullpen release.', offKevinList: tapped } as const;
+    await deps.recordKevinDecision?.(id, `${id}: ${question.asked}`, CLOSE_THEM_OPTION, true);
     await closeWithRecord(deps, state, closure, `Kevin tapped "${CLOSE_THEM_OPTION}".`);
     return undefined;
   } catch (error) {
@@ -76,7 +81,7 @@ async function closeNamed(deps: ShippedCloseDeps, question: ShippedQuestion, tap
   const closed: string[] = [];
   const open: string[] = [];
   for (const id of question.tickets) {
-    const why = await closeShipped(deps, question.release, id, tapped);
+    const why = await closeShipped(deps, question, id, tapped);
     if (why === undefined) closed.push(id);
     else open.push(`${id} (${why})`);
   }

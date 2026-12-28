@@ -1,10 +1,11 @@
+import { WorkbenchError } from '../clients/workbench.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ClaudeRunner } from '../selfdeploy/reviewer.js';
 import { returnedReview } from './returned-review.js';
 import type { ReturnedReviewInput } from './returned-review.js';
 
-const TICKET = { id: 'BULLPEN-1', title: 'Add a thing', acceptance: 'The thing works.' } as ReturnedReviewInput['ticket'];
+const TICKET = { id: 'BULLPEN-1', title: 'Add a thing', acceptance: 'The thing works.' } as NonNullable<ReturnedReviewInput['ticket']>;
 const BLOCKER = { severity: 'critical', kind: 'security', title: 'leaks a token', file: 'a.ts', line: 1, reproduce: '', expected: '', status: 'unverified', blocking: false };
 
 function answering(body: object, prompts: string[] = []): () => Promise<ClaudeRunner> {
@@ -27,7 +28,7 @@ test('BULLPEN-688: only a clean pass lets a returned change through', async () =
     ['no ticket', { ticket: undefined }, /no ticket/],
   ];
   for (const [name, overrides, refusal] of cases) {
-    const review = returnedReview({ project: 'workbench', ticketId: 'BULLPEN-1', ticket: TICKET, runner: answering({ findings: [] }), noted: () => undefined, ...overrides });
+    const review = returnedReview({ project: 'workbench', ticketId: 'BULLPEN-1', ticket: TICKET, recordedTicket: async () => TICKET, runner: answering({ findings: [] }), noted: () => undefined, ...overrides });
     const said = await review({ diff: 'diff --git a/a.ts b/a.ts\n+x\n', commits: 'abc BULLPEN-1: x' });
     if (refusal === undefined) assert.equal(said, undefined, name);
     else assert.match(said ?? '', refusal, name);
@@ -36,15 +37,22 @@ test('BULLPEN-688: only a clean pass lets a returned change through', async () =
 
 test('BULLPEN-688: the reviewer is told where the change came from and what it was asked to do', async () => {
   const prompts: string[] = [];
-  const review = returnedReview({ project: 'workbench', ticketId: 'BULLPEN-1', ticket: TICKET, runner: answering({ findings: [] }, prompts), noted: () => undefined });
+  const review = returnedReview({ project: 'workbench', ticketId: 'BULLPEN-1', ticket: TICKET, recordedTicket: async () => TICKET, runner: answering({ findings: [] }, prompts), noted: () => undefined });
   await review({ diff: 'diff --git a/a.ts b/a.ts\n+x\n', commits: '' });
   assert.match(prompts[0] ?? '', /workbench repository[\s\S]*trusted less[\s\S]*The thing works\./);
 });
 
 test('BULLPEN-652: a returned change is reviewed against Kevin\'s recorded decisions, and untrusted ticket text is marked', async () => {
   const prompts: string[] = [];
-  const ticket = { ...TICKET, createdBy: 'human', textEditedBy: 'tess', textEditedByAuthenticated: false, decisions: [{ what: 'Drop it?', outcome: 'yes' }] } as ReturnedReviewInput['ticket'];
-  await returnedReview({ project: 'workbench', ticketId: 'BULLPEN-1', ticket, runner: answering({ findings: [] }, prompts), noted: () => undefined })({ diff: 'diff --git a/a.ts b/a.ts\n+x\n', commits: '' });
-  assert.match(prompts[0] ?? '', /<kevin-decisions>\n- BULLPEN-1: Kevin was asked "Drop it\?" and answered "yes"\n<\/kevin-decisions>/);
-  assert.match(prompts[0] ?? '', /last edited by someone not trusted/);
+  const byAgent = { ...TICKET, createdBy: 'tess', createdByAuthenticated: true, textEditedBy: 'tess', textEditedByAuthenticated: true } as NonNullable<ReturnedReviewInput['ticket']>;
+  const cases: Array<[string, ReturnedReviewInput['recordedTicket'], RegExp]> = [
+    ['recorded', async () => ({ ...byAgent, decisions: [{ what: 'Drop it?', outcome: 'yes' }] }), /<kevin-decisions>\n- BULLPEN-1: Kevin was asked "Drop it\?" and answered "yes"\n<\/kevin-decisions>/],
+    ['unreadable', async () => Promise.reject(new WorkbenchError('down', 503)), /<kevin-decisions>\n- BULLPEN-1: some or all of Kevin's decisions could not be read/],
+  ];
+  for (const [name, recordedTicket, shown] of cases) {
+    const review = returnedReview({ project: 'workbench', ticketId: 'BULLPEN-1', ticket: byAgent, recordedTicket, runner: answering({ findings: [] }, prompts), noted: () => undefined });
+    await review({ diff: 'diff --git a/a.ts b/a.ts\n+x\n', commits: '' });
+    assert.match(prompts.at(-1) ?? '', shown, name);
+    assert.match(prompts.at(-1) ?? '', /last edited by someone not trusted/, name);
+  }
 });

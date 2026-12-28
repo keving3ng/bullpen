@@ -35,6 +35,7 @@ export interface WorkbenchTicket {
   score?: number;
   workType?: string;
   decisions?: KevinDecision[];
+  decisionsUnreadable?: boolean;
 }
 
 export interface KevinDecision {
@@ -314,11 +315,20 @@ function ticketFromJson(raw: unknown): WorkbenchTicket {
   };
 }
 
-function decisionsField(value: unknown): Pick<WorkbenchTicket, 'decisions'> {
-  if (!Array.isArray(value)) return {};
+function decisionsField(value: unknown): Pick<WorkbenchTicket, 'decisions' | 'decisionsUnreadable'> {
+  if (value === undefined) return {};
+  if (!Array.isArray(value)) return { decisionsUnreadable: true };
   const decisions = value.flatMap((item): KevinDecision[] =>
     isRecord(item) && typeof item['what'] === 'string' && typeof item['outcome'] === 'string' ? [{ what: item['what'], outcome: item['outcome'] }] : []);
-  return decisions.length === 0 ? {} : { decisions };
+  return {
+    ...(decisions.length === 0 ? {} : { decisions }),
+    ...(decisions.length === value.length ? {} : { decisionsUnreadable: true }),
+  };
+}
+
+function singleTicketFromJson(raw: unknown): WorkbenchTicket {
+  const ticket = ticketFromJson(raw);
+  return isRecord(raw) && raw['decisions'] === undefined ? { ...ticket, decisionsUnreadable: true } : ticket;
 }
 
 function editorFields(raw: JsonRecord): Pick<WorkbenchTicket, 'textEditedBy' | 'textEditedByAuthenticated'> {
@@ -986,7 +996,7 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
       return decisionsFromTaskJson(await retried('GET', taskPath(id)));
     },
     async getTicket(id) {
-      return ticketFromJson(await retried('GET', taskPath(id)));
+      return singleTicketFromJson(await retried('GET', taskPath(id)));
     },
     async createTicket(input) {
       const keyed = input.idempotencyKey !== undefined && input.idempotencyKey !== '';
@@ -1054,7 +1064,7 @@ export interface WorkbenchAskClient {
   approveAsk(askId: string, version: number, telegramUserId: string): Promise<BoardroomApproval>;
   answerQuestion(askId: string, version: number, outcome: string, telegramUserId: string): Promise<BoardroomApproval>;
   reportQuestionShown(askId: string, telegramUserId: string): Promise<void>;
-  recordDecision(taskId: string, what: string, outcome: string, telegramUserId: string): Promise<void>;
+  recordDecision(taskId: string, what: string, outcome: string, telegramUserId: string, closes: boolean): Promise<void>;
 }
 
 function askOfRecord(record: unknown): OpenBoardroomAsk | undefined {
@@ -1085,6 +1095,10 @@ function questionAsk(shared: Omit<OpenBoardroomAsk, 'deadline'>, body: Record<st
 const MAX_DECISION_WHAT = 500;
 const MAX_DECISION_OUTCOME = 200;
 
+function markedClip(text: string, maxChars: number): string {
+  return text.length > maxChars ? `${text.slice(0, maxChars - 1)}…` : text;
+}
+
 async function resolveAsk(opts: WorkbenchClientOptions, askId: string, resolution: Record<string, unknown>): Promise<BoardroomApproval> {
   try {
     await workbenchRequest(opts, 'POST', `/api/boardroom/asks/${encodeURIComponent(askId)}/resolve`, resolution);
@@ -1104,9 +1118,9 @@ export function createWorkbenchAskClient(opts: WorkbenchClientOptions): Workbenc
     },
     approveAsk: (askId, version, telegramUserId) => resolveAsk(opts, askId, { version, outcome: 'approved', telegram_user_id: telegramUserId }),
     answerQuestion: (askId, version, outcome, telegramUserId) => resolveAsk(opts, askId, { version, outcome, telegram_user_id: telegramUserId }),
-    async recordDecision(taskId, what, outcome, telegramUserId) {
-      const decision = { task_id: taskId, what: what.slice(0, MAX_DECISION_WHAT), outcome: outcome.slice(0, MAX_DECISION_OUTCOME), telegram_user_id: telegramUserId, closes: true };
-      await workbenchRequest(opts, 'POST', '/api/boardroom/decisions', decision);
+    async recordDecision(taskId, what, outcome, telegramUserId, closes) {
+      const decision = { task_id: taskId, what: markedClip(what, MAX_DECISION_WHAT), outcome: markedClip(outcome, MAX_DECISION_OUTCOME), telegram_user_id: telegramUserId, closes };
+      await retriedRequest(opts, () => workbenchRequest(opts, 'POST', '/api/boardroom/decisions', decision), isWorkbenchUnreachable);
     },
     async reportQuestionShown(askId, telegramUserId) {
       await workbenchRequest(opts, 'POST', `/api/boardroom/questions/${encodeURIComponent(askId)}/shown`, { telegram_user_id: telegramUserId });

@@ -44,6 +44,8 @@ export function buildReleaseBlockedTool(deps: LeonToolDeps): SdkMcpToolDefinitio
       const refusal = releaseRefusal(state, deps.projects);
       if (refusal !== undefined) return refuse(id, refusal, `refused: ${id} stays as it is: ${refusal}`);
       const said = kevinAnswerOf(deps.redactor, origin, words);
+      const unrecorded = await deps.recordKevinDecision?.(id, `${id}: release it from this blocker? ${state.blocker?.reason ?? ''}`, words, false);
+      const warning = unrecorded === undefined ? '' : ` ${unrecorded}`;
       await writeLifted(deps.workbench, state, (version) => deps.workbench.updateTicket(id, version, { status: 'ready', blocker: null, ...whenOnKevinsList(state, said) }));
       liftElsewhereHold(deps.db, deps.redactor, id, deps.now?.() ?? new Date());
       const day = (deps.now?.() ?? new Date()).toISOString().slice(0, 10);
@@ -56,8 +58,8 @@ export function buildReleaseBlockedTool(deps: LeonToolDeps): SdkMcpToolDefinitio
       }
       appendEvent(deps.db, deps.redactor, { actor: 'kevin', kind: 'ticket_decision', ticket: id, payload: { ticket: id, source: 'release_blocked_ticket', answer: words, result: 'ready' } });
       return commented
-        ? `Bullpen (code): ${id} moved to Ready with the blocker cleared; Kevin's words are recorded in a comment.`
-        : `Bullpen (code): ${id} moved to Ready with the blocker cleared; recording Kevin's words as a comment failed.`;
+        ? `Bullpen (code): ${id} moved to Ready with the blocker cleared; Kevin's words are recorded in a comment.${warning}`
+        : `Bullpen (code): ${id} moved to Ready with the blocker cleared; recording Kevin's words as a comment failed.${warning}`;
     },
   );
 }

@@ -759,7 +759,11 @@ When they differ (or Keg records none) it:
    control characters removed; 6,000 characters a ticket and 30,000 together, BULLPEN-483), and only when Workbench
    authenticated its last text editor as the creator, `human` or `claude-mac`. That text says what the change is meant
    to do and is never Kevin's approval. His approvals are only the ticket's `decisions` as Workbench recorded them,
-   given to the reviewer in their own fence (BULLPEN-652). Comments and commit messages are never approvals. An
+   given to the reviewer in their own fence (BULLPEN-652). Comments and commit messages are never approvals. Text last
+   edited by Bullpen or triage is withheld too, including a triage note and Kevin's Telegram answer that Bullpen folded
+   into the acceptance; his approval still reaches the reviewer as a decision. Bullpen records each of his Telegram
+   answers to a ticket question as a decision, and tells him when Workbench did not record one. Decisions that cannot
+   be read are listed as unreadable, never as none. An
    untrusted ticket is named by id only, so its text never reaches the reviewer;
 4. checks autonomy again and mints a Keg credential with `workbench_task_id` = the anchor. In
    `${data}/release/<id>` (root-owned) the coord user clones the bundle into `candidate/repo` and runs `npm ci` and

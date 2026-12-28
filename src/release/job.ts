@@ -71,7 +71,7 @@ import { releaseApproval, untrustedRecommendation } from '../messaging/kevin-for
 import { MAX_REASON_CHARS } from '../selfdeploy/review-record.js';
 import type { LooseningNotice } from './live-deploy.js';
 import type { ReviewerRefusal } from '../selfdeploy/reviewer-billing.js';
-import { kevinDecisionLines } from '../selfdeploy/kevin-decisions.js';
+import { joinedDecisionLines, kevinDecisionLines, unreadableDecisionsLine } from '../selfdeploy/kevin-decisions.js';
 import { KEVIN_DECISIONS_ENV } from '../selfdeploy/reviewer.js';
 import type { FailoverCaps } from '../usage/failover.js';
 import { openReviewerSpend } from './reviewer-overflow.js';
@@ -945,6 +945,7 @@ export class ReleaseJob {
       const ticket = await this.readTicket(id);
       if (ticket === undefined) {
         unknown.push(id);
+        approvals.push(unreadableDecisionsLine(id));
         continue;
       }
       approvals.push(...kevinDecisionLines(id, ticket, (text) => this.deps.redactor.redact(text)));
@@ -1032,7 +1033,7 @@ export class ReleaseJob {
       KEG_AGENT: RELEASE_AGENT,
       BULLPEN_TICKET_TITLE: releaseTitle(plan.tickets),
       BULLPEN_TICKET_ACCEPTANCE: acceptance.slice(0, MAX_ACCEPTANCE_CHARS),
-      [KEVIN_DECISIONS_ENV]: plan.approvals.join('\n').slice(-MAX_TICKET_TEXTS_CHARS),
+      [KEVIN_DECISIONS_ENV]: joinedDecisionLines(plan.approvals, MAX_TICKET_TEXTS_CHARS),
       BULLPEN_SELF_DEPLOY_ALSO: plan.tickets.filter((id) => id !== plan.anchor).join(','),
     };
   }

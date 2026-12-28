@@ -93,6 +93,7 @@ async function guardedRunOf(host: ResumeDeliveryHost, run: ResumedRun): Promise<
     ticketId: run.ticketId,
     project: run.project,
     ticket: await workbenchOf(host, run).getTicket(run.ticketId),
+    recordedTicket: () => workbenchOf(host, run).getTicket(run.ticketId),
     worktreeDir: paths.worktreeDir,
     runDir: paths.runDir,
     repoDir: paths.repoDir,

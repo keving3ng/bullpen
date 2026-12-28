@@ -2035,6 +2035,7 @@ export class Supervisor {
       ticketId: run.ticketId,
       project: run.project,
       ticket: run.ticket,
+      recordedTicket: () => run.wb.getTicket(run.ticketId),
       worktreeDir: run.paths.worktreeDir,
       runDir: run.paths.runDir,
       repoDir: run.paths.repoDir,

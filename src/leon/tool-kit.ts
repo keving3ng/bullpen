@@ -1,3 +1,4 @@
+import type { KevinDecisionRecorder } from '../kevin-decision-record.js';
 import type { QuestionCheck } from '../question-check.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
@@ -34,6 +35,7 @@ export interface LeonToolDeps {
   redactor: Redactor;
   projects: ProjectConfig[];
   workbench: WorkbenchClient;
+  recordKevinDecision?: KevinDecisionRecorder;
   keg: KegClient;
   selfDeploys: (sinceIso: string) => Promise<KegSelfDeployRow[]>;
   secretStoreHealth: () => Promise<SecretStoreHealth>;

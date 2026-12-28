@@ -105,6 +105,16 @@ test('BULLPEN-198: each answer to the provenance question has its own effect, an
   }
 });
 
+test('BULLPEN-652: a tap answer to a triage question is recorded as Kevin\'s decision', async () => {
+  const { db, calls } = setup();
+  const id = blockedEvent(db, 'POUR-5', 'Postgres or SQLite?', ['Postgres', 'SQLite'], false);
+  const recorded: string[][] = [];
+  const recordKevinDecision = async (...decision: [string, string, string, boolean]): Promise<string> => { recorded.push(decision.map(String)); return 'Not recorded.'; };
+  const reply = await handleTriageTap({ db, redactor: new Redactor(), workbench: fakeWorkbench(calls, db), recordKevinDecision }, { eventId: id, optionIndex: 1 });
+  assert.match(reply ?? '', /Not recorded\.$/);
+  assert.deepEqual(recorded, [['POUR-5', 'Postgres or SQLite?', 'SQLite', 'false']]);
+});
+
 test('any other question: the ticket goes back to needs_spec for Tess, then the choice is commented', async () => {
   const { db, calls } = setup();
   const id = blockedEvent(db, 'POUR-5', 'Postgres or SQLite?', ['Postgres', 'SQLite'], false);

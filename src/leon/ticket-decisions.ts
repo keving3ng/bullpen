@@ -20,6 +20,7 @@ import type { ClosingStatus } from './ticket-close.js';
 import { isForegroundHandoff } from '../reroute/label.js';
 import { isWithdrawnButton } from '../messaging/withdrawn-buttons.js';
 import { liftHold, placeHold } from '../holds.js';
+import type { KevinDecisionRecorder } from '../kevin-decision-record.js';
 import { writeLifted } from '../kevin-hold.js';
 import { activeHold } from '../store/holds.js';
 
@@ -108,7 +109,7 @@ export interface TicketDecisionDeps {
   workbench: DecisionWorkbench;
   now: () => Date;
   handOff?: (ticket: string, why: string, tapped: boolean) => Promise<string | undefined>;
-  recordKevinDecision?: (ticket: string, what: string, outcome: string) => Promise<void>;
+  recordKevinDecision?: KevinDecisionRecorder;
 }
 
 export interface TicketAsk {
@@ -272,6 +273,7 @@ interface Applied {
   folded?: boolean;
   foldedFingerprint?: string;
   note?: string;
+  unrecorded?: string | undefined;
 }
 
 function recordDecision(deps: TicketDecisionDeps, answer: TicketAnswer, applied: Applied): void {
@@ -343,6 +345,11 @@ async function writeAnswer(deps: TicketDecisionDeps, answer: TicketAnswer, said:
   if (!deps.projects.some((project) => project.workbenchProject === state.ticket.projectId)) {
     return { result: 'refused', reason: 'the ticket is not in a managed project' };
   }
+  const unrecorded = await recordInWorkbench(deps, state, answer);
+  return { ...await resolveAnswer(deps, state, answer, said), unrecorded };
+}
+
+async function resolveAnswer(deps: TicketDecisionDeps, state: TicketState, answer: TicketAnswer, said: OffKevinList | undefined): Promise<Applied> {
   const elsewhere = await elsewhereProject(deps, state.ticket.projectId, answer.answer);
   if (elsewhere !== undefined) return holdElsewhere(deps, state.ticket.id, answer, elsewhere);
   const line = decisionLine(answer.ask, answer.answer, deps.now());
@@ -398,17 +405,13 @@ function handoffRefusal(deps: TicketDecisionDeps, state: TicketState, answer: Ti
   return sameBlocker(state, answer.ask.blockerReason, deps.redactor) ? undefined : 'its blocker changed since the question was asked';
 }
 
-async function recordInWorkbench(deps: TicketDecisionDeps, ticket: string, answer: TicketAnswer): Promise<void> {
-  try {
-    await deps.recordKevinDecision?.(ticket, answer.ask.question, answer.answer);
-  } catch (error) {
-    if (!(error instanceof WorkbenchError)) throw error;
-    appendEvent(deps.db, deps.redactor, { actor: BULLPEN_ACTOR, kind: 'error', ticket, payload: { stage: 'ticket_decision_record', message: error.message } });
-  }
+async function recordInWorkbench(deps: TicketDecisionDeps, state: TicketState, answer: TicketAnswer): Promise<string | undefined> {
+  if (answer.resolves && !sameBlocker(state, answer.ask.blockerReason, deps.redactor)) return undefined;
+  const closes = answer.resolves && answer.closes !== undefined && answerRefusal(state, answer, deps) === undefined;
+  return deps.recordKevinDecision?.(state.ticket.id, answer.ask.question, answer.answer, closes);
 }
 
 async function closeTicket(deps: TicketDecisionDeps, state: TicketState, answer: TicketAnswer, status: ClosingStatus, said: OffKevinList | undefined): Promise<Applied> {
-  await recordInWorkbench(deps, state.ticket.id, answer);
   const line = decisionLine(answer.ask, answer.answer, deps.now());
   await closeWithRecord(deps, state, { status, actor: 'kevin', reason: clip(answer.answer), offKevinList: said }, line);
   return { result: status };
@@ -449,7 +452,8 @@ export async function applyTicketAnswer(deps: TicketDecisionDeps, origin: TurnOr
     return `${ticket}: Bullpen could not apply Kevin's answer (Workbench ${error.status}); ${changedDespiteFailure(deps, ticket, lifted)}.`;
   }
   recordDecision(deps, answer, applied);
-  return applied.note ?? noteFor(answer, applied);
+  const note = applied.note ?? noteFor(answer, applied);
+  return applied.unrecorded === undefined ? note : `${note} ${applied.unrecorded}`;
 }
 
 export function answerFromTap(db: DatabaseSync, eventId: number, index: number, now: Date): TicketAnswer | undefined {

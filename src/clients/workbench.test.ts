@@ -181,6 +181,26 @@ test('BULLPEN-652: getTicket carries the decisions Workbench recorded as Kevin\'
   assert.deepEqual((await clientWith(makeFake(200, { ...TASK_JSON, decisions })).getTicket('T-1')).decisions, [{ what: 'Drop the flag?', outcome: 'yes' }]);
 });
 
+test('BULLPEN-652: decisions that cannot be read whole are marked unreadable, never read as none', async () => {
+  const cases: Array<[string, object, true | undefined]> = [
+    ['none', { decisions: [] }, undefined],
+    ['missing', {}, true],
+    ['not a list', { decisions: null }, true],
+    ['one malformed', { decisions: [{ what: 'Drop?', outcome: null }] }, true],
+  ];
+  for (const [name, extra, unreadable] of cases) {
+    assert.equal((await clientWith(makeFake(200, { ...TASK_JSON, ...extra })).getTicket('T-1')).decisionsUnreadable, unreadable, name);
+  }
+});
+
+test('BULLPEN-652: a recorded decision says whether it closes and marks a cut-off answer', async () => {
+  const fake = makeFake(200, {});
+  const client = createWorkbenchAskClient({ baseUrl: 'https://wb.test', agent: 'bullpen', fetch: fake.fetch, token: 'approve-1' });
+  await client.recordDecision('T-1', 'Ship?', `yes ${'x'.repeat(300)}`, '42', false);
+  const body = fake.calls[0]?.body as { outcome: string; closes: boolean };
+  assert.deepEqual([body.closes, body.outcome.length, body.outcome.endsWith('…')], [false, 200, true]);
+});
+
 test('release posts reason with claim token', async () => {
   const fake = makeFake(200, TASK_JSON);
   await clientWith(fake).release('T-1', 'tok', 'done here');

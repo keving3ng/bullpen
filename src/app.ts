@@ -165,6 +165,7 @@ import { grantOverrideOnTap } from './usage/override-offers.js';
 import { createDependencySweeper } from './leon/dependency-unblock.js';
 import { createShippedCloseHandler } from './release/close-on-answer.js';
 import { createTicketAnswerHandler } from './leon/ticket-decisions.js';
+import { createKevinDecisionRecorder } from './kevin-decision-record.js';
 import { createTelegram } from './telegram.js';
 import { createSelfStartCheck } from './scheduler/sensitivity-check.js';
 import { createQuestionCheck } from './question-check.js';
@@ -817,7 +818,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     ...(config.prototypeCoordUser === undefined ? {} : { prototypeExec: createCoordExec(config.prototypeCoordUser) }),
   };
   const leonNotify = createLeonNotify(turn, (notice) => notifier.notify(notice));
-  const leonTools = buildLeonTools({ questionCheck, db, redactor, projects: config.projects, workbench: leonWorkbench, keg, selfDeploys: listOwnSelfDeploys, secretStoreHealth: () => secrets.checkHealth(), supervisor, notify: leonNotify.notify, turn, pacer, tz: config.tz, selfTrustedCreators: config.selfTrustedCreators, authCutover, memory: leonMemory, ticketStarts, prototypes: prototypeKeg, actThenTell: config.actThenTell, ticketPriority: config.ticketPriority, usageTarget: config.usageTarget, usageOverride: config.usageOverride, runtimeSettings: config.runtimeSettings, failoverLine: () => failoverStatusLine(db, config.failoverCaps, new Date(), config.tz) });
+  const recordKevinDecision = createKevinDecisionRecorder({ db, redactor, asks: approveAsks, ownerTelegramId: config.telegramOwnerId, tellKevin: (text) => notifier.notify({ kind: 'command_reply', text }) });
+  const leonTools = buildLeonTools({ questionCheck, recordKevinDecision, db, redactor, projects: config.projects, workbench: leonWorkbench, keg, selfDeploys: listOwnSelfDeploys, secretStoreHealth: () => secrets.checkHealth(), supervisor, notify: leonNotify.notify, turn, pacer, tz: config.tz, selfTrustedCreators: config.selfTrustedCreators, authCutover, memory: leonMemory, ticketStarts, prototypes: prototypeKeg, actThenTell: config.actThenTell, ticketPriority: config.ticketPriority, usageTarget: config.usageTarget, usageOverride: config.usageOverride, runtimeSettings: config.runtimeSettings, failoverLine: () => failoverStatusLine(db, config.failoverCaps, new Date(), config.tz) });
   const leon = createLeon({
     ...(config.leonAdvisor ? LEON_ADVISOR_TRIAL : {}),
     systemPrompt: leonSystemPrompt({ actThenTell: config.actThenTell, trustedStarts: config.trustedStarts }),
@@ -1185,13 +1187,11 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       const outcome = await markHandoff({ db, redactor, workbench: leonWorkbench, now, isProtected: (each) => protectedProjectOfTicket(each, config.projects) !== undefined }, { ticket, setBy: 'kevin', why, kevinTapped: tapped });
       return outcome.ok ? undefined : outcome.reason;
     },
-    ...(approveAsks === undefined ? {} : {
-      recordKevinDecision: (ticket: string, what: string, outcome: string) => approveAsks.recordDecision(ticket, what, outcome, String(config.telegramOwnerId)),
-    }),
+    recordKevinDecision,
   });
-  const ticketAnswers = createShippedCloseHandler({ db, redactor, workbench: leonWorkbench, now, notify: (notice) => notifier.notify(notice) }, ticketDecisions);
+  const ticketAnswers = createShippedCloseHandler({ db, redactor, workbench: leonWorkbench, now, recordKevinDecision, notify: (notice) => notifier.notify(notice) }, ticketDecisions);
   const handleTriageTap = createTriageTapHandler({
-    db, redactor, workbench: triageWorkbench, notifier,
+    db, redactor, workbench: triageWorkbench, notifier, recordKevinDecision,
     startNow: (ticket) => startApprovedTicket({
       projects: config.projects,
       candidates: startNowCandidates({ db, redactor, projects: config.projects, runLimits: config.runLimits, workbench: leonWorkbench, supervisor, pacer, hasKegToken: hasDispatchKegToken, now, selfTrustedCreators: config.selfTrustedCreators, authCutover, ticketStarts, trustedStarts: config.trustedStarts, selfStartCheck }),
