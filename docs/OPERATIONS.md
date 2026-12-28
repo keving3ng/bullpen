@@ -3499,9 +3499,9 @@ so one command cannot starve the container.
   memory for them. A `PreToolUse` hook on `Bash` (`command-gate-hook.js`, given to local Claude coordinators through
   `--settings`) asks Bullpen over loopback, with a per-run token, before the command starts, so the wait counts neither
   against the Bash timeout nor `BULLPEN_COMMAND_MAX_MINUTES`; it does count against the run's own time limit. A command
-  goes at once when no other run has a heavy one going. Otherwise it needs room under the cap for the 90th-percentile peak of
+  goes at once when no heavy one is going, its own run's included (BULLPEN-690). Otherwise it needs room under the cap for the 90th-percentile peak of
   the last 20 heavy commands (`command_memory` events, with `waitedMs`), counting what the running ones may still grow;
-  until one is recorded, one run's heavy commands go at a time. A slot ends when the command's processes are gone (or 30 s
+  until one is recorded, only one run at a time has heavy commands going. A slot ends when the command's processes are gone (or 30 s
   after the grant if none holding 128 MiB appeared), so a crash frees it. No command waits more than a third of
   `BULLPEN_COMMAND_MAX_MINUTES`, then it runs anyway. If Bullpen does not answer, the command runs. Container runs,
   ChatGPT coordinators and `BULLPEN_RUNTIME_SETTINGS=off` are not gated. Commands are recognised by the program at each

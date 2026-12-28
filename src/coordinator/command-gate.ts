@@ -128,16 +128,14 @@ export class CommandGate {
   private fits(runId: string): boolean {
     if (this.heldBy(runId) >= MAX_OUTSTANDING_PER_RUN) return false;
     const sample = this.sample;
-    if (sample === undefined || this.grants.every((grant) => grant.runId === runId)) return true;
+    if (sample === undefined || this.grants.length === 0) return true;
     const perCommand = this.pastPeakBytes();
-    if (perCommand === undefined) return false;
+    if (perCommand === undefined) return this.grants.every((grant) => grant.runId === runId);
     return sample.totalBytes + this.stillToGrow(perCommand) + perCommand <= sample.capBytes;
   }
 
   private stillToGrow(perCommand: number): number {
-    const starting = new Set(this.grants.filter((grant) => grant.key === undefined).map((grant) => grant.runId));
-    const running = this.grants.filter((grant) => grant.key !== undefined);
-    return running.reduce((sum, grant) => sum + Math.max(0, perCommand - grant.rssBytes), starting.size * perCommand);
+    return this.grants.reduce((sum, grant) => sum + Math.max(0, perCommand - grant.rssBytes), 0);
   }
 
   private grant(waiter: Waiter): void {
