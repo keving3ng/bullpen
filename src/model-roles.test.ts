@@ -17,3 +17,11 @@ test('BULLPEN-639: settings pick each role\'s model; unknown roles and disallowe
   applyModelSettings({ revision: 0, models: { ticket_small: 'haiku' } });
   assert.deepEqual([roles('ticket_small'), revisionField()], [['claude-sonnet-5-6@medium'], {}]);
 });
+
+test('BULLPEN-679: the self-audit and the live check take their model from the registry like every other role', () => {
+  applyModelSettings({ revision: 5, models: { audit: 'sonnet', live_check: 'sonnet' } });
+  const reported = Object.fromEntries(runtimePartsTable().map((row) => [row.part, row.model]));
+  assert.deepEqual([reported['audit'], reported['live check']], ['claude-sonnet-5-6', 'claude-sonnet-5-6']);
+  applyModelSettings({ revision: 0, models: {} });
+  assert.deepEqual(roles('audit', 'live_check'), ['claude-opus-5-6@medium', 'claude-opus-5-6@medium']);
+});

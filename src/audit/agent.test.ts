@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { roleModel } from '../model-roles.js';
 import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -16,7 +17,7 @@ import { appendEvent, listEvents } from '../store/events.js';
 import type { Job } from '../store/jobs.js';
 import { Redactor } from '../store/redact.js';
 import type { PacerDecision } from '../usage/pacer.js';
-import { AUDIT_MAX_TURNS, AUDIT_MCP_SERVER, AUDIT_MODEL, AUDIT_TOOL_NAMES, createAuditRunner, linkedTicketStates, runAudit } from './agent.js';
+import { AUDIT_MAX_TURNS, AUDIT_MCP_SERVER, AUDIT_TOOL_NAMES, createAuditRunner, linkedTicketStates, runAudit } from './agent.js';
 import type { AuditResult } from './agent.js';
 import { DAILY_AUDIT_SCOPE, WEEKLY_AUDIT_SCOPE } from './phase.js';
 import type { AuditScope, FactoryPhase } from './phase.js';
@@ -186,7 +187,7 @@ test('audit has read-only tools and writes no directives (BULLPEN-262)', async (
   assert.deepEqual(options.settingSources, []);
   assert.deepEqual(Object.keys(options.mcpServers ?? {}), ['bullpen-audit']);
   assert.equal(options.permissionMode, 'dontAsk');
-  assert.deepEqual([options.model, options.effort], [AUDIT_MODEL.model, AUDIT_MODEL.effort]);
+  assert.deepEqual([options.model, options.effort], [roleModel('audit').model, roleModel('audit').effort]);
   assert.equal(options.model, 'claude-opus-5-6');
   assert.equal(options.maxTurns, AUDIT_MAX_TURNS);
   assert.equal(options.maxTurns, 40);

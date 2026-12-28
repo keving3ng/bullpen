@@ -14,10 +14,8 @@ import { isDocPath } from './docs-guard.js';
 import { routesFromDiff, routesFromTicketFiles } from './diff-routes.js';
 import { proofCounts } from './live-check-proofs.js';
 import { abortAfter } from '../async.js';
-import { OPUS_MEDIUM } from '../models.js';
-import type { ModelSetting } from '../models.js';
+import { roleModel } from '../model-roles.js';
 
-export const LIVE_CHECK_MODEL: ModelSetting = OPUS_MEDIUM;
 export const LIVE_CHECK_MAX_TURNS = 30;
 export const LIVE_CHECK_TIMEOUT_MS = 10 * 60_000;
 export const PUSH_DEPLOY_WAIT_MS = 15 * 60_000;
@@ -318,7 +316,7 @@ function checkerOptions(deps: CheckerDeps, tools: SdkMcpToolDefinition[], abort:
   return {
     abortController: abort,
     systemPrompt: LIVE_CHECK_SYSTEM_PROMPT,
-    ...LIVE_CHECK_MODEL,
+    ...roleModel('live_check'),
     maxTurns: LIVE_CHECK_MAX_TURNS,
     mcpServers: { [MCP_SERVER]: server },
     allowedTools: LIVE_CHECK_TOOL_NAMES.map((name) => `mcp__${MCP_SERVER}__${name}`),

@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { roleModel } from '../model-roles.js';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { createServer, request as httpRequest } from 'node:http';
@@ -12,7 +13,7 @@ import type { ProjectConfig } from '../config.js';
 import type { QueryFn } from '../leon/agent.js';
 import { routesFromDiff } from './diff-routes.js';
 import { enrolledProofs, isEnrolled } from './live-check-proofs.js';
-import { LIVE_CHECK_MODEL, LiveCheckGate, liveUrlFor, needsChecker, pagesNamedBy, pagesToCapture, releaseProblem, screenshotRefusal } from './live-check.js';
+import { LiveCheckGate, liveUrlFor, needsChecker, pagesNamedBy, pagesToCapture, releaseProblem, screenshotRefusal } from './live-check.js';
 import type { LiveCheckDeps, LiveCheckInput, ScreenshotPair } from './live-check.js';
 import { createChromiumScreenshot, NO_SCREENSHOT_USER } from './live-screenshot.js';
 import type { CoordExec } from './coord-exec.js';
@@ -175,7 +176,7 @@ test('BULLPEN-90: a passing check sends Kevin before and after screenshots with 
   assert.equal(outcome.kind, 'pass');
   assert.match(outcome.kind === 'pass' ? outcome.note : '', new RegExp(`commit ${COMMIT} is live and healthy; acceptance met`));
   const options = f.queries[0];
-  assert.deepEqual([options?.model, options?.effort], [LIVE_CHECK_MODEL.model, LIVE_CHECK_MODEL.effort]);
+  assert.deepEqual([options?.model, options?.effort], [roleModel('live_check').model, roleModel('live_check').effort]);
   assert.deepEqual(options?.tools, [], 'no built-in tools: no repo, no shell, no writes');
   assert.deepEqual(options?.settingSources, []);
   assert.equal(options?.persistSession, false);

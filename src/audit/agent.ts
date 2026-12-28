@@ -35,10 +35,8 @@ import { abortAfter } from '../async.js';
 import { auditScopeFor, SELF_AUDIT_JOB, WEEKLY_AUDIT_SCHEDULE, WEEKLY_AUDIT_SCOPE } from './phase.js';
 import type { AuditScope, FactoryPhase } from './phase.js';
 import { consumeQuery, isolatedOptions } from '../sdk-query.js';
-import { OPUS_MEDIUM } from '../models.js';
-import type { ModelSetting } from '../models.js';
+import { roleModel } from '../model-roles.js';
 
-export const AUDIT_MODEL: ModelSetting = OPUS_MEDIUM;
 export const AUDIT_MAX_TURNS = 40;
 export const AUDIT_TIMEOUT_MS = 20 * 60_000;
 export const AUDIT_MCP_SERVER = 'bullpen-audit';
@@ -320,7 +318,7 @@ export function buildAuditTools(deps: AuditDeps, session: AuditSession): SdkMcpT
 
 function auditOptions(deps: AuditDeps, tools: SdkMcpToolDefinition[], abort: AbortController, scope: AuditScope): Options {
   return isolatedOptions({
-    abort, systemPrompt: auditSystemPrompt(scope), model: AUDIT_MODEL, maxTurns: AUDIT_MAX_TURNS, serverName: AUDIT_MCP_SERVER,
+    abort, systemPrompt: auditSystemPrompt(scope), model: roleModel('audit'), maxTurns: AUDIT_MAX_TURNS, serverName: AUDIT_MCP_SERVER,
     tools, toolNames: AUDIT_TOOL_NAMES, buildServer: deps.buildServer, extra: { maxBudgetUsd: scope.budgetUsd },
   });
 }
