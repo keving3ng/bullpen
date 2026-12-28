@@ -225,7 +225,7 @@ test('every prompt limits searches to the worktree (BULLPEN-70), asks for a chec
     const prompt = buildCoordinatorPrompt(TICKET, project, DIRECTIVE);
     assert.ok(prompt.includes(line) && prompt.includes(CHECK_WITH_FIX_RULE));
     assert.match(prompt, pictures, project.kind);
-    const method = /## How to work\n- Bug: reproduce it yourself[^\n]*\n- Speed or cost: measure a baseline[^\n]*\n- Refactor: first pin today's behaviour/;
+    const method = /## How to work\n- Bug: reproduce it yourself[^\n]*\n- Bug fix: add a test that forces the failing path and fails without the fix\. Check the sibling paths[^\n]*list in your summary[^\n]*\n- Speed or cost: measure a baseline[^\n]*\n- Refactor: first pin today's behaviour/;
     assert.equal(method.test(prompt), project.kind !== 'docs', project.kind);
   }
 });

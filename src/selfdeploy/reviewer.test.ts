@@ -171,3 +171,8 @@ test('BULLPEN-324: the reviewer log names the models that answered, so a fallbac
   assert.deepEqual(reviewerModels(JSON.stringify({ result: 'x', modelUsage: { 'claude-opus-5-5': {} } })), ['claude-opus-5-5']);
   assert.deepEqual(reviewerModels('not json'), []);
 });
+
+test('BULLPEN-676: the reviewer is told to check a bug fix for a failing-path test and missed sibling paths', () => {
+  const prompt = buildReviewerPrompt(DIFF, TICKET);
+  assert.match(prompt, /For a bug fix, also check that a test forces the failing path and would fail without the fix, and look for sibling paths/);
+});
