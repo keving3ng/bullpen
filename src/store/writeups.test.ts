@@ -8,6 +8,7 @@ const PREFIXES = ['BULLPEN'];
 
 function storedFor(text: string, link?: string): ReturnType<typeof listRecentWriteups>[number] | undefined {
   const db = openDatabase(':memory:');
+  db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at, ended_at, outcome) VALUES ('r1', 'bullpen', 'BULLPEN-1', 0, 'done', ?, ?, 'done')").run(NOW.toISOString(), NOW.toISOString());
   recordWriteup(db, { runId: 'r1', project: 'bullpen', ticket: 'BULLPEN-1', text, link, codePrefixes: PREFIXES, now: NOW });
   return listRecentWriteups(db, 10)[0];
 }

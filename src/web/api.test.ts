@@ -552,7 +552,7 @@ test('BULLPEN-125: the overview tells Kevin what is running, done today, waiting
   await withApi(async (h) => {
     const view = (await getJson(h, '/api/overview')).body as Record<string, unknown>;
     assert.deepEqual(view['now'], [{ project: 'alpha', line: 'making the camera go straight to what you click', since: 'started 12 min ago' }]);
-    assert.deepEqual(view['done'], [{ project: 'alpha', text: 'The camera now goes straight to what you click.', link: 'https://alpha.example.com/', when: '1:30 PM' }]);
+    assert.deepEqual(view['done'], [{ project: 'alpha', text: 'The camera now goes straight to what you click.', link: 'https://alpha.example.com/', when: '1:30 PM' }, { project: 'alpha', text: 'The menu opens faster.', when: '1:20 PM' }], 'BULLPEN-662: a write-up is listed on the day its run ended done');
     assert.deepEqual(view['waiting'], [{ project: 'beta', line: 'Adding a dark mode', note: 'Kevin must approve the change in keg-stamper' }]);
     assert.deepEqual(view['stuck'], [{ project: 'gamma', line: 'Fixing the footer', note: 'the tests fail on the footer' }]);
     assert.equal(view['pacer'], 'Paused until 6:10 PM (Toronto time): 5-hour limit.');
@@ -562,11 +562,14 @@ test('BULLPEN-125: the overview tells Kevin what is running, done today, waiting
     const insert = db.prepare('INSERT INTO runs (id, project, ticket, directive, status, started_at, ended_at, outcome, plain_title) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?)');
     insert.run('run-active', 'alpha', 'ALPHA-1', 'running', at(12), null, null, 'making the camera go straight to what you click');
     insert.run('run-done', 'alpha', 'ALPHA-0', 'done', at(60), at(30), 'done', 'Camera');
+    insert.run('run-merged', 'alpha', 'ALPHA-8', 'done', at(31 * 60), at(40), 'done', 'Menu');
+    insert.run('run-old', 'alpha', 'ALPHA-9', 'done', at(31 * 60), at(30 * 60), 'done', 'Old work');
     insert.run('run-wait', 'beta', 'BETA-1', 'blocked', at(50), at(40), 'blocked', 'Adding a dark mode');
     insert.run('run-stuck', 'gamma', 'GAMMA-1', 'blocked', at(50), at(45), 'blocked', 'Fixing the footer');
     appendEvent(db, redactor, { actor: 'bullpen', kind: 'blocked', payload: { runId: 'run-wait', reason: 'Kevin must approve the change in keg-stamper\nDetails: job 123', cause: 'user_input' } });
     appendEvent(db, redactor, { actor: 'bullpen', kind: 'blocked', payload: { runId: 'run-stuck', reason: 'the tests fail on the footer' } });
     recordWriteup(db, { runId: 'run-done', project: 'alpha', ticket: 'ALPHA-0', text: 'The camera now goes straight to what you click.', link: 'https://alpha.example.com/', codePrefixes: [], now: new Date(NOW_MS - 30 * 60_000) });
+    recordWriteup(db, { runId: 'run-merged', project: 'alpha', ticket: 'ALPHA-8', text: 'The menu opens faster.', link: undefined, codePrefixes: [], now: new Date(NOW_MS - 30 * 3_600_000) });
     recordWriteup(db, { runId: 'run-old', project: 'alpha', ticket: 'ALPHA-9', text: 'Yesterday news.', link: undefined, codePrefixes: [], now: new Date(NOW_MS - 30 * 3_600_000) });
   }, { ...USAGE, pausedUntil: Date.parse('2026-12-03T23:10:00Z') / 1000, pauseReason: '5-hour limit' });
 });

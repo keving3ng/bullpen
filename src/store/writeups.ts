@@ -55,7 +55,12 @@ export function recordWriteup(db: DatabaseSync, input: WriteupInput): boolean {
 }
 
 export function listRecentWriteups(db: DatabaseSync, limit: number): Writeup[] {
-  const rows = db.prepare('SELECT project, text, link, at FROM run_writeups ORDER BY at DESC, rowid DESC LIMIT ?').all(limit);
+  const rows = db
+    .prepare(
+      'SELECT run_writeups.project, text, link, runs.ended_at AS at FROM run_writeups JOIN runs ON runs.id = run_writeups.run_id '
+        + "WHERE runs.status = 'done' ORDER BY runs.ended_at DESC, run_writeups.rowid DESC LIMIT ?",
+    )
+    .all(limit);
   return rows.map((row) => ({
     project: String(row['project']),
     text: String(row['text']),

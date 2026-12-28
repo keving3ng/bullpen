@@ -7,6 +7,8 @@ import { join, sep } from 'node:path';
 import type { AgentRunReport } from '../clients/workbench.js';
 import type { CoordUser, GitIdentity } from '../config.js';
 import type { Notice } from '../messaging/notifier.js';
+import { overviewView } from '../web/overview.js';
+import type { LiveCheckOutcome } from './live-check.js';
 import { Supervisor } from './supervisor.js';
 import type { SupervisorDeps } from './supervisor.js';
 import type { CoordExec } from './coord-exec.js';
@@ -15,6 +17,7 @@ import { TICKET_ID, QUEUE_DISPATCH, CEILING_OF_THREE, CLAIM_TOKEN, SECRETS, DONE
 import type { FakeOptions, Harness } from './supervisor-harness.test.js';
 
 const MAIN_AFTER = '2'.repeat(40);
+const USAGE = { band: 'daytime' as const, windows: [], pausedUntil: undefined, pauseReason: undefined, lastDecision: undefined, telemetry: { state: 'normal' as const, detail: '' } };
 
 test('PR mode: the coordinator prompt pushes only bullpen/<id>, opens a PR and never pushes main', async () => {
   const h = prHarness();
@@ -759,5 +762,21 @@ test('BULLPEN infra path: an unattended start needs no tap only for Kevin\'s own
     const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
     assert.equal(guard.ok, starts, `${name}: ${JSON.stringify(guard)}`);
     await waitFor(() => h.sup.activeRuns().length === 0);
+  }
+});
+
+test('BULLPEN-662: a run that reported done but was blocked at delivery is not listed under Done today', async () => {
+  const failedCheck: LiveCheckOutcome = { kind: 'blocked', reason: 'Independent live check: not_met: Counts', cause: 'verification' };
+  const cases: Array<[string, Harness, string, number]> = [
+    ['guarded push failed', deniedHarness({ guardedOutcome: { kind: 'failed', message: 'git push failed', commit: CHECKED } }), 'blocked', 0],
+    ['live check failed', makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, liveCheck: failedCheck }), 'blocked', 0],
+    ['delivered', makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT }), 'done', 1],
+  ];
+  for (const [name, h, status, listedAsDone] of cases) {
+    const runId = await dispatchAndWait(h);
+    assert.equal(h.runRow(runId)?.['status'], status, name);
+    const view = overviewView({ db: h.db, now: () => new Date('2026-12-01T12:00:00Z'), tz: 'America/Toronto', activeRuns: () => [], usage: () => USAGE }, { chat: true });
+    assert.equal(view.waiting.length + view.stuck.length, 1 - listedAsDone, `${name}: listed as a problem`);
+    assert.equal(view.done.length, listedAsDone, `${name}: listed under Done today`);
   }
 });
