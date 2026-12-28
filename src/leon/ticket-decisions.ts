@@ -97,6 +97,7 @@ export const HANDOFF_OPTION = 'Hand off to my laptop agent';
 const HANDED_OFF = "the ticket is handed off to Kevin's laptop agent";
 const APPROVAL_PATTERN = /^(?:i\s+)?(?:approve|approved)(?:\s+(?:this|it|that))?(?:\s+please)?$|^(?:yes|yep|yeah|ok|okay|go ahead|go for it|do it|lgtm|ship it|sounds good)(?:\s+please)?$/;
 const PLAIN_NO_PATTERN = /^(?:no|nope)$/;
+const DECLINING_OPTION = /^(?:no|nope|nah|not|never|don['’]?t|do not)\b/i;
 const TICKET_ID_PATTERN = /\b[A-Z][A-Z0-9]*-\d+\b/gi;
 const WHOLE_TICKET_ID = /^[A-Z][A-Z0-9]*-\d+$/;
 
@@ -558,12 +559,32 @@ export function answerFromReply(db: DatabaseSync, eventId: number, text: string,
   if (ask === undefined || words === '' || !isOpen(db, ask, now) || isWithdrawn(db, ask)) return undefined;
   const index = matchingOption(ask.options, words);
   if (index < 0 && words.includes('?') && approvingOptions(ask).length === 0) return undefined;
+  if (yesLeavesChoiceOpen(ask, words)) return undefined;
   const against = APPROVAL_PATTERN.test(normalize(withoutTicket(words, ask.ticket))) && !yesAgrees(ask, index);
   if (against) return optionAnswer(ask, 'typed', words, undefined, false);
   if (index >= 0) return optionAnswer(ask, 'typed', ask.options[index] ?? words, index, ask.resolving.includes(index));
   const clearYes = !words.includes('?') && APPROVAL_PATTERN.test(normalize(withoutTicket(words, ask.ticket)));
   const closes = !words.includes('?') && (closingStatus(words, ask.ticket) !== undefined || clearYes);
   return optionAnswer(ask, 'typed', words, undefined, closes);
+}
+
+type Choice = Pick<TicketAsk, 'ticket' | 'options' | 'closing' | 'recommended'>;
+
+export function yesLeavesChoiceOpen({ ticket, options, closing, recommended }: Choice, text: string): boolean {
+  if (recommended !== undefined || options.length === 0 || text.includes('?')) return false;
+  const reply = normalize(ticket === '' ? text : withoutTicket(text, ticket));
+  if (!APPROVAL_PATTERN.test(reply) || matchingOption(options, reply) >= 0) return false;
+  const goingAhead = options.filter((option, index) => closing[index] === undefined && closingStatus(option, ticket) === undefined && !isHoldOption(option) && !DECLINING_OPTION.test(option));
+  return goingAhead.length !== 1;
+}
+
+export function unclearReply(db: DatabaseSync, eventId: number, text: string, now: Date): TicketAsk | undefined {
+  const ask = storedTicketAsk(db, eventId);
+  return ask !== undefined && isStillOpen(db, eventId, now) && yesLeavesChoiceOpen(ask, text) ? ask : undefined;
+}
+
+export function typedTicketAsk(db: DatabaseSync, text: string, now: Date): TicketAsk | undefined {
+  return askForTyped(db, openTicketAsks(db, now).filter((ask) => !isWithdrawn(db, ask)), text)?.ask;
 }
 
 function approvingOptions(ask: TicketAsk): number[] {

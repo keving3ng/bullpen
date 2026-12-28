@@ -193,12 +193,32 @@ test('BULLPEN-416: a question to close, when every resolving option closes, leav
 });
 
 test('BULLPEN-361: in a topic, only a clear yes in reply to a ticket question moves the ticket to Ready', async () => {
-  for (const [text, expected] of [['why?', undefined], ['Can it be darker?', undefined], ['yes?', undefined], ['ok?', undefined], ['yes?!', undefined], ['ok? OVERPOUR-3', undefined], ['yes', 'ready'], ['Design 2', 'ready']] as const) {
+  for (const [text, expected] of [['why?', undefined], ['Can it be darker?', undefined], ['yes?', undefined], ['ok?', undefined], ['yes?!', undefined], ['ok? OVERPOUR-3', undefined], ['Design 2', 'ready']] as const) {
     const t = await setup();
     await t.ask();
     await t.routeGroup({ text, messageId: 79, group: { chatId: GROUP, threadId: THREAD, replyTo: 902 } });
     assert.equal(t.updates[0]?.[1]['status'], expected, text);
   }
+});
+
+test('BULLPEN-693: a bare yes to a question with several choices and no recommendation asks which one, records nothing and leaves it open', async () => {
+  for (const text of ['yes', 'ok OVERPOUR-3', 'go ahead']) {
+    const t = await setup();
+    await t.ask();
+    await t.routeGroup({ text, messageId: 79, group: { chatId: GROUP, threadId: THREAD, replyTo: 902 } });
+    assert.deepEqual([t.updates, t.comments], [[], []], text);
+    assert.match(t.sent.at(-1)?.text ?? '', /^Which one do you mean\?/, text);
+    assert.deepEqual(t.sent.at(-1)?.opts.buttons?.map((button) => button.label), ['Design 1', 'Design 2'], text);
+    await t.tapInGroup({ data: t.sent.at(-1)?.opts.buttons?.[1]?.data ?? '', messageId: 903 }, { chatId: GROUP, threadId: THREAD });
+    assert.equal(t.updates[0]?.[1]['status'], 'ready', text);
+  }
+});
+
+test('BULLPEN-693: a yes still answers when only one choice goes ahead', async () => {
+  const t = await setup();
+  await t.ask(undefined, ['Ship it', 'Keep blocked']);
+  await t.routeGroup({ text: 'yes', messageId: 79, group: { chatId: GROUP, threadId: THREAD, replyTo: 902 } });
+  assert.equal(t.updates[0]?.[1]['status'], 'ready');
 });
 
 test('BULLPEN-361: a topic reply saved only as a comment says so in one line, with buttons whose tap approves', async () => {

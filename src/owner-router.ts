@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { Leon } from './leon/agent.js';
 import type { TurnOrigin } from './leon/turn-context.js';
-import { kevinAnswer } from './leon/kevin-answer.js';
+import { kevinAnswer, whichOptionNote } from './leon/kevin-answer.js';
 import { askOutsideAnswer } from './messaging/ask-buttons.js';
 import { deliverTurnReply } from './messaging/notifier.js';
 import type { Notice, Notifier } from './messaging/notifier.js';
@@ -101,7 +101,9 @@ export function createOwnerMessageRouter(deps: OwnerMessageRouterDeps): (message
     const origin: TurnOrigin = { kind: 'kevin_telegram', messageId: message.messageId, text: message.text, ...tapped, ...(answered === undefined ? {} : { answered }), ...(voice || forwarded ? { voice: true } : {}), ...(forwarded ? { forwarded: true } : {}), ...(message.sentAt === undefined ? {} : { sentAt: message.sentAt }) };
     const leonTurn = async (): Promise<void> => {
       const reply: KevinReply = message.askTap === undefined ? { text: message.text } : { text: message.text, askTap: message.askTap };
-      const note = voice ? VOICE_NOTE : forwarded || deps.ticketAnswers === undefined ? undefined : await deps.ticketAnswers(reply, origin);
+      const which = typedByKevin ? whichOptionNote(deps.db, message.text, new Date()) : undefined;
+      const applied = voice || forwarded || deps.ticketAnswers === undefined ? undefined : await deps.ticketAnswers(reply, origin);
+      const note = voice ? VOICE_NOTE : applied ?? which;
       const shown = withForwardedNote(message.text, forwarded);
       const text = note === undefined ? shown : `${shown}\n\n${note}`;
       const noticesBefore = deps.leonNoticesIn?.(message.messageId) ?? 0;

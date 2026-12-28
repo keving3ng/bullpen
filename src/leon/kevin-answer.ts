@@ -3,7 +3,7 @@ import { askOptions, askOptionText, askRecommendedOption, askStartOffer, askTapp
 import { ADD_TO_QUEUE_OPTION, NOT_NOW_OPTION, OUTSIDE_START_OPTIONS } from '../outside-answers.js';
 import { offerTapTickets } from '../usage/override-offers.js';
 import { isBareAnswer, isBareYes, isReleaseWording, isStartInstruction, negatesOrDefers } from './kevin-words.js';
-import { answerFromTap, answerFromTyped, asksSinceKevinSpoke, closingStatus, isHoldOption, latestAskIds, openTicketAsks, storedTicketAsk } from './ticket-decisions.js';
+import { answerFromTap, answerFromTyped, asksSinceKevinSpoke, closingStatus, isHoldOption, latestAskIds, openTicketAsks, storedTicketAsk, typedTicketAsk, yesLeavesChoiceOpen } from './ticket-decisions.js';
 import type { TicketAnswer } from './ticket-decisions.js';
 import type { AnsweredQuestion } from './turn-context.js';
 
@@ -110,6 +110,20 @@ function shortRefusal(db: DatabaseSync, text: string, now: Date): AnsweredQuesti
   if (!short || orders || !(negatesOrDefers(text) || SAYS_NO.test(text.trim()))) return undefined;
   const asked = askedTickets(db, [], now);
   return asked.length === 0 ? undefined : { tickets: asked, ...REFUSAL };
+}
+
+function soleLatestAsk(db: DatabaseSync): { ticket: string; options: string[] } | undefined {
+  const [eventId, other] = latestAskIds(db);
+  if (eventId === undefined || other !== undefined || askRecommendedOption(db, eventId) !== undefined) return undefined;
+  return { ticket: '', options: askOptions(db, eventId) };
+}
+
+export function whichOptionNote(db: DatabaseSync, text: string, now: Date): string | undefined {
+  const asked = typedTicketAsk(db, text, now) ?? (ticketIds(text).length === 0 ? soleLatestAsk(db) : undefined);
+  if (asked === undefined) return undefined;
+  if (!yesLeavesChoiceOpen({ closing: {}, recommended: undefined, ...asked }, text)) return undefined;
+  const choices = asked.options.map((option) => `"${option}"`).join(', ');
+  return `Bullpen (code, on Kevin's answer): his yes does not say which choice he means (${choices}). Nothing was recorded and the question stays open. Ask him which one.`;
 }
 
 export function kevinAnswer(db: DatabaseSync, message: { text: string; askTap?: { eventId: number; optionIndex: number } }, now: Date): AnsweredQuestion | undefined {
