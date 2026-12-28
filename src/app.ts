@@ -427,7 +427,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     onError: (message) => appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'warn', payload: { stage: 'run_report', message } }),
     now: () => new Date(),
   });
-  connectPreflightPosts({
+  const preflightPosts = connectPreflightPosts({
     db,
     outbox,
     poster: createWorkbenchPreflightPoster({ baseUrl: config.workbenchUrl, agent: 'bullpen', fetch: deps.fetch, token: workbenchToken }),
@@ -1058,8 +1058,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     redactor,
     pacer,
     activeRuns: () => supervisor.localRunCount(),
-    sweepOnly: () => sweepOnly({ db, redactor, workbench: triageWorkbench, capability: capabilityConfig, reroute, now }).finally(() => void outbox.flush()),
-    triage: () => whileActive(triageActivity, () => runTriage({
+    sweepOnly: () => preflightPosts.around(() => sweepOnly({ db, redactor, workbench: triageWorkbench, capability: capabilityConfig, reroute, now })),
+    triage: () => preflightPosts.around(() => whileActive(triageActivity, () => runTriage({
       db,
       redactor,
       workbench: triageWorkbench,
@@ -1078,7 +1078,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
         projects: config.projects,
         isRepoBusy: (name) => supervisor.activeRuns().some((run) => run.project === name),
       }),
-    })).finally(() => void outbox.flush()),
+    }))),
   });
   const fileRotationTicket = async (ticket: RotationTicket): Promise<string> => {
     const projectId = config.projects.find((project) => project.name === SELF_DEPLOY_SERVICE)?.workbenchProject ?? SELF_DEPLOY_SERVICE;

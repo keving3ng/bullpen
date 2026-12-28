@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { WorkbenchError } from '../clients/workbench.js';
 import type { PreflightPoster, PreflightReason, PreflightWireResult } from '../clients/workbench.js';
 import { errorMessage } from '../errors.js';
 import { activeHold } from '../store/holds.js';
@@ -10,6 +11,7 @@ const MS_PER_SECOND = 1_000;
 const RESULTS_PER_POST = 500;
 const REASONS_PER_RESULT = 5;
 const CONFIG_KEY = 'config';
+const REFUSED_STATUSES: ReadonlySet<number> = new Set([400, 413, 422]);
 const HELD: PreflightReason = { code: 'held', owner: 'kevin', message: 'on hold in Bullpen' };
 
 const REASON_CODES: Record<CapabilityReason, PreflightReason['code']> = {
@@ -80,9 +82,14 @@ function batches(results: readonly PendingResult[]): PendingResult[][] {
   return grouped;
 }
 
-export function connectPreflightPosts(deps: PreflightPostDeps): void {
+export interface PreflightPosts {
+  around<T>(sweep: () => Promise<T>): Promise<T>;
+}
+
+export function connectPreflightPosts(deps: PreflightPostDeps): PreflightPosts {
   const { db, poster } = deps;
   let lastError: string | undefined;
+  let sweeping = false;
 
   const tell = (message: string): void => {
     if (message === lastError) return;
@@ -95,7 +102,7 @@ export function connectPreflightPosts(deps: PreflightPostDeps): void {
       await send();
     } catch (error) {
       tell(`preflight not posted: ${errorMessage(error)}`);
-      return 'unanswered';
+      return error instanceof WorkbenchError && REFUSED_STATUSES.has(error.status) ? 'kept' : 'unanswered';
     }
     sentAs();
     lastError = undefined;
@@ -123,7 +130,19 @@ export function connectPreflightPosts(deps: PreflightPostDeps): void {
   };
 
   deps.outbox.add({
-    pending: (limit) => [...invalidation(), ...batches(unsentResults(db, deps.now())).map(postResults)].slice(0, limit),
+    pending: (limit) => (sweeping ? [...invalidation(), ...batches(unsentResults(db, deps.now())).map(postResults)].slice(0, limit) : []),
     tell,
   });
+
+  return {
+    async around(sweep) {
+      sweeping = true;
+      await deps.outbox.flush();
+      try {
+        return await sweep();
+      } finally {
+        void deps.outbox.flush();
+      }
+    },
+  };
 }
