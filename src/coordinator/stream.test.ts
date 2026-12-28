@@ -86,7 +86,7 @@ test('BULLPEN-697: a spend limit refusal is its own outcome off the subscription
     const tracker = new OutcomeTracker();
     for (const message of messages) {
       const line = JSON.stringify(message);
-      tracker.observe(parseStreamLine(line), line);
+      tracker.observe(parseStreamLine(line), 0);
     }
     assert.equal(tracker.outcome(1, true).kind, 'spend_limit', name);
     assert.equal(tracker.outcome(1).kind, subscription, `${name}, subscription`);
