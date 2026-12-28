@@ -1,3 +1,5 @@
+import { repoSlugOf, slugText } from '../clients/github-pulls.js';
+
 export const DOC_EXTENSIONS: readonly string[] = ['.md', '.mdx', '.markdown', '.txt', '.rst', '.adoc'];
 
 export const DOCS_IMAGE_EXTENSIONS: readonly string[] = ['.png', '.jpg', '.jpeg', '.gif', '.webp'];
@@ -123,6 +125,36 @@ export function docsGapNote(paths: readonly string[], refs: readonly string[], e
   if (error !== undefined) return `since Bullpen's last docs check, Bullpen could not check what changed on the repo: ${error}`;
   const parts = [paths.length > 0 ? `main changed ${namedList(paths)}` : '', refs.length > 0 ? `refs changed (${namedList(refs)})` : ''].filter((part) => part !== '');
   return `since Bullpen's last docs check (a push from outside Bullpen or from a leftover coordinator), ${parts.join(' and ')}; Kevin should review it`;
+}
+
+export interface DocsGapFacts {
+  project: string;
+  repo: string;
+  paths: number;
+  refs: number;
+  instructions: boolean;
+  base: string | undefined;
+  head: string | undefined;
+}
+
+function counted(count: number, one: string, many: string): string {
+  return count === 1 ? `1 ${one}` : `${count} ${many}`;
+}
+
+export function docsGapNotice(facts: DocsGapFacts): string {
+  const files = facts.paths > 0 ? [`- ${counted(facts.paths, 'file', 'files')} changed on main${facts.instructions ? ', including instructions agents load at startup' : ''}.`] : [];
+  const refs = facts.refs > 0 ? [`- ${counted(facts.refs, 'other branch or tag', 'other branches or tags')} changed.`] : [];
+  const slug = repoSlugOf(facts.repo);
+  const link = files.length > 0 && slug !== undefined ? [`- See the change: https://github.com/${slugText(slug)}/compare/${facts.base}...${facts.head}`] : [];
+  return [
+    `The ${facts.project} docs changed outside a Bullpen docs run.`,
+    '',
+    ...files,
+    ...refs,
+    '- Bullpen did not revert anything.',
+    '- Worth a look if neither you nor your own agents made this change.',
+    ...link,
+  ].join('\n');
 }
 
 export function docsUncheckedReason(message: string): string {

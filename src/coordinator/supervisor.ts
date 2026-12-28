@@ -106,7 +106,7 @@ import type { UnsureCommand } from './run-commands.js';
 import { RELEASE_STOP_OUTCOME } from '../run-outcomes.js';
 import { endRunReport } from './run-report.js';
 import type { RunReports } from './run-report.js';
-import { changedOtherRefs, docsOtherRefsReason, docsUncheckedReason, docsViolationReason, MAX_NAMED_PATHS, nonDocChanges, parseLsRemote, parseRawDiff, protectedDocsReviewReason, docsGapNote } from './docs-guard.js';
+import { changedOtherRefs, docsOtherRefsReason, docsUncheckedReason, docsViolationReason, MAX_NAMED_PATHS, nonDocChanges, parseLsRemote, parseRawDiff, protectedDocsReviewReason, docsGapNote, docsGapNotice } from './docs-guard.js';
 import { isWorkbenchProject, isProtectedProject, isProtectedTicket, needsStartApproval } from '../dispatch-authority.js';
 import { deliveryReceiptOf } from './delivery-receipt.js';
 import { touchesInstructionPath } from './instruction-paths.js';
@@ -2186,9 +2186,31 @@ export class Supervisor {
         continue;
       }
       this.event('warn', { project: project.name, payload: { stage: 'docs_gap', source: 'heartbeat', note: gap.note } });
-      found.push(`${project.name}: ${gap.note}`);
+      if (!(await this.logDocsGap(project, gap, last, now))) found.push(`${project.name}: ${gap.note}`);
     }
     return found;
+  }
+
+  private async logDocsGap(project: ProjectConfig, gap: DocsGap, last: ReadonlyMap<string, string>, now: ReadonlyMap<string, string>): Promise<boolean> {
+    if (gap.failed || this.deps.notify === undefined) return false;
+    const base = last.get(DOCS_MAIN_REF);
+    const head = now.get(DOCS_MAIN_REF);
+    const text = docsGapNotice({
+      project: project.name,
+      repo: project.repo,
+      paths: gap.paths.length,
+      refs: changedOtherRefs(last, now, DOCS_MAIN_REF).length,
+      instructions: touchesInstructionPath(gap.paths),
+      base,
+      head,
+    });
+    try {
+      await this.deps.notify({ kind: 'rule_fired', message: 'docs.changed_outside', ref: `docs_gap:${project.name}:${base}..${head}:${this.deps.now().toISOString()}`, text });
+      return true;
+    } catch (error) {
+      this.event('error', { project: project.name, payload: { stage: 'docs_gap_notice', message: errorMessage(error) } });
+      return false;
+    }
   }
 
   private isMutedPush(project: string, gap: DocsGap): boolean {

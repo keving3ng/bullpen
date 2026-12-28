@@ -222,7 +222,9 @@ This is defence in depth: GitHub's workflow scope and CODEOWNERS still apply. jo
   coordinators share one uid. A process that survives could still push later. So each check stores its after-run
   listing (table `docs_check_base`). Every full heartbeat compares it with the remote for each docs project with no
   active run (`Supervisor.checkDocsGaps`), and so does the project's next docs run at its start (the gap). Each gap
-  is reported once: the heartbeat wakes Leon with a `docs_gap` change (repo text, fenced) for him to tell Kevin.
+  is reported once: Bullpen itself writes one entry to Kevin's log (kind `rule_fired`, its own ref per check, a compare
+  link) and opens no ticket, because an outside change is something to look at, not a fault to fix (BULLPEN-623). Leon is
+  woken with a `docs_gap` change (repo text, fenced) only when the change could not be read or that entry failed.
   The base moves when the gap is found, so if that heartbeat's wake fails, the gap stays only as a `warn` event
   (`stage: docs_gap`). The check reads `refs/heads/main` only: both docs repos default to `main`. Gap changes may come from a push outside Bullpen (Kevin's) as well as a leftover coordinator, so they are
   not blamed on the run: non-documentation paths and other refs in the gap get a `warn` event (`stage: docs_gap`)

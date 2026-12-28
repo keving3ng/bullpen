@@ -12,6 +12,7 @@ import type { AgentRunReport, WorkbenchTicket } from '../clients/workbench.js';
 import type { PullView } from '../clients/github-pulls.js';
 import { fenceUntrusted } from '../untrusted.js';
 import type { PacerDecision } from '../usage/pacer.js';
+import { createNotifier } from '../messaging/notifier.js';
 import type { Notice } from '../messaging/notifier.js';
 import type { PushDeployDone } from './supervisor.js';
 import { HUMAN_ONLY_REASON, WORKBENCH_HOLD_REASON } from '../dispatch-authority.js';
@@ -533,8 +534,9 @@ test('docs project: when the diff cannot be read the run is blocked, never done'
   assert.match(write, /could not check that only documentation changed on main/);
 });
 
-function gapHarness(logFor: (range: string) => string[], options: { workbenchProject?: string } = {}): Harness {
+function gapHarness(logFor: (range: string) => string[], options: { workbenchProject?: string; notify?: FakeOptions['notify'] } = {}): Harness {
   return makeHarness({
+    notify: options.notify,
     overpourDeploy: { kind: 'none' },
     overpourKind: 'docs',
     overpourWorkbenchProject: options.workbenchProject,
@@ -650,6 +652,60 @@ test('BULLPEN-123: a muted project still alerts when the push touches an instruc
   mutePushes(h.db, 'overpour', 'kevin', new Date());
   writeDocsCheckBase(h.db, 'overpour', new Map([['refs/heads/main', 'checked0']]), new Date());
   assert.match((await h.sup.checkDocsGaps())[0] ?? '', /main changed AGENTS\.md/);
+});
+
+test('BULLPEN-623: every outside change to agent instructions gets its own log entry, with a link and no ticket', async () => {
+  const filed: string[] = [];
+  const notices: Notice[] = [];
+  const now = new Date('2026-12-27T18:00:00Z');
+  const h: Harness = gapHarness(() => ['AGENTS.md', 'docs/router.md'], {
+    workbenchProject: 'agentconfig',
+    notify: async (notice) => {
+      notices.push(notice);
+      return notifier.notify(notice);
+    },
+  });
+  const notifier = createNotifier({
+    db: h.db,
+    redactor: new Redactor(),
+    tz: 'UTC',
+    now: () => now,
+    send: async () => [1],
+    decisionQueue: true,
+    logOwner: {
+      projects: [],
+      fallbackProject: 'bullpen',
+      workbench: {
+        createTicket: async (input) => { filed.push(input.title); return makeTicket(); },
+        comment: async (id) => { filed.push(id); },
+        getTicketState: async () => { throw new Error('not read'); },
+      },
+    },
+  });
+  mutePushes(h.db, 'overpour', 'kevin', now);
+  for (const base of ['checked0', 'checked1']) {
+    writeDocsCheckBase(h.db, 'overpour', new Map([['refs/heads/main', base]]), now);
+    assert.deepEqual(await h.sup.checkDocsGaps(), [], 'Leon is not asked to report it again');
+  }
+  const logged = h.db.prepare("SELECT text, tickets FROM decision_queue WHERE kind = 'rule_fired' ORDER BY id").all();
+  assert.equal(logged.length, 2, 'a second change within a day is not dropped as a duplicate');
+  assert.deepEqual(logged.map((row) => row['tickets']), ['', '']);
+  assert.deepEqual(filed, [], 'no ticket is opened or commented on');
+  assert.match(String(logged[0]?.['text']), /2 files changed on main, including instructions agents load at startup\.[^]*https:\/\/github\.com\/keving3ng\/overpour\/compare\/checked0\.\.\.head1111/);
+  assert.equal(h.events().filter((event) => event.payload['stage'] === 'docs_gap').length, 2);
+  assert.equal(new Set(notices.map((notice) => notice.ref)).size, 2);
+});
+
+test('BULLPEN-623: Leon still hears of an outside change when its log entry fails or the check could not read it', async () => {
+  const sent: Notice[] = [];
+  const failing = gapHarness(() => ['AGENTS.md'], { workbenchProject: 'agentconfig', notify: async () => { throw new Error('log is down'); } });
+  const unreadable = gapHarness(() => { throw new Error('git broke'); }, { workbenchProject: 'agentconfig', notify: async (notice) => { sent.push(notice); } });
+  for (const [h, expected] of [[failing, /main changed AGENTS\.md/], [unreadable, /could not check what changed/]] as const) {
+    writeDocsCheckBase(h.db, 'overpour', new Map([['refs/heads/main', 'checked0']]), new Date());
+    assert.match((await h.sup.checkDocsGaps())[0] ?? '', expected);
+  }
+  assert.ok(failing.events().some((event) => event.kind === 'error' && event.payload['stage'] === 'docs_gap_notice'));
+  assert.deepEqual(sent, []);
 });
 
 test('protected docs project (kegclaude): any change on main is blocked for Kevin\'s review, naming the paths', async () => {

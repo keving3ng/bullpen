@@ -19,6 +19,7 @@ export const MESSAGES = {
   'self_deploy.resolved': { asksKevin: false },
   'self_deploy.retry_offer': { asksKevin: true },
   'pr.review_refused': { asksKevin: true },
+  'docs.changed_outside': { asksKevin: false },
   'deploy.paused': { asksKevin: false },
   'push_health.unhealthy': { asksKevin: false },
   'healer.gave_up': { asksKevin: false },
