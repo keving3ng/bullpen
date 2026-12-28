@@ -37,6 +37,7 @@ test('BULLPEN-684: a finished tool call records its duration and failed flag, ma
     ['a read of text that mentions the background', { name: 'Read', content: 'it is running in the background' }, { failed: false }],
     ['a background command', { name: 'Bash', input: { command: 'npm start', run_in_background: true } }, { failed: false, ...launched }],
     ['a command moved to the background', { name: 'Bash', input: { command: 'npm test' }, content: 'Command was moved to the background' }, { failed: false, ...launched }],
+    ['a foreground command whose output mentions the background', { name: 'Bash', input: { command: 'cat log' }, content: 'it is running in the background', toolUseResult: { stdout: 'it is running in the background' } }, { failed: false }],
     ['a monitor', { name: 'Monitor', input: { command: 'tail -f log' } }, { failed: false, ...launched }],
     ['a subagent waited for', { name: 'Agent' }, { failed: false }],
     ['a subagent launched apart', { name: 'Agent', toolUseResult: { isAsync: true, status: 'async_launched' } }, { failed: false, ...launched }],

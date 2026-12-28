@@ -210,7 +210,7 @@ const MOVED_TO_BACKGROUND = /\b(?:moved to|running in) the background\b|\brunnin
 
 function wasMovedToBackground(line: JsonObject, block: JsonObject): boolean {
   const result = line['tool_use_result'];
-  if (isObject(result) && result['backgroundTaskId'] !== undefined) return true;
+  if (isObject(result)) return result['backgroundTaskId'] !== undefined;
   return MOVED_TO_BACKGROUND.test(JSON.stringify(block['content'] ?? ''));
 }
 

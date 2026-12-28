@@ -3051,7 +3051,8 @@ The UI is read-only (Plan C): nothing in it changes state or sends to Telegram.
     subagent launched apart) means the time is the launch only. A call with no `tool_end` has not finished, or its
     run was ended or restarted first. Only paging with `after` and the stream carry `tool_end`; the newest-events
     replay and `audit_events` without `kind` leave it out. A container run's lines are timed when Bullpen reads
-    them, about once a second, so its short calls read low.
+    them, about once a second, so its short calls read low. A container call whose start and result arrive
+    together can read as 0.
   - `/api/runs`: `active` (the supervisor's running runs) and `ended` (the latest 50 ended runs, with reasons,
     read in one query). Cached for 5 s.
   - `/api/queue`: the Ready candidates, stuck and ended-badly runs from the last stored heartbeat snapshot,
