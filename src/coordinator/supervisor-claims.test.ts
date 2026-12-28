@@ -455,7 +455,7 @@ test('message records an answer and is appended to the retry prompt', async () =
 });
 
 test('BULLPEN-525: queued messages, attempts, deadline, restart and termination are saved redacted, and a failed save never changes the run', async () => {
-  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: 5_000 });
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', delayMs: 5_000 });
   const runId = await dispatchRunning(h);
   const secret = SECRETS['github-token'] ?? '';
   await h.sup.message(runId, `the key is ${secret}`);

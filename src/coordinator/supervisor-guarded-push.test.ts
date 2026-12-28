@@ -473,7 +473,7 @@ test('guarded run: a failed guarded kill-all before setup blocks the run before 
 });
 
 test('BULLPEN-73: restartAttempt starts a fresh attempt in the same worktree, once, without using up an attempt', async () => {
-  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: 1_500 });
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', results: [undefined, DONE_RESULT], delayMs: [10_000, 0] });
   const runId = await dispatchRunning(h);
   assert.equal(h.sup.restartAttempt(runId, 'no output for 31 min'), true);
   assert.equal(h.sup.restartAttempt(runId, 'again'), false, 'one restart per run');
