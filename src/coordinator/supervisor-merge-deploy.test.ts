@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import type { DeliveryRecord } from '../clients/workbench.js';
 import { isBarredFromRedeploy } from '../dispatch-authority.js';
 import { Redactor } from '../store/redact.js';
 import { DEPLOY_RETRY_ACTION, retryPendingDeploys } from './deploy-retry.js';
@@ -15,6 +16,9 @@ const DEPLOYED = { ...DONE_RESULT, evidence: { ...DONE_RESULT.evidence, commit: 
 function kegPrHarness(options: Partial<FakeOptions> = {}): Harness {
   return prHarness({ overpourDeploy: KEG_DEPLOY, gitResult: mainListing([MAIN_BEFORE]), pullViews: [pullView(), MERGED_PULL], ...options });
 }
+
+const listing = mainListing([MAIN_BEFORE]);
+const mergedOnMain: NonNullable<FakeOptions['gitResult']> = (args) => (args.includes(`${MERGED}^{commit}`) ? { code: 0, stdout: MERGED } : listing(args));
 
 async function sweep(h: Harness): Promise<string[]> {
   const projects = [{ name: 'overpour', workbenchProject: 'pour', deploy: KEG_DEPLOY }] as unknown as DeployRetryDeps['projects'];
@@ -218,4 +222,33 @@ test('BULLPEN-620: a merged revert pull request is deployed too, and within a da
   assert.equal(patch['status'], 'blocked');
   assert.match(String((patch['blocker'] as Record<string, unknown>)['reason']), new RegExp(`${'b'.repeat(40)}[^]*by hand`));
   assert.deepEqual(await sweep(h), []);
+});
+
+test('BULLPEN-614: a pull request run records its delivery once, at the merge, only when Bullpen saw its tests pass', async () => {
+  const plain = { overpourDeploy: { kind: 'none' as const } };
+  const closed = pullView({ state: 'closed' });
+  const cases: [string, Partial<FakeOptions>, [string, string, string][], number][] = [
+    ['merged later', plain, [[MERGED, 'main', 'healthy']], 0],
+    ['already merged at the hand-off', { ...plain, pullViews: [MERGED_PULL], gitResult: mergedOnMain }, [[MERGED, 'main', 'healthy']], 0],
+    ['merged later, deploy still to run', {}, [[MERGED, 'main', 'unknown']], 0],
+    ['already merged at the hand-off, deploy still to run', { pullViews: [MERGED_PULL], gitResult: mergedOnMain }, [[MERGED, 'main', 'unknown']], 0],
+    ['last test run failed', { ...plain, fixture: 'stream-suite-failed.jsonl' }, [], 1],
+    ['no test run seen', { ...plain, fixture: 'stream-read-done.jsonl' }, [], 1],
+    ['closed unmerged', { ...plain, pullViews: [pullView(), closed] }, [], 0],
+    ['still open', { ...plain, pullViews: [pullView()] }, [], 0],
+  ];
+  for (const [name, options, expected, untested] of cases) {
+    const { h } = await mergeThePull(options);
+    await h.sup.recheckPullRequests();
+    const deliveries = h.auditCalls.filter((call) => call.kind === 'delivery').map((call) => call.record as DeliveryRecord);
+    assert.deepEqual(deliveries.map((record) => [record.commitSha, record.branch, record.healthStatus]), expected, name);
+    assert.equal(h.events().filter((event) => event.payload['stage'] === 'untested_delivery').length, untested, name);
+  }
+});
+
+test('BULLPEN-614: a merge delivery Workbench refuses is a warn event and the ticket still finishes', async () => {
+  const { h, runId } = await mergeThePull({ overpourDeploy: { kind: 'none' }, auditFails: true });
+  assert.equal(patches(h).at(-1)?.['status'], 'done');
+  assert.equal(h.runRow(runId)?.['status'], 'done');
+  assert.ok(h.events().some((event) => event.kind === 'warn' && event.payload['stage'] === 'workbench_audit' && String(event.payload['message']).startsWith('record_delivery failed')));
 });

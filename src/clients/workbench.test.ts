@@ -475,6 +475,14 @@ test('BULLPEN-140: the audit writer posts a dispatch (run context, outcome, reas
   assert.equal(fake.calls[1]?.headers['X-Claim-Token'], 'claim-1');
 });
 
+test('BULLPEN-614: a delivery for a ticket nobody holds posts the same record under the same identity, with no claim token', async () => {
+  const fake = makeFake(201, {});
+  const client = createWorkbenchClient({ baseUrl: 'https://wb.test/', agent: 'bullpen-x', fetch: fake.fetch, token: 'bearer-1' });
+  await client.recordUnclaimedDelivery?.('T-1', { commitSha: 'abc', branch: 'main', healthStatus: 'unknown', summary: 's', evidence: 'e' });
+  assert.deepEqual(fake.calls.map((call) => [call.method, call.url, call.body]), [['POST', 'https://wb.test/api/tasks/T-1/delivery', { commit_sha: 'abc', branch: 'main', health_status: 'unknown', summary: 's', evidence: 'e' }]]);
+  assert.deepEqual([fake.calls[0]?.headers['X-Agent'], fake.calls[0]?.headers['Authorization'], fake.calls[0]?.headers['X-Claim-Token']], ['bullpen-x', 'Bearer bearer-1', undefined]);
+});
+
 const RUN_REPORT = { runKey: 'run-9', taskId: 'BENCH-1', turns: 4, toolCalls: 7, outcome: 'succeeded' as const, durationSeconds: 12.5, startedAt: 1797000000 };
 
 test('BULLPEN-222: a run report posts the run key, counts, outcome, duration and start to /api/agent-runs', async () => {

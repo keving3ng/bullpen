@@ -10,6 +10,7 @@ import type { Redactor } from '../store/redact.js';
 import { errorMessage } from '../errors.js';
 import { applyDecisionToWorkbench, FINAL_STATUS, outcomeEventFor, ticketHolds } from './finalize.js';
 import type { Decision } from './finalize.js';
+import { deliveryReceiptOf, isUntested } from './delivery-receipt.js';
 import { deploysOnMerge, mergeDeployDecision } from './merge-deploy.js';
 import type { DeployHistory } from './merge-deploy.js';
 import type { RedeployBar } from './deploy-retry.js';
@@ -251,11 +252,29 @@ export class PrDelivery {
       this.host.event('error', { ...context, payload: { runId: row.run_id, stage: 'pr_check', message: `workbench finalize failed, retrying at the next check: ${errorMessage(error)}` } });
       return false;
     }
+    if (merged.kind === 'done') await this.recordMerge(row, wb, next);
     const outcome = outcomeEventFor(next);
     if (outcome !== undefined) this.host.event(outcome.kind, { ...context, payload: { runId: row.run_id, ...outcome.payload } });
     this.host.endRow(row.run_id, FINAL_STATUS[next.kind], next.kind);
     if (next.kind === 'done') this.afterMerged(row, next);
     return true;
+  }
+
+  private async recordMerge(row: PrWatchRow, wb: WorkbenchClient, decision: Decision): Promise<void> {
+    const receipt = deliveryReceiptOf(decision);
+    const project = this.host.config.projects.find((candidate) => candidate.name === row.project);
+    if (receipt === undefined || project === undefined) return;
+    const warn = (stage: string, message: string): void => this.host.event('warn', { project: row.project, ticket: row.ticket, payload: { runId: row.run_id, stage, message } });
+    if (isUntested(this.host.db, row.run_id, project)) {
+      warn('untested_delivery', `did not record a delivery of ${receipt.commitSha}: Bullpen saw no full test run, or the last one it saw did not pass`);
+      return;
+    }
+    try {
+      if (wb.recordUnclaimedDelivery === undefined) throw new Error('this Workbench client cannot record a delivery');
+      await wb.recordUnclaimedDelivery(row.ticket, receipt);
+    } catch (error) {
+      warn('workbench_audit', `record_delivery failed: ${errorMessage(error)}`);
+    }
   }
 
   private endChangedTicketWatch(row: PrWatchRow, state: TicketState): void {

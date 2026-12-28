@@ -234,6 +234,7 @@ export interface WorkbenchClient {
   heartbeat(id: string, claimToken: string): Promise<void>;
   release(id: string, claimToken: string, reason: string, blocker?: Record<string, unknown>): Promise<void>;
   comment(id: string, text: string, shape?: CommentShape): Promise<void>;
+  recordUnclaimedDelivery?(id: string, record: DeliveryRecord): Promise<void>;
   createDocument(input: CreateDocumentInput): Promise<WorkbenchDocumentRef>;
   submitDocument(id: string, version: number, revision: number, options?: { routine?: boolean; claimToken?: string }): Promise<WorkbenchDocumentRef>;
 }
@@ -602,8 +603,16 @@ const AUDIT_COORDINATOR = 'bullpen';
 const AUDIT_EFFORT = 'medium';
 const AUDIT_PHASE = 'implementation';
 
+async function postDelivery(opts: WorkbenchClientOptions, ticketId: string, record: DeliveryRecord, claimToken?: string): Promise<void> {
+  const body: JsonRecord = {
+    commit_sha: record.commitSha, branch: record.branch, health_status: record.healthStatus, summary: record.summary, evidence: record.evidence,
+    ...(record.releaseId === undefined ? {} : { release_id: record.releaseId }),
+    ...(record.liveUrl === undefined ? {} : { live_url: record.liveUrl }),
+  };
+  await workbenchRequest(opts, 'POST', `/api/tasks/${encodeURIComponent(ticketId)}/delivery`, body, claimToken);
+}
+
 export function createWorkbenchAuditWriter(opts: WorkbenchClientOptions): WorkbenchAudit {
-  const path = (id: string, suffix: string): string => `/api/tasks/${encodeURIComponent(id)}/${suffix}`;
   return {
     async recordDispatch(ticketId, record) {
       const body: JsonRecord = {
@@ -611,16 +620,9 @@ export function createWorkbenchAuditWriter(opts: WorkbenchClientOptions): Workbe
         run_id: record.runId, directive: String(record.directiveId), trigger: record.trigger, outcome: record.outcome,
         ...(record.reason === undefined ? {} : { reason: record.reason }),
       };
-      await workbenchRequest(opts, 'POST', path(ticketId, 'dispatches'), body);
+      await workbenchRequest(opts, 'POST', `/api/tasks/${encodeURIComponent(ticketId)}/dispatches`, body);
     },
-    async recordDelivery(ticketId, claimToken, record) {
-      const body: JsonRecord = {
-        commit_sha: record.commitSha, branch: record.branch, health_status: record.healthStatus, summary: record.summary, evidence: record.evidence,
-        ...(record.releaseId === undefined ? {} : { release_id: record.releaseId }),
-        ...(record.liveUrl === undefined ? {} : { live_url: record.liveUrl }),
-      };
-      await workbenchRequest(opts, 'POST', path(ticketId, 'delivery'), body, claimToken);
-    },
+    recordDelivery: (ticketId, claimToken, record) => postDelivery(opts, ticketId, record, claimToken),
   };
 }
 
@@ -992,6 +994,7 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
       const comments = commentsFromTaskJson(await retried('GET', `${taskPath(id)}?events=full`), options?.refusedWrites === true);
       return limit <= 0 ? [] : comments.slice(-limit);
     },
+    recordUnclaimedDelivery: (id, record) => postDelivery(opts, id, record),
     async listDecisions(id) {
       return decisionsFromTaskJson(await retried('GET', taskPath(id)));
     },

@@ -123,7 +123,10 @@ Before a run's first attempt Bullpen reads main for commits that name the ticket
 as in effect, partly removed or removed, so the run checks them and does only what is left (BULLPEN-609). Bullpen
 records a delivery receipt only for a commit it can find on main (BULLPEN-614). When the project has a test command and
 Bullpen saw no full test run, or the last one it saw did not pass, no delivery is recorded and an `untested_delivery` warn
-event is logged (BULLPEN-710). A recorded delivery does not mean the delivered commit was tested: a run's output does not show which tree a pass
+event is logged (BULLPEN-710). The same rule holds for a pull request that merges after its run
+ended: the watch records the merge commit when it sees the merge, also when the deploy is still to run. The ticket holds no
+claim then, so that record carries no claim token, and a refusal by Workbench is a `workbench_audit` warn event
+(BULLPEN-614). A recorded delivery does not mean the delivered commit was tested: a run's output does not show which tree a pass
 covered, and edits or commits after it are not checked.
 A run whose work is waiting on data from a run that is going (a measurement, shadow trial or experiment) reports
 `blocked` with `waiting` (`check_after`, `metric`, optional `closes_when`), and Bullpen parks the ticket as

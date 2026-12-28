@@ -320,7 +320,7 @@ function requireCompletionAuthority(patch: Record<string, unknown>, claimToken: 
   throw new WorkbenchError('Marking a task done needs your active claim on it', 409, 'claim_required_for_done');
 }
 
-function fakeWorkbench(calls: WbCall[], options: FakeOptions, states: FakeTicketStates): (agent: string) => WorkbenchClient {
+function fakeWorkbench(calls: WbCall[], options: FakeOptions, states: FakeTicketStates, auditCalls: AuditCall[]): (agent: string) => WorkbenchClient {
   let claimHolder: string | undefined;
   let ticketStateReads = 0;
   return (agent) => {
@@ -328,6 +328,10 @@ function fakeWorkbench(calls: WbCall[], options: FakeOptions, states: FakeTicket
       calls.push({ agent, method, args });
     };
     return {
+      async recordUnclaimedDelivery(ticket, delivery) {
+        if (options.auditFails === true) throw new WorkbenchError('audit down', 503);
+        auditCalls.push({ kind: 'delivery', ticket, record: delivery });
+      },
       async listBlocked() {
         record('listBlocked');
         return [];
@@ -605,7 +609,8 @@ export function makeHarness(options: FakeOptions): Harness {
   };
   const wbCalls: WbCall[] = [];
   const ticketStates: FakeTicketStates = new Map();
-  const fakeWb = fakeWorkbench(wbCalls, options, ticketStates);
+  const auditCalls: AuditCall[] = [];
+  const fakeWb = fakeWorkbench(wbCalls, options, ticketStates, auditCalls);
   const spawns: SpawnRecord[] = [];
   const gitCalls: GitCall[] = [];
   const fsCalls: FsCall[] = [];
@@ -746,7 +751,6 @@ export function makeHarness(options: FakeOptions): Harness {
     return answer;
   };
   const liveChecks: LiveCheckInput[] = [];
-  const auditCalls: AuditCall[] = [];
   const audit: WorkbenchAudit = {
     async recordDispatch(ticket, record) {
       if (options.auditFails === true) throw new WorkbenchError('audit down', 503);
