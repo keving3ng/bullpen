@@ -22,6 +22,7 @@ const BULLPEN_GUARD_PATHS: readonly string[] = [
   'src/coordinator/guarded-*.ts', 'src/coordinator/returned-review.ts', 'src/coordinator/denied-paths.ts', 'src/coordinator/side-branch.ts',
   'src/coordinator/reporter/beckwith*.ts', 'src/coordinator/reporter/launchers.ts', 'src/dispatch-authority.ts', 'src/selfdeploy/**', 'src/release/**',
   'src/app.ts', 'src/config.ts', 'src/models.ts', 'src/model-roles.ts', 'src/untrusted.ts', 'src/coordinator/supervisor.ts', 'scripts/**',
+  'src/main.ts', 'src/isolation.ts', 'src/coordinator/git.ts', 'src/coordinator/env.ts', 'src/coordinator/dispatch-eligibility.ts', 'src/coordinator/reporter/intake.ts', 'src/coordinator/reporter/intake-listener.ts',
 ];
 
 export function beckwithProjectOf(project: ProjectConfig): ProjectConfig {
