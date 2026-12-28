@@ -3,11 +3,11 @@ import type { DatabaseSync } from 'node:sqlite';
 import { ASK_FIRST_LABELS, WORKBENCH_HOLD_LABELS } from '../ask-first-labels.js';
 import type { WorkbenchTicket } from '../clients/workbench.js';
 import { DESTRUCTIVE_SQL } from '../selfdeploy/risk.js';
-import { hasUnansweredTicketStart } from '../store/ticket-starts.js';
 import { TRUSTED_START_CREATORS, hasHumanHold, hasTrustedCreator } from '../trusted-start.js';
 
 const SELF_START_PROJECT_NAMES: Readonly<Record<string, string>> = { bullpen: 'bullpen', bench: 'workbench' };
-const CHECK_VERSION = 4;
+const FILING_VERSION = 4;
+const VERDICT_VERSION = 5;
 const RELEASE_REVIEWER = 'bullpen-release';
 export const RELEASE_ACTOR = 'release';
 export const REVIEWER_FILED_STAGES = { finding: 'release_finding_filed', blocker: 'release_blocker_filed' } as const;
@@ -74,8 +74,16 @@ function hasTrustedEditor(ticket: WorkbenchTicket): boolean {
 
 type CheckedText = Pick<WorkbenchTicket, 'title' | 'description' | 'acceptance' | 'labels'>;
 
+function textDigest(version: number, ticket: CheckedText): string {
+  return createHash('sha256').update(JSON.stringify([version, ticket.title, ticket.description, ticket.acceptance, [...ticket.labels].sort()])).digest('hex');
+}
+
 export function checkDigest(ticket: CheckedText): string {
-  return createHash('sha256').update(JSON.stringify([CHECK_VERSION, ticket.title, ticket.description, ticket.acceptance, [...ticket.labels].sort()])).digest('hex');
+  return textDigest(FILING_VERSION, ticket);
+}
+
+export function verdictDigest(ticket: CheckedText): string {
+  return textDigest(VERDICT_VERSION, ticket);
 }
 
 function isUntouchedByOthersThanReviewer(ticket: WorkbenchTicket): boolean {
@@ -102,7 +110,7 @@ export function recordedCheck(db: DatabaseSync, ticket: CheckedText & Pick<Workb
   const row = db
     .prepare(`SELECT json_extract(payload, '$.verdict') AS verdict, json_extract(payload, '$.topic') AS topic FROM events WHERE kind = ? AND ticket = ? AND json_extract(payload, '$.digest') = ?
       AND json_extract(payload, '$.verdict') != 'failed' ORDER BY id DESC LIMIT 1`)
-    .get(SELF_START_CHECK_EVENT, ticket.id, checkDigest(ticket));
+    .get(SELF_START_CHECK_EVENT, ticket.id, verdictDigest(ticket));
   if (row === undefined) return undefined;
   const verdict = CHECK_VERDICTS.find((known) => known === row['verdict']) ?? 'unclear';
   return { verdict, topic: typeof row['topic'] === 'string' ? row['topic'] : undefined };
@@ -118,7 +126,7 @@ export function checkFailedRecently(db: DatabaseSync, ticket: CheckedText & Pick
   return db
     .prepare(`SELECT 1 AS hit FROM events WHERE kind = ? AND ticket = ? AND ts >= ? AND json_extract(payload, '$.digest') = ?
       AND json_extract(payload, '$.verdict') = 'failed' LIMIT 1`)
-    .get(SELF_START_CHECK_EVENT, ticket.id, new Date(now.getTime() - FAILED_CHECK_RETRY_MS).toISOString(), checkDigest(ticket)) !== undefined;
+    .get(SELF_START_CHECK_EVENT, ticket.id, new Date(now.getTime() - FAILED_CHECK_RETRY_MS).toISOString(), verdictDigest(ticket)) !== undefined;
 }
 
 type FixedRule = readonly [name: string, holds: () => boolean];
@@ -140,7 +148,7 @@ export function fixedRuleHolding(db: DatabaseSync, ticket: WorkbenchTicket): str
 }
 
 export function ruleCovers(db: DatabaseSync, ticket: WorkbenchTicket): boolean {
-  return fixedRuleHolding(db, ticket) === undefined && !hasUnansweredTicketStart(db, ticket.id);
+  return fixedRuleHolding(db, ticket) === undefined;
 }
 
 export function ruleAllowsClaim(db: DatabaseSync, ticket: WorkbenchTicket): boolean {

@@ -22,7 +22,8 @@ import { queueView } from '../web/heartbeat-view.js';
 import { runHeartbeat } from './heartbeat.js';
 import { createOrderingSweeper } from './inferred-order.js';
 import { MAX_START_CHECKS } from './auto-dispatch.js';
-import { checkDigest } from './self-start-rule.js';
+import { recordTicketStart } from '../store/ticket-starts.js';
+import { checkDigest, verdictDigest } from './self-start-rule.js';
 import type { HeartbeatDeps, HeartbeatResult } from './heartbeat.js';
 
 const ONE_RUN_BY_DAY = { daytime: 1, sprint: 5 };
@@ -541,7 +542,7 @@ function judgeWith(w: World, judge: (ticket: WorkbenchTicket) => 'ordinary' | 's
   w.deps.selfStartCheck = async (ticket) => {
     checked.push(ticket.id);
     const verdict = judge(ticket);
-    appendEvent(w.db, w.redactor, { actor: 'start-check', kind: 'self_start_check', ticket: ticket.id, payload: { digest: checkDigest(ticket), verdict } });
+    appendEvent(w.db, w.redactor, { actor: 'start-check', kind: 'self_start_check', ticket: ticket.id, payload: { digest: verdictDigest(ticket), verdict } });
     return verdict;
   };
   return checked;
@@ -679,12 +680,17 @@ test('BULLPEN-419: a beat checks a few new texts at most, none while usage refus
   }
 });
 
-test('BULLPEN-330: the rule reads Keg\'s list at any text: a request Bullpen has not read (denied or waiting) or an unreadable list refuses it', async () => {
+test('BULLPEN-330: the rule reads Keg\'s list at any text: a denial Bullpen has not read or an unreadable list refuses it, an unanswered request does not', async () => {
   const cases: Array<[string, (w: World) => void, string[]]> = [
     ['nothing at Keg: the rule starts it', () => undefined, ['BULLPEN-1']],
     ['denied at an earlier text, answer not read yet', (w) => w.starts.push({ id: 'old', task_id: 'BULLPEN-1', project_id: 'bullpen', fingerprint: 'earlier-text', state: 'denied' }), []],
     ['denied after an earlier start, answer not read yet', (w) => w.starts.push({ id: 'old', task_id: 'BULLPEN-1', project_id: 'bullpen', fingerprint: ticketFingerprint(w.tickets.get('BULLPEN-1') as WorkbenchTicket), state: 'denied' }), []],
-    ['waiting for Kevin, request not recorded', (w) => w.starts.push({ id: 'old', task_id: 'BULLPEN-1', project_id: 'bullpen', fingerprint: ticketFingerprint(w.tickets.get('BULLPEN-1') as WorkbenchTicket), state: 'pending' }), []],
+    ['waiting for Kevin, request not recorded', (w) => w.starts.push({ id: 'old', task_id: 'BULLPEN-1', project_id: 'bullpen', fingerprint: ticketFingerprint(w.tickets.get('BULLPEN-1') as WorkbenchTicket), state: 'pending' }), ['BULLPEN-1']],
+    ['BULLPEN-715: asked before and still unanswered', (w) => {
+      const fingerprint = ticketFingerprint(w.tickets.get('BULLPEN-1') as WorkbenchTicket);
+      w.starts.push({ id: 'old', task_id: 'BULLPEN-1', project_id: 'bullpen', fingerprint, state: 'pending' });
+      recordTicketStart(w.db, { id: 'old', ticket: 'BULLPEN-1', fingerprint }, new Date());
+    }, ['BULLPEN-1']],
     ['Keg list unreadable', (w) => { w.keg.mode = 'down'; }, []],
   ];
   for (const [name, arrange, started] of cases) {

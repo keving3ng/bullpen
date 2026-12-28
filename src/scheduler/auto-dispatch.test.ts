@@ -17,7 +17,7 @@ import { EXTERNAL_UNAPPROVED_REASON, ticketFingerprint } from '../triage/approva
 import { TRIAGE_EVERY_TICKET_SINCE } from '../triage/select.js';
 import { writeLiveOverride } from '../store/live-overrides.js';
 import { readyCandidates, refuseHandoff } from './auto-dispatch.js';
-import { checkDigest } from './self-start-rule.js';
+import { verdictDigest } from './self-start-rule.js';
 import type { HandoffCheckDeps } from './auto-dispatch.js';
 import type { ReadyCandidate } from './auto-dispatch.js';
 
@@ -93,7 +93,7 @@ function setup(patches: Array<{ id: string; patch: Record<string, unknown> }> = 
         selfTrustedCreators: [],
         runLimits: { daytime: 1, sprint: 1 },
         authCutover: async () => options.cutover ?? {},
-        ticketStarts: { status: async () => 'approved', ask: async () => undefined, applyAnswers: async () => undefined, deniedOrWaitingAtKeg: async () => false, askForTypedStarts: async () => undefined },
+        ticketStarts: { status: async () => 'approved', ask: async () => undefined, applyAnswers: async () => undefined, deniedAtKeg: async () => false, askForTypedStarts: async () => undefined },
       }, options.only);
     },
   };
@@ -527,7 +527,7 @@ const REVIEWER: Partial<WorkbenchTicket> = { projectId: 'bench', createdBy: 'bul
 
 function fileAndCheck(s: Setup, filed: WorkbenchTicket, verdict: string): void {
   appendEvent(s.db, s.redactor, { actor: 'release', kind: 'deploy', payload: { stage: 'release_finding_filed', filed: filed.id } });
-  appendEvent(s.db, s.redactor, { actor: 'start-check', kind: 'self_start_check', ticket: filed.id, payload: { digest: checkDigest(filed), verdict } });
+  appendEvent(s.db, s.redactor, { actor: 'start-check', kind: 'self_start_check', ticket: filed.id, payload: { digest: verdictDigest(filed), verdict } });
 }
 
 test('BULLPEN-288: a hand-off keeps every hold, approval, dependency and pause, and a handed-off ticket is never started', async () => {

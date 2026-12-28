@@ -2258,7 +2258,8 @@ it may start runs in the background.
     A Ready P0 a beat did not start logs one `p0_wait` event per reason (`payload.reason`) until its next dispatch,
     also when its whole repo was skipped (`repo_busy`, `github_auth_paused`, `workbench_project_inactive`,
     `no_keg_token`).
-  Protected projects require a current Manta start approval. Workbench also requires the
+  Protected projects require a current Manta start approval, except Bullpen and Workbench tickets that the rule in
+  "Ordinary Bullpen and Workbench tickets" allows. Workbench also requires the
   authenticated, unheld creator check above. Only a ticket whose directive resolves to #0 is started; when the top admissible ticket is linked
   to another directive, that repo is left to Leon. A repo whose Workbench check failed this beat is
   skipped (its candidates are stale). A supervisor refusal is logged (`refused`) and the ticket stays
@@ -2367,7 +2368,7 @@ A ticket starts by the rule only when all of this holds; anything else asks Kevi
   also needs an `ordinary` verdict. Every other rule below applies to it. It gets no other trust: it is not a release
   anchor, joins no leftover queue and Keg's rule does not approve it. Left-over items (`unreachable-item`) are not
   covered and stay held.
-- **No reason to ask.** No unreadable label, no earlier denial, no start request still waiting for an answer.
+- **No reason to ask.** No unreadable label and no earlier denial.
 - **Labels.** None of `security`, `security-core`, `money`, `public`, `player-data`, `secrets`, `needs-kevin` (or anything
   starting with it), `design-choice`, `decision`, `human`, `human-only`, `human-step`, `hold`, `on-hold`. Case, spaces,
   underscores, hyphens of any kind and invisible characters make no difference.
@@ -2377,10 +2378,13 @@ A ticket starts by the rule only when all of this holds; anything else asks Kevi
 - **Destructive commands.** The ticket holds no `DROP TABLE`/`COLUMN`/`INDEX`/`VIEW`/`DATABASE`/`SCHEMA`, `TRUNCATE`,
   `DELETE FROM`, or `rm` with a recursive or force flag. Naming a module that decides approval is left to the check.
 - **The check.** A separate Opus query with no tools but its verdict reads the current text as untrusted data and answers
-  `ordinary`, `sensitive` or `unclear`. Sensitive is anything that touches Kevin's list: money, player data, logins,
-  secrets, approval and access rules (the tests, review and guarded push, agents' instructions, and any code that decides
-  approval, release review or access), deleting data, installs on Jonas or Manta, anything public for the first time, or product direction.
-  Only `ordinary` starts.
+  `ordinary`, `sensitive` or `unclear`. Sensitive is anything that touches logins and access to a page, API or
+  credential, secrets, money, deleting data, installs on Jonas or Manta, player data, anything public for the first
+  time, or product direction, including removing Kevin's own approval for logins, access, money or deleting data.
+  Since BULLPEN-715 work on the rules themselves needs no approval to start: approval rules, the release review, tests
+  and guarded push, agents' instructions and limits, untrusted-text fencing, holds, creator trust and this check are
+  `ordinary` unless they also touch a topic above. Independent review before release is unchanged.
+  Only `ordinary` starts. A start request Kevin has not answered does not hold an `ordinary` ticket; a denial does.
 
 A verdict is kept for exactly the text and labels it read (`self_start_check` event), so an edit is checked again. After
 the claim the supervisor tests the creator, editor, fixed rules, denials and the verdict once more on the claimed text, and
@@ -2396,7 +2400,7 @@ waiting, and he starts each by typing `start BULLPEN-n` or `start BENCH-n`. Bull
 missing and the creator is one Keg's rule trusts, Bullpen treats it as Keg's rule, whatever the labels say now.
 
 A refused start ends with `Held by:` and one of: the fixed rule that held it, the check's verdict and topic, that the
-check failed or has not answered, or a start request waiting at Keg. The public event log shows `self_start_check`
+check failed or has not answered, or a start request at Keg that was denied or cannot be read. The public event log shows `self_start_check`
 (verdict, topic, failure code) and `self_start`, never the ticket's text.
 
 Record: a `self_start` event per start, and `basis: self_start_rule` on its `dispatch` event. To stop the rule at once,
