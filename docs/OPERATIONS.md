@@ -1401,6 +1401,14 @@ memory that later runs read, and so are the commits of a run Bullpen does not pu
 some is blocked). The result file is still accepted. A ticket with an unconfirmed agent container is refused for
 beckwith too.
 
+Every run row records its server (`runs.server`, `jonas` or `beckwith`) when it starts, and keeps it after the run ends and
+across restarts (BULLPEN-725). `list_runs`, `recent_runs`, Leon's status and the web Coordinators tab show it. At each
+start Bullpen fills a missing one from what was recorded: the server the run was placed on, or the one launcher that
+claimed all its attempts. Any other past run shows `unknown`; never read that as Jonas. In Workbench each run's dispatch
+record on the ticket names the server in `machine` (`GET /api/tasks/<id>?events=full`), so a ticket with several runs lists
+each one. Records written before BULLPEN-725 say `jonas` for every run, also those beckwith ran. It is not a ticket label:
+Workbench counts a label write as a text edit, which would stop the ticket's own start and its close at release.
+
 A beckwith run that has sent nothing for 2 h 20 min (the launcher's 2 h 10 min container lifetime plus 10 minutes) is
 recorded lost, which frees its ticket with no operator step. Jonas runs are unchanged (BULLPEN-658).
 

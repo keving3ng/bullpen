@@ -163,7 +163,7 @@ function row(state: string, createdAtMs: number, fields: Partial<KegSelfDeployRo
 }
 
 function run(ticketId: string, project: string): RunSummary {
-  return { runId: 'r', project, ticket: ticketId, directiveId: 0, status: 'running', startedAt: START.toISOString() };
+  return { runId: 'r', project, ticket: ticketId, directiveId: 0, status: 'running', server: 'jonas', startedAt: START.toISOString() };
 }
 
 const DEPLOYING: Record<string, string> = new Proxy({}, { get: () => 'it has started a deploy' });

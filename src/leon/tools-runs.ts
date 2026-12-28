@@ -312,7 +312,7 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const listRuns = defineTool(
     deps,
     'list_runs',
-    'List coordinators running right now (runId, project, ticket, directiveId, status, startedAt). Ended runs are not listed here: use recent_runs for them.',
+    'List coordinators running right now (runId, project, ticket, directiveId, status, server, startedAt; server is the machine it runs on, jonas or beckwith). Ended runs are not listed here: use recent_runs for them.',
     LIST_RUNS_SHAPE,
     async () => JSON.stringify(deps.supervisor.activeRuns()),
   );
@@ -320,7 +320,7 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const recentRuns = defineTool(
     deps,
     'recent_runs',
-    'List ended coordinator runs, newest first (runId, project, ticket, directive, status, outcome, startedAt, endedAt, the blocked/error reason when there is one, and `plain`, the plain what-and-why that run recorded for its ticket: use it to name the work to Kevin).',
+    'List ended coordinator runs, newest first (runId, project, ticket, directive, status, outcome, server, startedAt, endedAt, the blocked/error reason when there is one, and `plain`, the plain what-and-why that run recorded for its ticket: use it to name the work to Kevin). server is the machine that ran it: jonas, beckwith, or unknown when it was never recorded; never guess one.',
     RECENT_RUNS_SHAPE,
     async (input) => {
       const project = input.project === undefined ? undefined : resolveProject(deps.projects, input.project).name;

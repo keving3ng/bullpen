@@ -463,11 +463,11 @@ test('BULLPEN-71: ticket complexity and model_selection.implementation_model are
 test('BULLPEN-140: the audit writer posts a dispatch (run context, outcome, reason) and a delivery with the claim token', async () => {
   const fake = makeFake(201, {});
   const audit = createWorkbenchAuditWriter({ baseUrl: 'https://wb.test/', agent: 'bullpen-x', fetch: fake.fetch, token: 'bearer-1' });
-  await audit.recordDispatch('T-1', { runId: 'r1', directiveId: 7, model: 'claude-sonnet-5-5', trigger: 'auto', outcome: 'failed', reason: 'claim failed: 409' });
+  await audit.recordDispatch('T-1', { runId: 'r1', server: 'beckwith', directiveId: 7, model: 'claude-sonnet-5-5', trigger: 'auto', outcome: 'failed', reason: 'claim failed: 409' });
   await audit.recordDelivery('T-1', 'claim-1', { commitSha: 'abc', branch: 'main', healthStatus: 'healthy', releaseId: 'rel', summary: 's', evidence: 'e' });
   assert.deepEqual(fake.calls.map((call) => [call.method, call.url]), [['POST', 'https://wb.test/api/tasks/T-1/dispatches'], ['POST', 'https://wb.test/api/tasks/T-1/delivery']]);
   assert.deepEqual(fake.calls[0]?.body, {
-    machine: 'jonas', coordinator: 'bullpen', model: 'claude-sonnet-5-5', effort: 'medium', phase: 'implementation',
+    machine: 'beckwith', coordinator: 'bullpen', model: 'claude-sonnet-5-5', effort: 'medium', phase: 'implementation',
     run_id: 'r1', directive: '7', trigger: 'auto', outcome: 'failed', reason: 'claim failed: 409',
   });
   assert.deepEqual(fake.calls[1]?.body, { commit_sha: 'abc', branch: 'main', health_status: 'healthy', summary: 's', evidence: 'e', release_id: 'rel' });

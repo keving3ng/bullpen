@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { githubAuthPauseReason } from '../coordinator/credential-pause.js';
 import { listActiveHolds } from '../store/holds.js';
 import { queueView } from '../messaging/decision-queue.js';
-import { listRecentRuns } from '../store/runs.js';
+import { listRecentRuns, serverOf } from '../store/runs.js';
 import { fenceUntrusted } from '../untrusted.js';
 import { foreignClaimsLines } from './foreign-claims.js';
 import type { ForeignClaimsRead } from './foreign-claims.js';
@@ -18,6 +18,7 @@ interface RunningRun {
   project: string;
   ticket: string;
   directive: number;
+  server: string;
   startedAt: string;
 }
 
@@ -28,12 +29,13 @@ interface SentNotice {
 }
 
 function runningRuns(db: DatabaseSync): RunningRun[] {
-  const rows = db.prepare('SELECT id, project, ticket, directive, started_at FROM runs WHERE ended_at IS NULL ORDER BY started_at ASC').all();
+  const rows = db.prepare('SELECT id, project, ticket, directive, server, started_at FROM runs WHERE ended_at IS NULL ORDER BY started_at ASC').all();
   return rows.map((row) => ({
     runId: String(row['id']),
     project: String(row['project']),
     ticket: String(row['ticket']),
     directive: Number(row['directive']),
+    server: serverOf(row),
     startedAt: String(row['started_at']),
   }));
 }

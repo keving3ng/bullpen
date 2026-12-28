@@ -152,7 +152,7 @@ function errorEventCount(db: DatabaseSync): number {
 }
 
 function activeRun(runId: string, project: string, ticketId: string, startedAt: Date): RunSummary {
-  return { runId, project, ticket: ticketId, directiveId: 0, status: 'running', startedAt: startedAt.toISOString() };
+  return { runId, project, ticket: ticketId, directiveId: 0, status: 'running', server: 'jonas', startedAt: startedAt.toISOString() };
 }
 
 function endRun(db: DatabaseSync, runId: string, status: string, outcome: string, endedAt: Date): void {

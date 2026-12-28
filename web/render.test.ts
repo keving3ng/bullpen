@@ -90,6 +90,17 @@ test('BULLPEN-684: a tool call row shows its tool and command without the call a
   assert.doesNotMatch(text, /toolu_1|run-1/);
 });
 
+test('BULLPEN-725: the running and ended tables show the server of each run', () => {
+  const run = { project: 'p', status: 'x', startedAt: TS };
+  const root = asFake(renderCoordinators({
+    active: [{ ...run, runId: 'r1', ticket: 'P-1', directiveId: 0, server: 'beckwith' }],
+    ended: [{ ...run, runId: 'r2', ticket: 'P-2', directive: 0, outcome: 'done', endedAt: TS, server: 'jonas' }, { ...run, runId: 'r3', ticket: 'P-3', directive: 0, outcome: 'done', endedAt: TS, server: 'unknown' }],
+  }, () => undefined));
+  const cells = allElements(root).filter((element) => ['TH', 'TD'].includes(element.tagName)).map((element) => element.textContent);
+  assert.equal(cells.filter((text) => text === 'Server').length, 2);
+  for (const server of ['beckwith', 'jonas', 'unknown']) assert.ok(cells.includes(server), server);
+});
+
 test('clicking a coordinator ticket selects that run', () => {
   const selected: string[] = [];
   const root = asFake(renderCoordinators({ active: [{ runId: 'r9', project: 'p', ticket: 'P-9', directiveId: 0, status: 'running', startedAt: TS }], ended: [] }, (run) => selected.push(run.runId)));

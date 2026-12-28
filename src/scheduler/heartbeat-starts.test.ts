@@ -163,7 +163,7 @@ function world(): World {
       dispatch: async (request) => {
         dispatched.push(request);
         edit(request.ticket, { status: 'in_progress' });
-        active.push({ runId: `run-${request.ticket}`, project: request.project, ticket: request.ticket, directiveId: 0, status: 'running', startedAt: NOW.toISOString() });
+        active.push({ runId: `run-${request.ticket}`, project: request.project, ticket: request.ticket, directiveId: 0, status: 'running', server: 'jonas', startedAt: NOW.toISOString() });
         return { ok: true, directiveId: 0, runId: `run-${request.ticket}` };
       },
     },
@@ -715,7 +715,7 @@ test('BULLPEN-319: a ticket promoted to P0 starts on the next beat although a ru
     w.deps.runLimits = { daytime: 3, sprint: 5 };
     w.add('POUR-1', 'pour', { status: 'in_progress', description: 'src/a.ts' });
     w.add('POUR-2', 'pour', { description: 'src/a.ts' });
-    w.active.push({ runId: 'run-1', project: 'overpour', ticket: 'POUR-1', directiveId: 0, status: 'running', startedAt: NOW.toISOString() });
+    w.active.push({ runId: 'run-1', project: 'overpour', ticket: 'POUR-1', directiveId: 0, status: 'running', server: 'jonas', startedAt: NOW.toISOString() });
     const detail = (ticket: WorkbenchTicket) => ({ ...ticket, dependsOn: ticket.dependsOn ?? [], createdAt: 1, claimActive: ticket.status === 'in_progress', workType: '', externalSource: false });
     w.deps.workbench = {
       ...w.deps.workbench,
@@ -739,7 +739,7 @@ test('BULLPEN-319: a ticket promoted to P0 starts on the next beat although a ru
 });
 
 test('BULLPEN-319: a P0 never passes a hold, approval, prerequisite, cap, usage or run limit, and each wait is recorded once with its reason', async () => {
-  const run = (project: string, ticket: string): RunSummary => ({ runId: `run-${ticket}`, project, ticket, directiveId: 0, status: 'running', startedAt: NOW.toISOString() });
+  const run = (project: string, ticket: string): RunSummary => ({ runId: `run-${ticket}`, project, ticket, directiveId: 0, status: 'running', server: 'jonas', startedAt: NOW.toISOString() });
   const cases: [string, Partial<WorkbenchTicket>, (w: World) => void, RegExp][] = [
     ['real prerequisite', { blockedBy: ['POUR-50'] }, () => undefined, /^waiting_on_dependencies: POUR-50$/],
     ['hold label', { labels: ['hold'], claimActive: true }, () => undefined, /labelled hold/],
@@ -918,7 +918,7 @@ test('BULLPEN-714: a failed Workbench read and an untrusted creator are named as
 
 test('BULLPEN-714: a project whose tickets were not read is named with its reason in the heartbeat event', async () => {
   const cases: Array<[string, (w: World) => void]> = [
-    ['repo_busy', (w) => { w.active.push({ runId: 'run-9', project: 'overpour', ticket: 'POUR-9', directiveId: 0, status: 'running', startedAt: RUN_END }); }],
+    ['repo_busy', (w) => { w.active.push({ runId: 'run-9', project: 'overpour', ticket: 'POUR-9', directiveId: 0, status: 'running', server: 'jonas', startedAt: RUN_END }); }],
     ['no_keg_token', (w) => {
       w.deps.hasKegToken = async () => false;
       w.deps.projects = [{ name: 'overpour', kind: 'code', workbenchProject: 'pour', repo: 'r', testCommand: ['t'], deploy: { kind: 'keg', kegService: 'overpour', deployCommand: ['d'] } }];

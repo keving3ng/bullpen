@@ -62,7 +62,7 @@ const PROJECTS: ProjectConfig[] = [
 ];
 const SECRET = 'super-secret-token-value';
 const RUN_SUMMARY: RunSummary = {
-  runId: 'run-9', project: 'overpour', ticket: 'POUR-7', directiveId: 0, status: 'running', startedAt: '2026-12-01T00:00:00Z',
+  runId: 'run-9', project: 'overpour', ticket: 'POUR-7', directiveId: 0, status: 'running', server: 'jonas', startedAt: '2026-12-01T00:00:00Z',
 };
 
 type DispatchInput = Parameters<LeonToolDeps['supervisor']['dispatch']>[0];
@@ -1081,13 +1081,14 @@ test('recent_runs returns ended runs with the reason, filtered by project (BULLP
   );
   insert.run('r1', 'overpour', 'POUR-1', 'blocked', '2026-12-01T00:00:00Z', '2026-12-01T01:00:00Z', 'blocked');
   insert.run('r2', 'vivisualizer', 'VIVI-1', 'done', '2026-12-01T00:00:00Z', '2026-12-01T02:00:00Z', 'done');
+  h.db.prepare("UPDATE runs SET server = 'beckwith' WHERE id = 'r1'").run();
   h.db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES ('t', 'bullpen', 'blocked', ?)")
     .run(JSON.stringify({ runId: 'r1', reason: 'tests fail on main' }));
   recordTicketSummary(h.db, { ticket: 'POUR-1', runId: 'r1', what: 'The pour timer shows seconds', why: 'to make pours repeatable', codePrefixes: [], now: new Date() });
   const result = await call(h, 'recent_runs', { project: 'overpour' });
   assert.equal(result.isError, false, result.text);
   assert.deepEqual(JSON.parse(unfence(result.text, 'coordinator')), [{
-    runId: 'r1', project: 'overpour', ticket: 'POUR-1', directive: 0, status: 'blocked', outcome: 'blocked',
+    runId: 'r1', project: 'overpour', ticket: 'POUR-1', directive: 0, status: 'blocked', outcome: 'blocked', server: 'beckwith',
     startedAt: '2026-12-01T00:00:00Z', endedAt: '2026-12-01T01:00:00Z', reason: 'tests fail on main',
     plain: 'The pour timer shows seconds, to make pours repeatable',
   }]);

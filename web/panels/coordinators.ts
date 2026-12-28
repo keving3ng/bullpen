@@ -10,6 +10,7 @@ export interface CoordinatorRun {
   ticket: string;
   directive: string;
   status: string;
+  server: string;
   startedAt: string;
   endedAt: string;
   outcome: string;
@@ -19,8 +20,8 @@ export interface CoordinatorRun {
 
 export type SelectRun = (run: CoordinatorRun) => void;
 
-const ACTIVE_HEADERS = ['Ticket', 'Project', 'Status', 'Directive', 'Started'];
-const ENDED_HEADERS = ['Ticket', 'Project', 'Status', 'Outcome', 'Ended', 'Reason'];
+const ACTIVE_HEADERS = ['Ticket', 'Project', 'Status', 'Server', 'Directive', 'Started'];
+const ENDED_HEADERS = ['Ticket', 'Project', 'Status', 'Server', 'Outcome', 'Ended', 'Reason'];
 
 function directiveText(record: JsonRecord, key: string): string {
   const id = numberField(record, key);
@@ -34,6 +35,7 @@ function toRun(record: JsonRecord, active: boolean): CoordinatorRun {
     ticket: stringField(record, 'ticket'),
     directive: directiveText(record, active ? 'directiveId' : 'directive'),
     status: stringField(record, 'status'),
+    server: stringField(record, 'server'),
     startedAt: stringField(record, 'startedAt'),
     endedAt: stringField(record, 'endedAt'),
     outcome: stringField(record, 'outcome'),
@@ -58,13 +60,13 @@ function ticketButton(run: CoordinatorRun, onSelect: SelectRun): HTMLElement {
 
 function activeTable(runs: readonly CoordinatorRun[], onSelect: SelectRun): HTMLElement {
   if (runs.length === 0) return emptyNote('No coordinator is running.');
-  const rows = runs.map((run) => [ticketButton(run, onSelect), run.project, run.status, run.directive, formatTime(run.startedAt)]);
+  const rows = runs.map((run) => [ticketButton(run, onSelect), run.project, run.status, run.server, run.directive, formatTime(run.startedAt)]);
   return renderTable(ACTIVE_HEADERS, rows);
 }
 
 function endedTable(runs: readonly CoordinatorRun[], onSelect: SelectRun): HTMLElement {
   if (runs.length === 0) return emptyNote('No ended runs yet.');
-  const rows = runs.map((run) => [ticketButton(run, onSelect), run.project, run.status, run.outcome, formatTime(run.endedAt), run.reason]);
+  const rows = runs.map((run) => [ticketButton(run, onSelect), run.project, run.status, run.server, run.outcome, formatTime(run.endedAt), run.reason]);
   return renderTable(ENDED_HEADERS, rows);
 }
 

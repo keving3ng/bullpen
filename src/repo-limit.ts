@@ -1,3 +1,5 @@
+import { BECKWITH } from './coordinator/reporter/launchers.js';
+
 export function overallFull(activeRuns: number, runCeiling: number): boolean {
   return activeRuns >= runCeiling;
 }
@@ -7,6 +9,6 @@ export function repoFull(project: string, activeProjects: readonly string[], run
   return running >= runCeiling;
 }
 
-export function localRuns<Run extends { onBeckwith?: true }>(runs: readonly Run[]): Run[] {
-  return runs.filter((run) => run.onBeckwith !== true);
+export function localRuns<Run extends { server: string }>(runs: readonly Run[]): Run[] {
+  return runs.filter((run) => run.server !== BECKWITH);
 }

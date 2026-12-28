@@ -274,7 +274,7 @@ test('4th autonomous attempt in 24h → capped', async () => {
 
 test('busy project skipped', async () => {
   const s = setup();
-  const active: RunSummary[] = [{ runId: 'r1', project: 'overpour', ticket: 'X-1', directiveId: 0, status: 'running', startedAt: NOW.toISOString() }];
+  const active: RunSummary[] = [{ runId: 'r1', project: 'overpour', ticket: 'X-1', directiveId: 0, status: 'running', server: 'jonas', startedAt: NOW.toISOString() }];
   const ready = { pour: [ticket('P-1', 'pour', 2)], vivi: [ticket('V-1', 'vivi', 2)] };
   const candidates = await s.run({ ready, active });
   assert.deepEqual(candidates.map((c) => c.ticket), ['V-1']);

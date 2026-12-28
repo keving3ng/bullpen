@@ -44,7 +44,7 @@ function apiDeps(db: DatabaseSync, redactor: Redactor, now: () => Date, usage: U
     db,
     redactor,
     now,
-    activeRuns: () => [{ runId: 'run-active', project: 'alpha', ticket: 'ALPHA-1', directiveId: 0, status: 'running', startedAt: new Date(NOW_MS - 12 * 60_000).toISOString() }],
+    activeRuns: () => [{ runId: 'run-active', project: 'alpha', ticket: 'ALPHA-1', directiveId: 0, status: 'running', server: 'jonas', startedAt: new Date(NOW_MS - 12 * 60_000).toISOString() }],
     usage: () => usage, apiCredit,
     liveSettings: () => liveOverrideStatus(db, { limits: { daytime: 2, sprint: 4 }, tz: 'America/Toronto', now }),
     serviceKeys: ['alpha-svc', 'beta-svc', 'gamma-svc'],

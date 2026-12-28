@@ -576,6 +576,7 @@ export function createWorkbenchSpendReader(opts: WorkbenchClientOptions): () => 
 
 export interface DispatchRecord {
   runId: string;
+  server: string;
   directiveId: number;
   model: string;
   trigger: 'auto' | 'tap';
@@ -616,7 +617,7 @@ export function createWorkbenchAuditWriter(opts: WorkbenchClientOptions): Workbe
   return {
     async recordDispatch(ticketId, record) {
       const body: JsonRecord = {
-        machine: AUDIT_MACHINE, coordinator: AUDIT_COORDINATOR, model: record.model, effort: AUDIT_EFFORT, phase: AUDIT_PHASE,
+        machine: record.server, coordinator: AUDIT_COORDINATOR, model: record.model, effort: AUDIT_EFFORT, phase: AUDIT_PHASE,
         run_id: record.runId, directive: String(record.directiveId), trigger: record.trigger, outcome: record.outcome,
         ...(record.reason === undefined ? {} : { reason: record.reason }),
       };

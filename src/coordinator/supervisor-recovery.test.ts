@@ -23,6 +23,7 @@ import type { Rebuilt } from './run-rebuild.js';
 import type { DispatchRequest } from './supervisor.js';
 import type { LiveCheckOutcome } from './live-check.js';
 import { upsertHold } from '../store/holds.js';
+import { listRecentRuns } from '../store/runs.js';
 import { DEPLOY_RETRY_ACTION, retryPendingDeploys } from './deploy-retry.js';
 import type { DeployRetryDeps } from './deploy-retry.js';
 import { isBarredFromRedeploy } from '../dispatch-authority.js';
@@ -959,12 +960,13 @@ test('BULLPEN-653: after a restart, container commits that cannot be applied blo
 
 test('BULLPEN-661: after a restart, commits from a beckwith run are not put in a checkout, and its ticket is blocked', async (t) => {
   const { h, bundle, git, exit } = await restartedWork(t);
-  h.db.prepare("UPDATE runs SET launcher_target = 'beckwith', bullpen_pushes = 1 WHERE id = 'old-run'").run();
+  h.db.prepare("UPDATE runs SET launcher_target = 'beckwith', server = 'beckwith', bullpen_pushes = 1 WHERE id = 'old-run'").run();
   exit({ bundle });
   await h.sup.reconcileOnStartup();
   assert.equal(await git(['branch', '--list', 'bullpen-saved/*']), '');
   assert.equal(h.wbCalls.some((call) => call.method === 'release'), false);
   assert.match(blockerWrites(h), /commits from beckwith are only in the saved output of agent run agent-old/);
+  assert.deepEqual(listRecentRuns(h.db, { limit: 5 }).map((run) => [run.runId, run.server]), [['old-run', 'beckwith']], 'BULLPEN-725: the server is kept across a restart');
 });
 
 for (const [heartbeatError, status, message] of [[0, 'blocked', /^heartbeat failed/], [409, 'lost_claim', /^Workbench lease lost while waiting/]] as const) {

@@ -87,7 +87,7 @@ import type { RemoteAttemptInput, RemoteRuntime } from './reporter/remote-attemp
 import { BeckwithPlacement } from './reporter/beckwith.js';
 import type { BeckwithTarget } from './reporter/beckwith.js';
 import { beckwithProjectOf } from './reporter/beckwith-projects.js';
-import { BECKWITH } from './reporter/launchers.js';
+import { BECKWITH, JONAS } from './reporter/launchers.js';
 import { localRuns } from '../repo-limit.js';
 import { applyFiles, buildWorkspace } from './reporter/container-files.js';
 import type { CommitCheckout, ContainerCheckout } from './reporter/container-files.js';
@@ -157,7 +157,7 @@ import type { BillingAdmission, BillingConfirmation, DispatchRefusal } from './d
 import { deadlockPromptNote } from './reviewer-deadlock.js';
 import type { EditResult, Notice } from '../messaging/notifier.js';
 import { AwaitingDeploys } from './awaiting-deploy.js';
-import { AWAITING_DEPLOY_STATUS } from '../store/runs.js';
+import { AWAITING_DEPLOY_STATUS, serverOf } from '../store/runs.js';
 import type { AwaitingDecision, AwaitingRow } from './awaiting-deploy.js';
 import { SelfDeployHandoff } from './self-deploy-handoff.js';
 import type { SelfDeployRun } from './self-deploy-handoff.js';
@@ -200,12 +200,12 @@ import { SerialQueue } from '../async.js';
 export type { ChildProcessLike } from './attempt.js';
 
 export interface RunSummary {
-  onBeckwith?: true;
   runId: string;
   project: string;
   ticket: string;
   directiveId: number;
   status: string;
+  server: string;
   startedAt: string;
 }
 
@@ -322,6 +322,10 @@ export function heldBranchFor(ticketId: string): string {
 const CLAIM_FAILED_MODEL = 'none';
 const AUDIT_REASON_MAX_CHARS = 500;
 const GUARDED_CHECK_DIR_NAME = 'guarded-push';
+function serverOfRun(run: { beckwith?: BeckwithTarget | undefined }): string {
+  return run.beckwith === undefined ? JONAS : BECKWITH;
+}
+
 const RETURNED_BUNDLE_MODE = 0o600;
 const GUARDED_CHECK_DIR_MODE = 0o700;
 
@@ -1233,8 +1237,8 @@ export class Supervisor {
       ticket: run.ticketId,
       directiveId: run.directive.id,
       status: 'running',
+      server: serverOfRun(run),
       startedAt: run.startedAt,
-      ...(run.beckwith === undefined ? {} : { onBeckwith: true as const }),
     }));
   }
 
@@ -1419,8 +1423,8 @@ export class Supervisor {
     const paths = runPaths(this.deps.config.dataDir, project.name, ticketId, runId, sandboxOf(project));
     const startedAt = this.deps.now().toISOString();
     this.deps.db
-      .prepare("INSERT INTO runs (id, project, ticket, directive, status, worktree, started_at, keg_credential_id, cost_complete, started_by, launcher_target, bullpen_pushes) VALUES (?, ?, ?, ?, 'running', ?, ?, ?, 1, ?, ?, ?)")
-      .run(runId, project.name, ticketId, directive.id, paths.workDir, startedAt, credential.mintedId ?? null, request.autonomous ? 'auto' : 'tap', request.beckwith === undefined ? null : BECKWITH, request.beckwith?.bullpenPushes === true ? 1 : null);
+      .prepare("INSERT INTO runs (id, project, ticket, directive, status, worktree, started_at, keg_credential_id, cost_complete, started_by, launcher_target, bullpen_pushes, server) VALUES (?, ?, ?, ?, 'running', ?, ?, ?, 1, ?, ?, ?, ?)")
+      .run(runId, project.name, ticketId, directive.id, paths.workDir, startedAt, credential.mintedId ?? null, request.autonomous ? 'auto' : 'tap', request.beckwith === undefined ? null : BECKWITH, request.beckwith?.bullpenPushes === true ? 1 : null, serverOfRun(request));
     const agent = coordinatorAgent(project.name, ticketId);
     const wb = this.deps.workbench(agent);
     const run: ActiveRun = {
@@ -1585,7 +1589,7 @@ export class Supervisor {
     const row = this.deps.db.prepare('SELECT status FROM runs WHERE id = ?').get(run.runId);
     const status = row === undefined ? undefined : String(row['status']);
     if (status === undefined || status === 'running' || status === AWAITING_DEPLOY_STATUS) return;
-    const summary = { runId: run.runId, project: run.project.name, ticket: run.ticketId, directiveId: run.directive.id, status, startedAt: run.startedAt };
+    const summary = { runId: run.runId, project: run.project.name, ticket: run.ticketId, directiveId: run.directive.id, status, server: serverOfRun(run), startedAt: run.startedAt };
     this.callOnRunEnd(summary, this.contextOf(run));
   }
 
@@ -2757,7 +2761,7 @@ export class Supervisor {
     if (audit === undefined) return;
     run.dispatchRecorded = true;
     try {
-      await audit.recordDispatch(run.ticketId, { runId: run.runId, directiveId: run.directive.id, trigger: run.trigger, ...entry });
+      await audit.recordDispatch(run.ticketId, { runId: run.runId, server: serverOfRun(run), directiveId: run.directive.id, trigger: run.trigger, ...entry });
     } catch (error) {
       this.runEvent(run, 'warn', { runId: run.runId, stage: 'workbench_audit', message: `record_dispatch failed: ${errorMessage(error)}` });
     }
@@ -3322,8 +3326,8 @@ export class Supervisor {
     this.endRow(row.id, status, outcome);
     this.event('run_end', { ...context, payload: { runId: row.id, status, outcome } });
     if (row.keg_credential_id !== null) await this.revokeMintedCredential(runContext, row.keg_credential_id);
-    const directive = this.deps.db.prepare('SELECT directive FROM runs WHERE id = ?').get(row.id);
-    const summary = { runId: row.id, project: row.project, ticket: row.ticket, directiveId: Number(directive?.['directive'] ?? 0), status, startedAt: row.started_at };
+    const directive = this.deps.db.prepare('SELECT directive, server FROM runs WHERE id = ?').get(row.id);
+    const summary = { runId: row.id, project: row.project, ticket: row.ticket, directiveId: Number(directive?.['directive'] ?? 0), status, server: serverOf({ ...directive }), startedAt: row.started_at };
     this.callOnRunEnd(summary, runContext);
     await this.noteEndVersion(row.project, row.ticket);
   }
