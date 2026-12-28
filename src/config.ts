@@ -6,7 +6,7 @@ import type { GrantPeriod } from './usage/credit-window.js';
 import type { FailoverCaps } from './usage/failover.js';
 import { isIP } from 'node:net';
 import { BECKWITH_REFUSED_PROJECTS, BECKWITH_REFUSED_WORKBENCH_PROJECTS } from './coordinator/reporter/beckwith-projects.js';
-import { isWildcardHost, sourceAllowlist } from './coordinator/reporter/source-allowlist.js';
+import { assertBindRange, isWildcardHost, sourceAllowlist } from './coordinator/reporter/source-allowlist.js';
 import { errorMessage } from './errors.js';
 import { z } from 'zod';
 import { parsePrivateTerms } from './blog/check.js';
@@ -725,6 +725,11 @@ function listenerSettings(values: ContainerValues, required: boolean): Pick<AppC
     sourceAllowlist(sources);
   } catch (error) {
     throw new ConfigError(`BULLPEN_AGENT_SOURCES: ${errorMessage(error)}`, { cause: error });
+  }
+  try {
+    assertBindRange(bind);
+  } catch (error) {
+    throw new ConfigError(`BULLPEN_AGENT_BIND: ${errorMessage(error)}`, { cause: error });
   }
   return { ...port, agentBind: bind, agentSources: sources };
 }
