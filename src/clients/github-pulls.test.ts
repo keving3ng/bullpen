@@ -174,3 +174,48 @@ test('BULLPEN-134: ui-smoke proof needs the commit\'s ui-smoke job passed and it
     else assert.deepEqual(proof, expected, name);
   }
 });
+
+function privateRepoFetch(answers: { runs: unknown; jobs?: unknown[]; status?: unknown[]; artifacts?: unknown[] }): typeof fetch {
+  return (async (input: string | URL | Request) => {
+    const path = String(input);
+    if (path.includes('/check-runs')) return new Response('', { status: 403 });
+    if (path.includes('/actions/artifacts')) return Response.json({ artifacts: answers.artifacts ?? [] });
+    if (path.includes('/jobs')) return Response.json({ jobs: answers.jobs ?? [] });
+    if (path.endsWith('/status')) return Response.json({ statuses: answers.status ?? [] });
+    assert.ok(path.includes('/actions/runs?head_sha='), path);
+    return answers.runs === 403 ? new Response('', { status: 403 }) : Response.json(answers.runs);
+  }) as typeof fetch;
+}
+
+const PRIVATE_SHA = 'c'.repeat(40);
+const oneRun = (conclusion: string | null): unknown => ({ workflow_runs: [{ id: 5, name: 'CI', conclusion }] });
+
+test('BULLPEN-655: when check runs answer 403, failures are read from Actions runs, jobs and commit statuses', async () => {
+  const cases: Array<[string, Parameters<typeof privateRepoFetch>[0], string[] | RegExp]> = [
+    ['failed job while the run is still going', { runs: oneRun(null), jobs: [{ name: 'test', conclusion: 'failure' }, { name: 'lint', conclusion: 'success' }] }, ['test']],
+    ['run that failed to start has no jobs', { runs: oneRun('startup_failure') }, ['CI']],
+    ['failed commit status', { runs: { workflow_runs: [] }, status: [{ context: 'deploy', state: 'failure' }] }, ['deploy']],
+    ['nothing reported', { runs: { workflow_runs: [] } }, []],
+    ['Actions refused too', { runs: 403 }, /HTTP 403 .*actions\/runs/],
+    ['unreadable Actions answer', { runs: {} }, /no workflow_runs/],
+  ];
+  for (const [name, answers, expected] of cases) {
+    const reading = createGitHubPullReader({ fetch: privateRepoFetch(answers) }).readChecks(SLUG, PRIVATE_SHA, 'token');
+    if (expected instanceof RegExp) await assert.rejects(reading, expected, name);
+    else assert.deepEqual(await reading, { failed: expected }, name);
+  }
+});
+
+test('BULLPEN-655: when check runs answer 403, the ui-smoke proof comes from the Actions job of that name', async () => {
+  const artifacts = [{ id: 8, name: 'ui-smoke', workflow_run: { id: 5, head_sha: PRIVATE_SHA, head_branch: 'main' } }];
+  const job = (name: string, conclusion: string): unknown => ({ id: 1, name, status: 'completed', conclusion });
+  const cases: Array<[string, unknown[], string]> = [
+    ['passed', [job('ui-smoke', 'success')], 'passed'],
+    ['failed', [job('ui-smoke', 'failure')], 'failed'],
+    ['only another job passed', [job('test', 'success')], 'pending'],
+  ];
+  for (const [name, jobs, expected] of cases) {
+    const proof = await githubUiSmokeProof({ fetch: privateRepoFetch({ runs: oneRun('success'), jobs, artifacts }) }, SLUG, PRIVATE_SHA, 'token');
+    assert.equal(proof.kind, expected, name);
+  }
+});

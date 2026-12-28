@@ -8,6 +8,8 @@ const PR_NUMBER = /^[1-9]\d{0,9}$/;
 const FAILED_CHECK_CONCLUSIONS = new Set(['failure', 'timed_out', 'cancelled', 'action_required', 'startup_failure', 'stale']);
 const FAILED_STATUS_STATES = new Set(['failure', 'error']);
 const CHECK_RUNS_PAGE_SIZE = 100;
+const ACTIONS_PAGE_SIZE = 100;
+const FORBIDDEN = 403;
 
 export interface RepoSlug {
   owner: string;
@@ -169,42 +171,33 @@ export interface GitHubPullReaderOptions {
 }
 
 export function createGitHubPullReader(options: GitHubPullReaderOptions): GitHubPullReader {
-  const api = options.apiUrl ?? GITHUB_API;
-  async function get(path: string, token: string): Promise<unknown> {
-    const response = await options.fetch(`${api}${path}`, {
-      method: 'GET',
-      headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}`, 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'bullpen' },
-      signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS),
-    });
-    if (!response.ok) throw new Error(`GitHub HTTP ${response.status} for ${path.split('?')[0]}`);
-    return response.json();
-  }
   return {
     async readPull(ref, token) {
-      return pullViewFromJson(await get(`/repos/${slugText(ref.slug)}/pulls/${ref.number}`, token));
+      return pullViewFromJson(await githubGetter(options, token)(`/repos/${slugText(ref.slug)}/pulls/${ref.number}`));
     },
     async readChecks(slug, sha, token) {
       if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error('head sha is not a commit id');
-      const base = `/repos/${slugText(slug)}/commits/${sha}`;
-      const runs = failedCheckRuns(await get(`${base}/check-runs?per_page=${CHECK_RUNS_PAGE_SIZE}`, token));
-      const statuses = failedStatuses(await get(`${base}/status`, token));
+      const get = githubGetter(options, token);
+      const runs = await failedRunsOf(get, slug, sha);
+      const statuses = failedStatuses(await get(`/repos/${slugText(slug)}/commits/${sha}/status`));
       return { failed: [...runs, ...statuses] };
     },
     async directMainCommits(slug, base, head, token) {
       if (!SHA_PATTERN.test(base) || !SHA_PATTERN.test(head)) throw new Error('main heads are not commit ids');
+      const get = githubGetter(options, token);
       const direct: string[] = [];
       let sha: string | undefined = head;
       for (let steps = 0; sha !== base; steps += 1) {
         if (sha === undefined || steps >= MAX_MAIN_WALK) throw new Error(`main's history from ${head} does not reach ${base} within ${MAX_MAIN_WALK} commits`);
         if (!SHA_PATTERN.test(sha)) throw new Error('GitHub returned a parent that is not a commit id');
         const path = `/repos/${slugText(slug)}/commits/${sha}`;
-        if (!isPullMergeCommit(await get(`${path}/pulls`, token), sha)) direct.push(sha);
-        sha = firstParentOf(await get(path, token));
+        if (!isPullMergeCommit(await get(`${path}/pulls`), sha)) direct.push(sha);
+        sha = firstParentOf(await get(path));
       }
       return direct;
     },
     async openPullUrls(slug, head, token) {
-      const listed = await get(`/repos/${slugText(slug)}/pulls?state=open&head=${encodeURIComponent(`${slug.owner}:${head}`)}`, token);
+      const listed = await githubGetter(options, token)(`/repos/${slugText(slug)}/pulls?state=open&head=${encodeURIComponent(`${slug.owner}:${head}`)}`);
       if (!Array.isArray(listed)) throw new Error('GitHub pull list is not a list');
       return listed.map((pull) => pullUrlOf({ slug, number: openedPullNumber(pull) }));
     },
@@ -262,7 +255,15 @@ export function createGitHubPullOpener(options: GitHubPullReaderOptions): GitHub
   };
 }
 
-function githubGetter(options: GitHubPullReaderOptions, token: string): (path: string) => Promise<unknown> {
+class GitHubHttpError extends Error {
+  constructor(readonly status: number, path: string) {
+    super(`GitHub HTTP ${status} for ${path.split('?')[0]}`);
+  }
+}
+
+type GitHubGet = (path: string) => Promise<unknown>;
+
+function githubGetter(options: GitHubPullReaderOptions, token: string): GitHubGet {
   const api = options.apiUrl ?? GITHUB_API;
   return async (path) => {
     const response = await options.fetch(`${api}${path}`, {
@@ -270,9 +271,59 @@ function githubGetter(options: GitHubPullReaderOptions, token: string): (path: s
       headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}`, 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'bullpen' },
       signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS),
     });
-    if (!response.ok) throw new Error(`GitHub HTTP ${response.status} for ${path.split('?')[0]}`);
+    if (!response.ok) throw new GitHubHttpError(response.status, path);
     return response.json();
   };
+}
+
+function isForbidden(error: unknown): boolean {
+  return error instanceof GitHubHttpError && error.status === FORBIDDEN;
+}
+
+interface ActionsRun {
+  run: Record<string, unknown>;
+  jobs: Record<string, unknown>[];
+}
+
+function recordsAt(raw: unknown, key: string): Record<string, unknown>[] {
+  if (!isRecord(raw) || !Array.isArray(raw[key])) throw new Error(`GitHub Actions response has no ${key}`);
+  return raw[key].filter(isRecord);
+}
+
+async function actionsRunsOf(get: GitHubGet, slug: RepoSlug, sha: string): Promise<ActionsRun[]> {
+  const base = `/repos/${slugText(slug)}/actions/runs`;
+  const runs = recordsAt(await get(`${base}?head_sha=${sha}&per_page=${ACTIONS_PAGE_SIZE}`), 'workflow_runs');
+  const read: ActionsRun[] = [];
+  for (const run of runs) {
+    const id = run['id'];
+    if (typeof id !== 'number' || !Number.isSafeInteger(id)) throw new Error('GitHub Actions run has no id');
+    read.push({ run, jobs: recordsAt(await get(`${base}/${id}/jobs?per_page=${ACTIONS_PAGE_SIZE}`), 'jobs') });
+  }
+  return read;
+}
+
+function failedActionsNames({ run, jobs }: ActionsRun): string[] {
+  const failedJobs = failedCheckRuns({ check_runs: jobs });
+  return failedJobs.length > 0 ? failedJobs : failedCheckRuns({ check_runs: [run] });
+}
+
+async function failedRunsOf(get: GitHubGet, slug: RepoSlug, sha: string): Promise<string[]> {
+  try {
+    return failedCheckRuns(await get(`/repos/${slugText(slug)}/commits/${sha}/check-runs?per_page=${CHECK_RUNS_PAGE_SIZE}`));
+  } catch (error) {
+    if (!isForbidden(error)) throw error;
+  }
+  return (await actionsRunsOf(get, slug, sha)).flatMap(failedActionsNames);
+}
+
+async function uiSmokeChecksOf(get: GitHubGet, slug: RepoSlug, sha: string): Promise<Record<string, unknown>[]> {
+  try {
+    const raw = await get(`/repos/${slugText(slug)}/commits/${sha}/check-runs?check_name=${UI_SMOKE_NAME}&per_page=${CHECK_RUNS_PAGE_SIZE}`);
+    return (isRecord(raw) && Array.isArray(raw['check_runs']) ? raw['check_runs'] : []).filter(isRecord);
+  } catch (error) {
+    if (!isForbidden(error)) throw error;
+  }
+  return (await actionsRunsOf(get, slug, sha)).flatMap(({ jobs }) => jobs.filter((job) => job['name'] === UI_SMOKE_NAME));
 }
 
 const DEPLOYED_STATES: readonly string[] = ['success', 'inactive'];
@@ -331,8 +382,7 @@ function artifactsOf(raw: unknown, slug: RepoSlug): ArtifactView[] {
 export async function githubUiSmokeProof(options: GitHubPullReaderOptions, slug: RepoSlug, sha: string, token: string): Promise<UiSmokeProof> {
   if (!SHA_PATTERN.test(sha)) return { kind: 'failed', reason: `${sha} is not a full commit` };
   const get = githubGetter(options, token);
-  const runs = await get(`/repos/${slugText(slug)}/commits/${sha}/check-runs?check_name=${UI_SMOKE_NAME}&per_page=${CHECK_RUNS_PAGE_SIZE}`);
-  const checks = (isRecord(runs) && Array.isArray(runs['check_runs']) ? runs['check_runs'] : []).filter(isRecord);
+  const checks = await uiSmokeChecksOf(get, slug, sha);
   const newest = checks.reduce<Record<string, unknown> | undefined>((best, check) => (typeof check['id'] === 'number' && (best === undefined || check['id'] > (best['id'] as number)) ? check : best), undefined);
   if (newest === undefined) return { kind: 'pending', reason: `GitHub shows no ${UI_SMOKE_NAME} job for commit ${sha} yet` };
   if (newest['status'] !== 'completed') return { kind: 'pending', reason: `the ${UI_SMOKE_NAME} job for commit ${sha} has not finished` };

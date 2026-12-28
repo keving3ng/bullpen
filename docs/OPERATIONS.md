@@ -139,6 +139,9 @@ shutdown. If main moved, it walks main's first parents back (at most 50) through
 the merge commit of a merged pull request into main. Otherwise, or when this cannot be checked, the run is blocked
 naming the commits (`warn` event, `stage: pr_main_pushed`). Kevin pushing main during the run blocks it too, by design.
 Every failed check run or commit status blocks the PR, including a check the ruleset does not require.
+A fine-grained token cannot read check runs on a private repo (HTTP 403). Bullpen then reads the commit's Actions
+runs and their jobs instead (the token needs Actions read), so check runs posted by other GitHub Apps are not seen
+there: such a failure does not block the PR unless it is also a commit status.
 
 No two projects may name the same `github_token_secret`.
 
@@ -1079,7 +1082,8 @@ pull request of a PR-mode project. Docs projects and `none` projects are never c
    a reason that was (say, a stale Instagram collection) does not. A body with no `reasons` list blocks; with no
    reading from before (it failed, or the check runs later from a merged pull request), any reason blocks. The health
    URL must answer 2xx for this proof too.
-   `ui_smoke`: the commit's `ui-smoke` CI job (check run of that name) must have passed and its `ui-smoke`
+   `ui_smoke`: the commit's `ui-smoke` CI job (check run of that name, or the Actions job of that name when check
+   runs answer 403) must have passed and its `ui-smoke`
    artifact (screenshots of every route at two widths, and `report.json`) must still be kept, polled like a push
    deploy (every minute, up to 15 minutes; the newest run of the job decides, a failed one blocks at once, and a
    GitHub server error or timeout is retried until the deadline; a refusal such as 401, 403 or 404 blocks at once). Only
