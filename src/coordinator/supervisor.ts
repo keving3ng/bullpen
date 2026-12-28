@@ -95,7 +95,7 @@ import { lessonsFor } from '../lessons/store.js';
 import { githubAuthReason, GithubCredentialError, isGithubAuthFailure, prototypeRepoCredential, recordGithubAuthFailure } from './credential-pause.js';
 import { outageOf, recordOutageFailure } from '../outage-retry.js';
 import { fileCheckTicketIfRecurring, isCheckFix, missingCheckNote, ticketWasBlockedBefore } from './check-loop.js';
-import { applyDecisionToWorkbench, FINAL_STATUS, outcomeEventFor } from './finalize.js';
+import { applyDecisionToWorkbench, blockUnclaimedStopped, FINAL_STATUS, outcomeEventFor } from './finalize.js';
 import { beginFinishing, resumeFinish, savedFinish, UNFINISHED_REASON } from './finish-journal.js';
 import type { SavedFinish } from './finish-journal.js';
 import { continueDelivery, recoverPush } from './resume-delivery.js';
@@ -1018,15 +1018,28 @@ export class Supervisor {
   }
 
   async stop(runId: string, reason: string): Promise<void> {
-    const ended = this.retrying.get(runId);
-    if (ended !== undefined) {
-      this.retrying.delete(runId);
-      await ended.finished;
-      return;
-    }
+    const owing = this.retrying.get(runId) ?? this.active.get(runId);
+    if (owing?.openRouterRetry !== undefined && owing.apiCreditUsedUp && reason !== SHUTDOWN_REASON) return this.stopOwingRetry(owing, reason);
     const run = this.requireRun(runId);
     this.terminate(run, reason === SHUTDOWN_REASON ? { kind: 'shutdown' } : { kind: 'stopped', reason });
     await run.finished;
+  }
+
+  private async stopOwingRetry(run: ActiveRun, reason: string): Promise<void> {
+    run.openRouterRetry = undefined;
+    this.retrying.delete(run.runId);
+    await run.finished;
+    const target = { wb: run.wb, ticketId: run.ticketId, claimToken: undefined, redact: (text: string): string => this.deps.redactor.redact(text), retryDelayMs: this.finalizeBackoffMs };
+    try {
+      await blockUnclaimedStopped(target, reason);
+    } catch (error) {
+      this.runEvent(run, 'error', { runId: run.runId, stage: 'stop', message: errorMessage(error) });
+      throw error;
+    }
+    const endReason = this.deps.redactor.redact(reason);
+    this.endRow(run.runId, FINAL_STATUS.stopped, 'stopped', endReason);
+    this.runEvent(run, 'run_end', { runId: run.runId, status: FINAL_STATUS.stopped, outcome: 'stopped', reason: endReason });
+    await this.noteEndVersion(run.project.name, run.ticketId);
   }
 
   async message(runId: string, text: string): Promise<void> {

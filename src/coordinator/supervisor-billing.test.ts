@@ -445,6 +445,43 @@ test('BULLPEN-160: no OpenRouter retry starts once shutdown began or Kevin stopp
   }
 });
 
+test('BULLPEN-160: stopping a run that owes a retry blocks its ticket like any stop, and says so when it cannot', async () => {
+  const cases: [string, 'run still ending' | 'run end', string, number[], boolean, string | undefined][] = [
+    ['stop while the run is still ending', 'run still ending', 'stop it', [], true, undefined],
+    ['stop as the run ends', 'run end', 'stop it', [], true, undefined],
+    ['the block cannot be written', 'run end', 'stop it', [400], false, 'update failed 400'],
+    ['shutdown', 'run end', 'shutdown', [], false, 'no active run'],
+  ];
+  for (const [label, when, reason, updateErrors, blocks, failure] of cases) {
+    let firstRunId = '';
+    const writeRefused = updateErrors.length > 0;
+    let outcome: Promise<string | undefined> | undefined;
+    const act = (): void => {
+      outcome ??= h.sup.stop(firstRunId, reason).then(() => undefined, (error: Error) => error.message);
+    };
+    const h: Harness = billingFailure(BOTH_TIERS, { updateErrors, ...(when === 'run end' ? { onRunEnd: (run) => { firstRunId = run.runId; act(); } } : {}) });
+    if (when === 'run still ending') {
+      const supervisor = h.sup;
+      const revoke = supervisor['revokeRunCredential'].bind(supervisor);
+      supervisor['revokeRunCredential'] = (run) => {
+        firstRunId = run.runId;
+        act();
+        return revoke(run);
+      };
+    }
+    const guard = await h.sup.dispatch(KEVIN_NAMED);
+    await h.sup.whenIdle(guard.runId ?? '');
+    const message = await outcome;
+    if (failure === undefined) assert.equal(message, undefined, label);
+    else assert.ok(message?.includes(failure), `${label}: ${message}`);
+    assert.equal(h.spawns.length, 1, label);
+    const patches = h.wbCalls.filter((c) => c.method === 'updateTicket').map((c) => JSON.stringify(c.args));
+    assert.equal(patches.some((patch) => patch.includes('Run stopped: stop it')), blocks || writeRefused, label);
+    assert.equal(h.events().some((e) => e.kind === 'run_end' && e.payload['outcome'] === 'stopped'), blocks, label);
+    assert.equal(h.runRow(guard.runId ?? '')?.['status'] === 'stopped', blocks, label);
+  }
+});
+
 test('BULLPEN-159: a rate limit on the API credit requeues the ticket and never pauses the subscription', async () => {
   const paused = recordingPacer(PAUSED);
   const h = makeHarness({ fixture: 'stream-limit-error.jsonl', exit: 1, pacer: () => paused.pacer, failoverCaps: API_CREDIT_ONLY });

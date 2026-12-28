@@ -271,8 +271,16 @@ async function updateOnce(wb: FinalizeTarget['wb'], ticketId: string, patchOf: P
   }
 }
 
+function stoppedBlocker(target: FinalizeTarget, reason: string): Record<string, unknown> {
+  return { cause: STOPPED_CAUSE, reason: target.redact(`Run stopped: ${reason}`), resolution: STOPPED_RESOLUTION };
+}
+
+export async function blockUnclaimedStopped(target: FinalizeTarget, reason: string): Promise<void> {
+  await updateWithRetry(target, { status: 'blocked', blocker: stoppedBlocker(target, reason) });
+}
+
 async function blockStopped(target: FinalizeTarget, reason: string): Promise<void> {
-  const blocker = { cause: STOPPED_CAUSE, reason: target.redact(`Run stopped: ${reason}`), resolution: STOPPED_RESOLUTION };
+  const blocker = stoppedBlocker(target, reason);
   try {
     await updateWithRetry(target, { status: 'blocked', blocker });
   } catch {
