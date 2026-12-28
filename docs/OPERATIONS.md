@@ -999,10 +999,10 @@ before those sentences (BULLPEN-483), since `minor_only` alone reads as "only sm
 
 The sentences are written into the self-deploy record (`notes`), checked again and stored on the release
 (`self_releases.notes`). Bullpen's "waits for your tap" notice and its "update is live and healthy" notice show the
-same lines, so Kevin reads the same words before and after. Each non-blocking `important` finding of a release Keg
-accepted is filed as a Workbench ticket in Bullpen's project (`needs_spec`, label `release-finding`, priority 2,
-"Linked to BULLPEN-x": the ticket the reviewer named, else the release's anchor), once per head and finding (event
-`release_finding_filed`). `minor` findings file no ticket and are only recorded as `release_minor_note` events
+same lines, so Kevin reads the same words before and after. The non-blocking `important` findings of a release Keg
+accepted are filed as one Workbench ticket per source ticket in Bullpen's project (`needs_spec`, label
+`release-finding`, priority 2, "Linked to BULLPEN-x": the ticket the reviewer named, else the release's anchor), each
+finding listed, once per head and set of findings (BULLPEN-695, event `release_finding_filed`). `minor` findings file no ticket and are only recorded as `release_minor_note` events
 (BULLPEN-535). Neither goes into a message to Kevin. Blocking findings still go back to the held tickets
 as before.
 

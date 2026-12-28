@@ -1483,25 +1483,23 @@ export class ReleaseJob {
   }
 
   private async fileAdvisoryFindings(row: ReleaseRow, plan: Plan, output: string): Promise<void> {
-    for (const finding of parsedFindings(output).filter((found) => !found.blocking)) {
-      const cause = finding.ticket !== undefined && plan.tickets.includes(finding.ticket) ? finding.ticket : plan.anchor;
-      if (finding.severity === 'minor') {
-        this.event('deploy', { stage: 'release_minor_note', release: row.id, cause, finding: finding.text });
-        continue;
-      }
-      const digest = createHash('sha256').update(`${row.head}\n${finding.text}`).digest('hex').slice(0, 24);
+    for (const [cause, findings] of this.advisoryFindingsByCause(row, plan, output)) {
+      const digest = createHash('sha256').update([row.head, ...findings.map((finding) => finding.text)].join('\n')).digest('hex').slice(0, 24);
+      const more = findings.length > 1 ? ` (+${findings.length - 1} more)` : '';
       try {
         const filed = await this.deps.workbench.createTicket({
           projectId: this.deps.workbenchProject,
-          title: `Release reviewer note on ${cause}: ${oneLine(headline(finding), FINDING_TITLE_CHARS)}`,
+          title: `Release reviewer note on ${cause}: ${oneLine(headline(findings[0]), FINDING_TITLE_CHARS)}${more}`,
           description: [
             `Linked to ${cause}: the release reviewer found this in its change when main shipped at ${row.head}.`,
-            'The change shipped. This finding is for agents: fix it, or close this with the reason it does not apply. It is never shown to Kevin.',
+            findings.length > 1
+              ? 'The change shipped. These findings are for agents: fix each one, or say here why it does not apply. They are never shown to Kevin.'
+              : 'The change shipped. This finding is for agents: fix it, or close this with the reason it does not apply. It is never shown to Kevin.',
             UNRUN_COMMAND_NOTE,
             '',
-            `Finding: ${finding.text}`,
+            ...findings.map((finding) => `Finding: ${finding.text}`),
           ].join('\n'),
-          acceptance: `- The finding is fixed in the code, or this ticket is closed with the reason it does not apply.\n- Related: ${cause}.`,
+          acceptance: `- Each finding listed is fixed in the code, or this ticket says why it does not apply.\n- Related: ${cause}.`,
           labels: [FINDING_LABEL],
           status: 'needs_spec',
           priority: IMPORTANT_FINDING_PRIORITY,
@@ -1509,9 +1507,24 @@ export class ReleaseJob {
         });
         this.event('deploy', { stage: REVIEWER_FILED_STAGES.finding, release: row.id, cause, filed: filed.id, digest: checkDigest(filed) });
       } catch (error) {
-        this.event('error', { stage: 'release_finding_file', release: row.id, cause, message: errorMessage(error) });
+        this.event('error', { stage: 'release_finding_file', release: row.id, cause, findings: findings.map((finding) => finding.text), message: errorMessage(error) });
       }
     }
+  }
+
+  private advisoryFindingsByCause(row: ReleaseRow, plan: Plan, output: string): Map<string, [ParsedFinding, ...ParsedFinding[]]> {
+    const byCause = new Map<string, [ParsedFinding, ...ParsedFinding[]]>();
+    for (const finding of parsedFindings(output).filter((found) => !found.blocking)) {
+      const cause = finding.ticket !== undefined && plan.tickets.includes(finding.ticket) ? finding.ticket : plan.anchor;
+      if (finding.severity === 'minor') {
+        this.event('deploy', { stage: 'release_minor_note', release: row.id, cause, finding: finding.text });
+        continue;
+      }
+      const grouped = byCause.get(cause);
+      if (grouped === undefined) byCause.set(cause, [finding]);
+      else grouped.push(finding);
+    }
+    return byCause;
   }
 
   private async fileUnreachableItems(row: ReleaseRow, plan: Plan, output: string): Promise<void> {

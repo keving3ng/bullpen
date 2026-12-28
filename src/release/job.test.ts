@@ -1237,6 +1237,15 @@ test('BULLPEN-208: important findings become tickets linked to their cause, and 
   }
 });
 
+test('BULLPEN-695: the important findings of one source ticket are filed as one ticket that lists every one', async () => {
+  const output = ['src/y.ts:2: retries forever', 'src/z.ts:7: drops the reply'].map((text) => `reviewer important [BULLPEN-127] (unverified, other, not blocking): ${text}`).concat('reviewer important [BULLPEN-95] (unverified, other, not blocking): src/x.ts:1: counts twice', '{"state":"succeeded"}').join('\n');
+  const h = setup({ outcome: { step: 'self-deploy', code: 0, output } });
+  await h.beats(3);
+  assert.deepEqual(h.filed.map((ticket) => ticket.title), ['Release reviewer note on BULLPEN-127: src/y.ts:2: retries forever (+1 more)', 'Release reviewer note on BULLPEN-95: src/x.ts:1: counts twice']);
+  assert.deepEqual(h.filed[0]?.description.split('\n').filter((line) => line.startsWith('Finding: ')), ['Finding: src/y.ts:2: retries forever', 'Finding: src/z.ts:7: drops the reply']);
+  assert.equal(h.events('release_finding_filed').length, 2);
+});
+
 test('BULLPEN-347: a self-deploy Keg no longer has (404 or 410) waits an hour and counts as a try, so it is given up and not resubmitted forever', async () => {
   for (const goneStatus of [404, 410]) {
     const h = submittedRelease({ selfDeployGone: true, goneStatus });
