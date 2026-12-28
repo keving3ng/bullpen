@@ -120,7 +120,10 @@ test('BULLPEN-428: in the built app, Kevin\'s typed /runlimit sets the override 
     app = await buildApp(config, { fetch: outside.fetch, readSecretId: async () => 'secret-id', processEnv: { PATH: '/nonexistent', HOME: dataDir }, port: 0 });
     db = openDatabase(join(dataDir, 'bullpen.db'));
     db.exec('UPDATE jobs SET active = 0');
+    appendEvent(db, new Redactor(), { actor: 'leon', kind: 'tool_use', payload: { name: 'list_queue', callId: 'cut-off' } });
     await app.start();
+    const ended = db.prepare("SELECT payload FROM events WHERE kind = 'tool_end' AND actor = 'leon'").all().map((row) => JSON.parse(String(row['payload'])) as unknown);
+    assert.deepEqual(ended, [{ callId: 'cut-off', name: 'list_queue', finished: false, durationMs: null, failed: null }], 'BULLPEN-684: a Leon call the restart cut off is unfinished');
     markOneTicketRunning(db);
     recordReadings(db, [{ window: 'five_hour', utilization: 0.01, resetsAt: undefined, status: 'allowed', observedAt: new Date().toISOString(), source: 'probe' }]);
 

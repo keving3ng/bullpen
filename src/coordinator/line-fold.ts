@@ -1,11 +1,13 @@
 import type { ProjectConfig } from '../config.js';
 import { deliveryModeOf } from '../config.js';
 import { isOpusModel } from '../models.js';
+import { TOOL_END_EVENT } from '../store/tool-calls.js';
 import { readingsFromRateLimitInfo } from '../usage/readings.js';
 import type { WindowReading } from '../usage/readings.js';
 import { SIGNAL_EXIT_CODE } from './attempt.js';
 import type { ChildExit } from './attempt.js';
 import { isVisualPath } from './model.js';
+import type { OpenToolCalls } from './open-tool-calls.js';
 import type { RunCommands } from './run-commands.js';
 import { safeCommandSummary } from './run-diagnostic.js';
 import type { RunUsage } from './run-usage.js';
@@ -25,6 +27,7 @@ export interface FoldTarget {
   outputCutShort: boolean;
   commands: RunCommands;
   suiteRuns: SuiteRuns;
+  toolCalls: OpenToolCalls;
   usage: RunUsage;
 }
 
@@ -85,6 +88,14 @@ function noteUsage(target: FoldTarget, context: FoldContext, payload: Record<str
   sink.readings(readings);
 }
 
+function withRunId(event: ParsedEvent, runId: string): ParsedEvent {
+  return event.payload['callId'] === undefined ? event : { ...event, payload: { ...event.payload, runId } };
+}
+
+function recordToolEnds(ends: readonly Record<string, unknown>[], sink: Pick<LineSink, 'event'>): void {
+  for (const payload of ends) sink.event({ kind: TOOL_END_EVENT, payload });
+}
+
 export function foldLine(target: FoldTarget, tracker: OutcomeTracker, context: FoldContext, safeLine: string, sink: LineSink): void {
   const { testCommand, deploy } = context.project;
   const parsed = parseStreamLine(safeLine, { testCommand, deployCommand: deploy.kind === 'keg' ? deploy.deployCommand : undefined });
@@ -94,7 +105,9 @@ export function foldLine(target: FoldTarget, tracker: OutcomeTracker, context: F
   noteSuiteRuns(target, context, parsed, sink);
   target.usage.observeLine(parsed);
   if (parsed.events.length > 0 || parsed.result !== undefined) sink.checkpoint();
-  for (const event of [...parsed.events, ...inferred]) {
+  recordToolEnds(target.toolCalls.ended(parsed.toolResults, context.atMs), sink);
+  for (const event of [...parsed.events, ...inferred].map((parsedEvent) => withRunId(parsedEvent, context.runId))) {
+    target.toolCalls.started(event, context.atMs);
     noteProgress(target, context, event);
     if (event.kind === 'usage') noteUsage(target, context, event.payload, sink);
     if (event.kind === 'deploy') target.deployCommandsSeen += 1;
@@ -102,7 +115,8 @@ export function foldLine(target: FoldTarget, tracker: OutcomeTracker, context: F
   }
 }
 
-export function foldAttemptEnd(target: FoldTarget, grantedUsd: number | undefined, started: boolean): void {
+export function foldAttemptEnd(target: FoldTarget, grantedUsd: number | undefined, started: boolean, sink: Pick<LineSink, 'event'>): void {
+  recordToolEnds(target.toolCalls.attemptEnded(), sink);
   target.commands.attemptEnded();
   target.suiteRuns.attemptEnded();
   target.usage.chargeAttempt(grantedUsd, started);

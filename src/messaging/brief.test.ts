@@ -12,6 +12,7 @@ import type { Notice } from './notifier.js';
 import { latestReport } from '../store/report-details.js';
 import { buildReportTools } from '../leon/tools-reports.js';
 import type { LeonToolDeps } from '../leon/tool-kit.js';
+import { TurnContext } from '../leon/turn-context.js';
 import { recordTicketSummary } from '../store/ticket-summaries.js';
 import type { Job } from '../store/jobs.js';
 import { saveHandoff } from '../store/handoffs.js';
@@ -978,7 +979,7 @@ test('BULLPEN-169: the full detail is stored with the sent summary and Leon answ
   assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
   const sent = h.sent[0] ?? '';
   assert.doesNotMatch(sent, /Done since|Stuck:/);
-  const [tool] = buildReportTools({ db: h.db, redactor: h.deps.redactor } as unknown as LeonToolDeps);
+  const [tool] = buildReportTools({ db: h.db, redactor: h.deps.redactor, turn: new TurnContext() } as unknown as LeonToolDeps);
   assert.ok(tool !== undefined);
   const result = await tool.handler({ kind: 'brief' }, undefined);
   const block = result.content[0];

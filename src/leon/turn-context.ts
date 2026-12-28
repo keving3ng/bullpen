@@ -28,6 +28,7 @@ export class TurnContext {
   private origin: TurnOrigin | undefined;
   private generation = 0;
   private beganAt: Date | undefined;
+  private readonly atEnd = new Set<() => void>();
   private readonly callerTurn = new AsyncLocalStorage<number>();
 
   begin(origin: TurnOrigin): number {
@@ -40,6 +41,14 @@ export class TurnContext {
 
   end(): void {
     this.origin = undefined;
+    const callbacks = [...this.atEnd];
+    this.atEnd.clear();
+    for (const callback of callbacks) callback();
+  }
+
+  onEnd(callback: () => void): () => void {
+    this.atEnd.add(callback);
+    return () => void this.atEnd.delete(callback);
   }
 
   isOpen(): boolean {

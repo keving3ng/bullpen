@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { ticketSummary } from '../store/ticket-summaries.js';
+import { appendEvent } from '../store/events.js';
 import type { StoredEvent } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import { listRecentRuns } from '../store/runs.js';
@@ -555,7 +556,16 @@ test('reconcileOnStartup marks running rows interrupted, releases claim, removes
       "INSERT INTO runs (id, project, ticket, directive, status, claim_token, worktree, started_at) VALUES ('old-run', 'overpour', 'POUR-3', 0, 'running', ?, ?, '2026-11-30T00:00:00Z')",
     )
     .run(CLAIM_TOKEN, worktree);
+  const redactor = new Redactor();
+  const recorded = { actor: 'coord', project: 'overpour', ticket: 'POUR-3', directive: 0 };
+  for (const [callId, runId] of [['closed', 'old-run'], ['open', 'old-run'], ['elsewhere', 'other-run']]) appendEvent(h.db, redactor, { ...recorded, kind: 'tool_use', payload: { name: 'Bash', command: 'sleep 9', callId, runId } });
+  appendEvent(h.db, redactor, { ...recorded, kind: 'tool_end', payload: { callId: 'closed', name: 'Bash', runId: 'old-run', finished: true, durationMs: 5, failed: false } });
   await h.sup.reconcileOnStartup();
+  await h.sup.reconcileOnStartup();
+  const lost = h.events().filter((event) => event.kind === 'tool_end' && event.payload['finished'] === false);
+  assert.deepEqual(lost.map(({ actor, project, ticket, directive, payload }) => ({ actor, project, ticket, directive, payload })), [
+    { ...recorded, payload: { callId: 'open', name: 'Bash', runId: 'old-run', finished: false, durationMs: null, failed: null } },
+  ], 'BULLPEN-684: a call the restart cut off is unfinished');
   const row = h.runRow('old-run');
   assert.equal(row?.['status'], 'interrupted');
   const release = h.wbCalls.find((c) => c.method === 'release');

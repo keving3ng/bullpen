@@ -79,6 +79,8 @@ import { prepareLeonEnv } from './leon/env.js';
 import { buildLeonTools } from './leon/tools.js';
 import { createMemoryReader } from './leon/tools-memory.js';
 import { TurnContext } from './leon/turn-context.js';
+import { LEON_ACTOR } from './leon/tool-kit.js';
+import { endLostToolCalls } from './store/tool-calls.js';
 import { createLeonNotify } from './leon/turn-notices.js';
 import { startApprovedTicket, startNowCandidates } from './triage/start-now.js';
 import { inactiveWorkbenchProjects, refuseHandoff } from './scheduler/auto-dispatch.js';
@@ -1504,6 +1506,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       await containers.start();
       commandGateServer = await startCommandGateServer(commandGate, gateMaxWaitMs);
       await Promise.race([projectSync(), sleepUnref(FIRST_PROJECT_SYNC_MAX_WAIT_MS, abort.signal)]);
+      endLostToolCalls(db, redactor, { actor: LEON_ACTOR });
       await supervisor.reconcileOnStartup();
       await requeueCodeLifecycleTickets({ db, redactor, projects: config.projects, isProtected: isProtectedProject, isHumanOnly: isHumanOnlyTicket, workbench: leonWorkbench, now: () => new Date() });
       const boardroomUrl = boardroomAddress(config.boardroomUrl, config.kegUrl);

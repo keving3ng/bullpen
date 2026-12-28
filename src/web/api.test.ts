@@ -574,6 +574,22 @@ test('BULLPEN-125: the overview tells Kevin what is running, done today, waiting
   }, { ...USAGE, pausedUntil: Date.parse('2026-12-03T23:10:00Z') / 1000, pauseReason: '5-hour limit' });
 });
 
+test('BULLPEN-684: the open events page gives each tool call its end by call id, with nothing beyond the time and result flags', async () => {
+  const call = { callId: 'toolu_1', name: 'Bash', runId: 'run-1' };
+  await withApi(async (h) => {
+    const { events } = (await getJson(h, '/api/events')).body as { events: Array<{ kind: string; payload: Record<string, unknown> }> };
+    assert.deepEqual(events.map(({ kind, payload }) => [kind, payload]), [
+      ['tool_use', { ...call, command: 'npm test' }],
+      ['tool_end', { ...call, finished: true, durationMs: 1_200, failed: true }],
+      ['tool_end', { ...call, finished: false, durationMs: null, failed: null }],
+    ]);
+  }, (db, redactor) => {
+    appendEvent(db, redactor, { actor: 'coord', kind: 'tool_use', payload: { ...call, command: 'npm test' } });
+    appendEvent(db, redactor, { actor: 'coord', kind: 'tool_end', payload: { ...call, finished: true, durationMs: 1_200, failed: true, output: 'private' } });
+    appendEvent(db, redactor, { actor: 'coord', kind: 'tool_end', payload: { ...call, finished: false, durationMs: null, failed: null } });
+  });
+});
+
 test('BULLPEN-331: a reviewer block is one open event naming the blocked tickets, a short redacted reason and the plan head', async () => {
   const planHead = 'a1b2c3d4e5f67890abcdef1234567890abcdef12';
   const unknownToken = `ghp_${'a1B2'.repeat(9)}`;

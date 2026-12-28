@@ -25,6 +25,9 @@ test('a coordinator detail reads its ticket\'s newest events', () => {
   const log = new EventLog();
   log.add([event(1, 'A'), event(2, 'B'), event(3, 'A'), event(4, 'A')]);
   assert.deepEqual(log.newestForTicket('A', 2).map((item) => item.id), [4, 3]);
+  log.add([{ ...event(5, 'A'), kind: 'tool_end' }]);
+  assert.deepEqual(log.newestForTicket('A', 2).map((item) => item.id), [4, 3], 'BULLPEN-684: the end of a tool call is not listed');
+  assert.equal(log.maxId(), 5, 'paging still moves past it');
 });
 
 test('events from the API are checked before use', () => {
