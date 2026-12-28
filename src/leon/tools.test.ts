@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { runtimePartsTable } from '../runtime-parts.js';
 import { START_UNAPPROVED_REASON } from '../ticket-starts.js';
 import { EXTERNAL_UNAPPROVED_REASON, ticketFingerprint } from '../triage/approval.js';
+import { TAP_ACTION } from '../kevin-hold.js';
 import assert from 'node:assert/strict';
 import type { DatabaseSync } from 'node:sqlite';
 import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
@@ -1857,6 +1858,18 @@ test('BULLPEN-456: a no to a ticket\'s question starts that ticket nowhere in th
   h.turn.begin({ kind: 'kevin_telegram', messageId: 2, text: 'yes', answered: { tickets: ['POUR-21'], declined: true } });
   assert.match((await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-21' })).text, /^dispatched/);
   h.turn.end();
+});
+
+test('BENCH-309: Leon does not close a ticket that waits on Kevin unless Kevin asked for it', async () => {
+  for (const [resolutionOwner, resolutionAction] of [['user', 'Say which'], ['shared', 'Say which'], ['agent', TAP_ACTION]] as const) {
+    const h = harness(PROTECTED_MANAGED);
+    h.setTicketProject('bench');
+    const read = h.deps.workbench.getTicketState;
+    h.deps.workbench.getTicketState = async (id) => ({ ...(await read(id)), blocker: { resolutionOwner, resolutionAction } as never });
+    const result = await call(h, 'update_ticket', { id: 'BENCH-1', version: 1, status: 'cancelled', reason: 'r' });
+    assert.match(result.text, /waits on Kevin/, resolutionOwner);
+    assert.equal(h.updated.length, 0, resolutionOwner);
+  }
 });
 
 test('BULLPEN-574: update_ticket closes a protected ticket with a reason and reopen_ticket undoes it, but never a security one', async () => {

@@ -7,6 +7,7 @@ export const DENIED_ACTION = 'Move the ticket back to Ready to be asked again';
 export const KEVIN_ACTION = 'Waits for Kevin to say what happens next';
 export const TAP_ACTION = 'Waits for Kevin\'s tap on the triage question';
 export const STOP_CAUSE = 'user_input';
+const KEVIN_OWNERS: readonly string[] = ['user', 'shared'];
 const HOLD_ACTIONS: readonly string[] = [STOP_ACTION, DENIED_ACTION, KEVIN_ACTION];
 const KEVIN_MARKERS: readonly string[] = [...HOLD_ACTIONS, TAP_ACTION];
 const STAYS_STOPPED_SECONDS = 365 * 24 * 60 * 60;
@@ -17,11 +18,7 @@ const LOST_REASON = 'Kevin\'s hold';
 type MarkedBlocker = Pick<TicketBlocker, 'resolutionOwner' | 'resolutionAction'>;
 
 export function isKevinsBlocker(blocker: MarkedBlocker | undefined): boolean {
-  return blocker?.resolutionOwner === 'user' || KEVIN_MARKERS.includes(blocker?.resolutionAction ?? '');
-}
-
-export function isHoldBlocker(blocker: MarkedBlocker | undefined): boolean {
-  return HOLD_ACTIONS.includes(blocker?.resolutionAction ?? '');
+  return KEVIN_OWNERS.includes(blocker?.resolutionOwner ?? '') || KEVIN_MARKERS.includes(blocker?.resolutionAction ?? '');
 }
 
 export type BlockerWriter = (blocker: Record<string, unknown>) => Promise<unknown>;

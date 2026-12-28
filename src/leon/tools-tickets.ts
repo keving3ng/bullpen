@@ -19,7 +19,7 @@ import type { CloseDeps, ClosingStatus } from './ticket-close.js';
 import { kevinAnswerOf, withdrawnBecause } from '../off-kevin-list.js';
 import type { OffKevinList } from '../off-kevin-list.js';
 import type { Redactor } from '../store/redact.js';
-import { isHoldBlocker } from '../kevin-hold.js';
+import { isKevinsBlocker } from '../kevin-hold.js';
 import { kevinCloses } from './kevin-words.js';
 
 const IDEMPOTENCY_PREFIX = 'leon-';
@@ -213,7 +213,7 @@ async function closeTicket(deps: LeonToolDeps, origin: TurnOrigin, input: Update
   if (state.ticket.version !== input.version) return `refused: ${input.id} is at version ${state.ticket.version}; read it again`;
   const offKevinList = closeGrounds(deps.redactor, origin, state.ticket.id, status, input.reason);
   const kevinSaid = kevinCloses(origin, status, input.id);
-  if (!kevinSaid && isHoldBlocker(state.blocker)) return refuseClose(deps, input.id, 'kevin_hold', `refused: ${input.id} is on Kevin's hold: ask him to type "${verb} ${input.id}"`);
+  if (!kevinSaid && isKevinsBlocker(state.blocker)) return refuseClose(deps, input.id, 'kevin_hold', `refused: ${input.id} waits on Kevin: ask him to type "${verb} ${input.id}"`);
   await closeWithRecord(closeDeps(deps), state, { status, actor: 'leon', reason: input.reason, offKevinList, kevinSaid }, `Reason: ${input.reason}.`);
   return `${input.id} closed as ${status}; reopen_ticket undoes it`;
 }
