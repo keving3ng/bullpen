@@ -50,6 +50,7 @@ test('prompt states the lifecycle, commands, schema and directive', () => {
     'secret',
   ];
   for (const fragment of expected) assert.ok(prompt.includes(fragment), `missing: ${fragment}`);
+  assert.match(prompt, /lint, type checks, builds and tests one after another, never side by side with `&`, because they share one memory limit/);
 });
 
 test('ticket text is fenced as untrusted data and cannot close the fence early', () => {

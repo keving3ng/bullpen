@@ -43,7 +43,7 @@ const RESULT_SCHEMA = `{
 "choice" is for a ticket that asks Kevin to choose between designs (work_type experimental, or acceptance that says to show Kevin screenshots): save the screenshots in this worktree, write a "blocked" result naming them, and Bullpen posts them to the project's Telegram topic as an album with one button per option plus "None of these". Kevin's answer is written to the ticket as a comment. Screenshots in a document alone are not enough. Leave it out otherwise.`;
 
 export const COMMAND_LIMITS_RULE =
-  '- Run tests from the worktree; never point a test runner, watcher or search at `/`. Bullpen stops any command that runs too long or uses too much memory and appends a `[bullpen]` line saying why: then run a narrower command and continue.';
+  '- Run tests from the worktree; never point a test runner, watcher or search at `/`. Bullpen stops any command that runs too long or uses too much memory and appends a `[bullpen]` line saying why: then run a narrower command and continue. Run lint, type checks, builds and tests one after another, never side by side with `&`, because they share one memory limit with every other run.';
 export const CHECK_WITH_FIX_RULE =
   '- When your change fixes a reviewer finding or a blocker that happened before (or the ticket is labelled check), add a test, lint rule or type check in the same change that fails without the fix. Bullpen flags a finished run that changed none.';
 const TICKET_TAG = 'ticket';

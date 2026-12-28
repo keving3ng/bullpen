@@ -2,8 +2,8 @@
 import { readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ESLint } from 'eslint';
 import { commentsInTree } from './file-comments.mjs';
+import { lintInBatches } from './lint-batches.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const BASELINE_PATH = join('scripts', 'lint-baseline.json');
@@ -39,8 +39,7 @@ function describe(key, message) {
   return `  ${file}:${message.line}:${message.column}  ${rule}  ${message.message}`;
 }
 
-const eslint = new ESLint({ cwd: root });
-const results = await eslint.lintFiles(LINT_TARGETS);
+const results = await lintInBatches(root, LINT_TARGETS);
 const groups = groupMessages(results);
 const baseline = readBaseline();
 const newProblems = [];
