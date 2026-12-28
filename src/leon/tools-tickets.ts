@@ -2,7 +2,7 @@ import { recordPrototypeChange } from '../store/prototypes.js';
 import { createHash } from 'node:crypto';
 import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
-import type { WorkbenchTicket } from '../clients/workbench.js';
+import type { OwnerMessageRecord, WorkbenchTicket } from '../clients/workbench.js';
 import { isSelfTicket, protectedProjectOfTicket } from '../dispatch-authority.js';
 import { directiveLabel, getDirective, linkTicket } from '../directives.js';
 import { appendEvent } from '../store/events.js';
@@ -80,6 +80,12 @@ type UpdateTicketInput = z.output<z.ZodObject<typeof UPDATE_TICKET_SHAPE>>;
 export function ticketIdempotencyKey(project: string, title: string, directiveId: number): string {
   const digest = createHash('sha256').update(JSON.stringify([project, title, directiveId])).digest('hex');
   return `${IDEMPOTENCY_PREFIX}${digest}`;
+}
+
+function ownerMessageOf(origin: TurnOrigin): OwnerMessageRecord | undefined {
+  if (origin.kind !== 'kevin_telegram' || origin.sentAt === undefined) return undefined;
+  const spoken = origin.voice === true ? 'voice' : 'typed';
+  return { messageId: origin.messageId, sentAt: origin.sentAt, text: origin.text, form: origin.forwarded === true ? 'forwarded' : spoken };
 }
 
 function summarize(ticket: WorkbenchTicket): string {
@@ -204,7 +210,9 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       if (priorityDenied !== undefined) return priorityDenied;
       requireActiveDirective(deps, input.directive_id);
       const project = resolveProject(deps.projects, input.project);
+      const ownerMessage = ownerMessageOf(deps.turn.current());
       const ticket = await deps.workbench.createTicket({
+        ...(ownerMessage === undefined ? {} : { ownerMessage }),
         projectId: project.workbenchProject,
         title: input.title,
         description: input.description,

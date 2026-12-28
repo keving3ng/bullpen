@@ -13,7 +13,7 @@ export interface AnsweredQuestion {
 }
 
 export type TurnOrigin =
-  | { kind: 'kevin_telegram'; messageId: number; text: string; tapped?: boolean; outsideAnswer?: string; answered?: AnsweredQuestion; voice?: boolean; receivedAfterEvent?: number }
+  | { kind: 'kevin_telegram'; messageId: number; text: string; tapped?: boolean; outsideAnswer?: string; answered?: AnsweredQuestion; voice?: boolean; forwarded?: boolean; sentAt?: string; receivedAfterEvent?: number }
   | { kind: 'system' }
   | { kind: 'heartbeat' }
   | { kind: 'job'; jobId: number; directiveId: number | undefined };

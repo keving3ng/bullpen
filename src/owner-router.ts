@@ -92,7 +92,7 @@ export function createOwnerMessageRouter(deps: OwnerMessageRouterDeps): (message
     const option = message.askTap === undefined ? undefined : askOutsideAnswer(deps.db, message.askTap);
     const tapped = message.askTap === undefined ? {} : { tapped: true, ...(option === undefined ? {} : { outsideAnswer: option }) };
     const answered = forwarded ? undefined : kevinAnswer(deps.db, message, new Date());
-    const origin: TurnOrigin = { kind: 'kevin_telegram', messageId: message.messageId, text: message.text, ...tapped, ...(answered === undefined ? {} : { answered }), ...(voice || forwarded ? { voice: true } : {}) };
+    const origin: TurnOrigin = { kind: 'kevin_telegram', messageId: message.messageId, text: message.text, ...tapped, ...(answered === undefined ? {} : { answered }), ...(voice || forwarded ? { voice: true } : {}), ...(forwarded ? { forwarded: true } : {}), ...(message.sentAt === undefined ? {} : { sentAt: message.sentAt }) };
     const leonTurn = async (): Promise<void> => {
       const reply: KevinReply = message.askTap === undefined ? { text: message.text } : { text: message.text, askTap: message.askTap };
       const note = voice ? VOICE_NOTE : forwarded || deps.ticketAnswers === undefined ? undefined : await deps.ticketAnswers(reply, origin);

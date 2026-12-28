@@ -10,6 +10,7 @@ import { sleep } from './async.js';
 export interface OwnerMessage {
   text: string;
   messageId: number;
+  sentAt?: string;
   askTap?: { eventId: number; optionIndex: number };
   voice?: boolean;
   forwarded?: boolean;
@@ -30,10 +31,12 @@ export interface TelegramTarget {
 export interface OwnerVoice {
   fileId: string;
   messageId: number;
+  sentAt?: string;
 }
 
 export interface OwnerPhoto {
   fileId: string | undefined;
+  sentAt?: string;
   messageId: number;
   caption: string;
   forwarded?: boolean;
@@ -113,6 +116,7 @@ const POLL_WARNING_INTERVAL_MS = 10 * 60_000;
 const MAX_POLL_BACKOFF_MS = 60_000;
 const PRIVATE_CHAT = 'private';
 const SUPERGROUP_CHAT = 'supergroup';
+const MS_PER_SECOND = 1000;
 export const MAX_CALLBACK_DATA_BYTES = 64;
 const ALLOWED_UPDATES = encodeURIComponent(JSON.stringify(['message', 'callback_query']));
 
@@ -123,6 +127,7 @@ interface TelegramUpdate {
   text: string | undefined;
   messageId: number | undefined;
   voiceFileId?: string;
+  sentAt?: string;
   photo?: { fileId: string | undefined; caption: string };
   forwarded?: boolean;
   callback?: { id: string; data: string | undefined };
@@ -187,7 +192,8 @@ function parseUpdate(raw: unknown): TelegramUpdate | undefined {
   const photo = parsePhoto(message['photo'], message['caption']);
   const forwarded = message['forward_origin'] !== undefined || message['forward_date'] !== undefined || message['via_bot'] !== undefined;
   const place = placeOf(message);
-  return { updateId, senderId, chatType, text, messageId, ...(place === undefined ? {} : { place }), ...(voiceFileId === undefined ? {} : { voiceFileId }), ...(photo === undefined ? {} : { photo }), ...(forwarded ? { forwarded } : {}) };
+  const sentAt = typeof message['date'] === 'number' ? new Date(message['date'] * MS_PER_SECOND).toISOString() : undefined;
+  return { updateId, senderId, chatType, text, messageId, ...(sentAt === undefined ? {} : { sentAt }), ...(place === undefined ? {} : { place }), ...(voiceFileId === undefined ? {} : { voiceFileId }), ...(photo === undefined ? {} : { photo }), ...(forwarded ? { forwarded } : {}) };
 }
 
 function parseUpdates(payload: unknown): TelegramUpdate[] {
@@ -465,6 +471,7 @@ export function createTelegram(opts: TelegramOptions): Telegram {
       return;
     }
     const group = groupOf(update);
+    const sent = update.sentAt === undefined ? {} : { sentAt: update.sentAt };
     if (update.callback !== undefined) {
       await handleButton(update, update.callback);
       return;
@@ -472,7 +479,7 @@ export function createTelegram(opts: TelegramOptions): Telegram {
     if (group !== undefined && update.text === undefined) return;
     if (update.voiceFileId !== undefined && update.messageId !== undefined) {
       try {
-        await opts.onVoice?.({ fileId: update.voiceFileId, messageId: update.messageId });
+        await opts.onVoice?.({ fileId: update.voiceFileId, messageId: update.messageId, ...sent });
       } catch (cause) {
         logError(`onVoice failed: ${cause instanceof Error ? cause.message : String(cause)}`);
       }
@@ -480,7 +487,7 @@ export function createTelegram(opts: TelegramOptions): Telegram {
     }
     if (update.photo !== undefined && update.messageId !== undefined) {
       try {
-        await opts.onPhoto?.({ ...update.photo, messageId: update.messageId, ...(update.forwarded === true ? { forwarded: true } : {}) });
+        await opts.onPhoto?.({ ...update.photo, messageId: update.messageId, ...sent, ...(update.forwarded === true ? { forwarded: true } : {}) });
       } catch (cause) {
         logError(`onPhoto failed: ${cause instanceof Error ? cause.message : String(cause)}`);
       }
@@ -492,7 +499,7 @@ export function createTelegram(opts: TelegramOptions): Telegram {
       return;
     }
     try {
-      await opts.onMessage({ text: update.text, messageId: update.messageId, ...(update.forwarded === true ? { forwarded: true } : {}), ...(group === undefined ? {} : { group }) });
+      await opts.onMessage({ text: update.text, messageId: update.messageId, ...sent, ...(update.forwarded === true ? { forwarded: true } : {}), ...(group === undefined ? {} : { group }) });
     } catch (cause) {
       logError(`onMessage failed: ${cause instanceof Error ? cause.message : String(cause)}`);
     }

@@ -7,6 +7,7 @@ import { createShadow } from './shadow/runner.js';
 import { isShadowOn, SHADOW_PRIORITY } from './shadow/settings.js';
 import { createVoiceHandler } from './voice.js';
 import { createCaptureHandler, isCaptureTap } from './capture.js';
+import { recordingOwnerMessage } from './owner-message.js';
 import { createWorkbenchArtifactUploader } from './clients/workbench-artifacts.js';
 import { currentWaitRows, groupStaleWaits } from './stale-waits.js';
 import type { StaleWaitGroup } from './stale-waits.js';
@@ -425,7 +426,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   });
   void outbox.flush();
   const workbenchFor = (agent: string): ReturnType<typeof createWorkbenchClient> =>
-    recordingOwnVersions(createWorkbenchClient({ baseUrl: config.workbenchUrl, agent, fetch: deps.fetch, token: workbenchToken, waitUrl: config.publicUrl }), db, () => new Date());
+    recordingOwnerMessage(recordingOwnVersions(createWorkbenchClient({ baseUrl: config.workbenchUrl, agent, fetch: deps.fetch, token: workbenchToken, waitUrl: config.publicUrl }), db, () => new Date()), db, redactor, () => new Date());
   const authCutover = createAuthCutoverSource({
     store: sqliteAuthCutoverStore(db),
     isAbsent: (error) => error instanceof WorkbenchError && error.status === HTTP_NOT_FOUND,

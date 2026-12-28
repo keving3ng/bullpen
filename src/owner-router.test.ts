@@ -62,6 +62,8 @@ test('any other message is a Leon turn with a kevin_telegram origin carrying the
   await route({ text: 'hello', messageId: 4242 });
   assert.deepEqual(notices, [{ kind: 'conversation_reply', text: 'leon reply' }]);
   assert.deepEqual(calls, [['hello', { kind: 'kevin_telegram', messageId: 4242, text: 'hello' }]]);
+  await route({ text: 'theirs', messageId: 4243, sentAt: '2026-12-28T10:00:00.000Z', forwarded: true });
+  assert.deepEqual(calls[1]?.[1], { kind: 'kevin_telegram', messageId: 4243, text: 'theirs', voice: true, forwarded: true, sentAt: '2026-12-28T10:00:00.000Z' }, 'BULLPEN-696: the turn keeps when the message was sent and that it was forwarded');
 });
 
 test('a near-miss command gets the syntax reply and never reaches Leon', async () => {

@@ -256,6 +256,10 @@ CREATE TABLE IF NOT EXISTS model_settings (
   id INTEGER PRIMARY KEY CHECK(id = 1),
   payload TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS ticket_owner_messages (
+  ticket TEXT PRIMARY KEY,
+  at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS ticket_own_versions (
   ticket TEXT PRIMARY KEY,
   version INTEGER NOT NULL,

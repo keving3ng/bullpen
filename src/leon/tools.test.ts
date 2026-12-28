@@ -496,6 +496,10 @@ test('BULLPEN-150: priority is set on create and update only with the flag, and 
   assert.equal((await call(on, 'update_ticket', { id: 'POUR-1', version: 1, priority: 0 })).isError, false);
   on.turn.end();
   assert.deepEqual(on.created.map((input) => input.priority), [1, 0]);
+  on.turn.begin({ kind: 'kevin_telegram', messageId: 11, text: 'file the timer bug', sentAt: '2026-12-28T10:00:00.000Z' });
+  await call(on, 'create_ticket', { ...args, title: 'Timer bug' });
+  on.turn.end();
+  assert.deepEqual(on.created.map((input) => input.ownerMessage), [undefined, undefined, { messageId: 11, sentAt: '2026-12-28T10:00:00.000Z', text: 'file the timer bug', form: 'typed' }], 'BULLPEN-696: an owner turn passes its message to the ticket');
   assert.deepEqual(on.updated, [['POUR-1', 1, { priority: 3 }], ['POUR-1', 1, { priority: 0 }]]);
 });
 

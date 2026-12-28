@@ -47,6 +47,6 @@ export function createVoiceHandler(deps: VoiceDeps): (voice: OwnerVoice) => Prom
       return;
     }
     await deps.notify({ kind: 'command_reply', text: `Heard: ${text}` });
-    await deps.route({ text, messageId: voice.messageId, voice: true });
+    await deps.route({ text, messageId: voice.messageId, voice: true, ...(voice.sentAt === undefined ? {} : { sentAt: voice.sentAt }) });
   };
 }

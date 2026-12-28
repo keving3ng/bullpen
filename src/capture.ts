@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import type { WorkbenchClient, WorkbenchTicket } from './clients/workbench.js';
+import type { OwnerMessageRecord, WorkbenchClient, WorkbenchTicket } from './clients/workbench.js';
 import { pictureType } from './clients/workbench-artifacts.js';
 import type { ArtifactUploader } from './clients/workbench-artifacts.js';
 import type { ProjectConfig } from './config.js';
@@ -38,6 +38,7 @@ interface Capture {
   offered?: string[];
   topic?: string;
   summary?: string;
+  ownerMessage?: OwnerMessageRecord;
 }
 
 export interface RoutedChange {
@@ -108,6 +109,11 @@ function isUnclear(text: string): boolean {
   return words.startsWith('/') || words.endsWith('?') || words.split(/\s+/).filter((word) => word !== '').length < MIN_CLEAR_WORDS;
 }
 
+function ownerMessageOf(message: OwnerMessage): OwnerMessageRecord {
+  const spoken = message.voice === true ? 'voice' : 'typed';
+  return { messageId: message.messageId, ...(message.sentAt === undefined ? {} : { sentAt: message.sentAt }), text: message.text, form: message.forwarded === true ? 'forwarded' : spoken };
+}
+
 function topicOf(row: Record<string, unknown>): string | undefined {
   const topic = (JSON.parse(String(row['payload'] ?? '{}')) as { topic?: unknown }).topic;
   return typeof topic === 'string' ? topic : undefined;
@@ -145,6 +151,7 @@ export function createCaptureHandler(deps: CaptureDeps): CaptureHandler {
   async function file(id: number, capture: Capture, project: ProjectConfig): Promise<void> {
     if (deps.isProtected(project)) return say("Captures can't go into a protected project.", undefined, capture.topic);
     const ticket = await deps.workbench.createTicket({
+      ownerMessage: capture.ownerMessage ?? { messageId: capture.messageId, form: 'typed' },
       projectId: project.workbenchProject,
       title: titleOf(capture),
       description: descriptionOf(capture),
@@ -176,8 +183,13 @@ export function createCaptureHandler(deps: CaptureDeps): CaptureHandler {
     }
   }
 
-  async function take(raw: Capture): Promise<void> {
-    const capture = { ...raw, key: `capture-${randomUUID()}`, own: deps.redactor.redact(raw.own), outside: deps.redactor.redact(raw.outside) };
+  const redacted = (message: OwnerMessage): OwnerMessageRecord => {
+    const record = ownerMessageOf(message);
+    return { ...record, text: deps.redactor.redact(message.text) };
+  };
+
+  async function take(raw: Capture, message: OwnerMessage): Promise<void> {
+    const capture = { ...raw, ownerMessage: redacted(message), key: `capture-${randomUUID()}`, own: deps.redactor.redact(raw.own), outside: deps.redactor.redact(raw.outside) };
     const eligible = eligibleProjects(deps.projects, deps.isProtected);
     const named = eligible.filter((project) => namesProject(capture.own, project));
     const only = named.length === 1 ? named[0] : undefined;
@@ -241,7 +253,7 @@ export function createCaptureHandler(deps: CaptureDeps): CaptureHandler {
       ? { kind: 'forwarded message', messageId: message.messageId, own: '', outside: message.text }
       : { kind: 'note', messageId: message.messageId, own: message.text.trim(), outside: '' });
     const capture: Capture = {
-      ...raw, key: `capture-${randomUUID()}`, own: deps.redactor.redact(raw.own), outside: deps.redactor.redact(raw.outside), topic: project.name,
+      ...raw, ownerMessage: redacted(message), key: `capture-${randomUUID()}`, own: deps.redactor.redact(raw.own), outside: deps.redactor.redact(raw.outside), topic: project.name,
       ...(routed?.action === 'file' ? { summary: deps.redactor.redact(routed.reply) } : {}),
     };
     const ask = routed === undefined ? classified === undefined && isUnclear(message.text) : routed.action === 'confirm';
@@ -257,15 +269,16 @@ export function createCaptureHandler(deps: CaptureDeps): CaptureHandler {
     async message(message) {
       const capture = classify(message, deps.projects);
       if (capture === undefined) return false;
-      await guarded(() => take(capture));
+      await guarded(() => take(capture, message));
       return true;
     },
     async photo(photo) {
-      const { fileId, messageId, caption } = photo;
+      const { fileId, messageId, caption, sentAt } = photo;
       if (fileId === undefined) return say('That picture is too big for me. Send one under 5 MB.');
       const own = photo.forwarded === true ? '' : caption;
       const outside = photo.forwarded === true ? caption : '';
-      await guarded(() => take({ kind: 'screenshot', messageId, own, outside, photoFileId: fileId }));
+      const sent: OwnerMessage = { text: caption, messageId, ...(sentAt === undefined ? {} : { sentAt }), ...(photo.forwarded === true ? { forwarded: true } : {}) };
+      await guarded(() => take({ kind: 'screenshot', messageId, own, outside, photoFileId: fileId }, sent));
     },
     async fileIn(message, name, routed) {
       const project = deps.projects.find((candidate) => candidate.name === name);

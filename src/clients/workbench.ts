@@ -100,7 +100,15 @@ export function isProjectPausedError(error: unknown): boolean {
 
 export type TaskListStatus = 'needs_spec' | 'active';
 
+export interface OwnerMessageRecord {
+  messageId: number;
+  sentAt?: string;
+  text?: string;
+  form: 'typed' | 'voice' | 'forwarded';
+}
+
 export interface CreateTicketInput {
+  ownerMessage?: OwnerMessageRecord;
   projectId: string;
   title: string;
   description: string;
