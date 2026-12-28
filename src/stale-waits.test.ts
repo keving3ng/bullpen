@@ -125,3 +125,13 @@ test('BULLPEN-258: a wait whose check date has passed is reported at once, with 
   ], NOW);
   assert.deepEqual(groups.map((g) => [g.tickets, g.overdue, g.oldestTicket, g.nextAction]), [[['B-5', 'B-7'], ['B-5', 'B-7'], 'B-7', 'Buy a domain']]);
 });
+
+test('BULLPEN-705: a check planned more than a day ahead is a planned hold, not a stale wait', () => {
+  const planned = { ...blocker('custom', 'agent'), checkAfter: daysAgo(-5) };
+  const near = { ...blocker('custom', 'agent'), checkAfter: daysAgo(-0.5) };
+  const groups = groupStaleWaits([
+    { ticket: 'B-8', blocker: planned, blockedSince: daysAgo(30) },
+    { ticket: 'B-9', blocker: near, blockedSince: daysAgo(30) },
+  ], NOW);
+  assert.deepEqual(groups.map((g) => g.tickets), [['B-9']]);
+});

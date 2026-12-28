@@ -11,6 +11,7 @@ test('raw blocker reasons become short plain phrases, and never wait on Kevin by
     ['Keg state failed, code stale_base', 'main moved on before it could deploy'],
     ['npm test failed: 3 failing', 'tests failing'],
     ['tests failing in CI', 'tests failing'],
+    ['BULLPEN-705: all tests passed, waiting on Keg', 'waiting on Keg'],
     ['coordinator produced no valid result', 'ended without reporting back'],
     ['Bullpen could not start the coordinator: ENOENT', 'could not get started'],
     ["Bullpen's self-check stopped retrying: stalled", 'kept failing, so the self-check stopped retrying'],

@@ -447,9 +447,10 @@ export function outcomeEventFor(decision: Decision): { kind: EventKind; payload:
   if (decision.kind === 'done') return { kind: 'done', payload: { summary: decision.result.summary, evidence: decision.result.evidence } };
   if (decision.kind === 'blocked' && decision.configChange !== undefined) return { kind: 'blocked', payload: { reason: decision.reason, ...configChangeEventFields(decision.configChange) } };
   if (decision.kind === 'blocked') {
+    const ships = decision.releaseWait === undefined ? {} : { shipsOnRelease: true };
     const waits = decision.releaseWait !== undefined || decision.deployRetry !== undefined || (decision.waitsOn?.length ?? 0) > 0 ? { waitsOnCode: true } : {};
     const results = decision.resultsWait === undefined ? {} : { cause: RESULTS_WAIT_CAUSE, waitsOnCode: true };
-    return { kind: 'blocked', payload: { reason: decision.reason, ...(decision.cause === undefined ? {} : { cause: decision.cause }), ...waits, ...results, ...deployRetryFields(decision.deployRetry) } };
+    return { kind: 'blocked', payload: { reason: decision.reason, ...(decision.cause === undefined ? {} : { cause: decision.cause }), ...waits, ...ships, ...results, ...deployRetryFields(decision.deployRetry) } };
   }
   if (decision.kind === 'setup_failed') return { kind: 'blocked', payload: { reason: setupFailureReason(decision.message, decision.outage) } };
   if (decision.kind === 'timed_out') return { kind: 'blocked', payload: { reason: decision.reason } };

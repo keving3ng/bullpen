@@ -369,9 +369,10 @@ or a network error) make the deploy unhealthy: Bullpen files one P1 Ready ticket
 `exception` notice. It never reverts anything. The result is logged as a `health` event
 (`source: push_deploy`). A watch in progress is lost if Bullpen restarts.
 
-The morning brief reads Bullpen's self-deploys of the last 24 h with the minter token from Keg's
-`GET /api/services/bullpen/self-deploys`. Routine ones are not mentioned (BULLPEN-50); one line under "Also:"
-says how many were rolled back, did not go out, or went out but failed the health watch. Nothing is said when all went fine or Keg could not be asked.
+The morning brief reads Bullpen's self-deploys since the last report with the minter token from Keg's
+`GET /api/services/bullpen/self-deploys`. Routine ones are not mentioned (BULLPEN-50); one line
+says how many were rolled back, did not go out, or went out but failed the health watch. Nothing is said when all went
+fine; when Keg could not be asked the brief says it could not check (BULLPEN-705).
 Revert buttons stay in keg-approver.
 
 ### Morning brief and weekly digest (BULLPEN-50)
@@ -392,21 +393,23 @@ to read on a phone:
 3. **Stuck:** other blocked tickets grouped by project and kind of blocker, in plain
    words ("3 tickets, waiting on Keg (…)"). Raw blocker or coordinator text is never shown: each reason is
    sorted into a fixed phrase. A ticket blocked several times is listed once, by its newest reason.
-4. **Also:** only when something is off. The brief: rolled-back or failed self-deploys, usage at or above
-   90% of the 5-hour or 80% of the weekly limit, triage stuck, holds in force (counted), alerts held
-   overnight (code-composed, quoted once each with ticket codes replaced by the work's title, at most 3).
+4. **Also:** only when something is off. The brief's `Problem:` line, never cut: self-deploys that went wrong, alerts
+   held overnight, usage at or above 90% of the 5-hour or 80% of the weekly limit now or at its peak since the last
+   brief, triage stuck, stuck tickets (not ones merged and waiting for the release job), and tickets blocked over 3 days
+   or past a check. `Broke:` names up to 3 exceptions and failed releases. `Could not check:` names each source that
+   could not be read, so a quiet message never stands for an unread one (BULLPEN-705).
    The digest: peak usage at or above those levels, overflow spend (when above $0) and the self-audit line.
 
-The brief also says what was published since the last brief (only the documents Bullpen published without review)
-and how many exceptions were logged, with the tickets that own them. With the daily newsletter the sent brief is
+The brief also says what was published since the last brief (only the documents Bullpen published without review).
+Tickets the release job closed count as finished. With the daily newsletter the sent brief is
 the one daily message: it gains the "N decisions waiting." line and the Ready button, and is edited in place as the
 queue changes (see "Decision queue"). On Sunday the weekly digest is that one message (BULLPEN-582). A brief that
 Telegram had not accepted when the next one is built is replaced by it, and the next brief's published, exception,
 rework and restart news reaches back to the last brief that was delivered.
 
 A stale wait is dated from the Workbench ticket's own events (BULLPEN-353). A ticket whose events cannot be read is
-counted as having no recorded block time. A wait is listed after 3 days, or at once when its check date has passed. The
-brief's one line counts them; its stored details have a "Long waits" section with the tickets, age, next action and last
+counted as having no recorded block time. A wait is listed after 3 days, or at once when its check date has passed; one
+whose check is planned more than 24 h ahead is left out. The brief's `Problem:` line counts them; its stored details have a "Long waits" section with the tickets, age, next action and last
 reason for each group. The report only reads: it never moves or starts a ticket. Timed retries are Workbench's job (see
 its `docs/agents.md`).
 

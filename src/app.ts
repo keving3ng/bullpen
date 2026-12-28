@@ -9,7 +9,6 @@ import { createVoiceHandler } from './voice.js';
 import { createCaptureHandler, isCaptureTap } from './capture.js';
 import { createWorkbenchArtifactUploader } from './clients/workbench-artifacts.js';
 import { currentWaitRows, groupStaleWaits } from './stale-waits.js';
-import type { StaleWaitGroup } from './stale-waits.js';
 import { createKegPrototypesClient } from './clients/keg-prototypes.js';
 import { createTicketEventReader } from './clients/workbench-events.js';
 import { createWorkbenchProjectSaver } from './clients/workbench-projects.js';
@@ -271,15 +270,6 @@ function waitAtMost(work: Promise<unknown>, ms: number): Promise<void> {
 async function countReadyTickets(workbench: WorkbenchClient, projects: ProjectConfig[]): Promise<number> {
   const perProject = await Promise.all(projects.map((project) => workbench.listReady(project.workbenchProject)));
   return perProject.reduce((total, tickets) => total + tickets.filter((ticket) => ticket.dispatchHold === undefined).length, 0);
-}
-
-async function staleWaitsOrReport(db: DatabaseSync, redactor: Redactor, read: () => Promise<StaleWaitGroup[]>): Promise<StaleWaitGroup[]> {
-  try {
-    return await read();
-  } catch (error) {
-    appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage: 'stale_waits', message: error instanceof Error ? error.message : String(error) } });
-    return [];
-  }
 }
 
 const PROJECT_SYNC_INTERVAL_MS = 5 * 60_000;
@@ -920,7 +910,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     missingKegTokens: () => missingKegServices(kegServicesOf(config.projects), hasDispatchKegToken),
     auditLine: () => latestAuditLine(db, now()),
     learnedLine: () => learnedChangedLine(db, now()),
-    staleWaits: () => staleWaitsOrReport(db, redactor, () => currentWaitRows({ listEvents: createTicketEventReader({ baseUrl: config.workbenchUrl, agent: LEON_AGENT, fetch: deps.fetch, token: workbenchToken }), projects: config.projects, inactiveProjects: async () => inactiveWorkbenchProjects(leonWorkbench), listTasks: (projectId, status) => leonWorkbench.listTasks(projectId, status), onError: (message) => appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage: 'stale_waits', message } }) }).then((rows) => groupStaleWaits(rows, now()))),
+    staleWaits: () => currentWaitRows({ listEvents: createTicketEventReader({ baseUrl: config.workbenchUrl, agent: LEON_AGENT, fetch: deps.fetch, token: workbenchToken }), projects: config.projects, inactiveProjects: async () => inactiveWorkbenchProjects(leonWorkbench), listTasks: (projectId, status) => leonWorkbench.listTasks(projectId, status), onError: (message) => appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage: 'stale_waits', message } }), onUnlisted: (message) => { throw new Error(message); } }).then((rows) => groupStaleWaits(rows, now())),
     failoverLine: () => failoverStatusLine(db, config.failoverCaps, now(), config.tz),
     runtimeLine: () => (config.runtimeSettings ? runtimeDigestLine() : undefined),
     capabilityLine: () => {
