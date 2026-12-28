@@ -242,7 +242,9 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       const offer = offerFor(origin, ticket.id);
       const changed = await refuseChangedOffer(deps, origin, project.name, ticket);
       if (changed !== undefined) return refuseDispatch(deps, project.name, ticket.id, changed);
-      const supervised = autonomous ? refuseSupervisedStart(project, ticket) : undefined;
+      const hisStart = !autonomous && kevinStartsProtected(origin, ticket.id, deps.projects.map(ticketPrefixOf));
+      const needsApproval = needsStartApproval(project, ticket) && !hisStart;
+      const supervised = autonomous || needsApproval ? refuseSupervisedStart(project, ticket) : undefined;
       if (supervised !== undefined) return refuseDispatch(deps, project.name, ticket.id, supervised);
       const typedStart = origin.kind === 'kevin_telegram' && origin.tapped !== true && isStartInstruction(origin.text, ticket.id, deps.projects.map(ticketPrefixOf));
       const boundStart = answered?.option === START_NOW_OPTION && covered && answered.tickets.length === 1 && (offer !== undefined || typedStart);
@@ -261,7 +263,6 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       if (!resolution.ok && resolution.reason !== NO_DIRECTIVE_REASON) return refuseDispatch(deps, project.name, ticket.id, resolution.reason);
       const directiveId = resolution.ok ? resolution.directiveId : undefined;
       if (autonomous && isAutoDispatchCapped(deps.db, ticket.id, new Date(), ticket.version)) return refuseDispatch(deps, project.name, ticket.id, AUTO_CAP_REASON);
-      const needsApproval = needsStartApproval(project, ticket) && (autonomous || !kevinStartsProtected(origin, ticket.id, deps.projects.map(ticketPrefixOf)));
       if (needsApproval && (await deps.ticketStarts.status(ticket)) !== 'approved') {
         const hisOwn = origin.kind === 'kevin_telegram' && covered && origin.voice !== true;
         return refuseDispatch(deps, project.name, ticket.id, hisOwn ? KEVIN_START_REASON : START_UNAPPROVED_REASON);
@@ -271,11 +272,12 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       const offered = autonomous ? undefined : offer?.fingerprint;
       const bound = offered ?? (needsApproval ? ticketFingerprint(ticket) : undefined);
       const approved = bound === undefined ? {} : { approvedFingerprint: bound };
+      const explicit = hisStart ? { kevinStart: true as const } : {};
       const override = input.override_usage === true;
       if (override && !mayOverride(deps, ticket.id)) return refuseDispatch(deps, project.name, ticket.id, OVERRIDE_REFUSAL);
       const usageOverride = override ? { usageOverride: true } : {};
       const holdNote = priorHoldNote(deps, ticket.id);
-      const result = await deps.supervisor.dispatch({ project: project.name, ticket: ticket.id, directiveId, priority: ticket.priority, autonomous, ...approved, ...usageOverride });
+      const result = await deps.supervisor.dispatch({ project: project.name, ticket: ticket.id, directiveId, priority: ticket.priority, autonomous, ...approved, ...explicit, ...usageOverride });
       if (!result.ok) return `refused: ${result.reason}`;
       await announceRuleFired(deps, project.name, ticket, result.directiveId);
       return `dispatched: run ${result.runId ?? '(unknown)'} on ${ticket.id} under directive ${result.directiveId}${holdNote}`;

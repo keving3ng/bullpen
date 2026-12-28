@@ -2182,6 +2182,8 @@ only after Kevin taps Approve in keg-stamper, or when he asks Leon for it in his
   only the ticket stored with that button, and only the title, description and acceptance it had when offered: the offer
   stores that fingerprint, the claim rechecks it, a changed ticket is refused and offered again, and an offer without a
   fingerprint starts nothing.
+  A human-held label stops every start except one he asked for outright (the typed instruction or that tap, passed to the
+  supervisor as `kevinStart`); a start resting on an earlier Keg approval is refused.
 - **Keg unreachable, or without this API:** nothing protected starts, an `error` event is logged (`ticket_start_read`,
   `ticket_start_ask` or `ticket_start_answer`), and other projects go on.
 - **Record:** `ticket_start` events with the request id and `asked`, `approved`, `denied` or `denied_ticket_changed`.

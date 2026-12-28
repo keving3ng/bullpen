@@ -240,9 +240,14 @@ test('BULLPEN-496: Kevin\'s own start of a ticket with a human-held label runs l
   const labelled = { ...PROTECTED_RUN, ticketLabels: [' Security '], claimLabels: [' Security '] };
   const probe = makeHarness(labelled);
   const offered = ticketFingerprint(await probe.sup['deps'].workbench('probe').getTicket(TICKET_ID));
-  for (const [name, approvedFingerprint, runs] of [['the offered text', offered, true], ['other text', 'other-text', false]] as const) {
+  const cases = [
+    ['his start of the offered text', { approvedFingerprint: offered, kevinStart: true }, true],
+    ['his start of other text', { approvedFingerprint: 'other-text', kevinStart: true }, false],
+    ['the offered text with no explicit start of his', { approvedFingerprint: offered }, false],
+  ] as const;
+  for (const [name, fields, runs] of cases) {
     const h = makeHarness(labelled);
-    const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, priority: 1, autonomous: false, approvedFingerprint });
+    const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, priority: 1, autonomous: false, ...fields });
     await h.sup.whenIdle(guard.ok ? (guard.runId ?? '') : '');
     assert.equal(h.spawns.length > 0, runs, name);
   }

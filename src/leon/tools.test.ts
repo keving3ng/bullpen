@@ -1538,7 +1538,7 @@ test('BULLPEN-74: Leon starts a protected ticket only with a current keg-stamper
     assert.equal(fromHeartbeat.text, `refused: ${START_UNAPPROVED_REASON}`, status);
     const fromKevin = await dispatchBenchInTurn(h, { kind: 'kevin_telegram', messageId: 1, text: 'start BENCH-1' });
     assert.match(fromKevin.text, /^dispatched/, status);
-    assert.deepEqual(h.dispatched, [{ project: 'workbench', ticket: 'BENCH-1', directiveId: 0, priority: 2, autonomous: false }], status);
+    assert.deepEqual(h.dispatched, [{ project: 'workbench', ticket: 'BENCH-1', directiveId: 0, priority: 2, autonomous: false, kevinStart: true }], status);
   }
   const approved = harness(PROTECTED_MANAGED);
   approved.setTicketProject('bench');
@@ -1735,6 +1735,27 @@ test('BULLPEN-496: "Add to the queue" records approval only for the ticket text 
     const again = h.notices.at(-1)?.buttons?.[0];
     assert.equal(again?.label, 'Add to the queue', name);
     assert.match(await queue(tappedOrigin(h.db, again?.data ?? '')), /^POUR-21: added/, name);
+  }
+});
+
+test('BULLPEN-496: only an explicit start of Kevin\'s passes a human-held label; a start resting on an earlier Keg approval does not', async () => {
+  const cases: Array<[string, string, string[], 'dispatched' | 'refused']> = [
+    ['typed start', 'start BENCH-1', ['security'], 'dispatched'],
+    ['tapped offer', '', ['security'], 'dispatched'],
+    ['Keg approval, his turn but no start words', 'what is next?', ['security'], 'refused'],
+    ['Keg approval, no label', 'what is next?', [], 'dispatched'],
+  ];
+  for (const [name, text, labels, outcome] of cases) {
+    const h = harness(PROTECTED_MANAGED);
+    h.deps.ticketStarts = { status: async () => 'approved' };
+    h.setTicketProject('bench');
+    await call(h, 'ask_kevin', { question: 'Start it now?', options: ['Start now', 'Not now'], ticket: 'BENCH-1' });
+    const offer = h.notices.at(-1)?.buttons?.[0]?.data ?? '';
+    h.setTicketLabels(labels);
+    const result = await dispatchBenchInTurn(h, text === '' ? tappedOrigin(h.db, offer) : { kind: 'kevin_telegram', messageId: 1, text });
+    assert.equal(h.dispatched.length, outcome === 'dispatched' ? 1 : 0, `${name}: ${result.text}`);
+    if (outcome === 'refused') assert.match(result.text, /human-held label/, name);
+    else assert.equal(h.dispatched[0]?.kevinStart, text === 'what is next?' ? undefined : true, name);
   }
 });
 

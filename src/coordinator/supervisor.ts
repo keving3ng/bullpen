@@ -193,6 +193,7 @@ export interface DispatchRequest {
   approvedFingerprint?: string;
   usageOverride?: boolean;
   selfStart?: true;
+  kevinStart?: true;
 }
 
 export interface SupervisorDeps {
@@ -411,6 +412,7 @@ interface ActiveRun {
   paths: RunPaths;
   lease: ClaimLease;
   trigger: 'auto' | 'tap';
+  kevinStart?: true | undefined;
   dispatchRecorded: boolean;
   ticket: WorkbenchTicket | undefined;
   child: ChildProcessLike | undefined;
@@ -485,6 +487,7 @@ interface RunRequest {
   approvedFingerprint?: string;
   usageOverride?: boolean;
   selfStart?: true;
+  kevinStart?: true;
 }
 
 type StartBasis = 'kevin' | 'keg_approval' | 'self_start_rule' | 'queue';
@@ -1230,6 +1233,7 @@ export class Supervisor {
         record: (kind, message) => this.runEvent(run, kind, { runId, message }),
       }),
       trigger: request.autonomous ? 'auto' : 'tap',
+      kevinStart: request.kevinStart,
       dispatchRecorded: false,
       ticket: undefined,
       child: undefined,
@@ -1314,7 +1318,7 @@ export class Supervisor {
         await this.refuseChangedText(run);
         return;
       }
-      if (run.trigger === 'auto' && run.approvedFingerprint !== undefined && run.ticket !== undefined && refuseSupervisedStart(run.project, run.ticket) !== undefined) {
+      if (run.kevinStart !== true && run.approvedFingerprint !== undefined && run.ticket !== undefined && refuseSupervisedStart(run.project, run.ticket) !== undefined) {
         await this.refuseHumanOnlyClaim(run, 'Workbench ticket now has a human-held label', HUMAN_ONLY_OUTCOME);
         return;
       }
