@@ -2074,8 +2074,9 @@ Leon's `prompt` jobs are described in "Scheduled jobs (Leon)".
   the notices held by the daily cap (cleared only once the brief was sent), and a triage line (see
   "Triage (Tess)"). The digest covers the
   week: per-project counts, top blocked reasons, peak usage, overflow spend, standing rules fired and
-  the Ready count. If Workbench cannot be asked, the Ready count is left out and an `error` event
-  (`stage: brief_ready_count`) is logged.
+  the Ready count. If Workbench cannot be asked, the brief's `Could not check:` line names the ready count and an
+  `error` event (`stage: brief_ready_count`) is logged. Where work waits (`brief_flow`) and dependency health
+  (`brief_dependencies`) are named the same way in the brief and the digest (BULLPEN-719).
 - The heartbeat, the overnight kickoff and the run-end heartbeat share one queue, so beats
   never interleave. The run-end heartbeat is started without waiting: a coordinator's end never
   waits on a Leon turn.

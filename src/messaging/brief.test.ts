@@ -227,12 +227,42 @@ test('held exceptions survive a failed brief send', async () => {
   assert.ok(listEvents(h.db, 0, 1000).some((event) => event.kind === 'error' && event.payload['stage'] === 'brief_send'));
 });
 
-test('brief still sends when the ready count fails, without a Ready count', async () => {
+test('BULLPEN-719: the brief names every source it could not read, and a source that is not set up is not named', async () => {
+  const fail = async (): Promise<never> => {
+    throw new Error('source down');
+  };
+  const cases: Array<[string, Partial<BriefRunnerDeps>, string | undefined]> = [
+    ['readyCount', { readyCount: fail }, 'the ready count'],
+    ['missingKegTokens', { missingKegTokens: fail }, 'Keg access'],
+    ['staleWaits', { staleWaits: fail }, 'long-blocked tickets'],
+    ['selfDeploys', { selfDeploys: fail }, "Bullpen's own deploys"],
+    ['quietRestarts', { quietRestarts: fail }, 'service restarts'],
+    ['flow', { flow: fail }, 'where work waits'],
+    ['flow with no history to give', { flow: async () => undefined }, 'where work waits'],
+    ['dependencies', { dependencies: () => { throw new Error('source down'); } }, 'dependency health'],
+    ['nothing fails, optional sources not set up', {}, undefined],
+  ];
+  for (const [name, broken, unread] of cases) {
+    const h = runnerHarness();
+    assert.equal(await createBriefRunner({ ...h.deps, ...broken })(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok', name);
+    const text = h.sent[0] ?? '';
+    if (unread === undefined) {
+      assert.doesNotMatch(text, /Could not check/, name);
+      continue;
+    }
+    assert.match(text, /^Could not check: .+\.$/m, name);
+    assert.ok(text.split('\n').includes(`Could not check: ${unread}.`), `${name}\n${text}`);
+    assert.ok(storedDetail(h).split('\n').includes(`Could not check: ${unread}.`), `${name}\n${storedDetail(h)}`);
+  }
+});
+
+test('brief still sends when the ready count fails, without a Ready count, and logs it', async () => {
   const h = runnerHarness(async () => {
     throw new Error('workbench down');
   });
   assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
-  assert.ok(!(h.sent[0] ?? '').includes('Ready'));
+  assert.ok(!storedDetail(h).includes('Ready'), storedDetail(h));
+  assert.ok(listEvents(h.db, 0, 1000).some((event) => event.kind === 'error' && event.payload['stage'] === 'brief_ready_count'));
 });
 
 test('first brief looks back 24 h and the digest runner sends a digest with overflow spend', async () => {
@@ -476,7 +506,7 @@ test('BULLPEN-358: a failed stale-waits read is named in the brief, and is logge
   assert.equal(listEvents(db, 0, 50).find((entry) => entry.payload['stage'] === 'brief_stale_waits')?.payload['message'], 'workbench read failed');
 });
 
-test('BULLPEN-267: the brief and digest details show where work waits; a failed read drops only that section, logged', async () => {
+test('BULLPEN-267: the brief and digest details show where work waits; a failed read drops that section, is named in both messages, and is logged', async () => {
   const flow: Flow = {
     now: { queued: 3, active: 1, implemented_verified: 0, waiting_for_release: 5, live: 0, external: 2 },
     windows: [{
@@ -495,16 +525,18 @@ test('BULLPEN-267: the brief and digest details show where work waits; a failed 
   for (const [read, shown] of [[async () => flow, true], [async () => { throw new Error('history down'); }, false]] as const) {
     const db = openDatabase(':memory:');
     const redactor = new Redactor();
-    const notifier = createNotifier({ db, redactor, tz: TZ, now: () => BRIEF_NOW, send: async () => undefined });
+    const sent: string[] = [];
+    const notifier = createNotifier({ db, redactor, tz: TZ, now: () => BRIEF_NOW, send: async (text) => { sent.push(text); } });
     const deps: BriefRunnerDeps = { db, redactor, notifier, tz: TZ, now: () => BRIEF_NOW, readyCount: async () => 1, missingKegTokens: async () => [], flow: read };
     assert.equal(await createBriefRunner(deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
     assert.equal(await createDigestRunner(deps)({ ...briefJob(DIGEST_SINCE.toISOString()), kind: 'digest' }, BRIEF_NOW), 'ok');
     for (const kind of ['brief', 'digest'] as const) assert.equal(latestReport(db, kind)?.detail.includes(expected), shown, `${kind}, shown ${shown}`);
+    assert.deepEqual(sent.map((text) => /^Could not check: where work waits\.$/m.test(text)), [!shown, !shown], sent.join('\n\n'));
     assert.equal(listEvents(db, 0, 50).some((entry) => entry.payload['stage'] === 'brief_flow'), !shown);
   }
 });
 
-test('BULLPEN-268: the brief shows one day and the digest seven of dependency health, with no notice of its own; a failed read drops only that section', async () => {
+test('BULLPEN-268: the brief shows one day and the digest seven of dependency health, with no notice of its own; a failed read drops that section and is named in both messages', async () => {
   for (const fails of [false, true]) {
     const db = openDatabase(':memory:');
     const redactor = new Redactor();
@@ -526,6 +558,7 @@ test('BULLPEN-268: the brief shows one day and the digest seven of dependency he
     }
     assert.equal(sent.length, 2);
     assert.doesNotMatch(sent.join('\n'), /vault/);
+    assert.deepEqual(sent.map((text) => /^Could not check: dependency health\.$/m.test(text)), [fails, fails], sent.join('\n\n'));
     assert.equal(listEvents(db, 0, 50).some((entry) => entry.payload['stage'] === 'brief_dependencies'), fails);
   }
 });
