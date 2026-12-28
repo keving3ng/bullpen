@@ -413,7 +413,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   });
   void outbox.flush();
   const workbenchFor = (agent: string): ReturnType<typeof createWorkbenchClient> =>
-    recordingOwnVersions(createWorkbenchClient({ baseUrl: config.workbenchUrl, agent, fetch: deps.fetch, token: workbenchToken }), db, () => new Date());
+    recordingOwnVersions(createWorkbenchClient({ baseUrl: config.workbenchUrl, agent, fetch: deps.fetch, token: workbenchToken, waitUrl: config.publicUrl }), db, () => new Date());
   const authCutover = createAuthCutoverSource({
     store: sqliteAuthCutoverStore(db),
     isAbsent: (error) => error instanceof WorkbenchError && error.status === HTTP_NOT_FOUND,

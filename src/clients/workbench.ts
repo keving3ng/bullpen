@@ -2,6 +2,7 @@ import type { ModelTokens, UsageRow, UsageRowPoster } from '../usage/usage-rows.
 import { kevinQuestionBody } from '../blockers/format.js';
 import type { KevinQuestion } from '../blockers/format.js';
 import { isRecord } from '../errors.js';
+import { conformingBlocker } from './conforming-blocker.js';
 import { sleep } from '../async.js';
 import { commentParts, commentPayload, rejoinParts, spokenWords } from './comment-parts.js';
 import type { CommentShape } from './comment-parts.js';
@@ -131,6 +132,7 @@ export interface WorkbenchClientOptions {
   fetch: typeof fetch;
   token?: string;
   retryDelaysMs?: readonly number[];
+  waitUrl?: string;
 }
 
 export const WORKBENCH_RETRY_DELAYS_MS: readonly number[] = [2_000, 5_000];
@@ -745,6 +747,7 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
     workbenchRequest(opts, method, path, body, claimToken);
   const retried = (method: string, path: string, body?: JsonRecord, isRetryable = isWorkbenchUnreachable): Promise<unknown> =>
     retriedRequest(opts, () => request(method, path, body), isRetryable);
+  const conformed = (blocker: unknown): unknown => conformingBlocker(blocker, { now: new Date(), waitUrl: opts.waitUrl });
   const claimRetried = async (id: string, leaseSeconds: number, reason: string | undefined): Promise<unknown> => {
     const body = reason === undefined ? { lease_seconds: leaseSeconds } : { lease_seconds: leaseSeconds, reason };
     const post = (): Promise<unknown> => request('POST', `${taskPath(id)}/claim`, body);
@@ -813,7 +816,8 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
       return ticketFromJson(await retried('POST', '/api/tasks', createTicketBody(input), keyed ? isCreateRetryable : () => false));
     },
     async updateTicket(id, version, patch, claimToken) {
-      return ticketFromJson(await request('PATCH', taskPath(id), { ...patch, version }, claimToken));
+      const body = 'blocker' in patch ? { ...patch, blocker: conformed(patch['blocker']) } : patch;
+      return ticketFromJson(await request('PATCH', taskPath(id), { ...body, version }, claimToken));
     },
     async claim(id, leaseSeconds, reason) {
       const payload = await claimRetried(id, leaseSeconds, reason);
@@ -827,7 +831,7 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
       await request('POST', `${taskPath(id)}/heartbeat`, {}, claimToken);
     },
     async release(id, claimToken, reason, blocker) {
-      const body = blocker === undefined ? { reason } : { reason, to_status: 'blocked', blocker };
+      const body = blocker === undefined ? { reason } : { reason, to_status: 'blocked', blocker: conformed(blocker) };
       await request('POST', `${taskPath(id)}/release`, body, claimToken);
     },
     async comment(id, text, shape) {

@@ -550,3 +550,33 @@ test('LEON-RETRY-3: a ticket create that keeps getting 503 busy stops after the 
   await assert.rejects(create, (error: unknown) => error instanceof WorkbenchError && error.status === 503);
   assert.equal(tries, 3);
 });
+
+test('BULLPEN-650: every blocker Bullpen sends names what ends it, and no wait for Kevin gets a timer', async () => {
+  const dashboard = 'https://bullpen.test';
+  const soon = (sent: number): boolean => Math.abs(sent - (Date.now() / 1000 + 86_400)) < 60;
+  const blocked = (cause: string, resolution: Record<string, unknown>, more: Record<string, unknown> = {}) => ({ cause, reason: 'why', ...more, resolution });
+  const kevin = { owner: 'user', action: 'Move it back to Ready' };
+  const release = { owner: 'agent', action: 'ships with next self-deploy' };
+  const review = { owner: 'agent', action: 'Leon reviews' };
+  const operator = { owner: 'external_party', action: 'Operator: release it' };
+  const named = { owner: 'agent', action: 'resume', task_id: 'BENCH-2' };
+  const cases: [string, Record<string, unknown>, Record<string, unknown>][] = [
+    ['a wait for Kevin gets his step, never a time', blocked('user_input', kevin), blocked('user_input', { ...kevin, user_action: kevin.action })],
+    ['a release wait keeps Workbench\'s own default time', blocked('dependency', release), blocked('dependency', { ...release, url: dashboard })],
+    ['an operator release', blocked('verification', operator), blocked('verification', { ...operator, url: dashboard })],
+    ['a named task already ends it', blocked('dependency', named), blocked('dependency', named)],
+    ['a restored default is left for Workbench to set again', blocked('dependency', release, { check_after: 5, check_after_default: true, keeps_coming_back: true }), blocked('dependency', { ...release, url: dashboard })],
+    ['a set time is kept', blocked('resource', review, { check_after: 7 }), blocked('resource', review, { check_after: 7 })],
+  ];
+  for (const [name, blocker, expected] of cases) {
+    const fake = makeFake(200, TASK_JSON);
+    const client = createWorkbenchClient({ baseUrl: 'http://wb.test', agent: 'bullpen', fetch: fake.fetch, waitUrl: dashboard });
+    await client.updateTicket('T-1', 3, { status: 'blocked', blocker });
+    await client.release('T-1', 'claim', 'stopped', blocker);
+    assert.deepEqual(fake.calls.map((call) => (call.body as Record<string, unknown>)['blocker']), [expected, expected], name);
+  }
+  const fake = makeFake(200, TASK_JSON);
+  await clientWith(fake).updateTicket('T-1', 3, { status: 'blocked', blocker: blocked('verification', review) });
+  const sent = (fake.calls[0]?.body as { blocker: { check_after: number } }).blocker;
+  assert.equal(soon(sent.check_after), true, 'a Leon review is due in a day');
+});

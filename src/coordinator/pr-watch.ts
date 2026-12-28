@@ -17,7 +17,7 @@ function prOpenReason(url: string): string {
 
 export function prOpenPatch(url: string): Record<string, unknown> {
   const reason = prOpenReason(url);
-  return { status: 'blocked', reason, blocker: { cause: PR_BLOCKER_CAUSE, reason, resolution: PR_RESOLUTION } };
+  return { status: 'blocked', reason, blocker: { cause: PR_BLOCKER_CAUSE, reason, resolution: { ...PR_RESOLUTION, url } } };
 }
 
 export function waitsOnPull(state: { status: string; blocker?: { cause: string; reason: string } | undefined }, url: string): boolean {

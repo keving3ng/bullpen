@@ -26,6 +26,7 @@ import type { RepoDoc, RepoDocsReader } from './repo-docs.js';
 import { gatherOpenTickets, oldestBatch, ticketTextFingerprint, TRIAGE_BATCH_SIZE, triageCandidates } from './select.js';
 import type { ProjectListingFailure, ProjectTickets, TriageCandidate, TriageListing } from './select.js';
 import { errorMessage } from '../errors.js';
+import { isHalfReopened } from '../leon/ticket-close.js';
 import { hasExternalProvenance } from './provenance.js';
 import type { QuestionCheck } from '../question-check.js';
 import { closingStatus, isHoldOption } from '../leon/ticket-decisions.js';
@@ -265,7 +266,8 @@ export async function runTriage(deps: TriageRunDeps): Promise<TriageRunSummary> 
   const now = deps.now?.() ?? new Date();
   sweepGuarded(deps, gathered.projects, now);
   await rerouteGuarded(deps, gathered.projects);
-  const candidates = triageCandidates(gathered.projects, triagedTicketIds(deps.db), undefined, undecidedFingerprints(deps.db)).filter((candidate) => activeHold(deps.db, candidate.ticket.id, now) === undefined);
+  const candidates = triageCandidates(gathered.projects, triagedTicketIds(deps.db), undefined, undecidedFingerprints(deps.db))
+    .filter((candidate) => activeHold(deps.db, candidate.ticket.id, now) === undefined && !isHalfReopened(deps.db, candidate.ticket.id, candidate.ticket.version));
   const notStuck = candidates.filter((candidate) => !isStuck(deps.db, candidate.ticket.id, candidate.ticket.version));
   const cutover = notStuck.length === 0 ? NO_CUTOVER : await deps.authCutover();
   const workable = await withoutRecordedAnswers(

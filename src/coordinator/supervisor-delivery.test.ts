@@ -810,7 +810,7 @@ test('PR mode: an open PR blocks the ticket on the PR (BULLPEN-163: never review
   assert.deepEqual(patches(h).map((p) => p['status']), ['blocked']);
   const open = patches(h)[0] ?? {};
   assert.equal(open['reason'], `PR ${PR_URL} is open and not merged yet`);
-  assert.deepEqual(open['blocker'], { cause: 'dependency', reason: `PR ${PR_URL} is open and not merged yet`, resolution: { owner: 'agent', action: 'Bullpen finishes the ticket when the PR merges, or reopens it if the PR closes unmerged or fails checks' } });
+  assert.deepEqual(open['blocker'], { cause: 'dependency', reason: `PR ${PR_URL} is open and not merged yet`, resolution: { owner: 'agent', action: 'Bullpen finishes the ticket when the PR merges, or reopens it if the PR closes unmerged or fails checks', url: PR_URL } });
   const comment = h.wbCalls.find((c) => c.method === 'comment');
   assert.ok(String(comment?.args[1]).includes(PR_URL));
   assert.equal(h.runRow(runId)?.['status'], 'review');

@@ -9,6 +9,8 @@ import { sleep } from '../async.js';
 import { redactDeep } from '../store/redact.js';
 import { parsedJson } from '../store/run-state.js';
 import { configChangeEventFields, configChangePatch, EXTERNAL_SYSTEM_CAUSE } from './config-change.js';
+import { withProofBlock } from './proof-block.js';
+import type { ProofLines } from './proof-block.js';
 import type { KevinQuestion } from '../blockers/format.js';
 import type { WorkbenchQuestionClient } from '../clients/workbench.js';
 import type { ConfigChangeWait } from './config-change.js';
@@ -179,8 +181,37 @@ function liveWaitPatchOf(decision: Decision): PatchOf | undefined {
   return (ticket) => finishedWaitPatch(ticket, reason, releaseCommit, releaseProof);
 }
 
+const UNREPORTED = 'n/a: not reported by the run';
+
+function reported(label: string, value: string | undefined): string | undefined {
+  const flat = value?.replace(/\s+/g, ' ').trim();
+  return flat === undefined || flat === '' ? undefined : `${label} ${flat}`;
+}
+
+function proofFromEvidence({ evidence }: CoordinatorResult): ProofLines {
+  const live = [reported('release', evidence.release_id), reported('health', evidence.health), reported('at', evidence.url)].filter((part) => part !== undefined);
+  return {
+    change: reported('commit', evidence.commit) ?? UNREPORTED,
+    slop: UNREPORTED,
+    tests: UNREPORTED,
+    'red/green': UNREPORTED,
+    ui: UNREPORTED,
+    live: live.length === 0 ? UNREPORTED : live.join(', '),
+    'not verified': 'Bullpen filled the missing Proof lines from the run evidence and checked none of them',
+  };
+}
+
+function evidenceTail(result: CoordinatorResult): string {
+  return `${EVIDENCE_MARK}${JSON.stringify(result.evidence)}`;
+}
+
 function formatDoneResult(result: CoordinatorResult): string {
-  return `${result.summary}${EVIDENCE_MARK}${JSON.stringify(result.evidence)}`;
+  return `${withProofBlock(result.summary, proofFromEvidence(result))}${evidenceTail(result)}`;
+}
+
+function holdsDoneResult(stored: string, result: CoordinatorResult, redact: (text: string) => string): boolean {
+  const written = [formatDoneResult(result), `${result.summary}${evidenceTail(result)}`];
+  return written.some((text) => isDeepStrictEqual(doneResultParts(stored), doneResultParts(redact(text))));
 }
 
 function doneResultParts(text: string): unknown[] {
@@ -192,7 +223,7 @@ function doneResultParts(text: string): unknown[] {
 
 export function ticketHolds(state: TicketState, decision: Decision, redact: (text: string) => string): boolean {
   if (decision.kind === 'done') {
-    return state.ticket.status === 'done' && state.result !== undefined && isDeepStrictEqual(doneResultParts(state.result), doneResultParts(redact(formatDoneResult(decision.result))));
+    return state.ticket.status === 'done' && state.result !== undefined && holdsDoneResult(state.result, decision.result, redact);
   }
   return decision.kind === 'blocked' && state.ticket.status === 'blocked' && state.blocker?.reason === redact(decision.reason);
 }

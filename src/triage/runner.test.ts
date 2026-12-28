@@ -336,6 +336,15 @@ test('BULLPEN-452: a comment saying Kevin has not answered keeps the question op
   }
 });
 
+test('BULLPEN-650: triage leaves a half-reopened ticket alone until someone else edits it', async () => {
+  for (const [version, seen] of [[3, 0], [4, 1]] as const) {
+    const h = harness({ projects: { pour: [task('POUR-1', 2_000_000_000, { status: 'needs_spec', version })] } });
+    appendEvent(h.db, h.deps.redactor, { actor: 'leon', kind: 'ticket_reopen_started', ticket: 'POUR-1', payload: { version: 3 } });
+    await runTriage(h.deps);
+    assert.equal(h.prompts.length, seen, `version ${version}`);
+  }
+});
+
 test('BULLPEN-452: a later comment taking the answer back reopens the question', async () => {
   for (const [actor, body] of [['claude-mac', 'Kevin withdrew that approval.'], ['human', 'I rescind that.'], ['claude-mac', 'Kevin approved option (b) on pour-9.']] as const) {
     const first = actor === 'claude-mac' && body.includes('pour-9') ? body : 'Kevin approved option (a) on 24 Dec.';

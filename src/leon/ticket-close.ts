@@ -1,6 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { TicketState, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
+import { withProofBlock } from '../coordinator/proof-block.js';
+import type { ProofLines } from '../coordinator/proof-block.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 
@@ -31,10 +33,26 @@ export function securityCloseRefusal(ticket: Pick<WorkbenchTicket, 'labels'>): s
   return isSecurity ? SECURITY_CLOSE_REFUSAL : undefined;
 }
 
+const NO_RUN = 'n/a: closed by Bullpen without a coordinator run or release';
+const NO_CHECK_AT_CLOSE = 'n/a: Bullpen ran no check of its own when it closed this ticket';
+
+function closeProof(missing: string): ProofLines {
+  return {
+    change: missing,
+    slop: missing,
+    tests: missing,
+    'red/green': missing,
+    ui: missing,
+    live: missing,
+    'not verified': 'the work itself; Bullpen closed the ticket for the reason above',
+  };
+}
+
 function closingPatch(closure: Closure, day: string): Record<string, unknown> {
   const why = `Closed by Bullpen (${closure.actor === 'kevin' ? "Kevin's answer" : 'Leon'}, ${day}): ${closure.reason}`;
   if (closure.status === 'cancelled') return { status: closure.status, blocker: null, cancellation: { resolution: 'cancelled', reason: why } };
-  return { status: closure.status, blocker: null, result: `${why}. ${closure.ending ?? 'No coordinator run or release.'}`, retroactive_reason: why };
+  const proof = closure.ending === undefined ? closeProof(NO_RUN) : closeProof(NO_CHECK_AT_CLOSE);
+  return { status: closure.status, blocker: null, result: withProofBlock(`${why}. ${closure.ending ?? 'No coordinator run or release.'}`, proof), retroactive_reason: why };
 }
 
 async function commentOrLog(deps: CloseDeps, ticket: string, body: string): Promise<void> {
@@ -50,9 +68,24 @@ export function undoRefusal(status: string): string | undefined {
   return UNDOABLE_STATUSES.includes(status) ? undefined : 'only a blocked, ready or needs_spec ticket can be closed, so that it can be undone';
 }
 
+async function doneThroughBlocked(deps: CloseDeps, ticket: WorkbenchTicket, patch: Record<string, unknown>): Promise<WorkbenchTicket> {
+  const action = 'Bullpen is closing this ticket; if it stays blocked, close it in Workbench';
+  const blocker = { cause: 'user_input', reason: action, resolution: { owner: 'user', action, user_action: action } };
+  const held = await deps.workbench.updateTicket(ticket.id, ticket.version, { status: 'blocked', blocker });
+  try {
+    return await deps.workbench.updateTicket(ticket.id, held.version, patch);
+  } catch (error) {
+    await deps.workbench.updateTicket(ticket.id, held.version, { status: 'needs_spec', blocker: null });
+    throw error;
+  }
+}
+
 export async function closeWithRecord(deps: CloseDeps, state: TicketState, closure: Closure, line: string): Promise<void> {
   const { id, version, status: previousStatus } = state.ticket;
-  const closed = await deps.workbench.updateTicket(id, version, closingPatch(closure, deps.now().toISOString().slice(0, 10)));
+  const patch = closingPatch(closure, deps.now().toISOString().slice(0, 10));
+  const closed = closure.status === 'done' && previousStatus === 'needs_spec'
+    ? await doneThroughBlocked(deps, state.ticket, patch)
+    : await deps.workbench.updateTicket(id, version, patch);
   appendEvent(deps.db, deps.redactor, {
     actor: closure.actor,
     kind: 'ticket_closed',
@@ -82,20 +115,40 @@ function reopeningPatch(record: ClosedRecord): Record<string, unknown> {
   };
 }
 
+function unfinishedReopenVersion(db: DatabaseSync, ticket: string): number | undefined {
+  const row = db.prepare(`SELECT kind, payload FROM events WHERE kind IN ('ticket_closed', 'ticket_reopen_started', 'ticket_reopened')
+    AND ticket = ? ORDER BY id DESC LIMIT 1`).get(ticket);
+  if (row?.['kind'] !== 'ticket_reopen_started') return undefined;
+  return (JSON.parse(String(row['payload'])) as { version: number }).version;
+}
+
+export function isHalfReopened(db: DatabaseSync, ticket: string, version: number): boolean {
+  return unfinishedReopenVersion(db, ticket) === version;
+}
+
+async function parkInNeedsSpec(deps: CloseDeps, ticket: string, version: number, patch: Record<string, unknown>): Promise<number> {
+  const parked = await deps.workbench.updateTicket(ticket, version, { ...patch, status: 'needs_spec' });
+  appendEvent(deps.db, deps.redactor, { actor: 'leon', kind: 'ticket_reopen_started', ticket, payload: { version: parked.version } });
+  return parked.version;
+}
+
 export async function reopenClosed(deps: CloseDeps, ticketId: string): Promise<string> {
   const id = ticketId.toUpperCase();
   const record = lastClosed(deps.db, id);
   if (record === undefined) return `refused: Bullpen did not close ${id}; reopen it in Workbench`;
+  let parked = unfinishedReopenVersion(deps.db, id);
   try {
     const state = await deps.workbench.getTicketState(id);
-    if (state.ticket.version !== record.closedVersion) return `refused: ${id} changed since Bullpen closed it`;
+    if (state.ticket.version !== (parked ?? record.closedVersion)) return `refused: ${id} changed since Bullpen closed it`;
     const patch = reopeningPatch(record);
-    await deps.workbench.updateTicket(id, state.ticket.version, patch);
+    if (record.previousStatus === 'blocked') parked ??= await parkInNeedsSpec(deps, id, state.ticket.version, patch);
+    await deps.workbench.updateTicket(id, parked ?? state.ticket.version, patch);
     appendEvent(deps.db, deps.redactor, { actor: 'leon', kind: 'ticket_reopened', ticket: id, payload: { status: patch['status'] } });
     await commentOrLog(deps, id, `Bullpen undid its close and reopened the ticket as ${String(patch['status'])}.`);
     return `${id} reopened as ${String(patch['status'])}`;
   } catch (error) {
     if (!(error instanceof WorkbenchError)) throw error;
+    if (parked !== undefined) return `${id} is only partly reopened: it is in needs_spec, not ${record.previousStatus} (Workbench ${error.status}). Ask to reopen it again to finish.`;
     return `${id} was not reopened (Workbench ${error.status})`;
   }
 }
