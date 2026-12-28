@@ -51,9 +51,10 @@ test('BULLPEN-343: only a confirmed foreground claim is left alone; an unconfirm
   assert.doesNotMatch(bullpenStatusPreface(db, ['bullpen'], undefined), /Tickets claimed/);
 });
 
-test('BULLPEN-213: a Workbench read that fails gives no claims and reports the error', async () => {
+test('BULLPEN-213: a Workbench read that fails is shown as unreadable, never as no claims', async () => {
   const errors: unknown[] = [];
   const claims = await readForeignClaims(async () => { throw new Error('workbench down'); }, (error) => { errors.push(error); });
-  assert.deepEqual(claims, []);
+  assert.equal(claims, 'unreadable');
+  assert.match(bullpenStatusPreface(openDatabase(':memory:'), ['bullpen'], undefined, new Date(), claims), /could not be read just now/);
   assert.equal(errors.length, 1);
 });

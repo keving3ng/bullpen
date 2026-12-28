@@ -11,7 +11,7 @@ import { LEON_SYSTEM_PROMPT } from './persona.js';
 import { bullpenStatusPreface, lastKevinMessageAt } from './status-preface.js';
 import { LEON_ACTOR } from './tool-kit.js';
 import { readForeignClaims } from './foreign-claims.js';
-import type { ForeignClaim, ForeignClaimsReader } from './foreign-claims.js';
+import type { ForeignClaimsRead, ForeignClaimsReader } from './foreign-claims.js';
 import type { TurnContext, TurnOrigin } from './turn-context.js';
 import { errorMessage } from '../errors.js';
 import { SerialQueue, abortAfter } from '../async.js';
@@ -298,10 +298,10 @@ export function createLeon(deps: LeonDeps): Leon {
     throw new LeonTurnError(reason, `Leon ${origin.kind} turn failed (${reason})`);
   }
 
-  async function foreignClaims(): Promise<ForeignClaim[]> {
+  async function foreignClaims(): Promise<ForeignClaimsRead> {
     if (deps.foreignClaims === undefined) return [];
     return readForeignClaims(deps.foreignClaims, (error) => {
-      log(LEON_ACTOR, 'warn', { stage: 'foreign_claims', message: errorMessage(error) });
+      log(LEON_ACTOR, 'error', { stage: 'foreign_claims', message: errorMessage(error) });
     });
   }
 

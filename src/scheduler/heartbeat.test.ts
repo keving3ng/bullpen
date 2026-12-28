@@ -1266,5 +1266,5 @@ test('BULLPEN-343: a heartbeat wake lists an unconfirmed claim, and a failed cla
   failing.world.ready = { pour: [ticket('P-1', 'pour')] };
   failing.deps.foreignClaims = async () => { throw new Error('workbench down'); };
   assert.equal((await runHeartbeat(failing.deps)).wokeLeon, true);
-  assert.doesNotMatch(failing.prompts[0] ?? '', /Tickets claimed/);
+  assert.match(failing.prompts[0] ?? '', /could not be read just now/);
 });

@@ -22,6 +22,9 @@ export interface ForeignClaim {
 }
 
 export type ForeignClaimsReader = () => Promise<ForeignClaim[]>;
+export type ForeignClaimsRead = readonly ForeignClaim[] | 'unreadable';
+
+const UNREADABLE_LINE = 'Claims held outside Bullpen could not be read just now: do not say there are none, and check the ticket before acting on it.';
 
 function isBullpenAgent(agent: string): boolean {
   return agent.toLowerCase().startsWith(BULLPEN_AGENT_PREFIX);
@@ -52,12 +55,12 @@ export function createForeignClaimsReader(workbench: Pick<WorkbenchClient, 'list
   };
 }
 
-export async function readForeignClaims(read: ForeignClaimsReader, onError: (error: unknown) => void): Promise<ForeignClaim[]> {
+export async function readForeignClaims(read: ForeignClaimsReader, onError: (error: unknown) => void): Promise<ForeignClaimsRead> {
   try {
     return await withTimeout(read(), READ_TIMEOUT_MS, 'foreign claims read');
   } catch (error) {
     onError(error);
-    return [];
+    return 'unreadable';
   }
 }
 
@@ -66,7 +69,8 @@ function claimSection(title: string, claims: readonly ForeignClaim[]): string[] 
   return [title, ...claims.map((claim) => `- ${claim.ticket} held by ${fenceUntrusted('workbench', claim.holder)}: ${fenceUntrusted('workbench', claim.title)}`)];
 }
 
-export function foreignClaimsLines(claims: readonly ForeignClaim[]): string[] {
+export function foreignClaimsLines(claims: ForeignClaimsRead): string[] {
+  if (claims === 'unreadable') return [UNREADABLE_LINE];
   return [
     ...claimSection(FOREGROUND_TITLE, claims.filter((claim) => claim.kind === 'foreground')),
     ...claimSection(UNCONFIRMED_TITLE, claims.filter((claim) => claim.kind === 'unconfirmed')),

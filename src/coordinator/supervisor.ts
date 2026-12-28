@@ -497,6 +497,7 @@ interface ActiveRun {
   coordinatorEnded: boolean;
   deliveryCommitted: boolean;
   deliveryStop?: Termination;
+  pushMayHaveLanded?: boolean;
   attemptsSaved: number;
   outputCutShort: boolean;
   stage: string;
@@ -1118,6 +1119,7 @@ export class Supervisor {
   }
 
   private stopDelivery(run: ActiveRun, stop: Termination): void {
+    if (run.deliveryStop !== undefined) return;
     if (!hasGuardedPush(run.project) || run.deliveryCommitted || run.termination !== undefined || run.unconfirmedContainer !== undefined) {
       throw new Error(`too late to stop run ${run.runId}: its coordinator has ended and its result is already pushed, ending or being written. Nothing was stopped`);
     }
@@ -1128,8 +1130,10 @@ export class Supervisor {
 
   private async clearFailedPush(run: ActiveRun, failure: FailedPush): Promise<void> {
     try {
-      if (await this.didNotLand(run, failure)) run.deliveryCommitted = false;
+      if (!(await this.didNotLand(run, failure))) run.pushMayHaveLanded = true;
+      else if (run.pushMayHaveLanded !== true) run.deliveryCommitted = false;
     } catch (error) {
+      run.pushMayHaveLanded = true;
       this.runEvent(run, 'warn', { runId: run.runId, stage: 'guarded_push', message: `could not check whether the failed push landed, so a stop stays refused: ${errorMessage(error)}` });
     }
   }
