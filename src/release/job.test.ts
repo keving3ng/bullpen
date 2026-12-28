@@ -706,6 +706,31 @@ test('BULLPEN-163: a ticket Workbench lacks never names the release; alone, noth
   assert.equal(told(alone.sent).length, 1, 'a new commit with the same unknown ticket is still blocked, and Kevin is not told again (BULLPEN-304 noise)');
 });
 
+test('BULLPEN-304: each set of missing tickets is told once, whatever the commit, and a different set is told again', async () => {
+  const cases: Array<[MessageId, string[], Setup]> = [
+    ['release.unknown_blocked', SUBJECTS, {}],
+    ['release.unknown_untrusted', [...SUBJECTS, 'BULLPEN-300: other'], { tickets: { ...ALL_WAITING, 'BULLPEN-300': { ...WAITING, createdBy: UNTRUSTED_CREATOR } } }],
+  ];
+  for (const [message, subjects, base] of cases) {
+    const options: Setup = { ...base, unknown: ['BULLPEN-9998', 'BULLPEN-9999'] };
+    const h = setup(options);
+    const steps: Array<[string, string, string[], number]> = [
+      ['a new set', HEAD, ['BULLPEN-9999: typo'], 1],
+      ['the same set on a new commit', 'c'.repeat(40), ['BULLPEN-9999: typo'], 1],
+      ['a different set', 'd'.repeat(40), ['BULLPEN-9999: typo', 'BULLPEN-9998: typo'], 2],
+      ['that set in another order', 'e'.repeat(40), ['BULLPEN-9998: typo', 'BULLPEN-9999: typo'], 2],
+    ];
+    for (const [name, head, missing, expected] of steps) {
+      options.subjects = [...subjects, ...missing];
+      h.clock.head = head;
+      h.clock.now = new Date(h.clock.now.getTime() + 2 * HOUR_MS);
+      await h.beats(3);
+      assert.ok(h.db.prepare('SELECT 1 FROM self_releases WHERE head = ?').get(head), `${message}: ${name} was planned`);
+      assert.equal(h.notices.filter((notice) => notice.message === message).length, expected, `${message}: ${name}`);
+    }
+  }
+});
+
 test('BULLPEN-163: a Workbench outage or a failed fetch of main backs off an hour instead of crashing or retrying each beat', async () => {
   const cases: Array<[string, (flag: { on: boolean }) => Setup]> = [
     ['Workbench is down', (flag) => ({ workbenchDown: { get down() { return flag.on; } } })],
