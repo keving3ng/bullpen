@@ -6,7 +6,7 @@ import { outageReason } from '../outage-retry.js';
 import type { OutageService } from '../outage-retry.js';
 import type { BlockerCause, CoordinatorResult, HandoffNote, ResultsWait, Retro } from './result.js';
 import { sleep } from '../async.js';
-import { KEVIN_ACTION, recordKevinHold, staysStoppedBlocker, STOP_ACTION } from '../kevin-hold.js';
+import { HANDOFF_ACTION, KEVIN_ACTION, recordKevinHold, staysStoppedBlocker, STOP_ACTION } from '../kevin-hold.js';
 import type { BlockerWriter } from '../kevin-hold.js';
 import { redactDeep } from '../store/redact.js';
 import { parsedJson } from '../store/run-state.js';
@@ -61,7 +61,6 @@ const AWAITING_RELEASE_RESOLUTION = { owner: 'agent', action: AWAITING_RELEASE_A
 const AWAITING_RELEASE_CAUSE: BlockerCause = 'dependency';
 const PREREQUISITE_CAUSE: BlockerCause = 'dependency';
 const PREREQUISITE_ACTION = 'Bullpen moves the ticket back to Ready when its prerequisites are done';
-export const HANDOFF_ACTION = 'Send /handoffs to Bullpen and paste this ticket\'s brief into your laptop agent';
 const DEFAULT_BLOCKED_CAUSE: BlockerCause = 'verification';
 const WAITING_STATUS = 'waiting_for_results';
 export const RESULTS_WAIT_CAUSE = 'results';
@@ -155,7 +154,6 @@ function operatorReleaseAction(commit: string): string {
 }
 
 function blockedResolution(decision: Extract<Decision, { kind: 'blocked' }>): Record<string, unknown> {
-  if (decision.handedOff === true) return { owner: 'user', action: HANDOFF_ACTION };
   if (decision.releaseCommit !== undefined) return { owner: 'external_party', action: operatorReleaseAction(decision.releaseCommit) };
   if (decision.cause === AWAITING_RELEASE_CAUSE) return AWAITING_RELEASE_RESOLUTION;
   return REVIEW_RESOLUTION;
@@ -273,6 +271,7 @@ function blockedPatch(cause: string, reason: string, resolution: Record<string, 
 function ticketPatchFor(decision: Decision): Record<string, unknown> | undefined {
   if (decision.kind === 'done') return { status: 'done', blocker: null, result: formatDoneResult(decision.result) };
   if (decision.kind === 'blocked' && decision.deployRetry !== undefined) return blockedPatch(EXTERNAL_SYSTEM_CAUSE, decision.reason, { owner: 'agent', action: DEPLOY_RETRY_ACTION });
+  if (decision.kind === 'blocked' && decision.handedOff === true) return { status: 'blocked', blocker: staysStoppedBlocker(decision.reason, new Date(), HANDOFF_ACTION) };
   if (decision.kind === 'blocked') return blockedPatch(decision.cause ?? DEFAULT_BLOCKED_CAUSE, withSteps(decision.reason, decision.userAction), blockedResolution(decision));
   if (decision.kind === 'setup_failed') return blockedPatch('access_environment', setupFailureReason(decision.message, decision.outage));
   if (decision.kind === 'timed_out') return blockedPatch('resource', decision.reason);

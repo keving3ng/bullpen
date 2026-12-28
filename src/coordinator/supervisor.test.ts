@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import { openHandoffs } from '../store/handoffs.js';
-import { HANDOFF_ACTION } from './finalize.js';
+import { HANDOFF_ACTION } from '../kevin-hold.js';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { join, sep } from 'node:path';
@@ -265,10 +265,11 @@ test('BULLPEN-176: a run hands its ticket to Kevin\'s laptop agent under its own
   const patchesOf = (h: Harness): unknown[] => h.wbCalls.filter((c) => c.method === 'updateTicket').map((c) => [c.args[2], c.args[3]]);
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result });
   await dispatchAndWait(h);
-  assert.deepEqual(patchesOf(h), [
-    [{ labels: ['handoff:foreground'] }, CLAIM_TOKEN],
-    [{ status: 'blocked', blocker: { cause: 'verification', reason: 'this project takes documents only', resolution: { owner: 'user', action: HANDOFF_ACTION } } }, CLAIM_TOKEN],
-  ]);
+  const [labelled, parked] = patchesOf(h) as [unknown[], [{ blocker: Record<string, unknown> }, string]];
+  assert.deepEqual(labelled, [{ labels: ['handoff:foreground'] }, CLAIM_TOKEN]);
+  const { check_after: checkAfter, ...handedOff } = parked[0].blocker;
+  assert.equal(typeof checkAfter, 'number', 'the park is the agent\'s, so Workbench accepts it, and it does not expire in a day');
+  assert.deepEqual(handedOff, { cause: 'verification', reason: 'this project takes documents only', resolution: { owner: 'agent', action: HANDOFF_ACTION } });
   assert.match(openHandoffs(h.db)[0]?.brief ?? '', /<untrusted source="coordinator">- Notes on main\n- Steps the run listed: 1\. Edit the script<\/untrusted>/);
   const refused = makeHarness({ fixture: 'stream-ok.jsonl', result, updateErrors: [422] });
   await dispatchAndWait(refused);
