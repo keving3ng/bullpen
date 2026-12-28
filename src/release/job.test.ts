@@ -335,7 +335,10 @@ function setup(options: Setup = {}) {
       }
       const swap = await input.awaitSwap?.(options.childDies?.signal ?? new AbortController().signal);
       if (options.childDies?.signal.aborted === true) return { step: 'self-deploy', code: 1, output: 'self-deploy failed: the review process ended without a result' };
-      if (swap?.go === false) return { step: 'self-deploy', code: 4, output: `self-deploy failed: not submitted: ${swap.reason}` };
+      if (swap?.go === false) {
+        lastOk = false;
+        return { step: 'self-deploy', code: 4, output: `self-deploy failed: not submitted: ${swap.reason}` };
+      }
       const outcome = options.outcomes?.shift() ?? options.outcome ?? OK_RUN;
       lastOk = options.outcomes === undefined || outcome.code === 0;
       return outcome;

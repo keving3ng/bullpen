@@ -1,10 +1,12 @@
 import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { CoordUser } from '../config.js';
+import { errorMessage } from '../errors.js';
 import { copyCoordFile } from '../coordinator/guarded-push.js';
 import { COORD_DIR_MODE, RUNS_DIR_MODE } from '../coordinator/paths.js';
 import type { FsOps } from '../fs-ops.js';
-import { runLiveDeploy, sweepTestUser } from './live-deploy.js';
+import { runLiveDeploy } from './live-deploy.js';
+import { sweepTestUser } from './test-user-sweep.js';
 import type { LooseningNotice, SwapAnswer } from './live-deploy.js';
 import type { ReviewerReport } from '../selfdeploy/reviewer-billing.js';
 import { runAsCoord } from './run-as.js';
@@ -61,6 +63,7 @@ export interface ReleaseRunInput {
   dataDir: string;
   user: CoordUser | undefined;
   testUser?: CoordUser | undefined;
+  sweep?: ((user: CoordUser) => Promise<void>) | undefined;
   awaitSwap?: ((gone: AbortSignal) => Promise<SwapAnswer>) | undefined;
   releaseId: string;
   bundlePath: string;
@@ -74,7 +77,7 @@ export interface ReleaseRunInput {
 }
 
 export interface ReleaseRunOutcome {
-  step: 'clone' | 'install' | 'self-deploy';
+  step: 'sweep' | 'clone' | 'install' | 'self-deploy';
   code: number;
   output: string;
   reviewer?: ReviewerReport | undefined;
@@ -116,10 +119,21 @@ function prepareDir(fs: FsOps, input: ReleaseRunInput, paths: ReleasePaths, user
   for (const path of owned) fs.chown(path, user.uid, user.gid);
 }
 
+async function sweepProblem({ testUser, sweep = sweepTestUser }: ReleaseRunInput): Promise<string | undefined> {
+  if (testUser === undefined) return undefined;
+  try {
+    await sweep(testUser);
+    return undefined;
+  } catch (error) {
+    return errorMessage(error);
+  }
+}
+
 export async function runReleaseSelfDeploy(fs: FsOps, input: ReleaseRunInput): Promise<ReleaseRunOutcome> {
   const paths = releasePaths(input.dataDir, input.releaseId);
   const user = input.testUser ?? input.user;
-  if (input.testUser !== undefined) await sweepTestUser(input.testUser);
+  const unswept = await sweepProblem(input);
+  if (unswept !== undefined) return { step: 'sweep', code: 1, output: unswept };
   prepareDir(fs, input, paths, user);
   const base = { ...inheritedEnv(paths.home), ...(input.testUser === undefined ? {} : { TMPDIR: join(paths.candidate, TMP_DIR_NAME) }) };
   const clone = await runAsCoord(

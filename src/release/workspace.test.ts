@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -36,3 +36,24 @@ test('BULLPEN-165: the releases dir is traversable by coord even under Bullpen\'
   }
 });
 
+
+test('BULLPEN-675: a test user that cannot be swept aborts the release before anything is prepared', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-release-'));
+  const bundlePath = join(dataDir, 'seed.bundle');
+  writeFileSync(bundlePath, 'not a real bundle');
+  const outcome = await runReleaseSelfDeploy(realFsOps, {
+    dataDir,
+    user: undefined,
+    testUser: { uid: 1009, gid: 1009 },
+    sweep: async () => { throw new Error('the release test user still has processes running: 42'); },
+    releaseId: RELEASE_ID,
+    bundlePath,
+    kegToken: 'token',
+    reviewerCredential: { key: 'CLAUDE_CODE_OAUTH_TOKEN', value: 'credential' },
+    selfDeployEnv: {},
+    announceLoosening: async () => {},
+    signal: new AbortController().signal,
+  });
+  assert.deepEqual([outcome.step, outcome.code, outcome.output], ['sweep', 1, 'the release test user still has processes running: 42']);
+  assert.equal(existsSync(releasePaths(dataDir, RELEASE_ID).dir), false);
+});

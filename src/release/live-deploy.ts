@@ -3,19 +3,18 @@ import type { ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { abortAfter } from '../async.js';
 import { errorMessage } from '../errors.js';
-import { KILL_ALL_COORD_PROCESSES } from '../coordinator/coord-exec.js';
 import type { CoordUser } from '../config.js';
 import { roleModel } from '../model-roles.js';
 import type { ModelSetting } from '../models.js';
 import type { ReviewerReport } from '../selfdeploy/reviewer-billing.js';
 import { runAsCoord } from './run-as.js';
 import type { CoordCommand } from './run-as.js';
+import { sweepTestUser } from './test-user-sweep.js';
 
 const CHILD_PATH = fileURLToPath(new URL('./live-deploy-child.js', import.meta.url));
 const CHILD_ARGS = ['--disable-warning=ExperimentalWarning'];
 const CHILD_ENV_KEYS: readonly string[] = ['PATH', 'BULLPEN_RUNTIME_SETTINGS'];
 const STOP_GRACE_MS = 10_000;
-const SWEEP_TIMEOUT_MS = 30_000;
 
 export interface LooseningNotice {
   commitSha: string;
@@ -87,15 +86,6 @@ function stopOnAbort(child: ChildProcess, signal: AbortSignal): void {
   child.on('exit', () => signal.removeEventListener('abort', stop));
 }
 
-function isOtherUser(user: CoordUser): boolean {
-  return user.uid !== 0 && user.uid !== process.getuid?.();
-}
-
-export async function sweepTestUser(user: CoordUser): Promise<void> {
-  if (!isOtherUser(user)) return;
-  await runAsCoord({ args: KILL_ALL_COORD_PROCESSES, cwd: '/', env: { PATH: process.env['PATH'] ?? '' }, timeoutMs: SWEEP_TIMEOUT_MS }, user, new AbortController().signal);
-}
-
 async function testCandidate(child: ChildProcess, command: CoordCommand, { user, sweepUser }: Pick<LiveDeployInput, 'user' | 'sweepUser'>, signal: AbortSignal): Promise<void> {
   const tests = await runAsCoord(command, user, signal);
   if (sweepUser === true && user !== undefined) await sweepTestUser(user);
@@ -144,7 +134,12 @@ export function runLiveDeploy({ announceLoosening, onReviewed, signal: stopped, 
     let result: LiveDeployResult | undefined;
     let failure = '';
     child.on('message', (message: ReviewMessage) => {
-      if (message.kind === 'test') pending.push(testCandidate(child, tests, { user, sweepUser }, testSignal));
+      if (message.kind === 'test') {
+        pending.push(testCandidate(child, tests, { user, sweepUser }, testSignal).catch((error: unknown) => {
+          failure = errorMessage(error);
+          killGroup(child);
+        }));
+      }
       else if (message.kind === 'passed') pending.push(answerSwap(child, async () => (awaitSwap === undefined ? { go: true, kegToken: job.kegToken } : awaitSwap(ended.signal)), work));
       else if (message.kind === 'announce') pending.push(announceLoosening(message.notice).catch((error: unknown) => console.error(`loosening notice not sent: ${errorMessage(error)}`)));
       else if (message.kind === 'reviewed') pending.push(Promise.resolve(message.reviewer).then(onReviewed).catch((error: unknown) => console.error(`reviewer report not recorded: ${errorMessage(error)}`)));
