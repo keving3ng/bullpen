@@ -38,7 +38,7 @@ import { createKegClient, createKegMinterClient, createKegRequester } from './cl
 import { createKegTicketStartsClient } from './clients/keg-ticket-starts.js';
 import { createGitHubPullOpener, createGitHubPullReader, githubDeploymentProblem, githubUiSmokeProof, repoSlugOf } from './clients/github-pulls.js';
 import { recordingOwnVersions } from './store/ticket-versions.js';
-import { createWorkbenchAskClient, createWorkbenchQuestionCheckClient, createWorkbenchQuestionClient, createWorkbenchAuditWriter, createWorkbenchDocumentReader, createWorkbenchDocumentUpdater, createWorkbenchLiveRecorder, createWorkbenchOkrPoster, createWorkbenchAuthInfoReader, createWorkbenchClient, createWorkbenchSpendReader, createWorkbenchLabelReader, createWorkbenchFollowUps, createWorkbenchHistoryReader, createWorkbenchEventReader, createWorkbenchRunReporter, createWorkbenchUsageRowPoster, WorkbenchError } from './clients/workbench.js';
+import { createWorkbenchAskClient, createWorkbenchQuestionCheckClient, createWorkbenchQuestionClient, createWorkbenchAuditWriter, createWorkbenchDocumentReader, createWorkbenchDocumentUpdater, createWorkbenchLiveRecorder, createWorkbenchOkrPoster, createWorkbenchAuthInfoReader, createWorkbenchClient, createWorkbenchSpendReader, createWorkbenchLabelReader, createWorkbenchFollowUps, createWorkbenchHistoryReader, createWorkbenchEventReader, createWorkbenchRunReporter, createWorkbenchUsageRowPoster, createWorkbenchPreflightPoster, WorkbenchError } from './clients/workbench.js';
 import { createAuthCutoverSource, sqliteAuthCutoverStore } from './creator-auth.js';
 import { loadWorkbenchToken, readReleaseToken } from './workbench-token.js';
 import { HistorySource } from './history/source.js';
@@ -179,6 +179,7 @@ import { boardroomAddress, restoreModelSettings, runModelSettingsSync } from './
 import { routerFacts } from './router-facts.js';
 import { createTriageRunner, runTriage, sweepOnly, TRIAGE_PRIORITY } from './triage/runner.js';
 import { capabilityFingerprint, weeklyCapabilityLine, weeklyCapabilityReport } from './triage/capability-ledger.js';
+import { connectPreflightPosts } from './triage/preflight-post.js';
 import type { CapabilityConfig } from './triage/capability-ledger.js';
 import { rerouteGate, rerouteReport, weeklyRerouteLine } from './reroute/report.js';
 import { markHandoff, refreshHandoffs } from './handoffs.js';
@@ -214,6 +215,7 @@ const COMMAND_GATE_WAIT_DIVISOR = 3;
 const SHUTDOWN_WAIT_MS = 5_000;
 const APP_ACTOR = 'bullpen';
 const PUSH_HEALTH_LABEL = 'push-health';
+const PREFLIGHT_EVERY_SECONDS = 1_800;
 const HEALING_EXIT_CODE = 75;
 
 export interface AppDeps {
@@ -423,6 +425,15 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     reporter: (agent) => createWorkbenchRunReporter({ baseUrl: config.workbenchUrl, agent, fetch: deps.fetch, token: workbenchToken }),
     onError: (message) => appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'warn', payload: { stage: 'run_report', message } }),
     now: () => new Date(),
+  });
+  const preflightPosts = connectPreflightPosts({
+    db,
+    outbox,
+    poster: createWorkbenchPreflightPoster({ baseUrl: config.workbenchUrl, agent: 'bullpen', fetch: deps.fetch, token: workbenchToken }),
+    fingerprint: () => capabilityFingerprint(capabilityConfig),
+    everySeconds: PREFLIGHT_EVERY_SECONDS,
+    now: () => new Date(),
+    onError: (message) => appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'warn', payload: { stage: 'preflight_post', message } }),
   });
   void outbox.flush();
   const workbenchFor = (agent: string): ReturnType<typeof createWorkbenchClient> =>
@@ -1073,8 +1084,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     redactor,
     pacer,
     activeRuns: () => supervisor.localRunCount(),
-    sweepOnly: () => sweepOnly({ db, redactor, workbench: triageWorkbench, capability: capabilityConfig, reroute, now }),
-    triage: () => whileActive(triageActivity, () => runTriage({
+    sweepOnly: () => preflightPosts.around(() => sweepOnly({ db, redactor, workbench: triageWorkbench, capability: capabilityConfig, reroute, now })),
+    triage: () => preflightPosts.around(() => whileActive(triageActivity, () => runTriage({
       db,
       redactor,
       workbench: triageWorkbench,
@@ -1094,7 +1105,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
         projects: config.projects,
         isRepoBusy: (name) => supervisor.activeRuns().some((run) => run.project === name),
       }),
-    })),
+    }))),
   });
   const fileRotationTicket = async (ticket: RotationTicket): Promise<string> => {
     const projectId = config.projects.find((project) => project.name === SELF_DEPLOY_SERVICE)?.workbenchProject ?? SELF_DEPLOY_SERVICE;
