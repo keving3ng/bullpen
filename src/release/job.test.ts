@@ -209,7 +209,7 @@ function setup(options: Setup = {}) {
     ...(options.followPollMs === undefined ? {} : { followPollMs: options.followPollMs }),
     onHoldLifted: () => { lifted.push(clock.now.toISOString()); },
     usageRows: { record: (row) => { usage.push(row); } },
-    db, redactor: new Redactor(), now: () => clock.now, kegUrl: 'https://keg.test', tz: 'America/Toronto', projectName: 'bullpen', dataDir: '/data', stopPollMs: 5, requestPollMs: 5,
+    db, redactor: new Redactor(), now: () => clock.now, kegUrl: 'https://keg.test', tz: 'America/Toronto', projectName: 'bullpen', failoverCaps: { apiCreditMonthlyUsd: 100, openrouterMonthlyUsd: 25 }, dataDir: '/data', stopPollMs: 5, requestPollMs: 5,
     ...(options.retryInFlight === undefined ? {} : { retryInFlight: options.retryInFlight }),
     supervisor: {
       activeRuns: () => options.activeRuns ?? [],
@@ -2466,4 +2466,15 @@ test('BULLPEN-583: a confirmed ticket is dropped when Kevin holds, is asked abou
   appendEvent(near.db, new Redactor(), { actor: 'leon', kind: 'ask', payload: { question: 'What about BULLPEN-950?' } });
   await near.beats(3);
   assert.deepEqual(confirmedIn(near.records), ['BULLPEN-127', 'BULLPEN-94', 'BULLPEN-95'], 'BULLPEN-583: a longer ticket code is another ticket');
+});
+
+test('BULLPEN-697: a reviewer refusal on the API credit records its cost, closes the tier and defers the release instead of refusing it', async () => {
+  const cost = { session_id: 's', total_cost_usd: 1.5, modelUsage: {} };
+  const output = [`reviewer usage: ${JSON.stringify(cost)}`, 'reviewer billing refusal: spend_limit', 'not reviewed'].join('\n');
+  const h = setup({ auth: { kind: 'api_key', key: 'sk-test', budgetUsd: 10 }, outcomes: [{ step: 'self-deploy', code: 5, output }] });
+  await h.beats(1);
+  assert.deepEqual(h.db.prepare("SELECT json_extract(payload, '$.costUsd') AS cost FROM events WHERE kind = 'overflow_run'").all().map((row) => row['cost']), [1.5]);
+  assert.equal(h.db.prepare("SELECT limit_until_ms FROM failover_switches WHERE provider = 'anthropic'").get()?.['limit_until_ms'], Date.UTC(START.getUTCFullYear(), START.getUTCMonth() + 1, 1));
+  assert.equal(h.db.prepare('SELECT state FROM self_releases').get()?.['state'], 'deferred');
+  assert.deepEqual(h.updates, []);
 });

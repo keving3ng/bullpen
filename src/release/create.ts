@@ -95,6 +95,7 @@ export function createReleaseJob(options: ReleaseJobOptions): ReleaseJob | undef
     now: () => new Date(),
     kegUrl: config.kegUrl,
     tz: config.tz,
+    failoverCaps: config.failoverCaps,
     projectName: project.name,
     supervisor: options.supervisor,
     onHoldLifted: options.onHoldLifted,

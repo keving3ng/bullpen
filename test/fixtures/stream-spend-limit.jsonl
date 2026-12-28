@@ -1,0 +1,3 @@
+{"type":"system","subtype":"init","session_id":"sess-fixture-spend-limit"}
+{"type":"assistant","message":{"content":[{"type":"text","text":"API Error: 400 {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC.\"}}"}]},"error":"invalid_request"}
+{"type":"result","subtype":"success","is_error":true,"result":"API Error: 400 You have reached your specified API usage limits.","total_cost_usd":0,"session_id":"sess-fixture-spend-limit"}

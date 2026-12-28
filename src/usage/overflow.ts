@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { sameCreditWindow } from './credit-window.js';
+import { sameSpendWindow, spendWindow } from './credit-window.js';
+import type { SpendTerms } from './credit-window.js';
 
 export const OVERFLOW_RUN_BUDGET_USD = 10;
 export const OVERFLOW_CAP_STAGE = 'overflow_cap';
@@ -20,18 +21,17 @@ interface OverflowCharge {
   reserved: boolean;
 }
 
-function recentRows(db: DatabaseSync, kind: string, now: Date): EventRow[] {
-  const since = new Date(now.getTime() - MONTH_LOOKBACK_MS).toISOString();
-  return db.prepare('SELECT id, ts, payload FROM events WHERE kind = ? AND ts >= ? ORDER BY id').all(kind, since) as unknown as EventRow[];
+function rowsSince(db: DatabaseSync, kind: string, since: Date): EventRow[] {
+  return db.prepare('SELECT id, ts, payload FROM events WHERE kind = ? AND ts >= ? ORDER BY id').all(kind, since.toISOString()) as unknown as EventRow[];
 }
 
 function asRecord(payload: unknown): Record<string, unknown> {
   return typeof payload === 'object' && payload !== null ? (payload as Record<string, unknown>) : {};
 }
 
-function payloadsThisWindow(db: DatabaseSync, kind: string, now: Date, tz: string, resetDay: number): unknown[] {
-  return recentRows(db, kind, now)
-    .filter((row) => sameCreditWindow(new Date(row.ts), now, tz, resetDay))
+function payloadsThisWindow(db: DatabaseSync, kind: string, now: Date, tz: string, terms: SpendTerms): unknown[] {
+  return rowsSince(db, kind, spendWindow(now, tz, terms).startsAt)
+    .filter((row) => sameSpendWindow(new Date(row.ts), now, tz, terms))
     .map((row) => JSON.parse(row.payload) as unknown);
 }
 
@@ -59,20 +59,20 @@ function chargePerRun(rows: EventRow[], provider?: OverflowProvider): OverflowCh
   return [...byRun.values()];
 }
 
-export function overflowSpentThisMonth(db: DatabaseSync, now: Date, tz: string, provider: OverflowProvider, resetDay: number): number {
-  return chargePerRun(recentRows(db, 'overflow_run', now), provider)
-    .filter((charge) => sameCreditWindow(charge.ts, now, tz, resetDay))
+export function overflowSpentThisMonth(db: DatabaseSync, now: Date, tz: string, provider: OverflowProvider, terms: SpendTerms): number {
+  return chargePerRun(rowsSince(db, 'overflow_run', spendWindow(now, tz, terms).startsAt), provider)
+    .filter((charge) => sameSpendWindow(charge.ts, now, tz, terms))
     .reduce<number>((sum, charge) => sum + charge.costUsd, 0);
 }
 
 export function overflowSpentSince(db: DatabaseSync, since: Date, now: Date): number {
-  return chargePerRun(recentRows(db, 'overflow_run', now))
+  return chargePerRun(rowsSince(db, 'overflow_run', new Date(now.getTime() - MONTH_LOOKBACK_MS)))
     .filter((charge) => charge.ts >= since && charge.ts <= now)
     .reduce<number>((sum, charge) => sum + charge.costUsd, 0);
 }
 
-export function overflowCapLoggedThisMonth(db: DatabaseSync, now: Date, tz: string, provider: OverflowProvider, resetDay: number): boolean {
-  return payloadsThisWindow(db, 'error', now, tz, resetDay).some((payload) => {
+export function overflowCapLoggedThisMonth(db: DatabaseSync, now: Date, tz: string, provider: OverflowProvider, terms: SpendTerms): boolean {
+  return payloadsThisWindow(db, 'error', now, tz, terms).some((payload) => {
     const record = asRecord(payload);
     return record['stage'] === OVERFLOW_CAP_STAGE && providerOf(record) === provider;
   });

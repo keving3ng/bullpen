@@ -38,7 +38,7 @@ async function runLiveDeploy(input: LiveDeployJob, runTests: () => Promise<Candi
   const print = (line: string): void => void lines.push(redactor.redact(line));
   const register = (value: string): void => void redactor.register(value);
   const source = { PATH: process.env['PATH'], [input.reviewerCredential.key]: input.reviewerCredential.value };
-  const reviewer = createReviewer({ source, register, signal, workRoot: dirname(input.recordFile), ...(input.reviewerModel === undefined ? {} : { model: input.reviewerModel }) });
+  const reviewer = createReviewer({ source, register, signal, workRoot: dirname(input.recordFile), budgetUsd: input.reviewerCredential.budgetUsd, ...(input.reviewerModel === undefined ? {} : { model: input.reviewerModel }) });
   const files = virtualFiles(input);
   const git = gitRunner({ cwd: input.liveDir, env: input.gitEnv, globalArgs: ['--no-replace-objects'], signal });
   const toKeg = abortableFetch(fetch, signal);

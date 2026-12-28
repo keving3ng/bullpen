@@ -71,6 +71,9 @@ import { releaseApproval, untrustedRecommendation } from '../messaging/kevin-for
 import { MAX_REASON_CHARS } from '../selfdeploy/review-record.js';
 import type { LooseningNotice } from './live-deploy.js';
 import { reviewerUsageRows, withoutReviewerUsage } from '../selfdeploy/reviewer-usage.js';
+import type { ReviewerRefusal } from '../selfdeploy/reviewer-billing.js';
+import type { FailoverCaps } from '../usage/failover.js';
+import { settleReviewerOverflow } from './reviewer-overflow.js';
 import type { UsageRowSink } from '../usage/usage-rows.js';
 import type { ReleaseReview } from '../selfdeploy/review-record.js';
 
@@ -216,6 +219,7 @@ export interface ReleaseJobDeps {
   now: () => Date;
   kegUrl: string;
   tz: string;
+  failoverCaps: FailoverCaps;
   projectName: string;
   supervisor: RunStopper & {
     activeRuns(): RunSummary[];
@@ -306,14 +310,16 @@ interface ReleaseWait {
 interface RunResult {
   outcome: ReleaseRunOutcome;
   stopped: string | undefined;
+  billingRefusal?: ReviewerRefusal | undefined;
 }
 
 function reviewerCredentialOf(auth: ClaudeAuth): {
   key: string;
   value: string;
+  budgetUsd?: number | undefined;
 } {
   if (auth.kind === 'oauth') return { key: 'CLAUDE_CODE_OAUTH_TOKEN', value: auth.token };
-  if (auth.kind === 'api_key') return { key: 'ANTHROPIC_API_KEY', value: auth.key };
+  if (auth.kind === 'api_key') return { key: 'ANTHROPIC_API_KEY', value: auth.key, budgetUsd: auth.budgetUsd };
   return { key: 'ANTHROPIC_AUTH_TOKEN', value: auth.token };
 }
 
@@ -1108,13 +1114,21 @@ export class ReleaseJob {
     const watching = this.watchStopReason(AbortSignal.any([controller.signal, finished.signal]), stop);
     try {
       const outcome = await this.deps.run(input, controller.signal);
+      const billingRefusal = this.settleOverflow(input, outcome.output);
       for (const row of reviewerUsageRows(outcome.output, this.deps.now().toISOString())) this.deps.usageRows?.record(row);
-      return { outcome: { ...outcome, output: withoutReviewerUsage(outcome.output) }, stopped };
+      return { outcome: { ...outcome, output: withoutReviewerUsage(outcome.output) }, stopped, billingRefusal };
     } finally {
       finished.abort();
       await watching;
       this.abort.signal.removeEventListener('abort', onShutdown);
     }
+  }
+
+  private settleOverflow(input: Parameters<ReleaseJobDeps['run']>[0], output: string): ReviewerRefusal | undefined {
+    const { budgetUsd } = input.reviewerCredential;
+    if (budgetUsd === undefined) return undefined;
+    const { db, redactor, failoverCaps: caps, tz } = this.deps;
+    return settleReviewerOverflow({ db, redactor, caps, tz, now: this.deps.now(), releaseId: input.releaseId, budgetUsd, output });
   }
 
   private async watchStopReason(until: AbortSignal, onStop: (why: string) => void): Promise<void> {
@@ -1163,6 +1177,10 @@ export class ReleaseJob {
     }
     const output = withoutUnreachableItems(this.deps.redactor.redact(outcome.output));
     const said = lastLine(output);
+    if (result.billingRefusal !== undefined && outcome.code === EXIT_CHANGE_REFUSED) {
+      await this.defer(row, `the release reviewer could not run on the API credit (${result.billingRefusal})`, deferralKind(false, ''));
+      return;
+    }
     if (outcome.step === 'self-deploy' && outcome.code === EXIT_CHANGE_REFUSED) {
       await this.refuse(row, plan, output);
       return;

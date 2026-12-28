@@ -1,11 +1,13 @@
 import type { ModelTokens } from '../usage/usage-rows.js';
 import type { NewEvent } from '../store/events.js';
 import type { MessageUsage } from '../usage/token-cost.js';
+import { isCreditTooLowText, isSpendLimitText } from '../usage/overflow-refusal.js';
 
 export type RunOutcome =
   | { kind: 'ok' }
   | { kind: 'limit_hit'; resetsAt: number | undefined }
   | { kind: 'billing_exhausted'; message: string }
+  | { kind: 'spend_limit'; message: string }
   | { kind: 'error'; message: string };
 
 export type ParsedEvent = Pick<NewEvent, 'kind' | 'payload'>;
@@ -45,6 +47,7 @@ export interface ParsedLine {
   sessionId?: string;
   rateLimitError?: boolean;
   billingError?: boolean;
+  spendLimitError?: boolean;
   assistantUsage?: MessageUsage;
   subagentIds: string[];
   toolResultIds: string[];
@@ -74,7 +77,6 @@ const SUBAGENT_TOOL_NAMES = ['Task', 'Agent'];
 const RATE_LIMIT_STATUSES: string[] = ['allowed', 'allowed_warning', 'rejected'];
 const RATE_LIMIT_ERROR = 'rate_limit';
 const BILLING_ERROR = 'billing_error';
-const CREDIT_TOO_LOW = /credit balance is too low/i;
 const HTTP_TOO_MANY_REQUESTS = 429;
 const FIVE_HOUR_TYPE = 'five_hour';
 
@@ -185,6 +187,7 @@ function parseAssistant(line: JsonObject, commands: RunCommands | undefined, par
   if (usage !== undefined) parsed.assistantUsage = usage;
   if (line['error'] === RATE_LIMIT_ERROR) parsed.rateLimitError = true;
   if (line['error'] === BILLING_ERROR) parsed.billingError = true;
+  if (line['error'] !== undefined && isSpendLimitText(resultText(contentBlocks(line)))) parsed.spendLimitError = true;
   for (const block of contentBlocks(line)) {
     if (block['type'] === 'tool_use') toolUseEvents(block, commands, parsed);
   }
@@ -292,7 +295,8 @@ function parseResult(line: JsonObject, parsed: ParsedLine): void {
   const tokens = resultTokens(line);
   if (tokens !== undefined) parsed.result.tokens = tokens;
   if (line['api_error_status'] === HTTP_TOO_MANY_REQUESTS || line['error'] === RATE_LIMIT_ERROR) parsed.rateLimitError = true;
-  if (line['error'] === BILLING_ERROR || (isError && CREDIT_TOO_LOW.test(text))) parsed.billingError = true;
+  if (line['error'] === BILLING_ERROR || (isError && isCreditTooLowText(text))) parsed.billingError = true;
+  if (isError && isSpendLimitText(`${text} ${JSON.stringify(line['errors'] ?? [])}`)) parsed.spendLimitError = true;
 }
 
 export function parseStreamLine(line: string, commands?: RunCommands): ParsedLine {
@@ -321,6 +325,7 @@ export function parseStreamLine(line: string, commands?: RunCommands): ParsedLin
 export class OutcomeTracker {
   private limitHit = false;
   private billingError = false;
+  private spendLimitError = false;
   private readonly resets = new Map<string, number>();
   private readonly rejected = new Set<string>();
   private resultError: string | undefined;
@@ -330,6 +335,7 @@ export class OutcomeTracker {
     if (p.rateLimit !== undefined) this.observeRateLimit(p.rateLimit);
     if (p.rateLimitError === true) this.limitHit = true;
     if (p.billingError === true) this.billingError = true;
+    if (p.spendLimitError === true) this.spendLimitError = true;
     if (p.result?.isError === true) this.resultError = p.result.message;
     for (const id of p.subagentIds) this.openSubagents.add(id);
     const stops: ParsedEvent[] = [];
@@ -359,6 +365,7 @@ export class OutcomeTracker {
 
   outcome(exitCode: number, offSubscription = false): RunOutcome {
     if (offSubscription && this.billingError) return { kind: 'billing_exhausted', message: this.resultError ?? 'billing error' };
+    if (offSubscription && this.spendLimitError) return { kind: 'spend_limit', message: this.resultError ?? 'spend limit reached' };
     if (this.limitHit) return { kind: 'limit_hit', resetsAt: this.limitResetsAt() };
     if (this.resultError !== undefined) return { kind: 'error', message: this.resultError };
     if (exitCode !== 0) return { kind: 'error', message: `claude exited with code ${exitCode}` };

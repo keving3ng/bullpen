@@ -1074,3 +1074,30 @@ test('BULLPEN-276: renewing a waiting self-deploy claim ends the run only when t
     assert.equal(patchOf(h), undefined, String(heartbeatError));
   }
 });
+
+test('BULLPEN-697: a spend limit refusal closes the API credit until the 1st without pausing the subscription; /apicredit on reopens it', async () => {
+  const now = new Date('2026-12-28T17:00:00Z');
+  const paused = recordingPacer(PAUSED);
+  const h = makeHarness({ fixture: 'stream-spend-limit.jsonl', exit: 1, pacer: () => paused.pacer, now, failoverCaps: API_CREDIT_ONLY });
+  const guard = await h.sup.dispatch(AUTONOMOUS);
+  await h.sup.whenIdle(guard.runId ?? '');
+  assert.equal(h.runRow(guard.runId ?? '')?.['status'], 'released');
+  assert.deepEqual(paused.limitHits, []);
+  assert.equal(h.events().filter((e) => e.kind === 'error' && e.payload['stage'] === 'spend_limit').length, 1);
+  now.setTime(Date.parse('2026-12-31T23:59:00Z'));
+  assert.deepEqual(await h.sup.dispatch(AUTONOMOUS), { ok: false, reason: 'usage_paused' });
+  now.setTime(Date.parse('2027-01-01T00:00:00Z'));
+  assert.equal(await h.sup.apiCreditReady(2), true);
+  now.setTime(Date.parse('2026-12-28T17:00:00Z'));
+  await handleOwnerCommand(h.db, new Redactor(), '/apicredit on');
+  assert.equal(await h.sup.apiCreditReady(2), true);
+});
+
+test('BULLPEN-697: ticket runs stop at the amount minus the reserve while the release reviewer may use the rest', async () => {
+  const now = new Date('2026-12-28T17:00:00Z');
+  const paused = recordingPacer(PAUSED);
+  const h = makeHarness({ fixture: 'stream-overflow-ok.jsonl', pacer: () => paused.pacer, now, failoverCaps: { ...API_CREDIT_ONLY, apiCreditMonthlyUsd: 100, apiCreditReserveUsd: 40 } });
+  insertOverflowCost(h.db, now, 61);
+  assert.deepEqual(await h.sup.dispatch(AUTONOMOUS), { ok: false, reason: 'usage_paused' });
+  assert.deepEqual(await h.sup.autonomousClaudeAuth(1), { kind: 'api_key', key: OVERFLOW_KEY, budgetUsd: 10 });
+});

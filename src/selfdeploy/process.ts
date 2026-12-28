@@ -9,6 +9,7 @@ import { fastModeOffArgs } from '../runtime-settings.js';
 import { buildReviewerEnv, registerReviewerCredentials } from './reviewer-env.js';
 import { reviewerArgs, reviewerModels } from './reviewer.js';
 import type { ClaudeRunner } from './reviewer.js';
+import { reviewerRefusalLine, UNPRICED_REVIEWER_LINE } from './reviewer-billing.js';
 import { reviewerUsageLine } from './reviewer-usage.js';
 import type { GitRunner } from './run.js';
 
@@ -42,6 +43,7 @@ export interface ReviewerSettings {
   signal?: AbortSignal;
   workRoot?: string;
   model?: ModelSetting;
+  budgetUsd?: number | undefined;
 }
 
 export interface Reviewer {
@@ -49,24 +51,34 @@ export interface Reviewer {
   takeUsageLines: () => string[];
 }
 
-function collectStdout(child: ReviewerChild): Promise<string> {
+interface ReviewerExit {
+  code: number | null;
+  stdout: string;
+}
+
+function collectStdout(child: ReviewerChild): Promise<ReviewerExit> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
     child.on('error', reject);
-    child.on('close', (code) => {
-      if (code === 0) resolve(Buffer.concat(chunks).toString('utf8'));
-      else reject(new Error(`claude exited with ${String(code)}`));
-    });
+    child.on('close', (code) => resolve({ code, stdout: Buffer.concat(chunks).toString('utf8') }));
   });
 }
 
-function spawnReviewer(prompt: string, dir: string, settings: ReviewerSettings): Promise<string> {
+function budgetArgs(budgetUsd: number | undefined): string[] {
+  return budgetUsd === undefined ? [] : ['--max-budget-usd', String(budgetUsd)];
+}
+
+function billingLines(stdout: string): string[] {
+  return [reviewerUsageLine(stdout) ?? UNPRICED_REVIEWER_LINE, reviewerRefusalLine(stdout)].filter((line) => line !== undefined);
+}
+
+function spawnReviewer(prompt: string, dir: string, settings: ReviewerSettings): Promise<ReviewerExit> {
   const env = buildReviewerEnv(settings.source, dir);
   registerReviewerCredentials(env, settings.register);
   env['CLAUDE_CODE_TMPDIR'] = dir;
   const { signal } = settings;
-  const child = spawn('claude', reviewerArgs(fastModeOffArgs(process.env), settings.model), { cwd: dir, env, stdio: ['pipe', 'pipe', 'inherit'], timeout: REVIEWER_TIMEOUT_MS, ...(signal === undefined ? {} : { signal }) });
+  const child = spawn('claude', reviewerArgs([...fastModeOffArgs(process.env), ...budgetArgs(settings.budgetUsd)], settings.model), { cwd: dir, env, stdio: ['pipe', 'pipe', 'inherit'], timeout: REVIEWER_TIMEOUT_MS, ...(signal === undefined ? {} : { signal }) });
   const stdout = collectStdout(child);
   child.stdin.on('error', () => undefined);
   child.stdin.end(prompt);
@@ -78,10 +90,10 @@ export function createReviewer(settings: ReviewerSettings): Reviewer {
   const run: ClaudeRunner = async (prompt) => {
     const dir = await mkdtemp(join(settings.workRoot ?? tmpdir(), REVIEWER_DIR_PREFIX));
     try {
-      const stdout = await spawnReviewer(prompt, dir, settings);
+      const { code, stdout } = await spawnReviewer(prompt, dir, settings);
+      usageLines.push(...billingLines(stdout));
+      if (code !== 0) throw new Error(`claude exited with ${String(code)}`);
       console.error(`reviewer answered on: ${reviewerModels(stdout).join(', ') || 'unknown'}`);
-      const usage = reviewerUsageLine(stdout);
-      if (usage !== undefined) usageLines.push(usage);
       return stdout;
     } finally {
       await rm(dir, { recursive: true, force: true });

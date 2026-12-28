@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isReviewerBillingLine } from './reviewer-billing.js';
 import { usageRowKey, type ModelTokens, type UsageRow } from '../usage/usage-rows.js';
 
 const PREFIX = 'reviewer usage: ';
@@ -56,5 +57,5 @@ export function reviewerUsageRows(output: string, recordedAt: string): UsageRow[
 }
 
 export function withoutReviewerUsage(output: string): string {
-  return output.split('\n').filter((line) => !line.startsWith(PREFIX)).join('\n');
+  return output.split('\n').filter((line) => !line.startsWith(PREFIX) && !isReviewerBillingLine(line)).join('\n');
 }

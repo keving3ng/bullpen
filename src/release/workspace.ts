@@ -61,7 +61,7 @@ export interface ReleaseRunInput {
   releaseId: string;
   bundlePath: string;
   kegToken: string;
-  reviewerCredential: { key: string; value: string };
+  reviewerCredential: { key: string; value: string; budgetUsd?: number | undefined };
   selfDeployEnv: Record<string, string>;
   announceLoosening: (notice: LooseningNotice) => Promise<void>;
   pollIntervalMs?: number;

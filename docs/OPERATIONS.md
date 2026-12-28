@@ -46,6 +46,8 @@
 | `BULLPEN_LIVE_CHECK_PROJECTS` | no | `on` (BULLPEN-147), with `BULLPEN_LIVE_CHECK=on`: the live check applies only to enrolled projects and counts only the proof sources each names in `live_check_proofs` (`release`, `health`, `screenshots`, `health_reasons`, `ui_smoke`; the project's `live_check_proofs` in projects.json wins, else the built-in enrolment, which is vivisualizer with all five). On by default since BULLPEN-163; `off` (exactly): every Keg or push project is checked with `release`, `health` and `screenshots`, as before, plus `health_reasons` and `ui_smoke` only where its enrolment names them (see "Independent live check", step 2). No effect while `BULLPEN_LIVE_CHECK` is off |
 | `BULLPEN_API_CREDIT_MONTHLY_USD` | no | BULLPEN-159: monthly cap in dollars on runs billed to the plan's Anthropic API credit (tier 2), default `100`; `0` turns that tier off; a negative or non-numeric value is a config error. See "Usage failover chain" |
 | `BULLPEN_API_CREDIT_RESET_DAY` | no | BULLPEN-171: the local day of the month (`1`-`28`, default `1`) the plan's API credit renews. The API-credit cap and its "credit used up" mark count from that day to the day before it next month, in `BULLPEN_TZ` (default: the calendar month). Kevin's credit arrives on the 18th, so production sets `18`. OpenRouter always uses the calendar month. Anything else is a config error |
+| `BULLPEN_API_CREDIT_RESERVE_USD` | no | BULLPEN-697: dollars of the API-credit amount that ticket runs never use, kept for essential work (the release reviewer), default `40`; `0` keeps nothing back. Anthropic only |
+| `BULLPEN_API_CREDIT_GRANT_START`, `BULLPEN_API_CREDIT_GRANT_END` | no | BULLPEN-697: the exact ISO instants (with `Z` or an offset) a credit grant runs from and expires. Set both or neither, start first. The spend window is then `[start, end)` with `BULLPEN_API_CREDIT_MONTHLY_USD` as the grant amount; after the end each window is one calendar month from the end instant, same amount. `BULLPEN_API_CREDIT_RESET_DAY` applies only before the start or when unset |
 | `BULLPEN_API_CREDIT_KEY_ID` | no | BULLPEN-172: the API-credit key's id in the Console (`apikey_...`, not a secret). With the `anthropic-admin-key` vault secret it switches on the daily check of the ledger against Anthropic's own token counts for that key (see "API-credit spend accuracy"). Unset: no check |
 | `BULLPEN_OPENROUTER_MONTHLY_USD` | no | BULLPEN-159: monthly cap in dollars on runs billed to OpenRouter (tier 3), default `25`; `0` turns that tier off. See "Usage failover chain" |
 | `BULLPEN_REROUTE` | no | Hand-offs of tickets a run cannot do (BULLPEN-288): `shadow` (default) only records suggestions, `on` also hands off once the accuracy check passes, `off` does neither and takes back unclaimed offers. See "Hand-offs to other agents" |
@@ -1798,7 +1800,8 @@ When the subscription has no room for a start, Bullpen falls over in this order:
   overall run ceiling still holds (P0 included, as on the subscription), and so does every other dispatch rule.
 - **Tier 2, the API credit**, is used when all of these hold: a usage refusal; `BULLPEN_API_CREDIT_MONTHLY_USD`
   above 0 (default 100, the plan's monthly credit); Kevin has not sent `/apicredit off`; this month's API-credit
-  spend is under that cap; the key is in the vault; and the API has not reported the credit used up this month.
+  spend is under that cap (for ticket runs, the cap minus `BULLPEN_API_CREDIT_RESERVE_USD`); the key is in the vault;
+  the API has not reported the credit used up in this window; and no monthly spend limit block is set.
   The heartbeat's Ready list counts such a ticket as admissible, so autonomous work keeps going on the credit.
 - **Tier 3, OpenRouter**, is used when all of these hold: a usage refusal; tier 2 unavailable (cap 0, switched
   off, cap reached, key missing, or credit reported used up); the dispatch comes from Kevin's own typed Telegram
@@ -1846,6 +1849,12 @@ When the subscription has no room for a start, Bullpen falls over in this order:
   shutting down. Autonomous starts are only requeued. A
   run recovered after a Bullpen restart is not retried.
   A subscription run reads a billing error exactly as before (an error, or a usage limit when one was reported).
+- **Monthly spend limit (BULLPEN-697).** The Console's own spend limit follows the UTC calendar month. A run or
+  reviewer call on the key refused with "You have reached your specified (workspace) API usage limits" or
+  `enforced_spend_limit_reached` requeues like a used-up credit, logs one `error` event (`stage: 'spend_limit'`) and
+  closes the API-credit tier until 00:00 UTC on the 1st, or until `/apicredit on`. The subscription is not paused.
+- **The release reviewer on the key (BULLPEN-697)** may use the whole amount, gets `--max-budget-usd` per call, and
+  its cost is logged as `overflow_run`. If the key refuses it, the release is deferred, not refused.
 - **Rate limits off the subscription.** A rate limit on an API-credit or OpenRouter run requeues the ticket; it
   never pauses the subscription (`pacer.onLimitHit` and the `usage_pause` event are for subscription runs only).
 - **Records.** The `dispatch` event's `payload.overflow` is `true` for a run off the subscription and

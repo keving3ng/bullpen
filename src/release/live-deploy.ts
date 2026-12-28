@@ -26,7 +26,7 @@ export interface LiveDeployJob {
   recordFile: string;
   kegToken: string;
   attempt: string;
-  reviewerCredential: { key: string; value: string };
+  reviewerCredential: { key: string; value: string; budgetUsd?: number | undefined };
   reviewerModel?: ModelSetting;
   pollIntervalMs?: number;
 }

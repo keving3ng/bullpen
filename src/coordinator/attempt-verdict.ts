@@ -34,6 +34,7 @@ export type AttemptVerdict =
   | { kind: 'restart' }
   | { kind: 'limit_hit'; resetsAt: number | undefined }
   | { kind: 'credit_exhausted'; provider: OverflowProvider; message: string }
+  | { kind: 'spend_limit'; provider: OverflowProvider; message: string }
   | { kind: 'finished'; keptDespite: string | undefined }
   | { kind: 'failed'; message: string };
 
@@ -52,6 +53,7 @@ export function judgeAttempt(end: AttemptEnd): AttemptVerdict {
   if (end.restarted && !(finished && end.resultExists())) return { kind: 'restart' };
   if (outcome.kind === 'limit_hit') return { kind: 'limit_hit', resetsAt: outcome.resetsAt };
   if (outcome.kind === 'billing_exhausted' && offSubscription !== undefined) return { kind: 'credit_exhausted', provider: offSubscription, message: outcome.message };
+  if (outcome.kind === 'spend_limit' && offSubscription !== undefined) return { kind: 'spend_limit', provider: offSubscription, message: outcome.message };
   if (finished) return { kind: 'finished', keptDespite: kept };
   return { kind: 'failed', message: outcome.message };
 }
@@ -67,6 +69,10 @@ export function limitDecision(offSubscription: OverflowProvider | undefined, res
 
 export function creditDecision(provider: OverflowProvider): Decision {
   return { kind: 'requeued', reason: `the ${provider === 'anthropic' ? 'API credit' : 'OpenRouter credit'} is used up for this month` };
+}
+
+export function spendLimitDecision(): Decision {
+  return { kind: 'requeued', reason: "the API credit's monthly spend limit is reached" };
 }
 
 export function budgetSpentDecision(budgetUsd: number, lastError: string): Decision {

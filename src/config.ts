@@ -2,6 +2,7 @@ import { DEFAULT_SHADOW_DAILY_TOKENS, isShadowFunction, SHADOW_FUNCTIONS } from 
 import type { ShadowFunction, ShadowSettings } from './shadow/settings.js';
 import { DEFAULT_FACTORY_PHASE, FACTORY_PHASES } from './audit/phase.js';
 import type { FactoryPhase } from './audit/phase.js';
+import type { GrantPeriod } from './usage/credit-window.js';
 import type { FailoverCaps } from './usage/failover.js';
 import { isIP } from 'node:net';
 import { BECKWITH_REFUSED_PROJECTS, BECKWITH_REFUSED_WORKBENCH_PROJECTS } from './coordinator/reporter/beckwith-projects.js';
@@ -25,6 +26,7 @@ const LEON_ADVISOR_ON_VALUE = 'on';
 const FLAG_OFF_VALUE = 'off';
 const USAGE_TARGET_ON_VALUE = 'on';
 const DEFAULT_API_CREDIT_MONTHLY_USD = 100;
+const DEFAULT_API_CREDIT_RESERVE_USD = 40;
 const DEFAULT_OPENROUTER_MONTHLY_USD = 25;
 export const DEFAULT_FAILOVER_CAPS: FailoverCaps = { apiCreditMonthlyUsd: DEFAULT_API_CREDIT_MONTHLY_USD, openrouterMonthlyUsd: DEFAULT_OPENROUTER_MONTHLY_USD };
 const TRUSTED_STARTS_ON_VALUE = 'on';
@@ -245,6 +247,14 @@ function shadowFunctionsOf(text: string | undefined): ShadowFunction[] {
   return names.filter(isShadowFunction);
 }
 
+function apiCreditGrantOf(start: string | undefined, end: string | undefined): GrantPeriod | undefined {
+  if (start === undefined && end === undefined) return undefined;
+  if (start === undefined || end === undefined || Date.parse(start) >= Date.parse(end)) {
+    throw new ConfigError('BULLPEN_API_CREDIT_GRANT_START and BULLPEN_API_CREDIT_GRANT_END must be set together, start before end');
+  }
+  return { start: new Date(start), end: new Date(end) };
+}
+
 function emptyToUndefined(value: unknown): unknown {
   return value === '' ? undefined : value;
 }
@@ -388,6 +398,9 @@ const envSchema = z.object({
   BULLPEN_OPENROUTER_MONTHLY_USD: z.preprocess(emptyToUndefined, z.coerce.number().finite().min(0).default(DEFAULT_OPENROUTER_MONTHLY_USD)),
   BULLPEN_API_CREDIT_RESET_DAY: z.preprocess(emptyToUndefined, z.coerce.number().int().min(1).max(28).default(1)),
   BULLPEN_API_CREDIT_KEY_ID: z.string().optional(),
+  BULLPEN_API_CREDIT_RESERVE_USD: z.preprocess(emptyToUndefined, z.coerce.number().finite().min(0).default(DEFAULT_API_CREDIT_RESERVE_USD)),
+  BULLPEN_API_CREDIT_GRANT_START: z.preprocess(emptyToUndefined, z.iso.datetime({ offset: true }).optional()),
+  BULLPEN_API_CREDIT_GRANT_END: z.preprocess(emptyToUndefined, z.iso.datetime({ offset: true }).optional()),
   BULLPEN_TRUSTED_STARTS: z.string().optional(),
   BULLPEN_SCREENSHOT_DIFF_ROUTES: z.string().optional(),
   BULLPEN_LIVE_CHECK_PROJECTS: z.string().optional(),
@@ -818,7 +831,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     usageOverride: defaultOn(values.BULLPEN_USAGE_OVERRIDE),
     runtimeSettings: defaultOn(values.BULLPEN_RUNTIME_SETTINGS),
     apiCreditKeyId: values.BULLPEN_API_CREDIT_KEY_ID === undefined || values.BULLPEN_API_CREDIT_KEY_ID.trim() === '' ? undefined : values.BULLPEN_API_CREDIT_KEY_ID.trim(),
-    failoverCaps: { apiCreditMonthlyUsd: values.BULLPEN_API_CREDIT_MONTHLY_USD, openrouterMonthlyUsd: values.BULLPEN_OPENROUTER_MONTHLY_USD, apiCreditResetDay: values.BULLPEN_API_CREDIT_RESET_DAY },
+    failoverCaps: { apiCreditMonthlyUsd: values.BULLPEN_API_CREDIT_MONTHLY_USD, openrouterMonthlyUsd: values.BULLPEN_OPENROUTER_MONTHLY_USD, apiCreditResetDay: values.BULLPEN_API_CREDIT_RESET_DAY, apiCreditReserveUsd: values.BULLPEN_API_CREDIT_RESERVE_USD, apiCreditGrant: apiCreditGrantOf(values.BULLPEN_API_CREDIT_GRANT_START, values.BULLPEN_API_CREDIT_GRANT_END) },
     trustedStarts: values.BULLPEN_TRUSTED_STARTS === TRUSTED_STARTS_ON_VALUE,
     liveCheckProjects: defaultOn(values.BULLPEN_LIVE_CHECK_PROJECTS),
     allowUnisolated: values.BULLPEN_ALLOW_UNISOLATED === ALLOW_UNISOLATED_VALUE,

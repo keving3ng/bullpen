@@ -4,7 +4,7 @@ import { deliveryModeOf } from '../config.js';
 import { RELEASE_STOP_OUTCOME } from '../run-outcomes.js';
 import { readRunState } from '../store/run-state.js';
 import type { SavedAttempt, SavedRunState } from '../store/run-state.js';
-import { attemptsFailedDecision, budgetSpentDecision, creditDecision, judgeAttempt, limitDecision, MAX_ATTEMPTS, needsModelRetry, passFromRead, savedSnapshot, visualDecision } from './attempt-verdict.js';
+import { attemptsFailedDecision, budgetSpentDecision, creditDecision, spendLimitDecision, judgeAttempt, limitDecision, MAX_ATTEMPTS, needsModelRetry, passFromRead, savedSnapshot, visualDecision } from './attempt-verdict.js';
 import type { AttemptVerdict, ModelPass, ResultRules, ResultSnapshot } from './attempt-verdict.js';
 import type { Decision, Termination } from './finalize.js';
 import type { FoldTarget, LineSink } from './line-fold.js';
@@ -133,6 +133,7 @@ function advance(rebuild: Rebuild, progress: Progress, verdict: AttemptVerdict, 
   if (verdict.kind === 'terminated') progress.decision = verdict.termination;
   if (verdict.kind === 'limit_hit') progress.decision = limitDecision(offSubscription, verdict.resetsAt);
   if (verdict.kind === 'credit_exhausted') progress.decision = creditDecision(verdict.provider);
+  if (verdict.kind === 'spend_limit') progress.decision = spendLimitDecision();
 }
 
 function judge(rebuild: Rebuild, progress: Progress, saved: SavedAttempt, isLast: boolean): void {
