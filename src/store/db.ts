@@ -564,6 +564,10 @@ CREATE TABLE IF NOT EXISTS capability_verdicts (
   changed_at TEXT NOT NULL,
   closed_at TEXT
 );
+CREATE TABLE IF NOT EXISTS preflight_posts (
+  key TEXT PRIMARY KEY,
+  sent TEXT NOT NULL
+);
 -- BULLPEN-288: what the capability router suggested for a ticket a run cannot do (src/reroute/), one row per ticket text and
 -- plan, and how it turned out. agent and why are '' when absent, so the UNIQUE key treats repeats as the same row.
 CREATE TABLE IF NOT EXISTS reroute_recommendations (

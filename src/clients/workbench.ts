@@ -672,6 +672,42 @@ function tokensWire(tokens: ModelTokens | UsageRow): JsonRecord {
   };
 }
 
+export interface PreflightReason {
+  code: 'permission' | 'infrastructure' | 'scope' | 'held' | 'missing_project' | 'unsupported' | 'other';
+  owner: string;
+  message: string;
+}
+
+export interface PreflightWireResult {
+  task_id: string;
+  task_version: number;
+  outcome: 'executable' | 'refused' | 'unsupported';
+  reasons: PreflightReason[];
+}
+
+export interface PreflightWireBatch {
+  checked_at: number;
+  ttl_seconds: number;
+  next_check_seconds: number;
+  results: PreflightWireResult[];
+}
+
+export interface PreflightPoster {
+  record(batch: PreflightWireBatch): Promise<void>;
+  invalidate(scope: { cause: 'permission'; all: true }): Promise<void>;
+}
+
+export function createWorkbenchPreflightPoster(opts: WorkbenchClientOptions): PreflightPoster {
+  return {
+    async record(batch) {
+      await workbenchRequest(opts, 'POST', '/api/preflight', { ...batch });
+    },
+    async invalidate(scope) {
+      await workbenchRequest(opts, 'POST', '/api/preflight/invalidate', { ...scope });
+    },
+  };
+}
+
 export function createWorkbenchUsageRowPoster(opts: WorkbenchClientOptions): UsageRowPoster {
   return {
     async post(row) {
