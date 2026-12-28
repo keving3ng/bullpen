@@ -6,6 +6,8 @@ export type GitRunner = (args: string[], cwd: string, env?: Record<string, strin
 export const BASE_REF = 'origin/main';
 const ORIGIN_FETCH_SPEC = '+refs/heads/*:refs/remotes/origin/*';
 const MAX_STDERR_CHARS = 500;
+const PACKAGE_DIR = /(?:^|\/)node_modules\/?$/;
+const IGNORED_ENTRIES = ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory'];
 
 export function branchName(ticketId: string): string {
   return `bullpen/${ticketId}`;
@@ -51,6 +53,13 @@ export async function prepareWorktreeFromBundle(
 export async function addToolWorktree(git: GitRunner, toolRepoDir: string, toolWorktreeDir: string, env?: Record<string, string>): Promise<void> {
   await runGit(git, ['worktree', 'prune'], toolRepoDir, env);
   await runGit(git, ['worktree', 'add', '--detach', toolWorktreeDir, BASE_REF], toolRepoDir, env);
+}
+
+export async function removeIgnoredPackages(git: GitRunner, worktreeDir: string, removeTree: (path: string) => Promise<void>): Promise<void> {
+  if (!existsSync(worktreeDir)) return;
+  const listed = await git(IGNORED_ENTRIES, worktreeDir);
+  if (listed.code !== 0) throw new Error(`git ls-files failed (exit ${listed.code}): ${listed.stderr.slice(0, MAX_STDERR_CHARS)}`);
+  for (const entry of listed.stdout.split('\0').filter((path) => PACKAGE_DIR.test(path))) await removeTree(join(worktreeDir, entry.replace(/\/$/, '')));
 }
 
 export async function removeToolWorktree(git: GitRunner, toolRepoDir: string, toolWorktreeDir: string): Promise<string[]> {

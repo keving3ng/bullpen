@@ -373,6 +373,7 @@ test('BULLPEN-614: a delivery is recorded only for a commit on main after a full
     ['merged and waiting for its release', { result: waiting, gitResult: mainHolds, overpourDeploy: SELF_DEPLOY_PROJECT_DEPLOY, overpourWorkbenchProject: 'bullpen', claimProjectId: 'bullpen' }, ['unknown']],
     ['no test run seen', { result: DONE_RESULT, gitResult: mainHolds, fixture: 'stream-read-done.jsonl' }, []],
     ['commit not on main', { result: DONE_RESULT, gitResult: notOnMain }, []],
+    ['another commit than the tested one', { result: DONE_RESULT, gitResult: (args: string[]) => (mainHolds(args) === undefined ? undefined : { code: 0, stdout: 'd'.repeat(40) }) }, []],
     ['full commit id not on main', { result: { ...DONE_RESULT, evidence: { ...DONE_RESULT.evidence, commit: 'e'.repeat(40) } }, gitResult: (args: string[]) => (args.includes(`${'e'.repeat(40)}^{commit}`) ? { code: 128, stdout: '' } : undefined) }, []],
   ] as const) {
     const h = makeHarness({ fixture: 'stream-ok.jsonl', ...options });

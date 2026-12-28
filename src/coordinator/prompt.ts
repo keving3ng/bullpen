@@ -13,7 +13,7 @@ import { neutraliseTag } from '../untrusted.js';
 import { localClock } from '../clock.js';
 import { DEPLOY_PENDING_RULE } from './deploy-retry.js';
 
-const LAST_SUITE_RULE = ' (run it in the foreground after your last change; between it and your last commit and push run only plain reads and git add, commit and push, or no delivery is recorded)';
+const LAST_SUITE_RULE = ' (run it in the foreground after your last change; between it and your commit and push run only plain reads and git add, commit and push, and do not use -q on both, or no delivery is recorded)';
 const FULL_COMMIT_FIELD = '"commit": "<full 40-character sha pushed to main>",';
 const SHORT_COMMIT_FIELD = '"commit": "<sha pushed to main>",';
 const RESULT_SCHEMA = `{

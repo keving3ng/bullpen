@@ -88,23 +88,47 @@ export function isPlainRead(command: string): boolean {
   return SAFE_READ.test(command) || SAFE_GIT_READ.test(command);
 }
 
-const HEREDOC_MESSAGE = /"\$\(cat <<'(\w+)'\n[\s\S]*?\n\1\n\s*\)"/g;
-const QUOTED_TEXT = /'[^']*'|"[^"$`\\]*"/g;
-const DISCARDED_OUTPUT = /\d>&\d|\d?>{1,2} ?\/dev\/null/g;
-const CAN_WRITE = /[$`<>(){}]/;
-const COMMAND_SEPARATOR = /\|\||&&|[|;&\n]/;
-const KEEPS_TREE = /^(?:git (?:add|commit|push)\b|git (?:status|log|diff|show|rev-parse|fetch)\b(?!.*--output)|(?:cat|head|tail|wc|ls|pwd|grep|echo)\b|cd [\w./~-]+$)/;
-const MOVES_HEAD = /^git (?:-C [\w./~-]+ )?(?:commit|push|revert|rebase|cherry-pick|merge|am|pull|reset)(?![\w^}-])/;
+const QUOTED_HEREDOC_MESSAGE = /"\$\(cat <<'(\w+)'\n(?:(?!\1\n)[^\n]*\n)*\1\n[ \t]*\)"/g;
+const LITERAL_QUOTED = /'[^']*'|"[^"$`]*"/g;
+const DISCARDED_OUTPUT = / (?:2>&1|2?> ?\/dev\/null)(?=$|[\s;&|])/g;
+const NOT_LITERAL = /['"#<>]/;
+const GIT_COMMITTING: readonly string[] = ['commit', 'push'];
+const GIT_KEEPING: readonly string[] = ['add', 'status', 'log', 'diff', 'show', 'rev-parse', 'fetch', ...GIT_COMMITTING];
+const GIT_RUNS_OR_WRITES = /^(?:--output|--ext-diff|--upload-pack|--receive-pack|--exec)/;
+const KEEPING_PROGRAMS: readonly string[] = ['cat', 'head', 'tail', 'wc', 'ls', 'pwd', 'grep', 'echo', 'cd'];
+const SEGMENT_SEPARATOR = /[;&|\n]+/;
 
-export interface ShellStep {
-  keepsTree: boolean;
-  movesHead: boolean;
+export interface ShellEffect {
+  commits: boolean;
+  changes: boolean;
 }
 
-export function shellStepsOf(command: string): ShellStep[] {
-  const bare = command.replace(HEREDOC_MESSAGE, 'quoted').replace(QUOTED_TEXT, 'quoted').replace(DISCARDED_OUTPUT, ' ');
-  return bare.split(COMMAND_SEPARATOR).map((part) => part.trim()).filter((part) => part !== '')
-    .map((part) => ({ keepsTree: !CAN_WRITE.test(part) && KEEPS_TREE.test(part), movesHead: MOVES_HEAD.test(part) }));
+function literalFormOf(command: string): string | undefined {
+  const messageless = command.replace(QUOTED_HEREDOC_MESSAGE, 'quoted');
+  if (messageless.includes('\\')) return undefined;
+  const bare = messageless.replace(LITERAL_QUOTED, 'quoted').replace(DISCARDED_OUTPUT, ' ');
+  return NOT_LITERAL.test(bare) || !isReadExactly(bare) ? undefined : bare;
+}
+
+function gitWords([program, ...rest]: readonly string[]): readonly string[] | undefined {
+  if (program !== 'git') return undefined;
+  return rest[0] === '-C' ? rest.slice(2) : rest;
+}
+
+function keepsTree(words: readonly string[]): boolean {
+  const git = gitWords(words);
+  if (git === undefined) return KEEPING_PROGRAMS.includes(words[0] ?? '');
+  return GIT_KEEPING.includes(git[0] ?? '') && !git.some((word) => GIT_RUNS_OR_WRITES.test(word));
+}
+
+export function shellEffectOf(command: string): ShellEffect {
+  const bare = literalFormOf(command);
+  if (bare === undefined) return { commits: false, changes: true };
+  const segments = bare.split(SEGMENT_SEPARATOR).map((segment) => segment.trim()).filter((segment) => segment !== '').map((segment) => segment.split(/\s+/));
+  const firstChange = segments.findIndex((words) => !keepsTree(words));
+  const untouched = firstChange === -1 ? segments : segments.slice(0, firstChange);
+  const commits = untouched.some((words) => GIT_COMMITTING.includes(gitWords(words)?.[0] ?? ''));
+  return { commits, changes: firstChange !== -1 };
 }
 
 function isSafeCommand(command: string, scripts: Scripts): boolean {

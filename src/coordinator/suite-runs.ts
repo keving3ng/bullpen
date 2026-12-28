@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
-import { isPlainRead, shellStepsOf } from './run-commands.js';
+import { isPlainRead, shellEffectOf } from './run-commands.js';
 import type { ParsedLine, ToolResult } from './stream.js';
 
 export const SUITE_RUN_EVENT = 'suite_run';
@@ -9,6 +9,10 @@ const MAX_FAILING_NAMES = 10;
 const MAX_NAME_CHARS = 160;
 const BEFORE_THE_SUITE = /^(?:(?:cd [\w./~-]+|umask \d+|set -o pipefail) ?(?:&&|;) ?)*(?:time )?/;
 const EDITS_IN_PLACE = /\s(?:-i|--in-place)/;
+const PRINTED_COMMITS: readonly RegExp[] = [
+  /^\[[^\]\n]* ([0-9a-f]{7,40})\] /gm,
+  /^[ +]*[0-9a-f]{7,40}\.{2,3}([0-9a-f]{7,40})\s+\S+\s+-> /gm,
+];
 const REDIRECT = /\d?>&\d|&?\d?>{1,2} ?[\w./~$-]+/g;
 const OUTPUT_READERS: readonly string[] = ['cat', 'echo', 'grep', 'head', 'rg', 'sed', 'tail', 'tee', 'wc'];
 const FAILING_NAMES: readonly RegExp[] = [
@@ -94,6 +98,10 @@ function outcomeOf(result: ToolResult, exitHidden: boolean): SuiteOutcome {
 
 const CHANGE_RANK: readonly ChangeSinceFailure[] = ['none', 'unclear', 'edited'];
 
+function printedCommits(text: string): string[] {
+  return PRINTED_COMMITS.flatMap((pattern) => [...text.matchAll(pattern)].map(([, commit = '']) => commit));
+}
+
 export class SuiteRuns {
   private readonly open = new Map<string, OpenSuite>();
   private unresolvedFailures: string[] | undefined;
@@ -101,7 +109,9 @@ export class SuiteRuns {
 
   private lastFull: SuiteOutcome | undefined;
   private editedSinceFull = false;
-  private passedAtCommit: boolean | undefined;
+  private head: string | undefined;
+  private readonly committing = new Map<string, boolean>();
+  private readonly tested = new Set<string>();
 
   constructor(private readonly runner: string = runnerName()) {}
 
@@ -109,14 +119,15 @@ export class SuiteRuns {
     if (testCommand === '') return [];
     if (parsed.editedPaths.length > 0) {
       this.noteChange('edited');
-      this.editedSinceFull = true;
+      this.treeChanged();
     }
     if (parsed.subagentIds.length > 0) {
       this.noteChange('unclear');
-      this.editedSinceFull = true;
+      this.treeChanged();
     }
     if (activeRuns > 1) for (const suite of this.open.values()) suite.shared = true;
     for (const { id, command } of parsed.startedCommands) this.started(id, command, testCommand, nowMs, activeRuns > 1);
+    for (const result of parsed.toolResults) this.recordCommits(result);
     return parsed.toolResults.flatMap((result) => {
       const suite = this.open.get(result.id);
       this.open.delete(result.id);
@@ -124,12 +135,26 @@ export class SuiteRuns {
     });
   }
 
-  passed(): boolean {
-    return this.passedAtCommit ?? this.treeIsTested();
+  testedCommits(): string[] {
+    return [...this.tested];
+  }
+
+  private treeChanged(): void {
+    this.editedSinceFull = true;
+    this.head = undefined;
   }
 
   private treeIsTested(): boolean {
     return this.lastFull === 'passed' && !this.editedSinceFull;
+  }
+
+  private recordCommits({ id, text }: ToolResult): void {
+    const wasTested = this.committing.get(id);
+    if (!this.committing.delete(id)) return;
+    for (const commit of printedCommits(text)) {
+      this.head = commit;
+      if (wasTested === true) this.tested.add(commit);
+    }
   }
 
   attemptEnded(): void {
@@ -144,21 +169,19 @@ export class SuiteRuns {
   private started(id: string | undefined, command: string, testCommand: string, nowMs: number, shared: boolean): void {
     const { full, exitHidden } = readSuiteCommand(command, testCommand);
     if (!full && !isPlainRead(command)) this.noteChange('unclear');
-    if (!full) this.followShell(command);
+    if (!full) this.followShell(id, command);
     if (id === undefined || !command.includes(testCommand)) return;
     this.open.set(id, { full, exitHidden, startedAtMs: nowMs, shared, change: this.change });
     if (!full) return;
     this.change = 'none';
     this.lastFull = 'unknown';
     this.editedSinceFull = false;
-    this.passedAtCommit = undefined;
   }
 
-  private followShell(command: string): void {
-    for (const step of shellStepsOf(command)) {
-      if (!step.keepsTree) this.editedSinceFull = true;
-      if (step.movesHead) this.passedAtCommit = this.treeIsTested();
-    }
+  private followShell(id: string | undefined, command: string): void {
+    const { commits, changes } = shellEffectOf(command);
+    if (commits && id !== undefined) this.committing.set(id, this.treeIsTested());
+    if (changes) this.treeChanged();
   }
 
   private ended(suite: OpenSuite, result: ToolResult, backgrounded: boolean, nowMs: number): SuiteRunRecord {
@@ -172,6 +195,7 @@ export class SuiteRuns {
     };
     if (!suite.full) return record;
     this.lastFull = outcome;
+    if (this.head !== undefined && this.treeIsTested()) this.tested.add(this.head);
     if (outcome === 'unknown') {
       this.noteChange(suite.change);
       this.noteChange('unclear');

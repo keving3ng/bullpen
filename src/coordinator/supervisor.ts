@@ -94,7 +94,7 @@ import type { Files } from './reporter/files.js';
 import { findUnconfirmedAgentRunOfRun } from '../store/agent-runs.js';
 import { createCoordExec, KILL_ALL_COORD_PROCESSES } from './coord-exec.js';
 import type { DepsOutcome, DepsReadier } from './dep-cache.js';
-import { createRunWorkspace } from './run-workspace.js';
+import { createRunWorkspace, LEFTOVER_RUN_PREFIX } from './run-workspace.js';
 import type { RepoCredential, RunWorkspace, WorkspaceRun } from './run-workspace.js';
 import type { CoordExec, CoordExecResult } from './coord-exec.js';
 import type { ChildProcessLike, SpawnClaude, SpawnClaudeOptions } from './attempt.js';
@@ -1084,6 +1084,7 @@ export class Supervisor {
     const owing = this.retrying.get(runId) ?? this.active.get(runId);
     if (owing?.openRouterRetry !== undefined && owing.apiCreditUsedUp && reason !== SHUTDOWN_REASON) return this.stopOwingRetry(owing, reason);
     const run = this.requireRun(runId);
+    if (reason !== SHUTDOWN_REASON && run.coordinatorEnded) throw new Error(`too late to stop run ${runId}: its coordinator has ended and Bullpen is delivering the result. Nothing was stopped`);
     this.terminate(run, reason === SHUTDOWN_REASON ? { kind: 'shutdown' } : { kind: 'stopped', reason });
     await run.finished;
   }
@@ -1286,7 +1287,7 @@ export class Supervisor {
   private async cleanLeftover(leftover: { project: string; ticket: string; workDir: string }): Promise<boolean> {
     this.cleaningWorkDirs.add(leftover.workDir);
     try {
-      return await this.workspace.removeWorktreeLogged(leftover.project, leftover.ticket, leftover.workDir, `leftover-${randomUUID()}`, true);
+      return await this.workspace.removeWorktreeLogged(leftover.project, leftover.ticket, leftover.workDir, `${LEFTOVER_RUN_PREFIX}${randomUUID()}`, true);
     } finally {
       this.cleaningWorkDirs.delete(leftover.workDir);
     }
@@ -1767,7 +1768,7 @@ export class Supervisor {
       await this.finish(run, (await endHeartbeat()) ? { kind: 'lost_claim' } : ended);
       return;
     }
-    this.saveFact(run, 'testsPassed', run.suiteRuns.passed());
+    this.saveFact(run, 'testedCommits', run.suiteRuns.testedCommits());
     const coordinated = beginFinishing(this.deps.db, this.deps.redactor, run.runId, ended, hasGuardedPush(run.project));
     const decision = hasGuardedPush(run.project) ? coordinated : await this.fileRequestedProposal(run, coordinated);
     const bullpenPushes = run.beckwith?.bullpenPushes === true;
@@ -2679,9 +2680,15 @@ export class Supervisor {
 
   private async provenCommit(run: ActiveRun, commit: string): Promise<string> {
     if (run.project.prototype !== undefined) throw new Error('Bullpen does not read a prototype\'s repository');
-    const tests = readRunFact(this.deps.db, run.runId, 'testsPassed');
-    if (run.project.testCommand.length > 0 && !(tests.known && tests.value)) throw new Error('Bullpen saw no full test run pass after the last edit');
-    return this.commitOnMain(run.project, commit);
+    const onMain = await this.commitOnMain(run.project, commit);
+    if (run.project.testCommand.length > 0) this.requireTested(run.runId, onMain);
+    return onMain;
+  }
+
+  private requireTested(runId: string, commit: string): void {
+    const tested = readRunFact(this.deps.db, runId, 'testedCommits');
+    if (tested.known && tested.value.some((prefix) => commit.startsWith(prefix))) return;
+    throw new Error(`Bullpen saw no full test run pass on commit ${commit}`);
   }
 
   private raisedChoice(ticketId: string, chosen: ModelChoice): ModelChoice {

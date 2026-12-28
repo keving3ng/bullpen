@@ -6,6 +6,8 @@
 {"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_3","name":"Bash","input":{"command":"npm run build"}}]}}
 {"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu_3","content":"built"}]}}
 {"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_4","name":"Bash","input":{"command":"git commit -m \"feat: thing\""}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu_4","content":"[main abc1230] feat: thing"}]}}
 {"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_5","name":"Bash","input":{"command":"git push origin HEAD:main"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu_5","content":"To repo\n   1111111..abc1230  HEAD -> main"}]}}
 {"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_6","name":"Bash","input":{"command":"npm run homelab:deploy"}}]}}
 {"type":"result","subtype":"success","is_error":false,"num_turns":6,"result":"All done.","session_id":"sess-fixture-1"}

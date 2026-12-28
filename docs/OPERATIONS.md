@@ -120,9 +120,12 @@ project's PR merges, its `health_url` gets the same deploy watch as a push-mode 
 Before a run's first attempt Bullpen reads main for commits that name the ticket and lists up to 10 in the brief, each
 as in effect, partly removed or removed, so the run checks them and does only what is left (BULLPEN-609). Bullpen
 records a delivery receipt only for a commit it can find on main after it saw a full test run pass with no edits since
-(BULLPEN-614); a project with no test command needs only the commit on main. The pass is read at the last
-commit or push: an edit, a subagent or any command other than a plain read or `git add`, `commit` or `push` between the
-suite and that commit means it does not count. What runs after the last commit, such as a deploy, does not change it.
+(BULLPEN-614); a project with no test command needs only the commit on main. The pass belongs to a commit,
+not to the run: Bullpen notes each commit that `git commit` or `git push` prints while the tree is as the full suite
+last passed it (or the commit that was already made, unchanged since, when the suite passes), and the delivered commit
+must be one of them. An edit, a subagent or any command that is not clearly a plain read or `git add`, `commit` or
+`push` ends that state until the suite passes again. A quiet commit and push, a squash merge on GitHub or a commit
+rewritten after the suite gets no delivery receipt.
 A run whose work is waiting on data from a run that is going (a measurement, shadow trial or experiment) reports
 `blocked` with `waiting` (`check_after`, `metric`, optional `closes_when`), and Bullpen parks the ticket as
 `waiting_for_results` with that check date instead of blocking it (BULLPEN-228). A result that needs Kevin, waits for a
@@ -3247,7 +3250,12 @@ be configured. Code: `src/office/world-details.ts`, `src/office/world-details-pu
   if it had not finished, and an open pull request is watched again.
 - One run: ask Leon on Telegram to stop it (the `stop_coordinator` tool). The coordinator's
   process group gets SIGTERM, then SIGKILL after 10 s; the ticket is blocked with
-  `Run stopped: <reason>` and stays there until someone moves it back to Ready.
+  `Run stopped: <reason>` and stays there until someone moves it back to Ready. Once the coordinator has ended and
+  Bullpen is delivering its result (guarded push, live check), the stop is refused as too late and nothing changes
+  (BULLPEN-669). A shutdown still stops delivery, which resumes at the next start.
+- A work folder that is kept because its unpushed commits could not be saved loses its installed packages (ignored
+  `node_modules`) when the run ends; everything else stays. Folders the startup sweep finds are not stripped
+  (BULLPEN-699). A folder that cannot be deleted is a warn event.
 - Runs are cut off after 2 h wall-clock; the ticket is blocked with "timed out after 2h".
 - The self-check (see "Self-healing") may stop a command, restart a run's coordinator once, end a run and return its
   ticket to Ready, or end it blocked with the cause. Every one of those is a `healing` event and one Telegram line.

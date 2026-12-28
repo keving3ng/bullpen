@@ -22,7 +22,7 @@ import {
   reposDirFor, reposDirOf, RUN_DIR_MODE, RUNS_DIR_MODE, seedBundleFor, toolRepoDirFor, toolSeedBundleFor, toolWorktreeDirIn,
 } from './paths.js';
 import type { RunPaths } from './paths.js';
-import { addToolWorktree, prepareWorktreeFromBundle, pruneAndDeleteBranch, removeToolWorktree, removeWorktree, saveUnpushedBranch, seedRepoFromBundle } from './worktree.js';
+import { addToolWorktree, prepareWorktreeFromBundle, pruneAndDeleteBranch, removeIgnoredPackages, removeToolWorktree, removeWorktree, saveUnpushedBranch, seedRepoFromBundle } from './worktree.js';
 import type { GitRunner, SaveUnpushedOutcome } from './worktree.js';
 
 const ROOT_DIR = '/';
@@ -109,6 +109,8 @@ function reviewerCredentialOf(auth: ClaudeAuth): { key: string; value: string } 
 function isMissing(error: unknown): boolean {
   return typeof error === 'object' && error !== null && (error as NodeJS.ErrnoException).code === 'ENOENT';
 }
+
+export const LEFTOVER_RUN_PREFIX = 'leftover-';
 
 export function createRunWorkspace(deps: RunWorkspaceDeps): RunWorkspace {
   const { config, fs } = deps;
@@ -283,7 +285,8 @@ export function createRunWorkspace(deps: RunWorkspaceDeps): RunWorkspace {
     const repoDir = join(dirname(workDir), project);
     const cacheDir = toolRepoDirFor(dataDir, sandbox);
     const removeTree = async (path: string): Promise<void> => {
-      await exec(removeTreeCommand(path), ROOT_DIR);
+      const removed = await exec(removeTreeCommand(path), ROOT_DIR);
+      if (removed.code !== 0) throw new Error(`could not remove ${JSON.stringify(path)}: ${removed.spawnError ?? removed.stderr.trim()}`);
     };
     const step = async (name: string, action: () => Promise<void>): Promise<void> => {
       try {
@@ -292,11 +295,16 @@ export function createRunWorkspace(deps: RunWorkspaceDeps): RunWorkspace {
         warn({ message: `${name} failed: ${errorMessage(error)}` });
       }
     };
+    const stripKeptPackages = async (): Promise<void> => {
+      if (runId.startsWith(LEFTOVER_RUN_PREFIX)) return;
+      await step('package removal', () => removeIgnoredPackages(git, projectWorktreeDirIn(workDir, project), removeTree));
+    };
     if (saveUnpushed) {
       const saved = await withRepoLock(repoDir, () => saveUnpushedBranch(git, repoDir, ticketId, runId, projectWorktreeDirIn(workDir, project)));
       onSaved?.(saved);
       if (saved.kind === 'failed') {
         warn({ stage: 'unpushed_save', message: `kept work dir ${JSON.stringify(workDir)}: could not save its unpushed commits (${saved.message})` });
+        await stripKeptPackages();
         return true;
       }
       if (saved.kind === 'saved') warn({ stage: 'unpushed_saved', branches: saved.branches, commits: saved.commits, uncommitted: saved.uncommitted });
