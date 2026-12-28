@@ -739,6 +739,28 @@ test('BULLPEN-488: his tap on "Close them" closes each named ticket whose work i
   assert.match(reports[0] ?? '', /^Closed as done: BULLPEN-95\.\nNot closed: BULLPEN-127 \(.*security.*\); BULLPEN-128 \(its work is not in the live release\); BULLPEN-129 \(Workbench answered 409\); BULLPEN-130 \(someone is working on it\)\.$/);
 });
 
+test('BULLPEN-488: a release with no record of what it reverted closes nothing on "Close them"', async () => {
+  const tickets: Record<string, FakeTicket> = { ...ALL_WAITING, 'BULLPEN-127': { ...WAITING, createdBy: UNTRUSTED_CREATOR } };
+  const h = setup({ tickets, status: { workbench_task_id: 'BULLPEN-127' } });
+  await h.beats(2);
+  const askTap = parseAskTap(askButtonData(h.db));
+  assert.ok(askTap);
+  h.db.prepare('UPDATE self_releases SET reverted = NULL').run();
+  const closed: string[] = [];
+  const reports: string[] = [];
+  const handler = createShippedCloseHandler({
+    db: h.db, redactor: new Redactor(), now: () => new Date(START), notify: async (notice) => { reports.push(notice.text); },
+    workbench: {
+      getTicketState: async (id: string) => ({ ticket: ticket(id, tickets[id]), claimActive: false, blocker: undefined, retypedByAgent: false }),
+      updateTicket: async (id: string) => { closed.push(id); return ticket(id, tickets[id]); },
+      comment: async () => {},
+    },
+  }, async (_reply: { askTap?: { eventId: number; optionIndex: number } }) => 'passed on');
+  await handler({ askTap }, { kind: 'kevin_telegram', messageId: 1, text: 'Close them', tapped: true });
+  assert.deepEqual(closed, []);
+  assert.deepEqual(reports, ['Not closed: BULLPEN-127 (what that release reverted was not recorded).']);
+});
+
 test('BULLPEN-201: a live release tells Workbench the commits it carries; a passing failure is retried, a refusal is told once', async () => {
   const cases: Array<[string, number[], number, number]> = [
     ['recorded', [], 1, 0],

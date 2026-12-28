@@ -17,7 +17,7 @@ export interface ReleaseRow {
   anchor: string;
   closable: string[];
   untrusted: string[];
-  reverted: string[];
+  reverted: string[] | undefined;
   commits: string[];
   closeAttempts: number;
   state: OpenReleaseState | EndedReleaseState;
@@ -75,7 +75,7 @@ function rowOf(raw: Record<string, unknown>): ReleaseRow {
     anchor: String(raw['anchor']),
     closable: idList(raw['closable']),
     untrusted: idList(raw['untrusted']),
-    reverted: idList(raw['reverted'] ?? '[]'),
+    reverted: raw['reverted'] === null || raw['reverted'] === undefined ? undefined : idList(raw['reverted']),
     commits: idList(raw['shipped_commits'] ?? '[]'),
     closeAttempts: Number(raw['close_attempts'] ?? 0),
     state: String(raw['state']) as ReleaseRow['state'],
@@ -109,7 +109,7 @@ export function insertRelease(db: DatabaseSync, release: NewRelease): void {
     JSON.stringify(release.closable),
     JSON.stringify(release.untrusted),
     JSON.stringify(release.commits ?? []),
-    JSON.stringify(release.reverted ?? []),
+    release.reverted === undefined ? null : JSON.stringify(release.reverted),
   );
 }
 

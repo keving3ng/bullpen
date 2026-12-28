@@ -36,13 +36,14 @@ function shippedQuestion(deps: CloseDeps, tap: Tap): ShippedQuestion | undefined
   return { release: payload.shippedIn, tickets: payload.tickets ?? [] };
 }
 
-function isLive(deps: CloseDeps, release: string, ticket: string): boolean {
+function liveRefusal(deps: CloseDeps, release: string, ticket: string): string | undefined {
   let live = false;
   for (const each of succeededReleasesFrom(deps.db, release)) {
+    if (each.reverted === undefined) return 'what that release reverted was not recorded';
     if (each.reverted.includes(ticket)) live = false;
     else if (each.tickets.includes(ticket)) live = true;
   }
-  return live;
+  return live ? undefined : 'its work is not in the live release';
 }
 
 function closeRefusal(deps: CloseDeps, state: TicketState): string | undefined {
@@ -52,7 +53,8 @@ function closeRefusal(deps: CloseDeps, state: TicketState): string | undefined {
 }
 
 async function closeShipped(deps: CloseDeps, release: string, id: string): Promise<string | undefined> {
-  if (!isLive(deps, release, id)) return 'its work is not in the live release';
+  const notLive = liveRefusal(deps, release, id);
+  if (notLive !== undefined) return notLive;
   try {
     const state = await deps.workbench.getTicketState(id);
     if (state.ticket.status === 'done') return undefined;
