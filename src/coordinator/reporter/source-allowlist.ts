@@ -39,7 +39,7 @@ export const AUTO_BIND = 'auto';
 
 export type Interfaces = () => NodeJS.Dict<NetworkInterfaceInfo[]>;
 
-export function autoBindHost(sources: readonly string[], interfaces: Interfaces): string {
+export function autoBindHost(sources: readonly string[], interfaces: Interfaces, named = 'BULLPEN_AGENT_SOURCES'): string {
   const list = sourceAllowlist(sources);
   const listed = Object.values(interfaces()).flatMap((entries) => entries ?? []).filter((entry) => isAllowedSource(list, entry.address));
   const outward = listed.filter((entry) => !entry.internal);
@@ -47,5 +47,19 @@ export function autoBindHost(sources: readonly string[], interfaces: Interfaces)
   const [only] = matches;
   if (only !== undefined && matches.length === 1) return only;
   const found = matches.length === 0 ? 'none' : matches.join(', ');
-  throw new Error(`BULLPEN_AGENT_BIND=auto needs exactly one address of this host inside BULLPEN_AGENT_SOURCES, found ${found}`);
+  throw new Error(`BULLPEN_AGENT_BIND needs exactly one address of this host inside ${named}, found ${found}`);
+}
+
+function isBindRange(bind: string): boolean {
+  return bind.includes('/');
+}
+
+export function assertBindRange(bind: string): void {
+  if (isBindRange(bind)) sourceAllowlist([bind]);
+}
+
+export function bindHost(bind: string, sources: readonly string[], interfaces: Interfaces): string {
+  if (bind === AUTO_BIND) return autoBindHost(sources, interfaces);
+  if (isBindRange(bind)) return autoBindHost([bind], interfaces, bind);
+  return bind;
 }
