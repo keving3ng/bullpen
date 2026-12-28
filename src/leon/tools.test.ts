@@ -2385,27 +2385,31 @@ test('Leon\'s dispatch gives the plain reason for an open-volleyball ticket and 
   assert.equal(h.dispatched.length, 0);
 });
 
-test('BULLPEN-711: a close of a ticket waiting on Kevin sends his order as typed, or Leon\'s reason as a withdrawal', async () => {
-  const cases: Array<[TurnOrigin, Record<string, unknown>]> = [
-    [{ kind: 'kevin_telegram', messageId: 41, text: 'cancel POUR-1' }, { answer: { message_id: 41, words: 'cancel POUR-1' } }],
-    [{ kind: 'kevin_telegram', messageId: 42, text: 'how is the queue?' }, { withdrawn: 'Leon closed it as cancelled: superseded' }],
-    [{ kind: 'system' }, { withdrawn: 'Leon closed it as cancelled: superseded' }],
+test('BULLPEN-711, BENCH-309: a close sends Kevin\'s order as typed or Leon\'s reason as a withdrawal, and only his words close a ticket blocked on him', async () => {
+  const withdrawn = { withdrawn: 'Leon closed it as done: superseded' };
+  const typed = { answer: { message_id: 41, words: 'cancel POUR-1' } };
+  const cases: Array<[TurnOrigin, string, unknown]> = [
+    [{ kind: 'kevin_telegram', messageId: 41, text: 'cancel POUR-1' }, 'blocked', typed],
+    [{ kind: 'kevin_telegram', messageId: 42, text: 'how is the queue?' }, 'blocked', undefined],
+    [{ kind: 'system' }, 'blocked', undefined],
+    [{ kind: 'kevin_telegram', messageId: 43, text: 'how is the queue?' }, 'needs_spec', withdrawn],
+    [{ kind: 'system' }, 'needs_spec', withdrawn],
   ];
-  for (const [origin, expected] of cases) {
+  for (const [origin, status, expected] of cases) {
     const h = harness();
     h.turn.begin(origin);
-    h.setTicketStatus('blocked');
-    h.setBlocker({ cause: 'user_input', reason: 'Which one?', resolutionOwner: 'user' });
-    await call(h, 'update_ticket', { id: 'POUR-1', version: 1, status: 'cancelled', reason: 'superseded' });
-    assert.deepEqual((h.updated[0]?.[2] as Record<string, unknown> | undefined)?.['off_kevin_list'], expected, origin.kind);
+    h.setTicketStatus(status);
+    if (status === 'blocked') h.setBlocker({ cause: 'user_input', reason: 'Which one?', resolutionOwner: 'user' });
+    await call(h, 'update_ticket', { id: 'POUR-1', version: 1, status: status === 'needs_spec' ? 'done' : 'cancelled', reason: 'superseded' });
+    assert.deepEqual((h.updated.at(-1)?.[2] as Record<string, unknown> | undefined)?.['off_kevin_list'], expected, `${origin.kind} ${status}`);
+    assert.equal(h.updated.length > 0, expected !== undefined, `${origin.kind} ${status}`);
   }
 });
 
 test('BULLPEN-711: a secret in Leon\'s reason for a close is redacted in off_kevin_list', async () => {
   const h = harness();
   h.turn.begin({ kind: 'system' });
-  h.setTicketStatus('blocked');
-  h.setBlocker({ cause: 'user_input', reason: 'Which one?', resolutionOwner: 'user' });
-  await call(h, 'update_ticket', { id: 'POUR-1', version: 1, status: 'cancelled', reason: `key ${SECRET}` });
-  assert.deepEqual((h.updated[0]?.[2] as Record<string, unknown> | undefined)?.['off_kevin_list'], { withdrawn: 'Leon closed it as cancelled: key [redacted]' });
+  h.setTicketStatus('needs_spec');
+  await call(h, 'update_ticket', { id: 'POUR-1', version: 1, status: 'done', reason: `key ${SECRET}` });
+  assert.deepEqual((h.updated.at(-1)?.[2] as Record<string, unknown> | undefined)?.['off_kevin_list'], { withdrawn: 'Leon closed it as done: key [redacted]' });
 });
