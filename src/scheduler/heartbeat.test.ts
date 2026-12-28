@@ -73,6 +73,7 @@ function emptyWorld(now: Date): World {
 
 function fakeWorkbench(world: World): WorkbenchClient {
   return {
+    listBlocked: async () => [],
     listReady: async (projectId) => {
       if (world.failingWorkbench.has(projectId)) throw new Error(`workbench down for ${projectId}`);
       return world.ready[projectId] ?? [];

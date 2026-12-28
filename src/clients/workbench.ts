@@ -152,6 +152,7 @@ export interface WorkbenchClient {
   listReady(projectId: string): Promise<WorkbenchTicket[]>;
   listProjects(): Promise<WorkbenchProject[]>;
   listTasks(projectId: string, status: TaskListStatus): Promise<WorkbenchTaskDetail[]>;
+  listBlocked(): Promise<WorkbenchTicket[]>;
   getTicketState(id: string): Promise<TicketState>;
   listComments(id: string, limit: number, options?: { refusedWrites?: boolean }): Promise<WorkbenchComment[]>;
   getTicket(id: string): Promise<WorkbenchTicket>;
@@ -775,17 +776,17 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
     return state !== undefined && state.claimActive !== true && state.ticket.status === 'ready';
   };
 
-  const listTaskPages = async (projectId: string, status: string): Promise<unknown[]> => {
+  const listTaskPages = async (projectId: string | undefined, status: string): Promise<unknown[]> => {
     const tasks: unknown[] = [];
     for (let page = 0; page < MAX_TASK_PAGES; page += 1) {
       const query = new URLSearchParams({
-        project_id: projectId, status, limit: String(TASK_PAGE_SIZE), offset: String(page * TASK_PAGE_SIZE),
+        ...(projectId === undefined ? {} : { project_id: projectId }), status, limit: String(TASK_PAGE_SIZE), offset: String(page * TASK_PAGE_SIZE),
       });
       const items = itemsOf(await retried('GET', `/api/tasks?${query.toString()}`), 'task');
       tasks.push(...items);
       if (items.length < TASK_PAGE_SIZE) return tasks;
     }
-    throw new WorkbenchError(`workbench task list for ${projectId} exceeded ${MAX_TASK_PAGES} pages`, STATUS_BAD_RESPONSE);
+    throw new WorkbenchError(`workbench task list for ${projectId ?? 'all projects'} exceeded ${MAX_TASK_PAGES} pages`, STATUS_BAD_RESPONSE);
   };
 
   const taskPath = (id: string): string => `/api/tasks/${encodeURIComponent(id)}`;
@@ -800,6 +801,9 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
     },
     async listTasks(projectId, status) {
       return (await listTaskPages(projectId, status)).map(taskDetailFromJson);
+    },
+    async listBlocked() {
+      return (await listTaskPages(undefined, 'blocked')).map(ticketFromJson);
     },
     async getTicketState(id) {
       return ticketStateFromJson(await retried('GET', taskPath(id)));

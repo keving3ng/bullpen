@@ -1,10 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openDatabase } from '../store/db.js';
+import { appendEvent } from '../store/events.js';
+import { Redactor } from '../store/redact.js';
 import type { TicketState } from '../clients/workbench.js';
 import type { UsageTelemetry } from '../usage/pacer.js';
 import { overviewView } from './overview.js';
-import { createTicketStatusCache } from './ticket-status-cache.js';
+import { createBlockedTicketCache, createTicketStatusCache } from './ticket-status-cache.js';
 
 const NOW = new Date('2026-12-10T15:00:00Z');
 const USAGE = { band: 'daytime' as const, windows: [], pausedUntil: undefined, pauseReason: undefined, lastDecision: undefined, telemetry: { state: 'normal' as const, detail: '' } };
@@ -21,6 +23,39 @@ test('BULLPEN-141: the stuck list leaves out tickets Workbench shows as done, ca
   const statuses: Record<string, string> = { 'A-1': 'done', 'A-2': 'cancelled', 'A-3': 'review', 'A-4': 'ready', 'A-5': 'blocked' };
   const view = overviewView({ db, now: () => NOW, tz: 'America/Toronto', activeRuns: () => [], usage: () => USAGE, ticketStatus: (ticket) => statuses[ticket] }, { chat: false });
   assert.deepEqual(view.stuck.map((item) => item.line).sort(), ['Work on A-5', 'Work on A-6'], 'A-6 has no known status and stays listed');
+});
+
+test('BULLPEN-663: a ticket still waiting on Kevin or stuck stays listed after 50 other runs end', () => {
+  const db = openDatabase(':memory:');
+  const insert = db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at, ended_at, outcome, plain_title) VALUES (?, 'alpha', ?, 0, ?, ?, ?, ?, ?)");
+  const at = '2026-12-10T13:00:00Z';
+  insert.run('run-wait', 'A-1', 'blocked', at, at, 'blocked', 'Waiting work');
+  insert.run('run-stuck', 'A-2', 'blocked', at, at, 'blocked', 'Stuck work');
+  appendEvent(db, new Redactor(), { actor: 'bullpen', kind: 'blocked', payload: { runId: 'run-wait', reason: 'Kevin must approve it', cause: 'user_input' } });
+  const listed = (): string[][] => {
+    const view = overviewView({ db, now: () => NOW, tz: 'America/Toronto', activeRuns: () => [], usage: () => USAGE, ticketStatus: (ticket) => (['A-1', 'A-2'].includes(ticket) ? 'blocked' : 'done') }, { chat: true });
+    return [view.waiting, view.stuck].map((items) => items.map((item) => item.line));
+  };
+  assert.deepEqual(listed(), [['Waiting work'], ['Stuck work']], 'before the other runs');
+  const later = '2026-12-10T14:00:00Z';
+  for (let run = 0; run < 50; run += 1) insert.run(`run-done-${run}`, `B-${run}`, 'done', later, later, 'done', 'Finished work');
+  assert.deepEqual(listed(), [['Waiting work'], ['Stuck work']], 'after 50 other runs');
+});
+
+test('BULLPEN-663: older tickets are listed from one read of the blocked list, never while their status is unknown', async () => {
+  const db = openDatabase(':memory:');
+  const insert = db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at, ended_at, outcome, plain_title) VALUES (?, 'alpha', ?, 0, ?, ?, ?, ?, ?)");
+  const ended = (id: string, ticket: string, status: string, at: string): unknown => insert.run(id, ticket, status, at, at, status, `Work on ${ticket}`);
+  for (const ticket of ['A-1', 'A-2', 'A-3']) ended(`run-${ticket}`, ticket, 'blocked', '2026-12-10T12:00:00Z');
+  ended('run-A-3-again', 'A-3', 'done', '2026-12-10T13:00:00Z');
+  for (let run = 0; run < 50; run += 1) ended(`run-done-${run}`, `B-${run}`, 'done', '2026-12-10T14:00:00Z');
+  let reads = 0;
+  const older = createBlockedTicketCache(async () => { reads += 1; return [{ id: 'A-1' }, { id: 'A-3' }]; }, () => NOW, () => undefined);
+  const stuck = (): string[] => overviewView({ db, now: () => NOW, tz: 'America/Toronto', activeRuns: () => [], usage: () => USAGE, ticketStatus: (ticket, recent) => (recent ? undefined : older.statusOf(ticket)) }, { chat: false }).stuck.map((item) => item.line);
+  assert.deepEqual(stuck(), [], 'no old ticket is called stuck before Workbench answers');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(stuck(), ['Work on A-1'], 'A-2 is no longer blocked and the last run of A-3 ended well');
+  assert.equal(reads, 1);
 });
 
 test('BULLPEN-141: the status cache reports unknown at first, fills from one background read, and reads again after its TTL', async () => {

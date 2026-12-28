@@ -15,7 +15,7 @@ function fakeWorkbench(): { client: WorkbenchClient; bump: () => void; failReads
   const state = { shapes: [] as unknown[], failReads: false, bump: () => { version += 1; }, client: undefined as unknown as WorkbenchClient };
   const unused = async (): Promise<never> => { throw new Error('not used'); };
   state.client = {
-    listReady: unused, listProjects: unused, listTasks: unused, getTicketState: unused, listComments: unused, createDocument: unused, submitDocument: unused,
+    listReady: unused, listBlocked: unused, listProjects: unused, listTasks: unused, getTicketState: unused, listComments: unused, createDocument: unused, submitDocument: unused,
     getTicket: async () => { if (state.failReads) throw new Error('unreachable'); return ticketAt(version); },
     createTicket: async () => ticketAt(version),
     updateTicket: async () => { version += 1; return ticketAt(version); },

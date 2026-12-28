@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { plainMessage } from '../messaging/plain-refs.js';
-import { listRecentRuns } from '../store/runs.js';
+import { listLatestRunPerTicket } from '../store/runs.js';
 import type { RecentRun } from '../store/runs.js';
 import { ticketSummary } from '../store/ticket-summaries.js';
 import { listRecentWriteups } from '../store/writeups.js';
@@ -8,7 +8,7 @@ import type { UsageStatus } from '../usage/pacer.js';
 import type { RunSummary } from '../coordinator/supervisor.js';
 import { PROTOTYPE_PROJECT_PREFIX } from './chat-privacy.js';
 
-const ENDED_RUNS_READ = 50;
+const RECENT_TICKETS = 50;
 const WRITEUPS_READ = 40;
 const DONE_TODAY_SHOWN = 20;
 const MS_PER_MINUTE = 60_000;
@@ -39,7 +39,7 @@ export interface OverviewDeps {
   tz: string;
   activeRuns(): RunSummary[];
   usage(): UsageStatus;
-  ticketStatus?(ticket: string): string | undefined;
+  ticketStatus?(ticket: string, recent: boolean): string | undefined;
 }
 
 interface Viewer { chat: boolean }
@@ -80,17 +80,26 @@ function firstPlainLine(text: string): string {
   return line.length > FIRST_LINE_MAX_CHARS ? `${line.slice(0, FIRST_LINE_MAX_CHARS).trimEnd()}…` : line;
 }
 
-function needsKevin(db: DatabaseSync, runId: string): boolean {
-  const row = db.prepare("SELECT payload FROM events WHERE kind = 'blocked' AND json_extract(payload, '$.runId') = ? ORDER BY id DESC LIMIT 1").get(runId);
-  if (row === undefined) return false;
+function asksKevin(payloadText: string): boolean {
   try {
-    const payload: unknown = JSON.parse(String(row['payload']));
+    const payload: unknown = JSON.parse(payloadText);
     if (typeof payload !== 'object' || payload === null) return false;
     const record = payload as Record<string, unknown>;
     return record['cause'] === USER_INPUT_CAUSE || record['awaitingSelfDeploy'] === true;
   } catch {
     return false;
   }
+}
+
+function runsNeedingKevin(db: DatabaseSync, runs: RecentRun[]): Set<string> {
+  const rows = db
+    .prepare(
+      "SELECT run_id, payload FROM (SELECT id, payload, json_extract(payload, '$.runId') AS run_id FROM events WHERE kind = 'blocked') "
+        + 'WHERE run_id IN (SELECT value FROM json_each(?)) ORDER BY id',
+    )
+    .all(JSON.stringify(runs.map((run) => run.runId)));
+  const latest = new Map(rows.map((row) => [String(row['run_id']), String(row['payload'])]));
+  return new Set([...latest].filter(([, payload]) => asksKevin(payload)).map(([runId]) => runId));
 }
 
 function running(deps: OverviewDeps, viewer: Viewer): RunningItem[] {
@@ -107,21 +116,15 @@ function doneToday(deps: OverviewDeps, viewer: Viewer): DoneItem[] {
     .map((writeup) => ({ project: writeup.project, text: writeup.text, link: writeup.link, when: clockTime(new Date(writeup.at), deps.tz) }));
 }
 
-function resolvedInWorkbench(deps: OverviewDeps, ticket: string): boolean {
-  const status = deps.ticketStatus?.(ticket);
-  return status !== undefined && NOT_STUCK_STATUSES.has(status);
+function stillOpen(deps: OverviewDeps, ticket: string, recent: boolean): boolean {
+  const status = deps.ticketStatus?.(ticket, recent);
+  return status === undefined ? recent : !NOT_STUCK_STATUSES.has(status);
 }
 
 function openProblems(deps: OverviewDeps, viewer: Viewer): RecentRun[] {
   const active = new Set(deps.activeRuns().map((run) => run.ticket));
-  const seen = new Set<string>();
-  const problems: RecentRun[] = [];
-  for (const run of listRecentRuns(deps.db, { limit: ENDED_RUNS_READ })) {
-    if (seen.has(run.ticket)) continue;
-    seen.add(run.ticket);
-    if (!active.has(run.ticket) && ENDED_BAD_STATUSES.has(run.status) && visibleTo(run.project, viewer) && !resolvedInWorkbench(deps, run.ticket)) problems.push(run);
-  }
-  return problems;
+  return listLatestRunPerTicket(deps.db, (run, position) =>
+    !active.has(run.ticket) && ENDED_BAD_STATUSES.has(run.status) && visibleTo(run.project, viewer) && stillOpen(deps, run.ticket, position < RECENT_TICKETS));
 }
 
 function noteFor(run: RecentRun, deps: OverviewDeps): NoteItem {
@@ -143,7 +146,8 @@ function pacerLine(usage: UsageStatus, tz: string, now: Date): string {
 
 export function overviewView(deps: OverviewDeps, viewer: Viewer): OverviewView {
   const problems = openProblems(deps, viewer);
-  const waiting = problems.filter((run) => needsKevin(deps.db, run.runId)).map((run) => noteFor(run, deps));
-  const stuck = problems.filter((run) => !needsKevin(deps.db, run.runId)).map((run) => noteFor(run, deps));
+  const needKevin = runsNeedingKevin(deps.db, problems);
+  const waiting = problems.filter((run) => needKevin.has(run.runId)).map((run) => noteFor(run, deps));
+  const stuck = problems.filter((run) => !needKevin.has(run.runId)).map((run) => noteFor(run, deps));
   return { now: running(deps, viewer), done: doneToday(deps, viewer), waiting, stuck, pacer: pacerLine(deps.usage(), deps.tz, deps.now()), signed_in: viewer.chat };
 }

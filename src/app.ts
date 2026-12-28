@@ -182,7 +182,7 @@ import { readingsFromRateLimitInfo } from './usage/readings.js';
 import type { OwnerMessage, Telegram, TelegramSendOptions } from './telegram.js';
 import { ApiRouter } from './web/api.js';
 import { statsReaderOrigin } from './web/stats-reader.js';
-import { createTicketStatusCache } from './web/ticket-status-cache.js';
+import { createBlockedTicketCache, createTicketStatusCache } from './web/ticket-status-cache.js';
 import { createClientGate } from './web/client-gate.js';
 import { createProxyWatch } from './web/proxy-watch.js';
 import { defaultSiteDir, loadStaticSite } from './web/static.js';
@@ -1326,7 +1326,11 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   });
 
   const eventStream = new EventStream({ db, redactor });
-  const ticketStatuses = createTicketStatusCache((id) => leonWorkbench.getTicketState(id), now, (error) => appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage: 'web_ticket_status', message: error instanceof Error ? error.message : String(error) } }));
+  const reportTicketStatusError = (error: unknown): void => {
+    appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage: 'web_ticket_status', message: error instanceof Error ? error.message : String(error) } });
+  };
+  const recentTickets = createTicketStatusCache((id) => leonWorkbench.getTicketState(id), now, reportTicketStatusError);
+  const olderTickets = createBlockedTicketCache(() => leonWorkbench.listBlocked(), now, reportTicketStatusError);
   const webApi = new ApiRouter({
     db,
     redactor,
@@ -1337,7 +1341,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     liveSettings: () => liveOverrideStatus(db, { limits: config.runLimits, tz: config.tz, now }),
     serviceKeys: [...healthUrlByService.keys()],
     tz: config.tz,
-    ticketStatus: (ticket) => ticketStatuses.statusOf(ticket),
+    ticketStatus: (ticket, recent) => (recent ? recentTickets : olderTickets).statusOf(ticket),
     history: () => history.read(),
     capabilityFingerprint: () => capabilityFingerprint(capabilityConfig),
     rerouteMode: config.reroute.mode,

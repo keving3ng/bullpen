@@ -61,7 +61,7 @@ export interface ApiDeps {
   liveSettings(): string;
   serviceKeys: string[];
   tz: string;
-  ticketStatus?(ticket: string): string | undefined;
+  ticketStatus?(ticket: string, recent: boolean): string | undefined;
   history(): HistoryFeed | undefined;
   capabilityFingerprint?(): string;
   rerouteMode?: RerouteMode;

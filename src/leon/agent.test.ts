@@ -429,7 +429,7 @@ function realToolsFor(db: DatabaseSync, turn: TurnContext): SdkMcpToolDefinition
     redactor: new Redactor(),
     questionCheck: async () => false,
     projects: [],
-    workbench: { listReady: unusedTool, getTicket: unusedTool, createTicket: unusedTool, updateTicket: unusedTool, claim: unusedTool, heartbeat: unusedTool, release: unusedTool, comment: unusedTool, createDocument: unusedTool, submitDocument: unusedTool, listProjects: unusedTool, listTasks: unusedTool, listComments: unusedTool, getTicketState: unusedTool },
+    workbench: { listReady: unusedTool, listBlocked: unusedTool, getTicket: unusedTool, createTicket: unusedTool, updateTicket: unusedTool, claim: unusedTool, heartbeat: unusedTool, release: unusedTool, comment: unusedTool, createDocument: unusedTool, submitDocument: unusedTool, listProjects: unusedTool, listTasks: unusedTool, listComments: unusedTool, getTicketState: unusedTool },
     keg: { serviceStatus: unusedTool },
     selfDeploys: unusedTool,
     secretStoreHealth: unusedTool,

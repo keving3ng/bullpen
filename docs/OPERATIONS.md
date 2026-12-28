@@ -2976,7 +2976,9 @@ The UI is read-only (Plan C): nothing in it changes state or sends to Telegram.
 - **UI** (BULLPEN-14): `GET /` is the page, `GET /assets/<name>` its script and stylesheet; no login (BULLPEN-89),
   except for the chat panel, which needs a chat session.
   - **Layout** (BULLPEN-292): one centred column. First the day's summary (`/api/overview`) as four cards: what is
-    happening now, done today, waiting on you, stuck. Below it three sections, closed until clicked: Scoreboard
+    happening now, done today, waiting on you, stuck. The last two list every ticket whose last run ended badly and that
+    Workbench still shows open: the 50 tickets that ran last are read one by one, older ones from Workbench's list of
+    blocked tickets, so just after a restart the older ones appear with the next refresh (BULLPEN-663). Below it three sections, closed until clicked: Scoreboard
     (`/api/history`, last 4 weeks), Who is working (`#office`, see below) and Chat with Leon (a read-only mirror of
     `/api/chat`, oldest at the top, newest at the bottom, Kevin's messages right-aligned in blue and Leon's
     left-aligned with a gold edge). "Details: on" in the header adds Recent events (the newest 50, newest first, live

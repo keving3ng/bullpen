@@ -140,6 +140,7 @@ function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string
   const updated: unknown[][] = [];
   const turn = new TurnContext();
   const workbench: WorkbenchClient = {
+    listBlocked: async () => [],
     listReady: async (projectId) => [ticket({ id: 'R-1', projectId, labels: ['directive:0'] })],
     getTicket: async (id) => ticket({ id, status: ticketStatus, projectId: ticketProject, priority: ticketPriority, createdBy: ticketCreator, labels: ticketLabels, description: ticketDescription, acceptance: ticketAcceptance, ...ticketAuth }),
     createTicket: async (input) => {

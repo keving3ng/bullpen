@@ -313,6 +313,10 @@ function fakeWorkbench(calls: WbCall[], options: FakeOptions, states: FakeTicket
       calls.push({ agent, method, args });
     };
     return {
+      async listBlocked() {
+        record('listBlocked');
+        return [];
+      },
       async listReady() {
         record('listReady');
         return [];

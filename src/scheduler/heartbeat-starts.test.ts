@@ -130,6 +130,7 @@ function world(): World {
     tickets.set(id, { ...ticket, ...overrides, version: ticket.version + 1 });
   };
   const workbench: WorkbenchClient = {
+    listBlocked: async () => [],
     listReady: async (projectId) => [...tickets.values()].filter((ticket) => ticket.projectId === projectId && ticket.status === 'ready'),
     getTicket: async (id) => read(id),
     updateTicket: async (id, version, patch) => {

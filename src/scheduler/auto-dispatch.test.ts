@@ -51,6 +51,7 @@ function setup(patches: Array<{ id: string; patch: Record<string, unknown> }> = 
     run: async (options = {}) => {
       const ready = options.ready ?? { pour: [ticket('P-1', 'pour', 2)] };
       const workbench: WorkbenchClient = {
+        listBlocked: async () => [],
         listReady: async (projectId) => ready[projectId] ?? [],
         getTicket: async () => { throw new Error('not used'); },
         createTicket: async () => { throw new Error('not used'); },

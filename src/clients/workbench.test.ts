@@ -277,6 +277,12 @@ test('listTasks reads created_by and only a literal source.external true as exte
   assert.deepEqual(tasks.map((task) => task.externalSource), [true, false, false, true, false, true, true]);
 });
 
+test('BULLPEN-663: listBlocked lists the blocked tickets of every project', async () => {
+  const fake = makeFake(200, { items: [{ ...TASK_JSON, status: 'blocked' }] });
+  assert.deepEqual((await clientWith(fake).listBlocked()).map((task) => task.id), ['T-1']);
+  assert.equal(fake.calls[0]?.url, 'http://wb.test/api/tasks?status=blocked&limit=500&offset=0');
+});
+
 test('listTasks reads every page until a short one', async () => {
   const calls: string[] = [];
   const fullPage = Array.from({ length: 500 }, (_, index) => ({ ...TASK_JSON, id: `T-${index}` }));

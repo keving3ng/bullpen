@@ -47,7 +47,7 @@ function harness(options: { guardedExec?: CoordExec; projects?: ProjectConfig[] 
     redactor,
     questionCheck: async () => false,
     projects: options.projects ?? PROJECTS,
-    workbench: { listReady: unused, getTicket: unused, createTicket: unused, updateTicket: unused, claim: unused, heartbeat: unused, release: unused, comment: unused, createDocument: unused, submitDocument: unused, listProjects: unused, listTasks: unused, listComments: unused, getTicketState: unused },
+    workbench: { listReady: unused, listBlocked: unused, getTicket: unused, createTicket: unused, updateTicket: unused, claim: unused, heartbeat: unused, release: unused, comment: unused, createDocument: unused, submitDocument: unused, listProjects: unused, listTasks: unused, listComments: unused, getTicketState: unused },
     keg: { serviceStatus: unused },
     selfDeploys: unused,
     secretStoreHealth: unused,

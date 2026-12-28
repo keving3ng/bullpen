@@ -94,8 +94,7 @@ function endedRunRows(db: DatabaseSync, query: RecentRunsQuery): Record<string, 
   return db.prepare(`SELECT * FROM runs WHERE ended_at >= ? AND project = ? ${order}`).all(since, query.project, query.limit);
 }
 
-export function listRecentRuns(db: DatabaseSync, query: RecentRunsQuery): RecentRun[] {
-  const rows = endedRunRows(db, query);
+function withReasons(db: DatabaseSync, rows: Record<string, unknown>[]): RecentRun[] {
   const runs = rows.map(toRecentRun);
   const recordedReasons = new Map<string, string>();
   for (const row of rows) {
@@ -108,4 +107,18 @@ export function listRecentRuns(db: DatabaseSync, query: RecentRunsQuery): Recent
     const reason = recorded ?? (run.outcome === DONE_OUTCOME ? undefined : reasons.get(run.runId));
     return reason === undefined ? run : { ...run, reason };
   });
+}
+
+export function listRecentRuns(db: DatabaseSync, query: RecentRunsQuery): RecentRun[] {
+  return withReasons(db, endedRunRows(db, query));
+}
+
+export function listLatestRunPerTicket(db: DatabaseSync, keep: (run: RecentRun, position: number) => boolean): RecentRun[] {
+  const rows = db
+    .prepare(
+      'SELECT * FROM (SELECT *, rowid AS run_order, ROW_NUMBER() OVER (PARTITION BY ticket ORDER BY ended_at DESC, rowid DESC) AS ticket_rank FROM runs WHERE ended_at IS NOT NULL) '
+        + 'WHERE ticket_rank = 1 ORDER BY ended_at DESC, run_order DESC',
+    )
+    .all();
+  return withReasons(db, rows.filter((row, position) => keep(toRecentRun(row), position)));
 }
