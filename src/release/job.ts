@@ -672,7 +672,10 @@ export class ReleaseJob {
         this.waiting = undefined;
         return;
       }
-      if (isUrgent) await this.urgentStop?.listOrStopRuns();
+      if (isUrgent) {
+        await this.urgentStop?.listOrStopRuns();
+        auth = undefined;
+      }
     }
     if (this.waitsForRuns(waiting)) return;
     auth ??= await this.authOrEndWait(ready.head);

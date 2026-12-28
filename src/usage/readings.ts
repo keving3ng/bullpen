@@ -223,13 +223,18 @@ function toReading(row: Record<string, unknown>): WindowReading | undefined {
   };
 }
 
-export function latestReadings(db: DatabaseSync, now: Date): WindowReading[] {
+export function storedReadings(db: DatabaseSync): WindowReading[] {
   const rows = db.prepare('SELECT window, utilization, resets_at, status, observed_at, source FROM usage_windows ORDER BY window').all();
   const readings: WindowReading[] = [];
   for (const row of rows) {
     const reading = toReading(row);
-    if (reading !== undefined) readings.push(effectiveReading(reading, now));
+    if (reading !== undefined) readings.push(reading);
   }
+  return readings;
+}
+
+export function latestReadings(db: DatabaseSync, now: Date): WindowReading[] {
+  const readings = storedReadings(db).map((reading) => effectiveReading(reading, now));
   return withoutSupersededFiveHour(db, readings);
 }
 

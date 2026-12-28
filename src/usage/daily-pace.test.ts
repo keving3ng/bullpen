@@ -14,7 +14,7 @@ import {
 	withDailyPace,
 } from "./daily-pace.js";
 import type { DailyState } from "./daily-pace.js";
-import { recordReadings } from "./readings.js";
+import { latestReadings, recordReadings } from "./readings.js";
 import type { WindowReading } from "./readings.js";
 import { dailyCap, paceCeiling, paceRetryAt } from "./weekly-pace.js";
 
@@ -378,4 +378,29 @@ test("BULLPEN-432: a next-day reading with no reset time keeps the last reset", 
 	recordReadings(db, [weekly(0.5, nextDay)]);
 	const [untouched] = withDailyPace(db, [weekly(0.5, nextDay, undefined)], new Date(nextDay * 1000), TZ);
 	assert.equal(untouched?.resetsAt, RESET);
+});
+
+test("BULLPEN-451: an aged warning with no reset time never becomes the day's level, and keeps the last reset", () => {
+	const db = openDatabase(":memory:");
+	updateDailyPace(db, [weekly(0.3, START)], TZ);
+	const nextDay = START + 26 * HOUR_S;
+	const warning = { ...weekly(0.25, nextDay, RESET, "allowed_warning"), resetsAt: undefined };
+	updateDailyPace(db, [warning], TZ);
+	recordReadings(db, [warning]);
+	const at = new Date((nextDay + HOUR_S) * 1000);
+	const [read] = withDailyPace(db, latestReadings(db, at), at, TZ);
+	assert.equal(read?.dayStart, undefined);
+	assert.equal(read?.resetsAt, RESET);
+});
+
+test("BULLPEN-451: a day first read hours after its reading starts at the reading's time, not the read's", () => {
+	const db = openDatabase(":memory:");
+	updateDailyPace(db, [weekly(0.3, START)], TZ);
+	const nextDay = START + 26 * HOUR_S;
+	const reading = { ...weekly(0.5, nextDay), resetsAt: undefined };
+	updateDailyPace(db, [reading], TZ);
+	recordReadings(db, [reading]);
+	const at = new Date((nextDay + 10 * HOUR_S) * 1000);
+	const [read] = withDailyPace(db, latestReadings(db, at), at, TZ);
+	assert.equal(read?.dayStart?.startedAt, nextDay);
 });
