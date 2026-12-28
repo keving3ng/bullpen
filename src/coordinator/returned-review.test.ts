@@ -20,6 +20,7 @@ test('BULLPEN-688: only a clean pass lets a returned change through', async () =
     ['block', { runner: answering({ findings: [BLOCKER] }) }, /leaks a token/],
     ['needs Kevin', { runner: answering({ findings: [], needs_kevin: 'it removes a safeguard' }) }, /removes a safeguard/],
     ['loosens a rule', { runner: answering({ findings: [], loosens: 'Anyone may now ship.' }) }, /Anyone may now ship/],
+    ['unreadable loosening', { runner: answering({ findings: [], loosens: true }) }, /could not be read/],
     ['unreadable answer', { runner: async () => async () => 'nonsense' }, /did not run/],
     ['reviewer fails', { runner: async () => async () => Promise.reject(new Error('down')) }, /did not run/],
     ['no credential', { runner: async () => Promise.reject(new Error('no token')) }, /could not start/],

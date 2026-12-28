@@ -2011,7 +2011,11 @@ export class Supervisor {
       coordGit: this.gitFor(run),
       returnedBundle: run.beckwith?.bullpenPushes === true ? this.returnedBundlePath(run.runId) : undefined,
       record: (kind, payload) => this.runEvent(run, kind, payload),
-      confirmClaim: async () => (run.termination?.kind === 'stopped' ? 'unconfirmed' : run.lease.confirm()),
+      confirmClaim: async () => {
+        const claim = await run.lease.confirm();
+        const halted = run.termination?.kind === 'stopped' || run.termination?.kind === 'healing_blocked' || run.termination?.kind === 'lost_claim';
+        return claim === 'held' && halted ? 'unconfirmed' : claim;
+      },
       beforePush: (push) => saveRunFact(this.deps.db, this.deps.redactor, run.runId, 'pushIntent', push),
     };
   }

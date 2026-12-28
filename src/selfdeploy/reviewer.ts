@@ -99,11 +99,13 @@ const WellFormedFinding = z.object({
   ticket: z.unknown().optional(),
 }).refine((finding) => finding.reproduce === '' || finding.expected !== '', 'expected is required with reproduce');
 
+const UNREADABLE_LOOSENS = 'The review marked a rule as loosened but its sentence could not be read.';
+
 const ReviewerFindings = z.object({
   findings: z.array(z.unknown()),
   unreachable: z.array(z.unknown()).nullish(),
   needs_kevin: z.string().nullish(),
-  loosens: z.string().nullish().catch(undefined),
+  loosens: z.string().nullish().catch(UNREADABLE_LOOSENS),
 });
 const TICKET_ID = /^[A-Z][A-Z0-9_]*-\d+$/;
 
