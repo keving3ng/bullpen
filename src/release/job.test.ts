@@ -1464,7 +1464,7 @@ test('BULLPEN-686: the /ship status of a refused release says what the blocking 
     await h.job.whenIdle();
     await until(() => readReleaseNow(h.db) === undefined, 'the request ends once the release is refused');
     await h.job.stop();
-    assert.deepEqual(releaseNowTexts(h.db), [`Bullpen's release did not go live: the change was refused: ${refusal}. Its tickets stay open.\nThe reviewer's blocking finding on BULLPEN-95: "commits reach main unread"`], name);
+    assert.deepEqual(releaseNowTexts(h.db).slice(1), [`Bullpen's release did not go live: the change was refused: ${refusal}. Its tickets stay open.\nThe reviewer's blocking finding on BULLPEN-95: "commits reach main unread"`], name);
   }
 });
 
@@ -1755,7 +1755,7 @@ test('BULLPEN-408: after a restart the cap is logged an hour into the new count,
   await restarted.stop();
 });
 
-test('BULLPEN-376: /ship releases at once without a beat, in one message edited in place until it is live', async () => {
+test('BULLPEN-376, BULLPEN-687: /ship releases at once without a beat, and its outcome is a new message below the status', async () => {
   const h = setup();
   await h.job.requestNow();
   assert.match(h.sent[0] ?? '', /releasing now: the tests, the reviewer/);
@@ -1763,9 +1763,9 @@ test('BULLPEN-376: /ship releases at once without a beat, in one message edited 
   assert.equal(h.runs.length, 1, 'the release ran without waiting for a beat');
   await until(() => readReleaseNow(h.db) === undefined, 'the request ends once the release is live');
   await h.job.stop();
-  assert.deepEqual(releaseNowTexts(h.db), ["Bullpen's release is live and healthy."], 'one message, edited in place');
-  assert.equal(h.sent.length, 1, 'no second message');
-  assert.match(h.edits.at(-1) ?? '', /live and healthy/);
+  assert.equal(h.sent.length, 2, 'the status and the outcome');
+  assert.equal(h.sent[1], "Bullpen's release is live and healthy.");
+  assert.ok(h.edits.every((text) => !/live and healthy/.test(text)), 'the outcome never edits the status above');
 });
 
 test('BULLPEN-376: /ship keeps new starts held and releases as soon as the running ticket ends', async () => {
@@ -1888,7 +1888,7 @@ test('BULLPEN-376: two looks at once start one release', async () => {
   assert.equal(h.runs.length, 1);
 });
 
-test('BULLPEN-376: after the restart its release causes, the same message says when it is live; Keg still asks for the tap', async () => {
+test('BULLPEN-376: after the restart its release causes, a new message says when it is live; Keg still asks for the tap', async () => {
   const options: Setup = { status: { state: 'pending_approval' } };
   const h = setup(options);
   await h.job.requestNow();
@@ -1900,7 +1900,7 @@ test('BULLPEN-376: after the restart its release causes, the same message says w
   restarted.resumeRequest();
   await until(() => readReleaseNow(h.db) === undefined, 'the request ends once live');
   await restarted.stop();
-  assert.deepEqual(releaseNowTexts(h.db), ["Bullpen's release is live and healthy."]);
+  assert.equal(h.sent.at(-1), "Bullpen's release is live and healthy.");
 });
 
 test('BULLPEN-376: a request whose runs never end stops holding starts at the wait limit and says so', async () => {
@@ -1911,7 +1911,7 @@ test('BULLPEN-376: a request whose runs never end stops holding starts at the wa
   await h.job.stop();
   assert.equal(readReleaseNow(h.db), undefined);
   assert.equal(h.job.holdReason(), undefined);
-  assert.match(releaseNowTexts(h.db)[0] ?? '', /stopped waiting to release: these runs are still going: T-1\./, 'review: names the run it waited for');
+  assert.match(releaseNowTexts(h.db).at(-1) ?? '', /stopped waiting to release: these runs are still going: T-1\./, 'review: names the run it waited for');
   assert.equal(h.runs.length, 0);
 });
 
@@ -1933,7 +1933,7 @@ test('BULLPEN-376 (review): /ship says the hold has lifted only once the release
   await h.job.stop();
   assert.equal(h.lifted.length, liftedBefore + 1, 'BULLPEN-704: a wait that stops holding starts is reported lifted');
   assert.equal(readReleaseNow(h.db), undefined);
-  assert.match(releaseNowTexts(h.db)[0] ?? '', /stopped waiting to release: these runs are still going: T-1\. New automatic ticket starts are no longer held/);
+  assert.match(releaseNowTexts(h.db).at(-1) ?? '', /stopped waiting to release: these runs are still going: T-1\. New automatic ticket starts are no longer held/);
 });
 
 test('LEON-LOG-9: every release message that asks Kevin to act is a question with options, never a job report', async () => {
@@ -2207,6 +2207,71 @@ test('BULLPEN-430: once a release of /ship now was tried, later runs are neither
   await h.job.requestNow(confirming('run-a1b2c3d4-0000-4000-8000-000000000001'));
   await h.job.stop();
   assert.deepEqual(stops(h), []);
+});
+
+const REFUSED: Setup = { accepted: false, outcome: { step: 'self-deploy', code: 5, output: 'self-deploy failed: the reviewer blocked it' } };
+
+test('BULLPEN-687: a refused /ship now says so below the confirm line, and that line sent again stops nothing', async () => {
+  const active = [runningAs(RUN_1, 'T-1'), runningAs(RUN_2, 'T-2')];
+  const h = setup({ ...REFUSED, activeRuns: active });
+  await h.job.requestNow(URGENT);
+  const sentBefore = h.sent.length;
+  await h.job.requestNow(confirming(`run-${RUN_1}`, `run-${RUN_2}`));
+  await until(() => readReleaseNow(h.db) === undefined, 'the request ends once the release is refused');
+  assert.equal(h.sent.slice(sentBefore).filter((text) => /did not go live/.test(text)).length, 1, 'the outcome is one new message');
+  assert.ok(h.edits.every((text) => !/did not go live/.test(text)), 'no message above the confirm line turns into the outcome');
+  active.push(runningAs(RUN_1, 'T-1'));
+  await h.job.requestNow(confirming(`run-${RUN_1}`));
+  await h.job.stop();
+  assert.deepEqual(stops(h), ['stop T-1', 'stop T-2'], 'only the first confirm stopped runs');
+  assert.match(h.sent.at(-1) ?? '', /^Nothing is waiting for your confirmation/);
+  assert.equal(readReleaseNow(h.db), undefined, 'it opens no request');
+});
+
+test('BULLPEN-687: a list left unconfirmed ends with a release tested beside the runs, even before its outcome is told', async () => {
+  const options: Setup = { ...REFUSED, beside: true, activeRuns: [runningAs(RUN_1, 'T-1')] };
+  const h = setup(options);
+  let tried = 0;
+  const run: ReleaseJobDeps['run'] = async () => {
+    tried += 1;
+    return { step: 'self-deploy', code: 5, output: 'self-deploy failed: the reviewer blocked it' };
+  };
+  const job = new ReleaseJob({ ...h.deps, requestPollMs: 2000, run });
+  await job.requestNow(URGENT);
+  options.kegRows = [row('building', START.getTime() - 60_000)];
+  await job.tick();
+  options.kegRows = [];
+  await job.tick();
+  await job.whenIdle();
+  assert.ok(tried > 0, 'the release was tried beside the run');
+  assert.notEqual(readReleaseNow(h.db), undefined, 'its outcome is not told yet');
+  h.clock.head = NEXT_HEAD;
+  await job.requestNow(confirming(`run-${RUN_1}`));
+  await job.stop();
+  assert.deepEqual(stops(h), []);
+  assert.match(h.steps.at(-1) ?? '', /^tell Nothing is waiting for your confirmation/);
+});
+
+test('BULLPEN-687: two looks that see the release end at the same time send its outcome once', async () => {
+  const h = setup(REFUSED);
+  let beat: Promise<void> | undefined;
+  const job: ReleaseJob = new ReleaseJob({
+    ...h.deps,
+    requestPollMs: 2000,
+    notify: async (notice) => {
+      if (/releasing now/.test(notice.text)) await job.whenIdle();
+      if (/did not go live/.test(notice.text) && notice.message === 'release.now_status' && beat === undefined) {
+        beat = job.tick();
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      return h.deps.notify?.(notice);
+    },
+  });
+  await job.requestNow();
+  await beat;
+  await job.stop();
+  assert.notEqual(beat, undefined, 'a second look ran while the outcome was being sent');
+  assert.equal(h.notices.filter((notice) => notice.message === 'release.now_status' && /did not go live/.test(notice.text)).length, 1);
 });
 
 const AFTER_INTERRUPT_MS = 31 * 60_000;

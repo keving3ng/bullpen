@@ -938,7 +938,8 @@ minute instead of every beat, and:
 - the release itself is unchanged: self-deploy with its tests, reviewer and Keg's gated self-deploy and
   backup. Keg's tap, when it holds a release, is asked for as before, in its own message;
 - one status message (ref `release:now:<ms>`) is edited in place as the state changes: what it waits for, that it is
-  releasing, that Keg has it, and that it is live (or why it is not). The request ends then, or once it is
+  releasing, that Keg has it. The outcome (live, or why not) is sent as a new message, so it shows below anything Kevin
+  typed in the meantime (BULLPEN-687). The request ends then, or once it is
   `RELEASE_WAIT_LIMIT_MS` old and the release's own wait has ended too (the hold lifts and the message names the runs
   still going), or a day after Keg accepted the release.
 
@@ -976,7 +977,7 @@ one, and offers to stop the active runs instead of waiting for them (`src/releas
   Code moved to the background still counts as running. A deploy behind another name (`./ship.sh`) is not recognised: it
   shows as "not known to be safe" while its command runs, and not after;
 - once its release was tried, or Bullpen restarted, the request waits like `/ship` and an old list can no longer be
-  confirmed;
+  confirmed: an old confirm line stops nothing and is answered with "Nothing is waiting for your confirmation";
 - the release is the ordinary one: tests, the reviewer, Keg's checks, its backup and its tap.
 
 Known limits of that check. In the first five, the run shows as "not known to be safe" while the command runs, and as

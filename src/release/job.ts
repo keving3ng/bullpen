@@ -432,6 +432,7 @@ export class ReleaseJob {
   private looking: Promise<void> | undefined;
   private lookGate: string | undefined;
   private requestWatch: Promise<void> | undefined;
+  private reporting: Promise<void> = Promise.resolve();
   private swapWatch: Promise<void> | undefined;
   private closeRetryId: string | undefined;
   private urgentStop: UrgentStop | undefined;
@@ -648,12 +649,18 @@ export class ReleaseJob {
     }
   }
 
-  private async reportRequest(): Promise<void> {
-    const request = readReleaseNow(this.deps.db);
-    if (request === undefined) return;
+  private reportRequest(): Promise<void> {
+    this.reporting = this.reporting.then(() => this.sendRequestStatus());
+    return this.reporting;
+  }
+
+  private async sendRequestStatus(): Promise<void> {
     try {
+      const request = readReleaseNow(this.deps.db);
+      if (request === undefined) return;
       const status = this.requestStatus(request);
-      if (status.text !== request.status) await this.deps.notify?.({ kind: 'command_reply', message: 'release.now_status', ref: request.ref, replacesRef: request.ref, text: status.text });
+      const placement = status.done ? {} : { replacesRef: request.ref };
+      if (status.text !== request.status) await this.deps.notify?.({ kind: 'command_reply', message: 'release.now_status', ref: request.ref, ...placement, text: status.text });
       if (status.done) this.endRequest(request.ref);
       else setReleaseNowStatus(this.deps.db, request.ref, status.text);
     } catch (error) {
@@ -880,6 +887,7 @@ export class ReleaseJob {
       .finally(() => {
         this.busy = undefined;
         this.beside = false;
+        if (this.urgentStop?.hasListed() === true) this.urgentStop = undefined;
         this.afterRelease();
       });
     this.waiting = undefined;

@@ -120,6 +120,10 @@ export class UrgentStop {
     return this.confirmedRuns().some((run) => run.finishesFirst === undefined || !this.toldWaiting.has(run.runId));
   }
 
+  hasListed(): boolean {
+    return this.listed !== undefined;
+  }
+
   async listOrStopRuns(): Promise<void> {
     if (this.listed === undefined) await this.listRuns();
     else await this.stopConfirmedRuns();
