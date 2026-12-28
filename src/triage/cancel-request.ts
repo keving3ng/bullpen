@@ -10,6 +10,8 @@ const END = String.raw`(?:\s+(?:now|please|then|too|thanks))?\s*[.!]?\s*$`;
 const SUBJECT = String.raw`(?:this|it|that|the\s+ticket|ticket|task)`;
 const OWN_REQUEST = String.raw`(?:this|that|it|(?:this|that|the|my|our)\s+(?:(?:earlier|previous|original)\s+)?(?:ticket|task|work|request|issue|one))`;
 const REASON = String.raw`(?:\s+(?:because|since|as|for\s+now|and\s+(?:i|we|will))\b|\s*(?:[—–(:]|-\s))`;
+const NAMED_NOUN = String.raw`(?:this|that|the|my|our)\s+(?:(?:earlier|previous|original)\s+)?(?:ticket|task|request|idea|proposal|feature\s+request|bug\s+report)`;
+const NAMED_REASON = String.raw`\s+(?:in\s+favou?r\s+of|so|due\s+to|until)\b`;
 const CONDITION = /^\s*(?:if|when|whenever|unless|once|after|before|while)\b/i;
 
 const REQUEST_PATTERNS: readonly RegExp[] = [
@@ -20,20 +22,27 @@ const REQUEST_PATTERNS: readonly RegExp[] = [
   new RegExp(String.raw`\bconsider\s+${TARGET}\s+${DONE_VERB}${END}`, 'i'),
   new RegExp(String.raw`^\s*${VERB}\s*[.!]?\s*$`, 'i'),
   new RegExp(String.raw`^\s*(?:${SUBJECT}\s+(?:is\s+)?)?no\s+longer\s+(?:needed|wanted|relevant|required)${END}`, 'i'),
-  new RegExp(String.raw`\b(?:i|we)\s+withdraw(?:\s+${OWN_REQUEST})?(?:${END}|${REASON})`, 'i'),
 ];
 
 const NEGATED_SPAN = new RegExp(String.raw`\b(?:don'?t|do\s+not|never|not|no\s+need\s+to)\b[^;]*?(?=\bplease\b(?!,)|;|$)`, 'gi');
 
-function sentenceAsksToCancel(sentence: string): boolean {
-  if (CONDITION.test(sentence)) return false;
-  const unnegated = sentence.replace(NEGATED_SPAN, ' ');
-  return unnegated.split(/[,;]\s*/).some((clause) => REQUEST_PATTERNS.some((pattern) => pattern.test(clause)));
+function withdrawalOf(ticketId: string): RegExp {
+  const named = String.raw`(?:${NAMED_NOUN}(?:\s+${ticketId})?|(?:ticket\s+)?${ticketId})`;
+  const namedWithdrawal = String.raw`\s+${named}(?:\s+entirely)?(?:${END}|${REASON}|${NAMED_REASON})`;
+  const otherWithdrawal = String.raw`(?:\s+${OWN_REQUEST})?(?:${END}|${REASON})`;
+  return new RegExp(String.raw`\b(?:i|we)\s+withdraw(?:${namedWithdrawal}|${otherWithdrawal})`, 'i');
 }
 
-function asksToCancel(body: string): boolean {
+function sentenceAsksToCancel(sentence: string, patterns: readonly RegExp[]): boolean {
+  if (CONDITION.test(sentence)) return false;
+  const unnegated = sentence.replace(NEGATED_SPAN, ' ');
+  return unnegated.split(/[,;]\s*/).some((clause) => patterns.some((pattern) => pattern.test(clause)));
+}
+
+function asksToCancel(body: string, ticketId: string): boolean {
   if ([TRIAGE_COMMENT_PREFIX, REVIEW_COMMENT_PREFIX, REFUSAL_COMMENT_PREFIX].some((prefix) => body.trimStart().startsWith(prefix))) return false;
-  return body.split(/(?<=[.!?\n;])\s*/).some(sentenceAsksToCancel);
+  const patterns = [...REQUEST_PATTERNS, withdrawalOf(ticketId)];
+  return body.split(/(?<=[.!?\n;])\s*/).some((sentence) => sentenceAsksToCancel(sentence, patterns));
 }
 
 function isTrustedCommenter(comment: WorkbenchComment, ticket: WorkbenchTaskDetail, trusted: readonly string[]): boolean {
@@ -41,5 +50,5 @@ function isTrustedCommenter(comment: WorkbenchComment, ticket: WorkbenchTaskDeta
 }
 
 export function hasCancelRequest(comments: readonly WorkbenchComment[], ticket: WorkbenchTaskDetail, trusted: readonly string[]): boolean {
-  return comments.some((comment) => isTrustedCommenter(comment, ticket, trusted) && asksToCancel(comment.body));
+  return comments.some((comment) => isTrustedCommenter(comment, ticket, trusted) && asksToCancel(comment.body, ticket.id));
 }
