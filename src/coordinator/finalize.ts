@@ -65,6 +65,7 @@ const DEFAULT_BLOCKED_CAUSE: BlockerCause = 'verification';
 const WAITING_STATUS = 'waiting_for_results';
 export const RESULTS_WAIT_CAUSE = 'results';
 const HTTP_FORBIDDEN = 403;
+const CLAIMLESS_STOP_STATUSES: readonly string[] = [WAITING_STATUS, 'ready'];
 const HTTP_CONFLICT = 409;
 const HTTP_SERVER_ERROR_MIN = 500;
 const STATUS_UNREACHABLE = 0;
@@ -343,7 +344,10 @@ async function writeStoppedBlocker(target: FinalizeTarget, reason: string, block
   } catch (error) {
     if (target.claimToken === undefined) throw error;
     if (await releasedWithBlocker(target, target.claimToken, reason, blocker)) return;
-    await updateWithRetry({ ...target, claimToken: undefined }, patch);
+    await updateWithRetry({ ...target, claimToken: undefined }, (ticket) => {
+      if (ticket.claimActive === true || !CLAIMLESS_STOP_STATUSES.includes(ticket.status)) throw error;
+      return patch;
+    });
   }
 }
 

@@ -105,18 +105,28 @@ test('without a question client, or without a claim, the steps stay on the ticke
   assert.equal(noClaim.patches.length, 1);
 });
 
-test('BENCH-309: a stop of an unclaimed wait is still kept when no hold can be recorded and user blockers are refused', async () => {
-  const h = fakes();
-  const wb = {
-    ...h.wb,
-    updateTicket: async (_id: string, _version: number, patch: Record<string, unknown>, claim?: string) => {
-      if (claim !== undefined) throw new WorkbenchError('not claimed', 409);
-      if ((patch['blocker'] as { resolution: { owner: string } }).resolution.owner === 'user') throw new WorkbenchError('refused', 403);
-      h.patches.push(patch);
-      return {};
-    },
-    release: async () => { throw new WorkbenchError('not claimed', 409); },
-  };
-  await applyDecisionToWorkbench(target(wb, undefined, 'claim-1'), { kind: 'stopped', reason: 'no', byKevin: true });
-  assert.equal((h.patches[0]?.['blocker'] as { resolution: { owner: string } }).resolution.owner, 'agent');
-});
+for (const [name, found, kept] of [
+  ['still waiting with no claim', { status: 'waiting_for_results' }, true],
+  ['back in Ready', { status: 'ready' }, true],
+  ['claimed by another run', { status: 'ready', claimActive: true }, false],
+  ['finished', { status: 'done' }, false],
+  ['blocked by someone else', { status: 'blocked' }, false],
+] as const) {
+  test(`BENCH-309: a stop whose claim is gone ${kept ? 'is still written on' : 'leaves alone'} a ticket ${name}`, async () => {
+    const h = fakes();
+    const wb = {
+      getTicket: async () => ({ version: 2, ...found }),
+      updateTicket: async (_id: string, _version: number, patch: Record<string, unknown>, claim?: string) => {
+        if (claim !== undefined) throw new WorkbenchError('not claimed', 409);
+        if ((patch['blocker'] as { resolution: { owner: string } }).resolution.owner === 'user') throw new WorkbenchError('refused', 403);
+        h.patches.push(patch);
+        return {};
+      },
+      release: async () => { throw new WorkbenchError('not claimed', 409); },
+    };
+    const stop = applyDecisionToWorkbench(target(wb, undefined, 'claim-1'), { kind: 'stopped', reason: 'no', byKevin: true });
+    if (kept) await stop;
+    else await assert.rejects(stop, /not claimed/);
+    assert.deepEqual(h.patches.map((patch) => (patch['blocker'] as { resolution: { owner: string } }).resolution.owner), kept ? ['agent'] : []);
+  });
+}
