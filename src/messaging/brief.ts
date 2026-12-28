@@ -35,7 +35,7 @@ import type { ReportKind } from '../store/report-details.js';
 import { ticketSummary } from '../store/ticket-summaries.js';
 import { namedList, plainBlocker, STUCK_BLOCKER, tickets, workName } from './plain-words.js';
 import type { PlainBlocker } from './plain-words.js';
-import { selfDeployTroubleLine } from './self-deploy-lines.js';
+import { didNotGoOut, selfDeployTroubleLine } from './self-deploy-lines.js';
 import { APPROVAL_WINDOW_MS, approvalRate, approvalRateLine, recordSelfDeploys } from '../release/approval-rate.js';
 import { sentDecision } from './decision-links.js';
 import type { SentDecision } from './decision-links.js';
@@ -68,6 +68,7 @@ const RELEASED_PROJECT = 'bullpen';
 const RELEASE_LIVE_STAGE = 'release_live';
 const UNREAD_DEPLOYS = "Bullpen's own deploys";
 const UNREAD_WAITS = 'long-blocked tickets';
+const UNREAD_WAIT_DATES = 'how long some tickets have been blocked';
 const UNREAD_TOKENS = 'Keg access';
 const UNREAD_RESTARTS = 'service restarts';
 const MAX_NAMED_BREAKS = 3;
@@ -404,7 +405,8 @@ const MAX_HELD_LINE_LENGTH = 160;
 const MAX_HELD_SHOWN = 3;
 
 const TICKET_CODE = /\b[A-Z][A-Z0-9]*-\d+\b/g;
-const LEADING_TICKET_CODE = /^(?:[A-Z][A-Z0-9]*-\d+\b[\s:,.·-]*)+/;
+const TICKET_HEADING = /^[A-Z][A-Z0-9]*-\d+(?=$| · |; )/;
+const FAILED_RELEASE = /^release:(?:failed:|stuck:|live-record:|unknown:(?!blocked:|untrusted:))/;
 
 function alertText(text: string, titleOf: TitleOf): string {
   return text.replace(TICKET_CODE, (code) => {
@@ -579,8 +581,9 @@ function publishedPart(input: BriefInput): string | undefined {
 }
 
 function breakName(text: string): string {
-  const lines = text.split('\n').map((line) => line.replace(/^⚠\s*/u, '').replace(LEADING_TICKET_CODE, ''));
-  const headline = (lines.find((line) => line !== '') ?? '').replace(TICKET_CODE, 'a ticket');
+  const paragraphs = text.split('\n\n');
+  const body = paragraphs.length > 1 && TICKET_HEADING.test(paragraphs[0] ?? '') ? paragraphs.slice(1).join('\n') : text;
+  const headline = (body.split('\n')[0] ?? '').replace(/^⚠\s*/u, '').replace(TICKET_CODE, 'a ticket');
   return flatten(headline.split(/(?:: |\. )/)[0] ?? '', MAX_BREAK_LENGTH).replace(/[.:;,]+$/, '');
 }
 
@@ -591,7 +594,8 @@ interface Breaks {
 
 function breaksOf(input: BriefInput): Breaks {
   const rows = input.db.prepare("SELECT ref, text, tickets FROM decision_queue WHERE (kind = 'exception' OR ref LIKE 'release:%') AND ts > ? AND ts <= ? ORDER BY id DESC")
-    .all(newsFrom(input), input.now.toISOString());
+    .all(newsFrom(input), input.now.toISOString())
+    .filter((row) => !String(row['ref']).startsWith('release:') || FAILED_RELEASE.test(String(row['ref'])));
   const releaseFailed = rows.some((row) => String(row['ref']).startsWith('release:failed:'));
   if (rows.length === 0) return { line: undefined, releaseFailed };
   const names = [...new Set(rows.map((row) => breakName(String(row['text']))))];
@@ -742,9 +746,10 @@ export function digestDetail(input: DigestInput): string {
     quiet,
     ...done,
     ...stuck,
+    input.unread === undefined || input.unread.length === 0 ? undefined : `Could not check: ${unreadPart(input.unread)}`,
     ...(input.flow === undefined ? [] : flowLines(input.flow)),
     ...(input.dependencies === undefined ? [] : dependencyLines(input.dependencies, input.tz)),
-    ...fyiSection([input.approvalLine === undefined ? undefined : bullet(input.approvalLine), highPeakLine([...stats.usageReadings, ...input.readings]), overflowLine(input.overflowUsd), ...mutedPushLines(input.db, input.since, input.now), auditLine, input.runtimeLine === undefined ? undefined : bullet(input.runtimeLine), input.capabilityLine === undefined ? undefined : bullet(input.capabilityLine)]),
+    ...fyiSection([input.approvalLine === undefined ? undefined : bullet(input.approvalLine), highPeakLine([...stats.usageReadings, ...input.readings]), overflowLine(input.overflowUsd), selfDeployTrouble(input.selfDeploys ?? []), ...mutedPushLines(input.db, input.since, input.now), auditLine, input.runtimeLine === undefined ? undefined : bullet(input.runtimeLine), input.capabilityLine === undefined ? undefined : bullet(input.capabilityLine)]),
   ]).join('\n');
 }
 
@@ -802,12 +807,13 @@ function bigPicture(picture: Picture): string {
 }
 
 function staleWaitPart(groups: readonly StaleWaitGroup[] | undefined): string | undefined {
-  const count = (groups ?? []).reduce((sum, group) => sum + group.tickets.length, 0);
+  const count = (groups ?? []).reduce((sum, group) => sum + group.tickets.length - group.undated, 0);
   return count === 0 ? undefined : `${tickets(count)} blocked over ${STALE_WAIT_DAYS} days or past a check`;
 }
 
 function deployPart(rows: readonly KegSelfDeployRow[] | undefined, alreadyNamed: boolean): string | undefined {
-  return alreadyNamed || selfDeployTroubleLine(rows ?? []) === undefined ? undefined : "one of Bullpen's own deploys went wrong";
+  const unnamed = alreadyNamed ? (rows ?? []).filter((row) => !didNotGoOut(row)) : (rows ?? []);
+  return selfDeployTroubleLine(unnamed) === undefined ? undefined : "one of Bullpen's own deploys went wrong";
 }
 
 function usagePart(input: BriefInput, stats: WindowStats): string | undefined {
@@ -976,7 +982,9 @@ async function headingFor(deps: BriefRunnerDeps, id: string): Promise<TicketHead
 async function staleWaitsOrUndefined(deps: BriefRunnerDeps, unread: string[]): Promise<StaleWaitGroup[] | undefined> {
   if (deps.staleWaits === undefined) return undefined;
   try {
-    return await deps.staleWaits();
+    const groups = await deps.staleWaits();
+    if (groups.some((group) => group.undated > 0)) unread.push(UNREAD_WAIT_DATES);
+    return groups;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     appendEvent(deps.db, deps.redactor, { actor: BRIEF_ACTOR, kind: 'error', payload: { stage: 'brief_stale_waits', message } });

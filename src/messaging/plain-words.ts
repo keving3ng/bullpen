@@ -31,7 +31,7 @@ const BLOCKER_RULES: readonly BlockerRule[] = [
   { test: /no valid result|without a result/, phrase: 'ended without reporting back' },
   { test: /timed out|timeout|took too long|ran too long/, phrase: 'ran out of time' },
   { test: /health|watch failed|rolled back|rollback/, phrase: 'failed its health check after deploy' },
-  { test: /\btests?\b[^.;]{0,30}\bfail|\bfail(ed|ing|s|ure)?\b[^.;]{0,30}\btests?\b/, phrase: 'tests failing' },
+  { test: /\btests?\b(?:(?!pass)[^.;,]){0,30}(?<!\b0 tests )\bfail|(?<!\b0 tests )\bfail(ed|ing|s|ure)?\b(?:(?!pass)[^.;,]){0,30}\btests?\b|\btest\b[^.;,]{0,30}\bexit(ed)?( with)?( code)? [1-9]/, phrase: 'tests failing' },
   { test: /\bbuild\b/, phrase: 'build failing' },
   { test: /conflict|rebase/, phrase: 'hit a merge conflict' },
   { test: /\btoken\b|credential|permission|unauthori[sz]ed|forbidden|\b40[13]\b/, phrase: 'missing access or a token' },

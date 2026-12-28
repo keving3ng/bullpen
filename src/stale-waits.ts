@@ -105,6 +105,7 @@ export interface StaleWaitGroup {
   tickets: string[];
   oldestDays: number | undefined;
   inconclusive: boolean;
+  undated: number;
   overdue: string[];
   oldestTicket: string;
   nextAction: string;
@@ -141,6 +142,7 @@ function groupOf(rows: readonly WaitRow[], now: Date): StaleWaitGroup {
     tickets: rows.map((row) => row.ticket).sort(),
     oldestDays: ages.length === 0 ? undefined : Math.floor(Math.max(...ages)),
     inconclusive: rows.some((row) => row.blockedSince === undefined),
+    undated: rows.filter((row) => row.blockedSince === undefined && !isOverdue(row, now)).length,
     overdue: rows.filter((row) => isOverdue(row, now)).map((row) => row.ticket).sort(),
     oldestTicket: first.ticket,
     nextAction: first.blocker?.resolutionAction ?? '',

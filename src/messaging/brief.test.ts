@@ -83,7 +83,7 @@ test('golden brief from fixture: needs first, then work done, then what is stuck
 });
 
 test('BULLPEN-258: the morning brief names blocked tickets over the staleness threshold in its trouble line; none when there are none', () => {
-  const groups = [{ cause: 'user_input', owner: 'user', missingOwner: false, tickets: ['BULLPEN-1', 'BULLPEN-2'], oldestDays: 5, inconclusive: false, overdue: ['BULLPEN-2'], oldestTicket: 'BULLPEN-1', nextAction: 'Sign in', lastEvidence: 'no login yet' }];
+  const groups = [{ cause: 'user_input', owner: 'user', missingOwner: false, tickets: ['BULLPEN-1', 'BULLPEN-2'], oldestDays: 5, inconclusive: false, undated: 0, overdue: ['BULLPEN-2'], oldestTicket: 'BULLPEN-1', nextAction: 'Sign in', lastEvidence: 'no login yet' }];
   const withWaits = buildBrief({ ...BASE, db: openDatabase(':memory:'), readings: [], staleWaits: groups });
   assert.match(withWaits, /^Problem: 2 tickets blocked over 3 days or past a check\.$/m);
   const detail = briefDetail({ ...BASE, db: openDatabase(':memory:'), readings: [], staleWaits: groups });
@@ -102,11 +102,11 @@ test('BULLPEN-705: a release wait is not stuck, and tickets count as finished on
   assert.equal(buildBrief({ ...BASE, db, readings: [] }), 'Yesterday: 2 tickets finished, mostly in bullpen.');
 });
 
-test('BULLPEN-705: the problem line is never cut, and a usage peak since the last brief is in it', () => {
+test('BULLPEN-705: serious items lead the problem line, and a usage peak since the last brief is in it', () => {
   const db = seededDb();
   db.prepare("INSERT INTO events (ts, actor, kind, project, ticket, payload) VALUES (?, 'bullpen', 'usage', null, null, ?)")
     .run(new Date(BRIEF_NOW.getTime() - HOUR_MS).toISOString(), JSON.stringify({ status: 'allowed', rateLimitType: 'five_hour', utilization: 0.97 }));
-  const groups = [{ cause: 'custom', owner: 'agent', missingOwner: false, tickets: Array.from({ length: 180 }, (_, index) => `BULLPEN-${index}`), oldestDays: 9, inconclusive: false, overdue: [], oldestTicket: 'BULLPEN-0', nextAction: '', lastEvidence: '' }];
+  const groups = [{ cause: 'custom', owner: 'agent', missingOwner: false, tickets: Array.from({ length: 180 }, (_, index) => `BULLPEN-${index}`), oldestDays: 9, inconclusive: false, undated: 0, overdue: [], oldestTicket: 'BULLPEN-0', nextAction: '', lastEvidence: '' }];
   const text = buildBrief({ ...BASE, db, readings: [], staleWaits: groups, selfDeploys: [selfDeployRow({ state: 'rolled_back' })] });
   assert.match(text, /^Problem: one of Bullpen's own deploys went wrong, usage peaked near its limit, .* and 180 tickets blocked over 3 days or past a check\.$/m);
 });
@@ -1030,4 +1030,21 @@ test('with the decision queue on, the brief never says a queued question is next
   const input = { ...BASE, db: seededDb(), triageQuestions: 1 };
   assert.match(buildBrief(input), /1 question\. It's next\./);
   assert.match(buildBrief({ ...input, openQuestions: 1, newsletter: true }), /1 question\.$/m);
+});
+
+test('BULLPEN-705: only failed releases are named as broken, by what broke and not by their tickets', () => {
+  const db = openDatabase(':memory:');
+  const insert = db.prepare("INSERT INTO decision_queue (ts, kind, ref, text, send_state, tickets, decision_key, state, message_id, standalone) VALUES (?, 'job_report', ?, ?, '{}', ?, '', 'logged', null, 0)");
+  const at = new Date(BRIEF_NOW.getTime() - HOUR_MS).toISOString();
+  insert.run(at, 'release:7:live', "Bullpen's update is live and healthy", '');
+  insert.run(at, 'release:7:untrusted', "Bullpen's update is live, with some work left open", '');
+  insert.run(at, 'release:failed:abc:1', "BULLPEN-1; BULLPEN-2\n\n⚠ Bullpen's update did not go live\nThe review refused it.", 'BULLPEN-1 BULLPEN-2');
+  const text = buildBrief({ ...BASE, db, readings: [], selfDeploys: [selfDeployRow({ state: 'rolled_back' })] });
+  assert.match(text, /^Broke: Bullpen's update did not go live\.$/m);
+  assert.match(text, /^Problem: one of Bullpen's own deploys went wrong\.$/m);
+});
+
+test('BULLPEN-705: a ticket with no known block date is not stated as blocked for days', () => {
+  const groups = [{ cause: 'custom', owner: 'agent', missingOwner: false, tickets: ['B-1', 'B-2'], oldestDays: undefined, inconclusive: true, undated: 2, overdue: [], oldestTicket: 'B-1', nextAction: '', lastEvidence: '' }];
+  assert.doesNotMatch(buildBrief({ ...BASE, db: openDatabase(':memory:'), readings: [], staleWaits: groups }), /blocked over/);
 });

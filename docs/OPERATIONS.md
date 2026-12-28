@@ -393,7 +393,7 @@ to read on a phone:
 3. **Stuck:** other blocked tickets grouped by project and kind of blocker, in plain
    words ("3 tickets, waiting on Keg (…)"). Raw blocker or coordinator text is never shown: each reason is
    sorted into a fixed phrase. A ticket blocked several times is listed once, by its newest reason.
-4. **Also:** only when something is off. The brief's `Problem:` line, never cut: self-deploys that went wrong, alerts
+4. **Also:** only when something is off. The brief's `Problem:` line, most serious first so a cut loses only the least serious: self-deploys that went wrong, alerts
    held overnight, usage at or above 90% of the 5-hour or 80% of the weekly limit now or at its peak since the last
    brief, triage stuck, stuck tickets (not ones merged and waiting for the release job), and tickets blocked over 3 days
    or past a check. `Broke:` names up to 3 exceptions and failed releases. `Could not check:` names each source that
