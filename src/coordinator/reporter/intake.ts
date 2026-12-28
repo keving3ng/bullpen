@@ -27,7 +27,7 @@ import { MAX_STDERR_CHARS } from '../attempt.js';
 import { acceptRecords, agentRecordSchema, batchSchema, CONTRACT_VERSION, jobSchema, jobSecretForms } from './contract.js';
 import type { AgentRecord, Job } from './contract.js';
 import { redactFiles } from './files.js';
-import { BECKWITH, BECKWITH_SILENT_MS, BECKWITH_SILENT_REASON, confineFiles, confineJob, targetOfLauncher } from './launchers.js';
+import { BECKWITH, BECKWITH_SILENT_MS, BECKWITH_SILENT_REASON, confineFiles, confineJob, JONAS, targetOfLauncher } from './launchers.js';
 
 const MAX_CONTROL_BYTES = 64 * 1024;
 const MAX_RECORDS_BYTES = 32 * 1024 * 1024;
@@ -73,6 +73,7 @@ export interface AgentIntakeDeps {
   redactor: Redactor;
   launcherTokens: ReadonlyMap<string, string>;
   now: () => Date;
+  releasedCommit?: (() => Promise<string | undefined>) | undefined;
 }
 
 export interface AgentIntake {
@@ -95,6 +96,7 @@ interface Context {
   redactor: Redactor;
   launcherHashes: ReadonlyArray<readonly [string, string]>;
   now: () => Date;
+  releasedCommit: AgentIntakeDeps['releasedCommit'];
   jobs: Map<string, Job>;
   readyPolls: Map<string, number>;
   sentCommits: Set<string>;
@@ -187,6 +189,8 @@ async function claim(context: Context, request: IncomingMessage): Promise<object
   const body = parseBody(claimSchema, await readContractBody(request, MAX_CONTROL_BYTES));
   if (body.launcherId !== launcherId) throw new Refusal(HTTP_UNAUTHORIZED);
   if (body.releasedImage !== undefined) context.readyPolls.set(launcherId, context.now().getTime());
+  const commit = launcherId === JONAS ? undefined : await context.releasedCommit?.();
+  const released = commit === undefined ? {} : { releasedCommit: commit };
   const containerToken = newToken();
   const run = inTransaction(context.db, () => {
     loseSilentRuns(context);
@@ -198,9 +202,9 @@ async function claim(context: Context, request: IncomingMessage): Promise<object
     saveAgentRunImage(context.db, found.id, imageDigest);
     return { id: found.id, imageDigest };
   });
-  if (run === undefined) return { run: null };
+  if (run === undefined) return { ...released, run: null };
   context.redactor.register(containerToken);
-  return { run: { runId: run.id, runToken: containerToken, imageDigest: run.imageDigest } };
+  return { ...released, run: { runId: run.id, runToken: containerToken, imageDigest: run.imageDigest } };
 }
 
 function newToken(): string {
@@ -366,6 +370,7 @@ export function createAgentIntake(deps: AgentIntakeDeps): AgentIntake {
     redactor: deps.redactor,
     launcherHashes: [...deps.launcherTokens].map(([id, token]) => [id, hashToken(token)] as const),
     now: deps.now,
+    releasedCommit: deps.releasedCommit,
     jobs: new Map(),
     readyPolls: new Map(),
     sentCommits: new Set(),

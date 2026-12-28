@@ -1284,6 +1284,9 @@ backing off after runs that never started, the run is on the subscription and bo
 Otherwise it runs where it did before. Its job carries those two secrets and no `KEG_` variable (BULLPEN-657). A
 beckwith run still counts against the local run limit, and dispatch still waits for a local slot.
 
+Claim responses to any launcher but jonas carry `releasedCommit`, the commit Keg lists as Bullpen's live release, so the
+launcher can build its image from it; it sends no `releasedImage`, and so gets no run, until it has (BULLPEN-659).
+
 A queued run names its launcher: jonas claims only runs that name none, beckwith only runs that name beckwith. A
 beckwith run gets the project memory notes only; shared notes it returns are dropped, and so are its commits (a run
 that was sent none and returns some is blocked). Project notes and the result file are still accepted.

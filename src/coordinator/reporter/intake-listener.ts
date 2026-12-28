@@ -27,6 +27,7 @@ export interface ContainerHostDeps {
   readLauncherToken: () => Promise<string | undefined>;
   readBeckwithToken?: (() => Promise<string | undefined>) | undefined;
   endedRuns?: readonly string[] | undefined;
+  releasedCommit?: (() => Promise<string | undefined>) | undefined;
 }
 
 export interface ContainerHost {
@@ -102,7 +103,7 @@ export function createContainerHost(deps: ContainerHostDeps): ContainerHost {
       const tokens = await launcherTokens(deps);
       if (tokens.size === 0) return;
       servesJonas = tokens.has(JONAS);
-      const created = createAgentIntake({ db: deps.db, redactor: deps.redactor, launcherTokens: tokens, now: () => new Date() });
+      const created = createAgentIntake({ db: deps.db, redactor: deps.redactor, launcherTokens: tokens, now: () => new Date(), releasedCommit: deps.releasedCommit });
       intake = created;
       server = await listen(created, bind, deps.port ?? DEFAULT_AGENT_PORT, sources);
     },

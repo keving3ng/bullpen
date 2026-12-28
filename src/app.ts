@@ -47,6 +47,7 @@ import { githubTokenSecretOf, hasGuardedPush, healthServiceKey, kegServicesOf, P
 import { isBarredFromRedeploy, isHumanOnlyTicket, isProtectedProject, protectedProjectOfTicket, refuseUntrustedSelfTicket, SELF_PROJECT, refuseHeldProject } from './dispatch-authority.js';
 import type { AppConfig, CoordUser, ProjectConfig } from './config.js';
 import { spawnClaudeFromPath } from './coordinator/attempt.js';
+import { createReleasedCommit } from './coordinator/reporter/released-commit.js';
 import { createContainerHost } from './coordinator/reporter/intake-listener.js';
 import { createCoordExec } from './coordinator/coord-exec.js';
 import { LiveCheckGate } from './coordinator/live-check.js';
@@ -126,7 +127,7 @@ import { Scheduler } from './scheduler/scheduler.js';
 import type { JobRunner } from './scheduler/scheduler.js';
 import { checkSecretShape, GITHUB_CLASSIC_PREFIX, GITHUB_FINE_GRAINED_PREFIX, OAUTH_TOKEN_PREFIX } from './secret-shape.js';
 import { createKegTokenResolver, missingKegServices } from './keg-token-presence.js';
-import { getSelfDeploy, SELF_DEPLOY_SERVICE } from './selfdeploy/submit.js';
+import { getSelfDeploy, SELF_DEPLOY_SERVICE, liveReleaseCommit } from './selfdeploy/submit.js';
 import { runApiSpendCheck } from './usage/api-spend-loop.js';
 import { reconcileUnreportedOverflowCharges } from './usage/overflow-reconcile.js';
 import { SecretError, createSecretReader } from './secrets.js';
@@ -551,6 +552,16 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     endedRuns: config.agentEndedRuns,
     readLauncherToken: () => savedSecret(getSecret, 'agent-launcher-token'),
     readBeckwithToken: config.beckwithProjects === undefined ? undefined : () => savedSecret(getSecret, 'agent-launcher-token-beckwith'),
+    releasedCommit: createReleasedCommit({
+      read: async () => {
+        const token = await readMinterToken();
+        return token === undefined ? undefined : liveReleaseCommit({ kegUrl: config.kegUrl, agent: KEG_MINTER_AGENT, token }, deps.fetch);
+      },
+      now: Date.now,
+      warn: (message) => {
+        appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'warn', payload: { stage: 'agent_released_commit', message } });
+      },
+    }),
   });
   const gateMaxWaitMs = (config.commandMaxMinutes * 60_000) / COMMAND_GATE_WAIT_DIVISOR;
   const commandGate = new CommandGate({ db, record: (event) => appendEvent(db, redactor, event), maxWaitMs: gateMaxWaitMs });
