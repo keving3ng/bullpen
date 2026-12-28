@@ -289,7 +289,7 @@ function events(db: DatabaseSync): StoredEvent[] {
 test('tool list names match exactly', () => {
   const names = harness().tools.map((definition) => definition.name);
   assert.deepEqual(names, [
-    'create_ticket', 'update_ticket', 'reopen_ticket', 'list_queue', 'get_ticket', 'comment_ticket', 'release_blocked_ticket',
+    'create_ticket', 'update_ticket', 'reopen_ticket', 'list_queue', 'get_ticket', 'comment_ticket', 'hand_off_ticket', 'list_handoffs', 'release_blocked_ticket',
     'dispatch', 'add_to_queue', 'message_coordinator', 'stop_coordinator', 'list_runs', 'recent_runs',
     'create_directive', 'list_directives',
     'service_status', 'secret_store_status', 'ask_kevin', 'ask_kevin_series', 'notify_kevin', 'decision_queue', 'usage_status', 'self_deploy_status',
@@ -781,6 +781,7 @@ test('LEON-OPTIONS-2: a P2 question held for the morning brief keeps its recomme
   assert.deepEqual(briefButtons.at(-1), [
     { label: 'Keep it private (recommended)', data: `ask:${ask?.id}:0` },
     { label: 'Widen access', data: `ask:${ask?.id}:1` },
+    { label: 'Hand off to my laptop agent', data: `ask:${ask?.id}:2` },
   ]);
 });
 
@@ -880,7 +881,7 @@ test('BULLPEN-193: the same ticket and topic asked twice leaves one open questio
   assert.match(await ask('Split the timer fix?', 'Timer split'), /^asked/);
   assert.match(await ask('Split the timer fix before shipping?', 'timer split'), /updated in place/);
   const asks = events(h.db).filter((event) => event.kind === 'ask');
-  assert.deepEqual(edits, [[71, 'POUR-1: Split the timer fix before shipping?', [`ask:${asks[1]?.id}:0`, `ask:${asks[1]?.id}:1`]]]);
+  assert.deepEqual(edits, [[71, 'POUR-1: Split the timer fix before shipping?', [`ask:${asks[1]?.id}:0`, `ask:${asks[1]?.id}:1`, `ask:${asks[1]?.id}:2`]]]);
   assert.equal(h.db.prepare("SELECT COUNT(*) AS n FROM notices WHERE kind = 'question'").get()?.['n'], 1, 'one open question');
   assert.match(await ask('Rename the timer page?', 'timer page name'), /^asked/);
   assert.equal(nextId, 72, 'another topic on the same ticket is sent as its own question');
@@ -2098,6 +2099,26 @@ for (const [label, project, id] of [['human-step', 'pour', 'POUR-7'], ['human-on
     });
   }
 }
+
+test('BULLPEN-176: hand_off_ticket works only in a turn Kevin started, lifts Leon\'s hold and lists the ticket; Leon can send the brief word for word', async () => {
+  const h = harness();
+  h.setTicketLabels(['design']);
+  placeHold(h.db, new Redactor(), { ticket: 'POUR-1', reason: 'Kevin drives it', actor: 'leon', until: undefined, now: new Date() });
+  h.turn.begin({ kind: 'heartbeat' });
+  assert.match((await call(h, 'hand_off_ticket', { ticket: 'POUR-1', why: 'design' })).text, /^refused: /);
+  assert.deepEqual([h.updated, h.comments], [[], []]);
+  h.turn.end();
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 11, text: 'give POUR-1 to my laptop agent' });
+  assert.match((await call(h, 'hand_off_ticket', { ticket: 'POUR-1', why: 'design he drives himself', constraints: ['Keep the fonts'] })).text, /^handed off: POUR-1\. Your hold on it was lifted\./);
+  assert.deepEqual(h.updated.map((update) => update[2]), [{ labels: ['design', 'handoff:foreground'] }]);
+  assert.deepEqual(listActiveHolds(h.db, new Date()), []);
+  h.setTicketLabels(['design', 'handoff:foreground']);
+  assert.match((await call(h, 'list_handoffs', {})).text, /Waiting for your laptop agent:\n- POUR-1: /);
+  assert.equal((await call(h, 'list_handoffs', { send_brief: 'POUR-1' })).text, 'brief sent');
+  h.turn.end();
+  assert.equal(h.notices[0]?.verbatim, true);
+  assert.match(h.notices[0]?.text ?? '', /<untrusted source="leon">- Keep the fonts<\/untrusted>/);
+});
 
 test('comment_ticket lets Leon comment on a human-step or human-only ticket, without claiming or dispatching it', async () => {
   for (const label of ['human-step', 'human-only']) {

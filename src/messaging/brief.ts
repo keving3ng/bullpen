@@ -6,6 +6,8 @@ import { parkedSelfDeploys } from '../coordinator/awaiting-deploy.js';
 import type { ParkedSelfDeploy } from '../coordinator/awaiting-deploy.js';
 import { flattenDirectiveText } from '../directive-notice.js';
 import { pendingGeneralAskCount } from '../leon/agent.js';
+import { isForegroundHandoff } from '../reroute/label.js';
+import { openHandoffs } from '../store/handoffs.js';
 import { askNoticeRef, MAX_BRIEF_DECISIONS, openTicketAsks, sameBlocker } from '../leon/ticket-decisions.js';
 import type { TicketAsk } from '../leon/ticket-decisions.js';
 import { recommendedLabels } from '../leon/recommended-option.js';
@@ -511,16 +513,20 @@ function decisionNeed(counts: DecisionCounts): Need | undefined {
   return { line: bullet(`Answer ${total} ticket ${plural(total, 'decision', 'decisions')}; ${unsentPart(counts)}.`), items: total };
 }
 
+function foregroundTickets(db: DatabaseSync): string[] {
+  return openHandoffs(db).map((handoff) => handoff.ticket);
+}
+
 function standingStats(db: DatabaseSync, now: Date): WindowStats {
   return gatherStats(db, new Date(now.getTime() - KEVIN_BLOCK_LOOKBACK_MS), now);
 }
 
 export function standingKevinBlocks(db: DatabaseSync, now: Date): string[] {
-  return groupBlocked(standingStats(db, now), true, new Set()).flatMap((group) => group.tickets);
+  return groupBlocked(standingStats(db, now), true, new Set(foregroundTickets(db))).flatMap((group) => group.tickets);
 }
 
-function ticketNeeds(standing: WindowStats, parked: readonly ParkedSelfDeploy[], resolved: ReadonlySet<string> | undefined, now: Date, titleOf: TitleOf): Need[] {
-  const skip = new Set([...parkedTickets(parked), ...(resolved ?? [])]);
+function ticketNeeds(db: DatabaseSync, standing: WindowStats, parked: readonly ParkedSelfDeploy[], resolved: ReadonlySet<string> | undefined, now: Date, titleOf: TitleOf): Need[] {
+  const skip = new Set([...parkedTickets(parked), ...(resolved ?? []), ...foregroundTickets(db)]);
   const blocked = groupBlocked(standing, true, skip).map((group) => need(kevinBlockedLine(group, titleOf), group.tickets.length, blockedName(group, titleOf)));
   const deploys = parked.length === 1 ? 'a deploy to approve' : `${parked.length} deploys to approve`;
   return needs([need(parkedLine(parked, now, titleOf), parked.length, deploys), ...blocked]);
@@ -581,7 +587,7 @@ function briefBase(input: BriefInput): ReportBase {
   const parked = parkedSelfDeploys(input.db);
   const tess = triageCountOf(input);
   const wanted = needs([
-    ...ticketNeeds(standing, parked, input.resolved, input.now, titleOf),
+    ...ticketNeeds(input.db, standing, parked, input.resolved, input.now, titleOf),
     decisionNeed(decisionCountsOf(input)),
     countNeed(tess, 'Answer Tess\'s question about a new ticket; it is sent below.', (n) => `Answer Tess's ${n} questions about new tickets; they are sent below.`),
     countNeed(input.openQuestions, 'Leon is waiting for your reply to a question.', (n) => `Leon is waiting for your replies to ${n} questions.`),
@@ -621,8 +627,13 @@ function quietRestartLine(input: BriefInput): string | undefined {
   return services.length === 0 ? undefined : `Restarted on their own and recovered: ${services.join(', ')}.`;
 }
 
+function handoffLine(db: DatabaseSync): string | undefined {
+  const count = openHandoffs(db).length;
+  return count === 0 ? undefined : `${tickets(count)} ${plural(count, 'waits', 'wait')} for your laptop agent. Send /handoffs for the ${plural(count, 'brief', 'briefs')}.`;
+}
+
 function updateLines(input: BriefInput): string[] {
-  return compact([...reworkLines(input), quietRestartLine(input)]);
+  return compact([...reworkLines(input), quietRestartLine(input), handoffLine(input.db)]);
 }
 
 export function briefDetail(input: BriefInput): string {
@@ -685,7 +696,7 @@ function digestBase(input: DigestInput): ReportBase {
   const standing = standingStats(input.db, input.now);
   const titleOf = titleSource(input.db, [stats, standing], input.titles);
   const parked = parkedSelfDeploys(input.db);
-  return { stats, titleOf, parked, wanted: ticketNeeds(standing, parked, input.resolved, input.now, titleOf) };
+  return { stats, titleOf, parked, wanted: ticketNeeds(input.db, standing, parked, input.resolved, input.now, titleOf) };
 }
 
 export function digestDetail(input: DigestInput): string {
@@ -1024,7 +1035,7 @@ async function stillWaiting(deps: BriefRunnerDeps, ask: TicketAsk): Promise<bool
   if (deps.ticketState === undefined) return true;
   try {
     const state = await deps.ticketState(ask.ticket);
-    return state.ticket.status === 'blocked' && sameBlocker(state, ask.blockerReason, deps.redactor);
+    return state.ticket.status === 'blocked' && !isForegroundHandoff(state.ticket) && sameBlocker(state, ask.blockerReason, deps.redactor);
   } catch (error) {
     logSendFailure(deps, 'brief_decision_ticket', error);
     return true;

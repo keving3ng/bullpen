@@ -176,6 +176,7 @@ import { createTriageRunner, runTriage, sweepOnly, TRIAGE_PRIORITY } from './tri
 import { capabilityFingerprint, weeklyCapabilityLine, weeklyCapabilityReport } from './triage/capability-ledger.js';
 import type { CapabilityConfig } from './triage/capability-ledger.js';
 import { rerouteGate, rerouteReport, weeklyRerouteLine } from './reroute/report.js';
+import { markHandoff, refreshHandoffs } from './handoffs.js';
 import { createRerouter, REROUTE_AGENT } from './reroute/router.js';
 import { createTriageTapHandler } from './triage/tap.js';
 import { createTypedStartHandler } from './triage/typed-start.js';
@@ -867,6 +868,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     dispatcher: supervisor,
     docsGaps: () => supervisor.checkDocsGaps(),
     unblockDependencies: createDependencySweeper({ db, redactor, projects: config.projects, workbench: leonWorkbench }, now),
+    handoffs: () => refreshHandoffs({ db, redactor, workbench: leonWorkbench, now }),
     inferOrdering: createOrderingSweeper({ db, redactor, projects: config.projects, workbench: leonWorkbench, now }),
     ...(releaseJob === undefined ? {} : { release: releaseJob }),
     outages: () => worldFeedOutages(db),
@@ -1156,6 +1158,10 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   });
   const ticketDecisions = createTicketAnswerHandler({
     db, redactor, projects: config.projects, workbench: leonWorkbench, now,
+    handOff: async (ticket: string, why: string) => {
+      const outcome = await markHandoff({ db, redactor, workbench: leonWorkbench, now, isProtected: (each) => protectedProjectOfTicket(each, config.projects) !== undefined }, { ticket, setBy: 'kevin', why });
+      return outcome.ok ? undefined : outcome.reason;
+    },
     ...(approveAsks === undefined ? {} : {
       recordKevinDecision: (ticket: string, what: string, outcome: string) => approveAsks.recordDecision(ticket, what, outcome, String(config.telegramOwnerId)),
     }),

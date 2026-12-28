@@ -3825,3 +3825,25 @@ each triage sweep (every 30 minutes) whether another agent may take it.
   only with a session), `reroute` events, and the "Hand-offs to other agents" part of the weekly digest's capability line.
   A wasted run counts as avoided when a hand-off completed and no Bullpen run started on the ticket after it.
 - **Not known.** Whether an agent notices a hand-off: Bullpen has no channel to wake one, only the label and the comment.
+
+## Hand-offs to Kevin's laptop agent (BULLPEN-176)
+
+Some work cannot or should not run in Bullpen: code in a docs-only project, or design work Kevin wants to drive himself.
+Such a ticket is marked for his own laptop agent instead of being held or blocked with steps (`src/handoffs.ts`).
+
+- **The mark.** The Workbench label `handoff:foreground` and a comment headed "Foreground hand-off" with the brief. The
+  label is what keeps Bullpen off: no start takes the ticket, Kevin's own included, Tess does not triage it, no answer or
+  finished dependency moves it to Ready, and Leon cannot ask Kevin about it. The ticket's status does not change. The label
+  alone, added by hand in Workbench, also keeps Bullpen off, but the ticket is then not on Kevin's list and has no brief.
+- **Who sets it.** Leon with `hand_off_ticket`, only while handling Kevin's message; this lifts a hold Leon set, never one
+  Kevin set. A coordinator with `handoff` in a blocked result; if Workbench refuses the label, the ticket is blocked as
+  usual, steps included. Kevin with the "Hand off to my laptop agent" button, which code adds to every blocked-ticket
+  question that has options. A ticket another agent holds a claim on is refused.
+- **The brief.** Bullpen's own constraints come first. The ticket's text, the blocker and the setter's notes follow, each in
+  an `<untrusted>` fence, because the brief goes to an agent that can run code. Long text is cut and points to the ticket.
+- **Kevin's list.** `/handoffs` lists the tickets, and `/handoffs SITE-1` sends that brief word for word. Leon has
+  `list_handoffs`. The morning brief has one line with the count. Nothing is sent per ticket.
+- **When it ends.** Each full heartbeat reads every listed ticket. One that is closed, lost the label, or got a comment
+  from anyone but Bullpen after the brief leaves the list, and Leon is woken (`handoff_ended`). After a comment the label
+  stays, so Bullpen still does not start the ticket. Remove the label in Workbench to give it back to Bullpen.
+- `foreground` cannot be used as an agent name in `BULLPEN_REROUTE_AGENTS`.

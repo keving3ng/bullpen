@@ -43,7 +43,7 @@ import type {
 } from '../clients/workbench.js';
 import type { UsageRowSink } from '../usage/usage-rows.js';
 import { ensureTranscriptsDir, transcriptPathFor, TranscriptWriter } from '../audit/transcripts.js';
-import { CLAIM_UNREACHABLE_OUTCOME, refuseSupervisedStart, refuseHumanOnlyTicket, refuseLabelledTicket, refuseWorkbenchHold, refuseDispatchHold, isBarredFromRedeploy, refuseHeldProject } from '../dispatch-authority.js';
+import { CLAIM_UNREACHABLE_OUTCOME, refuseSupervisedStart, refuseHumanOnlyTicket, refuseLabelledTicket, refuseWorkbenchHold, refuseDispatchHold, isBarredFromRedeploy, protectedProjectOfTicket, refuseHeldProject } from '../dispatch-authority.js';
 import { refuseHeldTicket } from '../holds.js';
 import type { Directive, GuardResult, KegProvenanceRefusal } from '../directives.js';
 import { createKegTokenResolver } from '../keg-token-presence.js';
@@ -108,7 +108,9 @@ import { lessonsFor } from '../lessons/store.js';
 import { githubAuthReason, GithubCredentialError, isGithubAuthFailure, prototypeRepoCredential, recordGithubAuthFailure } from './credential-pause.js';
 import { outageOf, recordOutageFailure } from '../outage-retry.js';
 import { fileCheckTicketIfRecurring, isCheckFix, missingCheckNote, ticketWasBlockedBefore } from './check-loop.js';
-import { applyDecisionToWorkbench, blockUnclaimedStopped, FINAL_STATUS, outcomeEventFor } from './finalize.js';
+import { markHandoff } from '../handoffs.js';
+import type { HandoffNote } from './result.js';
+import { applyDecisionToWorkbench, handedOffDecision, blockUnclaimedStopped, FINAL_STATUS, outcomeEventFor } from './finalize.js';
 import { beginFinishing, resumeFinish, savedFinish, UNFINISHED_REASON } from './finish-journal.js';
 import type { SavedFinish } from './finish-journal.js';
 import { continueDelivery, recoverPush } from './resume-delivery.js';
@@ -2973,6 +2975,7 @@ export class Supervisor {
     let decision = ended;
     if (decision.kind !== 'shutdown') this.saveFact(run, 'finalDecision', decision);
     try {
+      decision = await this.handOffToKevinsAgent(run, decision);
       const { failure, written } = await this.writeWorkbench(run, decision);
       decision = written;
       if (decision.kind !== 'shutdown') this.saveFact(run, 'resultWritten', failure === undefined);
@@ -2980,7 +2983,7 @@ export class Supervisor {
       const title = run.ticket?.title;
       const named = title === undefined || title.trim() === '' ? {} : { title };
       if (outcome !== undefined) this.runEvent(run, outcome.kind, { runId: run.runId, ...named, ...outcome.payload });
-      if (decision.kind === 'blocked' && decision.fromCoordinator === true && decision.cause !== 'user_input' && decision.configChange === undefined && decision.deployRetry === undefined && decision.resultsWait === undefined) await this.fileCheckForRecurringBlocker(run, decision.reason);
+      if (decision.kind === 'blocked' && decision.fromCoordinator === true && decision.cause !== 'user_input' && decision.configChange === undefined && decision.deployRetry === undefined && decision.resultsWait === undefined && decision.handedOff !== true) await this.fileCheckForRecurringBlocker(run, decision.reason);
       if (decision.kind === 'blocked' && decision.configChange !== undefined) await this.eligibility.deployPause(run.project.name, run.ticketId).catch((error: unknown) => {
         this.runEvent(run, 'error', { runId: run.runId, message: `deploy pause: ${errorMessage(error)}` });
       });
@@ -2991,6 +2994,33 @@ export class Supervisor {
       }
     } finally {
       await this.cleanup(run, decision, finalizeFailed);
+    }
+  }
+
+  private async handOffToKevinsAgent(run: ActiveRun, decision: Decision): Promise<Decision> {
+    if (decision.kind !== 'blocked' || decision.handoff === undefined) return decision;
+    const { reason, ...notes } = decision.handoff;
+    const refusal = await this.markedForKevinsAgent(run, notes);
+    if (refusal !== undefined) {
+      this.runEvent(run, 'error', { runId: run.runId, message: `hand-off refused, so the ticket is blocked as usual: ${refusal}` });
+      return decision;
+    }
+    const handedOff = handedOffDecision(decision, reason);
+    this.saveFact(run, 'finalDecision', handedOff);
+    return handedOff;
+  }
+
+  private async markedForKevinsAgent(run: ActiveRun, notes: HandoffNote): Promise<string | undefined> {
+    const isProtected = (ticket: WorkbenchTicket): boolean => protectedProjectOfTicket(ticket, this.deps.config.projects) !== undefined;
+    const claimToken = run.lease.token;
+    try {
+      const outcome = await markHandoff(
+        { db: this.deps.db, redactor: this.deps.redactor, workbench: run.wb, now: this.deps.now, isProtected },
+        { ...notes, ticket: run.ticketId, setBy: 'coordinator', ...(claimToken === undefined ? {} : { claimToken }) },
+      );
+      return outcome.ok ? undefined : outcome.reason;
+    } catch (error) {
+      return errorMessage(error);
     }
   }
 

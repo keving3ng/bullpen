@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { WorkbenchClient, WorkbenchComment, WorkbenchTaskDetail } from '../clients/workbench.js';
+import { isForegroundHandoff } from '../reroute/label.js';
 import { creatorNameBelievable, NO_CUTOVER } from '../creator-auth.js';
 import { hasNoBullpenLabel, PROTECTED_WORKBENCH_PROJECTS, SELF_TRUSTED_CREATORS } from '../dispatch-authority.js';
 import type { AuthCutover } from '../creator-auth.js';
@@ -272,7 +273,7 @@ export async function runTriage(deps: TriageRunDeps): Promise<TriageRunSummary> 
   sweepGuarded(deps, gathered.projects, now);
   await rerouteGuarded(deps, gathered.projects);
   const listed = triageCandidates(gathered.projects, triagedTicketIds(deps.db), undefined, undecidedFingerprints(deps.db))
-    .filter((candidate) => activeHold(deps.db, candidate.ticket.id, now) === undefined && !isHalfReopened(deps.db, candidate.ticket.id));
+    .filter((candidate) => activeHold(deps.db, candidate.ticket.id, now) === undefined && !isForegroundHandoff(candidate.ticket) && !isHalfReopened(deps.db, candidate.ticket.id));
   const cutover = listed.length === 0 ? NO_CUTOVER : await deps.authCutover();
   const handled = handledTicketIds(deps.db);
   const candidates = listed.filter((candidate) => !isLeftToOtherAgents(candidate.ticket, cutover, handled));

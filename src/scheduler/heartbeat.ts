@@ -43,7 +43,7 @@ export interface HeartbeatSnapshot {
 }
 
 export type HeartbeatChange = {
-  kind: 'ready_changed' | 'newly_stuck' | 'newly_ended_bad' | 'service_unhealthy' | 'check_failing' | 'secret_due' | 'capped' | 'auto_started' | 'docs_gap' | 'dependency_ready' | 'resource_limit';
+  kind: 'ready_changed' | 'newly_stuck' | 'newly_ended_bad' | 'service_unhealthy' | 'check_failing' | 'secret_due' | 'capped' | 'auto_started' | 'docs_gap' | 'dependency_ready' | 'resource_limit' | 'handoff_ended';
   ref: string;
 };
 
@@ -56,6 +56,7 @@ export interface HeartbeatDeps extends ReadyCandidateDeps {
   dispatcher?: Pick<Supervisor, 'dispatch'>;
   docsGaps?: () => Promise<string[]>;
   unblockDependencies?: (only?: readonly string[]) => Promise<string[]>;
+  handoffs?: () => Promise<string[]>;
   inferOrdering?: (only?: readonly string[]) => Promise<void>;
   release?: { tick(): Promise<void> };
   outages?: () => string[];
@@ -132,6 +133,7 @@ const CHANGE_SOURCES: Record<HeartbeatChange['kind'], UntrustedSource | undefine
   docs_gap: 'repo',
   dependency_ready: 'workbench',
   resource_limit: 'coordinator',
+  handoff_ended: 'workbench',
 };
 const WAKE_HEADERS: Record<WakeReason, string> = {
   heartbeat: '[Heartbeat] Bullpen checked its state in code and found something new since your last wake.',
@@ -830,6 +832,16 @@ async function runUnblockDependencies(deps: HeartbeatDeps, only: readonly string
   }
 }
 
+async function runHandoffRefresh(deps: HeartbeatDeps, only: readonly string[] | undefined): Promise<string[]> {
+  if (deps.handoffs === undefined || only !== undefined) return [];
+  try {
+    return await deps.handoffs();
+  } catch (error) {
+    logError(deps, 'handoff_refresh', error);
+    return [];
+  }
+}
+
 function hasNewsForLeon(deps: HeartbeatDeps, changes: readonly HeartbeatChange[]): boolean {
   const automatic = deps.dispatcher !== undefined && getDirective(deps.db, READY_QUEUE_DIRECTIVE_ID)?.active === true;
   const handled: ReadonlyArray<HeartbeatChange['kind']> = automatic ? ['auto_started', 'capped', 'dependency_ready'] : ['auto_started'];
@@ -838,6 +850,7 @@ function hasNewsForLeon(deps: HeartbeatDeps, changes: readonly HeartbeatChange[]
 
 async function beat(deps: HeartbeatDeps, options: HeartbeatOptions): Promise<BeatOutcome> {
   const unblocked = await runUnblockDependencies(deps, options.only);
+  const handoffsEnded = await runHandoffRefresh(deps, options.only);
   await deps.inferOrdering?.(options.only);
   await deps.ticketStarts.applyAnswers();
   const now = deps.now();
@@ -855,6 +868,7 @@ async function beat(deps: HeartbeatDeps, options: HeartbeatOptions): Promise<Bea
     ...diffSnapshots(previous?.snapshot, next.snapshot),
     ...changesOf('auto_started', toReport.map((run) => `${run.project}:${run.ticket}`)),
     ...changesOf('dependency_ready', unblocked),
+    ...changesOf('handoff_ended', handoffsEnded),
   ];
   const { changes, snapshot } = withPendingChanges(fresh, previous?.pendingChanges ?? [], next.snapshot);
   const wanted = hasNewsForLeon(deps, changes) || previous?.wakeOwed === true || options.alwaysWake === true || hasAdmissibleIn(snapshot, options);

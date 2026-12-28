@@ -177,7 +177,7 @@ export interface LeonCauseUsage {
 
 const CHANGE_KINDS: Record<HeartbeatChange['kind'], true> = {
   ready_changed: true, newly_stuck: true, newly_ended_bad: true, service_unhealthy: true, check_failing: true, secret_due: true,
-  capped: true, auto_started: true, docs_gap: true, dependency_ready: true, resource_limit: true,
+  capped: true, auto_started: true, docs_gap: true, dependency_ready: true, resource_limit: true, handoff_ended: true,
 };
 const SOURCE_CAUSES: ReadonlyMap<string, string> = new Map([['kevin_telegram', 'Kevin chat'], ['system', 'system'], ['job', 'scheduled job']]);
 const CHANGES_HEADING = 'Changes since the last heartbeat:\n';

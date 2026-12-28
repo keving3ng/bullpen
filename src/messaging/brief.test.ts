@@ -3,7 +3,7 @@ import { runtimeDigestLine } from '../runtime-parts.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
-import { briefDetail, buildBrief, buildDigest, digestDetail, createBriefRunner, createDigestRunner } from './brief.js';
+import { briefDetail, buildBrief, buildDigest, digestDetail, createBriefRunner, createDigestRunner, standingKevinBlocks } from './brief.js';
 import type { BriefRunnerDeps } from './brief.js';
 import type { Flow } from '../history/flow.js';
 import type { KegSelfDeployRow } from '../clients/keg-self-deploys.js';
@@ -14,11 +14,12 @@ import { buildReportTools } from '../leon/tools-reports.js';
 import type { LeonToolDeps } from '../leon/tool-kit.js';
 import { recordTicketSummary } from '../store/ticket-summaries.js';
 import type { Job } from '../store/jobs.js';
+import { saveHandoff } from '../store/handoffs.js';
 import { openDatabase } from '../store/db.js';
 import { dependencyHealth } from '../dependencies/health.js';
 import { recordSample } from '../dependencies/samples.js';
 import { writeLiveOverride } from '../store/live-overrides.js';
-import { listEvents } from '../store/events.js';
+import { appendEvent, listEvents } from '../store/events.js';
 import { placeHold } from '../holds.js';
 import { Redactor } from '../store/redact.js';
 import type { WindowReading } from '../usage/readings.js';
@@ -515,6 +516,17 @@ test('the brief counts active holds without codes or reasons', () => {
   placeHold(db, new Redactor(), { ticket: 'VIVI-70', reason: 'expired', actor: 'kevin', until: BRIEF_NOW, now: BRIEF_SINCE });
   const text = briefDetail({ ...BASE, db });
   assert.equal(text, 'Morning brief: nothing needs you.\nNothing ran since Mon 08:00. 9 tickets are Ready.\nAlso:\n- 2 tickets on hold.');
+});
+
+test('BULLPEN-176: a ticket with Kevin\'s laptop agent is one line in the brief, not something that needs him', () => {
+  const db = openDatabase(':memory:');
+  appendEvent(db, new Redactor(), { actor: 'x', kind: 'blocked', project: 'site', ticket: 'SITE-1', payload: { reason: 'needs Kevin', cause: 'user_input' } });
+  const input = { ...BASE, db, now: new Date(), since: new Date(Date.now() - 60_000) };
+  assert.match(briefDetail(input), /^Morning brief: 1 thing needs you\./);
+  saveHandoff(db, { ticket: 'SITE-1', title: 'Layout', setBy: 'kevin', setAt: '2026-12-28T10:00:00Z', why: 'x', brief: 'b' });
+  assert.match(briefDetail(input), /^Morning brief: nothing needs you\.\n[\s\S]*1 ticket waits for your laptop agent\. Send \/handoffs for the brief\./);
+  assert.match(buildBrief(input), /waits for your laptop agent/);
+  assert.deepEqual(standingKevinBlocks(db, input.now), []);
 });
 
 function parkRun(db: DatabaseSync, id: string, ticket: string, parkedAt: string | null): void {

@@ -564,6 +564,18 @@ CREATE TABLE IF NOT EXISTS capability_verdicts (
   changed_at TEXT NOT NULL,
   closed_at TEXT
 );
+-- BULLPEN-176: tickets handed off to Kevin's laptop agent, with the brief he pastes into it. The Workbench label
+-- handoff:foreground is what keeps Bullpen off a ticket; this table is the list Kevin reads.
+CREATE TABLE IF NOT EXISTS handoffs (
+  ticket TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  set_by TEXT NOT NULL,
+  set_at TEXT NOT NULL,
+  why TEXT NOT NULL,
+  brief TEXT NOT NULL,
+  ended_at TEXT,
+  ended_reason TEXT
+);
 -- BULLPEN-288: what the capability router suggested for a ticket a run cannot do (src/reroute/), one row per ticket text and
 -- plan, and how it turned out. agent and why are '' when absent, so the UNIQUE key treats repeats as the same row.
 CREATE TABLE IF NOT EXISTS reroute_recommendations (
