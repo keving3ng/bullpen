@@ -114,7 +114,10 @@ async function ensurePosted(deps: AskPostDeps, ask: OpenBoardroomAsk): Promise<b
 export async function postOpenAsks(deps: AskPostDeps): Promise<void> {
   const unreported: string[] = [];
   for (const ask of await deps.asks.listOpenAsks()) {
-    if (!(await ensurePosted(deps, ask))) return remindNoTopic(deps);
+    if (!(await ensurePosted(deps, ask))) {
+      await remindNoTopic(deps);
+      break;
+    }
     if (ask.question === undefined) continue;
     await deps.asks.reportQuestionShown(ask.id, String(deps.ownerTelegramId)).catch((error: unknown) => {
       unreported.push(`${ask.id}: ${error instanceof Error ? error.message : String(error)}`);

@@ -15,6 +15,8 @@ const CASES: readonly [string, string][] = [
   ['Deploy failed. Details: exit 3. Decision: retry or stop?', 'Deploy failed. Decision: retry or stop?'],
   ['Deploy failed. Details: exit 3 Action: run it again', 'Deploy failed. Action: run it again'],
   ['Details: exit 3. Decision: retry or stop?', 'Decision: retry or stop?'],
+  ['Failed. Details: GitHub Action: lint exit 3', 'Failed.'],
+  ['Failed.\nDetails: GitHub Action: lint\nnpm ERR stack', 'Failed.'],
   ['Details:\nsrc/a.ts:3', 'Bullpen has an update with only technical details; they are in Workbench.'],
   ['d3ff2f6..6d17680', 'Bullpen has an update with only technical details; they are in Workbench.'],
   ['Blocked.\nDetails:\nsrc/a.ts:3\nDecision:\n- Retry', 'Blocked.\nDecision:\n- Retry'],
