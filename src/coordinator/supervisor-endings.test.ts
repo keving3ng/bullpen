@@ -266,7 +266,7 @@ const NEEDS_PICTURE_READER = linuxOnly('the picture reader checks the opened fil
 test('BULLPEN-263: crash, timeout, malformed and missing results record a diagnostic; a normal blocked result does not', async () => {
   const cases: [string, FakeOptions, string | undefined, boolean][] = [
     ['crash', { fixture: 'stream-error.jsonl', exit: 1 }, 'crash', false],
-    ['timeout', { fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: 10_000, maxRunMs: 300 }, 'timeout', true],
+    ['timeout', { fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: 10_000, maxRunMs: 2_000 }, 'timeout', true],
     ['malformed result', { fixture: 'stream-ok.jsonl', result: { status: 'finished', summary: 3 } }, 'malformed_result', true],
     ['no result', { fixture: 'stream-ok.jsonl' }, 'no_result', true],
     ['normal blocked', { fixture: 'stream-ok.jsonl', result: BLOCKED_RESULT }, undefined, true],
