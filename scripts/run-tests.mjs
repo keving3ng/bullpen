@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
-import { globSync } from 'node:fs';
+import { chmodSync, globSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { concurrencyArgs } from './test-concurrency.mjs';
 
 const TEST_TIMEOUT_MS = 30_000;
@@ -11,6 +13,7 @@ const HANG_GUIDANCE =
   'or /proc. Inject a clock (node:test mock.timers) or a fake process/proc source so it settles deterministically, ' +
   'and make sure it stops every timer and process it starts.';
 
+const LIKE_SLASH_TMP = 0o1777;
 const LINUX_ONLY_SUFFIX = '.linux.test.js';
 const LINUX_ONLY_SKIP = /^\s*﹣ .* # Linux only: \S/gmu;
 const files = process.argv
@@ -44,7 +47,20 @@ const args = [
   ...concurrencyArgs(),
   ...runnable,
 ];
-const child = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'inherit'], detached: true });
+const scratch = mkdtempSync(join(tmpdir(), 'bp-'));
+chmodSync(scratch, LIKE_SLASH_TMP);
+const removeScratch = () => {
+  try {
+    rmSync(scratch, { recursive: true, force: true });
+  } catch (error) {
+    console.error(`run-tests: could not remove the tests' temp folder ${scratch}: ${error.message}`);
+  }
+};
+const child = spawn(process.execPath, args, {
+  stdio: ['ignore', 'pipe', 'inherit'],
+  detached: true,
+  env: { ...process.env, TMPDIR: scratch },
+});
 const killRunner = (signal) => {
   try {
     process.kill(-child.pid, signal);
@@ -73,6 +89,7 @@ child.stdout.on('data', (text) => {
 });
 child.on('close', (code, signal) => {
   clearTimeout(silenceTimer);
+  removeScratch();
   if (hung || tail.includes('test timed out after')) console.error(HANG_GUIDANCE);
   if (code !== 0) {
     process.exitCode = code ?? 1;
