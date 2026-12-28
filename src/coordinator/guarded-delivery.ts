@@ -42,7 +42,10 @@ export interface GuardedRun {
   record: (kind: EventKind, payload: Record<string, unknown>) => void;
   confirmClaim: () => Promise<ClaimConfirmation>;
   beforePush: (push: PushIntent) => void;
-  afterFailedPush?: (failure: FailedPush) => Promise<void>;
+  afterFailedPush?: {
+    didNotLand: (failure: FailedPush) => Promise<boolean>;
+    nothingLanded: () => void;
+  };
 }
 
 export interface FailedPush {
@@ -120,6 +123,7 @@ export async function pushGuarded(host: GuardedDeliveryHost, run: GuardedRun, de
   }
   const review = run.returnedBundle === undefined ? undefined : returnedReview({ project: run.project.name, ticketId: run.ticketId, ticket: run.ticket, recordedTicket: run.recordedTicket, runner: host.reviewRunner, noted: (findings) => run.record('warn', { runId: run.runId, stage: 'returned_review', findings }) });
   let attempted: PushIntent | undefined;
+  let mayHaveLanded = false;
   const send = (): Promise<GuardedPushOutcome> => host.push({
     coordGit: run.coordGit,
     trustedGit: host.trustedGit,
@@ -145,7 +149,10 @@ export async function pushGuarded(host: GuardedDeliveryHost, run: GuardedRun, de
   const pushOnce = async (): Promise<GuardedPushOutcome> => {
     attempted = undefined;
     const sent = await send();
-    if (sent.kind === 'failed' && attempted !== undefined) await run.afterFailedPush?.({ intent: attempted, message: sent.message });
+    const check = run.afterFailedPush;
+    if (sent.kind !== 'failed' || attempted === undefined || check === undefined) return sent;
+    if (!(await check.didNotLand({ intent: attempted, message: sent.message }))) mayHaveLanded = true;
+    else if (!mayHaveLanded) check.nothingLanded();
     return sent;
   };
   let outcome = await pushOnce();

@@ -497,7 +497,6 @@ interface ActiveRun {
   coordinatorEnded: boolean;
   deliveryCommitted: boolean;
   deliveryStop?: Termination;
-  pushMayHaveLanded?: boolean;
   attemptsSaved: number;
   outputCutShort: boolean;
   stage: string;
@@ -1128,21 +1127,16 @@ export class Supervisor {
     this.terminate(run, stop);
   }
 
-  private async clearFailedPush(run: ActiveRun, failure: FailedPush): Promise<void> {
-    try {
-      if (!(await this.didNotLand(run, failure))) run.pushMayHaveLanded = true;
-      else if (run.pushMayHaveLanded !== true) run.deliveryCommitted = false;
-    } catch (error) {
-      run.pushMayHaveLanded = true;
-      this.runEvent(run, 'warn', { runId: run.runId, stage: 'guarded_push', message: `could not check whether the failed push landed, so a stop stays refused: ${errorMessage(error)}` });
-    }
-  }
-
   private async didNotLand(run: ActiveRun, { intent, message }: FailedPush): Promise<boolean> {
     if (REJECTED_PUSH.test(message)) return true;
-    const refs = await this.listRemoteRefs(run.project);
-    if (deliveryModeOf(run.project) === 'pr' || run.project.sideBranch === true) return refs.get(`refs/heads/${intent.branch ?? prBranchFor(run.ticketId)}`) !== intent.commit;
-    return refs.get(DOCS_MAIN_REF) === intent.base;
+    try {
+      const refs = await this.listRemoteRefs(run.project);
+      if (deliveryModeOf(run.project) === 'pr' || run.project.sideBranch === true) return refs.get(`refs/heads/${intent.branch ?? prBranchFor(run.ticketId)}`) !== intent.commit;
+      return refs.get(DOCS_MAIN_REF) === intent.base;
+    } catch (error) {
+      this.runEvent(run, 'warn', { runId: run.runId, stage: 'guarded_push', message: `could not check whether the failed push landed, so a stop stays refused: ${errorMessage(error)}` });
+      return false;
+    }
   }
 
   private async stopOwingRetry(run: ActiveRun, reason: string, byKevin: boolean): Promise<void> {
@@ -2090,7 +2084,10 @@ export class Supervisor {
         saveRunFact(this.deps.db, this.deps.redactor, run.runId, 'pushIntent', push);
         run.deliveryCommitted = true;
       },
-      afterFailedPush: (failure) => this.clearFailedPush(run, failure),
+      afterFailedPush: {
+        didNotLand: (failure) => this.didNotLand(run, failure),
+        nothingLanded: () => { run.deliveryCommitted = false; },
+      },
     };
   }
 

@@ -795,6 +795,18 @@ test('BULLPEN-708: a stop before Bullpen\'s push is saved at once and prevents t
   assert.deepEqual([saved, pushes, h.runRow(runId)?.['status'], patches(h).at(-1)?.['status']], [['stopped'], 0, 'stopped', 'blocked']);
 });
 
+test('BULLPEN-708: a repeated stop before the push waits for the first and is not refused', async () => {
+  const stops: Promise<string>[] = [];
+  const h: Harness = deniedHarness({
+    onGuardedPush: () => {
+      stopActiveRun(h, stops);
+      stopActiveRun(h, stops);
+    },
+  });
+  await dispatchAndWait(h);
+  assert.deepEqual(await Promise.all(stops), ['stopped', 'stopped']);
+});
+
 test('BULLPEN-708: after a failed push a stop is honoured only when the push is known not to have landed', async () => {
   const moved = '3'.repeat(40);
   for (const [name, message, mainHead, answer, status] of [
