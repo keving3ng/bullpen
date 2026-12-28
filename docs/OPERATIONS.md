@@ -3277,15 +3277,12 @@ rows except the shadow ones.
 | Shadow candidate / advisor / judge | Haiku 5.5 / Opus 5.6 / Opus 5.6 | high / the SDK's default / medium | the candidate stands in for Leon |
 | Leon with `BULLPEN_LEON_ADVISOR=on` (trial, off) | Haiku 5.5 + Opus 5.6 advisor | high / the SDK's default | the same pair as the shadow candidate, run live |
 
-**Newer models.** A model ID never changes, and the `opus`, `sonnet` and `haiku` aliases move only with a newer Claude CLI.
-`npm run check-models` installs the newest CLI released at least 3 days ago in a temporary folder, runs each alias with a tool call and a JSON
-schema, and compares the reported cost with the current price. It exits 0 when nothing is newer, 10 when a newer model
-of the same class passed, and 1 when a check failed (its line says why). A weekly Workbench ticket runs it. On 10 the
-ticket raises the CLI in the Dockerfile, the Agent SDK in `package.json`, the ID in `src/models.ts`, the price rows in
-`src/usage/token-cost.ts` and `src/model-check.ts`, and moves the old ID to `OPUS_PREVIOUS` or `SONNET_PREVIOUS`; it then releases like any
-change, with Kevin's tap for the Dockerfile. Coordinators, Leon and the SDK queries fall back to `OPUS_PREVIOUS` or
-`SONNET_PREVIOUS` when the CLI reports the model unavailable, and the self-deploy reviewer does too. A run that fell back keeps
-the model it was chosen with in `runs.model`; its usage row's `model_usage` names the model that answered.
+**New models.** Nothing looks for them: Kevin says when to move. A move raises the CLI in the Dockerfile and the Agent SDK
+in `package.json` together, to the same CLI version, if the new ID needs them (a Dockerfile change needs Kevin's tap), and
+sets the ID in `src/models.ts`. For Opus and Sonnet it also sets the price row in `src/usage/token-cost.ts` and moves the old
+ID to `OPUS_PREVIOUS` or `SONNET_PREVIOUS`. Coordinators, Leon and the SDK queries fall back to those when the CLI reports
+the model unavailable, and the self-deploy reviewer does too. A run that fell back keeps the model it was chosen with in
+`runs.model`; its usage row's `model_usage` names the model that answered.
 
 The usage probe sends no turn, so it names no model. `seven_day_sonnet` in the usage readings is the name of an
 Anthropic usage window, not a model choice.
