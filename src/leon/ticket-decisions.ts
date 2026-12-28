@@ -16,6 +16,8 @@ import type { TurnOrigin } from './turn-context.js';
 import { closeWithRecord, securityCloseRefusal } from './ticket-close.js';
 import type { ClosingStatus } from './ticket-close.js';
 import { isWithdrawnButton } from '../messaging/withdrawn-buttons.js';
+import { placeHold } from '../holds.js';
+import { activeHold } from '../store/holds.js';
 
 const KEVIN_ACTOR = 'kevin';
 const BULLPEN_ACTOR = 'bullpen';
@@ -362,18 +364,34 @@ function noteFor(answer: TicketAnswer, applied: Applied): string {
   return `${ticket}: the answer was recorded but the ticket was not ${not} (${applied.reason ?? 'refused'}).`;
 }
 
+const FILE_ELSEWHERE_PATTERN = /^file (?:it|this|the ticket) in ([a-z0-9][a-z0-9_-]*)(?: instead)?[.!]?$/i;
+
+function holdElsewhere(deps: TicketDecisionDeps, ticket: string, target: string): string {
+  if (activeHold(deps.db, ticket, deps.now())?.setBy !== KEVIN_ACTOR) {
+    placeHold(deps.db, deps.redactor, { ticket, reason: `Kevin said to file it in ${target}`, actor: 'leon', until: undefined, now: deps.now() });
+  }
+  const held = `${ticket} is on hold, so it is not started again where it is.`;
+  const project = deps.projects.find((each) => each.name.toLowerCase() === target.toLowerCase());
+  return project === undefined
+    ? `${target} is not a Bullpen project, so it cannot be filed there. ${held} Tell Kevin both in one plain line.`
+    : `${held} File it in ${project.name} with create_ticket, then tell Kevin in one line.`;
+}
+
 export async function applyTicketAnswer(deps: TicketDecisionDeps, origin: TurnOrigin, answer: TicketAnswer): Promise<string | undefined> {
   if (!isTypedByKevin(origin)) return undefined;
   if (isAnswered(deps.db, answer.ask.eventId)) return undefined;
+  const target = FILE_ELSEWHERE_PATTERN.exec(answer.answer.trim())?.[1];
+  const held = target === undefined ? undefined : holdElsewhere(deps, answer.ask.ticket, target);
+  const given = held === undefined ? answer : { ...answer, resolves: false };
   let applied: Applied;
   try {
-    applied = await writeAnswer(deps, answer);
+    applied = await writeAnswer(deps, given);
   } catch (error) {
     if (!(error instanceof WorkbenchError)) throw error;
     return `${answer.ask.ticket}: Bullpen could not apply Kevin's answer (Workbench ${error.status}); nothing more was changed.`;
   }
-  recordDecision(deps, answer, applied);
-  return noteFor(answer, applied);
+  recordDecision(deps, given, applied);
+  return held ?? noteFor(given, applied);
 }
 
 export function answerFromTap(db: DatabaseSync, eventId: number, index: number, now: Date): TicketAnswer | undefined {

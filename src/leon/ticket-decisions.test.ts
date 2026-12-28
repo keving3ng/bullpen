@@ -17,6 +17,8 @@ import { queueView } from '../messaging/decision-queue.js';
 import type { DecisionWorkbench, TicketAnswer, TicketDecisionDeps } from './ticket-decisions.js';
 import type { TurnOrigin } from './turn-context.js';
 import { recordWithdrawnButton } from '../messaging/withdrawn-buttons.js';
+import { placeHold } from '../holds.js';
+import { activeHold } from '../store/holds.js';
 
 const PROJECTS: ProjectConfig[] = [
   {
@@ -619,4 +621,26 @@ test('BULLPEN-361: a typed yes that is a question never resolves the ticket', as
     await createTicketAnswerHandler(deps)({ text }, KEVIN);
     assert.deepEqual(calls.updates, [], text);
   }
+});
+
+test('BULLPEN-434: "File it in <project>" holds the ticket where it is and says plainly when Bullpen cannot file there', async () => {
+  const cases = [
+    ['File it in botkit instead', /^botkit is not a Bullpen project, so it cannot be filed there\. AGENTCONFIG-7 is on hold.*Tell Kevin/],
+    ['File it in overpour', /^AGENTCONFIG-7 is on hold.*File it in overpour with create_ticket/],
+  ] as const;
+  for (const [option, expected] of cases) {
+    const { db, calls, deps } = setup({ projectId: 'agentconfig' });
+    const eventId = storeAsk(db, { options: [option, 'Not yet'], resolving: [0] }, 'AGENTCONFIG-7');
+    const answer = answerFromTap(db, eventId, 0, NOW);
+    assert.ok(answer, option);
+    assert.match(await applyTicketAnswer(deps, KEVIN, answer) ?? '', expected);
+    assert.equal(activeHold(db, 'AGENTCONFIG-7', NOW)?.setBy, 'leon', option);
+    assert.deepEqual(calls.updates, [], option);
+  }
+  const { db, deps } = setup({ projectId: 'agentconfig' });
+  placeHold(db, new Redactor(), { ticket: 'AGENTCONFIG-7', reason: 'mine', actor: 'kevin', until: undefined, now: NOW });
+  const answer = answerFromTap(db, storeAsk(db, { options: ['File it in botkit instead', 'Not yet'] }, 'AGENTCONFIG-7'), 0, NOW);
+  assert.ok(answer);
+  await applyTicketAnswer(deps, KEVIN, answer);
+  assert.equal(activeHold(db, 'AGENTCONFIG-7', NOW)?.setBy, 'kevin', 'Kevin\'s own hold is left as his');
 });
