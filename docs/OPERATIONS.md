@@ -46,7 +46,7 @@
 | `BULLPEN_LIVE_CHECK_PROJECTS` | no | `on` (BULLPEN-147), with `BULLPEN_LIVE_CHECK=on`: the live check applies only to enrolled projects and counts only the proof sources each names in `live_check_proofs` (`release`, `health`, `screenshots`, `health_reasons`, `ui_smoke`; the project's `live_check_proofs` in projects.json wins, else the built-in enrolment, which is vivisualizer with all five). On by default since BULLPEN-163; `off` (exactly): every Keg or push project is checked with `release`, `health` and `screenshots`, as before, plus `health_reasons` and `ui_smoke` only where its enrolment names them (see "Independent live check", step 2). No effect while `BULLPEN_LIVE_CHECK` is off |
 | `BULLPEN_API_CREDIT_MONTHLY_USD` | no | BULLPEN-159: monthly cap in dollars on runs billed to the plan's Anthropic API credit (tier 2), default `100`; `0` turns that tier off; a negative or non-numeric value is a config error. See "Usage failover chain" |
 | `BULLPEN_API_CREDIT_RESET_DAY` | no | BULLPEN-171: the local day of the month (`1`-`28`, default `1`) the plan's API credit renews. The API-credit cap and its "credit used up" mark count from that day to the day before it next month, in `BULLPEN_TZ` (default: the calendar month). Kevin's credit arrives on the 18th, so production sets `18`. OpenRouter always uses the calendar month. Anything else is a config error |
-| `BULLPEN_API_CREDIT_RESERVE_USD` | no | BULLPEN-697: dollars of the API-credit amount that ticket runs never use, kept for essential work (the release reviewer), default `40`; `0` keeps nothing back. Anthropic only |
+| `BULLPEN_API_CREDIT_RESERVE_USD` | no | BULLPEN-697: dollars of the API-credit amount that ticket runs never use, kept for essential work (the release reviewer and the essential calls below), default `40`; `0` keeps nothing back. Anthropic only |
 | `BULLPEN_API_CREDIT_GRANT_START`, `BULLPEN_API_CREDIT_GRANT_END` | no | BULLPEN-697: the exact ISO instants (with `Z` or an offset) a credit grant runs from and expires. Set both or neither, start first. The spend window is then `[start, end)` with `BULLPEN_API_CREDIT_MONTHLY_USD` as the grant amount; after the end each window is one calendar month from the end instant, same amount. `BULLPEN_API_CREDIT_RESET_DAY` applies only before the start or when unset |
 | `BULLPEN_API_CREDIT_KEY_ID` | no | BULLPEN-172: the API-credit key's id in the Console (`apikey_...`, not a secret). With the `anthropic-admin-key` vault secret it switches on the daily check of the ledger against Anthropic's own token counts for that key (see "API-credit spend accuracy"). Unset: no check |
 | `BULLPEN_OPENROUTER_MONTHLY_USD` | no | BULLPEN-159: monthly cap in dollars on runs billed to OpenRouter (tier 3), default `25`; `0` turns that tier off. See "Usage failover chain" |
@@ -1855,6 +1855,11 @@ When the subscription has no room for a start, Bullpen falls over in this order:
   closes the API-credit tier until 00:00 UTC on the 1st, or until `/apicredit on`. The subscription is not paused.
 - **The release reviewer on the key (BULLPEN-697)** may use the whole amount, gets `--max-budget-usd` per call, and
   its cost is logged as `overflow_run`. If the key refuses it, the release is deferred, not refused.
+- **Essential calls on the key (BULLPEN-697).** Leon's chat and wakes, the message router, the close judge and the live
+  check try the subscription first. Only when it rejects the call for a usage limit (not pacing) and no tool has run
+  yet, the same call runs once on the API key, with at most $5, logged as `overflow_run` with its `workload`. It may
+  use the whole amount, reserve included, and obeys `/apicredit off` and both refusal marks. The next call tries the
+  subscription again.
 - **Rate limits off the subscription.** A rate limit on an API-credit or OpenRouter run requeues the ticket; it
   never pauses the subscription (`pacer.onLimitHit` and the `usage_pause` event are for subscription runs only).
 - **Records.** The `dispatch` event's `payload.overflow` is `true` for a run off the subscription and

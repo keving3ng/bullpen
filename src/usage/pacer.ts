@@ -114,6 +114,7 @@ const NEAR_ZERO_DELTA = 0.01;
 const PACER_STATE_ID = 1;
 const PACER_ACTOR = 'bullpen';
 const LIMIT_HIT_REASON = 'coordinator limit_hit';
+const REJECTED_REASON_SUFFIX = ' rejected';
 
 function deny(band: Band, reason: PacerDenial, retryAt: number | undefined): PacerDecision {
   return { allow: false, band, reason, retryAt };
@@ -407,7 +408,7 @@ export class Pacer {
         this.clearPauseIfLifted(reading);
         continue;
       }
-      this.extendPause(readingPauseEnd(reading), `${reading.window} rejected`);
+      this.extendPause(readingPauseEnd(reading), `${reading.window}${REJECTED_REASON_SUFFIX}`);
     }
   }
 
@@ -427,6 +428,12 @@ export class Pacer {
     const setAt = row?.['set_at'];
     if (typeof setAt !== 'string') return true;
     return Date.parse(reading.observedAt) >= Date.parse(setAt);
+  }
+
+  limitRejected(): boolean {
+    const { pausedUntil, reason } = this.pauseState();
+    if (pausedUntil === undefined || pausedUntil <= nowSeconds(this.deps.now())) return false;
+    return reason === LIMIT_HIT_REASON || reason?.endsWith(REJECTED_REASON_SUFFIX) === true;
   }
 
   onLimitHit(resetsAt: number | undefined): void {
