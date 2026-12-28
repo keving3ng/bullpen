@@ -7,6 +7,7 @@ import { INFRA_DENIED_PATHS } from '../infra-branches.js';
 import { createGitRunner } from './git.js';
 import { guardedPush } from './guarded-push.js';
 import type { GuardedPushInput, GuardedPushOutcome } from './guarded-push.js';
+import { unsafeReturnedChanges } from './side-branch.js';
 import { mayRunOnSideBranch } from './workflow-triggers.js';
 import type { GitRunner } from './worktree.js';
 
@@ -316,4 +317,9 @@ test('BULLPEN L2: host scripts, setup and keg-config code are refused on a jonas
   const outcome = await f.push({ deniedPatterns: INFRA_DENIED_PATHS });
   assert.ok(outcome.kind === 'denied', JSON.stringify(outcome));
   assert.deepEqual([...outcome.matches].sort(), [...denied].sort());
+});
+
+test('BULLPEN-661: a beckwith commit may not add files that run or instruct', () => {
+  const change = (path: string): { path: string; oldMode: string; newMode: string } => ({ path, oldMode: '000000', newMode: '100644' });
+  assert.deepEqual(unsafeReturnedChanges(['.npmrc', '.husky/pre-commit', 'src/app.ts', '.gitignore'].map(change), []), ['.npmrc', '.husky/pre-commit']);
 });

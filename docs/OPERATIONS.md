@@ -1295,7 +1295,7 @@ deploy, plus the extra projects, and only with `BULLPEN_GUARDED_COORD_UID/GID` s
 "Bullpen pushes": it gets the guarded lifecycle (commit, never push), and Bullpen checks the returned bundle in its own
 fresh repository before pushing with its own token. The bundle is never applied to a worktree or clone on Jonas. Besides
 the project's `denied_paths`, `.github/**`, `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, `.claude/**`, `.mcp.json`,
-Dockerfiles and compose files at any depth, symlinks and submodules are refused. A refused or unpushable commit is kept
+Dockerfiles and compose files at any depth, hidden files and folders (except `.gitignore`, `.dockerignore` and `.env.example`), instruction files, non-ASCII paths, symlinks and submodules are refused. A refused or unpushable commit is kept
 only as a bundle under `${data}/guarded-push` (not as a held branch). On the `bullpen` project a pushed change blocks as
 waiting for the next release, which reviews and ships it.
 
@@ -1313,9 +1313,10 @@ Claim responses to any launcher but jonas carry `releasedCommit`, the commit Keg
 launcher can build its image from it; it sends no `releasedImage`, and so gets no run, until it has (BULLPEN-659).
 
 A queued run names its launcher: jonas claims only runs that name none, beckwith only runs that name beckwith. A
-beckwith run gets the project memory notes only; shared notes it returns are dropped, and so are the commits of a run
-Bullpen does not push (one that was sent none and returns some is blocked). Project notes and the result file are still
-accepted.
+beckwith run gets the project memory notes only. Every note it returns is dropped, so nothing from beckwith reaches the
+memory that later runs read, and so are the commits of a run Bullpen does not push (one that was sent none and returns
+some is blocked). The result file is still accepted. A ticket with an unconfirmed agent container is refused for
+beckwith too.
 
 A beckwith run that has sent nothing for 2 h 20 min (the launcher's 2 h 10 min container lifetime plus 10 minutes) is
 recorded lost, which frees its ticket with no operator step. Jonas runs are unchanged (BULLPEN-658).

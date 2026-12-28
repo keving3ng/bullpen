@@ -73,7 +73,7 @@ test('BULLPEN-656: without the jonas secret an untargeted run is still refused',
   assert.throws(() => h.runtime.intake.queueRun('run-1', undefined, JOB), /agent-launcher-token/);
 });
 
-test('BULLPEN-656: a beckwith run gets project notes only and returns no shared note or commits', async (t) => {
+test('BULLPEN-656: a beckwith run gets project notes only and returns no notes or commits', async (t) => {
   const h = await host(t, BECKWITH_TOKEN);
   h.runtime.intake.queueRun('run-1', undefined, JOB, 'beckwith');
   const grant = (await h.claim('beckwith', BECKWITH_TOKEN)).run;
@@ -84,7 +84,7 @@ test('BULLPEN-656: a beckwith run gets project notes only and returns no shared 
   await h.post('/agent/runs/run-1/records', String(runToken), { runId: 'run-1', records: [{ seq: 1, kind: 'exit', code: 0, stderrTail: '', files }] });
   const [record] = h.runtime.intake.readRun('run-1')?.records ?? [];
   assert.ok(record?.kind === 'exit');
-  assert.deepEqual([record.files?.notes, record.files?.bundle, record.files?.unsavedCommits], [[NOTES[0]], undefined, 'commits from beckwith are never applied on jonas']);
+  assert.deepEqual([record.files?.notes, record.files?.bundle, record.files?.unsavedCommits], [undefined, undefined, 'commits from beckwith are never applied on jonas']);
 });
 
 test('BULLPEN-661: a beckwith run Bullpen pushes for keeps the commits it returns', async (t) => {

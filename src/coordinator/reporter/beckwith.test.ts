@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { saveAttemptAgentRun } from '../../store/run-state.js';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { writeLiveOverride } from '../../store/live-overrides.js';
@@ -41,7 +42,7 @@ interface Scenario {
   prepare?: (h: Harness) => void;
 }
 
-async function dispatchResearch(t: TestContext, scenario: Scenario = {}): Promise<{ queued: Queued[]; local: number }> {
+async function dispatchResearch(t: TestContext, scenario: Scenario = {}): Promise<{ queued: Queued[]; local: number; h: Harness; runId: string }> {
   const queued: Queued[] = [];
   const polledAgoMs = 'polledAgoMs' in scenario ? scenario.polledAgoMs : 1_000;
   const gitResult = (args: string[]): { code: number; stdout: string } | undefined => {
@@ -59,7 +60,7 @@ async function dispatchResearch(t: TestContext, scenario: Scenario = {}): Promis
   const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
   assert.equal(guard.ok, true);
   await h.sup.whenIdle(guard.runId ?? '');
-  return { queued, local: h.spawns.length };
+  return { queued, local: h.spawns.length, h, runId: guard.runId ?? '' };
 }
 
 function busy(count: number): (h: Harness) => void {
@@ -101,6 +102,15 @@ test('BULLPEN-657: a run that does not qualify for beckwith runs where it runs t
     const { queued, local } = await dispatchResearch(t, scenario);
     assert.deepEqual([queued.length, local], [0, 1], name);
   }
+});
+
+test('BULLPEN-656: a ticket with an unconfirmed container is refused for beckwith too', async (t) => {
+  const { queued, h, runId } = await dispatchResearch(t);
+  insertAgentRun(h.db, 'stuck', '', NOW);
+  h.db.prepare("UPDATE agent_runs SET token_hash = 'x', exited = 0 WHERE id = 'stuck'").run();
+  saveAttemptAgentRun(h.db, runId, 1, 'stuck');
+  const again = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
+  assert.deepEqual([again.ok ? '' : again.reason, queued.length], ['container_unconfirmed', 1]);
 });
 
 test('BULLPEN-657: a beckwith run that never started does not back off containers on jonas', async (t) => {

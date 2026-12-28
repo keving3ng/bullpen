@@ -21,13 +21,12 @@ export function confineJob(job: Job): Job {
 }
 
 export function confineFiles(files: Files, { sentCommits, takesCommits }: { sentCommits: boolean; takesCommits: boolean }): Files {
-  const { bundle, notes, ...rest } = files;
+  const { bundle, notes: _dropped, ...rest } = files;
   const refused = bundle !== undefined && !takesCommits;
   const problem = 'commits from beckwith are never applied on jonas';
   return {
     ...rest,
     ...(bundle === undefined || refused ? {} : { bundle }),
-    ...(notes === undefined ? {} : { notes: projectNotes(notes) }),
     ...(refused ? { problems: [...(rest.problems ?? []), problem] } : {}),
     ...(refused && !sentCommits ? { unsavedCommits: problem } : {}),
   };

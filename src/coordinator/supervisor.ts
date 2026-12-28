@@ -678,7 +678,7 @@ export class Supervisor {
   private async dispatchNow(dispatched: DispatchRequest): Promise<GuardResult & { runId?: string }> {
     const input = { ...dispatched, beckwith: await this.placeOnBeckwith(dispatched) };
     const request = { priority: input.priority, auto: input.autonomous };
-    const held = input.beckwith === undefined ? this.containerHold(input) : undefined;
+    const held = this.containerHold(input);
     if (held !== undefined) {
       this.recordRefusal({ project: input.project, ticket: input.ticket, payload: { reason: held, ...request } });
       return { ok: false, reason: held };
@@ -718,8 +718,8 @@ export class Supervisor {
     return input.retryOf !== undefined && !this.retrying.has(input.retryOf) ? 'retry_stopped' : undefined;
   }
 
-  private containerHold(input: DispatchRequest): ContainerRefusal | undefined {
-    const usesContainers = this.deps.config.containerProjects?.includes(input.project) === true;
+  private containerHold(input: DispatchRequest & { beckwith?: unknown }): ContainerRefusal | undefined {
+    const usesContainers = input.beckwith === undefined && this.deps.config.containerProjects?.includes(input.project) === true;
     return containerRefusal(this.deps.db, { ticket: input.ticket, autonomous: input.autonomous, usesContainers, now: this.deps.now() });
   }
 
