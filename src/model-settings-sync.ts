@@ -1,7 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { sleepUnlessAborted } from './async.js';
 import { readModelSettings } from './clients/boardroom.js';
-import { isHttpUrl } from './config.js';
 import { errorMessage } from './errors.js';
 import { applyModelSettings } from './model-roles.js';
 import { appendEvent } from './store/events.js';
@@ -14,8 +13,7 @@ export interface ModelSettingsSyncDeps {
   db: DatabaseSync;
   redactor: Redactor;
   fetch: typeof fetch;
-  baseUrl: () => Promise<string | undefined>;
-  token: () => Promise<string>;
+  baseUrl: string | undefined;
 }
 
 function warn(deps: Pick<ModelSettingsSyncDeps, 'db' | 'redactor'>, message: string): void {
@@ -32,24 +30,14 @@ export function restoreModelSettings(deps: Pick<ModelSettingsSyncDeps, 'db' | 'r
   }
 }
 
-function isMissingSecret(error: unknown): boolean {
-  return error instanceof Error && 'code' in error && error.code === 'vault_secret_missing';
-}
+const KEG_LABEL = 'keg-config.';
 
-export function boardroomUrlSource(configured: string | undefined, saved: () => Promise<string>): ModelSettingsSyncDeps['baseUrl'] {
-  return async () => {
-    if (configured !== undefined) return configured;
-    let value: string;
-    try {
-      value = (await saved()).trim();
-    } catch (error) {
-      if (isMissingSecret(error)) return undefined;
-      throw error;
-    }
-    if (value === '') return undefined;
-    if (!isHttpUrl(value)) throw new Error('the vault secret boardroom-settings-url is not an http or https URL');
-    return value;
-  };
+export function boardroomAddress(configured: string | undefined, kegUrl: string): string | undefined {
+  if (configured !== undefined) return configured;
+  const url = new URL(kegUrl);
+  if (!url.hostname.startsWith(KEG_LABEL)) return undefined;
+  url.hostname = `boardroom.${url.hostname.slice(KEG_LABEL.length)}`;
+  return url.origin;
 }
 
 function turnOff(db: DatabaseSync): void {
@@ -58,9 +46,9 @@ function turnOff(db: DatabaseSync): void {
 }
 
 export async function refreshModelSettings(deps: ModelSettingsSyncDeps, signal: AbortSignal): Promise<void> {
-  const baseUrl = await deps.baseUrl();
+  const { baseUrl } = deps;
   if (baseUrl === undefined) return turnOff(deps.db);
-  const settings = applyModelSettings(await readModelSettings({ fetch: deps.fetch, token: deps.token, baseUrl }, signal));
+  const settings = applyModelSettings(await readModelSettings({ fetch: deps.fetch, baseUrl }, signal));
   deps.db.prepare('INSERT INTO model_settings (id, payload) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET payload = excluded.payload').run(JSON.stringify(settings));
 }
 

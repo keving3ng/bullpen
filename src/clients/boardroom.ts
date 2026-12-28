@@ -5,7 +5,6 @@ const MAX_BODY_BYTES = 65_536;
 export interface BoardroomReader {
   fetch: typeof fetch;
   baseUrl: string;
-  token: () => Promise<string>;
 }
 
 async function boundedText(response: Response): Promise<string> {
@@ -21,7 +20,6 @@ async function boundedText(response: Response): Promise<string> {
 
 export async function readModelSettings(reader: BoardroomReader, signal: AbortSignal): Promise<unknown> {
   const response = await reader.fetch(new URL(SETTINGS_PATH, reader.baseUrl), {
-    headers: { authorization: `Bearer ${await reader.token()}` },
     redirect: 'error',
     signal: AbortSignal.any([signal, AbortSignal.timeout(FETCH_TIMEOUT_MS)]),
   });

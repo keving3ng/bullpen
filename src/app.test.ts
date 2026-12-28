@@ -220,21 +220,19 @@ test('the built app runs a Workbench project the projects file does not list onc
   }
 });
 
-test('BULLPEN-639: the built app reads Boardroom\'s model settings only when the variable or the vault secret names it', async () => {
-  for (const [url, secretUrl, expected] of [[undefined, undefined, 0], ['http://boardroom.test', undefined, 1], [undefined, 'http://boardroom.test', 1]] as const) {
+test('BULLPEN-639: the built app reads Boardroom\'s model settings when the variable or the Keg address names it', async () => {
+  for (const [url, kegUrl, expected] of [[undefined, 'http://keg.test', 0], ['http://boardroom.test', 'http://keg.test', 1], [undefined, 'http://keg-config.test', 1]] as const) {
     const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-app-'));
     const outside = fakeOutside();
     const asked: string[] = [];
     const fetchFn: typeof fetch = async (input, init) => {
       const target = new URL(input instanceof Request ? input.url : input);
-      if (target.pathname.endsWith('/boardroom-settings-token')) return json({ data: { data: { value: 'made-up-value-for-tests' } } });
-      if (secretUrl !== undefined && target.pathname.endsWith('/boardroom-settings-url')) return json({ data: { data: { value: secretUrl } } });
       if (target.hostname !== 'boardroom.test') return outside.fetch(input, init);
       asked.push(target.pathname);
       return json({ revision: 0, models: {} });
     };
     const config = loadConfig({
-      WORKBENCH_URL: 'http://workbench.test', KEG_URL: 'http://keg.test', BAO_ADDR: 'http://bao.test', BAO_ROLE_ID: 'role-id',
+      WORKBENCH_URL: 'http://workbench.test', KEG_URL: kegUrl, BAO_ADDR: 'http://bao.test', BAO_ROLE_ID: 'role-id',
       BAO_SECRET_ID_FILE: '/unused', TELEGRAM_OWNER_ID: String(OWNER), BULLPEN_GIT_NAME: 'Test Committer', BULLPEN_GIT_EMAIL: 'committer@example.invalid',
       BULLPEN_PUBLIC_URL: 'https://bullpen.example.test', BULLPEN_DATA_DIR: dataDir, BULLPEN_HEALING: 'off', BULLPEN_CREDENTIAL_PROBE: 'off',
       ...(url === undefined ? {} : { BULLPEN_BOARDROOM_URL: url }),
@@ -246,7 +244,7 @@ test('BULLPEN-639: the built app reads Boardroom\'s model settings only when the
       db.close();
       await app.start();
       await new Promise((resolve) => setTimeout(resolve, 200));
-      assert.equal(asked.length, expected, `${String(url)} ${String(secretUrl)}`);
+      assert.equal(asked.length, expected, `${String(url)} ${kegUrl}`);
     } finally {
       await app.shutdown();
       rmSync(dataDir, { recursive: true, force: true });
