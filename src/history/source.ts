@@ -5,6 +5,8 @@ import { flowOf } from './flow.js';
 import type { HistoryFeed } from './feed.js';
 import { doneTaskFromJson, taskEventFromJson } from './records.js';
 import { notChanges, shippedChanges } from './shipped.js';
+import { subjectsOf } from './subjects.js';
+import type { Subject } from './subjects.js';
 import type { BullpenRecords } from './shipped.js';
 
 const REFRESH_MS = 60 * 60 * 1000;
@@ -32,6 +34,7 @@ export function bullpenRecords(db: DatabaseSync): BullpenRecords {
 
 export class HistorySource {
   private feed: HistoryFeed | undefined;
+  private builtSubjects: ReadonlyMap<string, Subject> = new Map();
   private nextBuildMs = 0;
   private failures = 0;
   private building: Promise<void> | undefined;
@@ -41,6 +44,10 @@ export class HistorySource {
   read(): HistoryFeed | undefined {
     if (this.deps.now().getTime() >= this.nextBuildMs) void this.refresh();
     return this.feed;
+  }
+
+  subjects(): ReadonlyMap<string, Subject> {
+    return this.builtSubjects;
   }
 
   async current(): Promise<HistoryFeed | undefined> {
@@ -64,6 +71,7 @@ export class HistorySource {
       const now = this.deps.now();
       const flow = flowOf(events, notChanges(tasks), now);
       this.feed = historyFeed(shippedChanges(tasks, events, bullpenRecords(this.deps.db)), flow, now, this.deps.timeZone);
+      this.builtSubjects = subjectsOf(tasks, events);
       this.nextBuildMs = now.getTime() + REFRESH_MS;
       this.failures = 0;
     } catch (error) {

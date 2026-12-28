@@ -3188,6 +3188,40 @@ is the base URL); unset, nothing is built or sent.
   status code or step name only (never response or exception text). The same failure is logged once, again when it
   changes, and at most hourly while it repeats. It never throws and never notifies Kevin.
 
+## Private shipped-change details (BULLPEN-605)
+
+The sender half of the private view of kgeng.dev/world (SITE-46). The public feed (`POST /api/cms/output-world`,
+`{project, day}` pairs) is unchanged. Details travel only in this second request, under the same
+`BULLPEN_BLOG_PUBLISH_URL` and the same bearer secret (`BULLPEN_PUBLISH_SECRET` on the site), so nothing new has to
+be configured. Code: `src/office/world-details.ts`, `src/office/world-details-push.ts`.
+
+`POST /api/cms/output-world/details`, `Authorization: Bearer <BULLPEN_PUBLISH_SECRET>`, at most 100 changes a request:
+
+```json
+{ "version": 1, "generated_at": "2026-12-28T10:00:00.000Z", "changes": [{
+  "ref": "BULLPEN-605",
+  "tile": { "project": "bullpen", "day": "2026-12-28", "n": 0 },
+  "project": "bullpen",
+  "title": "Ticket title", "why": "so the reason reads plainly", "who": "claude-mac",
+  "usage": { "claude_cost_usd": 1.23 }
+}] }
+```
+
+- `ref` is the Workbench ticket id and never changes: upsert by it.
+- `tile` finds the public tile. `project` and `day` are the public feed's values (`project` is `null` for unlisted
+  projects); `n` counts from 0 among changes with the same pair, in shipped order. The change belongs to the `n`th
+  tile of that pair ordered by tile `id`. A later history can move `n`; the moved change is sent again, and where two
+  rows claim one tile the newer `generated_at` wins.
+- `project` is the Workbench project id, also for unlisted projects.
+- `title`, `why`, `who` and `usage.claude_cost_usd` are `null` when Bullpen does not have them. `why` comes from the
+  run's plain summary, `who` is the last agent to claim the ticket before it was done, and the cost is the shipped
+  history's (`null` unless every run of the ticket reported it).
+- Text is redacted of known secrets and is private: serve it only behind Kevin's login.
+- The receiving route answers 200 with a JSON body once the batch is stored. 404, 405 or a non-JSON 200 means it does
+  not exist yet: Bullpen says nothing and tries again after an hour. Any other failure logs one `error` event
+  (`stage: world_details`, step and status only) and tries again after an hour; it never counts as a feed outage.
+- Each change is sent when first seen and when its details change. After a restart everything is sent once more.
+
 ## First boot
 
 1. Provide the env vars and mount the secret-id file (root-owned, mode 0400).

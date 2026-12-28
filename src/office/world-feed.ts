@@ -1,5 +1,6 @@
 import type { ProjectConfig } from '../config.js';
 import type { HistoryFeed } from '../history/feed.js';
+import type { ShippedChange } from '../history/shipped.js';
 import { projectKeyOf } from './snapshot-build.js';
 
 export const WORLD_FEED_VERSION = 1;
@@ -33,10 +34,19 @@ function publicKeyOf(project: string | undefined, allowed: ReadonlySet<string>):
   return key !== undefined && SITE_PUBLIC_PROJECT_KEYS.has(key) ? key : null;
 }
 
-export function buildWorldFeed(history: HistoryFeed, deps: WorldFeedDeps): WorldFeed {
+export interface PlacedChange {
+  change: ShippedChange;
+  tile: WorldFeedChange;
+}
+
+export function placedChanges(history: HistoryFeed, deps: Omit<WorldFeedDeps, 'now'>): PlacedChange[] {
   const allowed = new Set(deps.publicProjects);
   const names = new Map(deps.projects.map((project) => [project.workbenchProject, project.name]));
-  const changes = history.days.flatMap((entry) => entry.changes.map((change) => ({ project: publicKeyOf(names.get(change.project), allowed), day: entry.day })));
+  return history.days.flatMap((entry) => entry.changes.map((change) => ({ change, tile: { project: publicKeyOf(names.get(change.project), allowed), day: entry.day } })));
+}
+
+export function buildWorldFeed(history: HistoryFeed, deps: WorldFeedDeps): WorldFeed {
+  const changes = placedChanges(history, deps).map((placed) => placed.tile);
   return { version: WORLD_FEED_VERSION, generated_at: deps.now().toISOString(), changes: changes.slice(-WORLD_FEED_MAX_CHANGES) };
 }
 

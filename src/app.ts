@@ -105,6 +105,7 @@ import { failoverStatusLine, tierSpend } from './usage/failover.js';
 import { ActivityFlag, whileActive } from './office/activity.js';
 import { buildOfficeSnapshot } from './office/snapshot-build.js';
 import { createSnapshotPusher, pushAfterJob } from './office/snapshot-push.js';
+import { createWorldDetailsPusher } from './office/world-details-push.js';
 import { createWorldFeedPusher, worldFeedOutages } from './office/world-feed-push.js';
 import type { SnapshotPusher } from './office/snapshot-push.js';
 import type { BlogPublisher } from './owner-commands.js';
@@ -905,8 +906,12 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     db, redactor, baseUrl: config.blogPublishUrl, fetch: deps.fetch, getSecret, now, projects: config.projects, publicProjects: config.publicProjects,
     history: () => history.current(), signal: pushWatchAbort.signal,
   });
+  const detailsPush = config.blogPublishUrl === undefined ? undefined : createWorldDetailsPusher({
+    db, redactor, baseUrl: config.blogPublishUrl, fetch: deps.fetch, getSecret, now, projects: config.projects, publicProjects: config.publicProjects,
+    history: () => history.current(), subjects: () => history.subjects(),
+  });
   const officePush: SnapshotPusher | undefined = snapshotPush === undefined ? undefined : async () => {
-    await Promise.all([snapshotPush(), worldPush?.()]);
+    await Promise.all([snapshotPush(), worldPush?.(), detailsPush?.()]);
   };
   late.officePush = officePush;
   const withOfficePush = (runner: JobRunner): JobRunner => (officePush === undefined ? runner : pushAfterJob(runner, officePush));
