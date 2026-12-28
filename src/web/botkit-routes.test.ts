@@ -280,7 +280,7 @@ test('BULLPEN-407: a reply after a closed confirm question is routed afresh, and
   const later = 'gut-check: one of its first steps was edited. Tell me to start it if the edit is fine.';
   const closed = 'That yes or no question is closed, so nothing was filed or started. Tell me what to change, or ask Leon to start a step.';
   const cases = [
-    [{ action: 'answer', reply: 'Starting it.' }, closed, []],
+    [{ action: 'answer', reply: 'It is live.' }, `It is live.\n\n${closed}`, []],
     [{ action: 'confirm', reply: 'Start it?' }, closed, []],
     [{ action: 'file', reply: 'On it.', title: 'Start the edited step' }, 'File this change: Start the edited step? (yes or no)', ['Start the edited step']],
   ] as const;
@@ -299,4 +299,15 @@ test('BULLPEN-407: a reply after a closed confirm question is routed afresh, and
     for (const ticket of app.filed) assert.doesNotMatch(ticket.description, /dark|Earlier:/);
     app.close();
   }
+});
+
+test('BULLPEN-672: a reply that is not a bare yes or no, after a closed question, files nothing without a fresh yes', async () => {
+  const app = await setup(TOKEN, [{ action: 'confirm', reply: 'Add a dark mode?', title: 'Add a dark mode' }, { action: 'file', reply: 'On it.' }]);
+  await app.call('bot', { prototype: 'gut-check', status: 'connected' });
+  await app.call('replies', { id: '11:1', prototype: 'gut-check', text: 'dark?' });
+  queuePrototypeMessage(app.db, 'gut-check', 'gut-check: the first step was edited.', NOW);
+  await app.call('replies', { id: '11:2', prototype: 'gut-check', text: 'go ahead and start it' });
+  assert.equal(app.filed.length, 0);
+  assert.doesNotMatch(app.seen[1]?.prompt ?? '', /dark/);
+  app.close();
 });

@@ -52,6 +52,8 @@ export const MAX_REASON_LENGTH = 80;
 const MAX_AUDIT_LINE_LENGTH = 160;
 const MAX_DONE_PROJECTS = 5;
 const MAX_STUCK_GROUPS = 4;
+const MAX_WAIT_GROUPS = 5;
+const MAX_WAIT_TICKETS = 6;
 const HIGH_FIVE_HOUR = 0.9;
 const HIGH_WEEK = 0.8;
 export const MAX_TITLE_LOOKUPS = 20;
@@ -635,6 +637,7 @@ export function briefDetail(input: BriefInput): string {
     quiet,
     ...done,
     ...stuck,
+    ...staleWaitSection(input.staleWaits),
     ...newsLines(input),
     ...updateLines(input).map(bullet),
     ...(input.flow === undefined ? [] : flowLines(input.flow)),
@@ -757,13 +760,39 @@ function staleWaitLine(groups: readonly StaleWaitGroup[] | undefined): string | 
   const aged = (groups ?? []).filter((group) => !group.inconclusive);
   const unknown = (groups ?? []).filter((group) => group.inconclusive).reduce((sum, group) => sum + group.tickets.length, 0);
   const count = aged.reduce((sum, group) => sum + group.tickets.length, 0);
-  const agedPart = count === 0 ? undefined : `${count} ${plural(count, 'ticket has', 'tickets have')} been blocked over ${STALE_WAIT_DAYS} days: ${aged.map(describeGroup).join('; ')}`;
+  const agedPart = count === 0 ? undefined : `${count} ${plural(count, 'ticket has', 'tickets have')} been blocked over ${STALE_WAIT_DAYS} days or missed a check: ${aged.map(describeGroup).join('; ')}`;
   const unknownPart = unknown === 0 ? undefined : `${unknown} ${plural(unknown, 'ticket has', 'tickets have')} no recorded block time`;
   return [agedPart, unknownPart].filter((part) => part !== undefined).join('; ') || undefined;
 }
 
 function describeGroup(group: StaleWaitGroup): string {
   return `${group.tickets.length} on ${group.cause}, ${group.missingOwner ? 'no owner named' : `owner ${group.owner}`}`;
+}
+
+function waitingTickets(ids: readonly string[]): string {
+  const shown = ids.slice(0, MAX_WAIT_TICKETS).map((id) => flatten(id, MAX_REASON_LENGTH)).join(', ');
+  return ids.length > MAX_WAIT_TICKETS ? `${shown} and ${ids.length - MAX_WAIT_TICKETS} more` : shown;
+}
+
+function staleWaitDetail(group: StaleWaitGroup): string {
+  return bullet(compact([
+    describeGroup(group),
+    group.oldestDays === undefined ? 'age unknown' : `oldest ${group.oldestDays} ${plural(group.oldestDays, 'day', 'days')}`,
+    waitingTickets(group.tickets),
+    group.overdue.length === 0 ? undefined : `check overdue: ${waitingTickets(group.overdue)}`,
+    group.nextAction === '' ? `${group.oldestTicket} names no next action` : `${group.oldestTicket} next: ${flatten(group.nextAction, MAX_REASON_LENGTH)}`,
+    group.lastEvidence === '' ? 'no reason recorded' : `last: ${flatten(group.lastEvidence, MAX_REASON_LENGTH)}`,
+  ]).join('; '));
+}
+
+function staleWaitSection(groups: readonly StaleWaitGroup[] | undefined): string[] {
+  if (groups === undefined || groups.length === 0) return [];
+  const rest = groups.slice(MAX_WAIT_GROUPS).reduce((sum, group) => sum + group.tickets.length, 0);
+  return [
+    'Long waits:',
+    ...groups.slice(0, MAX_WAIT_GROUPS).map(staleWaitDetail),
+    ...(rest === 0 ? [] : [bullet(`and ${tickets(rest)} more; Workbench has the details.`)]),
+  ];
 }
 
 function countPart(count: number, one: string, many: string): string | undefined {

@@ -114,3 +114,14 @@ test('BULLPEN-258: a project that cannot be listed or a ticket that cannot be da
   assert.deepEqual(listed, ['alpha']);
   assert.deepEqual(unpaused.map((row) => row.ticket), ['B-1']);
 });
+
+test('BULLPEN-258: a wait whose check date has passed is reported at once, with its next action', () => {
+  const overdue = { ...blocker('verification', 'agent'), resolutionAction: 'Check the release', checkAfter: daysAgo(1) };
+  const later = { ...blocker('verification', 'agent'), checkAfter: daysAgo(-1) };
+  const groups = groupStaleWaits([
+    { ticket: 'B-5', blocker: overdue, blockedSince: daysAgo(1) },
+    { ticket: 'B-6', blocker: later, blockedSince: daysAgo(1) },
+    { ticket: 'B-7', blocker: { ...overdue, resolutionAction: 'Buy a domain' }, blockedSince: daysAgo(30) },
+  ], NOW);
+  assert.deepEqual(groups.map((g) => [g.tickets, g.overdue, g.oldestTicket, g.nextAction]), [[['B-5', 'B-7'], ['B-5', 'B-7'], 'B-7', 'Buy a domain']]);
+});

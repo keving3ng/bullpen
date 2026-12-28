@@ -22,6 +22,8 @@ const ROLE_SPECS = {
   ticket_visual: { ...TICKET_ROLE, standard: 'opus' },
   release_reviewer: { standard: 'opus', effort: 'medium', choices: CLAUDE_MODELS },
   close_judge: { standard: 'opus', effort: 'medium', choices: CLAUDE_MODELS },
+  audit: { standard: 'opus', effort: 'medium', choices: CLAUDE_MODELS },
+  live_check: { standard: 'opus', effort: 'medium', choices: CLAUDE_MODELS },
   leon: { standard: 'opus', effort: 'medium', choices: CLAUDE_MODELS },
   triage: { standard: 'haiku', effort: 'medium', choices: CLAUDE_MODELS },
   router: { standard: 'haiku', effort: 'low', choices: CLAUDE_MODELS },

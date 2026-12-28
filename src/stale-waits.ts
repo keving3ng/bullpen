@@ -101,11 +101,18 @@ export interface StaleWaitGroup {
   tickets: string[];
   oldestDays: number | undefined;
   inconclusive: boolean;
+  overdue: string[];
+  oldestTicket: string;
+  nextAction: string;
   lastEvidence: string;
 }
 
+function isOverdue(row: WaitRow, now: Date): boolean {
+  return row.blocker?.checkAfter !== undefined && row.blocker.checkAfter.getTime() < now.getTime();
+}
+
 function isStale(row: WaitRow, now: Date): boolean {
-  if (row.blockedSince === undefined) return true;
+  if (row.blockedSince === undefined || isOverdue(row, now)) return true;
   return now.getTime() - row.blockedSince.getTime() >= STALE_WAIT_DAYS * DAY_MS;
 }
 
@@ -115,7 +122,8 @@ function groupKey(row: WaitRow): string {
 }
 
 function groupOf(rows: readonly WaitRow[], now: Date): StaleWaitGroup {
-  const first = rows[0] as WaitRow;
+  const oldestFirst = [...rows].sort((a, b) => (a.blockedSince?.getTime() ?? 0) - (b.blockedSince?.getTime() ?? 0));
+  const first = oldestFirst[0] as WaitRow;
   const ages = rows.flatMap((row) => (row.blockedSince === undefined ? [] : [(now.getTime() - row.blockedSince.getTime()) / DAY_MS]));
   return {
     cause: first.blocker?.cause ?? 'unknown',
@@ -124,6 +132,9 @@ function groupOf(rows: readonly WaitRow[], now: Date): StaleWaitGroup {
     tickets: rows.map((row) => row.ticket).sort(),
     oldestDays: ages.length === 0 ? undefined : Math.floor(Math.max(...ages)),
     inconclusive: rows.some((row) => row.blockedSince === undefined),
+    overdue: rows.filter((row) => isOverdue(row, now)).map((row) => row.ticket).sort(),
+    oldestTicket: first.ticket,
+    nextAction: first.blocker?.resolutionAction ?? '',
     lastEvidence: first.blocker?.reason ?? '',
   };
 }

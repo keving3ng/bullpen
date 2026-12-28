@@ -213,6 +213,7 @@ Look for correctness bugs, security problems (secrets printed or logged, weakene
 Tests, judged from the diff alone:
 - A new test guards a behaviour that no other test in the diff asserts. A repeated test should be merged or cut: that is advice, at most a "minor" finding.
 - No security, contract or regression assertion is dropped or weakened, unless the code it tests is removed or the assertion moves whole to another test. One that is dropped or weakened is a finding, not advice; set its severity and kind as below.
+For a bug fix, also check that a test forces the failing path and would fail without the fix, and look for sibling paths doing the same job (other callers, statuses, retry and restart) that the fix missed. A failed or unreadable result shown as success, empty or zero is a bug.
 Severity:
 - critical: only something seriously wrong: it would stop the service, releases, ticket starts or Kevin's commands; lose stored data; leak a secret; or open a security hole or remove a safeguard the ticket did not ask to remove. A critical finding stops the change from shipping.
 - important: a real bug or a missed acceptance criterion. The change still ships and a follow-up ticket is filed, unless the finding's kind is security, data_loss or safety: then it stops the change too.

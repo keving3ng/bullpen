@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { latestReadings, nowSeconds } from "./readings.js";
+import { nowSeconds, storedReadings } from "./readings.js";
 import type { DayStart, WindowReading } from "./readings.js";
 
 export const REFILL_DROP = 0.1;
@@ -142,7 +142,10 @@ export function withDailyPace(
 	)
 		return readings;
 	const state = stored.day === localDay(now, tz) ? stored : startNewDay(db, stored, now, tz);
-	if (state === undefined) return readings;
+	if (state === undefined) {
+		const lastResetsAt = stored.resetsAt;
+		return readings.map((reading) => keepingLastReset(reading, lastResetsAt, now, tz));
+	}
 	const dayStart: DayStart = {
 		level: state.level ?? stored.level,
 		startedAt: state.startedAt ?? nowSeconds(now),
@@ -158,13 +161,19 @@ export function withDailyPace(
 	});
 }
 
+function keepingLastReset(reading: WindowReading, lastResetsAt: number, now: Date, tz: string): WindowReading {
+	if (reading.window !== "seven_day" || reading.status !== "allowed" || reading.resetsAt !== undefined) return reading;
+	const readToday = localDay(new Date(reading.observedAt), tz) === localDay(now, tz);
+	return readToday && lastResetsAt > nowSeconds(now) ? { ...reading, resetsAt: lastResetsAt } : reading;
+}
+
 function startNewDay(db: DatabaseSync, stored: DailyState, now: Date, tz: string): DailyState | undefined {
 	const today = localDay(now, tz);
-	const todays = latestReadings(db, now).find(
+	const todays = storedReadings(db).find(
 		(reading) => reading.window === "seven_day" && reading.status === "allowed" && localDay(new Date(reading.observedAt), tz) === today,
 	);
 	if (todays === undefined) return undefined;
-	const next = startOfDay(today, todays.utilization, nowSeconds(now), stored.resetsAt ?? nowSeconds(now));
+	const next = startOfDay(today, todays.utilization, nowSeconds(new Date(todays.observedAt)), stored.resetsAt ?? nowSeconds(now));
 	saveState(db, next);
 	return next;
 }

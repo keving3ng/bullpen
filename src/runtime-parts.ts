@@ -1,8 +1,5 @@
-import { AUDIT_MODEL } from './audit/agent.js';
-import { LIVE_CHECK_MODEL } from './coordinator/live-check.js';
 import { roleModel } from './model-roles.js';
 import type { ModelRole } from './model-roles.js';
-import type { ModelSetting } from './models.js';
 
 const FAST_MODE = 'off (pinned)';
 
@@ -26,15 +23,15 @@ const ROLE_PARTS: readonly [string, ModelRole][] = [
   ['blog drafts', 'blog'],
   ['ChatGPT implementer', 'chatgpt_implementer'],
   ['ChatGPT advisor', 'chatgpt_advisor'],
+  ['audit', 'audit'],
+  ['live check', 'live_check'],
 ];
 
 export function runtimePartsTable(): RuntimePart[] {
-  const parts: [string, ModelSetting][] = [
-    ...ROLE_PARTS.map(([part, role]): [string, ModelSetting] => [part, roleModel(role)]),
-    ['audit', AUDIT_MODEL],
-    ['live check', LIVE_CHECK_MODEL],
-  ];
-  return parts.map(([part, setting]) => ({ part, model: setting.model, fastMode: FAST_MODE, effort: setting.effort }));
+  return ROLE_PARTS.map(([part, role]) => {
+    const { model, effort } = roleModel(role);
+    return { part, model, fastMode: FAST_MODE, effort };
+  });
 }
 
 export function runtimeDigestLine(): string {

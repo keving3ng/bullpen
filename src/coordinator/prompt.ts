@@ -218,6 +218,7 @@ function workMethodSection(project: ProjectConfig): string {
   return `
 ## How to work
 - Bug: reproduce it yourself before changing code. If it will not reproduce, build the trigger or add logging until it does. List the possible causes and check first the one that rules out the most, with evidence from running code. Make the smallest change that evidence supports, undo edits made for a cause you ruled out, then run the same reproduction again: "inconclusive" is not a pass.
+- Bug fix: add a test that forces the failing path and fails without the fix. Check the sibling paths that do the same job (other callers, statuses, retry and restart) and list in your summary the ones you checked. A failed or unreadable result must never show as success, empty or zero.
 - Speed or cost: measure a baseline before changing anything. Prefer not doing the work, then not repeating it, then doing less of it. Measure again the same way, several runs each, confirm the work really happened, and report before, after and difference.
 - Refactor: first pin today's behaviour with a test that passes (a type check is not a pin), then change structure in small steps that keep it passing. Delete before adding, move every caller and remove the old path in the same change. Add no new behaviour; name any bug you find in your summary instead of fixing it there.
 - Risky change: find the one fact that makes it safe and prove it by running code, not by reading.

@@ -124,7 +124,7 @@ interface Setup {
   outcomes?: ReleaseRunOutcome[];
   blame?: Array<string | undefined>;
   notes?: { changes: string[]; together?: string; looserRule?: string };
-  during?: ((step: 'auth' | 'bundle' | 'run') => void) | undefined;
+  during?: ((step: 'auth' | 'bundle' | 'run' | 'settle') => void) | undefined;
 }
 
 const RELEASE_WAIT: TicketBlocker = { cause: 'dependency', reason: 'merged', resolutionOwner: 'agent', resolutionAction: AWAITING_RELEASE_ACTION };
@@ -222,7 +222,7 @@ function setup(options: Setup = {}) {
         options.activeRuns?.splice(at, 1);
         return true;
       },
-      whenIdle: async () => undefined,
+      whenIdle: async () => { options.during?.('settle'); },
       remoteMain: async () => {
         if (options.remoteFails?.fail === true) throw new Error('git ls-remote failed');
         const head = clock.head;
@@ -1863,6 +1863,19 @@ test('BULLPEN-430: /ship now lists the active runs and stops nothing until Kevin
   const inputs = [h, ordinary].map((each) => each.runs.map((input) => ({ ...input, releaseId: '', announceLoosening: undefined, onReviewed: undefined })));
   assert.equal(h.runs.length, 1);
   assert.deepEqual(inputs[0], inputs[1], 'the same self-deploy command input, reviewer credential included');
+});
+
+test('BULLPEN-451: a usage pause that begins while /ship now stops the runs holds the release back', async () => {
+  const options: Setup = { activeRuns: [runningAs(RUN_1, 'T-1')] };
+  options.during = (step) => { if (step === 'settle') options.pacerDenial = 'usage_paused'; };
+  const h = setup(options);
+  await h.job.requestNow(URGENT);
+  await h.job.requestNow(confirming('run-a1b2c3d4-0000-4000-8000-000000000001'));
+  await h.job.whenIdle();
+  await h.job.stop();
+  assert.deepEqual(stops(h), ['stop T-1']);
+  assert.equal(h.runs.length, 0);
+  assert.ok(h.stages().includes('release_pacer_denied'));
 });
 
 test('BULLPEN-430: a change the reviewer refuses does not ship under /ship now', async () => {

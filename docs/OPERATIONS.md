@@ -396,7 +396,10 @@ Telegram had not accepted when the next one is built is replaced by it, and the 
 rework and restart news reaches back to the last brief that was delivered.
 
 A stale wait is dated from the Workbench ticket's own events (BULLPEN-353). A ticket whose events cannot be read is
-counted as having no recorded block time.
+counted as having no recorded block time. A wait is listed after 3 days, or at once when its check date has passed. The
+brief's one line counts them; its stored details have a "Long waits" section with the tickets, age, next action and last
+reason for each group. The report only reads: it never moves or starts a ticket. Timed retries are Workbench's job (see
+its `docs/agents.md`).
 
 The stored details also carry a "Dependencies" section (see "Dependency health").
 
