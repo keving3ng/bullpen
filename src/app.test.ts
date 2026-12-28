@@ -153,14 +153,12 @@ test('BULLPEN-428: in the built app, Kevin\'s typed /runlimit sets the override 
   }
 });
 
-test('BULLPEN-704: after a restart the built app looks for ready work without waiting for a heartbeat', async () => {
+test('BULLPEN-704: the built app reads Workbench\'s change log once it starts', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-app-'));
   const outside = fakeOutside();
-  let readyReads = 0;
   let eventReads = 0;
   const fetchFn: typeof fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input);
-    if (url.pathname === '/api/tasks' && url.searchParams.get('status') === 'ready') readyReads += 1;
     if (url.pathname === '/api/events') eventReads += 1;
     return outside.fetch(input, init);
   };
@@ -177,8 +175,8 @@ test('BULLPEN-704: after a restart the built app looks for ready work without wa
     db.close();
     await app.start();
     const deadline = Date.now() + REPLY_DEADLINE_MS;
-    while (readyReads === 0 || eventReads === 0) {
-      assert.ok(Date.now() < deadline, 'the ready queue or the change log was not read after the restart');
+    while (eventReads === 0) {
+      assert.ok(Date.now() < deadline, 'the change log was never read');
       await new Promise((resolve) => setTimeout(resolve, POLL_MS));
     }
   } finally {
@@ -283,5 +281,46 @@ test('BULLPEN-639: the built app reads Boardroom\'s model settings when the vari
       await app.shutdown();
       rmSync(dataDir, { recursive: true, force: true });
     }
+  }
+});
+
+test('BULLPEN-704: after a restart the built app starts the interrupted ticket and another ready one at once, without the timed heartbeat', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-app-'));
+  const outside = fakeOutside();
+  const released: string[] = [];
+  const fetchFn: typeof fetch = async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    if (url.hostname !== 'workbench.test') return outside.fetch(input, init);
+    const items = ['LIB-1', 'LIB-2'].map((id) => ({ ...TICKET, id, status: 'ready' }));
+    if (url.pathname === '/api/tasks') return json({ items });
+    const [, id, action] = /^\/api\/tasks\/([^/]+)(?:\/(\w+))?$/.exec(url.pathname) ?? [];
+    if (action === 'release' && id !== undefined) released.push(id);
+    const item = action === undefined || action === 'release' ? items.find((ticket) => ticket.id === id) : undefined;
+    return item === undefined ? outside.fetch(input, init) : json(item);
+  };
+  const config = loadConfig({
+    WORKBENCH_URL: 'http://workbench.test', KEG_URL: 'http://keg.test', BAO_ADDR: 'http://bao.test', BAO_ROLE_ID: 'role-id',
+    BAO_SECRET_ID_FILE: '/unused', TELEGRAM_OWNER_ID: String(OWNER), BULLPEN_GIT_NAME: 'Test Committer', BULLPEN_GIT_EMAIL: 'committer@example.invalid',
+    BULLPEN_PUBLIC_URL: 'https://bullpen.example.test', BULLPEN_DATA_DIR: dataDir, BULLPEN_HEALING: 'off', BULLPEN_CREDENTIAL_PROBE: 'off',
+    BULLPEN_DAYTIME_MAX_RUNS: '2', BULLPEN_SPRINT_MAX_RUNS: '2',
+  }, PROJECTS);
+  const app = await buildApp(config, { fetch: fetchFn, readSecretId: async () => 'secret-id', processEnv: { PATH: '/nonexistent', HOME: dataDir }, port: 0 });
+  const db = openDatabase(join(dataDir, 'bullpen.db'));
+  try {
+    db.exec('UPDATE jobs SET active = 0');
+    db.prepare("INSERT INTO runs (id, project, ticket, directive, status, claim_token, started_at) VALUES ('cut-off', 'sample-lib', 'LIB-1', 0, 'running', 'claim-token-for-tests', ?)").run(new Date().toISOString());
+    recordReadings(db, [{ window: 'five_hour', utilization: 0.01, resetsAt: undefined, status: 'allowed', observedAt: new Date().toISOString(), source: 'probe' }]);
+    await app.start();
+    const dispatched = (): string[] => db.prepare("SELECT DISTINCT ticket FROM events WHERE kind = 'dispatch' ORDER BY ticket").all().map((row) => String(row['ticket']));
+    const deadline = Date.now() + REPLY_DEADLINE_MS;
+    while (dispatched().length < 2) {
+      assert.ok(Date.now() < deadline, `only ${JSON.stringify(dispatched())} started: ${JSON.stringify(db.prepare('SELECT actor, kind, ticket, payload FROM events ORDER BY id').all())}`);
+      await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+    }
+    assert.deepEqual([dispatched(), released[0], db.prepare("SELECT outcome FROM runs WHERE id = 'cut-off'").get()?.['outcome']], [['LIB-1', 'LIB-2'], 'LIB-1', 'interrupted']);
+  } finally {
+    db.close();
+    await app.shutdown();
+    rmSync(dataDir, { recursive: true, force: true });
   }
 });

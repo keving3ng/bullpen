@@ -18,6 +18,7 @@ import { openDatabase } from '../store/db.js';
 import { appendEvent } from '../store/events.js';
 import { placeHold } from '../holds.js';
 import { Redactor } from '../store/redact.js';
+import { Pacer } from '../usage/pacer.js';
 import type { PacerDecision } from '../usage/pacer.js';
 import { EXTERNAL_UNAPPROVED_REASON, recordOutsideApproval } from '../triage/approval.js';
 import {
@@ -855,10 +856,10 @@ test('BULLPEN-433: a ticket the release reviewer sent back starts again at once,
   assert.deepEqual(spy.calls.map((call) => call.ticket), ['P-1']);
 });
 
-test('BULLPEN-380, BULLPEN-430: a ticket handed back by a usage limit, a requeue, a restart or /ship now starts again after 10 minutes; a failure waits a day', async () => {
+test('BULLPEN-380, BULLPEN-430, BULLPEN-704: a ticket handed back by a usage limit, a requeue or /ship now starts again after 10 minutes, one a restart interrupted at once; a failure waits a day', async () => {
   const cases: Array<[string, number, boolean]> = [
     ['limit_hit', 15, true], ['requeued', 15, true], ['interrupted', 15, true], ['stopped_for_release', 15, true],
-    ['limit_hit', 1, false], ['requeued', 1, false], ['interrupted', 1, false],
+    ['limit_hit', 1, false], ['requeued', 1, false], ['stopped_for_release', 1, false], ['interrupted', 0, true],
     ['failed', 15, false],
   ];
   for (const [outcome, minutesAgo, starts] of cases) {
@@ -882,21 +883,23 @@ test('a throwing dispatcher is logged and the beat goes on', async () => {
   assert.equal(errorEventCount(h.db), 1);
 });
 
-test('BULLPEN-417: a ready release gets its look before the beat starts a ticket, and its hold keeps the ticket from starting', async () => {
-  const h = harness({ world: emptyWorld(DAYTIME_NOW) });
-  const spy = withDispatcher(h);
-  h.world.ready = { pour: [ticket('P-1', 'pour')] };
-  const looks: string[][] = [];
-  h.deps.release = {
-    tick: async () => {
-      looks.push(h.world.active.map((run) => run.ticket));
-      spy.refuse = { ok: false, reason: 'release_waiting' };
-    },
-  };
-  const runners = createHeartbeatRunners(h.deps);
-  await runners.heartbeat({ id: 1, name: 'heartbeat', kind: 'heartbeat', schedule: 'every 30m', prompt: '', delivery: 'none', active: true, directiveId: undefined, lastFireAt: undefined }, DAYTIME_NOW);
-  assert.deepEqual(looks, [[]], 'the release looked once and saw no active run');
-  assert.deepEqual(h.world.active, [], 'no ticket started ahead of the release');
+test('BULLPEN-417, BULLPEN-704: a ready release gets its look before the timed beat or the one after a restart starts a ticket, and its hold keeps the ticket from starting', async () => {
+  for (const after of ['timer', 'restart'] as const) {
+    const h = harness({ world: emptyWorld(DAYTIME_NOW) });
+    const spy = withDispatcher(h);
+    h.world.ready = { pour: [ticket('P-1', 'pour')] };
+    const looks: string[][] = [];
+    h.deps.release = {
+      tick: async () => {
+        looks.push(h.world.active.map((run) => run.ticket));
+        spy.refuse = { ok: false, reason: 'release_waiting' };
+      },
+    };
+    const runners = createHeartbeatRunners(h.deps);
+    await (after === 'restart' ? runners.afterRestart() : runners.heartbeat({ id: 1, name: 'heartbeat', kind: 'heartbeat', schedule: 'every 30m', prompt: '', delivery: 'none', active: true, directiveId: undefined, lastFireAt: undefined }, DAYTIME_NOW));
+    assert.deepEqual(looks, [[]], `${after}: the release looked once and saw no active run`);
+    assert.deepEqual(h.world.active, [], `${after}: no ticket started ahead of the release`);
+  }
 });
 
 test('BULLPEN-704: events close together start ready work of every repo once, with no model call and no look at the release (BULLPEN-497)', async () => {
@@ -928,28 +931,61 @@ test('BULLPEN-704: a run end fills the free slot from another repo and does not 
   assert.deepEqual(spy.calls.map((call) => call.ticket), ['V-1']);
 });
 
-test('BULLPEN-704: after a restart the release gets its look first, its hold keeps the ticket from starting, and stopping starts nothing', async () => {
-  const cases: Array<[name: string, holds: boolean, stops: boolean, started: string[]]> = [
-    ['no release', false, false, ['P-1']],
-    ['release waiting', true, false, []],
-    ['shutting down', false, true, []],
-  ];
-  for (const [name, holds, stops, started] of cases) {
+test('BULLPEN-704: no dispatch pass runs before the release look after a restart ends', async () => {
+  for (const askedBeforeRestart of [true, false]) {
     const h = harness();
     const spy = withDispatcher(h);
-    const stopping = new AbortController();
     h.deps.dispatchDebounceMs = 0;
-    h.deps.stopping = stopping.signal;
-    h.deps.release = {
-      tick: async () => {
-        if (holds) spy.refuse = { ok: false, reason: 'release_waiting' };
-        if (stops) stopping.abort();
-      },
-    };
+    h.deps.awaitsRestartLook = askedBeforeRestart;
+    let finishLook = (): void => undefined;
+    h.deps.release = { tick: () => new Promise<void>((resolve) => { finishLook = resolve; }) };
     h.world.ready = { pour: [ticket('P-1', 'pour')] };
-    await createHeartbeatRunners(h.deps).afterRestart();
-    assert.deepEqual(h.world.active.map((run) => run.ticket), started, name);
+    const runners = createHeartbeatRunners(h.deps);
+    const early = askedBeforeRestart ? runners.dispatchSoon() : undefined;
+    const restarted = runners.afterRestart();
+    const pass = early ?? runners.dispatchSoon();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(spy.calls.length, 0, `asked before the restart: ${askedBeforeRestart}`);
+    finishLook();
+    await Promise.all([restarted, pass]);
+    assert.deepEqual(spy.calls.map((call) => call.ticket), ['P-1'], `asked before the restart: ${askedBeforeRestart}`);
   }
+});
+
+test('BULLPEN-704: a pass still running at shutdown is waited for and never touches the closed database', async () => {
+  const h = harness();
+  withDispatcher(h);
+  const stopping = new AbortController();
+  h.deps.stopping = stopping.signal;
+  h.deps.dispatchDebounceMs = 0;
+  let resume = (): void => undefined;
+  let reached = (): void => undefined;
+  const running = new Promise<void>((resolve) => { reached = resolve; });
+  h.deps.ticketStarts.applyAnswers = () => new Promise<void>((resolve) => { resume = resolve; reached(); });
+  const runners = createHeartbeatRunners(h.deps);
+  const pass = runners.dispatchSoon();
+  await running;
+  let settled = false;
+  const waited = runners.dispatchesSettled().then(() => { settled = true; });
+  stopping.abort();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(settled, false, 'shutdown waits for the running pass');
+  h.db.close();
+  resume();
+  await Promise.all([pass, waited]);
+});
+
+test('BULLPEN-704: a dispatch pass takes no usage reading, neither for its candidates nor for its starts', async () => {
+  const h = harness();
+  const spy = withDispatcher(h);
+  h.deps.dispatchDebounceMs = 0;
+  let probes = 0;
+  const pacer = new Pacer({ db: h.db, redactor: h.redactor, tz: TZ, now: h.deps.now, probe: async () => { probes += 1; return undefined; } });
+  h.deps.pacer = pacer;
+  h.world.ready = { pour: [ticket('P-1', 'pour', 0)] };
+  await createHeartbeatRunners(h.deps).dispatchSoon();
+  assert.equal(probes, 0);
+  assert.deepEqual(spy.calls.map((call) => [call.ticket, call.skipUsageProbe]), [['P-1', true]]);
 });
 
 test('a failed wake is logged and the heartbeat event still written', async () => {

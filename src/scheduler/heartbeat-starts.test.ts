@@ -313,22 +313,26 @@ test('editing the title, description or acceptance voids an approval; Kevin is a
   }
 });
 
-test('an approval survives an interrupted run: no second question, and Leon is offered the ticket', async () => {
-  const w = world();
-  w.add('BULLPEN-1', 'bullpen');
-  await w.beat();
-  w.tap('BULLPEN-1', 'approved');
-  await w.beat();
-  endRun(w, 'BULLPEN-1', 'interrupted');
-  w.edit('BULLPEN-1', { status: 'ready' });
-  await w.beat();
-  assert.deepEqual(w.asked(), ['BULLPEN-1']);
-  assert.deepEqual(tickets(w), ['BULLPEN-1'], 'a run that ended without done in the last 24 h is left to Leon, as everywhere');
-  assert.match(w.prompts.at(-1)?.split('Admissible Ready tickets')[1] ?? '', /BULLPEN-1/);
-  w.db.prepare('DELETE FROM runs').run();
-  await w.beat();
-  assert.deepEqual(tickets(w), ['BULLPEN-1', 'BULLPEN-1']);
-  assert.equal(w.starts.length, 1);
+test('an approval survives a run that ended: no second question; BULLPEN-704: an interrupted one starts again, a failed one is offered to Leon', async () => {
+  for (const [outcome, restarted] of [['interrupted', true], ['failed', false]] as const) {
+    const w = world();
+    w.add('BULLPEN-1', 'bullpen');
+    await w.beat();
+    w.tap('BULLPEN-1', 'approved');
+    await w.beat();
+    endRun(w, 'BULLPEN-1', outcome);
+    w.edit('BULLPEN-1', { status: 'ready' });
+    await w.beat();
+    assert.deepEqual(w.asked(), ['BULLPEN-1'], outcome);
+    assert.deepEqual(tickets(w), restarted ? ['BULLPEN-1', 'BULLPEN-1'] : ['BULLPEN-1'], outcome);
+    if (!restarted) {
+      assert.match(w.prompts.at(-1)?.split('Admissible Ready tickets')[1] ?? '', /BULLPEN-1/);
+      w.db.prepare('DELETE FROM runs').run();
+      await w.beat();
+    }
+    assert.deepEqual(tickets(w), ['BULLPEN-1', 'BULLPEN-1'], outcome);
+    assert.equal(w.starts.length, 1, outcome);
+  }
 });
 
 test('a run handed back because the text changed at the claim is asked about at once', async () => {

@@ -633,6 +633,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
         await heartbeat.afterRunEnd(run);
       })();
     },
+    onLateRecovery: () => startWorkAfterRestart(),
     onPushDeployDone: ({ project, ticket, commit }) => {
       const record = (kind: 'error' | 'health', payload: Record<string, unknown>): void => {
         if (pushWatchAbort.signal.aborted) return;
@@ -865,6 +866,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     selfStartCheck,
     dispatcher: supervisor,
     stopping: abort.signal,
+    awaitsRestartLook: true,
     docsGaps: () => supervisor.checkDocsGaps(),
     unblockDependencies: createDependencySweeper({ db, redactor, projects: config.projects, workbench: leonWorkbench }, now),
     inferOrdering: createOrderingSweeper({ db, redactor, projects: config.projects, workbench: leonWorkbench, now }),
@@ -1416,6 +1418,12 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   const loopCrash = (stage: string) => (error: unknown): void => {
     appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage, message: error instanceof Error ? error.message : String(error) } });
   };
+  let restartBeats: Promise<void> = Promise.resolve();
+  const startWorkAfterRestart = (): void => {
+    if (abort.signal.aborted) return;
+    const started = heartbeat.afterRestart().catch((error: unknown) => reportSafely(loopCrash('after_restart'), error));
+    restartBeats = Promise.all([restartBeats, started]).then(() => undefined);
+  };
   const polling = new RestartableLoop((signal) => telegram.run(signal), abort.signal, loopCrash('telegram_loop'));
   const scheduling = new RestartableLoop((signal) => scheduler.run(signal), abort.signal, loopCrash('scheduler_loop'));
   let resending: Promise<void> = Promise.resolve();
@@ -1462,7 +1470,6 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   };
   const spendCheckDeps = { db, redactor, getAdminKey: readAdminKey, apiKeyId: config.apiCreditKeyId, fetch: deps.fetch, now: () => new Date() };
   let apiSpendCheck: Promise<void> = Promise.resolve();
-  let restartDispatch: Promise<void> = Promise.resolve();
   const reportInterruptedMessages = async (): Promise<void> => {
     try {
       await inbound.reportInterrupted((notice) => notifier.notify(notice));
@@ -1504,7 +1511,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       apiSpendCheck = runApiSpendCheck(spendCheckDeps, sleepUnref, abort.signal, loopCrash('api_spend_check'));
       resourceGuard.start();
       healer?.start();
-      restartDispatch = heartbeat.afterRestart();
+      startWorkAfterRestart();
       runPrototypeSync(workbenchPoll, abort.signal, loopCrash('workbench_poll'), WORKBENCH_POLL_MS);
       void worldPush?.();
     },
@@ -1518,7 +1525,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     supervisor.close();
     await waitAtMost(healer?.stop() ?? Promise.resolve(), SHUTDOWN_WAIT_MS);
     await Promise.all(supervisor.activeRuns().map((run) => supervisor.stop(run.runId, SHUTDOWN_REASON)));
-    await waitAtMost(Promise.all([polling.settled(), turns, scheduling.settled(), resending, staleAsks, outageRetries, deployRetries, dependencyChecks, decisionCountLog, apiSpendCheck, housekeepingTap, restartDispatch]), SHUTDOWN_WAIT_MS);
+    await waitAtMost(Promise.all([polling.settled(), turns, scheduling.settled(), restartBeats, heartbeat.dispatchesSettled(), resending, staleAsks, outageRetries, deployRetries, dependencyChecks, decisionCountLog, apiSpendCheck, housekeepingTap]), SHUTDOWN_WAIT_MS);
     eventStream.close();
     await closeServer(server);
     await waitAtMost(containers.stop(), SHUTDOWN_WAIT_MS);

@@ -62,6 +62,8 @@ export interface HeartbeatDeps extends ReadyCandidateDeps {
   reportOkrs?: () => Promise<void>;
   stopping?: AbortSignal;
   dispatchDebounceMs?: number;
+  awaitsRestartLook?: boolean;
+  skipUsageProbe?: true;
 }
 
 export interface AutoStart {
@@ -92,6 +94,7 @@ export interface HeartbeatRunners {
   overnightKickoff: JobRunner;
   afterRunEnd: (run: Pick<RunSummary, 'project'>) => Promise<void>;
   dispatchSoon: () => Promise<void>;
+  dispatchesSettled: () => Promise<void>;
   afterRestart: () => Promise<void>;
 }
 
@@ -646,17 +649,18 @@ function hasAdmissibleIn(snapshot: HeartbeatSnapshot, options: HeartbeatOptions)
 
 const RECENT_UNDONE_MS = 24 * 60 * MINUTE_MS;
 
-const RETRY_OUTCOMES = ['limit_hit', 'requeued', 'interrupted', RELEASE_STOP_OUTCOME] as const;
+const RETRY_OUTCOMES = ['limit_hit', 'requeued', RELEASE_STOP_OUTCOME] as const;
+const RETRY_AT_ONCE_OUTCOMES = ['done', START_TEXT_CHANGED_OUTCOME, 'interrupted'] as const;
 const RETRY_COOLDOWN_MS = 10 * MINUTE_MS;
 
 function endedUndoneRecently(db: DatabaseSync, ticket: string, now: Date): boolean {
   const since = new Date(now.getTime() - RECENT_UNDONE_MS).toISOString();
   const retrySince = new Date(now.getTime() - RETRY_COOLDOWN_MS).toISOString();
   const row = db
-    .prepare(`SELECT 1 AS hit FROM runs WHERE ticket = ? AND ended_at IS NOT NULL AND ended_at >= ? AND COALESCE(outcome, status) NOT IN ('done', ?)
+    .prepare(`SELECT 1 AS hit FROM runs WHERE ticket = ? AND ended_at IS NOT NULL AND ended_at >= ? AND COALESCE(outcome, status) NOT IN (${RETRY_AT_ONCE_OUTCOMES.map(() => '?').join(', ')})
       AND (COALESCE(outcome, status) NOT IN (${RETRY_OUTCOMES.map(() => '?').join(', ')}) OR ended_at >= ?)
       AND ended_at > COALESCE((SELECT MAX(ts) FROM events WHERE kind = 'deploy' AND ticket = runs.ticket AND json_extract(payload, '$.stage') = ? AND json_extract(payload, '$.rerun') = 1), '') LIMIT 1`)
-    .get(ticket, since, START_TEXT_CHANGED_OUTCOME, ...RETRY_OUTCOMES, retrySince, REWORK_STAGE);
+    .get(ticket, since, ...RETRY_AT_ONCE_OUTCOMES, ...RETRY_OUTCOMES, retrySince, REWORK_STAGE);
   return row !== undefined;
 }
 
@@ -692,7 +696,7 @@ async function dispatchAutoStart(deps: HeartbeatDeps, dispatcher: Pick<Superviso
   const approved = top.start?.status === 'approved' ? { approvedFingerprint: top.start.fingerprint, ...(top.start.selfStart === true ? { selfStart: true as const } : {}) } : {};
   try {
     const result = await dispatcher.dispatch({
-      project: project.name, ticket: top.ticket, directiveId: READY_QUEUE_DIRECTIVE_ID, priority: top.priority, autonomous: true, ...approved,
+      project: project.name, ticket: top.ticket, directiveId: READY_QUEUE_DIRECTIVE_ID, priority: top.priority, autonomous: true, ...approved, ...(deps.skipUsageProbe === true ? { skipUsageProbe: deps.skipUsageProbe } : {}),
     });
     if (!result.ok) return { refused: result.reason };
     if (result.runId === undefined) logError(deps, 'auto_start_run_id', new Error(`dispatch of ${top.ticket} returned no run id`));
@@ -885,29 +889,65 @@ export async function heartbeatAfterRunEnd(deps: HeartbeatDeps, run: Pick<RunSum
 
 const DISPATCH_DEBOUNCE_MS = 5_000;
 
-async function dispatchReady(deps: HeartbeatDeps): Promise<void> {
-  const modelFree = { ...deps, selfStartCheck: undefined };
+function isStopping(deps: HeartbeatDeps): boolean {
+  return deps.stopping?.aborted === true;
+}
+
+function withoutUsageProbes(deps: HeartbeatDeps): HeartbeatDeps {
+  const { pacer } = deps;
+  return {
+    ...deps,
+    selfStartCheck: undefined,
+    skipUsageProbe: true,
+    pacer: { admit: (input) => pacer.admit({ ...input, skipUsageProbe: true }) },
+  };
+}
+
+async function readyForPass(deps: HeartbeatDeps): Promise<{ ready: ReadyCandidate[]; failures: Record<string, number> } | undefined> {
   await runUnblockDependencies(deps, undefined);
+  if (isStopping(deps)) return undefined;
   await deps.inferOrdering?.();
+  if (isStopping(deps)) return undefined;
   await deps.ticketStarts.applyAnswers();
+  if (isStopping(deps)) return undefined;
+  const failures: Record<string, number> = {};
+  const ready = await collectReady(deps, deps.projects, EMPTY_SNAPSHOT, failures, new Map());
+  return isStopping(deps) ? undefined : { ready, failures };
+}
+
+async function dispatchReady(deps: HeartbeatDeps): Promise<void> {
+  const quiet = withoutUsageProbes(deps);
+  const found = await readyForPass(quiet);
+  if (found === undefined) return;
   const now = deps.now();
   const previous = readStoredState(deps);
-  const failures: Record<string, number> = {};
-  const ready = await collectReady(modelFree, deps.projects, EMPTY_SNAPSHOT, failures, new Map());
-  const collected: StoredHeartbeat = { snapshot: { ...EMPTY_SNAPSHOT, ready }, failures, endedBadSince: endedBadCursor(previous, now), at: previous?.at ?? now.toISOString() };
-  const started = await autoStart(modelFree, collected, deps.projects, new Map());
-  if (started.length === 0) return;
+  const collected: StoredHeartbeat = { snapshot: { ...EMPTY_SNAPSHOT, ready: found.ready }, failures: found.failures, endedBadSince: endedBadCursor(previous, now), at: previous?.at ?? now.toISOString() };
+  const started = await autoStart(quiet, collected, deps.projects, new Map());
+  if (started.length === 0 || isStopping(deps)) return;
   const unreported = [...(previous?.unreportedStarts ?? []), ...started];
   saveStoredState(deps.db, stateKeepingChanges(previous, { ...collected, failures: previous?.failures ?? {} }, now, unreported));
 }
 
 async function dispatchUnlessStopping(deps: HeartbeatDeps): Promise<void> {
-  if (deps.stopping?.aborted === true) return;
+  if (isStopping(deps)) return;
   try {
     await dispatchReady(deps);
   } catch (error) {
-    logError(deps, 'dispatch_ready', error);
+    if (!isStopping(deps)) logError(deps, 'dispatch_ready', error);
   }
+}
+
+interface Gate {
+  opened: Promise<void>;
+  open: () => void;
+}
+
+function createGate(): Gate {
+  let open = (): void => undefined;
+  const opened = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { opened, open };
 }
 
 function debounce(deps: HeartbeatDeps): Promise<void> {
@@ -925,32 +965,50 @@ export function createHeartbeatRunners(deps: HeartbeatDeps): HeartbeatRunners {
     return outcome.wakeFailed ? 'error' : 'ok';
   };
   let scheduled: Promise<void> | undefined;
+  let passes: Promise<void> = Promise.resolve();
+  let restartLook = deps.awaitsRestartLook === true ? createGate() : undefined;
   const dispatchAfterQuiet = async (): Promise<void> => {
     await debounce(deps);
+    await restartLook?.opened;
     scheduled = undefined;
     await serial(() => dispatchUnlessStopping(deps));
   };
-  const dispatchSoon = (): Promise<void> => (scheduled ??= dispatchAfterQuiet());
-  return {
-    heartbeat: async () => {
+  const dispatchSoon = (): Promise<void> => {
+    if (scheduled !== undefined) return scheduled;
+    scheduled = dispatchAfterQuiet();
+    passes = Promise.all([passes, scheduled]).then(() => undefined);
+    return scheduled;
+  };
+  const lookAfterRestart = async (): Promise<void> => {
+    const gate = (restartLook ??= createGate());
+    try {
       await deps.release?.tick();
-      return runBeat({});
-    },
+    } finally {
+      gate.open();
+    }
+    await runBeat({});
+  };
+  const lookThenBeat = async (): Promise<JobRunResult> => {
+    await deps.release?.tick();
+    return runBeat({});
+  };
+  const loggingFailure = async (stage: string, work: () => Promise<unknown>): Promise<void> => {
+    try {
+      await work();
+    } catch (error) {
+      logError(deps, stage, error);
+    }
+  };
+  return {
+    heartbeat: lookThenBeat,
     overnightKickoff: () => runBeat({ alwaysWake: true, reason: 'overnight_kickoff' }),
     dispatchSoon,
+    dispatchesSettled: () => passes,
     afterRunEnd: async (run) => {
       await dispatchSoon();
       if (deps.stopping?.aborted === true) return;
       await serial(() => heartbeatAfterRunEnd(deps, run));
     },
-    afterRestart: async () => {
-      try {
-        await deps.release?.tick();
-      } catch (error) {
-        logError(deps, 'restart_release_look', error);
-        return;
-      }
-      await dispatchSoon();
-    },
+    afterRestart: () => loggingFailure('heartbeat_after_restart', lookAfterRestart),
   };
 }

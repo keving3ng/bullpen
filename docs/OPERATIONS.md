@@ -2167,7 +2167,9 @@ it may start runs in the background.
     count starts there; Bullpen's own writes (runs, Leon, Tess) never reset it (BULLPEN-54);
   - a stop sticks: a ticket whose run ended without `done` in the last 24 h (stopped with
     `stop_coordinator`, blocked, failed, timed out) is never auto-started again in that window, so
-    stopping a run, or a failure, does not restart it at the next run end; Leon decides on a retry;
+    stopping a run, or a failure, does not restart it at the next run end; Leon decides on a retry. A ticket handed
+    back by a usage limit, a requeue or `/ship now` waits 10 minutes; one a restart interrupted may start at once
+    (BULLPEN-704), and the autonomous cap above still counts it, so a run that keeps taking Bullpen down stops there;
   - the repo lock: busy repos are skipped and the supervisor's guard refuses a second run;
   - the self-ticket trust rule and unmet dependencies (such tickets are refused, never admissible);
   - claimability (BULLPEN-156): a ticket Workbench would refuse to claim is refused before the pacer, for Leon's
@@ -2223,16 +2225,19 @@ it may start runs in the background.
   If that wake fails, the starts are kept in `heartbeat_state` (`unreportedStarts`) and offered again
   on the next beat until Leon has seen them.
 - **Dispatch pass (BULLPEN-704):** when something changes, Bullpen runs the same auto-start as a beat, over every
-  repo, without waiting for the heartbeat. It runs after any run ends, after a restart finishes recovery (the release
-  job looks first, so its hold applies) and when a release stops holding starts. Changes within 5 s share one pass. The
-  pass wakes nobody and runs no start check: a ticket that needs one waits for the heartbeat. It writes no `heartbeat`
-  event; Leon reads of its starts on a later wake.
+  repo, without waiting for the heartbeat. It runs after any run ends, when a release stops holding starts and on a
+  Workbench change. Changes within 5 s share one pass, and no pass runs before the release look after a restart ends.
+  The pass wakes nobody, runs no start check and takes no usage reading: a ticket that needs either waits for the
+  heartbeat. It writes no `heartbeat` event; Leon reads of its starts on a later wake.
 - **Workbench changes (BULLPEN-704):** every 30 s Bullpen reads Workbench's change log after the last event it saw
   (`workbench_cursor`; the first read only marks the newest event). A change to a ticket or a project's status starts a
   dispatch pass; comments, claims, checkpoints and dispatch records do not. A failed or refused read starts nothing
   and logs one `warn` (`stage: workbench_poll`) until a read succeeds again.
 - **Run end:** after that pass, a heartbeat restricted to the ended run's repo runs. It wakes Leon while that repo
   still has an admissible ticket (BULLPEN-28), even one he has already seen.
+- **After a restart (BULLPEN-704):** once startup recovery has handed the interrupted runs back, one full beat runs at
+  once, with the release job's look first, as on the timer. A run whose container was still ending gets
+  another beat when it is settled. A failure is logged as an `error` (`stage: heartbeat_after_restart`).
 - **Failing checks:** each Workbench (`workbench:<project>`) and Keg (`keg:<service>`) call is its
   own check. A failure logs an `error` event and keeps the last known result; three failures in a
   row report the check to Leon once; a success resets the count.
