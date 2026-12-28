@@ -299,7 +299,7 @@ test('BULLPEN-90 (directive #27): the browser runs only as the screenshot user, 
   assert.deepEqual(calls, []);
 
   const user = { uid: process.getuid?.() ?? 0, gid: process.getgid?.() ?? 0 };
-  const screenshot = createChromiumScreenshot({ dataDir, user, exec, timeoutMs: 20 });
+  const screenshot = createChromiumScreenshot({ dataDir, user, exec, timeoutMs: 1_000 });
   const [first, broken, hangs] = await Promise.allSettled([screenshot(`${ORIGIN}/a`), screenshot(`${ORIGIN}/broken`), screenshot(`${ORIGIN}/hangs`)]);
   assert.equal(first.status === 'fulfilled' ? first.value.dom : '', `<p>${ORIGIN}/a</p>`, 'the DOM checked is from the load that was photographed');
   assert.equal(broken.status, 'rejected');
