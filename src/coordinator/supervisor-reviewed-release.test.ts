@@ -11,7 +11,7 @@ function releaseWait(patch: Record<string, unknown> | undefined): unknown {
 }
 
 test('a run on a reviewed-release service gets no deploy credential, even with a stored token, and waits for the release instead of closing', async () => {
-  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: PUSHED, overpourReviewedRelease: true });
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: PUSHED, overpourReviewedRelease: 'proven' });
   await dispatchAndWait(h);
   assert.equal(h.spawns[0]?.kegTokenValue, '');
   const prompt = h.spawns[0]?.args[1] ?? '';

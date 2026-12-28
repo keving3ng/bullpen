@@ -91,7 +91,7 @@ function setup(context: TestContext, options: Setup = {}) {
 
   const commands: Command[] = [];
   const exec: ReleaseExec = async (command, user, signal) => {
-    if (['git', 'chgrp', 'chmod'].includes(command.args[0] ?? '')) return runAsCoord(command, user, signal);
+    if (['git', 'chgrp', 'chmod', 'chown'].includes(command.args[0] ?? '')) return runAsCoord(command, user, signal);
     commands.push({ args: command.args, env: command.env, uid: user?.uid });
     if (command.args[0] !== 'python3') return { code: 0, output: '' };
     assert.equal(statSync(join(command.cwd, 'keg_config', 'client.py')).mode & 0o060, 0o040, 'the release user can read the tool but not change it');
@@ -99,7 +99,7 @@ function setup(context: TestContext, options: Setup = {}) {
   };
 
   const clock = { now: new Date('2026-12-28T10:00:00Z') };
-  const state = { live: options.liveCommit === undefined ? live : options.liveCommit, answer: options.answer ?? reply([]), recordFailures: options.recordFailures ?? 0, health: options.health ?? 'passed' };
+  const state = { live: options.liveCommit === undefined ? live : options.liveCommit, answer: options.answer ?? reply([]), recordFailures: options.recordFailures ?? 0, health: options.health ?? 'passed', leftover: [] as number[], held: false, releaseIds: ['release-live'] };
   const project: ProjectConfig = { ...PROJECT, ...(options.unproven === true ? { reviewedRelease: 'unproven' } : {}) };
   const deploys: unknown[] = [];
   const requests: string[] = [];
@@ -107,10 +107,11 @@ function setup(context: TestContext, options: Setup = {}) {
     const path = new URL(String(url)).pathname;
     requests.push(`${init?.method ?? 'GET'} ${path}`);
     const json = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200 });
-    if (path.endsWith('/releases')) return json({ items: [{ id: 'release-live', commit: state.live }] });
+    if (path.endsWith('/releases')) return json({ items: [{ id: state.releaseIds.length > 1 ? state.releaseIds.shift() : state.releaseIds[0], commit: state.live }] });
     if (path.endsWith('/plan')) return json({ plan_id: 'plan-1' });
     if (path.endsWith('/deploy')) {
       deploys.push(JSON.parse(String(init?.body)));
+      state.live = head;
       return json({ id: 'deploy-1', state: 'queued' });
     }
     return json({ state: 'succeeded', result: path.endsWith('build-1') ? { image: 'img@sha256:1' } : { release_id: 'release-new', health: state.health } });
@@ -136,13 +137,13 @@ function setup(context: TestContext, options: Setup = {}) {
   const db = openDatabase(':memory:');
   const job = new ReviewedReleaseJob({
     db, redactor: new Redactor(), now: () => clock.now, projects: [project], kegUrl: 'https://manta.test', basesWithoutLiveCommit: new Map(options.base === 'start' ? [['vivisualizer', live]] : []),
-    checkout: { dataDir: join(root, 'data'), user: USER, fs: realFsOps, exec },
+    checkout: { dataDir: join(root, 'data'), user: USER, fs: realFsOps, exec, processesOf: async () => state.leftover },
     requiresReleaseUser: true,
     supervisor: { remoteMain: async () => head, mainBundle: bundle(app), toolBundle: bundle(tool), autonomousClaudeAuth: async () => ({ kind: 'oauth', token: 'reviewer-credential' }) },
     manta,
     workbench: {
       listProjects: async () => [],
-      getTicket: async (id) => tickets.get(id) ?? assert.fail(id),
+      getTicket: async (id) => ({ ...(tickets.get(id) ?? assert.fail(id)), labels: state.held && commands.length > 0 ? ['hold'] : [] }),
       getTicketState: async (id) => ({ ticket: tickets.get(id), blocker: { cause: 'dependency', reason: 'waits', resolutionOwner: 'agent', resolutionAction: AWAITING_RELEASE_ACTION } }) as unknown as TicketState,
       updateTicket: async (id, _version, patch) => {
         updates.push({ id, patch });
@@ -238,7 +239,7 @@ test('a service is proven by rebuilding and force redeploying its live commit, a
 
   const upload = run.commands.find((command) => command.args[0] === 'python3');
   assert.equal(JSON.parse(upload?.args.at(-1) ?? '{}').expected_commit, run.live);
-  assert.deepEqual(run.commands.find((command) => command.args[1] === 'checkout')?.args.at(-1), run.live);
+  assert.match(JSON.parse(upload?.args.at(-1) ?? '{}').project_path, /\/upload$/, 'uploaded from the fresh clone, not the one the scripts ran in');
   assert.deepEqual(run.deploys.map((body) => (body as { force?: boolean }).force), [true]);
   assert.deepEqual([run.prompts, run.records], [[], []]);
   assert.equal(run.project.reviewedRelease, 'proven');
@@ -246,6 +247,7 @@ test('a service is proven by rebuilding and force redeploying its live commit, a
   applyReleaseProofs(run.db, [restarted]);
   assert.equal(restarted.reviewedRelease, 'proven');
 
+  run.state.live = run.live;
   await run.look();
   assert.equal(run.prompts.length, 1, 'main is reviewed from then on');
   assert.equal(run.records.length, 1);
@@ -272,4 +274,27 @@ test('a service whose live release records no commit is proven by a reviewed rel
   assert.match(run.prompts[0] ?? '', /VIVI-2: add the page[^]*VIVI-3: add a dependency/);
   assert.equal(run.records[0]?.commitSha, run.head);
   assert.equal(run.project.reviewedRelease, 'proven');
+});
+
+test('no credential is minted for the deploy while a process of the release user is still running', async (context) => {
+  const run = setup(context);
+  run.state.leftover = [4242];
+  await run.look();
+  assert.equal(run.minted.length, 1, 'only the one that read the live release');
+  assert.equal(run.commands.some((command) => command.args[0] === 'python3'), false);
+});
+
+test('nothing is deployed when a ticket was held or the live release changed during the build', async (context) => {
+  const cases: Array<[string, (state: ReturnType<typeof setup>['state']) => void]> = [
+    ['held', (state) => void (state.held = true)],
+    ['live changed', (state) => void (state.releaseIds = ['release-live', 'release-other'])],
+  ];
+  for (const [name, change] of cases) {
+    await context.test(name, async (inner) => {
+      const run = setup(inner);
+      change(run.state);
+      await run.look();
+      assert.deepEqual([run.deploys, run.records], [[], []]);
+    });
+  }
 });

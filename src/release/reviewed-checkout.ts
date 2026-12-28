@@ -1,14 +1,17 @@
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { setTimeout as pause } from 'node:timers/promises';
 import type { CoordUser } from '../config.js';
 import { KILL_ALL_COORD_PROCESSES } from '../coordinator/coord-exec.js';
 import { copyCoordFile } from '../coordinator/guarded-push.js';
 import type { SeedBundle } from '../coordinator/guarded-push.js';
 import { COORD_DIR_MODE, RUNS_DIR_MODE } from '../coordinator/paths.js';
 import type { FsOps } from '../fs-ops.js';
+import { processesOf } from '../leftover/users.js';
 import { gitRunner } from '../selfdeploy/process.js';
 import type { GitRunner } from '../selfdeploy/run.js';
 import { isRecord } from '../errors.js';
+import { copyBuildOutputs } from './reviewed-outputs.js';
 import { runAsCoord } from './run-as.js';
 import type { CoordCommand } from './run-as.js';
 
@@ -20,6 +23,9 @@ const INSTALL_TIMEOUT_MS = 20 * MINUTE_MS;
 const PREPARE_TIMEOUT_MS = 30 * MINUTE_MS;
 const UPLOAD_TIMEOUT_MS = 20 * MINUTE_MS;
 const MAX_ERROR_CHARS = 1000;
+const EXIT_CHECKS = 50;
+const EXIT_CHECK_MS = 100;
+const NO_PROCESS_LEFT = 'No such process';
 
 export type ReleaseExec = typeof runAsCoord;
 
@@ -28,6 +34,7 @@ export interface CheckoutOptions {
   user: CoordUser | undefined;
   fs: FsOps;
   exec?: ReleaseExec;
+  processesOf?: (uid: number) => Promise<number[]>;
 }
 
 export interface UploadInput {
@@ -57,6 +64,7 @@ interface Paths {
   bundle: string;
   repo: string;
   prepareHome: string;
+  upload: string;
   uploadHome: string;
 }
 
@@ -72,7 +80,8 @@ function pathsOf(dataDir: string, releaseId: string): Paths {
     bundle: join(work, 'main.bundle'),
     repo: join(work, 'repo'),
     prepareHome: join(work, 'home'),
-    uploadHome: join(work, 'upload-home'),
+    upload: join(dir, 'upload'),
+    uploadHome: join(dir, 'upload-home'),
   };
 }
 
@@ -80,10 +89,10 @@ function envFor(home: string): Record<string, string> {
   return { HOME: home, PATH: process.env['PATH'] ?? '', GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1' };
 }
 
-function prepareCommand(descriptor: unknown): string[] {
-  const command: unknown = isRecord(descriptor) ? (descriptor['prepare'] ?? []) : undefined;
-  if (!Array.isArray(command) || !command.every((part) => typeof part === 'string')) throw new Error('keg.json has no readable prepare command');
-  return command;
+function textList(descriptor: unknown, key: 'prepare' | 'include'): string[] {
+  const list: unknown = isRecord(descriptor) ? (descriptor[key] ?? []) : undefined;
+  if (!Array.isArray(list) || !list.every((part) => typeof part === 'string')) throw new Error(`keg.json has no readable ${key} list`);
+  return list;
 }
 
 export function removeCheckouts(dataDir: string): void {
@@ -156,7 +165,33 @@ export async function openCheckout(options: CheckoutOptions, releaseId: string, 
 
   const stopReleaseProcesses = async (): Promise<void> => {
     if (user === undefined) return;
-    await exec({ args: KILL_ALL_COORD_PROCESSES, cwd: '/', env: envFor(paths.prepareHome), timeoutMs: MINUTE_MS }, user, signal);
+    const killed = await exec({ args: KILL_ALL_COORD_PROCESSES, cwd: '/', env: envFor(paths.prepareHome), timeoutMs: MINUTE_MS }, user, signal);
+    if (killed.code !== 0 && !killed.output.includes(NO_PROCESS_LEFT)) throw new Error(`the release user's processes could not be killed: ${killed.output.slice(-MAX_ERROR_CHARS)}`);
+    const running = options.processesOf ?? ((uid: number): Promise<number[]> => processesOf(uid, '/proc'));
+    for (let check = 0; check < EXIT_CHECKS; check += 1) {
+      if ((await running(user.uid)).length === 0) return;
+      await pause(EXIT_CHECK_MS, undefined, { signal });
+    }
+    throw new Error('processes of the release user are still running');
+  };
+
+  const runScripts = async (command: string[]): Promise<void> => {
+    if (command.length === 0) return;
+    const asReleaser = (args: string[], timeoutMs: number): Promise<string> =>
+      run({ args, cwd: paths.repo, env: envFor(paths.prepareHome), timeoutMs }, user, args.join(' '));
+    if ((await git(['ls-tree', '--name-only', 'HEAD', 'package-lock.json'])) !== '') await asReleaser(['npm', 'ci', '--no-audit', '--no-fund'], INSTALL_TIMEOUT_MS);
+    await asReleaser(command, PREPARE_TIMEOUT_MS);
+  };
+
+  const assembleUpload = async (include: string[]): Promise<void> => {
+    await clone(bundles.main.bundlePath, paths.upload, paths.reviewHome, undefined);
+    if (commit !== bundles.main.commit) {
+      await run({ args: ['git', 'checkout', '--quiet', '--detach', commit], cwd: paths.upload, env: envFor(paths.reviewHome), timeoutMs: CLONE_TIMEOUT_MS }, undefined, 'git checkout');
+    }
+    copyBuildOutputs(paths.repo, paths.upload, include);
+    ownedDir(paths.uploadHome);
+    if (user === undefined) return;
+    await run({ args: ['chown', '-R', `${user.uid}:${user.gid}`, paths.upload], cwd: paths.dir, env: envFor(paths.reviewHome), timeoutMs: CLONE_TIMEOUT_MS }, undefined, 'chown');
   };
 
   return {
@@ -164,30 +199,32 @@ export async function openCheckout(options: CheckoutOptions, releaseId: string, 
     git,
     remove,
     async prepare() {
-      const command = prepareCommand(JSON.parse(await git(['show', 'HEAD:keg.json'])));
-      if (command.length === 0) return;
-      const asReleaser = (args: string[], timeoutMs: number): Promise<string> =>
-        run({ args, cwd: paths.repo, env: envFor(paths.prepareHome), timeoutMs }, user, args.join(' '));
+      const descriptor: unknown = JSON.parse(await git(['show', 'HEAD:keg.json']));
       try {
-        if ((await git(['ls-tree', '--name-only', 'HEAD', 'package-lock.json'])) !== '') await asReleaser(['npm', 'ci', '--no-audit', '--no-fund'], INSTALL_TIMEOUT_MS);
-        await asReleaser(command, PREPARE_TIMEOUT_MS);
+        await runScripts(textList(descriptor, 'prepare'));
       } finally {
         await stopReleaseProcesses();
       }
+      await assembleUpload(textList(descriptor, 'include'));
     },
     async upload({ service, token, kegUrl, agent, sourceTask, releaseId: id, redact }) {
       const descriptor: unknown = JSON.parse(await git(['show', 'HEAD:keg.json']));
       if (!isRecord(descriptor) || descriptor['service'] !== service) throw new Error(`keg.json does not name the service ${service}`);
-      ownedDir(paths.uploadHome);
-      const payload = { project_path: paths.repo, idempotency_key: `bullpen-release-${id}`, expected_commit: commit, source_task: sourceTask };
+      const payload = { project_path: paths.upload, idempotency_key: `bullpen-release-${id}`, expected_commit: commit, source_task: sourceTask };
       const library = join(paths.tool, 'services', 'keg-config');
       const env = {
         ...envFor(paths.uploadHome),
+        GIT_CONFIG_GLOBAL: '/dev/null',
+        GIT_CONFIG_COUNT: '2',
+        GIT_CONFIG_KEY_0: 'core.hooksPath',
+        GIT_CONFIG_VALUE_0: '/dev/null',
+        GIT_CONFIG_KEY_1: 'core.fsmonitor',
+        GIT_CONFIG_VALUE_1: 'false',
         PYTHONDONTWRITEBYTECODE: '1',
         KEG_URL: kegUrl,
         KEG_TOKEN: token,
         KEG_AGENT: agent,
-        KEG_PROJECT_ROOTS: JSON.stringify([paths.work]),
+        KEG_PROJECT_ROOTS: JSON.stringify([paths.upload]),
         WORKBENCH_TASK_ID: sourceTask,
       };
       const args = ['python3', '-B', '-s', '-m', 'keg_config.client', 'build-prepared', JSON.stringify(payload)];

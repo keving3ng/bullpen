@@ -94,6 +94,8 @@ interface Shipment {
   checkout: Checkout;
   anchor: string | undefined;
   force: boolean;
+  replaces: string;
+  tickets: readonly string[];
 }
 
 interface Change {
@@ -171,8 +173,7 @@ export class ReviewedReleaseJob {
   private async releaseProject(project: ProjectConfig): Promise<void> {
     if (project.deploy.kind !== 'keg' || !(await this.deps.autonomyAllowed())) return;
     const service = project.deploy.kegService;
-    const status = (await this.deps.workbench.listProjects()).find((candidate) => candidate.id === project.workbenchProject)?.status;
-    if (status !== undefined && status !== 'active') return;
+    if (!(await this.projectActive(project))) return;
     const head = await this.deps.supervisor.remoteMain(project.name);
     const last = this.lastEntry(project);
     const proven = isReviewedRelease(project);
@@ -190,7 +191,7 @@ export class ReviewedReleaseJob {
       return;
     }
     if (live.commit === undefined) throw new Error('Manta records no commit for the live release');
-    await this.releaseMain(project, service, releaseId, live.commit, last);
+    await this.releaseMain(project, service, releaseId, { commit: live.commit, releaseId: live.releaseId }, last);
   }
 
   private async prove(project: ProjectConfig, service: string, releaseId: string, live: LiveRelease, last: Entry | undefined): Promise<void> {
@@ -198,11 +199,11 @@ export class ReviewedReleaseJob {
     if (commit === undefined) {
       const base = this.deps.basesWithoutLiveCommit.get(service);
       if (base === undefined) throw new Error('Manta records no commit for the live release, and there is no commit to review from');
-      await this.releaseMain(project, service, releaseId, base, last);
+      await this.releaseMain(project, service, releaseId, { commit: base, releaseId: live.releaseId }, last);
       return;
     }
     await this.withCheckout(project, releaseId, commit, async (checkout) => {
-      const mantaRelease = await this.deploy(project, { service, releaseId, checkout, anchor: undefined, force: true });
+      const mantaRelease = await this.deploy(project, { service, releaseId, checkout, anchor: undefined, force: true, replaces: live.releaseId, tickets: [] });
       this.proven(project, commit, mantaRelease);
     });
   }
@@ -213,13 +214,13 @@ export class ReviewedReleaseJob {
     this.proofFailures.delete(project.name);
   }
 
-  private async releaseMain(project: ProjectConfig, service: string, releaseId: string, base: string, last: Entry | undefined): Promise<void> {
+  private async releaseMain(project: ProjectConfig, service: string, releaseId: string, from: { commit: string; releaseId: string }, last: Entry | undefined): Promise<void> {
     await this.withCheckout(project, releaseId, undefined, async (checkout, head) => {
-      const change = await this.changeSince(project, checkout, base, head);
+      const change = await this.changeSince(project, checkout, from.commit, head);
       if (change === undefined) return;
       const passedBefore = last?.state === 'passed' && last.head === change.head && last.base === change.base;
       if (!passedBefore && !(await this.review(project, checkout, change))) return;
-      await this.ship(project, service, releaseId, checkout, change);
+      await this.ship(project, { service, releaseId, checkout, replaces: from.releaseId }, change);
     });
   }
 
@@ -252,7 +253,7 @@ export class ReviewedReleaseJob {
     const prefix = ticketPrefixOf(project);
     const ids = [...new Set(commits.flatMap((commit) => ticketsNamedBy(commit.subject, prefix)))];
     const related = await this.ticketsOf(project, ids);
-    const held = ids.filter((id) => hasWorkbenchHoldLabel(related.tickets.get(id)?.labels) || activeHold(this.deps.db, id, this.deps.now()) !== undefined);
+    const held = this.heldAmong(related);
     if (held.length > 0) {
       this.retryAt.set(project.name, this.deps.now().getTime() + RETRY_MS);
       this.event('deploy', project, { waits: 'held tickets', held });
@@ -377,23 +378,41 @@ export class ReviewedReleaseJob {
     });
   }
 
-  private async ship(project: ProjectConfig, service: string, releaseId: string, checkout: Checkout, change: Change): Promise<void> {
+  private async ship(project: ProjectConfig, built: Pick<Shipment, 'service' | 'releaseId' | 'checkout' | 'replaces'>, change: Change): Promise<void> {
     const anchor = change.related.ids.find((id) => change.related.trusted.has(id));
-    const mantaRelease = await this.deploy(project, { service, releaseId, checkout, anchor, force: false });
+    const mantaRelease = await this.deploy(project, { ...built, anchor, force: false, tickets: change.related.ids });
     this.event('deploy', project, { released: change.head, release: mantaRelease });
     if (!isReviewedRelease(project)) this.proven(project, change.head, mantaRelease);
     await this.record(project, change, mantaRelease);
   }
 
-  private async deploy(project: ProjectConfig, { service, releaseId, checkout, anchor, force }: Shipment): Promise<string> {
+  private async deploy(project: ProjectConfig, shipment: Shipment): Promise<string> {
+    const { service, releaseId, checkout, anchor, force } = shipment;
     await checkout.prepare();
     const sourceTask = anchor ?? '';
     const request = { service, subject: releaseId, ...(anchor === undefined ? {} : { workbenchTaskId: anchor }) };
     return this.deps.manta.withCredential(request, async (token) => {
       const redact = (text: string): string => this.deps.redactor.redact(text);
       const buildJobId = await checkout.upload({ service, token, kegUrl: this.deps.kegUrl, agent: RELEASE_MANTA_AGENT, sourceTask, releaseId, redact });
+      await this.requireStillWanted(project, shipment, token);
       return this.deps.manta.deploy({ service, token, buildJobId, sourceTask, releaseId, force, signal: this.abort.signal });
     });
+  }
+
+  private async requireStillWanted(project: ProjectConfig, { service, replaces, tickets }: Shipment, token: string): Promise<void> {
+    if (!(await this.deps.autonomyAllowed()) || !(await this.projectActive(project))) throw new Error('releases were stopped while this one was being built');
+    const held = this.heldAmong(await this.ticketsOf(project, [...tickets]));
+    if (held.length > 0) throw new Error(`a ticket was held while this release was being built: ${held.join(', ')}`);
+    if ((await this.deps.manta.live(service, token)).releaseId !== replaces) throw new Error('the live release changed while this one was being built');
+  }
+
+  private heldAmong({ ids, tickets }: ReleaseTickets): string[] {
+    return ids.filter((id) => hasWorkbenchHoldLabel(tickets.get(id)?.labels) || activeHold(this.deps.db, id, this.deps.now()) !== undefined);
+  }
+
+  private async projectActive(project: ProjectConfig): Promise<boolean> {
+    const status = (await this.deps.workbench.listProjects()).find((candidate) => candidate.id === project.workbenchProject)?.status;
+    return status === undefined || status === 'active';
   }
 
   private async record(project: ProjectConfig, passed: Passed, mantaRelease: string): Promise<void> {

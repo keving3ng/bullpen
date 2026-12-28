@@ -503,7 +503,9 @@ merge their pull request) and the ticket waits, blocked, until the commit is liv
 main's commit, has the release reviewer read everything from the live commit to it (dependency and lockfile changes
 are named to the reviewer), and only on a pass builds that commit: `npm ci` and keg.json's `prepare` run as the release
 user (`BULLPEN_RELEASE_UID/GID`, 1009 in the image) with no credential, then the jonas-config client uploads with a
-freshly minted credential. Without that user nothing is released. The release is recorded in Workbench only after
+freshly minted credential. The upload is made from a second, fresh clone that gets only the files the build added
+under keg.json's `include` paths, after every process of the release user is gone. Right before the deploy, autonomy,
+the project's status, ticket holds and the live release are read again. Without that user nothing is released. The release is recorded in Workbench only after
 Manta's deploy job succeeded, which closes the waits. A blocking finding sends the named tickets back to Ready with the
 findings (after 3 reworks they stay blocked for Leon). A reviewer or a read that fails releases nothing and is retried
 an hour later. A held ticket in the range delays the release. `prepare` must not change tracked files.
