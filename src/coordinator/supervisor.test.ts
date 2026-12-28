@@ -38,6 +38,19 @@ test('a prototype never runs without its own user', async () => {
   assert.equal(h.spawns.length, 0);
 });
 
+test('BULLPEN-701: a run records one run_context event from its stream lines, with figures it lacks as unknown', async () => {
+  const unknown = { inputTokens: 'unknown', cacheWriteTokens: 'unknown', cacheReadTokens: 'unknown' };
+  const cases: [string, object][] = [
+    ['stream-first-call.jsonl', { tools: ['Bash', 'Artifact'], inputTokens: 7, cacheWriteTokens: 40_000, cacheReadTokens: 0 }],
+    ['stream-ok.jsonl', { tools: 'unknown', ...unknown }],
+  ];
+  for (const [fixture, expected] of cases) {
+    const h = makeHarness({ fixture, result: DONE_RESULT });
+    const runId = await dispatchAndWait(h);
+    assert.deepEqual(h.events().filter((event) => event.kind === 'run_context').map((event) => event.payload), [{ runId, ...expected }], fixture);
+  }
+});
+
 test('happy path → ticket done with evidence, events run_start…done…run_end (BULLPEN-50, BULLPEN-188, BULLPEN-173, BULLPEN-163)', async () => {
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
   const runId = await dispatchAndWait(h);

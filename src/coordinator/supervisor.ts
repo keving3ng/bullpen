@@ -178,7 +178,7 @@ import type { LiveRun } from './live-delivery.js';
 import { SuiteRuns } from './suite-runs.js';
 import { OpenToolCalls } from './open-tool-calls.js';
 import { endLostToolCalls } from '../store/tool-calls.js';
-import { exitOutcome, foldAttemptEnd, foldLine } from './line-fold.js';
+import { exitOutcome, foldAttemptEnd, foldLine, recordRunContext } from './line-fold.js';
 import { saveAttempt, saveAttemptAgentRun, saveAttemptRestarted, saveAttemptResult, saveDeadline, saveMessage, saveRestartReason, saveTermination } from '../store/run-state.js';
 import type { NewAttempt } from '../store/run-state.js';
 import type { LineSink } from './line-fold.js';
@@ -2998,6 +2998,7 @@ export class Supervisor {
     let finalizeFailed = false;
     let decision = ended;
     if (decision.kind !== 'shutdown') this.saveFact(run, 'finalDecision', decision);
+    if (decision.kind !== 'shutdown' && run.attemptsSaved > 0) recordRunContext(run.usage.firstCall.close(), run.runId, this.lineSink(run));
     try {
       decision = await this.handOffToKevinsAgent(run, decision);
       const { failure, written } = await this.writeWorkbench(run, decision);

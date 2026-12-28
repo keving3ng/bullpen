@@ -6,6 +6,7 @@ import { readingsFromRateLimitInfo } from '../usage/readings.js';
 import type { WindowReading } from '../usage/readings.js';
 import { SIGNAL_EXIT_CODE } from './attempt.js';
 import type { ChildExit } from './attempt.js';
+import type { RunContext } from './first-call.js';
 import { isVisualPath } from './model.js';
 import type { OpenToolCalls } from './open-tool-calls.js';
 import type { RunCommands } from './run-commands.js';
@@ -96,6 +97,10 @@ function recordToolEnds(ends: readonly Record<string, unknown>[], sink: Pick<Lin
   for (const payload of ends) sink.event({ kind: TOOL_END_EVENT, payload });
 }
 
+export function recordRunContext(context: RunContext | undefined, runId: string, sink: Pick<LineSink, 'event'>): void {
+  if (context !== undefined) sink.event({ kind: 'run_context', payload: { runId, ...context } });
+}
+
 export function foldLine(target: FoldTarget, tracker: OutcomeTracker, context: FoldContext, safeLine: string, sink: LineSink): void {
   const { testCommand, deploy } = context.project;
   const parsed = parseStreamLine(safeLine, { testCommand, deployCommand: deploy.kind === 'keg' ? deploy.deployCommand : undefined });
@@ -104,6 +109,7 @@ export function foldLine(target: FoldTarget, tracker: OutcomeTracker, context: F
   noteCommands(target, context, parsed);
   noteSuiteRuns(target, context, parsed, sink);
   target.usage.observeLine(parsed);
+  recordRunContext(target.usage.firstCall.observe(parsed), context.runId, sink);
   if (parsed.events.length > 0 || parsed.result !== undefined) sink.checkpoint();
   recordToolEnds(target.toolCalls.ended(parsed.toolResults, context.atMs), sink);
   for (const event of [...parsed.events, ...inferred].map((parsedEvent) => withRunId(parsedEvent, context.runId))) {

@@ -1,4 +1,5 @@
 import type { ModelTokens } from '../usage/usage-rows.js';
+import type { FirstCallFigures } from './first-call.js';
 import type { NewEvent } from '../store/events.js';
 import type { MessageUsage } from '../usage/token-cost.js';
 import { isCreditTooLowText, isSpendLimitText } from '../usage/overflow-refusal.js';
@@ -49,6 +50,8 @@ export interface ParsedLine {
   billingError?: boolean;
   spendLimitError?: boolean;
   assistantUsage?: MessageUsage;
+  startTools?: string[];
+  firstCall?: FirstCallFigures;
   subagentIds: string[];
   toolResultIds: string[];
   toolResults: ToolResult[];
@@ -77,6 +80,7 @@ const SUBAGENT_TOOL_NAMES = ['Task', 'Agent'];
 const RATE_LIMIT_STATUSES: string[] = ['allowed', 'allowed_warning', 'rejected'];
 const RATE_LIMIT_ERROR = 'rate_limit';
 const BILLING_ERROR = 'billing_error';
+const SYNTHETIC_MODEL = '<synthetic>';
 const HTTP_TOO_MANY_REQUESTS = 429;
 const FIVE_HOUR_TYPE = 'five_hour';
 
@@ -183,9 +187,29 @@ function parseMessageUsage(line: JsonObject): MessageUsage | undefined {
   };
 }
 
+function parseFirstCall(line: JsonObject): FirstCallFigures | undefined {
+  const message = line['message'];
+  if (typeof line['parent_tool_use_id'] === 'string' || line['error'] !== undefined || !isObject(message) || message['model'] === SYNTHETIC_MODEL) return undefined;
+  const usage = message['usage'];
+  if (!isObject(usage)) return undefined;
+  return {
+    inputTokens: asCost(usage['input_tokens']),
+    cacheWriteTokens: asCost(usage['cache_creation_input_tokens']),
+    cacheReadTokens: asCost(usage['cache_read_input_tokens']),
+  };
+}
+
+function parseSystem(line: JsonObject, parsed: ParsedLine): void {
+  const tools = line['tools'];
+  if (line['subtype'] !== 'init' || !Array.isArray(tools)) return;
+  parsed.startTools = tools.filter((tool): tool is string => typeof tool === 'string');
+}
+
 function parseAssistant(line: JsonObject, commands: RunCommands | undefined, parsed: ParsedLine): void {
   const usage = parseMessageUsage(line);
   if (usage !== undefined) parsed.assistantUsage = usage;
+  const firstCall = parseFirstCall(line);
+  if (firstCall !== undefined) parsed.firstCall = firstCall;
   if (line['error'] === RATE_LIMIT_ERROR) parsed.rateLimitError = true;
   if (line['error'] === BILLING_ERROR) parsed.billingError = true;
   if (line['error'] !== undefined && isSpendLimitText(resultText(contentBlocks(line)))) parsed.spendLimitError = true;
@@ -320,6 +344,7 @@ export function parseStreamLine(line: string, commands?: RunCommands): ParsedLin
   else if (type === 'user') parseUser(value, parsed);
   else if (type === 'rate_limit_event') parseRateLimit(value, parsed);
   else if (type === 'result') parseResult(value, parsed);
+  else if (type === 'system') parseSystem(value, parsed);
   return parsed;
 }
 
