@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { chmod, chown, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { mock, test } from 'node:test';
+import { mock, test, type TestContext } from 'node:test';
 import { linuxOnly } from '../linux-only.js';
 import { applyModelSettings } from '../model-roles.js';
 import type { Box } from './users.js';
@@ -55,6 +55,12 @@ else
 fi
 `;
 
+function lacksRoot(t: TestContext): boolean {
+  if (process.getuid?.() === 0) return false;
+  t.diagnostic('needs root to switch users: the Docker test stage runs it, a release test run as the coordinator cannot');
+  return true;
+}
+
 const HALF_HOUR_AND_MORE_MS = 31 * 60_000;
 const CLOCK_STEP_MS = 100;
 const CLOCK_PAUSE_MS = 5;
@@ -99,7 +105,8 @@ async function withBench(script: string, check: (bench: Bench) => Promise<void>)
   }
 }
 
-test('BULLPEN-598: nothing the advisor leaves reaches the implementer or the pushed branch', linuxOnly('the job switches users and reads /proc'), async () => {
+test('BULLPEN-598: nothing the advisor leaves reaches the implementer or the pushed branch', linuxOnly('the job switches users and reads /proc'), async (t) => {
+  if (lacksRoot(t)) return;
   await withBench(FAKE_CODEX, async ({ log, remoteGit, run }) => {
     assert.deepEqual(await run(), { kind: 'branch', branch: 'chatgpt/x-1' });
     assert.equal(remoteGit('diff', '--name-only', 'main', 'chatgpt/x-1'), 'src/feature.txt\n');
@@ -110,14 +117,16 @@ test('BULLPEN-598: nothing the advisor leaves reaches the implementer or the pus
   });
 });
 
-test('BULLPEN-648: a sign-in value that existed only between the turns is never pushed', linuxOnly('the job switches users and reads /proc'), async () => {
+test('BULLPEN-648: a sign-in value that existed only between the turns is never pushed', linuxOnly('the job switches users and reads /proc'), async (t) => {
+  if (lacksRoot(t)) return;
   await withBench(SIGN_IN_CHANGING_CODEX, async ({ remoteGit, run }) => {
     await assert.rejects(run(), /secret-shaped text in the change; nothing was pushed/);
     assert.equal(remoteGit('branch', '--format=%(refname:short)'), 'main\n');
   });
 });
 
-test('BULLPEN-648: both turns share one hour', linuxOnly('the job switches users and reads /proc'), async () => {
+test('BULLPEN-648: both turns share one hour', linuxOnly('the job switches users and reads /proc'), async (t) => {
+  if (lacksRoot(t)) return;
   await withBench(FAKE_CODEX, async ({ remoteGit, run }) => {
     mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
     const clock = setInterval(() => mock.timers.tick(CLOCK_STEP_MS), CLOCK_PAUSE_MS);
