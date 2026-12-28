@@ -1,5 +1,4 @@
 import type { ModelTokens } from '../usage/usage-rows.js';
-import type { FirstCallFigures } from './first-call.js';
 import type { NewEvent } from '../store/events.js';
 import type { MessageUsage } from '../usage/token-cost.js';
 import { isCreditTooLowText, isSpendLimitText } from '../usage/overflow-refusal.js';
@@ -51,13 +50,19 @@ export interface ParsedLine {
   spendLimitError?: boolean;
   assistantUsage?: MessageUsage;
   startTools?: string[];
-  firstCall?: FirstCallFigures;
+  callTokens?: CallTokens;
   subagentIds: string[];
   toolResultIds: string[];
   toolResults: ToolResult[];
   backgroundedIds: string[];
   editedPaths: string[];
   startedCommands: StartedCommand[];
+}
+
+export interface CallTokens {
+  inputTokens: number | null;
+  cacheWriteTokens: number | null;
+  cacheReadTokens: number | null;
 }
 
 export interface ResultTokens {
@@ -98,7 +103,7 @@ function asNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
-function asCost(value: unknown): number | undefined {
+function asNonNegative(value: unknown): number | undefined {
   const cost = asNumber(value);
   return cost !== undefined && cost >= 0 ? cost : undefined;
 }
@@ -187,29 +192,27 @@ function parseMessageUsage(line: JsonObject): MessageUsage | undefined {
   };
 }
 
-function parseFirstCall(line: JsonObject): FirstCallFigures | undefined {
-  const message = line['message'];
-  if (typeof line['parent_tool_use_id'] === 'string' || line['error'] !== undefined || !isObject(message) || message['model'] === SYNTHETIC_MODEL) return undefined;
-  const usage = message['usage'];
-  if (!isObject(usage)) return undefined;
-  return {
-    inputTokens: asCost(usage['input_tokens']),
-    cacheWriteTokens: asCost(usage['cache_creation_input_tokens']),
-    cacheReadTokens: asCost(usage['cache_read_input_tokens']),
-  };
+function parseStart(line: JsonObject, parsed: ParsedLine): void {
+  const tools = line['tools'];
+  if (Array.isArray(tools) && tools.every((tool) => typeof tool === 'string')) parsed.startTools = tools;
 }
 
-function parseSystem(line: JsonObject, parsed: ParsedLine): void {
-  const tools = line['tools'];
-  if (line['subtype'] !== 'init' || !Array.isArray(tools)) return;
-  parsed.startTools = tools.filter((tool): tool is string => typeof tool === 'string');
+function parseCallTokens(line: JsonObject): CallTokens | undefined {
+  const message = isObject(line['message']) ? line['message'] : {};
+  if (line['error'] !== undefined || message['model'] === SYNTHETIC_MODEL) return undefined;
+  const usage = isObject(message['usage']) ? message['usage'] : {};
+  return {
+    inputTokens: asNonNegative(usage['input_tokens']) ?? null,
+    cacheWriteTokens: asNonNegative(usage['cache_creation_input_tokens']) ?? null,
+    cacheReadTokens: asNonNegative(usage['cache_read_input_tokens']) ?? null,
+  };
 }
 
 function parseAssistant(line: JsonObject, commands: RunCommands | undefined, parsed: ParsedLine): void {
   const usage = parseMessageUsage(line);
   if (usage !== undefined) parsed.assistantUsage = usage;
-  const firstCall = parseFirstCall(line);
-  if (firstCall !== undefined) parsed.firstCall = firstCall;
+  const callTokens = parseCallTokens(line);
+  if (callTokens !== undefined) parsed.callTokens = callTokens;
   if (line['error'] === RATE_LIMIT_ERROR) parsed.rateLimitError = true;
   if (line['error'] === BILLING_ERROR) parsed.billingError = true;
   if (line['error'] !== undefined && isSpendLimitText(resultText(contentBlocks(line)))) parsed.spendLimitError = true;
@@ -314,8 +317,8 @@ function parseResult(line: JsonObject, parsed: ParsedLine): void {
   parsed.result = {
     isError,
     message: text.slice(0, MAX_MESSAGE_CHARS),
-    costUsd: asCost(line['total_cost_usd']),
-    numTurns: asCost(line['num_turns']),
+    costUsd: asNonNegative(line['total_cost_usd']),
+    numTurns: asNonNegative(line['num_turns']),
   };
   const tokens = resultTokens(line);
   if (tokens !== undefined) parsed.result.tokens = tokens;
@@ -344,7 +347,7 @@ export function parseStreamLine(line: string, commands?: RunCommands): ParsedLin
   else if (type === 'user') parseUser(value, parsed);
   else if (type === 'rate_limit_event') parseRateLimit(value, parsed);
   else if (type === 'result') parseResult(value, parsed);
-  else if (type === 'system') parseSystem(value, parsed);
+  else if (type === 'system' && value['subtype'] === 'init') parseStart(value, parsed);
   return parsed;
 }
 

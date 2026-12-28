@@ -1,41 +1,37 @@
-import type { ParsedLine } from './stream.js';
+import type { DatabaseSync } from 'node:sqlite';
+import type { CallTokens, ParsedLine } from './stream.js';
 
-const UNKNOWN = 'unknown';
+export const FIRST_CALL_EVENT = 'first_call';
 
-export interface FirstCallFigures {
-  inputTokens: number | undefined;
-  cacheWriteTokens: number | undefined;
-  cacheReadTokens: number | undefined;
+const UNKNOWN_TOKENS: CallTokens = { inputTokens: null, cacheWriteTokens: null, cacheReadTokens: null };
+
+export interface FirstCallRecord extends CallTokens {
+  tools: string[] | null;
 }
 
-export interface RunContext {
-  tools: string[] | typeof UNKNOWN;
-  inputTokens: number | typeof UNKNOWN;
-  cacheWriteTokens: number | typeof UNKNOWN;
-  cacheReadTokens: number | typeof UNKNOWN;
-}
+export const UNKNOWN_FIRST_CALL: FirstCallRecord = { tools: null, ...UNKNOWN_TOKENS };
 
 export class FirstCall {
-  private tools: string[] | undefined;
+  private tools: string[] | null = null;
   private recorded = false;
 
-  observe(parsed: ParsedLine): RunContext | undefined {
-    this.tools ??= parsed.startTools;
-    return parsed.firstCall === undefined ? undefined : this.record(parsed.firstCall);
+  observe(parsed: ParsedLine): FirstCallRecord | undefined {
+    if (parsed.startTools !== undefined) this.tools = parsed.startTools;
+    return parsed.callTokens === undefined ? undefined : this.record(parsed.callTokens);
   }
 
-  close(): RunContext | undefined {
-    return this.record(undefined);
+  runEnded(): FirstCallRecord | undefined {
+    return this.record(UNKNOWN_TOKENS);
   }
 
-  private record(figures: FirstCallFigures | undefined): RunContext | undefined {
+  private record(tokens: CallTokens): FirstCallRecord | undefined {
     if (this.recorded) return undefined;
     this.recorded = true;
-    return {
-      tools: this.tools ?? UNKNOWN,
-      inputTokens: figures?.inputTokens ?? UNKNOWN,
-      cacheWriteTokens: figures?.cacheWriteTokens ?? UNKNOWN,
-      cacheReadTokens: figures?.cacheReadTokens ?? UNKNOWN,
-    };
+    return { tools: this.tools, ...tokens };
   }
+}
+
+export function hasLostFirstCall(db: DatabaseSync, runId: string): boolean {
+  const started = db.prepare('SELECT 1 FROM run_attempts WHERE run_id = ?').get(runId) !== undefined;
+  return started && db.prepare("SELECT 1 FROM events WHERE kind = ? AND json_extract(payload, '$.runId') = ?").get(FIRST_CALL_EVENT, runId) === undefined;
 }

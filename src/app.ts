@@ -179,8 +179,8 @@ import { boardroomAddress, restoreModelSettings, runModelSettingsSync } from './
 import { routerFacts } from './router-facts.js';
 import { createTriageRunner, runTriage, sweepOnly, TRIAGE_PRIORITY } from './triage/runner.js';
 import { capabilityFingerprint, weeklyCapabilityLine, weeklyCapabilityReport } from './triage/capability-ledger.js';
-import { connectPreflightPosts } from './triage/preflight-post.js';
 import type { CapabilityConfig } from './triage/capability-ledger.js';
+import { connectPreflightPosts } from './triage/preflight-post.js';
 import { rerouteGate, rerouteReport, weeklyRerouteLine } from './reroute/report.js';
 import { markHandoff, refreshHandoffs } from './handoffs.js';
 import { createRerouter, REROUTE_AGENT } from './reroute/router.js';
@@ -1085,14 +1085,15 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     redactor,
     pacer,
     activeRuns: () => supervisor.localRunCount(),
-    sweepOnly: () => preflightPosts.around(() => sweepOnly({ db, redactor, workbench: triageWorkbench, capability: capabilityConfig, reroute, now })),
-    triage: () => preflightPosts.around(() => whileActive(triageActivity, () => runTriage({
+    sweepOnly: () => sweepOnly({ db, redactor, workbench: triageWorkbench, capability: capabilityConfig, preflightPosts, reroute, now }),
+    triage: () => whileActive(triageActivity, () => runTriage({
       db,
       redactor,
       workbench: triageWorkbench,
       questions: createWorkbenchQuestionClient({ baseUrl: config.workbenchUrl, agent: 'bullpen', fetch: deps.fetch, token: workbenchToken }),
       authCutover,
       capability: capabilityConfig,
+      preflightPosts,
       reroute,
       lowUrgencyProjects: config.projects.filter((project) => project.kind === 'docs').map((project) => project.workbenchProject),
       protectedProjects: config.projects.filter(isProtectedProject).map((project) => project.workbenchProject),
@@ -1106,7 +1107,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
         projects: config.projects,
         isRepoBusy: (name) => supervisor.activeRuns().some((run) => run.project === name),
       }),
-    }))),
+    })),
   });
   const fileRotationTicket = async (ticket: RotationTicket): Promise<string> => {
     const projectId = config.projects.find((project) => project.name === SELF_DEPLOY_SERVICE)?.workbenchProject ?? SELF_DEPLOY_SERVICE;

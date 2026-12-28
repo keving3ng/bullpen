@@ -45,6 +45,24 @@ test('usage_delta is NULL when the five-hour window reset during the run', async
   assert.equal(h.runRow(runId)?.['usage_delta'], null);
 });
 
+test('BULLPEN-701: a run records its tools and first-call tokens once, and what its lines lack as unknown', async () => {
+  const measured = { tools: ['Bash', 'Read', 'mcp__workbench__get_task'], inputTokens: 3, cacheWriteTokens: 14_031, cacheReadTokens: 0 };
+  const unknown = { tools: null, inputTokens: null, cacheWriteTokens: null, cacheReadTokens: null };
+  const cases: [string, string[], Record<string, unknown>][] = [
+    ['every figure present, after an API error line', ['stream-first-call.jsonl'], measured],
+    ['a first call without cache figures', ['stream-first-call-partial.jsonl'], { ...unknown, tools: ['Bash'], inputTokens: 3 }],
+    ['no tools and no usage', ['stream-ok.jsonl'], unknown],
+    ['no model call at all', ['stream-billing-error.jsonl'], unknown],
+    ['no model call until the second attempt', ['stream-billing-error.jsonl', 'stream-first-call.jsonl'], measured],
+  ];
+  for (const [label, fixtures, expected] of cases) {
+    const h = makeHarness(fixtures.length === 1 ? { fixtures, result: DONE_RESULT } : { fixtures });
+    const runId = await dispatchAndWait(h);
+    assert.ok(h.spawns.length >= fixtures.length, label);
+    assert.deepEqual(h.events().filter((event) => event.kind === 'first_call').map((event) => event.payload), [{ runId, ...expected }], label);
+  }
+});
+
 const OVERFLOW_KEY = SECRETS['anthropic-overflow-key'] ?? '';
 
 const OPENROUTER_KEY = SECRETS['openrouter-overflow-key'] ?? '';

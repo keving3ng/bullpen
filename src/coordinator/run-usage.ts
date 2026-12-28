@@ -4,7 +4,6 @@ import type { WindowReading } from '../usage/readings.js';
 import { AttemptUsageMeter, NO_USAGE_FLOOR_USD } from '../usage/token-cost.js';
 import { unknownUsage, usageRowKey } from '../usage/usage-rows.js';
 import type { UsageFlag, UsageRowSink } from '../usage/usage-rows.js';
-import { FirstCall } from './first-call.js';
 import { costFact } from './run-diagnostic.js';
 import type { RunDiagnostic } from './run-diagnostic.js';
 import type { RunTally } from './run-report.js';
@@ -36,7 +35,6 @@ function newAttempt(chosenModel: string | null): AttemptUsage {
 }
 
 export class RunUsage {
-  readonly firstCall = new FirstCall();
   private attempt = newAttempt(null);
   private started = 0;
   private chargedUsd = 0;
