@@ -569,6 +569,10 @@ CREATE TABLE IF NOT EXISTS capability_verdicts (
   changed_at TEXT NOT NULL,
   closed_at TEXT
 );
+CREATE TABLE IF NOT EXISTS preflight_posts (
+  key TEXT PRIMARY KEY,
+  sent TEXT NOT NULL
+);
 -- BULLPEN-176: tickets handed off to Kevin's laptop agent, with the brief he pastes into it. The Workbench label
 -- handoff:foreground is what keeps Bullpen off a ticket; this table is the list Kevin reads.
 CREATE TABLE IF NOT EXISTS handoffs (

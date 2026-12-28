@@ -2909,6 +2909,15 @@ to Ready, or blocks it with a question for Kevin when that would mean guessing. 
   asks for an approval. The weekly digest's detail carries a "Capability check" line: open tickets by
   verdict, coverage, runs blocked on a capability this week, the ones the check missed and flagged
   tickets that finished anyway, for the routing follow-up.
+- **Preflight results in Workbench (BULLPEN-700):** after each of those checks Bullpen posts every open ticket's result
+  to Workbench's `POST /api/preflight` (`src/triage/preflight-post.ts`): ticket, revision, `executable`, `refused` or
+  `unsupported`, and fixed reason texts, never the ticket's words or a config value. A ticket on hold in Bullpen is sent
+  as `refused` (`held`). Before a check, Bullpen compares the project config and each ticket's text, dependencies and
+  hold with the last check; if any changed it first posts `POST /api/preflight/invalidate` for all results (always with
+  cause `permission`), then the check sends new ones. So a change reaches Workbench with the next check, up to 30
+  minutes later. A failed post is logged as a `warn` event with stage `preflight_post` and is not marked sent: results
+  go again with the next Workbench post or check while they are under two hours old, an invalidation before the next
+  check. Neither delays a start.
 - **Assumption check (BULLPEN-266):** after a run claims its ticket, and before its first paid attempt, Bullpen compares
   the ticket's text with Workbench and main (rules in `src/triage/assumptions.ts`, reads in
   `src/coordinator/assumption-check.ts`; no model call). It looks for commits on main that name the ticket or read like
