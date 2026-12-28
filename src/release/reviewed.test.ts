@@ -143,7 +143,7 @@ function setup(context: TestContext, options: Setup = {}) {
     manta,
     workbench: {
       listProjects: async () => [],
-      getTicket: async (id) => ({ ...(tickets.get(id) ?? assert.fail(id)), labels: state.held && commands.length > 0 ? ['hold'] : [] }),
+      getTicket: async (id) => ({ ...(tickets.get(id) ?? assert.fail(id)), labels: state.held && requests.some((request) => request.endsWith('/plan')) ? ['hold'] : [] }),
       getTicketState: async (id) => ({ ticket: tickets.get(id), blocker: { cause: 'dependency', reason: 'waits', resolutionOwner: 'agent', resolutionAction: AWAITING_RELEASE_ACTION } }) as unknown as TicketState,
       updateTicket: async (id, _version, patch) => {
         updates.push({ id, patch });

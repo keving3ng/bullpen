@@ -35,7 +35,9 @@ function copyEntry(built: string, pristine: string, entry: string): void {
     const source = statsOf(from);
     if (source === undefined) return;
     if (!source.isDirectory()) throw new Error(`the build output ${from} is not a plain directory`);
-    if (statsOf(to) === undefined) mkdirSync(to);
+    const target = statsOf(to);
+    if (target === undefined) mkdirSync(to);
+    else if (!target.isDirectory()) throw new Error(`${to} is not a plain directory in the fresh clone`);
   }
   const last = parts.at(-1);
   if (last !== undefined) copyMissing(join(from, last), join(to, last));

@@ -29,6 +29,7 @@ export interface MantaDeploy {
   releaseId: string;
   force: boolean;
   signal: AbortSignal;
+  beforeDeploy: () => Promise<void>;
 }
 
 export interface Manta {
@@ -101,11 +102,12 @@ export function createManta(options: MantaOptions): Manta {
       if (typeof recorded !== 'string' || !COMMIT_SHA.test(recorded)) throw new Error('Manta records no full commit for the live release');
       return { commit: recorded, releaseId };
     },
-    async deploy({ service, token, buildJobId, sourceTask, releaseId, force, signal }) {
+    async deploy({ service, token, buildJobId, sourceTask, releaseId, force, signal, beforeDeploy }) {
       const deadline = AbortSignal.any([signal, AbortSignal.timeout(JOB_WAIT_MS)]);
       const image = text(await finished(token, buildJobId, deadline), 'image');
       const path = `/api/services/${encodeURIComponent(service)}`;
       const plan = await send({ method: 'POST', path: `${path}/plan`, token, body: { image } });
+      await beforeDeploy();
       const job = await send({
         method: 'POST',
         path: `${path}/deploy`,

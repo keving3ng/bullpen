@@ -394,8 +394,7 @@ export class ReviewedReleaseJob {
     return this.deps.manta.withCredential(request, async (token) => {
       const redact = (text: string): string => this.deps.redactor.redact(text);
       const buildJobId = await checkout.upload({ service, token, kegUrl: this.deps.kegUrl, agent: RELEASE_MANTA_AGENT, sourceTask, releaseId, redact });
-      await this.requireStillWanted(project, shipment, token);
-      return this.deps.manta.deploy({ service, token, buildJobId, sourceTask, releaseId, force, signal: this.abort.signal });
+      return this.deps.manta.deploy({ service, token, buildJobId, sourceTask, releaseId, force, signal: this.abort.signal, beforeDeploy: () => this.requireStillWanted(project, shipment, token) });
     });
   }
 
