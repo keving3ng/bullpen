@@ -10,6 +10,8 @@ import { appendEvent } from './store/events.js';
 import type { Redactor } from './store/redact.js';
 import type { OwnerMessage, OwnerPhoto } from './telegram.js';
 import { fenceUntrusted } from './untrusted.js';
+import { kevinSaid, offKevinListField } from './off-kevin-list.js';
+import type { OffKevinList } from './off-kevin-list.js';
 
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_TITLE_CHARS = 90;
@@ -60,7 +62,7 @@ export interface CaptureDeps {
 export interface CaptureHandler {
   message(message: OwnerMessage): Promise<boolean>;
   photo(photo: OwnerPhoto): Promise<void>;
-  tap(data: string): Promise<void>;
+  tap(data: string, messageId?: number): Promise<void>;
   fileIn(message: OwnerMessage, project: string, routed?: RoutedChange): Promise<void>;
 }
 
@@ -212,22 +214,26 @@ export function createCaptureHandler(deps: CaptureDeps): CaptureHandler {
     await say("I couldn't file that just now. Tap to try again.", projectButtons(id, capture.offered ?? []), capture.topic);
   }
 
-  async function undo(id: number, ticketId: string, topic: string | undefined): Promise<void> {
+  function undoTapped(status: string, messageId: number | undefined): OffKevinList | undefined {
+    return status === 'blocked' && messageId !== undefined ? kevinSaid(messageId, 'Undo') : undefined;
+  }
+
+  async function undo(id: number, ticketId: string, topic: string | undefined, messageId: number | undefined): Promise<void> {
     const ticket = await deps.workbench.getTicket(ticketId);
     if (!isOurs(ticket) || !UNDOABLE_STATUSES.includes(ticket.status)) return say(`${ticketId} has already moved on, so I left it.`, undefined, topic);
-    await deps.workbench.updateTicket(ticketId, ticket.version, { status: 'cancelled', cancellation: { resolution: 'requester_withdrew', reason: 'Kevin tapped Undo on the capture.' } });
+    await deps.workbench.updateTicket(ticketId, ticket.version, { status: 'cancelled', cancellation: { resolution: 'requester_withdrew', reason: 'Kevin tapped Undo on the capture.' }, ...offKevinListField(undoTapped(ticket.status, messageId)) });
     deps.db.prepare("UPDATE captures SET state = 'undone' WHERE id = ?").run(id);
     await say(`Undone: ${ticketId} is cancelled.`, undefined, topic);
   }
 
-  async function handleTap(data: string): Promise<void> {
+  async function handleTap(data: string, messageId: number | undefined): Promise<void> {
     const match = BUTTON.exec(data);
     if (match === null) return;
     const id = Number(match[2]);
     const row = deps.db.prepare('SELECT payload, state, ticket FROM captures WHERE id = ?').get(id);
     if (row === undefined) return;
     if (match[1] === 'undo') {
-      if (row['state'] === 'filed') await undo(id, String(row['ticket']), topicOf(row));
+      if (row['state'] === 'filed') await undo(id, String(row['ticket']), topicOf(row), messageId);
       return;
     }
     if (row['state'] !== 'asking') return;
@@ -285,9 +291,9 @@ export function createCaptureHandler(deps: CaptureDeps): CaptureHandler {
       if (project === undefined) return;
       await guarded(() => takeInTopic(message, project, routed), name);
     },
-    async tap(data) {
+    async tap(data, messageId) {
       try {
-        await handleTap(data);
+        await handleTap(data, messageId);
       } catch (error) {
         logFailure(error);
         await offerAgain(data);

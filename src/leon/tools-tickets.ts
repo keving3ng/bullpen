@@ -12,9 +12,12 @@ import type { TurnOrigin } from './turn-context.js';
 import { defineTool, LEON_ACTOR, requireManagedTicket, resolveProject } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
 import { buildHandoffTools } from './tools-handoffs.js';
-import { answerAllows } from './kevin-words.js';
+import { answeredOf, answerAllows } from './kevin-words.js';
+import { closingStatus } from './ticket-decisions.js';
 import { closeWithRecord, reopenClosed, securityCloseRefusal, undoRefusal } from './ticket-close.js';
 import type { CloseDeps, ClosingStatus } from './ticket-close.js';
+import { kevinAnswerOf, withdrawnBecause } from '../off-kevin-list.js';
+import type { OffKevinList } from '../off-kevin-list.js';
 
 const IDEMPOTENCY_PREFIX = 'leon-';
 const DEFAULT_NEW_STATUS = 'ready';
@@ -178,6 +181,16 @@ function refuseClose(deps: LeonToolDeps, ticket: string, cause: string, text: st
   return text;
 }
 
+function closeGrounds(origin: TurnOrigin, ticket: string, status: ClosingStatus, reason: string): OffKevinList {
+  const id = ticket.toUpperCase();
+  const answered = answeredOf(origin);
+  const tappedClose = answered?.tickets.includes(id) === true && answered.closes === status ? answered.option : undefined;
+  const typedClose = origin.kind === 'kevin_telegram' && origin.tapped !== true && namesTicket(origin.text, id) && closingStatus(origin.text, id) === status ? origin.text : undefined;
+  const words = tappedClose ?? typedClose;
+  const said = words === undefined ? undefined : kevinAnswerOf(origin, words);
+  return said ?? withdrawnBecause(`Leon closed it as ${status}: ${reason}`);
+}
+
 async function closeTicket(deps: LeonToolDeps, origin: TurnOrigin, input: UpdateTicketInput, status: ClosingStatus): Promise<string> {
   const verb = status === 'done' ? 'complete' : 'cancel';
   if (!answerAllows(origin, verb, input.id)) {
@@ -195,7 +208,8 @@ async function closeTicket(deps: LeonToolDeps, origin: TurnOrigin, input: Update
   if (irreversible !== undefined) return `refused: ${irreversible}`;
   if (state.claimActive === true) return 'refused: an agent holds this ticket; stop it first';
   if (state.ticket.version !== input.version) return `refused: ${input.id} is at version ${state.ticket.version}; read it again`;
-  await closeWithRecord(closeDeps(deps), state, { status, actor: 'leon', reason: input.reason }, `Reason: ${input.reason}.`);
+  const offKevinList = closeGrounds(origin, state.ticket.id, status, input.reason);
+  await closeWithRecord(closeDeps(deps), state, { status, actor: 'leon', reason: input.reason, offKevinList }, `Reason: ${input.reason}.`);
   return `${input.id} closed as ${status}; reopen_ticket undoes it`;
 }
 

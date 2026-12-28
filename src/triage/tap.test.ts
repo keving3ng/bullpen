@@ -229,3 +229,13 @@ test('BULLPEN-198: "Start now" starts the ticket in code only when the heartbeat
     assert.deepEqual(dispatched, expected, reply);
   }
 });
+
+test('BULLPEN-711: a tap or typed yes on a question waiting on Kevin sends what he chose or typed, with that message id', async () => {
+  for (const [typed, words] of [[undefined, 'Start now'], ['yes POUR-4', 'yes POUR-4']] as const) {
+    const { db, calls } = setup();
+    const id = blockedEvent(db, 'POUR-4', PROVENANCE_QUESTION, PROVENANCE_OPTIONS, true);
+    const blocker = { cause: 'user_input', reason: PROVENANCE_QUESTION, resolutionOwner: 'user' };
+    await handleTriageTap({ db, redactor: new Redactor(), workbench: fakeWorkbench(calls, db, { blocker }) }, { eventId: id, optionIndex: 1, messageId: 88, ...(typed === undefined ? {} : { typed }) });
+    assert.deepEqual(calls.updates, [['POUR-4', 9, { ...READY_PATCH, off_kevin_list: { answer: { message_id: 88, words } } }]], words);
+  }
+});

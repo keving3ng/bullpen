@@ -2,6 +2,7 @@ import type { TicketState, WorkbenchClient, WorkbenchTicket } from '../clients/w
 import { AWAITING_RELEASE_ACTION } from '../coordinator/finalize.js';
 import { hasWorkbenchHoldLabel } from '../ask-first-labels.js';
 import { errorMessage } from '../errors.js';
+import { whenOnKevinsList, withdrawnBecause } from '../off-kevin-list.js';
 
 const BLOCKED = 'blocked';
 const READY = 'ready';
@@ -55,7 +56,9 @@ export async function sendBackHeld(deps: CloseDeps, ticketId: string, reason: st
   if (!(await deps.isTrusted(state.ticket))) return 'untrusted';
   const blocker = { cause: HELD_CAUSE, reason: deps.redact(reason), resolution: HELD_RESOLUTION };
   const patch = rerun ? { status: READY, blocker: null } : { status: BLOCKED, blocker };
-  await deps.workbench.updateTicket(ticketId, state.ticket.version, patch);
+  const next = rerun ? 'is running it again' : 'handed it to Leon to review';
+  const withdrawn = withdrawnBecause(`The release wait no longer needs Kevin: Bullpen ${next}. ${deps.redact(reason)}`);
+  await deps.workbench.updateTicket(ticketId, state.ticket.version, { ...patch, ...whenOnKevinsList(state, withdrawn) });
   return 'sent';
 }
 

@@ -128,6 +128,13 @@ test('BULLPEN-95: a screenshot is filed with its picture and Undo cancels it onc
   assert.deepEqual(bad.patches, []);
 });
 
+test('BULLPEN-711: Undo on a capture whose ticket is blocked sends the tap with its message id', async () => {
+  const t = setup({ returned: 'needs_spec', status: 'blocked' });
+  await t.capture.photo({ fileId: 'p', messageId: 2, caption: 'overpour layout is broken' });
+  await t.capture.tap(t.button('Undo'), 64);
+  assert.deepEqual(t.patches[0]?.['off_kevin_list'], { answer: { message_id: 64, words: 'Undo' } });
+});
+
 test('BULLPEN-95: only Kevin\'s pictures are passed on, at a size within the limit', async () => {
   const seen: OwnerPhoto[] = [];
   const update = (id: number, from: number, sizes: number[]) => ({ update_id: id, message: { message_id: id, from: { id: from }, chat: { type: 'private' }, caption: 'c', photo: sizes.map((size) => ({ file_id: `s${size}`, file_size: size })) } });

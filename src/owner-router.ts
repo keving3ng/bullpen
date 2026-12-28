@@ -38,7 +38,7 @@ export interface OwnerMessageRouterDeps {
   leonNoticesIn?: (messageId: number) => number;
   ticketAnswers?: (reply: KevinReply, origin: TurnOrigin) => Promise<string | undefined>;
   releaseNow?: (request: ShipRequest) => Promise<void>;
-  typedStart?: (text: string) => Promise<boolean>;
+  typedStart?: (text: string, messageId: number) => Promise<boolean>;
   liveOverrides?: LiveOverrideCommandDeps;
   lessons?: LessonCommandDeps;
 }
@@ -94,7 +94,7 @@ export function createOwnerMessageRouter(deps: OwnerMessageRouterDeps): (message
       await deps.notifier.notify(commandNotice(commandReply));
       return;
     }
-    if (typedByKevin && message.group === undefined && deps.typedStart !== undefined && (await deps.typedStart(message.text))) return;
+    if (typedByKevin && message.group === undefined && deps.typedStart !== undefined && (await deps.typedStart(message.text, message.messageId))) return;
     const option = message.askTap === undefined ? undefined : askOutsideAnswer(deps.db, message.askTap);
     const tapped = message.askTap === undefined ? {} : { tapped: true, ...(option === undefined ? {} : { outsideAnswer: option }) };
     const answered = forwarded ? undefined : kevinAnswer(deps.db, message, new Date());

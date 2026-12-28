@@ -9,6 +9,8 @@ import type { ProjectConfig } from '../config.js';
 import { isHumanOnlyTicket, isProtectedProject, protectedProjectOfTicket, protectedUnblockRefusal } from '../dispatch-authority.js';
 import { plainRefs } from '../messaging/plain-refs.js';
 import { appendEvent } from '../store/events.js';
+import { kevinAnswerOf, whenOnKevinsList } from '../off-kevin-list.js';
+import type { OffKevinList } from '../off-kevin-list.js';
 import type { Redactor } from '../store/redact.js';
 import type { Recommendation } from './recommended-option.js';
 import { isTypedByKevin } from './turn-context.js';
@@ -335,7 +337,7 @@ async function holdElsewhere(deps: TicketDecisionDeps, ticket: string, answer: T
   return { result: 'recorded', note };
 }
 
-async function writeAnswer(deps: TicketDecisionDeps, answer: TicketAnswer): Promise<Applied> {
+async function writeAnswer(deps: TicketDecisionDeps, answer: TicketAnswer, said: OffKevinList | undefined): Promise<Applied> {
   const state = await deps.workbench.getTicketState(answer.ask.ticket);
   if (!deps.projects.some((project) => project.workbenchProject === state.ticket.projectId)) {
     return { result: 'refused', reason: 'the ticket is not in a managed project' };
@@ -354,14 +356,14 @@ async function writeAnswer(deps: TicketDecisionDeps, answer: TicketAnswer): Prom
     await deps.workbench.comment(state.ticket.id, `${line} Recorded by Bullpen; ${not}: ${refusal}.`, NEXT_AGENT_NOTE);
     return { result: 'refused', reason: refusal };
   }
-  if (answer.closes !== undefined) return closeTicket(deps, state, answer, answer.closes);
+  if (answer.closes !== undefined) return closeTicket(deps, state, answer, answer.closes, said);
   const isPrototypeFiled = findPrototypeTicket(deps.db, state.ticket.id) !== undefined;
   const fold = !isPrototypeFiled && mayFoldIntoSpec(state, deps.projects);
   const foldedText = fold ? foldedAcceptance(state.ticket.acceptance, foldedDecision(answer.answer, deps.now())) : undefined;
   const patch = foldedText !== undefined
     ? { status: READY_STATUS, blocker: null, acceptance: foldedText }
     : { status: READY_STATUS, blocker: null };
-  await deps.workbench.updateTicket(state.ticket.id, state.ticket.version, patch);
+  await deps.workbench.updateTicket(state.ticket.id, state.ticket.version, { ...patch, ...whenOnKevinsList(state, said) });
   const project = deps.projects.find((each) => each.workbenchProject === state.ticket.projectId);
   const switched = project !== undefined && letsRunsChangeCode(answer.answer)
     && recordCodeLifecycle(deps.db, deps.projects, isProtectedProject, project.name, state.ticket.id, answer.answer, answer.ask.blockerReason, deps.now());
@@ -404,10 +406,10 @@ async function recordInWorkbench(deps: TicketDecisionDeps, ticket: string, answe
   }
 }
 
-async function closeTicket(deps: TicketDecisionDeps, state: TicketState, answer: TicketAnswer, status: ClosingStatus): Promise<Applied> {
+async function closeTicket(deps: TicketDecisionDeps, state: TicketState, answer: TicketAnswer, status: ClosingStatus, said: OffKevinList | undefined): Promise<Applied> {
   await recordInWorkbench(deps, state.ticket.id, answer);
   const line = decisionLine(answer.ask, answer.answer, deps.now());
-  await closeWithRecord(deps, state, { status, actor: 'kevin', reason: clip(answer.answer) }, line);
+  await closeWithRecord(deps, state, { status, actor: 'kevin', reason: clip(answer.answer), offKevinList: said }, line);
   return { result: status };
 }
 
@@ -433,6 +435,10 @@ function changedDespiteFailure(deps: TicketDecisionDeps, ticket: string, lifted:
   return lifted ? 'the hold on it was lifted, and nothing else was changed' : 'nothing more was changed';
 }
 
+function redactedAnswer(redactor: Redactor, said: OffKevinList): OffKevinList {
+  return 'answer' in said ? { answer: { ...said.answer, words: redactor.redact(said.answer.words) } } : said;
+}
+
 export async function applyTicketAnswer(deps: TicketDecisionDeps, origin: TurnOrigin, answer: TicketAnswer): Promise<string | undefined> {
   if (!isTypedByKevin(origin)) return undefined;
   if (isAnswered(deps.db, answer.ask.eventId)) return undefined;
@@ -440,7 +446,8 @@ export async function applyTicketAnswer(deps: TicketDecisionDeps, origin: TurnOr
   const lifted = (answer.resolves || WORK_HERE_PATTERN.test(answer.answer.trim())) && liftElsewhereHold(deps.db, deps.redactor, ticket, deps.now());
   let applied: Applied;
   try {
-    applied = await writeAnswer(deps, answer);
+    const said = kevinAnswerOf(origin, answer.answer);
+    applied = await writeAnswer(deps, answer, said === undefined ? undefined : redactedAnswer(deps.redactor, said));
   } catch (error) {
     if (!(error instanceof WorkbenchError)) throw error;
     return `${ticket}: Bullpen could not apply Kevin's answer (Workbench ${error.status}); ${changedDespiteFailure(deps, ticket, lifted)}.`;

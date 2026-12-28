@@ -1,9 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { WorkbenchClient, WorkbenchTaskDetail, WorkbenchTicket } from '../clients/workbench.js';
+import type { TicketState, WorkbenchClient, WorkbenchTaskDetail, WorkbenchTicket } from '../clients/workbench.js';
 import type { ProjectConfig } from '../config.js';
 import { isForegroundHandoff } from '../reroute/label.js';
 import { isHumanOnlyTicket, protectedUnblockRefusal } from '../dispatch-authority.js';
 import { appendEvent } from '../store/events.js';
+import { whenOnKevinsList, withdrawnBecause } from '../off-kevin-list.js';
 import type { Redactor } from '../store/redact.js';
 import { unblockRefusal } from './ticket-decisions.js';
 import type { TicketBlocker } from '../clients/workbench.js';
@@ -53,12 +54,13 @@ async function unblockOne(deps: DependencyUnblockDeps, candidate: WorkbenchTicke
   if (protectedUnblockRefusal(state.ticket, deps.projects) !== undefined) return undefined;
   if (!(state.ticket.dependsOn ?? []).includes(dependency)) return undefined;
   if (configChange && (await statusOf(dependency)) === CANCELLED_STATUS) return handBackCancelled(deps, state.ticket, dependency);
-  if ((await statusOf(dependency)) === CANCELLED_STATUS) return handBackToTriage(deps, state.ticket, dependency);
+  if ((await statusOf(dependency)) === CANCELLED_STATUS) return handBackToTriage(deps, state, dependency);
   if ((await statusOf(dependency)) !== DONE_STATUS) return undefined;
   for (const id of new Set([...(state.ticket.dependsOn ?? []), ...(state.ticket.blockedBy ?? [])])) {
     if (!FINISHED_STATUSES.includes(await statusOf(id))) return undefined;
   }
-  await deps.workbench.updateTicket(state.ticket.id, state.ticket.version, { status: READY_STATUS, blocker: null });
+  const waitedOut = withdrawnBecause(`The ticket it waited on, ${dependency}, is done, so there is nothing left to answer.`);
+  await deps.workbench.updateTicket(state.ticket.id, state.ticket.version, { status: READY_STATUS, blocker: null, ...whenOnKevinsList(state, waitedOut) });
   try {
     const rerun = configChange ? ' The next run reruns only the failed deploy, once.' : '';
     await deps.workbench.comment(state.ticket.id, `Bullpen: dependency ${dependency} is done, so the blocker was cleared and the ticket moved to Ready.${rerun}`);
@@ -89,9 +91,11 @@ function wasHandedBack(db: DatabaseSync, ticketId: string, dependency: string): 
     AND json_extract(payload, '$.result') = ? LIMIT 1`).get(ticketId, dependency, TRIAGE_RESULT) !== undefined;
 }
 
-async function handBackToTriage(deps: DependencyUnblockDeps, ticket: WorkbenchTicket, dependency: string): Promise<undefined> {
+async function handBackToTriage(deps: DependencyUnblockDeps, state: TicketState, dependency: string): Promise<undefined> {
+  const { ticket } = state;
   if (wasHandedBack(deps.db, ticket.id, dependency)) return undefined;
-  await deps.workbench.updateTicket(ticket.id, ticket.version, { status: NEEDS_SPEC_STATUS, blocker: null });
+  const overtaken = withdrawnBecause(`The ticket it waited on, ${dependency}, was cancelled, so the wait no longer applies; triage asks again if it still needs Kevin.`);
+  await deps.workbench.updateTicket(ticket.id, ticket.version, { status: NEEDS_SPEC_STATUS, blocker: null, ...whenOnKevinsList(state, overtaken) });
   try {
     await deps.workbench.comment(ticket.id, `Bullpen: the blocker task ${dependency} was cancelled, so this ticket went back to triage. Triage: decide whether it can go ahead without ${dependency}, needs changing, or is no longer wanted; ask Kevin only if you cannot tell.`, { type: 'note', to: 'Triage' });
   } catch (error) {

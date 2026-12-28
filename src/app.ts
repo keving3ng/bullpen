@@ -1266,7 +1266,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     redactor,
     notify: (notice) => notifier.notify(notice),
     ticketAnswers,
-    captureTap: async (data) => (isCaptureTap(data) ? (await capture.tap(data), true) : false),
+    captureTap: async (data, messageId) => (isCaptureTap(data) ? (await capture.tap(data, messageId), true) : false),
     approveTap,
   });
 
@@ -1338,7 +1338,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       notifier.markAnswered(tap.messageId);
       const triageTap = parseTriageTap(tap.data);
       if (triageTap !== undefined) {
-        enqueueTriageTap(triageTap);
+        enqueueTriageTap({ ...triageTap, messageId: tap.messageId });
         return;
       }
       if (isUndoTap(tap.data)) {
@@ -1351,7 +1351,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
         return;
       }
       if (isCaptureTap(tap.data)) {
-        enqueueTurn('capture_tap', () => capture.tap(tap.data));
+        enqueueTurn('capture_tap', () => capture.tap(tap.data, tap.messageId));
         return;
       }
       const text = buttonTapText(db, tap.data);

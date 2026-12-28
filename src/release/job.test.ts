@@ -733,14 +733,16 @@ test('BULLPEN-488: his tap on "Close them" closes each named ticket whose work i
   const askTap = parseAskTap(askButtonData(h.db));
   assert.ok(askTap);
   const closed: string[] = [];
+  const offList: unknown[] = [];
   const reports: string[] = [];
   const handler = createShippedCloseHandler({
     db: h.db, redactor: new Redactor(), now: () => new Date(START), notify: async (notice) => { reports.push(notice.text); },
     workbench: {
-      getTicketState: async (id: string) => ({ ticket: ticket(id, tickets[id]), claimActive: id === 'BULLPEN-130', blocker: undefined, retypedByAgent: false }),
+      getTicketState: async (id: string) => ({ ticket: ticket(id, tickets[id]), claimActive: id === 'BULLPEN-130', blocker: id === 'BULLPEN-95' ? { cause: 'user_input', reason: 'q', resolutionOwner: 'user' } : undefined, retypedByAgent: false }),
       updateTicket: async (id: string, _version: number, patch: Record<string, unknown>) => {
         if (id === 'BULLPEN-129') throw new WorkbenchError('conflict', 409);
         closed.push(`${id} ${String(patch['status'])}`);
+        offList.push(patch['off_kevin_list']);
         return ticket(id, tickets[id]);
       },
       comment: async () => {},
@@ -758,6 +760,7 @@ test('BULLPEN-488: his tap on "Close them" closes each named ticket whose work i
 
   await handler({ askTap }, tap);
   assert.deepEqual(closed, ['BULLPEN-95 done']);
+  assert.deepEqual(offList, [{ answer: { message_id: 1, words: 'Close them' } }], 'BULLPEN-711');
   assert.match(reports[0] ?? '', /^Closed as done: BULLPEN-95\.\nNot closed: BULLPEN-127 \(.*security.*\); BULLPEN-128 \(its work is not in the live release\); BULLPEN-129 \(Workbench answered 409\); BULLPEN-130 \(someone is working on it\)\.$/);
 });
 
@@ -1029,6 +1032,7 @@ test('BULLPEN-201: tickets stuck on the old per-ticket release questions leave t
   await h.beats(2);
   assert.deepEqual(confirmedIn(h.records), ['BULLPEN-127']);
   assert.deepEqual(h.updates.map((update) => [update.id, update.patch['status']]), [['BULLPEN-94', 'blocked'], ['BULLPEN-95', 'blocked']], 'BULLPEN-583: a release question Kevin was asked is not closed for him');
+  assert.deepEqual(h.updates.map((update) => /^The release wait no longer needs Kevin: Bullpen handed it to Leon to review\. /.test((update.patch['off_kevin_list'] as { withdrawn: string } | undefined)?.withdrawn ?? '')), [true, true], 'BULLPEN-711');
 });
 
 test('BULLPEN-236: a refused release stores its blocking findings for Leon, keeps them from Kevin, and a finding that blocks twice files a fix ticket', async () => {

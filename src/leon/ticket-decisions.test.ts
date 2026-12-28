@@ -703,3 +703,29 @@ test('BULLPEN-176: a blocked-ticket question gets the hand-off button from code,
   assert.match(refused.ok ? '' : refused.reason, /hand-off list/);
   assert.match(unblockRefusal(await labelled.deps.workbench.getTicketState('BULLPEN-62'), PROJECTS) ?? '', /handed off/);
 });
+
+test('BULLPEN-711: Kevin\'s answer goes with the write that takes the ticket off his list: the button label on a tap, his whole message when typed', async () => {
+  const cases: Array<[string, TurnOrigin, number, string]> = [
+    ['tap', { kind: 'kevin_telegram', messageId: 31, text: 'Kevin tapped option 2 of a question you asked him.', tapped: true }, 1, 'Container'],
+    ['typed', { kind: 'kevin_telegram', messageId: 32, text: 'BULLPEN-62: container' }, 1, 'BULLPEN-62: container'],
+    ['closing tap', { kind: 'kevin_telegram', messageId: 33, text: 'x', tapped: true }, 0, 'Cancel it'],
+  ];
+  for (const [name, origin, index, words] of cases) {
+    const { db, calls, deps } = setup();
+    const options = name === 'closing tap' ? ['Cancel it', 'Keep'] : OPTIONS;
+    const askId = storeAsk(db, { options, resolving: resolvingOptions(options, 'BULLPEN-62') });
+    const answer = answerFromTap(db, askId, index, NOW);
+    assert.ok(answer !== undefined, name);
+    await applyTicketAnswer(deps, origin, answer);
+    assert.deepEqual(calls.updates[0]?.[2]['off_kevin_list'], { answer: { message_id: origin.kind === 'kevin_telegram' ? origin.messageId : 0, words } }, name);
+  }
+});
+
+test('BULLPEN-711: an answer on a ticket the agent was to resolve sends no off_kevin_list', async () => {
+  const { db, calls, deps } = setup({ blocker: { cause: 'user_input', reason: BLOCKER_REASON, resolutionOwner: 'agent' } });
+  const answer = answerFromTap(db, storeAsk(db), 0, NOW);
+  assert.ok(answer !== undefined);
+  await applyTicketAnswer(deps, KEVIN, answer);
+  assert.equal(calls.updates.length, 1);
+  assert.equal('off_kevin_list' in (calls.updates[0]?.[2] ?? {}), false);
+});

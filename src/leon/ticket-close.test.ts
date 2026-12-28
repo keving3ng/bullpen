@@ -97,3 +97,24 @@ test('BULLPEN-650: a refused close from needs_spec puts the ticket back', async 
   await assert.rejects(h.close('done'), /refused/);
   assert.deepEqual(h.statuses, ['blocked', 'needs_spec']);
 });
+
+test('BULLPEN-711: a close from needs_spec sends the reason on the write that lifts its momentary wait, and on the take-back when refused', async () => {
+  for (const refused of [false, true]) {
+    const h = setup('needs_spec', (next) => refused && next === 'done');
+    const sent: unknown[] = [];
+    const write = h.deps.workbench.updateTicket;
+    h.deps.workbench.updateTicket = async (id, version, patch) => {
+      sent.push(patch['off_kevin_list']);
+      return write(id, version, patch);
+    };
+    const why = { answer: { message_id: 9, words: 'done T-1' } };
+    const closing = closeWithRecord(h.deps, await h.deps.workbench.getTicketState('T-1'), { status: 'done', actor: 'kevin', reason: 'done', offKevinList: why }, 'Reason.');
+    if (!refused) {
+      await closing;
+      assert.deepEqual(sent, [undefined, why]);
+      continue;
+    }
+    await assert.rejects(closing, /refused/);
+    assert.deepEqual(sent, [undefined, why, { withdrawn: 'Bullpen could not close the ticket, so it took back the wait it had only set for that close' }]);
+  }
+});
