@@ -33,6 +33,7 @@ interface World {
   comments: string[];
   started: string[];
   leonTurns: string[];
+  askReplies: string[];
   route: (message: OwnerMessage) => Promise<void>;
   tap: (data: string) => Promise<void>;
 }
@@ -45,6 +46,7 @@ function world(): World {
   const comments: string[] = [];
   const started: string[] = [];
   const leonTurns: string[] = [];
+  const askReplies: string[] = [];
   const notifier = createNotifier({ db, redactor, tz: 'UTC', now: () => NOW, send: async (text) => { sent.push(text); } });
   const latestQuestion = (id: string): string => {
     const row = db.prepare("SELECT id FROM events WHERE kind = 'triage' AND ticket = ? ORDER BY id DESC LIMIT 1").get(id);
@@ -61,13 +63,13 @@ function world(): World {
   });
   const typedStart = createTypedStartHandler({ db, now: () => NOW, tap: handleTap, notify: (notice) => notifier.notify(notice) });
   const leon = { handle: async (text: string, _origin: TurnOrigin): Promise<string> => { leonTurns.push(text); return 'leon reply'; } };
-  const route = createOwnerMessageRouter({ db, redactor, leon, notifier, typedStart, holds: { tz: 'UTC', now: () => NOW, lookupTicket: async () => 'exists' } });
+  const route = createOwnerMessageRouter({ db, redactor, leon, notifier, typedStart, ticketAnswers: async (reply) => { askReplies.push(reply.text); return undefined; }, holds: { tz: 'UTC', now: () => NOW, lookupTicket: async () => 'exists' } });
   const tap = async (data: string): Promise<void> => {
     const parsed = parseTriageTap(data);
     assert.ok(parsed, data);
     await handleTap(parsed);
   };
-  return { db, notifier, sent, updates, comments, started, leonTurns, route, tap };
+  return { db, notifier, sent, updates, comments, started, leonTurns, askReplies, route, tap };
 }
 
 function triageOutside(w: World, id: string, recommend: 'none' | 'Not now' = 'none'): string[] {
@@ -120,6 +122,19 @@ test('BULLPEN-452: a named yes starts nothing once Kevin said Not now, Leon aske
     await arrange(w, await showQuestion(w, 'POUR-4'));
     await w.route({ text: 'yes POUR-4', messageId: 70 });
     assert.deepEqual(w.started, [], name);
+  }
+});
+
+test('BULLPEN-467: a named yes after Leon asked again about the ticket reaches that newer question, whatever the start question said', async () => {
+  const cases: Array<[string, 'none' | 'Not now']> = [['no recommendation', 'none'], ['recommends Not now', 'Not now']];
+  for (const [name, recommend] of cases) {
+    const w = world();
+    await showQuestion(w, 'POUR-4', recommend);
+    w.db.prepare("INSERT INTO events (ts, actor, kind, ticket, payload) VALUES (?, 'leon', 'ask', 'POUR-4', '{}')").run(new Date().toISOString());
+    const sentBefore = w.sent.length;
+    await w.route({ text: 'yes POUR-4', messageId: 70 });
+    assert.deepEqual([w.askReplies, w.started], [['yes POUR-4'], []], name);
+    assert.doesNotMatch(w.sent.slice(sentBefore).join(' '), /tap a button/, name);
   }
 });
 

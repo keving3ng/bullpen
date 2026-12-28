@@ -66,7 +66,7 @@ export function typedStartOf(db: DatabaseSync, text: string, now: Date): TypedSt
   if (named.size > 0) {
     const starts = shown.filter((entry) => isStartQuestion(entry.question) && named.has(entry.question.ticket.toUpperCase()));
     const only = starts.length === 1 && named.size === 1 ? starts[0] : undefined;
-    if (only === undefined) return undefined;
+    if (only === undefined || askedSince(db, only.question)) return undefined;
     return yesMeansStart(db, only.question) ? startTap(only.question) : pointToButtons([only.question.ticket]);
   }
   const last = lastShown(db, shown);
