@@ -126,6 +126,8 @@ interface Setup {
   notes?: { changes: string[]; together?: string; looserRule?: string };
   during?: ((step: 'auth' | 'bundle' | 'run' | 'settle') => void) | undefined;
   beside?: boolean;
+  childDies?: AbortController;
+  revokeFailures?: number;
 }
 
 const RELEASE_WAIT: TicketBlocker = { cause: 'dependency', reason: 'merged', resolutionOwner: 'agent', resolutionAction: AWAITING_RELEASE_ACTION };
@@ -205,6 +207,7 @@ function setup(options: Setup = {}) {
   const autonomy = [...(options.autonomy ?? [true])];
   let accepted = options.accepted ?? true;
   let mintFailures = options.mintFailures ?? 0;
+  let revokeFailures = options.revokeFailures ?? 0;
   const deps: ReleaseJobDeps = {
     mantaTakesSideBranches: options.mantaTakesSideBranches ?? true,
     ...(options.followPollMs === undefined ? {} : { followPollMs: options.followPollMs }),
@@ -275,7 +278,13 @@ function setup(options: Setup = {}) {
         minted.push(anchor);
         return { id: 'cred-1', token: 'minted-secret' };
       },
-      revoke: async (id) => { revoked.push(id); },
+      revoke: async (id) => {
+        if (revokeFailures > 0) {
+          revokeFailures -= 1;
+          throw new KegError('keg is restarting', 503);
+        }
+        revoked.push(id);
+      },
     },
     workbench: {
       getTicket: async (id) => {
@@ -324,7 +333,8 @@ function setup(options: Setup = {}) {
         while (!signal.aborted && Date.now() < giveUpAt) await new Promise((resolve) => setTimeout(resolve, 2));
         return { step: 'self-deploy', code: 143, output: 'killed' };
       }
-      const swap = await input.awaitSwap?.(new AbortController().signal);
+      const swap = await input.awaitSwap?.(options.childDies?.signal ?? new AbortController().signal);
+      if (options.childDies?.signal.aborted === true) return { step: 'self-deploy', code: 1, output: 'self-deploy failed: the review process ended without a result' };
       if (swap?.go === false) return { step: 'self-deploy', code: 4, output: `self-deploy failed: not submitted: ${swap.reason}` };
       const outcome = options.outcomes?.shift() ?? options.outcome ?? OK_RUN;
       lastOk = options.outcomes === undefined || outcome.code === 0;
@@ -2586,4 +2596,26 @@ test('BULLPEN-675: short starts are admitted only early in a wait, while a run f
   active[0] = run('T-1', 'overpour');
   h.clock.now = new Date(START.getTime() + SHORT_START_WINDOW_MS);
   assert.equal(h.job.admitsShortStarts(), false, 'the window has closed');
+});
+
+test('BULLPEN-675: a swap wait that goes wrong is deferred, not retried at once, and no credential is left behind', async () => {
+  const cases: Array<[string, Setup, (h: ReturnType<typeof setup>, options: Setup) => void]> = [
+    ['the review process dies during the wait', { childDies: new AbortController() }, (_h, options) => options.childDies?.abort()],
+    ['the review credential cannot be revoked', { revokeFailures: 1 }, () => undefined],
+  ];
+  for (const [name, extra, during] of cases) {
+    const active = [run('T-1', 'overpour')];
+    const options: Setup = { activeRuns: active, beside: true, finishesFirst: DEPLOYING, accepted: false, ...extra };
+    const h = setup(options);
+    await h.job.tick();
+    const giveUpAt = Date.now() + 5_000;
+    while (!h.stages().includes('release_waiting') && Date.now() < giveUpAt) await new Promise((resolve) => setTimeout(resolve, 2));
+    during(h, options);
+    active.length = 0;
+    await h.job.runEnded();
+    await h.job.whenIdle();
+    await h.beats(2);
+    assert.deepEqual([h.runs.length, h.stages().includes('release_deferred'), h.minted.length], [1, true, 1], name);
+    assert.ok(h.revoked.length > 0, name);
+  }
 });

@@ -437,6 +437,7 @@ export class ReleaseJob {
   private sweptLeftovers = false;
   private beside = false;
   private submitting = false;
+  private closing = false;
   private swapDropped: string | undefined;
   private wakeSwapWait = new AbortController();
 
@@ -542,8 +543,17 @@ export class ReleaseJob {
     this.lookGate = undefined;
     this.lookUsage = undefined;
     if (this.busy === undefined) await this.lookOnce();
+    else if (this.beside) await this.reportStuckSafely();
     this.logSwapHoldCap();
     if (lookNumber > this.requestOpenedAfterLook) await this.reportRequest();
+  }
+
+  private async reportStuckSafely(): Promise<void> {
+    try {
+      await this.reportStuck();
+    } catch (error) {
+      this.event('error', { stage: 'release_stuck', message: errorMessage(error) });
+    }
   }
 
   private async sweepLeftovers(): Promise<void> {
@@ -581,6 +591,10 @@ export class ReleaseJob {
     } catch (error) {
       this.event('error', { stage: 'release', message: errorMessage(error) });
     }
+  }
+
+  refuseSubmits(): void {
+    this.closing = true;
   }
 
   async stop(): Promise<void> {
@@ -657,7 +671,7 @@ export class ReleaseJob {
     const active = this.waiting !== undefined || waitExpired ? this.deps.supervisor.activeRuns() : [];
     return releaseNowStatus({
       latest: latestReleaseSince(this.deps.db, request.requestedAt),
-      releasing: this.busy !== undefined,
+      releasing: this.busy !== undefined && this.waiting === undefined,
       earlierOpen: openRelease(this.deps.db) !== undefined,
       nothingToShip: this.lookGate === undefined ? undefined : NOTHING_GATES[this.lookGate],
       waitingForRuns: active.map((run) => run.ticket),
@@ -1123,8 +1137,9 @@ export class ReleaseJob {
     this.swapDropped = undefined;
     let current = credential.id;
     const awaitSwap = async (gone: AbortSignal): Promise<SwapAnswer> => {
-      this.swapDropped = await this.awaitSwapSlot(plan, gone);
-      if (this.swapDropped !== undefined) return { go: false, reason: this.swapDropped };
+      const problem = await this.awaitSwapSlot(plan, gone);
+      this.swapDropped = gone.aborted ? undefined : problem;
+      if (problem !== undefined) return { go: false, reason: problem };
       const fresh = await this.swapCredential(id, plan, current);
       current = fresh.id;
       return { go: true, kegToken: fresh.token };
@@ -1145,9 +1160,9 @@ export class ReleaseJob {
   }
 
   private async swapCredential(id: string, plan: Plan, old: string): Promise<{ id: string; token: string }> {
+    if (!(await this.revoke(id, old))) throw new Error('the Keg credential used for the review could not be revoked');
     const fresh = await this.deps.keg.mint(plan.anchor, `release-${id}-swap`);
     this.deps.redactor.register(fresh.token);
-    await this.revoke(id, old);
     setCredentialId(this.deps.db, id, fresh.id);
     return fresh;
   }
@@ -1173,6 +1188,7 @@ export class ReleaseJob {
       if (await this.pausedNow()) return AUTONOMY_PAUSED;
       if (this.urgentStop?.hasWork() === true) await this.urgentStop.listOrStopRuns();
       this.wakeSwapWait = new AbortController();
+      if (this.closing) return 'Bullpen is shutting down';
       if (!this.waitsForRuns(waiting)) return undefined;
       if (this.deps.now().getTime() - waiting.sinceMs >= RELEASE_WAIT_LIMIT_MS) return 'the runs did not end within the wait limit';
       await sleepUnlessAborted(pollMs, AbortSignal.any([this.abort.signal, gone, this.wakeSwapWait.signal]));
@@ -1180,7 +1196,7 @@ export class ReleaseJob {
   }
 
   private async changedSinceReview(plan: Plan): Promise<string | undefined> {
-    if (plan.candidate === undefined && (await this.deps.keg.liveCommit()) !== plan.base) return 'the live release changed since the review';
+    if ((await this.deps.keg.liveCommit()) !== plan.base) return 'the live release changed since the review';
     const readiness = kegReadiness(await this.deps.keg.selfDeploys());
     return readiness.kind === 'ok' ? undefined : `Keg is not ready (${readiness.kind})`;
   }
@@ -1939,16 +1955,18 @@ export class ReleaseJob {
     });
   }
 
-  private async revoke(id: string, credentialId: string): Promise<void> {
+  private async revoke(id: string, credentialId: string): Promise<boolean> {
     try {
       await this.deps.keg.revoke(credentialId);
       setCredentialId(this.deps.db, id, null);
+      return true;
     } catch (error) {
       this.event('error', {
         stage: 'release_revoke',
         release: id,
         message: errorMessage(error),
       });
+      return false;
     }
   }
 

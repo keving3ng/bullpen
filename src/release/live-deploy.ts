@@ -91,27 +91,34 @@ function isOtherUser(user: CoordUser): boolean {
   return user.uid !== 0 && user.uid !== process.getuid?.();
 }
 
-async function sweep(user: CoordUser): Promise<void> {
+export async function sweepTestUser(user: CoordUser): Promise<void> {
+  if (!isOtherUser(user)) return;
   await runAsCoord({ args: KILL_ALL_COORD_PROCESSES, cwd: '/', env: { PATH: process.env['PATH'] ?? '' }, timeoutMs: SWEEP_TIMEOUT_MS }, user, new AbortController().signal);
 }
 
 async function testCandidate(child: ChildProcess, command: CoordCommand, { user, sweepUser }: Pick<LiveDeployInput, 'user' | 'sweepUser'>, signal: AbortSignal): Promise<void> {
   const tests = await runAsCoord(command, user, signal);
-  if (sweepUser === true && user !== undefined && isOtherUser(user)) await sweep(user);
+  if (sweepUser === true && user !== undefined) await sweepTestUser(user);
   if (!child.connected) return;
   child.send({ kind: 'tested', passed: tests.code === 0, output: tests.output } satisfies ParentMessage, () => undefined);
 }
 
 export function workTimer(timeoutMs: number): { signal: AbortSignal; pause: () => void; resume: () => void } {
   const expired = new AbortController();
-  let cancel = (): void => undefined;
+  let remainingMs = timeoutMs;
+  let pause = (): void => undefined;
   const resume = (): void => {
-    const timer = abortAfter(timeoutMs);
+    const startedAt = Date.now();
+    const timer = abortAfter(remainingMs);
     timer.abort.signal.addEventListener('abort', () => expired.abort());
-    cancel = timer.cancel;
+    pause = () => {
+      timer.cancel();
+      remainingMs = Math.max(0, remainingMs - (Date.now() - startedAt));
+      pause = () => undefined;
+    };
   };
   resume();
-  return { signal: expired.signal, pause: () => cancel(), resume };
+  return { signal: expired.signal, pause: () => pause(), resume };
 }
 
 async function answerSwap(child: ChildProcess, awaitSwap: () => Promise<SwapAnswer>, work: ReturnType<typeof workTimer>): Promise<void> {

@@ -4,7 +4,7 @@ import type { CoordUser } from '../config.js';
 import { copyCoordFile } from '../coordinator/guarded-push.js';
 import { COORD_DIR_MODE, RUNS_DIR_MODE } from '../coordinator/paths.js';
 import type { FsOps } from '../fs-ops.js';
-import { runLiveDeploy } from './live-deploy.js';
+import { runLiveDeploy, sweepTestUser } from './live-deploy.js';
 import type { LooseningNotice, SwapAnswer } from './live-deploy.js';
 import type { ReviewerReport } from '../selfdeploy/reviewer-billing.js';
 import { runAsCoord } from './run-as.js';
@@ -119,6 +119,7 @@ function prepareDir(fs: FsOps, input: ReleaseRunInput, paths: ReleasePaths, user
 export async function runReleaseSelfDeploy(fs: FsOps, input: ReleaseRunInput): Promise<ReleaseRunOutcome> {
   const paths = releasePaths(input.dataDir, input.releaseId);
   const user = input.testUser ?? input.user;
+  if (input.testUser !== undefined) await sweepTestUser(input.testUser);
   prepareDir(fs, input, paths, user);
   const base = { ...inheritedEnv(paths.home), ...(input.testUser === undefined ? {} : { TMPDIR: join(paths.candidate, TMP_DIR_NAME) }) };
   const clone = await runAsCoord(
