@@ -1282,7 +1282,7 @@ Where the container's address changes on each deploy (several Docker networks), 
 | `github-token-beckwith` | The only GitHub credential a beckwith run gets. Make it read-only |
 
 A run goes to beckwith only when sprint mode is on, the project is listed, beckwith asked for work with a built image in
-the last minute, fewer than 3 runs are active there, it is not backing off after runs that never started, usage pacing
+the last minute, fewer than 4 runs are active there, it is not backing off after runs that never started, usage pacing
 allows a run and both beckwith secrets are saved and differ from the project's own. It is decided once, at dispatch, and
 kept on the run row. Otherwise the run is dispatched as before. Its job carries those two secrets and no `KEG_` variable
 (BULLPEN-657). A beckwith run counts against neither the local run limit nor the directive run ceiling, and a full Jonas

@@ -10,7 +10,7 @@ import { BECKWITH } from './launchers.js';
 import type { RemoteRuntime } from './remote-attempt.js';
 
 const POLL_FRESH_MS = 60_000;
-const MAX_ACTIVE_RUNS = 3;
+const MAX_ACTIVE_RUNS = 4;
 const REPORT_WORK_TYPES: ReadonlySet<string> = new Set(['research', 'proposal']);
 const CODE_WORK_TYPES: ReadonlySet<string> = new Set(['planned', 'experimental']);
 const CLAUDE_ENV = 'CLAUDE_CODE_OAUTH_TOKEN';

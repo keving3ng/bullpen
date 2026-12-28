@@ -73,7 +73,7 @@ function busy(count: number): (h: Harness) => void {
 
 test('BULLPEN-657: a research or proposal ticket in sprint goes to beckwith with its two secrets and nothing else', async (t) => {
   for (const workType of ['research', 'proposal']) {
-    const { queued, local } = await dispatchResearch(t, { workType, prepare: busy(2) });
+    const { queued, local } = await dispatchResearch(t, { workType, prepare: busy(3) });
     assert.equal(local, 0, workType);
     assert.deepEqual(queued.map((run) => run.target), ['beckwith'], workType);
     const [{ job } = { job: undefined }] = queued;
@@ -92,7 +92,7 @@ test('BULLPEN-657: a run that does not qualify for beckwith runs where it runs t
     ['coding ticket', { workType: 'planned' }],
     ['unlisted project', { options: { beckwithProjects: ['other'] } }],
     ['nothing listed', { options: { beckwithProjects: undefined } }],
-    ['three already there', { prepare: busy(3) }],
+    ['four already there', { prepare: busy(4) }],
     ['no beckwith claude secret', { options: { missingSecrets: ['claude-oauth-token-beckwith'] } }],
     ['no beckwith github secret', { options: { missingSecrets: ['github-token-beckwith'] } }],
     ['beckwith cannot start containers', { prepare: (h) => { busy(1)(h); recordAgentRunLost(h.db, 'busy-0', 'no container started'); } }],
