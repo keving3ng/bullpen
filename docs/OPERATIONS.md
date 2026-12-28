@@ -2379,8 +2379,9 @@ A ticket starts by the rule only when all of this holds; anything else asks Kevi
 - **The check.** A separate Opus query with no tools but its verdict reads the current text as untrusted data and answers
   `ordinary`, `sensitive` or `unclear`. Sensitive is anything that touches Kevin's list: money, player data, logins,
   secrets, access rules, deleting data, installs on Jonas or Manta, anything public for the first time, product direction,
-  or anything that could weaken a protection he keeps (tests, review and guarded push, creator trust, holds and denials,
-  the approvals he still gives, and this check with its fixed rules). Other changes to Bullpen's and Workbench's own code,
+  or anything that could weaken a protection he keeps (tests, review and guarded push, reviewer and agent instructions,
+  agent run limits, untrusted-text fencing, closing or shipping without him, creator trust, holds, denials, pause and
+  stop, the approvals he still gives, and this check with its fixed rules). Other changes to Bullpen's and Workbench's own code,
   including other work on what starts or ships, are `ordinary` (BULLPEN-715).
   Only `ordinary` starts.
 
