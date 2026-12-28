@@ -766,17 +766,29 @@ test('BULLPEN infra path: an unattended start needs no tap only for Kevin\'s own
   }
 });
 
-test('BULLPEN-669: a stop during delivery is refused as too late, never reported as stopped', async () => {
-  const stops: Promise<string>[] = [];
-  const h: Harness = deniedHarness({
-    onGuardedPush: () => {
+test('BULLPEN-669: a stop during delivery either prevents the push or is refused as too late', async () => {
+  for (const [name, hook, answer, ended, pushed] of [
+    ['before the push', 'onGuardedPush', /^stopped$/, ['stopped', 'blocked'], false],
+    ['after the push started', 'onPushStarted', /too late to stop run/, ['done', 'done'], true],
+  ] as const) {
+    const stops: Promise<string>[] = [];
+    let hasPushed = false;
+    const stop = async (): Promise<void> => {
       const runId = h.sup.activeRuns()[0]?.runId ?? '';
       stops.push(h.sup.stop(runId, 'Kevin said so').then(() => 'stopped', (error: unknown) => String(error)));
-    },
-  });
-  const runId = await dispatchAndWait(h);
-  assert.match(await (stops[0] ?? Promise.resolve('never asked')), /too late to stop run/);
-  assert.deepEqual([h.runRow(runId)?.['status'], patches(h).at(-1)?.['status']], ['done', 'done']);
+    };
+    const h: Harness = deniedHarness({
+      confirmsBeforePush: true,
+      onGuardedPush: hook === 'onGuardedPush' ? stop : undefined,
+      onPushStarted: async () => {
+        hasPushed = true;
+        if (hook === 'onPushStarted') await stop();
+      },
+    });
+    const runId = await dispatchAndWait(h);
+    assert.match(await (stops[0] ?? Promise.resolve('never asked')), answer, name);
+    assert.deepEqual([h.runRow(runId)?.['status'], patches(h).at(-1)?.['status'], hasPushed], [...ended, pushed], name);
+  }
 });
 
 test('BULLPEN-662: a run that reported done but was blocked at delivery is not listed under Done today', async () => {

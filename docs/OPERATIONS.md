@@ -3247,9 +3247,9 @@ be configured. Code: `src/office/world-details.ts`, `src/office/world-details-pu
   if it had not finished, and an open pull request is watched again.
 - One run: ask Leon on Telegram to stop it (the `stop_coordinator` tool). The coordinator's
   process group gets SIGTERM, then SIGKILL after 10 s; the ticket is blocked with
-  `Run stopped: <reason>` and stays there until someone moves it back to Ready. Once the coordinator has ended and
-  Bullpen is delivering its result (guarded push, live check), the stop is refused as too late and nothing changes
-  (BULLPEN-669). A shutdown still stops delivery, which resumes at the next start.
+  `Run stopped: <reason>` and stays there until someone moves it back to Ready. After the coordinator has ended, only a run
+  whose push Bullpen itself has not started can still be stopped: nothing is pushed and the ticket is blocked.
+  Anything later is refused as too late (BULLPEN-669). A shutdown still stops delivery, which resumes at the next start.
 - A work folder that is kept because its unpushed commits could not be saved loses its installed packages (ignored
   `node_modules`) when the run whose coordinator worked in it ends; everything else stays. Folders kept by earlier
   runs, including ones the startup sweep or a later run's setup finds, are not stripped (BULLPEN-699). A folder that

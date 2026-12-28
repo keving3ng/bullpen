@@ -103,6 +103,7 @@ export interface FakeOptions {
   guardedOutcome?: GuardedPushOutcome;
   onGuardedPush?: () => void | Promise<void>;
   onPushStarted?: () => Promise<void>;
+  confirmsBeforePush?: boolean;
   beforeUpdate?: () => Promise<void>;
   afterUpdate?: () => Promise<void>;
   onComment?: () => Promise<void>;
@@ -683,6 +684,7 @@ export function makeHarness(options: FakeOptions): Harness {
   const guardedPush = async (input: GuardedPushInput): Promise<GuardedPushOutcome> => {
     guardedInputs.push(input);
     await options.onGuardedPush?.();
+    if (options.confirmsBeforePush === true && (await input.confirmClaim()) !== 'held') return { kind: 'failed', message: 'claim not confirmed' };
     input.beforePush?.({ commit: 'e'.repeat(40), base: MAIN_BEFORE, count: 1 });
     await options.onPushStarted?.();
     if (options.writesHeldBundle === true && input.heldBundlePath !== undefined) {

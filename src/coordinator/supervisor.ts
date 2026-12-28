@@ -484,6 +484,7 @@ interface ActiveRun {
   commands: RunCommands;
   suiteRuns: SuiteRuns;
   coordinatorEnded: boolean;
+  deliveryCommitted: boolean;
   attemptsSaved: number;
   outputCutShort: boolean;
   stage: string;
@@ -1084,9 +1085,32 @@ export class Supervisor {
     const owing = this.retrying.get(runId) ?? this.active.get(runId);
     if (owing?.openRouterRetry !== undefined && owing.apiCreditUsedUp && reason !== SHUTDOWN_REASON) return this.stopOwingRetry(owing, reason);
     const run = this.requireRun(runId);
-    if (reason !== SHUTDOWN_REASON && run.coordinatorEnded) throw new Error(`too late to stop run ${runId}: its coordinator has ended and Bullpen is delivering the result. Nothing was stopped`);
-    this.terminate(run, reason === SHUTDOWN_REASON ? { kind: 'shutdown' } : { kind: 'stopped', reason });
+    if (reason === SHUTDOWN_REASON) {
+      this.terminate(run, { kind: 'shutdown' });
+      await run.finished;
+      return;
+    }
+    if (run.coordinatorEnded) return this.stopDelivery(run, reason);
+    this.terminate(run, { kind: 'stopped', reason });
     await run.finished;
+  }
+
+  private async stopDelivery(run: ActiveRun, reason: string): Promise<void> {
+    const tooLate = new Error(`too late to stop run ${run.runId}: its work is already pushed or its result is already being written. Nothing was stopped`);
+    if (!hasGuardedPush(run.project) || run.deliveryCommitted) throw tooLate;
+    this.terminate(run, { kind: 'stopped', reason });
+    if (run.termination !== undefined) this.saveFact(run, 'finishingBegun', run.termination);
+    await run.finished;
+    if (this.runStatus(run.runId) !== FINAL_STATUS.stopped) throw tooLate;
+  }
+
+  private runStatus(runId: string): unknown {
+    return this.deps.db.prepare('SELECT status FROM runs WHERE id = ?').get(runId)?.['status'];
+  }
+
+  private stopBeforePush(run: ActiveRun): Decision | undefined {
+    if (run.deliveryCommitted || run.termination?.kind !== 'stopped') return undefined;
+    return run.termination;
   }
 
   private async stopOwingRetry(run: ActiveRun, reason: string): Promise<void> {
@@ -1422,6 +1446,7 @@ export class Supervisor {
       commands: new RunCommands(),
       suiteRuns: new SuiteRuns(),
       coordinatorEnded: false,
+      deliveryCommitted: false,
       attemptsSaved: 0,
       outputCutShort: false,
       stage: 'setup',
@@ -1778,7 +1803,8 @@ export class Supervisor {
       else await this.handToAwaiting(run, end.record, end.step);
       return;
     }
-    const pushed = hasGuardedPush(run.project) && end.decision.kind === 'done' ? await this.pushGuarded(run, end.decision) : end.decision;
+    const attempted = hasGuardedPush(run.project) && end.decision.kind === 'done' && this.stopBeforePush(run) === undefined ? await this.pushGuarded(run, end.decision) : end.decision;
+    const pushed = this.stopBeforePush(run) ?? attempted;
     const shipped = bullpenPushes ? awaitingRelease(run.project, pushed) : pushed;
     const delivered = hasGuardedPush(run.project) ? await this.fileRequestedProposal(run, shipped) : shipped;
     this.saveFact(run, 'deliveredDecision', delivered);
@@ -2023,7 +2049,10 @@ export class Supervisor {
         const halted = run.termination?.kind === 'stopped' || run.termination?.kind === 'healing_blocked' || run.termination?.kind === 'lost_claim';
         return claim === 'held' && halted ? 'unconfirmed' : claim;
       },
-      beforePush: (push) => saveRunFact(this.deps.db, this.deps.redactor, run.runId, 'pushIntent', push),
+      beforePush: (push) => {
+        saveRunFact(this.deps.db, this.deps.redactor, run.runId, 'pushIntent', push);
+        run.deliveryCommitted = true;
+      },
     };
   }
 
