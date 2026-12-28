@@ -5,11 +5,9 @@ export const BECKWITH_REFUSED_PROJECTS: ReadonlySet<string> = new Set([
 ]);
 export const BECKWITH_REFUSED_WORKBENCH_PROJECTS: ReadonlySet<string> = new Set(['bullpen', 'bench', 'agentconfig', 'infra']);
 
-export const BECKWITH_EXTRA_PROJECT_NAMES: ReadonlySet<string> = new Set(['bullpen', 'workbench']);
-
 export const BECKWITH_DENIED_PATHS: readonly string[] = [
   '.github/**', '**/AGENTS.md', '**/CLAUDE.md', '**/CLAUDE.local.md', '**/.claude/**', '**/.mcp.json',
-  '**/Dockerfile', '**/Dockerfile.*', '**/*.Dockerfile', '**/docker-compose*', '**/compose.yml', '**/compose.yaml',
+  '**/Dockerfile', '**/Dockerfile.*', '**/*.Dockerfile', '**/docker-compose*', '**/compose.yml', '**/compose.yaml', '**/keg.json', '**/.dockerignore',
 ];
 
 export function beckwithProjectOf(project: ProjectConfig): ProjectConfig {

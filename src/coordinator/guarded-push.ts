@@ -1,5 +1,8 @@
 import { closeSync, constants, existsSync, fstatSync, mkdtempSync, openSync, readSync, renameSync, rmSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
+import type { GitIdentity } from '../config.js';
+import { RELEASE_TICKET_PREFIX } from '../release/plan.js';
+import { ticketsNamedBy } from '../selfdeploy/scope-check.js';
 import type { ClaimConfirmation } from './claim-lease.js';
 import { deniedMatches } from './denied-paths.js';
 import { parseRawDiff } from './docs-guard.js';
@@ -34,9 +37,15 @@ export interface GuardedPushInput {
   deniedPatterns: readonly string[];
   heldBundlePath?: string;
   returnedBundlePath?: string | undefined;
+  returnedOwner?: ReturnedOwner | undefined;
   sideBranch?: { pushAuthEnv: () => Promise<Record<string, string>>; lastPushed: string | undefined };
   beforePush?: (push: PushIntent) => void;
   confirmClaim: () => Promise<ClaimConfirmation>;
+}
+
+export interface ReturnedOwner {
+  ticket: string;
+  identity: GitIdentity;
 }
 
 export interface PushIntent {
@@ -150,6 +159,21 @@ async function sideBranchLease(git: ReadGit, input: GuardedPushInput, commit: st
   return `--force-with-lease=${input.targetRef}:${current}`;
 }
 
+async function refuseForeignCommits(git: ReadGit, range: string, owner: ReturnedOwner | undefined): Promise<void> {
+  if (owner === undefined) throw new StepError('returned commits have no ticket to belong to');
+  const listed = await git(['log', '-z', '--format=%an%n%ae%n%cn%n%ce%n%s', range], 'git log of the run\'s authors');
+  const prefix = owner.ticket.slice(0, owner.ticket.lastIndexOf('-'));
+  const { name, email } = owner.identity;
+  for (const entry of listed.split('\0').filter((record) => record !== '')) {
+    const [authorName, authorEmail, committerName, committerEmail, subject = ''] = entry.split('\n');
+    if (authorName !== name || committerName !== name || authorEmail !== email || committerEmail !== email) {
+      throw new StepError('a returned commit is not authored and committed with the identity Bullpen gave the run');
+    }
+    const named = [...new Set([prefix, RELEASE_TICKET_PREFIX].flatMap((each) => ticketsNamedBy(subject, each)))];
+    if (named.length !== 1 || named[0] !== owner.ticket) throw new StepError(`a returned commit subject must name ${owner.ticket} and no other ticket`);
+  }
+}
+
 async function refuseUnsafeSidePush(git: ReadGit, paths: readonly string[], revisions: readonly string[]): Promise<void> {
   if (paths.length === 0) throw new StepError('the run committed no change to push');
   const running = await workflowsRunningOnSideBranch(git, revisions);
@@ -198,6 +222,7 @@ export async function guardedPush(input: GuardedPushInput): Promise<GuardedPushO
       keep();
       return { kind: 'denied', commit, base, paths, matches };
     }
+    if (returned !== undefined) await refuseForeignCommits((args, what) => git(args, what), `${base}..${commit}`, input.returnedOwner);
     if (side !== undefined) await refuseUnsafeSidePush((args, what) => git(args, what), paths, [FRESH_MAIN_REF, CANDIDATE_REF]);
     const lease = side === undefined ? [] : [await sideBranchLease(git, input, commit, side.lastPushed, input.authEnv)];
     const pushAuthEnv = side === undefined ? input.authEnv : await side.pushAuthEnv();

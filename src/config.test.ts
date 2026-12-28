@@ -724,14 +724,3 @@ test('BULLPEN-656: BULLPEN_BECKWITH_PROJECTS is unset by default and lists only 
   }
   assert.throws(() => loadConfig({ ...FULL_ENV, BULLPEN_BECKWITH_PROJECTS: 'site' }, json), ConfigError);
 });
-
-test('BULLPEN-661: only BULLPEN_BECKWITH_EXTRA_PROJECTS lets bullpen and workbench onto beckwith', () => {
-  const listener = { BULLPEN_AGENT_BIND: 'auto', BULLPEN_AGENT_SOURCES: '172.18.0.0/24' };
-  const served = { ...BASE_PROJECT, deploy: { kind: 'keg', keg_service: 's', command: ['d'] }, health_url: 'https://s.example/' };
-  const json = projectsFor([{ ...served, name: 'bullpen', workbench_project: 'bullpen' }, { ...served, name: 'workbench', workbench_project: 'bench' }, { ...BASE_PROJECT, name: 'site', deploy: { kind: 'none' } }]);
-  assert.equal('beckwithExtraProjects' in loadConfig({ ...FULL_ENV, ...listener }, json), false);
-  assert.deepEqual(loadConfig({ ...FULL_ENV, ...listener, BULLPEN_BECKWITH_EXTRA_PROJECTS: 'bullpen,workbench' }, json).beckwithExtraProjects, ['bullpen', 'workbench']);
-  for (const name of ['bullpen', 'workbench']) assert.throws(() => loadConfig({ ...FULL_ENV, ...listener, BULLPEN_BECKWITH_PROJECTS: name }, json), ConfigError, name);
-  assert.throws(() => loadConfig({ ...FULL_ENV, ...listener, BULLPEN_BECKWITH_EXTRA_PROJECTS: 'site' }, json), ConfigError);
-  assert.throws(() => loadConfig({ ...FULL_ENV, BULLPEN_BECKWITH_EXTRA_PROJECTS: 'bullpen' }, json), ConfigError);
-});

@@ -36,7 +36,6 @@ export interface BeckwithTarget {
 interface BeckwithDeps {
   db: DatabaseSync;
   projects: readonly string[];
-  extraProjects: readonly string[];
   guardedReady: boolean;
   runtime: RemoteRuntime | undefined;
   readSecret: (name: BeckwithSecretName | 'claude-oauth-token' | GithubTokenSecretName) => Promise<string | undefined>;
@@ -47,7 +46,7 @@ export class BeckwithPlacement {
   constructor(private readonly deps: BeckwithDeps) {}
 
   considers(projectName: string): boolean {
-    return this.deps.runtime !== undefined && (this.deps.projects.includes(projectName) || this.deps.extraProjects.includes(projectName));
+    return this.deps.runtime !== undefined && this.deps.projects.includes(projectName);
   }
 
   targetFor(project: ProjectConfig, workType: string | undefined): BeckwithTarget | undefined {
@@ -75,7 +74,6 @@ export class BeckwithPlacement {
 
   private takesCode(project: ProjectConfig): boolean {
     if (!this.deps.guardedReady || project.kind === 'docs' || project.sideBranch === true || project.prototype !== undefined) return false;
-    if (this.deps.extraProjects.includes(project.name)) return true;
     if (project.deploy.kind === 'keg') return false;
     return project.deploy.kind === 'none' || deliveryModeOf(project) === 'pr';
   }

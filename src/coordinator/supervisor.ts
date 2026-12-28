@@ -640,7 +640,7 @@ export class Supervisor {
   private createBeckwithPlacement(): BeckwithPlacement {
     const { db, config, containerRuns, now } = this.deps;
     return new BeckwithPlacement({
-      db, now, runtime: containerRuns, projects: config.beckwithProjects ?? [], extraProjects: config.beckwithExtraProjects ?? [],
+      db, now, runtime: containerRuns, projects: config.beckwithProjects ?? [],
       guardedReady: config.coordUser !== undefined && config.guardedCoordUser !== undefined, readSecret: (name) => this.savedSecret(name),
     });
   }
@@ -1977,6 +1977,7 @@ export class Supervisor {
       trustedGit: this.trustedGit,
       opener: this.deps.githubPullOpener,
       githubToken: (project) => this.secret(githubTokenSecretOf(project)),
+      gitIdentity: this.deps.config.gitIdentity,
       branchToken: () => this.secret(INFRA_BRANCH_TOKEN_SECRET),
       lastSidePush: (ticketId, branch) => lastSidePush(this.deps.db, ticketId, branch),
       checkParentDir: () => this.guardedCheckParentDir(),

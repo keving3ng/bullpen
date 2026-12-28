@@ -47,6 +47,14 @@ export function saveAgentRunTarget(db: DatabaseSync, id: string, target: string)
   db.prepare('UPDATE agent_runs SET launcher_target = ? WHERE id = ?').run(target, id);
 }
 
+export function saveAgentRunTakesCommits(db: DatabaseSync, id: string): void {
+  db.prepare('UPDATE agent_runs SET takes_commits = 1 WHERE id = ?').run(id);
+}
+
+export function agentRunTakesCommits(db: DatabaseSync, id: string): boolean {
+  return db.prepare('SELECT takes_commits FROM agent_runs WHERE id = ?').get(id)?.['takes_commits'] === 1;
+}
+
 export function findAgentRun(db: DatabaseSync, id: string): AgentRunRow | undefined {
   const row = db.prepare(`SELECT ${COLUMNS} FROM agent_runs WHERE id = ?`).get(id);
   return row === undefined ? undefined : rowOf(row);

@@ -105,21 +105,6 @@ test('BULLPEN-661: coding goes to beckwith only where Bullpen pushing deploys no
   }
 });
 
-test('BULLPEN-661: an extra project goes to beckwith despite its deploy, and a pushed self-deploy project waits for the next release', async (t) => {
-  const { h, queued } = await dispatch(t, {
-    overpourDeploy: SELF_DEPLOY_PROJECT_DEPLOY, beckwithProjects: undefined, beckwithExtraProjects: ['overpour'],
-    gitResult: (args) => {
-      if (args.includes('merge-base')) return { code: 0, stdout: '3'.repeat(40) };
-      if (args.includes('rev-parse')) return { code: 0, stdout: 'e'.repeat(40) };
-      if (args.includes('log')) return { code: 0, stdout: ':100644 100644 a b M\0src/a.ts\0' };
-      return args.includes('rev-list') ? { code: 0, stdout: '0' } : undefined;
-    },
-  });
-  assert.equal(queued.length, 1);
-  assert.equal(h.guardedInputs.length, 1);
-  assert.match(String(lastBlocker(h)['reason']), /Bullpen pushed the change to main and it ships with the next release/);
-});
-
 test('BULLPEN-657: a full jonas does not stop a beckwith dispatch', async (t) => {
   const { queued } = await dispatch(t, { ticketFields: { workType: 'research' } }, running(null));
   assert.equal(queued.length, 1);

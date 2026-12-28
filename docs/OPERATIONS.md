@@ -1270,14 +1270,13 @@ Saved run output is dropped two weeks after it arrived, once the run has ended.
 
 ### The second launcher, beckwith (BULLPEN-656, off by default)
 
-beckwith is a second, less trusted machine. With `BULLPEN_BECKWITH_PROJECTS` and `BULLPEN_BECKWITH_EXTRA_PROJECTS` empty nothing below is read or changes.
+beckwith is a second, less trusted machine. With `BULLPEN_BECKWITH_PROJECTS` empty nothing below is read or changes.
 Where the container's address changes on each deploy (several Docker networks), set `BULLPEN_AGENT_BIND=auto` and make
 `BULLPEN_AGENT_SOURCES` the one network the TLS proxy shares with Bullpen.
 
 | Variable or vault secret | Meaning |
 |---|---|
 | `BULLPEN_BECKWITH_PROJECTS` | Projects that may run there. Same rules as `BULLPEN_CONTAINER_PROJECTS`, and never `bullpen`, `infra`, `workbench`, `kegclaude`, `boardroom`, `coffer`, `jem`, `jem-site`, `vball-tracker`, `keg-discord` or `keg-config`. Needs `BULLPEN_AGENT_BIND` and `BULLPEN_AGENT_SOURCES` |
-| `BULLPEN_BECKWITH_EXTRA_PROJECTS` | Default empty. Accepts only `bullpen` and `workbench` (anything else stops the start). Makes them eligible for research and coding on beckwith despite the never-list and the deploy rule below |
 | `agent-launcher-token-beckwith` | The launcher's own login. Missing, or equal to `agent-launcher-token`: beckwith cannot log in |
 | `claude-oauth-token-beckwith` | The only Claude credential a beckwith run gets |
 | `github-token-beckwith` | The only GitHub credential a beckwith run gets. Make it read-only |
@@ -1291,19 +1290,15 @@ does not stop its dispatch; the usage limits still apply. It never uses API cred
 
 Research and proposal tickets may go for any listed project; beckwith's commits are dropped. Planned and experimental
 (coding) tickets go only for a `code` project whose deploy is `none`, or whose `delivery_mode` is `pr` without a Keg
-deploy, plus the extra projects, and only with `BULLPEN_GUARDED_COORD_UID/GID` set (BULLPEN-661). Such a run is marked
+deploy, and only with `BULLPEN_GUARDED_COORD_UID/GID` set (BULLPEN-661). Such a run is marked
 "Bullpen pushes": it gets the guarded lifecycle (commit, never push), and Bullpen checks the returned bundle in its own
 fresh repository before pushing with its own token. The bundle is never applied to a worktree or clone on Jonas. Besides
 the project's `denied_paths`, `.github/**`, `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, `.claude/**`, `.mcp.json`,
-Dockerfiles and compose files at any depth, hidden files and folders (except `.gitignore`, `.dockerignore` and `.env.example`), instruction files, non-ASCII paths, symlinks and submodules are refused. A refused or unpushable commit is kept
-only as a bundle under `${data}/guarded-push` (not as a held branch). On the `bullpen` project a pushed change blocks as
-waiting for the next release, which reviews and ships it.
-
-Review before live: a `bullpen` commit goes live only through the release job, whose reviewer can refuse it. That job
-runs the candidate's `npm test` beside the review, so the code executes on Jonas before the verdict. A `workbench`
-commit is pushed to main unreviewed and blocks for an operator, who releases it only after an independent review; no
-code enforces that review. Other listed projects get no review from Bullpen: their eligibility rule is that a push to
-main deploys nothing.
+Dockerfiles, compose files, `keg.json` and `.dockerignore` at any depth, hidden files and folders (except `.gitignore` and `.env.example`), instruction files, non-ASCII paths, symlinks and submodules are refused. A refused or unpushable commit is kept
+only as a bundle under `${data}/guarded-push` (not as a held branch). 
+Every returned commit must be authored and committed with the identity Bullpen gave the run, and its subject must name
+the run's ticket and no other. `bullpen` and `workbench` are never eligible: they wait for a review on Jonas before the
+push. Other listed projects get no review from Bullpen: their eligibility rule is that a push to main deploys nothing.
 
 The guarded-run exclusivity does not apply between beckwith runs, or between them and normal local runs: no agent of
 theirs runs on Jonas. A local `denied_paths` or prototype run still starts only when nothing at all is active, and no

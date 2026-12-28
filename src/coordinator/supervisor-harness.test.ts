@@ -129,7 +129,6 @@ export interface FakeOptions {
   containerProjects?: string[];
   git?: GitRunner;
   beckwithProjects?: string[] | undefined;
-  beckwithExtraProjects?: string[];
   guardedExec?: CoordExec;
   containerRuns?: (db: DatabaseSync, redactor: Redactor) => RemoteRuntime;
   liveCoordExec?: boolean;
@@ -566,7 +565,6 @@ export function makeHarness(options: FakeOptions): Harness {
     reroute: { mode: 'off', agents: [] },
     ...(options.containerProjects === undefined ? {} : { containerProjects: options.containerProjects }),
     ...(options.beckwithProjects === undefined ? {} : { beckwithProjects: options.beckwithProjects }),
-    ...(options.beckwithExtraProjects === undefined ? {} : { beckwithExtraProjects: options.beckwithExtraProjects }),
     projects: [
       {
         name: 'overpour',

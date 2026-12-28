@@ -16,6 +16,8 @@ import {
   saveAgentRecords,
   saveAgentRunImage,
   saveAgentRunTarget,
+  agentRunTakesCommits,
+  saveAgentRunTakesCommits,
   startAgentRun,
 } from '../../store/agent-runs.js';
 import type { AgentRunRow } from '../../store/agent-runs.js';
@@ -100,7 +102,6 @@ interface Context {
   jobs: Map<string, Job>;
   readyPolls: Map<string, number>;
   sentCommits: Set<string>;
-  takesCommits: Set<string>;
 }
 
 function hashToken(token: string): string {
@@ -259,7 +260,7 @@ async function lost(context: Context, request: IncomingMessage, runId: string): 
 
 function confineRecord(context: Context, run: AgentRunRow, record: AgentRecord): AgentRecord {
   if (run.target !== BECKWITH || record.kind !== 'exit' || record.files === undefined) return record;
-  return { ...record, files: confineFiles(record.files, { sentCommits: context.sentCommits.has(run.id), takesCommits: context.takesCommits.has(run.id) }) };
+  return { ...record, files: confineFiles(record.files, { sentCommits: context.sentCommits.has(run.id), takesCommits: agentRunTakesCommits(context.db, run.id) }) };
 }
 
 function redactRecord(redactor: Redactor, record: AgentRecord): AgentRecord {
@@ -355,7 +356,7 @@ function queueRun(context: Context, { runId, imageDigest, job, target, takesComm
   insertAgentRun(context.db, runIdSchema.parse(runId), imageDigest === undefined ? '' : imageDigestSchema.parse(imageDigest), context.now());
   if (target !== undefined) saveAgentRunTarget(context.db, runId, target);
   context.jobs.set(runId, held);
-  if (takesCommits) context.takesCommits.add(runId);
+  if (takesCommits) saveAgentRunTakesCommits(context.db, runId);
   if (held.workspace?.bundle !== undefined) context.sentCommits.add(runId);
 }
 
@@ -377,7 +378,6 @@ export function createAgentIntake(deps: AgentIntakeDeps): AgentIntake {
     jobs: new Map(),
     readyPolls: new Map(),
     sentCommits: new Set(),
-    takesCommits: new Set(),
   };
   recordUnstartedAgentRunsLost(context.db, LOST_IN_RESTART);
   return {

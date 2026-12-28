@@ -351,7 +351,7 @@ interface LateBindings {
 }
 
 export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
-  const beckwithNames = new Set([...(config.beckwithProjects ?? []), ...(config.beckwithExtraProjects ?? [])]);
+  const beckwithNames = new Set(config.beckwithProjects ?? []);
   const guardedProjects = config.projects.filter((project) => hasGuardedPush(project) || beckwithNames.has(project.name)).map((project) => project.name);
   const layoutProblems = prepareDataDirs(config.dataDir, config.coordUser, realFsOps, config.projects.map((project) => project.name), {
     user: config.guardedCoordUser,

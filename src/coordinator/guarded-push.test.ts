@@ -14,6 +14,8 @@ const git = createGitRunner();
 const IDENTITY = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' };
 const DENIED = ['services/vaultctl/**', 'scripts/vaultctl-*', '**/*setup*.sh', '.github/**', 'CLAUDE.md', '**/CLAUDE.md'];
 
+const OWNER = { ticket: 'INFRA-1', identity: { name: 't', email: 't@example.com' } };
+
 async function run(args: string[], cwd: string): Promise<string> {
   const result = await git(args, cwd, IDENTITY);
   assert.equal(result.code, 0, `git ${args.join(' ')}: ${result.stderr}`);
@@ -68,6 +70,7 @@ async function fixture(): Promise<Fixture> {
       authEnv: {},
       targetRef: 'refs/heads/main',
       deniedPatterns: DENIED,
+      returnedOwner: OWNER,
       confirmClaim: async () => 'held',
       ...overrides,
     }),
@@ -353,9 +356,9 @@ test('BULLPEN-201 (decision 6): a held ticket, its inseparable and dependent cha
   assert.deepEqual(readdirSync(checkParentDir), [], 'its fresh repositories are removed');
 });
 
-async function returnedBundle(f: Fixture, change: () => Promise<void>): Promise<string> {
+async function returnedBundle(f: Fixture, change: () => Promise<void>, subject = 'INFRA-1: returned'): Promise<string> {
   await change();
-  await f.commitAll('returned');
+  await f.commitAll(subject);
   await run(['update-ref', 'refs/heads/bullpen/work', 'HEAD'], f.work);
   const path = join(f.root, 'returned.bundle');
   await run(['bundle', 'create', '--quiet', path, 'origin/main..refs/heads/bullpen/work'], f.work);
@@ -367,6 +370,7 @@ test('BULLPEN-661: returned commits are refused on denied paths, in any letter c
   const cases: Array<[string, (f: Fixture) => void, string[]]> = [
     ['settings', (f) => write(f.work, 'web/.claude/settings.json', '{}\n'), ['web/.claude/settings.json']],
     ['lower case', (f) => write(f.work, 'claude.md', 'do\n'), ['claude.md']],
+    ['deploy config', (f) => write(f.work, 'keg.json', '{}\n'), ['keg.json']],
     ['symlink', (f) => symlinkSync('/etc/passwd', join(f.work, 'link')), ['link']],
   ];
   for (const [name, change, matches] of cases) {
@@ -385,4 +389,20 @@ test('BULLPEN-661: clean returned commits are pushed from the bundle while the w
   assert.ok(outcome.kind === 'pushed', JSON.stringify(outcome));
   assert.equal(await f.remoteHead(), outcome.commit);
   assert.notEqual(await run(['rev-parse', 'HEAD'], f.work), outcome.commit);
+});
+
+test('BULLPEN-661: a returned commit for another ticket, or by another author, is not pushed', async () => {
+  const cases: Array<[string, string, Partial<GuardedPushInput>]> = [
+    ['another ticket', 'BULLPEN-650: forged', {}],
+    ['its own and another', 'INFRA-1: and BULLPEN-650', {}],
+    ['no ticket', 'returned', {}],
+    ['another author', 'INFRA-1: returned', { returnedOwner: { ...OWNER, identity: { name: 'someone', email: 't@example.com' } } }],
+  ];
+  for (const [name, subject, overrides] of cases) {
+    const f = await fixture();
+    const returnedBundlePath = await returnedBundle(f, async () => write(f.work, 'src/new.ts', 'x\n'), subject);
+    const before = await f.remoteHead();
+    const outcome = await guardedPush(f.input({ returnedBundlePath, deniedPatterns: BECKWITH_DENIED_PATHS, ...overrides }));
+    assert.deepEqual([outcome.kind, await f.remoteHead()], ['failed', before], name);
+  }
 });

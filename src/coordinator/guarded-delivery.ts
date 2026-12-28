@@ -1,8 +1,8 @@
 import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { deliveryModeOf, deniedPathsOf, hasGuardedPush, prBranchFor, revertBranchFor } from '../config.js';
+import { deliveryModeOf, deniedPathsOf, gitIdentityOf, hasGuardedPush, prBranchFor, revertBranchFor } from '../config.js';
 import { isRevertSubject } from '../release/plan.js';
-import type { ProjectConfig } from '../config.js';
+import type { GitIdentity, ProjectConfig } from '../config.js';
 import { repoSlugOf } from '../clients/github-pulls.js';
 import type { GitHubPullOpener } from '../clients/github-pulls.js';
 import type { WorkbenchTicket } from '../clients/workbench.js';
@@ -45,6 +45,7 @@ export interface GuardedDeliveryHost {
   trustedGit: GitRunner;
   opener: GitHubPullOpener | undefined;
   githubToken: (project: ProjectConfig) => Promise<string>;
+  gitIdentity: GitIdentity;
   branchToken: () => Promise<string>;
   lastSidePush: (ticketId: string, branch: string) => string | undefined;
   checkParentDir: () => string;
@@ -117,6 +118,7 @@ export async function pushGuarded(host: GuardedDeliveryHost, run: GuardedRun, de
     ...(side ? { sideBranch: { pushAuthEnv: async () => buildHardenedGitAuthEnv(await host.branchToken(), checkParentDir), lastPushed: host.lastSidePush(run.ticketId, branch) } } : {}),
     deniedPatterns: deniedPathsOf(run.project),
     returnedBundlePath: run.returnedBundle,
+    returnedOwner: { ticket: run.ticketId, identity: gitIdentityOf(run.project, host.gitIdentity) },
     heldBundlePath: heldBundlePath(host, run),
     beforePush: (push) => run.beforePush(pr ? { ...push, branch } : push),
     confirmClaim: run.confirmClaim,

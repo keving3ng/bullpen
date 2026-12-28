@@ -141,7 +141,7 @@ Bullpen, not you, pushes this project's work. You have no GitHub credential: nev
 These paths must never be changed (globs: \`**\` spans directories, \`*\` stays within one): ${denied}.
 Do not add, edit, delete or rename anything matching them, even if the ticket asks; name that work in your summary instead.
 1. Work only in this worktree (your current directory). Do not touch other directories or repositories. The branch already starts at the latest origin/main.
-2. Implement the ticket and commit your changes on the current branch (never amend or rewrite commits that are already on origin/main).
+2. Implement the ticket and commit your changes on the current branch (never amend or rewrite commits that are already on origin/main). Start every commit subject with \`${ticketId}: \` and name no other ticket in it.
 ${testStep}
 4. Leave everything committed. After you stop, Bullpen lists every path your commits change, including renames and deletions. If any matches a denied path it pushes nothing and blocks the ticket for Kevin; otherwise it ${delivery}.
 5. ${ship}

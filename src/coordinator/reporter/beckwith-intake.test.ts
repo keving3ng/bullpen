@@ -24,9 +24,9 @@ interface Host {
   post: (path: string, token: string, body: object) => Promise<Record<string, unknown>>;
 }
 
-async function host(t: TestContext, beckwithToken: string | undefined, jonasToken: string | null = JONAS_TOKEN): Promise<Host> {
+async function host(t: TestContext, beckwithToken: string | undefined, jonasToken: string | null = JONAS_TOKEN, db = openDatabase(':memory:')): Promise<Host> {
   const created = createContainerHost({
-    db: openDatabase(':memory:'), redactor: new Redactor(), port: 0, wanted: true, bind: '127.0.0.1', sources: ['127.0.0.1'],
+    db, redactor: new Redactor(), port: 0, wanted: true, bind: '127.0.0.1', sources: ['127.0.0.1'],
     readLauncherToken: async () => jonasToken ?? undefined,
     readBeckwithToken: async () => beckwithToken,
   });
@@ -98,4 +98,19 @@ test('BULLPEN-661: a beckwith run Bullpen pushes for keeps the commits it return
   const [record] = h.runtime.intake.readRun('run-1')?.records ?? [];
   assert.ok(record?.kind === 'exit');
   assert.deepEqual([record.files?.bundle, record.files?.unsavedCommits], [files.bundle, undefined]);
+});
+
+test('BULLPEN-661: a restart during a beckwith run keeps the commits it returns', async (t) => {
+  const db = openDatabase(':memory:');
+  const before = await host(t, BECKWITH_TOKEN, JONAS_TOKEN, db);
+  before.runtime.intake.queueRun('run-1', undefined, JOB, 'beckwith', true);
+  const grant = (await before.claim('beckwith', BECKWITH_TOKEN)).run;
+  assert.ok(grant);
+  const { runToken } = await before.post('/agent/runs/run-1/start', grant.runToken, {});
+  const after = await host(t, BECKWITH_TOKEN, JONAS_TOKEN, db);
+  const files = { bundle: Buffer.from('commits').toString('base64') };
+  await after.post('/agent/runs/run-1/records', String(runToken), { runId: 'run-1', records: [{ seq: 1, kind: 'exit', code: 0, stderrTail: '', files }] });
+  const [record] = after.runtime.intake.readRun('run-1')?.records ?? [];
+  assert.ok(record?.kind === 'exit');
+  assert.equal(record.files?.bundle, files.bundle);
 });
