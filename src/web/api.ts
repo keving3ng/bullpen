@@ -2,6 +2,7 @@ import type { ServerResponse } from 'node:http';
 import { leonUsageByCause } from '../usage/model-calls.js';
 import { usageBySource, usageByTicket } from '../usage/usage-rows.js';
 import { auditFindingsView } from '../audit/findings-lifecycle.js';
+import { modelStats } from '../reports/model-stats.js';
 import type { RerouteMode } from '../reroute/policy.js';
 import { rerouteGate, rerouteReport } from '../reroute/report.js';
 import { recommendationsSince, transfersSince } from '../reroute/store.js';
@@ -255,6 +256,7 @@ const ROUTES = new Map<string, ApiRoute>([
   ['/api/directives', directivesRoute],
   ['/api/jobs', jobsRoute],
   ['/api/usage', (_query, deps) => ok({ ...deps.usage(), liveSettings: deps.liveSettings(), apiCredit: deps.apiCredit(), claudeUsage: usageByTicket(deps.db, deps.now(), CLAUDE_USAGE_DAYS), claudeUsageBySource: usageBySource(deps.db, deps.now(), CLAUDE_USAGE_DAYS), leonUsageByCause: leonUsageByCause(deps.db, deps.now(), CLAUDE_USAGE_DAYS) })],
+  ['/api/model-stats', (_query, deps) => ok(modelStats(deps.db, deps.now()))],
   ['/api/services', (_query, deps) => ok(servicesView(deps.db, deps.serviceKeys))],
   ['/api/holds', holdsRoute],
   ['/api/chat', chatRoute],

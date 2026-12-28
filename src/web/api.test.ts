@@ -24,7 +24,7 @@ import type { ApiDeps } from './api.js';
 const NOW = new Date('2026-12-03T19:00:00Z');
 const NOW_MS = NOW.getTime();
 const SECRET = 'sk-web-api-secret-value';
-const OPEN_ROUTES = ['/api/events', '/api/runs', '/api/queue', '/api/directives', '/api/jobs', '/api/usage', '/api/services', '/api/holds', '/api/overview', '/api/audit-findings'];
+const OPEN_ROUTES = ['/api/events', '/api/runs', '/api/queue', '/api/directives', '/api/jobs', '/api/usage', '/api/model-stats', '/api/services', '/api/holds', '/api/overview', '/api/audit-findings'];
 const USAGE: UsageStatus = { band: 'daytime', windows: [], pausedUntil: undefined, pauseReason: undefined, lastDecision: undefined, telemetry: { state: 'normal' as const, detail: '' } };
 const CAPABILITY_FINGERPRINT = 'fp-1';
 const API_CREDIT = { window: { key: '2026-12', from: '2026-12-18', to: '2027-01-17' }, spentUsd: 12.5, capUsd: 100 };

@@ -2928,6 +2928,12 @@ The UI is read-only (Plan C): nothing in it changes state or sends to Telegram.
   - `/api/usage`: the pacer status (band, latest window readings, pause). `claudeUsageBySource` lists the last 7 days
     of Claude usage by source, highest cost first: `source`, `sessions`, `estimatedCostUsd` and `unmeasuredRows`
     (rows with no cost).
+  - `/api/model-stats` (BULLPEN-640): `days` (14), `minSample` (20) and one row per first `model` and `size`
+    (`small` complexity 1-3, `medium` 4-5, `large` 6 and up, `unrated`). It counts tickets first tried in the window
+    that have no run still open. Each of `newTokens` (input, output and cache write), `minutes` (run wall time),
+    `costUsd` (list price), `finishedShare` (of tickets tried) and `retryShare` (of finished tickets: a model retry, or
+    a run after a done one) has `value`, its sample count `n` and `smallSample` (`n` under 20). Tokens and cost skip
+    tickets with unmeasured usage. No ticket or project is named.
   - `/api/holds`: the ticket holds in force (`reason` only with a chat session).
   - `/api/chat?limit=<n>`: the newest `message` events by `kevin` and `leon`, oldest first (default 100,
     clamped to 1..500; at most 1 MB, then `truncated: true`). Needs a chat session (else JSON `401`).
