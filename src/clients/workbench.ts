@@ -544,6 +544,50 @@ export function createWorkbenchOkrPoster(opts: WorkbenchClientOptions): (rows: r
   };
 }
 
+export interface FollowUp {
+  key: string;
+  projectId: string;
+  title: string;
+  due: string;
+  source: string;
+}
+
+export interface WorkbenchFollowUps {
+  openKeys(): Promise<string[]>;
+  save(followUp: FollowUp): Promise<void>;
+  complete(key: string): Promise<void>;
+}
+
+const FOLLOW_UP_PAGE_SIZE = 200;
+const MAX_FOLLOW_UP_PAGES = 50;
+
+function followUpKey(item: unknown): string {
+  if (!isRecord(item) || typeof item['id'] !== 'string') throw new WorkbenchError('workbench follow-up has no key', STATUS_BAD_RESPONSE);
+  return item['id'];
+}
+
+export function createWorkbenchFollowUps(opts: WorkbenchClientOptions): WorkbenchFollowUps {
+  const post = async (body: JsonRecord): Promise<void> => {
+    await workbenchRequest(opts, 'POST', '/api/follow-ups', body);
+  };
+  return {
+    async openKeys() {
+      const keys: string[] = [];
+      for (let page = 0; page < MAX_FOLLOW_UP_PAGES; page += 1) {
+        const query = new URLSearchParams({ kind: 'follow_up', limit: String(FOLLOW_UP_PAGE_SIZE), offset: String(page * FOLLOW_UP_PAGE_SIZE) });
+        const items = itemsOf(await workbenchRequest(opts, 'GET', `/api/upcoming?${query.toString()}`), 'follow-up');
+        keys.push(...items.map(followUpKey));
+        if (items.length < FOLLOW_UP_PAGE_SIZE) return keys;
+      }
+      throw new WorkbenchError(`workbench follow-up list exceeded ${MAX_FOLLOW_UP_PAGES} pages`, STATUS_BAD_RESPONSE);
+    },
+    save: (followUp) => post({
+      key: followUp.key, project_id: followUp.projectId, title: followUp.title, due: followUp.due, source: followUp.source, done: false,
+    }),
+    complete: (key) => post({ key, done: true }),
+  };
+}
+
 export interface AgentRunReport {
   runKey: string;
   taskId: string;

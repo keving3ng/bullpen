@@ -32,6 +32,7 @@ const MAX_MINUTE = 59;
 const MINUTE_MS = 60_000;
 const DAY_MS = 24 * 60 * MINUTE_MS;
 const LOOKBACK_DAYS = 32;
+const LOOKAHEAD_DAYS = 63;
 const OVERNIGHT_START_HOUR = 23;
 const MORNING_START_HOUR = 7;
 const DAYTIME_START_HOUR = 9;
@@ -212,6 +213,22 @@ export function latestFireAtOrBefore(s: Schedule, now: Date, tz: string): Date |
     if (!matchesDay(s, date)) continue;
     const fire = instantOfLocalTime(date, s, tz);
     if (fire !== undefined && fire.getTime() <= now.getTime()) return fire;
+  }
+  return undefined;
+}
+
+export function nextFireAfter(s: Schedule, now: Date, tz: string): Date | undefined {
+  if (s.kind === 'every') return new Date(latestEveryFire(s.minutes, now).getTime() + s.minutes * MINUTE_MS);
+  if (s.kind === 'once') {
+    const fire = onceInstant(s, tz);
+    return fire !== undefined && fire.getTime() > now.getTime() ? fire : undefined;
+  }
+  const today = localParts(now, tz);
+  for (let daysAhead = 0; daysAhead <= LOOKAHEAD_DAYS; daysAhead += 1) {
+    const date = calendarDayBack(today, -daysAhead);
+    if (!matchesDay(s, date)) continue;
+    const fire = instantOfLocalTime(date, s, tz);
+    if (fire !== undefined && fire.getTime() > now.getTime()) return fire;
   }
   return undefined;
 }

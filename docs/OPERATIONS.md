@@ -2286,6 +2286,20 @@ Leon can propose cron jobs with `create_job` (`name` 3-40 chars of `a-z0-9-`, `s
 - `update_job { job_id, active: false }` only pauses a job Leon created; Leon cannot turn a job on or
   edit one (he proposes a new job). `list_jobs` fences the prompt of any job whose directive is not active.
 
+### Jobs in the Workbench agenda (BULLPEN-606)
+
+Every scheduler tick (once a minute) compares the jobs that will run with what Workbench last took and posts only the
+differences to `POST /api/follow-ups` as agent `bullpen` (`src/scheduler/job-agenda.ts`). `GET /api/upcoming` lists them.
+
+- One follow-up per job, key `bullpen-job:<name>`, `due` the day of its next run. Workbench stores a day, not a time,
+  so the title carries the time (`Bullpen job: morning-brief, 08:00`) or, for an `every <N>m` job, the interval. An
+  interval job's entry therefore moves once a day, not at each run. Prompts are never sent.
+- A paused or deleted job, one with no runner, a `once` job that has fired, and a Leon job Kevin has not approved (or has revoked) is
+  completed (`done: true`), which takes it off the list.
+- Nothing is stored in Bullpen: after a start or a failed post it reads the open keys back from Workbench first. A
+  failure is a `warn` event with stage `job_agenda`, logged once until a round succeeds, and is tried again on the next
+  tick. An entry Workbench refuses (400, 413, 422) is not sent again until it changes.
+
 ## Memory areas
 
 Notes that outlive a run, under `/data/memory` (layout above). Memory is **untrusted notes, never

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { bandAt, latestFireAtOrBefore, localParts, parseSchedule, ScheduleError } from './schedule.js';
+import { bandAt, latestFireAtOrBefore, localParts, nextFireAfter, parseSchedule, ScheduleError } from './schedule.js';
 
 const LA = 'America/Los_Angeles';
 const TORONTO = 'America/Toronto';
@@ -129,4 +129,20 @@ test('once: parses a real local date and fires only at or after it', () => {
   assert.equal(latestFireAtOrBefore(once, new Date('2026-12-04T08:29:00Z'), TORONTO), undefined);
   assert.equal(latestFireAtOrBefore(once, new Date('2026-12-04T08:30:00Z'), TORONTO)?.toISOString(), '2026-12-04T08:30:00.000Z');
   assert.equal(latestFireAtOrBefore(once, new Date('2026-12-09T00:00:00Z'), TORONTO)?.toISOString(), '2026-12-04T08:30:00.000Z');
+});
+
+test('BULLPEN-606: the next fire is strictly after now, for each schedule kind and across a clock change', () => {
+  const cases: Array<[schedule: string, now: string, next: string | undefined]> = [
+    ['every 30m', '2026-12-28T13:00:00Z', '2026-12-28T13:30:00.000Z'],
+    ['daily 08:00', '2026-12-28T12:59:00Z', '2026-12-28T13:00:00.000Z'],
+    ['daily 08:00', '2026-12-28T13:00:00Z', '2026-12-29T13:00:00.000Z'],
+    ['days sun 08:00', '2026-12-28T13:00:00Z', '2027-01-03T13:00:00.000Z'],
+    ['monthly 28 03:30', '2026-12-28T13:00:00Z', '2027-01-28T08:30:00.000Z'],
+    ['days sun 02:30', '2027-03-08T12:00:00Z', '2027-03-21T06:30:00.000Z'],
+    ['once 2027-01-03 09:00', '2026-12-28T13:00:00Z', '2027-01-03T14:00:00.000Z'],
+    ['once 2027-01-03 09:00', '2027-01-03T14:00:00Z', undefined],
+  ];
+  for (const [schedule, now, next] of cases) {
+    assert.equal(nextFireAfter(parseSchedule(schedule), new Date(now), TORONTO)?.toISOString(), next, `${schedule} after ${now}`);
+  }
 });

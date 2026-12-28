@@ -22,6 +22,7 @@ export interface SchedulerDeps {
   now: () => Date;
   runners: Partial<Record<JobKind, JobRunner>>;
   tickMs?: number;
+  syncAgenda?: (runnable: () => Job[]) => Promise<void>;
 }
 
 const SCHEDULER_ACTOR = 'scheduler';
@@ -54,7 +55,7 @@ export class Scheduler {
       const pending = this.handleDue(job, fireAt, now);
       if (pending !== undefined) started.push(pending);
     }
-    await Promise.all(started);
+    await Promise.all([...started, this.deps.syncAgenda?.(() => this.runnableJobs())]);
   }
 
   async run(signal: AbortSignal): Promise<void> {
@@ -113,9 +114,17 @@ export class Scheduler {
 
   private skipReason(job: Job): SkipReason | undefined {
     if (this.running.has(job.id)) return 'still_running';
+    return this.standingSkipReason(job);
+  }
+
+  private standingSkipReason(job: Job): SkipReason | undefined {
     if (this.deps.runners[job.kind] === undefined) return 'no_runner';
     if (job.kind === 'prompt' && !this.hasActiveDirective(job)) return 'directive_inactive';
     return undefined;
+  }
+
+  private runnableJobs(): Job[] {
+    return listJobs(this.deps.db, true).filter((job) => this.standingSkipReason(job) === undefined);
   }
 
   private hasActiveDirective(job: Job): boolean {
