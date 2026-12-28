@@ -787,6 +787,18 @@ test('BULLPEN-231 / BULLPEN-357: a cancel request counts unless a negation cover
   }
 });
 
+test('BULLPEN-254: "I withdraw" is a cancel request only when what is withdrawn is the request itself', () => {
+  const cases: Array<[string, boolean]> = [
+    ['I withdraw this request.', true], ['We withdraw this.', true], ['I withdraw.', true], ['We withdraw our earlier request now', true],
+    ['I withdraw this ticket because the feature is gone.', true], ['I withdraw this request and will file a new one.', true],
+    ['I withdraw it - the page is going away.', true], ['We withdraw the old endpoint in v2.', false], ['we withdraw this endpoint', false],
+    ['We withdraw the request handler in v2.', false], ['I withdraw money and the balance is wrong.', false],
+  ];
+  for (const [body, expected] of cases) {
+    assert.equal(hasCancelRequest([cancelComment(body)], CANCEL_TICKET, CANCEL_TRUSTED), expected, body);
+  }
+});
+
 test('BULLPEN-231: a cancel request from an untrusted commenter does not keep a ticket out of triage', () => {
   assert.equal(hasCancelRequest([cancelComment('please cancel this', 'outside-user')], CANCEL_TICKET, CANCEL_TRUSTED), false);
   assert.equal(hasCancelRequest([cancelComment('please cancel this', 'pour-agent')], CANCEL_TICKET, CANCEL_TRUSTED), true, 'the ticket author');

@@ -8,6 +8,8 @@ const DONE_VERB = String.raw`(?:cancell?ed|stopped|withdrawn|closed|dropped|aban
 const TARGET = String.raw`(?:(?:this|that)(?:\s+(?:ticket|task|one))?|it|the\s+(?:ticket|task|work|request|issue))`;
 const END = String.raw`(?:\s+(?:now|please|then|too|thanks))?\s*[.!]?\s*$`;
 const SUBJECT = String.raw`(?:this|it|that|the\s+ticket|ticket|task)`;
+const OWN_REQUEST = String.raw`(?:this|that|it|(?:this|that|the|my|our)\s+(?:(?:earlier|previous|original)\s+)?(?:ticket|task|work|request|issue|one))`;
+const REASON = String.raw`(?:\s+(?:because|since|as|for\s+now|and\s+(?:i|we|will))\b|\s*(?:[—–(:]|-\s))`;
 const CONDITION = /^\s*(?:if|when|whenever|unless|once|after|before|while)\b/i;
 
 const REQUEST_PATTERNS: readonly RegExp[] = [
@@ -18,7 +20,7 @@ const REQUEST_PATTERNS: readonly RegExp[] = [
   new RegExp(String.raw`\bconsider\s+${TARGET}\s+${DONE_VERB}${END}`, 'i'),
   new RegExp(String.raw`^\s*${VERB}\s*[.!]?\s*$`, 'i'),
   new RegExp(String.raw`^\s*(?:${SUBJECT}\s+(?:is\s+)?)?no\s+longer\s+(?:needed|wanted|relevant|required)${END}`, 'i'),
-  new RegExp(String.raw`\b(?:i|we)\s+withdraw\b`, 'i'),
+  new RegExp(String.raw`\b(?:i|we)\s+withdraw(?:\s+${OWN_REQUEST})?(?:${END}|${REASON})`, 'i'),
 ];
 
 const NEGATED_SPAN = new RegExp(String.raw`\b(?:don'?t|do\s+not|never|not|no\s+need\s+to)\b[^;]*?(?=\bplease\b(?!,)|;|$)`, 'gi');
