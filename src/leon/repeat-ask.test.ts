@@ -4,7 +4,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { openDatabase } from '../store/db.js';
 import { appendEvent } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
-import { answeredAsk, sameOptions } from './repeat-ask.js';
+import { answeredAsk, sameOptions, settledTicketRefusal } from './repeat-ask.js';
 import type { AskedTicket } from './repeat-ask.js';
 
 const TICKET = 'POUR-1';
@@ -83,4 +83,23 @@ test('BULLPEN-200: an answer folded into the ticket is reused for the ticket as 
   const edited = { ...CURRENT, fingerprint: 'fp-edited-by-a-person' };
   assert.equal(answeredAsk(db, new Date(), asWritten, sameTopic, sameQuestionAs(OPTIONS))?.answer, 'All together');
   assert.equal(answeredAsk(db, new Date(), edited, sameTopic, sameQuestionAs(OPTIONS)), undefined);
+});
+
+const REFUSAL_CASES = [
+  { category: 'money_or_player_data', capped: false },
+  { category: 'deleting_data', capped: false },
+  { category: 'first_time_public', capped: false },
+  { category: 'product_direction', capped: true },
+];
+
+test('BULLPEN-503: after two answers, a never-capped question is told how to ask again, and only a capped one is told it never will be', () => {
+  const db = openDatabase(':memory:');
+  answerEvent(db, askEvent(db, OPTIONS), 'ready', 'All together');
+  answerEvent(db, askEvent(db, OPTIONS), 'ready', 'All together');
+  for (const { category, capped } of REFUSAL_CASES) {
+    const refusal = settledTicketRefusal(db, new Date(), TICKET, undefined, category) ?? '';
+    assert.match(refusal, /^not sent: /, category);
+    assert.equal(refusal.includes('He is not asked about'), capped, category);
+    assert.equal(refusal.includes('call again with new_since_his_answer'), !capped, category);
+  }
 });

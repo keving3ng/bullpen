@@ -127,6 +127,6 @@ export function settledTicketRefusal(db: DatabaseSync, now: Date, ticket: string
   const answers = rows.map((row) => `"${String(row['answer']).slice(0, 200)}" (${String(row['ts']).slice(0, 10)})`);
   if (answers.length === 0 || (newSince !== undefined && (answers.length < MAX_ANSWERS_PER_TICKET || NEVER_CAPPED.has(category)))) return undefined;
   const said = `not sent: Kevin already answered on ${ticket}: ${answers.join(', ')}. Act on what he chose there; it approves no start, release, access, secret or deletion beyond that`;
-  if (answers.length >= MAX_ANSWERS_PER_TICKET) return `${said}. He is not asked about ${ticket} again: leave it as it is, and if something he has not decided still needs him, put it on a new ticket that states his answers`;
+  if (answers.length >= MAX_ANSWERS_PER_TICKET && !NEVER_CAPPED.has(category)) return `${said}. He is not asked about ${ticket} again: leave it as it is, and if something he has not decided still needs him, put it on a new ticket that states his answers`;
   return `${said}. If this asks something his answer does not cover, call again with new_since_his_answer`;
 }
