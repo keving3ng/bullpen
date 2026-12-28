@@ -1213,7 +1213,7 @@ export class ReleaseJob {
     recordReviewerBlock(this.deps.db, this.deps.redactor, this.deps.projectName, { release: row.id, blocked: named.length > 0 ? named : row.tickets, reason: blockReason, planHead: plan.mainHead });
     if (named.length === 0) await this.commentRefusal(row, output);
     if (await this.holdBlamed(row, plan, attributed.blamed, findings)) return;
-    const search: FallbackSearch = { named: new Map(), refused: false, unplaced: attributed.blamed.length > 0 ? [] : blocking };
+    const search: FallbackSearch = { named: new Map(), refused: false, unplaced: attributed.blamed.length > 0 ? [] : blocking.filter(({ ticket }) => ticket === undefined || !attributed.known.includes(ticket)) };
     namedByTry(search, attributed.blamed.length > 0 ? attributed.blamed : attributed.known, findings);
     if (named.length === 0 && (await this.shipPassing(row, plan, search, findings)) !== 'refused') return;
     await this.end(row, 'failed', reason, undefined, findings === undefined ? {} : { findings }, blocking, { tellKevin: false });

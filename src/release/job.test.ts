@@ -2246,6 +2246,23 @@ test('BULLPEN-424: a ticket the reviewer labels is held even when another findin
   assert.deepEqual(commentedOn(h, /released without|held this change|Ready to be fixed/), ['BULLPEN-127', 'BULLPEN-94']);
 });
 
+test('BULLPEN-517: a finding on a labelled ticket that goes back for rework is not also filed as a finding with no ticket', async () => {
+  const labelled = 'reviewer critical [BULLPEN-94] (verified, bug, blocking): src/a.ts:3: breaks';
+  const cases: Array<[string, string[], string[][]]> = [
+    ['one labelled, one nobody can place', [labelled, 'reviewer critical (verified, bug, blocking): something is off'], [['Finding: something is off']]],
+    ['one labelled, one on a ticket not in the release', [labelled, 'reviewer critical [BULLPEN-1] (verified, bug, blocking): something is off'], [['Finding: something is off']]],
+    ['every finding labelled', [labelled], []],
+  ];
+  for (const [name, findings, filed] of cases) {
+    const output = [...findings, 'self-deploy failed: the reviewer blocked the change'].join('\n');
+    const h = setup({ outcomes: [{ step: 'self-deploy', code: 5, output }], subjects: [...SUBJECTS] });
+    await h.beats(1);
+    assert.equal(releaseStates(h).at(-1), 'submitted', `${name}: a smaller release ships`);
+    assert.deepEqual(h.updates.map((update) => update.id), ['BULLPEN-94'], `${name}: the labelled ticket goes back`);
+    assert.deepEqual(h.filed.map((each) => (each.description ?? '').split('\n').filter((line) => line.startsWith('Finding: '))), filed, name);
+  }
+});
+
 test('BULLPEN-516: a ticket labelled in the refusal of main stays held when the first smaller release stops', async () => {
   const output = ['reviewer critical [BULLPEN-94] (verified, bug, blocking): src/a.ts:3: breaks', 'reviewer critical (verified, bug, blocking): something is off', 'self-deploy failed: the reviewer blocked the change'].join('\n');
   const refusal: ReleaseRunOutcome = { step: 'self-deploy', code: 5, output };
