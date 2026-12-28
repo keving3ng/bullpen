@@ -73,6 +73,7 @@ import { spawnRemoteClaude } from './reporter/remote-attempt.js';
 import type { RemoteAttemptInput, RemoteRuntime } from './reporter/remote-attempt.js';
 import { applyFiles, buildWorkspace } from './reporter/container-files.js';
 import type { ContainerCheckout } from './reporter/container-files.js';
+import { applySavedCommits } from './reporter/saved-commits.js';
 import type { ContainerRefusal } from './reporter/container-hold.js';
 import { sleepUnlessAborted } from '../async.js';
 import { containerRefusal, ContainerHeldError, unconfirmedDecision, unsavedCommitsDecision } from './reporter/container-hold.js';
@@ -1057,7 +1058,7 @@ export class Supervisor {
     await this.killCoordProcesses();
     for (const row of rows) {
       if (await this.adoptSelfDeploy(row)) continue;
-      if (findUnconfirmedAgentRunOfRun(this.deps.db, row.id) === undefined) await this.reconcileRow(row);
+      if (findUnconfirmedAgentRunOfRun(this.deps.db, row.id) === undefined) await this.reconcileEndedRow(row);
       else this.waitForContainer(row);
     }
     await this.killCoordProcesses();
@@ -3037,6 +3038,15 @@ export class Supervisor {
     await this.noteEndVersion(row.project, row.ticket);
   }
 
+  private async reconcileEndedRow(row: RunningRow): Promise<void> {
+    if (savedFinish(this.deps.db, row.id) !== undefined) return this.reconcileRow(row);
+    const { git, user } = this.runnersFor('coord');
+    const { worktreeDir, repoDir } = runPaths(this.deps.config.dataDir, row.project, row.ticket, row.id);
+    const held = await applySavedCommits(this.deps.db, row.id, { git, user, worktreeDir, withRepoLock: (operation) => this.withRepoLock(repoDir, operation) });
+    if (held?.kind === 'blocked') this.event('error', { project: row.project, ticket: row.ticket, payload: { runId: row.id, stage: 'container_files', message: held.reason } });
+    return this.reconcileRow(row, held);
+  }
+
   private async reconcileRow(row: RunningRow, held?: Decision): Promise<void> {
     const runId = row.id;
     const context = { project: row.project, ticket: row.ticket };
@@ -3089,7 +3099,7 @@ export class Supervisor {
     const signal = this.containerWaits.signal;
     while (!signal.aborted) {
       const agentRunId = findUnconfirmedAgentRunOfRun(this.deps.db, row.id);
-      if (agentRunId === undefined) return this.reconcileRow(row);
+      if (agentRunId === undefined) return this.reconcileEndedRow(row);
       if (now() >= deadline) return this.reconcileRow(row, unconfirmedDecision(agentRunId));
       await sleepUnlessAborted(runtime?.pollMs ?? CONTAINER_POLL_MS, signal);
     }

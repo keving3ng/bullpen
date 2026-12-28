@@ -1260,6 +1260,10 @@ claim until then.
 **When the job's commits cannot be returned** (a secret in them, or collection failed) the ticket is blocked and the
 run is never closed as done.
 
+**After a restart** Bullpen puts the commits from the saved exit record of the run's last attempt in the checkout
+before it releases the ticket, so they are kept on `bullpen-saved/<ticket>-<run id>` (BULLPEN-653). When they cannot
+be applied the ticket is blocked instead. The result file and notes of that attempt are not applied.
+
 Saved run output is dropped two weeks after it arrived, once the run has ended.
 
 ## Data layout (`/data`, persistent volume)

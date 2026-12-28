@@ -1,6 +1,7 @@
 import { applyModelSettings } from '../model-roles.js';
 import { HELD_PROJECT_REASON } from '../dispatch-authority.js';
 import { test } from 'node:test';
+import type { TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -10,12 +11,13 @@ import { WorkbenchError } from '../clients/workbench.js';
 import type { AgentRunReport } from '../clients/workbench.js';
 import type { Notice } from '../messaging/notifier.js';
 import { readRunState } from '../store/run-state.js';
-import { insertAgentRun, recordAgentRunLost, startAgentRun } from '../store/agent-runs.js';
+import { insertAgentRun, recordAgentRunLost, saveAgentRecords, startAgentRun } from '../store/agent-runs.js';
 import { createServer } from 'node:http';
 import { createAgentIntake } from './reporter/intake.js';
 import type { RemoteRuntime } from './reporter/remote-attempt.js';
 import type { Job } from './reporter/contract.js';
 import type { ProjectConfig } from '../config.js';
+import { createGitRunner } from './git.js';
 import { readRunFact } from './run-facts.js';
 import type { Rebuilt } from './run-rebuild.js';
 import type { DispatchRequest } from './supervisor.js';
@@ -718,6 +720,84 @@ test('BULLPEN-527: a saved delivery is finished once the old container is confir
   recordAgentRunLost(h.db, 'agent-old', 'gone');
   await waitFor(() => writes(h.wbCalls).length > 0);
   assert.match(blockerWrites(h), /saved outcome/);
+});
+
+interface RestartedWork {
+  h: Harness;
+  bundle: string;
+  commit: string;
+  git: (args: string[], cwd?: string) => Promise<string>;
+  exit: (files: object) => void;
+}
+
+async function restartedWork(t: TestContext): Promise<RestartedWork> {
+  const agents = containers();
+  const runner = createGitRunner();
+  const h = makeHarness({ git: runner, liveCoordExec: true, containerRuns: agents.runtime });
+  t.after(async () => {
+    await h.sup.stopBackgroundChecks();
+    agents.close();
+  });
+  const repo = join(h.dataDir, 'repos', 'overpour');
+  const workDir = join(h.dataDir, 'repos', 'overpour--POUR-3');
+  const worktree = join(workDir, 'overpour');
+  const identity = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' };
+  const git = async (args: string[], cwd = repo): Promise<string> => {
+    const { code, stdout, stderr } = await runner(args, cwd, identity);
+    assert.equal(code, 0, `git ${args.join(' ')}: ${stderr}`);
+    return stdout.trim();
+  };
+  mkdirSync(repo, { recursive: true });
+  await git(['init', '--quiet', '--initial-branch=main']);
+  await git(['commit', '--quiet', '--allow-empty', '-m', 'base']);
+  await git(['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+  const container = join(h.dataDir, 'container');
+  await git(['clone', '--quiet', repo, container]);
+  await git(['checkout', '--quiet', '-b', 'bullpen/work'], container);
+  writeFileSync(join(container, 'work.txt'), 'work');
+  await git(['add', '-A'], container);
+  await git(['commit', '--quiet', '-m', 'the work of the container'], container);
+  const commit = await git(['rev-parse', 'HEAD'], container);
+  await git(['bundle', 'create', '--quiet', 'work.bundle', 'main..bullpen/work'], container);
+  const bundle = readFileSync(join(container, 'work.bundle')).toString('base64');
+  await git(['worktree', 'add', '--quiet', '-B', 'bullpen/POUR-3', worktree, 'origin/main']);
+  h.db.prepare("INSERT INTO runs (id, project, ticket, directive, status, claim_token, worktree, started_at) VALUES ('old-run', 'overpour', 'POUR-3', 0, 'running', ?, ?, '2026-11-30T00:00:00Z')").run(CLAIM_TOKEN, workDir);
+  insertAgentRun(h.db, 'agent-old', '', new Date(0));
+  startAgentRun(h.db, 'agent-old', 'hash');
+  h.db.prepare("INSERT INTO run_attempts (run_id, attempt, model, started_at, agent_run_id) VALUES ('old-run', 1, 'm', '2026-11-30T00:00:00Z', 'agent-old')").run();
+  const exit = (files: object): void => {
+    const records = [{ seq: 1, json: JSON.stringify({ seq: 1, kind: 'exit', code: 0, stderrTail: '', files }) }];
+    saveAgentRecords(h.db, 'agent-old', { records, ackedThrough: 1, exited: true, receivedAt: new Date(0) });
+  };
+  return { h, bundle, commit, git, exit };
+}
+
+for (const exitArrives of ['before', 'after'] as const) {
+  test(`BULLPEN-653: the commits of a container that ended ${exitArrives} the restart are kept on the saved branch`, async (t) => {
+    const { h, bundle, commit, git, exit } = await restartedWork(t);
+    if (exitArrives === 'before') exit({ bundle });
+    await h.sup.reconcileOnStartup();
+    if (exitArrives === 'after') exit({ bundle });
+    await waitFor(() => writes(h.wbCalls).length > 0);
+    await h.sup.stopBackgroundChecks();
+    assert.equal(await git(['rev-parse', 'bullpen-saved/POUR-3-old-run']), commit);
+    assert.deepEqual(writes(h.wbCalls).map((call) => call.method), ['release']);
+  });
+}
+
+test('BULLPEN-653: after a restart, container commits that cannot be applied block the ticket instead of releasing it', async (t) => {
+  const cases: Array<[string, object, RegExp]> = [
+    ['refused commits', { unsavedCommits: 'the new commits hold a secret, so they were not saved' }, /hold a secret/],
+    ['a broken bundle', { bundle: Buffer.from('broken').toString('base64') }, /git .*failed/],
+  ];
+  for (const [name, files, expected] of cases) {
+    const { h, exit } = await restartedWork(t);
+    exit(files);
+    await h.sup.reconcileOnStartup();
+    assert.equal(h.wbCalls.some((call) => call.method === 'release'), false, name);
+    assert.match(blockerWrites(h), /commits could not be saved/, name);
+    assert.match(blockerWrites(h), expected, name);
+  }
 });
 
 for (const [heartbeatError, status, message] of [[0, 'blocked', /^heartbeat failed/], [409, 'lost_claim', /^Workbench lease lost while waiting/]] as const) {

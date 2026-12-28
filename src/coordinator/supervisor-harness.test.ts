@@ -122,6 +122,7 @@ export interface FakeOptions {
   seedAuthFailFor?: string;
   onGit?: (args: string[], cwd: string) => Promise<void>;
   containerProjects?: string[];
+  git?: GitRunner;
   containerRuns?: (db: DatabaseSync, redactor: Redactor) => RemoteRuntime;
   liveCoordExec?: boolean;
   transcripts?: boolean;
@@ -776,7 +777,7 @@ export function makeHarness(options: FakeOptions): Harness {
       if (name === 'github-token-infra-branches') return BRANCH_TOKEN;
       return SECRETS[name] ?? 'unknown-secret-value';
     },
-    git: makeFakeGit(gitCalls, options.failToolClone === true, options.onGit, options.gitResult),
+    git: options.git ?? makeFakeGit(gitCalls, options.failToolClone === true, options.onGit, options.gitResult),
     trustedGit: makeFakeGit(gitCalls, false, options.onGit, options.gitResult, true),
     spawnClaude,
     now: () => options.now ?? new Date('2026-12-01T12:00:00Z'),

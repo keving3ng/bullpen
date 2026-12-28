@@ -82,6 +82,17 @@ export function findUnconfirmedAgentRunOfRun(db: DatabaseSync, runId: string): s
   return optionalText(db.prepare(`SELECT g.id AS id ${ATTEMPT_AGENT_RUNS} WHERE r.id = ? AND ${UNCONFIRMED}`).get(runId)?.['id'] ?? null);
 }
 
+export function findLastAgentRunOfRun(db: DatabaseSync, runId: string): AgentRunRow | undefined {
+  const last = db.prepare('SELECT agent_run_id FROM run_attempts WHERE run_id = ? ORDER BY attempt DESC LIMIT 1').get(runId);
+  const id = optionalText(last?.['agent_run_id'] ?? null);
+  return id === undefined ? undefined : findAgentRun(db, id);
+}
+
+export function findAgentExitJson(db: DatabaseSync, id: string): string | undefined {
+  const row = db.prepare("SELECT record FROM agent_run_records WHERE run_id = ? AND json_extract(record, '$.kind') = 'exit' ORDER BY seq LIMIT 1").get(id);
+  return optionalText(row?.['record'] ?? null);
+}
+
 export interface AgentRunStart {
   started: boolean;
   lostReason: string | undefined;

@@ -31,7 +31,9 @@ export interface ContainerCheckout {
   withRepoLock: <T>(operation: () => Promise<T>) => Promise<T>;
 }
 
-async function gitIn(checkout: ContainerCheckout, args: readonly string[]): Promise<string> {
+export type CommitCheckout = Pick<ContainerCheckout, 'worktreeDir' | 'git' | 'user' | 'withRepoLock'>;
+
+async function gitIn(checkout: CommitCheckout, args: readonly string[]): Promise<string> {
   const { code, stdout, stderr } = await checkout.git([...SAFE_GIT, ...args], checkout.worktreeDir);
   if (code !== 0) throw new Error(`git ${args[0] ?? ''} failed (exit ${code}): ${stderr.trim()}`);
   return stdout.trim();
@@ -61,7 +63,7 @@ async function inBundleDir<T>(use: (dir: string) => Promise<T>): Promise<T> {
   }
 }
 
-function handToCoord(checkout: ContainerCheckout, path: string): void {
+function handToCoord(checkout: CommitCheckout, path: string): void {
   if (checkout.user !== undefined) chownSync(path, checkout.user.uid, checkout.user.gid);
 }
 
@@ -106,7 +108,7 @@ async function writeAsCoord(checkout: ContainerCheckout, path: string, text: str
   if (code !== 0) throw new Error(`writing ${path} failed (exit ${code}): ${stderr.trim()}`);
 }
 
-async function applyBundle(checkout: ContainerCheckout, bundle: string): Promise<void> {
+export async function applyBundle(checkout: CommitCheckout, bundle: string): Promise<void> {
   await inBundleDir(async (dir) => {
     const path = join(dir, BUNDLE_NAME);
     writeFileSync(path, Buffer.from(bundle, 'base64'), { flag: 'wx', mode: BUNDLE_FILE_MODE });
