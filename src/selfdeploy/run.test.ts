@@ -285,16 +285,48 @@ test('a Keg refusal exits non-zero with the code as the reason; BULLPEN-163: "no
   }
 });
 
-test('the diff base falls back to HEAD~1 when Keg has no succeeded self-deploy', async () => {
-  const cases: FakeOptions[] = [
-    { recent: { status: 404, payload: { error: 'Endpoint not found' } } },
-    { recent: { status: 200, payload: { items: [] } } },
-    { recent: { status: 200, payload: [{ state: 'succeeded', commit_sha: LIVE }] } },
+const listed = (items: unknown[]): { status: number; payload: unknown } => ({ status: 200, payload: { items } });
+const NO_RELEASES = listed([]);
+
+test('BULLPEN-718: a release is refused with nothing tested, reviewed or deployed when Keg cannot say which commit is live', async () => {
+  const failed = { state: 'failed', commit_sha: LIVE };
+  const down = { status: 503, payload: { error: 'unavailable' } };
+  const cases: Array<[string, FakeOptions]> = [
+    ['both reads fail', { releases: down, recent: down }],
+    ['both answers have the wrong shape', { releases: { status: 200, payload: [] }, recent: { status: 200, payload: [{ state: 'succeeded', commit_sha: LIVE }] } }],
+    ['no release and the self-deploys cannot be read', { releases: NO_RELEASES, recent: down }],
+    ['the releases cannot be read and no self-deploy is listed', { releases: down, recent: listed([]) }],
+    ['a malformed release commit and no self-deploy', { releases: listed([{ id: 'r1', commit: 'abc' }]), recent: listed([]) }],
+    ['a succeeded self-deploy with no readable commit', { releases: NO_RELEASES, recent: listed([{ state: 'succeeded', commit_sha: null }]) }],
+    ['a full page of self-deploys that all failed', { releases: NO_RELEASES, recent: listed(Array(20).fill(failed)) }],
   ];
-  for (const options of cases) {
-    const fake = makeFake(options);
+  for (const [label, options] of cases) {
+    const fake = makeFake({ ...options, log: logRecord(HEAD, 'Fix (BULLPEN-31)') });
+    assert.equal(await runSelfDeploy(fake.deps), EXIT_FAIL, label);
+    assert.deepEqual([fake.order, fake.posts, fake.reviewerPrompts, fake.writes], [[], [], [], []], label);
+    assert.match(fake.printed.at(-1) ?? '', /could not read from Keg which commit is live.*nothing was reviewed or deployed, try again later/, label);
+  }
+});
+
+test('BULLPEN-718: a first release stays possible when Keg answers that nothing was released before', async () => {
+  for (const recent of [listed([]), listed([{ state: 'failed', commit_sha: LIVE }])]) {
+    const fake = makeFake({ releases: NO_RELEASES, recent });
     assert.equal(await runSelfDeploy(fake.deps), EXIT_OK);
-    assert.ok(fake.gitCalls.some((args) => args[0] === 'diff' && args[1] === `${FALLBACK_DIFF_BASE}..HEAD`), JSON.stringify(options));
+    assert.equal(diffBaseOf(fake), FALLBACK_DIFF_BASE);
+    assert.match(fake.printed.join('\n'), /this is the first one/);
+  }
+});
+
+test('BULLPEN-718: a newest release with no commit is reviewed from the last commit Keg did record', async () => {
+  const unrecorded = { id: 'r2', commit: null };
+  const cases: Array<[string, unknown[], string]> = [
+    ['an older release has one', [unrecorded, { id: 'r1', commit: RELEASE_COMMIT }], RELEASE_COMMIT],
+    ['only a self-deploy has one', [unrecorded], LIVE],
+  ];
+  for (const [label, releases, base] of cases) {
+    const fake = makeFake({ releases: listed(releases) });
+    assert.equal(await runSelfDeploy(fake.deps), EXIT_OK, label);
+    assert.equal(diffBaseOf(fake), base, label);
   }
 });
 
@@ -411,7 +443,7 @@ test('with no Keg base, the diff covers every recent commit naming the ticket', 
 
 test('with no Keg base and no commit naming the ticket, the diff base is HEAD~1', async () => {
   const log = logRecord(HEAD, 'Something (BULLPEN-310)') + logRecord(OTHER_COMMIT, 'Other (XBULLPEN-31)');
-  const fake = makeFake({ recent: { status: 200, payload: { items: [] } }, log });
+  const fake = makeFake({ releases: NO_RELEASES, recent: listed([]), log });
   fake.deps.env = { ...ENV, BULLPEN_SELF_DEPLOY_ALSO: 'BULLPEN-310' };
   assert.equal(await runSelfDeploy(fake.deps), EXIT_OK);
   assert.equal(diffBaseOf(fake), FALLBACK_DIFF_BASE);
@@ -424,7 +456,7 @@ test('an unreadable releases list falls back to the newest succeeded self-deploy
 });
 
 test('a failing git log falls back to HEAD~1 instead of aborting', async () => {
-  const fake = makeFake({ recent: { status: 200, payload: { items: [] } } });
+  const fake = makeFake({ releases: NO_RELEASES, recent: listed([]) });
   const fakeGit = fake.deps.git;
   fake.deps.git = async (args) => {
     if (args[0] === 'log' && args.includes('-n')) throw new Error('git log failed');
@@ -464,7 +496,7 @@ test('parseShortstat reads files, insertions and deletions', () => {
 const OTHER_TICKET_COMMIT = '4'.repeat(40);
 
 test('BULLPEN-201: with two tickets merged back to back, a coordinator hands the release to the release job (exit 4, a note, no question), whose run names both and goes through', async () => {
-  const unrelatedLater = makeFake({ recent: { status: 200, payload: { items: [] } }, log: logRecord(OTHER_TICKET_COMMIT, 'BULLPEN-90: turn the live check off unless BULLPEN_LIVE_CHECK=on') });
+  const unrelatedLater = makeFake({ releases: NO_RELEASES, recent: listed([]), log: logRecord(OTHER_TICKET_COMMIT, 'BULLPEN-90: turn the live check off unless BULLPEN_LIVE_CHECK=on') });
   const nothingNew = makeFake({ log: logRecord(OTHER_TICKET_COMMIT, 'BULLPEN-85: file the design doc') });
   for (const [label, fake, other] of [['unrelated later change', unrelatedLater, 'BULLPEN-90'], ['nothing new to ship', nothingNew, 'BULLPEN-85']] as const) {
     assert.equal(await runSelfDeploy(fake.deps), EXIT_KEG_BUSY, label);
@@ -474,7 +506,7 @@ test('BULLPEN-201: with two tickets merged back to back, a coordinator hands the
     assert.ok(printed.includes(OTHER_TICKET_COMMIT.slice(0, 8)), `${label}: names the extra commit`);
     assert.deepEqual(fake.order, [], `${label}: no tests, reviewer or submit`);
   }
-  const released = makeFake({ recent: { status: 200, payload: { items: [] } }, log: logRecord(OTHER_TICKET_COMMIT, 'BULLPEN-90: turn the live check off') });
+  const released = makeFake({ releases: NO_RELEASES, recent: listed([]), log: logRecord(OTHER_TICKET_COMMIT, 'BULLPEN-90: turn the live check off') });
   released.deps.env = { ...ENV, BULLPEN_SELF_DEPLOY_ALSO: 'bullpen-90' };
   assert.equal(await runSelfDeploy(released.deps), EXIT_OK);
   assert.match(released.reviewerPrompts[0] ?? '', new RegExp(`<commits>\\n${OTHER_TICKET_COMMIT.slice(0, 8)} \\[BULLPEN-90\\] BULLPEN-90: turn the live check off\\n</commits>`));

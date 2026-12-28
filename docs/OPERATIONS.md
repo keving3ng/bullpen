@@ -164,6 +164,10 @@ with the project's token) before the worktree is prepared and again after the ru
 shutdown. If main moved, it walks main's first parents back (at most 50) through the GitHub API; every commit must be
 the merge commit of a merged pull request into main. Otherwise, or when this cannot be checked, the run is blocked
 naming the commits (`warn` event, `stage: pr_main_pushed`). Kevin pushing main during the run blocks it too, by design.
+The first head saved for a run (`prBefore`) is the one it is judged by. A run that a restart interrupted gets the same check
+when it is recovered, after its container has ended or could not be confirmed ended: a finding blocks the ticket instead of
+handing it back, also for a run that was being stopped, and a saved head that is missing or unreadable blocks it as unchecked
+(BULLPEN-718).
 Every failed check run or commit status blocks the PR, including a check the ruleset does not require.
 A fine-grained token cannot read check runs on a private repo (HTTP 403). Bullpen then reads the commit's Actions
 runs and their jobs instead (the token needs Actions read), so check runs posted by other GitHub Apps are not seen
@@ -233,7 +237,8 @@ This is defence in depth: GitHub's workflow scope and CODEOWNERS still apply. jo
     replace objects off, so a non-documentation commit that was pushed and then reverted is still seen.
 
   On every exit of the run except a lost claim or a shutdown (result, failed attempts, a setup failure, stop or usage
-  limit; a lost claim or shutdown is left to the heartbeat's gap check), the result becomes a block, with a `warn`
+  limit; a lost claim is left to the heartbeat's gap check, and a run interrupted by a shutdown or crash is checked when it is
+  recovered, against the refs saved at its start, BULLPEN-718), the result becomes a block, with a `warn`
   event (`stage: docs_violation`), when:
   - a changed path is not documentation. Documentation means `.md`, `.mdx`, `.markdown`, `.txt`, `.rst` or `.adoc`
     anywhere, and images under top-level `docs/` (`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`; not SVG, which can embed
@@ -519,11 +524,16 @@ Flow for a bullpen ticket:
    - picks the diff base, so the reviewer sees what Keg classifies (BULLPEN-43), taking the first that is
      an ancestor of HEAD:
      1. the `commit` of Keg's newest bullpen release (`GET /api/services/bullpen/releases`, `items[0]`),
-        which is Keg's own base. If the minted credential can't read releases, the newest `succeeded` entry
+        which is Keg's own base. When the newest release records no commit, the newest one that does is used. If no
+        release records one or the releases can't be read, the newest `succeeded` entry
         of `GET /api/services/bullpen/self-deploys?limit=20` is used instead;
-     2. when Keg records no base, the parent of the oldest of the last 50 commits whose message names the
+     2. only for a first release, the parent of the oldest of the last 50 commits whose message names the
         ticket id, so a multi-commit ticket is reviewed whole;
-     3. `HEAD~1`.
+     3. only for a first release, `HEAD~1`.
+     A first release is one where Keg answers both reads, no release records a commit, and its whole self-deploy history
+     (fewer than 20 entries, all readable) holds no success. When neither read names a live commit and it is not a first
+     release, the release is refused before the tests and the reviewer ("could not read from Keg which commit is live") and
+     the release job tries again later (BULLPEN-718).
      Only self-deploys record a release commit. An admin `keg deploy` writes null, and Keg then classifies
      the next self-deploy as "protected: no base release commit", which needs Kevin's keg-stamper tap
      whatever the diff. So ship bullpen by self-deploy when you can. This diff only feeds the reviewer;

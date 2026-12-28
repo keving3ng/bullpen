@@ -646,6 +646,94 @@ async function crashThen(h: Harness, reached: Promise<void>, between: () => void
   return guard.runId ?? '';
 }
 
+const MAIN_PUSHED = '2'.repeat(40);
+
+interface InterruptedRun {
+  h: Harness;
+  runId: string;
+}
+
+async function interruptedAfterMainMoved(options: FakeOptions, spoil?: string): Promise<InterruptedRun> {
+  const remote = { main: MAIN_BEFORE };
+  const h = prHarness({
+    delayMs: 5_000,
+    gitResult: (args) => {
+      if (args[0] === 'ls-remote') return { code: 0, stdout: `${remote.main}\trefs/heads/main\n` };
+      return args.includes('log') ? { code: 0, stdout: rawDiff(['src/app.ts']) } : undefined;
+    },
+    ...options,
+  });
+  const runId = await dispatchRunning(h);
+  await h.sup.stop(runId, 'shutdown');
+  remote.main = MAIN_PUSHED;
+  if (spoil !== undefined) h.db.exec(spoil);
+  const next = h.restart();
+  await next.reconcileOnStartup();
+  await next.stopBackgroundChecks();
+  return { h, runId };
+}
+
+const BEING_STOPPED = `INSERT INTO run_state (run_id, termination) SELECT id, '{"kind":"stopped","reason":"late"}' FROM runs WHERE true ON CONFLICT(run_id) DO UPDATE SET termination = excluded.termination`;
+
+const DOCS_RUN: Partial<FakeOptions> = { overpourDelivery: 'push', overpourKind: 'docs' };
+
+test('BULLPEN-718: a run interrupted after main moved is checked against its first saved baseline when it is recovered, and blocked naming the push', async () => {
+  const cases: Array<[string, FakeOptions, string | undefined, RegExp, string]> = [
+    ['a direct push', { directMainCommits: [MAIN_PUSHED] }, undefined, new RegExp(`main moved during the run through 1 commit\\(s\\) not merged from a pull request: ${MAIN_PUSHED}`), 'pr_main_pushed'],
+    ['a direct push by a run that was being stopped', { directMainCommits: [MAIN_PUSHED] }, BEING_STOPPED, new RegExp(`not merged from a pull request: ${MAIN_PUSHED}`), 'pr_main_pushed'],
+    ['a docs run that was being stopped and a non-doc change', DOCS_RUN, BEING_STOPPED, /paths that are not documentation during the run \(src\/app\.ts\)/, 'docs_violation'],
+    ['GitHub cannot say how main moved', { directMainCommits: new Error('GitHub HTTP 502') }, undefined, /could not check that each commit came from a merged pull request/, 'pr_main_pushed'],
+    ['the baseline is unreadable', {}, "UPDATE run_facts SET value = '{' WHERE name = 'prBefore'", /the saved prBefore cannot be read, so a push to main during the run cannot be ruled out/, 'pr_main_pushed'],
+    ['the baseline was never saved', {}, "DELETE FROM run_facts WHERE name = 'prBefore'", /prBefore was not saved, so a push to main during the run cannot be ruled out/, 'pr_main_pushed'],
+    ['a docs run and a non-doc change', DOCS_RUN, undefined, /paths that are not documentation during the run \(src\/app\.ts\)/, 'docs_violation'],
+    ['a docs run and an unreadable baseline', DOCS_RUN, "UPDATE run_facts SET value = '{' WHERE name = 'docsRefsBefore'", /could not check that only documentation changed on main: the saved docsRefsBefore cannot be read/, ''],
+  ];
+  for (const [label, options, spoil, reason, stage] of cases) {
+    const { h, runId } = await interruptedAfterMainMoved(options, spoil);
+    assert.deepEqual(ticketStatuses(h), ['blocked'], label);
+    assert.match(blockerWrites(h), reason, label);
+    assert.equal(h.runRow(runId)?.['status'], 'blocked', label);
+    assert.equal(h.wbCalls.some((call) => call.method === 'release'), false, label);
+    assert.equal(eventCount(h, 'run_end'), 1, label);
+    if (stage !== '') assert.ok(h.events().some((event) => event.kind === 'warn' && event.payload['stage'] === stage), label);
+  }
+});
+
+test('BULLPEN-718: an interrupted run is still handed back when main moved only through merged pull requests, or before any attempt began', async () => {
+  const neverBegan = "DELETE FROM run_facts WHERE name = 'prBefore'; DELETE FROM run_attempts";
+  for (const [label, spoil] of [['merged pull requests', undefined], ['no attempt began', neverBegan]] as const) {
+    const { h, runId } = await interruptedAfterMainMoved({ directMainCommits: [] }, spoil);
+    assert.deepEqual(writes(h.wbCalls).map((call) => call.method), ['release'], label);
+    assert.equal(h.runRow(runId)?.['status'], 'interrupted', label);
+  }
+});
+
+test('BULLPEN-718: a docs run keeps its note of an earlier outside change when it is recovered', async () => {
+  const { h } = await interruptedAfterMainMoved(DOCS_RUN, `UPDATE run_facts SET value = '"earlier outside change"' WHERE name = 'docsGap'`);
+  assert.match(blockerWrites(h), /src\/app\.ts.*earlier outside change/);
+});
+
+test('BULLPEN-718: a run that already has a saved main baseline is checked against that one, not a newer one', async () => {
+  const h = prHarness({ gitResult: mainListing([MAIN_PUSHED]), directMainCommits: [MAIN_PUSHED] });
+  h.db.exec(`CREATE TRIGGER earlier_baseline AFTER INSERT ON runs BEGIN INSERT INTO run_facts (run_id, name, value) VALUES (NEW.id, 'prBefore', '"${MAIN_BEFORE}"'); END`);
+  const runId = await dispatchAndWait(h);
+  assert.equal(h.runRow(runId)?.['status'], 'blocked');
+  assert.match(blockerWrites(h), new RegExp(`not merged from a pull request: ${MAIN_PUSHED}`));
+  assert.deepEqual(readRunFact(h.db, runId, 'prBefore'), { known: true, value: MAIN_BEFORE });
+});
+
+test('BULLPEN-718: a restarted pull request run whose container is never confirmed ended is blocked for both the container and the push', async (t) => {
+  const agents = containers({ stopConfirmMs: 30 });
+  t.after(() => agents.close());
+  const h = prHarness({ containerRuns: agents.runtime, gitResult: mainListing([MAIN_PUSHED]), directMainCommits: [MAIN_PUSHED] });
+  insertRestartedDelivery(h);
+  h.db.prepare("UPDATE run_facts SET name = 'prBefore', value = ? WHERE run_id = 'old-run'").run(JSON.stringify(MAIN_BEFORE));
+  await h.sup.reconcileOnStartup();
+  await waitFor(() => writes(h.wbCalls).length > 0);
+  await h.sup.stopBackgroundChecks();
+  assert.match(blockerWrites(h), new RegExp(`not merged from a pull request: ${MAIN_PUSHED}.*docker rm --force bullpen-agent-agent-old`));
+});
+
 test('BULLPEN-526: a ticket requeued to Ready after a push is blocked, not redelivered', async () => {
   const crash = crashPoint();
   const h = deniedHarness({ onPushStarted: crash.halt, gitResult: landed });

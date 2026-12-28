@@ -25,6 +25,7 @@ export interface SavedFinish {
   decision: Decision;
   continues: boolean;
   written: boolean | undefined;
+  owesPushCheck: boolean;
 }
 
 export interface ResumeHost {
@@ -73,7 +74,7 @@ function savedBlockingEnding(db: DatabaseSync, runId: string): SavedFinish | und
   if (termination === undefined || RELEASED_ENDING.safeParse(termination).success || mayHoldCommits(db, runId)) return undefined;
   const ending = BLOCKING_ENDING.safeParse(termination);
   const decision: Decision = ending.success ? ending.data as Termination : { kind: 'blocked', reason: UNREADABLE_ENDING_REASON };
-  return { decision, continues: false, written: undefined };
+  return { decision, continues: false, written: undefined, owesPushCheck: true };
 }
 
 export function savedFinish(db: DatabaseSync, runId: string): SavedFinish | undefined {
@@ -84,7 +85,7 @@ export function savedFinish(db: DatabaseSync, runId: string): SavedFinish | unde
   const fact = readRunFact(db, runId, 'resultWritten');
   const written = fact.known ? fact.value : undefined;
   const continues = first.known && settled === undefined && written === undefined && (begun.kind === 'done' || begun.kind === 'blocked');
-  return { decision: settled ?? begun, continues, written };
+  return { decision: settled ?? begun, continues, written, owesPushCheck: false };
 }
 
 function targetOf(host: ResumeHost, claimToken: string | undefined): FinalizeTarget {

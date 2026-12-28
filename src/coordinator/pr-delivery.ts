@@ -21,6 +21,7 @@ import { fixProgress, fixRequestOf, FIX_SOURCE, openFindings } from './gauntlet.
 import type { FixRequest } from './gauntlet.js';
 import type { PullRef, PullView } from '../clients/github-pulls.js';
 import type { Presentation } from './presentation.js';
+import type { RunFact } from './run-facts.js';
 
 const REVIEW_REFUSED_STATUS = 'review_refused';
 const READY_STATUS = 'ready';
@@ -292,12 +293,14 @@ export class PrDelivery {
     return { db: this.host.db, now: this.host.now() };
   }
 
-  async checkMainUntouched(run: Pick<PrRun, 'runId' | 'project' | 'record'>, before: string, decision: Decision): Promise<Decision> {
+  async checkMainUntouched(run: Pick<PrRun, 'runId' | 'project' | 'record'>, baseline: RunFact<'prBefore'>, decision: Decision): Promise<Decision> {
     if (decision.kind === 'lost_claim' || decision.kind === 'shutdown') return decision;
     const blocked = (why: string): Decision => {
       run.record('warn', { runId: run.runId, stage: 'pr_main_pushed', message: why });
       return { kind: 'blocked', reason: `PR mode: ${why}; Kevin must check main` };
     };
+    if (!baseline.known) return blocked(`${baseline.why}, so a push to main during the run cannot be ruled out`);
+    const before = baseline.value;
     let after: string;
     try {
       after = await this.host.mainHead(run.project);

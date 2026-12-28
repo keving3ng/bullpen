@@ -1,7 +1,9 @@
 import { attemptsFailedDecision, budgetSpentDecision, creditDecision, spendLimitDecision, judgeAttempt, limitDecision, MAX_ATTEMPTS, needsModelRetry, passFromRead, snapshotFields, visualDecision } from './attempt-verdict.js';
 import type { AttemptVerdict, ModelPass } from './attempt-verdict.js';
 import { saveRunFact, readRunFact } from './run-facts.js';
-import type { RunFactName } from './run-facts.js';
+import { owedCheck, readDocsBaseline, wasSaved } from './owed-check.js';
+import type { DocsBaseline } from './owed-check.js';
+import type { RunFact, RunFactName } from './run-facts.js';
 import { randomUUID } from 'node:crypto';
 import { reworkPromptNote } from './rework-note.js';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -437,8 +439,19 @@ function heldDecision(termination: Termination | undefined, error: ContainerHeld
 }
 
 function keepingHold(error: unknown, held: Decision, checked: Decision): Decision {
-  if (!(error instanceof ContainerHeldError) || held.kind !== 'blocked' || checked.kind !== 'blocked') return checked;
+  return error instanceof ContainerHeldError ? withBothReasons(held, checked) : checked;
+}
+
+function withBothReasons(held: Decision, checked: Decision): Decision {
+  if (held.kind !== 'blocked' || checked.kind !== 'blocked') return checked;
   return { ...held, reason: `${held.reason} ${checked.reason}` };
+}
+
+interface DocsCheck {
+  runId: string;
+  project: ProjectConfig;
+  baseline: DocsBaseline;
+  record: (kind: EventKind, payload: Record<string, unknown>) => void;
 }
 
 interface ActiveRun {
@@ -471,8 +484,6 @@ interface ActiveRun {
   transcriptFailed: boolean;
   kegToken: string;
   kegCredentialId: string | undefined;
-  docsRefsBefore: Map<string, string> | undefined;
-  docsGap: string | undefined;
   lastOutputAtMs: number;
   deadlineAtMs: number | undefined;
   deadlineTimer?: NodeJS.Timeout;
@@ -1453,8 +1464,6 @@ export class Supervisor {
       transcriptFailed: false,
       kegToken: credential.token,
       kegCredentialId: credential.mintedId,
-      docsRefsBefore: undefined,
-      docsGap: undefined,
       lastOutputAtMs: this.deps.now().getTime(),
       deadlineAtMs: undefined,
       restartReason: undefined,
@@ -2176,20 +2185,20 @@ export class Supervisor {
   private async runCoordinator(run: ActiveRun): Promise<Decision> {
     if (deliveryModeOf(run.project) === 'pr') return this.runPrModeCoordinator(run);
     if (run.project.kind !== 'docs') return this.runCoordinatorAttempts(run);
-    await this.recordDocsBase(run);
+    const check: DocsCheck = { runId: run.runId, project: run.project, baseline: await this.recordDocsBase(run), record: (kind, payload) => this.runEvent(run, kind, payload) };
     let decision: Decision;
     try {
       decision = await this.runCoordinatorAttempts(run);
     } catch (error) {
       await this.killCoordProcessesIfOnlyRun(run.runId);
       const failed = this.failedCoordinator(run, error);
-      const checked = await this.checkDocsOnly(run, failed);
-      if (checked !== failed) return this.withDocsGap(run, keepingHold(error, failed, checked));
-      this.withDocsGap(run, failed);
+      const checked = await this.checkDocsOnly(check, failed);
+      if (checked !== failed) return this.withDocsGap(check, keepingHold(error, failed, checked));
+      this.withDocsGap(check, failed);
       throw error;
     }
     await this.killCoordProcessesIfOnlyRun(run.runId);
-    return this.withDocsGap(run, await this.checkDocsOnly(run, decision));
+    return this.withDocsGap(check, await this.checkDocsOnly(check, decision));
   }
 
   private failedCoordinator(run: ActiveRun, error: unknown): Decision {
@@ -2198,8 +2207,7 @@ export class Supervisor {
   }
 
   private async runPrModeCoordinator(run: ActiveRun): Promise<Decision> {
-    const before = await this.mainHead(run.project);
-    this.saveFact(run, 'prBefore', before);
+    const before = await this.firstMainHead(run);
     let decision: Decision;
     try {
       decision = await this.runCoordinatorAttempts(run);
@@ -2212,6 +2220,14 @@ export class Supervisor {
     }
     await this.killCoordProcessesIfOnlyRun(run.runId);
     return this.pulls.checkMainUntouched(this.prRunOf(run), before, decision);
+  }
+
+  private async firstMainHead(run: ActiveRun): Promise<RunFact<'prBefore'>> {
+    const saved = readRunFact(this.deps.db, run.runId, 'prBefore');
+    if (wasSaved(saved)) return saved;
+    const value = await this.mainHead(run.project);
+    this.saveFact(run, 'prBefore', value);
+    return { known: true, value };
   }
 
   private async mainHead(project: ProjectConfig): Promise<string> {
@@ -2383,9 +2399,10 @@ export class Supervisor {
     recordWriteup(this.deps.db, { runId: run.runId, project: run.project.name, ticket: run.ticketId, text: redactor.redact(text), link: link === undefined ? undefined : redactor.redact(link), codePrefixes, now: this.deps.now() });
   }
 
-  private async checkDocsOnly(run: ActiveRun, decision: Decision): Promise<Decision> {
-    if (run.project.kind !== 'docs') return decision;
+  private async checkDocsOnly(run: DocsCheck, decision: Decision): Promise<Decision> {
     if (!canBecomeBlocked(decision)) return decision;
+    const { refsBefore } = run.baseline;
+    if (!refsBefore.known) return { kind: 'blocked', reason: docsUncheckedReason(refsBefore.why) };
     let after: Map<string, string>;
     try {
       after = await this.listRemoteRefs(run.project);
@@ -2393,7 +2410,7 @@ export class Supervisor {
       return { kind: 'blocked', reason: docsUncheckedReason(errorMessage(error)) };
     }
     try {
-      return await this.judgeDocsChanges(run, decision, after);
+      return await this.judgeDocsChanges(run, new Map(refsBefore.value), decision, after);
     } catch (error) {
       return { kind: 'blocked', reason: docsUncheckedReason(errorMessage(error)) };
     } finally {
@@ -2402,28 +2419,28 @@ export class Supervisor {
     }
   }
 
-  private async judgeDocsChanges(run: ActiveRun, decision: Decision, after: Map<string, string>): Promise<Decision> {
-    const before = run.docsRefsBefore ?? new Map<string, string>();
+  private async judgeDocsChanges(run: DocsCheck, before: Map<string, string>, decision: Decision, after: Map<string, string>): Promise<Decision> {
     const otherRefs = changedOtherRefs(before, after, DOCS_MAIN_REF);
     const changes = await this.changesOnMain(run.project, before.get(DOCS_MAIN_REF), after.get(DOCS_MAIN_REF));
     const offending = nonDocChanges(changes, isProtectedProject(run.project));
     if (offending.length > 0 || otherRefs.length > 0) {
-      this.runEvent(run, 'warn', { stage: 'docs_violation', runId: run.runId, paths: offending.slice(0, MAX_NAMED_PATHS), count: offending.length, refs: otherRefs.slice(0, MAX_NAMED_PATHS) });
+      run.record('warn', { stage: 'docs_violation', runId: run.runId, paths: offending.slice(0, MAX_NAMED_PATHS), count: offending.length, refs: otherRefs.slice(0, MAX_NAMED_PATHS) });
       return { kind: 'blocked', reason: offending.length > 0 ? docsViolationReason(offending) : docsOtherRefsReason(otherRefs) };
     }
     if (changes.length === 0 || !isProtectedProject(run.project)) return decision;
     const paths = [...new Set(changes.map((change) => change.path))];
-    this.runEvent(run, 'warn', { stage: 'docs_review', runId: run.runId, paths: paths.slice(0, MAX_NAMED_PATHS), count: paths.length, outcome: decision.kind });
+    run.record('warn', { stage: 'docs_review', runId: run.runId, paths: paths.slice(0, MAX_NAMED_PATHS), count: paths.length, outcome: decision.kind });
     if (!canBecomeBlocked(decision)) return decision;
     const review = protectedDocsReviewReason(run.project.name, before.get(DOCS_MAIN_REF) ?? '', after.get(DOCS_MAIN_REF) ?? '', paths);
     const own = decisionReason(decision);
     return { kind: 'blocked', reason: own === undefined ? review : `${review}; the run itself ended ${decision.kind}: ${own}`, cause: 'user_input' };
   }
 
-  private withDocsGap(run: ActiveRun, decision: Decision): Decision {
-    const gap = run.docsGap;
-    if (gap === undefined) return decision;
-    this.runEvent(run, 'warn', { stage: 'docs_gap', runId: run.runId, note: gap });
+  private withDocsGap(run: DocsCheck, decision: Decision): Decision {
+    const saved = run.baseline.gap;
+    const gap = saved.known ? saved.value : docsGapNote([], [], saved.why);
+    if (gap === null) return decision;
+    run.record('warn', { stage: 'docs_gap', runId: run.runId, note: gap });
     if (decision.kind === 'blocked') return { ...decision, reason: `${decision.reason}; ${gap}` };
     if (isProtectedProject(run.project) && canBecomeBlocked(decision)) {
       const own = decisionReason(decision);
@@ -2566,13 +2583,15 @@ export class Supervisor {
     return this.deps.trustedGit ?? this.deps.git;
   }
 
-  private async recordDocsBase(run: ActiveRun): Promise<void> {
-    if (run.project.kind !== 'docs') return;
-    run.docsRefsBefore = await this.listRemoteRefs(run.project);
-    this.saveFact(run, 'docsRefsBefore', [...run.docsRefsBefore]);
+  private async recordDocsBase(run: ActiveRun): Promise<DocsBaseline> {
+    const saved = readDocsBaseline(this.deps.db, run.runId);
+    if (wasSaved(saved.refsBefore)) return saved;
+    const refs = await this.listRemoteRefs(run.project);
+    this.saveFact(run, 'docsRefsBefore', [...refs]);
     const last = readDocsCheckBase(this.deps.db, run.project.name);
-    if (last !== undefined) run.docsGap = (await this.describeDocsGap(run.project, last, run.docsRefsBefore))?.note;
-    this.saveFact(run, 'docsGap', run.docsGap ?? null);
+    const gap = last === undefined ? null : (await this.describeDocsGap(run.project, last, refs))?.note ?? null;
+    this.saveFact(run, 'docsGap', gap);
+    return { refsBefore: { known: true, value: [...refs] }, gap: { known: true, value: gap } };
   }
 
   private async prototypeRepoToken(name: string, mintedToken: string): Promise<string> {
@@ -3324,6 +3343,8 @@ export class Supervisor {
     this.endLostCalls(row);
     const context = { project: row.project, ticket: row.ticket };
     const saved = held === undefined ? savedFinish(this.deps.db, runId) : undefined;
+    const found = saved?.owesPushCheck === false ? undefined : await this.checkInterrupted(row, held ?? saved?.decision);
+    if (found !== undefined) return this.endResumed(row, found, undefined);
     if (saved !== undefined) return this.resumeRow(row, saved);
     this.deps.runReports?.close(runId, 'failed');
     this.endRow(runId, 'interrupted', 'interrupted');
@@ -3335,6 +3356,22 @@ export class Supervisor {
     if (row.worktree !== null) await this.workspace.removeWorktreeLogged(row.project, row.ticket, row.worktree, runId, true);
     this.event('run_end', { ...context, payload: { runId, status: 'interrupted', outcome: 'interrupted' } });
     await this.noteEndVersion(row.project, row.ticket);
+  }
+
+  private async checkInterrupted(row: RunningRow, decided: Decision | undefined): Promise<Decision | undefined> {
+    const ended: Decision = decided ?? { kind: 'requeued', reason: INTERRUPTED_RELEASE_REASON };
+    const owed = owedCheck(this.deps.db, row.id, this.deps.config.projects.find((candidate) => candidate.name === row.project));
+    if (owed.kind === 'none') return undefined;
+    if (owed.kind === 'no_project') return withBothReasons(ended, { kind: 'blocked', reason: `${row.project} is no longer configured, so Bullpen could not check what this interrupted run pushed to main; Kevin must check main` });
+    const record = (kind: EventKind, payload: Record<string, unknown>): void => this.event(kind, { project: row.project, ticket: row.ticket, payload });
+    const both = (checked: Decision): Decision => checked === ended ? ended : withBothReasons(ended, checked);
+    if (owed.kind === 'main_untouched') {
+      const checked = both(await this.pulls.checkMainUntouched({ runId: row.id, project: owed.project, record }, owed.before, ended));
+      return checked === ended ? undefined : checked;
+    }
+    const check: DocsCheck = { runId: row.id, project: owed.project, baseline: owed.baseline, record };
+    const checked = this.withDocsGap(check, both(await this.checkDocsOnly(check, ended)));
+    return checked === ended ? undefined : checked;
   }
 
   private async giveUpClaim(row: RunningRow, claimToken: string, held: Decision | undefined): Promise<void> {

@@ -341,6 +341,7 @@ Stage 1 of BULLPEN-M2. Live restart behaviour is unchanged: `reconcileOnStartup`
 | `attempt-verdict.ts` | decides what an ended attempt means and whether the run moves to Opus | `Supervisor`, `run-rebuild.ts` |
 | `store/run-state.ts` | saves each run's deadline, queued messages, restart reason, termination and, per attempt, its model, budget, pass, counter, restart mark and redacted result | `Supervisor` writes; `run-rebuild.ts` reads |
 | `run-facts.ts` | saves the delivery baselines (`docsRefsBefore`, `docsGap`, `liveBase`, `prBefore`), `depsReady`, `assumptionNote`, `approvedFingerprint`, `selfStart`, the overflow tier and budget (never its key), the coordinator's decision and whether the proposal, choice and pictures were taken | `Supervisor` writes; `run-rebuild.ts` reads |
+| `owed-check.ts` | tells which push check an interrupted run still owes, from its saved baselines | `Supervisor` recovery |
 | `run-replay.ts` | rebuilds an attempt's trackers from `agent_run_records` and applies each record's effects once, in one transaction with `agent_runs.read_through` | `run-rebuild.ts` |
 | `run-rebuild.ts` | replays a run's attempts in order and reaches the coordinator's decision again | only tests so far |
 
