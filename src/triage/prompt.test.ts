@@ -73,12 +73,12 @@ test('Kevin\'s answers: code-built choice lines outside the fence, the question 
   const prompt = buildTriagePrompt({
     cutover: {},
     ticket: task('POUR-5', 't'), openTickets: [], comments: [], docs: [],
-    kevinAnswers: [{ question, option: `SQLite "now" please ${'x'.repeat(80)}`, optionIndex: 1 }],
+    kevinAnswers: [{ question, option: `SQLite "now" please ${'x'.repeat(300)}`, optionIndex: 1 }],
   });
   const section = prompt.slice(prompt.indexOf("Kevin's answers"));
   const choice = section.split('\n')[1] ?? '';
   assert.match(choice, /^1\. Kevin chose option 2 \('SQLite 'now' please x+…'\)$/);
-  assert.equal(/^1\. Kevin chose option 2 \('(.*)'\)$/.exec(choice)?.[1]?.length, 40);
+  assert.equal(/^1\. Kevin chose option 2 \('(.*)'\)$/.exec(choice)?.[1]?.length, 200);
   assert.equal(prompt.split(question).length, 2, 'the question appears once');
   const fenced = /<untrusted source="leon">([^]*?)<\/untrusted>/.exec(prompt)?.[1] ?? '';
   assert.ok(fenced.includes(question), 'and only inside the leon fence');

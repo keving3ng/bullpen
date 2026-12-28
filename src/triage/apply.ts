@@ -8,6 +8,7 @@ import { staysStoppedBlocker, TAP_ACTION } from '../kevin-hold.js';
 import { QUESTION_PENDING_LABEL } from '../ask-first-labels.js';
 import { ticketTextFingerprint } from './select.js';
 import { errorMessage } from '../errors.js';
+import { closingStatus, isHoldOption } from '../leon/ticket-decisions.js';
 
 export const TRIAGE_ACCEPTANCE_MARKER = 'Added by triage (Tess):';
 export const READING_LIST_MARKER = 'Reading list (added by triage (Tess); hints only):';
@@ -307,10 +308,28 @@ function askableQuestion(ticket: WorkbenchTaskDetail, decision: TriageDecision, 
 }
 
 const ALREADY_DECIDED = 'Kevin already decided this';
+const DECIDED_SEPARATOR = `${ALREADY_DECIDED}: `;
+const NOT_BUILDING = /\b(?:no|not|never|none|nothing|don'?t|won'?t|close|cancel|drop|delete|remove|discard|abandon|skip|wait|hold|defer|later|keep|leave)\b/i;
 const ANSWERED_RELEASE_REASON = 'Kevin already answered this question';
 
 function isAlreadyDecided(error: unknown): boolean {
   return error instanceof WorkbenchError && error.status === VERSION_CONFLICT_STATUS && error.message.startsWith(ALREADY_DECIDED);
+}
+
+export function stopsTheWork(option: string, ticketId: string): boolean {
+  const worded = option.replaceAll('\u2019', "'");
+  return isHoldOption(worded) || NOT_BUILDING.test(worded) || closingStatus(worded, ticketId) !== undefined;
+}
+
+function comparable(label: string): string {
+  return label.normalize('NFKC').replace(/\s+/g, ' ').trim();
+}
+
+function wasAnsweredToGoAhead(error: unknown, question: KevinQuestion | undefined, ticketId: string): boolean {
+  if (question === undefined || !isAlreadyDecided(error)) return false;
+  const outcome = comparable(errorMessage(error).slice(DECIDED_SEPARATOR.length));
+  if (stopsTheWork(outcome, ticketId)) return false;
+  return (question.proceeds ?? []).some((label) => comparable(label) === outcome);
 }
 
 type Asked = { asked: 'filed'; ticket: WorkbenchTicket } | { asked: 'answered'; ticket: WorkbenchTicket } | { asked: 'tapped'; ticket: WorkbenchTicket } | { asked: 'parked'; refusal: string; ticket: WorkbenchTicket };
@@ -330,12 +349,13 @@ async function askKevin(workbench: TriageWorkbench, questions: WorkbenchQuestion
     console.warn(`${id}: could not claim the ticket to ask Kevin, so he is asked by tap: ${redact(errorMessage(error))}`);
     return { asked: 'tapped', ticket: await rewrite(workbench, id, { status: 'blocked', blocker: tapBlocker(text) }) };
   }
+  let question: KevinQuestion | undefined;
   try {
-    const question = kevinQuestionOf(decision, redact);
+    question = kevinQuestionOf(decision, redact);
     if (question === undefined) throw new Error('no question could be put together');
     await questions.fileQuestion(id, claimToken, question);
   } catch (error) {
-    if (isAlreadyDecided(error)) {
+    if (wasAnsweredToGoAhead(error, question, id)) {
       await workbench.release(id, claimToken, ANSWERED_RELEASE_REASON);
       return { asked: 'answered', ticket: await rewrite(workbench, id, {}) };
     }

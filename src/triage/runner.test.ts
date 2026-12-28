@@ -881,9 +881,9 @@ test('BULLPEN-231: a cancel request from an untrusted commenter does not keep a 
 });
 
 test('BENCH-309: decisions recorded in Workbench reach Tess as Kevin\'s answers, and unreadable ones skip the ticket', async () => {
-  const answered = harness({ projects: { pour: [task('POUR-1', 1)] }, decisions: [{ question: 'Which store?', outcome: 'Postgres' }] });
+  const answered = harness({ projects: { pour: [task('POUR-1', 1)] }, decisions: [{ question: 'Which store?', outcome: `Postgres, ${'and keep the old one '.repeat(8)}for now` }] });
   await runTriage(answered.deps);
-  assert.match(answered.prompts[0] ?? '', /Kevin's answers \(from Bullpen's record\), oldest first:\n1\. Kevin chose \('Postgres'\)/);
+  assert.match(answered.prompts[0] ?? '', /Kevin's answers \(from Bullpen's record\), oldest first:\n1\. Kevin chose \('Postgres, .{160,}for now'\)/);
   const unreadable = harness({ projects: { pour: [task('POUR-1', 1)] }, decisions: new WorkbenchError('down', 0) });
   assert.deepEqual(await runTriage(unreadable.deps), { triaged: 0, skipped: 1, stuck: 0, stopped: false });
   assert.deepEqual(unreadable.prompts, []);

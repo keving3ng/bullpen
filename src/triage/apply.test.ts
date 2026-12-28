@@ -129,15 +129,22 @@ for (const [name, decision, refusal, claimRefused, asked, labels] of [
   });
 }
 
-test('BENCH-309: a question Kevin already answered releases the claim and stays in Ready instead of being parked', async () => {
-  const workbench = fakeWorkbench();
-  const released: string[] = [];
-  workbench.release = async (id) => { released.push(id); };
-  const outcome = await applyDecision(workbench, task(), BLOCKED, IDENTITY, fakeQuestions(new WorkbenchError('Kevin already decided this: Postgres', 409)));
-  assert.equal(outcome.kind === 'applied' && outcome.asked, 'answered');
-  assert.deepEqual(released, ['POUR-5']);
-  assert.deepEqual(workbench.updates.map((update) => [update.patch['status'], update.patch['labels']]), [['ready', ['question-pending']], [undefined, []]]);
-});
+for (const [name, proceeds, outcome, asked] of [
+  ['with an option that goes ahead releases the claim and stays in Ready', ['Postgres'], 'Postgres', 'answered'],
+  ['with an option that does not go ahead is parked', ['SQLite'], 'Postgres', 'parked'],
+  ['with wording that stops the work is parked', ['Do not migrate'], 'Do not migrate', 'parked'],
+] as const) {
+  test(`BENCH-309: a question Kevin already answered ${name}`, async () => {
+    const workbench = fakeWorkbench();
+    const released: string[] = [];
+    workbench.release = async (id) => { released.push(id); };
+    const decision = { ...BLOCKED, options: ['Postgres', 'SQLite', 'Do not migrate'], proceeds: [...proceeds] } as TriageDecision;
+    const result = await applyDecision(workbench, task(), decision, IDENTITY, fakeQuestions(new WorkbenchError(`Kevin already decided this: ${outcome}`, 409)));
+    assert.equal(result.kind === 'applied' && result.asked, asked);
+    assert.deepEqual(released, asked === 'answered' ? ['POUR-5'] : []);
+    assert.equal(workbench.updates.at(-1)?.patch['status'], asked === 'answered' ? undefined : 'blocked');
+  });
+}
 
 test('BENCH-309: an already-ready ticket with a question is still filed, held from dispatch until then', async () => {
   const workbench = fakeWorkbench();
