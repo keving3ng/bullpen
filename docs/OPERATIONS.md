@@ -768,7 +768,7 @@ When they differ (or Keg records none) it:
    be read are listed as unreadable, never as none. An
    untrusted ticket is named by id only, so its text never reaches the reviewer;
 4. checks autonomy again and mints a Keg credential with `workbench_task_id` = the anchor. In
-   `${data}/release/<id>` (root-owned) the coord user clones the bundle into `candidate/repo` and runs `npm ci` and
+   `${data}/release/<id>` (root-owned) the coord user (the release test user when tested beside runs) clones the bundle into `candidate/repo` and runs `npm ci` and
    `npm test` there; candidate code gets no token and no reviewer credential. Root clones its own copy into `live`
    (in-tree attributes cannot hide a file's contents from the diff), and the running Bullpen reviews that copy with its
    own reviewer and submits to Keg. `claude` runs as root with no tools and no settings files, in a folder under the
@@ -786,7 +786,9 @@ When they differ (or Keg records none) it:
    restarted that recovered on their own (`quiet_restarts` in the self-deploy list, read with `quiet_restarts=shown`,
    which Keg counts as shown to Kevin; no other read sends it). Each is named once, by the last `id` shown.
    Autonomy and the active runs are re-checked every 30 s while it runs; once
-   paused, or once a run started, the child is aborted and the release abandoned (tried again on a later beat). The credential is revoked when the child exits.
+   paused, or once a run started, the child is aborted and the release abandoned (tried again on a later beat). When it
+   is tested beside runs ("Testing beside runs" below), a started run aborts it only after the wait for runs is over.
+   The credential is revoked when the child exits.
    A revoke Keg did not confirm is tried again on each later beat (event `release_revoke_retry`) until it succeeds or
    the token has expired, 2 hours after the release ended (BULLPEN-367).
    The workspace is removed when the release ends. On the first look after each start, Bullpen also removes any
