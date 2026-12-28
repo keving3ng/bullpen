@@ -15,6 +15,7 @@ import { isTypedByKevin } from './turn-context.js';
 import type { TurnOrigin } from './turn-context.js';
 import { closeWithRecord, securityCloseRefusal } from './ticket-close.js';
 import type { ClosingStatus } from './ticket-close.js';
+import { isForegroundHandoff } from '../reroute/label.js';
 import { isWithdrawnButton } from '../messaging/withdrawn-buttons.js';
 import { liftHold, placeHold } from '../holds.js';
 import { activeHold } from '../store/holds.js';
@@ -88,6 +89,8 @@ export function closingStatus(label: string, ticket: string): ClosingStatus | un
   return kinds.includes('keep') ? 'cancelled' : 'done';
 }
 const MAX_FOLDED_QUESTION = 200;
+export const HANDOFF_OPTION = 'Hand off to my laptop agent';
+const HANDED_OFF = "the ticket is handed off to Kevin's laptop agent";
 const APPROVAL_PATTERN = /^(?:i\s+)?(?:approve|approved)(?:\s+(?:this|it|that))?(?:\s+please)?$|^(?:yes|yep|yeah|ok|okay|go ahead|go for it|do it|lgtm|ship it|sounds good)(?:\s+please)?$/;
 const PLAIN_NO_PATTERN = /^(?:no|nope)$/;
 const TICKET_ID_PATTERN = /\b[A-Z][A-Z0-9]*-\d+\b/gi;
@@ -101,6 +104,7 @@ export interface TicketDecisionDeps {
   projects: readonly ProjectConfig[];
   workbench: DecisionWorkbench;
   now: () => Date;
+  handOff?: (ticket: string, why: string) => Promise<string | undefined>;
   recordKevinDecision?: (ticket: string, what: string, outcome: string) => Promise<void>;
 }
 
@@ -115,6 +119,7 @@ export interface TicketAsk {
   askedAt: string;
   closing: Partial<Record<number, ClosingStatus>>;
   recommended: Recommendation | undefined;
+  offersHandoff: boolean;
 }
 
 export interface ClosingMark {
@@ -165,6 +170,7 @@ function askFromRow(row: Record<string, unknown>): TicketAsk | undefined {
     askedAt: String(row['ts']),
     closing: storedClosing(record['closing'], options.length),
     recommended: storedRecommendation(record['recommended'], options),
+    offersHandoff: record['offersHandoff'] === true,
   };
 }
 
@@ -219,6 +225,7 @@ export function unblockRefusal(state: TicketState, projects: readonly ProjectCon
   const { ticket, blocker } = state;
   if (!projects.some((project) => project.workbenchProject === ticket.projectId)) return 'the ticket is not in a managed project';
   if (isHumanOnlyTicket(ticket)) return 'the ticket is labelled human-step or human-only';
+  if (isForegroundHandoff(ticket)) return HANDED_OFF;
   if (ticket.status !== BLOCKED_STATUS) return 'the ticket is not blocked';
   const owner = blocker?.resolutionOwner?.trim().toLowerCase();
   if (owner === undefined || !UNBLOCKABLE_OWNERS.includes(owner)) return 'its blocker is not for the agent or Kevin to resolve';
@@ -254,7 +261,7 @@ function foldedAcceptance(acceptance: string, line: string): string {
   return acceptance.trim() === '' ? line : `${acceptance.trimEnd()}\n\n${line}`;
 }
 
-type DecisionResult = 'ready' | ClosingStatus | 'recorded' | 'refused';
+type DecisionResult = 'ready' | ClosingStatus | 'recorded' | 'refused' | 'handed_off';
 
 interface Applied {
   result: DecisionResult;
@@ -336,6 +343,7 @@ async function writeAnswer(deps: TicketDecisionDeps, answer: TicketAnswer): Prom
   const elsewhere = await elsewhereProject(deps, state.ticket.projectId, answer.answer);
   if (elsewhere !== undefined) return holdElsewhere(deps, state.ticket.id, answer, elsewhere);
   const line = decisionLine(answer.ask, answer.answer, deps.now());
+  if (answer.ask.offersHandoff && answer.answer === HANDOFF_OPTION) return handOffOnAnswer(deps, state, answer, line);
   if (!answer.resolves) {
     await deps.workbench.comment(state.ticket.id, `${line} Recorded by Bullpen; this answer does not resolve the blocker, so the ticket stays as it is.`, NEXT_AGENT_NOTE);
     return { result: 'recorded' };
@@ -369,6 +377,22 @@ async function writeAnswer(deps: TicketDecisionDeps, answer: TicketAnswer): Prom
     ? undefined
     : askedTicketText({ title: state.ticket.title, description: state.ticket.description, acceptance: foldedText });
   return { result: 'ready', folded: fold, foldedFingerprint };
+}
+
+async function handOffOnAnswer(deps: TicketDecisionDeps, state: TicketState, answer: TicketAnswer, line: string): Promise<Applied> {
+  const ticket = state.ticket.id;
+  const refusal = handoffRefusal(deps, state, answer) ?? await deps.handOff?.(ticket, `Kevin chose this when asked: ${clip(answer.ask.question)}`);
+  if (refusal !== undefined) {
+    await deps.workbench.comment(ticket, `${line} Recorded by Bullpen; not handed off: ${refusal}.`, NEXT_AGENT_NOTE);
+    return { result: 'refused', reason: refusal, note: `${ticket}: the answer was recorded, but the ticket was not handed off (${refusal}).` };
+  }
+  return { result: 'handed_off', note: `${ticket} is handed off to Kevin's laptop agent, and Bullpen will not start it. Tell him in one line: send /handoffs ${ticket} for the brief to paste.` };
+}
+
+function handoffRefusal(deps: TicketDecisionDeps, state: TicketState, answer: TicketAnswer): string | undefined {
+  if (deps.handOff === undefined) return 'hand-offs are not set up';
+  if (isForegroundHandoff(state.ticket)) return 'it already is';
+  return sameBlocker(state, answer.ask.blockerReason, deps.redactor) ? undefined : 'its blocker changed since the question was asked';
 }
 
 async function recordInWorkbench(deps: TicketDecisionDeps, ticket: string, answer: TicketAnswer): Promise<void> {
@@ -648,6 +672,7 @@ export async function planTicketAsk(
   if (state.ticket.status !== BLOCKED_STATUS || state.blocker === undefined) {
     return { ok: false, reason: `not sent: ${ticket} is not blocked; ask without the ticket field` };
   }
+  if (isForegroundHandoff(state.ticket)) return { ok: false, reason: `not sent: ${ticket} is on Kevin's hand-off list for his laptop agent (list_handoffs), so do not ask him about it` };
   const inConversation = origin.kind === 'kevin_telegram';
   const waiting = openTicketAsks(deps.db, deps.now()).find((ask) => ask.ticket === ticket);
   if (!inConversation && waiting !== undefined && waiting.eventId !== replacing) {
@@ -672,7 +697,10 @@ export async function planTicketAsk(
   };
   if (deferred) payload['deferred'] = true;
   if (closing.length > 0) payload['closing'] = closing;
-  return { ok: true, plan: { question: asked, ticket, project: project.name, payload, deferred, options, fingerprint, blockerReason: state.blocker.reason } };
+  const offersHandoff = options.length > 0 && !options.some((option) => sameLabel(option, HANDOFF_OPTION));
+  if (offersHandoff) payload['offersHandoff'] = true;
+  const offered = offersHandoff ? [...options, HANDOFF_OPTION] : options;
+  return { ok: true, plan: { question: asked, ticket, project: project.name, payload, deferred, options: offered, fingerprint, blockerReason: state.blocker.reason } };
 }
 
 const sameLabel = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();

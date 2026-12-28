@@ -10,6 +10,7 @@ import { DEFAULT_LIVE_OVERRIDE_DEPS, handleLiveOverrideCommand } from './live-ov
 import type { LiveOverrideCommandDeps } from './live-override-command.js';
 import { handleChatgptCommand } from './leftover/command.js';
 import { handlePlanCommand } from './plan-command.js';
+import { handleHandoffCommand } from './handoffs.js';
 import { handleLessonCommand } from './lessons/command.js';
 import type { LessonCommandDeps } from './lessons/command.js';
 import { handleOwnerCommand } from './owner-commands.js';
@@ -76,6 +77,11 @@ export function createOwnerMessageRouter(deps: OwnerMessageRouterDeps): (message
     const overrideReply = typedByKevin ? handleLiveOverrideCommand(deps.db, deps.redactor, message.text, deps.liveOverrides ?? DEFAULT_LIVE_OVERRIDE_DEPS) ?? handlePlanCommand(deps.db, deps.redactor, message.text) ?? handleChatgptCommand(deps.db, deps.redactor, message.text, new Date()) : undefined;
     if (overrideReply !== undefined) {
       await deps.notifier.notify(commandNotice(overrideReply));
+      return;
+    }
+    const handoffReply = typedByKevin ? handleHandoffCommand(deps.db, message.text, new Date()) : undefined;
+    if (handoffReply !== undefined) {
+      await deps.notifier.notify({ ...commandNotice(handoffReply), verbatim: true });
       return;
     }
     const lessonReply = typedByKevin && deps.lessons !== undefined ? handleLessonCommand(deps.db, deps.redactor, message.text, deps.lessons) : undefined;

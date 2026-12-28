@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { KegError } from '../clients/keg.js';
-import { getSelfDeploy, lastSucceededCommit, listRecentSelfDeploys, refusalReason, submitSelfDeploy } from './submit.js';
+import { getSelfDeploy, lastSucceededCommit, runningCommit, listRecentSelfDeploys, refusalReason, submitSelfDeploy } from './submit.js';
 import type { SelfDeployAccepted } from './submit.js';
 
 const TOKEN = 'minted-keg-token-value';
@@ -86,6 +86,17 @@ test('the recent list reads {items} and finds the newest succeeded commit', asyn
   assert.equal(fake.calls[0]?.url, 'http://keg.test/api/services/bullpen/self-deploys?limit=20');
   assert.equal(lastSucceededCommit(recent), older);
   assert.equal(lastSucceededCommit([]), undefined);
+});
+
+test('the running commit comes from the self-deploy list when releases are refused or carry no commit', async () => {
+  const items = [{ state: 'succeeded', commit_sha: SHA }];
+  for (const releases of [{ status: 403, body: { error: 'Credential does not permit this operation' } }, { status: 200, body: { items: [{ commit: null }] } }]) {
+    const fetchFn: typeof fetch = async (input) =>
+      String(input).endsWith('/releases')
+        ? new Response(JSON.stringify(releases.body), { status: releases.status })
+        : new Response(JSON.stringify({ items }), { status: 200 });
+    assert.equal(await runningCommit(CONNECTION, fetchFn), SHA);
+  }
 });
 
 test('a bare-array or unwrapped list is refused', async () => {

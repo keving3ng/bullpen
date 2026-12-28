@@ -24,10 +24,11 @@ export const RELEASE_HOLD_SHAPE = {
 
 export const LIST_HOLDS_SHAPE = {};
 
-type HoldTool = 'hold_ticket' | 'release_hold';
+type HoldTool = 'hold_ticket' | 'release_hold' | 'hand_off_ticket';
 
 const KEVIN_ONLY_CHANGE_REASON = 'only Kevin can change this hold: /hold or /release';
 
+const HANDOFFS_NEED_KEVIN = 'a ticket is handed off only while handling a message from Kevin; this turn was not started by him';
 const OTHER_TICKET_TAP = 'the question Kevin tapped was not about this ticket';
 
 function kevinOnlyReleaseReason(ticket: string): string {
@@ -43,7 +44,7 @@ function refuseKevinsHold(deps: LeonToolDeps, tool: HoldTool, ticket: string): s
 
 export function refuseOutsideKevinTurn(deps: LeonToolDeps, tool: HoldTool, ticket: string): string | undefined {
   const origin = deps.turn.current();
-  const reason = origin.kind !== 'kevin_telegram' ? HOLDS_NEED_KEVIN : answerNames(origin, ticket) ? undefined : OTHER_TICKET_TAP;
+  const reason = origin.kind !== 'kevin_telegram' ? (tool === 'hand_off_ticket' ? HANDOFFS_NEED_KEVIN : HOLDS_NEED_KEVIN) : answerNames(origin, ticket) ? undefined : OTHER_TICKET_TAP;
   if (reason === undefined) return undefined;
   appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', ticket, payload: { tool, reason } });
   return `refused: ${reason}`;

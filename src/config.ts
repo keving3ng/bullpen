@@ -14,6 +14,7 @@ import { deniedPatternProblem } from './coordinator/denied-paths.js';
 import { infraBranchProblems, infraBranchProject } from './infra-branches.js';
 import { CONDITION_IDS } from './healing/healer.js';
 import type { ConditionId } from './healing/healer.js';
+import { FOREGROUND_AGENT } from './reroute/label.js';
 import { REROUTE_MODES, ROUTABLE_REASONS } from './reroute/policy.js';
 import type { RerouteAgent, RerouteMode } from './reroute/policy.js';
 import { DEFAULT_WEB_CLIENT_NETS, parseClientNets } from './web/client-gate.js';
@@ -317,7 +318,7 @@ function isHttpsOrigin(value: string): boolean {
 }
 
 const rerouteAgentsSchema = z.array(z.object({
-  name: z.string().regex(/^[a-z][a-z0-9-]{0,39}$/, 'must be a Workbench agent name in lower case').refine((name) => !name.startsWith('bullpen'), 'must not be one of Bullpen\'s own agents'),
+  name: z.string().regex(/^[a-z][a-z0-9-]{0,39}$/, 'must be a Workbench agent name in lower case').refine((name) => !name.startsWith('bullpen'), 'must not be one of Bullpen\'s own agents').refine((name) => name !== FOREGROUND_AGENT, 'is kept for hand-offs to Kevin\'s laptop agent'),
   handles: z.array(z.enum(ROUTABLE_REASONS)).min(1),
   workbench_projects: z.array(requiredString).min(1),
   workbench_write: z.boolean(),

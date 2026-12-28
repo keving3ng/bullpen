@@ -33,7 +33,8 @@ export type EventKind =
   | 'report'
   | 'reroute'
   | 'start_offer'
-  | 'command_memory';
+  | 'command_memory'
+  | 'handoff' | 'handoff_ended';
 
 export interface NewEvent {
   actor: string;

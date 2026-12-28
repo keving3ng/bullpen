@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { addToolWorktree, prepareWorktreeFromBundle, removeToolWorktree, removeWorktree, seedRepoFromBundle } from './worktree.js';
+import { addToolWorktree, prepareWorktreeFromBundle, removeIgnoredPackages, removeToolWorktree, removeWorktree, seedRepoFromBundle } from './worktree.js';
 import { rmSync } from 'node:fs';
 import type { GitRunner } from './worktree.js';
 
@@ -162,4 +162,22 @@ test('BULLPEN-548: a plain git fetch in a run\'s worktree updates origin/main', 
   assert.equal(await run(['rev-parse', 'origin/main'], worktreeDir), await run(['rev-parse', 'main'], origin));
   await run(['remote', 'set-branches', '--add', 'origin', 'release'], join(root, 'overpour'));
   await prepareWorktreeFromBundle(git, join(root, 'overpour'), join(root, 'overpour--POUR-8'), 'POUR-8', bundle, origin);
+});
+
+test('BULLPEN-699: only ignored packages are removed from a kept work folder', async () => {
+  const worktreeDir = mkdtempSync(join(tmpdir(), 'bullpen-pkg-'));
+  const git: GitRunner = (args, cwd) => new Promise((resolve) => {
+    execFile('git', args, { cwd, encoding: 'utf8' }, (error, stdout, stderr) => resolve({ code: error === null ? 0 : 1, stdout, stderr }));
+  });
+  await git(['init', '--quiet'], worktreeDir);
+  writeFileSync(join(worktreeDir, '.gitignore'), 'node_modules\n*.db\n');
+  for (const file of ['node_modules/a/index.js', 'web/node_modules/b/index.js', 'web/unsaved.ts', 'state.db']) {
+    mkdirSync(dirname(join(worktreeDir, file)), { recursive: true });
+    writeFileSync(join(worktreeDir, file), 'x');
+  }
+  const removed: string[] = [];
+  await removeIgnoredPackages(git, worktreeDir, async (path) => {
+    removed.push(path);
+  });
+  assert.deepEqual(removed.sort(), [join(worktreeDir, 'node_modules'), join(worktreeDir, 'web', 'node_modules')]);
 });
