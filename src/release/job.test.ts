@@ -2142,6 +2142,8 @@ test('BULLPEN-424: a refusal naming no ticket ships the rest without the newest 
   assert.deepEqual(releaseStates(h), ['abandoned', 'submitted'], 'main is not marked final');
 });
 
+const lastRefusalLine = (output: string): string => (output.trim().split('\n').at(-1) ?? '').replaceAll(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 test('BULLPEN-424: a second try holds more; when every try is refused main fails once and the tickets go back', async () => {
   const second = setup({ outcomes: [UNNAMED_REFUSAL, UNNAMED_REFUSAL], subjects: [...SUBJECTS] });
   await second.beats(1);
@@ -2153,6 +2155,7 @@ test('BULLPEN-424: a second try holds more; when every try is refused main fails
   assert.deepEqual(releaseStates(none), ['failed', 'abandoned', 'abandoned']);
   assert.deepEqual(none.updates, [], 'BULLPEN-691: no ticket is blamed, so none is blocked');
   assert.deepEqual(none.filed.map((filed) => [filed.status, filed.priority]), [['ready', 1]]);
+  assert.doesNotMatch(`${none.filed[0]?.title}\n${none.filed[0]?.description}`, new RegExp(lastRefusalLine(UNNAMED_REFUSAL.output)), 'BULLPEN-691: a reviewer-filed ticket quotes no release output');
 });
 
 test('BULLPEN-691: tickets in a refused release that names none are closed by the next good release', async () => {
