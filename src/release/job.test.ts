@@ -2535,6 +2535,13 @@ test('BULLPEN-583: a confirmed ticket is dropped when Kevin holds, is asked abou
   assert.deepEqual(confirmedIn(near.records), ['BULLPEN-127', 'BULLPEN-94', 'BULLPEN-95'], 'BULLPEN-583: a longer ticket code is another ticket');
 });
 
+test('BULLPEN-609: a main that cannot be read never blocks the release record', async () => {
+  const h = setup({ landedAt: async () => { throw new Error('no main'); } });
+  await h.beats(3);
+  assert.deepEqual(h.records.map((record) => record.landed), [undefined]);
+  assert.deepEqual(confirmedIn(h.records), ['BULLPEN-127', 'BULLPEN-94', 'BULLPEN-95']);
+});
+
 test('BULLPEN-697: a reviewer refusal on the API credit records its cost, closes the tier and defers the release instead of refusing it', async () => {
   const h = setup({ ...ON_KEY, outcomes: [{ step: 'self-deploy', code: 5, output: 'not reviewed', reviewer: { calls: [], costUsd: 1.5, refusal: 'spend_limit' } }] });
   await h.beats(1);

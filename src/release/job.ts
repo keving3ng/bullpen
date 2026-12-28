@@ -140,7 +140,7 @@ export const FOLLOW_ERROR_LIMIT_MS = 2 * 60 * 60 * 1000;
 export const MAX_DEFERRED_TRIES = 3;
 export const MAX_CLOSE_ATTEMPTS = 5;
 const STOP_POLL_MS = 30_000;
-const LANDED_LIMIT_MS = 2 * 60_000;
+const LANDED_LIMIT_MS = 5 * 60_000;
 const REQUEST_POLL_MS = 60_000;
 const REQUEST_WATCH_MS = 24 * 60 * 60 * 1000;
 const RELEASE_NOW_REF = 'release:now';
@@ -1647,7 +1647,7 @@ export class ReleaseJob {
       this.retryClose(row, outcome);
       return;
     }
-    const landed = await this.landedFor(row);
+    const landed = triesLeft ? await this.landedFor(row) : undefined;
     const atSend = Object.keys(confirmed).length === 0 ? undefined : await recheckAtSend(this.confirmDeps(row), confirmed);
     const recorded = await recordLive(deps.recordLiveRelease, { projectId: deps.workbenchProject, releaseId, commit: row.head, shipped: row.commits, confirmed: atSend, landed });
     if (recorded.state === 'retry' && triesLeft) {
