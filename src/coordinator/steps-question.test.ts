@@ -42,7 +42,7 @@ test('numbered steps are filed as a hands_on question under the claim, and the t
 test('the filed question carries no secret, even one that straddles the size cut', async () => {
   const h = fakes();
   const secret = 'TOKEN-ABC123';
-  const reason = `${'x'.repeat(940)}${secret}${'y'.repeat(200)}`;
+  const reason = `${'x'.repeat(948)}${secret}${'y'.repeat(200)}`;
   const redacted = { ...target(h.wb, h.questions, 'claim-1'), redact: (text: string) => text.split(secret).join('[redacted]') };
   await applyDecisionToWorkbench(redacted, { ...STEPS, userAction: `1. Paste ${secret}`, reason });
   const sent = JSON.stringify(h.filed[0]?.question ?? {});

@@ -1001,7 +1001,7 @@ test('BULLPEN-600: work sent back for rework is one line since the last brief, a
   assert.doesNotMatch(h.sent[0] ?? '', /Old work/);
 });
 
-test('BULLPEN-455: with the decision queue on, the brief never says a queued question is next', () => {
+test('with the decision queue on, the brief never says a queued question is next', () => {
   const input = { ...BASE, db: seededDb(), triageQuestions: 1 };
   assert.match(buildBrief(input), /1 question\. It's next\./);
   assert.match(buildBrief({ ...input, openQuestions: 1, newsletter: true }), /1 question\.$/m);
