@@ -205,6 +205,7 @@ export interface FakeOptions {
   duringMint?: (db: DatabaseSync) => void;
   dispatchHold?: () => string | undefined;
   releaseHold?: () => string | undefined;
+  releaseAdmitsShort?: () => boolean;
   recheckGithubCredentials?: () => Promise<void>;
   ticketFields?: Partial<WorkbenchTicket>;
   results?: unknown[];
@@ -828,6 +829,7 @@ export function makeHarness(options: FakeOptions): Harness {
     ...(options.pullViews === undefined && options.openPulls === undefined ? {} : { githubPulls }),
     ...(options.dispatchHold === undefined ? {} : { dispatchHold: options.dispatchHold }),
     ...(options.releaseHold === undefined ? {} : { releaseHold: options.releaseHold }),
+    ...(options.releaseAdmitsShort === undefined ? {} : { releaseAdmitsShort: options.releaseAdmitsShort }),
     ...(options.recheckGithubCredentials === undefined ? {} : { recheckGithubCredentials: options.recheckGithubCredentials }),
   });
   return {

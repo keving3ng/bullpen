@@ -691,6 +691,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     },
     dispatchHold: () => late.healer?.holdReason(),
     releaseHold: () => late.releaseJob?.holdReason(),
+    releaseAdmitsShort: () => late.releaseJob?.admitsShortStarts() === true,
     ...(config.credentialProbe ? { recheckGithubCredentials: () => credentialProbe.probeAll() } : {}),
     notify: async (notice) => {
       if (late.notifier === undefined) throw new Error('notifier is not started');
@@ -1558,6 +1559,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   };
   const shutdownOnce = async (): Promise<void> => {
     abort.abort();
+    releaseJob?.refuseSubmits();
     supervisor.close();
     await waitAtMost(healer?.stop() ?? Promise.resolve(), SHUTDOWN_WAIT_MS);
     await Promise.all(supervisor.activeRuns().map((run) => supervisor.stop(run.runId, SHUTDOWN_REASON)));
