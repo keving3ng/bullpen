@@ -353,7 +353,7 @@ Workbench (BULLPEN-65) is managed with three extra limits, because it is Bullpen
   secrets, access or approval rules, or deletes data. Re-plan and repeat the review if the scope or image changes.
   Leave a denied or expired plan blocked without retries.
   Record release ID, image, commit, /readyz and behavior evidence before closing, and record the commits it covers with
-  `POST /api/live-releases` (a human session, `claude-mac` or `bullpen-release` only), or tickets waiting on them stay
+  `POST /api/live-releases` (a human session, `claude-mac` or `bullpen-release` only; the release job also sends `landed`, the commits on main that name each unfinished ticket and whether that work is still in the released code, which only sets the ticket's progress stage), or tickets waiting on them stay
   blocked. A ticket whose block carries no live condition is not moved by that record: close it by hand. Test and documentation
   changes outside the shipped app can finish after a verified push. The bundled agent loop ships with the app.
 Its gate is `npm test` (stdlib unittest plus node). Coordinators never touch Workbench's data or its auth

@@ -45,6 +45,7 @@ import { LEFT_OPEN_OPTIONS } from './close-on-answer.js';
 import { chooseAnchor, decidedByKeg, KEG_VERDICT_STATES, kegReadiness, releaseTickets, releaseTitle, revertedTickets } from './plan.js';
 import { unknownTicketNotice } from './unknown-notice.js';
 import { recordLive } from './live-record.js';
+import type { LandedTickets } from './landed.js';
 import type { LiveRecordOutcome } from './live-record.js';
 import { activeHold } from '../store/holds.js';
 import { countCloseAttempt, deferredTriesOf, endRelease, finalReleaseOf, latestReleaseOfHead, latestLiveRelease, latestReleaseSince, insertRelease, markSubmitted, newestRefusedId, openRelease, waitsOnInFlight, finishedReleaseIds, blamedFor, liveCandidateOf, recordCandidate, recordHeld, recordFinal, recordFindings, refusedReleases, retryAfter, setCredentialId, unrevokedCredentials, CREDENTIAL_TTL_SECONDS } from './store.js';
@@ -237,6 +238,7 @@ export interface ReleaseJobDeps {
   workbenchProject: string;
   recordLiveRelease: LiveReleaseRecorder;
   judge?: CloseJudge;
+  landedAt?: (bundle: SeedBundle, head: string) => Promise<LandedTickets>;
   autonomyAllowed: () => Promise<boolean>;
   usageRows?: UsageRowSink;
   isTrustedAnchor: (ticket: WorkbenchTicket) => Promise<boolean>;
@@ -1645,7 +1647,8 @@ export class ReleaseJob {
       return;
     }
     const atSend = Object.keys(confirmed).length === 0 ? undefined : await recheckAtSend(this.confirmDeps(row), confirmed);
-    const recorded = await recordLive(deps.recordLiveRelease, { projectId: deps.workbenchProject, releaseId, commit: row.head, shipped: row.commits, confirmed: atSend });
+    const landed = await this.landedFor(row);
+    const recorded = await recordLive(deps.recordLiveRelease, { projectId: deps.workbenchProject, releaseId, commit: row.head, shipped: row.commits, confirmed: atSend, landed });
     if (recorded.state === 'retry' && triesLeft) {
       this.retryClose(row, outcome, recorded);
       return;
@@ -1662,6 +1665,22 @@ export class ReleaseJob {
     if (!status.description) await this.reportLive(row, selfDeployId);
     endRelease(deps.db, row.id, { state: 'succeeded', reason: `release ${releaseId}`, at: deps.now().toISOString() });
     this.event('deploy', { stage: 'release_live', release: row.id, selfDeployId, releaseId, ...outcome });
+  }
+
+  private async landedFor(row: ReleaseRow): Promise<LandedTickets | undefined> {
+    const { deps } = this;
+    if (deps.landedAt === undefined) return undefined;
+    try {
+      const bundle = await deps.supervisor.mainBundle(deps.projectName);
+      try {
+        return await deps.landedAt(bundle, row.head);
+      } finally {
+        deps.removeBundle(bundle);
+      }
+    } catch (error) {
+      this.event('error', { stage: 'release_landed', release: row.id, message: errorMessage(error) });
+      return undefined;
+    }
   }
 
   private retryClose(row: ReleaseRow, outcome: CloseOutcome, record?: LiveRecordOutcome): void {
