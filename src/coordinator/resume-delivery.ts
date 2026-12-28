@@ -7,6 +7,7 @@ import type { TicketState, WorkbenchClient } from '../clients/workbench.js';
 import { errorMessage } from '../errors.js';
 import type { EventKind } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
+import { renewStoredClaim, renewWhile } from './claim-lease.js';
 import type { ClaimConfirmation } from './claim-lease.js';
 import type { Decision } from './finalize.js';
 import { UNFINISHED_REASON } from './finish-journal.js';
@@ -44,6 +45,7 @@ export interface ResumeDeliveryHost {
   config: AppConfig;
   redactor: Redactor;
   now: () => Date;
+  renewClaimMs: number;
   workbench: (agent: string) => WorkbenchClient;
   isSelfDeployProject: (name: string) => boolean;
   listRemoteRefs: (project: ProjectConfig) => Promise<Map<string, string>>;
@@ -77,6 +79,11 @@ async function confirmClaim(host: ResumeDeliveryHost, run: ResumedRun): Promise<
   } catch (error) {
     return error instanceof WorkbenchError && error.status === HTTP_CONFLICT ? 'lost' : 'unconfirmed';
   }
+}
+
+function renewClaim(host: ResumeDeliveryHost, run: ResumedRun): Promise<'ok' | 'lost'> {
+  const failed = (message: string): void => recorderOf(host, run)('error', { runId: run.runId, stage: 'resume_claim', message });
+  return renewStoredClaim(() => workbenchOf(host, run).heartbeat(run.ticketId, run.claimToken), failed);
 }
 
 async function guardedRunOf(host: ResumeDeliveryHost, run: ResumedRun): Promise<GuardedRun> {
@@ -190,7 +197,7 @@ export async function continueDelivery(host: ResumeDeliveryHost, run: ResumedRun
     const unfiled = unfiledProposal(host, run, delivered);
     if (unfiled !== undefined) return { kind: 'decision', decision: unfiled };
     if (delivered.kind === 'done' && awaitsPullRequest(host.db, run.project, run.runId)) return await handOffPull(host, run, delivered);
-    const checked = await host.live.settle(await liveRunOf(host, run), delivered);
+    const checked = await renewWhile(host.renewClaimMs, () => renewClaim(host, run), async () => host.live.settle(await liveRunOf(host, run), delivered));
     save(host, run, 'checkedDecision', checked);
     return { kind: 'decision', decision: checked };
   } catch (error) {

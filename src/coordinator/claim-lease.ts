@@ -48,6 +48,21 @@ export async function renewStoredClaim(heartbeat: () => Promise<void>, onError: 
   }
 }
 
+async function renewUntilStopped(intervalMs: number, renewOnce: () => Promise<'ok' | 'lost'>, signal: AbortSignal): Promise<void> {
+  while (!signal.aborted && (await renewOnce()) === 'ok') await sleepUnlessAborted(intervalMs, signal);
+}
+
+export async function renewWhile<T>(intervalMs: number, renewOnce: () => Promise<'ok' | 'lost'>, work: () => Promise<T>): Promise<T> {
+  const stop = new AbortController();
+  const renewing = renewUntilStopped(intervalMs, renewOnce, stop.signal);
+  try {
+    return await work();
+  } finally {
+    stop.abort();
+    await renewing;
+  }
+}
+
 export class ClaimLease {
   private claimToken = '';
   private lost = false;

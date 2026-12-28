@@ -432,6 +432,35 @@ for (const point of RESTART_POINTS) {
   });
 }
 
+for (const [name, leaseError, status, written] of [['keeps its claim', undefined, 'done', ['done']], ['stops renewing a lost claim', 409, 'lost_claim', []]] as const) {
+  test(`BULLPEN-625: a resumed run ${name} during a slow live check`, async () => {
+    const options: FakeOptions = { heartbeatMs: 20 };
+    const h = makeHarness(options);
+    const beats = (): number => h.wbCalls.filter((call) => call.method === 'heartbeat_done').length;
+    let duringCheck = 0;
+    options.onLiveCheck = async () => {
+      await waitFor(() => beats() >= 3);
+      if (leaseError !== undefined) {
+        options.heartbeatError = leaseError;
+        const before = beats();
+        await waitFor(() => beats() > before);
+        const afterLoss = beats();
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        assert.equal(beats(), afterLoss);
+      }
+      duringCheck = beats();
+    };
+    h.db.prepare("INSERT INTO runs (id, project, ticket, directive, status, claim_token, started_at) VALUES ('old-run', 'overpour', 'POUR-3', 0, 'running', ?, '2026-11-30T00:00:00Z')").run(CLAIM_TOKEN);
+    h.db.prepare("INSERT INTO run_facts (run_id, name, value) VALUES ('old-run', 'finishingBegun', ?)").run(JSON.stringify(FINISHED));
+    h.ticketStates.set('POUR-3', { status: 'in_progress', blocker: undefined });
+    await h.sup.reconcileOnStartup();
+    await h.sup.stopBackgroundChecks();
+    assert.ok(duringCheck >= 3, 'the claim was not renewed during the live check');
+    assert.equal(h.runRow('old-run')?.['status'], status);
+    assert.deepEqual(writes(h.wbCalls).map((call) => (call.args[2] as Record<string, unknown> | undefined)?.['status']), written);
+  });
+}
+
 test('reconcileOnStartup marks running rows interrupted, releases claim, removes worktree', async () => {
   const h = makeHarness({});
   const worktree = join(h.dataDir, 'repos', 'overpour--POUR-3');

@@ -3197,6 +3197,7 @@ export class Supervisor {
       config: this.deps.config,
       redactor: this.deps.redactor,
       now: this.deps.now,
+      renewClaimMs: this.deps.heartbeatMs,
       workbench: this.deps.workbench,
       isSelfDeployProject: (name) => this.isSelfDeployProject(name),
       listRemoteRefs: (project) => this.listRemoteRefs(project),
