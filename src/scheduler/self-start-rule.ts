@@ -8,7 +8,7 @@ import { TRUSTED_START_CREATORS, hasHumanHold, hasTrustedCreator } from '../trus
 
 const SELF_START_PROJECT_NAMES: Readonly<Record<string, string>> = { bullpen: 'bullpen', bench: 'workbench' };
 const FILING_VERSION = 4;
-const VERDICT_VERSION = 5;
+const VERDICT_VERSION = 6;
 const RELEASE_REVIEWER = 'bullpen-release';
 export const RELEASE_ACTOR = 'release';
 export const REVIEWER_FILED_STAGES = { finding: 'release_finding_filed', blocker: 'release_blocker_filed' } as const;

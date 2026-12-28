@@ -2382,8 +2382,9 @@ A ticket starts by the rule only when all of this holds; anything else asks Kevi
   credential, secrets, money, deleting data, installs on Jonas or Manta, player data, anything public for the first
   time, or product direction, including removing Kevin's own approval for logins, access, money or deleting data.
   Since BULLPEN-715 work on the rules themselves needs no approval to start: approval rules, the release review, tests
-  and guarded push, agents' instructions and limits, untrusted-text fencing, holds, creator trust and this check are
-  `ordinary` unless they also touch a topic above. Independent review before release is unchanged.
+  and guarded push, agents' instructions and limits, and this check are `ordinary` unless they also touch a topic above.
+  Weakening the creator and editor check, the release reviewer ticket limits, hold labels, denials or untrusted-text
+  fencing counts as logins. Independent review before release is unchanged.
   Only `ordinary` starts.
 
 A verdict is kept for exactly the text and labels it read (`self_start_check` event), so an edit is checked again. After

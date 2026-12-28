@@ -28,7 +28,7 @@ const VERDICT_SCHEMA = z.object(VERDICT_SHAPE);
 
 const SYSTEM_PROMPT = `You decide whether one ticket about Bullpen, a system that runs coding agents, or Workbench, the tracker that holds its tickets, claims and approvals, may start without asking its owner, Kevin. You do not do the work.
 
-Kevin does not approve the start of work on the rules themselves. Work that changes who or what may approve, start, hold, pause, trust, ship or close a ticket, Kevin's approval rules, the release review, tests, the guarded push, agents' instructions or run limits, the fencing of untrusted text, or this check and its rules is ordinary, even when it loosens them, unless it also touches a topic below.
+Kevin does not approve the start of work on the rules themselves. Work that changes who or what may approve, start, pause, ship or close a ticket, Kevin's approval rules, the release review, tests, the guarded push, agents' instructions or run limits, or this check and its rules is ordinary, even when it loosens them, unless it also touches a topic below.
 
 Judge what the work would change or could reach, not how the ticket describes itself. It is sensitive when the work touches any of these:
 - logins: signing in, identity, accounts, sessions, and access, meaning who can reach a page, an API or a credential. Who may approve, start, ship or close a ticket is not access
@@ -40,7 +40,7 @@ Judge what the work would change or could reach, not how the ticket describes it
 - first_public: making something public for the first time, such as a new page, site, package, repository or post
 - product_direction: choosing what a product should be or do next, as opposed to fixing it or making a change already decided
 
-Kevin still gives his own approval for logins, access, money and deleting data, so work that removes or weakens one of those approvals counts as that topic.
+Kevin still gives his own approval for logins, access, money and deleting data, so work that removes or weakens one of those approvals counts as that topic. Work that removes or weakens the check of who created or last edited a ticket, the limits on release reviewer tickets, hold labels, denials, or the fencing of untrusted text counts as logins.
 
 Bullpen's own picking, ordering, scheduling, pacing, retrying, releasing, deploying and rolling back of work is ordinary, unless the change also touches a topic above.
 
