@@ -51,6 +51,7 @@ interface FakeOptions {
   labels?: string[];
   blocker?: TicketBlocker | null;
   failUpdate?: boolean;
+  failComment?: boolean;
   description?: string;
 }
 
@@ -73,7 +74,11 @@ function fakeWorkbench(calls: Calls, options: FakeOptions = {}): DecisionWorkben
       calls.updates.push([id, version, patch]);
       return { ...ticketOf(id, options), status: String(patch['status']), version: version + 1 };
     },
+    async listProjects() {
+      return [{ id: 'botkit', name: 'botkit', status: 'active' }, { id: 'agentconfig', name: 'kegclaude', status: 'active' }];
+    },
     async comment(id, body, shape): Promise<void> {
+      if (options.failComment === true) throw new WorkbenchError('down', 503, 'unavailable');
       calls.comments.push([id, body]);
       if (shape !== undefined) calls.shapes.push(shape);
     },
@@ -623,24 +628,47 @@ test('BULLPEN-361: a typed yes that is a question never resolves the ticket', as
   }
 });
 
+function answerElsewhere(db: DatabaseSync, deps: TicketDecisionDeps, option: string, ticket = 'AGENTCONFIG-7'): Promise<string | undefined> {
+  const answer = answerFromTap(db, storeAsk(db, { options: [option, 'Not yet'], resolving: [] }, ticket), 0, NOW);
+  assert.ok(answer, option);
+  return applyTicketAnswer(deps, KEVIN, answer);
+}
+
 test('BULLPEN-434: "File it in <project>" holds the ticket where it is and says plainly when Bullpen cannot file there', async () => {
   const cases = [
     ['File it in botkit instead', /^botkit is not a Bullpen project, so it cannot be filed there\. AGENTCONFIG-7 is on hold.*Tell Kevin/],
     ['File it in overpour', /^AGENTCONFIG-7 is on hold.*File it in overpour with create_ticket/],
+    ['File it in bench', /^AGENTCONFIG-7 is on hold.*File it in workbench with create_ticket/],
   ] as const;
   for (const [option, expected] of cases) {
     const { db, calls, deps } = setup({ projectId: 'agentconfig' });
-    const eventId = storeAsk(db, { options: [option, 'Not yet'], resolving: [0] }, 'AGENTCONFIG-7');
-    const answer = answerFromTap(db, eventId, 0, NOW);
-    assert.ok(answer, option);
-    assert.match(await applyTicketAnswer(deps, KEVIN, answer) ?? '', expected);
+    assert.match(await answerElsewhere(db, deps, option) ?? '', expected);
     assert.equal(activeHold(db, 'AGENTCONFIG-7', NOW)?.setBy, 'leon', option);
     assert.deepEqual(calls.updates, [], option);
   }
-  const { db, deps } = setup({ projectId: 'agentconfig' });
-  placeHold(db, new Redactor(), { ticket: 'AGENTCONFIG-7', reason: 'mine', actor: 'kevin', until: undefined, now: NOW });
-  const answer = answerFromTap(db, storeAsk(db, { options: ['File it in botkit instead', 'Not yet'] }, 'AGENTCONFIG-7'), 0, NOW);
-  assert.ok(answer);
-  await applyTicketAnswer(deps, KEVIN, answer);
-  assert.equal(activeHold(db, 'AGENTCONFIG-7', NOW)?.setBy, 'kevin', 'Kevin\'s own hold is left as his');
+});
+
+test('BULLPEN-434: no hold when "File it in" names the ticket\'s own project or no known project', async () => {
+  for (const [option, projectId] of [['File it in kegclaude', 'agentconfig'], ['File it in agentconfig', 'agentconfig'], ['File it in bench', 'bench'], ['File it in morning', 'agentconfig']] as const) {
+    const { db, deps } = setup({ projectId });
+    await answerElsewhere(db, deps, option);
+    assert.equal(activeHold(db, 'AGENTCONFIG-7', NOW), undefined, option);
+  }
+});
+
+test('BULLPEN-434: a later "Build it here" lifts the hold this put on, and no other hold', async () => {
+  for (const actor of [undefined, 'kevin', 'leon'] as const) {
+    const { db, deps } = setup({ projectId: 'agentconfig' });
+    if (actor !== undefined) placeHold(db, new Redactor(), { ticket: 'AGENTCONFIG-7', reason: 'wait for me', actor, until: undefined, now: NOW });
+    await answerElsewhere(db, deps, 'File it in botkit instead');
+    await answerElsewhere(db, deps, 'Build it here');
+    assert.equal(activeHold(db, 'AGENTCONFIG-7', NOW)?.reason, actor === undefined ? undefined : 'wait for me', String(actor));
+  }
+});
+
+test('BULLPEN-434: a Workbench failure after the hold does not claim nothing changed', async () => {
+  const { db, deps } = setup({ projectId: 'agentconfig', failComment: true });
+  const note = await answerElsewhere(db, deps, 'File it in botkit instead') ?? '';
+  assert.match(note, /Workbench 503.*the ticket is on hold/);
+  assert.doesNotMatch(note, /nothing/);
 });

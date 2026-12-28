@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { NEXT_AGENT_NOTE } from '../clients/comment-parts.js';
 import { appendEvent } from '../store/events.js';
 import { answerAllows, isReleaseYes } from './kevin-words.js';
-import { releaseRefusal } from './ticket-decisions.js';
+import { liftElsewhereHold, releaseRefusal } from './ticket-decisions.js';
 import { isTypedByKevin } from './turn-context.js';
 import { defineTool, LEON_ACTOR } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
@@ -42,6 +42,7 @@ export function buildReleaseBlockedTool(deps: LeonToolDeps): SdkMcpToolDefinitio
       const refusal = releaseRefusal(state, deps.projects);
       if (refusal !== undefined) return refuse(id, refusal, `refused: ${id} stays as it is: ${refusal}`);
       await deps.workbench.updateTicket(id, state.ticket.version, { status: 'ready', blocker: null });
+      liftElsewhereHold(deps.db, deps.redactor, id, deps.now?.() ?? new Date());
       const day = (deps.now?.() ?? new Date()).toISOString().slice(0, 10);
       let commented = true;
       try {

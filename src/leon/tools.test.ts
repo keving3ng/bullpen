@@ -2124,6 +2124,10 @@ test('BULLPEN-143: release_blocked_ticket moves a blocked ticket to Ready on Kev
     assert.deepEqual(ok.shapes, [{ type: 'note', to: 'the next agent' }], `BULLPEN-621: ${owner}`);
     assert.equal(events(ok.db).find((event) => event.kind === 'ticket_decision')?.ticket, 'POUR-1', owner);
   }
+  const heldElsewhere = setup(typed);
+  placeHold(heldElsewhere.db, new Redactor(), { ticket: 'POUR-1', reason: 'filed elsewhere: Kevin said to file it in botkit', actor: 'leon', until: undefined, now: new Date() });
+  await call(heldElsewhere, 'release_blocked_ticket', { id: 'POUR-1', kevins_words: 'accept it as is' });
+  assert.deepEqual(listActiveHolds(heldElsewhere.db, new Date()), [], 'BULLPEN-434: releasing the ticket lifts the file-elsewhere hold');
   const cases: [string, Harness, string, RegExp][] = [
     ['voice', setup({ ...typed, voice: true }), 'accept it as is', /only Kevin's own typed message/],
     ['tap', setup({ ...typed, tapped: true }), 'accept it as is', /only Kevin's own typed message/],

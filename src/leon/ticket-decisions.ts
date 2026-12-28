@@ -16,7 +16,7 @@ import type { TurnOrigin } from './turn-context.js';
 import { closeWithRecord, securityCloseRefusal } from './ticket-close.js';
 import type { ClosingStatus } from './ticket-close.js';
 import { isWithdrawnButton } from '../messaging/withdrawn-buttons.js';
-import { placeHold } from '../holds.js';
+import { liftHold, placeHold } from '../holds.js';
 import { activeHold } from '../store/holds.js';
 
 const KEVIN_ACTOR = 'kevin';
@@ -93,7 +93,7 @@ const PLAIN_NO_PATTERN = /^(?:no|nope)$/;
 const TICKET_ID_PATTERN = /\b[A-Z][A-Z0-9]*-\d+\b/gi;
 const WHOLE_TICKET_ID = /^[A-Z][A-Z0-9]*-\d+$/;
 
-export type DecisionWorkbench = Pick<WorkbenchClient, 'getTicketState' | 'updateTicket' | 'comment'>;
+export type DecisionWorkbench = Pick<WorkbenchClient, 'getTicketState' | 'updateTicket' | 'comment' | 'listProjects'>;
 
 export interface TicketDecisionDeps {
   db: DatabaseSync;
@@ -261,6 +261,7 @@ interface Applied {
   reason?: string;
   folded?: boolean;
   foldedFingerprint?: string;
+  note?: string;
 }
 
 function recordDecision(deps: TicketDecisionDeps, answer: TicketAnswer, applied: Applied): void {
@@ -290,11 +291,50 @@ function answerRefusal(state: TicketState, answer: TicketAnswer, deps: TicketDec
   return undefined;
 }
 
+const FILE_ELSEWHERE_PATTERN = /^file (?:it|this|the ticket) in ([a-z0-9][a-z0-9_-]*)(?: instead)?[.!]?$/i;
+const WORK_HERE_PATTERN = /^(?:build|do|keep|file) (?:it|this|the ticket) here(?: instead)?[.!]?$/i;
+const ELSEWHERE_HOLD_MARK = 'filed elsewhere: ';
+
+export function liftElsewhereHold(db: DatabaseSync, redactor: Redactor, ticket: string, now: Date): boolean {
+  const hold = activeHold(db, ticket, now);
+  if (hold?.setBy !== 'leon' || !hold.reason.startsWith(ELSEWHERE_HOLD_MARK)) return false;
+  return liftHold(db, redactor, ticket, 'leon', now) !== undefined;
+}
+
+interface Elsewhere {
+  name: string;
+  managed: boolean;
+}
+
+async function elsewhereProject(deps: TicketDecisionDeps, ownProject: string, answer: string): Promise<Elsewhere | undefined> {
+  const target = FILE_ELSEWHERE_PATTERN.exec(answer.trim())?.[1]?.toLowerCase();
+  if (target === undefined) return undefined;
+  const isTarget = (name: string): boolean => name.toLowerCase() === target;
+  const managed = deps.projects.find((each) => isTarget(each.name) || isTarget(each.workbenchProject));
+  if (managed !== undefined) return managed.workbenchProject === ownProject ? undefined : { name: managed.name, managed: true };
+  const listed = (await deps.workbench.listProjects()).find((each) => isTarget(each.id) || isTarget(each.name));
+  return listed === undefined || listed.id === ownProject ? undefined : { name: listed.name, managed: false };
+}
+
+async function holdElsewhere(deps: TicketDecisionDeps, ticket: string, answer: TicketAnswer, target: Elsewhere): Promise<Applied> {
+  if (activeHold(deps.db, ticket, deps.now()) === undefined) {
+    placeHold(deps.db, deps.redactor, { ticket, reason: `${ELSEWHERE_HOLD_MARK}Kevin said to file it in ${target.name}`, actor: 'leon', until: undefined, now: deps.now() });
+  }
+  const held = `${ticket} is on hold, so it is not started again where it is.`;
+  await deps.workbench.comment(ticket, `${decisionLine(answer.ask, answer.answer, deps.now())} Recorded by Bullpen; ${held}`, NEXT_AGENT_NOTE);
+  const note = target.managed
+    ? `${held} File it in ${target.name} with create_ticket, then tell Kevin in one line.`
+    : `${target.name} is not a Bullpen project, so it cannot be filed there. ${held} Tell Kevin both in one plain line.`;
+  return { result: 'recorded', note };
+}
+
 async function writeAnswer(deps: TicketDecisionDeps, answer: TicketAnswer): Promise<Applied> {
   const state = await deps.workbench.getTicketState(answer.ask.ticket);
   if (!deps.projects.some((project) => project.workbenchProject === state.ticket.projectId)) {
     return { result: 'refused', reason: 'the ticket is not in a managed project' };
   }
+  const elsewhere = await elsewhereProject(deps, state.ticket.projectId, answer.answer);
+  if (elsewhere !== undefined) return holdElsewhere(deps, state.ticket.id, answer, elsewhere);
   const line = decisionLine(answer.ask, answer.answer, deps.now());
   if (!answer.resolves) {
     await deps.workbench.comment(state.ticket.id, `${line} Recorded by Bullpen; this answer does not resolve the blocker, so the ticket stays as it is.`, NEXT_AGENT_NOTE);
@@ -364,34 +404,25 @@ function noteFor(answer: TicketAnswer, applied: Applied): string {
   return `${ticket}: the answer was recorded but the ticket was not ${not} (${applied.reason ?? 'refused'}).`;
 }
 
-const FILE_ELSEWHERE_PATTERN = /^file (?:it|this|the ticket) in ([a-z0-9][a-z0-9_-]*)(?: instead)?[.!]?$/i;
-
-function holdElsewhere(deps: TicketDecisionDeps, ticket: string, target: string): string {
-  if (activeHold(deps.db, ticket, deps.now())?.setBy !== KEVIN_ACTOR) {
-    placeHold(deps.db, deps.redactor, { ticket, reason: `Kevin said to file it in ${target}`, actor: 'leon', until: undefined, now: deps.now() });
-  }
-  const held = `${ticket} is on hold, so it is not started again where it is.`;
-  const project = deps.projects.find((each) => each.name.toLowerCase() === target.toLowerCase());
-  return project === undefined
-    ? `${target} is not a Bullpen project, so it cannot be filed there. ${held} Tell Kevin both in one plain line.`
-    : `${held} File it in ${project.name} with create_ticket, then tell Kevin in one line.`;
+function changedDespiteFailure(deps: TicketDecisionDeps, ticket: string, lifted: boolean): string {
+  if (activeHold(deps.db, ticket, deps.now()) !== undefined) return 'the ticket is on hold, and the answer may not be recorded in Workbench';
+  return lifted ? 'the hold on it was lifted, and nothing else was changed' : 'nothing more was changed';
 }
 
 export async function applyTicketAnswer(deps: TicketDecisionDeps, origin: TurnOrigin, answer: TicketAnswer): Promise<string | undefined> {
   if (!isTypedByKevin(origin)) return undefined;
   if (isAnswered(deps.db, answer.ask.eventId)) return undefined;
-  const target = FILE_ELSEWHERE_PATTERN.exec(answer.answer.trim())?.[1];
-  const held = target === undefined ? undefined : holdElsewhere(deps, answer.ask.ticket, target);
-  const given = held === undefined ? answer : { ...answer, resolves: false };
+  const { ticket } = answer.ask;
+  const lifted = (answer.resolves || WORK_HERE_PATTERN.test(answer.answer.trim())) && liftElsewhereHold(deps.db, deps.redactor, ticket, deps.now());
   let applied: Applied;
   try {
-    applied = await writeAnswer(deps, given);
+    applied = await writeAnswer(deps, answer);
   } catch (error) {
     if (!(error instanceof WorkbenchError)) throw error;
-    return `${answer.ask.ticket}: Bullpen could not apply Kevin's answer (Workbench ${error.status}); nothing more was changed.`;
+    return `${ticket}: Bullpen could not apply Kevin's answer (Workbench ${error.status}); ${changedDespiteFailure(deps, ticket, lifted)}.`;
   }
-  recordDecision(deps, given, applied);
-  return held ?? noteFor(given, applied);
+  recordDecision(deps, answer, applied);
+  return applied.note ?? noteFor(answer, applied);
 }
 
 export function answerFromTap(db: DatabaseSync, eventId: number, index: number, now: Date): TicketAnswer | undefined {
