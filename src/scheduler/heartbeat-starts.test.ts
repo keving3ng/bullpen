@@ -7,6 +7,8 @@ import type { ProjectConfig } from '../config.js';
 import type { DispatchRequest, RunSummary } from '../coordinator/supervisor.js';
 import { createDirective, linkTicket, seedDirectiveZero, setDirectiveActive } from '../directives.js';
 import { placeHold } from '../holds.js';
+import { recordGithubAuthFailure } from '../coordinator/credential-pause.js';
+import { writeLiveOverride } from '../store/live-overrides.js';
 import type { Notice } from '../messaging/notifier.js';
 import { openDatabase } from '../store/db.js';
 import { appendEvent, listEvents } from '../store/events.js';
@@ -841,8 +843,19 @@ test('BULLPEN-633: a sensitive release reviewer ticket asks Kevin and starts onl
 });
 
 const RUN_END = NOW.toISOString();
-function queued(w: World): Array<Record<string, unknown>> {
-  return queueView(w.db).ready.map((candidate) => ({ ticket: candidate.ticket, notStarted: candidate.notStarted }));
+
+function lastHeartbeat(w: World): Record<string, unknown> {
+  const event = listEvents(w.db, 0, 100).filter((each) => each.kind === 'heartbeat').at(-1);
+  assert.ok(event);
+  return publicEvent(event)?.payload ?? {};
+}
+
+function namedInEvent(w: World, key: string): unknown {
+  return (lastHeartbeat(w)['notStartedTickets'] as Record<string, unknown>)[key];
+}
+
+function namedInQueue(w: World, ticket: string): unknown {
+  return queueView(w.db).ready.find((candidate) => candidate.ticket === ticket)?.notStarted;
 }
 
 test('BULLPEN-714: the queue and the heartbeat event name why each ticket was not started', async () => {
@@ -855,26 +868,26 @@ test('BULLPEN-714: the queue and the heartbeat event name why each ticket was no
     }, /^autonomous dispatch cap reached/],
     ['dispatch refusal', (w) => { w.deps.dispatcher = { dispatch: async () => ({ ok: false, reason: 'concurrency' }) }; }, /^dispatch_refused: concurrency$/],
     ['usage limit', (w) => { w.deps.pacer = { admit: async () => DENY }; }, /^daytime_reserve$/],
-    ['another ticket goes first', (w) => { w.add('POUR-0', 'pour', { priority: 0 }); }, /^behind_another_ticket_in_this_repo$|^repo_busy$/],
+    ['another ticket goes first', (w) => {
+      w.add('POUR-0', 'pour', { priority: 0 });
+      w.deps.dispatcher = { dispatch: async () => ({ ok: false, reason: 'concurrency' }) };
+    }, /^behind_another_ticket_in_this_repo$/],
     ['automatic starts off', (w) => { delete w.deps.dispatcher; }, /^auto_start_off$/],
+    ['starts paused', (w) => {
+      w.add('POUR-0', 'pour', { priority: 0 });
+      writeLiveOverride(w.db, 'starts_paused', { value: 1, setBy: 'kevin', setAt: NOW });
+      w.deps.dispatcher = { dispatch: async () => ({ ok: false, reason: 'starts_paused' }) };
+    }, /^starts_paused$/],
+    ['linked to another directive', (w) => { linkTicket(w.db, 'POUR-1', createDirective(w.db, w.redactor, 'standing', 'Keep deps current').id); }, /^left_to_leon$/],
   ];
   for (const [name, arrange, reason] of cases) {
     const w = world();
     w.add('POUR-1', 'pour');
     arrange(w);
     await w.beat();
-    const event = listEvents(w.db, 0, 100).filter((each) => each.kind === 'heartbeat').at(-1);
-    assert.ok(event);
-    const named = (publicEvent(event)?.payload['notStartedTickets'] as Record<string, string>)['overpour:POUR-1'];
-    assert.match(String(named), reason, name);
-    const entry = queued(w).find((each) => each['ticket'] === 'POUR-1');
-    if (entry !== undefined) assert.match(String(entry['notStarted']), reason, name);
+    assert.match(String(namedInEvent(w, 'overpour:POUR-1')), reason, name);
+    assert.match(String(namedInQueue(w, 'POUR-1')), reason, name);
   }
-  const busy = world();
-  busy.add('POUR-1', 'pour');
-  busy.active.push({ runId: 'run-9', project: 'overpour', ticket: 'POUR-9', directiveId: 0, status: 'running', startedAt: RUN_END });
-  await busy.beat();
-  assert.deepEqual((listEvents(busy.db, 0, 100).find((each) => each.kind === 'heartbeat')?.payload['skippedProjects']), { overpour: 'repo_busy' });
   const hidden = publicEvent({ id: 1, ts: '', actor: 'heartbeat', kind: 'heartbeat', payload: { notStartedTickets: { 'proto-x:P-1': 'held', 'overpour:P-2': 'held' }, skippedProjects: { 'proto-x': 'repo_busy', overpour: 'repo_busy' } } });
   assert.deepEqual(hidden?.payload, { notStartedTickets: { 'overpour:P-2': 'held' }, skippedProjects: { overpour: 'repo_busy' } });
 });
@@ -884,4 +897,40 @@ test('BULLPEN-714: a protected ticket waiting for a start approval shows a short
   w.add('BULLPEN-1', 'bullpen', { createdByAuthenticated: true });
   await w.beat();
   assert.equal(queueView(w.db).ready[0]?.notStarted, 'start_not_approved');
+});
+
+test('BULLPEN-714: a failed Workbench read and an untrusted creator are named as the reason', async () => {
+  const failed = world();
+  failed.deps.dispatcher = { dispatch: async () => ({ ok: false, reason: 'concurrency' }) };
+  failed.add('POUR-1', 'pour');
+  await failed.beat();
+  failed.deps.workbench = { ...failed.deps.workbench, listReady: async () => { throw new Error('down'); } };
+  await failed.beat();
+  assert.deepEqual([namedInEvent(failed, 'overpour:POUR-1'), namedInQueue(failed, 'POUR-1')], ['workbench_check_failed', 'workbench_check_failed']);
+  const untrusted = world();
+  untrusted.add('BENCH-1', 'bench');
+  await untrusted.beat();
+  untrusted.tap('BENCH-1', 'approved');
+  await untrusted.beat();
+  const code = 'creator_not_trusted_for_automatic_start';
+  assert.deepEqual([namedInEvent(untrusted, 'workbench:BENCH-1'), namedInQueue(untrusted, 'BENCH-1')], [code, code]);
+});
+
+test('BULLPEN-714: a project whose tickets were not read is named with its reason in the heartbeat event', async () => {
+  const cases: Array<[string, (w: World) => void]> = [
+    ['repo_busy', (w) => { w.active.push({ runId: 'run-9', project: 'overpour', ticket: 'POUR-9', directiveId: 0, status: 'running', startedAt: RUN_END }); }],
+    ['no_keg_token', (w) => {
+      w.deps.hasKegToken = async () => false;
+      w.deps.projects = [{ name: 'overpour', kind: 'code', workbenchProject: 'pour', repo: 'r', testCommand: ['t'], deploy: { kind: 'keg', kegService: 'overpour', deployCommand: ['d'] } }];
+    }],
+    ['workbench_project_inactive', (w) => { w.deps.workbench = { ...w.deps.workbench, listProjects: async () => [{ id: 'pour', name: 'Overpour', status: 'paused' }] }; }],
+    ['github_auth_paused', (w) => { recordGithubAuthFailure(w.db, w.redactor, NOW, { project: 'overpour', ticket: 'POUR-1', secretName: 'github-keg-cli-token' }); }],
+  ];
+  for (const [reason, arrange] of cases) {
+    const w = world();
+    w.add('POUR-1', 'pour');
+    arrange(w);
+    await w.beat();
+    assert.equal((lastHeartbeat(w)['skippedProjects'] as Record<string, unknown>)['overpour'], reason);
+  }
 });

@@ -2216,7 +2216,8 @@ it may start runs in the background.
     back by a usage limit, a requeue or `/ship now` waits 10 minutes; one a restart interrupted may start at once
     (BULLPEN-704), and the autonomous cap above still counts it, so a run that keeps taking Bullpen down stops there;
   - the `heartbeat` event names why each Ready ticket of the checked projects was not started
-    (`notStartedTickets`, `skippedProjects`), and `/api/queue` carries the same as `notStarted`;
+    (`notStartedTickets`), and each project whose tickets were not read (`skippedProjects`). `/api/queue` carries the
+    reason of each ticket it lists as `notStarted`; it lists no ticket of a skipped project;
   - the repo lock: busy repos are skipped and the supervisor's guard refuses a second run;
   - the self-ticket trust rule and unmet dependencies (such tickets are refused, never admissible);
   - claimability (BULLPEN-156): a ticket Workbench would refuse to claim is refused before the pacer, for Leon's
