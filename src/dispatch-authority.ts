@@ -206,13 +206,17 @@ export const HUMAN_ONLY_REASON = 'ticket is labelled human-step or human-only: i
 export const NO_BULLPEN_LABEL = 'no-bullpen';
 export const NO_BULLPEN_REASON = 'ticket is labelled no-bullpen: Bullpen never claims or dispatches it until the label is removed';
 
+export function hasNoBullpenLabel(ticket: Pick<WorkbenchTicket, 'labels'>): boolean {
+  return (ticket.labels ?? []).some((label) => label.trim().toLowerCase() === NO_BULLPEN_LABEL);
+}
+
 export function isHumanOnlyTicket(ticket: Pick<WorkbenchTicket, 'labels'>): boolean {
   return (ticket.labels ?? []).some((label) => HUMAN_ONLY_LABELS.includes(label.trim().toLowerCase()));
 }
 
 export function refuseHumanOnlyTicket(ticket: Pick<WorkbenchTicket, 'labels'>): string | undefined {
   if (isHumanOnlyTicket(ticket)) return HUMAN_ONLY_REASON;
-  if ((ticket.labels ?? []).some((label) => label.trim().toLowerCase() === NO_BULLPEN_LABEL)) return NO_BULLPEN_REASON;
+  if (hasNoBullpenLabel(ticket)) return NO_BULLPEN_REASON;
   const agent = reroutedTo(ticket.labels);
   return agent === undefined ? undefined : `ticket is handed off to another agent (label handoff:${agent}): Bullpen starts it again only once the label is removed`;
 }

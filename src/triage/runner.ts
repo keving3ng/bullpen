@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { WorkbenchClient, WorkbenchComment, WorkbenchTaskDetail } from '../clients/workbench.js';
 import { creatorNameBelievable, NO_CUTOVER } from '../creator-auth.js';
-import { PROTECTED_WORKBENCH_PROJECTS, SELF_TRUSTED_CREATORS } from '../dispatch-authority.js';
+import { hasNoBullpenLabel, PROTECTED_WORKBENCH_PROJECTS, SELF_TRUSTED_CREATORS } from '../dispatch-authority.js';
 import type { AuthCutover } from '../creator-auth.js';
 import type { JobRunner } from '../scheduler/scheduler.js';
 import { appendEvent } from '../store/events.js';
@@ -210,6 +210,10 @@ async function triageOne(deps: TriageRunDeps, state: RunState, candidate: Triage
   return 'triaged';
 }
 
+function isLeftToOtherAgents(ticket: WorkbenchTaskDetail, cutover: AuthCutover): boolean {
+  return hasNoBullpenLabel(ticket) && !hasExternalProvenance(ticket, cutover);
+}
+
 async function triageGuarded(deps: TriageRunDeps, state: RunState, candidate: TriageCandidate): Promise<TicketResult> {
   try {
     return await triageOne(deps, state, candidate);
@@ -266,10 +270,11 @@ export async function runTriage(deps: TriageRunDeps): Promise<TriageRunSummary> 
   const now = deps.now?.() ?? new Date();
   sweepGuarded(deps, gathered.projects, now);
   await rerouteGuarded(deps, gathered.projects);
-  const candidates = triageCandidates(gathered.projects, triagedTicketIds(deps.db), undefined, undecidedFingerprints(deps.db))
+  const listed = triageCandidates(gathered.projects, triagedTicketIds(deps.db), undefined, undecidedFingerprints(deps.db))
     .filter((candidate) => activeHold(deps.db, candidate.ticket.id, now) === undefined && !isHalfReopened(deps.db, candidate.ticket.id));
+  const cutover = listed.length === 0 ? NO_CUTOVER : await deps.authCutover();
+  const candidates = listed.filter((candidate) => !isLeftToOtherAgents(candidate.ticket, cutover));
   const notStuck = candidates.filter((candidate) => !isStuck(deps.db, candidate.ticket.id, candidate.ticket.version));
-  const cutover = notStuck.length === 0 ? NO_CUTOVER : await deps.authCutover();
   const workable = await withoutRecordedAnswers(
     deps, notStuck, triagedTicketIds(deps.db),
     (candidate) => hasExternalProvenance(candidate.ticket, cutover),
