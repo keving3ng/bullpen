@@ -9,7 +9,7 @@ import { creditWindow } from './credit-window.js';
 import { failoverStatusLine, tierVerdict } from './failover.js';
 import type { FailoverCaps } from './failover.js';
 import { isCreditExhausted, markCreditExhausted } from './failover-switches.js';
-import { overflowCapLoggedThisMonth, overflowSpentThisMonth, remainingRunBudgetUsd, runBudgetUsd } from './overflow.js';
+import { overflowCapLoggedThisMonth, overflowSpentSince, overflowSpentThisMonth, remainingRunBudgetUsd, runBudgetUsd } from './overflow.js';
 
 const TORONTO = 'America/Toronto';
 const NOW = new Date('2026-12-15T12:00:00Z');
@@ -111,4 +111,15 @@ test('BULLPEN-171: the API-credit cap and "credit used up" mark last until the r
   assert.deepEqual([closedOn('2026-12-15', 1), closedOn('2026-12-15', 18), closedOn('2026-12-18', 18)], [true, true, false]);
   db.exec("UPDATE failover_switches SET exhausted_month = '2026-12'");
   assert.deepEqual([closedOn('2026-12-31', 1), closedOn('2027-01-01', 1), closedOn('2026-12-15', 18), closedOn('2026-12-18', 18)], [true, false, true, false]);
+});
+
+test('BULLPEN-654: a correction written this month stays in the month of the charge it replaces', () => {
+  const db = openDatabase(':memory:');
+  insertEvent(db, TORONTO_NOVEMBER, 'overflow_run', { runId: 'recent', costUsd: 10 });
+  insertEvent(db, '2026-10-20T12:00:00Z', 'overflow_run', { runId: 'older-than-lookback', costUsd: 10 });
+  insertEvent(db, TORONTO_DECEMBER, 'overflow_run', { runId: 'recent', costUsd: 4, reconciled: true });
+  insertEvent(db, TORONTO_DECEMBER, 'overflow_run', { runId: 'older-than-lookback', costUsd: 3, reconciled: true });
+  assert.equal(overflowSpentThisMonth(db, NOW, TORONTO, 'anthropic', 1), 0);
+  assert.equal(overflowSpentSince(db, new Date(TORONTO_DECEMBER), NOW), 0);
+  assert.equal(overflowSpentSince(db, new Date('2026-11-01T00:00:00Z'), NOW), 4);
 });

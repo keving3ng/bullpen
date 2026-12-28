@@ -53,7 +53,8 @@ function chargePerRun(rows: EventRow[], provider?: OverflowProvider): OverflowCh
     const charge = { ts: new Date(row.ts), costUsd: costOf(payload), reserved: payload['reserved'] === true };
     const existing = byRun.get(runId);
     if (existing !== undefined && charge.reserved && !existing.reserved) continue;
-    byRun.set(runId, charge);
+    if (payload['reconciled'] !== true) byRun.set(runId, charge);
+    else if (existing !== undefined) byRun.set(runId, { ...charge, ts: existing.ts });
   }
   return [...byRun.values()];
 }
