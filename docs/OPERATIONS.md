@@ -1018,8 +1018,8 @@ blocked twice on BULLPEN-x", event `release_blocker_filed`), instead of waiting 
 
 Bullpen asks for Kevin's approval in two cases. The first: a release changes the code that protects the infra token
 (BULLPEN-649). `src/selfdeploy/infra-guard.ts` lists the guard files; a changed source line that names the infra
-token, `deniedPaths` or `guardedPush` counts too, and so does a changed line in `src/selfdeploy/run.ts` that fetches or
-submits. The live Bullpen checks this as it submits to Keg, so a release cannot
+token, `deniedPaths` or `guardedPush` counts too, and so does a changed source line that names a release sender or the
+self-deploys path, or a changed line under `src/selfdeploy/` or `src/release/` that uses the global `fetch`. The live Bullpen checks this as it submits to Keg, so a release cannot
 remove the rule for itself. It compares with both Keg's newest release and the last update that
 succeeded, and holds if it does not know both or cannot ask. The second: the reviewer marks the release `needs_kevin` with a reason, because the
 change clearly contradicts a documented design or a decision in its ticket, or removes a safeguard or destroys stored

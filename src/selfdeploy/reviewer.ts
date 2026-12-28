@@ -5,6 +5,7 @@ import { fallbackArgs } from '../models.js';
 import type { ModelSetting } from '../models.js';
 import { distinctUnreachable, UnreachableItemSchema } from './unreachable.js';
 import type { UnreachableItem } from './unreachable.js';
+import { MAX_REVIEWER_SUMMARY_CHARS } from './infra-guard.js';
 
 export type ClaudeRunner = (prompt: string) => Promise<string>;
 
@@ -58,7 +59,6 @@ export function reviewerArgs(extra: readonly string[], setting: ModelSetting = r
 
 export const MAX_REVIEW_DIFF_CHARS = 150_000;
 const PARALLEL_PARTS = 3;
-export const MAX_REVIEWER_SUMMARY_CHARS = 500;
 
 const DIFF_TAG = 'diff';
 const TICKET_TAG = 'ticket';

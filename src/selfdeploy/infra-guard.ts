@@ -1,6 +1,8 @@
 import type { GitRunner } from './run.js';
-import { MAX_REVIEWER_SUMMARY_CHARS } from './reviewer.js';
 import { errorMessage, isRecord } from '../errors.js';
+
+export const MAX_REVIEWER_SUMMARY_CHARS = 500;
+const SUBMISSION_URL_PART = '/self-deploys';
 
 const GUARD_FILES: ReadonlySet<string> = new Set([
   'src/infra-branches.ts',
@@ -18,13 +20,16 @@ const GUARD_FILES: ReadonlySet<string> = new Set([
   'src/release/live-deploy.ts',
   'src/release/live-deploy-child.ts',
   'src/release/workspace.ts',
+  'src/errors.ts',
+  'src/selfdeploy/run.ts',
   'src/selfdeploy/infra-guard.ts',
   'src/selfdeploy/process.ts',
   'src/selfdeploy/submit.ts',
 ]);
 const TOKEN_LINE = 'github-token-infra-branches|INFRA_BRANCH_TOKEN_SECRET|branchToken|deniedPaths|guardedPush';
-const SUBMISSION_WIRING_LINE = 'fetch|submitOrRefuse|submitSelfDeploy';
-const SUBMISSION_WIRING_PATHS = ['--', 'src/selfdeploy/run.ts'];
+const SENDER_LINE = 'submitSelfDeploy|submitOrRefuse|createKegRequester|/self-deploys|SELF_DEPLOYS_(LIST_)?PATH';
+const RAW_FETCH_LINE = `(^|[^.A-Za-z_'"/-])fetch([^A-Za-z_'"]|$)|globalThis\\.fetch`;
+const RELEASE_PATHS = ['--', 'src/selfdeploy', 'src/release', ':(exclude)*.test.ts'];
 const CHANGED_NAMES = ['diff', '--name-only', '-z', '--no-renames', '--no-ext-diff', '--no-textconv'];
 const SOURCE_PATHS = ['--', 'src', ':(exclude)*.test.ts'];
 
@@ -34,9 +39,11 @@ async function namesIn(git: GitRunner, args: string[]): Promise<string[]> {
 
 export async function infraGuardChanges(git: GitRunner, live: string, commit: string): Promise<string[]> {
   const changed = await namesIn(git, [...CHANGED_NAMES, live, commit]);
-  const tokenLines = await namesIn(git, [...CHANGED_NAMES, `-G${TOKEN_LINE}`, live, commit, ...SOURCE_PATHS]);
-  const wiringLines = await namesIn(git, [...CHANGED_NAMES, `-G${SUBMISSION_WIRING_LINE}`, live, commit, ...SUBMISSION_WIRING_PATHS]);
-  return [...new Set([...changed.filter((path) => GUARD_FILES.has(path)), ...tokenLines, ...wiringLines])];
+  const linesMatching = (pattern: string, paths: string[]): Promise<string[]> => namesIn(git, [...CHANGED_NAMES, `-G${pattern}`, live, commit, ...paths]);
+  const guarded = changed.filter((path) => GUARD_FILES.has(path));
+  const sensitiveLines = await linesMatching(`${TOKEN_LINE}|${SENDER_LINE}`, SOURCE_PATHS);
+  const rawFetches = await linesMatching(RAW_FETCH_LINE, RELEASE_PATHS);
+  return [...new Set([...guarded, ...sensitiveLines, ...rawFetches])];
 }
 
 type LiveCommits = () => Promise<ReadonlyArray<string | undefined>>;
@@ -55,16 +62,24 @@ async function holdReason(git: GitRunner, liveCommits: LiveCommits, commit: stri
   }
 }
 
-function submissionIn(init: RequestInit | undefined): Record<string, unknown> | undefined {
-  if (init?.method !== 'POST') return undefined;
-  if (typeof init.body !== 'string') throw new Error('a release submission that cannot be read is not sent');
+function isPost(input: Parameters<typeof fetch>[0], init: RequestInit | undefined): boolean {
+  const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+  return method.toUpperCase() === 'POST';
+}
+
+function submissionIn(input: Parameters<typeof fetch>[0], init: RequestInit | undefined): Record<string, unknown> | undefined {
+  if (!isPost(input, init)) return undefined;
+  if (typeof init?.body !== 'string') throw new Error('a release submission that cannot be read is not sent');
   const body: unknown = JSON.parse(init.body);
-  return isRecord(body) && typeof body['commit_sha'] === 'string' && 'reviewer_verdict' in body ? body : undefined;
+  if (isRecord(body) && typeof body['commit_sha'] === 'string' && 'reviewer_verdict' in body) return body;
+  const url = input instanceof Request ? input.url : String(input);
+  if (url.includes(SUBMISSION_URL_PART)) throw new Error('a release submission that cannot be read is not sent');
+  return undefined;
 }
 
 export function holdForInfraGuard(send: typeof fetch, git: GitRunner, liveCommits: LiveCommits): typeof fetch {
   return async (input, init) => {
-    const body = submissionIn(init);
+    const body = submissionIn(input, init);
     const reason = body === undefined ? undefined : await holdReason(git, liveCommits, String(body['commit_sha']));
     if (body === undefined || reason === undefined) return send(input, init);
     const summary = `needs Kevin: ${reason}. ${String(body['reviewer_summary'])}`.slice(0, MAX_REVIEWER_SUMMARY_CHARS);
