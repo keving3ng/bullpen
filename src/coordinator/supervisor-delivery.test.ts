@@ -236,6 +236,18 @@ test('BULLPEN-291: an approved Workbench start cannot consume an attempt on a su
   assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM runs').get()?.['n'], 0);
 });
 
+test('BULLPEN-496: Kevin\'s own start of a ticket with a human-held label runs like his typed one, and still rechecks the offered text', async () => {
+  const labelled = { ...PROTECTED_RUN, ticketLabels: [' Security '], claimLabels: [' Security '] };
+  const probe = makeHarness(labelled);
+  const offered = ticketFingerprint(await probe.sup['deps'].workbench('probe').getTicket(TICKET_ID));
+  for (const [name, approvedFingerprint, runs] of [['the offered text', offered, true], ['other text', 'other-text', false]] as const) {
+    const h = makeHarness(labelled);
+    const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, priority: 1, autonomous: false, approvedFingerprint });
+    await h.sup.whenIdle(guard.ok ? (guard.runId ?? '') : '');
+    assert.equal(h.spawns.length > 0, runs, name);
+  }
+});
+
 test('an autonomous dispatch in a protected project without an approved fingerprint is refused before any claim', async () => {
   const h = makeHarness(PROTECTED_RUN);
   const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, priority: 2, autonomous: true });

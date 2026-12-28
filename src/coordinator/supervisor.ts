@@ -1314,7 +1314,7 @@ export class Supervisor {
         await this.refuseChangedText(run);
         return;
       }
-      if (run.approvedFingerprint !== undefined && run.ticket !== undefined && refuseSupervisedStart(run.project, run.ticket) !== undefined) {
+      if (run.trigger === 'auto' && run.approvedFingerprint !== undefined && run.ticket !== undefined && refuseSupervisedStart(run.project, run.ticket) !== undefined) {
         await this.refuseHumanOnlyClaim(run, 'Workbench ticket now has a human-held label', HUMAN_ONLY_OUTCOME);
         return;
       }

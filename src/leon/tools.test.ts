@@ -1604,6 +1604,8 @@ test('BULLPEN-496: a typed start takes the project name with a space, a hyphen o
     ['start bentch 1', false],
     ['start workbench 1', false],
     ['"start bench 1"', false],
+    ['”start bench 1”', false],
+    ['’start bench 1’', false],
     ['> start bench 1', false],
     ['he said start bench 1', false],
     ['start bench 1', false, true],
@@ -1652,7 +1654,9 @@ test('BULLPEN-496: a Start now button on a Ready ticket\'s question or did-not-s
     h.setTicketProject('bench');
     notices.length = 0;
     await offer(h);
-    const data = (notices.at(-1) ?? h.notices.at(-1))?.buttons?.[button]?.data;
+    const asked = notices.at(-1) ?? h.notices.at(-1);
+    if (name === 'Leon asks with the Ready ticket') assert.deepEqual(asked?.tickets, [{ id: 'BENCH-1', title: (await h.deps.workbench.getTicket('BENCH-1')).title }], 'the question shows what it starts');
+    const data = asked?.buttons?.[button]?.data;
     assert.ok(data, name);
     await dispatchBenchInTurn(h, tappedOrigin(h.db, data));
     assert.equal(h.dispatched.length, starts ? 1 : 0, name);

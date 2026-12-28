@@ -114,7 +114,7 @@ export interface StartAskDeps {
   workbench: Pick<WorkbenchClient, 'getTicketState'>;
 }
 
-export type StartAsk = { ok: true; ticket: string; fingerprint: string; project: string; question: string } | { ok: false; reason: string };
+export type StartAsk = { ok: true; ticket: string; title: string; fingerprint: string; project: string; question: string } | { ok: false; reason: string };
 
 function offersOnlyStart(options: readonly string[]): boolean {
   return (options.includes(START_NOW_OPTION) || options.includes(ADD_TO_QUEUE_OPTION)) && options.every((option) => OUTSIDE_START_OPTIONS.includes(option));
@@ -135,7 +135,7 @@ export async function planStartAsk(deps: StartAskDeps, ticketId: string, questio
   const named = question.match(NAMED_TICKET) ?? [];
   if (named.some((id) => id.toUpperCase() !== ticket)) return { ok: false, reason: `not sent: a question that starts ${ticket} names no other ticket` };
   const shown = named.length > 0 && question.toUpperCase().startsWith(ticket) ? question : `${ticket}: ${question}`;
-  return { ok: true, ticket, fingerprint: ticketFingerprint(state.ticket), project: project.name, question: shown };
+  return { ok: true, ticket, title: state.ticket.title, fingerprint: ticketFingerprint(state.ticket), project: project.name, question: shown };
 }
 
 const UNBOUND_ANSWER_REASON = 'Kevin\'s answer was on a question that stored no ticket text; Bullpen asked him again with the current text, so wait for his tap';

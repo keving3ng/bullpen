@@ -5,7 +5,7 @@ const NEGATION = /\b(?:not|no|nope|never|cannot|nothing|nah|dont|wont|cant|isnt|
 const DEFERRAL = /\b(?:after|afterwards|later|once|when|whenever|until|till|tomorrow|tonight|before|wait|waiting|eventually|soon|next)\b/i;
 const TICKET_ID = /\b[A-Z][A-Z0-9]*-\d+\b/gi;
 const ID_TOKEN = '#ticket';
-const OPENS_AS_QUOTE = /^\s*["'“‘«>`]/;
+const OPENS_AS_QUOTE = /^\s*["'“”‘’«>`]/;
 
 export function negatesOrDefers(text: string): boolean {
   return NEGATION.test(text) || DEFERRAL.test(text);

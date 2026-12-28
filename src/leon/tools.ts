@@ -246,10 +246,12 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
       const settled = input.ticket === undefined ? undefined : settledTicketRefusal(deps.db, now, input.ticket.toUpperCase(), input.new_since_his_answer, input.category);
       if (settled !== undefined) return settled;
       let deferred = false;
+      let heading: Pick<Notice, 'tickets'> = {};
       const start = input.ticket === undefined ? undefined : await planStartAsk(deps, input.ticket, input.question, options);
       if (start !== undefined) {
         if (!start.ok) return start.reason;
         ({ question, project } = start);
+        heading = { tickets: [{ id: start.ticket, title: start.title }] };
         extra = { tickets: [start.ticket], startTicket: start.ticket, startFingerprint: start.fingerprint };
       } else if (input.ticket !== undefined) {
         const planned = await planTicketAsk({ db: deps.db, projects: deps.projects, workbench: deps.workbench, now: deps.now ?? (() => new Date()) }, input.ticket, input.question, options, input.keep_blocked, deps.turn.current(), input.closing, replacing);
@@ -268,6 +270,7 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
       if (deferred) return `queued: ${ticket ?? ''} is P2/P3 and Kevin is not in the conversation, so the question goes out with buttons in the morning brief; his answer there unblocks it`;
       const shown = withRecommendationLine(question, input.recommended);
       const notice: Notice = options.length === 0 ? { kind: 'question', text: shown } : { kind: 'question', text: shown, buttons: askButtons(askId, recommendedLabels(options, input.recommended)) };
+      Object.assign(notice, heading);
       notice.ref = askNoticeRef(askId);
       if (replacing !== undefined) notice.replacesRef = askNoticeRef(replacing);
       if (project !== undefined) notice.topic = project;
