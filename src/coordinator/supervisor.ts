@@ -277,6 +277,7 @@ export interface SupervisorDeps {
   depsReadier?: DepsReadier;
   dispatchHold?: () => string | undefined;
   releaseHold?: () => string | undefined;
+  releaseAdmitsShort?: () => boolean;
   commandGate?: () => CommandGateServer | undefined;
   recheckGithubCredentials?: () => Promise<void>;
 }
@@ -1335,6 +1336,7 @@ export class Supervisor {
       workbench: (agent) => this.deps.workbench(agent),
       dispatchHold: () => this.deps.dispatchHold?.(),
       releaseHold: () => this.deps.releaseHold?.(),
+      releaseAdmitsShort: () => this.deps.releaseAdmitsShort?.() === true,
       activeProjects: () => [...this.active.values()].map((run) => run.project),
       localActiveProjects: () => [...this.active.values()].filter((run) => run.beckwith === undefined).map((run) => run.project),
       projectNamed: (name) => this.projectNamed(name),

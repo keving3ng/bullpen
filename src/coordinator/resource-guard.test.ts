@@ -96,6 +96,13 @@ test('within the limits nothing is signalled or recorded', async () => {
   assert.deepEqual(h.notes, []);
 });
 
+test('BULLPEN-675: memory of release tests counts toward the cap, and only run commands are stopped for it', async () => {
+  const releaseTestUid = 1009;
+  const h = harness([...tree(300), proc(900, SELF_PID, 2000, 1, releaseTestUid)], { countedUids: [releaseTestUid] });
+  await h.guard.check();
+  assert.deepEqual(h.fake.signals.map(([pid, signal]) => `${pid}:${signal}`).sort(), ['200:SIGTERM', '201:SIGTERM', '202:SIGTERM']);
+});
+
 test('memory over the cap: the biggest command subtree gets the reason, SIGTERM, then SIGKILL; claude and other commands are spared', async () => {
   const h = harness(tree(1700));
   await h.guard.check();

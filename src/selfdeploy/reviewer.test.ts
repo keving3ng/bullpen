@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildReviewerPrompt, MAX_REVIEW_DIFF_CHARS, MAX_REVIEWER_SUMMARY_CHARS, parseReviewerOutput, runReviewer, toKegReview, reviewerModels } from './reviewer.js';
+import { buildReviewerPrompt, MAX_REVIEW_DIFF_CHARS, parseReviewerOutput, runReviewer, toKegReview, reviewerModels } from './reviewer.js';
+import { MAX_REVIEWER_SUMMARY_CHARS } from './infra-guard.js';
 import type { FindingSeverity, ReviewFinding, ReviewVerdict } from './reviewer.js';
 
 const TICKET = { id: 'BULLPEN-31', title: 'Fix the brief', acceptance: 'Brief lists self-deploys' };

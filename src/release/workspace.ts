@@ -1,11 +1,13 @@
 import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { CoordUser } from '../config.js';
+import { errorMessage } from '../errors.js';
 import { copyCoordFile } from '../coordinator/guarded-push.js';
 import { COORD_DIR_MODE, RUNS_DIR_MODE } from '../coordinator/paths.js';
 import type { FsOps } from '../fs-ops.js';
 import { runLiveDeploy } from './live-deploy.js';
-import type { LooseningNotice } from './live-deploy.js';
+import { sweepTestUser } from './test-user-sweep.js';
+import type { LooseningNotice, SwapAnswer } from './live-deploy.js';
 import type { ReviewerReport } from '../selfdeploy/reviewer-billing.js';
 import { runAsCoord } from './run-as.js';
 import { untrustedLines } from './untrusted-lines.js';
@@ -15,6 +17,7 @@ const CANDIDATE_DIR_NAME = 'candidate';
 const HOME_DIR_NAME = 'home';
 const REPO_DIR_NAME = 'repo';
 const BUNDLE_NAME = 'main.bundle';
+const TMP_DIR_NAME = 'tmp';
 const LIVE_DIR_NAME = 'live';
 const LIVE_HOME_DIR_NAME = 'live-home';
 const RECORD_FILE_NAME = 'self-deploy.json';
@@ -59,6 +62,9 @@ export function workspaceIds(dataDir: string): string[] {
 export interface ReleaseRunInput {
   dataDir: string;
   user: CoordUser | undefined;
+  testUser?: CoordUser | undefined;
+  sweep?: ((user: CoordUser) => Promise<void>) | undefined;
+  awaitSwap?: ((gone: AbortSignal) => Promise<SwapAnswer>) | undefined;
   releaseId: string;
   bundlePath: string;
   kegToken: string;
@@ -71,7 +77,7 @@ export interface ReleaseRunInput {
 }
 
 export interface ReleaseRunOutcome {
-  step: 'clone' | 'install' | 'self-deploy';
+  step: 'sweep' | 'clone' | 'install' | 'self-deploy';
   code: number;
   output: string;
   reviewer?: ReviewerReport | undefined;
@@ -90,7 +96,7 @@ function inheritedEnv(home: string): Record<string, string> {
   return env;
 }
 
-function prepareDir(fs: FsOps, input: ReleaseRunInput, paths: ReleasePaths): void {
+function prepareDir(fs: FsOps, input: ReleaseRunInput, paths: ReleasePaths, user: CoordUser | undefined): void {
   const releasesDir = join(input.dataDir, RELEASES_DIR_NAME);
   fs.mkdir(releasesDir, RUNS_DIR_MODE);
   fs.chmod(releasesDir, RUNS_DIR_MODE);
@@ -102,17 +108,37 @@ function prepareDir(fs: FsOps, input: ReleaseRunInput, paths: ReleasePaths): voi
   copyCoordFile(input.bundlePath, paths.bundle);
   fs.mkdirNew(paths.home, COORD_DIR_MODE);
   fs.chmod(paths.home, COORD_DIR_MODE);
-  if (input.user === undefined) return;
-  for (const path of [paths.bundle, paths.home, paths.candidate]) fs.chown(path, input.user.uid, input.user.gid);
+  const owned = [paths.bundle, paths.home, paths.candidate];
+  if (input.testUser !== undefined) {
+    const tmp = join(paths.candidate, TMP_DIR_NAME);
+    fs.mkdirNew(tmp, COORD_DIR_MODE);
+    fs.chmod(tmp, COORD_DIR_MODE);
+    owned.push(tmp);
+  }
+  if (user === undefined) return;
+  for (const path of owned) fs.chown(path, user.uid, user.gid);
+}
+
+async function sweepProblem({ testUser, sweep = sweepTestUser }: ReleaseRunInput): Promise<string | undefined> {
+  if (testUser === undefined) return undefined;
+  try {
+    await sweep(testUser);
+    return undefined;
+  } catch (error) {
+    return errorMessage(error);
+  }
 }
 
 export async function runReleaseSelfDeploy(fs: FsOps, input: ReleaseRunInput): Promise<ReleaseRunOutcome> {
   const paths = releasePaths(input.dataDir, input.releaseId);
-  prepareDir(fs, input, paths);
-  const base = inheritedEnv(paths.home);
+  const user = input.testUser ?? input.user;
+  const unswept = await sweepProblem(input);
+  if (unswept !== undefined) return { step: 'sweep', code: 1, output: unswept };
+  prepareDir(fs, input, paths, user);
+  const base = { ...inheritedEnv(paths.home), ...(input.testUser === undefined ? {} : { TMPDIR: join(paths.candidate, TMP_DIR_NAME) }) };
   const clone = await runAsCoord(
     { args: ['git', 'clone', '--quiet', '--branch', 'main', paths.bundle, paths.repo], cwd: paths.candidate, env: base, timeoutMs: CLONE_TIMEOUT_MS },
-    input.user,
+    user,
     input.signal,
   );
   if (clone.code !== 0) return { step: 'clone', code: clone.code, output: untrustedLines('clone', clone.output) };
@@ -127,7 +153,7 @@ export async function runReleaseSelfDeploy(fs: FsOps, input: ReleaseRunInput): P
   fs.writeNewFile(join(paths.live, '.git', 'info', 'attributes'), BINARY_BY_CONTENT_ONLY, COORD_DIR_MODE);
   const install = await runAsCoord(
     { args: ['npm', 'ci', '--no-audit', '--no-fund'], cwd: paths.repo, env: base, timeoutMs: INSTALL_TIMEOUT_MS },
-    input.user,
+    user,
     input.signal,
   );
   if (install.code !== 0) return { step: 'install', code: install.code, output: untrustedLines('install', install.output) };
@@ -140,11 +166,14 @@ export async function runReleaseSelfDeploy(fs: FsOps, input: ReleaseRunInput): P
     attempt: input.releaseId,
     reviewerCredential: input.reviewerCredential,
     tests: { args: ['npm', 'test'], cwd: paths.repo, env: base, timeoutMs: SELF_DEPLOY_TIMEOUT_MS },
-    user: input.user,
+    user,
+    sweepUser: input.testUser !== undefined,
+    awaitSwap: input.awaitSwap,
+    timeoutMs: SELF_DEPLOY_TIMEOUT_MS,
     announceLoosening: input.announceLoosening,
     onReviewed: input.onReviewed,
     ...(input.pollIntervalMs === undefined ? {} : { pollIntervalMs: input.pollIntervalMs }),
-    signal: AbortSignal.any([input.signal, AbortSignal.timeout(SELF_DEPLOY_TIMEOUT_MS)]),
+    signal: input.signal,
   });
   return { step: 'self-deploy', ...deploy };
 }

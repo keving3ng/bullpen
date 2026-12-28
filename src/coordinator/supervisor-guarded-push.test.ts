@@ -552,6 +552,21 @@ test('BULLPEN-191: while a release waits, automatic starts are refused with the 
   assert.equal(late.spawns.length, 0);
 });
 
+test('BULLPEN-675: during the short-start window only a ticket of complexity 2 or less passes the release hold', async () => {
+  const cases: Array<[number | undefined, boolean, string]> = [
+    [2, true, 'started'],
+    [3, true, 'release_waiting'],
+    [undefined, true, 'release_waiting'],
+    [1, false, 'release_waiting'],
+  ];
+  for (const [complexity, open, expected] of cases) {
+    const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, releaseHold: () => 'a Bullpen release waits', releaseAdmitsShort: () => open, ticketFields: complexity === undefined ? {} : { complexity } });
+    const started = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH, autonomous: true });
+    assert.equal(started.ok ? 'started' : started.reason, expected, `complexity ${String(complexity)}, window ${open ? 'open' : 'closed'}`);
+    if (started.ok) await h.sup.whenIdle(started.runId ?? '');
+  }
+});
+
 test('BULLPEN-426: a waiting release refuses queue, approved and self-start-rule starts, and the same start goes once the hold lifts; Kevin\'s "Start now" is not held', async () => {
   const approvedFingerprint = ticketFingerprint(await makeHarness(PROTECTED_RUN).sup['deps'].workbench('probe').getTicket(TICKET_ID));
   const cases: Array<[string, Partial<Parameters<Harness['sup']['dispatch']>[0]>, boolean]> = [

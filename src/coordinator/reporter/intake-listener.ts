@@ -9,7 +9,7 @@ import { createAgentIntake } from './intake.js';
 import type { AgentIntake } from './intake.js';
 import { BECKWITH, JONAS } from './launchers.js';
 import type { RemoteRuntime } from './remote-attempt.js';
-import { AUTO_BIND, autoBindHost, isAllowedSource, isWildcardHost, sourceAllowlist } from './source-allowlist.js';
+import { bindHost, isAllowedSource, isWildcardHost, sourceAllowlist } from './source-allowlist.js';
 import type { Interfaces } from './source-allowlist.js';
 
 const ENDED_BY_OPERATOR = 'the operator said its container has ended';
@@ -108,7 +108,7 @@ export function createContainerHost(deps: ContainerHostDeps): ContainerHost {
       servesJonas = tokens.has(JONAS);
       const created = createAgentIntake({ db: deps.db, redactor: deps.redactor, launcherTokens: tokens, now: () => new Date(), releasedCommit: deps.releasedCommit });
       intake = created;
-      const host = bind === AUTO_BIND ? autoBindHost(sources, deps.interfaces ?? networkInterfaces) : bind;
+      const host = bindHost(bind, sources, deps.interfaces ?? networkInterfaces);
       server = await listen(created, host, deps.port ?? DEFAULT_AGENT_PORT, sources);
     },
     stop: async () => {

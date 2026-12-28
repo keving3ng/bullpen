@@ -56,7 +56,7 @@
 | `BULLPEN_DECISION_QUEUE` | no | BULLPEN-174: on by default; `off` (exactly) sends every question and notice as it comes. See "Decision queue" |
 | `BULLPEN_CONTAINER_PROJECTS` | no | BULLPEN-527: comma list of projects whose attempts run in agent containers. Default none. See "Agent containers" |
 | `BULLPEN_BECKWITH_PROJECTS` | no | BULLPEN-656: comma list of projects whose research runs may go to the second machine. Default none. See "The second launcher, beckwith" |
-| `BULLPEN_AGENT_BIND` | with containers | The host the agent listener binds, for example `bullpen` (the container's own name), or `auto`: the one address of this host's interfaces inside `BULLPEN_AGENT_SOURCES` (loopback only when nothing else matches); none or several stops the start with a message. `0.0.0.0` and `::` are refused |
+| `BULLPEN_AGENT_BIND` | with containers | The host the agent listener binds, for example `bullpen` (the container's own name), `auto`: the one address of this host's interfaces inside `BULLPEN_AGENT_SOURCES` (loopback only when nothing else matches), or an address range such as `172.27.0.0/16`: the one address of this host inside that range, for when the sources name a proxy alone; none or several stops the start with a message. `0.0.0.0` and `::` are refused |
 | `BULLPEN_AGENT_SOURCES` | with containers | Comma list of IP addresses or CIDR ranges that may connect to the agent listener: the TLS proxy only |
 | `BULLPEN_AGENT_PORT` | no | Agent listener port, default `8443` |
 | `BULLPEN_AGENT_ENDED_RUNS` | no | Comma list of agent run ids whose containers you have confirmed are gone. See "Agent containers" |
@@ -362,7 +362,7 @@ Workbench (BULLPEN-65) is managed with three extra limits, because it is Bullpen
   secrets, access or approval rules, or deletes data. Re-plan and repeat the review if the scope or image changes.
   Leave a denied or expired plan blocked without retries.
   Record release ID, image, commit, /readyz and behavior evidence before closing, and record the commits it covers with
-  `POST /api/live-releases` (a human session, `claude-mac` or `bullpen-release` only), or tickets waiting on them stay
+  `POST /api/live-releases` (a human session, `claude-mac` or `bullpen-release` only; the release job also sends `landed`, the commits on main that name each unfinished ticket and whether that work is still in the released code, which only sets the ticket's progress stage), or tickets waiting on them stay
   blocked. A ticket whose block carries no live condition is not moved by that record: close it by hand. Test and documentation
   changes outside the shipped app can finish after a verified push. The bundled agent loop ships with the app.
 Its gate is `npm test` (stdlib unittest plus node). Coordinators never touch Workbench's data or its auth
@@ -1036,7 +1036,8 @@ blocked twice on BULLPEN-x", event `release_blocker_filed`), instead of waiting 
 
 Bullpen asks for Kevin's approval in two cases. The first: a release changes the code that protects the infra token
 (BULLPEN-649). `src/selfdeploy/infra-guard.ts` lists the guard files; a changed source line that names the infra
-token, `deniedPaths` or `guardedPush` counts too. The live Bullpen checks this as it submits to Keg, so a release cannot
+token, `deniedPaths` or `guardedPush` counts too, and so does a changed source line that names a release sender or the
+self-deploys path, or a changed line under `src/selfdeploy/` or `src/release/` that uses the global `fetch`. The live Bullpen checks this as it submits to Keg, so a release cannot
 remove the rule for itself. It compares with both Keg's newest release and the last update that
 succeeded, and holds if it does not know both or cannot ask. The second: the reviewer marks the release `needs_kevin` with a reason, because the
 change clearly contradicts a documented design or a decision in its ticket, or removes a safeguard or destroys stored
@@ -1080,6 +1081,28 @@ runs still active, and automatic starts go again for one heartbeat before the ne
 ended, a release that gets no Claude credential stops holding. A refused release stops holding at once too, unless
 `retryInFlight` says its retry is in flight (the retry is BULLPEN-424; until it is wired in, nothing is). A run Kevin
 starts after Keg accepted the release is the one case still interrupted: the restart is Keg's from then on.
+
+**Short tickets during the wait (BULLPEN-675).** For the first 15 minutes of a wait, an automatic start of a ticket of
+complexity 2 or less still goes, but only while a run that started before the wait is still active. A ticket with no
+complexity counts as long. `/ship now` closes this window. After it, every automatic start is held, so short tickets
+cannot keep a release waiting for good.
+
+**Testing beside runs (BULLPEN-675).** With `BULLPEN_RELEASE_TEST_UID/GID` set to a user
+that no run uses, the candidate is cloned, installed and tested as that user, and the release does not wait first:
+automatic starts and runs go on while it is tested and reviewed. It does this only when the container's cgroup shows at
+least 3 GiB free; otherwise, and with the setting unset, it waits for runs before testing as described above. The image
+creates that user, `coordrel` (uid 1009), and sets both. The memory of its processes counts toward the command memory
+cap, so run commands are the ones stopped when the total is over it; the guard never stops the release tests.
+
+- When the tests and review pass, automatic starts are held, the runs are waited for as above (`/ship now` included),
+  and then the same process submits the commit it reviewed, with a newly minted Keg credential. The wait does not count
+  toward the 45-minute release limit.
+- If main moved during the test or the wait, the reviewed commit still ships, and the newer commits go in the next
+  release. Manta accepts any commit that is on main.
+- If the live release changed, automatic work was paused, Keg is not ready or the runs do not end within 3 h, nothing is
+  submitted (`release_swap_dropped`, then `release_abandoned`), the hold lifts, and the next look tests and reviews
+  again. No ticket is blamed.
+- Processes the tests leave running are killed before the wait, and the tests get their own `TMPDIR`.
 
 Main left unreleased for 2 hours sends Kevin one `release.stuck` notice with the last reason.
 

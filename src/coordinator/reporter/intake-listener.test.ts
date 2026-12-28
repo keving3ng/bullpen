@@ -102,3 +102,9 @@ test('BULLPEN-656: BULLPEN_AGENT_BIND=auto listens on the one own address inside
     await assert.rejects(createContainerHost(deps({ bind: 'auto', sources, interfaces: entries })).start(), new RegExp(`exactly one address.*found ${found}`), found);
   }
 });
+
+test('BULLPEN-659: a bind range picks the own address even when the sources name only the proxy', async () => {
+  const sources = ['192.0.2.254/32'];
+  assert.equal(await reachable({ bind: '127.0.0.0/8', sources: ['127.0.0.1/32'], interfaces: addresses(['127.0.0.1', true]) }), true);
+  await assert.rejects(createContainerHost(deps({ bind: '192.0.2.0/24', sources, interfaces: addresses(['10.0.0.1', false]) })).start(), /inside 192\.0\.2\.0\/24, found none/);
+});
