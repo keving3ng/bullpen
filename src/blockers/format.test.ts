@@ -11,7 +11,7 @@ test('a question to Kevin is filed with its kind, options as labels, and the cla
   assert.deepEqual(kevinQuestionBody('BULLPEN-7', QUESTION, 'claim-x'), {
     task_id: 'BULLPEN-7', claim_token: 'claim-x', what: QUESTION.what, why: QUESTION.why,
     recommendation: QUESTION.recommendation, kind: 'access_or_login',
-    options: [{ label: 'Rotate now' }, { label: 'Wait' }],
+    options: [{ label: 'Rotate now', effect: 'refuse' }, { label: 'Wait', effect: 'refuse' }],
   });
 });
 
@@ -26,7 +26,7 @@ test('an agent-owned wait names a check time or a task; a wait with neither is r
   assert.throws(() => agentWaitBlocker(base), /needs a check time or a task/);
 });
 
-test('BENCH-309: only an option named as going ahead is sent as proceeding', () => {
+test('BENCH-309: only an option named as going ahead is sent as proceeding, and every other one as refusing', () => {
   const body = kevinQuestionBody('BULLPEN-7', { ...QUESTION, options: ['Steps done', 'Not now'], proceeds: ['Steps done'] }, 'claim-x');
-  assert.deepEqual(body['options'], [{ label: 'Steps done', effect: 'proceed' }, { label: 'Not now' }]);
+  assert.deepEqual(body['options'], [{ label: 'Steps done', effect: 'proceed' }, { label: 'Not now', effect: 'refuse' }]);
 });

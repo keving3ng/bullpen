@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchClient } from '../clients/workbench.js';
 import type { KevinQuestion } from '../blockers/format.js';
 import { applyDecisionToWorkbench } from './finalize.js';
@@ -102,4 +103,19 @@ test('without a question client, or without a claim, the steps stay on the ticke
   await applyDecisionToWorkbench(target(noClaim.wb, noClaim.questions, undefined), STEPS);
   assert.equal(noClaim.filed.length, 0);
   assert.equal(noClaim.patches.length, 1);
+});
+
+test('BENCH-309: a stop of an unclaimed wait is still kept when no hold can be recorded and user blockers are refused', async () => {
+  const h = fakes();
+  const wb = {
+    ...h.wb,
+    updateTicket: async (_id: string, _version: number, patch: Record<string, unknown>) => {
+      if ((patch['blocker'] as { resolution: { owner: string } }).resolution.owner === 'user') throw new WorkbenchError('refused', 403);
+      h.patches.push(patch);
+      return {};
+    },
+    release: async () => { throw new WorkbenchError('not claimed', 409); },
+  };
+  await applyDecisionToWorkbench(target(wb, undefined, 'claim-1'), { kind: 'stopped', reason: 'no', byKevin: true });
+  assert.equal((h.patches[0]?.['blocker'] as { resolution: { owner: string } }).resolution.owner, 'agent');
 });

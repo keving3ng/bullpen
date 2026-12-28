@@ -10,8 +10,8 @@ export interface KevinQuestion {
   proceeds?: readonly string[];
 }
 
-function optionOf(question: KevinQuestion, label: string): { label: string; effect?: 'proceed' } {
-  return question.proceeds?.includes(label) === true ? { label, effect: 'proceed' } : { label };
+function optionOf(question: KevinQuestion, label: string): { label: string; effect: 'proceed' | 'refuse' } {
+  return { label, effect: question.proceeds?.includes(label) === true ? 'proceed' : 'refuse' };
 }
 
 export function effectPrefix(effect: unknown): string {

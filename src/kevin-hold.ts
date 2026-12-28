@@ -53,7 +53,7 @@ export async function writeLifted<T>(workbench: Pick<WorkbenchClient, 'kevinHold
   try {
     return await write(lifted);
   } catch (error) {
-    if (lifted !== version) await workbench.kevinHold?.place(id, state.blocker?.reason ?? LOST_REASON, state.blocker?.resolutionAction ?? STOP_ACTION);
+    if (state.ticket.kevinHeld === true && lifted !== version) await workbench.kevinHold?.place(id, state.blocker?.reason ?? LOST_REASON, state.blocker?.resolutionAction ?? STOP_ACTION);
     throw error;
   }
 }

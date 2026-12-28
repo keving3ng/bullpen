@@ -362,7 +362,7 @@ async function askKevin(workbench: TriageWorkbench, questions: WorkbenchQuestion
     const refusal = redact(errorMessage(error));
     return { asked: 'parked', refusal, ticket: await rewrite(workbench, id, { status: 'blocked', blocker: undecidedBlocker(text) }, claimToken, [UNDECIDED_LABEL]) };
   }
-  return { asked: 'filed', ticket: await rewrite(workbench, id, {}) };
+  return { asked: 'filed', ticket: await workbench.getTicket(id) };
 }
 
 function askedLead(asked: Exclude<Asked, { asked: 'tapped' }>): string {

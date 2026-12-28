@@ -101,6 +101,18 @@ test('BULLPEN-176: a hand-off never lifts a hold Kevin set', async () => {
   assert.equal(listActiveHolds(deps.db, NOW).length, 1);
 });
 
+for (const [setBy, lifted] of [['leon', true], ['kevin', true], ['coordinator', false]] as const) {
+  test(`BENCH-309: a hand-off set by ${setBy} ${lifted ? 'lifts' : 'leaves'} Kevin's hold on the ticket`, async () => {
+    const { deps, updates } = setup({ ticket: ticket('SITE-9', { status: 'blocked', kevinHeld: true }) });
+    const lifts: Array<[string, number]> = [];
+    deps.workbench.kevinHold = { place: async () => true, lift: async (id, version) => { lifts.push([id, version]); return version + 1; } };
+    const outcome = await markHandoff(deps, { ticket: 'SITE-9', setBy, why: 'mine' });
+    assert.equal(outcome.ok, true);
+    assert.deepEqual(lifts, lifted ? [['SITE-9', 3]] : []);
+    assert.equal(updates.length, 1);
+  });
+}
+
 test('BULLPEN-176: a hand-off leaves the list once the ticket is closed, given back or answered after the brief', async () => {
   const ids = ['SITE-1', 'SITE-2', 'SITE-3', 'SITE-4', 'SITE-5'];
   const { deps, comments, change } = setup(...ids.map((id) => ({ ticket: ticket(id) })));

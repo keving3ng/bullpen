@@ -73,7 +73,10 @@ for (const [name, kevinHold, refuseUser, owners] of [
 test('BENCH-309: a write that fails after the lift puts the hold back with its reason and action', async () => {
   const placed: unknown[] = [];
   const kevinHold: KevinHoldClient = { place: async (...args) => { placed.push(args); return true; }, lift: async (_id, version) => version + 1 };
-  const state = { ticket: { ...TICKET, projectId: 'p', createdBy: 'human' }, blocker: { cause: 'user_input', reason: 'Run stopped: no', resolutionAction: STOP_ACTION } };
+  const state = { ticket: { ...TICKET, projectId: 'p', createdBy: 'human', kevinHeld: true as const }, blocker: { cause: 'user_input', reason: 'Run stopped: no', resolutionAction: STOP_ACTION } };
+  const neverHeld = { ...state, ticket: { ...state.ticket, kevinHeld: undefined } };
+  await assert.rejects(writeLifted({ kevinHold }, neverHeld as never, async () => { throw new WorkbenchError('refused', 409); }), /refused/);
+  assert.deepEqual(placed, [], 'a ticket that was not held never gains a hold from a failed write');
   await assert.rejects(writeLifted({ kevinHold }, state, async () => { throw new WorkbenchError('refused', 409); }), /refused/);
   assert.deepEqual(placed, [['T-1', 'Run stopped: no', STOP_ACTION]]);
   assert.equal(await writeLifted({ kevinHold }, state, async (version) => version), 10);

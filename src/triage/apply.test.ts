@@ -146,6 +146,18 @@ for (const [name, proceeds, outcome, asked] of [
   });
 }
 
+test('BENCH-309: nothing is written after filing, because Workbench refuses agent writes while the question is open', async () => {
+  const workbench = fakeWorkbench();
+  const questions = fakeQuestions();
+  const write = workbench.updateTicket;
+  workbench.updateTicket = async (id, version, patch) => {
+    if (questions.filed.length > 0) throw new WorkbenchError('a question is open', 409);
+    return write(id, version, patch);
+  };
+  const outcome = await applyDecision(workbench, task(), BLOCKED, IDENTITY, questions);
+  assert.equal(outcome.kind === 'applied' && outcome.asked, 'filed');
+});
+
 test('BENCH-309: an already-ready ticket with a question is still filed, held from dispatch until then', async () => {
   const workbench = fakeWorkbench();
   const questions = fakeQuestions();
@@ -177,7 +189,7 @@ test('applyDecision PATCHes under the listed version, then comments exactly once
 
 test('applyDecision reports the changed field names for each action', async () => {
   assert.deepEqual(await applyDecision(fakeWorkbench(), task(), READY, IDENTITY), { kind: 'applied', fields: ['status', 'acceptance', 'depends_on'], commented: true, version: 5 });
-  assert.deepEqual(await applyDecision(fakeWorkbench(), task(), BLOCKED, IDENTITY, fakeQuestions()), { kind: 'applied', fields: ['status', 'work_type', 'complexity', 'labels'], commented: true, version: 6, asked: 'filed' });
+  assert.deepEqual(await applyDecision(fakeWorkbench(), task(), BLOCKED, IDENTITY, fakeQuestions()), { kind: 'applied', fields: ['status', 'work_type', 'complexity', 'labels'], commented: true, version: 5, asked: 'filed' });
 });
 
 test('a version conflict skips the ticket and posts no comment', async () => {

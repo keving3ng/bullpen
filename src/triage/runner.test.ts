@@ -704,7 +704,7 @@ test('BULLPEN-581: on a protected project the items an agent cannot verify are l
     ['already Ready, no such item', readyNow, { action: 'ready' }, 0, undefined],
     ['moved to Ready', written, { action: 'ready', ...followUp }, 1, listed],
     ['labels unreadable', { ...written, labelsUnreadable: true }, { action: 'ready', ...followUp }, 1, listed],
-    ['question for Kevin', written, { ...openPoint, to_kevin: true, recommended: 0, recommended_reason: 'Reason.' }, 2, listed],
+    ['question for Kevin', written, { ...openPoint, to_kevin: true, recommended: 0, recommended_reason: 'Reason.' }, 1, listed],
     ['open point not decided', written, openPoint, 1, listed],
     ['open point decided but held back', written, { ...openPoint, choice: 0, choice_reason: 'Reason.' }, 1, listed],
     ['the item quotes acceptance that is not written in', {}, { action: 'ready', acceptance: `- ${item}`, ...followUp }, 1, ''],
@@ -793,7 +793,7 @@ test('the latest comments reach the prompt, but a cancel, stop or withdraw reque
     const decide = (): TriageQueryResult => ({ submitted: { action: 'blocked', question: 'Which layout?', recommended: 0, recommended_reason: 'Reason.', options: ['A', 'B'] }, failure: undefined });
     const h = harness({ projects: { precipebox086c: [task('PRECIPEBOX086C-4', 1)] }, comments, decide });
     assert.equal((await runTriage(h.deps)).skipped, cancels ? 1 : 0, String(body));
-    assert.equal(h.updates.length + h.comments.length + h.prompts.length, cancels ? 0 : 4, `${String(body)}: no question, no write, no query`);
+    assert.equal(h.updates.length + h.comments.length + h.prompts.length, cancels ? 0 : 3, `${String(body)}: no question, no write, no query`);
     if (cancels) assert.equal(events(h.db, 'triage_skipped')[0]?.payload['reason'], body instanceof Error ? 'workbench_error' : 'cancel_requested', String(body));
     else assert.ok(h.prompts[0]?.includes(String(body).slice(-20)), String(body));
   }

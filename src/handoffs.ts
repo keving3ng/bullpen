@@ -4,6 +4,7 @@ import { WorkbenchError } from './clients/workbench.js';
 import type { TicketState, WorkbenchClient, WorkbenchTicket } from './clients/workbench.js';
 import { errorMessage } from './errors.js';
 import { HOLD_TICKET_ID_SOURCE, liftHold } from './holds.js';
+import { writeLifted } from './kevin-hold.js';
 import { FOREGROUND_LABEL, isForegroundHandoff, withoutRerouteLabels } from './reroute/label.js';
 import { appendEvent } from './store/events.js';
 import { dropHandoff, endedHandoffsSince, endHandoff, openHandoffs, saveHandoff } from './store/handoffs.js';
@@ -46,7 +47,7 @@ export interface HandoffRequest extends HandoffNotes {
 export interface HandoffDeps {
   db: DatabaseSync;
   redactor: Redactor;
-  workbench: Pick<WorkbenchClient, 'getTicketState' | 'updateTicket' | 'comment'>;
+  workbench: Pick<WorkbenchClient, 'getTicketState' | 'updateTicket' | 'comment' | 'kevinHold'>;
   now: () => Date;
   isProtected: (ticket: WorkbenchTicket) => boolean;
 }
@@ -114,6 +115,16 @@ function stateRefusal(state: TicketState, request: HandoffRequest): string | und
   return state.claimActive === true && request.claimToken === undefined ? `${ticket.id} is being worked on right now; stop that run first` : undefined;
 }
 
+async function labelForHandoff(workbench: HandoffDeps['workbench'], state: TicketState, request: HandoffRequest): Promise<void> {
+  const { ticket } = state;
+  const label = async (version: number): Promise<void> => {
+    if (isForegroundHandoff(ticket)) return;
+    await workbench.updateTicket(ticket.id, version, { labels: [...withoutRerouteLabels(ticket.labels), FOREGROUND_LABEL] }, request.claimToken);
+  };
+  if (request.setBy !== 'coordinator' && ticket.kevinHeld === true) await writeLifted(workbench, state, label);
+  else await label(ticket.version);
+}
+
 export async function markHandoff(deps: HandoffDeps, request: HandoffRequest): Promise<HandoffOutcome> {
   let state: TicketState;
   try {
@@ -127,13 +138,11 @@ export async function markHandoff(deps: HandoffDeps, request: HandoffRequest): P
   const now = deps.now();
   const brief = deps.redactor.redact(handoffBrief(state, request, deps.isProtected(ticket)));
   saveHandoff(deps.db, { ticket: ticket.id, title: deps.redactor.redact(ticket.title), setBy: request.setBy, setAt: now.toISOString(), why: deps.redactor.redact(request.why), brief });
-  if (!isForegroundHandoff(ticket)) {
-    try {
-      await deps.workbench.updateTicket(ticket.id, ticket.version, { labels: [...withoutRerouteLabels(ticket.labels), FOREGROUND_LABEL] }, request.claimToken);
-    } catch (error) {
-      dropHandoff(deps.db, ticket.id);
-      return refusedByWorkbench(error, `could not label ${ticket.id}, so it was not handed off`);
-    }
+  try {
+    await labelForHandoff(deps.workbench, state, request);
+  } catch (error) {
+    dropHandoff(deps.db, ticket.id);
+    return refusedByWorkbench(error, `could not label ${ticket.id}, so it was not handed off`);
   }
   const commented = await postBrief(deps, ticket.id, brief);
   appendEvent(deps.db, deps.redactor, { actor: request.setBy, kind: 'handoff', ticket: ticket.id, payload: { ticket: ticket.id, why: request.why, commented } });

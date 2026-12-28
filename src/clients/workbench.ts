@@ -17,6 +17,7 @@ export interface WorkbenchTicket {
   version: number;
   labels: string[];
   labelsUnreadable?: true;
+  kevinHeld?: true;
   priority: number;
   createdBy: string;
   createdByAuthenticated?: boolean;
@@ -282,6 +283,7 @@ function ticketFromJson(raw: unknown): WorkbenchTicket {
     version: typeof version === 'number' ? version : 0,
     ...(!Array.isArray(labels) || labels.some((value) => typeof value !== 'string') ? { labelsUnreadable: true as const } : {}),
     labels: Array.isArray(labels) ? labels.filter((label): label is string => typeof label === 'string') : [],
+    ...(isRecord(raw['kevin_hold']) ? { kevinHeld: true as const } : {}),
     priority: priorityField(raw['priority']),
     createdBy: stringField(raw, 'created_by'),
     createdByAuthenticated: raw['created_by_authenticated'] === true,
