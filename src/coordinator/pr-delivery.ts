@@ -24,6 +24,7 @@ import type { Presentation } from './presentation.js';
 const REVIEW_REFUSED_STATUS = 'review_refused';
 const READY_STATUS = 'ready';
 const HTTP_FORBIDDEN = 403;
+const PR_WAIT_LIMIT_MS = 24 * 60 * 60_000;
 const EVERY_COMMENT = Number.MAX_SAFE_INTEGER;
 const REQUEUED_STATUS = FINAL_STATUS.requeued;
 
@@ -33,6 +34,24 @@ interface CheckedPull {
   ref: PullRef;
   pull: PullView;
   step: PrStep;
+}
+
+function overdueDecision(url: string): PrBlocked {
+  return {
+    kind: 'blocked',
+    reason: `pull request ${url} is still not merged one day after Bullpen began watching it: a required check, Gauntlet's review or the merge itself is outstanding`,
+    cause: 'user_input',
+    userAction: `1. Open ${url} and see which check or review has not finished.\n2. Rerun it, or merge or close the pull request yourself.\n3. Then move this ticket back to Ready, so Bullpen can finish it.`,
+  };
+}
+
+function unreadableDecision(url: string): PrBlocked {
+  return {
+    kind: 'blocked',
+    reason: `pull request ${url} could not be checked for one day: GitHub or the ticket's comments could not be read`,
+    cause: 'user_input',
+    userAction: `1. Open ${url} and see whether it still exists and Bullpen may read it.\n2. Merge or close it yourself, or restore Bullpen's access.\n3. Then move this ticket back to Ready, so Bullpen can finish it.`,
+  };
 }
 
 function guardedDecision(url: string): PrBlocked {
@@ -126,14 +145,26 @@ export class PrDelivery {
     if (project === undefined || deliveryModeOf(project) !== 'pr') {
       return { kind: 'failed', decision: { kind: 'blocked', reason: `pull request ${row.pr_url}: project ${row.project} is no longer a PR-mode project in projects.json, so Bullpen stopped watching it` } };
     }
-    const checked = await this.checkPull(project, row.ticket, row.pr_url);
-    return checked.step.kind === 'wait' ? this.checkOpenPull(project, row, checked) : checked.step;
+    try {
+      const checked = await this.checkPull(project, row.ticket, row.pr_url);
+      return checked.step.kind === 'wait' ? await this.checkOpenPull(project, row, checked) : checked.step;
+    } catch (error) {
+      if (row.unreachable_since === null || !this.isDayOld(row.unreachable_since)) throw error;
+      this.host.event('error', { project: row.project, ticket: row.ticket, payload: { runId: row.run_id, stage: 'pr_check', message: errorMessage(error) } });
+      return { kind: 'failed', decision: unreadableDecision(row.pr_url), unread: true };
+    }
+  }
+
+  private isDayOld(since: string): boolean {
+    return this.host.now().getTime() - Date.parse(since) >= PR_WAIT_LIMIT_MS;
   }
 
   private async checkOpenPull(project: ProjectConfig, row: PrWatchRow, checked: CheckedPull): Promise<PrStep> {
+    const url = pullUrlOf(checked.ref);
     const reviewed = await this.reviewStep(row, checked);
-    if (reviewed?.kind === 'fix' && hasGuardedPush(project)) return { kind: 'failed', decision: guardedDecision(pullUrlOf(checked.ref)) };
-    return reviewed ?? { kind: 'wait' };
+    if (reviewed?.kind === 'fix' && hasGuardedPush(project)) return { kind: 'failed', decision: guardedDecision(url) };
+    if (reviewed !== undefined) return reviewed;
+    return this.isDayOld(row.since) ? { kind: 'failed', decision: overdueDecision(url) } : { kind: 'wait' };
   }
 
   private async reviewStep(row: PrWatchRow, { ref, pull }: CheckedPull): Promise<PrStep | undefined> {
