@@ -5,7 +5,7 @@ import { errorMessage } from '../errors.js';
 import { abortableFetch } from '../clients/abortable-fetch.js';
 import { createReviewer, gitRunner } from '../selfdeploy/process.js';
 import { holdForInfraGuard } from '../selfdeploy/infra-guard.js';
-import { liveReleaseCommit } from '../selfdeploy/submit.js';
+import { lastSucceededCommit, listRecentSelfDeploys, liveReleaseCommit } from '../selfdeploy/submit.js';
 import { ATTEMPT_FILE_NAME, runSelfDeploy } from '../selfdeploy/run.js';
 import type { SelfDeployDeps } from '../selfdeploy/run.js';
 import { Redactor } from '../store/redact.js';
@@ -52,7 +52,7 @@ async function runLiveDeploy(input: LiveDeployJob, runTests: () => Promise<Candi
       return tests.passed;
     },
     claude: reviewer.run,
-    fetch: holdForInfraGuard(toKeg, git, () => liveReleaseCommit(connection, toKeg)),
+    fetch: holdForInfraGuard(toKeg, git, async () => [await liveReleaseCommit(connection, toKeg), lastSucceededCommit(await listRecentSelfDeploys(connection, toKeg))]),
     env: { ...input.selfDeployEnv, KEG_TOKEN_FILE: files.tokenFile, BULLPEN_SELF_DEPLOY_FILE: input.recordFile },
     readTextFile: files.read,
     writeTextFile: (path, content) => writeFile(path, content, 'utf8'),

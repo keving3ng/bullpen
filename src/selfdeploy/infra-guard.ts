@@ -32,11 +32,15 @@ export async function infraGuardChanges(git: GitRunner, live: string, commit: st
   return [...new Set([...changed.filter((path) => GUARD_FILES.has(path)), ...tokenLines])];
 }
 
-async function holdReason(git: GitRunner, liveCommit: () => Promise<string | undefined>, commit: string): Promise<string | undefined> {
+type LiveCommits = () => Promise<ReadonlyArray<string | undefined>>;
+
+async function holdReason(git: GitRunner, liveCommits: LiveCommits, commit: string): Promise<string | undefined> {
   try {
-    const live = await liveCommit();
-    if (live === undefined) return 'it cannot tell what is live, so it cannot see whether the code that protects the infra token changed';
-    const guarded = await infraGuardChanges(git, live, commit);
+    const bases = [...new Set((await liveCommits()).filter((base) => base !== undefined))];
+    if (bases.length === 0) return 'it cannot tell what is live, so it cannot see whether the code that protects the infra token changed';
+    const changes: string[] = [];
+    for (const base of bases) changes.push(...(await infraGuardChanges(git, base, commit)));
+    const guarded = [...new Set(changes)];
     return guarded.length === 0 ? undefined : `it changes the code that protects the infra token: ${guarded.join(', ')}`;
   } catch (error) {
     return `it could not check the code that protects the infra token (${errorMessage(error)})`;
@@ -50,10 +54,10 @@ function submissionIn(init: RequestInit | undefined): Record<string, unknown> | 
   return isRecord(body) && typeof body['commit_sha'] === 'string' && 'reviewer_verdict' in body ? body : undefined;
 }
 
-export function holdForInfraGuard(send: typeof fetch, git: GitRunner, liveCommit: () => Promise<string | undefined>): typeof fetch {
+export function holdForInfraGuard(send: typeof fetch, git: GitRunner, liveCommits: LiveCommits): typeof fetch {
   return async (input, init) => {
     const body = submissionIn(init);
-    const reason = body === undefined ? undefined : await holdReason(git, liveCommit, String(body['commit_sha']));
+    const reason = body === undefined ? undefined : await holdReason(git, liveCommits, String(body['commit_sha']));
     if (body === undefined || reason === undefined) return send(input, init);
     const summary = `needs Kevin: ${reason}. ${String(body['reviewer_summary'])}`.slice(0, MAX_REVIEWER_SUMMARY_CHARS);
     return send(input, { ...init, body: JSON.stringify({ ...body, reviewer_verdict: 'objected', reviewer_summary: summary }) });

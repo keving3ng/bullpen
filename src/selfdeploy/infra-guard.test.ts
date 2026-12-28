@@ -59,18 +59,19 @@ test('BULLPEN-649: a passed release that changes the guard, or cannot be compare
     sent.push(String(init?.body));
     return new Response('{}');
   }) as typeof fetch;
-  const cases: Array<[string, string, () => Promise<string | undefined>, string]> = [
-    ['ordinary', ordinary, async () => live, 'pass'],
-    ['guard change', guarded, async () => live, 'objected'],
-    ['nothing known to be live', ordinary, async () => undefined, 'objected'],
+  const cases: Array<[string, string, () => Promise<Array<string | undefined>>, string]> = [
+    ['ordinary', ordinary, async () => [live, undefined], 'pass'],
+    ['guard change', guarded, async () => [live], 'objected'],
+    ['a newest release that never went live cannot hide a guard change', guarded, async () => [guarded, live], 'objected'],
+    ['nothing known to be live', ordinary, async () => [undefined, undefined], 'objected'],
     ['Keg cannot be asked', ordinary, async () => Promise.reject(new Error('down')), 'objected'],
   ];
-  for (const [label, commitSha, liveCommit, verdict] of cases) {
+  for (const [label, commitSha, liveCommits, verdict] of cases) {
     const body = JSON.stringify({ commit_sha: commitSha, reviewer_verdict: 'pass', reviewer_summary: 'reviewer: no findings' });
-    await holdForInfraGuard(keg, git, liveCommit)('http://keg.test/x', { method: 'POST', body });
+    await holdForInfraGuard(keg, git, liveCommits)('http://keg.test/x', { method: 'POST', body });
     const got = JSON.parse(sent.at(-1) ?? '{}') as Record<string, string>;
     assert.equal(got['reviewer_verdict'], verdict, label);
     assert.match(String(got['reviewer_summary']), verdict === 'pass' ? /^reviewer: no findings$/ : /^needs Kevin: it /, label);
   }
-  await assert.rejects(holdForInfraGuard(keg, git, async () => live)('http://keg.test/x', { method: 'POST', body: new Uint8Array() }), /cannot be read/);
+  await assert.rejects(holdForInfraGuard(keg, git, async () => [live])('http://keg.test/x', { method: 'POST', body: new Uint8Array() }), /cannot be read/);
 });
