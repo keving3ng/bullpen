@@ -98,10 +98,11 @@ async function answerClosedQuestion(deps: PrototypeReplyDeps, prototype: Prototy
   const facts = [...await deps.facts(prototype), `Your latest message to him, sent after your yes or no question closed it: ${latest}`];
   clearPendingChange(deps.db, place);
   forgetTurns(deps.db, place);
-  const { action, title } = await deps.route({ place, project: `${prototype.name} (a prototype)`, facts, text: reply.text });
+  const { action, title, reply: routed } = await deps.route({ place, project: `${prototype.name} (a prototype)`, facts, text: reply.text });
   const named = (action === 'file' || action === 'confirm') && title !== titleFromText(reply.text);
   if (named) savePendingChange(deps.db, place, { title, text: `${title}\n\nHis message: ${reply.text}`, key: `prototype-reply-${reply.id}` }, deps.now());
-  const answer = named ? { text: `File this change: ${title}? (yes or no)`, buttons: CONFIRM_BUTTONS } : { text: CLOSED_QUESTION_REPLY };
+  const informs = action === 'answer' || action === 'status';
+  const answer = named ? { text: `File this change: ${title}? (yes or no)`, buttons: CONFIRM_BUTTONS } : { text: informs ? `${routed}\n\n${CLOSED_QUESTION_REPLY}` : CLOSED_QUESTION_REPLY };
   rememberTurn(deps, place, 'kevin', reply.text, deps.now());
   rememberTurn(deps, place, 'bot', answer.text, deps.now());
   return answer;
@@ -110,9 +111,9 @@ async function answerClosedQuestion(deps: PrototypeReplyDeps, prototype: Prototy
 async function routeChange(deps: PrototypeReplyDeps, prototype: Prototype, reply: PrototypeReply): Promise<Answer> {
   const place = `proto:${prototype.name}`;
   const pending = pendingChange(deps.db, place, deps.now());
+  if (pending !== undefined && !isConfirmStillLast(deps.db, prototype.name)) return answerClosedQuestion(deps, prototype, reply);
   const yesNo = pending === undefined ? undefined : confirmAnswer(reply.text);
   if (pending !== undefined && yesNo !== undefined) {
-    if (!isConfirmStillLast(deps.db, prototype.name)) return answerClosedQuestion(deps, prototype, reply);
     if (yesNo === 'yes') await fileChange(deps, prototype, pending);
     clearPendingChange(deps.db, place);
     return { text: yesNo === 'no' ? 'OK, nothing filed.' : 'Filed it. I will message you when that change is live.' };
