@@ -988,7 +988,7 @@ Bullpen asks for Kevin's approval in two cases. The first: a release changes the
 (BULLPEN-649). `src/selfdeploy/infra-guard.ts` lists the guard files; a changed source line that names the infra
 token, `deniedPaths` or `guardedPush` counts too. The live Bullpen checks this as it submits to Keg, so a release cannot
 remove the rule for itself. It compares with both Keg's newest release and the last update that
-succeeded, and holds if it knows neither or cannot ask. The second: the reviewer marks the release `needs_kevin` with a reason, because the
+succeeded, and holds if it does not know both or cannot ask. The second: the reviewer marks the release `needs_kevin` with a reason, because the
 change clearly contradicts a documented design or a decision in its ticket, or removes a safeguard or destroys stored
 data in a way no ticket asked for. Self-deploy then submits it as `reviewer_verdict: "objected"`, so Keg holds
 it for his keg-stamper tap. Everything else ships once the tests and the reviewer pass and Keg's health watch passes,

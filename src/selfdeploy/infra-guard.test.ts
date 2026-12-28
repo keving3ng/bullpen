@@ -60,7 +60,8 @@ test('BULLPEN-649: a passed release that changes the guard, or cannot be compare
     return new Response('{}');
   }) as typeof fetch;
   const cases: Array<[string, string, () => Promise<Array<string | undefined>>, string]> = [
-    ['ordinary', ordinary, async () => [live, undefined], 'pass'],
+    ['ordinary', ordinary, async () => [live, live], 'pass'],
+    ['no successful update to compare with', ordinary, async () => [live, undefined], 'objected'],
     ['guard change', guarded, async () => [live], 'objected'],
     ['a newest release that never went live cannot hide a guard change', guarded, async () => [guarded, live], 'objected'],
     ['nothing known to be live', ordinary, async () => [undefined, undefined], 'objected'],

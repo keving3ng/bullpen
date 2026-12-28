@@ -36,8 +36,9 @@ type LiveCommits = () => Promise<ReadonlyArray<string | undefined>>;
 
 async function holdReason(git: GitRunner, liveCommits: LiveCommits, commit: string): Promise<string | undefined> {
   try {
-    const bases = [...new Set((await liveCommits()).filter((base) => base !== undefined))];
-    if (bases.length === 0) return 'it cannot tell what is live, so it cannot see whether the code that protects the infra token changed';
+    const known = await liveCommits();
+    const bases = [...new Set(known.filter((base) => base !== undefined))];
+    if (bases.length === 0 || known.includes(undefined)) return 'it cannot tell what is live, so it cannot see whether the code that protects the infra token changed';
     const changes: string[] = [];
     for (const base of bases) changes.push(...(await infraGuardChanges(git, base, commit)));
     const guarded = [...new Set(changes)];
