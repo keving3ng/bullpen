@@ -42,14 +42,13 @@ const MIB = 1024 * 1024;
 const HEAVY_MIN_BYTES = 128 * MIB;
 const GRANT_START_MS = 30_000;
 const HISTORY_COMMANDS = 20;
+const PEAK_QUANTILE = 0.9;
 const MAX_OUTSTANDING_PER_RUN = 4;
 const COMMAND_MEMORY_KIND = 'command_memory';
 
-function median(values: number[]): number | undefined {
+function highPeak(values: number[]): number | undefined {
   const sorted = [...values].sort((a, b) => a - b);
-  const low = sorted[Math.floor((sorted.length - 1) / 2)];
-  const high = sorted[Math.ceil((sorted.length - 1) / 2)];
-  return low === undefined || high === undefined ? undefined : (low + high) / 2;
+  return sorted[Math.ceil(sorted.length * PEAK_QUANTILE) - 1];
 }
 
 export class CommandGate {
@@ -154,7 +153,7 @@ export class CommandGate {
     const rows = this.deps.db
       .prepare("SELECT json_extract(payload, '$.peakMiB') AS peak FROM events WHERE kind = ? ORDER BY id DESC LIMIT ?")
       .all(COMMAND_MEMORY_KIND, HISTORY_COMMANDS);
-    const peak = median(rows.map((row) => Number(row['peak'])));
+    const peak = highPeak(rows.map((row) => Number(row['peak'])));
     return peak === undefined ? undefined : peak * MIB;
   }
 }

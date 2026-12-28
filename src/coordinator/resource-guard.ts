@@ -118,8 +118,11 @@ export function breachMessage(reason: BreachReason, details: { commandRssBytes: 
     : reason === 'memory'
       ? `it used ${mib(details.commandRssBytes)} MiB and all coordinator processes together used ${mib(details.totalRssBytes)} MiB, over Bullpen's cap of ${mib(details.limits.memoryCapBytes)} MiB`
       : `it ran ${minutes(details.ageMs)} min, over Bullpen's limit of ${minutes(details.limits.commandMaxMs)} min for one command`;
+  const next = reason === 'memory'
+    ? 'All runs share this memory, so other runs may have filled it. Run the command again as its own Bash call: test, build, lint and install commands wait for room before they start. If it is stopped again, run a narrower one'
+    : 'Run a narrower command';
   return `${MESSAGE_PREFIX} Bullpen stopped this command (SIGTERM, then SIGKILL): ${why}. `
-    + 'Run tests from the worktree; never point a test runner, watcher or search at /. Run a narrower command (one test file, a smaller directory) and continue.';
+    + `Run tests from the worktree; never point a test runner, watcher or search at /. ${next} (one test file, a smaller directory) and continue.`;
 }
 
 export class ResourceGuard {

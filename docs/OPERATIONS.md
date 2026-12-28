@@ -3349,7 +3349,7 @@ so one command cannot starve the container.
   memory for them. A `PreToolUse` hook on `Bash` (`command-gate-hook.js`, given to local Claude coordinators through
   `--settings`) asks Bullpen over loopback, with a per-run token, before the command starts, so the wait counts neither
   against the Bash timeout nor `BULLPEN_COMMAND_MAX_MINUTES`; it does count against the run's own time limit. A command
-  goes at once when no other run has a heavy one going. Otherwise it needs room under the cap for the median peak of
+  goes at once when no other run has a heavy one going. Otherwise it needs room under the cap for the 90th-percentile peak of
   the last 20 heavy commands (`command_memory` events, with `waitedMs`), counting what the running ones may still grow;
   until one is recorded, one run's heavy commands go at a time. A slot ends when the command's processes are gone (or 30 s
   after the grant if none holding 128 MiB appeared), so a crash frees it. No command waits more than a third of
@@ -3357,8 +3357,8 @@ so one command cannot starve the container.
   ChatGPT coordinators and `BULLPEN_RUNTIME_SETTINGS=off` are not gated. Commands are recognised by the program at each
   command position in the first 8 KiB; quoted text and heredoc bodies are not read. A run holds at most 4 slots and queues
   at most 4 more; anything past that runs untracked.
-- **Stopping.** First a line `[bullpen] Bullpen stopped this command (SIGTERM, then SIGKILL): <why>. Run tests from the
-  worktree; ...` is appended to the command's stderr through `/proc/<pid>/fd/2`, falling back to fd 1. The line is
+- **Stopping.** First a line `[bullpen] Bullpen stopped this command (SIGTERM, then SIGKILL): <why>. <advice>` (for memory: the
+  cap is shared, run it again so it waits for room) is appended to the command's stderr through `/proc/<pid>/fd/2`, falling back to fd 1. The line is
   written as the command's own user, never as root, so Bullpen never opens a path a coordinator chose. Claude Code
   sends command output to a file, so the coordinator sees the line in the tool result, along with exit status 143 or
   137. Then every process of the subtree gets SIGTERM, and whatever is still alive after 10 s gets SIGKILL (in the

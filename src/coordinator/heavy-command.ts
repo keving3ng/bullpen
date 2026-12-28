@@ -9,6 +9,7 @@ const PACKAGE_VALUE_FLAGS = new Set(['--prefix', '-C', '--dir', '--cwd', '--work
 const SCRIPT_RUNNERS = new Set(['run', 'run-script']);
 const PACKAGE_EXECUTORS = new Set(['exec', 'x', 'dlx']);
 const HEAVY_SCRIPT = /test|build|lint|typecheck|check|smoke|e2e/;
+const HEAVY_SCRIPT_FILE = /(test|build|lint|smoke|e2e|proof)[^/]*(\/[^/]*)?\.[cm]?[jt]s$/;
 const HEAVY_PROGRAMS = new Set(['vitest', 'jest', 'playwright', 'tsc', 'eslint', 'knip', 'pytest', 'gradle', 'gradlew', 'xcodebuild']);
 const BUILDERS = new Map<string, ReadonlySet<string>>([
   ['cargo', new Set(['test', 'build'])],
@@ -142,7 +143,7 @@ function isHeavyPackageCommand(args: readonly string[]): boolean {
 function isHeavyProgram(program: string, args: readonly string[]): boolean {
   if (HEAVY_PROGRAMS.has(program)) return true;
   if (PACKAGE_TOOLS.has(program)) return isHeavyPackageCommand(args);
-  if (program === 'node' || program === 'tsx') return args.includes('--test');
+  if (program === 'node' || program === 'tsx') return args.includes('--test') || HEAVY_SCRIPT_FILE.test(positionals(args, PACKAGE_VALUE_FLAGS)[0] ?? '');
   if (program === 'python' || program === 'python3') return args[0] === '-m' && args[1] === 'pytest';
   const targets = positionals(args, PACKAGE_VALUE_FLAGS);
   if (program === 'make') return targets.some((target) => HEAVY_SCRIPT.test(target));

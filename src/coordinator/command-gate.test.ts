@@ -48,9 +48,9 @@ function setup(maxWaitMs = HOUR_MS): Setup {
   };
 }
 
-function learn(s: Setup): void {
+function learn(s: Setup, peakMiB = 800, key = 's'): void {
   void s.ask('seed');
-  s.see(1000, [['seed', 's', 800]]);
+  s.see(1000, [['seed', key, peakMiB]]);
   s.see(200, []);
 }
 
@@ -101,10 +101,24 @@ test('BULLPEN command gate: no command waits past the limit, and one that gives 
   assert.equal(await patient(), true);
 });
 
+test('BULLPEN-690: room is kept for a large command, not a typical one', async () => {
+  const s = setup();
+  const peaks = [400, 400, 400, 400, 400, 400, 400, 400, 1600, 1600];
+  peaks.forEach((peak, index) => learn(s, peak, `s${index}`));
+  s.see(1000, []);
+  assert.equal(await s.ask('a')(), true);
+  const second = s.ask('b');
+  assert.equal(await second(), false, '1000 held + 1600 for a + 1600 for b is over 3000');
+  s.see(1000, [['a', 'a1', 400]]);
+  assert.equal(await second(), false);
+  s.see(1000, []);
+  assert.equal(await second(), true);
+});
+
 test('BULLPEN command gate: which commands take a slot', () => {
   const cases: Array<[string, boolean]> = [
     ['npm test', true], ['cd web && npm run ui:smoke >log 2>&1', true], ['npm ci --ignore-scripts', true], ['npx tsc -p .', true],
-    ['node --test dist/a.test.js', true], ['cargo build --release', true], ['git log --oneline', false], ['cat package.json', false], ['npm view zod version', false],
+    ['node --test dist/a.test.js', true], ['node scripts/proof/run-proof.mjs --no-build', true], ['node scripts/build-web.mjs', true], ['node scripts/seed.mjs', false], ['node -e "test()"', false], ['cargo build --release', true], ['git log --oneline', false], ['cat package.json', false], ['npm view zod version', false],
     ['npm --prefix web test', true], ['npm run --silent test', true], ['npx tsx --test a.ts', true], ['npm i', true], ['make check', true], ['yarn build', true],
     ['CI=1 timeout 600 npm test', true], ['git fetch; (cd web && ./node_modules/.bin/vitest run)', true], ['for t in a b; do npm run lint; done', true], ['x=$(npx --yes tsc -p .)', true],
     ['cat <<\'E\' > f\nx\nE\nnpm test', true], ['cat vitest.config.ts', false], ['git add eslint.config.mjs', false], ['grep -rn "npm test" docs', false],
