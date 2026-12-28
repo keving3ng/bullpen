@@ -6,7 +6,7 @@ import { Redactor } from '../store/redact.js';
 import { CAP_CONDITION, CAP_LABEL, capFingerprint } from './cap.js';
 import { capReleaseCondition, repeatFailureCondition, type CappedTicket } from './conditions.js';
 import { Healer } from './healer.js';
-import { blockRepeatedTicket, cappedTicketReader } from './build.js';
+import { blockRepeatedTicket, cappedTicketReader, releaseCap } from './build.js';
 
 const TEXT = { description: 'Fix the parser', acceptance: 'Tests pass' };
 
@@ -109,4 +109,15 @@ test('BULLPEN-464: the capped blocker names only the edits that release the cap'
   };
   await blockRepeatedTicket(workbench as never, 'VIVI-9', 'failed 3 times', 1_000_000_000, () => undefined);
   assert.deepEqual(actions, ["Waits until the ticket's description or acceptance is edited, which removes the cap label"]);
+});
+
+test('BULLPEN-455: a cap release says whether the ticket returns to Ready, and unreadable labels are not a release', async () => {
+  const workbenchWith = (ticket: Record<string, unknown>, rawBlocker?: Record<string, unknown>) => ({
+    getTicketState: async () => ({ ticket: { id: 'VIVI-9', status: 'blocked', version: 3, labels: [CAP_LABEL], ...ticket }, rawBlocker }),
+    updateTicket: async () => ({}) as never,
+  });
+  const capBlocker = { resolution: { condition: { kind: 'hold_cleared', label: CAP_LABEL } } };
+  assert.equal(await releaseCap(workbenchWith({}, capBlocker) as never, 'VIVI-9'), 'removed the cap label; the ticket returns to Ready at its next weekly check');
+  assert.equal(await releaseCap(workbenchWith({}, { resolution: { owner: 'user' } }) as never, 'VIVI-9'), "removed the cap label; the ticket's own blocker stays");
+  await assert.rejects(releaseCap(workbenchWith({ labelsUnreadable: true }) as never, 'VIVI-9'), /labels are unreadable/);
 });

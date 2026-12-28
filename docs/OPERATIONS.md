@@ -611,7 +611,9 @@ Other projects get neither the file nor the variable.
    since BULLPEN-201 handed to the release job because main carries other tickets) reports `dependency`: the ticket is blocked with resolution owner
    `agent`, action `ships with next self-deploy`, until the release job below closes it or hands it to Leon. A result's
    `user_action` (numbered steps only Kevin can do) blocks a bullpen ticket with cause `user_input`, owner `user`
-   and those steps in the blocker's `user_action`; for other projects the steps are appended to the reason.
+   and those steps in the blocker' `user_action`; for other projects the steps are appended to the reason. With a claim,
+   Bullpen files the steps as a `hands_on` question instead, with why the run stopped under them (cut with `… (cut)`
+   at the 1,000 characters Workbench takes). Steps too long to leave room stay whole in the blocker.
    Every coordinator prompt says a release wait or a step for Kevin is never a reason for review: Kevin's review
    queue is only for a decision he must make, a security-labelled close, or a submitted document (Bullpen submits
    documents that need a decision with `review_reason: proposal_review`, and the rest with `routine: true` and no
@@ -1869,7 +1871,7 @@ the Telegram client.
   recent_runs use a summary only for the run that wrote it. Templates never call a model; with no summary they quote the
   Workbench title. Examples (illustrative):
   - `Bullpen update ready: the ticket titled “…”` / `No verified review result is attached. Full list
-    and approve in @KegStampBot: …`. A release-job approval has a middle line, `Why it needs you: …` (the reviewer's reason),
+    and approve in @KegStampBot: …`. A release-job approval has a middle line, `Why it needs you, from the AI release review: …` (the reviewer' reason),
     and recommends approving only when the recorded verdict on that release is clean.
   - `Live now: Small tickets now wait for a quiet hour to run, to stretch the weekly usage budget. Nothing for
     you to do.`

@@ -16,3 +16,10 @@ test('parseTriageTap accepts only the exact code-built shape', () => {
   assert.deepEqual(parseTriageTap('triage:5:1'), { eventId: 5, optionIndex: 1 });
   for (const data of ['ask:5:1', 'triage:5', 'triage:x:1', 'triage:5:1:2', ' triage:5:1', 'approve:5']) assert.equal(parseTriageTap(data), undefined, data);
 });
+
+test('BULLPEN-455: a long recommended option keeps its mark on the button', () => {
+  const option = 'Rebuild the whole importer around a streaming parser and keep the old one';
+  const [button] = triageButtons({ eventId: 1, ticket: 'POUR-9', question: 'q', options: [option], provenance: false, version: 3, recommended: { option, reason: 'r' } });
+  assert.match(button?.label ?? '', /^POUR-9: Rebuild.*… \(recommended\)$/);
+  assert.equal(button?.label.length, 60);
+});

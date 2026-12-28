@@ -251,22 +251,31 @@ async function blockStopped(target: FinalizeTarget, reason: string): Promise<voi
 }
 
 const STEPS_QUESTION_OPTIONS = ['Steps done: move the ticket back to Ready', 'Not doing these steps'];
-const STEPS_QUESTION_CHARS = 2000;
+const STEPS_QUESTION_CHARS = 1000;
+const STEPS_REASON_HEADING = '\n\nWhy it stopped: ';
+const CUT_MARK = '… (cut)';
+const MIN_CUT_REASON_CHARS = 100;
 
-function stepsQuestion(decision: { reason: string; userAction: string }): KevinQuestion {
+function stepsWhy(steps: string, reason: string): string | undefined {
+  const head = `${steps}${STEPS_REASON_HEADING}`;
+  const room = STEPS_QUESTION_CHARS - head.length;
+  if (reason.length <= room) return `${head}${reason}`;
+  return room < MIN_CUT_REASON_CHARS ? undefined : `${head}${reason.slice(0, room - CUT_MARK.length)}${CUT_MARK}`;
+}
+
+function stepsQuestion(why: string): KevinQuestion {
   return {
     what: 'Do the numbered steps the run listed for this ticket',
-    why: decision.userAction.slice(0, STEPS_QUESTION_CHARS),
+    why,
     recommendation: 'Do the steps, then tap the first option: the ticket cannot finish without them',
     kind: 'hands_on',
     options: STEPS_QUESTION_OPTIONS,
   };
 }
 
-async function fileStepsQuestion(target: FinalizeTarget, questions: WorkbenchQuestionClient, claimToken: string, decision: { reason: string; userAction: string }): Promise<string | undefined> {
-  const safe = { reason: target.redact(decision.reason), userAction: target.redact(decision.userAction) };
+async function fileStepsQuestion(target: FinalizeTarget, questions: WorkbenchQuestionClient, claimToken: string, why: string): Promise<string | undefined> {
   try {
-    await questions.fileQuestion(target.ticketId, claimToken, stepsQuestion(safe));
+    await questions.fileQuestion(target.ticketId, claimToken, stepsQuestion(why));
     return undefined;
   } catch (error) {
     return target.redact(error instanceof Error ? error.message : String(error)).slice(0, MAX_REFUSAL_CHARS);
@@ -293,7 +302,9 @@ async function releasedOrRetryable(target: FinalizeTarget, claimToken: string, r
 
 export async function applyDecisionToWorkbench(target: FinalizeTarget, decision: Decision): Promise<void> {
   if (decision.kind === 'blocked' && decision.userAction !== undefined && decision.configChange === undefined && decision.releaseCommit === undefined && target.questions !== undefined && target.claimToken !== undefined) {
-    const refusal = await fileStepsQuestion(target, target.questions, target.claimToken, { reason: decision.reason, userAction: decision.userAction });
+    const why = stepsWhy(target.redact(decision.userAction), target.redact(decision.reason));
+    if (why === undefined) return applyDecisionToWorkbenchFallback(target, decision);
+    const refusal = await fileStepsQuestion(target, target.questions, target.claimToken, why);
     if (refusal === undefined) return;
     await applyDecisionToWorkbenchFallback(target, { ...decision, reason: `${decision.reason} Filing the steps as a question was refused: ${refusal}` });
     return;

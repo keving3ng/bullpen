@@ -42,13 +42,38 @@ test('numbered steps are filed as a hands_on question under the claim, and the t
 test('the filed question carries no secret, even one that straddles the size cut', async () => {
   const h = fakes();
   const secret = 'TOKEN-ABC123';
-  const long = `${'x'.repeat(1994)}${secret}`;
-  const wb = h.wb;
-  const redacted = { ...target(wb, h.questions, 'claim-1'), redact: (text: string) => text.split(secret).join('[redacted]') };
-  await applyDecisionToWorkbench(redacted, { ...STEPS, userAction: long, reason: secret });
+  const reason = `${'x'.repeat(940)}${secret}${'y'.repeat(200)}`;
+  const redacted = { ...target(h.wb, h.questions, 'claim-1'), redact: (text: string) => text.split(secret).join('[redacted]') };
+  await applyDecisionToWorkbench(redacted, { ...STEPS, userAction: `1. Paste ${secret}`, reason });
   const sent = JSON.stringify(h.filed[0]?.question ?? {});
-  assert.equal(sent.includes(secret), false);
+  assert.equal(h.filed.length, 1);
   assert.equal(sent.includes('TOKEN-'), false, 'no part of the secret survives the cut');
+});
+
+test('BULLPEN-455: the steps question keeps every step, says why the run stopped and marks a cut reason', async () => {
+  const cases: Array<[string, string, RegExp]> = [
+    ['short', 'Needs a DNS record', /^1\. Tap Approve\n2\. Reply done\n\nWhy it stopped: Needs a DNS record$/],
+    ['long', 'r'.repeat(3000), /^1\. Tap Approve\n2\. Reply done\n\nWhy it stopped: r+… \(cut\)$/],
+  ];
+  for (const [name, reason, expected] of cases) {
+    const h = fakes();
+    await applyDecisionToWorkbench(target(h.wb, h.questions, 'claim-1'), { ...STEPS, reason });
+    const why = h.filed[0]?.question.why ?? '';
+    assert.match(why, expected, name);
+    assert.ok(why.length <= 1000, name);
+  }
+});
+
+test('BULLPEN-455: steps too long for a Workbench question stay whole on the ticket instead of being cut', async () => {
+  const long = `1. ${'s'.repeat(1500)}`;
+  for (const userAction of [long, `1. ${'s'.repeat(950)}`]) {
+    const h = fakes();
+    await applyDecisionToWorkbench(target(h.wb, h.questions, 'claim-1'), { ...STEPS, userAction, reason: 'r'.repeat(200) });
+    assert.equal(h.filed.length, 0);
+    const blocker = h.patches[0]?.['blocker'] as { reason: string; resolution: { user_action: string } };
+    assert.equal(blocker.resolution.user_action, userAction);
+    assert.equal(blocker.reason, 'r'.repeat(200));
+  }
 });
 
 test('when Workbench refuses the question, the steps stay on the ticket as the user-owned blocker, as before', async () => {

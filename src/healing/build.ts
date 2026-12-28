@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { pruneTranscripts } from '../audit/transcripts.js';
-import { errorMessage } from '../errors.js';
+import { errorMessage, isRecord } from '../errors.js';
 import type { TicketState, WorkbenchClient } from '../clients/workbench.js';
 import type { AppConfig } from '../config.js';
 import type { NewEvent } from '../store/events.js';
@@ -162,12 +162,20 @@ export function cappedTicketReader(db: DatabaseSync, workbench: Pick<WorkbenchCl
   };
 }
 
-async function releaseCap(workbench: Pick<WorkbenchClient, 'getTicketState' | 'updateTicket'>, ticket: string): Promise<string> {
+function waitsOnCapLabel(blocker: Record<string, unknown> | undefined): boolean {
+  const resolution = blocker?.['resolution'];
+  const condition = isRecord(resolution) ? resolution['condition'] : undefined;
+  return isRecord(condition) && condition['kind'] === 'hold_cleared' && condition['label'] === CAP_LABEL;
+}
+
+export async function releaseCap(workbench: Pick<WorkbenchClient, 'getTicketState' | 'updateTicket'>, ticket: string): Promise<string> {
   const state = await workbench.getTicketState(ticket);
-  if (state.ticket.labelsUnreadable === true) return 'left alone: its labels are unreadable';
+  if (state.ticket.labelsUnreadable === true) throw new Error('left alone: its labels are unreadable');
   const labels = state.ticket.labels.filter((label) => label !== CAP_LABEL);
   await workbench.updateTicket(ticket, state.ticket.version, { labels });
-  return `removed the cap label; the ticket returns to Ready at its next weekly check (${CAP_CHECK_SECONDS} seconds)`;
+  return waitsOnCapLabel(state.rawBlocker)
+    ? 'removed the cap label; the ticket returns to Ready at its next weekly check'
+    : "removed the cap label; the ticket's own blocker stays";
 }
 
 function exitedRecently(db: DatabaseSync, sinceIso: string): boolean {

@@ -543,8 +543,8 @@ test('BULLPEN-163: the self-deploy names the oldest trusted ticket and batches t
 });
 
 for (const [name, review, expected] of [
-  ['a clean review', { clean: true, reason: 'New owner commands change dispatch limits.' }, 'Why it needs you: New owner commands change dispatch limits.\nNo verified review result is attached. '],
-  ['an objection', { clean: false, reason: 'The push gate can be skipped.' }, 'Why it needs you: The push gate can be skipped.\nI recommend waiting: the review objected. '],
+  ['a clean review', { clean: true, reason: 'New owner commands change dispatch limits.' }, 'Why it needs you, from the AI release review: New owner commands change dispatch limits.\nNo verified review result is attached. '],
+  ['an objection', { clean: false, reason: 'The push gate can be skipped.' }, 'Why it needs you, from the AI release review: The push gate can be skipped.\nI recommend waiting: the review objected. '],
   ['no recorded verdict', undefined, 'No verified review result is attached. '],
 ] as const) {
   test(`BULLPEN-452: the release approval after ${name} never claims a clean review that was not recorded`, async () => {

@@ -17,10 +17,13 @@ export function triageNoticeRef(eventId: number): string {
 }
 
 export function triageButtons(question: BlockedQuestion): NoticeButton[] {
-  return question.options.map((option, index) => ({
-    label: flattenDirectiveText(`${question.ticket}: ${option}${option === question.recommended?.option ? RECOMMENDED_MARK : ''}`, MAX_BUTTON_LABEL_CHARS),
-    data: `${TRIAGE_TAP_PREFIX}:${question.eventId}:${index}`,
-  }));
+  return question.options.map((option, index) => {
+    const mark = option === question.recommended?.option ? RECOMMENDED_MARK : '';
+    return {
+      label: `${flattenDirectiveText(`${question.ticket}: ${option}`, MAX_BUTTON_LABEL_CHARS - mark.length)}${mark}`,
+      data: `${TRIAGE_TAP_PREFIX}:${question.eventId}:${index}`,
+    };
+  });
 }
 
 export function parseTriageTap(data: string): TriageTap | undefined {

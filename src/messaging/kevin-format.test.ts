@@ -13,7 +13,7 @@ const APPROVED_EXAMPLE = {
 test('the release approval example renders as approved, at most three lines', () => {
   assert.equal(releaseApproval(APPROVED_EXAMPLE), [
     'Bullpen update ready: releases no longer get stuck behind new work, and only words you type can approve things',
-    'Why it needs you: tickets you approved by name start without another tap until Christmas',
+    'Why it needs you, from the AI release review: tickets you approved by name start without another tap until Christmas',
     'I recommend approving Full list and approve in @Bot: https://example.test/full-list',
   ].join('\n'));
 });

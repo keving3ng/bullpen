@@ -25,7 +25,7 @@ export const NO_VERIFIED_REVIEW = 'No verified review result is attached.';
 export function releaseApproval(approval: ReleaseApproval): string {
   const change = approval.changeIsTitle === true ? `the ticket titled “${oneLine(approval.change)}”` : oneLine(approval.change);
   const lines = [`Bullpen update ready: ${change}`];
-  if (approval.why !== undefined && approval.why.trim() !== '') lines.push(`Why it needs you: ${oneLine(approval.why, MAX_WHY_CHARS)}`);
+  if (approval.why !== undefined && approval.why.trim() !== '') lines.push(`Why it needs you, from the AI release review: ${oneLine(approval.why, MAX_WHY_CHARS)}`);
   const advice = approval.recommendation === undefined ? NO_VERIFIED_REVIEW : `I recommend ${oneLine(approval.recommendation)}`;
   lines.push(`${advice} Full list and approve in ${oneLine(approval.approveIn)}: ${oneLine(approval.fullList)}`);
   return lines.slice(0, MAX_RELEASE_LINES).join('\n');
