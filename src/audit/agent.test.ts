@@ -650,6 +650,21 @@ test('BULLPEN-262: only a verified fix with full run coverage resolves; silence 
   assert.match(reopened?.content ?? '', /Findings to date: 0 new, 0 open, 0 waiting, 0 resolved, 1 reopened\./);
 });
 
+test('BULLPEN-390: a daily report with a repeat after the accepting audit reopens a resolved finding', async () => {
+  const h = lifecycle();
+  const e1 = eventAt(h.s.db, h.t0 - HOUR);
+  const first = await h.audit(0, DAILY_AUDIT_SCOPE, [submit([finding([{ kind: 'event', ref: e1 }], 'Deploys stall on review')])]);
+  const id = idIn(first?.content ?? '', 'Deploys stall on review');
+  const later = eventAt(h.s.db, h.t0 + 1.5 * HOUR);
+  await h.audit(3, DAILY_AUDIT_SCOPE, [['audit_runs', {}], submit([], [{ finding_id: id, evidence: [{ kind: 'event', ref: later }] }])]);
+  assert.equal(h.finding(id)['state'], 'resolved');
+  const regression = eventAt(h.s.db, h.t0 + 3.5 * HOUR);
+  const reopened = await h.audit(5, DAILY_AUDIT_SCOPE, [submit([finding([{ kind: 'event', ref: regression }], 'Deploys stall on review')])]);
+  assert.match(reopened?.content ?? '', /reopened after a fix[\s\S]*It came back after a verified fix\./);
+  assert.deepEqual([h.finding(id)['state'], h.finding(id)['reopens'], h.finding(id)['resolvedAt']], ['reopened', 1, null]);
+  assert.match(reopened?.content ?? '', /Findings to date: 0 new, 0 open, 0 waiting, 0 resolved, 1 reopened\./);
+});
+
 test('release review (audit window): a run that starts after the window ends is not read or counted, so it cannot fill a page or mark coverage complete', async () => {
   const h = lifecycle();
   const insert = h.s.db.prepare("INSERT INTO runs (id, project, ticket, directive, status, claim_token, started_at) VALUES (?, 'overpour', 'POUR-2', 5, 'done', 't', ?)");
