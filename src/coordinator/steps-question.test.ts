@@ -109,7 +109,8 @@ test('BENCH-309: a stop of an unclaimed wait is still kept when no hold can be r
   const h = fakes();
   const wb = {
     ...h.wb,
-    updateTicket: async (_id: string, _version: number, patch: Record<string, unknown>) => {
+    updateTicket: async (_id: string, _version: number, patch: Record<string, unknown>, claim?: string) => {
+      if (claim !== undefined) throw new WorkbenchError('not claimed', 409);
       if ((patch['blocker'] as { resolution: { owner: string } }).resolution.owner === 'user') throw new WorkbenchError('refused', 403);
       h.patches.push(patch);
       return {};

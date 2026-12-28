@@ -333,18 +333,28 @@ export async function blockUnclaimedStopped(target: FinalizeTarget, reason: stri
 
 async function blockStopped(target: FinalizeTarget, reason: string, byKevin: boolean): Promise<void> {
   const stopped = stoppedReason(target, reason);
-  await writeStopped(target, stopped, byKevin, async (blocker) => {
-    try {
-      await updateWithRetry(target, { status: 'blocked', blocker });
-    } catch (error) {
-      if (target.claimToken === undefined) throw error;
-      try {
-        await target.wb.release(target.ticketId, target.claimToken, target.redact(reason), blocker);
-      } catch (releaseError) {
-        throw releaseError instanceof WorkbenchError && releaseError.status === HTTP_CONFLICT ? error : releaseError;
-      }
-    }
-  });
+  await writeStopped(target, stopped, byKevin, (blocker) => writeStoppedBlocker(target, reason, blocker));
+}
+
+async function writeStoppedBlocker(target: FinalizeTarget, reason: string, blocker: Record<string, unknown>): Promise<void> {
+  const patch = { status: 'blocked', blocker };
+  try {
+    await updateWithRetry(target, patch);
+  } catch (error) {
+    if (target.claimToken === undefined) throw error;
+    if (await releasedWithBlocker(target, target.claimToken, reason, blocker)) return;
+    await updateWithRetry({ ...target, claimToken: undefined }, patch);
+  }
+}
+
+async function releasedWithBlocker(target: FinalizeTarget, claimToken: string, reason: string, blocker: Record<string, unknown>): Promise<boolean> {
+  try {
+    await target.wb.release(target.ticketId, claimToken, target.redact(reason), blocker);
+    return true;
+  } catch (error) {
+    if (error instanceof WorkbenchError && error.status === HTTP_CONFLICT) return false;
+    throw error;
+  }
 }
 
 const STEPS_DONE_OPTION = 'Steps done: carry on with the ticket';
