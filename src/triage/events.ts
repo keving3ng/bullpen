@@ -149,6 +149,11 @@ export function triagedTicketIds(db: DatabaseSync): Set<string> {
   return new Set(rows.map((row) => String(row['ticket']).toUpperCase()));
 }
 
+export function handledTicketIds(db: DatabaseSync): Set<string> {
+  const rows = db.prepare("SELECT DISTINCT ticket FROM events WHERE kind IN ('triage', 'ticket_decision') AND ticket IS NOT NULL").all();
+  return new Set(rows.map((row) => String(row['ticket']).toUpperCase()));
+}
+
 function stringOf(value: unknown): string {
   return typeof value === 'string' ? value : '';
 }

@@ -18,7 +18,7 @@ import type { TriageWorkbench } from './apply.js';
 import { withoutRecordedAnswers } from './recorded-answers.js';
 import type { TriageDecision } from './decision.js';
 import { validateDecision } from './decision.js';
-import { isStuck, kevinAnswersFor, recordRun, recordSkipped, recordTriaged, TRIAGE_ACTOR, triagedTicketIds, undecidedFingerprints } from './events.js';
+import { handledTicketIds, isStuck, kevinAnswersFor, recordRun, recordSkipped, recordTriaged, TRIAGE_ACTOR, triagedTicketIds, undecidedFingerprints } from './events.js';
 import type { TriagedTicket } from './events.js';
 import { buildTriagePrompt, KEVIN_ANSWER_LIMIT, TRIAGE_COMMENT_LIMIT } from './prompt.js';
 import { enforceProvenance } from './provenance.js';
@@ -210,7 +210,8 @@ async function triageOne(deps: TriageRunDeps, state: RunState, candidate: Triage
   return 'triaged';
 }
 
-function isLeftToOtherAgents(ticket: WorkbenchTaskDetail, cutover: AuthCutover): boolean {
+function isLeftToOtherAgents(ticket: WorkbenchTaskDetail, cutover: AuthCutover, handled: ReadonlySet<string>): boolean {
+  if (handled.has(ticket.id.toUpperCase())) return false;
   return hasNoBullpenLabel(ticket) && !hasExternalProvenance(ticket, cutover);
 }
 
@@ -273,7 +274,8 @@ export async function runTriage(deps: TriageRunDeps): Promise<TriageRunSummary> 
   const listed = triageCandidates(gathered.projects, triagedTicketIds(deps.db), undefined, undecidedFingerprints(deps.db))
     .filter((candidate) => activeHold(deps.db, candidate.ticket.id, now) === undefined && !isHalfReopened(deps.db, candidate.ticket.id));
   const cutover = listed.length === 0 ? NO_CUTOVER : await deps.authCutover();
-  const candidates = listed.filter((candidate) => !isLeftToOtherAgents(candidate.ticket, cutover));
+  const handled = handledTicketIds(deps.db);
+  const candidates = listed.filter((candidate) => !isLeftToOtherAgents(candidate.ticket, cutover, handled));
   const notStuck = candidates.filter((candidate) => !isStuck(deps.db, candidate.ticket.id, candidate.ticket.version));
   const workable = await withoutRecordedAnswers(
     deps, notStuck, triagedTicketIds(deps.db),
