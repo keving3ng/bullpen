@@ -130,7 +130,7 @@ import { Scheduler } from './scheduler/scheduler.js';
 import type { JobRunner } from './scheduler/scheduler.js';
 import { checkSecretShape, GITHUB_CLASSIC_PREFIX, GITHUB_FINE_GRAINED_PREFIX, OAUTH_TOKEN_PREFIX } from './secret-shape.js';
 import { createKegTokenResolver, missingKegServices } from './keg-token-presence.js';
-import { getSelfDeploy, SELF_DEPLOY_SERVICE, liveReleaseCommit } from './selfdeploy/submit.js';
+import { getSelfDeploy, SELF_DEPLOY_SERVICE, runningCommit } from './selfdeploy/submit.js';
 import { runApiSpendCheck } from './usage/api-spend-loop.js';
 import { reconcileUnreportedOverflowCharges } from './usage/overflow-reconcile.js';
 import { SecretError, createSecretReader } from './secrets.js';
@@ -559,7 +559,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     releasedCommit: createReleasedCommit({
       read: async () => {
         const token = await readMinterToken();
-        return token === undefined ? undefined : liveReleaseCommit({ kegUrl: config.kegUrl, agent: KEG_MINTER_AGENT, token }, deps.fetch);
+        return token === undefined ? undefined : runningCommit({ kegUrl: config.kegUrl, agent: KEG_MINTER_AGENT, token }, deps.fetch);
       },
       now: Date.now,
       warn: (message) => {

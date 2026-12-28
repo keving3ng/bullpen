@@ -121,6 +121,14 @@ export function lastSucceededCommit(recent: SelfDeploySummary[]): string | undef
   return recent.find((summary) => summary.state === SUCCEEDED_STATE)?.commitSha;
 }
 
+export async function runningCommit(connection: KegConnection, fetchFn: typeof fetch): Promise<string | undefined> {
+  try {
+    const live = await liveReleaseCommit(connection, fetchFn);
+    if (live !== undefined) return live;
+  } catch {}
+  return lastSucceededCommit(await listRecentSelfDeploys(connection, fetchFn));
+}
+
 export function refusalReason(error: unknown): string {
   if (error instanceof KegError) return error.code ?? `HTTP ${error.status}: ${error.message}`;
   return error instanceof Error ? error.message : String(error);
