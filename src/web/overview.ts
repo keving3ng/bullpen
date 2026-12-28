@@ -18,7 +18,7 @@ const NO_TITLE = 'working on a ticket';
 const USER_INPUT_CAUSE = 'user_input';
 const ENDED_BAD_STATUSES = new Set(['blocked', 'finalize_failed', 'timed_out', 'setup_failed']);
 const FIRST_LINE_MAX_CHARS = 200;
-const NOT_STUCK_STATUSES = new Set(['done', 'cancelled', 'review', 'ready']);
+const NOT_STUCK_STATUSES = new Set(['done', 'cancelled', 'review', 'ready', 'waiting_for_results']);
 
 export interface RunningItem { project: string; line: string; since: string }
 export interface DoneItem { project: string; text: string; link: string | undefined; when: string }

@@ -13,6 +13,7 @@ import { neutraliseTag } from '../untrusted.js';
 import { localClock } from '../clock.js';
 import { DEPLOY_PENDING_RULE } from './deploy-retry.js';
 
+const LAST_SUITE_RULE = ' (run it in the foreground after your last change; between it and your last commit and push run only plain reads and git add, commit and push, or no delivery is recorded)';
 const FULL_COMMIT_FIELD = '"commit": "<full 40-character sha pushed to main>",';
 const SHORT_COMMIT_FIELD = '"commit": "<sha pushed to main>",';
 const RESULT_SCHEMA = `{
@@ -110,7 +111,7 @@ function prLifecycle(project: ProjectConfig, ticketId: string): string {
 This project works through pull requests: Gauntlet decides what merges, not you and not Bullpen.
 1. Work only in this worktree (your current directory). Do not touch other directories or repositories.
 2. Implement the ticket and commit your changes.
-3. Run the test command and make it pass: \`${testCommand}\`
+3. Run the test command and make it pass: \`${testCommand}\`${LAST_SUITE_RULE}
 4. Rebase onto origin/main (\`git fetch origin && git rebase origin/main\`), re-run the tests, then push only your branch: \`git push --force-with-lease origin HEAD:refs/heads/${branch}\`
    Never push main or any branch other than \`${branch}\` (or, for a revert, \`${revertBranchFor(ticketId)}\`), and never merge, approve or bypass anything yourself.
    A revert of commits already on main goes through a pull request too, never a push to main: undo them with \`git revert\` and use the branch \`${revertBranchFor(ticketId)}\` in place of \`${branch}\` here and in step 5.
@@ -136,7 +137,7 @@ function guardedLifecycle(project: ProjectConfig, ticketId: string): string {
   const delivery = side ? sideDelivery : pr
     ? `pushes your commit to \`${prBranchFor(ticketId)}\` (to \`${revertBranchFor(ticketId)}\` when every commit is a \`git revert\`, so keep its default subject), opens the pull request to main; Gauntlet decides the merge`
     : 'pushes your commit to main';
-  const testStep = project.testCommand.length > 0 ? `3. Run the test command and make it pass: \`${project.testCommand.join(' ')}\`` : codeTestStep(project);
+  const testStep = project.testCommand.length > 0 ? `3. Run the test command and make it pass: \`${project.testCommand.join(' ')}\`${LAST_SUITE_RULE}` : codeTestStep(project);
   const ship = project.deploy.kind === 'push' ? 'Merging to main is the deploy; do not run a deploy command.' : 'This project has no deploy; do not run a deploy command.';
   const denied = deniedPathsOf(project).map((pattern) => `\`${pattern}\``).join(', ');
   return `## Lifecycle (follow in order)
@@ -153,7 +154,7 @@ ${testStep}
 }
 
 function codeTestStep(project: ProjectConfig): string {
-  if (project.testCommand.length > 0) return `3. Run the test command and make it pass: \`${project.testCommand.join(' ')}\``;
+  if (project.testCommand.length > 0) return `3. Run the test command and make it pass: \`${project.testCommand.join(' ')}\`${LAST_SUITE_RULE}`;
   return "3. This project configures no test command. Run the repository's own tests if it has any (see its README, package.json, Makefile or pyproject) and make them pass, and add tests for the code you change. Tests must never reach a real device or live service (no adb to a real device, no real endpoints): use fakes. Name the commands you ran in your summary.";
 }
 
@@ -162,14 +163,14 @@ function codeLifecycle(project: ProjectConfig, redeploys: boolean): string {
 1. Work only in this worktree (your current directory). Do not touch other directories or repositories.
 2. Implement the ticket and commit your changes.
 ${codeTestStep(project)}
-4. Rebase onto origin/main (\`git fetch origin && git rebase origin/main\`), re-run the tests, then push directly to main: \`git push origin HEAD:main\` Rebase, never merge: do not merge origin/main into your branch, and never push a merge commit to main (a release refuses one).
+4. Rebase onto origin/main (\`git fetch origin && git rebase origin/main\`), re-run the tests, then, if step 4 ran a command, run it again, then push directly to main: \`git push origin HEAD:main\` Rebase, never merge: do not merge origin/main into your branch, and never push a merge commit to main (a release refuses one).
 ${deployAndVerifySteps(project, redeploys)}
 7. Write the result JSON to the file named by $BULLPEN_RESULT_FILE, then stop.`;
 }
 
 function docsGateStep(project: ProjectConfig): string {
   if (project.testCommand.length === 0) return '4. This project configures no test or build gate; do not invent one.';
-  return `4. Run the project's gate and make it pass: \`${project.testCommand.join(' ')}\``;
+  return `4. Run the project's gate and make it pass: \`${project.testCommand.join(' ')}\`${LAST_SUITE_RULE}`;
 }
 
 const DOCS_ONLY_STEP = '2. Change documentation only: Markdown and text files (.md, .mdx, .markdown, .txt, .rst, .adoc) and images under docs/. Never edit code, scripts, configuration, CI, build or dependency files, agent instruction files (AGENTS.md, CLAUDE.md) or anything in a dot directory (.github/, .claude/), even if the ticket asks; name that work in your summary instead. Push only to main: no other branch or tag. After the run Bullpen lists every path that changed on main and every other ref that changed, and blocks the ticket if anything is not documentation.';
@@ -181,7 +182,7 @@ This is a documentation project: its repository holds notes, research and docume
 ${DOCS_ONLY_STEP}
 3. Be accurate. Write only what the ticket, this repository or its existing notes support. Never invent facts, commands, versions, numbers, URLs or results; when something is unknown, say so or record it as an open question. Check that every relative link and anchor you add or touch points at a file that exists in this repository, and add no external link you have not seen in the repository or the ticket. Keep existing evidence and dates intact.
 ${docsGateStep(project)}
-5. Commit, rebase onto origin/main (\`git fetch origin && git rebase origin/main\`), then push directly to main: \`git push origin HEAD:main\` Rebase, never merge: do not merge origin/main into your branch, and never push a merge commit to main (a release refuses one).
+5. Commit, rebase onto origin/main (\`git fetch origin && git rebase origin/main\`), then, if step 4 ran a command, run it again, then push directly to main: \`git push origin HEAD:main\` Rebase, never merge: do not merge origin/main into your branch, and never push a merge commit to main (a release refuses one).
 6. This project never deploys; do not run any deploy command. ${NO_KEG_EVIDENCE}
 7. Write the result JSON to the file named by $BULLPEN_RESULT_FILE, then stop.`;
 }

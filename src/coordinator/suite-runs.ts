@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
-import { isPlainRead } from './run-commands.js';
+import { isPlainRead, shellStepsOf } from './run-commands.js';
 import type { ParsedLine, ToolResult } from './stream.js';
 
 export const SUITE_RUN_EVENT = 'suite_run';
@@ -8,6 +8,7 @@ const CPU_LIMIT_FILE = '/sys/fs/cgroup/cpu.max';
 const MAX_FAILING_NAMES = 10;
 const MAX_NAME_CHARS = 160;
 const BEFORE_THE_SUITE = /^(?:(?:cd [\w./~-]+|umask \d+|set -o pipefail) ?(?:&&|;) ?)*(?:time )?/;
+const EDITS_IN_PLACE = /\s(?:-i|--in-place)/;
 const REDIRECT = /\d?>&\d|&?\d?>{1,2} ?[\w./~$-]+/g;
 const OUTPUT_READERS: readonly string[] = ['cat', 'echo', 'grep', 'head', 'rg', 'sed', 'tail', 'tee', 'wc'];
 const FAILING_NAMES: readonly RegExp[] = [
@@ -65,7 +66,7 @@ export function readSuiteCommand(command: string, testCommand: string): { full: 
   const rest = suite.slice(testCommand.length).replace(QUOTED, 'quoted').replace(REDIRECT, ' ').trim();
   if (rest === '') return { full: true, exitHidden: false };
   const [first = '', ...readers] = rest.split(/\|\||&&|[|;\n]/).map((part) => part.trim());
-  const full = first === '' && readers.every((reader) => OUTPUT_READERS.includes(reader.split(' ')[0] ?? ''));
+  const full = first === '' && readers.every((reader) => OUTPUT_READERS.includes(reader.split(' ')[0] ?? '') && !EDITS_IN_PLACE.test(reader));
   return { full, exitHidden: true };
 }
 
@@ -100,6 +101,7 @@ export class SuiteRuns {
 
   private lastFull: SuiteOutcome | undefined;
   private editedSinceFull = false;
+  private passedAtCommit: boolean | undefined;
 
   constructor(private readonly runner: string = runnerName()) {}
 
@@ -109,7 +111,10 @@ export class SuiteRuns {
       this.noteChange('edited');
       this.editedSinceFull = true;
     }
-    if (parsed.subagentIds.length > 0) this.noteChange('unclear');
+    if (parsed.subagentIds.length > 0) {
+      this.noteChange('unclear');
+      this.editedSinceFull = true;
+    }
     if (activeRuns > 1) for (const suite of this.open.values()) suite.shared = true;
     for (const { id, command } of parsed.startedCommands) this.started(id, command, testCommand, nowMs, activeRuns > 1);
     return parsed.toolResults.flatMap((result) => {
@@ -120,6 +125,10 @@ export class SuiteRuns {
   }
 
   passed(): boolean {
+    return this.passedAtCommit ?? this.treeIsTested();
+  }
+
+  private treeIsTested(): boolean {
     return this.lastFull === 'passed' && !this.editedSinceFull;
   }
 
@@ -135,12 +144,21 @@ export class SuiteRuns {
   private started(id: string | undefined, command: string, testCommand: string, nowMs: number, shared: boolean): void {
     const { full, exitHidden } = readSuiteCommand(command, testCommand);
     if (!full && !isPlainRead(command)) this.noteChange('unclear');
+    if (!full) this.followShell(command);
     if (id === undefined || !command.includes(testCommand)) return;
     this.open.set(id, { full, exitHidden, startedAtMs: nowMs, shared, change: this.change });
     if (!full) return;
     this.change = 'none';
     this.lastFull = 'unknown';
     this.editedSinceFull = false;
+    this.passedAtCommit = undefined;
+  }
+
+  private followShell(command: string): void {
+    for (const step of shellStepsOf(command)) {
+      if (!step.keepsTree) this.editedSinceFull = true;
+      if (step.movesHead) this.passedAtCommit = this.treeIsTested();
+    }
   }
 
   private ended(suite: OpenSuite, result: ToolResult, backgrounded: boolean, nowMs: number): SuiteRunRecord {

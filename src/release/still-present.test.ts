@@ -26,7 +26,10 @@ test('BULLPEN-609: a commit later removed (BULLPEN-387) reads as removed or part
     states.push(await commitStateAt(git, repo, 'HEAD', fix));
     commit({ two: 'b\n' });
     states.push(await commitStateAt(git, repo, 'HEAD', fix));
-    assert.deepEqual(states, ['in effect', 'partly removed', 'removed']);
+    raw('commit', '--quiet', '--allow-empty', '-m', 'nothing to check');
+    states.push(await commitStateAt(git, repo, 'HEAD', raw('rev-parse', 'HEAD').trim()));
+    assert.deepEqual(states, ['in effect', 'partly removed', 'removed', 'state unknown']);
+    await assert.rejects(commitStateAt(git, repo, 'HEAD', '--output=x'), /not a full commit id/);
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }

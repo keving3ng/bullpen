@@ -63,6 +63,7 @@ const PREREQUISITE_ACTION = 'Bullpen moves the ticket back to Ready when its pre
 const DEFAULT_BLOCKED_CAUSE: BlockerCause = 'verification';
 const STOPPED_CAUSE = 'user_input';
 const WAITING_STATUS = 'waiting_for_results';
+export const RESULTS_WAIT_CAUSE = 'results';
 const STOPPED_RESOLUTION = { owner: 'user', action: 'Move the ticket back to Ready to resume it' };
 const HTTP_CONFLICT = 409;
 const HTTP_SERVER_ERROR_MIN = 500;
@@ -358,16 +359,15 @@ async function releasedOrRetryable(target: FinalizeTarget, claimToken: string, r
   }
 }
 
-export async function applyDecisionToWorkbench(target: FinalizeTarget, decision: Decision): Promise<void> {
+export async function applyDecisionToWorkbench(target: FinalizeTarget, decision: Decision): Promise<Decision> {
   if (decision.kind === 'blocked' && decision.userAction !== undefined && decision.configChange === undefined && decision.releaseCommit === undefined && target.questions !== undefined && target.claimToken !== undefined) {
     const why = stepsWhy(target.redact(decision.userAction), target.redact(decision.reason));
     if (why === undefined) return applyDecisionToWorkbenchFallback(target, decision);
     const refusal = await fileStepsQuestion(target, target.questions, target.claimToken, why);
-    if (refusal === undefined) return;
-    await applyDecisionToWorkbenchFallback(target, { ...decision, reason: `${decision.reason} Filing the steps as a question was refused: ${refusal}` });
-    return;
+    if (refusal === undefined) return decision;
+    return applyDecisionToWorkbenchFallback(target, { ...decision, reason: `${decision.reason} Filing the steps as a question was refused: ${refusal}` });
   }
-  await applyDecisionToWorkbenchFallback(target, decision);
+  return applyDecisionToWorkbenchFallback(target, decision);
 }
 
 async function wroteWait(target: FinalizeTarget, decision: Decision): Promise<boolean> {
@@ -383,8 +383,19 @@ async function wroteWait(target: FinalizeTarget, decision: Decision): Promise<bo
   }
 }
 
-async function applyDecisionToWorkbenchFallback(target: FinalizeTarget, decision: Decision): Promise<void> {
-  if (await wroteWait(target, decision)) return;
+function withoutResultsWait(decision: Decision): Decision {
+  if (decision.kind !== 'blocked' || decision.resultsWait === undefined) return decision;
+  const { resultsWait: _refused, ...plain } = decision;
+  return plain;
+}
+
+async function applyDecisionToWorkbenchFallback(target: FinalizeTarget, decision: Decision): Promise<Decision> {
+  if (await wroteWait(target, decision)) return decision;
+  await writePlainDecision(target, decision);
+  return withoutResultsWait(decision);
+}
+
+async function writePlainDecision(target: FinalizeTarget, decision: Decision): Promise<void> {
   if (decision.kind === 'blocked' && decision.configChange !== undefined) {
     const wait = decision.configChange;
     const requestStatus = await requestStatusOf(target, wait.request);
@@ -437,7 +448,8 @@ export function outcomeEventFor(decision: Decision): { kind: EventKind; payload:
   if (decision.kind === 'blocked' && decision.configChange !== undefined) return { kind: 'blocked', payload: { reason: decision.reason, ...configChangeEventFields(decision.configChange) } };
   if (decision.kind === 'blocked') {
     const waits = decision.releaseWait !== undefined || decision.deployRetry !== undefined || (decision.waitsOn?.length ?? 0) > 0 ? { waitsOnCode: true } : {};
-    return { kind: 'blocked', payload: { reason: decision.reason, ...(decision.cause === undefined ? {} : { cause: decision.cause }), ...waits, ...deployRetryFields(decision.deployRetry) } };
+    const results = decision.resultsWait === undefined ? {} : { cause: RESULTS_WAIT_CAUSE, waitsOnCode: true };
+    return { kind: 'blocked', payload: { reason: decision.reason, ...(decision.cause === undefined ? {} : { cause: decision.cause }), ...waits, ...results, ...deployRetryFields(decision.deployRetry) } };
   }
   if (decision.kind === 'setup_failed') return { kind: 'blocked', payload: { reason: setupFailureReason(decision.message, decision.outage) } };
   if (decision.kind === 'timed_out') return { kind: 'blocked', payload: { reason: decision.reason } };

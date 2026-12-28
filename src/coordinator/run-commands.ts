@@ -88,6 +88,25 @@ export function isPlainRead(command: string): boolean {
   return SAFE_READ.test(command) || SAFE_GIT_READ.test(command);
 }
 
+const HEREDOC_MESSAGE = /"\$\(cat <<'(\w+)'\n[\s\S]*?\n\1\n\s*\)"/g;
+const QUOTED_TEXT = /'[^']*'|"[^"$`\\]*"/g;
+const DISCARDED_OUTPUT = /\d>&\d|\d?>{1,2} ?\/dev\/null/g;
+const CAN_WRITE = /[$`<>(){}]/;
+const COMMAND_SEPARATOR = /\|\||&&|[|;&\n]/;
+const KEEPS_TREE = /^(?:git (?:add|commit|push)\b|git (?:status|log|diff|show|rev-parse|fetch)\b(?!.*--output)|(?:cat|head|tail|wc|ls|pwd|grep|echo)\b|cd [\w./~-]+$)/;
+const MOVES_HEAD = /^git (?:-C [\w./~-]+ )?(?:commit|push|revert|rebase|cherry-pick|merge|am|pull|reset)(?![\w^}-])/;
+
+export interface ShellStep {
+  keepsTree: boolean;
+  movesHead: boolean;
+}
+
+export function shellStepsOf(command: string): ShellStep[] {
+  const bare = command.replace(HEREDOC_MESSAGE, 'quoted').replace(QUOTED_TEXT, 'quoted').replace(DISCARDED_OUTPUT, ' ');
+  return bare.split(COMMAND_SEPARATOR).map((part) => part.trim()).filter((part) => part !== '')
+    .map((part) => ({ keepsTree: !CAN_WRITE.test(part) && KEEPS_TREE.test(part), movesHead: MOVES_HEAD.test(part) }));
+}
+
 function isSafeCommand(command: string, scripts: Scripts): boolean {
   if (isPlainRead(command)) return true;
   const check = REPO_CHECKS.get(command);

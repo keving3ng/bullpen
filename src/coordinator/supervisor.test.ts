@@ -417,7 +417,7 @@ test('BULLPEN-187: a retried attempt\'s prompt names the commit, pull request an
     ['self-deploy project, nothing pushed, opened or deployed: the retry prompt is unchanged', { fixture: 'stream-error.jsonl', exit: 1, ...selfProject, openPulls: [], selfDeployList: [] }, 'unchanged'],
     ['error retry, self-deploy project: commit, PR and self-deploy named', {
       fixture: 'stream-error.jsonl', exit: 1, ...selfProject,
-      gitResult: ticketLog({ code: 0, stdout: `${pushed}\x1fFix ${TICKET_ID}: timer\x1e\n${'d'.repeat(40)}\x1fBULLPEN-187: POUR-70 is another ticket\x1e\n` }, branchHead), openPulls: [pull], selfDeployList: [selfDeploy, { ...selfDeploy, id: 'sd-other', ticket: 'POUR-8' }],
+      gitResult: ticketLog({ code: 0, stdout: `${pushed}\x00Fix ${TICKET_ID}: timer\x00${'d'.repeat(40)}\x00BULLPEN-187: POUR-70 is another ticket\x00` }, branchHead), openPulls: [pull], selfDeployList: [selfDeploy, { ...selfDeploy, id: 'sd-other', ticket: 'POUR-8' }],
     }, [new RegExp(`main naming ${TICKET_ID} since this run began: ${pushed}; branch bullpen/${TICKET_ID} on the remote at e{40} `), new RegExp(`from bullpen/${TICKET_ID}: ${pull}`), /asked for: self-deploy sd-187 \(pending_approval, commit c{40}\)$/m]],
     ['Opus retry, other Keg project: the deploy command Bullpen saw', {
       fixture: 'stream-ok.jsonl', ticketFields: { implementationModel: 'haiku' }, results: [HAIKU_BLOCKED, DONE_RESULT], openPulls: [],

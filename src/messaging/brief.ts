@@ -215,7 +215,8 @@ function gatherStats(db: DatabaseSync, since: Date, now: Date): WindowStats {
       const done = projectStats(stats, project).done;
       if (!done.includes(ticket)) done.push(ticket);
     }
-    if (row.kind === 'blocked' || row.kind === 'stuck') {
+    if (payload['cause'] === 'results') pending.delete(key);
+    else if (row.kind === 'blocked' || row.kind === 'stuck') {
       pending.delete(key);
       pending.set(key, { project, ticket, blocker: blockerOf(row, payload) });
     }

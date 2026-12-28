@@ -2,6 +2,7 @@ import { join } from 'node:path';
 import { SEED_REPO_NAME } from '../coordinator/guarded-push.js';
 import type { GitRunner } from '../coordinator/worktree.js';
 import { runInSeed } from './ticket-diff.js';
+import { isCommitSha } from '../coordinator/landed-commits.js';
 
 const SUBSTANTIVE = /[\p{L}\p{N}]/u;
 const PATH_SEPARATOR = '\x00';
@@ -44,7 +45,8 @@ function addChange(file: FileChange, before: LineCounts, after: LineCounts): voi
 async function ticketChanges(git: GitRunner, repo: string, commits: readonly string[]): Promise<Map<string, FileChange>> {
   const files = new Map<string, FileChange>();
   for (const sha of commits) {
-    const names = await runInSeed(git, repo, ['diff', '--name-only', '--no-renames', '-z', `${sha}^`, sha]);
+    if (!isCommitSha(sha)) throw new Error('not a full commit id');
+    const names = await runInSeed(git, repo, ['diff', '--name-only', '--no-renames', '-z', '--end-of-options', `${sha}^`, sha]);
     for (const path of names.split(PATH_SEPARATOR).filter((name) => name !== '')) {
       const before = await linesAt(git, repo, `${sha}^`, path);
       const after = await linesAt(git, repo, sha, path);
@@ -80,8 +82,9 @@ export async function isStillPresent(git: GitRunner, seedDir: string, head: stri
   return [...changes.values()].some(hasSomethingToCheck);
 }
 
-export async function commitStateAt(git: GitRunner, repo: string, head: string, commit: string): Promise<'in effect' | 'partly removed' | 'removed'> {
+export async function commitStateAt(git: GitRunner, repo: string, head: string, commit: string): Promise<'in effect' | 'partly removed' | 'removed' | 'state unknown'> {
   const files = [...(await ticketChanges(git, repo, [commit]))].filter(([, file]) => hasSomethingToCheck(file));
+  if (files.length === 0) return 'state unknown';
   const kept: boolean[] = [];
   for (const [path, file] of files) kept.push(isFileKept(file, await linesAt(git, repo, head, path)));
   if (kept.every(Boolean)) return 'in effect';

@@ -87,7 +87,8 @@ export interface ResultRules {
 export function passFromRead({ result, problem }: ResultRead, rules: ResultRules): ModelPass {
   const configChange: ConfigChangeWait | undefined = result?.status === 'blocked' ? configChangeWaitOf(result.deploy_failure, rules.ticketId, rules.waitersOn) : undefined;
   const decision: Decision = problem !== undefined ? { kind: 'blocked', reason: noResultReason(problem) } : decisionFromResult(result, rules.acceptsCause, configChange);
-  return { decision, modelFixable: result?.blocker_cause !== 'user_input' && configChange === undefined && !(rules.redeploys && decision.kind === 'blocked' && decision.deployPending !== undefined) };
+  const waitsOnResults = decision.kind === 'blocked' && decision.resultsWait !== undefined;
+  return { decision, modelFixable: !waitsOnResults && result?.blocker_cause !== 'user_input' && configChange === undefined && !(rules.redeploys && decision.kind === 'blocked' && decision.deployPending !== undefined) };
 }
 
 export function needsModelRetry(pass: ModelPass, model: string | undefined): boolean {

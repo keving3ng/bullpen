@@ -240,7 +240,7 @@ function successMeasure(db: DatabaseSync, plan: LifecyclePlan, end: Date): strin
     if (observation.regression) returned.add(observation.id);
   }
   const range = [new Date(end.getTime() - DEFAULT_WINDOW_MS).toISOString(), end.toISOString()];
-  const inWeek = "FROM events WHERE kind = 'blocked' AND ts >= ? AND ts <= ?";
+  const inWeek = "FROM events WHERE kind = 'blocked' AND json_extract(payload, '$.cause') IS NOT 'results' AND ts >= ? AND ts <= ?";
   const blocks = count(db, `SELECT COUNT(*) AS n ${inWeek}`, ...range);
   const repeats = count(db, `SELECT COUNT(ticket) - COUNT(DISTINCT ticket) AS n ${inWeek}`, ...range);
   return `## Is this working\n\nPatterns with an agreed fix so far: ${agreed}. Patterns that came back after a fix: ${returned.size}.\n\n`

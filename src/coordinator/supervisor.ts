@@ -60,7 +60,7 @@ import { ASSUMPTION_EVENT, assumptionNote, heldBefore, holdFor, isUrgent, readWo
 import type { WorkbenchReads } from './assumption-check.js';
 import { withTimeout } from '../async.js';
 import { priorEffectsNote, readFact } from './prior-effects.js';
-import { landedNote, namingPattern, unreadableLandedNote, MAX_LANDED_COMMITS } from './landed-commits.js';
+import { landedNote, loggedCommits, namingPattern, unreadableLandedNote, MAX_LANDED_COMMITS } from './landed-commits.js';
 import type { LandedCommit } from './landed-commits.js';
 import { commitStateAt } from '../release/still-present.js';
 import type { EffectFact } from './prior-effects.js';
@@ -2603,7 +2603,8 @@ export class Supervisor {
     const model = this.modelFor(run, ticket);
     run.usage.beginAttempt(model);
     if (!run.dispatchRecorded) await this.auditDispatch(run, { model, outcome: 'started' });
-    const priorNote = run.usage.attemptsStarted > 0 ? await this.priorEffectsNoteFor(run) : await this.landedNoteFor(run);
+    const retryNote = run.usage.attemptsStarted > 0 ? await this.priorEffectsNoteFor(run) : '';
+    const priorNote = `${await this.landedNoteFor(run)}${retryNote}`;
     const prompt = this.promptFor(run, ticket, priorNote, grantedUsd);
     const placement = await this.beckwithPlacementOf(run);
     const gate = placement !== undefined || this.runsInContainer(run) ? undefined : this.deps.commandGate?.();
@@ -2711,7 +2712,7 @@ export class Supervisor {
     const checkDir = mkdtempSync(join(tmpdir(), PRIOR_EFFECTS_DIR_PREFIX));
     try {
       const commits = await withTimeout(this.landedCommits(run, checkDir), PRIOR_EFFECTS_TIMEOUT_MS, 'the read');
-      return this.deps.redactor.redact(landedNote(run.ticketId, commits));
+      return landedNote(run.ticketId, commits.map((commit) => ({ ...commit, subject: this.deps.redactor.redact(commit.subject) })));
     } catch (error) {
       this.runEvent(run, 'warn', { runId: run.runId, stage: 'landed_commits', message: errorMessage(error) });
       return unreadableLandedNote(run.ticketId);
@@ -2721,12 +2722,9 @@ export class Supervisor {
   }
 
   private async landedCommits(run: ActiveRun, checkDir: string): Promise<LandedCommit[]> {
-    const stdout = await this.logOfMain(run, checkDir, ['--extended-regexp', `--grep=${namingPattern(run.ticketId)}`, `--max-count=${MAX_LANDED_COMMITS}`, '--format=%H%x1f%s%x1e']);
+    const stdout = await this.logOfMain(run, checkDir, ['--extended-regexp', `--grep=${namingPattern(run.ticketId)}`, `--max-count=${MAX_LANDED_COMMITS}`, '-z', '--format=%H%x00%s']);
     const commits: LandedCommit[] = [];
-    for (const record of stdout.split('\x1e').map((entry) => entry.trim()).filter((entry) => entry !== '')) {
-      const [sha = '', subject = ''] = record.split('\x1f');
-      commits.push({ sha, subject, state: await this.landedState(checkDir, sha) });
-    }
+    for (const { sha, text } of loggedCommits(stdout)) commits.push({ sha, subject: text, state: await this.landedState(checkDir, sha) });
     return commits;
   }
 
@@ -2787,11 +2785,9 @@ export class Supervisor {
   }
 
   private async ticketCommitsIn(run: ActiveRun, checkDir: string): Promise<string[]> {
-    const stdout = await this.logOfMain(run, checkDir, ['--format=%H%x1f%B%x1e', '--fixed-strings', `--grep=${run.ticketId}`, `--since=${run.startedAt}`]);
+    const stdout = await this.logOfMain(run, checkDir, ['-z', '--format=%H%x00%B', '--fixed-strings', `--grep=${run.ticketId}`, `--since=${run.startedAt}`]);
     const named = new RegExp(namingPattern(run.ticketId));
-    const shas = stdout.split('\x1e').map((entry) => entry.trim().split('\x1f'))
-      .filter(([sha, message]) => /^[0-9a-f]{40}$/.test(sha ?? '') && named.test(message ?? ''))
-      .map(([sha]) => sha ?? '');
+    const shas = loggedCommits(stdout).filter(({ text }) => named.test(text)).map(({ sha }) => sha);
     return shas.length <= MAX_PRIOR_COMMITS ? shas : [...shas.slice(0, MAX_PRIOR_COMMITS), `and ${shas.length - MAX_PRIOR_COMMITS} more`];
   }
 
@@ -2964,17 +2960,19 @@ export class Supervisor {
     }
   }
 
-  private async finish(run: ActiveRun, decision: Decision): Promise<void> {
+  private async finish(run: ActiveRun, ended: Decision): Promise<void> {
     let finalizeFailed = false;
+    let decision = ended;
     if (decision.kind !== 'shutdown') this.saveFact(run, 'finalDecision', decision);
     try {
-      const failure = await this.writeWorkbench(run, decision);
+      const { failure, written } = await this.writeWorkbench(run, decision);
+      decision = written;
       if (decision.kind !== 'shutdown') this.saveFact(run, 'resultWritten', failure === undefined);
       const outcome = outcomeEventFor(decision);
       const title = run.ticket?.title;
       const named = title === undefined || title.trim() === '' ? {} : { title };
       if (outcome !== undefined) this.runEvent(run, outcome.kind, { runId: run.runId, ...named, ...outcome.payload });
-      if (decision.kind === 'blocked' && decision.fromCoordinator === true && decision.cause !== 'user_input' && decision.configChange === undefined && decision.deployRetry === undefined) await this.fileCheckForRecurringBlocker(run, decision.reason);
+      if (decision.kind === 'blocked' && decision.fromCoordinator === true && decision.cause !== 'user_input' && decision.configChange === undefined && decision.deployRetry === undefined && decision.resultsWait === undefined) await this.fileCheckForRecurringBlocker(run, decision.reason);
       if (decision.kind === 'blocked' && decision.configChange !== undefined) await this.eligibility.deployPause(run.project.name, run.ticketId).catch((error: unknown) => {
         this.runEvent(run, 'error', { runId: run.runId, message: `deploy pause: ${errorMessage(error)}` });
       });
@@ -2988,7 +2986,7 @@ export class Supervisor {
     }
   }
 
-  private async writeWorkbench(run: ActiveRun, decision: Decision): Promise<string | undefined> {
+  private async writeWorkbench(run: ActiveRun, decision: Decision): Promise<{ written: Decision; failure?: string }> {
     const target = {
       wb: run.wb,
       ticketId: run.ticketId,
@@ -2999,10 +2997,9 @@ export class Supervisor {
     };
     await this.auditDelivery(run, decision);
     try {
-      await applyDecisionToWorkbench(target, decision);
-      return undefined;
+      return { written: await applyDecisionToWorkbench(target, decision) };
     } catch (error) {
-      return errorMessage(error);
+      return { written: decision, failure: errorMessage(error) };
     }
   }
 

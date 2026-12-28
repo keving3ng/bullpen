@@ -120,7 +120,9 @@ project's PR merges, its `health_url` gets the same deploy watch as a push-mode 
 Before a run's first attempt Bullpen reads main for commits that name the ticket and lists up to 10 in the brief, each
 as in effect, partly removed or removed, so the run checks them and does only what is left (BULLPEN-609). Bullpen
 records a delivery receipt only for a commit it can find on main after it saw a full test run pass with no edits since
-(BULLPEN-614); a project with no test command needs only the commit on main.
+(BULLPEN-614); a project with no test command needs only the commit on main. The pass is read at the last
+commit or push: an edit, a subagent or any command other than a plain read or `git add`, `commit` or `push` between the
+suite and that commit means it does not count. What runs after the last commit, such as a deploy, does not change it.
 A run whose work is waiting on data from a run that is going (a measurement, shadow trial or experiment) reports
 `blocked` with `waiting` (`check_after`, `metric`, optional `closes_when`), and Bullpen parks the ticket as
 `waiting_for_results` with that check date instead of blocking it (BULLPEN-228). A result that needs Kevin, waits for a
