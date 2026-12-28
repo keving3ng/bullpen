@@ -1,6 +1,6 @@
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { setTimeout as pause } from 'node:timers/promises';
+import { sleepUnlessAborted } from '../async.js';
 import type { CoordUser } from '../config.js';
 import { KILL_ALL_COORD_PROCESSES } from '../coordinator/coord-exec.js';
 import { copyCoordFile } from '../coordinator/guarded-push.js';
@@ -170,7 +170,8 @@ export async function openCheckout(options: CheckoutOptions, releaseId: string, 
     const running = options.processesOf ?? ((uid: number): Promise<number[]> => processesOf(uid, '/proc'));
     for (let check = 0; check < EXIT_CHECKS; check += 1) {
       if ((await running(user.uid)).length === 0) return;
-      await pause(EXIT_CHECK_MS, undefined, { signal });
+      await sleepUnlessAborted(EXIT_CHECK_MS, signal, true);
+      signal.throwIfAborted();
     }
     throw new Error('processes of the release user are still running');
   };
