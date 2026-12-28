@@ -7,7 +7,7 @@ import type { SuiteRunRecord } from './suite-runs.js';
 const FAILED = '✔ a (1ms)\n✖ BULLPEN-63: keeps the lease (4.2ms)\nℹ pass 1\nℹ fail 1\n✖ failing tests:\n✖ BULLPEN-63: keeps the lease (4.2ms)';
 const PASSED = '✔ a (1ms)\nℹ pass 2\nℹ fail 0';
 
-type Step = [name: 'Bash' | 'Edit' | 'Write' | 'Task', input: string, output?: string, isError?: boolean];
+type Step = [name: 'Bash' | 'Edit' | 'Task', input: string, output?: string, isError?: boolean];
 
 function watch(steps: readonly Step[], activeRuns = 1): SuiteRunRecord[] {
   const suites = new SuiteRuns('runner-a');
@@ -72,48 +72,12 @@ test('BULLPEN-270: the runner name uses the container CPU limit, so runs on diff
   assert.equal(runnerName(() => 'max 100000\n'), runnerName(() => { throw new Error('no cgroup'); }));
 });
 
-const SHA = 'abc1234';
-const COMMITTED = `[main ${SHA}] x`;
-const PUSHED = `To github.com:o/r.git\n   1111111..${SHA}  HEAD -> main`;
-const SUITE: Step = ['Bash', 'npm test', PASSED];
-const COMMIT: Step = ['Bash', 'git commit -m x', COMMITTED];
-const PUSH: Step = ['Bash', 'git push', PUSHED];
-
-function testedAfter(steps: readonly Step[]): string[] {
+test('BULLPEN-614: the report-only pass flag is set by a passing full run and cleared by an edit', () => {
   const suites = new SuiteRuns('runner-a');
-  steps.forEach(([tool, input, output = '', isError = false], index) => {
-    const see = (type: string, content: Record<string, unknown>): void => void suites.observe(parseStreamLine(JSON.stringify({ type, message: { content: [content] } })), 'npm test', index, 1);
-    see('assistant', { type: 'tool_use', id: `tu_${index}`, name: tool, input: tool === 'Bash' ? { command: input } : { file_path: input } });
-    see('user', { type: 'tool_result', tool_use_id: `tu_${index}`, content: [{ type: 'text', text: output }], is_error: isError });
-  });
-  return suites.testedCommits();
-}
-
-test('BULLPEN-614: a commit counts as tested only when the full suite passed on that tree', () => {
-  const cases: Array<[name: string, steps: Step[], tested: string[]]> = [
-    ['no commit', [SUITE], []],
-    ['a partial run', [['Bash', 'npm test -- one.test.ts', PASSED], COMMIT], []],
-    ['passed, then committed', [SUITE, COMMIT], [SHA]],
-    ['committed, then passed', [COMMIT, SUITE], [SHA]],
-    ['pushed quietly committed work', [SUITE, ['Bash', 'git commit -qm x'], PUSH], [SHA]],
-    ['failed', [['Bash', 'npm test', FAILED, true], COMMIT], []],
-    ['edited after passing', [SUITE, ['Edit', 'src/a.ts'], COMMIT], []],
-    ['edited between the commit and the suite', [COMMIT, ['Edit', 'src/a.ts'], SUITE], []],
-    ['added, committed and pushed in one line', [SUITE, ['Bash', 'git add -A && git commit -m "$(cat <<\'EOF\'\nfix; the (timer)\nEOF\n)" && git push origin HEAD:main 2>&1 | tail -3', COMMITTED]], [SHA]],
-    ['committed in another directory', [SUITE, ['Bash', 'cd /work/app && git -C /work/app commit -m "a\n\nb"', COMMITTED]], [SHA]],
-    ['edited through the shell', [SUITE, ['Bash', "sed -i 's/a/b/' src/a.ts && git commit -am x", COMMITTED]], []],
-    ['rebased onto untested code', [SUITE, ['Bash', 'git rebase origin/main && git push', PUSHED]], []],
-    ['output written over a file', [SUITE, ['Bash', 'git show HEAD~1:src/a.ts > src/a.ts'], COMMIT], []],
-    ['a command hidden in a commit message', [SUITE, ['Bash', 'git commit -m "$(rm src/a.ts)"', COMMITTED]], []],
-    ['a command after an escaped quote', [SUITE, ['Bash', 'echo \\"; rm src/a.ts; echo \\"'], COMMIT], []],
-    ['a command after a quote in a comment', [SUITE, ['Bash', "git log # '\nrm src/a.ts #'"], COMMIT], []],
-    ['a file written by git log', [SUITE, ['Bash', 'git log --output=src/a.ts'], COMMIT], []],
-    ['committed, pushed and deployed in one line', [SUITE, ['Bash', 'git commit -m x && git push 2>/dev/null && npm run deploy', COMMITTED]], [SHA]],
-    ['deployed after pushing', [SUITE, COMMIT, ['Bash', 'npm run deploy'], ['Write', '/tmp/result.json']], [SHA]],
-    ['reverted after the tested commit', [SUITE, COMMIT, ['Bash', 'git revert --no-edit HEAD~1', '[main def5678] Revert']], [SHA]],
-    ['edited by the test command line', [['Bash', "npm test; sed -i 's/a/b/' src/a.ts", PASSED], COMMIT], []],
-    ['a subagent started', [SUITE, ['Task', 'fix it'], COMMIT], []],
-    ['a later run whose result is unknown', [SUITE, ['Bash', 'npm test', 'Command running in background with ID: b1'], COMMIT], []],
-  ];
-  for (const [name, steps, tested] of cases) assert.deepEqual(testedAfter(steps), tested, name);
+  const see = (type: string, content: Record<string, unknown>): void => void suites.observe(parseStreamLine(JSON.stringify({ type, message: { content: [content] } })), 'npm test', 0, 1);
+  see('assistant', { type: 'tool_use', id: 'a', name: 'Bash', input: { command: 'npm test' } });
+  see('user', { type: 'tool_result', tool_use_id: 'a', content: [{ type: 'text', text: PASSED }] });
+  assert.equal(suites.passed(), true);
+  see('assistant', { type: 'tool_use', id: 'b', name: 'Edit', input: { file_path: 'src/a.ts' } });
+  assert.equal(suites.passed(), false);
 });

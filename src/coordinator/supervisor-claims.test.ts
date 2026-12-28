@@ -365,20 +365,20 @@ test('BULLPEN-248: a shutdown ends the claim recovery wait at once and never cla
 const MAIN_SHA = 'abc123'.padEnd(40, '0');
 const mainHolds = (args: string[]): { code: number; stdout: string } | undefined => (args.includes('rev-parse') && args.some((arg) => /^abc1234?\^\{commit\}$/.test(arg)) ? { code: 0, stdout: MAIN_SHA } : undefined);
 
-test('BULLPEN-614: a delivery is recorded only for a commit on main after a full test run Bullpen saw pass', async () => {
+test('BULLPEN-614: a delivery is recorded only for a commit on main, and one with no test run seen is reported', async () => {
   const notOnMain = (args: string[]): { code: number; stdout: string } | undefined => (args.includes('abc123^{commit}') ? { code: 128, stdout: '' } : undefined);
   const waiting = { status: 'blocked', summary: 'merged', evidence: { commit: 'abc1234' }, blocker_reason: 'ships with next release', blocker_cause: 'dependency' };
   for (const [name, options, expected] of [
     ['finished on main', { result: DONE_RESULT, gitResult: mainHolds }, ['healthy']],
     ['merged and waiting for its release', { result: waiting, gitResult: mainHolds, overpourDeploy: SELF_DEPLOY_PROJECT_DEPLOY, overpourWorkbenchProject: 'bullpen', claimProjectId: 'bullpen' }, ['unknown']],
-    ['no test run seen', { result: DONE_RESULT, gitResult: mainHolds, fixture: 'stream-read-done.jsonl' }, []],
+    ['no test run seen', { result: DONE_RESULT, gitResult: mainHolds, fixture: 'stream-read-done.jsonl' }, ['healthy']],
     ['commit not on main', { result: DONE_RESULT, gitResult: notOnMain }, []],
-    ['another commit than the tested one', { result: DONE_RESULT, gitResult: (args: string[]) => (mainHolds(args) === undefined ? undefined : { code: 0, stdout: 'd'.repeat(40) }) }, []],
     ['full commit id not on main', { result: { ...DONE_RESULT, evidence: { ...DONE_RESULT.evidence, commit: 'e'.repeat(40) } }, gitResult: (args: string[]) => (args.includes(`${'e'.repeat(40)}^{commit}`) ? { code: 128, stdout: '' } : undefined) }, []],
   ] as const) {
     const h = makeHarness({ fixture: 'stream-ok.jsonl', ...options });
     await dispatchAndWait(h, !('claimProjectId' in options));
     assert.deepEqual(h.auditCalls.filter((call) => call.kind === 'delivery').map((call) => (call.record as DeliveryRecord).healthStatus), expected, name);
+    assert.equal(h.events().some((event) => event.payload['stage'] === 'untested_delivery'), name === 'no test run seen', name);
   }
 });
 

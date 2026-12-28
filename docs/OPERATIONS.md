@@ -119,13 +119,9 @@ project's PR merges, its `health_url` gets the same deploy watch as a push-mode 
 
 Before a run's first attempt Bullpen reads main for commits that name the ticket and lists up to 10 in the brief, each
 as in effect, partly removed or removed, so the run checks them and does only what is left (BULLPEN-609). Bullpen
-records a delivery receipt only for a commit it can find on main after it saw a full test run pass with no edits since
-(BULLPEN-614); a project with no test command needs only the commit on main. The pass belongs to a commit,
-not to the run: Bullpen notes each commit that `git commit` or `git push` prints while the tree is as the full suite
-last passed it (or the commit that was already made, unchanged since, when the suite passes), and the delivered commit
-must be one of them. An edit, a subagent or any command that is not clearly a plain read or `git add`, `commit` or
-`push` ends that state until the suite passes again. A quiet commit and push, a squash merge on GitHub or a commit
-rewritten after the suite gets no delivery receipt.
+records a delivery receipt only for a commit it can find on main (BULLPEN-614). Whether a full test run passed after
+the last file edit is report-only: a delivery without one is recorded and logged as an `untested_delivery` warn event,
+because a run's output does not show which tree was tested.
 A run whose work is waiting on data from a run that is going (a measurement, shadow trial or experiment) reports
 `blocked` with `waiting` (`check_after`, `metric`, optional `closes_when`), and Bullpen parks the ticket as
 `waiting_for_results` with that check date instead of blocking it (BULLPEN-228). A result that needs Kevin, waits for a

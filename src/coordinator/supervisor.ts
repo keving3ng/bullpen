@@ -1768,7 +1768,7 @@ export class Supervisor {
       await this.finish(run, (await endHeartbeat()) ? { kind: 'lost_claim' } : ended);
       return;
     }
-    this.saveFact(run, 'testedCommits', run.suiteRuns.testedCommits());
+    this.saveFact(run, 'testsPassed', run.suiteRuns.passed());
     const coordinated = beginFinishing(this.deps.db, this.deps.redactor, run.runId, ended, hasGuardedPush(run.project));
     const decision = hasGuardedPush(run.project) ? coordinated : await this.fileRequestedProposal(run, coordinated);
     const bullpenPushes = run.beckwith?.bullpenPushes === true;
@@ -2681,14 +2681,14 @@ export class Supervisor {
   private async provenCommit(run: ActiveRun, commit: string): Promise<string> {
     if (run.project.prototype !== undefined) throw new Error('Bullpen does not read a prototype\'s repository');
     const onMain = await this.commitOnMain(run.project, commit);
-    if (run.project.testCommand.length > 0) this.requireTested(run.runId, onMain);
+    this.reportUntested(run, onMain);
     return onMain;
   }
 
-  private requireTested(runId: string, commit: string): void {
-    const tested = readRunFact(this.deps.db, runId, 'testedCommits');
-    if (tested.known && tested.value.some((prefix) => commit.startsWith(prefix))) return;
-    throw new Error(`Bullpen saw no full test run pass on commit ${commit}`);
+  private reportUntested(run: ActiveRun, commit: string): void {
+    const tests = readRunFact(this.deps.db, run.runId, 'testsPassed');
+    if (run.project.testCommand.length === 0 || (tests.known && tests.value)) return;
+    this.runEvent(run, 'warn', { runId: run.runId, stage: 'untested_delivery', message: `recorded a delivery of ${commit} without seeing a full test run pass after the last file edit` });
   }
 
   private raisedChoice(ticketId: string, chosen: ModelChoice): ModelChoice {

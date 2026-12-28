@@ -115,6 +115,7 @@ export const LEFTOVER_RUN_PREFIX = 'leftover-';
 export function createRunWorkspace(deps: RunWorkspaceDeps): RunWorkspace {
   const { config, fs } = deps;
   const { coordUser, depsUser, dataDir } = config;
+  const earlierWorkDirs = new Set<string>();
   const depsReadier = deps.depsReadier ?? (coordUser === undefined || depsUser === undefined ? undefined : createDepsReadier({
     dataDir,
     fs,
@@ -296,7 +297,7 @@ export function createRunWorkspace(deps: RunWorkspaceDeps): RunWorkspace {
       }
     };
     const stripKeptPackages = async (): Promise<void> => {
-      if (runId.startsWith(LEFTOVER_RUN_PREFIX)) return;
+      if (runId.startsWith(LEFTOVER_RUN_PREFIX) || earlierWorkDirs.has(workDir)) return;
       await step('package removal', () => removeIgnoredPackages(git, projectWorktreeDirIn(workDir, project), removeTree));
     };
     if (saveUnpushed) {
@@ -321,7 +322,12 @@ export function createRunWorkspace(deps: RunWorkspaceDeps): RunWorkspace {
 
   async function clearEarlierWorkDir(context: WorkspaceContext, workDir: string): Promise<void> {
     if (fs.kind(workDir) === 'missing') return;
-    await removeWorktreeLogged(context.project, context.ticket, workDir, context.runId, true);
+    earlierWorkDirs.add(workDir);
+    try {
+      await removeWorktreeLogged(context.project, context.ticket, workDir, context.runId, true);
+    } finally {
+      earlierWorkDirs.delete(workDir);
+    }
     if (fs.kind(workDir) !== 'missing') {
       throw new Error(`the work dir ${workDir} of an earlier run is still there (its unpushed work could not be saved, or its removal failed); save or remove it, then move the ticket back to Ready`);
     }

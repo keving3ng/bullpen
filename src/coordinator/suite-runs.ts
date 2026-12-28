@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
-import { isPlainRead, shellEffectOf } from './run-commands.js';
+import { isPlainRead } from './run-commands.js';
 import type { ParsedLine, ToolResult } from './stream.js';
 
 export const SUITE_RUN_EVENT = 'suite_run';
@@ -8,11 +8,6 @@ const CPU_LIMIT_FILE = '/sys/fs/cgroup/cpu.max';
 const MAX_FAILING_NAMES = 10;
 const MAX_NAME_CHARS = 160;
 const BEFORE_THE_SUITE = /^(?:(?:cd [\w./~-]+|umask \d+|set -o pipefail) ?(?:&&|;) ?)*(?:time )?/;
-const EDITS_IN_PLACE = /\s(?:-i|--in-place)/;
-const PRINTED_COMMITS: readonly RegExp[] = [
-  /^\[[^\]\n]* ([0-9a-f]{7,40})\] /gm,
-  /^[ +]*[0-9a-f]{7,40}\.{2,3}([0-9a-f]{7,40})\s+\S+\s+-> /gm,
-];
 const REDIRECT = /\d?>&\d|&?\d?>{1,2} ?[\w./~$-]+/g;
 const OUTPUT_READERS: readonly string[] = ['cat', 'echo', 'grep', 'head', 'rg', 'sed', 'tail', 'tee', 'wc'];
 const FAILING_NAMES: readonly RegExp[] = [
@@ -70,7 +65,7 @@ export function readSuiteCommand(command: string, testCommand: string): { full: 
   const rest = suite.slice(testCommand.length).replace(QUOTED, 'quoted').replace(REDIRECT, ' ').trim();
   if (rest === '') return { full: true, exitHidden: false };
   const [first = '', ...readers] = rest.split(/\|\||&&|[|;\n]/).map((part) => part.trim());
-  const full = first === '' && readers.every((reader) => OUTPUT_READERS.includes(reader.split(' ')[0] ?? '') && !EDITS_IN_PLACE.test(reader));
+  const full = first === '' && readers.every((reader) => OUTPUT_READERS.includes(reader.split(' ')[0] ?? ''));
   return { full, exitHidden: true };
 }
 
@@ -98,20 +93,11 @@ function outcomeOf(result: ToolResult, exitHidden: boolean): SuiteOutcome {
 
 const CHANGE_RANK: readonly ChangeSinceFailure[] = ['none', 'unclear', 'edited'];
 
-function printedCommits(text: string): string[] {
-  return PRINTED_COMMITS.flatMap((pattern) => [...text.matchAll(pattern)].map(([, commit = '']) => commit));
-}
-
 export class SuiteRuns {
   private readonly open = new Map<string, OpenSuite>();
   private unresolvedFailures: string[] | undefined;
   private change: ChangeSinceFailure = 'none';
-
-  private lastFull: SuiteOutcome | undefined;
-  private editedSinceFull = false;
-  private head: string | undefined;
-  private readonly committing = new Map<string, boolean>();
-  private readonly tested = new Set<string>();
+  private passedSinceEdit = false;
 
   constructor(private readonly runner: string = runnerName()) {}
 
@@ -119,15 +105,11 @@ export class SuiteRuns {
     if (testCommand === '') return [];
     if (parsed.editedPaths.length > 0) {
       this.noteChange('edited');
-      this.treeChanged();
+      this.passedSinceEdit = false;
     }
-    if (parsed.subagentIds.length > 0) {
-      this.noteChange('unclear');
-      this.treeChanged();
-    }
+    if (parsed.subagentIds.length > 0) this.noteChange('unclear');
     if (activeRuns > 1) for (const suite of this.open.values()) suite.shared = true;
     for (const { id, command } of parsed.startedCommands) this.started(id, command, testCommand, nowMs, activeRuns > 1);
-    for (const result of parsed.toolResults) this.recordCommits(result);
     return parsed.toolResults.flatMap((result) => {
       const suite = this.open.get(result.id);
       this.open.delete(result.id);
@@ -135,26 +117,8 @@ export class SuiteRuns {
     });
   }
 
-  testedCommits(): string[] {
-    return [...this.tested];
-  }
-
-  private treeChanged(): void {
-    this.editedSinceFull = true;
-    this.head = undefined;
-  }
-
-  private treeIsTested(): boolean {
-    return this.lastFull === 'passed' && !this.editedSinceFull;
-  }
-
-  private recordCommits({ id, text }: ToolResult): void {
-    const wasTested = this.committing.get(id);
-    if (!this.committing.delete(id)) return;
-    for (const commit of printedCommits(text)) {
-      this.head = commit;
-      if (wasTested === true) this.tested.add(commit);
-    }
+  passed(): boolean {
+    return this.passedSinceEdit;
   }
 
   attemptEnded(): void {
@@ -169,19 +133,9 @@ export class SuiteRuns {
   private started(id: string | undefined, command: string, testCommand: string, nowMs: number, shared: boolean): void {
     const { full, exitHidden } = readSuiteCommand(command, testCommand);
     if (!full && !isPlainRead(command)) this.noteChange('unclear');
-    if (!full) this.followShell(id, command);
     if (id === undefined || !command.includes(testCommand)) return;
     this.open.set(id, { full, exitHidden, startedAtMs: nowMs, shared, change: this.change });
-    if (!full) return;
-    this.change = 'none';
-    this.lastFull = 'unknown';
-    this.editedSinceFull = false;
-  }
-
-  private followShell(id: string | undefined, command: string): void {
-    const { commits, changes } = shellEffectOf(command);
-    if (commits && id !== undefined) this.committing.set(id, this.treeIsTested());
-    if (changes) this.treeChanged();
+    if (full) this.change = 'none';
   }
 
   private ended(suite: OpenSuite, result: ToolResult, backgrounded: boolean, nowMs: number): SuiteRunRecord {
@@ -194,8 +148,7 @@ export class SuiteRuns {
       tests: passed === undefined ? null : passed + (lastCount(result.text, FAILED_COUNT) ?? 0),
     };
     if (!suite.full) return record;
-    this.lastFull = outcome;
-    if (this.head !== undefined && this.treeIsTested()) this.tested.add(this.head);
+    this.passedSinceEdit = outcome === 'passed';
     if (outcome === 'unknown') {
       this.noteChange(suite.change);
       this.noteChange('unclear');
