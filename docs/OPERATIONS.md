@@ -117,6 +117,11 @@ succeeds, every check still requires the branch and base. A failed Workbench wri
 retried at the next check. A watched PR whose project is no longer a PR-mode project is ended blocked. When a `push`
 project's PR merges, its `health_url` gets the same deploy watch as a push-mode done.
 
+Before a run's first attempt Bullpen reads main for commits that name the ticket and lists up to 10 in the brief, each
+as in effect, partly removed or removed, so the run checks them and does only what is left (BULLPEN-609). Bullpen
+records a delivery receipt only for a commit it can find on main after it saw a full test run pass with no edits since
+(BULLPEN-614); a project with no test command needs only the commit on main.
+
 When a `keg` project's PR merges (BULLPEN-620), the ticket is not done yet: it is blocked with the action of a
 deploy-only rerun (see "Deploy-only reruns for merged work") and `deployRetryCommit` set to the merge commit, so the
 same sweep moves it to Ready about 15 minutes later and one run deploys `origin/main`, then goes through the live

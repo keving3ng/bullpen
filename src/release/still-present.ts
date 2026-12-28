@@ -79,3 +79,11 @@ export async function isStillPresent(git: GitRunner, seedDir: string, head: stri
   }
   return [...changes.values()].some(hasSomethingToCheck);
 }
+
+export async function commitStateAt(git: GitRunner, repo: string, head: string, commit: string): Promise<'in effect' | 'partly removed' | 'removed'> {
+  const files = [...(await ticketChanges(git, repo, [commit]))].filter(([, file]) => hasSomethingToCheck(file));
+  const kept: boolean[] = [];
+  for (const [path, file] of files) kept.push(isFileKept(file, await linesAt(git, repo, head, path)));
+  if (kept.every(Boolean)) return 'in effect';
+  return kept.some(Boolean) ? 'partly removed' : 'removed';
+}

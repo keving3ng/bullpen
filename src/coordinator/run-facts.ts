@@ -32,6 +32,7 @@ const FACTS = {
   checkedDecision: DECISION,
   finalDecision: DECISION,
   resultWritten: z.boolean(),
+  testsPassed: z.boolean(),
   proposalTaken: TAKEN,
   choiceTaken: TAKEN,
   picturesTaken: TAKEN,

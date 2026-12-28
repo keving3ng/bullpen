@@ -9,7 +9,7 @@ import type { StoredEvent } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import { listRecentRuns } from '../store/runs.js';
 import { recordGithubAuthAccepted, recordGithubAuthFailure } from './credential-pause.js';
-import type { AgentRunReport, DispatchRecord } from '../clients/workbench.js';
+import type { AgentRunReport, DeliveryRecord, DispatchRecord } from '../clients/workbench.js';
 import { Pacer } from '../usage/pacer.js';
 import type { PacerDenial } from '../usage/pacer.js';
 import { recordReadings } from '../usage/readings.js';
@@ -18,7 +18,7 @@ import type { RunSummary } from './supervisor.js';
 import { removeTreeCommand } from './coord-exec.js';
 import { GITHUB_CREDENTIAL_HELPER } from './env.js';
 import { refuseRepeatClaimFailure } from '../dispatch-authority.js';
-import { TICKET_ID, QUEUE_DISPATCH, CEILING_OF_THREE, CLAIM_TOKEN, SECRETS, KEG_CLI_TOKEN, DONE_RESULT, makeTicket, KILL_COMMAND, asCommand, kills, removedAsCoord, prototypeHarness, KEG_CLI_REPO, PROJECT_REPO, makeHarness, dispatchAndWait, kinds, writes, laterBy, COORD_USER, waitFor, DAYTIME, recordingPacer, selfHarness, dispatchRunning, PROPOSAL } from './supervisor-harness.test.js';
+import { TICKET_ID, QUEUE_DISPATCH, CEILING_OF_THREE, CLAIM_TOKEN, SECRETS, KEG_CLI_TOKEN, DONE_RESULT, makeTicket, KILL_COMMAND, asCommand, kills, removedAsCoord, prototypeHarness, KEG_CLI_REPO, PROJECT_REPO, makeHarness, dispatchAndWait, kinds, writes, laterBy, COORD_USER, waitFor, DAYTIME, recordingPacer, selfHarness, dispatchRunning, PROPOSAL, SELF_DEPLOY_PROJECT_DEPLOY } from './supervisor-harness.test.js';
 import type { FakeOptions, AuditCall, Harness } from './supervisor-harness.test.js';
 
 const ALLOWED_ENV = new Set([
@@ -233,6 +233,17 @@ test('a blocked reason containing a secret is redacted before Workbench (BULLPEN
   assert.ok(!JSON.stringify(ticketSummary(h.db, TICKET_ID)).includes(secret), 'secret stored in the ticket summary');
 });
 
+test('BULLPEN-609: a run on a ticket whose work is already on main is told to check those commits and do only what is left', async () => {
+  const landed = 'd'.repeat(40);
+  const gitResult = (args: string[]): { code: number; stdout: string } | undefined => (args.includes('--extended-regexp') ? { code: 0, stdout: `${landed}\x1ffix the timer\x1e` } : undefined);
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, gitResult });
+  await dispatchAndWait(h);
+  const prompt = h.spawns[0]?.args[1] ?? '';
+  assert.match(prompt, /Commits already on main that name/);
+  assert.match(prompt, /d{12} \(in effect\): fix the timer/);
+  assert.match(prompt, /do only what is left/);
+});
+
 test('stop with reason shutdown leaves the row running and does not touch Workbench', async () => {
   const h = makeHarness({ fixture: 'stream-ok.jsonl', delayMs: 10_000 });
   const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
@@ -315,8 +326,26 @@ test('BULLPEN-248: a shutdown ends the claim recovery wait at once and never cla
   assert.equal(h.runRow(runId)?.['status'], 'running', 'the row waits for the restart, as in any shutdown');
 });
 
+const MAIN_SHA = 'abc123'.padEnd(40, '0');
+const mainHolds = (args: string[]): { code: number; stdout: string } | undefined => (args.includes('rev-parse') && args.includes('abc123^{commit}') ? { code: 0, stdout: MAIN_SHA } : undefined);
+
+test('BULLPEN-614: a delivery is recorded only for a commit on main after a full test run Bullpen saw pass', async () => {
+  const notOnMain = (args: string[]): { code: number; stdout: string } | undefined => (args.includes('abc123^{commit}') ? { code: 128, stdout: '' } : undefined);
+  const waiting = { status: 'blocked', summary: 'merged', evidence: { commit: 'abc123' }, blocker_reason: 'ships with next release', blocker_cause: 'dependency' };
+  for (const [name, options, expected] of [
+    ['finished on main', { result: DONE_RESULT, gitResult: mainHolds }, ['healthy']],
+    ['merged and waiting for its release', { result: waiting, gitResult: mainHolds, overpourDeploy: SELF_DEPLOY_PROJECT_DEPLOY, overpourWorkbenchProject: 'bullpen', claimProjectId: 'bullpen' }, ['unknown']],
+    ['no test run seen', { result: DONE_RESULT, gitResult: mainHolds, fixture: 'stream-read-done.jsonl' }, []],
+    ['commit not on main', { result: DONE_RESULT, gitResult: notOnMain }, []],
+  ] as const) {
+    const h = makeHarness({ fixture: 'stream-ok.jsonl', ...options });
+    await dispatchAndWait(h, !('claimProjectId' in options));
+    assert.deepEqual(h.auditCalls.filter((call) => call.kind === 'delivery').map((call) => (call.record as DeliveryRecord).healthStatus), expected, name);
+  }
+});
+
 test('BULLPEN-140: a run records one started dispatch with its run id, directive, model and trigger, and a done run its delivery before closing', async () => {
-  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, gitResult: mainHolds });
   const runId = await dispatchAndWait(h);
   const dispatches = h.auditCalls.filter((call) => call.kind === 'dispatch');
   assert.equal(dispatches.length, 1);
@@ -328,7 +357,7 @@ test('BULLPEN-140: a run records one started dispatch with its run id, directive
   assert.equal(deliveries.length, 1);
   assert.equal(deliveries[0]?.claimToken, CLAIM_TOKEN);
   assert.deepEqual(deliveries[0]?.record, {
-    commitSha: 'abc123', branch: 'main', healthStatus: 'healthy', releaseId: 'rel-42', liveUrl: 'https://overpour.example.test/',
+    commitSha: MAIN_SHA, branch: 'main', healthStatus: 'healthy', releaseId: 'rel-42', liveUrl: 'https://overpour.example.test/',
     summary: 'Added the pour timer\n\nIndependent live check: passed.', evidence: 'release rel-42; health: 200 OK',
   });
   assert.ok(h.auditCalls.indexOf(deliveries[0] as AuditCall) > h.auditCalls.indexOf(dispatches[0] as AuditCall));

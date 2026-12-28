@@ -71,3 +71,23 @@ test('BULLPEN-270: the runner name uses the container CPU limit, so runs on diff
   assert.notEqual(runnerName(() => '100000 100000\n'), runnerName(() => '200000 100000\n'));
   assert.equal(runnerName(() => 'max 100000\n'), runnerName(() => { throw new Error('no cgroup'); }));
 });
+
+test('BULLPEN-614: tests count as passed only when the last full run passed and nothing was edited since', () => {
+  const cases: Array<[name: string, steps: Step[], passed: boolean]> = [
+    ['nothing run', [], false],
+    ['a partial run', [['Bash', 'npm test -- one.test.ts', PASSED]], false],
+    ['passed, then committed', [['Bash', 'npm test', PASSED], ['Bash', 'git commit -m x']], true],
+    ['failed', [['Bash', 'npm test', FAILED, true]], false],
+    ['edited after passing', [['Bash', 'npm test', PASSED], ['Edit', 'src/a.ts']], false],
+    ['a later run whose result is unknown', [['Bash', 'npm test', PASSED], ['Bash', 'npm test', 'Command running in background with ID: b1']], false],
+  ];
+  for (const [name, steps, passed] of cases) {
+    const suites = new SuiteRuns('runner-a');
+    steps.forEach(([tool, input, output = '', isError = false], index) => {
+      const see = (type: string, content: Record<string, unknown>): void => void suites.observe(parseStreamLine(JSON.stringify({ type, message: { content: [content] } })), 'npm test', index, 1);
+      see('assistant', { type: 'tool_use', id: `tu_${index}`, name: tool, input: tool === 'Bash' ? { command: input } : { file_path: input } });
+      see('user', { type: 'tool_result', tool_use_id: `tu_${index}`, content: [{ type: 'text', text: output }], is_error: isError });
+    });
+    assert.equal(suites.passed(), passed, name);
+  }
+});

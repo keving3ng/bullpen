@@ -1,4 +1,5 @@
 import type { DeliveryRecord } from '../clients/workbench.js';
+import type { Decision } from './finalize.js';
 import type { CoordinatorResult } from './result.js';
 
 const DELIVERY_BRANCH = 'main';
@@ -13,18 +14,31 @@ export function healthStatusOf(health: string | undefined): DeliveryRecord['heal
   return HEALTHY_PATTERN.test(health) ? 'healthy' : 'unknown';
 }
 
-export function deliveryReceiptOf(result: CoordinatorResult): DeliveryRecord | undefined {
+type Merged = Pick<DeliveryRecord, 'commitSha' | 'healthStatus' | 'releaseId' | 'liveUrl' | 'summary' | 'evidence'>;
+
+function doneReceipt(result: CoordinatorResult): Merged | undefined {
   const { commit, release_id: releaseId, url, health } = result.evidence;
-  const commitSha = commit?.trim() ?? '';
+  const commitSha = commit?.trim().toLowerCase() ?? '';
   if (commitSha === '') return undefined;
   const evidence = [releaseId === undefined ? undefined : `release ${releaseId}`, health === undefined ? undefined : `health: ${health}`].filter((part) => part !== undefined).join('; ');
   return {
     commitSha,
-    branch: DELIVERY_BRANCH,
     healthStatus: healthStatusOf(health),
     ...(releaseId === undefined || releaseId === '' ? {} : { releaseId }),
     ...(url !== undefined && /^https?:\/\//.test(url) ? { liveUrl: url } : {}),
-    summary: result.summary.slice(0, SUMMARY_MAX_CHARS),
-    evidence: evidence.slice(0, EVIDENCE_MAX_CHARS),
+    summary: result.summary,
+    evidence,
   };
+}
+
+function waitingReceipt(decision: Extract<Decision, { kind: 'blocked' }>): Merged | undefined {
+  const commitSha = decision.releaseWait ?? decision.mergedCommit ?? decision.releaseCommit;
+  return commitSha === undefined ? undefined : { commitSha, healthStatus: 'unknown', summary: decision.reason, evidence: 'merged, waiting for its release' };
+}
+
+export function deliveryReceiptOf(decision: Decision): DeliveryRecord | undefined {
+  if (decision.kind !== 'done' && decision.kind !== 'blocked') return undefined;
+  const merged = decision.kind === 'done' ? doneReceipt(decision.result) : waitingReceipt(decision);
+  if (merged === undefined) return undefined;
+  return { ...merged, branch: DELIVERY_BRANCH, summary: merged.summary.slice(0, SUMMARY_MAX_CHARS), evidence: merged.evidence.slice(0, EVIDENCE_MAX_CHARS) };
 }

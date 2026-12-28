@@ -1,6 +1,6 @@
 import { attemptsFailedDecision, budgetSpentDecision, creditDecision, judgeAttempt, limitDecision, MAX_ATTEMPTS, needsModelRetry, passFromRead, snapshotFields, visualDecision } from './attempt-verdict.js';
 import type { AttemptVerdict, ModelPass } from './attempt-verdict.js';
-import { saveRunFact } from './run-facts.js';
+import { saveRunFact, readRunFact } from './run-facts.js';
 import type { RunFactName } from './run-facts.js';
 import { randomUUID } from 'node:crypto';
 import { reworkPromptNote } from './rework-note.js';
@@ -58,7 +58,11 @@ import { isMemoryProjectName, projectAreaOf, pruneArea, sharedAreaOf } from '../
 import { fenceUntrusted } from '../untrusted.js';
 import { ASSUMPTION_EVENT, assumptionNote, heldBefore, holdFor, isUrgent, readWorkbenchFacts, runAssumptionCheck } from './assumption-check.js';
 import type { WorkbenchReads } from './assumption-check.js';
+import { withTimeout } from '../async.js';
 import { priorEffectsNote, readFact } from './prior-effects.js';
+import { landedNote, namingPattern, unreadableLandedNote, MAX_LANDED_COMMITS } from './landed-commits.js';
+import type { LandedCommit } from './landed-commits.js';
+import { commitStateAt } from '../release/still-present.js';
 import type { EffectFact } from './prior-effects.js';
 import { isSubscriptionUsageRefusal, resetDayOf, tierVerdict } from '../usage/failover.js';
 import { isCreditExhausted, markCreditExhausted } from '../usage/failover-switches.js';
@@ -1762,6 +1766,7 @@ export class Supervisor {
       await this.finish(run, (await endHeartbeat()) ? { kind: 'lost_claim' } : ended);
       return;
     }
+    this.saveFact(run, 'testsPassed', run.suiteRuns.passed());
     const coordinated = beginFinishing(this.deps.db, this.deps.redactor, run.runId, ended, hasGuardedPush(run.project));
     const decision = hasGuardedPush(run.project) ? coordinated : await this.fileRequestedProposal(run, coordinated);
     const bullpenPushes = run.beckwith?.bullpenPushes === true;
@@ -2438,7 +2443,10 @@ export class Supervisor {
   }
 
   private async fullCommitOnMain(project: ProjectConfig, commit: string): Promise<string> {
-    if (/^[0-9a-f]{40}$/.test(commit)) return commit;
+    return /^[0-9a-f]{40}$/.test(commit) ? commit : this.commitOnMain(project, commit);
+  }
+
+  private async commitOnMain(project: ProjectConfig, commit: string): Promise<string> {
     const checkDir = mkdtempSync(join(tmpdir(), DOCS_CHECK_DIR_PREFIX));
     try {
       const gitEnv = await this.fetchMainInFreshRepo(project, checkDir);
@@ -2595,7 +2603,7 @@ export class Supervisor {
     const model = this.modelFor(run, ticket);
     run.usage.beginAttempt(model);
     if (!run.dispatchRecorded) await this.auditDispatch(run, { model, outcome: 'started' });
-    const priorNote = run.usage.attemptsStarted > 0 ? await this.priorEffectsNoteFor(run) : '';
+    const priorNote = run.usage.attemptsStarted > 0 ? await this.priorEffectsNoteFor(run) : await this.landedNoteFor(run);
     const prompt = this.promptFor(run, ticket, priorNote, grantedUsd);
     const placement = await this.beckwithPlacementOf(run);
     const gate = placement !== undefined || this.runsInContainer(run) ? undefined : this.deps.commandGate?.();
@@ -2657,14 +2665,21 @@ export class Supervisor {
 
   private async auditDelivery(run: ActiveRun, decision: Decision): Promise<void> {
     const audit = this.deps.audit?.(run.agent);
-    if (audit === undefined || decision.kind !== 'done') return;
-    const receipt = deliveryReceiptOf(decision.result);
-    if (receipt === undefined) return;
+    const receipt = deliveryReceiptOf(decision);
+    if (audit === undefined || receipt === undefined) return;
     try {
-      await audit.recordDelivery(run.ticketId, run.lease.token, receipt);
+      const commitSha = await this.provenCommit(run, receipt.commitSha);
+      await audit.recordDelivery(run.ticketId, run.lease.token, { ...receipt, commitSha });
     } catch (error) {
       this.runEvent(run, 'warn', { runId: run.runId, stage: 'workbench_audit', message: `record_delivery failed: ${errorMessage(error)}` });
     }
+  }
+
+  private async provenCommit(run: ActiveRun, commit: string): Promise<string> {
+    if (run.project.prototype !== undefined) throw new Error('Bullpen does not read a prototype\'s repository');
+    const tests = readRunFact(this.deps.db, run.runId, 'testsPassed');
+    if (run.project.testCommand.length > 0 && !(tests.known && tests.value)) throw new Error('Bullpen saw no full test run pass after the last edit');
+    return this.commitOnMain(run.project, commit);
   }
 
   private raisedChoice(ticketId: string, chosen: ModelChoice): ModelChoice {
@@ -2689,6 +2704,38 @@ export class Supervisor {
 
   private neededOpusBefore(ticketId: string): boolean {
     return this.deps.db.prepare('SELECT 1 FROM runs WHERE ticket = ? AND retry_model IS NOT NULL').get(ticketId) !== undefined;
+  }
+
+  private async landedNoteFor(run: ActiveRun): Promise<string> {
+    if (run.project.prototype !== undefined) return '';
+    const checkDir = mkdtempSync(join(tmpdir(), PRIOR_EFFECTS_DIR_PREFIX));
+    try {
+      const commits = await withTimeout(this.landedCommits(run, checkDir), PRIOR_EFFECTS_TIMEOUT_MS, 'the read');
+      return this.deps.redactor.redact(landedNote(run.ticketId, commits));
+    } catch (error) {
+      this.runEvent(run, 'warn', { runId: run.runId, stage: 'landed_commits', message: errorMessage(error) });
+      return unreadableLandedNote(run.ticketId);
+    } finally {
+      rmSync(checkDir, { recursive: true, force: true });
+    }
+  }
+
+  private async landedCommits(run: ActiveRun, checkDir: string): Promise<LandedCommit[]> {
+    const stdout = await this.logOfMain(run, checkDir, ['--extended-regexp', `--grep=${namingPattern(run.ticketId)}`, `--max-count=${MAX_LANDED_COMMITS}`, '--format=%H%x1f%s%x1e']);
+    const commits: LandedCommit[] = [];
+    for (const record of stdout.split('\x1e').map((entry) => entry.trim()).filter((entry) => entry !== '')) {
+      const [sha = '', subject = ''] = record.split('\x1f');
+      commits.push({ sha, subject, state: await this.landedState(checkDir, sha) });
+    }
+    return commits;
+  }
+
+  private async landedState(checkDir: string, sha: string): Promise<LandedCommit['state']> {
+    try {
+      return await commitStateAt(this.trustedGit, checkDir, 'FETCH_HEAD', sha);
+    } catch {
+      return 'state unknown';
+    }
   }
 
   private async priorEffectsNoteFor(run: ActiveRun): Promise<string> {
@@ -2723,12 +2770,12 @@ export class Supervisor {
     }
   }
 
-  private async ticketCommitsIn(run: ActiveRun, checkDir: string): Promise<string[]> {
+  private async logOfMain(run: ActiveRun, checkDir: string, logArgs: readonly string[]): Promise<string> {
     const gitEnv = { ...buildHardenedGitAuthEnv(await this.secret(githubTokenSecretOf(run.project)), checkDir), GIT_NO_REPLACE_OBJECTS: '1', GIT_HTTP_LOW_SPEED_LIMIT: '1000', GIT_HTTP_LOW_SPEED_TIME: '30' };
     const steps: string[][] = [
       ['init', '--quiet', '--bare', checkDir],
       ['-C', checkDir, 'fetch', '--quiet', '--no-tags', run.project.repo, DOCS_MAIN_REF],
-      ['-C', checkDir, 'log', '--format=%H%x1f%B%x1e', '--fixed-strings', `--grep=${run.ticketId}`, `--since=${run.startedAt}`, 'FETCH_HEAD'],
+      ['-C', checkDir, 'log', ...logArgs, 'FETCH_HEAD'],
     ];
     let stdout = '';
     for (const args of steps) {
@@ -2736,7 +2783,12 @@ export class Supervisor {
       if (result.code !== 0) throw new Error(`git ${args[0] === 'init' ? 'init' : args[2]} of main failed (exit ${result.code})`);
       stdout = result.stdout;
     }
-    const named = new RegExp(`(^|[^A-Za-z0-9_-])${run.ticketId}($|[^A-Za-z0-9_-])`);
+    return stdout;
+  }
+
+  private async ticketCommitsIn(run: ActiveRun, checkDir: string): Promise<string[]> {
+    const stdout = await this.logOfMain(run, checkDir, ['--format=%H%x1f%B%x1e', '--fixed-strings', `--grep=${run.ticketId}`, `--since=${run.startedAt}`]);
+    const named = new RegExp(namingPattern(run.ticketId));
     const shas = stdout.split('\x1e').map((entry) => entry.trim().split('\x1f'))
       .filter(([sha, message]) => /^[0-9a-f]{40}$/.test(sha ?? '') && named.test(message ?? ''))
       .map(([sha]) => sha ?? '');
