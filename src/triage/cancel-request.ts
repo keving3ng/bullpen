@@ -8,10 +8,13 @@ const DONE_VERB = String.raw`(?:cancell?ed|stopped|withdrawn|closed|dropped|aban
 const TARGET = String.raw`(?:(?:this|that)(?:\s+(?:ticket|task|one))?|it|the\s+(?:ticket|task|work|request|issue))`;
 const END = String.raw`(?:\s+(?:now|please|then|too|thanks))?\s*[.!]?\s*$`;
 const SUBJECT = String.raw`(?:this|it|that|the\s+ticket|ticket|task)`;
-const OWN_REQUEST = String.raw`(?:this|that|it|(?:this|that|the|my|our)\s+(?:(?:earlier|previous|original)\s+)?(?:ticket|task|work|request|issue|one))`;
-const REASON = String.raw`(?:\s+(?:because|since|as|for\s+now|and\s+(?:i|we|will))\b|\s*(?:[—–(:]|-\s))`;
-const NAMED_NOUN = String.raw`(?:this|that|the|my|our)\s+(?:(?:earlier|previous|original)\s+)?(?:ticket|task|request|idea|proposal|feature\s+request|bug\s+report)`;
-const NAMED_REASON = String.raw`\s+(?:in\s+favou?r\s+of|so|due\s+to|until)\b`;
+const REQUEST_NOUN = String.raw`(?:ticket|task|work|request|issue|one|idea|proposal|suggestion|feature\s+request|change\s+request|bug\s+report)`;
+const DETERMINED_NOUN = String.raw`(?:this|that|the|my|our)\s+(?:(?:earlier|previous|original)\s+)?${REQUEST_NOUN}`;
+const PREPOSITION = String.raw`in|on|at|by|for|from|with|without|to|of|per|due|given|pending|during|following|until|till|after|before`;
+const CONJUNCTION = String.raw`and|but|or|so|because|since|as|if|unless|while|when|though|although|which|that`;
+const ADVERB = String.raw`now|then|today|yesterday|tonight|again|here|instead|anyway|also|too|please|thanks|altogether|entirely|completely|fully|totally|formally|officially`;
+const AFTER_OBJECT = String.raw`(?:\s*(?:$|[.!;(:—–]|-\s)|\s+(?!to\s+cancel\b)(?:${PREPOSITION}|${CONJUNCTION}|${ADVERB})\b)`;
+const AFTER_NO_OBJECT = String.raw`(?:${END}|\s+(?:because|since)\b|\s*[(:—–])`;
 const CONDITION = /^\s*(?:if|when|whenever|unless|once|after|before|while)\b/i;
 
 const REQUEST_PATTERNS: readonly RegExp[] = [
@@ -27,10 +30,8 @@ const REQUEST_PATTERNS: readonly RegExp[] = [
 const NEGATED_SPAN = new RegExp(String.raw`\b(?:don'?t|do\s+not|never|not|no\s+need\s+to)\b[^;]*?(?=\bplease\b(?!,)|;|$)`, 'gi');
 
 function withdrawalOf(ticketId: string): RegExp {
-  const named = String.raw`(?:${NAMED_NOUN}(?:\s+${ticketId})?|(?:ticket\s+)?${ticketId})`;
-  const namedWithdrawal = String.raw`\s+${named}(?:\s+entirely)?(?:${END}|${REASON}|${NAMED_REASON})`;
-  const otherWithdrawal = String.raw`(?:\s+${OWN_REQUEST})?(?:${END}|${REASON})`;
-  return new RegExp(String.raw`\b(?:i|we)\s+withdraw(?:${namedWithdrawal}|${otherWithdrawal})`, 'i');
+  const object = String.raw`(?:this|that|it|${DETERMINED_NOUN}(?:\s+${ticketId})?|(?:ticket\s+)?${ticketId})`;
+  return new RegExp(String.raw`\b(?:i|we)\s+withdraw(?:\s+${object}${AFTER_OBJECT}|${AFTER_NO_OBJECT})`, 'i');
 }
 
 function sentenceAsksToCancel(sentence: string, patterns: readonly RegExp[]): boolean {
