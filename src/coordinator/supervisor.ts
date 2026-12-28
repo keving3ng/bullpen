@@ -2698,6 +2698,7 @@ export class Supervisor {
     if (audit === undefined || receipt === undefined) return;
     try {
       const commitSha = await this.provenCommit(run, receipt.commitSha);
+      if (this.withholdsUntested(run, commitSha)) return;
       await audit.recordDelivery(run.ticketId, run.lease.token, { ...receipt, commitSha });
     } catch (error) {
       this.runEvent(run, 'warn', { runId: run.runId, stage: 'workbench_audit', message: `record_delivery failed: ${errorMessage(error)}` });
@@ -2706,15 +2707,14 @@ export class Supervisor {
 
   private async provenCommit(run: ActiveRun, commit: string): Promise<string> {
     if (run.project.prototype !== undefined) throw new Error('Bullpen does not read a prototype\'s repository');
-    const onMain = await this.commitOnMain(run.project, commit);
-    this.reportUntested(run, onMain);
-    return onMain;
+    return this.commitOnMain(run.project, commit);
   }
 
-  private reportUntested(run: ActiveRun, commit: string): void {
+  private withholdsUntested(run: ActiveRun, commit: string): boolean {
     const tests = readRunFact(this.deps.db, run.runId, 'testsPassed');
-    if (run.project.testCommand.length === 0 || (tests.known && tests.value)) return;
-    this.runEvent(run, 'warn', { runId: run.runId, stage: 'untested_delivery', message: `recorded a delivery of ${commit}; Bullpen saw no full test run, or the last one it saw did not pass. It does not check which tree a pass covered` });
+    if (run.project.testCommand.length === 0 || (tests.known && tests.value)) return false;
+    this.runEvent(run, 'warn', { runId: run.runId, stage: 'untested_delivery', message: `did not record a delivery of ${commit}: Bullpen saw no full test run, or the last one it saw did not pass` });
+    return true;
   }
 
   private raisedChoice(ticketId: string, chosen: ModelChoice): ModelChoice {
