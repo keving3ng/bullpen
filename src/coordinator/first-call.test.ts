@@ -22,6 +22,7 @@ test('BULLPEN-701: a run records its start tools and first-call tokens once, wit
     ['the first main call counts, not a subagent or a later one', [INIT, call({ input_tokens: 1 }, 'toolu_1'), call(USAGE), call({ input_tokens: 99 }), RESULT], { tools, inputTokens: 7, cacheWriteTokens: 40_000, cacheReadTokens: 0 }],
     ['a figure the line lacks', [INIT, call({ input_tokens: 7 }), RESULT], { tools, ...UNKNOWN_FIGURES, inputTokens: 7 }],
     ['no call before the result', [INIT, RESULT], { tools, ...UNKNOWN_FIGURES }],
+    ['a failed call is not the first call', [INIT, { ...call({ input_tokens: 0 }), error: 'rate_limit' }, { type: 'assistant', message: { model: '<synthetic>', usage: { input_tokens: 0 }, content: [] } }, { ...RESULT, is_error: true }, call(USAGE)], { tools, inputTokens: 7, cacheWriteTokens: 40_000, cacheReadTokens: 0 }],
     ['no start line and a run that ends without a result', [call(undefined)], { tools: 'unknown', ...UNKNOWN_FIGURES }],
   ];
   for (const [name, lines, expected] of cases) assert.deepEqual(recorded(lines), [expected], name);

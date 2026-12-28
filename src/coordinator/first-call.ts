@@ -21,8 +21,7 @@ export class FirstCall {
 
   observe(parsed: ParsedLine): RunContext | undefined {
     this.tools ??= parsed.startTools;
-    if (parsed.firstCall !== undefined) return this.record(parsed.firstCall);
-    return parsed.result === undefined ? undefined : this.record(undefined);
+    return parsed.firstCall === undefined ? undefined : this.record(parsed.firstCall);
   }
 
   close(): RunContext | undefined {

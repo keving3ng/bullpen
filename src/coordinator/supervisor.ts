@@ -2639,7 +2639,6 @@ export class Supervisor {
       throw startWriteError;
     }
     foldAttemptEnd(run, grantedUsd, localStart || spawned.started());
-    if (localStart || spawned.started()) recordRunContext(run.usage.firstCall.close(), run.runId, this.lineSink(run));
     await spawned.finish();
     return exitOutcome(exit, tracker, { runId: run.runId, offSubscription: run.overflow !== undefined }, this.lineSink(run));
   }
@@ -2966,6 +2965,7 @@ export class Supervisor {
     let finalizeFailed = false;
     let decision = ended;
     if (decision.kind !== 'shutdown') this.saveFact(run, 'finalDecision', decision);
+    if (decision.kind !== 'shutdown' && run.attemptsSaved > 0) recordRunContext(run.usage.firstCall.close(), run.runId, this.lineSink(run));
     try {
       const { failure, written } = await this.writeWorkbench(run, decision);
       decision = written;

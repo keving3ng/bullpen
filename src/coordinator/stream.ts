@@ -77,6 +77,7 @@ const SUBAGENT_TOOL_NAMES = ['Task', 'Agent'];
 const RATE_LIMIT_STATUSES: string[] = ['allowed', 'allowed_warning', 'rejected'];
 const RATE_LIMIT_ERROR = 'rate_limit';
 const BILLING_ERROR = 'billing_error';
+const SYNTHETIC_MODEL = '<synthetic>';
 const CREDIT_TOO_LOW = /credit balance is too low/i;
 const HTTP_TOO_MANY_REQUESTS = 429;
 const FIVE_HOUR_TYPE = 'five_hour';
@@ -185,7 +186,7 @@ function parseMessageUsage(line: JsonObject): MessageUsage | undefined {
 
 function parseFirstCall(line: JsonObject): FirstCallFigures | undefined {
   const message = line['message'];
-  if (typeof line['parent_tool_use_id'] === 'string' || !isObject(message)) return undefined;
+  if (typeof line['parent_tool_use_id'] === 'string' || line['error'] !== undefined || !isObject(message) || message['model'] === SYNTHETIC_MODEL) return undefined;
   const usage = message['usage'];
   if (!isObject(usage)) return undefined;
   return {
