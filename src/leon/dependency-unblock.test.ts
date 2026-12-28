@@ -21,6 +21,7 @@ interface Spec {
   projectId?: string;
   labels?: string[];
   blocker?: TicketBlocker;
+  kevinStep?: Record<string, unknown>;
   blockedBy?: string[];
   dependsOn?: string[];
   version?: number;
@@ -51,7 +52,7 @@ function harness(tickets: Record<string, Spec>, failComment = false, projects: P
     async getTicketState(id) {
       const spec = tickets[id];
       if (spec === undefined) throw new Error('missing');
-      return { ticket: detail(id, spec), blocker: spec.blocker };
+      return { ticket: detail(id, spec), blocker: spec.blocker, rawBlocker: { resolution: { user_action: '', ...spec.kevinStep } } };
     },
     async getTicket(id): Promise<WorkbenchTicket> {
       const spec = tickets[id];
@@ -88,7 +89,7 @@ test('a dependency-blocked ticket goes Ready once its dependency is done (BULLPE
   assert.deepEqual(await h.run(), ['BULLPEN-63 (BULLPEN-62 done)', 'BULLPEN-39 (BULLPEN-62 done)']);
   assert.deepEqual(h.updates.map(([id, patch]) => [id, patch]), [
     ['BULLPEN-63', { status: 'ready', blocker: null }],
-    ['BULLPEN-39', { status: 'ready', blocker: null, off_kevin_list: { withdrawn: 'The ticket it waited on, BULLPEN-62, is done, so there is nothing left to answer.' } }],
+    ['BULLPEN-39', { status: 'ready', blocker: null, off_kevin_list: { withdrawn: 'The ticket it waited on, BULLPEN-62, finished.' } }],
   ]);
   assert.match(h.comments[0] ?? '', /dependency BULLPEN-62 is done/);
   assert.equal(listEvents(h.db, 0, 1000).filter((event) => event.kind === 'ticket_decision').length, 2);
@@ -238,7 +239,7 @@ test('a user-owned dependency blocker clears when its dependency is done', async
     'BULLPEN-39': { status: 'blocked', blocker: waitsOn('BULLPEN-62', 'user') },
   });
   assert.deepEqual(await h.run(), ['BULLPEN-39 (BULLPEN-62 done)']);
-  assert.deepEqual(h.updates, [['BULLPEN-39', { status: 'ready', blocker: null, off_kevin_list: { withdrawn: 'The ticket it waited on, BULLPEN-62, is done, so there is nothing left to answer.' } }]]);
+  assert.deepEqual(h.updates, [['BULLPEN-39', { status: 'ready', blocker: null, off_kevin_list: { withdrawn: 'The ticket it waited on, BULLPEN-62, finished.' } }]]);
 });
 
 test('each auto-clear guard refuses: cause, managed project, human-step/human-only, owner, protected project', async () => {
@@ -293,11 +294,22 @@ test('full sweeps are rate-bounded; project-scoped sweeps after a run end always
   assert.equal(lists, 3);
 });
 
-test('BULLPEN-711: a wait on Kevin handed back to triage because its task was cancelled says it no longer applies', async () => {
+test('BULLPEN-711: a wait on Kevin handed back to triage because its task was cancelled says so', async () => {
   const h = harness({
     'BULLPEN-62': { status: 'cancelled' },
     'BULLPEN-39': { status: 'blocked', blocker: waitsOn('BULLPEN-62', 'user') },
   });
   await h.run();
-  assert.deepEqual(h.updates, [['BULLPEN-39', { status: 'needs_spec', blocker: null, off_kevin_list: { withdrawn: 'The ticket it waited on, BULLPEN-62, was cancelled, so the wait no longer applies; triage asks again if it still needs Kevin.' } }]]);
+  assert.deepEqual(h.updates, [['BULLPEN-39', { status: 'needs_spec', blocker: null, off_kevin_list: { withdrawn: 'The ticket it waited on, BULLPEN-62, was cancelled.' } }]]);
+});
+
+test('BULLPEN-711: a finished dependency gives no reason when the wait also names a step for Kevin, and what is cleared stays the same', async () => {
+  const steps: Array<Record<string, unknown>> = [{ user_action: 'Pick a plan' }, { options: ['A', 'B'] }, { kind: 'choice' }, { recommendation: 'A' }];
+  for (const kevinStep of steps) {
+    for (const [status, next] of [['done', 'ready'], ['cancelled', 'needs_spec']] as const) {
+      const h = harness({ 'BULLPEN-62': { status }, 'BULLPEN-39': { status: 'blocked', blocker: waitsOn('BULLPEN-62', 'user'), kevinStep } });
+      await h.run();
+      assert.deepEqual(h.updates, [['BULLPEN-39', { status: next, blocker: null }]], `${Object.keys(kevinStep).join()} ${status}`);
+    }
+  }
 });

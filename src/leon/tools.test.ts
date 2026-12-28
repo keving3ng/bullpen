@@ -2387,3 +2387,12 @@ test('BULLPEN-711: a close of a ticket waiting on Kevin sends his order as typed
     assert.deepEqual((h.updated[0]?.[2] as Record<string, unknown> | undefined)?.['off_kevin_list'], expected, origin.kind);
   }
 });
+
+test('BULLPEN-711: a secret in Leon\'s reason for a close is redacted in off_kevin_list', async () => {
+  const h = harness();
+  h.turn.begin({ kind: 'system' });
+  h.setTicketStatus('blocked');
+  h.setBlocker({ cause: 'user_input', reason: 'Which one?', resolutionOwner: 'user' });
+  await call(h, 'update_ticket', { id: 'POUR-1', version: 1, status: 'cancelled', reason: `key ${SECRET}` });
+  assert.deepEqual((h.updated[0]?.[2] as Record<string, unknown> | undefined)?.['off_kevin_list'], { withdrawn: 'Leon closed it as cancelled: key [redacted]' });
+});

@@ -68,7 +68,7 @@ function answerOf({ db, redactor }: TriageTapDeps, tap: TriageTap, via: string):
   if (!isOpenTriageQuestion(db, question)) return undefined;
   if (option === NOT_NOW_OPTION && saidNotNow(db, tap.eventId)) return undefined;
   const words = tap.typed ?? option;
-  const said = tap.messageId === undefined ? undefined : kevinSaid(tap.messageId, redactor.redact(words));
+  const said = tap.messageId === undefined ? undefined : kevinSaid(redactor, tap.messageId, words);
   return { question, option, optionIndex: tap.optionIndex, eventId: tap.eventId, via, said };
 }
 
