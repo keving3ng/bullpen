@@ -120,6 +120,7 @@ import { createRotationRunner, createSecretsDue } from './rotation/rotate.js';
 import type { RotationTicket } from './rotation/rotate.js';
 import { createOkrReporter } from './scheduler/okr-reports.js';
 import { createHeartbeatRunners } from './scheduler/heartbeat.js';
+import { createForeignClaimsReader } from './leon/foreign-claims.js';
 import { createWorkbenchPoll, WORKBENCH_POLL_MS } from './scheduler/workbench-poll.js';
 import { createReleaseJob, releaseProjectActive } from './release/create.js';
 import type { ReleaseJob } from './release/job.js';
@@ -832,7 +833,9 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   const leonNotify = createLeonNotify(turn, (notice) => notifier.notify(notice));
   const recordKevinDecision = createKevinDecisionRecorder({ db, redactor, asks: approveAsks, ownerTelegramId: config.telegramOwnerId, tellKevin: (text) => notifier.notify({ kind: 'command_reply', text }) });
   const leonTools = buildLeonTools({ questionCheck, recordKevinDecision, db, redactor, projects: config.projects, workbench: leonWorkbench, keg, selfDeploys: listOwnSelfDeploys, secretStoreHealth: () => secrets.checkHealth(), supervisor, notify: leonNotify.notify, turn, pacer, tz: config.tz, selfTrustedCreators: config.selfTrustedCreators, authCutover, memory: leonMemory, ticketStarts, prototypes: prototypeKeg, actThenTell: config.actThenTell, ticketPriority: config.ticketPriority, usageTarget: config.usageTarget, usageOverride: config.usageOverride, runtimeSettings: config.runtimeSettings, failoverLine: () => failoverStatusLine(db, config.failoverCaps, new Date(), config.tz) });
+  const foreignClaims = createForeignClaimsReader(leonWorkbench, () => config.projects.map((project) => project.workbenchProject));
   const leon = createLeon({
+    foreignClaims,
     ...(config.leonAdvisor ? LEON_ADVISOR_TRIAL : {}),
     systemPrompt: leonSystemPrompt({ actThenTell: config.actThenTell, trustedStarts: config.trustedStarts }),
     query: meteredQuery(essential.wrap(perTurnTotals(query, db), 'leon_chat'), db, redactor, 'leon_chat', usageRows),
@@ -901,6 +904,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     inferOrdering: createOrderingSweeper({ db, redactor, projects: config.projects, workbench: leonWorkbench, now }),
     ...(releaseJob === undefined ? {} : { release: releaseJob }),
     outages: () => worldFeedOutages(db),
+    foreignClaims,
     reportOkrs: createOkrReporter({
       db, redactor, now, fetch: deps.fetch, projects: config.projects, selfProject: SELF_PROJECT, heartbeatMinutes: config.heartbeatMinutes,
       token: (project) => getSecret(githubTokenSecretOf(project)),

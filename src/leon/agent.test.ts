@@ -587,6 +587,22 @@ test('Kevin turns start with the status snapshot before pending asks; heartbeat 
   assert.match(prompts[3] ?? '', /^Now: [^\n]+\(America\/Toronto\)\. This turn stops after 5 min\.\n\n\[Heartbeat\] tick$/);
 });
 
+test('BULLPEN-343: Kevin\'s turn lists the claims read from Workbench', async () => {
+  const db = openDatabase(':memory:');
+  const prompts: string[] = [];
+  const fake = fakeQuery([[successResult('ok', 's-1')]]);
+  const leon = createLeon({
+    query: (params) => {
+      prompts.push(String(params.prompt));
+      return fake.fn(params);
+    },
+    db, redactor: new Redactor(), tools: [PING_TOOL], env: () => ENV, getSecret: async () => SECRET, buildEnv: () => ENV, cwd: '/data', turn: new TurnContext(), projectNames: ['overpour'],
+    foreignClaims: async () => [{ ticket: 'POUR-7', title: 'Some work', holder: 'claude-mac', kind: 'unconfirmed' }],
+  });
+  await leon.handle('what now', kevin('what now'));
+  assert.match(prompts[0] ?? '', /did not confirm against a sign-in[^\n]*\n- POUR-7 held by /);
+});
+
 test('the persona sets phone rules, and its own example follows them', () => {
   assert.match(LEON_SYSTEM_PROMPT, /Kevin reads you on his phone/);
   assert.match(LEON_SYSTEM_PROMPT, /one fact per line/);

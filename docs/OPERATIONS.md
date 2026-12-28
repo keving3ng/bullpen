@@ -121,9 +121,9 @@ project's PR merges, its `health_url` gets the same deploy watch as a push-mode 
 
 Before a run's first attempt Bullpen reads main for commits that name the ticket and lists up to 10 in the brief, each
 as in effect, partly removed or removed, so the run checks them and does only what is left (BULLPEN-609). Bullpen
-records a delivery receipt only for a commit it can find on main (BULLPEN-614). Tests are report-only: when Bullpen saw no
-full test run, or the last one it saw did not pass, the delivery is still recorded and an `untested_delivery` warn event
-is logged. No warning does not mean the delivered commit was tested: a run's output does not show which tree a pass
+records a delivery receipt only for a commit it can find on main (BULLPEN-614). When the project has a test command and
+Bullpen saw no full test run, or the last one it saw did not pass, no delivery is recorded and an `untested_delivery` warn
+event is logged (BULLPEN-710). A recorded delivery does not mean the delivered commit was tested: a run's output does not show which tree a pass
 covered, and edits or commits after it are not checked.
 A run whose work is waiting on data from a run that is going (a measurement, shadow trial or experiment) reports
 `blocked` with `waiting` (`check_after`, `metric`, optional `closes_when`), and Bullpen parks the ticket as
@@ -3354,9 +3354,9 @@ be configured. Code: `src/office/world-details.ts`, `src/office/world-details-pu
   if it had not finished, and an open pull request is watched again.
 - One run: ask Leon on Telegram to stop it (the `stop_coordinator` tool). The coordinator's
   process group gets SIGTERM, then SIGKILL after 10 s; the ticket is blocked with
-  `Run stopped: <reason>` and stays there until someone moves it back to Ready. Once the coordinator has ended and
-  Bullpen is delivering its result (guarded push, live check), the stop is refused as too late and nothing changes
-  (BULLPEN-669). A shutdown still stops delivery, which resumes at the next start.
+  `Run stopped: <reason>` and stays there until someone moves it back to Ready. Once the coordinator has ended, a stop
+  still halts a run whose push Bullpen makes itself until that push starts, also across a restart (BULLPEN-708);
+  otherwise it is refused as too late and nothing changes (BULLPEN-669). A shutdown still stops delivery, which resumes at the next start.
 - A work folder that is kept because its unpushed commits could not be saved loses its installed packages (ignored
   `node_modules`) when the run whose coordinator worked in it ends; everything else stays. Folders kept by earlier
   runs, including ones the startup sweep or a later run's setup finds, are not stripped (BULLPEN-699). A folder that

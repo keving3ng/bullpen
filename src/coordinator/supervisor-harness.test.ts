@@ -694,7 +694,11 @@ export function makeHarness(options: FakeOptions): Harness {
   const guardedPush = async (input: GuardedPushInput): Promise<GuardedPushOutcome> => {
     guardedInputs.push(input);
     await options.onGuardedPush?.();
-    input.beforePush?.({ commit: 'e'.repeat(40), base: MAIN_BEFORE, count: 1 });
+    try {
+      input.beforePush?.({ commit: 'e'.repeat(40), base: MAIN_BEFORE, count: 1 });
+    } catch (error) {
+      return { kind: 'failed', message: String(error), commit: CHECKED };
+    }
     await options.onPushStarted?.();
     if (options.writesHeldBundle === true && input.heldBundlePath !== undefined) {
       mkdirSync(dirname(input.heldBundlePath), { recursive: true });
