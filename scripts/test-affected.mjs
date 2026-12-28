@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { selectTests } from './affected-tests.mjs';
 
 const BASE_BRANCH = 'origin/main';
+const STILL_TO_RUN = 'Full lint, knip and tests still run with npm test: run it before pushing.';
 const root = fileURLToPath(new URL('..', import.meta.url));
 
 function git(...args) {
@@ -43,7 +44,7 @@ function runSelected(changes, tests) {
   run(process.execPath, [join('node_modules', 'typescript', 'bin', 'tsc'), '-p', 'web/tsconfig.test.json']);
   run(process.execPath, ['scripts/lint.mjs', ...changedSources]);
   run(process.execPath, ['--disable-warning=ExperimentalWarning', 'scripts/run-tests.mjs', ...tests.map((test) => builtPath(test.path))]);
-  console.log('test:affected: passed. Run npm test once before pushing.');
+  console.log(`test:affected: passed. ${STILL_TO_RUN}`);
 }
 
 const changes = changedFiles();
@@ -52,7 +53,7 @@ if (fullReason !== undefined) {
   console.log(`test:affected: running the full suite (npm test) because ${fullReason}`);
   run('npm', ['test']);
 } else if (tests.length === 0) {
-  console.log(`test:affected: no tests to run; ${changes.length} changed files, none that a test can read`);
+  console.log(`test:affected: no tests to run; ${changes.length} changed files, none that a test can read. ${STILL_TO_RUN}`);
 } else {
   runSelected(changes, tests);
 }

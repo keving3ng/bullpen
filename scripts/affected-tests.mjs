@@ -37,37 +37,55 @@ function loadedExpression(node) {
 
 function referencesIn(path, text) {
   const specifiers = [];
+  const urls = [];
   let computed = false;
+  const source = ts.createSourceFile(path, text, ts.ScriptTarget.ES2022, false);
   const visit = (node) => {
     const loaded = loadedExpression(node);
     if (loaded !== undefined) {
       if (ts.isStringLiteralLike(loaded)) specifiers.push(loaded.text);
       else computed = true;
     }
+    if (ts.isNewExpression(node) && loaded !== undefined && ts.isStringLiteralLike(loaded)) {
+      urls.push({ specifier: loaded.text, start: node.getStart(source), end: node.end });
+    }
     ts.forEachChild(node, visit);
   };
-  visit(ts.createSourceFile(path, text, ts.ScriptTarget.ES2022, false));
-  return { specifiers, computed };
+  visit(source);
+  return { specifiers, urls, computed };
+}
+
+function sourceFileNamedBy(root, from, specifier) {
+  if (!specifier.startsWith('.')) return undefined;
+  const source = resolve(root, dirname(from), specifier).replace(/\.js$/u, '.ts');
+  if (!source.endsWith('.ts') || !existsSync(source) || !statSync(source).isFile()) return undefined;
+  return relative(root, source);
 }
 
 function filesNamedBy(root, from, specifier) {
   if (!specifier.startsWith('.')) return [];
+  const file = sourceFileNamedBy(root, from, specifier);
+  if (file !== undefined) return [file];
   const target = resolve(root, dirname(from), specifier);
-  const source = target.replace(/\.js$/u, '.ts');
-  if (existsSync(source) && statSync(source).isFile()) return [relative(root, source)];
   if (!existsSync(target) || !statSync(target).isDirectory()) return [];
   const dir = relative(root, target);
   if (!SOURCE_DIRS.some((top) => dir === top || dir.startsWith(`${top}/`))) return [];
   return typescriptFilesUnder(root, dir).filter((file) => !file.endsWith(TEST_SUFFIX));
 }
 
+function readsUntraced(root, from, text, urls) {
+  const traced = urls.filter((url) => sourceFileNamedBy(root, from, url.specifier) !== undefined);
+  const rest = traced.reduceRight((left, url) => left.slice(0, url.start) + left.slice(url.end), text);
+  return READS_AT_RUN_TIME.test(rest);
+}
+
 function readGraph(root) {
   const graph = new Map();
   for (const path of SOURCE_DIRS.flatMap((dir) => typescriptFilesUnder(root, dir))) {
     const text = readFileSync(join(root, path), 'utf8');
-    const { specifiers, computed } = referencesIn(path, text);
+    const { specifiers, urls, computed } = referencesIn(path, text);
     const imports = specifiers.flatMap((specifier) => filesNamedBy(root, path, specifier));
-    graph.set(path, { imports, computed, readsAtRunTime: READS_AT_RUN_TIME.test(text) });
+    graph.set(path, { imports, computed, readsAtRunTime: readsUntraced(root, path, text, urls) });
   }
   return graph;
 }
@@ -90,7 +108,7 @@ function whySelected(graph, test, changed) {
   const hit = reached.find((path) => changed.has(path));
   if (hit === test) return 'it changed';
   if (hit !== undefined) return `it imports ${hit}`;
-  if (graph.get(test).readsAtRunTime) return 'it reads or starts repo files at run time';
+  if (reached.some((path) => graph.get(path)?.readsAtRunTime)) return 'it reaches a run-time read of repo files';
   if (reached.some((path) => graph.get(path)?.computed)) return 'it reaches a computed import';
   if (test.endsWith(LINUX_TEST_SUFFIX)) return 'the test runner needs the Linux tests';
   return undefined;

@@ -33,10 +33,13 @@ const TREE: Readonly<Record<string, string>> = {
   'src/loader.ts': "export const tasks = new URL('./tasks/', import.meta.url);\nexport const load = (file: string) => import(file);\n",
   'src/loader.test.ts': "import { load } from './loader.js';\n",
   'src/scan.test.ts': "const root = new URL('..', import.meta.url);\n",
+  'src/site/dir.ts': "export const dir = new URL('.', import.meta.url);\n",
+  'src/server.ts': "export { dir } from './site/dir.js';\n",
+  'src/server.test.ts': "import { dir } from './server.js';\n",
   'web/panel.ts': 'export {};\n',
   'web/panel.test.ts': "import './panel.js';\n",
 };
-const ALWAYS = ['src/loader.test.ts', 'src/scan.test.ts'];
+const ALWAYS = ['src/loader.test.ts', 'src/scan.test.ts', 'src/server.test.ts'];
 
 function tree(): string {
   const root = mkdtempSync(join(tmpdir(), 'affected-tests-'));
@@ -47,7 +50,7 @@ function tree(): string {
   return root;
 }
 
-test('BULLPEN-683: a change selects the tests that reach it, plus those whose inputs cannot be traced', async (t) => {
+test('BULLPEN-683: a change selects the tests that reach it, plus those that reach an untraceable read, even through an import', async (t) => {
   const root = tree();
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const { selectTests } = await loadSelector();
