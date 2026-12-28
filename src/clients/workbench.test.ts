@@ -224,7 +224,7 @@ test('createDocument posts a proposal and returns id, version and revision; subm
 });
 
 test('BULLPEN-335: submitDocument sends a routine document with routine true and no review_reason; any other document keeps its review (BULLPEN-299)', async () => {
-  const fake = makeFake(200, {});
+  const fake = makeFake(200, { id: 'DOC-9', version: 2, revision: 2 });
   const client = createWorkbenchClient({ baseUrl: 'http://wb.test', agent: 'bullpen-audit', fetch: fake.fetch });
   await client.submitDocument('DOC-9', 1, 2);
   await client.submitDocument('DOC-9', 1, 2, { routine: false });

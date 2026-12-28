@@ -163,7 +163,7 @@ export interface WorkbenchClient {
   release(id: string, claimToken: string, reason: string, blocker?: Record<string, unknown>): Promise<void>;
   comment(id: string, text: string, shape?: CommentShape): Promise<void>;
   createDocument(input: CreateDocumentInput): Promise<WorkbenchDocumentRef>;
-  submitDocument(id: string, version: number, revision: number, options?: { routine?: boolean; claimToken?: string }): Promise<void>;
+  submitDocument(id: string, version: number, revision: number, options?: { routine?: boolean; claimToken?: string }): Promise<WorkbenchDocumentRef>;
 }
 
 export class WorkbenchError extends Error {
@@ -863,7 +863,7 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
     },
     async submitDocument(id, version, revision, options) {
       const route = options?.routine === true ? { routine: true } : { review_reason: DOCUMENT_REVIEW_REASON };
-      await request('POST', `${documentPath(id)}/reviews`, { action: 'submit', version, revision, ...route }, options?.claimToken);
+      return documentRefFromJson(await request('POST', `${documentPath(id)}/reviews`, { action: 'submit', version, revision, ...route }, options?.claimToken));
     },
   };
 }

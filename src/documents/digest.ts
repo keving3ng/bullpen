@@ -80,7 +80,7 @@ export function createDocumentDigest(deps: DocumentDigestDeps): DocumentDigest {
     try {
       const ref = await write(digestContent(deps.db));
       storeDigest(deps.db, ref);
-      await deps.workbench.submitDocument(ref.id, ref.version, ref.revision, { routine: true });
+      storeDigest(deps.db, await deps.workbench.submitDocument(ref.id, ref.version, ref.revision, { routine: true }));
     } catch (error) {
       reportError(error);
     }

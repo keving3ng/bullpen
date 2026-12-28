@@ -77,10 +77,11 @@ function harness(projects: ProjectConfig[] = [], gitLog = `abc1234 fix </untrust
   };
   const workbench = {
     createDocument: async (input: CreateDocumentInput) => ({ id: `DOC-${h.docs.push(input)}`, version: 1, revision: 1 }),
-    submitDocument: async (id: string, _version: number, _revision: number, options: { routine?: boolean }) => {
+    submitDocument: async (id: string, version: number, revision: number, options: { routine?: boolean }) => {
       if (h.submitFails) throw new Error('Workbench unavailable');
       h.submitted.push([id, options.routine === true]);
       if (h.submitAnswerLost) throw new Error('Workbench timed out');
+      return { id, version: version + 1, revision };
     },
     createTicket: async (input: { title: string; labels: string[] }) => ({ id: `T-${h.tickets.push(input.title)}`, status: 'ready', labels: input.labels }),
     listTasks: async () => [],

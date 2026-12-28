@@ -102,6 +102,7 @@ async function fixture(): Promise<Fixture> {
         },
         submitDocument: async (id, version, revision, options) => {
           submitted.push(`${id}@${version}.${revision}${options?.routine === true ? ' routine' : ''}`);
+          return { id, version: version + 1, revision };
         },
       },
       digest: { add: async (document) => { digested.push(document); } },
@@ -177,9 +178,10 @@ test('BULLPEN-483: a document filed for a ticket names it, and goes to review wh
           if (options.create !== undefined && document.task !== undefined) throw options.create;
           return { id: 'doc-7', version: 2, revision: 5 };
         },
-        submitDocument: async (_id, _version, _revision, sent) => {
+        submitDocument: async (id, version, revision, sent) => {
           if (options.routine !== undefined && sent?.routine === true) throw options.routine;
           submits.push(sent?.routine);
+          return { id, version: version + 1, revision };
         },
       },
     });

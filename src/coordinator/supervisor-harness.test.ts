@@ -373,8 +373,9 @@ function fakeWorkbench(calls: WbCall[], options: FakeOptions, states: FakeTicket
         record('createDocument', input);
         return { id: 'doc-1', version: 1, revision: 1 };
       },
-      async submitDocument(id) {
+      async submitDocument(id, version, revision) {
         record('submitDocument', id);
+        return { id, version: version + 1, revision };
       },
       async listProjects() {
         throw new Error('not used');
