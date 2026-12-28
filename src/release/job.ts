@@ -522,8 +522,8 @@ export class ReleaseJob {
     const lookNumber = this.looksStarted;
     this.lookGate = undefined;
     this.lookUsage = undefined;
-    this.logSwapHoldCap();
     if (this.busy === undefined) await this.lookOnce();
+    this.logSwapHoldCap();
     if (lookNumber > this.requestOpenedAfterLook) await this.reportRequest();
   }
 

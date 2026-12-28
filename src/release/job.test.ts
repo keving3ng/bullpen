@@ -1501,6 +1501,23 @@ test('BULLPEN-378: the swap hold counts from Kevin\'s tap, not from the acceptan
   assert.equal(h.job.holdReason(), undefined, 'the swap hold lifts an hour after the tap');
 });
 
+test('BULLPEN-408: after a restart the cap is logged an hour into the new count, not at the first look', async () => {
+  const h = setup({ status: { state: 'building' } });
+  await h.beats(1);
+  const restarted = new ReleaseJob(h.deps);
+  const lookAt = async (ms: number): Promise<unknown[]> => {
+    h.clock.now = new Date(START.getTime() + ms);
+    await restarted.tick();
+    return listEvents(h.db, 0, 100).filter((entry) => entry.payload['stage'] === 'release_swap_capped').map((entry) => entry.payload['waitedMs']);
+  };
+  assert.deepEqual(await lookAt(2 * HOUR_MS), [], 'the first look restarts the hour, so nothing is capped');
+  assert.match(restarted.holdReason() ?? '', /swapping in/, 'starts are held again');
+  assert.deepEqual(await lookAt(2 * HOUR_MS + SWAP_HOLD_CAP_MS), [SWAP_HOLD_CAP_MS], 'the real cap is logged');
+  assert.equal(restarted.holdReason(), undefined, 'the cap lifts the hold');
+  assert.deepEqual(await lookAt(2 * HOUR_MS + SWAP_HOLD_CAP_MS + 60_000), [SWAP_HOLD_CAP_MS], 'logged once');
+  await restarted.stop();
+});
+
 test('BULLPEN-376: /ship releases at once without a beat, in one message edited in place until it is live', async () => {
   const h = setup();
   await h.job.requestNow();
