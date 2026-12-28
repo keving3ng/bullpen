@@ -11,7 +11,8 @@ const LEADING_YES = /^yes[\s,:]+/i;
 const TICKET_ID = /\b[A-Z][A-Z0-9]*-\d+\b/gi;
 const SAYS_NO = /^(?:no|nope|nah)\b/i;
 const NO_LEAD = /^(?:no|nope|nah)\s*[,.;!]\s*/i;
-const NO_THEN_ORDER = /^(?:no|nope|nah)\s*[,.;!]\s*(?:please\s+)?(?:start|run|queue|release|build)\b/i;
+const NO_THEN_ORDER = /^(?:no|nope|nah)\s*[,.;!]\s*(?:please\s+)?(?:start|run|queue|go ahead|release|ship|build|do(?!\s+(?:not|nothing)\b))\b/i;
+const NO_THEN_EMPTY_ORDER = /^(?:no|nope|nah)\s*[,.;!]\s*(?:please\s+)?(?:go ahead|(?:do|ship)\s+(?:it|this|that))(?:[\s,]+(?:now|today|please))*[.!\s]*$/i;
 const REFUSAL: Pick<AnsweredQuestion, 'declined' | 'no'> = { declined: true, no: true };
 const ORDERS_WORK = /^(?:(?:yes|yep|yeah|ok|okay|please)[\s,]+)*(?:do|go with|ship)\s+[A-Z][A-Z0-9]*-\d+(?:\s+(?:now|please))*[.!\s]*$/i;
 const SHORT_REPLY_WORDS = 4;
@@ -105,7 +106,7 @@ function fromBareWords(db: DatabaseSync, text: string, now: Date): AnsweredQuest
 
 function shortRefusal(db: DatabaseSync, text: string, now: Date): AnsweredQuestion | undefined {
   const short = ticketIds(text).length === 0 && text.trim().split(/\s+/).length <= SHORT_REPLY_WORDS;
-  const orders = NO_THEN_ORDER.test(text.trim()) && !negatesOrDefers(text.trim().replace(NO_LEAD, ''));
+  const orders = NO_THEN_ORDER.test(text.trim()) && !NO_THEN_EMPTY_ORDER.test(text.trim()) && !negatesOrDefers(text.trim().replace(NO_LEAD, ''));
   if (!short || orders || !(negatesOrDefers(text) || SAYS_NO.test(text.trim()))) return undefined;
   const asked = askedTickets(db, [], now);
   return asked.length === 0 ? undefined : { tickets: asked, ...REFUSAL };

@@ -195,7 +195,7 @@ test('BULLPEN-456: a tap carries the tickets its own question was about, and no 
   assert.deepEqual(origins.map((origin) => origin.kind === 'kevin_telegram' ? origin.answered?.tickets : 'none'), [['POUR-1'], ['POUR-3', 'POUR-4'], []]);
 });
 
-test('BULLPEN-456: a typed yes carries only the question it answers into Leon\'s turn', async () => {
+test('BULLPEN-456, BULLPEN-471: a typed yes carries only the question it answers into Leon\'s turn', async () => {
   const db = openDatabase(':memory:');
   const redactor = new Redactor();
   const origins: TurnOrigin[] = [];
@@ -231,6 +231,9 @@ test('BULLPEN-456: a typed yes carries only the question it answers into Leon\'s
     ['don\'t forget to start POUR-9', undefined],
     ['skip the tests on POUR-9', undefined],
     ['no, start it', undefined],
+    ['no, do both', undefined],
+    ['no, do option 2', undefined],
+    ['no, ship the fix', undefined],
     ['no, do it later', { tickets: ['POUR-1'], declined: true, no: true }],
     ['no, start tomorrow', { tickets: ['POUR-1'], declined: true, no: true }],
     ['no, start POUR-9', undefined],
