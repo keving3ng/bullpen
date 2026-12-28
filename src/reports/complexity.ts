@@ -13,7 +13,7 @@ import type { Redactor } from '../store/redact.js';
 import { MAX_COMPLEXITY, MIN_COMPLEXITY } from '../triage/complexity.js';
 import { CHECK_EVENT, heldOutSection, scoreHeldOut } from './held-out.js';
 import type { HeldOutDeps } from './held-out.js';
-import { table } from './token-numbers.js';
+import { table } from './table.js';
 import type { ReportUsage, WeeklyReport } from './weekly.js';
 
 const FIRST_REPORT_DAY = '2027-01-05';

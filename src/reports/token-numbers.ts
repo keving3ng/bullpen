@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { table } from './table.js';
+import { toolTimesSection } from './tool-times.js';
 
 const DAY_MS = 24 * 60 * 60_000;
 const WEEK_DAYS = 7;
@@ -40,6 +42,7 @@ type PeriodDay = z.output<typeof PERIOD_DAY>;
 export const SPEND_SCHEMA = z.object({
   sources: z.array(z.object({ id: z.string(), label: z.string(), reported_through: z.string() })),
   periods: z.object({ day: z.array(PERIOD_DAY) }),
+  tool_weeks: z.unknown().optional(),
   counters: z.object({
     first_day: z.string().nullable(), reported_through: z.string().nullable(), days: z.array(COUNTER_DAY),
   }).optional(),
@@ -120,11 +123,6 @@ function sourceUsd(week: WeekFigures, id: string): number {
 function sourceComplete(week: WeekFigures, label: string): boolean {
   const unlabelled = (gap: string): boolean => !week.labels.some((known) => gap.startsWith(`${known}:`));
   return week.rows.length === WEEK_DAYS && !week.gaps.some((gap) => gap.startsWith(`${label}:`) || unlabelled(gap));
-}
-
-export function table(head: readonly string[], rows: ReadonlyArray<readonly string[]>): string {
-  const line = (cells: readonly string[]): string => `| ${cells.join(' | ')} |`;
-  return [line(head), line(head.map(() => '---')), ...rows.map(line)].join('\n');
 }
 
 function costSection(spend: Spend, now: WeekFigures, before: WeekFigures): string {
@@ -258,5 +256,6 @@ export function tokenNumbers(spend: Spend, reportDay: string): string {
   const before = figures(spend, weekEnding(shift(now.week.start, -1)));
   const intro = `Covers ${now.week.start} to ${now.week.end} (Monday to Sunday, Toronto days), compared with ${before.week.start} to ${before.week.end}. `
     + 'The weekly allowance resets Tuesday 1 am, but the Mac only reports once a day, at 8:15 pm, so these are the nearest seven full days.';
-  return [intro, ...missingSection(spend, now, before), costSection(spend, now, before), savingsSection(now, before), breakdownSection(now)].join('\n\n');
+  return [intro, ...missingSection(spend, now, before), costSection(spend, now, before), savingsSection(now, before), breakdownSection(now),
+    toolTimesSection(spend.tool_weeks, now.week.start, before.week.start)].join('\n\n');
 }
