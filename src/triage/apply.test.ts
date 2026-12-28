@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { WorkbenchError } from '../clients/workbench.js';
-import type { WorkbenchTaskDetail, WorkbenchTicket } from '../clients/workbench.js';
+import type { WorkbenchQuestionClient, WorkbenchTaskDetail, WorkbenchTicket } from '../clients/workbench.js';
+import type { KevinQuestion } from '../blockers/format.js';
 import { applyDecision, cleanAcceptance, cleanDecision, FOLLOW_UP_MARKER, READING_LIST_MARKER, TRIAGE_ACCEPTANCE_MARKER, triageComment, triagePatch } from './apply.js';
 import type { TriageWorkbench } from './apply.js';
 import { validateDecision } from './decision.js';
@@ -30,6 +31,13 @@ function fakeWorkbench(options: { updateError?: Error; commentError?: Error } = 
       fake.updates.push({ id, version, patch });
       return task({ version: version + 1 });
     },
+    async getTicket(): Promise<WorkbenchTicket> {
+      return task({ version: 5 });
+    },
+    async claim(): Promise<{ claimToken: string; ticket: WorkbenchTicket }> {
+      return { claimToken: 'claim-1', ticket: task() };
+    },
+    async release(): Promise<void> {},
     async comment(id, body): Promise<void> {
       if (options.commentError !== undefined) throw options.commentError;
       fake.comments.push({ id, body });
@@ -50,22 +58,61 @@ test('ready: status ready, marked acceptance, dependencies merged with the exist
   assert.equal('priority' in patch, false);
 });
 
-test('blocked: status blocked with a user_input blocker whose user_action is the question; BULLPEN-233: complexity written', () => {
-  assert.deepEqual(triagePatch(task(), BLOCKED, IDENTITY), {
-    status: 'blocked',
-    blocker: { cause: 'user_input', reason: 'Postgres or SQLite?', resolution: { owner: 'user', action: 'Answer the triage question', user_action: 'Postgres or SQLite?' } },
-    work_type: 'research', complexity: 4,
-  });
+test('BENCH-309: a question for Kevin writes no blocker; the ticket is ready so it can be claimed and asked; BULLPEN-233: complexity written', () => {
+  assert.deepEqual(triagePatch(task(), BLOCKED, IDENTITY), { status: 'ready', blocker: null, work_type: 'research', complexity: 4 });
 });
 
-test('provenance: a ticket from outside intake keeps Kevin\'s approval blocker; the gate is not loosened', () => {
-  assert.deepEqual(triagePatch(task(), { ...BLOCKED, provenance: true }, IDENTITY), {
-    status: 'blocked',
-    blocker: { cause: 'user_input', reason: 'Postgres or SQLite?', resolution: { owner: 'user', action: 'Answer the triage question', user_action: 'Postgres or SQLite?' } },
-    work_type: 'research', complexity: 4,
-  });
+function tapBlockerOf(patch: Record<string, unknown>): unknown {
+  const { check_after: checkAfter, ...blocker } = patch['blocker'] as Record<string, unknown>;
+  assert.equal(typeof checkAfter, 'number');
+  return blocker;
+}
+
+test('BENCH-309: an outside ticket waits for Kevin\'s tap under an agent-owned blocker; the gate is not loosened', () => {
+  const patch = triagePatch(task(), { ...BLOCKED, provenance: true }, IDENTITY);
+  assert.equal(patch['status'], 'blocked');
+  assert.deepEqual(tapBlockerOf(patch), { cause: 'user_input', reason: 'Postgres or SQLite?', resolution: { owner: 'agent', action: 'Waits for Kevin\'s tap on the triage question' } });
 });
 
+function fakeQuestions(refusal?: Error): WorkbenchQuestionClient & { filed: Array<{ id: string; claimToken: string; question: KevinQuestion }> } {
+  const filed: Array<{ id: string; claimToken: string; question: KevinQuestion }> = [];
+  return {
+    filed,
+    async fileQuestion(id, claimToken, question) {
+      if (refusal !== undefined) throw refusal;
+      filed.push({ id, claimToken, question });
+    },
+  };
+}
+
+test('BENCH-309: a question for Kevin is filed as a Workbench question under a claim, with the recommendation among the options', async () => {
+  const workbench = fakeWorkbench();
+  const questions = fakeQuestions();
+  const outcome = await applyDecision(workbench, task(), BLOCKED, IDENTITY, questions);
+  assert.equal(outcome.kind === 'applied' && outcome.asked, 'filed');
+  assert.deepEqual(questions.filed, [{ id: 'POUR-5', claimToken: 'claim-1', question: {
+    what: 'Postgres or SQLite?', why: 'Triage could not settle this from the ticket. It recommends Postgres: Reason.', recommendation: 'Postgres', kind: 'product_direction', options: ['Postgres', 'SQLite'],
+  } }]);
+  assert.match(workbench.comments[0]?.body ?? '', /asked Kevin/);
+});
+
+for (const [name, decision, refusal, claimRefused, asked, labels] of [
+  ['the server refuses the question', BLOCKED, new WorkbenchError('Kevin already decided this', 409), false, 'parked', ['triage-undecided']],
+  ['there is no recommendation', { ...BLOCKED, recommended: undefined }, undefined, false, 'tapped', undefined],
+  ['there is one option only', { ...BLOCKED, options: ['Postgres'] }, undefined, false, 'tapped', undefined],
+  ['the ticket cannot be claimed', BLOCKED, undefined, true, 'tapped', undefined],
+] as const) {
+  test(`BENCH-309: when ${name}, the ticket is ${asked} under an agent-owned blocker and no user blocker is written`, async () => {
+    const workbench = fakeWorkbench();
+    if (claimRefused) workbench.claim = async () => { throw new WorkbenchError('unfinished dependencies', 409); };
+    const outcome = await applyDecision(workbench, task(), decision as TriageDecision, IDENTITY, fakeQuestions(refusal));
+    assert.equal(outcome.kind === 'applied' && outcome.asked, asked);
+    const last = workbench.updates.at(-1)?.patch;
+    assert.equal(last?.['status'], 'blocked');
+    assert.equal((last?.['blocker'] as { resolution: { owner: string } }).resolution.owner, 'agent');
+    assert.deepEqual(last?.['labels'], labels);
+  });
+}
 
 test('duplicate: status cancelled with a duplicate cancellation and nothing else', () => {
   assert.deepEqual(triagePatch(task({ acceptance: '' }), DUPLICATE, IDENTITY), {
@@ -89,7 +136,7 @@ test('applyDecision PATCHes under the listed version, then comments exactly once
 
 test('applyDecision reports the changed field names for each action', async () => {
   assert.deepEqual(await applyDecision(fakeWorkbench(), task(), READY, IDENTITY), { kind: 'applied', fields: ['status', 'acceptance', 'depends_on'], commented: true, version: 5 });
-  assert.deepEqual(await applyDecision(fakeWorkbench(), task(), BLOCKED, IDENTITY), { kind: 'applied', fields: ['status', 'work_type', 'complexity', 'blocker'], commented: true, version: 5 });
+  assert.deepEqual(await applyDecision(fakeWorkbench(), task(), BLOCKED, IDENTITY, fakeQuestions()), { kind: 'applied', fields: ['status', 'work_type', 'complexity'], commented: true, version: 5, asked: 'filed' });
 });
 
 test('a version conflict skips the ticket and posts no comment', async () => {

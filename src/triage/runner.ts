@@ -31,6 +31,7 @@ import { isHalfReopened } from '../leon/ticket-close.js';
 import { hasExternalProvenance } from './provenance.js';
 import type { QuestionCheck } from '../question-check.js';
 import { closingStatus, isHoldOption } from '../leon/ticket-decisions.js';
+import type { WorkbenchQuestionClient } from '../clients/workbench.js';
 
 const NOT_BUILDING = /\b(?:no|not|never|none|nothing|don'?t|won'?t|close|cancel|drop|delete|remove|discard|abandon|skip|wait|hold|defer|later|keep|leave)\b/i;
 export const TRIAGE_PRIORITY = 3;
@@ -42,6 +43,7 @@ export interface TriageRunDeps {
   redactor: Redactor;
   workbench: TriageListing & TriageWorkbench & Pick<WorkbenchClient, 'listComments'>;
   decide: DecideTicket;
+  questions?: WorkbenchQuestionClient;
   questionCheck: QuestionCheck;
   repoDocs: RepoDocsReader;
   mayContinue?: () => Promise<boolean>;
@@ -195,7 +197,7 @@ async function triageOne(deps: TriageRunDeps, state: RunState, candidate: Triage
   const settled = await settledByTess(deps, state, candidate, validation.decision);
   const provenanced = enforceProvenance(candidate.ticket, settled, state.cutover);
   const decision = cleanDecision(isProtectedCandidate(deps, candidate) ? withoutTriageText(provenanced) : provenanced, redact);
-  const outcome = await applyDecision(deps.workbench, candidate.ticket, decision, redact);
+  const outcome = await applyDecision(deps.workbench, candidate.ticket, decision, redact, deps.questions);
   if (outcome.kind === 'conflict') {
     recordSkipped(deps.db, deps.redactor, ref(candidate), 'version_conflict');
     return 'skipped';
@@ -207,7 +209,9 @@ async function triageOne(deps: TriageRunDeps, state: RunState, candidate: Triage
   }
   if (decision.action === 'duplicate') openTickets.delete(candidate.ticket.id.toUpperCase());
   if (!outcome.commented && outcome.silent !== true) logError(deps, 'triage_comment', 'the triage comment could not be posted', { ticket: candidate.ticket.id });
-  recordTriaged(deps.db, deps.redactor, ref(candidate), decision, { fields: outcome.fields, commented: outcome.commented, ...(outcome.held === true ? { held: true } : {}), version: outcome.version, textFingerprint: ticketTextFingerprint(candidate.ticket) });
+  const recorded = outcome.asked === 'parked' && decision.action === 'blocked' ? { ...decision, toKevin: false } : decision;
+  const channel = outcome.asked === undefined || outcome.asked === 'tapped' ? {} : { channel: 'workbench' as const };
+  recordTriaged(deps.db, deps.redactor, ref(candidate), recorded, { fields: outcome.fields, commented: outcome.commented, ...(outcome.held === true ? { held: true } : {}), ...channel, version: outcome.version, textFingerprint: outcome.parkedFingerprint ?? ticketTextFingerprint(candidate.ticket) });
   return 'triaged';
 }
 

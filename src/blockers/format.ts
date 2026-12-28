@@ -5,7 +5,7 @@ export interface KevinQuestion {
   what: string;
   why: string;
   recommendation: string;
-  kind: KevinQuestionKind;
+  kind: KevinQuestionKind | 'product_direction';
   options: readonly string[];
 }
 

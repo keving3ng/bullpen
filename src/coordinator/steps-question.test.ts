@@ -70,22 +70,21 @@ test('BULLPEN-455: steps too long for a Workbench question stay whole on the tic
     const h = fakes();
     await applyDecisionToWorkbench(target(h.wb, h.questions, 'claim-1'), { ...STEPS, userAction, reason: 'r'.repeat(200) });
     assert.equal(h.filed.length, 0);
-    const blocker = h.patches[0]?.['blocker'] as { reason: string; resolution: { user_action: string } };
-    assert.equal(blocker.resolution.user_action, userAction);
-    assert.equal(blocker.reason, 'r'.repeat(200));
+    const blocker = h.patches[0]?.['blocker'] as { reason: string };
+    assert.equal(blocker.reason, `${'r'.repeat(200)}\n\nSteps for Kevin:\n${userAction}`);
   }
 });
 
-test('when Workbench refuses the question, the steps stay on the ticket as the user-owned blocker, as before', async () => {
+test('BENCH-309: when Workbench refuses the question, the steps stay on the ticket under an agent-owned blocker', async () => {
   const h = fakes(new Error('404 not found'));
   await applyDecisionToWorkbench(target(h.wb, h.questions, 'claim-1'), STEPS);
   assert.equal(h.filed.length, 0);
   assert.equal(h.patches.length, 1);
-  assert.equal((h.patches[0]?.['blocker'] as { resolution: { owner: string } }).resolution.owner, 'user');
+  assert.equal((h.patches[0]?.['blocker'] as { resolution: { owner: string } }).resolution.owner, 'agent');
   assert.match(String((h.patches[0]?.['blocker'] as { reason: string }).reason), /Filing the steps as a question was refused: 404 not found/);
 });
 
-test('without a question client, or without a claim, the steps are the user-owned blocker as before (no filing)', async () => {
+test('without a question client, or without a claim, the steps stay on the ticket (no filing)', async () => {
   const noClient = fakes();
   await applyDecisionToWorkbench(target(noClient.wb, undefined, 'claim-1'), STEPS);
   assert.equal(noClient.patches.length, 1);

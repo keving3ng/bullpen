@@ -20,6 +20,7 @@ import type { ClosingStatus } from './ticket-close.js';
 import { isForegroundHandoff } from '../reroute/label.js';
 import { isWithdrawnButton } from '../messaging/withdrawn-buttons.js';
 import { liftHold, placeHold } from '../holds.js';
+import { liftedVersion } from '../kevin-hold.js';
 import { activeHold } from '../store/holds.js';
 
 const KEVIN_ACTOR = 'kevin';
@@ -98,7 +99,7 @@ const PLAIN_NO_PATTERN = /^(?:no|nope)$/;
 const TICKET_ID_PATTERN = /\b[A-Z][A-Z0-9]*-\d+\b/gi;
 const WHOLE_TICKET_ID = /^[A-Z][A-Z0-9]*-\d+$/;
 
-export type DecisionWorkbench = Pick<WorkbenchClient, 'getTicketState' | 'updateTicket' | 'comment' | 'listProjects'>;
+export type DecisionWorkbench = Pick<WorkbenchClient, 'getTicketState' | 'updateTicket' | 'comment' | 'listProjects' | 'kevinHold'>;
 
 export interface TicketDecisionDeps {
   db: DatabaseSync;
@@ -363,7 +364,8 @@ async function writeAnswer(deps: TicketDecisionDeps, answer: TicketAnswer, said:
   const patch = foldedText !== undefined
     ? { status: READY_STATUS, blocker: null, acceptance: foldedText }
     : { status: READY_STATUS, blocker: null };
-  await deps.workbench.updateTicket(state.ticket.id, state.ticket.version, { ...patch, ...whenOnKevinsList(state, said) });
+  const version = await liftedVersion(deps.workbench, state.ticket);
+  await deps.workbench.updateTicket(state.ticket.id, version, { ...patch, ...whenOnKevinsList(state, said) });
   const project = deps.projects.find((each) => each.workbenchProject === state.ticket.projectId);
   const switched = project !== undefined && letsRunsChangeCode(answer.answer)
     && recordCodeLifecycle(deps.db, deps.projects, isProtectedProject, project.name, state.ticket.id, answer.answer, answer.ask.blockerReason, deps.now());

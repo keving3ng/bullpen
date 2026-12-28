@@ -57,7 +57,7 @@ export function configChangePatch(ticket: WorkbenchTicket, wait: ConfigChangeWai
     return { status: 'blocked', blocker: {
       cause: 'user_input',
       reason: `${waitLine(wait)} Keg's change request ${wait.request} was cancelled, so it will not deploy by itself.${tail}`,
-      resolution: { owner: 'user', action: `File the configuration change with Keg again or decide what to do, then move the ticket back to Ready`, task_id: wait.request },
+      resolution: { owner: 'agent', action: 'Leon reviews' },
     } };
   }
   if (requestStatus === DONE) {

@@ -1,8 +1,11 @@
+import type { KevinQuestion } from '../blockers/format.js';
 import { WorkbenchError } from '../clients/workbench.js';
-import type { WorkbenchClient, WorkbenchTaskDetail } from '../clients/workbench.js';
+import type { WorkbenchClient, WorkbenchQuestionClient, WorkbenchTaskDetail, WorkbenchTicket } from '../clients/workbench.js';
 import { flattenDirectiveText } from '../directive-notice.js';
 import { MAX_ACCEPTANCE_CHARS, MAX_FOLLOW_UP_CHARS, MAX_READING_ENTRY_CHARS, UNDECIDED_ACTION, UNDECIDED_LABEL } from './decision.js';
 import type { AgentDecision, DecisionFields, FollowUp, ReadingList, TriageDecision } from './decision.js';
+import { staysStoppedBlocker } from '../kevin-hold.js';
+import { ticketTextFingerprint } from './select.js';
 
 export const TRIAGE_ACCEPTANCE_MARKER = 'Added by triage (Tess):';
 export const READING_LIST_MARKER = 'Reading list (added by triage (Tess); hints only):';
@@ -11,19 +14,26 @@ export const FOLLOW_UP_MARKER = 'Follow-up acceptance items (added by triage (Te
 const FOLLOW_UP_NEEDS_TEXT: Record<FollowUp['needs'], string> = {
   kevin_data: "Kevin's data", kevin_device: "Kevin's device", keys: 'keys', other_repo: 'another repo',
 };
-const BLOCKER_ACTION = 'Answer the triage question';
+const TAP_ACTION = 'Waits for Kevin\'s tap on the triage question';
+const QUESTION_LEASE_SECONDS = 300;
+const MAX_QUESTION_CHARS = 1000;
+const MAX_OPTION_CHARS = 200;
+const MAX_OPTIONS = 4;
+const MIN_OPTIONS = 2;
 const COMMENT_PREFIX = 'Triage (Tess):';
 const UNDECIDED_CHECK_SECONDS = 7 * 24 * 60 * 60;
 const OPTION_SEPARATOR = ' / ';
 const VERSION_CONFLICT_STATUS = 409;
 const VERSION_CONFLICT_CODES: readonly string[] = ['stale_version', 'version_required'];
 
-export type TriageWorkbench = Pick<WorkbenchClient, 'updateTicket' | 'comment'>;
+export type TriageWorkbench = Pick<WorkbenchClient, 'getTicket' | 'updateTicket' | 'comment' | 'claim' | 'release'>;
+
+type Question = Extract<TriageDecision, { action: 'blocked' }>;
 
 export type ChangedField = 'status' | 'description' | 'acceptance' | 'work_type' | 'complexity' | 'depends_on' | 'blocker' | 'cancellation' | 'labels';
 
 export type ApplyOutcome =
-  | { kind: 'applied'; fields: ChangedField[]; commented: boolean; silent?: true; held?: true; version: number }
+  | { kind: 'applied'; fields: ChangedField[]; commented: boolean; silent?: true; held?: true; version: number; asked?: 'filed' | 'tapped' | 'parked'; parkedFingerprint?: string }
   | { kind: 'conflict' }
   | { kind: 'failed'; status: number; code: string | undefined };
 
@@ -121,8 +131,12 @@ function fieldPatch(ticket: WorkbenchTaskDetail, fields: DecisionFields, redact:
   return patch;
 }
 
-function blockerFor(question: string): Record<string, unknown> {
-  return { cause: 'user_input', reason: question, resolution: { owner: 'user', action: BLOCKER_ACTION, user_action: question } };
+function tapBlocker(question: string): Record<string, unknown> {
+  return staysStoppedBlocker(question, new Date(), TAP_ACTION, 'user_input');
+}
+
+function kevinsQuestion(decision: TriageDecision): Question | undefined {
+  return decision.action === 'blocked' && decision.toKevin !== false && !decision.provenance ? decision : undefined;
 }
 
 function duplicateReason(original: string): string {
@@ -149,7 +163,8 @@ export function triagePatch(ticket: WorkbenchTaskDetail, decision: TriageDecisio
   if (decision.toKevin === false) {
     return { status: 'blocked', blocker: undecidedBlocker(cleanModelText(decision.question, redact)), labels: labelsWithUndecided(ticket), ...withoutTextFields(fields) };
   }
-  return { status: 'blocked', blocker: blockerFor(cleanModelText(decision.question, redact)), ...fields, ...labelsWithoutUndecided(ticket) };
+  if (kevinsQuestion(decision) !== undefined) return { status: 'ready', blocker: null, ...fields, ...labelsWithoutUndecided(ticket) };
+  return { status: 'blocked', blocker: tapBlocker(cleanModelText(decision.question, redact)), ...fields, ...labelsWithoutUndecided(ticket) };
 }
 
 function withoutTextFields(fields: Patch): Patch {
@@ -213,7 +228,10 @@ function commentFollowUpsOf(decision: TriageDecision): readonly FollowUp[] {
 }
 
 export function triageComment(decision: TriageDecision, redact: (text: string) => string, wasReady = false, labelsUnreadable = false): string {
-  const outcome = outcomeComment(decision, redact, wasReady, labelsUnreadable);
+  return withCommentFollowUps(outcomeComment(decision, redact, wasReady, labelsUnreadable), decision, redact);
+}
+
+function withCommentFollowUps(outcome: string, decision: TriageDecision, redact: (text: string) => string): string {
   const followUps = cleanFollowUps(commentFollowUpsOf(decision), redact);
   return followUps.length === 0 ? outcome : `${outcome}\n\n${[COMMENT_FOLLOW_UP_TITLE, ...followUpLines(followUps)].join('\n')}`;
 }
@@ -260,26 +278,113 @@ function isUnchangedReady(ticket: WorkbenchTaskDetail, patch: Patch): boolean {
   return ticket.status === 'ready' && (ticket.listedBlocker ?? null) === null && patch['status'] === 'ready' && Object.keys(patch).every((key) => key === 'status' || key === 'blocker');
 }
 
+function clip(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, max - ELLIPSIS.length)}${ELLIPSIS}`;
+}
+
+function kevinQuestionOf(decision: Question, redact: (text: string) => string): KevinQuestion | undefined {
+  if (decision.recommended === undefined) return undefined;
+  const label = (option: string): string => clip(cleanModelText(option, redact), MAX_OPTION_CHARS).trim();
+  const recommendation = label(decision.recommended.option);
+  const options = [...new Set([recommendation, ...decision.options.map(label)])].filter((option) => option !== '').slice(0, MAX_OPTIONS);
+  const why = `Triage could not settle this from the ticket. It recommends ${recommendation}: ${cleanModelText(decision.recommended.reason, redact)}`;
+  if (options.length < MIN_OPTIONS || recommendation === '') return undefined;
+  return { what: clip(cleanModelText(decision.question, redact), MAX_QUESTION_CHARS), why: clip(why, MAX_QUESTION_CHARS), recommendation, kind: 'product_direction', options };
+}
+
+function refusalOf(error: unknown): string {
+  if (!(error instanceof WorkbenchError)) throw error;
+  return error.message;
+}
+
+async function blockUnasked(workbench: TriageWorkbench, id: string, patch: Patch, claimToken: string | undefined): Promise<WorkbenchTicket> {
+  const ticket = await workbench.getTicket(id);
+  return workbench.updateTicket(id, ticket.version, { status: 'blocked', ...patch }, claimToken);
+}
+
+type Asked = { asked: 'filed' } | { asked: 'tapped'; ticket: WorkbenchTicket } | { asked: 'parked'; refusal: string; ticket: WorkbenchTicket };
+
+async function askKevin(workbench: TriageWorkbench, questions: WorkbenchQuestionClient | undefined, id: string, decision: Question, redact: (text: string) => string): Promise<Asked> {
+  const text = cleanModelText(decision.question, redact);
+  const question = kevinQuestionOf(decision, redact);
+  const tapped = async (): Promise<Asked> => ({ asked: 'tapped', ticket: await blockUnasked(workbench, id, { blocker: tapBlocker(text) }, undefined) });
+  if (questions === undefined || question === undefined) return tapped();
+  let claimToken: string;
+  try {
+    claimToken = (await workbench.claim(id, QUESTION_LEASE_SECONDS)).claimToken;
+  } catch (error) {
+    refusalOf(error);
+    return tapped();
+  }
+  try {
+    await questions.fileQuestion(id, claimToken, question);
+    return { asked: 'filed' };
+  } catch (error) {
+    const refusal = redact(refusalOf(error));
+    const { labels } = await workbench.getTicket(id);
+    const marked = labels === undefined ? {} : { labels: [...new Set([...labels, UNDECIDED_LABEL])] };
+    return { asked: 'parked', refusal, ticket: await blockUnasked(workbench, id, { blocker: undecidedBlocker(text), ...marked }, claimToken) };
+  }
+}
+
+function askedComment(decision: Question, asked: Exclude<Asked, { asked: 'tapped' }>, redact: (text: string) => string): string {
+  const question = cleanModelText(decision.question, redact);
+  const options = decision.options.map((option) => cleanModelText(option, redact)).join(OPTION_SEPARATOR);
+  const lead = asked.asked === 'filed'
+    ? 'asked Kevin; a second agent checks the question before he sees it'
+    : `could not put an open point to Kevin (${asked.refusal}), so the ticket is blocked until its text changes`;
+  return `${COMMENT_PREFIX} ${lead}: ${question} Options: ${options}. ${notesSentence(decision.fields)}`;
+}
+
+interface Written {
+  version: number;
+  asked?: Asked;
+}
+
+async function writeDecision(
+  workbench: TriageWorkbench,
+  ticket: WorkbenchTaskDetail,
+  patch: Patch,
+  forKevin: Question | undefined,
+  redact: (text: string) => string,
+  questions: WorkbenchQuestionClient | undefined,
+): Promise<Written> {
+  const { version } = await workbench.updateTicket(ticket.id, ticket.version, patch);
+  if (forKevin === undefined) return { version };
+  return { version, asked: await askKevin(workbench, questions, ticket.id, forKevin, redact) };
+}
+
+function filingOf(asked: Asked): { asked: Asked['asked']; version?: number; parkedFingerprint?: string } {
+  if (asked.asked === 'filed') return { asked: asked.asked };
+  const { version } = asked.ticket;
+  return asked.asked === 'tapped' ? { asked: asked.asked, version } : { asked: asked.asked, version, parkedFingerprint: ticketTextFingerprint(asked.ticket) };
+}
+
 export async function applyDecision(
   workbench: TriageWorkbench,
   ticket: WorkbenchTaskDetail,
   decisionAsModeled: TriageDecision,
   redact: (text: string) => string,
+  questions?: WorkbenchQuestionClient,
 ): Promise<ApplyOutcome> {
   const decision = decisionAsModeled;
   const patch = triagePatch(ticket, decision, redact);
   const unchanged = isUnchangedReady(ticket, patch);
-  let version = ticket.version;
+  let written: Written = { version: ticket.version };
   if (!unchanged) {
     try {
-      version = (await workbench.updateTicket(ticket.id, ticket.version, patch)).version;
+      written = await writeDecision(workbench, ticket, patch, kevinsQuestion(decision), redact, questions);
     } catch (error) {
       return failureOf(error);
     }
   }
+  const { version, asked } = written;
   const wasReady = ticket.status === 'ready';
   const labelsUnreadable = ticket.labelsUnreadable === true;
   const silent = unchanged && commentFollowUpsOf(decision).length === 0;
-  const commented = !silent && await commentOrFalse(workbench, ticket.id, triageComment(decision, redact, wasReady, labelsUnreadable));
-  return { kind: 'applied', fields: unchanged ? [] : changedFields(patch), commented, ...(silent ? { silent: true } : {}), ...(isHeldForLabels(decision, wasReady, labelsUnreadable) ? { held: true } : {}), version };
+  const forKevin = kevinsQuestion(decision);
+  const comment = asked !== undefined && asked.asked !== 'tapped' && forKevin !== undefined ? withCommentFollowUps(askedComment(forKevin, asked, redact), decision, redact) : triageComment(decision, redact, wasReady, labelsUnreadable);
+  const commented = !silent && await commentOrFalse(workbench, ticket.id, comment);
+  const filing = asked === undefined ? {} : filingOf(asked);
+  return { kind: 'applied', fields: unchanged ? [] : changedFields(patch), commented, ...(silent ? { silent: true } : {}), ...(isHeldForLabels(decision, wasReady, labelsUnreadable) ? { held: true } : {}), version, ...filing };
 }

@@ -20,6 +20,7 @@ import { UNDECIDED_ACTION } from './decision.js';
 import { COMMENT_FOLLOW_UP_TITLE } from './apply.js';
 import { TRIAGE_EVERY_TICKET_SINCE } from './select.js';
 import type { TriageRunDeps } from './runner.js';
+import type { KevinQuestion } from '../blockers/format.js';
 
 function task(id: string, createdAt: number, overrides: Partial<WorkbenchTaskDetail> = {}): WorkbenchTaskDetail {
   return {
@@ -37,6 +38,7 @@ interface Harness {
   docsAsked: string[];
   checked: string[];
   recommended: string[];
+  filed: Array<{ id: string; claimToken: string; question: KevinQuestion }>;
 }
 
 interface HarnessOptions {
@@ -56,7 +58,7 @@ function ticketIdIn(prompt: string): string {
 
 function harness(options: HarnessOptions): Harness {
   const db = openDatabase(':memory:');
-  const h: Harness = { db, checked: [], recommended: [], prompts: [], updates: [], comments: [], docsAsked: [], deps: undefined as unknown as TriageRunDeps };
+  const h: Harness = { db, filed: [], checked: [], recommended: [], prompts: [], updates: [], comments: [], docsAsked: [], deps: undefined as unknown as TriageRunDeps };
   const workbench: TriageRunDeps['workbench'] = {
     async listProjects(): Promise<WorkbenchProject[]> {
       return Object.keys(options.projects).map((id) => ({ id, name: id, status: 'active' as const }));
@@ -70,6 +72,13 @@ function harness(options: HarnessOptions): Harness {
       h.updates.push({ id, version, patch });
       return task(id, 0);
     },
+    async getTicket(id): Promise<WorkbenchTicket> {
+      return task(id, 0);
+    },
+    async claim(id): Promise<{ claimToken: string; ticket: WorkbenchTicket }> {
+      return { claimToken: `claim-${id}`, ticket: task(id, 0) };
+    },
+    async release(): Promise<void> {},
     async comment(id, body): Promise<void> {
       h.comments.push({ id, body });
     },
@@ -81,6 +90,7 @@ function harness(options: HarnessOptions): Harness {
     db,
     redactor: new Redactor(),
     workbench,
+    questions: { async fileQuestion(id, claimToken, question) { h.filed.push({ id, claimToken, question }); } },
     questionCheck: async (asked) => {
       h.checked.push(asked.tickets?.[0]?.id ?? '');
       h.recommended.push(asked.questions[0]?.recommended ?? '');
@@ -206,10 +216,11 @@ test('a blocked decision records the question and options for the brief', async 
     decide: () => ({ submitted: { action: 'blocked', question: 'Postgres or SQLite?', recommended: 0, recommended_reason: 'Reason.', options: ['Postgres', 'SQLite'] }, failure: undefined }),
   });
   await runTriage(h.deps);
-  assert.equal(h.updates[0]?.patch['status'], 'blocked');
+  assert.equal(h.updates[0]?.patch['status'], 'ready');
+  assert.deepEqual(h.filed.map((entry) => [entry.id, entry.claimToken, entry.question.options]), [['POUR-1', 'claim-POUR-1', ['Postgres', 'SQLite']]]);
   const { textFingerprint: _blockedText, ...blockedPayload } = events(h.db, 'triage')[0]?.payload ?? {};
   assert.deepEqual(blockedPayload, {
-    ticket: 'POUR-1', project: 'pour', action: 'blocked', fields: ['status', 'blocker'], commented: true, version: 7, question: 'Postgres or SQLite?', recommended: { option: 'Postgres', reason: 'Reason.' }, options: ['Postgres', 'SQLite'], provenance: false, toKevin: true,
+    ticket: 'POUR-1', project: 'pour', action: 'blocked', fields: ['status'], commented: true, channel: 'workbench', version: 7, question: 'Postgres or SQLite?', recommended: { option: 'Postgres', reason: 'Reason.' }, options: ['Postgres', 'SQLite'], provenance: false, toKevin: true,
   });
 });
 
@@ -284,10 +295,10 @@ test('provenance: source.external with a trusted creator is blocked with the que
   });
   await runTriage(h.deps);
   const question = 'This ticket came from outside (external source). Add it to the queue, or start it now?';
-  assert.deepEqual(h.updates[0]?.patch, {
-    status: 'blocked',
-    blocker: { cause: 'user_input', reason: question, resolution: { owner: 'user', action: 'Answer the triage question', user_action: question } },
-  });
+  const { blocker, ...patch } = h.updates[0]?.patch as { blocker: Record<string, unknown> };
+  assert.deepEqual(patch, { status: 'blocked' });
+  assert.deepEqual([blocker['reason'], blocker['resolution']], [question, { owner: 'agent', action: "Waits for Kevin's tap on the triage question" }]);
+  assert.deepEqual(h.filed, []);
   assert.deepEqual(events(h.db, 'triage')[0]?.payload['question'], question);
   assert.deepEqual(events(h.db, 'triage')[0]?.payload['options'], ['Add to the queue', 'Start now', 'Not now', 'Cancel it']);
 });
@@ -739,7 +750,7 @@ test('BULLPEN-578: a recommendation that does not build the ticket is never appl
     const submitted = { action: 'blocked', question: 'What now?', options: [option, 'Build it'], recommended: 0, recommended_reason: 'Reason.' };
     const h = harness({ projects: { pour: [task('POUR-1', 1)] }, sendBack: true, decide: () => ({ submitted, failure: undefined }) });
     await runTriage(h.deps);
-    assert.deepEqual([h.checked, h.updates[0]?.patch['status']], [[], 'blocked'], option);
+    assert.deepEqual([h.checked, h.filed.map((entry) => entry.question.recommendation)], [[], [option]], option);
   }
 });
 

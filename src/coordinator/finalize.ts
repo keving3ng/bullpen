@@ -6,6 +6,8 @@ import { outageReason } from '../outage-retry.js';
 import type { OutageService } from '../outage-retry.js';
 import type { BlockerCause, CoordinatorResult, HandoffNote, ResultsWait, Retro } from './result.js';
 import { sleep } from '../async.js';
+import { recordKevinHold, staysStoppedBlocker, STOP_ACTION } from '../kevin-hold.js';
+import type { BlockerWriter } from '../kevin-hold.js';
 import { redactDeep } from '../store/redact.js';
 import { parsedJson } from '../store/run-state.js';
 import { configChangeEventFields, configChangePatch, EXTERNAL_SYSTEM_CAUSE } from './config-change.js';
@@ -20,7 +22,7 @@ import type { DeployPending } from './deploy-retry.js';
 
 export type Termination =
   | { kind: 'lost_claim' }
-  | { kind: 'stopped'; reason: string }
+  | { kind: 'stopped'; reason: string; byKevin?: boolean }
   | { kind: 'shutdown' }
   | { kind: 'timed_out'; reason: string }
   | { kind: 'requeued'; reason: string }
@@ -56,16 +58,14 @@ const EVIDENCE_MARK = '\n\nEvidence: ';
 const REVIEW_RESOLUTION = { owner: 'agent', action: 'Leon reviews' };
 export const AWAITING_RELEASE_ACTION = 'ships with next self-deploy';
 const AWAITING_RELEASE_RESOLUTION = { owner: 'agent', action: AWAITING_RELEASE_ACTION };
-const USER_STEPS_ACTION = 'Do the numbered steps in user_action, then move the ticket back to Ready';
 const AWAITING_RELEASE_CAUSE: BlockerCause = 'dependency';
 const PREREQUISITE_CAUSE: BlockerCause = 'dependency';
 const PREREQUISITE_ACTION = 'Bullpen moves the ticket back to Ready when its prerequisites are done';
 export const HANDOFF_ACTION = 'Send /handoffs to Bullpen and paste this ticket\'s brief into your laptop agent';
 const DEFAULT_BLOCKED_CAUSE: BlockerCause = 'verification';
-const STOPPED_CAUSE = 'user_input';
 const WAITING_STATUS = 'waiting_for_results';
 export const RESULTS_WAIT_CAUSE = 'results';
-const STOPPED_RESOLUTION = { owner: 'user', action: 'Move the ticket back to Ready to resume it' };
+const HTTP_FORBIDDEN = 403;
 const HTTP_CONFLICT = 409;
 const HTTP_SERVER_ERROR_MIN = 500;
 const STATUS_UNREACHABLE = 0;
@@ -112,8 +112,7 @@ function decisionWithoutHandoff(result: CoordinatorResult | undefined, acceptsCa
   const pending = userAction === undefined ? deployPendingFrom(result) : undefined;
   const deploy = pending === undefined ? {} : { deployPending: pending };
   if (!acceptsCause) {
-    const withSteps = userAction === undefined ? reason : `${reason}\n\nSteps for Kevin:\n${userAction}`;
-    return { kind: 'blocked', reason: withSteps, fromCoordinator: true, ...deploy, ...retro };
+    return { kind: 'blocked', reason: withSteps(reason, userAction), fromCoordinator: true, ...deploy, ...retro };
   }
   if (userAction !== undefined) return { kind: 'blocked', reason, cause: 'user_input', userAction, fromCoordinator: true, ...retro };
   if (result.blocker_cause === undefined) return { kind: 'blocked', reason, fromCoordinator: true, ...deploy, ...retro };
@@ -122,6 +121,10 @@ function decisionWithoutHandoff(result: CoordinatorResult | undefined, acceptsCa
 }
 
 const COMMIT_ID = /^[0-9a-f]{7,40}$/;
+
+function withSteps(reason: string, userAction: string | undefined): string {
+  return userAction === undefined ? reason : `${reason}\n\nSteps for Kevin:\n${userAction}`;
+}
 
 function hasOtherWorkLeft(result: CoordinatorResult): boolean {
   return [result.proposal, result.choice, result.partly_unread].some((left) => left !== undefined);
@@ -154,7 +157,6 @@ function operatorReleaseAction(commit: string): string {
 function blockedResolution(decision: Extract<Decision, { kind: 'blocked' }>): Record<string, unknown> {
   if (decision.handedOff === true) return { owner: 'user', action: HANDOFF_ACTION };
   if (decision.releaseCommit !== undefined) return { owner: 'external_party', action: operatorReleaseAction(decision.releaseCommit) };
-  if (decision.userAction !== undefined) return { owner: 'user', action: USER_STEPS_ACTION, user_action: decision.userAction };
   if (decision.cause === AWAITING_RELEASE_CAUSE) return AWAITING_RELEASE_RESOLUTION;
   return REVIEW_RESOLUTION;
 }
@@ -261,7 +263,7 @@ export function ticketHolds(state: TicketState, decision: Decision, redact: (tex
   }
   if (decision.kind !== 'blocked') return false;
   if (decision.resultsWait !== undefined && state.ticket.status === WAITING_STATUS) return true;
-  return state.ticket.status === 'blocked' && state.blocker?.reason === redact(decision.reason);
+  return state.ticket.status === 'blocked' && state.blocker?.reason === redact(withSteps(decision.reason, decision.userAction));
 }
 
 function blockedPatch(cause: string, reason: string, resolution: Record<string, unknown> = REVIEW_RESOLUTION): Record<string, unknown> {
@@ -271,7 +273,7 @@ function blockedPatch(cause: string, reason: string, resolution: Record<string, 
 function ticketPatchFor(decision: Decision): Record<string, unknown> | undefined {
   if (decision.kind === 'done') return { status: 'done', blocker: null, result: formatDoneResult(decision.result) };
   if (decision.kind === 'blocked' && decision.deployRetry !== undefined) return blockedPatch(EXTERNAL_SYSTEM_CAUSE, decision.reason, { owner: 'agent', action: DEPLOY_RETRY_ACTION });
-  if (decision.kind === 'blocked') return blockedPatch(decision.cause ?? DEFAULT_BLOCKED_CAUSE, decision.reason, blockedResolution(decision));
+  if (decision.kind === 'blocked') return blockedPatch(decision.cause ?? DEFAULT_BLOCKED_CAUSE, withSteps(decision.reason, decision.userAction), blockedResolution(decision));
   if (decision.kind === 'setup_failed') return blockedPatch('access_environment', setupFailureReason(decision.message, decision.outage));
   if (decision.kind === 'timed_out') return blockedPatch('resource', decision.reason);
   if (decision.kind === 'healing_blocked') return blockedPatch('resource', healingBlockReason(decision.reason));
@@ -307,25 +309,39 @@ async function updateOnce(wb: FinalizeTarget['wb'], ticketId: string, patchOf: P
   }
 }
 
-function stoppedBlocker(target: FinalizeTarget, reason: string): Record<string, unknown> {
-  return { cause: STOPPED_CAUSE, reason: target.redact(`Run stopped: ${reason}`), resolution: STOPPED_RESOLUTION };
+function stoppedReason(target: FinalizeTarget, reason: string): string {
+  return target.redact(`Run stopped: ${reason}`);
 }
 
-export async function blockUnclaimedStopped(target: FinalizeTarget, reason: string): Promise<void> {
-  await updateWithRetry(target, (ticket) => {
-    if (ticket.status !== 'ready') throw new Error(`ticket ${target.ticketId} had already moved on to ${ticket.status}, so it was not blocked`);
-    return { status: 'blocked', blocker: stoppedBlocker(target, reason) };
-  });
-}
-
-async function blockStopped(target: FinalizeTarget, reason: string): Promise<void> {
-  const blocker = stoppedBlocker(target, reason);
-  try {
-    await updateWithRetry(target, { status: 'blocked', blocker });
-  } catch {
-    if (target.claimToken === undefined) return;
-    await target.wb.release(target.ticketId, target.claimToken, target.redact(reason), blocker);
+async function writeStopped(target: FinalizeTarget, stopped: string, byKevin: boolean, write: BlockerWriter): Promise<void> {
+  if (!byKevin) {
+    await write(staysStoppedBlocker(stopped, new Date()));
+    return;
   }
+  await recordKevinHold({ kevinHold: target.wb.kevinHold, write, ticketId: target.ticketId, reason: stopped, action: STOP_ACTION });
+}
+
+export async function blockUnclaimedStopped(target: FinalizeTarget, reason: string, byKevin: boolean): Promise<void> {
+  const requireReady = (ticket: WorkbenchTicket): void => {
+    if (ticket.status !== 'ready') throw new Error(`ticket ${target.ticketId} had already moved on to ${ticket.status}, so it was not blocked`);
+  };
+  requireReady(await target.wb.getTicket(target.ticketId));
+  await writeStopped(target, stoppedReason(target, reason), byKevin, (blocker) => updateWithRetry(target, (ticket) => {
+    requireReady(ticket);
+    return { status: 'blocked', blocker };
+  }));
+}
+
+async function blockStopped(target: FinalizeTarget, reason: string, byKevin: boolean): Promise<void> {
+  const stopped = stoppedReason(target, reason);
+  await writeStopped(target, stopped, byKevin, async (blocker) => {
+    try {
+      await updateWithRetry(target, { status: 'blocked', blocker });
+    } catch (error) {
+      if (target.claimToken !== undefined) await target.wb.release(target.ticketId, target.claimToken, target.redact(reason), blocker);
+      else if (error instanceof WorkbenchError && error.status === HTTP_FORBIDDEN) throw error;
+    }
+  });
 }
 
 const STEPS_QUESTION_OPTIONS = ['Steps done: move the ticket back to Ready', 'Not doing these steps'];
@@ -435,7 +451,7 @@ async function writePlainDecision(target: FinalizeTarget, decision: Decision): P
     return;
   }
   if (decision.kind === 'limit_hit' && target.claimToken !== undefined) await releaseWithRetry(target, target.claimToken, LIMIT_RELEASE_REASON);
-  if (decision.kind === 'stopped') await blockStopped(target, decision.reason);
+  if (decision.kind === 'stopped') await blockStopped(target, decision.reason, decision.byKevin !== false);
   if (decision.kind === RELEASE_STOP_OUTCOME && target.claimToken !== undefined) await releaseWithRetry(target, target.claimToken, target.redact(decision.reason));
   if (decision.kind === 'requeued' && target.claimToken !== undefined) await releaseWithRetry(target, target.claimToken, target.redact(requeueReason(decision.reason)));
 }

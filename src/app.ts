@@ -423,7 +423,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   });
   void outbox.flush();
   const workbenchFor = (agent: string): ReturnType<typeof createWorkbenchClient> =>
-    recordingOwnerMessage(recordingOwnVersions(createWorkbenchClient({ baseUrl: config.workbenchUrl, agent, fetch: deps.fetch, token: workbenchToken, waitUrl: config.publicUrl }), db, () => new Date()), db, redactor, () => new Date());
+    recordingOwnerMessage(recordingOwnVersions(createWorkbenchClient({ baseUrl: config.workbenchUrl, agent, fetch: deps.fetch, token: workbenchToken, waitUrl: config.publicUrl, kevinTelegramId: String(config.telegramOwnerId), ...(approveToken === undefined ? {} : { approveToken }) }), db, () => new Date()), db, redactor, () => new Date());
   const authCutover = createAuthCutoverSource({
     store: sqliteAuthCutoverStore(db),
     isAbsent: (error) => error instanceof WorkbenchError && error.status === HTTP_NOT_FOUND,
@@ -1074,6 +1074,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       db,
       redactor,
       workbench: triageWorkbench,
+      questions: createWorkbenchQuestionClient({ baseUrl: config.workbenchUrl, agent: 'bullpen', fetch: deps.fetch, token: workbenchToken }),
       authCutover,
       capability: capabilityConfig,
       reroute,

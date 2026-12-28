@@ -61,6 +61,20 @@ test('BULLPEN-650: closing and reopening only use status moves Workbench allows'
   }
 });
 
+test('BENCH-309: reopening restores Kevin\'s block as his hold, and only Kevin\'s own close lifts one', async () => {
+  const h = setup('blocked');
+  const held: string[] = [];
+  h.deps.workbench.kevinHold = {
+    place: async (id) => { held.push(`place ${id}`); h.ticket.status = 'blocked'; return true; },
+    lift: async (id, version) => { held.push(`lift ${id}`); return version; },
+  };
+  await h.close('done');
+  assert.deepEqual(held, []);
+  assert.equal(await reopenClosed(h.deps, 'T-1'), 'T-1 reopened as blocked');
+  await closeWithRecord(h.deps, await h.deps.workbench.getTicketState('T-1'), { status: 'cancelled', actor: 'kevin', reason: 'no' }, 'Reason.');
+  assert.deepEqual(held, ['place T-1', 'lift T-1']);
+});
+
 test('BULLPEN-650: a half-done reopen is kept from triage and finishes on the next ask', async () => {
   for (const [name, lost, edited] of [['refused second write', 'blocked', false], ['lost reply to the first write', 'needs_spec', false], ['a later edit', 'blocked', true]] as const) {
     let down = false;

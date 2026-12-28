@@ -1100,22 +1100,22 @@ export class Supervisor {
     }
   }
 
-  async stop(runId: string, reason: string): Promise<void> {
+  async stop(runId: string, reason: string, byKevin = true): Promise<void> {
     const owing = this.retrying.get(runId) ?? this.active.get(runId);
-    if (owing?.openRouterRetry !== undefined && owing.apiCreditUsedUp && reason !== SHUTDOWN_REASON) return this.stopOwingRetry(owing, reason);
+    if (owing?.openRouterRetry !== undefined && owing.apiCreditUsedUp && reason !== SHUTDOWN_REASON) return this.stopOwingRetry(owing, reason, byKevin);
     const run = this.requireRun(runId);
     if (reason !== SHUTDOWN_REASON && run.coordinatorEnded) throw new Error(`too late to stop run ${runId}: its coordinator has ended and Bullpen is delivering the result. Nothing was stopped`);
-    this.terminate(run, reason === SHUTDOWN_REASON ? { kind: 'shutdown' } : { kind: 'stopped', reason });
+    this.terminate(run, reason === SHUTDOWN_REASON ? { kind: 'shutdown' } : { kind: 'stopped', reason, byKevin });
     await run.finished;
   }
 
-  private async stopOwingRetry(run: ActiveRun, reason: string): Promise<void> {
+  private async stopOwingRetry(run: ActiveRun, reason: string, byKevin: boolean): Promise<void> {
     run.openRouterRetry = undefined;
     this.retrying.delete(run.runId);
     await run.finished;
     const target = { wb: run.wb, ticketId: run.ticketId, claimToken: undefined, redact: (text: string): string => this.deps.redactor.redact(text), retryDelayMs: this.finalizeBackoffMs };
     try {
-      await blockUnclaimedStopped(target, reason);
+      await blockUnclaimedStopped(target, reason, byKevin);
     } catch (error) {
       this.runEvent(run, 'error', { runId: run.runId, stage: 'stop', message: errorMessage(error) });
       throw error;

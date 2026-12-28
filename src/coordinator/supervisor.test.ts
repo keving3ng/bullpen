@@ -302,7 +302,7 @@ test('blocker_cause counts only for the self-deploy project; elsewhere the cause
   }
   const selfCases: Array<[Record<string, unknown>, Record<string, unknown>]> = [
     [{ blocker_cause: 'dependency' }, { cause: 'dependency', resolution: { owner: 'agent', action: 'ships with next self-deploy' } }],
-    [{ blocker_cause: 'verification', user_action: '1. Tap Approve\n2. Reply done' }, { cause: 'user_input', resolution: { owner: 'user', action: 'Do the numbered steps in user_action, then move the ticket back to Ready', user_action: '1. Tap Approve\n2. Reply done' } }],
+    [{ blocker_cause: 'verification', user_action: '1. Tap Approve\n2. Reply done' }, { cause: 'user_input', resolution: { owner: 'agent', action: 'Leon reviews' } }],
   ];
   for (const [extra, expected] of selfCases) {
     const self = makeHarness({ overpourDeploy: SELF_DEPLOY_PROJECT_DEPLOY, missingSecrets: ['keg-token-bullpen'], fixture: 'stream-ok.jsonl', result: { status: 'blocked', summary: 'Waiting', evidence: {}, blocker_reason: 'merged', ...extra } });
@@ -487,6 +487,17 @@ test('a 409 landing after stop still wins: outcome lost_claim, zero Workbench wr
   assert.equal(row?.['status'], 'lost_claim');
   assert.equal(row?.['outcome'], 'lost_claim');
 });
+
+for (const [byKevin, owner] of [[true, 'user'], [false, 'agent']] as const) {
+  test(`BENCH-309: a stopped run's block is ${owner}-owned when the stop ${byKevin ? 'is' : 'is not'} Kevin's and no hold can be recorded`, async () => {
+    const h = makeHarness({ fixture: 'stream-ok.jsonl', delayMs: 10_000 });
+    const runId = (await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH })).runId ?? '';
+    await waitFor(() => h.spawns.length === 1);
+    await h.sup.stop(runId, 'enough', byKevin);
+    const patch = h.wbCalls.filter((c) => c.method === 'updateTicket').at(-1)?.args[2] as { blocker: { resolution: { owner: string } } };
+    assert.equal(patch.blocker.resolution.owner, owner);
+  });
+}
 
 test('other heartbeat errors are logged and the run continues', async () => {
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: 150, heartbeatError: 503 });

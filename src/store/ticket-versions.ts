@@ -20,8 +20,23 @@ export function recordingOwnVersions(client: WorkbenchClient, db: DatabaseSync, 
       noteOwnVersion(db, id, ticket.version, now());
     } catch {}
   };
+  const { kevinHold } = client;
   return {
     ...client,
+    ...(kevinHold === undefined ? {} : {
+      kevinHold: {
+        async place(id: string, reason: string, action: string) {
+          const placed = await kevinHold.place(id, reason, action);
+          await reread(id);
+          return placed;
+        },
+        async lift(id: string, version: number) {
+          const lifted = await kevinHold.lift(id, version);
+          noteOwnVersion(db, id, lifted, now());
+          return lifted;
+        },
+      },
+    }),
     async createTicket(input) {
       const ticket = await client.createTicket(input);
       note(ticket);

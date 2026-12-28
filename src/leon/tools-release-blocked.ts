@@ -5,6 +5,7 @@ import { appendEvent } from '../store/events.js';
 import { kevinAnswerOf, whenOnKevinsList } from '../off-kevin-list.js';
 import { answerAllows, isReleaseYes } from './kevin-words.js';
 import { liftElsewhereHold, releaseRefusal } from './ticket-decisions.js';
+import { liftedVersion } from '../kevin-hold.js';
 import { isTypedByKevin } from './turn-context.js';
 import { defineTool, LEON_ACTOR } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
@@ -43,7 +44,8 @@ export function buildReleaseBlockedTool(deps: LeonToolDeps): SdkMcpToolDefinitio
       const refusal = releaseRefusal(state, deps.projects);
       if (refusal !== undefined) return refuse(id, refusal, `refused: ${id} stays as it is: ${refusal}`);
       const said = kevinAnswerOf(deps.redactor, origin, words);
-      await deps.workbench.updateTicket(id, state.ticket.version, { status: 'ready', blocker: null, ...whenOnKevinsList(state, said) });
+      const version = await liftedVersion(deps.workbench, state.ticket);
+      await deps.workbench.updateTicket(id, version, { status: 'ready', blocker: null, ...whenOnKevinsList(state, said) });
       liftElsewhereHold(deps.db, deps.redactor, id, deps.now?.() ?? new Date());
       const day = (deps.now?.() ?? new Date()).toISOString().slice(0, 10);
       let commented = true;

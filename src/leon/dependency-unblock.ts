@@ -90,7 +90,7 @@ async function unblockOne(deps: DependencyUnblockDeps, candidate: WorkbenchTicke
 
 async function handBackCancelled(deps: DependencyUnblockDeps, ticket: WorkbenchTicket, request: string): Promise<undefined> {
   const reason = `Keg's change request ${request} was cancelled, so this ticket's deploy cannot pass by itself.`;
-  const resolution = { owner: 'user', action: 'File the configuration change with Keg again or decide what to do, then move the ticket back to Ready', task_id: request };
+  const resolution = { owner: 'agent', action: 'Leon reviews' };
   await deps.workbench.updateTicket(ticket.id, ticket.version, { status: BLOCKED_STATUS, blocker: { cause: 'user_input', reason, resolution } });
   appendEvent(deps.db, deps.redactor, {
     actor: ACTOR, kind: 'ticket_decision', ticket: ticket.id,

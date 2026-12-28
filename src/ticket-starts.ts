@@ -4,6 +4,7 @@ import type { KegTicketStartsClient, TicketStart } from './clients/keg-ticket-st
 import type { WorkbenchClient, WorkbenchTicket } from './clients/workbench.js';
 import type { Notice, NoticeButton } from './messaging/notifier.js';
 import { offerStartButtons } from './messaging/ask-buttons.js';
+import { recordKevinHold } from './kevin-hold.js';
 import { START_NOW_OPTION } from './outside-answers.js';
 import { openListedTickets, UNANSWERED_STATES } from './messaging/decision-queue.js';
 import { appendEvent } from './store/events.js';
@@ -60,11 +61,7 @@ function typedStartRef(project: string): string {
   return `start-list:${project}`;
 }
 
-const DENIED_BLOCKER = {
-  cause: 'user_input',
-  reason: START_DENIED_REASON,
-  resolution: { owner: 'user', action: 'Move the ticket back to Ready to be asked again' },
-};
+const DENIED_ACTION = 'Move the ticket back to Ready to be asked again';
 const READY_STATUS = 'ready';
 const STARTS_ACTOR = 'ticket-starts';
 
@@ -79,7 +76,7 @@ export interface TicketStartGateDeps {
   db: DatabaseSync;
   redactor: Redactor;
   keg: KegTicketStartsClient;
-  workbench: Pick<WorkbenchClient, 'getTicket' | 'updateTicket'>;
+  workbench: Pick<WorkbenchClient, 'getTicket' | 'updateTicket' | 'kevinHold'>;
   now: () => Date;
 }
 
@@ -141,7 +138,10 @@ export function createTicketStartGate(deps: TicketStartGateDeps): TicketStartGat
   async function applyDenial(row: TicketStartRow, decidedBy: string | undefined): Promise<void> {
     const ticket = await workbench.getTicket(row.ticket);
     const blocks = ticket.status === READY_STATUS && ticketFingerprint(ticket) === row.fingerprint;
-    if (blocks) await workbench.updateTicket(ticket.id, ticket.version, { status: 'blocked', blocker: DENIED_BLOCKER });
+    if (blocks) {
+      const write = (blocker: Record<string, unknown>): Promise<unknown> => workbench.updateTicket(ticket.id, ticket.version, { status: 'blocked', blocker });
+      await recordKevinHold({ kevinHold: workbench.kevinHold, write, ticketId: ticket.id, reason: START_DENIED_REASON, action: DENIED_ACTION });
+    }
     closeTicketStart(db, row.id, now());
     logStart(row.ticket, row.id, blocks ? 'denied' : 'denied_ticket_changed', decidedBy);
   }

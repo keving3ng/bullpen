@@ -210,7 +210,8 @@ async function closeTicket(deps: LeonToolDeps, origin: TurnOrigin, input: Update
   if (state.claimActive === true) return 'refused: an agent holds this ticket; stop it first';
   if (state.ticket.version !== input.version) return `refused: ${input.id} is at version ${state.ticket.version}; read it again`;
   const offKevinList = closeGrounds(deps.redactor, origin, state.ticket.id, status, input.reason);
-  await closeWithRecord(closeDeps(deps), state, { status, actor: 'leon', reason: input.reason, offKevinList }, `Reason: ${input.reason}.`);
+  const kevinNamedIt = origin.kind === 'kevin_telegram' && namesTicket(origin.text, input.id);
+  await closeWithRecord(closeDeps(deps), state, { status, actor: 'leon', reason: input.reason, offKevinList, kevinSaid: kevinNamedIt }, `Reason: ${input.reason}.`);
   return `${input.id} closed as ${status}; reopen_ticket undoes it`;
 }
 

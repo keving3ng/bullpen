@@ -70,6 +70,7 @@ export interface TriageWrite {
   held?: true;
   version: number;
   textFingerprint: string;
+  channel?: 'workbench';
 }
 
 export function recordTriaged(db: DatabaseSync, redactor: Redactor, ticket: TriagedTicket, decision: TriageDecision, write: TriageWrite): void {
@@ -80,7 +81,7 @@ export function recordTriaged(db: DatabaseSync, redactor: Redactor, ticket: Tria
     ticket: ticket.ticketId,
     payload: {
       ticket: ticket.ticketId, project: ticket.projectId, action: write.held === true ? HELD_ACTION : decision.action, fields: write.fields, commented: write.commented,
-      version: write.version, textFingerprint: write.textFingerprint, ...decisionDetail(decision),
+      version: write.version, textFingerprint: write.textFingerprint, ...decisionDetail(decision), ...(write.channel === undefined ? {} : { channel: write.channel }),
     },
   });
 }
@@ -184,7 +185,7 @@ export function triageTotalsSince(db: DatabaseSync, since: Date, now: Date): Tri
 
 function blockedQuestionOf(id: number, ticket: string, payload: Record<string, unknown>): BlockedQuestion | undefined {
   const options = payload['options'];
-  if (payload['action'] !== 'blocked' || !Array.isArray(options) || payload['toKevin'] === false) return undefined;
+  if (payload['action'] !== 'blocked' || !Array.isArray(options) || payload['toKevin'] === false || payload['channel'] === 'workbench') return undefined;
   const version = payload['version'];
   return {
     eventId: id, ticket, question: stringOf(payload['question']), options: options.map(String), provenance: payload['provenance'] === true,

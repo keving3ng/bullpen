@@ -87,7 +87,7 @@ test('BULLPEN-525: a stopped run rebuilds as stopped with its saved decision, an
     const run: RecordedRun = { h, runId, records: [...first, fixtureRecords('stream-ok.jsonl', 143)] };
     for (const keepDecision of [true, false]) {
       const rebuilt = rebuildSaved(savedUpTo(run, attempts, run.records.at(-1)?.length ?? 0, keepDecision), run);
-      assert.deepEqual(rebuilt.kind === 'coordinator_decided' && asSaved(rebuilt.decision), { kind: 'stopped', reason: 'Kevin said so' }, `${label}, decision saved: ${keepDecision}`);
+      assert.deepEqual(rebuilt.kind === 'coordinator_decided' && asSaved(rebuilt.decision), { kind: 'stopped', reason: 'Kevin said so', byKevin: true }, `${label}, decision saved: ${keepDecision}`);
     }
   }
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: 5_000 });

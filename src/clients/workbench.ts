@@ -142,6 +142,48 @@ export interface WorkbenchClientOptions {
   token?: string;
   retryDelaysMs?: readonly number[];
   waitUrl?: string;
+  approveToken?: string;
+  kevinTelegramId?: string;
+}
+
+export interface KevinHoldClient {
+  place(id: string, reason: string, action: string): Promise<boolean>;
+  lift(id: string, version: number): Promise<number>;
+}
+
+const HOLD_UNAVAILABLE_STATUSES: readonly number[] = [403, 404];
+
+function isHoldUnavailable(error: unknown): boolean {
+  return error instanceof WorkbenchError && HOLD_UNAVAILABLE_STATUSES.includes(error.status);
+}
+
+function kevinHoldClient(opts: WorkbenchClientOptions): KevinHoldClient | undefined {
+  const { approveToken, kevinTelegramId } = opts;
+  if (approveToken === undefined || kevinTelegramId === undefined) return undefined;
+  const approved = { ...opts, token: approveToken };
+  const post = (path: string, body: JsonRecord): Promise<unknown> =>
+    retriedRequest(approved, () => workbenchRequest(approved, 'POST', path, { ...body, telegram_user_id: kevinTelegramId }), isWorkbenchUnreachable);
+  return {
+    async place(id, reason, action) {
+      try {
+        await post('/api/boardroom/holds', { task_id: id, reason, action });
+        return true;
+      } catch (error) {
+        if (!isHoldUnavailable(error)) throw error;
+        console.warn(`${id}: Workbench did not record Kevin's hold: ${String(error)}`);
+        return false;
+      }
+    },
+    async lift(id, version) {
+      try {
+        return ticketFromJson(await post('/api/boardroom/holds/lift', { task_id: id, version })).version;
+      } catch (error) {
+        if (!isHoldUnavailable(error)) throw error;
+        console.warn(`${id}: Workbench did not lift Kevin's hold: ${String(error)}`);
+        return version;
+      }
+    },
+  };
 }
 
 export const WORKBENCH_RETRY_DELAYS_MS: readonly number[] = [2_000, 5_000];
@@ -158,6 +200,7 @@ function isCreateRetryable(error: unknown): boolean {
 }
 
 export interface WorkbenchClient {
+  kevinHold?: KevinHoldClient;
   listReady(projectId: string): Promise<WorkbenchTicket[]>;
   listProjects(): Promise<WorkbenchProject[]>;
   listTasks(projectId: string, status: TaskListStatus): Promise<WorkbenchTaskDetail[]>;
@@ -843,7 +886,9 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
   const taskPath = (id: string): string => `/api/tasks/${encodeURIComponent(id)}`;
   const documentPath = (id: string): string => `/api/documents/${encodeURIComponent(id)}`;
 
+  const kevinHold = kevinHoldClient(opts);
   return {
+    ...(kevinHold === undefined ? {} : { kevinHold }),
     async listReady(projectId) {
       return (await listTaskPages(projectId, 'ready')).map(ticketFromJson);
     },
