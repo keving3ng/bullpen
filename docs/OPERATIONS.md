@@ -1288,6 +1288,9 @@ A queued run names its launcher: jonas claims only runs that name none, beckwith
 beckwith run gets the project memory notes only; shared notes it returns are dropped, and so are its commits (a run
 that was sent none and returns some is blocked). Project notes and the result file are still accepted.
 
+A beckwith run that has sent nothing for 2 h 20 min (the launcher's 2 h 10 min container lifetime plus 10 minutes) is
+recorded lost, which frees its ticket with no operator step. Jonas runs are unchanged (BULLPEN-658).
+
 ## Data layout (`/data`, persistent volume)
 
 | Path | Owner / mode | Contents |

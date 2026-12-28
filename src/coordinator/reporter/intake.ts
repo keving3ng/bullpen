@@ -10,6 +10,7 @@ import {
   listAgentRecordJson,
   listUnexitedStartedRunIds,
   recordAgentRunLost,
+  recordSilentAgentRunsLost,
   recordUnstartedAgentRunsLost,
   requestAgentRunStop,
   saveAgentRecords,
@@ -26,7 +27,7 @@ import { MAX_STDERR_CHARS } from '../attempt.js';
 import { acceptRecords, agentRecordSchema, batchSchema, CONTRACT_VERSION, jobSchema, jobSecretForms } from './contract.js';
 import type { AgentRecord, Job } from './contract.js';
 import { redactFiles } from './files.js';
-import { BECKWITH, confineFiles, confineJob, targetOfLauncher } from './launchers.js';
+import { BECKWITH, BECKWITH_SILENT_MS, BECKWITH_SILENT_REASON, confineFiles, confineJob, targetOfLauncher } from './launchers.js';
 
 const MAX_CONTROL_BYTES = 64 * 1024;
 const MAX_RECORDS_BYTES = 32 * 1024 * 1024;
@@ -177,6 +178,10 @@ function stateOf(run: AgentRunRow): AgentRunState {
   return 'running';
 }
 
+function loseSilentRuns(context: Context): void {
+  recordSilentAgentRunsLost(context.db, BECKWITH, new Date(context.now().getTime() - BECKWITH_SILENT_MS), BECKWITH_SILENT_REASON);
+}
+
 async function claim(context: Context, request: IncomingMessage): Promise<object> {
   const launcherId = authenticateLauncher(context, request);
   const body = parseBody(claimSchema, await readContractBody(request, MAX_CONTROL_BYTES));
@@ -184,6 +189,7 @@ async function claim(context: Context, request: IncomingMessage): Promise<object
   if (body.releasedImage !== undefined) context.readyPolls.set(launcherId, context.now().getTime());
   const containerToken = newToken();
   const run = inTransaction(context.db, () => {
+    loseSilentRuns(context);
     loseVanishedRuns(context.db, launcherId, body.activeRunIds);
     const found = findClaimableAgentRun(context.db, { launcherId, target: targetOfLauncher(launcherId) }, body.activeRunIds);
     const imageDigest = body.releasedImage ?? found?.imageDigest;
@@ -321,6 +327,7 @@ async function serve(context: Context, request: IncomingMessage, response: Serve
 }
 
 function readRun(context: Context, runId: string, afterSeq: number): AgentRun | undefined {
+  loseSilentRuns(context);
   const run = findAgentRun(context.db, runId);
   if (run === undefined) return undefined;
   const { imageDigest, launcherId, ackedThrough, lostReason } = run;

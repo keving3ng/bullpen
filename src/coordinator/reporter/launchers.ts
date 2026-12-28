@@ -4,6 +4,11 @@ import type { Files, Note } from './files.js';
 export const JONAS = 'jonas';
 export const BECKWITH = 'beckwith';
 
+const BECKWITH_LIFETIME_MS = (2 * 60 + 10) * 60_000;
+const SILENCE_GRACE_MS = 10 * 60_000;
+export const BECKWITH_SILENT_MS = BECKWITH_LIFETIME_MS + SILENCE_GRACE_MS;
+export const BECKWITH_SILENT_REASON = 'beckwith was silent for longer than its containers can live';
+
 export function targetOfLauncher(launcherId: string): string | undefined {
   return launcherId === JONAS ? undefined : launcherId;
 }

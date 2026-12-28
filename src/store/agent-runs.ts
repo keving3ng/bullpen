@@ -151,6 +151,12 @@ export function recordAgentRunLost(db: DatabaseSync, id: string, reason: string)
   db.prepare('UPDATE agent_runs SET lost_reason = ? WHERE id = ? AND lost_reason IS NULL AND exited = 0').run(reason, id);
 }
 
+export function recordSilentAgentRunsLost(db: DatabaseSync, target: string, silentSince: Date, reason: string): void {
+  db.prepare(
+    'UPDATE agent_runs SET lost_reason = ? WHERE launcher_target = ? AND exited = 0 AND lost_reason IS NULL AND COALESCE((SELECT MAX(received_at) FROM agent_run_records WHERE run_id = agent_runs.id), queued_at) < ?',
+  ).run(reason, target, silentSince.toISOString());
+}
+
 export interface ReceivedRecords {
   records: readonly StoredAgentRecord[];
   ackedThrough: number;
