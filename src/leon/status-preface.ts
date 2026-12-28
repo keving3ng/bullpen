@@ -4,6 +4,8 @@ import { listActiveHolds } from '../store/holds.js';
 import { queueView } from '../messaging/decision-queue.js';
 import { listRecentRuns } from '../store/runs.js';
 import { fenceUntrusted } from '../untrusted.js';
+import { foreignClaimsLines } from './foreign-claims.js';
+import type { ForeignClaim } from './foreign-claims.js';
 
 export const STATUS_RECENT_RUNS = 5;
 export const STATUS_RECENT_NOTICES = 5;
@@ -89,7 +91,7 @@ function credentialPauseSection(db: DatabaseSync, now: Date): string {
   return `GitHub credential PAUSED: ${reason}. Starts bounce back to Ready until Kevin replaces it; say this, not the usage pacer, when asked why a start did not run.`;
 }
 
-export function bullpenStatusPreface(db: DatabaseSync, projectNames: readonly string[], kevinSince: string | undefined, now: Date = new Date()): string {
+export function bullpenStatusPreface(db: DatabaseSync, projectNames: readonly string[], kevinSince: string | undefined, now: Date = new Date(), foreignClaims: readonly ForeignClaim[] = []): string {
   return [
     'Bullpen status, read from its database just now. It is current: trust it over anything earlier in this conversation, and check the queue of every project (list_queue takes one project) before saying a queue is empty.',
     `Managed projects: ${projectNames.join(', ')}.`,
@@ -99,5 +101,6 @@ export function bullpenStatusPreface(db: DatabaseSync, projectNames: readonly st
     holdsSection(db, now),
     decisionQueueSection(db, now),
     credentialPauseSection(db, now),
+    ...foreignClaimsLines(foreignClaims),
   ].join('\n');
 }

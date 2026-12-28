@@ -29,6 +29,8 @@ import { errorMessage, isRecord } from '../errors.js';
 import { SerialQueue, sleep, sleepUnlessAborted } from '../async.js';
 import { localRuns, overallFull, repoFull } from '../repo-limit.js';
 import { endedUndoneRecently } from './retry-wait.js';
+import { foreignClaimsLines, readForeignClaims } from '../leon/foreign-claims.js';
+import type { ForeignClaim, ForeignClaimsReader } from '../leon/foreign-claims.js';
 
 export interface HeartbeatSnapshot {
   ready: ReadyCandidate[];
@@ -59,6 +61,7 @@ export interface HeartbeatDeps extends ReadyCandidateDeps {
   inferOrdering?: (only?: readonly string[]) => Promise<void>;
   release?: { tick(): Promise<void> };
   outages?: () => string[];
+  foreignClaims?: ForeignClaimsReader;
   reportOkrs?: () => Promise<void>;
   stopping?: AbortSignal;
   dispatchDebounceMs?: number;
@@ -479,6 +482,7 @@ const NO_HOLDS: WakeHolds = { holds: [], tz: 'UTC' };
 
 export function buildWakePrompt(
   changes: HeartbeatChange[], snapshot: HeartbeatSnapshot, reason: WakeReason = 'heartbeat', holds: WakeHolds = NO_HOLDS, started: AutoStart[] = [],
+  foreignClaims: readonly ForeignClaim[] = [],
 ): string {
   const admissible = snapshot.ready.filter((candidate) => candidate.verdict === 'admissible');
   const capped = snapshot.ready.filter((candidate) => candidate.verdict === 'capped');
@@ -498,6 +502,7 @@ export function buildWakePrompt(
     ...section('Checks failing 3 or more times in a row:', snapshot.failingChecks),
     ...section('Secrets due for rotation:', snapshot.secretsDue),
     ...section('Docs repos changed since Bullpen\'s last docs check (not by a running docs run; Bullpen never reverts: tell Kevin with notify_kevin):', (snapshot.docsGaps ?? []).map((gap) => fenceUntrusted('repo', gap))),
+    ...(foreignClaims.length === 0 ? [] : ['', ...foreignClaimsLines(foreignClaims)]),
     '',
     WAKE_INSTRUCTIONS,
   ].join('\n');
@@ -882,6 +887,11 @@ function hasNewsForLeon(deps: HeartbeatDeps, changes: readonly HeartbeatChange[]
   return changes.some((change) => !handled.includes(change.kind));
 }
 
+async function heartbeatForeignClaims(deps: HeartbeatDeps): Promise<ForeignClaim[]> {
+  if (deps.foreignClaims === undefined) return [];
+  return readForeignClaims(deps.foreignClaims, (error) => logError(deps, 'foreign_claims', error));
+}
+
 async function beat(deps: HeartbeatDeps, options: HeartbeatOptions): Promise<BeatOutcome> {
   const unblocked = await runUnblockDependencies(deps, options.only);
   const handoffsEnded = await runHandoffRefresh(deps, options.only);
@@ -909,7 +919,8 @@ async function beat(deps: HeartbeatDeps, options: HeartbeatOptions): Promise<Bea
   const deferred = wanted && options.alwaysWake !== true && canJoinNextWake(changes, snapshot, previous, now);
   const shouldWake = wanted && !deferred;
   const holds = { holds: listActiveHolds(deps.db, now), tz: deps.tz };
-  const wokeLeon = shouldWake ? await wakeLeon(deps, buildWakePrompt(changes, snapshot, options.reason, holds, toReport)) : false;
+  const claims = shouldWake ? await heartbeatForeignClaims(deps) : [];
+  const wokeLeon = shouldWake ? await wakeLeon(deps, buildWakePrompt(changes, snapshot, options.reason, holds, toReport, claims)) : false;
   const wakeFailed = shouldWake && !wokeLeon;
   const measure = notStartedMeasure(deps, options.only, p0Beat);
   const explained = withNotStartedReasons(next, measure.notStartedTickets ?? {});

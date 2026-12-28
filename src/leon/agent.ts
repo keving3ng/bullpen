@@ -10,6 +10,8 @@ import type { Redactor } from '../store/redact.js';
 import { LEON_SYSTEM_PROMPT } from './persona.js';
 import { bullpenStatusPreface, lastKevinMessageAt } from './status-preface.js';
 import { LEON_ACTOR } from './tool-kit.js';
+import { readForeignClaims } from './foreign-claims.js';
+import type { ForeignClaim, ForeignClaimsReader } from './foreign-claims.js';
 import type { TurnContext, TurnOrigin } from './turn-context.js';
 import { errorMessage } from '../errors.js';
 import { SerialQueue, abortAfter } from '../async.js';
@@ -72,6 +74,7 @@ export interface LeonDeps {
   turn: TurnContext;
   tz?: string;
   projectNames?: readonly string[];
+  foreignClaims?: ForeignClaimsReader;
   shadow?: Shadow;
 }
 
@@ -295,9 +298,19 @@ export function createLeon(deps: LeonDeps): Leon {
     throw new LeonTurnError(reason, `Leon ${origin.kind} turn failed (${reason})`);
   }
 
-  function kevinTurnPrefaces(): string[] {
+  async function foreignClaims(): Promise<ForeignClaim[]> {
+    if (deps.foreignClaims === undefined) return [];
+    return readForeignClaims(deps.foreignClaims, (error) => {
+      log(LEON_ACTOR, 'warn', { stage: 'foreign_claims', message: errorMessage(error) });
+    });
+  }
+
+  async function kevinTurnPrefaces(): Promise<string[]> {
     const prefaces: string[] = [];
-    if (deps.projectNames !== undefined) prefaces.push(bullpenStatusPreface(deps.db, deps.projectNames, lastKevinMessageAt(deps.db)));
+    if (deps.projectNames !== undefined) {
+      const kevinSince = lastKevinMessageAt(deps.db);
+      prefaces.push(bullpenStatusPreface(deps.db, deps.projectNames, kevinSince, new Date(), await foreignClaims()));
+    }
     const asks = pendingAsksPreface(deps.db, new Date());
     if (asks !== undefined) prefaces.push(asks);
     prefaces.push(KEVIN_REPLY_FORMAT_REMINDER);
@@ -311,7 +324,7 @@ export function createLeon(deps: LeonDeps): Leon {
   }
 
   async function handleNow(text: string, origin: TurnOrigin): Promise<string> {
-    const prefaces = [...clockPreface(origin), ...(origin.kind === 'kevin_telegram' ? kevinTurnPrefaces() : [])];
+    const prefaces = [...clockPreface(origin), ...(origin.kind === 'kevin_telegram' ? await kevinTurnPrefaces() : [])];
     logIncoming(text, origin);
     const prompt = [...prefaces, text].join('\n\n');
     const started = Date.now();

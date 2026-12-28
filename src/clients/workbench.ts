@@ -56,6 +56,8 @@ export type ConfirmedTickets = Record<string, { commits: string[]; asked: AskedT
 export interface WorkbenchTaskDetail extends WorkbenchTicket {
   createdAt: number;
   claimActive: boolean;
+  claimOwner?: string;
+  claimOwnerAuthenticated?: boolean;
   workType: string;
   dependsOn: string[];
   externalSource: boolean;
@@ -392,6 +394,8 @@ function taskDetailFromJson(raw: unknown): WorkbenchTaskDetail {
     ...ticket,
     createdAt: ticket.createdAt ?? 0,
     claimActive: ticket.claimActive === true,
+    ...(stringField(record, 'claim_owner') === '' ? {} : { claimOwner: stringField(record, 'claim_owner') }),
+    ...(record['claim_owner_authenticated'] === true ? { claimOwnerAuthenticated: true } : {}),
     workType: stringField(record, 'work_type'),
     dependsOn: stringList(record['depends_on']).map((id) => id.toUpperCase()),
     externalSource: isExternalSource(record['source']),

@@ -1255,3 +1255,16 @@ test('BULLPEN-657: with the local run limit reached, the queue still starts a ti
   await runHeartbeat(h.deps);
   assert.deepEqual(spy.calls.map((call) => call.ticket), ['P-2']);
 });
+
+test('BULLPEN-343: a heartbeat wake lists an unconfirmed claim, and a failed claim read does not stop the wake', async () => {
+  const h = harness();
+  h.world.ready = { pour: [ticket('P-1', 'pour')] };
+  h.deps.foreignClaims = async () => [{ ticket: 'P-7', title: 'Some work', holder: 'claude-mac', kind: 'unconfirmed' }];
+  assert.equal((await runHeartbeat(h.deps)).wokeLeon, true);
+  assert.match(h.prompts[0] ?? '', /did not confirm against a sign-in[^\n]*\n- P-7 held by /);
+  const failing = harness();
+  failing.world.ready = { pour: [ticket('P-1', 'pour')] };
+  failing.deps.foreignClaims = async () => { throw new Error('workbench down'); };
+  assert.equal((await runHeartbeat(failing.deps)).wokeLeon, true);
+  assert.doesNotMatch(failing.prompts[0] ?? '', /Tickets claimed/);
+});
