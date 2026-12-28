@@ -12,6 +12,7 @@ import { getSelfDeploy, lastSucceededCommit, liveReleaseCommit, SELF_DEPLOY_SERV
 import type { KegConnection } from '../selfdeploy/submit.js';
 import type { Redactor } from '../store/redact.js';
 import type { UsageRowSink } from '../usage/usage-rows.js';
+import { landedTickets } from './landed.js';
 import { mainCommitsSince } from './history.js';
 import { ReleaseJob } from './job.js';
 import { createCloseJudge } from './judge.js';
@@ -32,7 +33,7 @@ export interface ReleaseJobOptions {
   readMinterToken: () => Promise<string | undefined>;
   fetch: typeof fetch;
   trustedGit: GitRunner;
-  workbench: Pick<WorkbenchClient, 'getTicket' | 'getTicketState' | 'updateTicket' | 'createTicket' | 'comment'>;
+  workbench: Pick<WorkbenchClient, 'getTicket' | 'getTicketState' | 'listTasks' | 'updateTicket' | 'createTicket' | 'comment'>;
   isTrustedAnchor: ReleaseJobDeps['isTrustedAnchor'];
   autonomyAllowed: ReleaseJobDeps['autonomyAllowed'];
   notify: (notice: Notice) => Promise<unknown>;
@@ -103,6 +104,10 @@ export function createReleaseJob(options: ReleaseJobOptions): ReleaseJob | undef
     workbench: options.workbench,
     recordLiveRelease: options.recordLiveRelease,
     judge: createCloseJudge({ db: options.db, redactor: options.redactor, git: options.trustedGit, query: options.judgeQuery }),
+    landedAt: async (bundle, head) => {
+      const unfinished = await options.workbench.listTasks(project.workbenchProject, 'active');
+      return landedTickets(options.trustedGit, bundle.dir, head, unfinished.map((ticket) => ticket.id));
+    },
     workbenchProject: project.workbenchProject,
     autonomyAllowed: options.autonomyAllowed,
     ...(options.usageRows === undefined ? {} : { usageRows: options.usageRows }),

@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { isSprintNow } from '../usage/live-limits.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { NEXT_AGENT_NOTE } from '../clients/comment-parts.js';
-import { sleepUnlessAborted } from '../async.js';
+import { sleepUnlessAborted, withTimeoutFallback } from '../async.js';
 import type { KegSelfDeployRow } from '../clients/keg-self-deploys.js';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { ConfirmedTickets, LiveReleaseRecorder, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
@@ -45,6 +45,7 @@ import { LEFT_OPEN_OPTIONS } from './close-on-answer.js';
 import { chooseAnchor, decidedByKeg, KEG_VERDICT_STATES, kegReadiness, releaseTickets, releaseTitle, revertedTickets } from './plan.js';
 import { unknownTicketNotice } from './unknown-notice.js';
 import { recordLive } from './live-record.js';
+import type { LandedTickets } from './landed.js';
 import type { LiveRecordOutcome } from './live-record.js';
 import { activeHold } from '../store/holds.js';
 import { countCloseAttempt, deferredTriesOf, endRelease, finalReleaseOf, latestReleaseOfHead, latestLiveRelease, latestReleaseSince, insertRelease, markSubmitted, newestRefusedId, openRelease, waitsOnInFlight, finishedReleaseIds, blamedFor, liveCandidateOf, recordCandidate, recordHeld, recordFinal, recordFindings, refusedReleases, retryAfter, setCredentialId, unrevokedCredentials, CREDENTIAL_TTL_SECONDS } from './store.js';
@@ -142,6 +143,7 @@ export const FOLLOW_ERROR_LIMIT_MS = 2 * 60 * 60 * 1000;
 export const MAX_DEFERRED_TRIES = 3;
 export const MAX_CLOSE_ATTEMPTS = 5;
 const STOP_POLL_MS = 30_000;
+const LANDED_LIMIT_MS = 5 * 60_000;
 const REQUEST_POLL_MS = 60_000;
 const REQUEST_WATCH_MS = 24 * 60 * 60 * 1000;
 const RELEASE_NOW_REF = 'release:now';
@@ -240,6 +242,7 @@ export interface ReleaseJobDeps {
   workbenchProject: string;
   recordLiveRelease: LiveReleaseRecorder;
   judge?: CloseJudge;
+  landedAt?: (bundle: SeedBundle, head: string) => Promise<LandedTickets>;
   autonomyAllowed: () => Promise<boolean>;
   usageRows?: UsageRowSink;
   isTrustedAnchor: (ticket: WorkbenchTicket) => Promise<boolean>;
@@ -1669,8 +1672,9 @@ export class ReleaseJob {
       this.retryClose(row, outcome);
       return;
     }
+    const landed = triesLeft ? await this.landedFor(row) : undefined;
     const atSend = Object.keys(confirmed).length === 0 ? undefined : await recheckAtSend(this.confirmDeps(row), confirmed);
-    const recorded = await recordLive(deps.recordLiveRelease, { projectId: deps.workbenchProject, releaseId, commit: row.head, shipped: row.commits, confirmed: atSend });
+    const recorded = await recordLive(deps.recordLiveRelease, { projectId: deps.workbenchProject, releaseId, commit: row.head, shipped: row.commits, confirmed: atSend, landed });
     if (recorded.state === 'retry' && triesLeft) {
       this.retryClose(row, outcome, recorded);
       return;
@@ -1687,6 +1691,29 @@ export class ReleaseJob {
     if (!status.description) await this.reportLive(row, selfDeployId);
     endRelease(deps.db, row.id, { state: 'succeeded', reason: `release ${releaseId}`, at: deps.now().toISOString() });
     this.event('deploy', { stage: 'release_live', release: row.id, selfDeployId, releaseId, ...outcome });
+  }
+
+  private async landedFor(row: ReleaseRow): Promise<LandedTickets | undefined> {
+    const { deps } = this;
+    if (deps.landedAt === undefined) return undefined;
+    try {
+      const reading = this.readLanded(deps.landedAt, row.head);
+      const landed = await withTimeoutFallback(reading, LANDED_LIMIT_MS, undefined);
+      if (landed === undefined) this.event('error', { stage: 'release_landed', release: row.id, message: 'reading main took too long' });
+      return landed;
+    } catch (error) {
+      this.event('error', { stage: 'release_landed', release: row.id, message: errorMessage(error) });
+      return undefined;
+    }
+  }
+
+  private async readLanded(landedAt: NonNullable<ReleaseJobDeps['landedAt']>, head: string): Promise<LandedTickets> {
+    const bundle = await this.deps.supervisor.mainBundle(this.deps.projectName);
+    try {
+      return await landedAt(bundle, head);
+    } finally {
+      this.deps.removeBundle(bundle);
+    }
   }
 
   private retryClose(row: ReleaseRow, outcome: CloseOutcome, record?: LiveRecordOutcome): void {

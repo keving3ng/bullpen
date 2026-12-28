@@ -85,6 +85,7 @@ interface FakeTicket {
 
 interface Setup {
   judge?: CloseJudge;
+  landedAt?: ReleaseJobDeps['landedAt'];
   beforeSend?: () => void;
   followPollMs?: number;
   recordFailures?: number[];
@@ -312,6 +313,7 @@ function setup(options: Setup = {}) {
       return closed;
     },
     judge: options.judge ?? (async ({ shipped }) => [...shipped]),
+    ...(options.landedAt === undefined ? {} : { landedAt: options.landedAt }),
     autonomyAllowed: async () => (autonomy.length > 1 ? autonomy.shift() : autonomy[0]) ?? true,
     isTrustedAnchor: async (candidate) => candidate.createdBy === 'human',
     commitsSince: async () => (options.subjects ?? SUBJECTS).map((subject, index) => ({ sha: shaOf(index), subject })),
@@ -2556,11 +2558,15 @@ test('BULLPEN-600: release problem messages are plain words with no hashes, self
   }
 });
 
+const LANDED = { 'BULLPEN-95': { state: 'in_effect' as const, commits: [shaOf(0)] } };
+
 test('BULLPEN-583: a confirmed ticket is dropped when Kevin holds, is asked about or answers it, or it moves, before the record is sent', async () => {
-  const changes: Array<[string, 'judging' | 'sending', (h: ReturnType<typeof setup>, tickets: Record<string, FakeTicket>) => void]> = [
+  const changes: Array<[string, 'judging' | 'reading' | 'sending', (h: ReturnType<typeof setup>, tickets: Record<string, FakeTicket>) => void]> = [
     ['a hold placed while judging', 'judging', (h) => upsertHold(h.db, { ticket: 'BULLPEN-95', reason: 'wait', setBy: 'kevin', setAt: START.toISOString(), untilIso: undefined })],
     ['a hold placed as the record goes out', 'sending', (h) => upsertHold(h.db, { ticket: 'BULLPEN-95', reason: 'wait', setBy: 'kevin', setAt: START.toISOString(), untilIso: undefined })],
     ['an answer as the record goes out', 'sending', (h) => appendEvent(h.db, new Redactor(), { actor: 'kevin', kind: 'ticket_decision', ticket: 'BULLPEN-95', payload: { answer: 'No' } })],
+    ['a hold placed while main is read for the landed map', 'reading', (h) => upsertHold(h.db, { ticket: 'BULLPEN-95', reason: 'wait', setBy: 'kevin', setAt: START.toISOString(), untilIso: undefined })],
+    ['the ticket moved while main is read', 'reading', (_h, tickets) => { tickets['BULLPEN-95'] = { status: 'review' }; }],
     ['the ticket moved while judging', 'judging', (_h, tickets) => { tickets['BULLPEN-95'] = { status: 'review' }; }],
     ['a series ask naming it in its tickets', 'sending', (h) => appendEvent(h.db, new Redactor(), { actor: 'leon', kind: 'ask', payload: { question: 'Drop these?', tickets: ['BULLPEN-95'] } })],
     ['an older ask naming it only in its text', 'sending', (h) => appendEvent(h.db, new Redactor(), { actor: 'leon', kind: 'ask', payload: { question: 'x', series: [{ question: 'Keep\nBULLPEN-95?' }] } })],
@@ -2572,15 +2578,24 @@ test('BULLPEN-583: a confirmed ticket is dropped when Kevin holds, is asked abou
       tickets,
       judge: async ({ shipped }) => { if (when === 'judging') apply(); return [...shipped]; },
       beforeSend: () => { if (when === 'sending') apply(); },
+      landedAt: async () => { if (when === 'reading') apply(); return LANDED; },
     });
     apply = () => change(h, h.tickets);
     await h.beats(3);
     assert.deepEqual(confirmedIn(h.records), ['BULLPEN-127', 'BULLPEN-94'], name);
+    assert.deepEqual(h.records[0]?.landed, LANDED, name);
   }
   const near = setup();
   appendEvent(near.db, new Redactor(), { actor: 'leon', kind: 'ask', payload: { question: 'What about BULLPEN-950?' } });
   await near.beats(3);
   assert.deepEqual(confirmedIn(near.records), ['BULLPEN-127', 'BULLPEN-94', 'BULLPEN-95'], 'BULLPEN-583: a longer ticket code is another ticket');
+});
+
+test('BULLPEN-609: a main that cannot be read never blocks the release record', async () => {
+  const h = setup({ landedAt: async () => { throw new Error('no main'); } });
+  await h.beats(3);
+  assert.deepEqual(h.records.map((record) => record.landed), [undefined]);
+  assert.deepEqual(confirmedIn(h.records), ['BULLPEN-127', 'BULLPEN-94', 'BULLPEN-95']);
 });
 
 test('BULLPEN-697: a reviewer refusal on the API credit records its cost, closes the tier and defers the release instead of refusing it', async () => {
