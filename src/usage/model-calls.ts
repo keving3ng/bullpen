@@ -63,7 +63,7 @@ function modelTokensOf(message: SDKResultMessage): Record<string, ModelTokens> |
 }
 
 function recordUnattributed(usageRows: UsageRowSink, workload: ModelWorkload, message: SDKResultMessage, call: ModelCallPayload | undefined, now: number): void {
-  const common = { key: usageRowKey(message.session_id, null, message.uuid), sessionId: message.session_id, ticketId: null, source: workload, runId: null, attempt: null, recordedAt: new Date(now).toISOString() };
+  const common = { key: usageRowKey(message.session_id, null, message.uuid), sessionId: message.session_id, ticketId: null, source: workload, runId: null, attempt: null, chosenModel: null, recordedAt: new Date(now).toISOString() };
   if (call === undefined) {
     usageRows.record({ ...common, ...unknownUsage(), flags: ['usage_unknown'] });
     return;
@@ -101,7 +101,7 @@ class CallWatch {
     const { sessionId, uuid } = this.opened;
     this.usageRows.record({
       key: usageRowKey(sessionId, null, uuid), sessionId, ticketId: null, source: this.workload,
-      runId: null, attempt: null, ...unknownUsage(), flags: ['interrupted'], recordedAt: new Date(this.now()).toISOString(),
+      runId: null, attempt: null, chosenModel: null, ...unknownUsage(), flags: ['interrupted'], recordedAt: new Date(this.now()).toISOString(),
     });
   }
 }

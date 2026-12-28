@@ -43,7 +43,7 @@ function usageRow(call: ReviewerCall, recordedAt: string): UsageRow {
   }
   return {
     key: usageRowKey(call.session_id, null), sessionId: call.session_id, ticketId: null, source: 'release_reviewer',
-    runId: null, attempt: null, model: Object.keys(modelUsage).join(',') || null, ...totals,
+    runId: null, attempt: null, chosenModel: null, model: Object.keys(modelUsage).join(',') || null, ...totals,
     estimatedCostUsd: call.total_cost_usd, modelUsage, flags: [], recordedAt,
   };
 }

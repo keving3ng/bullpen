@@ -22,6 +22,7 @@ export interface UsageRow {
   source: UsageSource;
   runId: string | null;
   attempt: number | null;
+  chosenModel: string | null;
   model: string | null;
   inputTokens: number | null;
   outputTokens: number | null;
@@ -62,6 +63,7 @@ function rowOf(record: Record<string, unknown>): UsageRow {
     source: String(record['source']) as UsageSource,
     runId: textOrNull(record['run_id']),
     attempt: numberOrNull(record['attempt']),
+    chosenModel: textOrNull(record['chosen_model']),
     model: textOrNull(record['model']),
     inputTokens: numberOrNull(record['input_tokens']),
     outputTokens: numberOrNull(record['output_tokens']),
@@ -77,6 +79,7 @@ function rowOf(record: Record<string, unknown>): UsageRow {
 const FILLABLE: ReadonlyArray<[column: string, value: (row: UsageRow) => string | number | null]> = [
   ['run_id', (row) => row.runId],
   ['attempt', (row) => row.attempt],
+  ['chosen_model', (row) => row.chosenModel],
   ['model', (row) => row.model],
   ['input_tokens', (row) => row.inputTokens],
   ['output_tokens', (row) => row.outputTokens],
@@ -90,7 +93,7 @@ const FILLABLE: ReadonlyArray<[column: string, value: (row: UsageRow) => string 
 const isMeasured = (row: UsageRow): boolean =>
   row.flags.length === 0 && [row.inputTokens, row.outputTokens, row.cacheReadTokens, row.cacheWriteTokens].every((count) => count !== null);
 
-const FIRST_REPORT_COLUMNS: ReadonlySet<string> = new Set(['run_id', 'attempt']);
+const FIRST_REPORT_COLUMNS: ReadonlySet<string> = new Set(['run_id', 'attempt', 'chosen_model']);
 
 function clearInterrupted(db: DatabaseSync, key: string, reported: readonly string[]): void {
   const cleared = [...reported.filter((column) => !FIRST_REPORT_COLUMNS.has(column)), 'quality_flags'];

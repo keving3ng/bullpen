@@ -117,7 +117,7 @@ function couldNotStart({ json }: StoredRecord): boolean {
 export function replayAttempt(deps: ReplayDeps, target: FoldTarget, context: ReplayContext, attempt: SavedAgentAttempt, sink: LineSink): RunOutcome | undefined {
   const records = listStoredAgentRecords(deps.db, attempt.agentRunId);
   const replay: Replay = { deps, target, context, attempt, tracker: new OutcomeTracker(), readThrough: readThroughOf(deps.db, attempt.agentRunId) };
-  target.usage.beginAttempt();
+  target.usage.beginAttempt(context.model ?? null);
   if (!records.some(couldNotStart)) {
     target.usage.countStart();
     target.usage.markCostOpen();

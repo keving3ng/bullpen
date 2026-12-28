@@ -22,6 +22,7 @@ export interface RunUsageSubject {
 }
 
 interface AttemptUsage {
+  chosenModel: string | null;
   resultSeen: boolean;
   costUsd: number | undefined;
   sessionId: string | undefined;
@@ -29,12 +30,12 @@ interface AttemptUsage {
   meter: AttemptUsageMeter;
 }
 
-function newAttempt(): AttemptUsage {
-  return { resultSeen: false, costUsd: undefined, sessionId: undefined, tokens: undefined, meter: new AttemptUsageMeter() };
+function newAttempt(chosenModel: string | null): AttemptUsage {
+  return { chosenModel, resultSeen: false, costUsd: undefined, sessionId: undefined, tokens: undefined, meter: new AttemptUsageMeter() };
 }
 
 export class RunUsage {
-  private attempt = newAttempt();
+  private attempt = newAttempt(null);
   private started = 0;
   private chargedUsd = 0;
   private reportedUsd: number | undefined;
@@ -67,8 +68,8 @@ export class RunUsage {
     return remaining !== undefined && remaining <= 0;
   }
 
-  beginAttempt(): void {
-    this.attempt = newAttempt();
+  beginAttempt(chosenModel: string | null): void {
+    this.attempt = newAttempt(chosenModel);
   }
 
   countStart(): void {
@@ -142,7 +143,7 @@ export class RunUsage {
     const { runId, ticketId } = this.run;
     const row = {
       key: usageRowKey(sessionId, ticketId), sessionId, ticketId, source: 'coordinator' as const,
-      runId, attempt: this.started, recordedAt: this.deps.now().toISOString(),
+      runId, attempt: this.started, chosenModel: attempt.chosenModel, recordedAt: this.deps.now().toISOString(),
     };
     if (!ended) {
       this.deps.usageRows.record({ ...row, ...unknownUsage(), flags: [] });

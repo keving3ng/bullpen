@@ -656,6 +656,7 @@ export function createWorkbenchUsageRowPoster(opts: WorkbenchClientOptions): Usa
         task_id: row.ticketId,
         source: row.source,
         machine: AUDIT_MACHINE,
+        chosen_model: row.chosenModel,
         model: row.model,
         ...tokensWire(row),
         run_id: row.runId,

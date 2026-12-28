@@ -17,7 +17,7 @@ const NOW = new Date('2026-12-18T09:30:00Z');
 
 function coordinatorRow(sessionId: string, ticketId: string, inputTokens: number): UsageRow {
   return {
-    key: usageRowKey(sessionId, ticketId), sessionId, ticketId, source: 'coordinator', runId: 'run-1', attempt: 1, model: 'claude-opus-5-6',
+    key: usageRowKey(sessionId, ticketId), sessionId, ticketId, source: 'coordinator', runId: 'run-1', attempt: 1, chosenModel: 'claude-sonnet-5-6', model: 'claude-opus-5-6',
     inputTokens, outputTokens: 50, cacheReadTokens: 1000, cacheWriteTokens: 200, estimatedCostUsd: 0.4, modelUsage: null, flags: [], recordedAt: NOW.toISOString(),
   };
 }
@@ -112,9 +112,9 @@ test('BULLPEN-387: an interrupted row reported again with a real result line tak
   await outbox.flush();
   assert.equal(posted.get(interrupted.key)?.inputTokens, 7, 'another interrupted report replaces nothing');
   const measured = coordinatorRow('sess-9', 'BULLPEN-7', 100);
-  sink.record({ ...measured, runId: 'run-2', attempt: 2 });
+  sink.record({ ...measured, runId: 'run-2', attempt: 2, chosenModel: 'claude-opus-5-6' });
   await outbox.flush();
-  assert.deepEqual(posted.get(measured.key), measured, 'measured counts and no flags; the first run and attempt are kept');
+  assert.deepEqual(posted.get(measured.key), measured, 'measured counts and no flags; the first run, attempt and chosen model are kept');
 });
 
 test('BULLPEN-219: a volume from before unknown counts keeps its rows; a pending row that measured nothing goes out as unknown', async () => {
@@ -133,8 +133,9 @@ test('BULLPEN-219: a volume from before unknown counts keeps its rows; a pending
     const db = openDatabase(path);
     assert.deepEqual(db.prepare('SELECT key, input_tokens, posted_at IS NULL AS pending FROM usage_rows ORDER BY key').all().map((row) => Object.values(row)),
       [['a:T-1', null, 1], ['b:T-1', 0, 0], ['c:T-1', 7, 1]]);
+    db.exec('ALTER TABLE usage_rows DROP COLUMN chosen_model');
     db.close();
-    assert.equal(openDatabase(path).prepare('SELECT COUNT(*) AS n FROM usage_rows').get()?.['n'], 3, 'opening again changes nothing');
+    assert.equal(openDatabase(path).prepare('SELECT COUNT(chosen_model) + COUNT(*) AS n FROM usage_rows').get()?.['n'], 3, 'BULLPEN-640: opening again only adds the column');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

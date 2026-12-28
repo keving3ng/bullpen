@@ -1641,7 +1641,8 @@ keeps it unknown and its report counts the unknown rows), never as a stand-in 0.
   `idempotency_key`, `session_id`, `task_id` (null when unattributed), `source` (`coordinator` or the SDK
   workload), `machine` (`jonas`), `model`, the raw `input_tokens`, `output_tokens`, `cache_read_input_tokens`,
   `cache_creation_input_tokens`, `estimated_cost_usd`, `quality_flags` (null when there are none, so a later
-  post can still add them), `recorded_at`, `run_id`, `attempt` and `model_usage` (each model's four token counts,
+  post can still add them), `recorded_at`, `run_id`, `attempt`, `chosen_model` (the model Bullpen started a
+  coordinator attempt on, null for other rows; a Workbench that does not know it ignores it) and `model_usage` (each model's four token counts,
   null when unknown or when there are more than 20 models).
 - The key is the idempotency key on both sides. Storing a key again only fills what is still unknown, never a
   measured value or `recorded_at`. The exception (BULLPEN-387) is a row flagged `interrupted`: a later fully

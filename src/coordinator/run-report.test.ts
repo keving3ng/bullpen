@@ -103,7 +103,7 @@ test('BULLPEN-382: a report and a usage row share one outbox: either one sends w
     poster: { async post(row) { if (usageDown) throw lost; usagePosts.push(row.key); return 'taken'; } },
   });
   const record = (key: string): void => usageRows.record({
-    key, sessionId: key, ticketId: 'BENCH-1', source: 'coordinator', runId: 'run-9', attempt: 1, ...unknownUsage(), flags: [], recordedAt: new Date(STARTED_MS).toISOString(),
+    key, sessionId: key, ticketId: 'BENCH-1', source: 'coordinator', runId: 'run-9', attempt: 1, chosenModel: null, ...unknownUsage(), flags: [], recordedAt: new Date(STARTED_MS).toISOString(),
   });
   const settle = async (): Promise<void> => { await new Promise((resolve) => { setImmediate(resolve); }); };
   finishRun(reports);

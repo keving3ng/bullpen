@@ -365,9 +365,11 @@ test('BULLPEN-172: an overflow attempt with no reported cost is charged its stre
   await silent.sup.whenIdle(silentGuard.runId ?? '');
   assert.deepEqual(overflowPayloads(silent).at(-1), { runId: silentGuard.runId, provider: 'anthropic', costUsd: NO_USAGE_FLOOR_USD }, 'no usage seen: the small floor');
   const usageRow = (h: Harness): unknown[] => h.db.prepare(`SELECT key, ticket_id, source, run_id, attempt, output_tokens, cache_read_tokens > 0 AS cached,
-    round(estimated_cost_usd, 4) AS usd, quality_flags, model_usage IS NOT NULL AS per_model FROM usage_rows`).all().map((row) => Object.values(row));
-  assert.deepEqual(usageRow(killed), [['sess-fixture-172:' + TICKET_ID, TICKET_ID, 'coordinator', killedGuard.runId, 1, null, 1, 0.6521, '["interrupted","output_placeholder"]', 1]]);
-  assert.deepEqual(usageRow(silent), [['sess-fixture-1:' + TICKET_ID, TICKET_ID, 'coordinator', silentGuard.runId, 1, null, null, null, null, 0]]);
+    round(estimated_cost_usd, 4) AS usd, quality_flags, model_usage IS NOT NULL AS per_model, chosen_model FROM usage_rows`).all().map((row) => Object.values(row));
+  const chosen = (h: Harness): unknown => h.db.prepare('SELECT model FROM runs').get()?.['model'];
+  assert.equal(typeof chosen(killed), 'string');
+  assert.deepEqual(usageRow(killed), [['sess-fixture-172:' + TICKET_ID, TICKET_ID, 'coordinator', killedGuard.runId, 1, null, 1, 0.6521, '["interrupted","output_placeholder"]', 1, chosen(killed)]]);
+  assert.deepEqual(usageRow(silent), [['sess-fixture-1:' + TICKET_ID, TICKET_ID, 'coordinator', silentGuard.runId, 1, null, null, null, null, 0, chosen(silent)]]);
 });
 
 test('only the first result line of an attempt is charged', async () => {

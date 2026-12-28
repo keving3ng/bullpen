@@ -467,19 +467,19 @@ test('BULLPEN-222: any other refusal of a run report is thrown to the caller', a
 
 test('BULLPEN-219: a usage row posts its key, ticket, raw tokens, source and estimated dollars; 409 is taken, 422 refused, 404 retried', async () => {
   const row = {
-    key: 's-1:BULLPEN-7', sessionId: 's-1', ticketId: null, source: 'leon_chat' as const, runId: null, attempt: null, model: 'claude-opus-5-6', inputTokens: 1,
+    key: 's-1:BULLPEN-7', sessionId: 's-1', ticketId: null, source: 'leon_chat' as const, runId: null, attempt: null, chosenModel: null, model: 'claude-opus-5-6', inputTokens: 1,
     outputTokens: 2, cacheReadTokens: 3, cacheWriteTokens: 4, estimatedCostUsd: 0.5, modelUsage: null, flags: [], recordedAt: '2026-12-18T09:00:00.000Z',
   };
   const wire = {
     idempotency_key: 's-1:BULLPEN-7', session_id: 's-1', task_id: null, source: 'leon_chat', machine: 'jonas', model: 'claude-opus-5-6',
     input_tokens: 1, output_tokens: 2, cache_read_input_tokens: 3, cache_creation_input_tokens: 4, estimated_cost_usd: 0.5, quality_flags: null, recorded_at: '2026-12-18T09:00:00.000Z',
-    run_id: null, attempt: null, model_usage: null,
+    run_id: null, attempt: null, chosen_model: null, model_usage: null,
   };
   const stopped = { ...row, model: null, inputTokens: 9, outputTokens: null, cacheReadTokens: null, cacheWriteTokens: null, estimatedCostUsd: null, flags: ['interrupted' as const, 'output_placeholder' as const] };
   const stoppedWire = { ...wire, model: null, input_tokens: 9, output_tokens: null, cache_read_input_tokens: null, cache_creation_input_tokens: null, estimated_cost_usd: null, quality_flags: ['interrupted', 'output_placeholder'] };
   const counts = { inputTokens: 1, outputTokens: null, cacheReadTokens: 0, cacheWriteTokens: 4 };
-  const detailed = { ...row, runId: 'run-1', attempt: 0, modelUsage: { 'claude-opus-5-6': counts } };
-  const detailedWire = { ...wire, run_id: 'run-1', attempt: 0, model_usage: { 'claude-opus-5-6': { input_tokens: 1, output_tokens: null, cache_read_input_tokens: 0, cache_creation_input_tokens: 4 } } };
+  const detailed = { ...row, runId: 'run-1', attempt: 0, chosenModel: 'claude-sonnet-5-6', modelUsage: { 'claude-opus-5-6': counts } };
+  const detailedWire = { ...wire, run_id: 'run-1', attempt: 0, chosen_model: 'claude-sonnet-5-6', model_usage: { 'claude-opus-5-6': { input_tokens: 1, output_tokens: null, cache_read_input_tokens: 0, cache_creation_input_tokens: 4 } } };
   const noModels = { ...row, modelUsage: {} };
   const tooManyModels = { ...row, modelUsage: Object.fromEntries(Array.from({ length: 21 }, (_, index) => [`model-${index}`, counts])) };
   for (const [posted, body] of [[row, wire], [stopped, stoppedWire], [detailed, detailedWire], [noModels, wire], [tooManyModels, wire]] as const) {

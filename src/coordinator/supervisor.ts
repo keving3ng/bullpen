@@ -2407,8 +2407,8 @@ export class Supervisor {
   private async runAttempt(run: ActiveRun, env: Record<string, string>, slot: Pick<NewAttempt, 'pass' | 'passAttempt' | 'earlierResultLeft'>): Promise<RunOutcome> {
     const ticket = run.ticket ?? (await run.wb.getTicket(run.ticketId));
     const grantedUsd = run.usage.remainingBudgetUsd();
-    run.usage.beginAttempt();
     const model = this.modelFor(run, ticket);
+    run.usage.beginAttempt(model);
     if (!run.dispatchRecorded) await this.auditDispatch(run, { model, outcome: 'started' });
     const priorNote = run.usage.attemptsStarted > 0 ? await this.priorEffectsNoteFor(run) : '';
     const prompt = this.promptFor(run, ticket, priorNote, grantedUsd);
