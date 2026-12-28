@@ -1395,18 +1395,64 @@ test('BULLPEN-304 (review): a refusal that cannot reach an untrusted ticket tell
   assert.match(h.sent[0] ?? '', /BULLPEN-94/);
 });
 
-test('BULLPEN-208: a refusal Kevin must hear about counts the reviewer\'s problems and never quotes them', async () => {
-  const cases: Array<[string[], RegExp]> = [
-    [['reviewer critical [BULLPEN-94]: the helper leaks its token'], /The reviewer found one problem; Leon has the details\./],
-    [['reviewer critical [BULLPEN-94]: the helper leaks its token', 'reviewer critical: the loop has no limit', 'reviewer minor: an unused import'], /The reviewer found 2 problems; Leon has the details\./],
+test('BULLPEN-686: a refusal Kevin must hear about says what the blocking findings are, in plain words and without credentials', async () => {
+  const token = `/login?t=${'a'.repeat(64)}`;
+  const cases: Array<[string, string[], RegExp]> = [
+    ['one finding', ['reviewer critical [BULLPEN-94] (verified, bug, blocking): src/a.ts:3: the helper "leaks" its token Reproduce: `npm test` Expected: a leak'], /merged\.\nThe reviewer's blocking finding on BULLPEN-94: "the helper 'leaks' its token"$/],
+    ['a minor one is left out', ['reviewer critical [BULLPEN-94]: the helper leaks its token', 'reviewer critical: the loop has no limit', 'reviewer minor: an unused import'], /on BULLPEN-94: "the helper leaks its token"\nThe reviewer's blocking finding: "the loop has no limit"$/],
+    ['more than three', ['one', 'two', 'three', 'four'].map((word) => `reviewer critical [BULLPEN-94]: problem ${word}`), /"problem three"\nIt blocked on 1 more; Leon has the details\.$/],
+    ['a credential', [`reviewer critical [BULLPEN-94]: ${'y'.repeat(250)} ${token} is logged`], /blocking finding on BULLPEN-94: "y+ (?!.*login\?t=)/],
   ];
-  for (const [lines, expected] of cases) {
+  for (const [name, lines, expected] of cases) {
     const output = [...lines, 'self-deploy failed: the reviewer blocked the change'].join('\n');
     const h = setup({ accepted: false, outcome: { step: 'self-deploy', code: 5, output }, tickets: { ...ALL_WAITING, 'BULLPEN-94': { ...WAITING, createdBy: UNTRUSTED_CREATOR } } });
     await h.beats(1);
-    assert.equal(h.sent.length, 1);
-    assert.match(h.sent[0] ?? '', expected);
-    assert.doesNotMatch(h.sent[0] ?? '', /helper|token|loop|unused import/);
+    assert.equal(h.sent.length, 1, name);
+    assert.match(h.sent[0] ?? '', expected, name);
+  }
+});
+
+test('BULLPEN-686: the /ship status of a refused release says what the blocking finding is', async () => {
+  const refusal = 'self-deploy failed: the reviewer blocked the change';
+  const finding = 'reviewer important [BULLPEN-95] (verified, safety, blocking): src/a.ts:3: commits reach main unread Reproduce: none';
+  const cases: Array<[string, boolean, string[]]> = [
+    ['a blamed ticket', false, ['reviewer blocked tickets: BULLPEN-95']],
+    ['a blamed ticket, and the release without it is refused too', true, ['reviewer blocked tickets: BULLPEN-95']],
+    ['no blamed ticket, and every smaller release is refused too', true, []],
+  ];
+  for (const [name, mantaTakesSideBranches, blamed] of cases) {
+    const output = ['reviewer minor [BULLPEN-94]: an unused import', finding, ...blamed, refusal].join('\n');
+    const h = setup({ accepted: false, mantaTakesSideBranches, outcome: { step: 'self-deploy', code: 5, output } });
+    await h.job.requestNow();
+    await h.job.whenIdle();
+    await until(() => readReleaseNow(h.db) === undefined, 'the request ends once the release is refused');
+    await h.job.stop();
+    assert.deepEqual(releaseNowTexts(h.db), [`Bullpen's release did not go live: the change was refused: ${refusal}. Its tickets stay open.\nThe reviewer's blocking finding on BULLPEN-95: "commits reach main unread"`], name);
+  }
+});
+
+test('BULLPEN-686: every blamed ticket carries the redacted findings, whatever state it is in', async () => {
+  const token = `/login?t=${'a'.repeat(64)}`;
+  const minors = Array.from({ length: 30 }, (_, index) => `reviewer minor [BULLPEN-94]: note ${index} ${'x'.repeat(200)}`);
+  const output = [...minors, `reviewer critical [BULLPEN-95] (verified, bug, blocking): src/a.ts:3: logs minted-secret and ${token}`, 'reviewer blocked tickets: BULLPEN-95', 'self-deploy failed: the reviewer blocked the change'].join('\n');
+  const handWritten: FakeTicket = { status: 'blocked', blocker: { cause: 'dependency', reason: 'awaiting release', resolutionOwner: 'agent', resolutionAction: 'Close once 7de50c8f1d is live' } };
+  const cases: Array<[string, FakeTicket, Record<string, number>]> = [
+    ['waiting on the release', WAITING, {}],
+    ['a release wait worded by hand', handWritten, {}],
+    ['already done', { status: 'done' }, {}],
+    ['filed by an untrusted creator', { ...WAITING, createdBy: UNTRUSTED_CREATOR }, {}],
+    ['Workbench refuses the hand-back', WAITING, { 'BULLPEN-95': 9 }],
+  ];
+  for (const mantaTakesSideBranches of [false, true]) {
+    for (const [state, blamed, updateFailures] of cases) {
+      const name = `${state}, side branches ${mantaTakesSideBranches}`;
+      const h = setup({ accepted: false, mantaTakesSideBranches, outcomes: [{ step: 'self-deploy', code: 5, output }], updateFailures, tickets: { ...ALL_WAITING, 'BULLPEN-95': blamed } });
+      await h.beats(1);
+      assert.deepEqual(h.comments.map((comment) => comment.id), ['BULLPEN-95'], name);
+      const body = h.comments[0]?.body ?? '';
+      assert.match(body, /reviewer critical \[BULLPEN-95\] \(verified, bug, blocking\): src\/a\.ts:3: logs/, name);
+      assert.doesNotMatch(body, /minted-secret|login\?t=/, name);
+    }
   }
 });
 
