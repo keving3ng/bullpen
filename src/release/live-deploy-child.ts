@@ -58,7 +58,7 @@ async function runLiveDeploy(input: LiveDeployJob, runTests: () => Promise<Candi
     writeTextFile: (path, content) => writeFile(path, content, 'utf8'),
     registerSecret: register,
     print,
-    reportUsage: () => lines.push(...reviewer.takeUsageLines()),
+    reportUsage: () => void send({ kind: 'reviewed', reviewer: reviewer.report() }).catch((error: unknown) => console.error(`reviewer report not sent: ${errorMessage(error)}`)),
     announceLoosening: (notice) => send({ kind: 'announce', notice }),
     poll: {
       sleep: async (ms) => {
@@ -68,9 +68,12 @@ async function runLiveDeploy(input: LiveDeployJob, runTests: () => Promise<Candi
       ...(input.pollIntervalMs === undefined ? {} : { intervalMs: input.pollIntervalMs }),
     },
   };
-  const code = await runSelfDeploy(deps);
-  deps.reportUsage();
-  return { code, output: [...testLines, ...lines].join('\n') };
+  try {
+    const code = await runSelfDeploy(deps);
+    return { code, output: [...testLines, ...lines].join('\n'), reviewer: reviewer.report() };
+  } catch (error) {
+    return { code: 1, output: `self-deploy failed: ${errorMessage(error)}`, reviewer: reviewer.report() };
+  }
 }
 
 function send(message: ReviewMessage): Promise<void> {

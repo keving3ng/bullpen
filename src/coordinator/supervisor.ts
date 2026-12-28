@@ -963,10 +963,10 @@ export class Supervisor {
 
   private async apiCreditAuth(priority: number, purpose: SpendPurpose): Promise<ClaudeAuth | undefined> {
     if (!this.offSubscriptionVerdict(priority).allow) return undefined;
-    const verdict = this.tierVerdictOf('anthropic', purpose);
-    if (!verdict.open) return undefined;
     const key = await this.readOverflowKey('anthropic');
-    return key === undefined ? undefined : { kind: 'api_key', key, budgetUsd: verdict.budgetUsd };
+    if (key === undefined) return undefined;
+    const verdict = this.tierVerdictOf('anthropic', purpose);
+    return verdict.open ? { kind: 'api_key', key, budgetUsd: verdict.budgetUsd } : undefined;
   }
 
   async autonomousClaudeAuth(priority: number, options: { skipWeeklyPace?: boolean; skipConcurrency?: boolean; onDenied?: (decision: PacerDecision) => void } = {}): Promise<ClaudeAuth | undefined> {

@@ -45,6 +45,7 @@ interface KeyCall {
   key: string;
   budgetUsd: number;
   workload: ModelWorkload;
+  runId: string;
 }
 
 interface KeyCallRecord {
@@ -133,19 +134,19 @@ export function createEssentialOverflow(deps: EssentialOverflowDeps): EssentialO
 
   async function keyCall(params: QueryParams, workload: ModelWorkload): Promise<KeyCall | undefined> {
     if (typeof params.prompt !== 'string' || params.options?.env?.[SUBSCRIPTION_TOKEN_ENV] === undefined) return undefined;
-    const open = verdict();
-    if (!open.open) return undefined;
     const key = await deps.getKey();
     if (key === undefined) return undefined;
     deps.redactor.register(key);
-    return { params, key, workload, budgetUsd: Math.min(ESSENTIAL_CALL_BUDGET_USD, open.budgetUsd) };
+    const open = verdict();
+    if (!open.open) return undefined;
+    const call = { params, key, workload, runId: `essential:${randomUUID()}`, budgetUsd: Math.min(ESSENTIAL_CALL_BUDGET_USD, open.budgetUsd) };
+    charge(call.runId, workload, call.budgetUsd, true);
+    return call;
   }
 
   async function* onKey(query: QueryFn, call: KeyCall, subscription: Attempt): AsyncGenerator<SDKMessage> {
-    const runId = `essential:${randomUUID()}`;
     const record: KeyCallRecord = { meter: new AttemptUsageMeter(), reportedUsd: undefined, refusal: undefined };
     const held: SDKMessage[] = [];
-    charge(runId, call.workload, call.budgetUsd, true);
     try {
       for await (const message of query(keyParams(call))) {
         recordMessage(record, message);
@@ -154,7 +155,7 @@ export function createEssentialOverflow(deps: EssentialOverflowDeps): EssentialO
     } catch (error) {
       if (record.refusal === undefined) throw error;
     } finally {
-      charge(runId, call.workload, record.reportedUsd ?? record.meter.estimateUsd() ?? call.budgetUsd, false);
+      charge(call.runId, call.workload, record.reportedUsd ?? record.meter.estimateUsd() ?? call.budgetUsd, false);
       if (record.refusal !== undefined) mark(record.refusal, call.workload);
     }
     if (record.refusal === undefined) yield* held;

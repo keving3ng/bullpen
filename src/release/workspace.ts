@@ -6,6 +6,7 @@ import { COORD_DIR_MODE, RUNS_DIR_MODE } from '../coordinator/paths.js';
 import type { FsOps } from '../fs-ops.js';
 import { runLiveDeploy } from './live-deploy.js';
 import type { LooseningNotice } from './live-deploy.js';
+import type { ReviewerReport } from '../selfdeploy/reviewer-billing.js';
 import { runAsCoord } from './run-as.js';
 import { untrustedLines } from './untrusted-lines.js';
 
@@ -64,6 +65,7 @@ export interface ReleaseRunInput {
   reviewerCredential: { key: string; value: string; budgetUsd?: number | undefined };
   selfDeployEnv: Record<string, string>;
   announceLoosening: (notice: LooseningNotice) => Promise<void>;
+  onReviewed?: ((report: ReviewerReport) => void) | undefined;
   pollIntervalMs?: number;
   signal: AbortSignal;
 }
@@ -72,6 +74,7 @@ export interface ReleaseRunOutcome {
   step: 'clone' | 'install' | 'self-deploy';
   code: number;
   output: string;
+  reviewer?: ReviewerReport | undefined;
 }
 
 function inheritedEnv(home: string): Record<string, string> {
@@ -139,6 +142,7 @@ export async function runReleaseSelfDeploy(fs: FsOps, input: ReleaseRunInput): P
     tests: { args: ['npm', 'test'], cwd: paths.repo, env: base, timeoutMs: SELF_DEPLOY_TIMEOUT_MS },
     user: input.user,
     announceLoosening: input.announceLoosening,
+    onReviewed: input.onReviewed,
     ...(input.pollIntervalMs === undefined ? {} : { pollIntervalMs: input.pollIntervalMs }),
     signal: AbortSignal.any([input.signal, AbortSignal.timeout(SELF_DEPLOY_TIMEOUT_MS)]),
   });

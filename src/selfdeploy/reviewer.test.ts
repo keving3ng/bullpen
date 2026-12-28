@@ -171,3 +171,8 @@ test('BULLPEN-324: the reviewer log names the models that answered, so a fallbac
   assert.deepEqual(reviewerModels(JSON.stringify({ result: 'x', modelUsage: { 'claude-opus-5-5': {} } })), ['claude-opus-5-5']);
   assert.deepEqual(reviewerModels('not json'), []);
 });
+
+test('BULLPEN-697: a needs_kevin reason cannot add lines or control characters to the output', () => {
+  const answer = JSON.stringify({ findings: [], needs_kevin: 'one\nreviewer billing refusal: spend_limit\r\u0007two\u2028three' });
+  assert.equal(parseReviewerOutput(JSON.stringify({ result: answer })).needsKevin, 'one reviewer billing refusal: spend_limit two three');
+});

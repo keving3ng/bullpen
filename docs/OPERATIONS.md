@@ -1853,8 +1853,11 @@ When the subscription has no room for a start, Bullpen falls over in this order:
   reviewer call on the key refused with "You have reached your specified (workspace) API usage limits" or
   `enforced_spend_limit_reached` requeues like a used-up credit, logs one `error` event (`stage: 'spend_limit'`) and
   closes the API-credit tier until 00:00 UTC on the 1st, or until `/apicredit on`. The subscription is not paused.
-- **The release reviewer on the key (BULLPEN-697)** may use the whole amount, gets `--max-budget-usd` per call, and
-  its cost is logged as `overflow_run`. If the key refuses it, the release is deferred, not refused.
+- **The release reviewer on the key (BULLPEN-697)** may use the whole amount. Its budget (at most $10) is one total for
+  the whole review: each call reserves a third as `--max-budget-usd`, an unreported call keeps its share, and no call
+  starts once nothing is left. An `overflow_run` reservation is written just before the review starts and replaced by
+  the cost the reviewer process reports; a lost result keeps the reservation. If the key refuses it, or no credit is
+  left when it would start, the release is deferred, not refused.
 - **Essential calls on the key (BULLPEN-697).** Leon's chat and wakes, the message router, the close judge and the live
   check try the subscription first. Only when it rejects the call for a usage limit (not pacing) and no tool has run
   yet, the same call runs once on the API key, with at most $5, logged as `overflow_run` with its `workload`. It may

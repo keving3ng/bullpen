@@ -70,10 +70,10 @@ import type { NothingToShip, ReleaseNowStatus, UsageDenial, UsageWait } from './
 import { releaseApproval, untrustedRecommendation } from '../messaging/kevin-format.js';
 import { MAX_REASON_CHARS } from '../selfdeploy/review-record.js';
 import type { LooseningNotice } from './live-deploy.js';
-import { reviewerUsageRows, withoutReviewerUsage } from '../selfdeploy/reviewer-usage.js';
 import type { ReviewerRefusal } from '../selfdeploy/reviewer-billing.js';
 import type { FailoverCaps } from '../usage/failover.js';
-import { settleReviewerOverflow } from './reviewer-overflow.js';
+import { openReviewerSpend } from './reviewer-overflow.js';
+import type { ReviewerSpend } from './reviewer-overflow.js';
 import type { UsageRowSink } from '../usage/usage-rows.js';
 import type { ReleaseReview } from '../selfdeploy/review-record.js';
 
@@ -161,6 +161,7 @@ const HTTP_NOT_FOUND = 404;
 const GONE_STATUSES: readonly number[] = [HTTP_NOT_FOUND, 410];
 
 class WorkbenchUnavailable extends Error {}
+const NO_CREDIT_FOR_REVIEW: ReleaseRunOutcome = { step: 'self-deploy', code: 1, output: 'the API credit has no room left for the release reviewer' };
 
 function isKegRefusal(error: unknown): boolean {
   return error instanceof KegError && error.status >= 400 && error.status < 500;
@@ -1113,10 +1114,10 @@ export class ReleaseJob {
     const finished = new AbortController();
     const watching = this.watchStopReason(AbortSignal.any([controller.signal, finished.signal]), stop);
     try {
-      const outcome = await this.deps.run(input, controller.signal);
-      const billingRefusal = this.settleOverflow(input, outcome.output);
-      for (const row of reviewerUsageRows(outcome.output, this.deps.now().toISOString())) this.deps.usageRows?.record(row);
-      return { outcome: { ...outcome, output: withoutReviewerUsage(outcome.output) }, stopped, billingRefusal };
+      const review = this.openReview(input);
+      if (review === undefined) return { outcome: NO_CREDIT_FOR_REVIEW, stopped };
+      const outcome = await this.deps.run({ ...input, reviewerCredential: review.credential, onReviewed: review.onReviewed }, controller.signal);
+      return { outcome, stopped, billingRefusal: review.finish(outcome) };
     } finally {
       finished.abort();
       await watching;
@@ -1124,11 +1125,9 @@ export class ReleaseJob {
     }
   }
 
-  private settleOverflow(input: Parameters<ReleaseJobDeps['run']>[0], output: string): ReviewerRefusal | undefined {
-    const { budgetUsd } = input.reviewerCredential;
-    if (budgetUsd === undefined) return undefined;
-    const { db, redactor, failoverCaps: caps, tz } = this.deps;
-    return settleReviewerOverflow({ db, redactor, caps, tz, now: this.deps.now(), releaseId: input.releaseId, budgetUsd, output });
+  private openReview(input: Parameters<ReleaseJobDeps['run']>[0]): ReviewerSpend | undefined {
+    const { db, redactor, failoverCaps: caps, tz, now, usageRows } = this.deps;
+    return openReviewerSpend({ db, redactor, caps, tz, now, usageRows }, input.releaseId, input.reviewerCredential);
   }
 
   private async watchStopReason(until: AbortSignal, onStop: (why: string) => void): Promise<void> {

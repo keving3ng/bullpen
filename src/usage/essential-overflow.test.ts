@@ -190,3 +190,20 @@ test('BULLPEN-697: the pacer reports a limit rejection only until that limit res
   clock.now = new Date((resetsAt + 3600) * 1000);
   assert.equal(pacer.limitRejected(), false);
 });
+
+test('BULLPEN-697: concurrent essential calls cannot both reserve the last of the credit', async () => {
+  const db = openDatabase(':memory:');
+  db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, 'bullpen', 'overflow_run', ?)").run(NOW.toISOString(), JSON.stringify({ runId: 'earlier', costUsd: 95 }));
+  let onKey = 0;
+  const query: QueryFn = (params) => (async function* () {
+    const keyed = params.options?.env?.['ANTHROPIC_API_KEY'] !== undefined;
+    if (keyed) onKey += 1;
+    for (const message of keyed ? [{ ...ANSWERED, total_cost_usd: 5 }] : [REJECTED, LIMITED]) yield message as SDKMessage;
+  })();
+  const overflow = createEssentialOverflow({ db, redactor: new Redactor(), caps: { apiCreditMonthlyUsd: 100, openrouterMonthlyUsd: 25 }, tz: 'America/Toronto', now: () => NOW, getKey: async () => new Promise((resolve) => setTimeout(() => resolve(KEY), 5)) });
+  const drain = async (): Promise<void> => {
+    for await (const message of overflow.wrap(query, 'router')({ prompt: 'hi', options: { env: OAUTH_ENV } })) assert.ok(message);
+  };
+  await Promise.all([drain(), drain()]);
+  assert.equal(onKey, 1);
+});

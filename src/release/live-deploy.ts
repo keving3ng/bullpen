@@ -6,6 +6,7 @@ import { errorMessage } from '../errors.js';
 import type { CoordUser } from '../config.js';
 import { roleModel } from '../model-roles.js';
 import type { ModelSetting } from '../models.js';
+import type { ReviewerReport } from '../selfdeploy/reviewer-billing.js';
 import { runAsCoord } from './run-as.js';
 import type { CoordCommand } from './run-as.js';
 
@@ -34,6 +35,7 @@ export interface LiveDeployJob {
 export interface LiveDeployResult {
   code: number;
   output: string;
+  reviewer?: ReviewerReport | undefined;
 }
 
 export interface CandidateTests {
@@ -43,12 +45,13 @@ export interface CandidateTests {
 
 export type ParentMessage = { kind: 'job'; job: LiveDeployJob } | { kind: 'abort' } | ({ kind: 'tested' } & CandidateTests);
 
-export type ReviewMessage = { kind: 'test' } | { kind: 'announce'; notice: LooseningNotice } | ({ kind: 'done' } & LiveDeployResult);
+export type ReviewMessage = { kind: 'test' } | { kind: 'announce'; notice: LooseningNotice } | { kind: 'reviewed'; reviewer: ReviewerReport } | ({ kind: 'done' } & LiveDeployResult);
 
 export interface LiveDeployInput extends LiveDeployJob {
   tests: CoordCommand;
   user: CoordUser | undefined;
   announceLoosening: (notice: LooseningNotice) => Promise<void>;
+  onReviewed?: ((report: ReviewerReport) => void) | undefined;
   signal: AbortSignal;
 }
 
@@ -83,7 +86,7 @@ async function testCandidate(child: ChildProcess, command: CoordCommand, user: C
   child.send({ kind: 'tested', passed: tests.code === 0, output: tests.output } satisfies ParentMessage, () => undefined);
 }
 
-export function runLiveDeploy({ announceLoosening, signal, tests, user, ...job }: LiveDeployInput): Promise<LiveDeployResult> {
+export function runLiveDeploy({ announceLoosening, onReviewed, signal, tests, user, ...job }: LiveDeployInput): Promise<LiveDeployResult> {
   return new Promise((resolve) => {
     const child = fork(CHILD_PATH, [], { env: childEnv(), execArgv: CHILD_ARGS, stdio: ['ignore', 'inherit', 'inherit', 'ipc'], detached: true });
     const pending: Promise<void>[] = [];
@@ -94,7 +97,8 @@ export function runLiveDeploy({ announceLoosening, signal, tests, user, ...job }
     child.on('message', (message: ReviewMessage) => {
       if (message.kind === 'test') pending.push(testCandidate(child, tests, user, testSignal));
       else if (message.kind === 'announce') pending.push(announceLoosening(message.notice).catch((error: unknown) => console.error(`loosening notice not sent: ${errorMessage(error)}`)));
-      else result = { code: message.code, output: message.output };
+      else if (message.kind === 'reviewed') pending.push(Promise.resolve(message.reviewer).then(onReviewed).catch((error: unknown) => console.error(`reviewer report not recorded: ${errorMessage(error)}`)));
+      else result = { code: message.code, output: message.output, reviewer: message.reviewer };
     });
     child.on('error', (error) => {
       failure = errorMessage(error);
