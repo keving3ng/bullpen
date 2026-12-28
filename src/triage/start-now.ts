@@ -1,11 +1,16 @@
 import type { ProjectConfig } from '../config.js';
 import type { Supervisor } from '../coordinator/supervisor.js';
-import type { ReadyCandidate } from '../scheduler/auto-dispatch.js';
+import { readyCandidates } from '../scheduler/auto-dispatch.js';
+import type { ReadyCandidate, ReadyCandidateDeps } from '../scheduler/auto-dispatch.js';
 
 export interface StartNowDeps {
   projects: readonly ProjectConfig[];
   candidates: (project: string) => Promise<ReadyCandidate[]>;
   supervisor: Pick<Supervisor, 'dispatch'>;
+}
+
+export function startNowCandidates(ready: ReadyCandidateDeps & Required<Pick<ReadyCandidateDeps, 'runLimits'>>): StartNowDeps['candidates'] {
+  return (project) => readyCandidates(ready, [project]);
 }
 
 const QUEUED = 'It stays in the queue for the heartbeat.';

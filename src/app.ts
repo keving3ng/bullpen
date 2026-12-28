@@ -78,8 +78,8 @@ import { buildLeonTools } from './leon/tools.js';
 import { createMemoryReader } from './leon/tools-memory.js';
 import { TurnContext } from './leon/turn-context.js';
 import { createLeonNotify } from './leon/turn-notices.js';
-import { startApprovedTicket } from './triage/start-now.js';
-import { inactiveWorkbenchProjects, refuseHandoff, readyCandidates } from './scheduler/auto-dispatch.js';
+import { startApprovedTicket, startNowCandidates } from './triage/start-now.js';
+import { inactiveWorkbenchProjects, refuseHandoff } from './scheduler/auto-dispatch.js';
 import { createOrderingSweeper } from './scheduler/inferred-order.js';
 import { createBriefRunner, createDigestRunner } from './messaging/brief.js';
 import { createNotifier, runPendingResend } from './messaging/notifier.js';
@@ -1140,7 +1140,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     db, redactor, workbench: triageWorkbench, notifier,
     startNow: (ticket) => startApprovedTicket({
       projects: config.projects,
-      candidates: (project) => readyCandidates({ db, redactor, projects: config.projects, runLimits: config.runLimits, workbench: leonWorkbench, supervisor, pacer, hasKegToken: hasDispatchKegToken, now, selfTrustedCreators: config.selfTrustedCreators, authCutover, ticketStarts, trustedStarts: config.trustedStarts, selfStartCheck }, [project]),
+      candidates: startNowCandidates({ db, redactor, projects: config.projects, runLimits: config.runLimits, workbench: leonWorkbench, supervisor, pacer, hasKegToken: hasDispatchKegToken, now, selfTrustedCreators: config.selfTrustedCreators, authCutover, ticketStarts, trustedStarts: config.trustedStarts, selfStartCheck }),
       supervisor,
     }, ticket),
   });
