@@ -5,6 +5,7 @@ import { errorMessage, isRecord } from './errors.js';
 
 export const STALE_WAIT_DAYS = 3;
 const DAY_MS = 24 * 60 * 60 * 1000;
+const PLANNED_HOLD_AHEAD_MS = DAY_MS;
 const UNKNOWN_OWNER = 'none recorded';
 const BLOCKED = 'blocked';
 
@@ -49,6 +50,7 @@ export interface WaitSource {
   inactiveProjects?: () => Promise<ReadonlySet<string>>;
   listTasks: (projectId: string, status: TaskListStatus) => Promise<WorkbenchTaskDetail[]>;
   onError: (message: string) => void;
+  onUnlisted?: (message: string) => void;
 }
 
 export async function currentWaitRows(source: WaitSource): Promise<WaitRow[]> {
@@ -63,7 +65,9 @@ export async function currentWaitRows(source: WaitSource): Promise<WaitRow[]> {
     try {
       return await source.listTasks(project.workbenchProject, 'active');
     } catch (error) {
-      source.onError(`stale waits: ${project.workbenchProject} could not be listed: ${errorMessage(error)}`);
+      const message = `stale waits: ${project.workbenchProject} could not be listed: ${errorMessage(error)}`;
+      source.onError(message);
+      source.onUnlisted?.(message);
       return [];
     }
   }));
@@ -101,6 +105,7 @@ export interface StaleWaitGroup {
   tickets: string[];
   oldestDays: number | undefined;
   inconclusive: boolean;
+  undated: number;
   overdue: string[];
   oldestTicket: string;
   nextAction: string;
@@ -111,7 +116,12 @@ function isOverdue(row: WaitRow, now: Date): boolean {
   return row.blocker?.checkAfter !== undefined && row.blocker.checkAfter.getTime() < now.getTime();
 }
 
+function isPlannedHold(row: WaitRow, now: Date): boolean {
+  return row.blocker?.checkAfter !== undefined && row.blocker.checkAfter.getTime() > now.getTime() + PLANNED_HOLD_AHEAD_MS;
+}
+
 function isStale(row: WaitRow, now: Date): boolean {
+  if (isPlannedHold(row, now)) return false;
   if (row.blockedSince === undefined || isOverdue(row, now)) return true;
   return now.getTime() - row.blockedSince.getTime() >= STALE_WAIT_DAYS * DAY_MS;
 }
@@ -132,6 +142,7 @@ function groupOf(rows: readonly WaitRow[], now: Date): StaleWaitGroup {
     tickets: rows.map((row) => row.ticket).sort(),
     oldestDays: ages.length === 0 ? undefined : Math.floor(Math.max(...ages)),
     inconclusive: rows.some((row) => row.blockedSince === undefined),
+    undated: rows.filter((row) => row.blockedSince === undefined && !isOverdue(row, now)).length,
     overdue: rows.filter((row) => isOverdue(row, now)).map((row) => row.ticket).sort(),
     oldestTicket: first.ticket,
     nextAction: first.blocker?.resolutionAction ?? '',

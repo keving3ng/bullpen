@@ -22,7 +22,7 @@ import {
   reposDirFor, reposDirOf, RUN_DIR_MODE, RUNS_DIR_MODE, seedBundleFor, toolRepoDirFor, toolSeedBundleFor, toolWorktreeDirIn,
 } from './paths.js';
 import type { RunPaths } from './paths.js';
-import { addToolWorktree, prepareWorktreeFromBundle, pruneAndDeleteBranch, removeToolWorktree, removeWorktree, saveUnpushedBranch, seedRepoFromBundle } from './worktree.js';
+import { addToolWorktree, prepareWorktreeFromBundle, pruneAndDeleteBranch, removeIgnoredPackages, removeToolWorktree, removeWorktree, saveUnpushedBranch, seedRepoFromBundle } from './worktree.js';
 import type { GitRunner, SaveUnpushedOutcome } from './worktree.js';
 
 const ROOT_DIR = '/';
@@ -86,6 +86,7 @@ export interface RunWorkspace {
   readyDependencies(project: ProjectConfig, paths: RunPaths): Promise<{ outcome: DepsOutcome | 'off'; reason?: string }>;
   isRunWorkDir(project: string, workDir: string): boolean;
   removeWorktreeLogged(project: string, ticketId: string, workDir: string, runId: string, saveUnpushed: boolean, onSaved?: (outcome: SaveUnpushedOutcome) => void): Promise<boolean>;
+  removeKeptPackages(context: WorkspaceContext, workDir: string): Promise<void>;
   removeRunDir(runDir: string, context: WorkspaceContext, execs: readonly CoordExec[]): Promise<void>;
   unlinkIfPresent(path: string, context: WorkspaceContext): void;
 }
@@ -108,6 +109,11 @@ function reviewerCredentialOf(auth: ClaudeAuth): { key: string; value: string } 
 
 function isMissing(error: unknown): boolean {
   return typeof error === 'object' && error !== null && (error as NodeJS.ErrnoException).code === 'ENOENT';
+}
+
+async function removeTreeOrThrow(exec: CoordExec, path: string): Promise<void> {
+  const removed = await exec(removeTreeCommand(path), ROOT_DIR);
+  if (removed.code !== 0) throw new Error(`could not remove ${JSON.stringify(path)}: ${removed.spawnError ?? removed.stderr.trim()}`);
 }
 
 export function createRunWorkspace(deps: RunWorkspaceDeps): RunWorkspace {
@@ -282,9 +288,7 @@ export function createRunWorkspace(deps: RunWorkspaceDeps): RunWorkspace {
     const { git, exec } = deps.runnersFor(sandbox);
     const repoDir = join(dirname(workDir), project);
     const cacheDir = toolRepoDirFor(dataDir, sandbox);
-    const removeTree = async (path: string): Promise<void> => {
-      await exec(removeTreeCommand(path), ROOT_DIR);
-    };
+    const removeTree = (path: string): Promise<void> => removeTreeOrThrow(exec, path);
     const step = async (name: string, action: () => Promise<void>): Promise<void> => {
       try {
         await action();
@@ -309,6 +313,16 @@ export function createRunWorkspace(deps: RunWorkspaceDeps): RunWorkspace {
     await step('work dir removal', () => removeTree(workDir));
     await step('worktree prune', () => withRepoLock(repoDir, () => pruneAndDeleteBranch(git, repoDir, ticketId)));
     return false;
+  }
+
+  async function removeKeptPackages(context: WorkspaceContext, workDir: string): Promise<void> {
+    if (!isRunWorkDir(context.project, workDir)) return;
+    const { git, exec } = deps.runnersFor(sandboxOfWorkDir(workDir));
+    try {
+      await removeIgnoredPackages(git, projectWorktreeDirIn(workDir, context.project), (path) => removeTreeOrThrow(exec, path));
+    } catch (error) {
+      deps.event('warn', { project: context.project, ticket: context.ticket, payload: { runId: context.runId, message: `package removal failed: ${errorMessage(error)}` } });
+    }
   }
 
   async function clearEarlierWorkDir(context: WorkspaceContext, workDir: string): Promise<void> {
@@ -342,5 +356,5 @@ export function createRunWorkspace(deps: RunWorkspaceDeps): RunWorkspace {
     }
   }
 
-  return { clearEarlierWorkDir, prepare, prepareGuarded, readyDependencies, isRunWorkDir, removeWorktreeLogged, removeRunDir, unlinkIfPresent };
+  return { clearEarlierWorkDir, removeKeptPackages, prepare, prepareGuarded, readyDependencies, isRunWorkDir, removeWorktreeLogged, removeRunDir, unlinkIfPresent };
 }

@@ -141,6 +141,7 @@ test('BULLPEN-73: a ticket whose work dir is still there (kept unsaved work) fai
   assert.match(String((patch?.['blocker'] as Record<string, unknown> | undefined)?.['reason']), /work dir .* of an earlier run is still there .*save or remove it, then move the ticket back to Ready/);
   assert.equal(h.runRow(runId)?.['status'], 'blocked');
   assert.ok(existsSync(join(workDir, 'overpour')), 'its unsaved work could not be saved again, so it is still kept');
+  assert.equal(h.gitCalls.some((call) => call.args[0] === 'ls-files'), false, 'BULLPEN-699: a folder an earlier run kept is not stripped');
   assert.equal(h.gitCalls.some((call) => call.args[0] === 'worktree' && call.args[1] === 'add'), false, 'the branch was never reset');
 });
 

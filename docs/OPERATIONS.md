@@ -119,10 +119,10 @@ project's PR merges, its `health_url` gets the same deploy watch as a push-mode 
 
 Before a run's first attempt Bullpen reads main for commits that name the ticket and lists up to 10 in the brief, each
 as in effect, partly removed or removed, so the run checks them and does only what is left (BULLPEN-609). Bullpen
-records a delivery receipt only for a commit it can find on main after it saw a full test run pass with no edits since
-(BULLPEN-614); a project with no test command needs only the commit on main. The pass is read at the last
-commit or push: an edit, a subagent or any command other than a plain read or `git add`, `commit` or `push` between the
-suite and that commit means it does not count. What runs after the last commit, such as a deploy, does not change it.
+records a delivery receipt only for a commit it can find on main (BULLPEN-614). Tests are report-only: when Bullpen saw no
+full test run, or the last one it saw did not pass, the delivery is still recorded and an `untested_delivery` warn event
+is logged. No warning does not mean the delivered commit was tested: a run's output does not show which tree a pass
+covered, and edits or commits after it are not checked.
 A run whose work is waiting on data from a run that is going (a measurement, shadow trial or experiment) reports
 `blocked` with `waiting` (`check_after`, `metric`, optional `closes_when`), and Bullpen parks the ticket as
 `waiting_for_results` with that check date instead of blocking it (BULLPEN-228). A result that needs Kevin, waits for a
@@ -369,9 +369,10 @@ or a network error) make the deploy unhealthy: Bullpen files one P1 Ready ticket
 `exception` notice. It never reverts anything. The result is logged as a `health` event
 (`source: push_deploy`). A watch in progress is lost if Bullpen restarts.
 
-The morning brief reads Bullpen's self-deploys of the last 24 h with the minter token from Keg's
-`GET /api/services/bullpen/self-deploys`. Routine ones are not mentioned (BULLPEN-50); one line under "Also:"
-says how many were rolled back, did not go out, or went out but failed the health watch. Nothing is said when all went fine or Keg could not be asked.
+The morning brief reads Bullpen's self-deploys since the last report with the minter token from Keg's
+`GET /api/services/bullpen/self-deploys`. Routine ones are not mentioned (BULLPEN-50); one line
+says how many were rolled back, did not go out, or went out but failed the health watch. Nothing is said when all went
+fine; when Keg could not be asked the brief says it could not check (BULLPEN-705).
 Revert buttons stay in keg-approver.
 
 ### Morning brief and weekly digest (BULLPEN-50)
@@ -392,21 +393,23 @@ to read on a phone:
 3. **Stuck:** other blocked tickets grouped by project and kind of blocker, in plain
    words ("3 tickets, waiting on Keg (…)"). Raw blocker or coordinator text is never shown: each reason is
    sorted into a fixed phrase. A ticket blocked several times is listed once, by its newest reason.
-4. **Also:** only when something is off. The brief: rolled-back or failed self-deploys, usage at or above
-   90% of the 5-hour or 80% of the weekly limit, triage stuck, holds in force (counted), alerts held
-   overnight (code-composed, quoted once each with ticket codes replaced by the work's title, at most 3).
+4. **Also:** only when something is off. The brief's `Problem:` line, most serious first so a cut loses only the least serious: self-deploys that went wrong, alerts
+   held overnight, usage at or above 90% of the 5-hour or 80% of the weekly limit now or at its peak since the last
+   brief, triage stuck, stuck tickets (not ones merged and waiting for the release job), and tickets blocked over 3 days
+   or past a check. `Broke:` names up to 3 exceptions and failed releases. `Could not check:` names each source that
+   could not be read, so a quiet message never stands for an unread one (BULLPEN-705).
    The digest: peak usage at or above those levels, overflow spend (when above $0) and the self-audit line.
 
-The brief also says what was published since the last brief (only the documents Bullpen published without review)
-and how many exceptions were logged, with the tickets that own them. With the daily newsletter the sent brief is
+The brief also says what was published since the last brief (only the documents Bullpen published without review).
+Tickets the release job closed count as finished. With the daily newsletter the sent brief is
 the one daily message: it gains the "N decisions waiting." line and the Ready button, and is edited in place as the
 queue changes (see "Decision queue"). On Sunday the weekly digest is that one message (BULLPEN-582). A brief that
 Telegram had not accepted when the next one is built is replaced by it, and the next brief's published, exception,
 rework and restart news reaches back to the last brief that was delivered.
 
 A stale wait is dated from the Workbench ticket's own events (BULLPEN-353). A ticket whose events cannot be read is
-counted as having no recorded block time. A wait is listed after 3 days, or at once when its check date has passed. The
-brief's one line counts them; its stored details have a "Long waits" section with the tickets, age, next action and last
+counted as having no recorded block time. A wait is listed after 3 days, or at once when its check date has passed; one
+whose check is planned more than 24 h ahead is left out. The brief's `Problem:` line counts them; its stored details have a "Long waits" section with the tickets, age, next action and last
 reason for each group. The report only reads: it never moves or starts a ticket. Timed retries are Workbench's job (see
 its `docs/agents.md`).
 
@@ -3247,7 +3250,13 @@ be configured. Code: `src/office/world-details.ts`, `src/office/world-details-pu
   if it had not finished, and an open pull request is watched again.
 - One run: ask Leon on Telegram to stop it (the `stop_coordinator` tool). The coordinator's
   process group gets SIGTERM, then SIGKILL after 10 s; the ticket is blocked with
-  `Run stopped: <reason>` and stays there until someone moves it back to Ready.
+  `Run stopped: <reason>` and stays there until someone moves it back to Ready. Once the coordinator has ended and
+  Bullpen is delivering its result (guarded push, live check), the stop is refused as too late and nothing changes
+  (BULLPEN-669). A shutdown still stops delivery, which resumes at the next start.
+- A work folder that is kept because its unpushed commits could not be saved loses its installed packages (ignored
+  `node_modules`) when the run whose coordinator worked in it ends; everything else stays. Folders kept by earlier
+  runs, including ones the startup sweep or a later run's setup finds, are not stripped (BULLPEN-699). A folder that
+  cannot be deleted is a warn event.
 - Runs are cut off after 2 h wall-clock; the ticket is blocked with "timed out after 2h".
 - The self-check (see "Self-healing") may stop a command, restart a run's coordinator once, end a run and return its
   ticket to Ready, or end it blocked with the cause. Every one of those is a `healing` event and one Telegram line.
@@ -3271,15 +3280,12 @@ rows except the shadow ones.
 | Shadow candidate / advisor / judge | Haiku 5.5 / Opus 5.6 / Opus 5.6 | high / the SDK's default / medium | the candidate stands in for Leon |
 | Leon with `BULLPEN_LEON_ADVISOR=on` (trial, off) | Haiku 5.5 + Opus 5.6 advisor | high / the SDK's default | the same pair as the shadow candidate, run live |
 
-**Newer models.** A model ID never changes, and the `opus`, `sonnet` and `haiku` aliases move only with a newer Claude CLI.
-`npm run check-models` installs the newest CLI released at least 3 days ago in a temporary folder, runs each alias with a tool call and a JSON
-schema, and compares the reported cost with the current price. It exits 0 when nothing is newer, 10 when a newer model
-of the same class passed, and 1 when a check failed (its line says why). A weekly Workbench ticket runs it. On 10 the
-ticket raises the CLI in the Dockerfile, the Agent SDK in `package.json`, the ID in `src/models.ts`, the price rows in
-`src/usage/token-cost.ts` and `src/model-check.ts`, and moves the old ID to `OPUS_PREVIOUS` or `SONNET_PREVIOUS`; it then releases like any
-change, with Kevin's tap for the Dockerfile. Coordinators, Leon and the SDK queries fall back to `OPUS_PREVIOUS` or
-`SONNET_PREVIOUS` when the CLI reports the model unavailable, and the self-deploy reviewer does too. A run that fell back keeps
-the model it was chosen with in `runs.model`; its usage row's `model_usage` names the model that answered.
+**New models.** Nothing looks for them: Kevin says when to move. A move raises the CLI in the Dockerfile and the Agent SDK
+in `package.json` together, to the same CLI version, if the new ID needs them (a Dockerfile change needs Kevin's tap), and
+sets the ID in `src/models.ts`. For Opus and Sonnet it also sets the price row in `src/usage/token-cost.ts` and moves the old
+ID to `OPUS_PREVIOUS` or `SONNET_PREVIOUS`. Coordinators, Leon and the SDK queries fall back to those when the CLI reports
+the model unavailable, and the self-deploy reviewer does too. A run that fell back keeps the model it was chosen with in
+`runs.model`; its usage row's `model_usage` names the model that answered.
 
 The usage probe sends no turn, so it names no model. `seven_day_sonnet` in the usage readings is the name of an
 Anthropic usage window, not a model choice.
@@ -3822,3 +3828,25 @@ each triage sweep (every 30 minutes) whether another agent may take it.
   only with a session), `reroute` events, and the "Hand-offs to other agents" part of the weekly digest's capability line.
   A wasted run counts as avoided when a hand-off completed and no Bullpen run started on the ticket after it.
 - **Not known.** Whether an agent notices a hand-off: Bullpen has no channel to wake one, only the label and the comment.
+
+## Hand-offs to Kevin's laptop agent (BULLPEN-176)
+
+Some work cannot or should not run in Bullpen: code in a docs-only project, or design work Kevin wants to drive himself.
+Such a ticket is marked for his own laptop agent instead of being held or blocked with steps (`src/handoffs.ts`).
+
+- **The mark.** The Workbench label `handoff:foreground` and a comment headed "Foreground hand-off" with the brief. The
+  label is what keeps Bullpen off: no start takes the ticket, Kevin's own included, Tess does not triage it, no answer or
+  finished dependency moves it to Ready, and Leon cannot ask Kevin about it. The ticket's status does not change. The label
+  alone, added by hand in Workbench, also keeps Bullpen off, but the ticket is then not on Kevin's list and has no brief.
+- **Who sets it.** Leon with `hand_off_ticket`, only while handling Kevin's message; this lifts a hold Leon set, never one
+  Kevin set. A coordinator with `handoff` in a blocked result; if Workbench refuses the label, the ticket is blocked as
+  usual, steps included. Kevin with the "Hand off to my laptop agent" button, which code adds to every blocked-ticket
+  question that has options. A ticket another agent holds a claim on is refused.
+- **The brief.** Bullpen's own constraints come first. The ticket's text, the blocker and the setter's notes follow, each in
+  an `<untrusted>` fence, because the brief goes to an agent that can run code. Long text is cut and points to the ticket.
+- **Kevin's list.** `/handoffs` lists the tickets, and `/handoffs SITE-1` sends that brief word for word. Leon has
+  `list_handoffs`. The morning brief has one line with the count. Nothing is sent per ticket.
+- **When it ends.** Each full heartbeat reads every listed ticket. One that is closed, lost the label, or got a comment
+  from anyone but Bullpen after the brief leaves the list, and Leon is woken (`handoff_ended`). After a comment the label
+  stays, so Bullpen still does not start the ticket. Remove the label in Workbench to give it back to Bullpen.
+- `foreground` cannot be used as an agent name in `BULLPEN_REROUTE_AGENTS`.

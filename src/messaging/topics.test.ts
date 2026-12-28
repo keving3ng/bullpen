@@ -138,7 +138,7 @@ test('BULLPEN-122: a question with images goes to the project topic as an album,
   const question = t.sent.at(-1);
   assert.equal(question?.opts.topic, 'overpour');
   assert.match(question?.text ?? '', /Which header do you like\?/);
-  assert.deepEqual(question?.opts.buttons?.map((button) => button.label), ['Design 1', 'Design 2', 'None of these']);
+  assert.deepEqual(question?.opts.buttons?.map((button) => button.label), ['Design 1', 'Design 2', 'None of these', 'Hand off to my laptop agent']);
   assert.deepEqual(topicTarget(t.db, 'overpour'), { chatId: GROUP, threadId: THREAD });
 });
 

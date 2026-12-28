@@ -34,7 +34,8 @@ export type EventKind =
   | 'reroute'
   | 'start_offer'
   | 'run_context'
-  | 'command_memory';
+  | 'command_memory'
+  | 'handoff' | 'handoff_ended';
 
 export interface NewEvent {
   actor: string;

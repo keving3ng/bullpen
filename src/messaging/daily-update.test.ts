@@ -128,7 +128,7 @@ test('BULLPEN-491: the brief text survives an emptied queue, later questions onl
   assert.deepEqual(h.chat.get(100)?.buttons, []);
 });
 
-test('BULLPEN-491: a published document and an exception with its ticket each appear in exactly one brief', async (t) => {
+test('BULLPEN-491: a published document and what broke each appear in exactly one brief', async (t) => {
   const h = chatHarness(t);
   const app = h.start();
   h.setNow(new Date('2026-12-01T12:00:00Z'));
@@ -140,8 +140,8 @@ test('BULLPEN-491: a published document and an exception with its ticket each ap
   await app.brief(WEDNESDAY);
   const [tuesday, wednesday] = h.texts();
   assert.match(tuesday ?? '', /^Published since yesterday: 1 document: Map plan\.$/m);
-  assert.match(tuesday ?? '', /^Exceptions: 1\. Agents own them: POUR-3\.$/m);
-  assert.doesNotMatch(wednesday ?? '', /Published|Exceptions/);
+  assert.match(tuesday ?? '', /^Broke: The run failed\.$/m);
+  assert.doesNotMatch(wednesday ?? '', /Published|Broke/);
 });
 
 test('BULLPEN-502: a scheduled job reply is sent at its set time, weekends included, and does not wait for the brief', async (t) => {
@@ -186,8 +186,8 @@ test('BULLPEN-582: the news of a brief Telegram never accepted is in the next br
   h.setNow(new Date('2026-12-03T13:00:00Z'));
   await app.brief(new Date('2026-12-03T13:00:00Z'));
   const [wednesday, thursday] = h.texts();
-  assert.match(wednesday ?? '', /Map plan[^]*POUR-3/);
-  assert.doesNotMatch(thursday ?? '', /Published|Exceptions/);
+  assert.match(wednesday ?? '', /run failed[^]*Map plan/);
+  assert.doesNotMatch(thursday ?? '', /Published|Broke/);
 });
 
 test('BULLPEN-491: no separate Ready message while the brief is still due; it posts once if the brief failed', async (t) => {

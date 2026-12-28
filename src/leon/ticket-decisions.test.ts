@@ -8,7 +8,7 @@ import { openDatabase } from '../store/db.js';
 import { appendEvent, listEvents } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import {
-  answerFromReply, answerFromTap, answerFromTyped, applyTicketAnswer, askNoticeRef, createTicketAnswerHandler, openTicketAsks, planTicketAsk, reaskAfterComment, resolvingOptions, storedTicketAsk, TICKET_ASK_OPEN_MS, unblockRefusal,
+  answerFromReply, answerFromTap, answerFromTyped, applyTicketAnswer, askNoticeRef, createTicketAnswerHandler, HANDOFF_OPTION, openTicketAsks, planTicketAsk, reaskAfterComment, resolvingOptions, storedTicketAsk, TICKET_ASK_OPEN_MS, unblockRefusal,
 } from './ticket-decisions.js';
 import { ticketFingerprint } from '../triage/approval.js';
 import { createNotifier } from '../messaging/notifier.js';
@@ -671,4 +671,35 @@ test('BULLPEN-434: a Workbench failure after the hold does not claim nothing cha
   const note = await answerElsewhere(db, deps, 'File it in botkit instead') ?? '';
   assert.match(note, /Workbench 503.*the ticket is on hold/);
   assert.doesNotMatch(note, /nothing/);
+});
+
+test('BULLPEN-176: a blocked-ticket question gets the hand-off button from code, and only Kevin\'s tap on that button hands the ticket off', async () => {
+  const { db, calls, deps } = setup();
+  const planned = await planTicketAsk(deps, 'BULLPEN-62', 'Which?', OPTIONS, undefined, KEVIN);
+  assert.ok(planned.ok);
+  assert.deepEqual(planned.plan.options, [...OPTIONS, HANDOFF_OPTION]);
+  assert.deepEqual(planned.plan.payload['resolving'], [0, 1], 'it never moves the ticket to Ready');
+  const open = await planTicketAsk(deps, 'BULLPEN-62', 'What next?', [], undefined, KEVIN);
+  assert.ok(open.ok && open.plan.options.length === 0, 'an open question stays open');
+  const handedOff: string[] = [];
+  deps.handOff = async (ticket) => { handedOff.push(ticket); return undefined; };
+  const offered = { options: planned.plan.options, offersHandoff: true };
+  const cases = [
+    ['Leon wrote the option himself', storeAsk(db, { options: planned.plan.options }), KEVIN, []],
+    ['a system turn', storeAsk(db, offered), { kind: 'system' }, []],
+    ['the blocker changed', storeAsk(db, { ...offered, blockerReason: 'another' }), KEVIN, []],
+    ['Kevin taps it', storeAsk(db, offered), KEVIN, ['BULLPEN-62']],
+  ] as const;
+  for (const [name, askId, origin, expected] of cases) {
+    const answer = answerFromTap(db, askId, 3, NOW) ?? { ask: storedTicketAsk(db, askId), source: 'tap', answer: HANDOFF_OPTION, resolves: false };
+    assert.ok(answer.ask !== undefined, name);
+    await applyTicketAnswer(deps, origin, answer as TicketAnswer);
+    assert.deepEqual(handedOff, expected, name);
+  }
+  assert.deepEqual(calls.updates, [], 'the blocker and status stay');
+  assert.equal(decisions(db).at(-1)?.payload['result'], 'handed_off');
+  const labelled = setup({ labels: ['handoff:foreground'] });
+  const refused = await planTicketAsk(labelled.deps, 'BULLPEN-62', 'Which?', OPTIONS, undefined, KEVIN);
+  assert.match(refused.ok ? '' : refused.reason, /hand-off list/);
+  assert.match(unblockRefusal(await labelled.deps.workbench.getTicketState('BULLPEN-62'), PROJECTS) ?? '', /handed off/);
 });

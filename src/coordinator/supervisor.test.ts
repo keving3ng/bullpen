@@ -1,4 +1,6 @@
 import { test } from 'node:test';
+import { openHandoffs } from '../store/handoffs.js';
+import { HANDOFF_ACTION } from './finalize.js';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { join, sep } from 'node:path';
@@ -11,7 +13,7 @@ import { ASSUMPTIONS_HEADING } from './assumption-check.js';
 import { PRIOR_EFFECTS_HEADING } from './prior-effects.js';
 import type { LiveCheckOutcome } from './live-check.js';
 import { TICKET_ID, QUEUE_DISPATCH, CEILING_OF_THREE, CLAIM_TOKEN, DONE_RESULT, makeTicket, kills, PROTOTYPE_USER, prototypeHarness, SELF_DEPLOY_PROJECT_DEPLOY, makeHarness, dispatchAndWait, kinds, writes, COORD_USER, waitFor, selfDeployView, succeededView, recordFor, patchOf, finalTicketWrite, HAIKU_BLOCKED } from './supervisor-harness.test.js';
-import type { FakeOptions } from './supervisor-harness.test.js';
+import type { FakeOptions, Harness } from './supervisor-harness.test.js';
 
 test('a prototype runs as its own user, with its own clones, tool cache and memory, and never beside another run', async () => {
   const h = prototypeHarness({ delayMs: 300, runLimits: CEILING_OF_THREE });
@@ -256,6 +258,26 @@ test('BULLPEN-125: a finished run stores its write-up for Kevin; without one the
   const blocked = makeHarness({ fixture: 'stream-ok.jsonl', result: { status: 'blocked', summary: 'Stuck', evidence: {}, blocker_reason: 'tests fail', writeup: { text: 'Nothing shipped.' } } });
   await dispatchAndWait(blocked);
   assert.deepEqual(listRecentWriteups(blocked.db, 10), []);
+});
+
+test('BULLPEN-176: a run hands its ticket to Kevin\'s laptop agent under its own claim; when the label is refused it blocks as usual, steps and all', async () => {
+  const result = { status: 'blocked', summary: 'Needs code', evidence: {}, blocker_reason: 'this project takes documents only', blocker_cause: 'user_input', user_action: '1. Edit the script', handoff: { why: 'code in a docs-only project', done: ['Notes on main'] } };
+  const patchesOf = (h: Harness): unknown[] => h.wbCalls.filter((c) => c.method === 'updateTicket').map((c) => [c.args[2], c.args[3]]);
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result });
+  await dispatchAndWait(h);
+  assert.deepEqual(patchesOf(h), [
+    [{ labels: ['handoff:foreground'] }, CLAIM_TOKEN],
+    [{ status: 'blocked', blocker: { cause: 'verification', reason: 'this project takes documents only', resolution: { owner: 'user', action: HANDOFF_ACTION } } }, CLAIM_TOKEN],
+  ]);
+  assert.match(openHandoffs(h.db)[0]?.brief ?? '', /<untrusted source="coordinator">- Notes on main\n- Steps the run listed: 1\. Edit the script<\/untrusted>/);
+  const refused = makeHarness({ fixture: 'stream-ok.jsonl', result, updateErrors: [422] });
+  await dispatchAndWait(refused);
+  const [patch] = patchesOf(refused).at(-1) as [Record<string, unknown>];
+  assert.deepEqual(patch['blocker'], { cause: 'verification', reason: 'this project takes documents only\n\nSteps for Kevin:\n1. Edit the script', resolution: { owner: 'agent', action: 'Leon reviews' } });
+  assert.deepEqual(openHandoffs(refused.db), []);
+  const waiting = makeHarness({ fixture: 'stream-ok.jsonl', result: { ...result, user_action: undefined, blocker_cause: 'dependency' } });
+  await dispatchAndWait(waiting);
+  assert.deepEqual(openHandoffs(waiting.db), [], 'work that waits for a release is never handed off');
 });
 
 test('blocker_cause counts only for the self-deploy project; elsewhere the cause is verification (BULLPEN-50, BULLPEN-163, BULLPEN-80)', async () => {

@@ -36,19 +36,19 @@ export async function askWithImages(deps: ImageAskDeps, input: ImageQuestion): P
   const options = [...input.options.filter((option) => option.trim().toLowerCase() !== NONE_OF_THESE.toLowerCase()), NONE_OF_THESE];
   const planned = await planTicketAsk(deps, input.ticket, input.question, options, [NONE_OF_THESE], { kind: 'system' });
   if (!planned.ok) return planned.reason;
-  const { question, ticket, project } = planned.plan;
+  const { question, ticket, project, options: offered } = planned.plan;
   const album = albumDigest(input.images);
-  const offered = new Set(options.map(sameOption));
+  const designs = new Set(options.map(sameOption));
   const current = { ticket, fingerprint: planned.plan.fingerprint, blockerReason: deps.redactor.redact(planned.plan.blockerReason) };
   const asked = deps.redactor.redact(question);
-  const earlier = answeredAsk(deps.db, deps.now(), current, (earlierAsk) => earlierAsk['question'] === asked, (earlierAsk, answer) => earlierAsk['question'] === asked && earlierAsk['album'] === album && sameOption(answer) !== sameOption(NONE_OF_THESE) && offered.has(sameOption(answer)));
+  const earlier = answeredAsk(deps.db, deps.now(), current, (earlierAsk) => earlierAsk['question'] === asked, (earlierAsk, answer) => earlierAsk['question'] === asked && earlierAsk['album'] === album && sameOption(answer) !== sameOption(NONE_OF_THESE) && designs.has(sameOption(answer)));
   if (earlier !== undefined) return `not sent: ${earlierAnswerLine(ticket, earlier)}; build that design`;
   const { deferred: _deferred, ...payload } = planned.plan.payload;
   await deps.sendPhotos(`Pictures for the question below (1 to ${input.images.length}).`, input.images, project);
-  const askId = appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: 'ask', ticket, project, payload: { question, options, images: input.images.length, album, ...payload } });
+  const askId = appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: 'ask', ticket, project, payload: { question, options: offered, images: input.images.length, album, ...payload } });
   let result: NotifyResult;
   try {
-    result = await deps.notify({ kind: 'question', text: question, buttons: askButtons(askId, options), ref: askNoticeRef(askId), topic: project, bypassQueue: 'with_pictures' });
+    result = await deps.notify({ kind: 'question', text: question, buttons: askButtons(askId, offered), ref: askNoticeRef(askId), topic: project, bypassQueue: 'with_pictures' });
   } catch (error) {
     withdrawUnsentAsk(deps.db, deps.redactor, askId, ticket, 'not_sent');
     throw error;

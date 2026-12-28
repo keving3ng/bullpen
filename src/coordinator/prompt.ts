@@ -13,7 +13,6 @@ import { neutraliseTag } from '../untrusted.js';
 import { localClock } from '../clock.js';
 import { DEPLOY_PENDING_RULE } from './deploy-retry.js';
 
-const LAST_SUITE_RULE = ' (run it in the foreground after your last change; between it and your last commit and push run only plain reads and git add, commit and push, or no delivery is recorded)';
 const FULL_COMMIT_FIELD = '"commit": "<full 40-character sha pushed to main>",';
 const SHORT_COMMIT_FIELD = '"commit": "<sha pushed to main>",';
 const RESULT_SCHEMA = `{
@@ -35,7 +34,8 @@ const RESULT_SCHEMA = `{
   "retro": {"slowed_by": "<what slowed you down, one short line, or omit>", "wrong_or_missing": "<the tool, harness step or instruction that was wrong or missing, one short line, or omit>", "repeated_correction": "<a correction you had to make more than once, or omit>"},
   "proposal": {"path": "<optional: a finished Markdown doc under docs/ that you pushed to main>", "title": "<its title for Kevin>", "decision": "money" | "security_or_access" | "public_or_launch" | "product_direction" | "standing_approval" | "none"},
   "pictures": [{"path": "<only when status is done and the ticket changed something visible: a PNG or JPEG screenshot, path relative to this worktree, at most 5 MB>", "caption": "<what it shows, e.g. Before, phone width>"}],
-  "choice": {"question": "<only when status is blocked on Kevin choosing between designs: one plain line>", "options": ["<2 to 4 short labels, under 40 characters, one per design>"], "images": ["<2 to 10 PNG or JPEG screenshots, paths relative to this worktree, at most 5 MB each>"]}
+  "choice": {"question": "<only when status is blocked on Kevin choosing between designs: one plain line>", "options": ["<2 to 4 short labels, under 40 characters, one per design>"], "images": ["<2 to 10 PNG or JPEG screenshots, paths relative to this worktree, at most 5 MB each>"]},
+  "handoff": {"why": "<only when status is blocked because the ticket needs a code-capable or interactive session: one plain line>", "done": ["<what is already done that Kevin's laptop agent can reach>"], "constraints": ["<what that agent must keep to>"]}
 }
 "plain" is what Kevin reads in Bullpen's notices about this ticket (waiting for approval, live, failed). Write it for someone who has forgotten the ticket: everyday words, no ticket codes, ids, hashes, file names or paths. Example: {"what": "Small tickets now wait for a quiet hour to run", "why": "to stretch the weekly usage budget"}.
 "writeup" is shown on Kevin's Bullpen web page under "Done today". Write it as if telling him over coffee: everyday words, no ticket codes, ids, hashes, file names, paths or secrets. A note with a key or token in it is thrown away.
@@ -44,7 +44,8 @@ Use waiting_for_results for work that is waiting on data from a run that is goin
 "retro" is a short note for Bullpen's self-improvement audit, on every result (done or blocked). Name the tool, harness step or instruction that was wrong or missing, in everyday words and the same wording each time it recurs. Leave a field out when there is nothing to say; never put secrets, ids or paths in it.
 "proposal" is only for a ticket that asks for a design or proposal for Kevin: Bullpen reads that file from main and files it in Workbench, with the PNG, JPEG, WebP and GIF pictures it links by a relative path (\`![Option A, phone](mockups/a-phone.png)\`, at most 10 MB each, committed to main with the doc). A picture that is missing, too large or of another type is named on the ticket. "decision" says what the doc asks Kevin to decide: "money", "security_or_access", "public_or_launch", "product_direction" or "standing_approval"; then it goes to his review queue. Use "none" only when it asks for none of these: then it is published without review and listed in Bullpen's digest. When unsure, leave "decision" out and it goes to review. Leave "proposal" out otherwise; you still never create Workbench documents yourself.
 "pictures" is for a done ticket that changed something visible: up to 8 before and after screenshots, which Bullpen shows in the ticket's result. Leave it out otherwise.
-"choice" is for a ticket that asks Kevin to choose between designs (work_type experimental, or acceptance that says to show Kevin screenshots): save the screenshots in this worktree, write a "blocked" result naming them, and Bullpen posts them to the project's Telegram topic as an album with one button per option plus "None of these". Kevin's answer is written to the ticket as a comment. Screenshots in a document alone are not enough. Leave it out otherwise.`;
+"choice" is for a ticket that asks Kevin to choose between designs (work_type experimental, or acceptance that says to show Kevin screenshots): save the screenshots in this worktree, write a "blocked" result naming them, and Bullpen posts them to the project's Telegram topic as an album with one button per option plus "None of these". Kevin's answer is written to the ticket as a comment. Screenshots in a document alone are not enough. Leave it out otherwise.
+"handoff" is for a blocker Bullpen can never clear because the ticket needs a code-capable or interactive session: code in a documentation-only project, or design work Kevin wants to drive himself. Write it instead of "user_action" steps. Bullpen then marks the ticket for Kevin's laptop agent with a brief built from the ticket and your notes, and never runs it again until the mark is removed. "done" names only what that agent can reach (commits on main, pushed branches, committed files), because this worktree is removed. Never use it for work that is merely hard, failing or waiting. Leave it out otherwise.`;
 
 export const COMMAND_LIMITS_RULE =
   '- Run tests from the worktree; never point a test runner, watcher or search at `/`. Bullpen stops any command that runs too long or uses too much memory and appends a `[bullpen]` line saying why: then run a narrower command and continue. Run lint, type checks, builds and tests one after another, never side by side with `&`, because they share one memory limit with every other run.';
@@ -111,7 +112,7 @@ function prLifecycle(project: ProjectConfig, ticketId: string): string {
 This project works through pull requests: Gauntlet decides what merges, not you and not Bullpen.
 1. Work only in this worktree (your current directory). Do not touch other directories or repositories.
 2. Implement the ticket and commit your changes.
-3. Run the test command and make it pass: \`${testCommand}\`${LAST_SUITE_RULE}
+3. Run the test command and make it pass: \`${testCommand}\`
 4. Rebase onto origin/main (\`git fetch origin && git rebase origin/main\`), re-run the tests, then push only your branch: \`git push --force-with-lease origin HEAD:refs/heads/${branch}\`
    Never push main or any branch other than \`${branch}\` (or, for a revert, \`${revertBranchFor(ticketId)}\`), and never merge, approve or bypass anything yourself.
    A revert of commits already on main goes through a pull request too, never a push to main: undo them with \`git revert\` and use the branch \`${revertBranchFor(ticketId)}\` in place of \`${branch}\` here and in step 5.
@@ -137,7 +138,7 @@ function guardedLifecycle(project: ProjectConfig, ticketId: string): string {
   const delivery = side ? sideDelivery : pr
     ? `pushes your commit to \`${prBranchFor(ticketId)}\` (to \`${revertBranchFor(ticketId)}\` when every commit is a \`git revert\`, so keep its default subject), opens the pull request to main; Gauntlet decides the merge`
     : 'pushes your commit to main';
-  const testStep = project.testCommand.length > 0 ? `3. Run the test command and make it pass: \`${project.testCommand.join(' ')}\`${LAST_SUITE_RULE}` : codeTestStep(project);
+  const testStep = project.testCommand.length > 0 ? `3. Run the test command and make it pass: \`${project.testCommand.join(' ')}\`` : codeTestStep(project);
   const ship = project.deploy.kind === 'push' ? 'Merging to main is the deploy; do not run a deploy command.' : 'This project has no deploy; do not run a deploy command.';
   const denied = deniedPathsOf(project).map((pattern) => `\`${pattern}\``).join(', ');
   return `## Lifecycle (follow in order)
@@ -154,7 +155,7 @@ ${testStep}
 }
 
 function codeTestStep(project: ProjectConfig): string {
-  if (project.testCommand.length > 0) return `3. Run the test command and make it pass: \`${project.testCommand.join(' ')}\`${LAST_SUITE_RULE}`;
+  if (project.testCommand.length > 0) return `3. Run the test command and make it pass: \`${project.testCommand.join(' ')}\``;
   return "3. This project configures no test command. Run the repository's own tests if it has any (see its README, package.json, Makefile or pyproject) and make them pass, and add tests for the code you change. Tests must never reach a real device or live service (no adb to a real device, no real endpoints): use fakes. Name the commands you ran in your summary.";
 }
 
@@ -163,14 +164,14 @@ function codeLifecycle(project: ProjectConfig, redeploys: boolean): string {
 1. Work only in this worktree (your current directory). Do not touch other directories or repositories.
 2. Implement the ticket and commit your changes.
 ${codeTestStep(project)}
-4. Rebase onto origin/main (\`git fetch origin && git rebase origin/main\`), re-run the tests, then, if step 4 ran a command, run it again, then push directly to main: \`git push origin HEAD:main\` Rebase, never merge: do not merge origin/main into your branch, and never push a merge commit to main (a release refuses one).
+4. Rebase onto origin/main (\`git fetch origin && git rebase origin/main\`), re-run the tests, then push directly to main: \`git push origin HEAD:main\` Rebase, never merge: do not merge origin/main into your branch, and never push a merge commit to main (a release refuses one).
 ${deployAndVerifySteps(project, redeploys)}
 7. Write the result JSON to the file named by $BULLPEN_RESULT_FILE, then stop.`;
 }
 
 function docsGateStep(project: ProjectConfig): string {
   if (project.testCommand.length === 0) return '4. This project configures no test or build gate; do not invent one.';
-  return `4. Run the project's gate and make it pass: \`${project.testCommand.join(' ')}\`${LAST_SUITE_RULE}`;
+  return `4. Run the project's gate and make it pass: \`${project.testCommand.join(' ')}\``;
 }
 
 const DOCS_ONLY_STEP = '2. Change documentation only: Markdown and text files (.md, .mdx, .markdown, .txt, .rst, .adoc) and images under docs/. Never edit code, scripts, configuration, CI, build or dependency files, agent instruction files (AGENTS.md, CLAUDE.md) or anything in a dot directory (.github/, .claude/), even if the ticket asks; name that work in your summary instead. Push only to main: no other branch or tag. After the run Bullpen lists every path that changed on main and every other ref that changed, and blocks the ticket if anything is not documentation.';
@@ -182,7 +183,7 @@ This is a documentation project: its repository holds notes, research and docume
 ${DOCS_ONLY_STEP}
 3. Be accurate. Write only what the ticket, this repository or its existing notes support. Never invent facts, commands, versions, numbers, URLs or results; when something is unknown, say so or record it as an open question. Check that every relative link and anchor you add or touch points at a file that exists in this repository, and add no external link you have not seen in the repository or the ticket. Keep existing evidence and dates intact.
 ${docsGateStep(project)}
-5. Commit, rebase onto origin/main (\`git fetch origin && git rebase origin/main\`), then, if step 4 ran a command, run it again, then push directly to main: \`git push origin HEAD:main\` Rebase, never merge: do not merge origin/main into your branch, and never push a merge commit to main (a release refuses one).
+5. Commit, rebase onto origin/main (\`git fetch origin && git rebase origin/main\`), then push directly to main: \`git push origin HEAD:main\` Rebase, never merge: do not merge origin/main into your branch, and never push a merge commit to main (a release refuses one).
 6. This project never deploys; do not run any deploy command. ${NO_KEG_EVIDENCE}
 7. Write the result JSON to the file named by $BULLPEN_RESULT_FILE, then stop.`;
 }

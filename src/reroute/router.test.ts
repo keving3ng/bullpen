@@ -332,6 +332,11 @@ test('BULLPEN-288: the ticket is checked again before and under the claim, and a
   offered.deps.refuse = async (ticket) => (ticket.labels.includes('handoff:codex-mac') ? 'label not stripped' : 'held by Kevin: wait');
   await offered.tick();
   assert.deepEqual([labelsOf(offered), offered.ended()], [['router'], [['returned', 'held by Kevin: wait']]]);
+  const taken = world();
+  await taken.tick();
+  edit(taken, { labels: ['router', 'handoff:foreground'] });
+  await taken.tick();
+  assert.deepEqual([labelsOf(taken), taken.ended()[0]?.[0]], [['router', 'handoff:foreground'], 'returned'], 'BULLPEN-176: taking an offer back keeps the hand-off to Kevin\'s laptop agent');
 });
 
 test('BULLPEN-288: a ticket never goes back to an agent that had it, and at most three transfers a week are tried', async () => {

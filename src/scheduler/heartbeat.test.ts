@@ -15,7 +15,7 @@ import type { GuardResult } from '../directives.js';
 import type { TurnOrigin } from '../leon/turn-context.js';
 import { createNotifier } from '../messaging/notifier.js';
 import { openDatabase } from '../store/db.js';
-import { appendEvent } from '../store/events.js';
+import { appendEvent, listEvents } from '../store/events.js';
 import { placeHold } from '../holds.js';
 import { Redactor } from '../store/redact.js';
 import type { PacerDecision } from '../usage/pacer.js';
@@ -977,6 +977,18 @@ test('a held ticket is refused, not offered; the wake prompt lists the hold; its
   const after = await runHeartbeat(h.deps);
   assert.deepEqual(after.changes, [{ kind: 'ready_changed', ref: 'vivisualizer:V-1' }]);
   assert.doesNotMatch(h.prompts[1] ?? '', /On hold by Kevin[^\n]*\n- V-1/);
+});
+
+test('BULLPEN-176: a finished hand-off wakes Leon on a full beat only; a failing check is logged and the beat goes on', async () => {
+  const h = harness();
+  h.deps.handoffs = async () => ['SITE-1 (reported back in a comment)'];
+  assert.deepEqual((await runHeartbeat(h.deps, { only: ['overpour'] })).changes, []);
+  const result = await runHeartbeat(h.deps);
+  assert.deepEqual(result.changes, [{ kind: 'handoff_ended', ref: 'SITE-1 (reported back in a comment)' }]);
+  assert.equal(result.wokeLeon, true);
+  h.deps.handoffs = async () => { throw new Error('database is locked'); };
+  assert.deepEqual((await runHeartbeat(h.deps)).changes, []);
+  assert.ok(listEvents(h.deps.db, 0, 1000).some((event) => event.kind === 'error' && event.payload['stage'] === 'handoff_refresh'));
 });
 
 test('BULLPEN-66: tickets the dependency sweep moved to Ready wake Leon; a failing sweep is logged and the beat goes on', async () => {

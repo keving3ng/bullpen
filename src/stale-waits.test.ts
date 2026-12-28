@@ -84,7 +84,9 @@ test('BULLPEN-353: the ticket event reader asks Workbench for whole event bodies
 
 test('BULLPEN-258: a project that cannot be listed or a ticket that cannot be dated is reported; an undated ticket shows no age', async () => {
   const reported: string[] = [];
+  const unlisted: string[] = [];
   const rows = await currentWaitRows({
+    onUnlisted: (message) => unlisted.push(message),
     listEvents: async (ticket) => {
       if (ticket === 'B-3') throw new Error('no events');
       return blockedAt(5);
@@ -98,6 +100,7 @@ test('BULLPEN-258: a project that cannot be listed or a ticket that cannot be da
   });
   assert.deepEqual(rows.map((row) => [row.ticket, row.blockedSince]), [['B-1', daysAgo(5)], ['B-3', undefined]]);
   assert.equal(reported.length, 2);
+  assert.deepEqual(unlisted, [reported[0]], 'BULLPEN-705: the brief learns a project was not read');
   assert.match(reported[0] ?? '', /beta could not be listed/);
   assert.match(reported[1] ?? '', /B-3 could not be dated/);
   const listed: string[] = [];
@@ -124,4 +127,14 @@ test('BULLPEN-258: a wait whose check date has passed is reported at once, with 
     { ticket: 'B-7', blocker: { ...overdue, resolutionAction: 'Buy a domain' }, blockedSince: daysAgo(30) },
   ], NOW);
   assert.deepEqual(groups.map((g) => [g.tickets, g.overdue, g.oldestTicket, g.nextAction]), [[['B-5', 'B-7'], ['B-5', 'B-7'], 'B-7', 'Buy a domain']]);
+});
+
+test('BULLPEN-705: a check planned more than a day ahead is a planned hold, not a stale wait', () => {
+  const planned = { ...blocker('custom', 'agent'), checkAfter: daysAgo(-5) };
+  const near = { ...blocker('custom', 'agent'), checkAfter: daysAgo(-0.5) };
+  const groups = groupStaleWaits([
+    { ticket: 'B-8', blocker: planned, blockedSince: daysAgo(30) },
+    { ticket: 'B-9', blocker: near, blockedSince: daysAgo(30) },
+  ], NOW);
+  assert.deepEqual(groups.map((g) => g.tickets), [['B-9']]);
 });

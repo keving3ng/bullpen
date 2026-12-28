@@ -641,6 +641,7 @@ test('BULLPEN-73: a work dir whose unpushed commits cannot be counted is kept', 
   assert.equal(h.gitCalls.some((call) => call.args[0] === 'worktree' && call.args[1] === 'remove'), false);
   assert.equal(h.gitCalls.some((call) => call.args[0] === 'branch' && call.args[1] === '-D'), false);
   assert.ok(h.events().some((event) => event.payload['stage'] === 'unpushed_save'));
+  assert.ok(h.gitCalls.some((call) => call.args[0] === 'ls-files' && call.args.includes('--ignored')), 'BULLPEN-699: the kept folder loses its packages');
 });
 
 test('BULLPEN-73: a done run never saves a branch (its work is pushed)', async () => {
@@ -763,6 +764,19 @@ test('BULLPEN infra path: an unattended start needs no tap only for Kevin\'s own
     assert.equal(guard.ok, starts, `${name}: ${JSON.stringify(guard)}`);
     await waitFor(() => h.sup.activeRuns().length === 0);
   }
+});
+
+test('BULLPEN-669: a stop during delivery is refused as too late, never reported as stopped', async () => {
+  const stops: Promise<string>[] = [];
+  const h: Harness = deniedHarness({
+    onGuardedPush: () => {
+      const runId = h.sup.activeRuns()[0]?.runId ?? '';
+      stops.push(h.sup.stop(runId, 'Kevin said so').then(() => 'stopped', (error: unknown) => String(error)));
+    },
+  });
+  const runId = await dispatchAndWait(h);
+  assert.match(await (stops[0] ?? Promise.resolve('never asked')), /too late to stop run/);
+  assert.deepEqual([h.runRow(runId)?.['status'], patches(h).at(-1)?.['status']], ['done', 'done']);
 });
 
 test('BULLPEN-662: a run that reported done but was blocked at delivery is not listed under Done today', async () => {

@@ -10,7 +10,6 @@ import { createCaptureHandler, isCaptureTap } from './capture.js';
 import { recordingOwnerMessage } from './owner-message.js';
 import { createWorkbenchArtifactUploader } from './clients/workbench-artifacts.js';
 import { currentWaitRows, groupStaleWaits } from './stale-waits.js';
-import type { StaleWaitGroup } from './stale-waits.js';
 import { createKegPrototypesClient } from './clients/keg-prototypes.js';
 import { createTicketEventReader } from './clients/workbench-events.js';
 import { createWorkbenchProjectSaver } from './clients/workbench-projects.js';
@@ -130,7 +129,7 @@ import { Scheduler } from './scheduler/scheduler.js';
 import type { JobRunner } from './scheduler/scheduler.js';
 import { checkSecretShape, GITHUB_CLASSIC_PREFIX, GITHUB_FINE_GRAINED_PREFIX, OAUTH_TOKEN_PREFIX } from './secret-shape.js';
 import { createKegTokenResolver, missingKegServices } from './keg-token-presence.js';
-import { getSelfDeploy, SELF_DEPLOY_SERVICE, liveReleaseCommit } from './selfdeploy/submit.js';
+import { getSelfDeploy, SELF_DEPLOY_SERVICE, runningCommit } from './selfdeploy/submit.js';
 import { runApiSpendCheck } from './usage/api-spend-loop.js';
 import { reconcileUnreportedOverflowCharges } from './usage/overflow-reconcile.js';
 import { SecretError, createSecretReader } from './secrets.js';
@@ -176,6 +175,7 @@ import { createTriageRunner, runTriage, sweepOnly, TRIAGE_PRIORITY } from './tri
 import { capabilityFingerprint, weeklyCapabilityLine, weeklyCapabilityReport } from './triage/capability-ledger.js';
 import type { CapabilityConfig } from './triage/capability-ledger.js';
 import { rerouteGate, rerouteReport, weeklyRerouteLine } from './reroute/report.js';
+import { markHandoff, refreshHandoffs } from './handoffs.js';
 import { createRerouter, REROUTE_AGENT } from './reroute/router.js';
 import { createTriageTapHandler } from './triage/tap.js';
 import { createTypedStartHandler } from './triage/typed-start.js';
@@ -273,15 +273,6 @@ function waitAtMost(work: Promise<unknown>, ms: number): Promise<void> {
 async function countReadyTickets(workbench: WorkbenchClient, projects: ProjectConfig[]): Promise<number> {
   const perProject = await Promise.all(projects.map((project) => workbench.listReady(project.workbenchProject)));
   return perProject.reduce((total, tickets) => total + tickets.filter((ticket) => ticket.dispatchHold === undefined).length, 0);
-}
-
-async function staleWaitsOrReport(db: DatabaseSync, redactor: Redactor, read: () => Promise<StaleWaitGroup[]>): Promise<StaleWaitGroup[]> {
-  try {
-    return await read();
-  } catch (error) {
-    appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage: 'stale_waits', message: error instanceof Error ? error.message : String(error) } });
-    return [];
-  }
 }
 
 const PROJECT_SYNC_INTERVAL_MS = 5 * 60_000;
@@ -559,7 +550,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     releasedCommit: createReleasedCommit({
       read: async () => {
         const token = await readMinterToken();
-        return token === undefined ? undefined : liveReleaseCommit({ kegUrl: config.kegUrl, agent: KEG_MINTER_AGENT, token }, deps.fetch);
+        return token === undefined ? undefined : runningCommit({ kegUrl: config.kegUrl, agent: KEG_MINTER_AGENT, token }, deps.fetch);
       },
       now: Date.now,
       warn: (message) => {
@@ -867,6 +858,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     dispatcher: supervisor,
     docsGaps: () => supervisor.checkDocsGaps(),
     unblockDependencies: createDependencySweeper({ db, redactor, projects: config.projects, workbench: leonWorkbench }, now),
+    handoffs: () => refreshHandoffs({ db, redactor, workbench: leonWorkbench, now }),
     inferOrdering: createOrderingSweeper({ db, redactor, projects: config.projects, workbench: leonWorkbench, now }),
     ...(releaseJob === undefined ? {} : { release: releaseJob }),
     outages: () => worldFeedOutages(db),
@@ -926,7 +918,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     missingKegTokens: () => missingKegServices(kegServicesOf(config.projects), hasDispatchKegToken),
     auditLine: () => latestAuditLine(db, now()),
     learnedLine: () => learnedChangedLine(db, now()),
-    staleWaits: () => staleWaitsOrReport(db, redactor, () => currentWaitRows({ listEvents: createTicketEventReader({ baseUrl: config.workbenchUrl, agent: LEON_AGENT, fetch: deps.fetch, token: workbenchToken }), projects: config.projects, inactiveProjects: async () => inactiveWorkbenchProjects(leonWorkbench), listTasks: (projectId, status) => leonWorkbench.listTasks(projectId, status), onError: (message) => appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage: 'stale_waits', message } }) }).then((rows) => groupStaleWaits(rows, now()))),
+    staleWaits: () => currentWaitRows({ listEvents: createTicketEventReader({ baseUrl: config.workbenchUrl, agent: LEON_AGENT, fetch: deps.fetch, token: workbenchToken }), projects: config.projects, inactiveProjects: async () => inactiveWorkbenchProjects(leonWorkbench), listTasks: (projectId, status) => leonWorkbench.listTasks(projectId, status), onError: (message) => appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage: 'stale_waits', message } }), onUnlisted: (message) => { throw new Error(message); } }).then((rows) => groupStaleWaits(rows, now())),
     failoverLine: () => failoverStatusLine(db, config.failoverCaps, now(), config.tz),
     runtimeLine: () => (config.runtimeSettings ? runtimeDigestLine() : undefined),
     capabilityLine: () => {
@@ -1156,6 +1148,10 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   });
   const ticketDecisions = createTicketAnswerHandler({
     db, redactor, projects: config.projects, workbench: leonWorkbench, now,
+    handOff: async (ticket: string, why: string) => {
+      const outcome = await markHandoff({ db, redactor, workbench: leonWorkbench, now, isProtected: (each) => protectedProjectOfTicket(each, config.projects) !== undefined }, { ticket, setBy: 'kevin', why });
+      return outcome.ok ? undefined : outcome.reason;
+    },
     ...(approveAsks === undefined ? {} : {
       recordKevinDecision: (ticket: string, what: string, outcome: string) => approveAsks.recordDecision(ticket, what, outcome, String(config.telegramOwnerId)),
     }),

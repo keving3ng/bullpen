@@ -11,6 +11,7 @@ import { namesTicket } from '../usage/override.js';
 import type { TurnOrigin } from './turn-context.js';
 import { defineTool, LEON_ACTOR, requireManagedTicket, resolveProject } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
+import { buildHandoffTools } from './tools-handoffs.js';
 import { answerAllows } from './kevin-words.js';
 import { closeWithRecord, reopenClosed, securityCloseRefusal, undoRefusal } from './ticket-close.js';
 import type { CloseDeps, ClosingStatus } from './ticket-close.js';
@@ -295,5 +296,6 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     },
   );
 
-  return [createTicket, updateTicket, reopenTicket, listQueue, getTicket, commentTicket];
+  const isProtected = (ticket: WorkbenchTicket): boolean => protectedProjectOfTicket(ticket, deps.projects) !== undefined;
+  return [createTicket, updateTicket, reopenTicket, listQueue, getTicket, commentTicket, ...buildHandoffTools(deps, isProtected)];
 }
