@@ -1263,7 +1263,8 @@ run is never closed as done.
 
 **After a restart** Bullpen puts the commits from the saved exit record of the run's last attempt in the checkout
 before it releases the ticket, so they are kept on `bullpen-saved/<ticket>-<run id>` (BULLPEN-653). When they cannot
-be applied the ticket is blocked instead. The result file and notes of that attempt are not applied.
+be applied the ticket is blocked instead. The result file and notes of that attempt are not applied. Commits of a
+beckwith run that Bullpen pushes are never put in a checkout: the ticket is blocked and they stay in the saved output.
 
 Saved run output is dropped two weeks after it arrived, once the run has ended.
 

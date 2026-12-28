@@ -77,7 +77,7 @@ import { beckwithProjectOf } from './reporter/beckwith-projects.js';
 import { BECKWITH } from './reporter/launchers.js';
 import { localRuns } from '../repo-limit.js';
 import { applyFiles, buildWorkspace } from './reporter/container-files.js';
-import type { ContainerCheckout } from './reporter/container-files.js';
+import type { CommitCheckout, ContainerCheckout } from './reporter/container-files.js';
 import { applySavedCommits } from './reporter/saved-commits.js';
 import type { ContainerRefusal } from './reporter/container-hold.js';
 import { sleepUnlessAborted } from '../async.js';
@@ -3124,7 +3124,8 @@ export class Supervisor {
     if (savedFinish(this.deps.db, row.id) !== undefined) return this.reconcileRow(row);
     const { git, user } = this.runnersFor('coord');
     const { worktreeDir, repoDir } = runPaths(this.deps.config.dataDir, row.project, row.ticket, row.id);
-    const held = await applySavedCommits(this.deps.db, row.id, { git, user, worktreeDir, withRepoLock: (operation) => this.withRepoLock(repoDir, operation) });
+    const checkout: CommitCheckout | undefined = row.bullpen_pushes === 1 ? undefined : { git, user, worktreeDir, withRepoLock: (operation) => this.withRepoLock(repoDir, operation) };
+    const held = await applySavedCommits(this.deps.db, row.id, checkout);
     if (held?.kind === 'blocked') this.event('error', { project: row.project, ticket: row.ticket, payload: { runId: row.id, stage: 'container_files', message: held.reason } });
     return this.reconcileRow(row, held);
   }

@@ -157,6 +157,6 @@ test('BULLPEN-661: a guarded run held on beckwith does not keep a local run from
   const remote = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
   const local = await h.sup.dispatch({ project: 'second', ticket: 'POUR-2', directiveId: 0, ...QUEUE_DISPATCH });
   finished = true;
-  assert.deepEqual([queued.length, remote.ok, local.ok ? '' : local.reason], [1, true, '']);
   await Promise.all([h.sup.whenIdle(remote.runId ?? ''), h.sup.whenIdle(local.ok ? local.runId ?? '' : '')]);
+  assert.deepEqual([queued.length, remote.ok, local.ok ? '' : local.reason], [1, true, '']);
 });
