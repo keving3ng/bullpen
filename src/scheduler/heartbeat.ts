@@ -27,7 +27,7 @@ import { recordP0Wait } from './p0-waits.js';
 import { canJoinNextWake, withPendingChanges } from './wake-batching.js';
 import type { JobRunner, JobRunResult } from './scheduler.js';
 import { errorMessage, isRecord } from '../errors.js';
-import { SerialQueue } from '../async.js';
+import { SerialQueue, sleep, sleepUnlessAborted } from '../async.js';
 import { localRuns, overallFull, repoFull } from '../repo-limit.js';
 import { RELEASE_STOP_OUTCOME } from '../run-outcomes.js';
 
@@ -60,6 +60,10 @@ export interface HeartbeatDeps extends ReadyCandidateDeps {
   release?: { tick(): Promise<void> };
   outages?: () => string[];
   reportOkrs?: () => Promise<void>;
+  stopping?: AbortSignal;
+  dispatchDebounceMs?: number;
+  awaitsRestartLook?: boolean;
+  skipUsageProbe?: true;
 }
 
 export interface AutoStart {
@@ -89,7 +93,8 @@ export interface HeartbeatRunners {
   heartbeat: JobRunner;
   overnightKickoff: JobRunner;
   afterRunEnd: (run: Pick<RunSummary, 'project'>) => Promise<void>;
-  catchUp: () => Promise<void>;
+  dispatchSoon: () => Promise<void>;
+  dispatchesSettled: () => Promise<void>;
   afterRestart: () => Promise<void>;
 }
 
@@ -691,7 +696,7 @@ async function dispatchAutoStart(deps: HeartbeatDeps, dispatcher: Pick<Superviso
   const approved = top.start?.status === 'approved' ? { approvedFingerprint: top.start.fingerprint, ...(top.start.selfStart === true ? { selfStart: true as const } : {}) } : {};
   try {
     const result = await dispatcher.dispatch({
-      project: project.name, ticket: top.ticket, directiveId: READY_QUEUE_DIRECTIVE_ID, priority: top.priority, autonomous: true, ...approved,
+      project: project.name, ticket: top.ticket, directiveId: READY_QUEUE_DIRECTIVE_ID, priority: top.priority, autonomous: true, ...approved, ...(deps.skipUsageProbe === true ? { skipUsageProbe: deps.skipUsageProbe } : {}),
     });
     if (!result.ok) return { refused: result.reason };
     if (result.runId === undefined) logError(deps, 'auto_start_run_id', new Error(`dispatch of ${top.ticket} returned no run id`));
@@ -882,6 +887,74 @@ export async function heartbeatAfterRunEnd(deps: HeartbeatDeps, run: Pick<RunSum
   }
 }
 
+const DISPATCH_DEBOUNCE_MS = 5_000;
+
+function isStopping(deps: HeartbeatDeps): boolean {
+  return deps.stopping?.aborted === true;
+}
+
+function withoutUsageProbes(deps: HeartbeatDeps): HeartbeatDeps {
+  const { pacer } = deps;
+  return {
+    ...deps,
+    selfStartCheck: undefined,
+    skipUsageProbe: true,
+    pacer: { admit: (input) => pacer.admit({ ...input, skipUsageProbe: true }) },
+  };
+}
+
+async function readyForPass(deps: HeartbeatDeps): Promise<{ ready: ReadyCandidate[]; failures: Record<string, number> } | undefined> {
+  await runUnblockDependencies(deps, undefined);
+  if (isStopping(deps)) return undefined;
+  await deps.inferOrdering?.();
+  if (isStopping(deps)) return undefined;
+  await deps.ticketStarts.applyAnswers();
+  if (isStopping(deps)) return undefined;
+  const failures: Record<string, number> = {};
+  const ready = await collectReady(deps, deps.projects, EMPTY_SNAPSHOT, failures, new Map());
+  return isStopping(deps) ? undefined : { ready, failures };
+}
+
+async function dispatchReady(deps: HeartbeatDeps): Promise<void> {
+  const quiet = withoutUsageProbes(deps);
+  const found = await readyForPass(quiet);
+  if (found === undefined) return;
+  const now = deps.now();
+  const previous = readStoredState(deps);
+  const collected: StoredHeartbeat = { snapshot: { ...EMPTY_SNAPSHOT, ready: found.ready }, failures: found.failures, endedBadSince: endedBadCursor(previous, now), at: previous?.at ?? now.toISOString() };
+  const started = await autoStart(quiet, collected, deps.projects, new Map());
+  if (started.length === 0 || isStopping(deps)) return;
+  const unreported = [...(previous?.unreportedStarts ?? []), ...started];
+  saveStoredState(deps.db, stateKeepingChanges(previous, { ...collected, failures: previous?.failures ?? {} }, now, unreported));
+}
+
+async function dispatchUnlessStopping(deps: HeartbeatDeps): Promise<void> {
+  if (isStopping(deps)) return;
+  try {
+    await dispatchReady(deps);
+  } catch (error) {
+    if (!isStopping(deps)) logError(deps, 'dispatch_ready', error);
+  }
+}
+
+interface Gate {
+  opened: Promise<void>;
+  open: () => void;
+}
+
+function createGate(): Gate {
+  let open = (): void => undefined;
+  const opened = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { opened, open };
+}
+
+function debounce(deps: HeartbeatDeps): Promise<void> {
+  const ms = deps.dispatchDebounceMs ?? DISPATCH_DEBOUNCE_MS;
+  return deps.stopping === undefined ? sleep(ms) : sleepUnlessAborted(ms, deps.stopping, true);
+}
+
 export function createHeartbeatRunners(deps: HeartbeatDeps): HeartbeatRunners {
   const queue = new SerialQueue();
   function serial<T>(work: () => Promise<T>): Promise<T> {
@@ -890,6 +963,30 @@ export function createHeartbeatRunners(deps: HeartbeatDeps): HeartbeatRunners {
   const runBeat = async (options: HeartbeatOptions): Promise<JobRunResult> => {
     const outcome = await serial(() => beat(deps, options));
     return outcome.wakeFailed ? 'error' : 'ok';
+  };
+  let scheduled: Promise<void> | undefined;
+  let passes: Promise<void> = Promise.resolve();
+  let restartLook = deps.awaitsRestartLook === true ? createGate() : undefined;
+  const dispatchAfterQuiet = async (): Promise<void> => {
+    await debounce(deps);
+    await restartLook?.opened;
+    scheduled = undefined;
+    await serial(() => dispatchUnlessStopping(deps));
+  };
+  const dispatchSoon = (): Promise<void> => {
+    if (scheduled !== undefined) return scheduled;
+    scheduled = dispatchAfterQuiet();
+    passes = Promise.all([passes, scheduled]).then(() => undefined);
+    return scheduled;
+  };
+  const lookAfterRestart = async (): Promise<void> => {
+    const gate = (restartLook ??= createGate());
+    try {
+      await deps.release?.tick();
+    } finally {
+      gate.open();
+    }
+    await runBeat({});
   };
   const lookThenBeat = async (): Promise<JobRunResult> => {
     await deps.release?.tick();
@@ -905,8 +1002,13 @@ export function createHeartbeatRunners(deps: HeartbeatDeps): HeartbeatRunners {
   return {
     heartbeat: lookThenBeat,
     overnightKickoff: () => runBeat({ alwaysWake: true, reason: 'overnight_kickoff' }),
-    afterRunEnd: (run) => serial(() => heartbeatAfterRunEnd(deps, run)),
-    catchUp: () => loggingFailure('heartbeat_catch_up', () => runBeat({})),
-    afterRestart: () => loggingFailure('heartbeat_after_restart', lookThenBeat),
+    dispatchSoon,
+    dispatchesSettled: () => passes,
+    afterRunEnd: async (run) => {
+      await dispatchSoon();
+      if (deps.stopping?.aborted === true) return;
+      await serial(() => heartbeatAfterRunEnd(deps, run));
+    },
+    afterRestart: () => loggingFailure('heartbeat_after_restart', lookAfterRestart),
   };
 }

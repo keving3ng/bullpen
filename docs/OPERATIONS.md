@@ -2250,9 +2250,17 @@ it may start runs in the background.
   can `/hold` the ticket or `/revoke 0` (which stops all auto-starts at once). The `heartbeat` event's `payload.started` lists `project:ticket` for each start.
   If that wake fails, the starts are kept in `heartbeat_state` (`unreportedStarts`) and offered again
   on the next beat until Leon has seen them.
-- **Run end:** after any run ends (any band), a heartbeat restricted to that repo runs at once. It
-  starts the repo's next ticket as above, and wakes Leon while that repo still has an admissible
-  ticket (BULLPEN-28), even one he has already seen.
+- **Dispatch pass (BULLPEN-704):** when something changes, Bullpen runs the same auto-start as a beat, over every
+  repo, without waiting for the heartbeat. It runs after any run ends, when a release stops holding starts and on a
+  Workbench change. Changes within 5 s share one pass, and no pass runs before the release look after a restart ends.
+  The pass wakes nobody, runs no start check and takes no usage reading: a ticket that needs either waits for the
+  heartbeat. It writes no `heartbeat` event; Leon reads of its starts on a later wake.
+- **Workbench changes (BULLPEN-704):** every 30 s Bullpen reads Workbench's change log after the last event it saw
+  (`workbench_cursor`; the first read only marks the newest event). A change to a ticket or a project's status starts a
+  dispatch pass; comments, claims, checkpoints and dispatch records do not. A failed or refused read starts nothing
+  and logs one `warn` (`stage: workbench_poll`) until a read succeeds again.
+- **Run end:** after that pass, a heartbeat restricted to the ended run's repo runs. It wakes Leon while that repo
+  still has an admissible ticket (BULLPEN-28), even one he has already seen.
 - **After a restart (BULLPEN-704):** once startup recovery has handed the interrupted runs back, one full beat runs at
   once, with the release job's look first, as on the timer. A run whose container was still ending gets
   another beat when it is settled. A failure is logged as an `error` (`stage: heartbeat_after_restart`).

@@ -439,9 +439,10 @@ export class ReleaseJob {
   async tick(): Promise<void> {
     if (this.looking !== undefined) return this.looking;
     const openedId = openRelease(this.deps.db)?.id;
+    const wasHolding = this.holdReason() !== undefined;
     this.looking = this.look().finally(() => {
       this.looking = undefined;
-      this.afterLook(openedId);
+      this.afterLook(openedId, wasHolding);
     });
     return this.looking;
   }
@@ -456,9 +457,11 @@ export class ReleaseJob {
     this.watchSwap();
   }
 
-  private afterLook(openedId: string | undefined): void {
+  private afterLook(openedId: string | undefined, wasHolding: boolean): void {
     if (this.abort.signal.aborted) return;
-    if (openedId !== undefined && openRelease(this.deps.db)?.id !== openedId) this.deps.onHoldLifted?.();
+    const releaseEnded = openedId !== undefined && openRelease(this.deps.db)?.id !== openedId;
+    const stoppedHolding = wasHolding && this.holdReason() === undefined;
+    if (releaseEnded || stoppedHolding) this.deps.onHoldLifted?.();
     this.watchSwap();
   }
 

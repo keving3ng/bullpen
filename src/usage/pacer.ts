@@ -366,9 +366,9 @@ export class Pacer {
 
   constructor(private readonly deps: PacerDeps) {}
 
-  async admit(input: { priority: number; activeRuns: number; override?: boolean; skipWeeklyPace?: boolean; skipConcurrency?: boolean; staleSlack?: boolean }): Promise<PacerDecision> {
+  async admit(input: { priority: number; activeRuns: number; override?: boolean; skipWeeklyPace?: boolean; skipConcurrency?: boolean; staleSlack?: boolean; skipUsageProbe?: boolean }): Promise<PacerDecision> {
     this.resumeIfExpired();
-    await this.probeIfStale();
+    if (input.skipUsageProbe !== true) await this.probeIfStale();
     const now = this.deps.now();
     const readings = withDailyPace(this.deps.db, latestReadings(this.deps.db, now), now, this.deps.tz);
     const decision = decide({

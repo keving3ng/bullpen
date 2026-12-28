@@ -1123,3 +1123,14 @@ test('BULLPEN-697: ticket runs and the release reviewer use the API credit only 
     if (guard.runId !== undefined) await h.sup.whenIdle(guard.runId);
   }
 });
+
+test('BULLPEN-704: a dispatch that asks for no usage reading takes none; any other one still does', async () => {
+  const cases: Array<[skip: boolean, probes: number]> = [[true, 0], [false, 1]];
+  for (const [skip, expected] of cases) {
+    let probes = 0;
+    const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, now: DAYTIME, pacer: (db) => new Pacer({ db, redactor: new Redactor(), tz: 'America/Toronto', now: () => DAYTIME, probe: async () => { probes += 1; return undefined; } }) });
+    await h.sup.dispatch({ ...AUTONOMOUS, priority: 0, ...(skip ? { skipUsageProbe: true as const } : {}) });
+    assert.equal(probes, expected, `skip: ${skip}`);
+    await waitFor(() => h.sup.activeRuns().length === 0);
+  }
+});

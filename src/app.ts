@@ -39,7 +39,7 @@ import { createKegClient, createKegMinterClient, createKegRequester } from './cl
 import { createKegTicketStartsClient } from './clients/keg-ticket-starts.js';
 import { createGitHubPullOpener, createGitHubPullReader, githubDeploymentProblem, githubUiSmokeProof, repoSlugOf } from './clients/github-pulls.js';
 import { recordingOwnVersions } from './store/ticket-versions.js';
-import { createWorkbenchAskClient, createWorkbenchQuestionCheckClient, createWorkbenchQuestionClient, createWorkbenchAuditWriter, createWorkbenchDocumentReader, createWorkbenchDocumentUpdater, createWorkbenchLiveRecorder, createWorkbenchOkrPoster, createWorkbenchAuthInfoReader, createWorkbenchClient, createWorkbenchSpendReader, createWorkbenchLabelReader, createWorkbenchFollowUps, createWorkbenchHistoryReader, createWorkbenchRunReporter, createWorkbenchUsageRowPoster, WorkbenchError } from './clients/workbench.js';
+import { createWorkbenchAskClient, createWorkbenchQuestionCheckClient, createWorkbenchQuestionClient, createWorkbenchAuditWriter, createWorkbenchDocumentReader, createWorkbenchDocumentUpdater, createWorkbenchLiveRecorder, createWorkbenchOkrPoster, createWorkbenchAuthInfoReader, createWorkbenchClient, createWorkbenchSpendReader, createWorkbenchLabelReader, createWorkbenchFollowUps, createWorkbenchHistoryReader, createWorkbenchEventReader, createWorkbenchRunReporter, createWorkbenchUsageRowPoster, WorkbenchError } from './clients/workbench.js';
 import { createAuthCutoverSource, sqliteAuthCutoverStore } from './creator-auth.js';
 import { loadWorkbenchToken, readReleaseToken } from './workbench-token.js';
 import { HistorySource } from './history/source.js';
@@ -119,6 +119,7 @@ import { createRotationRunner, createSecretsDue } from './rotation/rotate.js';
 import type { RotationTicket } from './rotation/rotate.js';
 import { createOkrReporter } from './scheduler/okr-reports.js';
 import { createHeartbeatRunners } from './scheduler/heartbeat.js';
+import { createWorkbenchPoll, WORKBENCH_POLL_MS } from './scheduler/workbench-poll.js';
 import { createReleaseJob, releaseProjectActive } from './release/create.js';
 import type { ReleaseJob } from './release/job.js';
 import { checkPushDeploy } from './scheduler/push-health.js';
@@ -480,6 +481,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     probe: usageProbe,
     limits: { daytime: config.runLimits.daytime, sprint: config.runLimits.sprint },
   });
+  const abort = new AbortController();
   const pushWatchAbort = new AbortController();
   const pushWatches = new Set<Promise<void>>();
   const late: LateBindings = { telegram: undefined, notifier: undefined, heartbeat: undefined, officePush: undefined, healer: undefined, releaseJob: undefined };
@@ -854,7 +856,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     db, redactor, config, supervisor, kegMinter, minterAgent: KEG_MINTER_AGENT, usageRows,
     autonomyAllowed: async () => getDirective(db, DIRECTIVE_ZERO)?.active === true && (await releaseProjectActive(leonWorkbench, config.projects)),
     isTrustedAnchor: async (ticket) => refuseUntrustedSelfTicket(ticket, SELF_PROJECT, config.projects, config.selfTrustedCreators, await authCutover()) === undefined, readMinterToken, fetch: deps.fetch,
-    trustedGit: createGitRunner(), workbench: workbenchFor(RELEASE_AGENT), onHoldLifted: () => void late.heartbeat?.catchUp(), recordLiveRelease: async (release) => {
+    trustedGit: createGitRunner(), workbench: workbenchFor(RELEASE_AGENT), onHoldLifted: () => void late.heartbeat?.dispatchSoon(), recordLiveRelease: async (release) => {
       const token = await readReleaseToken(getSecret, workbenchToken, (payload) => {
         appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'warn', payload: { ...payload } });
       });
@@ -884,6 +886,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     trustedStarts: config.trustedStarts,
     selfStartCheck,
     dispatcher: supervisor,
+    stopping: abort.signal,
+    awaitsRestartLook: true,
     docsGaps: () => supervisor.checkDocsGaps(),
     unblockDependencies: createDependencySweeper({ db, redactor, projects: config.projects, workbench: leonWorkbench }, now),
     inferOrdering: createOrderingSweeper({ db, redactor, projects: config.projects, workbench: leonWorkbench, now }),
@@ -896,6 +900,13 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     }),
   });
   late.heartbeat = heartbeat;
+  const workbenchPoll = createWorkbenchPoll({
+    db,
+    redactor,
+    readEvents: createWorkbenchEventReader({ baseUrl: config.workbenchUrl, agent: LEON_AGENT, fetch: deps.fetch, token: workbenchToken }),
+    dispatchSoon: () => heartbeat.dispatchSoon(),
+    stopping: abort.signal,
+  });
   const triageActivity = new ActivityFlag();
   const snapshotPush = config.blogPublishUrl === undefined ? undefined : createSnapshotPusher({
     db,
@@ -1429,7 +1440,6 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     web: { publicOrigin: config.publicUrl, allowClient: createClientGate(config.webClientNets, config.trustedProxies), proxyWatch: createProxyWatch({ trustedProxies: config.trustedProxies, interfaces: networkInterfaces, now: () => new Date(), record: (event) => appendEvent(db, redactor, event) }), auth: { db, now: () => new Date() }, api: webApi, stream: eventStream, site: webSite },
   });
   const resourceGuard = buildResourceGuard(config, supervisor, chatgptRoots, commandGate, (event) => appendEvent(db, redactor, event));
-  const abort = new AbortController();
   const loopCrash = (stage: string) => (error: unknown): void => {
     appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage, message: error instanceof Error ? error.message : String(error) } });
   };
@@ -1527,6 +1537,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       resourceGuard.start();
       healer?.start();
       startWorkAfterRestart();
+      runPrototypeSync(workbenchPoll, abort.signal, loopCrash('workbench_poll'), WORKBENCH_POLL_MS);
       void worldPush?.();
     },
     shutdown() {
@@ -1539,7 +1550,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     supervisor.close();
     await waitAtMost(healer?.stop() ?? Promise.resolve(), SHUTDOWN_WAIT_MS);
     await Promise.all(supervisor.activeRuns().map((run) => supervisor.stop(run.runId, SHUTDOWN_REASON)));
-    await waitAtMost(Promise.all([polling.settled(), turns, scheduling.settled(), restartBeats, resending, staleAsks, outageRetries, deployRetries, dependencyChecks, decisionCountLog, apiSpendCheck, housekeepingTap]), SHUTDOWN_WAIT_MS);
+    await waitAtMost(Promise.all([polling.settled(), turns, scheduling.settled(), restartBeats, heartbeat.dispatchesSettled(), resending, staleAsks, outageRetries, deployRetries, dependencyChecks, decisionCountLog, apiSpendCheck, housekeepingTap]), SHUTDOWN_WAIT_MS);
     eventStream.close();
     await closeServer(server);
     await waitAtMost(containers.stop(), SHUTDOWN_WAIT_MS);

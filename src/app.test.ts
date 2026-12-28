@@ -153,6 +153,38 @@ test('BULLPEN-428: in the built app, Kevin\'s typed /runlimit sets the override 
   }
 });
 
+test('BULLPEN-704: the built app reads Workbench\'s change log once it starts', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-app-'));
+  const outside = fakeOutside();
+  let eventReads = 0;
+  const fetchFn: typeof fetch = async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    if (url.pathname === '/api/events') eventReads += 1;
+    return outside.fetch(input, init);
+  };
+  const config = loadConfig({
+    WORKBENCH_URL: 'http://workbench.test', KEG_URL: 'http://keg.test', BAO_ADDR: 'http://bao.test', BAO_ROLE_ID: 'role-id',
+    BAO_SECRET_ID_FILE: '/unused', TELEGRAM_OWNER_ID: String(OWNER), BULLPEN_GIT_NAME: 'Test Committer', BULLPEN_GIT_EMAIL: 'committer@example.invalid',
+    BULLPEN_PUBLIC_URL: 'https://bullpen.example.test', BULLPEN_DATA_DIR: dataDir, BULLPEN_HEALING: 'off', BULLPEN_CREDENTIAL_PROBE: 'off',
+  }, PROJECTS);
+  let app: App | undefined;
+  try {
+    app = await buildApp(config, { fetch: fetchFn, readSecretId: async () => 'secret-id', processEnv: { PATH: '/nonexistent', HOME: dataDir }, port: 0 });
+    const db = openDatabase(join(dataDir, 'bullpen.db'));
+    db.exec('UPDATE jobs SET active = 0');
+    db.close();
+    await app.start();
+    const deadline = Date.now() + REPLY_DEADLINE_MS;
+    while (eventReads === 0) {
+      assert.ok(Date.now() < deadline, 'the change log was never read');
+      await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+    }
+  } finally {
+    await app?.shutdown();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
 test('BULLPEN-628: a picture cut off by a restart before it was filed is named to Kevin', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-app-'));
   const config = loadConfig({

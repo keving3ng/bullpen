@@ -208,6 +208,7 @@ export interface DispatchRequest {
   autonomous: boolean;
   approvedFingerprint?: string;
   usageOverride?: boolean;
+  skipUsageProbe?: true;
   selfStart?: true;
   kevinStart?: true;
   openRouterOnly?: true;
@@ -867,7 +868,8 @@ export class Supervisor {
     if (this.deps.pacer === undefined) return undefined;
     const priority = this.pacedPriority(input);
     const override = input.usageOverride === true && !input.autonomous ? { override: true } : {};
-    const decision = await this.deps.pacer.admit({ priority, activeRuns: this.localRunCount(), staleSlack: true, ...override, ...options });
+    const probe = input.skipUsageProbe === true ? { skipUsageProbe: true } : {};
+    const decision = await this.deps.pacer.admit({ priority, activeRuns: this.localRunCount(), staleSlack: true, ...override, ...probe, ...options });
     return decision.allow ? undefined : decision;
   }
 
