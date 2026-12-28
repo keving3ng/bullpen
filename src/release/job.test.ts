@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { SPRINT_RELEASE_GAP_MS } from './job.js';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -420,6 +421,21 @@ test('BULLPEN-366: a candidate left without a credential logs it once, and a pac
     const logged = listEvents(h.db, 0, 500).filter((entry) => entry.payload['head'] === CANDIDATE).map((entry) => entry.payload['stage']);
     assert.deepEqual(logged, expected, name);
     assert.equal(h.runs.length, 1, name);
+  }
+});
+
+test('BULLPEN-667: in a sprint, a release waits two hours after the last one that went live, so merged work ships together', async () => {
+  const cases: Array<[string, number, number, boolean]> = [
+    ['sprint, one just went live', 1, HOUR_MS, false],
+    ['sprint, the last one is two hours old', 1, SPRINT_RELEASE_GAP_MS, true],
+    ['no sprint', 0, HOUR_MS, true],
+  ];
+  for (const [label, sprint, ageMs, starts] of cases) {
+    const h = setup();
+    writeLiveOverride(h.db, 'sprint', { value: sprint, setBy: 'kevin', setAt: START });
+    h.db.prepare("INSERT INTO self_releases (id, started_at, head, tickets, anchor, closable, untrusted, shipped_commits, state) VALUES ('last', ?, ?, '[]', '', '[]', '[]', '[]', 'succeeded')").run(new Date(START.getTime() - ageMs).toISOString(), BASE);
+    await h.beats(2);
+    assert.equal(h.runs.length > 0, starts, label);
   }
 });
 

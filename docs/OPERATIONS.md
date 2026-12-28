@@ -1533,7 +1533,8 @@ otherwise the reason is `daytime_reserve`.
 
 - **Live overrides (BULLPEN-428):** Kevin's `/sprint on|off|auto` and `/runlimit <N>|auto` (N: a whole number from 1 to 16) apply from
   the next dispatch or pacer decision, with no release. They are stored in `live_overrides`, so they survive a restart,
-  and each change appends an `answer` event with the old and new value in the same database transaction: no log, no change. A sprint override replaces the sprint dates in
+  and each change appends an `answer` event with the old and new value in the same database transaction: no log, no change. In a sprint a release starts no sooner than two hours after the last one that went live, so merged work ships together
+  (BULLPEN-667); `/ship` is not held. A sprint override replaces the sprint dates in
   the code. It does not change how a waiting release holds automatic starts (see "Waiting for runs"). A run limit override replaces both `BULLPEN_DAYTIME_MAX_RUNS` and `BULLPEN_SPRINT_MAX_RUNS`, so it holds
   with sprint mode on or off; `auto` removes an override, so the dates in the code or those two values apply again. The stale-usage limits still
   apply on top. `/sprint` and `/runlimit` alone show both settings and when each was set. `/sprint until HH:MM` is

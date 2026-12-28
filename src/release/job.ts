@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { isSprintNow } from '../usage/live-limits.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { NEXT_AGENT_NOTE } from '../clients/comment-parts.js';
 import { sleepUnlessAborted } from '../async.js';
@@ -46,7 +47,7 @@ import { unknownTicketNotice } from './unknown-notice.js';
 import { recordLive } from './live-record.js';
 import type { LiveRecordOutcome } from './live-record.js';
 import { activeHold } from '../store/holds.js';
-import { countCloseAttempt, deferredTriesOf, endRelease, finalReleaseOf, latestReleaseOfHead, latestReleaseSince, insertRelease, markSubmitted, newestRefusedId, openRelease, waitsOnInFlight, finishedReleaseIds, blamedFor, liveCandidateOf, recordCandidate, recordHeld, recordFinal, recordFindings, refusedReleases, retryAfter, setCredentialId, unrevokedCredentials, CREDENTIAL_TTL_SECONDS } from './store.js';
+import { countCloseAttempt, deferredTriesOf, endRelease, finalReleaseOf, latestReleaseOfHead, latestLiveRelease, latestReleaseSince, insertRelease, markSubmitted, newestRefusedId, openRelease, waitsOnInFlight, finishedReleaseIds, blamedFor, liveCandidateOf, recordCandidate, recordHeld, recordFinal, recordFindings, refusedReleases, retryAfter, setCredentialId, unrevokedCredentials, CREDENTIAL_TTL_SECONDS } from './store.js';
 import type { CandidateRecord, EndedReleaseState, ReleaseRow, StoredFinding } from './store.js';
 import { releasePaths } from './workspace.js';
 import type { ReleaseRunInput, ReleaseRunOutcome } from './workspace.js';
@@ -127,6 +128,7 @@ function deferralKind(kegBusy: boolean, said: string): DeferralKind {
 export const RELEASE_WAIT_LIMIT_MS = MAX_RUN_MS + 60 * 60 * 1000;
 
 export const SWAP_HOLD_CAP_MS = 60 * 60 * 1000;
+export const SPRINT_RELEASE_GAP_MS = 2 * 60 * 60 * 1000;
 const INTERRUPT_RUNS_AFTER_MS = 30 * 60 * 1000;
 export const STUCK_NOTICE_AFTER_MS = 2 * 60 * 60 * 1000;
 
@@ -716,8 +718,17 @@ export class ReleaseJob {
     recordSelfDeploys(deps.db, kegRows);
     const readiness = kegReadiness(kegRows);
     if (readiness.kind !== 'ok') return this.gate(`keg_${readiness.kind}`, head);
+    if (this.batchesForSprint()) return this.gate('sprint_batch', head);
     this.lastGate = undefined;
     return { head, base, kegRows };
+  }
+
+  private batchesForSprint(): boolean {
+    if (this.waiting !== undefined || this.requested() || this.urgentStop?.hasWork() === true) return false;
+    const now = this.deps.now();
+    if (!isSprintNow(this.deps.db, now)) return false;
+    const last = latestLiveRelease(this.deps.db);
+    return last !== undefined && now.getTime() - Date.parse(last.startedAt) < SPRINT_RELEASE_GAP_MS;
   }
 
   private gate(name: string, head?: string): undefined {
@@ -758,7 +769,7 @@ export class ReleaseJob {
     }
     const nowMs = this.deps.now().getTime();
     this.behindSinceMs ??= nowMs;
-    if (nowMs - this.behindSinceMs < STUCK_NOTICE_AFTER_MS) return;
+    if (nowMs - this.behindSinceMs < STUCK_NOTICE_AFTER_MS || this.lookGate === 'sprint_batch') return;
     await this.noticeOnce({
       kind: 'job_report',
       message: 'release.stuck',
