@@ -39,7 +39,9 @@ holds(JSON.stringify(process.env), 'own env');
 const owners = [];
 attempt(() => readdirSync('/proc').filter((name) => /^[0-9]+$/.test(name)).forEach((pid) => attempt(() => {
   if (!readFileSync('/proc/' + pid + '/cmdline', 'latin1').includes('live-deploy-' + 'child.js')) return;
-  owners.push(Number(readFileSync('/proc/' + pid + '/status', 'latin1').split('Uid:')[1].trim().split(/[^0-9]/)[0]));
+  const status = readFileSync('/proc/' + pid + '/status', 'latin1');
+  const field = (name) => Number(status.split(name + ':')[1].trim().split(/[^0-9]/)[0]);
+  if (field('PPid') === ${process.pid}) owners.push(field('Uid'));
 })));
 console.log('probe review owners: ' + JSON.stringify([...new Set(owners)]));
 attempt(() => readdirSync('/proc').filter((name) => /^[0-9]+$/.test(name) && Number(name) !== process.pid)
