@@ -27,7 +27,7 @@ function typedByKevin(origin: TurnOrigin): origin is Extract<TurnOrigin, { kind:
 export function mayOverrideUsageFor(db: DatabaseSync, origin: TurnOrigin, ticket: string, now: Date): boolean {
   if (mayOverrideUsage(origin, ticket)) return true;
   if (origin.kind === 'kevin_telegram' && origin.tapped === true && origin.voice !== true) {
-    return (origin.answered === undefined || origin.answered.tickets.includes(ticket.toUpperCase())) && hasTapGrant(db, ticket, now);
+    return origin.answered?.tickets.includes(ticket.toUpperCase()) === true && hasTapGrant(db, ticket, now);
   }
   if (!typedByKevin(origin)) return false;
   if (!REFERS_BACK.test(origin.text) || !OVERRIDE_PHRASE.test(origin.text) || negatesOrDefers(origin.text)) return false;

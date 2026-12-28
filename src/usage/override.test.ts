@@ -57,15 +57,17 @@ test('BULLPEN-149: "start those despite the limit" counts as naming only the new
   assert.equal(mayOverrideUsageFor(db, kevin(typed, undefined, askId), 'POUR-1', later), false, 'an old offer is not "those"');
 });
 
-test('BULLPEN-149: only Kevin\'s tap on the first button grants, only for the offered ids, and it expires', () => {
+test('BULLPEN-149, BULLPEN-469: only Kevin\'s tap on the first button grants, only for the offered ids and an answered tap, and it expires', () => {
   const { db, redactor, askId } = offered(['POUR-1']);
-  const tap = kevin('Kevin tapped option 1', true, askId);
+  const unanswered = kevin('Kevin tapped option 1', true, askId);
+  const tap: TurnOrigin = { kind: 'kevin_telegram', messageId: 1, text: 'Kevin tapped option 1', tapped: true, receivedAfterEvent: askId, answered: { tickets: ['POUR-1', 'POUR-2'], grant: true } };
   assert.equal(mayOverrideUsageFor(db, tap, 'POUR-1', NOW), false, 'offer sent, nothing tapped');
   assert.equal(grantOverrideOnTap(db, redactor, `ask:${askId}:1`), false, 'Not now grants nothing');
   appendEvent(db, redactor, { actor: 'leon', kind: 'ask', payload: { question: 'plain', options: ['a', 'b'] } });
   assert.equal(grantOverrideOnTap(db, redactor, 'ask:2:0'), false, 'an ordinary ask grants nothing');
   assert.equal(grantOverrideOnTap(db, redactor, `ask:${askId}:0`), true);
   assert.equal(mayOverrideUsageFor(db, tap, 'POUR-1', NOW), true);
+  assert.equal(mayOverrideUsageFor(db, unanswered, 'POUR-1', NOW), false, 'BULLPEN-469: a tapped turn that carries no answer overrides nothing, even with a live grant');
   assert.equal(mayOverrideUsageFor(db, tap, 'POUR-2', NOW), false, 'not an offered id');
   assert.equal(mayOverrideUsageFor(db, { kind: 'heartbeat' }, 'POUR-1', NOW), false, 'a grant is for the tapped turn only');
   assert.equal(mayOverrideUsageFor(db, { kind: 'kevin_telegram', messageId: 1, text: 'tap', tapped: true, voice: true }, 'POUR-1', NOW), false);

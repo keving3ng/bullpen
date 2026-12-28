@@ -548,6 +548,9 @@ test('BULLPEN-149: offer_usage_override sends code-built buttons; a tap, not too
   h.turn.end();
   assert.equal(grantOverrideOnTap(h.db, h.deps.redactor, buttons[0]?.data ?? ''), true);
   h.turn.begin({ kind: 'kevin_telegram', messageId: 2, text: 'Kevin tapped option 1', tapped: true });
+  assert.match((await call(h, 'dispatch', dispatchInput)).text, /^refused: /, 'BULLPEN-469: a tap that carries no answer overrides nothing');
+  h.turn.end();
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 2, text: 'Kevin tapped option 1', tapped: true, answered: { tickets: ['POUR-1', 'POUR-2'], grant: true } });
   assert.match((await call(h, 'dispatch', dispatchInput)).text, /^dispatched/);
   assert.equal(h.dispatched.at(-1)?.usageOverride, true);
   assert.match((await call(h, 'dispatch', { ...dispatchInput, ticket: 'POUR-3' })).text, /^refused: usage override needs/, 'not an offered ticket');
