@@ -249,6 +249,22 @@ test('the runner triages when the pacer allows', async () => {
   assert.equal(ran, 1);
 });
 
+test('a no-bullpen ticket of our own is never triaged, so Kevin is never asked about it; an outside one still is', async () => {
+  const h = harness({ projects: { pour: [
+    task('POUR-1', 1, { labels: ['roadmap', 'no-bullpen'] }),
+    task('POUR-2', 2, { labels: ['no-bullpen'], createdBy: 'github-sync' }),
+  ] } });
+  await runTriage(h.deps);
+  assert.deepEqual(events(h.db, 'triage').map((event) => event.ticket), ['POUR-2']);
+});
+
+test('a no-bullpen ticket triage already asked about is judged again, so an answer is never stranded', async () => {
+  const h = harness({ projects: { pour: [task('POUR-1', 1, { labels: ['no-bullpen'] })] } });
+  appendEvent(h.db, h.deps.redactor, { actor: 'triage', kind: 'triage', ticket: 'POUR-1', payload: {} });
+  await runTriage(h.deps);
+  assert.equal(events(h.db, 'triage').length, 2);
+});
+
 test('provenance: creator human with no source goes to ready', async () => {
   const h = harness({ projects: { pour: [task('POUR-1', 1, { createdBy: 'human' })] } });
   await runTriage(h.deps);
