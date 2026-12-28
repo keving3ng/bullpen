@@ -4,8 +4,10 @@ import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import type { Options, SDKMessage, SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import type { WorkbenchTicket } from '../clients/workbench.js';
 import { openDatabase } from '../store/db.js';
+import { listEvents } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import { recordedVerdict } from './self-start-rule.js';
+import { publicEvent } from '../web/chat-privacy.js';
 import { CHECK_MCP_SERVER, createSelfStartCheck } from './sensitivity-check.js';
 
 const SUCCESS = { type: 'result', subtype: 'success', is_error: false, result: 'ordinary', session_id: 's' } as unknown as SDKMessage;
@@ -14,7 +16,7 @@ const TICKET: WorkbenchTicket = {
   id: 'BULLPEN-900', projectId: 'bullpen', title: 'Align the report', description: 'd', acceptance: 'a', status: 'ready', version: 1, labels: [], priority: 2, createdBy: 'human',
 };
 
-async function check(ticket: WorkbenchTicket, inputs: unknown[], result: SDKMessage | Error): Promise<{ verdict: string; recorded: string | undefined; prompts: unknown[]; options: Options[] }> {
+async function check(ticket: WorkbenchTicket, inputs: unknown[], result: SDKMessage | Error): Promise<{ verdict: string; recorded: string | undefined; prompts: unknown[]; options: Options[]; shown: unknown[] }> {
   const db = openDatabase(':memory:');
   let tools: SdkMcpToolDefinition[] = [];
   const prompts: unknown[] = [];
@@ -33,7 +35,8 @@ async function check(ticket: WorkbenchTicket, inputs: unknown[], result: SDKMess
     },
   });
   const verdict = await run(ticket);
-  return { verdict, recorded: recordedVerdict(db, ticket), prompts, options };
+  const shown = listEvents(db, 0, 10).flatMap((event) => publicEvent(event)?.payload ?? []);
+  return { verdict, recorded: recordedVerdict(db, ticket), prompts, options, shown };
 }
 
 test('BULLPEN-419: only one clean ordinary verdict counts as ordinary; a failed, missing, contradictory or oversized check never does', async () => {
@@ -55,6 +58,18 @@ test('BULLPEN-419: only one clean ordinary verdict counts as ordinary; a failed,
   }
   const long = await check({ ...TICKET, description: 'x'.repeat(30_001) }, [ordinary], SUCCESS);
   assert.deepEqual([long.verdict, long.prompts.length], ['unclear', 0], 'a text too long to judge is never sent');
+});
+
+test('BULLPEN-694: the public log shows the verdict, topic and failure code, never ticket text, its digest or the error', async () => {
+  const cases: Array<[string, unknown[], SDKMessage | Error, object]> = [
+    ['verdict', [{ verdict: 'sensitive', topic: 'money' }], SUCCESS, { verdict: 'sensitive', topic: 'money' }],
+    ['SDK failure', [], FAILURE, { verdict: 'failed', failureCode: 'error_max_turns' }],
+    ['thrown', [], new Error('secret sk-123 in ticket text'), { verdict: 'failed', failureCode: 'model_error' }],
+    ['silent', [], SUCCESS, { verdict: 'failed', failureCode: 'no_verdict' }],
+  ];
+  for (const [name, inputs, result, shown] of cases) {
+    assert.deepEqual((await check(TICKET, inputs, result)).shown, [shown], name);
+  }
 });
 
 test('BULLPEN-419: the check sees the whole ticket only as fenced untrusted text and has no tool but its verdict', async () => {

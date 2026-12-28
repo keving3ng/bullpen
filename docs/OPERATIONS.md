@@ -2336,6 +2336,10 @@ Kevin's queue, replaced while it waits when a ticket joins it and sent again a d
 waiting, and he starts each by typing `start BULLPEN-n` or `start BENCH-n`. Bullpen reads Keg's `decided_by`: `auto` is Keg's rule. When the field is
 missing and the creator is one Keg's rule trusts, Bullpen treats it as Keg's rule, whatever the labels say now.
 
+A refused start ends with `Held by:` and one of: the fixed rule that held it, the check's verdict and topic, that the
+check failed or has not answered, or a start request waiting at Keg. The public event log shows `self_start_check`
+(verdict, topic, failure code) and `self_start`, never the ticket's text.
+
 Record: a `self_start` event per start, and `basis: self_start_rule` on its `dispatch` event. To stop the rule at once,
 use `/pause` (it stops every automatic start).
 

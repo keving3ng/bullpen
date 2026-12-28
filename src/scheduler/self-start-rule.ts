@@ -4,7 +4,7 @@ import { ASK_FIRST_LABELS, WORKBENCH_HOLD_LABELS } from '../ask-first-labels.js'
 import type { WorkbenchTicket } from '../clients/workbench.js';
 import { DESTRUCTIVE_SQL } from '../selfdeploy/risk.js';
 import { hasUnansweredTicketStart } from '../store/ticket-starts.js';
-import { TRUSTED_START_CREATORS, hasHumanHold, isTrustedCreatorStart } from '../trusted-start.js';
+import { TRUSTED_START_CREATORS, hasHumanHold, hasTrustedCreator } from '../trusted-start.js';
 
 const SELF_START_PROJECT_NAMES: Readonly<Record<string, string>> = { bullpen: 'bullpen', bench: 'workbench' };
 const CHECK_VERSION = 4;
@@ -72,12 +72,6 @@ function hasTrustedEditor(ticket: WorkbenchTicket): boolean {
   return ticket.textEditedByAuthenticated === true && TRUSTED_START_CREATORS.includes(ticket.textEditedBy ?? '');
 }
 
-function fixedRuleAsks(ticket: WorkbenchTicket, reviewerFiled: boolean): boolean {
-  const text = ticketText(ticket);
-  return !(reviewerFiled || hasTrustedEditor(ticket)) || hasAskLabel(ticket.labels)
-    || !isReadable(text) || namesDestructiveCommand(text);
-}
-
 type CheckedText = Pick<WorkbenchTicket, 'title' | 'description' | 'acceptance' | 'labels'>;
 
 export function checkDigest(ticket: CheckedText): string {
@@ -99,13 +93,23 @@ export function isReviewerFiled(db: DatabaseSync, ticket: WorkbenchTicket): bool
   return filings.length > 0 && (filedDigest === undefined || filedDigest === checkDigest(ticket));
 }
 
-export function recordedVerdict(db: DatabaseSync, ticket: CheckedText & Pick<WorkbenchTicket, 'id'>): CheckVerdict | undefined {
+export interface RecordedCheck {
+  verdict: CheckVerdict;
+  topic: string | undefined;
+}
+
+export function recordedCheck(db: DatabaseSync, ticket: CheckedText & Pick<WorkbenchTicket, 'id'>): RecordedCheck | undefined {
   const row = db
-    .prepare(`SELECT json_extract(payload, '$.verdict') AS verdict FROM events WHERE kind = ? AND ticket = ? AND json_extract(payload, '$.digest') = ?
+    .prepare(`SELECT json_extract(payload, '$.verdict') AS verdict, json_extract(payload, '$.topic') AS topic FROM events WHERE kind = ? AND ticket = ? AND json_extract(payload, '$.digest') = ?
       AND json_extract(payload, '$.verdict') != 'failed' ORDER BY id DESC LIMIT 1`)
     .get(SELF_START_CHECK_EVENT, ticket.id, checkDigest(ticket));
   if (row === undefined) return undefined;
-  return CHECK_VERDICTS.find((verdict) => verdict === row['verdict']) ?? 'unclear';
+  const verdict = CHECK_VERDICTS.find((known) => known === row['verdict']) ?? 'unclear';
+  return { verdict, topic: typeof row['topic'] === 'string' ? row['topic'] : undefined };
+}
+
+export function recordedVerdict(db: DatabaseSync, ticket: CheckedText & Pick<WorkbenchTicket, 'id'>): CheckVerdict | undefined {
+  return recordedCheck(db, ticket)?.verdict;
 }
 
 export const FAILED_CHECK_RETRY_MS = 60 * 60_000;
@@ -117,11 +121,26 @@ export function checkFailedRecently(db: DatabaseSync, ticket: CheckedText & Pick
     .get(SELF_START_CHECK_EVENT, ticket.id, new Date(now.getTime() - FAILED_CHECK_RETRY_MS).toISOString(), checkDigest(ticket)) !== undefined;
 }
 
+type FixedRule = readonly [name: string, holds: () => boolean];
+
+export function fixedRuleHolding(db: DatabaseSync, ticket: WorkbenchTicket): string | undefined {
+  const reviewerFiled = (): boolean => isReviewerFiled(db, ticket);
+  const rules: readonly FixedRule[] = [
+    ['only Bullpen and Workbench tickets start by rule', () => selfStartProjectOf(ticket) === undefined],
+    ['the ticket came from outside', () => ticket.externalSource === true],
+    ['a label keeps it for Kevin, or its labels cannot be read', () => hasHumanHold(ticket)],
+    ['the creator is not trusted', () => !hasTrustedCreator(ticket) && !reviewerFiled()],
+    ['Kevin denied a start before', () => hasRecordedDenial(db, ticket.id)],
+    ['the last text editor is not trusted', () => !hasTrustedEditor(ticket) && !reviewerFiled()],
+    ['a label asks Kevin first', () => hasAskLabel(ticket.labels)],
+    ['the text has unreadable characters or is too long', () => !isReadable(ticketText(ticket))],
+    ['the text names a destructive command', () => namesDestructiveCommand(ticketText(ticket))],
+  ];
+  return rules.find(([, holds]) => holds())?.[0];
+}
+
 export function ruleCovers(db: DatabaseSync, ticket: WorkbenchTicket): boolean {
-  if (selfStartProjectOf(ticket) === undefined || ticket.externalSource === true) return false;
-  const reviewerFiled = isReviewerFiled(db, ticket);
-  const trustedCreator = isTrustedCreatorStart(ticket) || (reviewerFiled && !hasHumanHold(ticket));
-  return trustedCreator && !hasRecordedDenial(db, ticket.id) && !hasUnansweredTicketStart(db, ticket.id) && !fixedRuleAsks(ticket, reviewerFiled);
+  return fixedRuleHolding(db, ticket) === undefined && !hasUnansweredTicketStart(db, ticket.id);
 }
 
 export function ruleAllowsClaim(db: DatabaseSync, ticket: WorkbenchTicket): boolean {

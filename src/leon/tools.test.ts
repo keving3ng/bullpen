@@ -1539,7 +1539,7 @@ test('BULLPEN-74: Leon starts a protected ticket only with a current keg-stamper
     h.deps.ticketStarts = { status: async () => status };
     h.setTicketProject('bench');
     const fromHeartbeat = await dispatchBenchInTurn(h, { kind: 'heartbeat' });
-    assert.equal(fromHeartbeat.text, `refused: ${START_UNAPPROVED_REASON}`, status);
+    assert.ok(fromHeartbeat.text.startsWith(`refused: ${START_UNAPPROVED_REASON}. Held by: `), status);
     const fromKevin = await dispatchBenchInTurn(h, { kind: 'kevin_telegram', messageId: 1, text: 'start BENCH-1' });
     assert.match(fromKevin.text, /^dispatched/, status);
     assert.deepEqual(h.dispatched, [{ project: 'workbench', ticket: 'BENCH-1', directiveId: 0, priority: 2, autonomous: false, kevinStart: true }], status);
@@ -1768,7 +1768,7 @@ test('BULLPEN-456: a Start now tap on one ticket never starts or queues another 
   const h = harness(PROTECTED_MANAGED);
   h.deps.ticketStarts = { status: async () => 'waiting' };
   h.setTicketProject('bench');
-  assert.equal((await dispatchBenchInTurn(h, origin)).text, `refused: ${START_UNAPPROVED_REASON}`, 'another protected ticket');
+  assert.ok((await dispatchBenchInTurn(h, origin)).text.startsWith(`refused: ${START_UNAPPROVED_REASON}. Held by: `), 'another protected ticket');
   assert.equal(h.dispatched.length, 0);
 
   const outside = harness();
@@ -2003,7 +2003,7 @@ test('BULLPEN-88: a voice turn cannot start protected work unapproved or close a
   h.deps.ticketStarts = { status: async () => 'waiting' };
   h.setTicketProject('bench');
   h.turn.begin({ kind: 'kevin_telegram', messageId: 1, text: 'start BENCH-1', voice: true });
-  assert.equal((await call(h, 'dispatch', { project: 'workbench', ticket: 'BENCH-1', directive_id: 0 })).text, `refused: ${START_UNAPPROVED_REASON}`);
+  assert.ok((await call(h, 'dispatch', { project: 'workbench', ticket: 'BENCH-1', directive_id: 0 })).text.startsWith(`refused: ${START_UNAPPROVED_REASON}. Held by: `));
   assert.match((await call(h, 'update_ticket', { id: 'BENCH-1', version: 1, status: 'cancelled', reason: 'r' })).text, /^refused: a voice message/);
   h.turn.end();
   assert.deepEqual(h.dispatched, []);

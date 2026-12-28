@@ -769,7 +769,7 @@ test('BULLPEN-319: a P0 never passes a hold, approval, prerequisite, cap, usage 
   await w.beat();
   await w.beat();
   assert.deepEqual(tickets(w), [], 'approval');
-  assert.deepEqual(p0Waits(w), [['BULLPEN-1', START_UNAPPROVED_REASON]]);
+  assert.deepEqual(p0Waits(w), [['BULLPEN-1', `${START_UNAPPROVED_REASON}. Held by: a fixed rule, the creator is not trusted`]], 'BULLPEN-694: one wait, the same before and after the request is at Keg');
   w.tap('BULLPEN-1', 'approved');
   await w.beat();
   assert.deepEqual(tickets(w), ['BULLPEN-1'], 'approved: it starts');

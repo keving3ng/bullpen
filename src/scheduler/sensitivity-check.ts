@@ -79,12 +79,26 @@ interface Outcome {
   verdict: CheckVerdict | 'failed';
   topic?: string;
   failure?: string;
+  failureCode?: string;
+}
+
+const NO_VERDICT = 'no verdict was submitted';
+const SDK_ERROR_SUBTYPE = /^error_[a-z_]+(?=:)/;
+
+function failureCodeOf(failure: string): string {
+  if (failure === TIMEOUT_ERROR) return 'timed_out';
+  if (failure === NO_VERDICT) return 'no_verdict';
+  return SDK_ERROR_SUBTYPE.exec(failure)?.[0] ?? 'model_error';
+}
+
+function failed(failure: string): Outcome {
+  return { verdict: 'failed', failure, failureCode: failureCodeOf(failure) };
 }
 
 function outcomeOf(submitted: Session['submitted'], failure: string | undefined): Outcome {
-  if (failure !== undefined) return { verdict: 'failed', failure };
+  if (failure !== undefined) return failed(failure);
   const [first, second] = submitted;
-  if (first === undefined) return { verdict: 'failed', failure: 'no verdict was submitted' };
+  if (first === undefined) return failed(NO_VERDICT);
   if (second !== undefined) return { verdict: 'unclear', topic: first.topic };
   return { verdict: first.verdict === 'ordinary' && first.topic !== 'none' ? 'unclear' : first.verdict, topic: first.topic };
 }

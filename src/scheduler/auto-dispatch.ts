@@ -16,6 +16,7 @@ import { START_UNAPPROVED_REASON } from '../ticket-starts.js';
 import type { StartStatus, TicketStartGate } from '../ticket-starts.js';
 import { hasHumanHold, isTrustedCreatorStart } from '../trusted-start.js';
 import { checkFailedRecently, isReviewerFiled, recordedVerdict, ruleAllowsClaim, ruleCovers, selfStartProjectOf } from './self-start-rule.js';
+import { CHECK_FAILED_HOLD, startRefusalReason } from './start-hold.js';
 import type { SelfStartCheck } from './self-start-rule.js';
 import { refuseUnapprovedExternalTicket, ticketFingerprint } from '../triage/approval.js';
 import { refuseUntriagedTicket } from '../triage/events.js';
@@ -102,7 +103,7 @@ interface CheckRound {
   failed: boolean;
 }
 
-type RuleAnswer = 'start' | 'ask' | 'later';
+type RuleAnswer = 'start' | 'ask' | 'later' | 'error';
 
 async function checkedVerdict(deps: ReadyCandidateDeps, ticket: WorkbenchTicket, round: CheckRound, usageAllows: () => Promise<boolean>): Promise<RuleAnswer> {
   const recorded = recordedVerdict(deps.db, ticket);
@@ -122,8 +123,13 @@ async function answerOfRule(deps: ReadyCandidateDeps, ticket: WorkbenchTicket, r
     return answer === 'start' && (await deps.ticketStarts.deniedOrWaitingAtKeg(ticket.id)) ? 'ask' : answer;
   } catch (error) {
     console.error(`bullpen: the start check of ${ticket.id} failed (${error instanceof Error ? error.name : 'unknown error'}); it asks Kevin`);
-    return 'ask';
+    return 'error';
   }
+}
+
+function startUnapprovedReason(deps: ReadyCandidateDeps, ticket: WorkbenchTicket, status: StartStatus, ruled: RuleAnswer): string {
+  if (ruled === 'error') return `${START_UNAPPROVED_REASON}. Held by: ${CHECK_FAILED_HOLD}`;
+  return startRefusalReason(deps.db, ticket, status, deps.now(), 'Keg shows a waiting or denied request for it, or could not be read');
 }
 
 function pacerReason(decision: PacerDecision): string {
@@ -233,7 +239,7 @@ async function candidateFor(
     ...(isReviewerFiled(deps.db, ticket) ? { reviewerFiled: true as const } : {}),
   };
   const passed = { ...base, directiveId: directive.directiveId, ...(start === undefined ? {} : { start }) };
-  if (start !== undefined && start.status !== 'approved') return { ...passed, verdict: 'refused', reason: START_UNAPPROVED_REASON };
+  if (start !== undefined && start.status !== 'approved') return { ...passed, verdict: 'refused', reason: startUnapprovedReason(deps, ticket, start.status, ruled) };
   if (await beckwithAdmits()) return { ...passed, verdict: 'admissible', onBeckwith: true };
   const decision = await admitOnce(ticket.priority);
   return decision.allow ? { ...passed, verdict: 'admissible' } : { ...passed, verdict: 'refused', reason: pacerReason(decision) };
