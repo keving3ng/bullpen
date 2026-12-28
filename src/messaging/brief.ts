@@ -37,7 +37,7 @@ import type { ReportKind } from '../store/report-details.js';
 import { ticketSummary } from '../store/ticket-summaries.js';
 import { namedList, plainBlocker, STUCK_BLOCKER, tickets, workName } from './plain-words.js';
 import type { PlainBlocker } from './plain-words.js';
-import { SELF_DEPLOY_WINDOW_MS, selfDeployTroubleLine } from './self-deploy-lines.js';
+import { didNotGoOut, selfDeployTroubleLine } from './self-deploy-lines.js';
 import { APPROVAL_WINDOW_MS, approvalRate, approvalRateLine, recordSelfDeploys } from '../release/approval-rate.js';
 import { sentDecision } from './decision-links.js';
 import type { SentDecision } from './decision-links.js';
@@ -66,6 +66,15 @@ const MS_PER_HOUR = 60 * 60 * 1000;
 const PERCENT = 100;
 const MS_PER_SECOND = 1_000;
 const UNKNOWN_PROJECT = 'unknown';
+const RELEASED_PROJECT = 'bullpen';
+const RELEASE_LIVE_STAGE = 'release_live';
+const UNREAD_DEPLOYS = "Bullpen's own deploys";
+const UNREAD_WAITS = 'long-blocked tickets';
+const UNREAD_WAIT_DATES = 'how long some tickets have been blocked';
+const UNREAD_TOKENS = 'Keg access';
+const UNREAD_RESTARTS = 'service restarts';
+const MAX_NAMED_BREAKS = 3;
+const MAX_BREAK_LENGTH = 55;
 const NO_TICKET_PREFIX = '#';
 const BRIEF_ACTOR = 'bullpen';
 
@@ -94,6 +103,7 @@ export interface BriefInput {
   titles?: ReadonlyMap<string, string>;
   flow?: Flow;
   dependencies?: DependencyHealth;
+  unread?: readonly string[];
 }
 
 export interface DigestInput {
@@ -112,6 +122,8 @@ export interface DigestInput {
   flow?: Flow;
   dependencies?: DependencyHealth;
   decisionsFollow?: boolean;
+  selfDeploys?: KegSelfDeployRow[];
+  unread?: readonly string[];
 }
 
 interface BlockedItem {
@@ -194,17 +206,29 @@ function blockerOf(row: EventRow, payload: Record<string, unknown>): PlainBlocke
   return plainBlocker(stringField(payload, 'reason') ?? '', stringField(payload, 'cause'));
 }
 
+function recordReleased(stats: WindowStats, pending: Map<string, PendingState>, payload: Record<string, unknown>): void {
+  const closed = payload['closed'];
+  if (payload['stage'] !== RELEASE_LIVE_STAGE || !Array.isArray(closed)) return;
+  const done = projectStats(stats, RELEASED_PROJECT).done;
+  for (const id of closed) {
+    const ticket = flatten(String(id), MAX_REASON_LENGTH);
+    pending.delete(JSON.stringify([RELEASED_PROJECT, ticket]));
+    if (!done.includes(ticket)) done.push(ticket);
+  }
+}
+
 function gatherStats(db: DatabaseSync, since: Date, now: Date): WindowStats {
   const stats: WindowStats = { ran: false, projects: new Map(), usageReadings: [], titles: new Map() };
   const rows = db
     .prepare(
-      "SELECT ts, kind, project, ticket, payload FROM events WHERE ts > ? AND ts <= ? AND kind IN ('run_start', 'done', 'blocked', 'stuck', 'usage') ORDER BY id",
+      "SELECT ts, kind, project, ticket, payload FROM events WHERE ts > ? AND ts <= ? AND kind IN ('run_start', 'done', 'blocked', 'stuck', 'usage', 'deploy') ORDER BY id",
     )
     .all(since.toISOString(), now.toISOString()) as unknown as EventRow[];
   const pending = new Map<string, PendingState>();
   rows.forEach((row, index) => {
     if (row.kind === 'run_start') stats.ran = true;
     const payload = payloadOf(row);
+    if (row.kind === 'deploy') return recordReleased(stats, pending, payload);
     if (row.kind === 'usage') stats.usageReadings.push(...readingsFromRateLimitInfo(payload, 'coordinator', row.ts));
     const project = flatten(row.project ?? UNKNOWN_PROJECT, MAX_REASON_LENGTH);
     const ticket = row.ticket === null ? `${NO_TICKET_PREFIX}${index}` : flatten(row.ticket, MAX_REASON_LENGTH);
@@ -217,7 +241,7 @@ function gatherStats(db: DatabaseSync, since: Date, now: Date): WindowStats {
       const done = projectStats(stats, project).done;
       if (!done.includes(ticket)) done.push(ticket);
     }
-    if (payload['cause'] === 'results') pending.delete(key);
+    if (payload['cause'] === 'results' || payload['shipsOnRelease'] === true) pending.delete(key);
     else if (row.kind === 'blocked' || row.kind === 'stuck') {
       pending.delete(key);
       pending.set(key, { project, ticket, blocker: blockerOf(row, payload) });
@@ -383,6 +407,8 @@ const MAX_HELD_LINE_LENGTH = 160;
 const MAX_HELD_SHOWN = 3;
 
 const TICKET_CODE = /\b[A-Z][A-Z0-9]*-\d+\b/g;
+const TICKET_HEADING = /^[A-Z][A-Z0-9]*-\d+(?=$| · |; )/;
+const FAILED_RELEASE = /^release:(?:failed:|stuck:|live-record:|unknown:(?!blocked:|untrusted:))/;
 
 function alertText(text: string, titleOf: TitleOf): string {
   return text.replace(TICKET_CODE, (code) => {
@@ -560,23 +586,42 @@ function publishedPart(input: BriefInput): string | undefined {
   return titles.length === 0 ? undefined : `${titles.length} ${plural(titles.length, 'document', 'documents')}: ${namedList(titles, 0, MAX_NAMED_DOCUMENTS)}.`;
 }
 
-function exceptionsPart(input: BriefInput): string | undefined {
-  const rows = input.db.prepare("SELECT tickets FROM decision_queue WHERE kind = 'exception' AND ts > ? AND ts <= ? ORDER BY id")
-    .all(newsFrom(input), input.now.toISOString());
-  if (rows.length === 0) return undefined;
-  const owners = [...new Set(rows.flatMap((row) => String(row['tickets']).split(',').filter((ticket) => ticket !== '')))];
-  const unowned = rows.filter((row) => String(row['tickets']) === '').length;
-  const owned = owners.length === 0 ? '' : ` Agents own them: ${namedList(owners, 0, MAX_NAMED_DOCUMENTS)}.`;
-  const orphaned = unowned === 0 ? '' : ` ${unowned} ${plural(unowned, 'has', 'have')} no ticket yet.`;
-  return `${rows.length}.${owned}${orphaned}`;
+function breakName(text: string): string {
+  const paragraphs = text.split('\n\n');
+  const body = paragraphs.length > 1 && TICKET_HEADING.test(paragraphs[0] ?? '') ? paragraphs.slice(1).join('\n') : text;
+  const headline = (body.split('\n')[0] ?? '').replace(/^⚠\s*/u, '').replace(TICKET_CODE, 'a ticket');
+  return flatten(headline.split(/(?:: |\. )/)[0] ?? '', MAX_BREAK_LENGTH).replace(/[.:;,]+$/, '');
+}
+
+interface Breaks {
+  line: string | undefined;
+  releaseFailed: boolean;
+}
+
+function breaksOf(input: BriefInput): Breaks {
+  const rows = input.db.prepare("SELECT ref, text, tickets FROM decision_queue WHERE (kind = 'exception' OR ref LIKE 'release:%') AND ts > ? AND ts <= ? ORDER BY id DESC")
+    .all(newsFrom(input), input.now.toISOString())
+    .filter((row) => !String(row['ref']).startsWith('release:') || FAILED_RELEASE.test(String(row['ref'])));
+  const releaseFailed = rows.some((row) => String(row['ref']).startsWith('release:failed:'));
+  if (rows.length === 0) return { line: undefined, releaseFailed };
+  const names = [...new Set(rows.map((row) => breakName(String(row['text']))))];
+  const shown = names.slice(0, MAX_NAMED_BREAKS).join('; ');
+  const more = names.length - MAX_NAMED_BREAKS;
+  return { line: more > 0 ? `${shown}; and ${more} more.` : `${shown}.`, releaseFailed };
+}
+
+function unreadPart(unread: readonly string[] | undefined): string | undefined {
+  return unread === undefined || unread.length === 0 ? undefined : `${namedList(unread, 0, unread.length)}.`;
 }
 
 function newsLines(input: BriefInput): string[] {
   const published = publishedPart(input);
-  const exceptions = exceptionsPart(input);
+  const exceptions = breaksOf(input).line;
+  const unread = unreadPart(input.unread);
   return compact([
+    exceptions === undefined ? undefined : `Broke: ${exceptions}`,
+    unread === undefined ? undefined : `Could not check: ${unread}`,
     published === undefined ? undefined : `Published: ${published}`,
-    exceptions === undefined ? undefined : `Exceptions: ${exceptions}`,
   ]);
 }
 
@@ -712,9 +757,10 @@ export function digestDetail(input: DigestInput): string {
     quiet,
     ...done,
     ...stuck,
+    input.unread === undefined || input.unread.length === 0 ? undefined : `Could not check: ${unreadPart(input.unread)}`,
     ...(input.flow === undefined ? [] : flowLines(input.flow)),
     ...(input.dependencies === undefined ? [] : dependencyLines(input.dependencies, input.tz)),
-    ...fyiSection([input.approvalLine === undefined ? undefined : bullet(input.approvalLine), highPeakLine([...stats.usageReadings, ...input.readings]), overflowLine(input.overflowUsd), ...mutedPushLines(input.db, input.since, input.now), auditLine, input.runtimeLine === undefined ? undefined : bullet(input.runtimeLine), input.capabilityLine === undefined ? undefined : bullet(input.capabilityLine)]),
+    ...fyiSection([input.approvalLine === undefined ? undefined : bullet(input.approvalLine), highPeakLine([...stats.usageReadings, ...input.readings]), overflowLine(input.overflowUsd), selfDeployTrouble(input.selfDeploys ?? []), ...mutedPushLines(input.db, input.since, input.now), auditLine, input.runtimeLine === undefined ? undefined : bullet(input.runtimeLine), input.capabilityLine === undefined ? undefined : bullet(input.capabilityLine)]),
   ]).join('\n');
 }
 
@@ -745,13 +791,15 @@ interface Picture {
   trouble: Array<string | undefined>;
   extra?: Array<string | undefined>;
   decisionsFollow?: boolean;
+  unread?: string | undefined;
 }
 
 function bigPicture(picture: Picture): string {
   const { count, projects } = finishedCount(picture.base.stats);
   const trouble = compact(picture.trouble);
   const extra = compact(picture.extra ?? []);
-  const quiet = count === 0 && trouble.length === 0 && extra.length === 0;
+  const quiet = count === 0 && trouble.length === 0 && extra.length === 0 && picture.unread === undefined;
+  const calm = picture.base.stats.ran || picture.base.stats.projects.size > 0 ? 'nothing shipped, nothing broke' : 'nothing recorded';
   const finished = count === 0
     ? `${picture.name}: nothing finished ${picture.when}.`
     : `${picture.name}: ${tickets(count)} finished ${picture.when}, in ${namedList(projects, 0, MAX_SUMMARY_PROJECTS)}.`;
@@ -759,8 +807,9 @@ function bigPicture(picture: Picture): string {
   const items = wanted.reduce((sum, item) => sum + item.items, 0);
   const needsLine = items === 0 ? (quiet || picture.decisionsFollow === true ? undefined : 'Nothing needs you.') : `${items} ${plural(items, 'thing needs', 'things need')} you:`;
   return compact([
-    quiet ? `${picture.name}. Quiet ${picture.period}: nothing shipped, nothing broke.` : finished,
+    quiet ? `${picture.name}. Quiet ${picture.period}: ${calm}.` : finished,
     trouble.length === 0 ? undefined : `Trouble: ${namedList(trouble, 0, trouble.length)}.`,
+    picture.unread === undefined ? undefined : `Could not check: ${picture.unread}`,
     ...extra,
     needsLine,
     ...wanted.map((item) => item.line),
@@ -768,13 +817,19 @@ function bigPicture(picture: Picture): string {
   ]).join('\n');
 }
 
-function staleWaitLine(groups: readonly StaleWaitGroup[] | undefined): string | undefined {
-  const aged = (groups ?? []).filter((group) => !group.inconclusive);
-  const unknown = (groups ?? []).filter((group) => group.inconclusive).reduce((sum, group) => sum + group.tickets.length, 0);
-  const count = aged.reduce((sum, group) => sum + group.tickets.length, 0);
-  const agedPart = count === 0 ? undefined : `${count} ${plural(count, 'ticket has', 'tickets have')} been blocked over ${STALE_WAIT_DAYS} days or missed a check: ${aged.map(describeGroup).join('; ')}`;
-  const unknownPart = unknown === 0 ? undefined : `${unknown} ${plural(unknown, 'ticket has', 'tickets have')} no recorded block time`;
-  return [agedPart, unknownPart].filter((part) => part !== undefined).join('; ') || undefined;
+function staleWaitPart(groups: readonly StaleWaitGroup[] | undefined): string | undefined {
+  const count = (groups ?? []).reduce((sum, group) => sum + group.tickets.length - group.undated, 0);
+  return count === 0 ? undefined : `${tickets(count)} blocked over ${STALE_WAIT_DAYS} days or past a check`;
+}
+
+function deployPart(rows: readonly KegSelfDeployRow[] | undefined, alreadyNamed: boolean): string | undefined {
+  const unnamed = alreadyNamed ? (rows ?? []).filter((row) => !didNotGoOut(row)) : (rows ?? []);
+  return selfDeployTroubleLine(unnamed) === undefined ? undefined : "one of Bullpen's own deploys went wrong";
+}
+
+function usagePart(input: BriefInput, stats: WindowStats): string | undefined {
+  if (highUsageLine(input.readings, input.tz) !== undefined || weeklyPaceNews(input) !== undefined) return 'usage near its limit';
+  return highPeakLine(stats.usageReadings) === undefined ? undefined : 'usage peaked near its limit';
 }
 
 function describeGroup(group: StaleWaitGroup): string {
@@ -815,14 +870,14 @@ export function buildBrief(input: BriefInput): string {
   const base = briefBase(input);
   const alerts = new Set(input.held.map((notice) => notice.text)).size;
   const triage = latestStuckCount(input.db, input.now);
-  const usageTight = highUsageLine(input.readings, input.tz) !== undefined || weeklyPaceNews(input) !== undefined;
+  const breaks = breaksOf(input);
   const trouble = compact([
-    stuckPart(base.stats, base.parked),
-    staleWaitLine(input.staleWaits),
+    deployPart(input.selfDeploys, breaks.releaseFailed),
     countPart(alerts, '1 alert overnight', `${alerts} alerts overnight`),
-    selfDeployTroubleLine(input.selfDeploys ?? []) === undefined ? undefined : "one of Bullpen's own deploys went wrong",
+    usagePart(input, base.stats),
     countPart(triage, 'triage stuck on 1 ticket', `triage stuck on ${triage} tickets`),
-    usageTight ? 'usage near its limit' : undefined,
+    stuckPart(base.stats, base.parked),
+    staleWaitPart(input.staleWaits),
   ]);
   const { count, projects } = finishedCount(base.stats);
   const actions = base.wanted.filter((item) => item.name !== undefined);
@@ -830,10 +885,11 @@ export function buildBrief(input: BriefInput): string {
   const questions = unqueued ?? base.wanted.filter((item) => item.name === undefined).reduce((sum, item) => sum + item.items, 0);
   const asked = triageCountOf(input) + decisionCountsOf(input).places.filter((place) => place === 'sent').length;
   const published = publishedPart(input);
-  const exceptions = exceptionsPart(input);
+  const unread = unreadPart(input.unread);
   return dailyBrief({
     ...(published === undefined ? {} : { published }),
-    ...(exceptions === undefined ? {} : { exceptions }),
+    ...(breaks.line === undefined ? {} : { exceptions: breaks.line }),
+    ...(unread === undefined ? {} : { unread }),
     finished: count === 0 ? 'nothing finished' : `${tickets(count)} finished, mostly in ${namedList(projects, 0, MAX_SUMMARY_PROJECTS)}`,
     ...(trouble.length === 0 ? {} : { problem: `${namedList(trouble, 0, trouble.length)}.` }),
     ...(actions[0]?.name === undefined ? {} : { firstAction: actions[0].name }),
@@ -855,7 +911,8 @@ export function buildDigest(input: DigestInput): string {
     period: 'week',
     when: 'this week',
     base,
-    trouble: [stuckPart(base.stats, base.parked), highPeakLine([...base.stats.usageReadings, ...input.readings]) === undefined ? undefined : 'usage peaked near its limit'],
+    unread: unreadPart(input.unread),
+    trouble: [deployPart(input.selfDeploys, false), stuckPart(base.stats, base.parked), highPeakLine([...base.stats.usageReadings, ...input.readings]) === undefined ? undefined : 'usage peaked near its limit'],
     extra: [input.overflowUsd > 0 ? `Backup billing (API credit and OpenRouter) cost $${input.overflowUsd.toFixed(2)}.` : undefined, input.approvalLine],
     ...(input.decisionsFollow === true ? { decisionsFollow: true } : {}),
   });
@@ -933,13 +990,16 @@ async function headingFor(deps: BriefRunnerDeps, id: string): Promise<TicketHead
   }
 }
 
-async function staleWaitsOrUndefined(deps: BriefRunnerDeps): Promise<StaleWaitGroup[] | undefined> {
+async function staleWaitsOrUndefined(deps: BriefRunnerDeps, unread: string[]): Promise<StaleWaitGroup[] | undefined> {
   if (deps.staleWaits === undefined) return undefined;
   try {
-    return await deps.staleWaits();
+    const groups = await deps.staleWaits();
+    if (groups.some((group) => group.undated > 0)) unread.push(UNREAD_WAIT_DATES);
+    return groups;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     appendEvent(deps.db, deps.redactor, { actor: BRIEF_ACTOR, kind: 'error', payload: { stage: 'brief_stale_waits', message } });
+    unread.push(UNREAD_WAITS);
     return undefined;
   }
 }
@@ -964,17 +1024,18 @@ function dependenciesOrEmpty(deps: BriefRunnerDeps, now: Date, windowMs: number)
   }
 }
 
-async function missingKegTokensOrEmpty(deps: BriefRunnerDeps): Promise<string[]> {
+async function missingKegTokensOrEmpty(deps: BriefRunnerDeps, unread: string[]): Promise<string[]> {
   try {
     return await deps.missingKegTokens();
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     appendEvent(deps.db, deps.redactor, { actor: BRIEF_ACTOR, kind: 'error', payload: { stage: 'brief_keg_tokens', message } });
+    unread.push(UNREAD_TOKENS);
     return [];
   }
 }
 
-async function selfDeploysOrUndefined(deps: BriefRunnerDeps, now: Date, windowMs: number = SELF_DEPLOY_WINDOW_MS): Promise<KegSelfDeployRow[] | undefined> {
+async function selfDeploysOrUndefined(deps: BriefRunnerDeps, now: Date, windowMs: number, unread: string[] = []): Promise<KegSelfDeployRow[] | undefined> {
   if (deps.selfDeploys === undefined) return undefined;
   try {
     const rows = await deps.selfDeploys(new Date(now.getTime() - windowMs).toISOString());
@@ -983,17 +1044,19 @@ async function selfDeploysOrUndefined(deps: BriefRunnerDeps, now: Date, windowMs
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     appendEvent(deps.db, deps.redactor, { actor: BRIEF_ACTOR, kind: 'error', payload: { stage: 'brief_self_deploys', message } });
+    unread.push(UNREAD_DEPLOYS);
     return undefined;
   }
 }
 
-async function unshownQuietRestarts(deps: BriefRunnerDeps, undeliveredSince: Date | undefined): Promise<QuietRestart[]> {
+async function unshownQuietRestarts(deps: BriefRunnerDeps, undeliveredSince: Date | undefined, unread: string[]): Promise<QuietRestart[]> {
   try {
     const listed = (await deps.quietRestarts?.()) ?? [];
     const lastShown = Number(deps.db.prepare('SELECT last_shown FROM brief_quiet_restarts WHERE id = 1').get()?.['last_shown'] ?? 0);
     return listed.filter((restart) => restart.id > lastShown || (undeliveredSince !== undefined && restart.atMs > undeliveredSince.getTime()));
   } catch (error) {
     logSendFailure(deps, 'brief_quiet_restarts', error);
+    unread.push(UNREAD_RESTARTS);
     return [];
   }
 }
@@ -1143,13 +1206,14 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
     const since = reportWindowStart(deps, 'brief', job, now, FIRST_BRIEF_LOOKBACK_MS);
     const delivered = deliveredNewsThrough(deps.db);
     const undeliveredSince = delivered !== undefined && delivered < since ? delivered : undefined;
-    const selfDeploys = await selfDeploysOrUndefined(deps, now);
-    const quietRestarts = await unshownQuietRestarts(deps, undeliveredSince);
+    const unread: string[] = [];
+    const selfDeploys = await selfDeploysOrUndefined(deps, now, now.getTime() - since.getTime(), unread);
+    const quietRestarts = await unshownQuietRestarts(deps, undeliveredSince, unread);
     const decisions = await openDecisions(deps, now);
     const { titles, resolved } = await readTickets(deps, since, now);
     const readyCount = await readyCountOrUndefined(deps);
-    const missingKegTokens = await missingKegTokensOrEmpty(deps);
-    const staleWaits = await staleWaitsOrUndefined(deps);
+    const missingKegTokens = await missingKegTokensOrEmpty(deps, unread);
+    const staleWaits = await staleWaitsOrUndefined(deps, unread);
     const flow = await flowOrEmpty(deps);
     const held = deps.notifier.takeHeld();
     const buttons = logButtons(deps.db, now);
@@ -1172,6 +1236,7 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
       titles,
       ...(selfDeploys === undefined ? {} : { selfDeploys }),
       quietRestarts,
+      unread,
       ...(deps.learnedLine === undefined ? {} : { learnedLine: deps.learnedLine() }),
       ...(staleWaits === undefined ? {} : { staleWaits }),
       ...(deps.failoverLine === undefined ? {} : { failoverLine: deps.failoverLine() }),
@@ -1213,6 +1278,8 @@ export function createDigestRunner(deps: BriefRunnerDeps): JobRunner {
     const since = reportWindowStart(deps, 'digest', job, now, FIRST_DIGEST_LOOKBACK_MS);
     const { titles, resolved } = await readTickets(deps, since, now);
     await selfDeploysOrUndefined(deps, now, APPROVAL_WINDOW_MS);
+    const unread: string[] = [];
+    const selfDeploys = await selfDeploysOrUndefined(deps, now, now.getTime() - since.getTime(), unread);
     const input: DigestInput = {
       db: deps.db,
       since,
@@ -1222,6 +1289,8 @@ export function createDigestRunner(deps: BriefRunnerDeps): JobRunner {
       overflowUsd: overflowSpentSince(deps.db, since, now),
       titles,
       resolved,
+      unread,
+      ...(selfDeploys === undefined ? {} : { selfDeploys }),
       ...(deps.newsletter === true && queueView(deps.db, now).waiting.length > 0 ? { decisionsFollow: true } : {}),
       ...(deps.auditLine === undefined ? {} : { auditLine: deps.auditLine() }),
       ...runtimeLineOf(deps),
