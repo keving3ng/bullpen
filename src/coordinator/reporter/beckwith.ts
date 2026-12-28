@@ -1,7 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { errorMessage } from '../../errors.js';
-import { SecretError } from '../../secrets.js';
-import type { SecretName } from '../../secrets.js';
 import { countActiveAgentRunsOfTarget } from '../../store/agent-runs.js';
 import { isSprintNow } from '../../usage/live-limits.js';
 import { isBackingOff } from './container-hold.js';
@@ -15,6 +13,8 @@ const ELIGIBLE_WORK_TYPES: ReadonlySet<string> = new Set(['research', 'proposal'
 const CLAUDE_ENV = 'CLAUDE_CODE_OAUTH_TOKEN';
 const GITHUB_ENV = 'GITHUB_TOKEN';
 const WITHHELD_ENV_PREFIX = 'KEG_';
+
+type BeckwithSecretName = 'claude-oauth-token-beckwith' | 'github-token-beckwith';
 
 interface PlacementFacts {
   sprint: boolean;
@@ -61,7 +61,7 @@ interface BeckwithDeps {
   db: DatabaseSync;
   projects: readonly string[];
   runtime: RemoteRuntime | undefined;
-  readSecret: (name: SecretName) => Promise<string>;
+  readSecret: (name: BeckwithSecretName) => Promise<string | undefined>;
   now: () => Date;
 }
 
@@ -106,12 +106,11 @@ export class BeckwithPlacement {
     try {
       const claude = await this.deps.readSecret('claude-oauth-token-beckwith');
       const github = await this.deps.readSecret('github-token-beckwith');
+      if (claude === undefined || github === undefined) return undefined;
       if (claude !== env[CLAUDE_ENV] && github !== env[GITHUB_ENV]) return { claude, github };
       warn('a beckwith secret is a copy of the one this run uses here, so the run stays on jonas');
     } catch (error) {
-      if (!(error instanceof SecretError && error.code === 'vault_secret_missing')) {
-        warn(`could not read the beckwith secrets, so the run stays on jonas: ${errorMessage(error)}`);
-      }
+      warn(`could not read the beckwith secrets, so the run stays on jonas: ${errorMessage(error)}`);
     }
     return undefined;
   }

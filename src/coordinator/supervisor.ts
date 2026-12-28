@@ -606,7 +606,7 @@ export class Supervisor {
     this.kegTokens = createKegTokenResolver((name) => this.secret(name));
     this.presentation = createPresentation({ redactor: deps.redactor, artifacts: deps.artifacts, askWithImages: deps.askWithImages, notify: deps.notify });
     this.eligibility = this.createDispatchEligibility();
-    this.beckwith = new BeckwithPlacement({ db: deps.db, projects: deps.config.beckwithProjects ?? [], runtime: deps.containerRuns, readSecret: (name) => this.secret(name), now: deps.now });
+    this.beckwith = new BeckwithPlacement({ db: deps.db, projects: deps.config.beckwithProjects ?? [], runtime: deps.containerRuns, readSecret: (name) => this.savedSecret(name), now: deps.now });
     this.workspace = this.createWorkspace();
     this.live = this.createLiveDelivery();
     this.pulls = this.createPrDelivery();
@@ -2481,9 +2481,13 @@ export class Supervisor {
     return this.runnersFor(sandboxOf(run.project)).user;
   }
 
-  private async kegCliToken(): Promise<string | undefined> {
+  private kegCliToken(): Promise<string | undefined> {
+    return this.savedSecret(KEG_CLI_TOKEN_SECRET);
+  }
+
+  private async savedSecret(name: SecretName): Promise<string | undefined> {
     try {
-      return await this.secret(KEG_CLI_TOKEN_SECRET);
+      return await this.secret(name);
     } catch (error) {
       if (error instanceof SecretError && error.code === 'vault_secret_missing') return undefined;
       throw error;
