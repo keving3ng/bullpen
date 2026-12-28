@@ -347,6 +347,13 @@ function isRefusal(cause: unknown): cause is SendChunkError {
   return cause instanceof SendChunkError && !cause.retryable;
 }
 
+function droppedPart(cause: unknown, total: number, index: number): SendFailure {
+  if (!(cause instanceof SendChunkError)) throw cause;
+  const failure = new SendFailure(cause.message, cause.retryable, index);
+  if (total === 1 || cause.retryable) throw failure;
+  return failure;
+}
+
 function refusedPartText(index: number, total: number): string {
   return `(Part ${index + 1} of ${total} of this message is missing: Telegram refused it.)`;
 }
@@ -569,13 +576,19 @@ export function createTelegram(opts: TelegramOptions): Telegram {
       const chunks = sendOptions?.layout === true ? phoneChunks(text) : splitMessage(text);
       const skip = Math.max(0, Math.floor(sendOptions?.skipChunks ?? 0));
       const messageIds: number[] = [];
+      let dropped: SendFailure | undefined;
       for (let index = skip; index < chunks.length; index += 1) {
         const chunk = chunks[index] ?? '';
         const sendText = (text: string): Promise<number | undefined> => sendChunk(text, silent, index === chunks.length - 1 ? sendOptions?.buttons : undefined, sendOptions?.noLinkPreview === true, sendOptions?.noRetry === true ? [] : sendRetryDelaysMs, sendOptions?.target);
         const outcome = await sendPartOrReportIt(chunk, index, chunks.length, sendText);
-        if (!outcome.ok) throw outcome.cause instanceof SendChunkError ? new SendFailure(outcome.cause.message, outcome.cause.retryable, index) : outcome.cause;
+        if (!outcome.ok) {
+          const failure = droppedPart(outcome.cause, chunks.length, index);
+          dropped ??= failure;
+          continue;
+        }
         if (outcome.value !== undefined) messageIds.push(outcome.value);
       }
+      if (dropped !== undefined) throw dropped;
       return messageIds;
     },
     async edit(messageId, rawText, buttons, layout, target) {

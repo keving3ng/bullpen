@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createTelegram, splitMessage } from './telegram.js';
+import { SendFailure } from './messaging/send-failure.js';
 import type { NewEvent } from './store/events.js';
 
 const TOKEN = '123456:SECRET-token';
@@ -322,6 +323,18 @@ test('LEON-REPLY-7: a long reply with one part Telegram refuses still sends the 
     assert.ok(sent[2]?.reply_markup !== undefined, label);
     assert.ok(t.events.some((event) => event.kind === 'error' && /HTTP 400/.test(String(event.payload['message']))), label);
   }
+});
+
+test('BULLPEN-443: when the missing-part note is refused too, the later parts still go out and the send still fails', async () => {
+  const parts = ['a'.repeat(4000), 'b'.repeat(4000), 'c'.repeat(4000)];
+  const t = setup((call) => {
+    const { text } = JSON.parse(String(call.init?.body)) as { text: string };
+    const refused = text === parts[0] || text.startsWith('(');
+    return refused ? new Response('bad', { status: 400 }) : new Response(JSON.stringify({ ok: true, result: { message_id: 5 } }));
+  });
+  await assert.rejects(t.telegram.send(parts.join('\n')), (error: Error) => error instanceof SendFailure && !error.retryable && /HTTP 400/.test(error.message));
+  const sent = t.calls.map((call) => (JSON.parse(String(call.init?.body)) as { text: string }).text.slice(0, 1));
+  assert.deepEqual(sent, ['a', '(', 'b', 'c']);
 });
 
 test('BULLPEN-196: clearing buttons a second tap already cleared is not an error; any other 400 still is', async () => {
