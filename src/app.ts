@@ -181,6 +181,7 @@ import { createUsageProbe } from './usage/probe.js';
 import { readingsFromRateLimitInfo } from './usage/readings.js';
 import type { OwnerMessage, Telegram, TelegramSendOptions } from './telegram.js';
 import { ApiRouter } from './web/api.js';
+import { statsReaderOrigin } from './web/stats-reader.js';
 import { createTicketStatusCache } from './web/ticket-status-cache.js';
 import { createClientGate } from './web/client-gate.js';
 import { createProxyWatch } from './web/proxy-watch.js';
@@ -1340,6 +1341,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     history: () => history.read(),
     capabilityFingerprint: () => capabilityFingerprint(capabilityConfig),
     rerouteMode: config.reroute.mode,
+    statsReaderOrigin: statsReaderOrigin(config.publicUrl),
   });
   const webSite = loadStaticSite(defaultSiteDir(), config.publicUrl);
   if (webSite.index === undefined) {

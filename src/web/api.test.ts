@@ -17,6 +17,7 @@ import { recordWriteup } from '../store/writeups.js';
 import type { UsageStatus } from '../usage/pacer.js';
 import { applyLifecycle, planLifecycle } from '../audit/findings-lifecycle.js';
 import { ApiRouter, RUNS_CACHE_MS } from './api.js';
+import { statsReaderOrigin } from './stats-reader.js';
 import { exchangeLoginToken, issueLoginToken } from './sessions.js';
 import { recordReviewerBlock } from '../release/block-event.js';
 import type { ApiDeps } from './api.js';
@@ -51,6 +52,7 @@ function apiDeps(db: DatabaseSync, redactor: Redactor, now: () => Date, usage: U
     history: () => ({ generated_at: NOW.toISOString(), time_zone: 'UTC', days: [], weeks: [], flow: flowOf([], new Set(), new Date(NOW_MS)) }),
     capabilityFingerprint: () => CAPABILITY_FINGERPRINT,
     rerouteMode: 'shadow',
+    statsReaderOrigin: statsReaderOrigin('https://bullpen.example.test'),
   };
 }
 
@@ -108,6 +110,28 @@ test('BULLPEN-89: each api route but the chat answers 200 JSON with no login', a
       assert.equal(open.headers.get('x-content-type-options'), 'nosniff', route);
     }
   });
+});
+
+test('BULLPEN-640: only the Boardroom sibling may read across origins, and only the model stats', async () => {
+  await withApi(async (h) => {
+    for (const route of [...OPEN_ROUTES, '/api/chat', '/api/unknown']) {
+      const res = await fetch(`${h.base}${route}`, { headers: { origin: 'https://other.example.test' } });
+      const expected = route === '/api/model-stats' ? 'https://boardroom.example.test' : null;
+      assert.equal(res.headers.get('access-control-allow-origin'), expected, route);
+      assert.equal(res.headers.get('access-control-allow-credentials'), null, route);
+    }
+  });
+});
+
+test('BULLPEN-640: the reader is the public address with bullpen. replaced, else nobody', () => {
+  const cases: [string, string | undefined][] = [
+    ['https://bullpen.example.test', 'https://boardroom.example.test'],
+    ['https://bullpen.example.test:8443', 'https://boardroom.example.test:8443'],
+    ['https://example.test', undefined],
+    ['https://my-bullpen.example.test', undefined],
+    ['https://www.bullpen.example.test', undefined],
+  ];
+  for (const [publicUrl, expected] of cases) assert.equal(statsReaderOrigin(publicUrl), expected, publicUrl);
 });
 
 test('BULLPEN-89 (directive #23): the chat stays behind a login; the open page gets no chat at all', async () => {

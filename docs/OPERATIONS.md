@@ -2895,7 +2895,8 @@ The UI is read-only (Plan C): nothing in it changes state or sends to Telegram.
 - **Host check:** every web request (everything but `/healthz` and `/readyz`, which stay open to any `Host`
   for Keg) must carry `BULLPEN_PUBLIC_URL`'s host as `Host` (case-insensitive), else a plain `403 Wrong host.`
   before routing. This stops DNS rebinding: a hostile website that points its own name at Jonas makes the
-  browser send that name. No CORS headers are sent, so other sites cannot read responses either.
+  browser send that name. No CORS headers are sent, so other sites cannot read responses either, except `/api/model-stats`
+  (see below).
 - **Who can reach it:** the web UI is meant for a private network behind the deployment's reverse proxy. The read-only page needs no login; the chat with Leon always needs the sign-in link. Connection and client checks live in `src/web/`.
 - **What it shows:** events and chat are redacted when written, and every API and stream body goes through
   the redactor again, then through a credential-shape filter (`src/web/client-json.ts`): text shaped like
@@ -2933,7 +2934,9 @@ The UI is read-only (Plan C): nothing in it changes state or sends to Telegram.
     that have no run still open. Each of `newTokens` (input, output and cache write), `minutes` (run wall time),
     `costUsd` (list price), `finishedShare` (of tickets tried) and `retryShare` (of finished tickets: a model retry, or
     a run after a done one) has `value`, its sample count `n` and `smallSample` (`n` under 20). Tokens and cost skip
-    tickets with unmeasured usage. No ticket or project is named.
+    tickets with unmeasured usage. No ticket or project is named. When `BULLPEN_PUBLIC_URL`'s host starts with
+    `bullpen.`, this one route sends `Access-Control-Allow-Origin` with the same origin under `boardroom.`, so the
+    Boardroom models page can read it; with any other host it sends none.
   - `/api/holds`: the ticket holds in force (`reason` only with a chat session).
   - `/api/chat?limit=<n>`: the newest `message` events by `kevin` and `leon`, oldest first (default 100,
     clamped to 1..500; at most 1 MB, then `truncated: true`). Needs a chat session (else JSON `401`).
