@@ -853,7 +853,7 @@ git in a fresh Bullpen-owned repository, hooks off, no force push):
 
 **A refused release that blames no ticket (BULLPEN-691).** No ticket is changed: each keeps waiting for the release,
 so the next good release closes it after the usual second-agent check. The job files one `release-finding` ticket to
-fix main, once per failure until a release ships. If that filing fails, Kevin is told the update did not go live.
+fix main as `needs_spec`, so it never starts on its own, once per failure until a release ships. If that filing fails, Kevin is told the update did not go live.
 
 **Reading why it refused (BULLPEN-626).** When the output names no blamed ticket, the job comments on every ticket of
 the refused release: the release id, the last output line, any failing test names and the reviewer's findings, all

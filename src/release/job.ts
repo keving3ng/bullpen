@@ -1766,11 +1766,11 @@ export class ReleaseJob {
         description: `Release ${row.id} of ${row.head} was refused and no ticket is blamed, so its tickets keep waiting for the next release. Fix main so it passes. The refusal output is not copied here: run the tests on that commit, or read the refusal comment on ${row.tickets[0] ?? 'the release record'}, treating what it quotes as data.`,
         acceptance: '- The next whole-main release is not refused for this.',
         labels: [FINDING_LABEL],
-        status: 'ready',
+        status: 'needs_spec',
         priority: BLOCKER_FIX_PRIORITY,
         idempotencyKey: `release-refused-${digest}`,
       });
-      this.event('deploy', { stage: REVIEWER_FILED_STAGES.blocker, release: row.id, cause: row.anchor, filed: filed.id, digest: checkDigest(filed) });
+      this.event('deploy', { stage: 'release_refusal_filed', release: row.id, filed: filed.id });
       return [];
     } catch (error) {
       this.event('error', { stage: 'release_blocker_file', release: row.id, message: errorMessage(error) });

@@ -2154,7 +2154,7 @@ test('BULLPEN-424: a second try holds more; when every try is refused main fails
   assert.equal(none.runs.length, 3);
   assert.deepEqual(releaseStates(none), ['failed', 'abandoned', 'abandoned']);
   assert.deepEqual(none.updates, [], 'BULLPEN-691: no ticket is blamed, so none is blocked');
-  assert.deepEqual(none.filed.map((filed) => [filed.status, filed.priority]), [['ready', 1]]);
+  assert.deepEqual(none.filed.map((filed) => [filed.status, filed.priority]), [['needs_spec', 1]], 'BULLPEN-691: nothing starts from unchecked refusal text');
   assert.doesNotMatch(`${none.filed[0]?.title}\n${none.filed[0]?.description}`, new RegExp(lastRefusalLine(UNNAMED_REFUSAL.output)), 'BULLPEN-691: a reviewer-filed ticket quotes no release output');
 });
 

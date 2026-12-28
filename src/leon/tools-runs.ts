@@ -15,8 +15,8 @@ import { summaryPhrase, ticketSummary } from '../store/ticket-summaries.js';
 import { appendEvent } from '../store/events.js';
 import { recordRefusal } from '../store/refusals.js';
 import { listRecentRuns } from '../store/runs.js';
-import { startRefusalReason } from '../scheduler/start-hold.js';
-import { reofferStart } from '../ticket-starts.js';
+import { startHeldBy } from '../scheduler/start-hold.js';
+import { reofferStart, START_UNAPPROVED_REASON } from '../ticket-starts.js';
 import { isFromOutside, recordOutsideApproval, refuseUnapprovedExternalTicket, ticketFingerprint } from '../triage/approval.js';
 import { ADD_TO_QUEUE_OPTION, OUTSIDE_START_OPTIONS, outsideAnswerRefusal, START_NOW_OPTION } from '../outside-answers.js';
 import { answerAllows, answeredOf, answerNames, isStartInstruction, kevinStartsProtected, tapStarts } from './kevin-words.js';
@@ -267,7 +267,7 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       const startStatus = needsApproval ? await deps.ticketStarts.status(ticket) : 'approved';
       if (startStatus !== 'approved') {
         const hisOwn = origin.kind === 'kevin_telegram' && covered && origin.voice !== true;
-        const reason = hisOwn ? KEVIN_START_REASON : startRefusalReason(deps.db, ticket, startStatus, new Date(), 'a dispatch by Leon does not use the start rule');
+        const reason = hisOwn ? KEVIN_START_REASON : `${START_UNAPPROVED_REASON}. ${startHeldBy(deps.db, ticket, startStatus, new Date(), 'a dispatch by Leon does not use the start rule')}`;
         return refuseDispatch(deps, project.name, ticket.id, reason);
       }
       const waits = covered ? waitingAnswer(answered) : undefined;

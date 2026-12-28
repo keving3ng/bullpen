@@ -16,7 +16,7 @@ import { START_UNAPPROVED_REASON } from '../ticket-starts.js';
 import type { StartStatus, TicketStartGate } from '../ticket-starts.js';
 import { hasHumanHold, isTrustedCreatorStart } from '../trusted-start.js';
 import { checkFailedRecently, isReviewerFiled, recordedVerdict, ruleAllowsClaim, ruleCovers, selfStartProjectOf } from './self-start-rule.js';
-import { CHECK_FAILED_HOLD, startRefusalReason } from './start-hold.js';
+import { CHECK_FAILED_HOLD, startHeldBy } from './start-hold.js';
 import type { SelfStartCheck } from './self-start-rule.js';
 import { refuseUnapprovedExternalTicket, ticketFingerprint } from '../triage/approval.js';
 import { refuseUntriagedTicket } from '../triage/events.js';
@@ -129,7 +129,7 @@ async function answerOfRule(deps: ReadyCandidateDeps, ticket: WorkbenchTicket, r
 
 function startUnapprovedReason(deps: ReadyCandidateDeps, ticket: WorkbenchTicket, status: StartStatus, ruled: RuleAnswer): string {
   if (ruled === 'error') return `${START_UNAPPROVED_REASON}. Held by: ${CHECK_FAILED_HOLD}`;
-  return startRefusalReason(deps.db, ticket, status, deps.now(), 'Keg shows a waiting or denied request for it, or could not be read');
+  return `${START_UNAPPROVED_REASON}. ${startHeldBy(deps.db, ticket, status, deps.now(), 'Keg shows a waiting or denied request for it, or could not be read')}`;
 }
 
 function pacerReason(decision: PacerDecision): string {

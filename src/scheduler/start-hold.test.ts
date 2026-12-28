@@ -5,10 +5,9 @@ import { openDatabase } from '../store/db.js';
 import { appendEvent } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import { recordTicketStart } from '../store/ticket-starts.js';
-import { START_UNAPPROVED_REASON } from '../ticket-starts.js';
 import type { StartStatus } from '../ticket-starts.js';
 import { checkDigest } from './self-start-rule.js';
-import { startRefusalReason } from './start-hold.js';
+import { startHeldBy } from './start-hold.js';
 
 const NOW = new Date();
 const TICKET: WorkbenchTicket = {
@@ -40,6 +39,6 @@ test('BULLPEN-694: a refused start says which of a fixed rule, the check or a wa
   for (const [name, overrides, status, arrange, held] of cases) {
     const db = openDatabase(':memory:');
     arrange?.(db);
-    assert.equal(startRefusalReason(db, { ...TICKET, ...overrides }, status, NOW, 'fallback'), `${START_UNAPPROVED_REASON}. Held by: ${held}`, name);
+    assert.equal(startHeldBy(db, { ...TICKET, ...overrides }, status, NOW, 'fallback'), `Held by: ${held}`, name);
   }
 });
