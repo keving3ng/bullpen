@@ -161,7 +161,9 @@ test('the Dockerfile builds from source, tests in a separate stage, and ships on
   assert.match(testStage, /^RUN npm test$/m);
   assert.match(dockerfile, /^COPY --from=build \/src\/dist \.\/dist$/m);
   assert.match(dockerfile, /^COPY --from=build \/src\/node_modules \.\/node_modules$/m);
-  assert.match(dockerfile, /^COPY --from=test \/tmp\/tests-passed \/tmp\/tests-passed$/m);
+  assert.match(dockerfile, /^FROM test AS test-user$/m);
+  assert.match(stageBody(dockerfile, 'test-user'), /^USER node\nRUN npm test$/m);
+  assert.match(dockerfile, /^COPY --from=test-user \/tmp\/tests-passed \/tmp\/tests-passed$/m);
   assert.equal((dockerfile.match(/--from=test/g) ?? []).length, 1);
   assert.doesNotMatch(dockerfile, /^COPY dist /m);
 });

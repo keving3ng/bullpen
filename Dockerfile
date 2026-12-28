@@ -22,6 +22,11 @@ COPY scripts ./scripts
 COPY test ./test
 COPY config ./config
 RUN npm test
+
+FROM test AS test-user
+RUN chown -R node:node /src
+USER node
+RUN npm test
 RUN touch /tmp/tests-passed
 
 FROM node:24-bookworm-slim
@@ -56,7 +61,7 @@ RUN groupadd -g 1008 coordjob \
  && useradd -u 1008 -g 1008 -M -d /nonexistent -s /usr/sbin/nologin coordjob
 
 WORKDIR /app
-COPY --from=test /tmp/tests-passed /tmp/tests-passed
+COPY --from=test-user /tmp/tests-passed /tmp/tests-passed
 COPY --from=build /src/package.json /src/package-lock.json ./
 COPY --from=build /src/node_modules ./node_modules
 COPY --from=build /src/dist ./dist
