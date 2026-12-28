@@ -215,6 +215,11 @@ export function usageByTicket(db: DatabaseSync, now: Date, days: number): Ticket
     }));
 }
 
+export function ticketUsageRows(db: DatabaseSync, now: Date, days: number): UsageRow[] {
+  const since = new Date(now.getTime() - days * DAY_MS).toISOString();
+  return db.prepare('SELECT * FROM usage_rows WHERE ticket_id IS NOT NULL AND recorded_at >= ? ORDER BY recorded_at, key').all(since).map(rowOf);
+}
+
 export interface SourceUsage {
   source: UsageSource;
   sessions: number;

@@ -1708,10 +1708,10 @@ Workbench's receiver is BENCH-237. A count, cost or model Bullpen did not measur
 keeps it unknown and its report counts the unknown rows), never as a stand-in 0.
 
 - One row per coordinator attempt (one claude process, one session), keyed `<session_id>:<ticket>`, with the
-  run id and attempt number kept in Bullpen's table. It is stored, every number unknown, as soon as the attempt
+  run id, attempt number and chosen model. It is stored, every number unknown, as soon as the attempt
   names its session, so a crash or restart mid-attempt still leaves it; when the attempt ends its numbers fill it.
   The tokens are the result line's `modelUsage` summed over every model (as its `total_cost_usd` is; top-level
-  `usage` only when `modelUsage` is missing), and each model's share is kept in Bullpen's table (`model_usage`).
+  `usage` only when `modelUsage` is missing), and each model's share is kept in `model_usage`.
   An attempt that ended before its result line is flagged `interrupted`: its streamed input and cache tokens and
   their priced estimate stand in, its output count (a streamed placeholder) is unknown and flagged
   `output_placeholder`; with nothing streamed, everything is unknown.
@@ -1726,8 +1726,8 @@ keeps it unknown and its report counts the unknown rows), never as a stand-in 0.
   workload), `machine` (`jonas`), `model`, the raw `input_tokens`, `output_tokens`, `cache_read_input_tokens`,
   `cache_creation_input_tokens`, `estimated_cost_usd`, `quality_flags` (null when there are none, so a later
   post can still add them), `recorded_at`, `run_id`, `attempt`, `chosen_model` (the model Bullpen started a
-  coordinator attempt on, null for other rows; a Workbench that does not know it ignores it) and `model_usage` (each model's four token counts,
-  null when unknown or when there are more than 20 models).
+  coordinator attempt on, null for other rows) and `model_usage` (each model's four token counts,
+  null when unknown or when there are more than 20 models). Workbench keeps all of them past Bullpen's 30 days.
 - The key is the idempotency key on both sides. Storing a key again only fills what is still unknown, never a
   measured value or `recorded_at`. The exception (BULLPEN-387) is a row flagged `interrupted`: a later fully
   measured report of its key replaces the streamed counts, estimate, model and flags (Workbench does the same,
@@ -3065,7 +3065,10 @@ The UI is read-only (Plan C): nothing in it changes state or sends to Telegram.
     (`small` complexity 1-3, `medium` 4-5, `large` 6 and up, `unrated`). It counts tickets first tried in the window
     that have no run still open. Each of `newTokens` (input, output and cache write), `minutes` (run wall time),
     `costUsd` (list price), `finishedShare` (of tickets tried) and `retryShare` (of finished tickets: a model retry, or
-    a run after a done one) has `value`, its sample count `n` and `smallSample` (`n` under 20). Tokens and cost skip
+    a run after a done one) has `value`, its sample count `n` and `smallSample` (`n` under 20). Tokens and cost are
+    split by model (BULLPEN-682): over finished tickets, `newTokens` is what this model itself used and `costUsd` is
+    the attempts started on it, helper models included. So a retry or helper model can have a row with `finished` 0. A
+    usage row without that detail counts under the ticket's first model. Tokens and cost skip
     tickets with unmeasured usage. No ticket or project is named. When `BULLPEN_PUBLIC_URL`'s host starts with
     `bullpen.`, this one route sends `Access-Control-Allow-Origin` with the same origin under `boardroom.`, so the
     Boardroom models page can read it; with any other host it sends none.

@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { median } from '../history/flow.js';
-import { usageByTicket } from '../usage/usage-rows.js';
-import type { TicketUsage } from '../usage/usage-rows.js';
+import { ticketUsageRows } from '../usage/usage-rows.js';
+import type { ModelTokens, UsageRow } from '../usage/usage-rows.js';
 
 export const MODEL_STATS_DAYS = 14;
 const MIN_SAMPLE = 20;
@@ -50,7 +50,12 @@ interface Attempts {
   minutes: number;
 }
 
-type TriedTicket = Attempts & Choice & { usage: TicketUsage | undefined };
+interface ModelShares {
+  newTokens: Map<string, number>;
+  costUsd: Map<string, number>;
+}
+
+type TriedTicket = Attempts & Choice & { shares: ModelShares };
 
 function sizeOf(complexity: unknown): Size {
   if (typeof complexity !== 'number') return 'unrated';
@@ -88,14 +93,51 @@ function attemptsByTicket(db: DatabaseSync): Map<string, Attempts> {
   return tickets;
 }
 
+function newTokensOf(tokens: ModelTokens): number | null {
+  const { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } = tokens;
+  if (inputTokens === null || outputTokens === null || cacheReadTokens === null || cacheWriteTokens === null) return null;
+  return inputTokens + outputTokens + cacheWriteTokens;
+}
+
+function addTo(totals: Map<string, number>, model: string, amount: number): void {
+  totals.set(model, (totals.get(model) ?? 0) + amount);
+}
+
+function noShares(): ModelShares {
+  return { newTokens: new Map(), costUsd: new Map() };
+}
+
+function spentByModel(row: UsageRow, chosen: string): Array<[string, number | null]> {
+  if (row.modelUsage === null) return [[chosen, newTokensOf(row)]];
+  return Object.entries(row.modelUsage).map(([model, tokens]) => [model, newTokensOf(tokens)]);
+}
+
+function sharesOf(rows: UsageRow[], firstModel: string): ModelShares {
+  const attempts = rows.map((row) => {
+    const chosen = row.chosenModel ?? firstModel;
+    return { chosen, costUsd: row.estimatedCostUsd, spent: spentByModel(row, chosen) };
+  });
+  const shares = noShares();
+  for (const [model, tokens] of attempts.flatMap((attempt) => attempt.spent)) {
+    if (tokens === null) return noShares();
+    addTo(shares.newTokens, model, tokens);
+  }
+  for (const { chosen, costUsd } of attempts) {
+    if (costUsd === null) return noShares();
+    addTo(shares.costUsd, chosen, costUsd);
+  }
+  return shares;
+}
+
 function triedTickets(db: DatabaseSync, now: Date): TriedTicket[] {
   const since = new Date(now.getTime() - MODEL_STATS_DAYS * DAY_MS).toISOString();
   const attempts = attemptsByTicket(db);
-  const usage = new Map(usageByTicket(db, now, MODEL_STATS_DAYS).map((row) => [row.ticket, row]));
+  const usage = new Map<string | null, UsageRow[]>();
+  for (const row of ticketUsageRows(db, now, MODEL_STATS_DAYS)) usage.set(row.ticketId, [...(usage.get(row.ticketId) ?? []), row]);
   return [...firstChoices(db)].flatMap(([ticket, choice]) => {
     const tried = attempts.get(ticket);
     if (choice.chosenAt < since || tried === undefined || tried.running) return [];
-    return [{ ...choice, ...tried, usage: usage.get(ticket) }];
+    return [{ ...choice, ...tried, shares: sharesOf(usage.get(ticket) ?? [], choice.model) }];
   });
 }
 
@@ -115,27 +157,36 @@ function shareOf(matching: number, total: number): Measure {
   return measureOf(total === 0 ? null : matching / total, total);
 }
 
-function rowOf(model: string, size: Size, tickets: TriedTicket[]): ModelStatsRow {
-  const finished = tickets.filter((ticket) => ticket.finished);
-  const measured = finished.flatMap(({ usage }) => (usage === undefined || usage.unmeasuredRows > 0 ? [] : [usage]));
+function shareMedian(tickets: TriedTicket[], measure: keyof ModelShares, model: string): Measure {
+  return medianOf(tickets.flatMap(({ shares }) => shares[measure].get(model) ?? []));
+}
+
+function rowOf(model: string, size: Size, sized: TriedTicket[]): ModelStatsRow {
+  const tried = sized.filter((ticket) => ticket.model === model);
+  const finished = tried.filter((ticket) => ticket.finished);
+  const allFinished = sized.filter((ticket) => ticket.finished);
   return {
     model,
     size,
     finished: finished.length,
-    newTokens: medianOf(measured.map((usage) => usage.inputTokens + usage.outputTokens + usage.cacheWriteTokens)),
+    newTokens: shareMedian(allFinished, 'newTokens', model),
     minutes: medianOf(finished.map((ticket) => ticket.minutes)),
-    costUsd: medianOf(measured.map((usage) => usage.estimatedCostUsd)),
-    finishedShare: shareOf(finished.length, tickets.length),
+    costUsd: shareMedian(allFinished, 'costUsd', model),
+    finishedShare: shareOf(finished.length, tried.length),
     retryShare: shareOf(finished.filter((ticket) => ticket.retried).length, finished.length),
   };
 }
 
+function modelsOf(ticket: TriedTicket): string[] {
+  return ticket.finished ? [ticket.model, ...ticket.shares.newTokens.keys(), ...ticket.shares.costUsd.keys()] : [ticket.model];
+}
+
 export function modelStats(db: DatabaseSync, now: Date): ModelStats {
   const tickets = triedTickets(db, now);
-  const models = [...new Set(tickets.map((ticket) => ticket.model))].sort();
+  const models = [...new Set(tickets.flatMap(modelsOf))].sort();
   const rows = models.flatMap((model) => SIZES.flatMap((size) => {
-    const group = tickets.filter((ticket) => ticket.model === model && ticket.size === size);
-    return group.length === 0 ? [] : [rowOf(model, size, group)];
+    const sized = tickets.filter((ticket) => ticket.size === size);
+    return sized.some((ticket) => modelsOf(ticket).includes(model)) ? [rowOf(model, size, sized)] : [];
   }));
   return { days: MODEL_STATS_DAYS, minSample: MIN_SAMPLE, rows };
 }
