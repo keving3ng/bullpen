@@ -20,6 +20,7 @@ export interface ReleaseRow {
   reverted: string[] | undefined;
   commits: string[];
   closeAttempts: number;
+  recordAttempts: number;
   state: OpenReleaseState | EndedReleaseState;
   selfDeployId: string | undefined;
   credentialId: string | undefined;
@@ -78,6 +79,7 @@ function rowOf(raw: Record<string, unknown>): ReleaseRow {
     reverted: raw['reverted'] === null || raw['reverted'] === undefined ? undefined : idList(raw['reverted']),
     commits: idList(raw['shipped_commits'] ?? '[]'),
     closeAttempts: Number(raw['close_attempts'] ?? 0),
+    recordAttempts: Number(raw['record_attempts'] ?? 0),
     state: String(raw['state']) as ReleaseRow['state'],
     selfDeployId: optionalText(raw['self_deploy_id']),
     credentialId: optionalText(raw['credential_id']),
@@ -115,6 +117,10 @@ export function insertRelease(db: DatabaseSync, release: NewRelease): void {
 
 export function countCloseAttempt(db: DatabaseSync, id: string): void {
   db.prepare('UPDATE self_releases SET close_attempts = close_attempts + 1 WHERE id = ?').run(id);
+}
+
+export function countRecordAttempt(db: DatabaseSync, id: string): void {
+  db.prepare('UPDATE self_releases SET record_attempts = record_attempts + 1 WHERE id = ?').run(id);
 }
 
 export function finalReleaseOf(db: DatabaseSync, head: string): string | undefined {
@@ -273,16 +279,24 @@ export function isShipped(db: DatabaseSync, ticket: string, commit: string): boo
 export interface ReleaseOutcome {
   state: ReleaseRow['state'];
   reason: string | undefined;
+  findings: StoredFinding[];
+}
+
+function outcomeOf(raw: Record<string, unknown>): ReleaseOutcome {
+  return { state: String(raw['state']) as ReleaseRow['state'], reason: optionalText(raw['reason']), findings: findingsOf(raw['findings']) };
 }
 
 export function latestReleaseOfHead(db: DatabaseSync, head: string): ReleaseOutcome | undefined {
-  const raw = db.prepare('SELECT state, reason FROM self_releases WHERE head = ? ORDER BY started_at DESC, rowid DESC LIMIT 1').get(head);
-  if (raw === undefined) return undefined;
-  return { state: String(raw['state']) as ReleaseRow['state'], reason: optionalText(raw['reason']) };
+  const raw = db.prepare('SELECT state, reason, findings FROM self_releases WHERE head = ? ORDER BY started_at DESC, rowid DESC LIMIT 1').get(head);
+  return raw === undefined ? undefined : outcomeOf(raw);
 }
 
 export function latestReleaseSince(db: DatabaseSync, sinceIso: string): ReleaseOutcome | undefined {
-  const raw = db.prepare('SELECT state, reason FROM self_releases WHERE started_at >= ? ORDER BY started_at DESC, rowid DESC LIMIT 1').get(sinceIso);
+  const raw = db.prepare('SELECT state, reason, findings, candidate_of FROM self_releases WHERE started_at >= ? ORDER BY started_at DESC, rowid DESC LIMIT 1').get(sinceIso);
   if (raw === undefined) return undefined;
-  return { state: String(raw['state']) as ReleaseRow['state'], reason: optionalText(raw['reason']) };
+  const triedFor = raw['state'] === 'abandoned' ? optionalText(raw['candidate_of']) : undefined;
+  const refusedMain = triedFor !== undefined
+    ? db.prepare("SELECT state, reason, findings FROM self_releases WHERE head = ? AND state = 'failed' AND started_at >= ? ORDER BY started_at DESC, rowid DESC LIMIT 1").get(triedFor, sinceIso)
+    : undefined;
+  return outcomeOf(refusedMain ?? raw);
 }

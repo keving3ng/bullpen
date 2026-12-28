@@ -1,5 +1,6 @@
 import { localParts } from '../scheduler/schedule.js';
 import type { PacerDenial } from '../usage/pacer.js';
+import { blockingFindingLines } from './refusal-report.js';
 import type { ReleaseOutcome } from './store.js';
 
 export type NothingToShip = 'live' | 'final';
@@ -61,7 +62,7 @@ function endedStatus(latest: ReleaseOutcome | undefined): ReleaseNowStatus | und
   if (latest?.state === 'succeeded') return { text: LIVE_TEXT, done: true };
   if (latest?.state !== 'failed') return undefined;
   const reason = latest.reason === undefined ? '' : `: ${oneLine(latest.reason)}`;
-  return { text: `Bullpen's release did not go live${reason}. Its tickets stay open.`, done: true };
+  return { text: `Bullpen's release did not go live${reason}. Its tickets stay open.${blockingFindingLines(latest.findings)}`, done: true };
 }
 
 function goingStatus(view: ReleaseNowView): ReleaseNowStatus | undefined {

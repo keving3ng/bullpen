@@ -876,7 +876,9 @@ fix main as `needs_spec`, so it never starts on its own, once per failure until 
 
 **Reading why it refused (BULLPEN-626).** When the output names no blamed ticket, the job comments on every ticket of
 the refused release: the release id, the last output line, any failing test names and the reviewer's findings, all
-redacted. The comment starts `Bullpen release refusal (machine note):`, quotes that output as untrusted, and counts as
+redacted. When it does name tickets, each one carries the findings: in the note or blocker that sends it back, or in this
+same comment when it cannot be sent back (not waiting on the release in Bullpen's own words, already done, an untrusted
+creator, a Workbench error; BULLPEN-686). The comment starts `Bullpen release refusal (machine note):`, quotes that output as untrusted, and counts as
 neither a cancel request nor a recorded answer. Agents read it there; `GET /api/release-blocks` needs a login.
 
 **A refusal that names no ticket (BULLPEN-424).** A failed test run, or a finding with no ticket, does not stop
@@ -1022,8 +1024,8 @@ as before.
 
 **Refused releases (BULLPEN-236).** When the reviewer refuses a whole-main release, its blocking findings (severity,
 the ticket the reviewer named, one line each, redacted) are stored on the release (`self_releases.findings`). Leon
-reads them with `self_deploy_status`; a "did not go live" notice to Kevin says only how many there are, never their
-words (BULLPEN-208). A blocking finding
+reads them with `self_deploy_status`; a "did not go live" notice to Kevin and the `/ship`
+status quote the first three, shortened and without paths or commands (BULLPEN-686). A blocking finding
 that already refused an earlier release in the last 14 days (same ticket and the same file it names, else the same
 words) is filed once as a fix ticket in Bullpen's project (`ready`, priority 1, label `release-finding`, "Release
 blocked twice on BULLPEN-x", event `release_blocker_filed`), instead of waiting for main to move.
