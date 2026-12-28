@@ -27,6 +27,7 @@ const RESULT_SCHEMA = `{
     "health": "<health check result, e.g. HTTP 200>"
   },
   "blocker_reason": "<only when status is blocked: first line, a plain summary of what stopped you and what a human must do; then, only if needed, a line \"Details:\" followed by file paths, commit hashes and log lines>",
+  "waiting": {"check_after": "<ISO 8601 time to look again>", "metric": "<what to read then>", "closes_when": "<optional: the reading that closes the ticket>"},
   "user_action": "<only when status is blocked because a step needs Kevin's own hands: the exact steps, numbered 1., 2., ... one per line>",
   "plain": {"what": "<what this work changes for its users, one plain sentence>", "why": "<why it was done, a short clause>"},
   "writeup": {"text": "<only when status is done: 2 to 4 plain sentences for Kevin: what changed and why it matters>", "link": "<the live page or thing, when there is one>"},
@@ -37,6 +38,8 @@ const RESULT_SCHEMA = `{
 }
 "plain" is what Kevin reads in Bullpen's notices about this ticket (waiting for approval, live, failed). Write it for someone who has forgotten the ticket: everyday words, no ticket codes, ids, hashes, file names or paths. Example: {"what": "Small tickets now wait for a quiet hour to run", "why": "to stretch the weekly usage budget"}.
 "writeup" is shown on Kevin's Bullpen web page under "Done today". Write it as if telling him over coffee: everyday words, no ticket codes, ids, hashes, file names, paths or secrets. A note with a key or token in it is thrown away.
+Use waiting_for_results for work that is waiting on data from a run that is going (a measurement, shadow trial or experiment): write status "blocked" with "waiting", and Bullpen parks the ticket as waiting_for_results until check_after. Use a plain "blocked" result only for a real external blocker, such as a missing approval or a failing dependency. Leave "waiting" out otherwise.
+
 "retro" is a short note for Bullpen's self-improvement audit, on every result (done or blocked). Name the tool, harness step or instruction that was wrong or missing, in everyday words and the same wording each time it recurs. Leave a field out when there is nothing to say; never put secrets, ids or paths in it.
 "proposal" is only for a ticket that asks for a design or proposal for Kevin: Bullpen reads that file from main and files it in Workbench, with the PNG, JPEG, WebP and GIF pictures it links by a relative path (\`![Option A, phone](mockups/a-phone.png)\`, at most 10 MB each, committed to main with the doc). A picture that is missing, too large or of another type is named on the ticket. "decision" says what the doc asks Kevin to decide: "money", "security_or_access", "public_or_launch", "product_direction" or "standing_approval"; then it goes to his review queue. Use "none" only when it asks for none of these: then it is published without review and listed in Bullpen's digest. When unsure, leave "decision" out and it goes to review. Leave "proposal" out otherwise; you still never create Workbench documents yourself.
 "pictures" is for a done ticket that changed something visible: up to 8 before and after screenshots, which Bullpen shows in the ticket's result. Leave it out otherwise.

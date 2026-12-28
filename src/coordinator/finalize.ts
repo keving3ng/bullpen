@@ -4,7 +4,7 @@ import type { TicketState, WorkbenchClient, WorkbenchTicket } from '../clients/w
 import type { EventKind } from '../store/events.js';
 import { outageReason } from '../outage-retry.js';
 import type { OutageService } from '../outage-retry.js';
-import type { BlockerCause, CoordinatorResult, Retro } from './result.js';
+import type { BlockerCause, CoordinatorResult, ResultsWait, Retro } from './result.js';
 import { sleep } from '../async.js';
 import { redactDeep } from '../store/redact.js';
 import { parsedJson } from '../store/run-state.js';
@@ -29,7 +29,7 @@ export type Termination =
 
 export type Decision =
   | { kind: 'done'; result: CoordinatorResult }
-  | { kind: 'blocked'; reason: string; cause?: BlockerCause; releaseCommit?: string; releaseProof?: string; mergedCommit?: string; releaseWait?: string; alreadyLive?: true; fromCoordinator?: true; retro?: Retro; userAction?: string; configChange?: ConfigChangeWait; waitsOn?: readonly string[]; deployPending?: DeployPending; deployRetry?: DeployPending }
+  | { kind: 'blocked'; reason: string; cause?: BlockerCause; releaseCommit?: string; releaseProof?: string; mergedCommit?: string; releaseWait?: string; alreadyLive?: true; fromCoordinator?: true; retro?: Retro; userAction?: string; configChange?: ConfigChangeWait; waitsOn?: readonly string[]; deployPending?: DeployPending; deployRetry?: DeployPending; resultsWait?: ResultsWait }
   | { kind: 'limit_hit'; resetsAt: number | undefined }
   | { kind: 'setup_failed'; message: string; outage?: OutageService }
   | Termination;
@@ -62,6 +62,7 @@ const PREREQUISITE_CAUSE: BlockerCause = 'dependency';
 const PREREQUISITE_ACTION = 'Bullpen moves the ticket back to Ready when its prerequisites are done';
 const DEFAULT_BLOCKED_CAUSE: BlockerCause = 'verification';
 const STOPPED_CAUSE = 'user_input';
+const WAITING_STATUS = 'waiting_for_results';
 const STOPPED_RESOLUTION = { owner: 'user', action: 'Move the ticket back to Ready to resume it' };
 const HTTP_CONFLICT = 409;
 const HTTP_SERVER_ERROR_MIN = 500;
@@ -87,6 +88,8 @@ export function decisionFromResult(result: CoordinatorResult | undefined, accept
   const retro = result.retro === undefined ? {} : { retro: result.retro };
   if (configChange !== undefined) return { kind: 'blocked', reason, configChange, fromCoordinator: true, ...retro };
   const userAction = result.user_action;
+  const resultsWait = resultsWaitOf(result);
+  if (resultsWait !== undefined) return { kind: 'blocked', reason, resultsWait, fromCoordinator: true, ...retro };
   const pending = userAction === undefined ? deployPendingFrom(result) : undefined;
   const deploy = pending === undefined ? {} : { deployPending: pending };
   if (!acceptsCause) {
@@ -103,6 +106,16 @@ const COMMIT_ID = /^[0-9a-f]{7,40}$/;
 
 function hasOtherWorkLeft(result: CoordinatorResult): boolean {
   return [result.proposal, result.choice, result.partly_unread].some((left) => left !== undefined);
+}
+
+function resultsWaitOf(result: CoordinatorResult): ResultsWait | undefined {
+  if (result.user_action !== undefined || result.blocker_cause === 'user_input' || result.blocker_cause === AWAITING_RELEASE_CAUSE) return undefined;
+  return result.deploy_failure !== undefined || hasOtherWorkLeft(result) ? undefined : result.waiting;
+}
+
+function resultsWaitPatch(reason: string, { check_after, metric, closes_when }: ResultsWait): Record<string, unknown> {
+  const waiting = { check_after, reason, metric, ...(closes_when === undefined ? {} : { closes_when }) };
+  return { status: WAITING_STATUS, waiting };
 }
 
 function deployPendingFrom(result: CoordinatorResult): DeployPending | undefined {
@@ -173,9 +186,10 @@ function prerequisitePatch(ticket: WorkbenchTicket, reason: string, waitsOn: rea
   return { ...blockedPatch(PREREQUISITE_CAUSE, reason, resolution), depends_on: [...new Set([...(ticket.dependsOn ?? []), ...waitsOn])] };
 }
 
-function liveWaitPatchOf(decision: Decision): PatchOf | undefined {
+function waitPatchOf(decision: Decision): PatchOf | undefined {
   if (decision.kind !== 'blocked') return undefined;
-  const { reason, releaseWait, releaseCommit, releaseProof } = decision;
+  const { reason, releaseWait, releaseCommit, releaseProof, resultsWait } = decision;
+  if (resultsWait !== undefined) return () => resultsWaitPatch(reason, resultsWait);
   if (releaseWait !== undefined) return (ticket) => mergedWaitPatch(ticket, reason, releaseWait);
   if (releaseCommit === undefined || releaseProof === undefined) return undefined;
   return (ticket) => finishedWaitPatch(ticket, reason, releaseCommit, releaseProof);
@@ -225,7 +239,9 @@ export function ticketHolds(state: TicketState, decision: Decision, redact: (tex
   if (decision.kind === 'done') {
     return state.ticket.status === 'done' && state.result !== undefined && holdsDoneResult(state.result, decision.result, redact);
   }
-  return decision.kind === 'blocked' && state.ticket.status === 'blocked' && state.blocker?.reason === redact(decision.reason);
+  if (decision.kind !== 'blocked') return false;
+  if (decision.resultsWait !== undefined && state.ticket.status === WAITING_STATUS) return true;
+  return state.ticket.status === 'blocked' && state.blocker?.reason === redact(decision.reason);
 }
 
 function blockedPatch(cause: string, reason: string, resolution: Record<string, unknown> = REVIEW_RESOLUTION): Record<string, unknown> {
@@ -354,21 +370,21 @@ export async function applyDecisionToWorkbench(target: FinalizeTarget, decision:
   await applyDecisionToWorkbenchFallback(target, decision);
 }
 
-async function wroteFinishedWait(target: FinalizeTarget, decision: Decision): Promise<boolean> {
-  const patch = liveWaitPatchOf(decision);
+async function wroteWait(target: FinalizeTarget, decision: Decision): Promise<boolean> {
+  const patch = waitPatchOf(decision);
   if (patch === undefined) return false;
   try {
     await updateWithRetry(target, patch);
     return true;
   } catch (error) {
     if (!(error instanceof WorkbenchError) || isRetryable(error)) throw error;
-    console.warn(`${target.ticketId}: Workbench refused the finished_live wait, writing the plain wait instead: ${target.redact(error.message)}`);
+    console.warn(`${target.ticketId}: Workbench refused the wait, writing a plain block instead: ${target.redact(error.message)}`);
     return false;
   }
 }
 
 async function applyDecisionToWorkbenchFallback(target: FinalizeTarget, decision: Decision): Promise<void> {
-  if (await wroteFinishedWait(target, decision)) return;
+  if (await wroteWait(target, decision)) return;
   if (decision.kind === 'blocked' && decision.configChange !== undefined) {
     const wait = decision.configChange;
     const requestStatus = await requestStatusOf(target, wait.request);

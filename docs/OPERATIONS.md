@@ -121,6 +121,10 @@ Before a run's first attempt Bullpen reads main for commits that name the ticket
 as in effect, partly removed or removed, so the run checks them and does only what is left (BULLPEN-609). Bullpen
 records a delivery receipt only for a commit it can find on main after it saw a full test run pass with no edits since
 (BULLPEN-614); a project with no test command needs only the commit on main.
+A run whose work is waiting on data from a run that is going (a measurement, shadow trial or experiment) reports
+`blocked` with `waiting` (`check_after`, `metric`, optional `closes_when`), and Bullpen parks the ticket as
+`waiting_for_results` with that check date instead of blocking it (BULLPEN-228). A result that needs Kevin, waits for a
+release or carries a failed deploy is blocked as before, and so is one Workbench refuses to park.
 
 When a `keg` project's PR merges (BULLPEN-620), the ticket is not done yet: it is blocked with the action of a
 deploy-only rerun (see "Deploy-only reruns for merged work") and `deployRetryCommit` set to the merge commit, so the

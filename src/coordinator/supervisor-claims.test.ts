@@ -244,6 +244,23 @@ test('BULLPEN-609: a run on a ticket whose work is already on main is told to ch
   assert.match(prompt, /do only what is left/);
 });
 
+test('BULLPEN-228: a shadow trial waiting on data is parked as waiting_for_results with its check date, and a real blocker stays blocked', async () => {
+  const waiting = { check_after: '2027-01-04T12:00:00Z', metric: 'shadow trial agreement rate', closes_when: 'a week of readings' };
+  const trial = { status: 'blocked', summary: 'trial running', evidence: {}, blocker_reason: 'the shadow trial is still collecting data', blocker_cause: 'verification', waiting };
+  const parked = { status: 'waiting_for_results', waiting: { ...waiting, reason: trial.blocker_reason } };
+  for (const [name, result, expected] of [
+    ['data wait', trial, parked],
+    ['no waiting given', { ...trial, waiting: undefined }, 'blocked'],
+    ['needs Kevin', { ...trial, user_action: '1. Approve it' }, 'blocked'],
+    ['unreadable date', { ...trial, waiting: { ...waiting, check_after: 'next week' } }, 'blocked'],
+  ] as const) {
+    const h = makeHarness({ fixture: 'stream-ok.jsonl', result });
+    await dispatchAndWait(h);
+    const patch = h.wbCalls.find((c) => c.method === 'updateTicket')?.args[2] as Record<string, unknown>;
+    assert.deepEqual(expected === 'blocked' ? patch['status'] : patch, expected, name);
+  }
+});
+
 test('stop with reason shutdown leaves the row running and does not touch Workbench', async () => {
   const h = makeHarness({ fixture: 'stream-ok.jsonl', delayMs: 10_000 });
   const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });

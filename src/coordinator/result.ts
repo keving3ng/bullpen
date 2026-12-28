@@ -8,6 +8,14 @@ export const BLOCKER_CAUSES = ['user_input', 'verification', 'dependency'] as co
 export const MAX_USER_ACTION_CHARS = 2000;
 export type BlockerCause = typeof BLOCKER_CAUSES[number];
 
+export const MAX_WAITING_FIELD_CHARS = 1000;
+export const ResultsWait = z.object({
+  check_after: z.iso.datetime({ offset: true }),
+  metric: z.string().min(1).max(MAX_WAITING_FIELD_CHARS),
+  closes_when: z.string().max(MAX_WAITING_FIELD_CHARS).optional(),
+});
+export type ResultsWait = z.infer<typeof ResultsWait>;
+
 export const MAX_RETRO_FIELD_CHARS = 300;
 export const Retro = z.object({
   slowed_by: z.string().max(MAX_RETRO_FIELD_CHARS).optional(),
@@ -46,6 +54,7 @@ export const CoordinatorResult = z.object({
   proposal: ProposalRequest.optional().catch(undefined),
   choice: Choice.optional().catch(undefined),
   partly_unread: z.literal(true).optional().catch(undefined),
+  waiting: ResultsWait.optional().catch(undefined),
   pictures: z.array(ResultPicture).min(1).max(MAX_RESULT_PICTURES).optional().catch(undefined),
   retro: Retro.optional().catch(undefined),
   deploy_failure: DeployFailure.optional().catch(undefined),
