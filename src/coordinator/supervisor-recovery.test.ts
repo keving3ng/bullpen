@@ -785,6 +785,56 @@ for (const exitArrives of ['before', 'after'] as const) {
   });
 }
 
+const STOPPING: FakeOptions = { fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: 3_000, ignoreSigterm: true, killGraceMs: 10_000 };
+
+const ENDED_BEFORE_RESTART: Array<[string, (h: Harness, runId: string) => Promise<void> | undefined, unknown[], RegExp]> = [
+  ['a stop', (h, runId) => h.sup.stop(runId, 'Kevin said so'), [['updateTicket'], 'blocked', 'stopped'], /Run stopped: Kevin said so/],
+  ['a self-check block', (h, runId) => void h.sup.endForHealing(runId, 'no progress', false), [['updateTicket'], 'blocked', 'blocked'], /no progress/],
+  ['a self-check requeue', (h, runId) => void h.sup.endForHealing(runId, 'no progress', true), [['release'], undefined, 'interrupted'], /restart/],
+  ['nothing', () => undefined, [['release'], undefined, 'interrupted'], /restart/],
+];
+
+test('BULLPEN-670: a restart blocks the ticket of a run being stopped or blocked, and releases any other to Ready', async () => {
+  await Promise.all(ENDED_BEFORE_RESTART.map(async ([name, end, expected, reason]) => {
+    const h = makeHarness(STOPPING);
+    const runId = await dispatchRunning(h);
+    await waitFor(() => h.events().some((event) => event.kind === 'tool_use'));
+    const ending = end(h, runId);
+    await h.restart().reconcileOnStartup();
+    const afterRestart = writes(h.wbCalls);
+    const reached = [afterRestart.map((call) => call.method), h.ticketStates.get(TICKET_ID)?.status, h.runRow(runId)?.['status']];
+    assert.equal(h.sup.activeRuns().length, 1, `${name}: the run had not ended when Bullpen restarted`);
+    await (ending ?? h.sup.whenIdle(runId));
+    assert.deepEqual(reached, expected, name);
+    assert.match(JSON.stringify(afterRestart), reason, name);
+  }));
+});
+
+function saveStop(h: Harness, termination: string): void {
+  h.db.prepare("INSERT INTO run_state (run_id, termination) VALUES ('old-run', ?)").run(termination);
+}
+
+test('BULLPEN-670: a saved ending that cannot be read blocks the ticket instead of releasing it', async () => {
+  for (const termination of ['{', '{"kind":"stopped"}']) {
+    const h = makeHarness({});
+    h.db.prepare("INSERT INTO runs (id, project, ticket, directive, status, claim_token, started_at) VALUES ('old-run', 'overpour', 'POUR-3', 0, 'running', ?, '2026-11-30T00:00:00Z')").run(CLAIM_TOKEN);
+    saveStop(h, termination);
+    await h.sup.reconcileOnStartup();
+    assert.deepEqual(patches(h).map((patch) => patch['status']), ['blocked'], termination);
+  }
+});
+
+test('BULLPEN-670: a container run stopped before the restart stays blocked when it left no commits, and never loses commits it left', async (t) => {
+  for (const leavesCommits of [false, true]) {
+    const { h, bundle, commit, git, exit } = await restartedWork(t);
+    saveStop(h, JSON.stringify({ kind: 'stopped', reason: 'Kevin said so' }));
+    exit(leavesCommits ? { bundle } : {});
+    await h.sup.reconcileOnStartup();
+    if (leavesCommits) assert.equal(await git(['rev-parse', 'bullpen-saved/POUR-3-old-run']), commit);
+    else assert.match(blockerWrites(h), /Run stopped: Kevin said so/);
+  }
+});
+
 test('BULLPEN-704: a run whose container ends after startup recovery asks for ready work once it is handed back, and not when Bullpen stops first', async () => {
   for (const [containerEnds, expected] of [[true, ['interrupted']], [false, []]] as const) {
     const holder: { h?: Harness } = {};

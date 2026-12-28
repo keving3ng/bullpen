@@ -3364,6 +3364,9 @@ be configured. Code: `src/office/world-details.ts`, `src/office/world-details-pu
   `Run stopped: <reason>` and stays there until someone moves it back to Ready. Once the coordinator has ended, a stop
   still halts a run whose push Bullpen makes itself until that push starts, also across a restart (BULLPEN-708);
   otherwise it is refused as too late and nothing changes (BULLPEN-669). A shutdown still stops delivery, which resumes at the next start.
+  If Bullpen restarts before the coordinator has ended, the next start still blocks the ticket, as it does for a run the
+  self-check was blocking (BULLPEN-670). Exception: a container run that left commits has them saved, but its ticket
+  goes back to Ready.
 - A work folder that is kept because its unpushed commits could not be saved loses its installed packages (ignored
   `node_modules`) when the run whose coordinator worked in it ends; everything else stays. Folders kept by earlier
   runs, including ones the startup sweep or a later run's setup finds, are not stripped (BULLPEN-699). A folder that
