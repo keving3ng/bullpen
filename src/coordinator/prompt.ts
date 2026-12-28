@@ -1,4 +1,4 @@
-import { deliveryModeOf, deniedPathsOf, hasGuardedPush, prBranchFor, revertBranchFor } from '../config.js';
+import { deliveryModeOf, deniedPathsOf, hasGuardedPush, isReviewedRelease, prBranchFor, revertBranchFor } from '../config.js';
 import { repoSlugOf, slugText } from '../clients/github-pulls.js';
 import type { ProjectConfig } from '../config.js';
 import type { WorkbenchTicket } from '../clients/workbench.js';
@@ -75,6 +75,9 @@ const NO_KEG_EVIDENCE = 'In the result, set evidence.release_id to the pushed co
 const SELF_PROJECT_RELEASE_STEPS = `5. Do not deploy: once your commit is pushed to main and your worktree is clean, your part is done. Never run \`npm run self-deploy\`, \`keg deploy\`, \`keg build\`, \`keg rollback\` or any other Keg command, and never call Keg's API.
 6. Write a "blocked" result with evidence.commit set to the main commit, "blocker_cause": "dependency" and a blocker_reason saying the change is merged to main and Bullpen's release job ships it. The release job ships every ticket on main together; once it is live a second agent checks your commits against the ticket, and the ticket closes or goes to Leon, so it stays blocked until then (${AWAITING_RELEASE_ACTION}). Never report "done", and never ask Kevin whether to release tickets together.`;
 
+const REVIEWED_RELEASE_STEPS = `5. Do not deploy: once your commit is pushed to main and your worktree is clean, your part is done. You have no deploy credential. Never run \`keg deploy\`, \`keg build\`, \`keg rollback\`, a deploy script or any other Keg or Manta command.
+6. Report "done" with evidence.commit set to the full 40-character commit you pushed to main, evidence.release_id to the same SHA and evidence.health to "not released yet". Bullpen has an independent reviewer read everything since the live release, then releases it itself; the ticket stays blocked until the change is live. Never claim it is live, and never ask Kevin about releasing.`;
+
 const CONFIG_CHANGE_RULE = `   If Keg fails the deploy with code ${CONFIG_CHANGE_CODE}, do not retry it: Keg's own configuration must change first. Use the change request Keg names for it, or file one with Keg's request_change and use the id it returns (never an example id). Write a "blocked" result with "deploy_failure": {"code": "${CONFIG_CHANGE_CODE}", "request": "<that request's ticket id>", "job_id": "<the failed job>", "commit": "<the main commit>"}. Bullpen links the request and reruns only the deploy once it is done.`;
 
 const MERGED_CONFIG_CHANGE_RULE = `   If Keg fails the deploy with code ${CONFIG_CHANGE_CODE}, do not retry it. Write a "blocked" result with "deploy_failure": {"code": "${CONFIG_CHANGE_CODE}", "request": "<the change request Keg names, or one you file with request_change>", "job_id": "<the failed job>", "commit": "<the main commit>"}. Bullpen then asks for a manual deploy.`;
@@ -83,6 +86,7 @@ function deployAndVerifySteps(project: ProjectConfig, redeploys: boolean, config
   if (project.deploy.kind === 'keg' && project.deploy.kegService === SELF_DEPLOY_SERVICE) {
     return SELF_PROJECT_RELEASE_STEPS;
   }
+  if (isReviewedRelease(project)) return REVIEWED_RELEASE_STEPS;
   if (project.prototype !== undefined && project.deploy.kind === 'keg') {
     return `5. Deploy with: \`${project.deploy.deployCommand.join(' ')}\` from the repo (WORKBENCH_TASK_ID and KEG_AGENT are already set; do not change them or keg.json).\n${CONFIG_CHANGE_RULE}\n6. Keg checks the app's health itself. Do not try to open its address: you cannot reach it. Report the release Keg gave you.`;
   }

@@ -39,12 +39,13 @@ import { createKegTicketStartsClient } from './clients/keg-ticket-starts.js';
 import { createGitHubPullOpener, createGitHubPullReader, githubDeploymentProblem, githubUiSmokeProof, repoSlugOf } from './clients/github-pulls.js';
 import { recordingOwnVersions } from './store/ticket-versions.js';
 import { createWorkbenchAskClient, createWorkbenchQuestionCheckClient, createWorkbenchQuestionClient, createWorkbenchAuditWriter, createWorkbenchDocumentReader, createWorkbenchDocumentUpdater, createWorkbenchLiveRecorder, createWorkbenchOkrPoster, createWorkbenchAuthInfoReader, createWorkbenchClient, createWorkbenchSpendReader, createWorkbenchLabelReader, createWorkbenchFollowUps, createWorkbenchHistoryReader, createWorkbenchEventReader, createWorkbenchRunReporter, createWorkbenchUsageRowPoster, WorkbenchError } from './clients/workbench.js';
+import type { LiveReleaseRecorder } from './clients/workbench.js';
 import { createAuthCutoverSource, sqliteAuthCutoverStore } from './creator-auth.js';
 import { loadWorkbenchToken, readReleaseToken } from './workbench-token.js';
 import { HistorySource } from './history/source.js';
 import { logWebError } from './web/log-error.js';
 import type { WorkbenchClient } from './clients/workbench.js';
-import { githubTokenSecretOf, hasGuardedPush, healthServiceKey, kegServicesOf, PUSH_HEALTH_KEY_PREFIX, DEFAULT_GITHUB_TOKEN_SECRET } from './config.js';
+import { githubTokenSecretOf, hasGuardedPush, healthServiceKey, kegServicesOf, PUSH_HEALTH_KEY_PREFIX, DEFAULT_GITHUB_TOKEN_SECRET, REVIEW_BASES_WITHOUT_LIVE_COMMIT } from './config.js';
 import { isBarredFromRedeploy, isHumanOnlyTicket, isProtectedProject, protectedProjectOfTicket, refuseUntrustedSelfTicket, SELF_PROJECT, refuseHeldProject } from './dispatch-authority.js';
 import type { AppConfig, CoordUser, ProjectConfig } from './config.js';
 import { spawnClaudeFromPath } from './coordinator/attempt.js';
@@ -122,6 +123,8 @@ import { createOkrReporter } from './scheduler/okr-reports.js';
 import { createHeartbeatRunners } from './scheduler/heartbeat.js';
 import { createWorkbenchPoll, WORKBENCH_POLL_MS } from './scheduler/workbench-poll.js';
 import { createReleaseJob, releaseProjectActive } from './release/create.js';
+import { applyReleaseProofs, RELEASE_MANTA_AGENT, ReviewedReleaseJob } from './release/reviewed.js';
+import { createManta } from './release/reviewed-manta.js';
 import type { ReleaseJob } from './release/job.js';
 import { checkPushDeploy } from './scheduler/push-health.js';
 import type { ProbeOutcome } from './scheduler/push-health.js';
@@ -361,6 +364,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   }, { user: config.prototypeCoordUser, projectNames: [] });
   assertNoCriticalLayoutProblems(layoutProblems);
   const db = openDatabase(join(config.dataDir, DB_FILE_NAME));
+  applyReleaseProofs(db, config.projects);
   applyCodeLifecycles(db, config.projects, isProtectedProject);
   const capabilityConfig: CapabilityConfig = { get projects() { return config.projects; }, isProtected: isProtectedProject };
   seedDirectiveZero(db);
@@ -847,16 +851,29 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   const now = (): Date => new Date();
   const policies = secretPolicies(config.canaryMaxAgeDays);
   const secretsDue = createSecretsDue({ db, redactor, tz: config.tz, now, secrets, writes: config.rotationWrites, policies });
+  const recordLiveRelease: LiveReleaseRecorder = async (release) => {
+    const token = await readReleaseToken(getSecret, workbenchToken, (payload) => {
+      appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'warn', payload: { ...payload } });
+    });
+    return createWorkbenchLiveRecorder({ baseUrl: config.workbenchUrl, agent: RELEASE_AGENT, fetch: deps.fetch, token })(release);
+  };
+  const reviewedReleases = new ReviewedReleaseJob({
+    db, redactor, now, projects: config.projects, kegUrl: config.kegUrl, supervisor, recordLiveRelease, basesWithoutLiveCommit: REVIEW_BASES_WITHOUT_LIVE_COMMIT, workbench: workbenchFor(RELEASE_AGENT),
+    checkout: { dataDir: config.dataDir, user: config.releaseUser, fs: realFsOps },
+    requiresReleaseUser: config.coordUser !== undefined,
+    autonomyAllowed: async () => getDirective(db, DIRECTIVE_ZERO)?.active === true,
+    isTrusted: async (project, ticket) => ticket.projectId === project.workbenchProject && refuseUntrustedSelfTicket(ticket, project.name, config.projects, config.selfTrustedCreators, await authCutover()) === undefined,
+    manta: createManta({
+      kegUrl: config.kegUrl, agent: RELEASE_MANTA_AGENT, fetch: deps.fetch, minter: kegMinter, readMinterToken,
+      registerSecret: (value) => redactor.register(value),
+      onRevokeFailed: (service, message) => appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage: 'keg_revoke', service, message } }),
+    }),
+  });
   const releaseJob = createReleaseJob({
     db, redactor, config, supervisor, kegMinter, minterAgent: KEG_MINTER_AGENT, usageRows,
     autonomyAllowed: async () => getDirective(db, DIRECTIVE_ZERO)?.active === true && (await releaseProjectActive(leonWorkbench, config.projects)),
     isTrustedAnchor: async (ticket) => refuseUntrustedSelfTicket(ticket, SELF_PROJECT, config.projects, config.selfTrustedCreators, await authCutover()) === undefined, readMinterToken, fetch: deps.fetch,
-    trustedGit: createGitRunner(), workbench: workbenchFor(RELEASE_AGENT), onHoldLifted: () => void late.heartbeat?.dispatchSoon(), recordLiveRelease: async (release) => {
-      const token = await readReleaseToken(getSecret, workbenchToken, (payload) => {
-        appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'warn', payload: { ...payload } });
-      });
-      return createWorkbenchLiveRecorder({ baseUrl: config.workbenchUrl, agent: RELEASE_AGENT, fetch: deps.fetch, token })(release);
-    },
+    trustedGit: createGitRunner(), workbench: workbenchFor(RELEASE_AGENT), onHoldLifted: () => void late.heartbeat?.dispatchSoon(), recordLiveRelease,
     judgeQuery: auditQuery({ getSecret, buildEnv: buildLeonEnv, cwd: config.dataDir, pacer, meter: { db, redactor, usageRows, workload: 'close_judge' }, essential }),
     notify: (notice) => notifier.notify(notice),
   });
@@ -887,7 +904,12 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     unblockDependencies: createDependencySweeper({ db, redactor, projects: config.projects, workbench: leonWorkbench }, now),
     handoffs: () => refreshHandoffs({ db, redactor, workbench: leonWorkbench, now }),
     inferOrdering: createOrderingSweeper({ db, redactor, projects: config.projects, workbench: leonWorkbench, now }),
-    ...(releaseJob === undefined ? {} : { release: releaseJob }),
+    release: {
+      tick: async () => {
+        await reviewedReleases.tick();
+        await releaseJob?.tick();
+      },
+    },
     outages: () => worldFeedOutages(db),
     reportOkrs: createOkrReporter({
       db, redactor, now, fetch: deps.fetch, projects: config.projects, selfProject: SELF_PROJECT, heartbeatMinutes: config.heartbeatMinutes,
@@ -1560,6 +1582,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     pushWatchAbort.abort();
     await waitAtMost(Promise.all([...pushWatches]), SHUTDOWN_WAIT_MS);
     if (releaseJob !== undefined) await waitAtMost(releaseJob.stop(), SHUTDOWN_WAIT_MS);
+    await waitAtMost(reviewedReleases.stop(), SHUTDOWN_WAIT_MS);
     db.close();
   };
   return app;

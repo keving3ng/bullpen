@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { isReviewedRelease } from '../config.js';
 import type { AppConfig, ProjectConfig } from '../config.js';
 import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import { isShipped, latestLiveRelease } from '../release/store.js';
@@ -10,7 +11,7 @@ import { errorMessage } from '../errors.js';
 import { activeDeployRetry, mayRedeploy, redeployedRecently } from './deploy-retry.js';
 import type { RedeployBar } from './deploy-retry.js';
 import { finishedProof } from './finalize.js';
-import { deployOnlyOfRun, deploysOnMerge } from './merge-deploy.js';
+import { awaitsReviewedRelease, deployOnlyOfRun, deploysOnMerge } from './merge-deploy.js';
 import type { Decision } from './finalize.js';
 import { isEnrolled } from './live-check-proofs.js';
 import { needsChecker, needsLiveCheck } from './live-check.js';
@@ -118,13 +119,14 @@ export class LiveDelivery {
       const commit = await this.host.fullCommitOnMain(run.project, decision.mergedCommit);
       const ticket = await run.wb.getTicket(run.ticketId);
       if (this.host.isHeldInWorkbench(ticket) || activeHold(this.host.db, run.ticketId, this.host.now()) !== undefined) return decision;
+      if (isReviewedRelease(run.project)) return { ...decision, mergedCommit: commit, releaseWait: commit };
       if (isShipped(this.host.db, run.ticketId, commit)) return reviewOfLiveWork(decision, commit);
       const live = latestLiveRelease(this.host.db)?.head;
       const unreleased = await this.host.changesOnMain(run.project, live, commit);
       return unreleased.length === 0 ? reviewOfLiveWork(decision, commit) : { ...decision, mergedCommit: commit, releaseWait: commit };
     } catch (error) {
       run.record('warn', { runId: run.runId, stage: 'release_wait', message: this.host.redactor.redact(errorMessage(error)) });
-      return decision;
+      return isReviewedRelease(run.project) ? awaitsReviewedRelease(undefined) : decision;
     }
   }
 

@@ -1,0 +1,275 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+import type { TestContext } from 'node:test';
+import type { LiveReleaseRecorder, TicketState, WorkbenchTicket } from '../clients/workbench.js';
+import type { ProjectConfig } from '../config.js';
+import { AWAITING_RELEASE_ACTION } from '../coordinator/finalize.js';
+import { realFsOps } from '../fs-ops.js';
+import { openDatabase } from '../store/db.js';
+import { Redactor } from '../store/redact.js';
+import { applyReleaseProofs, ReviewedReleaseJob } from './reviewed.js';
+import type { ReleaseExec } from './reviewed-checkout.js';
+import { createManta } from './reviewed-manta.js';
+import { runAsCoord } from './run-as.js';
+
+const USER = { uid: process.getuid?.() ?? 0, gid: process.getgid?.() ?? 0 };
+const TOKEN = 'minted-deploy-credential-value';
+const RETRY_MS = 60 * 60 * 1000;
+
+const PROJECT: ProjectConfig = {
+  name: 'vivisualizer', kind: 'code', workbenchProject: 'vivi', repo: 'https://github.test/owner/vivisualizer.git', testCommand: [],
+  deploy: { kind: 'keg', kegService: 'vivisualizer', deployCommand: ['npm', 'run', 'homelab:deploy'] }, reviewedRelease: 'proven',
+};
+
+function git(dir: string, ...args: string[]): string {
+  return execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], { encoding: 'utf8' }).trim();
+}
+
+function commit(dir: string, subject: string, files: Record<string, string>): string {
+  for (const [name, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(dir, name)), { recursive: true });
+    writeFileSync(join(dir, name), content);
+  }
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '--quiet', '-m', subject);
+  return git(dir, 'rev-parse', 'HEAD');
+}
+
+function repository(root: string, name: string): string {
+  const dir = join(root, name);
+  mkdirSync(dir);
+  git(dir, 'init', '--quiet', '--initial-branch', 'main');
+  return dir;
+}
+
+interface Command {
+  args: readonly string[];
+  env: Record<string, string>;
+  uid: number | undefined;
+}
+
+interface Setup {
+  answer?: string;
+  liveCommit?: string | null;
+  recordFailures?: number;
+  unproven?: boolean;
+  base?: 'start';
+  health?: string;
+}
+
+function reply(findings: unknown[]): string {
+  return JSON.stringify({ result: JSON.stringify({ findings }) });
+}
+
+const BLOCKER = { severity: 'critical', kind: 'security', title: 'sends the session cookie to another host', file: 'src/app.js', line: 1, reproduce: '', expected: '', status: 'unverified', blocking: false, ticket: 'VIVI-2' };
+
+function setup(context: TestContext, options: Setup = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'reviewed-release-'));
+  const umask = process.umask(0o077);
+  context.after(() => {
+    process.umask(umask);
+    rmSync(root, { recursive: true, force: true });
+  });
+  const app = repository(root, 'app');
+  const keg = JSON.stringify({ schema_version: 1, service: 'vivisualizer', prepare: ['npm', 'run', 'build:web'], include: ['Dockerfile'] });
+  const live = commit(app, 'VIVI-1: start', { 'keg.json': keg, 'package-lock.json': '{}', Dockerfile: 'FROM scratch\n' });
+  commit(app, 'VIVI-2: add the page', { 'src/app.js': 'page();\n' });
+  const head = commit(app, 'VIVI-3: add a dependency', { 'package-lock.json': '{"left-pad":1}' });
+  const tool = repository(root, 'tool');
+  commit(tool, 'client', { 'services/keg-config/keg_config/client.py': 'pass\n' });
+
+  const bundle = (repo: string) => async () => {
+    const dir = mkdtempSync(join(root, 'seed-'));
+    const bundlePath = join(dir, 'main.bundle');
+    git(repo, 'bundle', 'create', '--quiet', bundlePath, 'main');
+    return { dir, bundlePath, commit: git(repo, 'rev-parse', 'main') };
+  };
+
+  const commands: Command[] = [];
+  const exec: ReleaseExec = async (command, user, signal) => {
+    if (['git', 'chgrp', 'chmod'].includes(command.args[0] ?? '')) return runAsCoord(command, user, signal);
+    commands.push({ args: command.args, env: command.env, uid: user?.uid });
+    if (command.args[0] !== 'python3') return { code: 0, output: '' };
+    assert.equal(statSync(join(command.cwd, 'keg_config', 'client.py')).mode & 0o060, 0o040, 'the release user can read the tool but not change it');
+    return { code: 0, output: '{"id": "build-1", "state": "queued"}' };
+  };
+
+  const clock = { now: new Date('2026-12-28T10:00:00Z') };
+  const state = { live: options.liveCommit === undefined ? live : options.liveCommit, answer: options.answer ?? reply([]), recordFailures: options.recordFailures ?? 0, health: options.health ?? 'passed' };
+  const project: ProjectConfig = { ...PROJECT, ...(options.unproven === true ? { reviewedRelease: 'unproven' } : {}) };
+  const deploys: unknown[] = [];
+  const requests: string[] = [];
+  const fakeFetch = async (url: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const path = new URL(String(url)).pathname;
+    requests.push(`${init?.method ?? 'GET'} ${path}`);
+    const json = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200 });
+    if (path.endsWith('/releases')) return json({ items: [{ id: 'release-live', commit: state.live }] });
+    if (path.endsWith('/plan')) return json({ plan_id: 'plan-1' });
+    if (path.endsWith('/deploy')) {
+      deploys.push(JSON.parse(String(init?.body)));
+      return json({ id: 'deploy-1', state: 'queued' });
+    }
+    return json({ state: 'succeeded', result: path.endsWith('build-1') ? { image: 'img@sha256:1' } : { release_id: 'release-new', health: state.health } });
+  };
+  const revoked: string[] = [];
+  const minted: unknown[] = [];
+  const manta = createManta({
+    kegUrl: 'https://manta.test', agent: 'bullpen', fetch: fakeFetch, pollMs: 1,
+    minter: {
+      mintCredential: async (request) => {
+        minted.push(request);
+        return { id: `credential-${minted.length}`, token: TOKEN, expires: 0 };
+      },
+      revokeCredential: async (id) => void revoked.push(id),
+    },
+    readMinterToken: async () => 'minter', registerSecret: () => {}, onRevokeFailed: () => assert.fail('revoke failed'),
+  });
+
+  const tickets = new Map<string, WorkbenchTicket>(['VIVI-2', 'VIVI-3'].map((id) => [id, { id, projectId: 'vivi', title: `${id} title`, description: '', acceptance: '', status: 'blocked', version: 1, labels: [] } as unknown as WorkbenchTicket]));
+  const updates: Array<{ id: string; patch: Record<string, unknown> }> = [];
+  const records: Array<Parameters<LiveReleaseRecorder>[0]> = [];
+  const prompts: string[] = [];
+  const db = openDatabase(':memory:');
+  const job = new ReviewedReleaseJob({
+    db, redactor: new Redactor(), now: () => clock.now, projects: [project], kegUrl: 'https://manta.test', basesWithoutLiveCommit: new Map(options.base === 'start' ? [['vivisualizer', live]] : []),
+    checkout: { dataDir: join(root, 'data'), user: USER, fs: realFsOps, exec },
+    requiresReleaseUser: true,
+    supervisor: { remoteMain: async () => head, mainBundle: bundle(app), toolBundle: bundle(tool), autonomousClaudeAuth: async () => ({ kind: 'oauth', token: 'reviewer-credential' }) },
+    manta,
+    workbench: {
+      listProjects: async () => [],
+      getTicket: async (id) => tickets.get(id) ?? assert.fail(id),
+      getTicketState: async (id) => ({ ticket: tickets.get(id), blocker: { cause: 'dependency', reason: 'waits', resolutionOwner: 'agent', resolutionAction: AWAITING_RELEASE_ACTION } }) as unknown as TicketState,
+      updateTicket: async (id, _version, patch) => {
+        updates.push({ id, patch });
+        return tickets.get(id) ?? assert.fail(id);
+      },
+      createTicket: async () => assert.fail('a named ticket takes the findings'),
+      comment: async () => {},
+    },
+    recordLiveRelease: async (release) => {
+      if (state.recordFailures-- > 0) throw new Error('Workbench is down');
+      records.push(release);
+      return [];
+    },
+    autonomyAllowed: async () => true,
+    isTrusted: async () => true,
+    reviewer: () => async (prompt) => {
+      prompts.push(prompt);
+      return state.answer;
+    },
+  });
+  const look = async (): Promise<void> => {
+    await job.tick();
+    await job.whenIdle();
+  };
+  return { look, clock, state, commands, requests, updates, records, prompts, revoked, minted, head, live, db, project, deploys };
+}
+
+test('main is released only after the reviewer passes everything since the live commit, built apart from coding runs at that exact commit', async (context) => {
+  const run = setup(context);
+  await run.look();
+
+  assert.equal(run.prompts.length, 1);
+  assert.match(run.prompts[0] ?? '', /VIVI-2: add the page[^]*VIVI-3: add a dependency/);
+  assert.match(run.prompts[0] ?? '', /edits dependency or lockfile entries[^]*package-lock\.json[^]*\+page\(\);/);
+  const [install, prepare, killed, upload, killedAgain] = run.commands;
+  assert.deepEqual([install?.args.slice(0, 2), prepare?.args, killed?.args.at(-1), killedAgain?.args.at(-1)], [['npm', 'ci'], ['npm', 'run', 'build:web'], 'kill -KILL -1', 'kill -KILL -1']);
+  assert.equal(run.commands.every((command) => command.uid === USER.uid), true);
+  assert.equal(JSON.stringify([install?.env, prepare?.env]).includes(TOKEN), false, 'repository scripts never see the credential');
+  assert.equal(upload?.env['KEG_TOKEN'], TOKEN);
+  assert.equal(JSON.parse(upload?.args.at(-1) ?? '{}').expected_commit, run.head);
+  assert.deepEqual(run.records.map(({ projectId, commitSha, releaseId, covers }) => ({ projectId, commitSha, releaseId, covered: covers.includes(run.live) && covers.includes(run.head) })),
+    [{ projectId: 'vivi', commitSha: run.head, releaseId: 'release-new', covered: true }]);
+  assert.equal(run.revoked.length, run.minted.length);
+
+  await run.look();
+  assert.equal(run.requests.filter((request) => request.endsWith('/deploy')).length, 1);
+  assert.equal(run.records.length, 1);
+});
+
+test('an objection sends the ticket back and releases nothing, and the same commit is not reviewed again', async (context) => {
+  const run = setup(context, { answer: reply([BLOCKER]) });
+  await run.look();
+  await run.look();
+  assert.equal(run.prompts.length, 1);
+  assert.deepEqual(run.updates, [{ id: 'VIVI-2', patch: { status: 'ready', blocker: null } }]);
+  assert.deepEqual(run.commands, []);
+  assert.deepEqual(run.records, []);
+  assert.equal(run.requests.some((request) => request.startsWith('POST')), false);
+});
+
+test('a reviewer or a read that fails releases nothing, asks nobody and is tried again an hour later', async (context) => {
+  const cases: Array<[string, Setup]> = [['reviewer', { answer: 'not json' }], ['live release has no commit', { liveCommit: null }]];
+  for (const [name, options] of cases) {
+    await context.test(name, async (inner) => {
+      const run = setup(inner, options);
+      await run.look();
+      assert.deepEqual([run.records, run.updates, run.commands], [[], [], []]);
+      run.state.answer = reply([]);
+      run.state.live = run.live;
+      await run.look();
+      assert.deepEqual(run.records, [], 'not before the retry time');
+      run.clock.now = new Date(run.clock.now.getTime() + RETRY_MS);
+      await run.look();
+      assert.equal(run.records.length, 1);
+    });
+  }
+});
+
+test('a release Workbench did not record is recorded later without deploying again', async (context) => {
+  const run = setup(context, { recordFailures: 1 });
+  await run.look();
+  assert.deepEqual(run.records, []);
+  run.clock.now = new Date(run.clock.now.getTime() + RETRY_MS);
+  await run.look();
+  assert.equal(run.records.length, 1);
+  assert.equal(run.requests.filter((request) => request.endsWith('/deploy')).length, 1);
+  assert.equal(run.prompts.length, 1);
+});
+
+test('a service is proven by rebuilding and force redeploying its live commit, and only then is taken over, also after a restart', async (context) => {
+  const run = setup(context, { unproven: true });
+  await run.look();
+
+  const upload = run.commands.find((command) => command.args[0] === 'python3');
+  assert.equal(JSON.parse(upload?.args.at(-1) ?? '{}').expected_commit, run.live);
+  assert.deepEqual(run.commands.find((command) => command.args[1] === 'checkout')?.args.at(-1), run.live);
+  assert.deepEqual(run.deploys.map((body) => (body as { force?: boolean }).force), [true]);
+  assert.deepEqual([run.prompts, run.records], [[], []]);
+  assert.equal(run.project.reviewedRelease, 'proven');
+  const restarted: ProjectConfig = { ...run.project, reviewedRelease: 'unproven' };
+  applyReleaseProofs(run.db, [restarted]);
+  assert.equal(restarted.reviewedRelease, 'proven');
+
+  await run.look();
+  assert.equal(run.prompts.length, 1, 'main is reviewed from then on');
+  assert.equal(run.records.length, 1);
+});
+
+test('a proof that fails leaves the runs releasing the service, is shown, and is retried later each time', async (context) => {
+  const run = setup(context, { unproven: true, health: 'failed' });
+  await run.look();
+  run.clock.now = new Date(run.clock.now.getTime() + RETRY_MS);
+  await run.look();
+  run.clock.now = new Date(run.clock.now.getTime() + RETRY_MS);
+  await run.look();
+
+  assert.equal(run.project.reviewedRelease, 'unproven');
+  assert.equal(run.deploys.length, 2, 'the second wait is twice the first');
+  const errors = run.db.prepare("SELECT payload FROM events WHERE kind = 'error'").all().map((row) => String(row['payload']));
+  assert.match(errors[0] ?? '', /coding runs still release it themselves[^]*healthy/);
+});
+
+test('a service whose live release records no commit is proven by a reviewed release from its pinned commit', async (context) => {
+  const run = setup(context, { unproven: true, liveCommit: null, base: 'start' });
+  await run.look();
+
+  assert.match(run.prompts[0] ?? '', /VIVI-2: add the page[^]*VIVI-3: add a dependency/);
+  assert.equal(run.records[0]?.commitSha, run.head);
+  assert.equal(run.project.reviewedRelease, 'proven');
+});

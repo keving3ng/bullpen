@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { deliveryModeOf, hasGuardedPush } from '../config.js';
+import { deliveryModeOf, hasGuardedPush, isReviewedRelease } from '../config.js';
 import type { AppConfig, ProjectConfig } from '../config.js';
 import { parsePullUrl, pullUrlOf, repoSlugOf, slugText } from '../clients/github-pulls.js';
 import type { GitHubPullReader } from '../clients/github-pulls.js';
@@ -10,7 +10,7 @@ import type { Redactor } from '../store/redact.js';
 import { errorMessage } from '../errors.js';
 import { applyDecisionToWorkbench, FINAL_STATUS, outcomeEventFor, ticketHolds } from './finalize.js';
 import type { Decision } from './finalize.js';
-import { deploysOnMerge, mergeDeployDecision } from './merge-deploy.js';
+import { awaitsReviewedRelease, deploysOnMerge, mergeDeployDecision } from './merge-deploy.js';
 import type { DeployHistory } from './merge-deploy.js';
 import type { RedeployBar } from './deploy-retry.js';
 import { coordinatorAgent } from './paths.js';
@@ -110,6 +110,7 @@ export class PrDelivery {
   }
 
   private async mergedAtHandOff(run: PrRun, url: string, merged: DoneDecision): Promise<Decision> {
+    if (isReviewedRelease(run.project)) return awaitsReviewedRelease(merged.result.evidence.commit);
     if (!deploysOnMerge(run.project)) return merged;
     let ticket: WorkbenchTicket;
     try {
@@ -234,6 +235,7 @@ export class PrDelivery {
 
   private async afterMergeDecision(row: PrWatchRow, merged: DoneDecision, state: TicketState): Promise<Decision> {
     const project = this.host.config.projects.find((candidate) => candidate.name === row.project);
+    if (project !== undefined && isReviewedRelease(project)) return awaitsReviewedRelease(merged.result.evidence.commit);
     if (project === undefined || !deploysOnMerge(project)) return this.host.checkLive(row, merged);
     return mergeDeployDecision({ project, ticket: state.ticket, url: row.pr_url, commit: merged.result.evidence.commit }, this.host.isBarredFromRedeploy, this.deployHistory());
   }

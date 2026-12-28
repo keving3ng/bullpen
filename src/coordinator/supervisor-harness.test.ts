@@ -121,6 +121,7 @@ export interface FakeOptions {
   directMainCommits?: string[] | Error;
   overpourWorkbenchProject?: string;
   overpourDeploy?: ProjectDeploy;
+  overpourReviewedRelease?: 'unproven' | 'proven';
   overpourKind?: 'code' | 'docs';
   gitResult?: (args: string[]) => { code: number; stdout: string } | undefined;
   failKindFor?: string;
@@ -590,6 +591,7 @@ export function makeHarness(options: FakeOptions): Harness {
         ...(options.overpourAuthor === undefined ? {} : { author: options.overpourAuthor }),
         ...(options.overpourPrototype === undefined ? {} : { prototype: options.overpourPrototype }),
         ...(options.overpourSideBranch === true ? { sideBranch: true as const } : {}),
+        ...(options.overpourReviewedRelease === undefined ? {} : { reviewedRelease: options.overpourReviewedRelease }),
       },
       {
         name: 'second',

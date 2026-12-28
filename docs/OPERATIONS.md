@@ -488,6 +488,26 @@ and a `warn` event with `stage: deploy_pause_read` keeps the error. Bullpen cann
 fix is in jonas-config, and Keg's tap-approved catalog proposals do not cover environment names yet. The options
 for Kevin are in docs/keg-config-drift-fix.md.
 
+## Reviewed releases (vball-tracker, vivisualizer, kwant)
+
+The list is `REVIEWED_RELEASE_SERVICES` in `src/config.ts`. A listed service starts unproven: its coding runs release
+it themselves as before. Bullpen (`src/release/reviewed.ts`) proves it can release it by rebuilding and force
+redeploying the commit of the newest Manta release from a GitHub clone (this restarts the service once) and, when
+Manta reports it healthy, records the proof as a `reviewed_release` event. A failed proof is an `error` event, leaves
+runs as they were and is retried after 1h, doubling up to 24h. When Manta records no commit for the live release
+(kwant), the proof is instead a first reviewed release of main, read from the commit pinned in
+`REVIEW_BASES_WITHOUT_LIVE_COMMIT` (kwant's last commit on main before the day of its live release).
+
+Once proven, runs started after that get no deploy credential, not even a stored `keg-token-<service>`: they push (or
+merge their pull request) and the ticket waits, blocked, until the commit is live. On each heartbeat Bullpen pins
+main's commit, has the release reviewer read everything from the live commit to it (dependency and lockfile changes
+are named to the reviewer), and only on a pass builds that commit: `npm ci` and keg.json's `prepare` run as the release
+user (`BULLPEN_RELEASE_UID/GID`, 1009 in the image) with no credential, then the jonas-config client uploads with a
+freshly minted credential. Without that user nothing is released. The release is recorded in Workbench only after
+Manta's deploy job succeeded, which closes the waits. A blocking finding sends the named tickets back to Ready with the
+findings (after 3 reworks they stay blocked for Leon). A reviewer or a read that fails releases nothing and is retried
+an hour later. A held ticket in the range delays the release. `prepare` must not change tracked files.
+
 ## Self-deploy
 
 Bullpen is one of its own managed projects (`bullpen`, Keg service `bullpen`, deploy command

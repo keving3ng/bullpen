@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { screenshotDepsWhen } from './coordinator/live-screenshot.js';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { ConfigError, deliveryModeOf, deniedPathsOf, gitIdentityOf, guardedRunRefusal, hasGuardedPush, dispatchPriorityOf, githubTokenSecretOf, healthServiceKey, loadConfig, LOW_URGENCY_PRIORITY, ticketPrefixOf } from './config.js';
+import { isReleaseReviewCandidate, isReviewedRelease, ConfigError, deliveryModeOf, deniedPathsOf, gitIdentityOf, guardedRunRefusal, hasGuardedPush, dispatchPriorityOf, githubTokenSecretOf, healthServiceKey, loadConfig, LOW_URGENCY_PRIORITY, ticketPrefixOf } from './config.js';
 import { ProjectsFileError, projectsFilePath, readProjectsFile } from './projects-file.js';
 import { isWorkbenchProject, isProtectedProject, PROTECTED_PROJECTS, PROTECTED_WORKBENCH_PROJECTS } from './dispatch-authority.js';
 import { decide } from './usage/pacer.js';
@@ -734,4 +734,13 @@ test('BULLPEN-697: the API-credit grant needs both instants in order, and the es
   for (const bad of [{ BULLPEN_API_CREDIT_GRANT_START: start }, { BULLPEN_API_CREDIT_GRANT_START: end, BULLPEN_API_CREDIT_GRANT_END: start }, { BULLPEN_API_CREDIT_GRANT_START: '2026-12-27', BULLPEN_API_CREDIT_GRANT_END: end }]) {
     assert.throws(() => loadConfig({ ...FULL_ENV, ...bad }, PROJECTS_JSON), /BULLPEN_API_CREDIT_GRANT/, JSON.stringify(bad));
   }
+});
+
+test('exactly vball-tracker, vivisualizer and kwant are marked for the reviewed release, unproven until Bullpen has released each', () => {
+  const projects = ['vball-tracker', 'vivisualizer', 'overpour', 'kwant', 'other'].map((name) => ({
+    name, workbench_project: name, repo: `https://github.com/owner/${name}.git`, test_command: ['npm', 'test'],
+    deploy: { kind: 'keg', keg_service: name, command: ['npm', 'run', 'deploy'] }, health_url: `https://${name}.example.test/`,
+  }));
+  assert.deepEqual(loadConfig(FULL_ENV, JSON.stringify(projects)).projects.filter(isReleaseReviewCandidate).map((project) => project.name), ['vball-tracker', 'vivisualizer', 'kwant']);
+  assert.equal(loadConfig(FULL_ENV, JSON.stringify(projects)).projects.some(isReviewedRelease), false);
 });

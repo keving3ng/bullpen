@@ -59,6 +59,8 @@ RUN groupadd -g 1007 codexgit \
  && useradd -u 1007 -g 1007 -M -d /nonexistent -s /usr/sbin/nologin codexgit
 RUN groupadd -g 1008 coordjob \
  && useradd -u 1008 -g 1008 -M -d /nonexistent -s /usr/sbin/nologin coordjob
+RUN groupadd -g 1009 releaser \
+ && useradd -u 1009 -g 1009 -M -d /nonexistent -s /usr/sbin/nologin releaser
 
 WORKDIR /app
 COPY --from=test-user /tmp/tests-passed /tmp/tests-passed
@@ -77,6 +79,7 @@ ENV BULLPEN_DEPS_UID=1005 BULLPEN_DEPS_GID=1005
 ENV BULLPEN_CHATGPT_UID=1006 BULLPEN_CHATGPT_GID=1006
 ENV BULLPEN_CHATGPT_GIT_UID=1007 BULLPEN_CHATGPT_GIT_GID=1007
 ENV BULLPEN_JOB_UID=1008 BULLPEN_JOB_GID=1008
+ENV BULLPEN_RELEASE_UID=1009 BULLPEN_RELEASE_GID=1009
 VOLUME /data
 EXPOSE 8410
 ENTRYPOINT ["/usr/bin/tini", "--"]

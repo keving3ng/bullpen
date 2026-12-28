@@ -81,6 +81,22 @@ export interface ProjectConfig {
   prototype?: string;
   author?: GitIdentity;
   sideBranch?: true;
+  reviewedRelease?: 'unproven' | 'proven';
+}
+
+export const REVIEWED_RELEASE_SERVICES: readonly string[] = ['vball-tracker', 'vivisualizer', 'kwant'];
+export const REVIEW_BASES_WITHOUT_LIVE_COMMIT: ReadonlyMap<string, string> = new Map([['kwant', '6180954d460b624e95e8cbddfe2950967d9ae7c1']]);
+
+export function isReviewedRelease(project: Pick<ProjectConfig, 'reviewedRelease'>): boolean {
+  return project.reviewedRelease === 'proven';
+}
+
+export function isReleaseReviewCandidate(project: Pick<ProjectConfig, 'reviewedRelease'>): boolean {
+  return project.reviewedRelease !== undefined;
+}
+
+export function markReleaseProven(project: ProjectConfig): void {
+  project.reviewedRelease = 'proven';
 }
 
 export function deniedPathsOf(project: Pick<ProjectConfig, 'deniedPaths'>): readonly string[] {
@@ -166,6 +182,7 @@ export interface AppConfig {
   prototypeCoordUser: CoordUser | undefined;
   screenshotUser: CoordUser | undefined;
   depsUser: CoordUser | undefined;
+  releaseUser?: CoordUser;
   chatgptUsers?: { codex: CoordUser; git: CoordUser } | undefined;
   depCache: boolean;
   containerProjects?: string[];
@@ -372,6 +389,8 @@ const envSchema = z.object({
   BULLPEN_CHATGPT_GIT_UID: optionalIdSchema,
   BULLPEN_CHATGPT_GIT_GID: optionalIdSchema,
   BULLPEN_DEPS_GID: optionalIdSchema,
+  BULLPEN_RELEASE_UID: optionalIdSchema,
+  BULLPEN_RELEASE_GID: optionalIdSchema,
   BULLPEN_DEP_CACHE: z.string().optional(),
   BULLPEN_CONTAINER_PROJECTS: z.string().optional(),
   BULLPEN_BECKWITH_PROJECTS: z.string().optional(),
@@ -569,6 +588,7 @@ function toProjectConfig(project: z.infer<typeof projectSchema>): ProjectConfig 
   if (project.ticket_prefix !== undefined) config.ticketPrefix = project.ticket_prefix.toUpperCase();
   if (project.denied_paths !== undefined && project.denied_paths.length > 0) config.deniedPaths = [...project.denied_paths];
   if (project.reading_list === true) config.readingList = true;
+  if (project.deploy.kind === 'keg' && REVIEWED_RELEASE_SERVICES.includes(project.deploy.keg_service)) config.reviewedRelease = 'unproven';
   if (project.live_check_proofs !== undefined) config.liveCheckProofs = [...new Set(project.live_check_proofs)];
   if (project.author !== undefined) config.author = { name: project.author.name, email: project.author.email };
   return config;
@@ -661,7 +681,7 @@ function parsePrototypeCoordUser(
 }
 
 function parseSeparateUser(
-  prefix: 'BULLPEN_SCREENSHOT' | 'BULLPEN_DEPS' | 'BULLPEN_CHATGPT' | 'BULLPEN_CHATGPT_GIT',
+  prefix: 'BULLPEN_SCREENSHOT' | 'BULLPEN_DEPS' | 'BULLPEN_RELEASE' | 'BULLPEN_CHATGPT' | 'BULLPEN_CHATGPT_GIT',
   uid: string | undefined,
   gid: string | undefined,
   others: ReadonlyArray<CoordUser | undefined>,
@@ -797,6 +817,10 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     ? parseSeparateUser('BULLPEN_CHATGPT_GIT', envResult.data.BULLPEN_CHATGPT_GIT_UID, envResult.data.BULLPEN_CHATGPT_GIT_GID, [...others, chatgptUser], problems)
     : undefined;
 
+  const releaseUser = envResult.success
+    ? parseSeparateUser('BULLPEN_RELEASE', envResult.data.BULLPEN_RELEASE_UID, envResult.data.BULLPEN_RELEASE_GID, [...others, chatgptUser, chatgptGitUser], problems)
+    : undefined;
+
   if (!envResult.success || problems.length > 0) {
     throw new ConfigError(`Invalid configuration:\n${problems.join('\n')}`);
   }
@@ -816,6 +840,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     prototypeCoordUser,
     screenshotUser,
     depsUser,
+    ...(releaseUser === undefined ? {} : { releaseUser }),
     ...(chatgptUser === undefined || chatgptGitUser === undefined ? {} : { chatgptUsers: { codex: chatgptUser, git: chatgptGitUser } }),
     depCache: defaultOn(values.BULLPEN_DEP_CACHE),
     ...containerSettings(values, projects),

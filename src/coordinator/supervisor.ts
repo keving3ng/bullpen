@@ -8,7 +8,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { DEFAULT_GITHUB_TOKEN_SECRET, INFRA_BRANCH_TOKEN_SECRET, KEG_CLI_TOKEN_SECRET, deliveryModeOf, dispatchPriorityOf, githubTokenSecretOf, guardedRunRefusal, hasGuardedPush, prBranchFor, sandboxOf, ticketPrefixOf } from '../config.js';
+import { DEFAULT_GITHUB_TOKEN_SECRET, INFRA_BRANCH_TOKEN_SECRET, KEG_CLI_TOKEN_SECRET, deliveryModeOf, dispatchPriorityOf, githubTokenSecretOf, guardedRunRefusal, hasGuardedPush, isReviewedRelease, prBranchFor, sandboxOf, ticketPrefixOf } from '../config.js';
 import type { AppConfig, CoordUser, ProjectConfig, Sandbox } from '../config.js';
 import { realFsOps } from '../fs-ops.js';
 import type { FsOps } from '../fs-ops.js';
@@ -143,7 +143,7 @@ import {
 import type { RunPaths } from './paths.js';
 import { buildCoordinatorPrompt, limitsSection } from './prompt.js';
 import { configChangeResumeNote, waitersOf } from './config-change.js';
-import { awaitsPullRequest, deployIntentFor, deploysOnMerge } from './merge-deploy.js';
+import { awaitsPullRequest, awaitsReviewedRelease, deployIntentFor, deploysOnMerge } from './merge-deploy.js';
 import type { DeployIntent } from './merge-deploy.js';
 import { activeDeployRetry, closeDeployIntent, deployRetryResumeNote, mayRedeploy, recordDeployReport } from './deploy-retry.js';
 import type { DeployPending } from './deploy-retry.js';
@@ -305,6 +305,7 @@ interface GuardedRunners {
 function awaitingRelease(project: ProjectConfig, decision: Decision): Decision {
   if (decision.kind !== 'done' || project.deploy.kind !== 'keg' || deliveryModeOf(project) === 'pr' || isWorkbenchProject(project)) return decision;
   const commit = decision.result.evidence.commit;
+  if (isReviewedRelease(project)) return awaitsReviewedRelease(commit);
   const reason = `Bullpen pushed the change to main and it ships with the next release.\nDetails: commit ${commit ?? 'unknown'}`;
   return { kind: 'blocked', cause: 'dependency', reason, ...(commit === undefined ? {} : { mergedCommit: commit }) };
 }
@@ -763,7 +764,7 @@ export class Supervisor {
     if (project.sideBranch === true && !(await this.hasBranchToken(input))) return { refusal: 'infra_branch_token_missing' };
     if (input.beckwith !== undefined || project.deploy.kind !== 'keg') return { credential: NO_KEG_CREDENTIAL };
     const kegService = project.deploy.kegService;
-    if (kegService === SELF_DEPLOY_SERVICE) return { credential: NO_KEG_CREDENTIAL };
+    if (kegService === SELF_DEPLOY_SERVICE || isReviewedRelease(project)) return { credential: NO_KEG_CREDENTIAL };
     if (deploysOnMerge(project) && intent?.granted !== true) return { credential: NO_KEG_CREDENTIAL };
     let perService: string | undefined;
     try {
@@ -1006,6 +1007,13 @@ export class Supervisor {
     const checkParentDir = this.guardedCheckParentDir();
     const authEnv = buildHardenedGitAuthEnv(await this.secret(githubTokenSecretOf(project)), checkParentDir);
     return (this.deps.guardedSeed ?? seedMainBundle)({ trustedGit: this.trustedGit, checkParentDir, repoUrl: project.repo, authEnv });
+  }
+
+  async toolBundle(): Promise<SeedBundle> {
+    const checkParentDir = this.guardedCheckParentDir();
+    const token = (await this.kegCliToken()) ?? (await this.secret(DEFAULT_GITHUB_TOKEN_SECRET));
+    const authEnv = buildHardenedGitAuthEnv(token, checkParentDir);
+    return (this.deps.guardedSeed ?? seedMainBundle)({ trustedGit: this.trustedGit, checkParentDir, repoUrl: this.deps.config.kegCliRepo, authEnv });
   }
 
   private async candidateGit(projectName: string): Promise<{ trustedGit: GitRunner; checkParentDir: string; repoUrl: string; authEnv: Record<string, string>; identityEnv: Record<string, string> }> {
@@ -1382,7 +1390,7 @@ export class Supervisor {
     const wb = this.deps.workbench(agent);
     const run: ActiveRun = {
       runId,
-      project,
+      project: { ...project },
       ticketId,
       directive,
       agent,
@@ -1803,7 +1811,7 @@ export class Supervisor {
       return;
     }
     const pushed = hasGuardedPush(run.project) && end.decision.kind === 'done' ? await this.pushGuarded(run, end.decision) : end.decision;
-    const shipped = bullpenPushes ? awaitingRelease(run.project, pushed) : pushed;
+    const shipped = bullpenPushes || isReviewedRelease(run.project) ? awaitingRelease(run.project, pushed) : pushed;
     const delivered = hasGuardedPush(run.project) ? await this.fileRequestedProposal(run, shipped) : shipped;
     this.saveFact(run, 'deliveredDecision', delivered);
     if (delivered.kind === 'done' && awaitsPullRequest(this.deps.db, run.project, run.runId)) {
@@ -2867,7 +2875,7 @@ export class Supervisor {
     const deadlockNote = this.deps.config.actThenTell ? deadlockPromptNote(this.deps.db, ticket.id) : '';
     const depsNote = run.depsReady ? DEPS_READY_NOTE : '';
     const visualNote = !run.visualAllowed && run.model !== undefined && !isOpusModel(run.model) ? CHEAPER_MODEL_VISUAL_NOTE : '';
-    const resumeNote = configChangeResumeNote(this.deps.db, ticket.id) + deployRetryResumeNote(deploysOnMerge(run.project) ? run.deployOnly : activeDeployRetry(this.deps.db, ticket.id)) + (run.deployOnly === undefined ? gauntletFixNote(this.deps.db, ticket.id) : '');
+    const resumeNote = configChangeResumeNote(this.deps.db, ticket.id) + deployRetryResumeNote(this.resumedDeployOf(run)) + (run.deployOnly === undefined ? gauntletFixNote(this.deps.db, ticket.id) : '');
     const base = buildCoordinatorPrompt(ticket, run.project, run.directive, this.deps.config.liveCheck, this.mayRedeployRun(run), run.deployOnly !== undefined) + this.lessonNote(run) + run.assumptionNote + this.limitsNote(run, budgetUsd) + visualNote + depsNote + deadlockNote + resumeNote + reworkPromptNote(this.deps.db, ticket.id) + priorNote;
     const restarted = run.restartNote === undefined ? base : `${base}\n${RESTART_HEADING}\n${RESTART_PREAMBLE} Why: ${run.restartNote}\n`;
     const prompt = run.modelRetryNote === undefined ? restarted : `${restarted}\n${MODEL_RETRY_HEADING}\n${MODEL_RETRY_PREAMBLE} ${fenceUntrusted('coordinator', run.modelRetryNote)}\n`;
@@ -3135,6 +3143,11 @@ export class Supervisor {
     } catch (error) {
       this.runEvent(run, 'error', { runId: run.runId, message: `memory prune failed: ${errorMessage(error)}` });
     }
+  }
+
+  private resumedDeployOf(run: ActiveRun): DeployPending | undefined {
+    if (isReviewedRelease(run.project)) return undefined;
+    return deploysOnMerge(run.project) ? run.deployOnly : activeDeployRetry(this.deps.db, run.ticketId);
   }
 
   private isSelfDeployProject(name: string): boolean {

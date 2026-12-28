@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { deliveryModeOf } from '../config.js';
+import { deliveryModeOf, isReviewedRelease } from '../config.js';
 import type { ProjectConfig } from '../config.js';
 import type { WorkbenchTicket } from '../clients/workbench.js';
 import { activeHold } from '../store/holds.js';
@@ -16,7 +16,7 @@ export interface MergedPull {
 }
 
 export function deploysOnMerge(project: ProjectConfig): boolean {
-  return deliveryModeOf(project) === 'pr' && project.deploy.kind === 'keg';
+  return deliveryModeOf(project) === 'pr' && project.deploy.kind === 'keg' && !isReviewedRelease(project);
 }
 
 export interface DeployIntent {
@@ -38,6 +38,16 @@ export function deployOnlyOfRun(db: DatabaseSync, runId: string): DeployPending 
   if (!fact.known || fact.value === null) return undefined;
   const { commit, jobId, merge } = fact.value;
   return { commit, ...(jobId === undefined ? {} : { jobId }), ...(merge === undefined ? {} : { merge }) };
+}
+
+export const REVIEWED_RELEASE_REASON = "The change is on main and ships with Bullpen's next reviewed release.";
+
+export function awaitsReviewedRelease(commit: string | undefined): Extract<Decision, { kind: 'blocked' }> {
+  const sha = commit?.trim().toLowerCase();
+  if (sha === undefined || !/^[0-9a-f]{40}$/.test(sha)) {
+    return { kind: 'blocked', cause: 'verification', reason: 'No full commit on main was named, so Bullpen cannot tell when this change is released.' };
+  }
+  return { kind: 'blocked', cause: 'dependency', reason: `${REVIEWED_RELEASE_REASON}\nDetails: commit ${sha}`, releaseWait: sha };
 }
 
 export function awaitsPullRequest(db: DatabaseSync, project: ProjectConfig, runId: string): boolean {

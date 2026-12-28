@@ -288,7 +288,7 @@ function printFindings(deps: SelfDeployDeps, review: ReviewVerdict): void {
   for (const finding of review.findings) deps.print(findingLine(finding));
 }
 
-async function fileTicketsOf(deps: SelfDeployDeps, base: string, ticketId: string): Promise<Map<string, string>> {
+export async function fileTicketsOf(deps: Pick<SelfDeployDeps, 'git'>, base: string, ticketId: string): Promise<Map<string, string>> {
   const prefix = TICKET_PREFIX.exec(ticketId)?.[1] ?? ticketId;
   const fileTickets = new Map<string, string>();
   let log: string;
@@ -313,9 +313,13 @@ function quotedPath(path: string): string {
   return JSON.stringify(path).replace(/[\u2028\u2029]/g, ' ');
 }
 
+export async function unreadableFiles(git: GitRunner, base: string): Promise<string[]> {
+  const stats = await git(['diff', `${base}..HEAD`, ...PLAIN_DIFF_FLAGS, '--diff-filter=d', '--numstat', '-z']);
+  return stats.split('\0').filter((line) => line.startsWith(BINARY_NUMSTAT)).map((line) => line.slice(BINARY_NUMSTAT.length)).filter((path) => !MEDIA_FILE.test(path));
+}
+
 async function requireReadableFiles(deps: SelfDeployDeps, base: string): Promise<void> {
-  const stats = await deps.git(['diff', `${base}..HEAD`, ...PLAIN_DIFF_FLAGS, '--diff-filter=d', '--numstat', '-z']);
-  const unreadable = stats.split('\0').filter((line) => line.startsWith(BINARY_NUMSTAT)).map((line) => line.slice(BINARY_NUMSTAT.length)).filter((path) => !MEDIA_FILE.test(path));
+  const unreadable = await unreadableFiles(deps.git, base);
   if (unreadable.length > 0) throw new Refusal(`the reviewer cannot read a changed file that is not a picture, font or recording: ${unreadable.map(quotedPath).join(', ')}`, EXIT_CHANGE_REFUSED);
 }
 
