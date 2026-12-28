@@ -194,6 +194,7 @@ export interface DispatchRequest {
   usageOverride?: boolean;
   selfStart?: true;
   kevinStart?: true;
+  openRouterOnly?: true;
 }
 
 export interface SupervisorDeps {
@@ -421,6 +422,8 @@ interface ActiveRun {
   messages: string[];
   finished: Promise<void>;
   overflow: OverflowBilling | undefined;
+  openRouterRetry: DispatchRequest | undefined;
+  apiCreditUsedUp: boolean;
   usage: RunUsage;
   startedAtMs: number;
   transcript: TranscriptWriter | undefined;
@@ -628,6 +631,7 @@ export class Supervisor {
     }
     const run = this.startRun(runId, authorization.target, input, authorization.billing, authorization.credential, admission.ticket.version);
     this.takeDeployIntent(run, intent);
+    if (this.isKevinNamedTicket(input)) run.openRouterRetry = { ...input, directiveId: run.directive.id, openRouterOnly: true };
     if (input.selfStart === true) {
       this.event(SELF_START_EVENT, { project: input.project, ticket: input.ticket, payload: { runId: run.runId, fingerprint: input.approvedFingerprint, autonomous: input.autonomous } });
     }
@@ -792,7 +796,33 @@ export class Supervisor {
     return (await this.openTier(input, 'openrouter')) ?? refusal;
   }
 
+  private async admitOpenRouterRetry(input: DispatchRequest, request: { priority: number; auto: boolean }): Promise<BillingAdmission<OverflowBilling>> {
+    const verdict = this.offSubscriptionVerdict(this.pacedPriority(input));
+    if (!verdict.allow) return { refuse: () => this.refusePacer(input, verdict, request) };
+    const refuse = (): GuardResult => this.refusePacer(input, { allow: false, band: verdict.band, reason: 'usage_paused', retryAt: undefined }, request);
+    const billing = this.isKevinNamedTicket(input) ? await this.openTier(input, 'openrouter') : undefined;
+    if (billing === undefined) return { refuse };
+    return {
+      confirm: () => {
+        const overflow = this.recheckBilling(billing);
+        return overflow === undefined ? { refuse } : { billing: overflow };
+      },
+    };
+  }
+
+  private async retryOnOpenRouter(run: ActiveRun): Promise<void> {
+    const request = run.openRouterRetry;
+    if (request === undefined || !run.apiCreditUsedUp || run.termination !== undefined) return;
+    if (this.deps.db.prepare('SELECT status FROM runs WHERE id = ?').get(run.runId)?.['status'] !== FINAL_STATUS.requeued) return;
+    try {
+      await this.dispatch(request);
+    } catch (error) {
+      this.runEvent(run, 'error', { runId: run.runId, stage: 'openrouter_retry', message: errorMessage(error) });
+    }
+  }
+
   private async admitBilling(input: DispatchRequest, request: { priority: number; auto: boolean }): Promise<BillingAdmission<OverflowBilling>> {
+    if (input.openRouterOnly === true) return this.admitOpenRouterRetry(input, request);
     const refusal = await this.pacerRefusal(input);
     const failover = refusal === undefined ? undefined : await this.failover(input, refusal);
     if (failover !== undefined && 'reason' in failover) return { refuse: () => this.refusePacer(input, failover, request) };
@@ -923,6 +953,7 @@ export class Supervisor {
   }
 
   private creditExhausted(run: ActiveRun, provider: OverflowProvider, message: string): Decision {
+    run.apiCreditUsedUp = provider === 'anthropic';
     const now = this.deps.now();
     const resetDay = resetDayOf(this.deps.config.failoverCaps, provider);
     if (!isCreditExhausted(this.deps.db, provider, now, this.deps.config.tz, resetDay)) {
@@ -1242,6 +1273,8 @@ export class Supervisor {
       messages: [],
       finished: Promise.resolve(),
       overflow,
+      openRouterRetry: undefined,
+      apiCreditUsedUp: false,
       usage: new RunUsage({ db: this.deps.db, usageRows: this.deps.usageRows, now: this.deps.now }, { runId, ticketId, budgetUsd: overflow?.budgetUsd }),
       startedAtMs: this.deps.now().getTime(),
       transcript: undefined,
@@ -1332,6 +1365,7 @@ export class Supervisor {
       this.active.delete(run.runId);
       this.notifyRunEnd(run);
       if (this.runEnded(run.runId)) await this.noteEndVersion(run.project.name, run.ticketId);
+      await this.retryOnOpenRouter(run);
     }
   }
 

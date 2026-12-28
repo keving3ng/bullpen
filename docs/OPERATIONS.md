@@ -1781,6 +1781,11 @@ When the subscription has no room for a start, Bullpen falls over in this order:
   (`stage: 'credit_exhausted'`, with `provider`) is logged; and that tier stays closed for the rest of the local
   month (for the API credit, until its reset day), until Kevin's next `/apicredit` or `/openrouter` command. The subscription is not paused for it. The next
   start then falls over to the next tier, or waits. There is no switch of tiers in the middle of a run.
+  BULLPEN-160: if an API-credit run ends this way and its start was Kevin's own naming the ticket (the tier 3 rule
+  above), Bullpen releases the ticket and then starts it once more on OpenRouter, provided the switch is on, the key
+  is in the vault, the month's spend is under the cap and the overall run ceiling allows. The retry is on OpenRouter
+  even if the subscription has room again, and it is never retried itself. Autonomous starts are only requeued. A
+  run recovered after a Bullpen restart is not retried.
   A subscription run reads a billing error exactly as before (an error, or a usage limit when one was reported).
 - **Rate limits off the subscription.** A rate limit on an API-credit or OpenRouter run requeues the ticket; it
   never pauses the subscription (`pacer.onLimitHit` and the `usage_pause` event are for subscription runs only).

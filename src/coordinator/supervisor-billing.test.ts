@@ -332,6 +332,61 @@ test('BULLPEN-159: a billing error closes that tier for the month: no retry, the
   assert.equal(credentialsOfLastSpawn(), OVERFLOW_KEY);
 });
 
+const OPENROUTER_ENV = { ANTHROPIC_BASE_URL: 'https://openrouter.ai/api', ANTHROPIC_AUTH_TOKEN: OPENROUTER_KEY, ANTHROPIC_API_KEY: '' };
+
+async function settleBillingFailure(h: Harness, request: Parameters<Supervisor['dispatch']>[0]): Promise<void> {
+  const guard = await h.sup.dispatch(request);
+  assert.equal(guard.ok, true);
+  await h.sup.whenIdle(guard.runId ?? '');
+  for (const run of h.sup.activeRuns()) await h.sup.whenIdle(run.runId);
+}
+
+const billingFailure = (failoverCaps: FailoverCaps, extra: Partial<FakeOptions> = {}): Harness =>
+  makeHarness({ fixture: 'stream-billing-error.jsonl', exit: 1, pacer: () => recordingPacer(PAUSED).pacer, now: new Date('2026-12-15T17:00:00Z'), failoverCaps, ...extra });
+
+test('BULLPEN-160: a Kevin-named start whose API credit runs out is retried exactly once, on OpenRouter, within its cap', async () => {
+  const h = billingFailure(BOTH_TIERS);
+  insertOverflowCost(h.db, new Date('2026-12-15T17:00:00Z'), 20, 'openrouter');
+  await settleBillingFailure(h, KEVIN_NAMED);
+  assert.deepEqual(h.spawns.map(claudeCredentials), [{ ANTHROPIC_API_KEY: OVERFLOW_KEY }, OPENROUTER_ENV]);
+  assert.deepEqual(h.spawns.map(budgetArg), ['10', '5']);
+  const starts = h.events().filter((e) => e.kind === 'dispatch').map((e) => [e.payload['tier'], e.payload['auto'], e.payload['usageOverride']]);
+  assert.deepEqual(starts, [['anthropic', false, true], ['openrouter', false, true]]);
+  assert.equal(h.wbCalls.filter((c) => c.method === 'release').length, 2);
+});
+
+test('BULLPEN-160: a start Kevin did not name is requeued after the billing error and never reaches OpenRouter', async () => {
+  const cases: [string, Parameters<Supervisor['dispatch']>[0]][] = [
+    ['autonomous', AUTONOMOUS],
+    ['autonomous carrying the override', { ...AUTONOMOUS, usageOverride: true }],
+    ['Kevin start without the override', { ...KEVIN_NAMED, usageOverride: false }],
+  ];
+  for (const [label, request] of cases) {
+    const h = billingFailure(BOTH_TIERS);
+    await settleBillingFailure(h, request);
+    assert.equal(h.spawns.length, 1, label);
+    assert.equal(h.wbCalls.filter((c) => c.method === 'release').length, 1, label);
+  }
+});
+
+test('BULLPEN-160: with OpenRouter ineligible a Kevin-named ticket is only requeued', async () => {
+  const cases: [string, FailoverCaps, string | undefined, number, Partial<FakeOptions>][] = [
+    ['switched off', BOTH_TIERS, '/openrouter off', 0, {}],
+    ['cap reached', BOTH_TIERS, undefined, 25, {}],
+    ['cap unset', API_CREDIT_ONLY, undefined, 0, {}],
+    ['no key', BOTH_TIERS, undefined, 0, { missingSecrets: ['openrouter-overflow-key'] }],
+  ];
+  for (const [label, failoverCaps, command, spent, extra] of cases) {
+    const h = billingFailure(failoverCaps, extra);
+    if (command !== undefined) await handleOwnerCommand(h.db, new Redactor(), command);
+    if (spent > 0) insertOverflowCost(h.db, new Date('2026-12-15T17:00:00Z'), spent, 'openrouter');
+    await settleBillingFailure(h, KEVIN_NAMED);
+    assert.equal(h.spawns.length, 1, label);
+    assert.equal(h.wbCalls.filter((c) => c.method === 'release').length, 1, label);
+    assert.equal(h.events().filter((e) => e.kind === 'dispatch').length, 1, label);
+  }
+});
+
 test('BULLPEN-159: a rate limit on the API credit requeues the ticket and never pauses the subscription', async () => {
   const paused = recordingPacer(PAUSED);
   const h = makeHarness({ fixture: 'stream-limit-error.jsonl', exit: 1, pacer: () => paused.pacer, failoverCaps: API_CREDIT_ONLY });
