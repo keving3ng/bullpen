@@ -72,7 +72,9 @@ const SELF_PROJECT_RELEASE_STEPS = `5. Do not deploy: once your commit is pushed
 
 const CONFIG_CHANGE_RULE = `   If Keg fails the deploy with code ${CONFIG_CHANGE_CODE}, do not retry it: Keg's own configuration must change first. Use the change request Keg names for it, or file one with Keg's request_change and use the id it returns (never an example id). Write a "blocked" result with "deploy_failure": {"code": "${CONFIG_CHANGE_CODE}", "request": "<that request's ticket id>", "job_id": "<the failed job>", "commit": "<the main commit>"}. Bullpen links the request and reruns only the deploy once it is done.`;
 
-function deployAndVerifySteps(project: ProjectConfig, redeploys: boolean): string {
+const MERGED_CONFIG_CHANGE_RULE = `   If Keg fails the deploy with code ${CONFIG_CHANGE_CODE}, do not retry it. Write a "blocked" result with "deploy_failure": {"code": "${CONFIG_CHANGE_CODE}", "request": "<the change request Keg names, or one you file with request_change>", "job_id": "<the failed job>", "commit": "<the main commit>"}. Bullpen then asks for a manual deploy.`;
+
+function deployAndVerifySteps(project: ProjectConfig, redeploys: boolean, configRule = CONFIG_CHANGE_RULE): string {
   if (project.deploy.kind === 'keg' && project.deploy.kegService === SELF_DEPLOY_SERVICE) {
     return SELF_PROJECT_RELEASE_STEPS;
   }
@@ -82,7 +84,7 @@ function deployAndVerifySteps(project: ProjectConfig, redeploys: boolean): strin
   if (project.deploy.kind === 'keg') {
     const deployCommand = project.deploy.deployCommand.join(' ');
     const verify = project.healthUrl === undefined ? 'Verify the live service is healthy.' : `Verify the live service is healthy: ${project.healthUrl}`;
-    return `5. Deploy with: \`${deployCommand}\` (WORKBENCH_TASK_ID and KEG_AGENT are already set in your environment; do not change them).\n${CONFIG_CHANGE_RULE}\n${redeploys ? `${DEPLOY_PENDING_RULE}\n` : ''}6. ${verify}`;
+    return `5. Deploy with: \`${deployCommand}\` (WORKBENCH_TASK_ID and KEG_AGENT are already set in your environment; do not change them).\n${configRule}\n${redeploys ? `${DEPLOY_PENDING_RULE}\n` : ''}6. ${verify}`;
   }
   if (project.deploy.kind === 'push') {
     const verify = project.healthUrl === undefined ? 'There is no health URL to verify.' : `Once CI finishes, you may check: ${project.healthUrl}`;
@@ -115,12 +117,12 @@ This project works through pull requests: Gauntlet decides what merges, not you 
 7. Write the result JSON to the file named by $BULLPEN_RESULT_FILE, then stop.`;
 }
 
-function mergedDeployLifecycle(project: ProjectConfig, redeploys: boolean): string {
+function mergedDeployLifecycle(project: ProjectConfig): string {
   return `## Lifecycle (follow in order)
 The change for this ticket already merged to main through its pull request. Only the deploy and the check are left.
 1. Do not change code, commit, push or open a pull request.
 2. Run \`git fetch origin && git checkout --detach origin/main\`, and confirm the commit named under "Resume" is in it (\`git merge-base --is-ancestor <commit> HEAD\`). If it is not, report "blocked".
-${deployAndVerifySteps(project, redeploys)}
+${deployAndVerifySteps(project, false, MERGED_CONFIG_CHANGE_RULE)}
 7. In the result, set evidence.commit to the full commit you deployed, then write the result JSON to the file named by $BULLPEN_RESULT_FILE and stop.`;
 }
 
@@ -253,7 +255,7 @@ export function limitsSection(limits: RunLimits): string {
 
 export function buildCoordinatorPrompt(ticket: WorkbenchTicket, project: ProjectConfig, directive: Directive, liveCheck = false, redeploys = false, deployOnly = false): string {
   const lifecycle = deployOnly
-    ? mergedDeployLifecycle(project, redeploys)
+    ? mergedDeployLifecycle(project)
     : project.kind === 'docs'
     ? docsLifecycle(project)
     : hasGuardedPush(project) ? guardedLifecycle(project, ticket.id)

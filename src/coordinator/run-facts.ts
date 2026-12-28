@@ -19,7 +19,7 @@ const FACTS = {
   docsGap: z.string().nullable(),
   liveBase: COMMIT,
   prBefore: COMMIT,
-  deployOnly: z.strictObject({ commit: COMMIT, jobId: z.string().optional() }).nullable(),
+  deployOnly: z.strictObject({ commit: COMMIT, jobId: z.string().optional(), merge: z.literal(true).optional() }).nullable(),
   depsReady: z.boolean(),
   assumptionNote: z.string(),
   approvedFingerprint: z.string().nullable(),

@@ -32,6 +32,7 @@ const JOB_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 export interface DeployPending {
   commit: string;
   jobId?: string;
+  merge?: true;
 }
 
 export const DEPLOY_PENDING_RULE = `   If your commit is pushed to main, nothing but the deploy is left, and the new release never went live because Keg was busy or unreachable, the deploy command could not run, or a build or deploy job ended as failed before releasing, write a "blocked" result with "deploy_failure": {"code": "${DEPLOY_PENDING_CODE}", "commit": "<the full 40-character main commit>", "job_id": "<the failed job, if there is one>"}. Bullpen reruns only the deploy, once, later. Never use this when Keg refused for an approval, permission, policy or configuration reason (denied, expired, still waiting or ${CONFIG_CHANGE_CODE}), when a job is still queued or running, when a release went live and then failed its health check or was rolled back, or when anything else is unfinished.`;
@@ -70,9 +71,9 @@ export function openDeployIntent(db: DatabaseSync, ticketId: string): OpenDeploy
   const closed = db.prepare(`SELECT 1 AS hit FROM events WHERE kind = 'ticket_decision' AND ticket = ? AND id > ?
     AND json_extract(payload, '$.source') = '${SOURCE}' AND json_extract(payload, '$.result') IN ('${REPORTED}', '${CONSUMED}', '${DROPPED}') LIMIT 1`).get(ticketId, intent.id);
   if (closed !== undefined) return undefined;
-  const { commit, jobId } = JSON.parse(intent.payload) as Record<string, unknown>;
+  const { commit, jobId, merge } = JSON.parse(intent.payload) as Record<string, unknown>;
   const pending = deployPendingOf({ code: DEPLOY_PENDING_CODE, commit: String(commit), ...(typeof jobId === 'string' ? { job_id: jobId } : {}) });
-  return pending === undefined ? undefined : { pending, recordedAtMs: Date.parse(intent.ts) };
+  return pending === undefined ? undefined : { pending: { ...pending, ...(merge === true ? { merge } : {}) }, recordedAtMs: Date.parse(intent.ts) };
 }
 
 export function activeDeployRetry(db: DatabaseSync, ticketId: string): DeployPending | undefined {
@@ -92,9 +93,10 @@ export function deployRetryResumeNote(retry: DeployPending | undefined): string 
   if (retry === undefined) return '';
   const job = retry.jobId === undefined ? '' : ` (job ${retry.jobId})`;
   const jobCheck = retry.jobId === undefined ? '' : `job ${retry.jobId} and `;
+  const offMain = retry.merge === true ? 'report "blocked"' : 'work the ticket normally';
   return `\n## Resume: only the deploy is left
 The last attempt finished the code and pushed it; only its deploy did not go out${job}.
-If commit ${retry.commit} is still on origin/main (\`git merge-base --is-ancestor ${retry.commit} origin/main\`), do not redo the code. An accepted Keg job can finish after the run that started it, so first check ${jobCheck}Keg's newest release of this service. If a release that contains the commit is already live, do not deploy again: verify and report that release. Otherwise run only the deploy step, once, then verify and report. In evidence.commit put the full commit that Keg released, which must contain ${retry.commit}. If it is not on origin/main, work the ticket normally.
+If commit ${retry.commit} is still on origin/main (\`git merge-base --is-ancestor ${retry.commit} origin/main\`), do not redo the code. An accepted Keg job can finish after the run that started it, so first check ${jobCheck}Keg's newest release of this service. If a release that contains the commit is already live, do not deploy again: verify and report that release. Otherwise run only the deploy step, once, then verify and report. In evidence.commit put the full commit that Keg released, which must contain ${retry.commit}. If it is not on origin/main, ${offMain}.
 `;
 }
 
@@ -122,13 +124,14 @@ function dueRetries(db: DatabaseSync, now: Date): ScheduledRetry[] {
   return rows.map((row) => {
     const payload = JSON.parse(String(row['payload'])) as Record<string, unknown>;
     const jobId = payload['deployRetryJob'];
-    return { ticket: String(row['ticket']), project: String(row['project']), commit: String(payload['deployRetryCommit']), ...(typeof jobId === 'string' ? { jobId } : {}) };
+    const merge = payload['deployRetryMerge'] === true ? { merge: true as const } : {};
+    return { ticket: String(row['ticket']), project: String(row['project']), commit: String(payload['deployRetryCommit']), ...(typeof jobId === 'string' ? { jobId } : {}), ...merge };
   });
 }
 
 function settle(deps: Pick<DeployRetryDeps, 'db' | 'redactor'>, retry: ScheduledRetry, result: string): void {
-  const { ticket, project, commit, jobId } = retry;
-  appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: 'ticket_decision', project, ticket, payload: { ticket, source: SOURCE, result, commit, ...(jobId === undefined ? {} : { jobId }) } });
+  const { ticket, project, commit, jobId, merge } = retry;
+  appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: 'ticket_decision', project, ticket, payload: { ticket, source: SOURCE, result, commit, ...(jobId === undefined ? {} : { jobId }), ...(merge === undefined ? {} : { merge }) } });
 }
 
 function stillWaiting(deps: DeployRetryDeps, retry: ScheduledRetry, state: TicketState): boolean {

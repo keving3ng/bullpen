@@ -360,7 +360,7 @@ async function requestReadOnce(wb: WorkbenchClient, request: string): Promise<{ 
 
 function deployRetryFields(retry: DeployPending | undefined): Record<string, unknown> {
   if (retry === undefined) return {};
-  return { deployRetryCommit: retry.commit, ...(retry.jobId === undefined ? {} : { deployRetryJob: retry.jobId }) };
+  return { deployRetryCommit: retry.commit, ...(retry.jobId === undefined ? {} : { deployRetryJob: retry.jobId }), ...(retry.merge === undefined ? {} : { deployRetryMerge: retry.merge }) };
 }
 
 export function outcomeEventFor(decision: Decision): { kind: EventKind; payload: Record<string, unknown> } | undefined {

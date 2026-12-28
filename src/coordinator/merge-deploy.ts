@@ -29,15 +29,15 @@ export function deployIntentFor(db: DatabaseSync, project: ProjectConfig, ticket
   const open = openDeployIntent(db, ticket.id);
   if (open === undefined) return undefined;
   const fresh = now.getTime() - open.recordedAtMs <= DEPLOY_RETRY_WINDOW_MS;
-  const granted = fresh && mayRedeploy(project, ticket, isBarred) && activeHold(db, ticket.id, now) === undefined;
+  const granted = open.pending.merge === true && fresh && mayRedeploy(project, ticket, isBarred) && activeHold(db, ticket.id, now) === undefined;
   return { pending: open.pending, granted };
 }
 
 export function deployOnlyOfRun(db: DatabaseSync, runId: string): DeployPending | undefined {
   const fact = readRunFact(db, runId, 'deployOnly');
   if (!fact.known || fact.value === null) return undefined;
-  const { commit, jobId } = fact.value;
-  return { commit, ...(jobId === undefined ? {} : { jobId }) };
+  const { commit, jobId, merge } = fact.value;
+  return { commit, ...(jobId === undefined ? {} : { jobId }), ...(merge === undefined ? {} : { merge }) };
 }
 
 export function awaitsPullRequest(db: DatabaseSync, project: ProjectConfig, runId: string): boolean {
@@ -60,7 +60,7 @@ export function mergeDeployDecision(merged: MergedPull, isBarred: RedeployBar, h
   if (deployScheduledBefore(history, merged.ticket.id, pending.commit)) {
     return { kind: 'blocked', reason: `The change merged and a deploy was already scheduled for this ticket or commit, so Bullpen will not deploy it again. Check ${pending.commit} is live, else deploy it by hand (pull request ${merged.url})` };
   }
-  return { kind: 'blocked', deployRetry: pending, reason: `The change merged and Bullpen deploys it once, then checks it live. Commit ${pending.commit}, pull request ${merged.url}` };
+  return { kind: 'blocked', deployRetry: { ...pending, merge: true }, reason: `The change merged and Bullpen deploys it once, then checks it live. Commit ${pending.commit}, pull request ${merged.url}` };
 }
 
 function deployScheduledBefore({ db, now }: DeployHistory, ticketId: string, commit: string): boolean {

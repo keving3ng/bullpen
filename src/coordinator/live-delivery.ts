@@ -10,7 +10,7 @@ import { errorMessage } from '../errors.js';
 import { activeDeployRetry, mayRedeploy, redeployedRecently } from './deploy-retry.js';
 import type { RedeployBar } from './deploy-retry.js';
 import { finishedProof } from './finalize.js';
-import { deployOnlyOfRun } from './merge-deploy.js';
+import { deployOnlyOfRun, deploysOnMerge } from './merge-deploy.js';
 import type { Decision } from './finalize.js';
 import { isEnrolled } from './live-check-proofs.js';
 import { needsChecker, needsLiveCheck } from './live-check.js';
@@ -128,8 +128,15 @@ export class LiveDelivery {
     }
   }
 
+  private manualAfterConfigChange(run: LiveRun, decision: Decision): Decision {
+    if (decision.kind !== 'blocked' || decision.configChange === undefined) return decision;
+    const deploy = deployOnlyOfRun(this.host.db, run.runId);
+    if (deploy === undefined) return decision;
+    return { kind: 'blocked', reason: `The change merged but is not deployed: Keg needs the configuration change ${decision.configChange.request} first, and Bullpen will not rerun it. Deploy ${deploy.commit} by hand once that is done` };
+  }
+
   async settle(run: LiveRun, decision: Decision): Promise<Decision> {
-    if (decision.kind !== 'done') return this.settleMergedWork(run, decision);
+    if (decision.kind !== 'done') return this.settleMergedWork(run, this.manualAfterConfigChange(run, decision));
     if (this.host.isWorkbenchProject(run.project)) return this.workbenchHandoff(run, decision);
     return this.applies(run.project) ? this.checkRun(run, decision) : this.settleMergedWork(run, decision);
   }
@@ -174,6 +181,7 @@ export class LiveDelivery {
   }
 
   private async mayRerunDeploy(run: LiveRun, commit: string): Promise<boolean> {
+    if (deploysOnMerge(run.project)) return false;
     try {
       const ticket = await run.wb.getTicket(run.ticketId);
       if (!mayRedeploy(run.project, ticket, this.host.isBarredFromRedeploy) || redeployedRecently(this.host.db, run.ticketId, commit, this.host.now())) return false;

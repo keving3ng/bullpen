@@ -168,3 +168,35 @@ test('BULLPEN-620: a rerun that hands off an already deployed merge gets no seco
   assert.equal(scheduled(h), 1);
   assert.deepEqual(await sweep(h), []);
 });
+
+test('BULLPEN-620: a run on a PR-mode Keg service cannot schedule its own deploy by reporting one as pending', async () => {
+  const pending = { status: 'blocked', summary: 'Keg busy', evidence: { commit: MERGED }, blocker_reason: 'Keg was busy', deploy_failure: { code: 'deploy_pending', commit: MERGED } };
+  const h = kegPrHarness({ results: [pending, PR_DONE_RESULT] });
+  await dispatchAndWait(h);
+  const blocker = patches(h).at(-1)?.['blocker'] as { resolution: { action: string } };
+  assert.notEqual(blocker.resolution.action, DEPLOY_RETRY_ACTION);
+  assert.equal(scheduled(h), 0);
+  assert.deepEqual(await sweep(h), []);
+  assert.doesNotMatch(h.spawns[0]?.args[1] ?? '', /deploy_pending/);
+});
+
+test('BULLPEN-620: a deploy intent that no merge created grants no credential', async () => {
+  const h = kegPrHarness({ results: [PR_DONE_RESULT] });
+  h.db.prepare("INSERT INTO events (ts, actor, kind, ticket, payload) VALUES (?, 'bullpen', 'ticket_decision', ?, ?)")
+    .run(new Date().toISOString(), TICKET_ID, JSON.stringify({ source: 'deploy_retry', result: 'intent', commit: MERGED }));
+  await dispatchAndWait(h);
+  assert.equal(h.spawns[0]?.kegTokenValue, '');
+  assert.match(h.spawns[0]?.args[1] ?? '', /gh pr create/);
+});
+
+test('BULLPEN-620: a deploy-only run that needs a Keg config change asks for a manual deploy', async () => {
+  const refused = { status: 'blocked', summary: 'Keg refused', evidence: { commit: MERGED }, blocker_reason: 'Keg needs a config change', deploy_failure: { code: 'configuration_change_required', request: 'INFRA-9', commit: MERGED } };
+  const { h } = await mergeThePull({ results: [PR_DONE_RESULT, refused] });
+  await sweep(h);
+  await dispatchAndWait(h);
+  const prompt = h.spawns[1]?.args[1] ?? '';
+  assert.doesNotMatch(prompt, /reruns only the deploy once|work the ticket normally|"code": "deploy_pending"/);
+  const patch = patches(h).at(-1) ?? {};
+  assert.equal(patch['depends_on'], undefined);
+  assert.match(String((patch['blocker'] as Record<string, unknown>)['reason']), /INFRA-9[^]*by hand/);
+});
