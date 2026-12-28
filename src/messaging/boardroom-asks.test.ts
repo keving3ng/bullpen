@@ -184,6 +184,16 @@ test('BULLPEN-499: a refused shown receipt does not stop later Asks from being p
   assert.equal(posted.length, 2);
 });
 
+test('BULLPEN-499: a refused shown receipt is still reported when a later Ask finds no topic', async () => {
+  const notifier: Pick<Notifier, 'notify' | 'editByRef'> = {
+    notify: async (notice) => (notice.ref === askNotice(ASK).ref ? 'no_topic' : 'sent'),
+    editByRef: async () => [],
+  };
+  const client = { ...fakeAsks([QUESTION, ASK]).client, reportQuestionShown: async () => Promise.reject(new Error('409')) };
+  const deps = { ...tapStore(), ownerTelegramId: 42, asks: client, notifier, now: (): Date => new Date('2026-12-22T15:00:00Z') };
+  await assert.rejects(postOpenAsks(deps), /BR-Q1.*409/);
+});
+
 test('BULLPEN-494: a tap records the option that was shown, even behind another question, and a failed one is sent again', async () => {
   const chat = telegramChat(false);
   await chat.post(QUESTION);
