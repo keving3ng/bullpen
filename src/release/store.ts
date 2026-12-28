@@ -20,6 +20,7 @@ export interface ReleaseRow {
   reverted: string[] | undefined;
   commits: string[];
   closeAttempts: number;
+  recordAttempts: number;
   state: OpenReleaseState | EndedReleaseState;
   selfDeployId: string | undefined;
   credentialId: string | undefined;
@@ -78,6 +79,7 @@ function rowOf(raw: Record<string, unknown>): ReleaseRow {
     reverted: raw['reverted'] === null || raw['reverted'] === undefined ? undefined : idList(raw['reverted']),
     commits: idList(raw['shipped_commits'] ?? '[]'),
     closeAttempts: Number(raw['close_attempts'] ?? 0),
+    recordAttempts: Number(raw['record_attempts'] ?? 0),
     state: String(raw['state']) as ReleaseRow['state'],
     selfDeployId: optionalText(raw['self_deploy_id']),
     credentialId: optionalText(raw['credential_id']),
@@ -115,6 +117,10 @@ export function insertRelease(db: DatabaseSync, release: NewRelease): void {
 
 export function countCloseAttempt(db: DatabaseSync, id: string): void {
   db.prepare('UPDATE self_releases SET close_attempts = close_attempts + 1 WHERE id = ?').run(id);
+}
+
+export function countRecordAttempt(db: DatabaseSync, id: string): void {
+  db.prepare('UPDATE self_releases SET record_attempts = record_attempts + 1 WHERE id = ?').run(id);
 }
 
 export function finalReleaseOf(db: DatabaseSync, head: string): string | undefined {

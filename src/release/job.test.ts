@@ -31,7 +31,7 @@ import { upsertHold } from '../store/holds.js';
 import { listEvents } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import type { UsageRow } from '../usage/usage-rows.js';
-import { FOLLOW_ERROR_LIMIT_MS, FROZEN_RETRY_MS, MAX_CLOSE_ATTEMPTS, MAX_DEFERRED_TRIES, RELEASE_WAIT_LIMIT_MS, ReleaseJob, SWAP_HOLD_CAP_MS } from './job.js';
+import { FOLLOW_ERROR_LIMIT_MS, FROZEN_RETRY_MS, MAX_CLOSE_ATTEMPTS, MAX_DEFERRED_TRIES, MAX_RECORD_ATTEMPTS, RELEASE_WAIT_LIMIT_MS, ReleaseJob, SWAP_HOLD_CAP_MS } from './job.js';
 import { readReleaseNow } from './now-store.js';
 import type { ReleaseJobDeps } from './job.js';
 import type { CloseJudge } from './judge.js';
@@ -862,6 +862,21 @@ test('BULLPEN-163 (review 3): a failed close is retried on later beats; one that
   assert.equal(stuck.sent.length, 1);
   assert.match(stuck.sent[0] ?? '', /Bullpen tried 5 times to close one finished item\. Close it now\?/);
   assert.equal(stuck.records.length, 1, 'BULLPEN-427: a close that keeps failing does not keep the live commit from Workbench');
+});
+
+test('BULLPEN-472: closes that keep failing leave the live record its own retries', async () => {
+  const cases: Array<[string, number[], number, number]> = [
+    ['Workbench down for one record', [503], 2, 0],
+    ['Workbench down for every record', Array.from({ length: 20 }, () => 503), MAX_RECORD_ATTEMPTS, 1],
+  ];
+  for (const [name, recordFailures, tries, told] of cases) {
+    const h = setup({ judge: unsureOf('BULLPEN-95'), updateFailures: { 'BULLPEN-95': Number.POSITIVE_INFINITY }, recordFailures });
+    await h.beats(MAX_CLOSE_ATTEMPTS + MAX_RECORD_ATTEMPTS + 4);
+    assert.equal(h.records.length, tries, name);
+    assert.equal(h.sent.filter((text) => /Workbench did not record it/.test(text)).length, told, name);
+    assert.equal(h.sent.filter((text) => /some work would not close/.test(text)).length, 1, name);
+    assert.equal(h.stages().filter((stage) => stage === 'release_live').length, 1, name);
+  }
 });
 
 test('BULLPEN-427: a shipped ticket on hold, by label or by /hold, stays blocked when its release goes live', async () => {

@@ -47,7 +47,7 @@ import { unknownTicketNotice } from './unknown-notice.js';
 import { recordLive } from './live-record.js';
 import type { LiveRecordOutcome } from './live-record.js';
 import { activeHold } from '../store/holds.js';
-import { countCloseAttempt, deferredTriesOf, endRelease, finalReleaseOf, latestReleaseOfHead, latestLiveRelease, latestReleaseSince, insertRelease, markSubmitted, newestRefusedId, openRelease, waitsOnInFlight, finishedReleaseIds, blamedFor, liveCandidateOf, recordCandidate, recordHeld, recordFinal, recordFindings, refusedReleases, retryAfter, setCredentialId, unrevokedCredentials, CREDENTIAL_TTL_SECONDS } from './store.js';
+import { countCloseAttempt, countRecordAttempt, deferredTriesOf, endRelease, finalReleaseOf, latestReleaseOfHead, latestLiveRelease, latestReleaseSince, insertRelease, markSubmitted, newestRefusedId, openRelease, waitsOnInFlight, finishedReleaseIds, blamedFor, liveCandidateOf, recordCandidate, recordHeld, recordFinal, recordFindings, refusedReleases, retryAfter, setCredentialId, unrevokedCredentials, CREDENTIAL_TTL_SECONDS } from './store.js';
 import type { CandidateRecord, EndedReleaseState, ReleaseRow, StoredFinding } from './store.js';
 import { releasePaths } from './workspace.js';
 import type { ReleaseRunInput, ReleaseRunOutcome } from './workspace.js';
@@ -141,6 +141,7 @@ export const STUCK_NOTICE_AFTER_MS = 2 * 60 * 60 * 1000;
 export const FOLLOW_ERROR_LIMIT_MS = 2 * 60 * 60 * 1000;
 export const MAX_DEFERRED_TRIES = 3;
 export const MAX_CLOSE_ATTEMPTS = 5;
+export const MAX_RECORD_ATTEMPTS = 5;
 const STOP_POLL_MS = 30_000;
 const REQUEST_POLL_MS = 60_000;
 const REQUEST_WATCH_MS = 24 * 60 * 60 * 1000;
@@ -1658,21 +1659,24 @@ export class ReleaseJob {
     const confirmed = await confirmTickets(this.confirmDeps(row), row);
     const live = `Bullpen's release ${releaseId} (self-deploy ${selfDeployId}) is live at ${row.head}, but`;
     await handUnconfirmedToReview(this.settleDeps(), row.closable.filter((id) => !Object.hasOwn(confirmed, id)), `${live} no second agent confirmed this ticket is finished, so it was not closed.`, outcome);
-    const triesLeft = row.closeAttempts + 1 < MAX_CLOSE_ATTEMPTS;
-    if (outcome.failed.length > 0 && triesLeft) {
-      this.retryClose(row, outcome);
+    const closeTriesLeft = row.closeAttempts + 1 < MAX_CLOSE_ATTEMPTS;
+    if (outcome.failed.length > 0 && closeTriesLeft) {
+      countCloseAttempt(deps.db, row.id);
+      this.retryLater(row, outcome);
       return;
     }
     const atSend = Object.keys(confirmed).length === 0 ? undefined : await recheckAtSend(this.confirmDeps(row), confirmed);
     const recorded = await recordLive(deps.recordLiveRelease, { projectId: deps.workbenchProject, releaseId, commit: row.head, shipped: row.commits, confirmed: atSend });
-    if (recorded.state === 'retry' && triesLeft) {
-      this.retryClose(row, outcome, recorded);
+    if (recorded.state === 'retry' && row.recordAttempts + 1 < MAX_RECORD_ATTEMPTS) {
+      countRecordAttempt(deps.db, row.id);
+      this.retryLater(row, outcome, recorded);
       return;
     }
     outcome.closed = recorded.state === 'recorded' ? [...recorded.closed] : [];
     await handUnconfirmedToReview(this.settleDeps(), Object.keys(confirmed).filter((id) => !outcome.closed.includes(id)), `${live} Workbench did not close this ticket.`, outcome);
-    if (outcome.failed.length > 0 && triesLeft) {
-      this.retryClose(row, outcome, recorded);
+    if (outcome.failed.length > 0 && closeTriesLeft) {
+      countCloseAttempt(deps.db, row.id);
+      this.retryLater(row, outcome, recorded);
       return;
     }
     countCloseAttempt(deps.db, row.id);
@@ -1683,8 +1687,7 @@ export class ReleaseJob {
     this.event('deploy', { stage: 'release_live', release: row.id, selfDeployId, releaseId, ...outcome });
   }
 
-  private retryClose(row: ReleaseRow, outcome: CloseOutcome, record?: LiveRecordOutcome): void {
-    countCloseAttempt(this.deps.db, row.id);
+  private retryLater(row: ReleaseRow, outcome: CloseOutcome, record?: LiveRecordOutcome): void {
     this.closeRetryId = row.id;
     this.event('error', { stage: 'release_close_retry', release: row.id, failed: outcome.failed, ...(record === undefined ? {} : { record }) });
   }
