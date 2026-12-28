@@ -440,9 +440,20 @@ test('BULLPEN-667: in a sprint, a release waits two hours after the last one tha
     h.clock.now = new Date(START.getTime() + SPRINT_RELEASE_GAP_MS);
     await h.beats(1);
     assert.equal(h.notices.filter((notice) => notice.message === 'release.stuck').length, 0, 'waiting on purpose is not stuck');
-    await h.job.requestNow();
-    assert.equal(h.runs.length, 1, '/ship is not held');
+    assert.equal(h.runs.length, 1, 'the held release starts by itself once the two hours are over');
   }
+});
+
+test('BULLPEN-667: /ship starts a release inside the two hours a sprint holds one', async () => {
+  const h = setup();
+  writeLiveOverride(h.db, 'sprint', { value: 1, setBy: 'kevin', setAt: START });
+  h.db.prepare("INSERT INTO self_releases (id, started_at, head, tickets, anchor, closable, untrusted, shipped_commits, state) VALUES ('last', ?, ?, '[]', '', '[]', '[]', '[]', 'succeeded')").run(new Date(START.getTime() - HOUR_MS).toISOString(), BASE);
+  await h.beats(2);
+  assert.equal(h.runs.length, 0, 'the sprint holds the release');
+  await h.job.requestNow();
+  await h.job.whenIdle();
+  assert.equal(h.runs.length, 1, '/ship is not held');
+  await h.job.stop();
 });
 
 test('silent gate: an empty credential after a pacer denial is still logged', async () => {
