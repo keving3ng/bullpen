@@ -119,9 +119,10 @@ project's PR merges, its `health_url` gets the same deploy watch as a push-mode 
 
 Before a run's first attempt Bullpen reads main for commits that name the ticket and lists up to 10 in the brief, each
 as in effect, partly removed or removed, so the run checks them and does only what is left (BULLPEN-609). Bullpen
-records a delivery receipt only for a commit it can find on main (BULLPEN-614). Whether a full test run passed is
-report-only: a delivery without one is recorded and logged as an `untested_delivery` warn event,
-because a run's output does not show which tree was tested.
+records a delivery receipt only for a commit it can find on main (BULLPEN-614). Tests are report-only: when Bullpen saw no
+full test run, or the last one it saw did not pass, the delivery is still recorded and an `untested_delivery` warn event
+is logged. No warning does not mean the delivered commit was tested: a run's output does not show which tree a pass
+covered, and edits or commits after it are not checked.
 A run whose work is waiting on data from a run that is going (a measurement, shadow trial or experiment) reports
 `blocked` with `waiting` (`check_after`, `metric`, optional `closes_when`), and Bullpen parks the ticket as
 `waiting_for_results` with that check date instead of blocking it (BULLPEN-228). A result that needs Kevin, waits for a

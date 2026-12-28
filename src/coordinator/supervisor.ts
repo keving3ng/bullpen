@@ -2688,7 +2688,7 @@ export class Supervisor {
   private reportUntested(run: ActiveRun, commit: string): void {
     const tests = readRunFact(this.deps.db, run.runId, 'testsPassed');
     if (run.project.testCommand.length === 0 || (tests.known && tests.value)) return;
-    this.runEvent(run, 'warn', { runId: run.runId, stage: 'untested_delivery', message: `recorded a delivery of ${commit} without seeing a full test run pass after the last file edit` });
+    this.runEvent(run, 'warn', { runId: run.runId, stage: 'untested_delivery', message: `recorded a delivery of ${commit}; Bullpen saw no full test run, or the last one it saw did not pass. It does not check which tree a pass covered` });
   }
 
   private raisedChoice(ticketId: string, chosen: ModelChoice): ModelChoice {
