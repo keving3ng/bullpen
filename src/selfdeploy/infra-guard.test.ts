@@ -1,0 +1,76 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { holdForInfraGuard, infraGuardChanges } from './infra-guard.js';
+
+const COMMITTER = ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false'];
+
+function repo(): { root: string; git: (args: string[]) => Promise<string>; commit: (files: Record<string, string>) => string } {
+  const root = mkdtempSync(join(tmpdir(), 'infra-guard-'));
+  const run = (args: string[]): string => execFileSync('git', [...COMMITTER, ...args], { cwd: root, encoding: 'utf8' });
+  run(['init', '--quiet']);
+  return {
+    root,
+    git: async (args) => run(args),
+    commit: (files) => {
+      for (const [path, content] of Object.entries(files)) {
+        mkdirSync(dirname(join(root, path)), { recursive: true });
+        writeFileSync(join(root, path), content);
+      }
+      run(['add', '-A']);
+      run(['commit', '--quiet', '--allow-empty', '-m', 'x']);
+      return run(['rev-parse', 'HEAD']).trim();
+    },
+  };
+}
+
+test('BULLPEN-649: the guard files and any source line that handles the infra token count as guard changes', async (t) => {
+  const { root, git, commit } = repo();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const cases: Array<[string, string, string, string[]]> = [
+    ['a guard file', 'src/coordinator/side-branch.ts', 'a', ['src/coordinator/side-branch.ts']],
+    ['the rule itself', 'src/selfdeploy/infra-guard.ts', 'a', ['src/selfdeploy/infra-guard.ts']],
+    ['the launcher of the rule', 'src/release/live-deploy-child.ts', 'a', ['src/release/live-deploy-child.ts']],
+    ['a new reader of the token', 'src/other.ts', "read('github-token-infra-branches')", ['src/other.ts']],
+    ['the push guard wiring', 'src/coordinator/supervisor.ts', '      push: this.deps.guardedPush ?? guardedPush,', ['src/coordinator/supervisor.ts']],
+    ['an ordinary change', 'src/plain.ts', 'const x = 1;', []],
+    ['a test that names the token', 'src/plain.test.ts', 'branchToken', []],
+    ['a document that names the token', 'docs/OPERATIONS.md', 'branchToken', []],
+  ];
+  let live = commit({ 'README.md': 'start' });
+  for (const [label, path, content, expected] of cases) {
+    const next = commit({ [path]: `${content}\n` });
+    assert.deepEqual(await infraGuardChanges(git, live, next), expected, label);
+    live = next;
+  }
+});
+
+test('BULLPEN-649: a passed release that changes the guard, or cannot be compared, is sent to Keg as objected; others are untouched', async (t) => {
+  const { root, git, commit } = repo();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const live = commit({ 'src/a.ts': 'a\n' });
+  const ordinary = commit({ 'src/a.ts': 'b\n' });
+  const guarded = commit({ 'src/infra-branches.ts': 'c\n' });
+  const sent: string[] = [];
+  const keg = (async (_input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    sent.push(String(init?.body));
+    return new Response('{}');
+  }) as typeof fetch;
+  const cases: Array<[string, string, () => Promise<string | undefined>, string]> = [
+    ['ordinary', ordinary, async () => live, 'pass'],
+    ['guard change', guarded, async () => live, 'objected'],
+    ['nothing known to be live', ordinary, async () => undefined, 'objected'],
+    ['Keg cannot be asked', ordinary, async () => Promise.reject(new Error('down')), 'objected'],
+  ];
+  for (const [label, commitSha, liveCommit, verdict] of cases) {
+    const body = JSON.stringify({ commit_sha: commitSha, reviewer_verdict: 'pass', reviewer_summary: 'reviewer: no findings' });
+    await holdForInfraGuard(keg, git, liveCommit)('http://keg.test/x', { method: 'POST', body });
+    const got = JSON.parse(sent.at(-1) ?? '{}') as Record<string, string>;
+    assert.equal(got['reviewer_verdict'], verdict, label);
+    assert.match(String(got['reviewer_summary']), verdict === 'pass' ? /^reviewer: no findings$/ : /^needs Kevin: it /, label);
+  }
+  await assert.rejects(holdForInfraGuard(keg, git, async () => live)('http://keg.test/x', { method: 'POST', body: new Uint8Array() }), /cannot be read/);
+});

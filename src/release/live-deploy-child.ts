@@ -4,6 +4,8 @@ import { sleepUnlessAborted } from '../async.js';
 import { errorMessage } from '../errors.js';
 import { abortableFetch } from '../clients/abortable-fetch.js';
 import { createReviewer, gitRunner } from '../selfdeploy/process.js';
+import { holdForInfraGuard } from '../selfdeploy/infra-guard.js';
+import { liveReleaseCommit } from '../selfdeploy/submit.js';
 import { ATTEMPT_FILE_NAME, runSelfDeploy } from '../selfdeploy/run.js';
 import type { SelfDeployDeps } from '../selfdeploy/run.js';
 import { Redactor } from '../store/redact.js';
@@ -38,8 +40,11 @@ async function runLiveDeploy(input: LiveDeployJob, runTests: () => Promise<Candi
   const source = { PATH: process.env['PATH'], [input.reviewerCredential.key]: input.reviewerCredential.value };
   const reviewer = createReviewer({ source, register, signal, workRoot: dirname(input.recordFile), ...(input.reviewerModel === undefined ? {} : { model: input.reviewerModel }) });
   const files = virtualFiles(input);
+  const git = gitRunner({ cwd: input.liveDir, env: input.gitEnv, globalArgs: ['--no-replace-objects'], signal });
+  const toKeg = abortableFetch(fetch, signal);
+  const connection = { kegUrl: input.selfDeployEnv['KEG_URL'] ?? '', agent: input.selfDeployEnv['KEG_AGENT'] ?? '', token: input.kegToken };
   const deps: SelfDeployDeps = {
-    git: gitRunner({ cwd: input.liveDir, env: input.gitEnv, globalArgs: ['--no-replace-objects'], signal }),
+    git,
     runTests: async () => {
       const tests = await runTests();
       signal.throwIfAborted();
@@ -47,7 +52,7 @@ async function runLiveDeploy(input: LiveDeployJob, runTests: () => Promise<Candi
       return tests.passed;
     },
     claude: reviewer.run,
-    fetch: abortableFetch(fetch, signal),
+    fetch: holdForInfraGuard(toKeg, git, () => liveReleaseCommit(connection, toKeg)),
     env: { ...input.selfDeployEnv, KEG_TOKEN_FILE: files.tokenFile, BULLPEN_SELF_DEPLOY_FILE: input.recordFile },
     readTextFile: files.read,
     writeTextFile: (path, content) => writeFile(path, content, 'utf8'),
