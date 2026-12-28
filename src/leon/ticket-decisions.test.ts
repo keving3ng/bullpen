@@ -149,13 +149,26 @@ test('BULLPEN-652: every answer Kevin gives a ticket question is recorded as his
   }
 });
 
-test('BULLPEN-652: a yes to a question whose blocker has since changed is not recorded as an approval', async () => {
+test('BULLPEN-652: an answer to a question whose blocker has since changed is not recorded as a decision', async () => {
+  for (const [name, index] of [['yes', 0], ['not yet', 2]] as const) {
+    const { db, deps } = setup();
+    const recorded: string[][] = [];
+    deps.recordKevinDecision = async (...decision) => { recorded.push(decision.map(String)); return undefined; };
+    const answer = answerFromTap(db, storeAsk(db, { blockerReason: 'an older blocker' }), index, NOW);
+    assert.ok(answer !== undefined);
+    await applyTicketAnswer(deps, KEVIN, answer);
+    assert.deepEqual(recorded, [], name);
+  }
+});
+
+test('BULLPEN-652: a yes whose move to Ready fails is not recorded as a decision', async () => {
   const { db, deps } = setup();
   const recorded: string[][] = [];
   deps.recordKevinDecision = async (...decision) => { recorded.push(decision.map(String)); return undefined; };
-  const answer = answerFromTap(db, storeAsk(db, { blockerReason: 'an older blocker' }), 0, NOW);
+  const failing = { ...deps, workbench: { ...deps.workbench, updateTicket: async () => { throw new WorkbenchError('conflict', 409); } } };
+  const answer = answerFromTap(db, storeAsk(db), 0, NOW);
   assert.ok(answer !== undefined);
-  assert.match(await applyTicketAnswer(deps, KEVIN, answer) ?? '', /blocker changed/);
+  assert.match(await applyTicketAnswer(failing, KEVIN, answer) ?? '', /could not apply/);
   assert.deepEqual(recorded, []);
 });
 

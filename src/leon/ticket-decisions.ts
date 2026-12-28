@@ -345,8 +345,15 @@ async function writeAnswer(deps: TicketDecisionDeps, answer: TicketAnswer, said:
   if (!deps.projects.some((project) => project.workbenchProject === state.ticket.projectId)) {
     return { result: 'refused', reason: 'the ticket is not in a managed project' };
   }
-  const unrecorded = await recordInWorkbench(deps, state, answer);
-  return { ...await resolveAnswer(deps, state, answer, said), unrecorded };
+  if (!sameBlocker(state, answer.ask.blockerReason, deps.redactor)) return resolveAnswer(deps, state, answer, said);
+  const closes = answer.resolves && answer.closes !== undefined && answerRefusal(state, answer, deps) === undefined;
+  const record = async (): Promise<string | undefined> => deps.recordKevinDecision?.(state.ticket.id, answer.ask.question, answer.answer, closes);
+  if (closes) {
+    const unrecorded = await record();
+    return { ...await resolveAnswer(deps, state, answer, said), unrecorded };
+  }
+  const applied = await resolveAnswer(deps, state, answer, said);
+  return { ...applied, unrecorded: await record() };
 }
 
 async function resolveAnswer(deps: TicketDecisionDeps, state: TicketState, answer: TicketAnswer, said: OffKevinList | undefined): Promise<Applied> {
@@ -403,12 +410,6 @@ function handoffRefusal(deps: TicketDecisionDeps, state: TicketState, answer: Ti
   if (deps.handOff === undefined) return 'hand-offs are not set up';
   if (isForegroundHandoff(state.ticket)) return 'it already is';
   return sameBlocker(state, answer.ask.blockerReason, deps.redactor) ? undefined : 'its blocker changed since the question was asked';
-}
-
-async function recordInWorkbench(deps: TicketDecisionDeps, state: TicketState, answer: TicketAnswer): Promise<string | undefined> {
-  if (answer.resolves && !sameBlocker(state, answer.ask.blockerReason, deps.redactor)) return undefined;
-  const closes = answer.resolves && answer.closes !== undefined && answerRefusal(state, answer, deps) === undefined;
-  return deps.recordKevinDecision?.(state.ticket.id, answer.ask.question, answer.answer, closes);
 }
 
 async function closeTicket(deps: TicketDecisionDeps, state: TicketState, answer: TicketAnswer, status: ClosingStatus, said: OffKevinList | undefined): Promise<Applied> {

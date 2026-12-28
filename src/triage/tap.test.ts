@@ -115,6 +115,17 @@ test('BULLPEN-652: a tap answer to a triage question is recorded as Kevin\'s dec
   assert.deepEqual(recorded, [['POUR-5', 'Postgres or SQLite?', 'SQLite', 'false']]);
 });
 
+test('BULLPEN-652: a tap whose ticket write fails records no decision', async () => {
+  const { db, calls } = setup();
+  const id = blockedEvent(db, 'POUR-5', 'Postgres or SQLite?', ['Postgres', 'SQLite'], false);
+  const recorded: string[][] = [];
+  const recordKevinDecision = async (...decision: [string, string, string, boolean]): Promise<undefined> => { recorded.push(decision.map(String)); return undefined; };
+  const workbench = { ...fakeWorkbench(calls, db), updateTicket: async () => { throw new WorkbenchError('conflict', 409); } };
+  const reply = await handleTriageTap({ db, redactor: new Redactor(), workbench, recordKevinDecision }, { eventId: id, optionIndex: 1 });
+  assert.match(reply ?? '', /Could not apply/);
+  assert.deepEqual(recorded, []);
+});
+
 test('any other question: the ticket goes back to needs_spec for Tess, then the choice is commented', async () => {
   const { db, calls } = setup();
   const id = blockedEvent(db, 'POUR-5', 'Postgres or SQLite?', ['Postgres', 'SQLite'], false);

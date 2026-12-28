@@ -87,8 +87,10 @@ interface TapOutcome {
 
 async function patchThenComment(deps: TriageTapDeps, state: TicketState, answer: Answer, write: AnswerWrite): Promise<TapOutcome> {
   const updated = write.patch === undefined ? undefined : await deps.workbench.updateTicket(state.ticket.id, write.boundVersion, { ...write.patch, ...whenOnKevinsList(state, answer.said) });
+  const outcome = answer.words === answer.option ? answer.option : `${answer.option} (he typed "${answer.words}")`;
+  const unrecorded = await deps.recordKevinDecision?.(state.ticket.id, answer.question.question, outcome, write.result === 'cancelled');
   await deps.workbench.comment(state.ticket.id, choiceComment(answer), NEXT_AGENT_NOTE);
-  return { result: write.result, updated };
+  return { result: write.result, updated, unrecorded };
 }
 
 interface AnswerWrite {
@@ -127,13 +129,7 @@ function isStillTessQuestion(state: TicketState, answer: Answer): boolean {
 function applyAnswer(deps: TriageTapDeps, state: TicketState, answer: Answer): Promise<TapOutcome> {
   const boundVersion = answer.question.version;
   if (boundVersion === undefined || !isStillTessQuestion(state, answer)) return refuseStale(deps, state, answer);
-  return recordThenWrite(deps, state, answer, answerWrite(answer, boundVersion));
-}
-
-async function recordThenWrite(deps: TriageTapDeps, state: TicketState, answer: Answer, write: AnswerWrite): Promise<TapOutcome> {
-  const outcome = answer.words === answer.option ? answer.option : `${answer.option} (he typed "${answer.words}")`;
-  const unrecorded = await deps.recordKevinDecision?.(state.ticket.id, answer.question.question, outcome, write.result === 'cancelled');
-  return { ...await patchThenComment(deps, state, answer, write), unrecorded };
+  return patchThenComment(deps, state, answer, answerWrite(answer, boundVersion));
 }
 
 const RESULT_TEXT: Record<TapResult, string> = {
