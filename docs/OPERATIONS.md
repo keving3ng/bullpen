@@ -1089,7 +1089,8 @@ cannot keep a release waiting for good.
 that no run uses, the candidate is cloned, installed and tested as that user, and the release does not wait first:
 automatic starts and runs go on while it is tested and reviewed. It does this only when the container's cgroup shows at
 least 3 GiB free; otherwise, and with the setting unset, it waits for runs before testing as described above. The image
-creates that user, `coordrel` (uid 1009), and sets both.
+creates that user, `coordrel` (uid 1009), and sets both. The memory of its processes counts toward the command memory
+cap, so run commands are the ones stopped when the total is over it; the guard never stops the release tests.
 
 - When the tests and review pass, automatic starts are held, the runs are waited for as above (`/ship now` included),
   and then the same process submits the commit it reviewed, with a newly minted Keg credential. The wait does not count

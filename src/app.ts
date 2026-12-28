@@ -1639,6 +1639,7 @@ function buildResourceGuard(config: AppConfig, supervisor: Supervisor, extraRoot
     },
     roots: () => [...supervisor.commandRoots(), ...extraRoots.values()],
     coordUids: users.map((user) => user.uid),
+    ...(config.releaseTestUser === undefined ? {} : { countedUids: [config.releaseTestUser.uid] }),
     selfPid: process.pid,
     notify: async (pid, uid, message) => {
       const exec = execs.get(uid) ?? ownExec;
