@@ -1,12 +1,25 @@
+import type { DatabaseSync } from 'node:sqlite';
 import { errorMessage } from './errors.js';
+
+const MAX_TRIES = 10_000;
+const MAX_WITHIN_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_UNSAID_GIVE_UPS = 5;
 
 export interface RetryLimit {
   tries: number;
-  gaveUp: (cause: unknown, tries: number) => Promise<void> | void;
+  within: number;
+}
+
+export interface RetryStore {
+  db: DatabaseSync;
+  now: () => Date;
+  tellLost: (lost: string, tries: number) => Promise<void>;
+  reportError: (message: string) => void;
 }
 
 export interface LimitedTry<T> {
-  triesBefore: number;
+  key: string;
+  lost: string;
   limit: RetryLimit;
   isRetryable: (cause: unknown) => boolean;
   run: () => Promise<T>;
@@ -16,28 +29,81 @@ export type TryOutcome<T> =
   | { kind: 'ok'; value: T }
   | { kind: 'refused'; cause: unknown }
   | { kind: 'again'; tries: number; cause: unknown; unsaid?: string }
-  | { kind: 'gave_up'; tries: number; cause: unknown };
+  | { kind: 'gave_up'; tries: number; cause: unknown; unsaid?: string };
 
-function requireLimit(limit: RetryLimit): void {
-  if (!Number.isSafeInteger(limit?.tries) || limit.tries < 1) throw new TypeError('a retry needs a limit of 1 or more tries');
-  if (typeof limit.gaveUp !== 'function') throw new TypeError('a retry needs a gave-up handler');
+interface RetryCount {
+  tries: number;
+  firstFailedAt: number;
+  unsaid: number;
 }
 
-export async function tryWithLimit<T>({ triesBefore, limit, isRetryable, run }: LimitedTry<T>): Promise<TryOutcome<T>> {
-  requireLimit(limit);
+function requireAttempt(attempt: Pick<LimitedTry<unknown>, 'key' | 'lost' | 'limit'>): void {
+  const { key, lost, limit } = attempt;
+  if (typeof key !== 'string' || key === '') throw new TypeError('a retry needs a key to count its tries under');
+  if (typeof lost !== 'string' || lost.trim() === '') throw new TypeError('a retry needs a text that says what is lost when it gives up');
+  if (!Number.isSafeInteger(limit?.tries) || limit.tries < 1 || limit.tries > MAX_TRIES)
+    throw new TypeError(`a retry needs a limit of 1 to ${MAX_TRIES} tries`);
+  if (!Number.isFinite(limit.within) || limit.within <= 0 || limit.within > MAX_WITHIN_MS)
+    throw new TypeError('a retry needs a time limit of at most 7 days');
+}
+
+function readCount(store: RetryStore, key: string): RetryCount {
+  const row = store.db.prepare('SELECT tries, first_failed_at, unsaid FROM retry_counts WHERE key = ?').get(key);
+  if (row === undefined) return { tries: 0, firstFailedAt: store.now().getTime(), unsaid: 0 };
+  return { tries: Number(row['tries']), firstFailedAt: Date.parse(String(row['first_failed_at'])), unsaid: Number(row['unsaid']) };
+}
+
+function saveCount(store: RetryStore, key: string, count: RetryCount): void {
+  store.db
+    .prepare(
+      `INSERT INTO retry_counts (key, tries, first_failed_at, unsaid) VALUES (?, ?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET tries = excluded.tries, unsaid = excluded.unsaid`,
+    )
+    .run(key, count.tries, new Date(count.firstFailedAt).toISOString(), count.unsaid);
+}
+
+export function forgetRetry(db: DatabaseSync, key: string): void {
+  db.prepare('DELETE FROM retry_counts WHERE key = ?').run(key);
+}
+
+async function giveUp<T>(store: RetryStore, attempt: LimitedTry<T>, count: RetryCount, cause: unknown): Promise<TryOutcome<T>> {
+  const { key, lost } = attempt;
+  try {
+    await store.tellLost(lost, count.tries);
+  } catch (error) {
+    const unsaid = errorMessage(error);
+    const failedTells = count.unsaid + 1;
+    if (failedTells < MAX_UNSAID_GIVE_UPS) {
+      saveCount(store, key, { ...count, unsaid: failedTells });
+      return { kind: 'again', tries: count.tries, cause, unsaid };
+    }
+    forgetRetry(store.db, key);
+    store.reportError(`gave up on ${key} after ${count.tries} tries and could not say so ${failedTells} times: ${lost} (${unsaid})`);
+    return { kind: 'gave_up', tries: count.tries, cause, unsaid };
+  }
+  forgetRetry(store.db, key);
+  return { kind: 'gave_up', tries: count.tries, cause };
+}
+
+export async function tryWithLimit<T>(store: RetryStore, attempt: LimitedTry<T>): Promise<TryOutcome<T>> {
+  requireAttempt(attempt);
+  const { key, limit } = attempt;
   let cause: unknown;
   try {
-    return { kind: 'ok', value: await run() };
+    const value = await attempt.run();
+    forgetRetry(store.db, key);
+    return { kind: 'ok', value };
   } catch (error) {
     cause = error;
   }
-  if (!isRetryable(cause)) return { kind: 'refused', cause };
-  const tries = triesBefore + 1;
-  if (tries < limit.tries) return { kind: 'again', tries, cause };
-  try {
-    await limit.gaveUp(cause, tries);
-  } catch (error) {
-    return { kind: 'again', tries, cause, unsaid: errorMessage(error) };
+  if (!attempt.isRetryable(cause)) {
+    forgetRetry(store.db, key);
+    return { kind: 'refused', cause };
   }
-  return { kind: 'gave_up', tries, cause };
+  const before = readCount(store, key);
+  const count = { ...before, tries: before.tries + 1 };
+  saveCount(store, key, count);
+  const isOverTime = store.now().getTime() - count.firstFailedAt >= limit.within;
+  if (count.tries < limit.tries && !isOverTime) return { kind: 'again', tries: count.tries, cause };
+  return giveUp(store, attempt, count, cause);
 }
