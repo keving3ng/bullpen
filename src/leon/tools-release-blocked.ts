@@ -31,6 +31,7 @@ export function buildReleaseBlockedTool(deps: LeonToolDeps): SdkMcpToolDefinitio
   return defineTool(
     deps,
     'release_blocked_ticket',
+    { ownerWord: 'release_blocked' },
     "Move a blocked ticket back to Ready on Kevin's typed answer in plain chat (e.g. \"accept it as is\"), with his exact words recorded as a comment. Only while handling his own typed message; refused for voice, buttons and system turns, human-step/human-only tickets, tickets not blocked, and blockers not for the agent or Kevin.",
     RELEASE_BLOCKED_SHAPE,
     async (input) => {

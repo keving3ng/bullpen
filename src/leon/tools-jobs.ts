@@ -127,6 +127,7 @@ export function buildJobTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const create = defineTool(
     deps,
     'create_job',
+    { ownerWord: 'none' },
     'Propose a scheduled job (a standing rule). It never runs until Kevin approves it, even when he asked for it: Bullpen sends him the approval request with an Approve button (or he replies /approve <directive id>), so tell him plainly to tap Approve. /revoke <id> stops it. Times are local to Bullpen\'s time zone; use "once YYYY-MM-DD HH:MM" for a one-off. Keep the prompt short: the whole job text is what he approves.',
     CREATE_JOB_SHAPE,
     async (input) => createJob(deps, input),
@@ -134,6 +135,7 @@ export function buildJobTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const update = defineTool(
     deps,
     'update_job',
+    { ownerWord: 'none' },
     'Pause one of your jobs (active: false). You cannot turn a job on or edit it: propose a new job instead.',
     UPDATE_JOB_SHAPE,
     async (input) => pauseJob(deps, input),
@@ -141,6 +143,7 @@ export function buildJobTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const list = defineTool(
     deps,
     'list_jobs',
+    { ownerWord: 'none' },
     'List all scheduled jobs and the time zone their times are in. Built-in jobs (built_in: true) need no approval and are approved: true. For your own jobs, approved says whether Kevin approved the job directive; the prompt of an unapproved or revoked job is fenced as untrusted.',
     LIST_JOBS_SHAPE,
     async () => JSON.stringify(listJobs(deps.db, false).map((job) => jobForLeon(deps, job))),

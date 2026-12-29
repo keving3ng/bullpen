@@ -191,6 +191,7 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const addToQueue = defineTool(
     deps,
     'add_to_queue',
+    { ownerWord: 'queue' },
     'Record Kevin\'s approval of Ready tickets from outside so the heartbeat starts them in its normal cycle (every brake still applies), instead of dispatching them by hand. Only while handling his own typed message that says to queue or start each ticket by its id, or his tap on "Add to the queue" or "Start now" (after "Start now", dispatch them too). The approval holds for each ticket as it reads now: an edit to its text needs his approval again.',
     ADD_TO_QUEUE_SHAPE,
     async (input) => {
@@ -215,6 +216,7 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const dispatch = defineTool(
     deps,
     'dispatch',
+    { ownerWord: ['start', 'usage_override'] },
     'Start a coordinator on a ticket. The ticket id must carry the project\'s prefix (overpour takes POUR-n, bullpen BULLPEN-n). The work must trace to a directive; the dispatcher refuses otherwise. A ticket from outside that Kevin has not approved starts only in his own conversation, after he plainly says to start it now (or taps "Start now"); when he says to add such tickets to the queue (or taps "Add to the queue"), use add_to_queue and never dispatch them by hand. A ticket in a protected project (bullpen, workbench, kegclaude) starts only once Kevin approved it in keg-stamper, or in his own conversation; Bullpen asks him by itself, so never remind him.',
     DISPATCH_SHAPE,
     async (input) => {
@@ -291,6 +293,7 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const messageCoordinator = defineTool(
     deps,
     'message_coordinator',
+    { ownerWord: 'none' },
     'Send a note to a running coordinator (delivered with its next attempt, labelled as from Leon, not Kevin).',
     MESSAGE_COORDINATOR_SHAPE,
     async (input) => {
@@ -302,6 +305,7 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const stopCoordinator = defineTool(
     deps,
     'stop_coordinator',
+    { ownerWord: 'none' },
     'Stop a running coordinator; the ticket is blocked with the reason and stays stopped. While handling a message from Kevin it is Kevin\'s hold, which only he lifts; otherwise it is your own block, and you move it back to Ready. Once the coordinator has ended, it still stops a run whose push Bullpen itself makes and has not started; otherwise it is refused as too late.',
     STOP_COORDINATOR_SHAPE,
     async (input) => {
@@ -313,6 +317,7 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const listRuns = defineTool(
     deps,
     'list_runs',
+    { ownerWord: 'none' },
     'List coordinators running right now (runId, project, ticket, directiveId, status, server, startedAt; server is the machine it runs on, jonas or beckwith). Ended runs are not listed here: use recent_runs for them.',
     LIST_RUNS_SHAPE,
     async () => JSON.stringify(deps.supervisor.activeRuns()),
@@ -321,6 +326,7 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const recentRuns = defineTool(
     deps,
     'recent_runs',
+    { ownerWord: 'none' },
     'List ended coordinator runs, newest first (runId, project, ticket, directive, status, outcome, server, startedAt, endedAt, the blocked/error reason when there is one, and `plain`, the plain what-and-why that run recorded for its ticket: use it to name the work to Kevin). server is the machine that ran it: jonas, beckwith, or unknown when it was never recorded; never guess one.',
     RECENT_RUNS_SHAPE,
     async (input) => {

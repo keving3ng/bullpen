@@ -34,6 +34,7 @@ export function buildBotTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const propose = defineTool(
     deps,
     'propose_bot',
+    { ownerWord: 'propose_bot' },
     "Propose a new Telegram bot to botkit. Only while handling Kevin's own typed message. Give it only the permissions his request needs. Kevin sees them in the manager bot and taps Create, or not.",
     PROPOSE_BOT_SHAPE,
     async (input) => {

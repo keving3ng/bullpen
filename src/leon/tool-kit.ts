@@ -98,15 +98,47 @@ function startCall(deps: LeonToolDeps, name: string): (failed: boolean) => void 
   };
 }
 
+export type OwnerAction =
+  | 'start'
+  | 'usage_override'
+  | 'queue'
+  | 'release_blocked'
+  | 'hold'
+  | 'rehold'
+  | 'release_hold'
+  | 'hand_off'
+  | 'send_brief'
+  | 'close'
+  | 'p0'
+  | 'reopen'
+  | 'direct_directive'
+  | 'usage_target'
+  | 'propose_bot'
+  | 'propose_prototype'
+  | 'drop_prototype';
+
+export type OwnerWord = 'none' | OwnerAction | readonly OwnerAction[];
+
+interface ToolGate {
+  ownerWord: OwnerWord;
+}
+
+const declaredOwnerWords = new WeakMap<SdkMcpToolDefinition, OwnerWord>();
+
+export function ownerWordOf(tool: SdkMcpToolDefinition): OwnerWord | undefined {
+  return declaredOwnerWords.get(tool);
+}
+
 export function defineTool<S extends z.ZodRawShape>(
   deps: LeonToolDeps,
   name: string,
+  gate: ToolGate,
   description: string,
   shape: S,
   body: ToolBody<S>,
 ): SdkMcpToolDefinition {
   const schema = z.object(shape);
-  return {
+  const tool: SdkMcpToolDefinition = {
     name,
     description,
     inputSchema: shape,
@@ -125,6 +157,8 @@ export function defineTool<S extends z.ZodRawShape>(
       }
     },
   };
+  declaredOwnerWords.set(tool, gate.ownerWord);
+  return tool;
 }
 
 export async function requireManagedTicket(deps: LeonToolDeps, id: string): Promise<WorkbenchTicket> {

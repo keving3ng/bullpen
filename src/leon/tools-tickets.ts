@@ -222,6 +222,7 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const createTicket = defineTool(
     deps,
     'create_ticket',
+    { ownerWord: 'p0' },
     'Create a Workbench ticket under a directive. Every ticket must name the directive it serves. Optional priority 0-3; P0 only when Kevin\'s own typed message asks for P0.',
     CREATE_TICKET_SHAPE,
     async (input) => {
@@ -251,6 +252,7 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const updateTicket = defineTool(
     deps,
     'update_ticket',
+    { ownerWord: ['close', 'p0'] },
     'Edit an unclaimed ticket in a managed project (title, description, acceptance, priority 0-3 with P0 only when Kevin\'s typed message asks for it, or status needs_spec), or close it (status done or cancelled, with a reason, nothing else in the call). Any project can be closed this way except security tickets (a ticket Kevin holds by label can be cancelled, but is done only on his answer); protected projects still cannot be edited. Needs the current version.',
     UPDATE_TICKET_SHAPE,
     async (input) => {
@@ -270,6 +272,7 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const reopenTicket = defineTool(
     deps,
     'reopen_ticket',
+    { ownerWord: 'reopen' },
     'Undo a close Bullpen made: put the ticket back as it was. Only while handling a typed message from Kevin.',
     REOPEN_TICKET_SHAPE,
     async (input) => {
@@ -285,6 +288,7 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const listQueue = defineTool(
     deps,
     'list_queue',
+    { ownerWord: 'none' },
     "List one project's Ready tickets in Workbench. Call it once per project to see every queue.",
     LIST_QUEUE_SHAPE,
     async (input) => {
@@ -298,6 +302,7 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const getTicket = defineTool(
     deps,
     'get_ticket',
+    { ownerWord: 'none' },
     'Read one Workbench ticket in any project (managed or not): status, description, acceptance, and each dependency with its title and status. Read-only.',
     GET_TICKET_SHAPE,
     async (input) => getTicketView(deps, input.id),
@@ -306,6 +311,7 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const commentTicket = defineTool(
     deps,
     'comment_ticket',
+    { ownerWord: 'none' },
     'Add a comment to a ticket in a managed project, e.g. the steps or script Kevin should run on a human-step or human-only ticket. Never claims or changes the ticket.',
     COMMENT_TICKET_SHAPE,
     async (input) => {

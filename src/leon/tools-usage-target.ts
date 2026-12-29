@@ -45,6 +45,7 @@ export function buildUsageTargetTools(deps: LeonToolDeps): SdkMcpToolDefinition[
   const setTarget = defineTool(
     deps,
     'set_usage_target',
+    { ownerWord: 'usage_target' },
     "Set Kevin's five-hour usage target (or, when he types \"sprint until 17:00\", a sprint at the top of the allowed range). Takes no input: the percent and the end time are read from Kevin's own typed message this turn (\"usage target 90% until 17:00\"); refused otherwise. While active, dispatch is not refused for daytime_reserve below the target; it ends by itself. usage_status shows it.",
     {},
     async () => {

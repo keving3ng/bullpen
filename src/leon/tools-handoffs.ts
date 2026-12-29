@@ -26,6 +26,7 @@ export function buildHandoffTools(deps: LeonToolDeps, isProtected: (ticket: Work
   const handOff = defineTool(
     deps,
     'hand_off_ticket',
+    { ownerWord: 'hand_off' },
     "Hand a ticket to Kevin's own laptop agent: nothing in Bullpen starts it any more, and it gets a brief he can paste. Only while handling a message from Kevin in which he asks for it. Use it instead of a hold for work he drives himself. Lifts a hold you set.",
     HAND_OFF_TICKET_SHAPE,
     async (input) => {
@@ -46,6 +47,7 @@ export function buildHandoffTools(deps: LeonToolDeps, isProtected: (ticket: Work
   const list = defineTool(
     deps,
     'list_handoffs',
+    { ownerWord: 'send_brief' },
     "Kevin's hand-off list: the tickets waiting for his laptop agent. Checks Workbench first, so finished ones are off it. Never retype a brief: pass send_brief when he asks for one.",
     LIST_HANDOFFS_SHAPE,
     async (input) => {

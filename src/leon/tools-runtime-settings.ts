@@ -7,6 +7,7 @@ export function buildRuntimeSettingsTools(deps: LeonToolDeps): SdkMcpToolDefinit
   const runtimeSettings = defineTool(
     deps,
     'runtime_settings',
+    { ownerWord: 'none' },
     'Read-only. Which Claude model, fast mode and effort each part of Bullpen runs with (Leon, coordinators, the self-deploy reviewer, Tess, the audit, blog drafts, the live check). Use it to tell Kevin whether fast mode is on. Nothing here can be changed from chat.',
     {},
     async () => JSON.stringify(runtimePartsTable()),

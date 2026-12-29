@@ -38,6 +38,7 @@ export function buildSelfDeployStatusTool(deps: LeonToolDeps): SdkMcpToolDefinit
   return defineTool(
     deps,
     'self_deploy_status',
+    { ownerWord: 'none' },
     "Read Keg's record of Bullpen's own self-deploys (newest first: state, ticket, commit, release, health watch, approved), which tickets Bullpen still holds parked for Kevin's keg-stamper approval, and what the release reviewer found when it refused a whole-main release. Read-only. Check it before telling Kevin a self-deploy is still waiting for him.",
     SELF_DEPLOY_STATUS_SHAPE,
     async (input) => {

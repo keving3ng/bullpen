@@ -173,6 +173,7 @@ function buildDirectiveTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const create = defineTool(
     deps,
     'create_directive',
+    { ownerWord: 'direct_directive' },
     "Record Kevin's ask as a direct directive (only while handling his message), or propose a standing rule (inactive until Kevin replies /approve <id>).",
     CREATE_DIRECTIVE_SHAPE,
     async (input) => createDirectiveForTurn(deps, input),
@@ -181,6 +182,7 @@ function buildDirectiveTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const list = defineTool(
     deps,
     'list_directives',
+    { ownerWord: 'none' },
     'List directives (active only by default).',
     LIST_DIRECTIVES_SHAPE,
     async (input) => JSON.stringify(listDirectives(deps.db, input.active_only).map(directiveForLeon)),
@@ -193,6 +195,7 @@ function buildServiceStatusTool(deps: LeonToolDeps): SdkMcpToolDefinition {
   return defineTool(
     deps,
     'service_status',
+    { ownerWord: 'none' },
     "Read a project's deployed service health: from Keg when Bullpen has a per-service token, otherwise from the project's own health URL (detail.source is health_url). Minted-only services need no token for this; never ask Kevin to add one.",
     SERVICE_STATUS_SHAPE,
     async (input) => {
@@ -221,6 +224,7 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
   return defineTool(
     deps,
     'ask_kevin',
+    { ownerWord: 'none' },
     'Ask Kevin a question on Telegram. The question is one short line in plain words, with no file names, paths or commit hashes. When the answer is a choice, pass the choices in `options` (they become buttons he taps) and do not list them in the question. Does not wait: his answer arrives later as a message in this conversation; hold that line of work until then. To offer a start of a Ready ticket, pass it in `ticket` with the options "Start now" and "Not now" (or "Add to the queue"): his answer covers exactly that ticket as it reads now. A "Start now" or "Add to the queue" answer to any question without `ticket` starts and queues no protected or outside ticket.',
     ASK_KEVIN_SHAPE,
     async (input) => {
@@ -290,6 +294,7 @@ function buildAskKevinSeriesTool(deps: LeonToolDeps): SdkMcpToolDefinition {
   return defineTool(
     deps,
     'ask_kevin_series',
+    { ownerWord: 'none' },
     'Ask Kevin 2-5 related questions as ONE Telegram message: it shows the first question with its buttons, steps to the next on each tap ("2 of 3"), and ends as a one-line summary of his answers. Use it whenever you have more than one question at once (a new idea\'s questions, several pending decisions), instead of several ask_kevin calls. Every question needs 2-4 options. Send no message before or after it about the questions: the message stands alone, and each tap is acknowledged by the message itself. His answers arrive later as one message starting "Kevin tapped". Not for blocked-ticket questions (ask_kevin with ticket).',
     ASK_KEVIN_SERIES_SHAPE,
     async (input) => {
@@ -335,6 +340,7 @@ function buildNotifyKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
   return defineTool(
     deps,
     'notify_kevin',
+    { ownerWord: 'none' },
     'Write a short entry in Kevin\'s log, in plain words with no file names, paths or commit hashes (Bullpen strips them). It does not message him: he opens the log on purpose. Only for an exception (something broke) or a standing rule that acted. Say what it is about with tickets (the ids) or cause: Bullpen builds the dedupe key from that, so a repeat about the same tickets or cause within 24 h is dropped however it is worded. Anything Kevin must act on goes through ask_kevin with options instead. Not for chat or progress.',
     NOTIFY_KEVIN_SHAPE,
     async (input) => {
@@ -363,6 +369,7 @@ function buildDecisionQueueTool(deps: LeonToolDeps): SdkMcpToolDefinition {
   return defineTool(
     deps,
     'decision_queue',
+    { ownerWord: 'none' },
     "Kevin's decision queue (BULLPEN-174): decisions (questions and approval requests) waiting that he has not seen yet (he sees one at a time when he taps Ready), how many log entries are new since he last opened his log, and decisions open on his screen. Check it before asking: do not ask again what waits there, and do not talk to him about items he has not seen.",
     {},
     async () => fenceUntrusted('leon', JSON.stringify(queueView(deps.db, (deps.now ?? (() => new Date()))()))),
@@ -398,6 +405,7 @@ function buildUsageStatusTool(deps: LeonToolDeps): SdkMcpToolDefinition {
   return defineTool(
     deps,
     'usage_status',
+    { ownerWord: 'none' },
     'Claude subscription usage as the pacer sees it: time band, latest window readings (utilization 0-1, resetsAt in Unix seconds), any pause, its last dispatch decision, the weekly pace in plain words (weekly), and the active five-hour target Kevin set with its end time (fiveHourTarget, null when none), the usage telemetry state (telemetry: normal with fresh readings; degraded when readings are missing or stale, so the pacer uses recorded-run estimates, fewer runs and important work first; exhausted when a limit is reached), and the backup billing used when the subscription has no room (backupBilling: the API credit and OpenRouter switches and this month\'s spend; only Kevin\'s /apicredit and /openrouter change them), and ChatGPT\'s five-hour and weekly limits as last read by the leftover job (chatgpt: usedPercent 0-100, resetsAt and readAt in UTC, null before the first reading). The job reads them only while it is running and on, so say how old readAt is, and a percentage whose resetsAt has passed no longer applies.',
     USAGE_STATUS_SHAPE,
     async () => usageStatusJson(deps.pacer.status(), deps.failoverLine?.(), lastReading(deps.db)),

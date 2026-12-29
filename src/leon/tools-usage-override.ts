@@ -25,6 +25,7 @@ export function buildUsageOverrideTools(deps: LeonToolDeps): SdkMcpToolDefinitio
   const offer = defineTool(
     deps,
     'offer_usage_override',
+    { ownerWord: 'none' },
     'Offer Kevin one tap to start tickets despite the usage limit. Use it when dispatch was refused for usage and the tickets are worth starting anyway; never ask him to type ticket ids. Bullpen writes the list from the ticket titles and attaches the button. His tap, or his typed "start those despite the limit" afterwards, is what allows the override: then dispatch each ticket with override_usage. Sending the offer allows nothing by itself.',
     OFFER_USAGE_OVERRIDE_SHAPE,
     async (input) => {

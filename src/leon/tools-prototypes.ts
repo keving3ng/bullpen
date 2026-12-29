@@ -31,6 +31,7 @@ export function buildPrototypeTools(deps: LeonToolDeps, keg: Pick<KegPrototypesC
   const propose = defineTool(
     deps,
     'propose_prototype',
+    { ownerWord: 'propose_prototype' },
     `Ask Keg to build a new prototype from a four-field brief (stack is always ${PROTOTYPE_STACK}). Only while handling Kevin's own message. Kevin approves Keg's copy in keg-stamper; nothing is built before that.`,
     PROPOSE_SHAPE,
     async (input) => {
@@ -50,6 +51,7 @@ export function buildPrototypeTools(deps: LeonToolDeps, keg: Pick<KegPrototypesC
   const drop = defineTool(
     deps,
     'drop_prototype',
+    { ownerWord: 'drop_prototype' },
     'Retire a prototype. Works only when Kevin\'s message right now is exactly "drop <name>"; otherwise ask him to send that. Its data is kept and keg-stamper offers a restore.',
     NAME_SHAPE,
     async (input) => {
@@ -61,6 +63,7 @@ export function buildPrototypeTools(deps: LeonToolDeps, keg: Pick<KegPrototypesC
   const list = defineTool(
     deps,
     'list_prototypes',
+    { ownerWord: 'none' },
     'List the prototypes Bullpen knows about. Each active one is the project proto-<name>: file changes Kevin asks for as tickets there.',
     {},
     async () => JSON.stringify(listPrototypes(deps.db).map(({ name, state }) => ({ name, state, project: `proto-${name}` }))),

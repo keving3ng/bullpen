@@ -59,6 +59,7 @@ export function buildActTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const act = defineTool(
     deps,
     'act_and_tell',
+    { ownerWord: 'hold' },
     'Do a reversible step you recommend, then tell Kevin in one line with an Undo button (works for 24 hours). Step: hold a ticket (only while handling a message from Kevin, like hold_ticket). Refused for anything that stays with Kevin (security or decision labels, a ticket already on hold); then ask with ask_kevin. Never for anything irreversible, security-core, money or public.',
     ACT_AND_TELL_SHAPE,
     async (input) => {
@@ -72,6 +73,7 @@ export function buildActTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const recent = defineTool(
     deps,
     'recent_steps',
+    { ownerWord: 'none' },
     'Send Kevin one message with every act_and_tell step of the last 24 hours, each with its Undo button. Use it when Kevin asks what Bullpen did.',
     {},
     async () => sendRecentSteps(deps),

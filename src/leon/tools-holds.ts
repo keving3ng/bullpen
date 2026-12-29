@@ -76,6 +76,7 @@ export function buildHoldTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const hold = defineTool(
     deps,
     'hold_ticket',
+    { ownerWord: ['hold', 'rehold'] },
     'Hold a ticket so nothing dispatches it (your dispatch, the heartbeat, Tess). Only while handling a message from Kevin in which he asks to hold, pause or wait on it. until: HH:MM local when he names a time. A hold Kevin set with /hold cannot be changed here.',
     HOLD_TICKET_SHAPE,
     async (input) => {
@@ -96,6 +97,7 @@ export function buildHoldTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const release = defineTool(
     deps,
     'release_hold',
+    { ownerWord: 'release_hold' },
     "Release a hold you set with hold_ticket. Only while handling a message from Kevin in which he lifts it, naming the ticket id; a hold Kevin set with /hold only he can release (/release <ticket>).",
     RELEASE_HOLD_SHAPE,
     async (input) => {
@@ -115,6 +117,7 @@ export function buildHoldTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const list = defineTool(
     deps,
     'list_holds',
+    { ownerWord: 'none' },
     'List tickets on hold now (ticket, reason, who set it, until). Expired holds are not listed.',
     LIST_HOLDS_SHAPE,
     async () => fenceUntrusted('leon', JSON.stringify(listActiveHolds(deps.db, new Date()).map((held) => holdJson(held, deps.tz)))),
