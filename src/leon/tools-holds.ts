@@ -55,7 +55,8 @@ export function refuseOutsideKevinTurn(deps: LeonToolDeps, tool: HoldTool, ticke
 function refuseUnsaidRelease(deps: LeonToolDeps, tool: HoldTool, ticket: string): string | undefined {
   const origin = deps.turn.current();
   if (answerAllows(origin, 'release', ticket) && unaskedTurnSays(origin, { action: tool === 'hold_ticket' ? 'rehold' : 'release', ticket, prefixes: deps.projects.map(ticketPrefixOf) })) return undefined;
-  const reason = `Kevin's answer did not say to release it: ask him to type "release ${ticket}"`;
+  const wording = tool === 'hold_ticket' ? 'hold' : 'release';
+  const reason = `Kevin's answer did not say to release it: ask him to type "${wording} ${ticket}"`;
   appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', ticket, payload: { tool, reason } });
   return `refused: ${reason}`;
 }

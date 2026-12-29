@@ -1545,7 +1545,7 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
   takes only his tap on such a `Start now` button or his typed `start <ticket>`; a typed `Start now` reply approves no
   protected start. `Add to the queue` answers are bound the same way (`add_to_queue`): without the stored text, or after an edit,
   nothing is recorded and Bullpen asks him again per ticket with the current text. Kevin's own typed `start <ticket>` and
-  queue instructions work when they name each ticket id (`queue POUR-5`, `add POUR-5 and POUR-6 to the queue`); a typed message that matched no question and does not say so starts, queues and releases nothing (BULLPEN-731).
+  queue instructions work when they name each ticket id (`queue POUR-5`, `add POUR-5 and POUR-6 to the queue`); a typed message that matched no question and neither says so nor is a bare yes naming the ticket queues and releases nothing, and starts no unapproved outside ticket (BULLPEN-731).
   BULLPEN-456: an answer (a tapped button, a typed yes or no, or an option typed exactly) counts only for the tickets
   its question was about, and allows only what was chosen. `Start now` starts and queues, `Add to the queue` only
   queues, a "no" or an option that waits starts nothing on that ticket for the rest of the turn, a release option releases a hold, and only an option that closes a ticket

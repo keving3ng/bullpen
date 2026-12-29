@@ -3,7 +3,8 @@ import type { WorkbenchTicket } from './clients/workbench.js';
 export const TRUSTED_START_CREATORS: readonly string[] = ['human', 'claude-mac'];
 export const HUMAN_HELD_LABELS: readonly string[] = ['human-step', 'human-only', 'human', 'security', 'security-core', 'design-choice', 'decision', 'hold', 'on-hold'];
 
-export function hasHumanHold(ticket: Pick<WorkbenchTicket, 'labels' | 'labelsUnreadable'>): boolean {
+export function hasHumanHold(ticket: Pick<WorkbenchTicket, 'labels' | 'labelsUnreadable' | 'heldForHuman'>): boolean {
+  if ((ticket.heldForHuman ?? []).length > 0) return true;
   return ticket.labelsUnreadable === true || !Array.isArray(ticket.labels) || ticket.labels.some((label) => HUMAN_HELD_LABELS.includes(label.trim().toLowerCase()));
 }
 
@@ -17,6 +18,5 @@ export function hasTrustedText({ createdBy, textEditedBy, textEditedByAuthentica
 }
 
 export function isTrustedCreatorStart(ticket: Pick<WorkbenchTicket, 'createdBy' | 'createdByAuthenticated' | 'labels' | 'labelsUnreadable' | 'projectId' | 'heldForHuman'>): boolean {
-  const heldByWorkbench = (ticket.heldForHuman ?? []).length > 0;
-  return hasTrustedCreator(ticket) && !hasHumanHold(ticket) && !heldByWorkbench;
+  return hasTrustedCreator(ticket) && !hasHumanHold(ticket);
 }

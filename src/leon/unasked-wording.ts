@@ -5,15 +5,20 @@ export type UnaskedAction = 'start' | 'queue' | 'release' | 'rehold';
 
 const LEAD = String.raw`(?:(?:yes|yep|yeah|ok|okay|sure) )?(?:please )?(?:go ahead and )?`;
 const NOW = String.raw`(?: (?:now|right now|immediately|today))?(?: please)?`;
-const IDS = String.raw`#ticket(?: (?:and )?#ticket)*`;
-const QUEUE_INSTRUCTION = new RegExp(`^${LEAD}(?:queue(?: up)?|approve|add|put) ${IDS}(?: (?:to|for|in|on) the queue)?${NOW}$`);
+const AND = String.raw`(?: (?:and |& )?)`;
+const IDS = `#ticket(?:${AND}#ticket)*`;
+const TO_QUEUE = String.raw` (?:to|for|in|on) (?:the )?queue`;
+const QUEUE_INSTRUCTION = new RegExp(`^${LEAD}(?:(?:queue(?: up)?|approve) ${IDS}(?:${TO_QUEUE})?|(?:add|put) ${IDS}${TO_QUEUE})${NOW}$`);
 const RELEASE_INSTRUCTION = new RegExp(
-  `^${LEAD}(?:(?:release|lift|unblock|unhold|resume|remove)(?: the hold on)? #ticket|take #ticket off hold)${NOW}$`,
+  `^${LEAD}(?:(?:release|unblock|unhold|un hold|resume) ${IDS}|(?:release|lift|remove) (?:the )?hold (?:on|from) ${IDS}|take ${IDS} off (?:of )?hold)${NOW}$`,
 );
-const HOLD_WORD = /\b(?:hold|pause|wait)\b/i;
+
+function reholdInstruction(ticket: string): RegExp {
+  return new RegExp(String.raw`^(?:please )?(?:hold|pause|keep) ${ticket}(?![\w-])`, 'i');
+}
 
 function instructs(text: string, action: UnaskedAction, ticket: string): boolean {
-  if (action === 'rehold') return HOLD_WORD.test(text);
+  if (action === 'rehold') return reholdInstruction(ticket).test(text.trim());
   if (negatesOrDefers(text)) return false;
   if (isStartInstruction(text, ticket)) return true;
   if (action === 'queue') return QUEUE_INSTRUCTION.test(idsAsTokens(text));
