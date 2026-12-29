@@ -1333,6 +1333,7 @@ test('BULLPEN-760: a pause that could not be read never lets a release submit, a
     ['unread before the submit', { autonomy: [true, true, failed], beside: true }, /could not read whether autonomy is paused/],
     ['read again before the submit', { autonomy: [true, true, failed, true], beside: true }, undefined],
   ];
+  const keptAlive = setInterval(() => undefined, HOUR_MS);
   for (const [name, options, reason] of cases) {
     const h = setup(options);
     await h.beats(1);
@@ -1342,6 +1343,7 @@ test('BULLPEN-760: a pause that could not be read never lets a release submit, a
     if (reason === undefined) assert.equal(ended, undefined, name);
     else assert.match(String(ended?.payload['reason']), reason, name);
   }
+  clearInterval(keptAlive);
 });
 
 test('BULLPEN-163: shutdown while a release runs before Keg accepts it stops it, revokes its credential, and ends it', async () => {
