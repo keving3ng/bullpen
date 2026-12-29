@@ -42,10 +42,10 @@ test('pullViewFromJson reads state, merge and refs', () => {
 });
 
 test('failed checks and statuses are named; pending and passing ones are not', () => {
-  assert.deepEqual(failedCheckRuns({ check_runs: [
+  assert.deepEqual(failedCheckRuns([
     { name: 'keg-config Test', conclusion: 'failure' }, { name: 'lint', conclusion: 'success' }, { name: 'slow', conclusion: null },
-  ] }), ['keg-config Test']);
-  assert.deepEqual(failedStatuses({ statuses: [{ context: 'ci', state: 'error' }, { context: 'ok', state: 'success' }, { context: 'p', state: 'pending' }] }), ['ci']);
+  ]), ['keg-config Test']);
+  assert.deepEqual(failedStatuses([{ context: 'ci', state: 'error' }, { context: 'ok', state: 'success' }, { context: 'p', state: 'pending' }]), ['ci']);
 });
 
 test('the reader sends the token only as a Bearer header to api.github.com and never echoes error bodies', async () => {
@@ -67,7 +67,7 @@ test('directMainCommits walks first parents from head to base and names commits 
   const [base, viaPr, direct] = ['a'.repeat(40), 'b'.repeat(40), 'c'.repeat(40)];
   const parents: Record<string, string> = { [direct]: viaPr, [viaPr]: base };
   const fakeFetch = (async (url: string) => {
-    const match = /commits\/([0-9a-f]{40})(\/pulls)?$/.exec(url);
+    const match = /commits\/([0-9a-f]{40})(\/pulls)?(?:\?|$)/.exec(url);
     const sha = match?.[1] ?? '';
     if (match?.[2] !== undefined) {
       const pulls = sha === viaPr ? [{ merged_at: '2026-12-05T00:00:00Z', merge_commit_sha: viaPr, base: { ref: 'main' } }] : [];
@@ -181,7 +181,7 @@ function privateRepoFetch(answers: { runs: unknown; jobs?: unknown; status?: unk
     if (path.includes('/check-runs')) return new Response('', { status: 403 });
     if (path.includes('/actions/artifacts')) return Response.json({ artifacts: answers.artifacts ?? [] });
     if (path.includes('/jobs')) return answers.jobs === 403 ? new Response('', { status: 403 }) : Response.json({ jobs: answers.jobs ?? [] });
-    if (path.endsWith('/status')) return Response.json({ statuses: answers.status ?? [] });
+    if (path.includes('/status?')) return Response.json({ statuses: answers.status ?? [] });
     assert.ok(path.includes('/actions/runs?head_sha='), path);
     return answers.runs === 403 ? new Response('', { status: 403 }) : Response.json(answers.runs);
   }) as typeof fetch;
@@ -229,4 +229,54 @@ test('BULLPEN-655: when check runs answer 403, the ui-smoke proof comes from the
   for (const [name, answers, expected] of unread) {
     await assert.rejects(githubUiSmokeProof({ fetch: privateRepoFetch(answers) }, SLUG, PRIVATE_SHA, 'token'), expected, name);
   }
+});
+
+function pagedFetch(pages: Record<string, unknown[][]>, keys: Record<string, string>, asked: string[] = []): typeof fetch {
+  return (async (input: string | URL | Request) => {
+    const url = new URL(String(input));
+    const name = Object.keys(pages).find((suffix) => url.pathname.endsWith(suffix));
+    assert.ok(name !== undefined, url.href);
+    asked.push(`${name} ${url.searchParams.get('page') ?? ''}`);
+    const page = Number(url.searchParams.get('page') ?? '1');
+    const items = pages[name]?.[page - 1] ?? [];
+    const key = keys[name];
+    const next = page < (pages[name]?.length ?? 0) ? { link: `<${url.href}>; rel="next"` } : undefined;
+    return Response.json(key === undefined ? items : { [key]: items }, next === undefined ? {} : { headers: next });
+  }) as typeof fetch;
+}
+
+const LIST_KEYS = { '/check-runs': 'check_runs', '/status': 'statuses', '/actions/runs': 'workflow_runs', '/jobs': 'jobs', '/actions/artifacts': 'artifacts' };
+
+test('BULLPEN-761: failed checks, statuses and jobs on a second page are reported', async () => {
+  const passed = Array.from({ length: 100 }, (_, index) => ({ name: `ok-${index}`, conclusion: 'success' }));
+  const checks = pagedFetch({ '/check-runs': [passed, [{ name: 'late', conclusion: 'failure' }]], '/status': [[{ context: 'early', state: 'error' }], [{ context: 'late-status', state: 'failure' }]] }, LIST_KEYS);
+  assert.deepEqual(await createGitHubPullReader({ fetch: checks }).readChecks(SLUG, PRIVATE_SHA, 'token'), { failed: ['late', 'early', 'late-status'] });
+
+  const actions = pagedFetch({ '/actions/runs': [[{ id: 1, name: 'one', conclusion: 'success' }], [{ id: 2, name: 'two', conclusion: null }]], '/jobs': [passed, [{ name: 'late-job', conclusion: 'failure' }]], '/status': [[]] }, LIST_KEYS);
+  const refusingCheckRuns = (async (input: string, init: RequestInit) => (input.includes('/check-runs') ? new Response('', { status: 403 }) : actions(input, init))) as typeof fetch;
+  assert.deepEqual(await createGitHubPullReader({ fetch: refusingCheckRuns }).readChecks(SLUG, PRIVATE_SHA, 'token'), { failed: ['late-job', 'late-job'] });
+});
+
+test('BULLPEN-761: open pull requests on both pages are listed, and a list that never ends is an error', async () => {
+  const reader = createGitHubPullReader({ fetch: pagedFetch({ '/pulls': [[{ number: 1 }], [{ number: 2 }]] }, {}) });
+  assert.deepEqual(await reader.openPullUrls(SLUG, 'b', 'token'), [1, 2].map((number) => `https://github.com/keving3ng/jonas-config/pull/${number}`));
+  const endless = createGitHubPullReader({ fetch: pagedFetch({ '/pulls': Array.from({ length: 1_000 }, () => [{ number: 1 }]) }, {}) });
+  await assert.rejects(endless.openPullUrls(SLUG, 'b', 'token'), /lists more for .*\/pulls than/);
+});
+
+test('BULLPEN-761: a deployment on the second page counts', async () => {
+  const fetchPages = pagedFetch({ '/deployments': [[{ id: 1 }], [{ id: 2 }]], '/1/statuses': [[{ state: 'failure' }]], '/2/statuses': [[{ state: 'success' }]] }, {});
+  assert.equal(await githubDeploymentProblem({ fetch: fetchPages }, SLUG, PRIVATE_SHA, 'token'), undefined);
+});
+
+test('BULLPEN-761: ui-smoke jobs and screenshots are found on later pages, and reading stops once both are', async () => {
+  const artifact = (id: number, headSha: string): unknown => ({ id, name: 'ui-smoke', workflow_run: { id, head_sha: headSha, head_branch: 'main' } });
+  const asked: string[] = [];
+  const fetchPages = pagedFetch({
+    '/check-runs': [[{ id: 1, status: 'completed', conclusion: 'failure' }], [{ id: 2, status: 'completed', conclusion: 'success' }]],
+    '/actions/artifacts': [[artifact(9, 'd'.repeat(40))], [artifact(8, PRIVATE_SHA)], [artifact(7, 'e'.repeat(40))], [artifact(6, 'f'.repeat(40))]],
+  }, LIST_KEYS, asked);
+  const url = (id: number): string => `https://github.com/keving3ng/jonas-config/actions/runs/${id}/artifacts/${id}`;
+  assert.deepEqual(await githubUiSmokeProof({ fetch: fetchPages }, SLUG, PRIVATE_SHA, 'token'), { kind: 'passed', after: url(8), before: url(7) });
+  assert.deepEqual(asked.filter((line) => line.startsWith('/actions/artifacts')), ['/actions/artifacts 1', '/actions/artifacts 2', '/actions/artifacts 3']);
 });

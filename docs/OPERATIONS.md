@@ -1177,8 +1177,8 @@ pull request of a PR-mode project. Docs projects and `none` projects are never c
    runs answer 403) must have passed and its `ui-smoke`
    artifact (screenshots of every route at two widths, and `report.json`) must still be kept, polled like a push
    deploy (every minute, up to 15 minutes; the newest run of the job decides, a failed one blocks at once, and a
-   GitHub server error or timeout is retried until the deadline; a refusal such as 401, 403 or 404 blocks at once). Only
-   the newest 100 kept `ui-smoke` artifacts are read, and the before is taken from branch `main`. This wait starts after the push deploy wait, so one check
+   GitHub server error or timeout is retried until the deadline; a refusal such as 401, 403 or 404 blocks at once). The
+   kept `ui-smoke` artifacts are read newest first, page by page, until both pictures are found, and the before is taken from branch `main`. This wait starts after the push deploy wait, so one check
    of a push project with both can take about 30 minutes. Read with the project's own GitHub token,
    which needs Actions read. The pass note links that artifact as the after and main's previous kept one as the
    before. Bullpen does not download them or send them to Kevin.

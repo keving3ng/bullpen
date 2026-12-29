@@ -1,12 +1,11 @@
 import { isRecord } from '../errors.js';
+import { allItems } from './github-pages.js';
 import { slugText } from './github-pulls.js';
 import type { RepoSlug } from './github-pulls.js';
 
 const GITHUB_API = 'https://api.github.com';
 const GITHUB_TIMEOUT_MS = 15_000;
 const HTTP_NOT_FOUND = 404;
-const PAGE_SIZE = 100;
-const MAX_PAGES = 50;
 
 export interface RepoView {
   defaultBranch: string;
@@ -62,20 +61,12 @@ export function createGitHubBranchReader(fetchFn: typeof fetch, slug: RepoSlug, 
     headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}`, 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'bullpen' },
     signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS),
   });
-  const bodyOf = async (response: Response, path: string): Promise<unknown> => {
+  const checked = (response: Response, path: string): Response => {
     if (!response.ok) throw new Error(`GitHub HTTP ${response.status} for ${root}${path.split('?')[0]}`);
-    return response.json();
+    return response;
   };
-  const get = async (path: string): Promise<unknown> => bodyOf(await request(path), path);
-  const getAll = async (path: string, what: string): Promise<unknown[]> => {
-    const all: unknown[] = [];
-    for (let page = 1; page <= MAX_PAGES; page += 1) {
-      const items = listOf(await get(`${path}${path.includes('?') ? '&' : '?'}per_page=${PAGE_SIZE}&page=${page}`), what);
-      all.push(...items);
-      if (items.length < PAGE_SIZE) return all;
-    }
-    throw new Error(`GitHub lists more than ${MAX_PAGES * PAGE_SIZE} ${what} for ${root}`);
-  };
+  const get = async (path: string): Promise<unknown> => checked(await request(path), path).json();
+  const getAll = async (path: string): Promise<unknown[]> => allItems(async (page) => checked(await request(page), page), path);
   const headFilter = (branch: string): string => encodeURIComponent(`${slug.owner}:${branch}`);
   const branchPath = (branch: string): string => `/branches/${encodeURIComponent(branch)}`;
 
@@ -85,7 +76,7 @@ export function createGitHubBranchReader(fetchFn: typeof fetch, slug: RepoSlug, 
       return { defaultBranch: textAt(raw, 'default_branch'), archived: isRecord(raw) && raw['archived'] === true };
     },
     async branches() {
-      return (await getAll('/branches', 'branches')).map((raw) => ({ name: textAt(raw, 'name'), sha: textAt(recordAt(raw, 'commit'), 'sha') }));
+      return (await getAll('/branches')).map((raw) => ({ name: textAt(raw, 'name'), sha: textAt(recordAt(raw, 'commit'), 'sha') }));
     },
     async isProtected(branch) {
       const raw = await get(branchPath(branch));
@@ -103,12 +94,12 @@ export function createGitHubBranchReader(fetchFn: typeof fetch, slug: RepoSlug, 
       const path = `/compare/${encodeURIComponent(base)}...${encodeURIComponent(sha)}?per_page=1`;
       const response = await request(path);
       if (response.status === HTTP_NOT_FOUND) return false;
-      const raw = await bodyOf(response, path);
+      const raw = await checked(response, path).json();
       if (!isRecord(raw) || typeof raw['ahead_by'] !== 'number') throw new Error('GitHub compare response has no ahead_by');
       return raw['ahead_by'] === 0;
     },
     async mergedPulls(branch, base) {
-      const pulls = await getAll(`/pulls?state=closed&head=${headFilter(branch)}&base=${encodeURIComponent(base)}`, 'closed pull requests');
+      const pulls = await getAll(`/pulls?state=closed&head=${headFilter(branch)}&base=${encodeURIComponent(base)}`);
       return pulls.flatMap((raw) => {
         const head = recordAt(raw, 'head');
         const fromHere = isRecord(head['repo']) && textAt(head['repo'], 'full_name').toLowerCase() === slugText(slug).toLowerCase();

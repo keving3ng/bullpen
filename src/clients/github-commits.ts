@@ -1,4 +1,5 @@
 import { isRecord } from '../errors.js';
+import { GITHUB_PAGE_SIZE } from './github-pages.js';
 import { slugText } from './github-pulls.js';
 import type { RepoSlug } from './github-pulls.js';
 
@@ -12,18 +13,23 @@ export interface CommitQuery {
   path?: string;
 }
 
+export interface NewestCommits {
+  own: string[];
+  newest: number;
+}
+
 function ownCommits(raw: unknown): string[] {
   if (!Array.isArray(raw)) throw new Error('GitHub commit list is not a list');
   return raw.flatMap((commit) => (isRecord(commit) && typeof commit['sha'] === 'string' && Array.isArray(commit['parents']) && commit['parents'].length < 2
     ? [commit['sha']] : []));
 }
 
-export async function listOwnCommits(fetchFn: typeof fetch, { slug, token, until, path }: CommitQuery): Promise<string[]> {
-  const query = new URLSearchParams({ sha: 'main', until, per_page: '100', ...(path === undefined ? {} : { path }) });
+export async function listNewestOwnCommits(fetchFn: typeof fetch, { slug, token, until, path }: CommitQuery): Promise<NewestCommits> {
+  const query = new URLSearchParams({ sha: 'main', until, per_page: String(GITHUB_PAGE_SIZE), ...(path === undefined ? {} : { path }) });
   const response = await fetchFn(`${GITHUB_API}/repos/${slugText(slug)}/commits?${query.toString()}`, {
     headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'user-agent': 'bullpen-okr' },
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
   if (!response.ok) throw new Error(`GitHub commit list failed with ${response.status}`);
-  return ownCommits(await response.json());
+  return { own: ownCommits(await response.json()), newest: GITHUB_PAGE_SIZE };
 }

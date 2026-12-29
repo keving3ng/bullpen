@@ -1,4 +1,6 @@
 import { isRecord } from '../errors.js';
+import { allItems, pagedItems } from './github-pages.js';
+import type { GitHubRequest } from './github-pages.js';
 
 const GITHUB_HOST = 'github.com';
 const GITHUB_API = 'https://api.github.com';
@@ -7,8 +9,6 @@ const SLUG_SEGMENT = /^[A-Za-z0-9_.-]+$/;
 const PR_NUMBER = /^[1-9]\d{0,9}$/;
 const FAILED_CHECK_CONCLUSIONS = new Set(['failure', 'timed_out', 'cancelled', 'action_required', 'startup_failure', 'stale']);
 const FAILED_STATUS_STATES = new Set(['failure', 'error']);
-const CHECK_RUNS_PAGE_SIZE = 100;
-const ACTIONS_PAGE_SIZE = 100;
 const FORBIDDEN = 403;
 
 export interface RepoSlug {
@@ -52,9 +52,8 @@ export function firstParentOf(raw: unknown): string | undefined {
   return isRecord(first) ? stringAt(first, 'sha') : undefined;
 }
 
-export function isPullMergeCommit(raw: unknown, sha: string): boolean {
-  if (!Array.isArray(raw)) throw new Error('GitHub commit pulls response is not a list');
-  return raw.some((pull) => isRecord(pull)
+export function isPullMergeCommit(pulls: unknown[], sha: string): boolean {
+  return pulls.some((pull) => isRecord(pull)
     && typeof pull['merged_at'] === 'string'
     && stringAt(pull, 'merge_commit_sha') === sha
     && isRecord(pull['base']) && stringAt(pull['base'], 'ref') === 'main');
@@ -143,10 +142,9 @@ export function pullViewFromJson(raw: unknown): PullView {
   };
 }
 
-export function failedCheckRuns(raw: unknown): string[] {
-  if (!isRecord(raw) || !Array.isArray(raw['check_runs'])) throw new Error('GitHub check-runs response has no check_runs');
+export function failedCheckRuns(runs: unknown[]): string[] {
   const failed: string[] = [];
-  for (const run of raw['check_runs']) {
+  for (const run of runs) {
     if (!isRecord(run)) continue;
     const conclusion = stringAt(run, 'conclusion');
     if (conclusion !== undefined && FAILED_CHECK_CONCLUSIONS.has(conclusion)) failed.push(stringAt(run, 'name') ?? 'check');
@@ -154,10 +152,9 @@ export function failedCheckRuns(raw: unknown): string[] {
   return failed;
 }
 
-export function failedStatuses(raw: unknown): string[] {
-  if (!isRecord(raw) || !Array.isArray(raw['statuses'])) throw new Error('GitHub status response has no statuses');
+export function failedStatuses(statuses: unknown[]): string[] {
   const failed: string[] = [];
-  for (const status of raw['statuses']) {
+  for (const status of statuses) {
     if (!isRecord(status)) continue;
     const state = stringAt(status, 'state');
     if (state !== undefined && FAILED_STATUS_STATES.has(state)) failed.push(stringAt(status, 'context') ?? 'status');
@@ -173,32 +170,31 @@ export interface GitHubPullReaderOptions {
 export function createGitHubPullReader(options: GitHubPullReaderOptions): GitHubPullReader {
   return {
     async readPull(ref, token) {
-      return pullViewFromJson(await githubGetter(options, token)(`/repos/${slugText(ref.slug)}/pulls/${ref.number}`));
+      return pullViewFromJson(await jsonAt(githubRequester(options, token), `/repos/${slugText(ref.slug)}/pulls/${ref.number}`));
     },
     async readChecks(slug, sha, token) {
       if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error('head sha is not a commit id');
-      const get = githubGetter(options, token);
-      const runs = await failedRunsOf(get, slug, sha);
-      const statuses = failedStatuses(await get(`/repos/${slugText(slug)}/commits/${sha}/status`));
+      const request = githubRequester(options, token);
+      const runs = await failedRunsOf(request, slug, sha);
+      const statuses = failedStatuses(await allItems(request, `/repos/${slugText(slug)}/commits/${sha}/status`, 'statuses'));
       return { failed: [...runs, ...statuses] };
     },
     async directMainCommits(slug, base, head, token) {
       if (!SHA_PATTERN.test(base) || !SHA_PATTERN.test(head)) throw new Error('main heads are not commit ids');
-      const get = githubGetter(options, token);
+      const request = githubRequester(options, token);
       const direct: string[] = [];
       let sha: string | undefined = head;
       for (let steps = 0; sha !== base; steps += 1) {
         if (sha === undefined || steps >= MAX_MAIN_WALK) throw new Error(`main's history from ${head} does not reach ${base} within ${MAX_MAIN_WALK} commits`);
         if (!SHA_PATTERN.test(sha)) throw new Error('GitHub returned a parent that is not a commit id');
         const path = `/repos/${slugText(slug)}/commits/${sha}`;
-        if (!isPullMergeCommit(await get(`${path}/pulls`), sha)) direct.push(sha);
-        sha = firstParentOf(await get(path));
+        if (!isPullMergeCommit(await allItems(request, `${path}/pulls`), sha)) direct.push(sha);
+        sha = firstParentOf(await jsonAt(request, path));
       }
       return direct;
     },
     async openPullUrls(slug, head, token) {
-      const listed = await githubGetter(options, token)(`/repos/${slugText(slug)}/pulls?state=open&head=${encodeURIComponent(`${slug.owner}:${head}`)}`);
-      if (!Array.isArray(listed)) throw new Error('GitHub pull list is not a list');
+      const listed = await allItems(githubRequester(options, token), `/repos/${slugText(slug)}/pulls?state=open&head=${encodeURIComponent(`${slug.owner}:${head}`)}`);
       return listed.map((pull) => pullUrlOf({ slug, number: openedPullNumber(pull) }));
     },
   };
@@ -261,9 +257,7 @@ class GitHubHttpError extends Error {
   }
 }
 
-type GitHubGet = (path: string) => Promise<unknown>;
-
-function githubGetter(options: GitHubPullReaderOptions, token: string): GitHubGet {
+function githubRequester(options: GitHubPullReaderOptions, token: string): GitHubRequest {
   const api = options.apiUrl ?? GITHUB_API;
   return async (path) => {
     const response = await options.fetch(`${api}${path}`, {
@@ -272,8 +266,12 @@ function githubGetter(options: GitHubPullReaderOptions, token: string): GitHubGe
       signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS),
     });
     if (!response.ok) throw new GitHubHttpError(response.status, path);
-    return response.json();
+    return response;
   };
+}
+
+async function jsonAt(request: GitHubRequest, path: string): Promise<unknown> {
+  return (await request(path)).json();
 }
 
 function isForbidden(error: unknown): boolean {
@@ -285,70 +283,63 @@ interface ActionsRun {
   jobs: Record<string, unknown>[];
 }
 
-function recordsAt(raw: unknown, key: string): Record<string, unknown>[] {
-  if (!isRecord(raw) || !Array.isArray(raw[key])) throw new Error(`GitHub Actions response has no ${key}`);
-  return raw[key].filter(isRecord);
-}
-
-async function actionsRunsOf(get: GitHubGet, slug: RepoSlug, sha: string): Promise<ActionsRun[]> {
+async function actionsRunsOf(request: GitHubRequest, slug: RepoSlug, sha: string): Promise<ActionsRun[]> {
   const base = `/repos/${slugText(slug)}/actions/runs`;
-  const runs = recordsAt(await get(`${base}?head_sha=${sha}&per_page=${ACTIONS_PAGE_SIZE}`), 'workflow_runs');
+  const runs = (await allItems(request, `${base}?head_sha=${sha}`, 'workflow_runs')).filter(isRecord);
   const read: ActionsRun[] = [];
   for (const run of runs) {
     const id = run['id'];
     if (typeof id !== 'number' || !Number.isSafeInteger(id)) throw new Error('GitHub Actions run has no id');
-    read.push({ run, jobs: recordsAt(await get(`${base}/${id}/jobs?per_page=${ACTIONS_PAGE_SIZE}`), 'jobs') });
+    read.push({ run, jobs: (await allItems(request, `${base}/${id}/jobs`, 'jobs')).filter(isRecord) });
   }
   return read;
 }
 
 function failedActionsNames({ run, jobs }: ActionsRun): string[] {
-  const failedJobs = failedCheckRuns({ check_runs: jobs });
-  return failedJobs.length > 0 ? failedJobs : failedCheckRuns({ check_runs: [run] });
+  const failedJobs = failedCheckRuns(jobs);
+  return failedJobs.length > 0 ? failedJobs : failedCheckRuns([run]);
 }
 
-async function failedRunsOf(get: GitHubGet, slug: RepoSlug, sha: string): Promise<string[]> {
+async function failedRunsOf(request: GitHubRequest, slug: RepoSlug, sha: string): Promise<string[]> {
   try {
-    return failedCheckRuns(await get(`/repos/${slugText(slug)}/commits/${sha}/check-runs?per_page=${CHECK_RUNS_PAGE_SIZE}`));
+    return failedCheckRuns(await allItems(request, `/repos/${slugText(slug)}/commits/${sha}/check-runs`, 'check_runs'));
   } catch (error) {
     if (!isForbidden(error)) throw error;
   }
-  return (await actionsRunsOf(get, slug, sha)).flatMap(failedActionsNames);
+  return (await actionsRunsOf(request, slug, sha)).flatMap(failedActionsNames);
 }
 
-async function uiSmokeChecksOf(get: GitHubGet, slug: RepoSlug, sha: string): Promise<Record<string, unknown>[]> {
+async function uiSmokeChecksOf(request: GitHubRequest, slug: RepoSlug, sha: string): Promise<Record<string, unknown>[]> {
   try {
-    const raw = await get(`/repos/${slugText(slug)}/commits/${sha}/check-runs?check_name=${UI_SMOKE_NAME}&per_page=${CHECK_RUNS_PAGE_SIZE}`);
-    return (isRecord(raw) && Array.isArray(raw['check_runs']) ? raw['check_runs'] : []).filter(isRecord);
+    return (await allItems(request, `/repos/${slugText(slug)}/commits/${sha}/check-runs?check_name=${UI_SMOKE_NAME}`, 'check_runs')).filter(isRecord);
   } catch (error) {
     if (!isForbidden(error)) throw error;
   }
-  return (await actionsRunsOf(get, slug, sha)).flatMap(({ jobs }) => jobs.filter((job) => job['name'] === UI_SMOKE_NAME));
+  return (await actionsRunsOf(request, slug, sha)).flatMap(({ jobs }) => jobs.filter((job) => job['name'] === UI_SMOKE_NAME));
 }
 
 const DEPLOYED_STATES: readonly string[] = ['success', 'inactive'];
-const DEPLOYMENTS_PAGE_SIZE = 10;
 
 export async function githubDeploymentProblem(options: GitHubPullReaderOptions, slug: RepoSlug, sha: string, token: string): Promise<string | undefined> {
-  const get = githubGetter(options, token);
+  const request = githubRequester(options, token);
   if (!/^[0-9a-f]{40}$/.test(sha)) return `${sha} is not a full commit`;
   const base = `/repos/${slugText(slug)}/deployments`;
-  const deployments = await get(`${base}?sha=${sha}&per_page=${DEPLOYMENTS_PAGE_SIZE}`);
-  if (!Array.isArray(deployments) || deployments.length === 0) return `GitHub records no deployment of commit ${sha}`;
+  let found = false;
   let latest = 'none';
-  for (const deployment of deployments) {
+  for await (const deployment of pagedItems(request, `${base}?sha=${sha}`)) {
+    found = true;
     const id = isRecord(deployment) ? deployment['id'] : undefined;
     if (typeof id !== 'number' || !Number.isSafeInteger(id)) continue;
-    const statuses = await get(`${base}/${id}/statuses?per_page=1`);
+    const statuses = await jsonAt(request, `${base}/${id}/statuses?per_page=1`);
     const state = Array.isArray(statuses) && isRecord(statuses[0]) ? statuses[0]['state'] : undefined;
     if (typeof state === 'string' && DEPLOYED_STATES.includes(state)) return undefined;
     if (typeof state === 'string') latest = state;
   }
+  if (!found) return `GitHub records no deployment of commit ${sha}`;
   return `GitHub shows no successful deployment of commit ${sha} (latest state: ${latest})`;
 }
 
 export const UI_SMOKE_NAME = 'ui-smoke';
-const ARTIFACTS_PAGE_SIZE = 100;
 
 export type UiSmokeProof =
   | { kind: 'passed'; after: string; before: string | undefined }
@@ -361,36 +352,34 @@ interface ArtifactView {
   headBranch: string | undefined;
 }
 
-function artifactsOf(raw: unknown, slug: RepoSlug): ArtifactView[] {
-  const list = isRecord(raw) && Array.isArray(raw['artifacts']) ? raw['artifacts'] : [];
-  const views: ArtifactView[] = [];
-  for (const item of list) {
-    if (!isRecord(item) || item['name'] !== UI_SMOKE_NAME || item['expired'] === true) continue;
-    const run = isRecord(item['workflow_run']) ? item['workflow_run'] : {};
-    const id = item['id'];
-    const runId = run['id'];
-    if (typeof id !== 'number' || !Number.isSafeInteger(id) || typeof runId !== 'number' || !Number.isSafeInteger(runId)) continue;
-    views.push({
-      url: `https://github.com/${slugText(slug)}/actions/runs/${runId}/artifacts/${id}`,
-      headSha: stringAt(run, 'head_sha')?.toLowerCase(),
-      headBranch: stringAt(run, 'head_branch'),
-    });
-  }
-  return views;
+function keptArtifactOf(item: unknown, slug: RepoSlug): ArtifactView | undefined {
+  if (!isRecord(item) || item['name'] !== UI_SMOKE_NAME || item['expired'] === true) return undefined;
+  const run = isRecord(item['workflow_run']) ? item['workflow_run'] : {};
+  const id = item['id'];
+  const runId = run['id'];
+  if (typeof id !== 'number' || !Number.isSafeInteger(id) || typeof runId !== 'number' || !Number.isSafeInteger(runId)) return undefined;
+  return {
+    url: `https://github.com/${slugText(slug)}/actions/runs/${runId}/artifacts/${id}`,
+    headSha: stringAt(run, 'head_sha')?.toLowerCase(),
+    headBranch: stringAt(run, 'head_branch'),
+  };
 }
 
 export async function githubUiSmokeProof(options: GitHubPullReaderOptions, slug: RepoSlug, sha: string, token: string): Promise<UiSmokeProof> {
   if (!SHA_PATTERN.test(sha)) return { kind: 'failed', reason: `${sha} is not a full commit` };
-  const get = githubGetter(options, token);
-  const checks = await uiSmokeChecksOf(get, slug, sha);
+  const request = githubRequester(options, token);
+  const checks = await uiSmokeChecksOf(request, slug, sha);
   const newest = checks.reduce<Record<string, unknown> | undefined>((best, check) => (typeof check['id'] === 'number' && (best === undefined || check['id'] > (best['id'] as number)) ? check : best), undefined);
   if (newest === undefined) return { kind: 'pending', reason: `GitHub shows no ${UI_SMOKE_NAME} job for commit ${sha} yet` };
   if (newest['status'] !== 'completed') return { kind: 'pending', reason: `the ${UI_SMOKE_NAME} job for commit ${sha} has not finished` };
   if (newest['conclusion'] !== 'success') return { kind: 'failed', reason: `the ${UI_SMOKE_NAME} job for commit ${sha} did not pass (${String(newest['conclusion'])})` };
-  const artifacts = artifactsOf(await get(`/repos/${slugText(slug)}/actions/artifacts?name=${UI_SMOKE_NAME}&per_page=${ARTIFACTS_PAGE_SIZE}`), slug);
-  const index = artifacts.findIndex((artifact) => artifact.headSha === sha);
-  const after = artifacts[index];
+  let after: string | undefined;
+  for await (const item of pagedItems(request, `/repos/${slugText(slug)}/actions/artifacts?name=${UI_SMOKE_NAME}`, 'artifacts')) {
+    const artifact = keptArtifactOf(item, slug);
+    if (artifact === undefined) continue;
+    if (artifact.headSha === sha) after ??= artifact.url;
+    else if (after !== undefined && artifact.headBranch === 'main') return { kind: 'passed', after, before: artifact.url };
+  }
   if (after === undefined) return { kind: 'pending', reason: `GitHub keeps no ${UI_SMOKE_NAME} screenshots for commit ${sha}` };
-  const before = artifacts.slice(index + 1).find((artifact) => artifact.headBranch === 'main' && artifact.headSha !== sha);
-  return { kind: 'passed', after: after.url, before: before?.url };
+  return { kind: 'passed', after, before: undefined };
 }
