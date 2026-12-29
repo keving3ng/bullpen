@@ -2,132 +2,550 @@
   "no-restricted-globals": {
     "ticket": "BULLPEN-112",
     "files": {
-      "src/app.ts": 2,
-      "src/coordinator/awaiting-deploy.ts": 2,
-      "src/coordinator/pr-watch.ts": 1,
-      "src/coordinator/resource-guard.ts": 2,
-      "src/coordinator/supervisor.ts": 3,
-      "src/healing/healer.ts": 1,
-      "src/messaging/notifier.ts": 1,
-      "src/messaging/stale-asks.ts": 1,
-      "src/messaging/typing-indicator.ts": 2,
-      "src/prototypes/sync.ts": 1,
-      "src/rotation/first-run.ts": 1,
-      "src/telegram.ts": 1,
-      "src/web/stream.ts": 2
+      "src/app.ts": {
+        "sleepUnref": 1,
+        "waitAtMost": 1
+      },
+      "src/coordinator/awaiting-deploy.ts": {
+        "AwaitingDeploys.start": 2
+      },
+      "src/coordinator/pr-watch.ts": {
+        "PrWatches.start": 1
+      },
+      "src/coordinator/resource-guard.ts": {
+        "ResourceGuard.start": 1,
+        "BoundedWorker.call": 1
+      },
+      "src/coordinator/supervisor.ts": {
+        "Supervisor.endAttempt": 1,
+        "Supervisor.workClaimed": 1,
+        "Supervisor.armDeadline": 1
+      },
+      "src/healing/healer.ts": {
+        "Healer.start": 1
+      },
+      "src/messaging/notifier.ts": {
+        "runPendingResend": 1
+      },
+      "src/messaging/stale-asks.ts": {
+        "runStaleAskSweep": 1
+      },
+      "src/messaging/typing-indicator.ts": {
+        "createTypingIndicator": 2
+      },
+      "src/prototypes/sync.ts": {
+        "runPrototypeSync": 1
+      },
+      "src/rotation/first-run.ts": {
+        "unrefTimeout": 1
+      },
+      "src/telegram.ts": {
+        "waitFor": 1
+      },
+      "src/web/stream.ts": {
+        "EventStream.startLoop": 2
+      }
     }
   },
   "bullpen/no-swallowed-read": {
     "ticket": "BULLPEN-760",
     "files": {
-      "src/app.ts": 4,
-      "src/async.ts": 2,
-      "src/clients/github-pulls.ts": 2,
-      "src/clients/health-url.ts": 1,
-      "src/clients/keg.ts": 1,
-      "src/clients/output-world.ts": 1,
-      "src/clients/workbench-artifacts.ts": 1,
-      "src/clients/workbench.ts": 4,
-      "src/config.ts": 5,
-      "src/coordinator/attempt.ts": 1,
-      "src/coordinator/awaiting-deploy.ts": 4,
-      "src/coordinator/claim-lease.ts": 2,
-      "src/coordinator/dep-cache.ts": 1,
-      "src/coordinator/deploy-retry.ts": 1,
-      "src/coordinator/finalize.ts": 2,
-      "src/coordinator/guarded-push.ts": 1,
-      "src/coordinator/live-check.ts": 8,
-      "src/coordinator/live-delivery.ts": 4,
-      "src/coordinator/live-screenshot.ts": 1,
-      "src/coordinator/pr-delivery.ts": 3,
-      "src/coordinator/pr-watch.ts": 1,
-      "src/coordinator/presentation.ts": 1,
-      "src/coordinator/proc-ops.ts": 2,
-      "src/coordinator/reporter/agent.ts": 1,
-      "src/coordinator/reporter/beckwith.ts": 1,
-      "src/coordinator/reporter/collect.ts": 2,
-      "src/coordinator/resource-guard.ts": 6,
-      "src/coordinator/result.ts": 2,
-      "src/coordinator/resume-delivery.ts": 1,
-      "src/coordinator/run-commands.ts": 1,
-      "src/coordinator/run-replay.ts": 1,
-      "src/coordinator/run-report.ts": 1,
-      "src/coordinator/self-deploy-handoff.ts": 1,
-      "src/coordinator/supervisor.ts": 9,
-      "src/creator-auth.ts": 1,
-      "src/dispatch-authority.ts": 1,
-      "src/documents/digest.ts": 1,
-      "src/factory/switch.ts": 1,
-      "src/handoffs.ts": 2,
-      "src/healing/build.ts": 1,
-      "src/healing/conditions.ts": 1,
-      "src/healing/healer.ts": 1,
-      "src/healing/probes.ts": 5,
-      "src/health.ts": 2,
-      "src/history/flow.ts": 1,
-      "src/history/records.ts": 1,
-      "src/leftover/tick.ts": 1,
-      "src/leon/agent.ts": 1,
-      "src/leon/dependency-unblock.ts": 2,
-      "src/leon/question-gate.ts": 1,
-      "src/leon/ticket-decisions.ts": 1,
-      "src/leon/tools.ts": 1,
-      "src/messaging/ask-series.ts": 1,
-      "src/messaging/boardroom-asks.ts": 1,
-      "src/messaging/brief.ts": 10,
-      "src/messaging/decision-queue.ts": 2,
-      "src/messaging/log-owner.ts": 1,
-      "src/messaging/notifier.ts": 3,
-      "src/messaging/stale-notices.ts": 1,
-      "src/messaging/topics.ts": 1,
-      "src/messaging/typing-indicator.ts": 1,
-      "src/office/snapshot-push.ts": 4,
-      "src/office/world-details-push.ts": 2,
-      "src/office/world-feed-push.ts": 2,
-      "src/outage-retry.ts": 2,
-      "src/project-lifecycle.ts": 1,
-      "src/release/approval-rate.ts": 1,
-      "src/release/confirm.ts": 1,
-      "src/release/job.ts": 9,
-      "src/release/judge.ts": 1,
-      "src/release/test-memory.ts": 1,
-      "src/release/urgent-stop.ts": 1,
-      "src/reports/patterns.ts": 1,
-      "src/reroute/router.ts": 2,
-      "src/rotation/rotate.ts": 2,
-      "src/scheduler/auto-dispatch.ts": 1,
-      "src/scheduler/heartbeat.ts": 7,
-      "src/scheduler/push-health.ts": 1,
-      "src/scheduler/scheduler.ts": 1,
-      "src/secrets.ts": 2,
-      "src/selfdeploy/await-outcome.ts": 1,
-      "src/selfdeploy/plain-notes.ts": 1,
-      "src/selfdeploy/reviewer-billing.ts": 1,
-      "src/selfdeploy/reviewer-usage.ts": 1,
-      "src/selfdeploy/reviewer.ts": 1,
-      "src/selfdeploy/run.ts": 4,
-      "src/selfdeploy/submit.ts": 1,
-      "src/selfdeploy/unreachable.ts": 1,
-      "src/stale-waits.ts": 2,
-      "src/store/docs-check.ts": 1,
-      "src/store/runs.ts": 1,
-      "src/store/ticket-versions.ts": 1,
-      "src/telegram.ts": 3,
-      "src/ticket-starts.ts": 2,
-      "src/triage/capability-ledger.ts": 1,
-      "src/triage/recorded-answers.ts": 1,
-      "src/triage/runner.ts": 2,
-      "src/usage/failover-switches.ts": 1,
-      "src/usage/model-calls.ts": 1,
-      "src/usage/override-offers.ts": 1,
-      "src/usage/pacer.ts": 2,
-      "src/usage/probe.ts": 2,
-      "src/usage/turn-cost.ts": 2,
-      "src/usage/usage-rows.ts": 1,
-      "src/web/botkit-routes.ts": 1,
-      "src/web/overview.ts": 1,
-      "src/web/stream.ts": 2,
-      "src/workbench-outbox.ts": 1
+      "src/app.ts": {
+        "waitAtMost": 1,
+        "record": 1,
+        "questionCheckClient": 1,
+        "RestartableLoop.start": 1
+      },
+      "src/async.ts": {
+        "SerialQueue.run": 1,
+        "reportSafely": 1
+      },
+      "src/clients/github-pulls.ts": {
+        "repoSlugOf": 1,
+        "parsePullUrl": 1
+      },
+      "src/clients/health-url.ts": {
+        "healthUrlStatus": 1
+      },
+      "src/clients/keg.ts": {
+        "createKegRequester": 1
+      },
+      "src/clients/output-world.ts": {
+        "post": 1
+      },
+      "src/clients/workbench-artifacts.ts": {
+        "createWorkbenchArtifactUploader": 1
+      },
+      "src/clients/workbench.ts": {
+        "place": 1,
+        "changesWorkType": 1,
+        "workbenchRequest": 1,
+        "stillClaimable": 1
+      },
+      "src/config.ts": {
+        "isValidTimeZone": 1,
+        "isHttpsUrl": 1,
+        "isValidSchedule": 1,
+        "isNetList": 1,
+        "parseProjectsJson": 1
+      },
+      "src/coordinator/attempt.ts": {
+        "killProcessGroup": 1
+      },
+      "src/coordinator/awaiting-deploy.ts": {
+        "AwaitingDeploys.logQuietly": 1,
+        "AwaitingDeploys.editParkNotice": 1,
+        "AwaitingDeploys.titleOf": 1,
+        "diffOf": 1
+      },
+      "src/coordinator/claim-lease.ts": {
+        "ClaimLease.sendHeartbeat": 1,
+        "ClaimLease.claimOrRecover": 1
+      },
+      "src/coordinator/dep-cache.ts": {
+        "rootInstallScripts": 1
+      },
+      "src/coordinator/deploy-retry.ts": {
+        "retrySafely": 1
+      },
+      "src/coordinator/finalize.ts": {
+        "releasedOrRetryable": 1,
+        "wroteWait": 1
+      },
+      "src/coordinator/guarded-push.ts": {
+        "keep": 1
+      },
+      "src/coordinator/live-check.ts": {
+        "liveOriginOf": 1,
+        "healthReasonsOf": 1,
+        "readCapped": 1,
+        "liveUrlFor": 1,
+        "LiveCheckGate.prototypeOrigin": 1,
+        "LiveCheckGate.healthReasonsBefore": 1,
+        "LiveCheckGate.safeScreenshot": 1,
+        "LiveCheckGate.pruneOld": 1
+      },
+      "src/coordinator/live-delivery.ts": {
+        "LiveDelivery.changedPaths": 1,
+        "LiveDelivery.workbenchHandoff": 1,
+        "LiveDelivery.mayRerunDeploy": 1,
+        "LiveDelivery.commitOnMain": 1
+      },
+      "src/coordinator/live-screenshot.ts": {
+        "allowedTarget": 1
+      },
+      "src/coordinator/pr-delivery.ts": {
+        "PrDelivery.queueFix": 1,
+        "PrDelivery.finishWatch": 2
+      },
+      "src/coordinator/pr-watch.ts": {
+        "PrWatches.checkAll": 1
+      },
+      "src/coordinator/presentation.ts": {
+        "readChoice": 1
+      },
+      "src/coordinator/proc-ops.ts": {
+        "readOrUndefined": 1,
+        "writeOomScoreAdj": 1
+      },
+      "src/coordinator/reporter/agent.ts": {
+        "tryStart": 1
+      },
+      "src/coordinator/reporter/beckwith.ts": {
+        "BeckwithPlacement.place": 1
+      },
+      "src/coordinator/reporter/collect.ts": {
+        "readNote": 1,
+        "attempt": 1
+      },
+      "src/coordinator/resource-guard.ts": {
+        "adjust": 1,
+        "ResourceGuard.cmdlineBounded": 1,
+        "ResourceGuard.notifyBounded": 1,
+        "ResourceGuard.safeRecord": 1,
+        "containerMemoryLimit": 1,
+        "signal": 1
+      },
+      "src/coordinator/result.ts": {
+        "readCoordinatorJson": 1,
+        "isMissing": 1
+      },
+      "src/coordinator/resume-delivery.ts": {
+        "isOnRemote": 1
+      },
+      "src/coordinator/run-commands.ts": {
+        "scriptsIn": 1
+      },
+      "src/coordinator/run-replay.ts": {
+        "applyOnce": 1
+      },
+      "src/coordinator/run-report.ts": {
+        "tell": 1
+      },
+      "src/coordinator/self-deploy-handoff.ts": {
+        "SelfDeployHandoff.isStillParked": 1
+      },
+      "src/coordinator/supervisor.ts": {
+        "Supervisor.placeOnBeckwith": 1,
+        "Supervisor.hasBranchToken": 1,
+        "Supervisor.fetchOverflowKey": 1,
+        "Supervisor.didNotLand": 1,
+        "Supervisor.noteEndVersion": 1,
+        "Supervisor.claim": 1,
+        "Supervisor.ruleAllows": 1,
+        "Supervisor.minterTokenIfAny": 1,
+        "Supervisor.logDocsGap": 1
+      },
+      "src/creator-auth.ts": {
+        "trySave": 1
+      },
+      "src/dispatch-authority.ts": {
+        "openSubticketsOf": 1
+      },
+      "src/documents/digest.ts": {
+        "updateInPlace": 1
+      },
+      "src/factory/switch.ts": {
+        "isFactoryOn": 1
+      },
+      "src/handoffs.ts": {
+        "postBrief": 1,
+        "endIfOver": 1
+      },
+      "src/healing/build.ts": {
+        "readOne": 1
+      },
+      "src/healing/conditions.ts": {
+        "detect": 1
+      },
+      "src/healing/healer.ts": {
+        "Healer.safeRecord": 1
+      },
+      "src/healing/probes.ts": {
+        "cgroupMemoryUsage": 2,
+        "diskUsage": 1,
+        "httpReachable": 2
+      },
+      "src/health.ts": {
+        "safeDbOk": 1,
+        "safeJobReports": 1
+      },
+      "src/history/flow.ts": {
+        "evidenceOf": 1
+      },
+      "src/history/records.ts": {
+        "bodyData": 1
+      },
+      "src/leftover/tick.ts": {
+        "runClaim": 1
+      },
+      "src/leon/agent.ts": {
+        "reloadEnv": 1
+      },
+      "src/leon/dependency-unblock.ts": {
+        "unblockProject": 1,
+        "unblockSafely": 1
+      },
+      "src/leon/question-gate.ts": {
+        "sentBackToLeon": 1
+      },
+      "src/leon/ticket-decisions.ts": {
+        "createTicketAnswerHandler": 1
+      },
+      "src/leon/tools.ts": {
+        "titleOrUndefined": 1
+      },
+      "src/messaging/ask-series.ts": {
+        "handleSeriesTap": 1
+      },
+      "src/messaging/boardroom-asks.ts": {
+        "loadApproveToken": 1
+      },
+      "src/messaging/brief.ts": {
+        "readyCountOrUndefined": 1,
+        "staleWaitsOrUndefined": 1,
+        "flowOrEmpty": 1,
+        "dependenciesOrEmpty": 1,
+        "missingKegTokensOrEmpty": 1,
+        "selfDeploysOrUndefined": 1,
+        "unshownQuietRestarts": 1,
+        "stillWaiting": 1,
+        "sendSummary": 1,
+        "capabilityLineOf": 1
+      },
+      "src/messaging/decision-queue.ts": {
+        "tryEdit": 1,
+        "briefStillDue": 1
+      },
+      "src/messaging/log-owner.ts": {
+        "openTicketForSameGiveUp": 1
+      },
+      "src/messaging/notifier.ts": {
+        "resolvedTopic": 1,
+        "updateInPlace": 1,
+        "parsePending": 1
+      },
+      "src/messaging/stale-notices.ts": {
+        "withdrawnSafely": 1
+      },
+      "src/messaging/topics.ts": {
+        "screenshotSent": 1
+      },
+      "src/messaging/typing-indicator.ts": {
+        "report": 1
+      },
+      "src/office/snapshot-push.ts": {
+        "putSnapshot": 1,
+        "logFailure": 1,
+        "readSecret": 1,
+        "buildSnapshot": 1
+      },
+      "src/office/world-details-push.ts": {
+        "readSecret": 1,
+        "send": 1
+      },
+      "src/office/world-feed-push.ts": {
+        "log": 1,
+        "readSecret": 1
+      },
+      "src/outage-retry.ts": {
+        "retryOutageFailures": 2
+      },
+      "src/project-lifecycle.ts": {
+        "requeueRow": 1
+      },
+      "src/release/approval-rate.ts": {
+        "recordSelfDeploys": 1
+      },
+      "src/release/confirm.ts": {
+        "stateIfEligible": 1
+      },
+      "src/release/job.ts": {
+        "sendBackHeldOrNull": 1,
+        "ReleaseJob.leftoverIds": 1,
+        "ReleaseJob.joinedLiveCandidate": 1,
+        "ReleaseJob.ticketsAtLines": 1,
+        "ReleaseJob.holdBlamed": 1,
+        "ReleaseJob.kegAnswers": 1,
+        "ReleaseJob.statusOrGone": 1,
+        "ReleaseJob.landedFor": 1,
+        "ReleaseJob.revoke": 1
+      },
+      "src/release/judge.ts": {
+        "createCloseJudge": 1
+      },
+      "src/release/test-memory.ts": {
+        "hasTestMemory": 1
+      },
+      "src/release/urgent-stop.ts": {
+        "UrgentStop.tellKevin": 1
+      },
+      "src/reports/patterns.ts": {
+        "refreshFixLinks": 1
+      },
+      "src/reroute/router.ts": {
+        "tryComment": 1,
+        "actGuarded": 1
+      },
+      "src/rotation/rotate.ts": {
+        "failureTicket": 1,
+        "checkDue": 1
+      },
+      "src/scheduler/auto-dispatch.ts": {
+        "inactiveWorkbenchProjects": 1
+      },
+      "src/scheduler/heartbeat.ts": {
+        "outagesOf": 1,
+        "readStoredState": 1,
+        "slotMeasures": 1,
+        "notStartedMeasure": 1,
+        "wakeLeon": 1,
+        "runUnblockDependencies": 1,
+        "runHandoffRefresh": 1
+      },
+      "src/scheduler/push-health.ts": {
+        "fileRollback": 1
+      },
+      "src/scheduler/scheduler.ts": {
+        "Scheduler.dueFireTime": 1
+      },
+      "src/secrets.ts": {
+        "send": 1,
+        "healthState": 1
+      },
+      "src/selfdeploy/await-outcome.ts": {
+        "pollOnce": 1
+      },
+      "src/selfdeploy/plain-notes.ts": {
+        "parseJson": 1
+      },
+      "src/selfdeploy/reviewer-billing.ts": {
+        "failedCall": 1
+      },
+      "src/selfdeploy/reviewer-usage.ts": {
+        "reviewerCall": 1
+      },
+      "src/selfdeploy/reviewer.ts": {
+        "parseJson": 1
+      },
+      "src/selfdeploy/run.ts": {
+        "isAncestor": 1,
+        "ticketRangeBaseOrUndefined": 1,
+        "kegReportsLooserRule": 1,
+        "diffStatOrUndefined": 1
+      },
+      "src/selfdeploy/submit.ts": {
+        "runningCommit": 1
+      },
+      "src/selfdeploy/unreachable.ts": {
+        "itemOf": 1
+      },
+      "src/stale-waits.ts": {
+        "bodyOf": 1,
+        "currentWaitRows": 1
+      },
+      "src/store/docs-check.ts": {
+        "readDocsCheckBase": 1
+      },
+      "src/store/runs.ts": {
+        "reasonFromRow": 1
+      },
+      "src/store/ticket-versions.ts": {
+        "reread": 1
+      },
+      "src/telegram.ts": {
+        "descriptionOf": 1,
+        "retryAfterOf": 1,
+        "poll": 1
+      },
+      "src/ticket-starts.ts": {
+        "readOpen": 1,
+        "deniedOrWaitingAtKeg": 1
+      },
+      "src/triage/capability-ledger.ts": {
+        "parseGaps": 1
+      },
+      "src/triage/recorded-answers.ts": {
+        "readsAsAnswered": 1
+      },
+      "src/triage/runner.ts": {
+        "decisionsFor": 1,
+        "commentsFor": 1
+      },
+      "src/usage/failover-switches.ts": {
+        "isCreditExhausted": 1
+      },
+      "src/usage/model-calls.ts": {
+        "logModelCall": 1
+      },
+      "src/usage/override-offers.ts": {
+        "parseJson": 1
+      },
+      "src/usage/pacer.ts": {
+        "parsePausePayload": 1,
+        "Pacer.runProbe": 1
+      },
+      "src/usage/probe.ts": {
+        "interruptQuietly": 1,
+        "readByUsageCall": 1
+      },
+      "src/usage/turn-cost.ts": {
+        "takeTotals": 1,
+        "saveTotals": 1
+      },
+      "src/usage/usage-rows.ts": {
+        "tell": 1
+      },
+      "src/web/botkit-routes.ts": {
+        "readJson": 1
+      },
+      "src/web/overview.ts": {
+        "asksKevin": 1
+      },
+      "src/web/stream.ts": {
+        "EventStream.ensureCursor": 1,
+        "EventStream.readPage": 1
+      },
+      "src/workbench-outbox.ts": {
+        "drainSafely": 1
+      }
+    }
+  },
+  "bullpen/no-hidden-swallowed-read": {
+    "ticket": "BULLPEN-774",
+    "files": {
+      "src/app.ts": {
+        "savedSecret": 1,
+        "getKey": 1,
+        "readAdminKey": 1
+      },
+      "src/audit/tickets.ts": {
+        "openTicket": 1
+      },
+      "src/coordinator/deploy-pause.ts": {
+        "deployPauseOf": 1
+      },
+      "src/coordinator/finalize.ts": {
+        "releasedWithBlocker": 1
+      },
+      "src/coordinator/repo-proposal.ts": {
+        "(top level)": 1
+      },
+      "src/coordinator/reporter/job-user.ts": {
+        "readStatus": 1
+      },
+      "src/coordinator/resource-guard.ts": {
+        "ResourceGuard.adjustOomScores": 1,
+        "ResourceGuard.cmdlineBounded": 1,
+        "ResourceGuard.notifyBounded": 1
+      },
+      "src/coordinator/result.ts": {
+        "(top level)": 12
+      },
+      "src/coordinator/run-replay.ts": {
+        "parsedRecord": 1
+      },
+      "src/coordinator/supervisor.ts": {
+        "Supervisor.readOverflowKey": 1,
+        "Supervisor.savedSecret": 1
+      },
+      "src/fs-ops.ts": {
+        "lstatOrMissing": 1
+      },
+      "src/keg-token-presence.ts": {
+        "readIfPresent": 1
+      },
+      "src/leftover/queue.ts": {
+        "claimUnlessRefused": 1
+      },
+      "src/leftover/runner.ts": {
+        "signedIn": 1
+      },
+      "src/leftover/users.ts": {
+        "readOrGone": 1
+      },
+      "src/release/confirm.ts": {
+        "judgeFromQueue": 1
+      },
+      "src/release/job.ts": {
+        "ReleaseJob.readTicket": 1,
+        "ReleaseJob.landedFor": 1
+      },
+      "src/scheduler/job-agenda.ts": {
+        "scheduleOf": 1
+      },
+      "src/selfdeploy/reviewer-usage.ts": {
+        "(top level)": 1
+      },
+      "src/selfdeploy/run.ts": {
+        "readAttempt": 1
+      },
+      "src/store/run-state.ts": {
+        "parsedJson": 1
+      },
+      "src/triage/apply.ts": {
+        "commentOrFalse": 1
+      }
     }
   }
 }

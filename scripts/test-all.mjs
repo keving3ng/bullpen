@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const SUITES = [
-  { name: 'mac (npm test)', command: 'npm', args: ['test'] },
+  { name: 'mac (npm test)', command: 'npm', args: ['test'], env: { BULLPEN_REQUIRE_BASELINE_COMPARE: '1' } },
   { name: 'linux (npm run test:linux)', command: 'npm', args: ['run', 'test:linux'] },
 ];
 const MS_PER_SECOND = 1000;
@@ -13,7 +13,7 @@ function outcomeOf(code, signal) {
   return signal === null ? `FAILED (exit ${code})` : `FAILED (${signal})`;
 }
 
-function runSuite({ name, command, args }) {
+function runSuite({ name, command, args, env = {} }) {
   const startedAt = Date.now();
   return new Promise((done) => {
     const chunks = [];
@@ -21,7 +21,7 @@ function runSuite({ name, command, args }) {
       const seconds = Math.round((Date.now() - startedAt) / MS_PER_SECOND);
       done({ name, passed, outcome, seconds, output: chunks.join('') });
     };
-    const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...env } });
     for (const stream of [child.stdout, child.stderr]) {
       stream.setEncoding('utf8');
       stream.on('data', (text) => chunks.push(text));
