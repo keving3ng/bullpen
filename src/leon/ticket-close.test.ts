@@ -24,6 +24,7 @@ function setup(status: string, refuse: (next: string) => boolean = () => false) 
   const db = openDatabase(':memory:');
   const ticket = { id: 'T-1', status, version: 1, labels: [] as string[] };
   const statuses: unknown[] = [];
+  const results: string[] = [];
   let stored: typeof BLOCKER | undefined = status === 'blocked' ? BLOCKER : undefined;
   const state = (): TicketState => ({ ticket: { ...ticket } as WorkbenchTicket, blocker: stored, ...(stored === undefined ? {} : { rawBlocker: stored }) });
   const deps: CloseDeps = {
@@ -39,6 +40,7 @@ function setup(status: string, refuse: (next: string) => boolean = () => false) 
         if (refuse(next)) throw new WorkbenchError('refused', 400);
         assert.ok(next === ticket.status || ALLOWED[ticket.status]?.includes(next), `strict refuses ${ticket.status} to ${next}`);
         statuses.push(next);
+        if (next === 'done') results.push(String(patch['result']));
         ticket.status = next;
         if ('blocker' in patch) stored = (patch['blocker'] ?? undefined) as typeof BLOCKER | undefined;
         ticket.version += 1;
@@ -47,7 +49,7 @@ function setup(status: string, refuse: (next: string) => boolean = () => false) 
     },
   };
   const close = (as: 'done' | 'cancelled'): Promise<void> => closeWithRecord(deps, state(), { status: as, actor: 'leon', reason: 'not needed' }, 'Reason.');
-  return { db, deps, ticket, statuses, close };
+  return { db, deps, ticket, statuses, results, close };
 }
 
 test('BULLPEN-650: closing and reopening only use status moves Workbench allows', async () => {
@@ -61,6 +63,22 @@ test('BULLPEN-650: closing and reopening only use status moves Workbench allows'
     await h.close(as);
     assert.equal(await reopenClosed(h.deps, 'T-1'), `T-1 reopened as ${from}`);
     assert.deepEqual(h.statuses, moves, `${from} ${as}`);
+  }
+});
+
+test('BULLPEN-650: a ticket Bullpen closes as done carries a full Proof block', async () => {
+  for (const [ending, change] of [
+    [undefined, 'n/a: closed by Bullpen without a coordinator run or release'],
+    ['Its work shipped in a Bullpen release.', 'n/a: Bullpen ran no check of its own when it closed this ticket'],
+  ] as const) {
+    const h = setup('blocked');
+    const closure = { status: 'done', actor: 'kevin', reason: 'not needed', ...(ending === undefined ? {} : { ending }) } as const;
+    await closeWithRecord(h.deps, await h.deps.workbench.getTicketState('T-1'), closure, 'Reason.');
+    const [prose = '', proof = ''] = String(h.results[0]).split('\n## Proof\n');
+    assert.match(prose, /^Closed by Bullpen/, change);
+    const lines = proof.split('\n');
+    assert.equal(lines[0], `change: ${change}`);
+    for (const name of ['slop', 'tests', 'red/green', 'ui', 'live', 'not verified']) assert.ok(lines.some((line) => line.startsWith(`${name}: `) && line.length > name.length + 2), `${change}: ${name}`);
   }
 });
 
