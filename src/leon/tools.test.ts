@@ -601,6 +601,12 @@ test('BULLPEN-69: an unapproved ticket from outside is dispatched only in Kevin\
   h.turn.begin({ kind: 'kevin_telegram', messageId: 4, text: 'work POUR-21', voice: true });
   assert.equal((await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-21' })).text, `refused: ${EXTERNAL_UNAPPROVED_REASON}`);
   h.turn.end();
+  for (const text of ['thanks', 'why is POUR-21 not started?', "don't work POUR-21", 'work POUR-20']) {
+    h.turn.begin({ kind: 'kevin_telegram', messageId: 6, text });
+    assert.equal((await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-21' })).text, `refused: ${EXTERNAL_UNAPPROVED_REASON}`, `BULLPEN-731: ${text}`);
+    h.turn.end();
+  }
+  assert.deepEqual(h.dispatched, []);
   h.turn.begin({ kind: 'kevin_telegram', messageId: 5, text: 'work POUR-21' });
   await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-21' });
   h.turn.end();
@@ -618,7 +624,10 @@ test('BULLPEN-211: only Kevin\'s typed message or tap adds tickets from outside 
   const cases: ReadonlyArray<readonly [TurnOrigin, string]> = [
     [{ kind: 'heartbeat' }, `refused: ${ADD_TO_QUEUE_TURN_REFUSAL}`],
     [{ kind: 'kevin_telegram', messageId: 1, text: 'add POUR-21 to the queue', voice: true }, `refused: ${ADD_TO_QUEUE_TURN_REFUSAL}`],
-    [{ kind: 'kevin_telegram', messageId: 2, text: 'add the audit fixes to the queue' }, 'POUR-21: added'],
+    [{ kind: 'kevin_telegram', messageId: 2, text: 'add POUR-21 to the queue' }, 'POUR-21: added'],
+    [{ kind: 'kevin_telegram', messageId: 7, text: 'add the audit fixes to the queue' }, 'POUR-21: not added: Kevin\'s message did not say to queue this ticket by its id'],
+    [{ kind: 'kevin_telegram', messageId: 8, text: 'thanks' }, 'POUR-21: not added: Kevin\'s message did not say to queue this ticket by its id'],
+    [{ kind: 'kevin_telegram', messageId: 9, text: 'did you add POUR-21 to the queue?' }, 'POUR-21: not added: Kevin\'s message did not say to queue this ticket by its id'],
     [{ kind: 'kevin_telegram', messageId: 3, text: 'Add to the queue', tapped: true, answered: { tickets: ['POUR-21'], offer }, outsideAnswer: 'Add to the queue' }, 'POUR-21: added'],
   ];
   for (const [origin, reply] of cases) {
@@ -1996,6 +2005,12 @@ test('in Kevin\'s turn hold_ticket holds (with until) and release_hold releases,
   assert.equal(hold?.reason, 'hold on the kickoff');
   assert.equal(hold?.setBy, 'leon');
   assert.ok(hold?.untilIso !== undefined && new Date(hold.untilIso).getTime() > Date.now());
+  assert.match((await call(h, 'release_hold', { ticket: 'VIVI-73' })).text, /^refused: Kevin's answer did not say to release it/, 'BULLPEN-731: a message that does not say to release it');
+  h.turn.end();
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 6, text: 'thanks' });
+  assert.match((await call(h, 'release_hold', { ticket: 'VIVI-73' })).text, /^refused: Kevin's answer did not say to release it/, 'BULLPEN-731: thanks');
+  h.turn.end();
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 7, text: 'release VIVI-73' });
   const released = await call(h, 'release_hold', { ticket: 'VIVI-73' });
   assert.equal(released.text, 'released: VIVI-73');
   assert.equal((await call(h, 'release_hold', { ticket: 'VIVI-73' })).text, 'no active hold on VIVI-73');

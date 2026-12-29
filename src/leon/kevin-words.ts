@@ -15,7 +15,7 @@ export function asksOrQuotes(text: string): boolean {
   return OPENS_AS_QUOTE.test(text) || text.includes('?');
 }
 
-function ticketIds(text: string): Set<string> {
+export function ticketIds(text: string): Set<string> {
   return new Set((text.match(TICKET_ID) ?? []).map((id) => id.toUpperCase()));
 }
 

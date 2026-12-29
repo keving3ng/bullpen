@@ -25,6 +25,7 @@ import { fenceUntrusted } from '../untrusted.js';
 import { mayOverrideUsage, mayOverrideUsageFor, OVERRIDE_REFUSAL } from '../usage/override.js';
 import { defineTool, LEON_ACTOR, requireManagedTicket, resolveProject } from './tool-kit.js';
 import { isTypedByKevin } from './turn-context.js';
+import { unaskedTurnSays } from './unasked-wording.js';
 import type { AnsweredQuestion, TurnOrigin } from './turn-context.js';
 import type { LeonToolDeps } from './tool-kit.js';
 
@@ -190,7 +191,7 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const addToQueue = defineTool(
     deps,
     'add_to_queue',
-    'Record Kevin\'s approval of Ready tickets from outside so the heartbeat starts them in its normal cycle (every brake still applies), instead of dispatching them by hand. Only while handling his own typed message or his tap on "Add to the queue" or "Start now" (after "Start now", dispatch them too). The approval holds for each ticket as it reads now: an edit to its text needs his approval again.',
+    'Record Kevin\'s approval of Ready tickets from outside so the heartbeat starts them in its normal cycle (every brake still applies), instead of dispatching them by hand. Only while handling his own typed message that says to queue or start each ticket by its id, or his tap on "Add to the queue" or "Start now" (after "Start now", dispatch them too). The approval holds for each ticket as it reads now: an edit to its text needs his approval again.',
     ADD_TO_QUEUE_SHAPE,
     async (input) => {
       const origin = deps.turn.current();
@@ -205,7 +206,7 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       }
       const lines: string[] = [];
       for (const id of new Set(input.tickets.map((ticket) => ticket.trim().toUpperCase()))) {
-        lines.push(answerAllows(origin, 'queue', id) ? await addOneToQueue(deps, id, origin) : refuseUnansweredQueue(deps, origin, id));
+        lines.push(answerAllows(origin, 'queue', id) && unaskedTurnSays(origin, 'queue', id) ? await addOneToQueue(deps, id, origin) : refuseUnansweredQueue(deps, origin, id));
       }
       return lines.join('\n');
     },
@@ -250,7 +251,7 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       const typedStart = origin.kind === 'kevin_telegram' && origin.tapped !== true && isStartInstruction(origin.text, ticket.id, deps.projects.map(ticketPrefixOf));
       const boundStart = answered?.option === START_NOW_OPTION && covered && answered.tickets.length === 1 && (offer !== undefined || typedStart);
       const otherTap = answered !== undefined && !boundStart;
-      const unapproved = autonomous || otherTap || (origin.kind === 'kevin_telegram' && origin.voice === true);
+      const unapproved = autonomous || otherTap || !unaskedTurnSays(origin, 'start', ticket.id) || (origin.kind === 'kevin_telegram' && origin.voice === true);
       const externalRefusal = unapproved ? refuseUnapprovedExternalTicket(deps.db, ticket, cutover, deps.selfTrustedCreators) : undefined;
       if (externalRefusal !== undefined) return refuseDispatch(deps, project.name, ticket.id, externalRefusal);
       const subtickets = (await openSubticketsOf(deps.workbench, project.workbenchProject, [ticket])).get(ticket.id.toUpperCase()) ?? [];
@@ -343,9 +344,11 @@ function waitingAnswer(answered: AnsweredQuestion | undefined): string | undefin
 }
 
 function refuseUnansweredQueue(deps: LeonToolDeps, origin: TurnOrigin, ticket: string): string {
-  const reason = answerNames(origin, ticket)
+  const unnamed = `ask him to type "queue ${ticket}"`;
+  const answered = answerNames(origin, ticket)
     ? `Kevin's answer was not "${ADD_TO_QUEUE_OPTION}" or "${START_NOW_OPTION}": ask him with those options`
-    : `Kevin's answer was not about this ticket: ask him to type "queue ${ticket}"`;
+    : `Kevin's answer was not about this ticket: ${unnamed}`;
+  const reason = answeredOf(origin) === undefined ? `Kevin's message did not say to queue this ticket by its id: ${unnamed}` : answered;
   appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', ticket, payload: { tool: 'add_to_queue', reason } });
   return `${ticket}: not added: ${reason}`;
 }
