@@ -12,6 +12,7 @@ import { getSelfDeploy, lastSucceededCommit, liveReleaseCommit, SELF_DEPLOY_SERV
 import type { KegConnection } from '../selfdeploy/submit.js';
 import type { Redactor } from '../store/redact.js';
 import type { UsageRowSink } from '../usage/usage-rows.js';
+import { CANDIDATE_BRANCH_PREFIX } from './candidate.js';
 import { landedTickets } from './landed.js';
 import { mainCommitsSince } from './history.js';
 import { ReleaseJob } from './job.js';
@@ -28,7 +29,7 @@ export interface ReleaseJobOptions {
   redactor: Redactor;
   config: AppConfig;
   supervisor: ReleaseJobDeps['supervisor'];
-  kegMinter: Pick<KegMinterClient, 'mintCredential' | 'revokeCredential' | 'listSelfDeploys'>;
+  kegMinter: Pick<KegMinterClient, 'mintCredential' | 'revokeCredential' | 'listSelfDeploys' | 'releaseBranchPrefix'>;
   minterAgent: string;
   usageRows?: UsageRowSink;
   readMinterToken: () => Promise<string | undefined>;
@@ -84,6 +85,7 @@ function createReleaseKeg(options: ReleaseJobOptions): ReleaseKeg {
       return options.kegMinter.mintCredential(request, await minterToken());
     },
     revoke: async (id) => options.kegMinter.revokeCredential(id, await minterToken()),
+    takesReleaseBranches: async () => (await options.kegMinter.releaseBranchPrefix(await minterToken())) === CANDIDATE_BRANCH_PREFIX,
   };
 }
 

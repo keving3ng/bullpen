@@ -857,10 +857,17 @@ old per-ticket release reasons: the scope refusal (`This release bundles`, `BULL
 that waited for Kevin's approval or was superseded, a Keg-busy refusal, or `stale_base`. So the tickets stuck before
 whole-main releases leave that block with the first release that carries their commits.
 
-**Partial releases are off (BULLPEN-627).** Manta rejects a commit that is not on main (`commit_not_on_branch`,
-INFRA-294), so the job builds and submits no candidate: a refusal fails main's whole release, sends back the
-tickets it blames, and nothing ships until a fix lands on main. The two sections below on holding changes and smaller releases
-apply only once `mantaTakesSideBranches` is set in `ReleaseJobDeps`.
+**Release branches (BULLPEN-678).** A release that leaves a change out is not on main, so it needs Manta to accept the
+`bullpen-release/<id>` branch from the release job (INFRA-357). Keg's self-deploy list says so with
+`release_branch_prefix`; until it does, the job builds and submits no candidate: a refusal fails main's whole release,
+sends back the tickets it blames, and nothing ships until a fix lands on main. The two sections below on holding changes
+and smaller releases apply only while Keg says it accepts them.
+
+**Tracing a failed test.** With release branches on, a failed test run of a whole-main release is rerun on the failing
+test files. If they pass, one ticket is filed and the whole release is deferred and tried again. If they fail again and
+pass on the live commit, the job bisects main to the first commit that fails them (20 minutes at most) and holds that
+commit's tickets as below. A failure on the live commit too, more than 10 failing files, a build or install failure or
+a commit naming no ticket is not traced, and the smaller releases below are tried instead.
 
 **Holding one change (BULLPEN-201, decision 6).** When the release's reviewer pins its block on some of the release's
 tickets (every blocking finding names one; `reviewer blocked tickets:` in the output) and they are not all of its

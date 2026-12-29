@@ -215,7 +215,6 @@ function setup(options: Setup = {}) {
   let mintFailures = options.mintFailures ?? 0;
   let revokeFailures = options.revokeFailures ?? 0;
   const deps: ReleaseJobDeps = {
-    mantaTakesSideBranches: options.mantaTakesSideBranches ?? true,
     ...(options.followPollMs === undefined ? {} : { followPollMs: options.followPollMs }),
     ...(options.beside === true ? { testsBesideRuns: async () => true } : {}),
     onHoldLifted: () => { lifted.push(clock.now.toISOString()); },
@@ -272,6 +271,7 @@ function setup(options: Setup = {}) {
       },
     },
     keg: {
+      takesReleaseBranches: async () => options.mantaTakesSideBranches ?? true,
       liveCommit: async () => clock.base,
       selfDeploys: async () => (options.kegListDown === true ? Promise.reject(new KegError('keg unreachable', 0)) : runs.length > 0 ? (options.kegRowsAfterRun ?? options.kegRows) ?? [] : options.kegRows ?? []),
       selfDeploy: async (id) => ((options.selfDeployGone === true) ? Promise.reject(new KegError('gone', options.goneStatus ?? 404)) : { id, state: 'succeeded', workbench_task_id: minted.at(-1) ?? 'BULLPEN-94', commit_sha: lastCommit, created_at: clock.now.getTime(), release_id: RELEASE_ID, watch_result: 'passed', watch_reason: null, error: null, code: null, ...options.status }),
@@ -1048,6 +1048,33 @@ test('BULLPEN-627: while Manta rejects commits that are not on main, a refusal s
     await h.beats(2);
     assert.deepEqual([h.candidates.length, h.runs.length, releaseStates(h)], [0, 1, ['failed']], name);
   }
+});
+
+function failedRun(culprit: ReleaseRunOutcome['culprit']): ReleaseRunOutcome {
+  return { step: 'self-deploy', code: 5, output: 'self-deploy failed: tests failed', ...(culprit === undefined ? {} : { culprit }) };
+}
+
+test('BULLPEN-678: a test failure traced to a commit holds that ticket, releases the rest from a named release branch and hands it back with the trace', async () => {
+  const h = setup({ outcomes: [failedRun({ kind: 'found', commit: shaOf(1), tickets: ['BULLPEN-95'], files: ['dist/a.test.js'] })], subjects: [...SUBJECTS] });
+  await h.beats(1);
+  assert.deepEqual(h.candidates.map((built) => built.held), [['BULLPEN-95']]);
+  assert.deepEqual([h.runs[0]?.culpritFrom, h.runs[0]?.culpritHead, h.runs[1]?.culpritFrom], [BASE, HEAD, undefined], 'only the whole release of main is traced');
+  assert.deepEqual([h.runs[0]?.selfDeployEnv['BULLPEN_SELF_DEPLOY_RELEASE_BRANCH'], h.runs[1]?.selfDeployEnv['BULLPEN_SELF_DEPLOY_RELEASE_BRANCH']], [undefined, 'bullpen-release/x']);
+  assert.deepEqual(h.updates.map((update) => [update.id, update.patch['status']]), [['BULLPEN-95', 'ready']]);
+  assert.match(latestReworkFindings(h.db, 'BULLPEN-95') ?? '', /dist\/a\.test\.js pass before commit/);
+});
+
+test('BULLPEN-678: a test that passes when rerun blames nothing, is filed once and the whole release is tried again', async () => {
+  const h = setup({ accepted: false, outcomes: [failedRun({ kind: 'flaky', files: ['dist/a.test.js'] })], subjects: [...SUBJECTS] });
+  await h.beats(1);
+  assert.deepEqual([h.candidates.length, h.updates.length, releaseStates(h)], [0, 0, ['deferred']]);
+  assert.deepEqual(h.filed.map((filed) => filed.title), ['Fix a test that fails now and then: dist/a.test.js']);
+});
+
+test('BULLPEN-678: until Manta accepts release branches no release is traced', async () => {
+  const h = setup({ accepted: false, outcomes: [failedRun(undefined)], subjects: [...SUBJECTS], mantaTakesSideBranches: false });
+  await h.beats(1);
+  assert.deepEqual([h.runs[0]?.culpritFrom, h.runs[0]?.culpritHead], [undefined, undefined]);
 });
 
 test('BULLPEN-201 (decision 6): a reviewer block on one ticket holds only its change: a candidate without it ships at once and closes the rest, main is joined unchanged, and the held work ships next', async () => {

@@ -3,6 +3,7 @@ import { neutraliseTag } from '../untrusted.js';
 import type { ClaudeRunner } from './reviewer.js';
 
 export const RELEASE_PLAIN_ENV = 'BULLPEN_RELEASE_PLAIN';
+export const RELEASE_BRANCH_ENV = 'BULLPEN_SELF_DEPLOY_RELEASE_BRANCH';
 export const BEHIND_THE_SCENES = 'Behind the scenes:';
 export const MAX_SENTENCE_CHARS = 200;
 export const MAX_REWRITES = 2;

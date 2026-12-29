@@ -27,7 +27,7 @@ import { kegTellsItself } from '../selfdeploy/submit.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import { KegError } from '../clients/keg.js';
 import type { PacerDecision } from '../usage/pacer.js';
-import { notesLines, plainProblem, RELEASE_PLAIN_ENV, UNWRITTEN_SENTENCE, UNWRITTEN_TOGETHER } from '../selfdeploy/plain-notes.js';
+import { notesLines, plainProblem, RELEASE_BRANCH_ENV, RELEASE_PLAIN_ENV, UNWRITTEN_SENTENCE, UNWRITTEN_TOGETHER } from '../selfdeploy/plain-notes.js';
 import type { ReleaseNotes, ReleaseTicketInput } from '../selfdeploy/plain-notes.js';
 import { ticketSummary } from '../store/ticket-summaries.js';
 import { checkDigest, RELEASE_ACTOR, REVIEWER_FILED_STAGES } from '../scheduler/self-start-rule.js';
@@ -62,6 +62,8 @@ import { unreachableNote, unreachableTicket } from './unreachable-ticket.js';
 import { CandidateRefused, JOIN_SUBJECT, MainMoved } from './candidate.js';
 import { fallbackHolds, findingLocations } from './fallback.js';
 import type { Candidate } from './candidate.js';
+import { filesDigest } from './culprit.js';
+import type { Culprit } from './culprit.js';
 import { endReleaseNow, readReleaseNow, setReleaseNowStatus, startReleaseNow } from './now-store.js';
 import type { ReleaseNowRequest } from './now-store.js';
 import { NOTHING_TO_CONFIRM_REPLY, UrgentStop } from './urgent-stop.js';
@@ -212,6 +214,13 @@ const FAILURE_WORDS: ReadonlyArray<[RegExp, string]> = [
   [/^gave up after/, `It failed ${MAX_DEFERRED_TRIES} times in a row, so Bullpen stopped trying.`],
 ];
 
+function tracedBy(plan: Plan, culprit: Culprit | undefined): { tickets: string[]; note?: string } {
+  if (culprit?.kind !== 'found') return { tickets: [] };
+  const tickets = culprit.tickets.filter((id) => plan.tickets.includes(id));
+  if (tickets.length === 0) return { tickets };
+  return { tickets, note: `The release tests in ${culprit.files.join(', ')} pass before commit ${culprit.commit.slice(0, 12)} (${tickets.join(', ')}) and fail from it on.` };
+}
+
 function plainFailure(reason: string): string {
   return FAILURE_WORDS.find(([test]) => test.test(reason))?.[1] ?? 'Bullpen could not confirm that it went live.';
 }
@@ -221,6 +230,7 @@ export interface ReleaseKeg {
   selfDeploys(): Promise<KegSelfDeployRow[]>;
   selfDeploy(id: string): Promise<SelfDeployStatus>;
   mint(anchor: string, subject: string): Promise<{ id: string; token: string }>;
+  takesReleaseBranches(): Promise<boolean>;
   revoke(credentialId: string): Promise<void>;
 }
 
@@ -242,7 +252,6 @@ export interface ReleaseJobDeps {
     autonomousClaudeAuth(priority: number, options: { skipWeeklyPace?: boolean; skipConcurrency?: boolean; onDenied?: (decision: PacerDecision) => void }): Promise<ClaudeAuth | undefined>;
   };
   keg: ReleaseKeg;
-  mantaTakesSideBranches?: boolean;
   workbench: Pick<WorkbenchClient, 'getTicket' | 'getTicketState' | 'updateTicket' | 'createTicket' | 'comment'>;
   workbenchProject: string;
   recordLiveRelease: LiveReleaseRecorder;
@@ -1088,6 +1097,7 @@ export class ReleaseJob {
       BULLPEN_TICKET_ACCEPTANCE: acceptance.slice(0, MAX_ACCEPTANCE_CHARS),
       [KEVIN_DECISIONS_ENV]: joinedDecisionLines(plan.approvals, MAX_TICKET_TEXTS_CHARS),
       BULLPEN_SELF_DEPLOY_ALSO: plan.tickets.filter((id) => id !== plan.anchor).join(','),
+      ...(plan.candidate === undefined ? {} : { [RELEASE_BRANCH_ENV]: plan.candidate.branch }),
     };
   }
 
@@ -1174,10 +1184,25 @@ export class ReleaseJob {
         reviewerCredential: reviewerCredentialOf(auth),
         selfDeployEnv: this.selfDeployEnv(plan),
         announceLoosening: (notice: LooseningNotice) => this.announceLoosening(notice),
+        ...(await this.culpritRange(plan)),
       };
       return await this.runChild(this.beside ? { ...input, awaitSwap } : input);
     } finally {
       await this.revoke(id, current);
+    }
+  }
+
+  private async culpritRange(plan: Plan): Promise<{ culpritFrom?: string; culpritHead?: string }> {
+    if (plan.candidate !== undefined || this.search !== undefined || plan.base === undefined || !(await this.sideBranches())) return {};
+    return { culpritFrom: plan.base, culpritHead: plan.head };
+  }
+
+  private async sideBranches(): Promise<boolean> {
+    try {
+      return await this.deps.keg.takesReleaseBranches();
+    } catch (error) {
+      this.event('error', { stage: 'release_branch_support', message: errorMessage(error) });
+      return false;
     }
   }
 
@@ -1318,7 +1343,7 @@ export class ReleaseJob {
       return;
     }
     if (outcome.step === 'self-deploy' && outcome.code === EXIT_CHANGE_REFUSED) {
-      await this.refuse(row, plan, cutCredentialShapes(output));
+      await this.refuse(row, plan, cutCredentialShapes(output), outcome.culprit);
       return;
     }
     const kegBusy = outcome.step === 'self-deploy' && outcome.code === EXIT_KEG_BUSY;
@@ -1326,10 +1351,17 @@ export class ReleaseJob {
     await this.defer(row, `${outcome.step} did not finish (exit ${outcome.code}): ${said}`, deferralKind(kegBusy, frozenText));
   }
 
-  private async refuse(row: ReleaseRow, plan: Plan, output: string): Promise<void> {
+  private async refuse(row: ReleaseRow, plan: Plan, output: string, culprit?: Culprit): Promise<void> {
     const reason = `the change was refused: ${lastLine(output)}`;
-    const named = blamedTickets(output);
-    const findings = reviewerFindings(output);
+    const reviewed = blamedTickets(output);
+    if (culprit !== undefined) this.event('deploy', { stage: 'release_test_trace', release: row.id, ...culprit });
+    if (culprit?.kind === 'flaky' && reviewed.length === 0 && blockingFindings(output).length === 0) {
+      await this.retryFlaky(row, culprit.files);
+      return;
+    }
+    const traced = tracedBy(plan, culprit);
+    const named = [...new Set([...reviewed, ...traced.tickets])];
+    const findings = [reviewerFindings(output), traced.note].filter((text) => text !== undefined).join('\n') || undefined;
     if (this.search !== undefined) {
       await this.refuseTry(row, plan, this.search, named, reason, findings);
       return;
@@ -1340,13 +1372,13 @@ export class ReleaseJob {
       recordFindings(this.deps.db, row.id, blocking);
       await this.fileRepeatedFindings(row, plan, blocking, attributed.blamed);
     }
-    const blockReason = blocking.length > 0 ? untruncatedBlockingText(output) : `refused, the reviewer gave no readable reason (release ${row.id}): ${refusalCause(output)}`;
+    const blockReason = blocking.length > 0 ? untruncatedBlockingText(output) : traced.note ?? `refused, the reviewer gave no readable reason (release ${row.id}): ${refusalCause(output)}`;
     recordReviewerBlock(this.deps.db, this.deps.redactor, this.deps.projectName, { release: row.id, blocked: named.length > 0 ? named : row.tickets, reason: blockReason, planHead: plan.mainHead });
     if (named.length === 0) await this.commentRefusal(row, output);
     if (await this.holdBlamed(row, plan, attributed.blamed, findings)) return;
     const search: FallbackSearch = { named: new Map(), refused: false, unplaced: attributed.blamed.length > 0 ? [] : blocking.filter(({ ticket }) => ticket === undefined || !attributed.known.includes(ticket)) };
     namedByTry(search, attributed.blamed.length > 0 ? attributed.blamed : attributed.known, findings);
-    if (named.length === 0 && (await this.shipPassing(row, plan, search, findings)) !== 'refused') return;
+    if (reviewed.length === 0 && (await this.shipPassing(row, plan, search, findings)) !== 'refused') return;
     await this.end(row, 'failed', reason, undefined, findings === undefined ? {} : { findings }, blocking, { tellKevin: false });
     const said = [...new Set([findings, ...search.named.values()])].filter((text) => text !== undefined && text !== '').join('\n');
     const blamed = row.tickets.filter((id) => named.includes(id) || search.named.has(id));
@@ -1354,6 +1386,24 @@ export class ReleaseJob {
       ? await this.returnToAgent(row, reason, said === '' ? undefined : said, blamed)
       : await this.fileRefusalFix(row, plan, output, blocking);
     if (unhandled.length > 0) await this.noticeFailed({ head: row.head, tickets: unhandled }, reason, blocking);
+  }
+
+  private async retryFlaky(row: ReleaseRow, files: readonly string[]): Promise<void> {
+    try {
+      await this.deps.workbench.createTicket({
+        projectId: this.deps.workbenchProject,
+        title: `Fix a test that fails now and then: ${oneLine(files.join(', '), FINDING_TITLE_CHARS)}`,
+        description: `Release ${row.id} of ${row.head} failed these test files, and they passed when run again: ${files.join(', ')}.`,
+        acceptance: '- The test no longer depends on timing, order or load.',
+        labels: [FINDING_LABEL],
+        status: 'ready',
+        priority: BLOCKER_FIX_PRIORITY,
+        idempotencyKey: `release-flaky-${filesDigest(files)}`,
+      });
+    } catch (error) {
+      this.event('error', { stage: 'release_flaky_file', release: row.id, message: errorMessage(error) });
+    }
+    await this.defer(row, 'a test failed once and passed when run again; the whole release is tried again');
   }
 
   private async commentRefusal(row: ReleaseRow, output: string): Promise<void> {
@@ -1405,7 +1455,7 @@ export class ReleaseJob {
 
   private async shipPassing(row: ReleaseRow, plan: Plan, search: FallbackSearch, findings: string | undefined): Promise<FallbackResult> {
     const holds = fallbackHolds(plan.tickets.filter((id) => !plan.reverted.includes(id)));
-    if (!this.deps.mantaTakesSideBranches || plan.base === undefined || holds.length === 0) return 'refused';
+    if (plan.base === undefined || holds.length === 0 || !(await this.sideBranches())) return 'refused';
     await this.end(row, 'abandoned', 'the change was refused and names no ticket; smaller releases are tried', undefined, findings === undefined ? {} : { findings });
     this.keepHeld(row, plan, [...search.named.keys()]);
     this.search = search;
@@ -1496,7 +1546,7 @@ export class ReleaseJob {
 
   private async holdBlamed(row: ReleaseRow, plan: Plan, blamed: readonly string[], findings: string | undefined, retry = false): Promise<boolean> {
     const delivered = plan.tickets.filter((id) => !plan.reverted.includes(id));
-    if (!this.deps.mantaTakesSideBranches || plan.base === undefined || blamed.length === 0 || !blamed.every((id) => delivered.includes(id)) || blamed.length >= delivered.length) return false;
+    if (plan.base === undefined || blamed.length === 0 || !blamed.every((id) => delivered.includes(id)) || blamed.length >= delivered.length || !(await this.sideBranches())) return false;
     let candidate: Candidate;
     try {
       candidate = await this.deps.supervisor.buildCandidate(this.deps.projectName, { releaseId: randomBytes(RELEASE_ID_BYTES).toString('hex'), expectedHead: plan.mainHead, base: plan.base, held: [...plan.held, ...blamed], alreadyLive: plan.alreadyLive });

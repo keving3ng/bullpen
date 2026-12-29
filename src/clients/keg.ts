@@ -45,6 +45,7 @@ export interface KegMinterClient {
   revokeCredential(id: string, minterToken: string): Promise<void>;
   serviceCatalog(minterToken: string): Promise<KegServiceCatalog>;
   listSelfDeploys(sinceIso: string, minterToken: string): Promise<KegSelfDeployRow[]>;
+  releaseBranchPrefix(minterToken: string): Promise<string | undefined>;
   listQuietRestarts(minterToken: string): Promise<QuietRestart[]>;
 }
 
@@ -217,6 +218,11 @@ export function createKegMinterClient(opts: KegMinterClientOptions): KegMinterCl
       const rows = parseSelfDeployList(payload, sinceMs);
       if (rows === undefined) throw new KegError('keg self-deploy list has no items', STATUS_BAD_RESPONSE);
       return rows;
+    },
+    async releaseBranchPrefix(minterToken) {
+      const payload = await send({ method: 'GET', path: `${SELF_DEPLOYS_LIST_PATH}?limit=1`, token: minterToken });
+      const prefix = isRecord(payload) ? payload['release_branch_prefix'] : undefined;
+      return typeof prefix === 'string' ? prefix : undefined;
     },
     async listQuietRestarts(minterToken) {
       return parseQuietRestarts(await send({ method: 'GET', path: `${SELF_DEPLOYS_LIST_PATH}?limit=${SELF_DEPLOYS_LIST_LIMIT}&quiet_restarts=shown`, token: minterToken }));

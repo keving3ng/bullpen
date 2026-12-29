@@ -30,6 +30,7 @@ export interface SelfDeploySubmission {
   description?: string;
   looserRule?: string;
   ticketIds?: readonly string[];
+  releaseBranch?: string | undefined;
 }
 
 export interface SelfDeployAccepted {
@@ -49,11 +50,12 @@ export function selfDeployIdempotencyKey(ticket: string, commitSha: string, atte
 }
 
 export function selfDeployBody(submission: SelfDeploySubmission): JsonRecord {
-  const { notes, description, looserRule, ticketIds } = submission;
+  const { notes, description, looserRule, ticketIds, releaseBranch } = submission;
   const told = {
     ...(description === undefined ? {} : { description }),
     ...(looserRule === undefined ? {} : { looser_rule: looserRule }),
     ...(ticketIds === undefined ? {} : { ticket_ids: ticketIds }),
+    ...(releaseBranch === undefined ? {} : { release_branch: releaseBranch }),
   };
   const plain = notes === undefined ? {} : { changes: notes.changes, ...(notes.together === undefined ? {} : { why_together: notes.together }) };
   return {
