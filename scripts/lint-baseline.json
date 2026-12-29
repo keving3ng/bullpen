@@ -323,13 +323,13 @@
       "src/release/job.ts": {
         "sendBackHeldOrNull": 1,
         "ReleaseJob.leftoverIds": 1,
-        "ReleaseJob.joinedLiveCandidate": 1,
         "ReleaseJob.ticketsAtLines": 1,
         "ReleaseJob.holdBlamed": 1,
         "ReleaseJob.kegAnswers": 1,
         "ReleaseJob.statusOrGone": 1,
         "ReleaseJob.landedFor": 1,
-        "ReleaseJob.revoke": 1
+        "ReleaseJob.revoke": 1,
+        "ReleaseJob.sideBranches": 1
       },
       "src/release/judge.ts": {
         "createCloseJudge": 1
