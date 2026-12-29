@@ -877,7 +877,12 @@ export async function dispatchAndWait(h: Harness, autonomous = true): Promise<st
   const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH, autonomous });
   assert.equal(guard.ok, true);
   const runId = guard.runId ?? '';
-  await h.sup.whenIdle(runId);
+  const keepProcessAlive = setInterval(() => undefined, 1_000);
+  try {
+    await h.sup.whenIdle(runId);
+  } finally {
+    clearInterval(keepProcessAlive);
+  }
   return runId;
 }
 
