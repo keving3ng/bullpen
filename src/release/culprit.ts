@@ -31,7 +31,7 @@ export interface CulpritInput {
   head: string;
   output: string;
   signal: AbortSignal;
-  afterTests: () => Promise<void>;
+  afterCommand: () => Promise<void>;
   run?: typeof runAsCoord;
 }
 
@@ -72,9 +72,17 @@ class Search {
     return result.output;
   }
 
-  private async prepare(args: readonly string[], what: string): Promise<void> {
+  private async asTestUser(args: readonly string[]): Promise<{ code: number; output: string }> {
     const { testDir, testEnv, testUser } = this.input;
-    const result = await this.command(args, testDir, testEnv, testUser);
+    try {
+      return await this.command(args, testDir, testEnv, testUser);
+    } finally {
+      await this.input.afterCommand();
+    }
+  }
+
+  private async prepare(args: readonly string[], what: string): Promise<void> {
+    const result = await this.asTestUser(args);
     if (result.code !== 0) throw new Unsettled(`${what} failed`);
   }
 
@@ -100,10 +108,7 @@ class Search {
     await this.prepare(COMPILE, 'a build');
     const present = this.files.filter((file) => existsSync(join(this.input.testDir, file)));
     if (present.length === 0) return true;
-    const { testDir, testEnv, testUser } = this.input;
-    const tests = await this.command([...TEST_RUNNER, ...present], testDir, testEnv, testUser);
-    await this.input.afterTests();
-    return tests.code === 0;
+    return (await this.asTestUser([...TEST_RUNNER, ...present])).code === 0;
   }
 }
 

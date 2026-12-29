@@ -1064,6 +1064,18 @@ test('BULLPEN-678: a test failure traced to a commit holds that ticket, releases
   assert.match(latestReworkFindings(h.db, 'BULLPEN-95') ?? '', /dist\/a\.test\.js pass before commit/);
 });
 
+test('BULLPEN-678: a trace never overrides a reviewer finding it cannot place, and a refusal is kept when the release is stopped during the trace', async () => {
+  const traced = { kind: 'found', commit: shaOf(1), tickets: ['BULLPEN-95'], files: ['dist/a.test.js'] } as const;
+  const output = 'reviewer critical (verified, bug, blocking): leaks\nself-deploy failed: tests failed';
+  const unplaced = setup({ accepted: false, outcomes: [{ step: 'self-deploy', code: 5, output, culprit: { ...traced, tickets: [...traced.tickets], files: [...traced.files] } }], subjects: [...SUBJECTS], candidateFails: true });
+  await unplaced.beats(1);
+  assert.equal(unplaced.candidates[0]?.held.includes('BULLPEN-127'), true, 'the smaller releases are tried instead of holding on the trace alone');
+  const paused = { now: false };
+  const stopped = setup({ accepted: false, paused, during: (step) => { if (step === 'run') paused.now = true; }, outcomes: [failedRun({ kind: 'unknown', why: 'stopped' })], subjects: [...SUBJECTS] });
+  await stopped.beats(1);
+  assert.equal(stopped.stages().includes(REVIEWER_BLOCKED_STAGE), true, 'the refusal is recorded, not dropped as an interrupted release');
+});
+
 test('BULLPEN-678: a test that passes when rerun blames nothing, is filed once and the whole release is tried again', async () => {
   const h = setup({ accepted: false, outcomes: [failedRun({ kind: 'flaky', files: ['dist/a.test.js'] })], subjects: [...SUBJECTS] });
   await h.beats(1);

@@ -193,7 +193,7 @@ export async function runReleaseSelfDeploy(fs: FsOps, input: ReleaseRunInput): P
     head: culpritHead,
     output: deploy.output,
     signal: input.signal,
-    afterTests: async () => {
+    afterCommand: async () => {
       if (input.testUser !== undefined) await (input.sweep ?? sweepTestUser)(input.testUser);
     },
   }).catch((error: unknown): Culprit => ({ kind: 'unknown', why: errorMessage(error) }));

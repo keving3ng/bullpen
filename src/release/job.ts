@@ -1332,7 +1332,7 @@ export class ReleaseJob {
       return;
     }
     const dropped = stopped ?? this.swapDropped;
-    if (dropped !== undefined) {
+    if (dropped !== undefined && outcome.culprit === undefined) {
       await this.end(row, 'abandoned', dropped);
       return;
     }
@@ -1367,7 +1367,7 @@ export class ReleaseJob {
       return;
     }
     const blocking = blockingFindings(output);
-    const attributed = named.length > 0 ? { blamed: named, known: named } : await this.attribute(plan, parsedFindings(output).filter((finding) => finding.blocking));
+    const attributed = await this.blameFor(plan, output, reviewed, traced.tickets);
     if (blocking.length > 0) {
       recordFindings(this.deps.db, row.id, blocking);
       await this.fileRepeatedFindings(row, plan, blocking, attributed.blamed);
@@ -1429,6 +1429,17 @@ export class ReleaseJob {
 
   private keepHeld(row: ReleaseRow, plan: Plan, named: readonly string[]): void {
     if (named.length > 0) recordHeld(this.deps.db, plan.mainRowId ?? row.id, plan.held, [...new Set([...plan.blamed, ...named])]);
+  }
+
+  private async blameFor(plan: Plan, output: string, reviewed: readonly string[], traced: readonly string[]): Promise<Attribution> {
+    if (reviewed.length > 0) {
+      const named = [...new Set([...reviewed, ...traced])];
+      return { blamed: named, known: named };
+    }
+    const blocking = parsedFindings(output).filter((finding) => finding.blocking);
+    const found = await this.attribute(plan, blocking);
+    if (traced.length === 0 || (blocking.length > 0 && found.blamed.length === 0)) return found;
+    return { blamed: [...new Set([...found.blamed, ...traced])], known: [...new Set([...found.known, ...traced])] };
   }
 
   private async attribute(plan: Plan, blocking: readonly StoredFinding[]): Promise<Attribution> {

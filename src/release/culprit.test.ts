@@ -31,7 +31,7 @@ function repository(context: TestContext, commits: ReadonlyArray<[string, Record
 }
 
 function trace(dir: string, base: string, head: string, output = OUTPUT): Promise<Culprit> {
-  return findCulprit({ trustedDir: dir, trustedEnv: ENV, testDir: dir, testEnv: ENV, testUser: undefined, base, head, output, signal: new AbortController().signal, afterTests: async () => {} });
+  return findCulprit({ trustedDir: dir, trustedEnv: ENV, testDir: dir, testEnv: ENV, testUser: undefined, base, head, output, signal: new AbortController().signal, afterCommand: async () => {} });
 }
 
 const LIVE: [string, Record<string, string>] = ['live', { 'scripts/compile.mjs': '', [TEST_FILE]: TEST_SOURCE, 'answer.txt': 'right', 'package.json': '{"type":"module"}' }];
@@ -51,6 +51,15 @@ test('BULLPEN-678: nothing is blamed when the rerun passes, the live version fai
     const { dir, shas } = repository(context, commits);
     assert.equal((await trace(dir, shas[0] ?? '', shas.at(-1) ?? '')).kind, kind, name);
   }
+});
+
+test('BULLPEN-678: the test user is swept after every command, also when the search gives up', async (context) => {
+  const { dir, shas } = repository(context, [LIVE, ['BULLPEN-1: a', { a: '1' }]]);
+  let sweeps = 0;
+  const broken = { trustedDir: dir, trustedEnv: ENV, testDir: dir, testEnv: ENV, testUser: undefined, base: shas[0] ?? '', head: 'nothing', output: OUTPUT, signal: new AbortController().signal, afterCommand: async () => { sweeps += 1; } };
+  writeFileSync(join(dir, 'scripts/compile.mjs'), 'process.exit(1)');
+  assert.equal((await findCulprit(broken)).kind, 'unknown');
+  assert.equal(sweeps, 1);
 });
 
 test('BULLPEN-678: only test files inside dist are rerun, and output naming none is not traced', async () => {
