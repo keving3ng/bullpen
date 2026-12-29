@@ -2302,6 +2302,7 @@ test('BULLPEN-693: a reply that does not clearly answer an open question permits
 const APPROVING_ASK = { ticket: 'POUR-1', question: 'POUR-1: Start it?', options: ['Start now', 'Not yet'], resolving: [0], blockerReason: 'which way', recommended: { option: 'Start now', reason: 'Ready.' } };
 const SECOND_ASK = { question: 'Blue or green for POUR-1?', options: ['Blue', 'Green'], tickets: ['POUR-1'] };
 const QUEUE_ASK = { question: 'Queue them?', options: ['Add to the queue', 'Not now'], tickets: ['POUR-1', 'POUR-2'], recommended: { option: 'Add to the queue', reason: 'Ready.' } };
+const BOUND_ASK = { ticket: 'POUR-1', question: 'POUR-1: Blue or green?', options: ['Blue', 'Green'], resolving: [0, 1], blockerReason: 'which way' };
 const SERIES_ASK = { question: 'POUR-1: two questions', options: [], tickets: ['POUR-1'], series: [{ question: 'Blue?', options: ['Yes', 'No'] }] };
 
 function askKevin(db: Harness['db'], payload: Record<string, unknown>, delivered: boolean): number {
@@ -2325,8 +2326,10 @@ test('BULLPEN-693: an order permits only what it orders, a recorded answer must 
     ['a recorded going-ahead answer', [[APPROVING_ASK, true]], 'yes POUR-1', false, all],
     ['a yes nothing records', [[APPROVING_ASK, true]], 'POUR-1: accept it', false, []],
     ['a second question', [[APPROVING_ASK, true], [SECOND_ASK, true]], 'yes POUR-1', false, []],
-    ['a later question he never got', [[SECOND_ASK, true], [QUEUE_ASK, false]], 'yes', false, []],
-    ['a later question he got replaces the earlier one', [[SECOND_ASK, true], [QUEUE_ASK, true]], 'yes', false, ['queue']],
+    ['a later ticket question he never got', [[BOUND_ASK, true], [APPROVING_ASK, false]], 'yes POUR-1', false, []],
+    ['a later ticket question he got replaces the earlier one', [[BOUND_ASK, true], [APPROVING_ASK, true]], 'yes POUR-1', false, all],
+    ['a later question that only mentions the ticket unlocks nothing', [[BOUND_ASK, true], [QUEUE_ASK, true]], 'yes', false, []],
+    ['one answer does not settle two questions offering the same choice', [[QUEUE_ASK, true], [QUEUE_ASK, true]], 'yes', false, []],
     ['a series is never a yes', [[SERIES_ASK, true]], 'yes POUR-1', false, []],
     ['a forwarded order', [[APPROVING_ASK, true]], 'start POUR-1', true, []],
     ['a forwarded yes', [[APPROVING_ASK, true]], 'yes POUR-1', true, []],

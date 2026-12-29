@@ -32,7 +32,8 @@ function chosen(option: string | undefined): Pick<AnsweredQuestion, 'option' | '
 
 function fromAnswer(answer: TicketAnswer): AnsweredQuestion {
   const tickets = [answer.ask.ticket.toUpperCase()];
-  return answer.closes === undefined ? { tickets, ...chosen(answer.answer) } : { tickets, option: answer.answer, closes: answer.closes };
+  const askEventId = answer.ask.eventId;
+  return answer.closes === undefined ? { tickets, askEventId, ...chosen(answer.answer) } : { tickets, askEventId, option: answer.answer, closes: answer.closes };
 }
 
 function offerOf(db: DatabaseSync, eventId: number, option: string | undefined): Pick<AnsweredQuestion, 'offer'> {
@@ -48,7 +49,7 @@ function fromOption(db: DatabaseSync, eventId: number, option: string | undefine
   const only = storedTicketAsk(db, eventId) === undefined ? about : undefined;
   const closes = stored?.closes ?? (only === undefined || option === undefined ? undefined : closingStatus(option.replace(LEADING_YES, ''), only));
   if (closes !== undefined && option !== undefined) return { tickets, option, closes };
-  return { tickets, ...chosen(option), ...offerOf(db, eventId, option) };
+  return { tickets, askEventId: eventId, ...chosen(option), ...offerOf(db, eventId, option) };
 }
 
 function fromTap(db: DatabaseSync, tap: { eventId: number; optionIndex: number }, now: Date): AnsweredQuestion {
@@ -83,7 +84,7 @@ function yesToRecommendation(db: DatabaseSync, named: string[]): AnsweredQuestio
   const tickets = askTappedTickets(db, { eventId });
   const recommended = askRecommendedOption(db, eventId);
   if (recommended !== ADD_TO_QUEUE_OPTION || tickets.length === 0 || !named.every((id) => tickets.includes(id))) return undefined;
-  return { tickets: named.length > 0 ? named : tickets, option: recommended, ...offerOf(db, eventId, recommended) };
+  return { tickets: named.length > 0 ? named : tickets, askEventId: eventId, option: recommended, ...offerOf(db, eventId, recommended) };
 }
 
 function askedTickets(db: DatabaseSync, named: string[], now: Date): string[] {

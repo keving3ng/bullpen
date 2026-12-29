@@ -8,13 +8,9 @@ import { askNoticeRef, choicesGoingAhead, storedTicketAsk, TICKET_ASK_OPEN_MS } 
 import type { AnsweredQuestion, UnansweredTicket } from './turn-context.js';
 
 interface OpenQuestion {
+  eventId: number;
   tickets: readonly string[];
   goingAhead: readonly string[];
-}
-
-interface Asked {
-  eventId: number;
-  tickets: string[];
 }
 
 function goingAhead(db: DatabaseSync, eventId: number): string[] {
@@ -25,11 +21,6 @@ function goingAhead(db: DatabaseSync, eventId: number): string[] {
 
 function isWithdrawnAsk(db: DatabaseSync, eventId: number): boolean {
   return isWithdrawnButton(db, `${askNoticeRef(eventId)}:0`);
-}
-
-function reachedKevin(db: DatabaseSync, { eventId }: Asked): boolean {
-  const sent = db.prepare('SELECT 1 AS hit FROM notices WHERE ref = ? AND sent = 1 LIMIT 1').get(askNoticeRef(eventId));
-  return sent !== undefined && !isWithdrawnAsk(db, eventId);
 }
 
 function decided(db: DatabaseSync, eventId: number): boolean {
@@ -44,37 +35,39 @@ function seriesCompleted(db: DatabaseSync, eventId: number): boolean {
   return series !== undefined && seriesAnswers(db, series).length >= series.questions.length;
 }
 
-function isOpenAsk(db: DatabaseSync, { eventId }: Asked): boolean {
+function isOpenAsk(db: DatabaseSync, eventId: number): boolean {
   return !isWithdrawnAsk(db, eventId) && !decided(db, eventId) && !askTapped(db, eventId) && !seriesCompleted(db, eventId);
 }
 
-function askedSince(db: DatabaseSync, now: Date): Asked[] {
-  const since = new Date(now.getTime() - TICKET_ASK_OPEN_MS).toISOString();
-  const rows = db.prepare("SELECT id FROM events WHERE kind = 'ask' AND ts >= ? ORDER BY id ASC").all(since);
-  return rows.map((row) => {
-    const eventId = Number(row['id']);
-    return { eventId, tickets: askTappedTickets(db, { eventId }).map((id) => id.toUpperCase()) };
-  });
+function reachedKevin(db: DatabaseSync, eventId: number): boolean {
+  const sent = db.prepare('SELECT 1 AS hit FROM notices WHERE ref = ? AND sent = 1 LIMIT 1').get(askNoticeRef(eventId));
+  return sent !== undefined && !isWithdrawnAsk(db, eventId);
 }
 
-function openAskQuestions(db: DatabaseSync, now: Date): OpenQuestion[] {
-  const asked = askedSince(db, now);
-  const replacing = asked.filter((ask) => reachedKevin(db, ask));
-  return asked.filter((ask) => isOpenAsk(db, ask)).map(({ eventId, tickets }) => {
-    const replaced = new Set(replacing.filter((other) => other.eventId > eventId).flatMap((other) => other.tickets));
-    return { tickets: tickets.filter((ticket) => !replaced.has(ticket)), goingAhead: goingAhead(db, eventId) };
-  });
+function replacedOnItsTicket(db: DatabaseSync, eventId: number): boolean {
+  const ask = storedTicketAsk(db, eventId);
+  if (ask === undefined) return false;
+  const later = db.prepare("SELECT id FROM events WHERE kind = 'ask' AND ticket = ? AND id > ?").all(ask.ticket, eventId);
+  return later.map((row) => Number(row['id'])).some((id) => storedTicketAsk(db, id) !== undefined && reachedKevin(db, id));
+}
+
+function askQuestions(db: DatabaseSync, now: Date): OpenQuestion[] {
+  const since = new Date(now.getTime() - TICKET_ASK_OPEN_MS).toISOString();
+  const rows = db.prepare("SELECT id FROM events WHERE kind = 'ask' AND ts >= ? ORDER BY id ASC").all(since);
+  const open = rows.map((row) => Number(row['id'])).filter((eventId) => isOpenAsk(db, eventId) && !replacedOnItsTicket(db, eventId));
+  return open.map((eventId) => ({ eventId, tickets: askTappedTickets(db, { eventId }).map((id) => id.toUpperCase()), goingAhead: goingAhead(db, eventId) }));
 }
 
 function openQuestions(db: DatabaseSync, now: Date): OpenQuestion[] {
-  const triage = shownQuestions(db, now).map(({ question }) => ({ tickets: [question.ticket.toUpperCase()], goingAhead: [] }));
-  return [...openAskQuestions(db, now), ...triage];
+  const triage = shownQuestions(db, now).map(({ question }) => ({ eventId: question.eventId, tickets: [question.ticket.toUpperCase()], goingAhead: [] }));
+  return [...askQuestions(db, now), ...triage];
 }
 
 function answeredGoingAhead(questions: readonly OpenQuestion[], ticket: string, answered: AnsweredQuestion | undefined): boolean {
   const option = answered?.declined === true ? undefined : answered?.option;
   if (option === undefined || answered?.tickets.includes(ticket) !== true) return false;
-  return questions.filter((question) => question.tickets.includes(ticket)).every((question) => question.goingAhead.includes(option));
+  const about = questions.filter((question) => question.tickets.includes(ticket));
+  return about.every((question) => question.eventId === answered.askEventId && question.goingAhead.includes(option));
 }
 
 function unansweredTicket(text: string, ticket: string): UnansweredTicket {

@@ -4,6 +4,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 export interface AnsweredQuestion {
   tickets: readonly string[];
   option?: string;
+  askEventId?: number;
   closes?: 'done' | 'cancelled';
   unasked?: true;
   declined?: true;
