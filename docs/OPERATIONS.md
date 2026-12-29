@@ -847,6 +847,14 @@ record is then sent without it. Every ticket still waiting and not closed goes t
 that reports a commit already live goes straight to Leon, because no judge saw it at release time. A ticket on hold (a
 `hold` or `on-hold` label, or `/hold`) stays where it is. If main went live outside the release job, record its commits
 by hand (`POST /api/live-releases`), or the tickets parked on them stay blocked.
+BULLPEN-608: each heartbeat also reads Keg's release list for every `keg` project and records the newest release, once it
+is 10 minutes old, as `bullpen-release` with `observed_from: "keg"`. It never sends `confirmed` or `landed`. The record
+covers the commits GitHub lists since the last release seen (the first sight of a project covers only its live commit).
+Bullpen's own releases that its release job made are left to the job. A release older than the last one seen (a rollback)
+is not recorded. A refused or unreadable release list, a release with no commit, a rollback and a record Workbench refuses
+are each a `warn` event with stage `observed_release`. The list is read with `keg-token-<service>` when the vault has it,
+else with the minter token. Two things must be true outside this repository: Keg lets that token read
+`GET /api/services/<service>/releases`, and Workbench accepts `observed_from`.
 BULLPEN-201: a live release also takes up a shipped trusted ticket that is blocked (owner agent or Kevin) for one of the
 old per-ticket release reasons: the scope refusal (`This release bundles`, `BULLPEN_SELF_DEPLOY_ALSO`), a self-deploy
 that waited for Kevin's approval or was superseded, a Keg-busy refusal, or `stale_base`. So the tickets stuck before

@@ -61,6 +61,7 @@ export interface HeartbeatDeps extends ReadyCandidateDeps {
   handoffs?: () => Promise<string[]>;
   inferOrdering?: (only?: readonly string[]) => Promise<void>;
   release?: { tick(): Promise<void> };
+  observeReleases?: () => Promise<void>;
   outages?: () => string[];
   foreignClaims?: ForeignClaimsReader;
   reportOkrs?: () => Promise<void>;
@@ -1062,16 +1063,17 @@ export function createHeartbeatRunners(deps: HeartbeatDeps): HeartbeatRunners {
     }
     await runBeat({});
   };
-  const lookThenBeat = async (): Promise<JobRunResult> => {
-    await deps.release?.tick();
-    return runBeat({});
-  };
   const loggingFailure = async (stage: string, work: () => Promise<unknown>): Promise<void> => {
     try {
       await work();
     } catch (error) {
       logError(deps, stage, error);
     }
+  };
+  const lookThenBeat = async (): Promise<JobRunResult> => {
+    await deps.release?.tick();
+    await loggingFailure('observe_releases', async () => deps.observeReleases?.());
+    return runBeat({});
   };
   return {
     heartbeat: lookThenBeat,

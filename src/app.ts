@@ -38,7 +38,7 @@ import { createKegClient, createKegMinterClient, createKegRequester } from './cl
 import { createKegTicketStartsClient } from './clients/keg-ticket-starts.js';
 import { createGitHubPullOpener, createGitHubPullReader, githubDeploymentProblem, githubUiSmokeProof, repoSlugOf } from './clients/github-pulls.js';
 import { recordingOwnVersions } from './store/ticket-versions.js';
-import { createWorkbenchAskClient, createWorkbenchQuestionCheckClient, createWorkbenchQuestionClient, createWorkbenchAuditWriter, createWorkbenchDocumentReader, createWorkbenchDocumentUpdater, createWorkbenchLiveRecorder, createWorkbenchOkrPoster, createWorkbenchAuthInfoReader, createWorkbenchClient, createWorkbenchSpendReader, createWorkbenchLabelReader, createWorkbenchFollowUps, createWorkbenchHistoryReader, createWorkbenchEventReader, createWorkbenchRunReporter, createWorkbenchUsageRowPoster, createWorkbenchPreflightPoster, WorkbenchError } from './clients/workbench.js';
+import { createWorkbenchAskClient, createWorkbenchQuestionCheckClient, createWorkbenchQuestionClient, createWorkbenchAuditWriter, createWorkbenchDocumentReader, createWorkbenchDocumentUpdater, createWorkbenchLiveRecorder, createWorkbenchObservedRecorder, createWorkbenchOkrPoster, createWorkbenchAuthInfoReader, createWorkbenchClient, createWorkbenchSpendReader, createWorkbenchLabelReader, createWorkbenchFollowUps, createWorkbenchHistoryReader, createWorkbenchEventReader, createWorkbenchRunReporter, createWorkbenchUsageRowPoster, createWorkbenchPreflightPoster, WorkbenchError } from './clients/workbench.js';
 import { createAuthCutoverSource, sqliteAuthCutoverStore } from './creator-auth.js';
 import { loadWorkbenchToken, readReleaseToken } from './workbench-token.js';
 import { HistorySource } from './history/source.js';
@@ -49,6 +49,9 @@ import { isBarredFromRedeploy, isHumanOnlyTicket, isProtectedProject, protectedP
 import type { AppConfig, CoordUser, ProjectConfig } from './config.js';
 import { spawnClaudeFromPath } from './coordinator/attempt.js';
 import { createReleasedCommit } from './coordinator/reporter/released-commit.js';
+import { compareCommits } from './clients/github-commits.js';
+import { createReleaseObserver } from './observed-releases/observer.js';
+import { releaseJobClaimOf } from './observed-releases/release-job-claim.js';
 import { createContainerHost } from './coordinator/reporter/intake-listener.js';
 import { createCoordExec } from './coordinator/coord-exec.js';
 import { LiveCheckGate } from './coordinator/live-check.js';
@@ -862,16 +865,40 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   const now = (): Date => new Date();
   const policies = secretPolicies(config.canaryMaxAgeDays);
   const secretsDue = createSecretsDue({ db, redactor, tz: config.tz, now, secrets, writes: config.rotationWrites, policies });
+  const releaseWorkbench = async (): Promise<Parameters<typeof createWorkbenchLiveRecorder>[0]> => {
+    const token = await readReleaseToken(getSecret, workbenchToken, (payload) => {
+      appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'warn', payload: { ...payload } });
+    });
+    return { baseUrl: config.workbenchUrl, agent: RELEASE_AGENT, fetch: deps.fetch, token };
+  };
+  const observeReleases = createReleaseObserver({
+    db,
+    projects: config.projects,
+    now: Date.now,
+    readReleases: async (service) => {
+      const token = (await readServiceKegToken(service)) ?? (await readMinterToken());
+      if (token === undefined) throw new SecretError('vault_secret_missing', 'keg-minter-token');
+      return kegReleases({ method: 'GET', path: `/api/services/${encodeURIComponent(service)}/releases`, token });
+    },
+    compare: async (project, base, head) => {
+      const slug = repoSlugOf(project.repo);
+      if (slug === undefined) throw new Error(`${project.repo} is not a GitHub repository Bullpen can compare commits of`);
+      const token = await getSecret(githubTokenSecretOf(project));
+      redactor.register(token);
+      return compareCommits(deps.fetch, { slug, token, base, head });
+    },
+    releaseJobClaim: (project, commit) => (project.name === SELF_PROJECT ? releaseJobClaimOf(db, commit) : 'none'),
+    record: async (release) => createWorkbenchObservedRecorder(await releaseWorkbench())(release),
+    warn: (project, message) => {
+      appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'warn', payload: { stage: 'observed_release', project, message } });
+    },
+  });
   const releaseJob = createReleaseJob({
     db, redactor, config, supervisor, kegMinter, minterAgent: KEG_MINTER_AGENT, usageRows,
     autonomyAllowed: async () => getDirective(db, DIRECTIVE_ZERO)?.active === true && (await releaseProjectActive(leonWorkbench, config.projects)),
     isTrustedAnchor: async (ticket) => refuseUntrustedSelfTicket(ticket, SELF_PROJECT, config.projects, config.selfTrustedCreators, await authCutover()) === undefined, readMinterToken, fetch: deps.fetch,
-    trustedGit: createGitRunner(), workbench: workbenchFor(RELEASE_AGENT), onHoldLifted: () => void late.heartbeat?.dispatchSoon(), recordLiveRelease: async (release) => {
-      const token = await readReleaseToken(getSecret, workbenchToken, (payload) => {
-        appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'warn', payload: { ...payload } });
-      });
-      return createWorkbenchLiveRecorder({ baseUrl: config.workbenchUrl, agent: RELEASE_AGENT, fetch: deps.fetch, token })(release);
-    },
+    trustedGit: createGitRunner(), workbench: workbenchFor(RELEASE_AGENT), onHoldLifted: () => void late.heartbeat?.dispatchSoon(),
+    recordLiveRelease: async (release) => createWorkbenchLiveRecorder(await releaseWorkbench())(release),
     judgeQuery: auditQuery({ getSecret, buildEnv: buildLeonEnv, cwd: config.dataDir, pacer, meter: { db, redactor, usageRows, workload: 'close_judge' }, essential }),
     notify: (notice) => notifier.notify(notice),
   });
@@ -903,6 +930,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     handoffs: () => refreshHandoffs({ db, redactor, workbench: leonWorkbench, now }),
     inferOrdering: createOrderingSweeper({ db, redactor, projects: config.projects, workbench: leonWorkbench, now }),
     ...(releaseJob === undefined ? {} : { release: releaseJob }),
+    observeReleases,
     outages: () => worldFeedOutages(db),
     foreignClaims,
     reportOkrs: createOkrReporter({
