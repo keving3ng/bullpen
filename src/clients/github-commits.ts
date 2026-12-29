@@ -31,5 +31,6 @@ export async function listNewestOwnCommits(fetchFn: typeof fetch, { slug, token,
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
   if (!response.ok) throw new Error(`GitHub commit list failed with ${response.status}`);
-  return { own: ownCommits(await response.json()), newest: GITHUB_PAGE_SIZE };
+  const listed: unknown = await response.json();
+  return { own: ownCommits(listed), newest: Array.isArray(listed) ? listed.length : 0 };
 }
