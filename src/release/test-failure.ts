@@ -14,6 +14,8 @@ const RUNNER_ENDED = /^run-tests: ended: (\{.*\})$/gm;
 const OUTPUT_TAIL_CHARS = 4000;
 const MAX_NAMED_FILES = 4;
 const TEST_FILE = /^dist\/[\w./-]+\.test\.js$/;
+const MAX_LISTED_FILES = 10;
+const MAX_FILE_CHARS = 200;
 
 const runnerEndSchema = z.object({
   code: z.number().nullable(),
@@ -79,7 +81,7 @@ function runnerEnd(output: string): RunnerReport {
   try {
     return { report: runnerEndSchema.parse(JSON.parse(line)) };
   } catch (error) {
-    return { unread: `the test runner's closing line could not be read: ${errorMessage(error)}` };
+    return { unread: `the test runner's closing line could not be read (${error instanceof Error ? error.name : 'unknown error'})` };
   }
 }
 
@@ -90,10 +92,14 @@ function causeOf(run: TestRun, memoryKills: number, end: RunnerEnd | undefined, 
   return signal === undefined ? 'exit' : 'signal';
 }
 
+function listedFiles(files: readonly string[]): string[] {
+  return files.filter((file) => file.length <= MAX_FILE_CHARS && TEST_FILE.test(file) && !file.split('/').includes('..')).slice(0, MAX_LISTED_FILES);
+}
+
 export function testFailureOf(run: TestRun, redact: (text: string) => string): TestFailure {
-  const { report: end, unread } = runnerEnd(run.output);
-  const memory = memoryOf(run.memoryKills);
   const safe = cutCredentialShapes(redact(run.output));
+  const { report: end, unread } = runnerEnd(safe);
+  const memory = memoryOf(run.memoryKills);
   const prefixed = untrustedLines('test', safe);
   const signal = run.signal ?? end?.signal ?? undefined;
   return {
@@ -103,8 +109,8 @@ export function testFailureOf(run: TestRun, redact: (text: string) => string): T
     silenceLimitSeconds: end?.silenceLimitSeconds,
     ...memory,
     runnerUnread: unread,
-    running: (end?.running ?? []).filter((file) => TEST_FILE.test(file)),
-    failedFiles: failedTestFiles(prefixed),
+    running: listedFiles(end?.running ?? []),
+    failedFiles: listedFiles(failedTestFiles(prefixed)),
     failedTests: failedTests(prefixed),
     outputTail: safe.slice(-OUTPUT_TAIL_CHARS),
   };

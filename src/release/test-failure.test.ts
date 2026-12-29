@@ -18,6 +18,21 @@ test('BULLPEN-786: each way the release tests can end is named, with the files a
   assert.deepEqual(testFailureOf({ code: 1, output: failing, stopped: false }, (text) => text).failedTests, ['heartbeat is flaky']);
 });
 
+test('BULLPEN-786: names taken from the runner and its output are redacted, bounded and kept inside dist', () => {
+  const token = `ghp_${'A'.repeat(36)}`;
+  const secret = 'registered-secret-value';
+  const many = Array.from({ length: 30 }, (_, index) => `dist/f${index}.test.js`);
+  const running = [`dist/${token}.test.js`, `dist/${secret}.test.js`, 'dist/../../etc/x.test.js', `dist/${'y'.repeat(300)}.test.js`, ...many];
+  const failed = running.map((file) => `test at ${file}:1:1`).join('\n');
+  const redact = (text: string): string => text.replaceAll(secret, '[redacted]');
+  const report = testFailureOf({ code: 1, output: `${failed}\n${ENDED}${JSON.stringify({ code: 1, signal: null, running })}`, stopped: false }, redact);
+  assert.deepEqual(report.running, many.slice(0, 10));
+  assert.equal(report.failedFiles.length, 10);
+  const unread = testFailureOf({ code: 1, output: `${ENDED}{"x": ${secret} ${token}}`, stopped: false }, redact);
+  const kept = JSON.stringify([report, unread]);
+  assert.deepEqual([kept.includes(token), kept.includes(secret), [...report.running, ...report.failedFiles].join().includes('..')], [false, false, false], kept.slice(0, 200));
+});
+
 test('BULLPEN-786: the kept end of the output is redacted before it is cut', () => {
   const secret = 'registered-secret-value';
   const output = `${secret}${'x'.repeat(3990)}`;
