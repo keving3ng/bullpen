@@ -1,5 +1,6 @@
 import { builtinRules } from 'eslint/use-at-your-own-risk';
 import tseslint from 'typescript-eslint';
+import { sleepInLoop } from './scripts/sleep-loop-rule.mjs';
 import { hiddenSwallowedRead, swallowedRead } from './scripts/swallowed-read-rule.mjs';
 
 const ROOT = import.meta.dirname;
@@ -101,6 +102,7 @@ const bullpen = {
     'no-comment': noComment,
     'no-swallowed-read': swallowedRead,
     'no-hidden-swallowed-read': hiddenSwallowedRead,
+    'no-sleep-in-loop': sleepInLoop,
   },
 };
 
@@ -158,6 +160,11 @@ export default [
     files: ['src/**/*.ts', 'web/**/*.ts'],
     ignores: ['src/**/*.test.ts', 'web/**/*.test.ts'],
     rules: { 'bullpen/no-swallowed-read': 'error', 'bullpen/no-hidden-swallowed-read': 'error' },
+  },
+  {
+    files: ['src/**/*.ts'],
+    ignores: ['src/**/*.test.ts', 'src/retry-limit.ts'],
+    rules: { 'bullpen/no-sleep-in-loop': 'error' },
   },
   {
     files: ['scripts/**/*.mjs', 'test/**/*.mjs', 'eslint.config.mjs'],

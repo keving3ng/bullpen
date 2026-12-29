@@ -6,7 +6,8 @@ import type { Redactor } from '../store/redact.js';
 import { plainMessage, plainRefs } from './plain-refs.js';
 import { isSendFailure } from './send-failure.js';
 import { reportSafely, SerialQueue } from '../async.js';
-import { tryWithLimit } from '../retry-limit.js';
+import { forgetRetry, tryWithLimit } from '../retry-limit.js';
+import type { RetryStore } from '../retry-limit.js';
 import { withdrawQuestion, enqueue, handleQueueTap, isDecisionKind, isLogKind, logEntry, markShown, mustQueue, pausedWalkButtons, postDailyUpdate, postSummaryIfDue, refreshSummary, settleOpen, walkButtonsOn, walkOnFrom } from './decision-queue.js';
 import type { NewsWindow, QueueHost, QueueItemInput } from './decision-queue.js';
 import { isEmergency } from './emergencies.js';
@@ -117,7 +118,7 @@ export const MAX_PENDING_NOTICES = 100;
 export const PENDING_RESEND_INTERVAL_MS = 60_000;
 export const MAX_NOTICE_TRIES = (24 * 60 * 60 * 1000) / PENDING_RESEND_INTERVAL_MS;
 export const TRIES_BEFORE_STEPPING_ASIDE = 5;
-const MAX_FAILURES_PER_PASS = 3;
+const NOTICE_GIVE_UP_AFTER_MS = 24 * 60 * 60 * 1000;
 const GAVE_UP_REF = 'notice_queue:gave_up';
 const GAVE_UP_HEADLINE = 'Telegram kept refusing a message, so I stopped sending it';
 
@@ -127,7 +128,6 @@ interface PendingSend {
   noLinkPreview?: boolean;
   topic?: string;
   deliveredChunks: number;
-  tries?: number;
 }
 
 function keyPart(text: string): string {
@@ -430,20 +430,35 @@ function parsePending(raw: unknown): PendingSend | undefined {
     if (Array.isArray(record['buttons'])) pending.buttons = record['buttons'] as NoticeButton[];
     if (record['noLinkPreview'] === true) pending.noLinkPreview = true;
     if (typeof record['topic'] === 'string') pending.topic = record['topic'];
-    if (typeof record['tries'] === 'number') pending.tries = record['tries'];
     return pending;
   } catch {
     return undefined;
   }
 }
 
+function retryKey(id: number): string {
+  return `notice:${id}`;
+}
+
 function dropPending(deps: NotifierDeps, id: number, notice: Notice, message: string): void {
   deps.db.prepare('DELETE FROM notices WHERE id = ?').run(id);
+  forgetRetry(deps.db, retryKey(id));
   appendEvent(deps.db, deps.redactor, { actor: NOTIFIER_ACTOR, kind: 'error', payload: { stage: 'notice_resend', kind: notice.kind, ref: notice.ref ?? null, message } });
 }
 
-async function tellGaveUp(deps: NotifierDeps, lost: Notice): Promise<void> {
-  const text = `${GAVE_UP_HEADLINE}: ${lost.text}`;
+function retryStore(deps: NotifierDeps): RetryStore {
+  return {
+    db: deps.db,
+    now: deps.now,
+    tellLost: (lost) => tellGaveUp(deps, lost),
+    reportError: (message) => {
+      appendEvent(deps.db, deps.redactor, { actor: NOTIFIER_ACTOR, kind: 'error', payload: { stage: 'notice_gave_up', message } });
+    },
+  };
+}
+
+async function tellGaveUp(deps: NotifierDeps, lost: string): Promise<void> {
+  const text = `${GAVE_UP_HEADLINE}: ${lost}`;
   const notice: Notice = { kind: 'exception', ref: GAVE_UP_REF, text };
   if (deps.decisionQueue !== true) {
     record(deps, notice, text, { sent: false, held: true });
@@ -468,7 +483,7 @@ interface ResendPass {
 
 async function resendPendingNow(deps: NotifierDeps): Promise<ResendPass> {
   const rows = deps.db.prepare('SELECT id, kind, ref, text, pending_send FROM notices WHERE pending_send IS NOT NULL ORDER BY id').all();
-  let failures = 0;
+  const store = retryStore(deps);
   for (const row of rows) {
     const id = Number(row['id']);
     const notice = toNotice(row);
@@ -480,6 +495,7 @@ async function resendPendingNow(deps: NotifierDeps): Promise<ResendPass> {
     const emergency = isEmergency(notice.ref);
     if (isCapped(notice.kind) && !emergency && alertsSentToday(deps) >= MAX_ALERTS_PER_LOCAL_DAY) {
       deps.db.prepare('UPDATE notices SET pending_send = NULL, held = 1 WHERE id = ?').run(id);
+      forgetRetry(deps.db, retryKey(id));
       logNotice(deps, notice, 'held', bandAt(deps.now(), deps.tz) === 'overnight');
       continue;
     }
@@ -487,18 +503,18 @@ async function resendPendingNow(deps: NotifierDeps): Promise<ResendPass> {
     const topic = await resolvedTopic(deps, pending.topic);
     if (topic === undefined) delete pending.topic;
     else pending.topic = topic;
-    const sent = await tryWithLimit({
-      triesBefore: pending.tries ?? 0,
-      limit: { tries: MAX_NOTICE_TRIES, gaveUp: () => tellGaveUp(deps, notice) },
+    const sent = await tryWithLimit(store, {
+      key: retryKey(id),
+      lost: notice.text,
+      limit: { tries: MAX_NOTICE_TRIES, within: NOTICE_GIVE_UP_AFTER_MS },
       isRetryable: (cause) => isSendFailure(cause) && cause.retryable,
       run: () => sendOrFallBack(deps, notice.text, pending, silent, { noRetry: true }),
     });
     if (sent.kind === 'again') {
       const deliveredChunks = Math.max(pending.deliveredChunks, isSendFailure(sent.cause) ? sent.cause.deliveredChunks : 0);
-      keepTrying(deps, id, notice, { ...pending, deliveredChunks, tries: sent.tries }, sent.unsaid);
-      failures += 1;
+      keepTrying(deps, id, notice, { ...pending, deliveredChunks }, sent.unsaid);
     }
-    if (sent.kind === 'again' && (sent.tries < TRIES_BEFORE_STEPPING_ASIDE || failures >= MAX_FAILURES_PER_PASS)) return { waiting: pendingCount(deps), isBlocked: true };
+    if (sent.kind === 'again' && sent.tries < TRIES_BEFORE_STEPPING_ASIDE) return { waiting: pendingCount(deps), isBlocked: true };
     if (sent.kind === 'again') continue;
     if (sent.kind !== 'ok') {
       const why = sent.cause instanceof Error ? sent.cause.message : String(sent.cause);
