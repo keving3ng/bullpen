@@ -592,7 +592,7 @@ export function choicesGoingAhead({ ticket, options, closing }: Choice): string[
   return options.filter((option, index) => closing[index] === undefined && closingStatus(option, ticket) === undefined && !isHoldOption(option) && !DECLINING_OPTION.test(option) && option !== HANDOFF_OPTION);
 }
 
-export function yesMeansOne(ask: Choice & Pick<TicketAsk, 'resolving'>): boolean {
+function yesMeansOne(ask: Choice & Pick<TicketAsk, 'resolving'>): boolean {
   if (ask.options.length === 0) return true;
   return ask.recommended === undefined ? choicesGoingAhead(ask).length === 1 : yesAgrees(ask, -1);
 }

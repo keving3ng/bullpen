@@ -1545,12 +1545,11 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
   an answer. In a topic Bullpen asks which one he means, with the same buttons; in his private chat Leon is told to ask.
   Nothing is recorded and the question stays open. A question with no listed choices still takes a yes.
   While a ticket has an open question (Leon's or Tess's), a typed message allows no start, queue or release of it unless it
-  settles every open question on it: it is recorded as picking a choice that goes ahead, or it is a yes that can mean only one
-  thing (the recommendation when it goes ahead and is the only choice that resolves, or the only choice that goes ahead when
-  nothing is recommended). A plain order naming the ticket allows only what it orders: "start", "run" or "dispatch" a start,
-  "queue" a queue, "release", "unblock" or "release the hold on" a release. "go" and "go ahead with" are answers, not orders.
-  An unnamed yes answers only the one question he was last asked. A question in his private chat stays open for seven days
-  until it is answered, tapped, withdrawn or asked again. Forwarded text answers nothing and allows no start, queue or release.
+  is recorded as picking, for that ticket, a choice that goes ahead on every open question about it. Any other wording,
+  including a yes that records no choice, leaves it unanswered. A plain order naming the ticket allows only what it orders:
+  "start", "run" or "dispatch" a start, "queue" a queue, "release", "unblock" or "release the hold on" a release. A question
+  stays open for seven days until it is decided, tapped, withdrawn, its series is finished, or a later question about the
+  ticket reaches him. Forwarded text answers nothing and allows no start, queue or release.
   His answer is recorded as his decision only when it is a listed choice, such a yes, "no" or closing words; anything else
   stays a comment on the ticket.
   `release_blocked_ticket` needs Kevin's whole message to be a yes that names that one ticket. A release approval never

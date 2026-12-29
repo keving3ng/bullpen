@@ -2299,30 +2299,58 @@ test('BULLPEN-693: a reply that does not clearly answer an open question permits
   }
 });
 
-const APPROVING_ASK = { ticket: 'POUR-1', question: 'POUR-1: Ship it?', options: ['Ship it', 'Not yet'], resolving: [0], blockerReason: 'which way', recommended: { option: 'Ship it', reason: 'Ready.' } };
+const APPROVING_ASK = { ticket: 'POUR-1', question: 'POUR-1: Start it?', options: ['Start now', 'Not yet'], resolving: [0], blockerReason: 'which way', recommended: { option: 'Start now', reason: 'Ready.' } };
+const SECOND_ASK = { question: 'Blue or green for POUR-1?', options: ['Blue', 'Green'], tickets: ['POUR-1'] };
+const QUEUE_ASK = { question: 'Queue them?', options: ['Add to the queue', 'Not now'], tickets: ['POUR-1', 'POUR-2'], recommended: { option: 'Add to the queue', reason: 'Ready.' } };
+const SERIES_ASK = { question: 'POUR-1: two questions', options: [], tickets: ['POUR-1'], series: [{ question: 'Blue?', options: ['Yes', 'No'] }] };
 
-async function allowedAfter(text: string, later: Record<string, unknown> | undefined, forwarded = false): Promise<string[]> {
-  const h = harness();
-  appendEvent(h.db, new Redactor(), { actor: 'leon', kind: 'ask', ticket: 'POUR-1', payload: APPROVING_ASK });
-  if (later !== undefined) appendEvent(h.db, new Redactor(), { actor: 'leon', kind: 'ask', payload: later });
-  const origin = await routedOrigin(h.db, text, forwarded);
-  return (['start', 'queue', 'release'] as const).filter((action) => answerAllows(origin, action, 'POUR-1'));
+function askKevin(db: Harness['db'], payload: Record<string, unknown>, delivered: boolean): number {
+  const ticket = typeof payload['ticket'] === 'string' ? payload['ticket'] : undefined;
+  const askId = appendEvent(db, new Redactor(), { actor: 'leon', kind: 'ask', ticket, payload });
+  if (delivered) db.prepare("INSERT INTO notices (ts, kind, ref, sent, held, text) VALUES (?, 'question', ?, 1, 0, 'x')").run(new Date().toISOString(), `ask:${askId}`);
+  return askId;
 }
 
-test('BULLPEN-693: an order permits only what it orders, a yes must settle every open question, and forwarded text permits nothing', async () => {
-  const second = { question: 'Blue or green for POUR-1?', options: ['Blue', 'Green'], tickets: ['POUR-1'] };
-  const cases: Array<[string, Record<string, unknown> | undefined, boolean, string[]]> = [
-    ['start POUR-1', undefined, false, ['start']],
-    ['queue POUR-1', undefined, false, ['queue']],
-    ['release the hold on POUR-1', undefined, false, ['release']],
-    ['POUR-1: accept it', undefined, false, ['queue', 'release']],
-    ['POUR-1: accept it', second, false, []],
-    ['yes POUR-1', second, false, []],
-    ['start POUR-1', undefined, true, []],
-    ['POUR-1: accept it', undefined, true, []],
-    ['what about this', undefined, true, []],
+async function allowedAfter(db: Harness['db'], text: string, ticket: string, forwarded = false): Promise<string[]> {
+  const origin = await routedOrigin(db, text, forwarded);
+  return (['start', 'queue', 'release'] as const).filter((action) => answerAllows(origin, action, ticket));
+}
+
+test('BULLPEN-693: an order permits only what it orders, a recorded answer must settle every open question, and forwarded text permits nothing', async () => {
+  const all = ['start', 'queue', 'release'];
+  const cases: Array<[string, Array<[Record<string, unknown>, boolean]>, string, boolean, string[]]> = [
+    ['an order to start', [[APPROVING_ASK, true]], 'start POUR-1', false, ['start']],
+    ['an order to queue', [[APPROVING_ASK, true]], 'queue POUR-1', false, ['queue']],
+    ['an order to release', [[APPROVING_ASK, true]], 'release the hold on POUR-1', false, ['release']],
+    ['a recorded going-ahead answer', [[APPROVING_ASK, true]], 'yes POUR-1', false, all],
+    ['a yes nothing records', [[APPROVING_ASK, true]], 'POUR-1: accept it', false, []],
+    ['a second question', [[APPROVING_ASK, true], [SECOND_ASK, true]], 'yes POUR-1', false, []],
+    ['a later question he never got', [[SECOND_ASK, true], [QUEUE_ASK, false]], 'yes', false, []],
+    ['a later question he got replaces the earlier one', [[SECOND_ASK, true], [QUEUE_ASK, true]], 'yes', false, ['queue']],
+    ['a series is never a yes', [[SERIES_ASK, true]], 'yes POUR-1', false, []],
+    ['a forwarded order', [[APPROVING_ASK, true]], 'start POUR-1', true, []],
+    ['a forwarded yes', [[APPROVING_ASK, true]], 'yes POUR-1', true, []],
   ];
-  for (const [text, later, forwarded, expected] of cases) assert.deepEqual(await allowedAfter(text, later, forwarded), expected, `${text}${forwarded ? ' (forwarded)' : ''}${later === undefined ? '' : ' (two questions)'}`);
+  for (const [name, asks, text, forwarded, expected] of cases) {
+    const h = harness();
+    for (const [payload, delivered] of asks) {
+      appendEvent(h.db, new Redactor(), { actor: 'kevin', kind: 'message', payload: {} });
+      askKevin(h.db, payload, delivered);
+    }
+    assert.deepEqual(await allowedAfter(h.db, text, 'POUR-1', forwarded), expected, name);
+  }
+});
+
+test('BULLPEN-693: an answer naming one ticket of a question leaves the others unanswered, and a finished series closes it', async () => {
+  const h = harness();
+  askKevin(h.db, QUEUE_ASK, true);
+  assert.deepEqual(await allowedAfter(h.db, 'yes POUR-1', 'POUR-1'), ['queue']);
+  assert.deepEqual(await allowedAfter(h.db, 'yes POUR-1', 'POUR-2'), []);
+  assert.deepEqual(await allowedAfter(h.db, 'sure thing', 'POUR-2'), []);
+  const finished = harness();
+  const askId = askKevin(finished.db, SERIES_ASK, true);
+  appendEvent(finished.db, new Redactor(), { actor: 'kevin', kind: 'answer', payload: { command: 'series_tap', askEventId: askId, step: 0, option: 'Yes' } });
+  assert.deepEqual(await allowedAfter(finished.db, 'and the colour', 'POUR-1'), ['start', 'queue', 'release']);
 });
 
 test('BULLPEN-693: forwarded text starts, queues and releases nothing even with no open question', async () => {
