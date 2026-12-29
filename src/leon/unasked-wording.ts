@@ -1,21 +1,37 @@
-import { answeredOf, asksOrQuotes, negatesOrDefers, ticketIds } from './kevin-words.js';
+import { answeredOf, asksOrQuotes, idsAsTokens, isStartInstruction, negatesOrDefers, ticketIds, withHyphens } from './kevin-words.js';
 import type { TurnOrigin } from './turn-context.js';
 
-export type UnaskedAction = 'start' | 'queue' | 'release';
+export type UnaskedAction = 'start' | 'queue' | 'release' | 'rehold';
 
-const STARTS = String.raw`start|run|dispatch|begin|kick off|pick up|work|go ahead`;
-const WORDING: Record<UnaskedAction, RegExp> = {
-  start: new RegExp(String.raw`\b(?:${STARTS})\b`, 'i'),
-  queue: new RegExp(String.raw`\b(?:queue|add|approve|${STARTS})\b`, 'i'),
-  release: new RegExp(String.raw`\b(?:release|lift|unblock|accept|${STARTS})\b`, 'i'),
-};
+const LEAD = String.raw`(?:(?:yes|yep|yeah|ok|okay|sure) )?(?:please )?(?:go ahead and )?`;
+const NOW = String.raw`(?: (?:now|right now|immediately|today))?(?: please)?`;
+const IDS = String.raw`#ticket(?: (?:and )?#ticket)*`;
+const QUEUE_INSTRUCTION = new RegExp(`^${LEAD}(?:queue(?: up)?|approve|add|put) ${IDS}(?: (?:to|for|in|on) the queue)?${NOW}$`);
+const RELEASE_INSTRUCTION = new RegExp(
+  `^${LEAD}(?:(?:release|lift|unblock|unhold|resume|remove)(?: the hold on)? #ticket|take #ticket off hold)${NOW}$`,
+);
+const HOLD_WORD = /\b(?:hold|pause|wait)\b/i;
 
-export function typedSays(text: string, action: UnaskedAction, ticket: string): boolean {
-  if (asksOrQuotes(text) || negatesOrDefers(text)) return false;
-  return ticketIds(text).has(ticket.toUpperCase()) && WORDING[action].test(text);
+function instructs(text: string, action: UnaskedAction, ticket: string): boolean {
+  if (action === 'rehold') return HOLD_WORD.test(text);
+  if (negatesOrDefers(text)) return false;
+  if (isStartInstruction(text, ticket)) return true;
+  if (action === 'queue') return QUEUE_INSTRUCTION.test(idsAsTokens(text));
+  return action === 'release' && RELEASE_INSTRUCTION.test(idsAsTokens(text));
 }
 
-export function unaskedTurnSays(origin: TurnOrigin, action: UnaskedAction, ticket: string): boolean {
+function typedSays(text: string, action: UnaskedAction, ticket: string): boolean {
+  if (asksOrQuotes(text) || !ticketIds(text).has(ticket.toUpperCase())) return false;
+  return instructs(text, action, ticket);
+}
+
+export interface UnaskedWord {
+  action: UnaskedAction;
+  ticket: string;
+  prefixes: readonly string[];
+}
+
+export function unaskedTurnSays(origin: TurnOrigin, word: UnaskedWord): boolean {
   if (origin.kind !== 'kevin_telegram') return false;
-  return answeredOf(origin) !== undefined || typedSays(origin.text, action, ticket);
+  return answeredOf(origin) !== undefined || typedSays(withHyphens(origin.text, word.prefixes), word.action, word.ticket);
 }

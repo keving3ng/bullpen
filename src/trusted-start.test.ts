@@ -10,8 +10,13 @@ test('BULLPEN-126: with trusted starts off Leon gets the base prompt exactly; on
 
 test('BULLPEN-126: only an authenticated Kevin or claude-mac ticket with no human-held label is a trusted start (Keg\'s rule)', () => {
   const base = { projectId: 'bullpen', createdBy: 'human', createdByAuthenticated: true, labels: ['keg'] };
-  const cases: Array<[string, Partial<typeof base>, boolean]> = [
+  const cases: Array<[string, Partial<typeof base> & { heldForHuman?: string[] }, boolean]> = [
     ['human', {}, true],
+    ['BENCH-418: Workbench holds nothing', { heldForHuman: [] }, true],
+    ['BENCH-418: needs-kevin', { labels: ['needs-kevin'], heldForHuman: ['needs-kevin'] }, false],
+    ['BENCH-418: human-signoff', { labels: ['human-signoff'], heldForHuman: ['human-signoff'] }, false],
+    ['BENCH-418: Security Review', { labels: ['Security Review'], heldForHuman: ['security-review'] }, false],
+    ['BENCH-418: Human_Only', { labels: ['Human_Only'], heldForHuman: ['human-only'] }, false],
     ['claude-mac', { createdBy: 'claude-mac' }, true],
     ['codex outside Workbench', { createdBy: 'codex-mac' }, false],
     ['leon', { createdBy: 'bullpen-leon' }, false],

@@ -206,7 +206,7 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       }
       const lines: string[] = [];
       for (const id of new Set(input.tickets.map((ticket) => ticket.trim().toUpperCase()))) {
-        lines.push(answerAllows(origin, 'queue', id) && unaskedTurnSays(origin, 'queue', id) ? await addOneToQueue(deps, id, origin) : refuseUnansweredQueue(deps, origin, id));
+        lines.push(answerAllows(origin, 'queue', id) && unaskedTurnSays(origin, { action: 'queue', ticket: id, prefixes: deps.projects.map(ticketPrefixOf) }) ? await addOneToQueue(deps, id, origin) : refuseUnansweredQueue(deps, origin, id));
       }
       return lines.join('\n');
     },
@@ -251,7 +251,7 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       const typedStart = origin.kind === 'kevin_telegram' && origin.tapped !== true && isStartInstruction(origin.text, ticket.id, deps.projects.map(ticketPrefixOf));
       const boundStart = answered?.option === START_NOW_OPTION && covered && answered.tickets.length === 1 && (offer !== undefined || typedStart);
       const otherTap = answered !== undefined && !boundStart;
-      const unapproved = autonomous || otherTap || !unaskedTurnSays(origin, 'start', ticket.id) || (origin.kind === 'kevin_telegram' && origin.voice === true);
+      const unapproved = autonomous || otherTap || !unaskedTurnSays(origin, { action: 'start', ticket: ticket.id, prefixes: deps.projects.map(ticketPrefixOf) }) || (origin.kind === 'kevin_telegram' && origin.voice === true);
       const externalRefusal = unapproved ? refuseUnapprovedExternalTicket(deps.db, ticket, cutover, deps.selfTrustedCreators) : undefined;
       if (externalRefusal !== undefined) return refuseDispatch(deps, project.name, ticket.id, externalRefusal);
       const subtickets = (await openSubticketsOf(deps.workbench, project.workbenchProject, [ticket])).get(ticket.id.toUpperCase()) ?? [];

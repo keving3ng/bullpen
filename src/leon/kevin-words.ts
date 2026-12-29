@@ -23,6 +23,10 @@ function plain(text: string): string {
   return text.toLowerCase().replace(/[\s"'“”‘’,]+/g, ' ').replace(/[.!\s]+$/, '').trim();
 }
 
+export function idsAsTokens(text: string): string {
+  return plain(text.replace(TICKET_ID, ID_TOKEN));
+}
+
 const LEAD = String.raw`(?:(?:yes|yep|yeah|ok|okay|sure) )?(?:please )?(?:go ahead and )?`;
 const START_VERB = String.raw`(?:start|run|dispatch|begin|kick off|pick up|work on|go ahead with)(?: (?:on|work on))?`;
 const NOW = String.raw`(?: (?:now|right now|immediately|today))?(?: please)?`;
@@ -31,7 +35,7 @@ const START_INSTRUCTION = new RegExp(
   `^(?:${LEAD}${START_VERB} ${ID_TOKEN}${NOW}${USAGE}${NOW}|${ID_TOKEN}:? (?:start|run|go)(?: it)?${NOW}${USAGE})$`,
 );
 
-function withHyphens(text: string, prefixes: readonly string[]): string {
+export function withHyphens(text: string, prefixes: readonly string[]): string {
   return prefixes.reduce((words, prefix) => words.replace(new RegExp(String.raw`(?<![A-Za-z0-9-])${prefix}[ -]?(?=\d+(?![A-Za-z0-9-]))`, 'gi'), `${prefix}-`), text);
 }
 

@@ -1532,7 +1532,7 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
   on Tess's question, or Leon's add_to_queue on his typed or tapped word (`src/triage/approval.ts`). The approval is bound to the ticket's title, description and acceptance: an edit
   voids it, a claim or release does not. Approvals recorded before BULLPEN-69 have no fingerprint and do not count.
   Moving the ticket to Ready in Workbench is not an approval Bullpen can see. Such a ticket
-  wakes Leon and is listed in the wake prompt so he asks Kevin; a dispatch in Kevin's own Telegram turn is allowed.
+  wakes Leon and is listed in the wake prompt so he asks Kevin; a dispatch in Kevin's own Telegram turn is allowed when he taps "Start now" or types a start instruction naming the ticket id (BULLPEN-731).
 - **"Add to the queue" or "Start now" (BULLPEN-198):** every question about tickets from outside offers
   `Add to the queue` (approved; the heartbeat starts them in its normal cycle), `Start now` (approved and started
   at once, within every usual limit) and `Not now` (nothing changes), from `src/outside-answers.ts`. Leon asks with
@@ -1545,7 +1545,7 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
   takes only his tap on such a `Start now` button or his typed `start <ticket>`; a typed `Start now` reply approves no
   protected start. `Add to the queue` answers are bound the same way (`add_to_queue`): without the stored text, or after an edit,
   nothing is recorded and Bullpen asks him again per ticket with the current text. Kevin's own typed `start <ticket>` and
-  queue instructions work as before.
+  queue instructions work when they name each ticket id (`queue POUR-5`, `add POUR-5 and POUR-6 to the queue`); a typed message that matched no question and does not say so starts, queues and releases nothing (BULLPEN-731).
   BULLPEN-456: an answer (a tapped button, a typed yes or no, or an option typed exactly) counts only for the tickets
   its question was about, and allows only what was chosen. `Start now` starts and queues, `Add to the queue` only
   queues, a "no" or an option that waits starts nothing on that ticket for the rest of the turn, a release option releases a hold, and only an option that closes a ticket

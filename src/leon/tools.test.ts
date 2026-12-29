@@ -601,13 +601,13 @@ test('BULLPEN-69: an unapproved ticket from outside is dispatched only in Kevin\
   h.turn.begin({ kind: 'kevin_telegram', messageId: 4, text: 'work POUR-21', voice: true });
   assert.equal((await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-21' })).text, `refused: ${EXTERNAL_UNAPPROVED_REASON}`);
   h.turn.end();
-  for (const text of ['thanks', 'why is POUR-21 not started?', "don't work POUR-21", 'work POUR-20']) {
+  for (const text of ['thanks', 'why is POUR-21 not started?', "don't start POUR-21", 'start POUR-20', 'stop POUR-21 and start POUR-20', 'the work on POUR-21 looks good']) {
     h.turn.begin({ kind: 'kevin_telegram', messageId: 6, text });
     assert.equal((await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-21' })).text, `refused: ${EXTERNAL_UNAPPROVED_REASON}`, `BULLPEN-731: ${text}`);
     h.turn.end();
   }
   assert.deepEqual(h.dispatched, []);
-  h.turn.begin({ kind: 'kevin_telegram', messageId: 5, text: 'work POUR-21' });
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 5, text: 'start POUR-21' });
   await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-21' });
   h.turn.end();
   assert.equal(h.dispatched.length, 1);
@@ -628,6 +628,9 @@ test('BULLPEN-211: only Kevin\'s typed message or tap adds tickets from outside 
     [{ kind: 'kevin_telegram', messageId: 7, text: 'add the audit fixes to the queue' }, 'POUR-21: not added: Kevin\'s message did not say to queue this ticket by its id'],
     [{ kind: 'kevin_telegram', messageId: 8, text: 'thanks' }, 'POUR-21: not added: Kevin\'s message did not say to queue this ticket by its id'],
     [{ kind: 'kevin_telegram', messageId: 9, text: 'did you add POUR-21 to the queue?' }, 'POUR-21: not added: Kevin\'s message did not say to queue this ticket by its id'],
+    [{ kind: 'kevin_telegram', messageId: 10, text: 'drop POUR-21 and add POUR-20 to the queue' }, 'POUR-21: not added: Kevin\'s message did not say to queue this ticket by its id'],
+    [{ kind: 'kevin_telegram', messageId: 11, text: 'please add POUR-20, POUR-21 and POUR-22 to the queue' }, 'POUR-21: added'],
+    [{ kind: 'kevin_telegram', messageId: 12, text: 'put pour 21 in the queue' }, 'POUR-21: added'],
     [{ kind: 'kevin_telegram', messageId: 3, text: 'Add to the queue', tapped: true, answered: { tickets: ['POUR-21'], offer }, outsideAnswer: 'Add to the queue' }, 'POUR-21: added'],
   ];
   for (const [origin, reply] of cases) {
@@ -2010,7 +2013,7 @@ test('in Kevin\'s turn hold_ticket holds (with until) and release_hold releases,
   h.turn.begin({ kind: 'kevin_telegram', messageId: 6, text: 'thanks' });
   assert.match((await call(h, 'release_hold', { ticket: 'VIVI-73' })).text, /^refused: Kevin's answer did not say to release it/, 'BULLPEN-731: thanks');
   h.turn.end();
-  h.turn.begin({ kind: 'kevin_telegram', messageId: 7, text: 'release VIVI-73' });
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 7, text: 'take VIVI-73 off hold' });
   const released = await call(h, 'release_hold', { ticket: 'VIVI-73' });
   assert.equal(released.text, 'released: VIVI-73');
   assert.equal((await call(h, 'release_hold', { ticket: 'VIVI-73' })).text, 'no active hold on VIVI-73');
@@ -2122,6 +2125,9 @@ test('Leon may replace his own hold in Kevin\'s turn', async () => {
   const h = harness();
   h.setTicketProject('vivi');
   placeHold(h.db, new Redactor(), { ticket: 'VIVI-73', reason: 'first', actor: 'leon', until: undefined, now: new Date() });
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 9, text: 'thanks' });
+  assert.match((await call(h, 'hold_ticket', { ticket: 'VIVI-73', reason: 'shorter', until: '00:01' })).text, /^refused: /, 'BULLPEN-731: a message that does not say to hold it');
+  h.turn.end();
   h.turn.begin({ kind: 'kevin_telegram', messageId: 10, text: 'hold VIVI-73 for the review instead' });
   const replaced = await call(h, 'hold_ticket', { ticket: 'VIVI-73', reason: 'review' });
   h.turn.end();

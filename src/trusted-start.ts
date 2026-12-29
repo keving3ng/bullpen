@@ -16,6 +16,7 @@ export function hasTrustedText({ createdBy, textEditedBy, textEditedByAuthentica
   return textEditedByAuthenticated === true && textEditedBy !== undefined && (textEditedBy === createdBy || TRUSTED_START_CREATORS.includes(textEditedBy));
 }
 
-export function isTrustedCreatorStart(ticket: Pick<WorkbenchTicket, 'createdBy' | 'createdByAuthenticated' | 'labels' | 'labelsUnreadable' | 'projectId'>): boolean {
-  return hasTrustedCreator(ticket) && !hasHumanHold(ticket);
+export function isTrustedCreatorStart(ticket: Pick<WorkbenchTicket, 'createdBy' | 'createdByAuthenticated' | 'labels' | 'labelsUnreadable' | 'projectId' | 'heldForHuman'>): boolean {
+  const heldByWorkbench = (ticket.heldForHuman ?? []).length > 0;
+  return hasTrustedCreator(ticket) && !hasHumanHold(ticket) && !heldByWorkbench;
 }

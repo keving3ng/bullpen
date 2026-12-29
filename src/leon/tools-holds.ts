@@ -9,6 +9,7 @@ import { defineTool, LEON_ACTOR, requireManagedTicket } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
 import { answerAllows, answerNames } from './kevin-words.js';
 import { unaskedTurnSays } from './unasked-wording.js';
+import { ticketPrefixOf } from '../config.js';
 
 const MAX_HOLD_REASON_LENGTH = 300;
 const HOLDS_NEED_KEVIN = 'holds can only be set or released while handling a message from Kevin; this turn was not started by him';
@@ -53,7 +54,7 @@ export function refuseOutsideKevinTurn(deps: LeonToolDeps, tool: HoldTool, ticke
 
 function refuseUnsaidRelease(deps: LeonToolDeps, tool: HoldTool, ticket: string): string | undefined {
   const origin = deps.turn.current();
-  if (answerAllows(origin, 'release', ticket) && (tool === 'hold_ticket' || unaskedTurnSays(origin, 'release', ticket))) return undefined;
+  if (answerAllows(origin, 'release', ticket) && unaskedTurnSays(origin, { action: tool === 'hold_ticket' ? 'rehold' : 'release', ticket, prefixes: deps.projects.map(ticketPrefixOf) })) return undefined;
   const reason = `Kevin's answer did not say to release it: ask him to type "release ${ticket}"`;
   appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', ticket, payload: { tool, reason } });
   return `refused: ${reason}`;

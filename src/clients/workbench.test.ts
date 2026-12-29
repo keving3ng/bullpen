@@ -421,6 +421,21 @@ test('BENCH-85: the token is not in a WorkbenchError message', async () => {
   await assert.rejects(client.getTicket('T-1'), (error: unknown) => error instanceof WorkbenchError && !error.message.includes(WB_TOKEN));
 });
 
+test('BENCH-418: held_for_human is read as Workbench sends it; a value that cannot be read holds the ticket', async () => {
+  const cases: Array<[Record<string, unknown>, string[] | undefined]> = [
+    [{}, undefined],
+    [{ held_for_human: [] }, []],
+    [{ held_for_human: ['needs-kevin', 'security-review'] }, ['needs-kevin', 'security-review']],
+    [{ held_for_human: 'needs-kevin' }, ['unreadable']],
+    [{ held_for_human: [1] }, ['unreadable']],
+  ];
+  for (const [fields, held] of cases) {
+    const fake = makeFake(200, { ...TASK_JSON, ...fields });
+    const ticket = await createWorkbenchClient({ baseUrl: 'http://wb.test', agent: 'bullpen-leon', fetch: fake.fetch }).getTicket('T-1');
+    assert.deepEqual(ticket.heldForHuman, held, JSON.stringify(fields));
+  }
+});
+
 test('BENCH-85: created_by_authenticated is true only when Workbench says true; created_at is read as epoch seconds', async () => {
   const cases: Array<[Record<string, unknown>, boolean, number | undefined]> = [
     [{ created_by_authenticated: true, created_at: 1_796_000_000 }, true, 1_796_000_000],
