@@ -62,6 +62,11 @@ function saveCount(store: RetryStore, key: string, count: RetryCount): void {
     .run(key, count.tries, new Date(count.firstFailedAt).toISOString(), count.unsaid);
 }
 
+export function triesSoFar(db: DatabaseSync, key: string): number {
+  const row = db.prepare('SELECT tries FROM retry_counts WHERE key = ?').get(key);
+  return row === undefined ? 0 : Number(row['tries']);
+}
+
 export function forgetRetry(db: DatabaseSync, key: string): void {
   db.prepare('DELETE FROM retry_counts WHERE key = ?').run(key);
 }

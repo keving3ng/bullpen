@@ -277,6 +277,42 @@ test('BULLPEN-776: three notices that keep failing at the front do not stop the 
   assert.deepEqual(t.delivered, ['fourth']);
 });
 
+test('BULLPEN-776: a pass tries at most three stuck notices, the least tried first, and still delivers the fresh ones behind them', async () => {
+  const t = poisonedNotifier(false);
+  t.setDown(true);
+  const stuck = ['poison 1', 'poison 2', 'poison 3', 'poison 4', 'poison 5'];
+  for (const text of [...stuck, 'fresh']) await t.notifier.notify({ kind: 'conversation_reply', text });
+  t.setDown(false);
+  for (const text of stuck) t.setTries(text, TRIES_BEFORE_STEPPING_ASIDE);
+  const triesOf = (): number[] => t.db.prepare('SELECT tries FROM retry_counts ORDER BY key').all().map((row) => Number(row['tries']));
+  await t.notifier.resendPending();
+  assert.deepEqual(t.delivered, ['fresh']);
+  assert.deepEqual(triesOf(), [6, 6, 6, 5, 5], 'three tried');
+  await t.notifier.resendPending();
+  assert.deepEqual(triesOf(), [7, 6, 6, 6, 6], 'the two left out go first next time');
+});
+
+test('BULLPEN-776: a notice with no text that keeps failing does not stop the pass', async () => {
+  const db = openDatabase(':memory:');
+  const delivered: string[] = [];
+  let isDown = true;
+  const notifier = createNotifier({
+    db, redactor: new Redactor(), tz: 'America/Toronto', now: () => new Date('2026-12-02T15:00:00Z'),
+    send: async (text) => {
+      if (isDown || text.trim() === '') throw new SendFailure('sendMessage failed: HTTP 500', true, 0);
+      delivered.push(text);
+      return [delivered.length];
+    },
+  });
+  assert.equal(await notifier.notify({ kind: 'conversation_reply', text: 'seed' }), 'queued');
+  isDown = false;
+  db.prepare("INSERT INTO notices (ts, kind, ref, text, sent, held, pending_send) SELECT ts, kind, ref, 'behind', 0, 0, pending_send FROM notices").run();
+  db.prepare("UPDATE notices SET text = ' ' WHERE text = 'seed'").run();
+  db.prepare("INSERT INTO retry_counts (key, tries, first_failed_at) SELECT 'notice:' || id, 5, '2026-12-02T15:00:00.000Z' FROM notices WHERE text = ' '").run();
+  await notifier.resendPending();
+  assert.deepEqual(delivered, ['behind']);
+});
+
 test('BULLPEN-763: a notice that keeps failing steps aside, so the ones behind it and new ones still arrive', async () => {
   const t = poisonedNotifier(false);
   t.setDown(true);
