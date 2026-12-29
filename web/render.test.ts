@@ -70,6 +70,22 @@ test('BULLPEN-171: the usage tab shows the API credit spend over its window', ()
   assert.ok(one.includes('1 usage row is missing some counts'), one);
 });
 
+test('BULLPEN-597: the usage tab shows ChatGPT limits and ended weeks apart from Claude', () => {
+  const limits = { fiveHour: { usedPercent: 12, resetsAt: TS }, week: { usedPercent: 37, resetsAt: TS }, readAt: TS, stale: false, fiveHourReset: false, weekReset: false };
+  const week = { resetAt: TS, readAt: TS, lastUsedPercent: 72, usedPercent: 72, unusedPoints: 28, heldBackPoints: 10 };
+  const shown = (chatgpt: object): string => asFake(renderUsage({ band: 'daytime', windows: [], chatgpt })).textContent;
+  const cases: [string, object, string[], string[]][] = [
+    ['fresh', { limits, weeks: [week] }, ['ChatGPT limits, separate from Claude', '12%', '37%', new Date(TS).toLocaleString(), '72%', '28 points', 'the 10 always held back'], ['This is old', 'Not measured%']],
+    ['old', { limits: { ...limits, stale: true, fiveHourReset: true }, weeks: [] }, ['Reset since the last reading', '37%', 'This is old', 'No ChatGPT week has ended yet.'], ['12%']],
+    ['unmeasured', { limits: null, weeks: [{ ...week, usedPercent: null, unusedPoints: null }] }, ['No ChatGPT readings yet.', 'Not measured'], ['0 points', '72%']],
+  ];
+  for (const [name, chatgpt, present, absent] of cases) {
+    const text = shown(chatgpt);
+    for (const part of present) assert.ok(text.includes(part), `${name}: ${part} in ${text}`);
+    for (const part of absent) assert.ok(!text.includes(part), `${name}: no ${part} in ${text}`);
+  }
+});
+
 test('untrusted directives are marked visibly; trusted ones are not', () => {
   const marked = asFake(renderDirectives([{ id: 4, kind: 'standing', text: 'proposal', createdAt: TS, active: false, urgent: false, untrusted: true }]));
   assert.ok(marked.textContent.includes(UNTRUSTED_LABEL));

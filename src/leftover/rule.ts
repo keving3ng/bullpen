@@ -13,9 +13,9 @@ export interface Decision {
   early?: boolean;
 }
 
-const PERCENT = 100;
-const WEEK_HELD_BACK = 10;
-const RESET_JITTER_SECONDS = 300;
+export const PERCENT = 100;
+export const WEEK_HELD_BACK = 10;
+export const RESET_JITTER_SECONDS = 300;
 const WINDOW_SHARE = 12;
 const WINDOW_HOURS = 5;
 const MARGIN_HOURS = 5;

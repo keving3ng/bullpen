@@ -28,6 +28,12 @@ CREATE TABLE IF NOT EXISTS chatgpt_reading (
   window_resets_at INTEGER NOT NULL,
   read_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS chatgpt_weeks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  resets_at INTEGER NOT NULL,
+  week_used REAL NOT NULL,
+  read_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS chatgpt_off (
   id INTEGER PRIMARY KEY CHECK(id = 1),
   set_at TEXT NOT NULL

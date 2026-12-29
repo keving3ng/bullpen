@@ -11,7 +11,8 @@ import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import type { JobRunner, JobSkip } from '../scheduler/scheduler.js';
 import type { GithubTokenSecretName } from '../config.js';
-import { isSwitchedOff, saveReading, sqliteAttempts } from './store.js';
+import { saveReading } from '../usage/chatgpt-meter.js';
+import { isSwitchedOff, sqliteAttempts } from './store.js';
 import { proveIsolation } from './isolation-proof.js';
 import { readMeter } from './meter.js';
 import { nextClaim, type QueueDeps } from './queue.js';
@@ -103,15 +104,22 @@ export function recordingMeter(deps: Pick<ChatgptRunnerDeps, 'db' | 'now'>, read
   };
 }
 
+export function quietLog(write: TickDeps['log']): TickDeps['log'] {
+  let lastIdle: unknown;
+  return (event) => {
+    const idle = event['event'] === 'idle' ? event['reason'] : undefined;
+    if (idle === undefined || idle !== lastIdle) write(event);
+    lastIdle = idle;
+  };
+}
+
 export function createChatgptRunner(deps: ChatgptRunnerDeps): JobRunner {
   const box = boxFor(deps);
-  let lastIdle = '';
-  const log = (event: Record<string, unknown>): void => {
+  const log = quietLog((event) => {
     appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: 'chatgpt', payload: event });
-  };
+  });
   const idle = (reason: string): JobSkip => {
-    if (reason !== lastIdle) log({ event: 'idle', reason });
-    lastIdle = reason;
+    log({ event: 'idle', reason });
     return { skipped: reason };
   };
   const halted = (): string | undefined => {
@@ -138,7 +146,7 @@ export function createChatgptRunner(deps: ChatgptRunnerDeps): JobRunner {
       if (project === undefined) throw new Error(`no repository for ${projectId}`);
       return { url: project.repo, token: await deps.secret(githubTokenSecretOf(project)) };
     };
-    await tick({
+    const unreadable = await tick({
       now: deps.now,
       halted,
       meter: recordingMeter(deps, async () => {
@@ -149,6 +157,6 @@ export function createChatgptRunner(deps: ChatgptRunnerDeps): JobRunner {
       work: (job, stop) => work({ box, remoteFor, shutdown: deps.shutdown, started: (pid, running) => guard(deps, pid, running.ticketId) }, job, stop),
       log,
     });
-    return 'ok';
+    return unreadable === undefined ? 'ok' : { skipped: unreadable };
   };
 }

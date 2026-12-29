@@ -1259,6 +1259,14 @@ stop limits still apply. The public event feed shows each run's `chatgpt` event,
   within a minute. Pausing starts stops it too.
 - **Limits:** starts only when the spare weekly allowance needs the remaining time, stops at 80% of the five-hour window
   and 90% of the week, and never runs with purchased credits.
+- **Usage (BULLPEN-597):** the web Usage tab (`/api/usage` field `chatgpt`) shows both windows, their resets and the last
+  8 ended weeks apart from Claude's; Leon's `usage_status` gives the two windows. Nothing here enters Claude's pacer or its
+  backup billing. A reading over 2 hours old is marked old. A week's use is its last reading before the reset, and the rest of the 100
+  points went unused (the 10 held back included); if that reading was over 2 hours before the reset the week shows as
+  not measured, never as zero. Each ended week is posted to Workbench's OKR history as `chatgpt_week_used_pct` and
+  `chatgpt_week_unused_points`, dated by its reset day (UTC). A refused post is logged once and tried again each heartbeat.
+- **Meter unreadable or used up:** only ChatGPT work stops. One `chatgpt` event says why, and it is not repeated until the
+  reason changes. The scheduler still records its own line for each 30-minute check.
 - **Retries:** a finished ticket is never rerun. A ticket is retired after 3 stopped runs; stops caused by switching off,
   pausing or a shutdown do not count.
 - **Protection:** the same as Claude coordinators. Codex runs as `codexer` (1006) with full access inside that user, so

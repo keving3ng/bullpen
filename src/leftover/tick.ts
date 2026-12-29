@@ -29,6 +29,16 @@ export interface TickDeps {
   log(event: Record<string, unknown>): void;
 }
 
+const UNREADABLE = 'the ChatGPT usage meter could not be read';
+
+async function readOrWhy(deps: TickDeps): Promise<{ reading: Reading } | { why: string }> {
+  try {
+    return { reading: await deps.meter() };
+  } catch (error) {
+    return { why: cutCredentialShapes(errorMessage(error)) };
+  }
+}
+
 function usage(reading: Reading): Record<string, number> {
   return { week: reading.weekUsed, window: reading.windowUsed };
 }
@@ -48,23 +58,29 @@ async function runClaim(claim: Claim, before: Reading, deps: TickDeps): Promise<
     return false;
   }
   await claim.handBack(outcome);
-  deps.log({ event: 'end', ticketId, outcome: outcome.kind, ...usage(await deps.meter()) });
+  const after = await readOrWhy(deps);
+  deps.log({ event: 'end', ticketId, outcome: outcome.kind, ...('reading' in after ? usage(after.reading) : { why: after.why }) });
   return outcome.kind !== 'stopped';
 }
 
-export async function tick(deps: TickDeps): Promise<void> {
+export async function tick(deps: TickDeps): Promise<string | undefined> {
   const done = new Set<string>();
   for (;;) {
-    if (deps.halted() !== undefined) return;
-    const reading = await deps.meter();
+    if (deps.halted() !== undefined) return undefined;
+    const read = await readOrWhy(deps);
+    if ('why' in read) {
+      deps.log({ event: 'idle', reason: UNREADABLE, why: read.why });
+      return UNREADABLE;
+    }
+    const { reading } = read;
     const decision = decide(reading, deps.now());
     const early = decision.early === true;
     const claim = decision.run || early ? await deps.nextClaim(done, early) : undefined;
     if (claim === undefined) {
       deps.log({ event: decision.run ? 'empty' : 'idle', reason: decision.reason, ...usage(reading) });
-      return;
+      return undefined;
     }
     done.add(claim.job.ticketId);
-    if (!(await runClaim(claim, reading, deps))) return;
+    if (!(await runClaim(claim, reading, deps))) return undefined;
   }
 }
