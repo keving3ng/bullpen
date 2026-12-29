@@ -18,6 +18,7 @@ import { ticketFingerprint } from './triage/approval.js';
 export type StartStatus = 'approved' | 'auto_approved' | 'unasked' | 'waiting' | 'unavailable';
 
 export const START_UNAPPROVED_REASON = 'tickets in protected projects start only after Kevin approves them in keg-stamper, which Bullpen asks for by itself, or when he asks for the start in Telegram';
+export const START_TEXT_CHANGED_OUTCOME = 'start_text_changed';
 export const START_DENIED_REASON = 'Denied by Kevin in keg-stamper';
 
 const KEG_RULE_DECIDER = 'auto';

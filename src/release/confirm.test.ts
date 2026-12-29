@@ -5,7 +5,7 @@ import { openDatabase } from '../store/db.js';
 import { appendEvent } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import { confirmTickets } from './confirm.js';
-import type { ConfirmDeps } from './confirm.js';
+import type { ConfirmDeps, Judgement } from './confirm.js';
 import type { ReleaseRow } from './store.js';
 
 const TASK = {
@@ -28,8 +28,9 @@ function setup(tasks: Record<string, Record<string, unknown>>, judge: ConfirmDep
     },
   });
   const deps: ConfirmDeps = { db, now, judge, workbench, isTrusted: async () => true, mainBundle: async () => ({ dir: '/seed', bundlePath: '/seed/main.bundle', commit: 'a' }), removeBundle: () => undefined, warn: () => undefined };
-  const confirm = async (): Promise<string[]> => Object.keys(await confirmTickets(deps, { head: 'a', commits: [], closable: Object.keys(tasks) } as unknown as ReleaseRow));
-  return { db, confirm };
+  const judgement = (): Promise<Judgement> => confirmTickets(deps, { head: 'a', commits: [], closable: Object.keys(tasks) } as unknown as ReleaseRow);
+  const confirm = async (): Promise<string[]> => Object.keys((await judgement()).confirmed);
+  return { db, deps, judgement, confirm };
 }
 
 test('BULLPEN-583: a rewritten or retyped ticket, or one Kevin named in a message, is never judged', async () => {
@@ -54,19 +55,33 @@ test('BULLPEN-583: a rewritten or retyped ticket, or one Kevin named in a messag
   assert.deepEqual(await run.confirm(), ['BULLPEN-1', 'BULLPEN-60']);
 });
 
-test('BULLPEN-583: judging stops at one limit for the whole release, even when a call never returns', async (t) => {
+function waitingTickets(count: number): Record<string, Record<string, unknown>> {
+  return Object.fromEntries(Array.from({ length: count }, (_, index) => [`BULLPEN-${index + 1}`, {}]));
+}
+
+test('BULLPEN-583: judging stops at one limit for the whole release, even when calls never return, and BULLPEN-729: names the tickets it did not reach', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const judged: string[] = [];
   let started = (): void => undefined;
   const reached = new Promise<void>((resolve) => { started = resolve; });
-  const run = setup({ 'BULLPEN-1': {}, 'BULLPEN-2': {}, 'BULLPEN-3': {} }, async ({ ticket }) => {
+  const run = setup(waitingTickets(7), async ({ ticket }) => {
     judged.push(ticket);
     if (ticket === 'BULLPEN-1') return ['a'];
-    started();
+    if (ticket === 'BULLPEN-2') return undefined;
+    if (judged.length === 6) started();
     return new Promise<never>(() => undefined);
   });
-  const confirmed = run.confirm();
+  const judgement = run.judgement();
   await reached;
   t.mock.timers.tick(5 * 60_000);
-  assert.deepEqual([await confirmed, judged], [['BULLPEN-1'], ['BULLPEN-1', 'BULLPEN-2']]);
+  const { confirmed, notReached } = await judgement;
+  assert.deepEqual(Object.keys(confirmed), ['BULLPEN-1']);
+  assert.deepEqual(notReached, ['BULLPEN-3', 'BULLPEN-4', 'BULLPEN-5', 'BULLPEN-6', 'BULLPEN-7'], 'BULLPEN-2 was judged and not confirmed, so it is not listed');
+  assert.deepEqual(judged, ['BULLPEN-1', 'BULLPEN-2', 'BULLPEN-3', 'BULLPEN-4', 'BULLPEN-5', 'BULLPEN-6'], 'nothing starts after the limit');
+});
+
+test('BULLPEN-729: a main that cannot be read leaves every eligible ticket not reached', async () => {
+  const run = setup(waitingTickets(2), async () => ['a']);
+  run.deps.mainBundle = async () => { throw new Error('git fetch failed'); };
+  assert.deepEqual(await run.judgement(), { confirmed: {}, notReached: ['BULLPEN-1', 'BULLPEN-2'] });
 });

@@ -175,12 +175,12 @@ test('BULLPEN-134: ui-smoke proof needs the commit\'s ui-smoke job passed and it
   }
 });
 
-function privateRepoFetch(answers: { runs: unknown; jobs?: unknown[]; status?: unknown[]; artifacts?: unknown[] }): typeof fetch {
+function privateRepoFetch(answers: { runs: unknown; jobs?: unknown; status?: unknown[]; artifacts?: unknown[] }): typeof fetch {
   return (async (input: string | URL | Request) => {
     const path = String(input);
     if (path.includes('/check-runs')) return new Response('', { status: 403 });
     if (path.includes('/actions/artifacts')) return Response.json({ artifacts: answers.artifacts ?? [] });
-    if (path.includes('/jobs')) return Response.json({ jobs: answers.jobs ?? [] });
+    if (path.includes('/jobs')) return answers.jobs === 403 ? new Response('', { status: 403 }) : Response.json({ jobs: answers.jobs ?? [] });
     if (path.endsWith('/status')) return Response.json({ statuses: answers.status ?? [] });
     assert.ok(path.includes('/actions/runs?head_sha='), path);
     return answers.runs === 403 ? new Response('', { status: 403 }) : Response.json(answers.runs);
@@ -198,6 +198,9 @@ test('BULLPEN-655: when check runs answer 403, failures are read from Actions ru
     ['nothing reported', { runs: { workflow_runs: [] } }, []],
     ['Actions refused too', { runs: 403 }, /HTTP 403 .*actions\/runs/],
     ['unreadable Actions answer', { runs: {} }, /no workflow_runs/],
+    ['run without an id', { runs: { workflow_runs: [{ name: 'CI', conclusion: null }] } }, /run has no id/],
+    ['jobs refused', { runs: oneRun(null), jobs: 403 }, /HTTP 403 .*\/jobs/],
+    ['unreadable jobs answer', { runs: oneRun(null), jobs: 'none' }, /no jobs/],
   ];
   for (const [name, answers, expected] of cases) {
     const reading = createGitHubPullReader({ fetch: privateRepoFetch(answers) }).readChecks(SLUG, PRIVATE_SHA, 'token');
@@ -217,5 +220,13 @@ test('BULLPEN-655: when check runs answer 403, the ui-smoke proof comes from the
   for (const [name, jobs, expected] of cases) {
     const proof = await githubUiSmokeProof({ fetch: privateRepoFetch({ runs: oneRun('success'), jobs, artifacts }) }, SLUG, PRIVATE_SHA, 'token');
     assert.equal(proof.kind, expected, name);
+  }
+  const unread: Array<[string, Parameters<typeof privateRepoFetch>[0], RegExp]> = [
+    ['Actions refused too', { runs: 403, artifacts }, /HTTP 403 .*actions\/runs/],
+    ['unreadable Actions answer', { runs: {}, artifacts }, /no workflow_runs/],
+    ['unreadable jobs answer', { runs: oneRun('success'), jobs: 'none', artifacts }, /no jobs/],
+  ];
+  for (const [name, answers, expected] of unread) {
+    await assert.rejects(githubUiSmokeProof({ fetch: privateRepoFetch(answers) }, SLUG, PRIVATE_SHA, 'token'), expected, name);
   }
 });

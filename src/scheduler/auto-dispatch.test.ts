@@ -17,7 +17,7 @@ import { EXTERNAL_UNAPPROVED_REASON, ticketFingerprint } from '../triage/approva
 import { TRIAGE_EVERY_TICKET_SINCE } from '../triage/select.js';
 import { writeLiveOverride } from '../store/live-overrides.js';
 import { readyCandidates, refuseHandoff } from './auto-dispatch.js';
-import { checkDigest } from './self-start-rule.js';
+import { verdictDigest } from './self-start-rule.js';
 import type { HandoffCheckDeps } from './auto-dispatch.js';
 import type { ReadyCandidate } from './auto-dispatch.js';
 
@@ -274,7 +274,7 @@ test('4th autonomous attempt in 24h → capped', async () => {
 
 test('busy project skipped', async () => {
   const s = setup();
-  const active: RunSummary[] = [{ runId: 'r1', project: 'overpour', ticket: 'X-1', directiveId: 0, status: 'running', startedAt: NOW.toISOString() }];
+  const active: RunSummary[] = [{ runId: 'r1', project: 'overpour', ticket: 'X-1', directiveId: 0, status: 'running', server: 'jonas', startedAt: NOW.toISOString() }];
   const ready = { pour: [ticket('P-1', 'pour', 2)], vivi: [ticket('V-1', 'vivi', 2)] };
   const candidates = await s.run({ ready, active });
   assert.deepEqual(candidates.map((c) => c.ticket), ['V-1']);
@@ -527,7 +527,7 @@ const REVIEWER: Partial<WorkbenchTicket> = { projectId: 'bench', createdBy: 'bul
 
 function fileAndCheck(s: Setup, filed: WorkbenchTicket, verdict: string): void {
   appendEvent(s.db, s.redactor, { actor: 'release', kind: 'deploy', payload: { stage: 'release_finding_filed', filed: filed.id } });
-  appendEvent(s.db, s.redactor, { actor: 'start-check', kind: 'self_start_check', ticket: filed.id, payload: { digest: checkDigest(filed), verdict } });
+  appendEvent(s.db, s.redactor, { actor: 'start-check', kind: 'self_start_check', ticket: filed.id, payload: { digest: verdictDigest(filed), verdict } });
 }
 
 test('BULLPEN-288: a hand-off keeps every hold, approval, dependency and pause, and a handed-off ticket is never started', async () => {

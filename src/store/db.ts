@@ -860,6 +860,7 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: 'agent_runs', column: 'launcher_target', definition: 'TEXT' },
   { table: 'runs', column: 'launcher_target', definition: 'TEXT' },
   { table: 'runs', column: 'bullpen_pushes', definition: 'INTEGER' },
+  { table: 'runs', column: 'server', definition: 'TEXT' },
   { table: 'agent_runs', column: 'takes_commits', definition: 'INTEGER' },
   { table: 'agent_runs', column: 'read_through', definition: 'INTEGER NOT NULL DEFAULT 0' },
   { table: 'agent_run_records', column: 'received_at', definition: 'TEXT' },
@@ -885,6 +886,12 @@ function addMissingColumns(db: DatabaseSync): void {
   }
 }
 
+const FILL_RECORDED_SERVERS = `UPDATE runs SET server = COALESCE(launcher_target, (
+  SELECT MIN(agent_runs.launcher_id) FROM run_attempts LEFT JOIN agent_runs ON agent_runs.id = run_attempts.agent_run_id
+  WHERE run_attempts.run_id = runs.id
+  HAVING COUNT(agent_runs.launcher_id) = COUNT(*) AND COUNT(DISTINCT agent_runs.launcher_id) = 1
+)) WHERE server IS NULL`;
+
 function restrictDbFiles(path: string): void {
   for (const suffix of DB_SIDE_FILE_SUFFIXES) {
     const file = `${path}${suffix}`;
@@ -899,6 +906,7 @@ export function openDatabase(path: string): DatabaseSync {
   db.exec('PRAGMA journal_mode = WAL');
   db.exec(SCHEMA);
   addMissingColumns(db);
+  db.exec(FILL_RECORDED_SERVERS);
   relaxUsageRows(db);
   allowStartsPausedOverride(db);
   if (path !== MEMORY_DB) restrictDbFiles(path);

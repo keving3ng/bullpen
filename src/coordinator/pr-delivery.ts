@@ -10,6 +10,7 @@ import type { Redactor } from '../store/redact.js';
 import { errorMessage } from '../errors.js';
 import { applyDecisionToWorkbench, FINAL_STATUS, outcomeEventFor, ticketHolds } from './finalize.js';
 import type { Decision } from './finalize.js';
+import { deliveryReceiptOf, isUntested } from './delivery-receipt.js';
 import { deploysOnMerge, mergeDeployDecision } from './merge-deploy.js';
 import type { DeployHistory } from './merge-deploy.js';
 import type { RedeployBar } from './deploy-retry.js';
@@ -20,10 +21,12 @@ import { fixProgress, fixRequestOf, FIX_SOURCE, openFindings } from './gauntlet.
 import type { FixRequest } from './gauntlet.js';
 import type { PullRef, PullView } from '../clients/github-pulls.js';
 import type { Presentation } from './presentation.js';
+import type { RunFact } from './run-facts.js';
 
 const REVIEW_REFUSED_STATUS = 'review_refused';
 const READY_STATUS = 'ready';
 const HTTP_FORBIDDEN = 403;
+const PR_WAIT_LIMIT_MS = 24 * 60 * 60_000;
 const EVERY_COMMENT = Number.MAX_SAFE_INTEGER;
 const REQUEUED_STATUS = FINAL_STATUS.requeued;
 
@@ -33,6 +36,24 @@ interface CheckedPull {
   ref: PullRef;
   pull: PullView;
   step: PrStep;
+}
+
+function overdueDecision(url: string): PrBlocked {
+  return {
+    kind: 'blocked',
+    reason: `pull request ${url} is still not merged one day after Bullpen began watching it: a required check, Gauntlet's review or the merge itself is outstanding`,
+    cause: 'user_input',
+    userAction: `1. Open ${url} and see which check or review has not finished.\n2. Rerun it, or merge or close the pull request yourself.\n3. Then move this ticket back to Ready, so Bullpen can finish it.`,
+  };
+}
+
+function unreadableDecision(url: string): PrBlocked {
+  return {
+    kind: 'blocked',
+    reason: `pull request ${url} could not be checked for one day: GitHub or the ticket's comments could not be read`,
+    cause: 'user_input',
+    userAction: `1. Open ${url} and see whether it still exists and Bullpen may read it.\n2. Merge or close it yourself, or restore Bullpen's access.\n3. Then move this ticket back to Ready, so Bullpen can finish it.`,
+  };
 }
 
 function guardedDecision(url: string): PrBlocked {
@@ -126,14 +147,26 @@ export class PrDelivery {
     if (project === undefined || deliveryModeOf(project) !== 'pr') {
       return { kind: 'failed', decision: { kind: 'blocked', reason: `pull request ${row.pr_url}: project ${row.project} is no longer a PR-mode project in projects.json, so Bullpen stopped watching it` } };
     }
-    const checked = await this.checkPull(project, row.ticket, row.pr_url);
-    return checked.step.kind === 'wait' ? this.checkOpenPull(project, row, checked) : checked.step;
+    try {
+      const checked = await this.checkPull(project, row.ticket, row.pr_url);
+      return checked.step.kind === 'wait' ? await this.checkOpenPull(project, row, checked) : checked.step;
+    } catch (error) {
+      if (row.unreachable_since === null || !this.isDayOld(row.unreachable_since)) throw error;
+      this.host.event('error', { project: row.project, ticket: row.ticket, payload: { runId: row.run_id, stage: 'pr_check', message: errorMessage(error) } });
+      return { kind: 'failed', decision: unreadableDecision(row.pr_url), unread: true };
+    }
+  }
+
+  private isDayOld(since: string): boolean {
+    return this.host.now().getTime() - Date.parse(since) >= PR_WAIT_LIMIT_MS;
   }
 
   private async checkOpenPull(project: ProjectConfig, row: PrWatchRow, checked: CheckedPull): Promise<PrStep> {
+    const url = pullUrlOf(checked.ref);
     const reviewed = await this.reviewStep(row, checked);
-    if (reviewed?.kind === 'fix' && hasGuardedPush(project)) return { kind: 'failed', decision: guardedDecision(pullUrlOf(checked.ref)) };
-    return reviewed ?? { kind: 'wait' };
+    if (reviewed?.kind === 'fix' && hasGuardedPush(project)) return { kind: 'failed', decision: guardedDecision(url) };
+    if (reviewed !== undefined) return reviewed;
+    return this.isDayOld(row.since) ? { kind: 'failed', decision: overdueDecision(url) } : { kind: 'wait' };
   }
 
   private async reviewStep(row: PrWatchRow, { ref, pull }: CheckedPull): Promise<PrStep | undefined> {
@@ -220,11 +253,29 @@ export class PrDelivery {
       this.host.event('error', { ...context, payload: { runId: row.run_id, stage: 'pr_check', message: `workbench finalize failed, retrying at the next check: ${errorMessage(error)}` } });
       return false;
     }
+    if (merged.kind === 'done') await this.recordMerge(row, wb, next);
     const outcome = outcomeEventFor(next);
     if (outcome !== undefined) this.host.event(outcome.kind, { ...context, payload: { runId: row.run_id, ...outcome.payload } });
     this.host.endRow(row.run_id, FINAL_STATUS[next.kind], next.kind);
     if (next.kind === 'done') this.afterMerged(row, next);
     return true;
+  }
+
+  private async recordMerge(row: PrWatchRow, wb: WorkbenchClient, decision: Decision): Promise<void> {
+    const receipt = deliveryReceiptOf(decision);
+    const project = this.host.config.projects.find((candidate) => candidate.name === row.project);
+    if (receipt === undefined || project === undefined) return;
+    const warn = (stage: string, message: string): void => this.host.event('warn', { project: row.project, ticket: row.ticket, payload: { runId: row.run_id, stage, message } });
+    if (isUntested(this.host.db, row.run_id, project)) {
+      warn('untested_delivery', `did not record a delivery of ${receipt.commitSha}: Bullpen saw no full test run, or the last one it saw did not pass`);
+      return;
+    }
+    try {
+      if (wb.recordUnclaimedDelivery === undefined) throw new Error('this Workbench client cannot record a delivery');
+      await wb.recordUnclaimedDelivery(row.ticket, receipt);
+    } catch (error) {
+      warn('workbench_audit', `record_delivery failed: ${errorMessage(error)}`);
+    }
   }
 
   private endChangedTicketWatch(row: PrWatchRow, state: TicketState): void {
@@ -242,12 +293,14 @@ export class PrDelivery {
     return { db: this.host.db, now: this.host.now() };
   }
 
-  async checkMainUntouched(run: Pick<PrRun, 'runId' | 'project' | 'record'>, before: string, decision: Decision): Promise<Decision> {
+  async checkMainUntouched(run: Pick<PrRun, 'runId' | 'project' | 'record'>, baseline: RunFact<'prBefore'>, decision: Decision): Promise<Decision> {
     if (decision.kind === 'lost_claim' || decision.kind === 'shutdown') return decision;
     const blocked = (why: string): Decision => {
       run.record('warn', { runId: run.runId, stage: 'pr_main_pushed', message: why });
       return { kind: 'blocked', reason: `PR mode: ${why}; Kevin must check main` };
     };
+    if (!baseline.known) return blocked(`${baseline.why}, so a push to main during the run cannot be ruled out`);
+    const before = baseline.value;
     let after: string;
     try {
       after = await this.host.mainHead(run.project);

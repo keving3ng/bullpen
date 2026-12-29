@@ -12,6 +12,7 @@ import { READING_LIST_MARKER } from '../triage/apply.js';
 import { neutraliseTag } from '../untrusted.js';
 import { localClock } from '../clock.js';
 import { DEPLOY_PENDING_RULE } from './deploy-retry.js';
+import { BECKWITH_DENIED_PATHS } from './reporter/beckwith-projects.js';
 
 const FULL_COMMIT_FIELD = '"commit": "<full 40-character sha pushed to main>",';
 const SHORT_COMMIT_FIELD = '"commit": "<sha pushed to main>",';
@@ -236,6 +237,20 @@ const PICTURES_SECTION = `
 - Finished work that changes something visible shows before and after pictures, at desktop and phone width: name them in "pictures" in your result.
 `;
 
+const TEXT_ONLY_PICTURES_SECTION = `
+## Pictures
+Only text files come back from the machine this run is on. These rules win over anything else here or in the ticket that asks for a picture:
+- Never commit a binary file (a screenshot, PNG, JPEG, font, archive), and never change, move or delete one that is already in the repository: Bullpen's review cannot read it, so none of your work would be pushed.
+- You may take screenshots to check your own work. Keep them out of every commit, and leave "pictures" out of your result: Bullpen cannot fetch them.
+- When the ticket asks for before and after pictures, finish the rest and report "done". Say in one plain line of the summary that the pictures are not attached, and describe what looks different at desktop and phone width.
+- When the pictures are themselves the work (a proposal about how something looks, or a choice Kevin makes from screenshots), report "blocked", leave "choice" and "proposal" out, and say in the first line of the blocker_reason that the ticket must run on the main machine because it needs pictures.
+`;
+
+function returnsTextOnly(project: ProjectConfig): boolean {
+  const denied = new Set(deniedPathsOf(project));
+  return BECKWITH_DENIED_PATHS.every((pattern) => denied.has(pattern));
+}
+
 export interface RunLimits {
   now: Date;
   deadline: Date;
@@ -290,7 +305,7 @@ ${fenceSafe(ticket.acceptance)}
 </ticket>
 
 ${lifecycle}
-${protectedProjectSection(project)}${readingListSection(project)}${workMethodSection(project)}${PICTURES_SECTION}
+${protectedProjectSection(project)}${readingListSection(project)}${workMethodSection(project)}${returnsTextOnly(project) ? TEXT_ONLY_PICTURES_SECTION : PICTURES_SECTION}
 If you cannot finish (tests fail, deploy fails, health check fails, requirements unclear), write a result with "status": "blocked" and a "blocker_reason".
 Kevin reads blocker reasons and summaries on his phone: start the blocker_reason with one plain line in everyday words ("the usage-limit code fails its tests", "6 files changed"), with no file names, paths or commit hashes. Put paths, hashes and logs only after a "Details:" line; that section is never sent to Kevin.
 A "done" result must include evidence.release_id and evidence.health, or it will be treated as blocked.

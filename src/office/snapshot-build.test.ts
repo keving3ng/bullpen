@@ -19,7 +19,7 @@ function project(name: string): ProjectConfig {
 }
 
 function run(runId: string, projectName: string, startedAt: string): RunSummary {
-  return { runId, project: projectName, ticket: 'SECRET-1', directiveId: 1, status: 'running', startedAt };
+  return { runId, project: projectName, ticket: 'SECRET-1', directiveId: 1, status: 'running', server: 'jonas', startedAt };
 }
 
 interface Setup {

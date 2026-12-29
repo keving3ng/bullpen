@@ -54,13 +54,14 @@ export function mergeDeployDecision(merged: MergedPull, isBarred: RedeployBar, h
   if (pending === undefined) {
     return { kind: 'blocked', reason: `The change merged but is not deployed: GitHub named no merge commit for pull request ${merged.url}. Deploy it by hand` };
   }
+  const mergedCommit = pending.commit;
   if (!mayRedeploy(merged.project, merged.ticket, isBarred)) {
-    return { kind: 'blocked', reason: `The change merged but is not deployed: Bullpen may not deploy this ticket on its own. Deploy ${pending.commit} by hand (pull request ${merged.url})` };
+    return { kind: 'blocked', mergedCommit, reason: `The change merged but is not deployed: Bullpen may not deploy this ticket on its own. Deploy ${pending.commit} by hand (pull request ${merged.url})` };
   }
   if (deployScheduledBefore(history, merged.ticket.id, pending.commit)) {
-    return { kind: 'blocked', reason: `The change merged and a deploy was already scheduled for this ticket or commit, so Bullpen will not deploy it again. Check ${pending.commit} is live, else deploy it by hand (pull request ${merged.url})` };
+    return { kind: 'blocked', mergedCommit, reason: `The change merged and a deploy was already scheduled for this ticket or commit, so Bullpen will not deploy it again. Check ${pending.commit} is live, else deploy it by hand (pull request ${merged.url})` };
   }
-  return { kind: 'blocked', deployRetry: { ...pending, merge: true }, reason: `The change merged and Bullpen deploys it once, then checks it live. Commit ${pending.commit}, pull request ${merged.url}` };
+  return { kind: 'blocked', mergedCommit, deployRetry: { ...pending, merge: true }, reason: `The change merged and Bullpen deploys it once, then checks it live. Commit ${pending.commit}, pull request ${merged.url}` };
 }
 
 function deployScheduledBefore({ db, now }: DeployHistory, ticketId: string, commit: string): boolean {

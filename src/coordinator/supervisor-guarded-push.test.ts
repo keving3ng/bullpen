@@ -12,6 +12,7 @@ import type { LiveCheckOutcome } from './live-check.js';
 import { Supervisor } from './supervisor.js';
 import type { SupervisorDeps } from './supervisor.js';
 import type { CoordExec } from './coord-exec.js';
+import { readRunFact } from './run-facts.js';
 import { GITHUB_CREDENTIAL_HELPER } from './env.js';
 import { TICKET_ID, QUEUE_DISPATCH, CEILING_OF_THREE, CLAIM_TOKEN, SECRETS, DONE_RESULT, KILL_COMMAND, asCommand, kills, removedAsCoord, makeHarness, KEG_CLI_TOKEN, BRANCH_TOKEN, dispatchAndWait, writes, COORD_USER, waitFor, MINT_PATH, PROTECTED_RUN, PR_URL, pullView, MAIN_BEFORE, mainListing, prHarness, patches, DENIED, GUARDED_USER, CHECKED, deniedOptions, deniedHarness, lastBlocker, dispatchRunning, PROPOSAL } from './supervisor-harness.test.js';
 import type { FakeOptions, Harness } from './supervisor-harness.test.js';
@@ -552,6 +553,21 @@ test('BULLPEN-191: while a release waits, automatic starts are refused with the 
   assert.equal(late.spawns.length, 0);
 });
 
+test('BULLPEN-675: during the short-start window only a ticket of complexity 2 or less passes the release hold', async () => {
+  const cases: Array<[number | undefined, boolean, string]> = [
+    [2, true, 'started'],
+    [3, true, 'release_waiting'],
+    [undefined, true, 'release_waiting'],
+    [1, false, 'release_waiting'],
+  ];
+  for (const [complexity, open, expected] of cases) {
+    const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, releaseHold: () => 'a Bullpen release waits', releaseAdmitsShort: () => open, ticketFields: complexity === undefined ? {} : { complexity } });
+    const started = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH, autonomous: true });
+    assert.equal(started.ok ? 'started' : started.reason, expected, `complexity ${String(complexity)}, window ${open ? 'open' : 'closed'}`);
+    if (started.ok) await h.sup.whenIdle(started.runId ?? '');
+  }
+});
+
 test('BULLPEN-426: a waiting release refuses queue, approved and self-start-rule starts, and the same start goes once the hold lifts; Kevin\'s "Start now" is not held', async () => {
   const approvedFingerprint = ticketFingerprint(await makeHarness(PROTECTED_RUN).sup['deps'].workbench('probe').getTicket(TICKET_ID));
   const cases: Array<[string, Partial<Parameters<Harness['sup']['dispatch']>[0]>, boolean]> = [
@@ -766,17 +782,93 @@ test('BULLPEN infra path: an unattended start needs no tap only for Kevin\'s own
   }
 });
 
-test('BULLPEN-669: a stop during delivery is refused as too late, never reported as stopped', async () => {
+function stopActiveRun(h: Harness, stops: Promise<string>[]): void {
+  const runId = h.sup.activeRuns()[0]?.runId ?? '';
+  stops.push(h.sup.stop(runId, 'Kevin said so').then(() => 'stopped', (error: unknown) => String(error)));
+}
+
+test('BULLPEN-669: a stop after Bullpen\'s push started is refused as too late, never reported as stopped', async () => {
+  const stops: Promise<string>[] = [];
+  const h: Harness = deniedHarness({ onPushStarted: async () => stopActiveRun(h, stops) });
+  const runId = await dispatchAndWait(h);
+  assert.match(await (stops[0] ?? Promise.resolve('never asked')), /too late to stop run/);
+  assert.deepEqual([h.runRow(runId)?.['status'], patches(h).at(-1)?.['status']], ['done', 'done']);
+});
+
+test('BULLPEN-708: a stop before Bullpen\'s push is saved at once and prevents the push', async () => {
+  const stops: Promise<string>[] = [];
+  const saved: unknown[] = [];
+  let pushes = 0;
+  const h: Harness = deniedHarness({
+    onGuardedPush: () => {
+      stopActiveRun(h, stops);
+      saved.push(JSON.parse(String(h.db.prepare("SELECT value FROM run_facts WHERE name = 'finishingBegun'").get()?.['value'])).kind);
+    },
+    onPushStarted: async () => { pushes += 1; },
+  });
+  const runId = await dispatchAndWait(h);
+  assert.equal(await stops[0], 'stopped');
+  assert.deepEqual([saved, pushes, h.runRow(runId)?.['status'], patches(h).at(-1)?.['status']], [['stopped'], 0, 'stopped', 'blocked']);
+});
+
+test('BULLPEN-708: a repeated stop before the push waits for the first and is not refused', async () => {
   const stops: Promise<string>[] = [];
   const h: Harness = deniedHarness({
     onGuardedPush: () => {
-      const runId = h.sup.activeRuns()[0]?.runId ?? '';
-      stops.push(h.sup.stop(runId, 'Kevin said so').then(() => 'stopped', (error: unknown) => String(error)));
+      stopActiveRun(h, stops);
+      stopActiveRun(h, stops);
+    },
+  });
+  await dispatchAndWait(h);
+  assert.deepEqual(await Promise.all(stops), ['stopped', 'stopped']);
+});
+
+test('BULLPEN-708: a stop after a shutdown began is refused, and neither replaces the saved done record', async () => {
+  const stops: Promise<string>[] = [];
+  const h: Harness = deniedHarness({
+    onGuardedPush: () => {
+      void h.sup.stop(h.sup.activeRuns()[0]?.runId ?? '', 'shutdown');
+      stopActiveRun(h, stops);
     },
   });
   const runId = await dispatchAndWait(h);
   assert.match(await (stops[0] ?? Promise.resolve('never asked')), /too late to stop run/);
-  assert.deepEqual([h.runRow(runId)?.['status'], patches(h).at(-1)?.['status']], ['done', 'done']);
+  const begun = readRunFact(h.db, runId, 'finishingBegun');
+  assert.equal(begun.known && (begun.value as { kind: string }).kind, 'done');
+});
+
+test('BULLPEN-708: after a failed push a stop is honoured only when the push is known not to have landed', async () => {
+  const moved = '3'.repeat(40);
+  const unsure = 'git push to refs/heads/main failed (exit 128): connection reset';
+  const sideListing = (head: string) => (args: string[]): { code: number; stdout: string } | undefined => (args[0] === 'ls-remote' ? { code: 0, stdout: `${MAIN_BEFORE}\trefs/heads/main\n${head}\trefs/heads/bullpen/${TICKET_ID}\n` } : undefined);
+  for (const [name, message, options, answer, status] of [
+    ['rejected', 'git push to refs/heads/main failed (exit 1): ! [rejected] (fetch first)', { gitResult: mainListing([moved]) }, /^stopped$/, 'stopped'],
+    ['main unchanged', unsure, { gitResult: mainListing([MAIN_BEFORE]) }, /^stopped$/, 'stopped'],
+    ['main moved, cause unknown', unsure, { gitResult: mainListing([moved]) }, /too late/, 'blocked'],
+    ['side branch without the commit', unsure, { ...SIDE_OPTIONS, gitResult: sideListing(moved) }, /^stopped$/, 'stopped'],
+    ['side branch holds the commit', unsure, { ...SIDE_OPTIONS, gitResult: sideListing(CHECKED) }, /too late/, 'blocked'],
+  ] as const) {
+    const stops: Promise<string>[] = [];
+    const h: Harness = deniedHarness({
+      ...options,
+      guardedOutcome: { kind: 'failed', message, commit: CHECKED },
+      onGit: async (args) => {
+        if (args.includes('--force') && args.includes('branch') && stops.length === 0) stopActiveRun(h, stops);
+      },
+    });
+    const runId = await dispatchAndWait(h);
+    assert.match(await (stops[0] ?? Promise.resolve('never asked')), answer, name);
+    assert.equal(h.runRow(runId)?.['status'], status, name);
+  }
+});
+
+test('BULLPEN-708: the self-check cannot end a run whose delivery has begun', async () => {
+  const ended: boolean[] = [];
+  const h: Harness = deniedHarness({
+    onGuardedPush: () => { ended.push(h.sup.endForHealing(h.sup.activeRuns()[0]?.runId ?? '', 'memory', true)); },
+  });
+  const runId = await dispatchAndWait(h);
+  assert.deepEqual([ended, h.runRow(runId)?.['status']], [[false], 'done']);
 });
 
 test('BULLPEN-662: a run that reported done but was blocked at delivery is not listed under Done today', async () => {

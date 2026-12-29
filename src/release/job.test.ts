@@ -31,7 +31,7 @@ import { upsertHold } from '../store/holds.js';
 import { listEvents } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import type { UsageRow } from '../usage/usage-rows.js';
-import { FOLLOW_ERROR_LIMIT_MS, FROZEN_RETRY_MS, MAX_CLOSE_ATTEMPTS, MAX_DEFERRED_TRIES, MAX_RECORD_ATTEMPTS, RELEASE_WAIT_LIMIT_MS, ReleaseJob, SWAP_HOLD_CAP_MS } from './job.js';
+import { FOLLOW_ERROR_LIMIT_MS, FROZEN_RETRY_MS, MAX_CLOSE_ATTEMPTS, MAX_DEFERRED_TRIES, MAX_RECORD_ATTEMPTS, RELEASE_WAIT_LIMIT_MS, SHORT_START_WINDOW_MS, ReleaseJob, SWAP_HOLD_CAP_MS } from './job.js';
 import { readReleaseNow } from './now-store.js';
 import type { ReleaseJobDeps } from './job.js';
 import type { CloseJudge } from './judge.js';
@@ -85,6 +85,7 @@ interface FakeTicket {
 
 interface Setup {
   judge?: CloseJudge;
+  landedAt?: ReleaseJobDeps['landedAt'];
   beforeSend?: () => void;
   followPollMs?: number;
   recordFailures?: number[];
@@ -128,6 +129,11 @@ interface Setup {
   blame?: Array<string | undefined>;
   notes?: { changes: string[]; together?: string; looserRule?: string };
   during?: ((step: 'auth' | 'bundle' | 'run' | 'settle') => void) | undefined;
+  beside?: boolean;
+  childDies?: AbortController;
+  paused?: { now: boolean };
+  revokeFailures?: number;
+  revokeGone?: boolean;
 }
 
 const RELEASE_WAIT: TicketBlocker = { cause: 'dependency', reason: 'merged', resolutionOwner: 'agent', resolutionAction: AWAITING_RELEASE_ACTION };
@@ -157,7 +163,7 @@ function row(state: string, createdAtMs: number, fields: Partial<KegSelfDeployRo
 }
 
 function run(ticketId: string, project: string): RunSummary {
-  return { runId: 'r', project, ticket: ticketId, directiveId: 0, status: 'running', startedAt: START.toISOString() };
+  return { runId: 'r', project, ticket: ticketId, directiveId: 0, status: 'running', server: 'jonas', startedAt: START.toISOString() };
 }
 
 const DEPLOYING: Record<string, string> = new Proxy({}, { get: () => 'it has started a deploy' });
@@ -207,9 +213,11 @@ function setup(options: Setup = {}) {
   const autonomy = [...(options.autonomy ?? [true])];
   let accepted = options.accepted ?? true;
   let mintFailures = options.mintFailures ?? 0;
+  let revokeFailures = options.revokeFailures ?? 0;
   const deps: ReleaseJobDeps = {
     mantaTakesSideBranches: options.mantaTakesSideBranches ?? true,
     ...(options.followPollMs === undefined ? {} : { followPollMs: options.followPollMs }),
+    ...(options.beside === true ? { testsBesideRuns: async () => true } : {}),
     onHoldLifted: () => { lifted.push(clock.now.toISOString()); },
     usageRows: { record: (row) => { usage.push(row); } },
     db, redactor: new Redactor(), now: () => clock.now, kegUrl: 'https://keg.test', tz: 'America/Toronto', projectName: 'bullpen', failoverCaps: { apiCreditMonthlyUsd: 100, openrouterMonthlyUsd: 25 }, dataDir: '/data', stopPollMs: 5, requestPollMs: 5,
@@ -276,7 +284,14 @@ function setup(options: Setup = {}) {
         minted.push(anchor);
         return { id: 'cred-1', token: 'minted-secret' };
       },
-      revoke: async (id) => { revoked.push(id); },
+      revoke: async (id) => {
+        if (options.revokeGone === true) throw new KegError('minted_credential_not_found', 404);
+        if (revokeFailures > 0) {
+          revokeFailures -= 1;
+          throw new KegError('keg is restarting', 503);
+        }
+        revoked.push(id);
+      },
     },
     workbench: {
       getTicket: async (id) => {
@@ -312,7 +327,8 @@ function setup(options: Setup = {}) {
       return closed;
     },
     judge: options.judge ?? (async ({ shipped }) => [...shipped]),
-    autonomyAllowed: async () => (autonomy.length > 1 ? autonomy.shift() : autonomy[0]) ?? true,
+    ...(options.landedAt === undefined ? {} : { landedAt: options.landedAt }),
+    autonomyAllowed: async () => options.paused?.now === true ? false : (autonomy.length > 1 ? autonomy.shift() : autonomy[0]) ?? true,
     isTrustedAnchor: async (candidate) => candidate.createdBy === 'human',
     commitsSince: async () => (options.subjects ?? SUBJECTS).map((subject, index) => ({ sha: shaOf(index), subject })),
     run: async (input, signal) => {
@@ -324,6 +340,12 @@ function setup(options: Setup = {}) {
         const giveUpAt = Date.now() + RUN_WAIT_MS;
         while (!signal.aborted && Date.now() < giveUpAt) await new Promise((resolve) => setTimeout(resolve, 2));
         return { step: 'self-deploy', code: 143, output: 'killed' };
+      }
+      const swap = await input.awaitSwap?.(options.childDies?.signal ?? new AbortController().signal);
+      if (options.childDies?.signal.aborted === true) return { step: 'self-deploy', code: 1, output: 'self-deploy failed: the review process ended without a result' };
+      if (swap?.go === false) {
+        lastOk = false;
+        return { step: 'self-deploy', code: 4, output: `self-deploy failed: not submitted: ${swap.reason}` };
       }
       const outcome = options.outcomes?.shift() ?? options.outcome ?? OK_RUN;
       lastOk = options.outcomes === undefined || outcome.code === 0;
@@ -684,6 +706,31 @@ test('BULLPEN-163: a ticket Workbench lacks never names the release; alone, noth
   alone.clock.head = NEXT_HEAD;
   await alone.beats(1);
   assert.equal(told(alone.sent).length, 1, 'a new commit with the same unknown ticket is still blocked, and Kevin is not told again (BULLPEN-304 noise)');
+});
+
+test('BULLPEN-304: each set of missing tickets is told once, whatever the commit, and a different set is told again', async () => {
+  const cases: Array<[MessageId, string[], Setup]> = [
+    ['release.unknown_blocked', SUBJECTS, {}],
+    ['release.unknown_untrusted', [...SUBJECTS, 'BULLPEN-300: other'], { tickets: { ...ALL_WAITING, 'BULLPEN-300': { ...WAITING, createdBy: UNTRUSTED_CREATOR } } }],
+  ];
+  for (const [message, subjects, base] of cases) {
+    const options: Setup = { ...base, unknown: ['BULLPEN-9998', 'BULLPEN-9999'] };
+    const h = setup(options);
+    const steps: Array<[string, string, string[], number]> = [
+      ['a new set', HEAD, ['BULLPEN-9999: typo'], 1],
+      ['the same set on a new commit', 'c'.repeat(40), ['BULLPEN-9999: typo'], 1],
+      ['a different set', 'd'.repeat(40), ['BULLPEN-9999: typo', 'BULLPEN-9998: typo'], 2],
+      ['that set in another order', 'e'.repeat(40), ['BULLPEN-9998: typo', 'BULLPEN-9999: typo'], 2],
+    ];
+    for (const [name, head, missing, expected] of steps) {
+      options.subjects = [...subjects, ...missing];
+      h.clock.head = head;
+      h.clock.now = new Date(h.clock.now.getTime() + 2 * HOUR_MS);
+      await h.beats(3);
+      assert.ok(h.db.prepare('SELECT 1 FROM self_releases WHERE head = ?').get(head), `${message}: ${name} was planned`);
+      assert.equal(h.notices.filter((notice) => notice.message === message).length, expected, `${message}: ${name}`);
+    }
+  }
 });
 
 test('BULLPEN-163: a Workbench outage or a failed fetch of main backs off an hour instead of crashing or retrying each beat', async () => {
@@ -1446,7 +1493,7 @@ test('BULLPEN-686: the /ship status of a refused release says what the blocking 
     await h.job.whenIdle();
     await until(() => readReleaseNow(h.db) === undefined, 'the request ends once the release is refused');
     await h.job.stop();
-    assert.deepEqual(releaseNowTexts(h.db), [`Bullpen's release did not go live: the change was refused: ${refusal}. Its tickets stay open.\nThe reviewer's blocking finding on BULLPEN-95: "commits reach main unread"`], name);
+    assert.deepEqual(releaseNowTexts(h.db).slice(1), [`Bullpen's release did not go live: the change was refused: ${refusal}. Its tickets stay open.\nThe reviewer's blocking finding on BULLPEN-95: "commits reach main unread"`], name);
   }
 });
 
@@ -1737,7 +1784,7 @@ test('BULLPEN-408: after a restart the cap is logged an hour into the new count,
   await restarted.stop();
 });
 
-test('BULLPEN-376: /ship releases at once without a beat, in one message edited in place until it is live', async () => {
+test('BULLPEN-376, BULLPEN-687: /ship releases at once without a beat, and its outcome is a new message below the status', async () => {
   const h = setup();
   await h.job.requestNow();
   assert.match(h.sent[0] ?? '', /releasing now: the tests, the reviewer/);
@@ -1745,9 +1792,9 @@ test('BULLPEN-376: /ship releases at once without a beat, in one message edited 
   assert.equal(h.runs.length, 1, 'the release ran without waiting for a beat');
   await until(() => readReleaseNow(h.db) === undefined, 'the request ends once the release is live');
   await h.job.stop();
-  assert.deepEqual(releaseNowTexts(h.db), ["Bullpen's release is live and healthy."], 'one message, edited in place');
-  assert.equal(h.sent.length, 1, 'no second message');
-  assert.match(h.edits.at(-1) ?? '', /live and healthy/);
+  assert.equal(h.sent.length, 2, 'the status and the outcome');
+  assert.equal(h.sent[1], "Bullpen's release is live and healthy.");
+  assert.ok(h.edits.every((text) => !/live and healthy/.test(text)), 'the outcome never edits the status above');
 });
 
 test('BULLPEN-376: /ship keeps new starts held and releases as soon as the running ticket ends', async () => {
@@ -1870,7 +1917,7 @@ test('BULLPEN-376: two looks at once start one release', async () => {
   assert.equal(h.runs.length, 1);
 });
 
-test('BULLPEN-376: after the restart its release causes, the same message says when it is live; Keg still asks for the tap', async () => {
+test('BULLPEN-376: after the restart its release causes, a new message says when it is live; Keg still asks for the tap', async () => {
   const options: Setup = { status: { state: 'pending_approval' } };
   const h = setup(options);
   await h.job.requestNow();
@@ -1882,7 +1929,7 @@ test('BULLPEN-376: after the restart its release causes, the same message says w
   restarted.resumeRequest();
   await until(() => readReleaseNow(h.db) === undefined, 'the request ends once live');
   await restarted.stop();
-  assert.deepEqual(releaseNowTexts(h.db), ["Bullpen's release is live and healthy."]);
+  assert.equal(h.sent.at(-1), "Bullpen's release is live and healthy.");
 });
 
 test('BULLPEN-376: a request whose runs never end stops holding starts at the wait limit and says so', async () => {
@@ -1893,7 +1940,7 @@ test('BULLPEN-376: a request whose runs never end stops holding starts at the wa
   await h.job.stop();
   assert.equal(readReleaseNow(h.db), undefined);
   assert.equal(h.job.holdReason(), undefined);
-  assert.match(releaseNowTexts(h.db)[0] ?? '', /stopped waiting to release: these runs are still going: T-1\./, 'review: names the run it waited for');
+  assert.match(releaseNowTexts(h.db).at(-1) ?? '', /stopped waiting to release: these runs are still going: T-1\./, 'review: names the run it waited for');
   assert.equal(h.runs.length, 0);
 });
 
@@ -1915,7 +1962,7 @@ test('BULLPEN-376 (review): /ship says the hold has lifted only once the release
   await h.job.stop();
   assert.equal(h.lifted.length, liftedBefore + 1, 'BULLPEN-704: a wait that stops holding starts is reported lifted');
   assert.equal(readReleaseNow(h.db), undefined);
-  assert.match(releaseNowTexts(h.db)[0] ?? '', /stopped waiting to release: these runs are still going: T-1\. New automatic ticket starts are no longer held/);
+  assert.match(releaseNowTexts(h.db).at(-1) ?? '', /stopped waiting to release: these runs are still going: T-1\. New automatic ticket starts are no longer held/);
 });
 
 test('LEON-LOG-9: every release message that asks Kevin to act is a question with options, never a job report', async () => {
@@ -2189,6 +2236,71 @@ test('BULLPEN-430: once a release of /ship now was tried, later runs are neither
   await h.job.requestNow(confirming('run-a1b2c3d4-0000-4000-8000-000000000001'));
   await h.job.stop();
   assert.deepEqual(stops(h), []);
+});
+
+const REFUSED: Setup = { accepted: false, outcome: { step: 'self-deploy', code: 5, output: 'self-deploy failed: the reviewer blocked it' } };
+
+test('BULLPEN-687: a refused /ship now says so below the confirm line, and that line sent again stops nothing', async () => {
+  const active = [runningAs(RUN_1, 'T-1'), runningAs(RUN_2, 'T-2')];
+  const h = setup({ ...REFUSED, activeRuns: active });
+  await h.job.requestNow(URGENT);
+  const sentBefore = h.sent.length;
+  await h.job.requestNow(confirming(`run-${RUN_1}`, `run-${RUN_2}`));
+  await until(() => readReleaseNow(h.db) === undefined, 'the request ends once the release is refused');
+  assert.equal(h.sent.slice(sentBefore).filter((text) => /did not go live/.test(text)).length, 1, 'the outcome is one new message');
+  assert.ok(h.edits.every((text) => !/did not go live/.test(text)), 'no message above the confirm line turns into the outcome');
+  active.push(runningAs(RUN_1, 'T-1'));
+  await h.job.requestNow(confirming(`run-${RUN_1}`));
+  await h.job.stop();
+  assert.deepEqual(stops(h), ['stop T-1', 'stop T-2'], 'only the first confirm stopped runs');
+  assert.match(h.sent.at(-1) ?? '', /^Nothing is waiting for your confirmation/);
+  assert.equal(readReleaseNow(h.db), undefined, 'it opens no request');
+});
+
+test('BULLPEN-687: a list left unconfirmed ends with a release tested beside the runs, even before its outcome is told', async () => {
+  const options: Setup = { ...REFUSED, beside: true, activeRuns: [runningAs(RUN_1, 'T-1')] };
+  const h = setup(options);
+  let tried = 0;
+  const run: ReleaseJobDeps['run'] = async () => {
+    tried += 1;
+    return { step: 'self-deploy', code: 5, output: 'self-deploy failed: the reviewer blocked it' };
+  };
+  const job = new ReleaseJob({ ...h.deps, requestPollMs: 2000, run });
+  await job.requestNow(URGENT);
+  options.kegRows = [row('building', START.getTime() - 60_000)];
+  await job.tick();
+  options.kegRows = [];
+  await job.tick();
+  await job.whenIdle();
+  assert.ok(tried > 0, 'the release was tried beside the run');
+  assert.notEqual(readReleaseNow(h.db), undefined, 'its outcome is not told yet');
+  h.clock.head = NEXT_HEAD;
+  await job.requestNow(confirming(`run-${RUN_1}`));
+  await job.stop();
+  assert.deepEqual(stops(h), []);
+  assert.match(h.steps.at(-1) ?? '', /^tell Nothing is waiting for your confirmation/);
+});
+
+test('BULLPEN-687: two looks that see the release end at the same time send its outcome once', async () => {
+  const h = setup(REFUSED);
+  let beat: Promise<void> | undefined;
+  const job: ReleaseJob = new ReleaseJob({
+    ...h.deps,
+    requestPollMs: 2000,
+    notify: async (notice) => {
+      if (/releasing now/.test(notice.text)) await job.whenIdle();
+      if (/did not go live/.test(notice.text) && notice.message === 'release.now_status' && beat === undefined) {
+        beat = job.tick();
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      return h.deps.notify?.(notice);
+    },
+  });
+  await job.requestNow();
+  await beat;
+  await job.stop();
+  assert.notEqual(beat, undefined, 'a second look ran while the outcome was being sent');
+  assert.equal(h.notices.filter((notice) => notice.message === 'release.now_status' && /did not go live/.test(notice.text)).length, 1);
 });
 
 const AFTER_INTERRUPT_MS = 31 * 60_000;
@@ -2621,11 +2733,15 @@ test('BULLPEN-600: release problem messages are plain words with no hashes, self
   }
 });
 
+const LANDED = { 'BULLPEN-95': { state: 'in_effect' as const, commits: [shaOf(0)] } };
+
 test('BULLPEN-583: a confirmed ticket is dropped when Kevin holds, is asked about or answers it, or it moves, before the record is sent', async () => {
-  const changes: Array<[string, 'judging' | 'sending', (h: ReturnType<typeof setup>, tickets: Record<string, FakeTicket>) => void]> = [
+  const changes: Array<[string, 'judging' | 'reading' | 'sending', (h: ReturnType<typeof setup>, tickets: Record<string, FakeTicket>) => void]> = [
     ['a hold placed while judging', 'judging', (h) => upsertHold(h.db, { ticket: 'BULLPEN-95', reason: 'wait', setBy: 'kevin', setAt: START.toISOString(), untilIso: undefined })],
     ['a hold placed as the record goes out', 'sending', (h) => upsertHold(h.db, { ticket: 'BULLPEN-95', reason: 'wait', setBy: 'kevin', setAt: START.toISOString(), untilIso: undefined })],
     ['an answer as the record goes out', 'sending', (h) => appendEvent(h.db, new Redactor(), { actor: 'kevin', kind: 'ticket_decision', ticket: 'BULLPEN-95', payload: { answer: 'No' } })],
+    ['a hold placed while main is read for the landed map', 'reading', (h) => upsertHold(h.db, { ticket: 'BULLPEN-95', reason: 'wait', setBy: 'kevin', setAt: START.toISOString(), untilIso: undefined })],
+    ['the ticket moved while main is read', 'reading', (_h, tickets) => { tickets['BULLPEN-95'] = { status: 'review' }; }],
     ['the ticket moved while judging', 'judging', (_h, tickets) => { tickets['BULLPEN-95'] = { status: 'review' }; }],
     ['a series ask naming it in its tickets', 'sending', (h) => appendEvent(h.db, new Redactor(), { actor: 'leon', kind: 'ask', payload: { question: 'Drop these?', tickets: ['BULLPEN-95'] } })],
     ['an older ask naming it only in its text', 'sending', (h) => appendEvent(h.db, new Redactor(), { actor: 'leon', kind: 'ask', payload: { question: 'x', series: [{ question: 'Keep\nBULLPEN-95?' }] } })],
@@ -2637,15 +2753,47 @@ test('BULLPEN-583: a confirmed ticket is dropped when Kevin holds, is asked abou
       tickets,
       judge: async ({ shipped }) => { if (when === 'judging') apply(); return [...shipped]; },
       beforeSend: () => { if (when === 'sending') apply(); },
+      landedAt: async () => { if (when === 'reading') apply(); return LANDED; },
     });
     apply = () => change(h, h.tickets);
     await h.beats(3);
     assert.deepEqual(confirmedIn(h.records), ['BULLPEN-127', 'BULLPEN-94'], name);
+    assert.deepEqual(h.records[0]?.landed, LANDED, name);
   }
   const near = setup();
   appendEvent(near.db, new Redactor(), { actor: 'leon', kind: 'ask', payload: { question: 'What about BULLPEN-950?' } });
   await near.beats(3);
   assert.deepEqual(confirmedIn(near.records), ['BULLPEN-127', 'BULLPEN-94', 'BULLPEN-95'], 'BULLPEN-583: a longer ticket code is another ticket');
+});
+
+test('BULLPEN-729: all 20 eligible tickets of a release are judged, and one skipped for time says it was not reached', async () => {
+  const ids = Array.from({ length: 20 }, (_, index) => `BULLPEN-${index + 201}`);
+  const large = (): Setup => ({ subjects: ids.map((id) => `${id}: change`), tickets: Object.fromEntries(ids.map((id) => [id, WAITING])) });
+  const all = setup(large());
+  await all.beats(3);
+  assert.deepEqual([confirmedIn(all.records), all.updates], [ids, []]);
+
+  const slow = setup({
+    ...large(),
+    judge: async ({ ticket: id, shipped }) => {
+      if (id === ids[5]) slow.clock.now = new Date(slow.clock.now.getTime() + HOUR_MS);
+      return id === ids[0] ? undefined : [...shipped];
+    },
+  });
+  await slow.beats(3);
+  const reasons = new Map(slow.updates.map(({ id, patch }) => [id, JSON.stringify(patch['blocker'])]));
+  const notReached = ids.filter((id) => /this ticket was not reached/.test(reasons.get(id) ?? ''));
+  assert.match(reasons.get(ids[0] ?? '') ?? '', /no second agent confirmed this ticket is finished/);
+  assert.ok(notReached.includes(ids[19] ?? ''), 'the last ticket is left when the time runs out');
+  for (const id of notReached) assert.doesNotMatch(reasons.get(id) ?? '', /no second agent confirmed/, id);
+  assert.deepEqual([...confirmedIn(slow.records), ...notReached, ids[0]].sort(), ids, 'each ticket is confirmed, refused or not reached');
+});
+
+test('BULLPEN-609: a main that cannot be read never blocks the release record', async () => {
+  const h = setup({ landedAt: async () => { throw new Error('no main'); } });
+  await h.beats(3);
+  assert.deepEqual(h.records.map((record) => record.landed), [undefined]);
+  assert.deepEqual(confirmedIn(h.records), ['BULLPEN-127', 'BULLPEN-94', 'BULLPEN-95']);
 });
 
 test('BULLPEN-697: a reviewer refusal on the API credit records its cost, closes the tier and defers the release instead of refusing it', async () => {
@@ -2655,4 +2803,83 @@ test('BULLPEN-697: a reviewer refusal on the API credit records its cost, closes
   assert.equal(h.db.prepare("SELECT limit_until_ms FROM failover_switches WHERE provider = 'anthropic'").get()?.['limit_until_ms'], Date.UTC(START.getUTCFullYear(), START.getUTCMonth() + 1, 1));
   assert.equal(h.db.prepare('SELECT state FROM self_releases').get()?.['state'], 'deferred');
   assert.deepEqual(h.updates, []);
+});
+
+test('BULLPEN-675: with a release test user, starts go on while the release is tested and are held from the pass until it is submitted', async () => {
+  const cases: Array<[string, (h: ReturnType<typeof setup>, paused: { now: boolean }) => void, string | undefined]> = [
+    ['the runs end', () => undefined, undefined],
+    ['the live release changes during the wait', (h) => { h.clock.base = 'f'.repeat(40); }, 'the live release changed since the review'],
+    ['automatic work is paused during the wait', (_h, paused) => { paused.now = true; }, 'automatic work was paused'],
+  ];
+  for (const [name, change, dropped] of cases) {
+    const active = [run('T-1', 'overpour')];
+    const paused = { now: false };
+    const holds: Array<string | undefined> = [];
+    const options: Setup = { activeRuns: active, beside: true, finishesFirst: DEPLOYING, paused };
+    const h = setup(options);
+    options.during = (step) => { if (step === 'run') holds.push(h.job.holdReason()); };
+    await h.job.tick();
+    const giveUpAt = Date.now() + 5_000;
+    while (!h.stages().includes('release_waiting') && Date.now() < giveUpAt) await new Promise((resolve) => setTimeout(resolve, 2));
+    assert.deepEqual(holds, [undefined], `${name}: starts are not held while the candidate is tested`);
+    assert.match(h.job.holdReason() ?? '', /waits for the active runs to end/, `${name}: held once it passed`);
+    if (dropped === undefined) {
+      await h.job.requestNow();
+      assert.match([...h.notices].reverse().find((notice) => notice.message === 'release.now_status')?.text ?? '', /as soon as this run finishes: T-1/, `${name}: /ship now during the wait names the run`);
+    }
+    change(h, paused);
+    active.length = 0;
+    await h.job.runEnded();
+    await h.job.whenIdle();
+    const reasons = listEvents(h.db, 0, 50).filter((event) => event.payload['stage'] === 'release_swap_dropped').map((event) => String(event.payload['reason']));
+    if (dropped === undefined) {
+      assert.deepEqual([reasons, h.minted.length, h.runs.length], [[], 2, 1], `${name}: submitted with a fresh Keg credential`);
+      continue;
+    }
+    assert.equal(reasons.length, 1, name);
+    assert.equal(h.minted.length, 1, `${name}: nothing is submitted`);
+    assert.ok(h.stages().includes('release_abandoned'), `${name}: the release is abandoned, not refused`);
+    assert.equal(h.job.holdReason(), undefined, `${name}: the hold lifts`);
+  }
+});
+
+test('BULLPEN-675: short starts are admitted only early in a wait, while a run from before it is still going', async () => {
+  const active = [run('T-1', 'overpour')];
+  const h = setup({ finishesFirst: DEPLOYING, activeRuns: active });
+  assert.equal(h.job.admitsShortStarts(), false, 'no release is waiting');
+  await h.beats(1);
+  assert.equal(h.job.admitsShortStarts(), true);
+  active[0] = { ...run('T-2', 'overpour'), startedAt: new Date(START.getTime() + 60_000).toISOString() };
+  assert.equal(h.job.admitsShortStarts(), false, 'only runs started during the wait are left');
+  active[0] = run('T-1', 'overpour');
+  h.clock.now = new Date(START.getTime() + SHORT_START_WINDOW_MS);
+  assert.equal(h.job.admitsShortStarts(), false, 'the window has closed');
+});
+
+test('BULLPEN-675: a swap wait that goes wrong is deferred, not retried at once, and no credential is left behind', async () => {
+  const cases: Array<[string, Setup, (h: ReturnType<typeof setup>, options: Setup) => void]> = [
+    ['the review process dies during the wait', { childDies: new AbortController() }, (_h, options) => options.childDies?.abort()],
+    ['the review credential cannot be revoked', { revokeFailures: 1 }, () => undefined],
+  ];
+  for (const [name, extra, during] of cases) {
+    const active = [run('T-1', 'overpour')];
+    const options: Setup = { activeRuns: active, beside: true, finishesFirst: DEPLOYING, accepted: false, ...extra };
+    const h = setup(options);
+    await h.job.tick();
+    const giveUpAt = Date.now() + 5_000;
+    while (!h.stages().includes('release_waiting') && Date.now() < giveUpAt) await new Promise((resolve) => setTimeout(resolve, 2));
+    during(h, options);
+    active.length = 0;
+    await h.job.runEnded();
+    await h.job.whenIdle();
+    await h.beats(2);
+    assert.deepEqual([h.runs.length, h.stages().includes('release_deferred'), h.minted.length], [1, true, 1], name);
+    assert.ok(h.revoked.length > 0, name);
+  }
+});
+
+test('BULLPEN-675: a review credential Keg has already deleted counts as revoked, so the release is still submitted', async () => {
+  const h = setup({ beside: true, revokeGone: true });
+  await h.beats(1);
+  assert.deepEqual([h.minted.length, h.stages().includes('release_submitted'), h.stages().includes('release_deferred')], [2, true, false]);
 });

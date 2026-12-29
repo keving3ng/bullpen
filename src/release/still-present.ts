@@ -90,3 +90,18 @@ export async function commitStateAt(git: GitRunner, repo: string, head: string, 
   if (kept.every(Boolean)) return 'in effect';
   return kept.some(Boolean) ? 'partly removed' : 'removed';
 }
+
+export type TicketState = 'in_effect' | 'partly_removed' | 'removed' | 'unknown';
+
+function keptChanges(file: FileChange, atHead: LineCounts | undefined): boolean[] {
+  const lines = [...file.lines].filter(([, change]) => change.net !== 0).map(([line, change]) => isLineKept(change, atHead?.get(line) ?? 0));
+  return file.deleted ? [atHead === undefined, ...lines] : lines;
+}
+
+export async function ticketStateAt(git: GitRunner, repo: string, head: string, commits: readonly string[]): Promise<TicketState> {
+  const checked: boolean[] = [];
+  for (const [path, file] of await ticketChanges(git, repo, commits)) checked.push(...keptChanges(file, await linesAt(git, repo, head, path)));
+  if (checked.length === 0) return 'unknown';
+  if (checked.every(Boolean)) return 'in_effect';
+  return checked.some(Boolean) ? 'partly_removed' : 'removed';
+}

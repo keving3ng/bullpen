@@ -206,6 +206,7 @@ export interface FakeOptions {
   duringMint?: (db: DatabaseSync) => void;
   dispatchHold?: () => string | undefined;
   releaseHold?: () => string | undefined;
+  releaseAdmitsShort?: () => boolean;
   recheckGithubCredentials?: () => Promise<void>;
   ticketFields?: Partial<WorkbenchTicket>;
   results?: unknown[];
@@ -319,7 +320,7 @@ function requireCompletionAuthority(patch: Record<string, unknown>, claimToken: 
   throw new WorkbenchError('Marking a task done needs your active claim on it', 409, 'claim_required_for_done');
 }
 
-function fakeWorkbench(calls: WbCall[], options: FakeOptions, states: FakeTicketStates): (agent: string) => WorkbenchClient {
+function fakeWorkbench(calls: WbCall[], options: FakeOptions, states: FakeTicketStates, auditCalls: AuditCall[]): (agent: string) => WorkbenchClient {
   let claimHolder: string | undefined;
   let ticketStateReads = 0;
   return (agent) => {
@@ -327,6 +328,10 @@ function fakeWorkbench(calls: WbCall[], options: FakeOptions, states: FakeTicket
       calls.push({ agent, method, args });
     };
     return {
+      async recordUnclaimedDelivery(ticket, delivery) {
+        if (options.auditFails === true) throw new WorkbenchError('audit down', 503);
+        auditCalls.push({ kind: 'delivery', ticket, record: delivery });
+      },
       async listBlocked() {
         record('listBlocked');
         return [];
@@ -604,7 +609,8 @@ export function makeHarness(options: FakeOptions): Harness {
   };
   const wbCalls: WbCall[] = [];
   const ticketStates: FakeTicketStates = new Map();
-  const fakeWb = fakeWorkbench(wbCalls, options, ticketStates);
+  const auditCalls: AuditCall[] = [];
+  const fakeWb = fakeWorkbench(wbCalls, options, ticketStates, auditCalls);
   const spawns: SpawnRecord[] = [];
   const gitCalls: GitCall[] = [];
   const fsCalls: FsCall[] = [];
@@ -693,7 +699,11 @@ export function makeHarness(options: FakeOptions): Harness {
   const guardedPush = async (input: GuardedPushInput): Promise<GuardedPushOutcome> => {
     guardedInputs.push(input);
     await options.onGuardedPush?.();
-    input.beforePush?.({ commit: 'e'.repeat(40), base: MAIN_BEFORE, count: 1 });
+    try {
+      input.beforePush?.({ commit: 'e'.repeat(40), base: MAIN_BEFORE, count: 1 });
+    } catch (error) {
+      return { kind: 'failed', message: String(error), commit: CHECKED };
+    }
     await options.onPushStarted?.();
     if (options.writesHeldBundle === true && input.heldBundlePath !== undefined) {
       mkdirSync(dirname(input.heldBundlePath), { recursive: true });
@@ -741,7 +751,6 @@ export function makeHarness(options: FakeOptions): Harness {
     return answer;
   };
   const liveChecks: LiveCheckInput[] = [];
-  const auditCalls: AuditCall[] = [];
   const audit: WorkbenchAudit = {
     async recordDispatch(ticket, record) {
       if (options.auditFails === true) throw new WorkbenchError('audit down', 503);
@@ -829,6 +838,7 @@ export function makeHarness(options: FakeOptions): Harness {
     ...(options.pullViews === undefined && options.openPulls === undefined ? {} : { githubPulls }),
     ...(options.dispatchHold === undefined ? {} : { dispatchHold: options.dispatchHold }),
     ...(options.releaseHold === undefined ? {} : { releaseHold: options.releaseHold }),
+    ...(options.releaseAdmitsShort === undefined ? {} : { releaseAdmitsShort: options.releaseAdmitsShort }),
     ...(options.recheckGithubCredentials === undefined ? {} : { recheckGithubCredentials: options.recheckGithubCredentials }),
   });
   return {
@@ -867,7 +877,12 @@ export async function dispatchAndWait(h: Harness, autonomous = true): Promise<st
   const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH, autonomous });
   assert.equal(guard.ok, true);
   const runId = guard.runId ?? '';
-  await h.sup.whenIdle(runId);
+  const keepProcessAlive = setInterval(() => undefined, 1_000);
+  try {
+    await h.sup.whenIdle(runId);
+  } finally {
+    clearInterval(keepProcessAlive);
+  }
   return runId;
 }
 

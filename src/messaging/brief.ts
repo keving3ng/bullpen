@@ -73,6 +73,9 @@ const UNREAD_WAITS = 'long-blocked tickets';
 const UNREAD_WAIT_DATES = 'how long some tickets have been blocked';
 const UNREAD_TOKENS = 'Keg access';
 const UNREAD_RESTARTS = 'service restarts';
+const UNREAD_READY = 'the ready count';
+const UNREAD_FLOW = 'where work waits';
+const UNREAD_DEPENDENCIES = 'dependency health';
 const MAX_NAMED_BREAKS = 3;
 const MAX_BREAK_LENGTH = 55;
 const NO_TICKET_PREFIX = '#';
@@ -971,12 +974,13 @@ function alreadyReported(deps: BriefRunnerDeps, kind: ReportKind, fireAt: Date):
   return reported !== undefined && reported >= fireAt && reported <= deps.now();
 }
 
-async function readyCountOrUndefined(deps: BriefRunnerDeps): Promise<number | undefined> {
+async function readyCountOrUndefined(deps: BriefRunnerDeps, unread: string[]): Promise<number | undefined> {
   try {
     return await deps.readyCount();
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     appendEvent(deps.db, deps.redactor, { actor: BRIEF_ACTOR, kind: 'error', payload: { stage: 'brief_ready_count', message } });
+    unread.push(UNREAD_READY);
     return undefined;
   }
 }
@@ -1004,22 +1008,27 @@ async function staleWaitsOrUndefined(deps: BriefRunnerDeps, unread: string[]): P
   }
 }
 
-async function flowOrEmpty(deps: BriefRunnerDeps): Promise<{ flow?: Flow }> {
+async function flowOrEmpty(deps: BriefRunnerDeps, unread: string[]): Promise<{ flow?: Flow }> {
+  if (deps.flow === undefined) return {};
   try {
-    const flow = await deps.flow?.();
-    return flow === undefined ? {} : { flow };
+    const flow = await deps.flow();
+    if (flow !== undefined) return { flow };
+    unread.push(UNREAD_FLOW);
+    return {};
   } catch (error) {
     logSendFailure(deps, 'brief_flow', error);
+    unread.push(UNREAD_FLOW);
     return {};
   }
 }
 
-function dependenciesOrEmpty(deps: BriefRunnerDeps, now: Date, windowMs: number): { dependencies?: DependencyHealth } {
+function dependenciesOrEmpty(deps: BriefRunnerDeps, now: Date, windowMs: number, unread: string[]): { dependencies?: DependencyHealth } {
   try {
     const dependencies = deps.dependencies?.(now, windowMs);
     return dependencies === undefined ? {} : { dependencies };
   } catch (error) {
     logSendFailure(deps, 'brief_dependencies', error);
+    unread.push(UNREAD_DEPENDENCIES);
     return {};
   }
 }
@@ -1211,10 +1220,11 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
     const quietRestarts = await unshownQuietRestarts(deps, undeliveredSince, unread);
     const decisions = await openDecisions(deps, now);
     const { titles, resolved } = await readTickets(deps, since, now);
-    const readyCount = await readyCountOrUndefined(deps);
+    const readyCount = await readyCountOrUndefined(deps, unread);
     const missingKegTokens = await missingKegTokensOrEmpty(deps, unread);
     const staleWaits = await staleWaitsOrUndefined(deps, unread);
-    const flow = await flowOrEmpty(deps);
+    const flow = await flowOrEmpty(deps, unread);
+    const dependencies = dependenciesOrEmpty(deps, now, BRIEF_WINDOW_MS, unread);
     const held = deps.notifier.takeHeld();
     const buttons = logButtons(deps.db, now);
     const input: BriefInput = {
@@ -1241,7 +1251,7 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
       ...(staleWaits === undefined ? {} : { staleWaits }),
       ...(deps.failoverLine === undefined ? {} : { failoverLine: deps.failoverLine() }),
       ...flow,
-      ...dependenciesOrEmpty(deps, now, BRIEF_WINDOW_MS),
+      ...dependencies,
     };
     input.triageQuestions = triageCountOf(input);
     const predicted = buildBrief(input);
@@ -1280,6 +1290,8 @@ export function createDigestRunner(deps: BriefRunnerDeps): JobRunner {
     await selfDeploysOrUndefined(deps, now, APPROVAL_WINDOW_MS);
     const unread: string[] = [];
     const selfDeploys = await selfDeploysOrUndefined(deps, now, now.getTime() - since.getTime(), unread);
+    const flow = await flowOrEmpty(deps, unread);
+    const dependencies = dependenciesOrEmpty(deps, now, DIGEST_WINDOW_MS, unread);
     const input: DigestInput = {
       db: deps.db,
       since,
@@ -1295,8 +1307,8 @@ export function createDigestRunner(deps: BriefRunnerDeps): JobRunner {
       ...(deps.auditLine === undefined ? {} : { auditLine: deps.auditLine() }),
       ...runtimeLineOf(deps),
       ...capabilityLineOf(deps),
-      ...(await flowOrEmpty(deps)),
-      ...dependenciesOrEmpty(deps, now, DIGEST_WINDOW_MS),
+      ...flow,
+      ...dependencies,
       ...(deps.selfDeploys === undefined ? {} : { approvalLine: approvalRateLine(approvalRate(deps.db, now)) }),
     };
     const summary = buildDigest(input);

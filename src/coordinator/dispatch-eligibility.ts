@@ -20,6 +20,7 @@ import { DEPLOY_PAUSED, deployPauseOf } from './deploy-pause.js';
 import { coordinatorAgent, runPaths } from './paths.js';
 
 export const RELEASE_WAITING = 'release_waiting';
+export const SHORT_TICKET_COMPLEXITY = 2;
 export const HUMAN_ONLY_UNREADABLE_REASON = 'ticket labels unreadable, so a human-only label cannot be ruled out';
 const STARTS_PAUSED = 'starts_paused';
 const STARTS_PAUSED_DETAIL = 'Kevin paused automatic starts (/pause); /resume lifts it';
@@ -65,6 +66,7 @@ export interface DispatchEligibilityDeps<Billing> {
   workbench: (agent: string) => Pick<WorkbenchClient, 'getTicket'>;
   dispatchHold: () => string | undefined;
   releaseHold: () => string | undefined;
+  releaseAdmitsShort: () => boolean;
   activeProjects: () => readonly ProjectConfig[];
   localActiveProjects: () => readonly ProjectConfig[];
   projectNamed: (name: string) => ProjectConfig;
@@ -100,7 +102,7 @@ export class DispatchEligibility<Billing> {
       this.deps.recordRefusal({ project: input.project, ticket: input.ticket, payload: { reason: 'healing_hold', detail: hold, ...request } });
       return { refused: { ok: false, reason: 'healing_hold' } };
     }
-    const automaticHold = this.automaticHold(input);
+    const automaticHold = this.automaticHold(input, this.deps.releaseAdmitsShort());
     if (automaticHold !== undefined) {
       this.deps.recordRefusal({ project: input.project, ticket: input.ticket, payload: { reason: automaticHold.reason, detail: automaticHold.detail, ...request } });
       return { refused: { ok: false, reason: automaticHold.reason } };
@@ -156,6 +158,11 @@ export class DispatchEligibility<Billing> {
       this.deps.recordRefusal({ project: input.project, ticket: input.ticket, payload: { reason: 'start_unapproved', ...request } });
       return { refused: { ok: false, reason: 'start_unapproved' } };
     }
+    const sizeHold = this.automaticHold(input, this.admitsShort(labelRead.ticket));
+    if (sizeHold !== undefined) {
+      this.deps.recordRefusal({ project: input.project, ticket: input.ticket, payload: { reason: sizeHold.reason, detail: sizeHold.detail, ...request } });
+      return { refused: { ok: false, reason: sizeHold.reason } };
+    }
     return { ticket: labelRead.ticket, confirmBilling: billing.confirm };
   }
 
@@ -190,7 +197,7 @@ export class DispatchEligibility<Billing> {
       return { refused: () => ({ ok: false, reason: 'prototype_limit' }) };
     }
     if (this.guardedRunConflict(input)) return { refused: () => this.refuseGuardedConflict(input, request) };
-    const lateHold = this.automaticHold(input);
+    const lateHold = this.automaticHold(input, this.admitsShort(admission.ticket));
     if (lateHold !== undefined) {
       this.deps.recordRefusal({ project: input.project, ticket: input.ticket, payload: { reason: lateHold.reason, detail: lateHold.detail, ...request } });
       return { refused: () => ({ ok: false, reason: lateHold.reason }) };
@@ -220,9 +227,13 @@ export class DispatchEligibility<Billing> {
     return { ok: false, reason: 'guarded_run_exclusive' };
   }
 
-  private automaticHold(input: EligibilityRequest): AutomaticHold | undefined {
+  private admitsShort(ticket: WorkbenchTicket): boolean {
+    return ticket.complexity !== undefined && ticket.complexity <= SHORT_TICKET_COMPLEXITY && this.deps.releaseAdmitsShort();
+  }
+
+  private automaticHold(input: EligibilityRequest, passesRelease: boolean): AutomaticHold | undefined {
     if (!input.autonomous) return undefined;
-    const release = this.deps.releaseHold();
+    const release = passesRelease ? undefined : this.deps.releaseHold();
     if (release !== undefined) return { reason: RELEASE_WAITING, detail: release };
     return areStartsPaused(this.deps.db) ? { reason: STARTS_PAUSED, detail: STARTS_PAUSED_DETAIL } : undefined;
   }

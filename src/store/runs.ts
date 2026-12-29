@@ -7,6 +7,7 @@ export interface RecentRun {
   directive: number;
   status: string;
   outcome: string | null;
+  server: string;
   startedAt: string;
   endedAt: string;
   reason?: string;
@@ -22,10 +23,15 @@ export const AWAITING_DEPLOY_STATUS = 'awaiting_deploy';
 const REASON_EVENT_KINDS = "'blocked', 'error', 'usage_pause', 'done'";
 const DONE_KIND = 'done';
 const DONE_OUTCOME = 'done';
+const UNKNOWN_SERVER = 'unknown';
 const MS_PER_SECOND = 1_000;
 
 function stringOrNull(value: unknown): string | null {
   return value === null || value === undefined ? null : String(value);
+}
+
+export function serverOf(row: Record<string, unknown>): string {
+  return stringOrNull(row['server']) ?? UNKNOWN_SERVER;
 }
 
 function toRecentRun(row: Record<string, unknown>): RecentRun {
@@ -36,6 +42,7 @@ function toRecentRun(row: Record<string, unknown>): RecentRun {
     directive: Number(row['directive']),
     status: String(row['status']),
     outcome: stringOrNull(row['outcome']),
+    server: serverOf(row),
     startedAt: String(row['started_at']),
     endedAt: String(row['ended_at']),
   };

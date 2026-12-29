@@ -10,7 +10,7 @@ import { startApprovedTicket, startNowCandidates } from './start-now.js';
 
 const PROJECT: ProjectConfig = { name: 'overpour', kind: 'code', workbenchProject: 'pour', repo: 'r', testCommand: ['t'], deploy: { kind: 'none' } };
 const TICKET: WorkbenchTicket = { id: 'POUR-1', projectId: 'pour', title: 't', description: '', acceptance: '', status: 'ready', version: 1, labels: [], priority: 2, createdBy: 'human' };
-const RUNNING: RunSummary = { runId: 'r1', project: 'overpour', ticket: 'POUR-9', directiveId: 0, status: 'running', startedAt: '2026-12-27T00:00:00.000Z' };
+const RUNNING: RunSummary = { runId: 'r1', project: 'overpour', ticket: 'POUR-9', directiveId: 0, status: 'running', server: 'jonas', startedAt: '2026-12-27T00:00:00.000Z' };
 
 async function startNowWithOneRun(ceiling: number): Promise<string> {
   const db = openDatabase(':memory:');

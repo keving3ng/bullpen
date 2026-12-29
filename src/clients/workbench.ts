@@ -6,6 +6,7 @@ import { conformingBlocker } from './conforming-blocker.js';
 import { sleep } from '../async.js';
 import { commentParts, commentPayload, rejoinParts, spokenWords } from './comment-parts.js';
 import type { CommentShape } from './comment-parts.js';
+import type { LandedTickets } from '../release/landed.js';
 
 export interface WorkbenchTicket {
   id: string;
@@ -56,6 +57,8 @@ export type ConfirmedTickets = Record<string, { commits: string[]; asked: AskedT
 export interface WorkbenchTaskDetail extends WorkbenchTicket {
   createdAt: number;
   claimActive: boolean;
+  claimOwner?: string;
+  claimOwnerAuthenticated?: boolean;
   workType: string;
   dependsOn: string[];
   externalSource: boolean;
@@ -84,12 +87,6 @@ export interface TicketState {
 export interface RecordedDecision {
   question: string;
   outcome: string;
-}
-
-export interface TicketInformation {
-  actor: string;
-  createdAt: number;
-  authenticated: boolean;
 }
 
 export interface WorkbenchComment {
@@ -230,7 +227,6 @@ export interface WorkbenchClient {
   getTicketState(id: string): Promise<TicketState>;
   listComments(id: string, limit: number, options?: { refusedWrites?: boolean }): Promise<WorkbenchComment[]>;
   listDecisions?(id: string): Promise<RecordedDecision[]>;
-  listInformation?(id: string): Promise<TicketInformation[]>;
   getTicket(id: string): Promise<WorkbenchTicket>;
   createTicket(input: CreateTicketInput): Promise<WorkbenchTicket>;
   updateTicket(id: string, version: number, patch: Record<string, unknown>, claimToken?: string): Promise<WorkbenchTicket>;
@@ -238,6 +234,7 @@ export interface WorkbenchClient {
   heartbeat(id: string, claimToken: string): Promise<void>;
   release(id: string, claimToken: string, reason: string, blocker?: Record<string, unknown>): Promise<void>;
   comment(id: string, text: string, shape?: CommentShape): Promise<void>;
+  recordUnclaimedDelivery?(id: string, record: DeliveryRecord): Promise<void>;
   createDocument(input: CreateDocumentInput): Promise<WorkbenchDocumentRef>;
   submitDocument(id: string, version: number, revision: number, options?: { routine?: boolean; claimToken?: string }): Promise<WorkbenchDocumentRef>;
 }
@@ -392,6 +389,8 @@ function taskDetailFromJson(raw: unknown): WorkbenchTaskDetail {
     ...ticket,
     createdAt: ticket.createdAt ?? 0,
     claimActive: ticket.claimActive === true,
+    ...(stringField(record, 'claim_owner') === '' ? {} : { claimOwner: stringField(record, 'claim_owner') }),
+    ...(record['claim_owner_authenticated'] === true ? { claimOwnerAuthenticated: true } : {}),
     workType: stringField(record, 'work_type'),
     dependsOn: stringList(record['depends_on']).map((id) => id.toUpperCase()),
     externalSource: isExternalSource(record['source']),
@@ -486,38 +485,6 @@ function commentsFromTaskJson(raw: unknown, refusedWrites: boolean): WorkbenchCo
   return rejoinParts(comments);
 }
 
-const WORKBENCH_SIGNED_IN_ACTOR = 'human';
-const TEXT_FIELDS = ['title', 'description', 'acceptance'] as const;
-const INFORMING_FIELDS = [...TEXT_FIELDS, 'context', 'result'] as const;
-
-function setsAny(body: string, fields: readonly string[]): boolean {
-  const patch = parsedOrUndefined(body);
-  return isRecord(patch) && fields.some((field) => stringField(patch, field) !== '');
-}
-
-function parsedOrUndefined(body: string): unknown {
-  try {
-    return JSON.parse(body) as unknown;
-  } catch (error) {
-    if (error instanceof SyntaxError) return undefined;
-    throw error;
-  }
-}
-
-function isSignedEvent(task: JsonRecord, event: JsonRecord): boolean {
-  if (event['actor_authenticated'] === true || event['actor'] === WORKBENCH_SIGNED_IN_ACTOR) return true;
-  return event['kind'] === 'updated' && task['text_edited_by_authenticated'] === true
-    && task['text_edited_by'] === event['actor'] && setsAny(stringField(event, 'body'), TEXT_FIELDS);
-}
-
-function informationFromTaskJson(raw: unknown): TicketInformation[] {
-  if (!isRecord(raw) || !Array.isArray(raw['events'])) throw new WorkbenchError('workbench task detail missing events', STATUS_BAD_RESPONSE);
-  return raw['events'].filter(isRecord)
-    .filter((event) => (event['kind'] === 'comment' && !stringField(event, 'body').startsWith(REFUSED_WRITE_PREFIX))
-      || (event['kind'] === 'updated' && setsAny(stringField(event, 'body'), INFORMING_FIELDS)))
-    .map((event) => ({ actor: stringField(event, 'actor'), createdAt: epochSecondsField(event['created_at']) ?? 0, authenticated: isSignedEvent(raw, event) }));
-}
-
 function projectFromJson(raw: unknown): WorkbenchProject {
   if (!isRecord(raw)) throw new WorkbenchError('workbench returned a non-object project', STATUS_BAD_RESPONSE);
   const id = stringField(raw, 'id');
@@ -609,6 +576,7 @@ export function createWorkbenchSpendReader(opts: WorkbenchClientOptions): () => 
 
 export interface DispatchRecord {
   runId: string;
+  server: string;
   directiveId: number;
   model: string;
   trigger: 'auto' | 'tap';
@@ -636,33 +604,35 @@ const AUDIT_COORDINATOR = 'bullpen';
 const AUDIT_EFFORT = 'medium';
 const AUDIT_PHASE = 'implementation';
 
+async function postDelivery(opts: WorkbenchClientOptions, ticketId: string, record: DeliveryRecord, claimToken?: string): Promise<void> {
+  const body: JsonRecord = {
+    commit_sha: record.commitSha, branch: record.branch, health_status: record.healthStatus, summary: record.summary, evidence: record.evidence,
+    ...(record.releaseId === undefined ? {} : { release_id: record.releaseId }),
+    ...(record.liveUrl === undefined ? {} : { live_url: record.liveUrl }),
+  };
+  await workbenchRequest(opts, 'POST', `/api/tasks/${encodeURIComponent(ticketId)}/delivery`, body, claimToken);
+}
+
 export function createWorkbenchAuditWriter(opts: WorkbenchClientOptions): WorkbenchAudit {
-  const path = (id: string, suffix: string): string => `/api/tasks/${encodeURIComponent(id)}/${suffix}`;
   return {
     async recordDispatch(ticketId, record) {
       const body: JsonRecord = {
-        machine: AUDIT_MACHINE, coordinator: AUDIT_COORDINATOR, model: record.model, effort: AUDIT_EFFORT, phase: AUDIT_PHASE,
+        machine: record.server, coordinator: AUDIT_COORDINATOR, model: record.model, effort: AUDIT_EFFORT, phase: AUDIT_PHASE,
         run_id: record.runId, directive: String(record.directiveId), trigger: record.trigger, outcome: record.outcome,
         ...(record.reason === undefined ? {} : { reason: record.reason }),
       };
-      await workbenchRequest(opts, 'POST', path(ticketId, 'dispatches'), body);
+      await workbenchRequest(opts, 'POST', `/api/tasks/${encodeURIComponent(ticketId)}/dispatches`, body);
     },
-    async recordDelivery(ticketId, claimToken, record) {
-      const body: JsonRecord = {
-        commit_sha: record.commitSha, branch: record.branch, health_status: record.healthStatus, summary: record.summary, evidence: record.evidence,
-        ...(record.releaseId === undefined ? {} : { release_id: record.releaseId }),
-        ...(record.liveUrl === undefined ? {} : { live_url: record.liveUrl }),
-      };
-      await workbenchRequest(opts, 'POST', path(ticketId, 'delivery'), body, claimToken);
-    },
+    recordDelivery: (ticketId, claimToken, record) => postDelivery(opts, ticketId, record, claimToken),
   };
 }
 
 export function createWorkbenchLiveRecorder(opts: WorkbenchClientOptions): LiveReleaseRecorder {
-  return async ({ projectId, commitSha, releaseId, covers, confirmed: stillConfirmed }) => {
+  return async ({ projectId, commitSha, releaseId, covers, confirmed: stillConfirmed, landed }) => {
     const confirmed = stillConfirmed?.();
     const reply = await workbenchRequest(opts, 'POST', '/api/live-releases', {
       project_id: projectId, commit_sha: commitSha, release_id: releaseId, covers, ...(confirmed === undefined || Object.keys(confirmed).length === 0 ? {} : { confirmed }),
+      ...(landed === undefined ? {} : { landed }),
     });
     return isRecord(reply) ? stringList(reply['closed']) : [];
   };
@@ -689,7 +659,7 @@ export function createWorkbenchDocumentUpdater(opts: WorkbenchClientOptions): Wo
     documentRefFromJson(await workbenchRequest(opts, 'PATCH', `/api/documents/${encodeURIComponent(id)}`, { version, kind, title, content }));
 }
 
-export type LiveReleaseRecorder = (record: { projectId: string; commitSha: string; releaseId: string; covers: readonly string[]; confirmed?: () => ConfirmedTickets }) => Promise<readonly string[]>;
+export type LiveReleaseRecorder = (record: { projectId: string; commitSha: string; releaseId: string; covers: readonly string[]; confirmed?: () => ConfirmedTickets; landed?: LandedTickets }) => Promise<readonly string[]>;
 
 export function createWorkbenchOkrPoster(opts: WorkbenchClientOptions): (rows: readonly object[]) => Promise<void> {
   return async (rows) => {
@@ -1025,9 +995,7 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
       const comments = commentsFromTaskJson(await retried('GET', `${taskPath(id)}?events=full`), options?.refusedWrites === true);
       return limit <= 0 ? [] : comments.slice(-limit);
     },
-    async listInformation(id) {
-      return informationFromTaskJson(await retried('GET', `${taskPath(id)}?events=full`));
-    },
+    recordUnclaimedDelivery: (id, record) => postDelivery(opts, id, record),
     async listDecisions(id) {
       return decisionsFromTaskJson(await retried('GET', taskPath(id)));
     },
@@ -1083,7 +1051,6 @@ export interface OpenBoardroomAsk {
   why: string;
   defaultAction: string;
   deadline: number;
-  ticket?: string;
   question?: BoardroomQuestion;
 }
 
@@ -1113,7 +1080,6 @@ function askOfRecord(record: unknown): OpenBoardroomAsk | undefined {
     what: String(body['what'] ?? ''),
     why: String(body['why'] ?? ''),
     defaultAction: String(body['default_action'] ?? ''),
-    ...(typeof body['task_id'] === 'string' ? { ticket: body['task_id'] } : {}),
   };
   if (body['question'] === true) return questionAsk(shared, body);
   return typeof body['deadline'] === 'number' ? { ...shared, deadline: body['deadline'] } : undefined;

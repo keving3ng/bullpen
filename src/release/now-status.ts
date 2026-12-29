@@ -33,7 +33,7 @@ export interface ReleaseNowStatus {
 const MAX_REASON_CHARS = 200;
 const LIVE_TEXT = "Bullpen's release is live and healthy.";
 const RELEASING_TEXT = "Bullpen is releasing now: the tests, the reviewer and Keg's checks are running. New automatic ticket starts are held until it is done.";
-const SUBMITTED_TEXT = "Keg accepted Bullpen's release and is deploying it. If it needs your tap, Keg asks in its own message. This message changes when the release is live.";
+const SUBMITTED_TEXT = "Keg accepted Bullpen's release and is deploying it. If it needs your tap, Keg asks in its own message. Bullpen sends a new message once the release is live or has failed.";
 const STOPPED_WATCHING_TEXT = "Bullpen stopped watching this release after a day. Keg's own messages say whether it went live.";
 const EARLIER_TEXT = "An earlier Bullpen release is still with Keg, waiting for your tap or deploying. This release goes as soon as it is done.";
 const NOTHING_TEXTS: Record<NothingToShip, string> = {

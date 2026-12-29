@@ -12,8 +12,10 @@ import { getSelfDeploy, lastSucceededCommit, liveReleaseCommit, SELF_DEPLOY_SERV
 import type { KegConnection } from '../selfdeploy/submit.js';
 import type { Redactor } from '../store/redact.js';
 import type { UsageRowSink } from '../usage/usage-rows.js';
+import { landedTickets } from './landed.js';
 import { mainCommitsSince } from './history.js';
 import { ReleaseJob } from './job.js';
+import { hasTestMemory } from './test-memory.js';
 import { createCloseJudge } from './judge.js';
 import { CREDENTIAL_TTL_SECONDS } from './store.js';
 import type { ReleaseJobDeps, ReleaseKeg } from './job.js';
@@ -32,7 +34,7 @@ export interface ReleaseJobOptions {
   readMinterToken: () => Promise<string | undefined>;
   fetch: typeof fetch;
   trustedGit: GitRunner;
-  workbench: Pick<WorkbenchClient, 'getTicket' | 'getTicketState' | 'updateTicket' | 'createTicket' | 'comment'>;
+  workbench: Pick<WorkbenchClient, 'getTicket' | 'getTicketState' | 'listTasks' | 'updateTicket' | 'createTicket' | 'comment'>;
   isTrustedAnchor: ReleaseJobDeps['isTrustedAnchor'];
   autonomyAllowed: ReleaseJobDeps['autonomyAllowed'];
   notify: (notice: Notice) => Promise<unknown>;
@@ -103,6 +105,10 @@ export function createReleaseJob(options: ReleaseJobOptions): ReleaseJob | undef
     workbench: options.workbench,
     recordLiveRelease: options.recordLiveRelease,
     judge: createCloseJudge({ db: options.db, redactor: options.redactor, git: options.trustedGit, query: options.judgeQuery }),
+    landedAt: async (bundle, head) => {
+      const unfinished = await options.workbench.listTasks(project.workbenchProject, 'active');
+      return landedTickets(options.trustedGit, bundle.dir, head, unfinished.map((ticket) => ticket.id));
+    },
     workbenchProject: project.workbenchProject,
     autonomyAllowed: options.autonomyAllowed,
     ...(options.usageRows === undefined ? {} : { usageRows: options.usageRows }),
@@ -113,11 +119,13 @@ export function createReleaseJob(options: ReleaseJobOptions): ReleaseJob | undef
         ...input,
         dataDir: config.dataDir,
         user: config.coordUser,
+        testUser: config.releaseTestUser,
         signal,
       }),
     readRecord: readSelfDeployRecord,
     workspaceIds: () => workspaceIds(config.dataDir),
-    removeWorkspace: (releaseId) => removeWorkspace(config.dataDir, releaseId, config.coordUser),
+    removeWorkspace: (releaseId) => removeWorkspace(config.dataDir, releaseId, config.releaseTestUser ?? config.coordUser),
+    ...(config.releaseTestUser === undefined ? {} : { testsBesideRuns: hasTestMemory }),
     removeBundle: (bundle) => rmSync(bundle.dir, { recursive: true, force: true }),
     dataDir: config.dataDir,
     notify: options.notify,

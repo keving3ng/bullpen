@@ -1,6 +1,9 @@
+import type { DatabaseSync } from 'node:sqlite';
 import type { DeliveryRecord } from '../clients/workbench.js';
+import type { ProjectConfig } from '../config.js';
 import type { Decision } from './finalize.js';
 import type { CoordinatorResult } from './result.js';
+import { readRunFact } from './run-facts.js';
 
 const DELIVERY_BRANCH = 'main';
 const UNHEALTHY_PATTERN = /unhealthy|fail|error|rolled back|rollback/i;
@@ -34,6 +37,11 @@ function doneReceipt(result: CoordinatorResult): Merged | undefined {
 function waitingReceipt(decision: Extract<Decision, { kind: 'blocked' }>): Merged | undefined {
   const commitSha = decision.releaseWait ?? decision.mergedCommit ?? decision.releaseCommit;
   return commitSha === undefined ? undefined : { commitSha, healthStatus: 'unknown', summary: decision.reason, evidence: 'merged, waiting for its release' };
+}
+
+export function isUntested(db: DatabaseSync, runId: string, project: ProjectConfig): boolean {
+  const tests = readRunFact(db, runId, 'testsPassed');
+  return project.testCommand.length > 0 && !(tests.known && tests.value);
 }
 
 export function deliveryReceiptOf(decision: Decision): DeliveryRecord | undefined {

@@ -38,7 +38,7 @@ export type PrOutcome = Extract<Decision, { kind: 'done' }> | PrBlocked | { kind
 
 export type PrStep =
   | { kind: 'merged'; decision: Extract<Decision, { kind: 'done' }> }
-  | { kind: 'failed'; decision: PrBlocked }
+  | { kind: 'failed'; decision: PrBlocked; unread?: true }
   | { kind: 'fix'; decision: Extract<PrOutcome, { kind: 'fix' }> }
   | { kind: 'wait' };
 
@@ -159,7 +159,8 @@ export class PrWatches {
       }
       return;
     }
-    if (row.unreachable_since !== null) setUnreachable(this.host.db, row.run_id, null);
+    const stillUnread = step.kind === 'failed' && step.unread === true;
+    if (row.unreachable_since !== null && !stillUnread) setUnreachable(this.host.db, row.run_id, null);
     if (step.kind === 'wait') return;
     if (await this.host.finish(row, step.decision)) deletePrWatch(this.host.db, row.run_id);
   }

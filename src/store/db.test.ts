@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Worker } from 'node:worker_threads';
 import { openDatabase } from './db.js';
+import { listRecentRuns } from './runs.js';
 
 test('openDatabase twice on same file is idempotent', () => {
   const dir = mkdtempSync(join(tmpdir(), 'bullpen-db-'));
@@ -164,5 +165,36 @@ test('openDatabase adds the directive provenance columns and urgent (default 0) 
       const row = db.prepare(`SELECT ${Object.keys(kept).join(', ')} FROM directives WHERE id = ?`).get(Number(kept['id']));
       assert.deepEqual({ ...row }, kept);
     });
+  }
+});
+
+test('BULLPEN-725: past runs get the server recorded for them, and stay unknown when none or two were', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bullpen-db-'));
+  const cases: Array<[string, string | null, Array<string | null>, string]> = [
+    ['placed-on-beckwith', 'beckwith', [], 'beckwith'],
+    ['claimed-by-jonas', null, ['jonas', 'jonas'], 'jonas'],
+    ['claimed-by-beckwith', null, ['beckwith'], 'beckwith'],
+    ['nothing-recorded', null, [], 'unknown'],
+    ['one-attempt-unrecorded', null, ['jonas', null], 'unknown'],
+    ['two-servers', null, ['beckwith', 'jonas'], 'unknown'],
+  ];
+  try {
+    const old = openDatabase(join(dir, 'bullpen.db'));
+    for (const [run, target, launchers] of cases) {
+      old.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at, ended_at, launcher_target) VALUES (?, 'overpour', 'POUR-1', 0, 'done', 't', 't', ?)").run(run, target);
+      launchers.forEach((launcher, index) => {
+        const agentRun = launcher === null ? null : `${run}-${index}`;
+        if (agentRun !== null) old.prepare("INSERT INTO agent_runs (id, image_digest, launcher_id, queued_at) VALUES (?, 'sha', ?, 't')").run(agentRun, launcher);
+        old.prepare("INSERT INTO run_attempts (run_id, attempt, model, started_at, agent_run_id) VALUES (?, ?, 'm', 't', ?)").run(run, index + 1, agentRun);
+      });
+    }
+    old.exec('ALTER TABLE runs DROP COLUMN server');
+    old.close();
+    const db = openDatabase(join(dir, 'bullpen.db'));
+    const servers = new Map(listRecentRuns(db, { limit: cases.length }).map((run) => [run.runId, run.server]));
+    for (const [run, , , expected] of cases) assert.equal(servers.get(run), expected, run);
+    db.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

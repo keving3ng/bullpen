@@ -278,13 +278,13 @@ test('listProjects GETs every Workbench project and keeps id, name and status (a
 });
 
 test('listTasks maps created_at, claim_active, work_type and upper-cases depends_on', async () => {
-  const raw = { ...TASK_JSON, status: 'needs_spec', created_at: 1700000000.5, claim_active: true, work_type: 'research', depends_on: ['t-2', 'T-3'] };
+  const raw = { ...TASK_JSON, status: 'needs_spec', created_at: 1700000000.5, claim_active: true, claim_owner: 'claude-mac', claim_owner_authenticated: true, work_type: 'research', depends_on: ['t-2', 'T-3'] };
   const fake = makeFake(200, { items: [raw] });
   const tasks = await clientWith(fake).listTasks('pour', 'active');
   assert.equal(fake.calls[0]?.url, 'http://wb.test/api/tasks?project_id=pour&status=active&limit=500&offset=0');
   assert.deepEqual(tasks[0], {
     id: 'T-1', projectId: 'pour', title: 'Title', description: 'Desc', acceptance: 'Accept', status: 'needs_spec', version: 3, labels: ['a'], priority: 1,
-    createdAt: 1700000000.5, claimActive: true, workType: 'research', dependsOn: ['T-2', 'T-3'], createdBy: '', createdByAuthenticated: false, blockedBy: [], externalSource: false,
+    createdAt: 1700000000.5, claimActive: true, claimOwner: 'claude-mac', claimOwnerAuthenticated: true, workType: 'research', dependsOn: ['T-2', 'T-3'], createdBy: '', createdByAuthenticated: false, blockedBy: [], externalSource: false,
   });
 });
 
@@ -463,16 +463,24 @@ test('BULLPEN-71: ticket complexity and model_selection.implementation_model are
 test('BULLPEN-140: the audit writer posts a dispatch (run context, outcome, reason) and a delivery with the claim token', async () => {
   const fake = makeFake(201, {});
   const audit = createWorkbenchAuditWriter({ baseUrl: 'https://wb.test/', agent: 'bullpen-x', fetch: fake.fetch, token: 'bearer-1' });
-  await audit.recordDispatch('T-1', { runId: 'r1', directiveId: 7, model: 'claude-sonnet-5-5', trigger: 'auto', outcome: 'failed', reason: 'claim failed: 409' });
+  await audit.recordDispatch('T-1', { runId: 'r1', server: 'beckwith', directiveId: 7, model: 'claude-sonnet-5-5', trigger: 'auto', outcome: 'failed', reason: 'claim failed: 409' });
   await audit.recordDelivery('T-1', 'claim-1', { commitSha: 'abc', branch: 'main', healthStatus: 'healthy', releaseId: 'rel', summary: 's', evidence: 'e' });
   assert.deepEqual(fake.calls.map((call) => [call.method, call.url]), [['POST', 'https://wb.test/api/tasks/T-1/dispatches'], ['POST', 'https://wb.test/api/tasks/T-1/delivery']]);
   assert.deepEqual(fake.calls[0]?.body, {
-    machine: 'jonas', coordinator: 'bullpen', model: 'claude-sonnet-5-5', effort: 'medium', phase: 'implementation',
+    machine: 'beckwith', coordinator: 'bullpen', model: 'claude-sonnet-5-5', effort: 'medium', phase: 'implementation',
     run_id: 'r1', directive: '7', trigger: 'auto', outcome: 'failed', reason: 'claim failed: 409',
   });
   assert.deepEqual(fake.calls[1]?.body, { commit_sha: 'abc', branch: 'main', health_status: 'healthy', summary: 's', evidence: 'e', release_id: 'rel' });
   assert.equal(fake.calls[0]?.headers['X-Claim-Token'], undefined);
   assert.equal(fake.calls[1]?.headers['X-Claim-Token'], 'claim-1');
+});
+
+test('BULLPEN-614: a delivery for a ticket nobody holds posts the same record under the same identity, with no claim token', async () => {
+  const fake = makeFake(201, {});
+  const client = createWorkbenchClient({ baseUrl: 'https://wb.test/', agent: 'bullpen-x', fetch: fake.fetch, token: 'bearer-1' });
+  await client.recordUnclaimedDelivery?.('T-1', { commitSha: 'abc', branch: 'main', healthStatus: 'unknown', summary: 's', evidence: 'e' });
+  assert.deepEqual(fake.calls.map((call) => [call.method, call.url, call.body]), [['POST', 'https://wb.test/api/tasks/T-1/delivery', { commit_sha: 'abc', branch: 'main', health_status: 'unknown', summary: 's', evidence: 'e' }]]);
+  assert.deepEqual([fake.calls[0]?.headers['X-Agent'], fake.calls[0]?.headers['Authorization'], fake.calls[0]?.headers['X-Claim-Token']], ['bullpen-x', 'Bearer bearer-1', undefined]);
 });
 
 const RUN_REPORT = { runKey: 'run-9', taskId: 'BENCH-1', turns: 4, toolCalls: 7, outcome: 'succeeded' as const, durationSeconds: 12.5, startedAt: 1797000000 };
@@ -611,25 +619,4 @@ test('BULLPEN-650: every blocker Bullpen sends names what ends it, and no wait f
   await clientWith(fake).updateTicket('T-1', 3, { status: 'blocked', blocker: blocked('verification', review) });
   const sent = (fake.calls[0]?.body as { blocker: { check_after: number } }).blocker;
   assert.equal(soon(sent.check_after), true, 'a Leon review is due in a day');
-});
-
-test('BULLPEN-714: information on a ticket is its comments and text edits, signed only where Workbench says who wrote it', async () => {
-  const event = (kind: string, actor: string, body: string, more: Record<string, unknown> = {}): Record<string, unknown> => ({ kind, actor, body, created_at: 100, ...more });
-  const events = [
-    event('comment', 'a', 'Kevin: done', { actor_authenticated: true }),
-    event('comment', 'r', 'Refused write: no'),
-    event('activity', 'b', 'progress'),
-    event('claim', 'c', 'claim'),
-    event('release', 'd', 'found nothing'),
-    event('updated', 'e', JSON.stringify({ status: 'ready', blocker: null })),
-    event('updated', 'f', JSON.stringify({ context: 'only the wrapping is left', status: 'ready' })),
-    event('updated', 'editor', JSON.stringify({ description: 'more detail' })),
-    event('updated', 'g', 'not json'),
-    event('comment', 'human', 'Kevin: done'),
-  ];
-  const client = clientWith(makeFake(200, { events, text_edited_by: 'editor', text_edited_by_authenticated: true }));
-  assert.deepEqual(await client.listInformation?.('APP-1'), [
-    { actor: 'a', createdAt: 100, authenticated: true }, { actor: 'f', createdAt: 100, authenticated: false }, { actor: 'editor', createdAt: 100, authenticated: true },
-    { actor: 'human', createdAt: 100, authenticated: true },
-  ]);
 });

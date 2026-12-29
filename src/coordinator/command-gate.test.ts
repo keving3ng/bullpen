@@ -71,7 +71,7 @@ test('BULLPEN command gate: heavy commands of other runs start only while their 
   assert.equal(s.gate.isWaiting('c'), false);
 });
 
-test('BULLPEN command gate: a run is never blocked by its own commands, and an unused slot lapses', async () => {
+test('BULLPEN command gate: until a peak is recorded a run is not blocked by its own commands, and an unused slot lapses', async () => {
   const s = setup();
   const first = s.ask('a');
   s.see(2900, []);
@@ -113,6 +113,82 @@ test('BULLPEN-690: room is kept for a large command, not a typical one', async (
   assert.equal(await second(), false);
   s.see(1000, []);
   assert.equal(await second(), true);
+});
+
+interface Load {
+  runs: number;
+  commandsPerRun: number;
+  peaksMiB: readonly number[];
+}
+
+const RAMP_MS = 20_000;
+const COMMAND_MS = 60_000;
+const POLL_MS = 2_000;
+const MAX_POLLS = 2_000;
+
+async function simulate(load: Load, gated: boolean): Promise<{ stopped: number; finished: number }> {
+  const db = openDatabase(':memory:');
+  const redactor = new Redactor();
+  const never = new AbortController().signal;
+  for (const peakMiB of load.peaksMiB) appendEvent(db, redactor, { actor: 'bullpen', kind: 'command_memory', payload: { runId: 'past', peakMiB, waitedMs: 0 } });
+  let now = 0;
+  const gate = new CommandGate({ db, record: (event) => appendEvent(db, redactor, event), maxWaitMs: HOUR_MS, now: () => now });
+  const process = { uid: 1001, startTicks: 1, ageMs: 1 };
+  const coordinators = Array.from({ length: load.runs }, (_, run): ProcEntry => ({ ...process, pid: 100 + run, ppid: 7, comm: 'claude', rssBytes: 250 * MIB }));
+  const running = new Map<number, { startedAt: number; ppid: number; peakBytes: number }>();
+  const stopped = new Set<number>();
+  const guard = new ResourceGuard({
+    proc: {
+      list: async () => [
+        ...coordinators,
+        ...[...running].map(([pid, each]): ProcEntry => ({ ...process, pid, ppid: each.ppid, comm: 'node', rssBytes: Math.min(1, (now - each.startedAt + POLL_MS) / RAMP_MS) * each.peakBytes })),
+      ],
+      cmdline: async () => '',
+      signal: (pid) => { stopped.add(pid); },
+      setOomScoreAdj: async () => undefined,
+    },
+    limits: async () => ({ memoryCapBytes: 5632 * MIB, commandMaxMs: HOUR_MS }),
+    roots: () => coordinators.map(({ pid }) => ({ pid, runId: `run-${pid}`, project: 'p', ticket: 'T-1', agent: 'x', directive: 0 })),
+    coordUids: [1001],
+    selfPid: 7,
+    killGraceMs: 1,
+    notify: async () => undefined,
+    record: () => undefined,
+    observed: (sample) => gate.observe(sample),
+  });
+  await guard.check();
+  const total = load.runs * load.commandsPerRun;
+  for (let index = 0; index < total; index += 1) {
+    const ppid = 100 + (index % load.runs);
+    const start = (): void => { running.set(1000 + index, { startedAt: now, ppid, peakBytes: (load.peaksMiB[index % load.peaksMiB.length] ?? 0) * MIB }); };
+    if (gated) void gate.acquire(`run-${ppid}`, 'npm test', never).then(start);
+    else start();
+  }
+  let finished = 0;
+  for (let poll = 0; poll < MAX_POLLS && finished + stopped.size < total; poll += 1) {
+    await settle();
+    now += POLL_MS;
+    await guard.check();
+    for (const pid of stopped) running.delete(pid);
+    const done = [...running].filter(([, each]) => now - each.startedAt >= COMMAND_MS);
+    for (const [pid] of done) running.delete(pid);
+    finished += done.length;
+  }
+  await guard.settled();
+  return { stopped: stopped.size, finished };
+}
+
+test('BULLPEN-690: heavy commands queue instead of being stopped for memory', async () => {
+  const mixed = [500, 900, 2500, 1200, 700, 1600];
+  const cases: Array<[string, Load]> = [
+    ['eight runs start one each', { runs: 8, commandsPerRun: 1, peaksMiB: mixed }],
+    ['one run starts four at once', { runs: 1, commandsPerRun: 4, peaksMiB: [1600] }],
+    ['five runs start two each', { runs: 5, commandsPerRun: 2, peaksMiB: mixed }],
+  ];
+  for (const [name, load] of cases) {
+    assert.ok((await simulate(load, false)).stopped > 0, `${name}: too much for the cap without the queue`);
+    assert.deepEqual(await simulate(load, true), { stopped: 0, finished: load.runs * load.commandsPerRun }, name);
+  }
 });
 
 test('BULLPEN command gate: which commands take a slot', () => {

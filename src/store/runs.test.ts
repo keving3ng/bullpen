@@ -31,6 +31,7 @@ test('listRecentRuns returns ended runs newest first, never running ones', () =>
     directive: 0,
     status: 'done',
     outcome: 'done',
+    server: 'unknown',
     startedAt: '2026-12-01T00:00:00Z',
     endedAt: '2026-12-01T01:00:00Z',
   });

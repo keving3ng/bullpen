@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import type { ProjectDeploy } from '../../config.js';
 import { writeLiveOverride } from '../../store/live-overrides.js';
+import { listRecentRuns } from '../../store/runs.js';
 import {
   COMMITTED_RESULT, COORD_USER, GUARDED_USER, lastBlocker, makeHarness, patches, QUEUE_DISPATCH, recordingPacer, SELF_DEPLOY_PROJECT_DEPLOY, TICKET_ID,
 } from '../supervisor-harness.test.js';
@@ -88,6 +89,20 @@ test('BULLPEN-661: a coding run on beckwith is marked for Bullpen to push, and i
   assert.ok(h.guardedInputs[0]?.deniedPatterns.includes('**/.claude/**'));
   assert.equal(guardedGit.some((args) => args.includes('reset')), false);
   assert.equal(patches(h).at(-1)?.['status'], 'done');
+});
+
+test('BULLPEN-725: a run names its server while it runs, after it ended and in its Workbench dispatch record', async (t) => {
+  const cases: Array<[string, string[] | undefined, number]> = [['beckwith', ['overpour'], 0], ['jonas', undefined, 1]];
+  for (const [server, beckwithProjects, localRuns] of cases) {
+    const whileRunning: unknown[] = [];
+    let started: Harness | undefined;
+    const { h } = await dispatch(t, {
+      beckwithProjects, onDispatchAudit: () => whileRunning.push(started?.sup.activeRuns().map((run) => run.server), started?.sup.localRunCount()),
+    }, (harness) => { started = harness; });
+    assert.deepEqual(whileRunning, [[server], localRuns], `${server}: running`);
+    assert.deepEqual(listRecentRuns(h.db, { limit: 5 }).map((run) => run.server), [server], `${server}: ended`);
+    assert.deepEqual(h.auditCalls.filter((call) => call.kind === 'dispatch').map((call) => 'server' in call.record && call.record.server), [server], `${server}: Workbench`);
+  }
 });
 
 test('BULLPEN-661: coding goes to beckwith only where Bullpen pushing deploys nothing', async (t) => {

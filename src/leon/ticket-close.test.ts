@@ -1,7 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { WorkbenchError } from '../clients/workbench.js';
+import { createWorkbenchClient, WorkbenchError } from '../clients/workbench.js';
 import type { TicketState, WorkbenchTicket } from '../clients/workbench.js';
+import { createShippedCloseHandler, LEFT_OPEN_OPTIONS } from '../release/close-on-answer.js';
+import { endRelease, insertRelease } from '../release/store.js';
+import { RELEASE_ACTOR } from '../scheduler/self-start-rule.js';
 import { openDatabase } from '../store/db.js';
 import { appendEvent } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
@@ -21,6 +24,7 @@ function setup(status: string, refuse: (next: string) => boolean = () => false) 
   const db = openDatabase(':memory:');
   const ticket = { id: 'T-1', status, version: 1, labels: [] as string[] };
   const statuses: unknown[] = [];
+  const results: string[] = [];
   let stored: typeof BLOCKER | undefined = status === 'blocked' ? BLOCKER : undefined;
   const state = (): TicketState => ({ ticket: { ...ticket } as WorkbenchTicket, blocker: stored, ...(stored === undefined ? {} : { rawBlocker: stored }) });
   const deps: CloseDeps = {
@@ -36,6 +40,7 @@ function setup(status: string, refuse: (next: string) => boolean = () => false) 
         if (refuse(next)) throw new WorkbenchError('refused', 400);
         assert.ok(next === ticket.status || ALLOWED[ticket.status]?.includes(next), `strict refuses ${ticket.status} to ${next}`);
         statuses.push(next);
+        if (next === 'done') results.push(String(patch['result']));
         ticket.status = next;
         if ('blocker' in patch) stored = (patch['blocker'] ?? undefined) as typeof BLOCKER | undefined;
         ticket.version += 1;
@@ -44,7 +49,7 @@ function setup(status: string, refuse: (next: string) => boolean = () => false) 
     },
   };
   const close = (as: 'done' | 'cancelled'): Promise<void> => closeWithRecord(deps, state(), { status: as, actor: 'leon', reason: 'not needed' }, 'Reason.');
-  return { db, deps, ticket, statuses, close };
+  return { db, deps, ticket, statuses, results, close };
 }
 
 test('BULLPEN-650: closing and reopening only use status moves Workbench allows', async () => {
@@ -58,6 +63,22 @@ test('BULLPEN-650: closing and reopening only use status moves Workbench allows'
     await h.close(as);
     assert.equal(await reopenClosed(h.deps, 'T-1'), `T-1 reopened as ${from}`);
     assert.deepEqual(h.statuses, moves, `${from} ${as}`);
+  }
+});
+
+test('BULLPEN-650: a ticket Bullpen closes as done carries a full Proof block', async () => {
+  for (const [ending, change] of [
+    [undefined, 'n/a: closed by Bullpen without a coordinator run or release'],
+    ['Its work shipped in a Bullpen release.', 'n/a: Bullpen ran no check of its own when it closed this ticket'],
+  ] as const) {
+    const h = setup('blocked');
+    const closure = { status: 'done', actor: 'kevin', reason: 'not needed', ...(ending === undefined ? {} : { ending }) } as const;
+    await closeWithRecord(h.deps, await h.deps.workbench.getTicketState('T-1'), closure, 'Reason.');
+    const [prose = '', proof = ''] = String(h.results[0]).split('\n## Proof\n');
+    assert.match(prose, /^Closed by Bullpen/, change);
+    const lines = proof.split('\n');
+    assert.equal(lines[0], `change: ${change}`);
+    for (const name of ['slop', 'tests', 'red/green', 'ui', 'live', 'not verified']) assert.ok(lines.some((line) => line.startsWith(`${name}: `) && line.length > name.length + 2), `${change}: ${name}`);
   }
 });
 
@@ -130,5 +151,37 @@ test('BULLPEN-711: a close from needs_spec sends the reason on the write that li
     }
     await assert.rejects(closing, /refused/);
     assert.deepEqual(sent, [undefined, why, { withdrawn: 'Bullpen could not close the ticket, so it took back the wait it had only set for that close' }]);
+  }
+});
+
+test('BULLPEN-488: "Close them" takes every closed ticket out of the ready queue, and one that fails or is not live does not stop the rest', async () => {
+  const named = ['BULLPEN-1', 'BULLPEN-2', 'BULLPEN-3'];
+  const at = '2026-12-25T12:00:00.000Z';
+  for (const [name, shipped, unreachable, stillReady, report] of [
+    ['all closed', named, undefined, [], 'Closed as done: BULLPEN-1, BULLPEN-2, BULLPEN-3.'],
+    ['one failing', named, 'BULLPEN-1', ['BULLPEN-1'], 'Closed as done: BULLPEN-2, BULLPEN-3.\nNot closed: BULLPEN-1 (Workbench answered 0).'],
+    ['one not live', ['BULLPEN-2', 'BULLPEN-3'], undefined, ['BULLPEN-1'], 'Closed as done: BULLPEN-2, BULLPEN-3.\nNot closed: BULLPEN-1 (its work is not in the live release).'],
+  ] as const) {
+    const db = openDatabase(':memory:');
+    const redactor = new Redactor();
+    insertRelease(db, { id: 'r1', startedAt: at, head: 'abc', tickets: shipped, anchor: 'BULLPEN-2', closable: [], untrusted: named, reverted: [] });
+    endRelease(db, 'r1', { state: 'succeeded', reason: 'live', at });
+    const eventId = appendEvent(db, redactor, { actor: RELEASE_ACTOR, kind: 'ask', payload: { question: 'Close them?', options: LEFT_OPEN_OPTIONS, tickets: named, shippedIn: 'r1' } });
+    const statuses = new Map([...named, 'BULLPEN-9'].map((id) => [id, 'ready']));
+    const taskOf = (id: string) => ({ id, project_id: 'bullpen', status: statuses.get(id), version: 1, labels: [] });
+    const fakeFetch = (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      const url = new URL(String(input));
+      const id = url.pathname.split('/')[3];
+      if (id === undefined) return Response.json({ items: [...statuses.keys()].map(taskOf).filter((task) => task.status === url.searchParams.get('status')) });
+      if (id === unreachable) throw new Error('connection reset');
+      if (init?.method === 'PATCH') statuses.set(id, String((JSON.parse(String(init.body)) as { status: string }).status));
+      return Response.json(taskOf(id));
+    }) as typeof fetch;
+    const workbench = createWorkbenchClient({ baseUrl: 'http://wb.test', agent: 'bullpen-leon', fetch: fakeFetch, retryDelaysMs: [] });
+    const reports: string[] = [];
+    const handler = createShippedCloseHandler({ db, redactor, workbench, now: () => new Date(at), notify: async (notice) => { reports.push(notice.text); } }, async (_reply: { askTap?: { eventId: number; optionIndex: number } }) => 'passed on');
+    await handler({ askTap: { eventId, optionIndex: 0 } }, { kind: 'kevin_telegram', messageId: 1, text: 'Close them', tapped: true });
+    assert.deepEqual(reports, [report], name);
+    assert.deepEqual((await workbench.listReady('bullpen')).map((ticket) => ticket.id), [...stillReady, 'BULLPEN-9'], name);
   }
 });

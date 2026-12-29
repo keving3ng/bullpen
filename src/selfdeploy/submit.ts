@@ -98,20 +98,23 @@ function summaryOf(entry: unknown): SelfDeploySummary | undefined {
   return { state, commitSha };
 }
 
-export async function listRecentSelfDeploys(connection: KegConnection, fetchFn: typeof fetch): Promise<SelfDeploySummary[]> {
+async function readList(connection: KegConnection, path: string, fetchFn: typeof fetch): Promise<unknown[]> {
   const send = createKegRequester(connection.kegUrl, connection.agent, fetchFn);
-  const payload = await send({ method: 'GET', path: `${SELF_DEPLOYS_PATH}?limit=${RECENT_LIMIT}`, token: connection.token });
-  const summaries: SelfDeploySummary[] = [];
-  for (const entry of listEntries(payload)) {
-    const summary = summaryOf(entry);
-    if (summary !== undefined) summaries.push(summary);
-  }
-  return summaries;
+  return listEntries(await send({ method: 'GET', path, token: connection.token }));
+}
+
+const readRecentEntries = (connection: KegConnection, fetchFn: typeof fetch): Promise<unknown[]> => readList(connection, `${SELF_DEPLOYS_PATH}?limit=${RECENT_LIMIT}`, fetchFn);
+
+function summariesOf(entries: readonly unknown[]): SelfDeploySummary[] {
+  return entries.map(summaryOf).filter((summary) => summary !== undefined);
+}
+
+export async function listRecentSelfDeploys(connection: KegConnection, fetchFn: typeof fetch): Promise<SelfDeploySummary[]> {
+  return summariesOf(await readRecentEntries(connection, fetchFn));
 }
 
 export async function liveReleaseCommit(connection: KegConnection, fetchFn: typeof fetch): Promise<string | undefined> {
-  const send = createKegRequester(connection.kegUrl, connection.agent, fetchFn);
-  const [newest] = listEntries(await send({ method: 'GET', path: RELEASES_PATH, token: connection.token }));
+  const [newest] = await readList(connection, RELEASES_PATH, fetchFn);
   if (!isRecord(newest)) return undefined;
   const commit = newest['commit'];
   return typeof commit === 'string' && COMMIT_SHA_PATTERN.test(commit) ? commit : undefined;
@@ -119,6 +122,41 @@ export async function liveReleaseCommit(connection: KegConnection, fetchFn: type
 
 export function lastSucceededCommit(recent: SelfDeploySummary[]): string | undefined {
   return recent.find((summary) => summary.state === SUCCEEDED_STATE)?.commitSha;
+}
+
+export type LiveBase = { kind: 'commit'; commit: string } | { kind: 'first_release' } | { kind: 'unreadable'; why: string };
+
+function newestRecordedCommit(releases: readonly unknown[]): string | undefined {
+  for (const release of releases) {
+    if (!isRecord(release)) throw new KegError('keg returned a malformed release', STATUS_BAD_RESPONSE);
+    const commit = release['commit'] ?? undefined;
+    if (commit === undefined) continue;
+    if (typeof commit !== 'string' || !COMMIT_SHA_PATTERN.test(commit)) throw new KegError('keg returned a release with a malformed commit', STATUS_BAD_RESPONSE);
+    return commit;
+  }
+  return undefined;
+}
+
+export async function readLiveBase(connection: KegConnection, fetchFn: typeof fetch): Promise<LiveBase> {
+  let releasesProblem: string | undefined;
+  try {
+    const commit = newestRecordedCommit(await readList(connection, RELEASES_PATH, fetchFn));
+    if (commit !== undefined) return { kind: 'commit', commit };
+  } catch (error) {
+    releasesProblem = `releases: ${refusalReason(error)}`;
+  }
+  let entries: unknown[];
+  try {
+    entries = await readRecentEntries(connection, fetchFn);
+  } catch (error) {
+    return { kind: 'unreadable', why: [releasesProblem ?? 'releases: none records a commit', `self-deploys: ${refusalReason(error)}`].join('; ') };
+  }
+  const summaries = summariesOf(entries);
+  const commit = lastSucceededCommit(summaries);
+  if (commit !== undefined) return { kind: 'commit', commit };
+  if (releasesProblem !== undefined) return { kind: 'unreadable', why: `${releasesProblem}; self-deploys: none succeeded` };
+  const sawWholeHistory = entries.length < RECENT_LIMIT && summaries.length === entries.length;
+  return sawWholeHistory ? { kind: 'first_release' } : { kind: 'unreadable', why: 'releases: none records a commit; self-deploys: no readable one succeeded, and there may be more' };
 }
 
 export async function runningCommit(connection: KegConnection, fetchFn: typeof fetch): Promise<string | undefined> {

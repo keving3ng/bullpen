@@ -9,6 +9,7 @@ import type { ModelSetting } from '../models.js';
 import type { ReviewerReport } from '../selfdeploy/reviewer-billing.js';
 import { runAsCoord } from './run-as.js';
 import type { CoordCommand } from './run-as.js';
+import { sweepTestUser } from './test-user-sweep.js';
 
 const CHILD_PATH = fileURLToPath(new URL('./live-deploy-child.js', import.meta.url));
 const CHILD_ARGS = ['--disable-warning=ExperimentalWarning'];
@@ -43,13 +44,18 @@ export interface CandidateTests {
   output: string;
 }
 
-export type ParentMessage = { kind: 'job'; job: LiveDeployJob } | { kind: 'abort' } | ({ kind: 'tested' } & CandidateTests);
+export type SwapAnswer = { go: true; kegToken: string } | { go: false; reason: string };
 
-export type ReviewMessage = { kind: 'test' } | { kind: 'announce'; notice: LooseningNotice } | { kind: 'reviewed'; reviewer: ReviewerReport } | ({ kind: 'done' } & LiveDeployResult);
+export type ParentMessage = { kind: 'job'; job: LiveDeployJob } | { kind: 'abort' } | ({ kind: 'tested' } & CandidateTests) | { kind: 'swap'; answer: SwapAnswer };
+
+export type ReviewMessage = { kind: 'test' } | { kind: 'passed' } | { kind: 'announce'; notice: LooseningNotice } | { kind: 'reviewed'; reviewer: ReviewerReport } | ({ kind: 'done' } & LiveDeployResult);
 
 export interface LiveDeployInput extends LiveDeployJob {
   tests: CoordCommand;
   user: CoordUser | undefined;
+  sweepUser?: boolean | undefined;
+  awaitSwap?: ((gone: AbortSignal) => Promise<SwapAnswer>) | undefined;
+  timeoutMs: number;
   announceLoosening: (notice: LooseningNotice) => Promise<void>;
   onReviewed?: ((report: ReviewerReport) => void) | undefined;
   signal: AbortSignal;
@@ -80,22 +86,61 @@ function stopOnAbort(child: ChildProcess, signal: AbortSignal): void {
   child.on('exit', () => signal.removeEventListener('abort', stop));
 }
 
-async function testCandidate(child: ChildProcess, command: CoordCommand, user: CoordUser | undefined, signal: AbortSignal): Promise<void> {
+async function testCandidate(child: ChildProcess, command: CoordCommand, { user, sweepUser }: Pick<LiveDeployInput, 'user' | 'sweepUser'>, signal: AbortSignal): Promise<void> {
   const tests = await runAsCoord(command, user, signal);
+  if (sweepUser === true && user !== undefined) await sweepTestUser(user);
   if (!child.connected) return;
   child.send({ kind: 'tested', passed: tests.code === 0, output: tests.output } satisfies ParentMessage, () => undefined);
 }
 
-export function runLiveDeploy({ announceLoosening, onReviewed, signal, tests, user, ...job }: LiveDeployInput): Promise<LiveDeployResult> {
+export function workTimer(timeoutMs: number): { signal: AbortSignal; pause: () => void; resume: () => void } {
+  const expired = new AbortController();
+  let remainingMs = timeoutMs;
+  let pause = (): void => undefined;
+  const resume = (): void => {
+    const startedAt = Date.now();
+    const timer = abortAfter(remainingMs);
+    timer.abort.signal.addEventListener('abort', () => expired.abort());
+    pause = () => {
+      timer.cancel();
+      remainingMs = Math.max(0, remainingMs - (Date.now() - startedAt));
+      pause = () => undefined;
+    };
+  };
+  resume();
+  return { signal: expired.signal, pause: () => pause(), resume };
+}
+
+async function answerSwap(child: ChildProcess, awaitSwap: () => Promise<SwapAnswer>, work: ReturnType<typeof workTimer>): Promise<void> {
+  work.pause();
+  let answer: SwapAnswer;
+  try {
+    answer = await awaitSwap();
+  } catch (error) {
+    answer = { go: false, reason: `the wait to submit failed: ${errorMessage(error)}` };
+  }
+  work.resume();
+  if (child.connected) child.send({ kind: 'swap', answer } satisfies ParentMessage, () => undefined);
+}
+
+export function runLiveDeploy({ announceLoosening, onReviewed, signal: stopped, tests, user, sweepUser, awaitSwap, timeoutMs, ...job }: LiveDeployInput): Promise<LiveDeployResult> {
   return new Promise((resolve) => {
     const child = fork(CHILD_PATH, [], { env: childEnv(), execArgv: CHILD_ARGS, stdio: ['ignore', 'inherit', 'inherit', 'ipc'], detached: true });
     const pending: Promise<void>[] = [];
     const ended = new AbortController();
+    const work = workTimer(timeoutMs);
+    const signal = AbortSignal.any([stopped, work.signal]);
     const testSignal = AbortSignal.any([signal, ended.signal]);
     let result: LiveDeployResult | undefined;
     let failure = '';
     child.on('message', (message: ReviewMessage) => {
-      if (message.kind === 'test') pending.push(testCandidate(child, tests, user, testSignal));
+      if (message.kind === 'test') {
+        pending.push(testCandidate(child, tests, { user, sweepUser }, testSignal).catch((error: unknown) => {
+          failure = errorMessage(error);
+          killGroup(child);
+        }));
+      }
+      else if (message.kind === 'passed') pending.push(answerSwap(child, async () => (awaitSwap === undefined ? { go: true, kegToken: job.kegToken } : awaitSwap(ended.signal)), work));
       else if (message.kind === 'announce') pending.push(announceLoosening(message.notice).catch((error: unknown) => console.error(`loosening notice not sent: ${errorMessage(error)}`)));
       else if (message.kind === 'reviewed') pending.push(Promise.resolve(message.reviewer).then(onReviewed).catch((error: unknown) => console.error(`reviewer report not recorded: ${errorMessage(error)}`)));
       else result = { code: message.code, output: message.output, reviewer: message.reviewer };
@@ -106,6 +151,7 @@ export function runLiveDeploy({ announceLoosening, onReviewed, signal, tests, us
     child.on('close', (code) => {
       killGroup(child);
       ended.abort();
+      work.pause();
       const lost = { code: 1, output: `self-deploy failed: the review process ended without a result (${signal.aborted ? 'stopped' : `exit ${String(code)}`}) ${failure}`.trim() };
       void Promise.allSettled(pending).then(() => resolve(result ?? lost));
     });

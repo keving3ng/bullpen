@@ -4,7 +4,7 @@ import { unreachableLine } from './unreachable.js';
 import type { ClaudeRunner, DiffPart, ReviewFinding, ReviewTicket, ReviewVerdict } from './reviewer.js';
 import { awaitSelfDeployOutcome, DEFAULT_POLL_INTERVAL_MS, DEFAULT_POLL_TIMEOUT_MS, failureReason } from './await-outcome.js';
 import type { PollSettings, SelfDeployOutcome } from './await-outcome.js';
-import { COMMIT_SHA_PATTERN, getSelfDeploy, lastSucceededCommit, listRecentSelfDeploys, liveReleaseCommit, refusalReason, submitSelfDeploy } from './submit.js';
+import { COMMIT_SHA_PATTERN, getSelfDeploy, readLiveBase, refusalReason, submitSelfDeploy } from './submit.js';
 import type { KegConnection, SelfDeployAccepted, SelfDeploySubmission } from './submit.js';
 import type { KegReview } from './reviewer.js';
 import { releaseReviewOf } from './review-record.js';
@@ -31,6 +31,7 @@ export interface SelfDeployDeps {
   registerSecret: (value: string) => void;
   print: (line: string) => void;
   reportUsage: () => void;
+  beforeSubmit?: () => Promise<{ go: true; kegToken: string } | { go: false; reason: string }>;
   announceLoosening?: (notice: { commitSha: string; text: string }) => Promise<void>;
   poll?: Partial<PollSettings>;
 }
@@ -186,15 +187,12 @@ const FIELD_SEPARATOR = '\x00';
 const RECORD_SEPARATOR_FORMAT = '%x1e';
 const FIELD_SEPARATOR_FORMAT = '%x00';
 
-async function kegBase(deps: SelfDeployDeps, connection: KegConnection): Promise<string | undefined> {
-  try {
-    return await liveReleaseCommit(connection, deps.fetch);
-  } catch {}
-  try {
-    return lastSucceededCommit(await listRecentSelfDeploys(connection, deps.fetch));
-  } catch {
-    return undefined;
-  }
+async function liveCommitOrFirstRelease(deps: SelfDeployDeps, connection: KegConnection): Promise<string | undefined> {
+  const live = await readLiveBase(connection, deps.fetch);
+  if (live.kind === 'commit') return live.commit;
+  if (live.kind === 'unreadable') throw new Refusal(`could not read from Keg which commit is live, so the review could miss part of what main ships; nothing was reviewed or deployed, try again later (${live.why})`);
+  deps.print('self-deploy: Keg records no earlier release of this service, so this is the first one');
+  return undefined;
 }
 
 function mentionsTicket(message: string, ticketId: string): boolean {
@@ -465,7 +463,7 @@ async function deploy(deps: SelfDeployDeps): Promise<void> {
   const commitSha = await requireHeadOnMain(deps.git);
   const token = await readToken(deps, settings.tokenFile);
   const connection: KegConnection = { kegUrl: settings.kegUrl, agent: settings.agent, token };
-  const live = await kegBase(deps, connection);
+  const live = await liveCommitOrFirstRelease(deps, connection);
   const base = await chooseDiffBaseFrom(deps, live, settings.ticket.id);
   const range = releaseCommits(settings.ticket.id, await requireScopedRelease(deps, settings, live, base));
   deps.print(`self-deploy: reviewing ${base}..${commitSha} and running tests`);
@@ -483,6 +481,9 @@ async function deploy(deps: SelfDeployDeps): Promise<void> {
   const told = { ticketIds: range.tickets.filter((id) => KEG_TASK_ID.test(id)).slice(0, MAX_TICKET_IDS), ...(description === undefined ? {} : { description }), ...(looserRule === undefined ? {} : { looserRule }) };
   const submission = { commitSha, workbenchTaskId: settings.ticket.id, title, review, ...(notes === undefined ? {} : { notes }), ...told, attempt };
   deps.reportUsage();
+  const swap = await deps.beforeSubmit?.();
+  if (swap?.go === false) throw new Refusal(`not submitted: ${swap.reason}`, EXIT_KEG_BUSY);
+  if (swap !== undefined) connection.token = swap.kegToken;
   const accepted = await submitOrRefuse(connection, submission, deps.fetch);
   deps.print(JSON.stringify(accepted));
   const summary = releaseReviewOf(verdict, riskCategories(diff).map(({ category }) => category));

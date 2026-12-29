@@ -44,6 +44,7 @@ export interface ResourceGuardDeps {
   limits: () => Promise<ResourceLimits>;
   roots: () => GuardRoot[];
   coordUids: readonly number[];
+  countedUids?: readonly number[];
   selfPid: number;
   minMemoryStopBytes?: number;
   notify: (pid: number, uid: number, message: string) => Promise<void>;
@@ -266,6 +267,7 @@ export class ResourceGuard {
       totalRss += orphan.rssBytes;
       commands.push(orphan);
     }
+    totalRss += this.countedRss(entries, inTrees);
     return { entries, roots, treeRoots, commands, totalRss };
   }
 
@@ -353,6 +355,11 @@ export class ResourceGuard {
       orphans.push(subtree(entry, children, undefined));
     }
     return orphans;
+  }
+
+  private countedRss(entries: ProcEntry[], inTrees: Set<number>): number {
+    const uids = new Set(this.deps.countedUids);
+    return entries.filter((entry) => uids.has(entry.uid) && !inTrees.has(entry.pid)).reduce((sum, entry) => sum + entry.rssBytes, 0);
   }
 
   private pinRoots(roots: GuardRoot[], byPid: Map<number, ProcEntry>): GuardRoot[] {
