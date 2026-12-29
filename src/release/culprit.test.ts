@@ -41,6 +41,11 @@ test('BULLPEN-678: a test that keeps failing is traced to the ticket whose commi
   assert.deepEqual(await trace(dir, shas[0] ?? '', shas[4] ?? ''), { kind: 'found', commit: shas[2], tickets: ['BULLPEN-2'], files: [TEST_FILE] });
 });
 
+test('BULLPEN-678: a break that was fixed and then broken again is traced to the latest break', async (context) => {
+  const { dir, shas } = repository(context, [LIVE, ['BULLPEN-1: breaks', { 'answer.txt': 'wrong' }], ['BULLPEN-1: fixes', { 'answer.txt': 'right' }], ['BULLPEN-2: c', { c: '1' }], ['BULLPEN-3: breaks again', { 'answer.txt': 'wrong' }]]);
+  assert.deepEqual(await trace(dir, shas[0] ?? '', shas[4] ?? ''), { kind: 'found', commit: shas[4], tickets: ['BULLPEN-3'], files: [TEST_FILE] });
+});
+
 test('BULLPEN-678: nothing is blamed when the rerun passes, the live version fails too, or the commit names no ticket', async (context) => {
   const cases: Array<[string, ReadonlyArray<[string, Record<string, string>]>, string]> = [
     ['flaky', [LIVE, ['BULLPEN-1: a', { a: '1' }]], 'flaky'],

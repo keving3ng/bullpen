@@ -853,6 +853,7 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: 'self_releases', column: 'held_tickets', definition: 'TEXT' },
   { table: 'self_releases', column: 'held_blamed', definition: 'TEXT' },
   { table: 'self_releases', column: 'candidate_of', definition: 'TEXT' },
+  { table: 'self_releases', column: 'joined_head', definition: 'TEXT' },
   { table: 'prototypes', column: 'brief_hash', definition: 'TEXT' },
   { table: 'prototype_tickets', column: 'brief_hash', definition: 'TEXT' },
   { table: 'runs', column: 'started_by', definition: 'TEXT' },

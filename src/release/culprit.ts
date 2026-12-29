@@ -112,25 +112,18 @@ class Search {
   }
 }
 
-async function firstFailing(search: Search, commits: readonly string[]): Promise<string | undefined> {
-  let low = 0;
-  let high = commits.length - 1;
-  while (low < high) {
-    const middle = Math.floor((low + high) / 2);
-    const commit = commits[middle];
-    if (commit === undefined) return undefined;
-    if (await search.passesAt(commit)) low = middle + 1;
-    else high = middle;
+async function latestBreak(search: Search, base: string, commits: readonly string[]): Promise<string | undefined> {
+  for (let index = commits.length - 1; index > 0; index -= 1) {
+    const before = commits[index - 1];
+    if (before !== undefined && (await search.passesAt(before))) return commits[index];
   }
-  return commits[low];
+  return (await search.passesAt(base)) ? commits[0] : undefined;
 }
 
 async function trace(search: Search, base: string, files: string[]): Promise<Culprit> {
   if (await search.passesHere()) return { kind: 'flaky', files };
-  const commits = await search.commits();
-  if (!(await search.passesAt(base))) return { kind: 'unknown', why: 'the tests also fail on the live version' };
-  const commit = await firstFailing(search, commits);
-  if (commit === undefined) return { kind: 'unknown', why: 'there is no commit to trace to' };
+  const commit = await latestBreak(search, base, await search.commits());
+  if (commit === undefined) return { kind: 'unknown', why: 'the tests also fail on the live version' };
   const tickets = await search.tickets(commit);
   if (tickets.length === 0) return { kind: 'unknown', why: `commit ${commit.slice(0, 12)} names no ticket` };
   return { kind: 'found', commit, tickets, files };

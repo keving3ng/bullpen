@@ -124,7 +124,7 @@ export function countRecordAttempt(db: DatabaseSync, id: string): void {
 }
 
 export function finalReleaseOf(db: DatabaseSync, head: string): string | undefined {
-  const raw = db.prepare("SELECT reason FROM self_releases WHERE (head = ? OR candidate_of = ?) AND state IN ('failed', 'succeeded') LIMIT 1").get(head, head);
+  const raw = db.prepare("SELECT reason FROM self_releases WHERE (head = ? OR candidate_of = ? OR joined_head = ?) AND state IN ('failed', 'succeeded') LIMIT 1").get(head, head, head);
   return raw === undefined ? undefined : String(raw['reason'] ?? '');
 }
 
@@ -248,6 +248,24 @@ export function liveCandidateOf(db: DatabaseSync, head: string): (CandidateRecor
   const raw = db.prepare("SELECT candidate_branch, candidate_picked, candidate_of FROM self_releases WHERE head = ? AND state = 'succeeded' AND candidate_branch IS NOT NULL ORDER BY started_at DESC LIMIT 1").get(head);
   if (raw === undefined) return undefined;
   return { branch: String(raw['candidate_branch']), picked: idList(raw['candidate_picked']), of: optionalText(raw['candidate_of']) };
+}
+
+export function recordJoinedHead(db: DatabaseSync, candidate: string, joined: string): void {
+  db.prepare('UPDATE self_releases SET joined_head = ? WHERE head = ? AND candidate_branch IS NOT NULL').run(joined, candidate);
+}
+
+export function candidateById(db: DatabaseSync, id: string): { branch: string; of: string | undefined } | undefined {
+  const raw = db.prepare('SELECT candidate_branch, candidate_of FROM self_releases WHERE id = ? AND candidate_branch IS NOT NULL').get(id);
+  return raw === undefined ? undefined : { branch: String(raw['candidate_branch']), of: optionalText(raw['candidate_of']) };
+}
+
+export function lastShippedCandidateOf(db: DatabaseSync): string | undefined {
+  const raw = db.prepare("SELECT candidate_of FROM self_releases WHERE state = 'succeeded' ORDER BY started_at DESC, rowid DESC LIMIT 1").get();
+  return raw === undefined ? undefined : optionalText(raw['candidate_of']);
+}
+
+export function endedFor(db: DatabaseSync, head: string, reason: string): boolean {
+  return db.prepare('SELECT 1 FROM self_releases WHERE head = ? AND reason LIKE ? LIMIT 1').get(head, `%${reason}%`) !== undefined;
 }
 
 export function recordHeld(db: DatabaseSync, id: string, held: readonly string[], blamed: readonly string[]): void {

@@ -1076,6 +1076,30 @@ test('BULLPEN-678: a trace never overrides a reviewer finding it cannot place, a
   assert.equal(stopped.stages().includes(REVIEWER_BLOCKED_STAGE), true, 'the refusal is recorded, not dropped as an interrupted release');
 });
 
+test('BULLPEN-678: rolling a partial release back stays rolled back until something new lands, and then keeps the held change out', async () => {
+  const options: Setup = { outcomes: [blockedOn(['BULLPEN-95'])], subjects: [...SUBJECTS] };
+  const h = setup(options);
+  await h.beats(1);
+  h.clock.base = CANDIDATE;
+  await h.beats(1);
+  h.clock.base = BASE;
+  await h.beats(3);
+  assert.deepEqual([h.runs.length, h.candidates.length], [2, 1]);
+  options.subjects?.push('BULLPEN-96: next');
+  h.clock.head = 'e'.repeat(40);
+  await h.beats(1);
+  assert.equal(h.candidates[1]?.held.includes('BULLPEN-95'), true);
+});
+
+test('BULLPEN-678: a second test failure that passes alone stops counting as chance, and smaller releases are tried', async () => {
+  const flaky = (): ReleaseRunOutcome => failedRun({ kind: 'flaky', files: ['dist/a.test.js'] });
+  const h = setup({ accepted: false, outcomes: [flaky(), flaky()], subjects: [...SUBJECTS], candidateFails: true });
+  await h.beats(1);
+  h.clock.now = new Date(h.clock.now.getTime() + 2 * HOUR_MS);
+  await h.beats(1);
+  assert.equal(h.candidates.length > 0, true);
+});
+
 test('BULLPEN-678: a test that passes when rerun blames nothing, is filed once and the whole release is tried again', async () => {
   const h = setup({ accepted: false, outcomes: [failedRun({ kind: 'flaky', files: ['dist/a.test.js'] })], subjects: [...SUBJECTS] });
   await h.beats(1);
@@ -1111,7 +1135,10 @@ test('BULLPEN-201 (decision 6): a reviewer block on one ticket holds only its ch
   h.clock.base = CANDIDATE;
   await h.beats(1);
   assert.deepEqual([h.joins, h.clock.head, h.runs.length], [[CANDIDATE], JOINED, 2]);
+  await h.beats(1);
+  assert.deepEqual([h.runs.length, h.candidates.length], [2, 1], 'the join alone brings nothing new, so nothing is released');
   options.subjects?.push('BULLPEN-96: next');
+  h.clock.head = 'e'.repeat(40);
   await h.beats(1);
   assert.deepEqual([h.runs.length, h.candidates[1]?.held, h.candidates[1]?.alreadyLive], [3, ['BULLPEN-95'], [shaOf(0), shaOf(2), shaOf(4)]]);
   assert.equal(h.runs[2]?.selfDeployEnv['BULLPEN_TICKET_TITLE'], releaseTitle(['BULLPEN-96']), 'what the candidate shipped is not shipped again');
@@ -1132,7 +1159,7 @@ test('BULLPEN-201 (decision 6): a reviewer block on one ticket holds only its ch
   const unjoined = setup({ joinFails: true });
   unjoined.db.prepare("INSERT INTO self_releases (id, started_at, head, tickets, anchor, state, candidate_branch, candidate_picked) VALUES ('c', '', ?, '[]', '', 'succeeded', 'bullpen-release/c', '[]')").run(BASE);
   await unjoined.beats(2);
-  assert.deepEqual([unjoined.joins.length > 0, unjoined.runs.length, unjoined.sent.filter((text) => /could not tidy up after its last partial update/.test(text)).length], [true, 1, 1]);
+  assert.deepEqual([unjoined.joins.length > 1, unjoined.runs.length, unjoined.sent.filter((text) => /could not tidy up after its last partial update/.test(text)).length], [true, 0, 1], 'nothing is released until main holds what is live');
   const broken: Setup = { outcomes: [blockedOn(['BULLPEN-95']), { step: 'self-deploy', code: 4, output: 'keg busy' }] };
   const fails = setup(broken);
   await fails.beats(1);
@@ -1152,6 +1179,7 @@ test('BULLPEN-201 (decision 6): a reviewer block on one ticket holds only its ch
   again.clock.base = CANDIDATE;
   await again.beats(1);
   reworked.subjects?.push('BULLPEN-95: rework');
+  again.clock.head = shaOf(SUBJECTS.length);
   await again.beats(1);
   assert.deepEqual([again.candidates.length, again.runs.at(-1)?.selfDeployEnv['BULLPEN_TICKET_TITLE']], [1, releaseTitle(['BULLPEN-95', 'BULLPEN-127'])]);
 });

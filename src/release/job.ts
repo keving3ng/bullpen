@@ -49,7 +49,7 @@ import { recordLive } from './live-record.js';
 import type { LandedTickets } from './landed.js';
 import type { LiveRecordOutcome } from './live-record.js';
 import { activeHold } from '../store/holds.js';
-import { countCloseAttempt, countRecordAttempt, deferredTriesOf, endRelease, finalReleaseOf, latestReleaseOfHead, latestLiveRelease, latestReleaseSince, insertRelease, markSubmitted, newestRefusedId, openRelease, waitsOnInFlight, finishedReleaseIds, blamedFor, liveCandidateOf, recordCandidate, recordHeld, recordFinal, recordFindings, refusedReleases, retryAfter, setCredentialId, unrevokedCredentials, CREDENTIAL_TTL_SECONDS } from './store.js';
+import { countCloseAttempt, countRecordAttempt, deferredTriesOf, endRelease, finalReleaseOf, latestReleaseOfHead, latestLiveRelease, latestReleaseSince, insertRelease, markSubmitted, newestRefusedId, openRelease, waitsOnInFlight, finishedReleaseIds, blamedFor, liveCandidateOf, candidateById, endedFor, lastShippedCandidateOf, recordJoinedHead, recordCandidate, recordHeld, recordFinal, recordFindings, refusedReleases, retryAfter, setCredentialId, unrevokedCredentials, CREDENTIAL_TTL_SECONDS } from './store.js';
 import type { CandidateRecord, EndedReleaseState, ReleaseRow, StoredFinding } from './store.js';
 import { releasePaths } from './workspace.js';
 import type { ReleaseRunInput, ReleaseRunOutcome } from './workspace.js';
@@ -213,6 +213,8 @@ const FAILURE_WORDS: ReadonlyArray<[RegExp, string]> = [
   [/^the change was refused/, 'The release review turned it down, so the old version is still running.'],
   [/^gave up after/, `It failed ${MAX_DEFERRED_TRIES} times in a row, so Bullpen stopped trying.`],
 ];
+
+const FLAKY_REASON = 'a test failed once and passed when run again; the whole release is tried again';
 
 function tracedBy(plan: Plan, culprit: Culprit | undefined): { tickets: string[]; note?: string } {
   if (culprit?.kind !== 'found') return { tickets: [] };
@@ -929,18 +931,40 @@ export class ReleaseJob {
   private async joinedLiveCandidate(head: string, base: string | undefined): Promise<boolean> {
     const live = base === undefined || this.joined.has(base) ? undefined : liveCandidateOf(this.deps.db, base);
     if (base === undefined || live === undefined) return false;
+    return (await this.joinCandidateToMain(head, base, live)) !== 'on_main';
+  }
+
+  private async joinShipped(row: ReleaseRow): Promise<void> {
+    const candidate = candidateById(this.deps.db, row.id);
+    if (candidate === undefined) return;
+    let head: string;
+    try {
+      head = await this.deps.supervisor.remoteMain(this.deps.projectName);
+    } catch (error) {
+      this.event('error', { stage: 'release_join_failed', candidate: row.head, message: errorMessage(error) });
+      return;
+    }
+    await this.joinCandidateToMain(head, row.head, candidate);
+  }
+
+  private async joinCandidateToMain(head: string, candidate: string, record: { branch: string; of: string | undefined }): Promise<'joined' | 'on_main' | 'failed'> {
     let joined: string;
     try {
-      joined = await this.deps.supervisor.joinCandidate(this.deps.projectName, { expectedHead: head, candidate: base, branch: live.branch });
+      joined = await this.deps.supervisor.joinCandidate(this.deps.projectName, { expectedHead: head, candidate, branch: record.branch });
     } catch (error) {
-      this.event('error', { stage: 'release_join_failed', candidate: base, message: errorMessage(error) });
-      await this.noticeOnce({ kind: 'job_report', message: 'release.join_failed', ref: `release:join:${base}`, text: "⚠ Bullpen could not tidy up after its last partial update\nThe next update still goes ahead, but Keg will most likely ask for your tap, because what is live is not part of main yet." });
-      return false;
+      this.event('error', { stage: 'release_join_failed', candidate, message: errorMessage(error) });
+      await this.noticeOnce({ kind: 'job_report', message: 'release.join_failed', ref: `release:join:${candidate}`, text: "⚠ Bullpen could not tidy up after its last partial update\nThe update is live, but new updates wait until this is done. Bullpen keeps trying by itself." });
+      return 'failed';
     }
-    this.joined.add(base);
-    if (joined === head) return false;
-    this.event('deploy', { stage: 'release_candidate_joined', candidate: base, head: joined });
-    return true;
+    this.joined.add(candidate);
+    if (joined === head) return 'on_main';
+    if (head === record.of) recordJoinedHead(this.deps.db, candidate, joined);
+    this.event('deploy', { stage: 'release_candidate_joined', candidate, head: joined });
+    return 'joined';
+  }
+
+  private stillHeld(commits: readonly MainCommit[], of: string | undefined): string[] {
+    return of === undefined ? [] : unreworked(commits, of, blamedFor(this.deps.db, of, ''));
   }
 
   private async plan(bundle: SeedBundle, base: string | undefined, kegRows: readonly KegSelfDeployRow[]): Promise<Plan | undefined> {
@@ -964,7 +988,7 @@ export class ReleaseJob {
       mainHead: bundle.commit,
       base,
       alreadyLive,
-      stillHeld: live?.of === undefined ? [] : unreworked(every, live.of, blamedFor(this.deps.db, live.of, '')),
+      stillHeld: this.stillHeld(every, live?.of ?? lastShippedCandidateOf(this.deps.db)),
       held: [],
       blamed: [],
       bundle,
@@ -1355,7 +1379,7 @@ export class ReleaseJob {
     const reason = `the change was refused: ${lastLine(output)}`;
     const reviewed = blamedTickets(output);
     if (culprit !== undefined) this.event('deploy', { stage: 'release_test_trace', release: row.id, ...culprit });
-    if (culprit?.kind === 'flaky' && reviewed.length === 0 && blockingFindings(output).length === 0) {
+    if (culprit?.kind === 'flaky' && reviewed.length === 0 && blockingFindings(output).length === 0 && !endedFor(this.deps.db, plan.head, FLAKY_REASON)) {
       await this.retryFlaky(row, culprit.files);
       return;
     }
@@ -1403,7 +1427,7 @@ export class ReleaseJob {
     } catch (error) {
       this.event('error', { stage: 'release_flaky_file', release: row.id, message: errorMessage(error) });
     }
-    await this.defer(row, 'a test failed once and passed when run again; the whole release is tried again');
+    await this.defer(row, FLAKY_REASON);
   }
 
   private async commentRefusal(row: ReleaseRow, output: string): Promise<void> {
@@ -1841,6 +1865,7 @@ export class ReleaseJob {
 
   private async shipped(row: ReleaseRow, selfDeployId: string, releaseId: string, status: SelfDeployStatus): Promise<void> {
     const { deps } = this;
+    await this.joinShipped(row);
     const outcome: CloseOutcome = { closed: [], skipped: [], failed: [] };
     const { confirmed, notReached } = await confirmTickets(this.confirmDeps(row), row);
     const live = `Bullpen's release ${releaseId} (self-deploy ${selfDeployId}) is live at ${row.head}, but`;

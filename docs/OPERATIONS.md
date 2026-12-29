@@ -864,8 +864,9 @@ sends back the tickets it blames, and nothing ships until a fix lands on main. T
 and smaller releases apply only while Keg says it accepts them.
 
 **Tracing a failed test.** With release branches on, a failed test run of a whole-main release is rerun on the failing
-test files. If they pass, one ticket is filed and the whole release is deferred and tried again. If they fail again and
-pass on the live commit, the job bisects main to the first commit that fails them (20 minutes at most) and holds that
+test files. If they pass, one ticket is filed and the whole release is deferred and tried again (once for the same
+main; after that the smaller releases below are tried). If they fail again and
+pass on an earlier commit, the job walks main back to the latest commit that started failing them (20 minutes at most) and holds that
 commit's tickets as below. A failure on the live commit too, more than 10 failing files, a build or install failure or
 a commit naming no ticket is not traced, and the smaller releases below are tried instead.
 
@@ -896,7 +897,9 @@ git in a fresh Bullpen-owned repository, hooks off, no force push):
    one `job_report`, as news ("Nothing for you to do").
 4. **Join.** Once Keg runs the candidate, the next beat pushes one merge commit to main that keeps main's tree
    unchanged (`-s ours`, the candidate as second parent; refused if main moved), so the live release is an ancestor of
-   main again, and the candidate's branch is deleted. Branches of candidates that never went live are left in place. The next release then reviews main against the candidate and leaves out the main commits the candidate
+   main again, and the candidate's branch is deleted. The join is pushed before tickets are judged and closed, and while
+   it fails nothing else is released. A join that adds nothing new is never released by itself, so a rollback of the
+   candidate holds until a new commit lands, and the held tickets stay held through it. Branches of candidates that never went live are left in place. The next release then reviews main against the candidate and leaves out the main commits the candidate
    already shipped. A held ticket stays held (its candidate is rebuilt, never reviewed whole) until a commit naming it
    lands after the hold: its rework then ships with anything newer, reviewed whole again.
 
