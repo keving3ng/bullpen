@@ -16,7 +16,7 @@ import type { Refusal } from '../store/refusals.js';
 import { areStartsPaused } from '../usage/live-limits.js';
 import { currentRunCeiling } from '../usage/pacer.js';
 import { githubAuthPauseReason, githubSecretsUsedBy, pauseCovers, pausedGithubSecrets } from './credential-pause.js';
-import { DEPLOY_PAUSED, deployPauseOf } from './deploy-pause.js';
+import { DEPLOY_PAUSED, deployPauseOf, type DeployPause } from './deploy-pause.js';
 import { coordinatorAgent, runPaths } from './paths.js';
 
 export const RELEASE_WAITING = 'release_waiting';
@@ -109,7 +109,7 @@ export class DispatchEligibility<Billing> {
     }
     const deployPause = input.autonomous ? await this.deployPause(input.project, input.ticket) : undefined;
     if (deployPause !== undefined) {
-      this.deps.recordRefusal({ project: input.project, ticket: input.ticket, payload: { reason: DEPLOY_PAUSED, detail: `Keg change request ${deployPause} is open`, ...request } });
+      this.deps.recordRefusal({ project: input.project, ticket: input.ticket, payload: { reason: DEPLOY_PAUSED, detail: deployPause.state === 'open' ? `Keg change request ${deployPause.request} is open` : `could not read whether Keg change request ${deployPause.request} is still open`, ...request } });
       return { refused: { ok: false, reason: DEPLOY_PAUSED } };
     }
     const authPause = this.githubAuthRefusal(input);
@@ -242,7 +242,7 @@ export class DispatchEligibility<Billing> {
     return this.deps.activeProjects().map((project) => project.name);
   }
 
-  async deployPause(project: string, ticket: string): Promise<string | undefined> {
+  async deployPause(project: string, ticket: string): Promise<DeployPause | undefined> {
     const wb = this.deps.workbench(coordinatorAgent(project, ticket));
     return deployPauseOf({ db: this.deps.db, redactor: this.deps.redactor, notify: this.deps.notify, requestStatus: async (request) => (await wb.getTicket(request)).status }, project);
   }

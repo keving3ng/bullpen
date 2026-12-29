@@ -496,8 +496,9 @@ dependency sweep moves it back to Ready once the request is done; the next run r
 BULLPEN-289: while the newest such request of a project is open, the project's deploys pause
 (src/coordinator/deploy-pause.ts). Automatic starts there are refused with `deploy_paused`, and Kevin gets one
 notice for the block, not one per ticket. His own start still goes. The pause ends when the request reads done or
-cancelled (`deploy_pause` event, state `cleared`). If Workbench cannot read the request, nothing pauses (fail open)
-and a `warn` event with `stage: deploy_pause_read` keeps the error. Bullpen cannot fix the config drift itself: the
+cancelled (`deploy_pause` event, state `cleared`). If the request cannot be read, automatic starts stay
+refused (`deploy_paused`, "could not read") until a read works, and a `warn` event with `stage: deploy_pause_read`
+keeps the error (BULLPEN-760). Only a 404, a request Workbench does not have, lets the project start. Bullpen cannot fix the config drift itself: the
 fix is in jonas-config, and Keg's tap-approved catalog proposals do not cover environment names yet. The options
 for Kevin are in docs/keg-config-drift-fix.md.
 
@@ -802,7 +803,8 @@ When they differ (or Keg records none) it:
    restarted that recovered on their own (`quiet_restarts` in the self-deploy list, read with `quiet_restarts=shown`,
    which Keg counts as shown to Kevin; no other read sends it). Each is named once, by the last `id` shown.
    Autonomy and the active runs are re-checked every 30 s while it runs; once
-   paused, or once a run started, the child is aborted and the release abandoned (tried again on a later beat). When it
+   paused, once a run started, or once autonomy could not be read 3 times in a row (BULLPEN-760), the child is aborted
+   and the release abandoned (tried again on a later beat). When it
    is tested beside runs ("Testing beside runs" below), a started run aborts it only after the wait for runs is over.
    The credential is revoked when the child exits.
    A revoke Keg did not confirm is tried again on each later beat (event `release_revoke_retry`) until it succeeds or

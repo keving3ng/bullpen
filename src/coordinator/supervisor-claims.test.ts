@@ -361,6 +361,24 @@ test('BULLPEN-242, BULLPEN-188: a run or another agent that takes the ticket dur
   }
 });
 
+test('BULLPEN-760: a ticket that could not be read after a lost claim answer is read again, and the claim is taken back only once it reads as ours', async () => {
+  const cases = [
+    ['the first read fails', 'self', 1, 2, 2, 'done'],
+    ['the reads after the wait fail twice too', 'self', 3, 4, 2, 'done'],
+    ['no read works', 'self', 9, 4, 1, 'claim_unreachable'],
+    ['the first read fails and another agent holds it', 'someone-else', 1, 2, 1, 'claim_failed'],
+  ] as const;
+  for (const [name, holder, failures, reads, claims, outcome] of cases) {
+    const failFirst = (read: number): undefined => { if (read <= failures) throw new WorkbenchError('workbench is down', 503); };
+    const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, claimLandsUnanswered: holder, onTicketStateRead: failFirst });
+    const runId = await dispatchAndWait(h);
+    const messages = h.events().map((event) => String(event.payload['message']));
+    assert.equal(messages.filter((message) => /could not read who holds the claim: workbench is down/.test(message)).length, Math.min(failures, reads), `${name}: every failed read is logged`);
+    assert.deepEqual([h.wbCalls.filter((call) => call.method === 'claim').length, h.runRow(runId)?.['outcome'], h.spawns.length], [claims, outcome, outcome === 'done' ? 1 : 0], name);
+    assert.equal(messages.some((message) => /could not read whether the claim landed/.test(message)), outcome === 'claim_unreachable', name);
+  }
+});
+
 test('BULLPEN-276, BULLPEN-248: a run stopped during the claim recovery wait starts no coordinator and takes the claim back only to block the ticket', async () => {
   const stopRun = (): void => void h.sup.stop(String(h.db.prepare("SELECT id FROM runs WHERE status = 'running'").get()?.['id']), 'Kevin asked to stop');
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, claimLandsUnanswered: 'self', onClaimLanded: stopRun });

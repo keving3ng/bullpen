@@ -243,8 +243,8 @@ export class WorkbenchError extends Error {
   readonly status: number;
   readonly code: string | undefined;
 
-  constructor(message: string, status: number, code?: string) {
-    super(message);
+  constructor(message: string, status: number, code?: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = 'WorkbenchError';
     this.status = status;
     this.code = code;
@@ -256,7 +256,7 @@ const REQUEST_TIMEOUT_MS = 15_000;
 const MIN_PRIORITY = 0;
 const MAX_PRIORITY = 3;
 const DEFAULT_PRIORITY = 2;
-const STATUS_UNREACHABLE = 0;
+export const STATUS_UNREACHABLE = 0;
 const STATUS_SERVER_ERRORS = 500;
 const STATUS_CONFLICT = 409;
 const STATUS_BAD_RESPONSE = 502;

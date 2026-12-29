@@ -102,7 +102,7 @@ interface Setup {
   auth?: ClaudeAuth | undefined;
   tickets?: Record<string, FakeTicket>;
   subjects?: string[];
-  autonomy?: boolean[];
+  autonomy?: Array<boolean | Error>;
   outcome?: ReleaseRunOutcome;
   runUntilAborted?: boolean;
   accepted?: boolean;
@@ -328,7 +328,12 @@ function setup(options: Setup = {}) {
     },
     judge: options.judge ?? (async ({ shipped }) => [...shipped]),
     ...(options.landedAt === undefined ? {} : { landedAt: options.landedAt }),
-    autonomyAllowed: async () => options.paused?.now === true ? false : (autonomy.length > 1 ? autonomy.shift() : autonomy[0]) ?? true,
+    autonomyAllowed: async () => {
+      if (options.paused?.now === true) return false;
+      const answer = (autonomy.length > 1 ? autonomy.shift() : autonomy[0]) ?? true;
+      if (answer instanceof Error) throw answer;
+      return answer;
+    },
     isTrustedAnchor: async (candidate) => candidate.createdBy === 'human',
     commitsSince: async () => (options.subjects ?? SUBJECTS).map((subject, index) => ({ sha: shaOf(index), subject })),
     run: async (input, signal) => {
@@ -1235,6 +1240,25 @@ test('BULLPEN-163 (review 5): autonomy paused while a release is prepared or run
     const ended = listEvents(h.db, 0, 50).find((event) => event.payload['stage'] === 'release_abandoned');
     assert.match(String(ended?.payload['reason']), /autonomy was paused/, name);
     assert.equal(h.sent.length, 0, name);
+  }
+});
+
+test('BULLPEN-760: a pause that could not be read never lets a release submit, and stops it only after several failed reads in a row', async () => {
+  const failed = new Error('Workbench 503');
+  const cases: Array<[string, Setup, RegExp | undefined]> = [
+    ['unread while the self-deploy runs', { autonomy: [true, true, failed], runUntilAborted: true, accepted: false }, /could not read whether autonomy is paused/],
+    ['two failed reads, then paused', { autonomy: [true, true, failed, failed, false], runUntilAborted: true, accepted: false }, /autonomy was paused/],
+    ['unread before the submit', { autonomy: [true, true, failed], beside: true }, /could not read whether autonomy is paused/],
+    ['read again before the submit', { autonomy: [true, true, failed, true], beside: true }, undefined],
+  ];
+  for (const [name, options, reason] of cases) {
+    const h = setup(options);
+    await h.beats(1);
+    const ended = listEvents(h.db, 0, 50).find((event) => event.payload['stage'] === 'release_abandoned');
+    assert.equal(h.stages().includes('release_submitted'), reason === undefined, name);
+    assert.ok(h.stages().includes('release_autonomy'), `${name}: the read error is logged`);
+    if (reason === undefined) assert.equal(ended, undefined, name);
+    else assert.match(String(ended?.payload['reason']), reason, name);
   }
 });
 

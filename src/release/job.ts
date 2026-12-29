@@ -14,6 +14,7 @@ import type { SelfDeployRecord } from '../coordinator/self-deploy-record.js';
 import { MAX_RUN_MS } from '../coordinator/supervisor.js';
 import type { RunSummary } from '../coordinator/supervisor.js';
 import { errorMessage } from '../errors.js';
+import { readResult } from '../read-result.js';
 import { fenceUntrusted } from '../untrusted.js';
 import { askButtons } from '../messaging/ask-buttons.js';
 import { withdrawQuestion } from '../messaging/decision-queue.js';
@@ -164,6 +165,9 @@ const STUCK_WORDS: Record<string, string> = {
 const STUCK_UNKNOWN = `The newer changes have not gone live, ${STILL_OLD}`;
 const HAND_BACK_ATTEMPTS = 2;
 const AUTONOMY_PAUSED = 'autonomy was paused before Keg accepted the release';
+const AUTONOMY_UNREAD = 'Bullpen could not read whether autonomy is paused before Keg accepted the release';
+const AUTONOMY_UNREAD_LIMIT = 3;
+type AutonomyNow = 'allowed' | 'paused' | 'unread';
 const HTTP_NOT_FOUND = 404;
 const GONE_STATUSES: readonly number[] = [HTTP_NOT_FOUND, 410];
 
@@ -1201,13 +1205,17 @@ export class ReleaseJob {
 
   private async waitOutRuns(waiting: ReleaseWait, gone: AbortSignal): Promise<string | undefined> {
     const pollMs = this.deps.stopPollMs ?? STOP_POLL_MS;
+    let unreadInARow = 0;
     for (;;) {
       if (this.abort.signal.aborted || gone.aborted) return 'the release was stopped';
-      if (await this.pausedNow()) return AUTONOMY_PAUSED;
-      if (this.urgentStop?.hasWork() === true) await this.urgentStop.listOrStopRuns();
+      const autonomy = await this.autonomyNow();
+      unreadInARow = autonomy === 'unread' ? unreadInARow + 1 : 0;
+      const stop = this.autonomyStop(autonomy, unreadInARow);
+      if (stop !== undefined) return stop;
+      if (autonomy === 'allowed' && this.urgentStop?.hasWork() === true) await this.urgentStop.listOrStopRuns();
       this.wakeSwapWait = new AbortController();
       if (this.closing) return 'Bullpen is shutting down';
-      if (!this.waitsForRuns(waiting)) return undefined;
+      if (autonomy === 'allowed' && !this.waitsForRuns(waiting)) return undefined;
       if (this.deps.now().getTime() - waiting.sinceMs >= RELEASE_WAIT_LIMIT_MS) return 'the runs did not end within the wait limit';
       await sleepUnlessAborted(pollMs, AbortSignal.any([this.abort.signal, gone, this.wakeSwapWait.signal]));
     }
@@ -1254,10 +1262,13 @@ export class ReleaseJob {
 
   private async watchStopReason(until: AbortSignal, onStop: (why: string) => void): Promise<void> {
     const pollMs = this.deps.stopPollMs ?? STOP_POLL_MS;
+    let unreadInARow = 0;
     for (;;) {
       await sleepUnlessAborted(pollMs, until);
       if (until.aborted) return;
-      const reason = await this.stopReason();
+      const autonomy = await this.autonomyNow();
+      unreadInARow = autonomy === 'unread' ? unreadInARow + 1 : 0;
+      const reason = this.autonomyStop(autonomy, unreadInARow) ?? this.barredRuns();
       if (reason !== undefined) {
         onStop(reason);
         return;
@@ -1265,8 +1276,9 @@ export class ReleaseJob {
     }
   }
 
-  private async stopReason(): Promise<string | undefined> {
-    return (await this.pausedNow()) ? AUTONOMY_PAUSED : this.barredRuns();
+  private autonomyStop(autonomy: AutonomyNow, unreadInARow: number): string | undefined {
+    if (autonomy === 'paused') return AUTONOMY_PAUSED;
+    return unreadInARow >= AUTONOMY_UNREAD_LIMIT ? AUTONOMY_UNREAD : undefined;
   }
 
   private barredRuns(): string | undefined {
@@ -1279,13 +1291,11 @@ export class ReleaseJob {
     return `a run started before Keg accepted the release: ${active.map((run) => run.ticket).join(', ')}`;
   }
 
-  private async pausedNow(): Promise<boolean> {
-    try {
-      return !(await this.deps.autonomyAllowed());
-    } catch (error) {
-      this.event('error', { stage: 'release_autonomy', message: errorMessage(error) });
-      return false;
-    }
+  private async autonomyNow(): Promise<AutonomyNow> {
+    const result = await readResult(() => this.deps.autonomyAllowed());
+    if (result.read) return result.value ? 'allowed' : 'paused';
+    this.event('error', { stage: 'release_autonomy', message: errorMessage(result.error) });
+    return 'unread';
   }
 
   private async afterRun(row: ReleaseRow, result: RunResult, plan: Plan): Promise<void> {

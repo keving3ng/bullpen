@@ -1630,7 +1630,7 @@ export class Supervisor {
     if (previous?.['outcome'] === CLAIM_UNREACHABLE_OUTCOME) return;
     const reason = this.deps.redactor.redact(errorMessage(error));
     try {
-      await run.wb.comment(run.ticketId, `Bullpen could not claim this ticket: Workbench did not answer after several tries (${reason}). It stays Ready and the next dispatch tries again.`);
+      await run.wb.comment(run.ticketId, `Bullpen could not claim this ticket: Workbench did not answer after several tries (${reason}). If it stays Ready, the next dispatch tries again.`);
     } catch (commentError) {
       this.runEvent(run, 'error', { runId: run.runId, message: `comment after unreachable claim failed: ${errorMessage(commentError)}` });
     }
