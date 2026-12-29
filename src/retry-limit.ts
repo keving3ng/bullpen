@@ -8,6 +8,7 @@ const MAX_UNSAID_GIVE_UPS = 5;
 export interface RetryLimit {
   tries: number;
   within: number;
+  atLeast: number;
 }
 
 export interface RetryStore {
@@ -45,6 +46,8 @@ function requireAttempt(attempt: Pick<LimitedTry<unknown>, 'key' | 'lost' | 'lim
     throw new TypeError(`a retry needs a limit of 1 to ${MAX_TRIES} tries`);
   if (!Number.isFinite(limit.within) || limit.within <= 0 || limit.within > MAX_WITHIN_MS)
     throw new TypeError('a retry needs a time limit of at most 7 days');
+  if (!Number.isSafeInteger(limit.atLeast) || limit.atLeast < 1 || limit.atLeast > limit.tries)
+    throw new TypeError('a retry needs a number of tries, at most its tries limit, that must be made before its time limit counts');
 }
 
 function readCount(store: RetryStore, key: string): RetryCount {
@@ -109,6 +112,7 @@ export async function tryWithLimit<T>(store: RetryStore, attempt: LimitedTry<T>)
   const count = { ...before, tries: before.tries + 1 };
   saveCount(store, key, count);
   const isOverTime = store.now().getTime() - count.firstFailedAt >= limit.within;
-  if (count.tries < limit.tries && !isOverTime) return { kind: 'again', tries: count.tries, cause };
+  const isTimeUp = isOverTime && count.tries >= limit.atLeast;
+  if (count.tries < limit.tries && !isTimeUp) return { kind: 'again', tries: count.tries, cause };
   return giveUp(store, attempt, count, cause);
 }

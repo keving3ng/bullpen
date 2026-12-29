@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { createTelegram } from '../telegram.js';
 import type { Telegram } from '../telegram.js';
 import { createNotifier, MAX_ALERTS_PER_LOCAL_DAY, MAX_NOTICE_TRIES, MAX_PENDING_NOTICES, runPendingResend, TRIES_BEFORE_STEPPING_ASIDE } from './notifier.js';
+import type { Notice } from './notifier.js';
+import { KEG_UNREACHABLE } from './emergencies.js';
 import { isSendFailure, SendFailure } from './send-failure.js';
 import { openDatabase } from '../store/db.js';
 import { listEvents } from '../store/events.js';
@@ -234,8 +236,9 @@ function poisonedNotifier(decisionQueue: boolean) {
   const db = openDatabase(':memory:');
   const delivered: string[] = [];
   let isDown = false;
+  let nowMs = Date.parse('2026-12-02T15:00:00Z');
   const notifier = createNotifier({
-    db, redactor: new Redactor(), tz: 'America/Toronto', now: () => new Date('2026-12-02T15:00:00Z'), decisionQueue,
+    db, redactor: new Redactor(), tz: 'America/Toronto', now: () => new Date(nowMs), decisionQueue,
     send: async (text) => {
       if (isDown || text.startsWith('poison')) throw new SendFailure('sendMessage failed: HTTP 500', true, 0);
       delivered.push(text);
@@ -247,7 +250,7 @@ function poisonedNotifier(decisionQueue: boolean) {
     db.prepare(`INSERT INTO retry_counts (key, tries, first_failed_at) VALUES (?, ?, '2026-12-02T15:00:00.000Z')
       ON CONFLICT(key) DO UPDATE SET tries = excluded.tries`).run(`notice:${id}`, tries);
   };
-  return { db, delivered, notifier, setTries, setDown: (down: boolean) => { isDown = down; } };
+  return { db, delivered, notifier, setTries, setDown: (down: boolean) => { isDown = down; }, advance: (ms: number) => { nowMs += ms; } };
 }
 
 test('BULLPEN-763: a notice Telegram keeps refusing is given up at the limit and Kevin is told once, in the log or the next brief', async () => {
@@ -255,15 +258,57 @@ test('BULLPEN-763: a notice Telegram keeps refusing is given up at the limit and
     const t = poisonedNotifier(decisionQueue);
     const told = (): string[] => decisionQueue
       ? t.db.prepare("SELECT text FROM decision_queue WHERE kind = 'exception' AND state = 'logged'").all().map((row) => String(row['text']))
-      : t.notifier.takeHeld().notices.map((notice) => notice.text);
+      : [];
     assert.equal(await t.notifier.notify({ kind: 'conversation_reply', text: 'poison' }), 'queued');
     t.setTries('poison', MAX_NOTICE_TRIES - 2);
     assert.equal(await t.notifier.resendPending(), 1);
     assert.deepEqual(told(), [], 'one try left');
+    assert.equal(await t.notifier.resendPending(), 1);
     assert.equal(await t.notifier.resendPending(), 0);
-    assert.equal(await t.notifier.resendPending(), 0);
-    assert.deepEqual(told(), ['Telegram kept refusing a message, so I stopped sending it: poison'], `queue ${decisionQueue}`);
+    assert.deepEqual(told(), decisionQueue ? ['Telegram kept refusing a message, so I stopped sending it: poison'] : [], `queue ${decisionQueue}`);
+    assert.deepEqual(t.delivered, ['Telegram kept refusing a message, so I stopped sending it:\n- poison'], `message ${decisionQueue}`);
   }
+});
+
+const DAY_AND_AN_HOUR_MS = 25 * 60 * 60 * 1000;
+
+function pendingTexts(t: ReturnType<typeof poisonedNotifier>): string[] {
+  return t.db.prepare('SELECT text FROM notices WHERE pending_send IS NOT NULL ORDER BY id').all().map((row) => String(row['text']));
+}
+
+test('BULLPEN-776: a day with Bullpen stopped or few tries made gives up nothing, because the day limit also needs real tries', async () => {
+  const t = poisonedNotifier(true);
+  t.setDown(true);
+  assert.equal(await t.notifier.notify({ kind: 'conversation_reply', text: 'reply before the stop' }), 'queued');
+  await t.notifier.resendPending();
+  t.advance(DAY_AND_AN_HOUR_MS);
+  await t.notifier.resendPending();
+  await t.notifier.resendPending();
+  assert.deepEqual(pendingTexts(t), ['reply before the stop']);
+  t.setDown(false);
+  await t.notifier.resendPending();
+  assert.deepEqual(t.delivered, ['reply before the stop']);
+});
+
+test('BULLPEN-776: approvals, questions and emergencies are never given up, and Kevin gets one message about the rest once Telegram answers again', async () => {
+  const t = poisonedNotifier(false);
+  t.setDown(true);
+  const kept: Notice[] = [
+    { kind: 'approval_request', ref: 'approval:1', text: 'approve the release', bypassQueue: 'urgent' },
+    { kind: 'exception', ref: KEG_UNREACHABLE, text: 'the healer gave up' },
+  ];
+  for (const text of ['reply one', 'reply two']) assert.equal(await t.notifier.notify({ kind: 'conversation_reply', text }), 'queued');
+  for (const notice of kept) assert.equal(await t.notifier.notify(notice), 'queued');
+  for (const text of ['reply one', 'reply two', 'approve the release', 'the healer gave up']) t.setTries(text, MAX_NOTICE_TRIES - 1);
+  t.advance(DAY_AND_AN_HOUR_MS);
+  await t.notifier.resendPending();
+  await t.notifier.resendPending();
+  await t.notifier.resendPending();
+  assert.deepEqual(pendingTexts(t), ['approve the release', 'the healer gave up', 'Telegram kept refusing a message, so I stopped sending it:\n- reply one\n- reply two']);
+  t.setDown(false);
+  await t.notifier.resendPending();
+  assert.deepEqual(t.delivered, ['approve the release', 'the healer gave up', 'Telegram kept refusing a message, so I stopped sending it:\n- reply one\n- reply two']);
+  assert.deepEqual(pendingTexts(t), []);
 });
 
 test('BULLPEN-776: three notices that keep failing at the front do not stop the fourth from arriving', async () => {
