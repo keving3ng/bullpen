@@ -1,6 +1,8 @@
 import { isRecord } from '../errors.js';
 import { allItems, pagedItems } from './github-pages.js';
 import type { GitHubRequest } from './github-pages.js';
+import { GitHubHttpError, firstOf, getOne, githubRequester } from './github-request.js';
+import type { GitHubRequestOptions } from './github-request.js';
 
 const GITHUB_HOST = 'github.com';
 const GITHUB_API = 'https://api.github.com';
@@ -162,15 +164,12 @@ export function failedStatuses(statuses: unknown[]): string[] {
   return failed;
 }
 
-export interface GitHubPullReaderOptions {
-  fetch: typeof fetch;
-  apiUrl?: string;
-}
+export type GitHubPullReaderOptions = GitHubRequestOptions;
 
 export function createGitHubPullReader(options: GitHubPullReaderOptions): GitHubPullReader {
   return {
     async readPull(ref, token) {
-      return pullViewFromJson(await jsonAt(githubRequester(options, token), `/repos/${slugText(ref.slug)}/pulls/${ref.number}`));
+      return pullViewFromJson(await getOne(githubRequester(options, token), `/repos/${slugText(ref.slug)}/pulls/${ref.number}`));
     },
     async readChecks(slug, sha, token) {
       if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error('head sha is not a commit id');
@@ -189,7 +188,7 @@ export function createGitHubPullReader(options: GitHubPullReaderOptions): GitHub
         if (!SHA_PATTERN.test(sha)) throw new Error('GitHub returned a parent that is not a commit id');
         const path = `/repos/${slugText(slug)}/commits/${sha}`;
         if (!isPullMergeCommit(await allItems(request, `${path}/pulls`), sha)) direct.push(sha);
-        sha = firstParentOf(await jsonAt(request, path));
+        sha = firstParentOf(await getOne(request, path));
       }
       return direct;
     },
@@ -218,7 +217,7 @@ export function openedPullNumber(raw: unknown): number {
 
 export function createGitHubPullOpener(options: GitHubPullReaderOptions): GitHubPullOpener {
   const api = options.apiUrl ?? GITHUB_API;
-  async function call(method: 'GET' | 'POST', path: string, token: string, body?: unknown): Promise<{ status: number; json: unknown }> {
+  async function call(method: 'POST', path: string, token: string, body?: unknown): Promise<{ status: number; json: unknown }> {
     const init: RequestInit = {
       method,
       headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}`, 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'bullpen' },
@@ -230,11 +229,14 @@ export function createGitHubPullOpener(options: GitHubPullReaderOptions): GitHub
   }
   async function findOpen(slug: RepoSlug, head: string, token: string): Promise<number> {
     const query = `?state=open&base=${PR_BASE}&head=${encodeURIComponent(`${slug.owner}:${head}`)}`;
-    const found = await call('GET', `/repos/${slugText(slug)}/pulls${query}`, token);
-    if (found.status !== 200 || !Array.isArray(found.json) || found.json.length === 0) {
-      throw new Error(`GitHub could not open a pull request for ${head} and lists no open one (HTTP ${found.status})`);
+    let found: unknown;
+    try {
+      found = await firstOf(githubRequester(options, token), `/repos/${slugText(slug)}/pulls${query}`);
+    } catch (error) {
+      throw new Error(`GitHub could not open a pull request for ${head} and its open ones could not be listed`, { cause: error });
     }
-    return openedPullNumber(found.json[0]);
+    if (found === undefined) throw new Error(`GitHub could not open a pull request for ${head} and lists no open one`);
+    return openedPullNumber(found);
   }
   return {
     async open(slug, head, title, body, token) {
@@ -249,29 +251,6 @@ export function createGitHubPullOpener(options: GitHubPullReaderOptions): GitHub
       return { url: pullUrlOf({ slug, number }) };
     },
   };
-}
-
-class GitHubHttpError extends Error {
-  constructor(readonly status: number, path: string) {
-    super(`GitHub HTTP ${status} for ${path.split('?')[0]}`);
-  }
-}
-
-function githubRequester(options: GitHubPullReaderOptions, token: string): GitHubRequest {
-  const api = options.apiUrl ?? GITHUB_API;
-  return async (path) => {
-    const response = await options.fetch(`${api}${path}`, {
-      method: 'GET',
-      headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}`, 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'bullpen' },
-      signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS),
-    });
-    if (!response.ok) throw new GitHubHttpError(response.status, path);
-    return response;
-  };
-}
-
-async function jsonAt(request: GitHubRequest, path: string): Promise<unknown> {
-  return (await request(path)).json();
 }
 
 function isForbidden(error: unknown): boolean {
@@ -330,8 +309,8 @@ export async function githubDeploymentProblem(options: GitHubPullReaderOptions, 
     found = true;
     const id = isRecord(deployment) ? deployment['id'] : undefined;
     if (typeof id !== 'number' || !Number.isSafeInteger(id)) continue;
-    const statuses = await jsonAt(request, `${base}/${id}/statuses?per_page=1`);
-    const state = Array.isArray(statuses) && isRecord(statuses[0]) ? statuses[0]['state'] : undefined;
+    const newest = await firstOf(request, `${base}/${id}/statuses`);
+    const state = isRecord(newest) ? newest['state'] : undefined;
     if (typeof state === 'string' && DEPLOYED_STATES.includes(state)) return undefined;
     if (typeof state === 'string') latest = state;
   }

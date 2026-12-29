@@ -117,7 +117,7 @@ test('BULLPEN-62 opener: an existing open PR (422) is reused', async () => {
   const opened = await opener.open(SLUG, 'bullpen/INFRA-9', 't', 'b', 'tok');
   assert.equal(opened.url, 'https://github.com/keving3ng/jonas-config/pull/3');
   assert.deepEqual(sent.map((request) => request.method), ['POST', 'GET']);
-  assert.equal(sent[1]?.url, 'https://api.test/repos/keving3ng/jonas-config/pulls?state=open&base=main&head=keving3ng%3Abullpen%2FINFRA-9');
+  assert.equal(sent[1]?.url, 'https://api.test/repos/keving3ng/jonas-config/pulls?state=open&base=main&head=keving3ng%3Abullpen%2FINFRA-9&per_page=1');
 });
 
 test('BULLPEN-62 opener: no PR opened and none open rejects; other statuses reject', async () => {

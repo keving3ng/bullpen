@@ -1,5 +1,6 @@
 import { isRecord } from '../errors.js';
 import type { RepoSlug } from './github-pulls.js';
+import { oneAnswerOf } from './github-request.js';
 
 const GITHUB_REPOS_API = 'https://api.github.com/repos';
 const GITHUB_TIMEOUT_MS = 15_000;
@@ -18,7 +19,7 @@ export async function readRepoReach(fetchFn: typeof fetch, slug: RepoSlug, token
   });
   if (response.status === HTTP_NOT_FOUND) return { push: false, defaultBranch: undefined, fullName: undefined };
   if (!response.ok) throw new Error(`GitHub answered HTTP ${response.status} for ${slug.owner}/${slug.repo}`);
-  const body: unknown = await response.json();
+  const body = await oneAnswerOf(response, `/repos/${slug.owner}/${slug.repo}`);
   const permissions = isRecord(body) ? body['permissions'] : undefined;
   const branch = isRecord(body) ? body['default_branch'] : undefined;
   const fullName = isRecord(body) ? body['full_name'] : undefined;

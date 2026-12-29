@@ -1,5 +1,6 @@
 import { isRecord } from '../errors.js';
 import { allItems } from './github-pages.js';
+import { oneAnswerOf } from './github-request.js';
 import { slugText } from './github-pulls.js';
 import type { RepoSlug } from './github-pulls.js';
 
@@ -65,7 +66,7 @@ export function createGitHubBranchReader(fetchFn: typeof fetch, slug: RepoSlug, 
     if (!response.ok) throw new Error(`GitHub HTTP ${response.status} for ${root}${path.split('?')[0]}`);
     return response;
   };
-  const get = async (path: string): Promise<unknown> => checked(await request(path), path).json();
+  const get = async (path: string): Promise<unknown> => oneAnswerOf(checked(await request(path), path), `${root}${path}`);
   const getAll = async (path: string): Promise<unknown[]> => allItems(async (page) => checked(await request(page), page), path);
   const headFilter = (branch: string): string => encodeURIComponent(`${slug.owner}:${branch}`);
   const branchPath = (branch: string): string => `/branches/${encodeURIComponent(branch)}`;
