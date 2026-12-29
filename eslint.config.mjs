@@ -1,6 +1,6 @@
 import { builtinRules } from 'eslint/use-at-your-own-risk';
 import tseslint from 'typescript-eslint';
-import { swallowedRead } from './scripts/swallowed-read-rule.mjs';
+import { hiddenSwallowedRead, swallowedRead } from './scripts/swallowed-read-rule.mjs';
 
 const ROOT = import.meta.dirname;
 const TS_PROJECTS = ['./tsconfig.json', './web/tsconfig.test.json'];
@@ -100,6 +100,7 @@ const bullpen = {
     ...guidedRules,
     'no-comment': noComment,
     'no-swallowed-read': swallowedRead,
+    'no-hidden-swallowed-read': hiddenSwallowedRead,
   },
 };
 
@@ -154,9 +155,9 @@ export default [
     rules: timerRules,
   },
   {
-    files: ['src/**/*.ts'],
-    ignores: ['src/**/*.test.ts'],
-    rules: { 'bullpen/no-swallowed-read': 'error' },
+    files: ['src/**/*.ts', 'web/**/*.ts'],
+    ignores: ['src/**/*.test.ts', 'web/**/*.test.ts'],
+    rules: { 'bullpen/no-swallowed-read': 'error', 'bullpen/no-hidden-swallowed-read': 'error' },
   },
   {
     files: ['scripts/**/*.mjs', 'test/**/*.mjs', 'eslint.config.mjs'],
