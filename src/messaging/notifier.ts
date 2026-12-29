@@ -6,7 +6,7 @@ import type { Redactor } from '../store/redact.js';
 import { plainMessage, plainRefs } from './plain-refs.js';
 import { isSendFailure } from './send-failure.js';
 import { reportSafely, SerialQueue } from '../async.js';
-import { forgetRetry, tryWithLimit } from '../retry-limit.js';
+import { forgetRetry, triesSoFar, tryWithLimit } from '../retry-limit.js';
 import type { RetryStore } from '../retry-limit.js';
 import { withdrawQuestion, enqueue, handleQueueTap, isDecisionKind, isLogKind, logEntry, markShown, mustQueue, pausedWalkButtons, postDailyUpdate, postSummaryIfDue, refreshSummary, settleOpen, walkButtonsOn, walkOnFrom } from './decision-queue.js';
 import type { NewsWindow, QueueHost, QueueItemInput } from './decision-queue.js';
@@ -119,6 +119,7 @@ export const PENDING_RESEND_INTERVAL_MS = 60_000;
 export const MAX_NOTICE_TRIES = (24 * 60 * 60 * 1000) / PENDING_RESEND_INTERVAL_MS;
 export const TRIES_BEFORE_STEPPING_ASIDE = 5;
 const NOTICE_GIVE_UP_AFTER_MS = 24 * 60 * 60 * 1000;
+const MAX_STUCK_TRIED_PER_PASS = 3;
 const GAVE_UP_REF = 'notice_queue:gave_up';
 const GAVE_UP_HEADLINE = 'Telegram kept refusing a message, so I stopped sending it';
 
@@ -440,6 +441,18 @@ function retryKey(id: number): string {
   return `notice:${id}`;
 }
 
+function lostTextOf(notice: Notice): string {
+  return notice.text.trim() === '' ? `a ${notice.kind} notice with no text` : notice.text;
+}
+
+function stuckToTryThisPass(deps: NotifierDeps, ids: readonly number[]): Set<number> {
+  const stuck = ids
+    .map((id) => ({ id, tries: triesSoFar(deps.db, retryKey(id)) }))
+    .filter(({ tries }) => tries >= TRIES_BEFORE_STEPPING_ASIDE)
+    .sort((a, b) => a.tries - b.tries || a.id - b.id);
+  return new Set(stuck.slice(0, MAX_STUCK_TRIED_PER_PASS).map(({ id }) => id));
+}
+
 function dropPending(deps: NotifierDeps, id: number, notice: Notice, message: string): void {
   deps.db.prepare('DELETE FROM notices WHERE id = ?').run(id);
   forgetRetry(deps.db, retryKey(id));
@@ -484,8 +497,10 @@ interface ResendPass {
 async function resendPendingNow(deps: NotifierDeps): Promise<ResendPass> {
   const rows = deps.db.prepare('SELECT id, kind, ref, text, pending_send FROM notices WHERE pending_send IS NOT NULL ORDER BY id').all();
   const store = retryStore(deps);
+  const stuckTurn = stuckToTryThisPass(deps, rows.map((row) => Number(row['id'])));
   for (const row of rows) {
     const id = Number(row['id']);
+    if (triesSoFar(deps.db, retryKey(id)) >= TRIES_BEFORE_STEPPING_ASIDE && !stuckTurn.has(id)) continue;
     const notice = toNotice(row);
     const pending = parsePending(row['pending_send']);
     if (pending === undefined) {
@@ -505,7 +520,7 @@ async function resendPendingNow(deps: NotifierDeps): Promise<ResendPass> {
     else pending.topic = topic;
     const sent = await tryWithLimit(store, {
       key: retryKey(id),
-      lost: notice.text,
+      lost: lostTextOf(notice),
       limit: { tries: MAX_NOTICE_TRIES, within: NOTICE_GIVE_UP_AFTER_MS },
       isRetryable: (cause) => isSendFailure(cause) && cause.retryable,
       run: () => sendOrFallBack(deps, notice.text, pending, silent, { noRetry: true }),
