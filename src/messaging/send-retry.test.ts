@@ -237,13 +237,15 @@ function poisonedNotifier(decisionQueue: boolean) {
   const notifier = createNotifier({
     db, redactor: new Redactor(), tz: 'America/Toronto', now: () => new Date('2026-12-02T15:00:00Z'), decisionQueue,
     send: async (text) => {
-      if (isDown || text === 'poison') throw new SendFailure('sendMessage failed: HTTP 500', true, 0);
+      if (isDown || text.startsWith('poison')) throw new SendFailure('sendMessage failed: HTTP 500', true, 0);
       delivered.push(text);
       return [delivered.length];
     },
   });
   const setTries = (text: string, tries: number): void => {
-    db.prepare("UPDATE notices SET pending_send = json_set(pending_send, '$.tries', ?) WHERE text = ?").run(tries, text);
+    const id = Number(db.prepare('SELECT id FROM notices WHERE text = ?').get(text)?.['id']);
+    db.prepare(`INSERT INTO retry_counts (key, tries, first_failed_at) VALUES (?, ?, '2026-12-02T15:00:00.000Z')
+      ON CONFLICT(key) DO UPDATE SET tries = excluded.tries`).run(`notice:${id}`, tries);
   };
   return { db, delivered, notifier, setTries, setDown: (down: boolean) => { isDown = down; } };
 }
@@ -262,6 +264,17 @@ test('BULLPEN-763: a notice Telegram keeps refusing is given up at the limit and
     assert.equal(await t.notifier.resendPending(), 0);
     assert.deepEqual(told(), ['Telegram kept refusing a message, so I stopped sending it: poison'], `queue ${decisionQueue}`);
   }
+});
+
+test('BULLPEN-776: three notices that keep failing at the front do not stop the fourth from arriving', async () => {
+  const t = poisonedNotifier(false);
+  t.setDown(true);
+  const stuck = ['poison 1', 'poison 2', 'poison 3'];
+  for (const text of [...stuck, 'fourth']) await t.notifier.notify({ kind: 'conversation_reply', text });
+  t.setDown(false);
+  for (const text of stuck) t.setTries(text, TRIES_BEFORE_STEPPING_ASIDE);
+  await t.notifier.resendPending();
+  assert.deepEqual(t.delivered, ['fourth']);
 });
 
 test('BULLPEN-763: a notice that keeps failing steps aside, so the ones behind it and new ones still arrive', async () => {

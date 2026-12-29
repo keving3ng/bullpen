@@ -547,5 +547,91 @@
         "commentOrFalse": 1
       }
     }
+  },
+  "bullpen/no-sleep-in-loop": {
+    "ticket": "BULLPEN-776",
+    "files": {
+      "src/clients/workbench.ts": {
+        "retriedRequest": 1,
+        "claimRetried": 1
+      },
+      "src/coordinator/claim-lease.ts": {
+        "renewUntilStopped": 1,
+        "renew": 1,
+        "ClaimLease.confirm": 1,
+        "ClaimLease.settledClaimState": 1
+      },
+      "src/coordinator/credential-probe.ts": {
+        "runCredentialProbe": 1
+      },
+      "src/coordinator/deploy-retry.ts": {
+        "runDeployRetrySweep": 1
+      },
+      "src/coordinator/finalize.ts": {
+        "updateWithRetry": 1,
+        "releaseWithRetry": 1,
+        "requestStatusOf": 1
+      },
+      "src/coordinator/live-check.ts": {
+        "LiveCheckGate.uiSmokeProof": 1,
+        "LiveCheckGate.pushDeployProblem": 1
+      },
+      "src/coordinator/reporter/agent.ts": {
+        "requestStart": 1
+      },
+      "src/coordinator/reporter/job-user.ts": {
+        "killUserProcesses": 1
+      },
+      "src/coordinator/reporter/remote-attempt.ts": {
+        "RemoteAttempt.watch": 1
+      },
+      "src/coordinator/supervisor.ts": {
+        "Supervisor.settleAfterContainer": 1,
+        "Supervisor.keepClaimWhileWaiting": 1
+      },
+      "src/dependencies/monitor.ts": {
+        "runDependencyMonitor": 1
+      },
+      "src/leftover/users.ts": {
+        "stopCodexProcesses": 1
+      },
+      "src/leftover/work.ts": {
+        "watch": 1
+      },
+      "src/messaging/decision-count-log.ts": {
+        "runDecisionCountLog": 1
+      },
+      "src/model-settings-sync.ts": {
+        "runModelSettingsSync": 1
+      },
+      "src/outage-retry.ts": {
+        "runOutageRetrySweep": 1
+      },
+      "src/release/job.ts": {
+        "ReleaseJob.pollSwap": 1,
+        "ReleaseJob.pollRequest": 1,
+        "ReleaseJob.waitOutRuns": 1,
+        "ReleaseJob.watchStopReason": 1
+      },
+      "src/release/test-user-sweep.ts": {
+        "sweepTestUser": 1
+      },
+      "src/scheduler/push-health.ts": {
+        "watch": 1
+      },
+      "src/scheduler/scheduler.ts": {
+        "Scheduler.run": 1
+      },
+      "src/selfdeploy/await-outcome.ts": {
+        "awaitSelfDeployOutcome": 1
+      },
+      "src/telegram.ts": {
+        "postWithRetry": 1,
+        "sendChunk": 1
+      },
+      "src/usage/api-spend-loop.ts": {
+        "runApiSpendCheck": 1
+      }
+    }
   }
 }

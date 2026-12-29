@@ -430,6 +430,12 @@ CREATE TABLE IF NOT EXISTS decision_queue (
   message_id INTEGER
 );
 CREATE INDEX IF NOT EXISTS decision_queue_state ON decision_queue (state, id);
+CREATE TABLE IF NOT EXISTS retry_counts (
+  key TEXT PRIMARY KEY,
+  tries INTEGER NOT NULL,
+  first_failed_at TEXT NOT NULL,
+  unsaid INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS decision_log_read (
   id INTEGER PRIMARY KEY CHECK(id = 1),
   opened_at TEXT NOT NULL
