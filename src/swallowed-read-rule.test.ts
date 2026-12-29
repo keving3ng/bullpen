@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -28,9 +28,14 @@ async function loadRule(): Promise<Rule.RuleModule> {
   return (await loadRules()).swallowedRead;
 }
 
-function lintRepoCopy(root: string, env: NodeJS.ProcessEnv = {}): { status: number | null; output: string } {
-  const run = spawnSync(process.execPath, [join(root, 'scripts', 'lint.mjs'), 'src/a.mjs'], { cwd: root, encoding: 'utf8', env: { ...process.env, BULLPEN_REQUIRE_BASELINE_COMPARE: '', ...env } });
-  return { status: run.status, output: `${run.stdout}${run.stderr}` };
+function lintRepoCopy(root: string, env: NodeJS.ProcessEnv = {}): Promise<{ status: number | null; output: string }> {
+  return new Promise((done, failed) => {
+    const run = spawn(process.execPath, [join(root, 'scripts', 'lint.mjs'), 'src/a.mjs'], { cwd: root, env: { ...process.env, BULLPEN_REQUIRE_BASELINE_COMPARE: '', ...env } });
+    let output = '';
+    for (const stream of [run.stdout, run.stderr]) stream.setEncoding('utf8').on('data', (text: string) => { output += text; });
+    run.on('error', failed);
+    run.on('close', (status) => done({ status, output }));
+  });
 }
 
 function writeRepoCopy(root: string): void {
@@ -101,7 +106,7 @@ test('BULLPEN-774: a failure that leaves as a default by one of the five quieter
   }
 });
 
-test('BULLPEN-760: swallowed reads are allowed by function and may only shrink: one more, or one moved to another function, fails lint, and one fewer must lower the allowance', () => {
+test('BULLPEN-760: swallowed reads are allowed by function and may only shrink: one more, or one moved to another function, fails lint, and one fewer must lower the allowance', async () => {
   const root = mkdtempSync(join(tmpdir(), 'swallow-count-'));
   try {
     writeRepoCopy(root);
@@ -113,7 +118,7 @@ test('BULLPEN-760: swallowed reads are allowed by function and may only shrink: 
     ];
     for (const [names, status, output] of cases) {
       writeSites(root, names, { f0: 1 });
-      const run = lintRepoCopy(root);
+      const run = await lintRepoCopy(root);
       assert.equal(run.status, status, `${names.join()}: ${run.output}`);
       assert.match(run.output, output, names.join());
     }
@@ -122,21 +127,31 @@ test('BULLPEN-760: swallowed reads are allowed by function and may only shrink: 
   }
 });
 
-test('BULLPEN-774: an allowance raised in the same commit as the new swallow fails against origin/main, and a missing history fails only when the comparison is required', () => {
+test('BULLPEN-774: a missing history is said, and fails only when the comparison is required', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'swallow-unread-'));
+  try {
+    writeRepoCopy(root);
+    writeSites(root, ['f0'], { f0: 1 });
+    const unrequired = await lintRepoCopy(root);
+    assert.match(unrequired.output, /allowance not compared: no history/);
+    assert.equal(unrequired.status, 0);
+    assert.equal((await lintRepoCopy(root, { BULLPEN_REQUIRE_BASELINE_COMPARE: '1' })).status, 1);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('BULLPEN-774: an allowance raised in the same commit as the new swallow fails against origin/main', async () => {
   const root = mkdtempSync(join(tmpdir(), 'swallow-base-'));
   try {
     writeRepoCopy(root);
     writeSites(root, ['f0'], { f0: 1 });
-    const unread = /allowance not compared: no history/;
-    assert.match(lintRepoCopy(root).output, unread);
-    assert.equal(lintRepoCopy(root).status, 0);
-    assert.equal(lintRepoCopy(root, { BULLPEN_REQUIRE_BASELINE_COMPARE: '1' }).status, 1);
     git(root, ['init', '-q']);
     git(root, ['add', 'src', 'scripts/lint-baseline.json']);
     git(root, ['commit', '-q', '-m', 'base']);
     git(root, ['update-ref', 'refs/remotes/origin/main', 'HEAD']);
     const compared = { BULLPEN_REQUIRE_BASELINE_COMPARE: '1' };
-    assert.equal(lintRepoCopy(root, compared).status, 0, 'unchanged allowance');
+    assert.equal((await lintRepoCopy(root, compared)).status, 0, 'unchanged allowance');
     const cases: Array<[string[], Record<string, number>, RegExp]> = [
       [['f0', 'f1'], { f0: 1, f1: 1 }, /allows more than it does on origin\/main[\s\S]*f1: 0 -> 1/],
       [['f0', 'f0'], { f0: 2 }, /f0: 1 -> 2/],
@@ -144,7 +159,7 @@ test('BULLPEN-774: an allowance raised in the same commit as the new swallow fai
     ];
     for (const [names, allowed, output] of cases) {
       writeSites(root, names, allowed);
-      const run = lintRepoCopy(root);
+      const run = await lintRepoCopy(root);
       assert.equal(run.status, 1, `${names.join()}: ${run.output}`);
       assert.match(run.output, output, names.join());
     }
