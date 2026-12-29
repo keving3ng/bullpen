@@ -765,7 +765,10 @@ When they differ (or Keg records none) it:
    recorded final with one notice naming the last error. The tries of a candidate (below) count against main's commit, however many times it is rebuilt (BULLPEN-347). Keg's freeze cannot be read, so a freeze refusal waits 6 h and
    counts toward those 3. Each attempt's release id is served to self-deploy as `self-deploy-attempt`
    (never from env) and added to Keg's idempotency
-   key, so a retry is a new request rather than a replay or an `idempotency_conflict`;
+   key, so a retry is a new request rather than a replay or an `idempotency_conflict`. When the release's tests
+   fail, a `deploy` event `release_test_failure` keeps how they ended (memory kill, silence limit, stopped, signal or
+   exit code), the files still running or failed and the redacted end of the output, and the refusal names the cause
+   (BULLPEN-786);
 2. reads the ticket ids (`BULLPEN-<n>`) named by commit subjects since that release (or the last 50 commits when
    there is none), with Bullpen's own git in a fresh bundle of main. A ticket named only by `Revert "..."` commits
    ships but is never closed;

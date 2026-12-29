@@ -14,6 +14,7 @@ import type { LooseningNotice, SwapAnswer } from './live-deploy.js';
 import type { ReviewerReport } from '../selfdeploy/reviewer-billing.js';
 import { runAsCoord } from './run-as.js';
 import { untrustedLines } from './untrusted-lines.js';
+import type { TestRun } from './test-failure.js';
 
 const RELEASES_DIR_NAME = 'release';
 const CANDIDATE_DIR_NAME = 'candidate';
@@ -75,6 +76,7 @@ export interface ReleaseRunInput {
   selfDeployEnv: Record<string, string>;
   announceLoosening: (notice: LooseningNotice) => Promise<void>;
   onReviewed?: ((report: ReviewerReport) => void) | undefined;
+  onTestsFailed?: ((run: TestRun) => void) | undefined;
   culpritFrom?: string | undefined;
   culpritHead?: string | undefined;
   pollIntervalMs?: number;
@@ -178,6 +180,7 @@ export async function runReleaseSelfDeploy(fs: FsOps, input: ReleaseRunInput): P
     timeoutMs: SELF_DEPLOY_TIMEOUT_MS,
     announceLoosening: input.announceLoosening,
     onReviewed: input.onReviewed,
+    onTestsFailed: input.onTestsFailed,
     ...(input.pollIntervalMs === undefined ? {} : { pollIntervalMs: input.pollIntervalMs }),
     signal: input.signal,
   });

@@ -13,6 +13,7 @@ import { realFsOps } from '../fs-ops.js';
 import { linuxOnly } from '../linux-only.js';
 import type { LooseningNotice, SwapAnswer } from './live-deploy.js';
 import { workTimer } from './live-deploy.js';
+import type { TestRun } from './test-failure.js';
 import { releasePaths, runReleaseSelfDeploy } from './workspace.js';
 import type { ReleaseRunOutcome } from './workspace.js';
 
@@ -68,6 +69,7 @@ interface Scenario {
   earlier?: Record<string, string>;
   remove?: string[];
   swap?: SwapAnswer;
+  onTestsFailed?: (run: TestRun) => void;
 }
 
 interface Result {
@@ -173,6 +175,7 @@ async function release(t: TestContext, scenario: Scenario = {}): Promise<Result>
       if (scenario.noticeFails === true) throw new Error('database is locked');
       notices.push(notice);
     },
+    onTestsFailed: scenario.onTestsFailed,
     ...(scenario.swap === undefined ? {} : { awaitSwap: async () => scenario.swap ?? { go: false, reason: 'no answer' } }),
     pollIntervalMs: 10,
     signal: stop.signal,
@@ -252,6 +255,22 @@ test('BULLPEN-583, BULLPEN-639: the reviewer runs on the model set for it, where
   assert.match(args, /\[--model\]\[claude-sonnet-5-6\]\[--effort\]\[medium\]\[--fallback-model\]\[claude-sonnet-5-5\]/);
   assert.ok(dirs.startsWith(`${releaseDir}/`), dirs);
   assert.match(args, /\[--setting-sources\]\[\]/);
+});
+
+test('BULLPEN-786: failed candidate tests are reported with their exit and output, and a recorder that throws changes nothing', async (t) => {
+  const runs: TestRun[] = [];
+  const logged = t.mock.method(console, 'error', () => undefined);
+  const { outcome, submissions } = await release(t, {
+    testScript: 'echo boom; exit 7',
+    onTestsFailed: (run) => {
+      runs.push(run);
+      throw new Error('database is locked');
+    },
+  });
+  assert.deepEqual([outcome.code, outcome.output.trim().split('\n').at(-1), submissions.length], [5, 'self-deploy failed: tests failed', 0], outcome.output);
+  assert.deepEqual(runs.map((run) => [run.code, run.stopped]), [[7, false]]);
+  assert.match(runs[0]?.output ?? '', /boom/);
+  assert.match(String(logged.mock.calls[0]?.arguments[0]), /not recorded: database is locked/);
 });
 
 test('BULLPEN-583: a process the tests leave running does not hold up the release', { timeout: 30_000 }, async (t) => {

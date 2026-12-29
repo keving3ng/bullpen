@@ -55,3 +55,16 @@ test('BULLPEN-689: what the tests leave in the temp folder is gone after the run
   assert.equal(run.status, 0, `${run.stdout}${run.stderr}`);
   assert.equal(existsSync(readFileSync(record, 'utf8')), false);
 });
+
+test('BULLPEN-786: a test run that dies says how it ended and which file was still running', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'run-tests-'));
+  const hanging = "import { test } from 'node:test';\ntest('kills the runner', async () => {\n  await new Promise((resolve) => setTimeout(resolve, 1000));\n  process.kill(process.ppid, 'SIGKILL');\n});\n";
+  writeFileSync(join(dir, 'a.test.js'), hanging);
+  writeFileSync(join(dir, 'b.linux.test.js'), "import { test } from 'node:test';\ntest('quick', () => {});\n");
+  writeFileSync(join(dir, 'package.json'), '{"type":"module"}');
+  const { NODE_TEST_CONTEXT: _context, ...env } = process.env;
+  const run = spawnSync(process.execPath, [RUNNER, join(dir, '*.test.js')], { encoding: 'utf8', env });
+  const ended = /^run-tests: ended: \{"code":null,"signal":"SIGKILL","running":\[[^\]]*a\.test\.js"/m;
+  assert.equal(run.status, 1, run.stderr);
+  assert.match(run.stderr, ended);
+});
