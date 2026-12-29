@@ -134,9 +134,10 @@ test('Kevin\'s tap on a ticket question moves the blocked ticket to Ready, folds
 });
 
 test('BULLPEN-652: every answer Kevin gives a ticket question is recorded as his decision, closing only when it closes', async () => {
+  const asked = `${QUESTION} Offered: ${OPTIONS.map((option) => `"${option}"`).join(', ')}.`;
   const cases: Array<[string, number, string[][]]> = [
-    ['moved to Ready', 0, [['BULLPEN-62', QUESTION, 'Dedicated Unix user', 'false']]],
-    ['kept blocked', 2, [['BULLPEN-62', QUESTION, 'Not yet', 'false']]],
+    ['moved to Ready', 0, [['BULLPEN-62', asked, 'Dedicated Unix user', 'false']]],
+    ['kept blocked', 2, [['BULLPEN-62', asked, 'Not yet', 'false']]],
   ];
   for (const [name, index, expected] of cases) {
     const { db, deps } = setup();
@@ -146,6 +147,29 @@ test('BULLPEN-652: every answer Kevin gives a ticket question is recorded as his
     assert.ok(answer !== undefined);
     assert.match(await applyTicketAnswer(deps, KEVIN, answer) ?? '', /Not recorded\.$/, name);
     assert.deepEqual(recorded, expected, name);
+  }
+});
+
+test('BULLPEN-652: a topic reply that does not say which choice he means is never recorded as his decision', async () => {
+  const cases: Array<[string, string, boolean]> = [
+    ['a yes against the recommendation', 'yes', false],
+    ['release wording', 'BULLPEN-62 accept it', false],
+    ['a question back', 'what about red?', false],
+    ['an option', 'Container', true],
+    ['his own words', 'paint it red instead', false],
+    ['an affirmation outside the word list', 'absolutely', false],
+    ['another one', 'definitely, do that', false],
+    ['another one naming the ticket', 'BULLPEN-62 cool', false],
+    ['a plain no', 'no', true],
+  ];
+  for (const [name, text, expected] of cases) {
+    const { db, deps } = setup();
+    const recorded: string[][] = [];
+    deps.recordKevinDecision = async (...decision) => { recorded.push(decision.map(String)); return undefined; };
+    const askId = storeAsk(db, { options: ['Not yet', 'Dedicated Unix user', 'Container'], resolving: [1, 2], recommended: { option: 'Not yet', reason: 'Too soon.' } });
+    await createTicketAnswerHandler(deps)({ text, askReply: { eventId: askId } }, KEVIN);
+    assert.equal(recorded.length === 1, expected, name);
+    if (expected) assert.match(recorded[0]?.[1] ?? '', /Offered: "Not yet".* Recommended: "Not yet"\.$/, name);
   }
 });
 
@@ -256,6 +280,13 @@ test('a second answer to the same question is ignored', async () => {
   assert.equal(await handler({ text: 'tap', askTap: { eventId: askId, optionIndex: 0 } }, KEVIN), undefined);
   assert.equal(await handler({ text: 'i approve this' }, KEVIN), undefined);
   assert.equal(calls.updates.length, 1);
+});
+
+test('BULLPEN-693: a typed yes naming a question with a kept-blocked choice and no recommendation picks neither', () => {
+  const { db } = setup();
+  storeAsk(db, { options: ['Blue', 'Green'], resolving: [0] });
+  assert.equal(answerFromTyped(db, 'yes BULLPEN-62', NOW), undefined);
+  assert.equal(answerFromTyped(db, 'BULLPEN-62 Blue', NOW)?.answer, 'Blue');
 });
 
 test('a typed reply that is exactly an option answers the only open question', async () => {

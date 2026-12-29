@@ -781,9 +781,11 @@ When they differ (or Keg records none) it:
    control characters removed; 6,000 characters a ticket and 30,000 together, BULLPEN-483), and only when Workbench
    authenticated its last text editor as the creator, `human` or `claude-mac`. That text says what the change is meant
    to do and is never Kevin's approval. His approvals are only the ticket's `decisions` as Workbench recorded them,
-   given to the reviewer in their own fence (BULLPEN-652). Comments and commit messages are never approvals. Text last
+   given to the reviewer in their own fence (BULLPEN-652). Only the decisions of the tickets in that release are
+   given, each covering only its own ticket, and a ticket that is not trusted, or whose text is not, shows that a
+   decision exists without its question. Comments and commit messages are never approvals. Text last
    edited by Bullpen or triage is withheld too, including a triage note and Kevin's Telegram answer that Bullpen folded
-   into the acceptance; his approval still reaches the reviewer as a decision. Bullpen records each of his Telegram
+   into the acceptance; his decision on such a ticket is listed with its question withheld and approves nothing. Bullpen records each of his Telegram
    answers to a ticket question as a decision, and tells him when Workbench did not record one. Decisions that cannot
    be read are listed as unreadable, never as none. An
    untrusted ticket is named by id only, so its text never reaches the reviewer;
@@ -1557,7 +1559,20 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
   names nothing touches no ticket. A directive is refused only when the answer declines or picks nothing; code does not
   compare a directive's text with the question. Only `Start now` on a question about one ticket approves starting a ticket from outside.
   Instructions in Kevin's own words work as before.
-  `release_blocked_ticket` needs Kevin's whole message to be a yes that names that one ticket. A release approval never
+  BULLPEN-693: a bare yes, or release wording such as "accept it", to a question with no recommendation and more than one choice that goes ahead (or none) is not
+  an answer. In a topic Bullpen asks which one he means, with the same buttons; in his private chat Leon is told to ask.
+  Nothing is recorded and the question stays open. A question with no listed choices still takes a yes.
+  While a ticket has an open question (Leon's or Tess's), a typed message allows no start, queue or release of it unless it
+  is recorded as picking, for that ticket, a choice that goes ahead on the one open question about it. Any other wording,
+  including a yes that records no choice, leaves it unanswered. A plain order naming the ticket allows only what it orders:
+  "start", "run" or "dispatch" a start, "queue" a queue, "release", "unblock" or "release the hold on" a release. A question
+  stays open for seven days until it is decided, tapped, answered by typing one of its choices, withdrawn or its series is
+  finished. A yes counts only when exactly one choice both goes ahead and resolves. A question about one blocked
+  ticket is also replaced by a later such question on that ticket that reaches him; a question that only mentions a ticket
+  replaces nothing. Forwarded text answers nothing and allows no start, queue or release.
+  His answer is recorded as his decision only when it is a listed choice, such a yes, "no" or closing words; anything else
+  stays a comment on the ticket.
+  `release_blocked_ticket` needs Kevin's whole message to be a yes, or "release" or "unblock", naming that one ticket. A release approval never
   advises approving: the recorded review verdict is written by the release run itself.
 - **Kill switch:** `/revoke 0` pauses directive #0. Tickets moved to Ready are then no longer
   authorised, and dispatching under #0 is refused. The pause survives restarts, because seeding

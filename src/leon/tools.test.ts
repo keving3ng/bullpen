@@ -25,9 +25,9 @@ import { HUMAN_ONLY_REASON, isHumanOnlyTicket, isProtectedTicket, isSelfTicket, 
 import { checkDispatch, createDirective, getDirective, getDirectiveSource, getTicketDirective, linkTicket, seedDirectiveZero } from '../directives.js';
 import { recordTicketSummary } from '../store/ticket-summaries.js';
 import { askOutsideAnswer, askTapText, parseAskTap, recordAskTap } from '../messaging/ask-buttons.js';
-import { kevinAnswer } from './kevin-answer.js';
+import { kevinAnswer, whichOptionNote } from './kevin-answer.js';
 import { createTicketStartGate } from '../ticket-starts.js';
-import { answerFromTap, applyTicketAnswer } from './ticket-decisions.js';
+import { answerFromTap, applyTicketAnswer, createTicketAnswerHandler } from './ticket-decisions.js';
 import { openDatabase } from '../store/db.js';
 import { grantOverrideOnTap } from '../usage/override-offers.js';
 import { appendEvent, listEvents } from '../store/events.js';
@@ -49,6 +49,7 @@ import type { TurnOrigin } from './turn-context.js';
 import { TurnContext } from './turn-context.js';
 import { ADD_TO_QUEUE_TURN_REFUSAL, KEVIN_START_REASON } from './tools-runs.js';
 import { createOwnerMessageRouter } from '../owner-router.js';
+import { answerAllows, isBareYes, isGoAhead } from './kevin-words.js';
 import type { OwnerMessageRouterDeps } from '../owner-router.js';
 import { mayOverrideUsage } from '../usage/override.js';
 
@@ -2264,6 +2265,198 @@ test('BULLPEN-143: release_blocked_ticket moves a blocked ticket to Ready on Kev
   assert.deepEqual(guarded.updated, []);
 });
 
+test('BULLPEN-693: a go-ahead that does not pick among an open question\'s choices moves and records nothing', async () => {
+  const stored = { ticket: 'POUR-1', question: 'POUR-1: Blue or green?', options: ['Blue', 'Green'], resolving: [0, 1], blockerReason: 'which colour', priority: 1 };
+  const loose = { question: 'POUR-1: Blue or green?', options: ['Blue', 'Green'] };
+  const asks: [string, string | undefined, typeof stored | typeof loose][] = [['ticket question', 'POUR-1', stored], ['question without the ticket field', undefined, loose]];
+  const replies = ['POUR-1: accept it', 'yes POUR-1', 'approve POUR-1', 'ok, accept POUR-1', 'POUR-1: release it', 'POUR-1: move it to ready', 'POUR-1: looks good'];
+  for (const [name, ticket, payload] of asks) {
+    for (const text of replies) {
+      const h = harness();
+      h.setTicketStatus('blocked');
+      h.setBlocker({ cause: 'needs_review', reason: 'which colour', resolutionOwner: 'user' });
+      appendEvent(h.db, new Redactor(), { actor: 'leon', kind: 'ask', ticket, payload });
+      const answered = kevinAnswer(h.db, { text }, new Date());
+      h.turn.begin({ kind: 'kevin_telegram', messageId: 1, text, ...(answered === undefined ? {} : { answered }) });
+      assert.match((await call(h, 'release_blocked_ticket', { id: 'POUR-1', kevins_words: text })).text, /^refused: /, `${name}: ${text}`);
+      assert.deepEqual([h.updated, h.comments], [[], []], `${name}: ${text}`);
+      assert.match(whichOptionNote(h.db, text, new Date()) ?? '', /Ask him which one\./, `${name}: ${text}`);
+    }
+  }
+});
+
+async function routedOrigin(db: Harness['db'], text: string, forwarded = false): Promise<TurnOrigin> {
+  const origins: TurnOrigin[] = [];
+  const leon = { handle: async (_text: string, origin: TurnOrigin): Promise<string> => { origins.push(origin); return 'ok'; } };
+  await createOwnerMessageRouter({ db, redactor: new Redactor(), leon, notifier: { notify: async (): Promise<'sent'> => 'sent' }, holds: { tz: 'UTC', now: () => new Date(), lookupTicket: async () => 'exists' } })({ text, messageId: 1, forwarded });
+  const [origin] = origins;
+  assert.ok(origin, text);
+  return origin;
+}
+
+async function assertNothingMoves(ticket: string | undefined, payload: Record<string, unknown>, text: string, status: string, label: string, spokeSince = false): Promise<void> {
+  const h = harness();
+  h.setTicketStatus(status);
+  if (status === 'blocked') h.setBlocker({ cause: 'needs_review', reason: 'which way', resolutionOwner: 'user' });
+  appendEvent(h.db, new Redactor(), { actor: 'leon', kind: 'ask', ticket, payload });
+  if (spokeSince) {
+    await routedOrigin(h.db, 'hmm, maybe');
+    appendEvent(h.db, new Redactor(), { actor: 'kevin', kind: 'message', payload: {} });
+  }
+  h.turn.begin(await routedOrigin(h.db, text));
+  const results = [
+    await call(h, 'release_blocked_ticket', { id: 'POUR-1', kevins_words: text }),
+    await call(h, 'release_hold', { ticket: 'POUR-1' }),
+    await call(h, 'add_to_queue', { tickets: ['POUR-1'] }),
+    await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-1', directive_id: 0 }),
+  ];
+  for (const result of results) assert.doesNotMatch(result.text, /: added|^dispatched:|moved to Ready/, label);
+  assert.deepEqual([h.updated, h.comments, h.dispatched], [[], [], []], label);
+}
+
+test('BULLPEN-693: a reply that does not clearly answer an open question permits no start, queue or release', async () => {
+  const stored = { ticket: 'POUR-1', question: 'POUR-1: Ship it?', options: ['Not yet', 'Ship it'], resolving: [1], blockerReason: 'which way', recommended: { option: 'Not yet', reason: 'Too soon.' } };
+  const loose = { question: 'Ship POUR-1?', options: ['Not yet', 'Ship it'], tickets: ['POUR-1'], recommended: { option: 'Not yet', reason: 'Too soon.' } };
+  const twoWays = { ticket: 'POUR-1', question: 'POUR-1: Blue or green?', options: ['Blue', 'Green'], resolving: [0, 1], blockerReason: 'which way' };
+  const asks: [string, string | undefined, Record<string, unknown>][] = [['recommends not yet', 'POUR-1', stored], ['loose, recommends not yet', undefined, loose], ['two choices', 'POUR-1', twoWays], ['a closing and a hold choice', 'POUR-1', { ...twoWays, options: ['Cancel the ticket', 'Keep blocked', 'Blue', 'Green'], closing: [{ index: 0, outcome: 'cancelled' }], resolving: [0, 2, 3] }]];
+  const replies = ['POUR-1: accept it', 'POUR-1: release it', 'go ahead with POUR-1', 'POUR-1 go', 'yes, go ahead with POUR-1', 'absolutely POUR-1', 'absolutely', 'release it', 'sure thing, do that one', 'cancel POUR-1', 'POUR-1 done', 'POUR-1 Not yet', 'Not yet', 'POUR-1 cancel the ticket', 'POUR-1 keep blocked'];
+  for (const [name, ticket, payload] of asks) {
+    for (const [text, status] of replies.flatMap((reply) => [[reply, 'blocked'], [reply, 'ready']] as const)) {
+      await assertNothingMoves(ticket, payload, text, status, `${name}: ${text}: ${status}`);
+      await assertNothingMoves(ticket, payload, text, status, `${name}, he spoke since: ${text}: ${status}`, true);
+    }
+  }
+});
+
+const APPROVING_ASK = { ticket: 'POUR-1', question: 'POUR-1: Start it?', options: ['Start now', 'Not yet'], resolving: [0], blockerReason: 'which way', recommended: { option: 'Start now', reason: 'Ready.' } };
+const SECOND_ASK = { question: 'Blue or green for POUR-1?', options: ['Blue', 'Green'], tickets: ['POUR-1'] };
+const QUEUE_ASK = { question: 'Queue them?', options: ['Add to the queue', 'Not now'], tickets: ['POUR-1', 'POUR-2'], recommended: { option: 'Add to the queue', reason: 'Ready.' } };
+const BOUND_ASK = { ticket: 'POUR-1', question: 'POUR-1: Blue or green?', options: ['Blue', 'Green'], resolving: [0, 1], blockerReason: 'which way' };
+const SERIES_ASK = { question: 'POUR-1: two questions', options: [], tickets: ['POUR-1'], series: [{ question: 'Blue?', options: ['Yes', 'No'] }] };
+
+function askKevin(db: Harness['db'], payload: Record<string, unknown>, delivered: boolean): number {
+  const ticket = typeof payload['ticket'] === 'string' ? payload['ticket'] : undefined;
+  const askId = appendEvent(db, new Redactor(), { actor: 'leon', kind: 'ask', ticket, payload });
+  if (delivered) db.prepare("INSERT INTO notices (ts, kind, ref, sent, held, text) VALUES (?, 'question', ?, 1, 0, 'x')").run(new Date().toISOString(), `ask:${askId}`);
+  return askId;
+}
+
+async function allowedAfter(db: Harness['db'], text: string, ticket: string, forwarded = false): Promise<string[]> {
+  const origin = await routedOrigin(db, text, forwarded);
+  return (['start', 'queue', 'release'] as const).filter((action) => answerAllows(origin, action, ticket));
+}
+
+test('BULLPEN-693: an order permits only what it orders, a recorded answer must settle every open question, and forwarded text permits nothing', async () => {
+  const all = ['start', 'queue', 'release'];
+  const cases: Array<[string, Array<[Record<string, unknown>, boolean]>, string, boolean, string[]]> = [
+    ['an order to start', [[APPROVING_ASK, true]], 'start POUR-1', false, ['start']],
+    ['an order to queue', [[APPROVING_ASK, true]], 'queue POUR-1', false, ['queue']],
+    ['an order to release', [[APPROVING_ASK, true]], 'release the hold on POUR-1', false, ['release']],
+    ['a recorded going-ahead answer', [[APPROVING_ASK, true]], 'yes POUR-1', false, all],
+    ['a yes nothing records', [[APPROVING_ASK, true]], 'POUR-1: accept it', false, []],
+    ['a second question', [[APPROVING_ASK, true], [SECOND_ASK, true]], 'yes POUR-1', false, []],
+    ['a later ticket question he never got', [[BOUND_ASK, true], [APPROVING_ASK, false]], 'yes POUR-1', false, []],
+    ['a later ticket question he got replaces the earlier one', [[BOUND_ASK, true], [APPROVING_ASK, true]], 'yes POUR-1', false, all],
+    ['a later question that only mentions the ticket unlocks nothing', [[BOUND_ASK, true], [QUEUE_ASK, true]], 'yes', false, []],
+    ['one answer does not settle two questions offering the same choice', [[QUEUE_ASK, true], [QUEUE_ASK, true]], 'yes', false, []],
+    ['a series is never a yes', [[SERIES_ASK, true]], 'yes POUR-1', false, []],
+    ['a forwarded order', [[APPROVING_ASK, true]], 'start POUR-1', true, []],
+    ['a forwarded yes', [[APPROVING_ASK, true]], 'yes POUR-1', true, []],
+  ];
+  for (const [name, asks, text, forwarded, expected] of cases) {
+    const h = harness();
+    for (const [payload, delivered] of asks) {
+      appendEvent(h.db, new Redactor(), { actor: 'kevin', kind: 'message', payload: {} });
+      askKevin(h.db, payload, delivered);
+    }
+    assert.deepEqual(await allowedAfter(h.db, text, 'POUR-1', forwarded), expected, name);
+  }
+});
+
+test('BULLPEN-693: an answer naming one ticket of a question leaves the others unanswered, and a finished series closes it', async () => {
+  const h = harness();
+  askKevin(h.db, QUEUE_ASK, true);
+  assert.deepEqual(await allowedAfter(h.db, 'yes POUR-1', 'POUR-1'), ['queue']);
+  assert.deepEqual(await allowedAfter(h.db, 'yes POUR-1', 'POUR-2'), []);
+  assert.deepEqual(await allowedAfter(h.db, 'sure thing', 'POUR-2'), []);
+  const finished = harness();
+  const askId = askKevin(finished.db, SERIES_ASK, true);
+  appendEvent(finished.db, new Redactor(), { actor: 'kevin', kind: 'answer', payload: { command: 'series_tap', askEventId: askId, step: 0, option: 'Yes' } });
+  assert.deepEqual(await allowedAfter(finished.db, 'and the colour', 'POUR-1'), ['start', 'queue', 'release']);
+});
+
+test('BULLPEN-693: forwarded text starts, queues and releases nothing even with no open question', async () => {
+  const h = harness();
+  h.turn.begin(await routedOrigin(h.db, 'start POUR-1', true));
+  for (const result of [await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-1', directive_id: 0 }), await call(h, 'add_to_queue', { tickets: ['POUR-1'] }), await call(h, 'release_hold', { ticket: 'POUR-1' })]) assert.match(result.text, /refused: |not added: /);
+  assert.deepEqual([h.updated, h.dispatched], [[], []]);
+});
+
+function ticketAnswersOf(h: Harness): ReturnType<typeof createTicketAnswerHandler> {
+  return createTicketAnswerHandler({ db: h.db, redactor: new Redactor(), projects: PROJECTS, workbench: h.deps.workbench as never, now: () => new Date(), recordKevinDecision: async (...decision) => { h.decided.push(decision.map(String)); return undefined; } });
+}
+
+async function kevinTypes(h: Harness, text: string): Promise<void> {
+  const origins: TurnOrigin[] = [];
+  const leon = { handle: async (_text: string, origin: TurnOrigin): Promise<string> => { origins.push(origin); return 'ok'; } };
+  await createOwnerMessageRouter({ db: h.db, redactor: new Redactor(), leon, notifier: { notify: async (): Promise<'sent'> => 'sent' }, ticketAnswers: ticketAnswersOf(h), holds: { tz: 'UTC', now: () => new Date(), lookupTicket: async () => 'exists' } })({ text, messageId: 1 });
+  const [origin] = origins;
+  assert.ok(origin, text);
+  h.turn.end();
+  h.turn.begin(origin);
+  appendEvent(h.db, new Redactor(), { actor: 'kevin', kind: 'message', payload: {} });
+}
+
+function blockedHarness(): Harness {
+  const h = harness();
+  h.setTicketStatus('blocked');
+  h.setBlocker({ cause: 'needs_review', reason: 'which way', resolutionOwner: 'user' });
+  return h;
+}
+
+test('BULLPEN-693: a yes in a topic moves nothing unless exactly one choice goes ahead and resolves', async () => {
+  const cases: Array<[string[], number[]]> = [[['Ask Sam first', 'Cancel the ticket'], [1]], [['Ask Sam first', 'Not now'], []]];
+  for (const [options, resolving] of cases) {
+    const h = blockedHarness();
+    const askId = askKevin(h.db, { ticket: 'POUR-1', question: 'POUR-1: what now?', options, resolving, blockerReason: 'which way' }, true);
+    await ticketAnswersOf(h)({ text: 'yes', askReply: { eventId: askId } }, { kind: 'kevin_telegram', messageId: 1, text: 'yes' });
+    assert.deepEqual([h.updated, h.decided], [[], []], options.join());
+  }
+});
+
+test('BULLPEN-693: a question answered by typing its choice no longer holds later orders', async () => {
+  for (const next of ['ok start it', 'start POUR-1 and POUR-2']) {
+    const h = harness();
+    askKevin(h.db, SECOND_ASK, true);
+    await kevinTypes(h, 'Blue');
+    await kevinTypes(h, next);
+    assert.match((await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-1', directive_id: 0 })).text, /^dispatched:/, next);
+  }
+});
+
+const SHIP_ASK = { ticket: 'POUR-1', question: 'POUR-1: Ship it?', options: ['Ship it', 'Not yet'], resolving: [0], blockerReason: 'which way' };
+const ORDER_ASK = { question: 'POUR-2 or POUR-1 first?', options: ['POUR-2', 'POUR-1'] };
+
+test('BULLPEN-693: a plain release order releases past a typed Not yet or another open question, and the refusal suggests one', async () => {
+  const cases: Array<[Record<string, unknown>, string | undefined, string, boolean]> = [
+    [SHIP_ASK, 'POUR-1 Not yet', 'release POUR-1', true],
+    [SHIP_ASK, 'POUR-1 Not yet', 'unblock POUR-1', true],
+    [SHIP_ASK, 'POUR-1 Not yet', 'POUR-1: accept it as is', true],
+    [ORDER_ASK, undefined, 'release POUR-1', true],
+    [ORDER_ASK, undefined, 'unblock POUR-1', true],
+    [ORDER_ASK, undefined, 'POUR-1: accept it as is', false],
+    [ORDER_ASK, undefined, 'release the hold on POUR-1', false],
+  ];
+  for (const [ask, first, text, released] of cases) {
+    const h = blockedHarness();
+    askKevin(h.db, ask, true);
+    if (first !== undefined) await kevinTypes(h, first);
+    await kevinTypes(h, text);
+    const result = (await call(h, 'release_blocked_ticket', { id: 'POUR-1', kevins_words: text })).text;
+    assert.match(result, released ? /moved to Ready/ : /e\.g\. "release POUR-1"/, text);
+  }
+});
+
 test('comment_ticket refuses tickets outside the managed projects', async () => {
   const h = harness();
   h.setTicketProject('workbench');
@@ -2470,4 +2663,11 @@ test('BULLPEN-711: a secret in Leon\'s reason for a close is redacted in off_kev
   h.setTicketStatus('needs_spec');
   await call(h, 'update_ticket', { id: 'POUR-1', version: 1, status: 'done', reason: `key ${SECRET}` });
   assert.deepEqual((h.updated.at(-1)?.[2] as Record<string, unknown> | undefined)?.['off_kevin_list'], { withdrawn: 'Leon closed it as done: key [redacted]' });
+});
+
+test('BULLPEN-693: casual yes words only ask which choice is meant, and never count as a yes nobody asked for', () => {
+  for (const said of ['ok then POUR-1', "let's do POUR-1", 'do POUR-1 then', 'yes sir POUR-1', 'ya POUR-1', '👌 POUR-1']) {
+    assert.equal(isGoAhead(said), true, said);
+    assert.equal(isBareYes(said), false, said);
+  }
 });

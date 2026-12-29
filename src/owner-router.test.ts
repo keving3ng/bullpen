@@ -209,6 +209,27 @@ test('BULLPEN-456: a tap carries the tickets its own question was about, and no 
   assert.deepEqual(origins.map((origin) => origin.kind === 'kevin_telegram' ? origin.answered?.tickets : 'none'), [['POUR-1'], ['POUR-3', 'POUR-4'], []]);
 });
 
+test('BULLPEN-693: a typed yes to Leon\'s question with several choices and no recommendation tells Leon to ask which one', async () => {
+  const cases: ReadonlyArray<readonly [string, string[], boolean, string?]> = [
+    ['two choices', ['Blue', 'Green'], true],
+    ['another bare yes', ['Blue', 'Green'], true, 'yes, go ahead'],
+    ['a thumbs-up', ['Blue', 'Green'], true, '👍'],
+    ...['ya', 'yes sir', 'ok then', "yes let's do it", '👌'].map((words): [string, string[], boolean, string] => [words, ['Blue', 'Green'], true, words]),
+    ['no listed options', [], false],
+    ['one choice goes ahead', ['Paint it', 'Not now'], false],
+  ];
+  for (const [name, options, asksWhich, text = 'yes'] of cases) {
+    const db = openDatabase(':memory:');
+    const redactor = new Redactor();
+    const heard: string[] = [];
+    const leon = { handle: async (text: string): Promise<string> => { heard.push(text); return 'ok'; } };
+    const route = createOwnerMessageRouter({ db, redactor, leon, notifier: { notify: async (): Promise<'sent'> => 'sent' }, holds: { tz: 'UTC', now: () => new Date(), lookupTicket: async () => 'exists' } });
+    appendEvent(db, redactor, { actor: 'leon', kind: 'ask', payload: { question: 'Paint the shed?', options } });
+    await route({ text, messageId: 5 });
+    assert.equal((heard[0] ?? '').includes('Ask him which one.'), asksWhich, name);
+  }
+});
+
 test('BULLPEN-456, BULLPEN-471: a typed yes carries only the question it answers into Leon\'s turn', async () => {
   const db = openDatabase(':memory:');
   const redactor = new Redactor();

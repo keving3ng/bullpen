@@ -14,6 +14,7 @@ import type { OffKevinList } from '../off-kevin-list.js';
 import type { Redactor } from '../store/redact.js';
 import type { Recommendation } from './recommended-option.js';
 import { isTypedByKevin } from './turn-context.js';
+import { isGoAhead } from './kevin-words.js';
 import type { TurnOrigin } from './turn-context.js';
 import { closeWithRecord, securityCloseRefusal } from './ticket-close.js';
 import type { ClosingStatus } from './ticket-close.js';
@@ -97,6 +98,7 @@ export const HANDOFF_OPTION = 'Hand off to my laptop agent';
 const HANDED_OFF = "the ticket is handed off to Kevin's laptop agent";
 const APPROVAL_PATTERN = /^(?:i\s+)?(?:approve|approved)(?:\s+(?:this|it|that))?(?:\s+please)?$|^(?:yes|yep|yeah|ok|okay|go ahead|go for it|do it|lgtm|ship it|sounds good)(?:\s+please)?$/;
 const PLAIN_NO_PATTERN = /^(?:no|nope)$/;
+const DECLINING_OPTION = /^(?:no|nope|nah|not|never|don['’]?t|do not)\b/i;
 const TICKET_ID_PATTERN = /\b[A-Z][A-Z0-9]*-\d+\b/gi;
 const WHOLE_TICKET_ID = /^[A-Z][A-Z0-9]*-\d+$/;
 
@@ -340,6 +342,22 @@ async function holdElsewhere(deps: TicketDecisionDeps, ticket: string, answer: T
   return { result: 'recorded', note };
 }
 
+const MAX_RECORDED_QUESTION = 500;
+const MAX_RECORDED_CHOICES = 300;
+
+function isDecision({ ask, answer }: TicketAnswer): boolean {
+  return clearlyAnswers(ask, answer, yesMeansOne(ask));
+}
+
+function recordedQuestion({ question, options, recommended }: TicketAsk): string {
+  const offered = options.length === 0 ? '' : ` Offered: ${options.map((option) => `"${option}"`).join(', ')}.`;
+  const advised = recommended === undefined ? '' : ` Recommended: "${recommended.option}".`;
+  const choices = `${offered}${advised}`;
+  if (choices.length > MAX_RECORDED_CHOICES) return question;
+  const room = MAX_RECORDED_QUESTION - choices.length;
+  return `${question.length > room ? `${question.slice(0, room - 1)}…` : question}${choices}`;
+}
+
 async function writeAnswer(deps: TicketDecisionDeps, answer: TicketAnswer, said: OffKevinList | undefined): Promise<Applied> {
   const state = await deps.workbench.getTicketState(answer.ask.ticket);
   if (!deps.projects.some((project) => project.workbenchProject === state.ticket.projectId)) {
@@ -347,7 +365,7 @@ async function writeAnswer(deps: TicketDecisionDeps, answer: TicketAnswer, said:
   }
   if (!sameBlocker(state, answer.ask.blockerReason, deps.redactor)) return resolveAnswer(deps, state, answer, said);
   const closes = answer.resolves && answer.closes !== undefined && answerRefusal(state, answer, deps) === undefined;
-  const record = async (): Promise<string | undefined> => deps.recordKevinDecision?.(state.ticket.id, answer.ask.question, answer.answer, closes);
+  const record = async (): Promise<string | undefined> => (isDecision(answer) ? deps.recordKevinDecision?.(state.ticket.id, recordedQuestion(answer.ask), answer.answer, closes) : undefined);
   if (closes) {
     const unrecorded = await record();
     return { ...await resolveAnswer(deps, state, answer, said), unrecorded };
@@ -525,6 +543,7 @@ export function answerFromTyped(db: DatabaseSync, text: string, now: Date): Tick
   if (reply === '') return undefined;
   const generic = APPROVAL_PATTERN.test(reply) || PLAIN_NO_PATTERN.test(reply);
   if (generic && !found.named) return undefined;
+  if (yesLeavesChoiceOpen(ask, text)) return undefined;
   const index = matchingOption(ask.options, withoutTicket(text, ask.ticket));
   if (APPROVAL_PATTERN.test(reply) && !yesAgrees(ask, index)) return undefined;
   if (index >= 0) return optionAnswer(ask, 'typed', ask.options[index] ?? reply, index, ask.resolving.includes(index));
@@ -544,7 +563,7 @@ export interface KevinReply {
   askReply?: { eventId: number };
 }
 
-function yesAgrees(ask: TicketAsk, matched: number): boolean {
+function yesAgrees(ask: Choice, matched: number): boolean {
   if (ask.recommended === undefined) return true;
   const { option } = ask.recommended;
   const index = ask.options.indexOf(option);
@@ -558,12 +577,55 @@ export function answerFromReply(db: DatabaseSync, eventId: number, text: string,
   if (ask === undefined || words === '' || !isOpen(db, ask, now) || isWithdrawn(db, ask)) return undefined;
   const index = matchingOption(ask.options, words);
   if (index < 0 && words.includes('?') && approvingOptions(ask).length === 0) return undefined;
+  if (yesLeavesChoiceOpen(ask, words)) return undefined;
   const against = APPROVAL_PATTERN.test(normalize(withoutTicket(words, ask.ticket))) && !yesAgrees(ask, index);
   if (against) return optionAnswer(ask, 'typed', words, undefined, false);
   if (index >= 0) return optionAnswer(ask, 'typed', ask.options[index] ?? words, index, ask.resolving.includes(index));
   const clearYes = !words.includes('?') && APPROVAL_PATTERN.test(normalize(withoutTicket(words, ask.ticket)));
   const closes = !words.includes('?') && (closingStatus(words, ask.ticket) !== undefined || clearYes);
   return optionAnswer(ask, 'typed', words, undefined, closes);
+}
+
+type Choice = Pick<TicketAsk, 'ticket' | 'options' | 'closing' | 'recommended' | 'resolving'>;
+
+function choicesGoingAhead({ ticket, options, closing }: Choice): string[] {
+  return options.filter((option, index) => closing[index] === undefined && closingStatus(option, ticket) === undefined && !isHoldOption(option) && !DECLINING_OPTION.test(option) && option !== HANDOFF_OPTION);
+}
+
+export function choicesAYesMayMean(ask: Choice): string[] {
+  return choicesGoingAhead(ask).filter((option) => ask.resolving.includes(ask.options.indexOf(option)));
+}
+
+function yesMeansOne(ask: Choice): boolean {
+  if (ask.options.length === 0) return true;
+  const meant = choicesAYesMayMean(ask);
+  if (meant.length !== 1) return false;
+  return ask.recommended === undefined ? choicesGoingAhead(ask).length === 1 : (meant[0] === ask.recommended.option && yesAgrees(ask, -1));
+}
+
+function clearlyAnswers({ ticket, options }: Pick<TicketAsk, 'ticket' | 'options'>, text: string, yesIsClear: boolean): boolean {
+  const words = withoutTicket(text, ticket);
+  if (options.includes(text) || matchingOption(options, words) >= 0) return true;
+  if (text.includes('?')) return false;
+  if (PLAIN_NO_PATTERN.test(normalize(words)) || closingStatus(text, ticket) !== undefined) return true;
+  return yesIsClear && isGoAhead(text);
+}
+
+export function yesLeavesChoiceOpen(ask: Choice, text: string): boolean {
+  const { ticket, options, recommended } = ask;
+  if (recommended !== undefined || options.length === 0 || text.includes('?')) return false;
+  const reply = normalize(ticket === '' ? text : withoutTicket(text, ticket));
+  if (!isGoAhead(text) || matchingOption(options, reply) >= 0) return false;
+  return !yesMeansOne(ask);
+}
+
+export function unclearReply(db: DatabaseSync, eventId: number, text: string, now: Date): TicketAsk | undefined {
+  const ask = storedTicketAsk(db, eventId);
+  return ask !== undefined && isStillOpen(db, eventId, now) && yesLeavesChoiceOpen(ask, text) ? ask : undefined;
+}
+
+export function typedTicketAsk(db: DatabaseSync, text: string, now: Date): TicketAsk | undefined {
+  return askForTyped(db, openTicketAsks(db, now).filter((ask) => !isWithdrawn(db, ask)), text)?.ask;
 }
 
 function approvingOptions(ask: TicketAsk): number[] {
