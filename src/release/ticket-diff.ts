@@ -2,6 +2,7 @@ import { join } from 'node:path';
 import { SEED_REPO_NAME } from '../coordinator/guarded-push.js';
 import type { GitRunner } from '../coordinator/worktree.js';
 import { MAX_REVIEW_DIFF_CHARS } from '../selfdeploy/reviewer.js';
+import { joinedCopies } from './join-copies.js';
 import { releaseTickets } from './plan.js';
 
 const MAIN_REF = 'refs/heads/main';
@@ -21,9 +22,10 @@ export async function runInSeed(git: GitRunner, repo: string, args: readonly str
 export async function commitsNaming(git: GitRunner, seedDir: string, ticket: string): Promise<string[]> {
   const repo = join(seedDir, SEED_REPO_NAME);
   const log = await runInSeed(git, repo, ['log', '--reverse', '--format=%H%x00%s', MAIN_REF]);
+  const copies = await joinedCopies((args) => runInSeed(git, repo, args), MAIN_REF);
   return log.split('\n').flatMap((line) => {
     const [sha = '', subject = ''] = line.split(FIELD_SEPARATOR);
-    return releaseTickets([subject]).includes(ticket) ? [sha] : [];
+    return !copies.has(sha) && releaseTickets([subject]).includes(ticket) ? [sha] : [];
   });
 }
 

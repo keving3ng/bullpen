@@ -1079,6 +1079,7 @@ test('BULLPEN-678: a trace never overrides a reviewer finding it cannot place, a
 test('BULLPEN-678: rolling a partial release back stays rolled back until something new lands, and then keeps the held change out', async () => {
   const options: Setup = { outcomes: [blockedOn(['BULLPEN-95'])], subjects: [...SUBJECTS] };
   const h = setup(options);
+  h.clock.head = shaOf(SUBJECTS.length - 1);
   await h.beats(1);
   h.clock.base = CANDIDATE;
   await h.beats(1);
@@ -1089,6 +1090,19 @@ test('BULLPEN-678: rolling a partial release back stays rolled back until someth
   h.clock.head = 'e'.repeat(40);
   await h.beats(1);
   assert.equal(h.candidates[1]?.held.includes('BULLPEN-95'), true);
+});
+
+test('BULLPEN-678: once live has moved past a partial release, what it held is not held again', async () => {
+  const options: Setup = { outcomes: [blockedOn(['BULLPEN-95'])], subjects: [...SUBJECTS] };
+  const h = setup(options);
+  await h.beats(1);
+  h.clock.base = CANDIDATE;
+  await h.beats(1);
+  h.clock.base = '7'.repeat(40);
+  h.clock.head = 'e'.repeat(40);
+  options.subjects = ['BULLPEN-96: next'];
+  await h.beats(1);
+  assert.deepEqual([h.candidates.length, h.runs.at(-1)?.selfDeployEnv['BULLPEN_TICKET_TITLE']], [1, releaseTitle(['BULLPEN-96'])]);
 });
 
 test('BULLPEN-678: a second test failure that passes alone stops counting as chance, and smaller releases are tried', async () => {
@@ -1116,8 +1130,9 @@ test('BULLPEN-678: until Manta accepts release branches no release is traced', a
 test('BULLPEN-201 (decision 6): a reviewer block on one ticket holds only its change: a candidate without it ships at once and closes the rest, main is joined unchanged, and the held work ships next', async () => {
   const options: Setup = { outcomes: [blockedOn(['BULLPEN-95'])], subjects: [...SUBJECTS] };
   const h = setup(options);
+  h.clock.head = shaOf(SUBJECTS.length - 1);
   await h.beats(1);
-  assert.deepEqual(h.candidates, [{ releaseId: h.candidates[0]?.releaseId, expectedHead: HEAD, base: BASE, held: ['BULLPEN-95'], alreadyLive: [] }]);
+  assert.deepEqual(h.candidates, [{ releaseId: h.candidates[0]?.releaseId, expectedHead: shaOf(SUBJECTS.length - 1), base: BASE, held: ['BULLPEN-95'], alreadyLive: [] }]);
   assert.equal(h.runs.length, 2, 'the candidate is retested and reviewed in the same beat');
   assert.equal(h.pacerAsks.length, 2, 'the candidate asks the pacer for its own credential (reviewer finding)');
   assert.equal(h.runs[1]?.bundlePath, CANDIDATE_BUNDLE);

@@ -59,7 +59,8 @@ import { cutCredentialShapes } from '../web/client-json.js';
 import { MAX_REWORK_RUNS, recordRework, reworkRuns } from './rework.js';
 import { unreachableItems, withoutUnreachableItems } from '../selfdeploy/unreachable.js';
 import { unreachableNote, unreachableTicket } from './unreachable-ticket.js';
-import { CandidateRefused, JOIN_SUBJECT, MainMoved } from './candidate.js';
+import { CandidateRefused, MainMoved } from './candidate.js';
+import { JOIN_SUBJECT } from './join-copies.js';
 import { fallbackHolds, findingLocations } from './fallback.js';
 import type { Candidate } from './candidate.js';
 import { filesDigest } from './culprit.js';
@@ -414,7 +415,8 @@ function blamedTickets(output: string): string[] {
 
 function unreworked(commits: readonly MainCommit[], of: string, held: readonly string[]): string[] {
   const at = commits.findIndex((commit) => commit.sha === of);
-  const after = at === -1 ? [] : commits.slice(at + 1);
+  if (at === -1) return [];
+  const after = commits.slice(at + 1);
   return held.filter((id) => !after.some((commit) => releaseTickets([commit.subject]).includes(id)));
 }
 
@@ -1552,7 +1554,7 @@ export class ReleaseJob {
   private async noteHeldOnAGuess(row: ReleaseRow, held: readonly string[]): Promise<void> {
     for (const id of held) {
       try {
-        await this.deps.workbench.comment(id, 'Bullpen released without this change this time, to get the rest out after a refusal that named no ticket. It is not blamed: it goes in the next release, and there is nothing to fix.');
+        await this.deps.workbench.comment(id, 'Bullpen released without this change this time, to get the rest out after a refusal that named no ticket. It is not blamed: it goes out with the next change that lands, and there is nothing to fix.');
       } catch (error) {
         this.event('error', { stage: 'release_held_comment', release: row.id, ticket: id, message: errorMessage(error) });
       }
