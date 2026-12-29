@@ -902,6 +902,17 @@ test('BULLPEN-417, BULLPEN-704: a ready release gets its look before the timed b
   }
 });
 
+test('BULLPEN-608: each scheduled heartbeat looks for releases made elsewhere, and a failure there does not stop the beat', async () => {
+  const h = harness();
+  let looks = 0;
+  h.deps.observeReleases = async () => {
+    looks += 1;
+    throw new Error('store is busy');
+  };
+  const result = await createHeartbeatRunners(h.deps).heartbeat({ id: 1, name: 'heartbeat', kind: 'heartbeat', schedule: 'every 30m', prompt: '', delivery: 'none', active: true, directiveId: undefined, lastFireAt: undefined }, DAYTIME_NOW);
+  assert.deepEqual([looks, result, errorEventCount(h.db)], [1, 'ok', 1]);
+});
+
 test('BULLPEN-704: events close together start ready work of every repo once, with no model call and no look at the release (BULLPEN-497)', async () => {
   const h = harness();
   const spy = withDispatcher(h);

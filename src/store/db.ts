@@ -303,6 +303,11 @@ CREATE TABLE IF NOT EXISTS session_totals (
   model_usage TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS observed_releases (
+  project TEXT PRIMARY KEY,
+  release_id TEXT NOT NULL,
+  commit_sha TEXT NOT NULL
+);
 -- BULLPEN-219: Claude usage rows for Workbench, one per session and ticket; posted_at NULL until Workbench took it,
 -- refused_at set when Workbench read the row and will never take it
 -- (src/usage/usage-rows.ts). ticket_id NULL is work with no ticket (Workbench's unattributed bucket).

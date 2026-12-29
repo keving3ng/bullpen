@@ -638,6 +638,14 @@ export function createWorkbenchLiveRecorder(opts: WorkbenchClientOptions): LiveR
   };
 }
 
+export type ObservedReleaseRecorder = (record: { projectId: string; commitSha: string; releaseId: string; covers: readonly string[] }) => Promise<void>;
+
+export function createWorkbenchObservedRecorder(opts: WorkbenchClientOptions): ObservedReleaseRecorder {
+  return async ({ projectId, commitSha, releaseId, covers }) => {
+    await workbenchRequest(opts, 'POST', '/api/live-releases', { project_id: projectId, commit_sha: commitSha, release_id: releaseId, covers, observed_from: 'keg' });
+  };
+}
+
 export type WorkbenchDocumentState = WorkbenchDocumentRef & { status: string };
 
 export function createWorkbenchDocumentReader(opts: WorkbenchClientOptions): (id: string) => Promise<WorkbenchDocumentState> {
