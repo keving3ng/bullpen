@@ -13,14 +13,16 @@ const RELEASE_INSTRUCTION = new RegExp(
   `^${LEAD}(?:(?:release|unblock|unhold|un hold|resume) ${IDS}|(?:release|lift|remove) (?:the )?hold (?:on|from) ${IDS}|take ${IDS} off (?:of )?hold)${NOW}$`,
 );
 
+const NOT_HOLDING = /\b(?:no longer|no more|off hold|going|moving|running)\b/i;
+
 function reholdInstruction(ticket: string): RegExp {
-  return new RegExp(String.raw`^(?:please )?(?:hold|pause|keep) ${ticket}(?![\w-])`, 'i');
+  return new RegExp(String.raw`^(?:please )?(?:(?:hold|pause) ${ticket}|keep ${ticket} (?:on hold|held|paused))(?![\w-])`, 'i');
 }
 
 function instructs(text: string, action: UnaskedAction, ticket: string): boolean {
-  if (action === 'rehold') return reholdInstruction(ticket).test(text.trim());
+  if (action === 'rehold') return !NOT_HOLDING.test(text) && reholdInstruction(ticket).test(text.trim());
   if (negatesOrDefers(text)) return false;
-  if (isStartInstruction(text, ticket)) return true;
+  if (action !== 'release' && isStartInstruction(text, ticket)) return true;
   if (action === 'queue') return QUEUE_INSTRUCTION.test(idsAsTokens(text));
   return action === 'release' && RELEASE_INSTRUCTION.test(idsAsTokens(text));
 }

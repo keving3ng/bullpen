@@ -634,6 +634,7 @@ test('BULLPEN-211: only Kevin\'s typed message or tap adds tickets from outside 
     [{ kind: 'kevin_telegram', messageId: 12, text: 'put pour 21 in the queue' }, 'POUR-21: added'],
     [{ kind: 'kevin_telegram', messageId: 13, text: 'add POUR-20 to the queue' }, 'POUR-21: not added: Kevin\'s message did not say to queue this ticket by its id'],
     [{ kind: 'kevin_telegram', messageId: 14, text: '"queue POUR-21"' }, 'POUR-21: not added: Kevin\'s message did not say to queue this ticket by its id'],
+    [{ kind: 'kevin_telegram', messageId: 17, text: 'add POUR-21' }, 'POUR-21: not added: Kevin\'s message did not say to queue this ticket by its id'],
     [{ kind: 'kevin_telegram', messageId: 15, text: 'add POUR-21 to the notes' }, 'POUR-21: not added: Kevin\'s message did not say to queue this ticket by its id'],
     [{ kind: 'kevin_telegram', messageId: 16, text: 'add POUR-20 & POUR-21 to queue' }, 'POUR-21: added'],
     [{ kind: 'kevin_telegram', messageId: 3, text: 'Add to the queue', tapped: true, answered: { tickets: ['POUR-21'], offer }, outsideAnswer: 'Add to the queue' }, 'POUR-21: added'],
@@ -2015,7 +2016,7 @@ test('in Kevin\'s turn hold_ticket holds (with until) and release_hold releases,
   assert.ok(hold?.untilIso !== undefined && new Date(hold.untilIso).getTime() > Date.now());
   assert.match((await call(h, 'release_hold', { ticket: 'VIVI-73' })).text, /^refused: Kevin's answer did not say to release it/, 'BULLPEN-731: a message that does not say to release it');
   h.turn.end();
-  for (const text of ['thanks', 'release VIVI-74, VIVI-73 stays', 'VIVI-73 looks good']) {
+  for (const text of ['thanks', 'release VIVI-74, VIVI-73 stays', 'VIVI-73 looks good', 'stop, release VIVI-73', 'start VIVI-73']) {
     h.turn.begin({ kind: 'kevin_telegram', messageId: 6, text });
     assert.match((await call(h, 'release_hold', { ticket: 'VIVI-73' })).text, /^refused: Kevin's answer did not say to release it/, `BULLPEN-731: ${text}`);
     h.turn.end();
@@ -2132,7 +2133,7 @@ test('Leon may replace his own hold in Kevin\'s turn', async () => {
   const h = harness();
   h.setTicketProject('vivi');
   placeHold(h.db, new Redactor(), { ticket: 'VIVI-73', reason: 'first', actor: 'leon', until: undefined, now: new Date() });
-  for (const text of ['thanks', 'VIVI-73 looks good', "don't hold VIVI-73", 'hold VIVI-74, VIVI-73 is fine']) {
+  for (const text of ['thanks', 'VIVI-73 looks good', "don't hold VIVI-73", 'hold VIVI-74, VIVI-73 is fine', 'hold VIVI-730, VIVI-73 is fine', 'keep VIVI-73 going', 'hold VIVI-73 no longer']) {
     h.turn.begin({ kind: 'kevin_telegram', messageId: 9, text });
     assert.match((await call(h, 'hold_ticket', { ticket: 'VIVI-73', reason: 'shorter', until: '00:01' })).text, /^refused: .*type "hold VIVI-73"/, `BULLPEN-731: ${text}`);
     h.turn.end();
