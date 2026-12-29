@@ -2762,6 +2762,29 @@ test('BULLPEN-583: a confirmed ticket is dropped when Kevin holds, is asked abou
   assert.deepEqual(confirmedIn(near.records), ['BULLPEN-127', 'BULLPEN-94', 'BULLPEN-95'], 'BULLPEN-583: a longer ticket code is another ticket');
 });
 
+test('BULLPEN-729: all 20 eligible tickets of a release are judged, and one skipped for time says it was not reached', async () => {
+  const ids = Array.from({ length: 20 }, (_, index) => `BULLPEN-${index + 201}`);
+  const large = (): Setup => ({ subjects: ids.map((id) => `${id}: change`), tickets: Object.fromEntries(ids.map((id) => [id, WAITING])) });
+  const all = setup(large());
+  await all.beats(3);
+  assert.deepEqual([confirmedIn(all.records), all.updates], [ids, []]);
+
+  const slow = setup({
+    ...large(),
+    judge: async ({ ticket: id, shipped }) => {
+      if (id === ids[5]) slow.clock.now = new Date(slow.clock.now.getTime() + HOUR_MS);
+      return id === ids[0] ? undefined : [...shipped];
+    },
+  });
+  await slow.beats(3);
+  const reasons = new Map(slow.updates.map(({ id, patch }) => [id, JSON.stringify(patch['blocker'])]));
+  const notReached = ids.filter((id) => /this ticket was not reached/.test(reasons.get(id) ?? ''));
+  assert.match(reasons.get(ids[0] ?? '') ?? '', /no second agent confirmed this ticket is finished/);
+  assert.ok(notReached.includes(ids[19] ?? ''), 'the last ticket is left when the time runs out');
+  for (const id of notReached) assert.doesNotMatch(reasons.get(id) ?? '', /no second agent confirmed/, id);
+  assert.deepEqual([...confirmedIn(slow.records), ...notReached, ids[0]].sort(), ids, 'each ticket is confirmed, refused or not reached');
+});
+
 test('BULLPEN-609: a main that cannot be read never blocks the release record', async () => {
   const h = setup({ landedAt: async () => { throw new Error('no main'); } });
   await h.beats(3);

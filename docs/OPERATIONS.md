@@ -835,8 +835,9 @@ verified-done path accepts a proof the worker wrote itself. Once a release is li
 tools (`src/release/judge.ts`) reads each trusted waiting ticket and the diff of every commit on main that names it,
 both fenced as untrusted. It confirms only an exact yes. All of those commits must be live and at least one must be in
 this release. What those commits added must still be in the same file at the release head, and what they removed
-must still be gone, line for line; if not, or if there is no line or file to check, it is not confirmed. Over-long, binary, dotfile, unreadable, failed or timed-out work is not confirmed, and at most 12 tickets
-are judged per release, within 5 minutes in all; what is left then goes to Leon. Never confirmed: a security or held
+must still be gone, line for line; if not, or if there is no line or file to check, it is not confirmed. Over-long, binary, dotfile, unreadable, failed or timed-out work is not confirmed. Every
+eligible ticket is judged, four at a time, within 5 minutes in all; one left when the time ends goes to Leon, and its
+reason says it was not reached (BULLPEN-729). Never confirmed: a security or held
 ticket, a wait Kevin owns, a ticket whose text or labels someone other than its authenticated creator edited last, one
 whose work_type an agent changed, and a ticket Kevin has acted on, named in a message or been asked about in Bullpen (a
 tap that only approves starting it does not count). Just before the record is sent

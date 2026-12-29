@@ -12,10 +12,15 @@ import { releasedCommits } from './store.js';
 import { isKevinsBlocker } from '../kevin-hold.js';
 import type { ReleaseRow } from './store.js';
 
-const MAX_JUDGED_TICKETS = 12;
+const JUDGED_AT_ONCE = 4;
 const JUDGING_LIMIT_MS = 5 * 60_000;
-const JUDGING_OVER = 'the time allowed for judging this release ran out before this ticket';
+const JUDGING_OVER = 'the time allowed for judging this release ran out before this ticket was judged';
 const SECURITY_WORD = 'security';
+
+export interface Judgement {
+  confirmed: ConfirmedTickets;
+  notReached: string[];
+}
 
 export interface ConfirmDeps {
   db: DatabaseSync;
@@ -77,7 +82,6 @@ async function stateIfEligible(deps: ConfirmDeps, ticket: string): Promise<Ticke
 async function eligibleTickets(deps: ConfirmDeps, tickets: readonly string[]): Promise<Array<[string, AskedTicket]>> {
   const eligible: Array<[string, AskedTicket]> = [];
   for (const ticket of tickets) {
-    if (eligible.length === MAX_JUDGED_TICKETS) break;
     const state = await stateIfEligible(deps, ticket);
     const asked = state === undefined ? undefined : askedOf(state.ticket);
     if (asked !== undefined) eligible.push([ticket, asked]);
@@ -85,39 +89,49 @@ async function eligibleTickets(deps: ConfirmDeps, tickets: readonly string[]): P
   return eligible;
 }
 
-async function confirmedIn(deps: ConfirmDeps, judge: CloseJudge, common: Pick<JudgeRequest, 'seedDir' | 'head' | 'shipped' | 'released'>, eligible: ReadonlyArray<[string, AskedTicket]>): Promise<ConfirmedTickets> {
-  const confirmed: ConfirmedTickets = {};
+async function judgeInTime(deps: ConfirmDeps, judge: CloseJudge, common: Pick<JudgeRequest, 'seedDir' | 'head' | 'shipped' | 'released'>, eligible: ReadonlyArray<[string, AskedTicket]>): Promise<Judgement> {
   const deadline = deps.now().getTime() + JUDGING_LIMIT_MS;
-  for (const [ticket, asked] of eligible) {
-    const left = deadline - deps.now().getTime();
-    if (left <= 0) {
-      deps.warn(ticket, JUDGING_OVER);
-      continue;
+  const rulings = new Map<string, string[] | undefined>();
+  const queue = [...eligible];
+  const judgeFromQueue = async (): Promise<void> => {
+    for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
+      const left = deadline - deps.now().getTime();
+      if (left <= 0) return;
+      const [ticket, asked] = next;
+      const ruling = await withTimeoutFallback(judge({ ...common, ticket, asked }).then((commits) => ({ commits })), left, undefined);
+      if (ruling !== undefined) rulings.set(ticket, ruling.commits);
     }
-    const commits = await withTimeoutFallback(judge({ ...common, ticket, asked }), left, undefined);
+  };
+  await Promise.all(Array.from({ length: JUDGED_AT_ONCE }, judgeFromQueue));
+  const confirmed: ConfirmedTickets = {};
+  for (const [ticket, asked] of eligible) {
+    const commits = rulings.get(ticket);
     if (commits !== undefined) confirmed[ticket] = { commits, asked };
   }
-  return confirmed;
+  const notReached = eligible.map(([ticket]) => ticket).filter((ticket) => !rulings.has(ticket));
+  for (const ticket of notReached) deps.warn(ticket, JUDGING_OVER);
+  return { confirmed, notReached };
 }
 
-async function judgeAll(deps: ConfirmDeps, judge: CloseJudge, row: ReleaseRow, eligible: ReadonlyArray<[string, AskedTicket]>): Promise<ConfirmedTickets> {
+async function judgeAll(deps: ConfirmDeps, judge: CloseJudge, row: ReleaseRow, eligible: ReadonlyArray<[string, AskedTicket]>): Promise<Judgement> {
   const bundle = await deps.mainBundle();
   try {
-    return await confirmedIn(deps, judge, { seedDir: bundle.dir, head: row.head, shipped: new Set([row.head, ...row.commits]), released: releasedCommits(deps.db) }, eligible);
+    return await judgeInTime(deps, judge, { seedDir: bundle.dir, head: row.head, shipped: new Set([row.head, ...row.commits]), released: releasedCommits(deps.db) }, eligible);
   } finally {
     deps.removeBundle(bundle);
   }
 }
 
-export async function confirmTickets(deps: ConfirmDeps, row: ReleaseRow): Promise<ConfirmedTickets> {
+export async function confirmTickets(deps: ConfirmDeps, row: ReleaseRow): Promise<Judgement> {
   const { judge } = deps;
-  if (judge === undefined) return {};
+  if (judge === undefined) return { confirmed: {}, notReached: [] };
+  const eligible = await eligibleTickets(deps, row.closable);
+  if (eligible.length === 0) return { confirmed: {}, notReached: [] };
   try {
-    const eligible = await eligibleTickets(deps, row.closable);
-    return eligible.length === 0 ? {} : await judgeAll(deps, judge, row, eligible);
+    return await judgeAll(deps, judge, row, eligible);
   } catch (error) {
     deps.warn(undefined, errorMessage(error));
-    return {};
+    return { confirmed: {}, notReached: eligible.map(([ticket]) => ticket) };
   }
 }
 

@@ -1771,9 +1771,10 @@ export class ReleaseJob {
   private async shipped(row: ReleaseRow, selfDeployId: string, releaseId: string, status: SelfDeployStatus): Promise<void> {
     const { deps } = this;
     const outcome: CloseOutcome = { closed: [], skipped: [], failed: [] };
-    const confirmed = await confirmTickets(this.confirmDeps(row), row);
+    const { confirmed, notReached } = await confirmTickets(this.confirmDeps(row), row);
     const live = `Bullpen's release ${releaseId} (self-deploy ${selfDeployId}) is live at ${row.head}, but`;
-    await handUnconfirmedToReview(this.settleDeps(), row.closable.filter((id) => !Object.hasOwn(confirmed, id)), `${live} no second agent confirmed this ticket is finished, so it was not closed.`, outcome);
+    await handUnconfirmedToReview(this.settleDeps(), row.closable.filter((id) => !Object.hasOwn(confirmed, id) && !notReached.includes(id)), `${live} no second agent confirmed this ticket is finished, so it was not closed.`, outcome);
+    await handUnconfirmedToReview(this.settleDeps(), notReached, `${live} this ticket was not reached: checking the release ended before a second agent could judge it, so it was not closed.`, outcome);
     const closeTriesLeft = row.closeAttempts + 1 < MAX_CLOSE_ATTEMPTS;
     if (outcome.failed.length > 0 && closeTriesLeft) {
       countCloseAttempt(deps.db, row.id);
