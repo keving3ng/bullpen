@@ -2255,6 +2255,51 @@ test('BULLPEN-693: a go-ahead that does not pick among an open question\'s choic
   }
 });
 
+async function routedOrigin(db: Harness['db'], text: string): Promise<TurnOrigin> {
+  const origins: TurnOrigin[] = [];
+  const leon = { handle: async (_text: string, origin: TurnOrigin): Promise<string> => { origins.push(origin); return 'ok'; } };
+  await createOwnerMessageRouter({ db, redactor: new Redactor(), leon, notifier: { notify: async (): Promise<'sent'> => 'sent' }, holds: { tz: 'UTC', now: () => new Date(), lookupTicket: async () => 'exists' } })({ text, messageId: 1 });
+  const [origin] = origins;
+  assert.ok(origin, text);
+  return origin;
+}
+
+async function assertNothingMoves(ticket: string | undefined, payload: Record<string, unknown>, text: string, status: string, label: string): Promise<void> {
+  const h = harness();
+  h.setTicketStatus(status);
+  if (status === 'blocked') h.setBlocker({ cause: 'needs_review', reason: 'which way', resolutionOwner: 'user' });
+  appendEvent(h.db, new Redactor(), { actor: 'leon', kind: 'ask', ticket, payload });
+  h.turn.begin(await routedOrigin(h.db, text));
+  const results = [
+    await call(h, 'release_blocked_ticket', { id: 'POUR-1', kevins_words: text }),
+    await call(h, 'release_hold', { ticket: 'POUR-1' }),
+    await call(h, 'add_to_queue', { tickets: ['POUR-1'] }),
+    await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-1', directive_id: 0 }),
+  ];
+  for (const result of results) assert.doesNotMatch(result.text, /: added|^dispatched:|moved to Ready/, label);
+  assert.deepEqual([h.updated, h.comments, h.dispatched], [[], [], []], label);
+}
+
+test('BULLPEN-693: a reply that does not clearly answer an open question permits no start, queue or release', async () => {
+  const stored = { ticket: 'POUR-1', question: 'POUR-1: Ship it?', options: ['Not yet', 'Ship it'], resolving: [1], blockerReason: 'which way', recommended: { option: 'Not yet', reason: 'Too soon.' } };
+  const loose = { question: 'Ship POUR-1?', options: ['Not yet', 'Ship it'], tickets: ['POUR-1'], recommended: { option: 'Not yet', reason: 'Too soon.' } };
+  const twoWays = { ticket: 'POUR-1', question: 'POUR-1: Blue or green?', options: ['Blue', 'Green'], resolving: [0, 1], blockerReason: 'which way' };
+  const asks: [string, string | undefined, Record<string, unknown>][] = [['recommends not yet', 'POUR-1', stored], ['loose, recommends not yet', undefined, loose], ['two choices', 'POUR-1', twoWays]];
+  const replies = ['POUR-1: accept it', 'POUR-1: release it', 'go ahead with POUR-1', 'POUR-1 go', 'yes, go ahead with POUR-1', 'absolutely POUR-1', 'absolutely', 'release it', 'sure thing, do that one', 'cancel POUR-1', 'POUR-1 done'];
+  for (const [name, ticket, payload] of asks) {
+    for (const [text, status] of replies.flatMap((reply) => [[reply, 'blocked'], [reply, 'ready']] as const)) {
+      await assertNothingMoves(ticket, payload, text, status, `${name}: ${text}: ${status}`);
+    }
+  }
+  const approving = { ticket: 'POUR-1', question: 'POUR-1: Ship it?', options: ['Ship it', 'Not yet'], resolving: [0], blockerReason: 'which way', recommended: { option: 'Ship it', reason: 'Ready.' } };
+  for (const text of ['POUR-1: accept it', 'yes POUR-1', 'start POUR-1', 'release the hold on POUR-1', 'queue POUR-1']) {
+    const h = harness();
+    appendEvent(h.db, new Redactor(), { actor: 'leon', kind: 'ask', ticket: 'POUR-1', payload: approving });
+    const origin = await routedOrigin(h.db, text);
+    assert.equal(origin.kind === 'kevin_telegram' && origin.unanswered !== undefined, false, text);
+  }
+});
+
 test('comment_ticket refuses tickets outside the managed projects', async () => {
   const h = harness();
   h.setTicketProject('workbench');

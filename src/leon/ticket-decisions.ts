@@ -346,10 +346,7 @@ const MAX_RECORDED_QUESTION = 500;
 const MAX_RECORDED_CHOICES = 300;
 
 function isDecision({ ask, answer }: TicketAnswer): boolean {
-  if (ask.options.includes(answer) || matchingOption(ask.options, withoutTicket(answer, ask.ticket)) >= 0) return true;
-  if (answer.includes('?')) return false;
-  if (ask.options.length === 0 || !isGoAhead(answer)) return true;
-  return ask.recommended === undefined ? !yesLeavesChoiceOpen(ask, answer) : yesAgrees(ask, -1);
+  return clearlyAnswers(ask, answer, yesMeansOne(ask));
 }
 
 function recordedQuestion({ question, options, recommended }: TicketAsk): string {
@@ -566,7 +563,7 @@ export interface KevinReply {
   askReply?: { eventId: number };
 }
 
-function yesAgrees(ask: TicketAsk, matched: number): boolean {
+function yesAgrees(ask: Choice & Pick<TicketAsk, 'resolving'>, matched: number): boolean {
   if (ask.recommended === undefined) return true;
   const { option } = ask.recommended;
   const index = ask.options.indexOf(option);
@@ -591,12 +588,35 @@ export function answerFromReply(db: DatabaseSync, eventId: number, text: string,
 
 type Choice = Pick<TicketAsk, 'ticket' | 'options' | 'closing' | 'recommended'>;
 
-export function yesLeavesChoiceOpen({ ticket, options, closing, recommended }: Choice, text: string): boolean {
+function choicesGoingAhead({ ticket, options, closing }: Choice): string[] {
+  return options.filter((option, index) => closing[index] === undefined && closingStatus(option, ticket) === undefined && !isHoldOption(option) && !DECLINING_OPTION.test(option) && option !== HANDOFF_OPTION);
+}
+
+export function yesMeansOne(ask: Choice & Pick<TicketAsk, 'resolving'>): boolean {
+  if (ask.options.length === 0) return true;
+  return ask.recommended === undefined ? choicesGoingAhead(ask).length === 1 : yesAgrees(ask, -1);
+}
+
+type Offered = Pick<TicketAsk, 'ticket' | 'options'>;
+
+export function picksOrAgrees({ ticket, options }: Offered, text: string, yesIsClear: boolean): boolean {
+  const words = ticket === '' ? text : withoutTicket(text, ticket);
+  if (options.includes(text) || matchingOption(options, words) >= 0) return true;
+  return yesIsClear && isGoAhead(text);
+}
+
+function clearlyAnswers(ask: Offered, text: string, yesIsClear: boolean): boolean {
+  if (picksOrAgrees(ask, text, yesIsClear)) return true;
+  if (text.includes('?')) return false;
+  return PLAIN_NO_PATTERN.test(normalize(withoutTicket(text, ask.ticket))) || closingStatus(text, ask.ticket) !== undefined;
+}
+
+export function yesLeavesChoiceOpen(ask: Choice, text: string): boolean {
+  const { ticket, options, recommended } = ask;
   if (recommended !== undefined || options.length === 0 || text.includes('?')) return false;
   const reply = normalize(ticket === '' ? text : withoutTicket(text, ticket));
   if (!isGoAhead(text) || matchingOption(options, reply) >= 0) return false;
-  const goingAhead = options.filter((option, index) => closing[index] === undefined && closingStatus(option, ticket) === undefined && !isHoldOption(option) && !DECLINING_OPTION.test(option) && option !== HANDOFF_OPTION);
-  return goingAhead.length !== 1;
+  return choicesGoingAhead(ask).length !== 1;
 }
 
 export function unclearReply(db: DatabaseSync, eventId: number, text: string, now: Date): TicketAsk | undefined {

@@ -20,14 +20,26 @@ function plain(text: string): string {
 }
 
 const LEAD = String.raw`(?:(?:yes|yep|yeah|ok|okay|sure) )?(?:please )?(?:go ahead and )?`;
-const START_VERB = String.raw`(?:start|run|dispatch|begin|kick off|pick up|work on|go ahead with)(?: (?:on|work on))?`;
+const PLAIN_START_VERB = String.raw`start|run|dispatch|begin|kick off|pick up|work on`;
+const START_VERB = String.raw`(?:${PLAIN_START_VERB}|go ahead with)(?: (?:on|work on))?`;
 const NOW = String.raw`(?: (?:now|right now|immediately|today))?(?: please)?`;
 const USAGE = String.raw`(?: (?:anyway|regardless|despite|ignore|ignoring|override)(?: (?:of|the|usage|limits?|warnings?|weekly|daily|cap|pace))*)?`;
 const START_INSTRUCTION = new RegExp(
   `^(?:${LEAD}${START_VERB} ${ID_TOKEN}${NOW}${USAGE}${NOW}|${ID_TOKEN}:? (?:start|run|go)(?: it)?${NOW}${USAGE})$`,
 );
 
-function withHyphens(text: string, prefixes: readonly string[]): string {
+const ORDER = [
+  String.raw`(?:${PLAIN_START_VERB})(?: (?:on|work on))? ${ID_TOKEN}`,
+  `queue ${ID_TOKEN}`,
+  `add ${ID_TOKEN} to (?:the )?queue`,
+  `(?:release|unblock) ${ID_TOKEN}`,
+  `(?:release|lift) (?:the )?hold on ${ID_TOKEN}`,
+].join('|');
+const EXPLICIT_ORDER = new RegExp(
+  `^(?:${LEAD}(?:${ORDER})${NOW}${USAGE}${NOW}|${ID_TOKEN}:? (?:start|run)(?: it)?${NOW}${USAGE})$`,
+);
+
+export function withHyphens(text: string, prefixes: readonly string[]): string {
   return prefixes.reduce((words, prefix) => words.replace(new RegExp(String.raw`(?<![A-Za-z0-9-])${prefix}[ -]?(?=\d+(?![A-Za-z0-9-]))`, 'gi'), `${prefix}-`), text);
 }
 
@@ -37,6 +49,13 @@ export function isStartInstruction(said: string, ticket: string, prefixes: reado
   const ids = ticketIds(text);
   if (ids.size !== 1 || !ids.has(ticket.toUpperCase())) return false;
   return START_INSTRUCTION.test(plain(text.replace(TICKET_ID, ID_TOKEN)));
+}
+
+export function isExplicitOrder(said: string, ticket: string): boolean {
+  if (OPENS_AS_QUOTE.test(said) || said.includes('?') || negatesOrDefers(said)) return false;
+  const ids = ticketIds(said);
+  if (ids.size !== 1 || !ids.has(ticket.toUpperCase())) return false;
+  return EXPLICIT_ORDER.test(plain(said.replace(TICKET_ID, ID_TOKEN)));
 }
 
 const CLOSE_WORDS: Record<'done' | 'cancelled', string> = {
@@ -87,7 +106,14 @@ const OPTION_ALLOWS: Record<KevinAction, (option: string, answered: AnsweredQues
   complete: (_option, answered) => answered.closes === 'done',
 };
 
+const NEEDS_AN_ANSWER: ReadonlySet<KevinAction> = new Set(['start', 'queue', 'release']);
+
+export function leftUnanswered(origin: TurnOrigin, ticket: string): boolean {
+  return origin.kind === 'kevin_telegram' && origin.unanswered?.includes(ticket.toUpperCase()) === true;
+}
+
 export function answerAllows(origin: TurnOrigin, action: KevinAction, ticket: string): boolean {
+  if (NEEDS_AN_ANSWER.has(action) && leftUnanswered(origin, ticket)) return false;
   const answered = answeredOf(origin);
   if (answered === undefined) return true;
   if (!answerNames(origin, ticket)) return false;

@@ -1536,6 +1536,13 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
   BULLPEN-693: a bare yes, or release wording such as "accept it", to a question with no recommendation and more than one choice that goes ahead (or none) is not
   an answer. In a topic Bullpen asks which one he means, with the same buttons; in his private chat Leon is told to ask.
   Nothing is recorded and the question stays open. A question with no listed choices still takes a yes.
+  While a ticket has an open question (Leon's or Tess's), a typed message allows no start, queue or release of it unless it
+  picks a listed choice typed exactly, is a yes that can mean only one thing (the recommendation when it goes ahead and is
+  the only choice that resolves, or the only choice that goes ahead when nothing is recommended), or is a plain order naming
+  the ticket: "start", "run", "dispatch", "queue", "release", "unblock" or "release the hold on" with the ticket id. "go" and
+  "go ahead with" are answers, not orders. An unnamed reply answers only the one question he was last asked.
+  His answer is recorded as his decision only when it is a listed choice, such a yes, "no" or closing words; anything else
+  stays a comment on the ticket.
   `release_blocked_ticket` needs Kevin's whole message to be a yes that names that one ticket. A release approval never
   advises approving: the recorded review verdict is written by the release run itself.
 - **Kill switch:** `/revoke 0` pauses directive #0. Tickets moved to Ready are then no longer

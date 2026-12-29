@@ -19,7 +19,7 @@ import { startHeldBy } from '../scheduler/start-hold.js';
 import { reofferStart, START_UNAPPROVED_REASON } from '../ticket-starts.js';
 import { isFromOutside, recordOutsideApproval, refuseUnapprovedExternalTicket, ticketFingerprint } from '../triage/approval.js';
 import { ADD_TO_QUEUE_OPTION, OUTSIDE_START_OPTIONS, outsideAnswerRefusal, START_NOW_OPTION } from '../outside-answers.js';
-import { answerAllows, answeredOf, answerNames, isStartInstruction, kevinStartsProtected, tapStarts } from './kevin-words.js';
+import { answerAllows, answeredOf, answerNames, isStartInstruction, kevinStartsProtected, leftUnanswered, tapStarts } from './kevin-words.js';
 import { isHoldOption } from './ticket-decisions.js';
 import { fenceUntrusted } from '../untrusted.js';
 import { mayOverrideUsage, mayOverrideUsageFor, OVERRIDE_REFUSAL } from '../usage/override.js';
@@ -270,7 +270,7 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
         const reason = hisOwn ? KEVIN_START_REASON : `${START_UNAPPROVED_REASON}. ${startHeldBy(deps.db, ticket, startStatus, new Date(), 'a dispatch by Leon does not use the start rule')}`;
         return refuseDispatch(deps, project.name, ticket.id, reason);
       }
-      const waits = covered ? waitingAnswer(answered) : undefined;
+      const waits = leftUnanswered(origin, ticket.id) ? unansweredRefusal(ticket.id) : covered ? waitingAnswer(answered) : undefined;
       if (waits !== undefined) return refuseDispatch(deps, project.name, ticket.id, waits);
       const offered = autonomous ? undefined : offer?.fingerprint;
       const bound = offered ?? (needsApproval ? ticketFingerprint(ticket) : undefined);
@@ -334,6 +334,10 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   );
 
   return [dispatch, addToQueue, messageCoordinator, stopCoordinator, listRuns, recentRuns];
+}
+
+function unansweredRefusal(ticket: string): string {
+  return `Kevin's message did not clearly answer the open question on ${ticket}: ask him which he means, or to type "start ${ticket}"`;
 }
 
 function waitingAnswer(answered: AnsweredQuestion | undefined): string | undefined {

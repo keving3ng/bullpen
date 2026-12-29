@@ -17,7 +17,7 @@ interface ShownQuestion {
   noticeId: number;
 }
 
-function shownQuestions(db: DatabaseSync, now: Date): ShownQuestion[] {
+export function shownQuestions(db: DatabaseSync, now: Date): ShownQuestion[] {
   const since = new Date(now.getTime() - TYPED_START_OPEN_MS).toISOString();
   const rows = db
     .prepare("SELECT MAX(id) AS id, ref FROM notices WHERE sent = 1 AND topic IS NULL AND ref LIKE 'triage:%' AND ts >= ? GROUP BY ref")

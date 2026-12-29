@@ -156,7 +156,11 @@ test('BULLPEN-652: a topic reply that does not say which choice he means is neve
     ['release wording', 'BULLPEN-62 accept it', false],
     ['a question back', 'what about red?', false],
     ['an option', 'Container', true],
-    ['his own words', 'paint it red instead', true],
+    ['his own words', 'paint it red instead', false],
+    ['an affirmation outside the word list', 'absolutely', false],
+    ['another one', 'definitely, do that', false],
+    ['another one naming the ticket', 'BULLPEN-62 cool', false],
+    ['a plain no', 'no', true],
   ];
   for (const [name, text, expected] of cases) {
     const { db, deps } = setup();
