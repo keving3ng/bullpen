@@ -14,12 +14,13 @@ import { upsertHold } from '../store/holds.js';
 import { appendEvent } from '../store/events.js';
 import { verdictDigest, SELF_START_CHECK_EVENT, type CheckVerdict } from '../scheduler/self-start-rule.js';
 import { publicEvent } from '../web/chat-privacy.js';
+import { lastReading } from '../usage/chatgpt-meter.js';
 import { Redactor } from '../store/redact.js';
 import { handleChatgptCommand } from './command.js';
 import { proveIsolation } from './isolation-proof.js';
 import { decide, stopReason, type Reading } from './rule.js';
-import { recordingMeter } from './runner.js';
-import { isSwitchedOff, lastReading, sqliteAttempts } from './store.js';
+import { quietLog, recordingMeter } from './runner.js';
+import { isSwitchedOff, sqliteAttempts } from './store.js';
 import { processesOf, type Box } from './users.js';
 import { hasSecretShape, signInValues } from './scan.js';
 import { publish, type Repo } from './work.js';
@@ -96,6 +97,45 @@ test('BULLPEN-531: jobs run one by one until the meter says stop, logging usage 
   const { deps, handed, events } = fakeTick([reading(), reading()], async () => ({ kind: 'nothing' }));
   await tick(deps);
   assert.equal(handed.length, 1);
+  assert.deepEqual(events, ['start', 'end', 'idle']);
+});
+
+test('BULLPEN-597: an unreadable or used-up meter claims nothing and logs one line until something changes', async () => {
+  const stopped = async (): Promise<Reading> => reading({ weekUsed: 90 });
+  const broken = async (): Promise<Reading> => {
+    throw new Error('usage meter closed without an answer');
+  };
+  const cases: [string, TickDeps['meter'], RegExp, string | undefined][] = [
+    ['unreadable', broken, /could not be read/, 'the ChatGPT usage meter could not be read'],
+    ['used up', stopped, /week 90% used/, undefined],
+  ];
+  for (const [name, meter, reason, skipped] of cases) {
+    const lines: Record<string, unknown>[] = [];
+    const { deps, handed } = fakeTick([], async () => ({ kind: 'nothing' }));
+    const log = quietLog((event) => void lines.push(event));
+    let claims = 0;
+    const nextClaim = async (): Promise<undefined> => void (claims += 1);
+    for (const attempt of [1, 2]) assert.equal(await tick({ ...deps, meter, nextClaim, log }), skipped, `${name} ${attempt}`);
+    assert.equal(claims, 0, name);
+    assert.deepEqual(handed, [], name);
+    assert.equal(lines.length, 1, name);
+    assert.match(String(lines[0]?.['reason']), reason, name);
+    log({ event: 'start' });
+    await tick({ ...deps, meter, nextClaim, log });
+    assert.equal(lines.length, 3, `${name}: logged again after other work`);
+  }
+});
+
+test('BULLPEN-597: a meter that fails after a finished job still records the end', async () => {
+  const { deps, handed, events } = fakeTick([], async () => ({ kind: 'nothing' }));
+  let reads = 0;
+  const meter = async (): Promise<Reading> => {
+    reads += 1;
+    if (reads > 1) throw new Error('usage meter closed without an answer');
+    return reading();
+  };
+  await tick({ ...deps, meter });
+  assert.deepEqual(handed, [{ kind: 'nothing' }]);
   assert.deepEqual(events, ['start', 'end', 'idle']);
 });
 

@@ -25,7 +25,7 @@ import { fenceUntrusted } from '../untrusted.js';
 import type { PacerDecision, UsageStatus } from '../usage/pacer.js';
 import type { WindowReading } from '../usage/readings.js';
 import { defineTool, LEON_ACTOR, resolveProject } from './tool-kit.js';
-import { lastReading, type LimitsSeen } from '../leftover/store.js';
+import { lastReading, type LimitsSeen } from '../usage/chatgpt-meter.js';
 import type { LeonToolDeps } from './tool-kit.js';
 import { buildRunTools, planStartAsk } from './tools-runs.js';
 import { proposeStanding } from './standing-proposal.js';
