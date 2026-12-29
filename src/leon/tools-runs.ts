@@ -270,7 +270,7 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
         const reason = hisOwn ? KEVIN_START_REASON : `${START_UNAPPROVED_REASON}. ${startHeldBy(deps.db, ticket, startStatus, new Date(), 'a dispatch by Leon does not use the start rule')}`;
         return refuseDispatch(deps, project.name, ticket.id, reason);
       }
-      const waits = leftUnanswered(origin, ticket.id) ? unansweredRefusal(ticket.id) : covered ? waitingAnswer(answered) : undefined;
+      const waits = leftUnanswered(origin, 'start', ticket.id) ? unansweredRefusal(ticket.id) : covered ? waitingAnswer(answered) : undefined;
       if (waits !== undefined) return refuseDispatch(deps, project.name, ticket.id, waits);
       const offered = autonomous ? undefined : offer?.fingerprint;
       const bound = offered ?? (needsApproval ? ticketFingerprint(ticket) : undefined);
@@ -337,7 +337,7 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
 }
 
 function unansweredRefusal(ticket: string): string {
-  return `Kevin's message did not clearly answer the open question on ${ticket}: ask him which he means, or to type "start ${ticket}"`;
+  return `Kevin's message did not say to start ${ticket}: it is forwarded, or did not clearly answer the open question on it. Ask him which he means, or to type "start ${ticket}"`;
 }
 
 function waitingAnswer(answered: AnsweredQuestion | undefined): string | undefined {

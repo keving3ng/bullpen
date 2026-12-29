@@ -12,8 +12,15 @@ export interface AnsweredQuestion {
   offer?: StartOffer;
 }
 
+export type OrderedAction = 'start' | 'queue' | 'release';
+
+export interface UnansweredTicket {
+  ticket: string;
+  ordered?: OrderedAction;
+}
+
 export type TurnOrigin =
-  | { kind: 'kevin_telegram'; messageId: number; text: string; tapped?: boolean; outsideAnswer?: string; answered?: AnsweredQuestion; unanswered?: readonly string[]; voice?: boolean; forwarded?: boolean; sentAt?: string; receivedAfterEvent?: number }
+  | { kind: 'kevin_telegram'; messageId: number; text: string; tapped?: boolean; outsideAnswer?: string; answered?: AnsweredQuestion; unanswered?: readonly UnansweredTicket[]; voice?: boolean; forwarded?: boolean; sentAt?: string; receivedAfterEvent?: number }
   | { kind: 'system' }
   | { kind: 'heartbeat' }
   | { kind: 'job'; jobId: number; directiveId: number | undefined };

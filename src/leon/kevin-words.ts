@@ -1,5 +1,5 @@
 import { ADD_TO_QUEUE_OPTION, START_NOW_OPTION } from '../outside-answers.js';
-import type { AnsweredQuestion, TurnOrigin } from './turn-context.js';
+import type { AnsweredQuestion, OrderedAction, TurnOrigin } from './turn-context.js';
 
 const NEGATION = /\b(?:not|no|nope|never|cannot|nothing|nah|dont|wont|cant|isnt|arent|doesnt|didnt|shouldnt|wouldnt|couldnt|hold\s+off)\b|\b[a-z]+n['’]t\b/i;
 const DEFERRAL = /\b(?:after|afterwards|later|once|when|whenever|until|till|tomorrow|tonight|before|wait|waiting|eventually|soon|next)\b/i;
@@ -28,16 +28,12 @@ const START_INSTRUCTION = new RegExp(
   `^(?:${LEAD}${START_VERB} ${ID_TOKEN}${NOW}${USAGE}${NOW}|${ID_TOKEN}:? (?:start|run|go)(?: it)?${NOW}${USAGE})$`,
 );
 
-const ORDER = [
-  String.raw`(?:${PLAIN_START_VERB})(?: (?:on|work on))? ${ID_TOKEN}`,
-  `queue ${ID_TOKEN}`,
-  `add ${ID_TOKEN} to (?:the )?queue`,
-  `(?:release|unblock) ${ID_TOKEN}`,
-  `(?:release|lift) (?:the )?hold on ${ID_TOKEN}`,
-].join('|');
-const EXPLICIT_ORDER = new RegExp(
-  `^(?:${LEAD}(?:${ORDER})${NOW}${USAGE}${NOW}|${ID_TOKEN}:? (?:start|run)(?: it)?${NOW}${USAGE})$`,
-);
+const ORDERS: ReadonlyArray<readonly [OrderedAction, readonly string[]]> = [
+  ['start', [String.raw`(?:${PLAIN_START_VERB})(?: (?:on|work on))? ${ID_TOKEN}`]],
+  ['queue', [`queue ${ID_TOKEN}`, `add ${ID_TOKEN} to (?:the )?queue`]],
+  ['release', [`(?:release|unblock) ${ID_TOKEN}`, `(?:release|lift) (?:the )?hold on ${ID_TOKEN}`]],
+];
+const TRAILING_START = new RegExp(`^${ID_TOKEN}:? (?:start|run)(?: it)?${NOW}${USAGE}$`);
 
 export function withHyphens(text: string, prefixes: readonly string[]): string {
   return prefixes.reduce((words, prefix) => words.replace(new RegExp(String.raw`(?<![A-Za-z0-9-])${prefix}[ -]?(?=\d+(?![A-Za-z0-9-]))`, 'gi'), `${prefix}-`), text);
@@ -51,11 +47,13 @@ export function isStartInstruction(said: string, ticket: string, prefixes: reado
   return START_INSTRUCTION.test(plain(text.replace(TICKET_ID, ID_TOKEN)));
 }
 
-export function isExplicitOrder(said: string, ticket: string): boolean {
-  if (OPENS_AS_QUOTE.test(said) || said.includes('?') || negatesOrDefers(said)) return false;
+export function explicitOrder(said: string, ticket: string): OrderedAction | undefined {
+  if (OPENS_AS_QUOTE.test(said) || said.includes('?') || negatesOrDefers(said)) return undefined;
   const ids = ticketIds(said);
-  if (ids.size !== 1 || !ids.has(ticket.toUpperCase())) return false;
-  return EXPLICIT_ORDER.test(plain(said.replace(TICKET_ID, ID_TOKEN)));
+  if (ids.size !== 1 || !ids.has(ticket.toUpperCase())) return undefined;
+  const words = plain(said.replace(TICKET_ID, ID_TOKEN));
+  if (TRAILING_START.test(words)) return 'start';
+  return ORDERS.find(([, forms]) => new RegExp(`^${LEAD}(?:${forms.join('|')})${NOW}${USAGE}${NOW}$`).test(words))?.[0];
 }
 
 const CLOSE_WORDS: Record<'done' | 'cancelled', string> = {
@@ -108,12 +106,15 @@ const OPTION_ALLOWS: Record<KevinAction, (option: string, answered: AnsweredQues
 
 const NEEDS_AN_ANSWER: ReadonlySet<KevinAction> = new Set(['start', 'queue', 'release']);
 
-export function leftUnanswered(origin: TurnOrigin, ticket: string): boolean {
-  return origin.kind === 'kevin_telegram' && origin.unanswered?.includes(ticket.toUpperCase()) === true;
+export function leftUnanswered(origin: TurnOrigin, action: KevinAction, ticket: string): boolean {
+  if (origin.kind !== 'kevin_telegram') return false;
+  if (origin.forwarded === true) return true;
+  const open = origin.unanswered?.find((each) => each.ticket === ticket.toUpperCase());
+  return open !== undefined && open.ordered !== action;
 }
 
 export function answerAllows(origin: TurnOrigin, action: KevinAction, ticket: string): boolean {
-  if (NEEDS_AN_ANSWER.has(action) && leftUnanswered(origin, ticket)) return false;
+  if (NEEDS_AN_ANSWER.has(action) && leftUnanswered(origin, action, ticket)) return false;
   const answered = answeredOf(origin);
   if (answered === undefined) return true;
   if (!answerNames(origin, ticket)) return false;

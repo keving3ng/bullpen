@@ -34,6 +34,7 @@ interface World {
   started: string[];
   leonTurns: string[];
   askReplies: string[];
+  origins: TurnOrigin[];
   route: (message: OwnerMessage) => Promise<void>;
   tap: (data: string) => Promise<void>;
 }
@@ -47,6 +48,7 @@ function world(): World {
   const started: string[] = [];
   const leonTurns: string[] = [];
   const askReplies: string[] = [];
+  const origins: TurnOrigin[] = [];
   const notifier = createNotifier({ db, redactor, tz: 'UTC', now: () => NOW, send: async (text) => { sent.push(text); } });
   const latestQuestion = (id: string): string => {
     const row = db.prepare("SELECT id FROM events WHERE kind = 'triage' AND ticket = ? ORDER BY id DESC LIMIT 1").get(id);
@@ -62,14 +64,14 @@ function world(): World {
     startNow: async (ticket) => { started.push(ticket.id); return `Started ${ticket.id}.`; },
   });
   const typedStart = createTypedStartHandler({ db, now: () => NOW, tap: handleTap, notify: (notice) => notifier.notify(notice) });
-  const leon = { handle: async (text: string, _origin: TurnOrigin): Promise<string> => { leonTurns.push(text); return 'leon reply'; } };
+  const leon = { handle: async (text: string, origin: TurnOrigin): Promise<string> => { leonTurns.push(text); origins.push(origin); return 'leon reply'; } };
   const route = createOwnerMessageRouter({ db, redactor, leon, notifier, typedStart, ticketAnswers: async (reply) => { askReplies.push(reply.text); return undefined; }, holds: { tz: 'UTC', now: () => NOW, lookupTicket: async () => 'exists' } });
   const tap = async (data: string): Promise<void> => {
     const parsed = parseTriageTap(data);
     assert.ok(parsed, data);
     await handleTap(parsed);
   };
-  return { db, notifier, sent, updates, comments, started, leonTurns, askReplies, route, tap };
+  return { db, notifier, sent, updates, comments, started, leonTurns, askReplies, origins, route, tap };
 }
 
 function triageOutside(w: World, id: string, recommend: 'none' | 'Not now' = 'none'): string[] {
@@ -190,5 +192,15 @@ test('BULLPEN-421: a yes that answers no single start question is never applied;
       assert.match(replies.join(' | '), expected, name);
       assert.deepEqual(w.started, ['POUR-5'], name);
     }
+  }
+});
+
+test('BULLPEN-693: a typed reply that declines or does not answer a Tess question leaves its ticket unanswered', async () => {
+  for (const text of ['POUR-1 Not now', 'POUR-1 sure thing', 'absolutely']) {
+    const w = world();
+    await showQuestion(w, 'POUR-1');
+    await w.route({ text, messageId: 7 });
+    const [origin] = w.origins;
+    assert.deepEqual(origin?.kind === 'kevin_telegram' ? origin.unanswered : undefined, [{ ticket: 'POUR-1' }], text);
   }
 });

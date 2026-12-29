@@ -588,7 +588,7 @@ export function answerFromReply(db: DatabaseSync, eventId: number, text: string,
 
 type Choice = Pick<TicketAsk, 'ticket' | 'options' | 'closing' | 'recommended'>;
 
-function choicesGoingAhead({ ticket, options, closing }: Choice): string[] {
+export function choicesGoingAhead({ ticket, options, closing }: Choice): string[] {
   return options.filter((option, index) => closing[index] === undefined && closingStatus(option, ticket) === undefined && !isHoldOption(option) && !DECLINING_OPTION.test(option) && option !== HANDOFF_OPTION);
 }
 
@@ -597,18 +597,12 @@ export function yesMeansOne(ask: Choice & Pick<TicketAsk, 'resolving'>): boolean
   return ask.recommended === undefined ? choicesGoingAhead(ask).length === 1 : yesAgrees(ask, -1);
 }
 
-type Offered = Pick<TicketAsk, 'ticket' | 'options'>;
-
-export function picksOrAgrees({ ticket, options }: Offered, text: string, yesIsClear: boolean): boolean {
-  const words = ticket === '' ? text : withoutTicket(text, ticket);
+function clearlyAnswers({ ticket, options }: Pick<TicketAsk, 'ticket' | 'options'>, text: string, yesIsClear: boolean): boolean {
+  const words = withoutTicket(text, ticket);
   if (options.includes(text) || matchingOption(options, words) >= 0) return true;
-  return yesIsClear && isGoAhead(text);
-}
-
-function clearlyAnswers(ask: Offered, text: string, yesIsClear: boolean): boolean {
-  if (picksOrAgrees(ask, text, yesIsClear)) return true;
   if (text.includes('?')) return false;
-  return PLAIN_NO_PATTERN.test(normalize(withoutTicket(text, ask.ticket))) || closingStatus(text, ask.ticket) !== undefined;
+  if (PLAIN_NO_PATTERN.test(normalize(words)) || closingStatus(text, ticket) !== undefined) return true;
+  return yesIsClear && isGoAhead(text);
 }
 
 export function yesLeavesChoiceOpen(ask: Choice, text: string): boolean {
