@@ -1,6 +1,6 @@
 import { isRecord } from '../errors.js';
 import { allItems } from './github-pages.js';
-import { oneAnswerOf } from './github-request.js';
+import { firstOf, oneAnswerOf } from './github-request.js';
 import { slugText } from './github-pulls.js';
 import type { RepoSlug } from './github-pulls.js';
 
@@ -67,7 +67,9 @@ export function createGitHubBranchReader(fetchFn: typeof fetch, slug: RepoSlug, 
     return response;
   };
   const get = async (path: string): Promise<unknown> => oneAnswerOf(checked(await request(path), path), `${root}${path}`);
-  const getAll = async (path: string): Promise<unknown[]> => allItems(async (page) => checked(await request(page), page), path);
+  const checkedRequest = async (path: string): Promise<Response> => checked(await request(path), path);
+  const getAll = async (path: string): Promise<unknown[]> => allItems(checkedRequest, path);
+  const first = async (path: string): Promise<unknown> => firstOf(checkedRequest, path);
   const headFilter = (branch: string): string => encodeURIComponent(`${slug.owner}:${branch}`);
   const branchPath = (branch: string): string => `/branches/${encodeURIComponent(branch)}`;
 
@@ -83,11 +85,11 @@ export function createGitHubBranchReader(fetchFn: typeof fetch, slug: RepoSlug, 
       const raw = await get(branchPath(branch));
       if (!isRecord(raw) || typeof raw['protected'] !== 'boolean') throw new Error('GitHub branch response does not say whether it is protected');
       if (raw['protected']) return true;
-      return listOf(await get(`/rules/branches/${encodeURIComponent(branch)}`), 'branch rules').length > 0;
+      return (await first(`/rules/branches/${encodeURIComponent(branch)}`)) !== undefined;
     },
     async hasOpenPull(branch) {
       for (const filter of [`head=${headFilter(branch)}`, `base=${encodeURIComponent(branch)}`]) {
-        if (listOf(await get(`/pulls?state=open&${filter}`), 'open pull requests').length > 0) return true;
+        if ((await first(`/pulls?state=open&${filter}`)) !== undefined) return true;
       }
       return false;
     },
@@ -112,8 +114,8 @@ export function createGitHubBranchReader(fetchFn: typeof fetch, slug: RepoSlug, 
     async lastActivityAt(branch) {
       const raw = await get(branchPath(branch));
       const committed = dateOf(textAt(recordAt(recordAt(recordAt(raw, 'commit'), 'commit'), 'committer'), 'date'));
-      const pushes = listOf(await get(`/activity?ref=${encodeURIComponent(`refs/heads/${branch}`)}&per_page=1`), 'activity');
-      const pushed = pushes.map((entry) => dateOf(textAt(entry, 'timestamp')).getTime());
+      const newestPush = await first(`/activity?ref=${encodeURIComponent(`refs/heads/${branch}`)}`);
+      const pushed = newestPush === undefined ? [] : [dateOf(textAt(newestPush, 'timestamp')).getTime()];
       return new Date(Math.max(committed.getTime(), ...pushed));
     },
   };
