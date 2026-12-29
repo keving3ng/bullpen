@@ -416,7 +416,10 @@ to read on a phone:
    held overnight, usage at or above 90% of the 5-hour or 80% of the weekly limit now or at its peak since the last
    brief, triage stuck, stuck tickets (not ones merged and waiting for the release job), and tickets blocked over 3 days
    or past a check. `Broke:` names up to 3 exceptions and failed releases. `Could not check:` names each source that
-   could not be read, so a quiet message never stands for an unread one (BULLPEN-705).
+   could not be read, so a quiet message never stands for an unread one (BULLPEN-705). `Stuck over a day:` (BULLPEN-763)
+   counts what Bullpen itself still waits on or retries after 24 h: pull requests not merged, its own update put off,
+   weekly reviews put off, deploys waiting for their retry, and work folders kept because their work could not be saved.
+   The details name the tickets.
    The digest: peak usage at or above those levels, overflow spend (when above $0) and the self-audit line.
 
 The brief also says what was published since the last brief (only the documents Bullpen published without review).
@@ -2036,7 +2039,11 @@ the Telegram client.
   are resent oldest first every minute and before any new notice (which waits behind them), so Kevin reads them
   in order and never gets a delivered bubble twice. A resend is one try without backoff (the next resend is the
   retry), so a new notice waits at most one try behind the queue. A resend refused for good (4xx) deletes the
-  notice (so its ref dedupes nothing) with an `error` event (stage `notice_resend`). At most 100 wait; past that a failed send, or a new notice behind them, throws as before. A queued
+  notice (so its ref dedupes nothing) with an `error` event (stage `notice_resend`). A notice that has failed 5 resends
+  steps aside, so the ones behind it and new ones are still tried; after 3 failures in one pass the pass stops. After 1440 resends (about a day)
+  Bullpen gives the notice up, deletes it, and puts "Telegram kept refusing a message" with its text in Leon's log and so
+  in the next brief (BULLPEN-763). Every new retry goes through `tryWithLimit` in `src/retry-limit.ts`, which refuses to
+  run without a limit and a gave-up handler. At most 100 wait; past that a failed send, or a new notice behind them, throws as before. A queued
   `exception` or `rule_fired` notice is checked against the daily cap again when resent, and held for the brief past it. A notice whose
   stored text differs from the sent text is never queued. A send that timed out after Telegram
   accepted it may still arrive more than once, once per try that timed out that way. This is accepted (BULLPEN-348):

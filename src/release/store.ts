@@ -181,6 +181,16 @@ export function deferredTriesOf(db: DatabaseSync, mainHead: string): number {
   return Number(raw?.['n'] ?? 0);
 }
 
+export function putOffSince(db: DatabaseSync): string | undefined {
+  const ended = db.prepare("SELECT started_at, state FROM self_releases WHERE state NOT IN ('preparing', 'submitted') ORDER BY started_at DESC, rowid DESC").all();
+  const settled = ended.findIndex((raw) => raw['state'] !== 'deferred');
+  const putOff = settled === -1 ? ended : ended.slice(0, settled);
+  const [newest] = putOff;
+  if (newest === undefined) return undefined;
+  const shipped = db.prepare("SELECT 1 FROM self_deploy_outcomes WHERE state = 'succeeded' AND created_at > ? LIMIT 1").get(String(newest['started_at']));
+  return shipped === undefined ? optionalText(putOff.at(-1)?.['started_at']) : undefined;
+}
+
 export function retryAfter(db: DatabaseSync, nowIso: string): string | undefined {
   const raw = db.prepare('SELECT MAX(retry_after) AS until FROM self_releases WHERE retry_after IS NOT NULL AND in_flight_hold = 0').get();
   const until = optionalText(raw?.['until']);
