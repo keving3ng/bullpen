@@ -35,6 +35,15 @@ const LOADING_CLASS = 'page-loading';
 const SIGNED_OUT_SCOREBOARD = 'Open the page from your Telegram /web link to see the scoreboard.';
 const SIGNED_OUT = Symbol('signed out');
 
+type EventsRead = { read: true; value: unknown } | { read: false; error: unknown };
+
+function readFirstEvents(): Promise<EventsRead> {
+  return getJson(INITIAL_EVENTS_PATH).then(
+    (value): EventsRead => ({ read: true, value }),
+    (error: unknown): EventsRead => ({ read: false, error }),
+  );
+}
+
 function signedOutChat(error: unknown): typeof SIGNED_OUT {
   if (isLoginRequired(error)) return SIGNED_OUT;
   throw error;
@@ -177,8 +186,7 @@ class BullpenApp {
   async start(): Promise<void> {
     const overview = this.refreshOverview();
     const scoreboard = overview.then(() => this.refreshScoreboard());
-    const events = getJson(INITIAL_EVENTS_PATH);
-    events.catch(() => undefined);
+    const events = readFirstEvents();
     await Promise.all([scoreboard, this.loadHistory(events, overview)]);
     document.body.classList.remove(LOADING_CLASS);
     window.setInterval(() => void this.refreshOverview(), OVERVIEW_REFRESH_MS);
@@ -203,9 +211,11 @@ class BullpenApp {
     ];
   }
 
-  private async loadHistory(firstEvents?: Promise<unknown>, overviewRead?: Promise<void>): Promise<void> {
+  private async loadHistory(firstEvents?: Promise<EventsRead>, overviewRead?: Promise<void>): Promise<void> {
     try {
-      const [events, chat] = await Promise.all([firstEvents ?? getJson(INITIAL_EVENTS_PATH), (overviewRead ?? Promise.resolve()).then(() => this.loadChat())]);
+      const [eventsRead, chat] = await Promise.all([firstEvents ?? readFirstEvents(), (overviewRead ?? Promise.resolve()).then(() => this.loadChat())]);
+      if (!eventsRead.read) throw eventsRead.error;
+      const events = eventsRead.value;
       if (chat === SIGNED_OUT) this.chat.showSignedOut();
       else this.chat.setHistory(isRecord(chat) ? toWebEvents(chat['events']) : []);
       this.ingest(isRecord(events) ? toWebEvents(events['events']) : []);

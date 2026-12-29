@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { SeedBundle } from '../coordinator/guarded-push.js';
 import type { GitRunner } from '../coordinator/worktree.js';
+import { JOIN_SUBJECT, joinedCopies } from './join-copies.js';
 import { releaseTickets } from './plan.js';
 
 const MAIN_REF = 'refs/heads/main';
@@ -13,7 +14,6 @@ const MAX_STDERR_CHARS = 300;
 const NO_REPLACE_ENV = { GIT_NO_REPLACE_OBJECTS: '1' };
 const NO_HOOKS = ['-c', 'core.hooksPath=/dev/null'];
 const DEPENDENCY_FILE = /^(?:src|web)\/.+\.(?:[cm]?[jt]sx?)$/;
-export const JOIN_SUBJECT = 'Bullpen release: join the live release candidate into main (no file changes)';
 
 export interface CandidateGit {
   trustedGit: GitRunner;
@@ -86,12 +86,13 @@ interface MainCommitInfo {
 async function commitsOf(git: Step, base: string): Promise<MainCommitInfo[]> {
   if (!(await git.tryRun(['merge-base', '--is-ancestor', base, MAIN_REF]))) throw new CandidateRefused('the live release is not an ancestor of main');
   const log = await git.run(['log', '--reverse', '--no-renames', '--name-only', '--format=%x1e%H %P%x00%s', `${base}..${MAIN_REF}`], 'git log of main');
+  const copies = await joinedCopies((args) => git.run(args, 'git read of the joins'), MAIN_REF);
   return log.split('\x1e').flatMap((record) => {
     const [first = '', ...paths] = record.split('\n');
     const [ids, subject] = first.split('\x00');
     const [sha, ...parents] = (ids ?? '').trim().split(' ');
     const files = paths.map((path) => path.trim()).filter((path) => path !== '');
-    return sha === undefined || !SHA_PATTERN.test(sha) ? [] : [{ sha, subject: (subject ?? '').trim(), parents: parents.length, files }];
+    return sha === undefined || !SHA_PATTERN.test(sha) || copies.has(sha) ? [] : [{ sha, subject: (subject ?? '').trim(), parents: parents.length, files }];
   });
 }
 

@@ -1,12 +1,12 @@
 import { isRecord } from '../errors.js';
+import { allItems } from './github-pages.js';
+import { firstOf, oneAnswerOf } from './github-request.js';
 import { slugText } from './github-pulls.js';
 import type { RepoSlug } from './github-pulls.js';
 
 const GITHUB_API = 'https://api.github.com';
 const GITHUB_TIMEOUT_MS = 15_000;
 const HTTP_NOT_FOUND = 404;
-const PAGE_SIZE = 100;
-const MAX_PAGES = 50;
 
 export interface RepoView {
   defaultBranch: string;
@@ -62,20 +62,14 @@ export function createGitHubBranchReader(fetchFn: typeof fetch, slug: RepoSlug, 
     headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}`, 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'bullpen' },
     signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS),
   });
-  const bodyOf = async (response: Response, path: string): Promise<unknown> => {
+  const checked = (response: Response, path: string): Response => {
     if (!response.ok) throw new Error(`GitHub HTTP ${response.status} for ${root}${path.split('?')[0]}`);
-    return response.json();
+    return response;
   };
-  const get = async (path: string): Promise<unknown> => bodyOf(await request(path), path);
-  const getAll = async (path: string, what: string): Promise<unknown[]> => {
-    const all: unknown[] = [];
-    for (let page = 1; page <= MAX_PAGES; page += 1) {
-      const items = listOf(await get(`${path}${path.includes('?') ? '&' : '?'}per_page=${PAGE_SIZE}&page=${page}`), what);
-      all.push(...items);
-      if (items.length < PAGE_SIZE) return all;
-    }
-    throw new Error(`GitHub lists more than ${MAX_PAGES * PAGE_SIZE} ${what} for ${root}`);
-  };
+  const get = async (path: string): Promise<unknown> => oneAnswerOf(checked(await request(path), path), `${root}${path}`);
+  const checkedRequest = async (path: string): Promise<Response> => checked(await request(path), path);
+  const getAll = async (path: string): Promise<unknown[]> => allItems(checkedRequest, path);
+  const first = async (path: string): Promise<unknown> => firstOf(checkedRequest, path);
   const headFilter = (branch: string): string => encodeURIComponent(`${slug.owner}:${branch}`);
   const branchPath = (branch: string): string => `/branches/${encodeURIComponent(branch)}`;
 
@@ -85,17 +79,17 @@ export function createGitHubBranchReader(fetchFn: typeof fetch, slug: RepoSlug, 
       return { defaultBranch: textAt(raw, 'default_branch'), archived: isRecord(raw) && raw['archived'] === true };
     },
     async branches() {
-      return (await getAll('/branches', 'branches')).map((raw) => ({ name: textAt(raw, 'name'), sha: textAt(recordAt(raw, 'commit'), 'sha') }));
+      return (await getAll('/branches')).map((raw) => ({ name: textAt(raw, 'name'), sha: textAt(recordAt(raw, 'commit'), 'sha') }));
     },
     async isProtected(branch) {
       const raw = await get(branchPath(branch));
       if (!isRecord(raw) || typeof raw['protected'] !== 'boolean') throw new Error('GitHub branch response does not say whether it is protected');
       if (raw['protected']) return true;
-      return listOf(await get(`/rules/branches/${encodeURIComponent(branch)}`), 'branch rules').length > 0;
+      return (await first(`/rules/branches/${encodeURIComponent(branch)}`)) !== undefined;
     },
     async hasOpenPull(branch) {
       for (const filter of [`head=${headFilter(branch)}`, `base=${encodeURIComponent(branch)}`]) {
-        if (listOf(await get(`/pulls?state=open&${filter}`), 'open pull requests').length > 0) return true;
+        if ((await first(`/pulls?state=open&${filter}`)) !== undefined) return true;
       }
       return false;
     },
@@ -103,12 +97,12 @@ export function createGitHubBranchReader(fetchFn: typeof fetch, slug: RepoSlug, 
       const path = `/compare/${encodeURIComponent(base)}...${encodeURIComponent(sha)}?per_page=1`;
       const response = await request(path);
       if (response.status === HTTP_NOT_FOUND) return false;
-      const raw = await bodyOf(response, path);
+      const raw = await checked(response, path).json();
       if (!isRecord(raw) || typeof raw['ahead_by'] !== 'number') throw new Error('GitHub compare response has no ahead_by');
       return raw['ahead_by'] === 0;
     },
     async mergedPulls(branch, base) {
-      const pulls = await getAll(`/pulls?state=closed&head=${headFilter(branch)}&base=${encodeURIComponent(base)}`, 'closed pull requests');
+      const pulls = await getAll(`/pulls?state=closed&head=${headFilter(branch)}&base=${encodeURIComponent(base)}`);
       return pulls.flatMap((raw) => {
         const head = recordAt(raw, 'head');
         const fromHere = isRecord(head['repo']) && textAt(head['repo'], 'full_name').toLowerCase() === slugText(slug).toLowerCase();
@@ -120,8 +114,8 @@ export function createGitHubBranchReader(fetchFn: typeof fetch, slug: RepoSlug, 
     async lastActivityAt(branch) {
       const raw = await get(branchPath(branch));
       const committed = dateOf(textAt(recordAt(recordAt(recordAt(raw, 'commit'), 'commit'), 'committer'), 'date'));
-      const pushes = listOf(await get(`/activity?ref=${encodeURIComponent(`refs/heads/${branch}`)}&per_page=1`), 'activity');
-      const pushed = pushes.map((entry) => dateOf(textAt(entry, 'timestamp')).getTime());
+      const newestPush = await first(`/activity?ref=${encodeURIComponent(`refs/heads/${branch}`)}`);
+      const pushed = newestPush === undefined ? [] : [dateOf(textAt(newestPush, 'timestamp')).getTime()];
       return new Date(Math.max(committed.getTime(), ...pushed));
     },
   };

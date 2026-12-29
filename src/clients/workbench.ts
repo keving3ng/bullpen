@@ -19,6 +19,7 @@ export interface WorkbenchTicket {
   labels: string[];
   labelsUnreadable?: true;
   kevinHeld?: true;
+  heldForHuman?: string[];
   priority: number;
   createdBy: string;
   createdByAuthenticated?: boolean;
@@ -243,8 +244,8 @@ export class WorkbenchError extends Error {
   readonly status: number;
   readonly code: string | undefined;
 
-  constructor(message: string, status: number, code?: string) {
-    super(message);
+  constructor(message: string, status: number, code?: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = 'WorkbenchError';
     this.status = status;
     this.code = code;
@@ -256,7 +257,7 @@ const REQUEST_TIMEOUT_MS = 15_000;
 const MIN_PRIORITY = 0;
 const MAX_PRIORITY = 3;
 const DEFAULT_PRIORITY = 2;
-const STATUS_UNREACHABLE = 0;
+export const STATUS_UNREACHABLE = 0;
 const STATUS_SERVER_ERRORS = 500;
 const STATUS_CONFLICT = 409;
 const STATUS_BAD_RESPONSE = 502;
@@ -276,7 +277,14 @@ function priorityField(value: unknown): number {
 }
 
 const MAX_HOLD_REASON_CHARS = 200;
+const UNREADABLE_HELD_LABELS = 'unreadable';
 const UNEXPLAINED_HOLD_REASON = 'Workbench holds this ticket from dispatch';
+
+function heldForHumanField(held: unknown): { heldForHuman?: string[] } {
+  if (held === undefined) return {};
+  const readable = Array.isArray(held) && held.every((label) => typeof label === 'string');
+  return { heldForHuman: readable ? (held as string[]) : [UNREADABLE_HELD_LABELS] };
+}
 
 function ticketFromJson(raw: unknown): WorkbenchTicket {
   if (!isRecord(raw)) {
@@ -295,6 +303,7 @@ function ticketFromJson(raw: unknown): WorkbenchTicket {
     ...(!Array.isArray(labels) || labels.some((value) => typeof value !== 'string') ? { labelsUnreadable: true as const } : {}),
     labels: Array.isArray(labels) ? labels.filter((label): label is string => typeof label === 'string') : [],
     ...(isRecord(raw['kevin_hold']) ? { kevinHeld: true as const } : {}),
+    ...heldForHumanField(raw['held_for_human']),
     priority: priorityField(raw['priority']),
     createdBy: stringField(raw, 'created_by'),
     createdByAuthenticated: raw['created_by_authenticated'] === true,

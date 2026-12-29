@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { listOwnCommits } from '../clients/github-commits.js';
+import { listNewestOwnCommits } from '../clients/github-commits.js';
 import type { RepoSlug } from '../clients/github-pulls.js';
 import { errorMessage } from '../errors.js';
 import { appendEvent } from '../store/events.js';
@@ -16,7 +16,7 @@ export interface SupervisorShareRow {
   day: string;
   sampled_at: string;
   value: number;
-  detail: { commits: number; touches: number; head: string };
+  detail: { commits: number; touches: number; head: string; newest_read: number };
 }
 
 export interface SupervisorShareDeps {
@@ -31,17 +31,17 @@ export interface SupervisorShareDeps {
 
 async function shareOn(deps: SupervisorShareDeps, token: string, dayStart: number): Promise<SupervisorShareRow | undefined> {
   const until = new Date(dayStart + MS_PER_DAY).toISOString();
-  const commits = await listOwnCommits(deps.fetch, { slug: deps.slug, token, until });
+  const { own: commits, newest } = await listNewestOwnCommits(deps.fetch, { slug: deps.slug, token, until });
   const [head] = commits;
   if (head === undefined) return undefined;
-  const touching = new Set(await listOwnCommits(deps.fetch, { slug: deps.slug, token, until, path: WATCHED_PATH }));
+  const touching = new Set((await listNewestOwnCommits(deps.fetch, { slug: deps.slug, token, until, path: WATCHED_PATH })).own);
   const touches = commits.filter((sha) => touching.has(sha)).length;
   return {
     metric: METRIC,
     day: new Date(dayStart).toISOString().slice(0, 'YYYY-MM-DD'.length),
     sampled_at: new Date(dayStart + MS_PER_DAY - 1_000).toISOString(),
     value: Math.round((PERCENT * touches) / commits.length),
-    detail: { commits: commits.length, touches, head },
+    detail: { commits: commits.length, touches, head, newest_read: newest },
   };
 }
 

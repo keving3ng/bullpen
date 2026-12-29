@@ -101,6 +101,8 @@ test('BULLPEN-419: a claimed ticket passes only on an ordinary verdict for exact
     ['BULLPEN-715: a verdict from before the topics changed', {}, [(db) => appendEvent(db, new Redactor(), { actor: 'test', kind: 'self_start_check', ticket: ORDINARY.id, payload: { digest: checkDigest(ORDINARY), verdict: 'ordinary' } })], false],
     ['verdict of another ticket', {}, [verdictFor(ORDINARY, 'ordinary', 'BULLPEN-901')], false],
     ['creator not authenticated', { createdByAuthenticated: false }, [ordinary], false],
+    ['BENCH-418: Workbench holds it for a human', { heldForHuman: ['human-signoff'] }, [ordinary], false],
+    ['BENCH-418: Workbench holds nothing', { heldForHuman: [] }, [ordinary], true],
     ['denied since', {}, [ordinary, (db) => logStart(db, 'denied')], false],
   ];
   for (const [name, overrides, arrange, expected] of cases) {

@@ -22,6 +22,8 @@ test('only Kevin typing the ticket id and the limit can override (BULLPEN-422)',
   assert.equal(mayOverrideUsage(kevin('start BENCH-95, add a rate limit'), 'BENCH-95'), false);
   assert.equal(mayOverrideUsage(kevin('please start this ticket regardless of usage warning'), 'BENCH-95'), false);
   assert.equal(mayOverrideUsage(kevin('start BENCH-95 anyway'), 'BENCH-9'), false);
+  assert.equal(mayOverrideUsage(kevin('Why was BENCH-95 refused despite the usage limit?'), 'BENCH-95'), false, 'BULLPEN-734: a question');
+  assert.equal(mayOverrideUsage(kevin('"start BENCH-95 anyway" is what Leon said'), 'BENCH-95'), false, 'BULLPEN-734: a quote');
   assert.equal(mayOverrideUsage(kevin('start BENCH-95 anyway', true), 'BENCH-95'), false);
   assert.equal(mayOverrideUsage({ kind: 'heartbeat' }, 'BENCH-95'), false);
   assert.equal(mayOverrideUsage({ kind: 'system' }, 'BENCH-95'), false);
@@ -46,6 +48,7 @@ test('BULLPEN-149: "start those despite the limit" counts as naming only the new
     ['voice transcript', { kind: 'kevin_telegram', messageId: 1, text: typed, voice: true, receivedAfterEvent: askId }, 'POUR-1', false],
     ['negation', kevin("don't start those despite the usage limit", undefined, askId), 'POUR-1', false],
     ['does not say to go past the limit', kevin('start those', undefined, askId), 'POUR-1', false],
+    ['BULLPEN-734: a question', kevin('did you start those despite the usage limit?', undefined, askId), 'POUR-1', false],
     ['no "those"', kevin('start them despite the usage limit', undefined, askId), 'POUR-1', false],
     ['heartbeat turn', { kind: 'heartbeat' }, 'POUR-1', false],
     ['a tap with no grant', kevin(typed, true, askId), 'POUR-1', false],
@@ -73,4 +76,8 @@ test('BULLPEN-149, BULLPEN-469: only Kevin\'s tap on the first button grants, on
   assert.equal(mayOverrideUsageFor(db, { kind: 'kevin_telegram', messageId: 1, text: 'tap', tapped: true, voice: true }, 'POUR-1', NOW), false);
   const later = new Date(NOW.getTime() + (OVERRIDE_OFFER_TTL_MINUTES + 1) * MINUTE_MS);
   assert.equal(mayOverrideUsageFor(db, tap, 'POUR-1', later), false, 'a grant ends on its own');
+  const stale = offered(['POUR-1']);
+  stale.db.prepare('UPDATE events SET ts = ? WHERE id = ?').run(new Date(NOW.getTime() - (OVERRIDE_OFFER_TTL_MINUTES + 1) * MINUTE_MS).toISOString(), stale.askId);
+  assert.equal(grantOverrideOnTap(stale.db, stale.redactor, `ask:${stale.askId}:0`), true);
+  assert.equal(mayOverrideUsageFor(stale.db, { ...tap, receivedAfterEvent: stale.askId }, 'POUR-1', NOW), false, 'BULLPEN-734: a tap on an offer older than its limit overrides nothing');
 });

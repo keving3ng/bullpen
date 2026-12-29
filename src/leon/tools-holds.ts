@@ -8,6 +8,8 @@ import { fenceUntrusted } from '../untrusted.js';
 import { defineTool, LEON_ACTOR, requireManagedTicket } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
 import { answerAllows, answerNames } from './kevin-words.js';
+import { unaskedTurnSays } from './unasked-wording.js';
+import { ticketPrefixOf } from '../config.js';
 
 const MAX_HOLD_REASON_LENGTH = 300;
 const HOLDS_NEED_KEVIN = 'holds can only be set or released while handling a message from Kevin; this turn was not started by him';
@@ -51,8 +53,10 @@ export function refuseOutsideKevinTurn(deps: LeonToolDeps, tool: HoldTool, ticke
 }
 
 function refuseUnsaidRelease(deps: LeonToolDeps, tool: HoldTool, ticket: string): string | undefined {
-  if (answerAllows(deps.turn.current(), 'release', ticket)) return undefined;
-  const reason = `Kevin's answer did not say to release it: ask him to type "release ${ticket}"`;
+  const origin = deps.turn.current();
+  if (answerAllows(origin, 'release', ticket) && unaskedTurnSays(origin, { action: tool === 'hold_ticket' ? 'rehold' : 'release', ticket, prefixes: deps.projects.map(ticketPrefixOf) })) return undefined;
+  const wording = tool === 'hold_ticket' ? 'hold' : 'release';
+  const reason = `Kevin's answer did not say to release it: ask him to type "${wording} ${ticket}"`;
   appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', ticket, payload: { tool, reason } });
   return `refused: ${reason}`;
 }
@@ -92,7 +96,7 @@ export function buildHoldTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const release = defineTool(
     deps,
     'release_hold',
-    "Release a hold you set with hold_ticket. Only while handling a message from Kevin in which he lifts it; a hold Kevin set with /hold only he can release (/release <ticket>).",
+    "Release a hold you set with hold_ticket. Only while handling a message from Kevin in which he lifts it, naming the ticket id; a hold Kevin set with /hold only he can release (/release <ticket>).",
     RELEASE_HOLD_SHAPE,
     async (input) => {
       const voiced = refuseVoice(deps, 'release_hold', input.ticket);

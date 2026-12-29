@@ -1,13 +1,18 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { Notice } from '../messaging/notifier.js';
+import { WorkbenchError } from '../clients/workbench.js';
 import { errorMessage } from '../errors.js';
+import { readResult } from '../read-result.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 
 export const DEPLOY_PAUSED = 'deploy_paused';
 const PAUSE_EVENT = 'deploy_pause';
 const PAUSE_ACTOR = 'bullpen';
+const HTTP_NOT_FOUND = 404;
 const CLOSED_STATUSES = new Set(['done', 'cancelled']);
+
+export type DeployPause = { request: string; state: 'open' | 'unread' };
 
 export interface DeployPauseDeps {
   db: DatabaseSync;
@@ -34,16 +39,16 @@ function pauseText(project: string, request: string): string {
     + 'This is the only notice about it; you can still start a ticket there yourself.';
 }
 
-export async function deployPauseOf(deps: DeployPauseDeps, project: string): Promise<string | undefined> {
+export async function deployPauseOf(deps: DeployPauseDeps, project: string): Promise<DeployPause | undefined> {
   const request = openRequest(deps.db, project);
   if (request === undefined) return undefined;
-  let status: string;
-  try {
-    status = await deps.requestStatus(request);
-  } catch (error) {
+  const result = await readResult(() => deps.requestStatus(request));
+  if (!result.read) {
+    const { error } = result;
     appendEvent(deps.db, deps.redactor, { actor: PAUSE_ACTOR, kind: 'warn', project, payload: { stage: 'deploy_pause_read', request, message: errorMessage(error) } });
-    return undefined;
+    return error instanceof WorkbenchError && error.status === HTTP_NOT_FOUND ? undefined : { request, state: 'unread' };
   }
+  const status = result.value;
   if (CLOSED_STATUSES.has(status)) {
     appendEvent(deps.db, deps.redactor, { actor: PAUSE_ACTOR, kind: PAUSE_EVENT, project, payload: { request, state: 'cleared', status } });
     return undefined;
@@ -52,5 +57,5 @@ export async function deployPauseOf(deps: DeployPauseDeps, project: string): Pro
     appendEvent(deps.db, deps.redactor, { actor: PAUSE_ACTOR, kind: PAUSE_EVENT, project, payload: { request, state: 'noticed' } });
     await deps.notify?.({ kind: 'exception', message: 'deploy.paused', topic: project, about: { cause: DEPLOY_PAUSED, subject: `${project}:${request}` }, text: pauseText(project, request) });
   }
-  return request;
+  return { request, state: 'open' };
 }

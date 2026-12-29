@@ -194,7 +194,7 @@ test('BULLPEN-216: a job id or commit that is not a plain id never reaches the w
   assert.equal(configChangeWaitOf({ ...failure, job_id: 'a1b2c3d4e5f60718293a4b5c6d7e8f90', commit: 'ae9512d325de4aa38616f9c281e80813b68a4049' }, 'VIVI-109')?.jobId, 'a1b2c3d4e5f60718293a4b5c6d7e8f90');
 });
 
-test('BULLPEN-289: the deploy pause holds while the request is open, ends once it is done or cancelled, and never holds on an unreadable request', async () => {
+test('BULLPEN-289: the deploy pause holds while the request is open, ends once it is done or cancelled, and BULLPEN-760: holds while the request could not be read unless Workbench has no such request', async () => {
   for (const closed of ['done', 'cancelled']) {
     const db = openDatabase(':memory:');
     appendEvent(db, new Redactor(), { actor: 'bullpen', kind: 'blocked', project: 'vivisualizer', ticket: 'VIVI-1', payload: { configChangeRequest: 'INFRA-221' } });
@@ -212,11 +212,14 @@ test('BULLPEN-289: the deploy pause holds while the request is open, ends once i
     };
     const seen = [];
     for (let call = 0; call < 4; call += 1) seen.push(await deployPauseOf(deps, 'vivisualizer'));
-    assert.deepEqual(seen, [undefined, 'INFRA-221', undefined, undefined], closed);
+    assert.deepEqual(seen, [{ request: 'INFRA-221', state: 'unread' }, { request: 'INFRA-221', state: 'open' }, undefined, undefined], closed);
     assert.equal(reads, 3, `${closed}: a cleared pause is not read again`);
     assert.equal(notices.length, 1, closed);
     const warns = db.prepare(`SELECT payload FROM events WHERE kind = 'warn'`).all() as Array<{ payload: string }>;
-    assert.deepEqual(warns.map((row) => JSON.parse(row.payload)), [{ stage: 'deploy_pause_read', request: 'INFRA-221', message: 'Workbench 503' }], `${closed}: BULLPEN-289 (review): failing open keeps the read error`);
+    assert.deepEqual(warns.map((row) => JSON.parse(row.payload)), [{ stage: 'deploy_pause_read', request: 'INFRA-221', message: 'Workbench 503' }], `${closed}: BULLPEN-289 (review): the read error is kept`);
     assert.equal(await deployPauseOf(deps, 'overpour'), undefined, 'another project is not paused');
+    appendEvent(db, new Redactor(), { actor: 'bullpen', kind: 'blocked', project: 'vivisualizer', ticket: 'VIVI-2', payload: { configChangeRequest: 'INFRA-404' } });
+    const missing = { ...deps, requestStatus: async () => { throw new WorkbenchError('not found', 404); } };
+    assert.equal(await deployPauseOf(missing, 'vivisualizer'), undefined, 'a request that does not exist holds nothing');
   }
 });

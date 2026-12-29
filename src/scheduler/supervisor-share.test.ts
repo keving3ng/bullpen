@@ -21,5 +21,5 @@ test('BULLPEN-498: the supervisor.ts share covers non-merge commits and is repor
   await report();
   assert.equal(posted.length, 1);
   assert.deepEqual(posted[0]?.map((row) => row.day), ['2026-03-02', '2026-03-03', '2026-03-04', '2026-03-05', '2026-03-06', '2026-03-07', '2026-03-08']);
-  assert.deepEqual(posted[0]?.[0]?.detail, { commits: 2, touches: 1, head: 'a' });
+  assert.deepEqual(posted[0]?.[0]?.detail, { commits: 2, touches: 1, head: 'a', newest_read: 3 });
 });

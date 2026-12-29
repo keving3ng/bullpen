@@ -102,7 +102,7 @@ interface Setup {
   auth?: ClaudeAuth | undefined;
   tickets?: Record<string, FakeTicket>;
   subjects?: string[];
-  autonomy?: boolean[];
+  autonomy?: Array<boolean | Error>;
   outcome?: ReleaseRunOutcome;
   runUntilAborted?: boolean;
   accepted?: boolean;
@@ -215,7 +215,6 @@ function setup(options: Setup = {}) {
   let mintFailures = options.mintFailures ?? 0;
   let revokeFailures = options.revokeFailures ?? 0;
   const deps: ReleaseJobDeps = {
-    mantaTakesSideBranches: options.mantaTakesSideBranches ?? true,
     ...(options.followPollMs === undefined ? {} : { followPollMs: options.followPollMs }),
     ...(options.beside === true ? { testsBesideRuns: async () => true } : {}),
     onHoldLifted: () => { lifted.push(clock.now.toISOString()); },
@@ -272,6 +271,7 @@ function setup(options: Setup = {}) {
       },
     },
     keg: {
+      takesReleaseBranches: async () => options.mantaTakesSideBranches ?? true,
       liveCommit: async () => clock.base,
       selfDeploys: async () => (options.kegListDown === true ? Promise.reject(new KegError('keg unreachable', 0)) : runs.length > 0 ? (options.kegRowsAfterRun ?? options.kegRows) ?? [] : options.kegRows ?? []),
       selfDeploy: async (id) => ((options.selfDeployGone === true) ? Promise.reject(new KegError('gone', options.goneStatus ?? 404)) : { id, state: 'succeeded', workbench_task_id: minted.at(-1) ?? 'BULLPEN-94', commit_sha: lastCommit, created_at: clock.now.getTime(), release_id: RELEASE_ID, watch_result: 'passed', watch_reason: null, error: null, code: null, ...options.status }),
@@ -328,7 +328,12 @@ function setup(options: Setup = {}) {
     },
     judge: options.judge ?? (async ({ shipped }) => [...shipped]),
     ...(options.landedAt === undefined ? {} : { landedAt: options.landedAt }),
-    autonomyAllowed: async () => options.paused?.now === true ? false : (autonomy.length > 1 ? autonomy.shift() : autonomy[0]) ?? true,
+    autonomyAllowed: async () => {
+      if (options.paused?.now === true) return false;
+      const answer = (autonomy.length > 1 ? autonomy.shift() : autonomy[0]) ?? true;
+      if (answer instanceof Error) throw answer;
+      return answer;
+    },
     isTrustedAnchor: async (candidate) => candidate.createdBy === 'human',
     commitsSince: async () => (options.subjects ?? SUBJECTS).map((subject, index) => ({ sha: shaOf(index), subject })),
     run: async (input, signal) => {
@@ -1047,13 +1052,91 @@ test('BULLPEN-627: while Manta rejects commits that are not on main, a refusal s
   }
 });
 
+function failedRun(culprit: ReleaseRunOutcome['culprit']): ReleaseRunOutcome {
+  return { step: 'self-deploy', code: 5, output: 'self-deploy failed: tests failed', ...(culprit === undefined ? {} : { culprit }) };
+}
+
+test('BULLPEN-678: a test failure traced to a commit holds that ticket, releases the rest from a named release branch and hands it back with the trace', async () => {
+  const h = setup({ outcomes: [failedRun({ kind: 'found', commit: shaOf(1), tickets: ['BULLPEN-95'], files: ['dist/a.test.js'] })], subjects: [...SUBJECTS] });
+  await h.beats(1);
+  assert.deepEqual(h.candidates.map((built) => built.held), [['BULLPEN-95']]);
+  assert.deepEqual([h.runs[0]?.culpritFrom, h.runs[0]?.culpritHead, h.runs[1]?.culpritFrom], [BASE, HEAD, undefined], 'only the whole release of main is traced');
+  assert.deepEqual([h.runs[0]?.selfDeployEnv['BULLPEN_SELF_DEPLOY_RELEASE_BRANCH'], h.runs[1]?.selfDeployEnv['BULLPEN_SELF_DEPLOY_RELEASE_BRANCH']], [undefined, 'bullpen-release/x']);
+  assert.deepEqual(h.updates.map((update) => [update.id, update.patch['status']]), [['BULLPEN-95', 'ready']]);
+  assert.match(latestReworkFindings(h.db, 'BULLPEN-95') ?? '', /dist\/a\.test\.js pass before commit/);
+});
+
+test('BULLPEN-678: a trace never overrides a reviewer finding it cannot place, and a refusal is kept when the release is stopped during the trace', async () => {
+  const traced = { kind: 'found', commit: shaOf(1), tickets: ['BULLPEN-95'], files: ['dist/a.test.js'] } as const;
+  const output = 'reviewer critical (verified, bug, blocking): leaks\nself-deploy failed: tests failed';
+  const unplaced = setup({ accepted: false, outcomes: [{ step: 'self-deploy', code: 5, output, culprit: { ...traced, tickets: [...traced.tickets], files: [...traced.files] } }], subjects: [...SUBJECTS], candidateFails: true });
+  await unplaced.beats(1);
+  assert.equal(unplaced.candidates[0]?.held.includes('BULLPEN-127'), true, 'the smaller releases are tried instead of holding on the trace alone');
+  const paused = { now: false };
+  const stopped = setup({ accepted: false, paused, during: (step) => { if (step === 'run') paused.now = true; }, outcomes: [failedRun({ kind: 'unknown', why: 'stopped' })], subjects: [...SUBJECTS] });
+  await stopped.beats(1);
+  assert.equal(stopped.stages().includes(REVIEWER_BLOCKED_STAGE), true, 'the refusal is recorded, not dropped as an interrupted release');
+});
+
+test('BULLPEN-678: rolling a partial release back stays rolled back until something new lands, and then keeps the held change out', async () => {
+  const options: Setup = { outcomes: [blockedOn(['BULLPEN-95'])], subjects: [...SUBJECTS] };
+  const h = setup(options);
+  h.clock.head = shaOf(SUBJECTS.length - 1);
+  await h.beats(1);
+  h.clock.base = CANDIDATE;
+  await h.beats(1);
+  h.clock.base = BASE;
+  await h.beats(3);
+  assert.deepEqual([h.runs.length, h.candidates.length], [2, 1]);
+  options.subjects?.push('BULLPEN-96: next');
+  h.clock.head = 'e'.repeat(40);
+  await h.beats(1);
+  assert.equal(h.candidates[1]?.held.includes('BULLPEN-95'), true);
+});
+
+test('BULLPEN-678: once live has moved past a partial release, what it held is not held again', async () => {
+  const options: Setup = { outcomes: [blockedOn(['BULLPEN-95'])], subjects: [...SUBJECTS] };
+  const h = setup(options);
+  await h.beats(1);
+  h.clock.base = CANDIDATE;
+  await h.beats(1);
+  h.clock.base = '7'.repeat(40);
+  h.clock.head = 'e'.repeat(40);
+  options.subjects = ['BULLPEN-96: next'];
+  await h.beats(1);
+  assert.deepEqual([h.candidates.length, h.runs.at(-1)?.selfDeployEnv['BULLPEN_TICKET_TITLE']], [1, releaseTitle(['BULLPEN-96'])]);
+});
+
+test('BULLPEN-678: a second test failure that passes alone stops counting as chance, and smaller releases are tried', async () => {
+  const flaky = (): ReleaseRunOutcome => failedRun({ kind: 'flaky', files: ['dist/a.test.js'] });
+  const h = setup({ accepted: false, outcomes: [flaky(), flaky()], subjects: [...SUBJECTS], candidateFails: true });
+  await h.beats(1);
+  h.clock.now = new Date(h.clock.now.getTime() + 2 * HOUR_MS);
+  await h.beats(1);
+  assert.equal(h.candidates.length > 0, true);
+});
+
+test('BULLPEN-678: a test that passes when rerun blames nothing, is filed once and the whole release is tried again', async () => {
+  const h = setup({ accepted: false, outcomes: [failedRun({ kind: 'flaky', files: ['dist/a.test.js'] })], subjects: [...SUBJECTS] });
+  await h.beats(1);
+  assert.deepEqual([h.candidates.length, h.updates.length, releaseStates(h)], [0, 0, ['deferred']]);
+  assert.deepEqual(h.filed.map((filed) => filed.title), ['Fix a test that fails now and then: dist/a.test.js']);
+});
+
+test('BULLPEN-678: until Manta accepts release branches no release is traced', async () => {
+  const h = setup({ accepted: false, outcomes: [failedRun(undefined)], subjects: [...SUBJECTS], mantaTakesSideBranches: false });
+  await h.beats(1);
+  assert.deepEqual([h.runs[0]?.culpritFrom, h.runs[0]?.culpritHead], [undefined, undefined]);
+});
+
 test('BULLPEN-201 (decision 6): a reviewer block on one ticket holds only its change: a candidate without it ships at once and closes the rest, main is joined unchanged, and the held work ships next', async () => {
   const tickets = { ...ALL_WAITING, 'BULLPEN-95': { ...WAITING, decisions: [{ what: 'Remove the guard?', outcome: 'yes' }] } };
   const options: Setup = { outcomes: [blockedOn(['BULLPEN-95'])], subjects: [...SUBJECTS], tickets };
   const h = setup(options);
+  h.clock.head = shaOf(SUBJECTS.length - 1);
   await h.beats(1);
   assert.deepEqual(h.runs.map((run) => run.selfDeployEnv[KEVIN_DECISIONS_ENV]?.includes('BULLPEN-95')), [true, false], 'BULLPEN-652: a held ticket\'s decision leaves with it');
-  assert.deepEqual(h.candidates, [{ releaseId: h.candidates[0]?.releaseId, expectedHead: HEAD, base: BASE, held: ['BULLPEN-95'], alreadyLive: [] }]);
+  assert.deepEqual(h.candidates, [{ releaseId: h.candidates[0]?.releaseId, expectedHead: shaOf(SUBJECTS.length - 1), base: BASE, held: ['BULLPEN-95'], alreadyLive: [] }]);
   assert.equal(h.runs.length, 2, 'the candidate is retested and reviewed in the same beat');
   assert.equal(h.pacerAsks.length, 2, 'the candidate asks the pacer for its own credential (reviewer finding)');
   assert.equal(h.runs[1]?.bundlePath, CANDIDATE_BUNDLE);
@@ -1071,7 +1154,10 @@ test('BULLPEN-201 (decision 6): a reviewer block on one ticket holds only its ch
   h.clock.base = CANDIDATE;
   await h.beats(1);
   assert.deepEqual([h.joins, h.clock.head, h.runs.length], [[CANDIDATE], JOINED, 2]);
+  await h.beats(1);
+  assert.deepEqual([h.runs.length, h.candidates.length], [2, 1], 'the join alone brings nothing new, so nothing is released');
   options.subjects?.push('BULLPEN-96: next');
+  h.clock.head = 'e'.repeat(40);
   await h.beats(1);
   assert.deepEqual([h.runs.length, h.candidates[1]?.held, h.candidates[1]?.alreadyLive], [3, ['BULLPEN-95'], [shaOf(0), shaOf(2), shaOf(4)]]);
   assert.equal(h.runs[2]?.selfDeployEnv['BULLPEN_TICKET_TITLE'], releaseTitle(['BULLPEN-96']), 'what the candidate shipped is not shipped again');
@@ -1092,7 +1178,7 @@ test('BULLPEN-201 (decision 6): a reviewer block on one ticket holds only its ch
   const unjoined = setup({ joinFails: true });
   unjoined.db.prepare("INSERT INTO self_releases (id, started_at, head, tickets, anchor, state, candidate_branch, candidate_picked) VALUES ('c', '', ?, '[]', '', 'succeeded', 'bullpen-release/c', '[]')").run(BASE);
   await unjoined.beats(2);
-  assert.deepEqual([unjoined.joins.length > 0, unjoined.runs.length, unjoined.sent.filter((text) => /could not tidy up after its last partial update/.test(text)).length], [true, 1, 1]);
+  assert.deepEqual([unjoined.joins.length > 1, unjoined.runs.length, unjoined.sent.filter((text) => /could not tidy up after its last partial update/.test(text)).length], [true, 0, 1], 'nothing is released until main holds what is live');
   const broken: Setup = { outcomes: [blockedOn(['BULLPEN-95']), { step: 'self-deploy', code: 4, output: 'keg busy' }] };
   const fails = setup(broken);
   await fails.beats(1);
@@ -1112,6 +1198,7 @@ test('BULLPEN-201 (decision 6): a reviewer block on one ticket holds only its ch
   again.clock.base = CANDIDATE;
   await again.beats(1);
   reworked.subjects?.push('BULLPEN-95: rework');
+  again.clock.head = shaOf(SUBJECTS.length);
   await again.beats(1);
   assert.deepEqual([again.candidates.length, again.runs.at(-1)?.selfDeployEnv['BULLPEN_TICKET_TITLE']], [1, releaseTitle(['BULLPEN-95', 'BULLPEN-127'])]);
 });
@@ -1240,6 +1327,27 @@ test('BULLPEN-163 (review 5): autonomy paused while a release is prepared or run
     assert.match(String(ended?.payload['reason']), /autonomy was paused/, name);
     assert.equal(h.sent.length, 0, name);
   }
+});
+
+test('BULLPEN-760: a pause that could not be read never lets a release submit, and stops it only after several failed reads in a row', async () => {
+  const failed = new Error('Workbench 503');
+  const cases: Array<[string, Setup, RegExp | undefined]> = [
+    ['unread while the self-deploy runs', { autonomy: [true, true, failed], runUntilAborted: true, accepted: false }, /could not read whether autonomy is paused/],
+    ['two failed reads, then paused', { autonomy: [true, true, failed, failed, false], runUntilAborted: true, accepted: false }, /autonomy was paused/],
+    ['unread before the submit', { autonomy: [true, true, failed], beside: true }, /could not read whether autonomy is paused/],
+    ['read again before the submit', { autonomy: [true, true, failed, true], beside: true }, undefined],
+  ];
+  const keptAlive = setInterval(() => undefined, HOUR_MS);
+  for (const [name, options, reason] of cases) {
+    const h = setup(options);
+    await h.beats(1);
+    const ended = listEvents(h.db, 0, 50).find((event) => event.payload['stage'] === 'release_abandoned');
+    assert.equal(h.stages().includes('release_submitted'), reason === undefined, name);
+    assert.ok(h.stages().includes('release_autonomy'), `${name}: the read error is logged`);
+    if (reason === undefined) assert.equal(ended, undefined, name);
+    else assert.match(String(ended?.payload['reason']), reason, name);
+  }
+  clearInterval(keptAlive);
 });
 
 test('BULLPEN-163: shutdown while a release runs before Keg accepts it stops it, revokes its credential, and ends it', async () => {

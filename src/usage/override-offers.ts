@@ -51,7 +51,7 @@ export function grantOverrideOnTap(db: DatabaseSync, redactor: Redactor, data: s
 export function hasTapGrant(db: DatabaseSync, ticket: string, now: Date): boolean {
   const since = new Date(now.getTime() - OVERRIDE_OFFER_TTL_MINUTES * MS_PER_MINUTE).toISOString();
   const row = db
-    .prepare("SELECT 1 AS hit FROM events, json_each(events.payload, '$.tickets') AS granted WHERE events.kind = 'answer' AND events.actor = 'kevin' AND json_extract(events.payload, '$.command') = ? AND events.ts >= ? AND upper(granted.value) = upper(?) LIMIT 1")
-    .get(GRANT_COMMAND, since, ticket);
+    .prepare("SELECT 1 AS hit FROM events, json_each(events.payload, '$.tickets') AS granted WHERE events.kind = 'answer' AND events.actor = 'kevin' AND json_extract(events.payload, '$.command') = ? AND events.ts >= ? AND upper(granted.value) = upper(?) AND EXISTS (SELECT 1 FROM events AS offer WHERE offer.id = json_extract(events.payload, '$.askEventId') AND offer.kind = 'ask' AND offer.ts >= ?) LIMIT 1")
+    .get(GRANT_COMMAND, since, ticket, since);
   return row !== undefined;
 }

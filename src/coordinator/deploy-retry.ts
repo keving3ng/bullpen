@@ -112,11 +112,12 @@ export interface DeployRetryDeps {
 interface ScheduledRetry extends DeployPending {
   ticket: string;
   project: string;
+  since: string;
 }
 
 function dueRetries(db: DatabaseSync, now: Date): ScheduledRetry[] {
   const due = new Date(now.getTime() - DEPLOY_RETRY_DELAY_MS).toISOString();
-  const rows = db.prepare(`SELECT ticket, project, payload FROM events e WHERE kind = 'blocked' AND ts <= ?
+  const rows = db.prepare(`SELECT ts, ticket, project, payload FROM events e WHERE kind = 'blocked' AND ts <= ?
     AND json_extract(payload, '$.deployRetryCommit') IS NOT NULL
     AND NOT EXISTS (SELECT 1 FROM events l WHERE l.ticket = e.ticket AND l.id > e.id
       AND (l.kind = 'run_start' OR (l.kind = 'ticket_decision' AND json_extract(l.payload, '$.source') = '${SOURCE}'
@@ -125,11 +126,28 @@ function dueRetries(db: DatabaseSync, now: Date): ScheduledRetry[] {
     const payload = JSON.parse(String(row['payload'])) as Record<string, unknown>;
     const jobId = payload['deployRetryJob'];
     const merge = payload['deployRetryMerge'] === true ? { merge: true as const } : {};
-    return { ticket: String(row['ticket']), project: String(row['project']), commit: String(payload['deployRetryCommit']), ...(typeof jobId === 'string' ? { jobId } : {}), ...merge };
+    return { since: String(row['ts']), ticket: String(row['ticket']), project: String(row['project']), commit: String(payload['deployRetryCommit']), ...(typeof jobId === 'string' ? { jobId } : {}), ...merge };
   });
 }
 
-function settle(deps: Pick<DeployRetryDeps, 'db' | 'redactor'>, retry: ScheduledRetry, result: string): void {
+export interface WaitingDeploy {
+  ticket: string;
+  since: string;
+}
+
+export function waitingDeploys(db: DatabaseSync, now: Date): WaitingDeploy[] {
+  const waiting = new Map(dueRetries(db, now).map(({ ticket, since }) => [ticket, since]));
+  const asked = db.prepare(`SELECT DISTINCT ticket FROM events WHERE kind = 'ticket_decision' AND ticket IS NOT NULL
+    AND json_extract(payload, '$.source') = '${SOURCE}' AND json_extract(payload, '$.result') = '${INTENT}'`).all();
+  for (const row of asked) {
+    const ticket = String(row['ticket']);
+    const intent = openDeployIntent(db, ticket);
+    if (intent !== undefined && !waiting.has(ticket)) waiting.set(ticket, new Date(intent.recordedAtMs).toISOString());
+  }
+  return [...waiting].map(([ticket, since]) => ({ ticket, since }));
+}
+
+function settle(deps: Pick<DeployRetryDeps, 'db' | 'redactor'>, retry: Omit<ScheduledRetry, 'since'>, result: string): void {
   const { ticket, project, commit, jobId, merge } = retry;
   appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: 'ticket_decision', project, ticket, payload: { ticket, source: SOURCE, result, commit, ...(jobId === undefined ? {} : { jobId }), ...(merge === undefined ? {} : { merge }) } });
 }

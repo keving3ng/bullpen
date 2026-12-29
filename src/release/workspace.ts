@@ -7,6 +7,9 @@ import { COORD_DIR_MODE, RUNS_DIR_MODE } from '../coordinator/paths.js';
 import type { FsOps } from '../fs-ops.js';
 import { runLiveDeploy } from './live-deploy.js';
 import { sweepTestUser } from './test-user-sweep.js';
+import { failedTestFiles, findCulprit } from './culprit.js';
+import type { Culprit } from './culprit.js';
+import { EXIT_CHANGE_REFUSED } from '../selfdeploy/run.js';
 import type { LooseningNotice, SwapAnswer } from './live-deploy.js';
 import type { ReviewerReport } from '../selfdeploy/reviewer-billing.js';
 import { runAsCoord } from './run-as.js';
@@ -72,6 +75,8 @@ export interface ReleaseRunInput {
   selfDeployEnv: Record<string, string>;
   announceLoosening: (notice: LooseningNotice) => Promise<void>;
   onReviewed?: ((report: ReviewerReport) => void) | undefined;
+  culpritFrom?: string | undefined;
+  culpritHead?: string | undefined;
   pollIntervalMs?: number;
   signal: AbortSignal;
 }
@@ -81,6 +86,7 @@ export interface ReleaseRunOutcome {
   code: number;
   output: string;
   reviewer?: ReviewerReport | undefined;
+  culprit?: Culprit | undefined;
 }
 
 function inheritedEnv(home: string): Record<string, string> {
@@ -175,7 +181,23 @@ export async function runReleaseSelfDeploy(fs: FsOps, input: ReleaseRunInput): P
     ...(input.pollIntervalMs === undefined ? {} : { pollIntervalMs: input.pollIntervalMs }),
     signal: input.signal,
   });
-  return { step: 'self-deploy', ...deploy };
+  const { culpritFrom, culpritHead } = input;
+  if (culpritFrom === undefined || culpritHead === undefined || deploy.code !== EXIT_CHANGE_REFUSED || failedTestFiles(deploy.output).length === 0) return { step: 'self-deploy', ...deploy };
+  const culprit = await findCulprit({
+    trustedDir: paths.live,
+    trustedEnv: gitEnv,
+    testDir: paths.repo,
+    testEnv: base,
+    testUser: user,
+    base: culpritFrom,
+    head: culpritHead,
+    output: deploy.output,
+    signal: input.signal,
+    afterCommand: async () => {
+      if (input.testUser !== undefined) await (input.sweep ?? sweepTestUser)(input.testUser);
+    },
+  }).catch((error: unknown): Culprit => ({ kind: 'unknown', why: errorMessage(error) }));
+  return { step: 'self-deploy', ...deploy, culprit };
 }
 
 export async function removeWorkspace(dataDir: string, releaseId: string, user: CoordUser | undefined): Promise<void> {

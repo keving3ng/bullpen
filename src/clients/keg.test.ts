@@ -189,6 +189,14 @@ test('mintProvenanceCode names Keg\'s three provenance refusals and nothing else
   assert.equal(mintProvenanceCode(new Error('provenance_mismatch')), undefined);
 });
 
+test('BULLPEN-678: Keg says whether it takes release branches with its self-deploy list, and an older Keg says nothing', async () => {
+  for (const [body, expected] of [[{ items: [], release_branch_prefix: 'bullpen-release/' }, 'bullpen-release/'], [{ items: [] }, undefined], [{ items: [], release_branch_prefix: 7 }, undefined]] as const) {
+    const fake = makeBodyFake(200, body);
+    assert.equal(await minterClient(fake.fetch).releaseBranchPrefix(MINTER_TOKEN), expected);
+    assert.equal(fake.calls[0]?.url, 'http://keg.test/api/services/bullpen/self-deploys?limit=1');
+  }
+});
+
 test('listSelfDeploys reads bullpen\'s self-deploys with the minter bearer and keeps the window', async () => {
   const since = '2026-12-03T13:00:00.000Z';
   const inWindow = Date.parse(since) + 1000;

@@ -14,6 +14,7 @@ import type { SelfDeployRecord } from '../coordinator/self-deploy-record.js';
 import { MAX_RUN_MS } from '../coordinator/supervisor.js';
 import type { RunSummary } from '../coordinator/supervisor.js';
 import { errorMessage } from '../errors.js';
+import { readResult } from '../read-result.js';
 import { fenceUntrusted } from '../untrusted.js';
 import { askButtons } from '../messaging/ask-buttons.js';
 import { withdrawQuestion } from '../messaging/decision-queue.js';
@@ -26,7 +27,7 @@ import { kegTellsItself } from '../selfdeploy/submit.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import { KegError } from '../clients/keg.js';
 import type { PacerDecision } from '../usage/pacer.js';
-import { notesLines, plainProblem, RELEASE_PLAIN_ENV, UNWRITTEN_SENTENCE, UNWRITTEN_TOGETHER } from '../selfdeploy/plain-notes.js';
+import { notesLines, plainProblem, RELEASE_BRANCH_ENV, RELEASE_PLAIN_ENV, UNWRITTEN_SENTENCE, UNWRITTEN_TOGETHER } from '../selfdeploy/plain-notes.js';
 import type { ReleaseNotes, ReleaseTicketInput } from '../selfdeploy/plain-notes.js';
 import { ticketSummary } from '../store/ticket-summaries.js';
 import { checkDigest, RELEASE_ACTOR, REVIEWER_FILED_STAGES } from '../scheduler/self-start-rule.js';
@@ -48,7 +49,7 @@ import { recordLive } from './live-record.js';
 import type { LandedTickets } from './landed.js';
 import type { LiveRecordOutcome } from './live-record.js';
 import { activeHold } from '../store/holds.js';
-import { countCloseAttempt, countRecordAttempt, deferredTriesOf, endRelease, finalReleaseOf, latestReleaseOfHead, latestLiveRelease, latestReleaseSince, insertRelease, markSubmitted, newestRefusedId, openRelease, waitsOnInFlight, finishedReleaseIds, blamedFor, liveCandidateOf, recordCandidate, recordHeld, recordFinal, recordFindings, refusedReleases, retryAfter, setCredentialId, unrevokedCredentials, CREDENTIAL_TTL_SECONDS } from './store.js';
+import { countCloseAttempt, countRecordAttempt, deferredTriesOf, endRelease, finalReleaseOf, latestReleaseOfHead, latestLiveRelease, latestReleaseSince, insertRelease, markSubmitted, newestRefusedId, openRelease, waitsOnInFlight, finishedReleaseIds, blamedFor, liveCandidateOf, candidateById, endedFor, lastShippedCandidateOf, recordJoinedHead, recordCandidate, recordHeld, recordFinal, recordFindings, refusedReleases, retryAfter, setCredentialId, unrevokedCredentials, CREDENTIAL_TTL_SECONDS } from './store.js';
 import type { CandidateRecord, EndedReleaseState, ReleaseRow, StoredFinding } from './store.js';
 import { releasePaths } from './workspace.js';
 import type { ReleaseRunInput, ReleaseRunOutcome } from './workspace.js';
@@ -58,9 +59,12 @@ import { cutCredentialShapes } from '../web/client-json.js';
 import { MAX_REWORK_RUNS, recordRework, reworkRuns } from './rework.js';
 import { unreachableItems, withoutUnreachableItems } from '../selfdeploy/unreachable.js';
 import { unreachableNote, unreachableTicket } from './unreachable-ticket.js';
-import { CandidateRefused, JOIN_SUBJECT, MainMoved } from './candidate.js';
+import { CandidateRefused, MainMoved } from './candidate.js';
+import { JOIN_SUBJECT } from './join-copies.js';
 import { fallbackHolds, findingLocations } from './fallback.js';
 import type { Candidate } from './candidate.js';
+import { filesDigest } from './culprit.js';
+import type { Culprit } from './culprit.js';
 import { endReleaseNow, readReleaseNow, setReleaseNowStatus, startReleaseNow } from './now-store.js';
 import type { ReleaseNowRequest } from './now-store.js';
 import { NOTHING_TO_CONFIRM_REPLY, UrgentStop } from './urgent-stop.js';
@@ -164,6 +168,9 @@ const STUCK_WORDS: Record<string, string> = {
 const STUCK_UNKNOWN = `The newer changes have not gone live, ${STILL_OLD}`;
 const HAND_BACK_ATTEMPTS = 2;
 const AUTONOMY_PAUSED = 'autonomy was paused before Keg accepted the release';
+const AUTONOMY_UNREAD = 'Bullpen could not read whether autonomy is paused before Keg accepted the release';
+const AUTONOMY_UNREAD_LIMIT = 3;
+type AutonomyNow = 'allowed' | 'paused' | 'unread';
 const HTTP_NOT_FOUND = 404;
 const GONE_STATUSES: readonly number[] = [HTTP_NOT_FOUND, 410];
 
@@ -208,6 +215,15 @@ const FAILURE_WORDS: ReadonlyArray<[RegExp, string]> = [
   [/^gave up after/, `It failed ${MAX_DEFERRED_TRIES} times in a row, so Bullpen stopped trying.`],
 ];
 
+const FLAKY_REASON = 'a test failed once and passed when run again; the whole release is tried again';
+
+function tracedBy(plan: Plan, culprit: Culprit | undefined): { tickets: string[]; note?: string } {
+  if (culprit?.kind !== 'found') return { tickets: [] };
+  const tickets = culprit.tickets.filter((id) => plan.tickets.includes(id));
+  if (tickets.length === 0) return { tickets };
+  return { tickets, note: `The release tests in ${culprit.files.join(', ')} pass before commit ${culprit.commit.slice(0, 12)} (${tickets.join(', ')}) and fail from it on.` };
+}
+
 function plainFailure(reason: string): string {
   return FAILURE_WORDS.find(([test]) => test.test(reason))?.[1] ?? 'Bullpen could not confirm that it went live.';
 }
@@ -217,6 +233,7 @@ export interface ReleaseKeg {
   selfDeploys(): Promise<KegSelfDeployRow[]>;
   selfDeploy(id: string): Promise<SelfDeployStatus>;
   mint(anchor: string, subject: string): Promise<{ id: string; token: string }>;
+  takesReleaseBranches(): Promise<boolean>;
   revoke(credentialId: string): Promise<void>;
 }
 
@@ -238,7 +255,6 @@ export interface ReleaseJobDeps {
     autonomousClaudeAuth(priority: number, options: { skipWeeklyPace?: boolean; skipConcurrency?: boolean; onDenied?: (decision: PacerDecision) => void }): Promise<ClaudeAuth | undefined>;
   };
   keg: ReleaseKeg;
-  mantaTakesSideBranches?: boolean;
   workbench: Pick<WorkbenchClient, 'getTicket' | 'getTicketState' | 'updateTicket' | 'createTicket' | 'comment'>;
   workbenchProject: string;
   recordLiveRelease: LiveReleaseRecorder;
@@ -399,7 +415,8 @@ function blamedTickets(output: string): string[] {
 
 function unreworked(commits: readonly MainCommit[], of: string, held: readonly string[]): string[] {
   const at = commits.findIndex((commit) => commit.sha === of);
-  const after = at === -1 ? [] : commits.slice(at + 1);
+  if (at === -1) return [];
+  const after = commits.slice(at + 1);
   return held.filter((id) => !after.some((commit) => releaseTickets([commit.subject]).includes(id)));
 }
 
@@ -916,18 +933,40 @@ export class ReleaseJob {
   private async joinedLiveCandidate(head: string, base: string | undefined): Promise<boolean> {
     const live = base === undefined || this.joined.has(base) ? undefined : liveCandidateOf(this.deps.db, base);
     if (base === undefined || live === undefined) return false;
+    return (await this.joinCandidateToMain(head, base, live)) !== 'on_main';
+  }
+
+  private async joinShipped(row: ReleaseRow): Promise<void> {
+    const candidate = candidateById(this.deps.db, row.id);
+    if (candidate === undefined) return;
+    let head: string;
+    try {
+      head = await this.deps.supervisor.remoteMain(this.deps.projectName);
+    } catch (error) {
+      this.event('error', { stage: 'release_join_failed', candidate: row.head, message: errorMessage(error) });
+      return;
+    }
+    await this.joinCandidateToMain(head, row.head, candidate);
+  }
+
+  private async joinCandidateToMain(head: string, candidate: string, record: { branch: string; of: string | undefined }): Promise<'joined' | 'on_main' | 'failed'> {
     let joined: string;
     try {
-      joined = await this.deps.supervisor.joinCandidate(this.deps.projectName, { expectedHead: head, candidate: base, branch: live.branch });
+      joined = await this.deps.supervisor.joinCandidate(this.deps.projectName, { expectedHead: head, candidate, branch: record.branch });
     } catch (error) {
-      this.event('error', { stage: 'release_join_failed', candidate: base, message: errorMessage(error) });
-      await this.noticeOnce({ kind: 'job_report', message: 'release.join_failed', ref: `release:join:${base}`, text: "⚠ Bullpen could not tidy up after its last partial update\nThe next update still goes ahead, but Keg will most likely ask for your tap, because what is live is not part of main yet." });
-      return false;
+      this.event('error', { stage: 'release_join_failed', candidate, message: errorMessage(error) });
+      await this.noticeOnce({ kind: 'job_report', message: 'release.join_failed', ref: `release:join:${candidate}`, text: "⚠ Bullpen could not tidy up after its last partial update\nThe update is live, but new updates wait until this is done. Bullpen keeps trying by itself." });
+      return 'failed';
     }
-    this.joined.add(base);
-    if (joined === head) return false;
-    this.event('deploy', { stage: 'release_candidate_joined', candidate: base, head: joined });
-    return true;
+    this.joined.add(candidate);
+    if (joined === head) return 'on_main';
+    if (head === record.of) recordJoinedHead(this.deps.db, candidate, joined);
+    this.event('deploy', { stage: 'release_candidate_joined', candidate, head: joined });
+    return 'joined';
+  }
+
+  private stillHeld(commits: readonly MainCommit[], of: string | undefined): string[] {
+    return of === undefined ? [] : unreworked(commits, of, blamedFor(this.deps.db, of, ''));
   }
 
   private async plan(bundle: SeedBundle, base: string | undefined, kegRows: readonly KegSelfDeployRow[]): Promise<Plan | undefined> {
@@ -951,7 +990,7 @@ export class ReleaseJob {
       mainHead: bundle.commit,
       base,
       alreadyLive,
-      stillHeld: live?.of === undefined ? [] : unreworked(every, live.of, blamedFor(this.deps.db, live.of, '')),
+      stillHeld: this.stillHeld(every, live?.of ?? lastShippedCandidateOf(this.deps.db)),
       held: [],
       blamed: [],
       bundle,
@@ -1085,6 +1124,7 @@ export class ReleaseJob {
       BULLPEN_TICKET_ACCEPTANCE: acceptance.slice(0, MAX_ACCEPTANCE_CHARS),
       [KEVIN_DECISIONS_ENV]: joinedDecisionLines(plan.tickets.flatMap((id) => plan.approvals.get(id) ?? []), MAX_TICKET_TEXTS_CHARS),
       BULLPEN_SELF_DEPLOY_ALSO: plan.tickets.filter((id) => id !== plan.anchor).join(','),
+      ...(plan.candidate === undefined ? {} : { [RELEASE_BRANCH_ENV]: plan.candidate.branch }),
     };
   }
 
@@ -1171,10 +1211,25 @@ export class ReleaseJob {
         reviewerCredential: reviewerCredentialOf(auth),
         selfDeployEnv: this.selfDeployEnv(plan),
         announceLoosening: (notice: LooseningNotice) => this.announceLoosening(notice),
+        ...(await this.culpritRange(plan)),
       };
       return await this.runChild(this.beside ? { ...input, awaitSwap } : input);
     } finally {
       await this.revoke(id, current);
+    }
+  }
+
+  private async culpritRange(plan: Plan): Promise<{ culpritFrom?: string; culpritHead?: string }> {
+    if (plan.candidate !== undefined || this.search !== undefined || plan.base === undefined || !(await this.sideBranches())) return {};
+    return { culpritFrom: plan.base, culpritHead: plan.head };
+  }
+
+  private async sideBranches(): Promise<boolean> {
+    try {
+      return await this.deps.keg.takesReleaseBranches();
+    } catch (error) {
+      this.event('error', { stage: 'release_branch_support', message: errorMessage(error) });
+      return false;
     }
   }
 
@@ -1202,13 +1257,17 @@ export class ReleaseJob {
 
   private async waitOutRuns(waiting: ReleaseWait, gone: AbortSignal): Promise<string | undefined> {
     const pollMs = this.deps.stopPollMs ?? STOP_POLL_MS;
+    let unreadInARow = 0;
     for (;;) {
       if (this.abort.signal.aborted || gone.aborted) return 'the release was stopped';
-      if (await this.pausedNow()) return AUTONOMY_PAUSED;
-      if (this.urgentStop?.hasWork() === true) await this.urgentStop.listOrStopRuns();
+      const autonomy = await this.autonomyNow();
+      unreadInARow = autonomy === 'unread' ? unreadInARow + 1 : 0;
+      const stop = this.autonomyStop(autonomy, unreadInARow);
+      if (stop !== undefined) return stop;
+      if (autonomy === 'allowed' && this.urgentStop?.hasWork() === true) await this.urgentStop.listOrStopRuns();
       this.wakeSwapWait = new AbortController();
       if (this.closing) return 'Bullpen is shutting down';
-      if (!this.waitsForRuns(waiting)) return undefined;
+      if (autonomy === 'allowed' && !this.waitsForRuns(waiting)) return undefined;
       if (this.deps.now().getTime() - waiting.sinceMs >= RELEASE_WAIT_LIMIT_MS) return 'the runs did not end within the wait limit';
       await sleepUnlessAborted(pollMs, AbortSignal.any([this.abort.signal, gone, this.wakeSwapWait.signal]));
     }
@@ -1255,10 +1314,13 @@ export class ReleaseJob {
 
   private async watchStopReason(until: AbortSignal, onStop: (why: string) => void): Promise<void> {
     const pollMs = this.deps.stopPollMs ?? STOP_POLL_MS;
+    let unreadInARow = 0;
     for (;;) {
       await sleepUnlessAborted(pollMs, until);
       if (until.aborted) return;
-      const reason = await this.stopReason();
+      const autonomy = await this.autonomyNow();
+      unreadInARow = autonomy === 'unread' ? unreadInARow + 1 : 0;
+      const reason = this.autonomyStop(autonomy, unreadInARow) ?? this.barredRuns();
       if (reason !== undefined) {
         onStop(reason);
         return;
@@ -1266,8 +1328,9 @@ export class ReleaseJob {
     }
   }
 
-  private async stopReason(): Promise<string | undefined> {
-    return (await this.pausedNow()) ? AUTONOMY_PAUSED : this.barredRuns();
+  private autonomyStop(autonomy: AutonomyNow, unreadInARow: number): string | undefined {
+    if (autonomy === 'paused') return AUTONOMY_PAUSED;
+    return unreadInARow >= AUTONOMY_UNREAD_LIMIT ? AUTONOMY_UNREAD : undefined;
   }
 
   private barredRuns(): string | undefined {
@@ -1280,13 +1343,11 @@ export class ReleaseJob {
     return `a run started before Keg accepted the release: ${active.map((run) => run.ticket).join(', ')}`;
   }
 
-  private async pausedNow(): Promise<boolean> {
-    try {
-      return !(await this.deps.autonomyAllowed());
-    } catch (error) {
-      this.event('error', { stage: 'release_autonomy', message: errorMessage(error) });
-      return false;
-    }
+  private async autonomyNow(): Promise<AutonomyNow> {
+    const result = await readResult(() => this.deps.autonomyAllowed());
+    if (result.read) return result.value ? 'allowed' : 'paused';
+    this.event('error', { stage: 'release_autonomy', message: errorMessage(result.error) });
+    return 'unread';
   }
 
   private async afterRun(row: ReleaseRow, result: RunResult, plan: Plan): Promise<void> {
@@ -1298,7 +1359,7 @@ export class ReleaseJob {
       return;
     }
     const dropped = stopped ?? this.swapDropped;
-    if (dropped !== undefined) {
+    if (dropped !== undefined && outcome.culprit === undefined) {
       await this.end(row, 'abandoned', dropped);
       return;
     }
@@ -1309,7 +1370,7 @@ export class ReleaseJob {
       return;
     }
     if (outcome.step === 'self-deploy' && outcome.code === EXIT_CHANGE_REFUSED) {
-      await this.refuse(row, plan, cutCredentialShapes(output));
+      await this.refuse(row, plan, cutCredentialShapes(output), outcome.culprit);
       return;
     }
     const kegBusy = outcome.step === 'self-deploy' && outcome.code === EXIT_KEG_BUSY;
@@ -1317,27 +1378,34 @@ export class ReleaseJob {
     await this.defer(row, `${outcome.step} did not finish (exit ${outcome.code}): ${said}`, deferralKind(kegBusy, frozenText));
   }
 
-  private async refuse(row: ReleaseRow, plan: Plan, output: string): Promise<void> {
+  private async refuse(row: ReleaseRow, plan: Plan, output: string, culprit?: Culprit): Promise<void> {
     const reason = `the change was refused: ${lastLine(output)}`;
-    const named = blamedTickets(output);
-    const findings = reviewerFindings(output);
+    const reviewed = blamedTickets(output);
+    if (culprit !== undefined) this.event('deploy', { stage: 'release_test_trace', release: row.id, ...culprit });
+    if (culprit?.kind === 'flaky' && reviewed.length === 0 && blockingFindings(output).length === 0 && !endedFor(this.deps.db, plan.head, FLAKY_REASON)) {
+      await this.retryFlaky(row, culprit.files);
+      return;
+    }
+    const traced = tracedBy(plan, culprit);
+    const named = [...new Set([...reviewed, ...traced.tickets])];
+    const findings = [reviewerFindings(output), traced.note].filter((text) => text !== undefined).join('\n') || undefined;
     if (this.search !== undefined) {
       await this.refuseTry(row, plan, this.search, named, reason, findings);
       return;
     }
     const blocking = blockingFindings(output);
-    const attributed = named.length > 0 ? { blamed: named, known: named } : await this.attribute(plan, parsedFindings(output).filter((finding) => finding.blocking));
+    const attributed = await this.blameFor(plan, output, reviewed, traced.tickets);
     if (blocking.length > 0) {
       recordFindings(this.deps.db, row.id, blocking);
       await this.fileRepeatedFindings(row, plan, blocking, attributed.blamed);
     }
-    const blockReason = blocking.length > 0 ? untruncatedBlockingText(output) : `refused, the reviewer gave no readable reason (release ${row.id}): ${refusalCause(output)}`;
+    const blockReason = blocking.length > 0 ? untruncatedBlockingText(output) : traced.note ?? `refused, the reviewer gave no readable reason (release ${row.id}): ${refusalCause(output)}`;
     recordReviewerBlock(this.deps.db, this.deps.redactor, this.deps.projectName, { release: row.id, blocked: named.length > 0 ? named : row.tickets, reason: blockReason, planHead: plan.mainHead });
     if (named.length === 0) await this.commentRefusal(row, output);
     if (await this.holdBlamed(row, plan, attributed.blamed, findings)) return;
     const search: FallbackSearch = { named: new Map(), refused: false, unplaced: attributed.blamed.length > 0 ? [] : blocking.filter(({ ticket }) => ticket === undefined || !attributed.known.includes(ticket)) };
     namedByTry(search, attributed.blamed.length > 0 ? attributed.blamed : attributed.known, findings);
-    if (named.length === 0 && (await this.shipPassing(row, plan, search, findings)) !== 'refused') return;
+    if (reviewed.length === 0 && (await this.shipPassing(row, plan, search, findings)) !== 'refused') return;
     await this.end(row, 'failed', reason, undefined, findings === undefined ? {} : { findings }, blocking, { tellKevin: false });
     const said = [...new Set([findings, ...search.named.values()])].filter((text) => text !== undefined && text !== '').join('\n');
     const blamed = row.tickets.filter((id) => named.includes(id) || search.named.has(id));
@@ -1345,6 +1413,24 @@ export class ReleaseJob {
       ? await this.returnToAgent(row, reason, said === '' ? undefined : said, blamed)
       : await this.fileRefusalFix(row, plan, output, blocking);
     if (unhandled.length > 0) await this.noticeFailed({ head: row.head, tickets: unhandled }, reason, blocking);
+  }
+
+  private async retryFlaky(row: ReleaseRow, files: readonly string[]): Promise<void> {
+    try {
+      await this.deps.workbench.createTicket({
+        projectId: this.deps.workbenchProject,
+        title: `Fix a test that fails now and then: ${oneLine(files.join(', '), FINDING_TITLE_CHARS)}`,
+        description: `Release ${row.id} of ${row.head} failed these test files, and they passed when run again: ${files.join(', ')}.`,
+        acceptance: '- The test no longer depends on timing, order or load.',
+        labels: [FINDING_LABEL],
+        status: 'ready',
+        priority: BLOCKER_FIX_PRIORITY,
+        idempotencyKey: `release-flaky-${filesDigest(files)}`,
+      });
+    } catch (error) {
+      this.event('error', { stage: 'release_flaky_file', release: row.id, message: errorMessage(error) });
+    }
+    await this.defer(row, FLAKY_REASON);
   }
 
   private async commentRefusal(row: ReleaseRow, output: string): Promise<void> {
@@ -1372,6 +1458,17 @@ export class ReleaseJob {
     if (named.length > 0) recordHeld(this.deps.db, plan.mainRowId ?? row.id, plan.held, [...new Set([...plan.blamed, ...named])]);
   }
 
+  private async blameFor(plan: Plan, output: string, reviewed: readonly string[], traced: readonly string[]): Promise<Attribution> {
+    if (reviewed.length > 0) {
+      const named = [...new Set([...reviewed, ...traced])];
+      return { blamed: named, known: named };
+    }
+    const blocking = parsedFindings(output).filter((finding) => finding.blocking);
+    const found = await this.attribute(plan, blocking);
+    if (traced.length === 0 || (blocking.length > 0 && found.blamed.length === 0)) return found;
+    return { blamed: [...new Set([...found.blamed, ...traced])], known: [...new Set([...found.known, ...traced])] };
+  }
+
   private async attribute(plan: Plan, blocking: readonly StoredFinding[]): Promise<Attribution> {
     const labelled = (finding: StoredFinding): boolean => finding.ticket !== undefined && plan.tickets.includes(finding.ticket);
     const known = [...new Set(blocking.filter(labelled).flatMap((finding) => finding.ticket ?? []))];
@@ -1396,7 +1493,7 @@ export class ReleaseJob {
 
   private async shipPassing(row: ReleaseRow, plan: Plan, search: FallbackSearch, findings: string | undefined): Promise<FallbackResult> {
     const holds = fallbackHolds(plan.tickets.filter((id) => !plan.reverted.includes(id)));
-    if (!this.deps.mantaTakesSideBranches || plan.base === undefined || holds.length === 0) return 'refused';
+    if (plan.base === undefined || holds.length === 0 || !(await this.sideBranches())) return 'refused';
     await this.end(row, 'abandoned', 'the change was refused and names no ticket; smaller releases are tried', undefined, findings === undefined ? {} : { findings });
     this.keepHeld(row, plan, [...search.named.keys()]);
     this.search = search;
@@ -1458,7 +1555,7 @@ export class ReleaseJob {
   private async noteHeldOnAGuess(row: ReleaseRow, held: readonly string[]): Promise<void> {
     for (const id of held) {
       try {
-        await this.deps.workbench.comment(id, 'Bullpen released without this change this time, to get the rest out after a refusal that named no ticket. It is not blamed: it goes in the next release, and there is nothing to fix.');
+        await this.deps.workbench.comment(id, 'Bullpen released without this change this time, to get the rest out after a refusal that named no ticket. It is not blamed: it goes out with the next change that lands, and there is nothing to fix.');
       } catch (error) {
         this.event('error', { stage: 'release_held_comment', release: row.id, ticket: id, message: errorMessage(error) });
       }
@@ -1487,7 +1584,7 @@ export class ReleaseJob {
 
   private async holdBlamed(row: ReleaseRow, plan: Plan, blamed: readonly string[], findings: string | undefined, retry = false): Promise<boolean> {
     const delivered = plan.tickets.filter((id) => !plan.reverted.includes(id));
-    if (!this.deps.mantaTakesSideBranches || plan.base === undefined || blamed.length === 0 || !blamed.every((id) => delivered.includes(id)) || blamed.length >= delivered.length) return false;
+    if (plan.base === undefined || blamed.length === 0 || !blamed.every((id) => delivered.includes(id)) || blamed.length >= delivered.length || !(await this.sideBranches())) return false;
     let candidate: Candidate;
     try {
       candidate = await this.deps.supervisor.buildCandidate(this.deps.projectName, { releaseId: randomBytes(RELEASE_ID_BYTES).toString('hex'), expectedHead: plan.mainHead, base: plan.base, held: [...plan.held, ...blamed], alreadyLive: plan.alreadyLive });
@@ -1771,6 +1868,7 @@ export class ReleaseJob {
 
   private async shipped(row: ReleaseRow, selfDeployId: string, releaseId: string, status: SelfDeployStatus): Promise<void> {
     const { deps } = this;
+    await this.joinShipped(row);
     const outcome: CloseOutcome = { closed: [], skipped: [], failed: [] };
     const { confirmed, notReached } = await confirmTickets(this.confirmDeps(row), row);
     const live = `Bullpen's release ${releaseId} (self-deploy ${selfDeployId}) is live at ${row.head}, but`;

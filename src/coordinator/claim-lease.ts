@@ -1,19 +1,21 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { sleep, sleepUnlessAborted } from '../async.js';
-import { isWorkbenchUnreachable, WorkbenchError } from '../clients/workbench.js';
+import { isWorkbenchUnreachable, STATUS_UNREACHABLE, WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import { errorMessage } from '../errors.js';
+import { readResult } from '../read-result.js';
 import { AWAITING_DEPLOY_STATUS } from '../store/runs.js';
 
 const FIRST_LEASE_SECONDS = 120;
 const FIRST_RENEW_TRIES = 3;
 const FIRST_RENEW_RETRY_MS = 20_000;
+const RECOVERY_READ_TRIES = 3;
 const CLAIM_RECOVERY_WAIT_MS = (FIRST_LEASE_SECONDS + 5) * 1000;
 const CLAIM_RECOVERY_REASON =
   "Bullpen's claim reached Workbench but its answer was lost (a timeout), so Bullpen had no token for its own claim; taking it back now that the first lease has ended";
 const HTTP_CONFLICT = 409;
 
-type LostClaimState = 'ours' | 'other' | 'none';
+type LostClaimState = 'ours' | 'other' | 'none' | 'unread';
 export type ClaimConfirmation = 'held' | 'lost' | 'unconfirmed';
 
 export interface ClaimLeaseOptions {
@@ -34,7 +36,9 @@ function isLeaseLost(error: unknown): boolean {
 }
 
 function lostClaimError(state: LostClaimState, error: unknown, ticketId: string): unknown {
-  return state === 'other' ? new WorkbenchError(`ticket ${ticketId} is claimed by another agent after a lost claim answer`, HTTP_CONFLICT) : error;
+  if (state === 'other') return new WorkbenchError(`ticket ${ticketId} is claimed by another agent after a lost claim answer`, HTTP_CONFLICT);
+  if (state === 'unread') return new WorkbenchError(`${errorMessage(error)}; could not read whether the claim landed`, STATUS_UNREACHABLE, 'unavailable', { cause: error });
+  return error;
 }
 
 export async function renewStoredClaim(heartbeat: () => Promise<void>, onError: (message: string) => void): Promise<'ok' | 'lost'> {
@@ -148,23 +152,40 @@ export class ClaimLease {
     } catch (error) {
       if (!isWorkbenchUnreachable(error)) throw error;
       const first = await this.lostClaimState();
-      if (first !== 'ours') throw lostClaimError(first, error, ticketId);
+      if (first === 'other' || first === 'none') throw lostClaimError(first, error, ticketId);
       const waitMs = this.options.recoveryWaitMs ?? CLAIM_RECOVERY_WAIT_MS;
-      this.options.record('warn', `claim answer lost but the claim is ours: taking it back in ${Math.round(waitMs / 1000)} s`);
+      const waitSeconds = Math.round(waitMs / 1000);
+      this.options.record('warn', first === 'ours'
+        ? `claim answer lost but the claim is ours: taking it back in ${waitSeconds} s`
+        : `claim answer lost and the ticket could not be read, so the claim may be ours: reading it again in ${waitSeconds} s`);
       await sleepUnlessAborted(waitMs, this.recoveryWait.signal);
+      const second = await this.settledClaimState();
       if (this.recoveryWait.signal.aborted) {
-        this.options.record('warn', 'shutting down before the lost claim could be taken back: the ticket keeps a claim Bullpen has no token for');
+        this.options.record('warn', 'shutting down before the lost claim could be taken back: the ticket may keep a claim Bullpen has no token for');
         return undefined;
       }
-      const second = await this.lostClaimState();
       if (second !== 'ours') throw lostClaimError(second, error, ticketId);
       return wb.claim(ticketId, FIRST_LEASE_SECONDS, CLAIM_RECOVERY_REASON);
     }
   }
 
+  private async settledClaimState(): Promise<LostClaimState> {
+    for (let attempt = 1; ; attempt += 1) {
+      if (this.recoveryWait.signal.aborted) return 'unread';
+      const state = await this.lostClaimState();
+      if (state !== 'unread' || attempt >= RECOVERY_READ_TRIES) return state;
+      await sleepUnlessAborted(this.options.renewRetryMs ?? FIRST_RENEW_RETRY_MS, this.recoveryWait.signal);
+    }
+  }
+
   private async lostClaimState(): Promise<LostClaimState> {
-    const state = await this.options.wb.getTicketState(this.options.ticketId).catch(() => undefined);
-    if (state?.ticket.status !== 'in_progress') return 'none';
+    const result = await readResult(() => this.options.wb.getTicketState(this.options.ticketId));
+    if (!result.read) {
+      this.options.record('warn', `could not read who holds the claim: ${errorMessage(result.error)}`);
+      return 'unread';
+    }
+    const state = result.value;
+    if (state.ticket.status !== 'in_progress') return 'none';
     if (state.claimOwner !== this.options.agent) return state.claimActive === true ? 'other' : 'none';
     const held = this.options.db
       .prepare("SELECT 1 FROM runs WHERE ticket = ? AND id != ? AND status IN ('running', ?) AND claim_token IS NOT NULL AND claim_token != ''")

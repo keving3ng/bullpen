@@ -16,6 +16,8 @@ import { readRunFact } from './run-facts.js';
 import { GITHUB_CREDENTIAL_HELPER } from './env.js';
 import { TICKET_ID, QUEUE_DISPATCH, CEILING_OF_THREE, CLAIM_TOKEN, SECRETS, DONE_RESULT, KILL_COMMAND, asCommand, kills, removedAsCoord, makeHarness, KEG_CLI_TOKEN, BRANCH_TOKEN, dispatchAndWait, writes, COORD_USER, waitFor, MINT_PATH, PROTECTED_RUN, PR_URL, pullView, MAIN_BEFORE, mainListing, prHarness, patches, DENIED, GUARDED_USER, CHECKED, deniedOptions, deniedHarness, lastBlocker, dispatchRunning, PROPOSAL } from './supervisor-harness.test.js';
 import type { FakeOptions, Harness } from './supervisor-harness.test.js';
+import { appendEvent } from '../store/events.js';
+import { Redactor } from '../store/redact.js';
 
 const MAIN_AFTER = '2'.repeat(40);
 const USAGE = { band: 'daytime' as const, windows: [], pausedUntil: undefined, pauseReason: undefined, lastDecision: undefined, telemetry: { state: 'normal' as const, detail: '' } };
@@ -620,6 +622,15 @@ test('BULLPEN-289: a deploy blocked on Keg\'s open change request pauses the pro
   await dispatchAndWait(h, false);
   assert.equal(h.spawns.length, 2, "only Kevin's own start ran while the request is open");
   assert.deepEqual(notices.map((notice) => [notice.kind, notice.topic, notice.text.includes('INFRA-221')]), [['exception', 'overpour', true]], 'one notice for the block, not one per ticket or refusal');
+});
+
+test('BULLPEN-760: a change request that could not be read refuses an automatic start and says so, without telling Kevin deploys are paused', async () => {
+  const notices: Notice[] = [];
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', getTicketFails: true, notify: async (notice) => { notices.push(notice); return 'sent'; } });
+  appendEvent(h.db, new Redactor(), { actor: 'bullpen', kind: 'blocked', project: 'overpour', payload: { configChangeRequest: 'INFRA-221' } });
+  assert.deepEqual(await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH }), { ok: false, reason: 'deploy_paused' });
+  assert.match(String(h.events().find((event) => event.kind === 'refused')?.payload['detail']), /could not read whether Keg change request INFRA-221/);
+  assert.deepEqual([h.spawns.length, notices.length], [0, 0]);
 });
 
 test('BULLPEN-73: unpushed commits on the ticket branch are saved on a branch before the worktree of a run that did not finish done is removed', async () => {

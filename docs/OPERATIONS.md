@@ -416,7 +416,10 @@ to read on a phone:
    held overnight, usage at or above 90% of the 5-hour or 80% of the weekly limit now or at its peak since the last
    brief, triage stuck, stuck tickets (not ones merged and waiting for the release job), and tickets blocked over 3 days
    or past a check. `Broke:` names up to 3 exceptions and failed releases. `Could not check:` names each source that
-   could not be read, so a quiet message never stands for an unread one (BULLPEN-705).
+   could not be read, so a quiet message never stands for an unread one (BULLPEN-705). `Stuck over a day:` (BULLPEN-763)
+   counts what Bullpen itself still waits on or retries after 24 h: pull requests not merged, its own update put off,
+   weekly reviews put off, deploys waiting for their retry, and work folders kept because their work could not be saved.
+   The details name the tickets.
    The digest: peak usage at or above those levels, overflow spend (when above $0) and the self-audit line.
 
 The brief also says what was published since the last brief (only the documents Bullpen published without review).
@@ -493,8 +496,9 @@ dependency sweep moves it back to Ready once the request is done; the next run r
 BULLPEN-289: while the newest such request of a project is open, the project's deploys pause
 (src/coordinator/deploy-pause.ts). Automatic starts there are refused with `deploy_paused`, and Kevin gets one
 notice for the block, not one per ticket. His own start still goes. The pause ends when the request reads done or
-cancelled (`deploy_pause` event, state `cleared`). If Workbench cannot read the request, nothing pauses (fail open)
-and a `warn` event with `stage: deploy_pause_read` keeps the error. Bullpen cannot fix the config drift itself: the
+cancelled (`deploy_pause` event, state `cleared`). If the request cannot be read, automatic starts stay
+refused (`deploy_paused`, "could not read") until a read works, and a `warn` event with `stage: deploy_pause_read`
+keeps the error (BULLPEN-760). Only a 404, a request Workbench does not have, lets the project start. Bullpen cannot fix the config drift itself: the
 fix is in jonas-config, and Keg's tap-approved catalog proposals do not cover environment names yet. The options
 for Kevin are in docs/keg-config-drift-fix.md.
 
@@ -801,7 +805,8 @@ When they differ (or Keg records none) it:
    restarted that recovered on their own (`quiet_restarts` in the self-deploy list, read with `quiet_restarts=shown`,
    which Keg counts as shown to Kevin; no other read sends it). Each is named once, by the last `id` shown.
    Autonomy and the active runs are re-checked every 30 s while it runs; once
-   paused, or once a run started, the child is aborted and the release abandoned (tried again on a later beat). When it
+   paused, once a run started, or once autonomy could not be read 3 times in a row (BULLPEN-760), the child is aborted
+   and the release abandoned (tried again on a later beat). When it
    is tested beside runs ("Testing beside runs" below), a started run aborts it only after the wait for runs is over.
    The credential is revoked when the child exits.
    A revoke Keg did not confirm is tried again on each later beat (event `release_revoke_retry`) until it succeeds or
@@ -854,10 +859,18 @@ old per-ticket release reasons: the scope refusal (`This release bundles`, `BULL
 that waited for Kevin's approval or was superseded, a Keg-busy refusal, or `stale_base`. So the tickets stuck before
 whole-main releases leave that block with the first release that carries their commits.
 
-**Partial releases are off (BULLPEN-627).** Manta rejects a commit that is not on main (`commit_not_on_branch`,
-INFRA-294), so the job builds and submits no candidate: a refusal fails main's whole release, sends back the
-tickets it blames, and nothing ships until a fix lands on main. The two sections below on holding changes and smaller releases
-apply only once `mantaTakesSideBranches` is set in `ReleaseJobDeps`.
+**Release branches (BULLPEN-678).** A release that leaves a change out is not on main, so it needs Manta to accept the
+`bullpen-release/<id>` branch from the release job (INFRA-357). Keg's self-deploy list says so with
+`release_branch_prefix`; until it does, the job builds and submits no candidate: a refusal fails main's whole release,
+sends back the tickets it blames, and nothing ships until a fix lands on main. The two sections below on holding changes
+and smaller releases apply only while Keg says it accepts them.
+
+**Tracing a failed test.** With release branches on, a failed test run of a whole-main release is rerun on the failing
+test files. If they pass, one ticket is filed and the whole release is deferred and tried again (once for the same
+main; after that the smaller releases below are tried). If they fail again and
+pass on an earlier commit, the job walks main back to the latest commit that started failing them (20 minutes at most) and holds that
+commit's tickets as below. A failure on the live commit too, more than 10 failing files, a build or install failure or
+a commit naming no ticket is not traced, and the smaller releases below are tried instead.
 
 **Holding one change (BULLPEN-201, decision 6).** When the release's reviewer pins its block on some of the release's
 tickets (every blocking finding names one; `reviewer blocked tickets:` in the output) and they are not all of its
@@ -886,7 +899,9 @@ git in a fresh Bullpen-owned repository, hooks off, no force push):
    one `job_report`, as news ("Nothing for you to do").
 4. **Join.** Once Keg runs the candidate, the next beat pushes one merge commit to main that keeps main's tree
    unchanged (`-s ours`, the candidate as second parent; refused if main moved), so the live release is an ancestor of
-   main again, and the candidate's branch is deleted. Branches of candidates that never went live are left in place. The next release then reviews main against the candidate and leaves out the main commits the candidate
+   main again, and the candidate's branch is deleted. The join is pushed before tickets are judged and closed, and while
+   it fails nothing else is released. A join that adds nothing new is never released by itself, so a rollback of the
+   candidate holds until a new commit lands, and the held tickets stay held through it. Branches of candidates that never went live are left in place. The next release then reviews main against the candidate and leaves out the main commits the candidate
    already shipped. A held ticket stays held (its candidate is rebuilt, never reviewed whole) until a commit naming it
    lands after the hold: its rework then ships with anything newer, reviewed whole again.
 
@@ -1179,8 +1194,8 @@ pull request of a PR-mode project. Docs projects and `none` projects are never c
    runs answer 403) must have passed and its `ui-smoke`
    artifact (screenshots of every route at two widths, and `report.json`) must still be kept, polled like a push
    deploy (every minute, up to 15 minutes; the newest run of the job decides, a failed one blocks at once, and a
-   GitHub server error or timeout is retried until the deadline; a refusal such as 401, 403 or 404 blocks at once). Only
-   the newest 100 kept `ui-smoke` artifacts are read, and the before is taken from branch `main`. This wait starts after the push deploy wait, so one check
+   GitHub server error or timeout is retried until the deadline; a refusal such as 401, 403 or 404 blocks at once). The
+   kept `ui-smoke` artifacts are read newest first, page by page, until both pictures are found, and the before is taken from branch `main`. This wait starts after the push deploy wait, so one check
    of a push project with both can take about 30 minutes. Read with the project's own GitHub token,
    which needs Actions read. The pass note links that artifact as the after and main's previous kept one as the
    before. Bullpen does not download them or send them to Kevin.
@@ -1519,7 +1534,7 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
   on Tess's question, or Leon's add_to_queue on his typed or tapped word (`src/triage/approval.ts`). The approval is bound to the ticket's title, description and acceptance: an edit
   voids it, a claim or release does not. Approvals recorded before BULLPEN-69 have no fingerprint and do not count.
   Moving the ticket to Ready in Workbench is not an approval Bullpen can see. Such a ticket
-  wakes Leon and is listed in the wake prompt so he asks Kevin; a dispatch in Kevin's own Telegram turn is allowed.
+  wakes Leon and is listed in the wake prompt so he asks Kevin; a dispatch in Kevin's own Telegram turn is allowed when he taps "Start now" or types a start instruction naming the ticket id (BULLPEN-731).
 - **"Add to the queue" or "Start now" (BULLPEN-198):** every question about tickets from outside offers
   `Add to the queue` (approved; the heartbeat starts them in its normal cycle), `Start now` (approved and started
   at once, within every usual limit) and `Not now` (nothing changes), from `src/outside-answers.ts`. Leon asks with
@@ -1532,7 +1547,7 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
   takes only his tap on such a `Start now` button or his typed `start <ticket>`; a typed `Start now` reply approves no
   protected start. `Add to the queue` answers are bound the same way (`add_to_queue`): without the stored text, or after an edit,
   nothing is recorded and Bullpen asks him again per ticket with the current text. Kevin's own typed `start <ticket>` and
-  queue instructions work as before.
+  queue instructions work when they name each ticket id (`queue POUR-5`, `add POUR-5 and POUR-6 to the queue`); a typed message that matched no question and neither says so nor is a bare yes naming the ticket queues and releases nothing, and starts no unapproved outside ticket (BULLPEN-731).
   BULLPEN-456: an answer (a tapped button, a typed yes or no, or an option typed exactly) counts only for the tickets
   its question was about, and allows only what was chosen. `Start now` starts and queues, `Add to the queue` only
   queues, a "no" or an option that waits starts nothing on that ticket for the rest of the turn, a release option releases a hold, and only an option that closes a ticket
@@ -2051,7 +2066,11 @@ the Telegram client.
   are resent oldest first every minute and before any new notice (which waits behind them), so Kevin reads them
   in order and never gets a delivered bubble twice. A resend is one try without backoff (the next resend is the
   retry), so a new notice waits at most one try behind the queue. A resend refused for good (4xx) deletes the
-  notice (so its ref dedupes nothing) with an `error` event (stage `notice_resend`). At most 100 wait; past that a failed send, or a new notice behind them, throws as before. A queued
+  notice (so its ref dedupes nothing) with an `error` event (stage `notice_resend`). A notice that has failed 5 resends
+  steps aside, so the ones behind it and new ones are still tried; after 3 failures in one pass the pass stops. After 1440 resends (about a day)
+  Bullpen gives the notice up, deletes it, and puts "Telegram kept refusing a message" with its text in Leon's log and so
+  in the next brief (BULLPEN-763). Every new retry goes through `tryWithLimit` in `src/retry-limit.ts`, which refuses to
+  run without a limit and a gave-up handler. At most 100 wait; past that a failed send, or a new notice behind them, throws as before. A queued
   `exception` or `rule_fired` notice is checked against the daily cap again when resent, and held for the brief past it. A notice whose
   stored text differs from the sent text is never queued. A send that timed out after Telegram
   accepted it may still arrive more than once, once per try that timed out that way. This is accepted (BULLPEN-348):

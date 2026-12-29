@@ -12,7 +12,7 @@ import { MAX_RESULT_BYTES } from '../coordinator/result.js';
 import type { ReleaseReview } from './review-record.js';
 import { riskCategories } from './risk.js';
 import { readDesignDocs, relevantDesign } from './design-docs.js';
-import { notesSummary, notesTitle, parseReleasePlain, plainSentences, releaseDescription, RELEASE_PLAIN_ENV, writeReleaseNotes } from './plain-notes.js';
+import { notesSummary, notesTitle, parseReleasePlain, plainSentences, releaseDescription, RELEASE_BRANCH_ENV, RELEASE_PLAIN_ENV, writeReleaseNotes } from './plain-notes.js';
 import type { ReleaseNotes, ReleaseTicketInput } from './plain-notes.js';
 import { baseProblem, handOffNote, parseAlsoTickets, ticketsNamedBy } from './scope-check.js';
 import type { RangeCommit } from './scope-check.js';
@@ -64,6 +64,7 @@ interface RunSettings {
   agent: string;
   tokenFile: string;
   recordFile: string | undefined;
+  releaseBranch: string | undefined;
   releasePlain: ReleaseTicketInput[] | undefined;
 }
 
@@ -152,6 +153,7 @@ function settingsFrom(env: Record<string, string | undefined>): RunSettings {
     agent: required(env, 'KEG_AGENT'),
     tokenFile: required(env, 'KEG_TOKEN_FILE'),
     recordFile: recordFile === '' ? undefined : recordFile,
+    releaseBranch: env[RELEASE_BRANCH_ENV]?.trim() || undefined,
   };
 }
 
@@ -478,7 +480,7 @@ async function deploy(deps: SelfDeployDeps): Promise<void> {
   const { title, review } = plainRequest(settings.ticket.title, kegReview, verdict, diff, notes);
   const description = notes === undefined ? undefined : releaseDescription(notes);
   const looserRule = looserRuleOf(verdict.loosens);
-  const told = { ticketIds: range.tickets.filter((id) => KEG_TASK_ID.test(id)).slice(0, MAX_TICKET_IDS), ...(description === undefined ? {} : { description }), ...(looserRule === undefined ? {} : { looserRule }) };
+  const told = { releaseBranch: settings.releaseBranch, ticketIds: range.tickets.filter((id) => KEG_TASK_ID.test(id)).slice(0, MAX_TICKET_IDS), ...(description === undefined ? {} : { description }), ...(looserRule === undefined ? {} : { looserRule }) };
   const submission = { commitSha, workbenchTaskId: settings.ticket.id, title, review, ...(notes === undefined ? {} : { notes }), ...told, attempt };
   deps.reportUsage();
   const swap = await deps.beforeSubmit?.();

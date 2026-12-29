@@ -246,6 +246,7 @@ test('BULLPEN-719: the brief names every source it could not read, and a source 
     ['readyCount', { readyCount: fail }, 'the ready count'],
     ['missingKegTokens', { missingKegTokens: fail }, 'Keg access'],
     ['staleWaits', { staleWaits: fail }, 'long-blocked tickets'],
+    ['stuckWork', { stuckWork: async () => ({ items: [], failures: [{ source: 'kept work folders', error: new Error('source down') }] }) }, 'kept work folders'],
     ['selfDeploys', { selfDeploys: fail }, "Bullpen's own deploys"],
     ['quietRestarts', { quietRestarts: fail }, 'service restarts'],
     ['flow', { flow: fail }, 'where work waits'],
@@ -265,6 +266,23 @@ test('BULLPEN-719: the brief names every source it could not read, and a source 
     assert.ok(text.split('\n').includes(`Could not check: ${unread}.`), `${name}\n${text}`);
     assert.ok(storedDetail(h).split('\n').includes(`Could not check: ${unread}.`), `${name}\n${storedDetail(h)}`);
   }
+});
+
+test('BULLPEN-763: the brief has one line for work stuck over a day, and its details name the tickets', async () => {
+  const since = (days: number): string => new Date(BRIEF_NOW.getTime() - days * 24 * HOUR_MS).toISOString();
+  const h = runnerHarness();
+  h.db.prepare("INSERT INTO events (ts, actor, kind, project, ticket, payload) VALUES (?, 'c', 'done', 'overpour', 'POUR-9', ?)").run(since(4), JSON.stringify({ title: 'Bigger pour button' }));
+  const stuckWork = async (): ReturnType<NonNullable<BriefRunnerDeps['stuckWork']>> => ({
+    items: [{ kind: 'pull_request', ticket: 'POUR-9', since: since(3.5) }, { kind: 'pull_request', ticket: 'POUR-10', since: since(2) }, { kind: 'release', since: since(1.5) }],
+    failures: [],
+  });
+  assert.equal(await createBriefRunner({ ...h.deps, stuckWork })(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
+  const line = 'Stuck over a day: 2 pull requests not merged and 1 update of Bullpen itself put off (oldest 3 days).';
+  assert.deepEqual((h.sent[0] ?? '').split('\n').filter((each) => each.startsWith('Stuck')), [line], h.sent[0]);
+  assert.ok(storedDetail(h).includes('Stuck over a day:\n- 2 pull requests not merged: Bigger pour button and POUR-10; oldest 3 days.\n- 1 update of Bullpen itself put off; oldest 1 day.'), storedDetail(h));
+  const calm = runnerHarness();
+  await createBriefRunner({ ...calm.deps, stuckWork: async () => ({ items: [], failures: [] }) })(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW);
+  assert.doesNotMatch(calm.sent[0] ?? '', /Stuck over a day/);
 });
 
 test('brief still sends when the ready count fails, without a Ready count, and logs it', async () => {

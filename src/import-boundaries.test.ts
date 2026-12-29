@@ -59,6 +59,10 @@ const PROTOTYPE_GUARDED_MODULES: readonly string[] = ['src/dispatch-authority.ts
 const CLIENTS_DIR = 'src/clients/';
 const RAW_FETCH_FILES: readonly string[] = ['src/blog/publish-check.ts', 'src/blog/publish.ts', 'src/office/snapshot-push.ts', 'src/secrets.ts', 'src/telegram.ts', 'src/voice.ts'];
 
+const GITHUB_REQUEST = 'src/clients/github-request.ts';
+const GITHUB_CLIENT = /^src\/clients\/github-[^/]+\.ts$/;
+const GITHUB_GUIDANCE = 'Read GitHub through a client in src/clients/github-*.ts, which uses getOne, firstOf, allItems or pagedItems so that one page is never taken for the whole list.';
+
 const BOUNDARY_MESSAGE = 'This module is a protected boundary (secrets/approvals/dispatch).';
 const ASK_KEVIN = 'or ask Kevin to extend the allowlist in src/import-boundaries.test.ts.';
 
@@ -116,6 +120,7 @@ function violationsOfImport(file: SourceFile, ref: ImportRef): string[] {
   if (file.path.startsWith('web/') && target.startsWith('src/')) {
     violations.push(`${file.path}: the browser bundle imports ${target}. Call the server through web/api-client.ts (HTTP) ${ASK_KEVIN}`);
   }
+  if (target === GITHUB_REQUEST && !GITHUB_CLIENT.test(file.path)) violations.push(`${file.path}: imports ${target}. ${GITHUB_GUIDANCE}`);
   const guarded = PROTECTED_MODULES.find((m) => m.path === target);
   if (guarded !== undefined && !guarded.importers.includes(file.path)) {
     violations.push(`${file.path}: imports ${target}. ${BOUNDARY_MESSAGE} Call it through ${guarded.api} ${ASK_KEVIN}`);
@@ -167,6 +172,8 @@ test('BULLPEN-106: a new importer, a web import of src/, a stray fetch or an unl
     [leon, "import { isJobApproved } from '../job-approval.js';", 'tools-jobs'],
     [leon, "const x = await import('../triage/approval.js');", 'ticketFingerprint'],
     ['web/new-panel.ts', "import { BullpenError } from '../src/errors.js';", 'web/api-client.ts'],
+    [leon, "import { githubRequester } from '../clients/github-request.js';", 'src/clients/github-*.ts'],
+    ['src/clients/keg-new.ts', "import { getOne } from './github-request.js';", 'src/clients/github-*.ts'],
     [leon, "await fetch('https://example.test');", 'src/clients/'],
     [leon, 'await deps.fetch(url);', 'src/clients/'],
     ['src/prototypes/budget.ts', "import { refuseHumanOnlyTicket } from '../dispatch-authority.js';", 'UNSTARTED_RUN_OUTCOMES, isProtectedProject'],

@@ -430,6 +430,12 @@ CREATE TABLE IF NOT EXISTS decision_queue (
   message_id INTEGER
 );
 CREATE INDEX IF NOT EXISTS decision_queue_state ON decision_queue (state, id);
+CREATE TABLE IF NOT EXISTS retry_counts (
+  key TEXT PRIMARY KEY,
+  tries INTEGER NOT NULL,
+  first_failed_at TEXT NOT NULL,
+  unsaid INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS decision_log_read (
   id INTEGER PRIMARY KEY CHECK(id = 1),
   opened_at TEXT NOT NULL
@@ -853,6 +859,7 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: 'self_releases', column: 'held_tickets', definition: 'TEXT' },
   { table: 'self_releases', column: 'held_blamed', definition: 'TEXT' },
   { table: 'self_releases', column: 'candidate_of', definition: 'TEXT' },
+  { table: 'self_releases', column: 'joined_head', definition: 'TEXT' },
   { table: 'prototypes', column: 'brief_hash', definition: 'TEXT' },
   { table: 'prototype_tickets', column: 'brief_hash', definition: 'TEXT' },
   { table: 'runs', column: 'started_by', definition: 'TEXT' },

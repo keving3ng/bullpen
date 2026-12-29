@@ -48,6 +48,8 @@ import type { Flow } from '../history/flow.js';
 import { BRIEF_WINDOW_MS, dependencyLines, DIGEST_WINDOW_MS } from '../dependencies/health.js';
 import type { DependencyHealth } from '../dependencies/health.js';
 import type { StaleWaitGroup } from '../stale-waits.js';
+import { stuckDetail, stuckSummary } from '../stuck-work.js';
+import type { StuckItem, StuckWork } from '../stuck-work.js';
 import { isWithdrawnButton } from './withdrawn-buttons.js';
 
 export const MAX_REASON_LENGTH = 80;
@@ -98,6 +100,7 @@ export interface BriefInput {
   quietRestarts?: readonly QuietRestart[];
   learnedLine?: string;
   staleWaits?: StaleWaitGroup[];
+  stuckWork?: readonly StuckItem[];
   failoverLine?: string;
   decisionPlaces?: readonly DecisionPlace[];
   moreDecisions?: number;
@@ -698,6 +701,7 @@ export function briefDetail(input: BriefInput): string {
     ...done,
     ...stuck,
     ...staleWaitSection(input.staleWaits),
+    ...stuckDetail(input.stuckWork ?? [], input.now, titleOf),
     ...newsLines(input),
     ...updateLines(input).map(bullet),
     ...(input.flow === undefined ? [] : flowLines(input.flow)),
@@ -889,7 +893,9 @@ export function buildBrief(input: BriefInput): string {
   const asked = triageCountOf(input) + decisionCountsOf(input).places.filter((place) => place === 'sent').length;
   const published = publishedPart(input);
   const unread = unreadPart(input.unread);
+  const stuck = stuckSummary(input.stuckWork ?? [], input.now);
   return dailyBrief({
+    ...(stuck === undefined ? {} : { stuck }),
     ...(published === undefined ? {} : { published }),
     ...(breaks.line === undefined ? {} : { exceptions: breaks.line }),
     ...(unread === undefined ? {} : { unread }),
@@ -945,6 +951,7 @@ export interface BriefRunnerDeps {
   capabilityLine?: () => string | undefined;
   learnedLine?: () => string | undefined;
   staleWaits?: () => Promise<StaleWaitGroup[]>;
+  stuckWork?: (now: Date) => Promise<StuckWork>;
   failoverLine?: () => string;
   selfDeploys?: (sinceIso: string) => Promise<KegSelfDeployRow[]>;
   quietRestarts?: () => Promise<QuietRestart[]>;
@@ -1006,6 +1013,16 @@ async function staleWaitsOrUndefined(deps: BriefRunnerDeps, unread: string[]): P
     unread.push(UNREAD_WAITS);
     return undefined;
   }
+}
+
+async function stuckWorkOrEmpty(deps: BriefRunnerDeps, now: Date, unread: string[]): Promise<{ stuckWork?: readonly StuckItem[] }> {
+  if (deps.stuckWork === undefined) return {};
+  const { items, failures } = await deps.stuckWork(now);
+  for (const { source, error } of failures) {
+    logSendFailure(deps, 'brief_stuck_work', error);
+    unread.push(source);
+  }
+  return { stuckWork: items };
 }
 
 async function flowOrEmpty(deps: BriefRunnerDeps, unread: string[]): Promise<{ flow?: Flow }> {
@@ -1223,6 +1240,7 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
     const readyCount = await readyCountOrUndefined(deps, unread);
     const missingKegTokens = await missingKegTokensOrEmpty(deps, unread);
     const staleWaits = await staleWaitsOrUndefined(deps, unread);
+    const stuckWork = await stuckWorkOrEmpty(deps, now, unread);
     const flow = await flowOrEmpty(deps, unread);
     const dependencies = dependenciesOrEmpty(deps, now, BRIEF_WINDOW_MS, unread);
     const held = deps.notifier.takeHeld();
@@ -1249,6 +1267,7 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
       unread,
       ...(deps.learnedLine === undefined ? {} : { learnedLine: deps.learnedLine() }),
       ...(staleWaits === undefined ? {} : { staleWaits }),
+      ...stuckWork,
       ...(deps.failoverLine === undefined ? {} : { failoverLine: deps.failoverLine() }),
       ...flow,
       ...dependencies,

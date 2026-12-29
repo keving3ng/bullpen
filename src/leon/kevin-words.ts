@@ -11,12 +11,20 @@ export function negatesOrDefers(text: string): boolean {
   return NEGATION.test(text) || DEFERRAL.test(text);
 }
 
-function ticketIds(text: string): Set<string> {
+export function asksOrQuotes(text: string): boolean {
+  return OPENS_AS_QUOTE.test(text) || text.includes('?');
+}
+
+export function ticketIds(text: string): Set<string> {
   return new Set((text.match(TICKET_ID) ?? []).map((id) => id.toUpperCase()));
 }
 
 function plain(text: string): string {
   return text.toLowerCase().replace(/[\s"'“”‘’,]+/g, ' ').replace(/[.!\s]+$/, '').trim();
+}
+
+export function idsAsTokens(text: string): string {
+  return plain(text.replace(TICKET_ID, ID_TOKEN));
 }
 
 const LEAD = String.raw`(?:(?:yes|yep|yeah|ok|okay|sure) )?(?:please )?(?:go ahead and )?`;
@@ -43,7 +51,7 @@ export function withHyphens(text: string, prefixes: readonly string[]): string {
 
 export function isStartInstruction(said: string, ticket: string, prefixes: readonly string[] = []): boolean {
   const text = withHyphens(said, prefixes);
-  if (OPENS_AS_QUOTE.test(text) || text.includes('?') || negatesOrDefers(text)) return false;
+  if (asksOrQuotes(text) || negatesOrDefers(text)) return false;
   const ids = ticketIds(text);
   if (ids.size !== 1 || !ids.has(ticket.toUpperCase())) return false;
   return START_INSTRUCTION.test(plain(text.replace(TICKET_ID, ID_TOKEN)));
@@ -68,7 +76,7 @@ const CLOSE_WORDS: Record<'done' | 'cancelled', string> = {
 };
 
 function isCloseInstruction(said: string, status: 'done' | 'cancelled', ticket: string): boolean {
-  if (OPENS_AS_QUOTE.test(said) || said.includes('?') || negatesOrDefers(said)) return false;
+  if (asksOrQuotes(said) || negatesOrDefers(said)) return false;
   const ids = ticketIds(said);
   if (ids.size !== 1 || !ids.has(ticket.toUpperCase())) return false;
   return new RegExp(`^${LEAD}${CLOSE_WORDS[status]}${NOW}$`).test(plain(said.replace(TICKET_ID, ID_TOKEN)));
