@@ -10,6 +10,8 @@ import type { ReviewerReport } from '../selfdeploy/reviewer-billing.js';
 import { runAsCoord } from './run-as.js';
 import type { CoordCommand } from './run-as.js';
 import { sweepTestUser } from './test-user-sweep.js';
+import { killsBetween, readMemoryKills } from './test-failure.js';
+import type { TestRun } from './test-failure.js';
 
 const CHILD_PATH = fileURLToPath(new URL('./live-deploy-child.js', import.meta.url));
 const CHILD_ARGS = ['--disable-warning=ExperimentalWarning'];
@@ -58,6 +60,7 @@ export interface LiveDeployInput extends LiveDeployJob {
   timeoutMs: number;
   announceLoosening: (notice: LooseningNotice) => Promise<void>;
   onReviewed?: ((report: ReviewerReport) => void) | undefined;
+  onTestsFailed?: ((run: TestRun) => void) | undefined;
   signal: AbortSignal;
 }
 
@@ -86,8 +89,22 @@ function stopOnAbort(child: ChildProcess, signal: AbortSignal): void {
   child.on('exit', () => signal.removeEventListener('abort', stop));
 }
 
-async function testCandidate(child: ChildProcess, command: CoordCommand, { user, sweepUser }: Pick<LiveDeployInput, 'user' | 'sweepUser'>, signal: AbortSignal): Promise<void> {
+type CandidateRunner = Pick<LiveDeployInput, 'user' | 'sweepUser' | 'onTestsFailed'>;
+
+function reportFailedTests(onTestsFailed: CandidateRunner['onTestsFailed'], run: TestRun): void {
+  try {
+    onTestsFailed?.(run);
+  } catch (error) {
+    console.error(`release test failure not recorded: ${errorMessage(error)}`);
+  }
+}
+
+async function testCandidate(child: ChildProcess, command: CoordCommand, { user, sweepUser, onTestsFailed }: CandidateRunner, signal: AbortSignal): Promise<void> {
+  const killsBefore = await readMemoryKills();
   const tests = await runAsCoord(command, user, signal);
+  if (tests.code !== 0) {
+    reportFailedTests(onTestsFailed, { ...tests, memoryKills: killsBetween(killsBefore, await readMemoryKills()), stopped: signal.aborted });
+  }
   if (sweepUser === true && user !== undefined) await sweepTestUser(user);
   if (!child.connected) return;
   child.send({ kind: 'tested', passed: tests.code === 0, output: tests.output } satisfies ParentMessage, () => undefined);
@@ -123,7 +140,7 @@ async function answerSwap(child: ChildProcess, awaitSwap: () => Promise<SwapAnsw
   if (child.connected) child.send({ kind: 'swap', answer } satisfies ParentMessage, () => undefined);
 }
 
-export function runLiveDeploy({ announceLoosening, onReviewed, signal: stopped, tests, user, sweepUser, awaitSwap, timeoutMs, ...job }: LiveDeployInput): Promise<LiveDeployResult> {
+export function runLiveDeploy({ announceLoosening, onReviewed, signal: stopped, tests, user, sweepUser, onTestsFailed, awaitSwap, timeoutMs, ...job }: LiveDeployInput): Promise<LiveDeployResult> {
   return new Promise((resolve) => {
     const child = fork(CHILD_PATH, [], { env: childEnv(), execArgv: CHILD_ARGS, stdio: ['ignore', 'inherit', 'inherit', 'ipc'], detached: true });
     const pending: Promise<void>[] = [];
@@ -135,7 +152,7 @@ export function runLiveDeploy({ announceLoosening, onReviewed, signal: stopped, 
     let failure = '';
     child.on('message', (message: ReviewMessage) => {
       if (message.kind === 'test') {
-        pending.push(testCandidate(child, tests, { user, sweepUser }, testSignal).catch((error: unknown) => {
+        pending.push(testCandidate(child, tests, { user, sweepUser, onTestsFailed }, testSignal).catch((error: unknown) => {
           failure = errorMessage(error);
           killGroup(child);
         }));

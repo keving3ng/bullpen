@@ -65,6 +65,8 @@ import { fallbackHolds, findingLocations } from './fallback.js';
 import type { Candidate } from './candidate.js';
 import { filesDigest } from './culprit.js';
 import type { Culprit } from './culprit.js';
+import { testFailureOf, testFailureSummary } from './test-failure.js';
+import type { TestFailure, TestRun } from './test-failure.js';
 import { endReleaseNow, readReleaseNow, setReleaseNowStatus, startReleaseNow } from './now-store.js';
 import type { ReleaseNowRequest } from './now-store.js';
 import { NOTHING_TO_CONFIRM_REPLY, UrgentStop } from './urgent-stop.js';
@@ -337,6 +339,7 @@ interface RunResult {
   outcome: ReleaseRunOutcome;
   stopped: string | undefined;
   billingRefusal?: ReviewerRefusal | undefined;
+  testFailure?: TestFailure | undefined;
 }
 
 function reviewerCredentialOf(auth: ClaudeAuth): {
@@ -1297,13 +1300,21 @@ export class ReleaseJob {
     try {
       const review = this.openReview(input);
       if (review === undefined) return { outcome: NO_CREDIT_FOR_REVIEW, stopped };
-      const outcome = await this.deps.run({ ...input, reviewerCredential: review.credential, onReviewed: review.onReviewed }, controller.signal);
-      return { outcome, stopped, billingRefusal: review.finish(outcome) };
+      let testFailure: TestFailure | undefined;
+      const onTestsFailed = (run: TestRun): void => void (testFailure = this.recordTestFailure(input.releaseId, run));
+      const outcome = await this.deps.run({ ...input, reviewerCredential: review.credential, onReviewed: review.onReviewed, onTestsFailed }, controller.signal);
+      return { outcome, stopped, billingRefusal: review.finish(outcome), testFailure };
     } finally {
       finished.abort();
       await watching;
       this.abort.signal.removeEventListener('abort', onShutdown);
     }
+  }
+
+  private recordTestFailure(releaseId: string, run: TestRun): TestFailure {
+    const failure = testFailureOf(run, (text) => this.deps.redactor.redact(text));
+    this.event('deploy', { stage: 'release_test_failure', release: releaseId, ...failure });
+    return failure;
   }
 
   private openReview(input: Parameters<ReleaseJobDeps['run']>[0]): ReviewerSpend | undefined {
@@ -1369,7 +1380,7 @@ export class ReleaseJob {
       return;
     }
     if (outcome.step === 'self-deploy' && outcome.code === EXIT_CHANGE_REFUSED) {
-      await this.refuse(row, plan, cutCredentialShapes(output), outcome.culprit);
+      await this.refuse(row, plan, cutCredentialShapes(output), result);
       return;
     }
     const kegBusy = outcome.step === 'self-deploy' && outcome.code === EXIT_KEG_BUSY;
@@ -1377,8 +1388,9 @@ export class ReleaseJob {
     await this.defer(row, `${outcome.step} did not finish (exit ${outcome.code}): ${said}`, deferralKind(kegBusy, frozenText));
   }
 
-  private async refuse(row: ReleaseRow, plan: Plan, output: string, culprit?: Culprit): Promise<void> {
-    const reason = `the change was refused: ${lastLine(output)}`;
+  private async refuse(row: ReleaseRow, plan: Plan, output: string, { outcome: { culprit }, testFailure }: RunResult): Promise<void> {
+    const testsEnded = testFailure === undefined ? '' : ` (${testFailureSummary(testFailure)})`;
+    const reason = `the change was refused: ${lastLine(output)}${testsEnded}`;
     const reviewed = blamedTickets(output);
     if (culprit !== undefined) this.event('deploy', { stage: 'release_test_trace', release: row.id, ...culprit });
     if (culprit?.kind === 'flaky' && reviewed.length === 0 && blockingFindings(output).length === 0 && !endedFor(this.deps.db, plan.head, FLAKY_REASON)) {
@@ -1398,9 +1410,9 @@ export class ReleaseJob {
       recordFindings(this.deps.db, row.id, blocking);
       await this.fileRepeatedFindings(row, plan, blocking, attributed.blamed);
     }
-    const blockReason = blocking.length > 0 ? untruncatedBlockingText(output) : traced.note ?? `refused, the reviewer gave no readable reason (release ${row.id}): ${refusalCause(output)}`;
+    const blockReason = blocking.length > 0 ? untruncatedBlockingText(output) : traced.note ?? `refused, the reviewer gave no readable reason (release ${row.id}): ${refusalCause(output)}${testsEnded}`;
     recordReviewerBlock(this.deps.db, this.deps.redactor, this.deps.projectName, { release: row.id, blocked: named.length > 0 ? named : row.tickets, reason: blockReason, planHead: plan.mainHead });
-    if (named.length === 0) await this.commentRefusal(row, output);
+    if (named.length === 0) await this.commentRefusal(row, output, testsEnded);
     if (await this.holdBlamed(row, plan, attributed.blamed, findings)) return;
     const search: FallbackSearch = { named: new Map(), refused: false, unplaced: attributed.blamed.length > 0 ? [] : blocking.filter(({ ticket }) => ticket === undefined || !attributed.known.includes(ticket)) };
     namedByTry(search, attributed.blamed.length > 0 ? attributed.blamed : attributed.known, findings);
@@ -1432,8 +1444,8 @@ export class ReleaseJob {
     await this.defer(row, FLAKY_REASON);
   }
 
-  private async commentRefusal(row: ReleaseRow, output: string): Promise<void> {
-    const quoted = [refusalCause(output), reviewerFindings(output)].filter((text) => text !== undefined).join('\n');
+  private async commentRefusal(row: ReleaseRow, output: string, testsEnded: string): Promise<void> {
+    const quoted = [`${refusalCause(output)}${testsEnded}`, reviewerFindings(output)].filter((text) => text !== undefined).join('\n');
     for (const id of row.tickets) await this.quoteRefusal(row, id, quoted);
   }
 

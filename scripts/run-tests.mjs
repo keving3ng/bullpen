@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
-import { chmodSync, globSync, mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, globSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { concurrencyArgs } from './test-concurrency.mjs';
@@ -14,6 +14,8 @@ const HANG_GUIDANCE =
   'and make sure it stops every timer and process it starts.';
 
 const LIKE_SLASH_TMP = 0o1777;
+const RUNNING_REPORTER = new URL('./test-running-reporter.mjs', import.meta.url).href;
+const MS_PER_SECOND = 1000;
 const LINUX_ONLY_SUFFIX = '.linux.test.js';
 const LINUX_ONLY_SKIP = /^\s*﹣ .* # Linux only: \S/gmu;
 const files = process.argv
@@ -39,16 +41,28 @@ if (!onLinux && linuxOnly.length > 0) {
   );
 }
 
+const scratch = mkdtempSync(join(tmpdir(), 'bp-'));
+chmodSync(scratch, LIKE_SLASH_TMP);
+const runningLog = join(scratch, 'running-files');
 const args = [
   '--disable-warning=ExperimentalWarning',
   '--test',
   '--test-reporter=spec',
+  '--test-reporter-destination=stdout',
+  `--test-reporter=${RUNNING_REPORTER}`,
+  `--test-reporter-destination=${runningLog}`,
   `--test-timeout=${TEST_TIMEOUT_MS}`,
   ...concurrencyArgs(),
   ...runnable,
 ];
-const scratch = mkdtempSync(join(tmpdir(), 'bp-'));
-chmodSync(scratch, LIKE_SLASH_TMP);
+const lastRunning = () => {
+  try {
+    return JSON.parse(readFileSync(runningLog, 'utf8').split('\n').at(-2) ?? '[]');
+  } catch (error) {
+    console.error(`run-tests: could not read which test files were running: ${error.message}`);
+    return [];
+  }
+};
 const removeScratch = () => {
   try {
     rmSync(scratch, { recursive: true, force: true });
@@ -89,6 +103,10 @@ child.stdout.on('data', (text) => {
 });
 child.on('close', (code, signal) => {
   clearTimeout(silenceTimer);
+  if (code !== 0) {
+    const silence = hung ? { silenceLimitSeconds: SILENCE_LIMIT_MS / MS_PER_SECOND } : {};
+    console.error(`run-tests: ended: ${JSON.stringify({ code, signal, ...silence, running: lastRunning() })}`);
+  }
   removeScratch();
   if (hung || tail.includes('test timed out after')) console.error(HANG_GUIDANCE);
   if (code !== 0) {

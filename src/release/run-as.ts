@@ -17,7 +17,13 @@ function keepTail(text: string): string {
   return text.length > MAX_OUTPUT_CHARS ? text.slice(-MAX_OUTPUT_CHARS) : text;
 }
 
-export function runAsCoord(command: CoordCommand, user: CoordUser | undefined, signal: AbortSignal): Promise<{ code: number; output: string }> {
+export interface CoordResult {
+  code: number;
+  output: string;
+  signal?: NodeJS.Signals;
+}
+
+export function runAsCoord(command: CoordCommand, user: CoordUser | undefined, signal: AbortSignal): Promise<CoordResult> {
   return new Promise((resolve) => {
     const [file, ...rest] = command.args;
     if (file === undefined) {
@@ -62,7 +68,7 @@ export function runAsCoord(command: CoordCommand, user: CoordUser | undefined, s
       });
       child.on('close', grace.cancel);
     });
-    child.on('close', (code) => resolve({ code: code ?? SPAWN_FAILED_CODE, output }));
+    child.on('close', (code, killedBy) => resolve({ code: code ?? SPAWN_FAILED_CODE, output, ...(killedBy === null ? {} : { signal: killedBy }) }));
   });
 }
 

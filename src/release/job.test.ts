@@ -46,6 +46,7 @@ import { RELEASE_PLAIN_ENV, UNWRITTEN_SENTENCE } from '../selfdeploy/plain-notes
 import { recordTicketSummary } from '../store/ticket-summaries.js';
 import { releasePaths, removeWorkspace, workspaceIds } from './workspace.js';
 import type { ReleaseRunOutcome } from './workspace.js';
+import type { TestRun } from './test-failure.js';
 import type { PacerDenial } from '../usage/pacer.js';
 import { REFUSAL_COMMENT_PREFIX } from './refusal-report.js';
 import { hasCancelRequest } from '../triage/cancel-request.js';
@@ -125,6 +126,7 @@ interface Setup {
   mantaTakesSideBranches?: boolean;
   dependents?: string[];
   loosens?: string;
+  testRun?: TestRun;
   outcomes?: ReleaseRunOutcome[];
   blame?: Array<string | undefined>;
   notes?: { changes: string[]; together?: string; looserRule?: string };
@@ -338,6 +340,7 @@ function setup(options: Setup = {}) {
     commitsSince: async () => (options.subjects ?? SUBJECTS).map((subject, index) => ({ sha: shaOf(index), subject })),
     run: async (input, signal) => {
       runs.push(input);
+      if (options.testRun !== undefined) input.onTestsFailed?.(options.testRun);
       if (options.loosens !== undefined) await input.announceLoosening({ commitSha: clock.head, text: options.loosens });
       lastCommit = input.bundlePath === CANDIDATE_BUNDLE ? CANDIDATE : clock.head;
       options.during?.('run');
@@ -1015,6 +1018,21 @@ test('BULLPEN-626: a refusal naming no ticket or line leaves its redacted cause 
     const block = listEvents(h.db, 0, 500).map((event) => event.payload).find((payload) => payload['stage'] === REVIEWER_BLOCKED_STAGE);
     if (name === 'a failed test run') assert.match(String(block?.['blockReason']), expected, name);
   }
+});
+
+test('BULLPEN-786: a refusal for failed release tests records how they ended and names it, without credentials', async () => {
+  const token = `/login?t=${'a'.repeat(64)}`;
+  const output = `starting ${token}\nrun-tests: ended: {"code":null,"signal":"SIGKILL","silenceLimitSeconds":60,"running":["dist/compile.test.js"]}`;
+  const h = setup({ accepted: false, testRun: { code: 1, output, stopped: false }, outcome: { step: 'self-deploy', code: 5, output: 'self-deploy failed: tests failed' }, subjects: ['BULLPEN-94: setup timing'] });
+  await h.beats(1);
+  const named = /killed after 60s with no output; still running: dist\/compile\.test\.js/;
+  const payloads = listEvents(h.db, 0, 500).map((event) => event.payload);
+  const recorded = payloads.find((payload) => payload['stage'] === 'release_test_failure');
+  assert.deepEqual([recorded?.['cause'], recorded?.['signal'], recorded?.['running']], ['silence', 'SIGKILL', ['dist/compile.test.js']]);
+  assert.match(String(recorded?.['outputTail']), /^starting /);
+  assert.match(String(payloads.find((payload) => payload['stage'] === REVIEWER_BLOCKED_STAGE)?.['blockReason']), named);
+  assert.match(h.comments[0]?.body ?? '', named);
+  assert.equal(JSON.stringify([payloads, h.comments]).includes('login?t='), false);
 });
 
 test('BULLPEN-626 (review): a credential straddling the failed-test name cut is shown neither on the ticket nor in the block reason', async () => {
@@ -2121,7 +2139,7 @@ test('BULLPEN-430: /ship now lists the active runs and stops nothing until Kevin
   assert.match(h.steps.at(-1) ?? '', /^tell Bullpen stopped T-1, T-2\. Their work is kept/);
   const ordinary = setup();
   await ordinary.beats(1);
-  const inputs = [h, ordinary].map((each) => each.runs.map((input) => ({ ...input, releaseId: '', announceLoosening: undefined, onReviewed: undefined })));
+  const inputs = [h, ordinary].map((each) => each.runs.map((input) => ({ ...input, releaseId: '', announceLoosening: undefined, onReviewed: undefined, onTestsFailed: undefined })));
   assert.equal(h.runs.length, 1);
   assert.deepEqual(inputs[0], inputs[1], 'the same self-deploy command input, reviewer credential included');
 });
