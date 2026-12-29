@@ -1,7 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { WorkbenchError } from '../clients/workbench.js';
+import { createWorkbenchClient, WorkbenchError } from '../clients/workbench.js';
 import type { TicketState, WorkbenchTicket } from '../clients/workbench.js';
+import { createShippedCloseHandler, LEFT_OPEN_OPTIONS } from '../release/close-on-answer.js';
+import { endRelease, insertRelease } from '../release/store.js';
+import { RELEASE_ACTOR } from '../scheduler/self-start-rule.js';
 import { openDatabase } from '../store/db.js';
 import { appendEvent } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
@@ -130,5 +133,37 @@ test('BULLPEN-711: a close from needs_spec sends the reason on the write that li
     }
     await assert.rejects(closing, /refused/);
     assert.deepEqual(sent, [undefined, why, { withdrawn: 'Bullpen could not close the ticket, so it took back the wait it had only set for that close' }]);
+  }
+});
+
+test('BULLPEN-488: "Close them" takes every closed ticket out of the ready queue, and one that fails or is not live does not stop the rest', async () => {
+  const named = ['BULLPEN-1', 'BULLPEN-2', 'BULLPEN-3'];
+  const at = '2026-12-25T12:00:00.000Z';
+  for (const [name, shipped, unreachable, stillReady, report] of [
+    ['all closed', named, undefined, [], 'Closed as done: BULLPEN-1, BULLPEN-2, BULLPEN-3.'],
+    ['one failing', named, 'BULLPEN-1', ['BULLPEN-1'], 'Closed as done: BULLPEN-2, BULLPEN-3.\nNot closed: BULLPEN-1 (Workbench answered 0).'],
+    ['one not live', ['BULLPEN-2', 'BULLPEN-3'], undefined, ['BULLPEN-1'], 'Closed as done: BULLPEN-2, BULLPEN-3.\nNot closed: BULLPEN-1 (its work is not in the live release).'],
+  ] as const) {
+    const db = openDatabase(':memory:');
+    const redactor = new Redactor();
+    insertRelease(db, { id: 'r1', startedAt: at, head: 'abc', tickets: shipped, anchor: 'BULLPEN-2', closable: [], untrusted: named, reverted: [] });
+    endRelease(db, 'r1', { state: 'succeeded', reason: 'live', at });
+    const eventId = appendEvent(db, redactor, { actor: RELEASE_ACTOR, kind: 'ask', payload: { question: 'Close them?', options: LEFT_OPEN_OPTIONS, tickets: named, shippedIn: 'r1' } });
+    const statuses = new Map([...named, 'BULLPEN-9'].map((id) => [id, 'ready']));
+    const taskOf = (id: string) => ({ id, project_id: 'bullpen', status: statuses.get(id), version: 1, labels: [] });
+    const fakeFetch = (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      const url = new URL(String(input));
+      const id = url.pathname.split('/')[3];
+      if (id === undefined) return Response.json({ items: [...statuses.keys()].map(taskOf).filter((task) => task.status === url.searchParams.get('status')) });
+      if (id === unreachable) throw new Error('connection reset');
+      if (init?.method === 'PATCH') statuses.set(id, String((JSON.parse(String(init.body)) as { status: string }).status));
+      return Response.json(taskOf(id));
+    }) as typeof fetch;
+    const workbench = createWorkbenchClient({ baseUrl: 'http://wb.test', agent: 'bullpen-leon', fetch: fakeFetch, retryDelaysMs: [] });
+    const reports: string[] = [];
+    const handler = createShippedCloseHandler({ db, redactor, workbench, now: () => new Date(at), notify: async (notice) => { reports.push(notice.text); } }, async (_reply: { askTap?: { eventId: number; optionIndex: number } }) => 'passed on');
+    await handler({ askTap: { eventId, optionIndex: 0 } }, { kind: 'kevin_telegram', messageId: 1, text: 'Close them', tapped: true });
+    assert.deepEqual(reports, [report], name);
+    assert.deepEqual((await workbench.listReady('bullpen')).map((ticket) => ticket.id), [...stillReady, 'BULLPEN-9'], name);
   }
 });
