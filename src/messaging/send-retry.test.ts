@@ -311,6 +311,19 @@ test('BULLPEN-776: approvals, questions and emergencies are never given up, and 
   assert.deepEqual(pendingTexts(t), []);
 });
 
+test('BULLPEN-776: a reply given up in the same pass that sends the waiting message is still named in it', async () => {
+  const t = poisonedNotifier(false);
+  t.setDown(true);
+  for (const text of ['poison two', 'reply one']) assert.equal(await t.notifier.notify({ kind: 'conversation_reply', text }), 'queued');
+  t.setTries('poison two', TRIES_BEFORE_STEPPING_ASIDE);
+  t.setTries('reply one', MAX_NOTICE_TRIES - 1);
+  await t.notifier.resendPending();
+  t.setTries('poison two', MAX_NOTICE_TRIES - 1);
+  t.setDown(false);
+  await t.notifier.resendPending();
+  assert.deepEqual(t.delivered, ['Telegram kept refusing a message, so I stopped sending it:\n- reply one\n- poison two']);
+});
+
 test('BULLPEN-776: three notices that keep failing at the front do not stop the fourth from arriving', async () => {
   const t = poisonedNotifier(false);
   t.setDown(true);

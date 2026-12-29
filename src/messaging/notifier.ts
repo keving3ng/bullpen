@@ -480,6 +480,11 @@ function retryStore(deps: NotifierDeps, isKept: boolean): RetryStore {
   };
 }
 
+function textNow(deps: NotifierDeps, id: number, textAtPassStart: string): string {
+  const row = deps.db.prepare('SELECT text FROM notices WHERE id = ?').get(id);
+  return row === undefined ? textAtPassStart : String(row['text']);
+}
+
 function queueGaveUpMessage(deps: NotifierDeps, lost: string): void {
   const waiting = deps.db.prepare('SELECT id, text FROM notices WHERE ref = ? AND pending_send IS NOT NULL ORDER BY id LIMIT 1').get(GAVE_UP_REF);
   if (waiting !== undefined) {
@@ -540,7 +545,7 @@ async function resendPendingNow(deps: NotifierDeps): Promise<ResendPass> {
       lost: lostTextOf(notice),
       limit: { tries: MAX_NOTICE_TRIES, within: NOTICE_GIVE_UP_AFTER_MS, atLeast: MIN_TRIES_BEFORE_TIME_LIMIT },
       isRetryable: (cause) => isSendFailure(cause) && cause.retryable,
-      run: () => sendOrFallBack(deps, notice.text, pending, silent, { noRetry: true }),
+      run: () => sendOrFallBack(deps, textNow(deps, id, notice.text), pending, silent, { noRetry: true }),
     });
     if (sent.kind === 'again') {
       const deliveredChunks = Math.max(pending.deliveredChunks, isSendFailure(sent.cause) ? sent.cause.deliveredChunks : 0);
