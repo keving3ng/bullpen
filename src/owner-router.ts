@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { Leon } from './leon/agent.js';
 import type { AnsweredQuestion, TurnOrigin } from './leon/turn-context.js';
 import { kevinAnswer, whichOptionNote } from './leon/kevin-answer.js';
-import { unansweredTickets } from './leon/unanswered.js';
+import { recordTypedChoice, unansweredTickets } from './leon/unanswered.js';
 import { askOutsideAnswer } from './messaging/ask-buttons.js';
 import { deliverTurnReply } from './messaging/notifier.js';
 import type { Notice, Notifier } from './messaging/notifier.js';
@@ -104,6 +104,7 @@ export function createOwnerMessageRouter(deps: OwnerMessageRouterDeps): (message
     const tapped = message.askTap === undefined ? {} : { tapped: true, ...(option === undefined ? {} : { outsideAnswer: option }) };
     const recorded = forwarded ? undefined : kevinAnswer(deps.db, message, new Date());
     const unanswered = forwarded || message.askTap !== undefined ? [] : unansweredTickets(deps.db, message.text, recorded, new Date());
+    if (!voice) recordTypedChoice(deps.db, deps.redactor, recorded);
     const answered = recorded === undefined ? undefined : withoutAskId(recorded);
     const origin: TurnOrigin = { kind: 'kevin_telegram', messageId: message.messageId, text: message.text, ...tapped, ...(answered === undefined ? {} : { answered }), ...(unanswered.length === 0 ? {} : { unanswered }), ...(voice || forwarded ? { voice: true } : {}), ...(forwarded ? { forwarded: true } : {}), ...(message.sentAt === undefined ? {} : { sentAt: message.sentAt }) };
     const leonTurn = async (): Promise<void> => {

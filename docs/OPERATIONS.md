@@ -1548,12 +1548,13 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
   is recorded as picking, for that ticket, a choice that goes ahead on the one open question about it. Any other wording,
   including a yes that records no choice, leaves it unanswered. A plain order naming the ticket allows only what it orders:
   "start", "run" or "dispatch" a start, "queue" a queue, "release", "unblock" or "release the hold on" a release. A question
-  stays open for seven days until it is decided, tapped, withdrawn or its series is finished. A question about one blocked
+  stays open for seven days until it is decided, tapped, answered by typing one of its choices, withdrawn or its series is
+  finished. A yes counts only when exactly one choice both goes ahead and resolves. A question about one blocked
   ticket is also replaced by a later such question on that ticket that reaches him; a question that only mentions a ticket
   replaces nothing. Forwarded text answers nothing and allows no start, queue or release.
   His answer is recorded as his decision only when it is a listed choice, such a yes, "no" or closing words; anything else
   stays a comment on the ticket.
-  `release_blocked_ticket` needs Kevin's whole message to be a yes that names that one ticket. A release approval never
+  `release_blocked_ticket` needs Kevin's whole message to be a yes, or "release" or "unblock", naming that one ticket. A release approval never
   advises approving: the recorded review verdict is written by the release run itself.
 - **Kill switch:** `/revoke 0` pauses directive #0. Tickets moved to Ready are then no longer
   authorised, and dispatching under #0 is refused. The pause survives restarts, because seeding

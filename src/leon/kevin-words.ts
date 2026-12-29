@@ -35,6 +35,8 @@ const ORDERS: ReadonlyArray<readonly [OrderedAction, readonly string[]]> = [
 ];
 const TRAILING_START = new RegExp(`^${ID_TOKEN}:? (?:start|run)(?: it)?${NOW}${USAGE}$`);
 
+const RELEASE_ORDER = new RegExp(`^${LEAD}(?:release|unblock) ${ID_TOKEN}${NOW}$`);
+
 export function withHyphens(text: string, prefixes: readonly string[]): string {
   return prefixes.reduce((words, prefix) => words.replace(new RegExp(String.raw`(?<![A-Za-z0-9-])${prefix}[ -]?(?=\d+(?![A-Za-z0-9-]))`, 'gi'), `${prefix}-`), text);
 }
@@ -54,6 +56,10 @@ export function explicitOrder(said: string, ticket: string): OrderedAction | und
   const words = plain(said.replace(TICKET_ID, ID_TOKEN));
   if (TRAILING_START.test(words)) return 'start';
   return ORDERS.find(([, forms]) => new RegExp(`^${LEAD}(?:${forms.join('|')})${NOW}${USAGE}${NOW}$`).test(words))?.[0];
+}
+
+export function isReleaseOrder(quote: string, message: string, ticket: string): boolean {
+  return explicitOrder(message, ticket) === 'release' && [quote, message].every((words) => RELEASE_ORDER.test(plain(words.replace(TICKET_ID, ID_TOKEN))));
 }
 
 const CLOSE_WORDS: Record<'done' | 'cancelled', string> = {

@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { NEXT_AGENT_NOTE } from '../clients/comment-parts.js';
 import { appendEvent } from '../store/events.js';
 import { kevinAnswerOf, whenOnKevinsList } from '../off-kevin-list.js';
-import { answerAllows, isReleaseYes } from './kevin-words.js';
+import { answerAllows, isReleaseOrder, isReleaseYes } from './kevin-words.js';
 import { liftElsewhereHold, releaseRefusal } from './ticket-decisions.js';
 import { writeLifted } from '../kevin-hold.js';
 import { isTypedByKevin } from './turn-context.js';
@@ -17,7 +17,7 @@ export const RELEASE_BLOCKED_SHAPE = {
 
 const TURN_REFUSAL = "refused: only Kevin's own typed message can release a blocked ticket (not voice, a button or a system turn); ask him to type it";
 const WORDS_REFUSAL = "refused: kevins_words must be quoted exactly from Kevin's message";
-const YES_REFUSAL = "refused: not a plain yes about this ticket: Kevin's whole message must say yes and name it, e.g. \"POUR-1: accept it as is\"";
+const yesRefusal = (ticket: string): string => `refused: not a plain yes or release order about this ticket: Kevin's whole message must be one naming it, e.g. "release ${ticket.toUpperCase()}"`;
 
 function normalize(text: string): string {
   return text.toLowerCase().replace(/[\s"'“”‘’]+/g, ' ').trim();
@@ -38,7 +38,8 @@ export function buildReleaseBlockedTool(deps: LeonToolDeps): SdkMcpToolDefinitio
       if (!isTypedByKevin(origin) || origin.kind !== 'kevin_telegram' || origin.tapped === true) return refuse(input.id, 'turn', TURN_REFUSAL);
       const words = input.kevins_words.trim();
       if (normalize(words) === '' || !normalize(origin.text).includes(normalize(words))) return refuse(input.id, 'words', WORDS_REFUSAL);
-      if (!isReleaseYes(words, origin.text, input.id) || !answerAllows(origin, 'release', input.id)) return refuse(input.id, 'not_yes', YES_REFUSAL);
+      const releases = isReleaseYes(words, origin.text, input.id) || isReleaseOrder(words, origin.text, input.id);
+      if (!releases || !answerAllows(origin, 'release', input.id)) return refuse(input.id, 'not_yes', yesRefusal(input.id));
       const state = await deps.workbench.getTicketState(input.id);
       const id = state.ticket.id;
       const refusal = releaseRefusal(state, deps.projects);

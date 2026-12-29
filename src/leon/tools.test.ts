@@ -27,7 +27,7 @@ import { recordTicketSummary } from '../store/ticket-summaries.js';
 import { askOutsideAnswer, askTapText, parseAskTap, recordAskTap } from '../messaging/ask-buttons.js';
 import { kevinAnswer, whichOptionNote } from './kevin-answer.js';
 import { createTicketStartGate } from '../ticket-starts.js';
-import { answerFromTap, applyTicketAnswer } from './ticket-decisions.js';
+import { answerFromTap, applyTicketAnswer, createTicketAnswerHandler } from './ticket-decisions.js';
 import { openDatabase } from '../store/db.js';
 import { grantOverrideOnTap } from '../usage/override-offers.js';
 import { appendEvent, listEvents } from '../store/events.js';
@@ -2361,6 +2361,71 @@ test('BULLPEN-693: forwarded text starts, queues and releases nothing even with 
   h.turn.begin(await routedOrigin(h.db, 'start POUR-1', true));
   for (const result of [await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-1', directive_id: 0 }), await call(h, 'add_to_queue', { tickets: ['POUR-1'] }), await call(h, 'release_hold', { ticket: 'POUR-1' })]) assert.match(result.text, /refused: |not added: /);
   assert.deepEqual([h.updated, h.dispatched], [[], []]);
+});
+
+function ticketAnswersOf(h: Harness): ReturnType<typeof createTicketAnswerHandler> {
+  return createTicketAnswerHandler({ db: h.db, redactor: new Redactor(), projects: PROJECTS, workbench: h.deps.workbench as never, now: () => new Date(), recordKevinDecision: async (...decision) => { h.decided.push(decision.map(String)); return undefined; } });
+}
+
+async function kevinTypes(h: Harness, text: string): Promise<void> {
+  const origins: TurnOrigin[] = [];
+  const leon = { handle: async (_text: string, origin: TurnOrigin): Promise<string> => { origins.push(origin); return 'ok'; } };
+  await createOwnerMessageRouter({ db: h.db, redactor: new Redactor(), leon, notifier: { notify: async (): Promise<'sent'> => 'sent' }, ticketAnswers: ticketAnswersOf(h), holds: { tz: 'UTC', now: () => new Date(), lookupTicket: async () => 'exists' } })({ text, messageId: 1 });
+  const [origin] = origins;
+  assert.ok(origin, text);
+  h.turn.end();
+  h.turn.begin(origin);
+  appendEvent(h.db, new Redactor(), { actor: 'kevin', kind: 'message', payload: {} });
+}
+
+function blockedHarness(): Harness {
+  const h = harness();
+  h.setTicketStatus('blocked');
+  h.setBlocker({ cause: 'needs_review', reason: 'which way', resolutionOwner: 'user' });
+  return h;
+}
+
+test('BULLPEN-693: a yes in a topic moves nothing unless exactly one choice goes ahead and resolves', async () => {
+  const cases: Array<[string[], number[]]> = [[['Ask Sam first', 'Cancel the ticket'], [1]], [['Ask Sam first', 'Not now'], []]];
+  for (const [options, resolving] of cases) {
+    const h = blockedHarness();
+    const askId = askKevin(h.db, { ticket: 'POUR-1', question: 'POUR-1: what now?', options, resolving, blockerReason: 'which way' }, true);
+    await ticketAnswersOf(h)({ text: 'yes', askReply: { eventId: askId } }, { kind: 'kevin_telegram', messageId: 1, text: 'yes' });
+    assert.deepEqual([h.updated, h.decided], [[], []], options.join());
+  }
+});
+
+test('BULLPEN-693: a question answered by typing its choice no longer holds later orders', async () => {
+  for (const next of ['ok start it', 'start POUR-1 and POUR-2']) {
+    const h = harness();
+    askKevin(h.db, SECOND_ASK, true);
+    await kevinTypes(h, 'Blue');
+    await kevinTypes(h, next);
+    assert.match((await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-1', directive_id: 0 })).text, /^dispatched:/, next);
+  }
+});
+
+const SHIP_ASK = { ticket: 'POUR-1', question: 'POUR-1: Ship it?', options: ['Ship it', 'Not yet'], resolving: [0], blockerReason: 'which way' };
+const ORDER_ASK = { question: 'POUR-2 or POUR-1 first?', options: ['POUR-2', 'POUR-1'] };
+
+test('BULLPEN-693: a plain release order releases past a typed Not yet or another open question, and the refusal suggests one', async () => {
+  const cases: Array<[Record<string, unknown>, string | undefined, string, boolean]> = [
+    [SHIP_ASK, 'POUR-1 Not yet', 'release POUR-1', true],
+    [SHIP_ASK, 'POUR-1 Not yet', 'unblock POUR-1', true],
+    [SHIP_ASK, 'POUR-1 Not yet', 'POUR-1: accept it as is', true],
+    [ORDER_ASK, undefined, 'release POUR-1', true],
+    [ORDER_ASK, undefined, 'unblock POUR-1', true],
+    [ORDER_ASK, undefined, 'POUR-1: accept it as is', false],
+    [ORDER_ASK, undefined, 'release the hold on POUR-1', false],
+  ];
+  for (const [ask, first, text, released] of cases) {
+    const h = blockedHarness();
+    askKevin(h.db, ask, true);
+    if (first !== undefined) await kevinTypes(h, first);
+    await kevinTypes(h, text);
+    const result = (await call(h, 'release_blocked_ticket', { id: 'POUR-1', kevins_words: text })).text;
+    assert.match(result, released ? /moved to Ready/ : /e\.g\. "release POUR-1"/, text);
+  }
 });
 
 test('comment_ticket refuses tickets outside the managed projects', async () => {

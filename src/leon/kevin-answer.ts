@@ -3,7 +3,7 @@ import { askOptions, askOptionText, askRecommendedOption, askStartOffer, askTapp
 import { ADD_TO_QUEUE_OPTION, NOT_NOW_OPTION, OUTSIDE_START_OPTIONS } from '../outside-answers.js';
 import { offerTapTickets } from '../usage/override-offers.js';
 import { isBareAnswer, isBareYes, isReleaseWording, isStartInstruction, negatesOrDefers } from './kevin-words.js';
-import { answerFromTap, answerFromTyped, asksSinceKevinSpoke, closingStatus, isHoldOption, latestAskIds, openTicketAsks, storedTicketAsk, typedTicketAsk, yesLeavesChoiceOpen } from './ticket-decisions.js';
+import { answerFromTap, answerFromTyped, asksSinceKevinSpoke, closingStatus, isHoldOption, latestAskIds, openTicketAsks, resolvingOptions, storedTicketAsk, typedTicketAsk, yesLeavesChoiceOpen } from './ticket-decisions.js';
 import type { TicketAnswer } from './ticket-decisions.js';
 import type { AnsweredQuestion } from './turn-context.js';
 
@@ -116,7 +116,8 @@ function shortRefusal(db: DatabaseSync, text: string, now: Date): AnsweredQuesti
 type OpenChoice = Parameters<typeof yesLeavesChoiceOpen>[0];
 
 function latestChoice(db: DatabaseSync, eventId: number): OpenChoice {
-  return { ticket: '', options: askOptions(db, eventId), closing: {}, recommended: undefined };
+  const options = askOptions(db, eventId);
+  return { ticket: '', options, resolving: resolvingOptions(options, ''), closing: {}, recommended: undefined };
 }
 
 function looseAsksAbout(db: DatabaseSync, named: string[]): OpenChoice[] {

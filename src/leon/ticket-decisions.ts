@@ -563,7 +563,7 @@ export interface KevinReply {
   askReply?: { eventId: number };
 }
 
-function yesAgrees(ask: Choice & Pick<TicketAsk, 'resolving'>, matched: number): boolean {
+function yesAgrees(ask: Choice, matched: number): boolean {
   if (ask.recommended === undefined) return true;
   const { option } = ask.recommended;
   const index = ask.options.indexOf(option);
@@ -586,15 +586,21 @@ export function answerFromReply(db: DatabaseSync, eventId: number, text: string,
   return optionAnswer(ask, 'typed', words, undefined, closes);
 }
 
-type Choice = Pick<TicketAsk, 'ticket' | 'options' | 'closing' | 'recommended'>;
+type Choice = Pick<TicketAsk, 'ticket' | 'options' | 'closing' | 'recommended' | 'resolving'>;
 
-export function choicesGoingAhead({ ticket, options, closing }: Choice): string[] {
+function choicesGoingAhead({ ticket, options, closing }: Choice): string[] {
   return options.filter((option, index) => closing[index] === undefined && closingStatus(option, ticket) === undefined && !isHoldOption(option) && !DECLINING_OPTION.test(option) && option !== HANDOFF_OPTION);
 }
 
-function yesMeansOne(ask: Choice & Pick<TicketAsk, 'resolving'>): boolean {
+export function choicesAYesMayMean(ask: Choice): string[] {
+  return choicesGoingAhead(ask).filter((option) => ask.resolving.includes(ask.options.indexOf(option)));
+}
+
+function yesMeansOne(ask: Choice): boolean {
   if (ask.options.length === 0) return true;
-  return ask.recommended === undefined ? choicesGoingAhead(ask).length === 1 : yesAgrees(ask, -1);
+  const meant = choicesAYesMayMean(ask);
+  if (meant.length !== 1) return false;
+  return ask.recommended === undefined ? choicesGoingAhead(ask).length === 1 : (meant[0] === ask.recommended.option && yesAgrees(ask, -1));
 }
 
 function clearlyAnswers({ ticket, options }: Pick<TicketAsk, 'ticket' | 'options'>, text: string, yesIsClear: boolean): boolean {
@@ -610,7 +616,7 @@ export function yesLeavesChoiceOpen(ask: Choice, text: string): boolean {
   if (recommended !== undefined || options.length === 0 || text.includes('?')) return false;
   const reply = normalize(ticket === '' ? text : withoutTicket(text, ticket));
   if (!isGoAhead(text) || matchingOption(options, reply) >= 0) return false;
-  return choicesGoingAhead(ask).length !== 1;
+  return !yesMeansOne(ask);
 }
 
 export function unclearReply(db: DatabaseSync, eventId: number, text: string, now: Date): TicketAsk | undefined {
