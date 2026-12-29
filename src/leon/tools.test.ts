@@ -49,7 +49,7 @@ import type { TurnOrigin } from './turn-context.js';
 import { TurnContext } from './turn-context.js';
 import { ADD_TO_QUEUE_TURN_REFUSAL, KEVIN_START_REASON } from './tools-runs.js';
 import { createOwnerMessageRouter } from '../owner-router.js';
-import { answerAllows } from './kevin-words.js';
+import { answerAllows, isBareYes, isGoAhead } from './kevin-words.js';
 import type { OwnerMessageRouterDeps } from '../owner-router.js';
 import { mayOverrideUsage } from '../usage/override.js';
 
@@ -2663,4 +2663,11 @@ test('BULLPEN-711: a secret in Leon\'s reason for a close is redacted in off_kev
   h.setTicketStatus('needs_spec');
   await call(h, 'update_ticket', { id: 'POUR-1', version: 1, status: 'done', reason: `key ${SECRET}` });
   assert.deepEqual((h.updated.at(-1)?.[2] as Record<string, unknown> | undefined)?.['off_kevin_list'], { withdrawn: 'Leon closed it as done: key [redacted]' });
+});
+
+test('BULLPEN-693: casual yes words only ask which choice is meant, and never count as a yes nobody asked for', () => {
+  for (const said of ['ok then POUR-1', "let's do POUR-1", 'do POUR-1 then', 'yes sir POUR-1', 'ya POUR-1', '👌 POUR-1']) {
+    assert.equal(isGoAhead(said), true, said);
+    assert.equal(isBareYes(said), false, said);
+  }
 });

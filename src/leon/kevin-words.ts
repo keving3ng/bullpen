@@ -144,11 +144,13 @@ export function tapStarts(origin: TurnOrigin, ticket: string): boolean {
   return answerNames(origin, ticket) && answeredOf(origin)?.tickets.length === 1;
 }
 
-const YES_WORDS = new Set(['yes', 'yep', 'yeah', 'yup', 'ok', 'okay', 'sure', 'fine', 'approve', 'approved', 'lgtm', 'proceed', 'go', 'do', 'ship', 'accept', 'good', 'ya', '👍', '👌']);
-const OTHER_ANSWER_WORDS = new Set(['no', 'nope', 'nah', 'please', 'thanks', 'thank', 'you', 'i', 'it', 'this', 'that', 'is', 'as', 'its', 'thats', 'ahead', 'with', 'for', 'carry', 'on', 'looks', 'sounds', 'to', 'sir', 'then', 'lets', '👎']);
+const YES_WORDS = new Set(['yes', 'yep', 'yeah', 'yup', 'ok', 'okay', 'sure', 'fine', 'approve', 'approved', 'lgtm', 'proceed', 'go', 'do', 'ship', 'accept', 'good', '👍']);
+const OTHER_ANSWER_WORDS = new Set(['no', 'nope', 'nah', 'please', 'thanks', 'thank', 'you', 'i', 'it', 'this', 'that', 'is', 'as', 'its', 'thats', 'ahead', 'with', 'for', 'carry', 'on', 'looks', 'sounds', 'to', '👎']);
+const ASKING_YES_WORDS = new Set([...YES_WORDS, 'ya', '👌']);
+const ASKING_OTHER_WORDS = new Set([...OTHER_ANSWER_WORDS, 'sir', 'then', 'lets']);
 
-function answerWords(message: string): string[] {
-  return message.replace(TICKET_ID, ' ').toLowerCase().replace(/['’]/g, '').match(/\p{L}+|👍|👌|👎/gu) ?? [];
+function answerWords(message: string, pattern = /\p{L}+|👍|👎/gu): string[] {
+  return message.replace(TICKET_ID, ' ').toLowerCase().replace(/['’]/g, '').match(pattern) ?? [];
 }
 
 export function isBareAnswer(message: string): boolean {
@@ -199,9 +201,14 @@ function isReleasePhrase(words: string): boolean {
   return RELEASE_YES.test(plain(words.replace(TICKET_ID, ' ')).replace(/^: ?| ?:$/g, ''));
 }
 
+function isCasualYes(message: string): boolean {
+  const words = answerWords(message, /\p{L}+|👍|👌|👎/gu);
+  return words.every((word) => ASKING_YES_WORDS.has(word) || ASKING_OTHER_WORDS.has(word)) && words.some((word) => ASKING_YES_WORDS.has(word));
+}
+
 export function isGoAhead(message: string): boolean {
   if (message.includes('?') || negatesOrDefers(message) || message.includes('👎')) return false;
-  return isBareYes(message) || isReleasePhrase(message);
+  return isCasualYes(message) || isReleasePhrase(message);
 }
 
 export function isReleaseYes(quote: string, message: string, ticket: string): boolean {
