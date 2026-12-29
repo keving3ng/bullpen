@@ -15,6 +15,11 @@ builds and runs the suite. While working, run `npm run test:affected`; run `npm 
 Before a push, run `npm run test:all` on the Mac: it runs `npm test` and `npm run test:linux` side by side and fails if
 either does. It takes both `/tmp/claude-heavy-*.lock` locks itself, so do not wrap it in `lockf`.
 
+`scripts/lint-baseline.json` lists the old violations lint still allows, by rule, file and enclosing function. It may
+only shrink: `npm run lint` fails when it allows more than the same file on `origin/main` (BULLPEN-774). Without git
+history lint prints "allowance not compared: no history"; `npm run test:all` sets
+`BULLPEN_REQUIRE_BASELINE_COMPARE=1`, which turns that into a failure. A new rule may arrive with its own entries.
+
 On macOS a few tests (the dependency snapshot, the screenshot reader, the repo doc reader) are skipped because they need
 `/proc` or GNU tools that production Linux has. Each skip prints its reason. Mark such a test with
 `linuxOnly('<reason>')` from `src/linux-only.ts`; any other skip fails the run, and on Linux every skip does. Run

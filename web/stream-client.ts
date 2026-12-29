@@ -42,7 +42,13 @@ export class StreamClient {
 
   private handleMessage(message: MessageEvent): void {
     if (typeof message.data !== 'string') return;
-    const parsed = parseJson(message.data);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(message.data);
+    } catch (error) {
+      console.warn('stream: dropped a message that is not JSON', error);
+      return;
+    }
     if (!isRecord(parsed)) return;
     const type = stringField(parsed, 'type');
     if (type === 'hello') return this.handleHello(numberField(parsed, 'lastId'));
@@ -62,14 +68,5 @@ export class StreamClient {
     const delay = this.backoffMs;
     this.backoffMs = nextBackoff(this.backoffMs);
     window.setTimeout(() => this.connect(), delay);
-  }
-}
-
-function parseJson(text: string): unknown {
-  try {
-    const parsed: unknown = JSON.parse(text);
-    return parsed;
-  } catch {
-    return undefined;
   }
 }
