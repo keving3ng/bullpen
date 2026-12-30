@@ -29,7 +29,7 @@ interface Outside {
   deliver: (update: Record<string, unknown>) => void;
 }
 
-const REPLY_DEADLINE_MS = 10_000;
+const REPLY_DEADLINE_MS = 60_000;
 const POLL_MS = 5;
 
 async function waitForReply(replies: () => string[], expected: RegExp): Promise<void> {

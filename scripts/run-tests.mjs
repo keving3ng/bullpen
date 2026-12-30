@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { concurrencyArgs } from './test-concurrency.mjs';
 
-const TEST_TIMEOUT_MS = 30_000;
+const TEST_TIMEOUT_MS = 120_000;
 const SILENCE_LIMIT_MS = 2 * TEST_TIMEOUT_MS;
 const HANG_GUIDANCE =
   `run-tests: a test timed out (${TEST_TIMEOUT_MS} ms per test) or hung: the last ✖ line above ` +

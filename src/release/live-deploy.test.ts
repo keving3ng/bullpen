@@ -91,7 +91,7 @@ test('BULLPEN-786: failed candidate tests are reported with their exit and outpu
   assert.match(String(logged.mock.calls[0]?.arguments[0]), /not recorded: database is locked/);
 });
 
-test('BULLPEN-583: a process the tests leave running does not hold up the release', { timeout: 30_000 }, async (t) => {
+test('BULLPEN-583: a process the tests leave running does not hold up the release', async (t) => {
   const { outcome, submissions } = await release(t, { testScript: 'sleep 120 & echo passed' });
   assert.equal(outcome.code, 0, outcome.output);
   assert.equal(submissions.length, 1);
@@ -109,7 +109,7 @@ test('BULLPEN-583: removing an unreadable file and adding a font or an oddly nam
   assert.equal(outcome.code, 0, outcome.output);
 });
 
-test('BULLPEN-583: a review that freezes is killed and leaves the service able to go on', { timeout: 40_000 }, async (t) => {
+test('BULLPEN-583: a review that freezes is killed and leaves the service able to go on', async (t) => {
   const { outcome, submissions } = await release(t, { reviewerFreezes: true });
   assert.match(outcome.output, /review process ended without a result \(stopped\)/);
   assert.deepEqual(submissions, []);

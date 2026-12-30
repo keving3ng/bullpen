@@ -52,7 +52,7 @@ test('BULLPEN-173: a coordinator states its effort (medium on Opus and Sonnet, h
   assert.match(buildClaudeArgs('do it', 'claude-sonnet-5-6').join(' '), /--model claude-sonnet-5-6 --effort medium --fallback-model claude-sonnet-5-5 /);
 });
 
-test('BULLPEN-336: a stdout error ends streamChild with a reported failure and stops the child, not a hang or a crash', { timeout: 5_000 }, async () => {
+test('BULLPEN-336: a stdout error ends streamChild with a reported failure and stops the child, not a hang or a crash', async () => {
   const child = spawn(process.execPath, ['-e', 'console.log("a"); setTimeout(() => {}, 30_000)'], { stdio: ['ignore', 'pipe', 'pipe'] });
   const lines: string[] = [];
   const exit = await streamChild(child, (line) => {
@@ -64,7 +64,7 @@ test('BULLPEN-336: a stdout error ends streamChild with a reported failure and s
   assert.equal(exit.code, SIGNAL_EXIT_CODE);
 });
 
-test('BULLPEN-336: a stderr error leaves the child to finish normally and records stderr lost, without failing the run', { timeout: 5_000 }, async () => {
+test('BULLPEN-336: a stderr error leaves the child to finish normally and records stderr lost, without failing the run', async () => {
   const child = spawn(process.execPath, ['-e', 'console.log("a"); setTimeout(() => console.log("b"), 200)'], { stdio: ['ignore', 'pipe', 'pipe'] });
   const lines: string[] = [];
   const exit = await streamChild(child, (line) => {

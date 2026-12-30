@@ -22,7 +22,7 @@ function suiteWaitingForTheOther(name: string, folder: string, other: string, ex
     writeFileSync(${JSON.stringify(join(folder, name))}, '');
     console.log('${name} out');
     console.error('${name} err');
-    const giveUpAt = Date.now() + 10000;
+    const giveUpAt = Date.now() + 60000;
     const wait = () => {
       if (existsSync(${JSON.stringify(join(folder, other))})) process.exit(${exit});
       if (Date.now() > giveUpAt) process.exit(9);

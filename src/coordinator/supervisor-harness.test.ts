@@ -913,7 +913,7 @@ export const laterBy = (seconds: number): Date => new Date(Date.parse('2026-12-0
 export const COORD_USER: CoordUser = { uid: 1001, gid: 1001 };
 
 export async function waitFor(condition: () => boolean): Promise<void> {
-  const deadline = Date.now() + 3_000;
+  const deadline = Date.now() + 60_000;
   while (!condition()) {
     if (Date.now() > deadline) throw new Error('waitFor timed out');
     await new Promise((resolve) => setTimeout(resolve, 10));

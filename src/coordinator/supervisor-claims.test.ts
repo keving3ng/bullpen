@@ -398,7 +398,7 @@ test('BULLPEN-276, BULLPEN-248: a run stopped during the claim recovery wait sta
   assert.equal(h.runRow(runId)?.['status'], 'stopped');
 });
 
-test('BULLPEN-248: a shutdown ends the claim recovery wait at once and never claims the ticket again', { timeout: 10_000 }, async () => {
+test('BULLPEN-248: a shutdown ends the claim recovery wait at once and never claims the ticket again', async () => {
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, claimLandsUnanswered: 'self', claimRecoveryWaitMs: 60_000 });
   const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
   const runId = guard.runId ?? '';

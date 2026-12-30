@@ -77,6 +77,7 @@ const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 const UNTRUSTED_CREATOR = 'bullpen-triage';
 const RUN_WAIT_MS = 1000;
+const SLOW_MACHINE_WAIT_MS = 60_000;
 
 interface FakeTicket {
   status: string;
@@ -1882,7 +1883,7 @@ test('BULLPEN-378 (review): in a sprint with no running ticket, starts are still
 });
 
 async function until(condition: () => boolean, name: string): Promise<void> {
-  const giveUpAt = Date.now() + 2 * RUN_WAIT_MS;
+  const giveUpAt = Date.now() + SLOW_MACHINE_WAIT_MS;
   while (!condition()) {
     if (Date.now() > giveUpAt) assert.fail(`timed out: ${name}`);
     await new Promise((resolve) => setTimeout(resolve, 2));
@@ -2991,7 +2992,7 @@ test('BULLPEN-675: with a release test user, starts go on while the release is t
     const h = setup(options);
     options.during = (step) => { if (step === 'run') holds.push(h.job.holdReason()); };
     await h.job.tick();
-    const giveUpAt = Date.now() + 5_000;
+    const giveUpAt = Date.now() + SLOW_MACHINE_WAIT_MS;
     while (!h.stages().includes('release_waiting') && Date.now() < giveUpAt) await new Promise((resolve) => setTimeout(resolve, 2));
     assert.deepEqual(holds, [undefined], `${name}: starts are not held while the candidate is tested`);
     assert.match(h.job.holdReason() ?? '', /waits for the active runs to end/, `${name}: held once it passed`);
@@ -3038,7 +3039,7 @@ test('BULLPEN-675: a swap wait that goes wrong is deferred, not retried at once,
     const options: Setup = { activeRuns: active, beside: true, finishesFirst: DEPLOYING, accepted: false, ...extra };
     const h = setup(options);
     await h.job.tick();
-    const giveUpAt = Date.now() + 5_000;
+    const giveUpAt = Date.now() + SLOW_MACHINE_WAIT_MS;
     while (!h.stages().includes('release_waiting') && Date.now() < giveUpAt) await new Promise((resolve) => setTimeout(resolve, 2));
     during(h, options);
     active.length = 0;

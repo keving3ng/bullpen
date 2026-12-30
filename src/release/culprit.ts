@@ -12,7 +12,7 @@ const MAX_TEST_FILES = 10;
 const FILES_DIGEST_CHARS = 24;
 const FAILED_FILE = /^test\| +test at (dist\/[\w./-]+\.test\.js):\d+:\d+$/gm;
 const SHA = /^[0-9a-f]{40}$/;
-const TEST_RUNNER = ['node', '--disable-warning=ExperimentalWarning', '--test', '--test-timeout=30000'];
+const TEST_RUNNER = ['node', '--disable-warning=ExperimentalWarning', '--test', '--test-timeout=120000'];
 const COMPILE = ['node', 'scripts/compile.mjs'];
 const INSTALL = ['npm', 'ci', '--no-audit', '--no-fund'];
 

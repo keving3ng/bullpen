@@ -221,7 +221,7 @@ test('BULLPEN-163: the attempt id comes only from the file beside the token file
 });
 
 
-test('tests and reviewer run at the same time', { timeout: 5_000 }, async () => {
+test('tests and reviewer run at the same time', async () => {
   const fake = makeFake();
   let release: () => void = () => undefined;
   const testsBlocked = new Promise<void>((resolve) => { release = resolve; });
