@@ -42,10 +42,12 @@ test('BULLPEN-616: Gauntlet round 1 findings queue one fix run on the same branc
 
 test('BENCH-419: a fix run that opened another pull request gets no second automatic fix', async () => {
   const h = prHarness({ ticketComments: [findingsComment()] });
-  appendEvent(h.db, new Redactor(), { actor: 'bullpen', kind: 'ticket_decision', ticket: TICKET_ID, payload: { ticket: TICKET_ID, source: 'gauntlet_fix', url: 'https://github.com/keving3ng/overpour/pull/11' } });
+  appendEvent(h.db, new Redactor(), { actor: 'bullpen', kind: 'ticket_decision', ticket: TICKET_ID, payload: { ticket: TICKET_ID, source: 'gauntlet_fix', url: 'https://github.com/keving3ng/overpour/pull/11', branch: 'bullpen/old', findings: 'old findings' } });
   await dispatchAndWait(h);
   await h.sup.recheckPullRequests();
+  assert.equal(h.spawns.length, 1);
   assert.equal(queued(h), 0);
+  assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM pr_watches').get()?.['n'], 1);
 });
 
 test('BULLPEN-616: a fix run Workbench did not take is queued at the next check, once', async () => {
