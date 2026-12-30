@@ -34,14 +34,16 @@ async function cappedDispatch(origin: TurnOrigin, options: { capped?: boolean; d
   const tool = buildLeonTools(deps).find((each) => each.name === 'dispatch');
   assert.ok(tool);
   const args = { project: 'overpour', ticket: 'POUR-1', directive_id: 0 };
-  turn.begin({ kind: 'heartbeat' });
-  const control = await tool.handler(args, {});
-  turn.end();
-  assert.match(JSON.stringify(control.content), /autonomous dispatch cap reached|capability_mismatch/, 'setup: something stops this ticket without Kevin');
+  if (capped || options.description !== '') {
+    turn.begin({ kind: 'heartbeat' });
+    const control = await tool.handler(args, {});
+    turn.end();
+    assert.match(JSON.stringify(control.content), /autonomous dispatch cap reached|capability_mismatch/, 'setup: something stops this ticket without Kevin');
+  }
   turn.begin(origin);
   await tool.handler(args, {});
   turn.end();
-  return dispatched.filter((input) => input.autonomous === false).length;
+  return dispatched.filter((input) => options.description === '' || input.autonomous === false).length;
 }
 
 test("BULLPEN-798: a typed message is Kevin's own start only when it orders one, of that ticket when it names tickets", async () => {
@@ -51,6 +53,8 @@ test("BULLPEN-798: a typed message is Kevin's own start only when it orders one,
     'kick POUR-1 off', 'start pour 1', 'please start the next one', 'kick it off', 'great, start POUR-1', 'ship it, start POUR-1',
     'I want you to start POUR-1', 'start both POUR-1 and POUR-2',
     'start POUR-1 first', 'asap start POUR-1', 'start POUR-1 asap', 'start POUR-2 then POUR-1',
+    'start POUR-1 thanks', 'can you start POUR-1', "let's start POUR-1", 'start POUR-1 👍', 'start POUR-1👍🏽', 'start POUR-1 🚀', 'start POUR-1 :)',
+    '**start** `POUR-1`', 'start POUR-1 & POUR-2', '@leon start POUR-1...', 'start POUR-1 (please)',
   ];
   const refused = [
     "how's it going?", "how's POUR-1 going", 'how is it going', 'the last run failed', 'run failed on POUR-1', 'POUR-1 run failed', 'POUR-1 failed to start',
@@ -89,6 +93,19 @@ test('BULLPEN-798: a typed message refused by the start cap or a capability chec
       const notices: Notice[] = [];
       await cappedDispatch(origin, { ...stop, notices });
       assert.equal(notices.filter((notice) => notice.buttons?.[0]?.label === 'Start POUR-1').length, buttons, `${name} ${JSON.stringify(stop)}`);
+    }
+  }
+});
+
+test('BULLPEN-812: a start that also carries a refusal is not his start, and Kevin is asked with a button instead', async () => {
+  const refusals = ['non', 'nein', 'nicht', 'no lo hagas', '不要', 'やめて', '❌', '🚫', '✋', '🛑', '👎', '⛔'];
+  for (const refusal of refusals) {
+    const spaced = [`start POUR-1 ${refusal}`, `${refusal} start POUR-1`, `start it ${refusal}`, `POUR-1 go ${refusal}`];
+    const unspaced = /^[a-z ]+$/.test(refusal) ? [] : [`${refusal}start POUR-1`, `POUR-1 go${refusal}`, `start${refusal} POUR-1`, `start it${refusal}`];
+    for (const text of [...spaced, ...unspaced]) {
+      const notices: Notice[] = [];
+      assert.equal(await cappedDispatch({ kind: 'kevin_telegram', messageId: 1, text }, { capped: false, description: '', notices }), 0, text);
+      assert.deepEqual(notices.map((notice) => notice.buttons?.[0]?.label), ['Start POUR-1'], text);
     }
   }
 });

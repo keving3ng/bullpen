@@ -1,6 +1,6 @@
 import { ADD_TO_QUEUE_OPTION, START_NOW_OPTION } from '../outside-answers.js';
 import type { AnsweredQuestion, OrderedAction, TurnOrigin } from './turn-context.js';
-import { ASKING_OPENERS, parsesAsStartOrder, THANKS } from './start-order.js';
+import { ASKING_OPENERS, carriesStartOrder, parsesAsStartOrder, THANKS } from './start-order.js';
 import type { WordAction } from './word-reply.js';
 
 const NEGATION = /\b(?:not|no|nope|never|cannot|nothing|nah|dont|wont|cant|isnt|arent|doesnt|didnt|shouldnt|wouldnt|couldnt|hold\s+off)\b|\b[a-z]+n['’]t\b/i;
@@ -87,6 +87,15 @@ function typedMeansStart(origin: TurnOrigin, ticket: string): boolean {
   if (origin.kind !== 'kevin_telegram') return false;
   const id = ticket.toUpperCase();
   return asksForStart(withHyphens(origin.text, [id.replace(/-\d+$/, '')]), id);
+}
+
+export function startSaysMore(origin: TurnOrigin, ticket: string): boolean {
+  if (origin.kind !== 'kevin_telegram' || origin.tapped === true || answeredOf(origin)?.option !== undefined) return false;
+  const id = ticket.toUpperCase();
+  const said = withHyphens(origin.text, [id.replace(/-\d+$/, '')]);
+  const named = ticketIds(said);
+  if (named.size > 0 && !named.has(id)) return false;
+  return carriesStartOrder(said, id) && !asksForStart(said, id);
 }
 
 export function explicitOrder(said: string, ticket: string): OrderedAction | undefined {

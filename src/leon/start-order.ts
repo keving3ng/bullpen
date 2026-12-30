@@ -2,6 +2,10 @@ const TICKET_ID = /\b[A-Z][A-Z0-9]*-\d+\b/gi;
 const THIS_TICKET = "#this";
 const OTHER_TICKET = "#other";
 const COUNT = /^\d+$/;
+const PRAISE_EMOJI = /(?:👍|👌|🙏|🚀|✅|🙂|😊|🎉|💪)[\u{1F3FB}-\u{1F3FF}\uFE0F]*/gu;
+const SEPARATORS = /[\s.,;:!?()[\]{}"“”`*_~&+@/\-–—…]+/u;
+const ANYTHING_BUT_PLAIN_LETTERS = /[^a-z0-9#]+/;
+
 export const ASKING_OPENERS = "can you, could you, lets";
 export const THANKS = "thanks, thank you";
 
@@ -194,20 +198,21 @@ function stepAt(
 	);
 }
 
-function wordsOf(text: string, ticket: string): string[] {
+function wordsOf(text: string, ticket: string, separators: RegExp): string[] {
 	const marked = text.replace(
 		TICKET_ID,
 		(id) => ` ${id.toUpperCase() === ticket ? THIS_TICKET : OTHER_TICKET} `,
 	);
 	return marked
 		.toLowerCase()
-		.replace(/['’]/g, "")
-		.split(/[^a-z0-9#]+/)
+		.replace(/['’‘]/g, "")
+		.replace(PRAISE_EMOJI, " ")
+		.split(separators)
 		.filter((word) => word !== "");
 }
 
 export function parsesAsStartOrder(text: string, ticket: string): boolean {
-	const words = wordsOf(text, ticket.toUpperCase());
+	const words = wordsOf(text, ticket.toUpperCase(), SEPARATORS);
 	const named = new Set(
 		(text.match(TICKET_ID) ?? []).map((id) => id.toUpperCase()),
 	);
@@ -225,4 +230,12 @@ export function parsesAsStartOrder(text: string, ticket: string): boolean {
 		at = step.end;
 	}
 	return named.size === 0 ? seen.ordered : aimed;
+}
+
+export function carriesStartOrder(text: string, ticket: string): boolean {
+	const words = wordsOf(text, ticket.toUpperCase(), ANYTHING_BUT_PLAIN_LETTERS);
+	return words.some((_word, at) => {
+		const seen = { ordered: false, topic: false, afterTopic: isId(words[at - 1]) };
+		return (splitOrder(words, at) ?? plainOrder(words, at, seen)) !== undefined;
+	});
 }

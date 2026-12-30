@@ -2997,7 +2997,7 @@ to Ready, or blocks it with a question for Kevin when that would mean guessing. 
   ticket's text against what a run for its project can do (`src/triage/preflight.ts`: code in a docs-only
   project, Kevin's Mac or local skills, a bigger model or max effort, a deploy the project lacks, Bullpen's
   own database, another repository). A mismatch refuses the start with `capability_mismatch: <reason>
-  ("<evidence>"): <remedy>`; Kevin's own start goes ahead. In a turn he typed, Leon's dispatch is his own start only when the message orders a start, and orders it for that ticket when it names any (BULLPEN-798). Every triage fire (also one the pacer denies)
+  ("<evidence>"): <remedy>`; Kevin's own start goes ahead. In a turn he typed, Leon's dispatch is his own start only when the message orders a start, and orders it for that ticket when it names any (BULLPEN-798). A message that orders a start but says anything the parser does not know, in any language or as an emoji, is not his start: Leon's dispatch then starts nothing and Kevin gets a Start button (BULLPEN-812). Every triage fire (also one the pacer denies)
   recomputes every open ticket in every Workbench project from the same listing and stores the verdict
   with the ticket version and a fingerprint of the project config (`capability_verdicts`,
   `src/triage/capability-ledger.ts`). A ticket in a Workbench project no Bullpen project runs is
