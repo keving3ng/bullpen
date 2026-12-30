@@ -32,7 +32,7 @@ import type { ClaudeRunner } from '../selfdeploy/reviewer.js';
 import { lastSidePush } from './side-branch.js';
 import type { GuardedDeliveryHost, GuardedRun } from './guarded-delivery.js';
 import { createGitRunner } from './git.js';
-import { clearOwnTempCommand, heldSlotUids, lowestFreeSlotUid, shareOwnFilesCommand, slotUidOfRun } from './slots.js';
+import { clearSlotTempCommands, heldSlotUids, lowestFreeSlotUid, shareOwnFilesCommand, slotUidOfRun } from './slots.js';
 import { PR_REVIEW_OUTCOME, PR_REVIEW_STATUS, PrWatches } from './pr-watch.js';
 import { PrDelivery } from './pr-delivery.js';
 import { gauntletFixNote } from './gauntlet.js';
@@ -251,6 +251,7 @@ export interface SupervisorDeps {
   firstRenewRetryMs?: number;
   fsOps?: FsOps;
   coordExec?: CoordExec;
+  rootExec?: CoordExec;
   pacer?: Pick<Pacer, 'admit' | 'observe' | 'onLimitHit' | 'limitReached'>;
   onRunEnd?: (run: RunSummary) => void;
   onLateRecovery?: () => void;
@@ -652,6 +653,7 @@ export class Supervisor {
   private readonly finalizeBackoffMs: number;
   private readonly fs: FsOps;
   private readonly exec: CoordExec;
+  private readonly rootExec: CoordExec;
   private readonly workspace: RunWorkspace;
   private readonly dispatching = new SerialQueue();
   private readonly kegTokens: KegTokenResolver;
@@ -673,6 +675,7 @@ export class Supervisor {
     this.finalizeBackoffMs = deps.finalizeBackoffMs ?? FINALIZE_BACKOFF_MS;
     this.fs = deps.fsOps ?? realFsOps;
     this.exec = deps.coordExec ?? createCoordExec(deps.config.coordUser);
+    this.rootExec = deps.rootExec ?? createCoordExec(undefined);
     const guardedUser = deps.config.guardedCoordUser;
     this.guarded = guardedUser === undefined ? undefined : {
       user: guardedUser,
@@ -2657,26 +2660,33 @@ export class Supervisor {
     const sandbox = sandboxOf(run.project);
     if (sandbox === 'prototype') await this.killCoordProcessesOrThrow(run.runId);
     const runners = this.runnersFor(sandbox, run.slotUid);
-    await this.clearSlotOrThrow(run.slotUid);
+    await this.clearSlotOrThrow(run.project.name, run.slotUid);
     const claudeAuth = await this.claudeAuthFor(run);
     const repoCredential = await this.repoCredentialFor(run);
     const toolCredential = await this.toolCredentialFor(run, repoCredential);
     return this.workspace.prepare({ ...this.workspaceRunOf(run, claudeAuth), runners, repoCredential, toolCredential });
   }
 
-  private async clearSlotOrThrow(slotUid: number | undefined): Promise<void> {
+  private async clearSlotOrThrow(project: string, slotUid: number | undefined): Promise<void> {
     if (slotUid === undefined) return;
-    const failures = await this.resetSlot(slotUid);
-    if (failures.length > 0) throw new Error(`could not clear the slot user ${slotUid} before the run: ${failures.join('; ')}`);
+    const failure = await this.killSlotProcesses(slotUid);
+    if (failure !== undefined) throw new Error(`could not stop every process of the slot user ${slotUid} before the run: ${failure}`);
+    await this.clearSlotTemp(project, slotUid);
   }
 
-  private async resetSlot(slotUid: number): Promise<string[]> {
-    const { exec } = this.runnersFor('coord', slotUid);
-    const killed = killFailure(await exec([...KILL_ALL_COORD_PROCESSES], ROOT_DIR));
-    const cleared = await exec(clearOwnTempCommand(slotUid), ROOT_DIR);
-    const failures = killed === undefined ? [] : [`kill-all failed: ${killed}`];
-    if (cleared.code !== 0) failures.push(`clearing its temporary files failed: ${cleared.stderr.trim() || `exit ${cleared.code}`}`);
-    return failures;
+  private async killSlotProcesses(slotUid: number): Promise<string | undefined> {
+    return killFailure(await this.runnersFor('coord', slotUid).exec([...KILL_ALL_COORD_PROCESSES], ROOT_DIR));
+  }
+
+  private async clearSlotTemp(project: string, slotUid: number): Promise<void> {
+    const base = this.deps.config.coordSlotUidBase;
+    if (base === undefined || !slotUidsFrom(base).includes(slotUid)) return;
+    for (const command of clearSlotTempCommands(slotUid)) {
+      const result = await this.rootExec(command, ROOT_DIR);
+      if (result.code === 0) continue;
+      const why = result.spawnError ?? (result.stderr.trim() || `exit ${result.code}`);
+      this.event('error', { project, payload: { message: `slot ${slotUid} temporary file cleanup failed: ${why}` } });
+    }
   }
 
   private async prepareGuardedRun(run: ActiveRun): Promise<Record<string, string>> {
@@ -3292,7 +3302,9 @@ export class Supervisor {
 
   private async killSlot(project: string, slotUid: number | undefined): Promise<void> {
     if (slotUid === undefined) return;
-    for (const failure of await this.resetSlot(slotUid)) this.event('error', { project, payload: { message: `slot ${slotUid} ${failure}` } });
+    const failure = await this.killSlotProcesses(slotUid);
+    if (failure !== undefined) this.event('error', { project, payload: { message: `slot ${slotUid} kill-all failed: ${failure}` } });
+    await this.clearSlotTemp(project, slotUid);
   }
 
   private async shareSlotMemory(slotUid: number | undefined): Promise<void> {

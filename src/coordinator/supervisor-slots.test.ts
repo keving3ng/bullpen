@@ -9,7 +9,7 @@ import { createGitRunner } from './git.js';
 import type { SeedBundle, SeedInput } from './guarded-push.js';
 import { containerJob } from './reporter/remote-attempt.js';
 import {
-  BLOCKED_RESULT, COORD_USER, DONE_RESULT, KILL_COMMAND, TICKET_ID, QUEUE_DISPATCH, asCommand, dispatchAndWait, isTempClear, makeHarness,
+  BLOCKED_RESULT, COORD_USER, DONE_RESULT, KILL_COMMAND, TICKET_ID, QUEUE_DISPATCH, asCommand, dispatchAndWait, makeHarness,
 } from './supervisor-harness.test.js';
 import type { Harness } from './supervisor-harness.test.js';
 
@@ -88,22 +88,33 @@ test('BULLPEN-717: dispatch is refused as repo_busy when every slot is held', as
   assert.equal(h.spawns.length, 0);
 });
 
-test('BULLPEN-717: a run is refused when its slot user cannot be killed or cleared first', async () => {
-  const cases: [string, (args: string[]) => boolean, RegExp][] = [
-    ['kill', (args) => asCommand(args) === KILL_COMMAND, /could not clear the slot user 1101 before the run: kill-all failed/],
-    ['clear', isTempClear, /could not clear the slot user 1101 before the run: clearing its temporary files failed: \/tmp\/left: EACCES/],
-  ];
-  for (const [name, isFailing, message] of cases) {
-    const h = slotHarness({
-      slotRunners: () => ({
-        git: createGitRunner(),
-        exec: async (args) => (isFailing(args) ? { code: 1, stdout: '', stderr: '/tmp/left: EACCES' } : { code: 0, stdout: '', stderr: '' }),
-      }),
-    });
-    await dispatchAndWait(h);
-    assert.equal(h.spawns.length, 0, name);
-    assert.match(JSON.stringify(h.events()), message, name);
-  }
+test('BULLPEN-717: a run is refused when its slot user cannot be killed first', async () => {
+  const h = slotHarness({
+    slotRunners: () => ({
+      git: createGitRunner(),
+      exec: async (args) => (asCommand(args) === KILL_COMMAND ? { code: 1, stdout: '', stderr: 'not permitted' } : { code: 0, stdout: '', stderr: '' }),
+    }),
+  });
+  await dispatchAndWait(h);
+  assert.equal(h.spawns.length, 0);
+  assert.match(JSON.stringify(h.events()), /could not stop every process of the slot user 1101 before the run: not permitted/);
+});
+
+test('BULLPEN-717: a failed temporary file cleanup is logged and the run still starts and ends', async () => {
+  const h = slotHarness({ rootExec: async () => ({ code: 1, stdout: '', stderr: '/tmp/left: busy' }) });
+  const runId = await dispatchAndWait(h);
+  assert.equal(h.spawns.length, 1);
+  assert.equal(h.runRow(runId)?.['status'], 'done');
+  assert.match(JSON.stringify(h.events()), /slot 1101 temporary file cleanup failed: \/tmp\/left: busy/);
+});
+
+test('BULLPEN-717: temporary files are cleared as root only for a configured slot uid', async () => {
+  const h = slotHarness();
+  insertRun(h, 'outside', 'running', 5000);
+  insertRun(h, 'inside', 'running', BASE);
+  await h.sup.reconcileOnStartup();
+  const cleared = new Set(h.rootCalls.map((args) => args[args.indexOf('-user') + 1]));
+  assert.deepEqual([...cleared], [String(BASE)]);
 });
 
 test('BULLPEN-717: three runs at once are three different users', async () => {
@@ -168,7 +179,7 @@ test('BULLPEN-717: a slot run’s unpushed work is saved as a bundle in the root
     result: BLOCKED_RESULT,
     seed: seedFrom(origin.bundle),
     git: createGitRunner(),
-    slotRunners: () => ({ git: createGitRunner(), exec: async (args, cwd) => (asCommand(args) === KILL_COMMAND || isTempClear(args) ? { code: 0, stdout: '', stderr: '' } : createCoordExec(undefined)(args, cwd)) }),
+    slotRunners: () => ({ git: createGitRunner(), exec: async (args, cwd) => (asCommand(args) === KILL_COMMAND ? { code: 0, stdout: '', stderr: '' } : createCoordExec(undefined)(args, cwd)) }),
     worktreeFiles: { 'draft.txt': Buffer.from('unpushed draft\n') },
   });
   const runId = await dispatchAndWait(h);

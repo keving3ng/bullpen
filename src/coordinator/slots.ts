@@ -51,50 +51,10 @@ export function shareOwnFilesCommand(dirs: readonly string[], uid: number): stri
 
 const SHARED_TEMP_DIRS = ['/tmp', '/var/tmp', '/dev/shm'];
 
-const CLEAR_SCRIPT = `
-const { chmodSync, closeSync, constants, lstatSync, openSync, readdirSync, rmdirSync, unlinkSync } = require('node:fs');
-const [owner, ...roots] = process.argv.slice(1);
-const uid = Number(owner);
-const NOTHING_TO_CLEAR = ['ENOENT', 'ELOOP', 'ENOTDIR'];
-const settle = (shown, error, isOwn) => {
-  if (NOTHING_TO_CLEAR.includes(error.code) || (error.code === 'EACCES' && !isOwn)) return;
-  process.stderr.write(shown + ': ' + error.code + '\\n');
-  process.exitCode = 1;
-};
-const empty = (path, shown) => {
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | constants.O_DIRECTORY);
-  try {
-    const held = '/proc/self/fd/' + fd;
-    for (const name of readdirSync(held)) clear(held + '/' + name, shown + '/' + name);
-  } finally {
-    closeSync(fd);
-  }
-};
-const clear = (path, shown) => {
-  let isOwn = false;
-  try {
-    const stats = lstatSync(path);
-    isOwn = stats.uid === uid;
-    if (!stats.isDirectory()) {
-      if (isOwn) unlinkSync(path);
-      return;
-    }
-    if (isOwn) chmodSync(path, (stats.mode & 0o1777) | 0o700);
-    empty(path, shown);
-    if (isOwn) rmdirSync(path);
-  } catch (error) {
-    settle(shown, error, isOwn);
-  }
-};
-for (const root of roots) {
-  try {
-    empty(root, root);
-  } catch (error) {
-    settle(root, error, false);
-  }
-}
-`;
-
-export function clearOwnTempCommand(uid: number): string[] {
-  return [process.execPath, '-e', CLEAR_SCRIPT, String(uid), ...SHARED_TEMP_DIRS];
+export function clearSlotTempCommands(uid: number): string[][] {
+  const owned = ['find', ...SHARED_TEMP_DIRS, '-ignore_readdir_race', '-mindepth', '1'];
+  return [
+    [...owned, '-maxdepth', '1', '-user', String(uid), '-exec', 'rm', '-rf', '--', '{}', '+'],
+    [...owned, '-user', String(uid), '-delete'],
+  ];
 }

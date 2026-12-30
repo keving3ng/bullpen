@@ -28,7 +28,6 @@ import type { PacerDecision } from '../usage/pacer.js';
 import type { WindowReading } from '../usage/readings.js';
 import type { KegMintRequest } from '../clients/keg.js';
 import type { KegSelfDeployRow } from '../clients/keg-self-deploys.js';
-import { clearOwnTempCommand } from './slots.js';
 import { Supervisor } from './supervisor.js';
 import { findAgentRun, insertAgentRun, listStoredAgentRecords, saveAgentRecords } from '../store/agent-runs.js';
 import type { RemoteRuntime } from './reporter/remote-attempt.js';
@@ -136,6 +135,7 @@ export interface FakeOptions {
   guardedExec?: CoordExec;
   containerRuns?: (db: DatabaseSync, redactor: Redactor) => RemoteRuntime;
   liveCoordExec?: boolean;
+  rootExec?: CoordExec;
   transcripts?: boolean;
   fixture?: string;
   fixtures?: string[];
@@ -290,6 +290,7 @@ export interface Harness {
   gitCalls: GitCall[];
   fsCalls: FsCall[];
   execCalls: string[][];
+  rootCalls: string[][];
   mints: MintCall[];
   revokes: RevokeCall[];
   events: () => StoredEvent[];
@@ -504,14 +505,11 @@ export const KILL_COMMAND = KILL_ALL_COORD_PROCESSES.join(' ');
 
 export const asCommand = (args: string[]): string => args.join(' ');
 
-export const isTempClear = (args: string[]): boolean => args[2] === clearOwnTempCommand(0)[2];
-
 function recordingCoordExec(calls: string[][], killResult?: Awaited<ReturnType<CoordExec>>): CoordExec {
   const real = createCoordExec(undefined);
   return async (args, cwd, stdin) => {
     calls.push(args);
     if (asCommand(args) === KILL_COMMAND) return killResult ?? { code: 0, stdout: '', stderr: '' };
-    if (isTempClear(args)) return { code: 0, stdout: '', stderr: '' };
     return real(args, cwd, stdin);
   };
 }
@@ -624,6 +622,11 @@ export function makeHarness(options: FakeOptions): Harness {
   const gitCalls: GitCall[] = [];
   const fsCalls: FsCall[] = [];
   const execCalls: string[][] = [];
+  const rootCalls: string[][] = [];
+  const recordingRootExec: CoordExec = async (args) => {
+    rootCalls.push(args);
+    return { code: 0, stdout: '', stderr: '' };
+  };
   const spawnClaude = (args: string[], opts: { cwd: string; env: Record<string, string>; user: CoordUser | undefined }): ChildProcessLike => {
     const tokenFile = opts.env['KEG_TOKEN_FILE'] ?? '';
     const recordFile = opts.env['BULLPEN_SELF_DEPLOY_FILE'];
@@ -833,6 +836,7 @@ export function makeHarness(options: FakeOptions): Harness {
     claimRecoveryWaitMs: options.claimRecoveryWaitMs ?? 0,
     firstRenewRetryMs: 1,
     fsOps: options.realUsers === true ? realFsOps : recordingFsOps(fsCalls, options.failKindFor, options.failUnlinkFor),
+    rootExec: options.realUsers === true ? createCoordExec(undefined) : options.rootExec ?? recordingRootExec,
     coordExec: options.realUsers === true ? createCoordExec(options.coordUser) : options.liveCoordExec === true ? createCoordExec(undefined) : recordingCoordExec(execCalls, options.killResult),
     ...(options.runId === undefined ? {} : { runId: () => options.runId ?? '' }),
     ...(options.pacer === undefined ? {} : { pacer: options.pacer(db) }),
@@ -875,6 +879,7 @@ export function makeHarness(options: FakeOptions): Harness {
     gitCalls,
     fsCalls,
     execCalls,
+    rootCalls,
     mints,
     revokes,
     selfDeployReads,

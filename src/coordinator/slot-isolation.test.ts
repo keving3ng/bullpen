@@ -19,6 +19,17 @@ import type { Harness } from './supervisor-harness.test.js';
 const COORD: CoordUser = { uid: 61_001, gid: 61_001 };
 const SLOT_BASE = 61_101;
 const RUN_MS = 4_000;
+const DEEP_LEVELS = 3_000;
+const MAKE_DEEP_TREE = `
+const { mkdirSync } = require('node:fs');
+const [top, levels] = process.argv.slice(1);
+mkdirSync(top);
+process.chdir(top);
+for (let level = 0; level < Number(levels); level += 1) {
+  mkdirSync('d');
+  process.chdir('d');
+}
+`;
 
 const IDENTITY = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' };
 
@@ -85,6 +96,45 @@ test('BULLPEN-717: what a slot user left running or in shared temp folders is go
   await h.sup.whenIdle(run.runId ?? '');
   assert.equal(existsSync(during), false);
   assert.equal(lstatSync(kept).isFile(), true);
+});
+
+test('BULLPEN-717: temporary files arranged to jam the cleanup are still removed, and symlinks are not followed', linuxOnly('needs real users'), async (t) => {
+  if (process.getuid?.() !== 0) {
+    t.diagnostic('needs root to switch users: the Docker test stage runs it, a release test run as the coordinator cannot');
+    return;
+  }
+  const h = rootHarness();
+  const slot = { uid: SLOT_BASE, gid: COORD.gid };
+  const outside = join(h.dataDir, 'outside');
+  mkdirSync(outside);
+  writeFileSync(join(outside, 'kept'), 'kept\n');
+  chownSync(outside, slot.uid, slot.gid);
+  chownSync(join(outside, 'kept'), slot.uid, slot.gid);
+  const top = `/tmp/bullpen-jam-${process.pid}`;
+  const [badName, open, deep, links] = [`${top}-name`, `${top}-open`, `${top}-deep`, `${top}-links`];
+  assert.equal(succeeds(slot, `mkdir '${badName}' && touch "${badName}/$(printf 'bad\\377name')"`), true);
+  assert.equal(succeeds(slot, `mkdir -m 777 '${open}'`), true);
+  assert.equal(succeeds({ uid: SLOT_BASE + 1, gid: COORD.gid }, `umask 077; mkdir '${open}/other' && touch '${open}/other/file'`), true);
+  execFileSync(process.execPath, ['-e', MAKE_DEEP_TREE, deep, String(DEEP_LEVELS)], { uid: slot.uid, gid: slot.gid, cwd: '/' });
+  assert.equal(succeeds(slot, `mkdir '${links}' && ln -s '${outside}' '${links}/dir' && ln -s '${outside}/kept' '${links}/file' && ln -s '${outside}' '${links}-top'`), true);
+
+  await dispatchAndWait(h);
+  for (const path of [badName, open, deep, links, `${links}-top`]) assert.equal(spawnSync('test', ['-e', path, '-o', '-L', path]).status, 1, path);
+  assert.equal(readFileSync(join(outside, 'kept'), 'utf8'), 'kept\n');
+  assert.doesNotMatch(JSON.stringify(h.events()), /temporary file cleanup failed/);
+});
+
+test('BULLPEN-717: at boot the coordinator user’s earlier memory notes become readable and writable by the group', linuxOnly('needs real users'), async (t) => {
+  if (process.getuid?.() !== 0) {
+    t.diagnostic('needs root to switch users: the Docker test stage runs it, a release test run as the coordinator cannot');
+    return;
+  }
+  const h = rootHarness();
+  const note = join(sharedAreaFor(h.dataDir), 'earlier.md');
+  writeFileSync(note, 'earlier\n', { mode: 0o600 });
+  chownSync(note, COORD.uid, COORD.gid);
+  await h.sup.reconcileOnStartup();
+  assert.equal(statSync(note).mode & 0o660, 0o660);
 });
 
 test('BULLPEN-717: a work folder kept at run end, or found before a run, ends up root-owned and closed', linuxOnly('needs real users'), async (t) => {

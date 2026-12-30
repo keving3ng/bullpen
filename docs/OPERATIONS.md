@@ -1420,8 +1420,9 @@ A slot run has no persistent clone. It works in `/data/work/<project>--<ticket>/
 its own clones (`.clones/<project>`, `.clones/jonas-config`) seeded from the same bundles, and the worktrees. Its
 `TMPDIR` is `run/<run-id>/tmp`. `/data/repos/<project>` is still refreshed at each run, as coord, and is only read
 (triage docs, reports, the assumption check). Bullpen kills every process of the run's user when the run ends, and of all
-slot users at boot. After each of those kills at a run's start and end it also deletes what that user owns in `/tmp`,
-`/var/tmp` and `/dev/shm`; if either step fails before a run, the run is refused.
+slot users at boot. A failed kill before a run refuses the run. After each kill at a run's start and end, Bullpen (as
+root, and only for a configured slot uid) deletes what that user owns in `/tmp`, `/var/tmp` and `/dev/shm`, including
+everything inside its top-level folders there; if that fails, an `error` event is logged and the run goes ahead.
 
 Memory areas are shared between the users: the areas are `coord` 0770 (Bullpen asks for 2770, but production has no
 `FSETID`, so setgid is dropped; harmless, as every slot user's group is already 1001), and at each run end Bullpen makes that run's own
