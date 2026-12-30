@@ -849,16 +849,21 @@ test('PR mode: failing checks block the ticket', async () => {
   assert.match(String((last?.['blocker'] as Record<string, unknown>)['reason']), /failed its checks: keg-config Test/);
 });
 
-test('PR mode: a PR from another branch, or a URL of another repo is blocked', async () => {
+test('PR mode: a PR from another branch or a fork, into another branch or repo, or a URL of another repo is blocked (BULLPEN-755)', async () => {
+  const merged: Partial<PullView> = { state: 'closed', merged: true, mergeCommitSha: 'a'.repeat(40) };
   const cases: [Partial<FakeOptions>, RegExp][] = [
     [{ pullViews: [pullView({ headRef: 'main' })] }, /not bullpen\/POUR-7/],
+    [{ pullViews: [pullView({ ...merged, headRepo: 'evil/overpour' })] }, /is from evil\/overpour:bullpen\/POUR-7, not /],
+    [{ pullViews: [pullView({ ...merged, headRepo: undefined })] }, /is from an unknown repository:bullpen\/POUR-7, not /],
+    [{ pullViews: [pullView({ ...merged, baseRef: 'develop' })] }, /targets develop, not main/],
+    [{ pullViews: [pullView({ ...merged, baseRepo: 'evil/overpour' })] }, /targets main, not main/],
     [{ result: { ...PR_DONE_RESULT, evidence: { ...PR_DONE_RESULT.evidence, url: 'https://github.com/evil/overpour/pull/1' } } }, /names no pull request/],
   ];
   for (const [options, reason] of cases) {
     const h = prHarness(options);
     await dispatchAndWait(h);
     const last = patches(h).at(-1);
-    assert.equal(last?.['status'], 'blocked');
+    assert.equal(last?.['status'], 'blocked', String(reason));
     assert.match(String((last?.['blocker'] as Record<string, unknown>)['reason']), reason);
   }
 });
