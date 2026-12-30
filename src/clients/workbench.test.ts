@@ -288,6 +288,13 @@ test('listTasks maps created_at, claim_active, work_type and upper-cases depends
   });
 });
 
+test('BULLPEN-343: listTasks confirms a claim owner only on a literal claim_owner_authenticated true', async () => {
+  const cases: [unknown, true | undefined][] = [[true, true], [false, undefined], [undefined, undefined], [null, undefined], ['false', undefined], [1, undefined]];
+  const items = cases.map(([flag]) => ({ ...TASK_JSON, claim_active: true, claim_owner: 'claude-mac', claim_owner_authenticated: flag }));
+  const tasks = await clientWith(makeFake(200, { items })).listTasks('pour', 'active');
+  assert.deepEqual(tasks.map((task) => [task.claimOwner, task.claimOwnerAuthenticated]), cases.map(([, confirmed]) => ['claude-mac', confirmed]));
+});
+
 test('BENCH-440: listTasks reads a literal source.external true, and every GitHub source whatever its flags, as external', async () => {
   const items = [
     { ...TASK_JSON, created_by: 'github-sync', source: { external: true } },
