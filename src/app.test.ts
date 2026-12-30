@@ -8,7 +8,7 @@ import { buildApp } from './app.js';
 import type { App } from './app.js';
 import { loadConfig } from './config.js';
 import { openDatabase } from './store/db.js';
-import { listJobs } from './store/jobs.js';
+import { listJobs, markStarted } from './store/jobs.js';
 import { appendEvent } from './store/events.js';
 import { Redactor } from './store/redact.js';
 import { recordReadings } from './usage/readings.js';
@@ -355,6 +355,32 @@ test('BULLPEN-704: after a restart the built app starts the interrupted ticket a
       await new Promise((resolve) => setTimeout(resolve, POLL_MS));
     }
     assert.deepEqual([dispatched(), released[0], db.prepare("SELECT outcome FROM runs WHERE id = 'cut-off'").get()?.['outcome']], [['LIB-1', 'LIB-2'], 'LIB-1', 'interrupted']);
+  } finally {
+    db.close();
+    await app.shutdown();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('BULLPEN-736: the built app closes the slots a restart cut off without running them, and tells Kevin only about the one that owed a message', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-app-'));
+  const outside = fakeOutside();
+  const config = loadConfig({
+    WORKBENCH_URL: 'http://workbench.test', KEG_URL: 'http://keg.test', BAO_ADDR: 'http://bao.test', BAO_ROLE_ID: 'role-id',
+    BAO_SECRET_ID_FILE: '/unused', TELEGRAM_OWNER_ID: String(OWNER), BULLPEN_GIT_NAME: 'Test Committer', BULLPEN_GIT_EMAIL: 'committer@example.invalid',
+    BULLPEN_PUBLIC_URL: 'https://bullpen.example.test', BULLPEN_DATA_DIR: dataDir, BULLPEN_HEALING: 'off', BULLPEN_CREDENTIAL_PROBE: 'off',
+  }, PROJECTS);
+  const app = await buildApp(config, { fetch: outside.fetch, readSecretId: async () => 'secret-id', processEnv: { PATH: '/nonexistent', HOME: dataDir }, port: 0 });
+  const db = openDatabase(join(dataDir, 'bullpen.db'));
+  try {
+    db.exec('UPDATE jobs SET active = 0');
+    const cutOff = listJobs(db, false).filter((job) => job.name === 'morning-brief' || job.name === 'overnight-kickoff');
+    for (const job of cutOff) markStarted(db, job.id, new Date());
+    await app.start();
+    await waitForReply(() => outside.sent, /I restarted while the scheduled job "morning brief" was running/);
+    assert.equal(outside.sent.filter((text) => text.includes('I restarted while')).length, 1);
+    const runs = db.prepare("SELECT payload FROM events WHERE kind = 'job_run' ORDER BY id").all().map((row) => JSON.parse(String(row['payload'])) as unknown);
+    assert.deepEqual(runs, [{ job: 'morning-brief', status: 'interrupted' }, { job: 'overnight-kickoff', status: 'interrupted' }]);
   } finally {
     db.close();
     await app.shutdown();

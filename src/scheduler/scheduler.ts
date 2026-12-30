@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { getDirective } from '../directives.js';
 import { errorMessage } from '../errors.js';
 import { appendEvent } from '../store/events.js';
-import { listJobs, markFired } from '../store/jobs.js';
+import { listJobs, markFired, markStarted, startedSlots } from '../store/jobs.js';
 import type { Job, JobKind, JobRunStatus } from '../store/jobs.js';
 import type { Redactor } from '../store/redact.js';
 import { latestFireAtOrBefore, parseSchedule } from './schedule.js';
@@ -11,7 +11,7 @@ export interface JobSkip {
   skipped: string;
 }
 
-export type JobRunResult = Exclude<JobRunStatus, 'skipped'> | JobSkip;
+export type JobRunResult = Exclude<JobRunStatus, 'skipped' | 'interrupted'> | JobSkip;
 
 export type JobRunner = (job: Job, fireAt: Date) => Promise<JobRunResult>;
 
@@ -22,6 +22,7 @@ export interface SchedulerDeps {
   now: () => Date;
   runners: Partial<Record<JobKind, JobRunner>>;
   tickMs?: number;
+  onInterrupted?: (job: Job, fireAt: Date) => Promise<void>;
   syncAgenda?: (runnable: () => Job[]) => Promise<void>;
 }
 
@@ -48,6 +49,7 @@ export class Scheduler {
   async tick(): Promise<void> {
     const now = this.deps.now();
     this.lastTickMs = now.getTime();
+    const reports = this.closeInterruptedSlots();
     const started: Promise<JobRunStatus>[] = [];
     for (const job of listJobs(this.deps.db, true)) {
       const fireAt = this.dueFireTime(job, now);
@@ -55,7 +57,7 @@ export class Scheduler {
       const pending = this.handleDue(job, fireAt, now);
       if (pending !== undefined) started.push(pending);
     }
-    await Promise.all([...started, this.deps.syncAgenda?.(() => this.runnableJobs())]);
+    await Promise.all([...reports, ...started, this.deps.syncAgenda?.(() => this.runnableJobs())]);
   }
 
   async run(signal: AbortSignal): Promise<void> {
@@ -79,6 +81,28 @@ export class Scheduler {
       return 'skipped';
     }
     return this.execute(job, fireAt, false);
+  }
+
+  private closeInterruptedSlots(): Promise<void>[] {
+    return startedSlots(this.deps.db)
+      .filter(({ job }) => !this.running.has(job.id))
+      .map(({ job, fireAt }) => {
+        markFired(this.deps.db, job.id, fireAt, 'interrupted');
+        this.logRun(job, 'interrupted');
+        return this.reportInterrupted(job, fireAt);
+      });
+  }
+
+  private async reportInterrupted(job: Job, fireAt: Date): Promise<void> {
+    try {
+      await this.deps.onInterrupted?.(job, fireAt);
+    } catch (error) {
+      appendEvent(this.deps.db, this.deps.redactor, {
+        actor: SCHEDULER_ACTOR,
+        kind: 'error',
+        payload: { stage: 'job_interrupted', job: job.name, message: errorMessage(error) },
+      });
+    }
   }
 
   private dueFireTime(job: Job, now: Date): Date | undefined {
@@ -133,6 +157,7 @@ export class Scheduler {
   }
 
   private async execute(job: Job, fireAt: Date, recordFire: boolean): Promise<JobRunStatus> {
+    if (recordFire) markStarted(this.deps.db, job.id, fireAt);
     this.running.set(job.id, fireAt);
     const result = await this.runGuarded(job, fireAt);
     this.running.delete(job.id);
@@ -142,12 +167,16 @@ export class Scheduler {
       this.logSkipped(job, fireAt, result.skipped);
       return status;
     }
+    this.logRun(job, status);
+    return status;
+  }
+
+  private logRun(job: Job, status: JobRunStatus): void {
     appendEvent(this.deps.db, this.deps.redactor, {
       actor: SCHEDULER_ACTOR,
       kind: 'job_run',
       payload: { job: job.name, status },
     });
-    return status;
   }
 
   private async runGuarded(job: Job, fireAt: Date): Promise<JobRunResult> {

@@ -816,6 +816,7 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: 'jobs', column: 'directive_id', definition: 'INTEGER' },
   { table: 'jobs', column: 'last_fire_at', definition: 'TEXT' },
   { table: 'jobs', column: 'last_status', definition: 'TEXT' },
+  { table: 'jobs', column: 'started_fire_at', definition: 'TEXT' },
   { table: 'runs', column: 'usage_delta', definition: 'REAL' },
   { table: 'runs', column: 'reason', definition: 'TEXT' },
   { table: 'usage_rows', column: 'refused_at', definition: 'TEXT' },

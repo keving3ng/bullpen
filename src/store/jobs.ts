@@ -7,7 +7,7 @@ export type JobKind =
   | 'heartbeat' | 'brief' | 'digest' | 'overnight_kickoff' | 'rotation' | 'prompt' | 'audit' | 'blog' | 'triage' | 'shadow_judge'
   | 'boardroom_asks' | 'housekeeping' | 'chatgpt' | 'report';
 export type JobDelivery = 'telegram' | 'none';
-export type JobRunStatus = 'ok' | 'skipped' | 'error';
+export type JobRunStatus = 'ok' | 'skipped' | 'error' | 'interrupted';
 
 export interface Job {
   id: number;
@@ -58,7 +58,7 @@ const SEED_PROMPT = '';
 const JOB_COLUMNS = 'id, name, kind, schedule, prompt, delivery, active, directive_id, last_fire_at, last_status';
 
 function toRunStatus(value: unknown): JobRunStatus | undefined {
-  return value === 'ok' || value === 'skipped' || value === 'error' ? value : undefined;
+  return value === 'ok' || value === 'skipped' || value === 'error' || value === 'interrupted' ? value : undefined;
 }
 
 function toJob(row: Record<string, unknown>): Job {
@@ -194,11 +194,28 @@ export function findBuiltinJob(db: DatabaseSync, name: string, kind: JobKind): J
   return listJobs(db, false).find((job) => job.name === name && job.kind === kind);
 }
 
+export interface StartedSlot {
+  job: Job;
+  fireAt: Date;
+}
+
+export function markStarted(db: DatabaseSync, id: number, fireAt: Date): void {
+  db.prepare('UPDATE jobs SET started_fire_at = ? WHERE id = ?').run(fireAt.toISOString(), id);
+}
+
+export function startedSlots(db: DatabaseSync): StartedSlot[] {
+  return db
+    .prepare(`SELECT ${JOB_COLUMNS}, started_fire_at FROM jobs WHERE started_fire_at IS NOT NULL ORDER BY id ASC`)
+    .all()
+    .map((row) => ({ job: toJob(row), fireAt: new Date(String(row['started_fire_at'])) }));
+}
+
 export function markFired(db: DatabaseSync, id: number, fireAt: Date, status: JobRunStatus): void {
   const fireIso = fireAt.toISOString();
   db.prepare(
     `UPDATE jobs SET last_status = ?,
+       started_fire_at = NULLIF(started_fire_at, ?),
        last_fire_at = CASE WHEN last_fire_at IS NULL OR last_fire_at < ? THEN ? ELSE last_fire_at END
      WHERE id = ?`,
-  ).run(status, fireIso, fireIso, id);
+  ).run(status, fireIso, fireIso, fireIso, id);
 }

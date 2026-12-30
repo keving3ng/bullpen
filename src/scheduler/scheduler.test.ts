@@ -221,3 +221,77 @@ test('an unapproved prompt job logs directive_inactive once, though every fire t
   assert.equal(listEvents(db, 0, 100).filter((event) => event.kind === 'job_skipped').length, 1);
   assert.equal(listJobs(db, false)[0]?.lastFireAt, '2026-12-03T13:00:00.000Z');
 });
+
+test('BULLPEN-736: a restart during a job does not run the slot again and reports it once; the next slot still runs', async () => {
+  const db = openDatabase(':memory:');
+  const clock = { now: new Date('2026-12-02T13:01:00Z') };
+  const calls: string[] = [];
+  const reported: string[] = [];
+  const boot = (runner: JobRunner): Scheduler => new Scheduler({
+    db, redactor: new Redactor(), tz: TZ, now: () => clock.now, runners: { brief: runner },
+    onInterrupted: async (job, fireAt) => { reported.push(`${job.name}@${fireAt.toISOString()}`); },
+  });
+  addBrief(db);
+  const cutOff = boot((_job, fireAt) => {
+    calls.push(fireAt.toISOString());
+    return new Promise<JobRunResult>(() => undefined);
+  });
+  void cutOff.tick();
+  await cutOff.tick();
+  assert.deepEqual([calls, reported], [[BRIEF_FIRE], []], 'a job still running in this process is not interrupted');
+  assert.equal(listJobs(db, false)[0]?.lastFireAt, undefined, 'a running slot does not count as fired yet');
+
+  const finishing: JobRunner = async (_job, fireAt) => {
+    calls.push(fireAt.toISOString());
+    return 'ok';
+  };
+  for (const minute of ['02', '03']) {
+    clock.now = new Date(`2026-12-02T13:${minute}:00Z`);
+    await boot(finishing).tick();
+  }
+  assert.deepEqual(calls, [BRIEF_FIRE]);
+  assert.deepEqual(reported, [`morning-brief@${BRIEF_FIRE}`]);
+  assert.deepEqual(listEvents(db, 0, 100).map((event) => [event.kind, event.payload]), [['job_run', { job: 'morning-brief', status: 'interrupted' }]]);
+  assert.deepEqual([listJobs(db, false)[0]?.lastFireAt, listJobs(db, false)[0]?.lastStatus], [BRIEF_FIRE, 'interrupted']);
+
+  clock.now = new Date('2026-12-03T13:01:00Z');
+  const next = boot(finishing);
+  await next.tick();
+  await next.tick();
+  assert.deepEqual(calls, [BRIEF_FIRE, '2026-12-03T13:00:00.000Z']);
+  assert.equal(reported.length, 1);
+  assert.equal(listJobs(db, false)[0]?.lastStatus, 'ok');
+});
+
+test('BULLPEN-736: a slot skipped while an earlier one runs does not hide that the restart cut the earlier one off', async () => {
+  const { db, scheduler, clock } = setup('2026-12-02T13:01:00Z', () => new Promise<JobRunResult>(() => undefined));
+  insertJob(db, {
+    name: 'every-5', kind: 'brief', schedule: 'every 5m', prompt: '', delivery: 'none', active: true, directiveId: undefined,
+  });
+  void scheduler.tick();
+  clock.now = new Date('2026-12-02T13:06:00Z');
+  await scheduler.tick();
+  const reported: string[] = [];
+  const restarted = new Scheduler({
+    db, redactor: new Redactor(), tz: TZ, now: () => clock.now, runners: { brief: async () => 'ok' },
+    onInterrupted: async (_job, fireAt) => { reported.push(fireAt.toISOString()); },
+  });
+  await restarted.tick();
+  assert.deepEqual(reported, ['2026-12-02T13:00:00.000Z']);
+  assert.equal(listJobs(db, false)[0]?.lastFireAt, '2026-12-02T13:05:00.000Z');
+});
+
+test('BULLPEN-736: a report that cannot be sent is logged, and the other due jobs still run', async () => {
+  const { db, clock } = setup('2026-12-02T13:01:00Z', async () => 'ok');
+  const boot = (runner: JobRunner): Scheduler => new Scheduler({
+    db, redactor: new Redactor(), tz: TZ, now: () => clock.now, runners: { brief: runner, digest: async () => 'ok' },
+    onInterrupted: async () => { throw new Error('Telegram is down'); },
+  });
+  addBrief(db);
+  void boot(() => new Promise<JobRunResult>(() => undefined)).tick();
+  insertJob(db, { name: 'other', kind: 'digest', schedule: 'daily 08:00', prompt: '', delivery: 'none', active: true, directiveId: undefined });
+  await boot(async () => 'ok').tick();
+  const events = listEvents(db, 0, 100).map((event) => event.payload);
+  assert.ok(events.some((payload) => payload['stage'] === 'job_interrupted' && payload['message'] === 'Telegram is down'), JSON.stringify(events));
+  assert.ok(events.some((payload) => payload['job'] === 'other' && payload['status'] === 'ok'), JSON.stringify(events));
+});

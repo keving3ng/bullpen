@@ -2168,6 +2168,9 @@ per fire time. A fire time missed while Bullpen was down runs once on start if i
 late; older ones are logged `job_skipped` (reason `missed`). A job still running when its next fire
 time comes is skipped (`still_running`). Each run logs `job_run` with its status (`ok` or `error`); a job that
 decides not to run logs one `job_skipped` with its reason instead, for example the pacer's `stale_usage` (BULLPEN-195); a job that throws logs an `error` event (`stage: job`) and never stops the loop.
+A slot is saved as started before its job runs (`jobs.started_fire_at`). When Bullpen stops during the job, the next
+start does not run that slot again: it logs one `job_run` with status `interrupted`, and a job delivered to Telegram also
+sends Kevin one message that its report may be missing. The job runs again at its next fire time (BULLPEN-736).
 
 Seeded at every start (`INSERT OR IGNORE`; only the heartbeat schedule is refreshed from
 `BULLPEN_HEARTBEAT_MINUTES`, and a job's `active` flag is never touched):

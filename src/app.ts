@@ -129,6 +129,7 @@ import type { ReleaseJob } from './release/job.js';
 import { checkPushDeploy } from './scheduler/push-health.js';
 import type { ProbeOutcome } from './scheduler/push-health.js';
 import type { HeartbeatRunners } from './scheduler/heartbeat.js';
+import { createInterruptedJobNotice } from './scheduler/interrupted-job.js';
 import { createJobAgenda } from './scheduler/job-agenda.js';
 import { createPromptRunner } from './scheduler/prompt-runner.js';
 import { areStartsPaused } from './usage/live-limits.js';
@@ -1159,6 +1160,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     redactor,
     tz: config.tz,
     now,
+    onInterrupted: createInterruptedJobNotice(notifier),
     syncAgenda: createJobAgenda({
       tz: config.tz,
       now,
