@@ -156,8 +156,16 @@ function settle(deps: Pick<DeployRetryDeps, 'db' | 'redactor'>, retry: Omit<Sche
 
 function stillWaiting(deps: DeployRetryDeps, retry: ScheduledRetry, state: TicketState): boolean {
   const project = deps.projects.find((candidate) => candidate.name === retry.project);
-  if (project === undefined || !mayRedeploy(project, state.ticket, deps.isBarred)) return false;
+  return project !== undefined && mayRedeploy(project, state.ticket, deps.isBarred) && waitsForRetry(state);
+}
+
+function waitsForRetry(state: TicketState): boolean {
   return state.ticket.status === BLOCKED_STATUS && state.blocker?.resolutionAction === DEPLOY_RETRY_ACTION;
+}
+
+async function handOverToReviewedRelease(deps: DeployRetryDeps, retry: ScheduledRetry, state: TicketState): Promise<void> {
+  const reason = `Bullpen now releases ${retry.project} itself after a review, so it does not rerun this deploy. Check that ${retry.commit} is live and the ticket is finished before closing it.`;
+  await deps.workbench.updateTicket(retry.ticket, state.ticket.version, { blocker: { cause: 'verification', reason, resolution: { owner: 'agent', action: 'Leon reviews' } } });
 }
 
 async function retryOne(deps: DeployRetryDeps, retry: ScheduledRetry): Promise<boolean> {
@@ -165,6 +173,8 @@ async function retryOne(deps: DeployRetryDeps, retry: ScheduledRetry): Promise<b
   const state = await deps.workbench.getTicketState(retry.ticket);
   if (hasWorkbenchHoldLabel(state.ticket.labels)) return false;
   if (!stillWaiting(deps, retry, state)) {
+    const taken = deps.projects.some((project) => project.name === retry.project && isReviewedRelease(project));
+    if (taken && waitsForRetry(state)) await handOverToReviewedRelease(deps, retry, state);
     settle(deps, retry, SKIPPED);
     return false;
   }

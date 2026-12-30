@@ -13,7 +13,7 @@ import { applyDecisionToWorkbench, FINAL_STATUS, outcomeEventFor, ticketHolds } 
 import type { Decision } from './finalize.js';
 import { deliveryReceiptOf, isUntested } from './delivery-receipt.js';
 import { afterReviewedMerge, deploysOnMerge, mergeDeployDecision } from './merge-deploy.js';
-import type { DeployHistory } from './merge-deploy.js';
+import type { DeployHistory, ReviewedHistory } from './merge-deploy.js';
 import type { RedeployBar } from './deploy-retry.js';
 import { coordinatorAgent } from './paths.js';
 import { evaluatePull, insertPrWatch, prOpenPatch, PR_REVIEW_STATUS, waitsOnPull } from './pr-watch.js';
@@ -87,6 +87,7 @@ export interface PrDeliveryHost {
   questions: WorkbenchQuestionClient | undefined;
   finalizeBackoffMs: number;
   mainHead: (project: ProjectConfig) => Promise<string>;
+  changesOnMain: ReviewedHistory['changesOnMain'];
   checkLive: (row: PrWatchRow, decision: DoneDecision) => Promise<Decision>;
   isBarredFromRedeploy: RedeployBar;
   notifyRefusedReview: Presentation['notifyRefusedReview'];
@@ -132,7 +133,7 @@ export class PrDelivery {
   }
 
   private async mergedAtHandOff(run: PrRun, url: string, merged: DoneDecision): Promise<Decision> {
-    if (isReviewedRelease(run.project)) return afterReviewedMerge(this.host.db, run.project, merged.result.evidence.commit);
+    if (isReviewedRelease(run.project)) return this.afterReviewedMerge(run.project, run.ticketId, merged.result.evidence.commit);
     if (!deploysOnMerge(run.project)) return merged;
     let ticket: WorkbenchTicket;
     try {
@@ -290,9 +291,19 @@ export class PrDelivery {
 
   private async afterMergeDecision(row: PrWatchRow, merged: DoneDecision, state: TicketState): Promise<Decision> {
     const project = this.host.config.projects.find((candidate) => candidate.name === row.project);
-    if (project !== undefined && isReviewedRelease(project)) return afterReviewedMerge(this.host.db, project, merged.result.evidence.commit);
+    if (project !== undefined && isReviewedRelease(project)) return this.afterReviewedMerge(project, row.ticket, merged.result.evidence.commit);
     if (project === undefined || !deploysOnMerge(project)) return this.host.checkLive(row, merged);
     return mergeDeployDecision({ project, ticket: state.ticket, url: row.pr_url, commit: merged.result.evidence.commit }, this.host.isBarredFromRedeploy, this.deployHistory());
+  }
+
+  private async afterReviewedMerge(project: ProjectConfig, ticket: string, commit: string | undefined): Promise<Decision> {
+    try {
+      return await afterReviewedMerge(this.host, project, commit);
+    } catch (error) {
+      const message = this.host.redactor.redact(errorMessage(error));
+      this.host.event('error', { project: project.name, ticket, payload: { stage: 'release_wait', message } });
+      return { kind: 'blocked', cause: 'verification', reason: `The change merged, but Bullpen could not check whether it is already released: ${message}` };
+    }
   }
 
   private deployHistory(): DeployHistory {

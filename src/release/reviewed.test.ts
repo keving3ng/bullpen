@@ -107,7 +107,7 @@ function setup(context: TestContext, options: Setup = {}) {
   };
 
   const clock = { now: new Date('2026-12-28T10:00:00Z') };
-  const state = { live: options.liveCommit === undefined ? live : options.liveCommit, answer: options.answer ?? reply([]), recordFailures: options.recordFailures ?? 0, health: options.health ?? 'passed', leftover: [] as number[], held: false, releaseIds: ['release-live'], older: [] as unknown[], kevinHeld: false, approved: false, waiting: true, mainUnread: false };
+  const state = { live: options.liveCommit === undefined ? live : options.liveCommit, answer: options.answer ?? reply([]), recordFailures: options.recordFailures ?? 0, health: options.health ?? 'passed', leftover: [] as number[], held: false, releaseIds: ['release-live'], older: [] as unknown[], kevinHeld: false, approved: false, waiting: true, withLeon: [] as string[], mainUnread: false };
   const project: ProjectConfig = { ...PROJECT, ...(options.unproven === true ? { reviewedRelease: 'unproven' } : {}) };
   const deploys: unknown[] = [];
   const requests: string[] = [];
@@ -153,9 +153,10 @@ function setup(context: TestContext, options: Setup = {}) {
     workbench: {
       listProjects: async () => [],
       getTicket: async (id) => ({ ...(tickets.get(id) ?? assert.fail(id)), labels: state.held && requests.some((request) => request.endsWith('/plan')) ? ['hold'] : [], ...(state.kevinHeld ? { kevinHeld: true as const } : {}), ...(state.approved ? { decisions: [{ what: 'Ship it?', outcome: 'yes' }] } : {}) }) as unknown as WorkbenchTicket,
-      getTicketState: async (id) => ({ ticket: { ...tickets.get(id), status: state.waiting ? 'blocked' : 'ready' }, blocker: { cause: 'dependency', reason: 'waits', resolutionOwner: 'agent', resolutionAction: AWAITING_RELEASE_ACTION } }) as unknown as TicketState,
+      getTicketState: async (id) => ({ ticket: { ...tickets.get(id), status: state.waiting ? 'blocked' : 'ready' }, blocker: { cause: 'dependency', reason: 'waits', resolutionOwner: 'agent', resolutionAction: state.withLeon.includes(id) ? 'Leon reviews' : AWAITING_RELEASE_ACTION } }) as unknown as TicketState,
       updateTicket: async (id, _version, patch) => {
         updates.push({ id, patch });
+        if ((patch['blocker'] as { cause?: string } | null)?.cause === 'verification') state.withLeon.push(id);
         return tickets.get(id) ?? assert.fail(id);
       },
       createTicket: async (draft) => {
@@ -430,6 +431,7 @@ test('BULLPEN-720: a turned down commit keeps its three reviews when an unrecord
     run.clock.now = new Date(run.clock.now.getTime() + RETRY_MS);
   }
   assert.equal(run.prompts.length, 3);
+  assert.deepEqual(run.updates.map(({ patch }) => patch['status']), ['ready', 'ready', 'ready', 'blocked'], 'after the last review the ticket goes to Leon, once');
 });
 
 test('BULLPEN-720: GitHub being down while a release waits neither lengthens the wait nor counts as a failed release', async (context) => {

@@ -51,15 +51,18 @@ test('BULLPEN-720: a commit the run names but never pushed to main does not leav
 });
 
 test('BULLPEN-720: a commit Bullpen had already released when the run ended goes to Leon instead of waiting for a release', async () => {
-  const cases = {
+  const recorded = { stage: 'reviewed_release', state: 'recorded', head: 'c'.repeat(40), covers: [MERGED] };
+  const provenLater = { stage: 'reviewed_release', proven: true, settled: 'c'.repeat(40) };
+  const cases = (): Record<string, ReturnType<typeof makeHarness>> => ({
     pushed: makeHarness({ fixture: 'stream-ok.jsonl', result: PUSHED, overpourReviewedRelease: 'proven', gitResult: mainListing([MERGED]) }),
     'merged pull request': prHarness({
       overpourReviewedRelease: 'proven', gitResult: mainListing([MAIN_BEFORE]), results: [PR_DONE_RESULT],
       pullViews: [pullView(), pullView({ state: 'closed', merged: true, mergeCommitSha: MERGED })],
     }),
-  };
-  for (const [name, h] of Object.entries(cases)) {
-    h.db.prepare("INSERT INTO events (ts, actor, kind, project, payload) VALUES ('2026-12-28', 'release', 'deploy', 'overpour', ?)").run(JSON.stringify({ stage: 'reviewed_release', state: 'recorded', head: 'c'.repeat(40), covers: [MERGED] }));
+  });
+  const seeded = [recorded, provenLater].flatMap((payload) => Object.entries(cases()).map(([name, h]) => ({ name: `${name}, ${'state' in payload ? 'recorded' : 'older than the first proof'}`, h, payload })));
+  for (const { name, h, payload } of seeded) {
+    h.db.prepare("INSERT INTO events (ts, actor, kind, project, payload) VALUES ('2026-12-28', 'release', 'deploy', 'overpour', ?)").run(JSON.stringify(payload));
     await dispatchAndWait(h);
     await h.sup.recheckPullRequests();
     const blocker = patches(h).at(-1)?.['blocker'] as { cause: string; reason: string } | undefined;

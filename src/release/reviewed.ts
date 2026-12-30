@@ -15,6 +15,7 @@ import { blockedTickets, runReviewer } from '../selfdeploy/reviewer.js';
 import type { ClaudeRunner, ReviewTicket, ReviewVerdict } from '../selfdeploy/reviewer.js';
 import { fileTicketsOf, unreadableFiles } from '../selfdeploy/run.js';
 import { ticketsNamedBy } from '../selfdeploy/scope-check.js';
+import { readResult } from '../read-result.js';
 import { appendEvent } from '../store/events.js';
 import { activeHold } from '../store/holds.js';
 import type { Redactor } from '../store/redact.js';
@@ -168,12 +169,10 @@ export class ReviewedReleaseJob {
   private async stillWaits(project: ProjectConfig, retry: Retry | undefined): Promise<boolean> {
     if (retry === undefined || this.deps.now().getTime() >= retry.retryAt) return false;
     if (!isReviewedRelease(project) || retry.head === undefined) return true;
-    try {
-      return (await this.deps.supervisor.remoteMain(project.name)) === retry.head;
-    } catch (error) {
-      this.event('error', project, { message: `main could not be read while a release waits, so the wait goes on: ${errorMessage(error)}` });
-      return true;
-    }
+    const main = await readResult(() => this.deps.supervisor.remoteMain(project.name));
+    if (main.read) return main.value === retry.head;
+    this.event('error', project, { message: `main could not be read while a release waits, so the wait goes on: ${errorMessage(main.error)}` });
+    return true;
   }
 
   private retryAfter(project: ProjectConfig, wait: number, failures: number): Retry {
@@ -226,10 +225,13 @@ export class ReviewedReleaseJob {
     if (now < (this.rechecks.get(project.name) ?? 0)) return false;
     this.rechecks.set(project.name, now + RETRY_MS);
     if (this.decisionsDigest(await this.ticketsOf(project, objected.reviewed ?? [])) !== objected.decisions) return true;
-    if (objectionsTo(this.deps.db, project.name, objected.head) >= MAX_OBJECTIONS_PER_COMMIT) return false;
+    const waiting: string[] = [];
     for (const id of objected.blamed ?? []) {
-      if (waitsOnRelease(await this.deps.workbench.getTicketState(id))) return true;
+      if (waitsOnRelease(await this.deps.workbench.getTicketState(id))) waiting.push(id);
     }
+    if (waiting.length === 0) return false;
+    if (objectionsTo(this.deps.db, project.name, objected.head) < MAX_OBJECTIONS_PER_COMMIT) return true;
+    for (const id of waiting) await sendBackHeld(this.closeDeps(project), id, `The release review turned ${objected.head} down ${MAX_OBJECTIONS_PER_COMMIT} times and nothing new was pushed, so it is not live:\n${objected.findings ?? ''}`);
     return false;
   }
 

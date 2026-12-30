@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { deliveryModeOf, isReviewedRelease } from '../config.js';
 import type { ProjectConfig } from '../config.js';
 import type { WorkbenchTicket } from '../clients/workbench.js';
-import { wasRecordedLive } from '../release/reviewed-store.js';
+import { settledHead, wasRecordedLive } from '../release/reviewed-store.js';
 import { activeHold } from '../store/holds.js';
 import { DEPLOY_PENDING_CODE, DEPLOY_RETRY_WINDOW_MS, deployPendingOf, mayRedeploy, openDeployIntent, redeployedRecently } from './deploy-retry.js';
 import type { DeployPending, RedeployBar } from './deploy-retry.js';
@@ -60,9 +60,21 @@ export function liveBeforeTheRunEnded(commit: string): Extract<Decision, { kind:
   };
 }
 
-export function afterReviewedMerge(db: DatabaseSync, project: ProjectConfig, commit: string | undefined): Extract<Decision, { kind: 'blocked' }> {
+export interface ReviewedHistory {
+  db: DatabaseSync;
+  changesOnMain: (project: ProjectConfig, base: string | undefined, head: string | undefined) => Promise<ReadonlyArray<{ path: string }>>;
+}
+
+export async function wasReleasedByBullpen({ db, changesOnMain }: ReviewedHistory, project: ProjectConfig, commit: string): Promise<boolean> {
+  if (wasRecordedLive(db, project.name, commit)) return true;
+  const settled = settledHead(db, project.name);
+  return settled !== undefined && (await changesOnMain(project, settled, commit)).length === 0;
+}
+
+export async function afterReviewedMerge(history: ReviewedHistory, project: ProjectConfig, commit: string | undefined): Promise<Extract<Decision, { kind: 'blocked' }>> {
   const waits = awaitsReviewedRelease(commit);
-  return waits.releaseWait !== undefined && wasRecordedLive(db, project.name, waits.releaseWait) ? liveBeforeTheRunEnded(waits.releaseWait) : waits;
+  if (waits.releaseWait === undefined) return waits;
+  return (await wasReleasedByBullpen(history, project, waits.releaseWait)) ? liveBeforeTheRunEnded(waits.releaseWait) : waits;
 }
 
 export function claimsReviewedRelease(commit: string | undefined): Extract<Decision, { kind: 'blocked' }> {

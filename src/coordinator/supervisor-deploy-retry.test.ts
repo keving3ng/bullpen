@@ -24,7 +24,7 @@ const onMainAt = (head: string): FakeOptions['gitResult'] => (args) => {
   return args.includes('log') ? { code: 128, stdout: '' } : undefined;
 };
 
-function deploySweep(h: Harness, ticket: { labels?: string[]; status?: string; action?: string; owner?: string; projectId?: string; fails?: 'refused' | 'lost response' } = {}): { patches: Record<string, unknown>[]; comments: string[]; run: (minutesLater: number) => Promise<string[]> } {
+function deploySweep(h: Harness, ticket: { labels?: string[]; status?: string; action?: string; owner?: string; projectId?: string; fails?: 'refused' | 'lost response'; reviewedRelease?: 'proven' } = {}): { patches: Record<string, unknown>[]; comments: string[]; run: (minutesLater: number) => Promise<string[]> } {
   const patches: Record<string, unknown>[] = [];
   const comments: string[] = [];
   const workbench: DeployRetryDeps['workbench'] = {
@@ -45,7 +45,7 @@ function deploySweep(h: Harness, ticket: { labels?: string[]; status?: string; a
     },
     comment: async (_id, body) => { comments.push(body); },
   };
-  const projects = [{ name: 'overpour', workbenchProject: ticket.projectId ?? 'pour', deploy: { kind: 'keg' as const, kegService: 'overpour', deployCommand: ['keg', 'deploy'] } }] as unknown as DeployRetryDeps['projects'];
+  const projects = [{ name: 'overpour', workbenchProject: ticket.projectId ?? 'pour', deploy: { kind: 'keg' as const, kegService: 'overpour', deployCommand: ['keg', 'deploy'] }, reviewedRelease: ticket.reviewedRelease }] as unknown as DeployRetryDeps['projects'];
   const run = (minutesLater: number): Promise<string[]> => retryPendingDeploys({ db: h.db, redactor: new Redactor(), now: () => new Date(Date.now() + minutesLater * 60_000), projects, isBarred: (project, state) => isBarredFromRedeploy(project, state, projects), workbench });
   return { patches, comments, run };
 }
@@ -201,4 +201,15 @@ test('BULLPEN-321: a protected, held or prototype project keeps the stronger-mod
     assert.equal(h.spawns.length, attempts, label);
     assert.doesNotMatch(promptOf(h, 0), /deploy_pending/, label);
   }
+});
+
+test('BULLPEN-720: a deploy retry still pending when Bullpen takes over the releases goes to Leon instead of waiting forever', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', gitResult: onMainAt(UNDEPLOYED), result: DEPLOY_PENDING_RESULT });
+  await dispatchAndWait(h);
+  const sweep = deploySweep(h, { reviewedRelease: 'proven' });
+  assert.deepEqual(await sweep.run(16), []);
+  const [patch, ...more] = sweep.patches;
+  assert.equal(more.length, 0);
+  assert.equal((patch?.['blocker'] as { cause: string }).cause, 'verification');
+  assert.match((patch?.['blocker'] as { reason: string }).reason, /releases overpour itself/);
 });

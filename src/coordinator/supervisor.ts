@@ -2148,6 +2148,7 @@ export class Supervisor {
       questions: this.deps.questions,
       finalizeBackoffMs: this.finalizeBackoffMs,
       mainHead: (project) => this.mainHead(project),
+      changesOnMain: (project, base, head) => this.changesOnMain(project, base, head),
       checkLive: (row, decision) => this.live.checkLater(row.project, row.ticket, row.run_id, decision, false),
       isBarredFromRedeploy: (project, ticket) => isBarredFromRedeploy(project, ticket, this.deps.config.projects),
       notifyRefusedReview: (input) => this.presentation.notifyRefusedReview(input),

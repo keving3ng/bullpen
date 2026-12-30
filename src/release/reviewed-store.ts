@@ -12,6 +12,7 @@ export interface Passed {
 
 export interface Entry extends Passed {
   state: 'passed' | 'objected' | 'recorded';
+  findings?: string;
   blamed?: string[];
   reviewed?: string[];
   decisions?: string;

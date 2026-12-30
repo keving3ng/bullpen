@@ -2,7 +2,6 @@ import type { DatabaseSync } from 'node:sqlite';
 import { isReviewedRelease } from '../config.js';
 import type { AppConfig, ProjectConfig } from '../config.js';
 import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
-import { wasRecordedLive } from '../release/reviewed-store.js';
 import { isShipped, latestLiveRelease } from '../release/store.js';
 import type { EventKind } from '../store/events.js';
 import { activeHold } from '../store/holds.js';
@@ -12,7 +11,7 @@ import { errorMessage } from '../errors.js';
 import { activeDeployRetry, mayRedeploy, redeployedRecently } from './deploy-retry.js';
 import type { RedeployBar } from './deploy-retry.js';
 import { finishedProof } from './finalize.js';
-import { awaitsReviewedRelease, deployOnlyOfRun, deploysOnMerge, liveBeforeTheRunEnded } from './merge-deploy.js';
+import { awaitsReviewedRelease, deployOnlyOfRun, deploysOnMerge, liveBeforeTheRunEnded, wasReleasedByBullpen } from './merge-deploy.js';
 import type { Decision } from './finalize.js';
 import { isEnrolled } from './live-check-proofs.js';
 import { needsChecker, needsLiveCheck } from './live-check.js';
@@ -129,7 +128,7 @@ export class LiveDelivery {
     if (!(await this.commitOnMain(run.project, commit))) {
       return { kind: 'blocked', cause: 'verification', reason: `The run's commit could not be found on main, so no release will carry it. Push it to main first.\nDetails: commit ${commit}` };
     }
-    return wasRecordedLive(this.host.db, run.project.name, commit) ? reviewOfLiveWork(decision, commit) : { ...decision, mergedCommit: commit, releaseWait: commit };
+    return (await wasReleasedByBullpen(this.host, run.project, commit)) ? reviewOfLiveWork(decision, commit) : { ...decision, mergedCommit: commit, releaseWait: commit };
   }
 
   private manualAfterConfigChange(run: LiveRun, decision: Decision): Decision {
