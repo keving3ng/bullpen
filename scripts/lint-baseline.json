@@ -182,9 +182,6 @@
       "src/coordinator/run-report.ts": {
         "tell": 1
       },
-      "src/coordinator/self-deploy-handoff.ts": {
-        "SelfDeployHandoff.isStillParked": 1
-      },
       "src/coordinator/supervisor.ts": {
         "Supervisor.placeOnBeckwith": 1,
         "Supervisor.hasBranchToken": 1,

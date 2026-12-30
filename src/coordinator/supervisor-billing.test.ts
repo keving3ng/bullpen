@@ -1015,6 +1015,25 @@ test('M-d: a parked ticket someone moved on is not overwritten when Keg decides'
   assert.ok(h.events().some((e) => e.kind === 'error' && String(e.payload['message']).includes('not overwritten')));
 });
 
+test('BULLPEN-711: a parked ticket that waits on Kevin says why the approval wait ended', async () => {
+  const blocked = { status: 'blocked', summary: 'Waiting', evidence: {}, blocker_reason: 'waiting', blocker_cause: 'user_input' };
+  const reason = `self-deploy waiting for Kevin's approval (keg-stamper): ${SELF_DEPLOY_ID}`;
+  const rejected = selfDeployView('rejected', { workbench_task_id: TICKET_ID });
+  const over = (ending: string): Record<string, unknown> => ({ withdrawn: `The wait for approval of self-deploy ${SELF_DEPLOY_ID} is over: ${ending}.` });
+  for (const [owner, view, status, ending] of [['user', succeededView(TICKET_ID), 'done', 'it went live'], ['user', rejected, 'blocked', undefined], ['agent', succeededView(TICKET_ID), 'done', undefined]] as const) {
+    const views = [selfDeployView('pending_approval', { workbench_task_id: TICKET_ID }), view];
+    const h = selfHarness({ fixture: 'stream-ok.jsonl', result: blocked, selfDeployRecord: recordFor(TICKET_ID), selfDeployViews: views });
+    await dispatchAndWait(h);
+    h.ticketStates.set(TICKET_ID, { status: 'blocked', blocker: { cause: 'user_input', reason, resolutionOwner: owner } });
+    await h.sup.recheckSelfDeploys();
+    const last = h.wbCalls.filter((c) => c.method === 'updateTicket').at(-1)?.args[2] as Record<string, unknown>;
+    assert.equal(last['status'], status);
+    const blockedReason = (last['blocker'] as Record<string, unknown> | null)?.['reason'];
+    const expected = owner === 'agent' ? undefined : over(ending ?? String(blockedReason));
+    assert.deepEqual(last['off_kevin_list'], expected, `${owner}, ${status}`);
+  }
+});
+
 test('M-c: a failed park keeps the claim alive and parks on the next check', async () => {
   const views = [selfDeployView('pending_approval')];
   const h = selfHarness({ selfDeployViews: views, updateErrors: [400] });

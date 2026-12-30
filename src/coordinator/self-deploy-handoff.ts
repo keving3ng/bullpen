@@ -5,6 +5,9 @@ import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import type { EventKind } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { errorMessage } from '../errors.js';
+import { readResult } from '../read-result.js';
+import { whenOnKevinsList, withdrawnBecause } from '../off-kevin-list.js';
+import type { OffKevinList } from '../off-kevin-list.js';
 import type { AwaitingDecision, AwaitingRow } from './awaiting-deploy.js';
 import { renewStoredClaim } from './claim-lease.js';
 import { applyDecisionToWorkbench } from './finalize.js';
@@ -112,12 +115,24 @@ export class SelfDeployHandoff {
 
   async writeFinish(row: AwaitingRow, decision: AwaitingDecision): Promise<string | undefined | 'skipped'> {
     if (decision.kind === 'lost_claim') return undefined;
-    if (row.self_deploy_parked_at !== null && !(await this.isStillParked(row))) return 'skipped';
-    return this.writeDecision(row, decision);
+    if (row.self_deploy_parked_at === null) return this.writeDecision(row, decision);
+    const found = await readResult(() => this.host.workbench(coordinatorAgent(row.project, row.ticket)).getTicketState(row.ticket));
+    if (!found.read) {
+      this.host.event('error', { project: row.project, ticket: row.ticket, payload: { runId: row.id, message: `could not re-read the parked ticket: ${errorMessage(found.error)}` } });
+      return 'skipped';
+    }
+    return this.isStillParked(row, found.value) ? this.writeDecision(row, decision, this.endedApprovalWait(row, found.value, decision)) : 'skipped';
   }
 
-  private async writeDecision(row: AwaitingRow, decision: Decision): Promise<string | undefined> {
+  private endedApprovalWait(row: AwaitingRow, parked: TicketState, decision: AwaitingDecision): OffKevinList | undefined {
+    const ending = decision.kind === 'blocked' ? decision.reason : 'it went live';
+    const why = `The wait for approval of self-deploy ${row.self_deploy_id} is over: ${ending}.`;
+    return whenOnKevinsList(parked, withdrawnBecause(this.host.redactor, why)).off_kevin_list;
+  }
+
+  private async writeDecision(row: AwaitingRow, decision: Decision, offKevinList?: OffKevinList): Promise<string | undefined> {
     const target = {
+      offKevinList,
       wb: this.host.workbench(coordinatorAgent(row.project, row.ticket)),
       ticketId: row.ticket,
       claimToken: row.claim_token ?? undefined,
@@ -134,14 +149,7 @@ export class SelfDeployHandoff {
     }
   }
 
-  private async isStillParked(row: AwaitingRow): Promise<boolean> {
-    let state: TicketState;
-    try {
-      state = await this.host.workbench(coordinatorAgent(row.project, row.ticket)).getTicketState(row.ticket);
-    } catch (error) {
-      this.host.event('error', { project: row.project, ticket: row.ticket, payload: { runId: row.id, message: `could not re-read the parked ticket: ${errorMessage(error)}` } });
-      return false;
-    }
+  private isStillParked(row: AwaitingRow, state: TicketState): boolean {
     const blocker = state.blocker;
     const parked = state.ticket.status === BLOCKED_STATUS && blocker?.cause === USER_INPUT_CAUSE && blocker.reason === approvalWaitReason(row.self_deploy_id);
     if (!parked) {
