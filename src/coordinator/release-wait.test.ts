@@ -121,6 +121,13 @@ test('BULLPEN-705: a block that waits for the release job says so in its event',
   const blocked: Decision = { kind: 'blocked', cause: 'dependency', reason: 'merged' };
   assert.equal(outcomeEventFor({ ...blocked, releaseWait: COMMIT })?.payload['shipsOnRelease'], true);
   assert.equal(outcomeEventFor(blocked)?.payload['shipsOnRelease'], undefined);
-  assert.equal(outcomeEventFor(blocked)?.payload['cause'], 'release', 'BENCH-441: a decision saved before the change is recorded as a release wait');
-  assert.equal(outcomeEventFor({ ...blocked, waitsOn: ['BULLPEN-2'] })?.payload['cause'], 'dependency', 'BENCH-441: a prerequisite wait stays a dependency');
+  const cases: [string, Decision, string, true | undefined][] = [
+    ['an unverified claim', blocked, 'dependency', undefined],
+    ['a merge Bullpen saw on main', { ...blocked, releaseWait: COMMIT }, 'release', true],
+    ['a push Bullpen made', { ...blocked, pushConfirmed: true }, 'release', true],
+  ];
+  for (const [name, decision, cause, ships] of cases) {
+    const payload = outcomeEventFor(decision)?.payload;
+    assert.deepEqual([payload?.['cause'], payload?.['shipsOnRelease']], [cause, ships], `BENCH-441: ${name}`);
+  }
 });

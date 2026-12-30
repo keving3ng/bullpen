@@ -378,7 +378,7 @@ test('BULLPEN-595: a pattern-fix ticket marks its entries handled, and evidence 
   h.fixTickets = [fixTicket(id, { status: 'done', completedAt: DONE_AT })];
   h.clock.now = THIRD_TUE;
   const after = [blockedAt(h, '2027-01-14T00:00:00.000Z'), blockedAt(h, '2027-01-15T00:00:00.000Z')];
-  appendEvent(h.db, new Redactor(), { actor: 'bullpen', kind: 'blocked', ticket: 'POUR-1', payload: { reason: 'merged', cause: 'release' } });
+  appendEvent(h.db, new Redactor(), { actor: 'bullpen', kind: 'blocked', ticket: 'POUR-1', payload: { reason: 'merged', cause: 'release', shipsOnRelease: true } });
   h.db.prepare("UPDATE events SET ts = '2027-01-15T01:00:00.000Z' WHERE id = (SELECT MAX(id) FROM events)").run();
   h.script.calls = submits([pattern(h, 'Slow tests are back', { finding_id: id, evidence: after.map((ref) => ({ kind: 'event', ref })) })]);
   await h.run();

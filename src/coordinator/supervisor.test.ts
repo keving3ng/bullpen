@@ -302,8 +302,8 @@ test('blocker_cause counts only for the self-deploy project; elsewhere the cause
     assert.equal('cause' in (other.events().find((e) => e.kind === 'blocked')?.payload ?? { cause: 'missing event' }), false, cause);
   }
   const selfCases: Array<[Record<string, unknown>, Record<string, unknown>]> = [
-    [{ blocker_cause: 'release' }, { cause: 'release', resolution: { owner: 'agent', action: 'ships with next self-deploy' } }],
-    [{ blocker_cause: 'dependency' }, { cause: 'release', resolution: { owner: 'agent', action: 'ships with next self-deploy' } }],
+    [{ blocker_cause: 'release' }, { cause: 'dependency', resolution: { owner: 'agent', action: 'ships with next self-deploy' } }],
+    [{ blocker_cause: 'dependency' }, { cause: 'dependency', resolution: { owner: 'agent', action: 'ships with next self-deploy' } }],
     [{ blocker_cause: 'verification', user_action: '1. Tap Approve\n2. Reply done' }, { cause: 'user_input', resolution: { owner: 'user', action: 'Waits for Kevin to say what happens next' } }],
   ];
   for (const [extra, expected] of selfCases) {

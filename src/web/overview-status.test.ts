@@ -38,9 +38,11 @@ test('BULLPEN-663: a ticket still waiting on Kevin or stuck stays listed after 5
   };
   assert.deepEqual(listed(), [['Waiting work'], ['Stuck work']], 'before the other runs');
   insert.run('run-release', 'A-2', 'blocked', '2026-12-10T13:30:00Z', '2026-12-10T13:30:00Z', 'blocked', 'Finished, waiting');
-  appendEvent(db, new Redactor(), { actor: 'bullpen', kind: 'blocked', payload: { runId: 'run-release', reason: 'merged', cause: 'release' } });
+  appendEvent(db, new Redactor(), { actor: 'bullpen', kind: 'blocked', payload: { runId: 'run-release', reason: 'merged', cause: 'release', shipsOnRelease: true } });
   assert.deepEqual(listed(), [['Waiting work'], []], 'BENCH-441: a release wait is neither stuck nor waiting on Kevin');
   insert.run('run-stuck-again', 'A-2', 'blocked', '2026-12-10T13:45:00Z', '2026-12-10T13:45:00Z', 'blocked', 'Stuck work');
+  appendEvent(db, new Redactor(), { actor: 'bullpen', kind: 'blocked', payload: { runId: 'run-stuck-again', reason: 'claims it merged', cause: 'dependency' } });
+  assert.deepEqual(listed(), [['Waiting work'], ['Stuck work']], 'BENCH-441: an unverified merge claim stays listed as stuck');
   const later = '2026-12-10T14:00:00Z';
   for (let run = 0; run < 50; run += 1) insert.run(`run-done-${run}`, `B-${run}`, 'done', later, later, 'done', 'Finished work');
   assert.deepEqual(listed(), [['Waiting work'], ['Stuck work']], 'after 50 other runs');

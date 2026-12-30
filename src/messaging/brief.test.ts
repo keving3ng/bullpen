@@ -102,8 +102,8 @@ test('BULLPEN-705: a release wait is not stuck, and tickets count as finished on
   assert.equal(buildBrief({ ...BASE, db, readings: [] }), 'Yesterday: nothing finished.');
   insert.run(at, 'release', 'deploy', null, null, JSON.stringify({ stage: 'release_live', closed: ['BULLPEN-1', 'BULLPEN-2'] }));
   assert.equal(buildBrief({ ...BASE, db, readings: [] }), 'Yesterday: 2 tickets finished, mostly in bullpen.');
-  insert.run(at, 'bullpen', 'blocked', 'bullpen', 'BULLPEN-3', JSON.stringify({ reason: 'merged, not yet seen on main', cause: 'release' }));
-  assert.equal(buildBrief({ ...BASE, db, readings: [] }), 'Yesterday: 2 tickets finished, mostly in bullpen.', 'BENCH-441');
+  insert.run(at, 'bullpen', 'blocked', 'bullpen', 'BULLPEN-3', JSON.stringify({ reason: 'says it merged', cause: 'dependency' }));
+  assert.match(buildBrief({ ...BASE, db, readings: [] }), /1 ticket stuck/, 'BENCH-441: an unverified merge claim stays stuck');
 });
 
 test('BULLPEN-705: serious items lead the problem line, and a usage peak since the last brief is in it', () => {

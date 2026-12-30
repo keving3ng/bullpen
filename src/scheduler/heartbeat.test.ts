@@ -447,7 +447,7 @@ test('BULLPEN-551: only a run whose wait Bullpen itself resumes has not ended ba
   const runs = [
     ['run-waits', { cause: 'dependency', waitsOnCode: true }, 'blocked'],
     ['run-unmerged', { cause: 'dependency' }, 'blocked'],
-    ['run-release-BENCH-441', { cause: 'release' }, 'blocked'],
+    ['run-release-BENCH-441', { cause: 'release', shipsOnRelease: true }, 'blocked'],
     ['run-write-failed', { cause: 'dependency', waitsOnCode: true }, 'finalize_failed'],
   ] as const;
   for (const [runId, payload, status] of runs) {

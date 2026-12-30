@@ -105,7 +105,7 @@ function runsNeedingKevin(db: DatabaseSync, runs: RecentRun[]): Set<string> {
 function runsAwaitingRelease(db: DatabaseSync, runs: RecentRun[]): Set<string> {
   const rows = db
     .prepare(
-      "SELECT run_id, MAX(id), json_extract(payload, '$.cause') IS 'release' OR json_extract(payload, '$.shipsOnRelease') IS 1 AS awaits_release "
+      "SELECT run_id, MAX(id), json_extract(payload, '$.shipsOnRelease') IS 1 AS awaits_release "
         + "FROM (SELECT id, payload, json_extract(payload, '$.runId') AS run_id FROM events WHERE kind = 'blocked') "
         + 'WHERE run_id IN (SELECT value FROM json_each(?)) GROUP BY run_id',
     )

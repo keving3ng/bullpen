@@ -466,10 +466,16 @@ test('repeat failure: three runs failing the same way mark the ticket blocked wi
   });
   for (const [index, id] of ['w1', 'w2', 'w3'].entries()) {
     insertRun(db, id, 'VIVI-7', 'blocked', new Date(now - (3 - index) * 3_600_000), undefined);
-    appendEvent(db, redactor, { actor: 'coord', kind: 'blocked', project: 'vivi', ticket: 'VIVI-7', payload: { runId: id, reason: 'BENCH-441: merged, waits for a release', cause: 'release' } });
+    appendEvent(db, redactor, { actor: 'coord', kind: 'blocked', project: 'vivi', ticket: 'VIVI-7', payload: { runId: id, reason: 'BENCH-441: merged, waits for a release', cause: 'release', shipsOnRelease: true } });
   }
   await healer.check();
   assert.equal(blocks.length, 0, 'BENCH-441: release waits are not repeated failures');
+  for (const [index, id] of ['u1', 'u2', 'u3'].entries()) {
+    insertRun(db, id, 'VIVI-9', 'blocked', new Date(now - (3 - index) * 3_600_000), undefined);
+    appendEvent(db, redactor, { actor: 'coord', kind: 'blocked', project: 'vivi', ticket: 'VIVI-9', payload: { runId: id, reason: 'claims it merged', cause: 'dependency' } });
+  }
+  await healer.check();
+  assert.deepEqual(blocks.splice(0).map((block) => block.ticket), ['VIVI-9'], 'BENCH-441: an unverified merge claim still counts as a failure');
   insertRun(db, 'r5', 'VIVI-5', 'blocked', new Date(now - 20 * 60_000), 'npm test failed: 9 tests failed in src/a.test.ts (exit 1)');
   insertRun(db, 'r6', 'VIVI-5', 'blocked', new Date(now - 10 * 60_000), 'npm test failed: 1 tests failed in src/a.test.ts (exit 1)');
   await healer.check();

@@ -42,7 +42,6 @@ import { APPROVAL_WINDOW_MS, approvalRate, approvalRateLine, recordSelfDeploys }
 import { sentDecision } from './decision-links.js';
 import type { SentDecision } from './decision-links.js';
 import { triageButtons, triageNoticeRef } from './triage-buttons.js';
-import { isReleaseWaitEvent } from '../coordinator/finalize.js';
 import { STALE_WAIT_DAYS } from '../stale-waits.js';
 import { flowLines } from '../history/flow.js';
 import type { Flow } from '../history/flow.js';
@@ -248,7 +247,7 @@ function gatherStats(db: DatabaseSync, since: Date, now: Date): WindowStats {
       const done = projectStats(stats, project).done;
       if (!done.includes(ticket)) done.push(ticket);
     }
-    if (payload['cause'] === 'results' || isReleaseWaitEvent(payload)) pending.delete(key);
+    if (payload['cause'] === 'results' || payload['shipsOnRelease'] === true) pending.delete(key);
     else if (row.kind === 'blocked' || row.kind === 'stuck') {
       pending.delete(key);
       pending.set(key, { project, ticket, blocker: blockerOf(row, payload) });

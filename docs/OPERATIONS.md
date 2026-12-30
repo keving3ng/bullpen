@@ -516,7 +516,7 @@ Flow for a bullpen ticket:
    Other services' mint requests are unchanged.
    Presence and dispatch count `bullpen` as mintable only when its catalog entry (in `/api/context`)
    lists `deployers: ["bullpen"]` and has `self_deploy.mode: "gated"`.
-2. The coordinator implements the ticket, merges and pushes to main, and ends `blocked` (`release`) on the release
+2. The coordinator implements the ticket, merges and pushes to main, and ends `blocked` on the release
    job (below); it never deploys (BULLPEN-381). The release job runs the running
    version's own self-deploy (`src/release/live-deploy.ts`), never the candidate's (BULLPEN-583). Before anything else it refuses a coordinator run
    (`BULLPEN_RESULT_FILE` set) and any call without the release job's `self-deploy-attempt` value beside
@@ -594,7 +594,7 @@ Other projects get neither the file nor the variable.
    ticket. When a commit in the range names another ticket of the project that `BULLPEN_SELF_DEPLOY_ALSO` does not
    name, a coordinator's own self-deploy is not refused and nobody is asked: it prints the other tickets' commits and
    ends with exit 4 and `self-deploy handed to the release job: main also carries BULLPEN-x, not live yet: ...`. The
-   coordinator reports `release` and the release job (below) ships main with every ticket on it. A coordinator does
+   coordinator reports the wait and the release job (below) ships main with every ticket on it. A coordinator does
    not ship the others itself: its Keg credential names only its own ticket, so Keg could not see that an untrusted
    ticket's work rides along. The release job sets `BULLPEN_SELF_DEPLOY_ALSO` to every other ticket on main.
 
@@ -652,7 +652,7 @@ Other projects get neither the file nor the variable.
    - `pending_approval`, a state still in progress, or Keg unreachable: the run is handed to the
      awaiting-deploy lifecycle below instead of being finalized.
    Only the bullpen project may set `blocker_cause` in its result (`user_input`, `verification` or, since
-   BENCH-441, `release`; `dependency` from BULLPEN-163 is still read as `release`); other projects' causes are ignored (verification), and an unknown value never
+   BENCH-441, `release`; `dependency` from BULLPEN-163 means the same claim); other projects' causes are ignored (verification), and an unknown value never
    invalidates a result. BULLPEN-163: a bullpen run whose commit is on main but did not ship (exit 4: Keg busy, or
    since BULLPEN-201 handed to the release job because main carries other tickets) reports `release`: the ticket is blocked with resolution owner
    `agent`, action `ships with next self-deploy`, until the release job below closes it or hands it to Leon. A result's
@@ -836,9 +836,10 @@ When they differ (or Keg records none) it:
    out (fix or recreate the ticket in Workbench and push again, or `keg deploy bullpen` as admin).
 
 The tickets' coordinators leave them `blocked` (cause `release`, action `ships with next self-deploy`) until then.
-BENCH-441: a ticket blocked with the earlier cause `dependency` and that action closes the same way. A release wait is
-not counted as stuck or failed in the brief, the web overview, the weekly report, the heartbeat or the repeat-failure
-check.
+BENCH-441: a ticket blocked with the earlier cause `dependency` and that action closes the same way. Bullpen writes cause
+`release` only when it verified the merge (it saw the commit on main, or pushed it itself); that block's event says
+`shipsOnRelease`, and only such a wait is left out of the stuck and failure counts in the brief, the web overview, the
+weekly report, the heartbeat and the repeat-failure check. An unverified claim is written with cause `dependency`.
 BULLPEN-427: that block also carries Workbench's `finished_live` condition on the commit, once Bullpen saw it on main and
 not in the last live release, because Workbench returns an agent-owned block with no condition to Ready after 24 hours
 and the finished ticket ran again.

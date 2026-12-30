@@ -493,7 +493,9 @@ test('BULLPEN-427, BULLPEN-583: finished Bullpen work parks on its commit, and g
       continue;
     }
     assert.equal(patch.status, 'blocked', name);
-    assert.equal(patch.blocker?.cause, 'release', name);
+    assert.equal(patch.blocker?.cause, options.expected === 'plain' ? 'dependency' : 'release', `BENCH-441: ${name}`);
+    const event = h.events().filter((entry) => entry.kind === 'blocked').at(-1);
+    assert.equal(event?.payload['shipsOnRelease'] === true, options.expected !== 'plain', `BENCH-441: ${name}`);
     const { condition, ...resolution } = patch.blocker?.resolution as { condition?: Record<string, unknown> };
     assert.deepEqual(resolution, PLAIN, `${name}: the release job closes only this wait`);
     if (options.expected === 'plain') assert.equal(condition, undefined, name);
