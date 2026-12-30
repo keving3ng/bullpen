@@ -165,13 +165,13 @@ test('BULLPEN-337: a db write that fails after the coordinator starts still char
   ];
   for (const [label, when] of cases) {
     const refusing = recordingPacer(PAUSED);
-    const h = makeHarness({ fixture: 'stream-overflow-ok.jsonl', pacer: () => refusing.pacer, failoverCaps: API_CREDIT_ONLY, delayMs: 20_000, killGraceMs: 200 });
+    const h = makeHarness({ fixture: 'stream-overflow-ok.jsonl', pacer: () => refusing.pacer, failoverCaps: API_CREDIT_ONLY, delayMs: 600_000, killGraceMs: 200 });
     h.db.exec(`CREATE TRIGGER fail_write BEFORE ${when} BEGIN SELECT RAISE(ABORT, 'database is locked'); END`);
     const guard = await h.sup.dispatch(AUTONOMOUS);
     const runId = guard.runId ?? '';
     await h.sup.whenIdle(runId);
     const pid = h.spawns[0]?.pid ?? 0;
-    const dead = await waitUntilDead(pid, 2_000);
+    const dead = await waitUntilDead(pid, 60_000);
     if (!dead) process.kill(-pid, 'SIGKILL');
     assert.ok(dead, `${label}: the coordinator is still running after its run ended`);
     const charged = Number(overflowPayloads(h).at(-1)?.['costUsd'] ?? 0);

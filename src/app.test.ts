@@ -31,6 +31,7 @@ interface Outside {
 
 const REPLY_DEADLINE_MS = 60_000;
 const POLL_MS = 5;
+const SETTLE_MS = 200;
 
 async function waitForReply(replies: () => string[], expected: RegExp): Promise<void> {
   const deadline = Date.now() + REPLY_DEADLINE_MS;
@@ -38,6 +39,12 @@ async function waitForReply(replies: () => string[], expected: RegExp): Promise<
     assert.ok(Date.now() < deadline, `no reply matching ${String(expected)}: ${JSON.stringify(replies())}`);
     await new Promise((resolve) => setTimeout(resolve, POLL_MS));
   }
+}
+
+async function settledRequests(asked: readonly string[], expected: number): Promise<void> {
+  const deadline = Date.now() + REPLY_DEADLINE_MS;
+  while (asked.length < expected && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+  await new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
 }
 
 function json(body: unknown, status = 200): Response {
@@ -316,7 +323,7 @@ test('BULLPEN-639: the built app reads Boardroom\'s model settings when the vari
       db.exec('UPDATE jobs SET active = 0');
       db.close();
       await app.start();
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      await settledRequests(asked, expected);
       assert.equal(asked.length, expected, `${String(url)} ${kegUrl}`);
     } finally {
       await app.shutdown();

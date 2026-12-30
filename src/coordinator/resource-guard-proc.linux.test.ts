@@ -45,7 +45,7 @@ function realGuard(rootPid: number, limits: ResourceLimits, events: NewEvent[], 
 
 
 test('real process: a command past the time limit is stopped, the coordinator reads why and carries on', async () => {
-  const coordinator = fakeCoordinator(`sh -c 'sleep 30; true'`);
+  const coordinator = fakeCoordinator(`sh -c 'sleep 600; true'`);
   const events: NewEvent[] = [];
   const guard = realGuard(coordinator.pid, { memoryCapBytes: 64 * 1024 * MIB, commandMaxMs: 200 }, events);
   await new Promise((resolve) => setTimeout(resolve, 300));
@@ -54,11 +54,11 @@ test('real process: a command past the time limit is stopped, the coordinator re
   if (events.length === 0) process.kill(-coordinator.pid, 'SIGKILL');
   const output = await coordinator.output;
   await guard.settled();
-  assert.ok(Date.now() - started < 10_000);
+  assert.ok(Date.now() - started < 60_000);
   assert.match(output, /\[bullpen\] Bullpen stopped this command/);
   assert.match(output, /exit=143/);
   assert.equal(events[0]?.payload['reason'], 'time');
-  assert.match(String(events[0]?.payload['command']), /sh -c sleep 30; true/);
+  assert.match(String(events[0]?.payload['command']), /sh -c sleep 600; true/);
 });
 
 test('real process: a command over the memory cap is stopped and recorded; the event loop stays responsive', async () => {
@@ -67,7 +67,7 @@ test('real process: a command over the memory cap is stopped and recorded; the e
   const events: NewEvent[] = [];
   const guard = realGuard(coordinator.pid, { memoryCapBytes: 64 * MIB, commandMaxMs: 10 * MINUTE }, events, 32 * MIB);
   const rssOf = async (): Promise<number> => (await realProcSource.list()).filter((entry) => entry.ppid === coordinator.pid).reduce((sum, entry) => sum + entry.rssBytes, 0);
-  const deadline = Date.now() + 10_000;
+  const deadline = Date.now() + 60_000;
   while ((await rssOf()) <= 80 * MIB && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
   let ticks = 0;
   const ticker = setInterval(() => {

@@ -92,7 +92,7 @@ test('BULLPEN-786: failed candidate tests are reported with their exit and outpu
 });
 
 test('BULLPEN-583: a process the tests leave running does not hold up the release', async (t) => {
-  const { outcome, submissions } = await release(t, { testScript: 'sleep 120 & echo passed' });
+  const { outcome, submissions } = await release(t, { testScript: 'sleep 600 & echo passed' });
   assert.equal(outcome.code, 0, outcome.output);
   assert.equal(submissions.length, 1);
 });

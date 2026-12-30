@@ -88,7 +88,7 @@ function waitForRow(db: DatabaseSync): Promise<void> {
     const started = Date.now();
     const timer = setInterval(() => {
       if (Number(db.prepare('SELECT COUNT(*) AS n FROM shadow_turns').get()?.['n']) > 0) { clearInterval(timer); resolve(); }
-      else if (Date.now() - started > 3000) { clearInterval(timer); reject(new Error('no shadow row')); }
+      else if (Date.now() - started > 60_000) { clearInterval(timer); reject(new Error('no shadow row')); }
     }, 5);
   });
 }

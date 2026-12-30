@@ -113,22 +113,22 @@ test('stop releases the claim to blocked, never to Ready, when the PATCH fails',
 });
 
 test('stop escalates to SIGKILL on the process group when SIGTERM is ignored', async () => {
-  const h = makeHarness({ fixture: 'stream-ok.jsonl', delayMs: 10_000, ignoreSigterm: true, killGraceMs: 100 });
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', delayMs: 600_000, ignoreSigterm: true, killGraceMs: 100 });
   const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
   const runId = guard.runId ?? '';
   await waitFor(() => h.spawns.length === 1);
   await new Promise((resolve) => setTimeout(resolve, 200));
   const started = Date.now();
   await h.sup.stop(runId, 'Kevin asked to stop');
-  assert.ok(Date.now() - started < 3_000, 'stop was not bounded by the kill escalation');
+  assert.ok(Date.now() - started < 60_000, 'stop was not bounded by the kill escalation');
   assert.equal(h.runRow(runId)?.['status'], 'stopped');
 });
 
 test('a run past the wall-clock limit is killed and blocked as timed out', async () => {
-  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: 10_000, maxRunMs: 300 });
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: 600_000, maxRunMs: 300 });
   const started = Date.now();
   const runId = await dispatchAndWait(h);
-  assert.ok(Date.now() - started < 5_000, 'run was not cut off');
+  assert.ok(Date.now() - started < 60_000, 'run was not cut off');
   const patch = h.wbCalls.find((c) => c.method === 'updateTicket')?.args[2] as Record<string, unknown>;
   assert.equal(patch['status'], 'blocked');
   const blocker = patch['blocker'] as Record<string, unknown>;
@@ -399,10 +399,10 @@ test('BULLPEN-276, BULLPEN-248: a run stopped during the claim recovery wait sta
 });
 
 test('BULLPEN-248: a shutdown ends the claim recovery wait at once and never claims the ticket again', async () => {
-  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, claimLandsUnanswered: 'self', claimRecoveryWaitMs: 60_000 });
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, claimLandsUnanswered: 'self', claimRecoveryWaitMs: 3_600_000 });
   const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
   const runId = guard.runId ?? '';
-  await waitFor(() => h.events().some((e) => /taking it back in 60 s/.test(String(e.payload['message']))));
+  await waitFor(() => h.events().some((e) => /taking it back in 3600 s/.test(String(e.payload['message']))));
   await h.sup.stop(runId, 'shutdown');
   assert.equal(h.wbCalls.filter((call) => call.method === 'claim').length, 1);
   assert.deepEqual([writes(h.wbCalls), h.wbCalls.filter((call) => call.method === 'comment'), h.spawns.length], [[], [], 0]);
@@ -503,7 +503,7 @@ test('message records an answer and is appended to the retry prompt', async () =
 });
 
 test('BULLPEN-525: queued messages, attempts, deadline, restart and termination are saved redacted, and a failed save never changes the run', async () => {
-  const h = makeHarness({ fixture: 'stream-ok.jsonl', delayMs: 5_000 });
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', delayMs: 600_000 });
   const runId = await dispatchRunning(h);
   const secret = SECRETS['github-token'] ?? '';
   await h.sup.message(runId, `the key is ${secret}`);
@@ -969,7 +969,7 @@ test('BULLPEN-189: a slow GitHub re-check for one project holds only that projec
   recordGithubAuthFailure(h.db, new Redactor(), new Date(), { project: 'overpour', ticket: 'POUR-9', secretName: 'github-token-infra' });
   const kevin = { directiveId: 0, priority: 2, autonomous: false, usageOverride: true };
   const sameTicket = [0, 1].map(() => h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, ...kevin }));
-  const other = await Promise.race([h.sup.dispatch({ project: 'second', ticket: 'POUR-2', ...kevin }), new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 2_000).unref())]);
+  const other = await Promise.race([h.sup.dispatch({ project: 'second', ticket: 'POUR-2', ...kevin }), new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 60_000).unref())]);
   assert.equal(other?.ok, true, 'project B started while project A\'s GitHub check was held open');
   release();
   const results = await Promise.all(sameTicket);

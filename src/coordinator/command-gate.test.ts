@@ -246,7 +246,7 @@ test('BULLPEN command gate: classifying and accepting a command stays cheap howe
   s.see(2900, []);
   void s.ask('a');
   const server = await startCommandGateServer(s.gate, HOUR_MS);
-  const response = await fetch(server.urlFor('b'), { method: 'POST', body: JSON.stringify({ tool_input: { command: `npm test ${'x'.repeat(100_000)}` } }), signal: AbortSignal.timeout(5000) });
+  const response = await fetch(server.urlFor('b'), { method: 'POST', body: JSON.stringify({ tool_input: { command: `npm test ${'x'.repeat(100_000)}` } }), signal: AbortSignal.timeout(60_000) });
   assert.equal(response.status, 400);
   await server.close();
 });

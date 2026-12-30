@@ -76,7 +76,6 @@ const OK_RUN: ReleaseRunOutcome = { step: 'self-deploy', code: 0, output: '{"sta
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 const UNTRUSTED_CREATOR = 'bullpen-triage';
-const RUN_WAIT_MS = 1000;
 const SLOW_MACHINE_WAIT_MS = 60_000;
 
 interface FakeTicket {
@@ -358,7 +357,7 @@ function setup(options: Setup = {}) {
       lastCommit = input.bundlePath === CANDIDATE_BUNDLE ? CANDIDATE : clock.head;
       options.during?.('run');
       if (options.runUntilAborted === true) {
-        const giveUpAt = Date.now() + RUN_WAIT_MS;
+        const giveUpAt = Date.now() + SLOW_MACHINE_WAIT_MS;
         while (!signal.aborted && Date.now() < giveUpAt) await new Promise((resolve) => setTimeout(resolve, 2));
         return { step: 'self-deploy', code: 143, output: 'killed' };
       }

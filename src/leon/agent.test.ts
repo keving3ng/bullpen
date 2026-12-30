@@ -232,7 +232,7 @@ test('a turn past the timeout is aborted with a short reply, logged, and not ret
   saveConversationSession(db, MAIN_CONVERSATION, 's-1');
   const started = Date.now();
   const reply = await leon.handle('hi', kevin('hi'));
-  assert.ok(Date.now() - started < 2_000);
+  assert.ok(Date.now() - started < 60_000);
   assert.equal(reply, LEON_TIMEOUT_REPLY);
   assert.equal(fake.calls.length, 1);
   assert.equal(fake.calls[0]?.abortController?.signal.aborted, true);

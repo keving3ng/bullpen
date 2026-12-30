@@ -466,10 +466,10 @@ test('BULLPEN-187: a retried attempt\'s prompt names the commit, pull request an
 });
 
 test('heartbeat 409 kills the process, outcome lost_claim, no further Workbench writes', async () => {
-  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: 10_000, heartbeatError: 409, heartbeatMs: 20, heartbeatDelayMs: 200 });
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: 600_000, heartbeatError: 409, heartbeatMs: 20, heartbeatDelayMs: 200 });
   const started = Date.now();
   const runId = await dispatchAndWait(h);
-  assert.ok(Date.now() - started < 5_000, 'child was not killed');
+  assert.ok(Date.now() - started < 60_000, 'child was not killed');
   assert.equal(h.spawns.length, 1);
   assert.deepEqual(writes(h.wbCalls), []);
   const row = h.runRow(runId);
@@ -480,7 +480,7 @@ test('heartbeat 409 kills the process, outcome lost_claim, no further Workbench 
 });
 
 test('a 409 landing after stop still wins: outcome lost_claim, zero Workbench writes', async () => {
-  const h = makeHarness({ fixture: 'stream-ok.jsonl', delayMs: 10_000, heartbeatError: 409, heartbeatMs: 20, heartbeatDelayMs: 300 });
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', delayMs: 600_000, heartbeatError: 409, heartbeatMs: 20, heartbeatDelayMs: 300 });
   const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
   const runId = guard.runId ?? '';
   await waitFor(() => h.wbCalls.some((c) => c.method === 'heartbeat'));

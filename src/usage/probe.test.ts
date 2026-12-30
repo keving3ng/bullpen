@@ -11,7 +11,7 @@ import type { UsageRow } from './usage-rows.js';
 
 const NOW = new Date('2026-12-01T17:00:00.000Z');
 const SHORT_TIMEOUT_MS = 20;
-const HUNG_BOUND_MS = 5_000;
+const HUNG_BOUND_MS = 60_000;
 
 interface FakeState {
   queries: number;

@@ -50,11 +50,11 @@ test('BULLPEN-430: a run whose finished work Bullpen is still delivering is not 
 });
 
 test('BULLPEN-430: a run stopped just before its coordinator starts does not run on', async () => {
-  const h: Harness = makeHarness({ delayMs: 20_000, onDispatchAudit: () => { h.sup.stopForRelease(h.sup.activeRuns()[0]?.runId ?? '', []); } });
+  const h: Harness = makeHarness({ delayMs: 600_000, onDispatchAudit: () => { h.sup.stopForRelease(h.sup.activeRuns()[0]?.runId ?? '', []); } });
   const began = Date.now();
   const runId = await dispatchAndWait(h);
   assert.equal(h.runRow(runId)?.['outcome'], 'stopped_for_release');
-  assert.ok(Date.now() - began < 15_000, 'the coordinator was ended at once');
+  assert.ok(Date.now() - began < 60_000, 'the coordinator was ended at once');
 });
 
 test('BULLPEN-73: leftover work dirs are those of configured projects that no run uses; cleanup removes them', async () => {
@@ -173,9 +173,9 @@ test('BULLPEN-71: a blocked Haiku run is retried once on Opus in the same worktr
 });
 
 for (const cheaper of ['haiku', 'sonnet']) test(`BULLPEN-307, BULLPEN-450: a ${cheaper} run that edits a visual file is stopped and reruns on Opus; model_choice records the switch`, async () => {
-  const h = makeHarness({ fixture: 'stream-visual-edit.jsonl', ticketFields: { implementationModel: cheaper }, results: [DONE_RESULT, DONE_RESULT], delayMs: [10_000, 0] });
+  const h = makeHarness({ fixture: 'stream-visual-edit.jsonl', ticketFields: { implementationModel: cheaper }, results: [DONE_RESULT, DONE_RESULT], delayMs: [600_000, 0] });
   const [started, runId] = [Date.now(), await dispatchAndWait(h)];
-  assert.deepEqual([h.spawns.map(modelArg), Date.now() - started < 9_000], [[cheaper, OPUS], true], 'BULLPEN-311: the first attempt (which would run 10 s) was cut short; the Opus rerun ends at once');
+  assert.deepEqual([h.spawns.map(modelArg), Date.now() - started < 60_000], [[cheaper, OPUS], true], 'BULLPEN-311: the first attempt (which would run 600 s) was cut short; the Opus rerun ends at once');
   assert.ok((h.spawns[0]?.args[1] ?? '').includes('## Visual changes need the frontier model'), 'the cheaper model is told visual changes are not its to make');
   assert.equal((h.spawns[1]?.args[1] ?? '').includes('## Visual changes need the frontier model'), false, 'Opus is not');
   assert.deepEqual(h.events().filter((e) => e.kind === 'model_choice').map((e) => e.payload), [

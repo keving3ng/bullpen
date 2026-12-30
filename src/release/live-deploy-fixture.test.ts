@@ -144,8 +144,8 @@ async function fakeKeg(t: TestContext, base: string, submissions: Result['submis
 function fakeClaude(t: TestContext, root: string, scenario: Scenario): string {
   const bin = join(root, 'bin');
   const answer = JSON.stringify({ result: JSON.stringify({ findings: [], ...scenario.answer }) });
-  const reply = scenario.reviewerHangs === true ? 'exec sleep 60' : 'cat "$(dirname "$0")/answer"';
-  const freeze = scenario.reviewerFreezes === true ? 'kill -STOP $PPID\ntouch "$(dirname "$0")/frozen"\nexec sleep 60\n' : '';
+  const reply = scenario.reviewerHangs === true ? 'exec sleep 600' : 'cat "$(dirname "$0")/answer"';
+  const freeze = scenario.reviewerFreezes === true ? 'kill -STOP $PPID\ntouch "$(dirname "$0")/frozen"\nexec sleep 600\n' : '';
   writeFiles(bin, { answer, claude: `#!/bin/sh\ncat >> "$(dirname "$0")/prompts"\npwd -P >> "$(dirname "$0")/dirs"\nprintf "[%s]" "$@" >> "$(dirname "$0")/args"\n${freeze}env >> "$(dirname "$0")/env"\n${reply}\n` });
   chmodSync(join(bin, 'claude'), 0o755);
   const before = process.env['PATH'];

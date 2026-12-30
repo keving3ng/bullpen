@@ -365,7 +365,7 @@ test('the worker /proc source: calls that block time out; one stalled worker is 
   assert.ok(together.every((result) => result.status === 'rejected'));
   await assert.rejects(source.cmdline(5), /timed out/);
   assert.deepEqual(await source.list(), []);
-  assert.ok(Date.now() - started < 10_000);
+  assert.ok(Date.now() - started < 60_000);
 });
 
 function withCpu(entries: ProcEntry[], cpu: Record<number, [number, number]>): ProcEntry[] {

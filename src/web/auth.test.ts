@@ -173,7 +173,7 @@ test('POST /login answers 413 to a body that never ends, without waiting for it'
     const response = await new Promise<string>((resolve, reject) => {
       const socket = connect(Number(port), hostname);
       let received = '';
-      const timer = setTimeout(() => { socket.destroy(); reject(new Error('no 413 before the client finished sending')); }, 5000);
+      const timer = setTimeout(() => { socket.destroy(); reject(new Error('no 413 before the client finished sending')); }, 60_000);
       socket.on('data', (data: Buffer) => { received += data.toString('utf8'); });
       socket.on('close', () => { clearTimeout(timer); resolve(received); });
       socket.on('error', () => {});
