@@ -302,7 +302,7 @@ export class PrDelivery {
     } catch (error) {
       const message = this.host.redactor.redact(errorMessage(error));
       this.host.event('error', { project: project.name, ticket, payload: { stage: 'release_wait', message } });
-      return { kind: 'blocked', cause: 'verification', reason: `The change merged, but Bullpen could not check whether it is already released: ${message}` };
+      return { kind: 'blocked', cause: 'verification', ...(commit === undefined ? {} : { mergedCommit: commit }), reason: `The change merged, but Bullpen could not check whether it is already released: ${message}` };
     }
   }
 
