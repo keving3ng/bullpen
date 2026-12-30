@@ -137,7 +137,7 @@ import { Scheduler } from './scheduler/scheduler.js';
 import type { JobRunner } from './scheduler/scheduler.js';
 import { checkSecretShape, GITHUB_CLASSIC_PREFIX, GITHUB_FINE_GRAINED_PREFIX, OAUTH_TOKEN_PREFIX } from './secret-shape.js';
 import { createKegTokenResolver, missingKegServices } from './keg-token-presence.js';
-import { getSelfDeploy, SELF_DEPLOY_SERVICE, runningCommit } from './selfdeploy/submit.js';
+import { getSelfDeploy, SELF_DEPLOY_SERVICE, liveReleaseCommit, runningCommit } from './selfdeploy/submit.js';
 import { runApiSpendCheck } from './usage/api-spend-loop.js';
 import { reconcileUnreportedOverflowCharges } from './usage/overflow-reconcile.js';
 import { SecretError, createSecretReader } from './secrets.js';
@@ -1209,7 +1209,11 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     },
     recordKevinDecision,
   });
-  const ticketAnswers = createShippedCloseHandler({ db, redactor, workbench: leonWorkbench, now, recordKevinDecision, notify: (notice) => notifier.notify(notice) }, ticketDecisions);
+  const liveCommit = async (): Promise<string | undefined> => {
+    const token = await readMinterToken();
+    return token === undefined ? undefined : liveReleaseCommit({ kegUrl: config.kegUrl, agent: KEG_MINTER_AGENT, token }, deps.fetch);
+  };
+  const ticketAnswers = createShippedCloseHandler({ db, redactor, workbench: leonWorkbench, now, recordKevinDecision, liveCommit, notify: (notice) => notifier.notify(notice) }, ticketDecisions);
   const handleTriageTap = createTriageTapHandler({
     db, redactor, workbench: triageWorkbench, notifier, recordKevinDecision,
     startNow: (ticket) => startApprovedTicket({

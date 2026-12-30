@@ -78,7 +78,7 @@ test('listReady requests ready tasks for the project and maps fields', async () 
   assert.equal(call?.headers['Authorization'], undefined);
   assert.equal(call?.hasSignal, true);
   assert.deepEqual(tickets[0], {
-    id: 'T-1', projectId: 'pour', title: 'Title', description: 'Desc', acceptance: 'Accept', status: 'ready', version: 3, labels: ['a'], priority: 1, createdBy: '', createdByAuthenticated: false, createdAt: undefined, blockedBy: [], dependsOn: [], externalSource: false,
+    id: 'T-1', projectId: 'pour', title: 'Title', description: 'Desc', acceptance: 'Accept', status: 'ready', version: 3, labels: ['a'], priority: 1, createdBy: '', createdByAuthenticated: false, createdAt: undefined, blockedBy: [], dependsOn: [], heldForHumanMissing: true, externalSource: false,
   });
 });
 
@@ -284,7 +284,7 @@ test('listTasks maps created_at, claim_active, work_type and upper-cases depends
   assert.equal(fake.calls[0]?.url, 'http://wb.test/api/tasks?project_id=pour&status=active&limit=500&offset=0');
   assert.deepEqual(tasks[0], {
     id: 'T-1', projectId: 'pour', title: 'Title', description: 'Desc', acceptance: 'Accept', status: 'needs_spec', version: 3, labels: ['a'], priority: 1,
-    createdAt: 1700000000.5, claimActive: true, claimOwner: 'claude-mac', claimOwnerAuthenticated: true, workType: 'research', dependsOn: ['T-2', 'T-3'], createdBy: '', createdByAuthenticated: false, blockedBy: [], externalSource: false,
+    createdAt: 1700000000.5, claimActive: true, claimOwner: 'claude-mac', claimOwnerAuthenticated: true, workType: 'research', dependsOn: ['T-2', 'T-3'], createdBy: '', createdByAuthenticated: false, blockedBy: [], heldForHumanMissing: true, externalSource: false,
   });
 });
 

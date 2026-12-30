@@ -1,15 +1,13 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { withTimeoutFallback } from '../async.js';
-import { hasWorkbenchHoldLabel } from '../ask-first-labels.js';
 import type { AskedTicket, ConfirmedTickets, TicketState, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import type { SeedBundle } from '../coordinator/guarded-push.js';
 import { errorMessage } from '../errors.js';
 import { activeHold } from '../store/holds.js';
-import { hasHumanHold } from '../trusted-start.js';
 import { waitsOnRelease } from './close.js';
 import type { CloseJudge, JudgeRequest } from './judge.js';
 import { releasedCommits } from './store.js';
-import { isKevinsBlocker } from '../kevin-hold.js';
+import { isKevinsBlocker, isMarkedHeld } from '../kevin-hold.js';
 import type { ReleaseRow } from './store.js';
 
 const JUDGED_AT_ONCE = 4;
@@ -65,7 +63,7 @@ function staysKevins(deps: ConfirmDeps, state: TicketState): boolean {
   if (!isTextTheCreators(state.ticket) || state.retypedByAgent !== false) return true;
   if (isKevinsBlocker(state.blocker)) return true;
   if (labels.some((label) => label.normalize('NFKC').toLowerCase().includes(SECURITY_WORD))) return true;
-  return hasHumanHold(state.ticket) || hasWorkbenchHoldLabel(labels) || activeHold(deps.db, id, deps.now()) !== undefined || kevinHasSay(deps.db, id);
+  return isMarkedHeld(state) || activeHold(deps.db, id, deps.now()) !== undefined || kevinHasSay(deps.db, id);
 }
 
 async function stateIfEligible(deps: ConfirmDeps, ticket: string): Promise<TicketState | undefined> {

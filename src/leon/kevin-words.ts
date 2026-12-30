@@ -71,6 +71,28 @@ export function isStartInstruction(said: string, ticket: string, prefixes: reado
   return START_INSTRUCTION.test(plain(text.replace(TICKET_ID, ID_TOKEN)));
 }
 
+const NEXT_ITEM = /\bnext\s+(?:one|ticket|job|few)\b/gi;
+const ORDER_LEAD = String.raw`(?:(?:yes|yep|yeah|ok|okay|sure|please|pls|now|just|also|then|and|go ahead and|let['’]?s|can you|could you)\b[\s,]*)*`;
+const ORDER_VERB = String.raw`(?:start|run|re-?run|dispatch|begin|retry|resume|launch|kick(?:\s+(?:it|that|this|them))?\s+off|pick(?:\s+(?:it|that|this|them))?\s+up|work\s+on|go\s+ahead|go\s+for\s+it|do\s+it|override)\b`;
+const ORDERS_A_START = new RegExp(String.raw`(?:^|[.!;:\n]|\b(?:and|then)\b)[\s,]*${ORDER_LEAD}${ORDER_VERB}`, 'i');
+
+function holdsBackAStart(text: string): boolean {
+  return asksOrQuotes(text) || negatesOrDefers(text.replace(NEXT_ITEM, ' '));
+}
+
+export function asksForStart(text: string): boolean {
+  return !holdsBackAStart(text) && ORDERS_A_START.test(text.replace(TICKET_ID, ' '));
+}
+
+function typedMeansStart(origin: TurnOrigin, ticket: string): boolean {
+  if (origin.kind !== 'kevin_telegram') return false;
+  const id = ticket.toUpperCase();
+  const text = withHyphens(origin.text, [id.replace(/-\d+$/, '')]);
+  if (holdsBackAStart(text)) return false;
+  const named = ticketIds(text);
+  return named.size > 0 ? named.has(id) : asksForStart(text);
+}
+
 export function explicitOrder(said: string, ticket: string): OrderedAction | undefined {
   if (OPENS_AS_QUOTE.test(said) || said.includes('?') || negatesOrDefers(said)) return undefined;
   const ids = ticketIds(said);
@@ -179,7 +201,7 @@ export function leftUnanswered(origin: TurnOrigin, action: KevinAction, ticket: 
 export function answerAllows(origin: TurnOrigin, action: KevinAction, ticket: string): boolean {
   if (NEEDS_AN_ANSWER.has(action) && leftUnanswered(origin, action, ticket)) return false;
   const answered = answeredOf(origin);
-  if (answered === undefined) return true;
+  if (answered === undefined) return action !== 'start' || typedMeansStart(origin, ticket);
   if (answered.old === true || (answered.word !== undefined && WORD_GRANTS[answered.word.action] !== action)) return false;
   if (answered.word !== undefined) return answerNames(origin, ticket);
   if (!answerNames(origin, ticket)) return false;

@@ -5,7 +5,7 @@ import { appendEvent } from '../store/events.js';
 import { kevinAnswerOf, whenOnKevinsList } from '../off-kevin-list.js';
 import { answerAllows, asksOrQuotes, isReleaseOrder, isReleaseYes } from './kevin-words.js';
 import { askForWord, confirmedByButton } from './word-ask.js';
-import { liftElsewhereHold, releaseRefusal } from './ticket-decisions.js';
+import { changedSinceAsked, liftElsewhereHold, releaseRefusal } from './ticket-decisions.js';
 import { writeLifted } from '../kevin-hold.js';
 import { isTypedByKevin } from './turn-context.js';
 import { defineTool, LEON_ACTOR } from './tool-kit.js';
@@ -56,6 +56,9 @@ export function buildReleaseBlockedTool(deps: LeonToolDeps): SdkMcpToolDefinitio
       const state = await deps.workbench.getTicketState(input.id);
       const id = state.ticket.id;
       if (confirmed && (state.blocker?.reason ?? '') !== blockedBy) return refuse(id, 'blocker_changed', `refused: what blocks ${id} changed while releasing it; call again`);
+      if (!confirmed && !isReleaseOrder(words, origin.text, id) && changedSinceAsked(deps.db, state, deps.redactor)) {
+        return askToRelease('blocker_changed', `refused: what blocks ${id} changed since Kevin was asked, so his yes does not cover it`);
+      }
       const refusal = releaseRefusal(state, deps.projects);
       if (refusal !== undefined) return refuse(id, refusal, `refused: ${id} stays as it is: ${refusal}`);
       const said = kevinAnswerOf(deps.redactor, origin, words);

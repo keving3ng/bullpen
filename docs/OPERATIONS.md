@@ -956,6 +956,9 @@ that question closes each named ticket as done, in code, if its work is in that 
 reverted. A ticket that is cancelled, claimed, held or labelled security, or that Workbench refuses, stays open and is
 named with the reason. Typed replies close nothing this way, and questions asked before this shipped have no release
 stored, so a tap on them closes nothing.
+BULLPEN-769: at the tap, a ticket Kevin holds (Workbench hold, hold or human-step label, or a blocker that carries his
+stop or tap wording) stays open, and Bullpen reads the commit Keg says is live. If that cannot be read, or is not from
+this release or a later one, the ticket stays open and the reply says why.
 
 ### Release now: `/ship` (BULLPEN-376)
 
@@ -1607,7 +1610,9 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
   auth cutover. Both trust checks (this one and Tess's triage provenance) read the cutover from
   `GET /api/auth/info` (`mode`, `authenticated_since`; cached 60 s, src/creator-auth.ts). With mode
   `off`, with `authenticated_since: null` (Workbench records it only on its first start in `enforce`, so it is
-  null through `off` and `warn`), or a 404 from a Workbench without that endpoint, nothing changes. After the cutover, a trusted
+  null through `off` and `warn`), nothing changes. A 404 from a Workbench without that endpoint is unknown,
+  not "no cutover" (BULLPEN-802): Bullpen keeps the last cutover it saw, and with none believes only
+  authenticated creators. A ticket Workbench returns with no `held_for_human` field is held. After the cutover, a trusted
   name counts only when the ticket has `created_by_authenticated: true` or a `created_at` before
   `authenticated_since`. A missing field counts as unauthenticated. Dispatch refuses with
   `self-improvement tickets created after Workbench's auth cutover need a creator Workbench
@@ -2966,7 +2971,8 @@ to Ready, or blocks it with a question for Kevin when that would mean guessing. 
     "go ahead"; never "yes?", a voice message or a forward) is his `Start now` tap on a provenance question when that
     question was delivered to his chat (notice ref `triage:<event id>`) in the last 7 days, is still open, and is the
     only Tess question shown since his last reply with nothing shown or said after it, or when the yes names its
-    ticket ("yes POUR-9"). It goes through the same tap code and rules; the comment says `(via Telegram, Kevin typed
+    ticket ("yes POUR-9"). BULLPEN-801: it starts only when nothing at all was sent to him since the question and
+    the question was sent within the last 30 minutes; otherwise Bullpen sends the question and its buttons again. It goes through the same tap code and rules; the comment says `(via Telegram, Kevin typed
     yes)`. A bare yes while Tess questions are the last thing shown but no single start question is applied to
     nothing: Kevin gets one line pointing to the buttons, and there is no Leon turn. Otherwise the yes is an ordinary
     Leon turn.
@@ -2989,7 +2995,7 @@ to Ready, or blocks it with a question for Kevin when that would mean guessing. 
   ticket's text against what a run for its project can do (`src/triage/preflight.ts`: code in a docs-only
   project, Kevin's Mac or local skills, a bigger model or max effort, a deploy the project lacks, Bullpen's
   own database, another repository). A mismatch refuses the start with `capability_mismatch: <reason>
-  ("<evidence>"): <remedy>`; Kevin's own start goes ahead. Every triage fire (also one the pacer denies)
+  ("<evidence>"): <remedy>`; Kevin's own start goes ahead. In a turn he typed, Leon's dispatch is his own start only when the message names that ticket or asks for a start (BULLPEN-798). Every triage fire (also one the pacer denies)
   recomputes every open ticket in every Workbench project from the same listing and stores the verdict
   with the ticket version and a fingerprint of the project config (`capability_verdicts`,
   `src/triage/capability-ledger.ts`). A ticket in a Workbench project no Bullpen project runs is
@@ -3763,7 +3769,7 @@ To turn it off, add `"BULLPEN_ACT_THEN_TELL": "off"` to bullpen's `env` in `serv
 
 With it on:
 
-- **Act, then tell.** `act_and_tell` does a reversible step Leon recommends and sends one line (kind `command_reply`, a plain message) with an Undo button that works for 24 hours, once (`src/act-undo.ts`; the button is `undo:<event id>`, handled in code in `onButton`). Only a hold exists (Undo lifts Leon's hold, never one Kevin set later), and only in a turn Kevin started and not from a voice message, the same gates as `hold_ticket`. Muting push alerts is not offered: it suppresses security detection, so it stays Kevin's `/mute-pushes`. It refuses, and Leon asks as before, for a ticket labelled `security`, `security-core`, `design-choice`, `decision`, `human`, `human-only` or `human-step`, and for a ticket that is already on hold. The persona still lists what Leon asks first: anything irreversible or destructive, the security core, money or anything public, and a choice only Kevin can make. Closing, retrying, filing follow-ups, starting work, choosing between equivalent options and splitting a release use Leon's existing tools and are announced in one line; they have no Undo button yet. When Kevin asks what Bullpen did, Leon's `recent_steps` sends the steps of the last 24 hours (at most 10) in one message, with an `Undo <number>` button for each one not undone yet; tapping one of these leaves the other buttons on the message.
+- **Act, then tell.** `act_and_tell` does a reversible step Leon recommends and sends one line (kind `command_reply`, a plain message) with an Undo button that works for 24 hours, once (`src/act-undo.ts`; the button is `undo:<event id>`, handled in code in `onButton`). Only a hold exists (Undo lifts only the hold its own step placed, BULLPEN-800; never one set later), and only in a turn Kevin started and not from a voice message, the same gates as `hold_ticket`. Muting push alerts is not offered: it suppresses security detection, so it stays Kevin's `/mute-pushes`. It refuses, and Leon asks as before, for a ticket labelled `security`, `security-core`, `design-choice`, `decision`, `human`, `human-only` or `human-step`, and for a ticket that is already on hold. The persona still lists what Leon asks first: anything irreversible or destructive, the security core, money or anything public, and a choice only Kevin can make. Closing, retrying, filing follow-ups, starting work, choosing between equivalent options and splitting a release use Leon's existing tools and are announced in one line; they have no Undo button yet. When Kevin asks what Bullpen did, Leon's `recent_steps` sends the steps of the last 24 hours (at most 10) in one message, with an `Undo <number>` button for each one not undone yet; tapping one of these leaves the other buttons on the message.
 - **Reviewer deadlock.** After 2 `blocked` rounds on the same reviewer finding for one ticket (same normalised first line, reason names the reviewer), `ask_kevin` for that ticket is refused and the coordinator prompt gets a note to split the change or narrow the scope (`src/coordinator/reviewer-deadlock.ts`). The check ticket is the existing recurring-blocker loop (BULLPEN-115, `fileCheckTicketIfRecurring`), not a new filer; blocks with cause `user_input` or `dependency` (waiting on the release job or other work) never count towards it. A finding that mentions the security core (approvals, auth, secrets, vault, tokens, release gate, instruction files) is still asked.
 - **Digest batching (not built).** Remaining questions are not yet batched into one digest every few hours; P2/P3 ticket questions already wait for the morning brief.
 
@@ -3788,7 +3794,7 @@ On:
 
 ### Five-hour usage target (BULLPEN-146)
 
-Outside sprint mode the five-hour window has a per-band ceiling (daytime 50%, morning 70%, overnight 90%); past it, starts are refused with `daytime_reserve`. Sprint mode (BULLPEN-81) lifts these ceilings to 98% and ignores a five-hour usage warning, as well as lifting the weekly pace. `BULLPEN_USAGE_TARGET=on` (exactly `on`) gives Leon `set_usage_target`, which takes no input: it reads the percent and the end time from Kevin's own typed message this turn (not a button tap, not voice, no negation), which must say "usage target", a percent and "until HH:MM" local time, for example "set a usage target of 90% until 17:00". The target (50-98%) replaces the band ceiling until that time, then normal pacing returns on its own. The hard ceiling (98%), pauses and the stale-usage rule still apply, so 99% is capped at 98%. `usage_status` shows `fiveHourTarget`. Off by default; turn on in bullpen's `env` in jonas-config's `catalog.json`.
+Outside sprint mode the five-hour window has a per-band ceiling (daytime 50%, morning 70%, overnight 90%); past it, starts are refused with `daytime_reserve`. Sprint mode (BULLPEN-81) lifts these ceilings to 98% and ignores a five-hour usage warning, as well as lifting the weekly pace. `BULLPEN_USAGE_TARGET=on` (exactly `on`) gives Leon `set_usage_target`, which takes no input: it reads the percent and the end time from Kevin's own typed message this turn (not a button tap, not voice, no negation), which must say "usage target", a percent and "until HH:MM" local time and be worded as the instruction itself (a remark that only mentions a target gets a confirm button, BULLPEN-803), for example "set a usage target of 90% until 17:00". The target (50-98%) replaces the band ceiling until that time, then normal pacing returns on its own. The hard ceiling (98%), pauses and the stale-usage rule still apply, so 99% is capped at 98%. `usage_status` shows `fiveHourTarget`. Off by default; turn on in bullpen's `env` in jonas-config's `catalog.json`.
 
 ### Setup timing (BULLPEN-94)
 

@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { SerialQueue } from '../async.js';
 import type { NoticeButton, Notifier } from '../messaging/notifier.js';
 import { plainRefs } from '../messaging/plain-refs.js';
+import { isWithinOfferWindow } from '../leon/word-reply.js';
 import { parseSchedule } from '../scheduler/schedule.js';
 import { appendEvent } from '../store/events.js';
 import { housekeepingJobName } from '../store/jobs.js';
@@ -128,12 +129,27 @@ export class Housekeeper {
     const plan = readPlan(db, id);
     const task = this.deps.tasks.find((each) => each.name === plan?.task);
     if (plan === undefined || task === undefined) return 'That button does not match any housekeeping list. Nothing was deleted.';
+    if (approved && plan.state === 'open' && !this.isFreshlyShown(id)) return this.queue.run(() => this.proposeAgain(task, id));
     if (!settlePlan(db, id, approved ? 'approved' : 'declined', now())) {
       return plan.state === 'replaced' ? 'A newer housekeeping list replaced that one. Nothing was deleted.' : 'You already answered that housekeeping list.';
     }
     this.log(task, { action: approved ? 'approved' : 'declined', plan: id }, 'kevin');
     if (!approved) return `Nothing was deleted. Housekeeping asks again with a fresh list at its next run (${cadence(task.schedule)}).`;
     return this.queue.run(() => this.applyApproved(task, plan));
+  }
+
+  private isFreshlyShown(id: number): boolean {
+    const { db, now } = this.deps.context;
+    const shown = db.prepare('SELECT COALESCE((SELECT MAX(ts) FROM notices WHERE ref = ? AND sent = 1), (SELECT created_at FROM housekeeping_plans WHERE id = ?)) AS ts').get(planRef(id), id);
+    return isWithinOfferWindow(String(shown?.['ts']), now());
+  }
+
+  private async proposeAgain(task: HousekeepingTask, id: number): Promise<string> {
+    const fresh = await task.plan(this.deps.context);
+    await this.replacePlan(id);
+    const problems = await this.propose(task, fresh);
+    const next = openPlans(this.deps.context.db, task.name).length > 0 ? 'Here is a fresh list to tap.' : `There is no fresh list to show${problems.length > 0 ? ': it could not be checked' : ''}.`;
+    return `That button is older than 30 minutes, so nothing was deleted. ${next}`;
   }
 
   private async applyApproved(task: HousekeepingTask, approved: StoredPlan): Promise<string> {

@@ -20,6 +20,7 @@ export interface WorkbenchTicket {
   labelsUnreadable?: true;
   kevinHeld?: true;
   heldForHuman?: string[];
+  heldForHumanMissing?: true;
   priority: number;
   createdBy: string;
   createdByAuthenticated?: boolean;
@@ -280,8 +281,8 @@ const MAX_HOLD_REASON_CHARS = 200;
 const UNREADABLE_HELD_LABELS = 'unreadable';
 const UNEXPLAINED_HOLD_REASON = 'Workbench holds this ticket from dispatch';
 
-function heldForHumanField(held: unknown): { heldForHuman?: string[] } {
-  if (held === undefined) return {};
+function heldForHumanField(held: unknown): Pick<WorkbenchTicket, 'heldForHuman' | 'heldForHumanMissing'> {
+  if (held === undefined) return { heldForHumanMissing: true };
   const readable = Array.isArray(held) && held.every((label) => typeof label === 'string');
   return { heldForHuman: readable ? (held as string[]) : [UNREADABLE_HELD_LABELS] };
 }

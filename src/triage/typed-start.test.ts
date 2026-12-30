@@ -18,7 +18,7 @@ import { createTypedStartHandler } from './typed-start.js';
 import { singleQuestion } from '../messaging/kevin-format.js';
 import { recordWithdrawnButton } from '../messaging/withdrawn-buttons.js';
 
-const NOW = new Date('2026-12-24T17:00:00Z');
+let NOW = new Date('2026-12-24T17:00:00Z');
 const CUTOVER = NO_CUTOVER;
 
 function outsideTicket(id: string): WorkbenchTicket {
@@ -203,4 +203,32 @@ test('BULLPEN-693: a typed reply that declines or does not answer a Tess questio
     const [origin] = w.origins;
     assert.deepEqual(origin?.kind === 'kevin_telegram' ? origin.unanswered : undefined, [{ ticket: 'POUR-1' }], text);
   }
+});
+
+test('BULLPEN-801: a bare yes after a later job report starts nothing and sends the question again, which a yes then answers', async () => {
+  const w = world();
+  await showQuestion(w, 'POUR-4');
+  await w.notifier.notify({ kind: 'job_report', text: 'The nightly job finished. Shall I archive its log?', ref: 'job:1' });
+  assert.equal(w.sent.length, 2, 'setup: the report was sent after the question');
+  await w.route({ text: 'yes', messageId: 70 });
+  assert.deepEqual(w.started, [], 'a bare yes after the report started the older question');
+  assert.match(w.sent.at(-1) ?? '', /Nothing was started/);
+  await w.route({ text: 'yes', messageId: 71 });
+  assert.deepEqual(w.started, ['POUR-4'], 'Kevin\'s yes to the fresh question');
+});
+
+test('BULLPEN-801: "ok POUR-4" days later or more than 30 minutes later starts nothing', async () => {
+  const w = world();
+  NOW = new Date('2026-12-18T17:00:00Z');
+  await showQuestion(w, 'POUR-4');
+  NOW = new Date('2026-12-24T17:00:00Z');
+  await w.notifier.notify({ kind: 'conversation_reply', text: 'Here is how the queue looks today.' });
+  assert.equal(w.sent.length, 2, 'setup: something else was said after the question');
+  await w.route({ text: 'ok POUR-4', messageId: 70 });
+  assert.deepEqual(w.started, [], '"ok POUR-4" answered a 6-day-old start question');
+  const late = world();
+  await showQuestion(late, 'POUR-4');
+  NOW = new Date(NOW.getTime() + 31 * 60_000);
+  await late.route({ text: 'yes', messageId: 71 });
+  assert.deepEqual(late.started, [], 'a yes after the offer expired');
 });

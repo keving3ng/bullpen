@@ -46,6 +46,10 @@ function wordAskFrom(row: Record<string, unknown>): WordAsk | undefined {
   return { eventId: Number(row['id']), kind, word: payload.word, label: payload.label, tickets: payload.tickets ?? [], askedAt: String(row['ts']) };
 }
 
+export function isWithinOfferWindow(shownIso: string, now: Date): boolean {
+  return now.getTime() - Date.parse(shownIso) <= WORD_OFFER_MS;
+}
+
 export function wordAskOf(db: DatabaseSync, eventId: number): WordAsk | undefined {
   const row = db.prepare("SELECT id, ts, kind, payload FROM events WHERE id = ? AND kind IN ('ask', 'start_offer')").get(eventId);
   return row === undefined ? undefined : wordAskFrom(row);
@@ -60,7 +64,7 @@ function shownAt(db: DatabaseSync, eventId: number, messageId?: number): string 
 
 function isRecent(db: DatabaseSync, eventId: number, now: Date, messageId?: number): boolean {
   const shown = shownAt(db, eventId, messageId);
-  return shown === undefined || now.getTime() - Date.parse(shown) <= WORD_OFFER_MS;
+  return shown === undefined || isWithinOfferWindow(shown, now);
 }
 
 export function wordAsksToday(db: DatabaseSync, now: Date): WordAsk[] {

@@ -10,6 +10,8 @@ import { RELEASE_ACTOR } from '../scheduler/self-start-rule.js';
 import { appendEvent } from '../store/events.js';
 import { kevinSaid } from '../off-kevin-list.js';
 import type { OffKevinList } from '../off-kevin-list.js';
+import { readResult } from '../read-result.js';
+import { isMarkedHeld } from '../kevin-hold.js';
 import { succeededReleasesFrom } from './store.js';
 
 const CLOSE_THEM_OPTION = 'Close them';
@@ -22,6 +24,7 @@ interface ShippedQuestion {
 }
 
 export interface ShippedCloseDeps extends CloseDeps {
+  liveCommit: () => Promise<string | undefined>;
   recordKevinDecision?: KevinDecisionRecorder;
   notify: (notice: Notice) => Promise<unknown>;
 }
@@ -41,9 +44,13 @@ function shippedQuestion(deps: CloseDeps, tap: Tap): ShippedQuestion | undefined
   return { release: payload.shippedIn, tickets: payload.tickets ?? [], asked: payload.question ?? `Close the work shipped in release ${payload.shippedIn}?` };
 }
 
-function liveRefusal(deps: CloseDeps, release: string, ticket: string): string | undefined {
+function liveRefusal(deps: CloseDeps, release: string, ticket: string, running: string | undefined): string | undefined {
+  if (running === undefined) return 'what is live could not be read';
+  const since = succeededReleasesFrom(deps.db, release);
+  const newestRunning = since.map((each) => each.head).lastIndexOf(running);
+  if (newestRunning < 0) return 'that release is no longer what is live';
   let live = false;
-  for (const each of succeededReleasesFrom(deps.db, release)) {
+  for (const each of since.slice(0, newestRunning + 1)) {
     if (each.reverted === undefined) return 'what that release reverted was not recorded';
     if (each.reverted.includes(ticket)) live = false;
     else if (each.tickets.includes(ticket)) live = true;
@@ -54,12 +61,22 @@ function liveRefusal(deps: CloseDeps, release: string, ticket: string): string |
 function closeRefusal(deps: CloseDeps, state: TicketState): string | undefined {
   if (state.ticket.status === 'cancelled') return 'it was cancelled';
   if (state.claimActive === true) return 'someone is working on it';
-  return securityCloseRefusal(state.ticket) ?? refuseHeldTicket(deps.db, state.ticket.id, deps.now());
+  const refusal = securityCloseRefusal(state.ticket) ?? refuseHeldTicket(deps.db, state.ticket.id, deps.now());
+  if (refusal !== undefined) return refusal;
+  return isMarkedHeld(state) ? 'it is held for you: a hold, a label or its blocker keeps it open' : undefined;
 }
 
-async function closeShipped(deps: ShippedCloseDeps, question: ShippedQuestion, id: string, tapped: OffKevinList): Promise<string | undefined> {
+async function readRunning(deps: ShippedCloseDeps): Promise<string | undefined> {
+  const running = await readResult(deps.liveCommit);
+  if (running.read) return running.value;
+  const message = running.error instanceof Error ? running.error.message : String(running.error);
+  appendEvent(deps.db, deps.redactor, { actor: RELEASE_ACTOR, kind: 'error', payload: { stage: 'close_on_answer_live', message } });
+  return undefined;
+}
+
+async function closeShipped(deps: ShippedCloseDeps, question: ShippedQuestion, id: string, tapped: OffKevinList, running: string | undefined): Promise<string | undefined> {
   const { release } = question;
-  const notLive = liveRefusal(deps, release, id);
+  const notLive = liveRefusal(deps, release, id, running);
   if (notLive !== undefined) return notLive;
   try {
     const state = await deps.workbench.getTicketState(id);
@@ -80,8 +97,9 @@ async function closeShipped(deps: ShippedCloseDeps, question: ShippedQuestion, i
 async function closeNamed(deps: ShippedCloseDeps, question: ShippedQuestion, tapped: OffKevinList): Promise<string> {
   const closed: string[] = [];
   const open: string[] = [];
+  const running = await readRunning(deps);
   for (const id of question.tickets) {
-    const why = await closeShipped(deps, question, id, tapped);
+    const why = await closeShipped(deps, question, id, tapped, running);
     if (why === undefined) closed.push(id);
     else open.push(`${id} (${why})`);
   }

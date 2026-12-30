@@ -168,7 +168,7 @@ test('BULLPEN-488: "Close them" takes every closed ticket out of the ready queue
     endRelease(db, 'r1', { state: 'succeeded', reason: 'live', at });
     const eventId = appendEvent(db, redactor, { actor: RELEASE_ACTOR, kind: 'ask', payload: { question: 'Close them?', options: LEFT_OPEN_OPTIONS, tickets: named, shippedIn: 'r1' } });
     const statuses = new Map([...named, 'BULLPEN-9'].map((id) => [id, 'ready']));
-    const taskOf = (id: string) => ({ id, project_id: 'bullpen', status: statuses.get(id), version: 1, labels: [] });
+    const taskOf = (id: string) => ({ id, project_id: 'bullpen', status: statuses.get(id), version: 1, labels: [], held_for_human: [] });
     const fakeFetch = (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
       const url = new URL(String(input));
       const id = url.pathname.split('/')[3];
@@ -179,7 +179,7 @@ test('BULLPEN-488: "Close them" takes every closed ticket out of the ready queue
     }) as typeof fetch;
     const workbench = createWorkbenchClient({ baseUrl: 'http://wb.test', agent: 'bullpen-leon', fetch: fakeFetch, retryDelaysMs: [] });
     const reports: string[] = [];
-    const handler = createShippedCloseHandler({ db, redactor, workbench, now: () => new Date(at), notify: async (notice) => { reports.push(notice.text); } }, async (_reply: { askTap?: { eventId: number; optionIndex: number } }) => 'passed on');
+    const handler = createShippedCloseHandler({ db, redactor, workbench, now: () => new Date(at), liveCommit: async () => 'abc', notify: async (notice) => { reports.push(notice.text); } }, async (_reply: { askTap?: { eventId: number; optionIndex: number } }) => 'passed on');
     await handler({ askTap: { eventId, optionIndex: 0 } }, { kind: 'kevin_telegram', messageId: 1, text: 'Close them', tapped: true });
     assert.deepEqual(reports, [report], name);
     assert.deepEqual((await workbench.listReady('bullpen')).map((ticket) => ticket.id), [...stillReady, 'BULLPEN-9'], name);

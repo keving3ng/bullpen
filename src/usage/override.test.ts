@@ -81,3 +81,16 @@ test('BULLPEN-149, BULLPEN-469: only Kevin\'s tap on the first button grants, on
   assert.equal(grantOverrideOnTap(stale.db, stale.redactor, `ask:${stale.askId}:0`), true);
   assert.equal(mayOverrideUsageFor(stale.db, { ...tap, receivedAfterEvent: stale.askId }, 'POUR-1', NOW), false, 'BULLPEN-734: a tap on an offer older than its limit overrides nothing');
 });
+
+test('BULLPEN-803: a complaint ending in "anyway" is not an order to start past the usage limit', () => {
+	const origin = {
+		kind: "kevin_telegram",
+		messageId: 1,
+		text: "BENCH-95 failed anyway",
+	} as const;
+	assert.equal(
+		mayOverrideUsage(origin, "BENCH-95"),
+		false,
+		"the complaint was accepted as a usage override",
+	);
+});

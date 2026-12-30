@@ -1,5 +1,7 @@
+import { hasWorkbenchHoldLabel } from './ask-first-labels.js';
 import { WorkbenchError } from './clients/workbench.js';
 import type { TicketBlocker, TicketState, WorkbenchClient } from './clients/workbench.js';
+import { hasHumanHold } from './trusted-start.js';
 
 export const STOP_ACTION = 'Move the ticket back to Ready to resume it';
 export const AGENT_STOP_ACTION = 'Leon moves the ticket back to Ready to resume it';
@@ -18,8 +20,16 @@ const LOST_REASON = 'Kevin\'s hold';
 
 type MarkedBlocker = Pick<TicketBlocker, 'resolutionOwner' | 'resolutionAction'>;
 
+function carriesKevinsMarker(blocker: MarkedBlocker | undefined): boolean {
+  return KEVIN_MARKERS.includes(blocker?.resolutionAction ?? '');
+}
+
 export function isKevinsBlocker(blocker: MarkedBlocker | undefined): boolean {
-  return KEVIN_OWNERS.includes(blocker?.resolutionOwner ?? '') || KEVIN_MARKERS.includes(blocker?.resolutionAction ?? '');
+  return KEVIN_OWNERS.includes(blocker?.resolutionOwner ?? '') || carriesKevinsMarker(blocker);
+}
+
+export function isMarkedHeld({ ticket, blocker }: Pick<TicketState, 'ticket' | 'blocker'>): boolean {
+  return ticket.kevinHeld === true || carriesKevinsMarker(blocker) || hasHumanHold(ticket) || hasWorkbenchHoldLabel(ticket.labels);
 }
 
 export type BlockerWriter = (blocker: Record<string, unknown>) => Promise<unknown>;

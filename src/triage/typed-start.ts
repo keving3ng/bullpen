@@ -1,5 +1,9 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { isPlainYes } from '../leon/ticket-decisions.js';
+import { isWithinOfferWindow } from '../leon/word-reply.js';
+import { singleQuestion } from '../messaging/kevin-format.js';
+import type { Notice } from '../messaging/notifier.js';
+import { triageButtons, triageNoticeRef } from '../messaging/triage-buttons.js';
 import type { TriageTap } from '../messaging/triage-buttons.js';
 import { START_NOW_OPTION } from '../outside-answers.js';
 import { storedBlockedQuestion } from './events.js';
@@ -10,7 +14,7 @@ export const TYPED_START_OPEN_MS = 7 * 24 * 60 * 60 * 1000;
 const LATER_NOTICE_KINDS = "('conversation_reply', 'command_reply', 'question', 'approval_request')";
 const TICKET_ID = /\b[A-Z][A-Z0-9]*-\d+\b/gi;
 
-export type TypedStart = { kind: 'start'; tap: TriageTap } | { kind: 'point'; text: string };
+export type TypedStart = { kind: 'start'; tap: TriageTap } | { kind: 'point'; text: string } | { kind: 'ask_again'; question: BlockedQuestion };
 
 interface ShownQuestion {
   question: BlockedQuestion;
@@ -37,6 +41,16 @@ function isStartQuestion(question: BlockedQuestion): boolean {
 
 function startTap(question: BlockedQuestion): TypedStart {
   return { kind: 'start', tap: { eventId: question.eventId, optionIndex: question.options.indexOf(START_NOW_OPTION) } };
+}
+
+function isStillFresh(db: DatabaseSync, shown: ShownQuestion, now: Date): boolean {
+  const notice = db.prepare('SELECT ts FROM notices WHERE id = ?').get(shown.noticeId);
+  const later = db.prepare('SELECT 1 AS hit FROM notices WHERE id > ? AND sent = 1 LIMIT 1').get(shown.noticeId);
+  return later === undefined && isWithinOfferWindow(String(notice?.['ts']), now);
+}
+
+function startOrAskAgain(db: DatabaseSync, shown: ShownQuestion, now: Date): TypedStart {
+  return isStillFresh(db, shown, now) ? startTap(shown.question) : { kind: 'ask_again', question: shown.question };
 }
 
 function yesMeansStart(db: DatabaseSync, question: BlockedQuestion): boolean {
@@ -72,14 +86,14 @@ export function typedStartOf(db: DatabaseSync, text: string, now: Date): TypedSt
     const starts = shown.filter((entry) => isStartQuestion(entry.question) && named.has(entry.question.ticket.toUpperCase()));
     const only = starts.length === 1 && named.size === 1 ? starts[0] : undefined;
     if (only === undefined || (askedSince(db, only.question) && newestAskShown(db, only.question))) return undefined;
-    return yesMeansStart(db, only.question) ? startTap(only.question) : pointToButtons([only.question.ticket]);
+    return yesMeansStart(db, only.question) ? startOrAskAgain(db, only, now) : pointToButtons([only.question.ticket]);
   }
   const last = lastShown(db, shown);
   if (last === undefined) return undefined;
   const lastReply = db.prepare(`SELECT MAX(id) AS id FROM notices WHERE sent = 1 AND kind IN ('conversation_reply', 'command_reply')`).get();
   const pending = shown.filter((entry) => entry.noticeId > Number(lastReply?.['id'] ?? 0));
   const tickets = [...new Set(pending.map((entry) => entry.question.ticket))];
-  if (tickets.length === 1 && isStartQuestion(last.question) && yesMeansStart(db, last.question)) return startTap(last.question);
+  if (tickets.length === 1 && isStartQuestion(last.question) && yesMeansStart(db, last.question)) return startOrAskAgain(db, last, now);
   return pointToButtons(tickets);
 }
 
@@ -87,7 +101,20 @@ export interface TypedStartDeps {
   db: DatabaseSync;
   now: () => Date;
   tap: (tap: TriageTap, typedYes: boolean) => Promise<void>;
-  notify: (notice: { kind: 'command_reply'; text: string }) => Promise<unknown>;
+  notify: (notice: Notice) => Promise<unknown>;
+}
+
+function askedAgain(question: BlockedQuestion): Notice {
+  const { recommended } = question;
+  const asked = recommended === undefined ? question.question : singleQuestion({ question: question.question, option: recommended.option, reason: recommended.reason });
+  return {
+    kind: 'question',
+    text: `Nothing was started: your yes came after other messages or more than 30 minutes. Tap, or answer this again.\n${asked}`,
+    ref: triageNoticeRef(question.eventId),
+    buttons: triageButtons(question),
+    tickets: [{ id: question.ticket }],
+    bypassQueue: 'conversation',
+  };
 }
 
 export function createTypedStartHandler(deps: TypedStartDeps): (text: string, messageId: number) => Promise<boolean> {
@@ -95,6 +122,7 @@ export function createTypedStartHandler(deps: TypedStartDeps): (text: string, me
     const found = typedStartOf(deps.db, text, deps.now());
     if (found === undefined) return false;
     if (found.kind === 'start') await deps.tap({ ...found.tap, messageId, typed: text }, true);
+    else if (found.kind === 'ask_again') await deps.notify(askedAgain(found.question));
     else await deps.notify({ kind: 'command_reply', text: found.text });
     return true;
   };

@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { liftHold } from './holds.js';
+import { currentHoldId, liftHold } from './holds.js';
 import type { NoticeButton } from './messaging/notifier.js';
 import { appendEvent } from './store/events.js';
 import { activeHold } from './store/holds.js';
@@ -35,6 +35,7 @@ export function isUndoTap(data: string): boolean {
 interface ActRecord {
   action: ActAction;
   target: string;
+  holdId: number | undefined;
   at: Date;
 }
 
@@ -43,9 +44,9 @@ function readAct(db: DatabaseSync, eventId: number): ActRecord | undefined {
   if (row === undefined) return undefined;
   const payload: unknown = JSON.parse(String(row['payload']));
   if (typeof payload !== 'object' || payload === null) return undefined;
-  const { stage, action, target } = payload as Record<string, unknown>;
+  const { stage, action, target, holdId } = payload as Record<string, unknown>;
   if (stage !== ACT_STAGE || action !== 'hold' || typeof target !== 'string') return undefined;
-  return { action, target, at: new Date(String(row['ts'])) };
+  return { action, target, holdId: typeof holdId === 'number' ? holdId : undefined, at: new Date(String(row['ts'])) };
 }
 
 function wasUndone(db: DatabaseSync, eventId: number): boolean {
@@ -78,6 +79,7 @@ function reverse(db: DatabaseSync, redactor: Redactor, act: ActRecord, now: Date
   const hold = activeHold(db, act.target, now);
   if (hold === undefined) return `${act.target} has no active hold any more. Nothing changed.`;
   if (hold.setBy !== 'leon') return `${act.target} is held by you now, so Undo left it alone. Reply /release ${act.target} to lift it.`;
+  if (act.holdId === undefined || act.holdId !== currentHoldId(db, act.target)) return `${act.target} has a different hold from the one this Undo was for, so Undo left it alone. Reply /release ${act.target} to lift it.`;
   liftHold(db, redactor, act.target, 'leon', now);
   return `${act.target} is released: it can be dispatched again.`;
 }

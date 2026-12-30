@@ -358,7 +358,7 @@ test("dispatch passes the ticket's priority, and autonomous is false only in Kev
   const h = harness();
   h.setTicketPriority(0);
   await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-1', directive_id: 0 });
-  h.turn.begin({ kind: 'kevin_telegram', messageId: 7, text: 'ship the timer' });
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 7, text: 'start the timer' });
   h.setTicketPriority(1);
   await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-1', directive_id: 0 });
   h.turn.end();
@@ -378,7 +378,7 @@ test('4th autonomous dispatch in 24h is refused in a system turn but not in Kevi
   h.turn.end();
   assert.match(refused.text, /^refused: autonomous dispatch cap reached/);
   assert.equal(h.dispatched.length, 0);
-  h.turn.begin({ kind: 'kevin_telegram', messageId: 9, text: 'do T-1 again' });
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 9, text: 'do POUR-1 again' });
   const allowed = await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-1', directive_id: 0 });
   h.turn.end();
   assert.match(allowed.text, /^dispatched:/);
@@ -2389,7 +2389,7 @@ test('BULLPEN-693: an answer naming one ticket of a question leaves the others u
   const finished = harness();
   const askId = askKevin(finished.db, SERIES_ASK, true);
   appendEvent(finished.db, new Redactor(), { actor: 'kevin', kind: 'answer', payload: { command: 'series_tap', askEventId: askId, step: 0, option: 'Yes' } });
-  assert.deepEqual(await allowedAfter(finished.db, 'and the colour', 'POUR-1'), ['start', 'queue', 'release']);
+  assert.deepEqual(await allowedAfter(finished.db, 'and the colour', 'POUR-1'), ['queue', 'release'], 'BULLPEN-798');
 });
 
 test('BULLPEN-693: forwarded text starts, queues and releases nothing even with no open question', async () => {

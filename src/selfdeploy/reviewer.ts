@@ -105,7 +105,7 @@ const WellFormedFinding = z.object({
 
 const UNREADABLE_LOOSENS = 'The review marked a rule as loosened but its sentence could not be read.';
 
-const ReviewerFindings = z.object({
+const ReviewerFindings = z.strictObject({
   findings: z.array(z.unknown()),
   unreachable: z.array(z.unknown()).nullish(),
   needs_kevin: z.string().nullish(),

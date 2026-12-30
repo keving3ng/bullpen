@@ -2,6 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { epochSecondsField } from './clients/workbench.js';
 import { createAuthCutoverSource, creatorNameBelievable, NO_CUTOVER, parseAuthInfo, sqliteAuthCutoverStore, UNKNOWN_CUTOVER } from './creator-auth.js';
+import type { WorkbenchTicket } from './clients/workbench.js';
+import { refuseUntrustedSelfTicket } from './dispatch-authority.js';
 import { openDatabase } from './store/db.js';
 import type { AuthCutover } from './creator-auth.js';
 import { isTrustedCreator } from './triage/provenance.js';
@@ -54,15 +56,17 @@ function clock(): { now: () => number; advance: (ms: number) => void } {
   return { now: () => t, advance: (ms) => { t += ms; } };
 }
 
-test('source: a Workbench with no auth info endpoint (isAbsent) means no cutover, behaviour unchanged', async () => {
+test('BULLPEN-802: a missing auth info endpoint with no stored cutover reads as unknown; a stored cutover is kept', async () => {
   const c = clock();
   const failures: string[] = [];
   const source = createAuthCutoverSource({
     read: async () => { throw new Error('404'); }, isAbsent: () => true, now: c.now, ttlMs: 10, onReadFailure: (reason) => failures.push(reason),
   });
-  assert.deepEqual(await source(), NO_CUTOVER);
+  assert.deepEqual(await source(), UNKNOWN_CUTOVER);
   c.advance(10);
-  assert.deepEqual(await source(), NO_CUTOVER);
+  assert.deepEqual(await source(), UNKNOWN_CUTOVER);
+  const stored = createAuthCutoverSource({ read: async () => { throw new Error('404'); }, isAbsent: () => true, store: { load: () => ({ since: 1000 }), save: () => undefined } });
+  assert.deepEqual(await stored(), { since: 1000 });
   assert.deepEqual(failures, ['absent'], 'a repeated failure is reported once');
 });
 
@@ -178,4 +182,10 @@ test('source: Workbench in warn with authenticated_since null keeps every truste
   const cutover = await source();
   assert.deepEqual(cutover, NO_CUTOVER);
   assert.equal(creatorNameBelievable({ createdByAuthenticated: false, createdAt: 1_796_000_000 }, cutover), true);
+});
+
+test('BULLPEN-802: an unauthenticated "human" is not believed when Workbench has no auth-info and no cutover is stored', async () => {
+  const cutover = await createAuthCutoverSource({ read: async () => { throw new Error('404'); }, isAbsent: () => true })();
+  const ticket: WorkbenchTicket = { id: 'BULLPEN-1', projectId: 'bullpen', title: 't', description: '', acceptance: '', status: 'ready', version: 1, labels: [], priority: 2, createdBy: 'human', createdByAuthenticated: false, createdAt: 1_900_000_000 };
+  assert.notEqual(refuseUntrustedSelfTicket(ticket, 'bullpen', [], [], cutover), undefined, `no refusal for an unauthenticated "human" (cutover ${JSON.stringify(cutover)})`);
 });

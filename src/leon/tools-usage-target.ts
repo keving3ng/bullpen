@@ -16,6 +16,7 @@ const TARGET_PHRASE = /\b(usage|five[- ]?hour|5[- ]?hour)\s+target\b/i;
 const PERCENT_PATTERN = /\b(\d{2,3})\s*%/;
 const UNTIL_PATTERN = /\buntil\s+([01]?\d|2[0-3]):([0-5]\d)\b/i;
 const SPRINT_COMMAND = /^\s*\/?sprint\s+until\s+([01]?\d|2[0-3]):([0-5]\d)\s*$/i;
+const TARGET_ORDER = /^\s*(?:(?:yes|yep|yeah|ok|okay|sure|please|now|can you|could you)\b[\s,]*)*(?:(?:set|use|make|raise|put)\b[^.!?]*?)?\b(?:usage|five[- ]?hour|5[- ]?hour)\s+target\b/i;
 const NEGATION = /\b(don['’]?t|do not|never|not|no)\b/i;
 
 export const USAGE_TARGET_REFUSAL =
@@ -43,6 +44,11 @@ function parseTarget(origin: TurnOrigin, sprintAllowed: boolean, targetAllowed: 
   return { percent: value, untilText: `${until[1]}:${until[2]}` };
 }
 
+function ordersTarget(origin: TurnOrigin): boolean {
+  if (origin.kind !== 'kevin_telegram') return false;
+  return TARGET_ORDER.test(origin.text) || SPRINT_COMMAND.test(origin.text);
+}
+
 function targetOf(subject: string): ParsedTarget {
   const [percent = '', untilText = ''] = subject.split('% ');
   return { percent: Number(percent), untilText };
@@ -60,7 +66,7 @@ export function buildUsageTargetTools(deps: LeonToolDeps): SdkMcpToolDefinition[
       const confirmed = answeredWord(origin, 'usage_target');
       const typed = parseTarget(origin, deps.usageOverride === true, deps.usageTarget === true);
       const parsed = confirmed === undefined ? typed : targetOf(confirmed);
-      if (parsed !== undefined && confirmed === undefined && !isClearWord(origin)) {
+      if (parsed !== undefined && confirmed === undefined && !(isClearWord(origin) && ordersTarget(origin))) {
         return askForWord(deps, { action: 'usage_target', subject: `${parsed.percent}% ${parsed.untilText}`, label: `Set ${parsed.percent}% until ${parsed.untilText}`, call: 'set_usage_target {}' }, USAGE_TARGET_REFUSAL);
       }
       if (parsed === undefined) {

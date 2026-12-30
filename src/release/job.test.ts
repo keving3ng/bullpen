@@ -41,7 +41,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { ConfirmedTickets } from '../clients/workbench.js';
 import { REVIEWER_BLOCKED_STAGE } from './block-event.js';
 import { releaseTitle } from './plan.js';
-import { deferredTriesOf, endRelease, insertRelease, markSubmitted } from './store.js';
+import { deferredTriesOf, endRelease, insertRelease, latestLiveRelease, markSubmitted } from './store.js';
 import { RELEASE_PLAIN_ENV, UNWRITTEN_SENTENCE } from '../selfdeploy/plain-notes.js';
 import { recordTicketSummary } from '../store/ticket-summaries.js';
 import { releasePaths, removeWorkspace, workspaceIds } from './workspace.js';
@@ -823,7 +823,7 @@ test('BULLPEN-488: his tap on "Close them" closes each named ticket whose work i
   const offList: unknown[] = [];
   const reports: string[] = [];
   const handler = createShippedCloseHandler({
-    db: h.db, redactor: new Redactor(), now: () => new Date(START), notify: async (notice) => { reports.push(notice.text); },
+    db: h.db, redactor: new Redactor(), now: () => new Date(START), liveCommit: async () => latestLiveRelease(h.db)?.head, notify: async (notice) => { reports.push(notice.text); },
     workbench: {
       getTicketState: async (id: string) => ({ ticket: ticket(id, tickets[id]), claimActive: id === 'BULLPEN-130', blocker: id === 'BULLPEN-95' ? { cause: 'user_input', reason: 'q', resolutionOwner: 'user' } : undefined, retypedByAgent: false }),
       updateTicket: async (id: string, _version: number, patch: Record<string, unknown>) => {
@@ -861,7 +861,7 @@ test('BULLPEN-488: a release with no record of what it reverted closes nothing o
   const closed: string[] = [];
   const reports: string[] = [];
   const handler = createShippedCloseHandler({
-    db: h.db, redactor: new Redactor(), now: () => new Date(START), notify: async (notice) => { reports.push(notice.text); },
+    db: h.db, redactor: new Redactor(), now: () => new Date(START), liveCommit: async () => latestLiveRelease(h.db)?.head, notify: async (notice) => { reports.push(notice.text); },
     workbench: {
       getTicketState: async (id: string) => ({ ticket: ticket(id, tickets[id]), claimActive: false, blocker: undefined, retypedByAgent: false }),
       updateTicket: async (id: string) => { closed.push(id); return ticket(id, tickets[id]); },

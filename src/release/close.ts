@@ -1,6 +1,6 @@
 import type { TicketState, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import { AWAITING_RELEASE_ACTION } from '../coordinator/finalize.js';
-import { hasWorkbenchHoldLabel } from '../ask-first-labels.js';
+import { isMarkedHeld } from '../kevin-hold.js';
 import { errorMessage } from '../errors.js';
 import { whenOnKevinsList, withdrawnBecause } from '../off-kevin-list.js';
 
@@ -66,7 +66,7 @@ async function handToReview(deps: SettleDeps, ticketId: string, reason: string):
   const state = await deps.workbench.getTicketState(ticketId);
   if (!(await deps.isTrusted(state.ticket))) return UNTRUSTED_SKIP;
   if (!waitsOnRelease(state)) return state.ticket.status;
-  if (hasWorkbenchHoldLabel(state.ticket.labels) || deps.isHeld(ticketId)) return HELD_SKIP;
+  if (isMarkedHeld(state) || deps.isHeld(ticketId)) return HELD_SKIP;
   const sent = await sendBackHeld(deps, ticketId, reason);
   return sent === 'sent' ? REVIEW_SKIP : state.ticket.status;
 }

@@ -1,4 +1,4 @@
-import { answeredOf, asksOrQuotes, idsAsTokens, isStartInstruction, negatesOrDefers, ticketIds, withHyphens } from './kevin-words.js';
+import { answeredOf, asksOrQuotes, idsAsTokens, isReleaseYes, isStartInstruction, negatesOrDefers, ticketIds, withHyphens } from './kevin-words.js';
 import type { TurnOrigin } from './turn-context.js';
 
 export type UnaskedAction = 'start' | 'queue' | 'release' | 'rehold';
@@ -40,5 +40,8 @@ export interface UnaskedWord {
 
 export function unaskedTurnSays(origin: TurnOrigin, word: UnaskedWord): boolean {
   if (origin.kind !== 'kevin_telegram') return false;
-  return answeredOf(origin) !== undefined || typedSays(withHyphens(origin.text, word.prefixes), word.action, word.ticket);
+  const answered = answeredOf(origin);
+  const text = withHyphens(origin.text, word.prefixes);
+  if (answered !== undefined && (answered.unasked !== true || word.action === 'queue' || isReleaseYes(text, text, word.ticket))) return true;
+  return typedSays(text, word.action, word.ticket);
 }

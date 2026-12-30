@@ -296,6 +296,12 @@ export function sameBlocker(state: TicketState, storedReason: string | undefined
   return storedReason !== undefined && live !== undefined && redactor.redact(live) === storedReason;
 }
 
+export function changedSinceAsked(db: DatabaseSync, state: TicketState, redactor: Redactor): boolean {
+  const row = db.prepare("SELECT id, ts, payload FROM events WHERE kind = 'ask' AND ticket = ? ORDER BY id DESC LIMIT 1").get(state.ticket.id);
+  const ask = row === undefined ? undefined : askFromRow(row);
+  return ask !== undefined && !sameBlocker(state, ask.blockerReason, redactor);
+}
+
 function answerRefusal(state: TicketState, answer: TicketAnswer, deps: TicketDecisionDeps): string | undefined {
   const refused = answer.closes === undefined ? releaseRefusal(state, deps.projects) : closeRefusal(state, deps.projects);
   if (refused !== undefined) return refused;

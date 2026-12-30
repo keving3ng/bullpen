@@ -194,3 +194,23 @@ test('BULLPEN-676: the reviewer is told to check a bug fix for a failing-path te
   const prompt = buildReviewerPrompt(DIFF, TICKET);
   assert.match(prompt, /For a bug fix, also check that a test forces the failing path and would fail without the fix, and look for sibling paths/);
 });
+
+test("BULLPEN-804: a reviewer answer that asks for Kevin under a misspelt key is not a clean pass", () => {
+	const answer = {
+		findings: [],
+		needsKevin:
+			"this deletes every stored ticket and no decision of his approves it",
+	};
+	const verdict = parseReviewerOutput(
+		JSON.stringify({ is_error: false, result: JSON.stringify(answer) }),
+	);
+	const sent = toKegReview(
+		verdict,
+		verdict.needsKevin === undefined ? [] : [verdict.needsKevin],
+	);
+	assert.notEqual(
+		sent?.reviewer_verdict,
+		"pass",
+		`sent to Keg as a clean pass: ${JSON.stringify(sent)}`,
+	);
+});

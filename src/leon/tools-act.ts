@@ -2,7 +2,7 @@ import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import { ACT_STAGE, listedUndoButton, recentActs, undoButton } from '../act-undo.js';
 import type { ActAction } from '../act-undo.js';
-import { HOLD_TICKET_PATTERN, holdUntilText, placeHold, resolveHoldUntil } from '../holds.js';
+import { currentHoldId, HOLD_TICKET_PATTERN, holdUntilText, placeHold, resolveHoldUntil } from '../holds.js';
 import { ASK_FIRST_LABELS } from '../ask-first-labels.js';
 import { appendEvent } from '../store/events.js';
 import { activeHold } from '../store/holds.js';
@@ -29,7 +29,7 @@ function refuse(deps: LeonToolDeps, action: ActAction, target: string, reason: s
   return `refused: ${reason}; ask Kevin with ask_kevin instead`;
 }
 
-async function holdStep(deps: LeonToolDeps, input: ActInput): Promise<{ target: string; line: string } | string> {
+async function holdStep(deps: LeonToolDeps, input: ActInput): Promise<{ target: string; holdId: number | undefined; line: string } | string> {
   if (input.ticket === undefined) return 'hold needs a ticket';
   const gate = refuseOutsideKevinTurn(deps, 'hold_ticket', input.ticket) ?? refuseVoice(deps, 'hold_ticket', input.ticket);
   if (gate !== undefined) return gate;
@@ -42,7 +42,7 @@ async function holdStep(deps: LeonToolDeps, input: ActInput): Promise<{ target: 
   if (unsaid !== undefined) return unsaid;
   const until = input.until === undefined ? undefined : resolveHoldUntil(input.until, now, deps.tz);
   const placed = placeHold(deps.db, deps.redactor, { ticket: ticket.id, reason: input.reason, actor: LEON_ACTOR, until, now });
-  return { target: ticket.id, line: `I put ${ticket.title} on hold ${holdUntilText(placed, deps.tz)}: ${input.reason}.` };
+  return { target: ticket.id, holdId: currentHoldId(deps.db, ticket.id), line: `I put ${ticket.title} on hold ${holdUntilText(placed, deps.tz)}: ${input.reason}.` };
 }
 
 async function sendRecentSteps(deps: LeonToolDeps): Promise<string> {
@@ -68,7 +68,7 @@ export function buildActTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     async (input) => {
       const done = await holdStep(deps, input);
       if (typeof done === 'string') return done;
-      const eventId = appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'warn', payload: { stage: ACT_STAGE, action: input.action, target: done.target, reason: input.reason, line: done.line } });
+      const eventId = appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'warn', payload: { stage: ACT_STAGE, action: input.action, target: done.target, holdId: done.holdId, reason: input.reason, line: done.line } });
       await deps.notify({ kind: 'command_reply', message: 'leon.act_done', text: done.line, buttons: [undoButton(eventId)] });
       return `done and Kevin told, with an Undo button for 24 hours: ${done.target}`;
     },

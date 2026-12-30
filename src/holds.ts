@@ -67,6 +67,11 @@ export function liftHold(db: DatabaseSync, redactor: Redactor, ticket: string, a
   return released;
 }
 
+export function currentHoldId(db: DatabaseSync, ticket: string): number | undefined {
+  const row = db.prepare('SELECT MAX(id) AS id FROM events WHERE kind = ? AND ticket = ?').get(HOLD_EVENT_KIND, ticket);
+  return typeof row?.['id'] === 'number' ? row['id'] : undefined;
+}
+
 export function holdReasonSinceLastDispatch(db: DatabaseSync, ticket: string): string | undefined {
   const row = db
     .prepare(

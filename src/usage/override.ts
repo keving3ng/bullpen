@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { TurnOrigin } from '../leon/turn-context.js';
-import { asksOrQuotes, negatesOrDefers } from '../leon/kevin-words.js';
+import { asksForStart } from '../leon/kevin-words.js';
 import { hasTapGrant, offerFor } from './override-offers.js';
 
 const OVERRIDE_PHRASE = /\b(regardless|anyway|override|(despite|ignore|ignoring)\b[^.?!]{0,30}\b(usage|limits?|warning))\b/i;
@@ -14,7 +14,7 @@ export function namesTicket(text: string, ticket: string): boolean {
 }
 
 function saysToOverride(text: string): boolean {
-  return OVERRIDE_PHRASE.test(text) && !negatesOrDefers(text) && !asksOrQuotes(text);
+  return OVERRIDE_PHRASE.test(text) && asksForStart(text);
 }
 
 export function mayOverrideUsage(origin: TurnOrigin, ticket: string): boolean {

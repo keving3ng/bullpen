@@ -4,8 +4,10 @@ export const TRUSTED_START_CREATORS: readonly string[] = ['human', 'claude-mac']
 const KEG_RULE_CREATORS: readonly string[] = [...TRUSTED_START_CREATORS, 'bullpen-leon', 'codex-mac'];
 export const HUMAN_HELD_LABELS: readonly string[] = ['human-step', 'human-only', 'human', 'security', 'security-core', 'design-choice', 'decision', 'hold', 'on-hold'];
 
-export function hasHumanHold(ticket: Pick<WorkbenchTicket, 'labels' | 'labelsUnreadable' | 'heldForHuman'>): boolean {
-  if ((ticket.heldForHuman ?? []).length > 0) return true;
+type HoldFields = 'labels' | 'labelsUnreadable' | 'heldForHuman' | 'heldForHumanMissing';
+
+export function hasHumanHold(ticket: Pick<WorkbenchTicket, HoldFields>): boolean {
+  if (ticket.heldForHumanMissing === true || (ticket.heldForHuman ?? []).length > 0) return true;
   return ticket.labelsUnreadable === true || !Array.isArray(ticket.labels) || ticket.labels.some((label) => HUMAN_HELD_LABELS.includes(label.trim().toLowerCase()));
 }
 
@@ -22,6 +24,6 @@ export function hasTrustedText({ createdBy, textEditedBy, textEditedByAuthentica
   return textEditedByAuthenticated === true && textEditedBy !== undefined && (textEditedBy === createdBy || TRUSTED_START_CREATORS.includes(textEditedBy));
 }
 
-export function isTrustedCreatorStart(ticket: Pick<WorkbenchTicket, 'createdBy' | 'createdByAuthenticated' | 'labels' | 'labelsUnreadable' | 'projectId' | 'heldForHuman'>): boolean {
+export function isTrustedCreatorStart(ticket: Pick<WorkbenchTicket, 'createdBy' | 'createdByAuthenticated' | 'projectId' | HoldFields>): boolean {
   return hasTrustedCreator(ticket) && !hasHumanHold(ticket);
 }

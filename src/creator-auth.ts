@@ -91,7 +91,7 @@ export function createAuthCutoverSource(opts: AuthCutoverSourceOptions): () => P
     if (lastFailure !== reason) opts.onReadFailure?.(reason);
     lastFailure = reason;
     readAt = now();
-    current = lastSeen ?? (reason === 'absent' ? NO_CUTOVER : UNKNOWN_CUTOVER);
+    current = lastSeen ?? UNKNOWN_CUTOVER;
     return current;
   }
 

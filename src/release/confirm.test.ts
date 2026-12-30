@@ -9,7 +9,7 @@ import type { ConfirmDeps, Judgement } from './confirm.js';
 import type { ReleaseRow } from './store.js';
 
 const TASK = {
-  project_id: 'bullpen', title: 'Show the total', description: '', acceptance: '', work_type: 'planned', labels: [], status: 'blocked', version: 3,
+  project_id: 'bullpen', title: 'Show the total', description: '', acceptance: '', work_type: 'planned', labels: [], held_for_human: [], status: 'blocked', version: 3,
   created_by: 'human', created_by_authenticated: true, text_edited_by: 'human', text_edited_by_authenticated: true, events: [],
   blocker: { cause: 'dependency', reason: '', resolution: { owner: 'agent', action: 'ships with next self-deploy' } },
 };
