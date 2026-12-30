@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { saveAttemptAgentRun } from '../../store/run-state.js';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
+import { DEFAULT_LIVE_OVERRIDE_DEPS, handleLiveOverrideCommand } from '../../live-override-command.js';
+import { Redactor } from '../../store/redact.js';
 import { writeLiveOverride } from '../../store/live-overrides.js';
 import { insertAgentRun, recordAgentRunLost, saveAgentRunTarget } from '../../store/agent-runs.js';
 import { BECKWITH_SECRETS, DONE_RESULT, makeHarness, QUEUE_DISPATCH, SECRETS, TICKET_ID } from '../supervisor-harness.test.js';
@@ -72,6 +74,10 @@ function busy(count: number): (h: Harness) => void {
   };
 }
 
+function runLimit(h: Harness, command: string): void {
+  handleLiveOverrideCommand(h.db, new Redactor(), command, DEFAULT_LIVE_OVERRIDE_DEPS);
+}
+
 test('BULLPEN-657: a research or proposal ticket in sprint goes to beckwith with its two secrets and nothing else', async (t) => {
   for (const workType of ['research', 'proposal']) {
     const { queued, local } = await dispatchResearch(t, { workType, prepare: busy(3) });
@@ -94,6 +100,7 @@ test('BULLPEN-657: a run that does not qualify for beckwith runs where it runs t
     ['unlisted project', { options: { beckwithProjects: ['other'] } }],
     ['nothing listed', { options: { beckwithProjects: undefined } }],
     ['four already there', { prepare: busy(4) }],
+    ['BULLPEN-828: at the limit /runlimit beckwith set', { prepare: (h) => { busy(2)(h); runLimit(h, '/runlimit beckwith 2'); } }],
     ['no beckwith claude secret', { options: { missingSecrets: ['claude-oauth-token-beckwith'] } }],
     ['no beckwith github secret', { options: { missingSecrets: ['github-token-beckwith'] } }],
     ['beckwith cannot start containers', { prepare: (h) => { busy(1)(h); recordAgentRunLost(h.db, 'busy-0', 'no container started'); } }],

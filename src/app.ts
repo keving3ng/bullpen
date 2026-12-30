@@ -864,6 +864,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   });
 
   const now = (): Date => new Date();
+  const liveOverrides = { limits: config.runLimits, tz: config.tz, now, beckwithConfigured: beckwithNames.size > 0 };
   const policies = secretPolicies(config.canaryMaxAgeDays);
   const secretsDue = createSecretsDue({ db, redactor, tz: config.tz, now, secrets, writes: config.rotationWrites, policies });
   const releaseJob = createReleaseJob({
@@ -1231,7 +1232,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     }, ticket),
   });
   const typedStart = createTypedStartHandler({ db, now, tap: handleTriageTap, notify: (notice) => notifier.notify(notice) });
-  const routeMessage = createOwnerMessageRouter({ db, redactor, leon, notifier, leonNoticesIn: leonNotify.noticesIn, publishBlogPost, holds: { tz: config.tz, now, lookupTicket: workbenchTicketLookup(leonWorkbench) }, web: { publicUrl: config.publicUrl, now }, failover: { caps: config.failoverCaps, tz: config.tz, now }, liveOverrides: { limits: config.runLimits, tz: config.tz, now }, lessons: { projects: config.projects, now }, typing, ticketAnswers, typedStart, ...(releaseJob === undefined ? {} : { releaseNow: (request) => releaseJob.requestNow(request) }) });
+  const routeMessage = createOwnerMessageRouter({ db, redactor, leon, notifier, leonNoticesIn: leonNotify.noticesIn, publishBlogPost, holds: { tz: config.tz, now, lookupTicket: workbenchTicketLookup(leonWorkbench) }, web: { publicUrl: config.publicUrl, now }, failover: { caps: config.failoverCaps, tz: config.tz, now }, liveOverrides, lessons: { projects: config.projects, now }, typing, ticketAnswers, typedStart, ...(releaseJob === undefined ? {} : { releaseNow: (request) => releaseJob.requestNow(request) }) });
 
   const capture = createCaptureHandler({
     isProtected: isProtectedProject,
@@ -1429,7 +1430,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     activeRuns: () => supervisor.activeRuns(),
     usage: () => pacer.status(),
     apiCredit: () => tierSpend(db, config.failoverCaps, 'anthropic', now(), config.tz),
-    liveSettings: () => liveOverrideStatus(db, { limits: config.runLimits, tz: config.tz, now }),
+    liveSettings: () => liveOverrideStatus(db, liveOverrides),
     serviceKeys: [...healthUrlByService.keys()],
     tz: config.tz,
     ticketStatus: (ticket, recent) => (recent ? recentTickets : olderTickets).statusOf(ticket),

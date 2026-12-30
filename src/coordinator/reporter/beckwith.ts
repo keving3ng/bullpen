@@ -3,7 +3,7 @@ import { deliveryModeOf, githubTokenSecretOf } from '../../config.js';
 import type { GithubTokenSecretName, ProjectConfig } from '../../config.js';
 import { errorMessage } from '../../errors.js';
 import { countActiveAgentRunsOfTarget, countRunningRunsOfTarget } from '../../store/agent-runs.js';
-import { isSprintNow } from '../../usage/live-limits.js';
+import { isSprintNow, liveBeckwithRunLimit } from '../../usage/live-limits.js';
 import { BECKWITH_REVIEWED_PROJECT_NAMES } from './beckwith-projects.js';
 import { isBackingOff } from './container-hold.js';
 import type { Job } from './contract.js';
@@ -11,7 +11,6 @@ import { BECKWITH } from './launchers.js';
 import type { RemoteRuntime } from './remote-attempt.js';
 
 const POLL_FRESH_MS = 60_000;
-const MAX_ACTIVE_RUNS = 4;
 const REPORT_WORK_TYPES: ReadonlySet<string> = new Set(['research', 'proposal']);
 const CODE_WORK_TYPES: ReadonlySet<string> = new Set(['planned', 'experimental']);
 const CLAUDE_ENV = 'CLAUDE_CODE_OAUTH_TOKEN';
@@ -86,7 +85,7 @@ export class BeckwithPlacement {
     if (!isSprintNow(db, now) || isBackingOff(db, now, BECKWITH)) return false;
     const polledAtMs = runtime?.intake.readyPollAt?.(BECKWITH);
     if (polledAtMs === undefined || now.getTime() - polledAtMs > POLL_FRESH_MS) return false;
-    return Math.max(countRunningRunsOfTarget(db, BECKWITH), countActiveAgentRunsOfTarget(db, BECKWITH)) < MAX_ACTIVE_RUNS;
+    return Math.max(countRunningRunsOfTarget(db, BECKWITH), countActiveAgentRunsOfTarget(db, BECKWITH)) < liveBeckwithRunLimit(db);
   }
 
   private async secretsFor(project: ProjectConfig): Promise<BeckwithSecrets> {

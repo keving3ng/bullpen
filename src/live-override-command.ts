@@ -8,7 +8,7 @@ import type { LiveOverride, LiveOverrideName } from './store/live-overrides.js';
 import type { Redactor } from './store/redact.js';
 import { withDailyPace } from './usage/daily-pace.js';
 import { clockTime } from './usage/failover.js';
-import { areStartsPaused, isSprintNow } from './usage/live-limits.js';
+import { areStartsPaused, BECKWITH_MAX_RUNS, isSprintNow, liveBeckwithRunLimit } from './usage/live-limits.js';
 import { currentRunCeiling, DEFAULT_RUN_LIMITS, predictedRunCost } from './usage/pacer.js';
 import type { RunLimits } from './usage/pacer.js';
 import { latestReadings } from './usage/readings.js';
@@ -18,6 +18,7 @@ import { isWeeklyPaceTight } from './usage/weekly-pace.js';
 const AUTO = 'auto';
 const SPRINT_PATTERN = /^\/sprint(?: (on|off|auto))?$/;
 const RUN_LIMIT_PATTERN = /^\/runlimit(?: (.+))?$/;
+const BECKWITH_RUN_LIMIT_PATTERN = /^\/runlimit beckwith(?: (.+))?$/;
 const STARTS_PATTERN = /^\/(pause|resume)$/;
 const WHOLE_NUMBER_PATTERN = /^[1-9]\d*$/;
 const KEVIN_ACTOR = 'kevin';
@@ -29,15 +30,18 @@ export const STARTS_COMMAND_WORDS: readonly string[] = ['pause', 'resume'];
 export const STARTS_SYNTAX_REPLY = 'Type exactly /pause or /resume. Type /sprint to see the current state.';
 export const SPRINT_SYNTAX_REPLY = 'Type exactly /sprint on, /sprint off, /sprint auto or /sprint.';
 export const RUN_LIMIT_SYNTAX_REPLY = `Type exactly /runlimit <N> (N from 1 to ${MAX_RUN_LIMIT}), /runlimit auto or /runlimit, for example /runlimit 5.`;
+export const BECKWITH_RUN_LIMIT_SYNTAX_REPLY = `Type exactly /runlimit beckwith <N> (N from 1 to ${BECKWITH_MAX_RUNS}), /runlimit beckwith auto or /runlimit.`;
+const BECKWITH_RUN_LIMIT_REFUSAL = `Beckwith's launcher takes at most ${BECKWITH_MAX_RUNS} runs at once, so its run limit must be a whole number from 1 to ${BECKWITH_MAX_RUNS}, or auto; nothing changed.`;
 const RUN_LIMIT_REFUSAL = `The run limit must be a whole number from 1 to ${MAX_RUN_LIMIT}, or auto, for example /runlimit 5. Nothing changed.`;
 
 export interface LiveOverrideCommandDeps {
   limits: RunLimits;
   tz: string;
   now: () => Date;
+  beckwithConfigured: boolean;
 }
 
-export const DEFAULT_LIVE_OVERRIDE_DEPS: LiveOverrideCommandDeps = { limits: DEFAULT_RUN_LIMITS, tz: DEFAULT_TZ, now: () => new Date() };
+export const DEFAULT_LIVE_OVERRIDE_DEPS: LiveOverrideCommandDeps = { limits: DEFAULT_RUN_LIMITS, tz: DEFAULT_TZ, now: () => new Date(), beckwithConfigured: false };
 
 function onOff(on: boolean): 'on' | 'off' {
   return on ? 'on' : 'off';
@@ -63,11 +67,16 @@ function weeklyPaceStatus(db: DatabaseSync, now: Date, tz: string): string {
   return isWeeklyPaceTight(readings, now, false, weeklyRunCost) ? ' The weekly pace holds back P2 and P3 starts now, whatever the run limit.' : '';
 }
 
+function runLimitStatus(db: DatabaseSync, now: Date, deps: LiveOverrideCommandDeps): string {
+  const jonas = `${currentRunCeiling(db, now, deps.limits)} (${origin(readLiveOverride(db, 'run_limit'), deps.tz)})`;
+  if (!deps.beckwithConfigured) return `Run limit is ${jonas}.`;
+  return `Run limit on Jonas is ${jonas}. Run limit on beckwith is ${liveBeckwithRunLimit(db)} (${origin(readLiveOverride(db, 'beckwith_run_limit'), deps.tz)}).`;
+}
+
 export function liveOverrideStatus(db: DatabaseSync, deps: LiveOverrideCommandDeps): string {
   const now = deps.now();
   const sprint = `Sprint mode is ${onOff(isSprintNow(db, now))} (${origin(readLiveOverride(db, 'sprint'), deps.tz)}).`;
-  const runLimit = `Run limit is ${currentRunCeiling(db, now, deps.limits)} (${origin(readLiveOverride(db, 'run_limit'), deps.tz)}).`;
-  return `${sprint} ${runLimit} ${startsStatus(db, deps.tz)}${weeklyPaceStatus(db, now, deps.tz)}`;
+  return `${sprint} ${runLimitStatus(db, now, deps)} ${startsStatus(db, deps.tz)}${weeklyPaceStatus(db, now, deps.tz)}`;
 }
 
 interface OverrideChange {
@@ -112,6 +121,11 @@ function setRunLimit(db: DatabaseSync, redactor: Redactor, wanted: number | type
   storeAndLog(db, redactor, { name: 'run_limit', value, old: currentRunCeiling(db, now, deps.limits), wanted }, now);
 }
 
+function setBeckwithRunLimit(db: DatabaseSync, redactor: Redactor, wanted: number | typeof AUTO, now: Date): void {
+  const value = wanted === AUTO ? undefined : wanted;
+  storeAndLog(db, redactor, { name: 'beckwith_run_limit', value, old: liveBeckwithRunLimit(db), wanted }, now);
+}
+
 function pausedOrRunning(paused: boolean): 'paused' | 'running' {
   return paused ? 'paused' : 'running';
 }
@@ -124,11 +138,19 @@ function isSprintSetting(word: string | undefined): word is SprintSetting {
   return word === 'on' || word === 'off' || word === AUTO;
 }
 
-function parseRunLimit(text: string): number | typeof AUTO | undefined {
+function parseRunLimit(text: string, max: number): number | typeof AUTO | undefined {
   if (text === AUTO) return AUTO;
   if (!WHOLE_NUMBER_PATTERN.test(text)) return undefined;
   const limit = Number(text);
-  return limit <= MAX_RUN_LIMIT ? limit : undefined;
+  return limit <= max ? limit : undefined;
+}
+
+function handleBeckwithRunLimit(db: DatabaseSync, redactor: Redactor, wanted: string | undefined, deps: LiveOverrideCommandDeps): string {
+  if (wanted === undefined) return liveOverrideStatus(db, deps);
+  const limit = parseRunLimit(wanted, BECKWITH_MAX_RUNS);
+  if (limit === undefined) return BECKWITH_RUN_LIMIT_REFUSAL;
+  setBeckwithRunLimit(db, redactor, limit, deps.now());
+  return liveOverrideStatus(db, deps);
 }
 
 export function handleLiveOverrideCommand(db: DatabaseSync, redactor: Redactor, text: string, deps: LiveOverrideCommandDeps): string | undefined {
@@ -137,6 +159,8 @@ export function handleLiveOverrideCommand(db: DatabaseSync, redactor: Redactor, 
     setStartsPaused(db, redactor, starts[1] === 'pause', deps.now());
     return liveOverrideStatus(db, deps);
   }
+  const beckwith = BECKWITH_RUN_LIMIT_PATTERN.exec(text);
+  if (beckwith !== null) return handleBeckwithRunLimit(db, redactor, beckwith[1], deps);
   const sprint = SPRINT_PATTERN.exec(text);
   const runLimit = RUN_LIMIT_PATTERN.exec(text);
   if (sprint === null && runLimit === null) return undefined;
@@ -144,7 +168,7 @@ export function handleLiveOverrideCommand(db: DatabaseSync, redactor: Redactor, 
   if (isSprintSetting(wantedSprint)) setSprint(db, redactor, wantedSprint, deps.now());
   const wantedLimit = runLimit?.[1];
   if (wantedLimit !== undefined) {
-    const limit = parseRunLimit(wantedLimit);
+    const limit = parseRunLimit(wantedLimit, MAX_RUN_LIMIT);
     if (limit === undefined) return RUN_LIMIT_REFUSAL;
     setRunLimit(db, redactor, limit, deps);
   }

@@ -8,7 +8,7 @@ const LOCK_WAIT_MS = 5000;
 const DB_SIDE_FILE_SUFFIXES = ['', '-wal', '-shm'];
 
 const LIVE_OVERRIDES_TABLE = `CREATE TABLE IF NOT EXISTS live_overrides (
-  name TEXT PRIMARY KEY CHECK(name IN ('sprint', 'run_limit', 'starts_paused')),
+  name TEXT PRIMARY KEY CHECK(name IN ('sprint', 'run_limit', 'beckwith_run_limit', 'starts_paused')),
   value INTEGER NOT NULL,
   set_by TEXT NOT NULL,
   set_at TEXT NOT NULL
@@ -792,15 +792,15 @@ function rollbackAndRethrow(db: DatabaseSync, cause: unknown): never {
   throw cause;
 }
 
-function allowStartsPausedOverride(db: DatabaseSync): void {
+function widenLiveOverrideNames(db: DatabaseSync): void {
   const table = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'live_overrides'").get();
-  if (table === undefined || String(table['sql']).includes("'starts_paused'")) return;
+  if (table === undefined || String(table['sql']).includes("'beckwith_run_limit'")) return;
   db.exec('BEGIN IMMEDIATE');
   try {
-    db.exec(`ALTER TABLE live_overrides RENAME TO live_overrides_before_429;
+    db.exec(`ALTER TABLE live_overrides RENAME TO live_overrides_narrow;
       ${LIVE_OVERRIDES_TABLE}
-      INSERT INTO live_overrides (name, value, set_by, set_at) SELECT name, value, set_by, set_at FROM live_overrides_before_429;
-      DROP TABLE live_overrides_before_429;`);
+      INSERT INTO live_overrides (name, value, set_by, set_at) SELECT name, value, set_by, set_at FROM live_overrides_narrow;
+      DROP TABLE live_overrides_narrow;`);
     db.exec('COMMIT');
   } catch (error) {
     rollbackAndRethrow(db, error);
@@ -923,7 +923,7 @@ export function openDatabase(path: string): DatabaseSync {
   addMissingColumns(db);
   db.exec(FILL_RECORDED_SERVERS);
   relaxUsageRows(db);
-  allowStartsPausedOverride(db);
+  widenLiveOverrideNames(db);
   if (path !== MEMORY_DB) restrictDbFiles(path);
   return db;
 }

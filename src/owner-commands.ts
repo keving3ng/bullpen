@@ -8,7 +8,7 @@ import type { FailoverCommandDeps } from './failover-command.js';
 import { getDirective, setDirectiveActive, setDirectiveUrgent } from './directives.js';
 import { FACTORY_SYNTAX_REPLY, handleFactoryCommand } from './factory/switch.js';
 import { handleHoldCommand, HOLD_SYNTAX_REPLY } from './hold-command.js';
-import { RUN_LIMIT_COMMAND_WORD, RUN_LIMIT_SYNTAX_REPLY, SPRINT_COMMAND_WORD, SPRINT_SYNTAX_REPLY, STARTS_COMMAND_WORDS, STARTS_SYNTAX_REPLY } from './live-override-command.js';
+import { BECKWITH_RUN_LIMIT_SYNTAX_REPLY, RUN_LIMIT_COMMAND_WORD, RUN_LIMIT_SYNTAX_REPLY, SPRINT_COMMAND_WORD, SPRINT_SYNTAX_REPLY, STARTS_COMMAND_WORDS, STARTS_SYNTAX_REPLY } from './live-override-command.js';
 import { PLAN_COMMAND_WORD, PLAN_SYNTAX_REPLY } from './plan-command.js';
 import { handlePushMuteCommand, PUSH_MUTE_COMMAND_WORDS, PUSH_MUTE_SYNTAX_REPLY } from './push-mute-command.js';
 import { SHIP_COMMAND_WORD, SHIP_SYNTAX_REPLY } from './ship-command.js';
@@ -63,6 +63,10 @@ function parseCommand(text: string): { command: Command; digits: string } | unde
   return undefined;
 }
 
+function runLimitSyntaxReply(text: string): string {
+  return /beckwith/i.test(text) ? BECKWITH_RUN_LIMIT_SYNTAX_REPLY : RUN_LIMIT_SYNTAX_REPLY;
+}
+
 function nearMissReply(text: string): string | undefined {
   const word = NEAR_MISS_PATTERN.exec(text)?.[1];
   if (word === undefined) return undefined;
@@ -77,7 +81,7 @@ function nearMissReply(text: string): string | undefined {
   if (PUSH_MUTE_COMMAND_WORDS.includes(lower)) return PUSH_MUTE_SYNTAX_REPLY;
   if (lower === SHIP_COMMAND_WORD) return SHIP_SYNTAX_REPLY;
   if (lower === SPRINT_COMMAND_WORD) return SPRINT_SYNTAX_REPLY;
-  if (lower === RUN_LIMIT_COMMAND_WORD) return RUN_LIMIT_SYNTAX_REPLY;
+  if (lower === RUN_LIMIT_COMMAND_WORD) return runLimitSyntaxReply(text);
   if (STARTS_COMMAND_WORDS.includes(lower)) return STARTS_SYNTAX_REPLY;
   if (lower === PLAN_COMMAND_WORD) return PLAN_SYNTAX_REPLY;
   return SYNTAX_REPLY;

@@ -108,12 +108,13 @@ function askAboutOutsideTicket(db: DatabaseSync, ticket: string): number {
 test('BULLPEN-428: in the built app, Kevin\'s typed /runlimit sets the override and the next dispatch obeys it', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-app-'));
   const outside = fakeOutside();
-  const config = loadConfig({
+  const loaded = loadConfig({
     WORKBENCH_URL: 'http://workbench.test', KEG_URL: 'http://keg.test', BAO_ADDR: 'http://bao.test', BAO_ROLE_ID: 'role-id',
     BAO_SECRET_ID_FILE: '/unused', TELEGRAM_OWNER_ID: String(OWNER), BULLPEN_GIT_NAME: 'Test Committer', BULLPEN_GIT_EMAIL: 'committer@example.invalid',
     BULLPEN_PUBLIC_URL: 'https://bullpen.example.test', BULLPEN_DATA_DIR: dataDir, BULLPEN_HEALING: 'off', BULLPEN_CREDENTIAL_PROBE: 'off',
     BULLPEN_DAYTIME_MAX_RUNS: '2', BULLPEN_SPRINT_MAX_RUNS: '2',
   }, PROJECTS);
+  const config = { ...loaded, beckwithProjects: ['sample-lib'], agentBind: '127.0.0.1', agentSources: ['127.0.0.1'], agentPort: 0 };
   let app: App | undefined;
   let db: DatabaseSync | undefined;
   try {
@@ -142,10 +143,10 @@ test('BULLPEN-428: in the built app, Kevin\'s typed /runlimit sets the override 
     await replyTo(tapStartNow('LIB-1', db), /^LIB-1 was not started now: human_only\./);
     updateId += 1;
     outside.deliver({ update_id: updateId, ...type(STRANGER, '/runlimit 16') });
-    await replyTo(type(OWNER, '/runlimit'), /Run limit is 2 \(auto\)\. Automatic starts are running\.$/);
-    await replyTo(type(OWNER, '/runlimit 1'), /Run limit is 1 \(set by kevin /);
+    await replyTo(type(OWNER, '/runlimit'), /Run limit on Jonas is 2 \(auto\)\. Run limit on beckwith is 4 \(auto\)\. Automatic starts are running\.$/);
+    await replyTo(type(OWNER, '/runlimit 1'), /Run limit on Jonas is 1 \(set by kevin /);
     await replyTo(tapStartNow('LIB-2', db), /^LIB-2 was not started now: repo_busy\./);
-    await replyTo(type(OWNER, '/runlimit auto'), /Run limit is 2 \(auto\)\. Automatic starts are running\.$/);
+    await replyTo(type(OWNER, '/runlimit auto'), /Run limit on Jonas is 2 \(auto\)\. Run limit on beckwith is 4 \(auto\)\. Automatic starts are running\.$/);
     await replyTo(tapStartNow('LIB-3', db), /^LIB-3 was not started now: human_only\./);
     await replyTo({ callback_query: { id: 'tap', from: { id: OWNER }, data: 'hk:999:yes', message: { message_id: 999, chat: { type: 'private' } } } }, /^That button does not match any housekeeping list\./);
     assert.equal(listJobs(db, false).find((job) => job.name === 'housekeeping-merged-branches')?.schedule, 'days mon 10:00');
