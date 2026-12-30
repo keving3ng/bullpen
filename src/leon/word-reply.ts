@@ -52,7 +52,7 @@ export function wordAskOf(db: DatabaseSync, eventId: number): WordAsk | undefine
 }
 
 function shownAt(db: DatabaseSync, eventId: number, messageId?: number): string | undefined {
-  const notice = db.prepare('SELECT MAX(ts) AS ts FROM notices WHERE sent = 1 AND (ref = ? OR message_id = ?)').get(`ask:${eventId}`, messageId ?? null);
+  const notice = db.prepare('SELECT MAX(ts) AS ts FROM notices WHERE sent = 1 AND (ref = ? OR (message_id = ? AND topic IS NULL))').get(`ask:${eventId}`, messageId ?? null);
   if (typeof notice?.['ts'] === 'string') return notice['ts'];
   const event = db.prepare('SELECT ts FROM events WHERE id = ?').get(eventId);
   return event === undefined ? undefined : String(event['ts']);
@@ -77,7 +77,7 @@ export function saidLeaveIt(db: DatabaseSync, eventId: number): boolean {
   return db.prepare("SELECT 1 AS hit FROM events WHERE kind = 'answer' AND json_extract(payload, '$.askEventId') = ? AND json_extract(payload, '$.optionIndex') = 1 LIMIT 1").get(eventId) !== undefined;
 }
 
-export function isOldTap(db: DatabaseSync, eventId: number, now: Date, messageId: number): boolean {
+export function isOldTap(db: DatabaseSync, eventId: number, now: Date, messageId: number | undefined): boolean {
   return !isRecent(db, eventId, now, messageId);
 }
 

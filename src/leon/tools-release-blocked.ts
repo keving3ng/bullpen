@@ -55,6 +55,7 @@ export function buildReleaseBlockedTool(deps: LeonToolDeps): SdkMcpToolDefinitio
       }
       const state = await deps.workbench.getTicketState(input.id);
       const id = state.ticket.id;
+      if (confirmed && (state.blocker?.reason ?? '') !== blockedBy) return refuse(id, 'blocker_changed', `refused: what blocks ${id} changed while releasing it; call again`);
       const refusal = releaseRefusal(state, deps.projects);
       if (refusal !== undefined) return refuse(id, refusal, `refused: ${id} stays as it is: ${refusal}`);
       const said = kevinAnswerOf(deps.redactor, origin, words);
