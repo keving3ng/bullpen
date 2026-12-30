@@ -89,6 +89,7 @@ function harness(macReportedThrough: string, ideas: Array<Record<string, unknown
     createDocument: async (input) => ({ id: `DOC-${docs.push(input)}`, version: 1, revision: 1 }),
     submitDocument: () => Promise.reject(new Error('this report needs no review')),
     readDocument: () => Promise.reject(new Error('this report needs no review')),
+    digest: { add: () => Promise.reject(new Error('this report is not published')) },
   }, [report]);
   return { docs, options, prompts, run: () => runner(JOB, TUE_0200) };
 }

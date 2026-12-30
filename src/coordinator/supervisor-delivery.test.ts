@@ -456,6 +456,7 @@ test('BULLPEN-427, BULLPEN-583: finished Bullpen work parks on its commit, and g
     ['BULLPEN-480: a short hash of a commit on main is expanded', { short: true, expected: 'parked' }],
     ['the commit is not on main', { onMain: false, expected: 'plain' }],
     ['a proposal for Kevin is left', { tickets: [TICKET_ID], closable: [TICKET_ID], shipped: [mine], extra: { proposal: { path: 'docs/x.md', title: 'X' } }, expected: 'plain' }],
+    ['BULLPEN-782: an overtaken proposal leaves nothing', { extra: { proposal: { path: 'docs/x.md', title: 'X', overtaken: 'T-9 removed the limit' } }, expected: 'parked' }],
     ['steps that cannot be read are left', { tickets: [TICKET_ID], closable: [TICKET_ID], shipped: [mine], extra: { user_action: ['step'] }, expected: 'plain' }],
   ];
   for (const [name, options] of cases) {

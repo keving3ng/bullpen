@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { CreateDocumentInput, WorkbenchClient, WorkbenchDocumentRef, WorkbenchDocumentState } from '../clients/workbench.js';
+import type { DocumentDigest } from '../documents/digest.js';
 import { errorMessage } from '../errors.js';
 import { markLessonsReported } from '../lessons/propose.js';
 import { latestFireAtOrBefore, localParts, nextLocalTime, parseSchedule } from '../scheduler/schedule.js';
@@ -23,15 +24,16 @@ export interface ReportUsage {
   tokens: number;
 }
 
-export interface ReportReview {
+export interface ReportSubmission {
   lessons: number[];
+  routine: boolean;
 }
 
 export interface ReportDraft {
   content: string;
   findings: number;
   commit(docId: string): void;
-  review?: ReportReview;
+  submission?: ReportSubmission;
 }
 
 export interface WeeklyReport {
@@ -50,6 +52,7 @@ export interface ReportRunnerDeps {
   createDocument: (input: CreateDocumentInput) => Promise<WorkbenchDocumentRef>;
   submitDocument: WorkbenchClient['submitDocument'];
   readDocument: (id: string) => Promise<WorkbenchDocumentState>;
+  digest: DocumentDigest;
 }
 
 type ReportStatus = 'started' | 'deferred' | 'failed' | 'ok' | 'submitted' | 'late' | 'failed_notice' | 'gave_up';
@@ -68,9 +71,9 @@ interface ReportRecord {
   reason: string | undefined;
 }
 
-interface OwedReview {
+interface OwedSubmission {
   docId: string;
-  review: ReportReview;
+  submission: ReportSubmission;
 }
 
 function dayOf(at: Date): string {
@@ -106,33 +109,34 @@ function record({ deps, report, week }: ReportWeek, status: ReportStatus, extra:
   });
 }
 
-function owedReview({ deps, report, week }: ReportWeek): OwedReview | undefined {
+function owedSubmission({ deps, report, week }: ReportWeek): OwedSubmission | undefined {
   const row = deps.db
     .prepare(
-      "SELECT json_extract(payload, '$.docId') AS docId, json_extract(payload, '$.review') AS review FROM events "
+      "SELECT json_extract(payload, '$.docId') AS docId, json_extract(payload, '$.submission') AS submission FROM events "
         + "WHERE kind = 'report' AND json_extract(payload, '$.report') = ? AND json_extract(payload, '$.week') = ? "
-        + "AND json_extract(payload, '$.status') = 'ok' AND json_extract(payload, '$.review') IS NOT NULL ORDER BY id DESC LIMIT 1",
+        + "AND json_extract(payload, '$.status') = 'ok' AND json_extract(payload, '$.submission') IS NOT NULL ORDER BY id DESC LIMIT 1",
     )
     .get(report.name, week);
-  return row === undefined ? undefined : { docId: String(row['docId']), review: JSON.parse(String(row['review'])) as ReportReview };
+  return row === undefined ? undefined : { docId: String(row['docId']), submission: JSON.parse(String(row['submission'])) as ReportSubmission };
 }
 
-async function submitForReview(run: ReportWeek, doc: WorkbenchDocumentRef, review: ReportReview): Promise<void> {
-  await run.deps.submitDocument(doc.id, doc.version, doc.revision, { routine: false });
-  settleReview(run, doc.id, review);
+async function submitReport(run: ReportWeek, doc: WorkbenchDocumentRef, submission: ReportSubmission): Promise<void> {
+  await run.deps.submitDocument(doc.id, doc.version, doc.revision, { routine: submission.routine });
+  await settleSubmission(run, doc.id, submission);
 }
 
-function settleReview(run: ReportWeek, docId: string, review: ReportReview): void {
+async function settleSubmission(run: ReportWeek, docId: string, submission: ReportSubmission): Promise<void> {
+  if (submission.routine) await run.deps.digest.add({ docId, projectId: REPORT_PROJECT, title: run.title });
   inTransaction(run.deps.db, () => {
-    markLessonsReported(run.deps.db, review.lessons, run.deps.now());
+    markLessonsReported(run.deps.db, submission.lessons, run.deps.now());
     record(run, 'submitted', { docId });
   });
 }
 
-async function retryReview(run: ReportWeek, { docId, review }: OwedReview): Promise<void> {
+async function retrySubmission(run: ReportWeek, { docId, submission }: OwedSubmission): Promise<void> {
   const doc = await run.deps.readDocument(docId);
-  if (doc.status === DRAFT_STATUS) await submitForReview(run, doc, review);
-  else settleReview(run, docId, review);
+  if (doc.status === DRAFT_STATUS) await submitReport(run, doc, submission);
+  else await settleSubmission(run, docId, submission);
 }
 
 async function saveNotice(run: ReportWeek, problem: 'late' | 'failed', reason: string): Promise<void> {
@@ -164,33 +168,33 @@ async function publish(run: ReportWeek): Promise<() => Promise<void>> {
   const content = run.deps.redactor.redact(`# ${run.title}\n\n${draft.content}`);
   const doc = await run.deps.createDocument({ projectId: REPORT_PROJECT, kind: 'proposal', title: run.title, content });
   inTransaction(run.deps.db, () => {
-    record(run, 'ok', { docId: doc.id, findings: draft.findings, tokens: usage.tokens, review: draft.review });
+    record(run, 'ok', { docId: doc.id, findings: draft.findings, tokens: usage.tokens, submission: draft.submission });
     draft.commit(doc.id);
   });
   return async () => {
-    if (draft.review !== undefined) await submitForReview(run, doc, draft.review);
+    if (draft.submission !== undefined) await submitReport(run, doc, draft.submission);
   };
 }
 
 async function attempt(run: ReportWeek, attempts: number): Promise<JobRunResult> {
   record(run, 'started');
-  let requestReview: () => Promise<void>;
+  let submit: () => Promise<void>;
   try {
-    requestReview = await publish(run);
+    submit = await publish(run);
   } catch (error) {
     record(run, 'failed', { reason: errorMessage(error) });
     await afterFailure(run, attempts + 1, errorMessage(error));
     throw error;
   }
-  await requestReview();
+  await submit();
   return 'ok';
 }
 
 async function runReportWeek(run: ReportWeek): Promise<JobRunResult> {
   const records = recordsOf(run);
-  const owed = records.some((entry) => entry.status === 'submitted') ? undefined : owedReview(run);
+  const owed = records.some((entry) => entry.status === 'submitted') ? undefined : owedSubmission(run);
   if (owed !== undefined) {
-    await retryReview(run, owed);
+    await retrySubmission(run, owed);
     return 'ok';
   }
   if (records.some((entry) => entry.status === 'ok' || entry.status === 'gave_up')) return { skipped: 'already_settled' };

@@ -2755,7 +2755,9 @@ access, public or launch, product direction, or a standing approval (`src/docume
 unknown value goes to review. BULLPEN-483: the document names its ticket (`task_id`, with the run's claim token), so
 Workbench can apply its own security check. A document always goes to review when its ticket has a `security` or
 `security-core` label, when the labels could not be read, or when Workbench refuses the link or the `routine` submit
-(the `proposal` event then has `notLinked` or `routineRefused`). The self-audit uses the same rule on its findings (see "Self-audit").
+(the `proposal` event then has `notLinked` or `routineRefused`). A result with `proposal.overtaken` (one line saying what
+other work settled the question) files no document: the ticket gets that line instead (BULLPEN-782). BENCH-325 will make
+every document publish on submit; the choice between review and `routine` is removed then. The self-audit uses the same rule on its findings (see "Self-audit").
 
 **Digest.** Each document published this way is listed in one Bullpen document, "Bullpen digest: documents published
 without review" (project `bullpen`, agent `bullpen-proposals`, newest 100), updated in place and published without
@@ -2765,7 +2767,7 @@ event (stage `document digest`) and the next published document writes the full 
 
 - Only a regular Markdown file under `docs/` (plain path segments, no symlink or submodule), at most 256 KiB.
 - The same file content (git blob) is filed once per project; a rerun with an unchanged doc files nothing.
-- Outcome: a `proposal` event (`filed`, `already_filed` or `failed`) and one line appended to the run's done
+- Outcome: a `proposal` event (`filed`, `already_filed`, `overtaken` or `failed`) and one line appended to the run's done
   summary or block reason. A failure never lets the ticket close as done (BULLPEN-772): the work is still delivered
   (pull request, live check, deploy), then the ticket is blocked with "file the document", after a restart too. A
   ticket that waits for a release is handed to Leon instead, so the release does not close it.
@@ -2800,7 +2802,8 @@ how to build it) passed to `createReportRunner`; a second report adds a definiti
   redacted; a commit's diff only if it is on `origin/main`). At most 3 findings; one with no real evidence id is
   dropped. Saved in project `bullpen`. It ends with `## Your choices`: one line per finding with no agreed fix, per
   urgent ticket held for him and per newly proven lesson. It is submitted for Kevin's review when one of those findings has a
-  decision or none stated, is about security, or a lesson is newly proven (the BULLPEN-299 rule). Findings use the
+  decision or none stated, or is about security (the BULLPEN-299 rule). Otherwise it is published without review and
+  listed in the digest, also when it names a newly proven lesson (BULLPEN-782). Findings use the
   self-audit's catalogue (places and suspected cause in `audit_finding_details`), including verified fixes and lessons.
   No ticket is filed, except at once for a security hole, data loss or broken production.
 - `weekly-token-report`: code reads `GET /api/okr/spend` from Workbench (as agent `bullpen`) and writes every number:
@@ -2848,7 +2851,8 @@ It never creates directives, jobs or messages.
 
 It then files a Workbench **proposal document** naming each finding's ticket. The document is published without
 review and listed in the digest when every finding says `decision: none`; a finding with a decision or none stated,
-a finding in category `security`, or a newly proven lesson sends it to Kevin's review (BULLPEN-299).
+or a finding in category `security`, sends it to Kevin's review (BULLPEN-299). A newly proven lesson does not (BULLPEN-782):
+it reaches coordinators only when Kevin types `/lesson`, and `/lessons` keeps listing it.
 
 - Transcripts: every coordinator stream line is redacted and appended to `/data/transcripts/<run-id>.jsonl`
   (dir root 0700, files root 0600, opened with `O_NOFOLLOW`). A run's transcript stops at 5 MiB with a
@@ -2922,8 +2926,8 @@ words Kevin types. The model's text is evidence for Kevin and never reaches a co
    (known id, same wording or same evidence) is kept once and gains the evidence.
 2. **Proven.** Retros from two projects in the last 90 days. Memory notes are listed as support but never count: any
    coordinator of the same user can write them. A newly proven lesson is listed once in the report under
-   `## Repeated lessons` (that alone is reason to file a self-audit report), and that report is submitted for Kevin's
-   review. The patterns report marks it listed only after the submit succeeds; else the next report lists it again.
+   `## Repeated lessons` (that alone is reason to file a self-audit report), and that report goes to Kevin's
+   review only when a finding needs a decision (BULLPEN-782). The patterns report marks it listed only after the submit succeeds; else the next report lists it again.
    A failed submit is retried by the hourly job until the week ends: same document, no second model run (BULLPEN-664).
 3. **In use.** `/lesson <n>` shows the evidence, then `/lesson <n> use <your words>` puts those words in the prompts
    under `## Lessons from earlier runs`. At most 300 characters; refused if they repeat the model's text or look like a

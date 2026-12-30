@@ -639,6 +639,11 @@ function formatDuration(ms: number): string {
   return `${ms}ms`;
 }
 
+function withProposalNote(decision: Extract<Decision, { kind: 'done' | 'blocked' }>, note: string): Decision {
+  if (decision.kind === 'done') return { ...decision, result: { ...decision.result, summary: `${decision.result.summary}\n\n${note}` } };
+  return { ...decision, reason: `${decision.reason}\n${note}` };
+}
+
 export class Supervisor {
   private readonly active = new Map<string, ActiveRun>();
   private readonly presentation: Presentation;
@@ -1988,6 +1993,11 @@ export class Supervisor {
     run.proposal = undefined;
     this.saveFact(run, 'proposalTaken', true);
     if ((await run.lease.confirm()) === 'lost') return { kind: 'lost_claim' };
+    if (request.overtaken !== undefined) {
+      const reason = this.deps.redactor.redact(request.overtaken);
+      this.runEvent(run, 'proposal', { runId: run.runId, status: 'overtaken', path: request.path, reason });
+      return withProposalNote(decision, `Bullpen did not file ${request.path} in Workbench, because the proposal is overtaken: ${reason}`);
+    }
     let note: string;
     try {
       if (run.project.prototype !== undefined) throw new Error('a prototype repo is never read with Bullpen\'s GitHub token');
@@ -2016,8 +2026,7 @@ export class Supervisor {
       this.runEvent(run, 'proposal', { runId: run.runId, status: 'failed', path: request.path, message });
       return decision;
     }
-    if (decision.kind === 'done') return { ...decision, result: { ...decision.result, summary: `${decision.result.summary}\n\n${note}` } };
-    return { ...decision, reason: `${decision.reason}\n${note}` };
+    return withProposalNote(decision, note);
   }
 
   private proposalFiled(project: string, blob: string): boolean {

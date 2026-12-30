@@ -1025,6 +1025,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     createDocument: (input) => workbenchFor(AUDIT_AGENT).createDocument(input),
     submitDocument: (...submission) => workbenchFor(AUDIT_AGENT).submitDocument(...submission),
     readDocument: createWorkbenchDocumentReader({ baseUrl: config.workbenchUrl, agent: AUDIT_AGENT, fetch: deps.fetch, token: workbenchToken }),
+    digest: documentDigest,
   }, [tokenReport({
     query: reportQuery,
     readSpend: createWorkbenchSpendReader({ baseUrl: config.workbenchUrl, agent: 'bullpen', fetch: deps.fetch, token: workbenchToken }),

@@ -352,6 +352,24 @@ test('BULLPEN-772: a document that fails to file leaves the ticket blocked on it
   }
 });
 
+test('BULLPEN-782: a proposal its result calls overtaken files no document, and the ticket says why', async () => {
+  const overtaken = { ...PROPOSAL, overtaken: 'other work already removed the limit' };
+  const cases = [
+    ['done', DONE_RESULT, {}],
+    ['blocked', BLOCKED_RESULT, {}],
+    ['blocked', BLOCKED_RESULT, { overpourPrototype: 'films', overpourDeploy: { kind: 'push' }, coordUser: COORD_USER, prototypeCoordUser: PROTOTYPE_USER }],
+  ] as const;
+  for (const [status, result, options] of cases) {
+    const h = makeHarness({ fixture: 'stream-ok.jsonl', result: { ...result, proposal: overtaken }, ...options });
+    await dispatchAndWait(h);
+    assert.equal(h.proposalCalls.length, 0, status);
+    assert.deepEqual(h.wbCalls.filter((c) => c.method === 'createDocument' || c.method === 'submitDocument'), [], status);
+    assert.equal(patches(h).at(-1)?.['status'], status);
+    assert.match(JSON.stringify(h.wbCalls), /did not file docs\/specs\/idea\.md in Workbench, because the proposal is overtaken: other work already removed the limit/, status);
+    assert.deepEqual(h.events().filter((e) => e.kind === 'proposal').map((e) => e.payload['status']), ['overtaken'], status);
+  }
+});
+
 test('BULLPEN-182: a done result\'s before and after pictures are uploaded and shown in the ticket result; one that cannot be read is named', NEEDS_PICTURE_READER, async () => {
   const png = Buffer.from('\x89PNG\r\n\x1a\nbefore', 'latin1');
   const pictures = [{ path: 'before.png', caption: 'Before, phone' }, { path: 'after.png', caption: 'After, phone' }];

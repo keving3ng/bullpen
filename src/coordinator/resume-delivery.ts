@@ -187,7 +187,7 @@ async function liveRunOf(host: ResumeDeliveryHost, run: ResumedRun): Promise<Liv
 }
 
 function unfiledProposal(host: ResumeDeliveryHost, run: ResumedRun, delivered: Decision): Decision | undefined {
-  if (delivered.kind !== 'done' || delivered.result.proposal === undefined) return undefined;
+  if (delivered.kind !== 'done' || delivered.result.proposal === undefined || delivered.result.proposal.overtaken !== undefined) return undefined;
   const seen = host.db.prepare("SELECT 1 FROM events WHERE kind = 'proposal' AND json_extract(payload, '$.runId') = ?").get(run.runId);
   if (seen !== undefined) return undefined;
   const commit = delivered.result.evidence.commit ?? 'unknown';

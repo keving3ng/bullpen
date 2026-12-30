@@ -373,6 +373,15 @@ test('BULLPEN-526: a restarted run does not close done with its proposal unfiled
   assert.ok(h.ticketStates.get(TICKET_ID)?.status !== 'done' || h.wbCalls.some((c) => c.method === 'createDocument'));
 });
 
+test('BULLPEN-782: a restarted run whose proposal is overtaken does not ask for the document to be filed by hand', async () => {
+  const crash = crashPoint();
+  const proposal = { path: 'docs/x.md', title: 'X', overtaken: 'other work removed the limit' };
+  const h = deniedHarness({ result: { ...COMMITTED_RESULT, proposal }, onPushStarted: crash.halt, gitResult: landed });
+  await crashThen(h, crash.reached, () => undefined);
+  assert.equal(h.ticketStates.get(TICKET_ID)?.status, 'done');
+  assert.ok(h.wbCalls.every((c) => c.method !== 'createDocument'));
+});
+
 test('BULLPEN-526: a restart keeps the watch of a pull request URL with a trailing slash', async () => {
   const crash = crashPoint();
   const h = prHarness({ result: { ...PR_DONE_RESULT, evidence: { ...PR_DONE_RESULT.evidence, url: `${PR_URL}/` } }, onComment: crash.halt });

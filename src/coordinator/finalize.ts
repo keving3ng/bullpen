@@ -152,7 +152,8 @@ function withSteps(reason: string, userAction: string | undefined): string {
 }
 
 function hasOtherWorkLeft(result: CoordinatorResult): boolean {
-  return [result.proposal, result.choice, result.partly_unread].some((left) => left !== undefined);
+  const proposal = result.proposal?.overtaken === undefined ? result.proposal : undefined;
+  return [proposal, result.choice, result.partly_unread].some((left) => left !== undefined);
 }
 
 function resultsWaitOf(result: CoordinatorResult): ResultsWait | undefined {

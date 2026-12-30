@@ -327,7 +327,7 @@ async function draftReport(deps: PatternsDeps, session: PatternSession, window: 
     if (ticket !== undefined) observation.tickets = [...new Set([...observation.tickets, ticket])].sort();
   }
   const choices = choicesOf(plan, patterns, actions);
-  const needsReview = lessons.fresh.length > 0 || needsKevinsReview(choices.map((choice) => choice.decision));
+  const needsReview = needsKevinsReview(choices.map((choice) => choice.decision));
   return {
     content: render(db, { window, plan, patterns, actions, dropped: submission.findings.length - kept.length, coverage, lessons, staleLinks: session.staleLinks === true, choices }),
     findings: plan.observations.length,
@@ -339,7 +339,7 @@ async function draftReport(deps: PatternsDeps, session: PatternSession, window: 
       }
       retireSelfAuditOnceReplaced(db);
     },
-    ...(needsReview ? { review: { lessons: lessons.fresh } } : {}),
+    submission: { lessons: lessons.fresh, routine: !needsReview },
   };
 }
 

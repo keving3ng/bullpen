@@ -13,6 +13,7 @@ export const ProposalRequest = z.object({
   path: z.string().min(1).max(300),
   title: z.string().min(1).max(200),
   decision: z.enum(DOCUMENT_DECISIONS).optional().catch(undefined),
+  overtaken: z.string().trim().min(1).max(1000).optional(),
 });
 export type ProposalRequest = z.infer<typeof ProposalRequest>;
 

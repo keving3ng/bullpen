@@ -46,6 +46,7 @@ interface Harness {
   script: { calls: Call[]; fails: boolean };
   docs: CreateDocumentInput[];
   submitted: Array<[string, boolean]>;
+  digested: string[];
   submitFails: boolean;
   submitAnswerLost: boolean;
   projects: string[];
@@ -72,7 +73,7 @@ function harness(projects: ProjectConfig[] = [], gitLog = `abc1234 fix </untrust
   const transcriptsDir = join(mkdtempSync(join(tmpdir(), 'bullpen-report-')), 'transcripts');
   ensureTranscriptsDir(transcriptsDir);
   const h: Harness = {
-    db, clock: { now: TUE_0200 }, decisions: [], script: { calls: [], fails: false }, docs: [], submitted: [], submitFails: false, submitAnswerLost: false, projects: [], tickets: [], options: [], prompts: [], fixTickets: [], ticketsFail: false, outputs: [], eventId,
+    db, clock: { now: TUE_0200 }, decisions: [], script: { calls: [], fails: false }, docs: [], submitted: [], digested: [], submitFails: false, submitAnswerLost: false, projects: [], tickets: [], options: [], prompts: [], fixTickets: [], ticketsFail: false, outputs: [], eventId,
     run: async () => runner(JOB, h.clock.now),
   };
   const workbench = {
@@ -121,6 +122,7 @@ function harness(projects: ProjectConfig[] = [], gitLog = `abc1234 fix </untrust
     db, redactor, now: () => h.clock.now, activeRuns: () => 0, createDocument: (input) => workbench.createDocument(input),
     submitDocument: (...submission) => workbench.submitDocument(...submission),
     readDocument: async (id) => ({ id, version: 1, revision: 1, status: h.submitted.some(([submitted]) => submitted === id) ? 'submitted' : 'draft' }),
+    digest: { add: async ({ docId, projectId, title }) => { h.digested.push(`${projectId} ${docId} ${title}`); } },
     pacer: { admit: async () => h.decisions.shift() ?? { allow: true, band: 'overnight' } },
   }, [report]);
   return h;
@@ -174,7 +176,7 @@ test('BULLPEN-594: only a security hole, data loss or broken production files a 
   assert.match(h.docs[0]?.content ?? '', /\*\*Ticket:\*\* T-1 \(filed\), because this is a security hole/);
 });
 
-test('BULLPEN-624: the report ends with Kevin\'s choices and goes to review only when one of them needs a decision', async () => {
+test('BULLPEN-624, BULLPEN-782: the report ends with Kevin\'s choices, goes to review when one of them needs a decision, and is otherwise published and listed in the digest', async () => {
   const cases: Array<[string, Record<string, unknown> | undefined, RegExp, boolean]> = [
     ['no findings', undefined, /Nothing to decide this week\.$/, false],
     ['a fix with no other decision', { decision: 'none' }, /- \*\*Finding 1, Slow tests:\*\* fix it or leave it\? It needs no other decision from you\.$/, false],
@@ -191,7 +193,8 @@ test('BULLPEN-624: the report ends with Kevin\'s choices and goes to review only
     const choices = (h.docs[0]?.content ?? '').split('## Your choices\n\n')[1] ?? '';
     assert.match(choices, ending, name);
     assert.equal(choices.split('\n').length, 1, name);
-    assert.deepEqual(h.submitted, reviewed ? [['DOC-1', false]] : [], name);
+    assert.deepEqual(h.submitted, [['DOC-1', !reviewed]], name);
+    assert.deepEqual(h.digested, reviewed ? [] : [`bullpen DOC-1 ${TITLE}`], name);
   }
 });
 
@@ -256,7 +259,7 @@ test('BULLPEN-594: a secret that straddles the code size limit is redacted befor
   assert.ok(!(h.outputs[0] ?? '').includes(SECRET.slice(0, kept)));
 });
 
-test('BULLPEN-594: a report listing a newly proven lesson goes to Kevin for review, and the lesson stays unreported until the submit succeeds', async () => {
+test('BULLPEN-594: a report listing a newly proven lesson and no decision is published without review (BULLPEN-782), and the lesson stays unreported until the submit succeeds', async () => {
   const h = harness([], '', ['overpour', 'jem']);
   const retros = ['overpour', 'jem'].map((project) => appendEvent(h.db, new Redactor(), { actor: 'coordinator', kind: 'retro', project, payload: { note: 'slow install' } }));
   h.db.prepare("UPDATE events SET ts = '2027-01-02T00:00:00.000Z' WHERE kind = 'retro'").run();
@@ -270,20 +273,24 @@ test('BULLPEN-594: a report listing a newly proven lesson goes to Kevin for revi
   h.script.calls = [['submit_findings', { findings: [] }]];
   assert.equal(await h.run(), 'ok');
   assert.match(h.docs[1]?.content ?? '', /Installs are slow[\s\S]*## Your choices\n\n- \*\*Lesson 1:\*\* use it in your own words or drop it\?$/, 'BULLPEN-624');
-  assert.deepEqual(h.submitted, [['DOC-2', false]]);
+  assert.deepEqual(h.submitted, [['DOC-2', true]]);
   assert.notEqual(reported(), null);
 });
 
-test('bughunt-bullpen-app-3: a report whose submit for review failed is submitted by the next run of the same week', async () => {
-  const h = harness();
-  h.script.calls = submits([pattern(h, 'Slow tests', { decision: 'money' })]);
-  h.submitFails = true;
-  await assert.rejects(h.run(), /Workbench unavailable/);
-  h.submitFails = false;
-  await h.run();
-  assert.deepEqual(h.submitted, [['DOC-1', false]]);
-  assert.deepEqual(await h.run(), { skipped: 'already_settled' });
-  assert.deepEqual([h.submitted.length, h.docs.length, h.options.length], [1, 1, 1], 'BULLPEN-664: one submit, one document, one model run');
+test('bughunt-bullpen-app-3: a report whose submit failed is submitted by the next run of the same week, by the same route', async () => {
+  for (const [decision, routine] of [['money', false], ['none', true]] as const) {
+    const h = harness();
+    h.script.calls = submits([pattern(h, 'Slow tests', { decision })]);
+    h.submitFails = true;
+    await assert.rejects(h.run(), /Workbench unavailable/);
+    assert.deepEqual(h.digested, [], decision);
+    h.submitFails = false;
+    await h.run();
+    assert.deepEqual(h.submitted, [['DOC-1', routine]], decision);
+    assert.equal(h.digested.length, routine ? 1 : 0, decision);
+    assert.deepEqual(await h.run(), { skipped: 'already_settled' });
+    assert.deepEqual([h.submitted.length, h.docs.length, h.options.length], [1, 1, 1], 'BULLPEN-664: one submit, one document, one model run');
+  }
 });
 
 test('BULLPEN-664: a submit that landed but whose answer was lost is not sent again', async () => {
@@ -372,7 +379,7 @@ test('BULLPEN-595: a pattern-fix ticket marks its entries handled, and evidence 
   assert.deepEqual(states(h), ['handled']);
   assert.match(h.docs[1]?.content ?? '', /A fix for it is already agreed/);
   assert.match(h.docs[1]?.content ?? '', /Nothing to decide this week\.$/, 'BULLPEN-624: an agreed fix is not asked about again');
-  assert.deepEqual(h.submitted, [], 'BULLPEN-624');
+  assert.deepEqual(h.submitted, [['DOC-1', true], ['DOC-2', true]], 'BULLPEN-624, BULLPEN-782');
   assert.match(h.docs[1]?.content ?? '', /agreed fix so far: 1\. Patterns that came back after a fix: 0\./);
 
   h.fixTickets = [fixTicket(id, { status: 'done', completedAt: DONE_AT })];
