@@ -2,8 +2,8 @@ import { HELD_PROJECT_REASON } from '../dispatch-authority.js';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { Redactor } from '../store/redact.js';
 import type { AgentRunReport } from '../clients/workbench.js';
@@ -13,6 +13,7 @@ import { createAgentIntake } from './reporter/intake.js';
 import type { RemoteRuntime } from './reporter/remote-attempt.js';
 import type { Job } from './reporter/contract.js';
 import { createGitRunner } from './git.js';
+import { SNAPSHOT_MAX_FILE_BYTES, SNAPSHOT_MAX_FILES } from './worktree.js';
 import { readRunFact } from './run-facts.js';
 import type { DispatchRequest } from './supervisor.js';
 import { listRecentRuns } from '../store/runs.js';
@@ -690,4 +691,54 @@ test('BULLPEN-688: startup does not wait for the review of a resumed beckwith pu
   endReview();
   await next.stopBackgroundChecks();
   assert.equal(calls, 2);
+});
+
+const TOO_BIG = SNAPSHOT_MAX_FILE_BYTES + 1;
+const REFUSED_LEFTOVERS: Array<[string, Record<string, string>, RegExp]> = [
+  ['a new file with a secret-looking name', { 'src/auth/token.ts': 'export const parse = 1;\n' }, /src\/auth\/token\.ts looks like a secret/],
+  ['a file over the size limit', { 'dump.bin': 'x'.repeat(TOO_BIG) }, /dump\.bin is \d+ bytes/],
+  ['too many files', Object.fromEntries(Array.from({ length: SNAPSHOT_MAX_FILES + 1 }, (_, index) => [`out/${index}.txt`, 'x'])), /501 uncommitted files/],
+  ['too much in total', Object.fromEntries(Array.from({ length: 6 }, (_, index) => [`part-${index}.bin`, 'x'.repeat(SNAPSHOT_MAX_FILE_BYTES)])), /files total \d+ bytes/],
+];
+
+test('BULLPEN-744: a ticket starts again after a run left files that may not be saved; they stay on disk, its commits on a branch, and it is said once', async () => {
+  for (const [name, files, why] of REFUSED_LEFTOVERS) {
+    const real = createGitRunner();
+    const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, liveCoordExec: true, git: async (args, cwd, env) => (args[0] === 'fetch' ? { code: 0, stdout: '', stderr: '' } : real(args, cwd, env)) });
+    const repos = join(h.dataDir, 'repos');
+    const repo = join(repos, 'overpour');
+    const workDir = join(repos, `overpour--${TICKET_ID}`);
+    const worktree = join(workDir, 'overpour');
+    const identity = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' };
+    const git = async (args: string[], cwd: string): Promise<string> => {
+      const { code, stdout, stderr } = await real(args, cwd, identity);
+      assert.equal(code, 0, `git ${args.join(' ')}: ${stderr}`);
+      return stdout.trim();
+    };
+    for (const dir of [repo, join(repos, 'jonas-config')]) {
+      mkdirSync(dir, { recursive: true });
+      await git(['init', '--quiet', '--initial-branch=main'], dir);
+      await git(['commit', '--quiet', '--allow-empty', '-m', 'base'], dir);
+      await git(['update-ref', 'refs/remotes/origin/main', 'HEAD'], dir);
+    }
+    await git(['worktree', 'add', '--quiet', '-B', `bullpen/${TICKET_ID}`, worktree, 'origin/main'], repo);
+    await git(['commit', '--quiet', '--allow-empty', '-m', 'unpushed'], worktree);
+    const unpushed = await git(['rev-parse', 'HEAD'], worktree);
+    for (const [path, content] of Object.entries(files)) {
+      mkdirSync(dirname(join(worktree, path)), { recursive: true });
+      writeFileSync(join(worktree, path), content);
+    }
+    const runId = await dispatchAndWait(h);
+    assert.deepEqual([h.spawns.length, h.runRow(runId)?.['status']], [1, 'done'], name);
+    const kept = `${workDir}.kept-${runId}`;
+    for (const [path, content] of Object.entries(files)) assert.ok(readFileSync(join(kept, 'overpour', path), 'utf8') === content, `${name}: ${path} is still on disk`);
+    assert.equal(existsSync(join(kept, 'overpour', '.git')), false, `${name}: git run in the kept folder cannot reach the new run's worktree`);
+    assert.equal(await git(['rev-parse', `bullpen-saved/${TICKET_ID}-${runId}`], repo), unpushed, name);
+    const said = h.events().filter((event) => event.kind === 'warn' && JSON.stringify(event.payload).includes(workDir));
+    assert.deepEqual(said.map(({ payload }) => [payload['stage'], payload['keptAt'], payload['head'], payload['branches']]), [['work_dir_set_aside', kept, unpushed, [`bullpen-saved/${TICKET_ID}-${runId}`]]], name);
+    assert.match(String(said[0]?.payload['message']), why);
+    await dispatchAndWait(h);
+    assert.deepEqual([h.spawns.length, h.events().filter((event) => event.payload['stage'] === 'work_dir_set_aside').length, existsSync(kept)], [2, 1, true], `${name}: the start after that says nothing and leaves the folder`);
+    assert.deepEqual(h.sup.leftoverWorkDirs(), [], `${name}: no cleanup touches the folder`);
+  }
 });

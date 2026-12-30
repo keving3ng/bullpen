@@ -73,6 +73,10 @@ export function toolWorktreeDirIn(workDir: string): string {
   return join(workDir, TOOL_REPO_NAME);
 }
 
+export function setAsideDirFor(workDir: string, runId: string): string {
+  return `${workDir}.kept-${runId}`;
+}
+
 export function runsDirFor(dataDir: string): string {
   return join(dataDir, RUN_DIR_NAME);
 }

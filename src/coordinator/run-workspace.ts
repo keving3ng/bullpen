@@ -19,10 +19,10 @@ import { copyCoordFile } from './guarded-push.js';
 import type { SeedBundle, SeedInput } from './guarded-push.js';
 import {
   COORD_DIR_MODE, GUARDED_REPOS_DIR_MODE, guardedReposDirFor, KEG_TOKEN_FILE_MODE, projectWorktreeDirIn, prototypeReposDirFor, REVIEWER_AUTH_FILE_MODE,
-  reposDirFor, reposDirOf, RUN_DIR_MODE, RUNS_DIR_MODE, seedBundleFor, toolRepoDirFor, toolSeedBundleFor, toolWorktreeDirIn,
+  reposDirFor, reposDirOf, RUN_DIR_MODE, RUNS_DIR_MODE, seedBundleFor, setAsideDirFor, toolRepoDirFor, toolSeedBundleFor, toolWorktreeDirIn,
 } from './paths.js';
 import type { RunPaths } from './paths.js';
-import { addToolWorktree, prepareWorktreeFromBundle, pruneAndDeleteBranch, removeIgnoredPackages, removeToolWorktree, removeWorktree, saveUnpushedBranch, seedRepoFromBundle } from './worktree.js';
+import { addToolWorktree, prepareWorktreeFromBundle, pruneAndDeleteBranch, removeIgnoredPackages, removeToolWorktree, removeWorktree, saveCommitsOnly, saveUnpushedBranch, seedRepoFromBundle } from './worktree.js';
 import type { GitRunner, SaveUnpushedOutcome } from './worktree.js';
 
 const ROOT_DIR = '/';
@@ -94,6 +94,16 @@ export interface RunWorkspace {
 interface SeedRequest extends RepoCredential {
   repoUrl: string;
   target: string;
+}
+
+interface WorkDirCleanup {
+  project: string;
+  ticketId: string;
+  workDir: string;
+  runId: string;
+  saveUnpushed: boolean;
+  onSaved?: ((outcome: SaveUnpushedOutcome) => void) | undefined;
+  onRefused?: (why: string) => Promise<void>;
 }
 
 interface RunSeed {
@@ -273,7 +283,11 @@ export function createRunWorkspace(deps: RunWorkspaceDeps): RunWorkspace {
     return parent === prototypeReposDirFor(dataDir) ? 'prototype' : 'coord';
   }
 
-  async function removeWorktreeLogged(project: string, ticketId: string, workDir: string, runId: string, saveUnpushed: boolean, onSaved?: (outcome: SaveUnpushedOutcome) => void): Promise<boolean> {
+  function removeWorktreeLogged(project: string, ticketId: string, workDir: string, runId: string, saveUnpushed: boolean, onSaved?: (outcome: SaveUnpushedOutcome) => void): Promise<boolean> {
+    return cleanWorkDir({ project, ticketId, workDir, runId, saveUnpushed, onSaved });
+  }
+
+  async function cleanWorkDir({ project, ticketId, workDir, runId, saveUnpushed, onSaved, onRefused }: WorkDirCleanup): Promise<boolean> {
     const context = { project, ticket: ticketId };
     const warn = (payload: Record<string, unknown>): void => deps.event('warn', { ...context, payload: { runId, ...payload } });
     if (!isRunWorkDir(project, workDir)) {
@@ -299,6 +313,10 @@ export function createRunWorkspace(deps: RunWorkspaceDeps): RunWorkspace {
     if (saveUnpushed) {
       const saved = await withRepoLock(repoDir, () => saveUnpushedBranch(git, repoDir, ticketId, runId, projectWorktreeDirIn(workDir, project)));
       onSaved?.(saved);
+      if (saved.kind === 'failed' && saved.refused === true && onRefused !== undefined) {
+        await onRefused(saved.message);
+        return true;
+      }
       if (saved.kind === 'failed') {
         warn({ stage: 'unpushed_save', message: `kept work dir ${JSON.stringify(workDir)}: could not save its unpushed commits (${saved.message})` });
         return true;
@@ -325,9 +343,29 @@ export function createRunWorkspace(deps: RunWorkspaceDeps): RunWorkspace {
     }
   }
 
+  async function runOrThrow(exec: CoordExec, args: string[], what: string): Promise<void> {
+    const result = await exec(args, ROOT_DIR);
+    if (result.code !== 0) throw new Error(`could not ${what}: ${result.spawnError ?? result.stderr.trim()}`);
+  }
+
+  async function setWorkDirAside(context: WorkspaceContext, workDir: string, why: string): Promise<void> {
+    const { project, ticket, runId } = context;
+    const { git, exec } = deps.runnersFor(sandboxOfWorkDir(workDir));
+    const repoDir = join(dirname(workDir), project);
+    const saved = await withRepoLock(repoDir, () => saveCommitsOnly(git, repoDir, ticket, runId, projectWorktreeDirIn(workDir, project)));
+    if ('kind' in saved) throw new Error(`could not save the commits in the work dir ${workDir} of an earlier run: ${saved.message}`);
+    const keptAt = setAsideDirFor(workDir, runId);
+    await runOrThrow(exec, ['mv', '--', workDir, keptAt], `move the work dir ${workDir} of an earlier run aside`);
+    deps.event('warn', { project, ticket, payload: {
+      runId, stage: 'work_dir_set_aside', keptAt, head: saved.head, branches: saved.branches,
+      message: `moved the work dir ${workDir} of an earlier run to ${keptAt}, so this run can start: its uncommitted files could not be saved on a branch (${why})`,
+    } });
+    await runOrThrow(exec, ['rm', '-f', '--', join(projectWorktreeDirIn(keptAt, project), '.git')], `detach the kept folder ${keptAt} from git`);
+  }
+
   async function clearEarlierWorkDir(context: WorkspaceContext, workDir: string): Promise<void> {
     if (fs.kind(workDir) === 'missing') return;
-    await removeWorktreeLogged(context.project, context.ticket, workDir, context.runId, true);
+    await cleanWorkDir({ project: context.project, ticketId: context.ticket, workDir, runId: context.runId, saveUnpushed: true, onRefused: (why) => setWorkDirAside(context, workDir, why) });
     if (fs.kind(workDir) !== 'missing') {
       throw new Error(`the work dir ${workDir} of an earlier run is still there (its unpushed work could not be saved, or its removal failed); save or remove it, then move the ticket back to Ready`);
     }

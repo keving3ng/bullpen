@@ -87,7 +87,9 @@ export function savedBranchFor(ticketId: string, runId: string): string {
 export type SaveUnpushedOutcome =
   | { kind: 'none' }
   | { kind: 'saved'; branches: string[]; commits: number; uncommitted: boolean }
-  | { kind: 'failed'; message: string };
+  | { kind: 'failed'; message: string; refused?: true };
+
+type FailedSave = Extract<SaveUnpushedOutcome, { kind: 'failed' }>;
 
 const MAX_SAVED_NAME_TRIES = 20;
 export const SNAPSHOT_MAX_FILES = 500;
@@ -128,11 +130,11 @@ async function saveTipAsBranch(git: GitRunner, repoDir: string, base: string, ti
   return { kind: 'exhausted' };
 }
 
-function gitFailure(what: string, result: { code: number; stderr: string }): SaveUnpushedOutcome {
+function gitFailure(what: string, result: { code: number; stderr: string }): FailedSave {
   return { kind: 'failed', message: `git ${what} exited ${result.code}: ${result.stderr.slice(0, MAX_STDERR_CHARS)}` };
 }
 
-async function snapshotUncommitted(git: GitRunner, worktreeDir: string): Promise<{ commit: string | undefined } | SaveUnpushedOutcome> {
+async function snapshotUncommitted(git: GitRunner, worktreeDir: string): Promise<{ commit: string | undefined } | FailedSave> {
   if (!existsSync(worktreeDir)) return { commit: undefined };
   const status = await git(['status', '--porcelain', '--untracked-files=all'], worktreeDir);
   if (status.code !== 0) return gitFailure('status', status);
@@ -145,7 +147,7 @@ async function snapshotUncommitted(git: GitRunner, worktreeDir: string): Promise
   const untracked = await git(['ls-files', '-z', '--others', '--exclude-standard'], worktreeDir);
   if (untracked.code !== 0) return gitFailure('ls-files', untracked);
   const paths = [...new Set(`${tracked.stdout}\0${untracked.stdout}`.split('\0').filter((path) => path !== ''))];
-  if (paths.length > SNAPSHOT_MAX_FILES) return { kind: 'failed', message: `${paths.length} uncommitted files, over the snapshot limit of ${SNAPSHOT_MAX_FILES}` };
+  if (paths.length > SNAPSHOT_MAX_FILES) return { kind: 'failed', message: `${paths.length} uncommitted files, over the snapshot limit of ${SNAPSHOT_MAX_FILES}`, refused: true };
   let total = 0;
   for (const path of paths) {
     let bytes = 0;
@@ -154,11 +156,11 @@ async function snapshotUncommitted(git: GitRunner, worktreeDir: string): Promise
     } catch {
       continue;
     }
-    if (looksLikeSecret(path) && !committedSources.has(path)) return { kind: 'failed', message: `uncommitted file ${path} looks like a secret: not copied into the clone` };
-    if (bytes > SNAPSHOT_MAX_FILE_BYTES) return { kind: 'failed', message: `uncommitted file ${path} is ${bytes} bytes, over the snapshot limit of ${SNAPSHOT_MAX_FILE_BYTES}` };
+    if (looksLikeSecret(path) && !committedSources.has(path)) return { kind: 'failed', message: `uncommitted file ${path} looks like a secret: not copied into the clone`, refused: true };
+    if (bytes > SNAPSHOT_MAX_FILE_BYTES) return { kind: 'failed', message: `uncommitted file ${path} is ${bytes} bytes, over the snapshot limit of ${SNAPSHOT_MAX_FILE_BYTES}`, refused: true };
     total += bytes;
   }
-  if (total > SNAPSHOT_MAX_TOTAL_BYTES) return { kind: 'failed', message: `uncommitted files total ${total} bytes, over the snapshot limit of ${SNAPSHOT_MAX_TOTAL_BYTES}` };
+  if (total > SNAPSHOT_MAX_TOTAL_BYTES) return { kind: 'failed', message: `uncommitted files total ${total} bytes, over the snapshot limit of ${SNAPSHOT_MAX_TOTAL_BYTES}`, refused: true };
   const gitDir = await git(['rev-parse', '--absolute-git-dir'], worktreeDir);
   if (gitDir.code !== 0) return gitFailure('rev-parse', gitDir);
   const env = { ...SNAPSHOT_IDENTITY, GIT_INDEX_FILE: join(gitDir.stdout.trim(), 'bullpen-snapshot-index') };
@@ -173,18 +175,31 @@ async function snapshotUncommitted(git: GitRunner, worktreeDir: string): Promise
   return { commit: commit.stdout.trim() };
 }
 
+async function headOf(git: GitRunner, worktreeDir: string): Promise<{ head: string } | FailedSave> {
+  const head = await git(['rev-parse', '--verify', '--quiet', 'HEAD'], worktreeDir);
+  return head.code === 0 ? { head: head.stdout.trim() } : gitFailure('rev-parse HEAD', head);
+}
+
 export async function saveUnpushedBranch(git: GitRunner, repoDir: string, ticketId: string, runId: string, worktreeDir?: string): Promise<SaveUnpushedOutcome> {
   if (!existsSync(repoDir)) return { kind: 'none' };
-  const tips: string[] = [];
-  let uncommitted = false;
-  if (worktreeDir !== undefined && existsSync(join(worktreeDir, '.git'))) {
-    const head = await git(['rev-parse', '--verify', '--quiet', 'HEAD'], worktreeDir);
-    if (head.code !== 0) return gitFailure('rev-parse HEAD', head);
-    const snapshot = await snapshotUncommitted(git, worktreeDir);
-    if ('kind' in snapshot) return snapshot;
-    uncommitted = snapshot.commit !== undefined;
-    tips.push(snapshot.commit ?? head.stdout.trim());
-  }
+  if (worktreeDir === undefined || !existsSync(join(worktreeDir, '.git'))) return saveTips(git, repoDir, ticketId, runId, [], false);
+  const at = await headOf(git, worktreeDir);
+  if ('kind' in at) return at;
+  const snapshot = await snapshotUncommitted(git, worktreeDir);
+  if ('kind' in snapshot) return snapshot;
+  return saveTips(git, repoDir, ticketId, runId, [snapshot.commit ?? at.head], snapshot.commit !== undefined);
+}
+
+export async function saveCommitsOnly(git: GitRunner, repoDir: string, ticketId: string, runId: string, worktreeDir: string): Promise<{ head: string; branches: string[] } | FailedSave> {
+  const at = await headOf(git, worktreeDir);
+  if ('kind' in at) return at;
+  const saved = await saveTips(git, repoDir, ticketId, runId, [at.head], false);
+  if (saved.kind === 'failed') return saved;
+  return { head: at.head, branches: saved.kind === 'saved' ? saved.branches : [] };
+}
+
+async function saveTips(git: GitRunner, repoDir: string, ticketId: string, runId: string, worktreeTips: readonly string[], uncommitted: boolean): Promise<SaveUnpushedOutcome> {
+  const tips = [...worktreeTips];
   const ticketRef = await git(['rev-parse', '--verify', '--quiet', `refs/heads/${branchName(ticketId)}`], repoDir);
   if (ticketRef.code === 0) tips.push(ticketRef.stdout.trim());
   const keep: string[] = [];

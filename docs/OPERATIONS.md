@@ -3684,8 +3684,13 @@ hard limits (2 h per run, BULLPEN-70's 45 min per command and memory cap, startu
   `src/secrets.ts`, is saved like any other (BULLPEN-485). Otherwise, or if anything cannot be counted or saved, the work
   dir is kept (`error` event, stage `unpushed_save`).
   A work dir still there is handled at the next run of its ticket, with healing on or off: the save is tried again
-  and the dir removed only if it succeeds (the run then goes on normally). Otherwise the run fails setup before
-  touching it and the ticket is blocked in Workbench naming the dir ("save or remove it, then move the ticket back to
+  and the dir removed only if it succeeds (the run then goes on normally). When the save is refused because of what
+  the uncommitted files are (a secret-looking name, or over the limits above), the dir is moved to
+  `<project>--<ticket>.kept-<run id>` beside it, its unpushed commits go to `bullpen-saved/<ticket>-<run id>`, one `warn`
+  event (stage `work_dir_set_aside`) names both and the commit it was on (`head`), and the run goes on (BULLPEN-744).
+  Bullpen never removes that folder or mentions it again. Its `.git` link is removed, so compare it with
+  `git --git-dir=/data/repos/<project>/.git --work-tree=<folder>/<project> diff <head>`, and delete it once recovered.
+  When git itself fails, the run fails setup before touching it and the ticket is blocked in Workbench naming the dir ("save or remove it, then move the ticket back to
   Ready"), so no new run reuses it or resets its branch. With healing on, the leftovers check also alerts Kevin. While the self-check is removing a
   leftover work dir, a dispatch of its ticket is refused (`repo_busy`). The save's git runs as the coordinator (or guarded) user,
   never as root. A restart keeps the worktree as it is.
