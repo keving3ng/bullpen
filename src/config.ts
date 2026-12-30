@@ -19,6 +19,7 @@ import { FOREGROUND_AGENT } from './reroute/label.js';
 import { REROUTE_MODES, ROUTABLE_REASONS } from './reroute/policy.js';
 import type { RerouteAgent, RerouteMode } from './reroute/policy.js';
 import { DEFAULT_WEB_CLIENT_NETS, parseClientNets } from './web/client-gate.js';
+import { beckwithNamesOf } from './coordinator/reporter/beckwith-projects.js';
 
 const DEFAULT_DATA_DIR = '/data';
 const SCREENSHOTS_ON_VALUE = 'on';
@@ -172,6 +173,7 @@ export interface AppConfig {
   depCache: boolean;
   containerProjects?: string[];
   beckwithProjects?: string[];
+  appTokenProjects?: string[];
   agentPort?: number;
   agentBind?: string;
   agentSources?: string[];
@@ -381,6 +383,7 @@ const envSchema = z.object({
   BULLPEN_DEP_CACHE: z.string().optional(),
   BULLPEN_CONTAINER_PROJECTS: z.string().optional(),
   BULLPEN_BECKWITH_PROJECTS: z.string().optional(),
+  BULLPEN_APP_TOKEN_PROJECTS: z.string().optional(),
   BULLPEN_AGENT_PORT: z.preprocess(emptyToUndefined, z.coerce.number().int().positive().optional()),
   BULLPEN_AGENT_BIND: z.preprocess(emptyToUndefined, z.string().optional()),
   BULLPEN_AGENT_SOURCES: z.string().optional(),
@@ -769,6 +772,8 @@ function requireListable(variable: string, names: readonly string[], projects: r
   if (unusable.length > 0) throw new ConfigError(`${variable} names unknown, guarded, prototype, Keg-deployed or refused projects: ${unusable.join(', ')}`);
 }
 
+type ContainerLists = Pick<AppConfig, 'containerProjects' | 'beckwithProjects'>;
+
 function containerSettings(values: ContainerValues, projects: readonly ProjectConfig[]): Pick<AppConfig, 'containerProjects' | 'beckwithProjects' | 'agentPort' | 'agentBind' | 'agentSources' | 'agentEndedRuns'> {
   const containerProjects = parseCommaList(values.BULLPEN_CONTAINER_PROJECTS);
   const beckwithProjects = parseCommaList(values.BULLPEN_BECKWITH_PROJECTS);
@@ -785,6 +790,28 @@ function containerSettings(values: ContainerValues, projects: readonly ProjectCo
     ...(beckwithProjects.length === 0 ? {} : { beckwithProjects }),
     ...listener,
   };
+}
+
+function appTokenRefusal(name: string, projects: readonly ProjectConfig[], containers: ContainerLists): string | undefined {
+  const project = projects.find((candidate) => candidate.name === name);
+  if (project === undefined) return 'is not a known project';
+  if (hasGuardedPush(project)) return 'has denied_paths: Bullpen pushes it after the run, so its run holds no GitHub token';
+  if (project.prototype !== undefined) return 'is a prototype, which already gets a repo token of its own';
+  if (beckwithNamesOf(containers.beckwithProjects ?? []).includes(name)) return 'may run on beckwith, which is sent its own GitHub token';
+  if (containers.containerProjects?.includes(name) === true) return 'runs in a container, where Bullpen cannot refresh a token file';
+  return undefined;
+}
+
+function appTokenSettings(raw: string | undefined, projects: readonly ProjectConfig[], containers: ContainerLists, slotUidBase: number | undefined): Pick<AppConfig, 'appTokenProjects'> {
+  const appTokenProjects = parseCommaList(raw);
+  if (appTokenProjects.length === 0) return {};
+  if (slotUidBase === undefined) throw new ConfigError('BULLPEN_APP_TOKEN_PROJECTS needs BULLPEN_COORD_SLOT_UID_BASE: each run keeps its token in files only its own slot user can read');
+  const refused = appTokenProjects.flatMap((name) => {
+    const why = appTokenRefusal(name, projects, containers);
+    return why === undefined ? [] : [`${name} ${why}`];
+  });
+  if (refused.length > 0) throw new ConfigError(`BULLPEN_APP_TOKEN_PROJECTS cannot list these projects: ${refused.join('; ')}`);
+  return { appTokenProjects };
 }
 
 function withInfraBranches(listed: ProjectConfig[], repo: string, problems: string[]): ProjectConfig[] {
@@ -836,6 +863,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     throw new ConfigError(`Invalid configuration:\n${problems.join('\n')}`);
   }
   const values = envResult.data;
+  const containers = containerSettings(values, projects);
   return {
     dataDir: values.BULLPEN_DATA_DIR,
     workbenchUrl: values.WORKBENCH_URL,
@@ -855,7 +883,8 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     ...(releaseTestUser === undefined ? {} : { releaseTestUser }),
     ...(chatgptUser === undefined || chatgptGitUser === undefined ? {} : { chatgptUsers: { codex: chatgptUser, git: chatgptGitUser } }),
     depCache: defaultOn(values.BULLPEN_DEP_CACHE),
-    ...containerSettings(values, projects),
+    ...containers,
+    ...appTokenSettings(values.BULLPEN_APP_TOKEN_PROJECTS, projects, containers, coordSlotUidBase),
     screenshots: values.BULLPEN_SCREENSHOTS === SCREENSHOTS_ON_VALUE,
     screenshotDiffRoutes: defaultOn(values.BULLPEN_SCREENSHOT_DIFF_ROUTES),
     liveCheck: values.BULLPEN_LIVE_CHECK === LIVE_CHECK_ON_VALUE,

@@ -56,6 +56,7 @@
 | `BULLPEN_CAPTURE`, `BULLPEN_CREDENTIAL_PROBE`, `BULLPEN_SETUP_TIMING`, `BULLPEN_TICKET_PRIORITY`, `BULLPEN_USAGE_OVERRIDE`, `BULLPEN_RUNTIME_SETTINGS` | no | On by default since BULLPEN-163 (BULLPEN-95, 153, 94, 150, 149, 145); `off` (exactly) turns each off. See each one's section |
 | `BULLPEN_DECISION_QUEUE` | no | BULLPEN-174: on by default; `off` (exactly) sends every question and notice as it comes. See "Decision queue" |
 | `BULLPEN_CONTAINER_PROJECTS` | no | BULLPEN-527: comma list of projects whose attempts run in agent containers. Default none. See "Agent containers" |
+| `BULLPEN_APP_TOKEN_PROJECTS` | no | BULLPEN-806: comma list of projects whose runs hold a one-hour GitHub token for their own repo instead of the stored one. Default none. See "One-hour GitHub tokens for runs" |
 | `BULLPEN_BECKWITH_PROJECTS` | no | BULLPEN-656: comma list of projects whose research runs may go to the second machine. Default none. See "The second launcher, beckwith" |
 | `BULLPEN_AGENT_BIND` | with containers | The host the agent listener binds, for example `bullpen` (the container's own name), `auto`: the one address of this host's interfaces inside `BULLPEN_AGENT_SOURCES` (loopback only when nothing else matches), or an address range such as `172.27.0.0/16`: the one address of this host inside that range, for when the sources name a proxy alone; none or several stops the start with a message. `0.0.0.0` and `::` are refused |
 | `BULLPEN_AGENT_SOURCES` | with containers | Comma list of IP addresses or CIDR ranges that may connect to the agent listener: the TLS proxy only |
@@ -1437,6 +1438,30 @@ cannot be bundled, or the work folder cannot be removed, it is moved to
 
 **To switch off** (the quick way back): set `BULLPEN_COORD_SLOT_UID_BASE` to empty and restart. New runs are uid 1001
 in `/data/repos` as before; runs already started keep their user until they finish.
+
+### One-hour GitHub tokens for runs (BULLPEN-806, off by default)
+
+A run of a project named in `BULLPEN_APP_TOKEN_PROJECTS` is not given the project's stored GitHub token. Before it
+starts, Bullpen asks Manta (`POST {KEG_URL}/api/run-repo-tokens` with `keg-minter-token`, body `{"project": "<name>"}`)
+for a one-hour GitHub App token for that project's repository, and writes it, as the run's slot user, to
+`run/<run-id>/github-token` (0600). git reads that file through a credential helper on every call, and a `gh` shim in
+`run/<run-id>/bin`, first on the run's `PATH`, sets `GH_TOKEN` from it. Bullpen writes a new token about every 30
+minutes while the coordinator runs; a failed refresh logs an `error` event (`github_token_refresh`) and is retried
+every minute. A Bullpen restart ends local runs, so a requeued ticket gets a new token. A token is not revoked when
+its run ends; it expires within the hour.
+
+If the first token cannot be had, the ticket is blocked with the cause. The run never falls back to the stored token.
+
+Bullpen's own git and API calls (seeding, delivery, pull request watch, release, probes) still use the stored token.
+
+**To switch on one project:** Manta must be able to mint a token for it (the GitHub App is installed on its repo, with
+write access to contents, and to pull requests for a PR-delivery project). Add its name to
+`BULLPEN_APP_TOKEN_PROJECTS` and restart. It needs `BULLPEN_COORD_SLOT_UID_BASE`. Startup refuses an unknown name, a
+`denied_paths` or prototype project, a container project, and a project that may run on beckwith (which includes
+`bullpen` and `workbench` whenever `BULLPEN_BECKWITH_PROJECTS` names anything).
+
+**To switch back:** remove the name from `BULLPEN_APP_TOKEN_PROJECTS` and restart. Its next runs hold the stored token
+again.
 
 ## Agent containers (BULLPEN-527, off by default)
 

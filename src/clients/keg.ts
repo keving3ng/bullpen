@@ -38,11 +38,17 @@ export interface MintedKegCredential {
   expires: number;
 }
 
+export interface RepoToken {
+  token: string;
+  expiresAt: Date;
+}
+
 export type KegServiceCatalog = Record<string, Record<string, unknown>>;
 
 export interface KegMinterClient {
   mintCredential(request: KegMintRequest, minterToken: string): Promise<MintedKegCredential>;
   revokeCredential(id: string, minterToken: string): Promise<void>;
+  mintRepoToken(project: string, minterToken: string): Promise<RepoToken>;
   serviceCatalog(minterToken: string): Promise<KegServiceCatalog>;
   listSelfDeploys(sinceIso: string, minterToken: string): Promise<KegSelfDeployRow[]>;
   releaseBranchPrefix(minterToken: string): Promise<string | undefined>;
@@ -73,6 +79,7 @@ const RUNNING_STATE = 'running';
 const SELF_DEPLOY_GATED_MODE = 'gated';
 const MINTED_ID_PATTERN = /^[a-f0-9]{64}$/;
 const MINTED_CREDENTIALS_PATH = '/api/minted-credentials';
+const RUN_REPO_TOKENS_PATH = '/api/run-repo-tokens';
 const CONTEXT_PATH = '/api/context';
 const NOT_PERMITTED_CODES: readonly string[] = ['minter_not_permitted', 'protected_service'];
 const UNREGISTERED_CODE = 'registration_required';
@@ -144,6 +151,15 @@ function parseMinted(payload: unknown): MintedKegCredential {
   return { token, id, expires };
 }
 
+function parseRepoToken(payload: unknown): RepoToken {
+  const { token, expires_at: expiry } = isRecord(payload) ? payload : {};
+  const expiresAt = new Date(typeof expiry === 'string' ? expiry : Number.NaN);
+  if (typeof token !== 'string' || token === '' || Number.isNaN(expiresAt.getTime())) {
+    throw new KegError('keg returned a malformed repo token', STATUS_BAD_RESPONSE);
+  }
+  return { token, expiresAt };
+}
+
 function parseCatalog(payload: unknown): KegServiceCatalog {
   const services = isRecord(payload) ? payload['services'] : undefined;
   if (!isRecord(services)) throw new KegError('keg context has no services map', STATUS_BAD_RESPONSE);
@@ -207,6 +223,9 @@ export function createKegMinterClient(opts: KegMinterClientOptions): KegMinterCl
     async revokeCredential(id, minterToken) {
       if (!MINTED_ID_PATTERN.test(id)) throw new Error('invalid minted credential id');
       await send({ method: 'DELETE', path: `${MINTED_CREDENTIALS_PATH}/${id}`, token: minterToken });
+    },
+    async mintRepoToken(project, minterToken) {
+      return parseRepoToken(await send({ method: 'POST', path: RUN_REPO_TOKENS_PATH, token: minterToken, body: { project } }));
     },
     async serviceCatalog(minterToken) {
       return parseCatalog(await send({ method: 'GET', path: CONTEXT_PATH, token: minterToken }));

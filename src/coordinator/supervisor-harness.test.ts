@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -81,6 +81,8 @@ export const KEG_CLI_TOKEN = 'github-keg-cli-readonly-token-value-supervisor-onl
 export const BRANCH_TOKEN = 'github-side-branch-write-token-value-bullpen-only';
 
 export const MINTED_TOKEN = 'minted-keg-token-value-for-one-run';
+
+export const runTokenValue = (project: string, mint: number): string => `ghs-run-token-${project}-${mint}`;
 
 export const MINTED_ID = 'c'.repeat(64);
 
@@ -180,6 +182,10 @@ export interface FakeOptions {
   killGraceMs?: number;
   coordUser?: CoordUser;
   coordSlotUidBase?: number;
+  appTokenProjects?: string[];
+  repoTokenError?: (mint: number) => Error | undefined;
+  runTokenSleep?: SupervisorDeps['runTokenSleep'];
+  onSpawn?: (record: SpawnRecord) => void;
   slotRunners?: SupervisorDeps['slotRunners'];
   realUsers?: boolean;
   seed?: SupervisorDeps['guardedSeed'];
@@ -292,9 +298,33 @@ export interface Harness {
   execCalls: string[][];
   rootCalls: string[][];
   mints: MintCall[];
+  repoTokenMints: { project: string; minterToken: string }[];
   revokes: RevokeCall[];
   events: () => StoredEvent[];
   runRow: (runId: string) => Record<string, unknown> | undefined;
+}
+
+const IDENTITY = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' };
+
+export function originRepo(): { dir: string; bundle: string } {
+  const root = mkdtempSync(join(tmpdir(), 'bullpen-slot-origin-'));
+  const dir = join(root, 'origin');
+  const bundle = join(root, 'main.bundle');
+  const git = (...args: string[]): string => execFileSync('git', args, { cwd: root, env: { ...process.env, ...IDENTITY }, encoding: 'utf8' });
+  git('init', '--quiet', '--initial-branch=main', dir);
+  writeFileSync(join(dir, 'README.md'), 'readme\n');
+  git('-C', dir, 'add', '-A');
+  git('-C', dir, 'commit', '--quiet', '-m', 'seed');
+  git('-C', dir, 'bundle', 'create', '--quiet', bundle, 'refs/heads/main');
+  return { dir, bundle };
+}
+
+export function seedFrom(bundle: string): (input: SeedInput) => Promise<SeedBundle> {
+  return async (input) => {
+    const dir = mkdtempSync(join(input.checkParentDir, 'seed-'));
+    execFileSync('cp', [bundle, join(dir, 'main.bundle')]);
+    return { dir, bundlePath: join(dir, 'main.bundle'), commit: 'a'.repeat(40) };
+  };
 }
 
 export function makeTicket(): WorkbenchTicket {
@@ -560,6 +590,7 @@ export function makeHarness(options: FakeOptions): Harness {
     gitIdentity: { name: 'Test Committer', email: 'committer@example.invalid' },
     coordUser: options.coordUser,
     ...(options.coordSlotUidBase === undefined ? {} : { coordSlotUidBase: options.coordSlotUidBase }),
+    ...(options.appTokenProjects === undefined ? {} : { appTokenProjects: options.appTokenProjects }),
     guardedCoordUser: options.guardedCoordUser,
     prototypeCoordUser: options.prototypeCoordUser,
     screenshotUser: undefined,
@@ -642,6 +673,7 @@ export function makeHarness(options: FakeOptions): Harness {
       pid: undefined,
     };
     spawns.push(record);
+    options.onSpawn?.(record);
     for (const [path, bytes] of Object.entries(options.worktreeFiles ?? {})) writeFileSync(join(opts.cwd, path), bytes);
     if (options.plantDirAtToken === true) {
       rmSync(tokenFile);
@@ -664,12 +696,19 @@ export function makeHarness(options: FakeOptions): Harness {
   const secretReads = new Map<string, number>();
   const mints: MintCall[] = [];
   const revokes: RevokeCall[] = [];
+  const repoTokenMints: Harness['repoTokenMints'] = [];
   const kegMinter: NonNullable<SupervisorDeps['kegMinter']> = {
     mintCredential: async (request, minterToken) => {
       mints.push({ request, minterToken });
       options.duringMint?.(db);
       if (options.mintError !== undefined) throw options.mintError;
       return { token: MINTED_TOKEN, id: MINTED_ID, expires: MINTED_EXPIRES };
+    },
+    mintRepoToken: async (project, minterToken) => {
+      repoTokenMints.push({ project, minterToken });
+      const refused = options.repoTokenError?.(repoTokenMints.length);
+      if (refused !== undefined) throw refused;
+      return { token: runTokenValue(project, repoTokenMints.length), expiresAt: new Date((options.now ?? new Date('2026-12-01T12:00:00Z')).getTime() + 3_600_000) };
     },
     revokeCredential: async (id, minterToken) => {
       revokes.push({ id, minterToken });
@@ -847,6 +886,7 @@ export function makeHarness(options: FakeOptions): Harness {
     ...(options.onOverflowCap === undefined ? {} : { onOverflowCap: options.onOverflowCap }),
     ...(options.notify === undefined ? {} : { notify: options.notify }),
     ...(options.depsReadier === undefined ? {} : { depsReadier: options.depsReadier }),
+    ...(options.runTokenSleep === undefined ? {} : { runTokenSleep: options.runTokenSleep }),
     ...(options.transcripts === true ? { transcriptsDir: join(dataDir, 'transcripts') } : {}),
     ...(options.noMinter === true ? {} : { kegMinter }),
     ...(options.selfDeployViews === undefined && options.selfDeployList === undefined ? {} : { kegSelfDeploys }),
@@ -881,6 +921,7 @@ export function makeHarness(options: FakeOptions): Harness {
     execCalls,
     rootCalls,
     mints,
+    repoTokenMints,
     revokes,
     selfDeployReads,
     ticketStates,

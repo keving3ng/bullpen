@@ -1,15 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createCoordExec } from './coord-exec.js';
 import { createGitRunner } from './git.js';
-import type { SeedBundle, SeedInput } from './guarded-push.js';
 import { containerJob } from './reporter/remote-attempt.js';
 import {
-  BLOCKED_RESULT, COORD_USER, DONE_RESULT, KILL_COMMAND, TICKET_ID, QUEUE_DISPATCH, asCommand, dispatchAndWait, makeHarness,
+  BLOCKED_RESULT, COORD_USER, DONE_RESULT, KILL_COMMAND, TICKET_ID, QUEUE_DISPATCH, asCommand, dispatchAndWait, makeHarness, originRepo, seedFrom,
 } from './supervisor-harness.test.js';
 import type { Harness } from './supervisor-harness.test.js';
 
@@ -149,29 +147,6 @@ test('BULLPEN-717: at boot every slot user is killed, and a run from before the 
   assert.deepEqual(slotGit, []);
   assert.equal(existsSync(workDir), false);
 });
-
-const IDENTITY = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' };
-
-function originRepo(): { dir: string; bundle: string } {
-  const root = mkdtempSync(join(tmpdir(), 'bullpen-slot-origin-'));
-  const dir = join(root, 'origin');
-  const bundle = join(root, 'main.bundle');
-  const git = (...args: string[]): string => execFileSync('git', args, { cwd: root, env: { ...process.env, ...IDENTITY }, encoding: 'utf8' });
-  git('init', '--quiet', '--initial-branch=main', dir);
-  writeFileSync(join(dir, 'README.md'), 'readme\n');
-  git('-C', dir, 'add', '-A');
-  git('-C', dir, 'commit', '--quiet', '-m', 'seed');
-  git('-C', dir, 'bundle', 'create', '--quiet', bundle, 'refs/heads/main');
-  return { dir, bundle };
-}
-
-function seedFrom(bundle: string): (input: SeedInput) => Promise<SeedBundle> {
-  return async (input) => {
-    const dir = mkdtempSync(join(input.checkParentDir, 'seed-'));
-    execFileSync('cp', [bundle, join(dir, 'main.bundle')]);
-    return { dir, bundlePath: join(dir, 'main.bundle'), commit: 'a'.repeat(40) };
-  };
-}
 
 test('BULLPEN-717: a slot run’s unpushed work is saved as a bundle in the root-only folder, and its work folder is removed', async () => {
   const origin = originRepo();

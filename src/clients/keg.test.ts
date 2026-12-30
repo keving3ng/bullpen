@@ -94,6 +94,19 @@ test('mintCredential rejects a malformed 201 without echoing it', async () => {
   );
 });
 
+test('BULLPEN-806: mintRepoToken POSTs only the project with the minter bearer, and refuses a reply with no readable expiry', async () => {
+  const fake = makeBodyFake(201, { token: 'ghs-value', expires_at: '2026-12-01T13:00:00Z' });
+  const minted = await minterClient(fake.fetch).mintRepoToken('overpour', MINTER_TOKEN);
+  assert.deepEqual(minted, { token: 'ghs-value', expiresAt: new Date('2026-12-01T13:00:00Z') });
+  const call = fake.calls[0];
+  assert.deepEqual([call?.method, call?.url, call?.headers['Authorization']], ['POST', 'http://keg.test/api/run-repo-tokens', `Bearer ${MINTER_TOKEN}`]);
+  assert.deepEqual(JSON.parse(call?.body ?? ''), { project: 'overpour' });
+  await assert.rejects(
+    minterClient(makeBodyFake(201, { token: 'ghs-value', expires_at: 'soon' }).fetch).mintRepoToken('overpour', MINTER_TOKEN),
+    (error: unknown) => error instanceof KegError && error.status === 502 && !error.message.includes('ghs-value'),
+  );
+});
+
 test('mintCredential errors carry the Keg code and classify', async () => {
   const cases: Array<{ status: number; payload: unknown; code: string | undefined; kind: string }> = [
     { status: 403, payload: { error: 'not opted in', code: 'minter_not_permitted' }, code: 'minter_not_permitted', kind: 'not_permitted' },

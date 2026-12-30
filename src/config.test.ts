@@ -748,3 +748,22 @@ test('BULLPEN-697: the API-credit grant needs both instants in order, and the es
     assert.throws(() => loadConfig({ ...FULL_ENV, ...bad }, PROJECTS_JSON), /BULLPEN_API_CREDIT_GRANT/, JSON.stringify(bad));
   }
 });
+
+test('BULLPEN-806: app tokens can be switched on only for ordinary projects with slot users, and the refusal says why', () => {
+  const sample = (JSON.parse(PROJECTS_JSON) as Record<string, unknown>[])[0] ?? {};
+  const ordinary = { ...sample, name: 'ordinary', deploy: { kind: 'push' } };
+  const guarded = { ...ordinary, name: 'guarded', denied_paths: ['secrets/**'] };
+  const projects = JSON.stringify([ordinary, guarded, { ...ordinary, name: 'boxed' }, { ...ordinary, name: 'remote' }]);
+  const env: NodeJS.ProcessEnv = { ...FULL_ENV, BULLPEN_COORD_UID: '1001', BULLPEN_COORD_GID: '1001', BULLPEN_COORD_SLOT_UID_BASE: '1101', BULLPEN_APP_TOKEN_PROJECTS: 'ordinary' };
+  const listener = { BULLPEN_AGENT_PORT: '8411', BULLPEN_AGENT_BIND: '10.0.0.1', BULLPEN_AGENT_SOURCES: '10.0.0.2' };
+  assert.deepEqual(loadConfig(env, projects).appTokenProjects, ['ordinary']);
+  assert.equal(loadConfig({ ...env, BULLPEN_APP_TOKEN_PROJECTS: '' }, projects).appTokenProjects, undefined);
+  const cases: [NodeJS.ProcessEnv, RegExp][] = [
+    [{ BULLPEN_APP_TOKEN_PROJECTS: 'ghost' }, /ghost is not a known project/],
+    [{ BULLPEN_APP_TOKEN_PROJECTS: 'guarded' }, /guarded has denied_paths/],
+    [{ BULLPEN_APP_TOKEN_PROJECTS: 'boxed', BULLPEN_CONTAINER_PROJECTS: 'boxed', ...listener }, /boxed runs in a container/],
+    [{ BULLPEN_APP_TOKEN_PROJECTS: 'remote', BULLPEN_BECKWITH_PROJECTS: 'remote', ...listener }, /remote may run on beckwith/],
+    [{ BULLPEN_COORD_SLOT_UID_BASE: '' }, /needs BULLPEN_COORD_SLOT_UID_BASE/],
+  ];
+  for (const [extra, refusal] of cases) assert.throws(() => loadConfig({ ...env, ...extra }, projects), refusal, String(refusal));
+});

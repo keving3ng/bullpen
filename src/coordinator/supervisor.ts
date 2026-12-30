@@ -15,7 +15,7 @@ import type { AppConfig, CoordUser, ProjectConfig, Sandbox } from '../config.js'
 import { realFsOps } from '../fs-ops.js';
 import type { FsOps } from '../fs-ops.js';
 import { classifyMintFailure, isAlreadyRevoked, mintProvenanceCode } from '../clients/keg.js';
-import type { KegMinterClient } from '../clients/keg.js';
+import type { KegMinterClient, RepoToken } from '../clients/keg.js';
 import { isProjectPausedError, isWorkbenchUnreachable } from '../clients/workbench.js';
 import type { WorkbenchQuestionClient } from '../clients/workbench.js';
 import { repoSlugOf } from '../clients/github-pulls.js';
@@ -101,7 +101,9 @@ import type { Files } from './reporter/files.js';
 import { findUnconfirmedAgentRunOfRun } from '../store/agent-runs.js';
 import { createCoordExec, KILL_ALL_COORD_PROCESSES } from './coord-exec.js';
 import type { DepsOutcome, DepsReadier } from './dep-cache.js';
-import { createRunWorkspace } from './run-workspace.js';
+import { createRunWorkspace, DEFAULT_RUN_PATH } from './run-workspace.js';
+import { mintRunToken, RunTokenError } from './run-token.js';
+import type { RunToken } from './run-token.js';
 import type { RepoCredential, RunWorkspace, WorkspaceRun } from './run-workspace.js';
 import type { CoordExec, CoordExecResult } from './coord-exec.js';
 import type { ChildProcessLike, SpawnClaude, SpawnClaudeOptions } from './attempt.js';
@@ -259,7 +261,8 @@ export interface SupervisorDeps {
   notify?: (notice: Notice) => Promise<unknown>;
   editNotice?: (ref: string, update: (sentText: string) => string) => Promise<readonly EditResult[]>;
   transcriptsDir?: string;
-  kegMinter?: Pick<KegMinterClient, 'mintCredential' | 'revokeCredential'>;
+  kegMinter?: Pick<KegMinterClient, 'mintCredential' | 'revokeCredential' | 'mintRepoToken'>;
+  runTokenSleep?: (ms: number, signal: AbortSignal) => Promise<void>;
   kegSelfDeploys?: {
     getSelfDeploy(id: string, minterToken: string): Promise<SelfDeployStatus>;
     listSelfDeploys?(sinceIso: string, minterToken: string): Promise<KegSelfDeployRow[]>;
@@ -481,6 +484,7 @@ interface DocsCheck {
 
 interface ActiveRun {
   slotUid: number | undefined;
+  runToken: RunToken | undefined;
   beckwith: BeckwithTarget | undefined;
   runId: string;
   project: ProjectConfig;
@@ -1479,6 +1483,7 @@ export class Supervisor {
     const wb = this.deps.workbench(agent);
     const run: ActiveRun = {
       slotUid,
+      runToken: undefined,
       runId,
       project,
       ticketId,
@@ -1689,6 +1694,7 @@ export class Supervisor {
 
   private setupFailure(run: ActiveRun, error: unknown): Decision {
     const message = errorMessage(error);
+    if (error instanceof RunTokenError) return { kind: 'setup_failed', message: this.deps.redactor.redact(message) };
     if (!isGithubAuthFailure(message)) {
       const outage = outageOf(message);
       if (outage === undefined) return { kind: 'setup_failed', message: this.deps.redactor.redact(message) };
@@ -1779,6 +1785,7 @@ export class Supervisor {
       decision = error instanceof ContainerHeldError ? heldDecision(run.termination, error) : run.termination ?? this.setupFailure(run, error);
     } finally {
       clearTimeout(run.deadlineTimer);
+      await run.runToken?.stop();
     }
     return (await run.lease.settledLost()) ? { kind: 'lost_claim' } : decision;
   }
@@ -2664,7 +2671,38 @@ export class Supervisor {
     const claudeAuth = await this.claudeAuthFor(run);
     const repoCredential = await this.repoCredentialFor(run);
     const toolCredential = await this.toolCredentialFor(run, repoCredential);
-    return this.workspace.prepare({ ...this.workspaceRunOf(run, claudeAuth), runners, repoCredential, toolCredential });
+    const runToken = await this.runTokenFor(run);
+    const env = await this.workspace.prepare({ ...this.workspaceRunOf(run, claudeAuth), runners, repoCredential, toolCredential, runToken });
+    await runToken?.start();
+    return env;
+  }
+
+  private async runTokenFor(run: ActiveRun): Promise<RunToken | undefined> {
+    await run.runToken?.stop();
+    const { name } = run.project;
+    if (this.deps.config.appTokenProjects?.includes(name) !== true) return undefined;
+    if (run.slotUid === undefined) throw new RunTokenError(`${name} is in BULLPEN_APP_TOKEN_PROJECTS, but this run has no slot user`);
+    run.runToken = await mintRunToken({
+      project: name,
+      runDir: run.paths.runDir,
+      inheritedPath: process.env['PATH'] ?? DEFAULT_RUN_PATH,
+      exec: this.execFor(run),
+      mint: () => this.mintRepoToken(name),
+      now: this.deps.now,
+      sleep: this.deps.runTokenSleep ?? sleepUnlessAborted,
+      onRefreshFailure: (message) => this.runEvent(run, 'error', { runId: run.runId, stage: 'github_token_refresh', message }),
+    });
+    return run.runToken;
+  }
+
+  private async mintRepoToken(project: string): Promise<RepoToken> {
+    const minter = this.deps.kegMinter;
+    if (minter === undefined) throw new Error('no Keg minter client is configured');
+    const minterToken = await this.kegTokens.readMinterToken();
+    if (minterToken === undefined) throw new SecretError('vault_secret_missing', 'keg-minter-token');
+    const minted = await minter.mintRepoToken(project, minterToken);
+    this.deps.redactor.register(minted.token);
+    return minted;
   }
 
   private async clearSlotOrThrow(project: string, slotUid: number | undefined): Promise<void> {

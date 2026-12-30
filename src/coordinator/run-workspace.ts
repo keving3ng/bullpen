@@ -24,11 +24,13 @@ import {
   WORK_ROOT_MODE, workRootFor,
 } from './paths.js';
 import type { RunPaths } from './paths.js';
+import type { RunToken } from './run-token.js';
 import { bundleUnpushedWork } from './slot-save.js';
 import { addToolWorktree, prepareWorktreeFromBundle, pruneAndDeleteBranch, removeIgnoredPackages, removeToolWorktree, removeWorktree, saveCommitsOnly, saveUnpushedBranch, seedRepoFromBundle } from './worktree.js';
 import type { GitRunner, SaveUnpushedOutcome } from './worktree.js';
 
 const ROOT_DIR = '/';
+export const DEFAULT_RUN_PATH = '/usr/local/bin:/usr/bin:/bin';
 
 export interface RunnerSet {
   git: GitRunner;
@@ -71,6 +73,7 @@ export interface NormalRun extends WorkspaceRun {
   runners: RunnerSet;
   repoCredential: RepoCredential;
   toolCredential: RepoCredential;
+  runToken?: Pick<RunToken, 'credentialHelper' | 'binDir'> | undefined;
 }
 
 export interface GuardedRun extends WorkspaceRun {
@@ -133,6 +136,12 @@ function isMissing(error: unknown): boolean {
 async function removeTreeOrThrow(exec: CoordExec, path: string): Promise<void> {
   const removed = await exec(removeTreeCommand(path), ROOT_DIR);
   if (removed.code !== 0) throw new Error(`could not remove ${JSON.stringify(path)}: ${removed.spawnError ?? removed.stderr.trim()}`);
+}
+
+function gitAccessOf({ project, repoCredential, runToken }: NormalRun): Pick<RunEnvInput, 'githubToken' | 'gitCredentialHelper'> {
+  if (project.prototype !== undefined) return { githubToken: undefined, gitCredentialHelper: prototypeCredentialHelper(project.prototype) };
+  if (runToken !== undefined) return { githubToken: undefined, gitCredentialHelper: runToken.credentialHelper };
+  return { githubToken: repoCredential.token };
 }
 
 export function createRunWorkspace(deps: RunWorkspaceDeps): RunWorkspace {
@@ -306,11 +315,9 @@ export function createRunWorkspace(deps: RunWorkspaceDeps): RunWorkspace {
     const projectIdentity = gitIdentityOf(project, config.gitIdentity);
     await prepareToolWorktree(runners.git, toolRepoDir, toolWorktreeDir, toolSeedBundleFor(runDir), buildGitIdentityEnv(config.gitIdentity));
     await prepareProjectWorktree(runners.git, run, projectIdentity);
-    const gitAccess = project.prototype === undefined
-      ? { githubToken: repoCredential.token }
-      : { githubToken: undefined, gitCredentialHelper: prototypeCredentialHelper(project.prototype) };
-    const env = runEnv(run, sandbox, projectIdentity, gitAccess);
-    return tmpDir === undefined ? env : { ...env, TMPDIR: tmpDir };
+    const env = runEnv(run, sandbox, projectIdentity, gitAccessOf(run));
+    const withTools = run.runToken === undefined ? env : { ...env, PATH: `${run.runToken.binDir}:${env['PATH'] ?? DEFAULT_RUN_PATH}` };
+    return tmpDir === undefined ? withTools : { ...withTools, TMPDIR: tmpDir };
   }
 
   async function prepareGuarded(run: GuardedRun): Promise<Record<string, string>> {
