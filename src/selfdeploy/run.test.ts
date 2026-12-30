@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ATTEMPT_FILE_NAME, BLOCKED_TICKETS_PREFIX, EXIT_AWAITING_APPROVAL, EXIT_CHANGE_REFUSED, EXIT_FAIL, EXIT_KEG_BUSY, EXIT_OK, FALLBACK_DIFF_BASE, parseShortstat, runSelfDeploy } from './run.js';
+import { ATTEMPT_FILE_NAME, BLOCKED_TICKETS_PREFIX, EXIT_AWAITING_APPROVAL, EXIT_CHANGE_REFUSED, EXIT_FAIL, EXIT_HANDED_OFF, EXIT_KEG_BUSY, EXIT_OK, FALLBACK_DIFF_BASE, parseShortstat, runSelfDeploy } from './run.js';
 import type { SelfDeployDeps } from './run.js';
 import { ticketsNamedBy } from './scope-check.js';
 import { diffParts } from './reviewer.js';
@@ -495,11 +495,11 @@ test('parseShortstat reads files, insertions and deletions', () => {
 
 const OTHER_TICKET_COMMIT = '4'.repeat(40);
 
-test('BULLPEN-201: with two tickets merged back to back, a coordinator hands the release to the release job (exit 4, a note, no question), whose run names both and goes through', async () => {
+test('BULLPEN-201: with two tickets merged back to back, a coordinator hands the release to the release job (its own exit code, a note, no question), whose run names both and goes through', async () => {
   const unrelatedLater = makeFake({ releases: NO_RELEASES, recent: listed([]), log: logRecord(OTHER_TICKET_COMMIT, 'BULLPEN-90: turn the live check off unless BULLPEN_LIVE_CHECK=on') });
   const nothingNew = makeFake({ log: logRecord(OTHER_TICKET_COMMIT, 'BULLPEN-85: file the design doc') });
   for (const [label, fake, other] of [['unrelated later change', unrelatedLater, 'BULLPEN-90'], ['nothing new to ship', nothingNew, 'BULLPEN-85']] as const) {
-    assert.equal(await runSelfDeploy(fake.deps), EXIT_KEG_BUSY, label);
+    assert.equal(await runSelfDeploy(fake.deps), EXIT_HANDED_OFF, label);
     const printed = fake.printed.join('\n');
     assert.match(fake.printed.at(-1) ?? '', new RegExp(`^self-deploy handed to the release job: main also carries ${other}, not live yet: Bullpen's release job ships main as a whole`), label);
     assert.doesNotMatch(printed, /This release bundles|BULLPEN_SELF_DEPLOY_ALSO|release the earlier one first/, `${label}: no refusal and no question`);

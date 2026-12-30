@@ -4,7 +4,12 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { CandidateRefused, MainMoved } from './candidate.js';
+import { buildCandidate, CandidateRefused, joinLiveCandidate, MainMoved } from './candidate.js';
+import { mainCommitsSince } from './history.js';
+import { createGitRunner } from '../coordinator/git.js';
+import { SEED_REPO_NAME } from '../coordinator/guarded-push.js';
+import { gitRunner } from '../selfdeploy/process.js';
+import { ATTEMPT_FILE_NAME, EXIT_HANDED_OFF, EXIT_OK, runSelfDeploy } from '../selfdeploy/run.js';
 import { latestReworkFindings, recordRework } from './rework.js';
 import { askTapText } from '../messaging/ask-buttons.js';
 import { KegError } from '../clients/keg.js';
@@ -1296,6 +1301,7 @@ test('BULLPEN-163: a non-self-deploy step that quotes the frozen code is a troub
 test('BULLPEN-163: a commit that keeps failing for a passing reason is given up after 3 tries; a freeze waits 6 h; Keg-busy never counts', async () => {
   const cases: Array<[string, Setup, number, number]> = [
     ['reviewer outage every time', { accepted: false, outcome: { step: 'self-deploy', code: 1, output: 'self-deploy failed: the reviewer could not run: API 529' } }, MAX_DEFERRED_TRIES, 1],
+    ['BULLPEN-741: handed back every time', { accepted: false, outcome: { step: 'self-deploy', code: EXIT_HANDED_OFF, output: 'self-deploy handed to the release job: main also carries BULLPEN-94, not live yet' } }, MAX_DEFERRED_TRIES, 1],
     ['Keg frozen every time: one try per 6 h, then given up', { accepted: false, outcome: { step: 'self-deploy', code: 4, output: 'self-deploy failed: keg refused: self_deploy_frozen' } }, MAX_DEFERRED_TRIES, 1],
     ['Keg rate limited every time', { accepted: false, outcome: { step: 'self-deploy', code: 4, output: 'self-deploy failed: keg refused: self_deploy_rate_limited' } }, 15, 0],
     ['BULLPEN-342: a Keg restart lease held every time', { status: { state: 'failed', release_id: null, watch_result: null, code: 'container_restart_in_progress' } }, 15, 0],
@@ -3020,4 +3026,118 @@ test('BULLPEN-675: a review credential Keg has already deleted counts as revoked
   const h = setup({ beside: true, revokeGone: true });
   await h.beats(1);
   assert.deepEqual([h.minted.length, h.stages().includes('release_submitted'), h.stages().includes('release_deferred')], [2, true, false]);
+});
+
+const GIT_IDENTITY = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' };
+
+function realReleases(root: string) {
+  const remote = join(root, 'remote.git');
+  const work = join(root, 'work');
+  const trustedGit = createGitRunner();
+  const gitIn = async (cwd: string, ...args: string[]): Promise<string> => {
+    const result = await trustedGit(args, cwd, GIT_IDENTITY);
+    assert.equal(result.code, 0, `git ${args.join(' ')}: ${result.stderr}`);
+    return result.stdout.trim();
+  };
+  const merge = async (path: string, text: string, subject: string): Promise<string> => {
+    writeFileSync(join(work, path), text);
+    await gitIn(work, 'add', '-A');
+    await gitIn(work, 'commit', '--quiet', '-m', subject);
+    await gitIn(work, 'push', '--quiet', 'origin', 'HEAD:refs/heads/main');
+    return gitIn(work, 'rev-parse', 'HEAD');
+  };
+  const h = setup({ accepted: false });
+  const reviews: string[] = [];
+  const verdicts: unknown[][] = [];
+  const outcomes: ReleaseRunOutcome[] = [];
+  const submitted: Array<{ commit: string; ticket: string; ticketIds: unknown }> = [];
+  const status = (): SelfDeployStatus => ({ id: SD_ID, state: 'succeeded', workbench_task_id: submitted.at(-1)?.ticket ?? '', commit_sha: submitted.at(-1)?.commit ?? '', created_at: START.getTime(), release_id: RELEASE_ID, watch_result: 'passed', watch_reason: null, error: null, code: null });
+  const kegAnswer = (url: string, init: RequestInit | undefined): unknown => {
+    if (url.endsWith('/releases')) return { items: [{ id: 'r1', commit: h.clock.base }] };
+    if (init?.method !== 'POST') return { id: SD_ID, state: 'succeeded', release_id: RELEASE_ID, watch: { result: 'passed', reason: null }, error: null, code: null };
+    const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+    submitted.push({ commit: String(body['commit_sha']), ticket: String(body['workbench_task_id']), ticketIds: body['ticket_ids'] });
+    return { self_deploy_id: SD_ID, state: 'queued' };
+  };
+  const candidateGit = { trustedGit, checkParentDir: root, repoUrl: remote, authEnv: {}, identityEnv: GIT_IDENTITY };
+  const remoteMain = (): Promise<string> => gitIn(remote, 'rev-parse', 'refs/heads/main');
+  Object.assign(h.deps.supervisor, {
+    remoteMain,
+    mainBundle: async () => {
+      const dir = mkdtempSync(join(root, 'seed-'));
+      await gitIn(root, 'clone', '--quiet', '--bare', remote, join(dir, SEED_REPO_NAME));
+      const bundlePath = join(dir, 'main.bundle');
+      await gitIn(remote, 'bundle', 'create', '--quiet', bundlePath, 'refs/heads/main');
+      return { dir, bundlePath, commit: await remoteMain() };
+    },
+    buildCandidate: async (_project: string, input: Parameters<ReleaseJobDeps['supervisor']['buildCandidate']>[1]) => buildCandidate({ ...candidateGit, ...input }),
+    joinCandidate: async (_project: string, input: Parameters<ReleaseJobDeps['supervisor']['joinCandidate']>[1]) => joinLiveCandidate({ ...candidateGit, ...input }),
+  });
+  h.deps.keg.selfDeploy = async () => status();
+  h.deps.commitsSince = (bundle, base) => mainCommitsSince(trustedGit, bundle.dir, base);
+  h.deps.readRecord = () => {
+    const last = submitted.at(-1);
+    return last === undefined || outcomes.at(-1)?.code !== EXIT_OK ? undefined : { selfDeployId: SD_ID, commitSha: last.commit };
+  };
+  h.deps.run = async (input) => {
+    const live = mkdtempSync(join(root, 'live-'));
+    await gitIn(root, 'clone', '--quiet', '--branch', 'main', input.bundlePath, live);
+    const printed: string[] = [];
+    const code = await runSelfDeploy({
+      git: gitRunner({ cwd: live }),
+      runTests: async () => true,
+      claude: async (prompt) => {
+        if (prompt.startsWith('You write release notes')) return '';
+        reviews.push(prompt);
+        return JSON.stringify({ result: JSON.stringify({ findings: verdicts.shift() ?? [] }) });
+      },
+      fetch: async (url, init) => new Response(JSON.stringify(kegAnswer(String(url), init)), { status: 200 }),
+      env: { ...input.selfDeployEnv, KEG_TOKEN_FILE: '/run/keg-token' },
+      readTextFile: async (path) => (path.endsWith(ATTEMPT_FILE_NAME) ? 'a1' : input.kegToken),
+      writeTextFile: async () => undefined,
+      registerSecret: () => undefined,
+      print: (line) => void printed.push(line),
+      reportUsage: () => undefined,
+      poll: { sleep: async () => undefined },
+    });
+    const outcome: ReleaseRunOutcome = { step: 'self-deploy', code, output: printed.join('\n') };
+    outcomes.push(outcome);
+    return outcome;
+  };
+  const start = async (): Promise<void> => {
+    await gitIn(root, 'init', '--quiet', '--bare', '--initial-branch=main', remote);
+    await gitIn(root, 'init', '--quiet', '--initial-branch=main', work);
+    await gitIn(work, 'remote', 'add', 'origin', remote);
+    h.clock.base = await merge('seed.txt', 'seed\n', 'seed');
+  };
+  const pull = (): Promise<string> => gitIn(work, 'pull', '--quiet', '--ff-only', 'origin', 'main');
+  return { h, merge, start, pull, reviews, verdicts, outcomes, submitted };
+}
+
+test('BULLPEN-741: after a partial update is live and joined into main, the next full release reaches review and ships, naming only what is not live yet', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'bullpen-partial-'));
+  try {
+    const { h, merge, start, pull, reviews, verdicts, outcomes, submitted } = realReleases(root);
+    const blocking = { severity: 'critical', kind: 'other', title: 'breaks it', file: 'held.txt', line: 1, reproduce: '', expected: '', status: 'unverified', blocking: true, ticket: 'BULLPEN-95' };
+    await start();
+    const live = await merge('shared.txt', 'one\n', 'BULLPEN-94: first change');
+    await merge('held.txt', 'held\n', 'BULLPEN-95: refused change');
+    verdicts.push([blocking]);
+    await h.beats(1);
+    assert.deepEqual(submitted.map(({ ticket }) => ticket), ['BULLPEN-94'], 'the candidate ships without the blamed ticket');
+    h.clock.base = submitted[0]?.commit;
+    await h.beats(1);
+    assert.ok(h.stages().includes('release_candidate_joined'), 'the live candidate is joined into main');
+    await pull();
+    const rework = await merge('shared.txt', 'one\ntwo\n', 'BULLPEN-95: rework');
+    const before = reviews.length;
+    await h.beats(1);
+    assert.equal(outcomes.at(-1)?.code, EXIT_OK, outcomes.at(-1)?.output);
+    assert.equal(reviews.length, before + 1, 'the next release is reviewed');
+    const listed = /<commits>\n([\s\S]*?)\n<\/commits>/.exec(reviews.at(-1) ?? '')?.[1] ?? '';
+    assert.ok(listed.includes(rework.slice(0, 8)) && !listed.includes(live.slice(0, 8)), listed);
+    assert.deepEqual([submitted.at(-1)?.commit, submitted.at(-1)?.ticketIds], [rework, ['BULLPEN-95']], 'Keg is told only the tickets that go live now');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

@@ -17,6 +17,10 @@ export function parseAlsoTickets(value: string | undefined): string[] {
   return (value ?? '').split(ALSO_SEPARATOR).map((id) => id.trim().toUpperCase()).filter((id) => id !== '');
 }
 
+export function parseCommitList(value: string | undefined): Set<string> {
+  return new Set((value ?? '').split(ALSO_SEPARATOR).filter((sha) => sha !== ''));
+}
+
 export function ticketsNamedBy(subject: string, prefix: string): string[] {
   const pattern = new RegExp(`(?<![A-Za-z0-9])${prefix}-(\\d+(?:/\\d+)*)(?![A-Za-z0-9])`, 'gi');
   const ids = new Set<string>();

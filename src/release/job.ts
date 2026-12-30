@@ -22,7 +22,7 @@ import type { MessageId } from '../messaging/message-catalog.js';
 import type { Notice } from '../messaging/notifier.js';
 import { KEG_STAMP_BOT, KEG_STAMP_BOT_URL, parkNoticeRef } from '../messaging/self-deploy-notices.js';
 import { FAILED_STATES, failureReason, PENDING_APPROVAL, SUCCEEDED } from '../selfdeploy/await-outcome.js';
-import { BLOCKED_TICKETS_PREFIX, EXIT_CHANGE_REFUSED, EXIT_KEG_BUSY, KEG_BUSY_CODES, REPRODUCE_LABEL } from '../selfdeploy/run.js';
+import { ALREADY_LIVE_ENV, BLOCKED_TICKETS_PREFIX, EXIT_CHANGE_REFUSED, EXIT_KEG_BUSY, KEG_BUSY_CODES, REPRODUCE_LABEL } from '../selfdeploy/run.js';
 import { kegTellsItself } from '../selfdeploy/submit.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import { KegError } from '../clients/keg.js';
@@ -1127,6 +1127,7 @@ export class ReleaseJob {
       BULLPEN_TICKET_ACCEPTANCE: acceptance.slice(0, MAX_ACCEPTANCE_CHARS),
       [KEVIN_DECISIONS_ENV]: joinedDecisionLines(plan.tickets.flatMap((id) => plan.approvals.get(id) ?? []), MAX_TICKET_TEXTS_CHARS),
       BULLPEN_SELF_DEPLOY_ALSO: plan.tickets.filter((id) => id !== plan.anchor).join(','),
+      [ALREADY_LIVE_ENV]: plan.alreadyLive.join(','),
       ...(plan.candidate === undefined ? {} : { [RELEASE_BRANCH_ENV]: plan.candidate.branch }),
     };
   }

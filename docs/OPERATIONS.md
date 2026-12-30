@@ -593,10 +593,13 @@ Other projects get neither the file nor the variable.
    refuses when Keg's base is not an ancestor of HEAD. BULLPEN-201: Bullpen releases main as a whole, not ticket by
    ticket. When a commit in the range names another ticket of the project that `BULLPEN_SELF_DEPLOY_ALSO` does not
    name, a coordinator's own self-deploy is not refused and nobody is asked: it prints the other tickets' commits and
-   ends with exit 4 and `self-deploy handed to the release job: main also carries BULLPEN-x, not live yet: ...`. The
+   ends with exit 6 and `self-deploy handed to the release job: main also carries BULLPEN-x, not live yet: ...`. The
    coordinator reports the wait and the release job (below) ships main with every ticket on it. A coordinator does
    not ship the others itself: its Keg credential names only its own ticket, so Keg could not see that an untrusted
    ticket's work rides along. The release job sets `BULLPEN_SELF_DEPLOY_ALSO` to every other ticket on main.
+   After a partial update it also sets `BULLPEN_SELF_DEPLOY_ALREADY_LIVE` to the main commits that update already shipped
+   as copies; the check, the reviewer's commit list and the tickets sent to Keg skip those (BULLPEN-741). A hand-off of
+   the release job's own run counts as one of its 3 tries for that main commit, then Kevin is told.
 
    The reviewer sees the whole release diff and a list of its commits, each with the ticket it names. Each finding may
    name the ticket whose commit caused it; when every blocking finding names a ticket of the release, the script prints
@@ -653,7 +656,7 @@ Other projects get neither the file nor the variable.
      awaiting-deploy lifecycle below instead of being finalized.
    Only the bullpen project may set `blocker_cause` in its result (`user_input`, `verification` or, since
    BENCH-441, `release`; `dependency` from BULLPEN-163 means the same claim); other projects' causes are ignored (verification), and an unknown value never
-   invalidates a result. BULLPEN-163: a bullpen run whose commit is on main but did not ship (exit 4: Keg busy, or
+   invalidates a result. BULLPEN-163: a bullpen run whose commit is on main but did not ship (exit 4: Keg busy, or exit 6:
    since BULLPEN-201 handed to the release job because main carries other tickets) reports `release`: the ticket is blocked with resolution owner
    `agent`, action `ships with next self-deploy`, until the release job below closes it or hands it to Leon. A result's
    `user_action` (numbered steps only Kevin can do) blocks a bullpen ticket with cause `user_input`, owner `user`

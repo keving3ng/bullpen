@@ -14,7 +14,7 @@ import { riskCategories } from './risk.js';
 import { readDesignDocs, relevantDesign } from './design-docs.js';
 import { notesSummary, notesTitle, parseReleasePlain, plainSentences, releaseDescription, RELEASE_BRANCH_ENV, RELEASE_PLAIN_ENV, writeReleaseNotes } from './plain-notes.js';
 import type { ReleaseNotes, ReleaseTicketInput } from './plain-notes.js';
-import { baseProblem, handOffNote, parseAlsoTickets, ticketsNamedBy } from './scope-check.js';
+import { baseProblem, handOffNote, parseAlsoTickets, parseCommitList, ticketsNamedBy } from './scope-check.js';
 import type { RangeCommit } from './scope-check.js';
 import { sleep } from '../async.js';
 
@@ -43,6 +43,8 @@ export const EXIT_KEG_BUSY = 4;
 export const BLOCKED_TICKETS_PREFIX = 'reviewer blocked tickets: ';
 export const REPRODUCE_LABEL = ' Reproduce: ';
 export const EXIT_CHANGE_REFUSED = 5;
+export const EXIT_HANDED_OFF = 6;
+export const ALREADY_LIVE_ENV = 'BULLPEN_SELF_DEPLOY_ALREADY_LIVE';
 export const KEG_BUSY_CODES: readonly string[] = ['self_deploy_frozen', 'self_deploy_rate_limited', 'self_deploy_in_flight', 'container_restart_in_progress'];
 const MS_PER_MINUTE = 60_000;
 
@@ -100,7 +102,7 @@ class HandOff extends OutcomeRefusal {
   constructor(note: string) {
     const lines = note.split('\n');
     const summary = lines.pop() ?? '';
-    super([...lines, `self-deploy handed to the release job: ${summary}`].join('\n'), EXIT_KEG_BUSY);
+    super([...lines, `self-deploy handed to the release job: ${summary}`].join('\n'), EXIT_HANDED_OFF);
   }
 }
 
@@ -243,7 +245,8 @@ async function commitsInRange(git: GitRunner, base: string): Promise<RangeCommit
 async function requireScopedRelease(deps: SelfDeployDeps, settings: RunSettings, live: string | undefined, base: string): Promise<RangeCommit[]> {
   const wrongBase = baseProblem(live, base);
   if (wrongBase !== undefined) throw new Refusal(wrongBase);
-  const commits = await commitsInRange(deps.git, base);
+  const alreadyLive = parseCommitList(deps.env[ALREADY_LIVE_ENV]);
+  const commits = (await commitsInRange(deps.git, base)).filter((commit) => !alreadyLive.has(commit.sha));
   const note = handOffNote({ ticketId: settings.ticket.id, alsoTickets: parseAlsoTickets(deps.env['BULLPEN_SELF_DEPLOY_ALSO']), commits });
   if (note !== undefined) throw new HandOff(note);
   return commits;
