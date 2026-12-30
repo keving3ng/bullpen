@@ -13,10 +13,10 @@ function phrases(list: string): ReadonlyArray<readonly string[]> {
 const LEADING_GO_AHEAD = phrases("go ahead and, and go ahead and");
 const JOINERS = phrases("and, then, and then, also");
 const OPENERS = phrases(
-	"yes, yep, yeah, ok, okay, sure, great, good, nice, cool, perfect, alright, so, hey, leon, thanks, thank you, looks good, sounds good, lgtm, approved, ship it, please, pls, now, just, can you, could you, i want you to, i need you to, id like you to, i would like you to, lets",
+	"first, asap, yes, yep, yeah, ok, okay, sure, great, good, nice, cool, perfect, alright, so, hey, leon, thanks, thank you, looks good, sounds good, lgtm, approved, ship it, please, pls, now, just, can you, could you, i want you to, i need you to, id like you to, i would like you to, lets",
 );
 const CLOSERS = phrases(
-	"please, pls, now, right now, today, immediately, again, too, as well, for me, thanks, thank you",
+	"first, asap, please, pls, now, right now, today, immediately, again, too, as well, for me, thanks, thank you",
 );
 const VERBS = phrases(
 	"start, start work, start on, start work on, start working on, run, rerun, re run, dispatch, begin, begin work on, retry, resume, launch, kick off, pick up, work on, go ahead with, go ahead, go for it",
@@ -83,9 +83,10 @@ function idList(words: readonly string[], start: number): Step | undefined {
 	let at = endOf(words, start, BEFORE_IDS) ?? start;
 	if (!isId(words[at])) return undefined;
 	let target: Target = "other";
-	while (isId(words[at]) || (words[at] === "and" && isId(words[at + 1]))) {
+	while (isId(words[at])) {
 		if (words[at] === THIS_TICKET) target = "ticket";
-		at += 1;
+		const next = endOf(words, at + 1, JOINERS);
+		at = next !== undefined && isId(words[next]) ? next : at + 1;
 	}
 	return { end: at, kind: "order", target };
 }

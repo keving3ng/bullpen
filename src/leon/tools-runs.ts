@@ -108,6 +108,13 @@ function refuseDispatch(deps: LeonToolDeps, project: string, ticket: string, rea
   return `refused: ${reason}`;
 }
 
+async function refuseAndOfferStart(deps: LeonToolDeps, project: string, ticket: WorkbenchTicket, reason: string): Promise<string> {
+  const refused = refuseDispatch(deps, project, ticket.id, reason);
+  const origin = deps.turn.current();
+  const typed = origin.kind === 'kevin_telegram' && origin.tapped !== true && origin.voice !== true;
+  return typed ? askToStart(deps, offeredStart(ticket), 'start', reason) : refused;
+}
+
 function mayOverride(deps: LeonToolDeps, ticket: string): boolean {
   const origin = deps.turn.current();
   if (deps.usageOverride !== true) return mayOverrideUsage(origin, ticket);
@@ -276,11 +283,11 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       const holdRefusal = refuseHeldTicket(deps.db, ticket.id, new Date());
       if (holdRefusal !== undefined) return refuseDispatch(deps, project.name, ticket.id, holdRefusal);
       const capability = autonomous ? capabilityRefusal(preflightTicket(ticket, project, deps.projects, isProtectedProject(project))) : undefined;
-      if (capability !== undefined) return refuseDispatch(deps, project.name, ticket.id, capability);
+      if (capability !== undefined) return refuseAndOfferStart(deps, project.name, ticket, capability);
       const resolution = resolveDispatchDirective(deps.db, ticket, input.directive_id);
       if (!resolution.ok && resolution.reason !== NO_DIRECTIVE_REASON) return refuseDispatch(deps, project.name, ticket.id, resolution.reason);
       const directiveId = resolution.ok ? resolution.directiveId : undefined;
-      if (autonomous && isAutoDispatchCapped(deps.db, ticket.id, new Date(), ticket.version)) return refuseDispatch(deps, project.name, ticket.id, AUTO_CAP_REASON);
+      if (autonomous && isAutoDispatchCapped(deps.db, ticket.id, new Date(), ticket.version)) return refuseAndOfferStart(deps, project.name, ticket, AUTO_CAP_REASON);
       const startStatus = needsApproval ? await deps.ticketStarts.status(ticket) : 'approved';
       if (startStatus !== 'approved') {
         const hisOwn = origin.kind === 'kevin_telegram' && covered && origin.voice !== true;

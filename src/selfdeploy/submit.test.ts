@@ -99,9 +99,16 @@ test('the running commit comes from the self-deploy list when releases are refus
   }
 });
 
-test('BULLPEN-769: a newest release with no commit counts as the newest one that records one', async () => {
-  const { fetch: fetchFn } = fakeFetch(200, { items: [{ commit: null }, { commit: SHA }] });
-  assert.equal(await recordedLiveCommit(CONNECTION, fetchFn), SHA);
+test('BULLPEN-769: a newest release with no commit borrows one only from a release of the same image, so a rollback borrows none', async () => {
+  const other = 'c'.repeat(40);
+  const cases: Array<[string, unknown[], string | null | undefined]> = [
+    ['plain redeploy', [{ image: 'i1', commit: null }, { image: 'i2', commit: other }, { image: 'i1', commit: SHA }], SHA],
+    ['rollback or other code', [{ image: 'i1', commit: null }, { image: 'i2', commit: SHA }], null],
+    ['no image to compare', [{ commit: null }, { commit: SHA }], null],
+    ['newest records one', [{ image: 'i1', commit: SHA }, { image: 'i1', commit: other }], SHA],
+    ['no releases', [], undefined],
+  ];
+  for (const [name, items, expected] of cases) assert.equal(await recordedLiveCommit(CONNECTION, fakeFetch(200, { items }).fetch), expected, name);
 });
 
 test('a bare-array or unwrapped list is refused', async () => {

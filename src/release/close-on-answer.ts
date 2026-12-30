@@ -25,7 +25,7 @@ interface ShippedQuestion {
 }
 
 export interface ShippedCloseDeps extends CloseDeps {
-  liveCommit: () => Promise<string | undefined>;
+  liveCommit: () => Promise<string | null | undefined>;
   recordKevinDecision?: KevinDecisionRecorder;
   notify: (notice: Notice) => Promise<unknown>;
 }
@@ -54,9 +54,10 @@ function shippedQuestion(deps: CloseDeps, tap: Tap): ShippedQuestion | undefined
   return { release: payload.shippedIn, tickets: payload.tickets ?? [], asked: payload.question ?? `Close the work shipped in release ${payload.shippedIn}?` };
 }
 
-function liveRefusal(deps: CloseDeps, release: string, ticket: string, running: string | undefined): Refusal | undefined {
+function liveRefusal(deps: CloseDeps, release: string, ticket: string, running: string | null | undefined): Refusal | undefined {
   if (openRelease(deps.db)?.state === 'submitted') return { why: 'a newer release is still going out, so wait until it has finished', retry: true };
   if (running === undefined) return { why: 'what is live could not be read', retry: true };
+  if (running === null) return { why: "Keg's newest release records no commit, so what is live cannot be told until a release records one", retry: true };
   const since = succeededReleasesFrom(deps.db, release);
   const newestRunning = since.map((each) => each.head).lastIndexOf(running);
   if (newestRunning < 0) return { why: 'that release is no longer what is live', retry: false };
@@ -77,7 +78,7 @@ function closeRefusal(deps: CloseDeps, state: TicketState): string | undefined {
   return isMarkedHeld(state) ? 'it is held for you: a hold, a label or its blocker keeps it open' : undefined;
 }
 
-async function readRunning(deps: ShippedCloseDeps): Promise<string | undefined> {
+async function readRunning(deps: ShippedCloseDeps): Promise<string | null | undefined> {
   const running = await readResult(deps.liveCommit);
   if (running.read) return running.value;
   const message = running.error instanceof Error ? running.error.message : String(running.error);
@@ -85,7 +86,7 @@ async function readRunning(deps: ShippedCloseDeps): Promise<string | undefined> 
   return undefined;
 }
 
-async function closeShipped(deps: ShippedCloseDeps, question: ShippedQuestion, id: string, tapped: OffKevinList, running: string | undefined): Promise<Refusal | undefined> {
+async function closeShipped(deps: ShippedCloseDeps, question: ShippedQuestion, id: string, tapped: OffKevinList, running: string | null | undefined): Promise<Refusal | undefined> {
   const { release } = question;
   const notLive = liveRefusal(deps, release, id, running);
   if (notLive !== undefined) return notLive;

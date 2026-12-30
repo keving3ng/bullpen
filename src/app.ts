@@ -1209,7 +1209,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     },
     recordKevinDecision,
   });
-  const liveCommit = async (): Promise<string | undefined> => {
+  const liveCommit = async (): Promise<string | null | undefined> => {
     const token = await readMinterToken();
     return token === undefined ? undefined : recordedLiveCommit({ kegUrl: config.kegUrl, agent: KEG_MINTER_AGENT, token }, deps.fetch);
   };

@@ -122,8 +122,12 @@ export async function liveReleaseCommit(connection: KegConnection, fetchFn: type
   return typeof commit === 'string' && COMMIT_SHA_PATTERN.test(commit) ? commit : undefined;
 }
 
-export async function recordedLiveCommit(connection: KegConnection, fetchFn: typeof fetch): Promise<string | undefined> {
-  return newestRecordedCommit(await readList(connection, RELEASES_PATH, fetchFn));
+export async function recordedLiveCommit(connection: KegConnection, fetchFn: typeof fetch): Promise<string | null | undefined> {
+  const [newest, ...older] = await readList(connection, RELEASES_PATH, fetchFn);
+  if (newest === undefined) return undefined;
+  const image = isRecord(newest) ? newest['image'] : undefined;
+  const sameImage = typeof image === 'string' && image !== '' ? older.filter((release) => isRecord(release) && release['image'] === image) : [];
+  return newestRecordedCommit([newest, ...sameImage]) ?? null;
 }
 
 export function lastSucceededCommit(recent: SelfDeploySummary[]): string | undefined {

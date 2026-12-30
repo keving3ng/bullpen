@@ -17,7 +17,7 @@ const HELD: Record<string, Partial<WorkbenchTicket>> = {
 
 const USERS_BLOCKER = { cause: 'user_input', reason: 'q', resolutionOwner: 'user' };
 
-async function tapClose(held: Record<string, Partial<WorkbenchTicket>>, liveCommit: () => Promise<string | undefined>, newer?: string): Promise<{ closed: string[]; report: string; fresh: Notice[]; tapAgain: () => Promise<unknown> }> {
+async function tapClose(held: Record<string, Partial<WorkbenchTicket>>, liveCommit: ShippedCloseDeps['liveCommit'], newer?: string): Promise<{ closed: string[]; report: string; fresh: Notice[]; tapAgain: () => Promise<unknown> }> {
   const db = openDatabase(':memory:');
   const redactor = new Redactor();
   const tickets = Object.keys(held);
@@ -59,10 +59,11 @@ test('BULLPEN-769: "Close them" leaves open a ticket Kevin has since taken back'
 });
 
 test('BULLPEN-769: his tap closes a ticket that only waits on him while the release is live, and nothing otherwise', async () => {
-  const cases: Array<[string, () => Promise<string | undefined>, string]> = [
+  const cases: Array<[string, ShippedCloseDeps['liveCommit'], string]> = [
     ['live', async () => 'h', 'Closed as done: BULLPEN-9.'],
     ['another release is live', async () => 'older', 'Not closed: BULLPEN-9 (that release is no longer what is live).'],
     ['no answer', async () => undefined, 'Not closed: BULLPEN-9 (what is live could not be read).'],
+    ['BULLPEN-769: rolled back to an unrecorded release', async () => null, "Not closed: BULLPEN-9 (Keg's newest release records no commit, so what is live cannot be told until a release records one)."],
     ['the read fails', async () => { throw new Error('keg down'); }, 'Not closed: BULLPEN-9 (what is live could not be read).'],
   ];
   for (const [name, liveCommit, expected] of cases) {
