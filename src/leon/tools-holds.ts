@@ -55,18 +55,21 @@ export function refuseOutsideKevinTurn(deps: LeonToolDeps, tool: HoldTool, ticke
   return `refused: ${reason}`;
 }
 
-async function refuseUnsaidRelease(deps: LeonToolDeps, tool: HoldTool, ticket: string): Promise<string | undefined> {
+async function refuseUnsaidRelease(deps: LeonToolDeps, tool: HoldTool, ticket: string, change?: { reason: string; until: string | undefined }): Promise<string | undefined> {
   const origin = deps.turn.current();
   const action = tool === 'hold_ticket' ? 'rehold' as const : 'release_hold' as const;
-  if (confirmedByButton(origin, action, ticket)) return undefined;
+  const request = change === undefined ? releaseRequest(ticket) : holdRequest(ticket, change, 'rehold');
+  if (confirmedByButton(origin, action, request.subject)) return undefined;
   if (answerAllows(origin, 'release', ticket) && unaskedTurnSays(origin, { action: tool === 'hold_ticket' ? 'rehold' : 'release', ticket, prefixes: deps.projects.map(ticketPrefixOf) })) return undefined;
   const wording = tool === 'hold_ticket' ? 'hold' : 'release';
   const reason = `Kevin's answer did not say to release it: ask him to type "${wording} ${ticket}"`;
   appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', ticket, payload: { tool, reason } });
+  return askForWord(deps, request, reason);
+}
+
+function releaseRequest(ticket: string): WordRequest {
   const id = ticket.toUpperCase();
-  const label = tool === 'hold_ticket' ? `Keep ${id} on hold` : `Release the hold on ${id}`;
-  const call = tool === 'hold_ticket' ? `hold_ticket ${JSON.stringify({ ticket: id, reason: 'Kevin confirmed' })}` : `release_hold ${JSON.stringify({ ticket: id })}`;
-  return askForWord(deps, { action, subject: id, label, call, ticket: id }, reason);
+  return { action: 'release_hold', subject: id, label: `Release the hold on ${id}`, call: `release_hold ${JSON.stringify({ ticket: id })}`, ticket: id };
 }
 
 export async function refuseUnsaidWord(deps: LeonToolDeps, request: WordRequest & { ticket: string }, clear: (origin: TurnOrigin) => boolean): Promise<string | undefined> {
@@ -77,9 +80,12 @@ export async function refuseUnsaidWord(deps: LeonToolDeps, request: WordRequest 
   return askForWord(deps, request, reason);
 }
 
-export function holdRequest(ticket: string, reason: string, until: string | undefined): WordRequest & { ticket: string } {
+export function holdRequest(ticket: string, change: { reason: string; until: string | undefined }, action: 'hold' | 'rehold' = 'hold'): WordRequest & { ticket: string } {
   const id = ticket.toUpperCase();
-  return { action: 'hold', subject: id, label: `Hold ${id}`, call: `hold_ticket ${JSON.stringify({ ticket: id, reason, ...(until === undefined ? {} : { until }) })}`, ticket: id };
+  const args = JSON.stringify({ ticket: id, reason: change.reason, ...(change.until === undefined ? {} : { until: change.until }) });
+  const label = action === 'hold' ? `Hold ${id}` : `Keep ${id} on hold`;
+  const ends = change.until === undefined ? 'until released' : `until ${change.until}`;
+  return { action, subject: args, label, call: `hold_ticket ${args}`, ticket: id, detail: `${change.reason} (${ends})` };
 }
 
 export function refuseVoice(deps: LeonToolDeps, tool: HoldTool, ticket: string): string | undefined {
@@ -107,8 +113,8 @@ export function buildHoldTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       const kevinsHold = refuseKevinsHold(deps, 'hold_ticket', ticket.id);
       if (kevinsHold !== undefined) return kevinsHold;
       const unsaidHold = activeHold(deps.db, ticket.id, new Date()) === undefined
-        ? await refuseUnsaidWord(deps, holdRequest(ticket.id, input.reason, input.until), isClearHold)
-        : refuseVoice(deps, 'hold_ticket', ticket.id) ?? await refuseUnsaidRelease(deps, 'hold_ticket', ticket.id);
+        ? await refuseUnsaidWord(deps, holdRequest(ticket.id, { reason: input.reason, until: input.until }), isClearHold)
+        : refuseVoice(deps, 'hold_ticket', ticket.id) ?? await refuseUnsaidRelease(deps, 'hold_ticket', ticket.id, { reason: input.reason, until: input.until });
       if (unsaidHold !== undefined) return unsaidHold;
       const now = new Date();
       const until = input.until === undefined ? undefined : resolveHoldUntil(input.until, now, deps.tz);

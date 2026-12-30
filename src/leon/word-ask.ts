@@ -6,8 +6,8 @@ import { LEON_ACTOR } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
 import { askNoticeRef } from './ticket-decisions.js';
 import type { TurnOrigin } from './turn-context.js';
-import { LEAVE_IT_OPTION, openWordAsks } from './word-reply.js';
-import type { KevinWord, WordAction } from './word-reply.js';
+import { LEAVE_IT_OPTION, openWordAsks, saidLeaveIt, wordAsksToday } from './word-reply.js';
+import type { KevinWord, WordAction, WordAsk } from './word-reply.js';
 
 export interface WordRequest {
   action: WordAction;
@@ -18,7 +18,6 @@ export interface WordRequest {
   detail?: string;
 }
 
-const LEAD = 'Nothing was done yet: I need your go-ahead.';
 
 function heSaidNo(origin: TurnOrigin): boolean {
   if (origin.kind !== 'kevin_telegram' || origin.tapped !== true) return false;
@@ -28,17 +27,18 @@ function heSaidNo(origin: TurnOrigin): boolean {
 function mayAsk(origin: TurnOrigin, action: WordAction): boolean {
   if (heSaidNo(origin)) return false;
   if (origin.kind === 'kevin_telegram') return true;
-  return origin.kind === 'system' && (action === 'close_done' || action === 'close_cancelled');
+  return action === 'close_done' || action === 'close_cancelled';
 }
 
-function alreadyAsked(deps: LeonToolDeps, word: KevinWord, now: Date): boolean {
-  return openWordAsks(deps.db, now).some((ask) => ask.word.action === word.action && ask.word.subject === word.subject);
+function alreadyAsked(deps: LeonToolDeps, word: KevinWord, ticket: string | undefined, now: Date): boolean {
+  const same = (ask: WordAsk): boolean => ask.word.action === word.action && (ticket === undefined ? ask.word.subject === word.subject : ask.tickets.includes(ticket));
+  return openWordAsks(deps.db, now).some(same) || wordAsksToday(deps.db, now).some((ask) => same(ask) && saidLeaveIt(deps.db, ask.eventId));
 }
 
 async function send(deps: LeonToolDeps, request: WordRequest, askId: number, options: readonly string[], question: string): Promise<void> {
   const tickets = request.ticket === undefined ? [] : [request.ticket];
   const notice: Notice = {
-    kind: 'question', text: `${LEAD}\n${question}`, ref: askNoticeRef(askId), buttons: askButtons(askId, options),
+    kind: 'question', text: `Nothing was done yet: I need your go-ahead. Tap, or reply "yes, ${request.label.charAt(0).toLowerCase()}${request.label.slice(1)}".\n${question}`, ref: askNoticeRef(askId), buttons: askButtons(askId, options),
     decision: { tickets, key: `go-ahead ${request.action} ${request.subject}` },
   };
   if (deps.turn.current().kind === 'kevin_telegram') notice.bypassQueue = 'conversation';
@@ -49,7 +49,7 @@ async function ask(deps: LeonToolDeps, request: WordRequest, why: string, start?
   if (!mayAsk(deps.turn.current(), request.action)) return `refused: ${why}`;
   const word = { action: request.action, subject: request.subject };
   const button = `Kevin has a "${request.label}" button; do not ask him again, and wait for his tap or reply`;
-  if (alreadyAsked(deps, word, deps.now?.() ?? new Date())) return `refused: ${why}. ${button}`;
+  if (alreadyAsked(deps, word, request.ticket?.toUpperCase(), deps.now?.() ?? new Date())) return `refused: ${why}. ${button}`;
   const question = request.detail === undefined ? `${request.label}?` : `${request.label}?\n${request.detail}`;
   const tickets = request.ticket === undefined ? [] : [request.ticket.toUpperCase()];
   const options = [start?.option ?? request.label, LEAVE_IT_OPTION];

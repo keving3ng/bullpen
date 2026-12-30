@@ -42,8 +42,10 @@ export function buildBotTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     async (input) => {
       const origin = deps.turn.current();
       const typed = isKevinsTypedRequest(origin) && isClearWord(origin);
-      if (!typed && !confirmedByButton(origin, 'propose_bot', input.id)) {
-        return askForWord(deps, { action: 'propose_bot', subject: input.id, label: `Propose the bot ${input.id}`, call: `propose_bot ${JSON.stringify(input)}`, detail: input.purpose }, "a bot is proposed only while handling Kevin's own typed message");
+      const subject = JSON.stringify(input);
+      if (!typed && !confirmedByButton(origin, 'propose_bot', subject)) {
+        const may = `Reads: ${input.read.join(', ') || 'nothing'}. Changes after a tap: ${[...input.confirm, ...input.confirm_twice].join(', ') || 'nothing'}.`;
+        return askForWord(deps, { action: 'propose_bot', subject, label: `Propose the bot ${input.id}`, call: `propose_bot ${subject}`, detail: `${input.name}: ${input.purpose}\n${may}` }, "a bot is proposed only while handling Kevin's own typed message");
       }
       if (listUnackedBotProposals(deps.db, MAX_WAITING_PROPOSALS).length >= MAX_WAITING_PROPOSALS) {
         return 'refused: botkit has not collected the earlier proposals yet; tell Kevin';

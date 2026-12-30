@@ -38,8 +38,9 @@ export function buildPrototypeTools(deps: LeonToolDeps, keg: Pick<KegPrototypesC
     PROPOSE_SHAPE,
     async (input) => {
       const origin = deps.turn.current();
-      if (!isClearWord(origin) && !confirmedByButton(origin, 'propose_prototype', input.name)) {
-        return askForWord(deps, { action: 'propose_prototype', subject: input.name, label: `Build the prototype ${input.name}`, call: `propose_prototype ${JSON.stringify(input)}`, detail: input.does }, "a prototype is proposed only while handling Kevin's own message");
+      const subject = JSON.stringify(input);
+      if (!isClearWord(origin) && !confirmedByButton(origin, 'propose_prototype', subject)) {
+        return askForWord(deps, { action: 'propose_prototype', subject, label: `Build the prototype ${input.name}`, call: `propose_prototype ${subject}`, detail: `Does: ${input.does}\nLeaves out: ${input.leaves_out}\nEffort: ${input.effort}` }, "a prototype is proposed only while handling Kevin's own message");
       }
       const brief = briefSchema.parse({ does: input.does, leaves_out: input.leaves_out, stack: PROTOTYPE_STACK, effort: input.effort });
       try {

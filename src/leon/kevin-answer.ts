@@ -64,9 +64,9 @@ function fromWordAsk(asked: WordAsk, optionIndex: number, option: string | undef
   return { ...base, word: asked.word, ...(closes === undefined ? {} : { closes }) };
 }
 
-function fromTap(db: DatabaseSync, tap: { eventId: number; optionIndex: number }, now: Date): AnsweredQuestion {
+function fromTap(db: DatabaseSync, tap: { eventId: number; optionIndex: number }, now: Date, messageId: number): AnsweredQuestion {
   const answered = fromAnyTap(db, tap, now);
-  return isOldTap(db, tap.eventId, now) ? { ...answered, old: true } : answered;
+  return isOldTap(db, tap.eventId, now, messageId) ? { ...answered, old: true } : answered;
 }
 
 function fromAnyTap(db: DatabaseSync, tap: { eventId: number; optionIndex: number }, now: Date): AnsweredQuestion {
@@ -169,8 +169,8 @@ function unpickedChoice(db: DatabaseSync, text: string, now: Date): AnsweredQues
   return { tickets: named.length > 0 ? named : askedTickets(db, [], now), declined: true };
 }
 
-export function kevinAnswer(db: DatabaseSync, message: { text: string; askTap?: { eventId: number; optionIndex: number } }, now: Date): AnsweredQuestion | undefined {
-  if (message.askTap !== undefined) return fromTap(db, message.askTap, now);
+export function kevinAnswer(db: DatabaseSync, message: { text: string; messageId?: number; askTap?: { eventId: number; optionIndex: number } }, now: Date): AnsweredQuestion | undefined {
+  if (message.askTap !== undefined) return fromTap(db, message.askTap, now, message.messageId ?? 0);
   const typed = answerFromTyped(db, message.text, now);
   if (typed !== undefined) return fromAnswer(typed);
   const [ticket, another] = ticketIds(message.text);

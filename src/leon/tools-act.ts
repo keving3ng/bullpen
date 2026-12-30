@@ -38,7 +38,7 @@ async function holdStep(deps: LeonToolDeps, input: ActInput): Promise<{ target: 
   if (held !== undefined) return refuse(deps, 'hold', ticket.id, `${ticket.id} carries the label ${held}, which stays with Kevin`);
   const now = (deps.now ?? (() => new Date()))();
   if (activeHold(deps.db, ticket.id, now) !== undefined) return refuse(deps, 'hold', ticket.id, `${ticket.id} is already on hold`);
-  const unsaid = await refuseUnsaidWord(deps, holdRequest(ticket.id, input.reason, input.until), isClearHold);
+  const unsaid = await refuseUnsaidWord(deps, holdRequest(ticket.id, { reason: input.reason, until: input.until }), isClearHold);
   if (unsaid !== undefined) return unsaid;
   const until = input.until === undefined ? undefined : resolveHoldUntil(input.until, now, deps.tz);
   const placed = placeHold(deps.db, deps.redactor, { ticket: ticket.id, reason: input.reason, actor: LEON_ACTOR, until, now });

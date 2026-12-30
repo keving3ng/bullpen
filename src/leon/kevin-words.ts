@@ -134,6 +134,12 @@ export function mayBeClose(origin: TurnOrigin, ticket: string): boolean {
   return CLOSE_VERB.test(origin.text);
 }
 
+export function speaksAgainstClose(origin: TurnOrigin, ticket: string): boolean {
+  if (origin.kind !== 'kevin_telegram' || origin.tapped === true) return false;
+  if (!saysCannot(origin.text) && !asksOrQuotes(origin.text)) return false;
+  return CLOSE_VERB.test(origin.text) || ticketIds(origin.text).has(ticket.toUpperCase());
+}
+
 const WORD_GRANTS: Partial<Record<WordAction, KevinAction>> = {
   release_hold: 'release', close_done: 'complete', close_cancelled: 'cancel',
 };

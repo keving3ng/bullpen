@@ -38,10 +38,12 @@ export function buildReleaseBlockedTool(deps: LeonToolDeps): SdkMcpToolDefinitio
     async (input) => {
       const origin = deps.turn.current();
       const ticketId = input.id.toUpperCase();
-      const confirmed = confirmedByButton(origin, 'release_blocked', ticketId);
+      const blockedBy = (await deps.workbench.getTicketState(input.id)).blocker?.reason ?? '';
+      const subject = JSON.stringify([ticketId, blockedBy]);
+      const confirmed = confirmedByButton(origin, 'release_blocked', subject);
       const askToRelease = async (cause: string, text: string): Promise<string> => {
         refuse(input.id, cause, text);
-        return askForWord(deps, { action: 'release_blocked', subject: ticketId, label: `Release ${ticketId}`, call: `release_blocked_ticket ${JSON.stringify({ id: ticketId, kevins_words: `Release ${ticketId}` })}`, ticket: ticketId }, text.replace('refused: ', ''));
+        return askForWord(deps, { action: 'release_blocked', subject, label: `Release ${ticketId}`, detail: `Blocked on: ${blockedBy}`, call: `release_blocked_ticket ${JSON.stringify({ id: ticketId, kevins_words: `Release ${ticketId}` })}`, ticket: ticketId }, text.replace('refused: ', ''));
       };
       if (origin.kind !== 'kevin_telegram' || (!confirmed && !isTypedByKevin(origin))) return refuse(input.id, 'turn', TURN_REFUSAL);
       if (!confirmed && origin.tapped === true) return askToRelease('turn', TURN_REFUSAL);

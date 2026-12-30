@@ -4,6 +4,7 @@ import { asksOrQuotes, saysCannot, ticketIds } from './kevin-words.js';
 
 export const WORD_OFFER_MS = 30 * 60_000;
 export const LEAVE_IT_OPTION = 'Leave it';
+const DAY_MS = 24 * 60 * 60_000;
 
 export type WordAction =
   | 'start'
@@ -50,15 +51,34 @@ export function wordAskOf(db: DatabaseSync, eventId: number): WordAsk | undefine
   return row === undefined ? undefined : wordAskFrom(row);
 }
 
-export function openWordAsks(db: DatabaseSync, now: Date): WordAsk[] {
-  const since = new Date(now.getTime() - WORD_OFFER_MS).toISOString();
-  const rows = db.prepare("SELECT id, ts, kind, payload FROM events WHERE kind IN ('ask', 'start_offer') AND ts >= ? AND json_extract(payload, '$.word') IS NOT NULL ORDER BY id DESC").all(since);
-  return rows.flatMap((row) => wordAskFrom(row) ?? []).filter((ask) => !askTapped(db, ask.eventId));
+function shownAt(db: DatabaseSync, eventId: number, messageId?: number): string | undefined {
+  const notice = db.prepare('SELECT MAX(ts) AS ts FROM notices WHERE sent = 1 AND (ref = ? OR message_id = ?)').get(`ask:${eventId}`, messageId ?? null);
+  if (typeof notice?.['ts'] === 'string') return notice['ts'];
+  const event = db.prepare('SELECT ts FROM events WHERE id = ?').get(eventId);
+  return event === undefined ? undefined : String(event['ts']);
 }
 
-export function isOldTap(db: DatabaseSync, eventId: number, now: Date): boolean {
-  const row = db.prepare('SELECT ts FROM events WHERE id = ?').get(eventId);
-  return row !== undefined && now.getTime() - Date.parse(String(row['ts'])) > WORD_OFFER_MS;
+function isRecent(db: DatabaseSync, eventId: number, now: Date, messageId?: number): boolean {
+  const shown = shownAt(db, eventId, messageId);
+  return shown === undefined || now.getTime() - Date.parse(shown) <= WORD_OFFER_MS;
+}
+
+export function wordAsksToday(db: DatabaseSync, now: Date): WordAsk[] {
+  const since = new Date(now.getTime() - DAY_MS).toISOString();
+  const rows = db.prepare("SELECT id, ts, kind, payload FROM events WHERE kind IN ('ask', 'start_offer') AND ts >= ? AND json_extract(payload, '$.word') IS NOT NULL ORDER BY id DESC").all(since);
+  return rows.flatMap((row) => wordAskFrom(row) ?? []).filter((ask) => isRecent(db, ask.eventId, now));
+}
+
+export function openWordAsks(db: DatabaseSync, now: Date): WordAsk[] {
+  return wordAsksToday(db, now).filter((ask) => !askTapped(db, ask.eventId));
+}
+
+export function saidLeaveIt(db: DatabaseSync, eventId: number): boolean {
+  return db.prepare("SELECT 1 AS hit FROM events WHERE kind = 'answer' AND json_extract(payload, '$.askEventId') = ? AND json_extract(payload, '$.optionIndex') = 1 LIMIT 1").get(eventId) !== undefined;
+}
+
+export function isOldTap(db: DatabaseSync, eventId: number, now: Date, messageId: number): boolean {
+  return !isRecent(db, eventId, now, messageId);
 }
 
 const TICKET_ID = /\b[A-Z][A-Z0-9]*-\d+\b/gi;
@@ -94,7 +114,6 @@ export function wordReply(db: DatabaseSync, text: string, now: Date): { eventId:
   const matches = openWordAsks(db, now).filter((ask) => {
     if (!named.every((id) => ask.tickets.includes(id)) || !wasSent(db, ask.eventId)) return false;
     if (named.length === 0 && ask.eventId !== latest) return false;
-    if (rest === '' || rest === TICKET_TOKEN) return yes;
     return saysLabel(rest, ask.label);
   });
   const [match, other] = matches;

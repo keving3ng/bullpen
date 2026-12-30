@@ -12,7 +12,7 @@ import type { TurnOrigin } from './turn-context.js';
 import { defineTool, LEON_ACTOR, requireManagedTicket, resolveProject } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
 import { buildHandoffTools } from './tools-handoffs.js';
-import { answeredOf, answerAllows, isClearWord, mayBeClose } from './kevin-words.js';
+import { answeredOf, answerAllows, isClearWord, mayBeClose, speaksAgainstClose } from './kevin-words.js';
 import { askForWord, confirmedByButton } from './word-ask.js';
 import type { WordRequest } from './word-ask.js';
 import { closingStatus } from './ticket-decisions.js';
@@ -226,7 +226,8 @@ async function closeTicket(deps: LeonToolDeps, origin: TurnOrigin, input: Update
   const offKevinList = closeGrounds(deps.redactor, origin, state.ticket.id, status, input.reason);
   const kevinSaid = kevinCloses(origin, status, input.id);
   if (!kevinSaid && isKevinsBlocker(state.blocker)) return askToClose('kevin_hold', `${input.id} waits on Kevin: ask him to type "${verb} ${input.id}"`);
-  if (state.ticket.status === READY_STATUS && !kevinSaid && !mayBeClose(origin, input.id)) return askToClose('no_word', `Kevin has not clearly said to ${verb} ${input.id}`);
+  const unsaid = state.ticket.status === READY_STATUS ? !mayBeClose(origin, input.id) : speaksAgainstClose(origin, input.id);
+  if (!kevinSaid && unsaid) return askToClose('no_word', `Kevin has not clearly said to ${verb} ${input.id}`);
   await closeWithRecord(closeDeps(deps), state, { status, actor: 'leon', reason: input.reason, offKevinList, kevinSaid }, `Reason: ${input.reason}.`);
   return `${input.id} closed as ${status}; reopen_ticket undoes it`;
 }
@@ -240,7 +241,7 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     CREATE_TICKET_SHAPE,
     async (input) => {
       if (input.directive_id === READY_QUEUE_DIRECTIVE_ID) throw new Error(RESERVED_DIRECTIVE_ERROR);
-      const p0Subject = `${input.project}:${input.title}`;
+      const p0Subject = JSON.stringify(input);
       const priorityDenied = await priorityRefusal(deps, input.priority, { action: 'p0', subject: p0Subject, label: 'File it as P0', call: `create_ticket ${JSON.stringify(input)}`, detail: input.title });
       if (priorityDenied !== undefined) return priorityDenied;
       requireActiveDirective(deps, input.directive_id);
@@ -277,7 +278,7 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       const protectedName = protectedProjectOfTicket(current, deps.projects);
       if (protectedName !== undefined) return protectedEditRefusal(protectedName);
       const id = current.id.toUpperCase();
-      const refusal = needsSpecRefusal(current, input) ?? await priorityRefusal(deps, input.priority, { action: 'p0', subject: id, label: `Make ${id} P0`, call: `update_ticket ${JSON.stringify(input)}`, ticket: id }, input.id);
+      const refusal = needsSpecRefusal(current, input) ?? await priorityRefusal(deps, input.priority, { action: 'p0', subject: JSON.stringify({ ...input, id, version: undefined }), label: `Make ${id} P0`, call: `update_ticket ${JSON.stringify(input)}`, ticket: id }, input.id);
       if (refusal !== undefined) return refusal;
       const ticket = await deps.workbench.updateTicket(input.id, input.version, buildPatch(input));
       return summarize(ticket);

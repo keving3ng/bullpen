@@ -35,7 +35,7 @@ export function buildHandoffTools(deps: LeonToolDeps, isProtected: (ticket: Work
       if (refusal !== undefined) return refusal;
       const ticket = await requireManagedTicket(deps, input.ticket);
       const id = ticket.id.toUpperCase();
-      const unsaid = await refuseUnsaidWord(deps, { action: 'hand_off', subject: id, label: `Hand off ${id}`, call: `hand_off_ticket ${JSON.stringify({ ...input, ticket: id })}`, ticket: id }, isClearWord);
+      const unsaid = await refuseUnsaidWord(deps, { action: 'hand_off', subject: JSON.stringify({ ...input, ticket: id }), label: `Hand off ${id}`, call: `hand_off_ticket ${JSON.stringify({ ...input, ticket: id })}`, ticket: id, detail: [input.why, ...(input.done ?? []), ...(input.constraints ?? [])].join('\n') }, isClearWord);
       if (unsaid !== undefined) return unsaid;
       const outcome = await markHandoff(
         { db: deps.db, redactor: deps.redactor, workbench: deps.workbench, now, isProtected },

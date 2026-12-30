@@ -191,12 +191,17 @@ interface Offer {
   args: Record<string, unknown>;
 }
 
+function age(b: Bench, ageMs: number): void {
+  const then = new Date(Date.now() - ageMs).toISOString();
+  for (const table of ['events', 'notices']) b.db.prepare(`UPDATE ${table} SET ts = ?`).run(then);
+}
+
 async function tapOrigin(b: Bench, offer: Offer, ageMs: number): Promise<TurnOrigin> {
   b.turn.begin({ kind: 'kevin_telegram', messageId: 0, text: 'what is waiting?' });
   const reply = await call(b, offer.tool, offer.args);
   b.turn.end();
   const data = b.notices.at(-1)?.buttons?.[0]?.data ?? assert.fail(`${offer.tool} sent no button: ${reply}`);
-  if (ageMs > 0) b.db.prepare('UPDATE events SET ts = ?').run(new Date(Date.now() - ageMs).toISOString());
+  if (ageMs > 0) age(b, ageMs);
   const text = buttonTapText(b.db, data) ?? assert.fail('the button has no text');
   assert.equal(recordAskTap(b.db, b.deps.redactor, data), 'first');
   grantOverrideOnTap(b.db, b.deps.redactor, data);
@@ -582,14 +587,15 @@ test('BULLPEN-795: each new refusal sends one button that a tap or a plain yes a
       assert.match(tapped.notice.text, /go-ahead/, name);
       assert.equal(await performedBy(tapped.b, row, tapOf(tapped.b, tapped.notice)), true, `${name}: tap`);
       const replied = await refusedOnce(row, kind);
-      assert.equal(await performedBy(replied.b, row, { text: 'yes', messageId: 3 }), true, `${name}: yes`);
+      const reply = /reply "([^"]+)"/.exec(replied.notice.text)?.[1] ?? assert.fail(`${name}: no reply offered`);
+      assert.equal(await performedBy(replied.b, row, { text: reply, messageId: 3 }), true, `${name}: ${reply}`);
     }
   }
 });
 
 test('BULLPEN-795: a reply that names the action confirms it; a question, a no or an unrelated yes does not', async () => {
   const row = ROWS.find((each) => each.tool === 'update_ticket' && each.probe.includes('Ready ticket')) ?? assert.fail('row missing');
-  const cases: readonly [string, boolean][] = [['yes, cancel it', true], ['cancel it', true], ['yes, cancel POUR-1', true], ['cancel it?', false], ["don't cancel it", false], ['yes, cancel POUR-2', false], ['yes, hold it', false]];
+  const cases: readonly [string, boolean][] = [['yes, cancel it', true], ['cancel it', true], ['yes, cancel POUR-1', true], ['yes', false], ['cancel it?', false], ["don't cancel it", false], ['yes, cancel POUR-2', false], ['yes, hold it', false]];
   for (const [text, performed] of cases) {
     const { b } = await refusedOnce(row, 'system');
     assert.equal(await performedBy(b, row, { text, messageId: 3 }), performed, text);
@@ -607,14 +613,33 @@ test('BULLPEN-795: tapping "Leave it" does nothing, and no typed reply confirms 
     if (tool !== 'hold_ticket') continue;
     const unsent = await refusedOnce(row, 'question');
     unsent.b.db.prepare('UPDATE notices SET sent = 0').run();
-    assert.equal(await performedBy(unsent.b, row, { text: 'yes', messageId: 3 }), false, `${tool}: unsent`);
+    assert.equal(await performedBy(unsent.b, row, { text: 'yes, hold POUR-1', messageId: 3 }), true, `${tool}: a typed instruction still holds`);
+  }
+});
+
+test('BULLPEN-795: a tap does only what the button showed, and a late delivery is not an old tap', async () => {
+  const row = ROWS.find((each) => each.tool === 'hold_ticket') ?? assert.fail('row missing');
+  const { b, notice } = await refusedOnce(row, 'question');
+  const changed = { ...row, args: { ...row.args, until: '23:00' } };
+  assert.equal(await performedBy(b, changed, tapOf(b, notice)), false);
+  const late = await refusedOnce(row, 'question');
+  late.b.db.prepare('UPDATE events SET ts = ?').run(new Date(Date.now() - STALE_OFFER_AGE_MS).toISOString());
+  assert.equal(await performedBy(late.b, row, tapOf(late.b, late.notice)), true);
+});
+
+test('BULLPEN-795: a message against closing closes no ticket of any status', async () => {
+  const row = ROWS.find((each) => each.tool === 'update_ticket' && each.probe.includes('Ready ticket')) ?? assert.fail('row missing');
+  for (const text of ["don't cancel POUR-1", 'cancel POUR-1?', '"cancel POUR-1"']) {
+    const b = bench();
+    b.ticket.status = 'needs_spec';
+    assert.equal(await performedBy(b, row, { text, messageId: 3 }), false, text);
   }
 });
 
 test('BULLPEN-795: an old go-ahead button brings up a fresh one', async () => {
   const row = ROWS.find((each) => each.tool === 'update_ticket' && each.probe.includes('Ready ticket')) ?? assert.fail('row missing');
   const { b, notice } = await refusedOnce(row, 'system');
-  b.db.prepare('UPDATE events SET ts = ?').run(new Date(Date.now() - STALE_OFFER_AGE_MS).toISOString());
+  age(b, STALE_OFFER_AGE_MS);
   const before = b.notices.length;
   assert.equal(await performedBy(b, row, tapOf(b, notice)), false);
   const fresh = buttonsSince(b, before)[0] ?? assert.fail('no fresh button');
