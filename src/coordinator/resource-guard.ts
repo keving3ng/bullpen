@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { Worker } from 'node:worker_threads';
 import { totalmem } from 'node:os';
 import type { NewEvent } from '../store/events.js';
+import { maskCommandSecrets } from '../web/command-mask.js';
 import type { MemorySample } from './command-gate.js';
 import { sleep, withTimeoutFallback } from '../async.js';
 
@@ -421,7 +422,7 @@ export class ResourceGuard {
         action: 'sigterm',
         pid: command.root.pid,
         processes: command.pids.length,
-        command: line.slice(0, MAX_COMMAND_CHARS),
+        command: maskCommandSecrets(line).slice(0, MAX_COMMAND_CHARS),
         commandRssMiB: mib(command.rssBytes),
         totalRssMiB: mib(totalRss),
         capMiB: mib(limits.memoryCapBytes),

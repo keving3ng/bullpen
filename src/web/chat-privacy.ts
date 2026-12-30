@@ -1,5 +1,6 @@
 import { isRecord } from '../errors.js';
 import type { StoredEvent } from '../store/events.js';
+import { maskCommandSecrets } from './command-mask.js';
 
 const PUBLIC_FIELDS: ReadonlyMap<string, readonly string[]> = new Map<string, readonly string[]>([
   ['dispatch', ['runId', 'priority', 'auto', 'usageOverride']],
@@ -72,9 +73,14 @@ function withoutPrototypes(keyed: unknown): unknown {
   return Object.fromEntries(Object.entries(keyed).filter(([key]) => !key.startsWith(PROTOTYPE_PROJECT_PREFIX)));
 }
 
+function shownValue(field: string, value: unknown): unknown {
+  if (PROTOTYPE_KEYED_FIELDS.has(field)) return withoutPrototypes(value);
+  return field === 'command' && typeof value === 'string' ? maskCommandSecrets(value) : value;
+}
+
 export function publicEvent(event: StoredEvent): StoredEvent | undefined {
   const fields = PUBLIC_FIELDS.get(event.kind);
   if (fields === undefined || event.actor === KEVIN_ACTOR) return undefined;
   const shown = Object.entries(event.payload).filter(([field]) => fields.includes(field) && !isHiddenField(event, field));
-  return { ...event, payload: Object.fromEntries(shown.map(([field, value]) => [field, PROTOTYPE_KEYED_FIELDS.has(field) ? withoutPrototypes(value) : value])) };
+  return { ...event, payload: Object.fromEntries(shown.map(([field, value]) => [field, shownValue(field, value)])) };
 }

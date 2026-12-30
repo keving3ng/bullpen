@@ -1,6 +1,7 @@
 import type { ModelTokens } from '../usage/usage-rows.js';
 import type { NewEvent } from '../store/events.js';
 import type { MessageUsage } from '../usage/token-cost.js';
+import { maskCommandSecrets } from '../web/command-mask.js';
 import { isCreditTooLowText, isSpendLimitText } from '../usage/overflow-refusal.js';
 
 export type RunOutcome =
@@ -116,17 +117,21 @@ function contentBlocks(line: JsonObject): JsonObject[] {
   return content.filter(isObject);
 }
 
+function shownCommand(command: string): string {
+  return maskCommandSecrets(command).slice(0, MAX_COMMAND_CHARS);
+}
+
 function bashEvents(command: string, commands: RunCommands | undefined): ParsedEvent[] {
   const events: ParsedEvent[] = [];
-  const truncated = command.slice(0, MAX_COMMAND_CHARS);
-  if (command.includes('git commit')) events.push({ kind: 'commit', payload: { command: truncated } });
-  if (command.includes('git push')) events.push({ kind: 'push', payload: { command: truncated } });
+  const shown = shownCommand(command);
+  if (command.includes('git commit')) events.push({ kind: 'commit', payload: { command: shown } });
+  if (command.includes('git push')) events.push({ kind: 'push', payload: { command: shown } });
   if (commands !== undefined) {
     if (commands.testCommand.length > 0 && command.includes(commands.testCommand.join(' '))) {
-      events.push({ kind: 'test', payload: { command: truncated } });
+      events.push({ kind: 'test', payload: { command: shown } });
     }
     if (commands.deployCommand !== undefined && command.includes(commands.deployCommand.join(' '))) {
-      events.push({ kind: 'deploy', payload: { command: truncated } });
+      events.push({ kind: 'deploy', payload: { command: shown } });
     }
   }
   return events;
@@ -163,7 +168,7 @@ function toolUseEvents(block: JsonObject, commands: RunCommands | undefined, par
     parsed.events.push({ kind: 'tool_use', payload: call });
     return;
   }
-  parsed.events.push({ kind: 'tool_use', payload: { ...call, command: command.slice(0, MAX_COMMAND_CHARS) } });
+  parsed.events.push({ kind: 'tool_use', payload: { ...call, command: shownCommand(command) } });
   parsed.events.push(...bashEvents(command, commands));
 }
 

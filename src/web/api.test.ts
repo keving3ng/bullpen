@@ -527,6 +527,7 @@ test('release fix: without a session only listed event kinds and fields are serv
     }
     const open = JSON.stringify((await getJson(h, '/api/events')).body);
     assert.match(open, /"action":"blocked"/, 'the triage action itself is public');
+    assert.match(open, /a\.test\/BULLPEN-739/, 'the rest of a command stays public');
     const signedIn = JSON.stringify([(await getJson(h, '/api/events', true)).body, (await getJson(h, '/api/holds', true)).body]);
     for (const words of ['chat-reply', 'chat-steer', 'chat-question', 'chat-novel', 'chat-field', 'chat-hold', 'chat-command']) assert.match(signedIn, new RegExp(words), words);
   }, (db, redactor) => {
@@ -536,6 +537,7 @@ test('release fix: without a session only listed event kinds and fields are serv
     db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, 'bullpen', 'brand_new_kind', ?)").run(NOW.toISOString(), '{"text":"chat-novel"}');
     appendEvent(db, redactor, { actor: 'bullpen', kind: 'run_start', payload: { runId: 'r1', words: 'chat-field' } });
     appendEvent(db, redactor, { actor: 'coord-1', kind: 'commit', project: 'proto-gut', payload: { command: 'git commit -m chat-command' } });
+    appendEvent(db, redactor, { actor: 'coord-1', kind: 'tool_use', project: 'alpha', payload: { command: 'curl -u admin:chat-login https://app:chat-url@a.test/BULLPEN-739' } });
     upsertHold(db, { ticket: 'ALPHA-1', reason: 'chat-hold', setBy: 'leon', setAt: NOW.toISOString(), untilIso: undefined });
   });
 });

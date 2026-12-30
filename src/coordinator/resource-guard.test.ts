@@ -211,6 +211,14 @@ test('oom_score_adj: claude 500 and each command root 1000, once each', async ()
   assert.deepEqual(h.fake.oom, [[100, 500], [200, 1000], [300, 1000]]);
 });
 
+test('BULLPEN-739: a secret in a stopped command is masked before the command is shortened and recorded', async () => {
+  const h = harness(tree(1700));
+  h.fake.cmdline = () => Promise.resolve(`${'x'.repeat(270)} curl https://app:Zq7hunter-long-tail@a.test`);
+  await h.guard.check();
+  assert.match(String(h.events[0]?.payload['command']), /curl https:\/\/\[redacted\]/);
+  await h.guard.settled();
+});
+
 test('a cmdline read that hangs never holds up SIGTERM and falls back to comm', async () => {
   const hung = harness(tree(100, 57));
   hung.fake.cmdline = () => new Promise(() => undefined);
