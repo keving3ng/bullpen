@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { ProposalRequest } from './repo-proposal.js';
 import { isRecord } from '../errors.js';
 import { DeployFailure } from './config-change.js';
+import { RUN_RESULT_STATUSES } from '../workbench-contract.js';
 
 export const BLOCKER_CAUSES = ['user_input', 'verification', 'dependency', 'release'] as const;
 export const MAX_USER_ACTION_CHARS = 2000;
@@ -44,7 +45,7 @@ export type ResultPicture = z.infer<typeof ResultPicture>;
 const MAX_RESULT_PICTURES = 8;
 
 export const CoordinatorResult = z.object({
-  status: z.enum(['done', 'blocked']),
+  status: z.enum(RUN_RESULT_STATUSES),
   summary: z.string().min(1),
   evidence: z.object({
     commit: z.string(),

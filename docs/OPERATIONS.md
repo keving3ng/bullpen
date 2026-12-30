@@ -504,6 +504,14 @@ keeps the error (BULLPEN-760). Only a 404, a request Workbench does not have, le
 fix is in jonas-config, and Keg's tap-approved catalog proposals do not cover environment names yet. The options
 for Kevin are in docs/keg-config-drift-fix.md.
 
+## Workbench's published lists
+
+`test/contracts/workbench.json` is a copy of Workbench's `contract/workbench.json` (BULLPEN-777); `src/workbench-contract.ts`
+is the only module that may list ticket status names, and a test compares the two. At start Bullpen reads the
+contract hash from Workbench's `/api/meta`. When it differs, or cannot be read, Bullpen records an `error` event with stage
+`workbench_contract` and starts anyway. To clear it, copy Workbench's file again, set `WORKBENCH_CONTRACT_HASH` and
+any changed list in the module, and release.
+
 ## Self-deploy
 
 Bullpen is one of its own managed projects (`bullpen`, Keg service `bullpen`, deploy command

@@ -1,0 +1,338 @@
+{
+  "cancellation_resolutions": [
+    "wont_do",
+    "cancelled",
+    "duplicate",
+    "superseded",
+    "requester_withdrew"
+  ],
+  "comments": {
+    "author_signed_in_field": "actor_authenticated",
+    "link_fields": [
+      {
+        "kind": "text",
+        "limit": 1000,
+        "name": "target",
+        "required": true
+      },
+      {
+        "kind": "text",
+        "limit": 100,
+        "name": "when",
+        "required": true
+      },
+      {
+        "kind": "text",
+        "limit": 100,
+        "name": "summary",
+        "required": false
+      }
+    ],
+    "now_fields": [
+      {
+        "kind": "text",
+        "limit": 300,
+        "name": "next",
+        "required": false
+      },
+      {
+        "kind": "text",
+        "limit": 300,
+        "name": "waiting_for",
+        "required": false
+      }
+    ],
+    "schema_version": 2,
+    "types": {
+      "activity": [
+        {
+          "choices": [
+            "progress",
+            "automatic"
+          ],
+          "kind": "enum",
+          "name": "kind",
+          "required": true
+        },
+        {
+          "kind": "text",
+          "limit": 600,
+          "name": "text",
+          "required": true
+        }
+      ],
+      "decision": [
+        {
+          "kind": "text",
+          "limit": 600,
+          "name": "what",
+          "required": true
+        },
+        {
+          "kind": "text",
+          "limit": 100,
+          "name": "by",
+          "required": true
+        },
+        {
+          "kind": "reference",
+          "name": "proof",
+          "required": true
+        }
+      ],
+      "finding": [
+        {
+          "kind": "text",
+          "limit": 600,
+          "name": "learned",
+          "required": true
+        },
+        {
+          "kind": "text",
+          "limit": 600,
+          "name": "evidence",
+          "required": true
+        },
+        {
+          "kind": "text",
+          "limit": 600,
+          "name": "changes",
+          "required": true
+        },
+        {
+          "kind": "comment id",
+          "name": "replaces",
+          "required": false
+        }
+      ],
+      "handoff": [
+        {
+          "kind": "text",
+          "limit": 600,
+          "name": "done",
+          "required": true
+        },
+        {
+          "kind": "text",
+          "limit": 600,
+          "name": "left",
+          "required": true
+        },
+        {
+          "kind": "reference",
+          "name": "saved_at",
+          "required": true
+        }
+      ],
+      "note": [
+        {
+          "kind": "text",
+          "limit": 100,
+          "name": "to",
+          "required": true
+        },
+        {
+          "kind": "text",
+          "limit": 600,
+          "name": "do",
+          "required": true
+        }
+      ],
+      "review": [
+        {
+          "choices": [
+            "pass",
+            "fail"
+          ],
+          "kind": "enum",
+          "name": "verdict",
+          "required": true
+        },
+        {
+          "kind": "text",
+          "limit": 600,
+          "name": "fix",
+          "required": true
+        }
+      ]
+    }
+  },
+  "contract_version": 1,
+  "event_kinds": [
+    "activity",
+    "agent_block_classified",
+    "agent_closed",
+    "answer_reported",
+    "artifact_created",
+    "ask_resolved",
+    "auth_cutover",
+    "auth_login",
+    "auth_signed_out_everywhere",
+    "auth_token_minted",
+    "auth_token_revoked",
+    "auto_done",
+    "block_expired",
+    "boardroom_record_created",
+    "changes_decided",
+    "checkpoint",
+    "claim",
+    "claim_expired_requeued",
+    "claim_recovered",
+    "claim_resumed",
+    "claim_transferred",
+    "comment",
+    "completed_at_unknown",
+    "completed_retroactively",
+    "created",
+    "dependencies_released",
+    "dependency_added",
+    "dependency_backfill_skipped",
+    "dispatch",
+    "dispatch_failed",
+    "document_answer",
+    "document_approve",
+    "document_created",
+    "document_publish",
+    "document_reject",
+    "document_request_changes",
+    "document_revised",
+    "document_submit",
+    "follow_up_saved",
+    "initiative_deferral_recorded",
+    "kevin_hold_lifted",
+    "kevin_wait_lifted",
+    "milestone_created",
+    "milestone_updated",
+    "prerequisite_held",
+    "prerequisite_repointed",
+    "priority_migrated",
+    "project_category_changed",
+    "project_created",
+    "project_status_changed",
+    "project_updated",
+    "release",
+    "result_restored",
+    "results_due",
+    "review_decided",
+    "review_withdrawn",
+    "schedule_created",
+    "schedule_triggered",
+    "schedule_updated",
+    "schema_warning",
+    "slate",
+    "stale_wait_reported",
+    "status_migrated",
+    "task_delivered",
+    "thread_closed",
+    "thread_opened",
+    "thread_posted",
+    "updated",
+    "usage_cap_set"
+  ],
+  "hash": "47bcc04abb2e1f213906ed0ff849956a7574a36fedb8d283c9d6ffb61a2ddb52",
+  "held_labels": {
+    "contains": [
+      "security"
+    ],
+    "exact": [
+      "decision",
+      "design-choice",
+      "hold",
+      "human",
+      "human-only",
+      "human-signoff",
+      "human-step",
+      "on-hold",
+      "security",
+      "security-core"
+    ],
+    "normalize": {
+      "casefold": true,
+      "drop_unicode_category": "Cf",
+      "joined_with": "-",
+      "joiner_pattern": "[\\s_\\u2010-\\u2015\\u2212-]+",
+      "trim": true,
+      "unicode_form": "NFKC"
+    },
+    "prefixes": [
+      "needs-kevin"
+    ]
+  },
+  "statuses": {
+    "all": [
+      "needs_spec",
+      "ready",
+      "in_progress",
+      "waiting_for_results",
+      "blocked",
+      "review",
+      "done",
+      "cancelled"
+    ],
+    "default_new": "ready",
+    "final": [
+      "done",
+      "cancelled"
+    ],
+    "legacy_names": {
+      "backlog": "needs_spec"
+    },
+    "new_ticket": [
+      "needs_spec",
+      "ready",
+      "blocked",
+      "done",
+      "cancelled"
+    ],
+    "transitions": {
+      "blocked": [
+        "ready",
+        "needs_spec",
+        "in_progress",
+        "done",
+        "cancelled"
+      ],
+      "cancelled": [
+        "ready",
+        "needs_spec"
+      ],
+      "done": [
+        "ready",
+        "needs_spec"
+      ],
+      "in_progress": [
+        "ready",
+        "blocked",
+        "review",
+        "done",
+        "cancelled",
+        "waiting_for_results"
+      ],
+      "needs_spec": [
+        "ready",
+        "blocked",
+        "cancelled"
+      ],
+      "ready": [
+        "needs_spec",
+        "in_progress",
+        "blocked",
+        "done",
+        "cancelled"
+      ],
+      "review": [
+        "ready",
+        "blocked",
+        "done",
+        "cancelled"
+      ],
+      "waiting_for_results": [
+        "ready",
+        "blocked",
+        "in_progress",
+        "done",
+        "cancelled"
+      ]
+    }
+  }
+}

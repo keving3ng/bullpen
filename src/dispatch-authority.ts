@@ -10,6 +10,7 @@ import { reroutedTo } from './reroute/label.js';
 import { RELEASE_STOP_OUTCOME } from './run-outcomes.js';
 import { ownVersion } from './store/ticket-versions.js';
 import { fenceUntrusted } from './untrusted.js';
+import { isFinalStatus } from './workbench-contract.js';
 
 export const READY_QUEUE_DIRECTIVE_ID = 0;
 const READY_STATUS = 'ready';
@@ -165,8 +166,6 @@ export function refuseUnclaimableTicket(ticket: WorkbenchTicket, openSubtickets:
   return ticket.claimActive === true ? CLAIMED_ELSEWHERE_REASON : undefined;
 }
 
-const FINISHED_STATUSES: readonly string[] = ['done', 'cancelled'];
-
 export async function openSubticketsOf(workbench: Pick<WorkbenchClient, 'listTasks'>, workbenchProject: string, known: WorkbenchTicket[]): Promise<Map<string, string[]>> {
   if (known.length === 0) return new Map();
   let open: WorkbenchTicket[] = known;
@@ -176,7 +175,7 @@ export async function openSubticketsOf(workbench: Pick<WorkbenchClient, 'listTas
   const parentOf = new Map(open.map((task) => [task.id.toUpperCase(), task.parentId]));
   const children = new Map<string, string[]>();
   for (const task of open) {
-    if (FINISHED_STATUSES.includes(task.status)) continue;
+    if (isFinalStatus(task.status)) continue;
     const id = task.id.toUpperCase();
     const seen = new Set([id]);
     for (let ancestor = task.parentId; ancestor !== undefined && !seen.has(ancestor); ancestor = parentOf.get(ancestor)) {

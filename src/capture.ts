@@ -12,6 +12,7 @@ import type { OwnerMessage, OwnerPhoto } from './telegram.js';
 import { fenceUntrusted } from './untrusted.js';
 import { kevinSaid, offKevinListField } from './off-kevin-list.js';
 import type { OffKevinList } from './off-kevin-list.js';
+import { NOT_STARTED_STATUSES } from './workbench-contract.js';
 
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_TITLE_CHARS = 90;
@@ -27,7 +28,6 @@ export const CAPTURE_SOURCE: NonNullable<CreateTicketInput['source']> = { extern
 const TICKET_ID = /\b[A-Z][A-Z0-9]*-\d+\b/;
 const LINK = /\bhttps?:\/\/\S+/gi;
 const BUTTON = /^cap:(to|undo):(\d+)(?::(\d+))?$/;
-const UNDOABLE_STATUSES: readonly string[] = ['needs_spec', 'ready', 'blocked'];
 
 type Kind = 'link' | 'screenshot' | 'forwarded message' | 'voice note' | 'note';
 
@@ -227,7 +227,7 @@ export function createCaptureHandler(deps: CaptureDeps): CaptureHandler {
 
   async function undo(id: number, ticketId: string, topic: string | undefined, messageId: number | undefined): Promise<void> {
     const ticket = await deps.workbench.getTicket(ticketId);
-    if (!isOurs(ticket) || !UNDOABLE_STATUSES.includes(ticket.status)) return say(`${ticketId} has already moved on, so I left it.`, undefined, topic);
+    if (!isOurs(ticket) || !NOT_STARTED_STATUSES.includes(ticket.status)) return say(`${ticketId} has already moved on, so I left it.`, undefined, topic);
     await deps.workbench.updateTicket(ticketId, ticket.version, { status: 'cancelled', cancellation: { resolution: 'requester_withdrew', reason: 'Kevin tapped Undo on the capture.' }, ...offKevinListField(undoTapped(ticket.status, messageId)) });
     deps.db.prepare("UPDATE captures SET state = 'undone' WHERE id = ?").run(id);
     await say(`Undone: ${ticketId} is cancelled.`, undefined, topic);

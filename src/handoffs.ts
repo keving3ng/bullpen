@@ -13,6 +13,7 @@ import { activeHold } from './store/holds.js';
 import type { Redactor } from './store/redact.js';
 import { fenceUntrusted } from './untrusted.js';
 import type { UntrustedSource } from './untrusted.js';
+import { isFinalStatus } from './workbench-contract.js';
 
 export const HANDOFF_HEADING = 'Foreground hand-off';
 const HANDOFF_COMMENT: CommentShape = { type: 'note', to: "Kevin's laptop agent" };
@@ -22,7 +23,6 @@ const MAX_NOTE_CHARS = 500;
 const CUT_MARK = '… (cut: read the rest on the ticket)';
 const REPLY_LOOKBACK = 30;
 const RECENTLY_ENDED_MS = 7 * 24 * 60 * 60 * 1000;
-const CLOSED_STATUSES: readonly string[] = ['done', 'cancelled'];
 const BLOCKED_STATUS = 'blocked';
 const BULLPEN_ACTOR = 'bullpen';
 
@@ -111,7 +111,7 @@ function refusedByWorkbench(error: unknown, what: string): HandoffOutcome {
 
 function stateRefusal(state: TicketState, request: HandoffRequest): string | undefined {
   const { ticket } = state;
-  if (CLOSED_STATUSES.includes(ticket.status)) return `${ticket.id} is already ${ticket.status}`;
+  if (isFinalStatus(ticket.status)) return `${ticket.id} is already ${ticket.status}`;
   if (ticket.labelsUnreadable === true) return `the labels of ${ticket.id} cannot be read`;
   if (ticket.kevinHeld === true && request.kevinTapped !== true) return `${ticket.id} is held by Kevin, and only his own tap on a hand-off button lifts that`;
   return state.claimActive === true && request.claimToken === undefined ? `${ticket.id} is being worked on right now; stop that run first` : undefined;
@@ -175,7 +175,7 @@ export interface HandoffRefreshDeps {
 
 async function endOf(workbench: HandoffRefreshDeps['workbench'], handoff: Handoff): Promise<HandoffEnd | undefined> {
   const { ticket } = await workbench.getTicketState(handoff.ticket);
-  if (CLOSED_STATUSES.includes(ticket.status)) return 'closed';
+  if (isFinalStatus(ticket.status)) return 'closed';
   if (ticket.labelsUnreadable === true) return undefined;
   if (!isForegroundHandoff(ticket)) return 'label_removed';
   const since = Date.parse(handoff.setAt) / 1000;

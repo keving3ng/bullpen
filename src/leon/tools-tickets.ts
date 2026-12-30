@@ -25,6 +25,7 @@ import type { OffKevinList } from '../off-kevin-list.js';
 import type { Redactor } from '../store/redact.js';
 import { isKevinsBlocker } from '../kevin-hold.js';
 import { kevinCloses } from './kevin-words.js';
+import { LEON_CREATE_STATUSES, LEON_UPDATE_STATUSES } from '../workbench-contract.js';
 
 const IDEMPOTENCY_PREFIX = 'leon-';
 const OUTSIDE_IDEMPOTENCY_PREFIX = 'outside-';
@@ -55,7 +56,7 @@ export const CREATE_TICKET_SHAPE = {
   description: z.string(),
   acceptance: z.string(),
   directive_id: z.number().int().min(0).describe('The directive this work traces to (required)'),
-  status: z.enum(['needs_spec', 'ready']).default(DEFAULT_NEW_STATUS)
+  status: z.enum(LEON_CREATE_STATUSES).default(DEFAULT_NEW_STATUS)
     .describe('ready by default; needs_spec only when an agent would have to guess what to build or what done looks like'),
   priority: z.number().int().min(URGENT_PRIORITY).max(MAX_PRIORITY).optional().describe(PRIORITY_DESCRIPTION),
 };
@@ -66,7 +67,7 @@ export const UPDATE_TICKET_SHAPE = {
   title: z.string().min(1).optional(),
   description: z.string().optional(),
   acceptance: z.string().optional(),
-  status: z.enum(['needs_spec', 'cancelled', 'done']).optional(),
+  status: z.enum(LEON_UPDATE_STATUSES).optional(),
   reason: z.string().min(1).max(1000).optional().describe('Why the ticket is closed; required with status done or cancelled'),
   priority: z.number().int().min(URGENT_PRIORITY).max(MAX_PRIORITY).optional().describe(PRIORITY_DESCRIPTION),
 };

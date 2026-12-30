@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { WorkbenchClient } from '../clients/workbench.js';
+import { isFinalStatus } from '../workbench-contract.js';
 
 export interface LogOwnerProject {
   name: string;
@@ -24,7 +25,6 @@ const LOG_OWNER_LABEL = 'leon-log';
 const TITLE_CHARS = 90;
 const KEY_HEX_CHARS = 24;
 const GIVE_UP_REF = /^(healing:gave_up:.+):\d+$/;
-const CLOSED_STATUSES = new Set(['done', 'cancelled']);
 
 function projectFor(deps: LogOwnerDeps, topic: string | undefined): string {
   if (topic === undefined) return deps.fallbackProject;
@@ -55,7 +55,7 @@ async function openTicketForSameGiveUp(deps: LogOwnerDeps, db: DatabaseSync, pro
     warn(`could not read ${ticket}, filing a new ticket: ${cause instanceof Error ? cause.message : String(cause)}`);
     return undefined;
   });
-  return state === undefined || CLOSED_STATUSES.has(state.ticket.status) ? undefined : ticket;
+  return state === undefined || isFinalStatus(state.ticket.status) ? undefined : ticket;
 }
 
 function titleOf(text: string): string {

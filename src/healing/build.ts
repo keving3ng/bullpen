@@ -14,6 +14,7 @@ import { Healer, HEALING_KIND } from './healer.js';
 import type { Condition, ConditionId } from './healer.js';
 import { KEVIN_ACTION, staysStoppedBlocker } from '../kevin-hold.js';
 import { endedWait, offKevinListField } from '../off-kevin-list.js';
+import { isFinalStatus } from '../workbench-contract.js';
 
 const CAP_ENDED_WAIT = "Bullpen's self-check stopped retrying this ticket, so it no longer waits for a result.";
 const FIXED_TEXT = { redact: (text: string): string => text };
@@ -43,7 +44,6 @@ export const HEALING_THRESHOLDS = {
 } as const;
 
 const GITHUB_PROBE_URL = 'https://github.com/';
-const CLOSED_STATUSES = new Set(['done', 'cancelled']);
 
 export interface HealingBuildDeps {
   config: AppConfig;
@@ -141,7 +141,7 @@ export function cappedTicketReader(db: DatabaseSync, workbench: Pick<WorkbenchCl
     try {
       const state = await workbench.getTicketState(ticket);
       unreadable.delete(ticket);
-      if (CLOSED_STATUSES.has(state.ticket.status)) closedCaps.add(capKey);
+      if (isFinalStatus(state.ticket.status)) closedCaps.add(capKey);
       if (state.ticket.status !== 'blocked' || !state.ticket.labels.includes(CAP_LABEL)) return undefined;
       return { project: state.ticket.projectId, ticket, fingerprint: capFingerprint(state.ticket) };
     } catch (error) {
@@ -199,7 +199,7 @@ async function capAlreadyBlocked(workbench: Pick<WorkbenchClient, 'updateTicket'
 
 export async function blockRepeatedTicket(workbench: Pick<WorkbenchClient, 'getTicketState' | 'updateTicket'>, ticket: string, reason: string, nowMs: number, onCapped: (fingerprint: string) => void): Promise<string> {
   const state = await workbench.getTicketState(ticket);
-  if (CLOSED_STATUSES.has(state.ticket.status)) return `left alone: the ticket is ${state.ticket.status}`;
+  if (isFinalStatus(state.ticket.status)) return `left alone: the ticket is ${state.ticket.status}`;
   const cause = `Bullpen's self-check stopped retrying: ${reason}`;
   const fingerprint = capFingerprint(state.ticket);
   if (state.ticket.status === 'blocked') return capAlreadyBlocked(workbench, state, fingerprint, onCapped);

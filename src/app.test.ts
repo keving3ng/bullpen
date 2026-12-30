@@ -157,13 +157,14 @@ test('BULLPEN-428: in the built app, Kevin\'s typed /runlimit sets the override 
   }
 });
 
-test('BULLPEN-704: the built app reads Workbench\'s change log once it starts', async () => {
+test('BULLPEN-704, BULLPEN-777: the built app reads Workbench\'s change log and records a changed contract once it starts', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-app-'));
   const outside = fakeOutside();
   let eventReads = 0;
   const fetchFn: typeof fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input);
     if (url.pathname === '/api/events') eventReads += 1;
+    if (url.pathname === '/api/meta') return json({ contract: { hash: 'a'.repeat(64) } });
     return outside.fetch(input, init);
   };
   const config = loadConfig({
@@ -172,18 +173,20 @@ test('BULLPEN-704: the built app reads Workbench\'s change log once it starts', 
     BULLPEN_PUBLIC_URL: 'https://bullpen.example.test', BULLPEN_DATA_DIR: dataDir, BULLPEN_HEALING: 'off', BULLPEN_CREDENTIAL_PROBE: 'off',
   }, PROJECTS);
   let app: App | undefined;
+  let db: DatabaseSync | undefined;
   try {
     app = await buildApp(config, { fetch: fetchFn, readSecretId: async () => 'secret-id', processEnv: { PATH: '/nonexistent', HOME: dataDir }, port: 0 });
-    const db = openDatabase(join(dataDir, 'bullpen.db'));
+    db = openDatabase(join(dataDir, 'bullpen.db'));
     db.exec('UPDATE jobs SET active = 0');
-    db.close();
     await app.start();
     const deadline = Date.now() + REPLY_DEADLINE_MS;
-    while (eventReads === 0) {
-      assert.ok(Date.now() < deadline, 'the change log was never read');
+    const contractErrors = db.prepare("SELECT 1 FROM events WHERE kind = 'error' AND json_extract(payload, '$.stage') = 'workbench_contract' AND json_extract(payload, '$.message') LIKE '%lists changed%'");
+    while (eventReads === 0 || contractErrors.all().length === 0) {
+      assert.ok(Date.now() < deadline, `change log reads: ${eventReads}, contract errors: ${contractErrors.all().length}`);
       await new Promise((resolve) => setTimeout(resolve, POLL_MS));
     }
   } finally {
+    db?.close();
     await app?.shutdown();
     rmSync(dataDir, { recursive: true, force: true });
   }

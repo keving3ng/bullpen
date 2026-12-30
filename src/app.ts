@@ -40,7 +40,7 @@ import { createKegClient, createKegMinterClient, createKegRequester } from './cl
 import { createKegTicketStartsClient } from './clients/keg-ticket-starts.js';
 import { createGitHubPullOpener, createGitHubPullReader, githubDeploymentProblem, githubUiSmokeProof, repoSlugOf } from './clients/github-pulls.js';
 import { recordingOwnVersions } from './store/ticket-versions.js';
-import { createWorkbenchAskClient, createWorkbenchQuestionCheckClient, createWorkbenchQuestionClient, createWorkbenchAuditWriter, createWorkbenchDocumentReader, createWorkbenchDocumentUpdater, createWorkbenchLiveRecorder, createWorkbenchOkrPoster, createWorkbenchAuthInfoReader, createWorkbenchClient, createWorkbenchSpendReader, createWorkbenchLabelReader, createWorkbenchFollowUps, createWorkbenchHistoryReader, createWorkbenchEventReader, createWorkbenchRunReporter, createWorkbenchUsageRowPoster, createWorkbenchPreflightPoster, WorkbenchError } from './clients/workbench.js';
+import { createWorkbenchAskClient, createWorkbenchQuestionCheckClient, createWorkbenchQuestionClient, createWorkbenchAuditWriter, createWorkbenchDocumentReader, createWorkbenchDocumentUpdater, createWorkbenchLiveRecorder, createWorkbenchOkrPoster, createWorkbenchAuthInfoReader, createWorkbenchClient, createWorkbenchSpendReader, createWorkbenchLabelReader, createWorkbenchMetaReader, createWorkbenchFollowUps, createWorkbenchHistoryReader, createWorkbenchEventReader, createWorkbenchRunReporter, createWorkbenchUsageRowPoster, createWorkbenchPreflightPoster, WorkbenchError } from './clients/workbench.js';
 import { createAuthCutoverSource, sqliteAuthCutoverStore } from './creator-auth.js';
 import { loadWorkbenchToken, readReleaseToken } from './workbench-token.js';
 import { HistorySource } from './history/source.js';
@@ -203,6 +203,7 @@ import { createClientGate } from './web/client-gate.js';
 import { createProxyWatch } from './web/proxy-watch.js';
 import { defaultSiteDir, loadStaticSite } from './web/static.js';
 import { EventStream } from './web/stream.js';
+import { checkWorkbenchContract } from './workbench-contract-check.js';
 
 const LEON_AGENT = 'bullpen-leon';
 const HTTP_NOT_FOUND = 404;
@@ -1488,6 +1489,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   };
   const polling = new RestartableLoop((signal) => telegram.run(signal), abort.signal, loopCrash('telegram_loop'));
   const scheduling = new RestartableLoop((signal) => scheduler.run(signal), abort.signal, loopCrash('scheduler_loop'));
+  let contractCheck: Promise<void> = Promise.resolve();
   let resending: Promise<void> = Promise.resolve();
   let staleAsks: Promise<void> = Promise.resolve();
   let outageRetries: Promise<void> = Promise.resolve();
@@ -1549,6 +1551,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       await requeueCodeLifecycleTickets({ db, redactor, projects: config.projects, isProtected: isProtectedProject, isHumanOnly: isHumanOnlyTicket, workbench: leonWorkbench, now: () => new Date() });
       const boardroomUrl = boardroomAddress(config.boardroomUrl, config.kegUrl);
       void runModelSettingsSync({ db, redactor, fetch: deps.fetch, baseUrl: boardroomUrl }, abort.signal).catch(loopCrash('model_settings'));
+      const readMeta = createWorkbenchMetaReader({ baseUrl: config.workbenchUrl, agent: LEON_AGENT, fetch: deps.fetch, token: workbenchToken });
+      contractCheck = checkWorkbenchContract({ db, redactor, readMeta }).catch(loopCrash('workbench_contract'));
       scheduling.start();
       releaseJob?.resumeRequest();
       releaseJob?.resumeFollow();
@@ -1589,7 +1593,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     supervisor.close();
     await waitAtMost(healer?.stop() ?? Promise.resolve(), SHUTDOWN_WAIT_MS);
     await Promise.all(supervisor.activeRuns().map((run) => supervisor.stop(run.runId, SHUTDOWN_REASON)));
-    await waitAtMost(Promise.all([polling.settled(), turns, scheduling.settled(), restartBeats, heartbeat.dispatchesSettled(), resending, staleAsks, outageRetries, deployRetries, dependencyChecks, decisionCountLog, apiSpendCheck, housekeepingTap]), SHUTDOWN_WAIT_MS);
+    await waitAtMost(Promise.all([polling.settled(), turns, scheduling.settled(), restartBeats, heartbeat.dispatchesSettled(), contractCheck, resending, staleAsks, outageRetries, deployRetries, dependencyChecks, decisionCountLog, apiSpendCheck, housekeepingTap]), SHUTDOWN_WAIT_MS);
     eventStream.close();
     await closeServer(server);
     await waitAtMost(containers.stop(), SHUTDOWN_WAIT_MS);

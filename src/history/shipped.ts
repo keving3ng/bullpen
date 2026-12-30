@@ -3,6 +3,7 @@ import { AUTO_DONE, finishOf, statusSetBy } from './finish.js';
 import type { Finish } from './finish.js';
 import type { DoneTask, TaskEvent } from './records.js';
 import { secondsWaitingOnKevin } from './waiting.js';
+import { HANDED_IN_STATUSES } from '../workbench-contract.js';
 
 const IMPORT_LABELS = new Set(['imported', 'historical']);
 const NOT_A_CHANGE_TYPES = new Set(['research', 'proposal']);
@@ -14,7 +15,6 @@ const MS_PER_SECOND = 1_000;
 const SAME_WRITE_SECONDS = 1;
 const HOUR_DECIMALS = 100;
 const COST_DECIMALS = 10_000;
-const FINISHED = new Set(['review', 'done']);
 
 export const UNKNOWN = 'unknown';
 export type Known<T> = T | typeof UNKNOWN;
@@ -55,8 +55,8 @@ function reworkOf(events: TaskEvent[]): Known<boolean> {
     failed ||= failedVerification(event);
     const status = statusSetBy(event);
     if (status === undefined) continue;
-    if (handedIn && !FINISHED.has(status)) return true;
-    handedIn = FINISHED.has(status) && event.kind !== 'created';
+    if (handedIn && !HANDED_IN_STATUSES.includes(status)) return true;
+    handedIn = HANDED_IN_STATUSES.includes(status) && event.kind !== 'created';
   }
   return failed ? UNKNOWN : false;
 }

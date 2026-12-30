@@ -9,13 +9,13 @@ import type { OffKevinList } from '../off-kevin-list.js';
 import type { Redactor } from '../store/redact.js';
 import { isRecord } from '../errors.js';
 import { KEVIN_ACTION, recordKevinHold, staysStoppedBlocker, STOP_ACTION, writeLifted } from '../kevin-hold.js';
+import { NOT_STARTED_STATUSES } from '../workbench-contract.js';
 
 export type ClosingStatus = 'done' | 'cancelled';
 export type CloseActor = 'kevin' | 'leon';
 
 export const SECURITY_CLOSE_REFUSAL = 'the ticket is labelled security: only Kevin closes it, in Workbench';
 const SECURITY_LABELS: readonly string[] = ['security', 'security-core'];
-const UNDOABLE_STATUSES: readonly string[] = ['blocked', 'ready', 'needs_spec'];
 const INVISIBLE_CHARACTERS = /\p{Cf}/gu;
 
 export interface CloseDeps {
@@ -72,7 +72,7 @@ async function commentOrLog(deps: CloseDeps, ticket: string, body: string): Prom
 }
 
 export function undoRefusal(status: string): string | undefined {
-  return UNDOABLE_STATUSES.includes(status) ? undefined : 'only a blocked, ready or needs_spec ticket can be closed, so that it can be undone';
+  return NOT_STARTED_STATUSES.includes(status) ? undefined : 'only a blocked, ready or needs_spec ticket can be closed, so that it can be undone';
 }
 
 async function doneThroughBlocked(deps: CloseDeps, ticket: WorkbenchTicket, patch: Record<string, unknown>): Promise<WorkbenchTicket> {

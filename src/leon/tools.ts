@@ -44,6 +44,7 @@ import { buildReleaseBlockedTool } from './tools-release-blocked.js';
 import { buildTriageTools } from './tools-triage.js';
 import { buildSecretStoreStatusTool } from './tools-secret-store.js';
 import { buildSelfDeployStatusTool } from './tools-self-deploy.js';
+import { FINAL_STATUSES } from '../workbench-contract.js';
 
 export type { LeonToolDeps } from './tool-kit.js';
 
@@ -90,7 +91,7 @@ export const ASK_KEVIN_SHAPE = {
     .describe('More options that do not resolve the blocker (the ticket stays blocked if Kevin picks one). Bullpen already treats declining, deferring and revise/discuss options (No, Not yet, Reject, Revise first, Later, ...) as not resolving, whatever is passed here.'),
   closing: z.array(z.object({
     option: z.string().min(1).max(ASK_OPTION_MAX_CHARS),
-    outcome: z.enum(['done', 'cancelled']),
+    outcome: z.enum(FINAL_STATUSES),
   })).max(ASK_MAX_OPTIONS).optional()
     .describe('With ticket: options that close the ticket if Kevin picks one, each with its outcome: done (the work is delivered or accepted) or cancelled (skipped, kept as is, not wanted). Mark every closing option here instead of relying on its words.'),
   recommended: z.object({

@@ -9,13 +9,13 @@ import type { InferredEdgeRow } from '../store/inferred-edges.js';
 import type { Redactor } from '../store/redact.js';
 import { plainPrerequisites } from '../triage/assumptions.js';
 import { isOrderable, mayInferOrdering } from './auto-dispatch.js';
+import { isFinalStatus } from '../workbench-contract.js';
 
 const ACTOR = 'bullpen';
 const EVENT = 'inferred_order';
 export const MAX_SCOPE_FILES = 8;
 const MAX_PATH_CHARS = 120;
 const MAX_REASON_CHARS = 200;
-const FINISHED_STATUSES: readonly string[] = ['done', 'cancelled'];
 const READY_STATUS = 'ready';
 const EXPEDITED_PRIORITY = 0;
 const ORDERED_PRIORITIES: readonly number[] = [1, 2, 3];
@@ -138,7 +138,7 @@ async function expedite(deps: InferredOrderDeps, project: ProjectConfig, waiting
 async function clearIfIdle(deps: InferredOrderDeps, project: ProjectConfig, waiting: WorkbenchTaskDetail, edge: InferredEdgeRow, listed: WorkbenchTaskDetail | undefined): Promise<WorkbenchTaskDetail | undefined> {
   const status = listed?.status ?? (await deps.workbench.getTicket(edge.waitsOn)).status;
   const removedByHand = !waiting.dependsOn.includes(edge.waitsOn);
-  if (!FINISHED_STATUSES.includes(status) && (listed === undefined || removedByHand)) return undefined;
+  if (!isFinalStatus(status) && (listed === undefined || removedByHand)) return undefined;
   const after = await removeEdge(deps, waiting, edge);
   forgetInferredEdge(deps.db, edge.ticket, edge.waitsOn);
   log(deps, project.name, edge.ticket, { result: 'cleared', waitsOn: edge.waitsOn, status });

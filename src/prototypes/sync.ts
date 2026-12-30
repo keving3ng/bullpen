@@ -21,11 +21,11 @@ import type { DeliverDeps } from './deliver.js';
 import { prototypeProject } from './project.js';
 import { PROTOTYPE_LABEL, PROTOTYPE_PRIORITY } from './replies.js';
 import { prototypeTickets } from './tickets.js';
+import { isFinalStatus } from '../workbench-contract.js';
 
 const ACTOR = 'prototypes';
 const HTTP_NOT_FOUND = 404;
 const DONE_STATUS = 'done';
-const FINISHED_STATUSES: readonly string[] = [DONE_STATUS, 'cancelled'];
 
 export interface PrototypeSyncDeps extends DeliverDeps {
   db: DatabaseSync;
@@ -105,7 +105,7 @@ async function readPrototypeTicket(deps: PrototypeSyncDeps, id: string): Promise
   if (remembered !== undefined && now < remembered.nextCheckAt) return { finished: true, status: remembered.status };
   if (remembered !== undefined) recordFinishedPrototypeTicket(deps.db, id, { status: remembered.status, nextCheckAt: nextFinishedCheck(id, now) }, now);
   const ticket = await deps.workbench.getTicket(id);
-  if (!FINISHED_STATUSES.includes(ticket.status)) {
+  if (!isFinalStatus(ticket.status)) {
     if (remembered !== undefined) forgetFinishedPrototypeTicket(deps.db, id);
     return { finished: false, status: ticket.status, ticket };
   }

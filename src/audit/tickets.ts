@@ -7,10 +7,10 @@ import { hasHumanHold } from '../trusted-start.js';
 import type { Redactor } from '../store/redact.js';
 import { fenceUntrusted } from '../untrusted.js';
 import type { FindingObservation } from './findings-lifecycle.js';
+import { isFinalStatus } from '../workbench-contract.js';
 
 export const REVIEW_TICKET_LABEL = 'weekly-review';
 const HELD_LABEL = 'decision';
-const CLOSED_STATUSES: readonly string[] = ['done', 'cancelled'];
 const MAX_REFILES = 5;
 const NOT_FOUND = 404;
 const ACTOR = 'audit';
@@ -44,7 +44,7 @@ async function openTicket(deps: TicketDeps, id: string | undefined): Promise<Wor
   if (id === undefined) return undefined;
   try {
     const ticket = await deps.workbench.getTicket(id);
-    return CLOSED_STATUSES.includes(ticket.status) ? undefined : ticket;
+    return isFinalStatus(ticket.status) ? undefined : ticket;
   } catch (error) {
     if (error instanceof WorkbenchError && error.status === NOT_FOUND) return undefined;
     throw error;

@@ -7,12 +7,12 @@ import { isOpenTriageQuestion } from '../triage/tap.js';
 import { OPEN_STATES, openListedTickets, openNoticeRefs } from './decision-queue.js';
 import type { StaleAskDeps } from './stale-asks.js';
 import { recordWithdrawnButton } from './withdrawn-buttons.js';
+import { NOT_AWAITING_START_STATUSES } from '../workbench-contract.js';
 
 const SINGLE_START_REF = /^start-(?!list:).+-[0-9a-f]{64}$/;
 const TRIAGE_REF = /^triage:(\d+)$/;
 const DEPLOY_REF = /^selfdeploy:(.+)$/;
 const LIST_START_REF = /^start-list:/;
-const DEAD_STATUSES: readonly string[] = ['done', 'cancelled', 'in_progress', 'review', 'waiting_for_results'];
 const ENDED_DEPLOY_STATES: readonly string[] = [SUCCEEDED, ...FAILED_STATES];
 
 function statusLabel(status: string): string {
@@ -34,7 +34,7 @@ async function listLabel(deps: StaleAskDeps, ref: string): Promise<string | unde
   const listed = openListedTickets(deps.db, ref, OPEN_STATES);
   if (listed.length === 0) return undefined;
   const states = await Promise.all(listed.map((ticket) => deps.ticketState(ticket)));
-  return states.every((state) => DEAD_STATUSES.includes(state.ticket.status)) ? 'Withdrawn: no ticket on this list still waits for a start' : undefined;
+  return states.every((state) => NOT_AWAITING_START_STATUSES.includes(state.ticket.status)) ? 'Withdrawn: no ticket on this list still waits for a start' : undefined;
 }
 
 async function noticeLabel(deps: StaleAskDeps, ref: string): Promise<string | undefined> {

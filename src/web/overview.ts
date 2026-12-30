@@ -7,6 +7,7 @@ import { listRecentWriteups } from '../store/writeups.js';
 import type { UsageStatus } from '../usage/pacer.js';
 import type { RunSummary } from '../coordinator/supervisor.js';
 import { PROTOTYPE_PROJECT_PREFIX } from './chat-privacy.js';
+import { NOT_STUCK_STATUSES } from '../workbench-contract.js';
 
 const RECENT_TICKETS = 50;
 const WRITEUPS_READ = 40;
@@ -18,7 +19,6 @@ const NO_TITLE = 'working on a ticket';
 const USER_INPUT_CAUSE = 'user_input';
 const ENDED_BAD_STATUSES = new Set(['blocked', 'finalize_failed', 'timed_out', 'setup_failed']);
 const FIRST_LINE_MAX_CHARS = 200;
-const NOT_STUCK_STATUSES = new Set(['done', 'cancelled', 'review', 'ready', 'waiting_for_results']);
 
 export interface RunningItem { project: string; line: string; since: string }
 export interface DoneItem { project: string; text: string; link: string | undefined; when: string }
@@ -129,7 +129,7 @@ function doneToday(deps: OverviewDeps, viewer: Viewer): DoneItem[] {
 
 function stillOpen(deps: OverviewDeps, ticket: string, recent: boolean): boolean {
   const status = deps.ticketStatus?.(ticket, recent);
-  return status === undefined ? recent : !NOT_STUCK_STATUSES.has(status);
+  return status === undefined ? recent : !NOT_STUCK_STATUSES.includes(status);
 }
 
 function openProblems(deps: OverviewDeps, viewer: Viewer): RecentRun[] {

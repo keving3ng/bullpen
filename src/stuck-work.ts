@@ -3,11 +3,11 @@ import { waitingDeploys } from './coordinator/deploy-retry.js';
 import { listPrWatches } from './coordinator/pr-watch.js';
 import { namedList } from './messaging/plain-words.js';
 import { putOffSince } from './release/store.js';
+import { isFinalStatus } from './workbench-contract.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const REVIEW_LOOKBACK_MS = 7 * DAY_MS;
 const RETRYING_REVIEW_STATUSES: readonly string[] = ['deferred', 'late'];
-const CLOSED_STATUSES: readonly string[] = ['done', 'cancelled'];
 
 type StuckKind = 'pull_request' | 'release' | 'review' | 'deploy' | 'folder';
 
@@ -56,7 +56,7 @@ function putOffReviews({ db }: StuckWorkDeps, now: Date): StuckItem[] {
 async function openDeploys({ db, ticketStatus }: StuckWorkDeps, now: Date): Promise<StuckItem[]> {
   const old = waitingDeploys(db, now).filter(({ since }) => isOverADay(since, now));
   const statuses = await Promise.all(old.map(({ ticket }) => ticketStatus(ticket)));
-  return old.filter((_, index) => !CLOSED_STATUSES.includes(statuses[index] ?? '')).map((deploy) => ({ kind: 'deploy', ...deploy }));
+  return old.filter((_, index) => !isFinalStatus(statuses[index] ?? '')).map((deploy) => ({ kind: 'deploy', ...deploy }));
 }
 
 function keptFolders({ leftoverWorkDirs, folderTime }: StuckWorkDeps): StuckItem[] {

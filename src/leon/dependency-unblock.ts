@@ -11,6 +11,7 @@ import type { TicketBlocker } from '../clients/workbench.js';
 import { CONFIG_CHANGE_ACTION, configChangeResumeFields, EXTERNAL_SYSTEM_CAUSE } from '../coordinator/config-change.js';
 import { AWAITING_RELEASE_ACTION } from '../coordinator/finalize.js';
 import { KEVIN_ACTION, recordKevinHold } from '../kevin-hold.js';
+import { isFinalStatus } from '../workbench-contract.js';
 
 const ACTOR = 'bullpen';
 const DONE_STATUS = 'done';
@@ -20,7 +21,6 @@ const NEEDS_SPEC_STATUS = 'needs_spec';
 const TRIAGE_RESULT = 'triage';
 const DEPENDENCY_CAUSE = 'dependency';
 const CANCELLED_STATUS = 'cancelled';
-const FINISHED_STATUSES: readonly string[] = [DONE_STATUS, CANCELLED_STATUS];
 
 function isConfigChangeWait(blocker: Pick<TicketBlocker, 'cause' | 'resolutionAction'> | undefined): boolean {
   return blocker?.cause === EXTERNAL_SYSTEM_CAUSE && blocker.resolutionAction === CONFIG_CHANGE_ACTION;
@@ -58,7 +58,7 @@ async function unblockOne(deps: DependencyUnblockDeps, candidate: WorkbenchTicke
   if ((await statusOf(dependency)) === CANCELLED_STATUS) return handBackToTriage(deps, state, dependency);
   if ((await statusOf(dependency)) !== DONE_STATUS) return undefined;
   for (const id of new Set([...(state.ticket.dependsOn ?? []), ...(state.ticket.blockedBy ?? [])])) {
-    if (!FINISHED_STATUSES.includes(await statusOf(id))) return undefined;
+    if (!isFinalStatus(await statusOf(id))) return undefined;
   }
   await deps.workbench.updateTicket(state.ticket.id, state.ticket.version, { status: READY_STATUS, blocker: null, ...offKevinListField(endedWait(deps.redactor, state, `The ticket it waited on, ${dependency}, finished.`)) });
   try {

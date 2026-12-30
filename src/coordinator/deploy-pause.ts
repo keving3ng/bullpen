@@ -5,12 +5,12 @@ import { errorMessage } from '../errors.js';
 import { readResult } from '../read-result.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
+import { isFinalStatus } from '../workbench-contract.js';
 
 export const DEPLOY_PAUSED = 'deploy_paused';
 const PAUSE_EVENT = 'deploy_pause';
 const PAUSE_ACTOR = 'bullpen';
 const HTTP_NOT_FOUND = 404;
-const CLOSED_STATUSES = new Set(['done', 'cancelled']);
 
 export type DeployPause = { request: string; state: 'open' | 'unread' };
 
@@ -49,7 +49,7 @@ export async function deployPauseOf(deps: DeployPauseDeps, project: string): Pro
     return error instanceof WorkbenchError && error.status === HTTP_NOT_FOUND ? undefined : { request, state: 'unread' };
   }
   const status = result.value;
-  if (CLOSED_STATUSES.has(status)) {
+  if (isFinalStatus(status)) {
     appendEvent(deps.db, deps.redactor, { actor: PAUSE_ACTOR, kind: PAUSE_EVENT, project, payload: { request, state: 'cleared', status } });
     return undefined;
   }
