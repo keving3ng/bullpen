@@ -47,9 +47,17 @@ function commandOf(text: string, name: string): Command {
 const CLOSED_QUESTION_REPLY = 'That yes or no question is closed, so nothing was filed or started. Tell me what to change, or ask Leon to start a step.';
 const CONFIRM_BUTTONS = [{ label: 'Yes, file it', reply: 'yes' }, { label: 'No', reply: 'no' }];
 
-function isConfirmStillLast(db: DatabaseSync, name: string): boolean {
+const DROP_BUTTONS = [{ label: 'Yes, drop it', reply: 'yes' }, { label: 'No', reply: 'no' }];
+const DROP_KEY_PREFIX = 'prototype-drop-';
+
+function isDropChange(change: { key: string }): boolean {
+  return change.key.startsWith(DROP_KEY_PREFIX);
+}
+
+function isConfirmStillLast(db: DatabaseSync, name: string, pending: { key: string }): boolean {
   const newest = newestPrototypeMessage(db, name);
-  return newest !== undefined && JSON.stringify(newest.buttons) === JSON.stringify(CONFIRM_BUTTONS);
+  const asked = isDropChange(pending) ? DROP_BUTTONS : CONFIRM_BUTTONS;
+  return newest !== undefined && JSON.stringify(newest.buttons) === JSON.stringify(asked);
 }
 
 async function fileChange(deps: PrototypeReplyDeps, prototype: Prototype, change: { title: string; text: string; key: string }): Promise<void> {
@@ -78,17 +86,20 @@ function changeText(deps: PrototypeReplyDeps, place: string, text: string): stri
 
 type Answer = { text: string; buttons?: typeof CONFIRM_BUTTONS } | undefined;
 
+function askToDrop(deps: PrototypeReplyDeps, prototype: Prototype, reply: PrototypeReply): Answer {
+  savePendingChange(deps.db, `proto:${prototype.name}`, { title: `Drop ${prototype.name}`, text: reply.text, key: `${DROP_KEY_PREFIX}${reply.id}` }, deps.now());
+  return { text: `Drop ${prototype.name}? (yes or no)`, buttons: DROP_BUTTONS };
+}
+
 async function runCommand(deps: PrototypeReplyDeps, prototype: Prototype, reply: PrototypeReply): Promise<Answer> {
   const command = commandOf(reply.text, prototype.name);
   if (command === 'acknowledge') return undefined;
   if (command === 'keep') {
     await deps.keep(prototype.name);
+    clearPendingChange(deps.db, `proto:${prototype.name}`);
     return { text: 'Keeping it. I will stop asking whether to drop it.' };
   }
-  if (command === 'drop') {
-    await deps.drop(prototype.name);
-    return { text: 'Dropped. The data is kept for a while, so you can still bring it back.' };
-  }
+  if (command === 'drop') return askToDrop(deps, prototype, reply);
   return routeChange(deps, prototype, reply);
 }
 
@@ -111,8 +122,13 @@ async function answerClosedQuestion(deps: PrototypeReplyDeps, prototype: Prototy
 async function routeChange(deps: PrototypeReplyDeps, prototype: Prototype, reply: PrototypeReply): Promise<Answer> {
   const place = `proto:${prototype.name}`;
   const pending = pendingChange(deps.db, place, deps.now());
-  if (pending !== undefined && !isConfirmStillLast(deps.db, prototype.name)) return answerClosedQuestion(deps, prototype, reply);
+  if (pending !== undefined && !isConfirmStillLast(deps.db, prototype.name, pending)) return answerClosedQuestion(deps, prototype, reply);
   const yesNo = pending === undefined ? undefined : confirmAnswer(reply.text);
+  if (pending !== undefined && yesNo !== undefined && isDropChange(pending)) {
+    if (yesNo === 'yes') await deps.drop(prototype.name);
+    clearPendingChange(deps.db, place);
+    return { text: yesNo === 'no' ? 'OK, keeping it for now.' : 'Dropped. The data is kept for a while, so you can still bring it back.' };
+  }
   if (pending !== undefined && yesNo !== undefined) {
     if (yesNo === 'yes') await fileChange(deps, prototype, pending);
     clearPendingChange(deps.db, place);
@@ -150,9 +166,9 @@ export async function handlePrototypeReply(deps: PrototypeReplyDeps, reply: Prot
 
 async function handleOnce(deps: PrototypeReplyDeps, reply: PrototypeReply): Promise<ReplyOutcome> {
   if (isReplyHandled(deps.db, reply.id)) return { kind: 'done' };
-  if (reply.from !== undefined && reply.from !== deps.ownerId) {
+  if (reply.from !== deps.ownerId) {
     appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: 'telegram_rejected', payload: { stage: 'prototype_reply_sender', prototype: reply.prototype } });
-    return { kind: 'done' };
+    return reply.from === undefined ? { kind: 'refused', reason: 'the reply names no sender' } : { kind: 'done' };
   }
   const prototype = findPrototype(deps.db, reply.prototype);
   if (prototype === undefined || prototype.state !== 'active') return { kind: 'refused', reason: 'no active prototype by that name' };

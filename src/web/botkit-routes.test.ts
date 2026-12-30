@@ -86,7 +86,7 @@ async function setup(token: string | undefined | null = TOKEN, decisions: unknow
     const response = await fetch(`${base}/${path}`, {
       method: body === undefined ? 'GET' : 'POST',
       headers: { authorization: `Bearer ${bearer}`, ...extra },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      ...(body === undefined ? {} : { body: JSON.stringify(path === 'replies' ? { from: KEVIN, ...(body as Record<string, unknown>) } : body) }),
     });
     return { status: response.status, body: (await response.json()) as Record<string, unknown> };
   };
@@ -129,7 +129,7 @@ test('a reply acts only on its bot\'s prototype, whatever the text says', async 
 
 test('keep, drop and thanks file no ticket', async () => {
   const app = await setup();
-  for (const [index, text] of ['Keep.', 'drop gut-check', 'thanks!'].entries()) {
+  for (const [index, text] of ['Keep.', 'drop gut-check', 'yes', 'thanks!'].entries()) {
     assert.equal((await app.call('replies', { id: `7:${index}`, prototype: 'gut-check', text })).status, 200, text);
   }
   assert.deepEqual([app.kept, app.dropped, app.filed.length], [['gut-check'], ['gut-check'], 0]);
