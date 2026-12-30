@@ -516,7 +516,7 @@ Flow for a bullpen ticket:
    Other services' mint requests are unchanged.
    Presence and dispatch count `bullpen` as mintable only when its catalog entry (in `/api/context`)
    lists `deployers: ["bullpen"]` and has `self_deploy.mode: "gated"`.
-2. The coordinator implements the ticket, merges and pushes to main, and ends `blocked` (`dependency`) on the release
+2. The coordinator implements the ticket, merges and pushes to main, and ends `blocked` (`release`) on the release
    job (below); it never deploys (BULLPEN-381). The release job runs the running
    version's own self-deploy (`src/release/live-deploy.ts`), never the candidate's (BULLPEN-583). Before anything else it refuses a coordinator run
    (`BULLPEN_RESULT_FILE` set) and any call without the release job's `self-deploy-attempt` value beside
@@ -594,7 +594,7 @@ Other projects get neither the file nor the variable.
    ticket. When a commit in the range names another ticket of the project that `BULLPEN_SELF_DEPLOY_ALSO` does not
    name, a coordinator's own self-deploy is not refused and nobody is asked: it prints the other tickets' commits and
    ends with exit 4 and `self-deploy handed to the release job: main also carries BULLPEN-x, not live yet: ...`. The
-   coordinator reports `dependency` and the release job (below) ships main with every ticket on it. A coordinator does
+   coordinator reports `release` and the release job (below) ships main with every ticket on it. A coordinator does
    not ship the others itself: its Keg credential names only its own ticket, so Keg could not see that an untrusted
    ticket's work rides along. The release job sets `BULLPEN_SELF_DEPLOY_ALSO` to every other ticket on main.
 
@@ -652,9 +652,9 @@ Other projects get neither the file nor the variable.
    - `pending_approval`, a state still in progress, or Keg unreachable: the run is handed to the
      awaiting-deploy lifecycle below instead of being finalized.
    Only the bullpen project may set `blocker_cause` in its result (`user_input`, `verification` or, since
-   BULLPEN-163, `dependency`); other projects' causes are ignored (verification), and an unknown value never
+   BENCH-441, `release`; `dependency` from BULLPEN-163 is still read as `release`); other projects' causes are ignored (verification), and an unknown value never
    invalidates a result. BULLPEN-163: a bullpen run whose commit is on main but did not ship (exit 4: Keg busy, or
-   since BULLPEN-201 handed to the release job because main carries other tickets) reports `dependency`: the ticket is blocked with resolution owner
+   since BULLPEN-201 handed to the release job because main carries other tickets) reports `release`: the ticket is blocked with resolution owner
    `agent`, action `ships with next self-deploy`, until the release job below closes it or hands it to Leon. A result's
    `user_action` (numbered steps only Kevin can do) blocks a bullpen ticket with cause `user_input`, owner `user`
    and those steps in the blocker's `user_action`; for other projects the steps are appended to the reason. With a claim,
@@ -820,7 +820,7 @@ When they differ (or Keg records none) it:
    the release's state is in SQLite). A close that is being retried stays on heartbeats. Once the release ends, ready
    work starts without waiting for a heartbeat (BULLPEN-497). On each look: `pending_approval`
    sends Kevin one `approval_request` (ref `selfdeploy:<id>`) listing the tickets; `succeeded` with a passed watch and
-   a `release_id` marks each shipped trusted ticket blocked with cause `dependency`, owner `agent` and action `ships
+   a `release_id` marks each shipped trusted ticket blocked with cause `release`, owner `agent` and action `ships
    with next self-deploy` `done` with a `## Proof` result (Keg release, self-deploy id, commit, health watch) and
    `retroactive_reason`. Review, in-progress and user-owned tickets are left. A close Workbench refuses is tried again
    on the next beats (the release stays open, at most 5 tries), then the stranded tickets are listed in one
@@ -835,7 +835,10 @@ When they differ (or Keg records none) it:
    ticket that is not trusted is unknown, nothing ships for that commit and Kevin gets one notice with the two ways
    out (fix or recreate the ticket in Workbench and push again, or `keg deploy bullpen` as admin).
 
-The tickets' coordinators leave them `blocked` (cause `dependency`, action `ships with next self-deploy`) until then.
+The tickets' coordinators leave them `blocked` (cause `release`, action `ships with next self-deploy`) until then.
+BENCH-441: a ticket blocked with the earlier cause `dependency` and that action closes the same way. A release wait is
+not counted as stuck or failed in the brief, the web overview, the weekly report, the heartbeat or the repeat-failure
+check.
 BULLPEN-427: that block also carries Workbench's `finished_live` condition on the commit, once Bullpen saw it on main and
 not in the last live release, because Workbench returns an agent-owned block with no condition to Ready after 24 hours
 and the finished ticket ran again.
@@ -3773,7 +3776,7 @@ To turn it off, add `"BULLPEN_ACT_THEN_TELL": "off"` to bullpen's `env` in `serv
 With it on:
 
 - **Act, then tell.** `act_and_tell` does a reversible step Leon recommends and sends one line (kind `command_reply`, a plain message) with an Undo button that works for 24 hours, once (`src/act-undo.ts`; the button is `undo:<event id>`, handled in code in `onButton`). Only a hold exists (Undo lifts only the hold its own step placed, BULLPEN-800; never one set later), and only in a turn Kevin started and not from a voice message, the same gates as `hold_ticket`. Muting push alerts is not offered: it suppresses security detection, so it stays Kevin's `/mute-pushes`. It refuses, and Leon asks as before, for a ticket labelled `security`, `security-core`, `design-choice`, `decision`, `human`, `human-only` or `human-step`, and for a ticket that is already on hold. The persona still lists what Leon asks first: anything irreversible or destructive, the security core, money or anything public, and a choice only Kevin can make. Closing, retrying, filing follow-ups, starting work, choosing between equivalent options and splitting a release use Leon's existing tools and are announced in one line; they have no Undo button yet. When Kevin asks what Bullpen did, Leon's `recent_steps` sends the steps of the last 24 hours (at most 10) in one message, with an `Undo <number>` button for each one not undone yet; tapping one of these leaves the other buttons on the message.
-- **Reviewer deadlock.** After 2 `blocked` rounds on the same reviewer finding for one ticket (same normalised first line, reason names the reviewer), `ask_kevin` for that ticket is refused and the coordinator prompt gets a note to split the change or narrow the scope (`src/coordinator/reviewer-deadlock.ts`). The check ticket is the existing recurring-blocker loop (BULLPEN-115, `fileCheckTicketIfRecurring`), not a new filer; blocks with cause `user_input` or `dependency` (waiting on the release job or other work) never count towards it. A finding that mentions the security core (approvals, auth, secrets, vault, tokens, release gate, instruction files) is still asked.
+- **Reviewer deadlock.** After 2 `blocked` rounds on the same reviewer finding for one ticket (same normalised first line, reason names the reviewer), `ask_kevin` for that ticket is refused and the coordinator prompt gets a note to split the change or narrow the scope (`src/coordinator/reviewer-deadlock.ts`). The check ticket is the existing recurring-blocker loop (BULLPEN-115, `fileCheckTicketIfRecurring`), not a new filer; blocks with cause `user_input`, `release` or `dependency` (waiting on the release job or other work) never count towards it. A finding that mentions the security core (approvals, auth, secrets, vault, tokens, release gate, instruction files) is still asked.
 - **Digest batching (not built).** Remaining questions are not yet batched into one digest every few hours; P2/P3 ticket questions already wait for the morning brief.
 
 **Measuring it.** Count Leon's questions per day from the events table, for the 7 days before and the 7 days after the day the flag was turned on (note that date): `SELECT date(ts, 'localtime') AS day, COUNT(*) FROM events WHERE kind = 'ask' AND actor = 'leon' GROUP BY day ORDER BY day;`. Steps taken without a question are the `warn` events with `stage = 'act_and_tell'`; Undo taps are `stage = 'act_and_tell_undone'`.

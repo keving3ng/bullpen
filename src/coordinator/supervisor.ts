@@ -312,7 +312,7 @@ function awaitingRelease(project: ProjectConfig, decision: Decision): Decision {
   if (decision.kind !== 'done' || project.deploy.kind !== 'keg' || deliveryModeOf(project) === 'pr' || isWorkbenchProject(project)) return decision;
   const commit = decision.result.evidence.commit;
   const reason = `Bullpen pushed the change to main and it ships with the next release.\nDetails: commit ${commit ?? 'unknown'}`;
-  return { kind: 'blocked', cause: 'dependency', reason, ...(commit === undefined ? {} : { mergedCommit: commit }) };
+  return { kind: 'blocked', cause: 'release', reason, ...(commit === undefined ? {} : { mergedCommit: commit }) };
 }
 
 export function heldBranchFor(ticketId: string): string {

@@ -6,7 +6,7 @@ import { whenOnKevinsList, withdrawnBecause } from '../off-kevin-list.js';
 
 const BLOCKED = 'blocked';
 const READY = 'ready';
-const RELEASE_WAIT_CAUSE = 'dependency';
+const RELEASE_WAIT_CAUSES: readonly string[] = ['release', 'dependency'];
 const RELEASE_WAIT_OWNER = 'agent';
 const USER_OWNER = 'user';
 const HELD_CAUSE = 'verification';
@@ -43,7 +43,7 @@ const RELEASE_WAIT_REASONS: readonly RegExp[] = [
 export function waitsOnRelease(state: TicketState): boolean {
   if (state.ticket.status !== BLOCKED || state.blocker === undefined) return false;
   const { cause, reason, resolutionOwner, resolutionAction } = state.blocker;
-  if (cause === RELEASE_WAIT_CAUSE && resolutionOwner === RELEASE_WAIT_OWNER && resolutionAction === AWAITING_RELEASE_ACTION) return true;
+  if (RELEASE_WAIT_CAUSES.includes(cause) && resolutionOwner === RELEASE_WAIT_OWNER && resolutionAction === AWAITING_RELEASE_ACTION) return true;
   const owner = resolutionOwner ?? RELEASE_WAIT_OWNER;
   return [RELEASE_WAIT_OWNER, USER_OWNER].includes(owner) && RELEASE_WAIT_REASONS.some((pattern) => pattern.test(reason));
 }

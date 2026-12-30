@@ -113,7 +113,7 @@ test("BULLPEN-427: when Workbench refuses the wait on Bullpen's own commit, the 
     { wb: wb as unknown as WorkbenchClient, ticketId: 'BULLPEN-1', claimToken: 'claim-1', redact: (text) => text, retryDelayMs: 0 },
     { kind: 'blocked', cause: 'dependency', reason: 'merged', releaseWait: COMMIT },
   );
-  assert.deepEqual(sent.at(-1), { status: 'blocked', blocker: { cause: 'dependency', reason: 'merged', resolution: { owner: 'agent', action: 'ships with next self-deploy' } } });
+  assert.deepEqual(sent.at(-1), { status: 'blocked', blocker: { cause: 'release', reason: 'merged', resolution: { owner: 'agent', action: 'ships with next self-deploy' } } });
   assert.equal(sent.length, 2);
 });
 
@@ -121,4 +121,6 @@ test('BULLPEN-705: a block that waits for the release job says so in its event',
   const blocked: Decision = { kind: 'blocked', cause: 'dependency', reason: 'merged' };
   assert.equal(outcomeEventFor({ ...blocked, releaseWait: COMMIT })?.payload['shipsOnRelease'], true);
   assert.equal(outcomeEventFor(blocked)?.payload['shipsOnRelease'], undefined);
+  assert.equal(outcomeEventFor(blocked)?.payload['cause'], 'release', 'BENCH-441: a decision saved before the change is recorded as a release wait');
+  assert.equal(outcomeEventFor({ ...blocked, waitsOn: ['BULLPEN-2'] })?.payload['cause'], 'dependency', 'BENCH-441: a prerequisite wait stays a dependency');
 });

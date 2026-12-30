@@ -66,6 +66,8 @@ test('BULLPEN-218: a run that waits for the release job or other work files no c
   const bench = fakeWorkbench();
   const reason = 'The fix is merged but not live yet: it ships with the next release of everything waiting on main.';
   for (const ticket of ['BULLPEN-214', 'BULLPEN-178']) blockedEvent(db, ticket, reason, { cause: 'dependency' });
+  for (const ticket of ['BULLPEN-300', 'BULLPEN-301']) blockedEvent(db, ticket, `BENCH-441 ${reason}`, { cause: 'release' });
+  assert.equal(await fileCheckTicketIfRecurring(loop(db, bench.createTicket), { ...BLOCKER, reason: `BENCH-441 ${reason}` }), false, 'BENCH-441');
   assert.equal(await fileCheckTicketIfRecurring(loop(db, bench.createTicket), { ...BLOCKER, reason }), false);
   assert.equal(bench.filed.size, 0);
   db.close();

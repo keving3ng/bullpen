@@ -128,7 +128,7 @@ test('BULLPEN-381: the bullpen project never deploys: it merges to main and ends
   assert.doesNotMatch(prompt, /self_deploy_id/);
   assert.doesNotMatch(prompt, /Exit \d/);
   assert.doesNotMatch(prompt, /Verify the live service is healthy/);
-  assert.match(prompt, /"blocker_cause": "dependency"[^\n]*release job ships it[^\n]*ships with next self-deploy/);
+  assert.match(prompt, /"blocker_cause": "release"[^\n]*release job ships it[^\n]*ships with next self-deploy/);
   assert.match(prompt, /Never report "done"/);
 });
 

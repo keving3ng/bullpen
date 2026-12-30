@@ -4,6 +4,7 @@ import type { RunProgress } from '../coordinator/resource-guard.js';
 import { capReleasedSince, lastCap } from './cap.js';
 import { HEALING_KIND } from './healer.js';
 import type { Condition, Finding, Fix, FixResult } from './healer.js';
+import { isReleaseWaitEvent } from '../coordinator/finalize.js';
 
 const MINUTE_MS = 60_000;
 const SHARED_OUTAGE_MS = 5 * MINUTE_MS;
@@ -428,10 +429,13 @@ export function failureSignature(outcome: string, reason: string | undefined): s
 }
 
 export function repeatFailureCondition(deps: RepeatFailureConditionDeps): Condition {
-  const reasonOf = (runId: string): string | undefined => {
+  const lastPayloadOf = (runId: string): Record<string, unknown> => {
     const row = deps.db.prepare("SELECT payload FROM events WHERE kind IN ('blocked', 'error') AND json_extract(payload, '$.runId') = ? ORDER BY id DESC LIMIT 1").get(runId);
-    if (row === undefined) return undefined;
-    const payload = JSON.parse(String(row['payload'])) as Record<string, unknown>;
+    return row === undefined ? {} : JSON.parse(String(row['payload'])) as Record<string, unknown>;
+  };
+  const isFailure = (run: EndedRun): boolean => FAILURE_OUTCOMES.includes(run.outcome) && !isReleaseWaitEvent(lastPayloadOf(run.id));
+  const reasonOf = (runId: string): string | undefined => {
+    const payload = lastPayloadOf(runId);
     const reason = payload['reason'] ?? payload['message'];
     return typeof reason === 'string' ? reason : undefined;
   };
@@ -466,7 +470,7 @@ export function repeatFailureCondition(deps: RepeatFailureConditionDeps): Condit
         const blockedAt = lastBlockAt(ticket);
         const need = blockedAt !== undefined && capReleasedSince(deps.db, ticket, blockedAt) ? 1 : deps.failures;
         const recent = runs.filter((run) => blockedAt === undefined || run.ended_at > blockedAt).slice(0, need);
-        if (recent.length < need || !recent.every((run) => FAILURE_OUTCOMES.includes(run.outcome))) continue;
+        if (recent.length < need || !recent.every(isFailure)) continue;
         const signatures = new Set(recent.map((run) => failureSignature(run.outcome, reasonOf(run.id))));
         if (signatures.size !== 1) continue;
         const [signature] = [...signatures];

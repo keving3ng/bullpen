@@ -138,7 +138,7 @@ interface Setup {
   revokeGone?: boolean;
 }
 
-const RELEASE_WAIT: TicketBlocker = { cause: 'dependency', reason: 'merged', resolutionOwner: 'agent', resolutionAction: AWAITING_RELEASE_ACTION };
+const RELEASE_WAIT: TicketBlocker = { cause: 'release', reason: 'merged', resolutionOwner: 'agent', resolutionAction: AWAITING_RELEASE_ACTION };
 const WAITING: FakeTicket = { status: 'blocked', blocker: RELEASE_WAIT };
 const ALL_WAITING = { 'BULLPEN-94': WAITING, 'BULLPEN-95': WAITING, 'BULLPEN-127': WAITING };
 
@@ -789,6 +789,12 @@ test('BULLPEN-163: with no trusted ticket nothing ships and Kevin is told once f
   assert.match(h.sent[0] ?? '', /None of the 3 pieces of work behind them was filed by a trusted creator/);
   assert.doesNotMatch(h.sent[0] ?? '', /BULLPEN-\d/, 'BULLPEN-600: no ticket numbers in the text');
   assert.match(askTapText(h.db, askButtonData(h.db)) ?? '', /"tickets":\["BULLPEN-94","BULLPEN-95","BULLPEN-127"\]/, 'BULLPEN-600: Leon still learns which tickets a tap is about');
+});
+
+test('BENCH-441: a ticket blocked with the earlier dependency cause is still offered for closing', async () => {
+  const h = setup({ tickets: { ...ALL_WAITING, 'BULLPEN-127': { status: 'blocked', blocker: { ...RELEASE_WAIT, cause: 'dependency' } } } });
+  await h.beats(2);
+  assert.deepEqual(confirmedIn(h.records).sort(), ['BULLPEN-127', 'BULLPEN-94', 'BULLPEN-95']);
 });
 
 test('BULLPEN-583: a live release offers only trusted tickets blocked on the release for closing, and closes none itself', async () => {

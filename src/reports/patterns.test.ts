@@ -378,6 +378,8 @@ test('BULLPEN-595: a pattern-fix ticket marks its entries handled, and evidence 
   h.fixTickets = [fixTicket(id, { status: 'done', completedAt: DONE_AT })];
   h.clock.now = THIRD_TUE;
   const after = [blockedAt(h, '2027-01-14T00:00:00.000Z'), blockedAt(h, '2027-01-15T00:00:00.000Z')];
+  appendEvent(h.db, new Redactor(), { actor: 'bullpen', kind: 'blocked', ticket: 'POUR-1', payload: { reason: 'merged', cause: 'release' } });
+  h.db.prepare("UPDATE events SET ts = '2027-01-15T01:00:00.000Z' WHERE id = (SELECT MAX(id) FROM events)").run();
   h.script.calls = submits([pattern(h, 'Slow tests are back', { finding_id: id, evidence: after.map((ref) => ({ kind: 'event', ref })) })]);
   await h.run();
   assert.deepEqual(states(h), ['reopened']);
@@ -385,7 +387,7 @@ test('BULLPEN-595: a pattern-fix ticket marks its entries handled, and evidence 
   assert.match(report, /It came back after a fix/);
   assert.match(report, /Slow tests are back:\*\* fix it or leave it\?[^\n]*$/, 'BULLPEN-624: a fix that did not hold is asked about again');
   assert.match(report, /Patterns that came back after a fix: 1\./);
-  assert.match(report, /got stuck in the last 7 days: 2, of which 1 were repeats/);
+  assert.match(report, /got stuck in the last 7 days: 2, of which 1 were repeats/, 'BENCH-441: the release wait is not counted');
   assert.ok(!report.includes('AF-') && !report.includes('POUR-9'));
 });
 

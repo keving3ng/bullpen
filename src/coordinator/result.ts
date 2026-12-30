@@ -4,7 +4,7 @@ import { ProposalRequest } from './repo-proposal.js';
 import { isRecord } from '../errors.js';
 import { DeployFailure } from './config-change.js';
 
-export const BLOCKER_CAUSES = ['user_input', 'verification', 'dependency'] as const;
+export const BLOCKER_CAUSES = ['user_input', 'verification', 'dependency', 'release'] as const;
 export const MAX_USER_ACTION_CHARS = 2000;
 export type BlockerCause = typeof BLOCKER_CAUSES[number];
 

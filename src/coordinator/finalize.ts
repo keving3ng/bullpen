@@ -58,7 +58,8 @@ const EVIDENCE_MARK = '\n\nEvidence: ';
 const REVIEW_RESOLUTION = { owner: 'agent', action: 'Leon reviews' };
 export const AWAITING_RELEASE_ACTION = 'ships with next self-deploy';
 const AWAITING_RELEASE_RESOLUTION = { owner: 'agent', action: AWAITING_RELEASE_ACTION };
-const AWAITING_RELEASE_CAUSE: BlockerCause = 'dependency';
+const AWAITING_RELEASE_CAUSE: BlockerCause = 'release';
+const EARLIER_RELEASE_CAUSE: BlockerCause = 'dependency';
 const PREREQUISITE_CAUSE: BlockerCause = 'dependency';
 const PREREQUISITE_ACTION = 'Bullpen moves the ticket back to Ready when its prerequisites are done';
 const DEFAULT_BLOCKED_CAUSE: BlockerCause = 'verification';
@@ -69,6 +70,20 @@ const CLAIMLESS_STOP_STATUSES: readonly string[] = [WAITING_STATUS, 'ready'];
 const HTTP_CONFLICT = 409;
 const HTTP_SERVER_ERROR_MIN = 500;
 const STATUS_UNREACHABLE = 0;
+
+type BlockedDecision = Extract<Decision, { kind: 'blocked' }>;
+
+function saysRelease(cause: BlockerCause | undefined): boolean {
+  return cause === AWAITING_RELEASE_CAUSE || cause === EARLIER_RELEASE_CAUSE;
+}
+
+export function blockerCauseOf(decision: BlockedDecision): BlockerCause | undefined {
+  return decision.waitsOn === undefined && saysRelease(decision.cause) ? AWAITING_RELEASE_CAUSE : decision.cause;
+}
+
+export function isReleaseWaitEvent(payload: Record<string, unknown>): boolean {
+  return payload['cause'] === AWAITING_RELEASE_CAUSE || payload['shipsOnRelease'] === true;
+}
 
 export const FINAL_STATUS: Record<Exclude<Decision['kind'], 'shutdown'>, string> = {
   done: 'done',
@@ -92,7 +107,7 @@ export function decisionFromResult(result: CoordinatorResult | undefined, accept
 
 function mayHandOff(result: CoordinatorResult, decision: Extract<Decision, { kind: 'blocked' }>): boolean {
   const waits = [decision.configChange, decision.resultsWait, result.deploy_failure, result.choice].some((wait) => wait !== undefined);
-  return !waits && result.blocker_cause !== AWAITING_RELEASE_CAUSE;
+  return !waits && !saysRelease(result.blocker_cause);
 }
 
 export function handedOffDecision(decision: Extract<Decision, { kind: 'blocked' }>, reason: string): Decision {
@@ -116,8 +131,10 @@ function decisionWithoutHandoff(result: CoordinatorResult | undefined, acceptsCa
   }
   if (userAction !== undefined) return { kind: 'blocked', reason, cause: 'user_input', userAction, fromCoordinator: true, ...retro };
   if (result.blocker_cause === undefined) return { kind: 'blocked', reason, fromCoordinator: true, ...deploy, ...retro };
-  const mergedCommit = result.blocker_cause === AWAITING_RELEASE_CAUSE ? mergedCommitOf(result) : undefined;
-  return { kind: 'blocked', reason, cause: result.blocker_cause, ...(mergedCommit === undefined ? {} : { mergedCommit }), fromCoordinator: true, ...deploy, ...retro };
+  const waitsForRelease = saysRelease(result.blocker_cause);
+  const cause = waitsForRelease ? AWAITING_RELEASE_CAUSE : result.blocker_cause;
+  const mergedCommit = waitsForRelease ? mergedCommitOf(result) : undefined;
+  return { kind: 'blocked', reason, cause, ...(mergedCommit === undefined ? {} : { mergedCommit }), fromCoordinator: true, ...deploy, ...retro };
 }
 
 const COMMIT_ID = /^[0-9a-f]{7,40}$/;
@@ -131,7 +148,7 @@ function hasOtherWorkLeft(result: CoordinatorResult): boolean {
 }
 
 function resultsWaitOf(result: CoordinatorResult): ResultsWait | undefined {
-  if (result.user_action !== undefined || result.blocker_cause === 'user_input' || result.blocker_cause === AWAITING_RELEASE_CAUSE) return undefined;
+  if (result.user_action !== undefined || result.blocker_cause === 'user_input' || saysRelease(result.blocker_cause)) return undefined;
   return result.deploy_failure !== undefined || hasOtherWorkLeft(result) ? undefined : result.waiting;
 }
 
@@ -156,7 +173,7 @@ function operatorReleaseAction(commit: string): string {
 
 function blockedResolution(decision: Extract<Decision, { kind: 'blocked' }>): Record<string, unknown> {
   if (decision.releaseCommit !== undefined) return { owner: 'external_party', action: operatorReleaseAction(decision.releaseCommit) };
-  if (decision.cause === AWAITING_RELEASE_CAUSE) return AWAITING_RELEASE_RESOLUTION;
+  if (blockerCauseOf(decision) === AWAITING_RELEASE_CAUSE) return AWAITING_RELEASE_RESOLUTION;
   return REVIEW_RESOLUTION;
 }
 
@@ -273,7 +290,7 @@ function ticketPatchFor(decision: Decision): Record<string, unknown> | undefined
   if (decision.kind === 'done') return { status: 'done', blocker: null, result: formatDoneResult(decision.result) };
   if (decision.kind === 'blocked' && decision.deployRetry !== undefined) return blockedPatch(EXTERNAL_SYSTEM_CAUSE, decision.reason, { owner: 'agent', action: DEPLOY_RETRY_ACTION });
   if (decision.kind === 'blocked' && decision.handedOff === true) return { status: 'blocked', blocker: staysStoppedBlocker(decision.reason, new Date(), HANDOFF_ACTION) };
-  if (decision.kind === 'blocked') return blockedPatch(decision.cause ?? DEFAULT_BLOCKED_CAUSE, withSteps(decision.reason, decision.userAction), blockedResolution(decision));
+  if (decision.kind === 'blocked') return blockedPatch(blockerCauseOf(decision) ?? DEFAULT_BLOCKED_CAUSE, withSteps(decision.reason, decision.userAction), blockedResolution(decision));
   if (decision.kind === 'setup_failed') return blockedPatch('access_environment', setupFailureReason(decision.message, decision.outage));
   if (decision.kind === 'timed_out') return blockedPatch('resource', decision.reason);
   if (decision.kind === 'healing_blocked') return blockedPatch('resource', healingBlockReason(decision.reason));
@@ -438,7 +455,7 @@ async function wroteWait(target: FinalizeTarget, decision: Decision): Promise<bo
 }
 
 function needsKevinsHands(decision: Decision): boolean {
-  return decision.kind === 'blocked' && decision.userAction !== undefined && decision.releaseCommit === undefined && decision.cause !== AWAITING_RELEASE_CAUSE;
+  return decision.kind === 'blocked' && decision.userAction !== undefined && decision.releaseCommit === undefined && !saysRelease(decision.cause);
 }
 
 async function writeConfigWait(target: FinalizeTarget, wait: ConfigChangeWait, reason: string): Promise<void> {
@@ -519,7 +536,8 @@ export function outcomeEventFor(decision: Decision): { kind: EventKind; payload:
     const ships = decision.releaseWait === undefined ? {} : { shipsOnRelease: true };
     const waits = decision.releaseWait !== undefined || decision.deployRetry !== undefined || (decision.waitsOn?.length ?? 0) > 0 ? { waitsOnCode: true } : {};
     const results = decision.resultsWait === undefined ? {} : { cause: RESULTS_WAIT_CAUSE, waitsOnCode: true };
-    return { kind: 'blocked', payload: { reason: decision.reason, ...(decision.cause === undefined ? {} : { cause: decision.cause }), ...waits, ...ships, ...results, ...deployRetryFields(decision.deployRetry) } };
+    const cause = blockerCauseOf(decision);
+    return { kind: 'blocked', payload: { reason: decision.reason, ...(cause === undefined ? {} : { cause }), ...waits, ...ships, ...results, ...deployRetryFields(decision.deployRetry) } };
   }
   if (decision.kind === 'setup_failed') return { kind: 'blocked', payload: { reason: setupFailureReason(decision.message, decision.outage) } };
   if (decision.kind === 'timed_out') return { kind: 'blocked', payload: { reason: decision.reason } };

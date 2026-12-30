@@ -102,6 +102,17 @@ function runsNeedingKevin(db: DatabaseSync, runs: RecentRun[]): Set<string> {
   return new Set([...latest].filter(([, payload]) => asksKevin(payload)).map(([runId]) => runId));
 }
 
+function runsAwaitingRelease(db: DatabaseSync, runs: RecentRun[]): Set<string> {
+  const rows = db
+    .prepare(
+      "SELECT run_id, MAX(id), json_extract(payload, '$.cause') IS 'release' OR json_extract(payload, '$.shipsOnRelease') IS 1 AS awaits_release "
+        + "FROM (SELECT id, payload, json_extract(payload, '$.runId') AS run_id FROM events WHERE kind = 'blocked') "
+        + 'WHERE run_id IN (SELECT value FROM json_each(?)) GROUP BY run_id',
+    )
+    .all(JSON.stringify(runs.map((run) => run.runId)));
+  return new Set(rows.filter((row) => row['awaits_release'] === 1).map((row) => String(row['run_id'])));
+}
+
 function running(deps: OverviewDeps, viewer: Viewer): RunningItem[] {
   return deps.activeRuns()
     .filter((run) => run.status === 'running' && visibleTo(run.project, viewer))
@@ -148,6 +159,7 @@ export function overviewView(deps: OverviewDeps, viewer: Viewer): OverviewView {
   const problems = openProblems(deps, viewer);
   const needKevin = runsNeedingKevin(deps.db, problems);
   const waiting = problems.filter((run) => needKevin.has(run.runId)).map((run) => noteFor(run, deps));
-  const stuck = problems.filter((run) => !needKevin.has(run.runId)).map((run) => noteFor(run, deps));
+  const awaitRelease = runsAwaitingRelease(deps.db, problems);
+  const stuck = problems.filter((run) => !needKevin.has(run.runId) && !awaitRelease.has(run.runId)).map((run) => noteFor(run, deps));
   return { now: running(deps, viewer), done: doneToday(deps, viewer), waiting, stuck, pacer: pacerLine(deps.usage(), deps.tz, deps.now()), signed_in: viewer.chat };
 }
