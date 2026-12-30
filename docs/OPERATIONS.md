@@ -1118,7 +1118,7 @@ changes:
   `src/release/create.ts`, `src/release/run-as.ts`;
 - `package.json`, unless only its `name`, `version`, `description`, `license`, `private`, `engines` or the `test`,
   `test:affected`, `test:linux`, `test:all`, `lint`, `knip`, `self-deploy` or `start` script changed;
-- `scripts/build-web.mjs`, `web/tsconfig.json`, any other `package.json`, or anything in a `node_modules` folder;
+- `scripts/build-web.mjs`, `web/tsconfig.json`, any other `package.json`, or anything named `node_modules` or inside one, and any symlink;
 - any other file that is not under `src/`, `web/`, `test/`, `scripts/` or `docs/` and is not `eslint.config.mjs`,
   `knip.json`, `LICENSE` or a top-level `*.md`. So `Dockerfile`, `.dockerignore`, `package-lock.json`, `tsconfig.json`,
   `config/`, `keg.json` and any new kind of file wait;

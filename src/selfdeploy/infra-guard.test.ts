@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, posix } from 'node:path';
 import { holdForInfraGuard, infraGuardChanges } from './infra-guard.js';
@@ -175,4 +175,28 @@ test('INFRA-424: a package.json change waits unless only harmless keys changed',
 test('INFRA-424: test files never reach the shipped image, so the guard may skip them', () => {
   const dockerfile = readFileSync(new URL('../../Dockerfile', import.meta.url), 'utf8');
   assert.ok(dockerfile.includes("COPY --from=build /src/dist ./dist\nRUN find dist -name '*.test.*' -prune -exec rm -r {} +\n"));
+});
+
+test('INFRA-424: a symlink or a node_modules entry waits wherever it is', async (t) => {
+  const { root, git, commit } = repo();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  let live = commit({ 'web/app.ts': 'a' });
+  const expectHeld = async (expected: string[], label: string): Promise<void> => {
+    const next = commit({});
+    assert.deepEqual(await infraGuardChanges(git, live, next), expected, label);
+    live = next;
+  };
+  mkdirSync(join(root, 'scripts'), { recursive: true });
+  symlinkSync('../web', join(root, 'scripts', 'node_modules'));
+  await expectHeld(['scripts/node_modules'], 'a node_modules link');
+  symlinkSync('app.ts', join(root, 'web', 'linked.ts'));
+  await expectHeld(['web/linked.ts'], 'a link added');
+  rmSync(join(root, 'web', 'linked.ts'));
+  writeFileSync(join(root, 'web', 'linked.ts'), 'a');
+  await expectHeld(['web/linked.ts'], 'a link turned into a file');
+  writeFileSync(join(root, 'scripts', 'node_modules_note.txt'), 'a');
+  await expectHeld([], 'a name that only starts like node_modules');
+  mkdirSync(join(root, 'docs'));
+  writeFileSync(join(root, 'docs', 'node_modules'), 'a');
+  await expectHeld(['docs/node_modules'], 'a plain file named node_modules');
 });

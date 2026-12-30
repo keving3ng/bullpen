@@ -39,13 +39,15 @@ const REVIEWER_KEY_LINE = 'getReviewerKey|[Aa]ttest|keg-reviewer|REVIEWER_KEY';
 const VAULT_LOGIN_LINE = 'BAO_ROLE_ID|BAO_SECRET_ID|baoRoleId|baoSecretIdFile|readSecretId|createSecretReader|auth/approle|/v1/kv/';
 const PACKAGE_MANIFEST = 'package.json';
 const CANNOT_REACH_THE_IMAGE = /^(?:src|web|test|scripts|docs)\/|^(?:eslint\.config\.mjs|knip\.json|LICENSE|[^/]+\.md)$/;
-const CHANGES_WHAT_AN_IMPORT_LOADS = /(?:^|\/)node_modules\/|\/package\.json$/;
+const CHANGES_WHAT_AN_IMPORT_LOADS = /(?:^|\/)node_modules(?:\/|$)|\/package\.json$/;
+const SYMLINK_ENTRY = /^:(?:120000 \d{6}|\d{6} 120000) /;
 const HARMLESS_MANIFEST_KEYS: ReadonlySet<string> = new Set(['name', 'version', 'description', 'license', 'private', 'engines']);
 const HARMLESS_SCRIPTS: ReadonlySet<string> = new Set(['test', 'test:affected', 'test:linux', 'test:all', 'lint', 'knip', 'self-deploy', 'start']);
 const SENDER_LINE = 'submitSelfDeploy|submitOrRefuse|createKegRequester|/self-deploys|SELF_DEPLOYS_(LIST_)?PATH';
 const RAW_FETCH_LINE = `(^|[^.A-Za-z_'"/-])fetch([^A-Za-z_'"]|$)|globalThis\\.fetch`;
 const RELEASE_PATHS = ['--', 'src/selfdeploy', 'src/release', ':(exclude)*.test.ts'];
 const CHANGED_NAMES = ['diff', '--name-only', '-z', '--no-renames', '--no-ext-diff', '--no-textconv'];
+const CHANGED_ENTRIES = ['diff', '--raw', '-z', '--no-renames', '--no-ext-diff', '--no-textconv'];
 const SOURCE_PATHS = ['--', 'src', ':(exclude)*.test.ts'];
 
 async function namesIn(git: GitRunner, args: string[]): Promise<string[]> {
@@ -75,6 +77,11 @@ async function shapesTheImage(git: GitRunner, live: string, commit: string, path
   return !CANNOT_REACH_THE_IMAGE.test(path);
 }
 
+async function changedSymlinks(git: GitRunner, live: string, commit: string): Promise<string[]> {
+  const fields = await namesIn(git, [...CHANGED_ENTRIES, live, commit]);
+  return fields.filter((_, index) => SYMLINK_ENTRY.test(fields[index - 1] ?? ''));
+}
+
 export async function infraGuardChanges(git: GitRunner, live: string, commit: string): Promise<string[]> {
   const changed = await namesIn(git, [...CHANGED_NAMES, live, commit]);
   const linesMatching = (pattern: string, paths: string[]): Promise<string[]> => namesIn(git, [...CHANGED_NAMES, `-G${pattern}`, live, commit, ...paths]);
@@ -82,7 +89,8 @@ export async function infraGuardChanges(git: GitRunner, live: string, commit: st
   for (const path of changed) if (await shapesTheImage(git, live, commit, path)) guarded.push(path);
   const sensitiveLines = await linesMatching(`${TOKEN_LINE}|${SENDER_LINE}|${REVIEWER_KEY_LINE}|${VAULT_LOGIN_LINE}`, SOURCE_PATHS);
   const rawFetches = await linesMatching(RAW_FETCH_LINE, RELEASE_PATHS);
-  return [...new Set([...guarded, ...sensitiveLines, ...rawFetches])];
+  const symlinks = await changedSymlinks(git, live, commit);
+  return [...new Set([...guarded, ...symlinks, ...sensitiveLines, ...rawFetches])];
 }
 
 type LiveCommits = () => Promise<ReadonlyArray<string | undefined>>;
