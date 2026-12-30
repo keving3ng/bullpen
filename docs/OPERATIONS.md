@@ -2430,7 +2430,7 @@ only after Kevin taps Approve in keg-stamper, or when he asks Leon for it in his
 - **Kevin's turn (BULLPEN-422, `src/leon/kevin-words.ts`).** Without that approval, Kevin's own turn starts a protected
   ticket only when he taps "Start now" (decided from the option stored for the button, never from the tap's text) or
   types an instruction to start exactly that ticket now ("start BULLPEN-62", "yes, start BULLPEN-62 now", optionally
-  "regardless of usage"). Another ticket id, a question, a negation ("won't", "isn't", "can't", "not") or a deferral
+  "regardless of usage"; since BULLPEN-811 also with "can you", "could you" or "let's" before it and "thanks" or 👍 after it). Another ticket id, a question, a negation ("won't", "isn't", "can't", "not") or a deferral
   ("after the release is live", "later") starts nothing, nor does "start explaining BULLPEN-62". Other taps and voice
   never do.
   Since BULLPEN-496 a typed id may join a known project prefix and number with a space, a hyphen or nothing, in any case

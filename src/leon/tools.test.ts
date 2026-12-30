@@ -1617,6 +1617,10 @@ test('BULLPEN-422: in Kevin\'s turn an unapproved protected ticket starts only o
     ['start BENCH-1', typed('start BENCH-1'), true],
     ['Yes, start BENCH-1 now.', typed('Yes, start BENCH-1 now.'), true],
     ['BENCH-1: go', typed('BENCH-1: go'), true],
+    ...['start BENCH-1 thanks', 'can you start BENCH-1', "let's start BENCH-1", 'let’s start BENCH-1', 'start BENCH-1 👍', 'start BENCH-1. Thank you!', 'could you please start BENCH-1, thanks 👍🏽.']
+      .map((said): [string, TurnOrigin, boolean] => [`BULLPEN-811: ${said}`, typed(said), true]),
+    ...['can you start BENCH-1?', "let's not start BENCH-1", 'can you start BENCH-1 tomorrow', '"can you start BENCH-1" thanks', 'can you start BENCH-1 and BENCH-2', 'thanks for the start on BENCH-1', 'start BENCH-1 👎', 'start BENCH-1 thanks but hold on']
+      .map((said): [string, TurnOrigin, boolean] => [`BULLPEN-811: ${said}`, typed(said), false]),
     ['start BENCH-1 regardless of usage', typed('start BENCH-1 regardless of usage'), true],
     ['start BENCH-1, ignore the usage warning', typed('start BENCH-1, ignore the usage warning'), true],
     ['tap on Start now', tap('Start now'), true],
