@@ -32,7 +32,7 @@ import type { ClaudeRunner } from '../selfdeploy/reviewer.js';
 import { lastSidePush } from './side-branch.js';
 import type { GuardedDeliveryHost, GuardedRun } from './guarded-delivery.js';
 import { boundedLog, createGitRunner } from './git.js';
-import { clearSlotTempCommands, heldSlotUids, lowestFreeSlotUid, shareOwnFilesCommand, slotUidOfRun } from './slots.js';
+import { clearFailure, clearSlotTempCommands, heldSlotUids, lowestFreeSlotUid, shareOwnFilesCommand, slotUidOfRun } from './slots.js';
 import { PR_REVIEW_OUTCOME, PR_REVIEW_STATUS, PrWatches } from './pr-watch.js';
 import { PrDelivery } from './pr-delivery.js';
 import { gauntletFixNote } from './gauntlet.js';
@@ -2683,9 +2683,8 @@ export class Supervisor {
     const base = this.deps.config.coordSlotUidBase;
     if (base === undefined || !slotUidsFrom(base).includes(slotUid)) return;
     for (const command of clearSlotTempCommands(slotUid)) {
-      const result = await this.rootExec(command, ROOT_DIR);
-      if (result.code === 0) continue;
-      const why = result.spawnError ?? (result.stderr.trim() || `exit ${result.code}`);
+      const why = await clearFailure(this.rootExec, command, ROOT_DIR);
+      if (why === undefined) continue;
       this.event('error', { project, payload: { message: `slot ${slotUid} temporary file cleanup failed: ${why}` } });
     }
   }

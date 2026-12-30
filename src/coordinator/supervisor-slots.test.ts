@@ -118,10 +118,12 @@ test('BULLPEN-717: temporary files are cleared as root only for a configured slo
 });
 
 test('BULLPEN-717: three runs at once are three different users', async () => {
-  const h = slotHarness({ delayMs: 500 });
+  const gate = join(mkdtempSync(join(tmpdir(), 'bullpen-slot-gate-')), 'open');
+  const h = slotHarness({ holdUntil: gate });
   const targets = [['overpour', TICKET_ID], ['second', 'POUR-8'], ['overpour', 'POUR-9']] as const;
   const guards = [];
   for (const [project, ticket] of targets) guards.push(await h.sup.dispatch({ project, ticket, directiveId: 0, ...QUEUE_DISPATCH }));
+  writeFileSync(gate, '');
   await Promise.all(guards.map((guard) => h.sup.whenIdle(guard.runId ?? '')));
   assert.deepEqual(h.spawns.map((spawned) => spawned.user?.uid).sort(), [1101, 1102, 1103]);
 });
