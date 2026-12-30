@@ -1211,6 +1211,7 @@ export class ReleaseJob {
       const input = {
         releaseId: id,
         bundlePath: plan.bundle.bundlePath,
+        releaseCommit: plan.head,
         kegToken: credential.token,
         reviewerCredential: reviewerCredentialOf(auth),
         selfDeployEnv: this.selfDeployEnv(plan),

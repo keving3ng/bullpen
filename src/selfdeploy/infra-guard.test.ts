@@ -52,6 +52,25 @@ test('BULLPEN-649: the guard files and any source line that handles the infra to
     ['INFRA-424: a new signer', 'src/leon/sign.ts', 'signAttestation(key, reviewed, at)', ['src/leon/sign.ts']],
     ['INFRA-424: the attester wiring', 'src/app.ts', 'attest: createReviewerAttester({', ['src/app.ts']],
     ['INFRA-424: the key path spelled out', 'src/web/key.ts', "read('infra/keg-reviewer/key')", ['src/web/key.ts']],
+    ['INFRA-424: the read result the signer depends on', 'src/read-result.ts', 'a', ['src/read-result.ts']],
+    ['INFRA-424: the redactor', 'src/store/redact.ts', 'a', ['src/store/redact.ts']],
+    ['INFRA-424: the release wiring', 'src/release/create.ts', 'a', ['src/release/create.ts']],
+    ['INFRA-424: the user candidate code runs as', 'src/release/run-as.ts', 'a', ['src/release/run-as.ts']],
+    ['INFRA-424: the image build', 'Dockerfile', 'FROM x', ['Dockerfile']],
+    ['INFRA-424: the build context', '.dockerignore', 'x', ['.dockerignore']],
+    ['INFRA-424: the registry', '.npmrc', 'registry=x', ['.npmrc']],
+    ['INFRA-424: the installed packages', 'package-lock.json', '{}', ['package-lock.json']],
+    ['INFRA-424: the compiler settings', 'tsconfig.json', '{}', ['tsconfig.json']],
+    ['INFRA-424: the web compiler settings', 'web/tsconfig.json', '{}', ['web/tsconfig.json']],
+    ['INFRA-424: the web build step', 'scripts/build-web.mjs', 'a', ['scripts/build-web.mjs']],
+    ['INFRA-424: a changed build command', 'package.json', '{\n"build": "tsc && node x.js",\n"test": "a"\n}', ['package.json']],
+    ['INFRA-424: a changed test command only', 'package.json', '{\n"build": "tsc && node x.js",\n"test": "b"\n}', []],
+    ['INFRA-424: a changed test script', 'scripts/run-tests.mjs', 'a', []],
+    ['INFRA-424: a use of the signer', 'src/leon/use.ts', 'await options.attest(reviewed, head);', ['src/leon/use.ts']],
+    ['INFRA-424: another vault login', 'src/leon/login.ts', 'readSecretId: deps.readSecretId,', ['src/leon/login.ts']],
+    ['INFRA-424: a shipped file that runs a test file', 'src/leon/pull.ts', "import './helper.test.js';", ['src/leon/pull.ts']],
+    ['INFRA-424: a shipped file that loads a test file later', 'src/leon/lazy.ts', "await import('../helper.test.js');", ['src/leon/lazy.ts']],
+    ['INFRA-424: a test that imports a test file', 'src/leon/a.test.ts', "import './helper.test.js';", []],
     ['a passed-in fetch and a git fetch', 'src/release/plain.ts', "await deps.fetch(url); await git(['fetch', remote]);", []],
     ['an ordinary change', 'src/plain.ts', 'const x = 1;', []],
     ['a test that names the token', 'src/plain.test.ts', 'branchToken', []],
@@ -112,4 +131,17 @@ test('BULLPEN-649: every module the guard runs is itself a guard file', async (t
   const live = commit({ 'README.md': 'start' });
   const next = commit(Object.fromEntries(imported.map((path) => [path, 'changed\n'])));
   assert.deepEqual((await infraGuardChanges(git, live, next)).sort(), imported.sort());
+});
+
+test('INFRA-424: every module the signer and the vault reader run is itself a guard file', async (t) => {
+  const { root, git, commit } = repo();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const imported = ['src/selfdeploy/reviewer-attestation.ts', 'src/secrets.ts'].flatMap((module) => {
+    const source = readFileSync(new URL(`../../${module}`, import.meta.url), 'utf8');
+    return [...source.matchAll(/^import (?!type )[^;]*? from '(\.[^']+)\.js';/gm)].map((match) => posix.join(posix.dirname(module), `${match[1]}.ts`));
+  });
+  assert.notEqual(imported.length, 0);
+  const live = commit({ 'README.md': 'start' });
+  const next = commit(Object.fromEntries(imported.map((path) => [path, 'changed\n'])));
+  assert.deepEqual((await infraGuardChanges(git, live, next)).sort(), [...new Set(imported)].sort());
 });

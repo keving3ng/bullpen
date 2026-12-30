@@ -19,7 +19,7 @@ export interface ReviewerAttestation {
 
 export type Signing = { signed: true; attestation: ReviewerAttestation } | { signed: false; reason: string };
 
-export type Attest = (reviewed: ReviewedCommit) => Promise<Signing>;
+export type Attest = (reviewed: ReviewedCommit, releaseCommit: string) => Promise<Signing>;
 
 export interface ReviewerAttesterDeps {
   readKey: () => Promise<string>;
@@ -33,13 +33,14 @@ export function signAttestation(key: string, { commitSha, verdict }: ReviewedCom
 }
 
 export function createReviewerAttester({ readKey, now, warn }: ReviewerAttesterDeps): Attest {
-  return async (reviewed) => {
+  const unsigned = (reason: string): Signing => {
+    warn(`release sent unsigned, ${reason}`);
+    return { signed: false, reason };
+  };
+  return async (reviewed, releaseCommit) => {
+    if (reviewed.commitSha !== releaseCommit) return unsigned('the commit to sign is not the one this release ships');
     const key = await readResult(readKey);
-    if (!key.read) {
-      const reason = `the reviewer key could not be read: ${errorMessage(key.error)}`;
-      warn(`release sent unsigned, ${reason}`);
-      return { signed: false, reason };
-    }
+    if (!key.read) return unsigned(`the reviewer key could not be read: ${errorMessage(key.error)}`);
     return { signed: true, attestation: signAttestation(key.value, reviewed, Math.floor(now() / MS_PER_SECOND)) };
   };
 }

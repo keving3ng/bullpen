@@ -585,11 +585,19 @@ not signed, and one the guard below turns into `objected` as it is sent has its 
 
 The review process (`src/release/live-deploy-child.ts`) never holds the key or a vault login. It asks the root Bullpen
 process that started it, over the fork's IPC channel, to sign the commit and verdict it is about to submit, and gets
-back only the verdict, time and signature. The root process reads the key at that moment with Bullpen's AppRole, so the
-`agent-bullpen` policy must grant read on `kv/data/infra/keg-reviewer/key`. No coordinator, candidate test or reviewer
-`claude` process is given the key in its env, files or arguments. The trust boundary is that fork: the root process signs
-whatever the running version's review process asks, so that process is trusted code, and so is anything that runs as
-root or holds Bullpen's AppRole secret. `npm run self-deploy` run by hand never signs.
+back only the verdict, time and signature. The root process signs only the commit of the release in progress, and reads
+the key at that moment with its own vault login. No coordinator, candidate test or reviewer `claude` process is given
+the key in its env, files or arguments. The trust boundary is that fork: the root process signs whatever verdict the
+running version's review process reports for that commit, so that process is trusted code, and so is anything that runs
+as root or holds Bullpen's vault login. The reviewer `claude` process of a release runs as root, with no tools.
+`npm run self-deploy` run by hand never signs.
+
+**Vault login.** Only Bullpen's own AppRole, `svc-bullpen`, may read the key: jonas-config's
+`services/openbao/policies/svc-bullpen.hcl`, beside `agent-bullpen` and `rotate-bullpen`. The `agent-bullpen` AppRole,
+which agents elsewhere may hold, is denied it. Bullpen logs in with `BAO_ROLE_ID` and the secret-id in
+`BAO_SECRET_ID_FILE`; for `svc-bullpen` that file is `/data/vault/svc-secret-id`, root-owned, mode 0400. The nightly
+copy leaves `/data/vault/` out, so after a restore both secret-id files are made again (jonas-config
+`runbooks/OPENBAO.md`, "Bullpen's vault login").
 
 When the key cannot be read, the release is sent unsigned and a `warn` event (`stage: reviewer_attestation`) is logged.
 Once Keg has verified one signature for Bullpen it requires them, so from then on an unsigned release waits for Kevin's
@@ -1102,9 +1110,21 @@ blocked twice on BULLPEN-x", event `release_blocker_filed`), instead of waiting 
 ### Kevin's approval: the high-risk list (BULLPEN-201)
 
 Bullpen asks for Kevin's approval in two cases. The first: a release changes the code that protects the infra token
-or the reviewer key (BULLPEN-649, INFRA-424). `src/selfdeploy/infra-guard.ts` lists the guard files; a changed source line that names the infra
-token, `deniedPaths`, `guardedPush` or the reviewer key and its signing counts too, and so does a changed source line that names a release sender or the
-self-deploys path, or a changed line under `src/selfdeploy/` or `src/release/` that uses the global `fetch`. The live Bullpen checks this as it submits to Keg, so a release cannot
+or the reviewer key (BULLPEN-649, INFRA-424). `src/selfdeploy/infra-guard.ts` holds the list. A release waits when it
+changes:
+
+- one of the guard files: the push and token guards, the release and self-deploy senders, `src/secrets.ts`,
+  `src/read-result.ts`, `src/store/redact.ts`, `src/errors.ts`, `src/selfdeploy/reviewer-attestation.ts`,
+  `src/release/create.ts`, `src/release/run-as.ts`;
+- what builds the image: `Dockerfile`, `.dockerignore`, `.npmrc`, `package-lock.json`, `tsconfig.json`,
+  `web/tsconfig.json`, `scripts/build-web.mjs`, or a build or install script line in `package.json`;
+- a source line (not in a test) that names the infra token, `deniedPaths`, `guardedPush`, a release sender, the
+  self-deploys path, the reviewer key or its signing, or a vault login, or that imports a test file;
+- a line under `src/selfdeploy/` or `src/release/` that uses the global `fetch`.
+
+A release ships all of main, so one such change holds every ticket in it. Tests, the other scripts and the other lines of
+`package.json` do not. This catches edits to the code that handles the key; it cannot stop other code in the root process
+from reading it, which only the review does. The live Bullpen checks this as it submits to Keg, so a release cannot
 remove the rule for itself. It compares with both Keg's newest release and the last update that
 succeeded, and holds if it does not know both or cannot ask. The second: the reviewer marks the release `needs_kevin` with a reason, because the
 change clearly contradicts a documented design or a decision in its ticket, or removes a safeguard or destroys stored

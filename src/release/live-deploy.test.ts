@@ -73,6 +73,7 @@ interface Scenario {
   remove?: string[];
   swap?: SwapAnswer;
   readKey?: () => Promise<string>;
+  releaseCommit?: string;
   onTestsFailed?: (run: TestRun) => void;
 }
 
@@ -96,7 +97,7 @@ function writeFiles(root: string, files: Record<string, string>): void {
   }
 }
 
-function fixture(root: string, scenario: Scenario): { bundlePath: string; base: string; marker: string } {
+function fixture(root: string, scenario: Scenario): { bundlePath: string; base: string; head: string; marker: string } {
   const source = join(root, 'source');
   const marker = join(root, 'candidate-reviewer-ran');
   const identity = { name: 'release-fixture', version: '1.0.0' };
@@ -116,9 +117,10 @@ function fixture(root: string, scenario: Scenario): { bundlePath: string; base: 
   for (const name of scenario.remove ?? []) rmSync(join(source, name));
   git('add', '-A');
   git('commit', '-qm', 'BULLPEN-2: change');
+  const head = git('rev-parse', 'HEAD');
   const bundlePath = join(root, 'seed.bundle');
   git('bundle', 'create', bundlePath, 'main');
-  return { bundlePath, base, marker };
+  return { bundlePath, base, head, marker };
 }
 
 async function fakeKeg(t: TestContext, base: string, submissions: Result['submissions']): Promise<string> {
@@ -158,7 +160,7 @@ function fakeClaude(t: TestContext, root: string, scenario: Scenario): string {
 async function release(t: TestContext, scenario: Scenario = {}): Promise<Result> {
   const root = mkdtempSync(join(tmpdir(), 'bullpen-live-'));
   chmodSync(root, TRAVERSE_ONLY);
-  const { bundlePath, base, marker } = fixture(root, scenario);
+  const { bundlePath, base, head, marker } = fixture(root, scenario);
   const promptFile = fakeClaude(t, root, scenario);
   const submissions: Result['submissions'] = [];
   const notices: LooseningNotice[] = [];
@@ -175,6 +177,7 @@ async function release(t: TestContext, scenario: Scenario = {}): Promise<Result>
     user: COORD,
     releaseId: RELEASE_ID,
     bundlePath,
+    releaseCommit: scenario.releaseCommit ?? head,
     kegToken: KEG_TOKEN,
     reviewerCredential: { key: 'CLAUDE_CODE_OAUTH_TOKEN', value: CREDENTIAL },
     selfDeployEnv: { WORKBENCH_TASK_ID: 'BULLPEN-2', KEG_URL: await fakeKeg(t, base, submissions), KEG_AGENT: 'bullpen-release' },
@@ -346,4 +349,11 @@ test('INFRA-424: a release held for Kevin is not signed and reads no key', async
   assert.equal(submitted(submissions)['reviewer_verdict'], 'objected');
   assert.equal('reviewer_attestation' in submitted(submissions), false);
   assert.deepEqual(warnings, []);
+});
+
+test('INFRA-424: the root signer signs only the commit of the release in progress', async (t) => {
+  const { outcome, submissions, warnings } = await release(t, { releaseCommit: 'd'.repeat(40), readKey: async () => { throw new Error('the key was read'); } });
+  assert.equal(outcome.code, 0, outcome.output);
+  assert.equal('reviewer_attestation' in submitted(submissions), false);
+  assert.deepEqual(warnings, ['release sent unsigned, the commit to sign is not the one this release ships']);
 });

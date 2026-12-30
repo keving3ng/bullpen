@@ -25,6 +25,7 @@ test('BULLPEN-165: the releases dir is traversable by coord even under Bullpen\'
       reviewerCredential: { key: 'CLAUDE_CODE_OAUTH_TOKEN', value: 'credential' },
       selfDeployEnv: {},
       announceLoosening: async () => {},
+      releaseCommit: 'a'.repeat(40),
         signal: AbortSignal.abort(),
     });
     assert.equal(outcome.step, 'clone');
@@ -52,6 +53,7 @@ test('BULLPEN-675: a test user that cannot be swept aborts the release before an
     reviewerCredential: { key: 'CLAUDE_CODE_OAUTH_TOKEN', value: 'credential' },
     selfDeployEnv: {},
     announceLoosening: async () => {},
+    releaseCommit: 'a'.repeat(40),
     signal: new AbortController().signal,
   });
   assert.deepEqual([outcome.step, outcome.code, outcome.output], ['sweep', 1, 'the release test user still has processes running: 42']);

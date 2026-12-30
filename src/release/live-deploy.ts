@@ -59,6 +59,7 @@ export interface LiveDeployInput extends LiveDeployJob {
   sweepUser?: boolean | undefined;
   awaitSwap?: ((gone: AbortSignal) => Promise<SwapAnswer>) | undefined;
   timeoutMs: number;
+  releaseCommit: string;
   attest?: Attest | undefined;
   announceLoosening: (notice: LooseningNotice) => Promise<void>;
   onReviewed?: ((report: ReviewerReport) => void) | undefined;
@@ -142,10 +143,10 @@ async function answerSwap(child: ChildProcess, awaitSwap: () => Promise<SwapAnsw
   if (child.connected) child.send({ kind: 'swap', answer } satisfies ParentMessage, () => undefined);
 }
 
-async function answerAttest(child: ChildProcess, attest: Attest | undefined, reviewed: ReviewedCommit): Promise<void> {
+async function answerAttest(child: ChildProcess, sign: () => Promise<Signing | undefined>): Promise<void> {
   let signing: Signing | undefined;
   try {
-    signing = await attest?.(reviewed);
+    signing = await sign();
   } catch (error) {
     const reason = errorMessage(error);
     console.error(`release sent unsigned: ${reason}`);
@@ -154,7 +155,7 @@ async function answerAttest(child: ChildProcess, attest: Attest | undefined, rev
   if (child.connected) child.send({ kind: 'attested', signing } satisfies ParentMessage, () => undefined);
 }
 
-export function runLiveDeploy({ attest, announceLoosening, onReviewed, signal: stopped, tests, user, sweepUser, onTestsFailed, awaitSwap, timeoutMs, ...job }: LiveDeployInput): Promise<LiveDeployResult> {
+export function runLiveDeploy({ attest, releaseCommit, announceLoosening, onReviewed, signal: stopped, tests, user, sweepUser, onTestsFailed, awaitSwap, timeoutMs, ...job }: LiveDeployInput): Promise<LiveDeployResult> {
   return new Promise((resolve) => {
     const child = fork(CHILD_PATH, [], { env: childEnv(), execArgv: CHILD_ARGS, stdio: ['ignore', 'inherit', 'inherit', 'ipc'], detached: true });
     const pending: Promise<void>[] = [];
@@ -172,7 +173,7 @@ export function runLiveDeploy({ attest, announceLoosening, onReviewed, signal: s
         }));
       }
       else if (message.kind === 'passed') pending.push(answerSwap(child, async () => (awaitSwap === undefined ? { go: true, kegToken: job.kegToken } : awaitSwap(ended.signal)), work));
-      else if (message.kind === 'attest') pending.push(answerAttest(child, attest, message.reviewed));
+      else if (message.kind === 'attest') pending.push(answerAttest(child, async () => attest?.(message.reviewed, releaseCommit)));
       else if (message.kind === 'announce') pending.push(announceLoosening(message.notice).catch((error: unknown) => console.error(`loosening notice not sent: ${errorMessage(error)}`)));
       else if (message.kind === 'reviewed') pending.push(Promise.resolve(message.reviewer).then(onReviewed).catch((error: unknown) => console.error(`reviewer report not recorded: ${errorMessage(error)}`)));
       else result = { code: message.code, output: message.output, reviewer: message.reviewer };

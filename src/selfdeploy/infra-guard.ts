@@ -27,9 +27,23 @@ const GUARD_FILES: ReadonlySet<string> = new Set([
   'src/selfdeploy/submit.ts',
   'src/selfdeploy/reviewer-attestation.ts',
   'src/secrets.ts',
+  'src/read-result.ts',
+  'src/store/redact.ts',
+  'src/release/create.ts',
+  'src/release/run-as.ts',
+  'Dockerfile',
+  '.dockerignore',
+  '.npmrc',
+  'package-lock.json',
+  'tsconfig.json',
+  'web/tsconfig.json',
+  'scripts/build-web.mjs',
 ]);
 const TOKEN_LINE = 'github-token-infra-branches|INFRA_BRANCH_TOKEN_SECRET|branchToken|deniedPaths|guardedPush';
-const REVIEWER_KEY_LINE = 'getReviewerKey|signAttestation|createReviewerAttester|keg-reviewer|reviewer_attestation|REVIEWER_KEY';
+const REVIEWER_KEY_LINE = 'getReviewerKey|[Aa]ttest|keg-reviewer|REVIEWER_KEY';
+const VAULT_LOGIN_LINE = 'BAO_ROLE_ID|BAO_SECRET_ID|baoRoleId|baoSecretIdFile|readSecretId|createSecretReader|auth/approle|/v1/kv/';
+const TEST_IMPORT_LINE = `(from|import)[ (]*['"][^'"]*\\.test(\\.js)?['"]`;
+const PACKAGE_BUILD_LINE = '"(build|prebuild|postbuild|preinstall|install|postinstall|prepare|start|type)":';
 const SENDER_LINE = 'submitSelfDeploy|submitOrRefuse|createKegRequester|/self-deploys|SELF_DEPLOYS_(LIST_)?PATH';
 const RAW_FETCH_LINE = `(^|[^.A-Za-z_'"/-])fetch([^A-Za-z_'"]|$)|globalThis\\.fetch`;
 const RELEASE_PATHS = ['--', 'src/selfdeploy', 'src/release', ':(exclude)*.test.ts'];
@@ -44,9 +58,10 @@ export async function infraGuardChanges(git: GitRunner, live: string, commit: st
   const changed = await namesIn(git, [...CHANGED_NAMES, live, commit]);
   const linesMatching = (pattern: string, paths: string[]): Promise<string[]> => namesIn(git, [...CHANGED_NAMES, `-G${pattern}`, live, commit, ...paths]);
   const guarded = changed.filter((path) => GUARD_FILES.has(path));
-  const sensitiveLines = await linesMatching(`${TOKEN_LINE}|${SENDER_LINE}|${REVIEWER_KEY_LINE}`, SOURCE_PATHS);
+  const sensitiveLines = await linesMatching(`${TOKEN_LINE}|${SENDER_LINE}|${REVIEWER_KEY_LINE}|${VAULT_LOGIN_LINE}|${TEST_IMPORT_LINE}`, SOURCE_PATHS);
+  const buildLines = await linesMatching(PACKAGE_BUILD_LINE, ['--', 'package.json']);
   const rawFetches = await linesMatching(RAW_FETCH_LINE, RELEASE_PATHS);
-  return [...new Set([...guarded, ...sensitiveLines, ...rawFetches])];
+  return [...new Set([...guarded, ...sensitiveLines, ...buildLines, ...rawFetches])];
 }
 
 type LiveCommits = () => Promise<ReadonlyArray<string | undefined>>;

@@ -75,6 +75,7 @@ export interface ReleaseRunInput {
   kegToken: string;
   reviewerCredential: { key: string; value: string; budgetUsd?: number | undefined };
   selfDeployEnv: Record<string, string>;
+  releaseCommit: string;
   attest?: Attest | undefined;
   announceLoosening: (notice: LooseningNotice) => Promise<void>;
   onReviewed?: ((report: ReviewerReport) => void) | undefined;
@@ -180,6 +181,7 @@ export async function runReleaseSelfDeploy(fs: FsOps, input: ReleaseRunInput): P
     sweepUser: input.testUser !== undefined,
     awaitSwap: input.awaitSwap,
     timeoutMs: SELF_DEPLOY_TIMEOUT_MS,
+    releaseCommit: input.releaseCommit,
     attest: input.attest,
     announceLoosening: input.announceLoosening,
     onReviewed: input.onReviewed,
