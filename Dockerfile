@@ -41,6 +41,7 @@ COPY --from=ghcr.io/astral-sh/uv:0.11.2 /uv /uvx /usr/local/bin/
 
 RUN groupadd -g 1001 coord \
  && useradd -u 1001 -g 1001 -M -d /nonexistent -s /usr/sbin/nologin coord
+RUN for uid in $(seq 1101 1116); do useradd -u "$uid" -g 1001 -M -d /nonexistent -s /usr/sbin/nologin "coord$uid"; done
 RUN groupadd -g 1002 coordg \
  && useradd -u 1002 -g 1002 -M -d /nonexistent -s /usr/sbin/nologin coordg
 
@@ -73,6 +74,7 @@ COPY config ./config
 RUN mkdir -p /data && chmod 0711 /data
 ENV NODE_ENV=production
 ENV BULLPEN_COORD_UID=1001 BULLPEN_COORD_GID=1001
+ENV BULLPEN_COORD_SLOT_UID_BASE=1101
 ENV BULLPEN_GUARDED_COORD_UID=1002 BULLPEN_GUARDED_COORD_GID=1002
 ENV BULLPEN_PROTOTYPE_COORD_UID=1003 BULLPEN_PROTOTYPE_COORD_GID=1003
 ENV BULLPEN_SCREENSHOT_UID=1004 BULLPEN_SCREENSHOT_GID=1004

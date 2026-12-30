@@ -875,6 +875,7 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: 'runs', column: 'launcher_target', definition: 'TEXT' },
   { table: 'runs', column: 'bullpen_pushes', definition: 'INTEGER' },
   { table: 'runs', column: 'server', definition: 'TEXT' },
+  { table: 'runs', column: 'slot_uid', definition: 'INTEGER' },
   { table: 'agent_runs', column: 'takes_commits', definition: 'INTEGER' },
   { table: 'agent_runs', column: 'read_through', definition: 'INTEGER NOT NULL DEFAULT 0' },
   { table: 'agent_run_records', column: 'received_at', definition: 'TEXT' },

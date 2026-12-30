@@ -162,6 +162,7 @@ export interface AppConfig {
   telegramOwnerId: number;
   gitIdentity: GitIdentity;
   coordUser: CoordUser | undefined;
+  coordSlotUidBase?: number | undefined;
   guardedCoordUser: CoordUser | undefined;
   prototypeCoordUser: CoordUser | undefined;
   screenshotUser: CoordUser | undefined;
@@ -368,6 +369,8 @@ const envSchema = z.object({
   BULLPEN_SCREENSHOT_UID: optionalIdSchema,
   BULLPEN_SCREENSHOT_GID: optionalIdSchema,
   BULLPEN_DEPS_UID: optionalIdSchema,
+  BULLPEN_COORD_SLOT_UID_BASE: optionalIdSchema,
+  BULLPEN_JOB_UID: optionalIdSchema,
   BULLPEN_CHATGPT_UID: optionalIdSchema,
   BULLPEN_CHATGPT_GID: optionalIdSchema,
   BULLPEN_CHATGPT_GIT_UID: optionalIdSchema,
@@ -616,6 +619,22 @@ function parseCoordUser(uid: string | undefined, gid: string | undefined, proble
   return { uid: Number(uid), gid: Number(gid) };
 }
 
+export function slotUidsFrom(base: number | undefined): number[] {
+  return base === undefined ? [] : Array.from({ length: MAX_RUN_LIMIT }, (_, index) => base + index);
+}
+
+function parseCoordSlotUidBase(raw: string | undefined, coordUser: CoordUser | undefined, usedUids: ReadonlyArray<number | undefined>, problems: string[]): number | undefined {
+  if (raw === undefined) return undefined;
+  if (coordUser === undefined) {
+    problems.push('BULLPEN_COORD_SLOT_UID_BASE needs BULLPEN_COORD_UID/GID: slot users share the coordinator gid');
+    return undefined;
+  }
+  const uids = slotUidsFrom(Number(raw));
+  const taken = usedUids.filter((uid): uid is number => uid !== undefined && uids.includes(uid));
+  if (taken.length > 0) problems.push(`BULLPEN_COORD_SLOT_UID_BASE: the ${MAX_RUN_LIMIT} slot uids from ${raw} include the configured uid ${taken.join(', ')}`);
+  return Number(raw);
+}
+
 function parseGuardedCoordUser(
   uid: string | undefined,
   gid: string | undefined,
@@ -808,6 +827,11 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     ? parseSeparateUser('BULLPEN_RELEASE_TEST', envResult.data.BULLPEN_RELEASE_TEST_UID, envResult.data.BULLPEN_RELEASE_TEST_GID, [...others, chatgptUser, chatgptGitUser], problems)
     : undefined;
 
+  const configured = [...others, chatgptUser, chatgptGitUser, releaseTestUser].map((user) => user?.uid);
+  const coordSlotUidBase = envResult.success
+    ? parseCoordSlotUidBase(envResult.data.BULLPEN_COORD_SLOT_UID_BASE, coordUser, [...configured, envResult.data.BULLPEN_JOB_UID === undefined ? undefined : Number(envResult.data.BULLPEN_JOB_UID)], problems)
+    : undefined;
+
   if (!envResult.success || problems.length > 0) {
     throw new ConfigError(`Invalid configuration:\n${problems.join('\n')}`);
   }
@@ -823,6 +847,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     telegramOwnerId: Number(values.TELEGRAM_OWNER_ID),
     gitIdentity: { name: values.BULLPEN_GIT_NAME, email: values.BULLPEN_GIT_EMAIL },
     coordUser,
+    ...(coordSlotUidBase === undefined ? {} : { coordSlotUidBase }),
     guardedCoordUser,
     prototypeCoordUser,
     screenshotUser,

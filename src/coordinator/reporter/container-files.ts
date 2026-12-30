@@ -44,7 +44,7 @@ async function readArea(checkout: ContainerCheckout, area: Note['area']): Promis
   if (!existsSync(dir)) return [];
   const notes: Note[] = [];
   let total = 0;
-  for (const entry of (await listArea(checkout.exec, dir)).filter(isKeepableEntry).slice(0, MAX_FILES)) {
+  for (const entry of (await listArea(checkout.exec, dir)).filter((found) => isKeepableEntry(found) && found.readable !== false).slice(0, MAX_FILES)) {
     const text = await readCoordMemory(checkout.exec, join(dir, entry.name));
     const bytes = Buffer.byteLength(text);
     if (bytes > MAX_FILE_BYTES || total + bytes > MAX_AREA_BYTES) continue;

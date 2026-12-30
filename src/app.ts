@@ -46,7 +46,7 @@ import { loadWorkbenchToken, readReleaseToken } from './workbench-token.js';
 import { HistorySource } from './history/source.js';
 import { logWebError } from './web/log-error.js';
 import type { WorkbenchClient } from './clients/workbench.js';
-import { githubTokenSecretOf, hasGuardedPush, healthServiceKey, kegServicesOf, PUSH_HEALTH_KEY_PREFIX, DEFAULT_GITHUB_TOKEN_SECRET } from './config.js';
+import { githubTokenSecretOf, hasGuardedPush, healthServiceKey, kegServicesOf, PUSH_HEALTH_KEY_PREFIX, DEFAULT_GITHUB_TOKEN_SECRET, slotUidsFrom } from './config.js';
 import { isBarredFromRedeploy, isHumanOnlyTicket, isProtectedProject, protectedProjectOfTicket, refuseUntrustedSelfTicket, SELF_PROJECT, refuseHeldProject } from './dispatch-authority.js';
 import type { AppConfig, CoordUser, ProjectConfig } from './config.js';
 import { spawnClaudeFromPath } from './coordinator/attempt.js';
@@ -365,7 +365,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   const layoutProblems = prepareDataDirs(config.dataDir, config.coordUser, realFsOps, config.projects.map((project) => project.name), {
     user: config.guardedCoordUser,
     projectNames: guardedProjects,
-  }, { user: config.prototypeCoordUser, projectNames: [] });
+  }, { user: config.prototypeCoordUser, projectNames: [] }, config.coordSlotUidBase !== undefined);
   assertNoCriticalLayoutProblems(layoutProblems);
   const db = openDatabase(join(config.dataDir, DB_FILE_NAME));
   applyCodeLifecycles(db, config.projects, isProtectedProject);
@@ -778,7 +778,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     }, {
       user: config.prototypeCoordUser,
       projectNames: [...config.projects, project].filter((each) => each.prototype !== undefined).map((each) => each.name),
-    }));
+    }, config.coordSlotUidBase !== undefined));
   };
   const projectSync = (): Promise<void> => syncWorkbenchProjects({
     db,
@@ -1651,7 +1651,9 @@ export class RestartableLoop {
 }
 
 function buildResourceGuard(config: AppConfig, supervisor: Supervisor, extraRoots: ReadonlyMap<number, GuardRoot>, commandGate: CommandGate, record: (event: NewEvent) => void): ResourceGuard {
-  const users = [config.coordUser, config.guardedCoordUser, config.prototypeCoordUser, config.chatgptUsers?.codex].filter((user): user is CoordUser => user !== undefined);
+  const coordGid = config.coordUser?.gid;
+  const slotUsers = coordGid === undefined ? [] : slotUidsFrom(config.coordSlotUidBase).map((uid) => ({ uid, gid: coordGid }));
+  const users = [config.coordUser, ...slotUsers, config.guardedCoordUser, config.prototypeCoordUser, config.chatgptUsers?.codex].filter((user): user is CoordUser => user !== undefined);
   const execs = new Map(users.map((user) => [user.uid, createCoordExec(user)]));
   const ownExec = config.coordUser === undefined && process.getuid?.() !== 0 ? createCoordExec(undefined) : undefined;
   return new ResourceGuard({

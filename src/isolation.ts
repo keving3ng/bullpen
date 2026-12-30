@@ -1,12 +1,15 @@
 import { join, sep } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import type { CoordUser } from './config.js';
-import { COORD_DIR_MODE, GUARDED_REPOS_DIR_MODE, guardedReposDirFor, prototypeReposDirFor, reposDirFor, RUNS_DIR_MODE, runsDirFor } from './coordinator/paths.js';
+import {
+  COORD_DIR_MODE, GUARDED_REPOS_DIR_MODE, guardedReposDirFor, prototypeReposDirFor, reposDirFor, RUNS_DIR_MODE, runsDirFor,
+  SAVED_WORK_DIR_MODE, savedWorkDirFor, WORK_ROOT_MODE, workRootFor,
+} from './coordinator/paths.js';
 import type { FsOps, PathKind } from './fs-ops.js';
 import {
   guardedProjectAreaFor, guardedProjectsMemoryDirFor, guardedSharedAreaFor,
   prototypeProjectAreaFor, prototypeProjectsMemoryDirFor, prototypeSharedAreaFor,
-  COORD_AREA_MODE, isMemoryProjectName, LEON_AREA_MODE, leonAreaFor, MEMORY_ROOT_MODE, memoryDirFor, PROJECTS_DIR_MODE,
+  COORD_AREA_MODE, SHARED_GROUP_AREA_MODE, isMemoryProjectName, LEON_AREA_MODE, leonAreaFor, MEMORY_ROOT_MODE, memoryDirFor, PROJECTS_DIR_MODE,
   projectAreaFor, projectsMemoryDirFor, sharedAreaFor,
 } from './memory/areas.js';
 import { appendEvent } from './store/events.js';
@@ -41,7 +44,7 @@ interface PathRule {
   critical: boolean;
 }
 
-function memoryRules(dataDir: string, coordUser: CoordUser | undefined, projectNames: readonly string[]): PathRule[] {
+function memoryRules(dataDir: string, coordUser: CoordUser | undefined, projectNames: readonly string[], areaMode: number): PathRule[] {
   const rootOwner = coordUser === undefined ? undefined : ROOT;
   const rule = (path: string, mode: number, owner: CoordUser | undefined): PathRule => (
     { path, kind: 'directory', mode, owner, create: true, critical: false }
@@ -52,9 +55,9 @@ function memoryRules(dataDir: string, coordUser: CoordUser | undefined, projectN
     rule(projectsMemoryDirFor(dataDir), PROJECTS_DIR_MODE, rootOwner),
   ];
   for (const project of projectNames.filter(isMemoryProjectName)) {
-    rules.push(rule(projectAreaFor(dataDir, project), COORD_AREA_MODE, coordUser));
+    rules.push(rule(projectAreaFor(dataDir, project), areaMode, coordUser));
   }
-  rules.push(rule(sharedAreaFor(dataDir), COORD_AREA_MODE, coordUser));
+  rules.push(rule(sharedAreaFor(dataDir), areaMode, coordUser));
   return rules;
 }
 
@@ -85,7 +88,14 @@ function prototypeRules(dataDir: string, coordUser: CoordUser | undefined, proto
   return rules;
 }
 
-function layoutRules(dataDir: string, coordUser: CoordUser | undefined, projectNames: readonly string[], guarded: GuardedLayout | undefined, prototype: DedicatedLayout | undefined): PathRule[] {
+function slotRules(dataDir: string): PathRule[] {
+  return [
+    { path: workRootFor(dataDir), kind: 'directory', mode: WORK_ROOT_MODE, owner: ROOT, create: true, critical: true },
+    { path: savedWorkDirFor(dataDir), kind: 'directory', mode: SAVED_WORK_DIR_MODE, owner: ROOT, create: true, critical: true },
+  ];
+}
+
+function layoutRules(dataDir: string, coordUser: CoordUser | undefined, projectNames: readonly string[], guarded: GuardedLayout | undefined, prototype: DedicatedLayout | undefined, isSlotted: boolean): PathRule[] {
   const isolated = coordUser !== undefined;
   const rootOwner = isolated ? ROOT : undefined;
   const rules: PathRule[] = [
@@ -101,7 +111,9 @@ function layoutRules(dataDir: string, coordUser: CoordUser | undefined, projectN
   }
   const guardedNames = new Set(guarded?.projectNames ?? []);
   const prototypeNames = new Set(prototype?.projectNames ?? []);
-  rules.push(...memoryRules(dataDir, coordUser, projectNames.filter((name) => !guardedNames.has(name) && !prototypeNames.has(name))));
+  if (isSlotted) rules.push(...slotRules(dataDir));
+  const areaMode = isSlotted ? SHARED_GROUP_AREA_MODE : COORD_AREA_MODE;
+  rules.push(...memoryRules(dataDir, coordUser, projectNames.filter((name) => !guardedNames.has(name) && !prototypeNames.has(name)), areaMode));
   rules.push(...guardedRules(dataDir, coordUser, guarded));
   rules.push(...prototypeRules(dataDir, coordUser, prototype));
   return rules;
@@ -147,10 +159,11 @@ export function prepareDataDirs(
   projectNames: readonly string[],
   guarded?: GuardedLayout,
   prototype?: DedicatedLayout,
+  isSlotted = false,
 ): LayoutProblem[] {
   const problems: LayoutProblem[] = unsafeProjectProblems(dataDir, projectNames);
   const refused: string[] = [];
-  for (const rule of layoutRules(dataDir, coordUser, projectNames, guarded, prototype)) {
+  for (const rule of layoutRules(dataDir, coordUser, projectNames, guarded, prototype, isSlotted)) {
     const parent = refusedParentOf(rule.path, refused);
     const problem = parent === undefined ? applyRule(rule, fs) : problemFor(rule, `its parent ${parent} was refused`);
     if (problem === undefined) continue;

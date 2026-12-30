@@ -7,6 +7,7 @@ export const MEMORY_ROOT_MODE = 0o711;
 export const LEON_AREA_MODE = 0o700;
 export const PROJECTS_DIR_MODE = 0o711;
 export const COORD_AREA_MODE = 0o700;
+export const SHARED_GROUP_AREA_MODE = 0o2770;
 export const LEON_FILE_MODE = 0o600;
 
 export const MAX_AREA_BYTES = 2 * 1024 * 1024;
@@ -41,6 +42,7 @@ export interface AreaEntry {
   kind: AreaEntryKind;
   bytes: number;
   mtimeMs: number;
+  readable?: boolean;
 }
 
 export function isMemoryName(name: string): boolean {
@@ -109,7 +111,7 @@ export function sharedAreaOf(dataDir: string, sandbox: Sandbox): string {
 }
 
 const LIST_SCRIPT = `
-const { readdirSync, lstatSync } = require('node:fs');
+const { accessSync, constants, readdirSync, lstatSync } = require('node:fs');
 const { join } = require('node:path');
 const dir = process.argv[1];
 const entries = [];
@@ -117,7 +119,9 @@ for (const name of readdirSync(dir)) {
   let stats;
   try { stats = lstatSync(join(dir, name)); } catch { continue; }
   const kind = stats.isSymbolicLink() ? 'symlink' : stats.isDirectory() ? 'directory' : stats.isFile() ? 'file' : 'other';
-  entries.push({ name, kind, bytes: stats.size, mtimeMs: stats.mtimeMs });
+  let readable = true;
+  if (kind === 'file') try { accessSync(join(dir, name), constants.R_OK); } catch (error) { if (error.code !== 'EACCES') continue; readable = false; }
+  entries.push({ name, kind, bytes: stats.size, mtimeMs: stats.mtimeMs, readable });
 }
 process.stdout.write(JSON.stringify(entries));
 `;
@@ -142,11 +146,11 @@ function isAreaEntryKind(value: unknown): value is AreaEntryKind {
 
 function toAreaEntry(value: unknown): AreaEntry {
   if (typeof value !== 'object' || value === null) throw new Error('area listing entry is not an object');
-  const { name, kind, bytes, mtimeMs } = value as Record<string, unknown>;
+  const { name, kind, bytes, mtimeMs, readable } = value as Record<string, unknown>;
   if (typeof name !== 'string' || !isAreaEntryKind(kind) || typeof bytes !== 'number' || typeof mtimeMs !== 'number') {
     throw new Error('area listing entry has the wrong shape');
   }
-  return { name, kind, bytes, mtimeMs };
+  return readable === false ? { name, kind, bytes, mtimeMs, readable } : { name, kind, bytes, mtimeMs };
 }
 
 export function parseAreaListing(stdout: string): AreaEntry[] {

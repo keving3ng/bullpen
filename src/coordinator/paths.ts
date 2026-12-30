@@ -9,6 +9,9 @@ export interface RunPaths {
   reviewerAuthFile: string;
   selfDeployFile: string;
   repoDir: string;
+  toolRepoDir: string;
+  ownClonesDir: string | undefined;
+  tmpDir: string | undefined;
   workDir: string;
   worktreeDir: string;
   toolWorktreeDir: string;
@@ -21,9 +24,15 @@ export const KEG_TOKEN_FILE_MODE = 0o600;
 export const REVIEWER_AUTH_FILE_MODE = 0o600;
 
 export const GUARDED_REPOS_DIR_MODE = 0o700;
+export const WORK_ROOT_MODE = 0o711;
+export const SAVED_WORK_DIR_MODE = 0o700;
 
 const GUARDED_REPOS_DIR_NAME = 'guarded-repos';
 const PROTOTYPE_REPOS_DIR_NAME = 'proto-repos';
+const WORK_ROOT_NAME = 'work';
+const SAVED_WORK_DIR_NAME = 'saved-work';
+const OWN_CLONES_DIR_NAME = '.clones';
+const RUN_TMP_DIR_NAME = 'tmp';
 const SEED_BUNDLE_NAME = 'main.bundle';
 const TOOL_SEED_BUNDLE_NAME = 'jonas-config-main.bundle';
 const RESULT_FILE_NAME = 'result.json';
@@ -44,6 +53,18 @@ export function guardedReposDirFor(dataDir: string): string {
 
 export function prototypeReposDirFor(dataDir: string): string {
   return join(dataDir, PROTOTYPE_REPOS_DIR_NAME);
+}
+
+export function workRootFor(dataDir: string): string {
+  return join(dataDir, WORK_ROOT_NAME);
+}
+
+export function savedWorkDirFor(dataDir: string): string {
+  return join(dataDir, SAVED_WORK_DIR_NAME);
+}
+
+export function ownRepoDirIn(workDir: string, project: string): string {
+  return join(workDir, OWN_CLONES_DIR_NAME, project);
 }
 
 export function reposDirOf(dataDir: string, sandbox: Sandbox): string {
@@ -101,9 +122,10 @@ export function selfDeployFileFor(dataDir: string, runId: string): string {
   return join(runDirFor(dataDir, runId), SELF_DEPLOY_FILE_NAME);
 }
 
-export function runPaths(dataDir: string, project: string, ticketId: string, runId: string, sandbox: Sandbox = 'coord'): RunPaths {
+export function runPaths(dataDir: string, project: string, ticketId: string, runId: string, sandbox: Sandbox = 'coord', isSlotRun = false): RunPaths {
   const runDir = runDirFor(dataDir, runId);
-  const reposDir = reposDirOf(dataDir, sandbox);
+  const isOwn = isSlotRun && sandbox === 'coord';
+  const reposDir = isOwn ? workRootFor(dataDir) : reposDirOf(dataDir, sandbox);
   const workDir = join(reposDir, `${project}--${ticketId}`);
   return {
     runDir,
@@ -112,7 +134,10 @@ export function runPaths(dataDir: string, project: string, ticketId: string, run
     kegTokenFile: kegTokenFileFor(dataDir, runId),
     reviewerAuthFile: reviewerAuthFileFor(dataDir, runId),
     selfDeployFile: selfDeployFileFor(dataDir, runId),
-    repoDir: join(reposDir, project),
+    repoDir: isOwn ? ownRepoDirIn(workDir, project) : join(reposDir, project),
+    toolRepoDir: isOwn ? ownRepoDirIn(workDir, TOOL_REPO_NAME) : toolRepoDirFor(dataDir, sandbox),
+    ownClonesDir: isOwn ? join(workDir, OWN_CLONES_DIR_NAME) : undefined,
+    tmpDir: isOwn ? join(runDir, RUN_TMP_DIR_NAME) : undefined,
     workDir,
     worktreeDir: projectWorktreeDirIn(workDir, project),
     toolWorktreeDir: toolWorktreeDirIn(workDir),

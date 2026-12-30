@@ -175,6 +175,18 @@ test('BULLPEN_COORD_UID/GID must be integers greater than zero', () => {
   }
 });
 
+test('BULLPEN-717: the slot uid base needs the coordinator user and may not cover another configured uid', () => {
+  const coord = { ...FULL_ENV, BULLPEN_COORD_UID: '1001', BULLPEN_COORD_GID: '1001' };
+  assert.equal(loadConfig(coord, PROJECTS_JSON).coordSlotUidBase, undefined);
+  assert.equal(loadConfig({ ...coord, BULLPEN_COORD_SLOT_UID_BASE: '1101' }, PROJECTS_JSON).coordSlotUidBase, 1101);
+  const refused: [Record<string, string>, RegExp][] = [
+    [{ ...FULL_ENV, BULLPEN_COORD_SLOT_UID_BASE: '1101' }, /needs BULLPEN_COORD_UID/],
+    [{ ...coord, BULLPEN_COORD_SLOT_UID_BASE: '1000' }, /include the configured uid 1001/],
+    [{ ...coord, BULLPEN_COORD_SLOT_UID_BASE: '1101', BULLPEN_JOB_UID: '1116' }, /include the configured uid 1116/],
+  ];
+  for (const [env, message] of refused) assert.throws(() => loadConfig(env, PROJECTS_JSON), message, JSON.stringify(env['BULLPEN_COORD_SLOT_UID_BASE']));
+});
+
 test('BULLPEN_ALLOW_UNISOLATED is true only when set to 1', () => {
   assert.equal(loadConfig(FULL_ENV, PROJECTS_JSON).allowUnisolated, false);
   assert.equal(loadConfig({ ...FULL_ENV, BULLPEN_ALLOW_UNISOLATED: '1' }, PROJECTS_JSON).allowUnisolated, true);
