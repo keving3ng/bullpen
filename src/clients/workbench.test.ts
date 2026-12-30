@@ -288,7 +288,7 @@ test('listTasks maps created_at, claim_active, work_type and upper-cases depends
   });
 });
 
-test('listTasks reads created_by and only a literal source.external true as external', async () => {
+test('BENCH-440: listTasks reads a literal source.external true, and every GitHub source whatever its flags, as external', async () => {
   const items = [
     { ...TASK_JSON, created_by: 'github-sync', source: { external: true } },
     { ...TASK_JSON, created_by: 'human', source: { external: 'yes' } },
@@ -297,9 +297,10 @@ test('listTasks reads created_by and only a literal source.external true as exte
     { ...TASK_JSON, created_by: 'claude-mac', source: { source: 'github', repository: 'keving3ng/workbench-intake', issue_number: 4 } },
     { ...TASK_JSON, created_by: 'claude-mac', source: { source: 'github', repository: 'someone/else', issue_number: 4 } },
     { ...TASK_JSON, created_by: 'claude-mac', source: { source: 'github', repository: 'keving3ng/workbench-intake', external: true } },
+    { ...TASK_JSON, created_by: 'claude-mac', source: { source: 'github', repository: 'keving3ng/workbench-intake', external: false } },
   ];
   const tasks = await clientWith(makeFake(200, { items })).listTasks('pour', 'active');
-  assert.deepEqual(tasks.map((task) => task.externalSource), [true, false, false, true, false, true, true]);
+  assert.deepEqual(tasks.map((task) => task.externalSource), [true, false, false, true, true, true, true, true]);
 });
 
 test('BULLPEN-663: listBlocked lists the blocked tickets of every project', async () => {

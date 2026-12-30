@@ -1,6 +1,7 @@
 import { ADD_TO_QUEUE_OPTION, START_NOW_OPTION } from '../outside-answers.js';
 import type { AnsweredQuestion, OrderedAction, TurnOrigin } from './turn-context.js';
-import { parsesAsStartOrder } from './start-order.js';
+import { carriesRefusalSignal } from './refusal-signal.js';
+import { ASKING_OPENERS, carriesStartOrder, parsesAsStartOrder, THANKS } from './start-order.js';
 import type { WordAction } from './word-reply.js';
 
 const NEGATION = /\b(?:not|no|nope|never|cannot|nothing|nah|dont|wont|cant|isnt|arent|doesnt|didnt|shouldnt|wouldnt|couldnt|hold\s+off)\b|\b[a-z]+n['’]t\b/i;
@@ -47,8 +48,11 @@ const PLAIN_START_VERB = String.raw`start|run|dispatch|begin|kick off|pick up|wo
 const START_VERB = String.raw`(?:${PLAIN_START_VERB}|go ahead with)(?: (?:on|work on))?`;
 const NOW = String.raw`(?: (?:now|right now|immediately|today))?(?: please)?`;
 const USAGE = String.raw`(?: (?:anyway|regardless|despite|ignore|ignoring|override)(?: (?:of|the|usage|limits?|warnings?|weekly|daily|cap|pace))*)?`;
+const oneOf = (list: string): string => `(?:${list.replaceAll(', ', '|')})`;
+const POLITE_LEAD = String.raw`(?:(?:yes|yep|yeah|ok|okay|sure) )?(?:${oneOf(ASKING_OPENERS)} )?(?:please )?(?:go ahead and )?`;
+const SIGN_OFF = new RegExp(String.raw`(?:(?:[.!\s]+${oneOf(THANKS)}|[.!\s]*👍[\u{1F3FB}-\u{1F3FF}\uFE0F]*))+[.!\s]*$`, 'u');
 const START_INSTRUCTION = new RegExp(
-  `^(?:${LEAD}${START_VERB} ${ID_TOKEN}${NOW}${USAGE}${NOW}|${ID_TOKEN}:? (?:start|run|go)(?: it)?${NOW}${USAGE})$`,
+  `^(?:${POLITE_LEAD}${START_VERB} ${ID_TOKEN}${NOW}${USAGE}${NOW}|${ID_TOKEN}:? (?:start|run|go)(?: it)?${NOW}${USAGE})$`,
 );
 
 const ORDERS: ReadonlyArray<readonly [OrderedAction, readonly string[]]> = [
@@ -69,13 +73,14 @@ export function isStartInstruction(said: string, ticket: string, prefixes: reado
   if (asksOrQuotes(text) || negatesOrDefers(text)) return false;
   const ids = ticketIds(text);
   if (ids.size !== 1 || !ids.has(ticket.toUpperCase())) return false;
-  return START_INSTRUCTION.test(plain(text.replace(TICKET_ID, ID_TOKEN)));
+  const words = plain(text.replace(TICKET_ID, ID_TOKEN).replace(/\blet['’]s\b/gi, 'lets'));
+  return START_INSTRUCTION.test(words.replace(SIGN_OFF, ''));
 }
 
 const NEXT_ITEM = /\bnext\s+(?:one|ticket|job|few)\b/gi;
 
 export function asksForStart(said: string, ticket: string): boolean {
-  if (asksOrQuotes(said) || negatesOrDefers(said.replace(NEXT_ITEM, ' '))) return false;
+  if (asksOrQuotes(said) || carriesRefusalSignal(said) || negatesOrDefers(said.replace(NEXT_ITEM, ' '))) return false;
   return parsesAsStartOrder(said, ticket);
 }
 
@@ -83,6 +88,15 @@ function typedMeansStart(origin: TurnOrigin, ticket: string): boolean {
   if (origin.kind !== 'kevin_telegram') return false;
   const id = ticket.toUpperCase();
   return asksForStart(withHyphens(origin.text, [id.replace(/-\d+$/, '')]), id);
+}
+
+export function startCarriesRefusal(origin: TurnOrigin, ticket: string): boolean {
+  if (origin.kind !== 'kevin_telegram' || origin.tapped === true || answeredOf(origin)?.option !== undefined) return false;
+  const id = ticket.toUpperCase();
+  const said = withHyphens(origin.text, [id.replace(/-\d+$/, '')]);
+  const named = ticketIds(said);
+  if (named.size > 0 && !named.has(id)) return false;
+  return carriesStartOrder(said, id) && carriesRefusalSignal(said);
 }
 
 export function explicitOrder(said: string, ticket: string): OrderedAction | undefined {

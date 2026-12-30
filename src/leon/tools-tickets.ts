@@ -2,10 +2,12 @@ import { recordPrototypeChange } from '../store/prototypes.js';
 import { createHash } from 'node:crypto';
 import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
-import type { OwnerMessageRecord, WorkbenchTicket } from '../clients/workbench.js';
-import { isSelfTicket, protectedProjectOfTicket } from '../dispatch-authority.js';
+import type { CreateTicketInput, OwnerMessageRecord, WorkbenchTicket } from '../clients/workbench.js';
+import { isProtectedProject, isSelfTicket, protectedProjectOfTicket } from '../dispatch-authority.js';
 import { directiveLabel, getDirective, linkTicket } from '../directives.js';
 import { appendEvent } from '../store/events.js';
+import { CAPTURE_LABEL, CAPTURE_SOURCE, isParkedCapture } from '../capture.js';
+import type { ProjectConfig } from '../config.js';
 import { fenceUntrusted } from '../untrusted.js';
 import { namesTicket } from '../usage/override.js';
 import type { TurnOrigin } from './turn-context.js';
@@ -25,6 +27,11 @@ import { isKevinsBlocker } from '../kevin-hold.js';
 import { kevinCloses } from './kevin-words.js';
 
 const IDEMPOTENCY_PREFIX = 'leon-';
+const OUTSIDE_IDEMPOTENCY_PREFIX = 'outside-';
+const OUTSIDE_PROTECTED_REFUSAL = 'refused: a ticket from a forwarded message cannot be filed in a protected project; ask Kevin to type what he wants filed';
+const OUTSIDE_P0_REFUSAL = "refused: P0 needs Kevin's own typed message, not a forwarded message; file it without a priority, or ask him to type it";
+const OUTSIDE_EDIT_REFUSAL = "refused: a forwarded message cannot rewrite a ticket's text; ask Kevin to type the change";
+const OUTSIDE_PARKED_NOTE = 'Parked, not Ready: it came from a forwarded message, so Bullpen asks Kevin before anything starts it. Tell him so.';
 const DEFAULT_NEW_STATUS = 'ready';
 const READY_QUEUE_DIRECTIVE_ID = 0;
 const RESERVED_DIRECTIVE_ERROR = 'directive #0 is reserved for tickets moved to Ready by Kevin or triage';
@@ -95,6 +102,42 @@ function ownerMessageOf(origin: TurnOrigin): OwnerMessageRecord | undefined {
   if (origin.kind !== 'kevin_telegram' || origin.sentAt === undefined) return undefined;
   const spoken = origin.voice === true ? 'voice' : 'typed';
   return { messageId: origin.messageId, sentAt: origin.sentAt, text: origin.text, form: origin.forwarded === true ? 'forwarded' : spoken };
+}
+
+function isForwardedTurn(origin: TurnOrigin): boolean {
+  return origin.kind === 'kevin_telegram' && origin.forwarded === true;
+}
+
+type CreateTicket = z.output<z.ZodObject<typeof CREATE_TICKET_SHAPE>>;
+
+function newTicketInput(project: ProjectConfig, input: CreateTicket, origin: TurnOrigin): CreateTicketInput {
+  const ownerMessage = ownerMessageOf(origin);
+  const base = {
+    ...(ownerMessage === undefined ? {} : { ownerMessage }),
+    projectId: project.workbenchProject,
+    title: input.title,
+    description: input.description,
+    acceptance: input.acceptance,
+    ...(input.priority === undefined ? {} : { priority: input.priority }),
+  };
+  const labels = [directiveLabel(input.directive_id)];
+  const key = ticketIdempotencyKey(input.project, input.title, input.directive_id);
+  if (!isForwardedTurn(origin)) return { ...base, labels, status: input.status, idempotencyKey: key };
+  return { ...base, labels: [...labels, CAPTURE_LABEL], status: 'needs_spec', source: CAPTURE_SOURCE, idempotencyKey: `${OUTSIDE_IDEMPOTENCY_PREFIX}${key}` };
+}
+
+function outsideFilingRefusal(origin: TurnOrigin, project: ProjectConfig, priority: number | undefined): string | undefined {
+  if (!isForwardedTurn(origin)) return undefined;
+  if (isProtectedProject(project)) return OUTSIDE_PROTECTED_REFUSAL;
+  return priority === URGENT_PRIORITY ? OUTSIDE_P0_REFUSAL : undefined;
+}
+
+function rewritesText(input: UpdateTicketInput): boolean {
+  return [input.title, input.description, input.acceptance].some((text) => text !== undefined);
+}
+
+function outsideEditRefusal(origin: TurnOrigin, ticket: WorkbenchTicket, input: UpdateTicketInput): string | undefined {
+  return isForwardedTurn(origin) && ticket.externalSource !== true && rewritesText(input) ? OUTSIDE_EDIT_REFUSAL : undefined;
 }
 
 function summarize(ticket: WorkbenchTicket): string {
@@ -241,26 +284,20 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     CREATE_TICKET_SHAPE,
     async (input) => {
       if (input.directive_id === READY_QUEUE_DIRECTIVE_ID) throw new Error(RESERVED_DIRECTIVE_ERROR);
+      const origin = deps.turn.current();
+      const project = resolveProject(deps.projects, input.project);
+      const outsideRefusal = outsideFilingRefusal(origin, project, input.priority);
+      if (outsideRefusal !== undefined) return outsideRefusal;
       const p0Subject = JSON.stringify(input);
       const priorityDenied = await priorityRefusal(deps, input.priority, { action: 'p0', subject: p0Subject, label: 'File it as P0', call: `create_ticket ${JSON.stringify(input)}`, detail: input.title });
       if (priorityDenied !== undefined) return priorityDenied;
       requireActiveDirective(deps, input.directive_id);
-      const project = resolveProject(deps.projects, input.project);
-      const ownerMessage = ownerMessageOf(deps.turn.current());
-      const ticket = await deps.workbench.createTicket({
-        ...(ownerMessage === undefined ? {} : { ownerMessage }),
-        projectId: project.workbenchProject,
-        title: input.title,
-        description: input.description,
-        acceptance: input.acceptance,
-        labels: [directiveLabel(input.directive_id)],
-        status: input.status,
-        ...(input.priority === undefined ? {} : { priority: input.priority }),
-        idempotencyKey: ticketIdempotencyKey(input.project, input.title, input.directive_id),
-      });
+      const ticket = await deps.workbench.createTicket(newTicketInput(project, input, origin));
+      const outside = isForwardedTurn(origin);
+      if (outside && !isParkedCapture(ticket, project.workbenchProject)) throw new Error(`Workbench returned ${ticket.id}, which is not a parked capture`);
       linkTicket(deps.db, ticket.id, input.directive_id);
-      if (project.prototype !== undefined && deps.turn.current().kind === 'kevin_telegram') recordPrototypeChange(deps.db, ticket.id, project.prototype, new Date());
-      return summarize(ticket);
+      if (project.prototype !== undefined && origin.kind === 'kevin_telegram') recordPrototypeChange(deps.db, ticket.id, project.prototype, new Date());
+      return outside ? `${summarize(ticket)}\n${OUTSIDE_PARKED_NOTE}` : summarize(ticket);
     },
   );
 
@@ -278,7 +315,7 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       const protectedName = protectedProjectOfTicket(current, deps.projects);
       if (protectedName !== undefined) return protectedEditRefusal(protectedName);
       const id = current.id.toUpperCase();
-      const refusal = needsSpecRefusal(current, input) ?? await priorityRefusal(deps, input.priority, { action: 'p0', subject: JSON.stringify({ ...input, id, version: undefined }), label: `Make ${id} P0`, call: `update_ticket ${JSON.stringify(input)}`, ticket: id }, input.id);
+      const refusal = outsideEditRefusal(origin, current, input) ?? needsSpecRefusal(current, input) ?? await priorityRefusal(deps, input.priority, { action: 'p0', subject: JSON.stringify({ ...input, id, version: undefined }), label: `Make ${id} P0`, call: `update_ticket ${JSON.stringify(input)}`, ticket: id }, input.id);
       if (refusal !== undefined) return refusal;
       const ticket = await deps.workbench.updateTicket(input.id, input.version, buildPatch(input));
       return summarize(ticket);

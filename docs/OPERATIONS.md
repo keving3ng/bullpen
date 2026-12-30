@@ -2434,7 +2434,7 @@ only after Kevin taps Approve in keg-stamper, or when he asks Leon for it in his
 - **Kevin's turn (BULLPEN-422, `src/leon/kevin-words.ts`).** Without that approval, Kevin's own turn starts a protected
   ticket only when he taps "Start now" (decided from the option stored for the button, never from the tap's text) or
   types an instruction to start exactly that ticket now ("start BULLPEN-62", "yes, start BULLPEN-62 now", optionally
-  "regardless of usage"). Another ticket id, a question, a negation ("won't", "isn't", "can't", "not") or a deferral
+  "regardless of usage"; since BULLPEN-811 also with "can you", "could you" or "let's" before it and "thanks" or 👍 after it). Another ticket id, a question, a negation ("won't", "isn't", "can't", "not") or a deferral
   ("after the release is live", "later") starts nothing, nor does "start explaining BULLPEN-62". Other taps and voice
   never do.
   Since BULLPEN-496 a typed id may join a known project prefix and number with a space, a hyphen or nothing, in any case
@@ -2889,9 +2889,8 @@ to Ready, or blocks it with a question for Kevin when that would mean guessing. 
     Workbench `model_selection.implementation_model`; see "Coordinator model").
 - **Provenance rule (code, not the model):** a ticket whose content came from outside Kevin never
   goes to Ready through triage. A ticket has external provenance when its Workbench `source` has
-  `external: true`; or `source: "github"` from any repository other than Kevin's private intake repo
-  (`TRUSTED_GITHUB_INTAKE_REPOSITORIES = ['keving3ng/workbench-intake']` in
-  `src/clients/workbench.ts`; a GitHub source with no repository is external); or when its
+  `external: true`; or `source: "github"`, whatever the repository and flags, the idea inbox included
+  (BENCH-440: an inbox ticket that is already Ready waits until Kevin approves it); or when its
   `created_by` matches none of `TRUSTED_CREATOR_PATTERNS` (`src/triage/provenance.ts`): `human`,
   `claude-mac`, `mcp-*`, `codex-*`, `keg-*`, `bullpen-leon`, `bullpen-audit`, `bullpen-release`,
   `knowledge-import`, `project-discovery`; after Workbench's auth cutover a listed name counts only when
@@ -3002,7 +3001,7 @@ to Ready, or blocks it with a question for Kevin when that would mean guessing. 
   ticket's text against what a run for its project can do (`src/triage/preflight.ts`: code in a docs-only
   project, Kevin's Mac or local skills, a bigger model or max effort, a deploy the project lacks, Bullpen's
   own database, another repository). A mismatch refuses the start with `capability_mismatch: <reason>
-  ("<evidence>"): <remedy>`; Kevin's own start goes ahead. In a turn he typed, Leon's dispatch is his own start only when the message orders a start, and orders it for that ticket when it names any (BULLPEN-798). Every triage fire (also one the pacer denies)
+  ("<evidence>"): <remedy>`; Kevin's own start goes ahead. In a turn he typed, Leon's dispatch is his own start only when the message orders a start, and orders it for that ticket when it names any (BULLPEN-798). A start that carries a refusal signal (letters of a non-Latin script, a refusal or warning sign such as ❌ 🛑 👎, or a listed foreign word for no, don't or stop, `src/leon/refusal-signal.ts`) is not his start: Leon's dispatch then starts nothing and Kevin gets a Start button (BULLPEN-812). Other extra words and emoji change nothing. Every triage fire (also one the pacer denies)
   recomputes every open ticket in every Workbench project from the same listing and stores the verdict
   with the ticket version and a fingerprint of the project config (`capability_verdicts`,
   `src/triage/capability-ledger.ts`). A ticket in a Workbench project no Bullpen project runs is
@@ -3058,6 +3057,10 @@ go into a protected project. Links are not opened. Pictures (JPEG, PNG, WebP, up
 attached to the ticket. Albums become one capture per picture; files and videos are ignored.
 Tess's read-only triage does read capture tickets; she can only ask that question, never mark one a duplicate. Undo cancels the ticket but keeps its attached
 picture (marked external) in Workbench.
+A ticket Leon files while handling a forwarded message follows the same route (BULLPEN-810; Kevin's own voice notes file
+as typed words do):
+`needs_spec`, `source.external`, the `capture` label, and refused in a protected project. In such a turn Leon cannot
+rewrite the text of a ticket that is not already external, or set P0.
 A picture accepted from Telegram but not finished when Bullpen restarts is not processed again (BULLPEN-628): like a
 typed or voice message, it is named in the "I restarted before I finished answering" notice, so Kevin can send it again.
 

@@ -188,9 +188,9 @@ function parseUpdate(raw: unknown): TelegramUpdate | undefined {
   const text = typeof message['text'] === 'string' ? message['text'] : undefined;
   const messageId = typeof message['message_id'] === 'number' ? message['message_id'] : undefined;
   const voice = message['voice'];
-  const voiceFileId = message['forward_origin'] === undefined && isRecord(voice) && typeof voice['file_id'] === 'string' ? voice['file_id'] : undefined;
-  const photo = parsePhoto(message['photo'], message['caption']);
   const forwarded = message['forward_origin'] !== undefined || message['forward_date'] !== undefined || message['via_bot'] !== undefined;
+  const voiceFileId = !forwarded && isRecord(voice) && typeof voice['file_id'] === 'string' ? voice['file_id'] : undefined;
+  const photo = parsePhoto(message['photo'], message['caption']);
   const place = placeOf(message);
   const sentAt = typeof message['date'] === 'number' ? new Date(message['date'] * MS_PER_SECOND).toISOString() : undefined;
   return { updateId, senderId, chatType, text, messageId, ...(sentAt === undefined ? {} : { sentAt }), ...(place === undefined ? {} : { place }), ...(voiceFileId === undefined ? {} : { voiceFileId }), ...(photo === undefined ? {} : { photo }), ...(forwarded ? { forwarded } : {}) };

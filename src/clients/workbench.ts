@@ -409,17 +409,9 @@ function taskDetailFromJson(raw: unknown): WorkbenchTaskDetail {
 }
 
 const GITHUB_SOURCE = 'github';
-export const TRUSTED_GITHUB_INTAKE_REPOSITORIES: readonly string[] = ['keving3ng/workbench-intake'];
-
-function isUntrustedGithubSource(source: Record<string, unknown>): boolean {
-  if (source['source'] !== GITHUB_SOURCE) return false;
-  const repository = source['repository'];
-  return typeof repository !== 'string' || !TRUSTED_GITHUB_INTAKE_REPOSITORIES.includes(repository);
-}
-
 function isExternalSource(source: unknown): boolean {
   if (!isRecord(source)) return false;
-  return source['external'] === true || isUntrustedGithubSource(source);
+  return source['external'] === true || source['source'] === GITHUB_SOURCE;
 }
 
 const COMMENT_EVENT_KINDS: ReadonlySet<unknown> = new Set(['comment', 'activity']);

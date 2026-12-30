@@ -2,6 +2,8 @@ const TICKET_ID = /\b[A-Z][A-Z0-9]*-\d+\b/gi;
 const THIS_TICKET = "#this";
 const OTHER_TICKET = "#other";
 const COUNT = /^\d+$/;
+export const ASKING_OPENERS = "can you, could you, lets";
+export const THANKS = "thanks, thank you";
 
 function phrases(list: string): ReadonlyArray<readonly string[]> {
 	return list
@@ -13,10 +15,10 @@ function phrases(list: string): ReadonlyArray<readonly string[]> {
 const LEADING_GO_AHEAD = phrases("go ahead and, and go ahead and");
 const JOINERS = phrases("and, then, and then, also");
 const OPENERS = phrases(
-	"first, asap, yes, yep, yeah, ok, okay, sure, great, good, nice, cool, perfect, alright, so, hey, leon, thanks, thank you, looks good, sounds good, lgtm, approved, ship it, please, pls, now, just, can you, could you, i want you to, i need you to, id like you to, i would like you to, lets",
+	`first, asap, yes, yep, yeah, ok, okay, sure, great, good, nice, cool, perfect, alright, so, hey, leon, ${THANKS}, looks good, sounds good, lgtm, approved, ship it, please, pls, now, just, ${ASKING_OPENERS}, i want you to, i need you to, id like you to, i would like you to`,
 );
 const CLOSERS = phrases(
-	"first, asap, please, pls, now, right now, today, immediately, again, too, as well, for me, thanks, thank you",
+	`first, asap, please, pls, now, right now, today, immediately, again, too, as well, for me, ${THANKS}`,
 );
 const VERBS = phrases(
 	"start, start work, start on, start work on, start working on, run, rerun, re run, dispatch, begin, begin work on, retry, resume, launch, kick off, pick up, work on, go ahead with, go ahead, go for it",
@@ -223,4 +225,12 @@ export function parsesAsStartOrder(text: string, ticket: string): boolean {
 		at = step.end;
 	}
 	return named.size === 0 ? seen.ordered : aimed;
+}
+
+export function carriesStartOrder(text: string, ticket: string): boolean {
+	const words = wordsOf(text, ticket.toUpperCase());
+	return words.some((_word, at) => {
+		const seen = { ordered: false, topic: false, afterTopic: isId(words[at - 1]) };
+		return (splitOrder(words, at) ?? plainOrder(words, at, seen)) !== undefined;
+	});
 }

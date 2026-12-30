@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import type { OwnerMessageRecord, WorkbenchClient, WorkbenchTicket } from './clients/workbench.js';
+import type { CreateTicketInput, OwnerMessageRecord, WorkbenchClient, WorkbenchTicket } from './clients/workbench.js';
 import { pictureType } from './clients/workbench-artifacts.js';
 import type { ArtifactUploader } from './clients/workbench-artifacts.js';
 import type { ProjectConfig } from './config.js';
@@ -22,7 +22,8 @@ const SHORT_WORD = new RegExp(String.raw`^(task|note|idea)(${SEPARATOR}|\s+for\b
 const CAPTURE_PHRASE = new RegExp(String.raw`^(capture|file this)(${SEPARATOR})`, 'i');
 const CAPTURE_PHRASE_FOR = /^(capture|file this)\s+for\s+/i;
 const BARE_LABELS: readonly string[] = ['', 'task', 'note', 'idea', 'capture', 'file this'];
-const CAPTURE_LABEL = 'capture';
+export const CAPTURE_LABEL = 'capture';
+export const CAPTURE_SOURCE: NonNullable<CreateTicketInput['source']> = { external: true, source: 'bullpen-capture' };
 const TICKET_ID = /\b[A-Z][A-Z0-9]*-\d+\b/;
 const LINK = /\bhttps?:\/\/\S+/gi;
 const BUTTON = /^cap:(to|undo):(\d+)(?::(\d+))?$/;
@@ -135,6 +136,15 @@ function descriptionOf(capture: Capture): string {
   return parts.join('\n\n');
 }
 
+export function isParkedCapture(ticket: WorkbenchTicket, workbenchProject: string): boolean {
+  const parked = ticket.status === 'needs_spec' || ticket.status === 'blocked';
+  return parked && isOurs(ticket) && ticket.projectId === workbenchProject;
+}
+
+function isOurs(ticket: WorkbenchTicket): boolean {
+  return ticket.externalSource === true && ticket.labels.includes(CAPTURE_LABEL);
+}
+
 export function createCaptureHandler(deps: CaptureDeps): CaptureHandler {
   const say = async (text: string, buttons?: NoticeButton[], topic?: string): Promise<void> => {
     await deps.notify({ kind: 'command_reply', text, noLinkPreview: true, ...(buttons === undefined ? {} : { buttons }), ...(topic === undefined ? {} : { topic }) });
@@ -148,8 +158,6 @@ export function createCaptureHandler(deps: CaptureDeps): CaptureHandler {
   const save = (capture: Capture): number =>
     Number(deps.db.prepare("INSERT INTO captures (payload, state) VALUES (?, 'asking')").run(JSON.stringify(capture)).lastInsertRowid);
 
-  const isOurs = (ticket: WorkbenchTicket): boolean => ticket.externalSource === true && ticket.labels.includes(CAPTURE_LABEL);
-
   async function file(id: number, capture: Capture, project: ProjectConfig): Promise<void> {
     if (deps.isProtected(project)) return say("Captures can't go into a protected project.", undefined, capture.topic);
     const ticket = await deps.workbench.createTicket({
@@ -160,11 +168,10 @@ export function createCaptureHandler(deps: CaptureDeps): CaptureHandler {
       acceptance: 'Kevin says what should be done with this capture.',
       labels: [CAPTURE_LABEL],
       status: 'needs_spec',
-      source: { external: true, source: 'bullpen-capture' },
+      source: CAPTURE_SOURCE,
       idempotencyKey: capture.key ?? `capture-${randomUUID()}`,
     });
-    const parked = ticket.status === 'needs_spec' || ticket.status === 'blocked';
-    if (!parked || !isOurs(ticket) || ticket.projectId !== project.workbenchProject) throw new Error(`Workbench returned ${ticket.id}, which is not a parked capture`);
+    if (!isParkedCapture(ticket, project.workbenchProject)) throw new Error(`Workbench returned ${ticket.id}, which is not a parked capture`);
     deps.db.prepare("UPDATE captures SET state = 'filed', ticket = ?, payload = ? WHERE id = ?").run(ticket.id, JSON.stringify(capture.topic === undefined ? {} : { topic: capture.topic }), id);
     appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: 'capture', project: project.name, ticket: ticket.id, payload: { kind: capture.kind } });
     const missing = capture.photoFileId === undefined ? '' : await attachPicture(capture.photoFileId, project.workbenchProject, ticket.id);

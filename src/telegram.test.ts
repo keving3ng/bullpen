@@ -66,6 +66,15 @@ test('BULLPEN-92: a forwarded owner message is marked forwarded', async () => {
   assert.deepEqual(seen, [true, true]);
 });
 
+test('BULLPEN-810: a forwarded voice note is never taken as Kevin\'s own voice, whichever way Telegram marks it', async () => {
+  const marks = [{ forward_origin: {} }, { forward_date: 1 }, { via_bot: { id: 9 } }, {}];
+  const updates = marks.map((mark, index) => ({ update_id: index + 1, message: { message_id: index + 2, from: { id: OWNER }, chat: { type: 'private' }, voice: { file_id: `v${index}` }, ...mark } }));
+  const heard: string[] = [];
+  const telegram = createTelegram({ token: 't', ownerId: OWNER, fetch: async () => updatesResponse(updates), onMessage: async () => undefined, onVoice: async (voice) => { heard.push(voice.fileId); }, log: () => undefined });
+  await telegram.pollOnce();
+  assert.deepEqual(heard, ['v3']);
+});
+
 test('non-owner message dropped and logged telegram_rejected with sender id only', async () => {
   const t = setup(() => updatesResponse([msg(1, 99, 'hi')]));
   await t.telegram.pollOnce();
