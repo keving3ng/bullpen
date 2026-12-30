@@ -14,6 +14,7 @@ import type { KegClient } from '../clients/keg.js';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { CreateTicketInput, TicketBlocker, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import type { ProjectConfig } from '../config.js';
+import { CAPTURE_SOURCE } from '../capture.js';
 import { createBriefRunner } from '../messaging/brief.js';
 import { createNotifier } from '../messaging/notifier.js';
 import type { Notice } from '../messaging/notifier.js';
@@ -149,7 +150,7 @@ function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string
     getTicket: async (id) => ticket({ id, status: ticketStatus, projectId: ticketProject, priority: ticketPriority, createdBy: ticketCreator, labels: ticketLabels, description: ticketDescription, acceptance: ticketAcceptance, ...ticketAuth }),
     createTicket: async (input) => {
       created.push(input);
-      return ticket({ id: 'POUR-100', projectId: input.projectId, title: input.title, labels: input.labels, status: input.status });
+      return ticket({ id: 'POUR-100', projectId: input.projectId, title: input.title, labels: input.labels, status: input.status, externalSource: input.source?.external === true });
     },
     updateTicket: async (id, version, patch) => {
       if (updateFails) throw new Error(`ticket is claimed (${SECRET})`);
@@ -2677,4 +2678,34 @@ test('BULLPEN-693: casual yes words only ask which choice is meant, and never co
     assert.equal(isGoAhead(said), true, said);
     assert.equal(isBareYes(said), false, said);
   }
+});
+
+test('BULLPEN-810: a ticket filed while handling a forwarded message or a voice note is parked as outside text, never Ready', async () => {
+  const h = harness([...PROJECTS, { ...PROJECTS[0], name: 'bullpen', workbenchProject: 'bullpen' } as ProjectConfig], [], false, true);
+  const directive = createDirective(h.db, h.deps.redactor, 'direct', 'Add CSV export to overpour');
+  const args = { project: 'overpour', title: 'Made-up outside request', description: 'd', acceptance: 'a', directive_id: directive.id };
+  const typed: TurnOrigin = { kind: 'kevin_telegram', messageId: 7, sentAt: '2026-12-30T05:00:00Z', text: 'Made-up words.' };
+  for (const [origin, status, source] of [
+    [{ ...typed, voice: true, forwarded: true }, 'needs_spec', CAPTURE_SOURCE],
+    [{ ...typed, voice: true }, 'needs_spec', CAPTURE_SOURCE],
+    [typed, 'ready', undefined],
+  ] as const) {
+    h.turn.begin(origin);
+    const result = await call(h, 'create_ticket', args);
+    h.turn.end();
+    assert.equal(result.isError, false, result.text);
+    const input = h.created.at(-1);
+    assert.deepEqual([input?.status, input?.source], [status, source], JSON.stringify(origin));
+    assert.equal(result.text.includes('Parked, not Ready'), source !== undefined, result.text);
+  }
+  assert.notEqual(h.created[0]?.idempotencyKey, h.created[2]?.idempotencyKey, 'a later typed filing is not answered with the parked ticket');
+  h.turn.begin({ ...typed, voice: true, forwarded: true });
+  assert.match((await call(h, 'create_ticket', { ...args, project: 'bullpen' })).text, /^refused: .*protected project/);
+  assert.match((await call(h, 'create_ticket', { ...args, priority: 0 })).text, /^refused: P0 needs Kevin's own typed message, not/);
+  for (const field of ['title', 'description', 'acceptance']) {
+    assert.match((await call(h, 'update_ticket', { id: 'POUR-1', version: 1, [field]: 'Made-up rewrite' })).text, /cannot rewrite a ticket's text/, field);
+    assert.match((await call(h, 'update_ticket', { id: 'POUR-1', version: 1, priority: 0, [field]: 'Made-up rewrite' })).text, /cannot rewrite a ticket's text/, field);
+  }
+  h.turn.end();
+  assert.deepEqual([h.created.length, h.updated.length, h.notices.length], [3, 0, 0]);
 });
