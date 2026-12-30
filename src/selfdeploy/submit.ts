@@ -1,6 +1,7 @@
 import { createKegRequester, KegError } from '../clients/keg.js';
 import type { ReleaseNotes } from './plain-notes.js';
 import type { KegReview } from './reviewer.js';
+import type { ReviewerAttestation } from './reviewer-attestation.js';
 import { isRecord } from '../errors.js';
 
 export const SELF_DEPLOY_SERVICE = 'bullpen';
@@ -26,6 +27,7 @@ export interface SelfDeploySubmission {
   attempt?: string;
   title: string;
   review: KegReview;
+  attestation?: ReviewerAttestation | undefined;
   notes?: ReleaseNotes;
   description?: string;
   looserRule?: string;
@@ -50,12 +52,13 @@ export function selfDeployIdempotencyKey(ticket: string, commitSha: string, atte
 }
 
 export function selfDeployBody(submission: SelfDeploySubmission): JsonRecord {
-  const { notes, description, looserRule, ticketIds, releaseBranch } = submission;
+  const { notes, description, looserRule, ticketIds, releaseBranch, attestation } = submission;
   const told = {
     ...(description === undefined ? {} : { description }),
     ...(looserRule === undefined ? {} : { looser_rule: looserRule }),
     ...(ticketIds === undefined ? {} : { ticket_ids: ticketIds }),
     ...(releaseBranch === undefined ? {} : { release_branch: releaseBranch }),
+    ...(attestation === undefined ? {} : { reviewer_attestation: attestation }),
   };
   const plain = notes === undefined ? {} : { changes: notes.changes, ...(notes.together === undefined ? {} : { why_together: notes.together }) };
   return {

@@ -365,3 +365,20 @@ test('BULLPEN-577: a failed read keeps what caused it as a short kind, never the
     assert.doesNotMatch(error.message, /body-text/, name);
   }
 });
+
+test('INFRA-424: the reviewer key is read from kv/data/infra/keg-reviewer/key unaltered and redacted', async () => {
+  const key = 'reviewer key with spaces 0123456789';
+  const { fetch: fakeFetch, requests } = makeFetch((request) => (request.url.endsWith('/v1/auth/approle/login') ? loginOk() : readOk(key)));
+  const redactor = new Redactor();
+  assert.equal(await makeReader(fakeFetch, redactor).getReviewerKey(), key);
+  assert.equal(requests[1]?.url, `${BAO_ADDR}/v1/kv/data/infra/keg-reviewer/key`);
+  assert.equal(redactor.redact(`leaked ${key}`).includes(key), false);
+});
+
+test('INFRA-424: an empty or denied reviewer key is an error, never a signing key', async () => {
+  const cases: [Response, string][] = [[readOk(''), 'vault_secret_missing'], [json(403, {}), 'vault_auth_failed'], [json(404, {}), 'vault_secret_missing']];
+  for (const [response, code] of cases) {
+    const { fetch: fakeFetch } = makeFetch((request) => (request.url.endsWith('/v1/auth/approle/login') ? loginOk() : response.clone()));
+    assert.equal((await rejection(makeReader(fakeFetch).getReviewerKey())).code, code, code);
+  }
+});

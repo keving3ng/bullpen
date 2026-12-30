@@ -7,6 +7,7 @@ import type { CoordUser } from '../config.js';
 import { roleModel } from '../model-roles.js';
 import type { ModelSetting } from '../models.js';
 import type { ReviewerReport } from '../selfdeploy/reviewer-billing.js';
+import type { Attest, ReviewedCommit, Signing } from '../selfdeploy/reviewer-attestation.js';
 import { runAsCoord } from './run-as.js';
 import type { CoordCommand } from './run-as.js';
 import { sweepTestUser } from './test-user-sweep.js';
@@ -48,9 +49,9 @@ export interface CandidateTests {
 
 export type SwapAnswer = { go: true; kegToken: string } | { go: false; reason: string };
 
-export type ParentMessage = { kind: 'job'; job: LiveDeployJob } | { kind: 'abort' } | ({ kind: 'tested' } & CandidateTests) | { kind: 'swap'; answer: SwapAnswer };
+export type ParentMessage = { kind: 'job'; job: LiveDeployJob } | { kind: 'abort' } | ({ kind: 'tested' } & CandidateTests) | { kind: 'swap'; answer: SwapAnswer } | { kind: 'attested'; signing: Signing | undefined };
 
-export type ReviewMessage = { kind: 'test' } | { kind: 'passed' } | { kind: 'announce'; notice: LooseningNotice } | { kind: 'reviewed'; reviewer: ReviewerReport } | ({ kind: 'done' } & LiveDeployResult);
+export type ReviewMessage = { kind: 'test' } | { kind: 'passed' } | { kind: 'announce'; notice: LooseningNotice } | { kind: 'reviewed'; reviewer: ReviewerReport } | { kind: 'attest'; reviewed: ReviewedCommit } | ({ kind: 'done' } & LiveDeployResult);
 
 export interface LiveDeployInput extends LiveDeployJob {
   tests: CoordCommand;
@@ -58,6 +59,7 @@ export interface LiveDeployInput extends LiveDeployJob {
   sweepUser?: boolean | undefined;
   awaitSwap?: ((gone: AbortSignal) => Promise<SwapAnswer>) | undefined;
   timeoutMs: number;
+  attest?: Attest | undefined;
   announceLoosening: (notice: LooseningNotice) => Promise<void>;
   onReviewed?: ((report: ReviewerReport) => void) | undefined;
   onTestsFailed?: ((run: TestRun) => void) | undefined;
@@ -140,7 +142,19 @@ async function answerSwap(child: ChildProcess, awaitSwap: () => Promise<SwapAnsw
   if (child.connected) child.send({ kind: 'swap', answer } satisfies ParentMessage, () => undefined);
 }
 
-export function runLiveDeploy({ announceLoosening, onReviewed, signal: stopped, tests, user, sweepUser, onTestsFailed, awaitSwap, timeoutMs, ...job }: LiveDeployInput): Promise<LiveDeployResult> {
+async function answerAttest(child: ChildProcess, attest: Attest | undefined, reviewed: ReviewedCommit): Promise<void> {
+  let signing: Signing | undefined;
+  try {
+    signing = await attest?.(reviewed);
+  } catch (error) {
+    const reason = errorMessage(error);
+    console.error(`release sent unsigned: ${reason}`);
+    signing = { signed: false, reason };
+  }
+  if (child.connected) child.send({ kind: 'attested', signing } satisfies ParentMessage, () => undefined);
+}
+
+export function runLiveDeploy({ attest, announceLoosening, onReviewed, signal: stopped, tests, user, sweepUser, onTestsFailed, awaitSwap, timeoutMs, ...job }: LiveDeployInput): Promise<LiveDeployResult> {
   return new Promise((resolve) => {
     const child = fork(CHILD_PATH, [], { env: childEnv(), execArgv: CHILD_ARGS, stdio: ['ignore', 'inherit', 'inherit', 'ipc'], detached: true });
     const pending: Promise<void>[] = [];
@@ -158,6 +172,7 @@ export function runLiveDeploy({ announceLoosening, onReviewed, signal: stopped, 
         }));
       }
       else if (message.kind === 'passed') pending.push(answerSwap(child, async () => (awaitSwap === undefined ? { go: true, kegToken: job.kegToken } : awaitSwap(ended.signal)), work));
+      else if (message.kind === 'attest') pending.push(answerAttest(child, attest, message.reviewed));
       else if (message.kind === 'announce') pending.push(announceLoosening(message.notice).catch((error: unknown) => console.error(`loosening notice not sent: ${errorMessage(error)}`)));
       else if (message.kind === 'reviewed') pending.push(Promise.resolve(message.reviewer).then(onReviewed).catch((error: unknown) => console.error(`reviewer report not recorded: ${errorMessage(error)}`)));
       else result = { code: message.code, output: message.output, reviewer: message.reviewer };

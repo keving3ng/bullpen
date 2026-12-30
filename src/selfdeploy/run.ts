@@ -7,6 +7,7 @@ import type { PollSettings, SelfDeployOutcome } from './await-outcome.js';
 import { COMMIT_SHA_PATTERN, getSelfDeploy, readLiveBase, refusalReason, submitSelfDeploy } from './submit.js';
 import type { KegConnection, SelfDeployAccepted, SelfDeploySubmission } from './submit.js';
 import type { KegReview } from './reviewer.js';
+import type { ReviewedCommit, ReviewerAttestation, Signing } from './reviewer-attestation.js';
 import { releaseReviewOf } from './review-record.js';
 import { MAX_RESULT_BYTES } from '../coordinator/result.js';
 import type { ReleaseReview } from './review-record.js';
@@ -33,6 +34,7 @@ export interface SelfDeployDeps {
   reportUsage: () => void;
   beforeSubmit?: () => Promise<{ go: true; kegToken: string } | { go: false; reason: string }>;
   announceLoosening?: (notice: { commitSha: string; text: string }) => Promise<void>;
+  attest?: (reviewed: ReviewedCommit) => Promise<Signing | undefined>;
   poll?: Partial<PollSettings>;
 }
 
@@ -448,6 +450,12 @@ async function submitOrRefuse(connection: KegConnection, submission: SelfDeployS
   }
 }
 
+async function attestationFor(deps: SelfDeployDeps, commitSha: string, verdict: KegReview['reviewer_verdict']): Promise<ReviewerAttestation | undefined> {
+  if (verdict === 'objected') return undefined;
+  const signing = await deps.attest?.({ commitSha, verdict });
+  return signing?.signed === true ? signing.attestation : undefined;
+}
+
 const RUN_RESULT_FILE_ENV = 'BULLPEN_RESULT_FILE';
 
 function refuseCoordinatorRun(env: Record<string, string | undefined>): void {
@@ -489,7 +497,8 @@ async function deploy(deps: SelfDeployDeps): Promise<void> {
   const swap = await deps.beforeSubmit?.();
   if (swap?.go === false) throw new Refusal(`not submitted: ${swap.reason}`, EXIT_KEG_BUSY);
   if (swap !== undefined) connection.token = swap.kegToken;
-  const accepted = await submitOrRefuse(connection, submission, deps.fetch);
+  const attestation = await attestationFor(deps, commitSha, review.reviewer_verdict);
+  const accepted = await submitOrRefuse(connection, { ...submission, attestation }, deps.fetch);
   deps.print(JSON.stringify(accepted));
   const summary = releaseReviewOf(verdict, riskCategories(diff).map(({ category }) => category));
   await recordSelfDeploy(deps, settings, accepted, commitSha, { diff: diffStat, reviewedFiles: verdict.reviewedFiles ?? [], summary }, notes === undefined || looserRule === undefined ? notes : { ...notes, looserRule });

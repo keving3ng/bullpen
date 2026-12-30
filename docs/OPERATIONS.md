@@ -578,6 +578,23 @@ Flow for a bullpen ticket:
    - polls `GET /api/services/bullpen/self-deploys/<id>` every 20 s for up to 15 minutes (Keg's
      build, deploy and 5-minute health watch). A poll that errors is retried at the next interval.
 
+**Reviewer attestation (INFRA-424).** A `pass` or `minor_only` release also carries `reviewer_attestation`
+(`src/selfdeploy/reviewer-attestation.ts`; Keg's half is "Reviewer attestation" in jonas-config's
+`services/keg-config/SELF-DEPLOY.md`), signed with `kv/infra/keg-reviewer/key`, field `value`. An `objected` release is
+not signed.
+
+The review process (`src/release/live-deploy-child.ts`) never holds the key or a vault login. It asks the root Bullpen
+process that started it, over the fork's IPC channel, to sign the commit and verdict it is about to submit, and gets
+back only the verdict, time and signature. The root process reads the key at that moment with Bullpen's AppRole, so the
+`agent-bullpen` policy must grant read on `kv/data/infra/keg-reviewer/key`. No coordinator, candidate test or reviewer
+`claude` process is given the key in its env, files or arguments. The trust boundary is that fork: the root process signs
+whatever the running version's review process asks, so that process is trusted code, and so is anything that runs as
+root or holds Bullpen's AppRole secret. `npm run self-deploy` run by hand never signs.
+
+When the key cannot be read, the release is sent unsigned and a `warn` event (`stage: reviewer_attestation`) is logged.
+Once Keg has verified one signature for Bullpen it requires them, so from then on an unsigned release waits for Kevin's
+keg-stamper tap; that includes a rollback of Bullpen to a version older than this one.
+
 Reviewer credential: for the self-deploy project only, the supervisor writes `${data}/run/<runId>/reviewer-auth`
 (0600, one line `CLAUDE_CODE_OAUTH_TOKEN=<token>`, `ANTHROPIC_API_KEY=<key>` or `ANTHROPIC_AUTH_TOKEN=<key>`, matching the
 auth the run started with: the subscription token, the API-credit key, or the OpenRouter key; with `ANTHROPIC_AUTH_TOKEN`

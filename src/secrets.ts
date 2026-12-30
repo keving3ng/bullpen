@@ -62,11 +62,14 @@ export interface SecretReader {
   getSecretMetadata(name: SecretName): Promise<SecretMetadata>;
   putSecret(name: SecretName, value: string, cas: number): Promise<number>;
   checkHealth(): Promise<SecretStoreHealth>;
+  getReviewerKey(): Promise<string>;
 }
 
 const SECRET_NAME_PATTERN = /^[A-Za-z0-9_.-]+$/;
 const KV_PREFIX = '/v1/kv/data/projects/bullpen/';
 const METADATA_PREFIX = '/v1/kv/metadata/projects/bullpen/';
+const REVIEWER_KEY_PATH = '/v1/kv/data/infra/keg-reviewer/key';
+const REVIEWER_KEY_NAME = 'keg-reviewer-key';
 const HEALTH_PATH = '/v1/sys/health?standbyok=true';
 const HEALTH_NOT_INITIALIZED = 501;
 const HEALTH_SEALED = 503;
@@ -220,22 +223,33 @@ export function createSecretReader(options: SecretReaderOptions): SecretReader {
     return valueFrom(name, await requestWithRelogin(name, `${KV_PREFIX}${name}`, { method: 'GET' }, 'always'));
   }
 
-  async function readSecretRetryingOnce(name: SecretName): Promise<string> {
+  async function retryingOnce(read: () => Promise<string>): Promise<string> {
     try {
-      return await readSecretOnce(name);
+      return await read();
     } catch (error) {
       if (!(error instanceof SecretError && error.code === 'vault_unavailable')) throw error;
-      return readSecretOnce(name);
+      return read();
     }
   }
 
   async function getSecret(name: SecretName): Promise<string> {
     requireValidName(name);
-    const raw = await readSecretRetryingOnce(name);
+    const raw = await retryingOnce(() => readSecretOnce(name));
     const value = normalizeToken(raw);
     options.redactor.register(raw);
     options.redactor.register(value);
     return value;
+  }
+
+  async function readReviewerKeyOnce(): Promise<string> {
+    return valueFrom(REVIEWER_KEY_NAME, await requestWithRelogin(REVIEWER_KEY_NAME, REVIEWER_KEY_PATH, { method: 'GET' }, 'when_stale'));
+  }
+
+  async function getReviewerKey(): Promise<string> {
+    const key = await retryingOnce(readReviewerKeyOnce);
+    if (key === '') throw new SecretError('vault_secret_missing', REVIEWER_KEY_NAME);
+    options.redactor.register(key);
+    return key;
   }
 
   async function getSecretMetadata(name: SecretName): Promise<SecretMetadata> {
@@ -281,5 +295,5 @@ export function createSecretReader(options: SecretReaderOptions): SecretReader {
     };
   }
 
-  return { getSecret, getSecretMetadata, putSecret, checkHealth };
+  return { getSecret, getSecretMetadata, putSecret, checkHealth, getReviewerKey };
 }

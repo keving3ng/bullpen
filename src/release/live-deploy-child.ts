@@ -8,6 +8,7 @@ import { holdForInfraGuard } from '../selfdeploy/infra-guard.js';
 import { lastSucceededCommit, listRecentSelfDeploys, liveReleaseCommit } from '../selfdeploy/submit.js';
 import { ATTEMPT_FILE_NAME, runSelfDeploy } from '../selfdeploy/run.js';
 import type { SelfDeployDeps } from '../selfdeploy/run.js';
+import type { ReviewedCommit, Signing } from '../selfdeploy/reviewer-attestation.js';
 import { Redactor } from '../store/redact.js';
 import type { CandidateTests, LiveDeployJob, LiveDeployResult, ParentMessage, ReviewMessage, SwapAnswer } from './live-deploy.js';
 import { untrustedLines } from './untrusted-lines.js';
@@ -33,9 +34,10 @@ function virtualFiles(input: LiveDeployJob): { tokenFile: string; replaceToken: 
 interface Parent {
   runTests: () => Promise<CandidateTests>;
   awaitSwap: () => Promise<SwapAnswer>;
+  attest: (reviewed: ReviewedCommit) => Promise<Signing | undefined>;
 }
 
-async function runLiveDeploy(input: LiveDeployJob, { runTests, awaitSwap }: Parent, signal: AbortSignal): Promise<LiveDeployResult> {
+async function runLiveDeploy(input: LiveDeployJob, { runTests, awaitSwap, attest }: Parent, signal: AbortSignal): Promise<LiveDeployResult> {
   const redactor = new Redactor();
   redactor.register(input.kegToken);
   redactor.register(input.reviewerCredential.value);
@@ -66,6 +68,11 @@ async function runLiveDeploy(input: LiveDeployJob, { runTests, awaitSwap }: Pare
       files.replaceToken(answer.kegToken);
       connection.token = answer.kegToken;
       return answer;
+    },
+    attest: async (reviewed) => {
+      const signing = await attest(reviewed);
+      signal.throwIfAborted();
+      return signing;
     },
     fetch: holdForInfraGuard(toKeg, git, async () => [await liveReleaseCommit(connection, toKeg), lastSucceededCommit(await listRecentSelfDeploys(connection, toKeg))]),
     env: { ...input.selfDeployEnv, KEG_TOKEN_FILE: files.tokenFile, BULLPEN_SELF_DEPLOY_FILE: input.recordFile },
@@ -127,12 +134,21 @@ function listen(): void {
     await send({ kind: 'test' });
     return answer;
   };
+  let attested: (signing: Signing | undefined) => void = () => undefined;
+  const attest = async (reviewed: ReviewedCommit): Promise<Signing | undefined> => {
+    const answer = new Promise<Signing | undefined>((resolve) => {
+      attested = resolve;
+    });
+    await send({ kind: 'attest', reviewed });
+    return answer;
+  };
   process.on('disconnect', () => stop.abort());
   process.on('message', (message: ParentMessage) => {
     if (message.kind === 'abort') return stop.abort();
     if (message.kind === 'tested') return tested(message);
     if (message.kind === 'swap') return swapped(message.answer);
-    void review(message.job, { runTests, awaitSwap }, stop.signal).finally(() => process.exit());
+    if (message.kind === 'attested') return attested(message.signing);
+    void review(message.job, { runTests, awaitSwap, attest }, stop.signal).finally(() => process.exit());
   });
 }
 

@@ -125,6 +125,7 @@ import { createHeartbeatRunners } from './scheduler/heartbeat.js';
 import { createForeignClaimsReader } from './leon/foreign-claims.js';
 import { createWorkbenchPoll, WORKBENCH_POLL_MS } from './scheduler/workbench-poll.js';
 import { createReleaseJob, releaseProjectActive } from './release/create.js';
+import { createReviewerAttester } from './selfdeploy/reviewer-attestation.js';
 import type { ReleaseJob } from './release/job.js';
 import { checkPushDeploy } from './scheduler/push-health.js';
 import type { ProbeOutcome } from './scheduler/push-health.js';
@@ -877,6 +878,11 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     },
     judgeQuery: auditQuery({ getSecret, buildEnv: buildLeonEnv, cwd: config.dataDir, pacer, meter: { db, redactor, usageRows, workload: 'close_judge' }, essential }),
     notify: (notice) => notifier.notify(notice),
+    attest: createReviewerAttester({
+      readKey: () => secrets.getReviewerKey(),
+      now: () => Date.now(),
+      warn: (reason) => appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'warn', payload: { stage: 'reviewer_attestation', reason } }),
+    }),
   });
   late.releaseJob = releaseJob;
   const heartbeat = createHeartbeatRunners({

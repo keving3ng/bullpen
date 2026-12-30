@@ -10,6 +10,7 @@ import { realFsOps } from '../fs-ops.js';
 import type { Notice } from '../messaging/notifier.js';
 import { getSelfDeploy, lastSucceededCommit, liveReleaseCommit, SELF_DEPLOY_SERVICE } from '../selfdeploy/submit.js';
 import type { KegConnection } from '../selfdeploy/submit.js';
+import type { Attest } from '../selfdeploy/reviewer-attestation.js';
 import type { Redactor } from '../store/redact.js';
 import type { UsageRowSink } from '../usage/usage-rows.js';
 import { CANDIDATE_BRANCH_PREFIX } from './candidate.js';
@@ -41,6 +42,7 @@ export interface ReleaseJobOptions {
   notify: (notice: Notice) => Promise<unknown>;
   recordLiveRelease: ReleaseJobDeps['recordLiveRelease'];
   judgeQuery: QueryFn;
+  attest: Attest;
   onHoldLifted: () => void;
 }
 
@@ -119,6 +121,7 @@ export function createReleaseJob(options: ReleaseJobOptions): ReleaseJob | undef
     run: (input, signal) =>
       runReleaseSelfDeploy(realFsOps, {
         ...input,
+        attest: options.attest,
         dataDir: config.dataDir,
         user: config.coordUser,
         testUser: config.releaseTestUser,

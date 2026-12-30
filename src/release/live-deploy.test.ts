@@ -11,6 +11,7 @@ import type { TestContext } from 'node:test';
 import type { CoordUser } from '../config.js';
 import { realFsOps } from '../fs-ops.js';
 import { linuxOnly } from '../linux-only.js';
+import { createReviewerAttester, signAttestation } from '../selfdeploy/reviewer-attestation.js';
 import type { LooseningNotice, SwapAnswer } from './live-deploy.js';
 import { workTimer } from './live-deploy.js';
 import type { TestRun } from './test-failure.js';
@@ -20,13 +21,15 @@ import type { ReleaseRunOutcome } from './workspace.js';
 const RELEASE_ID = '05306986b4cbdcdc';
 const KEG_TOKEN = 'minted-keg-token-value';
 const CREDENTIAL = 'reviewer-credential-value';
+const SIGNING_KEY = 'reviewer-signing-key-value';
+const SIGNED_AT = 1_796_900_000;
 const DEPLOY_ID = 'b'.repeat(32);
 const TRAVERSE_ONLY = 0o711;
 const COORD: CoordUser | undefined = process.getuid?.() === 0 ? { uid: 1001, gid: 1001 } : undefined;
 const PROBE = `
 const { readdirSync, readFileSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
-const needles = [['minted-keg', 'token-value'].join('-'), ['reviewer-credential', 'value'].join('-')];
+const needles = [['minted-keg', 'token-value'].join('-'), ['reviewer-credential', 'value'].join('-'), ['reviewer-signing', 'key-value'].join('-')];
 const found = [];
 const holds = (text, where) => { if (needles.some((needle) => text.includes(needle))) found.push(where); };
 const attempt = (work) => { try { work(); } catch {} };
@@ -69,6 +72,7 @@ interface Scenario {
   earlier?: Record<string, string>;
   remove?: string[];
   swap?: SwapAnswer;
+  readKey?: () => Promise<string>;
   onTestsFailed?: (run: TestRun) => void;
 }
 
@@ -80,6 +84,8 @@ interface Result {
   marker: string;
   dirs: string;
   args: string;
+  reviewerEnv: string;
+  warnings: string[];
   releaseDir: string;
 }
 
@@ -141,7 +147,7 @@ function fakeClaude(t: TestContext, root: string, scenario: Scenario): string {
   const answer = JSON.stringify({ result: JSON.stringify({ findings: [], ...scenario.answer }) });
   const reply = scenario.reviewerHangs === true ? 'exec sleep 60' : 'cat "$(dirname "$0")/answer"';
   const freeze = scenario.reviewerFreezes === true ? 'kill -STOP $PPID\ntouch "$(dirname "$0")/frozen"\nexec sleep 60\n' : '';
-  writeFiles(bin, { answer, claude: `#!/bin/sh\ncat >> "$(dirname "$0")/prompts"\npwd -P >> "$(dirname "$0")/dirs"\nprintf "[%s]" "$@" >> "$(dirname "$0")/args"\n${freeze}${reply}\n` });
+  writeFiles(bin, { answer, claude: `#!/bin/sh\ncat >> "$(dirname "$0")/prompts"\npwd -P >> "$(dirname "$0")/dirs"\nprintf "[%s]" "$@" >> "$(dirname "$0")/args"\n${freeze}env >> "$(dirname "$0")/env"\n${reply}\n` });
   chmodSync(join(bin, 'claude'), 0o755);
   const before = process.env['PATH'];
   process.env['PATH'] = `${bin}${delimiter}${before ?? ''}`;
@@ -156,6 +162,7 @@ async function release(t: TestContext, scenario: Scenario = {}): Promise<Result>
   const promptFile = fakeClaude(t, root, scenario);
   const submissions: Result['submissions'] = [];
   const notices: LooseningNotice[] = [];
+  const warnings: string[] = [];
   const stop = new AbortController();
   const prompts = (): string => (existsSync(promptFile) ? readFileSync(promptFile, 'utf8') : '');
   if (scenario.reviewerHangs === true || scenario.reviewerFreezes === true) {
@@ -176,6 +183,7 @@ async function release(t: TestContext, scenario: Scenario = {}): Promise<Result>
       notices.push(notice);
     },
     onTestsFailed: scenario.onTestsFailed,
+    attest: createReviewerAttester({ readKey: scenario.readKey ?? (async () => SIGNING_KEY), now: () => SIGNED_AT * 1000, warn: (reason) => warnings.push(reason) }),
     ...(scenario.swap === undefined ? {} : { awaitSwap: async () => scenario.swap ?? { go: false, reason: 'no answer' } }),
     pollIntervalMs: 10,
     signal: stop.signal,
@@ -186,7 +194,7 @@ async function release(t: TestContext, scenario: Scenario = {}): Promise<Result>
     return existsSync(path) ? readFileSync(path, 'utf8') : '';
   };
   const releaseDir = realpathSync(releasePaths(root, RELEASE_ID).dir);
-  return { outcome, prompts: prompts(), submissions, notices, marker, dirs: logged('dirs'), args: logged('args'), releaseDir };
+  return { outcome, prompts: prompts(), submissions, notices, marker, dirs: logged('dirs'), args: logged('args'), reviewerEnv: logged('env'), warnings, releaseDir };
 }
 
 test('BULLPEN-583: the running version reviews the candidate, which never sees the token or forges the output', async (t) => {
@@ -307,4 +315,35 @@ test('BULLPEN-583: a loosening notice that cannot be sent does not stop the rele
   const { outcome, submissions } = await release(t, { answer: { loosens: 'Anyone may read it.' }, noticeFails: true });
   assert.equal(outcome.code, 0, outcome.output);
   assert.equal(submissions.length, 1);
+});
+
+function submitted(submissions: Result['submissions']): Record<string, unknown> {
+  return JSON.parse(submissions[0]?.body ?? '{}') as Record<string, unknown>;
+}
+
+test('INFRA-424: the release job signs the reviewed commit and verdict, and the key reaches no child', async (t) => {
+  const { outcome, submissions, warnings, reviewerEnv } = await release(t);
+  assert.equal(outcome.code, 0, outcome.output);
+  const body = submitted(submissions);
+  assert.deepEqual(body['reviewer_attestation'], signAttestation(SIGNING_KEY, { commitSha: String(body['commit_sha']), verdict: 'pass' }, SIGNED_AT));
+  assert.match(outcome.output, /^test\| probe found: \[\]$/m);
+  assert.match(reviewerEnv, /^PATH=/m);
+  assert.equal(reviewerEnv.includes(SIGNING_KEY), false);
+  assert.equal(`${outcome.output}${submissions[0]?.body ?? ''}`.includes(SIGNING_KEY), false);
+  assert.deepEqual(warnings, []);
+});
+
+test('INFRA-424: a reviewer key that cannot be read sends the release unsigned with one warning', async (t) => {
+  const { outcome, submissions, warnings } = await release(t, { readKey: async () => { throw new Error('secret keg-reviewer-key: vault_secret_missing'); } });
+  assert.equal(outcome.code, 0, outcome.output);
+  assert.equal(submitted(submissions)['reviewer_verdict'], 'pass');
+  assert.equal('reviewer_attestation' in submitted(submissions), false);
+  assert.deepEqual(warnings, ['release sent unsigned, the reviewer key could not be read: secret keg-reviewer-key: vault_secret_missing']);
+});
+
+test('INFRA-424: a release held for Kevin is not signed and reads no key', async (t) => {
+  const { submissions, warnings } = await release(t, { answer: { needs_kevin: 'It deletes stored data that no ticket asked for.' }, readKey: async () => { throw new Error('the key was read'); } });
+  assert.equal(submitted(submissions)['reviewer_verdict'], 'objected');
+  assert.equal('reviewer_attestation' in submitted(submissions), false);
+  assert.deepEqual(warnings, []);
 });

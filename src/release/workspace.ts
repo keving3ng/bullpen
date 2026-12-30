@@ -12,6 +12,7 @@ import type { Culprit } from './culprit.js';
 import { EXIT_CHANGE_REFUSED } from '../selfdeploy/run.js';
 import type { LooseningNotice, SwapAnswer } from './live-deploy.js';
 import type { ReviewerReport } from '../selfdeploy/reviewer-billing.js';
+import type { Attest } from '../selfdeploy/reviewer-attestation.js';
 import { runAsCoord } from './run-as.js';
 import { untrustedLines } from './untrusted-lines.js';
 import type { TestRun } from './test-failure.js';
@@ -74,6 +75,7 @@ export interface ReleaseRunInput {
   kegToken: string;
   reviewerCredential: { key: string; value: string; budgetUsd?: number | undefined };
   selfDeployEnv: Record<string, string>;
+  attest?: Attest | undefined;
   announceLoosening: (notice: LooseningNotice) => Promise<void>;
   onReviewed?: ((report: ReviewerReport) => void) | undefined;
   onTestsFailed?: ((run: TestRun) => void) | undefined;
@@ -178,6 +180,7 @@ export async function runReleaseSelfDeploy(fs: FsOps, input: ReleaseRunInput): P
     sweepUser: input.testUser !== undefined,
     awaitSwap: input.awaitSwap,
     timeoutMs: SELF_DEPLOY_TIMEOUT_MS,
+    attest: input.attest,
     announceLoosening: input.announceLoosening,
     onReviewed: input.onReviewed,
     onTestsFailed: input.onTestsFailed,
