@@ -16,6 +16,35 @@ export function slotUidOfRun(db: DatabaseSync, runId: string): number | undefine
   return typeof uid === 'number' ? uid : undefined;
 }
 
+const SHARE_SCRIPT = `
+const { closeSync, constants, fchmodSync, fstatSync, lstatSync, openSync, readdirSync } = require('node:fs');
+const [owner, ...areas] = process.argv.slice(1);
+const uid = Number(owner);
+const NOT_AN_ENTRY_TO_SHARE = ['ENOENT', 'ELOOP', 'ENOTDIR', 'ENXIO'];
+const isOwn = (path) => {
+  try { return lstatSync(path).uid === uid; } catch (error) { if (error.code === 'EACCES' || error.code === 'ENOENT') return false; throw error; }
+};
+const share = (path, isDirectory) => {
+  let fd;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | (isDirectory ? constants.O_DIRECTORY : 0));
+    const stats = fstatSync(fd);
+    if (stats.uid === uid && stats.isFile()) fchmodSync(fd, (stats.mode & 0o777) | 0o060);
+    if (!stats.isDirectory()) return;
+    if (stats.uid === uid) fchmodSync(fd, (stats.mode & 0o1777) | 0o2070);
+    const held = '/proc/self/fd/' + fd;
+    for (const entry of readdirSync(held, { withFileTypes: true })) share(held + '/' + entry.name, entry.isDirectory());
+  } catch (error) {
+    if (NOT_AN_ENTRY_TO_SHARE.includes(error.code) || (error.code === 'EACCES' && !isOwn(path))) return;
+    process.stderr.write(path + ': ' + error.message + '\\n');
+    process.exitCode = 1;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+};
+for (const area of areas) share(area, true);
+`;
+
 export function shareOwnFilesCommand(dirs: readonly string[], uid: number): string[] {
-  return ['find', ...dirs, '-user', String(uid), '(', '-type', 'd', '-exec', 'chmod', 'g+rwxs', '{}', '+', '-o', '-type', 'f', '-exec', 'chmod', 'g+rw', '{}', '+', ')'];
+  return [process.execPath, '-e', SHARE_SCRIPT, String(uid), ...dirs];
 }

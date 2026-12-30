@@ -1226,13 +1226,13 @@ export class Supervisor {
       .prepare(`SELECT ${RUNNING_ROW_COLUMNS} FROM runs WHERE status = 'running'`)
       .all() as unknown as RunningRow[];
     await this.killCoordProcesses();
-    await this.shareEarlierMemory();
     for (const row of rows) {
       if (await this.adoptSelfDeploy(row)) continue;
       if (findUnconfirmedAgentRunOfRun(this.deps.db, row.id) === undefined) await this.reconcileEndedRow(row);
       else this.waitForContainer(row);
     }
     await this.killCoordProcesses();
+    await this.shareEarlierMemory();
     await this.revokeLeftoverCredentials();
   }
 
@@ -3213,10 +3213,11 @@ export class Supervisor {
     this.workspace.unlinkIfPresent(run.paths.kegTokenFile, context);
     this.deps.liveCheck?.discard(run.runId);
     await this.killCoordProcessesIfOnlyRun(run.runId);
-    await this.settleSlot(run.project.name, run.slotUid);
+    await this.killSlot(run.project.name, run.slotUid);
     if (decision.kind === 'shutdown') this.selfDeploys.captureRecord(this.selfDeployRunOf(run));
     await this.removeRunDirOf(run.runId, context, run.slotUid, [this.execFor(run)]);
     if (decision.kind === 'shutdown') {
+      await this.shareSlotMemory(run.slotUid);
       this.checkpointReport(run);
       return;
     }
@@ -3227,7 +3228,8 @@ export class Supervisor {
     const target = { project: run.project.name, ticket: run.ticketId, workDir: run.paths.workDir, runId: run.runId, slotUid: run.slotUid };
     const { saved, keptAt } = await this.removeWorkDir(target, decision.kind !== 'done', run.attemptsSaved > 0);
     await this.killCoordProcessesIfOnlyRun(run.runId);
-    await this.settleSlot(run.project.name, run.slotUid);
+    await this.killSlot(run.project.name, run.slotUid);
+    await this.shareSlotMemory(run.slotUid);
     await this.pruneMemory(run);
     run.usage.recordDelta();
     await this.recordDiagnostic(run, decision, saved, keptAt ?? run.paths.workDir);
@@ -3279,12 +3281,14 @@ export class Supervisor {
     if (slotUid !== undefined) this.workspace.sealKeptDir(runDir);
   }
 
-  private async settleSlot(project: string, slotUid: number | undefined): Promise<void> {
+  private async killSlot(project: string, slotUid: number | undefined): Promise<void> {
     if (slotUid === undefined) return;
-    const { exec } = this.runnersFor('coord', slotUid);
-    const failure = killFailure(await exec([...KILL_ALL_COORD_PROCESSES], ROOT_DIR));
+    const failure = killFailure(await this.runnersFor('coord', slotUid).exec([...KILL_ALL_COORD_PROCESSES], ROOT_DIR));
     if (failure !== undefined) this.event('error', { project, payload: { message: `slot ${slotUid} kill-all failed: ${failure}` } });
-    await this.shareMemory(slotUid, exec);
+  }
+
+  private async shareSlotMemory(slotUid: number | undefined): Promise<void> {
+    if (slotUid !== undefined) await this.shareMemory(slotUid, this.runnersFor('coord', slotUid).exec);
   }
 
   private async shareMemory(ownerUid: number, exec: CoordExec): Promise<void> {
@@ -3359,8 +3363,9 @@ export class Supervisor {
     this.runEvent(run, 'deploy', { runId: run.runId, selfDeployId: record.selfDeployId, stage: 'awaiting_self_deploy' });
     this.workspace.unlinkIfPresent(run.paths.kegTokenFile, context);
     await this.killCoordProcessesIfOnlyRun(run.runId);
-    await this.settleSlot(run.project.name, run.slotUid);
+    await this.killSlot(run.project.name, run.slotUid);
     await this.removeRunDirOf(run.runId, context, run.slotUid, [this.execFor(run)]);
+    await this.shareSlotMemory(run.slotUid);
     await this.pruneMemory(run);
     run.usage.recordDelta();
     this.checkpointReport(run);
@@ -3411,8 +3416,9 @@ export class Supervisor {
     this.event('deploy', { project: row.project, ticket: row.ticket, payload: { runId: row.id, selfDeployId: record.selfDeployId, stage: 'awaiting_self_deploy' } });
     this.workspace.unlinkIfPresent(kegTokenFileFor(this.deps.config.dataDir, row.id), context);
     const slotUid = slotUidOfRun(this.deps.db, row.id);
-    await this.settleSlot(row.project, slotUid);
+    await this.killSlot(row.project, slotUid);
     await this.removeRunDirOf(row.id, context, slotUid);
+    await this.shareSlotMemory(slotUid);
     return true;
   }
 
@@ -3431,10 +3437,11 @@ export class Supervisor {
     const outcome = written === undefined ? decision.kind : status;
     this.workspace.unlinkIfPresent(kegTokenFileFor(this.deps.config.dataDir, row.id), runContext);
     const slotUid = slotUidOfRun(this.deps.db, row.id);
-    await this.settleSlot(row.project, slotUid);
+    await this.killSlot(row.project, slotUid);
     await this.removeRunDirOf(row.id, runContext, slotUid);
     if (row.worktree !== null) await this.removeWorkDir({ ...runContext, workDir: row.worktree, slotUid }, decision.kind !== 'done');
-    await this.settleSlot(row.project, slotUid);
+    await this.killSlot(row.project, slotUid);
+    await this.shareSlotMemory(slotUid);
     endRunReport(this.deps.runReports, row.id, decision);
     this.endRow(row.id, status, outcome);
     this.event('run_end', { ...context, payload: { runId: row.id, status, outcome } });
@@ -3471,10 +3478,11 @@ export class Supervisor {
     if (row.claim_token !== null) await this.giveUpClaim(row, row.claim_token, held);
     const runContext = { ...context, runId };
     this.workspace.unlinkIfPresent(kegTokenFileFor(this.deps.config.dataDir, runId), runContext);
-    await this.settleSlot(row.project, slotUid);
+    await this.killSlot(row.project, slotUid);
     await this.removeRunDirOf(runId, runContext, slotUid);
     if (row.worktree !== null) await this.removeWorkDir({ ...runContext, workDir: row.worktree, slotUid }, true);
-    await this.settleSlot(row.project, slotUid);
+    await this.killSlot(row.project, slotUid);
+    await this.shareSlotMemory(slotUid);
     if (slotUid !== undefined) this.endRow(runId, 'interrupted', 'interrupted');
     this.event('run_end', { ...context, payload: { runId, status: 'interrupted', outcome: 'interrupted' } });
     await this.noteEndVersion(row.project, row.ticket);
@@ -3628,10 +3636,11 @@ export class Supervisor {
     this.deps.liveCheck?.discard(row.id);
     this.workspace.unlinkIfPresent(kegTokenFileFor(this.deps.config.dataDir, row.id), runContext);
     const slotUid = slotUidOfRun(this.deps.db, row.id);
-    await this.settleSlot(row.project, slotUid);
+    await this.killSlot(row.project, slotUid);
     await this.removeRunDirOf(row.id, runContext, slotUid);
     if (row.worktree !== null) await this.removeWorkDir({ ...runContext, workDir: row.worktree, slotUid }, keepBranch);
-    await this.settleSlot(row.project, slotUid);
+    await this.killSlot(row.project, slotUid);
+    await this.shareSlotMemory(slotUid);
   }
 
   private closeResumed(row: RunningRow, status: string, outcome: string): void {
