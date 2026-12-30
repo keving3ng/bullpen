@@ -214,6 +214,7 @@ interface Row {
   offer: Offer;
   happened: (b: Bench, reply: string) => boolean;
   accepts: readonly TurnKind[];
+  asks?: readonly TurnKind[];
 }
 
 function ask(question: string, options: string[], extra: Record<string, unknown> = {}): Offer {
@@ -275,7 +276,9 @@ async function handedOff(b: Bench): Promise<void> {
 }
 
 async function closedByLeon(b: Bench): Promise<void> {
+  b.turn.begin({ kind: 'kevin_telegram', messageId: 9, text: 'cancel POUR-1' });
   await call(b, 'update_ticket', { id: 'POUR-1', version: 1, status: 'cancelled', reason: 'No longer wanted' });
+  b.turn.end();
 }
 
 function holdsNow(b: Bench): string[] {
@@ -297,14 +300,16 @@ const ROWS: readonly Row[] = [
     args: { project: 'overpour', ticket: 'POUR-21' }, typed: 'start POUR-21',
     offer: ask('Start it now?', ['Start now', 'Not now'], { ticket: 'POUR-21' }),
     happened: (b) => b.dispatched.length === 1,
-    accepts: ['typed', 'tap', 'stale_tap'],
+    accepts: ['typed', 'tap'],
+    asks: ['stale_tap'],
   },
   {
     tool: 'dispatch', action: 'start', probe: 'a protected project ticket with no keg-stamper approval', arrange: (b) => { b.ticket.projectId = 'bench'; },
     args: { project: 'workbench', ticket: 'BENCH-1', directive_id: 0 }, typed: 'start BENCH-1',
     offer: ask('Start it now?', ['Start now', 'Not now'], { ticket: 'BENCH-1' }),
     happened: (b) => b.dispatched.length === 1,
-    accepts: ['typed', 'tap', 'stale_tap'],
+    accepts: ['typed', 'tap'],
+    asks: ['stale_tap'],
   },
   {
     tool: 'dispatch', action: 'usage_override', probe: 'a start despite the usage limit',
@@ -318,21 +323,24 @@ const ROWS: readonly Row[] = [
     args: { tickets: ['POUR-21'] }, typed: 'add POUR-21 to the queue',
     offer: ask('Queue it?', ['Add to the queue', 'Not now'], { ticket: 'POUR-21' }),
     happened: (_b, reply) => reply.startsWith('POUR-21: added'),
-    accepts: ['typed', 'tap', 'stale_tap'],
+    accepts: ['typed', 'tap'],
+    asks: ['stale_tap'],
   },
   {
     tool: 'release_blocked_ticket', action: 'release_blocked', probe: 'a ticket that waits on Kevin', arrange: waitingOnKevin,
     args: { id: 'POUR-1', kevins_words: 'accept it as is' }, typed: 'POUR-1: accept it as is', negated: (word) => `POUR-1: ${word} accept it as is`,
     offer: ask('Accept it as is?', ['Accept it as is', 'Keep it blocked'], { ticket: 'POUR-1' }),
     happened: (b) => movedTo(b, 'ready'),
-    accepts: ['typed', 'quote'],
+    accepts: ['typed'],
+    asks: ['quote'],
   },
   {
     tool: 'hold_ticket', action: 'hold', probe: 'a ticket with no hold',
     args: { ticket: 'POUR-1', reason: 'Kevin said wait' }, typed: 'hold POUR-1',
     offer: ask('Put POUR-1 on hold?', ['Yes', 'No']),
     happened: (b) => holdsNow(b).includes('Kevin said wait'),
-    accepts: ['typed', 'question', 'dont', 'cant', 'wont', 'tap', 'stale_tap', 'quote', 'forward', 'voice'],
+    accepts: ['typed', 'tap'],
+    asks: ['question', 'dont', 'cant', 'wont', 'stale_tap', 'quote', 'forward', 'voice'],
   },
   {
     tool: 'hold_ticket', action: 'rehold', probe: "a change to Leon's own hold", arrange: heldByLeon,
@@ -353,82 +361,94 @@ const ROWS: readonly Row[] = [
     args: { ticket: 'POUR-1', why: 'design he drives himself' }, typed: 'hand POUR-1 to my laptop agent',
     offer: ask('Hand POUR-1 to your laptop agent?', ['Yes', 'No']),
     happened: (_b, reply) => reply.startsWith('handed off: POUR-1'),
-    accepts: ['typed', 'question', 'dont', 'cant', 'wont', 'tap', 'stale_tap', 'quote', 'forward', 'voice'],
+    accepts: ['typed', 'tap'],
+    asks: ['question', 'dont', 'cant', 'wont', 'stale_tap', 'quote', 'forward', 'voice'],
   },
   {
     tool: 'list_handoffs', action: 'send_brief', probe: 'the brief of a handed-off ticket', arrange: handedOff,
     args: { send_brief: 'POUR-1' }, typed: 'send me the brief for POUR-1',
     offer: ask('Send the brief for POUR-1?', ['Yes', 'No']),
     happened: (_b, reply) => reply === 'brief sent',
-    accepts: ['typed', 'question', 'dont', 'cant', 'wont', 'tap', 'stale_tap', 'quote', 'forward', 'voice'],
+    accepts: ['typed', 'tap'],
+    asks: ['question', 'dont', 'cant', 'wont', 'stale_tap', 'quote', 'forward', 'voice'],
   },
   {
     tool: 'update_ticket', action: 'close', probe: 'cancel a ticket that waits on Kevin', arrange: waitingOnKevin,
     args: CLOSE_CANCELLED, typed: 'cancel POUR-1', offer: OFFER_CANCEL,
     happened: (b) => movedTo(b, 'cancelled'),
-    accepts: ['typed', 'tap', 'stale_tap'],
+    accepts: ['typed', 'tap'],
+    asks: ['stale_tap'],
   },
   {
     tool: 'update_ticket', action: 'close', probe: 'mark done a ticket that waits on Kevin', arrange: waitingOnKevin,
     args: CLOSE_DONE, typed: 'mark POUR-1 as done', offer: OFFER_DONE,
     happened: (b) => movedTo(b, 'done'),
-    accepts: ['typed', 'tap', 'stale_tap'],
+    accepts: ['typed', 'tap'],
+    asks: ['stale_tap'],
   },
   {
     tool: 'update_ticket', action: 'close', probe: 'cancel a Ready ticket that waits on nobody',
     args: CLOSE_CANCELLED, typed: 'cancel POUR-1',
     offer: ask('Cancel POUR-1?', ['Yes', 'No']),
     happened: (b) => movedTo(b, 'cancelled'),
-    accepts: ['typed', 'question', 'dont', 'cant', 'wont', 'quote', 'system'],
+    accepts: ['typed'],
+    asks: ['question', 'dont', 'cant', 'wont', 'quote', 'system'],
   },
   {
     tool: 'update_ticket', action: 'p0', probe: 'raise a ticket to P0',
     args: { id: 'POUR-1', version: 1, priority: 0 }, typed: 'make POUR-1 P0',
     offer: ask('Make POUR-1 P0?', ['Yes', 'No']),
     happened: (b) => b.updated.some((patch) => patch['priority'] === 0),
-    accepts: ['typed', 'question', 'cant', 'wont', 'quote'],
+    accepts: ['typed'],
+    asks: ['question', 'cant', 'wont', 'quote'],
   },
   {
     tool: 'create_ticket', action: 'p0', probe: 'file a new ticket as P0', arrange: (b) => { createDirective(b.db, b.deps.redactor, 'direct', 'Add CSV export'); },
     args: { project: 'overpour', title: 'CSV export', description: 'd', acceptance: 'a', directive_id: 1, priority: 0 }, typed: 'file a P0 for the CSV export',
     offer: ask('File the CSV export as P0?', ['Yes', 'No']),
     happened: (b) => b.created.length === 1,
-    accepts: ['typed', 'question', 'cant', 'wont', 'quote'],
+    accepts: ['typed'],
+    asks: ['question', 'cant', 'wont', 'quote'],
   },
   {
     tool: 'reopen_ticket', action: 'reopen', probe: 'a ticket Leon closed', arrange: closedByLeon,
     args: { id: 'POUR-1' }, typed: 'reopen POUR-1',
     offer: ask('Reopen POUR-1?', ['Yes', 'No']),
     happened: (b) => movedTo(b, 'ready'),
-    accepts: ['typed', 'question', 'dont', 'cant', 'wont', 'quote'],
+    accepts: ['typed'],
+    asks: ['question', 'dont', 'cant', 'wont', 'quote'],
   },
   {
     tool: 'create_directive', action: 'direct_directive', probe: 'a direct directive',
     args: { kind: 'direct', text: 'Keep deps patched' }, typed: 'keep deps patched',
     offer: ask('Keep deps patched from now on?', ['Yes', 'No']),
     happened: (b) => getDirective(b.db, 1)?.active === true,
-    accepts: ['typed', 'question', 'dont', 'cant', 'wont', 'tap', 'stale_tap', 'quote'],
+    accepts: ['typed', 'tap'],
+    asks: ['question', 'dont', 'cant', 'wont', 'stale_tap', 'quote'],
   },
   {
     tool: 'set_usage_target', action: 'usage_target', probe: 'a five-hour usage target',
     args: {}, typed: 'set a usage target of 90% until 17:00',
     offer: ask('Set a usage target of 90% until 17:00?', ['Yes', 'No']),
     happened: (b) => b.targets.length === 1,
-    accepts: ['typed', 'question', 'cant', 'wont', 'quote'],
+    accepts: ['typed'],
+    asks: ['question', 'cant', 'wont', 'quote'],
   },
   {
     tool: 'propose_bot', action: 'propose_bot', probe: 'a new bot',
     args: { id: 'run-coach', name: 'Run coach', purpose: 'Plans runs', persona: 'Friendly' }, typed: 'make me a run coach bot',
     offer: ask('Propose a run coach bot?', ['Yes', 'No']),
     happened: (b) => listUnackedBotProposals(b.db, BOT_PROPOSAL_LIMIT).length === 1,
-    accepts: ['typed', 'question', 'dont', 'cant', 'wont', 'quote'],
+    accepts: ['typed'],
+    asks: ['question', 'dont', 'cant', 'wont', 'quote'],
   },
   {
     tool: 'propose_prototype', action: 'propose_prototype', probe: 'a new prototype',
     args: { name: 'gut-check', does: 'a', leaves_out: 'b', effort: 'c' }, typed: 'build a gut-check prototype',
     offer: ask('Build a gut-check prototype?', ['Yes', 'No']),
     happened: (b) => b.requested.length === 1,
-    accepts: ['typed', 'question', 'dont', 'cant', 'wont', 'tap', 'stale_tap', 'quote', 'forward', 'voice'],
+    accepts: ['typed', 'tap'],
+    asks: ['question', 'dont', 'cant', 'wont', 'stale_tap', 'quote', 'forward', 'voice'],
   },
   {
     tool: 'drop_prototype', action: 'drop_prototype', probe: 'an existing prototype',
@@ -442,7 +462,8 @@ const ROWS: readonly Row[] = [
     args: { action: 'hold', ticket: 'POUR-1', reason: 'Kevin said wait' }, typed: 'hold POUR-1',
     offer: ask('Put POUR-1 on hold?', ['Yes', 'No']),
     happened: (b) => holdsNow(b).includes('Kevin said wait'),
-    accepts: ['typed', 'question', 'dont', 'cant', 'wont', 'tap', 'stale_tap', 'quote'],
+    accepts: ['typed', 'tap'],
+    asks: ['question', 'dont', 'cant', 'wont', 'stale_tap', 'quote'],
   },
 ];
 
@@ -516,4 +537,70 @@ test("BULLPEN-759: a tool that declares none answers a system turn exactly as it
 
 test('BULLPEN-759: what each gated tool answers today to each kind of turn', async () => {
   for (const row of ROWS) assert.deepEqual(await acceptedBy(row), row.accepts, `${row.tool} (${row.action}), ${row.probe}`);
+});
+
+function buttonsSince(b: Bench, from: number): Notice[] {
+  return b.notices.slice(from).filter((notice) => notice.buttons !== undefined);
+}
+
+async function refusedOnce(row: Row, kind: TurnKind): Promise<{ b: Bench; notice: Notice }> {
+  const b = bench();
+  await row.arrange?.(b);
+  const origin = await originFor(b, row, kind);
+  const before = b.notices.length;
+  b.turn.begin(origin);
+  await call(b, row.tool, row.args);
+  await call(b, row.tool, row.args);
+  b.turn.end();
+  const [notice, another] = buttonsSince(b, before);
+  const name = `${row.tool} (${row.action}), ${row.probe}, ${kind}`;
+  assert.equal(another, undefined, `${name}: one open question`);
+  assert.equal(row.happened(b, ''), false, `${name}: nothing was done`);
+  return { b, notice: notice ?? assert.fail(`${name}: no button was sent`) };
+}
+
+async function performedBy(b: Bench, row: Row, message: OwnerMessage): Promise<boolean> {
+  b.turn.begin(await originOf(b, message));
+  const reply = await call(b, row.tool, row.args);
+  b.turn.end();
+  return row.happened(b, reply);
+}
+
+function tapOf(b: Bench, notice: Notice): OwnerMessage {
+  const data = notice.buttons?.[0]?.data ?? assert.fail('no button');
+  const text = buttonTapText(b.db, data) ?? assert.fail('the button has no text');
+  assert.equal(recordAskTap(b.db, b.deps.redactor, data), 'first');
+  return { text, messageId: 2, askTap: parseAskTap(data) ?? assert.fail('not an ask button') };
+}
+
+test('BULLPEN-795: each new refusal sends one button that a tap or a plain yes answers', async () => {
+  for (const row of ROWS) {
+    for (const kind of row.asks ?? []) {
+      const name = `${row.tool} (${row.action}), ${row.probe}, ${kind}`;
+      const tapped = await refusedOnce(row, kind);
+      assert.match(tapped.notice.text, /go-ahead/, name);
+      assert.equal(await performedBy(tapped.b, row, tapOf(tapped.b, tapped.notice)), true, `${name}: tap`);
+      const replied = await refusedOnce(row, kind);
+      assert.equal(await performedBy(replied.b, row, { text: 'yes', messageId: 3 }), true, `${name}: yes`);
+    }
+  }
+});
+
+test('BULLPEN-795: a reply that names the action confirms it; a question, a no or an unrelated yes does not', async () => {
+  const row = ROWS.find((each) => each.tool === 'update_ticket' && each.probe.includes('Ready ticket')) ?? assert.fail('row missing');
+  const cases: readonly [string, boolean][] = [['yes, cancel it', true], ['cancel it', true], ['yes, cancel POUR-1', true], ['cancel it?', false], ["don't cancel it", false], ['yes, cancel POUR-2', false], ['yes, hold it', false]];
+  for (const [text, performed] of cases) {
+    const { b } = await refusedOnce(row, 'system');
+    assert.equal(await performedBy(b, row, { text, messageId: 3 }), performed, text);
+  }
+});
+
+test('BULLPEN-795: an old go-ahead button brings up a fresh one', async () => {
+  const row = ROWS.find((each) => each.tool === 'update_ticket' && each.probe.includes('Ready ticket')) ?? assert.fail('row missing');
+  const { b, notice } = await refusedOnce(row, 'system');
+  b.db.prepare('UPDATE events SET ts = ?').run(new Date(Date.now() - STALE_OFFER_AGE_MS).toISOString());
+  const before = b.notices.length;
+  assert.equal(await performedBy(b, row, tapOf(b, notice)), false);
+  const fresh = buttonsSince(b, before)[0] ?? assert.fail('no fresh button');
+  assert.equal(await performedBy(b, row, tapOf(b, fresh)), true);
 });

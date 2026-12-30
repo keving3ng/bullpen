@@ -1,4 +1,5 @@
 import type { StartOffer } from '../messaging/ask-buttons.js';
+import type { KevinWord } from './word-reply.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 export interface AnsweredQuestion {
@@ -10,6 +11,8 @@ export interface AnsweredQuestion {
   declined?: true;
   no?: true;
   grant?: true;
+  old?: true;
+  word?: KevinWord;
   offer?: StartOffer;
 }
 

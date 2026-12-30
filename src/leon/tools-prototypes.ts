@@ -4,6 +4,8 @@ import type { KegPrototypesClient } from '../clients/keg-prototypes.js';
 import { BRIEF_SHAPE, briefSchema, PROTOTYPE_STACK, prototypeNameSchema } from '../prototypes/brief.js';
 import { listPrototypes } from '../store/prototypes.js';
 import { defineTool } from './tool-kit.js';
+import { isClearWord } from './kevin-words.js';
+import { askForWord, confirmedByButton } from './word-ask.js';
 import type { LeonToolDeps } from './tool-kit.js';
 
 const PROPOSE_SHAPE = {
@@ -35,7 +37,10 @@ export function buildPrototypeTools(deps: LeonToolDeps, keg: Pick<KegPrototypesC
     `Ask Keg to build a new prototype from a four-field brief (stack is always ${PROTOTYPE_STACK}). Only while handling Kevin's own message. Kevin approves Keg's copy in keg-stamper; nothing is built before that.`,
     PROPOSE_SHAPE,
     async (input) => {
-      if (deps.turn.current().kind !== 'kevin_telegram') return "refused: a prototype is proposed only while handling Kevin's own message";
+      const origin = deps.turn.current();
+      if (!isClearWord(origin) && !confirmedByButton(origin, 'propose_prototype', input.name)) {
+        return askForWord(deps, { action: 'propose_prototype', subject: input.name, label: `Build the prototype ${input.name}`, call: `propose_prototype ${JSON.stringify(input)}`, detail: input.does }, "a prototype is proposed only while handling Kevin's own message");
+      }
       const brief = briefSchema.parse({ does: input.does, leaves_out: input.leaves_out, stack: PROTOTYPE_STACK, effort: input.effort });
       try {
         const record = await keg.request(input.name, brief);
@@ -55,7 +60,9 @@ export function buildPrototypeTools(deps: LeonToolDeps, keg: Pick<KegPrototypesC
     'Retire a prototype. Works only when Kevin\'s message right now is exactly "drop <name>"; otherwise ask him to send that. Its data is kept and keg-stamper offers a restore.',
     NAME_SHAPE,
     async (input) => {
-      if (!isTypedDrop(deps, input.name)) return `refused: ask Kevin to send exactly "drop ${input.name}"`;
+      if (!isTypedDrop(deps, input.name) && !confirmedByButton(deps.turn.current(), 'drop_prototype', input.name)) {
+        return askForWord(deps, { action: 'drop_prototype', subject: input.name, label: `Drop the prototype ${input.name}`, call: `drop_prototype ${JSON.stringify({ name: input.name })}` }, `ask Kevin to send exactly "drop ${input.name}"`);
+      }
       await keg.drop(input.name);
       return 'dropped: its data is kept, and keg-stamper offers a restore';
     },

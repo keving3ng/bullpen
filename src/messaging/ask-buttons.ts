@@ -84,6 +84,7 @@ interface StoredAsk {
   tickets: string[];
   startTicket?: string;
   startFingerprint?: string;
+  call?: string;
 }
 
 function textField(payload: object, name: string): string | undefined {
@@ -102,7 +103,9 @@ function storedAsk(db: DatabaseSync, eventId: number): StoredAsk | undefined {
   const tickets = (payload as Record<string, unknown>)['tickets'];
   const startTicket = textField(payload, 'startTicket');
   const startFingerprint = textField(payload, 'startFingerprint');
+  const call = textField(payload, 'call');
   return {
+    ...(call === undefined ? {} : { call }),
     question, options: options.map(String), tickets: Array.isArray(tickets) ? tickets.map(String) : [],
     ...(startTicket === undefined ? {} : { startTicket }), ...(startFingerprint === undefined ? {} : { startFingerprint }),
   };
@@ -115,7 +118,9 @@ export function askTapText(db: DatabaseSync, data: string): string | undefined {
   const option = ask?.options[Number(match[2])];
   if (ask === undefined || option === undefined) return undefined;
   const detail = JSON.stringify({ question: ask.question, option, ...(ask.tickets.length === 0 ? {} : { tickets: ask.tickets }) });
-  const note = askOutsideAnswer(db, { eventId: Number(match[1]), optionIndex: Number(match[2]) }) === undefined ? undefined : outsideAnswerNote(option);
+  const outside = askOutsideAnswer(db, { eventId: Number(match[1]), optionIndex: Number(match[2]) }) === undefined ? undefined : outsideAnswerNote(option);
+  const call = Number(match[2]) === 0 && ask.call !== undefined ? `Bullpen (code): he confirmed this. Do it now with ${ask.call}` : undefined;
+  const note = outside ?? (call === undefined ? undefined : fenceUntrusted('leon', call));
   return `Kevin tapped option ${Number(match[2]) + 1} of a question you asked him.\n${fenceUntrusted('leon', detail)}${note === undefined ? '' : `\n${note}`}`;
 }
 

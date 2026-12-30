@@ -600,11 +600,11 @@ test('BULLPEN-69: an unapproved ticket from outside is dispatched only in Kevin\
   assert.equal(refused.text, `refused: ${EXTERNAL_UNAPPROVED_REASON}`);
   assert.deepEqual(h.dispatched, []);
   h.turn.begin({ kind: 'kevin_telegram', messageId: 4, text: 'work POUR-21', voice: true });
-  assert.equal((await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-21' })).text, `refused: ${EXTERNAL_UNAPPROVED_REASON}`);
+  assert.ok((await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-21' })).text.startsWith(`refused: ${EXTERNAL_UNAPPROVED_REASON}`));
   h.turn.end();
   for (const text of ['thanks', 'why is POUR-21 not started?', "don't start POUR-21", 'start POUR-20', 'stop POUR-21 and start POUR-20', 'the work on POUR-21 looks good']) {
     h.turn.begin({ kind: 'kevin_telegram', messageId: 6, text });
-    assert.equal((await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-21' })).text, `refused: ${EXTERNAL_UNAPPROVED_REASON}`, `BULLPEN-731: ${text}`);
+    assert.ok((await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-21' })).text.startsWith(`refused: ${EXTERNAL_UNAPPROVED_REASON}`), `BULLPEN-731: ${text}`);
     h.turn.end();
   }
   assert.deepEqual(h.dispatched, []);
@@ -745,6 +745,7 @@ test('update_ticket and dispatch refuse tickets outside the managed projects', a
 test('tool errors are returned redacted, never thrown, and logged', async () => {
   const h = harness();
   h.setUpdateFails(true);
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 1, text: 'cancel POUR-1' });
   const result = await call(h, 'update_ticket', { id: 'POUR-1', version: 1, status: 'cancelled', reason: 'r' });
   assert.equal(result.isError, true);
   assert.ok(result.text.startsWith('error: '));
@@ -1637,7 +1638,7 @@ test('BULLPEN-422: in Kevin\'s turn an unapproved protected ticket starts only o
     h.setTicketProject('bench');
     const result = await dispatchBenchInTurn(h, origin);
     if (starts) assert.match(result.text, /^dispatched/, name);
-    else assert.equal(result.text, `refused: ${KEVIN_START_REASON}`, name);
+    else assert.ok(result.text.startsWith(`refused: ${KEVIN_START_REASON}`), name);
     assert.equal(h.dispatched.length, starts ? 1 : 0, name);
   }
   const approved = harness(PROTECTED_MANAGED);
@@ -1928,7 +1929,9 @@ test('BULLPEN-574: update_ticket closes a protected ticket with a reason and reo
   h.setTicketLabels([]);
   assert.match((await call(h, 'update_ticket', { ...close, title: 'Rewritten' })).text, /with no other change/);
   assert.equal(h.updated.length, 0);
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 8, text: 'cancel BENCH-1' });
   assert.match((await call(h, 'update_ticket', close)).text, /closed as cancelled/);
+  h.turn.end();
   h.setTicketStatus('cancelled');
   h.turn.begin({ kind: 'kevin_telegram', messageId: 9, text: 'reopen BENCH-1' });
   assert.equal((await call(h, 'reopen_ticket', { id: 'BENCH-1' })).text, 'BENCH-1 reopened as ready');
@@ -2058,11 +2061,14 @@ test('list_holds works in any turn and lists only active holds, fenced', async (
   assert.deepEqual(holds.map((hold) => [hold['ticket'], hold['reason'], hold['until']]), [['VIVI-73', 'hold on the kickoff', 'until released']]);
 });
 
-test('BULLPEN-88: in a voice turn a hold can be placed but not changed or released', async () => {
+test('BULLPEN-88, BULLPEN-795: a voice turn places, changes and releases no hold', async () => {
   const h = harness();
   h.setTicketProject('vivi');
-  h.turn.begin({ kind: 'kevin_telegram', messageId: 5, text: 'hold VIVI-73', voice: true });
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 4, text: 'hold VIVI-73' });
   assert.match((await call(h, 'hold_ticket', { ticket: 'VIVI-73', reason: 'wait' })).text, /^held/);
+  h.turn.end();
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 5, text: 'hold VIVI-73', voice: true });
+  assert.match((await call(h, 'hold_ticket', { ticket: 'VIVI-74', reason: 'wait' })).text, /^refused/);
   for (const [tool, input] of [['hold_ticket', { ticket: 'VIVI-73', reason: 'shorter', until: '23:00' }], ['release_hold', { ticket: 'VIVI-73' }]] as const) {
     assert.match((await call(h, tool, input)).text, /^refused: a voice message/, tool);
   }

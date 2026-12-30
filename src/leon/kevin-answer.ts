@@ -6,6 +6,8 @@ import { isBareAnswer, isBareYes, isReleaseWording, isStartInstruction, negatesO
 import { answerFromTap, answerFromTyped, asksSinceKevinSpoke, closingStatus, isHoldOption, latestAskIds, openTicketAsks, resolvingOptions, storedTicketAsk, typedTicketAsk, yesLeavesChoiceOpen } from './ticket-decisions.js';
 import type { TicketAnswer } from './ticket-decisions.js';
 import type { AnsweredQuestion } from './turn-context.js';
+import { isOldTap, wordAskOf } from './word-reply.js';
+import type { WordAction, WordAsk } from './word-reply.js';
 
 const LEADING_YES = /^yes[\s,:]+/i;
 const TICKET_ID = /\b[A-Z][A-Z0-9]*-\d+\b/gi;
@@ -52,7 +54,25 @@ function fromOption(db: DatabaseSync, eventId: number, option: string | undefine
   return { tickets, askEventId: eventId, ...chosen(option), ...offerOf(db, eventId, option) };
 }
 
+const CLOSES_BY_WORD: Partial<Record<WordAction, 'done' | 'cancelled'>> = { close_done: 'done', close_cancelled: 'cancelled' };
+
+function fromWordAsk(asked: WordAsk, optionIndex: number, option: string | undefined): AnsweredQuestion | undefined {
+  const base = { tickets: [...asked.tickets], askEventId: asked.eventId, ...(option === undefined ? {} : { option }) };
+  if (optionIndex !== 0) return { ...base, ...REFUSAL };
+  if (asked.kind === 'start_offer') return undefined;
+  const closes = CLOSES_BY_WORD[asked.word.action];
+  return { ...base, word: asked.word, ...(closes === undefined ? {} : { closes }) };
+}
+
 function fromTap(db: DatabaseSync, tap: { eventId: number; optionIndex: number }, now: Date): AnsweredQuestion {
+  const answered = fromAnyTap(db, tap, now);
+  return isOldTap(db, tap.eventId, now) ? { ...answered, old: true } : answered;
+}
+
+function fromAnyTap(db: DatabaseSync, tap: { eventId: number; optionIndex: number }, now: Date): AnsweredQuestion {
+  const wordAsk = wordAskOf(db, tap.eventId);
+  const confirmed = wordAsk === undefined ? undefined : fromWordAsk(wordAsk, tap.optionIndex, askOptionText(db, tap));
+  if (confirmed !== undefined) return confirmed;
   const option = askOptionText(db, tap);
   const granted = offerTapTickets(db, tap);
   if (granted !== undefined) return { tickets: granted.map((id) => id.toUpperCase()), grant: true, ...chosen(option) };

@@ -1,3 +1,5 @@
+import { isClearWord } from './kevin-words.js';
+import { answeredWord, askForWord } from './word-ask.js';
 import { buildBotTools } from './tools-bots.js';
 import { SENT_BACK, sentBackToLeon } from './question-gate.js';
 import type { TurnOrigin } from './turn-context.js';
@@ -149,8 +151,10 @@ function directiveForLeon(directive: Directive): Directive {
 
 const ANSWER_NO_DIRECTIVE = 'Kevin declined, or his answer picked nothing: ask him to type what he wants done';
 
-function createDirect(deps: LeonToolDeps, text: string): string | Promise<string> {
+function createDirect(deps: LeonToolDeps, said: string): string | Promise<string> {
   const origin = deps.turn.current();
+  const confirmed = answeredWord(origin, 'direct_directive');
+  const text = confirmed ?? said;
   if (origin.kind !== 'kevin_telegram') {
     appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', payload: { tool: 'create_directive', reason: DIRECT_NEEDS_KEVIN } });
     return `refused: ${DIRECT_NEEDS_KEVIN}`;
@@ -159,6 +163,9 @@ function createDirect(deps: LeonToolDeps, text: string): string | Promise<string
   if (answeredOf(origin)?.declined === true) {
     appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', payload: { tool: 'create_directive', reason: ANSWER_NO_DIRECTIVE } });
     return `refused: ${ANSWER_NO_DIRECTIVE}`;
+  }
+  if (confirmed === undefined && !isClearWord(origin)) {
+    return askForWord(deps, { action: 'direct_directive', subject: text, label: 'Record this rule', call: `create_directive ${JSON.stringify({ kind: 'direct', text })}`, detail: text }, DIRECT_NEEDS_KEVIN);
   }
   const source = { messageId: origin.messageId, text: origin.text };
   return JSON.stringify(recordDirectDirective(deps.db, deps.redactor, text, source));

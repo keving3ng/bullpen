@@ -4,6 +4,8 @@ import { listUnackedBotProposals, queueBotProposal } from '../store/bot-proposal
 import { defineTool } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
 import { isTypedByKevin } from './turn-context.js';
+import { isClearWord } from './kevin-words.js';
+import { askForWord, confirmedByButton } from './word-ask.js';
 import type { TurnOrigin } from './turn-context.js';
 
 const MAX_WAITING_PROPOSALS = 3;
@@ -38,7 +40,11 @@ export function buildBotTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     "Propose a new Telegram bot to botkit. Only while handling Kevin's own typed message. Give it only the permissions his request needs. Kevin sees them in the manager bot and taps Create, or not.",
     PROPOSE_BOT_SHAPE,
     async (input) => {
-      if (!isKevinsTypedRequest(deps.turn.current())) return "refused: a bot is proposed only while handling Kevin's own typed message";
+      const origin = deps.turn.current();
+      const typed = isKevinsTypedRequest(origin) && isClearWord(origin);
+      if (!typed && !confirmedByButton(origin, 'propose_bot', input.id)) {
+        return askForWord(deps, { action: 'propose_bot', subject: input.id, label: `Propose the bot ${input.id}`, call: `propose_bot ${JSON.stringify(input)}`, detail: input.purpose }, "a bot is proposed only while handling Kevin's own typed message");
+      }
       if (listUnackedBotProposals(deps.db, MAX_WAITING_PROPOSALS).length >= MAX_WAITING_PROPOSALS) {
         return 'refused: botkit has not collected the earlier proposals yet; tell Kevin';
       }

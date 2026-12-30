@@ -3,7 +3,8 @@ import { z } from 'zod';
 import { NEXT_AGENT_NOTE } from '../clients/comment-parts.js';
 import { appendEvent } from '../store/events.js';
 import { kevinAnswerOf, whenOnKevinsList } from '../off-kevin-list.js';
-import { answerAllows, isReleaseOrder, isReleaseYes } from './kevin-words.js';
+import { answerAllows, asksOrQuotes, isReleaseOrder, isReleaseYes } from './kevin-words.js';
+import { askForWord, confirmedByButton } from './word-ask.js';
 import { liftElsewhereHold, releaseRefusal } from './ticket-decisions.js';
 import { writeLifted } from '../kevin-hold.js';
 import { isTypedByKevin } from './turn-context.js';
@@ -36,18 +37,27 @@ export function buildReleaseBlockedTool(deps: LeonToolDeps): SdkMcpToolDefinitio
     RELEASE_BLOCKED_SHAPE,
     async (input) => {
       const origin = deps.turn.current();
-      if (!isTypedByKevin(origin) || origin.kind !== 'kevin_telegram' || origin.tapped === true) return refuse(input.id, 'turn', TURN_REFUSAL);
-      const words = input.kevins_words.trim();
-      if (normalize(words) === '' || !normalize(origin.text).includes(normalize(words))) return refuse(input.id, 'words', WORDS_REFUSAL);
-      const releases = isReleaseYes(words, origin.text, input.id) || isReleaseOrder(words, origin.text, input.id);
-      if (!releases || !answerAllows(origin, 'release', input.id)) return refuse(input.id, 'not_yes', yesRefusal(input.id));
+      const ticketId = input.id.toUpperCase();
+      const confirmed = confirmedByButton(origin, 'release_blocked', ticketId);
+      const askToRelease = async (cause: string, text: string): Promise<string> => {
+        refuse(input.id, cause, text);
+        return askForWord(deps, { action: 'release_blocked', subject: ticketId, label: `Release ${ticketId}`, call: `release_blocked_ticket ${JSON.stringify({ id: ticketId, kevins_words: `Release ${ticketId}` })}`, ticket: ticketId }, text.replace('refused: ', ''));
+      };
+      if (origin.kind !== 'kevin_telegram' || (!confirmed && !isTypedByKevin(origin))) return refuse(input.id, 'turn', TURN_REFUSAL);
+      if (!confirmed && origin.tapped === true) return askToRelease('turn', TURN_REFUSAL);
+      const words = confirmed ? `Release ${ticketId}` : input.kevins_words.trim();
+      if (!confirmed) {
+        if (normalize(words) === '' || !normalize(origin.text).includes(normalize(words))) return refuse(input.id, 'words', WORDS_REFUSAL);
+        const releases = isReleaseYes(words, origin.text, input.id) || isReleaseOrder(words, origin.text, input.id);
+        if (asksOrQuotes(origin.text) || !releases || !answerAllows(origin, 'release', input.id)) return askToRelease('not_yes', yesRefusal(input.id));
+      }
       const state = await deps.workbench.getTicketState(input.id);
       const id = state.ticket.id;
       const refusal = releaseRefusal(state, deps.projects);
       if (refusal !== undefined) return refuse(id, refusal, `refused: ${id} stays as it is: ${refusal}`);
       const said = kevinAnswerOf(deps.redactor, origin, words);
       await writeLifted(deps.workbench, state, (version) => deps.workbench.updateTicket(id, version, { status: 'ready', blocker: null, ...whenOnKevinsList(state, said) }));
-      const unrecorded = await deps.recordKevinDecision?.(id, `${id}: no question was shown; Kevin typed this himself to release the ticket from its blocker.`, words, false);
+      const unrecorded = await deps.recordKevinDecision?.(id, confirmed ? `${id}: Kevin confirmed this release on a button Bullpen sent him.` : `${id}: no question was shown; Kevin typed this himself to release the ticket from its blocker.`, words, false);
       const warning = unrecorded === undefined ? '' : ` ${unrecorded}`;
       liftElsewhereHold(deps.db, deps.redactor, id, deps.now?.() ?? new Date());
       const day = (deps.now?.() ?? new Date()).toISOString().slice(0, 10);

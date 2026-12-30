@@ -7,7 +7,10 @@ import type { TicketHold } from '../store/holds.js';
 import { fenceUntrusted } from '../untrusted.js';
 import { defineTool, LEON_ACTOR, requireManagedTicket } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
-import { answerAllows, answerNames } from './kevin-words.js';
+import { answerAllows, answerNames, isClearHold } from './kevin-words.js';
+import type { TurnOrigin } from './turn-context.js';
+import { askForWord, confirmedByButton } from './word-ask.js';
+import type { WordRequest } from './word-ask.js';
 import { unaskedTurnSays } from './unasked-wording.js';
 import { ticketPrefixOf } from '../config.js';
 
@@ -52,13 +55,31 @@ export function refuseOutsideKevinTurn(deps: LeonToolDeps, tool: HoldTool, ticke
   return `refused: ${reason}`;
 }
 
-function refuseUnsaidRelease(deps: LeonToolDeps, tool: HoldTool, ticket: string): string | undefined {
+async function refuseUnsaidRelease(deps: LeonToolDeps, tool: HoldTool, ticket: string): Promise<string | undefined> {
   const origin = deps.turn.current();
+  const action = tool === 'hold_ticket' ? 'rehold' as const : 'release_hold' as const;
+  if (confirmedByButton(origin, action, ticket)) return undefined;
   if (answerAllows(origin, 'release', ticket) && unaskedTurnSays(origin, { action: tool === 'hold_ticket' ? 'rehold' : 'release', ticket, prefixes: deps.projects.map(ticketPrefixOf) })) return undefined;
   const wording = tool === 'hold_ticket' ? 'hold' : 'release';
   const reason = `Kevin's answer did not say to release it: ask him to type "${wording} ${ticket}"`;
   appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', ticket, payload: { tool, reason } });
-  return `refused: ${reason}`;
+  const id = ticket.toUpperCase();
+  const label = tool === 'hold_ticket' ? `Keep ${id} on hold` : `Release the hold on ${id}`;
+  const call = tool === 'hold_ticket' ? `hold_ticket ${JSON.stringify({ ticket: id, reason: 'Kevin confirmed' })}` : `release_hold ${JSON.stringify({ ticket: id })}`;
+  return askForWord(deps, { action, subject: id, label, call, ticket: id }, reason);
+}
+
+export async function refuseUnsaidWord(deps: LeonToolDeps, request: WordRequest & { ticket: string }, clear: (origin: TurnOrigin) => boolean): Promise<string | undefined> {
+  const origin = deps.turn.current();
+  if (clear(origin) || confirmedByButton(origin, request.action, request.subject)) return undefined;
+  const reason = `Kevin has not clearly said to do this: ${request.label}`;
+  appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', ticket: request.ticket, payload: { tool: request.action, reason } });
+  return askForWord(deps, request, reason);
+}
+
+export function holdRequest(ticket: string, reason: string, until: string | undefined): WordRequest & { ticket: string } {
+  const id = ticket.toUpperCase();
+  return { action: 'hold', subject: id, label: `Hold ${id}`, call: `hold_ticket ${JSON.stringify({ ticket: id, reason, ...(until === undefined ? {} : { until }) })}`, ticket: id };
 }
 
 export function refuseVoice(deps: LeonToolDeps, tool: HoldTool, ticket: string): string | undefined {
@@ -85,8 +106,10 @@ export function buildHoldTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       const ticket = await requireManagedTicket(deps, input.ticket);
       const kevinsHold = refuseKevinsHold(deps, 'hold_ticket', ticket.id);
       if (kevinsHold !== undefined) return kevinsHold;
-      const voicedChange = activeHold(deps.db, ticket.id, new Date()) === undefined ? undefined : refuseVoice(deps, 'hold_ticket', ticket.id) ?? refuseUnsaidRelease(deps, 'hold_ticket', ticket.id);
-      if (voicedChange !== undefined) return voicedChange;
+      const unsaidHold = activeHold(deps.db, ticket.id, new Date()) === undefined
+        ? await refuseUnsaidWord(deps, holdRequest(ticket.id, input.reason, input.until), isClearHold)
+        : refuseVoice(deps, 'hold_ticket', ticket.id) ?? await refuseUnsaidRelease(deps, 'hold_ticket', ticket.id);
+      if (unsaidHold !== undefined) return unsaidHold;
       const now = new Date();
       const until = input.until === undefined ? undefined : resolveHoldUntil(input.until, now, deps.tz);
       const placed = placeHold(deps.db, deps.redactor, { ticket: ticket.id, reason: input.reason, actor: LEON_ACTOR, until, now });
@@ -107,7 +130,7 @@ export function buildHoldTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       if (refusal !== undefined) return refusal;
       const kevinsHold = refuseKevinsHold(deps, 'release_hold', input.ticket);
       if (kevinsHold !== undefined) return kevinsHold;
-      const unsaid = refuseUnsaidRelease(deps, 'release_hold', input.ticket);
+      const unsaid = await refuseUnsaidRelease(deps, 'release_hold', input.ticket);
       if (unsaid !== undefined) return unsaid;
       const released = liftHold(deps.db, deps.redactor, input.ticket, LEON_ACTOR, new Date());
       return released === undefined ? `no active hold on ${input.ticket}` : `released: ${input.ticket}`;

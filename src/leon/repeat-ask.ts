@@ -19,7 +19,7 @@ export function repeatedAsk(
   const lastKevin = db.prepare("SELECT MAX(id) AS id FROM events WHERE kind = 'message' AND actor = ?").get(KEVIN_ACTOR);
   const since = new Date(now.getTime() - TICKET_ASK_OPEN_MS).toISOString();
   const rows = db
-    .prepare("SELECT id, ticket, payload FROM events WHERE kind = 'ask' AND id > ? AND ts >= ? ORDER BY id DESC")
+    .prepare("SELECT id, ticket, payload FROM events WHERE kind = 'ask' AND json_extract(payload, '$.word') IS NULL AND id > ? AND ts >= ? ORDER BY id DESC")
     .all(Number(lastKevin?.['id'] ?? 0), since);
   const tickets = ticketsOf(question, ticket);
   for (const row of rows) {
@@ -43,7 +43,7 @@ export function sameKeyAsk(
 ): number | undefined {
   const since = new Date(now.getTime() - Math.min(TICKET_ASK_OPEN_MS, EDIT_WINDOW_MS)).toISOString();
   const rows = db
-    .prepare("SELECT a.id, a.ticket, a.payload FROM events a JOIN notices n ON n.ref = 'ask:' || a.id WHERE a.kind = 'ask' AND a.ts >= ? AND n.sent = 1 AND n.message_id IS NOT NULL AND n.settled IS NULL ORDER BY a.id DESC")
+    .prepare("SELECT a.id, a.ticket, a.payload FROM events a JOIN notices n ON n.ref = 'ask:' || a.id WHERE a.kind = 'ask' AND json_extract(a.payload, '$.word') IS NULL AND a.ts >= ? AND n.sent = 1 AND n.message_id IS NOT NULL AND n.settled IS NULL ORDER BY a.id DESC")
     .all(since);
   const tickets = ticketsOf(question, ticket);
   const key = decisionKeyOf(decision);

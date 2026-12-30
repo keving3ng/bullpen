@@ -21,6 +21,7 @@ import { isFromOutside, recordOutsideApproval, refuseUnapprovedExternalTicket, t
 import { ADD_TO_QUEUE_OPTION, OUTSIDE_START_OPTIONS, outsideAnswerRefusal, START_NOW_OPTION } from '../outside-answers.js';
 import { answerAllows, answeredOf, answerNames, isStartInstruction, kevinStartsProtected, leftUnanswered, tapStarts } from './kevin-words.js';
 import { isHoldOption } from './ticket-decisions.js';
+import { askToStart } from './word-ask.js';
 import { fenceUntrusted } from '../untrusted.js';
 import { mayOverrideUsage, mayOverrideUsageFor, OVERRIDE_REFUSAL } from '../usage/override.js';
 import { defineTool, LEON_ACTOR, requireManagedTicket, resolveProject } from './tool-kit.js';
@@ -29,6 +30,7 @@ import { unaskedTurnSays } from './unasked-wording.js';
 import type { AnsweredQuestion, TurnOrigin } from './turn-context.js';
 import type { LeonToolDeps } from './tool-kit.js';
 
+const OLD_TAP_REASON = 'that button is older than 30 minutes, so nothing was started or queued';
 const DEFAULT_RECENT_RUNS = 10;
 const MAX_RECENT_RUNS = 50;
 
@@ -95,6 +97,10 @@ export function ticketPrefixRefusal(id: string, project: ProjectConfig, projects
   const owner = projects.find((candidate) => ticketPrefixOf(candidate) === prefix);
   const belongs = owner === undefined ? `prefix ${prefix} is not a managed project's (set ticket_prefix in projects.json if ${project.name}'s ids differ)` : `it looks like a ${owner.name} ticket`;
   return `ticket id ${trimmed} does not match project ${project.name}, which takes ${expected}-<number> ids (${belongs})`;
+}
+
+function offeredStart(ticket: WorkbenchTicket): { id: string; fingerprint: string } {
+  return { id: ticket.id, fingerprint: ticketFingerprint(ticket) };
 }
 
 function refuseDispatch(deps: LeonToolDeps, project: string, ticket: string, reason: string): string {
@@ -178,6 +184,7 @@ async function addOneToQueue(deps: LeonToolDeps, id: string, origin: Extract<Tur
   if (ticket.status !== READY_QUEUE_STATUS) return `${ticket.id}: not added (it is ${fenceUntrusted('workbench', ticket.status)}, not Ready)`;
   const humanRefusal = refuseLabelledTicket(ticket);
   if (humanRefusal !== undefined) return `${ticket.id}: not added (${humanRefusal})`;
+  if (origin.answered?.old === true) return `${ticket.id}: not added (${await askToStart(deps, offeredStart(ticket), 'queue', OLD_TAP_REASON)})`;
   if (refuseUnapprovedExternalTicket(deps.db, ticket, await deps.authCutover(), deps.selfTrustedCreators) === undefined) {
     return `${ticket.id}: already in the queue (not from outside, or Kevin already approved it as it reads now)`;
   }
@@ -207,7 +214,7 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       }
       const lines: string[] = [];
       for (const id of new Set(input.tickets.map((ticket) => ticket.trim().toUpperCase()))) {
-        lines.push(answerAllows(origin, 'queue', id) && unaskedTurnSays(origin, { action: 'queue', ticket: id, prefixes: deps.projects.map(ticketPrefixOf) }) ? await addOneToQueue(deps, id, origin) : refuseUnansweredQueue(deps, origin, id));
+        lines.push((answerAllows(origin, 'queue', id) || (origin.answered?.old === true && answerNames(origin, id))) && unaskedTurnSays(origin, { action: 'queue', ticket: id, prefixes: deps.projects.map(ticketPrefixOf) }) ? await addOneToQueue(deps, id, origin) : refuseUnansweredQueue(deps, origin, id));
       }
       return lines.join('\n');
     },
@@ -237,6 +244,10 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       if (selfRefusal !== undefined) return refuseDispatch(deps, project.name, ticket.id, selfRefusal);
       const origin = deps.turn.current();
       const answered = answeredOf(origin);
+      if (answered?.old === true && answerNames(origin, ticket.id)) {
+        refuseDispatch(deps, project.name, ticket.id, OLD_TAP_REASON);
+        return askToStart(deps, offeredStart(ticket), 'start', OLD_TAP_REASON);
+      }
       const covered = answerNames(origin, ticket.id);
       const starts = answerAllows(origin, 'start', ticket.id);
       const tapped = origin.kind === 'kevin_telegram' && covered ? origin.outsideAnswer : undefined;
@@ -255,7 +266,10 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       const otherTap = answered !== undefined && !boundStart;
       const unapproved = autonomous || otherTap || !unaskedTurnSays(origin, { action: 'start', ticket: ticket.id, prefixes: deps.projects.map(ticketPrefixOf) }) || (origin.kind === 'kevin_telegram' && origin.voice === true);
       const externalRefusal = unapproved ? refuseUnapprovedExternalTicket(deps.db, ticket, cutover, deps.selfTrustedCreators) : undefined;
-      if (externalRefusal !== undefined) return refuseDispatch(deps, project.name, ticket.id, externalRefusal);
+      if (externalRefusal !== undefined) {
+        const refused = refuseDispatch(deps, project.name, ticket.id, externalRefusal);
+        return origin.kind === 'kevin_telegram' && answered === undefined ? askToStart(deps, offeredStart(ticket), 'start', externalRefusal) : refused;
+      }
       const subtickets = (await openSubticketsOf(deps.workbench, project.workbenchProject, [ticket])).get(ticket.id.toUpperCase()) ?? [];
       const claimRefusal = refuseUnclaimableTicket(ticket, subtickets) ?? (autonomous ? refuseRepeatClaimFailure(deps.db, ticket, new Date()) : undefined);
       if (claimRefusal !== undefined) return refuseDispatch(deps, project.name, ticket.id, claimRefusal);
@@ -271,7 +285,8 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       if (startStatus !== 'approved') {
         const hisOwn = origin.kind === 'kevin_telegram' && covered && origin.voice !== true;
         const reason = hisOwn ? KEVIN_START_REASON : `${START_UNAPPROVED_REASON}. ${startHeldBy(deps.db, ticket, startStatus, new Date(), 'a dispatch by Leon does not use the start rule')}`;
-        return refuseDispatch(deps, project.name, ticket.id, reason);
+        const refused = refuseDispatch(deps, project.name, ticket.id, reason);
+        return hisOwn && answered === undefined ? askToStart(deps, offeredStart(ticket), 'start', reason) : refused;
       }
       const waits = leftUnanswered(origin, 'start', ticket.id) ? unansweredRefusal(ticket.id) : covered ? waitingAnswer(answered) : undefined;
       if (waits !== undefined) return refuseDispatch(deps, project.name, ticket.id, waits);

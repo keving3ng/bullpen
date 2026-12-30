@@ -3,7 +3,8 @@ import type { Leon } from './leon/agent.js';
 import type { AnsweredQuestion, TurnOrigin } from './leon/turn-context.js';
 import { kevinAnswer, whichOptionNote } from './leon/kevin-answer.js';
 import { recordTypedChoice, unansweredTickets } from './leon/unanswered.js';
-import { askOutsideAnswer } from './messaging/ask-buttons.js';
+import { askOutsideAnswer, buttonTapText, recordAskTap } from './messaging/ask-buttons.js';
+import { wordReply } from './leon/word-reply.js';
 import { deliverTurnReply } from './messaging/notifier.js';
 import type { Notice, Notifier } from './messaging/notifier.js';
 import type { TypingIndicator } from './messaging/typing-indicator.js';
@@ -69,6 +70,15 @@ function withoutAskId({ askEventId, ...answered }: AnsweredQuestion): AnsweredQu
   return answered;
 }
 
+function confirmedInWords(deps: OwnerMessageRouterDeps, text: string): { askTap: { eventId: number; optionIndex: number }; note: string } | undefined {
+  const askTap = wordReply(deps.db, text, new Date());
+  if (askTap === undefined) return undefined;
+  const data = `ask:${askTap.eventId}:${askTap.optionIndex}`;
+  const note = buttonTapText(deps.db, data);
+  if (note === undefined || recordAskTap(deps.db, deps.redactor, data) === 'repeat') return undefined;
+  return { askTap, note };
+}
+
 export function createOwnerMessageRouter(deps: OwnerMessageRouterDeps): (message: OwnerMessage) => Promise<void> {
   return async (message) => {
     const voice = message.voice === true;
@@ -100,6 +110,8 @@ export function createOwnerMessageRouter(deps: OwnerMessageRouterDeps): (message
       return;
     }
     if (typedByKevin && message.group === undefined && deps.typedStart !== undefined && (await deps.typedStart(message.text, message.messageId))) return;
+    const spoken = typedByKevin && message.askTap === undefined ? confirmedInWords(deps, message.text) : undefined;
+    if (spoken !== undefined) message = { ...message, askTap: spoken.askTap };
     const option = message.askTap === undefined ? undefined : askOutsideAnswer(deps.db, message.askTap);
     const tapped = message.askTap === undefined ? {} : { tapped: true, ...(option === undefined ? {} : { outsideAnswer: option }) };
     const recorded = forwarded ? undefined : kevinAnswer(deps.db, message, new Date());
@@ -108,10 +120,10 @@ export function createOwnerMessageRouter(deps: OwnerMessageRouterDeps): (message
     const answered = recorded === undefined ? undefined : withoutAskId(recorded);
     const origin: TurnOrigin = { kind: 'kevin_telegram', messageId: message.messageId, text: message.text, ...tapped, ...(answered === undefined ? {} : { answered }), ...(unanswered.length === 0 ? {} : { unanswered }), ...(voice || forwarded ? { voice: true } : {}), ...(forwarded ? { forwarded: true } : {}), ...(message.sentAt === undefined ? {} : { sentAt: message.sentAt }) };
     const leonTurn = async (): Promise<void> => {
-      const reply: KevinReply = message.askTap === undefined ? { text: message.text } : { text: message.text, askTap: message.askTap };
-      const which = typedByKevin ? whichOptionNote(deps.db, message.text, new Date()) : undefined;
+      const reply: KevinReply = message.askTap === undefined || spoken !== undefined ? { text: message.text } : { text: message.text, askTap: message.askTap };
+      const which = typedByKevin && spoken === undefined ? whichOptionNote(deps.db, message.text, new Date()) : undefined;
       const applied = voice || forwarded || deps.ticketAnswers === undefined ? undefined : await deps.ticketAnswers(reply, origin);
-      const note = voice ? VOICE_NOTE : applied ?? which;
+      const note = voice ? VOICE_NOTE : spoken?.note ?? applied ?? which;
       const shown = withForwardedNote(message.text, forwarded);
       const text = note === undefined ? shown : `${shown}\n\n${note}`;
       const noticesBefore = deps.leonNoticesIn?.(message.messageId) ?? 0;

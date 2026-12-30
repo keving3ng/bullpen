@@ -1,5 +1,6 @@
 import { ADD_TO_QUEUE_OPTION, START_NOW_OPTION } from '../outside-answers.js';
 import type { AnsweredQuestion, OrderedAction, TurnOrigin } from './turn-context.js';
+import type { WordAction } from './word-reply.js';
 
 const NEGATION = /\b(?:not|no|nope|never|cannot|nothing|nah|dont|wont|cant|isnt|arent|doesnt|didnt|shouldnt|wouldnt|couldnt|hold\s+off)\b|\b[a-z]+n['’]t\b/i;
 const DEFERRAL = /\b(?:after|afterwards|later|once|when|whenever|until|till|tomorrow|tonight|before|wait|waiting|eventually|soon|next)\b/i;
@@ -9,6 +10,13 @@ const OPENS_AS_QUOTE = /^\s*["'“”‘’«>`]/;
 
 export function negatesOrDefers(text: string): boolean {
   return NEGATION.test(text) || DEFERRAL.test(text);
+}
+
+const CANNOT = /\b(?:do not|don['’]?t|cannot|can['’]?t|will not|won['’]?t)\b/i;
+const NOT_HOLDING_ORDER = /\b(?:do not|don['’]?t|cannot|can['’]?t|will not|won['’]?t)\b(?:\s+\w+)?\s+(?:hold|pause|park|wait)\b/i;
+
+export function saysCannot(text: string): boolean {
+  return CANNOT.test(text);
 }
 
 export function asksOrQuotes(text: string): boolean {
@@ -103,6 +111,33 @@ export function answerNames(origin: TurnOrigin, ticket: string): boolean {
 
 export type KevinAction = 'start' | 'queue' | 'release' | 'cancel' | 'complete';
 
+function isClear(origin: TurnOrigin, refuses: (text: string) => boolean): boolean {
+  if (origin.kind !== 'kevin_telegram' || origin.answered?.old === true || origin.answered?.word !== undefined) return false;
+  if (origin.tapped === true) return true;
+  return origin.voice !== true && origin.forwarded !== true && !asksOrQuotes(origin.text) && !refuses(origin.text);
+}
+
+export function isClearWord(origin: TurnOrigin): boolean {
+  return isClear(origin, saysCannot);
+}
+
+export function isClearHold(origin: TurnOrigin): boolean {
+  return isClear(origin, (text) => NOT_HOLDING_ORDER.test(text));
+}
+
+const CLOSE_VERB = /\b(?:cancel|drop|close|complete|done|finish(?:ed)?|delete|remove|kill|scrap|bin)\b/i;
+
+export function mayBeClose(origin: TurnOrigin, ticket: string): boolean {
+  if (origin.kind !== 'kevin_telegram' || origin.tapped === true || !isClearWord(origin)) return false;
+  const named = ticketIds(origin.text);
+  if (named.size > 0) return named.has(ticket.toUpperCase());
+  return CLOSE_VERB.test(origin.text);
+}
+
+const WORD_GRANTS: Partial<Record<WordAction, KevinAction>> = {
+  release_hold: 'release', close_done: 'complete', close_cancelled: 'cancel',
+};
+
 const START_OPTION = /^(?:yes )?(?:start|run|dispatch)(?: (?:it|this))?(?: now)?$/;
 const RELEASE_OPTION = /^(?:yes )?(?:release|lift|unblock)(?: (?:it|this|the hold))?(?: now)?$/;
 
@@ -131,6 +166,8 @@ export function answerAllows(origin: TurnOrigin, action: KevinAction, ticket: st
   if (NEEDS_AN_ANSWER.has(action) && leftUnanswered(origin, action, ticket)) return false;
   const answered = answeredOf(origin);
   if (answered === undefined) return true;
+  if (answered.old === true || (answered.word !== undefined && WORD_GRANTS[answered.word.action] !== action)) return false;
+  if (answered.word !== undefined) return answerNames(origin, ticket);
   if (!answerNames(origin, ticket)) return false;
   if (answered.grant === true && action === 'start') return true;
   if (answered.unasked === true) return action === 'queue' || action === 'release';

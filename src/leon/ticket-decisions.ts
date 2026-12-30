@@ -519,7 +519,7 @@ function isLastLeonWord(db: DatabaseSync, ask: TicketAsk): boolean {
 }
 
 export function latestAskIds(db: DatabaseSync): number[] {
-  const rows = db.prepare("SELECT id FROM events WHERE kind = 'ask' AND actor = 'leon' AND json_extract(payload, '$.deferred') IS NOT 1 AND id > COALESCE((SELECT MAX(id) FROM events WHERE kind = 'message' AND actor IN ('kevin', 'system')), 0) ORDER BY id DESC").all();
+  const rows = db.prepare("SELECT id FROM events WHERE kind = 'ask' AND actor = 'leon' AND json_extract(payload, '$.deferred') IS NOT 1 AND json_extract(payload, '$.word') IS NULL AND id > COALESCE((SELECT MAX(id) FROM events WHERE kind = 'message' AND actor IN ('kevin', 'system')), 0) ORDER BY id DESC").all();
   return rows.map((row) => Number(row['id'])).filter((eventId) => !isWithdrawnButton(db, `${askNoticeRef(eventId)}:0`));
 }
 

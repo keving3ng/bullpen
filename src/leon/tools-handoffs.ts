@@ -5,7 +5,8 @@ import { handoffBriefFor, handoffListText, markHandoff, refreshHandoffs } from '
 import { fenceUntrusted } from '../untrusted.js';
 import { defineTool, requireManagedTicket } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
-import { refuseOutsideKevinTurn } from './tools-holds.js';
+import { isClearWord } from './kevin-words.js';
+import { refuseOutsideKevinTurn, refuseUnsaidWord } from './tools-holds.js';
 
 const HandoffLine = z.string().min(1).max(500);
 
@@ -33,6 +34,9 @@ export function buildHandoffTools(deps: LeonToolDeps, isProtected: (ticket: Work
       const refusal = refuseOutsideKevinTurn(deps, 'hand_off_ticket', input.ticket);
       if (refusal !== undefined) return refusal;
       const ticket = await requireManagedTicket(deps, input.ticket);
+      const id = ticket.id.toUpperCase();
+      const unsaid = await refuseUnsaidWord(deps, { action: 'hand_off', subject: id, label: `Hand off ${id}`, call: `hand_off_ticket ${JSON.stringify({ ...input, ticket: id })}`, ticket: id }, isClearWord);
+      if (unsaid !== undefined) return unsaid;
       const outcome = await markHandoff(
         { db: deps.db, redactor: deps.redactor, workbench: deps.workbench, now, isProtected },
         { ticket: ticket.id, setBy: 'leon', why: input.why, ...(input.done === undefined ? {} : { done: input.done }), ...(input.constraints === undefined ? {} : { constraints: input.constraints }) },
@@ -56,6 +60,9 @@ export function buildHandoffTools(deps: LeonToolDeps, isProtected: (ticket: Work
       if (deps.turn.current().kind !== 'kevin_telegram') return 'refused: a brief is sent only while handling a message from Kevin';
       const brief = handoffBriefFor(deps.db, input.send_brief);
       if (brief === undefined) return `not sent: ${input.send_brief} is not on his hand-off list`;
+      const id = input.send_brief.toUpperCase();
+      const unsaid = await refuseUnsaidWord(deps, { action: 'send_brief', subject: id, label: `Send the brief for ${id}`, call: `list_handoffs ${JSON.stringify({ send_brief: id })}`, ticket: id }, isClearWord);
+      if (unsaid !== undefined) return unsaid;
       return `brief ${await deps.notify({ kind: 'command_reply', text: brief, verbatim: true })}`;
     },
   );

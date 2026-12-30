@@ -4,6 +4,8 @@ import { appendEvent } from '../store/events.js';
 import type { TurnOrigin } from './turn-context.js';
 import { HARD_CEILING } from '../usage/weekly-pace.js';
 import { defineTool, LEON_ACTOR } from './tool-kit.js';
+import { isClearWord } from './kevin-words.js';
+import { answeredWord, askForWord } from './word-ask.js';
 import type { LeonToolDeps } from './tool-kit.js';
 
 const MIN_PERCENT = 50;
@@ -41,6 +43,11 @@ function parseTarget(origin: TurnOrigin, sprintAllowed: boolean, targetAllowed: 
   return { percent: value, untilText: `${until[1]}:${until[2]}` };
 }
 
+function targetOf(subject: string): ParsedTarget {
+  const [percent = '', untilText = ''] = subject.split('% ');
+  return { percent: Number(percent), untilText };
+}
+
 export function buildUsageTargetTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const setTarget = defineTool(
     deps,
@@ -49,7 +56,13 @@ export function buildUsageTargetTools(deps: LeonToolDeps): SdkMcpToolDefinition[
     "Set Kevin's five-hour usage target (or, when he types \"sprint until 17:00\", a sprint at the top of the allowed range). Takes no input: the percent and the end time are read from Kevin's own typed message this turn (\"usage target 90% until 17:00\"); refused otherwise. While active, dispatch is not refused for daytime_reserve below the target; it ends by itself. usage_status shows it.",
     {},
     async () => {
-      const parsed = parseTarget(deps.turn.current(), deps.usageOverride === true, deps.usageTarget === true);
+      const origin = deps.turn.current();
+      const confirmed = answeredWord(origin, 'usage_target');
+      const typed = parseTarget(origin, deps.usageOverride === true, deps.usageTarget === true);
+      const parsed = confirmed === undefined ? typed : targetOf(confirmed);
+      if (parsed !== undefined && confirmed === undefined && !isClearWord(origin)) {
+        return askForWord(deps, { action: 'usage_target', subject: `${parsed.percent}% ${parsed.untilText}`, label: `Set ${parsed.percent}% until ${parsed.untilText}`, call: 'set_usage_target {}' }, USAGE_TARGET_REFUSAL);
+      }
       if (parsed === undefined) {
         appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', payload: { tool: 'set_usage_target', reason: 'not_kevin_text' } });
         return `refused: ${USAGE_TARGET_REFUSAL}`;
