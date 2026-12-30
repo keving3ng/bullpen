@@ -45,7 +45,7 @@ function startTap(question: BlockedQuestion): TypedStart {
 
 function isStillFresh(db: DatabaseSync, shown: ShownQuestion, now: Date): boolean {
   const notice = db.prepare('SELECT ts FROM notices WHERE id = ?').get(shown.noticeId);
-  const later = db.prepare('SELECT 1 AS hit FROM notices WHERE id > ? AND sent = 1 LIMIT 1').get(shown.noticeId);
+  const later = db.prepare('SELECT 1 AS hit FROM notices WHERE id > ? AND sent = 1 AND topic IS NULL LIMIT 1').get(shown.noticeId);
   return later === undefined && isWithinOfferWindow(String(notice?.['ts']), now);
 }
 

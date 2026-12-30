@@ -122,6 +122,10 @@ export async function liveReleaseCommit(connection: KegConnection, fetchFn: type
   return typeof commit === 'string' && COMMIT_SHA_PATTERN.test(commit) ? commit : undefined;
 }
 
+export async function recordedLiveCommit(connection: KegConnection, fetchFn: typeof fetch): Promise<string | undefined> {
+  return newestRecordedCommit(await readList(connection, RELEASES_PATH, fetchFn));
+}
+
 export function lastSucceededCommit(recent: SelfDeploySummary[]): string | undefined {
   return recent.find((summary) => summary.state === SUCCEEDED_STATE)?.commitSha;
 }

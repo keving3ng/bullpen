@@ -205,6 +205,14 @@ test('BULLPEN-693: a typed reply that declines or does not answer a Tess questio
   }
 });
 
+test('BULLPEN-801: a post in a project topic since the question does not make his yes late', async () => {
+  const w = world();
+  await showQuestion(w, 'POUR-4');
+  w.db.prepare("INSERT INTO notices (ts, kind, sent, held, text, topic) VALUES (?, 'job_report', 1, 0, 'topic news', 'pour')").run(NOW.toISOString());
+  await w.route({ text: 'yes', messageId: 70 });
+  assert.deepEqual(w.started, ['POUR-4']);
+});
+
 test('BULLPEN-801: a bare yes after a later job report starts nothing and sends the question again, which a yes then answers', async () => {
   const w = world();
   await showQuestion(w, 'POUR-4');

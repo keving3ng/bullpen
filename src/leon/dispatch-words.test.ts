@@ -46,12 +46,15 @@ test("BULLPEN-798: a typed message is Kevin's own start only when it orders one,
   const started = [
     'start POUR-1', 'ok, start POUR-1', 'please start POUR-1 now', 'go ahead and start POUR-1', 'POUR-1: start', 'POUR-1 go', 'POUR-1, start it',
     'run POUR-1 again', 'do POUR-1', 'start work on POUR-1', 'can you please start on POUR-1. thanks', 'start POUR-2 and POUR-1', 'get POUR-1 going',
-    'kick POUR-1 off', 'start pour 1', 'please start the next one', 'kick it off',
+    'kick POUR-1 off', 'start pour 1', 'please start the next one', 'kick it off', 'great, start POUR-1', 'ship it, start POUR-1',
+    'I want you to start POUR-1', 'start both POUR-1 and POUR-2',
   ];
   const refused = [
     "how's it going?", "how's POUR-1 going", 'how is it going', 'the last run failed', 'run failed on POUR-1', 'POUR-1 run failed', 'POUR-1 failed to start',
     "don't start POUR-1", 'do not start POUR-1', 'POUR-1: never start it', 'start POUR-2', 'start POUR-2 and close POUR-1', 'POUR-1 is broken, start the next one',
     'how did the start of POUR-1 go', 'start POUR-1?', '"start POUR-1"', 'start POUR-1 tomorrow', 'start the next one later', 'POUR-1',
+    'run POUR-1 failed', 'work on POUR-1 is done', 'start POUR-1 was a mistake', 'work on POUR-1 looks good', 'work on the timer looks great',
+    'run 3 failed', 'launch went well',
   ];
   for (const [texts, expected] of [[started, 1], [refused, 0]] as const) {
     for (const text of texts) assert.equal(await cappedDispatch({ kind: 'kevin_telegram', messageId: 1, text }), expected, text);
@@ -61,4 +64,13 @@ test("BULLPEN-798: a typed message is Kevin's own start only when it orders one,
 test('BULLPEN-798: his fresh Start tap is still his own start', async () => {
   const answered = { tickets: ['POUR-1'], option: 'Start now' };
   assert.equal(await cappedDispatch({ kind: 'kevin_telegram', messageId: 1, text: 'Start now', tapped: true, answered }), 1);
+});
+
+test('BULLPEN-798: a long list of ticket ids is read at once', async () => {
+  const ids = Array.from({ length: 2000 }, (_, index) => `POUR-${index + 10}`);
+  const startedAt = performance.now();
+  for (const separator of ['\n', ', ', ' and ']) {
+    assert.equal(await cappedDispatch({ kind: 'kevin_telegram', messageId: 1, text: `Start ${ids.join(separator)}\nLeave POUR-1 alone` }), 0, separator);
+  }
+  assert.ok(performance.now() - startedAt < 5000, 'reading the list took too long');
 });

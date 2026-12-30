@@ -12,16 +12,16 @@ import { readyCandidates } from './auto-dispatch.js';
 
 const NOW = new Date('2026-12-28T17:00:00Z');
 
-async function candidateOfRewritten(name: string, workbenchProject: string): Promise<{ status: string; verdict: string | undefined; reason: string | undefined }> {
+async function candidateOf(name: string, workbenchProject: string, fields: Partial<WorkbenchTicket> = {}, decidedBy?: string): Promise<{ status: string; verdict: string | undefined; reason: string | undefined }> {
   const db = openDatabase(':memory:');
   seedDirectiveZero(db);
   const redactor = new Redactor();
   const ticket: WorkbenchTicket = {
     id: 'T-1', projectId: workbenchProject, title: 'rewritten title', description: 'rewritten by someone else', acceptance: 'a',
     status: 'ready', version: 3, labels: [], priority: 2, createdBy: 'human', createdByAuthenticated: true,
-    textEditedBy: 'some-other-agent', textEditedByAuthenticated: false,
+    textEditedBy: 'some-other-agent', textEditedByAuthenticated: false, ...fields,
   };
-  const start: TicketStart = { id: 'start-1', ticket: ticket.id, fingerprint: ticketFingerprint(ticket), state: 'approved' };
+  const start: TicketStart = { id: 'start-1', ticket: ticket.id, fingerprint: ticketFingerprint(ticket), state: 'approved', ...(decidedBy === undefined ? {} : { decidedBy }) };
   const projects: ProjectConfig[] = [{ name, kind: 'docs', workbenchProject, repo: 'r', testCommand: [], deploy: { kind: 'none' } }];
   const workbench = {
     listReady: async () => [ticket], listTasks: async () => [], listProjects: async () => [], getTicket: async () => ticket,
@@ -42,12 +42,21 @@ async function candidateOfRewritten(name: string, workbenchProject: string): Pro
   return { status, verdict: candidate?.verdict, reason: candidate?.reason };
 }
 
-test('BULLPEN-797: an agentconfig ticket rewritten by an untrusted agent does not start as if Kevin tapped', async () => {
-  const seen = await candidateOfRewritten('kegclaude', 'agentconfig');
-  assert.notEqual(seen.verdict, 'admissible', `rewritten agentconfig ticket is startable: start status ${seen.status}, verdict ${String(seen.verdict)}`);
-});
+const UNTOUCHED = { textEditedBy: 'human', textEditedByAuthenticated: true };
 
-test('BULLPEN-797: the same rewritten ticket in project bullpen does not start', async () => {
-  const seen = await candidateOfRewritten('bullpen', 'bullpen');
-  assert.notEqual(seen.verdict, 'admissible');
-});
+const CASES = [
+  { name: 'agentconfig rewritten by another agent does not start', project: ['kegclaude', 'agentconfig'], fields: {}, decidedBy: undefined, starts: false },
+  { name: 'agentconfig rewritten and approved by the Keg rule does not start', project: ['kegclaude', 'agentconfig'], fields: {}, decidedBy: 'auto', starts: false },
+  { name: 'bullpen rewritten by another agent does not start', project: ['bullpen', 'bullpen'], fields: {}, decidedBy: undefined, starts: false },
+  { name: 'infra rewritten by another agent does not start', project: ['infra', 'infra'], fields: {}, decidedBy: undefined, starts: false },
+  { name: 'agentconfig rewritten and tapped by Kevin starts', project: ['kegclaude', 'agentconfig'], fields: {}, decidedBy: 'kevin:keg-stamper', starts: true },
+  { name: 'agentconfig nobody rewrote starts', project: ['kegclaude', 'agentconfig'], fields: UNTOUCHED, decidedBy: undefined, starts: true },
+  { name: 'agentconfig the Keg rule can never approve starts', project: ['kegclaude', 'agentconfig'], fields: { createdBy: 'bullpen-triage' }, decidedBy: undefined, starts: true, startStatusOnly: true },
+] as const;
+
+for (const { name, project, fields, decidedBy, starts, ...rest } of CASES) {
+  test(`BULLPEN-797: ${name}`, async () => {
+    const seen = await candidateOf(project[0], project[1], fields, decidedBy);
+    assert.equal('startStatusOnly' in rest ? seen.status === 'approved' : seen.verdict === 'admissible', starts, `start status ${seen.status}, verdict ${String(seen.verdict)}, ${String(seen.reason)}`);
+  });
+}

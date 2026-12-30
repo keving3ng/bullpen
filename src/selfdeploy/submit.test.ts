@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { KegError } from '../clients/keg.js';
-import { getSelfDeploy, lastSucceededCommit, runningCommit, listRecentSelfDeploys, refusalReason, submitSelfDeploy } from './submit.js';
+import { getSelfDeploy, lastSucceededCommit, runningCommit, recordedLiveCommit, listRecentSelfDeploys, refusalReason, submitSelfDeploy } from './submit.js';
 import type { SelfDeployAccepted } from './submit.js';
 
 const TOKEN = 'minted-keg-token-value';
@@ -97,6 +97,11 @@ test('the running commit comes from the self-deploy list when releases are refus
         : new Response(JSON.stringify({ items }), { status: 200 });
     assert.equal(await runningCommit(CONNECTION, fetchFn), SHA);
   }
+});
+
+test('BULLPEN-769: a newest release with no commit counts as the newest one that records one', async () => {
+  const { fetch: fetchFn } = fakeFetch(200, { items: [{ commit: null }, { commit: SHA }] });
+  assert.equal(await recordedLiveCommit(CONNECTION, fetchFn), SHA);
 });
 
 test('a bare-array or unwrapped list is refused', async () => {

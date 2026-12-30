@@ -959,6 +959,9 @@ stored, so a tap on them closes nothing.
 BULLPEN-769: at the tap, a ticket Kevin holds (Workbench hold, hold or human-step label, or a blocker that carries his
 stop or tap wording) stays open, and Bullpen reads the commit Keg says is live. If that cannot be read, or is not from
 this release or a later one, the ticket stays open and the reply says why.
+When it could not tell for a passing reason (Keg or Workbench did not answer, or a newer release is still going out),
+it sends the question again with new buttons. When Keg's newest release records no commit, the newest one that does is
+used.
 
 ### Release now: `/ship` (BULLPEN-376)
 

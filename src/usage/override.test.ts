@@ -94,3 +94,9 @@ test('BULLPEN-803: a complaint ending in "anyway" is not an order to start past 
 		"the complaint was accepted as a usage override",
 	);
 });
+
+test('BULLPEN-803: the limit may be named before the order, or with no verb after the id', () => {
+  for (const text of ['despite the usage limit, start BENCH-95', 'regardless of usage, start BENCH-95', 'BENCH-95 anyway', 'override the usage limit and start BENCH-95']) {
+    assert.equal(mayOverrideUsage(kevin(text), 'BENCH-95'), true, text);
+  }
+});

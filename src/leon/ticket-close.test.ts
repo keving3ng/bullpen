@@ -179,7 +179,7 @@ test('BULLPEN-488: "Close them" takes every closed ticket out of the ready queue
     }) as typeof fetch;
     const workbench = createWorkbenchClient({ baseUrl: 'http://wb.test', agent: 'bullpen-leon', fetch: fakeFetch, retryDelaysMs: [] });
     const reports: string[] = [];
-    const handler = createShippedCloseHandler({ db, redactor, workbench, now: () => new Date(at), liveCommit: async () => 'abc', notify: async (notice) => { reports.push(notice.text); } }, async (_reply: { askTap?: { eventId: number; optionIndex: number } }) => 'passed on');
+    const handler = createShippedCloseHandler({ db, redactor, workbench, now: () => new Date(at), liveCommit: async () => 'abc', notify: async (notice) => { if (notice.kind === 'command_reply') reports.push(notice.text); } }, async (_reply: { askTap?: { eventId: number; optionIndex: number } }) => 'passed on');
     await handler({ askTap: { eventId, optionIndex: 0 } }, { kind: 'kevin_telegram', messageId: 1, text: 'Close them', tapped: true });
     assert.deepEqual(reports, [report], name);
     assert.deepEqual((await workbench.listReady('bullpen')).map((ticket) => ticket.id), [...stillReady, 'BULLPEN-9'], name);
