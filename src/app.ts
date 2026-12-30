@@ -195,7 +195,7 @@ import { healthUrlStatus } from './clients/health-url.js';
 import { Pacer } from './usage/pacer.js';
 import { createUsageProbe } from './usage/probe.js';
 import { readingsFromRateLimitInfo } from './usage/readings.js';
-import type { OwnerMessage, Telegram, TelegramSendOptions } from './telegram.js';
+import type { OwnerButtonTap, OwnerMessage, Telegram, TelegramSendOptions } from './telegram.js';
 import { ApiRouter } from './web/api.js';
 import { statsReaderOrigin } from './web/stats-reader.js';
 import { createBlockedTicketCache, createTicketStatusCache } from './web/ticket-status-cache.js';
@@ -1296,9 +1296,16 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   };
   const approveTap = async (data: string): Promise<string | undefined> =>
     approveAsks === undefined ? undefined : approveTapReply({ db, redactor, asks: approveAsks, ownerTelegramId: config.telegramOwnerId }, data);
+  const tappedMessage = (tap: OwnerButtonTap, text: string): OwnerMessage => {
+    if (config.usageOverride) grantOverrideOnTap(db, redactor, tap.data);
+    const askTap = parseAskTap(tap.data);
+    return askTap === undefined ? { text, messageId: tap.messageId } : { text, messageId: tap.messageId, askTap };
+  };
   const handleGroupTap = createGroupTapHandler({
     db,
     redactor,
+    now,
+    passOn: (tap, text) => routeMessage(tappedMessage(tap, text)),
     notify: (notice) => notifier.notify(notice),
     ticketAnswers,
     captureTap: async (data, messageId) => (isCaptureTap(data) ? (await capture.tap(data, messageId), true) : false),
@@ -1395,9 +1402,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
         return;
       }
       if (recordAskTap(db, redactor, tap.data) === 'repeat') return;
-      if (config.usageOverride) grantOverrideOnTap(db, redactor, tap.data);
-      const askTap = parseAskTap(tap.data);
-      enqueueMessage(askTap === undefined ? { text, messageId: tap.messageId } : { text, messageId: tap.messageId, askTap });
+      enqueueMessage(tappedMessage(tap, text));
     },
     log: (event) => appendEvent(db, redactor, event),
   });

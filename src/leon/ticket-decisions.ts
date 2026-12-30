@@ -432,7 +432,7 @@ async function handOffOnAnswer(deps: TicketDecisionDeps, state: TicketState, ans
 
 function handoffRefusal(deps: TicketDecisionDeps, state: TicketState, answer: TicketAnswer): string | undefined {
   if (deps.handOff === undefined) return 'hand-offs are not set up';
-  if (isForegroundHandoff(state.ticket)) return 'it already is';
+  if (isForegroundHandoff(state.ticket)) return 'it is already handed off';
   return sameBlocker(state, answer.ask.blockerReason, deps.redactor) ? undefined : 'its blocker changed since the question was asked';
 }
 
@@ -656,9 +656,20 @@ export function withdrawUnsentAsk(db: DatabaseSync, redactor: Redactor, askEvent
   appendEvent(db, redactor, { actor: BULLPEN_ACTOR, kind: 'ticket_decision', ticket, payload: { askEventId, ticket, source: BULLPEN_ACTOR, result, reason: 'the question did not reach Kevin' } });
 }
 
+function latestDecision(db: DatabaseSync, askEventId: number): Record<string, unknown> | undefined {
+  return db.prepare("SELECT json_extract(payload, '$.result') AS result, json_extract(payload, '$.reason') AS reason FROM events WHERE kind = 'ticket_decision' AND json_extract(payload, '$.askEventId') = ? ORDER BY id DESC LIMIT 1").get(askEventId);
+}
+
 function latestDecisionResult(db: DatabaseSync, askEventId: number): unknown {
-  const decision = db.prepare("SELECT json_extract(payload, '$.result') AS result FROM events WHERE kind = 'ticket_decision' AND json_extract(payload, '$.askEventId') = ? ORDER BY id DESC LIMIT 1").get(askEventId);
-  return decision?.['result'];
+  return latestDecision(db, askEventId)?.['result'];
+}
+
+export type AnswerOutcome = { kind: 'saved' } | { kind: 'refused'; why: string } | { kind: 'not_saved'; options: readonly string[] | undefined };
+
+export function answerOutcome(db: DatabaseSync, askEventId: number, now: Date): AnswerOutcome {
+  const decision = latestDecision(db, askEventId);
+  if (decision === undefined) return { kind: 'not_saved', options: isStillOpen(db, askEventId, now) ? storedTicketAsk(db, askEventId)?.options : undefined };
+  return decision['result'] === 'refused' ? { kind: 'refused', why: String(decision['reason'] ?? 'Bullpen refused it') } : { kind: 'saved' };
 }
 
 export function isPlainYes(text: string): boolean {
@@ -694,8 +705,9 @@ export function reaskAfterComment(db: DatabaseSync, redactor: Redactor, askEvent
 export function createTicketAnswerHandler(deps: TicketDecisionDeps): (reply: KevinReply, origin: TurnOrigin) => Promise<string | undefined> {
   return async (reply, origin) => {
     if (origin.kind !== 'kevin_telegram') return undefined;
+    let answer: TicketAnswer | undefined;
     try {
-      const answer = reply.askReply !== undefined
+      answer = reply.askReply !== undefined
         ? answerFromReply(deps.db, reply.askReply.eventId, reply.text, deps.now())
         : reply.askTap === undefined
           ? answerFromTyped(deps.db, reply.text, deps.now())
@@ -706,7 +718,7 @@ export function createTicketAnswerHandler(deps: TicketDecisionDeps): (reply: Kev
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       appendEvent(deps.db, deps.redactor, { actor: BULLPEN_ACTOR, kind: 'error', payload: { stage: 'ticket_answer', message } });
-      return undefined;
+      return answer === undefined ? undefined : `Bullpen (code, on Kevin's answer): ${answer.ask.ticket}: an error stopped Bullpen applying Kevin's answer, so it may not be on the ticket.`;
     }
   };
 }

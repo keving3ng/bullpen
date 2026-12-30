@@ -1,14 +1,19 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { WorkbenchError } from '../clients/workbench.js';
 import type { TicketState, WorkbenchTicket } from '../clients/workbench.js';
 import type { ProjectConfig } from '../config.js';
 import { createCaptureHandler, isCaptureTap } from '../capture.js';
 import { createTicketAnswerHandler, openTicketAsks } from '../leon/ticket-decisions.js';
+import type { TurnOrigin } from '../leon/turn-context.js';
+import { createOwnerMessageRouter } from '../owner-router.js';
 import { openDatabase } from '../store/db.js';
+import { appendEvent } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
-import type { OwnerMessage } from '../telegram.js';
+import type { OwnerButtonTap, OwnerMessage } from '../telegram.js';
 import type { OpenBoardroomAsk } from '../clients/workbench.js';
 import { approveTapReply, postOpenAsks } from './boardroom-asks.js';
+import { askButtons, askTapped, buttonTapText, parseAskTap } from './ask-buttons.js';
 import { askWithImages } from './image-ask.js';
 import { BOARDROOM_TOPIC, createNotifier } from './notifier.js';
 import type { Notice, NotifyResult, SendOptions } from './notifier.js';
@@ -32,7 +37,7 @@ function ticket(id: string, projectId: string, status: string): WorkbenchTicket 
   return { id, projectId, title: 'Header design', description: 'd', acceptance: 'Show Kevin screenshots.', status, version: 3, labels: [], priority: 2, createdBy: 'human' };
 }
 
-async function setup(captureOn = true, failures: { createTopic?: boolean; topicGoneOnce?: boolean; nextSendFails?: boolean; telegramDown?: boolean; noGroup?: boolean } = {}) {
+async function setup(captureOn = true, failures: { createTopic?: boolean; topicGoneOnce?: boolean; nextSendFails?: boolean; telegramDown?: boolean; noGroup?: boolean; write?: Error | undefined; leon?: Error | undefined; blocker?: string } = {}) {
   const db = openDatabase(':memory:');
   const redactor = new Redactor();
   let clock = NOW;
@@ -44,10 +49,10 @@ async function setup(captureOn = true, failures: { createTopic?: boolean; topicG
   const filed: Record<string, unknown>[] = [];
   const workbench = {
     async getTicketState(id: string): Promise<TicketState> {
-      return { ticket: ticket(id, 'overpour', 'blocked'), blocker: { cause: 'user_input', reason: 'Kevin picks a header design', resolutionOwner: 'user' } };
+      return { ticket: ticket(id, 'overpour', 'blocked'), blocker: { cause: 'user_input', reason: failures.blocker ?? 'Kevin picks a header design', resolutionOwner: 'user' } };
     },
-    async updateTicket(id: string, _version: number, patch: Record<string, unknown>) { updates.push([id, patch]); return ticket(id, 'overpour', 'ready'); },
-    async comment(id: string, text: string) { comments.push([id, text]); },
+    async updateTicket(id: string, _version: number, patch: Record<string, unknown>) { if (failures.write !== undefined) throw failures.write; updates.push([id, patch]); return ticket(id, 'overpour', 'ready'); },
+    async comment(id: string, text: string) { if (failures.write !== undefined) throw failures.write; comments.push([id, text]); },
     async createTicket(input: Record<string, unknown>) {
       filed.push(input);
       return { ...ticket('OVERPOUR-9', String(input['projectId']), 'needs_spec'), externalSource: true, labels: ['capture'] };
@@ -116,8 +121,14 @@ async function setup(captureOn = true, failures: { createTopic?: boolean; topicG
     clock = new Date(NOW.getTime() + hoursLater * 60 * 60 * 1000);
     return postOpenAsks({ db, redactor, ownerTelegramId: 42, asks, notifier, now });
   };
+  const leonTurns: TurnOrigin[] = [];
+  const direct = createOwnerMessageRouter({
+    db, redactor, ticketAnswers, notifier, holds: { tz: 'UTC', now, lookupTicket: async () => 'exists' },
+    leon: { handle: async (_text, origin) => { if (failures.leon !== undefined) throw failures.leon; leonTurns.push(origin); return 'Started.'; } },
+  });
+  const passOn = async (tap: OwnerButtonTap, text: string): Promise<void> => direct({ text, messageId: tap.messageId, askTap: parseAskTap(tap.data) ?? assert.fail(tap.data) });
   const tapInGroup = createGroupTapHandler({
-    db, redactor, notify: (notice) => notifier.notify(notice), ticketAnswers,
+    now, passOn, db, redactor, notify: (notice) => notifier.notify(notice), ticketAnswers,
     captureTap: async (data) => (isCaptureTap(data) ? (await capture.tap(data), true) : false),
     approveTap: (data) => approveTapReply({ db, redactor, asks, ownerTelegramId: 42 }, data),
   });
@@ -127,7 +138,7 @@ async function setup(captureOn = true, failures: { createTopic?: boolean; topicG
     db, redactor, projects: PROJECTS, workbench, now, notify,
     sendPhotos: (_caption, photos, topic) => sendToTopic(topicDeps, topic, async (target) => { albums.push({ photos: photos.length, target }); }),
   }, { ticket: 'OVERPOUR-3', question: 'Which header do you like?', options, images });
-  return { db, sent, topicsCreated, comments, updates, filed, route, routeGroup, tapInGroup, albums, ask, decisions, routed, pictures, camera, approvals, postAsks, notifier };
+  return { db, sent, topicsCreated, comments, updates, filed, route, routeGroup, tapInGroup, albums, ask, decisions, routed, pictures, camera, approvals, postAsks, notifier, leonTurns, passOn };
 }
 
 test('BULLPEN-122: a question with images goes to the project topic as an album, then the question with one button per option', async () => {
@@ -171,6 +182,117 @@ test('BULLPEN-122: "None of these" asks for Kevin\'s words; his reply to the que
   await t.routeGroup({ text: 'A darker header with the logo left', messageId: 77, group: { chatId: GROUP, threadId: THREAD, replyTo: 902 } });
   assert.match(t.comments[0]?.[1] ?? '', /answer "A darker header with the logo left"/);
   assert.deepEqual(t.filed, [], 'a reply to the question is no new ticket');
+});
+
+const PLACE = { chatId: GROUP, threadId: THREAD };
+const WRITE_FAILURES: [string, Error][] = [['409', new WorkbenchError('changed', 409)], ['503', new WorkbenchError('down', 503)], ['an unexpected error', new Error('broken')]];
+
+test('BULLPEN-770: a tap in a topic whose write fails says it was not saved, and the button it offers works once the write does', async () => {
+  const cases = WRITE_FAILURES.flatMap(([name, error]) => [1, 2].map((index) => ({ name, error, index })));
+  for (const { name, error, index } of cases) {
+    const failures: { write?: Error | undefined } = {};
+    const t = await setup(true, failures);
+    await t.ask(undefined, index === 1 ? undefined : ['Design 1', 'Design 2', 'Keep blocked']);
+    let data = t.sent.at(-1)?.opts.buttons?.[index]?.data ?? '';
+    failures.write = error;
+    for (const attempt of ['first', 'second']) {
+      const before = t.sent.length;
+      await t.tapInGroup({ data, messageId: 902 }, PLACE);
+      const said = t.sent.slice(before);
+      assert.deepEqual(said.map((each) => [each.text, each.opts.topic]), [['Not saved: I could not put your choice on the ticket. Tap again.', 'overpour']], `${name}, ${attempt} tap`);
+      data = said[0]?.opts.buttons?.[index]?.data ?? '';
+    }
+    failures.write = undefined;
+    await t.tapInGroup({ data, messageId: 904 }, PLACE);
+    assert.match(t.comments.at(-1)?.[1] ?? '', index === 1 ? /answer "Design 2"/ : /answer "Keep blocked"/, name);
+    assert.equal(t.sent.at(-1)?.text, 'Got it: your choice is on the ticket.', name);
+    const [comments, sent] = [t.comments.length, t.sent.length];
+    await t.tapInGroup({ data, messageId: 904 }, PLACE);
+    assert.deepEqual([t.comments.length, t.sent.length], [comments, sent], `${name}: a tap after the saved one does nothing`);
+  }
+});
+
+test('BULLPEN-770: a reply in a topic whose write fails says it was not saved, and replying to that message saves it', async () => {
+  for (const [name, error] of WRITE_FAILURES) {
+    for (const text of ['Design 2', 'no', 'A darker header']) {
+      const failures: { write?: Error | undefined } = { write: error };
+      const t = await setup(true, failures);
+      await t.ask();
+      await t.routeGroup({ text, messageId: 80, group: { ...PLACE, replyTo: 902 } });
+      assert.match(t.sent.at(-1)?.text ?? '', /^Not saved: .*Reply to this message/, `${name}: ${text}`);
+      failures.write = undefined;
+      await t.routeGroup({ text, messageId: 81, group: { ...PLACE, replyTo: 903 } });
+      assert.match(t.comments.at(-1)?.[1] ?? '', new RegExp(`answer "${text}"`), `${name}: ${text}`);
+    }
+  }
+});
+
+test('BULLPEN-770: an answer Bullpen refuses to carry out in a topic is never confirmed with "Got it"', async () => {
+  const failures: { blocker?: string } = {};
+  const t = await setup(true, failures);
+  await t.ask();
+  failures.blocker = 'The build host is down';
+  await t.tapInGroup({ data: t.sent.at(-1)?.opts.buttons?.[1]?.data ?? '', messageId: 902 }, PLACE);
+  assert.deepEqual(t.updates, []);
+  assert.equal(t.sent.at(-1)?.text, 'Your answer was not carried out: its blocker changed since the question was asked.');
+});
+
+function startAsk(t: Awaited<ReturnType<typeof setup>>, option: string): string {
+  const options = [option, 'Not now'];
+  const askId = appendEvent(t.db, new Redactor(), { actor: 'leon', kind: 'ask', payload: { question: 'OVERPOUR-4: Start it now?', options, tickets: ['OVERPOUR-4'], startTicket: 'OVERPOUR-4', startFingerprint: 'f1' } });
+  return askButtons(askId, options)[0]?.data ?? '';
+}
+
+test('BULLPEN-770: a start or queue tap in a topic gives Leon the same order as one in the private chat, once', async () => {
+  for (const option of ['Start now', 'Add to the queue']) {
+    const t = await setup();
+    await t.ask();
+    const data = startAsk(t, option);
+    await t.passOn({ data, messageId: 905 }, buttonTapText(t.db, data) ?? '');
+    const before = t.sent.length;
+    await t.tapInGroup({ data, messageId: 905 }, PLACE);
+    await t.tapInGroup({ data, messageId: 905 }, PLACE);
+    const [inChat, inTopic, extra] = t.leonTurns;
+    assert.equal(extra, undefined, option);
+    assert.deepEqual(inTopic, inChat, option);
+    assert.ok(inTopic?.kind === 'kevin_telegram' && inTopic.tapped === true);
+    assert.deepEqual([inTopic.outsideAnswer, inTopic.answered?.offer], [option, { ticket: 'OVERPOUR-4', fingerprint: 'f1' }]);
+    assert.deepEqual(t.sent.slice(before).map((each) => each.text), ['Started.'], option);
+  }
+});
+
+test('BULLPEN-770: a start tap in a topic that never reached Leon can be tapped again; one that did stays used', async () => {
+  const failures: { leon?: Error | undefined } = { leon: new Error('database is locked') };
+  const t = await setup(true, failures);
+  await t.ask();
+  await t.tapInGroup({ data: startAsk(t, 'Start now'), messageId: 905 }, PLACE);
+  const again = t.sent.at(-1);
+  assert.match(again?.text ?? '', /^Not saved: .*Tap again\.$/);
+  assert.equal(again?.opts.topic, 'overpour');
+  failures.leon = undefined;
+  await t.tapInGroup({ data: again?.opts.buttons?.[0]?.data ?? '', messageId: 906 }, PLACE);
+  assert.equal(t.leonTurns.length, 1);
+
+  const heard = startAsk(t, 'Start now');
+  const handler = createGroupTapHandler({
+    db: t.db, redactor: new Redactor(), now: () => NOW, notify: (notice) => t.notifier.notify(notice), ticketAnswers: async () => undefined, captureTap: async () => false,
+    passOn: async () => {
+      appendEvent(t.db, new Redactor(), { actor: 'kevin', kind: 'message', payload: { text: 'tap', messageId: 907 } });
+      throw new Error('the reply was not sent');
+    },
+  });
+  await assert.rejects(handler({ data: heard, messageId: 907 }, PLACE), /the reply was not sent/);
+  assert.equal(askTapped(t.db, parseAskTap(heard)?.eventId ?? 0), true, 'a retry could start the work twice');
+});
+
+test('BULLPEN-770: a typed reply to a question in a topic that is not about a blocked ticket goes to Leon', async () => {
+  const t = await setup();
+  await t.ask();
+  const eventId = parseAskTap(startAsk(t, 'Start now'))?.eventId;
+  await t.notifier.notify({ kind: 'question', text: 'Start it now?', topic: 'overpour', ref: `ask:${eventId}` });
+  const message = { text: 'Start now', messageId: 91, group: { ...PLACE, replyTo: 903 } };
+  await t.routeGroup(message);
+  assert.deepEqual([t.route, t.filed], [[message], []]);
 });
 
 test('BULLPEN-359: a forwarded reply to a ticket question in a topic never answers it', async () => {

@@ -2135,7 +2135,10 @@ the Telegram client.
 - **Taps (BULLPEN-53):** acknowledging a tap (`answerCallbackQuery`, then removing the buttons) is retried like a
   send, and the buttons are removed even when the spinner could not be stopped. Only Kevin's first tap on a
   question counts (recorded as an `answer` event, command `ask_tap`); a later tap on it, or on a question already
-  answered, is logged as a `warn` (`ask_tap_repeat`) and starts no Leon turn.
+  answered, is logged as a `warn` (`ask_tap_repeat`) and starts no Leon turn. In a project topic (BULLPEN-770) a tap on a
+  ticket question counts only once the answer is saved: a failed write says "Not saved" with the buttons again. A tap on
+  any other question goes to Leon as in the private chat; if it fails before Leon has it, the question is opened again
+  (`ask_tap_reopened`).
 - **Cap:** at most 6 `exception` plus `rule_fired` notices are sent per local day (`BULLPEN_TZ`).
   Further ones are held (`notices.held = 1`) for the next brief, which collects them with `takeHeld()`.
 - **Retry and resend (BULLPEN-55):** `telegram.ts` retries a failed `sendMessage` after 1 s, 3 s and 9 s
@@ -3172,7 +3175,8 @@ this change keep a working button there.
   status, files a ticket in that project (the capture flow: `needs_spec`, external, with an Undo button; protected
   projects refuse captures), or asks its one-line question first with a "File in <project>" button. A forwarded
   message is filed as a capture without routing. A Telegram reply to a question Bullpen asked in the topic answers
-  that question instead and is recorded on its ticket.
+  that question instead and is recorded on its ticket. Taps and replies to a question that is not about a blocked
+  ticket (such as "Start now") go to Leon, who answers in the private chat.
 - A message in General (or a topic not bound to a project) is a normal conversation with Leon; he answers in Kevin's
   private chat, never in the group, since the group may have other members.
 

@@ -128,19 +128,35 @@ const ASK_TAP_COMMAND = 'ask_tap';
 
 export function askTapped(db: DatabaseSync, askEventId: number): boolean {
   const row = db
-    .prepare("SELECT 1 AS hit FROM events WHERE kind = 'answer' AND json_extract(payload, '$.command') = ? AND json_extract(payload, '$.askEventId') = ? LIMIT 1")
+    .prepare("SELECT kind FROM events WHERE ((kind = 'answer' AND json_extract(payload, '$.command') = ?) OR kind = 'ask_tap_reopened') AND json_extract(payload, '$.askEventId') = ? ORDER BY id DESC LIMIT 1")
     .get(ASK_TAP_COMMAND, askEventId);
-  return row !== undefined;
+  return row?.['kind'] === 'answer';
+}
+
+export function reopenAskTap(db: DatabaseSync, redactor: Redactor, askEventId: number): void {
+  appendEvent(db, redactor, { actor: 'bullpen', kind: 'ask_tap_reopened', payload: { askEventId } });
+}
+
+interface AskTap {
+  eventId: number;
+  optionIndex: number;
+}
+
+export function isRepeatTap(db: DatabaseSync, redactor: Redactor, tap: AskTap): boolean {
+  if (!askTapped(db, tap.eventId) && !isAnswered(db, tap.eventId) && !isWithdrawnButton(db, `${ASK_PREFIX}:${tap.eventId}:${tap.optionIndex}`)) return false;
+  appendEvent(db, redactor, { actor: 'bullpen', kind: 'warn', payload: { stage: 'ask_tap_repeat', askEventId: tap.eventId, optionIndex: tap.optionIndex } });
+  return true;
+}
+
+export function markAskTapped(db: DatabaseSync, redactor: Redactor, tap: AskTap): number {
+  const option = storedAsk(db, tap.eventId)?.options[tap.optionIndex];
+  return appendEvent(db, redactor, { actor: 'kevin', kind: 'answer', payload: { command: ASK_TAP_COMMAND, askEventId: tap.eventId, optionIndex: tap.optionIndex, ...(option === undefined ? {} : { option }) } });
 }
 
 export function recordAskTap(db: DatabaseSync, redactor: Redactor, data: string): 'first' | 'repeat' | undefined {
   const tap = parseAskTap(data);
   if (tap === undefined) return undefined;
-  if (askTapped(db, tap.eventId) || isAnswered(db, tap.eventId) || isWithdrawnButton(db, data)) {
-    appendEvent(db, redactor, { actor: 'bullpen', kind: 'warn', payload: { stage: 'ask_tap_repeat', askEventId: tap.eventId, optionIndex: tap.optionIndex } });
-    return 'repeat';
-  }
-  const option = storedAsk(db, tap.eventId)?.options[tap.optionIndex];
-  appendEvent(db, redactor, { actor: 'kevin', kind: 'answer', payload: { command: ASK_TAP_COMMAND, askEventId: tap.eventId, optionIndex: tap.optionIndex, ...(option === undefined ? {} : { option }) } });
+  if (isRepeatTap(db, redactor, tap)) return 'repeat';
+  markAskTapped(db, redactor, tap);
   return 'first';
 }

@@ -5,12 +5,12 @@ import { rememberTurn } from '../message-router.js';
 import type { Route } from '../message-router.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
-import { askNoticeRef, isStillOpen, reaskAfterComment, unclearReply, wasPlainNo, withdrawUnsentAsk } from '../leon/ticket-decisions.js';
+import { answerOutcome, askNoticeRef, isStillOpen, reaskAfterComment, storedTicketAsk, unclearReply, wasPlainNo, withdrawUnsentAsk } from '../leon/ticket-decisions.js';
 import type { KevinReply } from '../leon/ticket-decisions.js';
 import type { TurnOrigin } from '../leon/turn-context.js';
 import { isTopicGone } from '../telegram.js';
 import type { GroupPlace, OwnerButtonTap, OwnerMessage, TelegramTarget } from '../telegram.js';
-import { askButtons, buttonTapText, parseAskTap, recordAskTap } from './ask-buttons.js';
+import { askButtons, askOptions, buttonTapText, isRepeatTap, markAskTapped, parseAskTap, reopenAskTap } from './ask-buttons.js';
 import { isNoneOfTheseTap } from './image-ask.js';
 import { askOfTopicMessage, BOARDROOM_TOPIC, GENERAL_TOPIC } from './notifier.js';
 import type { Notice, NotifyResult } from './notifier.js';
@@ -172,7 +172,7 @@ export function createGroupRouter(deps: GroupRouterDeps): (message: OwnerMessage
     if (project === undefined) return deps.route(message);
     if (project === BOARDROOM_TOPIC) return say(BOARDROOM_TEXT_REPLY, BOARDROOM_TOPIC);
     const askEventId = place.replyTo === undefined || message.forwarded === true ? undefined : askOfTopicMessage(deps.db, project, place.replyTo);
-    if (askEventId !== undefined) return answerInTopic(deps, message, askEventId, project);
+    if (askEventId !== undefined) return storedTicketAsk(deps.db, askEventId) === undefined ? deps.route(message) : answerInTopic(deps, message, askEventId, project);
     if (deps.fileInProject === undefined) return deps.route(message);
     await deps.fileInProject(message, project);
   };
@@ -183,6 +183,19 @@ const NOT_APPROVED = 'OK, not approved.';
 const ONLY_ASKED = 'That reads as a question, so nothing changed. The question is still open.';
 const WHICH_ONE = 'Which one do you mean? Nothing changed, and the question is still open.';
 const SAVED_NOT_APPROVED = 'Saved as a comment, not approved: tap to approve.';
+const TAP_NOT_SAVED = 'Not saved: I could not put your choice on the ticket. Tap again.';
+const REPLY_NOT_SAVED = 'Not saved: I could not put your answer on the ticket. Reply to this message with it again.';
+const NOT_SAVED_CLOSED = 'Not saved: I could not put your answer on the ticket, and that question is no longer open.';
+const NOT_PASSED_ON = 'Not saved: something went wrong before I could act on your choice. Tap again.';
+
+async function saidNotDone(deps: Pick<GroupRouterDeps, 'db' | 'now' | 'notify'>, askEventId: number, topic: string, notSaved: string): Promise<boolean> {
+  const outcome = answerOutcome(deps.db, askEventId, deps.now());
+  if (outcome.kind === 'saved') return false;
+  if (outcome.kind === 'refused') await deps.notify({ kind: 'command_reply', text: `Your answer was not carried out: ${outcome.why}.`, topic });
+  else if (outcome.options === undefined) await deps.notify({ kind: 'command_reply', text: NOT_SAVED_CLOSED, topic });
+  else await deps.notify({ kind: 'command_reply', text: notSaved, topic, ref: askNoticeRef(askEventId), buttons: askButtons(askEventId, outcome.options) });
+  return true;
+}
 
 async function answerInTopic(deps: GroupRouterDeps, message: OwnerMessage, askEventId: number, project: string): Promise<void> {
   const note = await deps.ticketAnswers({ text: message.text, askReply: { eventId: askEventId } }, { kind: 'kevin_telegram', messageId: message.messageId, text: message.text });
@@ -196,6 +209,7 @@ async function answerInTopic(deps: GroupRouterDeps, message: OwnerMessage, askEv
     await deps.notify({ kind: 'command_reply', text: asked ? ONLY_ASKED : NOT_OPEN, topic: project });
     return;
   }
+  if (await saidNotDone(deps, askEventId, project, REPLY_NOT_SAVED)) return;
   if (wasPlainNo(deps.db, askEventId, message.text)) {
     await deps.notify({ kind: 'command_reply', text: NOT_APPROVED, topic: project });
     return;
@@ -267,10 +281,28 @@ export function createTopicRouting(deps: TopicRoutingDeps): (message: OwnerMessa
 export interface GroupTapDeps {
   db: DatabaseSync;
   redactor: Redactor;
+  now: () => Date;
   notify: (notice: Notice) => Promise<NotifyResult>;
   ticketAnswers: (reply: KevinReply, origin: TurnOrigin) => Promise<string | undefined>;
   captureTap: (data: string, messageId: number) => Promise<boolean>;
   approveTap?: (data: string) => Promise<string | undefined>;
+  passOn: (tap: OwnerButtonTap, text: string) => Promise<void>;
+}
+
+function reachedLeon(db: DatabaseSync, messageId: number, afterEventId: number): boolean {
+  return db.prepare("SELECT 1 AS hit FROM events WHERE kind = 'message' AND actor = 'kevin' AND id > ? AND json_extract(payload, '$.messageId') = ? LIMIT 1").get(afterEventId, messageId) !== undefined;
+}
+
+async function passTapOn(deps: GroupTapDeps, tap: OwnerButtonTap, askTap: { eventId: number; optionIndex: number }, text: string, topic: string): Promise<void> {
+  const tapEventId = markAskTapped(deps.db, deps.redactor, askTap);
+  try {
+    await deps.passOn(tap, text);
+  } catch (error) {
+    if (reachedLeon(deps.db, tap.messageId, tapEventId)) throw error;
+    reopenAskTap(deps.db, deps.redactor, askTap.eventId);
+    appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: 'error', payload: { stage: 'telegram_group_tap', message: error instanceof Error ? error.message : String(error) } });
+    await deps.notify({ kind: 'command_reply', text: NOT_PASSED_ON, topic, ref: askNoticeRef(askTap.eventId), buttons: askButtons(askTap.eventId, askOptions(deps.db, askTap.eventId)) });
+  }
 }
 
 export function createGroupTapHandler(deps: GroupTapDeps): (tap: OwnerButtonTap, place: GroupPlace) => Promise<void> {
@@ -292,9 +324,16 @@ export function createGroupTapHandler(deps: GroupTapDeps): (tap: OwnerButtonTap,
       await deps.notify({ kind: 'command_reply', text: 'Reply to the question with what you would like instead, and I will put it on the ticket.', topic });
       return;
     }
-    if (recordAskTap(deps.db, deps.redactor, tap.data) === 'repeat') return;
-    const text = buttonTapText(deps.db, tap.data) ?? '';
-    const note = await deps.ticketAnswers({ text, askTap }, { kind: 'kevin_telegram', messageId: tap.messageId, text, tapped: true });
-    await deps.notify({ kind: 'command_reply', text: note === undefined ? NOT_OPEN : 'Got it: your choice is on the ticket.', topic });
+    if (isRepeatTap(deps.db, deps.redactor, askTap)) return;
+    const text = buttonTapText(deps.db, tap.data);
+    if (text !== undefined && storedTicketAsk(deps.db, askTap.eventId) === undefined) return passTapOn(deps, tap, askTap, text, topic);
+    const note = text === undefined ? undefined : await deps.ticketAnswers({ text, askTap }, { kind: 'kevin_telegram', messageId: tap.messageId, text, tapped: true });
+    if (note === undefined) {
+      await deps.notify({ kind: 'command_reply', text: NOT_OPEN, topic });
+      return;
+    }
+    if (await saidNotDone(deps, askTap.eventId, topic, TAP_NOT_SAVED)) return;
+    markAskTapped(deps.db, deps.redactor, askTap);
+    await deps.notify({ kind: 'command_reply', text: 'Got it: your choice is on the ticket.', topic });
   };
 }
