@@ -22,6 +22,7 @@ import type { ConfigChangeWait } from './config-change.js';
 import { RELEASE_STOP_OUTCOME } from '../run-outcomes.js';
 import { DEPLOY_RETRY_ACTION, deployPendingOf } from './deploy-retry.js';
 import type { DeployPending } from './deploy-retry.js';
+import { CLAIMLESS_STOP_STATUSES } from '../workbench-contract.js';
 
 export type Termination =
   | { kind: 'lost_claim' }
@@ -70,7 +71,6 @@ const DEFAULT_BLOCKED_CAUSE: BlockerCause = 'verification';
 const WAITING_STATUS = 'waiting_for_results';
 export const RESULTS_WAIT_CAUSE = 'results';
 const HTTP_FORBIDDEN = 403;
-const CLAIMLESS_STOP_STATUSES: readonly string[] = [WAITING_STATUS, 'ready'];
 const HTTP_CONFLICT = 409;
 const HTTP_SERVER_ERROR_MIN = 500;
 const STATUS_UNREACHABLE = 0;

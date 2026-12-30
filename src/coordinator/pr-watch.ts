@@ -5,10 +5,10 @@ import { pullUrlOf, slugText } from '../clients/github-pulls.js';
 import type { Decision } from './finalize.js';
 import type { FixRequest } from './gauntlet.js';
 import { errorMessage } from '../errors.js';
+import { PR_WAIT_STATUSES } from '../workbench-contract.js';
 
 export const PR_REVIEW_STATUS = 'review';
 export const PR_REVIEW_OUTCOME = 'pr_open';
-const PR_WAIT_TICKET_STATUSES: readonly string[] = ['blocked', PR_REVIEW_STATUS];
 const PR_BLOCKER_CAUSE = 'dependency';
 const PR_RESOLUTION = { owner: 'agent', action: 'Bullpen finishes the ticket when the PR merges, or reopens it if the PR closes unmerged or fails checks' };
 
@@ -22,7 +22,7 @@ export function prOpenPatch(url: string): Record<string, unknown> {
 }
 
 export function waitsOnPull(state: { status: string; blocker?: { cause: string; reason: string } | undefined }, url: string): boolean {
-  if (!PR_WAIT_TICKET_STATUSES.includes(state.status)) return false;
+  if (!PR_WAIT_STATUSES.includes(state.status)) return false;
   if (state.status === PR_REVIEW_STATUS) return true;
   return state.blocker?.cause === PR_BLOCKER_CAUSE && state.blocker.reason === prOpenReason(url);
 }

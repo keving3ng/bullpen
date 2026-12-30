@@ -1,9 +1,9 @@
 import type { TicketState } from './clients/workbench.js';
 import type { TurnOrigin } from './leon/turn-context.js';
 import type { Redactor } from './store/redact.js';
+import { WAITING_ON_KEVIN_STATUSES } from './workbench-contract.js';
 
 const BLOCKED_STATUS = 'blocked';
-const RESULTS_WAIT_STATUS = 'waiting_for_results';
 const REVIEW_STATUS = 'review';
 const KEVIN_STEP_FIELDS: readonly string[] = ['user_action', 'options', 'kind', 'recommendation'];
 const KEVIN_OWNERS: readonly string[] = ['user', 'shared'];
@@ -44,7 +44,7 @@ export function whenOnKevinsList(state: TicketState, reason: OffKevinList | unde
 }
 
 function isOnKevinsList(state: TicketState): boolean {
-  return isBlockedOnKevin(state) || [RESULTS_WAIT_STATUS, REVIEW_STATUS].includes(state.ticket.status);
+  return isBlockedOnKevin(state) || WAITING_ON_KEVIN_STATUSES.includes(state.ticket.status);
 }
 
 function mayNameStepForKevin(state: TicketState): boolean {
