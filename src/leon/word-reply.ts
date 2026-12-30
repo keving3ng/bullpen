@@ -79,6 +79,10 @@ function newestAsk(db: DatabaseSync): number {
   return Number(row?.['id'] ?? 0);
 }
 
+function wasSent(db: DatabaseSync, eventId: number): boolean {
+  return db.prepare("SELECT 1 AS hit FROM notices WHERE ref = ? AND sent = 1 LIMIT 1").get(`ask:${eventId}`) !== undefined;
+}
+
 export function wordReply(db: DatabaseSync, text: string, now: Date): { eventId: number; optionIndex: number } | undefined {
   if (asksOrQuotes(text) || saysCannot(text)) return undefined;
   const words = replyWords(text);
@@ -88,8 +92,9 @@ export function wordReply(db: DatabaseSync, text: string, now: Date): { eventId:
   if (!yes && named.length > 0) return undefined;
   const latest = newestAsk(db);
   const matches = openWordAsks(db, now).filter((ask) => {
-    if (!named.every((id) => ask.tickets.includes(id))) return false;
-    if (rest === '' || rest === TICKET_TOKEN) return yes && ask.eventId === latest;
+    if (!named.every((id) => ask.tickets.includes(id)) || !wasSent(db, ask.eventId)) return false;
+    if (named.length === 0 && ask.eventId !== latest) return false;
+    if (rest === '' || rest === TICKET_TOKEN) return yes;
     return saysLabel(rest, ask.label);
   });
   const [match, other] = matches;

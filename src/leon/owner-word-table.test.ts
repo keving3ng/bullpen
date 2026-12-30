@@ -121,6 +121,7 @@ function depsFor(recorded: Recorded): LeonToolDeps {
     },
     notify: async (notice) => {
       recorded.notices.push(notice);
+      recorded.db.prepare('INSERT INTO notices (ts, kind, ref, sent, held, text) VALUES (?, ?, ?, 1, 0, ?)').run(new Date().toISOString(), notice.kind, notice.ref ?? '', notice.text);
       return 'sent';
     },
     turn: {
@@ -592,6 +593,21 @@ test('BULLPEN-795: a reply that names the action confirms it; a question, a no o
   for (const [text, performed] of cases) {
     const { b } = await refusedOnce(row, 'system');
     assert.equal(await performedBy(b, row, { text, messageId: 3 }), performed, text);
+  }
+});
+
+test('BULLPEN-795: tapping "Leave it" does nothing, and no typed reply confirms a button that never arrived', async () => {
+  for (const tool of ['hold_ticket', 'hand_off_ticket', 'propose_prototype']) {
+    const row = ROWS.find((each) => each.tool === tool) ?? assert.fail('row missing');
+    const { b, notice } = await refusedOnce(row, 'question');
+    const data = notice.buttons?.[1]?.data ?? assert.fail('no Leave it button');
+    const text = buttonTapText(b.db, data) ?? assert.fail('the button has no text');
+    recordAskTap(b.db, b.deps.redactor, data);
+    assert.equal(await performedBy(b, row, { text, messageId: 2, askTap: parseAskTap(data) ?? assert.fail('not an ask button') }), false, `${tool}: Leave it`);
+    if (tool !== 'hold_ticket') continue;
+    const unsent = await refusedOnce(row, 'question');
+    unsent.b.db.prepare('UPDATE notices SET sent = 0').run();
+    assert.equal(await performedBy(unsent.b, row, { text: 'yes', messageId: 3 }), false, `${tool}: unsent`);
   }
 });
 

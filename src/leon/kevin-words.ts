@@ -113,7 +113,7 @@ export type KevinAction = 'start' | 'queue' | 'release' | 'cancel' | 'complete';
 
 function isClear(origin: TurnOrigin, refuses: (text: string) => boolean): boolean {
   if (origin.kind !== 'kevin_telegram' || origin.answered?.old === true || origin.answered?.word !== undefined) return false;
-  if (origin.tapped === true) return true;
+  if (origin.tapped === true) return origin.answered?.declined !== true && origin.answered?.no !== true;
   return origin.voice !== true && origin.forwarded !== true && !asksOrQuotes(origin.text) && !refuses(origin.text);
 }
 
