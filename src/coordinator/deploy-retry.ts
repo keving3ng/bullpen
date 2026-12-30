@@ -165,7 +165,7 @@ function waitsForRetry(state: TicketState): boolean {
 
 async function handOverToReviewedRelease(deps: DeployRetryDeps, retry: ScheduledRetry, state: TicketState): Promise<void> {
   const reason = `Bullpen now releases ${retry.project} itself after a review, so it does not rerun this deploy. Check that ${retry.commit} is live and the ticket is finished before closing it.`;
-  await deps.workbench.updateTicket(retry.ticket, state.ticket.version, { status: BLOCKED_STATUS, blocker: { cause: 'verification', reason, resolution: { owner: 'agent', action: 'Leon reviews' } } });
+  await deps.workbench.updateTicket(retry.ticket, state.ticket.version, { status: BLOCKED_STATUS, blocker: { cause: 'verification', reason, resolution: { owner: 'agent', action: 'Leon reviews' } }, ...offKevinListField(endedWait(deps.redactor, state, reason)) });
 }
 
 async function retryOne(deps: DeployRetryDeps, retry: ScheduledRetry): Promise<boolean> {
