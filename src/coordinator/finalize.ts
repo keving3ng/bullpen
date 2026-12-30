@@ -6,8 +6,11 @@ import { outageReason } from '../outage-retry.js';
 import type { OutageService } from '../outage-retry.js';
 import type { BlockerCause, CoordinatorResult, HandoffNote, ResultsWait, Retro } from './result.js';
 import { sleep } from '../async.js';
-import { HANDOFF_ACTION, KEVIN_ACTION, recordKevinHold, staysStoppedBlocker, STOP_ACTION } from '../kevin-hold.js';
+import { HANDOFF_ACTION, isKevinsBlocker, KEVIN_ACTION, recordKevinHold, staysStoppedBlocker, STOP_ACTION } from '../kevin-hold.js';
 import type { BlockerWriter } from '../kevin-hold.js';
+import { offKevinListField, withdrawnBecause } from '../off-kevin-list.js';
+import type { OffKevinList } from '../off-kevin-list.js';
+import { isRecord } from '../errors.js';
 import { redactDeep } from '../store/redact.js';
 import { parsedJson } from '../store/run-state.js';
 import { cancelledConfigPatch, CANCELLED_REQUEST, configChangeEventFields, configChangePatch, EXTERNAL_SYSTEM_CAUSE } from './config-change.js';
@@ -45,6 +48,7 @@ export interface FinalizeTarget {
   retroactiveReason?: string;
   questions?: WorkbenchQuestionClient;
   withdrawReason?: string;
+  offKevinList?: OffKevinList | undefined;
 }
 
 export const NO_RESULT_REASON = 'coordinator produced no valid result';
@@ -308,10 +312,21 @@ function isRetryable(error: unknown): boolean {
 
 type PatchOf = (ticket: WorkbenchTicket) => Record<string, unknown>;
 
+function staysWithKevin(patch: Record<string, unknown>): boolean {
+  const blocker = patch['blocker'];
+  const resolution = isRecord(blocker) ? blocker['resolution'] : undefined;
+  if (!isRecord(resolution)) return false;
+  return isKevinsBlocker({ resolutionOwner: String(resolution['owner']), resolutionAction: String(resolution['action']) });
+}
+
+function withLift(patch: Record<string, unknown>, reason: OffKevinList | undefined): Record<string, unknown> {
+  return staysWithKevin(patch) ? patch : { ...patch, ...offKevinListField(reason) };
+}
+
 async function updateWithRetry(target: FinalizeTarget, patch: Record<string, unknown> | PatchOf): Promise<void> {
   const { wb, ticketId, claimToken } = target;
   const patchOf: PatchOf = typeof patch === 'function' ? patch : () => patch;
-  const safePatchOf = (ticket: WorkbenchTicket): Record<string, unknown> => redactDeep(patchOf(ticket), target.redact) as Record<string, unknown>;
+  const safePatchOf = (ticket: WorkbenchTicket): Record<string, unknown> => redactDeep(withLift(patchOf(ticket), target.offKevinList), target.redact) as Record<string, unknown>;
   for (let attempt = 1; ; attempt += 1) {
     const failure = await updateOnce(wb, ticketId, safePatchOf, claimToken);
     if (failure === undefined) return;
@@ -367,7 +382,7 @@ async function writeStoppedBlocker(target: FinalizeTarget, reason: string, block
     if (await releasedWithBlocker(target, target.claimToken, reason, blocker)) return;
     await updateWithRetry({ ...target, claimToken: undefined }, (ticket) => {
       if (ticket.claimActive === true || !CLAIMLESS_STOP_STATUSES.includes(ticket.status)) throw error;
-      return patch;
+      return ticket.status === WAITING_STATUS ? withLift(patch, withdrawnBecause(target, stoppedReason(target, reason))) : patch;
     });
   }
 }

@@ -306,7 +306,7 @@ export function makeTicket(): WorkbenchTicket {
   };
 }
 
-type FakeTicketStates = Map<string, { status: string; blocker: TicketBlocker | undefined; result?: string }>;
+type FakeTicketStates = Map<string, { status: string; blocker: TicketBlocker | undefined; result?: string; asksForReview?: boolean }>;
 
 export function blockerIn(patch: Record<string, unknown>): TicketBlocker | undefined {
   const blocker = patch['blocker'];
@@ -421,7 +421,7 @@ function fakeWorkbench(calls: WbCall[], options: FakeOptions, states: FakeTicket
         const state = states.get(id) ?? { status: 'in_progress', blocker: undefined };
         const claim = claimHolder === undefined ? {} : { claimActive: claimHolder !== agent || ticketStateReads === 1, claimOwner: claimHolder };
         const labels = options.ticketLabels === undefined ? {} : { labels: options.ticketLabels };
-        return { ticket: { ...makeTicket(), id, status: state.status, version: 5, ...labels }, blocker: state.blocker, ...claim, ...(state.result === undefined ? {} : { result: state.result }) };
+        return { ticket: { ...makeTicket(), id, status: state.status, version: 5, ...labels }, blocker: state.blocker, ...claim, ...(state.result === undefined ? {} : { result: state.result }), ...(state.asksForReview === true ? { asksForReview: true } : {}) };
       },
     };
   };

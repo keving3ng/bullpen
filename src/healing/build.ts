@@ -13,6 +13,10 @@ import { capFingerprint, capReleasedSince, lastCap, CAP_CONDITION, CAP_LABEL, CA
 import { Healer, HEALING_KIND } from './healer.js';
 import type { Condition, ConditionId } from './healer.js';
 import { KEVIN_ACTION, staysStoppedBlocker } from '../kevin-hold.js';
+import { endedWait, offKevinListField } from '../off-kevin-list.js';
+
+const CAP_ENDED_WAIT = "Bullpen's self-check stopped retrying this ticket, so it no longer waits for a result.";
+const FIXED_TEXT = { redact: (text: string): string => text };
 
 export const HEALING_THRESHOLDS = {
   memoryPercent: 90,
@@ -215,7 +219,7 @@ export async function blockRepeatedTicket(workbench: Pick<WorkbenchClient, 'getT
       condition: { kind: 'hold_cleared', label: CAP_LABEL },
     },
   };
-  await workbench.updateTicket(ticket, state.ticket.version, { status: 'blocked', labels, blocker });
+  await workbench.updateTicket(ticket, state.ticket.version, { status: 'blocked', labels, blocker, ...offKevinListField(endedWait(FIXED_TEXT, state, CAP_ENDED_WAIT)) });
   onCapped(fingerprint);
   return `marked the ticket blocked with the cause (it was ${state.ticket.status})`;
 }

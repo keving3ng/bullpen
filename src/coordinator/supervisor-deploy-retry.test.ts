@@ -24,13 +24,14 @@ const onMainAt = (head: string): FakeOptions['gitResult'] => (args) => {
   return args.includes('log') ? { code: 128, stdout: '' } : undefined;
 };
 
-function deploySweep(h: Harness, ticket: { labels?: string[]; status?: string; action?: string; projectId?: string; fails?: 'refused' | 'lost response' } = {}): { patches: Record<string, unknown>[]; comments: string[]; run: (minutesLater: number) => Promise<string[]> } {
+function deploySweep(h: Harness, ticket: { labels?: string[]; status?: string; action?: string; owner?: string; projectId?: string; fails?: 'refused' | 'lost response' } = {}): { patches: Record<string, unknown>[]; comments: string[]; run: (minutesLater: number) => Promise<string[]> } {
   const patches: Record<string, unknown>[] = [];
   const comments: string[] = [];
   const workbench: DeployRetryDeps['workbench'] = {
     getTicketState: async (id) => ({
       ticket: { id, projectId: ticket.projectId ?? 'pour', title: 'Add pour timer', description: 'Timer', acceptance: 'Counts', status: ticket.status ?? 'blocked', priority: 2, version: 4, createdBy: 'bullpen-leon', labels: ticket.labels ?? [] },
-      blocker: { cause: 'external_system', reason: 'r', resolutionOwner: 'agent', resolutionAction: ticket.action ?? DEPLOY_RETRY_ACTION },
+      blocker: { cause: 'external_system', reason: 'r', resolutionOwner: ticket.owner ?? 'agent', resolutionAction: ticket.action ?? DEPLOY_RETRY_ACTION },
+      rawBlocker: { resolution: { owner: ticket.owner ?? 'agent', action: ticket.action ?? DEPLOY_RETRY_ACTION } },
     }) as unknown as Awaited<ReturnType<DeployRetryDeps['workbench']['getTicketState']>>,
     updateTicket: async (_id, _version, patch) => {
       const fails = ticket.fails;
@@ -50,6 +51,14 @@ function deploySweep(h: Harness, ticket: { labels?: string[]; status?: string; a
 }
 
 const lastPatch = (h: Harness): Record<string, unknown> => h.wbCalls.filter((c) => c.method === 'updateTicket').at(-1)?.args[2] as Record<string, unknown>;
+
+test('BULLPEN-711: a deploy retry that lifts a wait on Kevin says why', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', gitResult: onMainAt(UNDEPLOYED), results: [DEPLOY_PENDING_RESULT] });
+  await dispatchAndWait(h);
+  const sweep = deploySweep(h, { owner: 'user' });
+  assert.deepEqual(await sweep.run(16), [TICKET_ID]);
+  assert.deepEqual(sweep.patches, [{ status: 'ready', blocker: null, off_kevin_list: { withdrawn: `Commit ${UNDEPLOYED} is on main and only its deploy is left, which Bullpen runs again itself.` } }]);
+});
 
 test('BULLPEN-321: merged work whose deploy did not go out gets one deploy-only run, which the live check closes or blocks by name without paging', async () => {
   const notMet: LiveCheckOutcome = { kind: 'blocked', reason: 'Independent live check: the checker found the live release does not meet the ticket: not_met: Counts', cause: 'verification' };

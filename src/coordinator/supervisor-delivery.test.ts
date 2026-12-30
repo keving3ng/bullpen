@@ -893,6 +893,8 @@ test('BULLPEN-163: a legacy PR ticket still in review is finished from there; a 
     const last = patches(h).at(-1) ?? {};
     assert.equal(last['status'], status);
     if (status === 'blocked') assert.equal(last['reason'], `pull request ${PR_URL} was not merged`);
+    const ending = status === 'done' ? 'was merged' : 'was not merged, and an agent looks at why';
+    assert.deepEqual(last['off_kevin_list'], { withdrawn: `Pull request ${PR_URL} ${ending}.` }, `BULLPEN-711: ${status} says why it left review`);
   }
 });
 

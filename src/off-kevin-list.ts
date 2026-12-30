@@ -4,6 +4,8 @@ import type { Redactor } from './store/redact.js';
 
 const BLOCKED_STATUS = 'blocked';
 const RESULTS_WAIT_STATUS = 'waiting_for_results';
+const REVIEW_STATUS = 'review';
+const KEVIN_STEP_FIELDS: readonly string[] = ['user_action', 'options', 'kind', 'recommendation'];
 const KEVIN_OWNERS: readonly string[] = ['user', 'shared'];
 const MAX_ANSWER_CHARS = 4096;
 const MAX_WITHDRAWN_CHARS = 2000;
@@ -38,6 +40,27 @@ export function offKevinListField(reason: OffKevinList | undefined): { off_kevin
 }
 
 export function whenOnKevinsList(state: TicketState, reason: OffKevinList | undefined): { off_kevin_list?: OffKevinList } {
-  const waits = isBlockedOnKevin(state) || state.ticket.status === RESULTS_WAIT_STATUS;
-  return offKevinListField(waits ? reason : undefined);
+  return offKevinListField(isOnKevinsList(state) ? reason : undefined);
+}
+
+function isOnKevinsList(state: TicketState): boolean {
+  return isBlockedOnKevin(state) || [RESULTS_WAIT_STATUS, REVIEW_STATUS].includes(state.ticket.status);
+}
+
+function mayNameStepForKevin(state: TicketState): boolean {
+  const resolution = state.rawBlocker?.['resolution'];
+  if (typeof resolution !== 'object' || resolution === null) return true;
+  return Object.entries(resolution).some(([name, value]) => {
+    const isEmpty = value === undefined || value === null || value === '' || (Array.isArray(value) && value.length === 0);
+    return KEVIN_STEP_FIELDS.includes(name) && !isEmpty;
+  });
+}
+
+function mayNeedKevinsAnswer(state: TicketState): boolean {
+  if (state.ticket.status === REVIEW_STATUS) return state.asksForReview === true;
+  return state.ticket.status === BLOCKED_STATUS && mayNameStepForKevin(state);
+}
+
+export function endedWait(redactor: TextRedactor, state: TicketState, why: string): OffKevinList | undefined {
+  return isOnKevinsList(state) && !mayNeedKevinsAnswer(state) ? withdrawnBecause(redactor, why) : undefined;
 }

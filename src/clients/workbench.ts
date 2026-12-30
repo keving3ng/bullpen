@@ -84,6 +84,7 @@ export interface TicketState {
   rawBlocker?: Record<string, unknown>;
   result?: string;
   retypedByAgent?: boolean;
+  asksForReview?: boolean;
 }
 
 export interface RecordedDecision {
@@ -463,6 +464,7 @@ function ticketStateFromJson(raw: unknown): TicketState {
     ...(owner === '' ? {} : { claimOwner: owner }),
     ...(isRecord(raw) && isRecord(raw['blocker']) ? { rawBlocker: raw['blocker'] } : {}),
     ...(isRecord(raw) ? { result: stringField(raw, 'result') } : {}),
+    ...(isRecord(raw) && [raw['review_reason'], raw['review_question']].some((asked) => (asked ?? '') !== '') ? { asksForReview: true } : {}),
   };
 }
 

@@ -368,6 +368,12 @@ test('getTicketState reads the ticket, its blocker (BULLPEN-163: with the resolu
   assert.equal((await clientWith(makeFake(200, { ...TASK_JSON, blocker: null })).getTicketState('T-1')).blocker, undefined);
 });
 
+test('BULLPEN-711: getTicketState reads whether a review asks Kevin something', async () => {
+  for (const [fields, expected] of [[{}, undefined], [{ review_reason: null, review_question: null }, undefined], [{ review_reason: 'decision' }, true], [{ review_reason: '', review_question: { what: 'Ship it?' } }, true]] as const) {
+    assert.equal((await clientWith(makeFake(200, { ...TASK_JSON, ...fields })).getTicketState('T-1')).asksForReview, expected, JSON.stringify(fields));
+  }
+});
+
 test('getTicket upper-cases blocked_by; missing reads as none; BULLPEN-156: reads dependencies_resolved, parent_id and claim_active only when present', async () => {
   const waiting = await clientWith(makeFake(200, { ...TASK_JSON, blocked_by: ['bullpen-35'], dependencies_resolved: false, parent_id: 'bullpen-9', claim_active: true })).getTicket('T-1');
   assert.deepEqual([waiting.blockedBy, waiting.parentId, waiting.claimActive], [['BULLPEN-35'], 'BULLPEN-9', true]);

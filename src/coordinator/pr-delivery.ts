@@ -8,6 +8,7 @@ import type { TicketState, WorkbenchClient, WorkbenchQuestionClient, WorkbenchTi
 import type { EventKind } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { errorMessage } from '../errors.js';
+import { endedWait, offKevinListField } from '../off-kevin-list.js';
 import { applyDecisionToWorkbench, FINAL_STATUS, outcomeEventFor, ticketHolds } from './finalize.js';
 import type { Decision } from './finalize.js';
 import { deliveryReceiptOf, isUntested } from './delivery-receipt.js';
@@ -186,7 +187,8 @@ export class PrDelivery {
       this.host.event('ticket_decision', { ...context, payload: { ticket: row.ticket, source: FIX_SOURCE, result: 'intent', ...request } });
     }
     try {
-      await wb.updateTicket(row.ticket, state.ticket.version, { status: READY_STATUS, blocker: null });
+      const ended = endedWait(this.host.redactor, state, `Gauntlet asked for changes on pull request ${request.url}, so Bullpen runs the ticket again to make them.`);
+      await wb.updateTicket(row.ticket, state.ticket.version, { status: READY_STATUS, blocker: null, ...offKevinListField(ended) });
     } catch (error) {
       if (state.ticket.status === PR_REVIEW_STATUS && isForbidden(error)) {
         await this.endRefusedReviewWatch(row, errorMessage(error));
@@ -233,8 +235,10 @@ export class PrDelivery {
       return true;
     }
     if (next.kind !== 'done' && next.kind !== 'blocked') return false;
+    const ending = merged.kind === 'done' ? 'was merged' : 'was not merged, and an agent looks at why';
     const target = {
       wb,
+      offKevinList: endedWait(this.host.redactor, state, `Pull request ${row.pr_url} ${ending}.`),
       ticketId: row.ticket,
       claimToken: undefined,
       redact,

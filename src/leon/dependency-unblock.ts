@@ -4,8 +4,7 @@ import type { ProjectConfig } from '../config.js';
 import { isForegroundHandoff } from '../reroute/label.js';
 import { isHumanOnlyTicket, protectedUnblockRefusal } from '../dispatch-authority.js';
 import { appendEvent } from '../store/events.js';
-import { whenOnKevinsList, withdrawnBecause } from '../off-kevin-list.js';
-import type { OffKevinList } from '../off-kevin-list.js';
+import { endedWait, offKevinListField } from '../off-kevin-list.js';
 import type { Redactor } from '../store/redact.js';
 import { unblockRefusal } from './ticket-decisions.js';
 import type { TicketBlocker } from '../clients/workbench.js';
@@ -21,7 +20,6 @@ const NEEDS_SPEC_STATUS = 'needs_spec';
 const TRIAGE_RESULT = 'triage';
 const DEPENDENCY_CAUSE = 'dependency';
 const CANCELLED_STATUS = 'cancelled';
-const KEVIN_STEP_FIELDS: readonly string[] = ['user_action', 'options', 'kind', 'recommendation'];
 const FINISHED_STATUSES: readonly string[] = [DONE_STATUS, CANCELLED_STATUS];
 
 function isConfigChangeWait(blocker: Pick<TicketBlocker, 'cause' | 'resolutionAction'> | undefined): boolean {
@@ -48,19 +46,6 @@ function logError(deps: DependencyUnblockDeps, ticket: string, error: unknown): 
   appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: 'error', ticket, payload: { stage: 'dependency_unblock', ticket, message } });
 }
 
-function mayNameStepForKevin(state: TicketState): boolean {
-  const resolution = state.rawBlocker?.['resolution'];
-  if (typeof resolution !== 'object' || resolution === null) return true;
-  return Object.entries(resolution).some(([name, value]) => {
-    const isEmpty = value === undefined || value === null || value === '' || (Array.isArray(value) && value.length === 0);
-    return KEVIN_STEP_FIELDS.includes(name) && !isEmpty;
-  });
-}
-
-function finishedWaitField(deps: DependencyUnblockDeps, state: TicketState, why: string): { off_kevin_list?: OffKevinList } {
-  return mayNameStepForKevin(state) ? {} : whenOnKevinsList(state, withdrawnBecause(deps.redactor, why));
-}
-
 async function unblockOne(deps: DependencyUnblockDeps, candidate: WorkbenchTicket, statusOf: (id: string) => Promise<string>): Promise<string | undefined> {
   const state = await deps.workbench.getTicketState(candidate.id);
   const dependency = state.blocker?.resolutionTaskId;
@@ -75,7 +60,7 @@ async function unblockOne(deps: DependencyUnblockDeps, candidate: WorkbenchTicke
   for (const id of new Set([...(state.ticket.dependsOn ?? []), ...(state.ticket.blockedBy ?? [])])) {
     if (!FINISHED_STATUSES.includes(await statusOf(id))) return undefined;
   }
-  await deps.workbench.updateTicket(state.ticket.id, state.ticket.version, { status: READY_STATUS, blocker: null, ...finishedWaitField(deps, state, `The ticket it waited on, ${dependency}, finished.`) });
+  await deps.workbench.updateTicket(state.ticket.id, state.ticket.version, { status: READY_STATUS, blocker: null, ...offKevinListField(endedWait(deps.redactor, state, `The ticket it waited on, ${dependency}, finished.`)) });
   try {
     const rerun = configChange ? ' The next run reruns only the failed deploy, once.' : '';
     await deps.workbench.comment(state.ticket.id, `Bullpen: dependency ${dependency} is done, so the blocker was cleared and the ticket moved to Ready.${rerun}`);
@@ -109,7 +94,7 @@ function wasHandedBack(db: DatabaseSync, ticketId: string, dependency: string): 
 async function handBackToTriage(deps: DependencyUnblockDeps, state: TicketState, dependency: string): Promise<undefined> {
   const { ticket } = state;
   if (wasHandedBack(deps.db, ticket.id, dependency)) return undefined;
-  await deps.workbench.updateTicket(ticket.id, ticket.version, { status: NEEDS_SPEC_STATUS, blocker: null, ...finishedWaitField(deps, state, `The ticket it waited on, ${dependency}, was cancelled.`) });
+  await deps.workbench.updateTicket(ticket.id, ticket.version, { status: NEEDS_SPEC_STATUS, blocker: null, ...offKevinListField(endedWait(deps.redactor, state, `The ticket it waited on, ${dependency}, was cancelled.`)) });
   try {
     await deps.workbench.comment(ticket.id, `Bullpen: the blocker task ${dependency} was cancelled, so this ticket went back to triage. Triage: decide whether it can go ahead without ${dependency}, needs changing, or is no longer wanted; ask Kevin only if you cannot tell.`, { type: 'note', to: 'Triage' });
   } catch (error) {

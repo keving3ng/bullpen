@@ -4,6 +4,7 @@ import type { TicketState, WorkbenchClient, WorkbenchTicket } from '../clients/w
 import type { ProjectConfig } from '../config.js';
 import { reportSafely, sleepUnlessAborted } from '../async.js';
 import { errorMessage } from '../errors.js';
+import { endedWait, offKevinListField } from '../off-kevin-list.js';
 import { SELF_DEPLOY_SERVICE } from '../selfdeploy/submit.js';
 import { appendEvent } from '../store/events.js';
 import { activeHold } from '../store/holds.js';
@@ -167,7 +168,8 @@ async function retryOne(deps: DeployRetryDeps, retry: ScheduledRetry): Promise<b
     return false;
   }
   settle(deps, retry, INTENT);
-  await deps.workbench.updateTicket(retry.ticket, state.ticket.version, { status: READY_STATUS, blocker: null });
+  const ended = endedWait(deps.redactor, state, `Commit ${retry.commit} is on main and only its deploy is left, which Bullpen runs again itself.`);
+  await deps.workbench.updateTicket(retry.ticket, state.ticket.version, { status: READY_STATUS, blocker: null, ...offKevinListField(ended) });
   settle(deps, retry, READY_STATUS);
   await deps.workbench.comment(retry.ticket, `Bullpen: commit ${retry.commit} is on main but its deploy did not go out, so the ticket moved to Ready for one deploy-only run.`);
   return true;

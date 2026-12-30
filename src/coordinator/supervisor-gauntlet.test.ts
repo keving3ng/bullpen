@@ -63,6 +63,29 @@ test('BULLPEN-616: a fix run Workbench did not take is queued at the next check,
   assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM pr_watches').get()?.['n'], 0);
 });
 
+test('BULLPEN-711: a fix run says why its ticket left review, unless the review asks Kevin something', async () => {
+  const lifted = { withdrawn: `Gauntlet asked for changes on pull request ${PR_URL}, so Bullpen runs the ticket again to make them.` };
+  for (const [state, expected] of [[{ status: 'review', blocker: undefined }, lifted], [{ status: 'review', blocker: undefined, asksForReview: true }, undefined], [undefined, undefined]] as const) {
+    const h = prHarness({ ticketComments: [findingsComment()] });
+    await dispatchAndWait(h);
+    if (state !== undefined) h.ticketStates.set(TICKET_ID, state);
+    await h.sup.recheckPullRequests();
+    assert.equal(queued(h), 1);
+    assert.deepEqual(patches(h).at(-1)?.['off_kevin_list'], expected, JSON.stringify(state));
+  }
+});
+
+test('BULLPEN-617: a review ticket handed to Kevin after a day stays on his list and claims no withdrawal', async () => {
+  const clock = new Date(OPENED_AT);
+  const h = prHarness({ now: clock });
+  await dispatchAndWait(h);
+  h.ticketStates.set(TICKET_ID, { status: 'review', blocker: undefined });
+  clock.setTime(OPENED_AT + 24 * HOUR);
+  await h.sup.recheckPullRequests();
+  assert.equal((patches(h).at(-1)?.['blocker'] as { resolution: { owner: string } }).resolution.owner, 'user');
+  assert.ok(!('off_kevin_list' in (patches(h).at(-1) ?? {})), 'BULLPEN-711');
+});
+
 test('BULLPEN-616: a review ticket Workbench will not move ends the watch instead of retrying', async () => {
   const updateErrors: number[] = [];
   const h = prHarness({ ticketComments: [findingsComment()], updateErrors });

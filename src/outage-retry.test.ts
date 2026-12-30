@@ -109,6 +109,32 @@ test('BULLPEN-193: a run that failed only because GitHub was down is retried onc
   assert.equal(outageRetryRefusal(db, 'BULLPEN-1', OUTAGE_NOW), undefined, 'after two retries Kevin may be asked');
 });
 
+test('BULLPEN-711: an outage retry that lifts a wait on Kevin says why, unless the wait names a step for him', async () => {
+  const lifted = { withdrawn: 'The run failed only because GitHub was down, and it answers again.' };
+  const cases: Array<[string, Record<string, unknown>, Record<string, unknown>]> = [
+    ['his, no step named', { owner: 'user', user_action: '' }, { off_kevin_list: lifted }],
+    ['his, with a step', { owner: 'user', user_action: '1. Renew the key' }, {}],
+    ['an agent\'s', { owner: 'agent' }, {}],
+  ];
+  for (const [label, resolution, expected] of cases) {
+    const db = openDatabase(':memory:');
+    const redactor = new Redactor();
+    const updates: Record<string, unknown>[] = [];
+    const reason = `Bullpen could not start the coordinator. ${outageReason('GitHub')}`;
+    const state: TicketState = {
+      ticket: { id: 'POUR-7', projectId: 'pour', status: 'blocked', labels: [], version: 3 } as unknown as TicketState['ticket'],
+      blocker: { cause: 'access_environment', reason, resolutionOwner: String(resolution['owner']) },
+      rawBlocker: { cause: 'access_environment', reason, resolution },
+    };
+    recordOutageFailure(db, redactor, { project: 'overpour', ticket: 'POUR-7', runId: 'run-1', service: 'GitHub', failedAt: FAILED_AT });
+    await retryOutageFailures({
+      db, redactor, now: () => OUTAGE_NOW, healthy: async () => true, isProtectedTicket: () => false,
+      workbench: { getTicketState: async () => state, updateTicket: async (_id, _version, patch) => { updates.push(patch); return state.ticket; } },
+    });
+    assert.deepEqual(updates, [{ status: 'ready', blocker: null, ...expected }], label);
+  }
+});
+
 test('BULLPEN-238: a health check that throws counts as down and never stops the other services\' retries', async () => {
   const db = openDatabase(':memory:');
   const redactor = new Redactor();

@@ -128,5 +128,23 @@ for (const [name, found, kept] of [
     if (kept) await stop;
     else await assert.rejects(stop, /not claimed/);
     assert.deepEqual(h.patches.map((patch) => (patch['blocker'] as { resolution: { owner: string } }).resolution.owner), kept ? ['agent'] : []);
+    assert.ok(h.patches.every((patch) => !('off_kevin_list' in patch)), 'BULLPEN-711: his own stop still waits on him');
   });
 }
+
+test('BULLPEN-711: an agent\'s stop that ends a results wait says why; one on a Ready ticket ends no wait', async () => {
+  for (const [status, expected] of [['waiting_for_results', { withdrawn: 'Run stopped: replaced' }], ['ready', undefined]] as const) {
+    const h = fakes();
+    const wb = {
+      getTicket: async () => ({ version: 2, status }),
+      updateTicket: async (_id: string, _version: number, patch: Record<string, unknown>, claim?: string) => {
+        if (claim !== undefined) throw new WorkbenchError('not claimed', 409);
+        h.patches.push(patch);
+        return {};
+      },
+      release: async () => { throw new WorkbenchError('not claimed', 409); },
+    };
+    await applyDecisionToWorkbench(target(wb, undefined, 'claim-1'), { kind: 'stopped', reason: 'replaced', byKevin: false });
+    assert.deepEqual(h.patches.map((patch) => patch['off_kevin_list']), [expected], status);
+  }
+});

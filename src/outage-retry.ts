@@ -5,6 +5,7 @@ import { refuseHeldTicket } from './holds.js';
 import { reportSafely, sleepUnlessAborted } from './async.js';
 import { appendEvent } from './store/events.js';
 import type { Redactor } from './store/redact.js';
+import { endedWait, offKevinListField } from './off-kevin-list.js';
 
 export type OutageService = 'GitHub' | 'vault';
 
@@ -107,7 +108,8 @@ async function retryOne(deps: OutageRetryDeps, each: PendingRetry): Promise<bool
     settle(deps, each, 'skipped', { why: 'the ticket moved on' });
     return false;
   }
-  await deps.workbench.updateTicket(each.ticket, state.ticket.version, { status: READY_STATUS, blocker: null });
+  const ended = endedWait(deps.redactor, state, `The run failed only because ${each.service === 'vault' ? 'the vault' : 'GitHub'} was down, and it answers again.`);
+  await deps.workbench.updateTicket(each.ticket, state.ticket.version, { status: READY_STATUS, blocker: null, ...offKevinListField(ended) });
   const since = new Date(deps.now().getTime() - OUTAGE_RETRY_WINDOW_MS).toISOString();
   settle(deps, each, 'retried', { attempt: retriesSince(deps.db, each.ticket, since) + 1 });
   return true;
