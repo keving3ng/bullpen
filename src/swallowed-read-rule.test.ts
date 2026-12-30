@@ -99,6 +99,11 @@ test('BULLPEN-774: a failure that leaves as a default by one of the five quieter
     ['withTimeoutFallback(read(), 5, UNREAD);', 0],
     ['z.array(z.string()).catch([]);', 1],
     ['a().catch(handle);', 0],
+    ['a().catch((e) => { if (minor(e)) return []; throw e; });', 1],
+    ['a().then(b, (e) => { if (minor(e)) return []; throw e; });', 1],
+    ['a().catch((e) => { if (e.status === 404) return undefined; throw e; });', 0],
+    ['a().catch((e) => { if (minor(e)) return; return tell(e); });', 1],
+    ['a().catch((e) => { log(e); return; });', 0],
   ];
   for (const [code, expected] of cases) {
     const messages = new Linter().verify(code, [{ languageOptions: { parser: tseslint.parser }, plugins, rules: { [HIDDEN_RULE_ID]: 'error' } }]);

@@ -86,10 +86,11 @@ function answersNothing(fn, visitorKeys) {
   return !fn.body.body.some((statement) => someInSameFunction(statement, visitorKeys, returnsValue));
 }
 
-function hidesFailureInCatch(clause, visitorKeys) {
-  if (returnsDefaultBeyondNotFound(clause.body, visitorKeys)) return true;
-  const bareReturn = clause.body.body.some((statement) => someInSameFunction(statement, visitorKeys, isBareReturn));
-  return bareReturn && !answersNothing(enclosingFunction(clause), visitorKeys);
+function hidesFailure(body, answeringFunction, visitorKeys) {
+  if (body.type !== 'BlockStatement' || swallows(body, visitorKeys)) return false;
+  if (returnsDefaultBeyondNotFound(body, visitorKeys)) return true;
+  const bareReturn = body.body.some((statement) => someInSameFunction(statement, visitorKeys, isBareReturn));
+  return bareReturn && !answersNothing(answeringFunction, visitorKeys);
 }
 
 function readFlagPolarity(test) {
@@ -179,7 +180,7 @@ export const hiddenSwallowedRead = {
     const report = (node) => context.report({ node, messageId: 'hidden' });
     return {
       CatchClause(node) {
-        if (!swallows(node.body, visitorKeys) && hidesFailureInCatch(node, visitorKeys)) report(node);
+        if (hidesFailure(node.body, enclosingFunction(node), visitorKeys)) report(node);
       },
       IfStatement(node) {
         if (unreadIfAnswersDefault(node, visitorKeys)) report(node);
@@ -190,6 +191,8 @@ export const hiddenSwallowedRead = {
       },
       CallExpression(node) {
         if (callHidesFailure(node)) report(node);
+        const handler = rejectionHandler(node);
+        if (handler !== undefined && hidesFailure(handler.body, handler, visitorKeys)) report(handler);
       },
     };
   },
