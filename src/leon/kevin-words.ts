@@ -1,5 +1,6 @@
 import { ADD_TO_QUEUE_OPTION, START_NOW_OPTION } from '../outside-answers.js';
 import type { AnsweredQuestion, OrderedAction, TurnOrigin } from './turn-context.js';
+import { carriesRefusalSignal } from './refusal-signal.js';
 import { ASKING_OPENERS, carriesStartOrder, parsesAsStartOrder, THANKS } from './start-order.js';
 import type { WordAction } from './word-reply.js';
 
@@ -79,7 +80,7 @@ export function isStartInstruction(said: string, ticket: string, prefixes: reado
 const NEXT_ITEM = /\bnext\s+(?:one|ticket|job|few)\b/gi;
 
 export function asksForStart(said: string, ticket: string): boolean {
-  if (asksOrQuotes(said) || negatesOrDefers(said.replace(NEXT_ITEM, ' '))) return false;
+  if (asksOrQuotes(said) || carriesRefusalSignal(said) || negatesOrDefers(said.replace(NEXT_ITEM, ' '))) return false;
   return parsesAsStartOrder(said, ticket);
 }
 
@@ -89,13 +90,13 @@ function typedMeansStart(origin: TurnOrigin, ticket: string): boolean {
   return asksForStart(withHyphens(origin.text, [id.replace(/-\d+$/, '')]), id);
 }
 
-export function startSaysMore(origin: TurnOrigin, ticket: string): boolean {
+export function startCarriesRefusal(origin: TurnOrigin, ticket: string): boolean {
   if (origin.kind !== 'kevin_telegram' || origin.tapped === true || answeredOf(origin)?.option !== undefined) return false;
   const id = ticket.toUpperCase();
   const said = withHyphens(origin.text, [id.replace(/-\d+$/, '')]);
   const named = ticketIds(said);
   if (named.size > 0 && !named.has(id)) return false;
-  return carriesStartOrder(said, id) && !asksForStart(said, id);
+  return carriesStartOrder(said, id) && carriesRefusalSignal(said);
 }
 
 export function explicitOrder(said: string, ticket: string): OrderedAction | undefined {

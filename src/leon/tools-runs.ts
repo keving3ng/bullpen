@@ -19,7 +19,7 @@ import { startHeldBy } from '../scheduler/start-hold.js';
 import { reofferStart, START_UNAPPROVED_REASON } from '../ticket-starts.js';
 import { isFromOutside, recordOutsideApproval, refuseUnapprovedExternalTicket, ticketFingerprint } from '../triage/approval.js';
 import { ADD_TO_QUEUE_OPTION, OUTSIDE_START_OPTIONS, outsideAnswerRefusal, START_NOW_OPTION } from '../outside-answers.js';
-import { answerAllows, answeredOf, answerNames, isStartInstruction, kevinStartsProtected, leftUnanswered, startSaysMore, tapStarts } from './kevin-words.js';
+import { answerAllows, answeredOf, answerNames, isStartInstruction, kevinStartsProtected, leftUnanswered, startCarriesRefusal, tapStarts } from './kevin-words.js';
 import { isHoldOption } from './ticket-decisions.js';
 import { askToStart } from './word-ask.js';
 import { fenceUntrusted } from '../untrusted.js';
@@ -153,7 +153,7 @@ export async function planStartAsk(deps: StartAskDeps, ticketId: string, questio
   return { ok: true, ticket, title: state.ticket.title, fingerprint: ticketFingerprint(state.ticket), project: project.name, question: shown };
 }
 
-const SAYS_MORE_REASON = 'Kevin\'s message says more than a plain start of this ticket, so nothing was started';
+const REFUSED_START_REASON = 'Kevin\'s message carries what reads as a refusal with the start, so nothing was started';
 const UNBOUND_ANSWER_REASON = 'Kevin\'s answer was on a question that stored no ticket text; Bullpen asked him again with the current text, so wait for his tap';
 const CHANGED_SINCE_OFFER_REASON = 'the ticket text changed after Kevin was offered this start; Bullpen asked him again with the current text, so wait for his tap';
 
@@ -298,9 +298,9 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       }
       const waits = leftUnanswered(origin, 'start', ticket.id) ? unansweredRefusal(ticket.id) : covered ? waitingAnswer(answered) : undefined;
       if (waits !== undefined) return refuseDispatch(deps, project.name, ticket.id, waits);
-      if (startSaysMore(origin, ticket.id)) {
-        refuseDispatch(deps, project.name, ticket.id, SAYS_MORE_REASON);
-        return askToStart(deps, offeredStart(ticket), 'start', SAYS_MORE_REASON);
+      if (startCarriesRefusal(origin, ticket.id)) {
+        refuseDispatch(deps, project.name, ticket.id, REFUSED_START_REASON);
+        return askToStart(deps, offeredStart(ticket), 'start', REFUSED_START_REASON);
       }
       const offered = autonomous ? undefined : offer?.fingerprint;
       const bound = offered ?? (needsApproval ? ticketFingerprint(ticket) : undefined);

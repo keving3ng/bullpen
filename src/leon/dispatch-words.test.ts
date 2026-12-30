@@ -54,7 +54,7 @@ test("BULLPEN-798: a typed message is Kevin's own start only when it orders one,
     'I want you to start POUR-1', 'start both POUR-1 and POUR-2',
     'start POUR-1 first', 'asap start POUR-1', 'start POUR-1 asap', 'start POUR-2 then POUR-1',
     'start POUR-1 thanks', 'can you start POUR-1', "let's start POUR-1", 'start POUR-1 👍', 'start POUR-1👍🏽', 'start POUR-1 🚀', 'start POUR-1 :)',
-    '**start** `POUR-1`', 'start POUR-1 & POUR-2', '@leon start POUR-1...', 'start POUR-1 (please)',
+    '**start** `POUR-1`', 'start POUR-1 & POUR-2', '@leon start POUR-1...', 'start POUR-1 (please)', 'start POUR-1 ❤️', 'start POUR-1 -> thanks',
   ];
   const refused = [
     "how's it going?", "how's POUR-1 going", 'how is it going', 'the last run failed', 'run failed on POUR-1', 'POUR-1 run failed', 'POUR-1 failed to start',
@@ -97,15 +97,28 @@ test('BULLPEN-798: a typed message refused by the start cap or a capability chec
   }
 });
 
-test('BULLPEN-812: a start that also carries a refusal is not his start, and Kevin is asked with a button instead', async () => {
-  const refusals = ['non', 'nein', 'nicht', 'no lo hagas', '不要', 'やめて', '❌', '🚫', '✋', '🛑', '👎', '⛔'];
-  for (const refusal of refusals) {
+test('BULLPEN-812: a start carrying a refusal in another language, script or sign is not his start, and Kevin is asked with a button', async () => {
+  const words = ['non', 'nein', 'nicht', 'não', 'nao', 'nie', 'nej', 'niet', 'nyet', 'arrête', 'pas', 'ikke', 'inte', 'hayır', 'no lo hagas'];
+  const signs = ['不要', 'やめて', 'нет', 'لا', '안돼', '❌', '🚫', '✋', '✋🏽', '🛑', '👎', '⛔', '⛔️', '✖️', '🙅‍♀️', '⚠️', '⏸️'];
+  for (const refusal of [...words, ...signs]) {
     const spaced = [`start POUR-1 ${refusal}`, `${refusal} start POUR-1`, `start it ${refusal}`, `POUR-1 go ${refusal}`];
-    const unspaced = /^[a-z ]+$/.test(refusal) ? [] : [`${refusal}start POUR-1`, `POUR-1 go${refusal}`, `start${refusal} POUR-1`, `start it${refusal}`];
+    const unspaced = signs.includes(refusal) ? [`${refusal}start POUR-1`, `POUR-1 go${refusal}`, `start${refusal} POUR-1`, `start it${refusal}`] : [];
     for (const text of [...spaced, ...unspaced]) {
       const notices: Notice[] = [];
       assert.equal(await cappedDispatch({ kind: 'kevin_telegram', messageId: 1, text }, { capped: false, description: '', notices }), 0, text);
       assert.deepEqual(notices.map((notice) => notice.buttons?.[0]?.label), ['Start POUR-1'], text);
     }
+  }
+});
+
+test('BULLPEN-812: ordinary English extra words and friendly emoji need no new tap', async () => {
+  const texts = [
+    "start POUR-1, it's important", 'close POUR-2 and start POUR-1', 'start POUR-1 cheers', 'start POUR-1 ❤️', 'start POUR-1 -> thanks',
+    'start POUR-1 when you can', 'start POUR-1, the notes are in the doc', 'start POUR-1 🎉🔥', 'start POUR-1 😊 👏',
+  ];
+  for (const text of texts) {
+    const notices: Notice[] = [];
+    await cappedDispatch({ kind: 'kevin_telegram', messageId: 1, text }, { capped: false, description: '', notices });
+    assert.deepEqual(notices, [], text);
   }
 });
